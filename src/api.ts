@@ -1,0 +1,473 @@
+import type {
+  AudioClip,
+  BriefFile,
+  CardMode,
+  DeckBrief,
+  DeckCheckReport,
+  DeckFocusSlidePayload,
+  DeckPrepareOptions,
+  DeckScriptInterjectParams,
+  DeckScriptSendChatParams,
+  DeckScriptTurnPayload,
+  DeckScriptWorkspaceView,
+  DeckSummary,
+  HudStatus,
+  ImageGenProvider,
+  LiveState,
+  LlmCheckOptions,
+  MeetingSession,
+  MeetingState,
+  MemoryCandidate,
+  ModelOption,
+  PaceState,
+  PcmChunkPayload,
+  PptStyleId,
+  PrepState,
+  RehearsalRecord,
+  SettingsPatch,
+  SlideCards,
+  SlideScriptRevision,
+  StudioActiveStep,
+  SlideTrim,
+  StageState,
+  StudioAgentEngine,
+  StudioAgentTurnPayload,
+  StudioChatChannel,
+  StudioFocusSlidePayload,
+  StudioHubAttachment,
+  StudioInterjectParams,
+  StudioOutline,
+  StudioProgressState,
+  StudioProject,
+  StudioRefTarget,
+  StudioGenerateScriptsOptions,
+  StudioGenerateScriptsResult,
+  StudioScriptRewriteAction,
+  StudioSendChatParams,
+  StudioStartFromHubParams,
+  StudioState,
+  StudioSyncPreview,
+  StyleCatalog,
+  StyleDetail,
+  StorageCleanupCategory,
+  StorageCleanupResult,
+  StorageOverview,
+  TtsProvider,
+  TtsSynthesizeRequest,
+  TtsSynthesizeResult,
+  TtsTestResult,
+  TtsVoiceOption,
+  WikiAgentAccessInfo,
+  WikiChatAttachment,
+  WikiChatModelSelection,
+  WikiChatScope,
+  WikiChatSendParams,
+  WikiChatTurnPayload,
+  WikiClusterProposalInput,
+  WikiClusterSuggestion,
+  WikiDetail,
+  WikiExtractQaResult,
+  WikiPageSlug,
+  WikiPathTarget,
+  WikiQaDraft,
+  WikiQaSimilarityMatch,
+  WikiResolvedPath,
+  WikiState,
+} from '../electron/types';
+
+// Typed view of what electron/preload.ts exposes on window.api.
+interface Api {
+  onHudStatus(callback: (status: HudStatus) => void): () => void;
+  onHudScroll(callback: (deltaPx: number) => void): () => void;
+  onHudBeat(callback: (delta: number) => void): () => void;
+  onHudBeatAt(callback: (beat: number) => void): () => void;
+  resizeHud(height: number): void;
+  dragHud(phase: 'start' | 'move' | 'end'): void;
+
+  onPrepState(callback: (state: PrepState) => void): () => void;
+  getPrepState(): Promise<PrepState>;
+  refreshPresentations(): Promise<void>;
+  listDecks(): Promise<DeckSummary[]>;
+  deleteDeck(id: string): Promise<boolean>; // the prepared cards and records, to the Trash; the .pptx stays
+  openDeck(id: string): Promise<void>;
+  chooseFile(): Promise<string | null>;
+  pathForFile(file: File): string;
+  selectSlide(index: number): void;
+  prepare(sourcePath: string, talkSec: number, qaSec: number, wikiId?: string, options?: DeckPrepareOptions): Promise<void>; // the length first: it sets each script's length
+  openInPowerPoint(sourcePath: string): Promise<void>;
+  // Opens it in PowerPoint if need be and starts the slide show at `slide` (default 1), or moves a running show there.
+  startSlideShow(sourcePath: string, slide?: number, options?: { player?: 'stage' | 'powerpoint' }): Promise<void>;
+  syncDeck(pictures: boolean): Promise<void>; // bring the cards up to the saved file; `pictures`: also redo slides where only an image changed
+  regenerateSlide(index: number, instruction: string): Promise<void>;
+  stop(): Promise<void>;
+  updateCards(index: number, cards: SlideCards, expectedDeckId?: string): Promise<void>;
+  generateTrims(): Promise<void>;
+  setTrim(index: number, trim: SlideTrim, expectedDeckId?: string): Promise<void>;
+  readPdf(deckId?: string): Promise<Uint8Array | null>;
+  setTiming(talkSec: number, qaSec: number, fresh?: boolean): Promise<void>;
+  setBudget(index: number, budgetSec: number | null, expectedDeckId?: string): Promise<void>;
+  applyRehearsal(id: string | null): Promise<void>; // split the time the way that run went; null: by content again
+  listRehearsals(deckId: string): Promise<RehearsalRecord[]>; // newest first
+  deleteRehearsal(deckId: string, id: string): Promise<boolean>; // to the Trash
+  onRehearsalSaved(callback: (saved: { deckId: string; id: string }) => void): () => void;
+  rewriteScripts(indices?: number[]): Promise<void>; // only the scripts, to each slide's time; no indices: every one that no longer fits
+  setBrief(brief: DeckBrief): Promise<void>;
+  setDeckWiki(wikiId: string | null): Promise<void>;
+  assignDeckWiki(deckId: string, wikiId: string | null): Promise<boolean>;
+  chooseBriefFiles(): Promise<BriefFile[]>;
+
+  // 外部导入 PPT/PDF 讲稿工作台 (External Deck Script Workbench)
+  onPrepScriptState(callback: (state: DeckScriptWorkspaceView) => void): () => void;
+  onPrepScriptTurn(callback: (payload: DeckScriptTurnPayload) => void): () => void;
+  onPrepFocusSlide(callback: (payload: DeckFocusSlidePayload) => void): () => void;
+  prepGetScriptState(): Promise<DeckScriptWorkspaceView>;
+  prepSendScriptChat(params: DeckScriptSendChatParams): Promise<void>;
+  prepInterjectScriptChat(params: DeckScriptInterjectParams): Promise<{ queued: boolean }>;
+  prepStopScriptChat(): Promise<void>;
+  prepNewScriptSession(title?: string): Promise<{ sessionId: string } | null>;
+  prepSwitchScriptSession(sessionId: string): Promise<void>;
+  prepDeleteScriptSession(sessionId: string): Promise<void>;
+  prepUndoScriptTurn(messageId: string): Promise<boolean>;
+  prepGetScriptRevision(slideId: string, revisionId: string): Promise<SlideScriptRevision | null>;
+  prepRestoreScriptRevision(slideId: string, revisionId: string): Promise<boolean>;
+  prepRewriteSlideCards(
+    slideIndex: number,
+    action: StudioScriptRewriteAction,
+    customInstruction?: string,
+  ): Promise<boolean>;
+  prepGenerateDeckScripts(opts?: StudioGenerateScriptsOptions): Promise<StudioGenerateScriptsResult>;
+
+  onPaceState(callback: (state: PaceState) => void): () => void;
+  getPaceState(): Promise<PaceState>;
+  togglePace(): Promise<void>;
+  advancePace(): Promise<void>;
+  resetPace(): Promise<void>;
+
+  onLiveState(callback: (state: LiveState) => void): () => void;
+  getLiveState(): Promise<LiveState>;
+  onWindowFullscreen?(callback: (fullscreen: boolean) => void): () => void;
+  getWindowFullscreen?(): Promise<boolean>;
+  setMode(mode: CardMode): Promise<void>;
+  setHudHidden(hidden: boolean): Promise<void>;
+  collapseToMini(): Promise<void>;
+  expandFromMini(): Promise<void>;
+  writeClipboardText?(text: string): Promise<void>;
+  openExternalUrl(url: string): Promise<boolean>;
+  resizeMini(height: number): void;
+  dragMini(phase: 'start' | 'move' | 'end'): void;
+
+  // 会议助手 (Meeting Assistant & Project Memory)
+  onMeetingState(callback: (state: MeetingState) => void): () => void;
+  onMeetingLevel(callback: (level: number) => void): () => void;
+  getMeetingState(): Promise<MeetingState>;
+  openMeeting(id: string | null): Promise<MeetingSession | null>;
+  startMeetingRecording(opts: { mode: 'online' | 'offline'; projectId?: string | null; title?: string }): Promise<MeetingSession | null>;
+  stopMeetingRecording(): Promise<MeetingSession | null>;
+  toggleMeetingRecording(opts?: { mode?: 'online' | 'offline'; projectId?: string | null; title?: string }): Promise<MeetingState>;
+  addMeetingBookmark(note?: string): Promise<MeetingSession | null>;
+  chooseImportMeetingAudio(opts?: { projectId?: string | null }): Promise<MeetingSession | null>;
+  importMeetingAudio(filePath: string, opts?: { projectId?: string | null; title?: string }): Promise<MeetingSession>;
+  retranscribeMeeting(meetingId: string, options?: { onlyFailed?: boolean }): Promise<MeetingSession | null>;
+  reprocessMeeting(meetingId: string): Promise<MeetingSession | null>;
+  updateMeetingMeta(meetingId: string, patch: { title?: string; projectId?: string | null }): Promise<MeetingSession | null>;
+  updateMeetingCandidate(meetingId: string, candidateId: string, patch: Partial<MemoryCandidate>): Promise<MeetingSession | null>;
+  commitMeetingMemories(
+    meetingId: string,
+    payload: { projectId: string; candidateIds: string[] },
+  ): Promise<{
+    factCount: number;
+    qaCreated: number;
+    qaMerged: number;
+    conflictCount: number;
+    appliedQaIds: string[];
+    skippedQaCount: number;
+    session: MeetingSession | null;
+  }>;
+  deleteMeeting(meetingId: string): Promise<boolean>;
+  exportMeetingMarkdown(meetingId: string): Promise<string | null>;
+  testTranscribe(clip: AudioClip): Promise<{ text: string; ms: number }>;
+
+  listenReady(): void;
+  listenError(message: string): void;
+  listenSystemAudio(problem: string | null): void;
+  listenVoice(mic: boolean, system: boolean): void;
+  listenLevel(level: number): void;
+  listenClip(clip: AudioClip): void;
+  listenPcm?(chunk: PcmChunkPayload): void;
+
+  updateSettings(patch: SettingsPatch): Promise<void>;
+  setShortcutsRecording(active: boolean): Promise<void>;
+  listModels(check?: string | LlmCheckOptions): Promise<ModelOption[]>;
+  pingModel(model: string, check?: string | LlmCheckOptions): Promise<number>;
+  testImageGen(opts?: {
+    provider?: ImageGenProvider;
+    codexBin?: string;
+    geminiModel?: string;
+    openaiBaseUrl?: string;
+    openaiModel?: string;
+    apiKey?: string;
+  }): Promise<{ ok: boolean; detail: string }>;
+  testTts(opts?: {
+    provider?: TtsProvider;
+    model?: string;
+    baseUrl?: string;
+    voice?: string;
+    apiKey?: string;
+  }): Promise<TtsTestResult>;
+  ttsListVoices(provider?: TtsProvider): Promise<TtsVoiceOption[]>;
+  ttsSynthesize(req: TtsSynthesizeRequest): Promise<TtsSynthesizeResult>;
+  getStorageOverview(): Promise<StorageOverview>;
+  clearStorageCategory(category: StorageCleanupCategory | 'allCaches'): Promise<StorageCleanupResult>;
+  openAppDataDir(): Promise<string>;
+  testStudioAgent(opts?: {
+    engine?: StudioAgentEngine;
+    cliBin?: string;
+    codexModel?: string;
+    codexEffort?: '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+    claudeBin?: string;
+    claudeModel?: string;
+    agyBin?: string;
+    agyModel?: string;
+    agyEffort?: '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  }): Promise<{ ok: boolean; detail: string }>;
+  listStudioAgentModels(opts?: {
+    engine?: StudioAgentEngine;
+    cliBin?: string;
+    agyBin?: string;
+  }): Promise<ModelOption[]>;
+
+  getStageState(): Promise<StageState | null>;
+  onStageState(callback: (state: StageState) => void): () => void;
+  readStagePdf(): Promise<Uint8Array | null>;
+  stageGoTo(slide: number): void;
+  stageStep(delta: number): void;
+  closeStage(): void;
+
+  onStudioState(callback: (state: StudioState) => void): () => void;
+  onStudioProgress(callback: (payload: StudioProgressState) => void): () => void;
+  onStudioAgentTurn(callback: (payload: StudioAgentTurnPayload) => void): () => void;
+  onStudioFocusSlide(callback: (payload: StudioFocusSlidePayload) => void): () => void;
+  onStudioSectionUpdated(
+    callback: (payload: { studioId: string; slideIndex: number; sectionHtml: string }) => void,
+  ): () => void;
+  onStudioRailReconciled(callback: (payload: { studioId: string; sections?: string[] }) => void): () => void;
+  getStudioState(): Promise<StudioState>;
+  studioPickHubFiles(kind: 'any' | 'doc' | 'image' | 'video'): Promise<StudioHubAttachment[]>;
+  studioInspectHubPaths(filePaths: string[]): Promise<StudioHubAttachment[]>;
+  studioStartFromHub(params: StudioStartFromHubParams): Promise<{ projectId: string } | null>;
+  studioChooseImportPptx(opts?: {
+    styleId?: PptStyleId;
+    wikiId?: string;
+    prompt?: string;
+    autoRunAgent?: boolean;
+  }): Promise<{ projectId: string } | null>;
+  studioImportPptx(
+    pptxPath: string,
+    opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean },
+  ): Promise<{ projectId: string } | null>;
+  studioStartProjectShow(id: string, fromSlide?: number): Promise<void>;
+  studioRenameProject(id: string, title: string): Promise<void>;
+  studioExportProjectPdf(id: string): Promise<void>;
+  studioExportProjectPptx(id: string): Promise<void>;
+  studioExportProjectHtml(id: string): Promise<void>;
+  studioCreateProject(title?: string, styleId?: PptStyleId): Promise<StudioProject>;
+  studioOpenProject(id: string): Promise<void>;
+  studioDeleteProject(id: string): Promise<void>;
+  studioGetStyleDetail(styleId: PptStyleId): Promise<StyleDetail | null>;
+  studioChooseTemplateSources(opts?: {
+    prompt?: string;
+    autoRunAgent?: boolean;
+  }): Promise<{ projectId: string } | null>;
+  studioStartTemplateProject(params: {
+    filePaths?: string[];
+    prompt?: string;
+    autoRunAgent?: boolean;
+  }): Promise<{ projectId: string } | null>;
+  studioChooseDesignSources(): Promise<void>;
+  studioAttachDesignSources(filePaths: string[]): Promise<void>;
+  studioPublishTemplate(projectId?: string): Promise<StyleCatalog | null>;
+  studioOpenTemplateWorkspace(styleId: PptStyleId): Promise<{ projectId: string } | null>;
+  studioForkStyleToTemplate(styleId: PptStyleId, customName?: string): Promise<{ projectId: string } | null>;
+  studioRenameCustomStyle(styleId: PptStyleId, name: string): Promise<StyleCatalog | null>;
+  studioDeleteCustomStyle(styleId: PptStyleId): Promise<boolean>;
+  studioExportCustomStyle(styleId: PptStyleId): Promise<import('../electron/types').StyleExportResult | null>;
+  studioChooseImportCustomStyle(): Promise<import('../electron/types').StyleImportResult | null>;
+  studioImportCustomStyle(
+    filePath: string,
+    conflictStrategy?: import('../electron/types').StyleImportConflictStrategy,
+  ): Promise<import('../electron/types').StyleImportResult>;
+  studioChooseBriefFiles(): Promise<void>;
+  studioAttachBriefPaths(filePaths: string[]): Promise<void>;
+  studioRemoveBriefFile(index: number): Promise<void>;
+  studioChooseUploadedImages(): Promise<import('../electron/types').StudioUploadedImage[]>;
+  studioAttachUploadedImages(
+    items: Array<{ filePath?: string; name?: string; dataUrl?: string }>,
+  ): Promise<import('../electron/types').StudioUploadedImage[]>;
+  studioRemoveUploadedImage(imageId: string): Promise<void>;
+  studioChooseUploadedVideos(): Promise<import('../electron/types').StudioUploadedVideo[]>;
+  studioAttachUploadedVideos(filePaths: string[]): Promise<import('../electron/types').StudioUploadedVideo[]>;
+  studioRemoveUploadedVideo(videoId: string): Promise<void>;
+  studioSaveUploadedVideoPoster(
+    videoId: string,
+    posterDataUrl: string,
+    durationSec?: number,
+    expectedProjectId?: string,
+  ): Promise<boolean>;
+  studioUpdateBrief(patch: { background?: string; notes?: string }, expectedProjectId?: string): Promise<void>;
+  studioSendChat(params: StudioSendChatParams): Promise<void>;
+  studioInterject(params: StudioInterjectParams): Promise<{ queued: boolean }>;
+  studioNewSession(title?: string, channel?: StudioChatChannel): Promise<{ sessionId: string } | null>;
+  studioSwitchSession(sessionId: string, channel?: StudioChatChannel): Promise<void>;
+  studioDeleteSession(sessionId: string, channel?: StudioChatChannel): Promise<void>;
+  studioSaveOutline(outline: StudioOutline, expectedProjectId?: string): Promise<void>;
+  studioExportOutline(): Promise<void>;
+  studioGenerateDeck(opts?: { onlyPending?: boolean }): Promise<void>;
+  studioStop(): Promise<void>;
+  studioUpdateSection(
+    slideIndex: number,
+    sectionHtml: string,
+    reason?: string,
+    expectedProjectId?: string,
+  ): Promise<void>;
+  studioUpdateCards(slideIndex: number, cards: SlideCards, expectedProjectId?: string): Promise<boolean>;
+  studioDismissCardsStale(slideIndex: number): Promise<void>;
+  studioUpdateSlideBudget(slideIndex: number, budgetSec: number): Promise<void>;
+  studioRewriteSlideCards(
+    slideIndex: number,
+    action: StudioScriptRewriteAction,
+    customInstruction?: string,
+  ): Promise<boolean>;
+  studioRebalanceScripts(talkSec: number, rewriteStaleScripts?: boolean): Promise<void>;
+  studioGenerateDeckScripts(opts?: StudioGenerateScriptsOptions): Promise<StudioGenerateScriptsResult>;
+  studioRailMutate(
+    sections: string[],
+    op?: { op?: string; index?: number; from?: number; to?: number },
+    expectedProjectId?: string,
+  ): Promise<void>;
+  studioSwitchLayout(slideIndex: number, layoutId: string): Promise<void>;
+  studioStepDelta(slideIndex: number, delta: 1 | -1, targetText?: string): Promise<{ changed: boolean; message: string }>;
+  studioShortenOverflow(
+    slideIndex: number,
+    targetSnippet?: string,
+    issues?: { why: string; text: string }[],
+  ): Promise<void>;
+  studioRestoreRevision(slideId: string, revId: string): Promise<void>;
+  studioRestoreScriptRevision(slideId: string, revId: string): Promise<boolean>;
+  studioGetScriptRevision(slideId: string, revId: string): Promise<SlideScriptRevision | null>;
+  studioUndoSlide(slideIndex: number): Promise<boolean>;
+  studioRedoSlide(slideIndex: number): Promise<boolean>;
+  studioUndoAgentTurn(messageId: string, channel?: StudioChatChannel): Promise<boolean>;
+  studioApplyTweaks(patch: {
+    styleId?: PptStyleId;
+    brandName?: string;
+    projectName?: string;
+    talkSec?: number;
+    qaSec?: number;
+  }): Promise<void>;
+  studioChooseLogo(): Promise<void>;
+  studioGenerateImages(slotIds?: string[], force?: boolean): Promise<void>;
+  studioChooseSlotImage(slotId: string): Promise<void>;
+  studioAttachSlotImage(slotId: string, filePath: string): Promise<void>;
+  studioChooseSlotVideo(slotId: string): Promise<{ projectId: string; slotId: string; src: string; copiedFresh: boolean } | null>;
+  studioStageSlotVideo(slotId: string, filePath: string): Promise<{ projectId: string; slotId: string; src: string; copiedFresh: boolean } | null>;
+  studioStageSlotVideoBytes(
+    slotId: string,
+    fileName: string,
+    bytes: Uint8Array,
+  ): Promise<{ projectId: string; slotId: string; src: string; copiedFresh: boolean } | null>;
+  studioCommitSlotVideo(
+    slotId: string,
+    expectedProjectId: string,
+    relSrc: string,
+    posterDataUrl?: string,
+    durationSec?: number,
+  ): Promise<boolean>;
+  studioDiscardStagedSlotVideo(projectId: string, relSrc: string, copiedFresh: boolean): Promise<void>;
+  studioAttachSlotVideo(slotId: string, filePath: string): Promise<{ projectId: string; slotId: string; src: string } | null>;
+  studioSaveSlotVideoPoster(
+    slotId: string,
+    posterDataUrl: string,
+    durationSec?: number,
+    expectedProjectId?: string,
+    expectedSrc?: string,
+  ): Promise<boolean>;
+  studioUpdateSlotVideoOptions(
+    slotId: string,
+    options: { autoplay?: boolean; loop?: boolean; muted?: boolean; fit?: 'contain' | 'cover' },
+  ): Promise<void>;
+  studioUpdateSlotPrompt(slotId: string, prompt: string, expectedProjectId?: string): Promise<void>;
+  studioWriteSidecar(fileName: string, content: string, expectedProjectId?: string): Promise<void>;
+  studioRunCheck(): Promise<DeckCheckReport | undefined>;
+  studioExportPdf(): Promise<void>;
+  studioExportPptx(): Promise<void>;
+  studioExportHtml(): Promise<void>;
+  studioPreviewSync(): Promise<StudioSyncPreview>;
+  studioSyncToPrep(keepEditedCards?: boolean): Promise<string | null>;
+  studioSetWiki(wikiId: string | null): Promise<void>;
+  studioAssignProjectWiki(studioId: string, wikiId: string | null): Promise<boolean>;
+  studioStartPreviewShow(fromSlide?: number): Promise<void>;
+
+  // Project Knowledge Base (LLM Wiki)
+  onWikiState(callback: (state: WikiState) => void): () => void;
+  onWikiChatTurn(callback: (payload: WikiChatTurnPayload) => void): () => void;
+  getWikiState(): Promise<WikiState>;
+  wikiOpen(id: string | null): Promise<WikiDetail | null>;
+  wikiCreate(input: { name: string; description?: string; accentColor?: string; icon?: string; open?: boolean }): Promise<WikiDetail>;
+  wikiUpdateMeta(
+    id: string,
+    patch: { name?: string; description?: string; accentColor?: string; icon?: string; pinned?: boolean; archived?: boolean },
+  ): Promise<WikiDetail | null>;
+  wikiDelete(id: string): Promise<boolean>;
+  wikiUpdatePage(id: string, slug: WikiPageSlug, markdown: string): Promise<WikiDetail | null>;
+  wikiChooseFiles(id: string): Promise<WikiDetail | null>;
+  wikiIngestPaths(id: string, filePaths: string[]): Promise<WikiDetail | null>;
+  wikiIngestNote(id: string, title: string, text: string): Promise<WikiDetail | null>;
+  wikiReadRaw(id: string, sourceId: string): Promise<{ name: string; content: string } | null>;
+  wikiDeleteRaw(id: string, sourceId: string): Promise<WikiDetail | null>;
+  wikiCaptureQa(
+    id: string,
+    drafts: WikiQaDraft[],
+  ): Promise<{
+    created: number;
+    merged: number;
+    appliedDraftIds: string[];
+    appliedDraftIndices: number[];
+    skippedCount: number;
+    wiki: WikiDetail | null;
+  }>;
+  wikiUpsertQa(
+    id: string,
+    payload: {
+      id?: string;
+      badge?: string;
+      question: string;
+      variants?: string[];
+      lead: string;
+      items: string[];
+      note?: string;
+      deckName?: string;
+    },
+  ): Promise<WikiDetail | null>;
+  wikiDeleteQa(id: string, qaId: string): Promise<WikiDetail | null>;
+  wikiResolveConflict(id: string, conflictId: string, choice: 'keep' | 'adopt'): Promise<WikiDetail | null>;
+  wikiDetectSimilarQa(id: string, questions: string[]): Promise<WikiQaSimilarityMatch[]>;
+  wikiOpenInFinder(id: string): Promise<void>;
+  wikiGetPath(id: string, target?: WikiPathTarget): Promise<WikiResolvedPath | null>;
+  wikiGetAgentAccess(id: string): Promise<WikiAgentAccessInfo | null>;
+  wikiChat(params: WikiChatSendParams): Promise<WikiDetail | null>;
+  wikiChat(id: string, prompt: string, scope?: WikiChatScope): Promise<WikiDetail | null>;
+  wikiStopChat(wikiId: string): Promise<void>;
+  wikiClearChat(id: string): Promise<WikiDetail | null>;
+  wikiMarkChatSavedQa(id: string, messageId: string): Promise<WikiDetail | null>;
+  wikiNewChatSession(wikiId: string, title?: string): Promise<WikiDetail | null>;
+  wikiSwitchChatSession(wikiId: string, sessionId: string): Promise<WikiDetail | null>;
+  wikiDeleteChatSession(wikiId: string, sessionId: string): Promise<WikiDetail | null>;
+  wikiRenameChatSession(wikiId: string, sessionId: string, title: string): Promise<WikiDetail | null>;
+  wikiSetChatModel(wikiId: string, modelSelection: WikiChatModelSelection): Promise<WikiDetail | null>;
+  wikiExtractQaFromChat(wikiId: string, messageId: string): Promise<WikiExtractQaResult | null>;
+  wikiPickChatFiles(kind?: 'any' | 'doc' | 'image'): Promise<WikiChatAttachment[]>;
+  wikiInspectChatAttachments(filePaths: string[]): Promise<WikiChatAttachment[]>;
+  wikiSuggestClusters(proposals: WikiClusterProposalInput[]): Promise<WikiClusterSuggestion[]>;
+}
+
+export const api = (window as unknown as { api: Api }).api;

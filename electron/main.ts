@@ -1,0 +1,2730 @@
+import { app, BrowserWindow, clipboard, Display, dialog, globalShortcut, ipcMain, Notification, protocol, screen, session, shell } from 'electron';
+import { existsSync, readFileSync, realpathSync, rmSync } from 'fs';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
+import { BRIEF_EXTENSIONS } from './brief-reader';
+import { listStudioAgentModels, reapActiveCliProcesses, testStudioAgentChannel } from './codex-cli';
+import { isPdfPath, samePresentation, showsDeck } from './deck-match';
+import { clearDeckDeleted, deckIdFor, findDeckFor, isSafeDeckId, listDecks } from './deck-store';
+import {
+  DisplayMirrorProbe,
+  findInternalDisplay,
+  hasOverlappingDisplayBounds,
+  probeDisplayMirroring,
+  resolveMirrorFuseState,
+} from './displays';
+import { landingDock } from './hud-move';
+import { listModels, pingModel } from './llm';
+import { SUPPORTED_IMPORT_AUDIO_EXTS } from './meeting-audio';
+import { installMeetingMediaProtocolHandler } from './meeting-media';
+import { MEETING_MEDIA_SCHEME } from './meeting-store';
+import { MeetingService } from './meeting-service';
+import { PowerPointBridge } from './ppt-bridge';
+import { openInPowerPoint, startSlideShow } from './ppt-export';
+import { Pacer } from './pacer';
+import { DeckScriptService } from './deck-script-service';
+import { PrepService } from './prep-service';
+import { listRehearsals, removeRehearsal } from './rehearsal-store';
+import { coachSettings, flushSettingsWrites, hudAppearance, loadSettings, paceSettings, setShortcutStatus, shortcutBindings, updateSettings } from './settings';
+import { createDefaultShortcutStatus, SHORTCUT_ACTION_IDS } from './shortcuts';
+import { canPresentInStage, StagePlayer } from './stage';
+import { testImageGenChannel } from './studio-image';
+import { invalidateStyleCache, setCustomStylesRoot } from './ppt-styles';
+import { installStudioProtocolHandler, STUDIO_SCHEME } from './studio-protocol';
+import {
+  HUB_ALL_EXTENSIONS,
+  HUB_DOC_EXTENSIONS,
+  HUB_IMAGE_EXTENSIONS,
+  HUB_VIDEO_EXTENSIONS,
+  StudioService,
+} from './studio-service';
+import { loadStudioProject, studioDeckHtmlPath } from './studio-store';
+import { Follower, type FollowTarget } from './follower';
+import { encodeWav, transcribe } from './transcriber';
+import { listTtsVoices, synthesizeScriptSpeech, testTtsChannel } from './tts-service';
+import { clearStorageCategory, getStorageOverview, openAppDataDirectory, type DataManagerOptions } from './data-manager';
+import {
+  applyManualCollapse,
+  applyManualExpand,
+  applyPanicToggleHuds,
+  applyPptKindTransition,
+  applySetCardsHidden,
+  clampMiniHeight,
+  computeHudVisibility,
+  createMiniControllerState,
+  dragMiniBounds,
+  MINI_DEFAULT_HEIGHT,
+  MINI_WIDTH,
+  type MiniPoint,
+  resolveMiniBounds,
+} from './mini-controller';
+import { loadPage, resolveTrustedDevUrl } from './pages';
+import { prepWindowBounds, rememberPrepWindow } from './window-state';
+import { WikiService } from './wiki-service';
+import {
+  AudioClip,
+  CardMode,
+  Deck,
+  DeckBrief,
+  DeckPrepareOptions,
+  DeckScriptInterjectParams,
+  DeckScriptSendChatParams,
+  HudDock,
+  HudScreen,
+  HudStatus,
+  ImageGenProvider,
+  LiveState,
+  LlmCheckOptions,
+  MemoryCandidate,
+  PcmChunkPayload,
+  PptState,
+  PptStyleId,
+  SettingsPatch,
+  ShortcutActionId,
+  ShortcutStatusMap,
+  SlideCards,
+  SlideTrim,
+  StudioAgentEngine,
+  StudioChatChannel,
+  StudioInterjectParams,
+  StudioOutline,
+  StudioProject,
+  StudioGenerateScriptsOptions,
+  StudioScriptRewriteAction,
+  StudioSendChatParams,
+  StudioStartFromHubParams,
+  WikiChatModelSelection,
+  WikiChatScope,
+  WikiChatSendParams,
+  WikiPageSlug,
+  WikiPathTarget,
+  WikiQaDraft,
+} from './types';
+
+const ALLOWED_LAUNCH_ENV_KEYS = new Set([
+  'GEMINI_API_KEY',
+  'GEMINI_MODEL',
+  'OPENAI_API_KEY',
+  'DASHSCOPE_API_KEY',
+  'DEEPSEEK_API_KEY',
+  'SILICONFLOW_API_KEY',
+  'PROMPTER_DEV_URL',
+]);
+
+// The shell's API keys, left by scripts/start.mjs because macOS `open` doesn't pass the environment on.
+function takeLaunchEnv() {
+  const file = path.join(__dirname, 'launch-env.json');
+  if (!existsSync(file)) {
+    if (app.isPackaged) delete process.env.PROMPTER_DEV_URL;
+    return;
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (key === 'PROMPTER_DEV_URL' && app.isPackaged) continue;
+        if (ALLOWED_LAUNCH_ENV_KEYS.has(key) && typeof value === 'string') {
+          process.env[key] = value;
+        }
+      }
+    }
+  } catch {
+    // started some other way or malformed launch-env.json; still remove the file below
+  } finally {
+    if (app.isPackaged) delete process.env.PROMPTER_DEV_URL;
+    try {
+      rmSync(file, { force: true });
+    } catch {
+      // best-effort cleanup
+    }
+  }
+}
+takeLaunchEnv();
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[main] unhandledRejection:', reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[main] uncaughtException:', err);
+});
+// Preserve existing userData folder (decks, Studio projects, settings & keychain entries) after rebranding to Auro.
+const legacyUserData = path.join(app.getPath('appData'), 'stealth-prompter-copilot');
+app.setName('Auro');
+app.setPath('userData', legacyUserData);
+
+// Track shutdown & post-init readiness early so single-instance exits and pre-ready quit signals never race startup.
+let quitting = false;
+let startupReady = false;
+let screenListenersAttached = false;
+
+// Ensure only one instance accesses the shared userData directory (settings, meetings, wikis, studios, shortcuts).
+const hasSingleInstanceLock =
+  typeof app.requestSingleInstanceLock === 'function' ? app.requestSingleInstanceLock() : true;
+if (!hasSingleInstanceLock) {
+  quitting = true;
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (quitting || !startupReady) return;
+    expandFromMini();
+  });
+}
+
+// Electron requires a single synchronous registerSchemesAsPrivileged() call before app.whenReady().
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: STUDIO_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+  {
+    scheme: MEETING_MEDIA_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: false,
+      corsEnabled: false,
+      stream: true,
+    },
+  },
+]);
+
+const RENDERER_DIR = path.resolve(__dirname, 'renderer');
+const RENDERER_DIRS = (() => {
+  const dirs = new Set<string>([RENDERER_DIR]);
+  try {
+    dirs.add(realpathSync(RENDERER_DIR));
+  } catch {
+    // renderer directory may not exist yet in dev mode
+  }
+  return [...dirs];
+})();
+
+function isTrustedAppUrl(rawUrl: string | undefined | null): boolean {
+  if (!rawUrl) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'file:') {
+    try {
+      const filePath = path.resolve(fileURLToPath(parsed));
+      return RENDERER_DIRS.some((dir) => filePath.startsWith(dir + path.sep));
+    } catch {
+      return false;
+    }
+  }
+  const devUrl = resolveTrustedDevUrl();
+  if (devUrl && parsed.origin === devUrl.origin) {
+    return true;
+  }
+  return false;
+}
+
+function isStudioUrl(rawUrl: string | undefined | null): boolean {
+  if (!rawUrl) return false;
+  try {
+    return new URL(rawUrl).protocol === `${STUDIO_SCHEME}:`;
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedAppFrame(frame: Electron.WebFrameMain | null | undefined): boolean {
+  return Boolean(frame && frame.parent === null && isTrustedAppUrl(frame.url));
+}
+
+export function parseAllowedExternalUrl(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 4096 || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol === 'https:') {
+    return parsed.hostname ? parsed.href : null;
+  }
+  if (parsed.protocol === 'mailto:') {
+    return parsed.pathname.trim().length > 0 ? parsed.href : null;
+  }
+  return null;
+}
+
+function sendTo(win: BrowserWindow | null, channel: string, ...args: unknown[]): void {
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send(channel, ...args);
+  }
+}
+
+const HUD_MIN_HEIGHT = 90;
+const HUD_MAX_HEIGHT = 380; // at the default 15px text; grows with the text size
+
+// Launch with `--no-stealth` to compare captures with content protection turned off.
+let stealth = !process.argv.includes('--no-stealth');
+// Testing only: keep the HUD visible in mirror mode (it WILL show on the projector).
+const mirrorFuseEnabled = !process.argv.includes('--no-mirror-fuse');
+let clickThrough = true;
+let miniCtrl = createMiniControllerState(); // cardsHidden starts true (closed) on launch
+let mirrorFused = false;
+let mode: CardMode = 'verbatim'; // default to verbatim script cues; ⌥⌘1 switches to concise guidance cards
+let bridgePpt: PptState = { kind: 'none' };
+let pdfSlide = 1;
+let lastPrepDeckId: string | null = null;
+let lastStageActive = false;
+let ppt: PptState = { kind: 'none' };
+let cardsHud: BrowserWindow | null = null;
+let hudHeight = 170;
+let prepWindow: BrowserWindow | null = null;
+let miniWindow: BrowserWindow | null = null;
+let miniHeight = MINI_DEFAULT_HEIGHT;
+let miniCustomPos: MiniPoint | null = null;
+let miniDrag: { pointer: MiniPoint; window: MiniPoint } | null = null;
+// The prepared deck for whatever PowerPoint or the built-in stage is showing, which need not be the one open in the prep window.
+let liveDeck: Deck | null = null;
+let liveDeckIsStudioPreview = false;
+
+function setLiveDeck(deck: Deck | null, isStudioPreview = false) {
+  liveDeck = deck;
+  liveDeckIsStudioPreview = Boolean(deck && isStudioPreview);
+}
+
+function isStudioLivePreviewDeck(deck: Deck | null): boolean {
+  if (!deck) return false;
+  if (liveDeckIsStudioPreview && deck === liveDeck) return true;
+  return Boolean(
+    deck.studio?.htmlPath &&
+      samePresentation(path.resolve(deck.sourcePath), path.resolve(deck.studio.htmlPath)),
+  );
+}
+
+const bridge = new PowerPointBridge();
+const wiki = new WikiService();
+const prep = new PrepService();
+const deckScript = new DeckScriptService(prep);
+const studio = new StudioService();
+const preload = path.join(__dirname, 'preload.js');
+const stage = new StagePlayer({ preload, getReferenceWindow: () => prepWindow });
+const pacer = new Pacer(() => ({ ppt, deck: currentDeck() }));
+const meeting = new MeetingService({ preload, page: 'listen' }, wiki);
+const follower = new Follower({ preload, page: 'listen' });
+let deckLookupSeq = 0;
+
+function isKnownAppWebContents(contents: Electron.WebContents): boolean {
+  return Boolean(
+    (prepWindow && !prepWindow.isDestroyed() && prepWindow.webContents === contents) ||
+      (cardsHud && !cardsHud.isDestroyed() && cardsHud.webContents === contents) ||
+      (miniWindow && !miniWindow.isDestroyed() && miniWindow.webContents === contents) ||
+      stage.isStageSender(contents) ||
+      follower.isListener(contents) ||
+      meeting.isListener(contents),
+  );
+}
+
+function isAllowedNavigation(contents: Electron.WebContents, rawUrl: string, isMainFrame: boolean): boolean {
+  if (rawUrl === 'about:blank') return true;
+  if (isTrustedAppUrl(rawUrl)) return true;
+  if (isStudioUrl(rawUrl)) {
+    // Allow studio:// inside subframes (preview/stage iframes) and inside hidden deck inspector windows,
+    // while preventing main app windows from being navigated to studio:// at top level.
+    return !isMainFrame || !isKnownAppWebContents(contents);
+  }
+  return false;
+}
+
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
+  contents.on('will-navigate', (event, url) => {
+    if (!isAllowedNavigation(contents, url, true)) {
+      console.warn(`[security] blocked top-level navigation to ${url}`);
+      event.preventDefault();
+    }
+  });
+  contents.on('will-frame-navigate', (details) => {
+    if (!isAllowedNavigation(contents, details.url, details.isMainFrame)) {
+      console.warn(`[security] blocked ${details.isMainFrame ? 'main-frame' : 'subframe'} navigation to ${details.url}`);
+      details.preventDefault();
+    }
+  });
+  contents.on('will-redirect', (details) => {
+    if (!isAllowedNavigation(contents, details.url, details.isMainFrame)) {
+      console.warn(`[security] blocked redirect to ${details.url}`);
+      details.preventDefault();
+    }
+  });
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+});
+
+prep.setWikiService(wiki);
+prep.setStudioWriteback((studioId, patch) => studio.applyPrepWriteback(studioId, patch));
+studio.setWikiService(wiki);
+
+const EDGE_GAP = 4;
+const DOCK_NAMES: Record<HudDock, string> = { top: '顶部', bottom: '底部', left: '左侧', right: '右侧' };
+
+// The screen it was put on while that is connected; otherwise back to the laptop's top centre,
+// right under the camera, which keeps the gaze close to the lens.
+function hudPlacement(): { display: Display; dock: HudDock } {
+  const { displayId, dock } = hudAppearance();
+  const saved = displayId === null ? findInternalDisplay() : screen.getAllDisplays().find((d) => d.id === displayId);
+  return saved ? { display: saved, dock } : { display: findInternalDisplay(), dock: 'top' };
+}
+
+function hudBounds() {
+  const { width } = hudAppearance();
+  const { display, dock } = hudPlacement();
+  const maxH = hudMaxHeight();
+  const height = Math.min(hudHeight, maxH);
+  const a = display.workArea;
+  const centreX = a.x + Math.round((a.width - width) / 2);
+  // At the sides, anchor vertically against a steady reference height so cards don't jump as slides vary.
+  const sideAnchorH = Math.min(maxH, Math.max(height, 420));
+  const middleY = a.y + Math.max(EDGE_GAP, Math.round((a.height - sideAnchorH) / 2));
+  const spot = {
+    top: { x: centreX, y: a.y + EDGE_GAP },
+    bottom: { x: centreX, y: a.y + a.height - height - EDGE_GAP },
+    left: { x: a.x + EDGE_GAP, y: middleY },
+    right: { x: a.x + a.width - width - EDGE_GAP, y: middleY },
+  }[dock];
+  const x = Math.max(a.x, Math.min(a.x + a.width - width, spot.x));
+  const y = Math.max(a.y, Math.min(a.y + a.height - height, spot.y));
+  return { x, y, width, height };
+}
+
+function placeHuds(animate = false) {
+  if (!drag && cardsHud && !cardsHud.isDestroyed()) {
+    cardsHud.setBounds(hudBounds(), animate);
+  }
+}
+
+function dragLanding(): { display: Display; dock: HudDock } {
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const elsewhere = display.id !== drag?.screenId;
+  return { display, dock: landingDock(cardsHud!.getBounds(), display.workArea, elsewhere) };
+}
+
+function landHud(display: Display, dock: HudDock) {
+  const displayId = display.id === findInternalDisplay().id ? null : display.id;
+  void updateSettings({ hud: { dock, displayId } })
+    .then(() => {
+      prep.settingsChanged();
+      placeHuds(true);
+      if (!miniDrag) placeMiniWindow();
+      pushHudStatus();
+      pushLiveState();
+    })
+    .catch((err) => {
+      console.error('[hud] failed to save landed dock:', err);
+    });
+}
+
+function screenName(display: Display) {
+  return display.id === findInternalDisplay().id ? '笔记本屏幕' : display.label || '外接屏';
+}
+
+function hudScreen(): HudScreen {
+  const { display } = hudPlacement();
+  const internal = display.id === findInternalDisplay().id;
+  return { internal, name: screenName(display) };
+}
+
+// The cards need room for a line of time hints when the deck is timed.
+// In verbatim mode, the full script is displayed directly without voice-follow scrolling,
+// so allow the window to expand up to 85% of the screen work area height.
+function hudMaxHeight() {
+  const base = HUD_MAX_HEIGHT + (pacer.paced ? 44 : 0);
+  const scaled = Math.round((base * hudAppearance().fontSize) / 15);
+  const { display } = hudPlacement();
+  const screenCap = Math.max(HUD_MIN_HEIGHT, display.workArea.height - EDGE_GAP * 2);
+  if (mode === 'verbatim') {
+    return Math.min(screenCap, Math.max(scaled, Math.round(screenCap * 0.85)));
+  }
+  return Math.min(screenCap, scaled);
+}
+
+const HUD_CRASH_WINDOW_MS = 10_000;
+const HUD_MAX_AUTO_RECREATE = 3;
+const hudCrashTimestamps: number[] = [];
+let hudRecreateTimer: NodeJS.Timeout | undefined;
+
+function clearHudRecreateTimer() {
+  if (hudRecreateTimer) {
+    clearTimeout(hudRecreateTimer);
+    hudRecreateTimer = undefined;
+  }
+}
+
+function isHudAutoRecreateTripped(now = Date.now()): boolean {
+  while (hudCrashTimestamps.length > 0 && now - hudCrashTimestamps[0] > HUD_CRASH_WINDOW_MS) {
+    hudCrashTimestamps.shift();
+  }
+  return hudCrashTimestamps.length > HUD_MAX_AUTO_RECREATE;
+}
+
+function resetHudCrashBreaker() {
+  hudCrashTimestamps.length = 0;
+  clearHudRecreateTimer();
+}
+
+function createHud() {
+  if (quitting) return;
+  if (cardsHud && !cardsHud.isDestroyed()) return;
+  clearHudRecreateTimer();
+  const win = new BrowserWindow({
+    ...hudBounds(),
+    type: 'panel', // NSPanel: floats over full-screen apps
+    focusable: false, // never steals focus from PowerPoint, so the clicker keeps working
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    resizable: false,
+    fullscreenable: false, // prevent macOS from promoting this panel into its own black Fullscreen Space
+    maximizable: false,
+    minimizable: false,
+    hiddenInMissionControl: true,
+    skipTaskbar: true,
+    show: false,
+    acceptFirstMouse: true, // it is never focused, so the first press has to start a drag
+    webPreferences: {
+      preload,
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
+  });
+  cardsHud = win;
+  win.setContentProtection(stealth); // NSWindow.sharingType = .none
+  win.setAlwaysOnTop(true, 'screen-saver');
+  // skipTransformProcessType keeps the Dock icon, which the prep window needs.
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  win.setIgnoreMouseEvents(clickThrough);
+  void loadPage(win, 'hud', {}).catch((err) => {
+    if (!win.isDestroyed()) console.warn('[hud] loadPage failed:', err);
+  });
+  win.once('ready-to-show', () => applyVisibility());
+  win.webContents.on('did-finish-load', pushHudStatus);
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.warn(`[hud] renderer process gone (${details?.reason ?? 'unknown'}); destroying for recovery`);
+    if (cardsHud === win) {
+      cardsHud = null;
+      drag = null;
+      dragTarget = null;
+    }
+    if (!win.isDestroyed()) win.destroy();
+    const now = Date.now();
+    while (hudCrashTimestamps.length > 0 && now - hudCrashTimestamps[0] > HUD_CRASH_WINDOW_MS) {
+      hudCrashTimestamps.shift();
+    }
+    hudCrashTimestamps.push(now);
+    if (hudCrashTimestamps.length > HUD_MAX_AUTO_RECREATE) {
+      clearHudRecreateTimer();
+      console.warn(
+        `[hud] renderer crashed ${hudCrashTimestamps.length} times within ${HUD_CRASH_WINDOW_MS}ms; pausing auto-recreate until manually toggled`,
+      );
+      return;
+    }
+    if (!quitting && computeHudVisibility(miniCtrl, { mirrorFused }).cardsVisible) {
+      clearHudRecreateTimer();
+      const delayMs = 150 * 2 ** (hudCrashTimestamps.length - 1);
+      hudRecreateTimer = setTimeout(() => {
+        hudRecreateTimer = undefined;
+        if (!quitting && !cardsHud && computeHudVisibility(miniCtrl, { mirrorFused }).cardsVisible) {
+          createHud();
+        }
+      }, delayMs);
+      hudRecreateTimer.unref?.();
+    }
+  });
+  win.on('closed', () => {
+    if (cardsHud === win) {
+      cardsHud = null;
+      drag = null;
+      dragTarget = null;
+    }
+  });
+}
+
+function isCardsHudSender(sender: Electron.WebContents): boolean {
+  return cardsHud !== null && !cardsHud.isDestroyed() && cardsHud.webContents === sender;
+}
+
+function miniWorkArea(): Electron.Rectangle {
+  if (miniCustomPos) {
+    return screen.getDisplayMatching({
+      x: miniCustomPos.x,
+      y: miniCustomPos.y,
+      width: MINI_WIDTH,
+      height: miniHeight,
+    }).workArea;
+  }
+  return hudPlacement().display.workArea;
+}
+
+function miniBounds() {
+  const bounds = resolveMiniBounds(miniCustomPos, miniHeight, miniWorkArea());
+  if (miniCustomPos) {
+    miniCustomPos = { x: bounds.x, y: bounds.y };
+  }
+  return bounds;
+}
+
+function placeMiniWindow() {
+  if (!miniWindow || miniWindow.isDestroyed()) return;
+  miniWindow.setBounds(miniBounds());
+}
+
+const MINI_CRASH_WINDOW_MS = 10_000;
+const MINI_MAX_AUTO_RECREATE = 3;
+const miniCrashTimestamps: number[] = [];
+let miniRecreateTimer: NodeJS.Timeout | undefined;
+
+function clearMiniRecreateTimer() {
+  if (miniRecreateTimer) {
+    clearTimeout(miniRecreateTimer);
+    miniRecreateTimer = undefined;
+  }
+}
+
+function isMiniAutoRecreateTripped(now = Date.now()): boolean {
+  while (miniCrashTimestamps.length > 0 && now - miniCrashTimestamps[0] > MINI_CRASH_WINDOW_MS) {
+    miniCrashTimestamps.shift();
+  }
+  return miniCrashTimestamps.length > MINI_MAX_AUTO_RECREATE;
+}
+
+function resetMiniCrashBreaker() {
+  miniCrashTimestamps.length = 0;
+  clearMiniRecreateTimer();
+}
+
+function createMiniWindow() {
+  if (quitting) return;
+  if (miniWindow && !miniWindow.isDestroyed()) return;
+  clearMiniRecreateTimer();
+  const win = new BrowserWindow({
+    ...miniBounds(),
+    type: 'panel', // NSPanel: floats over full-screen PowerPoint and StagePlayer
+    focusable: false, // never steals keyboard focus from PowerPoint or StagePlayer
+    acceptFirstMouse: true, // clicks and drags work immediately without focusing
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: true,
+    resizable: false,
+    fullscreenable: false, // prevent macOS from promoting the mini panel into its own black Fullscreen Space
+    maximizable: false,
+    minimizable: false,
+    hiddenInMissionControl: true,
+    skipTaskbar: true,
+    show: false,
+    webPreferences: {
+      preload,
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
+  });
+  miniWindow = win;
+  win.setContentProtection(stealth);
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  void loadPage(win, 'mini').catch((err) => {
+    if (!win.isDestroyed()) console.warn('[mini] loadPage failed:', err);
+  });
+  win.once('ready-to-show', () => applyVisibility(true));
+  win.webContents.on('did-finish-load', () => {
+    sendTo(win, 'live-state', liveState());
+    sendTo(win, 'meeting-state', meeting.state());
+  });
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.warn(`[mini] renderer process gone (${details?.reason ?? 'unknown'}); destroying for recovery`);
+    if (miniWindow === win) {
+      miniWindow = null;
+      miniDrag = null;
+    }
+    if (!win.isDestroyed()) win.destroy();
+    const now = Date.now();
+    while (miniCrashTimestamps.length > 0 && now - miniCrashTimestamps[0] > MINI_CRASH_WINDOW_MS) {
+      miniCrashTimestamps.shift();
+    }
+    miniCrashTimestamps.push(now);
+    if (miniCrashTimestamps.length > MINI_MAX_AUTO_RECREATE) {
+      clearMiniRecreateTimer();
+      console.warn(
+        `[mini] renderer crashed ${miniCrashTimestamps.length} times within ${MINI_CRASH_WINDOW_MS}ms; restoring main window`,
+      );
+      if (!quitting) expandFromMini();
+      return;
+    }
+    if (!quitting && computeHudVisibility(miniCtrl, { mirrorFused }).miniVisible) {
+      clearMiniRecreateTimer();
+      const delayMs = 150 * 2 ** (miniCrashTimestamps.length - 1);
+      miniRecreateTimer = setTimeout(() => {
+        miniRecreateTimer = undefined;
+        if (!quitting && !miniWindow && computeHudVisibility(miniCtrl, { mirrorFused }).miniVisible) {
+          createMiniWindow();
+        }
+      }, delayMs);
+      miniRecreateTimer.unref?.();
+    }
+  });
+  win.on('closed', () => {
+    if (miniWindow === win) {
+      miniWindow = null;
+      miniDrag = null;
+    }
+  });
+}
+
+let prepHidePending = false;
+
+function hidePrepWindowSafely() {
+  const win = prepWindow;
+  if (!win || win.isDestroyed()) {
+    prepHidePending = false;
+    return;
+  }
+  if (process.platform === 'darwin' && win.isFullScreen()) {
+    // Hiding a macOS native fullscreen window directly leaves an orphaned black Fullscreen Space.
+    prepHidePending = true;
+    win.setFullScreen(false);
+    return;
+  }
+  prepHidePending = false;
+  win.hide();
+}
+
+function showPrepWindow() {
+  if (quitting) return;
+  prepHidePending = false;
+  if (prepWindow && !prepWindow.isDestroyed()) {
+    if (prepWindow.isMinimized()) prepWindow.restore();
+    prepWindow.show();
+    return;
+  }
+  const win = new BrowserWindow({
+    ...prepWindowBounds(),
+    title: 'Auro',
+    titleBarStyle: 'hiddenInset', // traffic lights sit in the sidebar, like the other desktop apps in this family
+    trafficLightPosition: { x: 18, y: 19 },
+    backgroundColor: '#fafafa',
+    webPreferences: {
+      preload,
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
+  });
+  prepWindow = win;
+  rememberPrepWindow(win);
+  void loadPage(win, 'prep').catch((err) => {
+    if (!win.isDestroyed()) console.warn('[prep] loadPage failed:', err);
+  });
+  win.webContents.on('did-finish-load', () => {
+    if (win.isDestroyed()) return;
+    sendTo(win, 'live-state', liveState());
+    sendTo(win, 'meeting-state', meeting.state());
+    sendTo(win, 'window-fullscreen', win.isFullScreen());
+  });
+  win.on('enter-full-screen', () => {
+    sendTo(win, 'window-fullscreen', true);
+  });
+  win.on('leave-full-screen', () => {
+    sendTo(win, 'window-fullscreen', false);
+    if (prepHidePending && prepWindow === win && !win.isDestroyed()) {
+      prepHidePending = false;
+      win.hide();
+      if (stage.active) {
+        stage.refocusIfActive();
+      }
+    }
+  });
+  win.on('blur', () => {
+    suspendShortcuts(false);
+  });
+  win.webContents.on('did-start-navigation', () => {
+    suspendShortcuts(false);
+  });
+  win.on('closed', () => {
+    suspendShortcuts(false);
+    if (prepWindow === win) {
+      prepHidePending = false;
+      prepWindow = null;
+    }
+  });
+}
+
+// Independent visibility for Prompt HUD (`cardsHud`) and Mini Controller (`miniWindow`).
+function applyVisibility(forceOrderFront = false) {
+  const vis = computeHudVisibility(miniCtrl, { mirrorFused });
+  if (
+    vis.cardsVisible &&
+    (!cardsHud || cardsHud.isDestroyed()) &&
+    !quitting &&
+    !hudRecreateTimer &&
+    !isHudAutoRecreateTripped()
+  ) {
+    createHud();
+  }
+  if (cardsHud && !cardsHud.isDestroyed()) {
+    if (vis.cardsVisible) {
+      if (forceOrderFront || !cardsHud.isVisible()) cardsHud.showInactive();
+    } else if (cardsHud.isVisible()) {
+      drag = null;
+      dragTarget = null;
+      cardsHud.hide();
+    }
+  }
+  if (
+    vis.miniVisible &&
+    (!miniWindow || miniWindow.isDestroyed()) &&
+    !quitting &&
+    !miniRecreateTimer &&
+    !isMiniAutoRecreateTripped()
+  ) {
+    createMiniWindow();
+  }
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    if (vis.miniVisible) {
+      if (forceOrderFront || !miniWindow.isVisible()) {
+        if (!miniDrag) placeMiniWindow();
+        miniWindow.showInactive();
+      }
+    } else if (miniWindow.isVisible()) {
+      miniDrag = null;
+      miniWindow.hide();
+    }
+  }
+}
+
+function raiseHuds() {
+  if (cardsHud && !cardsHud.isDestroyed()) {
+    cardsHud.setAlwaysOnTop(true, 'screen-saver');
+  }
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.setAlwaysOnTop(true, 'screen-saver');
+  }
+  applyVisibility(true);
+}
+
+function computeEffectivePpt(): PptState {
+  if (stage.active) return stage.pptState();
+  if (bridgePpt.kind === 'show') return bridgePpt;
+  if (prep.deck && isPdfPath(prep.deck.sourcePath) && prep.deck.slides.length > 0) {
+    const total = prep.deck.slides.length;
+    const slide = Math.max(1, Math.min(total, pdfSlide));
+    return { kind: 'edit', slide, total, name: prep.deck.name, path: prep.deck.sourcePath };
+  }
+  return bridgePpt;
+}
+
+function samePptState(a: PptState, b: PptState): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'none') return true;
+  if (a.kind === 'error' && b.kind === 'error') return a.message === b.message;
+  if ((a.kind === 'show' || a.kind === 'edit') && (b.kind === 'show' || b.kind === 'edit')) {
+    return a.slide === b.slide && a.total === b.total && a.name === b.name && a.path === b.path;
+  }
+  return false;
+}
+
+function syncEffectivePpt() {
+  if (quitting) return;
+  const next = computeEffectivePpt();
+  const stageActiveChanged = stage.active !== lastStageActive;
+  lastStageActive = stage.active;
+  if (samePptState(ppt, next)) {
+    if (stageActiveChanged) pushLiveState();
+    return;
+  }
+  const prevKind = ppt.kind;
+  ppt = next;
+  const prepVisible = Boolean(prepWindow && !prepWindow.isDestroyed() && prepWindow.isVisible());
+  const transition = applyPptKindTransition(miniCtrl, prevKind, next.kind, prepVisible, mirrorFused);
+  miniCtrl = transition.state;
+  if (transition.action === 'collapse') {
+    hidePrepWindowSafely();
+    if (!miniWindow || miniWindow.isDestroyed()) createMiniWindow();
+    applyVisibility(true);
+  } else if (transition.action === 'restore') {
+    applyVisibility();
+    showPrepWindow();
+  }
+  syncMeetingContext();
+  pacer.sync();
+  pushHudStatus();
+  pushLiveState();
+}
+
+// The prepared deck for what PowerPoint shows: the one open in the prep window if it is that, else the saved one.
+function currentDeck(): Deck | null {
+  const current = ppt.kind === 'show' || ppt.kind === 'edit' ? ppt : null;
+  if (current) return showsDeck(ppt, prep.deck) ? prep.deck : liveDeck;
+  return prep.deck ?? liveDeck;
+}
+
+function syncMeetingContext() {
+  const isPresenting = ppt.kind === 'show';
+  const current = ppt.kind === 'show' || ppt.kind === 'edit' ? ppt : null;
+  const candidateDeck = currentDeck();
+  const deck = current ? (showsDeck(ppt, candidateDeck) ? candidateDeck : null) : candidateDeck;
+  const slide = current && deck ? deck.slides.find((s) => s.index === current.slide) : undefined;
+  const terms: string[] = [];
+  if (deck?.name) terms.push(deck.name);
+  if (slide?.title) terms.push(slide.title);
+  for (const fact of slide?.cards?.guidance.keyFacts ?? []) terms.push(fact);
+  meeting.setPresentationContext({
+    isPresenting,
+    deckId: deck?.id ?? null,
+    deckName: deck?.name ?? (isPresenting && current ? current.name : null),
+    slideIndex: current && (isPresenting || deck) ? current.slide : null,
+    slideTerms: terms.slice(0, 24),
+    projectId: deck?.wikiId ?? null,
+  });
+}
+
+function hudStatus(): HudStatus {
+  const current = ppt.kind === 'show' || ppt.kind === 'edit' ? ppt : null;
+  const deck = currentDeck();
+  const slide = current && showsDeck(ppt, deck) ? deck?.slides.find((s) => s.index === current.slide) : undefined;
+  return {
+    stealth,
+    screen: hudScreen(),
+    dragTarget: drag ? dragTarget : null,
+    clickThrough,
+    mirrorFused,
+    appearance: hudAppearance(),
+    ppt,
+    mode,
+    following: follower.active,
+    deckName: deck?.name ?? null,
+    slide: slide ?? null,
+    pace: pacer.hud(),
+    paceSettings: paceSettings(),
+    shortcuts: shortcutBindings(),
+  };
+}
+
+// The microphone level goes to the Meeting Assistant page's level meter.
+function sendLevel(level: number) {
+  sendTo(prepWindow, 'meeting-level', level);
+}
+
+// Voice-follow for verbatim scripts is retired: display the full script directly instead.
+function followTarget(): FollowTarget | null {
+  if (meeting.state().recording?.mode === 'offline') return null;
+  return null;
+}
+
+let hudStatusQueued = false;
+function pushHudStatusNow() {
+  hudStatusQueued = false;
+  if (quitting) return;
+  follower.sync(followTarget());
+  sendTo(cardsHud, 'hud-status', hudStatus());
+}
+
+function pushHudStatus() {
+  if (quitting || hudStatusQueued) return;
+  hudStatusQueued = true;
+  queueMicrotask(pushHudStatusNow);
+}
+
+// The prep window's sidebar and the mini controller stay synced on live HUD & PPT state.
+function pushLiveState() {
+  const state = liveState();
+  sendTo(prepWindow, 'live-state', state);
+  sendTo(miniWindow, 'live-state', state);
+}
+
+function liveState(): LiveState {
+  return {
+    ppt,
+    mode,
+    mini: miniCtrl.miniOpen,
+    stageActive: stage.active,
+    hud: {
+      stealth,
+      hidden: miniCtrl.cardsHidden || mirrorFused,
+      userHidden: miniCtrl.cardsHidden,
+      recording: meeting.isRecording,
+      mirrorFused,
+      screen: hudScreen(),
+    },
+  };
+}
+
+function setCardsHidden(hidden: boolean) {
+  const prevCardsHidden = miniCtrl.cardsHidden;
+  miniCtrl = applySetCardsHidden(miniCtrl, hidden);
+  if (!miniCtrl.cardsHidden) {
+    resetHudCrashBreaker();
+  }
+  if (prevCardsHidden !== miniCtrl.cardsHidden) {
+    placeHuds();
+  }
+  applyVisibility();
+  pushHudStatus();
+  pushLiveState();
+}
+
+function collapseToMini() {
+  if (mirrorFused) {
+    prep.pushNotice('warning', '检测到屏幕镜像，为防投屏泄露已暂停浮窗与小窗');
+    pushLiveState();
+    return;
+  }
+  resetMiniCrashBreaker();
+  miniCtrl = applyManualCollapse(miniCtrl, ppt.kind);
+  hidePrepWindowSafely();
+  if (!miniWindow || miniWindow.isDestroyed()) createMiniWindow();
+  applyVisibility(true);
+  pushLiveState();
+}
+
+function expandFromMini() {
+  if (quitting) return;
+  resetMiniCrashBreaker();
+  miniCtrl = applyManualExpand(miniCtrl);
+  applyVisibility();
+  showPrepWindow();
+  prepWindow?.focus();
+  pushLiveState();
+}
+
+function setMode(next: CardMode) {
+  if (next !== 'guidance' && next !== 'verbatim') return;
+  mode = next;
+  hudHeight = Math.min(hudHeight, hudMaxHeight());
+  placeHuds();
+  pushHudStatus();
+  pushLiveState();
+}
+
+let displayCheckTimer: NodeJS.Timeout | undefined;
+let displayCheckSeq = 0;
+function onDisplaysChanged() {
+  if (quitting) return;
+  clearTimeout(displayCheckTimer);
+  const seq = ++displayCheckSeq;
+  // Optimistically hide stealth windows while probing multi-display mirror state so HUD never flashes on a mirrored projector.
+  if (mirrorFuseEnabled && !mirrorFused && screen.getAllDisplays().length > 1) {
+    if (cardsHud && !cardsHud.isDestroyed() && cardsHud.isVisible()) cardsHud.hide();
+    if (miniWindow && !miniWindow.isDestroyed() && miniWindow.isVisible()) miniWindow.hide();
+  }
+  displayCheckTimer = setTimeout(() => {
+    void (async () => {
+      try {
+        if (quitting || seq !== displayCheckSeq) return;
+        placeHuds();
+        if (!miniDrag) placeMiniWindow();
+        const displaysNow = screen.getAllDisplays();
+        const suspectMirrored = hasOverlappingDisplayBounds(displaysNow);
+        const probe = mirrorFuseEnabled
+          ? await probeDisplayMirroring().catch((): DisplayMirrorProbe => 'unknown')
+          : 'extended';
+        if (quitting || seq !== displayCheckSeq) return;
+        const prevMirrorFused = mirrorFused;
+        mirrorFused = resolveMirrorFuseState(mirrorFuseEnabled, mirrorFused, probe, suspectMirrored);
+        console.log(`[display] ${Date.now()} probe=${probe} mirrorFused=${mirrorFused} bounds=${JSON.stringify(hudBounds())}`);
+        applyVisibility();
+        if (!prevMirrorFused && mirrorFused) {
+          prep.pushNotice('warning', '检测到屏幕镜像，已自动隐藏提词浮窗与放映小窗以防投屏泄露');
+          try {
+            if (typeof Notification?.isSupported === 'function' && Notification.isSupported()) {
+              new Notification({
+                title: 'Auro 已启用镜像防泄露保护',
+                body: '检测到屏幕镜像，已自动隐藏提词浮窗与放映小窗',
+                silent: true,
+              }).show();
+            }
+          } catch {
+            // Notification delivery is best-effort
+          }
+        }
+        pushHudStatus();
+        pushLiveState();
+      } catch (err) {
+        console.warn('[display] check failed:', err);
+      }
+    })();
+  }, 300);
+}
+
+let shortcutsSuspended = false;
+
+function shortcutHandlers(): Record<ShortcutActionId, () => void | Promise<void>> {
+  return {
+    'hud.modeGuidance': () => setMode('guidance'),
+    'hud.modeVerbatim': () => setMode('verbatim'),
+    'hud.scrollUp': () => {
+      if (cardsHud && !cardsHud.isDestroyed()) sendTo(cardsHud, 'hud-scroll', -160);
+    },
+    'hud.scrollDown': () => {
+      if (cardsHud && !cardsHud.isDestroyed()) sendTo(cardsHud, 'hud-scroll', 160);
+    },
+    'qa.toggle': async () => {
+      await meeting.toggleRecording();
+      pushLiveState();
+    },
+    'hud.toggle': () => {
+      miniCtrl = applyPanicToggleHuds(miniCtrl);
+      if (!miniCtrl.cardsHidden) {
+        resetHudCrashBreaker();
+      }
+      placeHuds();
+      applyVisibility();
+      pushHudStatus();
+      pushLiveState();
+    },
+    'hud.dragToggle': () => {
+      if (drag) onHudDrag('end'); // locked mid-drag: land where it is heading
+      clickThrough = !clickThrough;
+      if (cardsHud && !cardsHud.isDestroyed()) cardsHud.setIgnoreMouseEvents(clickThrough);
+      pushHudStatus();
+    },
+    'pace.toggle': () => pacer.toggle(),
+  };
+}
+
+function registerShortcuts(): ShortcutStatusMap {
+  globalShortcut.unregisterAll();
+  if (quitting) {
+    const disabled = createDefaultShortcutStatus();
+    setShortcutStatus(disabled);
+    return disabled;
+  }
+  const bindings = shortcutBindings();
+  const handlers = shortcutHandlers();
+  const status = createDefaultShortcutStatus();
+  for (const id of SHORTCUT_ACTION_IDS) {
+    const accelerator = bindings[id];
+    if (!accelerator) {
+      status[id] = 'disabled';
+      continue;
+    }
+    let ok = false;
+    try {
+      ok = globalShortcut.register(accelerator, () => {
+        void Promise.resolve()
+          .then(() => handlers[id]())
+          .catch((err) => {
+            console.error(`[shortcuts] handler ${id} failed:`, err);
+          });
+      });
+    } catch {
+      ok = false;
+    }
+    status[id] = ok ? 'ok' : 'conflict';
+    if (!ok) {
+      console.warn(`[shortcuts] failed to register ${id} (${accelerator}) — may be occupied by macOS or another app`);
+    }
+  }
+  setShortcutStatus(status);
+  return status;
+}
+
+function suspendShortcuts(active: boolean) {
+  if (quitting && !active) return;
+  if (shortcutsSuspended === active) return;
+  shortcutsSuspended = active;
+  if (active) {
+    globalShortcut.unregisterAll();
+  } else {
+    registerShortcuts();
+    prep.settingsChanged();
+  }
+}
+
+// ⌥⌘M unlocked: the window follows the pointer, then snaps to the middle of the nearest edge when let go.
+let drag: { pointer: { x: number; y: number }; window: { x: number; y: number }; screenId: number } | null = null;
+let dragTarget: string | null = null;
+
+// The pointer is read here rather than from the page, whose screen coordinates lag behind the moving window.
+function onHudDrag(phase: 'start' | 'move' | 'end') {
+  const win = cardsHud;
+  if (!win || win.isDestroyed() || clickThrough) return;
+  const { x, y } = screen.getCursorScreenPoint();
+  if (phase === 'start') {
+    if (drag) return;
+    const [wx, wy] = win.getPosition();
+    drag = { pointer: { x, y }, window: { x: wx, y: wy }, screenId: hudPlacement().display.id };
+    return;
+  }
+  if (!drag) return;
+  if (phase === 'move') {
+    win.setPosition(Math.round(drag.window.x + x - drag.pointer.x), Math.round(drag.window.y + y - drag.pointer.y));
+    const { display, dock } = dragLanding();
+    const target = `${screenName(display)}${DOCK_NAMES[dock]}`;
+    if (target !== dragTarget) {
+      dragTarget = target;
+      pushHudStatus();
+    }
+    return;
+  }
+  const { display, dock } = dragLanding();
+  drag = null;
+  dragTarget = null;
+  landHud(display, dock);
+}
+
+function onMiniDrag(phase: 'start' | 'move' | 'end') {
+  if (!miniWindow || miniWindow.isDestroyed()) return;
+  const cursor = screen.getCursorScreenPoint();
+  if (phase === 'start') {
+    const [wx, wy] = miniWindow.getPosition();
+    miniDrag = { pointer: cursor, window: { x: wx, y: wy } };
+    return;
+  }
+  if (!miniDrag) return;
+  const workArea = screen.getDisplayNearestPoint(cursor).workArea;
+  const bounds = dragMiniBounds(miniDrag, cursor, miniHeight, workArea);
+  miniCustomPos = { x: bounds.x, y: bounds.y };
+  miniWindow.setBounds(bounds);
+  if (phase === 'end') {
+    miniDrag = null;
+  }
+}
+
+type IpcSenderPolicy = 'prep' | 'prep-or-mini' | 'stage' | 'any-app';
+
+function isPrepSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
+  return Boolean(prepWindow && !prepWindow.isDestroyed() && event.sender === prepWindow.webContents && isTrustedAppFrame(event.senderFrame));
+}
+
+function isMiniSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
+  return Boolean(miniWindow && !miniWindow.isDestroyed() && event.sender === miniWindow.webContents && isTrustedAppFrame(event.senderFrame));
+}
+
+function isCardsHudEvent(event: Electron.IpcMainEvent): boolean {
+  return isCardsHudSender(event.sender) && isTrustedAppFrame(event.senderFrame);
+}
+
+function isStageEvent(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
+  return stage.isStageSender(event.sender) && isTrustedAppFrame(event.senderFrame);
+}
+
+function isStageCloseEvent(event: Electron.IpcMainEvent): boolean {
+  return isStageEvent(event) || isPrepSender(event) || isMiniSender(event);
+}
+
+function isFollowerEvent(event: Electron.IpcMainEvent): boolean {
+  return follower.isListener(event.sender) && isTrustedAppFrame(event.senderFrame);
+}
+
+function isMeetingListenerEvent(event: Electron.IpcMainEvent): boolean {
+  return meeting.isListener(event.sender) && isTrustedAppFrame(event.senderFrame);
+}
+
+function assertIpcSender(event: Electron.IpcMainInvokeEvent, policy: IpcSenderPolicy, channel: string): void {
+  if (!isTrustedAppFrame(event.senderFrame)) {
+    console.warn(`[security] blocked IPC ${channel} from untrusted frame: ${event.senderFrame?.url ?? 'unknown'}`);
+    throw new Error(`Unauthorized IPC frame for ${channel}`);
+  }
+  const allowed =
+    policy === 'prep'
+      ? isPrepSender(event)
+      : policy === 'prep-or-mini'
+        ? isPrepSender(event) || isMiniSender(event)
+        : policy === 'stage'
+          ? isStageEvent(event)
+          : isKnownAppWebContents(event.sender);
+  if (!allowed) {
+    console.warn(`[security] blocked IPC ${channel} from unauthorized window`);
+    throw new Error(`Unauthorized IPC sender for ${channel}`);
+  }
+}
+
+function handleIpc<Args extends unknown[], R>(
+  policy: IpcSenderPolicy,
+  channel: string,
+  handler: (event: Electron.IpcMainInvokeEvent, ...args: Args) => R,
+): void {
+  ipcMain.handle(channel, (event, ...args) => {
+    assertIpcSender(event, policy, channel);
+    return handler(event, ...(args as Args));
+  });
+}
+
+function sanitizeDialogFilename(raw: string | undefined | null, fallback: string): string {
+  const cleaned = (raw || '')
+    .replace(/[\\/:*?"<>|\x00-\x1f]+/g, '-')
+    .replace(/^\.+/, '')
+    .trim();
+  return cleaned || fallback;
+}
+
+function registerIpc() {
+  ipcMain.on('hud:resize', (event, height: number) => {
+    if (!isCardsHudEvent(event)) return;
+    if (typeof height !== 'number' || !Number.isFinite(height)) return;
+    hudHeight = Math.max(HUD_MIN_HEIGHT, Math.min(hudMaxHeight(), Math.ceil(height)));
+    placeHuds();
+  });
+  ipcMain.on('hud:drag', (event, phase: 'start' | 'move' | 'end') => {
+    if (isCardsHudEvent(event)) onHudDrag(phase);
+  });
+  ipcMain.on('mini:resize', (event, height: number) => {
+    if (!isMiniSender(event)) return;
+    if (typeof height !== 'number' || !Number.isFinite(height)) return;
+    const next = clampMiniHeight(height, miniHeight);
+    if (next === miniHeight) return;
+    miniHeight = next;
+    if (miniDrag) {
+      const cursor = screen.getCursorScreenPoint();
+      const workArea = screen.getDisplayNearestPoint(cursor).workArea;
+      const bounds = dragMiniBounds(miniDrag, cursor, miniHeight, workArea);
+      miniCustomPos = { x: bounds.x, y: bounds.y };
+      miniWindow!.setBounds(bounds);
+    } else {
+      placeMiniWindow();
+    }
+  });
+  ipcMain.on('mini:drag', (event, phase: 'start' | 'move' | 'end') => {
+    if (!isMiniSender(event)) return;
+    onMiniDrag(phase);
+  });
+  handleIpc('prep-or-mini', 'prep:get-state', () => prep.state());
+  handleIpc('prep', 'prep:refresh-presentations', () => prep.refreshPresentations());
+  handleIpc('prep', 'prep:list-decks', () => listDecks());
+  handleIpc('prep', 'prep:open-deck', (_event, id: string) => prep.openDeck(id));
+  handleIpc('prep', 'prep:choose-file', async () => {
+    const options: Electron.OpenDialogOptions = {
+      title: '选择演示文稿',
+      buttonLabel: '选择',
+      properties: ['openFile'],
+      filters: [{ name: '演示文稿 (.pptx, .pdf)', extensions: ['pptx', 'pdf'] }],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    return result.canceled ? null : result.filePaths[0];
+  });
+  ipcMain.on('prep:select-slide', (event, index: number) => {
+    if (!isPrepSender(event)) return;
+    if (typeof index === 'number' && Number.isFinite(index)) {
+      pdfSlide = Math.max(1, Math.round(index));
+      syncEffectivePpt();
+    }
+  });
+  handleIpc('prep', 'prep:open-in-powerpoint', async (_event, sourcePath: string) => {
+    await openInPowerPoint(sourcePath);
+    await prep.refreshPresentations();
+  });
+  handleIpc(
+    'prep',
+    'prep:start-slideshow',
+    async (_event, sourcePath: string, slide?: number, options?: { player?: 'stage' | 'powerpoint' }) => {
+      const preferPowerPoint = options?.player === 'powerpoint';
+      if (!preferPowerPoint) {
+        const seq = ++deckLookupSeq;
+        const deck =
+          prep.deck && samePresentation(prep.deck.sourcePath, sourcePath)
+            ? prep.deck
+            : await findDeckFor(path.basename(sourcePath), sourcePath);
+        if (canPresentInStage(sourcePath, deck)) {
+          if (seq === deckLookupSeq) setLiveDeck(deck ?? null, false);
+          mode = 'verbatim';
+          await stage.start(sourcePath, deck, slide ?? 1);
+          pushHudStatus();
+          pushLiveState();
+          return;
+        }
+      }
+      stage.close();
+      await startSlideShow(sourcePath, slide, screen.getAllDisplays().length > 1);
+      await prep.refreshPresentations();
+    },
+  );
+  handleIpc('prep', 'prep:delete-deck', async (_event, id: string) => {
+    pacer.forget(id);
+    stage.closeIfMatching({ deckId: id });
+    const ok = await prep.deleteDeck(id);
+    // The floating window may be showing that deck's cards and timing it.
+    if (ok && liveDeck?.id === id) setLiveDeck(null);
+    if (ok) {
+      deckScript.onDeckDeleted(id);
+      pacer.forget(id);
+      syncEffectivePpt();
+      syncMeetingContext();
+      pacer.sync();
+      pushHudStatus();
+    }
+    return ok;
+  });
+  handleIpc(
+    'prep',
+    'prep:prepare',
+    (_event, sourcePath: string, talkSec: number, qaSec: number, wikiId?: string, options?: DeckPrepareOptions) =>
+      prep.prepare(sourcePath, talkSec, qaSec, wikiId, options),
+  );
+  handleIpc('prep', 'prep:sync', (_event, pictures: boolean) => prep.sync(pictures !== false));
+  handleIpc('prep', 'prep:regenerate-slide', (_event, index: number, instruction: string) => prep.regenerateSlide(index, instruction));
+  handleIpc('prep', 'prep:stop', () => deckScript.stop());
+  handleIpc('prep', 'prep:update-cards', (_event, index: number, cards: SlideCards, expectedDeckId?: string) =>
+    prep.updateCards(index, cards, expectedDeckId),
+  );
+  handleIpc('prep', 'prep:generate-trims', () => prep.generateTrims());
+  handleIpc('prep', 'prep:set-trim', (_event, index: number, trim: SlideTrim, expectedDeckId?: string) =>
+    prep.setTrim(index, trim, expectedDeckId),
+  );
+  handleIpc('prep', 'prep:read-pdf', (_event, id?: string) => prep.readPdf(id));
+  handleIpc('prep', 'prep:set-timing', (_event, talkSec: number, qaSec: number, fresh?: boolean) => prep.setTiming(talkSec, qaSec, fresh));
+  handleIpc('prep', 'prep:rewrite-scripts', (_event, indices?: number[]) => prep.rewriteScripts(indices));
+  handleIpc('prep', 'prep:apply-rehearsal', (_event, id: string | null) => prep.applyRehearsal(id));
+  handleIpc('prep', 'prep:script-state', () => deckScript.getState());
+  handleIpc('prep', 'prep:send-script-chat', (_event, params: DeckScriptSendChatParams) => deckScript.sendChat(params));
+  handleIpc('prep', 'prep:interject-script-chat', (_event, params: DeckScriptInterjectParams) => deckScript.interject(params));
+  handleIpc('prep', 'prep:stop-script-chat', () => deckScript.stop());
+  handleIpc('prep', 'prep:new-script-session', (_event, title?: string) => deckScript.createChatSession(title));
+  handleIpc('prep', 'prep:switch-script-session', (_event, sessionId: string) => deckScript.switchChatSession(sessionId));
+  handleIpc('prep', 'prep:delete-script-session', (_event, sessionId: string) => deckScript.deleteChatSession(sessionId));
+  handleIpc('prep', 'prep:undo-script-turn', (_event, messageId: string) => deckScript.undoTurn(messageId));
+  handleIpc('prep', 'prep:get-script-revision', (_event, slideId: string, revisionId: string) =>
+    deckScript.getScriptRevision(slideId, revisionId),
+  );
+  handleIpc('prep', 'prep:restore-script-revision', (_event, slideId: string, revisionId: string) =>
+    deckScript.restoreScriptRevision(slideId, revisionId),
+  );
+  handleIpc(
+    'prep',
+    'prep:rewrite-slide-cards',
+    (_event, slideIndex: number, action: StudioScriptRewriteAction, customInstruction?: string) =>
+      deckScript.rewriteSlideCards(slideIndex, action, customInstruction),
+  );
+  handleIpc('prep', 'prep:generate-deck-scripts', (_event, opts?: StudioGenerateScriptsOptions) =>
+    deckScript.generateDeckScripts(opts),
+  );
+  handleIpc('prep', 'rehearsal:list', (_event, deckId: string) => (isSafeDeckId(deckId) ? listRehearsals(deckId) : []));
+  handleIpc('prep', 'rehearsal:delete', (_event, deckId: string, id: string) => isSafeDeckId(deckId) && removeRehearsal(deckId, id));
+  handleIpc('prep', 'prep:set-budget', (_event, index: number, budgetSec: number | null, expectedDeckId?: string) =>
+    prep.setBudget(index, budgetSec, expectedDeckId),
+  );
+  handleIpc('prep', 'prep:set-brief', (_event, brief: DeckBrief) => prep.setBrief(brief));
+  handleIpc('prep', 'prep:set-wiki', (_event, wikiId: string | null) => prep.setDeckWiki(wikiId));
+  handleIpc('prep', 'prep:assign-deck-wiki', (_event, deckId: string, wikiId: string | null) =>
+    prep.assignDeckWiki(deckId, wikiId),
+  );
+  handleIpc('prep', 'prep:choose-brief-files', async () => {
+    const options: Electron.OpenDialogOptions = {
+      title: '导入项目背景资料',
+      buttonLabel: '导入',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '项目文档与资料', extensions: BRIEF_EXTENSIONS }],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    return result.canceled ? [] : prep.readBriefFiles(result.filePaths);
+  });
+
+  handleIpc('prep', 'pace:get', () => pacer.state());
+  handleIpc('prep', 'pace:toggle', () => pacer.toggle());
+  handleIpc('prep', 'pace:advance', () => pacer.advance());
+  handleIpc('prep', 'pace:reset', () => pacer.reset());
+
+  handleIpc('prep-or-mini', 'live:get', () => liveState());
+  handleIpc('prep-or-mini', 'live:set-mode', (_event, next: CardMode) => setMode(next));
+  handleIpc('prep-or-mini', 'live:set-hud-hidden', (_event, hidden: boolean) => setCardsHidden(Boolean(hidden)));
+  handleIpc('prep', 'live:collapse-mini', () => collapseToMini());
+  handleIpc('prep-or-mini', 'live:expand-mini', () => expandFromMini());
+  handleIpc('prep-or-mini', 'clipboard:write-text', (_event, text: string) => {
+    if (typeof text !== 'string') throw new Error('Clipboard text must be a string');
+    clipboard.writeText(text);
+  });
+  handleIpc('prep', 'shell:open-external', async (_event, rawUrl: string): Promise<boolean> => {
+    const safeUrl = parseAllowedExternalUrl(rawUrl);
+    if (!safeUrl) {
+      console.warn('[security] blocked shell:open-external for disallowed URL');
+      return false;
+    }
+    await shell.openExternal(safeUrl);
+    return true;
+  });
+
+  // The hidden recorder windows: Follower (?follow=1) and MeetingService (?mode=online|offline).
+  ipcMain.on('listen:voice', (event, mic: boolean, system: boolean) => {
+    if (isFollowerEvent(event)) follower.onVoice(mic);
+    if (isMeetingListenerEvent(event)) meeting.onVoice(mic, system);
+  });
+  ipcMain.on('listen:error', (event, message: string) => {
+    if (isFollowerEvent(event)) follower.onListenerError(message);
+    if (isMeetingListenerEvent(event)) meeting.onListenerError(message);
+  });
+  ipcMain.on('listen:clip', (event, clip: AudioClip) => {
+    if (isFollowerEvent(event)) follower.onClip(clip);
+    if (isMeetingListenerEvent(event)) meeting.onClip(clip);
+  });
+  ipcMain.on('listen:ready', (event) => {
+    if (isFollowerEvent(event)) follower.onListenerReady();
+    if (isMeetingListenerEvent(event)) meeting.onListenerReady();
+  });
+  ipcMain.on('listen:system-audio', (event, problem: string | null) => isMeetingListenerEvent(event) && meeting.onSystemAudio(problem));
+  ipcMain.on('listen:level', (event, level: number) => isMeetingListenerEvent(event) && sendLevel(level));
+  ipcMain.on('listen:pcm', (event, chunk: PcmChunkPayload) => isMeetingListenerEvent(event) && meeting.onPcmChunk(chunk));
+
+  // 会议助手 (Meeting Assistant & Project Memory)
+  handleIpc('prep-or-mini', 'meeting:get-state', () => meeting.state());
+  handleIpc('prep', 'meeting:open', (_event, id: string | null) => meeting.openMeeting(id));
+  handleIpc('prep-or-mini', 'meeting:start', (_event, opts: { mode: 'online' | 'offline'; projectId?: string | null; title?: string }) =>
+    meeting.startRecording(opts),
+  );
+  handleIpc('prep-or-mini', 'meeting:stop', () => meeting.stopRecording());
+  handleIpc('prep', 'meeting:toggle', (_event, opts?: { mode?: 'online' | 'offline'; projectId?: string | null; title?: string }) =>
+    meeting.toggleRecording(opts),
+  );
+  handleIpc('prep', 'meeting:bookmark', (_event, note?: string) => meeting.addBookmark(note));
+  handleIpc('prep', 'meeting:choose-import', async (_event, opts?: { projectId?: string | null }) => {
+    const exts = [...SUPPORTED_IMPORT_AUDIO_EXTS].map((e) => e.replace(/^\./, ''));
+    const options: Electron.OpenDialogOptions = {
+      title: '导入会议录音文件',
+      buttonLabel: '导入并转写',
+      properties: ['openFile'],
+      filters: [{ name: '音频文件', extensions: exts }],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || !result.filePaths[0]) return null;
+    return meeting.importAudioFile(result.filePaths[0], { projectId: opts?.projectId ?? null });
+  });
+  handleIpc('prep', 'meeting:import', (_event, filePath: string, opts?: { projectId?: string | null; title?: string }) =>
+    meeting.importAudioFile(filePath, opts),
+  );
+  handleIpc('prep', 'meeting:retranscribe', (_event, meetingId: string, options?: { onlyFailed?: boolean }) =>
+    meeting.retranscribe(meetingId, options),
+  );
+  handleIpc('prep', 'meeting:reprocess', (_event, meetingId: string) => meeting.reprocess(meetingId));
+  handleIpc('prep', 'meeting:update-meta', (_event, meetingId: string, patch: { title?: string; projectId?: string | null }) =>
+    meeting.updateMeta(meetingId, patch),
+  );
+  handleIpc('prep', 'meeting:update-candidate', (_event, meetingId: string, candidateId: string, patch: Partial<MemoryCandidate>) =>
+    meeting.updateCandidate(meetingId, candidateId, patch),
+  );
+  handleIpc('prep', 'meeting:commit-memories', (_event, meetingId: string, payload: { projectId: string; candidateIds: string[] }) =>
+    meeting.commitMemories(meetingId, payload),
+  );
+  handleIpc('prep', 'meeting:delete', (_event, meetingId: string) => meeting.deleteMeeting(meetingId));
+  handleIpc('prep', 'meeting:export-markdown', async (_event, meetingId: string) => {
+    const target = meeting.state().activeMeeting?.id === meetingId ? meeting.state().activeMeeting : await meeting.openMeeting(meetingId);
+    if (!target) return null;
+    return meeting.exportMarkdown(target);
+  });
+
+  // The settings page records a few seconds and checks the transcription settings with them.
+  handleIpc('prep', 'coach:test-clip', async (_event, clip: AudioClip) => {
+    const rawPcm: unknown = clip && typeof clip === 'object' ? (clip as unknown as Record<string, unknown>).pcm : null;
+    if (
+      !clip ||
+      typeof clip !== 'object' ||
+      !(rawPcm instanceof ArrayBuffer || ArrayBuffer.isView(rawPcm)) ||
+      typeof clip.sampleRate !== 'number' ||
+      !Number.isFinite(clip.sampleRate) ||
+      clip.sampleRate < 8000 ||
+      clip.sampleRate > 192000
+    ) {
+      throw new Error('录音测试片段格式无效');
+    }
+    const pcmBuf: ArrayBuffer =
+      rawPcm instanceof ArrayBuffer
+        ? rawPcm
+        : (rawPcm.buffer.slice(rawPcm.byteOffset, rawPcm.byteOffset + rawPcm.byteLength) as ArrayBuffer);
+    if (pcmBuf.byteLength === 0 || pcmBuf.byteLength > 20 * 1024 * 1024) {
+      throw new Error('录音测试片段长度异常');
+    }
+    const started = Date.now();
+    const text = await transcribe(encodeWav(pcmBuf, clip.sampleRate), { terms: [], previous: '' });
+    return { text, ms: Date.now() - started };
+  });
+
+  handleIpc('prep', 'shortcuts:set-recording', (_event, active: boolean) => {
+    suspendShortcuts(Boolean(active));
+  });
+
+  handleIpc('prep', 'settings:update', async (_event, patch: SettingsPatch) => {
+    await updateSettings(patch);
+    if (patch.shortcuts) {
+      shortcutsSuspended = false;
+      registerShortcuts();
+    }
+    prep.settingsChanged();
+    if (patch.coach || patch.pace || patch.llm || patch.shortcuts) pushHudStatus();
+    if (patch.hud) {
+      placeHuds();
+      if (!miniDrag) placeMiniWindow();
+      pushHudStatus();
+      pushLiveState();
+    }
+  });
+  handleIpc('any-app', 'window:is-fullscreen', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    return win && !win.isDestroyed() ? win.isFullScreen() : false;
+  });
+  // A key or endpoint typed into the form can be checked before it is saved.
+  handleIpc('prep', 'settings:list-models', (_event, check?: string | LlmCheckOptions) =>
+    listModels(typeof check === 'string' ? { apiKey: check } : check),
+  );
+  handleIpc('prep', 'settings:ping-model', (_event, model: string, check?: string | LlmCheckOptions) =>
+    pingModel(model, typeof check === 'string' ? { apiKey: check } : check),
+  );
+  handleIpc(
+    'prep',
+    'settings:test-image-gen',
+    (
+      _event,
+      opts?: {
+        provider?: ImageGenProvider;
+        codexBin?: string;
+        geminiModel?: string;
+        openaiBaseUrl?: string;
+        openaiModel?: string;
+        apiKey?: string;
+      },
+    ) => testImageGenChannel(opts),
+  );
+  handleIpc(
+    'prep',
+    'settings:test-tts',
+    (
+      _event,
+      opts?: {
+        provider?: import('./types').TtsProvider;
+        model?: string;
+        baseUrl?: string;
+        voice?: string;
+        apiKey?: string;
+      },
+    ) => testTtsChannel(opts),
+  );
+  handleIpc('prep', 'tts:list-voices', (_event, provider?: import('./types').TtsProvider) => listTtsVoices(provider));
+  handleIpc('prep', 'tts:synthesize', (_event, req: import('./types').TtsSynthesizeRequest) =>
+    synthesizeScriptSpeech(req),
+  );
+  const dataManagerOpts = (): DataManagerOptions => ({
+    guards: {
+      meetingsBusy: () => meeting.isBusy,
+      decksBusy: () => prep.isRunning || deckScript.isBusy,
+      studioBusy: () => studio.isBusy,
+      wikisBusy: () => wiki.isBusy,
+    },
+    hooks: {
+      onMeetingsChanged: () => meeting.reloadAfterStorageCleanup(),
+      onDecksChanged: async () => {
+        stage.close();
+        const idsToForget = new Set<string>();
+        if (liveDeck?.id) idsToForget.add(liveDeck.id);
+        if (prep.deck?.id) idsToForget.add(prep.deck.id);
+        if (pacer.boundDeckId) idsToForget.add(pacer.boundDeckId);
+        for (const id of idsToForget) {
+          pacer.forget(id);
+        }
+        if (liveDeck) {
+          setLiveDeck(null);
+        }
+        await prep.reloadAfterStorageCleanup();
+        deckScript.reloadAfterStorageCleanup();
+        syncEffectivePpt();
+        syncMeetingContext();
+        pacer.sync();
+        pushHudStatus();
+        pushLiveState();
+      },
+      onStudioChanged: () => studio.reloadAfterStorageCleanup(),
+      onWikisChanged: () => wiki.reloadAfterStorageCleanup(),
+      onCustomStylesChanged: async () => {
+        invalidateStyleCache();
+        await studio.reloadAfterStorageCleanup();
+      },
+    },
+  });
+  handleIpc('prep', 'data:get-storage', () => getStorageOverview(dataManagerOpts()));
+  handleIpc('prep', 'data:clear-storage', (_event, category: import('./types').StorageCleanupCategory | 'allCaches') =>
+    clearStorageCategory(category, dataManagerOpts()),
+  );
+  handleIpc('prep', 'data:open-dir', () => openAppDataDirectory());
+  handleIpc(
+    'prep',
+    'settings:test-studio-agent',
+    (
+      _event,
+      opts?: {
+        engine?: StudioAgentEngine;
+        cliBin?: string;
+        codexModel?: string;
+        codexEffort?: '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+        claudeBin?: string;
+        claudeModel?: string;
+        agyBin?: string;
+        agyModel?: string;
+        agyEffort?: '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+      },
+    ) => testStudioAgentChannel(opts),
+  );
+  handleIpc(
+    'prep',
+    'settings:list-studio-agent-models',
+    (
+      _event,
+      opts?: {
+        engine?: StudioAgentEngine;
+        cliBin?: string;
+        agyBin?: string;
+      },
+    ) => listStudioAgentModels(opts),
+  );
+
+  // Built-in fullscreen stage player IPC.
+  handleIpc('stage', 'stage:get-state', () => stage.stageState());
+  handleIpc('stage', 'stage:read-pdf', () => stage.readPdf());
+  ipcMain.on('stage:goto', (event, slide: number) => isStageEvent(event) && stage.goTo(slide));
+  ipcMain.on('stage:step', (event, delta: number) => isStageEvent(event) && stage.step(delta));
+  ipcMain.on('stage:close', (event) => isStageCloseEvent(event) && stage.close());
+
+  // PPT 创作坊 (HTML Deck Studio) IPC.
+  handleIpc('prep', 'studio:get-state', () => studio.state());
+  handleIpc('prep', 'studio:pick-hub-files', async (_event, kind: 'any' | 'doc' | 'image' | 'video') => {
+    const options: Electron.OpenDialogOptions = {
+      title:
+        kind === 'image'
+          ? '添加参考图片或品牌标识'
+          : kind === 'video'
+            ? '添加演示视频（支持 MP4 / WebM / MOV / M4V）'
+            : kind === 'doc'
+              ? '添加汇报参考文档'
+              : '添加参考文档、图片或演示视频',
+      buttonLabel: '添加',
+      properties: ['openFile', 'multiSelections'],
+      filters:
+        kind === 'image'
+          ? [{ name: '图片与标识 (.png, .jpg, .webp, .gif, .svg, .avif)', extensions: HUB_IMAGE_EXTENSIONS }]
+          : kind === 'video'
+            ? [{ name: '演示视频 (.mp4, .webm, .mov, .m4v)', extensions: HUB_VIDEO_EXTENSIONS }]
+            : kind === 'doc'
+              ? [{ name: '方案文档与资料 (.pdf, .docx, .md, .html, .csv, .json, .txt)', extensions: HUB_DOC_EXTENSIONS }]
+              : [
+                  { name: '全部支持的文件（文档 / 图片 / 视频）', extensions: HUB_ALL_EXTENSIONS },
+                  { name: '参考文档 (.pdf, .docx, .md, .html, .csv, .json, .txt)', extensions: HUB_DOC_EXTENSIONS },
+                  { name: '图片与标识 (.png, .jpg, .webp, .gif, .svg, .avif)', extensions: HUB_IMAGE_EXTENSIONS },
+                  { name: '演示视频 (.mp4, .webm, .mov, .m4v)', extensions: HUB_VIDEO_EXTENSIONS },
+                ],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return [];
+    return studio.inspectHubPaths(result.filePaths);
+  });
+  handleIpc('prep', 'studio:inspect-hub-paths', (_event, filePaths: string[]) => studio.inspectHubPaths(filePaths));
+  handleIpc('prep', 'studio:start-from-hub', (_event, params: StudioStartFromHubParams) => studio.startFromHub(params));
+  handleIpc(
+    'prep',
+    'studio:choose-import-pptx',
+    async (
+      _event,
+      opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean },
+    ) => {
+      const options: Electron.OpenDialogOptions = {
+        title: '选择要翻新的 PPTX 演示文稿',
+        buttonLabel: '导入翻新',
+        properties: ['openFile'],
+        filters: [{ name: 'PowerPoint 演示文稿 (.pptx)', extensions: ['pptx'] }],
+      };
+      const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+      if (result.canceled || !result.filePaths[0]) return null;
+      return studio.importPptxForRedesign(result.filePaths[0], opts);
+    },
+  );
+  handleIpc(
+    'prep',
+    'studio:import-pptx',
+    (
+      _event,
+      pptxPath: string,
+      opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean },
+    ) => studio.importPptxForRedesign(pptxPath, opts),
+  );
+  handleIpc('prep', 'studio:rename-project', (_event, id: string, title: string) => studio.renameProject(id, title));
+  handleIpc('prep', 'studio:start-project-show', async (_event, id: string, fromSlide?: number) => {
+    let project: StudioProject | null = null;
+    if (studio.project?.id !== id && !studio.isRunning) {
+      await studio.openProject(id);
+      project = studio.project?.id === id ? studio.project : null;
+    } else {
+      project = studio.project?.id === id ? studio.project : await loadStudioProject(id);
+    }
+    const htmlPath = project ? studioDeckHtmlPath(project.id) : '';
+    if (!project || project.slides.length === 0 || !existsSync(htmlPath)) {
+      prep.pushNotice('warning', '该方案尚未生成可放映的幻灯片');
+      return;
+    }
+    ++deckLookupSeq;
+    const preview = studio.buildPreviewDeck(project);
+    setLiveDeck(preview ?? null, Boolean(preview));
+    mode = 'verbatim';
+    const hiddenSlides = project.slides
+      .map((s, idx) => (s.skip ? idx + 1 : 0))
+      .filter((n) => n > 0);
+    await stage.startStudioHtml({
+      studioId: project.id,
+      htmlPath,
+      name: project.title,
+      total: project.slides.length,
+      deckId: preview?.id,
+      fromSlide: fromSlide ?? 1,
+      ...(hiddenSlides.length ? { hiddenSlides } : {}),
+    });
+    syncEffectivePpt();
+    syncMeetingContext();
+    pacer.sync();
+    pushHudStatus();
+    pushLiveState();
+  });
+  handleIpc('prep', 'studio:export-project-pdf', async (_event, id: string) => {
+    const project = studio.project?.id === id ? studio.project : await loadStudioProject(id);
+    if (!project || project.slides.length === 0) {
+      prep.pushNotice('warning', '该方案尚未生成幻灯片');
+      return;
+    }
+    const options: Electron.SaveDialogOptions = {
+      title: '导出 1920×1080 PDF',
+      defaultPath: `${sanitizeDialogFilename(project.title, '演示方案')}.pdf`,
+      filters: [{ name: 'PDF 演示文稿 (.pdf)', extensions: ['pdf'] }],
+    };
+    const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
+    if (!result.canceled && result.filePath) {
+      await studio.exportPdf(result.filePath, project.id);
+    }
+  });
+  handleIpc('prep', 'studio:export-project-pptx', async (_event, id: string) => {
+    const project = studio.project?.id === id ? studio.project : await loadStudioProject(id);
+    if (!project || project.slides.length === 0) {
+      prep.pushNotice('warning', '该方案尚未生成幻灯片');
+      return;
+    }
+    const options: Electron.SaveDialogOptions = {
+      title: '导出可编辑 PPTX',
+      defaultPath: `${sanitizeDialogFilename(project.title, '演示方案')}.pptx`,
+      filters: [{ name: 'PowerPoint 演示文稿 (.pptx)', extensions: ['pptx'] }],
+    };
+    const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
+    if (!result.canceled && result.filePath) {
+      await studio.exportPptx(result.filePath, project.id);
+    }
+  });
+  handleIpc('prep', 'studio:export-project-html', async (_event, id: string) => {
+    const project = studio.project?.id === id ? studio.project : await loadStudioProject(id);
+    if (!project || project.slides.length === 0) {
+      prep.pushNotice('warning', '该方案尚未生成幻灯片');
+      return;
+    }
+    const options: Electron.SaveDialogOptions = {
+      title: '导出独立演示 HTML',
+      defaultPath: `${sanitizeDialogFilename(project.title, '演示方案')}.html`,
+      filters: [{ name: 'HTML 独立演示文稿 (.html)', extensions: ['html'] }],
+    };
+    const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
+    if (!result.canceled && result.filePath) {
+      await studio.exportHtml(result.filePath, project.id);
+    }
+  });
+  handleIpc('prep', 'studio:create-project', (_event, title?: string, styleId?: PptStyleId) => studio.createProject(title, styleId));
+  handleIpc('prep', 'studio:open-project', (_event, id: string) => studio.openProject(id));
+  handleIpc('prep', 'studio:delete-project', async (_event, id: string) => {
+    stage.closeIfMatching({ studioId: id });
+    const previewDeckId = liveDeck?.studio?.studioId === id ? liveDeck.id : null;
+    let derivedPreviewDeckId: string | null = null;
+    try {
+      derivedPreviewDeckId = deckIdFor(studioDeckHtmlPath(id));
+    } catch {
+      derivedPreviewDeckId = null;
+    }
+    await studio.deleteProject(id);
+    const studioState = await studio.state();
+    const stillExists = studioState.projects.some((p) => p.id === id);
+    if (!stillExists) {
+      if (liveDeck?.studio?.studioId === id) {
+        setLiveDeck(null);
+      }
+      if (previewDeckId) pacer.forget(previewDeckId);
+      if (derivedPreviewDeckId && derivedPreviewDeckId !== previewDeckId) {
+        pacer.forget(derivedPreviewDeckId);
+      }
+      syncEffectivePpt();
+      syncMeetingContext();
+      pacer.sync();
+      pushHudStatus();
+      pushLiveState();
+    }
+  });
+  handleIpc('prep', 'studio:get-style-detail', (_event, styleId: PptStyleId) => studio.getStyleDetail(styleId));
+  handleIpc(
+    'prep',
+    'studio:choose-template-sources',
+    async (_event, opts?: { prompt?: string; autoRunAgent?: boolean }) => {
+      const options: Electron.OpenDialogOptions = {
+        title: '选择带有设计的 PDF 或 HTML 文档',
+        buttonLabel: '导入并提取模板',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '设计文档 (.pdf, .html, .dc.html)', extensions: ['pdf', 'html', 'htm'] }],
+      };
+      const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+      if (result.canceled || result.filePaths.length === 0) return null;
+      return studio.startTemplateProject({
+        filePaths: result.filePaths,
+        prompt: opts?.prompt,
+        autoRunAgent: opts?.autoRunAgent,
+      });
+    },
+  );
+  handleIpc(
+    'prep',
+    'studio:start-template-project',
+    (_event, params: { filePaths?: string[]; prompt?: string; autoRunAgent?: boolean }) =>
+      studio.startTemplateProject(params),
+  );
+  handleIpc('prep', 'studio:choose-design-sources', async () => {
+    const options: Electron.OpenDialogOptions = {
+      title: '追加设计参考文档（PDF / HTML）',
+      buttonLabel: '导入',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '设计文档 (.pdf, .html, .dc.html)', extensions: ['pdf', 'html', 'htm'] }],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    if (!result.canceled && result.filePaths.length > 0) {
+      await studio.attachDesignSourceFiles(result.filePaths);
+    }
+  });
+  handleIpc('prep', 'studio:attach-design-sources', (_event, filePaths: string[]) =>
+    studio.attachDesignSourceFiles(filePaths),
+  );
+  handleIpc('prep', 'studio:publish-template', (_event, projectId?: string) => studio.publishTemplate(projectId));
+  handleIpc('prep', 'studio:open-template-workspace', (_event, styleId: PptStyleId) =>
+    studio.openTemplateWorkspace(styleId),
+  );
+  handleIpc('prep', 'studio:fork-style-to-template', (_event, styleId: PptStyleId, customName?: string) =>
+    studio.forkStyleToTemplate(styleId, customName),
+  );
+  handleIpc('prep', 'studio:rename-custom-style', (_event, styleId: PptStyleId, name: string) =>
+    studio.renameCustomStyle(styleId, name),
+  );
+  handleIpc('prep', 'studio:delete-custom-style', (_event, styleId: PptStyleId) => studio.deleteCustomStyle(styleId));
+  handleIpc('prep', 'studio:export-custom-style', async (_event, styleId: PptStyleId) => {
+    const detail = studio.getStyleDetail(styleId);
+    if (!detail || detail.source !== 'custom') {
+      throw new Error('暂仅支持导出自定义模板');
+    }
+    const safeName = sanitizeDialogFilename(detail.name, '自定义模板');
+    const options: Electron.SaveDialogOptions = {
+      title: `导出模板「${detail.name}」`,
+      defaultPath: `${safeName}.zip`,
+      filters: [{ name: 'Auro 模板包 (.zip)', extensions: ['zip'] }],
+    };
+    const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return null;
+    const outPath = result.filePath.toLowerCase().endsWith('.zip') ? result.filePath : `${result.filePath}.zip`;
+    return studio.exportCustomStyle(styleId, outPath);
+  });
+  handleIpc('prep', 'studio:choose-import-custom-style', async () => {
+    const options: Electron.OpenDialogOptions = {
+      title: '导入 Auro 模板包 (.zip)',
+      buttonLabel: '导入',
+      properties: ['openFile'],
+      filters: [{ name: 'Auro 模板包 (.zip)', extensions: ['zip'] }],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return studio.importCustomStyle(result.filePaths[0], 'ask');
+  });
+  handleIpc(
+    'prep',
+    'studio:import-custom-style',
+    (_event, filePath: string, conflictStrategy?: 'ask' | 'copy' | 'overwrite') =>
+      studio.importCustomStyle(filePath, conflictStrategy ?? 'ask'),
+  );
+  handleIpc('prep', 'studio:choose-brief-files', async () => {
+    const options: Electron.OpenDialogOptions = {
+      title: '添加参考文档、图片或演示视频',
+      buttonLabel: '导入',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: '全部支持的文件（文档 / 图片 / 视频）', extensions: HUB_ALL_EXTENSIONS },
+        { name: '方案文档与资料 (.pdf, .docx, .md, .html, .csv, .json, .txt)', extensions: HUB_DOC_EXTENSIONS },
+        { name: '图片与标识 (.png, .jpg, .webp, .gif, .svg, .avif)', extensions: HUB_IMAGE_EXTENSIONS },
+        { name: '演示视频 (.mp4, .webm, .mov, .m4v)', extensions: HUB_VIDEO_EXTENSIONS },
+      ],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    if (!result.canceled && result.filePaths.length > 0) {
+      await studio.attachBriefFiles(result.filePaths);
+    }
+  });
+  handleIpc('prep', 'studio:attach-brief-paths', (_event, filePaths: string[]) => studio.attachBriefFiles(filePaths));
+  handleIpc('prep', 'studio:remove-brief-file', (_event, index: number) => studio.removeBriefFile(index));
+  handleIpc('prep', 'studio:choose-uploaded-images', async () => {
+    const options: Electron.OpenDialogOptions = {
+      title: '添加参考图片或品牌 Logo（支持 SVG / PNG / JPG / WEBP / GIF）',
+      buttonLabel: '添加',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '图片与 Logo (.svg, .png, .jpg, .webp, .gif, .avif)', extensions: HUB_IMAGE_EXTENSIONS }],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return [];
+    return studio.attachUploadedImages(result.filePaths.map((filePath) => ({ filePath })));
+  });
+  handleIpc(
+    'prep',
+    'studio:attach-uploaded-images',
+    (_event, items: Array<{ filePath?: string; name?: string; dataUrl?: string }>) =>
+      studio.attachUploadedImages(items),
+  );
+  handleIpc('prep', 'studio:remove-uploaded-image', (_event, imageId: string) => studio.removeUploadedImage(imageId));
+  handleIpc('prep', 'studio:choose-uploaded-videos', async () => {
+    const options: Electron.OpenDialogOptions = {
+      title: '添加演示视频（支持 MP4 / WebM / MOV / M4V）',
+      buttonLabel: '添加',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '演示视频 (.mp4, .webm, .mov, .m4v)', extensions: HUB_VIDEO_EXTENSIONS }],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return [];
+    return studio.attachUploadedVideos(result.filePaths);
+  });
+  handleIpc('prep', 'studio:attach-uploaded-videos', (_event, filePaths: string[]) =>
+    studio.attachUploadedVideos(filePaths),
+  );
+  handleIpc('prep', 'studio:remove-uploaded-video', (_event, videoId: string) => studio.removeUploadedVideo(videoId));
+  handleIpc(
+    'prep',
+    'studio:save-uploaded-video-poster',
+    (_event, videoId: string, posterDataUrl: string, durationSec?: number, expectedProjectId?: string) =>
+      studio.saveUploadedVideoPoster(videoId, posterDataUrl, durationSec, expectedProjectId),
+  );
+  handleIpc(
+    'prep',
+    'studio:update-brief',
+    (_event, patch: { background?: string; notes?: string }, expectedProjectId?: string) =>
+      studio.updateBrief(patch, expectedProjectId),
+  );
+  handleIpc('prep', 'studio:send-chat', (_event, params: StudioSendChatParams) => studio.sendChat(params));
+  handleIpc('prep', 'studio:interject', (_event, params: StudioInterjectParams) => studio.interject(params));
+  handleIpc('prep', 'studio:new-session', (_event, title?: string, channel?: StudioChatChannel) =>
+    studio.createChatSession(title, channel),
+  );
+  handleIpc('prep', 'studio:switch-session', (_event, sessionId: string, channel?: StudioChatChannel) =>
+    studio.switchChatSession(sessionId, channel),
+  );
+  handleIpc('prep', 'studio:delete-session', (_event, sessionId: string, channel?: StudioChatChannel) =>
+    studio.deleteChatSession(sessionId, channel),
+  );
+  handleIpc('prep', 'studio:save-outline', (_event, outline: StudioOutline, expectedProjectId?: string) =>
+    studio.saveOutline(outline, expectedProjectId),
+  );
+  handleIpc('prep', 'studio:export-outline', async () => {
+    const title = sanitizeDialogFilename(studio.project?.title, '演示方案');
+    const options: Electron.SaveDialogOptions = {
+      title: '导出方案大纲 (.md)',
+      defaultPath: `${title}-大纲.md`,
+      filters: [{ name: 'Markdown 文档 (.md)', extensions: ['md'] }],
+    };
+    const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
+    if (!result.canceled && result.filePath) {
+      await studio.exportOutlineMd(result.filePath);
+    }
+  });
+  handleIpc('prep', 'studio:generate-deck', (_event, opts?: { onlyPending?: boolean }) =>
+    studio.generateDeck(false, opts),
+  );
+  handleIpc('prep', 'studio:stop', () => studio.stop());
+  handleIpc(
+    'prep',
+    'studio:update-section',
+    (_event, slideIndex: number, sectionHtml: string, reason?: string, expectedProjectId?: string) =>
+      studio.updateSectionHtml(slideIndex, sectionHtml, reason, expectedProjectId),
+  );
+  handleIpc(
+    'prep',
+    'studio:update-cards',
+    (_event, slideIndex: number, cards: SlideCards, expectedProjectId?: string) =>
+      studio.updateSlideCards(slideIndex, cards, expectedProjectId),
+  );
+  handleIpc('prep', 'studio:dismiss-cards-stale', (_event, slideIndex: number) =>
+    studio.dismissSlideCardsStale(slideIndex),
+  );
+  handleIpc('prep', 'studio:update-slide-budget', (_event, slideIndex: number, budgetSec: number) =>
+    studio.updateSlideBudget(slideIndex, budgetSec),
+  );
+  handleIpc(
+    'prep',
+    'studio:rewrite-slide-cards',
+    (_event, slideIndex: number, action: StudioScriptRewriteAction, customInstruction?: string) =>
+      studio.rewriteSlideCards(slideIndex, action, customInstruction),
+  );
+  handleIpc('prep', 'studio:rebalance-scripts', (_event, talkSec: number, rewriteStaleScripts?: boolean) =>
+    studio.rebalanceTalkTiming(talkSec, Boolean(rewriteStaleScripts)),
+  );
+  handleIpc('prep', 'studio:generate-scripts', (_event, opts?: StudioGenerateScriptsOptions) =>
+    studio.generateDeckScripts(opts),
+  );
+  handleIpc(
+    'prep',
+    'studio:rail-mutate',
+    (
+      _event,
+      sections: string[],
+      op?: { op?: string; index?: number; from?: number; to?: number },
+      expectedProjectId?: string,
+    ) => studio.applyRailMutation(sections, op, expectedProjectId),
+  );
+  handleIpc('prep', 'studio:switch-layout', (_event, slideIndex: number, layoutId: string) =>
+    studio.switchSlideLayout(slideIndex, layoutId),
+  );
+  handleIpc('prep', 'studio:step-delta', (_event, slideIndex: number, delta: 1 | -1, targetText?: string) =>
+    studio.stepGroupDelta(slideIndex, delta, targetText),
+  );
+  handleIpc(
+    'prep',
+    'studio:shorten-overflow',
+    (_event, slideIndex: number, targetSnippet?: string, issues?: { why: string; text: string }[]) =>
+      studio.shortenOverflow(slideIndex, targetSnippet, issues),
+  );
+  handleIpc('prep', 'studio:restore-revision', (_event, slideId: string, revId: string) =>
+    studio.restoreRevision(slideId, revId),
+  );
+  handleIpc('prep', 'studio:restore-script-revision', (_event, slideId: string, revId: string) =>
+    studio.restoreScriptRevision(slideId, revId),
+  );
+  handleIpc('prep', 'studio:get-script-revision', (_event, slideId: string, revId: string) =>
+    studio.getScriptRevision(slideId, revId),
+  );
+  handleIpc('prep', 'studio:undo-slide', (_event, slideIndex: number) => studio.undoSlide(slideIndex));
+  handleIpc('prep', 'studio:redo-slide', (_event, slideIndex: number) => studio.redoSlide(slideIndex));
+  handleIpc('prep', 'studio:undo-agent-turn', (_event, messageId: string, channel?: StudioChatChannel) =>
+    studio.undoAgentTurn(messageId, channel),
+  );
+  handleIpc(
+    'prep',
+    'studio:apply-tweaks',
+    (
+      _event,
+      patch: { styleId?: PptStyleId; brandName?: string; projectName?: string; talkSec?: number; qaSec?: number },
+    ) => studio.applyTweaks(patch),
+  );
+  handleIpc('prep', 'studio:choose-logo', async () => {
+    const options: Electron.OpenDialogOptions = {
+      title: '选择品牌 Logo 图片（支持 SVG / PNG / WEBP / JPG）',
+      buttonLabel: '选用',
+      properties: ['openFile'],
+      filters: [{ name: '图片与 Logo (.svg, .png, .webp, .jpg, .gif, .avif)', extensions: HUB_IMAGE_EXTENSIONS }],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    if (!result.canceled && result.filePaths[0]) {
+      await studio.uploadBrandLogo(result.filePaths[0]);
+    }
+  });
+  handleIpc('prep', 'studio:generate-images', (_event, slotIds?: string[], force?: boolean) =>
+    studio.generateImages(slotIds, Boolean(force)),
+  );
+  handleIpc('prep', 'studio:choose-slot-image', async (_event, slotId: string) => {
+    const options: Electron.OpenDialogOptions = {
+      title: '选择配图、矢量图或产品截图',
+      buttonLabel: '置入画布',
+      properties: ['openFile'],
+      filters: [{ name: '图片与矢量图 (.png, .jpg, .webp, .svg, .gif, .avif)', extensions: HUB_IMAGE_EXTENSIONS }],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    if (!result.canceled && result.filePaths[0]) {
+      await studio.setLocalSlotImage(slotId, result.filePaths[0]);
+    }
+  });
+  handleIpc('prep', 'studio:attach-slot-image', (_event, slotId: string, filePath: string) =>
+    studio.setLocalSlotImage(slotId, filePath),
+  );
+  handleIpc('prep', 'studio:choose-slot-video', async (_event, slotId: string) => {
+    const options: Electron.OpenDialogOptions = {
+      title: '选择演示视频（支持 H.264 MP4 / WebM / MOV）',
+      buttonLabel: '置入画布',
+      properties: ['openFile'],
+      filters: [{ name: '视频 (.mp4, .webm, .mov, .m4v)', extensions: ['mp4', 'webm', 'mov', 'm4v'] }],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    if (!result.canceled && result.filePaths[0]) {
+      return await studio.stageSlotVideo(slotId, result.filePaths[0]);
+    }
+    return null;
+  });
+  handleIpc('prep', 'studio:stage-slot-video', (_event, slotId: string, filePath: string) =>
+    studio.stageSlotVideo(slotId, filePath),
+  );
+  handleIpc('prep', 'studio:stage-slot-video-bytes', (_event, slotId: string, fileName: string, bytes: Uint8Array) =>
+    studio.stageSlotVideoBytes(slotId, fileName, bytes),
+  );
+  handleIpc(
+    'prep',
+    'studio:commit-slot-video',
+    (_event, slotId: string, expectedProjectId: string, relSrc: string, posterDataUrl?: string, durationSec?: number) =>
+      studio.commitSlotVideo(slotId, expectedProjectId, relSrc, posterDataUrl, durationSec),
+  );
+  handleIpc('prep', 'studio:discard-staged-slot-video', (_event, projectId: string, relSrc: string, copiedFresh: boolean) =>
+    studio.discardStagedSlotVideo(projectId, relSrc, copiedFresh),
+  );
+  handleIpc('prep', 'studio:attach-slot-video', (_event, slotId: string, filePath: string) =>
+    studio.setLocalSlotVideo(slotId, filePath),
+  );
+  handleIpc(
+    'prep',
+    'studio:save-slot-video-poster',
+    (_event, slotId: string, posterDataUrl: string, durationSec?: number, expectedProjectId?: string, expectedSrc?: string) =>
+      studio.saveSlotVideoPoster(slotId, posterDataUrl, durationSec, expectedProjectId, expectedSrc),
+  );
+  handleIpc(
+    'prep',
+    'studio:update-slot-video-options',
+    (_event, slotId: string, options: { autoplay?: boolean; loop?: boolean; muted?: boolean; fit?: 'contain' | 'cover' }) =>
+      studio.updateSlotVideoOptions(slotId, options),
+  );
+  handleIpc(
+    'prep',
+    'studio:update-slot-prompt',
+    (_event, slotId: string, prompt: string, expectedProjectId?: string) =>
+      studio.updateSlotPrompt(slotId, prompt, expectedProjectId),
+  );
+  handleIpc('prep', 'studio:write-sidecar', (_event, fileName: string, content: string, expectedProjectId?: string) =>
+    studio.writeSidecar(fileName, content, expectedProjectId),
+  );
+  handleIpc('prep', 'studio:run-check', () => studio.runLayoutCheck());
+  handleIpc('prep', 'studio:export-pdf', async () => {
+    const title = sanitizeDialogFilename(studio.project?.title, '演示方案');
+    const options: Electron.SaveDialogOptions = {
+      title: '导出 1920×1080 PDF',
+      defaultPath: `${title}.pdf`,
+      filters: [{ name: 'PDF 演示文稿 (.pdf)', extensions: ['pdf'] }],
+    };
+    const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
+    if (!result.canceled && result.filePath) {
+      await studio.exportPdf(result.filePath);
+    }
+  });
+  handleIpc('prep', 'studio:export-pptx', async () => {
+    const title = sanitizeDialogFilename(studio.project?.title, '演示方案');
+    const options: Electron.SaveDialogOptions = {
+      title: '导出可编辑 PPTX',
+      defaultPath: `${title}.pptx`,
+      filters: [{ name: 'PowerPoint 演示文稿 (.pptx)', extensions: ['pptx'] }],
+    };
+    const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
+    if (!result.canceled && result.filePath) {
+      await studio.exportPptx(result.filePath);
+    }
+  });
+  handleIpc('prep', 'studio:export-html', async () => {
+    const title = sanitizeDialogFilename(studio.project?.title, '演示方案');
+    const options: Electron.SaveDialogOptions = {
+      title: '导出独立演示 HTML',
+      defaultPath: `${title}.html`,
+      filters: [{ name: 'HTML 独立演示文稿 (.html)', extensions: ['html'] }],
+    };
+    const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
+    if (!result.canceled && result.filePath) {
+      await studio.exportHtml(result.filePath);
+    }
+  });
+  handleIpc('prep', 'studio:preview-sync', () => studio.previewSyncToPrep());
+  handleIpc('prep', 'studio:sync-to-prep', async (_event, keepEditedCards?: boolean) => {
+    const proj = studio.project;
+    if (proj) {
+      if (proj.linkedDeckId) clearDeckDeleted(proj.linkedDeckId);
+      clearDeckDeleted(deckIdFor(studioDeckHtmlPath(proj.id)));
+    }
+    const deckId = await studio.syncToPrep(keepEditedCards !== false);
+    if (deckId) await prep.openDeck(deckId);
+    return deckId ?? null;
+  });
+  handleIpc('prep', 'studio:set-wiki', (_event, wikiId: string | null) => studio.setProjectWiki(wikiId));
+  handleIpc('prep', 'studio:assign-project-wiki', async (_event, studioId: string, wikiId: string | null) => {
+    const ok = await studio.assignProjectWiki(studioId, wikiId);
+    // If the currently open Prep deck is linked to this studio project, reload it so UI reflects new project badge immediately.
+    if (ok && prep.deck?.studio?.studioId === studioId) {
+      await prep.openDeck(prep.deck.id);
+    }
+    return ok;
+  });
+  handleIpc('prep', 'studio:start-preview-show', async (_event, fromSlide?: number) => {
+    const project = studio.project;
+    const htmlPath = project ? studioDeckHtmlPath(project.id) : '';
+    if (!project || project.slides.length === 0 || !existsSync(htmlPath)) {
+      prep.pushNotice('warning', '该方案尚未生成可放映的幻灯片');
+      return;
+    }
+    ++deckLookupSeq;
+    const preview = studio.buildPreviewDeck(project);
+    setLiveDeck(preview ?? null, Boolean(preview));
+    mode = 'verbatim';
+    const hiddenSlides = project.slides
+      .map((s, idx) => (s.skip ? idx + 1 : 0))
+      .filter((n) => n > 0);
+    await stage.startStudioHtml({
+      studioId: project.id,
+      htmlPath,
+      name: project.title,
+      total: project.slides.length,
+      deckId: preview?.id,
+      fromSlide: fromSlide ?? 1,
+      ...(hiddenSlides.length ? { hiddenSlides } : {}),
+    });
+    syncEffectivePpt();
+    syncMeetingContext();
+    pacer.sync();
+    pushHudStatus();
+    pushLiveState();
+  });
+
+  // Project Knowledge Base (LLM Wiki)
+  handleIpc('prep', 'wiki:get-state', () => wiki.state());
+  handleIpc('prep', 'wiki:open', (_event, id: string | null) => wiki.openWiki(id));
+  handleIpc(
+    'prep',
+    'wiki:create',
+    (_event, input: { name: string; description?: string; accentColor?: string; icon?: string; open?: boolean }) =>
+      wiki.create(input),
+  );
+  handleIpc(
+    'prep',
+    'wiki:update-meta',
+    (
+      _event,
+      id: string,
+      patch: { name?: string; description?: string; accentColor?: string; icon?: string; pinned?: boolean; archived?: boolean },
+    ) => wiki.updateMeta(id, patch),
+  );
+  handleIpc('prep', 'wiki:delete', (_event, id: string) => wiki.delete(id));
+  handleIpc('prep', 'wiki:update-page', (_event, id: string, slug: WikiPageSlug, markdown: string) =>
+    wiki.updatePage(id, slug, markdown),
+  );
+  handleIpc('prep', 'wiki:choose-files', async (_event, id: string) => {
+    const options: Electron.OpenDialogOptions = {
+      title: '导入项目知识库资料',
+      buttonLabel: '导入并编译',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '项目文档与资料', extensions: BRIEF_EXTENSIONS }],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return wiki.state().activeWiki;
+    return wiki.ingestFiles(id, result.filePaths);
+  });
+  handleIpc('prep', 'wiki:ingest-paths', (_event, id: string, filePaths: string[]) => wiki.ingestFiles(id, filePaths));
+  handleIpc('prep', 'wiki:ingest-note', (_event, id: string, title: string, text: string) =>
+    wiki.ingestNote(id, title, text),
+  );
+  handleIpc('prep', 'wiki:read-raw', (_event, id: string, sourceId: string) => wiki.readRawSource(id, sourceId));
+  handleIpc('prep', 'wiki:delete-raw', (_event, id: string, sourceId: string) => wiki.deleteRawSource(id, sourceId));
+  handleIpc(
+    'prep',
+    'wiki:capture-qa',
+    async (_event, id: string, drafts: WikiQaDraft[]) => {
+      return wiki.captureQa(id, drafts);
+    },
+  );
+  handleIpc(
+    'prep',
+    'wiki:upsert-qa',
+    (
+      _event,
+      id: string,
+      payload: {
+        id?: string;
+        badge?: string;
+        question: string;
+        variants?: string[];
+        lead: string;
+        items: string[];
+        note?: string;
+        deckName?: string;
+      },
+    ) => wiki.upsertQaItem(id, payload),
+  );
+  handleIpc('prep', 'wiki:delete-qa', (_event, id: string, qaId: string) => wiki.deleteQaItem(id, qaId));
+  handleIpc('prep', 'wiki:resolve-conflict', (_event, id: string, conflictId: string, choice: 'keep' | 'adopt') =>
+    wiki.resolveConflict(id, conflictId, choice),
+  );
+  handleIpc('prep', 'wiki:detect-similar-qa', (_event, id: string, questions: string[]) =>
+    wiki.detectSimilarQa(id, questions),
+  );
+  handleIpc('prep', 'wiki:open-in-finder', (_event, id: string) => wiki.openInFinder(id));
+  handleIpc('prep', 'wiki:get-path', (_event, id: string, target?: WikiPathTarget) => wiki.getPath(id, target));
+  handleIpc('prep', 'wiki:get-agent-access', (_event, id: string) => wiki.getAgentAccess(id));
+  handleIpc(
+    'prep',
+    'wiki:chat',
+    (
+      _event,
+      idOrParams: string | WikiChatSendParams,
+      prompt?: string,
+      scope?: WikiChatScope,
+    ) => {
+      if (typeof idOrParams === 'string') {
+        return wiki.chat(idOrParams, typeof prompt === 'string' ? prompt : '', scope);
+      }
+      if (!idOrParams || typeof idOrParams !== 'object' || Array.isArray(idOrParams) || typeof idOrParams.wikiId !== 'string') {
+        return wiki.state().activeWiki;
+      }
+      return wiki.chat(idOrParams);
+    },
+  );
+  handleIpc('prep', 'wiki:chat-stop', (_event, wikiId: string) => {
+    if (typeof wikiId === 'string') wiki.stopChat(wikiId);
+  });
+  handleIpc('prep', 'wiki:clear-chat', (_event, id: string) =>
+    typeof id === 'string' ? wiki.clearChat(id) : null,
+  );
+  handleIpc('prep', 'wiki:mark-chat-saved-qa', (_event, id: string, messageId: string) =>
+    typeof id === 'string' && typeof messageId === 'string' ? wiki.markChatMessageSavedQa(id, messageId) : null,
+  );
+  handleIpc('prep', 'wiki:new-chat-session', (_event, wikiId: string, title?: string) =>
+    typeof wikiId === 'string' ? wiki.newChatSession(wikiId, typeof title === 'string' ? title : undefined) : null,
+  );
+  handleIpc('prep', 'wiki:switch-chat-session', (_event, wikiId: string, sessionId: string) =>
+    typeof wikiId === 'string' && typeof sessionId === 'string' ? wiki.switchChatSession(wikiId, sessionId) : null,
+  );
+  handleIpc('prep', 'wiki:delete-chat-session', (_event, wikiId: string, sessionId: string) =>
+    typeof wikiId === 'string' && typeof sessionId === 'string' ? wiki.deleteChatSession(wikiId, sessionId) : null,
+  );
+  handleIpc('prep', 'wiki:rename-chat-session', (_event, wikiId: string, sessionId: string, title: string) =>
+    typeof wikiId === 'string' && typeof sessionId === 'string' && typeof title === 'string'
+      ? wiki.renameChatSession(wikiId, sessionId, title)
+      : null,
+  );
+  handleIpc('prep', 'wiki:set-chat-model', (_event, wikiId: string, modelSelection: WikiChatModelSelection) =>
+    typeof wikiId === 'string' && modelSelection && typeof modelSelection === 'object' && !Array.isArray(modelSelection)
+      ? wiki.setChatModelSelection(wikiId, modelSelection)
+      : null,
+  );
+  handleIpc('prep', 'wiki:extract-qa-from-chat', (_event, wikiId: string, messageId: string) =>
+    typeof wikiId === 'string' && typeof messageId === 'string' ? wiki.extractQaFromChat(wikiId, messageId) : null,
+  );
+  handleIpc('prep', 'wiki:pick-chat-files', async (_event, kind?: 'any' | 'doc' | 'image') => {
+    const safeKind = kind === 'doc' || kind === 'image' ? kind : 'any';
+    const imgExts = ['png', 'jpg', 'jpeg', 'webp', 'gif'];
+    const filters =
+      safeKind === 'image'
+        ? [{ name: '参考图片', extensions: imgExts }]
+        : safeKind === 'doc'
+          ? [{ name: '参考文档', extensions: BRIEF_EXTENSIONS }]
+          : [{ name: '文档与图片', extensions: [...BRIEF_EXTENSIONS, ...imgExts] }];
+    const options: Electron.OpenDialogOptions = {
+      title: safeKind === 'image' ? '添加临时参考图片' : '添加临时参考附件（仅本轮生效）',
+      buttonLabel: '附加到对话',
+      properties: ['openFile', 'multiSelections'],
+      filters,
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return [];
+    return wiki.inspectChatAttachments(result.filePaths);
+  });
+  handleIpc('prep', 'wiki:inspect-chat-attachments', (_event, filePaths: string[]) => {
+    if (!Array.isArray(filePaths)) return [];
+    return wiki.inspectChatAttachments(filePaths.filter((p): p is string => typeof p === 'string'));
+  });
+  handleIpc(
+    'prep',
+    'wiki:suggest-clusters',
+    (
+      _event,
+      proposals: Array<{ key: string; title: string; sourceKind: 'studio' | 'ppt' | 'pdf'; slideCount: number }>,
+    ) => wiki.suggestClusters(proposals),
+  );
+}
+
+function isMediaPermittedWebContents(contents: Electron.WebContents | null | undefined): boolean {
+  if (!contents || contents.isDestroyed()) return false;
+  if (!isTrustedAppFrame(contents.mainFrame)) return false;
+  return Boolean(
+    (prepWindow && !prepWindow.isDestroyed() && prepWindow.webContents === contents) ||
+      follower.isListener(contents) ||
+      meeting.isListener(contents),
+  );
+}
+
+function isDisplayCapturePermittedWebContents(contents: Electron.WebContents | null | undefined): boolean {
+  if (!contents || contents.isDestroyed()) return false;
+  if (!isTrustedAppFrame(contents.mainFrame)) return false;
+  return meeting.isListener(contents) && meeting.state().recording?.mode === 'online';
+}
+
+function isClipboardWritePermittedWebContents(contents: Electron.WebContents | null | undefined): boolean {
+  if (!contents || contents.isDestroyed()) return false;
+  if (!isTrustedAppFrame(contents.mainFrame)) return false;
+  return Boolean(prepWindow && !prepWindow.isDestroyed() && prepWindow.webContents === contents);
+}
+
+app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock || quitting) return;
+  // Block renderer-initiated browser downloads on defaultSession (all legitimate exports use dialog.showSaveDialog).
+  session.defaultSession.on('will-download', (event) => {
+    event.preventDefault();
+  });
+  // Default-deny permissions on the default session; only trusted app main frames may access mic/media
+  // or sanitized clipboard writes, and display-capture is strictly limited to the online meeting listener
+  // for system-audio loopback.
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, _origin, details) => {
+    if (details?.isMainFrame === false) return false;
+    if (permission === 'media' && isMediaPermittedWebContents(webContents)) {
+      return true;
+    }
+    if (permission === 'display-capture' && isDisplayCapturePermittedWebContents(webContents)) {
+      return true;
+    }
+    if (permission === 'clipboard-sanitized-write' && isClipboardWritePermittedWebContents(webContents)) {
+      return true;
+    }
+    return false;
+  });
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const frameUrl = details?.requestingUrl || webContents.getURL();
+    if (details?.isMainFrame !== false && isTrustedAppUrl(frameUrl)) {
+      if (permission === 'media' && isMediaPermittedWebContents(webContents)) {
+        callback(true);
+        return;
+      }
+      if (permission === 'display-capture' && isDisplayCapturePermittedWebContents(webContents)) {
+        callback(true);
+        return;
+      }
+      if (permission === 'clipboard-sanitized-write' && isClipboardWritePermittedWebContents(webContents)) {
+        callback(true);
+        return;
+      }
+    }
+    callback(false);
+  });
+
+  setCustomStylesRoot(path.join(app.getPath('userData'), 'ppt-styles'));
+  installStudioProtocolHandler();
+  installMeetingMediaProtocolHandler();
+  await loadSettings();
+  if (quitting) return;
+  registerIpc();
+  studio.on('changed', (state) => {
+    sendTo(prepWindow, 'studio-state', state);
+  });
+  studio.on('progress', (payload) => {
+    sendTo(prepWindow, 'studio-progress', payload);
+  });
+  studio.on('agent-turn', (payload) => {
+    sendTo(prepWindow, 'studio-agent-turn', payload);
+  });
+  studio.on('focus-slide', (payload) => {
+    sendTo(prepWindow, 'studio-focus-slide', payload);
+  });
+  studio.on('section-updated', (payload) => {
+    sendTo(prepWindow, 'studio-section-updated', payload);
+  });
+  studio.on('rail-reconciled', (payload) => {
+    sendTo(prepWindow, 'studio-rail-reconciled', payload);
+  });
+  studio.on('notice', ({ kind, text }: { kind: 'success' | 'info' | 'warning' | 'error'; text: string }) => {
+    prep.pushNotice(kind, text);
+  });
+  wiki.on('changed', (state) => {
+    sendTo(prepWindow, 'wiki-state', state);
+  });
+  wiki.on('chat-turn', (payload) => {
+    sendTo(prepWindow, 'wiki-chat-turn', payload);
+  });
+  wiki.on('notice', ({ kind, text }: { kind: 'success' | 'info' | 'warning' | 'error'; text: string }) => {
+    prep.pushNotice(kind, text);
+  });
+  prep.on('changed', (state) => {
+    if ((prep.deck?.id ?? null) !== lastPrepDeckId) {
+      lastPrepDeckId = prep.deck?.id ?? null;
+      pdfSlide = prep.deck?.slides[0]?.index ?? 1;
+    }
+    if (liveDeck && !isStudioLivePreviewDeck(liveDeck) && prep.deck?.id === liveDeck.id) {
+      setLiveDeck({ ...prep.deck, sourcePath: liveDeck.sourcePath }, false); // a moved file keeps its new path
+    }
+    sendTo(prepWindow, 'prep-state', state);
+    syncEffectivePpt();
+    syncMeetingContext();
+    pacer.sync();
+    pushHudStatus();
+  });
+  deckScript.on('changed', (state) => {
+    sendTo(prepWindow, 'prep-script-state', state);
+  });
+  deckScript.on('turn', (payload) => {
+    sendTo(prepWindow, 'prep-script-turn', payload);
+  });
+  deckScript.on('focus-slide', (payload) => {
+    sendTo(prepWindow, 'prep-focus-slide', payload);
+  });
+  stage.on('shown', raiseHuds);
+  stage.on('closed', ({ path: closedPath, slide }: { path: string; slide: number }) => {
+    if (prep.deck && samePresentation(prep.deck.sourcePath, closedPath)) {
+      pdfSlide = slide;
+    }
+    if (liveDeckIsStudioPreview) {
+      setLiveDeck(null);
+      syncMeetingContext();
+      pacer.sync();
+      pushHudStatus();
+    }
+  });
+  stage.on('state', () => syncEffectivePpt());
+  follower.on('beat', (beat: number) => sendTo(cardsHud, 'hud-beat-at', beat));
+  follower.on('changed', () => sendTo(cardsHud, 'hud-status', hudStatus()));
+  meeting.on('changed', (state) => {
+    sendTo(prepWindow, 'meeting-state', state);
+    sendTo(miniWindow, 'meeting-state', state);
+    pushHudStatus();
+    pushLiveState();
+  });
+  meeting.on('notice', ({ kind, text }: { kind: 'success' | 'info' | 'warning' | 'error'; text: string }) => {
+    prep.pushNotice(kind, text);
+  });
+  let wasPaced = false;
+  pacer.on('saved', (deckId: string, id: string) => sendTo(prepWindow, 'rehearsal-saved', { deckId, id }));
+  pacer.on('changed', (state) => {
+    sendTo(prepWindow, 'pace-state', state);
+    if (pacer.paced !== wasPaced) {
+      wasPaced = pacer.paced;
+      hudHeight = Math.min(hudHeight, hudMaxHeight());
+      placeHuds();
+    }
+    pushHudStatus();
+  });
+  await prep.init();
+  if (quitting) return;
+  await studio.init();
+  if (quitting) return;
+  await Promise.all([
+    wiki.init().catch((err) => {
+      console.error('[wiki] init failed:', err);
+    }),
+    meeting.init().catch((err) => {
+      console.error('[meeting] init failed:', err);
+    }),
+  ]);
+  if (quitting) return;
+
+  createHud();
+  createMiniWindow();
+  registerShortcuts();
+  showPrepWindow();
+  // Startup handles the first activation. Later Dock clicks & second-instance launches can now safely open the UI.
+  startupReady = true;
+  app.on('activate', expandFromMini);
+  screen.on('display-added', onDisplaysChanged);
+  screen.on('display-removed', onDisplaysChanged);
+  screen.on('display-metrics-changed', onDisplaysChanged);
+  screenListenersAttached = true;
+  onDisplaysChanged();
+
+  bridge.on('state', (state: PptState) => {
+    // Timestamped so page-turn latency can be measured from the terminal.
+    console.log(`[ppt] ${Date.now()} ${JSON.stringify(state)}`);
+    if (state.kind === 'show') stage.close();
+    const before = 'path' in bridgePpt ? bridgePpt.path : null;
+    const after = 'path' in state ? state : null;
+    bridgePpt = state;
+    syncEffectivePpt();
+    // Another document came to the front (or one was opened or closed): find its cards for the HUD,
+    // and refresh the list of open presentations on the home page.
+    if ((after?.path ?? null) !== before) {
+      const seq = ++deckLookupSeq;
+      void prep.refreshPresentations().catch((err) => {
+        console.warn('[ppt] refreshPresentations failed:', err);
+      });
+      if (!after) {
+        if (!stage.isOpeningOrActive) setLiveDeck(null);
+        syncMeetingContext();
+        pacer.sync();
+        pushHudStatus();
+        return;
+      }
+      void findDeckFor(after.name, after.path)
+        .then((deck) => {
+          if (seq !== deckLookupSeq) return;
+          if (!stage.isOpeningOrActive) setLiveDeck(deck, false);
+          syncMeetingContext();
+          pacer.sync();
+          pushHudStatus();
+        })
+        .catch((err) => {
+          console.warn('[ppt] findDeckFor failed:', err);
+        });
+    }
+  });
+  if (quitting) return;
+  bridge.start();
+}).catch((err) => {
+  console.error('[main] startup failed:', err);
+  app.exit(1);
+});
+
+const QUIT_TEARDOWN_DEADLINE_MS = 5000;
+
+// Stopping writes the recording audio and session metadata; let that finish before quitting.
+app.on('before-quit', (event) => {
+  if (quitting) return;
+  event.preventDefault();
+  quitting = true;
+  let teardown: Promise<unknown> = Promise.resolve();
+  try {
+    clearHudRecreateTimer();
+    clearMiniRecreateTimer();
+    if (displayCheckTimer) clearTimeout(displayCheckTimer);
+    displayCheckTimer = undefined;
+    if (screenListenersAttached && typeof app.isReady === 'function' && app.isReady()) {
+      screen.removeListener('display-added', onDisplaysChanged);
+      screen.removeListener('display-removed', onDisplaysChanged);
+      screen.removeListener('display-metrics-changed', onDisplaysChanged);
+      screenListenersAttached = false;
+    }
+    bridge.stop();
+    stage.close();
+    follower.sync(null);
+    prep.stop();
+    teardown = Promise.allSettled([
+      meeting.stopRecording({ skipFinalize: true }),
+      pacer.close(),
+      deckScript.shutdown(),
+      studio.suspendSlideJobOnQuit().finally(() => studio.stop()),
+      wiki.shutdown(),
+      flushSettingsWrites(),
+    ]);
+  } catch (err) {
+    console.error('[main] before-quit sync teardown error:', err);
+  } finally {
+    const deadline = new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, QUIT_TEARDOWN_DEADLINE_MS);
+      t.unref?.();
+    });
+    Promise.race([teardown, deadline]).finally(() => {
+      try {
+        meeting.shutdown();
+      } catch (err) {
+        console.error('[main] meeting.shutdown failed:', err);
+      }
+      app.quit();
+    });
+  }
+});
+
+app.on('will-quit', () => {
+  clearHudRecreateTimer();
+  clearMiniRecreateTimer();
+  if (displayCheckTimer) clearTimeout(displayCheckTimer);
+  displayCheckTimer = undefined;
+  if (typeof app.isReady === 'function' && app.isReady()) {
+    try {
+      globalShortcut.unregisterAll();
+    } catch (err) {
+      console.warn('[main] globalShortcut.unregisterAll failed:', err);
+    }
+  }
+  bridge.stop();
+  reapActiveCliProcesses();
+});

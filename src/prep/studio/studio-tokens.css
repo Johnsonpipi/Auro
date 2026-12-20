@@ -1,0 +1,813 @@
+/* ==========================================================================
+   PPT 创作坊 — 作用域设计令牌与材质层
+   Strictly scoped to `.studio-theme-scope` so other pages (文稿库/备战台/答辩/设置)
+   remain untouched.
+   ========================================================================== */
+
+/* ── Shared Root & Scoped Semantic Design Tokens (Single Source of Truth) ──
+   Promoted to :root so AntD Portals (Modal / Drawer / Popover / Select / Dropdown)
+   and all views share identical semantic tokens across light, dark, and all 5 themes. */
+:root,
+.studio-theme-scope {
+  color-scheme: light;
+
+  /* ── Shared Topbar & Button Density Ladder ───────────────────────────── */
+  --app-topbar-height: 52px;
+  --app-topbar-btn-height: 28px;
+  --app-card-btn-height: 30px;
+
+  /* ── Typography & Motion ─────────────────────────────────────────────── */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "Inter Variable", "Inter", "SF Pro Text",
+    "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
+  --font-num:
+    -apple-system, BlinkMacSystemFont, "Inter Variable", "Inter",
+    "Helvetica Neue", "Segoe UI", system-ui, sans-serif;
+  --font-mono:
+    ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-composer: var(--font-sans);
+
+  /* Unified type scale (Design System §3.2 micro & interface ladder) */
+  --text-3xs: 10px;
+  --text-3xs-lh: 14px;
+  --text-2xs: 11px;
+  --text-2xs-lh: 16px;
+  --text-xs: 12px;
+  --text-xs-lh: 16px;
+  --font-size-code: 13px;
+  --font-size-interface: 14px;
+  --text-sm: 14px;
+  --text-sm-lh: 20px;
+  --text-base: 16px;
+  --text-base-lh: 24px;
+  --text-lg: 18px;
+  --text-lg-lh: 28px;
+  --text-xl: 20px;
+  --text-xl-lh: 28px;
+
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* ── Tactile Shadows, Micro-Highlights & Composer Seam ───────────────── */
+  --inset-shadow-control-highlight: inset 0 1px 0 rgb(255 255 255 / 16%);
+  --inset-shadow-control-pressed: inset 0 1px 0 rgb(0 0 0 / 8%);
+  --inset-shadow-outline-top: 0 1px 0 rgb(0 0 0 / 4%);
+  --shadow-composer: 0 1px 2px rgb(0 0 0 / 5%);
+  --shadow-composer-dark: 0 14px 32px -18px rgb(0 0 0 / 75%);
+  --chat-composer-attached-tint: transparent;
+  --chat-composer-attachment-overlap: 15px;
+  --chat-composer-attached-seam: rgb(0 0 0 / 12%);
+  --background-image-composer-seam-above:
+    linear-gradient(
+      var(--chat-composer-attached-tint, transparent),
+      var(--chat-composer-attached-tint, transparent)
+    ),
+    linear-gradient(
+      to top,
+      transparent 0 var(--chat-composer-attachment-overlap, 15px),
+      var(--chat-composer-attached-seam, rgb(0 0 0 / 12%))
+        var(--chat-composer-attachment-overlap, 15px),
+      transparent calc(var(--chat-composer-attachment-overlap, 15px) + 10px)
+    );
+
+  /* ── Glass & Baked Procedural Grain ──────────────────────────────────── */
+  --glass-blur: 12px;
+  --glass-opacity: 82%;
+  --glass-saturation: 1.14;
+  --surface-grain: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E");
+  --surface-grain-size: 256px 256px;
+
+  /* ── Dynamic Contrast Engine Inputs ──────────────────────────────────── */
+  --appearance-contrast-base: 100%;
+  --appearance-contrast-boost: 0%;
+  --appearance-contrast-border-boost: 0%;
+  --appearance-contrast-target: black;
+
+  /* ── Default Palette (Paper Light) ───────────────────────────── */
+  --zinc-25: oklch(99.2% 0 0);
+  --zinc-50: #fafafa;
+  --zinc-100: #f4f4f5;
+  --zinc-200: #e4e4e7;
+  --zinc-300: #d4d4d8;
+  --zinc-500: #71717b;
+  --zinc-800: #27272a;
+  --zinc-900: #18181b;
+
+  --background: var(--zinc-25);
+  --card: #ffffff;
+  --card-foreground: var(--zinc-900);
+  --popover: #ffffff;
+  --popover-foreground: var(--zinc-900);
+  --surface-raised: color-mix(in srgb, var(--card) 50%, var(--background));
+  --foreground: var(--zinc-900);
+  --secondary: var(--zinc-50);
+  --secondary-foreground: var(--zinc-800);
+  --muted: var(--zinc-100);
+  --muted-foreground: var(--zinc-500);
+  --placeholder: var(--muted-foreground);
+  --studio-hover-surface: var(--zinc-100);
+  --studio-hover-foreground: var(--zinc-900);
+
+  --primary: oklch(0.488 0.217 264);
+  --primary-foreground: #ffffff;
+  --message-surface: color-mix(in srgb, var(--zinc-200) 55%, var(--zinc-100));
+  --message-foreground: var(--foreground);
+  --message-action: var(--primary);
+  --message-action-foreground: var(--primary-foreground);
+  --message-action-hover: color-mix(in srgb, var(--primary) 90%, var(--background));
+
+  --border: var(--zinc-200);
+  --input: var(--zinc-300);
+  --ring: var(--primary);
+  --sidebar: var(--zinc-50);
+  --sidebar-border: var(--zinc-200);
+
+  --studio-error: #fb2c36;
+  --studio-error-foreground: #c10007;
+  --studio-error-surface: color-mix(in srgb, var(--studio-error) 8%, transparent);
+  --studio-info: #2b7fff;
+  --studio-info-foreground: #1447e6;
+  --studio-success: #00bc7d;
+  --studio-success-foreground: #007a55;
+  --studio-warning: #fe9a00;
+  --studio-warning-foreground: #bb4d00;
+  --studio-warning-surface: color-mix(in srgb, var(--studio-warning) 9%, transparent);
+  --status-input-foreground: #4f39f6;
+
+  --code-background: color-mix(in srgb, var(--card) 90%, var(--background));
+  --code-foreground: var(--foreground);
+  --app-scrollbar-thumb: rgb(217 217 217);
+  --app-scrollbar-thumb-hover: rgb(191 191 191);
+
+  /* ── 23 Equi-Luminance Context Chip Accents (oklch L=0.62) ───────────── */
+  --context-chip-image: oklch(0.62 0.136 237);
+  --context-chip-file: oklch(0.62 0.136 237);
+  --context-chip-mention: oklch(0.62 0.11 215);
+  --context-chip-element: oklch(0.62 0.134 70);
+  --context-chip-model: oklch(0.62 0.13 105);
+  --context-chip-citation: oklch(0.62 0.16 259);
+  --context-chip-doc-pdf: oklch(0.62 0.16 24);
+  --context-chip-doc-word: oklch(0.62 0.136 248);
+  --context-chip-doc-spreadsheet: oklch(0.62 0.134 148);
+  --context-chip-doc-slides: oklch(0.62 0.134 56);
+  --context-chip-invalid: var(--studio-error-foreground);
+}
+
+/* ── Default True-Black Dark Mode (#000000 Canvas + #111111 Elevated) ──── */
+:root[data-appearance="dark"],
+.studio-theme-scope[data-appearance="dark"] {
+  color-scheme: dark;
+  --appearance-contrast-target: white;
+  --glass-blur: 16px;
+  --glass-saturation: 1.08;
+  --inset-shadow-outline-top: 0 -1px 0 rgb(255 255 255 / 6%);
+  --chat-composer-attached-seam: rgb(0 0 0 / 48%);
+
+  --background: #000000;
+  --card: color-mix(in srgb, #0a0a0a 97%, #ffffff);
+  --card-foreground: #f5f5f5;
+  --popover: color-mix(in srgb, #0a0a0a 95%, #ffffff);
+  --popover-foreground: #f5f5f5;
+  --surface-raised: color-mix(in srgb, #0a0a0a 94%, #ffffff);
+  --foreground: #f5f5f5;
+  --secondary: rgb(255 255 255 / 5%);
+  --secondary-foreground: #e5e5e5;
+  --muted: rgb(255 255 255 / 6%);
+  --muted-foreground: #a1a1a1;
+  --placeholder: #8a8a8f;
+  --studio-hover-surface: rgb(255 255 255 / 7%);
+  --studio-hover-foreground: #f5f5f5;
+
+  --primary: oklch(0.571 0.21 264);
+  --primary-foreground: #ffffff;
+  --message-surface: color-mix(in srgb, #0a0a0a 92%, #ffffff);
+  --message-foreground: #f5f5f5;
+  --message-action: var(--primary);
+  --message-action-foreground: var(--primary-foreground);
+  --message-action-hover: color-mix(in srgb, var(--primary) 90%, #ffffff);
+
+  --border: rgb(255 255 255 / 8%);
+  --input: rgb(255 255 255 / 12%);
+  --ring: var(--primary);
+  --sidebar: var(--card);
+  --sidebar-border: var(--border);
+
+  --studio-error: color-mix(in srgb, #fb2c36 90%, #ffffff);
+  --studio-error-foreground: #ff6467;
+  --studio-error-surface: color-mix(in srgb, #fb2c36 14%, transparent);
+  --studio-info: #51a2ff;
+  --studio-info-foreground: #74b7ff;
+  --studio-success: #00d492;
+  --studio-success-foreground: #34d399;
+  --studio-warning: #fe9a00;
+  --studio-warning-foreground: #ffb900;
+  --studio-warning-surface: color-mix(in srgb, #fe9a00 14%, transparent);
+  --status-input-foreground: #a3b3ff;
+
+  --code-background: color-mix(in srgb, var(--card) 92%, #ffffff);
+  --code-foreground: #f5f5f5;
+  --app-scrollbar-thumb: rgb(255 255 255 / 36%);
+  --app-scrollbar-thumb-hover: rgb(255 255 255 / 45%);
+}
+
+/* ==========================================================================
+   5 Built-in Named Palettes (Rose, Grove, Ocean, Ember, Iris)
+   OKLCH semantic surface and action pigments
+   ========================================================================== */
+
+/* 1. Rose (Rose Vellum / Plum Velvet) */
+:root[data-theme-id="rose"],
+.studio-theme-scope[data-theme-id="rose"] {
+  --surface-grain: url("data:image/svg+xml,%3Csvg viewBox='0 0 128 128' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.02745'/%3E%3C/svg%3E");
+  --surface-grain-size: 128px 128px;
+  --background: oklch(0.982446 0.010114 325.653);
+  --card: oklch(0.992 0.004 325.6);
+  --surface-raised: oklch(0.971835 0.012884 321.894);
+  --popover: #ffffff;
+  --foreground: oklch(0.325698 0.116116 325.037);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: oklch(0.939552 0.024286 321.664);
+  --muted-foreground: oklch(0.494754 0.190937 354.544);
+  --placeholder: oklch(0.549927 0.090215 323.149);
+  --studio-hover-surface: oklch(0.939552 0.024286 321.664);
+  --studio-hover-foreground: oklch(0.325698 0.116116 325.037);
+  --border: oklch(0.923531 0.021247 328.096);
+  --input: oklch(0.851713 0.055822 336.6);
+  --primary: oklch(0.591646 0.217985 0.584);
+  --primary-foreground: #ffffff;
+  --ring: var(--primary);
+  --message-surface: oklch(0.926746 0.037898 332.6);
+  --message-foreground: oklch(0.354591 0.093575 307.568);
+  --message-action: var(--primary);
+  --message-action-foreground: #ffffff;
+  --message-action-hover: oklch(0.539042 0.197866 0.305);
+  --code-background: oklch(0.953855 0.019695 315.668);
+  --code-foreground: oklch(0.445128 0.13005 307.026);
+  --sidebar: oklch(0.962 0.016 322.6);
+  --sidebar-border: var(--border);
+}
+
+:root[data-appearance="dark"][data-theme-id="rose"],
+.studio-theme-scope[data-appearance="dark"][data-theme-id="rose"] {
+  --background: oklch(0.22813 0.020366 307.469);
+  --card: oklch(0.267101 0.02016 311.799);
+  --surface-raised: oklch(0.279864 0.021572 309.532);
+  --popover: oklch(0.24 0.02 315);
+  --foreground: oklch(0.980735 0.004092 301.426);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: oklch(0.313674 0.030572 310.061);
+  --muted-foreground: oklch(0.84 0.032 338);
+  --placeholder: oklch(0.657087 0.028226 307.985);
+  --studio-hover-surface: oklch(0.364912 0.050794 308.491);
+  --studio-hover-foreground: oklch(0.964695 0.009139 341.803);
+  --border: oklch(0.33 0.024 312);
+  --input: oklch(0.38 0.03 336);
+  --primary: oklch(0.460685 0.185347 4.099);
+  --primary-foreground: oklch(0.95 0.03 343);
+  --ring: oklch(0.591646 0.217985 0.584);
+  --message-surface: oklch(0.30 0.03 309);
+  --message-foreground: oklch(0.949872 0.021269 306.838);
+  --message-action: var(--primary);
+  --message-action-foreground: var(--primary-foreground);
+  --message-action-hover: oklch(0.52 0.19 4);
+  --code-background: oklch(0.22813 0.020366 307.469);
+  --code-foreground: oklch(0.848703 0.064239 306.645);
+  --sidebar: oklch(0.186 0.019 322.2);
+  --sidebar-border: var(--border);
+}
+
+/* 2. Grove (Forest Drafting Paper / Deep Moss Night) */
+:root[data-theme-id="grove"],
+.studio-theme-scope[data-theme-id="grove"] {
+  --background: oklch(0.972369 0.005497 157.15);
+  --card: oklch(0.988 0.003 158);
+  --surface-raised: oklch(0.949276 0.004496 159.002);
+  --popover: #ffffff;
+  --foreground: oklch(0.222003 0.03479 328.979);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: oklch(0.936464 0.014601 163.554);
+  --muted-foreground: oklch(0.527266 0.012309 320.683);
+  --placeholder: oklch(0.529681 0.01551 326.299);
+  --studio-hover-surface: oklch(0.909438 0.021521 164.612);
+  --studio-hover-foreground: var(--foreground);
+  --border: oklch(0.864831 0.01312 167.255);
+  --input: oklch(0.829746 0.016084 168.234);
+  --primary: oklch(0.535028 0.106403 77.549);
+  --primary-foreground: oklch(0.990339 0.008411 325.64);
+  --ring: oklch(0.523295 0.112292 158.089);
+  --message-surface: oklch(0.891377 0.026164 164.929);
+  --message-foreground: var(--foreground);
+  --message-action: var(--primary);
+  --message-action-foreground: var(--primary-foreground);
+  --message-action-hover: oklch(0.488753 0.096536 77.829);
+  --code-background: oklch(0.955888 0.004783 158.391);
+  --code-foreground: var(--foreground);
+  --sidebar: oklch(0.952 0.009 163.5);
+  --sidebar-border: var(--border);
+}
+
+:root[data-appearance="dark"][data-theme-id="grove"],
+.studio-theme-scope[data-appearance="dark"][data-theme-id="grove"] {
+  --background: oklch(0.260865 0.02152 162.75);
+  --card: oklch(0.315 0.02 164);
+  --surface-raised: oklch(0.363192 0.016572 165.32);
+  --popover: oklch(0.33 0.018 165);
+  --foreground: oklch(0.990339 0.008411 325.64);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: oklch(0.339728 0.039456 160.274);
+  --muted-foreground: oklch(0.715427 0.010896 171.428);
+  --placeholder: oklch(0.739243 0.002222 223.225);
+  --studio-hover-surface: oklch(0.437021 0.060312 158.962);
+  --studio-hover-foreground: var(--foreground);
+  --border: oklch(0.457475 0.044046 160.971);
+  --input: oklch(0.519849 0.049896 160.863);
+  --primary: oklch(0.791603 0.129713 83.299);
+  --primary-foreground: oklch(0.222003 0.03479 328.979);
+  --ring: oklch(0.796228 0.133058 157.319);
+  --message-surface: oklch(0.39 0.052 159);
+  --message-foreground: var(--foreground);
+  --message-action: var(--primary);
+  --message-action-foreground: var(--primary-foreground);
+  --message-action-hover: oklch(0.815227 0.117902 84.21);
+  --code-background: oklch(0.312979 0.018942 164.082);
+  --code-foreground: var(--foreground);
+  --sidebar: oklch(0.228 0.019 163);
+  --sidebar-border: var(--border);
+}
+
+/* 3. Ocean (Marine Cyanotype / Deep Dive) */
+:root[data-theme-id="ocean"],
+.studio-theme-scope[data-theme-id="ocean"] {
+  --background: oklch(0.974199 0.002856 241.597);
+  --card: oklch(0.99 0.002 242);
+  --surface-raised: oklch(0.951058 0.002962 258.339);
+  --popover: #ffffff;
+  --foreground: oklch(0.222003 0.03479 328.979);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: oklch(0.939254 0.01193 241.729);
+  --muted-foreground: oklch(0.528741 0.01828 313.823);
+  --placeholder: oklch(0.530733 0.01795 323.79);
+  --studio-hover-surface: oklch(0.91295 0.018827 241.836);
+  --studio-hover-foreground: var(--foreground);
+  --border: oklch(0.867646 0.013482 252.362);
+  --input: oklch(0.832939 0.017389 252.598);
+  --primary: oklch(0.493961 0.08175 201.584);
+  --primary-foreground: oklch(0.990339 0.008411 325.64);
+  --ring: oklch(0.536684 0.120219 247.01);
+  --message-surface: oklch(0.895373 0.023469 241.913);
+  --message-foreground: var(--foreground);
+  --message-action: var(--primary);
+  --message-action-foreground: var(--primary-foreground);
+  --message-action-hover: oklch(0.45151 0.074407 201.516);
+  --code-background: oklch(0.957684 0.002906 253.68);
+  --code-foreground: var(--foreground);
+  --sidebar: oklch(0.955 0.007 242);
+  --sidebar-border: var(--border);
+}
+
+:root[data-appearance="dark"][data-theme-id="ocean"],
+.studio-theme-scope[data-appearance="dark"][data-theme-id="ocean"] {
+  --background: oklch(0.242641 0.024125 250.573);
+  --card: oklch(0.295 0.022 252);
+  --surface-raised: oklch(0.348439 0.019942 253.696);
+  --popover: oklch(0.31 0.02 254);
+  --foreground: oklch(0.990339 0.008411 325.64);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: oklch(0.319287 0.036766 246.065);
+  --muted-foreground: oklch(0.691936 0.016294 261.588);
+  --placeholder: oklch(0.721641 0.010192 281.271);
+  --studio-hover-surface: oklch(0.413315 0.051874 243.855);
+  --studio-hover-foreground: var(--foreground);
+  --border: oklch(0.438653 0.039496 245.44);
+  --input: oklch(0.500905 0.043574 244.781);
+  --primary: oklch(0.793363 0.105022 199.893);
+  --primary-foreground: oklch(0.222003 0.03479 328.979);
+  --ring: oklch(0.758933 0.105833 241.548);
+  --message-surface: oklch(0.37 0.045 244);
+  --message-foreground: var(--foreground);
+  --message-action: var(--primary);
+  --message-action-foreground: var(--primary-foreground);
+  --message-action-hover: oklch(0.815308 0.096174 199.862);
+  --code-background: oklch(0.29661 0.021883 251.968);
+  --code-foreground: var(--foreground);
+  --sidebar: oklch(0.21 0.022 251);
+  --sidebar-border: var(--border);
+}
+
+/* 4. Ember (Warm Parchment / Burnished Copper Night) */
+:root[data-theme-id="ember"],
+.studio-theme-scope[data-theme-id="ember"] {
+  --background: oklch(0.976527 0.002685 60.725);
+  --card: oklch(0.992 0.002 58);
+  --surface-raised: oklch(0.953321 0.002701 42.266);
+  --popover: #ffffff;
+  --foreground: oklch(0.222003 0.03479 328.979);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: oklch(0.942267 0.01151 50.785);
+  --muted-foreground: oklch(0.530413 0.018453 341.181);
+  --placeholder: oklch(0.532339 0.017796 331.748);
+  --studio-hover-surface: oklch(0.916502 0.01832 49.597);
+  --studio-hover-foreground: var(--foreground);
+  --border: oklch(0.870631 0.013204 39.431);
+  --input: oklch(0.836213 0.017153 38.661);
+  --primary: oklch(0.516323 0.161628 24.82);
+  --primary-foreground: oklch(0.990339 0.008411 325.64);
+  --ring: oklch(0.552831 0.129438 44.656);
+  --message-surface: oklch(0.899296 0.022939 49.163);
+  --message-foreground: var(--foreground);
+  --message-action: var(--primary);
+  --message-action-foreground: var(--primary-foreground);
+  --message-action-hover: oklch(0.471223 0.145843 24.688);
+  --code-background: oklch(0.959965 0.002668 47.512);
+  --code-foreground: var(--foreground);
+  --sidebar: oklch(0.958 0.007 51);
+  --sidebar-border: var(--border);
+}
+
+:root[data-appearance="dark"][data-theme-id="ember"],
+.studio-theme-scope[data-appearance="dark"][data-theme-id="ember"] {
+  --background: oklch(0.245899 0.019144 42.044);
+  --card: oklch(0.30 0.018 40);
+  --surface-raised: oklch(0.351262 0.01565 37.592);
+  --popover: oklch(0.31 0.016 38);
+  --foreground: oklch(0.990339 0.008411 325.64);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: oklch(0.322144 0.03574 48.309);
+  --muted-foreground: oklch(0.692479 0.015227 30.963);
+  --placeholder: oklch(0.723533 0.008741 4.515);
+  --studio-hover-surface: oklch(0.416048 0.055354 50.484);
+  --studio-hover-foreground: var(--foreground);
+  --border: oklch(0.44099 0.040202 48.807);
+  --input: oklch(0.503003 0.045721 49.44);
+  --primary: oklch(0.747955 0.135578 29.432);
+  --primary-foreground: oklch(0.222003 0.03479 328.979);
+  --ring: oklch(0.762174 0.124117 52.082);
+  --message-surface: oklch(0.38 0.048 50);
+  --message-foreground: var(--foreground);
+  --message-action: var(--primary);
+  --message-action-foreground: var(--primary-foreground);
+  --message-action-hover: oklch(0.775116 0.117953 29.014);
+  --code-background: oklch(0.299662 0.017229 39.973);
+  --code-foreground: var(--foreground);
+  --sidebar: oklch(0.215 0.017 42);
+  --sidebar-border: var(--border);
+}
+
+/* 5. Iris (Violet Ink / Indigo Night) */
+:root[data-theme-id="iris"],
+.studio-theme-scope[data-theme-id="iris"] {
+  --background: oklch(0.976531 0.003855 303.226);
+  --card: oklch(0.992 0.002 303);
+  --surface-raised: oklch(0.953326 0.004536 307.676);
+  --popover: #ffffff;
+  --foreground: oklch(0.222003 0.03479 328.979);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: oklch(0.941387 0.014687 300.474);
+  --muted-foreground: oklch(0.529955 0.022319 321.556);
+  --placeholder: oklch(0.532177 0.019333 325.784);
+  --studio-hover-surface: oklch(0.914882 0.022965 299.986);
+  --studio-hover-foreground: var(--foreground);
+  --border: oklch(0.869608 0.018226 303.859);
+  --input: oklch(0.834773 0.023405 303.676);
+  --primary: oklch(0.516084 0.185229 340.776);
+  --primary-foreground: oklch(0.990339 0.008411 325.64);
+  --ring: oklch(0.525348 0.15373 294.176);
+  --message-surface: oklch(0.897143 0.028558 299.758);
+  --message-foreground: var(--foreground);
+  --message-action: var(--primary);
+  --message-action-foreground: var(--primary-foreground);
+  --message-action-hover: oklch(0.471003 0.16748 340.687);
+  --code-background: oklch(0.95997 0.004338 306.542);
+  --code-foreground: var(--foreground);
+  --sidebar: oklch(0.957 0.009 301);
+  --sidebar-border: var(--border);
+}
+
+:root[data-appearance="dark"][data-theme-id="iris"],
+.studio-theme-scope[data-appearance="dark"][data-theme-id="iris"] {
+  --background: oklch(0.225975 0.031062 293.741);
+  --card: oklch(0.285 0.028 295);
+  --surface-raised: oklch(0.335291 0.026008 296.394);
+  --popover: oklch(0.30 0.026 296);
+  --foreground: oklch(0.990339 0.008411 325.64);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: oklch(0.291515 0.05276 294.209);
+  --muted-foreground: oklch(0.663321 0.025932 301.862);
+  --placeholder: oklch(0.706249 0.014508 306.607);
+  --studio-hover-surface: oklch(0.372436 0.07841 294.204);
+  --studio-hover-foreground: var(--foreground);
+  --border: oklch(0.40874 0.058536 295.893);
+  --input: oklch(0.46756 0.065775 296.265);
+  --primary: oklch(0.789904 0.130063 337.621);
+  --primary-foreground: oklch(0.222003 0.03479 328.979);
+  --ring: oklch(0.671712 0.169136 293.929);
+  --message-surface: oklch(0.35 0.072 294);
+  --message-foreground: var(--foreground);
+  --message-action: var(--primary);
+  --message-action-foreground: var(--primary-foreground);
+  --message-action-hover: oklch(0.813537 0.114101 337.23);
+  --code-background: oklch(0.281873 0.028308 295.193);
+  --code-foreground: var(--foreground);
+  --sidebar: oklch(0.195 0.027 294);
+  --sidebar-border: var(--border);
+}
+
+/* ==========================================================================
+   Oklab Dynamic Contrast Synthesis + Legacy prep.css Variable Bridge
+   Recomputes on :root and every .studio-theme-scope appearance/theme pair.
+   ========================================================================== */
+:root,
+:root[data-appearance="dark"],
+:root[data-theme-id],
+:root[data-appearance="dark"][data-theme-id],
+.studio-theme-scope,
+.studio-theme-scope[data-appearance="dark"],
+.studio-theme-scope[data-theme-id],
+.studio-theme-scope[data-appearance="dark"][data-theme-id] {
+  --contrast-foreground: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--foreground) var(--appearance-contrast-base), var(--background)),
+    var(--appearance-contrast-target) var(--appearance-contrast-boost)
+  );
+  --contrast-muted-foreground: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--muted-foreground) var(--appearance-contrast-base), var(--background)),
+    var(--appearance-contrast-target) var(--appearance-contrast-boost)
+  );
+  --contrast-border: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--border) var(--appearance-contrast-base), transparent),
+    var(--foreground) var(--appearance-contrast-border-boost)
+  );
+  --contrast-input: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--input) var(--appearance-contrast-base), transparent),
+    var(--foreground) var(--appearance-contrast-border-boost)
+  );
+  --contrast-card-foreground: color-mix(
+    in oklab,
+    color-mix(in oklab, var(--card-foreground) var(--appearance-contrast-base), var(--card)),
+    var(--appearance-contrast-target) var(--appearance-contrast-boost)
+  );
+  --contrast-message-foreground: color-mix(
+    in oklab,
+    color-mix(
+      in oklab,
+      var(--message-foreground) var(--appearance-contrast-base),
+      var(--message-surface)
+    ),
+    var(--appearance-contrast-target) var(--appearance-contrast-boost)
+  );
+
+  /* Bridge legacy prep.css variables consumed across pages */
+  --surface: var(--card);
+  --surface-bright: var(--background);
+  --surface-container-low: var(--background);
+  --surface-container: var(--muted);
+  --surface-container-high: var(--studio-hover-surface);
+  --card-bg: var(--card);
+  --card-border: var(--contrast-border);
+  --sidebar-hover: var(--studio-hover-surface);
+  --border-default: var(--contrast-border);
+  --border-strong: var(--contrast-input);
+  --border-subtle: color-mix(in srgb, var(--contrast-border) 58%, transparent);
+
+  --text-primary: var(--contrast-foreground);
+  --text-secondary: color-mix(in oklab, var(--contrast-foreground) 72%, var(--background));
+  --text-tertiary: var(--contrast-muted-foreground);
+  --text-disabled: color-mix(in oklab, var(--contrast-muted-foreground) 55%, var(--background));
+
+  --accent: var(--primary);
+  --accent-hover: var(--message-action-hover);
+  --accent-active: var(--message-action-hover);
+  --accent-muted: color-mix(in srgb, var(--primary) 11%, transparent);
+  --accent-selection-control: color-mix(in srgb, var(--primary) 7%, transparent);
+  --accent-selection-nav: color-mix(in srgb, var(--primary) 11%, transparent);
+  --accent-focus-ring: color-mix(in srgb, var(--ring) 20%, transparent);
+
+  --success: var(--studio-success);
+  --warning: var(--studio-warning);
+  --error: var(--studio-error);
+  --destructive: var(--studio-error-foreground);
+
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 4%);
+  --shadow-md: 0 4px 14px -4px rgb(0 0 0 / 10%);
+  --shadow-lg: 0 12px 30px -10px rgb(0 0 0 / 16%);
+}
+
+.studio-theme-scope {
+  font-family: var(--font-sans);
+  color: var(--contrast-foreground);
+  background: var(--background);
+  scrollbar-color: var(--app-scrollbar-thumb) transparent;
+}
+
+:root[data-appearance="dark"],
+:root[data-appearance="dark"][data-theme-id],
+.studio-theme-scope[data-appearance="dark"],
+.studio-theme-scope[data-appearance="dark"][data-theme-id] {
+  --accent-selection-nav: color-mix(in srgb, var(--primary) 16%, transparent);
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 40%);
+  --shadow-md: 0 8px 24px -8px rgb(0 0 0 / 70%);
+  --shadow-lg: 0 20px 48px -16px rgb(0 0 0 / 85%);
+}
+
+/* ── Global Unified Selection Grammar (Borderless Neutral Tonal Fill + Crisp Ink + Accent Icon) ── */
+:root,
+.studio-theme-scope {
+  --sel-bg: rgb(15 23 42 / 6%);
+  --sel-bg-hover: rgb(15 23 42 / 9%);
+  --sel-fg: var(--contrast-foreground);
+  --sel-icon: var(--primary);
+}
+
+:root[data-theme-id]:not([data-theme-id="default"]),
+.studio-theme-scope[data-theme-id]:not([data-theme-id="default"]) {
+  --sel-bg: color-mix(in srgb, var(--contrast-foreground) 6.5%, transparent);
+  --sel-bg-hover: color-mix(in srgb, var(--contrast-foreground) 10%, transparent);
+  --sel-fg: var(--contrast-foreground);
+  --sel-icon: var(--primary);
+}
+
+:root[data-appearance="dark"],
+.studio-theme-scope[data-appearance="dark"] {
+  --sel-bg: rgb(255 255 255 / 8.5%);
+  --sel-bg-hover: rgb(255 255 255 / 12%);
+  --sel-fg: var(--contrast-foreground);
+  --sel-icon: var(--primary);
+}
+
+:root[data-appearance="dark"][data-theme-id]:not([data-theme-id="default"]),
+.studio-theme-scope[data-appearance="dark"][data-theme-id]:not([data-theme-id="default"]) {
+  --sel-bg: color-mix(in srgb, var(--contrast-foreground) 9%, transparent);
+  --sel-bg-hover: color-mix(in srgb, var(--contrast-foreground) 13%, transparent);
+  --sel-fg: var(--contrast-foreground);
+  --sel-icon: var(--primary);
+}
+
+/* ==========================================================================
+   Materials: Glass, Baked Grain, Ultrathink Frame & Duty-Cycled Steps Motion
+   ========================================================================== */
+.studio-theme-scope .studio-surface-grain,
+.studio-theme-scope.studio-surface-grain {
+  background-image: var(--surface-grain);
+  background-repeat: repeat;
+  background-size: var(--surface-grain-size);
+}
+
+.studio-theme-scope .studio-surface-glass {
+  background: color-mix(in srgb, var(--background) var(--glass-opacity), transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+}
+
+.studio-theme-scope .studio-dropdown-glass {
+  background: color-mix(
+    in srgb,
+    var(--popover) 24%,
+    color-mix(in srgb, var(--popover) var(--glass-opacity), transparent)
+  );
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border: 1px solid color-mix(in srgb, var(--contrast-foreground) 10%, transparent);
+}
+
+.studio-theme-scope[data-appearance="dark"] .studio-dropdown-glass {
+  border-color: rgb(255 255 255 / 10%);
+  box-shadow:
+    inset 0 1px rgb(255 255 255 / 5%),
+    0 18px 44px -16px rgb(0 0 0 / 85%);
+}
+
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .studio-theme-scope .studio-surface-glass {
+    background: var(--background);
+  }
+  .studio-theme-scope .studio-dropdown-glass {
+    background: var(--popover);
+  }
+}
+
+/* Ultrathink 2px masked chromatic frame */
+.studio-theme-scope .ultrathink-frame {
+  --ultrathink-spectrum: linear-gradient(
+    120deg,
+    #ff6b6b 0%,
+    #f59e0b 18%,
+    #22c55e 36%,
+    #14b8a6 54%,
+    #3b82f6 72%,
+    #ec4899 90%,
+    #ff6b6b 100%
+  );
+  position: relative;
+  border-color: transparent !important;
+}
+
+.studio-theme-scope .ultrathink-frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 2px;
+  background-image: var(--ultrathink-spectrum);
+  background-size: 220% 220%;
+  background-position: 0% 50%;
+  pointer-events: none;
+  filter: saturate(0.84) brightness(0.94);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  z-index: 25;
+  animation: studio-ultrathink-pan 6s linear infinite;
+}
+
+.studio-theme-scope .ultrathink-chroma {
+  filter: saturate(1.22);
+  color: var(--primary) !important;
+}
+
+@keyframes studio-ultrathink-pan {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+/* Duty-cycled GPU-friendly steps() animations */
+@keyframes studio-skeleton {
+  0%,
+  100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+@keyframes studio-live-tool-shine {
+  from {
+    background-position: 150% 0;
+  }
+  to {
+    background-position: -150% 0;
+  }
+}
+
+@keyframes studio-status-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* Physical keycap badge */
+.studio-theme-scope .studio-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--contrast-foreground) 14%, transparent);
+  border-bottom-width: 2px;
+  background: color-mix(in srgb, var(--contrast-foreground) 5%, var(--card));
+  color: var(--contrast-muted-foreground);
+  font: var(--fw-medium) var(--text-2xs)/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-theme-scope .ultrathink-frame::before {
+    animation: none;
+  }
+}

@@ -1,0 +1,2727 @@
+// Dedicated full-stage Tab 3 ("讲稿"): storyboard script view pairing every slide's real 16:9
+// PPT thumbnail on the left with its cohesive verbatim script, guidance card, timing controls,
+// and inter-slide transition bridges on the right.
+import {
+  RiArrowDownSLine,
+  RiArrowLeftSLine,
+  RiArrowRightSLine,
+  RiArrowUpLine,
+  RiChatNewLine,
+  RiCheckLine,
+  RiCloseLine,
+  RiEyeLine,
+  RiFileCopyLine,
+  RiHistoryLine,
+  RiLoader4Line,
+  RiPlayLine,
+  RiRefreshLine,
+  RiSettings3Line,
+  RiSlideshowLine,
+  RiSparkling2Line,
+  RiStickyNoteLine,
+  RiStopCircleLine,
+  RiVolumeUpLine,
+} from '@remixicon/react';
+import { App as AntApp, Button, Input, InputNumber, Modal, Popover, Tooltip } from 'antd';
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { FocusEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
+import { clock, normalizeScriptText, scriptLength } from '../../../electron/pace';
+import { copyTextToClipboard } from '../../shared/clipboard';
+import {
+  activeSpeakingStyleName,
+  resolveActiveCustomStyle,
+  TONE_DEFAULT_TRAITS,
+  TONE_DESCRIPTIONS,
+  TONE_LABELS,
+} from '../../../electron/script-style';
+import type {
+  ScriptStyleSettings,
+  SettingsPatch,
+  SlideCards,
+  SlidePriority,
+  SlideScriptRevisionMeta,
+  SlideTrim,
+  SpeakingTone,
+  StudioGenerateScriptsOptions,
+  StudioGenerateScriptsResult,
+  StudioProgress,
+  StudioScriptRewriteAction,
+  StudioSlide,
+  TtsSettingsView,
+} from '../../../electron/types';
+import { ScriptTtsPlayerBar } from './ScriptTtsPlayerBar';
+import { useScriptTts } from './useScriptTts';
+import {
+  oneOf,
+  PERSIST_KEYS,
+  SESSION_KEYS,
+  usePersistedState,
+  useSessionState,
+} from '../statePersist';
+import { ScriptRevisionList, type ScriptRevisionDetailLoader } from './ScriptHistoryPanel';
+import type { StudioThemeState } from './studioTheme';
+
+type StoryboardViewMode = 'script' | 'guidance';
+type StoryboardFilter = 'all' | 'stale' | 'edited' | 'missing';
+type GuidanceFieldKey = 'headline' | 'flow' | 'keyFacts' | 'transition';
+
+const STORYBOARD_VIEW_MODES = ['script', 'guidance'] as const satisfies readonly StoryboardViewMode[];
+const isStoryboardViewMode = oneOf(STORYBOARD_VIEW_MODES);
+
+const QUICK_REWRITE_ACTIONS: Array<{
+  action: Exclude<StudioScriptRewriteAction, 'custom'>;
+  label: string;
+  deckLabel?: string;
+  desc: string;
+  deckDesc?: string;
+}> = [
+  {
+    action: 'align',
+    label: '对齐画布',
+    deckLabel: '重读画面',
+    desc: '对照最新画面校准',
+    deckDesc: '结合本页画面与备注重写',
+  },
+  { action: 'shorten', label: '精简 25%', desc: '压短本页口播字数' },
+  { action: 'expand', label: '充实论据', desc: '补足因果与场景细节' },
+  { action: 'punchy', label: '结论先行', desc: '高管干练汇报节奏' },
+  { action: 'transition', label: '打磨过渡', desc: '优化下页翻页衔接' },
+];
+
+const TRIM_PRIORITY_OPTIONS: Array<{ value: SlidePriority; label: string }> = [
+  { value: 'must', label: '必讲' },
+  { value: 'normal', label: '常规' },
+  { value: 'optional', label: '可略过' },
+];
+
+const TrimInlineControl = memo(function TrimInlineControl({
+  trim,
+  disabled,
+  onChange,
+}: {
+  trim: SlideTrim;
+  disabled: boolean;
+  onChange(next: SlideTrim): void;
+}) {
+  const [brief, setBrief] = useState(trim.brief);
+  const briefRef = useRef(trim.brief);
+  briefRef.current = brief;
+
+  useEffect(() => {
+    setBrief(trim.brief);
+    briefRef.current = trim.brief;
+  }, [trim.brief]);
+
+  const commitBrief = useCallback(() => {
+    const cleaned = briefRef.current.trim();
+    if (cleaned && cleaned !== trim.brief) {
+      setBrief(cleaned);
+      onChange({ ...trim, brief: cleaned, edited: true });
+    } else if (!cleaned) {
+      setBrief(trim.brief);
+    }
+  }, [trim, onChange]);
+
+  return (
+    <div className="studio-sb-trim" onClick={(e) => e.stopPropagation()}>
+      <div className="studio-sb-trim__seg" role="radiogroup" aria-label="时间紧张时的取舍优先级">
+        {TRIM_PRIORITY_OPTIONS.map((opt) => {
+          const isOn = trim.priority === opt.value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              role="radio"
+              aria-checked={isOn}
+              disabled={disabled}
+              className={`studio-sb-trim__btn is-${opt.value} ${isOn ? 'is-on' : ''}`}
+              onClick={() => {
+                if (isOn) return;
+                const nextBrief = briefRef.current.trim() || trim.brief;
+                onChange({ ...trim, priority: opt.value, brief: nextBrief, edited: true });
+              }}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+      <label className="studio-sb-trim__brief">
+        <span className="studio-sb-trim__brief-label">一句带过</span>
+        <input
+          type="text"
+          value={brief}
+          maxLength={60}
+          disabled={disabled}
+          placeholder="时间紧张时只说这一句…"
+          aria-label="一句话带过版"
+          onChange={(e) => setBrief(e.target.value)}
+          onBlur={commitBrief}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitBrief();
+              e.currentTarget.blur();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              setBrief(trim.brief);
+              e.currentTarget.blur();
+            }
+          }}
+        />
+      </label>
+    </div>
+  );
+});
+
+const TONE_SHORT_TAGS: Record<SpeakingTone, string> = {
+  demo: '售前带看',
+  natural: '自然口语',
+  executive: '结论先行',
+  keynote: '有感染力',
+  concise: '精简留白',
+};
+
+function roleLabelForSlide(slide: StudioSlide, visiblePos: number, visibleCount: number): string {
+  const lid = (slide.layoutId || '').trim().toLowerCase();
+  if (lid === 'cover' || visiblePos === 0) return '开场白';
+  if (lid === 'closing' || visiblePos === visibleCount - 1) return '结束语';
+  if (lid === 'toc' || /^\s*(目\s*录|contents|agenda|议程|大纲|提纲)/i.test(slide.title)) return '目录页';
+  if (lid === 'chapter') return '章节过渡';
+  if (/案例|实践|标杆|客户故事|case\s*stud/i.test(`${slide.title} ${slide.conclusion}`)) return '案例页';
+  return '正文页';
+}
+
+function slideThumbUrl(projectId: string, slideIndex: number, deckVersion: number): string {
+  return `studio://project/${encodeURIComponent(projectId)}/deck/cover.html?slide=${slideIndex}&v=${deckVersion}`;
+}
+
+// Renders normalized script text inside a single pre-wrap flow so read mode and edit mode
+// share identical line wrapping & height (0px layout jump), while tagging every token with its
+// exact character offset in the raw script so the very first click places the caret accurately.
+function renderRichScript(normalizedScript: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const tokenRe = /\*\*[^*\n]+\*\*|[ \t]*\/[ \t]*/g;
+  let cursor = 0;
+  let key = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(normalizedScript)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (start > cursor) {
+      nodes.push(
+        <span key={key++} data-raw-start={cursor} data-raw-end={start}>
+          {normalizedScript.slice(cursor, start)}
+        </span>,
+      );
+    }
+    const tok = match[0];
+    if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
+      nodes.push(
+        <strong
+          key={key++}
+          className="studio-sb-stress"
+          data-raw-start={start + 2}
+          data-raw-end={end - 2}
+        >
+          {tok.slice(2, -2)}
+        </strong>,
+      );
+    } else {
+      nodes.push(
+        <span
+          key={key++}
+          className="studio-sb-pause"
+          data-raw-start={start}
+          data-raw-end={end}
+          data-raw-pause="1"
+          aria-hidden="true"
+        >
+          /
+        </span>,
+      );
+    }
+    cursor = end;
+  }
+
+  if (cursor < normalizedScript.length) {
+    nodes.push(
+      <span key={key++} data-raw-start={cursor} data-raw-end={normalizedScript.length}>
+        {normalizedScript.slice(cursor)}
+      </span>,
+    );
+  }
+
+  return nodes;
+}
+
+function resolveClickCaretOffset(e: ReactMouseEvent<HTMLDivElement>, fallbackLen: number): number {
+  const doc = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+  let node: Node | null = null;
+  let offset = 0;
+  if (typeof doc.caretRangeFromPoint === 'function') {
+    const range = doc.caretRangeFromPoint(e.clientX, e.clientY);
+    if (range) {
+      node = range.startContainer;
+      offset = range.startOffset;
+    }
+  } else if (typeof doc.caretPositionFromPoint === 'function') {
+    const pos = doc.caretPositionFromPoint(e.clientX, e.clientY);
+    if (pos) {
+      node = pos.offsetNode;
+      offset = pos.offset;
+    }
+  }
+  if (!node || !e.currentTarget.contains(node)) return fallbackLen;
+
+  if (node === e.currentTarget) {
+    const children = e.currentTarget.children;
+    if (children.length === 0) return fallbackLen;
+    const idx = Math.min(children.length - 1, Math.max(0, offset > 0 ? offset - 1 : 0));
+    const el = children[idx] as HTMLElement | undefined;
+    const rawEnd = el?.dataset.rawEnd !== undefined ? Number(el.dataset.rawEnd) : NaN;
+    if (Number.isFinite(rawEnd)) return Math.min(fallbackLen, Math.max(0, rawEnd));
+    return fallbackLen;
+  }
+
+  let el: HTMLElement | null =
+    node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+  while (el && el !== e.currentTarget && el.dataset.rawStart === undefined) {
+    el = el.parentElement;
+  }
+  if (el && el.dataset.rawStart !== undefined) {
+    if (el.dataset.rawPause === '1' && el.dataset.rawEnd !== undefined) {
+      const start = Number(el.dataset.rawStart);
+      const end = Number(el.dataset.rawEnd);
+      return offset === 0 ? start : end;
+    }
+    const rawStart = Number(el.dataset.rawStart);
+    if (Number.isFinite(rawStart)) {
+      return Math.min(fallbackLen, Math.max(0, rawStart + offset));
+    }
+  }
+  return fallbackLen;
+}
+
+// Shared bidirectional IntersectionObserver for 16:9 PPT thumbnail iframes so off-screen slides recycle cleanly.
+const STORYBOARD_THUMB_MARGIN = '600px 0px';
+let sharedStoryboardThumbObserver: IntersectionObserver | null = null;
+const storyboardThumbListeners = new Map<Element, (inView: boolean) => void>();
+
+function observeStoryboardThumb(el: Element, cb: (inView: boolean) => void): () => void {
+  if (typeof IntersectionObserver === 'undefined') {
+    cb(true);
+    return () => {};
+  }
+  if (!sharedStoryboardThumbObserver) {
+    sharedStoryboardThumbObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const listener = storyboardThumbListeners.get(entry.target);
+          if (listener) listener(entry.isIntersecting);
+        }
+      },
+      { rootMargin: STORYBOARD_THUMB_MARGIN },
+    );
+  }
+  storyboardThumbListeners.set(el, cb);
+  sharedStoryboardThumbObserver.observe(el);
+  return () => {
+    storyboardThumbListeners.delete(el);
+    sharedStoryboardThumbObserver?.unobserve(el);
+    if (storyboardThumbListeners.size === 0 && sharedStoryboardThumbObserver) {
+      sharedStoryboardThumbObserver.disconnect();
+      sharedStoryboardThumbObserver = null;
+    }
+  };
+}
+
+// Lazy-mounted & recycled real 16:9 PPT thumbnail iframe using studio://project/:id/deck/cover.html?slide=N
+const SlideThumbFrame = memo(function SlideThumbFrame({
+  projectId,
+  slideIndex,
+  deckVersion,
+  title,
+  chapter,
+  keepMounted = false,
+}: {
+  projectId: string;
+  slideIndex: number;
+  deckVersion: number;
+  title: string;
+  chapter: string;
+  keepMounted?: boolean;
+}) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [inView, setInView] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+
+  const src = useMemo(
+    () => slideThumbUrl(projectId, slideIndex, deckVersion),
+    [projectId, slideIndex, deckVersion],
+  );
+
+  const mounted = inView || keepMounted;
+
+  useEffect(() => {
+    setLoaded(false);
+  }, [src]);
+
+  useEffect(() => {
+    if (!mounted) setLoaded(false);
+  }, [mounted]);
+
+  useEffect(() => {
+    const node = hostRef.current;
+    if (!node) return;
+    return observeStoryboardThumb(node, setInView);
+  }, []);
+
+  return (
+    <div ref={hostRef} className="studio-sb-thumb__viewport">
+      {(!loaded || !mounted) && (
+        <div className="studio-sb-thumb__fallback" aria-hidden="true">
+          <span className="studio-sb-thumb__fallback-ch">{chapter || `P${String(slideIndex + 1).padStart(2, '0')}`}</span>
+          <strong className="studio-sb-thumb__fallback-title">{title || `第 ${slideIndex + 1} 页`}</strong>
+        </div>
+      )}
+      {mounted && (
+        <iframe
+          src={src}
+          title={`第 ${slideIndex + 1} 页缩略图：${title}`}
+          className={`studio-sb-thumb__iframe ${loaded ? 'is-loaded' : ''}`}
+          sandbox="allow-scripts allow-same-origin"
+          loading="lazy"
+          tabIndex={-1}
+          onLoad={() => setLoaded(true)}
+        />
+      )}
+    </div>
+  );
+});
+
+export interface StoryboardSlideExtra {
+  notes?: string;
+  trim?: SlideTrim;
+  budgetLocked?: boolean;
+  generating?: boolean;
+  error?: string;
+}
+
+export interface ScriptStoryboardViewProps {
+  projectId: string;
+  projectTitle: string;
+  deckVersion: number;
+  slides: StudioSlide[];
+  activeIndex: number;
+  talkSec: number;
+  hasTiming?: boolean;
+  speechRate: number;
+  speakingTone: SpeakingTone;
+  scriptStyle?: ScriptStyleSettings;
+  ttsSettings?: TtsSettingsView;
+  inShow?: boolean;
+  running: boolean;
+  progress?: StudioProgress | null;
+  studioTheme?: StudioThemeState;
+  scriptRevisions?: Record<string, SlideScriptRevisionMeta[]>;
+  sourceKind?: 'studio' | 'deck';
+  filterSessionPrefix?: string;
+  driftBanner?: ReactNode;
+  liveSlideIndex?: number | null;
+  liveBadgeLabel?: string;
+  slideExtras?: ReadonlyArray<StoryboardSlideExtra | undefined>;
+  renderSlideThumb?: (
+    slideIndex: number,
+    opts: { variant: 'row' | 'modal'; active: boolean },
+  ) => ReactNode;
+  loadRevisionDetail?: ScriptRevisionDetailLoader;
+  onSelectSlide(idx: number): void;
+  onEditSlideInCanvas?(idx: number): void;
+  onBringSlideToChat?(idx: number, freshScript?: string): void;
+  onOpenStyleSettings(): void;
+  onOpenTtsSettings?(): void;
+  onChangeSpeakingStyle(patch: SettingsPatch): Promise<void>;
+  onSaveCards(idx: number, cards: SlideCards, opts?: { silent?: boolean }): Promise<boolean>;
+  onDismissStale(idx: number): Promise<void>;
+  onUpdateBudget(idx: number, budgetSec: number): Promise<void>;
+  onUnlockBudget?(idx: number): Promise<void> | void;
+  onChangeTrim?(idx: number, trim: SlideTrim): Promise<void> | void;
+  onRetrySlide?(idx: number): Promise<void> | void;
+  onEditingChange?(editing: boolean): void;
+  onRewriteSlideCards(
+    idx: number,
+    action: StudioScriptRewriteAction,
+    customInstruction?: string,
+  ): Promise<boolean>;
+  onRestoreScriptRevision(slideId: string, revId: string): Promise<boolean>;
+  onRebalanceScripts(talkSec: number, rewriteStaleScripts: boolean): Promise<void>;
+  onGenerateDeckScripts(opts?: StudioGenerateScriptsOptions): Promise<StudioGenerateScriptsResult>;
+}
+
+export interface ScriptStoryboardHandle {
+  flushDirtyScripts(): Promise<void>;
+}
+
+export const ScriptStoryboardView = memo(
+  forwardRef<ScriptStoryboardHandle, ScriptStoryboardViewProps>(function ScriptStoryboardView(
+    {
+      projectId,
+      projectTitle,
+      deckVersion,
+      slides,
+      activeIndex,
+      talkSec,
+      hasTiming = true,
+      speechRate,
+      speakingTone,
+      scriptStyle,
+      ttsSettings,
+      inShow = false,
+      running,
+      progress,
+      studioTheme,
+      scriptRevisions,
+      sourceKind = 'studio',
+      filterSessionPrefix,
+      driftBanner,
+      liveSlideIndex = null,
+      liveBadgeLabel = '正在放映',
+      slideExtras,
+      renderSlideThumb,
+      loadRevisionDetail,
+      onSelectSlide,
+      onEditSlideInCanvas,
+      onBringSlideToChat,
+      onOpenStyleSettings,
+      onOpenTtsSettings,
+      onChangeSpeakingStyle,
+      onSaveCards,
+      onDismissStale,
+      onUpdateBudget,
+      onUnlockBudget,
+      onChangeTrim,
+      onRetrySlide,
+      onEditingChange,
+      onRewriteSlideCards,
+      onRestoreScriptRevision,
+      onRebalanceScripts,
+      onGenerateDeckScripts,
+    },
+    ref,
+  ) {
+  const { message } = AntApp.useApp();
+  const isExternalDeck = sourceKind === 'deck';
+
+  const [viewMode, setViewMode] = usePersistedState<StoryboardViewMode>(
+    PERSIST_KEYS.studioStoryboardViewMode,
+    'script',
+    { validate: isStoryboardViewMode },
+  );
+  const [filter, setFilter] = useSessionState<StoryboardFilter>(
+    `${filterSessionPrefix ?? SESSION_KEYS.studioProjectUiPrefix}:${projectId}:storyboardFilter`,
+    'all',
+  );
+  const [talkMinDraft, setTalkMinDraft] = useState(() => Math.max(2, Math.round((talkSec || 900) / 60)));
+  const [talkMinDirty, setTalkMinDirty] = useState(false);
+  const [targetPopOpen, setTargetPopOpen] = useState(false);
+  const [stylePopOpen, setStylePopOpen] = useState(false);
+
+  // Per-row inline editing state (one row at a time keeps editing crisp & deterministic)
+  const [editingSlideId, setEditingSlideId] = useState<string | null>(null);
+  const [editingKind, setEditingKind] = useState<'script' | 'guidance'>('script');
+  const [guidanceFocusField, setGuidanceFocusField] = useState<GuidanceFieldKey>('headline');
+  const [scriptDraft, setScriptDraft] = useState('');
+  const [guidanceDraft, setGuidanceDraft] = useState<SlideCards['guidance'] | null>(null);
+  const [savingSlideId, setSavingSlideId] = useState<string | null>(null);
+  const [savedFlashSlideId, setSavedFlashSlideId] = useState<string | null>(null);
+  const [optimisticCards, setOptimisticCards] = useState<
+    Record<string, { cards: SlideCards; prevRef: SlideCards | undefined }>
+  >({});
+  const [editingBudgetSlideId, setEditingBudgetSlideId] = useState<string | null>(null);
+
+  // Per-row AI & history popover state
+  const [openAiSlideId, setOpenAiSlideId] = useState<string | null>(null);
+  const [openHistorySlideId, setOpenHistorySlideId] = useState<string | null>(null);
+  const [customAiPrompt, setCustomAiPrompt] = useState('');
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const prevActiveIndexRef = useRef<number>(activeIndex);
+  const savedFlashTimerRef = useRef<number | null>(null);
+  const optimisticClearTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingCaretRef = useRef<{ slideId: string; start: number; end: number } | null>(null);
+
+  const playableTtsSlides = useMemo(
+    () =>
+      slides.map((s, idx) => {
+        const effCards = optimisticCards[s.id]?.cards ?? s.cards;
+        const script =
+          editingSlideId === s.id && editingKind === 'script'
+            ? scriptDraft
+            : effCards?.verbatim.script || '';
+        return {
+          id: s.id,
+          index: idx,
+          title: s.title || `第 ${idx + 1} 页`,
+          script: s.skip ? '' : script,
+        };
+      }),
+    [editingKind, editingSlideId, optimisticCards, scriptDraft, slides],
+  );
+
+  const jumpToSlideRow = useCallback(
+    (idx: number) => {
+      onSelectSlide(idx);
+      const target = slides[idx];
+      if (!target) return;
+      const el = rowRefs.current.get(target.id);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    },
+    [onSelectSlide, slides],
+  );
+
+  const tts = useScriptTts({
+    projectId,
+    slides: playableTtsSlides,
+    ttsSettings,
+    inShow,
+    onFocusSlide: jumpToSlideRow,
+    onOpenTtsSettings,
+  });
+
+  // Enlarged slide preview modal & collapsible per-slide PPT notes
+  const [previewIdx, setPreviewIdx] = useState<number | null>(null);
+  const [expandedNotesIds, setExpandedNotesIds] = useState<Record<string, boolean>>({});
+
+  // Last narrative arc returned during this session
+  const [narrativeArc, setNarrativeArc] = useState<string>('');
+
+  const onEditingChangeRef = useRef(onEditingChange);
+  onEditingChangeRef.current = onEditingChange;
+  useEffect(() => {
+    onEditingChangeRef.current?.(editingSlideId !== null);
+  }, [editingSlideId]);
+  useEffect(
+    () => () => {
+      onEditingChangeRef.current?.(false);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    setTalkMinDraft(Math.max(2, Math.round((talkSec || 900) / 60)));
+    setTalkMinDirty(false);
+  }, [talkSec]);
+
+  // Reset local transient state on project switch
+  useEffect(() => {
+    for (const timer of optimisticClearTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    optimisticClearTimersRef.current.clear();
+    setEditingSlideId(null);
+    setEditingBudgetSlideId(null);
+    setOpenAiSlideId(null);
+    setOpenHistorySlideId(null);
+    setTargetPopOpen(false);
+    setPreviewIdx(null);
+    setExpandedNotesIds({});
+    setNarrativeArc('');
+    setTalkMinDirty(false);
+    setOptimisticCards({});
+    setSavedFlashSlideId(null);
+  }, [projectId]);
+
+  // Keyboard ← / → stepping while the enlarged slide preview modal is open
+  useEffect(() => {
+    if (previewIdx === null || slides.length <= 1) return;
+    const onModalKey = (e: globalThis.KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest('input, textarea, [contenteditable]')) return;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        const delta = e.key === 'ArrowRight' ? 1 : -1;
+        setPreviewIdx((cur) => {
+          if (cur === null) return null;
+          const next = Math.max(0, Math.min(slides.length - 1, cur + delta));
+          if (next !== cur) onSelectSlide(next);
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', onModalKey, true);
+    return () => window.removeEventListener('keydown', onModalKey, true);
+  }, [previewIdx !== null, slides.length, onSelectSlide]);
+
+  // Reconcile optimistic cards once the persisted slide update arrives from main process
+  useEffect(() => {
+    setOptimisticCards((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      let changed = false;
+      const next = { ...prev };
+      for (const slideId of keys) {
+        const slide = slides.find((s) => s.id === slideId);
+        if (!slide || slide.cards !== prev[slideId].prevRef) {
+          const timer = optimisticClearTimersRef.current.get(slideId);
+          if (timer !== undefined) {
+            window.clearTimeout(timer);
+            optimisticClearTimersRef.current.delete(slideId);
+          }
+          delete next[slideId];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [slides]);
+
+  useEffect(() => {
+    return () => {
+      if (savedFlashTimerRef.current !== null) {
+        window.clearTimeout(savedFlashTimerRef.current);
+      }
+      for (const timer of optimisticClearTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      optimisticClearTimersRef.current.clear();
+    };
+  }, []);
+
+  // Smoothly scroll focused slide row into view when activeIndex changes (e.g. from Agent focus or chat pill jump)
+  useEffect(() => {
+    if (prevActiveIndexRef.current === activeIndex) return;
+    prevActiveIndexRef.current = activeIndex;
+    const targetSlide = slides[activeIndex];
+    if (!targetSlide) return;
+    const node = rowRefs.current.get(targetSlide.id);
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [activeIndex, slides]);
+
+  const safeRate = Math.max(120, speechRate || 240);
+
+  const visibleIndices = useMemo(
+    () => slides.map((s, i) => (s.skip ? -1 : i)).filter((i) => i >= 0),
+    [slides],
+  );
+  const visiblePosByIndex = useMemo(() => {
+    const m = new Map<number, number>();
+    visibleIndices.forEach((idx, pos) => m.set(idx, pos));
+    return m;
+  }, [visibleIndices]);
+
+  const totals = useMemo(() => {
+    let estSec = 0;
+    let totalChars = 0;
+    let ready = 0;
+    let staleCount = 0;
+    let editedCount = 0;
+    let visibleCount = 0;
+    for (const s of slides) {
+      if (s.skip) continue;
+      visibleCount += 1;
+      const effCards = optimisticCards[s.id]?.cards ?? s.cards;
+      const script =
+        editingSlideId === s.id && editingKind === 'script'
+          ? scriptDraft.trim()
+          : effCards?.verbatim.script?.trim() ?? '';
+      if (script) {
+        ready += 1;
+        const len = scriptLength(script);
+        totalChars += len;
+        estSec += Math.round((len / safeRate) * 60);
+      }
+      if (s.cardsStale) staleCount += 1;
+      if ((s.cardsEdited || Boolean(optimisticCards[s.id])) && script) editedCount += 1;
+    }
+    return {
+      estSec,
+      totalChars,
+      ready,
+      visibleCount,
+      missingCount: Math.max(0, visibleCount - ready),
+      staleCount,
+      editedCount,
+    };
+  }, [slides, safeRate, optimisticCards, editingSlideId, editingKind, scriptDraft]);
+
+  const filteredEntries = useMemo(() => {
+    return slides
+      .map((slide, idx) => ({ slide, idx }))
+      .filter(({ slide }) => {
+        if (slide.skip && filter !== 'all') return false;
+        const effCards = optimisticCards[slide.id]?.cards ?? slide.cards;
+        const hasScript = Boolean(effCards?.verbatim.script?.trim());
+        if (filter === 'stale') return Boolean(slide.cardsStale);
+        if (filter === 'edited') return Boolean((slide.cardsEdited || Boolean(optimisticCards[slide.id])) && hasScript);
+        if (filter === 'missing') return !slide.skip && !hasScript;
+        return true;
+      });
+  }, [slides, filter, optimisticCards]);
+
+  const editingSlideIdRef = useRef<string | null>(null);
+  editingSlideIdRef.current = editingSlideId;
+  const editingKindRef = useRef<'script' | 'guidance'>(editingKind);
+  editingKindRef.current = editingKind;
+  const scriptDraftRef = useRef<string>(scriptDraft);
+  scriptDraftRef.current = scriptDraft;
+  const guidanceDraftRef = useRef<SlideCards['guidance'] | null>(guidanceDraft);
+  guidanceDraftRef.current = guidanceDraft;
+  const slidesRef = useRef(slides);
+  slidesRef.current = slides;
+  const filteredEntriesRef = useRef(filteredEntries);
+  filteredEntriesRef.current = filteredEntries;
+  const optimisticCardsRef = useRef(optimisticCards);
+  optimisticCardsRef.current = optimisticCards;
+  const onSaveCardsRef = useRef(onSaveCards);
+  onSaveCardsRef.current = onSaveCards;
+  const inFlightCommitRef = useRef<{ slideId: string; promise: Promise<SlideCards | null> } | null>(null);
+  const skipBlurSaveRef = useRef(false);
+
+  const effectiveCardsFor = useCallback((slide: StudioSlide): SlideCards | undefined => {
+    return optimisticCardsRef.current[slide.id]?.cards ?? slide.cards;
+  }, []);
+
+  const isDraftDirtyFromRefs = useCallback(
+    (slide: StudioSlide): boolean => {
+      const currentCards = effectiveCardsFor(slide);
+      const kind = editingKindRef.current;
+      if (kind === 'script') {
+        return (
+          normalizeScriptText(scriptDraftRef.current) !==
+          normalizeScriptText(currentCards?.verbatim.script ?? '')
+        );
+      }
+      const gDraft = guidanceDraftRef.current;
+      if (!gDraft) return false;
+      return (
+        JSON.stringify({
+          headline: gDraft.headline.trim(),
+          flow: gDraft.flow.map((s) => s.trim()).filter(Boolean),
+          keyFacts: gDraft.keyFacts.map((s) => s.trim()).filter(Boolean),
+          transition: gDraft.transition.trim(),
+        }) !==
+        JSON.stringify({
+          headline: (currentCards?.guidance.headline ?? '').trim(),
+          flow: (currentCards?.guidance.flow ?? []).map((s) => s.trim()).filter(Boolean),
+          keyFacts: (currentCards?.guidance.keyFacts ?? []).map((s) => s.trim()).filter(Boolean),
+          transition: (currentCards?.guidance.transition ?? '').trim(),
+        })
+      );
+    },
+    [effectiveCardsFor],
+  );
+
+  const cancelEdit = useCallback(() => {
+    skipBlurSaveRef.current = true;
+    editingSlideIdRef.current = null;
+    guidanceDraftRef.current = null;
+    setEditingSlideId(null);
+    setGuidanceDraft(null);
+  }, []);
+
+  const flashSavedIndicator = useCallback((slideId: string) => {
+    setSavedFlashSlideId(slideId);
+    if (savedFlashTimerRef.current !== null) {
+      window.clearTimeout(savedFlashTimerRef.current);
+    }
+    savedFlashTimerRef.current = window.setTimeout(() => {
+      setSavedFlashSlideId((cur) => (cur === slideId ? null : cur));
+      savedFlashTimerRef.current = null;
+    }, 1800);
+  }, []);
+
+  const commitEdit = useCallback(
+    async (slide: StudioSlide, idx: number, opts?: { keepOpen?: boolean }): Promise<SlideCards | null> => {
+      const currentCards = effectiveCardsFor(slide);
+      if (!isDraftDirtyFromRefs(slide)) {
+        if (!opts?.keepOpen && editingSlideIdRef.current === slide.id) {
+          editingSlideIdRef.current = null;
+          guidanceDraftRef.current = null;
+          setEditingSlideId(null);
+          setGuidanceDraft(null);
+        }
+        return null;
+      }
+      const baseCards: SlideCards = currentCards ?? {
+        guidance: {
+          headline: slide.conclusion || slide.title || '',
+          flow: [],
+          keyFacts: [],
+          transition: '',
+        },
+        verbatim: { script: '' },
+      };
+      const kind = editingKindRef.current;
+      const gDraft = guidanceDraftRef.current;
+      const nextCards: SlideCards =
+        kind === 'script'
+          ? {
+              ...baseCards,
+              verbatim: {
+                script: normalizeScriptText(scriptDraftRef.current),
+              },
+            }
+          : {
+              ...baseCards,
+              guidance: {
+                headline: (gDraft?.headline ?? '').trim(),
+                flow: (gDraft?.flow ?? []).map((s) => s.trim()).filter(Boolean),
+                keyFacts: (gDraft?.keyFacts ?? []).map((s) => s.trim()).filter(Boolean),
+                transition: (gDraft?.transition ?? '').trim(),
+              },
+            };
+
+      // Optimistically show the saved copy and update refs synchronously so immediate
+      // Tab/Shift+Tab switches never see stale dirty state and double-fire onSaveCards
+      const nextOptimistic = {
+        ...optimisticCardsRef.current,
+        [slide.id]: { cards: nextCards, prevRef: slide.cards },
+      };
+      optimisticCardsRef.current = nextOptimistic;
+      setOptimisticCards(nextOptimistic);
+      if (!opts?.keepOpen && editingSlideIdRef.current === slide.id) {
+        editingSlideIdRef.current = null;
+        guidanceDraftRef.current = null;
+        setEditingSlideId(null);
+        setGuidanceDraft(null);
+      }
+
+      setSavingSlideId(slide.id);
+      const promise = (async (): Promise<SlideCards | null> => {
+        try {
+          const ok = await onSaveCardsRef.current(idx, nextCards, { silent: true });
+          if (ok) {
+            flashSavedIndicator(slide.id);
+            const prevTimer = optimisticClearTimersRef.current.get(slide.id);
+            if (prevTimer !== undefined) {
+              window.clearTimeout(prevTimer);
+            }
+            const clearTimer = window.setTimeout(() => {
+              optimisticClearTimersRef.current.delete(slide.id);
+              setOptimisticCards((prev) => {
+                if (!prev[slide.id] || prev[slide.id].cards !== nextCards) return prev;
+                const copy = { ...prev };
+                delete copy[slide.id];
+                return copy;
+              });
+            }, 2500);
+            optimisticClearTimersRef.current.set(slide.id, clearTimer);
+            return nextCards;
+          }
+          // Roll back optimistic preview if persistence rejected
+          setOptimisticCards((prev) => {
+            if (!prev[slide.id] || prev[slide.id].cards !== nextCards) return prev;
+            const copy = { ...prev };
+            delete copy[slide.id];
+            return copy;
+          });
+          return null;
+        } finally {
+          if (inFlightCommitRef.current?.slideId === slide.id) {
+            inFlightCommitRef.current = null;
+          }
+          setSavingSlideId((cur) => (cur === slide.id ? null : cur));
+        }
+      })();
+      inFlightCommitRef.current = { slideId: slide.id, promise };
+      return promise;
+    },
+    [effectiveCardsFor, isDraftDirtyFromRefs, flashSavedIndicator],
+  );
+
+  const handleEditorBlur = useCallback(
+    (e: FocusEvent<HTMLDivElement>, slide: StudioSlide, idx: number) => {
+      if (skipBlurSaveRef.current) {
+        skipBlurSaveRef.current = false;
+        return;
+      }
+      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+      void commitEdit(slide, idx);
+    },
+    [commitEdit],
+  );
+
+  const startEditScript = useCallback(
+    (slide: StudioSlide, idx: number, opts?: { caretOffset?: number; skipPrevCommit?: boolean }) => {
+      if (!opts?.skipPrevCommit && editingSlideIdRef.current && editingSlideIdRef.current !== slide.id) {
+        const prevIdx = slidesRef.current.findIndex((s) => s.id === editingSlideIdRef.current);
+        if (prevIdx >= 0) {
+          skipBlurSaveRef.current = true;
+          void commitEdit(slidesRef.current[prevIdx], prevIdx);
+        }
+      }
+      const normalized = normalizeScriptText(effectiveCardsFor(slide)?.verbatim.script ?? '');
+      const caret =
+        opts?.caretOffset !== undefined
+          ? Math.min(normalized.length, Math.max(0, opts.caretOffset))
+          : normalized.length;
+      pendingCaretRef.current = { slideId: slide.id, start: caret, end: caret };
+      editingSlideIdRef.current = slide.id;
+      editingKindRef.current = 'script';
+      scriptDraftRef.current = normalized;
+      onSelectSlide(idx);
+      setEditingSlideId(slide.id);
+      setEditingKind('script');
+      setScriptDraft(normalized);
+    },
+    [commitEdit, effectiveCardsFor, onSelectSlide],
+  );
+
+  const startEditGuidance = useCallback(
+    (slide: StudioSlide, idx: number, focusField: GuidanceFieldKey = 'headline') => {
+      if (editingSlideIdRef.current && editingSlideIdRef.current !== slide.id) {
+        const prevIdx = slidesRef.current.findIndex((s) => s.id === editingSlideIdRef.current);
+        if (prevIdx >= 0) {
+          skipBlurSaveRef.current = true;
+          void commitEdit(slidesRef.current[prevIdx], prevIdx);
+        }
+      }
+      const eff = effectiveCardsFor(slide);
+      const nextGuidanceDraft = {
+        headline: eff?.guidance.headline ?? slide.conclusion ?? slide.title ?? '',
+        flow: [...(eff?.guidance.flow ?? [])],
+        keyFacts: [...(eff?.guidance.keyFacts ?? [])],
+        transition: eff?.guidance.transition ?? '',
+      };
+      editingSlideIdRef.current = slide.id;
+      editingKindRef.current = 'guidance';
+      guidanceDraftRef.current = nextGuidanceDraft;
+      onSelectSlide(idx);
+      setGuidanceFocusField(focusField);
+      setEditingSlideId(slide.id);
+      setEditingKind('guidance');
+      setGuidanceDraft(nextGuidanceDraft);
+    },
+    [commitEdit, effectiveCardsFor, onSelectSlide],
+  );
+
+  const jumpEditRelative = useCallback(
+    (currentSlide: StudioSlide, currentIdx: number, dir: 1 | -1) => {
+      const editable = filteredEntriesRef.current.filter(({ slide }) => !slide.skip);
+      const pos = editable.findIndex(({ slide }) => slide.id === currentSlide.id);
+      const nextEntry = pos >= 0 ? editable[pos + dir] : undefined;
+      if (!nextEntry) {
+        skipBlurSaveRef.current = true;
+        void commitEdit(currentSlide, currentIdx);
+        return;
+      }
+      skipBlurSaveRef.current = true;
+      void commitEdit(currentSlide, currentIdx);
+      const targetLen = normalizeScriptText(
+        effectiveCardsFor(nextEntry.slide)?.verbatim.script ?? '',
+      ).length;
+      startEditScript(nextEntry.slide, nextEntry.idx, {
+        caretOffset: dir === 1 ? 0 : targetLen,
+        skipPrevCommit: true,
+      });
+      requestAnimationFrame(() => {
+        rowRefs.current.get(nextEntry.slide.id)?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'nearest',
+        });
+      });
+    },
+    [commitEdit, effectiveCardsFor, startEditScript],
+  );
+
+  const scriptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Place caret at the exact clicked character with preventScroll so focusing never jerks the viewport;
+  // clear skipBlurSaveRef only after the transition focus has settled.
+  useLayoutEffect(() => {
+    if (!editingSlideId) {
+      skipBlurSaveRef.current = false;
+      return;
+    }
+    if (editingKind === 'script') {
+      const el = scriptTextareaRef.current;
+      if (el) {
+        el.focus({ preventScroll: true });
+        const pending = pendingCaretRef.current;
+        if (pending && pending.slideId === editingSlideId) {
+          el.setSelectionRange(pending.start, pending.end);
+          pendingCaretRef.current = null;
+        } else {
+          const len = el.value.length;
+          el.setSelectionRange(len, len);
+        }
+      }
+    }
+    skipBlurSaveRef.current = false;
+  }, [editingSlideId, editingKind]);
+
+  const insertScriptMarkup = useCallback(
+    (kind: 'stress' | 'pause') => {
+      const el = scriptTextareaRef.current;
+      const cur = scriptDraftRef.current;
+      const start = el?.selectionStart ?? cur.length;
+      const end = el?.selectionEnd ?? cur.length;
+      const before = cur.slice(0, start);
+      const selected = cur.slice(start, end);
+      const after = cur.slice(end);
+      let nextValue: string;
+      let nextStart: number;
+      let nextEnd: number;
+      if (kind === 'stress') {
+        if (selected.startsWith('**') && selected.endsWith('**') && selected.length > 4) {
+          const unwrapped = selected.slice(2, -2);
+          nextValue = `${before}${unwrapped}${after}`;
+          nextStart = start;
+          nextEnd = start + unwrapped.length;
+        } else if (before.endsWith('**') && after.startsWith('**') && selected.length > 0) {
+          nextValue = `${before.slice(0, -2)}${selected}${after.slice(2)}`;
+          nextStart = start - 2;
+          nextEnd = end - 2;
+        } else {
+          const core = selected || '重读词';
+          nextValue = `${before}**${core}**${after}`;
+          nextStart = start + 2;
+          nextEnd = start + 2 + core.length;
+        }
+      } else {
+        const prefix = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+        const suffix = after.length > 0 && !/^\s/.test(after) ? ' ' : '';
+        const token = `${prefix}/${suffix}`;
+        nextValue = `${before}${token}${after}`;
+        nextStart = start + token.length;
+        nextEnd = nextStart;
+      }
+      setScriptDraft(nextValue);
+      requestAnimationFrame(() => {
+        const target = scriptTextareaRef.current;
+        if (!target) return;
+        target.focus({ preventScroll: true });
+        target.setSelectionRange(nextStart, nextEnd);
+      });
+    },
+    [],
+  );
+
+  const flushEditingDraft = useCallback(async (): Promise<{ slideId: string; cards: SlideCards } | null> => {
+    if (inFlightCommitRef.current) {
+      const { slideId, promise } = inFlightCommitRef.current;
+      const saved = await promise;
+      if (saved) return { slideId, cards: saved };
+    }
+    const activeId = editingSlideIdRef.current;
+    if (!activeId) return null;
+    const currentSlides = slidesRef.current;
+    const idx = currentSlides.findIndex((s) => s.id === activeId);
+    if (idx < 0) {
+      setEditingSlideId(null);
+      setGuidanceDraft(null);
+      return null;
+    }
+    const saved = await commitEdit(currentSlides[idx], idx);
+    return saved ? { slideId: activeId, cards: saved } : null;
+  }, [commitEdit]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      async flushDirtyScripts() {
+        await flushEditingDraft();
+      },
+    }),
+    [flushEditingDraft],
+  );
+
+  // Flush any dirty inline edit on unmount or window close
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      void flushEditingDraft();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      void flushEditingDraft();
+    };
+  }, [flushEditingDraft]);
+
+  const runDeckGenerate = useCallback(
+    async (opts?: StudioGenerateScriptsOptions) => {
+      if (running) return;
+      await flushEditingDraft();
+      const effectiveOpts: StudioGenerateScriptsOptions = {
+        ...opts,
+        ...(talkMinDirty && opts?.talkSec === undefined ? { talkSec: talkMinDraft * 60 } : {}),
+      };
+      if (effectiveOpts.talkSec !== undefined) {
+        setTalkMinDirty(false);
+      }
+      const res = await onGenerateDeckScripts(effectiveOpts);
+      if (res?.narrativeArc) {
+        setNarrativeArc(res.narrativeArc);
+      }
+    },
+    [running, flushEditingDraft, talkMinDirty, talkMinDraft, onGenerateDeckScripts],
+  );
+
+  const runSlideRewrite = useCallback(
+    async (idx: number, action: StudioScriptRewriteAction, instruction?: string) => {
+      if (running) return;
+      setOpenAiSlideId(null);
+      setCustomAiPrompt('');
+      await flushEditingDraft();
+      await onRewriteSlideCards(idx, action, instruction);
+    },
+    [running, flushEditingDraft, onRewriteSlideCards],
+  );
+
+  const handleBringSlideToChat = useCallback(
+    async (idx: number) => {
+      setOpenAiSlideId(null);
+      setOpenHistorySlideId(null);
+      setCustomAiPrompt('');
+      const flushed = await flushEditingDraft();
+      const targetSlide = slidesRef.current[idx];
+      const freshCards =
+        flushed && targetSlide && flushed.slideId === targetSlide.id
+          ? flushed.cards
+          : targetSlide
+            ? optimisticCardsRef.current[targetSlide.id]?.cards ?? targetSlide.cards
+            : undefined;
+      onBringSlideToChat?.(idx, freshCards?.verbatim.script);
+    },
+    [flushEditingDraft, onBringSlideToChat],
+  );
+
+  const handleCopyAllMarkdown = useCallback(async () => {
+    const flushed = await flushEditingDraft();
+    const latestSlides = slidesRef.current;
+    const lines: string[] = [`# ${projectTitle || '演示口播稿'}`, ''];
+    latestSlides.forEach((s, idx) => {
+      if (s.skip) return;
+      const cards =
+        flushed && flushed.slideId === s.id
+          ? flushed.cards
+          : optimisticCardsRef.current[s.id]?.cards ?? s.cards;
+      const script = cards?.verbatim.script?.trim();
+      const budgetSuffix = hasTiming ? `（${s.budgetSec || 60}s）` : '';
+      lines.push(`## P${String(idx + 1).padStart(2, '0')} ${s.title || `第 ${idx + 1} 页`}${budgetSuffix}`);
+      if (cards?.guidance.headline) {
+        lines.push(`> 核心观点：${cards.guidance.headline}`);
+      }
+      lines.push('');
+      lines.push(script || '（尚未生成口播稿）');
+      lines.push('');
+    });
+    try {
+      await copyTextToClipboard(lines.join('\n'));
+      message.success('已复制全篇口播稿（Markdown 格式）');
+    } catch {
+      message.error('复制失败，请检查剪贴板权限');
+    }
+  }, [flushEditingDraft, projectTitle, hasTiming, message]);
+
+  const stepBudget = useCallback(
+    (idx: number, currentSec: number, delta: number) => {
+      if (running) return;
+      const next = Math.max(10, Math.min(600, Math.round((currentSec + delta) / 5) * 5));
+      if (next !== currentSec) {
+        void onUpdateBudget(idx, next);
+      }
+    },
+    [running, onUpdateBudget],
+  );
+
+  const isGeneratingScripts = running && progress?.stage === 'scripts';
+  const anyRowGenerating = useMemo(
+    () => slides.some((s, i) => Boolean(slideExtras?.[i]?.generating || s.status === 'generating')),
+    [slides, slideExtras],
+  );
+  const progressPct =
+    isGeneratingScripts && progress && progress.total > 0
+      ? Math.min(100, Math.round((progress.done / progress.total) * 100))
+      : null;
+
+  const activeStyleLabel = activeSpeakingStyleName(speakingTone, scriptStyle);
+  const activeCustomStyle = resolveActiveCustomStyle(scriptStyle);
+  const customStyleList = scriptStyle?.customStyles ?? [];
+  const builtinToneList: SpeakingTone[] = ['demo', 'natural', 'executive', 'keynote', 'concise'];
+
+  const stylePickerContent = (
+    <div
+      className="studio-script-pop studio-script-pop--style studio-theme-scope studio-theme-portal"
+      data-appearance={studioTheme?.appearance}
+      data-theme-id={studioTheme?.themeId}
+      style={studioTheme?.contrastStyle}
+    >
+      <div className="studio-script-ai-list" role="menu" aria-label="切换说话风格">
+        {builtinToneList.map((t) => {
+          const isOn = !activeCustomStyle && speakingTone === t;
+          return (
+            <button
+              key={t}
+              type="button"
+              role="menuitem"
+              className={`studio-script-ai-item studio-script-style-item ${isOn ? 'is-on' : ''}`}
+              disabled={running}
+              title={TONE_DESCRIPTIONS[t]}
+              onClick={() => {
+                setStylePopOpen(false);
+                void onChangeSpeakingStyle({
+                  tone: t,
+                  scriptStyle: {
+                    ...(scriptStyle ?? {}),
+                    activeCustomStyleId: '',
+                    traits: [...(TONE_DEFAULT_TRAITS[t] ?? [])],
+                  },
+                });
+              }}
+            >
+              <span className="studio-script-style-item__left">
+                <span className="studio-script-style-item__check" aria-hidden="true">
+                  {isOn ? <RiCheckLine size={13} /> : null}
+                </span>
+                <span>{TONE_LABELS[t]}</span>
+              </span>
+              <small>{TONE_SHORT_TAGS[t]}</small>
+            </button>
+          );
+        })}
+        {customStyleList.length > 0 && <div className="studio-script-pop__divider" />}
+        {customStyleList.map((cs) => {
+          const isOn = activeCustomStyle?.id === cs.id;
+          return (
+            <button
+              key={cs.id}
+              type="button"
+              role="menuitem"
+              className={`studio-script-ai-item studio-script-style-item ${isOn ? 'is-on' : ''}`}
+              disabled={running}
+              title={cs.description || cs.name}
+              onClick={() => {
+                setStylePopOpen(false);
+                void onChangeSpeakingStyle({
+                  scriptStyle: {
+                    ...(scriptStyle ?? {}),
+                    activeCustomStyleId: cs.id,
+                    ...(cs.traits ? { traits: [...cs.traits] } : {}),
+                  },
+                });
+              }}
+            >
+              <span className="studio-script-style-item__left">
+                <span className="studio-script-style-item__check" aria-hidden="true">
+                  {isOn ? <RiCheckLine size={13} /> : null}
+                </span>
+                <span>{cs.name}</span>
+              </span>
+              <small>自定义</small>
+            </button>
+          );
+        })}
+        <div className="studio-script-pop__divider" />
+        <button
+          type="button"
+          role="menuitem"
+          className="studio-script-ai-item studio-script-style-item"
+          onClick={() => {
+            setStylePopOpen(false);
+            onOpenStyleSettings();
+          }}
+        >
+          <span className="studio-script-style-item__left">
+            <span className="studio-script-style-item__check" aria-hidden="true">
+              <RiSettings3Line size={13} />
+            </span>
+            <span>管理与自定义风格…</span>
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+
+  const previewSlide = previewIdx !== null ? slides[previewIdx] ?? null : null;
+
+  const targetDurationContent = (
+    <div
+      className="studio-script-pop studio-sb-target-pop studio-theme-scope studio-theme-portal"
+      data-appearance={studioTheme?.appearance}
+      data-theme-id={studioTheme?.themeId}
+      style={studioTheme?.contrastStyle}
+    >
+      <div className="studio-script-pop__head">
+        <strong>目标主讲时长</strong>
+        <span>按 {safeRate} 字/分</span>
+      </div>
+      <div className="studio-sb-target-pop__row">
+        <InputNumber
+          size="small"
+          min={2}
+          max={120}
+          disabled={running}
+          value={talkMinDraft}
+          onChange={(v) => {
+            if (typeof v === 'number' && v >= 2) {
+              setTalkMinDraft(v);
+              setTalkMinDirty(v !== Math.max(2, Math.round((talkSec || 900) / 60)));
+            }
+          }}
+          onPressEnter={() => {
+            setTalkMinDirty(false);
+            setTargetPopOpen(false);
+            void onRebalanceScripts(talkMinDraft * 60, false);
+          }}
+          suffix="分钟"
+          style={{ width: 96 }}
+        />
+        <Button
+          size="small"
+          type="primary"
+          disabled={running}
+          onClick={() => {
+            setTalkMinDirty(false);
+            setTargetPopOpen(false);
+            void onRebalanceScripts(talkMinDraft * 60, false);
+          }}
+        >
+          应用配速
+        </Button>
+      </div>
+      <p className="studio-sb-target-pop__hint">
+        按新总时长自动重算每页预算，之后可一键重顺超长段落。
+      </p>
+    </div>
+  );
+
+  return (
+    <div className={`studio-sb-scroll ${tts.activeSlideIndex !== null ? 'has-tts-bar' : ''}`}>
+      <div className="studio-sb-page">
+        {/* ── Minimalist Sticky Top Toolbar (Borderless Flush) ── */}
+        <header className="studio-sb-header">
+          <div className="studio-sb-toolbar">
+            <div className="studio-sb-toolbar__left">
+              <div className="studio-sb-segmented" role="tablist" aria-label="讲稿展示模式">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'script'}
+                  className={viewMode === 'script' ? 'is-on' : ''}
+                  onClick={() => setViewMode('script')}
+                >
+                  逐字口播
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'guidance'}
+                  className={viewMode === 'guidance' ? 'is-on' : ''}
+                  onClick={() => setViewMode('guidance')}
+                >
+                  指导卡
+                </button>
+              </div>
+
+              <div className="studio-sb-pace-summary">
+                <strong>{totals.ready > 0 ? clock(totals.estSec) : '0:00'}</strong>
+                <span className="studio-sb-sep">/</span>
+                <Popover
+                  open={targetPopOpen}
+                  onOpenChange={setTargetPopOpen}
+                  trigger="click"
+                  placement="bottomLeft"
+                  arrow={false}
+                  content={targetDurationContent}
+                >
+                  <button
+                    type="button"
+                    className="studio-sb-ghost-btn studio-sb-target-trigger"
+                    disabled={running}
+                    title={hasTiming ? '点击调整目标主讲总时长' : '当前为不计时模式，点击可设定目标主讲总时长'}
+                  >
+                    <span>{hasTiming ? `目标 ${talkMinDraft} 分钟` : '不计时'}</span>
+                    <RiArrowDownSLine size={12} />
+                  </button>
+                </Popover>
+                {totals.totalChars > 0 && (
+                  <>
+                    <span className="studio-sb-sep">·</span>
+                    <span className="studio-sb-chars">{totals.totalChars.toLocaleString()} 字</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="studio-sb-toolbar__right">
+              <Popover
+                open={stylePopOpen}
+                onOpenChange={setStylePopOpen}
+                trigger="click"
+                placement="bottomRight"
+                arrow={false}
+                content={stylePickerContent}
+              >
+                <Tooltip title="切换口播说话风格（切换后点右侧顺稿按钮生效）">
+                  <button
+                    type="button"
+                    className={`studio-sb-ghost-btn ${stylePopOpen ? 'is-active' : ''}`}
+                    disabled={running}
+                  >
+                    <span>{activeStyleLabel}</span>
+                    <RiArrowDownSLine size={12} />
+                  </button>
+                </Tooltip>
+              </Popover>
+
+              {totals.ready > 0 && (
+                <Tooltip title="复制全篇口播稿（Markdown）">
+                  <button
+                    type="button"
+                    className="studio-sb-ghost-btn"
+                    onClick={() => void handleCopyAllMarkdown()}
+                  >
+                    <RiFileCopyLine size={13} />
+                    <span>复制</span>
+                  </button>
+                </Tooltip>
+              )}
+
+              {totals.ready > 0 && (
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<RiSparkling2Line size={13} />}
+                  loading={isGeneratingScripts}
+                  disabled={running && !isGeneratingScripts}
+                  onClick={() => void runDeckGenerate({ mode: 'all', preserveEdited: true })}
+                >
+                  全篇顺稿
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* Whisper-Quiet Filter Strip (Text Tabs, No Boxed Pills) */}
+          {totals.ready > 0 && (
+            <div className="studio-sb-subbar">
+              <div className="studio-sb-filters" role="group" aria-label="筛选页面">
+                <button
+                  type="button"
+                  className={`studio-sb-filter ${filter === 'all' ? 'is-on' : ''}`}
+                  onClick={() => setFilter('all')}
+                >
+                  <span>全部</span>
+                  <span className="studio-sb-filter__num">{slides.length}</span>
+                </button>
+                {totals.missingCount > 0 && (
+                  <button
+                    type="button"
+                    className={`studio-sb-filter ${filter === 'missing' ? 'is-on' : ''}`}
+                    onClick={() => setFilter('missing')}
+                  >
+                    <span>待生成</span>
+                    <span className="studio-sb-filter__num">{totals.missingCount}</span>
+                  </button>
+                )}
+                {totals.staleCount > 0 && (
+                  <button
+                    type="button"
+                    className={`studio-sb-filter studio-sb-filter--warn ${filter === 'stale' ? 'is-on' : ''}`}
+                    onClick={() => setFilter((cur) => (cur === 'stale' ? 'all' : 'stale'))}
+                  >
+                    <i className="studio-sb-dot-warn" aria-hidden="true" />
+                    <span>画布已改</span>
+                    <span className="studio-sb-filter__num">{totals.staleCount}</span>
+                  </button>
+                )}
+                {totals.editedCount > 0 && (
+                  <button
+                    type="button"
+                    className={`studio-sb-filter ${filter === 'edited' ? 'is-on' : ''}`}
+                    onClick={() => setFilter('edited')}
+                  >
+                    <span>已手改</span>
+                    <span className="studio-sb-filter__num">{totals.editedCount}</span>
+                  </button>
+                )}
+              </div>
+
+              {narrativeArc ? (
+                <div className="studio-sb-arc" title={narrativeArc}>
+                  <span className="studio-sb-arc__tag">主线</span>
+                  <span className="studio-sb-arc__text">{narrativeArc}</span>
+                </div>
+              ) : (
+                <span className="studio-sb-sub-hint">点击任意处直接改 · Tab 切下页 · ⌘B 重读</span>
+              )}
+            </div>
+          )}
+
+          {/* Live Script Generation Progress Strip */}
+          {isGeneratingScripts && (
+            <div className="studio-sb-progress" role="status">
+              <span className="studio-sb-progress__dot" aria-hidden="true" />
+              <span className="studio-sb-progress__label">
+                {progress?.label || '正在通读全篇并生成连贯口播稿…'}
+              </span>
+              {progressPct !== null && (
+                <span className="studio-sb-progress__pct">{progressPct}%</span>
+              )}
+            </div>
+          )}
+        </header>
+
+        {/* ── External Drift / Key Notice Slot ── */}
+        {driftBanner && <div className="studio-sb-drift-slot">{driftBanner}</div>}
+
+        {/* ── Empty CTA Banner (still keeps every PPT slide thumbnail row visible below!) ── */}
+        {totals.ready === 0 && (!isExternalDeck || (!isGeneratingScripts && !anyRowGenerating)) && (
+          <div className="studio-sb-empty-banner">
+            <div className="studio-sb-empty-banner__copy">
+              <div className="studio-sb-empty-banner__head">
+                <span className="studio-sb-empty-banner__icon" aria-hidden="true">
+                  <RiSparkling2Line size={15} />
+                </span>
+                <strong>
+                  {isExternalDeck
+                    ? `已导入演示文稿（共 ${totals.visibleCount} 页），口播稿尚未生成`
+                    : `画布已定稿（共 ${totals.visibleCount} 页），口播稿尚未生成`}
+                </strong>
+              </div>
+              <p>
+                {isExternalDeck
+                  ? '可先补充背景资料或切换说话风格，核对下方各页画面无误后一键生成上下咬合的全篇口播稿，也可直接点任意一栏手动填写。'
+                  : '生页阶段已自动跳过口播稿，避免边改画面边失效。核对下方各页缩略图无误后，一键通读全篇生成上下咬合的连贯口播稿，也可直接点任意一栏手动填写。'}
+              </p>
+            </div>
+            <Button
+              type="primary"
+              icon={<RiSparkling2Line size={14} />}
+              loading={isGeneratingScripts}
+              disabled={running && !isGeneratingScripts}
+              onClick={() => void runDeckGenerate({ mode: 'all', preserveEdited: true })}
+            >
+              一键生成全篇连贯口播稿
+            </Button>
+          </div>
+        )}
+
+        {/* ── Partial Missing Notice (e.g. after incremental new slides) ── */}
+        {totals.ready > 0 && totals.missingCount > 0 && !isGeneratingScripts && !anyRowGenerating && (
+          <div className="studio-sb-missing-bar" role="status">
+            <span>还有 <strong>{totals.missingCount}</strong> 页尚未生成口播稿，可参照相邻已定稿自动衔接补齐。</span>
+            <Button
+              size="small"
+              type="primary"
+              ghost
+              disabled={running}
+              onClick={() => void runDeckGenerate({ mode: 'missing', preserveEdited: true })}
+            >
+              一键补齐缺失页
+            </Button>
+          </div>
+        )}
+
+        {/* ── Storyboard Rows: Left 16:9 PPT Thumbnail × Right Cohesive Script ── */}
+        <div className="studio-sb-list">
+          {filteredEntries.length === 0 ? (
+            <div className="studio-sb-filter-empty">
+              <p>当前筛选条件下没有匹配页面。</p>
+              <Button size="small" onClick={() => setFilter('all')}>
+                查看全部 {slides.length} 页
+              </Button>
+            </div>
+          ) : (
+            filteredEntries.map(({ slide, idx }) => {
+              const extra = slideExtras?.[idx];
+              const isRowGenerating = Boolean(extra?.generating || slide.status === 'generating');
+              const rowError = extra?.error ?? (slide.status === 'error' ? slide.error : undefined);
+              const isLiveRow = liveSlideIndex !== null && liveSlideIndex === idx;
+              const notesText = extra?.notes?.trim() ?? '';
+              const notesExpanded = Boolean(expandedNotesIds[slide.id]);
+              const isSelected = idx === activeIndex;
+              const isEditingThis = editingSlideId === slide.id;
+              const isEditingScript = isEditingThis && editingKind === 'script';
+              const isEditingGuidance = isEditingThis && editingKind === 'guidance';
+              const effCards = optimisticCards[slide.id]?.cards ?? slide.cards;
+              const rawScript = normalizeScriptText(effCards?.verbatim.script ?? '');
+              const hasScript = Boolean(rawScript);
+              const displayScript = isEditingScript ? scriptDraft : rawScript;
+              const chars = displayScript.trim() ? scriptLength(displayScript) : 0;
+              const estSec = chars > 0 ? Math.round((chars / safeRate) * 60) : 0;
+              const budgetSec = Math.max(10, Math.round(slide.budgetSec || 60));
+              const isOverBudget =
+                hasTiming && chars > 0 && estSec - budgetSec > Math.max(6, budgetSec * 0.12);
+              const visPos = visiblePosByIndex.get(idx) ?? 0;
+              const role = slide.skip ? '已跳过' : roleLabelForSlide(slide, visPos, visibleIndices.length);
+              const isSavingThis = savingSlideId === slide.id;
+              const isSavedFlash = savedFlashSlideId === slide.id && !isSavingThis;
+
+              const aiPopoverContent = (
+                <div
+                  className="studio-script-pop studio-script-pop--ai studio-theme-scope studio-theme-portal"
+                  data-appearance={studioTheme?.appearance}
+                  data-theme-id={studioTheme?.themeId}
+                  style={studioTheme?.contrastStyle}
+                >
+                  <div className="studio-script-ai-input">
+                    <input
+                      type="text"
+                      value={customAiPrompt}
+                      disabled={running}
+                      placeholder="输入本页改稿要求，回车执行…"
+                      onChange={(e) => setCustomAiPrompt(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing && customAiPrompt.trim()) {
+                          e.preventDefault();
+                          void runSlideRewrite(idx, 'custom', customAiPrompt.trim());
+                        }
+                      }}
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      className="studio-script-ai-input__go"
+                      disabled={running || !customAiPrompt.trim()}
+                      aria-label="发送改稿指令"
+                      onClick={() => void runSlideRewrite(idx, 'custom', customAiPrompt.trim())}
+                    >
+                      <RiArrowUpLine size={13} />
+                    </button>
+                  </div>
+                  <div className="studio-script-pop__divider" />
+                  <div className="studio-script-ai-list" role="menu">
+                    {QUICK_REWRITE_ACTIONS.map((item) => (
+                      <button
+                        key={item.action}
+                        type="button"
+                        role="menuitem"
+                        className="studio-script-ai-item"
+                        disabled={running}
+                        onClick={() => void runSlideRewrite(idx, item.action)}
+                      >
+                        <span>{isExternalDeck && item.deckLabel ? item.deckLabel : item.label}</span>
+                        <small>{isExternalDeck && item.deckDesc ? item.deckDesc : item.desc}</small>
+                      </button>
+                    ))}
+                  </div>
+                  {onBringSlideToChat && (
+                    <>
+                      <div className="studio-script-pop__divider" />
+                      <div className="studio-script-ai-list" role="menu">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="studio-script-ai-item"
+                          onClick={() => void handleBringSlideToChat(idx)}
+                        >
+                          <span>@带入讲稿对话细改</span>
+                          <small>转至右侧讲稿助手多轮打磨</small>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+
+              const slideScriptRevs = scriptRevisions?.[slide.id] ?? [];
+              const historyPopoverContent = (
+                <div
+                  className="studio-script-pop studio-script-history-pop studio-theme-scope studio-theme-portal"
+                  data-appearance={studioTheme?.appearance}
+                  data-theme-id={studioTheme?.themeId}
+                  style={studioTheme?.contrastStyle}
+                >
+                  <div className="studio-script-pop__head">
+                    <strong>P{String(idx + 1).padStart(2, '0')} 讲稿修改历史</strong>
+                    <span>{slideScriptRevs.length > 0 ? `共 ${slideScriptRevs.length} 版` : '暂无记录'}</span>
+                  </div>
+                  <ScriptRevisionList
+                    slideId={slide.id}
+                    revisions={slideScriptRevs}
+                    currentScript={rawScript}
+                    speechRate={safeRate}
+                    running={running}
+                    compact
+                    loadRevisionDetail={loadRevisionDetail}
+                    scopeFooter={
+                      isExternalDeck
+                        ? '仅恢复本页讲稿与提词卡，不影响原 PPT/PDF 页面'
+                        : '仅恢复本页讲稿与提词卡，不影响 PPT 页面排版'
+                    }
+                    onRestore={async (revId) => {
+                      const ok = await onRestoreScriptRevision(slide.id, revId);
+                      if (ok) {
+                        setOpenHistorySlideId(null);
+                        if (editingSlideId === slide.id) setEditingSlideId(null);
+                      }
+                      return ok;
+                    }}
+                  />
+                </div>
+              );
+
+              const renderGuidanceBlock = () => {
+                if (isEditingGuidance && guidanceDraft) {
+                  const onGuidanceKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      void commitEdit(slide, idx);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      cancelEdit();
+                    }
+                  };
+                  return (
+                    <div
+                      className="studio-sb-edit-guidance"
+                      onClick={(e) => e.stopPropagation()}
+                      onBlur={(e) => handleEditorBlur(e, slide, idx)}
+                      onKeyDown={onGuidanceKeyDown}
+                    >
+                      <label className="studio-sb-field">
+                        <span>核心定调</span>
+                        <Input
+                          size="small"
+                          autoFocus={guidanceFocusField === 'headline'}
+                          value={guidanceDraft.headline}
+                          onChange={(e) =>
+                            setGuidanceDraft({ ...guidanceDraft, headline: e.target.value })
+                          }
+                          placeholder="一句话点破本页核心判断"
+                        />
+                      </label>
+                      <label className="studio-sb-field">
+                        <span>讲解顺序（每行一条）</span>
+                        <Input.TextArea
+                          autoSize={{ minRows: 2, maxRows: 8 }}
+                          autoFocus={guidanceFocusField === 'flow'}
+                          value={guidanceDraft.flow.join('\n')}
+                          onChange={(e) =>
+                            setGuidanceDraft({
+                              ...guidanceDraft,
+                              flow: e.target.value.split('\n'),
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="studio-sb-field">
+                        <span>关键数字 / 口径备忘（每行一条）</span>
+                        <Input.TextArea
+                          autoSize={{ minRows: 2, maxRows: 6 }}
+                          autoFocus={guidanceFocusField === 'keyFacts'}
+                          value={guidanceDraft.keyFacts.join('\n')}
+                          onChange={(e) =>
+                            setGuidanceDraft({
+                              ...guidanceDraft,
+                              keyFacts: e.target.value.split('\n'),
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="studio-sb-field">
+                        <span>翻页过渡语</span>
+                        <Input
+                          size="small"
+                          autoFocus={guidanceFocusField === 'transition'}
+                          value={guidanceDraft.transition}
+                          onChange={(e) =>
+                            setGuidanceDraft({ ...guidanceDraft, transition: e.target.value })
+                          }
+                          placeholder="自然引出下一页的一句过渡语"
+                        />
+                      </label>
+                    </div>
+                  );
+                }
+
+                const g = effCards?.guidance;
+                if (isRowGenerating && !g) {
+                  return (
+                    <div className="studio-sb-row-generating" aria-label="正在生成本页提词卡">
+                      <span className="studio-sb-row-generating__label">
+                        <RiLoader4Line size={13} className="studio-spin" />
+                        <span>正在结合本页画面生成指导卡…</span>
+                      </span>
+                      <i style={{ width: '82%' }} />
+                      <i style={{ width: '64%' }} />
+                      <i style={{ width: '74%' }} />
+                    </div>
+                  );
+                }
+                if (!g) {
+                  return (
+                    <div className="studio-sb-row-empty">
+                      <p className={rowError ? 'is-error' : ''}>
+                        {rowError ? `生成失败：${rowError}` : '本页指导卡尚未生成。'}
+                      </p>
+                      <div className="studio-sb-row-empty__btns">
+                        <Button size="small" onClick={() => startEditGuidance(slide, idx, 'headline')}>
+                          手动填写指导卡
+                        </Button>
+                        {rowError && (
+                          <Button
+                            size="small"
+                            type="primary"
+                            ghost
+                            icon={<RiRefreshLine size={12} />}
+                            disabled={running}
+                            onClick={() =>
+                              void (onRetrySlide ? onRetrySlide(idx) : runSlideRewrite(idx, 'align'))
+                            }
+                          >
+                            重试
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    className="studio-sb-guidance"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!running) startEditGuidance(slide, idx, 'headline');
+                    }}
+                    title="点击直接编辑本页指导卡"
+                  >
+                    <div
+                      className="studio-sb-guidance__headline"
+                      role="button"
+                      tabIndex={running ? -1 : 0}
+                      aria-label="编辑本页核心定调"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!running) startEditGuidance(slide, idx, 'headline');
+                      }}
+                      onKeyDown={(e) => {
+                        if (running || e.nativeEvent.isComposing) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          startEditGuidance(slide, idx, 'headline');
+                        }
+                      }}
+                    >
+                      <span className="studio-sb-guidance__label">核心定调</span>
+                      <strong>{g.headline || slide.conclusion || slide.title}</strong>
+                    </div>
+                    <div className="studio-sb-guidance__grid">
+                      <div
+                        className="studio-sb-guidance__box"
+                        role="button"
+                        tabIndex={running ? -1 : 0}
+                        aria-label="编辑本页讲解顺序"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!running) startEditGuidance(slide, idx, 'flow');
+                        }}
+                        onKeyDown={(e) => {
+                          if (running || e.nativeEvent.isComposing) return;
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            startEditGuidance(slide, idx, 'flow');
+                          }
+                        }}
+                      >
+                        <span className="studio-sb-guidance__label">讲解顺序</span>
+                        {g.flow.length > 0 ? (
+                          <ol>
+                            {g.flow.map((f, i) => (
+                              <li key={i}>{f}</li>
+                            ))}
+                          </ol>
+                        ) : (
+                          <span className="studio-sb-muted">（未填写）</span>
+                        )}
+                      </div>
+                      <div
+                        className="studio-sb-guidance__box"
+                        role="button"
+                        tabIndex={running ? -1 : 0}
+                        aria-label="编辑本页关键数字与口径"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!running) startEditGuidance(slide, idx, 'keyFacts');
+                        }}
+                        onKeyDown={(e) => {
+                          if (running || e.nativeEvent.isComposing) return;
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            startEditGuidance(slide, idx, 'keyFacts');
+                          }
+                        }}
+                      >
+                        <span className="studio-sb-guidance__label">关键数字 / 口径</span>
+                        {g.keyFacts.length > 0 ? (
+                          <div className="studio-sb-facts">
+                            {g.keyFacts.map((k, i) => (
+                              <span key={i} className="studio-sb-fact-chip">
+                                {k}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="studio-sb-muted">（无特定数字备忘）</span>
+                        )}
+                      </div>
+                    </div>
+                    {g.transition && (
+                      <div
+                        className="studio-sb-guidance__box"
+                        role="button"
+                        tabIndex={running ? -1 : 0}
+                        aria-label="编辑本页翻页过渡语"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!running) startEditGuidance(slide, idx, 'transition');
+                        }}
+                        onKeyDown={(e) => {
+                          if (running || e.nativeEvent.isComposing) return;
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            startEditGuidance(slide, idx, 'transition');
+                          }
+                        }}
+                      >
+                        <span className="studio-sb-guidance__label">翻页过渡语</span>
+                        <span>{g.transition}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              };
+
+              const renderScriptBlock = () => {
+                if (isEditingScript) {
+                  return (
+                    <div
+                      className="studio-sb-edit-inline"
+                      onClick={(e) => e.stopPropagation()}
+                      onBlur={(e) => handleEditorBlur(e, slide, idx)}
+                    >
+                      <div
+                        className="studio-sb-autogrow"
+                        data-replicated-value={`${scriptDraft}\u200b`}
+                      >
+                        <textarea
+                          ref={scriptTextareaRef}
+                          className="studio-sb-textarea"
+                          rows={1}
+                          spellCheck={false}
+                          value={scriptDraft}
+                          placeholder="输入本页口播逐字稿（按气口换行，⌘B 加重读，Alt+/ 插停顿，Tab 切下一页）…"
+                          onChange={(e) => setScriptDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing) return;
+                            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+                              e.preventDefault();
+                              insertScriptMarkup('stress');
+                            } else if ((e.altKey || e.metaKey || e.ctrlKey) && e.key === '/') {
+                              e.preventDefault();
+                              insertScriptMarkup('pause');
+                            } else if (e.key === 'Tab') {
+                              e.preventDefault();
+                              jumpEditRelative(slide, idx, e.shiftKey ? -1 : 1);
+                            } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                              e.preventDefault();
+                              void commitEdit(slide, idx);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              cancelEdit();
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (isRowGenerating && !hasScript) {
+                  return (
+                    <div className="studio-sb-row-generating" aria-label="正在生成本页口播稿">
+                      <span className="studio-sb-row-generating__label">
+                        <RiLoader4Line size={13} className="studio-spin" />
+                        <span>正在结合本页画面与备注生成口播稿…</span>
+                      </span>
+                      <i style={{ width: '88%' }} />
+                      <i style={{ width: '72%' }} />
+                      <i style={{ width: '79%' }} />
+                      <i style={{ width: '56%' }} />
+                    </div>
+                  );
+                }
+
+                if (!hasScript) {
+                  return (
+                    <div className="studio-sb-row-empty" onClick={(e) => e.stopPropagation()}>
+                      <p className={rowError ? 'is-error' : ''}>
+                        {rowError
+                          ? `生成失败：${rowError}`
+                          : '本页口播稿尚未生成，可点顶部一键生成全篇，或单独处理本页。'}
+                      </p>
+                      <div className="studio-sb-row-empty__btns">
+                        <Button
+                          size="small"
+                          disabled={running}
+                          onClick={() => startEditScript(slide, idx)}
+                        >
+                          手动填写本页口播
+                        </Button>
+                        <Button
+                          size="small"
+                          type="primary"
+                          ghost
+                          icon={rowError ? <RiRefreshLine size={12} /> : <RiSparkling2Line size={12} />}
+                          disabled={running}
+                          onClick={() =>
+                            void (rowError && onRetrySlide ? onRetrySlide(idx) : runSlideRewrite(idx, 'align'))
+                          }
+                        >
+                          {rowError ? '重试生成' : '仅生成此页'}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <>
+                    <div
+                      className={`studio-sb-script-read ${isRowGenerating ? 'is-regenerating' : ''}`}
+                      role="button"
+                      tabIndex={running || isRowGenerating ? -1 : 0}
+                      aria-label="编辑本页口播逐字稿"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (running || isRowGenerating) return;
+                        // Preserve text selection if user dragged to copy a phrase
+                        if (window.getSelection()?.toString()) return;
+                        const caretOffset = resolveClickCaretOffset(e, rawScript.length);
+                        startEditScript(slide, idx, { caretOffset });
+                      }}
+                      onKeyDown={(e) => {
+                        if (running || isRowGenerating || e.nativeEvent.isComposing) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          startEditScript(slide, idx);
+                        }
+                      }}
+                      title={isRowGenerating ? '正在重新生成本页讲稿…' : '点击任意位置直接编辑'}
+                    >
+                      {renderRichScript(rawScript)}
+                    </div>
+                    {isRowGenerating && (
+                      <div className="studio-sb-row-state-hint">
+                        <RiLoader4Line size={12} className="studio-spin" />
+                        <span>正在重新生成，完成后自动替换…</span>
+                      </div>
+                    )}
+                    {!isRowGenerating && rowError && (
+                      <div className="studio-sb-row-state-hint is-error" onClick={(e) => e.stopPropagation()}>
+                        <span>重新生成失败：{rowError}</span>
+                        <button
+                          type="button"
+                          className="studio-sb-stale-inline__act"
+                          disabled={running}
+                          onClick={() =>
+                            void (onRetrySlide ? onRetrySlide(idx) : runSlideRewrite(idx, 'align'))
+                          }
+                        >
+                          重试
+                        </button>
+                      </div>
+                    )}
+                  </>
+                );
+              };
+
+              const hasOpenRowPop =
+                openAiSlideId === slide.id || openHistorySlideId === slide.id;
+              const isEditingBudget = editingBudgetSlideId === slide.id;
+
+              return (
+                <div
+                  key={slide.id}
+                  className="studio-sb-item-wrap"
+                  ref={(el) => {
+                    if (el) rowRefs.current.set(slide.id, el);
+                    else rowRefs.current.delete(slide.id);
+                  }}
+                >
+                  <article
+                    className={[
+                      'studio-sb-row',
+                      isSelected ? 'is-selected' : '',
+                      isEditingThis ? 'is-editing' : '',
+                      hasOpenRowPop ? 'has-open-pop' : '',
+                      tts.activeSlideId === slide.id ? 'is-tts-active' : '',
+                      slide.skip ? 'is-skipped' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    onClick={() => {
+                      onSelectSlide(idx);
+                      if (editingBudgetSlideId && editingBudgetSlideId !== slide.id) {
+                        setEditingBudgetSlideId(null);
+                      }
+                    }}
+                  >
+                    {/* Left Column: Clean 16:9 PPT Thumbnail (Zero Overlay Pills) + Minimal Caption */}
+                    <div className="studio-sb-thumb-col">
+                      <div
+                        className="studio-sb-thumb"
+                        role="button"
+                        tabIndex={0}
+                        title="点击放大核对本页 PPT 画面"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectSlide(idx);
+                          setPreviewIdx(idx);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onSelectSlide(idx);
+                            setPreviewIdx(idx);
+                          }
+                        }}
+                      >
+                        {renderSlideThumb ? (
+                          renderSlideThumb(idx, { variant: 'row', active: isSelected })
+                        ) : (
+                          <SlideThumbFrame
+                            projectId={projectId}
+                            slideIndex={idx}
+                            deckVersion={deckVersion}
+                            title={slide.title}
+                            chapter={slide.chapter}
+                            keepMounted={isSelected}
+                          />
+                        )}
+                        <div className="studio-sb-thumb__hover">
+                          <span>
+                            <RiEyeLine size={12} />
+                            放大核对
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="studio-sb-thumb__caption">
+                        <div className="studio-sb-thumb__id-row">
+                          <span className="studio-sb-thumb__num-text">
+                            P{String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <span className="studio-sb-sep">·</span>
+                          <span className="studio-sb-thumb__role-text">{role}</span>
+                          {isLiveRow && (
+                            <span className="studio-sb-live-badge" title={liveBadgeLabel}>
+                              {liveBadgeLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className="studio-sb-thumb__title" title={slide.title}>
+                          {slide.title || `第 ${idx + 1} 页`}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right Column: Whisper Meta Line + Progressive Ghost Actions + Direct Script Prose */}
+                    <div className="studio-sb-body-col">
+                      <div className="studio-sb-meta-bar" onClick={(e) => e.stopPropagation()}>
+                        <div className="studio-sb-meta-bar__left">
+                          {slide.skip ? (
+                            <span className="studio-sb-muted-tag">已跳过放映</span>
+                          ) : (
+                            <>
+                              {hasScript || isEditingScript ? (
+                                <>
+                                  <span className="studio-sb-len">{chars} 字</span>
+                                  <span className="studio-sb-sep">·</span>
+                                  <span className={`studio-sb-len ${isOverBudget ? 'is-over' : ''}`}>
+                                    约 {clock(estSec)}
+                                  </span>
+                                  {hasTiming && <span className="studio-sb-sep">/</span>}
+                                </>
+                              ) : isRowGenerating ? (
+                                <span className="studio-sb-row-gen-tag">
+                                  <RiLoader4Line size={11} className="studio-spin" />
+                                  <span>正在生成…</span>
+                                </span>
+                              ) : (
+                                <span className="studio-sb-muted-tag">
+                                  待生成{hasTiming ? ' ·' : ''}
+                                </span>
+                              )}
+
+                              {hasTiming &&
+                                (isEditingBudget ? (
+                                  <span className="studio-sb-budget-inline">
+                                    <button
+                                      type="button"
+                                      disabled={running || budgetSec <= 10}
+                                      onClick={() => stepBudget(idx, budgetSec, -5)}
+                                      aria-label="减少 5 秒预算"
+                                    >
+                                      −
+                                    </button>
+                                    <span className={isOverBudget ? 'is-over' : ''}>{budgetSec}s</span>
+                                    <button
+                                      type="button"
+                                      disabled={running || budgetSec >= 600}
+                                      onClick={() => stepBudget(idx, budgetSec, 5)}
+                                      aria-label="增加 5 秒预算"
+                                    >
+                                      +
+                                    </button>
+                                    {extra?.budgetLocked && onUnlockBudget && (
+                                      <Tooltip title="取消手调锁定，交回自动分配">
+                                        <button
+                                          type="button"
+                                          className="studio-sb-budget-inline__unlock"
+                                          disabled={running}
+                                          onClick={() => {
+                                            setEditingBudgetSlideId(null);
+                                            void onUnlockBudget(idx);
+                                          }}
+                                        >
+                                          自动
+                                        </button>
+                                      </Tooltip>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="studio-sb-budget-inline__done"
+                                      onClick={() => setEditingBudgetSlideId(null)}
+                                    >
+                                      好
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className={`studio-sb-budget-trigger ${isOverBudget ? 'is-over' : ''} ${extra?.budgetLocked ? 'is-locked' : ''}`}
+                                      disabled={running}
+                                      title={
+                                        extra?.budgetLocked
+                                          ? '此页时长为手调锁定，点击调整预算'
+                                          : '点击调整本页讲演时长预算'
+                                      }
+                                      onClick={() => setEditingBudgetSlideId(slide.id)}
+                                    >
+                                      预算 {budgetSec}s
+                                    </button>
+                                    {extra?.budgetLocked && onUnlockBudget && (
+                                      <Tooltip title="此页时长已手调锁定，点击交回自动分配">
+                                        <button
+                                          type="button"
+                                          className="studio-sb-lock-chip"
+                                          disabled={running}
+                                          onClick={() => void onUnlockBudget(idx)}
+                                        >
+                                          手调
+                                        </button>
+                                      </Tooltip>
+                                    )}
+                                  </>
+                                ))}
+
+                              {extra?.trim && extra.trim.priority !== 'normal' && (
+                                <span
+                                  className={`studio-sb-trim-pill is-${extra.trim.priority}`}
+                                  title={
+                                    extra.trim.priority === 'must'
+                                      ? '必讲页：时间紧张时优先保留'
+                                      : '可略过页：时间紧张时可一句带过'
+                                  }
+                                >
+                                  {extra.trim.priority === 'must' ? '必讲' : '可略过'}
+                                </span>
+                              )}
+
+                              {!isEditingThis && slide.cardsStale && hasScript ? (
+                                <span className="studio-sb-stale-inline">
+                                  <i className="studio-sb-dot-warn" aria-hidden="true" />
+                                  <span>画布已改</span>
+                                  <button
+                                    type="button"
+                                    className="studio-sb-stale-inline__act"
+                                    disabled={running}
+                                    onClick={() => void runSlideRewrite(idx, 'align')}
+                                  >
+                                    对齐
+                                  </button>
+                                  <Tooltip title="忽略不同步提示">
+                                    <button
+                                      type="button"
+                                      className="studio-sb-stale-inline__close"
+                                      disabled={running}
+                                      onClick={() => void onDismissStale(idx)}
+                                      aria-label="忽略提示"
+                                    >
+                                      <RiCloseLine size={12} />
+                                    </button>
+                                  </Tooltip>
+                                </span>
+                              ) : !isEditingThis && (slide.cardsEdited || Boolean(optimisticCards[slide.id])) && hasScript ? (
+                                <span className="studio-sb-muted-tag">· 已手改</span>
+                              ) : null}
+
+                              {isSavingThis ? (
+                                <span className="studio-sb-save-whisper is-saving">保存中…</span>
+                              ) : isSavedFlash ? (
+                                <span className="studio-sb-save-whisper is-saved">
+                                  <RiCheckLine size={11} />
+                                  已保存
+                                </span>
+                              ) : null}
+                            </>
+                          )}
+                        </div>
+
+                        {!slide.skip && (
+                          isEditingScript ? (
+                            <div
+                              className="studio-sb-edit-tools"
+                              onMouseDown={(e) => e.preventDefault()}
+                            >
+                              <Tooltip title="选中词设为提词器重读高亮（⌘B）">
+                                <button
+                                  type="button"
+                                  className="studio-sb-fmt-btn"
+                                  onClick={() => insertScriptMarkup('stress')}
+                                >
+                                  **重读**
+                                </button>
+                              </Tooltip>
+                              <Tooltip title="光标处插入句中气口停顿（Alt+/）">
+                                <button
+                                  type="button"
+                                  className="studio-sb-fmt-btn"
+                                  onClick={() => insertScriptMarkup('pause')}
+                                >
+                                  / 停顿
+                                </button>
+                              </Tooltip>
+                              <span className="studio-sb-edit-bar__sep" aria-hidden="true" />
+                              <Tooltip title="完成保存（⌘↩ 或失焦，Esc 放弃）">
+                                <button
+                                  type="button"
+                                  className="studio-sb-fmt-btn studio-sb-fmt-btn--done"
+                                  onClick={() => void commitEdit(slide, idx)}
+                                >
+                                  <RiCheckLine size={12} />
+                                  完成
+                                </button>
+                              </Tooltip>
+                            </div>
+                          ) : isEditingGuidance ? (
+                            <div
+                              className="studio-sb-edit-tools"
+                              onMouseDown={(e) => e.preventDefault()}
+                            >
+                              <span className="studio-sb-edit-hint">Esc 放弃</span>
+                              <button
+                                type="button"
+                                className="studio-sb-fmt-btn studio-sb-fmt-btn--done"
+                                onClick={() => void commitEdit(slide, idx)}
+                              >
+                                <RiCheckLine size={12} />
+                                完成
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="studio-sb-row-actions">
+                              {hasScript && (
+                                <Tooltip
+                                  title={
+                                    tts.activeSlideId === slide.id && tts.status === 'playing'
+                                      ? '停止本页语音试听'
+                                      : tts.activeSlideId === slide.id && tts.status === 'loading'
+                                        ? '正在合成语音，点击取消'
+                                        : tts.activeSlideId === slide.id && tts.status === 'paused'
+                                          ? '继续播放本页语音试听'
+                                          : '朗读本页口播稿，听通顺程度'
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    className={`studio-sb-ghost-btn ${tts.activeSlideId === slide.id ? 'is-active' : ''}`}
+                                    aria-label={
+                                      tts.activeSlideId === slide.id && tts.status === 'playing'
+                                        ? '停止本页试听'
+                                        : '试听本页口播稿'
+                                    }
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      tts.toggleSlide(idx);
+                                    }}
+                                  >
+                                    {tts.activeSlideId === slide.id && tts.status === 'loading' ? (
+                                      <>
+                                        <RiLoader4Line size={13} className="spin" />
+                                        <span>合成中</span>
+                                      </>
+                                    ) : tts.activeSlideId === slide.id && tts.status === 'playing' ? (
+                                      <>
+                                        <RiStopCircleLine size={13} />
+                                        <span>停止</span>
+                                      </>
+                                    ) : tts.activeSlideId === slide.id && tts.status === 'paused' ? (
+                                      <>
+                                        <RiPlayLine size={13} />
+                                        <span>继续</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <RiVolumeUpLine size={13} />
+                                        <span>试听</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </Tooltip>
+                              )}
+
+                              <Popover
+                                open={openAiSlideId === slide.id}
+                                onOpenChange={(open) => {
+                                  setOpenAiSlideId(open ? slide.id : null);
+                                  if (open) setOpenHistorySlideId(null);
+                                  if (!open) setCustomAiPrompt('');
+                                }}
+                                trigger="click"
+                                placement="bottomRight"
+                                arrow={false}
+                                content={aiPopoverContent}
+                              >
+                                <button
+                                  type="button"
+                                  className={`studio-sb-ghost-btn ${openAiSlideId === slide.id ? 'is-active' : ''}`}
+                                  disabled={running}
+                                  title="AI 快捷改写本页讲稿"
+                                >
+                                  <RiSparkling2Line size={13} />
+                                  <span>改稿</span>
+                                </button>
+                              </Popover>
+
+                              {onBringSlideToChat && (
+                                <Tooltip title="将本页带入右侧「讲稿助手」对话细改">
+                                  <button
+                                    type="button"
+                                    className="studio-sb-ghost-btn"
+                                    aria-label="将本页带入讲稿对话"
+                                    onClick={() => void handleBringSlideToChat(idx)}
+                                  >
+                                    <RiChatNewLine size={13} />
+                                    <span>@对话</span>
+                                  </button>
+                                </Tooltip>
+                              )}
+
+                              <Popover
+                                open={openHistorySlideId === slide.id}
+                                onOpenChange={(open) => {
+                                  setOpenHistorySlideId(open ? slide.id : null);
+                                  if (open) setOpenAiSlideId(null);
+                                }}
+                                trigger="click"
+                                placement="bottomRight"
+                                arrow={false}
+                                content={historyPopoverContent}
+                              >
+                                <button
+                                  type="button"
+                                  className={`studio-sb-ghost-btn ${openHistorySlideId === slide.id ? 'is-active' : ''}`}
+                                  title={
+                                    slideScriptRevs.length > 0
+                                      ? `查看本页讲稿的 ${slideScriptRevs.length} 条历史修订记录`
+                                      : '查看本页讲稿修改历史'
+                                  }
+                                >
+                                  <RiHistoryLine size={13} />
+                                  {slideScriptRevs.length > 0 && (
+                                    <span className="studio-sb-ghost-btn__num">{slideScriptRevs.length}</span>
+                                  )}
+                                </button>
+                              </Popover>
+
+                              {onEditSlideInCanvas && (
+                                <Tooltip title="去「页面」画布编辑此页">
+                                  <button
+                                    type="button"
+                                    className="studio-sb-ghost-btn studio-sb-ghost-btn--icon"
+                                    aria-label="去页面画布编辑此页"
+                                    onClick={() => onEditSlideInCanvas(idx)}
+                                  >
+                                    <RiSlideshowLine size={13} />
+                                  </button>
+                                </Tooltip>
+                              )}
+                            </div>
+                          )
+                        )}
+                      </div>
+
+                      {viewMode === 'guidance' ? renderGuidanceBlock() : renderScriptBlock()}
+
+                      {/* Optional collapsible quiet PPT Speaker Notes */}
+                      {notesText && (
+                        <div
+                          className={`studio-sb-notes ${notesExpanded ? 'is-open' : ''}`}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            className="studio-sb-notes__head"
+                            aria-expanded={notesExpanded}
+                            onClick={() =>
+                              setExpandedNotesIds((prev) => ({
+                                ...prev,
+                                [slide.id]: !prev[slide.id],
+                              }))
+                            }
+                          >
+                            <RiArrowRightSLine size={13} className="studio-sb-notes__chev" />
+                            <RiStickyNoteLine size={12} className="studio-sb-notes__ico" />
+                            <span className="studio-sb-notes__label">PPT 备注</span>
+                            {!notesExpanded && (
+                              <span className="studio-sb-notes__preview">
+                                {notesText.replace(/\s+/g, ' ')}
+                              </span>
+                            )}
+                          </button>
+                          {notesExpanded && <div className="studio-sb-notes__body">{notesText}</div>}
+                        </div>
+                      )}
+
+                      {/* Optional compact inline Trim priority & one-liner control */}
+                      {extra?.trim && !slide.skip && onChangeTrim && (
+                        <TrimInlineControl
+                          trim={extra.trim}
+                          disabled={running}
+                          onChange={(nextTrim) => void onChangeTrim(idx, nextTrim)}
+                        />
+                      )}
+                    </div>
+                  </article>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* ── Enlarged 16:9 Slide Preview Modal ── */}
+      <Modal
+        open={previewSlide !== null}
+        onCancel={() => setPreviewIdx(null)}
+        width={880}
+        footer={null}
+        centered
+        destroyOnHidden
+        title={
+          previewSlide && previewIdx !== null ? (
+            <div
+              className="studio-sb-modal-head studio-theme-scope studio-theme-portal"
+              data-appearance={studioTheme?.appearance}
+              data-theme-id={studioTheme?.themeId}
+              style={studioTheme?.contrastStyle}
+            >
+              <span className="studio-sb-modal-num">P{String(previewIdx + 1).padStart(2, '0')}</span>
+              <span className="studio-sb-modal-title">{previewSlide.title || `第 ${previewIdx + 1} 页`}</span>
+              {slides.length > 1 && (
+                <span className="studio-sb-modal-nav" role="group" aria-label="切换预览页面">
+                  <button
+                    type="button"
+                    className="studio-sb-modal-nav__btn"
+                    aria-label="上一页"
+                    title="上一页（←）"
+                    disabled={previewIdx <= 0}
+                    onClick={() => {
+                      const next = Math.max(0, previewIdx - 1);
+                      setPreviewIdx(next);
+                      onSelectSlide(next);
+                    }}
+                  >
+                    <RiArrowLeftSLine size={15} />
+                  </button>
+                  <span className="studio-sb-modal-nav__count">
+                    {previewIdx + 1} / {slides.length}
+                  </span>
+                  <button
+                    type="button"
+                    className="studio-sb-modal-nav__btn"
+                    aria-label="下一页"
+                    title="下一页（→）"
+                    disabled={previewIdx >= slides.length - 1}
+                    onClick={() => {
+                      const next = Math.min(slides.length - 1, previewIdx + 1);
+                      setPreviewIdx(next);
+                      onSelectSlide(next);
+                    }}
+                  >
+                    <RiArrowRightSLine size={15} />
+                  </button>
+                </span>
+              )}
+              {onEditSlideInCanvas && (
+                <Button
+                  size="small"
+                  icon={<RiSlideshowLine size={13} />}
+                  onClick={() => {
+                    const target = previewIdx;
+                    setPreviewIdx(null);
+                    onEditSlideInCanvas(target);
+                  }}
+                >
+                  去「页面」编辑此页
+                </Button>
+              )}
+            </div>
+          ) : null
+        }
+      >
+        {previewSlide && previewIdx !== null && (
+          <div
+            className="studio-theme-scope studio-theme-portal"
+            data-appearance={studioTheme?.appearance}
+            data-theme-id={studioTheme?.themeId}
+            style={studioTheme?.contrastStyle}
+          >
+            <div className="studio-sb-modal-frame">
+              {renderSlideThumb ? (
+                renderSlideThumb(previewIdx, { variant: 'modal', active: true })
+              ) : (
+                <SlideThumbFrame
+                  projectId={projectId}
+                  slideIndex={previewIdx}
+                  deckVersion={deckVersion}
+                  title={previewSlide.title}
+                  chapter={previewSlide.chapter}
+                  keepMounted
+                />
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
+      <ScriptTtsPlayerBar
+        tts={tts}
+        studioTheme={studioTheme}
+        onJumpToActiveSlide={jumpToSlideRow}
+        onOpenTtsSettings={onOpenTtsSettings}
+      />
+    </div>
+  );
+  }),
+);

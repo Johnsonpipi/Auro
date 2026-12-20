@@ -1,0 +1,1438 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>墨黑极简 · 瑞士网格 · 版式库</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="deck-style" content="ink-grid">
+<!-- sample-text: 品牌名称 | BRAND NAME | 智能运营平台 | 智联运营平台 | 星枢数据引擎 | 示例企业 | www.example.com -->
+<!-- keep-text: 目录 | CONTENTS | THANK YOU | 感谢聆听 -->
+<style>
+html,body{margin:0;padding:0;background:#FFFFFF;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;}
+deck-stage:not(:defined){visibility:hidden}
+</style>
+</head>
+<body>
+<deck-stage width="1920" height="1080">
+
+<!-- @layout cover | 瑞士网格白底封面 | 整套方案、白皮书或高管汇报的开篇封面页 | 容量：主标题≤18字，副标题≤28字，底部元信息2列，下半幅1张宽屏主视觉图 | 图片：下半幅宽屏建筑/工业俯拍主视觉1张（0px直角满宽） -->
+<section data-label="L01 瑞士网格白底封面" data-layout="cover" style="background:#FFFFFF;color:#141517;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;padding:44px 72px 48px 72px;" data-slide-id="tpl-03ca5ad5-c73c-4beb-86f0-a153fadbe4df">
+  <!-- 顶部非对称瑞士双栏 -->
+  <div style="display:flex;align-items:stretch;gap:48px;height:416px;flex-shrink:0;">
+    <!-- 左栏：420px 品牌标识区 -->
+    <div style="width:420px;flex-shrink:0;border-top:1px solid #C8CACD;padding-top:22px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:flex-start;">
+      <div style="display:flex;align-items:center;gap:14px;">
+        <div data-studio-role="brand-logo" style="width:36px;height:36px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="1.9"/>
+            <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="1.9" stroke-linecap="square"/>
+          </svg>
+        </div>
+        <span data-studio-role="brand-name" style="font-size:26px;line-height:1.2;font-weight:600;color:#141517;letter-spacing:0.01em;">品牌名称</span>
+      </div>
+    </div>
+
+    <!-- 右栏：主标题、副标题与双列元信息 -->
+    <div style="flex:1;min-width:0;border-top:1px solid #C8CACD;padding-top:22px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;">
+      <div>
+        <h1 data-studio-role="project-name" style="margin:0;font-size:70px;line-height:1.14;font-weight:500;color:#141517;letter-spacing:-0.02em;">智能运营平台<br>全域数据决策解决方案</h1>
+        <div style="margin-top:20px;font-size:28px;line-height:1.35;font-weight:400;color:#8A8D91;">以星枢数据引擎构建跨业务实时协同与智能决策底座</div>
+      </div>
+
+      <!-- 底部两列极简元信息 -->
+      <div style="border-top:1px solid #C8CACD;padding-top:18px;display:flex;align-items:flex-start;gap:48px;">
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:20px;line-height:1.35;font-weight:500;color:#141517;font-variant-numeric:tabular-nums;">www.example.com</div>
+          <div style="margin-top:4px;font-size:20px;line-height:1.35;font-weight:400;color:#8A8D91;">智联运营平台架构白皮书</div>
+        </div>
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:20px;line-height:1.35;font-weight:500;color:#141517;">示例企业 · 数字化方案部</div>
+          <div style="margin-top:4px;font-size:20px;line-height:1.35;font-weight:400;color:#8A8D91;font-variant-numeric:tabular-nums;">2026 年 12 月</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 下半幅宽屏 0px 直角主视觉配图位 -->
+  <div style="margin-top:48px;height:524px;width:100%;flex-shrink:0;overflow:hidden;border-radius:0;background:#EAEBEB;">
+    <image-slot id="tpl-cover-img" shape="rect" fit="cover" placeholder="高空垂直俯拍极简螺旋混凝土建筑或几何工业结构，冷灰白调（宽屏 3.4:1，1776×524）" data-prompt="高空垂直俯拍现代极简清水混凝土螺旋建筑与精密几何工业结构，强烈的重复秩序感与建筑对称线条，冷调低饱和岩灰与纯白色阶，清冽自然日光，锐利清晰，瑞士国际主义编辑级摄影风格，主体居中构图，四周留白便于宽屏裁切，无文字，无Logo，无水印，无霓虹色" style="display:block;width:100%;height:100%;border-radius:0;" src="assets/tpl-cover-img-kcco.jpg"></image-slot>
+  </div>
+</section>
+
+<!-- @layout toc | 深炭黑双栏发丝线目录 | 汇报总览目录、章节导航与议程结构展示 | 容量：5～6个章节模块，每章含章节号、章名、1～2条简短子议题及大号页码 | 图片：无 -->
+<section data-label="L02 深炭黑双栏发丝线目录" data-layout="toc" style="background:#1E1F21;color:#FFFFFF;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;padding:36px 72px 32px 72px;" data-slide-id="tpl-e50d77ce-0754-46d0-9245-a81ed69f3460">
+  <!-- 顶部瑞士双细线编辑页眉（深炭黑反白版） -->
+  <header style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #46484C;border-bottom:1px solid #34363A;padding:10px 0;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:14px;font-size:20px;line-height:1.2;color:#D0D2D6;">
+      <span data-studio-role="brand-name" style="font-weight:600;color:#FFFFFF;">品牌名称</span>
+      <span style="color:#6E7175;">——</span>
+      <span data-studio-role="project-name" style="color:#B0B3B8;">智能运营平台解决方案</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:24px;">
+      <span style="font-size:20px;line-height:1.2;color:#8A8D91;letter-spacing:0.04em;">目录总览</span>
+      <div data-studio-role="brand-logo" style="width:24px;height:24px;display:flex;align-items:center;justify-content:center;">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#FFFFFF" stroke-width="2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="square"/>
+        </svg>
+      </div>
+    </div>
+  </header>
+
+  <!-- 左上角极简主标题与英文副标 -->
+  <div style="display:flex;align-items:baseline;justify-content:space-between;margin-top:34px;margin-bottom:38px;flex-shrink:0;">
+    <div style="display:flex;align-items:baseline;gap:24px;">
+      <h1 style="margin:0;font-size:72px;line-height:1.08;font-weight:400;color:#FFFFFF;letter-spacing:-0.02em;">目录</h1>
+      <span style="font-size:24px;line-height:1.2;font-weight:400;color:#8A8D91;letter-spacing:0.14em;">CONTENTS</span>
+    </div>
+    <div data-studio-role="conclusion-bar" style="font-size:20px;line-height:1.4;color:#8A8D91;font-weight:400;letter-spacing:0.02em;">六大核心模块 · 全链路企业级智能运营实施蓝图</div>
+  </div>
+
+  <!-- 主内容区：左右双栏 6 章节瑞士发丝线目录网格 -->
+  <main style="flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;column-gap:96px;align-items:start;">
+    <!-- 左栏：章节一至章节三 -->
+    <div style="display:flex;flex-direction:column;gap:44px;min-width:0;">
+      <!-- 章节一 -->
+      <div>
+        <div style="display:flex;align-items:baseline;gap:20px;padding-bottom:14px;border-bottom:1px solid #46484C;">
+          <span style="width:76px;flex-shrink:0;font-size:20px;line-height:1.3;color:#8A8D91;font-weight:400;letter-spacing:0.04em;">章节一</span>
+          <h2 style="margin:0;font-size:28px;line-height:1.25;font-weight:500;color:#FFFFFF;letter-spacing:-0.01em;">行业背景与核心挑战</h2>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;padding:14px 0 14px 96px;border-bottom:1px solid #3A3C40;">
+          <span style="font-size:20px;line-height:1.4;color:#C8CBD0;font-weight:400;">传统业务系统割裂与跨部门数据壁垒</span>
+          <span style="font-size:44px;line-height:1;font-weight:300;color:#FFFFFF;font-variant-numeric:tabular-nums;letter-spacing:-0.02em;flex-shrink:0;">03</span>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;padding:14px 0 14px 96px;border-bottom:1px solid #3A3C40;">
+          <span style="font-size:20px;line-height:1.4;color:#C8CBD0;font-weight:400;">实时决策滞后与规模化运营成本瓶颈</span>
+          <span style="font-size:44px;line-height:1;font-weight:300;color:#FFFFFF;font-variant-numeric:tabular-nums;letter-spacing:-0.02em;flex-shrink:0;">04</span>
+        </div>
+      </div>
+
+      <!-- 章节二 -->
+      <div>
+        <div style="display:flex;align-items:baseline;gap:20px;padding-bottom:14px;border-bottom:1px solid #46484C;">
+          <span style="width:76px;flex-shrink:0;font-size:20px;line-height:1.3;color:#8A8D91;font-weight:400;letter-spacing:0.04em;">章节二</span>
+          <h2 style="margin:0;font-size:28px;line-height:1.25;font-weight:500;color:#FFFFFF;letter-spacing:-0.01em;">平台总体架构与能力</h2>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;padding:14px 0 14px 96px;border-bottom:1px solid #3A3C40;">
+          <span style="font-size:20px;line-height:1.4;color:#C8CBD0;font-weight:400;">智联运营平台全栈技术底座与分层架构</span>
+          <span style="font-size:44px;line-height:1;font-weight:300;color:#FFFFFF;font-variant-numeric:tabular-nums;letter-spacing:-0.02em;flex-shrink:0;">05</span>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;padding:14px 0 14px 96px;border-bottom:1px solid #3A3C40;">
+          <span style="font-size:20px;line-height:1.4;color:#C8CBD0;font-weight:400;">星枢数据引擎多源融合与统一语义建模</span>
+          <span style="font-size:44px;line-height:1;font-weight:300;color:#FFFFFF;font-variant-numeric:tabular-nums;letter-spacing:-0.02em;flex-shrink:0;">06</span>
+        </div>
+      </div>
+
+      <!-- 章节三 -->
+      <div>
+        <div style="display:flex;align-items:baseline;gap:20px;padding-bottom:14px;border-bottom:1px solid #46484C;">
+          <span style="width:76px;flex-shrink:0;font-size:20px;line-height:1.3;color:#8A8D91;font-weight:400;letter-spacing:0.04em;">章节三</span>
+          <h2 style="margin:0;font-size:28px;line-height:1.25;font-weight:500;color:#FFFFFF;letter-spacing:-0.01em;">核心业务场景赋能</h2>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;padding:14px 0 14px 96px;border-bottom:1px solid #3A3C40;">
+          <span style="font-size:20px;line-height:1.4;color:#C8CBD0;font-weight:400;">端到端供应链动态协同与库存智能优化</span>
+          <span style="font-size:44px;line-height:1;font-weight:300;color:#FFFFFF;font-variant-numeric:tabular-nums;letter-spacing:-0.02em;flex-shrink:0;">07</span>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;padding:14px 0 14px 96px;border-bottom:1px solid #3A3C40;">
+          <span style="font-size:20px;line-height:1.4;color:#C8CBD0;font-weight:400;">产线全流程质量追溯与设备预测性维护</span>
+          <span style="font-size:44px;line-height:1;font-weight:300;color:#FFFFFF;font-variant-numeric:tabular-nums;letter-spacing:-0.02em;flex-shrink:0;">08</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右栏：章节四至章节六 -->
+    <div style="display:flex;flex-direction:column;gap:44px;min-width:0;">
+      <!-- 章节四 -->
+      <div>
+        <div style="display:flex;align-items:baseline;gap:20px;padding-bottom:14px;border-bottom:1px solid #46484C;">
+          <span style="width:76px;flex-shrink:0;font-size:20px;line-height:1.3;color:#8A8D91;font-weight:400;letter-spacing:0.04em;">章节四</span>
+          <h2 style="margin:0;font-size:28px;line-height:1.25;font-weight:500;color:#FFFFFF;letter-spacing:-0.01em;">数据治理与安全合规</h2>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;padding:14px 0 14px 96px;border-bottom:1px solid #3A3C40;">
+          <span style="font-size:20px;line-height:1.4;color:#C8CBD0;font-weight:400;">全域血缘追踪与细粒度权限管控体系</span>
+          <span style="font-size:44px;line-height:1;font-weight:300;color:#FFFFFF;font-variant-numeric:tabular-nums;letter-spacing:-0.02em;flex-shrink:0;">09</span>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;padding:14px 0 14px 96px;border-bottom:1px solid #3A3C40;">
+          <span style="font-size:20px;line-height:1.4;color:#C8CBD0;font-weight:400;">混合云弹性部署与企业级高可用保障</span>
+          <span style="font-size:44px;line-height:1;font-weight:300;color:#FFFFFF;font-variant-numeric:tabular-nums;letter-spacing:-0.02em;flex-shrink:0;">10</span>
+        </div>
+      </div>
+
+      <!-- 章节五 -->
+      <div>
+        <div style="display:flex;align-items:baseline;gap:20px;padding-bottom:14px;border-bottom:1px solid #46484C;">
+          <span style="width:76px;flex-shrink:0;font-size:20px;line-height:1.3;color:#8A8D91;font-weight:400;letter-spacing:0.04em;">章节五</span>
+          <h2 style="margin:0;font-size:28px;line-height:1.25;font-weight:500;color:#FFFFFF;letter-spacing:-0.01em;">实施路径与交付机制</h2>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;padding:14px 0 14px 96px;border-bottom:1px solid #3A3C40;">
+          <span style="font-size:20px;line-height:1.4;color:#C8CBD0;font-weight:400;">分阶段敏捷演进路线与里程碑规划</span>
+          <span style="font-size:44px;line-height:1;font-weight:300;color:#FFFFFF;font-variant-numeric:tabular-nums;letter-spacing:-0.02em;flex-shrink:0;">11</span>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;padding:14px 0 14px 96px;border-bottom:1px solid #3A3C40;">
+          <span style="font-size:20px;line-height:1.4;color:#C8CBD0;font-weight:400;">联合运营团队赋能与持续迭代机制</span>
+          <span style="font-size:44px;line-height:1;font-weight:300;color:#FFFFFF;font-variant-numeric:tabular-nums;letter-spacing:-0.02em;flex-shrink:0;">12</span>
+        </div>
+      </div>
+
+      <!-- 章节六 -->
+      <div>
+        <div style="display:flex;align-items:baseline;gap:20px;padding-bottom:14px;border-bottom:1px solid #46484C;">
+          <span style="width:76px;flex-shrink:0;font-size:20px;line-height:1.3;color:#8A8D91;font-weight:400;letter-spacing:0.04em;">章节六</span>
+          <h2 style="margin:0;font-size:28px;line-height:1.25;font-weight:500;color:#FFFFFF;letter-spacing:-0.01em;">价值成效与行业实践</h2>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;padding:14px 0 14px 96px;border-bottom:1px solid #3A3C40;">
+          <span style="font-size:20px;line-height:1.4;color:#C8CBD0;font-weight:400;">示例企业核心产线降本增效量化成果</span>
+          <span style="font-size:44px;line-height:1;font-weight:300;color:#FFFFFF;font-variant-numeric:tabular-nums;letter-spacing:-0.02em;flex-shrink:0;">13</span>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;padding:14px 0 14px 96px;border-bottom:1px solid #3A3C40;">
+          <span style="font-size:20px;line-height:1.4;color:#C8CBD0;font-weight:400;">投资回报测算与长期数字化演进展望</span>
+          <span style="font-size:44px;line-height:1;font-weight:300;color:#FFFFFF;font-variant-numeric:tabular-nums;letter-spacing:-0.02em;flex-shrink:0;">14</span>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 底部瑞士极简页脚（深炭黑反白版） -->
+  <footer style="display:flex;align-items:center;justify-content:space-between;margin-top:24px;padding-top:14px;border-top:1px solid #46484C;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:20px;font-size:20px;line-height:1.2;color:#D0D2D6;">
+      <span data-studio-role="page-num" style="font-weight:600;color:#FFFFFF;font-variant-numeric:tabular-nums;">02</span>
+      <span style="display:inline-flex;align-items:center;gap:10px;">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#FFFFFF" stroke-width="2.2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="square"/>
+        </svg>
+        <span style="font-weight:500;color:#FFFFFF;">品牌名称</span>
+      </span>
+    </div>
+    <div data-studio-role="page-fraction" style="font-size:20px;line-height:1.2;color:#8A8D91;font-variant-numeric:tabular-nums;">02 / 13</div>
+  </footer>
+</section>
+
+<!-- @layout chapter | 深炭黑极简章节页 | 章节切换、核心篇章开场与阶段转折页 | 容量：1个超大章节号、1个主标题(≤14字)、1句副标题(≤26字)、3条核心看点 | 图片：无 -->
+<section data-label="L03 深炭黑极简章节页" data-layout="chapter" style="position:relative;width:1920px;height:1080px;background:#1E1F21;color:#FFFFFF;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;padding:36px 72px 32px 72px;" data-slide-id="tpl-4a85c445-006b-4444-b083-cff4a7276f0c">
+  <!-- 顶部瑞士双细线编辑页眉（深炭黑反白版） -->
+  <header style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #46484C;border-bottom:1px solid #34363A;padding:10px 0;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:14px;font-size:18px;line-height:1.2;color:#D0D2D6;">
+      <span data-studio-role="brand-name" style="font-weight:600;color:#FFFFFF;">品牌名称</span>
+      <span style="color:#6E7175;">——</span>
+      <span data-studio-role="project-name" style="color:#B0B3B8;">智能运营平台解决方案</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:24px;">
+      <span style="font-size:18px;line-height:1.2;color:#8A8D91;letter-spacing:0.04em;">章节一 · 核心能力</span>
+      <div data-studio-role="brand-logo" style="width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#FFFFFF" stroke-width="2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="square"/>
+        </svg>
+      </div>
+    </div>
+  </header>
+
+  <!-- 主体非对称瑞士双栏 -->
+  <main style="flex:1;min-height:0;display:flex;align-items:stretch;gap:72px;padding:72px 0 40px 0;">
+    <!-- 左栏：超大章节序号与极简装饰线 -->
+    <div style="width:360px;flex-shrink:0;display:flex;flex-direction:column;justify-content:space-between;border-right:1px solid #34363A;padding-right:48px;box-sizing:border-box;">
+      <div>
+        <div style="font-size:20px;line-height:1.2;color:#8A8D91;letter-spacing:0.14em;font-weight:400;">SECTION 01</div>
+        <div style="margin-top:24px;font-size:148px;line-height:0.95;font-weight:300;color:#FFFFFF;font-variant-numeric:tabular-nums;letter-spacing:-0.04em;">01</div>
+        <div style="margin-top:32px;width:64px;height:2px;background:#FFFFFF;"></div>
+      </div>
+
+      <!-- 极简瑞士网格线装饰 -->
+      <div style="border-top:1px solid #34363A;padding-top:20px;">
+        <div style="font-size:20px;line-height:1.5;color:#8A8D91;">本章节涵盖核心架构演进、关键引擎能力与实时协同机制。</div>
+      </div>
+    </div>
+
+    <!-- 右栏：章节大标题、副标题与核心议题 -->
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between;">
+      <div>
+        <h1 style="margin:0;font-size:64px;line-height:1.15;font-weight:400;color:#FFFFFF;letter-spacing:-0.02em;">平台核心能力与架构演进</h1>
+        <div data-studio-role="conclusion-bar" style="margin-top:24px;font-size:26px;line-height:1.45;color:#9DA0A5;font-weight:400;">打破多源系统割裂壁垒，以星枢数据引擎重塑企业端到端决策链路</div>
+      </div>
+
+      <!-- 3 条本章节核心看点 -->
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:36px;border-top:1px solid #46484C;padding-top:36px;">
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div style="font-size:20px;line-height:1.2;color:#8A8D91;font-variant-numeric:tabular-nums;letter-spacing:0.08em;">01 / 全域接入</div>
+          <div style="font-size:24px;line-height:1.3;font-weight:500;color:#FFFFFF;">异构数据实时同步</div>
+          <div style="font-size:20px;line-height:1.5;color:#B8BBC0;">内置标准连接器直连产线与业务系统，分钟级构建统一数据基座。</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div style="font-size:20px;line-height:1.2;color:#8A8D91;font-variant-numeric:tabular-nums;letter-spacing:0.08em;">02 / 本体建模</div>
+          <div style="font-size:24px;line-height:1.3;font-weight:500;color:#FFFFFF;">数字孪生对象映射</div>
+          <div style="font-size:20px;line-height:1.5;color:#B8BBC0;">将底层表数据转化为工厂、订单与物料对象，让业务团队直接协作。</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div style="font-size:20px;line-height:1.2;color:#8A8D91;font-variant-numeric:tabular-nums;letter-spacing:0.08em;">03 / 决策闭环</div>
+          <div style="font-size:24px;line-height:1.3;font-weight:500;color:#FFFFFF;">洞察直达执行工单</div>
+          <div style="font-size:20px;line-height:1.5;color:#B8BBC0;">预测预警自动触发调度指令并回写核心系统，形成持续优化闭环。</div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 底部瑞士极简页脚（深炭黑反白版） -->
+  <footer style="display:flex;align-items:center;justify-content:space-between;margin-top:20px;padding-top:12px;border-top:1px solid #46484C;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:18px;font-size:18px;line-height:1.2;color:#D0D2D6;">
+      <span data-studio-role="page-num" style="font-weight:600;color:#FFFFFF;font-variant-numeric:tabular-nums;">03</span>
+      <span style="display:inline-flex;align-items:center;gap:8px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#FFFFFF" stroke-width="2.2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="square"/>
+        </svg>
+        <span style="font-weight:500;color:#FFFFFF;">品牌名称</span>
+      </span>
+    </div>
+    <div data-studio-role="page-fraction" style="font-size:18px;line-height:1.2;color:#8A8D91;font-variant-numeric:tabular-nums;">03 / 13</div>
+  </footer>
+</section>
+
+<!-- @layout network-capabilities | 左图谱右清单核心能力页 | 平台核心能力总览、系统技术特性或生态连接全景介绍 | 容量：左侧1段背景导语(≤65字)+纯SVG点线图谱；右侧4项结构化核心能力(每项标题≤10字、说明≤36字) | 图片：左侧纯黑白灰放射状点线数据网络SVG图谱（非image-slot） -->
+<section data-label="L04 左图谱右清单核心能力页" data-layout="network-capabilities" style="position:relative;width:1920px;height:1080px;background:#FFFFFF;color:#141517;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;padding:36px 72px 32px 72px;" data-slide-id="tpl-888debd8-cdd9-422d-ae79-271876bff660">
+  <!-- 顶部瑞士双细线编辑页眉 -->
+  <header style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #C8CACD;border-bottom:1px solid #D8DADF;padding:10px 0;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:14px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="brand-name" style="font-weight:600;color:#141517;">品牌名称</span>
+      <span style="color:#9DA0A5;">——</span>
+      <span data-studio-role="project-name" style="color:#5E6166;">智能运营平台解决方案</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:24px;">
+      <span style="font-size:18px;color:#8A8D91;letter-spacing:0.03em;">章节一 · 核心能力</span>
+      <div data-studio-role="brand-logo" style="width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2" stroke-linecap="square"/>
+        </svg>
+      </div>
+    </div>
+  </header>
+
+  <!-- 瑞士非对称双栏标题区 -->
+  <div style="display:flex;align-items:flex-start;gap:48px;margin-top:26px;margin-bottom:24px;flex-shrink:0;">
+    <div style="width:240px;flex-shrink:0;padding-top:8px;">
+      <div style="font-size:20px;line-height:1.35;color:#8A8D91;font-weight:400;">章节一：<br>平台核心能力</div>
+    </div>
+    <div style="flex:1;min-width:0;">
+      <h1 style="margin:0;font-size:44px;line-height:1.18;font-weight:500;color:#141517;letter-spacing:-0.015em;">面向现代企业的端到端智能运营底座</h1>
+      <div data-studio-role="conclusion-bar" style="margin-top:10px;font-size:22px;line-height:1.4;color:#6E7175;font-weight:400;">以开放架构连通数据、算法模型与一线业务执行，将智能化能力转化为日常生产力</div>
+    </div>
+  </div>
+
+  <!-- 主内容区：左放射图谱 + 右结构化能力清单 -->
+  <main style="flex:1;min-height:0;display:grid;grid-template-columns:44% 1fr;column-gap:64px;align-items:stretch;">
+    <!-- 左栏：背景洞察 + 极简黑白灰放射数据图谱 -->
+    <div style="display:flex;flex-direction:column;justify-content:space-between;min-height:0;">
+      <p style="margin:0;font-size:21px;line-height:1.6;color:#2B2D30;">
+        传统分析工具往往局限于单向线性报表，难以应对多节点并发的复杂运营现实。智联运营平台依托星枢数据引擎，在数周内打通跨部门孤岛数据，支撑全域协同决策。
+      </p>
+
+      <!-- 源稿招牌：极简黑白灰放射状点线数据网络 SVG -->
+      <div style="flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding-top:12px;">
+        <svg viewBox="0 0 560 440" width="540" height="420" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;max-width:100%;max-height:100%;">
+          <!-- 放射极细虚线 -->
+          <g stroke="#B8BBC0" stroke-width="1" stroke-dasharray="2 3">
+            <line x1="280" y1="220" x2="88" y2="62"/>
+            <line x1="280" y1="220" x2="48" y2="178"/>
+            <line x1="280" y1="220" x2="72" y2="330"/>
+            <line x1="280" y1="220" x2="172" y2="410"/>
+            <line x1="280" y1="220" x2="318" y2="418"/>
+            <line x1="280" y1="220" x2="458" y2="358"/>
+            <line x1="280" y1="220" x2="516" y2="238"/>
+            <line x1="280" y1="220" x2="472" y2="102"/>
+            <line x1="280" y1="220" x2="356" y2="36"/>
+            <line x1="280" y1="220" x2="210" y2="32"/>
+            <line x1="280" y1="220" x2="136" y2="118"/>
+            <line x1="280" y1="220" x2="124" y2="246"/>
+            <line x1="280" y1="220" x2="222" y2="368"/>
+            <line x1="280" y1="220" x2="392" y2="322"/>
+            <line x1="280" y1="220" x2="430" y2="176"/>
+            <line x1="280" y1="220" x2="306" y2="78"/>
+          </g>
+          <!-- 同心轨道细线 -->
+          <circle cx="280" cy="220" r="68" stroke="#E2E4E7" stroke-width="1" stroke-dasharray="2 4"/>
+          <circle cx="280" cy="220" r="126" stroke="#D8DADF" stroke-width="1" stroke-dasharray="2 4"/>
+          <circle cx="280" cy="220" r="176" stroke="#E6E7E8" stroke-width="1" stroke-dasharray="1 4"/>
+          <!-- 内圈实心墨黑与中灰节点 -->
+          <circle cx="280" cy="220" r="7" fill="#141517"/>
+          <circle cx="232" cy="182" r="4.5" fill="#141517"/>
+          <circle cx="332" cy="178" r="4" fill="#5E6166"/>
+          <circle cx="342" cy="248" r="5" fill="#141517"/>
+          <circle cx="248" cy="278" r="4" fill="#8A8D91"/>
+          <circle cx="216" cy="226" r="3.5" fill="#5E6166"/>
+          <!-- 中圈节点 -->
+          <circle cx="176" cy="148" r="5" fill="#141517"/>
+          <circle cx="156" cy="214" r="4" fill="#8A8D91"/>
+          <circle cx="184" cy="296" r="5.5" fill="#5E6166"/>
+          <circle cx="268" cy="346" r="4.5" fill="#141517"/>
+          <circle cx="364" cy="314" r="4" fill="#8A8D91"/>
+          <circle cx="404" cy="228" r="5" fill="#141517"/>
+          <circle cx="378" cy="136" r="4.5" fill="#5E6166"/>
+          <circle cx="298" cy="94" r="4" fill="#141517"/>
+          <circle cx="228" cy="108" r="3.5" fill="#8A8D91"/>
+          <!-- 外圈与远端散点 -->
+          <circle cx="88" cy="62" r="4.5" fill="#5E6166"/>
+          <circle cx="48" cy="178" r="5" fill="#8A8D91"/>
+          <circle cx="72" cy="330" r="4" fill="#141517"/>
+          <circle cx="172" cy="410" r="3.5" fill="#8A8D91"/>
+          <circle cx="318" cy="418" r="4" fill="#5E6166"/>
+          <circle cx="458" cy="358" r="4.5" fill="#8A8D91"/>
+          <circle cx="516" cy="238" r="4" fill="#5E6166"/>
+          <circle cx="472" cy="102" r="5" fill="#141517"/>
+          <circle cx="356" cy="36" r="3.5" fill="#8A8D91"/>
+          <circle cx="210" cy="32" r="4" fill="#5E6166"/>
+          <circle cx="136" cy="118" r="3" fill="#B8BBC0"/>
+          <circle cx="124" cy="246" r="3.5" fill="#141517"/>
+          <circle cx="222" cy="368" r="3" fill="#B8BBC0"/>
+          <circle cx="392" cy="322" r="3.5" fill="#141517"/>
+          <circle cx="430" cy="176" r="3" fill="#8A8D91"/>
+          <circle cx="306" cy="78" r="3" fill="#B8BBC0"/>
+        </svg>
+      </div>
+    </div>
+
+    <!-- 右栏：4 项瑞士发丝顶线核心能力清单 -->
+    <div style="display:flex;flex-direction:column;justify-content:space-between;min-height:0;">
+      <div style="font-size:22px;line-height:1.3;color:#8A8D91;font-weight:500;margin-bottom:8px;">核心能力矩阵</div>
+
+      <div style="display:flex;flex-direction:column;justify-content:space-between;flex:1;min-height:0;gap:16px;">
+        <div style="border-top:1px solid #C8CACD;padding-top:18px;">
+          <div style="display:flex;align-items:baseline;gap:14px;">
+            <span style="font-size:20px;color:#8A8D91;font-variant-numeric:tabular-nums;">01</span>
+            <h2 style="margin:0;font-size:23px;line-height:1.3;font-weight:600;color:#141517;letter-spacing:0.03em;">全域数据集成</h2>
+          </div>
+          <p style="margin:8px 0 0 38px;font-size:20px;line-height:1.52;color:#2B2D30;">内置 200 余种标准数据连接器，无缝同步多模态业务库、物联网传感流与数据湖资产。</p>
+        </div>
+
+        <div style="border-top:1px solid #C8CACD;padding-top:18px;">
+          <div style="display:flex;align-items:baseline;gap:14px;">
+            <span style="font-size:20px;color:#8A8D91;font-variant-numeric:tabular-nums;">02</span>
+            <h2 style="margin:0;font-size:23px;line-height:1.3;font-weight:600;color:#141517;letter-spacing:0.03em;">业务本体建模</h2>
+          </div>
+          <p style="margin:8px 0 0 38px;font-size:20px;line-height:1.52;color:#2B2D30;">将底层分散数据映射为工厂、物料与订单等真实业务对象，形成可实时协同的动态知识资产。</p>
+        </div>
+
+        <div style="border-top:1px solid #C8CACD;padding-top:18px;">
+          <div style="display:flex;align-items:baseline;gap:14px;">
+            <span style="font-size:20px;color:#8A8D91;font-variant-numeric:tabular-nums;">03</span>
+            <h2 style="margin:0;font-size:23px;line-height:1.3;font-weight:600;color:#141517;letter-spacing:0.03em;">模型编排与推演</h2>
+          </div>
+          <p style="margin:8px 0 0 38px;font-size:20px;line-height:1.52;color:#2B2D30;">灵活接入自研及第三方预测优化模型，针对产销排程与风险波动开展实时情景仿真推演。</p>
+        </div>
+
+        <div style="border-top:1px solid #C8CACD;border-bottom:1px solid #C8CACD;padding:18px 0;">
+          <div style="display:flex;align-items:baseline;gap:14px;">
+            <span style="font-size:20px;color:#8A8D91;font-variant-numeric:tabular-nums;">04</span>
+            <h2 style="margin:0;font-size:23px;line-height:1.3;font-weight:600;color:#141517;letter-spacing:0.03em;">决策闭环执行</h2>
+          </div>
+          <p style="margin:8px 0 0 38px;font-size:20px;line-height:1.52;color:#2B2D30;">将审批后的调度策略通过原生接口自动回写至执行系统，实现从数据洞察到业务行动的闭环。</p>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 底部瑞士极简页脚 -->
+  <footer style="display:flex;align-items:center;justify-content:space-between;margin-top:20px;padding-top:12px;border-top:1px solid #E2E4E7;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:18px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="page-num" style="font-weight:600;color:#141517;font-variant-numeric:tabular-nums;">04</span>
+      <span style="display:inline-flex;align-items:center;gap:8px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2.2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2.2" stroke-linecap="square"/>
+        </svg>
+        <span style="font-weight:500;color:#141517;">品牌名称</span>
+      </span>
+    </div>
+    <div data-studio-role="page-fraction" style="font-size:18px;color:#8A8D91;font-variant-numeric:tabular-nums;">04 / 13</div>
+  </footer>
+</section>
+
+<!-- @layout dark-light-contrast | 黑白对撞双栏洞察与引语页 | 左方案解析+右高管声明/客户证言/核心观点的强视觉冲击页面 | 容量：左白屏3项核心要点(每项≤34字)；右黑屏1段核心声明/证言(≤75字)+署名+1张宽幅工业图 | 图片：右半深炭黑屏下方1张宽幅0px直角工业机械臂/精密产线摄影 -->
+<section data-label="L05 黑白对撞双栏洞察与引语页" data-layout="dark-light-contrast" style="position:relative;width:1920px;height:1080px;background:#FFFFFF;color:#141517;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box;display:grid;grid-template-columns:1fr 1fr;" data-slide-id="tpl-7a24fde2-2f43-433e-9f69-834dee125b42">
+  <!-- 左半屏：极净纯白技术方案解析 -->
+  <div style="background:#FFFFFF;color:#141517;padding:36px 56px 32px 72px;box-sizing:border-box;display:flex;flex-direction:column;height:1080px;">
+    <!-- 左侧浅色双细线页眉 -->
+    <header style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #C8CACD;border-bottom:1px solid #D8DADF;padding:10px 0;flex-shrink:0;">
+      <div style="display:flex;align-items:center;gap:12px;font-size:18px;line-height:1.2;color:#2B2D30;">
+        <span data-studio-role="brand-name" style="font-weight:600;color:#141517;">品牌名称</span>
+        <span style="color:#9DA0A5;">——</span>
+        <span data-studio-role="project-name" style="color:#5E6166;">智能运营平台</span>
+      </div>
+      <div data-studio-role="brand-logo" style="width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2" stroke-linecap="square"/>
+        </svg>
+      </div>
+    </header>
+
+    <!-- 左侧主体：窄章节标 + 标题 + 3 项技术解析 -->
+    <div style="flex:1;min-height:0;display:flex;gap:32px;padding-top:34px;">
+      <div style="width:152px;flex-shrink:0;padding-top:6px;">
+        <div style="font-size:20px;line-height:1.35;color:#8A8D91;">章节二：<br>云原生集成</div>
+      </div>
+
+      <div style="flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between;">
+        <div>
+          <h1 style="margin:0;font-size:40px;line-height:1.2;font-weight:500;color:#141517;letter-spacing:-0.015em;">智联运营平台<br>与云原生算力深度融合</h1>
+          <div data-studio-role="conclusion-bar" style="margin-top:14px;font-size:22px;line-height:1.4;color:#8A8D91;">开箱即用的混合云集成架构，周级交付降本价值</div>
+          <p style="margin:22px 0 0 0;font-size:20px;line-height:1.58;color:#2B2D30;">
+            平台深度适配主流企业级云基础设施与算力集群，覆盖数据准备、算法训练到业务编排的全生命周期，显著降低底层运维复杂度。
+          </p>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:22px;padding-bottom:12px;">
+          <div style="border-top:1px solid #D0D2D5;padding-top:16px;">
+            <div style="font-size:21px;line-height:1.3;font-weight:600;color:#141517;letter-spacing:0.03em;">数据高效治理</div>
+            <div style="margin-top:6px;font-size:20px;line-height:1.5;color:#2B2D30;">依托星枢引擎自动完成多源抽取、清洗转换与版本分支管理。</div>
+          </div>
+          <div style="border-top:1px solid #D0D2D5;padding-top:16px;">
+            <div style="font-size:21px;line-height:1.3;font-weight:600;color:#141517;letter-spacing:0.03em;">零门槛模型协同</div>
+            <div style="margin:6px 0 0 0;font-size:20px;line-height:1.5;color:#2B2D30;">支持算法工程师与业务专家在同一工作台完成模型评估与发布。</div>
+          </div>
+          <div style="border-top:1px solid #D0D2D5;padding-top:16px;">
+            <div style="font-size:21px;line-height:1.3;font-weight:600;color:#141517;letter-spacing:0.03em;">弹性算力与反馈闭环</div>
+            <div style="margin-top:6px;font-size:20px;line-height:1.5;color:#2B2D30;">线上运行反馈自动回流模型再训练，保障预测精度持续进化。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 左下页脚 -->
+    <footer style="display:flex;align-items:center;justify-content:space-between;margin-top:16px;padding-top:12px;border-top:1px solid #E2E4E7;flex-shrink:0;">
+      <div style="display:flex;align-items:center;gap:16px;font-size:18px;line-height:1.2;color:#2B2D30;">
+        <span data-studio-role="page-num" style="font-weight:600;color:#141517;font-variant-numeric:tabular-nums;">05</span>
+        <span style="font-weight:500;color:#141517;">品牌名称</span>
+      </div>
+      <span style="font-size:18px;color:#8A8D91;">核心技术解析</span>
+    </footer>
+  </div>
+
+  <!-- 右半屏：深炭黑核心声明与工业视觉 -->
+  <div style="background:#1E1F21;color:#FFFFFF;padding:36px 72px 32px 56px;box-sizing:border-box;display:flex;flex-direction:column;height:1080px;">
+    <!-- 右侧深色双细线页眉 -->
+    <header style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #46484C;border-bottom:1px solid #34363A;padding:10px 0;flex-shrink:0;">
+      <span style="font-size:18px;line-height:1.2;color:#9DA0A5;letter-spacing:0.04em;">章节二 · 客户与伙伴洞察</span>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <circle cx="12" cy="10" r="6.5" stroke="#FFFFFF" stroke-width="2"/>
+        <path d="M5 19.5L12 16.5L19 19.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="square"/>
+      </svg>
+    </header>
+
+    <!-- 右侧核心声明 + 署名 + 下方宽幅工业摄影 -->
+    <div style="flex:1;min-height:0;display:flex;flex-direction:column;justify-content:space-between;padding-top:34px;">
+      <div>
+        <div style="font-size:20px;line-height:1.35;color:#8A8D91;margin-bottom:28px;">核心价值声明</div>
+        <blockquote style="margin:0;font-size:32px;line-height:1.48;font-weight:400;color:#FFFFFF;letter-spacing:0.01em;">
+          “通过一体化智能运营底座，我们得以彻底卸下多系统对接的沉重包袱，更快从既有资产中提炼实时洞察，在关键业务节点做出更精准的决策，显著节省时间与运营成本。”
+        </blockquote>
+        <div style="margin-top:28px;border-left:2px solid #8A8D91;padding-left:18px;">
+          <div style="font-size:21px;line-height:1.35;font-weight:600;color:#FFFFFF;">陈明远</div>
+          <div style="margin-top:4px;font-size:20px;line-height:1.35;color:#9DA0A5;">示例企业 · 全球数字化供应链与渠道总经理</div>
+        </div>
+      </div>
+
+      <!-- 下方 0px 直角工业摄影位 -->
+      <div style="margin-top:28px;height:316px;width:100%;flex-shrink:0;overflow:hidden;border-radius:0;background:#2C2E32;">
+        <image-slot id="tpl-contrast-img" shape="rect" fit="cover" placeholder="冷调银白现代自动化机械臂产线实景，极简对称工业美学（832×316）" data-prompt="minimalist editorial industrial photography of modern automated robotic arms inside a bright clean factory hall, cool desaturated silver white and slate gray tones, strict geometric repetition and symmetry, crisp architectural daylight, ultra-sharp, Swiss design aesthetic, no text, no watermark, no neon" style="display:block;width:100%;height:100%;border-radius:0;" src="assets/tpl-contrast-img-kcco.jpg"></image-slot>
+      </div>
+    </div>
+
+    <!-- 右下页脚 -->
+    <footer style="display:flex;align-items:center;justify-content:space-between;margin-top:16px;padding-top:12px;border-top:1px solid #46484C;flex-shrink:0;">
+      <span style="font-size:18px;color:#8A8D91;">价值证言与现场</span>
+      <div data-studio-role="page-fraction" style="font-size:18px;color:#D0D2D6;font-variant-numeric:tabular-nums;">05 / 13</div>
+    </footer>
+  </div>
+</section>
+
+<!-- @layout split-editorial-photo | 左图右文全高分屏案例页 | 客户标杆案例、行业应用场景深度剖析与落地成效展示 | 容量：左侧全高摄影1张；右侧挑战与方案各1段(≤55字)+冷灰成果面板3条数据结论(每条≤28字) | 图片：左侧全高0px直角俯拍工业/物流/建筑实景摄影1张 -->
+<section data-label="L06 左图右文全高分屏案例页" data-layout="split-editorial-photo" style="position:relative;width:1920px;height:1080px;background:#FFFFFF;color:#141517;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;padding:36px 72px 32px 72px;" data-slide-id="tpl-ec2c39ab-67a4-401d-bd85-7c7cc369173f">
+  <!-- 顶部瑞士双细线编辑页眉 -->
+  <header style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #C8CACD;border-bottom:1px solid #D8DADF;padding:10px 0;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:14px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="brand-name" style="font-weight:600;color:#141517;">品牌名称</span>
+      <span style="color:#9DA0A5;">——</span>
+      <span data-studio-role="project-name" style="color:#5E6166;">智能运营平台解决方案</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:24px;">
+      <span style="font-size:18px;color:#8A8D91;letter-spacing:0.03em;">章节四 · 标杆实践</span>
+      <div data-studio-role="brand-logo" style="width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2" stroke-linecap="square"/>
+        </svg>
+      </div>
+    </div>
+  </header>
+
+  <!-- 主内容区：左全高俯拍摄影 + 右案例深度解析与冷灰量化框 -->
+  <main style="flex:1;min-height:0;display:grid;grid-template-columns:43% 1fr;column-gap:56px;padding-top:28px;align-items:stretch;">
+    <!-- 左侧：撑满全高的 0px 直角工业俯拍摄影 -->
+    <div style="height:100%;min-height:0;overflow:hidden;border-radius:0;background:#EAEBEB;">
+      <image-slot id="tpl-case-photo" shape="rect" fit="cover" placeholder="高空垂直俯拍现代化集装箱码头或自动化制造产线，几何秩序感强（764×880）" data-prompt="minimalist editorial industrial photography, top-down bird's-eye view of modern container ship terminal and gantry cranes with crisp geometric lines, architectural symmetry, clean natural daylight, subtle desaturated palette, ultra-sharp, Swiss editorial design aesthetic, no text, no watermark" style="display:block;width:100%;height:100%;border-radius:0;" src="assets/tpl-case-photo-lhse.jpg"></image-slot>
+    </div>
+
+    <!-- 右侧：非对称窄章节标 + 标题 + 挑战/方案 + 招牌冷灰量化面板 -->
+    <div style="display:flex;gap:36px;min-height:0;">
+      <div style="width:148px;flex-shrink:0;padding-top:8px;">
+        <div style="font-size:20px;line-height:1.35;color:#8A8D91;">标杆案例：<br>智造与物流</div>
+      </div>
+
+      <div style="flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between;">
+        <div>
+          <h1 style="margin:0;font-size:42px;line-height:1.18;font-weight:500;color:#141517;letter-spacing:-0.015em;">以跨系统协同数据重构全球生产排程</h1>
+          <div data-studio-role="conclusion-bar" style="margin-top:12px;font-size:23px;line-height:1.4;color:#8A8D91;">某大型制造集团部署智联运营平台，5 天打通端到端供需数字孪生</div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:22px;">
+          <div>
+            <div style="font-size:20px;line-height:1.3;font-weight:600;color:#141517;letter-spacing:0.06em;">核心挑战</div>
+            <p style="margin:8px 0 0 0;font-size:20px;line-height:1.55;color:#2B2D30;">
+              客户在全球部署了 7 套异构资源管理系统，跨厂区库存与产能难以实时穿透，面对原材料波动时排产调整耗时长达数周。
+            </p>
+          </div>
+          <div>
+            <div style="font-size:20px;line-height:1.3;font-weight:600;color:#141517;letter-spacing:0.06em;">平台方案</div>
+            <p style="margin:8px 0 0 0;font-size:20px;line-height:1.55;color:#2B2D30;">
+              依托星枢数据引擎构建覆盖供应商、工厂、品项与客户的全链路数字孪生对象，让计划员无代码完成成本核算与动态最优排产。
+            </p>
+          </div>
+        </div>
+
+        <!-- 源稿招牌组件：无边框 0px 直角冷灰量化成果面板 -->
+        <div style="background:#EAEBEB;padding:28px 32px;border-radius:0;">
+          <div style="font-size:26px;line-height:1.3;font-weight:500;color:#141517;margin-bottom:16px;">量化落地成效</div>
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div style="display:flex;align-items:flex-start;gap:14px;">
+              <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+              <span style="font-size:20px;line-height:1.5;color:#141517;">5 天内完成 7 套核心业务数据源集成与数字孪生协同上线。</span>
+            </div>
+            <div style="display:flex;align-items:flex-start;gap:14px;">
+              <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+              <span style="font-size:20px;line-height:1.5;color:#141517;">原材料采购寻源周期由数周压缩至分钟级，年化节省成本数千万元。</span>
+            </div>
+            <div style="display:flex;align-items:flex-start;gap:14px;">
+              <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+              <span style="font-size:20px;line-height:1.5;color:#141517;">综合产线效率提升 2.1%，首年即实现亿元级综合降本收益。</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 底部瑞士极简页脚 -->
+  <footer style="display:flex;align-items:center;justify-content:space-between;margin-top:20px;padding-top:12px;border-top:1px solid #E2E4E7;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:18px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="page-num" style="font-weight:600;color:#141517;font-variant-numeric:tabular-nums;">06</span>
+      <span style="display:inline-flex;align-items:center;gap:8px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2.2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2.2" stroke-linecap="square"/>
+        </svg>
+        <span style="font-weight:500;color:#141517;">品牌名称</span>
+      </span>
+    </div>
+    <div data-studio-role="page-fraction" style="font-size:18px;color:#8A8D91;font-variant-numeric:tabular-nums;">06 / 13</div>
+  </footer>
+</section>
+
+<!-- @layout cards-3 | 三栏极简发丝线卡片 | 三大核心支柱、三阶段价值主张或三类场景并列呈现 | 容量：3张等宽直角栏，每栏含编号、标题(≤10字)、3条精炼要点(每条≤22字)与底部价值条 | 图片：无 -->
+<section data-label="L07 三栏极简发丝线卡片" data-layout="cards-3" style="position:relative;width:1920px;height:1080px;background:#FFFFFF;color:#141517;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;padding:36px 72px 32px 72px;" data-slide-id="tpl-5fadb296-5ce9-49e1-a8d9-ebe8caeffb35">
+  <!-- 顶部瑞士双细线编辑页眉 -->
+  <header style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #C8CACD;border-bottom:1px solid #D8DADF;padding:10px 0;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:14px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="brand-name" style="font-weight:600;color:#141517;">品牌名称</span>
+      <span style="color:#9DA0A5;">——</span>
+      <span data-studio-role="project-name" style="color:#5E6166;">智能运营平台解决方案</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:24px;">
+      <span style="font-size:18px;color:#8A8D91;letter-spacing:0.03em;">章节三 · 场景模块</span>
+      <div data-studio-role="brand-logo" style="width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2" stroke-linecap="square"/>
+        </svg>
+      </div>
+    </div>
+  </header>
+
+  <!-- 瑞士非对称双栏标题区 -->
+  <div style="display:flex;align-items:flex-start;gap:48px;margin-top:26px;margin-bottom:32px;flex-shrink:0;">
+    <div style="width:240px;flex-shrink:0;padding-top:8px;">
+      <div style="font-size:20px;line-height:1.35;color:#8A8D91;">章节三：<br>三大场景套件</div>
+    </div>
+    <div style="flex:1;min-width:0;">
+      <h1 style="margin:0;font-size:44px;line-height:1.18;font-weight:500;color:#141517;letter-spacing:-0.015em;">三大开箱即用套件加速业务价值兑现</h1>
+      <div data-studio-role="conclusion-bar" style="margin-top:10px;font-size:22px;line-height:1.4;color:#6E7175;">直连现场设备与业务工单，在数周内构建覆盖全景洞察、异常诊断与自动优化的智能产线</div>
+    </div>
+  </div>
+
+  <!-- 主内容区：3 等宽瑞士发丝顶线直角柱栏 -->
+  <main style="flex:1;min-height:0;display:grid;grid-template-columns:repeat(3,1fr);gap:44px;align-items:stretch;">
+    <!-- 柱栏 01 -->
+    <div style="border-top:2px solid #141517;padding-top:28px;display:flex;flex-direction:column;justify-content:space-between;min-height:0;">
+      <div>
+        <div style="font-size:48px;line-height:1;font-weight:300;color:#8A8D91;font-variant-numeric:tabular-nums;">01</div>
+        <h2 style="margin:20px 0 0 0;font-size:28px;line-height:1.3;font-weight:600;color:#141517;">全景产线透视</h2>
+        <div style="margin-top:8px;font-size:20px;line-height:1.4;color:#8A8D91;">PLANT 360 VISIBILITY</div>
+        <div style="margin:24px 0;height:1px;background:#D8DADF;"></div>
+        <div style="display:flex;flex-direction:column;gap:18px;">
+          <div style="display:flex;align-items:flex-start;gap:12px;">
+            <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+            <span style="font-size:20px;line-height:1.55;color:#2B2D30;">逐级下钻至厂区、产线与单机台实时运行基线。</span>
+          </div>
+          <div style="display:flex;align-items:flex-start;gap:12px;">
+            <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+            <span style="font-size:20px;line-height:1.55;color:#2B2D30;">自动聚合设备综合效率与能耗波动全景指标。</span>
+          </div>
+          <div style="display:flex;align-items:flex-start;gap:12px;">
+            <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+            <span style="font-size:20px;line-height:1.55;color:#2B2D30;">面向厂长与班组提供同源实时协同决策工作台。</span>
+          </div>
+        </div>
+      </div>
+      <div style="background:#F2F3F4;padding:18px 22px;margin-top:24px;">
+        <div style="font-size:20px;line-height:1.4;color:#141517;font-weight:500;">核心收益 · 产线状态毫秒级透明可视</div>
+      </div>
+    </div>
+
+    <!-- 柱栏 02 -->
+    <div style="border-top:2px solid #141517;padding-top:28px;display:flex;flex-direction:column;justify-content:space-between;min-height:0;">
+      <div>
+        <div style="font-size:48px;line-height:1;font-weight:300;color:#8A8D91;font-variant-numeric:tabular-nums;">02</div>
+        <h2 style="margin:20px 0 0 0;font-size:28px;line-height:1.3;font-weight:600;color:#141517;">根因分析套件</h2>
+        <div style="margin-top:8px;font-size:20px;line-height:1.4;color:#8A8D91;">ANALYTICS DIAGNOSTICS</div>
+        <div style="margin:24px 0;height:1px;background:#D8DADF;"></div>
+        <div style="display:flex;flex-direction:column;gap:18px;">
+          <div style="display:flex;align-items:flex-start;gap:12px;">
+            <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+            <span style="font-size:20px;line-height:1.55;color:#2B2D30;">持续追踪关键资产工况与工艺参数微小漂移。</span>
+          </div>
+          <div style="display:flex;align-items:flex-start;gap:12px;">
+            <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+            <span style="font-size:20px;line-height:1.55;color:#2B2D30;">基于多维时序关联自动定位良率波动根本原因。</span>
+          </div>
+          <div style="display:flex;align-items:flex-start;gap:12px;">
+            <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+            <span style="font-size:20px;line-height:1.55;color:#2B2D30;">提前触发预测性维护告警，杜绝非计划停机损失。</span>
+          </div>
+        </div>
+      </div>
+      <div style="background:#F2F3F4;padding:18px 22px;margin-top:24px;">
+        <div style="font-size:20px;line-height:1.4;color:#141517;font-weight:500;">核心收益 · 非计划停机时长降低 35%</div>
+      </div>
+    </div>
+
+    <!-- 柱栏 03 -->
+    <div style="border-top:2px solid #141517;padding-top:28px;display:flex;flex-direction:column;justify-content:space-between;min-height:0;">
+      <div>
+        <div style="font-size:48px;line-height:1;font-weight:300;color:#8A8D91;font-variant-numeric:tabular-nums;">03</div>
+        <h2 style="margin:20px 0 0 0;font-size:28px;line-height:1.3;font-weight:600;color:#141517;">工艺闭环优化</h2>
+        <div style="margin-top:8px;font-size:20px;line-height:1.4;color:#8A8D91;">PROCESS OPTIMIZATION</div>
+        <div style="margin:24px 0;height:1px;background:#D8DADF;"></div>
+        <div style="display:flex;flex-direction:column;gap:18px;">
+          <div style="display:flex;align-items:flex-start;gap:12px;">
+            <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+            <span style="font-size:20px;line-height:1.55;color:#2B2D30;">结合仿真引擎预演工艺变更带来的连锁二阶影响。</span>
+          </div>
+          <div style="display:flex;align-items:flex-start;gap:12px;">
+            <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+            <span style="font-size:20px;line-height:1.55;color:#2B2D30;">自动生成最优调度与检修工单并下发至执行终端。</span>
+          </div>
+          <div style="display:flex;align-items:flex-start;gap:12px;">
+            <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+            <span style="font-size:20px;line-height:1.55;color:#2B2D30;">突破传统静态孪生局限，实现分析到行动的自动闭环。</span>
+          </div>
+        </div>
+      </div>
+      <div style="background:#F2F3F4;padding:18px 22px;margin-top:24px;">
+        <div style="font-size:20px;line-height:1.4;color:#141517;font-weight:500;">核心收益 · 单位产线综合能耗节省 15%</div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 底部瑞士极简页脚 -->
+  <footer style="display:flex;align-items:center;justify-content:space-between;margin-top:24px;padding-top:12px;border-top:1px solid #E2E4E7;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:18px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="page-num" style="font-weight:600;color:#141517;font-variant-numeric:tabular-nums;">07</span>
+      <span style="display:inline-flex;align-items:center;gap:8px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2.2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2.2" stroke-linecap="square"/>
+        </svg>
+        <span style="font-weight:500;color:#141517;">品牌名称</span>
+      </span>
+    </div>
+    <div data-studio-role="page-fraction" style="font-size:18px;color:#8A8D91;font-variant-numeric:tabular-nums;">07 / 13</div>
+  </footer>
+</section>
+
+<!-- @layout grid-2x2 | 四象限冷灰矩阵 | 四大能力维度、四象限分析、四个核心优势或四类业务痛点 | 容量：4个直角宫格，每格含编号、标题(≤10字)、核心说明(≤45字)与1项底栏指标 | 图片：无 -->
+<section data-label="L08 四象限冷灰矩阵" data-layout="grid-2x2" style="position:relative;width:1920px;height:1080px;background:#FFFFFF;color:#141517;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;padding:36px 72px 32px 72px;" data-slide-id="tpl-4094b373-5d91-40cc-8d93-8ece758a22e5">
+  <!-- 顶部瑞士双细线编辑页眉 -->
+  <header style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #C8CACD;border-bottom:1px solid #D8DADF;padding:10px 0;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:14px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="brand-name" style="font-weight:600;color:#141517;">品牌名称</span>
+      <span style="color:#9DA0A5;">——</span>
+      <span data-studio-role="project-name" style="color:#5E6166;">智能运营平台解决方案</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:24px;">
+      <span style="font-size:18px;color:#8A8D91;letter-spacing:0.03em;">章节三 · 核心优势</span>
+      <div data-studio-role="brand-logo" style="width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2" stroke-linecap="square"/>
+        </svg>
+      </div>
+    </div>
+  </header>
+
+  <!-- 瑞士非对称双栏标题区 -->
+  <div style="display:flex;align-items:flex-start;gap:48px;margin-top:26px;margin-bottom:26px;flex-shrink:0;">
+    <div style="width:240px;flex-shrink:0;padding-top:8px;">
+      <div style="font-size:20px;line-height:1.35;color:#8A8D91;">章节三：<br>四维架构优势</div>
+    </div>
+    <div style="flex:1;min-width:0;">
+      <h1 style="margin:0;font-size:44px;line-height:1.18;font-weight:500;color:#141517;letter-spacing:-0.015em;">四大核心差异化支撑企业级规模化落地</h1>
+      <div data-studio-role="conclusion-bar" style="margin-top:10px;font-size:22px;line-height:1.4;color:#6E7175;">兼顾现有存量硬件兼容与军工级细粒度治理，确保数字化转型平滑演进</div>
+    </div>
+  </div>
+
+  <!-- 主内容区：2×2 锐利直角棋盘冷灰矩阵 -->
+  <main style="flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:24px;">
+    <!-- 象限 01：冷灰块面 -->
+    <div style="background:#F2F3F4;padding:30px 36px;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+      <div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;">
+          <h2 style="margin:0;font-size:26px;line-height:1.3;font-weight:600;color:#141517;">端到端全周期覆盖</h2>
+          <span style="font-size:24px;line-height:1;font-weight:300;color:#8A8D91;font-variant-numeric:tabular-nums;">01</span>
+        </div>
+        <p style="margin:16px 0 0 0;font-size:20px;line-height:1.58;color:#2B2D30;">
+          打通数据采集、集成治理、分析推演与业务执行全环节，大幅减轻内部运维团队的跨工具拼接负担，建立唯一可信数据源。
+        </p>
+      </div>
+      <div style="border-top:1px solid #CFD2D6;padding-top:14px;display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:20px;color:#6E7175;">关键交付</span>
+        <span style="font-size:20px;font-weight:600;color:#141517;">单一事实源 · 零重复搬运</span>
+      </div>
+    </div>
+
+    <!-- 象限 02：纯白细线框 -->
+    <div style="background:#FFFFFF;border:1px solid #C8CACD;padding:30px 36px;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+      <div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;">
+          <h2 style="margin:0;font-size:26px;line-height:1.3;font-weight:600;color:#141517;">企业级细粒度安全</h2>
+          <span style="font-size:24px;line-height:1;font-weight:300;color:#8A8D91;font-variant-numeric:tabular-nums;">02</span>
+        </div>
+        <p style="margin:16px 0 0 0;font-size:20px;line-height:1.58;color:#2B2D30;">
+          内置字段级与行级动态权限管控，所有数据流转与算法调用留存完整血缘审计轨迹，兼顾严密合规与高效跨部门协作。
+        </p>
+      </div>
+      <div style="border-top:1px solid #D8DADF;padding-top:14px;display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:20px;color:#6E7175;">合规等级</span>
+        <span style="font-size:20px;font-weight:600;color:#141517;">全链路加密 · 细粒度审计</span>
+      </div>
+    </div>
+
+    <!-- 象限 03：纯白细线框 -->
+    <div style="background:#FFFFFF;border:1px solid #C8CACD;padding:30px 36px;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+      <div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;">
+          <h2 style="margin:0;font-size:26px;line-height:1.3;font-weight:600;color:#141517;">从传感器直达管理层</h2>
+          <span style="font-size:24px;line-height:1;font-weight:300;color:#8A8D91;font-variant-numeric:tabular-nums;">03</span>
+        </div>
+        <p style="margin:16px 0 0 0;font-size:20px;line-height:1.58;color:#2B2D30;">
+          优化海量工业时序数据存储计算架构，毫秒级指标自动逐层汇总至厂区负责人与高管驾驶舱，消除汇报延迟与口径失真。
+        </p>
+      </div>
+      <div style="border-top:1px solid #D8DADF;padding-top:14px;display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:20px;color:#6E7175;">指标时效</span>
+        <span style="font-size:20px;font-weight:600;color:#141517;">设备端至高管端实时穿透</span>
+      </div>
+    </div>
+
+    <!-- 象限 04：冷灰块面 -->
+    <div style="background:#F2F3F4;padding:30px 36px;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+      <div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;">
+          <h2 style="margin:0;font-size:26px;line-height:1.3;font-weight:600;color:#141517;">利旧兼容平滑演进</h2>
+          <span style="font-size:24px;line-height:1;font-weight:300;color:#8A8D91;font-variant-numeric:tabular-nums;">04</span>
+        </div>
+        <p style="margin:16px 0 0 0;font-size:20px;line-height:1.58;color:#2B2D30;">
+          充分复用企业既有云架构、存量系统与产线控制器设备，避免推倒重来带来的高昂替换成本，契合企业当前阶段分步跃升。
+        </p>
+      </div>
+      <div style="border-top:1px solid #CFD2D6;padding-top:14px;display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:20px;color:#6E7175;">演进策略</span>
+        <span style="font-size:20px;font-weight:600;color:#141517;">零停机接入 · 保护既有投资</span>
+      </div>
+    </div>
+  </main>
+
+  <!-- 底部瑞士极简页脚 -->
+  <footer style="display:flex;align-items:center;justify-content:space-between;margin-top:20px;padding-top:12px;border-top:1px solid #E2E4E7;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:18px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="page-num" style="font-weight:600;color:#141517;font-variant-numeric:tabular-nums;">08</span>
+      <span style="display:inline-flex;align-items:center;gap:8px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2.2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2.2" stroke-linecap="square"/>
+        </svg>
+        <span style="font-weight:500;color:#141517;">品牌名称</span>
+      </span>
+    </div>
+    <div data-studio-role="page-fraction" style="font-size:18px;color:#8A8D91;font-variant-numeric:tabular-nums;">08 / 13</div>
+  </footer>
+</section>
+
+<!-- @layout process-4 | 四步端到端链路流程 | 端到端业务流程、项目实施方法论、数据流转与四步落地路径 | 容量：4个横向步骤模块+3个独立箭头，每步含编号、标题(≤8字)、说明(≤32字)，底部1条闭环总结条 | 图片：无 -->
+<section data-label="L09 四步端到端链路流程" data-layout="process-4" style="position:relative;width:1920px;height:1080px;background:#FFFFFF;color:#141517;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;padding:36px 72px 32px 72px;" data-slide-id="tpl-38d40639-d2d0-4907-bed4-7f5293c54f8f">
+  <!-- 顶部瑞士双细线编辑页眉 -->
+  <header style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #C8CACD;border-bottom:1px solid #D8DADF;padding:10px 0;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:14px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="brand-name" style="font-weight:600;color:#141517;">品牌名称</span>
+      <span style="color:#9DA0A5;">——</span>
+      <span data-studio-role="project-name" style="color:#5E6166;">智能运营平台解决方案</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:24px;">
+      <span style="font-size:18px;color:#8A8D91;letter-spacing:0.03em;">章节五 · 实施路径</span>
+      <div data-studio-role="brand-logo" style="width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2" stroke-linecap="square"/>
+        </svg>
+      </div>
+    </div>
+  </header>
+
+  <!-- 瑞士非对称双栏标题区 -->
+  <div style="display:flex;align-items:flex-start;gap:48px;margin-top:26px;margin-bottom:28px;flex-shrink:0;">
+    <div style="width:240px;flex-shrink:0;padding-top:8px;">
+      <div style="font-size:20px;line-height:1.35;color:#8A8D91;">章节五：<br>四步落地链路</div>
+    </div>
+    <div style="flex:1;min-width:0;">
+      <h1 style="margin:0;font-size:44px;line-height:1.18;font-weight:500;color:#141517;letter-spacing:-0.015em;">从多源数据接入到自动执行闭环的四步演进</h1>
+      <div data-studio-role="conclusion-bar" style="margin-top:10px;font-size:22px;line-height:1.4;color:#6E7175;">标准化实施节奏确保每个阶段均可独立验证成效，最快 4 周完成首期核心场景投产</div>
+    </div>
+  </div>
+
+  <!-- 主内容区：4 步 + 3 个独立箭头列 + 底部冷灰闭环条 -->
+  <main style="flex:1;min-height:0;display:flex;flex-direction:column;justify-content:space-between;gap:28px;">
+    <!-- 严格 N 步配 N-1 个独立箭头子项 -->
+    <div style="flex:1;min-height:0;display:grid;grid-template-columns:1fr 48px 1fr 48px 1fr 48px 1fr;align-items:stretch;">
+      <!-- STEP 01 -->
+      <div style="border-top:2px solid #141517;border-bottom:1px solid #D8DADF;padding:28px 24px 24px 0;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+        <div>
+          <div style="font-size:20px;line-height:1.2;color:#8A8D91;letter-spacing:0.1em;font-variant-numeric:tabular-nums;">STEP 01</div>
+          <h2 style="margin:14px 0 0 0;font-size:28px;line-height:1.28;font-weight:600;color:#141517;">全域数据连接</h2>
+          <div style="margin:20px 0;height:1px;background:#D8DADF;"></div>
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <p style="margin:0;font-size:20px;line-height:1.55;color:#2B2D30;">直连既有资源计划、生产执行与传感采集系统。</p>
+            <p style="margin:0;font-size:20px;line-height:1.55;color:#2B2D30;">自动化完成数据质量校验与实时增量同步。</p>
+          </div>
+        </div>
+        <div style="margin-top:20px;font-size:20px;font-weight:500;color:#141517;">周期 · 第 1 周</div>
+      </div>
+
+      <!-- ARROW 1 -->
+      <div style="display:flex;align-items:center;justify-content:center;">
+        <svg width="28" height="20" viewBox="0 0 28 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <line x1="2" y1="10" x2="24" y2="10" stroke="#141517" stroke-width="1.5"/>
+          <path d="M18 4L25 10L18 16" stroke="#141517" stroke-width="1.5" stroke-linecap="square"/>
+        </svg>
+      </div>
+
+      <!-- STEP 02 -->
+      <div style="border-top:2px solid #141517;border-bottom:1px solid #D8DADF;padding:28px 24px 24px 0;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+        <div>
+          <div style="font-size:20px;line-height:1.2;color:#8A8D91;letter-spacing:0.1em;font-variant-numeric:tabular-nums;">STEP 02</div>
+          <h2 style="margin:14px 0 0 0;font-size:28px;line-height:1.28;font-weight:600;color:#141517;">数字本体建模</h2>
+          <div style="margin:20px 0;height:1px;background:#D8DADF;"></div>
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <p style="margin:0;font-size:20px;line-height:1.55;color:#2B2D30;">沉淀工厂、设备、物料与订单等标准业务对象。</p>
+            <p style="margin:0;font-size:20px;line-height:1.55;color:#2B2D30;">建立跨部门统一指标口径与对象关联血缘。</p>
+          </div>
+        </div>
+        <div style="margin-top:20px;font-size:20px;font-weight:500;color:#141517;">周期 · 第 2 周</div>
+      </div>
+
+      <!-- ARROW 2 -->
+      <div style="display:flex;align-items:center;justify-content:center;">
+        <svg width="28" height="20" viewBox="0 0 28 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <line x1="2" y1="10" x2="24" y2="10" stroke="#141517" stroke-width="1.5"/>
+          <path d="M18 4L25 10L18 16" stroke="#141517" stroke-width="1.5" stroke-linecap="square"/>
+        </svg>
+      </div>
+
+      <!-- STEP 03 -->
+      <div style="border-top:2px solid #141517;border-bottom:1px solid #D8DADF;padding:28px 24px 24px 0;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+        <div>
+          <div style="font-size:20px;line-height:1.2;color:#8A8D91;letter-spacing:0.1em;font-variant-numeric:tabular-nums;">STEP 03</div>
+          <h2 style="margin:14px 0 0 0;font-size:28px;line-height:1.28;font-weight:600;color:#141517;">算法仿真推演</h2>
+          <div style="margin:20px 0;height:1px;background:#D8DADF;"></div>
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <p style="margin:0;font-size:20px;line-height:1.55;color:#2B2D30;">接入预测与排程优化模型评估多套应对预案。</p>
+            <p style="margin:0;font-size:20px;line-height:1.55;color:#2B2D30;">量化对比成本、交期与良率波动的连锁影响。</p>
+          </div>
+        </div>
+        <div style="margin-top:20px;font-size:20px;font-weight:500;color:#141517;">周期 · 第 3 周</div>
+      </div>
+
+      <!-- ARROW 3 -->
+      <div style="display:flex;align-items:center;justify-content:center;">
+        <svg width="28" height="20" viewBox="0 0 28 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <line x1="2" y1="10" x2="24" y2="10" stroke="#141517" stroke-width="1.5"/>
+          <path d="M18 4L25 10L18 16" stroke="#141517" stroke-width="1.5" stroke-linecap="square"/>
+        </svg>
+      </div>
+
+      <!-- STEP 04：深炭黑反白突出闭环交付终点 -->
+      <div style="background:#1E1F21;color:#FFFFFF;padding:28px 26px 24px 26px;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+        <div>
+          <div style="font-size:20px;line-height:1.2;color:#8A8D91;letter-spacing:0.1em;font-variant-numeric:tabular-nums;">STEP 04</div>
+          <h2 style="margin:14px 0 0 0;font-size:28px;line-height:1.28;font-weight:600;color:#FFFFFF;">决策闭环执行</h2>
+          <div style="margin:20px 0;height:1px;background:#46484C;"></div>
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <p style="margin:0;font-size:20px;line-height:1.55;color:#D0D2D6;">一键下发调度指令与维护工单至现场业务端。</p>
+            <p style="margin:0;font-size:20px;line-height:1.55;color:#D0D2D6;">执行结果自动回流校准模型，持续滚动寻优。</p>
+          </div>
+        </div>
+        <div style="margin-top:20px;font-size:20px;font-weight:500;color:#FFFFFF;">周期 · 第 4 周上线</div>
+      </div>
+    </div>
+
+    <!-- 底部贯穿全宽的浅岩灰闭环价值条 -->
+    <div style="background:#EAEBEB;padding:22px 32px;display:flex;align-items:center;justify-content:space-between;gap:36px;flex-shrink:0;">
+      <div style="font-size:22px;font-weight:600;color:#141517;flex-shrink:0;">端到端持续进化闭环</div>
+      <div style="font-size:20px;line-height:1.45;color:#2B2D30;flex:1;">全流程依托星枢数据引擎的实时回写机制，每一次一线运营操作均沉淀为高价值反馈样本，驱动决策精度随业务规模持续提升。</div>
+    </div>
+  </main>
+
+  <!-- 底部瑞士极简页脚 -->
+  <footer style="display:flex;align-items:center;justify-content:space-between;margin-top:20px;padding-top:12px;border-top:1px solid #E2E4E7;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:18px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="page-num" style="font-weight:600;color:#141517;font-variant-numeric:tabular-nums;">09</span>
+      <span style="display:inline-flex;align-items:center;gap:8px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2.2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2.2" stroke-linecap="square"/>
+        </svg>
+        <span style="font-weight:500;color:#141517;">品牌名称</span>
+      </span>
+    </div>
+    <div data-studio-role="page-fraction" style="font-size:18px;color:#8A8D91;font-variant-numeric:tabular-nums;">09 / 13</div>
+  </footer>
+</section>
+
+<!-- @layout layered-arch | 分层技术架构图 | 平台总体技术架构、软硬件分层体系与系统集成蓝图 | 容量：自上而下3层横向架构(每层3～4个子模块)+右侧1条贯穿式治理安全竖栏 | 图片：无 -->
+<section data-label="L10 分层技术架构图" data-layout="layered-arch" style="position:relative;width:1920px;height:1080px;background:#FFFFFF;color:#141517;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;padding:36px 72px 32px 72px;" data-slide-id="tpl-603ff8a7-40d2-4160-9ab4-ac97d9c34e6c">
+  <!-- 顶部瑞士双细线编辑页眉 -->
+  <header style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #C8CACD;border-bottom:1px solid #D8DADF;padding:10px 0;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:14px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="brand-name" style="font-weight:600;color:#141517;">品牌名称</span>
+      <span style="color:#9DA0A5;">——</span>
+      <span data-studio-role="project-name" style="color:#5E6166;">智能运营平台解决方案</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:24px;">
+      <span style="font-size:18px;color:#8A8D91;letter-spacing:0.03em;">章节二 · 总体架构</span>
+      <div data-studio-role="brand-logo" style="width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2" stroke-linecap="square"/>
+        </svg>
+      </div>
+    </div>
+  </header>
+
+  <!-- 瑞士非对称双栏标题区 -->
+  <div style="display:flex;align-items:flex-start;gap:48px;margin-top:26px;margin-bottom:24px;flex-shrink:0;">
+    <div style="width:240px;flex-shrink:0;padding-top:8px;">
+      <div style="font-size:20px;line-height:1.35;color:#8A8D91;">章节二：<br>分层架构蓝图</div>
+    </div>
+    <div style="flex:1;min-width:0;">
+      <h1 style="margin:0;font-size:44px;line-height:1.18;font-weight:500;color:#141517;letter-spacing:-0.015em;">三层解耦开放架构与全域安全治理体系</h1>
+      <div data-studio-role="conclusion-bar" style="margin-top:10px;font-size:22px;line-height:1.4;color:#6E7175;">上承敏捷业务协同应用，中枢以星枢数据引擎统一建模，下联混合云原生弹性算力底座</div>
+    </div>
+  </div>
+
+  <!-- 主内容区：左 3 层直角架构 + 右侧贯穿安全治理竖栏 -->
+  <main style="flex:1;min-height:0;display:flex;gap:24px;align-items:stretch;">
+    <!-- 左侧 3 层横向架构 -->
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:18px;">
+      <!-- 顶层：业务应用层（纯白 + 1px 墨黑框） -->
+      <div style="flex:1;min-height:0;background:#FFFFFF;border:1px solid #141517;padding:22px 26px;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+        <div style="display:flex;align-items:baseline;justify-content:space-between;">
+          <span style="font-size:22px;font-weight:600;color:#141517;">01 · 业务协同应用层</span>
+          <span style="font-size:20px;color:#8A8D91;">面向一线运营、计划与高管团队</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:16px;">
+          <div style="background:#F2F3F4;padding:18px 20px;">
+            <div style="font-size:21px;font-weight:600;color:#141517;">全景运营指挥</div>
+            <div style="margin-top:6px;font-size:20px;color:#5E6166;">实时产销供需监控</div>
+          </div>
+          <div style="background:#F2F3F4;padding:18px 20px;">
+            <div style="font-size:21px;font-weight:600;color:#141517;">智能排程工作台</div>
+            <div style="margin-top:6px;font-size:20px;color:#5E6166;">动态产能最优分配</div>
+          </div>
+          <div style="background:#F2F3F4;padding:18px 20px;">
+            <div style="font-size:21px;font-weight:600;color:#141517;">质量根因诊断</div>
+            <div style="margin-top:6px;font-size:20px;color:#5E6166;">良率漂移自动溯源</div>
+          </div>
+          <div style="background:#F2F3F4;padding:18px 20px;">
+            <div style="font-size:21px;font-weight:600;color:#141517;">无代码应用构建</div>
+            <div style="margin-top:6px;font-size:20px;color:#5E6166;">快速装配定制看板</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 中层：星枢数据与模型引擎层（浅岩灰块面 #EAEBEB） -->
+      <div style="flex:1;min-height:0;background:#EAEBEB;padding:22px 26px;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+        <div style="display:flex;align-items:baseline;justify-content:space-between;">
+          <span style="font-size:22px;font-weight:600;color:#141517;">02 · 星枢数据与模型引擎层</span>
+          <span style="font-size:20px;color:#5E6166;">平台核心数字孪生与算法中枢</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:16px;">
+          <div style="background:#FFFFFF;border-top:2px solid #141517;padding:18px 22px;">
+            <div style="font-size:21px;font-weight:600;color:#141517;">多源数据集成引擎</div>
+            <div style="margin-top:6px;font-size:20px;color:#5E6166;">批流一体采集、清洗与版本管理</div>
+          </div>
+          <div style="background:#FFFFFF;border-top:2px solid #141517;padding:18px 22px;">
+            <div style="font-size:21px;font-weight:600;color:#141517;">业务本体语义中枢</div>
+            <div style="margin-top:6px;font-size:20px;color:#5E6166;">对象建模、关系图谱与动作回写</div>
+          </div>
+          <div style="background:#FFFFFF;border-top:2px solid #141517;padding:18px 22px;">
+            <div style="font-size:21px;font-weight:600;color:#141517;">算法编排与仿真引擎</div>
+            <div style="margin-top:6px;font-size:20px;color:#5E6166;">多模型托管、情景推演与反馈训练</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 底层：云原生基础设施底座（深炭黑 #1E1F21 反白） -->
+      <div style="flex:1;min-height:0;background:#1E1F21;color:#FFFFFF;padding:22px 26px;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+        <div style="display:flex;align-items:baseline;justify-content:space-between;">
+          <span style="font-size:22px;font-weight:600;color:#FFFFFF;">03 · 云原生基础设施底座</span>
+          <span style="font-size:20px;color:#9DA0A5;">支持公有云、私有化与边缘混合部署</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:16px;">
+          <div style="border:1px solid #46484C;padding:18px 20px;">
+            <div style="font-size:21px;font-weight:500;color:#FFFFFF;">分布式对象存储</div>
+            <div style="margin-top:6px;font-size:20px;color:#B0B3B8;">海量时序与湖仓存储</div>
+          </div>
+          <div style="border:1px solid #46484C;padding:18px 20px;">
+            <div style="font-size:21px;font-weight:500;color:#FFFFFF;">弹性容器算力</div>
+            <div style="margin-top:6px;font-size:20px;color:#B0B3B8;">按需扩缩容集群调度</div>
+          </div>
+          <div style="border:1px solid #46484C;padding:18px 20px;">
+            <div style="font-size:21px;font-weight:500;color:#FFFFFF;">工业边缘网关</div>
+            <div style="margin-top:6px;font-size:20px;color:#B0B3B8;">低延迟产线协议接入</div>
+          </div>
+          <div style="border:1px solid #46484C;padding:18px 20px;">
+            <div style="font-size:21px;font-weight:500;color:#FFFFFF;">密钥与高可用集群</div>
+            <div style="margin-top:6px;font-size:20px;color:#B0B3B8;">多活容灾与加密服务</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右侧贯穿三层的纵向安全与治理竖栏 -->
+    <div style="width:248px;flex-shrink:0;background:#F2F3F4;border-left:2px solid #141517;padding:24px 22px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;">
+      <div>
+        <div style="font-size:22px;line-height:1.35;font-weight:600;color:#141517;">全域安全与<br>合规治理</div>
+        <div style="margin-top:8px;font-size:20px;color:#8A8D91;">贯穿全栈三层</div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:18px;">
+        <div style="border-top:1px solid #CFD2D6;padding-top:14px;">
+          <div style="font-size:20px;font-weight:600;color:#141517;">细粒度权限</div>
+          <div style="margin-top:4px;font-size:20px;line-height:1.45;color:#5E6166;">行列级动态访问策略</div>
+        </div>
+        <div style="border-top:1px solid #CFD2D6;padding-top:14px;">
+          <div style="font-size:20px;font-weight:600;color:#141517;">全链路血缘</div>
+          <div style="margin-top:4px;font-size:20px;line-height:1.45;color:#5E6166;">数据变换与版本溯源</div>
+        </div>
+        <div style="border-top:1px solid #CFD2D6;padding-top:14px;">
+          <div style="font-size:20px;font-weight:600;color:#141517;">操作审计日志</div>
+          <div style="margin-top:4px;font-size:20px;line-height:1.45;color:#5E6166;">全量留痕与合规报告</div>
+        </div>
+        <div style="border-top:1px solid #CFD2D6;padding-top:14px;">
+          <div style="font-size:20px;font-weight:600;color:#141517;">开放标准接口</div>
+          <div style="margin-top:4px;font-size:20px;line-height:1.45;color:#5E6166;">杜绝厂商底层锁定</div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 底部瑞士极简页脚 -->
+  <footer style="display:flex;align-items:center;justify-content:space-between;margin-top:20px;padding-top:12px;border-top:1px solid #E2E4E7;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:18px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="page-num" style="font-weight:600;color:#141517;font-variant-numeric:tabular-nums;">10</span>
+      <span style="display:inline-flex;align-items:center;gap:8px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2.2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2.2" stroke-linecap="square"/>
+        </svg>
+        <span style="font-weight:500;color:#141517;">品牌名称</span>
+      </span>
+    </div>
+    <div data-studio-role="page-fraction" style="font-size:18px;color:#8A8D91;font-variant-numeric:tabular-nums;">10 / 13</div>
+  </footer>
+</section>
+
+<!-- @layout kpi-metrics | 大数字指标与浅灰看板 | 量化业务成效汇报、核心指标总览与平台界面实景展示 | 容量：上方4个大号KPI指标；左下3条成效亮点(每条≤28字)，右下1张产品系统截图位 | 图片：右下角真实产品界面/系统控制台截图位1张（带data-source="user"） -->
+<section data-label="L11 大数字指标与浅灰看板" data-layout="kpi-metrics" style="position:relative;width:1920px;height:1080px;background:#FFFFFF;color:#141517;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;padding:36px 72px 32px 72px;" data-slide-id="tpl-2249c166-73f7-4711-9806-e5defbfcedcf">
+  <!-- 顶部瑞士双细线编辑页眉 -->
+  <header style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #C8CACD;border-bottom:1px solid #D8DADF;padding:10px 0;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:14px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="brand-name" style="font-weight:600;color:#141517;">品牌名称</span>
+      <span style="color:#9DA0A5;">——</span>
+      <span data-studio-role="project-name" style="color:#5E6166;">智能运营平台解决方案</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:24px;">
+      <span style="font-size:18px;color:#8A8D91;letter-spacing:0.03em;">章节六 · 量化成效</span>
+      <div data-studio-role="brand-logo" style="width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2" stroke-linecap="square"/>
+        </svg>
+      </div>
+    </div>
+  </header>
+
+  <!-- 瑞士非对称双栏标题区 -->
+  <div style="display:flex;align-items:flex-start;gap:48px;margin-top:26px;margin-bottom:28px;flex-shrink:0;">
+    <div style="width:240px;flex-shrink:0;padding-top:8px;">
+      <div style="font-size:20px;line-height:1.35;color:#8A8D91;">章节六：<br>业务价值验证</div>
+    </div>
+    <div style="flex:1;min-width:0;">
+      <h1 style="margin:0;font-size:44px;line-height:1.18;font-weight:500;color:#141517;letter-spacing:-0.015em;">可量化的运营降本与协同提效核心指标</h1>
+      <div data-studio-role="conclusion-bar" style="margin-top:10px;font-size:22px;line-height:1.4;color:#6E7175;">基于示例企业多厂区投产实测数据，全面验证平台在交付速度、成本与能效上的综合回报</div>
+    </div>
+  </div>
+
+  <!-- 主内容区：上 4 列大数字 KPI + 下左冷灰总结/下右产品真实截图位 -->
+  <main style="flex:1;min-height:0;display:flex;flex-direction:column;gap:32px;">
+    <!-- 上半区：4 列瑞士大数字 KPI -->
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:36px;flex-shrink:0;">
+      <div style="border-top:2px solid #141517;padding-top:18px;">
+        <div style="font-size:66px;line-height:1.05;font-weight:400;color:#141517;font-variant-numeric:tabular-nums;letter-spacing:-0.03em;">5天</div>
+        <div style="margin-top:12px;font-size:21px;font-weight:600;color:#141517;">多源系统首次贯通</div>
+        <div style="margin-top:4px;font-size:20px;color:#8A8D91;">完成 7 套核心业务库同步</div>
+      </div>
+
+      <div style="border-top:2px solid #141517;padding-top:18px;">
+        <div style="font-size:66px;line-height:1.05;font-weight:400;color:#141517;font-variant-numeric:tabular-nums;letter-spacing:-0.03em;">15%</div>
+        <div style="margin-top:12px;font-size:21px;font-weight:600;color:#141517;">重点产线综合节能</div>
+        <div style="margin-top:4px;font-size:20px;color:#8A8D91;">全厂级动态用能调度优化</div>
+      </div>
+
+      <div style="border-top:2px solid #141517;padding-top:18px;">
+        <div style="font-size:66px;line-height:1.05;font-weight:400;color:#141517;font-variant-numeric:tabular-nums;letter-spacing:-0.03em;">200+</div>
+        <div style="margin-top:12px;font-size:21px;font-weight:600;color:#141517;">原生标准数据连接器</div>
+        <div style="margin-top:4px;font-size:20px;color:#8A8D91;">覆盖主流工业与云端生态</div>
+      </div>
+
+      <div style="border-top:2px solid #141517;padding-top:18px;">
+        <div style="font-size:66px;line-height:1.05;font-weight:400;color:#141517;font-variant-numeric:tabular-nums;letter-spacing:-0.03em;">99.8%</div>
+        <div style="margin-top:12px;font-size:21px;font-weight:600;color:#141517;">关键订单按期交付率</div>
+        <div style="margin-top:4px;font-size:20px;color:#8A8D91;">异常缺料预警提前 72 小时</div>
+      </div>
+    </div>
+
+    <!-- 下半区：左冷灰量化成果块 + 右真实产品工作台截图位 -->
+    <div style="flex:1;min-height:0;display:grid;grid-template-columns:44% 1fr;column-gap:36px;align-items:stretch;">
+      <div style="background:#EAEBEB;padding:30px 34px;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+        <div>
+          <h2 style="margin:0;font-size:26px;line-height:1.3;font-weight:600;color:#141517;">核心业务价值拆解</h2>
+          <div style="margin-top:22px;display:flex;flex-direction:column;gap:18px;">
+            <div style="display:flex;align-items:flex-start;gap:14px;">
+              <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+              <span style="font-size:20px;line-height:1.55;color:#141517;">采购与物料寻源从人工周级核对转为分钟级自动推演。</span>
+            </div>
+            <div style="display:flex;align-items:flex-start;gap:14px;">
+              <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+              <span style="font-size:20px;line-height:1.55;color:#141517;">产线故障根因定位速度提升 6 倍，显著压降备品呆滞库存。</span>
+            </div>
+            <div style="display:flex;align-items:flex-start;gap:14px;">
+              <span style="width:6px;height:6px;background:#141517;margin-top:12px;flex-shrink:0;"></span>
+              <span style="font-size:20px;line-height:1.55;color:#141517;">全集团统一经营指标口径，管理层实时掌握单品盈利表现。</span>
+            </div>
+          </div>
+        </div>
+        <div style="border-top:1px solid #C8CACD;padding-top:14px;font-size:20px;color:#5E6166;">数据来源 · 示例企业年度数字化复盘报告</div>
+      </div>
+
+      <!-- 真实系统截图槽位（data-source="user"） -->
+      <div style="border:1px solid #C8CACD;background:#F7F8F9;height:100%;min-height:0;overflow:hidden;box-sizing:border-box;">
+        <image-slot id="tpl-kpi-ui" data-source="user" shape="rect" fit="cover" placeholder="真实系统产品工作台 / 智能运营指挥中心界面截图位（958×480）" data-prompt="clean minimalist enterprise data operations dashboard UI screenshot on light neutral canvas, crisp tables, monochrome charts and supply chain telemetry, high resolution software interface" style="display:block;width:100%;height:100%;border-radius:0;"></image-slot>
+      </div>
+    </div>
+  </main>
+
+  <!-- 底部瑞士极简页脚 -->
+  <footer style="display:flex;align-items:center;justify-content:space-between;margin-top:20px;padding-top:12px;border-top:1px solid #E2E4E7;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:18px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="page-num" style="font-weight:600;color:#141517;font-variant-numeric:tabular-nums;">11</span>
+      <span style="display:inline-flex;align-items:center;gap:8px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2.2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2.2" stroke-linecap="square"/>
+        </svg>
+        <span style="font-weight:500;color:#141517;">品牌名称</span>
+      </span>
+    </div>
+    <div data-studio-role="page-fraction" style="font-size:18px;color:#8A8D91;font-variant-numeric:tabular-nums;">11 / 13</div>
+  </footer>
+</section>
+
+<!-- @layout data-matrix | 极简瑞士规范对比表 | 方案对比评估、版本规格矩阵、新旧模式差异对照与选型分析 | 容量：4列×5行瑞士无竖线对比表，含1列浅灰推荐列，底部1条选型总结条 | 图片：无 -->
+<section data-label="L12 极简瑞士规范对比表" data-layout="data-matrix" style="position:relative;width:1920px;height:1080px;background:#FFFFFF;color:#141517;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;padding:36px 72px 32px 72px;" data-slide-id="tpl-222b1e82-8ae5-4f27-ab34-a3adaf8a82ef">
+  <!-- 顶部瑞士双细线编辑页眉 -->
+  <header style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #C8CACD;border-bottom:1px solid #D8DADF;padding:10px 0;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:14px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="brand-name" style="font-weight:600;color:#141517;">品牌名称</span>
+      <span style="color:#9DA0A5;">——</span>
+      <span data-studio-role="project-name" style="color:#5E6166;">智能运营平台解决方案</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:24px;">
+      <span style="font-size:18px;color:#8A8D91;letter-spacing:0.03em;">章节四 · 方案对比</span>
+      <div data-studio-role="brand-logo" style="width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2" stroke-linecap="square"/>
+        </svg>
+      </div>
+    </div>
+  </header>
+
+  <!-- 瑞士非对称双栏标题区 -->
+  <div style="display:flex;align-items:flex-start;gap:48px;margin-top:26px;margin-bottom:26px;flex-shrink:0;">
+    <div style="width:240px;flex-shrink:0;padding-top:8px;">
+      <div style="font-size:20px;line-height:1.35;color:#8A8D91;">章节四：<br>架构选型评估</div>
+    </div>
+    <div style="flex:1;min-width:0;">
+      <h1 style="margin:0;font-size:44px;line-height:1.18;font-weight:500;color:#141517;letter-spacing:-0.015em;">智联运营平台与传统建设模式核心能力对比</h1>
+      <div data-studio-role="conclusion-bar" style="margin-top:10px;font-size:22px;line-height:1.4;color:#6E7175;">从交付周期、架构扩展性到执行闭环全面领先，显著降低长期总拥有成本</div>
+    </div>
+  </div>
+
+  <!-- 主内容区：纯正瑞士无竖线规范对比表 + 底部选型结论条 -->
+  <main style="flex:1;min-height:0;display:flex;flex-direction:column;justify-content:space-between;gap:24px;">
+    <div style="flex:1;min-height:0;display:flex;flex-direction:column;">
+      <table style="width:100%;border-collapse:collapse;table-layout:fixed;text-align:left;">
+        <thead>
+          <tr>
+            <th style="width:18%;border-top:2px solid #141517;border-bottom:1px solid #141517;padding:20px 20px 20px 0;font-size:21px;font-weight:600;color:#141517;">评估维度</th>
+            <th style="width:25%;border-top:2px solid #141517;border-bottom:1px solid #141517;padding:20px;font-size:21px;font-weight:500;color:#5E6166;">传统烟囱式建设</th>
+            <th style="width:25%;border-top:2px solid #141517;border-bottom:1px solid #141517;padding:20px;font-size:21px;font-weight:500;color:#5E6166;">通用单点报表工具</th>
+            <th style="width:32%;border-top:2px solid #141517;border-bottom:1px solid #141517;padding:20px 24px;font-size:21px;font-weight:600;color:#141517;background:#EAEBEB;">智联运营平台（推荐）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td style="border-bottom:1px solid #DCDFE3;padding:22px 20px 22px 0;font-size:20px;font-weight:600;color:#141517;">数据集成周期</td>
+            <td style="border-bottom:1px solid #DCDFE3;padding:22px 20px;font-size:20px;line-height:1.45;color:#5E6166;">需定制点对点接口，周期常达 6～12 个月</td>
+            <td style="border-bottom:1px solid #DCDFE3;padding:22px 20px;font-size:20px;line-height:1.45;color:#5E6166;">仅支持离线表抽取，缺乏实时传感流融合</td>
+            <td style="border-bottom:1px solid #CFD2D6;padding:22px 24px;font-size:20px;line-height:1.45;font-weight:600;color:#141517;background:#F2F3F4;">200+ 标准连接器，数天完成多源同步</td>
+          </tr>
+          <tr>
+            <td style="border-bottom:1px solid #DCDFE3;padding:22px 20px 22px 0;font-size:20px;font-weight:600;color:#141517;">业务语义与建模</td>
+            <td style="border-bottom:1px solid #DCDFE3;padding:22px 20px;font-size:20px;line-height:1.45;color:#5E6166;">口径分散在各库表中，跨部门对账困难</td>
+            <td style="border-bottom:1px solid #DCDFE3;padding:22px 20px;font-size:20px;line-height:1.45;color:#5E6166;">停留在静态指标层，无法表达实体关系</td>
+            <td style="border-bottom:1px solid #CFD2D6;padding:22px 24px;font-size:20px;line-height:1.45;font-weight:600;color:#141517;background:#F2F3F4;">统一业务本体数字孪生，全员同源协作</td>
+          </tr>
+          <tr>
+            <td style="border-bottom:1px solid #DCDFE3;padding:22px 20px 22px 0;font-size:20px;font-weight:600;color:#141517;">分析到执行闭环</td>
+            <td style="border-bottom:1px solid #DCDFE3;padding:22px 20px;font-size:20px;line-height:1.45;color:#5E6166;">依赖人工导出与线下审批，响应滞后严重</td>
+            <td style="border-bottom:1px solid #DCDFE3;padding:22px 20px;font-size:20px;line-height:1.45;color:#5E6166;">只读可视化看板，无法反向写回业务系统</td>
+            <td style="border-bottom:1px solid #CFD2D6;padding:22px 24px;font-size:20px;line-height:1.45;font-weight:600;color:#141517;background:#F2F3F4;">推演结果直发调度工单并回写核心系统</td>
+          </tr>
+          <tr>
+            <td style="border-bottom:1px solid #DCDFE3;padding:22px 20px 22px 0;font-size:20px;font-weight:600;color:#141517;">算法模型运营</td>
+            <td style="border-bottom:1px solid #DCDFE3;padding:22px 20px;font-size:20px;line-height:1.45;color:#5E6166;">算法停留在实验室脚本，难以工程化投产</td>
+            <td style="border-bottom:1px solid #DCDFE3;padding:22px 20px;font-size:20px;line-height:1.45;color:#5E6166;">不支持多模型编排与闭环反馈再训练</td>
+            <td style="border-bottom:1px solid #CFD2D6;padding:22px 24px;font-size:20px;line-height:1.45;font-weight:600;color:#141517;background:#F2F3F4;">全生命周期模型托管、监控与滚动寻优</td>
+          </tr>
+          <tr>
+            <td style="border-bottom:1px solid #141517;padding:22px 20px 22px 0;font-size:20px;font-weight:600;color:#141517;">安全治理与扩展</td>
+            <td style="border-bottom:1px solid #141517;padding:22px 20px;font-size:20px;line-height:1.45;color:#5E6166;">系统耦合度高，后期改造存在供应商锁定</td>
+            <td style="border-bottom:1px solid #141517;padding:22px 20px;font-size:20px;line-height:1.45;color:#5E6166;">粗放角色权限，缺乏全链路血缘与审计</td>
+            <td style="border-bottom:1px solid #141517;padding:22px 24px;font-size:20px;line-height:1.45;font-weight:600;color:#141517;background:#F2F3F4;">行列级精细权限与开放标准，平滑利旧演进</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 底部精炼选型结论条 -->
+    <div style="display:flex;align-items:center;justify-content:space-between;background:#1E1F21;color:#FFFFFF;padding:20px 32px;flex-shrink:0;">
+      <span style="font-size:21px;font-weight:600;letter-spacing:0.04em;">综合选型结论</span>
+      <span style="font-size:20px;color:#D0D2D6;">智联运营平台在保持开放兼容的前提下，将“数据—本体—模型—执行”压缩至同一闭环，交付效率提升 5 倍以上。</span>
+    </div>
+  </main>
+
+  <!-- 底部瑞士极简页脚 -->
+  <footer style="display:flex;align-items:center;justify-content:space-between;margin-top:20px;padding-top:12px;border-top:1px solid #E2E4E7;flex-shrink:0;">
+    <div style="display:flex;align-items:center;gap:18px;font-size:18px;line-height:1.2;color:#2B2D30;">
+      <span data-studio-role="page-num" style="font-weight:600;color:#141517;font-variant-numeric:tabular-nums;">12</span>
+      <span style="display:inline-flex;align-items:center;gap:8px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="2.2"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="2.2" stroke-linecap="square"/>
+        </svg>
+        <span style="font-weight:500;color:#141517;">品牌名称</span>
+      </span>
+    </div>
+    <div data-studio-role="page-fraction" style="font-size:18px;color:#8A8D91;font-variant-numeric:tabular-nums;">12 / 13</div>
+  </footer>
+</section>
+
+<!-- @layout closing | 极简留白品牌尾页 | 整套汇报结束致谢、Q&A互动与品牌联系方式展示 | 容量：1个几何品牌标志、1句核心致谢语(≤8字)、1句副标(≤22字)、底部3列极简联系信息 | 图片：无 -->
+<section data-label="L13 极简留白品牌尾页" data-layout="closing" style="position:relative;width:1920px;height:1080px;background:#FFFFFF;color:#141517;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;padding:44px 72px 44px 72px;" data-slide-id="tpl-dca4f4fe-4b86-43a0-89d7-e9d9e1738f8f">
+  <!-- 顶部极简 1px 发丝线眉标 -->
+  <header style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid #C8CACD;padding-top:14px;flex-shrink:0;">
+    <span data-studio-role="project-name" style="font-size:18px;color:#5E6166;">智能运营平台解决方案</span>
+    <span style="font-size:18px;color:#8A8D91;letter-spacing:0.1em;">THANK YOU</span>
+  </header>
+
+  <!-- 画面黄金中心：极致留白 + 品牌几何标志 + 致谢主标 -->
+  <main style="flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;">
+    <div style="display:flex;align-items:center;justify-content:center;gap:20px;">
+      <div data-studio-role="brand-logo" style="width:64px;height:64px;display:flex;align-items:center;justify-content:center;">
+        <svg width="64" height="64" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="12" cy="10" r="6.5" stroke="#141517" stroke-width="1.8"/>
+          <path d="M5 19.5L12 16.5L19 19.5" stroke="#141517" stroke-width="1.8" stroke-linecap="square"/>
+        </svg>
+      </div>
+      <span data-studio-role="brand-name" style="font-size:48px;line-height:1.1;font-weight:500;color:#141517;letter-spacing:-0.01em;">品牌名称</span>
+    </div>
+
+    <div style="margin-top:44px;width:56px;height:1px;background:#C8CACD;"></div>
+
+    <h1 style="margin:36px 0 0 0;font-size:56px;line-height:1.18;font-weight:400;color:#141517;letter-spacing:0.06em;">感谢聆听</h1>
+    <div data-studio-role="conclusion-bar" style="margin-top:16px;font-size:24px;line-height:1.45;color:#8A8D91;font-weight:400;">期待与您携手共建新一代智能运营体系，欢迎交流与指正</div>
+  </main>
+
+  <!-- 底部 1px 发丝线锚定三列极简联系信息 -->
+  <footer style="border-top:1px solid #D8DADF;padding-top:22px;display:grid;grid-template-columns:repeat(3,1fr);gap:48px;flex-shrink:0;">
+    <div>
+      <div style="font-size:18px;color:#8A8D91;letter-spacing:0.06em;">官方网站</div>
+      <div style="margin-top:6px;font-size:20px;font-weight:500;color:#141517;">www.example.com</div>
+    </div>
+    <div>
+      <div style="font-size:18px;color:#8A8D91;letter-spacing:0.06em;">商务与方案咨询</div>
+      <div style="margin-top:6px;font-size:20px;font-weight:500;color:#141517;">contact@example.com</div>
+    </div>
+    <div style="text-align:right;">
+      <div style="font-size:18px;color:#8A8D91;letter-spacing:0.06em;">版权声明</div>
+      <div style="margin-top:6px;font-size:20px;font-weight:400;color:#5E6166;">示例企业 · 保留所有权利</div>
+    </div>
+  </footer>
+</section>
+
+</deck-stage>
+<script src="../runtime/deck-stage.js"></script>
+<script src="../runtime/image-slot.js"></script>
+</body>
+</html>

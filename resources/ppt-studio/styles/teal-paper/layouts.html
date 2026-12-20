@@ -1,0 +1,1007 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>青黛纸白 · 智研编辑 · 版式库</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="deck-style" content="teal-paper">
+<!-- sample-text: 品牌名称 | BRAND NAME | 智能运营平台 | 智研研究院 | 星穹智库 | 企业级AI效能研究报告 | 智能运营平台解决方案 | research.example.com | 企业智能分析引擎 -->
+<!-- keep-text: 目录 | CONTENTS | THANK YOU | 执行摘要 | 核心结论 | 致谢 -->
+<style>
+html,body{margin:0;padding:0;background:#FBFBF8;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;}
+deck-stage:not(:defined){visibility:hidden}
+</style>
+</head>
+<body>
+<deck-stage width="1920" height="1080">
+
+<!-- @layout cover | 研究封面 | 白皮书、行业研究报告或高管战略汇报封面页 | 容量：主标题≤18字，副标题≤32字，发布元信息≤20字，底部全幅主视觉图1张 | 图片：底部全幅暗夜算力像素山脊主视觉 <image-slot> 1张 -->
+<section data-layout="cover" data-label="L01 研究封面" style="overflow:hidden;background:#FBFBF8;color:#181A1B;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;box-sizing:border-box;display:flex;flex-direction:column;" data-slide-id="tpl-2dd09073-e16f-4892-bf6b-a437faf1645b">
+  <div style="height:610px;flex-shrink:0;padding:56px 96px 40px 96px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;">
+    <header style="display:flex;align-items:center;gap:14px;flex-shrink:0;">
+      <svg data-studio-role="brand-logo" width="36" height="36" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Brand Emblem" style="flex-shrink:0;">
+        <path d="M14 2V26M2 14H26M5.5 5.5L22.5 22.5M22.5 5.5L5.5 22.5" stroke="#20808D" stroke-width="1.6" stroke-linecap="round"/>
+        <rect x="6" y="6" width="16" height="16" stroke="#20808D" stroke-width="1.6"/>
+      </svg>
+      <span data-studio-role="brand-name" style="font-size:26px;font-weight:500;line-height:1.2;color:#181A1B;letter-spacing:0.03em;">智研研究院</span>
+    </header>
+
+    <div style="max-width:1420px;">
+      <h1 data-studio-role="project-name" style="margin:0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:72px;font-weight:600;line-height:1.15;color:#181A1B;letter-spacing:-0.01em;">企业级AI效能与<br/>智能运营研究报告</h1>
+      <p style="margin:24px 0 0 0;font-size:26px;font-weight:400;line-height:1.45;color:#6B706E;letter-spacing:0.01em;">解析云原生数据平台与智能协同套件的规模化落地路径与投入产出基准</p>
+    </div>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-shrink:0;font-size:20px;font-weight:400;line-height:1.3;color:#A8A69E;font-variant-numeric:tabular-nums;letter-spacing:0.04em;">
+      <span>2026 年度专题研究 · 第 04 期</span>
+    </div>
+  </div>
+
+  <div style="height:44px;flex-shrink:0;background:linear-gradient(90deg,#B4D6D9 0%,#D3E5E3 100%);"></div>
+
+  <div style="height:426px;flex-shrink:0;background:#13343B;overflow:hidden;">
+    <image-slot id="tpl-cover-img" data-slot-id="cover-hero" shape="rect" fit="cover" placeholder="底部全幅暗夜算力机柜与青绿像素点阵数据山脊编辑艺术主视觉（1920×426，宽幅 4.5:1）" data-prompt="编辑杂志艺术插画风格，面向企业级AI研究报告封面，深青墨(#13343B)与石墨黑算力机柜建筑框架，内部泛出柔和发光的青黛绿(#20808D)、明青绿(#38B2AC)与暖象牙白微光像素点阵数据山脊，细腻孔版印刷颗粒质感，极简建筑构图，主体居中、四周留白可裁、无文字无Logo" prompt="Editorial technology magazine artwork for an enterprise AI research report, dark charcoal and deep teal (#13343B) server rack frames revealing subtle glowing stippled dot-matrix data mountains in teal (#20808D), cyan (#38B2AC) and soft warm ivory glow, fine risograph grain texture, minimalist architectural composition, ultra-clean, no text, no watermark" style="display:block;width:100%;height:100%;" src="assets/tpl-cover-img-77ls.jpg"></image-slot>
+  </div>
+</section>
+
+<!-- @layout toc | 智库目录 | 报告结构总览与章节导航页 | 容量：目录项4条，每条标题≤14字、副说明≤24字，左侧导览摘要≤48字 | 图片：无 -->
+<section data-layout="toc" data-label="L02 智库目录" style="overflow:hidden;background:#FBFBF8;color:#181A1B;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;box-sizing:border-box;display:flex;flex-direction:column;padding:40px 84px 34px 84px;" data-slide-id="tpl-fd284f5c-228c-4924-be86-cc873d35c6f6">
+  <header style="display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
+    <span data-studio-role="project-name" style="font-size:20px;font-weight:400;color:#A8A69E;letter-spacing:0.01em;">企业级AI效能研究报告</span>
+    <svg data-studio-role="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Brand Emblem">
+      <path d="M14 2V26M2 14H26M5.5 5.5L22.5 22.5M22.5 5.5L5.5 22.5" stroke="#B8B6AE" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="6" y="6" width="16" height="16" stroke="#B8B6AE" stroke-width="1.5"/>
+    </svg>
+  </header>
+
+  <div style="flex:1;min-height:0;margin-top:36px;display:grid;grid-template-columns:38fr 62fr;gap:64px;align-items:stretch;">
+    <aside style="background:#F3F2EC;border-radius:14px;padding:44px 40px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;">
+      <div>
+        <div style="font-size:20px;font-weight:600;letter-spacing:0.16em;text-transform:uppercase;color:#181A1B;">CONTENTS</div>
+        <h1 style="margin:14px 0 0 0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:54px;font-weight:600;line-height:1.18;color:#20808D;letter-spacing:-0.01em;">研究目录</h1>
+        <div style="margin-top:24px;width:40px;height:2px;background:#20808D;"></div>
+        <p style="margin:26px 0 0 0;font-size:22px;font-weight:400;line-height:1.62;color:#2D3133;">本报告基于百家企业实战样本，系统剖析智能协同与数据平台的效能跃迁路径、组织机制及投资回报框架。</p>
+      </div>
+
+      <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:8px;padding:24px 26px;box-sizing:border-box;">
+        <div style="font-size:20px;font-weight:600;color:#20808D;letter-spacing:0.06em;">研究样本口径</div>
+        <div style="margin-top:16px;display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;align-items:baseline;justify-content:space-between;padding-bottom:12px;border-bottom:1px solid #E6E4DC;font-size:20px;">
+            <span style="color:#6B706E;">调研样本</span>
+            <span style="color:#181A1B;font-weight:600;font-variant-numeric:tabular-nums;">120+ 大中型企业</span>
+          </div>
+          <div style="display:flex;align-items:baseline;justify-content:space-between;padding-bottom:12px;border-bottom:1px solid #E6E4DC;font-size:20px;">
+            <span style="color:#6B706E;">评估维度</span>
+            <span style="color:#181A1B;font-weight:600;">架构 · 效能 · 回报</span>
+          </div>
+        </div>
+        <div style="margin-top:16px;display:flex;flex-wrap:wrap;gap:10px;">
+          <span style="padding:6px 14px;background:#E8F3F4;color:#20808D;border-radius:6px;font-size:20px;font-weight:500;line-height:1.2;">定量建模</span>
+          <span style="padding:6px 14px;background:#E8F3F4;color:#20808D;border-radius:6px;font-size:20px;font-weight:500;line-height:1.2;">标杆访谈</span>
+          <span style="padding:6px 14px;background:#E8F3F4;color:#20808D;border-radius:6px;font-size:20px;font-weight:500;line-height:1.2;">实证评估</span>
+        </div>
+      </div>
+    </aside>
+
+    <div style="display:grid;grid-template-rows:repeat(4,1fr);box-sizing:border-box;">
+      <div style="border-top:1px solid #DCDAD1;display:flex;align-items:center;gap:36px;padding:0 8px;box-sizing:border-box;">
+        <div style="width:68px;flex-shrink:0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:44px;font-weight:600;line-height:1;color:#20808D;font-variant-numeric:tabular-nums;">01</div>
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:28px;font-weight:600;line-height:1.32;color:#181A1B;letter-spacing:-0.01em;">行业趋势与智能效能现状</div>
+          <div style="margin-top:10px;font-size:20px;font-weight:400;line-height:1.5;color:#6B706E;">拆解企业智能协同普及率与核心场景渗透格局</div>
+        </div>
+        <div style="flex-shrink:0;font-size:20px;font-weight:500;color:#A8A69E;font-variant-numeric:tabular-nums;letter-spacing:0.04em;">P03 — P05</div>
+      </div>
+
+      <div style="border-top:1px solid #DCDAD1;display:flex;align-items:center;gap:36px;padding:0 8px;box-sizing:border-box;">
+        <div style="width:68px;flex-shrink:0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:44px;font-weight:600;line-height:1;color:#20808D;font-variant-numeric:tabular-nums;">02</div>
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:28px;font-weight:600;line-height:1.32;color:#181A1B;letter-spacing:-0.01em;">云原生数据平台架构底座</div>
+          <div style="margin-top:10px;font-size:20px;font-weight:400;line-height:1.5;color:#6B706E;">构建统一知识治理体系与多源数据实时接入能力</div>
+        </div>
+        <div style="flex-shrink:0;font-size:20px;font-weight:500;color:#A8A69E;font-variant-numeric:tabular-nums;letter-spacing:0.04em;">P06 — P08</div>
+      </div>
+
+      <div style="border-top:1px solid #DCDAD1;display:flex;align-items:center;gap:36px;padding:0 8px;box-sizing:border-box;">
+        <div style="width:68px;flex-shrink:0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:44px;font-weight:600;line-height:1;color:#20808D;font-variant-numeric:tabular-nums;">03</div>
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:28px;font-weight:600;line-height:1.32;color:#181A1B;letter-spacing:-0.01em;">智能协同套件价值量化评估</div>
+          <div style="margin-top:10px;font-size:20px;font-weight:400;line-height:1.5;color:#6B706E;">测算高频业务提效幅度、成本节约与长期回报</div>
+        </div>
+        <div style="flex-shrink:0;font-size:20px;font-weight:500;color:#A8A69E;font-variant-numeric:tabular-nums;letter-spacing:0.04em;">P09 — P10</div>
+      </div>
+
+      <div style="border-top:1px solid #DCDAD1;border-bottom:1px solid #DCDAD1;display:flex;align-items:center;gap:36px;padding:0 8px;box-sizing:border-box;">
+        <div style="width:68px;flex-shrink:0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:44px;font-weight:600;line-height:1;color:#20808D;font-variant-numeric:tabular-nums;">04</div>
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:28px;font-weight:600;line-height:1.32;color:#181A1B;letter-spacing:-0.01em;">组织变革与分阶段落地蓝图</div>
+          <div style="margin-top:10px;font-size:20px;font-weight:400;line-height:1.5;color:#6B706E;">规划安全合规边界、试点推广机制与里程碑节点</div>
+        </div>
+        <div style="flex-shrink:0;font-size:20px;font-weight:500;color:#A8A69E;font-variant-numeric:tabular-nums;letter-spacing:0.04em;">P11 — P12</div>
+      </div>
+    </div>
+  </div>
+
+  <footer style="margin-top:24px;padding-top:14px;border-top:1px solid #E6E4DC;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;font-size:20px;color:#A8A69E;">
+    <span data-studio-role="brand-name">智研研究院</span>
+    <span data-studio-role="page-fraction" style="font-variant-numeric:tabular-nums;"><span data-studio-role="page-num">02</span> / 12</span>
+  </footer>
+</section>
+
+<!-- @layout chapter | 深青章节页 | 大章节开启与议题切换过渡页 | 容量：章节号2位，章节主标题≤16字，章节导语≤45字，3个议题微标签 | 图片：无 -->
+<section style="width:1920px;height:1080px;position:relative;overflow:hidden;background:#13343B;color:#FBFBF8;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;box-sizing:border-box;display:flex;flex-direction:column;padding:42px 96px 38px 96px;" data-layout="chapter" data-label="L03 深青章节页" data-slide-id="tpl-fe72314f-7db9-4ac7-ad58-639e28ab999f">
+  <div style="position:absolute;top:-180px;right:-140px;width:720px;height:720px;border-radius:50%;background:radial-gradient(circle,rgba(56,178,172,0.16) 0%,rgba(19,52,59,0) 70%);pointer-events:none;"></div>
+
+  <header style="display:flex;align-items:center;justify-content:space-between;flex-shrink:0;position:relative;z-index:1;">
+    <span data-studio-role="project-name" style="font-size:20px;color:rgba(251,251,248,0.55);letter-spacing:0.02em;">企业级AI效能研究报告</span>
+    <svg data-studio-role="brand-logo" width="30" height="30" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Brand Emblem">
+      <path d="M14 2V26M2 14H26M5.5 5.5L22.5 22.5M22.5 5.5L5.5 22.5" stroke="#5CC3C8" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="6" y="6" width="16" height="16" stroke="#5CC3C8" stroke-width="1.5"/>
+    </svg>
+  </header>
+
+  <div style="flex:1;display:flex;flex-direction:column;justify-content:center;max-width:1380px;position:relative;z-index:1;">
+    <div style="font-size:20px;font-weight:600;letter-spacing:0.22em;color:#5CC3C8;">CHAPTER 01</div>
+    <div style="display:flex;align-items:baseline;gap:36px;margin-top:20px;">
+      <div style="font-family:'Noto Serif SC','Songti SC','Georgia',serif;font-size:108px;font-weight:400;line-height:1;color:#38B2AC;font-variant-numeric:tabular-nums;">01</div>
+      <h1 style="margin:0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:64px;font-weight:600;line-height:1.2;color:#FBFBF8;letter-spacing:-0.01em;">隐性支持通道的真实规模</h1>
+    </div>
+    <div style="width:88px;height:3px;background:#38B2AC;margin-top:34px;"></div>
+    <p style="margin:28px 0 0 0;font-size:26px;line-height:1.6;color:#CBE0E2;max-width:1080px;">当员工转向智能助手解决系统故障与配置难题时，庞大而真实的 IT 需求正绕过传统工单队列，形成一座未被计量的价值冰山。</p>
+
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:56px;">
+      <div style="padding:20px 24px;border:1px solid rgba(191,224,228,0.22);border-radius:10px;background:rgba(255,255,255,0.04);">
+        <div style="font-size:20px;color:#5CC3C8;font-weight:600;">01 · 需求占比</div>
+        <div style="margin-top:8px;font-size:22px;color:#FBFBF8;">技术类提问的稳定规模与行业分布</div>
+      </div>
+      <div style="padding:20px 24px;border:1px solid rgba(191,224,228,0.22);border-radius:10px;background:rgba(255,255,255,0.04);">
+        <div style="font-size:20px;color:#5CC3C8;font-weight:600;">02 · 转化漏斗</div>
+        <div style="margin-top:8px;font-size:22px;color:#FBFBF8;">从日常提问到等效工单的保守折算</div>
+      </div>
+      <div style="padding:20px 24px;border:1px solid rgba(191,224,228,0.22);border-radius:10px;background:rgba(255,255,255,0.04);">
+        <div style="font-size:20px;color:#5CC3C8;font-weight:600;">03 · 高频节律</div>
+        <div style="margin-top:8px;font-size:22px;color:#FBFBF8;">单轮快速排障与晨间波峰行为特征</div>
+      </div>
+    </div>
+  </div>
+
+  <footer style="display:flex;align-items:center;justify-content:space-between;padding-top:20px;border-top:1px solid rgba(191,224,228,0.16);flex-shrink:0;position:relative;z-index:1;">
+    <div data-studio-role="chapter-progress" style="display:flex;align-items:center;gap:14px;">
+      <div style="width:92px;height:6px;border-radius:3px;background:#38B2AC;"></div>
+      <div style="width:92px;height:6px;border-radius:3px;background:rgba(191,224,228,0.2);"></div>
+      <div style="width:92px;height:6px;border-radius:3px;background:rgba(191,224,228,0.2);"></div>
+      <div style="width:92px;height:6px;border-radius:3px;background:rgba(191,224,228,0.2);"></div>
+    </div>
+    <div style="display:flex;align-items:center;gap:32px;font-size:20px;color:rgba(251,251,248,0.55);">
+      <span data-studio-role="brand-name">智研研究院 · research.example.com</span>
+      <span data-studio-role="page-fraction" style="font-variant-numeric:tabular-nums;"><span data-studio-role="page-num">03</span> / 12</span>
+    </div>
+  </footer>
+</section>
+
+<!-- @layout exec-summary | 执行摘要与核心发现 | 报告开篇综述、核心发现提炼与高管一页纸摘要 | 容量：左侧摘要1段≤85字+2项样本指标，右侧关键发现4条每条≤42字 | 图片：无 -->
+<section style="width:1920px;height:1080px;position:relative;overflow:hidden;background:#FBFBF8;color:#181A1B;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;box-sizing:border-box;display:flex;flex-direction:column;padding:40px 84px 34px 84px;" data-layout="exec-summary" data-label="L04 执行摘要与核心发现" data-slide-id="tpl-54958a4b-74f0-49fd-987b-94c8c08c45b3">
+  <header style="display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
+    <span data-studio-role="project-name" style="font-size:20px;font-weight:400;color:#A8A69E;">企业级AI效能研究报告</span>
+    <svg data-studio-role="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Brand Emblem">
+      <path d="M14 2V26M2 14H26M5.5 5.5L22.5 22.5M22.5 5.5L5.5 22.5" stroke="#B8B6AE" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="6" y="6" width="16" height="16" stroke="#B8B6AE" stroke-width="1.5"/>
+    </svg>
+  </header>
+
+  <div style="margin-top:18px;flex-shrink:0;">
+    <div style="font-size:20px;font-weight:600;letter-spacing:0.14em;color:#181A1B;">EXECUTIVE SUMMARY</div>
+    <h1 style="margin:8px 0 0 0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:46px;font-weight:600;line-height:1.22;color:#20808D;">执行摘要与四项核心研究发现</h1>
+    <div data-studio-role="conclusion-bar" style="margin-top:14px;padding:12px 20px;background:#F3F2EC;border-radius:8px;font-size:22px;line-height:1.45;color:#2D3133;">AI 提问数据正在成为企业 IT 情报的第一手来源，清晰映射出工具摩擦点与隐性支持成本。</div>
+  </div>
+
+  <div style="flex:1;min-height:0;margin-top:24px;display:grid;grid-template-columns:42% 1fr;gap:36px;">
+    <div style="background:#F3F2EC;border-radius:14px;padding:22px;display:flex;flex-direction:column;">
+      <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:10px;padding:28px 30px;flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+        <div>
+          <div style="font-family:'Noto Serif SC','Songti SC','Georgia',serif;font-size:28px;font-weight:600;color:#20808D;">研究摘要</div>
+          <p style="margin:18px 0 0 0;font-size:21px;line-height:1.68;color:#2D3133;">技术支持是企业级 AI 应用的核心高频场景之一，但员工向智能助手提出的大量排障与配置问题，从未进入传统 IT 看板或服务台报表。</p>
+          <p style="margin:16px 0 0 0;font-size:21px;line-height:1.68;color:#2D3133;">本报告通过量化分析海量匿名化企业提问，还原出跨团队重复浮现的工具摩擦图谱，并首次测算出这部分隐性支持的年度经济价值。</p>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:24px;padding-top:22px;border-top:1px solid #E2E0D8;">
+          <div style="background:#E8F3F4;border-radius:8px;padding:18px 20px;">
+            <div style="font-family:'Noto Serif SC','Georgia',serif;font-size:38px;font-weight:600;color:#20808D;line-height:1.1;font-variant-numeric:tabular-nums;">8,550万</div>
+            <div style="margin-top:8px;font-size:20px;color:#2D3133;">年度企业提问样本</div>
+          </div>
+          <div style="background:#E8F3F4;border-radius:8px;padding:18px 20px;">
+            <div style="font-family:'Noto Serif SC','Georgia',serif;font-size:38px;font-weight:600;color:#13343B;line-height:1.1;font-variant-numeric:tabular-nums;">13.5万</div>
+            <div style="margin-top:8px;font-size:20px;color:#2D3133;">覆盖企业组织样本</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;justify-content:space-between;padding:6px 0;">
+      <div style="font-family:'Noto Serif SC','Songti SC','Georgia',serif;font-size:28px;font-weight:600;color:#181A1B;padding-bottom:14px;border-bottom:2px solid #20808D;">关键发现（Key Findings）</div>
+
+      <div style="display:flex;gap:20px;align-items:flex-start;padding:20px 0;border-bottom:1px solid #E6E4DC;">
+        <div style="width:40px;height:40px;border-radius:50%;background:#20808D;color:#FBFBF8;font-size:20px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0;">01</div>
+        <div style="font-size:21px;line-height:1.58;color:#2D3133;"><strong style="color:#181A1B;">技术类咨询占比稳定在 18%：</strong>覆盖软件使用、云架构与安全排障，且不随组织成熟度提升而自然衰减。</div>
+      </div>
+
+      <div style="display:flex;gap:20px;align-items:flex-start;padding:20px 0;border-bottom:1px solid #E6E4DC;">
+        <div style="width:40px;height:40px;border-radius:50%;background:#20808D;color:#FBFBF8;font-size:20px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0;">02</div>
+        <div style="font-size:21px;line-height:1.58;color:#2D3133;"><strong style="color:#181A1B;">77% 达到标准工单复杂度：</strong>超过四分之三的技术提问本应流向 IT 服务台，且 74% 提问者在 30 天内再次复发。</div>
+      </div>
+
+      <div style="display:flex;gap:20px;align-items:flex-start;padding:20px 0;border-bottom:1px solid #E6E4DC;">
+        <div style="width:40px;height:40px;border-radius:50%;background:#20808D;color:#FBFBF8;font-size:20px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0;">03</div>
+        <div style="font-size:21px;line-height:1.58;color:#2D3133;"><strong style="color:#181A1B;">高 ROI 平台往往伴生高频摩擦：</strong>将隐性自助支持纳入核算后，核心数据与协作平台的三年 ROI 显著抬升。</div>
+      </div>
+
+      <div style="display:flex;gap:20px;align-items:flex-start;padding:20px 0 4px 0;">
+        <div style="width:40px;height:40px;border-radius:50%;background:#13343B;color:#FBFBF8;font-size:20px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0;">04</div>
+        <div style="font-size:21px;line-height:1.58;color:#2D3133;"><strong style="color:#181A1B;">年度隐性 IT 价值达 3 亿元级别：</strong>保守口径下释放约 600 万件等效工单耗时，亟需纳入 IT 遥测与预算体系。</div>
+      </div>
+    </div>
+  </div>
+
+  <footer style="margin-top:18px;padding-top:14px;border-top:1px solid #E6E4DC;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;font-size:20px;color:#A8A69E;">
+    <span data-studio-role="brand-name">智研研究院 · research.example.com</span>
+    <span data-studio-role="page-fraction" style="font-variant-numeric:tabular-nums;"><span data-studio-role="page-num">04</span> / 12</span>
+  </footer>
+</section>
+
+<!-- @layout funnel-flow | 阶梯转化漏斗 | 展示漏斗衰减、规模折算、价值转化路径与四步量化链路 | 容量：4个递进阶段块+3个箭头，每块1个核心数值+1行阶段名≤12字，底部说明≤40字 | 图片：无 -->
+<section style="width:1920px;height:1080px;position:relative;overflow:hidden;background:#FBFBF8;color:#181A1B;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;box-sizing:border-box;display:flex;flex-direction:column;padding:40px 84px 34px 84px;" data-layout="funnel-flow" data-label="L05 阶梯转化漏斗" data-slide-id="tpl-69842cb5-d92a-40f7-8e25-1db460e03ee8">
+  <header style="display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
+    <span data-studio-role="project-name" style="font-size:20px;font-weight:400;color:#A8A69E;">企业级AI效能研究报告</span>
+    <svg data-studio-role="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Brand Emblem">
+      <path d="M14 2V26M2 14H26M5.5 5.5L22.5 22.5M22.5 5.5L5.5 22.5" stroke="#B8B6AE" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="6" y="6" width="16" height="16" stroke="#B8B6AE" stroke-width="1.5"/>
+    </svg>
+  </header>
+
+  <div style="margin-top:18px;flex-shrink:0;">
+    <div style="font-size:20px;font-weight:600;letter-spacing:0.14em;color:#181A1B;">INTRODUCTION · 隐性支持通道</div>
+    <h1 style="margin:8px 0 0 0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:46px;font-weight:600;line-height:1.22;color:#20808D;">每家企业内部都存在的隐性技术支持通道</h1>
+    <div data-studio-role="conclusion-bar" style="margin-top:14px;padding:12px 20px;background:#F3F2EC;border-radius:8px;font-size:22px;line-height:1.45;color:#2D3133;">按保守工单折算口径，1,550 万条企业技术类 AI 提问对应约 3 亿元年度等效 IT 服务投入。</div>
+  </div>
+
+  <div style="flex:1;min-height:0;margin-top:22px;display:flex;flex-direction:column;">
+    <div style="background:#F3F2EC;border-radius:14px;padding:22px 32px 18px 32px;flex:1;display:flex;flex-direction:column;">
+      <div style="text-align:center;font-size:24px;font-weight:700;color:#181A1B;">从提问到成本：1,550 万条技术咨询如何转化为约 3 亿元隐性 IT 投入</div>
+
+      <div style="margin-top:16px;background:#F7F6F1;border:1px solid #DCDAD1;border-radius:10px;padding:24px 48px 20px 48px;flex:1;display:flex;flex-direction:column;justify-content:flex-end;">
+        <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px;border-bottom:2px solid #D5D3CA;padding:0 20px;">
+          <div style="flex:1;display:flex;justify-content:center;">
+            <div style="width:240px;height:330px;background:#20808D;border-radius:8px 8px 0 0;display:flex;align-items:center;justify-content:center;color:#FBFBF8;font-size:36px;font-weight:700;font-variant-numeric:tabular-nums;">1,550万</div>
+          </div>
+
+          <div style="width:96px;height:250px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            <svg width="78" height="58" viewBox="0 0 78 58" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M6 10L68 46M68 46L54 47M68 46L62 33" stroke="#181A1B" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+
+          <div style="flex:1;display:flex;justify-content:center;">
+            <div style="width:240px;height:258px;background:#27949E;border-radius:8px 8px 0 0;display:flex;align-items:center;justify-content:center;color:#FBFBF8;font-size:36px;font-weight:700;font-variant-numeric:tabular-nums;">1,190万</div>
+          </div>
+
+          <div style="width:96px;height:185px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            <svg width="78" height="64" viewBox="0 0 78 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M6 8L68 54M68 54L54 54M68 54L64 40" stroke="#181A1B" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+
+          <div style="flex:1;display:flex;justify-content:center;">
+            <div style="width:240px;height:146px;background:#38B2AC;border-radius:8px 8px 0 0;display:flex;align-items:center;justify-content:center;color:#FBFBF8;font-size:36px;font-weight:700;font-variant-numeric:tabular-nums;">600万</div>
+          </div>
+
+          <div style="width:96px;height:146px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            <svg width="78" height="32" viewBox="0 0 78 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M6 16H70M70 16L58 8M70 16L58 24" stroke="#181A1B" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+
+          <div style="flex:1;display:flex;justify-content:center;">
+            <div style="width:240px;height:146px;background:#BFE0E4;border-radius:8px 8px 0 0;display:flex;align-items:center;justify-content:center;color:#13343B;font-size:36px;font-weight:700;font-variant-numeric:tabular-nums;">¥3.0亿</div>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 20px 0 20px;">
+          <div style="flex:1;text-align:center;">
+            <div style="font-size:21px;font-weight:600;color:#181A1B;">技术类提问总量</div>
+            <div style="margin-top:4px;font-size:20px;color:#6B706E;">占全量提问 18%</div>
+          </div>
+          <div style="width:96px;flex-shrink:0;"></div>
+          <div style="flex:1;text-align:center;">
+            <div style="font-size:21px;font-weight:600;color:#181A1B;">达工单级门槛（77%）</div>
+            <div style="margin-top:4px;font-size:20px;color:#6B706E;">需专业排障介入</div>
+          </div>
+          <div style="width:96px;flex-shrink:0;"></div>
+          <div style="flex:1;text-align:center;">
+            <div style="font-size:21px;font-weight:600;color:#181A1B;">潜在工单转化（50%）</div>
+            <div style="margin-top:4px;font-size:20px;color:#6B706E;">保守替代系数</div>
+          </div>
+          <div style="width:96px;flex-shrink:0;"></div>
+          <div style="flex:1;text-align:center;">
+            <div style="font-size:21px;font-weight:600;color:#181A1B;">隐性 IT 成本折算</div>
+            <div style="margin-top:4px;font-size:20px;color:#6B706E;">按单均 ¥50 估算</div>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:14px;text-align:center;font-size:20px;color:#6B706E;">保守假设口径：单件混合处理成本 ¥30–¥70（取中位数 ¥50）｜每单约耗费员工与 IT 协同工时 1 小时</div>
+    </div>
+
+    <div style="margin-top:10px;font-size:20px;color:#6B706E;">图 1：在保守口径下，年度 1,550 万条技术类提问向约 3 亿元等效 IT 投入的逐级折算链路。</div>
+  </div>
+
+  <footer style="margin-top:16px;padding-top:14px;border-top:1px solid #E6E4DC;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;font-size:20px;color:#A8A69E;">
+    <span data-studio-role="brand-name">智研研究院 · research.example.com</span>
+    <span data-studio-role="page-fraction" style="font-variant-numeric:tabular-nums;"><span data-studio-role="page-num">05</span> / 12</span>
+  </footer>
+</section>
+
+<!-- @layout dual-charts | 双栏数据图表分析 | 并列呈现两组互补统计图表（占比对比+趋势分布） | 容量：左右2个图表子面板，每面板标题≤18字、底部洞察≤22字 | 图片：无 -->
+<section style="width:1920px;height:1080px;position:relative;overflow:hidden;background:#FBFBF8;color:#181A1B;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;box-sizing:border-box;display:flex;flex-direction:column;padding:40px 84px 34px 84px;" data-layout="dual-charts" data-label="L06 双栏数据图表分析" data-slide-id="tpl-c1728678-64f8-47db-871c-41d05a1d2cd6">
+  <header style="display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
+    <span data-studio-role="project-name" style="font-size:20px;font-weight:400;color:#A8A69E;">企业级AI效能研究报告</span>
+    <svg data-studio-role="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Brand Emblem">
+      <path d="M14 2V26M2 14H26M5.5 5.5L22.5 22.5M22.5 5.5L5.5 22.5" stroke="#B8B6AE" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="6" y="6" width="16" height="16" stroke="#B8B6AE" stroke-width="1.5"/>
+    </svg>
+  </header>
+
+  <div style="margin-top:18px;flex-shrink:0;">
+    <div style="font-size:20px;font-weight:600;letter-spacing:0.14em;color:#181A1B;">02 · 提问行为特征</div>
+    <h1 style="margin:8px 0 0 0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:46px;font-weight:600;line-height:1.22;color:#20808D;">技术咨询偏向单轮速决并集中于工作日早高峰</h1>
+    <div data-studio-role="conclusion-bar" style="margin-top:14px;padding:12px 20px;background:#F3F2EC;border-radius:8px;font-size:22px;line-height:1.45;color:#2D3133;">42.9% 的技术咨询在一轮对话内完成闭环，且每日上午 10:00 伴随业务启动出现明显求助波峰。</div>
+  </div>
+
+  <div style="flex:1;min-height:0;margin-top:22px;display:flex;flex-direction:column;">
+    <div style="background:#F3F2EC;border-radius:14px;padding:20px 26px 18px 26px;flex:1;display:flex;flex-direction:column;">
+      <div style="text-align:center;font-size:24px;font-weight:700;color:#181A1B;">技术咨询兼具“高单轮闭环率”与“早间集中爆发”双重特征</div>
+
+      <div style="margin-top:16px;flex:1;display:grid;grid-template-columns:1fr 1fr;gap:22px;min-height:0;">
+        <!-- Left Chart Panel: Stacked Bar -->
+        <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:10px;padding:20px 28px;display:flex;flex-direction:column;justify-content:space-between;">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:12px;border-bottom:1px solid #E6E4DC;">
+            <span style="font-size:22px;font-weight:600;color:#181A1B;">技术类单轮闭环率居各领域之首</span>
+            <div style="display:flex;align-items:center;gap:16px;font-size:20px;color:#6B706E;">
+              <span style="display:flex;align-items:center;gap:8px;"><span style="width:14px;height:14px;border-radius:3px;background:#20808D;display:inline-block;"></span>单轮</span>
+              <span style="display:flex;align-items:center;gap:8px;"><span style="width:14px;height:14px;border-radius:3px;background:#BFE0E4;display:inline-block;"></span>多轮</span>
+            </div>
+          </div>
+
+          <div style="flex:1;display:flex;align-items:flex-end;justify-content:space-around;padding:24px 20px 0 20px;border-bottom:1px solid #D5D3CA;">
+            <div style="display:flex;flex-direction:column;align-items:center;width:140px;">
+              <div style="width:128px;height:154px;background:#BFE0E4;border-radius:6px 6px 0 0;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:600;color:#13343B;">57.1%</div>
+              <div style="width:128px;height:116px;background:#20808D;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;color:#FBFBF8;">42.9%</div>
+            </div>
+            <div style="display:flex;flex-direction:column;align-items:center;width:140px;">
+              <div style="width:128px;height:166px;background:#ECEAE2;border-radius:6px 6px 0 0;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:500;color:#2D3133;">61.7%</div>
+              <div style="width:128px;height:104px;background:#DDDAD0;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:600;color:#181A1B;">38.3%</div>
+            </div>
+            <div style="display:flex;flex-direction:column;align-items:center;width:140px;">
+              <div style="width:128px;height:174px;background:#ECEAE2;border-radius:6px 6px 0 0;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:500;color:#2D3133;">64.3%</div>
+              <div style="width:128px;height:96px;background:#DDDAD0;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:600;color:#181A1B;">35.7%</div>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-around;padding:10px 20px 0 20px;font-size:21px;font-weight:600;color:#2D3133;">
+            <span style="width:140px;text-align:center;color:#20808D;">技术支持</span>
+            <span style="width:140px;text-align:center;">商业运营</span>
+            <span style="width:140px;text-align:center;">研发编码</span>
+          </div>
+
+          <div style="margin-top:12px;text-align:center;font-size:20px;color:#6B706E;">一问一答直接排障，技术咨询诉求明确且干脆</div>
+        </div>
+
+        <!-- Right Chart Panel: Area Line Chart -->
+        <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:10px;padding:20px 28px;display:flex;flex-direction:column;justify-content:space-between;">
+          <div style="padding-bottom:12px;border-bottom:1px solid #E6E4DC;">
+            <span style="font-size:22px;font-weight:600;color:#181A1B;">工作日技术提问量于上午 10:00 触达峰值</span>
+          </div>
+
+          <div style="flex:1;display:flex;align-items:center;justify-content:center;padding-top:12px;">
+            <svg width="100%" height="320" viewBox="0 0 740 320" xmlns="http://www.w3.org/2000/svg">
+              <!-- Horizontal Grid Lines -->
+              <line x1="86" y1="34" x2="704" y2="34" stroke="#E2E0D8" stroke-width="1"/>
+              <line x1="86" y1="104" x2="704" y2="104" stroke="#E2E0D8" stroke-width="1"/>
+              <line x1="86" y1="174" x2="704" y2="174" stroke="#E2E0D8" stroke-width="1"/>
+              <line x1="86" y1="244" x2="704" y2="244" stroke="#C8C6BC" stroke-width="1.5"/>
+
+              <!-- Y Axis Labels (20px) -->
+              <text x="72" y="41" text-anchor="end" font-size="20" fill="#6B706E">6.0%</text>
+              <text x="72" y="111" text-anchor="end" font-size="20" fill="#6B706E">4.0%</text>
+              <text x="72" y="181" text-anchor="end" font-size="20" fill="#6B706E">2.0%</text>
+              <text x="72" y="251" text-anchor="end" font-size="20" fill="#6B706E">0.0%</text>
+
+              <!-- Peak Workday Band -->
+              <rect x="292" y="34" width="220" height="210" fill="rgba(32,128,141,0.09)"/>
+
+              <!-- Area Fill -->
+              <path d="M86 142 L152 104 L218 84 L284 102 L344 50 L414 78 L480 96 L546 150 L612 162 L678 166 L704 156 L704 244 L86 244 Z" fill="rgba(32,128,141,0.16)"/>
+
+              <!-- Trend Line -->
+              <path d="M86 142 L152 104 L218 84 L284 102 L344 50 L414 78 L480 96 L546 150 L612 162 L678 166 L704 156" fill="none" stroke="#20808D" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+
+              <!-- Peak Point & Callout -->
+              <circle cx="344" cy="50" r="6.5" fill="#13343B"/>
+              <path d="M446 28 L358 46" stroke="#181A1B" stroke-width="2" stroke-linecap="round"/>
+              <path d="M368 49 L356 46 L364 38" fill="none" stroke="#181A1B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              <text x="456" y="34" font-size="21" font-weight="600" fill="#181A1B">峰值：10:00（5.7%）</text>
+
+              <!-- X Axis Labels (20px) -->
+              <text x="86" y="284" text-anchor="middle" font-size="20" fill="#6B706E">00:00</text>
+              <text x="208" y="284" text-anchor="middle" font-size="20" fill="#6B706E">04:00</text>
+              <text x="344" y="284" text-anchor="middle" font-size="20" fill="#20808D" font-weight="600">10:00</text>
+              <text x="468" y="284" text-anchor="middle" font-size="20" fill="#6B706E">14:00</text>
+              <text x="586" y="284" text-anchor="middle" font-size="20" fill="#6B706E">18:00</text>
+              <text x="704" y="284" text-anchor="end" font-size="20" fill="#6B706E">22:00</text>
+            </svg>
+          </div>
+
+          <div style="margin-top:8px;text-align:center;font-size:20px;color:#6B706E;">员工晨间进入办公流遇阻时，第一时间借助 AI 求解</div>
+        </div>
+      </div>
+    </div>
+
+    <div style="margin-top:10px;font-size:20px;color:#6B706E;">图 2：不同任务域单轮对话占比对比（左）与工作日 24 小时技术类提问分布趋势（右）。</div>
+  </div>
+
+  <footer style="margin-top:16px;padding-top:14px;border-top:1px solid #E6E4DC;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;font-size:20px;color:#A8A69E;">
+    <span data-studio-role="brand-name">智研研究院 · research.example.com</span>
+    <span data-studio-role="page-fraction" style="font-variant-numeric:tabular-nums;"><span data-studio-role="page-num">06</span> / 12</span>
+  </footer>
+</section>
+
+<!-- @layout ranking-bars | 横向排名条形图 | 呈现高频问题分布、系统摩擦排名或资源占比排序 | 容量：顶部3个微指标条，下方7项横向排名条形图，每项名称≤10字 | 图片：无 -->
+<section style="width:1920px;height:1080px;position:relative;overflow:hidden;background:#FBFBF8;color:#181A1B;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;box-sizing:border-box;display:flex;flex-direction:column;padding:40px 84px 34px 84px;" data-layout="ranking-bars" data-label="L07 横向排名条形图" data-slide-id="tpl-dbec0795-09bd-4c38-b606-6ddb50fffbf6">
+  <header style="display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
+    <span data-studio-role="project-name" style="font-size:20px;font-weight:400;color:#A8A69E;">企业级AI效能研究报告</span>
+    <svg data-studio-role="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Brand Emblem">
+      <path d="M14 2V26M2 14H26M5.5 5.5L22.5 22.5M22.5 5.5L5.5 22.5" stroke="#B8B6AE" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="6" y="6" width="16" height="16" stroke="#B8B6AE" stroke-width="1.5"/>
+    </svg>
+  </header>
+
+  <div style="margin-top:18px;flex-shrink:0;">
+    <div style="font-size:20px;font-weight:600;letter-spacing:0.14em;color:#181A1B;">04 · 工具摩擦集中度</div>
+    <h1 style="margin:8px 0 0 0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:46px;font-weight:600;line-height:1.22;color:#20808D;">使用摩擦高度集中于核心数据与协同工具栈</h1>
+    <div data-studio-role="conclusion-bar" style="margin-top:14px;padding:12px 20px;background:#F3F2EC;border-radius:8px;font-size:22px;line-height:1.45;color:#2D3133;">8.1% 的技术提问明确点名具体企业系统，头部七类高频平台集中承载了近七成显性摩擦咨询。</div>
+  </div>
+
+  <div style="flex:1;min-height:0;margin-top:20px;display:flex;flex-direction:column;gap:16px;">
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:20px;flex-shrink:0;">
+      <div style="background:#F3F2EC;border-radius:10px;padding:14px 24px;display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:21px;color:#2D3133;">明确指向特定系统占比</span>
+        <span style="font-family:'Noto Serif SC','Georgia',serif;font-size:32px;font-weight:600;color:#20808D;font-variant-numeric:tabular-nums;">8.1%</span>
+      </div>
+      <div style="background:#F3F2EC;border-radius:10px;padding:14px 24px;display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:21px;color:#2D3133;">头部七类系统提问集中度</span>
+        <span style="font-family:'Noto Serif SC','Georgia',serif;font-size:32px;font-weight:600;color:#13343B;font-variant-numeric:tabular-nums;">68.4%</span>
+      </div>
+      <div style="background:#F3F2EC;border-radius:10px;padding:14px 24px;display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:21px;color:#2D3133;">同类问题 30 天内复发率</span>
+        <span style="font-family:'Noto Serif SC','Georgia',serif;font-size:32px;font-weight:600;color:#20808D;font-variant-numeric:tabular-nums;">74.0%</span>
+      </div>
+    </div>
+
+    <div style="background:#F3F2EC;border-radius:14px;padding:18px 28px 16px 28px;flex:1;display:flex;flex-direction:column;">
+      <div style="text-align:center;font-size:23px;font-weight:700;color:#181A1B;">触发技术咨询频次最高的七类企业软件系统（年度提问量）</div>
+
+      <div style="margin-top:14px;background:#F7F6F1;border:1px solid #DCDAD1;border-radius:10px;padding:20px 36px 16px 36px;flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+        <div style="display:flex;align-items:center;gap:20px;">
+          <div style="width:210px;text-align:right;font-size:20px;font-weight:600;color:#181A1B;flex-shrink:0;">云原生数据平台</div>
+          <div style="flex:1;display:flex;align-items:center;gap:14px;">
+            <div style="width:88%;height:30px;background:#20808D;border-radius:0 5px 5px 0;"></div>
+            <span style="font-size:20px;font-weight:700;color:#181A1B;font-variant-numeric:tabular-nums;">27.1万</span>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:20px;">
+          <div style="width:210px;text-align:right;font-size:20px;font-weight:600;color:#181A1B;flex-shrink:0;">协同办公套件</div>
+          <div style="flex:1;display:flex;align-items:center;gap:14px;">
+            <div style="width:63%;height:30px;background:#38B2AC;border-radius:0 5px 5px 0;"></div>
+            <span style="font-size:20px;font-weight:700;color:#181A1B;font-variant-numeric:tabular-nums;">19.3万</span>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:20px;">
+          <div style="width:210px;text-align:right;font-size:20px;font-weight:600;color:#181A1B;flex-shrink:0;">基础设施云管</div>
+          <div style="flex:1;display:flex;align-items:center;gap:14px;">
+            <div style="width:44%;height:30px;background:#5B6BC0;border-radius:0 5px 5px 0;"></div>
+            <span style="font-size:20px;font-weight:700;color:#181A1B;font-variant-numeric:tabular-nums;">13.2万</span>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:20px;">
+          <div style="width:210px;text-align:right;font-size:20px;font-weight:600;color:#181A1B;flex-shrink:0;">企业安全与权限</div>
+          <div style="flex:1;display:flex;align-items:center;gap:14px;">
+            <div style="width:37%;height:30px;background:#BFE0E4;border-radius:0 5px 5px 0;"></div>
+            <span style="font-size:20px;font-weight:700;color:#181A1B;font-variant-numeric:tabular-nums;">10.9万</span>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:20px;">
+          <div style="width:210px;text-align:right;font-size:20px;font-weight:600;color:#181A1B;flex-shrink:0;">文档协作空间</div>
+          <div style="flex:1;display:flex;align-items:center;gap:14px;">
+            <div style="width:25%;height:30px;background:#C9AE51;border-radius:0 5px 5px 0;"></div>
+            <span style="font-size:20px;font-weight:700;color:#181A1B;font-variant-numeric:tabular-nums;">7.1万</span>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:20px;">
+          <div style="width:210px;text-align:right;font-size:20px;font-weight:600;color:#181A1B;flex-shrink:0;">核心业务 ERP</div>
+          <div style="flex:1;display:flex;align-items:center;gap:14px;">
+            <div style="width:22%;height:30px;background:#986B2D;border-radius:0 5px 5px 0;"></div>
+            <span style="font-size:20px;font-weight:700;color:#181A1B;font-variant-numeric:tabular-nums;">6.4万</span>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:20px;">
+          <div style="width:210px;text-align:right;font-size:20px;font-weight:600;color:#181A1B;flex-shrink:0;">智能商业分析</div>
+          <div style="flex:1;display:flex;align-items:center;gap:14px;">
+            <div style="width:15%;height:30px;background:#8A5CC7;border-radius:0 5px 5px 0;"></div>
+            <span style="font-size:20px;font-weight:700;color:#181A1B;font-variant-numeric:tabular-nums;">4.0万</span>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:20px;padding-top:10px;border-top:1px solid #D5D3CA;">
+          <div style="width:210px;flex-shrink:0;"></div>
+          <div style="flex:1;display:flex;justify-content:space-between;padding-right:80px;font-size:20px;color:#6B706E;font-variant-numeric:tabular-nums;">
+            <span>0</span><span>10万</span><span>20万</span><span>30万</span>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:10px;text-align:center;font-size:20px;color:#6B706E;">注：单条提问可能同时涉及多类工具集成场景，各系统频次按提及口径独立统计。</div>
+    </div>
+  </div>
+
+  <footer style="margin-top:16px;padding-top:14px;border-top:1px solid #E6E4DC;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;font-size:20px;color:#A8A69E;">
+    <span data-studio-role="brand-name">智研研究院 · research.example.com</span>
+    <span data-studio-role="page-fraction" style="font-variant-numeric:tabular-nums;"><span data-studio-role="page-num">07</span> / 12</span>
+  </footer>
+</section>
+
+<!-- @layout kpi-cards-3 | 三栏核心指标卡片 | 突出展示三大核心量化成果、关键业务指标或三支柱价值 | 容量：3张等高指标卡，每卡1个核心大数字+标题≤10字+说明≤38字+口径标签≤14字 | 图片：无 -->
+<section data-layout="kpi-cards-3" data-label="L08 三栏核心指标卡片" style="width:1920px;height:1080px;position:relative;overflow:hidden;background:#FBFBF8;color:#181A1B;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;box-sizing:border-box;display:flex;flex-direction:column;padding:40px 84px 34px 84px;" data-slide-id="tpl-f62abcaf-5f04-49ee-b68d-aee73b13259e">
+  <header style="display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
+    <span data-studio-role="project-name" style="font-size:20px;font-weight:400;color:#A8A69E;">企业级AI效能研究报告</span>
+    <svg data-studio-role="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Brand Emblem">
+      <path d="M14 2V26M2 14H26M5.5 5.5L22.5 22.5M22.5 5.5L5.5 22.5" stroke="#B8B6AE" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="6" y="6" width="16" height="16" stroke="#B8B6AE" stroke-width="1.5"/>
+    </svg>
+  </header>
+
+  <div style="margin-top:18px;flex-shrink:0;">
+    <div style="font-size:20px;font-weight:600;letter-spacing:0.14em;color:#181A1B;">05 · 成本与时间影响</div>
+    <h1 style="margin:8px 0 0 0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:46px;font-weight:600;line-height:1.22;color:#20808D;">三项核心指标刻画隐性支持带来的效能跃迁</h1>
+    <div data-studio-role="conclusion-bar" style="margin-top:14px;padding:12px 20px;background:#F3F2EC;border-radius:8px;font-size:22px;line-height:1.45;color:#2D3133;">智能助手在工单外围承担了大量高频排障工作，从响应时长、分流规模与单件成本三个维度重塑 IT 经济账。</div>
+  </div>
+
+  <div style="flex:1;min-height:0;margin-top:24px;display:flex;flex-direction:column;gap:24px;">
+    <div style="flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:28px;min-height:0;">
+      <!-- Card 1 -->
+      <div style="background:#F3F2EC;border-radius:14px;padding:20px;display:flex;flex-direction:column;">
+        <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:10px;padding:30px 30px 26px 30px;flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            <div style="font-size:20px;font-weight:600;letter-spacing:0.1em;color:#20808D;">METRIC 01 · 工单分流</div>
+            <div style="margin-top:24px;font-family:'Noto Serif SC','Georgia',serif;font-size:64px;font-weight:600;line-height:1.05;color:#20808D;font-variant-numeric:tabular-nums;">77%</div>
+            <div style="margin-top:16px;font-size:26px;font-weight:700;color:#181A1B;">达到标准工单复杂度</div>
+            <p style="margin:14px 0 0 0;font-size:21px;line-height:1.62;color:#2D3133;">每四条企业技术咨询中，超过三条涉及配置排查、权限异常或脚本修复，具备进入服务台的完整特征。</p>
+          </div>
+          <div style="padding-top:16px;border-top:1px solid #E2E0D8;display:flex;align-items:center;justify-content:space-between;">
+            <span style="padding:6px 14px;background:#E8F3F4;color:#20808D;border-radius:6px;font-size:20px;font-weight:600;">样本占比基准</span>
+            <span style="font-size:20px;color:#6B706E;font-variant-numeric:tabular-nums;">1,190万 件/年</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 2 -->
+      <div style="background:#F3F2EC;border-radius:14px;padding:20px;display:flex;flex-direction:column;">
+        <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:10px;padding:30px 30px 26px 30px;flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            <div style="font-size:20px;font-weight:600;letter-spacing:0.1em;color:#13343B;">METRIC 02 · 响应提速</div>
+            <div style="margin-top:24px;font-family:'Noto Serif SC','Georgia',serif;font-size:64px;font-weight:600;line-height:1.05;color:#13343B;font-variant-numeric:tabular-nums;">56秒</div>
+            <div style="margin-top:16px;font-size:26px;font-weight:700;color:#181A1B;">首轮有效解答停留中位</div>
+            <p style="margin:14px 0 0 0;font-size:21px;line-height:1.62;color:#2D3133;">相比传统 IT 工单小时级排队等待，AI 将常见软件操作与报错定位压缩至分钟内即时闭环。</p>
+          </div>
+          <div style="padding-top:16px;border-top:1px solid #E2E0D8;display:flex;align-items:center;justify-content:space-between;">
+            <span style="padding:6px 14px;background:#E6EAEB;color:#13343B;border-radius:6px;font-size:20px;font-weight:600;">效率释放口径</span>
+            <span style="font-size:20px;color:#6B706E;font-variant-numeric:tabular-nums;">约 1 小时/单</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 3 -->
+      <div style="background:#F3F2EC;border-radius:14px;padding:20px;display:flex;flex-direction:column;">
+        <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:10px;padding:30px 30px 26px 30px;flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            <div style="font-size:20px;font-weight:600;letter-spacing:0.1em;color:#20808D;">METRIC 03 · 复发黏性</div>
+            <div style="margin-top:24px;font-family:'Noto Serif SC','Georgia',serif;font-size:64px;font-weight:600;line-height:1.05;color:#20808D;font-variant-numeric:tabular-nums;">74%</div>
+            <div style="margin-top:16px;font-size:26px;font-weight:700;color:#181A1B;">提问者 30 天内再次求助</div>
+            <p style="margin:14px 0 0 0;font-size:21px;line-height:1.62;color:#2D3133;">技术摩擦并非偶发事件，而是伴随高频工具升级与跨部门协作持续浮现的结构性支持需求。</p>
+          </div>
+          <div style="padding-top:16px;border-top:1px solid #E2E0D8;display:flex;align-items:center;justify-content:space-between;">
+            <span style="padding:6px 14px;background:#E8F3F4;color:#20808D;border-radius:6px;font-size:20px;font-weight:600;">持续需求信号</span>
+            <span style="font-size:20px;color:#6B706E;font-variant-numeric:tabular-nums;">29 个行业验证</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div style="background:#13343B;border-radius:12px;padding:20px 30px;display:flex;align-items:center;gap:22px;flex-shrink:0;">
+      <span style="padding:6px 16px;background:#38B2AC;color:#13343B;border-radius:6px;font-size:20px;font-weight:700;flex-shrink:0;">核心启示</span>
+      <span style="font-size:22px;line-height:1.45;color:#FBFBF8;">仅以工单量衡量 IT 负载会严重低估真实技术支持压力，企业需同步监测 AI 侧自助解决规模与耗时节约。</span>
+    </div>
+  </div>
+
+  <footer style="margin-top:18px;padding-top:14px;border-top:1px solid #E6E4DC;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;font-size:20px;color:#A8A69E;">
+    <span data-studio-role="brand-name">智研研究院 · research.example.com</span>
+    <span data-studio-role="page-fraction" style="font-variant-numeric:tabular-nums;"><span data-studio-role="page-num">08</span> / 12</span>
+  </footer>
+</section>
+
+<!-- @layout cards-2x2 | 四步行动框架矩阵 | 高管行动建议、四维落地方案、战略举措拆解或四象限分析 | 容量：4张2×2行动卡，每卡标题≤14字、说明≤48字、底部标签≤14字 | 图片：无 -->
+<section data-layout="cards-2x2" data-label="L09 四步行动框架矩阵" style="width:1920px;height:1080px;position:relative;overflow:hidden;background:#FBFBF8;color:#181A1B;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;box-sizing:border-box;display:flex;flex-direction:column;padding:40px 84px 34px 84px;" data-slide-id="tpl-af63be8e-98b4-4896-a47d-ce30c3f98b3d">
+  <header style="display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
+    <span data-studio-role="project-name" style="font-size:20px;font-weight:400;color:#A8A69E;">企业级AI效能研究报告</span>
+    <svg data-studio-role="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Brand Emblem">
+      <path d="M14 2V26M2 14H26M5.5 5.5L22.5 22.5M22.5 5.5L5.5 22.5" stroke="#B8B6AE" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="6" y="6" width="16" height="16" stroke="#B8B6AE" stroke-width="1.5"/>
+    </svg>
+  </header>
+
+  <div style="margin-top:18px;flex-shrink:0;">
+    <div style="font-size:20px;font-weight:600;letter-spacing:0.14em;color:#181A1B;">07 · 面向 IT 负责人的行动建议</div>
+    <h1 style="margin:8px 0 0 0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:46px;font-weight:600;line-height:1.22;color:#20808D;">将隐性提问转化为 IT 治理效能的四项举措</h1>
+    <div data-studio-role="conclusion-bar" style="margin-top:14px;padding:12px 20px;background:#F3F2EC;border-radius:8px;font-size:22px;line-height:1.45;color:#2D3133;">围绕遥测接入、ROI 重估、高频文档治理与容量预算四步落地，系统性消除工具可见性盲区。</div>
+  </div>
+
+  <div style="flex:1;min-height:0;margin-top:22px;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:22px;">
+    <!-- Action 01 -->
+    <div style="background:#F3F2EC;border-radius:14px;padding:16px;display:flex;flex-direction:column;">
+      <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:10px;padding:24px 28px;flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;">
+            <div style="display:flex;align-items:baseline;gap:14px;">
+              <span style="font-family:'Noto Serif SC','Georgia',serif;font-size:36px;font-weight:600;color:#20808D;line-height:1;">01</span>
+              <span style="font-size:25px;font-weight:700;color:#181A1B;">将 AI 提问日志纳入 IT 遥测</span>
+            </div>
+            <span style="padding:5px 14px;background:#E8F3F4;color:#20808D;border-radius:6px;font-size:20px;font-weight:600;flex-shrink:0;">即时启动</span>
+          </div>
+          <p style="margin:14px 0 0 0;font-size:21px;line-height:1.58;color:#2D3133;">把匿名化聚合后的员工高频提问接入服务管理流程，实时识别工具短板、文档缺失与入职培训断点。</p>
+        </div>
+        <div style="padding-top:12px;border-top:1px solid #E2E0D8;font-size:20px;font-weight:600;color:#20808D;">预期成效：补齐工单系统之外的 75% 需求盲区</div>
+      </div>
+    </div>
+
+    <!-- Action 02 -->
+    <div style="background:#F3F2EC;border-radius:14px;padding:16px;display:flex;flex-direction:column;">
+      <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:10px;padding:24px 28px;flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;">
+            <div style="display:flex;align-items:baseline;gap:14px;">
+              <span style="font-family:'Noto Serif SC','Georgia',serif;font-size:36px;font-weight:600;color:#20808D;line-height:1;">02</span>
+              <span style="font-size:25px;font-weight:700;color:#181A1B;">重新校准软件采购 ROI 模型</span>
+            </div>
+            <span style="padding:5px 14px;background:#E8F3F4;color:#20808D;border-radius:6px;font-size:20px;font-weight:600;flex-shrink:0;">财务协同</span>
+          </div>
+          <p style="margin:14px 0 0 0;font-size:21px;line-height:1.58;color:#2D3133;">采购与 IT 财务团队在复盘平台投入产出时，应将未进队列的隐性自助支持成本与效率节约一并计入。</p>
+        </div>
+        <div style="padding-top:12px;border-top:1px solid #E2E0D8;font-size:20px;font-weight:600;color:#20808D;">预期成效：还原核心平台真实全生命周期回报</div>
+      </div>
+    </div>
+
+    <!-- Action 03 -->
+    <div style="background:#F3F2EC;border-radius:14px;padding:16px;display:flex;flex-direction:column;">
+      <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:10px;padding:24px 28px;flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;">
+            <div style="display:flex;align-items:baseline;gap:14px;">
+              <span style="font-family:'Noto Serif SC','Georgia',serif;font-size:36px;font-weight:600;color:#20808D;line-height:1;">03</span>
+              <span style="font-size:25px;font-weight:700;color:#181A1B;">优先治理高复发系统知识库</span>
+            </div>
+            <span style="padding:5px 14px;background:#E8F3F4;color:#20808D;border-radius:6px;font-size:20px;font-weight:600;flex-shrink:0;">重点突破</span>
+          </div>
+          <p style="margin:14px 0 0 0;font-size:21px;line-height:1.58;color:#2D3133;">针对数据平台与协同套件等头部高频摩擦工具，定向升级内部操作指南、新手引导与内嵌式排障提示。</p>
+        </div>
+        <div style="padding-top:12px;border-top:1px solid #E2E0D8;font-size:20px;font-weight:600;color:#20808D;">预期成效：定向压缩头部系统重复咨询量</div>
+      </div>
+    </div>
+
+    <!-- Action 04 -->
+    <div style="background:#F3F2EC;border-radius:14px;padding:16px;display:flex;flex-direction:column;">
+      <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:10px;padding:24px 28px;flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;">
+            <div style="display:flex;align-items:baseline;gap:14px;">
+              <span style="font-family:'Noto Serif SC','Georgia',serif;font-size:36px;font-weight:600;color:#20808D;line-height:1;">04</span>
+              <span style="font-size:25px;font-weight:700;color:#181A1B;">面向不可见需求规划人力预算</span>
+            </div>
+            <span style="padding:5px 14px;background:#E8F3F4;color:#20808D;border-radius:6px;font-size:20px;font-weight:600;flex-shrink:0;">年度规划</span>
+          </div>
+          <p style="margin:14px 0 0 0;font-size:21px;line-height:1.58;color:#2D3133;">把 AI 查询量引入 IT 容量与供应商合同测算，使支持团队编制与软件续约决策匹配组织真实承载压力。</p>
+        </div>
+        <div style="padding-top:12px;border-top:1px solid #E2E0D8;font-size:20px;font-weight:600;color:#20808D;">预期成效：建立前瞻式 IT 资源弹性配置机制</div>
+      </div>
+    </div>
+  </div>
+
+  <footer style="margin-top:18px;padding-top:14px;border-top:1px solid #E6E4DC;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;font-size:20px;color:#A8A69E;">
+    <span data-studio-role="brand-name">智研研究院 · research.example.com</span>
+    <span data-studio-role="page-fraction" style="font-variant-numeric:tabular-nums;"><span data-studio-role="page-num">09</span> / 12</span>
+  </footer>
+</section>
+
+<!-- @layout comparison-split | 双栏显隐价值对比 | 传统方案与创新方案对比、改造前后差异、ROI测算视角对照 | 容量：左右各3条对比项，每条标题≤10字、说明≤32字，底部3组量化跃迁值 | 图片：无 -->
+<section data-layout="comparison-split" data-label="L10 双栏显隐价值对比" style="width:1920px;height:1080px;position:relative;overflow:hidden;background:#FBFBF8;color:#181A1B;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;box-sizing:border-box;display:flex;flex-direction:column;padding:40px 84px 34px 84px;" data-slide-id="tpl-44ab10c1-b061-4008-95d3-68fc5093d080">
+  <header style="display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
+    <span data-studio-role="project-name" style="font-size:20px;font-weight:400;color:#A8A69E;">企业级AI效能研究报告</span>
+    <svg data-studio-role="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Brand Emblem">
+      <path d="M14 2V26M2 14H26M5.5 5.5L22.5 22.5M22.5 5.5L5.5 22.5" stroke="#B8B6AE" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="6" y="6" width="16" height="16" stroke="#B8B6AE" stroke-width="1.5"/>
+    </svg>
+  </header>
+
+  <div style="margin-top:18px;flex-shrink:0;">
+    <div style="font-size:20px;font-weight:600;letter-spacing:0.14em;color:#181A1B;">04 · ROI 评估范式重构</div>
+    <h1 style="margin:8px 0 0 0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:46px;font-weight:600;line-height:1.22;color:#20808D;">传统显性核算与 AI 隐性效能视角深度对比</h1>
+    <div data-studio-role="conclusion-bar" style="margin-top:14px;padding:12px 20px;background:#F3F2EC;border-radius:8px;font-size:22px;line-height:1.45;color:#2D3133;">将工单队列之外的自助排障纳入测算后，企业核心软件平台的真实三年投资回报率呈现倍增跃迁。</div>
+  </div>
+
+  <div style="flex:1;min-height:0;margin-top:22px;display:flex;flex-direction:column;gap:20px;">
+    <div style="flex:1;display:grid;grid-template-columns:1fr 76px 1fr;align-items:stretch;min-height:0;">
+      <!-- Left Column: Traditional -->
+      <div style="background:#F3F2EC;border-radius:14px;padding:20px;display:flex;flex-direction:column;">
+        <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:10px;padding:26px 30px;flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:14px;border-bottom:1px solid #E2E0D8;">
+            <span style="font-family:'Noto Serif SC','Songti SC','Georgia',serif;font-size:28px;font-weight:600;color:#2D3133;">传统显性工单视角</span>
+            <span style="padding:5px 14px;background:#E8E6DE;color:#6B706E;border-radius:6px;font-size:20px;font-weight:600;">仅见冰山一角</span>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:18px;margin-top:16px;flex:1;justify-content:center;">
+            <div style="padding-bottom:16px;border-bottom:1px solid #E6E4DC;">
+              <div style="font-size:22px;font-weight:700;color:#181A1B;">数据来源单一：仅统计服务台工单</div>
+              <div style="margin-top:6px;font-size:20px;line-height:1.5;color:#6B706E;">大量未提交工单的轻量报错与自助排查完全游离于报表之外。</div>
+            </div>
+            <div style="padding-bottom:16px;border-bottom:1px solid #E6E4DC;">
+              <div style="font-size:22px;font-weight:700;color:#181A1B;">成本归因滞后：忽视员工隐性耗时</div>
+              <div style="margin-top:6px;font-size:20px;line-height:1.5;color:#6B706E;">员工因工具配置受阻造成的生产力损耗被默认吸收，难以量化。</div>
+            </div>
+            <div>
+              <div style="font-size:22px;font-weight:700;color:#181A1B;">ROI 评估失真：低估平台真实收益</div>
+              <div style="margin-top:6px;font-size:20px;line-height:1.5;color:#6B706E;">传统模型按既定工单削减比例测算，无法反映高频自助提效。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Center Transition Arrow (Standalone Grid Child) -->
+      <div style="display:flex;align-items:center;justify-content:center;">
+        <div style="width:52px;height:52px;border-radius:50%;background:#E8F3F4;border:1.5px solid #20808D;display:flex;align-items:center;justify-content:center;">
+          <svg width="26" height="26" viewBox="0 0 26 26" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M5 13H21M21 13L14.5 6.5M21 13L14.5 19.5" stroke="#20808D" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Right Column: AI Holistic -->
+      <div style="background:#E8F3F4;border-radius:14px;padding:20px;display:flex;flex-direction:column;">
+        <div style="background:#FBFBF8;border:1.5px solid #20808D;border-radius:10px;padding:26px 30px;flex:1;display:flex;flex-direction:column;justify-content:space-between;">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:14px;border-bottom:1px solid #D3E5E7;">
+            <span style="font-family:'Noto Serif SC','Songti SC','Georgia',serif;font-size:28px;font-weight:600;color:#20808D;">AI 隐性效能全量视角</span>
+            <span style="padding:5px 14px;background:#20808D;color:#FBFBF8;border-radius:6px;font-size:20px;font-weight:600;">全景价值还原</span>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:18px;margin-top:16px;flex:1;justify-content:center;">
+            <div style="padding-bottom:16px;border-bottom:1px solid #E2ECEE;">
+              <div style="font-size:22px;font-weight:700;color:#13343B;">全量信号捕获：实时映射真实摩擦点</div>
+              <div style="margin-top:6px;font-size:20px;line-height:1.5;color:#2D3133;">聚合全员自然语言排障提问，秒级定位工具短板与文档盲区。</div>
+            </div>
+            <div style="padding-bottom:16px;border-bottom:1px solid #E2ECEE;">
+              <div style="font-size:22px;font-weight:700;color:#13343B;">分钟级分流：消除工单排队与阻塞</div>
+              <div style="margin-top:6px;font-size:20px;line-height:1.5;color:#2D3133;">超四成高频问题单轮即解，释放 IT 专家聚焦高价值架构演进。</div>
+            </div>
+            <div>
+              <div style="font-size:22px;font-weight:700;color:#13343B;">收益重构：三年 ROI 跃升超 150 个百分点</div>
+              <div style="margin-top:6px;font-size:20px;line-height:1.5;color:#2D3133;">按标准单均成本回填模型，核心数据与协同工具回报大幅上修。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Quantified Uplift Strip -->
+    <div style="background:#F3F2EC;border-radius:12px;padding:16px 28px;display:grid;grid-template-columns:repeat(3,1fr);gap:24px;flex-shrink:0;">
+      <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:8px;padding:12px 22px;display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:20px;font-weight:600;color:#2D3133;">协同沟通平台 ROI</span>
+        <span style="font-size:22px;font-weight:700;color:#20808D;font-variant-numeric:tabular-nums;">325% → 500%+</span>
+      </div>
+      <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:8px;padding:12px 22px;display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:20px;font-weight:600;color:#2D3133;">云原生数据平台 ROI</span>
+        <span style="font-size:22px;font-weight:700;color:#20808D;font-variant-numeric:tabular-nums;">417% → 600%+</span>
+      </div>
+      <div style="background:#F7F6F1;border:1px solid #DCDAD1;border-radius:8px;padding:12px 22px;display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:20px;font-weight:600;color:#2D3133;">智能数仓平台 ROI</span>
+        <span style="font-size:22px;font-weight:700;color:#20808D;font-variant-numeric:tabular-nums;">354% → 550%+</span>
+      </div>
+    </div>
+  </div>
+
+  <footer style="margin-top:18px;padding-top:14px;border-top:1px solid #E6E4DC;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;font-size:20px;color:#A8A69E;">
+    <span data-studio-role="brand-name">智研研究院 · research.example.com</span>
+    <span data-studio-role="page-fraction" style="font-variant-numeric:tabular-nums;"><span data-studio-role="page-num">10</span> / 12</span>
+  </footer>
+</section>
+
+<!-- @layout data-table | 智库数据矩阵表 | 多维度基准对比、分场景ROI测算表、成本与指标明细矩阵 | 容量：5列×5行表格，每格内容≤12字，底部2条学术脚注各≤38字 | 图片：无 -->
+<section data-layout="data-table" data-label="L11 智库数据矩阵表" style="width:1920px;height:1080px;position:relative;overflow:hidden;background:#FBFBF8;color:#181A1B;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;box-sizing:border-box;display:flex;flex-direction:column;padding:40px 84px 34px 84px;" data-slide-id="tpl-091baa0d-6b2b-4b25-98df-fe39774bc4b1">
+  <header style="display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
+    <span data-studio-role="project-name" style="font-size:20px;font-weight:400;color:#A8A69E;">企业级AI效能研究报告</span>
+    <svg data-studio-role="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Brand Emblem">
+      <path d="M14 2V26M2 14H26M5.5 5.5L22.5 22.5M22.5 5.5L5.5 22.5" stroke="#B8B6AE" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="6" y="6" width="16" height="16" stroke="#B8B6AE" stroke-width="1.5"/>
+    </svg>
+  </header>
+
+  <div style="margin-top:18px;flex-shrink:0;">
+    <div style="font-size:20px;font-weight:600;letter-spacing:0.14em;color:#181A1B;">APPENDIX · 分场景测算基准</div>
+    <h1 style="margin:8px 0 0 0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:46px;font-weight:600;line-height:1.22;color:#20808D;">主流企业平台隐性支持收益与 ROI 修正矩阵</h1>
+    <div data-studio-role="conclusion-bar" style="margin-top:14px;padding:12px 20px;background:#F3F2EC;border-radius:8px;font-size:22px;line-height:1.45;color:#2D3133;">按统一保守分流率与单均成本基准测算，五类高频核心系统均展现出显著的三年净现值增厚空间。</div>
+  </div>
+
+  <div style="flex:1;min-height:0;margin-top:22px;display:flex;flex-direction:column;justify-content:space-between;">
+    <div style="background:#F3F2EC;border-radius:14px;padding:22px 26px;">
+      <table style="width:100%;border-collapse:collapse;background:#FBFBF8;border:1px solid #DCDAD1;font-variant-numeric:tabular-nums;">
+        <thead>
+          <tr style="background:#13343B;color:#FBFBF8;">
+            <th style="padding:18px 24px;text-align:left;font-size:21px;font-weight:600;border-bottom:2px solid #20808D;">企业系统类别</th>
+            <th style="padding:18px 24px;text-align:right;font-size:21px;font-weight:600;border-bottom:2px solid #20808D;">30天复发率</th>
+            <th style="padding:18px 24px;text-align:right;font-size:21px;font-weight:600;border-bottom:2px solid #20808D;">基准三年 ROI</th>
+            <th style="padding:18px 24px;text-align:right;font-size:21px;font-weight:600;border-bottom:2px solid #20808D;">新增年均分流</th>
+            <th style="padding:18px 24px;text-align:right;font-size:21px;font-weight:600;border-bottom:2px solid #20808D;background:#20808D;">修正后三年 ROI</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr style="border-bottom:1px solid #E2E0D8;">
+            <td style="padding:18px 24px;font-size:21px;font-weight:700;color:#181A1B;">云原生数据平台</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#2D3133;">74.2%</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#6B706E;">417%</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#2D3133;">3.6万 件</td>
+            <td style="padding:18px 24px;text-align:right;font-size:22px;font-weight:700;color:#20808D;background:#EDF6F7;">600%+</td>
+          </tr>
+          <tr style="border-bottom:1px solid #E2E0D8;background:#F7F6F1;">
+            <td style="padding:18px 24px;font-size:21px;font-weight:700;color:#181A1B;">智能云数仓平台</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#2D3133;">60.5%</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#6B706E;">354%</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#2D3133;">2.8万 件</td>
+            <td style="padding:18px 24px;text-align:right;font-size:22px;font-weight:700;color:#20808D;background:#E5F1F3;">550%+</td>
+          </tr>
+          <tr style="border-bottom:1px solid #E2E0D8;">
+            <td style="padding:18px 24px;font-size:21px;font-weight:700;color:#181A1B;">企业协同办公套件</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#2D3133;">68.1%</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#6B706E;">325%</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#2D3133;">3.9万 件</td>
+            <td style="padding:18px 24px;text-align:right;font-size:22px;font-weight:700;color:#20808D;background:#EDF6F7;">500%+</td>
+          </tr>
+          <tr style="border-bottom:1px solid #E2E0D8;background:#F7F6F1;">
+            <td style="padding:18px 24px;font-size:21px;font-weight:700;color:#181A1B;">云基础设施与安全</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#2D3133;">64.8%</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#6B706E;">280%</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#2D3133;">2.4万 件</td>
+            <td style="padding:18px 24px;text-align:right;font-size:22px;font-weight:700;color:#20808D;background:#E5F1F3;">430%+</td>
+          </tr>
+          <tr>
+            <td style="padding:18px 24px;font-size:21px;font-weight:700;color:#181A1B;">核心业务 ERP 系统</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#2D3133;">57.3%</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#6B706E;">240%</td>
+            <td style="padding:18px 24px;text-align:right;font-size:21px;color:#2D3133;">1.6万 件</td>
+            <td style="padding:18px 24px;text-align:right;font-size:22px;font-weight:700;color:#20808D;background:#EDF6F7;">365%+</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div style="padding-top:16px;">
+      <div style="width:160px;height:1.5px;background:#B8B6AE;margin-bottom:12px;"></div>
+      <div style="font-size:20px;line-height:1.55;color:#6B706E;">1. 测算基于万人级综合企业模型，假设技术类提问占比 18%、有效分流系数 50%，并采用保守单均成本基准。</div>
+      <div style="margin-top:4px;font-size:20px;line-height:1.55;color:#6B706E;">2. 数据口径来源：智研研究院《企业级 AI 效能基准研究（2026）》，各平台数值已做去敏与标准化区间对齐。</div>
+    </div>
+  </div>
+
+  <footer style="margin-top:18px;padding-top:14px;border-top:1px solid #E6E4DC;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;font-size:20px;color:#A8A69E;">
+    <span data-studio-role="brand-name">智研研究院 · research.example.com</span>
+    <span data-studio-role="page-fraction" style="font-variant-numeric:tabular-nums;"><span data-studio-role="page-num">11</span> / 12</span>
+  </footer>
+</section>
+
+<!-- @layout closing | 核心结论与致谢尾页 | 汇报总结收束、核心主张回顾与机构致谢尾页 | 容量：左栏结语标题≤16字+3条主张每条≤28字，右栏机构简介≤65字+2项数据+联系方式 | 图片：无 -->
+<section data-layout="closing" data-label="L12 核心结论与致谢尾页" style="width:1920px;height:1080px;position:relative;overflow:hidden;background:#FBFBF8;color:#181A1B;font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;box-sizing:border-box;display:flex;flex-direction:column;padding:42px 84px 36px 84px;" data-slide-id="tpl-08c980a9-8694-4836-8108-024ec6700b70">
+  <header style="display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
+    <span data-studio-role="project-name" style="font-size:20px;font-weight:400;color:#A8A69E;">企业级AI效能研究报告</span>
+    <svg data-studio-role="brand-logo" width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Brand Emblem">
+      <path d="M14 2V26M2 14H26M5.5 5.5L22.5 22.5M22.5 5.5L5.5 22.5" stroke="#B8B6AE" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="6" y="6" width="16" height="16" stroke="#B8B6AE" stroke-width="1.5"/>
+    </svg>
+  </header>
+
+  <div style="flex:1;min-height:0;margin-top:30px;display:grid;grid-template-columns:56fr 44fr;gap:56px;align-items:stretch;">
+    <!-- Left Column: Conclusion & Closing -->
+    <div style="display:flex;flex-direction:column;justify-content:center;padding-right:12px;">
+      <div style="font-size:20px;font-weight:600;letter-spacing:0.18em;color:#181A1B;">CONCLUSION · 核心结论</div>
+      <h1 style="margin:14px 0 0 0;font-family:'Noto Serif SC','Songti SC','STSong','Georgia',serif;font-size:56px;font-weight:600;line-height:1.2;color:#20808D;letter-spacing:-0.01em;">把企业 AI 提问数据<br/>视为第一手 IT 情报</h1>
+      <div style="width:68px;height:3px;background:#20808D;margin-top:26px;"></div>
+
+      <div style="margin-top:30px;display:flex;flex-direction:column;">
+        <div style="display:flex;align-items:flex-start;gap:18px;padding:18px 0;border-bottom:1px solid #E6E4DC;">
+          <div style="width:36px;height:36px;border-radius:50%;background:#20808D;color:#FBFBF8;font-size:20px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:2px;">01</div>
+          <div>
+            <div style="font-size:22px;font-weight:700;color:#181A1B;">显性化隐性支持需求</div>
+            <div style="margin-top:4px;font-size:21px;line-height:1.52;color:#2D3133;">AI 助手已成为并行运转的 IT 一线服务台，承载着持续稳定的排障流量。</div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:flex-start;gap:18px;padding:18px 0;border-bottom:1px solid #E6E4DC;">
+          <div style="width:36px;height:36px;border-radius:50%;background:#38B2AC;color:#FBFBF8;font-size:20px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:2px;">02</div>
+          <div>
+            <div style="font-size:22px;font-weight:700;color:#181A1B;">以真实摩擦指导工具投资</div>
+            <div style="margin-top:4px;font-size:21px;line-height:1.52;color:#2D3133;">聚焦头部高复发系统优化文档与流程，撬动最高边际生产力回报。</div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:flex-start;gap:18px;padding:18px 0 4px 0;">
+          <div style="width:36px;height:36px;border-radius:50%;background:#13343B;color:#FBFBF8;font-size:20px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:2px;">03</div>
+          <div>
+            <div style="font-size:22px;font-weight:700;color:#181A1B;">精准度决定价值兑现上限</div>
+            <div style="margin-top:4px;font-size:21px;line-height:1.52;color:#2D3133;">构建高可信、可溯源的企业级智能问答底座，是放大节约规模的关键。</div>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:44px;font-family:'Noto Serif SC','Songti SC','Georgia',serif;font-size:28px;font-weight:600;color:#13343B;">感谢聆听 · 欢迎交流探讨</div>
+    </div>
+
+    <!-- Right Column: About Brand Card -->
+    <div style="background:#13343B;border-radius:16px;padding:48px 46px;color:#FBFBF8;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden;">
+      <div style="position:absolute;bottom:-120px;right:-100px;width:360px;height:360px;border-radius:50%;background:radial-gradient(circle,rgba(56,178,172,0.18) 0%,rgba(19,52,59,0) 70%);pointer-events:none;"></div>
+
+      <div style="position:relative;z-index:1;">
+        <div style="display:flex;align-items:center;gap:16px;">
+          <svg width="42" height="42" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Brand Emblem">
+            <path d="M14 2V26M2 14H26M5.5 5.5L22.5 22.5M22.5 5.5L5.5 22.5" stroke="#38B2AC" stroke-width="1.6" stroke-linecap="round"/>
+            <rect x="6" y="6" width="16" height="16" stroke="#38B2AC" stroke-width="1.6"/>
+          </svg>
+          <span style="font-family:'Noto Serif SC','Songti SC','Georgia',serif;font-size:32px;font-weight:600;color:#FBFBF8;">关于智研研究院</span>
+        </div>
+
+        <p style="margin:28px 0 0 0;font-size:21px;line-height:1.68;color:#D6E6E8;">智研研究院专注于企业级人工智能经济效益、数字化架构演进与组织生产力基准研究，致力于以严谨的实证数据与可落地的分析框架，助力技术与业务决策者洞察长期价值。</p>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;position:relative;z-index:1;">
+        <div style="background:rgba(255,255,255,0.06);border:1px solid rgba(191,224,228,0.2);border-radius:10px;padding:20px 22px;">
+          <div style="font-family:'Noto Serif SC','Georgia',serif;font-size:36px;font-weight:600;color:#38B2AC;line-height:1.1;font-variant-numeric:tabular-nums;">15亿+</div>
+          <div style="margin-top:8px;font-size:20px;color:#CFE2E4;">月度覆盖分析请求</div>
+        </div>
+        <div style="background:rgba(255,255,255,0.06);border:1px solid rgba(191,224,228,0.2);border-radius:10px;padding:20px 22px;">
+          <div style="font-family:'Noto Serif SC','Georgia',serif;font-size:36px;font-weight:600;color:#38B2AC;line-height:1.1;font-variant-numeric:tabular-nums;">29大</div>
+          <div style="margin-top:8px;font-size:20px;color:#CFE2E4;">持续追踪垂直行业</div>
+        </div>
+      </div>
+
+      <div style="padding-top:24px;border-top:1px solid rgba(191,224,228,0.22);position:relative;z-index:1;">
+        <div style="font-size:20px;color:#8AB3B8;">获取完整白皮书、安全合规与集成架构文档</div>
+        <div style="margin-top:8px;font-size:24px;font-weight:600;color:#FBFBF8;letter-spacing:0.02em;">research.example.com</div>
+      </div>
+    </div>
+  </div>
+
+  <footer style="margin-top:24px;padding-top:14px;border-top:1px solid #E6E4DC;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;font-size:20px;color:#A8A69E;">
+    <span data-studio-role="brand-name">智研研究院 · research.example.com</span>
+    <span data-studio-role="page-fraction" style="font-variant-numeric:tabular-nums;"><span data-studio-role="page-num">12</span> / 12</span>
+  </footer>
+</section>
+
+</deck-stage>
+<script src="../runtime/deck-stage.js"></script>
+<script src="../runtime/image-slot.js"></script>
+</body>
+</html>

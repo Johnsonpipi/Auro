@@ -1,0 +1,1002 @@
+import * as crypto from 'crypto';
+import { BrowserWindow, session } from 'electron';
+import { readFile, rename, rm, stat, writeFile } from 'fs/promises';
+import * as path from 'path';
+import { checkSampleResidue, runtimeDir, translateCheckWhy } from './ppt-styles';
+import {
+  type DeckExportData,
+  matte,
+  PATCH_SCALE,
+  type PatchShot,
+  type PptxExportResult,
+  TEXT_MODEL,
+  writeDeckPptxFile,
+  type WritePptxOptions,
+} from './studio-pptx-export';
+import { studioDeckHtmlPath } from './studio-store';
+import {
+  DESIGN_PREVIEW_PARTITION,
+  isAllowedStudioReferrer,
+  openDesignPreview,
+  resolveStudioUrlToFilePath,
+  serveStudioMediaFile,
+  STUDIO_SCHEME,
+  studioResponseHeaders,
+} from './studio-protocol';
+import { DeckCheckIssue, DeckCheckReport, StudioDesignSource } from './types';
+
+export interface MeasuredSlotSize {
+  w: number;
+  h: number;
+  fit: string;
+}
+
+export interface DeckInspectionResult {
+  report: DeckCheckReport;
+  slotSizes: Record<string, MeasuredSlotSize>;
+}
+
+interface RawDeckChecksOutput {
+  total: number;
+  problems: DeckCheckIssue[];
+  warnings: DeckCheckIssue[];
+  texts: { slide: number; label: string; texts: string[] }[];
+}
+
+let cachedChecksScript: string | null = null;
+let cachedDeckExportScript: string | null = null;
+
+async function getDeckChecksScript(): Promise<string> {
+  if (cachedChecksScript) return cachedChecksScript;
+  cachedChecksScript = await readFile(path.join(runtimeDir(), 'deck_checks.js'), 'utf8');
+  return cachedChecksScript;
+}
+
+async function getDeckExportScript(): Promise<string> {
+  if (cachedDeckExportScript) return cachedDeckExportScript;
+  cachedDeckExportScript = await readFile(path.join(runtimeDir(), 'deck_export.js'), 'utf8');
+  return cachedDeckExportScript;
+}
+
+const DEFAULT_DECK_WINDOW_TIMEOUT_MS = 120_000;
+const MAX_DECK_EXPORT_TIMEOUT_MS = 600_000;
+const DEFAULT_DESIGN_PREVIEW_TIMEOUT_MS = 30_000;
+const LOAD_URL_TIMEOUT_MS = 6_000;
+const GOOGLE_FONTS_OFFLINE_TTL_MS = 10 * 60_000;
+const INSPECTOR_PARTITION = 'studio-inspector';
+const INSPECTOR_MEDIA_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.ogv']);
+
+let googleFontsOfflineUntilMs = 0;
+let inspectorSessionInitialized = false;
+const inspectorStudioByWebContentsId = new Map<number, string>();
+
+export function isAllowedInspectorRequestUrl(
+  rawUrl: string,
+  googleFontsOffline = false,
+  allowedStudioId?: string,
+): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol === `${STUDIO_SCHEME}:`) {
+      if (allowedStudioId && u.hostname.toLowerCase() === 'project') {
+        const segs = u.pathname.split('/').filter(Boolean).map((seg) => {
+          try {
+            return decodeURIComponent(seg);
+          } catch {
+            return seg;
+          }
+        });
+        if (segs[0] !== allowedStudioId) return false;
+        if (segs[1] === 'synced') return false;
+      }
+      return true;
+    }
+    if (
+      u.protocol === 'data:' ||
+      u.protocol === 'blob:' ||
+      u.protocol === 'about:' ||
+      u.protocol === 'devtools:'
+    ) {
+      return true;
+    }
+    if (
+      !googleFontsOffline &&
+      u.protocol === 'https:' &&
+      (u.hostname === 'fonts.googleapis.com' || u.hostname === 'fonts.gstatic.com')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function computeExportTimeoutMs(slideCount?: number, explicitTimeoutMs?: number): number {
+  if (typeof explicitTimeoutMs === 'number' && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
+    return explicitTimeoutMs;
+  }
+  const count = typeof slideCount === 'number' && Number.isFinite(slideCount) && slideCount > 0 ? slideCount : 0;
+  return Math.max(DEFAULT_DECK_WINDOW_TIMEOUT_MS, Math.min(MAX_DECK_EXPORT_TIMEOUT_MS, 60_000 + count * 8_000));
+}
+
+function ensureInspectorSession(): void {
+  if (inspectorSessionInitialized) return;
+  inspectorSessionInitialized = true;
+  const sess = session.fromPartition(INSPECTOR_PARTITION);
+  sess.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
+  sess.setPermissionCheckHandler(() => false);
+  sess.on('will-download', (event) => event.preventDefault());
+  sess.protocol.handle(STUDIO_SCHEME, async (request) => {
+    try {
+      const targetUrl = new URL(request.url);
+      const rawReferrer =
+        (typeof request.referrer === 'string' && request.referrer.trim()) ||
+        (request.headers.get('referer') || request.headers.get('referrer') || '').trim();
+      if (!isAllowedStudioReferrer(targetUrl, rawReferrer)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const filePath = resolveStudioUrlToFilePath(request.url);
+      if (!filePath) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const st = await stat(filePath).catch(() => null);
+      if (!st?.isFile()) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      if (INSPECTOR_MEDIA_EXTS.has(ext)) {
+        return await serveStudioMediaFile(filePath, request);
+      }
+      const bytes = await readFile(filePath);
+      return new Response(new Uint8Array(bytes), {
+        status: 200,
+        headers: studioResponseHeaders(ext),
+      });
+    } catch (err) {
+      console.error('[html-deck-inspector] protocol error:', request.url, err);
+      return new Response('Internal Error', { status: 500 });
+    }
+  });
+  // Default-deny network allowlist on the isolated inspector partition (matching DESIGN_PREVIEW_PARTITION):
+  // permit studio:// (scoped to the active inspected project), data:, blob:, about:, and (when online) Google Fonts only.
+  sess.webRequest.onBeforeRequest((details, callback) => {
+    const allowedStudioId =
+      typeof details.webContentsId === 'number'
+        ? inspectorStudioByWebContentsId.get(details.webContentsId)
+        : undefined;
+    const allowed = isAllowedInspectorRequestUrl(
+      details.url,
+      Date.now() < googleFontsOfflineUntilMs,
+      allowedStudioId,
+    );
+    callback({ cancel: !allowed });
+  });
+}
+
+export interface HiddenWindowOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface InspectDeckOptions extends HiddenWindowOptions {
+  /** Optional 1-based visible slide numbers to inspect in deck_checks.js (skips untouched slides). */
+  onlyVisibleSlides?: number[];
+  /** Skip sample-text residue checks (used for template authoring projects whose copy is intentionally sample text). */
+  skipResidue?: boolean;
+}
+
+function attachHiddenWindowGuards(win: BrowserWindow): void {
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.webContents.on('will-attach-webview', (event) => event.preventDefault());
+}
+
+function destroyHiddenWindow(win: BrowserWindow): void {
+  try {
+    if (!win.isDestroyed() && win.webContents.debugger.isAttached()) {
+      win.webContents.debugger.detach();
+    }
+  } catch {}
+  try {
+    if (!win.isDestroyed()) {
+      win.destroy();
+    }
+  } catch {}
+}
+
+async function loadUrlWithTimeout(win: BrowserWindow, url: string, timeoutMs = LOAD_URL_TIMEOUT_MS): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const loadPromise = win.loadURL(url);
+  // Prevent unhandledRejection if the timeout wins the race and win.destroy() rejects loadURL().
+  void loadPromise.catch(() => {});
+  try {
+    await Promise.race([
+      loadPromise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function runWithWindowDeadline<T>(
+  win: BrowserWindow,
+  timeoutMs: number,
+  timeoutLabel: string,
+  signal: AbortSignal | undefined,
+  work: (effectiveSignal: AbortSignal) => Promise<T>,
+  onTeardown?: () => void,
+): Promise<T> {
+  if (signal?.aborted) {
+    onTeardown?.();
+    destroyHiddenWindow(win);
+    throw new Error('操作已取消');
+  }
+
+  const deadlineCtrl = new AbortController();
+  let overallTimer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+
+  const deadlinePromise = new Promise<never>((_resolve, reject) => {
+    overallTimer = setTimeout(() => {
+      if (!deadlineCtrl.signal.aborted) deadlineCtrl.abort(new Error(timeoutLabel));
+      onTeardown?.();
+      destroyHiddenWindow(win);
+      reject(new Error(timeoutLabel));
+    }, timeoutMs);
+
+    if (signal) {
+      onAbort = () => {
+        if (overallTimer !== undefined) clearTimeout(overallTimer);
+        if (!deadlineCtrl.signal.aborted) deadlineCtrl.abort(new Error('操作已取消'));
+        onTeardown?.();
+        destroyHiddenWindow(win);
+        reject(new Error('操作已取消'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+
+  const effectiveSignal = signal ? AbortSignal.any([signal, deadlineCtrl.signal]) : deadlineCtrl.signal;
+  const workPromise = work(effectiveSignal);
+  // Prevent unhandledRejection when deadlinePromise wins and destroying the window rejects work().
+  void workPromise.catch(() => {});
+
+  try {
+    return await Promise.race([workPromise, deadlinePromise]);
+  } finally {
+    if (overallTimer !== undefined) clearTimeout(overallTimer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+    onTeardown?.();
+    destroyHiddenWindow(win);
+  }
+}
+
+async function withHiddenDeckWindow<T>(
+  studioId: string,
+  fn: (win: BrowserWindow, effectiveSignal: AbortSignal) => Promise<T>,
+  opts?: HiddenWindowOptions,
+): Promise<T> {
+  if (opts?.signal?.aborted) {
+    throw new Error('操作已取消');
+  }
+  ensureInspectorSession();
+  const win = new BrowserWindow({
+    width: 1920,
+    height: 1080,
+    show: false,
+    enableLargerThanScreen: true,
+    webPreferences: {
+      partition: INSPECTOR_PARTITION,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  const wcId = win.webContents.id;
+  inspectorStudioByWebContentsId.set(wcId, studioId);
+  win.once('closed', () => {
+    inspectorStudioByWebContentsId.delete(wcId);
+  });
+
+  try {
+    return await runWithWindowDeadline(
+      win,
+      opts?.timeoutMs ?? DEFAULT_DECK_WINDOW_TIMEOUT_MS,
+      '离屏页面渲染超时，已终止任务',
+      opts?.signal,
+      async (effectiveSignal) => {
+      attachHiddenWindowGuards(win);
+      const fontsKnownOffline = Date.now() < googleFontsOfflineUntilMs;
+      const fontsWaitCapMs = fontsKnownOffline ? 150 : 2500;
+      const url = `studio://project/${encodeURIComponent(studioId)}/deck/index.html?mode=preview&inspect=${Date.now()}`;
+      await loadUrlWithTimeout(win, url, LOAD_URL_TIMEOUT_MS);
+      if (effectiveSignal.aborted) throw new Error('操作已取消');
+
+      // Wait for <deck-stage>, fonts (capped so offline environments never stall), and images (capped at 5s).
+      const fontsTimedOut = (await win.webContents.executeJavaScript(
+        `(async () => {
+          const t0 = Date.now();
+          while (!(customElements.get('deck-stage') && document.querySelector('deck-stage > section')) && Date.now() - t0 < 5000) {
+            await new Promise(r => setTimeout(r, 80));
+          }
+          let fontTimedOut = false;
+          if (document.fonts) {
+            const ft0 = Date.now();
+            await Promise.race([
+              document.fonts.ready,
+              new Promise(r => setTimeout(() => { fontTimedOut = true; r(); }, ${fontsWaitCapMs})),
+            ]);
+            if (Date.now() - ft0 >= ${fontsWaitCapMs} - 40 && fontTimedOut) {
+              fontTimedOut = true;
+            }
+          }
+          await new Promise(r => setTimeout(r, 120));
+          const allImgs = () => [
+            ...document.images,
+            ...[...document.querySelectorAll('*')].flatMap(el => el.shadowRoot ? [...el.shadowRoot.querySelectorAll('img')] : []),
+          ];
+          await Promise.race([
+            Promise.all(allImgs().map(i => (i.complete && i.naturalWidth) || !i.getAttribute('src')
+              ? 0
+              : new Promise(r => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }); }))),
+            new Promise(r => setTimeout(r, 5000)),
+          ]);
+          await new Promise(r => setTimeout(r, 160));
+          return fontTimedOut;
+        })()`,
+        true,
+      )) as boolean;
+      if (fontsTimedOut && !fontsKnownOffline) {
+        googleFontsOfflineUntilMs = Date.now() + GOOGLE_FONTS_OFFLINE_TTL_MS;
+      }
+
+      return await fn(win, effectiveSignal);
+    },
+    );
+  } finally {
+    inspectorStudioByWebContentsId.delete(wcId);
+  }
+}
+
+export async function inspectStudioDeck(
+  studioId: string,
+  opts?: InspectDeckOptions,
+): Promise<DeckInspectionResult> {
+  const [checksSrc, deckHtml] = await Promise.all([
+    getDeckChecksScript(),
+    readFile(studioDeckHtmlPath(studioId), 'utf8'),
+  ]);
+  const checkOptsJson = JSON.stringify(
+    opts?.onlyVisibleSlides && opts.onlyVisibleSlides.length > 0
+      ? { onlyVisibleSlides: opts.onlyVisibleSlides }
+      : {},
+  );
+
+  return withHiddenDeckWindow(
+    studioId,
+    async (win) => {
+    const dbg = win.webContents.debugger;
+    try {
+      dbg.attach('1.3');
+      await dbg.sendCommand('Emulation.setDeviceMetricsOverride', {
+        width: 1920,
+        height: 1080,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await dbg.sendCommand('Emulation.setEmulatedMedia', { media: 'print' });
+    } catch (err) {
+      console.warn('[html-deck-inspector] debugger emulation warning:', err);
+    }
+
+    await new Promise((r) => setTimeout(r, 200));
+
+    const { raw, pageTitle, slotSizes } = (await win.webContents.executeJavaScript(
+      `(() => {
+        const raw = (${checksSrc})(${checkOptsJson});
+        const slotSizes = Object.fromEntries(
+          [...document.querySelectorAll('deck-stage > section image-slot')]
+            .filter(e => e.id)
+            .map(e => {
+              const r = e.getBoundingClientRect();
+              return [e.id, { w: Math.round(r.width), h: Math.round(r.height), fit: e.getAttribute('fit') || 'cover' }];
+            })
+        );
+        return { raw, pageTitle: document.title || '', slotSizes };
+      })()`,
+      true,
+    )) as {
+      raw: RawDeckChecksOutput;
+      pageTitle: string;
+      slotSizes: Record<string, MeasuredSlotSize>;
+    };
+
+    const residue = opts?.skipResidue
+      ? { fatal: [] as DeckCheckIssue[], minor: [] as DeckCheckIssue[] }
+      : checkSampleResidue(raw.texts || [], pageTitle, deckHtml);
+    const problems: DeckCheckIssue[] = (raw.problems || []).map((p) => ({
+      ...p,
+      why: translateCheckWhy(p.why),
+    }));
+    const warnings: DeckCheckIssue[] = [
+      ...(raw.warnings || []).map((w) => ({
+        ...w,
+        why: translateCheckWhy(w.why),
+      })),
+      ...residue.minor,
+    ];
+
+    const report: DeckCheckReport = {
+      checkedAt: new Date().toISOString(),
+      total: raw.total || 0,
+      ok: problems.length === 0 && residue.fatal.length === 0,
+      problems,
+      residue: residue.fatal,
+      warnings,
+    };
+
+    return { report, slotSizes };
+    },
+    opts,
+  );
+}
+
+export async function exportStudioDeckPdf(
+  studioId: string,
+  outPdfPath: string,
+  opts?: HiddenWindowOptions & { slideCount?: number },
+): Promise<void> {
+  return withHiddenDeckWindow(
+    studioId,
+    async (win, effectiveSignal) => {
+      if (effectiveSignal.aborted) throw new Error('操作已取消');
+      const pdfBytes = await win.webContents.printToPDF({
+        printBackground: true,
+        preferCSSPageSize: true,
+        displayHeaderFooter: false,
+      });
+      if (effectiveSignal.aborted) throw new Error('操作已取消');
+      const tmp = `${outPdfPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+      try {
+        await writeFile(tmp, pdfBytes);
+        if (effectiveSignal.aborted) throw new Error('操作已取消');
+        await rename(tmp, outPdfPath);
+      } catch (err) {
+        await rm(tmp, { force: true }).catch(() => {});
+        throw err;
+      }
+    },
+    {
+      signal: opts?.signal,
+      timeoutMs: computeExportTimeoutMs(opts?.slideCount, opts?.timeoutMs),
+    },
+  );
+}
+
+// High-fidelity editable PPTX export (ported from solution-ppt):
+// 1. Preloads exact web-font subsets used across all slides in <deck-stage>.
+// 2. Emulates print media (1920x1080 authored coordinates) and runs deck_export.js.
+// 3. Captures complex CSS/SVG patches on #000 and #fff via CDP Page.captureScreenshot at 2x and mattes alpha.
+// 4. Writes pure OOXML PPTX with native editable text/shapes/vector SVG icons/cropped pictures + Speaker Notes.
+export async function exportStudioDeckPptx(
+  studioId: string,
+  outPptxPath: string,
+  opts: WritePptxOptions & HiddenWindowOptions & { fallbackFont?: string } = {},
+): Promise<PptxExportResult> {
+  const exportSrc = await getDeckExportScript();
+  const fallbackFont =
+    opts.fallbackFont || (process.platform === 'win32' ? 'Microsoft YaHei' : 'PingFang SC');
+
+  return withHiddenDeckWindow(
+    studioId,
+    async (win, effectiveSignal) => {
+      if (effectiveSignal.aborted) throw new Error('操作已取消');
+      const dbg = win.webContents.debugger;
+      dbg.attach('1.3');
+      await dbg.sendCommand('Emulation.setDeviceMetricsOverride', {
+        width: 1920,
+        height: 1080,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+
+    // Explicitly request every web-font unicode-range subset used across all slides (including hidden ones),
+    // matching solution-ppt's render.mjs so Noto Sans SC weights (500/700/900) are loaded before measurement.
+    await win.webContents.executeJavaScript(
+      `(async () => {
+        document.documentElement.setAttribute('data-om-exporting', '');
+        const stage = document.querySelector('deck-stage');
+        if (stage) {
+          const combos = new Map();
+          const tw = document.createTreeWalker(stage, NodeFilter.SHOW_TEXT);
+          for (let n; (n = tw.nextNode());) {
+            const t = n.nodeValue && n.nodeValue.trim();
+            if (!t || !n.parentElement) continue;
+            const cs = getComputedStyle(n.parentElement);
+            const key = cs.fontStyle + ' ' + cs.fontWeight + ' 16px ' + cs.fontFamily;
+            combos.set(key, (combos.get(key) || '') + t);
+          }
+          const deadline = Date.now() + 6000;
+          const left = () => Math.max(0, deadline - Date.now());
+          await Promise.race([
+            Promise.all([...combos].map(([font, text]) =>
+              document.fonts.load(font, [...new Set(text)].join('')).catch(() => [])
+            )),
+            new Promise(r => setTimeout(r, left())),
+          ]);
+          await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, left()))]);
+        }
+      })()`,
+      true,
+    );
+
+    await dbg.sendCommand('Emulation.setEmulatedMedia', { media: 'print' });
+    await new Promise((r) => setTimeout(r, 340));
+
+    const data = (await win.webContents.executeJavaScript(
+      `(${exportSrc})(${JSON.stringify({ textModel: TEXT_MODEL, fallbackFont })})`,
+      true,
+    )) as DeckExportData;
+
+    // Pieces PowerPoint cannot represent natively (patterned/layered backgrounds, complex SVGs, filters, etc.):
+    // isolate each piece and shoot once on #000 and once on #fff at 2x, then recover alpha transparency.
+    const shots = new Map<number, PatchShot>();
+    if (data.patches && data.patches.length > 0) {
+      await win.webContents.executeJavaScript(
+        `(() => {
+          const st = document.createElement('style');
+          st.id = 'pptx-cap-style';
+          document.head.appendChild(st);
+          const bd = document.createElement('div');
+          bd.id = 'pptx-cap-backdrop';
+          document.body.appendChild(bd);
+          document.documentElement.classList.add('pptx-cap');
+        })()`,
+        true,
+      );
+
+      const shoot = async (
+        p: DeckExportData['patches'][number],
+        bg: '#000' | '#fff',
+      ): Promise<Buffer> => {
+        const sel = `html.pptx-cap [data-pptx-patch="${p.id}"]`;
+        const css =
+          'html.pptx-cap *{visibility:hidden !important}' +
+          `html.pptx-cap deck-stage>section:not([data-pptx-patch="${p.id}"]){background:none !important;border-color:transparent !important;box-shadow:none !important;outline:none !important}` +
+          `#pptx-cap-backdrop{position:absolute;left:${p.x - 2}px;top:${p.y - 2}px;width:${p.w + 4}px;height:${p.h + 4}px;z-index:-2147483647;background:${bg};visibility:visible !important}` +
+          (p.deep
+            ? `${sel},${sel} *{visibility:visible !important}`
+            : `${sel}{visibility:visible !important;color:transparent !important;-webkit-text-fill-color:transparent !important;text-shadow:none !important}`);
+
+        await win.webContents.executeJavaScript(
+          `(async () => {
+            const st = document.getElementById('pptx-cap-style');
+            if (st) st.textContent = ${JSON.stringify(css)};
+            void document.body.offsetHeight;
+            await Promise.race([
+              new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
+              new Promise(r => setTimeout(r, 90)),
+            ]);
+          })()`,
+          true,
+        );
+
+        const r = (await dbg.sendCommand('Page.captureScreenshot', {
+          format: 'png',
+          captureBeyondViewport: true,
+          clip: {
+            x: p.x,
+            y: p.y,
+            width: p.w,
+            height: p.h,
+            scale: PATCH_SCALE,
+          },
+        })) as { data: string };
+        return Buffer.from(r.data, 'base64');
+      };
+
+      try {
+        for (const p of data.patches) {
+          if (effectiveSignal.aborted) throw new Error('操作已取消');
+          if (!(p.w > 0 && p.h > 0)) continue;
+          let onWhite: Buffer | null = null;
+          try {
+            const onBlack = await shoot(p, '#000');
+            if (effectiveSignal.aborted) throw new Error('操作已取消');
+            onWhite = await shoot(p, '#fff');
+            const png = matte(onBlack, onWhite);
+            if (png) {
+              shots.set(p.id, {
+                data: png,
+                key: `patch-${crypto.createHash('sha1').update(png).digest('hex')}`,
+              });
+            }
+          } catch (err) {
+            if (effectiveSignal.aborted) throw err;
+            const msg = err instanceof Error ? err.message : String(err);
+            console.warn(`[pptx-export] patch matte failed for ${p.id}, falling back:`, msg);
+            const ownerIdx = data.slides.findIndex((s) =>
+              s.items.some((it) => it.t === 'patch' && it.id === p.id),
+            );
+            data.warnings.push({
+              slide: ownerIdx >= 0 ? ownerIdx + 1 : 0,
+              label: ownerIdx >= 0 ? (data.slides[ownerIdx].label ?? '') : '',
+              why: 'Patch 透明抠图失败，已降级处理',
+              text: `patch#${p.id}: ${msg}`,
+            });
+            if (onWhite && onWhite.length > 0) {
+              shots.set(p.id, {
+                data: onWhite,
+                key: `patch-fb-${crypto.createHash('sha1').update(onWhite).digest('hex')}`,
+              });
+            }
+          }
+        }
+      } finally {
+        await win.webContents
+          .executeJavaScript(
+            `(() => {
+              document.getElementById('pptx-cap-style')?.remove();
+              document.getElementById('pptx-cap-backdrop')?.remove();
+              document.documentElement.classList.remove('pptx-cap');
+              document.querySelectorAll('[data-pptx-patch]').forEach(e => e.removeAttribute('data-pptx-patch'));
+            })()`,
+            true,
+          )
+          .catch(() => {});
+      }
+    }
+
+    if (effectiveSignal.aborted) throw new Error('操作已取消');
+
+    // Transcode unsupported OOXML image formats (.webp, .svg, .avif, or non-PNG/JPG data URIs)
+    // to PNG inside the active Chromium window so PPTX packages never embed application/octet-stream.
+    const transcodeImageToPngAsync = async (req: {
+      url: string;
+      widthPx?: number;
+      heightPx?: number;
+    }): Promise<Buffer | null> => {
+      if (effectiveSignal.aborted || win.isDestroyed()) return null;
+      const wHint = Math.max(1, Math.min(3840, Math.round((req.widthPx || 960) * 2)));
+      const hHint = Math.max(1, Math.min(2160, Math.round((req.heightPx || 540) * 2)));
+      const dataUrl = (await win.webContents
+        .executeJavaScript(
+          `(async () => {
+            try {
+              const img = new Image();
+              img.decoding = 'async';
+              const loaded = new Promise((resolve, reject) => {
+                img.onload = () => resolve(true);
+                img.onerror = () => reject(new Error('load failed'));
+              });
+              img.src = ${JSON.stringify(req.url)};
+              await Promise.race([loaded, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000))]);
+              const natW = img.naturalWidth || ${wHint};
+              const natH = img.naturalHeight || ${hHint};
+              const scale = Math.min(1, 3840 / Math.max(1, natW), 2160 / Math.max(1, natH));
+              const cw = Math.max(1, Math.round(natW * scale));
+              const ch = Math.max(1, Math.round(natH * scale));
+              const canvas = document.createElement('canvas');
+              canvas.width = cw;
+              canvas.height = ch;
+              const ctx = canvas.getContext('2d');
+              if (!ctx) return '';
+              ctx.drawImage(img, 0, 0, cw, ch);
+              return canvas.toDataURL('image/png');
+            } catch {
+              return '';
+            }
+          })()`,
+          true,
+        )
+        .catch(() => '')) as string;
+      const match = typeof dataUrl === 'string' ? dataUrl.match(/^data:image\/png;base64,(.+)$/) : null;
+      return match ? Buffer.from(match[1], 'base64') : null;
+    };
+
+    const result = await writeDeckPptxFile(data, shots, outPptxPath, {
+      ...opts,
+      signal: effectiveSignal,
+      resolveUrlToFile: (url) => resolveStudioUrlToFilePath(url, { studioId }),
+      transcodeImageToPngAsync,
+    });
+
+    const c = result.counts;
+    console.info(
+      `[pptx-export] ${path.basename(outPptxPath)}: ${result.slides} slides (${(result.bytes / 1048576).toFixed(2)} MB) — ` +
+        `text:${c.text} shapes:${c.rect + c.line} vectors:${c.path + c.group} pics:${c.pic} patches:${c.patch} fonts:[${result.fonts.join(', ')}]`,
+    );
+    return result;
+    },
+    {
+      signal: opts.signal,
+      timeoutMs: computeExportTimeoutMs(opts.slidesMeta?.length, opts.timeoutMs),
+    },
+  );
+}
+
+export interface SlideScreenshotResult {
+  base64Jpeg: string;
+  mimeType: 'image/jpeg';
+  width: number;
+  height: number;
+  slideLabel: string;
+}
+
+// Renders one or more 1920x1080 slides in a single hidden BrowserWindow (rail & overlay hidden)
+// and captures compact JPEGs so the Studio Agent can visually inspect multiple pages at 3-5x speed.
+export async function captureStudioSlideScreenshots(
+  studioId: string,
+  slideIndices: number[],
+  opts?: HiddenWindowOptions,
+): Promise<SlideScreenshotResult[]> {
+  if (slideIndices.length === 0) return [];
+  return withHiddenDeckWindow(
+    studioId,
+    async (win) => {
+      const dbg = win.webContents.debugger;
+      try {
+        dbg.attach('1.3');
+        await dbg.sendCommand('Emulation.setDeviceMetricsOverride', {
+          width: 1920,
+          height: 1080,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await dbg.sendCommand('Emulation.setEmulatedMedia', { media: 'screen' });
+      } catch (err) {
+        console.warn('[html-deck-inspector] screenshot emulation warning:', err);
+      }
+
+      const results: SlideScreenshotResult[] = [];
+      for (let i = 0; i < slideIndices.length; i += 1) {
+        if (opts?.signal?.aborted) {
+          throw new Error('操作已取消');
+        }
+        const slideIndex = Math.max(0, Math.floor(slideIndices[i]));
+        const settleMs = i === 0 ? 180 : 90;
+        const slideLabel = (await win.webContents.executeJavaScript(
+          `(async () => {
+            const stage = document.querySelector('deck-stage');
+            const secs = [...document.querySelectorAll('deck-stage > section')];
+            const bounded = Math.max(0, Math.min(secs.length - 1, ${slideIndex}));
+            if (stage) {
+              stage.setAttribute('no-rail', '');
+              stage.removeAttribute('data-studio-light');
+              if (typeof stage.goTo === 'function') stage.goTo(bounded);
+              if (stage.shadowRoot) {
+                const ov = stage.shadowRoot.querySelector('.overlay');
+                if (ov) ov.style.display = 'none';
+              }
+            }
+            document.documentElement.style.background = '#000';
+            await new Promise(r => setTimeout(r, ${settleMs}));
+            const sec = secs[bounded];
+            return (sec && sec.getAttribute('data-label')) || ('Slide ' + (bounded + 1));
+          })()`,
+          true,
+        )) as string;
+
+        const img = await win.webContents.capturePage({ x: 0, y: 0, width: 1920, height: 1080 });
+        const resized = img.resize({ width: 1280, height: 720, quality: 'good' });
+        const jpeg = resized.toJPEG(82);
+        results.push({
+          base64Jpeg: jpeg.toString('base64'),
+          mimeType: 'image/jpeg',
+          width: 1280,
+          height: 720,
+          slideLabel,
+        });
+      }
+      return results;
+    },
+    opts,
+  );
+}
+
+export async function captureStudioSlideScreenshot(
+  studioId: string,
+  slideIndex: number,
+  opts?: HiddenWindowOptions,
+): Promise<SlideScreenshotResult> {
+  const [shot] = await captureStudioSlideScreenshots(studioId, [slideIndex], opts);
+  return shot;
+}
+
+export async function captureHtmlDesignSourceScreenshot(
+  studioId: string,
+  source: StudioDesignSource,
+  pageNumber: number,
+  opts?: HiddenWindowOptions,
+): Promise<SlideScreenshotResult> {
+  if (opts?.signal?.aborted) {
+    throw new Error('操作已取消');
+  }
+  const win = new BrowserWindow({
+    width: 1920,
+    height: 1080,
+    show: false,
+    enableLargerThanScreen: true,
+    webPreferences: {
+      partition: DESIGN_PREVIEW_PARTITION,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  let preview: ReturnType<typeof openDesignPreview> | undefined;
+  return runWithWindowDeadline(
+    win,
+    opts?.timeoutMs ?? DEFAULT_DESIGN_PREVIEW_TIMEOUT_MS,
+    '设计稿截图超时，已终止任务',
+    opts?.signal,
+    async () => {
+      preview = openDesignPreview(studioId, source);
+      attachHiddenWindowGuards(win);
+      await loadUrlWithTimeout(win, preview.url, LOAD_URL_TIMEOUT_MS);
+
+      const dbg = win.webContents.debugger;
+      try {
+        dbg.attach('1.3');
+        await dbg.sendCommand('Emulation.setDeviceMetricsOverride', {
+          width: 1920,
+          height: 1080,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await dbg.sendCommand('Emulation.setEmulatedMedia', { media: 'screen' });
+      } catch (err) {
+        console.warn('[html-deck-inspector] design source screenshot emulation warning:', err);
+      }
+
+      const slideLabel = (await win.webContents.executeJavaScript(
+        `(async () => {
+          await Promise.race([
+            document.fonts ? document.fonts.ready : Promise.resolve(),
+            new Promise(r => setTimeout(r, 2500)),
+          ]);
+          const stage = document.querySelector('deck-stage');
+          const secs = [...document.querySelectorAll('deck-stage > section, section')];
+          const idx = Math.max(0, Math.min(Math.max(0, secs.length - 1), ${Math.max(0, Math.floor(pageNumber) - 1)}));
+          if (stage) {
+            stage.setAttribute('no-rail', '');
+            if (typeof stage.goTo === 'function') stage.goTo(idx);
+            if (stage.shadowRoot) {
+              const ov = stage.shadowRoot.querySelector('.overlay');
+              if (ov) ov.style.display = 'none';
+            }
+          } else if (secs.length > 1 && secs[idx]) {
+            secs[idx].scrollIntoView({ behavior: 'instant', block: 'start' });
+          }
+          await new Promise(r => setTimeout(r, 260));
+          const sec = secs[idx];
+          return (sec && sec.getAttribute('data-label')) || ('Page ' + (idx + 1));
+        })()`,
+        true,
+      )) as string;
+
+      const img = await win.webContents.capturePage({ x: 0, y: 0, width: 1920, height: 1080 });
+      const resized = img.resize({ width: 1280, height: 720, quality: 'good' });
+      const jpeg = resized.toJPEG(82);
+      return {
+        base64Jpeg: jpeg.toString('base64'),
+        mimeType: 'image/jpeg',
+        width: 1280,
+        height: 720,
+        slideLabel,
+      };
+    },
+    () => {
+      preview?.close();
+      preview = undefined;
+    },
+  );
+}
+
+// Captures up to 15 slides of a Studio deck and composites them into a crisp 3-column contact sheet JPEG
+// (`preview.jpg`) using an offscreen BrowserWindow + Canvas (zero external ImageMagick dependency).
+export async function captureDeckContactSheetJpeg(
+  studioId: string,
+  maxSlides = 15,
+  opts?: HiddenWindowOptions,
+): Promise<Buffer | null> {
+  return withHiddenDeckWindow(
+    studioId,
+    async (win, effectiveSignal) => {
+    const dbg = win.webContents.debugger;
+    try {
+      dbg.attach('1.3');
+      await dbg.sendCommand('Emulation.setDeviceMetricsOverride', {
+        width: 1920,
+        height: 1080,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await dbg.sendCommand('Emulation.setEmulatedMedia', { media: 'screen' });
+    } catch {
+      // continue without debugger override
+    }
+
+    const total = (await win.webContents.executeJavaScript(
+      `(() => {
+        const stage = document.querySelector('deck-stage');
+        if (stage) {
+          stage.setAttribute('no-rail', '');
+          if (stage.shadowRoot) {
+            const ov = stage.shadowRoot.querySelector('.overlay');
+            if (ov) ov.style.display = 'none';
+          }
+        }
+        return document.querySelectorAll('deck-stage > section').length;
+      })()`,
+      true,
+    )) as number;
+
+    const count = Math.min(Math.max(0, total), maxSlides);
+    if (count === 0) return null;
+
+    const thumbs: string[] = [];
+    const tileW = 480;
+    const tileH = 270;
+
+    for (let i = 0; i < count; i++) {
+      if (effectiveSignal.aborted) throw new Error('操作已取消');
+      await win.webContents.executeJavaScript(
+        `(async () => {
+          const stage = document.querySelector('deck-stage');
+          if (stage && typeof stage.goTo === 'function') stage.goTo(${i});
+          await new Promise(r => setTimeout(r, 90));
+        })()`,
+        true,
+      );
+      const cap = await win.webContents.capturePage({ x: 0, y: 0, width: 1920, height: 1080 });
+      const small = cap.resize({ width: tileW, height: tileH, quality: 'good' });
+      thumbs.push(`data:image/jpeg;base64,${small.toJPEG(84).toString('base64')}`);
+    }
+
+    const cols = count === 1 ? 1 : count <= 4 ? 2 : 3;
+    const rows = Math.ceil(count / cols);
+    const gap = 16;
+    const pad = 20;
+    const sheetW = pad * 2 + cols * tileW + (cols - 1) * gap;
+    const sheetH = pad * 2 + rows * tileH + (rows - 1) * gap;
+
+    const dataUrl = (await win.webContents.executeJavaScript(
+      `(async () => {
+        const urls = ${JSON.stringify(thumbs)};
+        const canvas = document.createElement('canvas');
+        canvas.width = ${sheetW};
+        canvas.height = ${sheetH};
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ECEEF2';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        const load = (u) => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = u; });
+        for (let i = 0; i < urls.length; i++) {
+          const im = await load(urls[i]);
+          const r = Math.floor(i / ${cols});
+          const c = i % ${cols};
+          const x = ${pad} + c * (${tileW} + ${gap});
+          const y = ${pad} + r * (${tileH} + ${gap});
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(x - 1, y - 1, ${tileW} + 2, ${tileH} + 2);
+          ctx.drawImage(im, x, y, ${tileW}, ${tileH});
+        }
+        return canvas.toDataURL('image/jpeg', 0.84);
+      })()`,
+      true,
+    )) as string;
+
+    const m = typeof dataUrl === 'string' ? dataUrl.match(/^data:image\/jpeg;base64,(.+)$/) : null;
+    return m ? Buffer.from(m[1], 'base64') : null;
+    },
+    opts,
+  );
+}

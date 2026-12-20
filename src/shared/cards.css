@@ -1,0 +1,265 @@
+/* One layout, two palettes: dark for the floating window, light for the prep window. */
+.card {
+  --card-text: #eef1f6;
+  --card-muted: #9aa3b2;
+  --card-faint: rgba(255, 255, 255, 0.1);
+  --card-step-bg: rgba(110, 160, 255, 0.2);
+  --card-step-text: #a9c6ff;
+  --card-focus: #a9c6ff;
+  --card-on-focus: #111318;
+  --card-fact-bg: rgba(255, 255, 255, 0.07);
+  --card-fact-text: #d5dbe5;
+  --card-stress: #ffd27a;
+  --card-stress-bg: transparent;
+
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--card-text);
+}
+
+.card--light {
+  --card-text: var(--text-primary);
+  --card-muted: var(--text-tertiary);
+  --card-faint: var(--border-default);
+  --card-step-bg: var(--accent-muted);
+  --card-step-text: var(--accent);
+  --card-focus: var(--accent);
+  --card-on-focus: #ffffff;
+  --card-fact-bg: var(--surface-container);
+  --card-fact-text: var(--text-secondary);
+  --card-stress: #9a4a00;
+  --card-stress-bg: rgba(245, 158, 11, 0.16);
+}
+
+.card__headline {
+  font-size: 1.27em;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+
+.card__flow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.card__flow li {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+.card__flow i {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.52em;
+  height: 1.52em;
+  margin-top: calc((2.06em - 1.52em) / 2);
+  border-radius: 50%;
+  background: var(--card-step-bg);
+  color: var(--card-step-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Arial, sans-serif;
+  font-size: 0.75em;
+  line-height: 1;
+  font-style: normal;
+  font-weight: 600;
+  font-variant-numeric: proportional-nums;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+}
+
+.card__flow li.is-done {
+  color: var(--card-muted);
+  transition: color 300ms ease;
+}
+.card__flow li.is-done i {
+  background: var(--card-faint);
+  color: var(--card-muted);
+}
+
+.card__sub {
+  display: contents;
+}
+
+.card__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.card__facts span {
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: var(--card-fact-bg);
+  color: var(--card-fact-text);
+  font-size: 0.87em;
+  line-height: 1.6;
+}
+
+.card__transition {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--card-faint);
+  color: var(--card-muted);
+  font-size: 0.93em;
+}
+.card__transition svg {
+  flex: none;
+  margin-top: 0.3em;
+}
+
+.card__script {
+  margin: 0;
+  font-size: 1.1em;
+  line-height: 1.85;
+  white-space: pre-line;
+}
+.card__script strong,
+.card__beat-text strong {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--card-stress-bg);
+  color: var(--card-stress);
+  font-weight: 600;
+}
+.card__pause {
+  display: inline-block;
+  width: 1.5px;
+  height: 0.85em;
+  margin: 0 0.35em;
+  border-radius: 1px;
+  background: var(--card-muted);
+  opacity: 0.55;
+  vertical-align: -0.08em;
+}
+
+/* Stepped breath beats: each breath thought gets its own visual anchor on the left. */
+.card__beats {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.card__beat {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 3px 8px 3px 8.5px;
+  margin: 0 -6px;
+  border-radius: 6px;
+  font-size: 1.07em;
+  line-height: 1.68;
+  transition: opacity 160ms ease, background-color 160ms ease;
+}
+.card__beat.is-clickable {
+  cursor: pointer;
+}
+.card__beat.is-clickable:hover {
+  background: var(--card-fact-bg);
+}
+.card__beat-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+}
+button.card__beat-body {
+  cursor: pointer;
+}
+button.card__beat-body:active {
+  transform: none;
+}
+.card__beat-no {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.52em;
+  height: 1.52em;
+  margin-top: calc((2.24em - 1.52em) / 2);
+  border-radius: 50%;
+  background: var(--card-step-bg);
+  color: var(--card-step-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Arial, sans-serif;
+  font-size: 0.75em;
+  line-height: 1;
+  font-style: normal;
+  font-weight: 600;
+  font-variant-numeric: proportional-nums;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+}
+.card__beat-text {
+  min-width: 0;
+  flex: 1;
+}
+.card__beat-edit {
+  flex: none;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin: calc((1.75em - 22px) / 2) -2px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--card-muted);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.card__beat:hover .card__beat-edit,
+.card__beat:focus-within .card__beat-edit {
+  opacity: 0.72;
+}
+.card__beat-edit:hover {
+  opacity: 1 !important;
+  background: var(--card-faint);
+  color: var(--card-text);
+}
+
+.card.is-editable .card__headline:hover,
+.card.is-editable .card__flow li:hover,
+.card.is-editable .card__facts span:hover,
+.card.is-editable .card__transition:hover,
+.card.is-editable .card__script:hover {
+  cursor: text;
+}
+
+/* When line-by-line focus is active (⌥⌘↓ / ⌥⌘↑ or clicked), the current breath stands out and read ones dim. */
+.card__beat.is-focus {
+  background: var(--card-fact-bg);
+}
+.card__beat.is-focus .card__beat-no {
+  background: var(--card-focus);
+  color: var(--card-on-focus);
+}
+.card__beat.is-done {
+  opacity: 0.42;
+}
+.card__beat.is-done .card__beat-no {
+  background: var(--card-faint);
+  color: var(--card-muted);
+}
+.card__beat.is-upcoming {
+  opacity: 0.72;
+}

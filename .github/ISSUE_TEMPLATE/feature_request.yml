@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement to a presentation workflow
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      description: Use a fictional example. Leave out customer information and confidential documents.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would make this easier?
+      description: Include any workarounds you have tried.
+    validations:
+      required: true

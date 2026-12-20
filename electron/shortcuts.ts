@@ -1,0 +1,441 @@
+// Shared global shortcut definitions, validation, KeyboardEvent recording, and macOS display formatting.
+// Imported by both the Electron main process and the React renderer windows.
+
+export type ShortcutActionId =
+  | 'hud.modeGuidance'
+  | 'hud.modeVerbatim'
+  | 'hud.scrollUp'
+  | 'hud.scrollDown'
+  | 'qa.toggle'
+  | 'hud.toggle'
+  | 'hud.dragToggle'
+  | 'pace.toggle';
+
+export type ShortcutGroupId = 'hud' | 'qa' | 'window' | 'pace';
+
+// Electron Accelerator string (e.g. "Alt+Command+H", "F6"), or null when explicitly disabled.
+export type ShortcutBinding = string | null;
+
+export type ShortcutBindings = Record<ShortcutActionId, ShortcutBinding>;
+
+export type ShortcutPatch = Partial<Record<ShortcutActionId, ShortcutBinding>>;
+
+export type ShortcutStatus = 'ok' | 'conflict' | 'disabled';
+
+export type ShortcutStatusMap = Record<ShortcutActionId, ShortcutStatus>;
+
+export interface ShortcutMeta {
+  id: ShortcutActionId;
+  group: ShortcutGroupId;
+  title: string;
+  detail?: string;
+  defaultAccelerator: string;
+}
+
+export const SHORTCUT_GROUPS: { id: ShortcutGroupId; label: string }[] = [
+  { id: 'hud', label: '提词控制' },
+  { id: 'qa', label: '会议助手' },
+  { id: 'window', label: '浮窗控制' },
+  { id: 'pace', label: '演讲计时' },
+];
+
+export const SHORTCUT_META: ShortcutMeta[] = [
+  { id: 'hud.modeGuidance', group: 'hud', title: '浮窗显示指导卡', defaultAccelerator: 'Alt+Command+1' },
+  { id: 'hud.modeVerbatim', group: 'hud', title: '浮窗显示口播稿', defaultAccelerator: 'Alt+Command+2' },
+  {
+    id: 'hud.scrollUp',
+    group: 'hud',
+    title: '浮窗向上滚动',
+    detail: '鼠标穿透模式下也能直接翻看超长口播稿',
+    defaultAccelerator: 'Alt+Command+Up',
+  },
+  {
+    id: 'hud.scrollDown',
+    group: 'hud',
+    title: '浮窗向下滚动',
+    detail: '鼠标穿透模式下也能直接翻看超长口播稿',
+    defaultAccelerator: 'Alt+Command+Down',
+  },
+  {
+    id: 'qa.toggle',
+    group: 'qa',
+    title: '开始 / 停止会议录音',
+    detail: '放映或日常开会时一键静默开启/结束录音，结束后自动提炼纪要与项目 Memory',
+    defaultAccelerator: 'Alt+Command+L',
+  },
+  { id: 'hud.toggle', group: 'window', title: '隐藏 / 显示浮窗', defaultAccelerator: 'Alt+Command+H' },
+  {
+    id: 'hud.dragToggle',
+    group: 'window',
+    title: '解锁 / 锁定浮窗拖动',
+    detail: '拖到靠近哪条边就停在哪边；跨屏拖放停在顶部',
+    defaultAccelerator: 'Alt+Command+M',
+  },
+  {
+    id: 'pace.toggle',
+    group: 'pace',
+    title: '开始 / 暂停计时',
+    detail: '进入放映时会自动开始',
+    defaultAccelerator: 'Alt+Command+T',
+  },
+];
+
+export const SHORTCUT_ACTION_IDS: ShortcutActionId[] = SHORTCUT_META.map((m) => m.id);
+
+export const SHORTCUT_META_MAP: Record<ShortcutActionId, ShortcutMeta> = Object.fromEntries(
+  SHORTCUT_META.map((m) => [m.id, m]),
+) as Record<ShortcutActionId, ShortcutMeta>;
+
+export const SHORTCUT_DEFAULTS: ShortcutBindings = Object.fromEntries(
+  SHORTCUT_META.map((m) => [m.id, m.defaultAccelerator]),
+) as ShortcutBindings;
+
+export function createDefaultShortcutStatus(): ShortcutStatusMap {
+  return Object.fromEntries(SHORTCUT_ACTION_IDS.map((id) => [id, 'ok' as ShortcutStatus])) as ShortcutStatusMap;
+}
+
+// Canonical modifier order matches macOS convention: Control (⌃) → Alt (⌥) → Shift (⇧) → Command (⌘).
+const MODIFIER_ORDER = ['Control', 'Alt', 'Shift', 'Command'] as const;
+type CanonicalModifier = (typeof MODIFIER_ORDER)[number];
+
+const MODIFIER_ALIASES: Record<string, CanonicalModifier> = {
+  ctrl: 'Control',
+  control: 'Control',
+  alt: 'Alt',
+  option: 'Alt',
+  opt: 'Alt',
+  shift: 'Shift',
+  cmd: 'Command',
+  command: 'Command',
+  cmdorctrl: 'Command',
+  commandorcontrol: 'Command',
+  meta: 'Command',
+  super: 'Command',
+};
+
+const MODIFIER_SYMBOLS: Record<CanonicalModifier, string> = {
+  Control: '⌃',
+  Alt: '⌥',
+  Shift: '⇧',
+  Command: '⌘',
+};
+
+const FUNCTION_KEY_RE = /^F([1-9]|1[0-2])$/;
+
+// Electron Accelerator canonical main key names → macOS display glyphs.
+const KEY_DISPLAY: Record<string, string> = {
+  Up: '↑',
+  Down: '↓',
+  Left: '←',
+  Right: '→',
+  Space: 'Space',
+  Return: '↩',
+  Tab: '⇥',
+  Home: '↖',
+  End: '↘',
+  PageUp: '⇞',
+  PageDown: '⇟',
+  Plus: '+',
+  Minus: '-',
+  Equal: '=',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Backquote: '`',
+};
+
+// Map KeyboardEvent.code (physical key, immune to macOS Option-key character remapping) → Electron Accelerator key token.
+const CODE_TO_KEY: Record<string, string> = {
+  ArrowUp: 'Up',
+  ArrowDown: 'Down',
+  ArrowLeft: 'Left',
+  ArrowRight: 'Right',
+  Space: 'Space',
+  Enter: 'Return',
+  Tab: 'Tab',
+  Home: 'Home',
+  End: 'End',
+  PageUp: 'PageUp',
+  PageDown: 'PageDown',
+  Minus: '-',
+  Equal: '=',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Backquote: '`',
+};
+
+const ALLOWED_PUNCTUATION = new Set(['-', '=', '[', ']', '\\', ';', "'", ',', '.', '/', '`']);
+
+const KEY_ALIASES: Record<string, string> = {
+  arrowup: 'Up',
+  up: 'Up',
+  arrowdown: 'Down',
+  down: 'Down',
+  arrowleft: 'Left',
+  left: 'Left',
+  arrowright: 'Right',
+  right: 'Right',
+  space: 'Space',
+  spacebar: 'Space',
+  return: 'Return',
+  enter: 'Return',
+  tab: 'Tab',
+  home: 'Home',
+  end: 'End',
+  pageup: 'PageUp',
+  pagedown: 'PageDown',
+  minus: '-',
+  equal: '=',
+  comma: ',',
+  period: '.',
+  slash: '/',
+  backslash: '\\',
+  semicolon: ';',
+  quote: "'",
+  bracketleft: '[',
+  bracketright: ']',
+  backquote: '`',
+};
+
+// macOS system & ubiquitous app shortcuts that must never be hijacked globally.
+const RESERVED_ACCELERATORS: Record<string, string> = {
+  'Command+Tab': '系统切换应用快捷键',
+  'Command+Space': '系统聚焦搜索快捷键',
+  'Command+Q': '系统退出应用快捷键',
+  'Command+W': '系统关闭窗口快捷键',
+  'Command+H': '系统隐藏窗口快捷键',
+  'Command+M': '系统最小化窗口快捷键',
+  'Command+C': '系统复制快捷键',
+  'Command+V': '系统粘贴快捷键',
+  'Command+X': '系统剪切快捷键',
+  'Command+A': '系统全选快捷键',
+  'Command+Z': '系统撤销快捷键',
+  'Shift+Command+Z': '系统重做快捷键',
+  'Command+,': 'Auro 系统设置快捷键',
+};
+
+function canonicalizeKeyToken(raw: string): string | null {
+  const token = raw.trim();
+  if (!token) return null;
+  if (/^[a-zA-Z]$/.test(token)) return token.toUpperCase();
+  if (/^[0-9]$/.test(token)) return token;
+  const upper = token.toUpperCase();
+  if (FUNCTION_KEY_RE.test(upper)) return upper;
+  if (ALLOWED_PUNCTUATION.has(token)) return token;
+  const alias = KEY_ALIASES[token.toLowerCase()];
+  return alias ?? null;
+}
+
+export function normalizeAccelerator(input: string): string | null {
+  if (typeof input !== 'string') return null;
+  const parts = input
+    .split('+')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+
+  const mods = new Set<CanonicalModifier>();
+  let mainKey: string | null = null;
+
+  for (const part of parts) {
+    const mod = MODIFIER_ALIASES[part.toLowerCase()];
+    if (mod) {
+      if (mods.has(mod)) return null;
+      mods.add(mod);
+      continue;
+    }
+    if (mainKey !== null) return null; // more than one non-modifier key
+    const canonicalKey = canonicalizeKeyToken(part);
+    if (!canonicalKey) return null;
+    mainKey = canonicalKey;
+  }
+
+  if (!mainKey) return null;
+  const orderedMods = MODIFIER_ORDER.filter((m) => mods.has(m));
+  return [...orderedMods, mainKey].join('+');
+}
+
+export type ShortcutValidationResult = { ok: true; accelerator: string } | { ok: false; reason: string };
+
+export function validateShortcutAccelerator(input: string): ShortcutValidationResult {
+  const normalized = normalizeAccelerator(input);
+  if (!normalized) {
+    return { ok: false, reason: '不支持该按键组合，请使用字母、数字、方向键或 F1–F12' };
+  }
+  const parts = normalized.split('+');
+  const mainKey = parts[parts.length - 1];
+  const mods = new Set(parts.slice(0, -1));
+  const isFunctionKey = FUNCTION_KEY_RE.test(mainKey);
+
+  if (!isFunctionKey) {
+    const hasPrimaryModifier = mods.has('Command') || mods.has('Control') || mods.has('Alt');
+    if (!hasPrimaryModifier) {
+      return { ok: false, reason: '请搭配 ⌘、⌥ 或 ⌃ 修饰键（功能键 F1–F12 可单独使用）' };
+    }
+  }
+
+  const reservedReason = RESERVED_ACCELERATORS[normalized];
+  if (reservedReason) {
+    return { ok: false, reason: `${formatAcceleratorMac(normalized)} 为${reservedReason}，不可占用` };
+  }
+
+  return { ok: true, accelerator: normalized };
+}
+
+export interface KeyEventLike {
+  code: string;
+  key: string;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  metaKey: boolean;
+}
+
+export type RecordedKeyResult =
+  | { kind: 'modifier-only'; preview: string }
+  | { kind: 'cancel' }
+  | { kind: 'clear' }
+  | { kind: 'ok'; accelerator: string }
+  | { kind: 'invalid'; reason: string };
+
+const MODIFIER_CODES = new Set([
+  'ControlLeft',
+  'ControlRight',
+  'AltLeft',
+  'AltRight',
+  'ShiftLeft',
+  'ShiftRight',
+  'MetaLeft',
+  'MetaRight',
+  'OSLeft',
+  'OSRight',
+]);
+
+function keyTokenFromCode(code: string): string | null {
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (/^F([1-9]|1[0-2])$/.test(code)) return code;
+  return CODE_TO_KEY[code] ?? null;
+}
+
+export function eventToAccelerator(e: KeyEventLike): RecordedKeyResult {
+  const hasAnyMod = e.ctrlKey || e.altKey || e.shiftKey || e.metaKey;
+
+  if (!hasAnyMod && (e.code === 'Escape' || e.key === 'Escape')) {
+    return { kind: 'cancel' };
+  }
+  if (!hasAnyMod && (e.code === 'Backspace' || e.code === 'Delete' || e.key === 'Backspace' || e.key === 'Delete')) {
+    return { kind: 'clear' };
+  }
+
+  const mods: CanonicalModifier[] = [];
+  if (e.ctrlKey) mods.push('Control');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  if (e.metaKey) mods.push('Command');
+
+  if (MODIFIER_CODES.has(e.code) || e.key === 'Control' || e.key === 'Alt' || e.key === 'Shift' || e.key === 'Meta') {
+    const preview = mods.map((m) => MODIFIER_SYMBOLS[m]).join('');
+    return { kind: 'modifier-only', preview };
+  }
+
+  // Always prefer physical e.code so macOS Option-key dead/extended chars (¡, ß, ¬…) never break recording.
+  const mainKey = keyTokenFromCode(e.code) ?? canonicalizeKeyToken(e.key);
+  if (!mainKey) {
+    return { kind: 'invalid', reason: '不支持该按键，请改用字母、数字、方向键或 F1–F12' };
+  }
+
+  const raw = [...mods, mainKey].join('+');
+  const validated = validateShortcutAccelerator(raw);
+  if (!validated.ok) return { kind: 'invalid', reason: validated.reason };
+  return { kind: 'ok', accelerator: validated.accelerator };
+}
+
+export function formatAcceleratorMac(accelerator: ShortcutBinding | undefined): string {
+  if (!accelerator) return '';
+  const normalized = normalizeAccelerator(accelerator);
+  if (!normalized) return accelerator;
+  const parts = normalized.split('+');
+  const mainKey = parts[parts.length - 1];
+  const modGlyphs = parts
+    .slice(0, -1)
+    .map((m) => MODIFIER_SYMBOLS[m as CanonicalModifier] ?? m)
+    .join('');
+  const keyGlyph = KEY_DISPLAY[mainKey] ?? mainKey;
+  return `${modGlyphs}${keyGlyph}`;
+}
+
+// Resolve a single shortcut's display string from bindings (respects explicit null as empty string).
+export function formatShortcutHint(bindings: Partial<ShortcutBindings> | undefined, id: ShortcutActionId): string {
+  const value = bindings && id in bindings ? bindings[id] : SHORTCUT_DEFAULTS[id];
+  return formatAcceleratorMac(value ?? null);
+}
+
+export function findShortcutConflict(
+  bindings: ShortcutBindings,
+  targetId: ShortcutActionId,
+  candidateAccelerator: string,
+): ShortcutActionId | null {
+  const normalized = normalizeAccelerator(candidateAccelerator);
+  if (!normalized) return null;
+  for (const id of SHORTCUT_ACTION_IDS) {
+    if (id === targetId) continue;
+    const current = bindings[id];
+    if (current && normalizeAccelerator(current) === normalized) {
+      return id;
+    }
+  }
+  return null;
+}
+
+export function resolveShortcutBindings(stored?: ShortcutPatch | null): ShortcutBindings {
+  const result: ShortcutBindings = { ...SHORTCUT_DEFAULTS };
+  if (!stored || typeof stored !== 'object') return result;
+
+  // Apply explicit overrides first (valid strings or explicit null for disabled).
+  for (const id of SHORTCUT_ACTION_IDS) {
+    if (!(id in stored)) continue;
+    const raw = stored[id];
+    if (raw === null) {
+      result[id] = null;
+      continue;
+    }
+    if (typeof raw === 'string') {
+      const check = validateShortcutAccelerator(raw);
+      if (check.ok) result[id] = check.accelerator;
+    }
+  }
+
+  // Guard against duplicate bindings from hand-edited settings.json: keep the first valid owner, disable duplicates.
+  const seen = new Set<string>();
+  for (const id of SHORTCUT_ACTION_IDS) {
+    const acc = result[id];
+    if (!acc) continue;
+    if (seen.has(acc)) {
+      result[id] = null;
+    } else {
+      seen.add(acc);
+    }
+  }
+
+  return result;
+}
+
+export function isShortcutCustomized(bindings: ShortcutBindings, id: ShortcutActionId): boolean {
+  return bindings[id] !== SHORTCUT_DEFAULTS[id];
+}
+
+export function hasAnyCustomShortcut(bindings: ShortcutBindings): boolean {
+  return SHORTCUT_ACTION_IDS.some((id) => isShortcutCustomized(bindings, id));
+}

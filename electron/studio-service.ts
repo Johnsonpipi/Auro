@@ -1,0 +1,7272 @@
+import { createHash, randomBytes, randomUUID } from 'crypto';
+import { EventEmitter } from 'events';
+import type { WikiService } from './wiki-service';
+import { constants as fsConstants, createReadStream, existsSync } from 'fs';
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
+import * as path from 'path';
+import { BRIEF_EXTENSIONS, readBriefFile } from './brief-reader';
+import { runPool } from './card-generator';
+import { deckTitle, isLegacyPptPath } from './deck-match';
+import { carryTiming, makeDeckSlideId } from './deck-sync';
+import { deckDir, deckIdFor, loadDeck, saveDeck } from './deck-store';
+import {
+  captureDeckContactSheetJpeg,
+  captureHtmlDesignSourceScreenshot,
+  captureStudioSlideScreenshot,
+  captureStudioSlideScreenshots,
+  exportStudioDeckPdf,
+  exportStudioDeckPptx,
+  inspectStudioDeck,
+} from './html-deck-inspector';
+import { renderPdfPageJpeg } from './pdf-image';
+import { readPptxForStudio } from './pptx-text';
+import { makeTiming, normalizeScriptText, scriptLength, scriptTarget } from './pace';
+import {
+  adjustSectionStepCount,
+  AUTO_LAYOUT_ID,
+  deleteCustomStylePackage,
+  extractSlidePlainText,
+  getStyleCatalog,
+  getStyleDocs,
+  getTagAttr,
+  hasLayout,
+  hasTagAttr,
+  isAutoLayout,
+  isValidStyleId,
+  listStyleCatalogs,
+  readStyleDetail,
+  readStyleLayoutEntries,
+  renameCustomStylePackage,
+  replaceInTextNodes,
+  resolveValidStyleId,
+  sanitizeSvgContent,
+  saveCustomStylePackage,
+  slugifyStyleId,
+  styleDir,
+  updateSlotInSectionHtml,
+} from './ppt-styles';
+import { slideOutlineSpecHash, suspendSlideJob } from './studio-slide-jobs';
+import { activeCardModel, imageGenSettings, paceSettings, studioAgentSettings, studioBatchConcurrency } from './settings';
+import {
+  clearRedactedHtmlCache,
+  createStudioInterjectionInbox,
+  invalidateStudioAgentSession,
+  rekeyStudioAgentSession,
+  runStudioAgent,
+  StudioAgentHost,
+  StudioInterjectionInbox,
+} from './studio-agent';
+import {
+  adaptSlideToLayout,
+  generateStudioDeckScripts,
+  generateStudioSlide,
+  generateStudioSlidesMicroBatch,
+  generateTemplateLayoutSection,
+  rewriteStudioSlideCards,
+  scriptHeadExcerpt,
+  scriptTailExcerpt,
+  shortenSlideOverflowText,
+} from './studio-ai';
+import { exportStudioDeckHtml } from './studio-html-export';
+import { copyLocalImageToAsset, generateSlotImage } from './studio-image';
+import { safeResolveInside } from './studio-protocol';
+import {
+  clearStudioProjectDeleted,
+  deckHtmlHash,
+  deriveChatSessionTitle,
+  ensureDeckScaffold,
+  extractRelativeLocalMediaPaths,
+  formatOutlineMarkdown,
+  getActiveChannelSession,
+  getActiveChannelSessionId,
+  getChannelMessages,
+  getChannelSessions,
+  listStudioProjects,
+  loadStudioProject,
+  isSafeStudioId,
+  markStudioProjectDeleted,
+  newStudioId,
+  normalizeChatChannel,
+  normalizeSyncedMediaRelPath,
+  packSyncFingerprint,
+  parseSyncFingerprint,
+  readSlotsWithSidecar,
+  removeStudioProject,
+  renderDeckHtmlFromProject,
+  saveStudioProject,
+  SLIDE_ID_ATTR,
+  slideCardsHash,
+  slideFingerprint,
+  slideHtmlHash,
+  stampSlideCardsAligned,
+  studioAssetsDir,
+  summarizeChatSessions,
+  summarizeStudioProject,
+  syncActiveChatSession,
+  studioDeckDir,
+  studioDeckHtmlPath,
+  studioProjectDir,
+  updateSlideHtmlAndCheckStale,
+  writeDeckHtmlFromProject,
+  writeDeckSidecar,
+} from './studio-store';
+import {
+  exportCustomStyleToZipBuffer,
+  importCustomStyleFromZipBuffer,
+} from './style-archive';
+import {
+  publishableTemplateSlides,
+  ingestDesignSource,
+  isDesignSourceExtension,
+  parseTemplateSlashCommand,
+  readHtmlDesignSourcePage,
+} from './template-source';
+import {
+  BriefFile,
+  Deck,
+  DeckBrief,
+  DeckCheckReport,
+  DeckSlide,
+  DeckTiming,
+  PptStyleId,
+  SlideCards,
+  SlideRevision,
+  SlideRevisionSource,
+  SlideScriptRevision,
+  SlideScriptRevisionMeta,
+  SlideScriptRevisionSource,
+  StudioActiveStep,
+  StudioAgentStep,
+  StudioAgentTodo,
+  StudioAgentTurnPayload,
+  StudioChatChannel,
+  StudioChatMessage,
+  StudioChatSession,
+  StudioDesignSource,
+  StudioFocusSlidePayload,
+  StudioHubAttachment,
+  StudioInterjectParams,
+  StudioMessageAttachment,
+  StudioOutline,
+  StudioOutlineSlide,
+  StudioGenerateScriptsOptions,
+  StudioGenerateScriptsResult,
+  StudioProgress,
+  StudioProgressState,
+  StudioProject,
+  StudioProjectSummary,
+  StudioProjectView,
+  StudioRefTarget,
+  StudioRunStatus,
+  StudioScriptRewriteAction,
+  StudioSendChatParams,
+  StudioSlide,
+  StudioStartFromHubParams,
+  StudioState,
+  StudioSyncPreview,
+  StudioTemplateDraft,
+  StudioTokenUsage,
+  StudioUploadedImage,
+  StudioUploadedVideo,
+  StyleCatalog,
+  StyleDetail,
+  StyleExportResult,
+  StyleImportConflictStrategy,
+  StyleImportResult,
+} from './types';
+
+const MAX_REVISIONS_PER_SLIDE = 12;
+const MAX_SCRIPT_REVISIONS_PER_SLIDE = 20;
+const CHANGED_THROTTLE_MS = 400;
+const MAX_HUB_IMAGE_BYTES = 20 * 1024 * 1024; // 20 MB
+
+export const HUB_DOC_EXTENSIONS = Array.from(new Set(['md', 'markdown', 'htm', ...BRIEF_EXTENSIONS]));
+export const HUB_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'avif', 'bmp'];
+export const HUB_VIDEO_EXTENSIONS = ['mp4', 'm4v', 'webm', 'mov'];
+export const HUB_ALL_EXTENSIONS = Array.from(
+  new Set([...HUB_DOC_EXTENSIONS, ...HUB_IMAGE_EXTENSIONS, ...HUB_VIDEO_EXTENSIONS]),
+);
+
+const HUB_IMAGE_MIMES: Record<string, string> = {
+  svg: 'image/svg+xml',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+};
+
+function imageExtFromDataUrlSub(subRaw: string): string {
+  const sub = subRaw.toLowerCase();
+  if (sub === 'svg+xml') return 'svg';
+  if (sub === 'jpeg' || sub === 'jpg') return 'jpg';
+  if (sub === 'webp') return 'webp';
+  if (sub === 'gif') return 'gif';
+  if (sub === 'avif') return 'avif';
+  if (sub === 'bmp' || sub === 'x-ms-bmp') return 'bmp';
+  return 'png';
+}
+
+const HUB_TITLE_PREFIX_RE =
+  /^(?:请)?(?:麻烦)?(?:帮我|替我)?(?:根据[^，,。]*[，,])?(?:准备|规划|制作|生成|梳理|写)(?:一份|一套|一个)?/;
+
+export function deriveHubProjectTitle(
+  prompt: string,
+  attachments: Pick<StudioHubAttachment, 'kind' | 'name'>[] = [],
+): string {
+  const raw = (prompt || '').trim();
+  const bookMatch = raw.match(/《([^》]{2,36})》/);
+  if (bookMatch && bookMatch[1].trim().length >= 2) {
+    return bookMatch[1].trim();
+  }
+
+  if (raw) {
+    const stripped = raw.replace(HUB_TITLE_PREFIX_RE, '').trim();
+    const firstClause = stripped
+      .split(/[\n。！？；，,]/)
+      .map((s) => s.replace(HUB_TITLE_PREFIX_RE, '').trim())
+      .find((s) => s.length >= 2);
+    if (firstClause && firstClause.length >= 2) {
+      return firstClause.slice(0, 28).trim();
+    }
+  }
+
+  const firstDocOrVideo =
+    attachments.find((a) => a.kind === 'doc' && a.name.trim()) ??
+    attachments.find((a) => a.kind === 'video' && a.name.trim());
+  if (firstDocOrVideo) {
+    const base = path.basename(firstDocOrVideo.name.trim()).replace(/\.[^.]+$/, '').trim();
+    if (base) return base.slice(0, 28).trim();
+  }
+
+  return '新建演示方案';
+}
+
+function sanitizeImageSlug(name: string, fallback: string): string {
+  const baseNoExt = path.basename(name || '').replace(/\.[^.]+$/, '');
+  const slug = baseNoExt
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 24)
+    .toLowerCase();
+  return slug || fallback;
+}
+
+function newMsg(
+  role: 'user' | 'assistant',
+  text: string,
+  extra?: Partial<
+    Pick<
+      StudioChatMessage,
+      | 'kind'
+      | 'trigger'
+      | 'refTarget'
+      | 'attachments'
+      | 'engine'
+      | 'steps'
+      | 'todos'
+      | 'startedAt'
+      | 'finishedAt'
+      | 'runStatus'
+      | 'errorText'
+      | 'usage'
+    >
+  >,
+): StudioChatMessage {
+  return {
+    id: `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    role,
+    createdAt: new Date().toISOString(),
+    text,
+    ...extra,
+  };
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
+export interface PrepToStudioPatch {
+  slideId?: string;
+  slideIndex?: number;
+  cards?: SlideCards;
+  cardsEdited?: boolean;
+  cardsBySlideId?: Record<string, { cards: SlideCards; edited?: boolean }>;
+  budgetsBySlideId?: Record<string, number>;
+  talkSec?: number;
+  qaSec?: number;
+  wikiId?: string | null;
+}
+
+export interface StudioServiceOptions {
+  agentRunner?: typeof runStudioAgent;
+  cardsRewriter?: typeof rewriteStudioSlideCards;
+  deckScriptsGenerator?: typeof generateStudioDeckScripts;
+  pdfExporter?: typeof exportStudioDeckPdf;
+  scaffoldEnsurer?: typeof ensureDeckScaffold;
+}
+
+const STUDIO_VIDEO_EXTS = new Set(['.mp4', '.m4v', '.webm', '.mov']);
+const MAX_STUDIO_VIDEO_BYTES = 300 * 1024 * 1024;
+
+/**
+ * Atomically write a content-addressed video file via unique sibling `.tmp` + `rename()`,
+ * skipping only when an existing file matches the exact expected byte length (so any truncated
+ * leftover from a crash/ENOSPC never permanently poisons its SHA-256 filename).
+ */
+async function ensureContentAddressedVideoFile(
+  source: { filePath: string; expectedSize: number } | { buffer: Buffer },
+  outPath: string,
+): Promise<boolean> {
+  const expectedSize = 'buffer' in source ? source.buffer.length : source.expectedSize;
+  const existing = await stat(outPath).catch(() => null);
+  if (existing && existing.isFile() && existing.size === expectedSize && existing.size > 0) {
+    return false;
+  }
+  await mkdir(path.dirname(outPath), { recursive: true });
+  const tmpPath = `${outPath}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    if ('buffer' in source) {
+      await writeFile(tmpPath, source.buffer);
+    } else {
+      await copyFile(source.filePath, tmpPath);
+    }
+    await rename(tmpPath, outPath);
+    return true;
+  } catch (err) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+async function hashFileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    const stream = createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+interface TurnPreSnapshot {
+  title: string;
+  phase: StudioProject['phase'];
+  outline?: StudioOutline;
+  templateDraft?: StudioTemplateDraft;
+  slides: StudioSlide[];
+  checkReport?: DeckCheckReport;
+}
+
+interface TurnUndoSnapshot extends TurnPreSnapshot {
+  messageId: string;
+  changedSlides: number;
+  mutatedSlideIds: string[];
+  postTurnDeckVersion: number;
+  postTurnStateRevision: number;
+  headStyleChanged: boolean;
+  templateDraftChanged: boolean;
+  outlineStructureChanged: boolean;
+  reverted: boolean;
+}
+
+function turnUndoBucketKey(projectId: string, sessionId?: string): string {
+  return `${projectId}:${sessionId || 'default'}`;
+}
+
+function resolveChatChannel(
+  project: Pick<StudioProject, 'kind'> | null | undefined,
+  channel?: StudioChatChannel,
+  activeStep?: StudioActiveStep,
+): StudioChatChannel {
+  if (project?.kind === 'template') return 'deck';
+  if (channel) return normalizeChatChannel(channel);
+  return activeStep === 'script' ? 'script' : 'deck';
+}
+
+function findMutatedSlideIdsBetween(before: StudioSlide[], after: StudioSlide[]): string[] {
+  const beforeMap = new Map(before.map((s, idx) => [s.id, { idx, key: slideContentKey(s) }] as const));
+  const afterMap = new Map(after.map((s, idx) => [s.id, { idx, key: slideContentKey(s) }] as const));
+  const mutated = new Set<string>();
+  for (const [id, cur] of afterMap.entries()) {
+    const prev = beforeMap.get(id);
+    if (!prev || prev.key !== cur.key || prev.idx !== cur.idx) {
+      mutated.add(id);
+    }
+  }
+  for (const id of beforeMap.keys()) {
+    if (!afterMap.has(id)) {
+      mutated.add(id);
+    }
+  }
+  return [...mutated];
+}
+
+const MAX_TURN_UNDO_SNAPSHOTS = 8;
+const MAX_GLOBAL_TURN_UNDO_SNAPSHOTS = 16;
+
+function captureTurnPreSnapshot(project: StudioProject): TurnPreSnapshot {
+  return {
+    title: project.title,
+    phase: project.phase,
+    outline: project.outline ? (JSON.parse(JSON.stringify(project.outline)) as StudioOutline) : undefined,
+    templateDraft: project.templateDraft
+      ? (JSON.parse(JSON.stringify(project.templateDraft)) as StudioTemplateDraft)
+      : undefined,
+    slides: JSON.parse(JSON.stringify(project.slides)) as StudioSlide[],
+    checkReport: project.checkReport ? (JSON.parse(JSON.stringify(project.checkReport)) as DeckCheckReport) : undefined,
+  };
+}
+
+function slideContentKey(slide: StudioSlide): string {
+  return JSON.stringify({
+    layoutId: slide.layoutId,
+    chapter: slide.chapter,
+    title: slide.title,
+    conclusion: slide.conclusion,
+    status: slide.status,
+    budgetSec: slide.budgetSec ?? null,
+    skip: Boolean(slide.skip),
+    sectionHtml: slide.sectionHtml,
+    cards: slide.cards ?? null,
+    templateMeta: slide.templateMeta ?? null,
+  });
+}
+
+function countChangedSlidesBetween(before: StudioSlide[], after: StudioSlide[]): number {
+  const beforeMap = new Map(before.map((s, idx) => [s.id, { idx, key: slideContentKey(s) }] as const));
+  const afterMap = new Map(after.map((s, idx) => [s.id, { idx, key: slideContentKey(s) }] as const));
+  let changed = 0;
+  for (const [id, cur] of afterMap.entries()) {
+    const prev = beforeMap.get(id);
+    if (!prev || prev.key !== cur.key || prev.idx !== cur.idx) {
+      changed += 1;
+    }
+  }
+  for (const id of beforeMap.keys()) {
+    if (!afterMap.has(id)) {
+      changed += 1;
+    }
+  }
+  return changed;
+}
+
+function inferSlideRevisionSource(reason: string): SlideRevisionSource {
+  const r = reason || '';
+  if (/回退|撤回|恢复/.test(r)) return 'restore';
+  if (/Agent|助手/i.test(r)) return 'agent';
+  if (/AI|切换版式|切换整套风格|重配|生成/.test(r)) return 'ai';
+  return 'manual';
+}
+
+function buildSlideRevisionSummary(sectionHtml: string): string {
+  const plain = extractSlidePlainText(sectionHtml).text.replace(/\s+/g, ' ').trim();
+  if (!plain) return '';
+  return plain.length > 80 ? `${plain.slice(0, 80)}…` : plain;
+}
+
+function hasNonEmptyScriptCards(cards?: SlideCards): boolean {
+  if (!cards) return false;
+  if (cards.verbatim?.script?.trim()) return true;
+  if (cards.guidance?.headline?.trim()) return true;
+  if ((cards.guidance?.flow ?? []).some((f) => f.trim())) return true;
+  if ((cards.guidance?.keyFacts ?? []).some((k) => k.trim())) return true;
+  if (cards.guidance?.transition?.trim()) return true;
+  return false;
+}
+
+function buildScriptPreview(cards: SlideCards): string {
+  const raw = normalizeScriptText(cards.verbatim?.script || '')
+    .replace(/\*\*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (raw) return raw.length > 140 ? `${raw.slice(0, 140)}…` : raw;
+  const headline = (cards.guidance?.headline || '').trim();
+  return headline.length > 140 ? `${headline.slice(0, 140)}…` : headline;
+}
+
+const normalRunCompletion = Symbol('normal-run-completion');
+
+export class StudioService extends EventEmitter {
+  project: StudioProject | null = null;
+  private projects: StudioProjectSummary[] = [];
+  private running = false;
+  private startingFromHub = false;
+  private pendingHubChat: Promise<void> | null = null;
+  private progress: StudioProgress | null = null;
+  private activeTurn: StudioChatMessage | null = null;
+  private activeTurnChannel: StudioChatChannel | null = null;
+  private activeTurnSessionId: string | undefined = undefined;
+  private lastTurnSnapshot: StudioChatMessage | null = null;
+  private lastSettledMessage: StudioChatMessage | null = null;
+  private activeTurnPreSnapshot: TurnPreSnapshot | null = null;
+  private activeInterjectionInbox: StudioInterjectionInbox | null = null;
+  private activeRunDone: Promise<void> | null = null;
+  private abortController: AbortController | null = null;
+  private changedTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastChangedAt = 0;
+  private emitSeq = 0;
+  private lastEmittedSeq = 0;
+  private redoStacks = new Map<string, SlideRevision[]>();
+  private turnUndoSnapshots = new Map<string, Map<string, TurnUndoSnapshot>>();
+  private openProjectSeq = 0;
+  private deletedProjectIds = new Set<string>();
+  private assetMutationQueues = new Map<string, Promise<unknown>>();
+  private pendingCreateProject: Promise<StudioProject> | null = null;
+  private pendingVideoPosters = new Map<
+    string,
+    { projectId: string; videoId: string; posterRelPath: string; durationSec?: number }
+  >();
+  private readonly agentRunner: typeof runStudioAgent;
+  private readonly cardsRewriter: typeof rewriteStudioSlideCards;
+  private readonly hasCustomCardsRewriter: boolean;
+  private readonly deckScriptsGenerator: typeof generateStudioDeckScripts;
+  private readonly pdfExporter: typeof exportStudioDeckPdf;
+  private readonly scaffoldEnsurer: typeof ensureDeckScaffold;
+  private wiki: WikiService | null = null;
+
+  constructor(opts?: StudioServiceOptions) {
+    super();
+    this.agentRunner = opts?.agentRunner ?? runStudioAgent;
+    this.cardsRewriter = opts?.cardsRewriter ?? rewriteStudioSlideCards;
+    this.hasCustomCardsRewriter = Boolean(opts?.cardsRewriter);
+    this.deckScriptsGenerator = opts?.deckScriptsGenerator ?? generateStudioDeckScripts;
+    this.pdfExporter = opts?.pdfExporter ?? exportStudioDeckPdf;
+    this.scaffoldEnsurer = opts?.scaffoldEnsurer ?? ensureDeckScaffold;
+  }
+
+  setWikiService(wiki: WikiService) {
+    this.wiki = wiki;
+  }
+
+  get isBusy(): boolean {
+    return this.running || this.startingFromHub;
+  }
+
+  async reloadAfterStorageCleanup(): Promise<void> {
+    if (this.isBusy) return;
+    const prevIds = new Set(this.projects.map((p) => p.id));
+    if (this.project?.id) prevIds.add(this.project.id);
+    await this.refreshProjects();
+    const liveIds = new Set(this.projects.map((p) => p.id));
+    for (const oldId of prevIds) {
+      if (liveIds.has(oldId)) continue;
+      invalidateStudioAgentSession(oldId);
+      clearRedactedHtmlCache(oldId);
+      for (const key of [...this.turnUndoSnapshots.keys()]) {
+        if (key === oldId || key.startsWith(`${oldId}:`)) this.turnUndoSnapshots.delete(key);
+      }
+      for (const key of [...this.pendingVideoPosters.keys()]) {
+        if (key.startsWith(`${oldId}:`)) this.pendingVideoPosters.delete(key);
+      }
+    }
+    if (this.project) {
+      const stillThere = liveIds.has(this.project.id) ? await loadStudioProject(this.project.id) : null;
+      if (!stillThere || this.deletedProjectIds.has(this.project.id)) {
+        this.redoStacks.clear();
+        this.project = null;
+      } else {
+        this.project = stillThere;
+      }
+    }
+    await this.emitChanged();
+  }
+
+  async setProjectWiki(wikiId: string | null): Promise<void> {
+    if (this.refuseWhileRunning() || !this.project) return;
+    await this.assignProjectWiki(this.project.id, wikiId);
+  }
+
+  async assignProjectWiki(studioId: string, wikiId: string | null): Promise<boolean> {
+    if (this.deletedProjectIds.has(studioId)) return false;
+    if (this.project?.id === studioId && this.refuseWhileRunning()) return false;
+    return this.serializeProjectAssets(studioId, async () => {
+      if (this.deletedProjectIds.has(studioId)) return false;
+      const isCurrent = this.project?.id === studioId;
+      if (isCurrent && this.refuseWhileRunning()) return false;
+      const target = isCurrent ? this.project! : await loadStudioProject(studioId);
+      if (!target || this.deletedProjectIds.has(studioId)) return false;
+      const nextId = wikiId?.trim() || undefined;
+      if (target.wikiId === nextId) return true;
+      target.wikiId = nextId;
+      invalidateStudioAgentSession(target.id);
+      if (nextId) await this.wiki?.ensureBundle(nextId);
+      if (this.deletedProjectIds.has(studioId)) return false;
+      await saveStudioProject(target);
+
+      // Keep linked Prep deck's project membership in sync too
+      if (target.linkedDeckId) {
+        const linked = await loadDeck(target.linkedDeckId).catch(() => null);
+        if (linked && linked.wikiId !== nextId) {
+          linked.wikiId = nextId;
+          await saveDeck(linked);
+        }
+      }
+
+      await this.refreshProjects();
+      await this.emitChanged();
+      return true;
+    });
+  }
+
+  get isRunning(): boolean {
+    return this.running;
+  }
+
+  async waitForIdle(): Promise<void> {
+    if (this.pendingHubChat) {
+      await this.pendingHubChat;
+    }
+    await this.activeRunDone;
+  }
+
+  async init(): Promise<void> {
+    const seq = ++this.openProjectSeq;
+    await this.refreshProjects();
+    if (seq !== this.openProjectSeq) return;
+    if (!this.project && this.projects.length > 0) {
+      const loaded = await loadStudioProject(this.projects[0].id);
+      if (seq !== this.openProjectSeq || this.project) return;
+      if (loaded && !this.deletedProjectIds.has(loaded.id)) {
+        // Never silently launch background agy jobs on app boot, and don't leave the UI stuck shimmering
+        // in `phase: 'generating'` or per-slide `status: 'generating'` while nothing is running.
+        // Preserving `slideJob` allows explicit resume.
+        if (loaded.phase === 'generating') {
+          loaded.phase = loaded.slides.length > 0 ? 'ready' : 'outline';
+        }
+        if (loaded.slides.some((s) => s.status === 'generating')) {
+          loaded.slides = loaded.slides.map((s) =>
+            s.status === 'generating'
+              ? {
+                  ...s,
+                  status: 'error',
+                  error: loaded.slideJob
+                    ? '上次页面生成中断，可点击继续生成或单页重试'
+                    : '上次页面生成未完成，请重新生成该页',
+                }
+              : s,
+          );
+        }
+        this.project = loaded;
+      }
+    }
+  }
+
+  private resumeOpenedSlideJob(): void {
+    const project = this.project;
+    const job = project?.slideJob;
+    if (!project || !job || (job.phase !== 'generating' && job.phase !== 'checking')) return;
+    if (studioAgentSettings().engine !== 'antigravity-cli') {
+      let settled = false;
+      if (project.phase === 'generating') {
+        project.phase = project.slides.length > 0 ? 'ready' : 'outline';
+        settled = true;
+      }
+      if (project.slides.some((s) => s.status === 'generating')) {
+        project.slides = project.slides.map((s) =>
+          s.status === 'generating'
+            ? { ...s, status: 'error', error: '此页在 Antigravity 模式下尚未完成，切回 Antigravity 重开可续跑或重新生成' }
+            : s,
+        );
+        settled = true;
+      }
+      if (settled) {
+        void saveStudioProject(project).catch(() => {});
+      }
+      this.notify('info', '此项目有未完成的 agy 任务，切回 Antigravity 后重新打开项目即可续跑。');
+      return;
+    }
+    void this.generateDeck(true).catch(err => this.notify('error', errorMessage(err)));
+  }
+
+  // The project list is read from disk only when projects are created, opened or deleted; the
+  // open project's own entry is kept current from memory in state().
+  private async refreshProjects(): Promise<void> {
+    this.projects = await listStudioProjects();
+  }
+
+  private projectList(): StudioProjectSummary[] {
+    const current = this.project;
+    if (!current) return this.projects;
+    const others = this.projects.filter((p) => p.id !== current.id);
+    return [summarizeStudioProject(current), ...others].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  private projectView(project: StudioProject): StudioProjectView {
+    const { revisions, scriptRevisions, brief, sessions: _sessions, ...rest } = project;
+    const sessionSummaries = summarizeChatSessions(project);
+    return {
+      ...rest,
+      brief: {
+        background: brief.background,
+        notes: brief.notes,
+        files: brief.files.map((f) => ({ name: f.name, chars: f.chars })),
+      },
+      revisions: Object.fromEntries(
+        Object.entries(revisions).map(([slideId, list]) => [
+          slideId,
+          list.map(({ revId, createdAt, reason, layoutId, source, summary, sectionHtml }) => ({
+            revId,
+            createdAt,
+            reason,
+            layoutId,
+            source: source ?? inferSlideRevisionSource(reason),
+            summary: summary ?? buildSlideRevisionSummary(sectionHtml),
+          })),
+        ]),
+      ),
+      ...(scriptRevisions && Object.keys(scriptRevisions).length > 0
+        ? {
+            scriptRevisions: Object.fromEntries(
+              Object.entries(scriptRevisions)
+                .filter(([, list]) => list.length > 0)
+                .map(([slideId, list]): [string, SlideScriptRevisionMeta[]] => [
+                  slideId,
+                  list.map((rev) => ({
+                    revId: rev.revId,
+                    createdAt: rev.createdAt,
+                    reason: rev.reason,
+                    ...(rev.source ? { source: rev.source } : {}),
+                    scriptPreview: buildScriptPreview(rev.cards),
+                    scriptChars: scriptLength(rev.cards.verbatim?.script || ''),
+                    ...(rev.cards.guidance?.headline ? { headline: rev.cards.guidance.headline } : {}),
+                  })),
+                ]),
+            ),
+          }
+        : {}),
+      redoCounts: Object.fromEntries(
+        [...this.redoStacks.entries()]
+          .filter(([, list]) => list.length > 0)
+          .map(([slideId, list]) => [slideId, list.length]),
+      ),
+      ...(() => {
+        const mergedEntries: Array<[string, { changedSlides: number; reverted?: true; diverged?: true }]> = [];
+        const bucketKeys = [turnUndoBucketKey(project.id, project.activeSessionId)];
+        if (project.activeScriptSessionId) {
+          bucketKeys.push(turnUndoBucketKey(project.id, project.activeScriptSessionId));
+        }
+        for (const bk of bucketKeys) {
+          const snapMap = this.turnUndoSnapshots.get(bk);
+          if (!snapMap || snapMap.size === 0) continue;
+          for (const [msgId, snap] of snapMap.entries()) {
+            mergedEntries.push([
+              msgId,
+              {
+                changedSlides: snap.changedSlides,
+                ...(snap.reverted ? { reverted: true } : {}),
+                ...(!snap.reverted &&
+                ((project.deckVersion || 0) !== snap.postTurnDeckVersion ||
+                  (project.stateRevision || 0) !== snap.postTurnStateRevision)
+                  ? { diverged: true }
+                  : {}),
+              },
+            ]);
+          }
+        }
+        if (mergedEntries.length === 0) return {};
+        return { undoableTurns: Object.fromEntries(mergedEntries) };
+      })(),
+      scriptMessages: [...getChannelMessages(project, 'script')],
+      ...(sessionSummaries ? { sessions: sessionSummaries } : {}),
+    };
+  }
+
+  async state(): Promise<StudioState> {
+    const deckUrl =
+      this.project && this.project.slides.length > 0 && existsSync(studioDeckHtmlPath(this.project.id))
+        ? `studio://project/${this.project.id}/deck/index.html?v=${this.project.deckVersion || 1}`
+        : null;
+    const slots = this.project ? await readSlotsWithSidecar(this.project) : [];
+    return {
+      projects: this.projectList(),
+      project: this.project ? this.projectView(this.project) : null,
+      catalogs: listStyleCatalogs(),
+      running: this.running,
+      canInterject: Boolean(this.running && this.activeInterjectionInbox && !this.activeInterjectionInbox.isClosed),
+      progress: this.progress,
+      activeTurn: this.activeTurn,
+      activeTurnChannel: this.activeTurnChannel,
+      deckUrl,
+      slots,
+    };
+  }
+
+  private setActiveTurn(studioId: string, turn: StudioChatMessage | null, channel?: StudioChatChannel) {
+    if (this.activeTurn === null && turn === null) return;
+    const resolvedChannel = turn ? (channel ?? this.activeTurnChannel ?? 'deck') : null;
+    this.activeTurn = turn;
+    this.activeTurnChannel = resolvedChannel;
+    if (turn) {
+      // TurnRecorder already emits an immutable structural snapshot per tick; avoid redundant deep JSON clone.
+      this.lastTurnSnapshot = turn;
+    }
+    this.emit('agent-turn', {
+      studioId,
+      message: turn,
+      ...(resolvedChannel ? { channel: resolvedChannel } : {}),
+    } satisfies StudioAgentTurnPayload);
+  }
+
+  private applyTurnRuntimeMeta(
+    target: StudioChatMessage,
+    source: StudioChatMessage | null | undefined,
+    status: StudioRunStatus,
+    fallbackStartedAt: number,
+    errorText?: string,
+  ): void {
+    const now = Date.now();
+    const settledSteps: StudioAgentStep[] | undefined = source?.steps?.map((s) => {
+      if (s.kind === 'tool' && s.status === 'running') {
+        return {
+          ...s,
+          status: 'error' as const,
+          detail: errorText ? errorText.slice(0, 80) : s.detail || (status === 'stopped' ? '已停止' : '已中断'),
+          finishedAt: s.finishedAt ?? now,
+        };
+      }
+      if (s.kind === 'thinking' && !s.done) {
+        return { ...s, done: true, finishedAt: s.finishedAt ?? now };
+      }
+      if (s.kind === 'text' && !s.finishedAt) {
+        return { ...s, finishedAt: now };
+      }
+      return s;
+    });
+    const settledTodos: StudioAgentTodo[] | undefined = source?.todos?.map((td) =>
+      td.status === 'in_progress' ? { ...td, finishedAt: td.finishedAt ?? now } : td,
+    );
+
+    if (source?.engine) target.engine = source.engine;
+    if (settledSteps && settledSteps.length > 0) target.steps = settledSteps;
+    if (settledTodos && settledTodos.length > 0) target.todos = settledTodos;
+    target.startedAt = source?.startedAt ?? target.startedAt ?? fallbackStartedAt;
+    target.finishedAt = source?.finishedAt ?? target.finishedAt ?? now;
+    if (source?.usage) target.usage = source.usage;
+    target.runStatus = status;
+    target.streaming = false;
+    if (errorText) {
+      target.errorText = errorText;
+    }
+  }
+
+  private async emitChanged() {
+    if (this.changedTimer) {
+      clearTimeout(this.changedTimer);
+      this.changedTimer = null;
+    }
+    const seq = ++this.emitSeq;
+    this.lastChangedAt = Date.now();
+    const st = await this.state();
+    // Guard against async out-of-order state() resolution overwriting a newer snapshot.
+    if (seq < this.lastEmittedSeq) return;
+    this.lastEmittedSeq = seq;
+    this.emit('changed', st);
+  }
+
+  // Progress ticks during a task: the light progress event goes out every time, the full state at
+  // most a few times a second, so the renderer still sees slides fill in without a flood of pushes.
+  private scheduleChanged() {
+    if (this.changedTimer) return;
+    const wait = Math.max(0, CHANGED_THROTTLE_MS - (Date.now() - this.lastChangedAt));
+    this.changedTimer = setTimeout(() => {
+      this.changedTimer = null;
+      void this.emitChanged();
+    }, wait);
+  }
+
+  private setProgress(p: StudioProgress | null) {
+    this.progress = p;
+    const payload: StudioProgressState & { studioId?: string } = {
+      running: this.running,
+      progress: p,
+      ...(this.project?.id ? { studioId: this.project.id } : {}),
+    };
+    this.emit('progress', payload);
+    this.scheduleChanged();
+  }
+
+  private notify(kind: 'success' | 'info' | 'warning' | 'error', text: string) {
+    this.emit('notice', { kind, text });
+  }
+
+  // Direct edits must not land while a task is running: the task holds references into
+  // project.slides and would overwrite them or write into slides that were replaced. When the
+  // edit came from the canvas, `resyncCanvas` reloads it so it shows what is really saved.
+  // Patches the canvas with the sections just written, for edits that keep the slide count and the
+  // visible <head> (styles). Other edits emit rail-reconciled without sections, which reloads it.
+  private emitCanvasSync(project: StudioProject): void {
+    this.emit('rail-reconciled', { studioId: project.id, sections: project.slides.map((s) => s.sectionHtml) });
+  }
+
+  private refuseWhileRunning(resyncCanvas = false): boolean {
+    if (!this.running && !this.startingFromHub) return false;
+    this.notify('warning', '正在执行生成任务，这次修改没有保存；请等任务完成或先点停止');
+    if (resyncCanvas && this.project) this.emit('rail-reconciled', { studioId: this.project.id });
+    return true;
+  }
+
+  async suspendSlideJobOnQuit(timeoutMs = 5_000): Promise<void> {
+    if (!this.running) return;
+    const phase = this.project?.slideJob?.phase;
+    if (phase === 'generating' || phase === 'checking') {
+      this.abortController?.abort(suspendSlideJob);
+    } else {
+      this.stop();
+    }
+    const done = this.activeRunDone;
+    if (!done) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        done,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, Math.max(0, timeoutMs));
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  private stopRequested = false;
+
+  stop(): void {
+    this.stopRequested = true;
+    if (this.activeInterjectionInbox) {
+      this.activeInterjectionInbox.close();
+    }
+    if (this.abortController) {
+      this.abortController.abort();
+    }
+  }
+
+  private async exclusive<T>(
+    fn: (signal: AbortSignal) => Promise<T>,
+    opts?: {
+      agentTurn?: boolean;
+      trigger?: 'chat' | 'generate-deck' | 'system';
+      chatChannel?: StudioChatChannel;
+      chatSessionId?: string;
+      rethrow?: boolean;
+      recordChatError?: boolean;
+    },
+  ): Promise<T | undefined> {
+    if (this.running) {
+      const busyMsg = '当前正在执行生成任务，可先点击停止后再试';
+      this.notify('warning', busyMsg);
+      if (opts?.rethrow) throw new Error(busyMsg);
+      return undefined;
+    }
+    this.running = true;
+    this.stopRequested = false;
+    this.lastTurnSnapshot = null;
+    this.lastSettledMessage = null;
+    const turnChannel: StudioChatChannel = resolveChatChannel(this.project, opts?.chatChannel);
+    this.activeTurnChannel = opts?.agentTurn ? turnChannel : null;
+    this.activeTurnSessionId = opts?.chatSessionId;
+    const preTurnProject = opts?.agentTurn ? this.project : null;
+    const preTurnSnapshot = preTurnProject ? captureTurnPreSnapshot(preTurnProject) : null;
+    this.activeTurnPreSnapshot = preTurnSnapshot;
+    const runStartedAt = Date.now();
+    const ctrl = new AbortController();
+    this.abortController = ctrl;
+    let resolveRunDone!: () => void;
+    this.activeRunDone = new Promise<void>((resolve) => {
+      resolveRunDone = resolve;
+    });
+    const startProgress: StudioProgressState & { studioId?: string } = {
+      running: true,
+      progress: null,
+      ...(this.project?.id ? { studioId: this.project.id } : {}),
+    };
+    this.emit('progress', startProgress);
+    await this.emitChanged();
+    try {
+      return await fn(ctrl.signal);
+    } catch (err) {
+      if (ctrl.signal.reason === suspendSlideJob) {
+        return undefined;
+      }
+      const snap = (this.activeTurn ?? this.lastTurnSnapshot) as StudioChatMessage | null;
+      const settled = this.lastSettledMessage as StudioChatMessage | null;
+      const resolvedChannel = this.activeTurnChannel ?? turnChannel;
+      if (ctrl.signal.aborted || isAbortError(err)) {
+        this.notify('info', '已停止当前任务');
+        if (this.project && (opts?.agentTurn || snap)) {
+          const channelMsgs = getChannelMessages(this.project, resolvedChannel);
+          let targetMsg: StudioChatMessage;
+          if (settled && channelMsgs.includes(settled)) {
+            this.applyTurnRuntimeMeta(settled, snap, 'stopped', runStartedAt);
+            targetMsg = settled;
+          } else {
+            const partialText =
+              snap?.text?.trim() || '已按指示停止当前 Agent 执行。已完成的部分已保留在工作区中。';
+            const stoppedMsg = newMsg('assistant', partialText, {
+              kind: 'chat',
+              trigger: opts?.trigger ?? (opts?.agentTurn ? 'chat' : 'system'),
+            });
+            if (snap?.id) stoppedMsg.id = snap.id;
+            this.applyTurnRuntimeMeta(stoppedMsg, snap, 'stopped', runStartedAt);
+            this.appendMessageToChannel(this.project, resolvedChannel, stoppedMsg);
+            targetMsg = stoppedMsg;
+          }
+          await saveStudioProject(this.project);
+          if (this.project === preTurnProject && preTurnSnapshot) {
+            this.recordTurnUndoCheckpoint(this.project, targetMsg.id, preTurnSnapshot, {
+              interrupted: true,
+              sessionId: this.activeTurnSessionId ?? getActiveChannelSessionId(this.project, resolvedChannel),
+            });
+          }
+        }
+      } else {
+        const msg = errorMessage(err);
+        console.error('[studio]', err);
+        this.notify('error', msg);
+        const shouldRecordChatError = opts?.recordChatError ?? true;
+        if (this.project && shouldRecordChatError) {
+          const channelMsgs = getChannelMessages(this.project, resolvedChannel);
+          let targetMsg: StudioChatMessage;
+          if (settled && channelMsgs.includes(settled)) {
+            settled.kind = 'error';
+            this.applyTurnRuntimeMeta(settled, snap, 'error', runStartedAt, msg);
+            targetMsg = settled;
+          } else {
+            const errMsgObj = newMsg('assistant', `执行遇到问题：${msg}`, {
+              kind: 'error',
+              trigger: opts?.trigger ?? (opts?.agentTurn ? 'chat' : 'system'),
+            });
+            if (snap?.id) errMsgObj.id = snap.id;
+            this.applyTurnRuntimeMeta(errMsgObj, snap, 'error', runStartedAt, msg);
+            this.appendMessageToChannel(this.project, resolvedChannel, errMsgObj);
+            targetMsg = errMsgObj;
+          }
+          await saveStudioProject(this.project);
+          if (this.project === preTurnProject && preTurnSnapshot) {
+            this.recordTurnUndoCheckpoint(this.project, targetMsg.id, preTurnSnapshot, {
+              interrupted: true,
+              sessionId: this.activeTurnSessionId ?? getActiveChannelSessionId(this.project, resolvedChannel),
+            });
+          }
+        }
+        if (opts?.rethrow) throw err;
+      }
+      return undefined;
+    } finally {
+      if (!ctrl.signal.aborted) {
+        ctrl.abort(normalRunCompletion);
+      }
+      if (this.activeInterjectionInbox) {
+        this.activeInterjectionInbox.close();
+        this.activeInterjectionInbox = null;
+      }
+      // Atomic settle handoff: clear activeTurn before emitChanged() so the renderer receives
+      // { project.messages/scriptMessages: [..., settledReply], activeTurn: null } in one single state push
+      // with zero unmount/disappear flicker!
+      const hadActiveTurn = Boolean(this.activeTurn || this.activeTurnChannel);
+      const activeTurnProjectId = this.project?.id ?? '';
+      this.activeTurn = null;
+      this.activeTurnChannel = null;
+      this.activeTurnSessionId = undefined;
+      this.lastTurnSnapshot = null;
+      this.lastSettledMessage = null;
+      this.activeTurnPreSnapshot = null;
+      this.running = false;
+      this.stopRequested = false;
+      this.progress = null;
+      this.abortController = null;
+      this.activeRunDone = null;
+      resolveRunDone();
+      const endProgress: StudioProgressState & { studioId?: string } = {
+        running: false,
+        progress: null,
+        ...(activeTurnProjectId || this.project?.id ? { studioId: activeTurnProjectId || this.project?.id } : {}),
+      };
+      this.emit('progress', endProgress);
+      await this.emitChanged();
+      if (hadActiveTurn) {
+        this.emit('agent-turn', { studioId: activeTurnProjectId, message: null } satisfies StudioAgentTurnPayload);
+      }
+      if (this.pendingVideoPosters.size > 0 && this.project) {
+        void this.flushPendingVideoPosters(this.project.id).catch(() => {});
+      }
+    }
+  }
+
+  private createAgentHost(project: StudioProject): StudioAgentHost {
+    return {
+      project,
+      saveProject: () => saveStudioProject(project),
+      writeDeckAndSyncCanvas: async (mode, slideIndex) => {
+        await writeDeckHtmlFromProject(project);
+        if (mode === 'single' && typeof slideIndex === 'number' && project.slides[slideIndex]) {
+          this.emit('section-updated', {
+            studioId: project.id,
+            slideIndex,
+            sectionHtml: project.slides[slideIndex].sectionHtml,
+          });
+        } else if (mode === 'rail') {
+          this.emitCanvasSync(project);
+        } else {
+          await this.emitChanged();
+          this.emit('rail-reconciled', { studioId: project.id });
+        }
+      },
+      pushRevision: (slide, reason) => this.pushRevision(project, slide, reason, { source: 'agent' }),
+      pushScriptRevision: (slide, reason, source) => this.pushScriptRevision(project, slide, reason, source ?? 'agent'),
+      focusSlide: (slideIndex) => {
+        this.emit('focus-slide', { studioId: project.id, slideIndex } satisfies StudioFocusSlidePayload);
+      },
+      setProgress: (p) => this.setProgress(p),
+      emitStateChanged: async () => {
+        this.scheduleChanged();
+      },
+      inspectDeck: (opts) => inspectStudioDeck(project.id, opts),
+      captureSlideScreenshot: (slideIndex, opts) => captureStudioSlideScreenshot(project.id, slideIndex, opts),
+      captureSlideScreenshots: (slideIndices, opts) => captureStudioSlideScreenshots(project.id, slideIndices, opts),
+      generateSlotImages: (slotIds, force, signal) =>
+        this.runSlotImageBatch(project, slotIds, Boolean(force), signal ?? new AbortController().signal),
+      generateDeckScripts: (opts, signal) =>
+        this.runDeckScriptsGeneration(project, opts ?? {}, signal ?? new AbortController().signal),
+      generateSingleSlideFromSpec: async (p) => {
+        const wikiCtx =
+          project.wikiId && this.wiki
+            ? await this.wiki.getCardContext(
+                project.wikiId,
+                `${p.slideSpec.title} ${p.slideSpec.conclusion} ${p.slideSpec.pointsMarkdown}`,
+              )
+            : undefined;
+        return generateStudioSlide({
+          ...p,
+          ...(wikiCtx?.stanceBlock ? { wikiStanceBlock: wikiCtx.stanceBlock } : {}),
+          ...(wikiCtx?.recalledBlock ? { wikiRecalledBlock: wikiCtx.recalledBlock } : {}),
+        });
+      },
+      ...(studioAgentSettings().engine === 'antigravity-cli'
+        ? {
+            generateSlidesBatchFromSpecs: async (p: Parameters<typeof generateStudioSlidesMicroBatch>[0]) => {
+              const query = p.items.map((it) => `${it.slideSpec.title} ${it.slideSpec.conclusion}`).join(' ');
+              const wikiCtx =
+                project.wikiId && this.wiki ? await this.wiki.getCardContext(project.wikiId, query) : undefined;
+              return generateStudioSlidesMicroBatch({
+                ...p,
+                ...(wikiCtx?.stanceBlock ? { wikiStanceBlock: wikiCtx.stanceBlock } : {}),
+                ...(wikiCtx?.recalledBlock ? { wikiRecalledBlock: wikiCtx.recalledBlock } : {}),
+              });
+            },
+          }
+        : {}),
+      getWikiPrefixSync: () => {
+        if (!project.wikiId || !this.wiki) return '';
+        return this.wiki.getStudioPrefixSync(project.wikiId);
+      },
+      readWikiPage: async (slug) =>
+        this.wiki ? this.wiki.readPageForAgent(project.wikiId, slug) : '当前项目尚未关联知识库。',
+      searchWiki: async (query) =>
+        this.wiki ? this.wiki.searchForAgent(project.wikiId, query) : '当前项目尚未关联知识库。',
+      inspectDesignSource: async (sourceId, pageNumber, includeScreenshot = true) => {
+        const sources = project.designSources ?? [];
+        const src =
+          sources.find((s) => s.id === sourceId || s.name === sourceId) ??
+          (sources.length === 1 ? sources[0] : undefined);
+        if (!src) {
+          return {
+            output: {
+              ok: false,
+              error: `未找到设计源「${sourceId}」，请先调用 list_design_sources 核对可用 ID。`,
+            },
+          };
+        }
+        const safePage = Math.max(1, Math.min(Math.max(1, src.pageCount), Math.round(pageNumber || 1)));
+        const projDir = studioProjectDir(project.id);
+        const absPath = safeResolveInside(projDir, src.relPath.split(/[\\/]+/));
+        if (!absPath || !existsSync(absPath)) {
+          return { output: { ok: false, error: `设计源文件已丢失或路径非法：${src.name}` } };
+        }
+
+        if (src.kind === 'pdf') {
+          const base64Jpeg = await renderPdfPageJpeg(absPath, safePage);
+          const summary = src.pagesSummary?.find((p) => p.page === safePage);
+          return {
+            output: {
+              ok: true,
+              sourceId: src.id,
+              sourceName: src.name,
+              kind: 'pdf',
+              pageNumber: safePage,
+              totalPages: src.pageCount,
+              pageTitle: summary?.title || `第 ${safePage} 页`,
+              textExcerpt: summary?.snippet || '',
+              hasVisualScreenshot: Boolean(base64Jpeg),
+            },
+            ...(base64Jpeg ? { image: { mimeType: 'image/jpeg', data: base64Jpeg } } : {}),
+          };
+        }
+
+        const pageCode = await readHtmlDesignSourcePage(projDir, src, safePage);
+        let screenshot: { mimeType: string; data: string } | undefined;
+        if (includeScreenshot) {
+          try {
+            const shot = await captureHtmlDesignSourceScreenshot(project.id, src, safePage);
+            screenshot = { mimeType: shot.mimeType, data: shot.base64Jpeg };
+          } catch (err) {
+            console.warn('[studio] html design source screenshot fallback to code-only:', err);
+          }
+        }
+        return {
+          output: {
+            ok: true,
+            sourceId: src.id,
+            sourceName: src.name,
+            kind: 'html',
+            isClaudeDesign: Boolean(src.isClaudeDesign),
+            pageNumber: pageCode.page,
+            totalPages: pageCode.totalPages,
+            headCss: pageCode.headCss,
+            sectionHtml: pageCode.sectionHtml,
+            truncated: pageCode.truncated,
+            extractedAssets: src.extractedAssets ?? [],
+            hasVisualScreenshot: Boolean(screenshot),
+          },
+          ...(screenshot ? { image: screenshot } : {}),
+        };
+      },
+      generateTemplateLayout: (p) => generateTemplateLayoutSection(p),
+      publishTemplate: () => this.publishTemplateInternal(project),
+    };
+  }
+
+  // A generation that was stopped or failed must not leave the project half made. Slides it never
+  // finished get their earlier content back when this was a regeneration; a first run keeps what
+  // it finished (the rest marked as not generated), or returns to the outline if it finished none.
+  private async settleInterruptedGeneration(
+    project: StudioProject,
+    previous: Map<string, StudioSlide>,
+    total: number,
+    aborted: boolean,
+    channel: StudioChatChannel = 'deck',
+  ): Promise<void> {
+    try {
+      const generated = project.slides.filter((s) => s.status === 'done').length;
+      let restored = 0;
+      let missing = 0;
+      project.slides = project.slides.map((s) => {
+        if (s.status === 'done') return s;
+        const prev = previous.get(s.id);
+        if (prev?.status === 'done') {
+          restored += 1;
+          return prev;
+        }
+        missing += 1;
+        return { ...s, status: 'error', error: aborted ? '生成已停止，这一页还没有生成' : s.error || '生成中断' };
+      });
+      if (generated === 0 && restored === 0) project.slides = [];
+      project.phase = project.slides.length > 0 ? 'ready' : 'outline';
+
+      const parts = [`${aborted ? '已停止生成' : '生成中断'}：完成 ${generated} / ${total} 页`];
+      if (restored > 0) parts.push(`${restored} 页保留了原来的内容`);
+      if (missing > 0 && project.slides.length > 0) parts.push(`${missing} 页还没有生成，可按大纲重新生成`);
+      if (generated === total) parts.push('版面自检没有跑完，可在顶部「版面自检」重新检查');
+      const now = Date.now();
+      const settled = newMsg('assistant', `${parts.join('，')}。`, {
+        startedAt: now,
+        finishedAt: now,
+        runStatus: aborted ? 'stopped' : 'error',
+      });
+      this.lastSettledMessage = settled;
+      this.appendMessageToChannel(project, channel, settled);
+
+      await writeDeckHtmlFromProject(project);
+      this.emit('rail-reconciled', { studioId: project.id });
+    } catch (err) {
+      console.error('[studio] could not settle an interrupted generation', err);
+    }
+  }
+
+  private recordTurnUndoCheckpoint(
+    project: StudioProject,
+    messageId: string,
+    pre: TurnPreSnapshot | null,
+    opts?: { interrupted?: boolean; sessionId?: string },
+  ): void {
+    if (!pre || !messageId) return;
+    const mutatedSlideIds = findMutatedSlideIdsBetween(pre.slides, project.slides);
+    const changedSlides = mutatedSlideIds.length;
+    const outlineChanged =
+      JSON.stringify(pre.outline ?? null) !== JSON.stringify(project.outline ?? null);
+    const templateDraftChanged =
+      JSON.stringify(pre.templateDraft ?? null) !== JSON.stringify(project.templateDraft ?? null);
+    const themeOverridesChanged =
+      JSON.stringify(pre.outline?.themeOverrides ?? null) !== JSON.stringify(project.outline?.themeOverrides ?? null) ||
+      JSON.stringify(pre.templateDraft?.themeOverrides ?? null) !== JSON.stringify(project.templateDraft?.themeOverrides ?? null);
+    const titleChanged = pre.title !== project.title;
+
+    // On a clean successful turn from an empty project (no pre-existing slides/outline/templateDraft),
+    // initial creation is expected output rather than a modification to undo; when interrupted/failed
+    // or editing existing content, always record an undo checkpoint whenever anything was mutated.
+    const hadPreContent =
+      pre.slides.length > 0 || Boolean(pre.outline) || Boolean(pre.templateDraft);
+    if (!hadPreContent && !opts?.interrupted) return;
+
+    const hasMutation =
+      changedSlides > 0 ||
+      templateDraftChanged ||
+      themeOverridesChanged ||
+      (outlineChanged && (Boolean(pre.outline) || Boolean(opts?.interrupted))) ||
+      (titleChanged && (pre.slides.length > 0 || Boolean(opts?.interrupted)));
+    if (!hasMutation) return;
+
+    const headStyleChanged =
+      pre.outline?.styleId !== project.outline?.styleId ||
+      themeOverridesChanged ||
+      pre.templateDraft?.pageBg !== project.templateDraft?.pageBg ||
+      pre.templateDraft?.accentColor !== project.templateDraft?.accentColor;
+    const preOutlineMeta = pre.outline ? { ...pre.outline, slides: undefined } : null;
+    const curOutlineMeta = project.outline ? { ...project.outline, slides: undefined } : null;
+    const preOutlineIds = (pre.outline?.slides ?? []).map((s) => s.id).join(',');
+    const curOutlineIds = (project.outline?.slides ?? []).map((s) => s.id).join(',');
+    const outlineStructureChanged =
+      JSON.stringify(preOutlineMeta) !== JSON.stringify(curOutlineMeta) ||
+      preOutlineIds !== curOutlineIds;
+
+    const bucketKey = turnUndoBucketKey(project.id, opts?.sessionId ?? project.activeSessionId);
+    let map = this.turnUndoSnapshots.get(bucketKey);
+    if (map) {
+      // Refresh bucket LRU recency
+      this.turnUndoSnapshots.delete(bucketKey);
+    } else {
+      map = new Map<string, TurnUndoSnapshot>();
+    }
+    this.turnUndoSnapshots.set(bucketKey, map);
+    if (map.has(messageId)) {
+      map.delete(messageId);
+    }
+    map.set(messageId, {
+      ...pre,
+      messageId,
+      changedSlides,
+      mutatedSlideIds,
+      postTurnDeckVersion: project.deckVersion || 0,
+      postTurnStateRevision: project.stateRevision || 0,
+      headStyleChanged,
+      templateDraftChanged,
+      outlineStructureChanged,
+      reverted: false,
+    });
+    while (map.size > MAX_TURN_UNDO_SNAPSHOTS) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey !== undefined) map.delete(oldestKey);
+      else break;
+    }
+    // Enforce global LRU cap across all (projectId, sessionId) buckets so switching projects/sessions
+    // cannot accumulate unbounded deep-cloned StudioProject snapshots in main-process heap.
+    let totalSnapshots = 0;
+    for (const m of this.turnUndoSnapshots.values()) totalSnapshots += m.size;
+    while (totalSnapshots > MAX_GLOBAL_TURN_UNDO_SNAPSHOTS) {
+      const oldestBucketEntry = this.turnUndoSnapshots.entries().next().value as
+        | [string, Map<string, TurnUndoSnapshot>]
+        | undefined;
+      if (!oldestBucketEntry) break;
+      const [oldestBucketKey, oldestBucket] = oldestBucketEntry;
+      const oldestSnapKey = oldestBucket.keys().next().value;
+      if (oldestSnapKey !== undefined) {
+        oldestBucket.delete(oldestSnapKey);
+        totalSnapshots -= 1;
+      }
+      if (oldestBucket.size === 0) {
+        this.turnUndoSnapshots.delete(oldestBucketKey);
+      }
+    }
+  }
+
+  private pushRevision(
+    project: StudioProject,
+    slide: StudioSlide,
+    reason: string,
+    opts?: { keepRedo?: boolean; slotSidecar?: Record<string, unknown | null>; source?: SlideRevisionSource },
+  ) {
+    if (!slide.sectionHtml) return;
+    const list = project.revisions[slide.id] ?? [];
+    const last = list[list.length - 1];
+    const hasSidecar = Boolean(opts?.slotSidecar && Object.keys(opts.slotSidecar).length > 0);
+    const sameHtml = last?.sectionHtml === slide.sectionHtml;
+    if (last && sameHtml && !hasSidecar) return;
+    if (!opts?.keepRedo) {
+      this.redoStacks.delete(slide.id);
+    }
+    // Coalesce rapid inline typing snapshots within 10s
+    if (
+      reason === '画布内联改字' &&
+      last &&
+      last.reason === '画布内联改字' &&
+      Date.now() - new Date(last.createdAt).getTime() < 10_000
+    ) {
+      return;
+    }
+    const resolvedSource = opts?.source ?? inferSlideRevisionSource(reason);
+    const rev: SlideRevision = {
+      revId: `r-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      createdAt: new Date().toISOString(),
+      reason,
+      source: resolvedSource,
+      summary: buildSlideRevisionSummary(slide.sectionHtml),
+      layoutId: slide.layoutId,
+      sectionHtml: slide.sectionHtml,
+      cards: slide.cards ? JSON.parse(JSON.stringify(slide.cards)) : undefined,
+      ...(hasSidecar ? { slotSidecar: JSON.parse(JSON.stringify(opts!.slotSidecar)) } : {}),
+    };
+    list.push(rev);
+    if (list.length > MAX_REVISIONS_PER_SLIDE) list.splice(0, list.length - MAX_REVISIONS_PER_SLIDE);
+    project.revisions[slide.id] = list;
+  }
+
+  private pushScriptRevision(
+    project: StudioProject,
+    slide: StudioSlide,
+    reason: string,
+    source: SlideScriptRevisionSource = 'manual',
+  ) {
+    if (!hasNonEmptyScriptCards(slide.cards)) return;
+    if (!project.scriptRevisions) project.scriptRevisions = {};
+    const list = project.scriptRevisions[slide.id] ?? [];
+    const last = list[list.length - 1];
+    const serialized = JSON.stringify(slide.cards);
+    if (last && JSON.stringify(last.cards) === serialized) return;
+    const rev: SlideScriptRevision = {
+      revId: `sr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      createdAt: new Date().toISOString(),
+      reason: reason.trim().slice(0, 40) || '讲稿修订',
+      source,
+      cards: JSON.parse(serialized) as SlideCards,
+      cardsEdited: slide.cardsEdited,
+    };
+    list.push(rev);
+    if (list.length > MAX_SCRIPT_REVISIONS_PER_SLIDE) {
+      list.splice(0, list.length - MAX_SCRIPT_REVISIONS_PER_SLIDE);
+    }
+    project.scriptRevisions[slide.id] = list;
+  }
+
+  // ── Project CRUD & Brief Materials ──────────────────────────────────────────
+
+  async createProject(title = '新建演示方案', styleId: PptStyleId = 'cobalt-white'): Promise<StudioProject> {
+    if (this.refuseWhileRunning()) {
+      throw new Error('正在执行生成任务，请等任务完成或先点停止');
+    }
+    this.openProjectSeq += 1;
+    const id = newStudioId();
+    this.deletedProjectIds.delete(id);
+    clearStudioProjectDeleted(id);
+    const now = new Date().toISOString();
+    const project: StudioProject = {
+      id,
+      title: title.trim() || '新建演示方案',
+      phase: 'intake',
+      createdAt: now,
+      updatedAt: now,
+      deckVersion: 0,
+      brief: { background: '', notes: '', files: [] },
+      outline: {
+        projectName: title.trim() || '新建演示方案',
+        audience: '',
+        positioning: '',
+        coreBase: '',
+        boundaries: [],
+        styleId: resolveValidStyleId(styleId) ?? 'cobalt-white',
+        brandName: '',
+        talkSec: 900,
+        qaSec: 600,
+        slides: [],
+      },
+      slides: [],
+      messages: [
+        newMsg(
+          'assistant',
+          '欢迎来到 **PPT 创作坊**！你可以拖入业务文档（`.md` / `.docx` / `.pdf` / `.txt`），或者直接告诉我汇报主题、听众与时长，我会先为你梳理一份**版式就绪大纲**，确认后再一键生成 1920×1080 演示文稿与隐身提词卡。',
+        ),
+      ],
+      revisions: {},
+    };
+    await ensureDeckScaffold(id, project.outline!.styleId);
+    await saveStudioProject(project);
+    this.openProjectSeq += 1;
+    this.redoStacks.clear();
+    this.project = project;
+    await this.refreshProjects();
+    await this.emitChanged();
+    return project;
+  }
+
+  async openProject(id: string): Promise<void> {
+    if (this.running || this.startingFromHub || this.deletedProjectIds.has(id)) return;
+    const seq = ++this.openProjectSeq;
+    const loaded = await loadStudioProject(id);
+    if (seq !== this.openProjectSeq || this.running || this.startingFromHub || this.deletedProjectIds.has(id)) return;
+    if (!loaded) {
+      this.notify('error', '未找到该创作坊项目');
+      return;
+    }
+    this.redoStacks.clear();
+    this.project = loaded;
+    this.resumeOpenedSlideJob();
+    await this.refreshProjects();
+    if (seq !== this.openProjectSeq) return;
+    await this.emitChanged();
+  }
+
+  async renameProject(id: string, title: string): Promise<void> {
+    if (this.refuseWhileRunning() || this.deletedProjectIds.has(id)) return;
+    const nextTitle = (title || '').trim();
+    if (!nextTitle) return;
+    await this.serializeProjectAssets(id, async () => {
+      if (this.refuseWhileRunning() || this.deletedProjectIds.has(id)) return;
+      const isCurrent = this.project?.id === id;
+      const target = isCurrent ? this.project : await loadStudioProject(id);
+      if (!target || this.deletedProjectIds.has(id)) {
+        if (!this.deletedProjectIds.has(id)) this.notify('error', '未找到该创作坊项目');
+        return;
+      }
+      target.title = nextTitle;
+      if (target.outline) {
+        target.outline.projectName = nextTitle;
+      }
+      if (target.slides.length > 0) {
+        await writeDeckHtmlFromProject(target);
+        if (isCurrent) {
+          this.emitCanvasSync(target);
+        }
+      } else {
+        await saveStudioProject(target);
+      }
+      await this.refreshProjects();
+      await this.emitChanged();
+    });
+  }
+
+  async inspectHubPaths(filePaths: string[]): Promise<StudioHubAttachment[]> {
+    if (!Array.isArray(filePaths) || filePaths.length === 0) return [];
+    const attachments: StudioHubAttachment[] = [];
+    const unsupported: string[] = [];
+
+    for (let i = 0; i < filePaths.length; i++) {
+      const fp = String(filePaths[i] || '').trim();
+      if (!fp) continue;
+      const name = path.basename(fp);
+      const ext = path.extname(fp).replace(/^\./, '').toLowerCase();
+
+      if (HUB_IMAGE_EXTENSIONS.includes(ext)) {
+        const st = await stat(fp).catch(() => null);
+        if (!st || !st.isFile()) {
+          unsupported.push(name);
+          continue;
+        }
+        if (st.size > MAX_HUB_IMAGE_BYTES) {
+          this.notify('warning', `图片超过 20MB 已跳过：${name}`);
+          continue;
+        }
+        try {
+          const buf = await readFile(fp);
+          const mime = HUB_IMAGE_MIMES[ext] || 'image/png';
+          const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+          attachments.push({
+            id: `att-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            kind: 'image',
+            name,
+            filePath: fp,
+            sizeBytes: st.size,
+            dataUrl,
+          });
+        } catch (err) {
+          this.notify('warning', `读取图片失败已跳过（${name}）：${errorMessage(err)}`);
+        }
+        continue;
+      }
+
+      if (HUB_VIDEO_EXTENSIONS.includes(ext)) {
+        const st = await stat(fp).catch(() => null);
+        if (!st || !st.isFile()) {
+          unsupported.push(name);
+          continue;
+        }
+        if (st.size <= 0) {
+          this.notify('warning', `视频文件为空已跳过：${name}`);
+          continue;
+        }
+        if (st.size > MAX_STUDIO_VIDEO_BYTES) {
+          this.notify('warning', `视频超过 300MB 已跳过：${name}`);
+          continue;
+        }
+        attachments.push({
+          id: `att-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'video',
+          name,
+          filePath: fp,
+          sizeBytes: st.size,
+        });
+        continue;
+      }
+
+      if (HUB_DOC_EXTENSIONS.includes(ext)) {
+        const st = await stat(fp).catch(() => null);
+        if (!st || !st.isFile()) {
+          unsupported.push(name);
+          continue;
+        }
+        attachments.push({
+          id: `att-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'doc',
+          name,
+          filePath: fp,
+          sizeBytes: st.size,
+        });
+        continue;
+      }
+
+      unsupported.push(name);
+    }
+
+    if (unsupported.length > 0) {
+      this.notify('warning', `不支持的文件格式已跳过：${unsupported.join('、')}`);
+    }
+    return attachments;
+  }
+
+  async startFromHub(params: StudioStartFromHubParams): Promise<{ projectId: string } | null> {
+    if (this.startingFromHub || this.refuseWhileRunning()) return null;
+    this.startingFromHub = true;
+    this.openProjectSeq += 1;
+
+    let project: StudioProject;
+    let isTemplate = false;
+    let cleanedPrompt = (params.prompt || '').trim();
+    let initialMessageAttachments: StudioMessageAttachment[] = [];
+    try {
+      const attachments = Array.isArray(params.attachments) ? params.attachments : [];
+      const slash = parseTemplateSlashCommand(cleanedPrompt);
+      isTemplate = params.kind === 'template' || slash.isTemplate;
+      if (slash.isTemplate) {
+        cleanedPrompt = slash.body;
+      }
+      const styleId: PptStyleId = resolveValidStyleId(params.styleId) ?? 'cobalt-white';
+      const title = isTemplate
+        ? deriveHubProjectTitle(cleanedPrompt, attachments).replace(/PPT模板|模板/g, '').trim() || '新建自定义模板'
+        : deriveHubProjectTitle(cleanedPrompt, attachments);
+      const id = newStudioId();
+      this.deletedProjectIds.delete(id);
+      clearStudioProjectDeleted(id);
+      const now = new Date().toISOString();
+
+      project = {
+        id,
+        ...(isTemplate ? { kind: 'template' as const } : {}),
+        title,
+        phase: 'intake',
+        createdAt: now,
+        updatedAt: now,
+        deckVersion: 0,
+        brief: { background: '', notes: '', files: [] },
+        ...(!isTemplate && params.wikiId?.trim() ? { wikiId: params.wikiId.trim() } : {}),
+        ...(isTemplate
+          ? {
+              designSources: [],
+              templateDraft: {
+                name: title,
+                vibe: '正在分析设计系统…',
+                suitableFor: '通用汇报与方案展示',
+                accentColor: '#1A56C2',
+                pageBg: '#FFFFFF',
+                palette: ['#1A56C2', '#FFFFFF'],
+                dnaSummary: '',
+                styleMd: '',
+                shellHtml: '',
+                sampleTextTokens: ['品牌名称', 'BRAND NAME', '智能运营平台'],
+                keepTextTokens: ['目录', 'CONTENTS', 'THANK YOU'],
+              },
+            }
+          : {
+              outline: {
+                projectName: title,
+                audience: '',
+                positioning: '',
+                coreBase: '',
+                boundaries: [],
+                styleId,
+                brandName: '',
+                talkSec: 900,
+                qaSec: 600,
+                slides: [],
+              },
+            }),
+        slides: [],
+        messages: [],
+        revisions: {},
+      };
+
+      await ensureDeckScaffold(id, styleId, { skipStyleAssets: isTemplate });
+
+      initialMessageAttachments = await this.ingestAttachmentsIntoProject(project, attachments);
+
+      await saveStudioProject(project);
+      this.openProjectSeq += 1;
+      this.redoStacks.clear();
+      this.project = project;
+      await this.refreshProjects();
+      await this.emitChanged();
+    } finally {
+      this.startingFromHub = false;
+    }
+
+    const effectivePrompt =
+      cleanedPrompt ||
+      (isTemplate
+        ? '请深入分析我导入的设计文档，提取完整设计系统（色板、字号、页框、组件与配图语言），制作一套包含 10～14 个完整版式的 PPT 模板并进行 1920×1080 版面质检。'
+        : '请根据我上传的参考资料，制作完整的演示文稿 PPT。');
+    let hubTask!: Promise<void>;
+    hubTask = this.sendChat({
+      prompt: effectivePrompt,
+      preferredStyleId: project.outline?.styleId,
+      ...(initialMessageAttachments.length > 0 ? { messageAttachments: initialMessageAttachments } : {}),
+    })
+      .catch((err) => {
+        console.error('[studio] background hub chat failed:', err);
+      })
+      .finally(() => {
+        if (this.pendingHubChat === hubTask) {
+          this.pendingHubChat = null;
+        }
+      });
+    this.pendingHubChat = hubTask;
+
+    return { projectId: project.id };
+  }
+
+  // ── Custom PPT Template Library & Authoring ─────────────────────────────────
+
+  getStyleDetail(styleId: PptStyleId): StyleDetail | null {
+    return readStyleDetail(styleId);
+  }
+
+  async startTemplateProject(params: {
+    filePaths?: string[];
+    prompt?: string;
+    autoRunAgent?: boolean;
+  }): Promise<{ projectId: string } | null> {
+    if (this.startingFromHub || this.refuseWhileRunning()) return null;
+    const files = (params.filePaths ?? []).map((p) => String(p || '').trim()).filter(Boolean);
+    const attachments: StudioHubAttachment[] = files.map((fp, idx) => ({
+      id: `tpl-src-${Date.now().toString(36)}-${idx}`,
+      kind: 'doc',
+      name: path.basename(fp),
+      filePath: fp,
+    }));
+
+    if (params.autoRunAgent === false) {
+      this.startingFromHub = true;
+      this.openProjectSeq += 1;
+      try {
+        const id = newStudioId();
+        this.deletedProjectIds.delete(id);
+        clearStudioProjectDeleted(id);
+        const now = new Date().toISOString();
+        const firstBase = files[0] ? path.basename(files[0]).replace(/\.[^.]+$/, '') : '自定义模板';
+        const title = firstBase.slice(0, 24) || '自定义模板';
+        const project: StudioProject = {
+          id,
+          kind: 'template',
+          title,
+          phase: 'intake',
+          createdAt: now,
+          updatedAt: now,
+          deckVersion: 0,
+          brief: { background: '', notes: '', files: [] },
+          designSources: [],
+          templateDraft: {
+            name: title,
+            vibe: '等待提取设计系统',
+            suitableFor: '通用汇报与方案展示',
+            accentColor: '#1A56C2',
+            pageBg: '#FFFFFF',
+            palette: ['#1A56C2', '#FFFFFF'],
+            dnaSummary: '',
+            styleMd: '',
+            shellHtml: '',
+            sampleTextTokens: ['品牌名称', 'BRAND NAME', '智能运营平台'],
+            keepTextTokens: ['目录', 'CONTENTS', 'THANK YOU'],
+          },
+          slides: [],
+          messages: [
+            newMsg(
+              'assistant',
+              files.length > 0
+                ? `已导入设计源文档（${files.map((f) => `《${path.basename(f)}》`).join('、')}）。请在右侧输入提取要求，或直接发送“开始提取模板”让我为你制作完整的 10～14 版式模板库。`
+                : '欢迎来到 **PPT 模板设计工坊**！你可以拖入 PDF 或 HTML（含 Claude Design）设计文档，告诉我你希望保留或调整的设计要求，我会为你提取完整设计系统并制作 10～14 个标准版式。',
+            ),
+          ],
+          revisions: {},
+        };
+        await ensureDeckScaffold(id, 'cobalt-white', { skipStyleAssets: true });
+        for (const fp of files) {
+          if (isDesignSourceExtension(fp)) {
+            const src = await ingestDesignSource(fp, studioProjectDir(id), studioAssetsDir(id));
+            project.designSources!.push(src);
+          }
+        }
+        await saveStudioProject(project);
+        this.openProjectSeq += 1;
+        this.redoStacks.clear();
+        this.project = project;
+        await this.refreshProjects();
+        await this.emitChanged();
+        return { projectId: id };
+      } finally {
+        this.startingFromHub = false;
+      }
+    }
+
+    return this.startFromHub({
+      kind: 'template',
+      styleId: 'cobalt-white',
+      attachments,
+      prompt:
+        (params.prompt || '').trim() ||
+        '请提取我上传设计文档的完整设计系统（色板、字体、页框、组件与配图画风），并制作一套包含 10～14 个完整版式的 PPT 模板。',
+    });
+  }
+
+  async attachDesignSourceFiles(filePaths: string[]): Promise<void> {
+    if (this.refuseWhileRunning() || !this.project || this.project.kind !== 'template') return;
+    const project = this.project;
+    const imagePaths: string[] = [];
+    const docPaths: string[] = [];
+    for (const fp of filePaths) {
+      const ext = path.extname(fp).replace(/^\./, '').toLowerCase();
+      if (HUB_IMAGE_EXTENSIONS.includes(ext)) imagePaths.push(fp);
+      else docPaths.push(fp);
+    }
+    if (imagePaths.length > 0) {
+      await this.attachUploadedImages(imagePaths.map((filePath) => ({ filePath })));
+    }
+    let added = 0;
+    for (const fp of docPaths) {
+      if (!isDesignSourceExtension(fp)) {
+        this.notify('warning', `已跳过不支持的文件：${path.basename(fp)}`);
+        continue;
+      }
+      try {
+        const src = await ingestDesignSource(fp, studioProjectDir(project.id), studioAssetsDir(project.id));
+        project.designSources = [...(project.designSources ?? []), src];
+        added += 1;
+      } catch (err) {
+        this.notify('error', `导入设计文档失败：${errorMessage(err)}`);
+      }
+    }
+    if (added > 0) {
+      invalidateStudioAgentSession(project.id);
+      await saveStudioProject(project);
+      this.notify('success', `已添加 ${added} 份设计源文档`);
+      await this.emitChanged();
+    }
+  }
+
+  private async publishTemplateInternal(project: StudioProject): Promise<StyleCatalog> {
+    if (project.kind !== 'template') {
+      throw new Error('只有模板设计项目才能发布到模板库');
+    }
+    const visibleSlides = publishableTemplateSlides(project.slides);
+
+    const draft: StudioTemplateDraft = project.templateDraft ?? {
+      name: project.title || '自定义模板',
+      vibe: '自定义提取设计系统',
+      suitableFor: '通用汇报与方案展示',
+      accentColor: '#1A56C2',
+      pageBg: '#FFFFFF',
+      palette: ['#1A56C2', '#FFFFFF'],
+      dnaSummary: '',
+      styleMd: '',
+      shellHtml: '',
+      sampleTextTokens: ['品牌名称', 'BRAND NAME', '智能运营平台'],
+      keepTextTokens: ['目录', 'CONTENTS', 'THANK YOU'],
+    };
+
+    const styleId = draft.styleId || slugifyStyleId(draft.name, project.id);
+    await writeDeckHtmlFromProject(project);
+
+    let previewJpeg: Buffer | null = null;
+    try {
+      previewJpeg = await captureDeckContactSheetJpeg(project.id, 15);
+    } catch (err) {
+      console.warn('[studio] contact sheet capture skipped:', err);
+    }
+
+    const usedIds = new Set<string>();
+    const layouts = visibleSlides.map((s, idx) => {
+      const pad = String(idx + 1).padStart(2, '0');
+      let lid = (s.templateMeta?.id || s.layoutId || `layout-${pad}`)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || `layout-${pad}`;
+      while (usedIds.has(lid)) {
+        lid = `${lid}-${idx + 1}`;
+      }
+      usedIds.add(lid);
+      return {
+        meta: {
+          id: lid,
+          name: (s.templateMeta?.name || s.title || lid).trim(),
+          usage: (s.templateMeta?.usage || s.conclusion || '通用内容版式').trim(),
+          capacity: (s.templateMeta?.capacity || '按容器容量控制字数不溢出').trim(),
+          images: (s.templateMeta?.images || (/<image-slot\b/i.test(s.sectionHtml) ? '含配图位' : '无')).trim(),
+        },
+        sectionHtml: s.sectionHtml,
+      };
+    });
+
+    const catalog = saveCustomStylePackage({
+      styleId,
+      name: draft.name || project.title || '自定义模板',
+      vibe: draft.vibe,
+      suitableFor: draft.suitableFor,
+      accentColor: draft.accentColor,
+      pageBg: draft.pageBg,
+      palette: draft.palette,
+      themeOverrides: draft.themeOverrides ?? project.outline?.themeOverrides,
+      dnaSummary: draft.dnaSummary,
+      styleMd: draft.styleMd,
+      shellHtml: draft.shellHtml,
+      sampleTextTokens: draft.sampleTextTokens,
+      keepTextTokens: draft.keepTextTokens,
+      sourceProjectId: project.id,
+      layouts,
+      sourceAssetsDir: studioAssetsDir(project.id),
+      previewJpeg,
+    });
+
+    project.templateDraft = {
+      ...draft,
+      styleId: catalog.id,
+      publishedAt: catalog.updatedAt || new Date().toISOString(),
+      publishedVersion: (draft.publishedVersion ?? 0) + 1,
+      dirtySincePublish: false,
+    };
+    project.title = catalog.name;
+    await saveStudioProject(project);
+    await this.refreshProjects();
+    await this.emitChanged();
+    return catalog;
+  }
+
+  async publishTemplate(projectId?: string): Promise<StyleCatalog | null> {
+    if (this.refuseWhileRunning()) return null;
+    const targetId = projectId || this.project?.id;
+    if (!targetId) {
+      this.notify('error', '未找到可发布的模板项目');
+      return null;
+    }
+    return this.serializeProjectAssets(targetId, async () => {
+      if (this.deletedProjectIds.has(targetId) || this.refuseWhileRunning()) return null;
+      const target =
+        this.project?.id === targetId
+          ? this.project
+          : await loadStudioProject(targetId);
+      if (!target || target.kind !== 'template') {
+        this.notify('error', '未找到可发布的模板项目');
+        return null;
+      }
+      const published = await this.publishTemplateInternal(target);
+      this.notify('success', `已发布模板「${published.name}」（共 ${published.layouts.length} 个版式），下次制作 PPT 立即可选`);
+      return published;
+    });
+  }
+
+  async openTemplateWorkspace(styleId: PptStyleId): Promise<{ projectId: string } | null> {
+    if (this.refuseWhileRunning()) return null;
+    const detail = readStyleDetail(styleId);
+    if (!detail) {
+      this.notify('error', '未找到该模板');
+      return null;
+    }
+    if (detail.source === 'custom' && detail.sourceProjectId) {
+      if (!this.deletedProjectIds.has(detail.sourceProjectId)) {
+        const seq = ++this.openProjectSeq;
+        const existing = await loadStudioProject(detail.sourceProjectId);
+        if (seq !== this.openProjectSeq || this.running || this.startingFromHub) return null;
+        if (existing && existing.kind === 'template' && !this.deletedProjectIds.has(existing.id)) {
+          this.redoStacks.clear();
+          this.project = existing;
+          await this.refreshProjects();
+          if (seq !== this.openProjectSeq) return { projectId: existing.id };
+          await this.emitChanged();
+          return { projectId: existing.id };
+        }
+      }
+    }
+    // Hydrate an editing workspace directly from the published style package
+    return this.forkStyleToTemplate(styleId, detail.source === 'custom' ? detail.name : `${detail.name}（定制版）`, detail.source === 'custom' ? styleId : undefined);
+  }
+
+  async forkStyleToTemplate(
+    styleId: PptStyleId,
+    customName?: string,
+    bindExistingStyleId?: string,
+  ): Promise<{ projectId: string } | null> {
+    if (this.refuseWhileRunning()) return null;
+    const detail = readStyleDetail(styleId);
+    if (!detail) {
+      this.notify('error', '未找到来源模板');
+      return null;
+    }
+
+    const owner = bindExistingStyleId && detail.sourceProjectId;
+    if (owner && (!isSafeStudioId(owner) || existsSync(studioProjectDir(owner)))) {
+      throw new Error('原模板项目无法读取，无法覆盖。请使用「复制定制」创建独立副本。');
+    }
+    const id = owner || newStudioId();
+    this.openProjectSeq += 1;
+    this.deletedProjectIds.delete(id);
+    clearStudioProjectDeleted(id);
+    const now = new Date().toISOString();
+    const name = (customName || `${detail.name} · 定制版`).trim();
+    const entries = readStyleLayoutEntries(styleId);
+    const docs = getStyleDocs(styleId);
+
+    await ensureDeckScaffold(id, styleId, { skipStyleAssets: true });
+    // Copy style assets into the new template project's deck/assets/
+    const srcAssets = path.join(styleDir(styleId), 'assets');
+    if (existsSync(srcAssets)) {
+      const files = await readdir(srcAssets).catch(() => [] as string[]);
+      for (const f of files) {
+        if (f.startsWith('.')) continue;
+        await copyFile(path.join(srcAssets, f), path.join(studioAssetsDir(id), f)).catch(() => {});
+      }
+    }
+
+    const slides: StudioSlide[] = entries.map((e, idx) => ({
+      id: `tpl-${Date.now().toString(36)}-${idx + 1}`,
+      layoutId: e.meta.id,
+      chapter: '模板版式',
+      title: e.meta.name,
+      conclusion: e.meta.usage,
+      status: 'done',
+      sectionHtml: e.sectionHtml,
+      budgetSec: 60,
+      templateMeta: {
+        id: e.meta.id,
+        name: e.meta.name,
+        usage: e.meta.usage,
+        capacity: e.meta.capacity,
+        images: e.meta.images,
+      },
+    }));
+
+    const project: StudioProject = {
+      id,
+      kind: 'template',
+      title: name,
+      phase: slides.length > 0 ? 'ready' : 'intake',
+      createdAt: now,
+      updatedAt: now,
+      deckVersion: 0,
+      brief: { background: '', notes: '', files: [] },
+      designSources: [],
+      templateDraft: {
+        ...(bindExistingStyleId ? { styleId: bindExistingStyleId, publishedAt: detail.updatedAt, publishedVersion: 1 } : {}),
+        name,
+        vibe: detail.vibe,
+        suitableFor: detail.suitableFor,
+        accentColor: detail.accentColor,
+        pageBg: detail.pageBg,
+        palette: detail.palette ?? [detail.accentColor, detail.pageBg],
+        dnaSummary: detail.dnaSummary ?? docs.preset.dnaSummary,
+        styleMd: docs.styleMd,
+        shellHtml: detail.shellHtml,
+        sampleTextTokens: detail.sampleTextTokens ?? ['品牌名称', 'BRAND NAME', '智能运营平台'],
+        keepTextTokens: detail.keepTextTokens ?? ['目录', 'CONTENTS', 'THANK YOU'],
+      },
+      slides,
+      messages: [
+        newMsg(
+          'assistant',
+          bindExistingStyleId
+            ? `已打开模板「**${name}**」（共 ${slides.length} 个版式）。你可以直接在左侧画布审阅、框选 \`@局部元素\`，或在右侧告诉我需要调整的配色、页眉页脚或增删版式，改完点右上角「更新到模板库」即可生效。`
+            : `已基于「**${detail.name}**」复制出可编辑副本（共 ${slides.length} 个版式）。请在右侧告诉我你想改造的方向（例如调整主辅色、修改页脚样式、替换圆角或增删版式），完成后点击「发布到模板库」。`,
+        ),
+      ],
+      revisions: {},
+    };
+
+    await writeDeckHtmlFromProject(project);
+    this.openProjectSeq += 1;
+    this.redoStacks.clear();
+    this.project = project;
+    await this.refreshProjects();
+    await this.emitChanged();
+    return { projectId: id };
+  }
+
+  async renameCustomStyle(styleId: PptStyleId, nextName: string): Promise<StyleCatalog | null> {
+    if (this.refuseWhileRunning()) return null;
+    const updated = renameCustomStylePackage(styleId, nextName);
+    if (!updated) {
+      this.notify('error', '重命名模板失败（仅支持重命名自定义模板）');
+      return null;
+    }
+    if (updated.sourceProjectId) {
+      const srcId = updated.sourceProjectId;
+      await this.serializeProjectAssets(srcId, async () => {
+        if (this.deletedProjectIds.has(srcId)) return;
+        const target =
+          this.project?.id === srcId
+            ? this.project
+            : await loadStudioProject(srcId);
+        if (target && target.kind === 'template') {
+          target.title = updated.name;
+          if (target.templateDraft) target.templateDraft.name = updated.name;
+          await saveStudioProject(target);
+        }
+      });
+    }
+    await this.refreshProjects();
+    await this.emitChanged();
+    this.notify('success', `已将模板重命名为「${updated.name}」`);
+    return updated;
+  }
+
+  async deleteCustomStyle(styleId: PptStyleId): Promise<boolean> {
+    if (this.refuseWhileRunning()) return false;
+    const detail = readStyleDetail(styleId);
+    const ok = deleteCustomStylePackage(styleId);
+    if (!ok) {
+      this.notify('error', '删除模板失败（内置模板不可删除）');
+      return false;
+    }
+    if (detail?.sourceProjectId) {
+      const srcId = detail.sourceProjectId;
+      await this.serializeProjectAssets(srcId, async () => {
+        if (this.deletedProjectIds.has(srcId)) return;
+        const target =
+          this.project?.id === srcId
+            ? this.project
+            : await loadStudioProject(srcId);
+        if (target?.templateDraft) {
+          target.templateDraft.publishedAt = undefined;
+          target.templateDraft.dirtySincePublish = false;
+          await saveStudioProject(target);
+        }
+      });
+    }
+    await this.refreshProjects();
+    await this.emitChanged();
+    this.notify('success', `已从模板库移除「${detail?.name || styleId}」`);
+    return true;
+  }
+
+  async exportCustomStyle(styleId: PptStyleId, targetPath: string): Promise<StyleExportResult> {
+    const { buffer, name } = await exportCustomStyleToZipBuffer(styleId);
+    await writeFile(targetPath, buffer);
+    this.notify('success', `已导出模板「${name}」到 ${path.basename(targetPath)}`);
+    return { filePath: targetPath, styleId, name };
+  }
+
+  async importCustomStyle(
+    filePath: string,
+    conflictStrategy: StyleImportConflictStrategy = 'ask',
+  ): Promise<StyleImportResult> {
+    return this.serializeProjectAssets('__custom_styles__', async () => {
+      if (this.refuseWhileRunning()) {
+        throw new Error('当前有正在执行的任务，请完成后再导入模板');
+      }
+      const st = await stat(filePath);
+      if (!st.isFile()) {
+        throw new Error('模板包不是有效的普通文件');
+      }
+      if (st.size > 50 * 1024 * 1024) {
+        throw new Error('模板包文件过大（上限 50 MB）');
+      }
+      const zipBuffer = await readFile(filePath);
+      const result = await importCustomStyleFromZipBuffer(zipBuffer, {
+        conflictStrategy,
+        filePath,
+      });
+      if (result.status === 'imported') {
+        await this.emitChanged();
+        this.notify('success', `已导入模板「${result.catalog.name}」（共 ${result.catalog.layouts.length} 个版式）`);
+      }
+      return result;
+    });
+  }
+
+  async importPptxForRedesign(
+    pptxPath: string,
+    opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean },
+  ): Promise<{ projectId: string } | null> {
+    if (this.startingFromHub || this.refuseWhileRunning()) return null;
+    const fp = (pptxPath || '').trim();
+    if (!fp) return null;
+    if (isLegacyPptPath(fp)) {
+      this.notify('warning', '暂不支持旧版 .ppt 格式，请在 PowerPoint 中另存为 .pptx 后再导入');
+      return null;
+    }
+    if (path.extname(fp).toLowerCase() !== '.pptx') {
+      this.notify('warning', '请选择 .pptx 格式的演示文稿');
+      return null;
+    }
+    if (!existsSync(fp)) {
+      this.notify('error', `未找到文件：${path.basename(fp)}`);
+      return null;
+    }
+
+    this.startingFromHub = true;
+    this.openProjectSeq += 1;
+    let project: StudioProject;
+    let rawName = '';
+    let slideCount = 0;
+    let mediaCount = 0;
+
+    try {
+      const extracted = await readPptxForStudio(fp);
+      if (extracted.slides.length === 0) {
+        this.notify('warning', '该 PPTX 文件中没有读取到有效页面');
+        return null;
+      }
+
+      rawName = deckTitle(path.basename(fp)) || '导入演示文稿';
+      const title = `${rawName.slice(0, 24)} · 翻新`;
+      const styleId: PptStyleId = resolveValidStyleId(opts?.styleId) ?? 'cobalt-white';
+      const id = newStudioId();
+      this.deletedProjectIds.delete(id);
+      clearStudioProjectDeleted(id);
+      const now = new Date().toISOString();
+
+      await ensureDeckScaffold(id, styleId);
+
+      const uploadedImages: StudioUploadedImage[] = [];
+      const mediaBySlide = new Map<number, string[]>();
+      let logoAsset: string | undefined;
+
+      for (let i = 0; i < extracted.media.length; i++) {
+        const m = extracted.media[i];
+        const repeated =
+          extracted.slides.length >= 4 &&
+          m.slideNumbers.length >= Math.max(3, Math.ceil(extracted.slides.length * 0.6));
+        const firstSlidePad = String(m.slideNumbers[0] ?? 1).padStart(2, '0');
+        const displayName = repeated ? `原PPT-品牌标识-${i + 1}.${m.ext}` : `原PPT-P${firstSlidePad}-图${i + 1}.${m.ext}`;
+        const filename = `pptx-${Date.now()}-${i + 1}.${m.ext}`;
+        await writeFile(path.join(studioAssetsDir(id), filename), m.data);
+        const assetRelPath = `assets/${filename}`;
+        uploadedImages.push({
+          id: `pptx-img-${i + 1}`,
+          name: displayName,
+          assetRelPath,
+          isLogo: repeated,
+        });
+        if (repeated && !logoAsset) {
+          logoAsset = assetRelPath;
+        }
+        for (const sn of m.slideNumbers) {
+          const list = mediaBySlide.get(sn) ?? [];
+          list.push(displayName);
+          mediaBySlide.set(sn, list);
+        }
+      }
+
+      const visibleSlides = extracted.slides.filter((s) => !s.hidden);
+      const slidesForOutline = visibleSlides.length > 0 ? visibleSlides : extracted.slides;
+      slideCount = slidesForOutline.length;
+      mediaCount = uploadedImages.length;
+
+      const mdLines: string[] = [
+        `# 原 PPT 提取内容：${rawName}`,
+        '',
+        `- 原文件：${path.basename(fp)}`,
+        `- 页数：共 ${extracted.slides.length} 页（可见 ${visibleSlides.length} 页）`,
+        `- 提取图片：${uploadedImages.length} 张（已自动挂载至当前方案图片素材库，可直接复用）`,
+        '',
+      ];
+      for (const s of extracted.slides) {
+        const pad = String(s.index).padStart(2, '0');
+        mdLines.push(`## P${pad} ${s.title || '无标题'}${s.hidden ? '（原隐藏页）' : ''}`);
+        const imgs = mediaBySlide.get(s.index);
+        if (imgs && imgs.length > 0) {
+          mdLines.push(`> 本页包含原图：${imgs.join('、')}`);
+        }
+        if (s.text.trim()) {
+          mdLines.push('', '### 页面正文', s.text.trim());
+        }
+        if (s.notes.trim()) {
+          mdLines.push('', '### 原演讲者备注', s.notes.trim());
+        }
+        mdLines.push('');
+      }
+      const briefText = mdLines.join('\n').trim();
+      const briefFile: BriefFile = {
+        name: `原PPT提取-${rawName}.md`,
+        chars: briefText.length,
+        text: briefText,
+      };
+
+      const talkSec = Math.max(300, Math.min(3600, Math.round((slidesForOutline.length * 60) / 60) * 60));
+      const outlineSlides: StudioOutlineSlide[] = slidesForOutline.map((s, idx) => {
+        const isFirst = idx === 0;
+        const isLast = idx === slidesForOutline.length - 1 && slidesForOutline.length >= 2;
+        const lines = s.text
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const conclusionLine = lines.find((l) => l !== s.title && l.length >= 4)?.slice(0, 60) ?? '';
+        const slideImgs = mediaBySlide.get(s.index) ?? [];
+        return {
+          id: `s-${Date.now().toString(36)}-${idx + 1}`,
+          chapter: isFirst ? '开场' : isLast ? '总结' : '核心内容',
+          title: (s.title || `第 ${idx + 1} 页`).slice(0, 48),
+          layoutId: isFirst ? 'cover' : isLast ? 'closing' : AUTO_LAYOUT_ID,
+          conclusion: conclusionLine,
+          pointsMarkdown: s.text.trim().slice(0, 600),
+          visualBrief: slideImgs.length > 0 ? `可复用原PPT提取图：${slideImgs.join('、')}` : '',
+          speakerIntent: s.notes.trim().slice(0, 400),
+          budgetSec: isFirst || isLast ? 45 : 60,
+        };
+      });
+
+      project = {
+        id,
+        title,
+        phase: 'outline',
+        createdAt: now,
+        updatedAt: now,
+        deckVersion: 0,
+        brief: {
+          background: `从已有演示文稿《${rawName}.pptx》导入翻新（共 ${slideCount} 页，提取 ${mediaCount} 张原图）。`,
+          notes: '',
+          files: [briefFile],
+        },
+        ...(opts?.wikiId?.trim() ? { wikiId: opts.wikiId.trim() } : {}),
+        ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
+        outline: {
+          projectName: rawName,
+          audience: '',
+          positioning: '',
+          coreBase: '',
+          boundaries: [],
+          styleId,
+          brandName: '',
+          ...(logoAsset ? { logoAsset } : {}),
+          talkSec,
+          qaSec: 600,
+          slides: outlineSlides,
+        },
+        slides: [],
+        messages:
+          opts?.autoRunAgent === false
+            ? [
+                newMsg(
+                  'assistant',
+                  `已从 **${path.basename(fp)}** 提取 ${slideCount} 页文字/备注与 ${mediaCount} 张原图，并预填到左侧大纲中。你可以直接微调大纲后点击「生成幻灯片」，或在下方告诉我要如何翻新精简。`,
+                ),
+              ]
+            : [],
+        revisions: {},
+      };
+
+      await saveStudioProject(project);
+      this.openProjectSeq += 1;
+      this.redoStacks.clear();
+      this.project = project;
+      await this.refreshProjects();
+      this.notify(
+        'success',
+        mediaCount > 0
+          ? `已提取「${rawName}」${slideCount} 页内容与 ${mediaCount} 张原图`
+          : `已提取「${rawName}」${slideCount} 页内容与备注`,
+      );
+      await this.emitChanged();
+    } finally {
+      this.startingFromHub = false;
+    }
+
+    if (opts?.autoRunAgent !== false) {
+      const extra = (opts?.prompt || '').trim();
+      const redesignPrompt =
+        `我导入了已有 PPT《${rawName}》（共 ${slideCount} 页，已提取全部文字、原演讲者备注以及 ${mediaCount} 张原图到参考资料与已上传图片中，并在大纲中预填了原始页面结构）。\n` +
+        `请你作为资深演示设计顾问：\n` +
+        `1. 先快速诊断原稿中的核心问题（例如标题不聚焦、文字堆砌、页间重复或缺少核心结论）；\n` +
+        `2. 保留原稿的关键业务数据、核心观点与有价值的原图（在 visualBrief 中标明可直接复用的原图名称）；\n` +
+        `3. 调用工具把当前大纲升级为“直白判断式主标题 + 脱稿好讲的要点动线 + 清晰视觉版式 + 合理页数”的翻新大纲（去掉 AI 套话和翻案腔），等我确认后再生成新页面。` +
+        (extra ? `\n补充翻新要求：${extra}` : '');
+
+      let hubTask!: Promise<void>;
+      hubTask = this.sendChat({
+        prompt: redesignPrompt,
+        preferredStyleId: project.outline?.styleId,
+      })
+        .catch((err) => {
+          console.error('[studio] background redesign chat failed:', err);
+        })
+        .finally(() => {
+          if (this.pendingHubChat === hubTask) {
+            this.pendingHubChat = null;
+          }
+        });
+      this.pendingHubChat = hubTask;
+    }
+
+    return { projectId: project.id };
+  }
+
+  async deleteProject(id: string): Promise<void> {
+    if (this.running || this.startingFromHub) return;
+    this.deletedProjectIds.add(id);
+    markStudioProjectDeleted(id);
+    const seq = ++this.openProjectSeq;
+    invalidateStudioAgentSession(id);
+    clearRedactedHtmlCache(id);
+    for (const key of [...this.turnUndoSnapshots.keys()]) {
+      if (key === id || key.startsWith(`${id}:`)) this.turnUndoSnapshots.delete(key);
+    }
+    for (const key of [...this.pendingVideoPosters.keys()]) {
+      if (key.startsWith(`${id}:`)) this.pendingVideoPosters.delete(key);
+    }
+    try {
+      await this.serializeProjectAssets(id, async () => {
+        await removeStudioProject(id);
+      });
+    } catch (err) {
+      this.deletedProjectIds.delete(id);
+      clearStudioProjectDeleted(id);
+      throw err;
+    }
+    await this.refreshProjects();
+    if (this.project?.id === id) {
+      this.redoStacks.clear();
+      this.project = null;
+      if (seq === this.openProjectSeq) {
+        const nextSummary = this.projects.find((p) => p.id !== id && !this.deletedProjectIds.has(p.id));
+        if (nextSummary) {
+          const nextLoaded = await loadStudioProject(nextSummary.id);
+          if (seq === this.openProjectSeq && nextLoaded && !this.deletedProjectIds.has(nextLoaded.id)) {
+            this.project = nextLoaded;
+          }
+        }
+      }
+    }
+    await this.emitChanged();
+  }
+
+  private serializeProjectAssets<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.assetMutationQueues.get(projectId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    this.assetMutationQueues.set(projectId, next);
+    void next.then(
+      () => {
+        if (this.assetMutationQueues.get(projectId) === next) {
+          this.assetMutationQueues.delete(projectId);
+        }
+      },
+      () => {
+        if (this.assetMutationQueues.get(projectId) === next) {
+          this.assetMutationQueues.delete(projectId);
+        }
+      },
+    );
+    return next;
+  }
+
+  private async ensureProjectForAsset(): Promise<StudioProject> {
+    if (this.project) return this.project;
+    return this.serializeProjectAssets('__bootstrap__', async () => {
+      if (!this.project) await this.createProject();
+      return this.project!;
+    });
+  }
+
+  async attachUploadedImages(
+    items: Array<{ filePath?: string; name?: string; dataUrl?: string }>,
+  ): Promise<StudioUploadedImage[]> {
+    if (this.refuseWhileRunning()) return [];
+    const targetProject = await this.ensureProjectForAsset();
+
+    return this.serializeProjectAssets(targetProject.id, async () => {
+      if (this.refuseWhileRunning() || this.deletedProjectIds.has(targetProject.id)) return [];
+      const project = this.project?.id === targetProject.id ? this.project : targetProject;
+      const assetsDir = studioAssetsDir(project.id);
+      await mkdir(assetsDir, { recursive: true });
+
+      const existing = [...(project.uploadedImages ?? [])];
+      const added: StudioUploadedImage[] = [];
+
+      const findContentMatch = async (sha256: string): Promise<number> => {
+        for (let i = 0; i < existing.length; i++) {
+          const item = existing[i];
+          if (item.sha256) {
+            if (item.sha256 === sha256) return i;
+            continue;
+          }
+          const diskPath = path.join(assetsDir, path.basename(item.assetRelPath));
+          if (!existsSync(diskPath)) continue;
+          try {
+            const existingHash = createHash('sha256').update(await readFile(diskPath)).digest('hex');
+            item.sha256 = existingHash;
+            if (existingHash === sha256) return i;
+          } catch {
+            // ignore unreadable legacy file
+          }
+        }
+        return -1;
+      };
+
+      const makeUniqueDisplayName = (rawName: string): string => {
+        if (!existing.some((u) => u.name === rawName)) return rawName;
+        const ext = path.extname(rawName);
+        const stem = ext ? rawName.slice(0, -ext.length) : rawName;
+        let n = 2;
+        while (existing.some((u) => u.name === `${stem} (${n})${ext}`)) n += 1;
+        return `${stem} (${n})${ext}`;
+      };
+
+      for (let idx = 0; idx < items.length; idx++) {
+        const att = items[idx];
+        if (!att) continue;
+        try {
+          const rawName = (att.name || (att.filePath ? path.basename(att.filePath) : '') || `image-${idx + 1}.png`).trim();
+          const isLogo = /logo|院徽|台标|标识|商标/i.test(rawName);
+          const slug = sanitizeImageSlug(rawName, isLogo ? 'logo' : 'img');
+          let bytes: Buffer | null = null;
+          let ext = '';
+
+          if (att.filePath && existsSync(att.filePath)) {
+            const rawExt = path.extname(att.filePath).replace(/^\./, '').toLowerCase();
+            if (!HUB_IMAGE_EXTENSIONS.includes(rawExt)) {
+              this.notify('warning', `暂不支持该图片格式：${rawName}`);
+              continue;
+            }
+            const st = await stat(att.filePath);
+            if (!st.isFile() || st.size > MAX_HUB_IMAGE_BYTES) {
+              this.notify('warning', `图片「${rawName}」超过 ${Math.round(MAX_HUB_IMAGE_BYTES / 1048576)} MB 上限，已跳过`);
+              continue;
+            }
+            ext = rawExt;
+            bytes = await readFile(att.filePath);
+          } else if (att.dataUrl) {
+            const m = att.dataUrl.match(/^data:image\/([a-z0-9+.-]+);base64,(.+)$/i);
+            if (!m) {
+              this.notify('warning', `无法解析粘贴的图片数据：${rawName}`);
+              continue;
+            }
+            const b64Clean = m[2].replace(/\s+/g, '');
+            if (Math.ceil((b64Clean.length * 3) / 4) > MAX_HUB_IMAGE_BYTES + 3) {
+              this.notify('warning', `图片「${rawName}」超过 ${Math.round(MAX_HUB_IMAGE_BYTES / 1048576)} MB 上限，已跳过`);
+              continue;
+            }
+            ext = imageExtFromDataUrlSub(m[1]);
+            bytes = Buffer.from(b64Clean, 'base64');
+            if (bytes.length > MAX_HUB_IMAGE_BYTES) {
+              this.notify('warning', `图片「${rawName}」超过 ${Math.round(MAX_HUB_IMAGE_BYTES / 1048576)} MB 上限，已跳过`);
+              continue;
+            }
+          }
+
+          if (!bytes || !ext) continue;
+          if (ext === 'svg') {
+            bytes = Buffer.from(sanitizeSvgContent(bytes.toString('utf8')), 'utf8');
+          }
+          const sha256 = createHash('sha256').update(bytes).digest('hex');
+          const dupContentIdx = await findContentMatch(sha256);
+
+          if (dupContentIdx >= 0) {
+            const reused = existing[dupContentIdx];
+            if (isLogo && !reused.isLogo) reused.isLogo = true;
+            if (reused.isLogo && project.outline) {
+              project.outline.logoAsset = reused.assetRelPath;
+            }
+            added.push(reused);
+            continue;
+          }
+
+          const uniqueToken = randomUUID().slice(0, 8);
+          const filename = `user-${Date.now()}-${uniqueToken}-${slug}.${ext}`;
+          await writeFile(path.join(assetsDir, filename), bytes);
+
+          const assetRelPath = `assets/${filename}`;
+          const displayName = makeUniqueDisplayName(rawName);
+          const entry: StudioUploadedImage = {
+            id: `img-${Date.now().toString(36)}-${uniqueToken}`,
+            name: displayName,
+            assetRelPath,
+            isLogo,
+            sha256,
+          };
+          existing.push(entry);
+          added.push(entry);
+
+          if (isLogo && project.outline) {
+            project.outline.logoAsset = assetRelPath;
+          }
+        } catch (err) {
+          console.warn('[studio] failed to attach uploaded image:', att.name || att.filePath, err);
+          this.notify('error', `添加图片失败：${errorMessage(err)}`);
+        }
+      }
+
+      if (added.length > 0) {
+        if (this.deletedProjectIds.has(project.id)) return [];
+        project.uploadedImages = existing;
+        invalidateStudioAgentSession(project.id);
+        await saveStudioProject(project);
+        if (added.length === 1) {
+          const one = added[0];
+          this.notify(
+            'success',
+            one.isLogo
+              ? `已添加品牌 Logo：${one.name}（可直接让 AI 应用到页眉/封面）`
+              : `已添加图片素材：${one.name}（可直接让 AI 放到指定页面）`,
+          );
+        } else {
+          this.notify('success', `已添加 ${added.length} 张图片 / Logo 素材`);
+        }
+        await this.emitChanged();
+      }
+      return added;
+    });
+  }
+
+  async removeUploadedImage(imageId: string): Promise<void> {
+    if (this.refuseWhileRunning() || !this.project) return;
+    const targetProject = this.project;
+    return this.serializeProjectAssets(targetProject.id, async () => {
+      if (this.refuseWhileRunning() || this.deletedProjectIds.has(targetProject.id)) return;
+      const project = this.project?.id === targetProject.id ? this.project : targetProject;
+      const prev = project.uploadedImages ?? [];
+      const target = prev.find((u) => u.id === imageId);
+      if (!target) return;
+      project.uploadedImages = prev.filter((u) => u.id !== imageId);
+      if (project.outline?.logoAsset === target.assetRelPath) {
+        const nextLogo = project.uploadedImages.find((u) => u.isLogo);
+        project.outline.logoAsset = nextLogo?.assetRelPath;
+      }
+      invalidateStudioAgentSession(project.id);
+      await saveStudioProject(project);
+      await gcUnreferencedProjectAssets(project);
+      await this.emitChanged();
+    });
+  }
+
+  async attachUploadedVideos(filePaths: string[]): Promise<StudioUploadedVideo[]> {
+    if (this.refuseWhileRunning() || !Array.isArray(filePaths) || filePaths.length === 0) return [];
+    const targetProject = await this.ensureProjectForAsset();
+
+    return this.serializeProjectAssets(targetProject.id, async () => {
+      if (this.refuseWhileRunning() || this.deletedProjectIds.has(targetProject.id)) return [];
+      const project = this.project?.id === targetProject.id ? this.project : targetProject;
+      if (project.kind === 'template') {
+        this.notify('warning', '模板设计项目暂不支持挂载视频，请在具体演示方案中使用视频');
+        return [];
+      }
+      const assetsDir = studioAssetsDir(project.id);
+      await mkdir(assetsDir, { recursive: true });
+
+      const existing = [...(project.uploadedVideos ?? [])];
+      const added: StudioUploadedVideo[] = [];
+
+      const makeUniqueDisplayName = (rawName: string): string => {
+        if (!existing.some((u) => u.name === rawName)) return rawName;
+        const ext = path.extname(rawName);
+        const stem = ext ? rawName.slice(0, -ext.length) : rawName;
+        let n = 2;
+        while (existing.some((u) => u.name === `${stem} (${n})${ext}`)) n += 1;
+        return `${stem} (${n})${ext}`;
+      };
+
+      for (const fp of filePaths) {
+        const cleanPath = String(fp || '').trim();
+        if (!cleanPath) continue;
+        const rawName = path.basename(cleanPath);
+        try {
+          const ext = path.extname(cleanPath).toLowerCase();
+          if (!STUDIO_VIDEO_EXTS.has(ext)) {
+            this.notify('warning', `暂不支持该视频格式：${rawName}（支持 MP4 / WebM / MOV / M4V）`);
+            continue;
+          }
+          const info = await stat(cleanPath).catch(() => null);
+          if (!info || !info.isFile()) {
+            this.notify('warning', `找不到视频文件：${rawName}`);
+            continue;
+          }
+          if (info.size <= 0) {
+            this.notify('warning', `视频文件为空：${rawName}`);
+            continue;
+          }
+          if (info.size > MAX_STUDIO_VIDEO_BYTES) {
+            this.notify('warning', `视频「${rawName}」超过 300 MB，请压缩后再添加`);
+            continue;
+          }
+
+          const sha256 = await hashFileSha256(cleanPath);
+          const dup = existing.find((v) => v.sha256 === sha256);
+          if (dup) {
+            added.push(dup);
+            continue;
+          }
+
+          if (this.deletedProjectIds.has(project.id)) return [];
+          const fileName = `video-${sha256.slice(0, 16)}${ext}`;
+          const outPath = path.join(assetsDir, fileName);
+          await ensureContentAddressedVideoFile({ filePath: cleanPath, expectedSize: info.size }, outPath);
+
+          const entry: StudioUploadedVideo = {
+            id: `vid-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
+            name: makeUniqueDisplayName(rawName),
+            assetRelPath: `assets/${fileName}`,
+            sizeBytes: info.size,
+            sha256,
+          };
+          existing.push(entry);
+          added.push(entry);
+        } catch (err) {
+          console.warn('[studio] failed to attach uploaded video:', cleanPath, err);
+          this.notify('error', `添加视频失败（${rawName}）：${errorMessage(err)}`);
+        }
+      }
+
+      if (added.length > 0) {
+        if (this.deletedProjectIds.has(project.id)) return [];
+        project.uploadedVideos = existing;
+        invalidateStudioAgentSession(project.id);
+        await saveStudioProject(project);
+        this.notify(
+          'success',
+          added.length === 1
+            ? `已添加演示视频：${added[0].name}（可直接让 AI 放到指定页面）`
+            : `已添加 ${added.length} 个演示视频素材`,
+        );
+        await this.emitChanged();
+      }
+      return added;
+    });
+  }
+
+  async removeUploadedVideo(videoId: string): Promise<void> {
+    if (this.refuseWhileRunning() || !this.project) return;
+    const targetProject = this.project;
+    return this.serializeProjectAssets(targetProject.id, async () => {
+      if (this.refuseWhileRunning() || this.deletedProjectIds.has(targetProject.id)) return;
+      const project = this.project?.id === targetProject.id ? this.project : targetProject;
+      const prev = project.uploadedVideos ?? [];
+      const removed = prev.find((v) => v.id === videoId);
+      if (!removed) return;
+      project.uploadedVideos = prev.filter((v) => v.id !== videoId);
+      invalidateStudioAgentSession(project.id);
+      await saveStudioProject(project);
+
+      // Reclaim unreferenced video / poster files from disk (single videos can be up to 300 MB).
+      const isAssetStillReferenced = (relPath?: string): boolean => {
+        if (!relPath) return true;
+        if ((project.uploadedVideos ?? []).some((v) => v.assetRelPath === relPath || v.posterRelPath === relPath)) {
+          return true;
+        }
+        if (project.slides.some((s) => s.sectionHtml.includes(relPath))) {
+          return true;
+        }
+        for (const revList of Object.values(project.revisions ?? {})) {
+          if (revList.some((rev) => rev.sectionHtml.includes(relPath))) {
+            return true;
+          }
+        }
+        return false;
+      };
+      if (
+        /^assets\/video-[a-f0-9]{16}\.(?:mp4|m4v|webm|mov)$/i.test(removed.assetRelPath) &&
+        !isAssetStillReferenced(removed.assetRelPath)
+      ) {
+        await rm(path.join(studioDeckDir(project.id), removed.assetRelPath), { force: true }).catch(() => {});
+      }
+      if (
+        removed.posterRelPath &&
+        /^assets\/(?:poster-[A-Za-z0-9_-]+|[A-Za-z0-9_-]+-poster)\.(?:jpg|jpeg|png|webp)$/i.test(removed.posterRelPath) &&
+        !isAssetStillReferenced(removed.posterRelPath)
+      ) {
+        await rm(path.join(studioDeckDir(project.id), removed.posterRelPath), { force: true }).catch(() => {});
+      }
+
+      await this.emitChanged();
+    });
+  }
+
+  async saveUploadedVideoPoster(
+    videoId: string,
+    posterDataUrl: string,
+    durationSec?: number,
+    expectedProjectId?: string,
+  ): Promise<boolean> {
+    const initial = this.project;
+    if (!initial) return false;
+    if (expectedProjectId && initial.id !== expectedProjectId) return false;
+    const targetProjectId = initial.id;
+
+    return this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return false;
+      const project = this.project;
+      if (!project || project.id !== targetProjectId) return false;
+      const video = (project.uploadedVideos ?? []).find((v) => v.id === videoId);
+      if (!video) return false;
+
+      const relPoster = await writePosterDataUrlAsset(project.id, video.assetRelPath, video.id, posterDataUrl);
+      if (!relPoster) return false;
+
+      // Re-verify active project and video membership after disk I/O
+      if (this.project?.id !== targetProjectId) return false;
+      const liveVideo = (project.uploadedVideos ?? []).find((v) => v.id === videoId);
+      if (!liveVideo) return false;
+
+      // Never mutate project state or flush project.json concurrently with an active agent/generation run;
+      // defer until exclusive() settles so mid-transaction agent state is never prematurely persisted.
+      if (this.running) {
+        this.pendingVideoPosters.set(`${targetProjectId}:${videoId}`, {
+          projectId: targetProjectId,
+          videoId,
+          posterRelPath: relPoster,
+          durationSec,
+        });
+        return true;
+      }
+
+      return this.applyUploadedVideoPosterUnlocked(project, targetProjectId, videoId, relPoster, durationSec);
+    });
+  }
+
+  private async flushPendingVideoPosters(projectId: string): Promise<void> {
+    if (this.running || this.deletedProjectIds.has(projectId)) return;
+    const entries = [...this.pendingVideoPosters.entries()].filter(([, v]) => v.projectId === projectId);
+    if (entries.length === 0) return;
+    await this.serializeProjectAssets(projectId, async () => {
+      if (this.running || this.deletedProjectIds.has(projectId)) return;
+      const project = this.project;
+      if (!project || project.id !== projectId) return;
+      for (const [key, item] of entries) {
+        if (this.running || this.project?.id !== projectId) break;
+        this.pendingVideoPosters.delete(key);
+        await this.applyUploadedVideoPosterUnlocked(
+          project,
+          projectId,
+          item.videoId,
+          item.posterRelPath,
+          item.durationSec,
+        );
+      }
+    });
+  }
+
+  private async applyUploadedVideoPosterUnlocked(
+    project: StudioProject,
+    targetProjectId: string,
+    videoId: string,
+    relPoster: string,
+    durationSec?: number,
+  ): Promise<boolean> {
+    if (this.running || this.project?.id !== targetProjectId) return false;
+    const liveVideo = (project.uploadedVideos ?? []).find((v) => v.id === videoId);
+    if (!liveVideo) return false;
+
+    liveVideo.posterRelPath = relPoster;
+    if (typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0) {
+      liveVideo.durationSec = Math.round(durationSec * 10) / 10;
+    }
+
+    const updatedSlideIndices: number[] = [];
+    if (!this.running && project.slides.length > 0) {
+      const slots = await readSlotsWithSidecar(project);
+      if (this.project?.id !== targetProjectId || this.running) return false;
+      for (const slot of slots) {
+        if (slot.media === 'video' && slot.src === liveVideo.assetRelPath && (!slot.poster || !slot.durationSec)) {
+          const slide = project.slides[slot.slideIndex];
+          if (!slide) continue;
+          slide.sectionHtml = updateSlotInSectionHtml(slide.sectionHtml, slot.slotId, {
+            ...(slot.poster ? {} : { poster: relPoster }),
+            ...(slot.durationSec || !liveVideo.durationSec ? {} : { durationSec: liveVideo.durationSec }),
+          });
+          if (!updatedSlideIndices.includes(slot.slideIndex)) {
+            updatedSlideIndices.push(slot.slideIndex);
+          }
+        }
+      }
+    }
+
+    if (this.running || this.project?.id !== targetProjectId) return false;
+    invalidateStudioAgentSession(project.id);
+
+    if (updatedSlideIndices.length > 0) {
+      await writeDeckHtmlFromProject(project);
+      if (this.project?.id !== targetProjectId) return true;
+      for (const slideIndex of updatedSlideIndices) {
+        this.emit('section-updated', {
+          studioId: project.id,
+          slideIndex,
+          sectionHtml: project.slides[slideIndex].sectionHtml,
+        });
+      }
+    } else {
+      await saveStudioProject(project);
+      if (this.project?.id !== targetProjectId) return true;
+    }
+    await this.emitChanged();
+    return true;
+  }
+
+  async attachBriefFiles(filePaths: string[]): Promise<void> {
+    if (this.refuseWhileRunning()) return;
+    if (!this.project) await this.createProject();
+    const project = this.project!;
+    const imagePaths: string[] = [];
+    const videoPaths: string[] = [];
+    const docPaths: string[] = [];
+    for (const fp of filePaths) {
+      const ext = path.extname(fp).replace(/^\./, '').toLowerCase();
+      if (HUB_IMAGE_EXTENSIONS.includes(ext)) imagePaths.push(fp);
+      else if (HUB_VIDEO_EXTENSIONS.includes(ext)) videoPaths.push(fp);
+      else docPaths.push(fp);
+    }
+    if (imagePaths.length > 0) {
+      await this.attachUploadedImages(imagePaths.map((filePath) => ({ filePath })));
+    }
+    if (videoPaths.length > 0) {
+      await this.attachUploadedVideos(videoPaths);
+    }
+    let added = 0;
+    for (const fp of docPaths) {
+      if (this.refuseWhileRunning()) break;
+      try {
+        const bf = await readBriefFile(fp);
+        if (this.refuseWhileRunning() || this.project?.id !== project.id) break;
+        const existingIdx = project.brief.files.findIndex((f) => f.name === bf.name);
+        if (existingIdx >= 0) project.brief.files[existingIdx] = bf;
+        else project.brief.files.push(bf);
+        added += 1;
+      } catch (err) {
+        this.notify('error', errorMessage(err));
+      }
+    }
+    if (added > 0 && !this.running && !this.startingFromHub && this.project?.id === project.id) {
+      invalidateStudioAgentSession(project.id);
+      await saveStudioProject(project);
+      this.notify('success', `已导入 ${added} 份参考资料`);
+      await this.emitChanged();
+    }
+  }
+
+  async removeBriefFile(index: number): Promise<void> {
+    if (this.refuseWhileRunning() || !this.project) return;
+    this.project.brief.files.splice(index, 1);
+    invalidateStudioAgentSession(this.project.id);
+    await saveStudioProject(this.project);
+    await this.emitChanged();
+  }
+
+  async updateBrief(
+    patch: { background?: string; notes?: string },
+    expectedProjectId?: string,
+  ): Promise<void> {
+    if (this.refuseWhileRunning()) return;
+    if (expectedProjectId !== undefined && this.project?.id !== expectedProjectId) return;
+    if (!this.project) await this.createProject();
+    const project = this.project!;
+    if (expectedProjectId !== undefined && project.id !== expectedProjectId) return;
+    invalidateStudioAgentSession(project.id);
+    if (patch.background !== undefined) project.brief.background = patch.background;
+    if (patch.notes !== undefined) project.brief.notes = patch.notes;
+    await saveStudioProject(project);
+    await this.emitChanged();
+  }
+
+  // ── Copilot Agent Runtime (Stage 1 Outline, Stage 2 Deck & Surgical Edits) ──
+
+  async interject(params: StudioInterjectParams): Promise<{ queued: boolean }> {
+    const text = (params.text || '').trim();
+    if (!text) return { queued: false };
+
+    if (this.stopRequested) return { queued: false };
+
+    const incomingChannel = resolveChatChannel(this.project, params.channel, params.activeStep);
+
+    if (this.running && this.activeTurnChannel && incomingChannel !== this.activeTurnChannel) {
+      this.notify(
+        'warning',
+        this.activeTurnChannel === 'deck'
+          ? 'PPT 助手正在执行任务，请切回「页面」查看或等待完成后再发讲稿消息'
+          : '讲稿助手正在执行任务，请切回「讲稿」查看或等待完成后再发 PPT 消息',
+      );
+      return { queued: false };
+    }
+
+    if (this.running && this.activeInterjectionInbox && !this.activeInterjectionInbox.isClosed) {
+      const item = this.activeInterjectionInbox.enqueue({
+        text,
+        refTarget: params.refTarget,
+      });
+      if (item) {
+        return { queued: true };
+      }
+    }
+
+    // Race condition right as an active run finished saving: wait for teardown, then send as a fresh turn
+    // (unless the user explicitly clicked Stop).
+    const prevCtrl = this.abortController;
+    const wasStoppedBeforeWait =
+      this.stopRequested || (prevCtrl?.signal.aborted && prevCtrl.signal.reason !== normalRunCompletion);
+    if (this.running && this.activeRunDone && !wasStoppedBeforeWait) {
+      await this.activeRunDone;
+    }
+
+    if (this.stopRequested || (prevCtrl?.signal.aborted && prevCtrl.signal.reason !== normalRunCompletion)) {
+      return { queued: false };
+    }
+
+    if (!this.running) {
+      await this.sendChat({
+        prompt: text,
+        refTarget: params.refTarget,
+        activeSlideIndex: params.activeSlideIndex,
+        preferredStyleId: params.preferredStyleId,
+        editScope: params.editScope,
+        activeStep: params.activeStep,
+        channel: incomingChannel,
+      });
+      return { queued: false };
+    }
+
+    return { queued: false };
+  }
+
+  private ensureChannelSession(project: StudioProject, channel: StudioChatChannel): StudioChatSession {
+    const targetChannel = resolveChatChannel(project, channel);
+    const now = new Date().toISOString();
+    const deckSessions = getChannelSessions(project, 'deck');
+    if (!project.sessions || project.sessions.length === 0 || deckSessions.length === 0) {
+      const hadExplicitDeckId = Boolean(project.activeSessionId);
+      const initialDeckId = project.activeSessionId || newStudioId();
+      project.activeSessionId = initialDeckId;
+      const initialDeck: StudioChatSession = {
+        id: initialDeckId,
+        channel: 'deck',
+        title: deriveChatSessionTitle(project.messages, '初始对话'),
+        createdAt: project.createdAt || now,
+        updatedAt: project.updatedAt || now,
+        messages: [...project.messages],
+      };
+      project.sessions = [initialDeck, ...(project.sessions ?? [])];
+      if (!hadExplicitDeckId) {
+        const defaultBucket = turnUndoBucketKey(project.id, 'default');
+        const nextBucket = turnUndoBucketKey(project.id, initialDeckId);
+        const existingUndo = this.turnUndoSnapshots.get(defaultBucket);
+        if (existingUndo) {
+          this.turnUndoSnapshots.delete(defaultBucket);
+          if (!this.turnUndoSnapshots.has(nextBucket)) {
+            this.turnUndoSnapshots.set(nextBucket, existingUndo);
+          }
+        }
+        rekeyStudioAgentSession(project.id, 'default', initialDeckId);
+      }
+    }
+
+    if (targetChannel === 'script') {
+      let activeScript = getActiveChannelSession(project, 'script');
+      if (!activeScript) {
+        activeScript = {
+          id: newStudioId(),
+          channel: 'script',
+          title: '新对话',
+          createdAt: now,
+          updatedAt: now,
+          messages: [],
+        };
+        project.sessions.push(activeScript);
+        project.activeScriptSessionId = activeScript.id;
+      } else {
+        project.activeScriptSessionId = activeScript.id;
+      }
+      syncActiveChatSession(project);
+      return activeScript;
+    }
+
+    syncActiveChatSession(project);
+    return getActiveChannelSession(project, 'deck')!;
+  }
+
+  private appendMessageToChannel(
+    project: StudioProject,
+    channel: StudioChatChannel,
+    msg: StudioChatMessage,
+  ): void {
+    const targetChannel = resolveChatChannel(project, channel);
+    const stampedAt = msg.createdAt || new Date().toISOString();
+    if (targetChannel === 'script') {
+      const sess = this.ensureChannelSession(project, 'script');
+      sess.messages.push(msg);
+      sess.updatedAt = stampedAt;
+      if (!sess.title.trim() || sess.title === '新对话' || sess.title === '讲稿对话') {
+        sess.title = deriveChatSessionTitle(sess.messages, '新对话');
+      }
+      return;
+    }
+    project.messages.push(msg);
+    const activeDeck = getActiveChannelSession(project, 'deck');
+    if (activeDeck) {
+      activeDeck.messages = project.messages;
+      activeDeck.updatedAt = stampedAt;
+      if (!activeDeck.title.trim() || activeDeck.title === '新对话') {
+        activeDeck.title = deriveChatSessionTitle(project.messages, '新对话');
+      }
+    }
+  }
+
+  private replaceChannelMessages(
+    project: StudioProject,
+    channel: StudioChatChannel,
+    nextMessages: StudioChatMessage[],
+  ): void {
+    const targetChannel = resolveChatChannel(project, channel);
+    const now = new Date().toISOString();
+    if (targetChannel === 'script') {
+      const sess = this.ensureChannelSession(project, 'script');
+      sess.messages = nextMessages;
+      sess.updatedAt = now;
+      return;
+    }
+    project.messages = nextMessages;
+    const activeDeck = getActiveChannelSession(project, 'deck');
+    if (activeDeck) {
+      activeDeck.messages = project.messages;
+      activeDeck.updatedAt = now;
+    }
+  }
+
+  async createChatSession(title?: string, channel: StudioChatChannel = 'deck'): Promise<{ sessionId: string } | null> {
+    if (this.refuseWhileRunning() || !this.project) return null;
+    const targetProject = this.project;
+    return this.serializeProjectAssets(targetProject.id, async () => {
+      if (this.refuseWhileRunning() || this.deletedProjectIds.has(targetProject.id)) return null;
+      const project = this.project?.id === targetProject.id ? this.project : targetProject;
+      const targetChannel = resolveChatChannel(project, channel);
+
+      if (targetChannel === 'script') {
+        const existingScript = getActiveChannelSession(project, 'script');
+        if (!existingScript) {
+          const created = this.ensureChannelSession(project, 'script');
+          if (title?.trim()) created.title = title.trim();
+          invalidateStudioAgentSession(project.id, created.id);
+          await saveStudioProject(project);
+          await this.emitChanged();
+          return { sessionId: created.id };
+        }
+        if (existingScript.messages.length === 0) {
+          invalidateStudioAgentSession(project.id, existingScript.id);
+          return { sessionId: existingScript.id };
+        }
+        const now = new Date().toISOString();
+        const nextSession: StudioChatSession = {
+          id: newStudioId(),
+          channel: 'script',
+          title: title?.trim() || '新对话',
+          createdAt: now,
+          updatedAt: now,
+          messages: [],
+        };
+        project.sessions!.push(nextSession);
+        project.activeScriptSessionId = nextSession.id;
+        this.lastSettledMessage = null;
+        this.lastTurnSnapshot = null;
+        invalidateStudioAgentSession(project.id, nextSession.id);
+        await saveStudioProject(project);
+        this.notify('success', '已开启新讲稿对话，当前各页讲稿与修订记录保持不变');
+        await this.emitChanged();
+        return { sessionId: nextSession.id };
+      }
+
+      this.ensureChannelSession(project, 'deck');
+
+      if (project.messages.length === 0 && project.activeSessionId) {
+        invalidateStudioAgentSession(project.id, project.activeSessionId);
+        return { sessionId: project.activeSessionId };
+      }
+
+      const now = new Date().toISOString();
+      const nextSession: StudioChatSession = {
+        id: newStudioId(),
+        channel: 'deck',
+        title: title?.trim() || '新对话',
+        createdAt: now,
+        updatedAt: now,
+        messages: [],
+      };
+      project.sessions!.push(nextSession);
+      project.activeSessionId = nextSession.id;
+      project.messages = [];
+      this.lastSettledMessage = null;
+      this.lastTurnSnapshot = null;
+      invalidateStudioAgentSession(project.id, nextSession.id);
+      await saveStudioProject(project);
+      this.notify('success', '已开启新对话，当前 PPT 与参考资料保持不变');
+      await this.emitChanged();
+      return { sessionId: nextSession.id };
+    });
+  }
+
+  async switchChatSession(sessionId: string, channel?: StudioChatChannel): Promise<void> {
+    if (this.refuseWhileRunning() || !this.project || !sessionId) return;
+    const targetProject = this.project;
+    return this.serializeProjectAssets(targetProject.id, async () => {
+      if (this.refuseWhileRunning() || this.deletedProjectIds.has(targetProject.id)) return;
+      const project = this.project?.id === targetProject.id ? this.project : targetProject;
+      if (!project.sessions || project.sessions.length === 0) return;
+      const target = project.sessions.find((s) => s.id === sessionId);
+      if (!target) return;
+
+      const targetChannel = normalizeChatChannel(target.channel);
+      if (channel && resolveChatChannel(project, channel) !== targetChannel) return;
+
+      if (targetChannel === 'script') {
+        if (project.activeScriptSessionId === target.id) return;
+        syncActiveChatSession(project);
+        project.activeScriptSessionId = target.id;
+      } else {
+        this.ensureChannelSession(project, 'deck');
+        if (project.activeSessionId === target.id) return;
+        project.activeSessionId = target.id;
+        project.messages = [...target.messages];
+      }
+
+      this.lastSettledMessage = null;
+      this.lastTurnSnapshot = null;
+      await saveStudioProject(project);
+      await this.emitChanged();
+    });
+  }
+
+  async deleteChatSession(sessionId: string, channel?: StudioChatChannel): Promise<void> {
+    if (this.refuseWhileRunning() || !this.project || !sessionId) return;
+    const targetProject = this.project;
+    return this.serializeProjectAssets(targetProject.id, async () => {
+      if (this.refuseWhileRunning() || this.deletedProjectIds.has(targetProject.id)) return;
+      const project = this.project?.id === targetProject.id ? this.project : targetProject;
+      if (!project.sessions || project.sessions.length === 0) return;
+      const target = project.sessions.find((s) => s.id === sessionId);
+      if (!target) return;
+
+      const targetChannel = normalizeChatChannel(target.channel);
+      if (channel && resolveChatChannel(project, channel) !== targetChannel) return;
+
+      if (targetChannel === 'deck') {
+        this.ensureChannelSession(project, 'deck');
+      } else {
+        syncActiveChatSession(project);
+      }
+
+      const beforeLen = project.sessions.length;
+      project.sessions = project.sessions.filter((s) => s.id !== sessionId);
+      if (project.sessions.length === beforeLen) return;
+
+      invalidateStudioAgentSession(project.id, sessionId);
+      this.turnUndoSnapshots.delete(turnUndoBucketKey(project.id, sessionId));
+
+      if (targetChannel === 'script') {
+        if (project.activeScriptSessionId === sessionId) {
+          const remainingScript = getChannelSessions(project, 'script');
+          if (remainingScript.length > 0) {
+            const nextActive = [...remainingScript].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+            project.activeScriptSessionId = nextActive.id;
+          } else {
+            project.activeScriptSessionId = undefined;
+          }
+          this.lastSettledMessage = null;
+          this.lastTurnSnapshot = null;
+        }
+      } else if (project.activeSessionId === sessionId) {
+        const remainingDeck = getChannelSessions(project, 'deck');
+        if (remainingDeck.length > 0) {
+          const nextActive = [...remainingDeck].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+          project.activeSessionId = nextActive.id;
+          project.messages = [...nextActive.messages];
+        } else {
+          const now = new Date().toISOString();
+          const fresh: StudioChatSession = {
+            id: newStudioId(),
+            channel: 'deck',
+            title: '新对话',
+            createdAt: now,
+            updatedAt: now,
+            messages: [],
+          };
+          project.sessions.unshift(fresh);
+          project.activeSessionId = fresh.id;
+          project.messages = [];
+        }
+        this.lastSettledMessage = null;
+        this.lastTurnSnapshot = null;
+      }
+
+      await saveStudioProject(project);
+      await this.emitChanged();
+    });
+  }
+
+  private async ingestAttachmentsIntoProject(
+    project: StudioProject,
+    attachments: StudioHubAttachment[],
+  ): Promise<StudioMessageAttachment[]> {
+    if (!attachments || attachments.length === 0) return [];
+    const isTemplate = project.kind === 'template';
+    await mkdir(studioAssetsDir(project.id), { recursive: true });
+
+    const uploadedImages: StudioUploadedImage[] = [...(project.uploadedImages ?? [])];
+    const uploadedVideos: StudioUploadedVideo[] = [...(project.uploadedVideos ?? [])];
+    const messageAttachments: StudioMessageAttachment[] = [];
+
+    for (let idx = 0; idx < attachments.length; idx++) {
+      const att = attachments[idx];
+      if (!att) continue;
+
+      if (att.kind === 'doc') {
+        if (!att.filePath) continue;
+        if (isTemplate && isDesignSourceExtension(att.filePath)) {
+          try {
+            const src = await ingestDesignSource(att.filePath, studioProjectDir(project.id), studioAssetsDir(project.id));
+            project.designSources = [...(project.designSources ?? []), src];
+            messageAttachments.push({
+              id: att.id || src.id,
+              kind: 'doc',
+              name: (att.name || src.name).trim(),
+              sizeBytes: att.sizeBytes,
+            });
+          } catch (err) {
+            console.warn('[studio] failed to ingest design source:', att.filePath, err);
+            this.notify('error', errorMessage(err));
+          }
+          continue;
+        }
+        if (!isTemplate && path.extname(att.filePath).toLowerCase() === '.pptx') {
+          try {
+            const extracted = await readPptxForStudio(att.filePath);
+            if (extracted.slides.length > 0) {
+              const rawName = deckTitle(path.basename(att.filePath)) || '导入演示文稿';
+              const mediaBySlide = new Map<number, string[]>();
+              for (let mi = 0; mi < extracted.media.length; mi++) {
+                const m = extracted.media[mi];
+                const repeated =
+                  extracted.slides.length >= 4 &&
+                  m.slideNumbers.length >= Math.max(3, Math.ceil(extracted.slides.length * 0.6));
+                const firstSlidePad = String(m.slideNumbers[0] ?? 1).padStart(2, '0');
+                const displayName = repeated
+                  ? `原PPT-品牌标识-${mi + 1}.${m.ext}`
+                  : `原PPT-P${firstSlidePad}-图${mi + 1}.${m.ext}`;
+                const filename = `pptx-${Date.now()}-${idx}-${mi + 1}.${m.ext}`;
+                await writeFile(path.join(studioAssetsDir(project.id), filename), m.data);
+                const assetRelPath = `assets/${filename}`;
+                uploadedImages.push({
+                  id: `pptx-img-${idx}-${mi + 1}`,
+                  name: displayName,
+                  assetRelPath,
+                  isLogo: repeated,
+                });
+                if (repeated && project.outline && !project.outline.logoAsset) {
+                  project.outline.logoAsset = assetRelPath;
+                }
+                for (const sn of m.slideNumbers) {
+                  const list = mediaBySlide.get(sn) ?? [];
+                  list.push(displayName);
+                  mediaBySlide.set(sn, list);
+                }
+              }
+              const visibleSlides = extracted.slides.filter((s) => !s.hidden);
+              const mdLines: string[] = [
+                `# 原 PPT 提取内容：${rawName}`,
+                '',
+                `- 原文件：${path.basename(att.filePath)}`,
+                `- 页数：共 ${extracted.slides.length} 页（可见 ${visibleSlides.length} 页）`,
+                `- 提取图片：${extracted.media.length} 张（已自动存入当前方案图片素材库，可直接复用）`,
+                '',
+              ];
+              for (const s of extracted.slides) {
+                const pad = String(s.index).padStart(2, '0');
+                mdLines.push(`## P${pad} ${s.title || '无标题'}${s.hidden ? '（原隐藏页）' : ''}`);
+                const imgs = mediaBySlide.get(s.index);
+                if (imgs && imgs.length > 0) {
+                  mdLines.push(`> 本页包含原图：${imgs.join('、')}`);
+                }
+                if (s.text.trim()) {
+                  mdLines.push('', '### 页面正文', s.text.trim());
+                }
+                if (s.notes.trim()) {
+                  mdLines.push('', '### 原演讲者备注', s.notes.trim());
+                }
+                mdLines.push('');
+              }
+              const briefText = mdLines.join('\n').trim();
+              const bf: BriefFile = {
+                name: `原PPT提取-${rawName}.md`,
+                chars: briefText.length,
+                text: briefText,
+              };
+              const existingIdx = project.brief.files.findIndex((f) => f.name === bf.name);
+              if (existingIdx >= 0) project.brief.files[existingIdx] = bf;
+              else project.brief.files.push(bf);
+              messageAttachments.push({
+                id: att.id || `doc-${Date.now().toString(36)}-${idx}`,
+                kind: 'doc',
+                name: (att.name || path.basename(att.filePath)).trim(),
+                sizeBytes: att.sizeBytes,
+              });
+              continue;
+            }
+          } catch (err) {
+            console.warn('[studio] failed to extract pptx with media, falling back to brief reader:', att.filePath, err);
+          }
+        }
+        try {
+          const bf = await readBriefFile(att.filePath);
+          const existingIdx = project.brief.files.findIndex((f) => f.name === bf.name);
+          if (existingIdx >= 0) project.brief.files[existingIdx] = bf;
+          else project.brief.files.push(bf);
+          messageAttachments.push({
+            id: att.id || `doc-${Date.now().toString(36)}-${idx}`,
+            kind: 'doc',
+            name: (att.name || bf.name).trim(),
+            sizeBytes: att.sizeBytes,
+          });
+        } catch (err) {
+          console.warn('[studio] failed to read brief doc:', att.filePath, err);
+          this.notify('error', errorMessage(err));
+        }
+        continue;
+      }
+
+      if (att.kind === 'image') {
+        try {
+          const imgName = (att.name || `image-${idx + 1}.png`).trim();
+          const isLogo = /logo|院徽|台标|标识|商标/i.test(imgName);
+          const slug = sanitizeImageSlug(imgName, isLogo ? 'logo' : 'img');
+          let assetRelPath = '';
+          let imgSha256: string | undefined;
+          let reusedExisting: StudioUploadedImage | undefined;
+
+          const findExistingByHash = async (hash: string): Promise<StudioUploadedImage | undefined> => {
+            for (const u of uploadedImages) {
+              if (u.sha256 === hash) return u;
+              if (!u.sha256 && u.assetRelPath) {
+                const abs = path.join(studioDeckDir(project.id), u.assetRelPath);
+                if (existsSync(abs)) {
+                  u.sha256 = await hashFileSha256(abs).catch(() => undefined);
+                  if (u.sha256 === hash) return u;
+                }
+              }
+            }
+            return undefined;
+          };
+
+          if (att.filePath && existsSync(att.filePath)) {
+            const rawExt = path.extname(att.filePath).replace(/^\./, '').toLowerCase();
+            const ext = HUB_IMAGE_EXTENSIONS.includes(rawExt) ? rawExt : 'png';
+            const st = await stat(att.filePath);
+            if (!st.isFile() || st.size > MAX_HUB_IMAGE_BYTES) {
+              continue;
+            }
+            if (ext === 'svg') {
+              const rawSvg = await readFile(att.filePath, 'utf8');
+              const safeBuf = Buffer.from(sanitizeSvgContent(rawSvg), 'utf8');
+              imgSha256 = createHash('sha256').update(safeBuf).digest('hex');
+              reusedExisting = await findExistingByHash(imgSha256);
+              if (reusedExisting) {
+                assetRelPath = reusedExisting.assetRelPath;
+              } else {
+                const filename = `user-${Date.now()}-${idx}-${slug}.${ext}`;
+                assetRelPath = `assets/${filename}`;
+                await writeFile(path.join(studioAssetsDir(project.id), filename), safeBuf);
+              }
+            } else {
+              imgSha256 = await hashFileSha256(att.filePath);
+              reusedExisting = await findExistingByHash(imgSha256);
+              if (reusedExisting) {
+                assetRelPath = reusedExisting.assetRelPath;
+              } else {
+                const filename = `user-${Date.now()}-${idx}-${slug}.${ext}`;
+                assetRelPath = `assets/${filename}`;
+                await copyFile(att.filePath, path.join(studioAssetsDir(project.id), filename));
+              }
+            }
+          } else if (att.dataUrl) {
+            const m = att.dataUrl.match(/^data:image\/([a-z0-9+.-]+);base64,(.+)$/i);
+            if (m) {
+              const b64Clean = m[2].replace(/\s+/g, '');
+              if (Math.ceil((b64Clean.length * 3) / 4) <= MAX_HUB_IMAGE_BYTES + 3) {
+                const ext = imageExtFromDataUrlSub(m[1]);
+                let buf = Buffer.from(b64Clean, 'base64');
+                if (buf.length <= MAX_HUB_IMAGE_BYTES) {
+                  if (ext === 'svg') {
+                    buf = Buffer.from(sanitizeSvgContent(buf.toString('utf8')), 'utf8');
+                  }
+                  imgSha256 = createHash('sha256').update(buf).digest('hex');
+                  reusedExisting = await findExistingByHash(imgSha256);
+                  if (reusedExisting) {
+                    assetRelPath = reusedExisting.assetRelPath;
+                  } else {
+                    const filename = `user-${Date.now()}-${idx}-${slug}.${ext}`;
+                    assetRelPath = `assets/${filename}`;
+                    await writeFile(path.join(studioAssetsDir(project.id), filename), buf);
+                  }
+                }
+              }
+            }
+          }
+
+          if (assetRelPath) {
+            const imgId = reusedExisting?.id || att.id || `img-${Date.now().toString(36)}-${idx}`;
+            if (!reusedExisting) {
+              uploadedImages.push({
+                id: imgId,
+                name: imgName,
+                assetRelPath,
+                isLogo,
+                ...(imgSha256 ? { sha256: imgSha256 } : {}),
+              });
+            }
+            if (isLogo && project.outline && !project.outline.logoAsset) {
+              project.outline.logoAsset = assetRelPath;
+            }
+            messageAttachments.push({
+              id: imgId,
+              kind: 'image',
+              name: imgName,
+              sizeBytes: att.sizeBytes,
+              assetRelPath,
+            });
+          }
+        } catch (err) {
+          console.warn('[studio] failed to save uploaded image:', att.name, err);
+          this.notify('error', errorMessage(err));
+        }
+        continue;
+      }
+
+      if (att.kind === 'video') {
+        if (isTemplate) {
+          this.notify('warning', `模板设计项目暂不支持视频，已跳过：${att.name}`);
+          continue;
+        }
+        if (!att.filePath || !existsSync(att.filePath)) continue;
+        try {
+          const rawExt = path.extname(att.filePath).toLowerCase();
+          if (!STUDIO_VIDEO_EXTS.has(rawExt)) continue;
+          const info = await stat(att.filePath).catch(() => null);
+          if (!info || !info.isFile() || info.size <= 0 || info.size > MAX_STUDIO_VIDEO_BYTES) continue;
+          const sha256 = await hashFileSha256(att.filePath);
+          const existing = uploadedVideos.find((v) => v.sha256 === sha256);
+          if (existing) {
+            messageAttachments.push({
+              id: existing.id,
+              kind: 'video',
+              name: existing.name,
+              sizeBytes: existing.sizeBytes,
+              assetRelPath: existing.assetRelPath,
+            });
+            continue;
+          }
+          const fileName = `video-${sha256.slice(0, 16)}${rawExt}`;
+          const outPath = path.join(studioAssetsDir(project.id), fileName);
+          await ensureContentAddressedVideoFile({ filePath: att.filePath, expectedSize: info.size }, outPath);
+          const vidId = att.id || `vid-${Date.now().toString(36)}-${idx}`;
+          const vidName = (att.name || path.basename(att.filePath)).trim();
+          const assetRelPath = `assets/${fileName}`;
+          uploadedVideos.push({
+            id: vidId,
+            name: vidName,
+            assetRelPath,
+            sizeBytes: info.size,
+            sha256,
+          });
+          messageAttachments.push({
+            id: vidId,
+            kind: 'video',
+            name: vidName,
+            sizeBytes: info.size,
+            assetRelPath,
+          });
+        } catch (err) {
+          console.warn('[studio] failed to save uploaded video:', att.name, err);
+          this.notify('error', errorMessage(err));
+        }
+      }
+    }
+
+    if (uploadedImages.length > 0) {
+      project.uploadedImages = uploadedImages;
+    }
+    if (uploadedVideos.length > 0) {
+      project.uploadedVideos = uploadedVideos;
+    }
+    return messageAttachments;
+  }
+
+  private async ensureActiveProjectForChat(preferredStyleId?: PptStyleId): Promise<StudioProject> {
+    if (this.project) return this.project;
+    if (!this.pendingCreateProject) {
+      this.pendingCreateProject = this.createProject('新建演示方案', preferredStyleId).finally(() => {
+        this.pendingCreateProject = null;
+      });
+    }
+    return this.pendingCreateProject;
+  }
+
+  async sendChat(params: StudioSendChatParams): Promise<void> {
+    if (this.refuseWhileRunning()) return;
+    const project = await this.ensureActiveProjectForChat(params.preferredStyleId);
+    if (this.refuseWhileRunning()) return;
+    const rawPrompt = (params.prompt || '').trim();
+    const incomingAttachments = params.attachments ?? [];
+    const baseText =
+      rawPrompt ||
+      (params.answerAsk
+        ? params.answerAsk.skipped
+          ? '请跳过该问题，由你自行判断并继续推进。'
+          : (params.answerAsk.answer || '').trim()
+        : '');
+    if (!baseText && incomingAttachments.length === 0) return;
+
+    const channel = resolveChatChannel(project, params.channel, params.activeStep);
+    const effectiveActiveStep: StudioActiveStep | undefined =
+      project.kind === 'template'
+        ? params.activeStep === 'outline'
+          ? 'outline'
+          : 'slides'
+        : params.activeStep ?? (channel === 'script' ? 'script' : undefined);
+
+    await this.exclusive(
+      async (signal) => {
+        const turnStartedAt = Date.now();
+        const previous = new Map(project.slides.map((s) => [s.id, { ...s }] as const));
+        const preTurnSnapshot = this.activeTurnPreSnapshot ?? captureTurnPreSnapshot(project);
+        const channelSessionId =
+          channel === 'script'
+            ? this.ensureChannelSession(project, 'script').id
+            : project.activeSessionId;
+        this.activeTurnSessionId = channelSessionId;
+
+        const ingestedAttachments =
+          incomingAttachments.length > 0
+            ? await this.ingestAttachmentsIntoProject(project, incomingAttachments)
+            : [];
+        if (ingestedAttachments.length > 0) {
+          invalidateStudioAgentSession(project.id);
+        }
+
+        const displayAttachments: StudioMessageAttachment[] = [
+          ...(params.messageAttachments ?? []),
+          ...ingestedAttachments,
+        ];
+
+        const text =
+          baseText ||
+          (displayAttachments.length > 0
+            ? displayAttachments.every((a) => a.kind === 'image')
+              ? '请结合我发送的图片进行处理。'
+              : project.kind === 'template'
+                ? '请结合我发送的设计参考文件进行分析与处理。'
+                : '请结合我发送的文件与资料进行处理。'
+            : '');
+        if (!text) return;
+
+        // Load user-attached raster images (up to 4 images, <= 4MB each) so vision-capable engines
+        // (Builtin Gemini/OpenAI & Antigravity ACP) can directly inspect pasted screenshots in this turn.
+        const turnUserImages: Array<{ mimeType: string; data: string; name?: string }> = [];
+        const RASTER_MIMES: Record<string, string> = {
+          '.png': 'image/png',
+          '.jpg': 'image/jpeg',
+          '.jpeg': 'image/jpeg',
+          '.webp': 'image/webp',
+          '.gif': 'image/gif',
+        };
+        for (const att of ingestedAttachments) {
+          if (att.kind !== 'image' || !att.assetRelPath || turnUserImages.length >= 4) continue;
+          const ext = path.extname(att.assetRelPath).toLowerCase();
+          const mimeType = RASTER_MIMES[ext];
+          if (!mimeType) continue;
+          try {
+            const abs = path.join(studioDeckDir(project.id), att.assetRelPath);
+            const st = await stat(abs);
+            if (st.size > 0 && st.size <= 4 * 1024 * 1024) {
+              const buf = await readFile(abs);
+              turnUserImages.push({ mimeType, data: buf.toString('base64'), name: att.name });
+            }
+          } catch {
+            /* skip unreadable image */
+          }
+        }
+
+        const agentUserPrompt =
+          ingestedAttachments.length > 0
+            ? `${text}\n\n[本轮用户直接附加了 ${ingestedAttachments.length} 个文件：${ingestedAttachments
+                .map((a) => {
+                  const kindLabel = a.kind === 'image' ? '图片' : a.kind === 'video' ? '视频' : '文件';
+                  const visualNote =
+                    a.kind === 'image' && turnUserImages.some((img) => img.name === a.name)
+                      ? '，已附带真实画面供直接观察'
+                      : '';
+                  return a.assetRelPath
+                    ? `${kindLabel}「${a.name}」(${a.assetRelPath}${visualNote})`
+                    : `${kindLabel}「${a.name}」`;
+                })
+                .join('、')}]`
+            : text;
+
+        let resolvedAskContext:
+          | {
+              question: string;
+              options: string[];
+              selectedOption?: string;
+              skipped?: boolean;
+              priorUserPrompt?: string;
+            }
+          | undefined;
+
+        const currentChannelMessages = getChannelMessages(project, channel);
+        if (params.answerAsk) {
+          const targetIdx = currentChannelMessages.findIndex(
+            (m) => m.id === params.answerAsk!.messageId && m.role === 'assistant',
+          );
+          const targetMsg = targetIdx >= 0 ? currentChannelMessages[targetIdx] : undefined;
+          const askStep = targetMsg?.steps?.find(
+            (s): s is Extract<StudioAgentStep, { kind: 'ask' }> =>
+              s.id === params.answerAsk!.stepId && s.kind === 'ask',
+          );
+          if (askStep) {
+            askStep.answered = params.answerAsk.answer;
+            askStep.skipped = Boolean(params.answerAsk.skipped);
+            askStep.finishedAt = Date.now();
+            let priorUserPrompt: string | undefined;
+            for (let i = targetIdx - 1; i >= 0; i -= 1) {
+              if (currentChannelMessages[i].role === 'user' && currentChannelMessages[i].text.trim()) {
+                priorUserPrompt = currentChannelMessages[i].text.trim();
+                break;
+              }
+            }
+            resolvedAskContext = {
+              question: askStep.question,
+              options: askStep.options ?? [],
+              selectedOption: params.answerAsk.answer,
+              skipped: Boolean(params.answerAsk.skipped),
+              priorUserPrompt,
+            };
+          }
+        } else if (!params.truncateFromMessageId && currentChannelMessages.length > 0) {
+          // Auto-settle an unanswered ClarifyCard on the immediately preceding assistant message
+          // when the user naturally replies in the main Composer instead of clicking the card.
+          const lastIdx = currentChannelMessages.length - 1;
+          const prevMsg = currentChannelMessages[lastIdx];
+          if (prevMsg?.role === 'assistant') {
+            const pendingAsk = [...(prevMsg.steps ?? [])]
+              .reverse()
+              .find((s): s is Extract<StudioAgentStep, { kind: 'ask' }> => s.kind === 'ask' && !s.answered && !s.skipped);
+            if (pendingAsk) {
+              pendingAsk.answered = text;
+              pendingAsk.skipped = false;
+              pendingAsk.finishedAt = Date.now();
+              let priorUserPrompt: string | undefined;
+              for (let i = lastIdx - 1; i >= 0; i -= 1) {
+                if (currentChannelMessages[i].role === 'user' && currentChannelMessages[i].text.trim()) {
+                  priorUserPrompt = currentChannelMessages[i].text.trim();
+                  break;
+                }
+              }
+              resolvedAskContext = {
+                question: pendingAsk.question,
+                options: pendingAsk.options ?? [],
+                selectedOption: text,
+                skipped: false,
+                priorUserPrompt,
+              };
+            }
+          }
+        }
+
+        if (params.truncateFromMessageId) {
+          invalidateStudioAgentSession(project.id, channelSessionId || 'default');
+          const msgsForTrunc = getChannelMessages(project, channel);
+          const truncIdx = msgsForTrunc.findIndex((m) => m.id === params.truncateFromMessageId);
+          if (truncIdx >= 0) {
+            const removed = msgsForTrunc.slice(truncIdx);
+            this.replaceChannelMessages(project, channel, msgsForTrunc.slice(0, truncIdx));
+            const undoMap = this.turnUndoSnapshots.get(turnUndoBucketKey(project.id, channelSessionId));
+            if (undoMap) {
+              for (const rmMsg of removed) undoMap.delete(rmMsg.id);
+            }
+          }
+        }
+
+        const msgExtra: Partial<Pick<StudioChatMessage, 'refTarget' | 'attachments'>> = {};
+        if (params.refTarget) msgExtra.refTarget = params.refTarget;
+        if (displayAttachments.length > 0) msgExtra.attachments = displayAttachments;
+        this.appendMessageToChannel(
+          project,
+          channel,
+          newMsg('user', text, Object.keys(msgExtra).length > 0 ? msgExtra : undefined),
+        );
+        await saveStudioProject(project);
+
+        const inbox = createStudioInterjectionInbox();
+        this.activeInterjectionInbox = inbox;
+        await this.emitChanged();
+        if (project.wikiId) await this.wiki?.ensureBundle(project.wikiId);
+
+        let reply: StudioChatMessage | null = null;
+        try {
+          reply = await this.agentRunner({
+            host: this.createAgentHost(project),
+            mode: 'chat',
+            userPrompt: agentUserPrompt,
+            refTarget: params.refTarget,
+            activeSlideIndex: params.activeSlideIndex,
+            preferredStyleId: params.preferredStyleId,
+            editScope: params.editScope,
+            activeStep: effectiveActiveStep,
+            chatChannel: channel,
+            chatSessionId: channelSessionId,
+            chatMessages: getChannelMessages(project, channel),
+            askContext: resolvedAskContext,
+            ...(turnUserImages.length > 0 ? { userImages: turnUserImages } : {}),
+            signal,
+            onTurnUpdate: (turn) => {
+              if (turn) this.setActiveTurn(project.id, turn, channel);
+            },
+            interjections: inbox,
+          });
+          inbox.close();
+          if (this.activeInterjectionInbox === inbox) {
+            this.activeInterjectionInbox = null;
+          }
+
+          if (signal.reason === suspendSlideJob) return;
+          const resolvedStatus: StudioRunStatus = signal.aborted ? 'stopped' : (reply.runStatus ?? 'done');
+          reply.startedAt = reply.startedAt ?? turnStartedAt;
+          reply.finishedAt = reply.finishedAt ?? Date.now();
+          reply.runStatus = resolvedStatus;
+          reply.trigger = 'chat';
+          reply.streaming = false;
+
+          if (signal.aborted) {
+            this.notify('info', '已停止当前任务');
+          }
+
+          if (project.slides.some((s) => s.status === 'generating')) {
+            await this.settleInterruptedGeneration(
+              project,
+              previous,
+              project.outline?.slides.length || project.slides.length,
+              signal.aborted,
+              channel,
+            );
+            const updatedChannelMsgs = getChannelMessages(project, channel);
+            const settledMsg = updatedChannelMsgs[updatedChannelMsgs.length - 1];
+            if (settledMsg && settledMsg.role === 'assistant') {
+              const partialText = (reply.text || '').trim();
+              if (partialText && !settledMsg.text.includes(partialText)) {
+                settledMsg.text = `${partialText}\n\n${settledMsg.text}`;
+              }
+              settledMsg.trigger = 'chat';
+              this.applyTurnRuntimeMeta(settledMsg, reply, resolvedStatus, turnStartedAt, reply.errorText);
+            }
+            await saveStudioProject(project);
+            if (settledMsg && settledMsg.role === 'assistant') {
+              this.recordTurnUndoCheckpoint(project, settledMsg.id, preTurnSnapshot, {
+                interrupted: true,
+                sessionId: channelSessionId,
+              });
+            }
+            return;
+          }
+
+          this.appendMessageToChannel(project, channel, reply);
+          await saveStudioProject(project);
+          this.recordTurnUndoCheckpoint(project, reply.id, preTurnSnapshot, {
+            interrupted: resolvedStatus === 'error' || resolvedStatus === 'stopped',
+            sessionId: channelSessionId,
+          });
+          if (!signal.aborted && reply.kind === 'deck-ready') {
+            this.notify(
+              'success',
+              reply.delivery?.scope === 'incremental' && reply.delivery.slideNumbers?.length
+                ? `已完成 ${reply.delivery.slideNumbers.length} 页幻灯片生成`
+                : '幻灯片生成完成',
+            );
+          }
+        } finally {
+          inbox.close();
+          if (this.activeInterjectionInbox === inbox) {
+            this.activeInterjectionInbox = null;
+          }
+          if (
+            signal.reason !== suspendSlideJob &&
+            (project.phase === 'generating' || project.slides.some((s) => s.status === 'generating'))
+          ) {
+            await this.settleInterruptedGeneration(
+              project,
+              previous,
+              project.outline?.slides.length || project.slides.length,
+              signal.aborted,
+              channel,
+            );
+            const snap = reply ?? this.activeTurn ?? this.lastTurnSnapshot;
+            const updatedChannelMsgs = getChannelMessages(project, channel);
+            const settledMsg = updatedChannelMsgs[updatedChannelMsgs.length - 1];
+            if (settledMsg && settledMsg.role === 'assistant') {
+              settledMsg.trigger = 'chat';
+              if (snap) {
+                const partialText = (snap.text || '').trim();
+                if (partialText && !settledMsg.text.includes(partialText)) {
+                  settledMsg.text = `${partialText}\n\n${settledMsg.text}`;
+                }
+                this.applyTurnRuntimeMeta(
+                  settledMsg,
+                  snap,
+                  signal.aborted ? 'stopped' : (reply?.runStatus ?? 'error'),
+                  turnStartedAt,
+                  reply?.errorText,
+                );
+              }
+            }
+            await saveStudioProject(project);
+            if (settledMsg && settledMsg.role === 'assistant') {
+              this.recordTurnUndoCheckpoint(project, settledMsg.id, preTurnSnapshot, {
+                interrupted: true,
+                sessionId: channelSessionId,
+              });
+            }
+          }
+        }
+      },
+      { agentTurn: true, trigger: 'chat', chatChannel: channel },
+    );
+  }
+
+  async saveOutline(outline: StudioOutline, expectedProjectId?: string): Promise<void> {
+    if (this.refuseWhileRunning()) return;
+    if (expectedProjectId !== undefined) {
+      if (!this.project || this.project.id !== expectedProjectId) return;
+    } else if (!this.project) {
+      await this.createProject(outline.projectName.trim() || '新建演示方案', outline.styleId);
+    }
+    if (!this.project) return;
+    this.project.outline = outline;
+    this.project.slideJob = undefined;
+    if (outline.projectName.trim()) {
+      this.project.title = outline.projectName.trim();
+    }
+    if (this.project.phase === 'intake' && outline.slides.length > 0) {
+      this.project.phase = 'outline';
+    }
+    await saveStudioProject(this.project);
+    await this.emitChanged();
+  }
+
+  async exportOutlineMd(outPath: string): Promise<void> {
+    if (!this.project?.outline) throw new Error('当前还没有可导出的大纲');
+    await writeFile(outPath, formatOutlineMarkdown(this.project.outline), 'utf8');
+    this.notify('success', `大纲已导出至 ${path.basename(outPath)}`);
+  }
+
+  // ── Stage 2: Full Deck Generation + Co-Generated Cards + Auto DOM Check ─────
+
+  async generateDeck(recoverSlideJob = false, opts?: { onlyPending?: boolean }): Promise<void> {
+    const project = this.project;
+    if (!project?.outline || project.outline.slides.length === 0) {
+      this.notify('warning', '请先生成或填写方案大纲');
+      return;
+    }
+
+    const outlineForScope = project.outline;
+    const existingById = new Map(project.slides.map((s) => [s.id, s]));
+    const completedExistingCount = project.slides.filter((s) => s.status === 'done').length;
+    let incrementalSlideNumbers: number[] | undefined;
+
+    if (recoverSlideJob && project.slideJob?.incremental) {
+      const recoveredNums = outlineForScope.slides
+        .map((spec, idx) => (project.slideJob!.targetIds.includes(spec.id) ? idx + 1 : -1))
+        .filter((n) => n > 0);
+      if (recoveredNums.length > 0) incrementalSlideNumbers = recoveredNums;
+    } else if (opts?.onlyPending && project.slides.length > 0) {
+      const pendingNums = outlineForScope.slides
+        .map((spec, idx) => {
+          const existing = existingById.get(spec.id);
+          return !existing || existing.status !== 'done' ? idx + 1 : -1;
+        })
+        .filter((n) => n > 0);
+      if (pendingNums.length === 0) {
+        this.notify('info', '大纲中的所有页面均已生成完成');
+        return;
+      }
+      if (completedExistingCount > 0 && pendingNums.length < outlineForScope.slides.length) {
+        incrementalSlideNumbers = pendingNums;
+      }
+    }
+
+    await this.exclusive(
+      async (signal) => {
+        const turnStartedAt = Date.now();
+        const outline = project.outline!;
+        const total = outline.slides.length;
+        const previous = new Map(project.slides.map((s) => [s.id, { ...s }] as const));
+        const preTurnSnapshot = this.activeTurnPreSnapshot ?? captureTurnPreSnapshot(project);
+        project.phase = 'generating';
+        let reply: StudioChatMessage | null = null;
+        const inbox = createStudioInterjectionInbox();
+        this.activeInterjectionInbox = inbox;
+
+        try {
+          await ensureDeckScaffold(project.id, outline.styleId);
+          if (project.wikiId) await this.wiki?.ensureBundle(project.wikiId);
+          const recoveredMode = recoverSlideJob && project.slideJob?.mode ? project.slideJob.mode : 'build-deck';
+          const pageLabels = incrementalSlideNumbers
+            ? incrementalSlideNumbers.map((n) => `P${String(n).padStart(2, '0')}`).join('、')
+            : '';
+          const defaultPrompt = incrementalSlideNumbers
+            ? `请仅按当前确认的新增大纲生成 ${pageLabels}（共 ${incrementalSlideNumbers.length} 页）幻灯片与隐身提词卡，保持其余 ${completedExistingCount} 页已有页面完全不变，并对本次新增的 ${incrementalSlideNumbers.length} 页完成 1920×1080 版面质检与自动收口。`
+            : '请按当前确认的大纲生成全套幻灯片与隐身提词卡，并完成 1920×1080 版面质检与自动收口。';
+          reply = await this.agentRunner({
+            host: this.createAgentHost(project),
+            mode: recoveredMode,
+            recoverSlideJob,
+            ...(incrementalSlideNumbers ? { incrementalSlideNumbers } : {}),
+            ...(recoverSlideJob && typeof project.slideJob?.activeSlideIndex === 'number'
+              ? { activeSlideIndex: project.slideJob.activeSlideIndex }
+              : {}),
+            chatChannel: 'deck',
+            chatSessionId: project.activeSessionId,
+            chatMessages: project.messages,
+            userPrompt: (recoverSlideJob && project.slideJob?.userPrompt) || defaultPrompt,
+            signal,
+            onTurnUpdate: (turn) => {
+              if (turn) this.setActiveTurn(project.id, turn, 'deck');
+            },
+            interjections: inbox,
+          });
+          inbox.close();
+          if (this.activeInterjectionInbox === inbox) {
+            this.activeInterjectionInbox = null;
+          }
+
+          if (signal.reason === suspendSlideJob) return;
+          const resolvedStatus: StudioRunStatus = signal.aborted ? 'stopped' : (reply.runStatus ?? 'done');
+          reply.startedAt = reply.startedAt ?? turnStartedAt;
+          reply.finishedAt = reply.finishedAt ?? Date.now();
+          reply.runStatus = resolvedStatus;
+          reply.trigger = 'generate-deck';
+          reply.streaming = false;
+
+          if (signal.aborted) {
+            this.notify('info', '已停止当前任务');
+          }
+
+          if (project.slides.some((s) => s.status === 'generating')) {
+            project.phase = 'generating';
+            return;
+          }
+
+          project.phase = project.slides.length > 0 ? 'ready' : 'outline';
+          this.appendMessageToChannel(project, 'deck', reply);
+          await saveStudioProject(project);
+          this.recordTurnUndoCheckpoint(project, reply.id, preTurnSnapshot, {
+            interrupted: resolvedStatus === 'error' || resolvedStatus === 'stopped',
+            sessionId: project.activeSessionId,
+          });
+          const targetSlidesDone = incrementalSlideNumbers
+            ? incrementalSlideNumbers.every((n) => project.slides[n - 1]?.status === 'done')
+            : project.slides.length > 0 && project.slides.every((s) => s.status === 'done');
+          if (!signal.aborted && targetSlidesDone) {
+            this.notify(
+              'success',
+              incrementalSlideNumbers
+                ? `已完成新增 ${incrementalSlideNumbers.length} 页幻灯片生成`
+                : '幻灯片生成完成',
+            );
+          }
+        } finally {
+          inbox.close();
+          if (this.activeInterjectionInbox === inbox) {
+            this.activeInterjectionInbox = null;
+          }
+          if (signal.reason !== suspendSlideJob && (project.phase === 'generating' || project.slides.some((s) => s.status === 'generating'))) {
+            await this.settleInterruptedGeneration(project, previous, total, signal.aborted);
+            const snap = reply ?? this.activeTurn ?? this.lastTurnSnapshot;
+            const settledMsg = project.messages[project.messages.length - 1];
+            if (settledMsg && settledMsg.role === 'assistant') {
+              settledMsg.trigger = 'generate-deck';
+              if (snap) {
+                const partialText = (snap.text || '').trim();
+                if (partialText && !settledMsg.text.includes(partialText)) {
+                  settledMsg.text = `${partialText}\n\n${settledMsg.text}`;
+                }
+                this.applyTurnRuntimeMeta(
+                  settledMsg,
+                  snap,
+                  signal.aborted ? 'stopped' : (reply?.runStatus ?? 'error'),
+                  turnStartedAt,
+                  reply?.errorText,
+                );
+              }
+            }
+            await saveStudioProject(project);
+            if (settledMsg && settledMsg.role === 'assistant') {
+              this.recordTurnUndoCheckpoint(project, settledMsg.id, preTurnSnapshot, {
+                interrupted: true,
+                sessionId: project.activeSessionId,
+              });
+            }
+          }
+        }
+      },
+      { agentTurn: true, trigger: 'generate-deck', chatChannel: 'deck', chatSessionId: project.activeSessionId },
+    );
+  }
+
+  // ── Direct Canvas & Tweaks Operations ───────────────────────────────────────
+
+  async updateSectionHtml(
+    slideIndex: number,
+    sectionHtml: string,
+    reason = '画布内联改字',
+    expectedProjectId?: string,
+  ): Promise<void> {
+    const project = this.project;
+    if (!project || !project.slides[slideIndex]) return;
+    if (expectedProjectId !== undefined && project.id !== expectedProjectId) return;
+    if (this.refuseWhileRunning(true)) return;
+    const slide = project.slides[slideIndex];
+    this.pushRevision(project, slide, reason);
+    updateSlideHtmlAndCheckStale(slide, sectionHtml, false);
+    if (project.kind === 'template' && project.templateDraft?.publishedAt) {
+      project.templateDraft.dirtySincePublish = true;
+    }
+    await writeDeckHtmlFromProject(project);
+    // Notice: do NOT increment iframe reload URL if user edited inline in DOM, wait — writeDeckHtmlFromProject bumps deckVersion.
+    // StudioPage ignores deckVersion reload when the active edit originated from inside the iframe!
+    await this.emitChanged();
+  }
+
+  async updateSlideCards(
+    slideIndex: number,
+    cards: SlideCards,
+    expectedProjectId?: string,
+  ): Promise<boolean> {
+    const project = this.project;
+    if (!project || !project.slides[slideIndex]) return false;
+    if (expectedProjectId !== undefined && project.id !== expectedProjectId) return false;
+    if (this.refuseWhileRunning()) return false;
+    const slide = project.slides[slideIndex];
+    const normalizedScript = normalizeScriptText(cards.verbatim.script);
+    const prevVerbatim = slide.cards?.verbatim;
+    const scriptUnchanged = Boolean(
+      prevVerbatim && normalizeScriptText(prevVerbatim.script) === normalizedScript,
+    );
+    const mergedCards: SlideCards = {
+      ...cards,
+      verbatim: scriptUnchanged
+        ? { ...prevVerbatim, script: normalizedScript }
+        : { script: normalizedScript },
+    };
+    if (JSON.stringify(slide.cards ?? null) !== JSON.stringify(mergedCards)) {
+      this.pushScriptRevision(project, slide, '手动编辑讲稿', 'manual');
+    }
+    slide.cards = mergedCards;
+    slide.cardsEdited = true;
+    stampSlideCardsAligned(slide);
+    await saveStudioProject(project);
+    await this.emitChanged();
+    return true;
+  }
+
+  async dismissSlideCardsStale(slideIndex: number): Promise<void> {
+    const project = this.project;
+    if (!project || !project.slides[slideIndex]) return;
+    if (this.refuseWhileRunning()) return;
+    stampSlideCardsAligned(project.slides[slideIndex]);
+    await saveStudioProject(project);
+    await this.emitChanged();
+  }
+
+  async updateSlideBudget(slideIndex: number, budgetSec: number): Promise<void> {
+    const project = this.project;
+    if (!project || !project.slides[slideIndex]) return;
+    if (this.refuseWhileRunning()) return;
+    const safeSec = Math.max(10, Math.min(600, Math.round(budgetSec / 5) * 5));
+    const slide = project.slides[slideIndex];
+    slide.budgetSec = safeSec;
+    const outlineSlide = project.outline?.slides.find((os) => os.id === slide.id);
+    if (outlineSlide) {
+      outlineSlide.budgetSec = safeSec;
+    }
+    await saveStudioProject(project);
+    await this.emitChanged();
+  }
+
+  async rewriteSlideCards(
+    slideIndex: number,
+    action: StudioScriptRewriteAction,
+    customInstruction?: string,
+  ): Promise<boolean> {
+    const project = this.project;
+    if (!project?.outline || !project.slides[slideIndex]) return false;
+
+    const actionLabels: Record<StudioScriptRewriteAction, string> = {
+      align: '对齐画布重写讲稿',
+      shorten: '精简口播讲稿',
+      expand: '充实口播论据',
+      punchy: '打磨高管结论口吻',
+      transition: '重写翻页过渡语',
+      custom: '按指令改写讲稿',
+    };
+
+    const done = await this.exclusive(async (signal) => {
+      const slide = project.slides[slideIndex];
+      const pad = String(slideIndex + 1).padStart(2, '0');
+      const prevVisible = [...project.slides.slice(0, slideIndex)].reverse().find((s) => !s.skip);
+      const nextVisible = project.slides.slice(slideIndex + 1).find((s) => !s.skip);
+      const beforeScript = slide.cards?.verbatim.script ?? '';
+      const startedAt = Date.now();
+      const turnId = `m-${startedAt.toString(36)}-${randomBytes(3).toString('hex')}`;
+      const stepId = `st-${startedAt.toString(36)}-rw`;
+      const makeLiveStep = (
+        status: 'running' | 'done',
+        detail: string,
+        diff?: { before: string; after: string },
+        finishedAt?: number,
+      ): StudioAgentStep => ({
+        id: stepId,
+        kind: 'tool',
+        toolName: 'edit_slide_scripts',
+        title: `P${pad} ${actionLabels[action]}`,
+        detail,
+        status,
+        slideIndex,
+        startedAt,
+        ...(finishedAt ? { finishedAt } : {}),
+        ...(diff ? { diff } : {}),
+      });
+      const emitLiveRewriteTurn = (step: StudioAgentStep) => {
+        const liveTurn: StudioChatMessage = {
+          id: turnId,
+          role: 'assistant',
+          text: '',
+          createdAt: new Date(startedAt).toISOString(),
+          startedAt,
+          streaming: true,
+          kind: 'chat',
+          trigger: 'system',
+          runStatus: 'running',
+          steps: [step],
+        };
+        this.setActiveTurn(project.id, liveTurn, 'script');
+      };
+
+      this.setProgress({
+        stage: 'scripts',
+        label: `正在为 P${pad} ${actionLabels[action]}…`,
+        done: 0,
+        total: 1,
+      });
+      emitLiveRewriteTurn(makeLiveStep('running', `正在对照 P${pad}《${slide.title}》画布与前后页衔接重写…`));
+
+      const plain = extractSlidePlainText(slide.sectionHtml);
+      const wikiRes =
+        project.wikiId && this.wiki
+          ? await this.wiki.getCardContext(project.wikiId, `${slide.title} ${plain.text}`)
+          : undefined;
+      const wikiContext = [wikiRes?.stanceBlock, wikiRes?.recalledBlock].filter(Boolean).join('\n\n') || undefined;
+
+      const nextCards = await this.cardsRewriter({
+        outline: project.outline!,
+        slideIndex,
+        totalSlides: project.slides.length,
+        slideTitle: slide.title,
+        sectionHtml: slide.sectionHtml,
+        prevSlideTitle: prevVisible?.title,
+        prevSlideScriptTail: scriptTailExcerpt(prevVisible?.cards?.verbatim.script, 2) || undefined,
+        nextSlideTitle: nextVisible?.title,
+        nextSlideScriptHead: scriptHeadExcerpt(nextVisible?.cards?.verbatim.script, 2) || undefined,
+        existingCards: slide.cards,
+        budgetSec: slide.budgetSec || 60,
+        action,
+        customInstruction,
+        brief: project.brief,
+        wikiContext,
+        wikiStanceBlock: wikiRes?.stanceBlock,
+        wikiRecalledBlock: wikiRes?.recalledBlock,
+        cacheKey: `aside-cards:${project.id}`,
+        signal,
+      });
+
+      if (signal.aborted) return false;
+      if (JSON.stringify(slide.cards ?? null) !== JSON.stringify(nextCards)) {
+        this.pushScriptRevision(project, slide, `AI ${actionLabels[action]}`, 'ai');
+      }
+      slide.cards = nextCards;
+      slide.cardsEdited = false;
+      stampSlideCardsAligned(slide);
+
+      const finishedAt = Date.now();
+      const afterScript = nextCards.verbatim.script ?? '';
+      const chars = scriptLength(afterScript);
+      const speechRate = Math.max(100, paceSettings().speechRate || 240);
+      const estSec = chars > 0 ? Math.round((chars / speechRate) * 60) : 0;
+      const diff =
+        beforeScript !== afterScript
+          ? {
+              before: beforeScript.slice(0, 180) || '（原为空白）',
+              after: afterScript.slice(0, 180),
+            }
+          : undefined;
+      const doneStep = makeLiveStep('done', `${chars} 字（约 ${estSec}s）`, diff, finishedAt);
+      const settledMsg: StudioChatMessage = {
+        id: turnId,
+        role: 'assistant',
+        text: `已完成 P${pad}《${slide.title}》${actionLabels[action]}（${chars} 字，约 ${estSec} 秒）。`,
+        createdAt: new Date(startedAt).toISOString(),
+        startedAt,
+        finishedAt,
+        kind: 'chat',
+        trigger: 'system',
+        runStatus: 'done',
+        steps: [doneStep],
+      };
+      this.appendMessageToChannel(project, 'script', settledMsg);
+      this.lastSettledMessage = settledMsg;
+      await saveStudioProject(project);
+      this.notify('success', `P${pad} ${actionLabels[action]}完成`);
+      return true;
+    }, { chatChannel: 'script', recordChatError: false });
+
+    return Boolean(done);
+  }
+
+  async generateDeckScripts(opts?: StudioGenerateScriptsOptions): Promise<StudioGenerateScriptsResult> {
+    const project = this.project;
+    if (!project || project.slides.length === 0) {
+      return { generated: 0, skippedEdited: 0 };
+    }
+    if (this.refuseWhileRunning()) {
+      return { generated: 0, skippedEdited: 0 };
+    }
+
+    const res = await this.exclusive(async (signal) => {
+      const result = await this.runDeckScriptsGeneration(project, opts ?? {}, signal, { emitScriptChatTurn: true });
+      if (!signal.aborted) {
+        if (result.generated > 0) {
+          this.notify(
+            'success',
+            `已连贯生成 ${result.generated} 页口播稿${
+              result.skippedEdited > 0 ? `（保留 ${result.skippedEdited} 页手改稿）` : ''
+            }`,
+          );
+        } else if (result.skippedEdited > 0) {
+          this.notify('info', `全部 ${result.skippedEdited} 页均为手改讲稿，未覆盖`);
+        } else {
+          this.notify('info', '当前全部可见页的口播稿均已就绪且与画布一致');
+        }
+      }
+      return result;
+    }, { chatChannel: 'script', recordChatError: false });
+
+    return res ?? { generated: 0, skippedEdited: 0 };
+  }
+
+  private async runDeckScriptsGeneration(
+    project: StudioProject,
+    opts: StudioGenerateScriptsOptions,
+    signal: AbortSignal,
+    runOpts?: { emitScriptChatTurn?: boolean },
+  ): Promise<StudioGenerateScriptsResult> {
+    if (project.slides.length === 0) {
+      return { generated: 0, skippedEdited: 0 };
+    }
+
+    const outline: StudioOutline =
+      project.outline ??
+      {
+        projectName: project.title || '未命名演示方案',
+        brandName: '',
+        audience: '业务与评审团队',
+        positioning: '',
+        coreBase: '',
+        boundaries: [],
+        styleId: 'cobalt-white',
+        talkSec: 900,
+        qaSec: 600,
+        slides: project.slides.map((s) => ({
+          id: s.id,
+          chapter: s.chapter,
+          title: s.title,
+          layoutId: s.layoutId,
+          conclusion: s.conclusion,
+          pointsMarkdown: '',
+          visualBrief: '',
+          speakerIntent: '',
+          budgetSec: s.budgetSec || 60,
+        })),
+      };
+
+    const preserveEdited = opts.preserveEdited !== false;
+    const mode = opts.mode ?? 'all';
+    const explicitSet =
+      Array.isArray(opts.slideNumbers) && opts.slideNumbers.length > 0
+        ? new Set(
+            opts.slideNumbers
+              .map((n) => Math.round(Number(n)) - 1)
+              .filter((idx) => idx >= 0 && idx < project.slides.length),
+          )
+        : null;
+
+    let skippedEdited = 0;
+    const targetIndices: number[] = [];
+    project.slides.forEach((s, idx) => {
+      if (s.skip) return;
+      if (explicitSet && !explicitSet.has(idx)) return;
+      const hasScript = Boolean(s.cards?.verbatim.script?.trim());
+      if (!explicitSet && mode === 'missing' && hasScript && !s.cardsStale) return;
+      if (preserveEdited && s.cardsEdited && hasScript) {
+        skippedEdited += 1;
+        return;
+      }
+      targetIndices.push(idx);
+    });
+
+    const visibleSlidesList = project.slides.filter((s) => !s.skip);
+    const isStructuralLight = (s: StudioSlide, visiblePos: number): boolean => {
+      const lid = (s.layoutId || '').trim().toLowerCase();
+      return (
+        lid === 'cover' ||
+        lid === 'toc' ||
+        lid === 'chapter' ||
+        lid === 'closing' ||
+        visiblePos === 0 ||
+        (visibleSlidesList.length > 1 && visiblePos === visibleSlidesList.length - 1)
+      );
+    };
+
+    const hasExplicitTalkSec = typeof opts.talkSec === 'number' && Number.isFinite(opts.talkSec) && opts.talkSec > 0;
+    const targetTalkSec = hasExplicitTalkSec
+      ? Math.max(120, Math.round(opts.talkSec!))
+      : Math.max(120, Math.round(outline.talkSec || 900));
+    const talkSecChanged = hasExplicitTalkSec && targetTalkSec !== outline.talkSec;
+
+    if (targetIndices.length === 0) {
+      if (talkSecChanged) {
+        outline.talkSec = targetTalkSec;
+        if (project.outline) project.outline.talkSec = targetTalkSec;
+        await saveStudioProject(project);
+        await this.emitChanged();
+      }
+      return { generated: 0, skippedEdited };
+    }
+
+    const needsBudgetInit = visibleSlidesList.some((s) => !(s.budgetSec > 0));
+    const totalCurrentBudget = visibleSlidesList.reduce((sum, s) => sum + Math.max(0, s.budgetSec || 0), 0);
+    const allUniformDefault60 = visibleSlidesList.length >= 3 && visibleSlidesList.every((s) => (s.budgetSec || 60) === 60);
+    const flatBudgetMismatch =
+      mode !== 'missing' &&
+      !opts.slideNumbers?.length &&
+      allUniformDefault60 &&
+      Math.abs(totalCurrentBudget - targetTalkSec) > Math.max(90, targetTalkSec * 0.35);
+
+    if (talkSecChanged || needsBudgetInit || flatBudgetMismatch) {
+      const qaSec = outline.qaSec ?? 600;
+      outline.talkSec = targetTalkSec;
+      if (project.outline) project.outline.talkSec = targetTalkSec;
+      let visPos = 0;
+      const syntheticSlides: DeckSlide[] = project.slides.map((s, idx) => {
+        const plain = extractSlidePlainText(s.sectionHtml);
+        const curPos = s.skip ? -1 : visPos++;
+        return {
+          index: idx + 1,
+          hidden: Boolean(s.skip),
+          title: s.title || plain.title,
+          text: plain.text,
+          notes: s.conclusion || '',
+          light: !s.skip && isStructuralLight(s, curPos),
+          status: s.cards ? 'done' : 'pending',
+          cards: s.cards,
+        };
+      });
+      const timing = makeTiming(syntheticSlides, targetTalkSec, qaSec, undefined, false);
+      project.slides.forEach((s, idx) => {
+        const plan = timing.slides[idx + 1];
+        if (!s.skip && plan) {
+          s.budgetSec = plan.budgetSec;
+          const outlineSlide = outline.slides.find((os) => os.id === s.id);
+          if (outlineSlide) outlineSlide.budgetSec = plan.budgetSec;
+        }
+      });
+    }
+
+    const total = targetIndices.length;
+    const emitScriptChatTurn = Boolean(runOpts?.emitScriptChatTurn);
+    const turnStartedAt = Date.now();
+    const turnId = `m-${turnStartedAt.toString(36)}-${randomBytes(3).toString('hex')}`;
+    const genStepId = `st-${turnStartedAt.toString(36)}-gen`;
+    const polishStepId = `st-${turnStartedAt.toString(36)}-pol`;
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const singleSlideIdx = total === 1 ? targetIndices[0] : undefined;
+    const completedSlideMap = new Map<number, { slideIndex: number; label: string }>();
+    const todos: StudioAgentTodo[] =
+      total >= 2
+        ? [
+            { id: 'gen', content: `通读全篇并生成 ${total} 页连贯口播稿`, status: 'in_progress' },
+            { id: 'polish', content: '口播去 AI 腔体检与定向精修', status: 'pending' },
+          ]
+        : [];
+    const genStep: Extract<StudioAgentStep, { kind: 'tool' }> = {
+      id: genStepId,
+      kind: 'tool',
+      toolName: 'generate_deck_scripts',
+      title:
+        singleSlideIdx !== undefined
+          ? `生成 P${pad2(singleSlideIdx + 1)} 口播稿`
+          : `生成全篇连贯口播稿（0 / ${total}）`,
+      detail: `正在通读全篇画布并生成 ${total} 页连贯口播稿…`,
+      status: 'running',
+      ...(singleSlideIdx !== undefined ? { slideIndex: singleSlideIdx } : {}),
+      progressDone: 0,
+      progressTotal: total,
+      completedSlides: [],
+      startedAt: turnStartedAt,
+    };
+    const polishBox: { step: Extract<StudioAgentStep, { kind: 'tool' }> | null } = { step: null };
+    let totalUsage: StudioTokenUsage | undefined;
+
+    const pushLiveScriptTurn = () => {
+      if (!emitScriptChatTurn) return;
+      const steps: StudioAgentStep[] = [
+        { ...genStep, completedSlides: [...completedSlideMap.values()].sort((a, b) => a.slideIndex - b.slideIndex) },
+        ...(polishBox.step ? [{ ...polishBox.step }] : []),
+      ];
+      const liveTurn: StudioChatMessage = {
+        id: turnId,
+        role: 'assistant',
+        text: '',
+        createdAt: new Date(turnStartedAt).toISOString(),
+        startedAt: turnStartedAt,
+        streaming: true,
+        kind: 'chat',
+        trigger: 'system',
+        runStatus: 'running',
+        steps,
+        ...(todos.length > 0 ? { todos: todos.map((t) => ({ ...t })) } : {}),
+        ...(totalUsage ? { usage: { ...totalUsage } } : {}),
+      };
+      this.setActiveTurn(project.id, liveTurn, 'script');
+    };
+
+    this.setProgress({
+      stage: 'scripts',
+      label: `正在通读全篇并生成 ${total} 页连贯口播稿…`,
+      done: 0,
+      total,
+    });
+    pushLiveScriptTurn();
+
+    const queryText = targetIndices
+      .map((idx) => `${project.slides[idx].title} ${project.slides[idx].conclusion}`)
+      .join(' ');
+    const wikiRes =
+      project.wikiId && this.wiki ? await this.wiki.getCardContext(project.wikiId, queryText) : undefined;
+
+    const persistedIndices = new Set<number>();
+    const persistWindow = async (batchCards: Map<number, SlideCards>, isPolish = false) => {
+      let wroteAny = false;
+      const touchedIndices: number[] = [];
+      for (const idx of targetIndices) {
+        if (!isPolish && persistedIndices.has(idx)) continue;
+        const nextCards = batchCards.get(idx);
+        if (!nextCards) continue;
+        const slide = project.slides[idx];
+        if (isPolish && slide.cards?.verbatim.script === nextCards.verbatim.script) continue;
+        if (!isPolish && slide.cards) {
+          this.pushScriptRevision(project, slide, '全篇连贯生成口播稿', 'ai');
+        }
+        slide.cards = nextCards;
+        slide.cardsEdited = false;
+        stampSlideCardsAligned(slide);
+        persistedIndices.add(idx);
+        touchedIndices.push(idx);
+        wroteAny = true;
+      }
+      if (emitScriptChatTurn && touchedIndices.length > 0) {
+        if (isPolish) {
+          if (!polishBox.step) {
+            polishBox.step = {
+              id: polishStepId,
+              kind: 'tool',
+              toolName: 'polish_deck_scripts',
+              title: '口播去 AI 腔质检与精修',
+              status: 'done',
+              startedAt: Date.now(),
+              finishedAt: Date.now(),
+            };
+          } else {
+            polishBox.step.status = 'done';
+            polishBox.step.finishedAt = Date.now();
+          }
+          polishBox.step.detail = `已定向精修 ${touchedIndices.length} 页口播稿`;
+          polishBox.step.items = touchedIndices.map((idx) => `P${pad2(idx + 1)} · ${project.slides[idx]?.title || ''}`);
+        } else {
+          for (const idx of touchedIndices) {
+            const s = project.slides[idx];
+            completedSlideMap.set(idx, {
+              slideIndex: idx,
+              label: `P${pad2(idx + 1)} · ${s?.title || `第 ${idx + 1} 页`}`,
+            });
+          }
+          genStep.progressDone = completedSlideMap.size;
+          if (singleSlideIdx === undefined) {
+            genStep.title = `生成全篇连贯口播稿（${completedSlideMap.size} / ${total}）`;
+          }
+        }
+        pushLiveScriptTurn();
+      }
+      if (wroteAny) {
+        await saveStudioProject(project);
+        await this.emitChanged();
+      }
+    };
+
+    const genRes = await this.deckScriptsGenerator({
+      outline,
+      slides: project.slides,
+      targetIndices,
+      brief: project.brief,
+      customInstruction: opts.customInstruction,
+      narrativeArc: opts.narrativeArc,
+      batchBudgetMs: opts.batchBudgetMs,
+      wikiStanceBlock: wikiRes?.stanceBlock,
+      wikiRecalledBlock: wikiRes?.recalledBlock,
+      cacheKey: `aside-deck-scripts:${project.id}`,
+      onWindowComplete: async ({ cardsByIndex: winCards, isPolish }) => {
+        await persistWindow(winCards, Boolean(isPolish));
+      },
+      onUsage: (u) => {
+        if (!totalUsage) {
+          totalUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+        }
+        totalUsage.inputTokens += u.inputTokens || 0;
+        totalUsage.outputTokens += u.outputTokens || 0;
+        totalUsage.totalTokens += u.totalTokens || (u.inputTokens || 0) + (u.outputTokens || 0);
+        if (typeof u.cachedInputTokens === 'number') {
+          totalUsage.cachedInputTokens = (totalUsage.cachedInputTokens ?? 0) + u.cachedInputTokens;
+        }
+      },
+      onProgress: (done, count, label) => {
+        this.setProgress({ stage: 'scripts', label, done, total: count });
+        if (emitScriptChatTurn) {
+          const isPolishLabel = /精修|审校/.test(label);
+          if (isPolishLabel) {
+            if (genStep.status === 'running') {
+              genStep.status = 'done';
+              genStep.progressDone = Math.max(completedSlideMap.size, done);
+              genStep.finishedAt = Date.now();
+            }
+            if (todos.length >= 2) {
+              todos[0].status = 'completed';
+              todos[1].status = 'in_progress';
+            }
+            if (!polishBox.step) {
+              polishBox.step = {
+                id: polishStepId,
+                kind: 'tool',
+                toolName: 'polish_deck_scripts',
+                title: '口播去 AI 腔质检与精修',
+                detail: label,
+                status: 'running',
+                startedAt: Date.now(),
+              };
+            } else {
+              polishBox.step.detail = label;
+            }
+          } else {
+            genStep.progressDone = Math.max(completedSlideMap.size, done);
+            genStep.progressTotal = count;
+            genStep.detail = label;
+            if (singleSlideIdx === undefined) {
+              genStep.title = `生成全篇连贯口播稿（${genStep.progressDone} / ${count}）`;
+            }
+          }
+          pushLiveScriptTurn();
+        }
+      },
+      signal,
+    });
+
+    await persistWindow(genRes.cardsByIndex);
+
+    const completedSlideNumbers = [...persistedIndices].sort((a, b) => a - b).map((idx) => idx + 1);
+    const remainingSlideNumbers = (genRes.remainingIndices ?? [])
+      .filter((idx) => !persistedIndices.has(idx))
+      .sort((a, b) => a - b)
+      .map((idx) => idx + 1);
+    const narrativeArc = genRes.narrativeArc?.trim() || opts.narrativeArc?.trim() || '';
+
+    if (emitScriptChatTurn && !signal.aborted && persistedIndices.size > 0) {
+      const finishedAt = Date.now();
+      genStep.status = 'done';
+      genStep.progressDone = persistedIndices.size;
+      genStep.finishedAt = genStep.finishedAt ?? finishedAt;
+      genStep.detail = `已完成 ${persistedIndices.size} / ${total} 页口播稿`;
+      if (singleSlideIdx === undefined) {
+        genStep.title = `生成全篇连贯口播稿（${persistedIndices.size} / ${total}）`;
+      }
+      if (polishBox.step) {
+        polishBox.step.status = 'done';
+        polishBox.step.finishedAt = polishBox.step.finishedAt ?? finishedAt;
+      } else if (total >= 3 && remainingSlideNumbers.length === 0) {
+        polishBox.step = {
+          id: polishStepId,
+          kind: 'tool',
+          toolName: 'polish_deck_scripts',
+          title: '口播去 AI 腔质检',
+          detail: '本地去 AI 腔体检通过，无需额外精修',
+          status: 'done',
+          startedAt: finishedAt,
+          finishedAt,
+        };
+      }
+      for (const td of todos) td.status = 'completed';
+
+      const speechRate = Math.max(100, paceSettings().speechRate || 240);
+      let totalChars = 0;
+      for (const idx of persistedIndices) {
+        totalChars += scriptLength(project.slides[idx]?.cards?.verbatim.script ?? '');
+      }
+      const estSec = totalChars > 0 ? Math.round((totalChars / speechRate) * 60) : 0;
+      const estLabel =
+        estSec >= 60
+          ? `${Math.floor(estSec / 60)} 分 ${estSec % 60} 秒`
+          : `${estSec} 秒`;
+
+      const summaryLines = [
+        singleSlideIdx !== undefined
+          ? `已生成 P${pad2(singleSlideIdx + 1)}《${project.slides[singleSlideIdx]?.title || ''}》口播稿（${totalChars} 字，约 ${estLabel}）。`
+          : `已连贯生成 ${persistedIndices.size} 页口播稿（共 ${totalChars} 字，约 ${estLabel}${skippedEdited > 0 ? `，保留 ${skippedEdited} 页手改稿` : ''}）。`,
+        ...(narrativeArc ? [`**全篇主线**：${narrativeArc}`] : []),
+        '你可以在左侧直接逐页微调，也可以告诉我需要调整哪一页的语气、时长或具体说法。',
+      ];
+      const settledSteps: StudioAgentStep[] = [
+        { ...genStep, completedSlides: [...completedSlideMap.values()].sort((a, b) => a.slideIndex - b.slideIndex) },
+        ...(polishBox.step ? [{ ...polishBox.step }] : []),
+      ];
+      const settledMsg: StudioChatMessage = {
+        id: turnId,
+        role: 'assistant',
+        text: summaryLines.join('\n\n'),
+        createdAt: new Date(turnStartedAt).toISOString(),
+        startedAt: turnStartedAt,
+        finishedAt,
+        kind: 'chat',
+        trigger: 'system',
+        runStatus: 'done',
+        steps: settledSteps,
+        ...(todos.length > 0 ? { todos: todos.map((t) => ({ ...t })) } : {}),
+        ...(totalUsage ? { usage: { ...totalUsage } } : {}),
+      };
+      this.appendMessageToChannel(project, 'script', settledMsg);
+      this.lastSettledMessage = settledMsg;
+      await saveStudioProject(project);
+    } else if (persistedIndices.size === 0) {
+      await saveStudioProject(project);
+      await this.emitChanged();
+    }
+
+    return {
+      generated: persistedIndices.size,
+      skippedEdited,
+      ...(narrativeArc ? { narrativeArc } : {}),
+      ...(completedSlideNumbers.length > 0 ? { completedSlideNumbers } : {}),
+      ...(remainingSlideNumbers.length > 0 ? { remainingSlideNumbers, partial: true } : {}),
+    };
+  }
+
+  async rebalanceTalkTiming(talkSec: number, rewriteStaleScripts = false): Promise<void> {
+    const project = this.project;
+    if (!project?.outline || project.slides.length === 0) return;
+    if (this.refuseWhileRunning()) return;
+
+    const safeTalk = Math.max(120, Math.round(talkSec));
+    const qaSec = project.outline.qaSec ?? 600;
+    project.outline.talkSec = safeTalk;
+
+    const visibleCount = project.slides.filter((s) => !s.skip).length;
+    let visPos = 0;
+    const syntheticSlides: DeckSlide[] = project.slides.map((s, idx) => {
+      const plain = extractSlidePlainText(s.sectionHtml);
+      const curPos = s.skip ? -1 : visPos++;
+      const lid = (s.layoutId || '').trim().toLowerCase();
+      const light =
+        !s.skip &&
+        (lid === 'cover' ||
+          lid === 'toc' ||
+          lid === 'chapter' ||
+          lid === 'closing' ||
+          curPos === 0 ||
+          (visibleCount > 1 && curPos === visibleCount - 1));
+      return {
+        index: idx + 1,
+        hidden: Boolean(s.skip),
+        title: s.title || plain.title,
+        text: plain.text,
+        notes: s.conclusion || '',
+        light,
+        status: s.cards ? 'done' : 'pending',
+        cards: s.cards,
+      };
+    });
+    const timing = makeTiming(syntheticSlides, safeTalk, qaSec, undefined, false);
+    project.slides.forEach((s, idx) => {
+      const plan = timing.slides[idx + 1];
+      if (!s.skip && plan) {
+        s.budgetSec = plan.budgetSec;
+        const outlineSlide = project.outline!.slides.find((os) => os.id === s.id);
+        if (outlineSlide) {
+          outlineSlide.budgetSec = plan.budgetSec;
+        }
+      }
+    });
+
+    if (!rewriteStaleScripts) {
+      await saveStudioProject(project);
+      this.notify('success', `已按总时长 ${Math.round(safeTalk / 60)} 分钟重新分配各页讲演预算`);
+      await this.emitChanged();
+      return;
+    }
+
+    const { speechRate } = paceSettings();
+    const targetIndices: number[] = [];
+    project.slides.forEach((s, idx) => {
+      if (s.skip || s.cardsEdited) return;
+      const budget = s.budgetSec || 60;
+      const targetChars = scriptTarget(budget, speechRate);
+      const currentChars = s.cards ? scriptLength(s.cards.verbatim.script) : 0;
+      const offByRatio = targetChars > 0 ? Math.abs(currentChars - targetChars) / targetChars : 1;
+      if (!s.cards || s.cardsStale || offByRatio > 0.22) {
+        targetIndices.push(idx);
+      }
+    });
+
+    if (targetIndices.length === 0) {
+      await saveStudioProject(project);
+      this.notify('success', `已重算总时长 ${Math.round(safeTalk / 60)} 分钟预算（各页讲稿字数均合适）`);
+      await this.emitChanged();
+      return;
+    }
+
+    await this.exclusive(async (signal) => {
+      if (!this.hasCustomCardsRewriter) {
+        const result = await this.runDeckScriptsGeneration(
+          project,
+          {
+            slideNumbers: targetIndices.map((idx) => idx + 1),
+            preserveEdited: true,
+          },
+          signal,
+        );
+        if (!signal.aborted) {
+          this.notify('success', `已按 ${Math.round(safeTalk / 60)} 分钟更新预算并连贯重写 ${result.generated} 页口播稿`);
+        }
+        return;
+      }
+
+      let done = 0;
+      const total = targetIndices.length;
+      this.setProgress({
+        stage: 'scripts',
+        label: `正在按新时长重写口播稿（0 / ${total}）…`,
+        done: 0,
+        total,
+      });
+
+      const concurrency = studioBatchConcurrency(4);
+      const cardsCacheKey = `aside-cards:${project.id}`;
+      const runOneCardRewrite = async (idx: number) => {
+        if (signal.aborted) return;
+        const slide = project.slides[idx];
+        const prevVisible = [...project.slides.slice(0, idx)].reverse().find((s) => !s.skip);
+        const nextVisible = project.slides.slice(idx + 1).find((s) => !s.skip);
+        const targetChars = scriptTarget(slide.budgetSec || 60, speechRate);
+        const currentChars = slide.cards ? scriptLength(slide.cards.verbatim.script) : 0;
+        const action: StudioScriptRewriteAction =
+          slide.cardsStale || !slide.cards
+            ? 'align'
+            : currentChars > targetChars
+              ? 'shorten'
+              : 'expand';
+        const plain = extractSlidePlainText(slide.sectionHtml);
+        const wikiRes =
+          project.wikiId && this.wiki
+            ? await this.wiki.getCardContext(project.wikiId, `${slide.title} ${plain.text}`)
+            : undefined;
+        const wikiContext = [wikiRes?.stanceBlock, wikiRes?.recalledBlock].filter(Boolean).join('\n\n') || undefined;
+        const nextCards = await this.cardsRewriter({
+          outline: project.outline!,
+          slideIndex: idx,
+          totalSlides: project.slides.length,
+          slideTitle: slide.title,
+          sectionHtml: slide.sectionHtml,
+          prevSlideTitle: prevVisible?.title,
+          prevSlideScriptTail: scriptTailExcerpt(prevVisible?.cards?.verbatim.script, 2) || undefined,
+          nextSlideTitle: nextVisible?.title,
+          nextSlideScriptHead: scriptHeadExcerpt(nextVisible?.cards?.verbatim.script, 2) || undefined,
+          existingCards: slide.cards,
+          budgetSec: slide.budgetSec || 60,
+          action,
+          brief: project.brief,
+          wikiContext,
+          wikiStanceBlock: wikiRes?.stanceBlock,
+          wikiRecalledBlock: wikiRes?.recalledBlock,
+          cacheKey: cardsCacheKey,
+          signal,
+        });
+        if (signal.aborted) return;
+        if (JSON.stringify(slide.cards ?? null) !== JSON.stringify(nextCards)) {
+          this.pushScriptRevision(project, slide, `按 ${Math.round(safeTalk / 60)} 分钟重配讲稿`, 'ai');
+        }
+        slide.cards = nextCards;
+        slide.cardsEdited = false;
+        stampSlideCardsAligned(slide);
+        done += 1;
+        this.setProgress({
+          stage: 'scripts',
+          label: `正在按新时长重写口播稿（${done} / ${total}）…`,
+          done,
+          total,
+        });
+      };
+
+      // Prime-1-Then-Fan-Out so shared deck brief + wiki stance KV-cache warms on Slide 0 first.
+      if (targetIndices.length > 1 && concurrency > 1) {
+        await runOneCardRewrite(targetIndices[0]);
+        if (!signal.aborted) {
+          await runPool(targetIndices.slice(1), concurrency, runOneCardRewrite, () => signal.aborted);
+        }
+      } else {
+        await runPool(targetIndices, concurrency, runOneCardRewrite, () => signal.aborted);
+      }
+
+      await saveStudioProject(project);
+      if (!signal.aborted) {
+        this.notify('success', `已按 ${Math.round(safeTalk / 60)} 分钟更新预算并重写 ${done} 页口播稿`);
+      }
+    }, { recordChatError: false });
+  }
+
+  // Automatic silent writeback from Prep workbench when cards or rehearsal/manual timing change on a linked deck.
+  async applyPrepWriteback(studioId: string, patch: PrepToStudioPatch): Promise<boolean> {
+    if (this.deletedProjectIds.has(studioId)) return false;
+    if (this.project?.id === studioId && this.running) return false;
+    return this.serializeProjectAssets(studioId, async () => {
+      if (this.deletedProjectIds.has(studioId)) return false;
+      const isCurrent = this.project?.id === studioId;
+      if (isCurrent && this.running) return false;
+      const project = isCurrent ? this.project! : await loadStudioProject(studioId);
+      if (!project || this.deletedProjectIds.has(studioId)) return false;
+
+      let mutated = false;
+      const fp = { ...(project.lastSyncedFingerprints ?? {}) };
+
+      const applySlideCards = (slide: StudioSlide, cards: SlideCards, edited?: boolean) => {
+        if (JSON.stringify(slide.cards ?? null) !== JSON.stringify(cards)) {
+          this.pushScriptRevision(project, slide, '演练页手改回写', 'manual');
+        }
+        slide.cards = JSON.parse(JSON.stringify(cards)) as SlideCards;
+        if (edited !== undefined) slide.cardsEdited = edited;
+        stampSlideCardsAligned(slide);
+        const prev = parseSyncFingerprint(fp[slide.id]);
+        const hHash = prev?.htmlHash ?? slideHtmlHash(slide.sectionHtml);
+        fp[slide.id] = packSyncFingerprint(hHash, slideCardsHash(slide.cards));
+        mutated = true;
+      };
+
+      if (patch.cards) {
+        // Never fall back to slideIndex when an explicit slideId is no longer present in Studio
+        // (e.g. the slide was deleted in Studio before re-syncing), otherwise edits to the deleted
+        // Prep slide would overwrite an unrelated slide currently sitting at that index.
+        const target = patch.slideId
+          ? project.slides.find((s) => s.id === patch.slideId)
+          : typeof patch.slideIndex === 'number'
+            ? project.slides[patch.slideIndex]
+            : undefined;
+        if (target) {
+          applySlideCards(target, patch.cards, patch.cardsEdited);
+        }
+      }
+
+      if (patch.cardsBySlideId) {
+        for (const [sid, entry] of Object.entries(patch.cardsBySlideId)) {
+          const target = project.slides.find((s) => s.id === sid);
+          if (target && entry?.cards) {
+            applySlideCards(target, entry.cards, entry.edited);
+          }
+        }
+      }
+
+      if (patch.budgetsBySlideId) {
+        project.slides.forEach((s) => {
+          const nextBudget = patch.budgetsBySlideId?.[s.id];
+          if (typeof nextBudget === 'number' && nextBudget > 0 && s.budgetSec !== nextBudget) {
+            s.budgetSec = nextBudget;
+            const outlineSlide = project.outline?.slides.find((os) => os.id === s.id);
+            if (outlineSlide) {
+              outlineSlide.budgetSec = nextBudget;
+            }
+            mutated = true;
+          }
+        });
+      }
+
+      if (project.outline) {
+        if (typeof patch.talkSec === 'number' && patch.talkSec > 0 && project.outline.talkSec !== patch.talkSec) {
+          project.outline.talkSec = patch.talkSec;
+          mutated = true;
+        }
+        if (typeof patch.qaSec === 'number' && patch.qaSec >= 0 && project.outline.qaSec !== patch.qaSec) {
+          project.outline.qaSec = patch.qaSec;
+          mutated = true;
+        }
+      }
+
+      if (patch.wikiId !== undefined) {
+        const nextWiki = patch.wikiId?.trim() || undefined;
+        if (project.wikiId !== nextWiki) {
+          project.wikiId = nextWiki;
+          invalidateStudioAgentSession(project.id);
+          mutated = true;
+        }
+      }
+
+      if (!mutated) return false;
+      project.lastSyncedFingerprints = fp;
+      await saveStudioProject(project);
+      if (isCurrent) {
+        await this.emitChanged();
+      } else {
+        await this.refreshProjects();
+      }
+      return true;
+    });
+  }
+
+  async applyRailMutation(
+    sections: string[],
+    op?: { op?: string; index?: number; from?: number; to?: number },
+    expectedProjectId?: string,
+  ): Promise<void> {
+    const initial = this.project;
+    if (!initial || sections.length === 0) return;
+    if (expectedProjectId && initial.id !== expectedProjectId) return;
+    if (this.refuseWhileRunning(true)) return;
+    const targetProjectId = initial.id;
+
+    await this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return;
+      const project = this.project;
+      if (!project || project.id !== targetProjectId || sections.length === 0) return;
+      if (this.refuseWhileRunning(true)) return;
+
+      const oldSlides = [...project.slides];
+      const usedOld = new Set<number>();
+
+      const nextSlides: StudioSlide[] = sections.map((secHtml, idx) => {
+        const isSkip = hasTagAttr(secHtml, 'section', 'data-deck-skip');
+        const layoutId = getTagAttr(secHtml, 'section', 'data-layout') || AUTO_LAYOUT_ID;
+        const plain = extractSlidePlainText(secHtml);
+        const stampedId = getTagAttr(secHtml, 'section', SLIDE_ID_ATTR);
+
+        // Match the previous slide by its stamped id. A duplicate carries its original's id too,
+        // so only the first copy keeps it. Decks written before ids were stamped fall back to the
+        // exact HTML, then to layout + title (data-label holds the title cut to 24 characters).
+        let matchIdx = stampedId ? oldSlides.findIndex((s, oi) => !usedOld.has(oi) && s.id === stampedId) : -1;
+        if (matchIdx < 0 && !stampedId) {
+          matchIdx = oldSlides.findIndex((s, oi) => !usedOld.has(oi) && s.sectionHtml === secHtml);
+        }
+        if (matchIdx < 0 && !stampedId) {
+          matchIdx = oldSlides.findIndex(
+            (s, oi) =>
+              !usedOld.has(oi) && s.layoutId === layoutId && s.title.trim().slice(0, 24) === plain.title,
+          );
+        }
+
+        if (matchIdx >= 0) {
+          usedOld.add(matchIdx);
+          const prev = oldSlides[matchIdx];
+          return {
+            ...prev,
+            skip: isSkip,
+            sectionHtml: secHtml,
+          };
+        }
+
+        // Duplicated or newly inserted slide: a duplicate inherits from the slide it was copied from
+        const donor =
+          (stampedId ? oldSlides.find((s) => s.id === stampedId) : undefined) ??
+          oldSlides[Math.max(0, Math.min(oldSlides.length - 1, idx - 1))] ??
+          oldSlides[0];
+        return {
+          id: `s-${Date.now().toString(36)}-${idx + 1}-${Math.random().toString(36).slice(2, 5)}`,
+          layoutId,
+          chapter: donor?.chapter || '补充页',
+          title: plain.title,
+          conclusion: donor?.conclusion || '',
+          skip: isSkip,
+          status: 'done',
+          sectionHtml: secHtml,
+          cards: donor?.cards ? JSON.parse(JSON.stringify(donor.cards)) : undefined,
+          budgetSec: donor?.budgetSec || 60,
+          ...(donor?.templateMeta ? { templateMeta: { ...donor.templateMeta } } : {}),
+        };
+      });
+
+      project.slides = nextSlides;
+      if (project.kind === 'template' && project.templateDraft?.publishedAt) {
+        project.templateDraft.dirtySincePublish = true;
+      }
+      if (project.outline) {
+        // Preserve pending (ungenerated) outline slides anchored to their nearest surviving slide
+        // while reflecting rail reorders, skips, duplicates, and explicit deletions of generated slides.
+        const prevOutlineSlides = project.outline.slides;
+        const prevOutlineById = new Map(prevOutlineSlides.map((os) => [os.id, os] as const));
+        const oldSlideIdSet = new Set(oldSlides.map((s) => s.id));
+        const nextSlideIdSet = new Set(nextSlides.map((s) => s.id));
+
+        const leadingPending: StudioOutlineSlide[] = [];
+        const pendingAfter = new Map<string, StudioOutlineSlide[]>();
+        let lastAnchorId: string | null = null;
+        for (const os of prevOutlineSlides) {
+          if (nextSlideIdSet.has(os.id)) {
+            lastAnchorId = os.id;
+          } else if (!oldSlideIdSet.has(os.id)) {
+            if (lastAnchorId) {
+              const bucket = pendingAfter.get(lastAnchorId) ?? [];
+              bucket.push(os);
+              pendingAfter.set(lastAnchorId, bucket);
+            } else {
+              leadingPending.push(os);
+            }
+          }
+        }
+
+        const rebuilt: StudioOutlineSlide[] = [...leadingPending];
+        for (const s of nextSlides) {
+          const prevSpec = prevOutlineById.get(s.id);
+          rebuilt.push(
+            prevSpec
+              ? { ...prevSpec, skip: s.skip }
+              : {
+                  id: s.id,
+                  chapter: s.chapter,
+                  title: s.title,
+                  layoutId: s.layoutId,
+                  conclusion: s.conclusion,
+                  pointsMarkdown: '',
+                  visualBrief: '',
+                  speakerIntent: '',
+                  budgetSec: s.budgetSec,
+                  skip: s.skip,
+                },
+          );
+          const anchored = pendingAfter.get(s.id);
+          if (anchored) rebuilt.push(...anchored);
+        }
+        project.outline.slides = rebuilt;
+      }
+
+      await writeDeckHtmlFromProject(project);
+      if (op?.op) {
+        // The canvas already moved its sections; it only needs the ids, page numbers and chrome
+        this.emitCanvasSync(project);
+      }
+      await this.emitChanged();
+    });
+  }
+
+  async switchSlideLayout(slideIndex: number, targetLayoutId: string): Promise<void> {
+    const project = this.project;
+    if (!project?.outline || !project.slides[slideIndex]) return;
+    const styleId = project.outline.styleId;
+    const normalizedTarget = isAutoLayout(targetLayoutId) ? AUTO_LAYOUT_ID : targetLayoutId;
+    if (!isAutoLayout(normalizedTarget) && !hasLayout(styleId, normalizedTarget)) {
+      this.notify('error', `当前风格中不存在版式 ${targetLayoutId}`);
+      return;
+    }
+
+    await this.exclusive(async (signal) => {
+      const slide = project.slides[slideIndex];
+      const layoutLabel = normalizedTarget === AUTO_LAYOUT_ID ? '随内容自适应' : normalizedTarget;
+      this.setProgress({
+        stage: 'slides',
+        label: `正在将第 ${slideIndex + 1} 页切换为版式「${layoutLabel}」…`,
+        done: 0,
+        total: 1,
+      });
+
+      const nextHtml = await adaptSlideToLayout({
+        targetStyleId: styleId,
+        targetLayoutId: normalizedTarget,
+        slideIndex,
+        totalSlides: project.slides.length,
+        slideTitle: slide.title,
+        brandName: project.outline!.brandName,
+        projectName: project.outline!.projectName,
+        sourceSectionHtml: slide.sectionHtml,
+        signal,
+      });
+
+      if (signal.aborted) return;
+      if (nextHtml === slide.sectionHtml && normalizedTarget === slide.layoutId) {
+        this.notify('info', '版式与画面未发生变化');
+        return;
+      }
+
+      this.pushRevision(project, slide, `切换版式：${slide.layoutId} → ${normalizedTarget}`);
+      slide.layoutId = normalizedTarget;
+      updateSlideHtmlAndCheckStale(slide, nextHtml, false);
+      const spec = project.outline!.slides.find((os) => os.id === slide.id);
+      if (spec) {
+        spec.layoutId = normalizedTarget;
+        slide.outlineSpecHash = slideOutlineSpecHash(styleId, spec);
+      }
+      await writeDeckHtmlFromProject(project);
+      this.emit('section-updated', {
+        studioId: project.id,
+        slideIndex,
+        sectionHtml: project.slides[slideIndex].sectionHtml,
+      });
+      this.notify('success', `已切换为「${targetLayoutId}」版式`);
+    });
+  }
+
+  async stepGroupDelta(
+    slideIndex: number,
+    delta: 1 | -1,
+    targetText?: string,
+  ): Promise<{ changed: boolean; message: string }> {
+    const project = this.project;
+    if (!project || !project.slides[slideIndex]) {
+      return { changed: false, message: '未选中有效页面' };
+    }
+    if (this.refuseWhileRunning()) return { changed: false, message: '正在执行生成任务' };
+    const slide = project.slides[slideIndex];
+    const res = adjustSectionStepCount(slide.sectionHtml, delta, targetText);
+    if (!res.changed) {
+      this.notify('info', res.message);
+      return res;
+    }
+    this.pushRevision(project, slide, delta > 0 ? '成组增加 1 步' : '成组减少 1 步');
+    updateSlideHtmlAndCheckStale(slide, res.html, false);
+    if (project.kind === 'template' && project.templateDraft?.publishedAt) {
+      project.templateDraft.dirtySincePublish = true;
+    }
+    await writeDeckHtmlFromProject(project);
+    this.emit('section-updated', {
+      studioId: project.id,
+      slideIndex,
+      sectionHtml: project.slides[slideIndex].sectionHtml,
+    });
+    this.notify('success', res.message);
+    await this.emitChanged();
+    return res;
+  }
+
+  async shortenOverflow(
+    slideIndex: number,
+    targetSnippet?: string,
+    issues?: { why: string; text: string }[],
+  ): Promise<void> {
+    const project = this.project;
+    if (!project || !project.slides[slideIndex]) return;
+    if (!project.outline && !project.templateDraft) return;
+
+    await this.exclusive(async (signal) => {
+      const slide = project.slides[slideIndex];
+      this.setProgress({
+        stage: 'repairing',
+        label: '正在用 AI 精简压缩溢出文案…',
+        done: 0,
+        total: 1,
+      });
+      const prevHtml = slide.sectionHtml;
+      const res = await shortenSlideOverflowText({
+        styleId: project.outline?.styleId ?? project.templateDraft?.styleId ?? 'cobalt-white',
+        projectName: project.outline?.projectName ?? project.templateDraft?.name ?? project.title,
+        brandName: project.outline?.brandName ?? '品牌名称',
+        slideTitle: slide.title,
+        sectionHtml: slide.sectionHtml,
+        targetSnippet,
+        issues,
+        signal,
+      });
+      if (signal.aborted) return;
+      if (res.sectionHtml === prevHtml) {
+        this.notify('info', 'AI 未检测到可继续安全压缩的文本，原版面已保留');
+        return;
+      }
+      this.pushRevision(project, slide, 'AI 一键缩句收口');
+      updateSlideHtmlAndCheckStale(slide, res.sectionHtml, false);
+      if (project.kind === 'template' && project.templateDraft?.publishedAt) {
+        project.templateDraft.dirtySincePublish = true;
+      }
+      await writeDeckHtmlFromProject(project);
+      this.emit('section-updated', {
+        studioId: project.id,
+        slideIndex,
+        sectionHtml: project.slides[slideIndex].sectionHtml,
+      });
+      this.notify('success', res.summary);
+    });
+  }
+
+  async restoreRevision(slideId: string, revId: string): Promise<void> {
+    const initial = this.project;
+    if (!initial || this.refuseWhileRunning()) return;
+    const targetProjectId = initial.id;
+    await this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return;
+      const project = this.project;
+      if (!project || project.id !== targetProjectId || this.running) return;
+      const slideIdx = project.slides.findIndex((s) => s.id === slideId);
+      if (slideIdx < 0) return;
+      const revs = project.revisions[slideId] ?? [];
+      const target = revs.find((r) => r.revId === revId);
+      if (!target) return;
+
+      const slide = project.slides[slideIdx];
+      const sidecarKeys = target.slotSidecar ? Object.keys(target.slotSidecar) : [];
+      const currentSidecar =
+        sidecarKeys.length > 0 ? await readSidecarSlotEntries(project.id, sidecarKeys) : undefined;
+      if (this.project?.id !== targetProjectId || this.running) return;
+      this.pushRevision(project, slide, '回退前快照', {
+        source: 'restore',
+        ...(currentSidecar ? { slotSidecar: currentSidecar } : {}),
+      });
+      slide.layoutId = target.layoutId;
+      // Only restore slide layout/HTML/sidecar; keep separately edited scripts intact and mark stale if needed.
+      updateSlideHtmlAndCheckStale(slide, target.sectionHtml, false);
+      if (target.slotSidecar) {
+        await applySidecarSlotEntries(project.id, target.slotSidecar);
+      }
+
+      if (project.kind === 'template' && project.templateDraft?.publishedAt) {
+        project.templateDraft.dirtySincePublish = true;
+      }
+      await writeDeckHtmlFromProject(project);
+      this.emit('section-updated', {
+        studioId: project.id,
+        slideIndex: slideIdx,
+        sectionHtml: project.slides[slideIdx].sectionHtml,
+      });
+      this.notify('success', `已恢复 P${String(slideIdx + 1).padStart(2, '0')} 页面历史版本（${target.reason}）`);
+      await this.emitChanged();
+    });
+  }
+
+  async restoreScriptRevision(slideId: string, revId: string): Promise<boolean> {
+    const initial = this.project;
+    if (!initial || this.refuseWhileRunning()) return false;
+    const targetProjectId = initial.id;
+    return this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return false;
+      const project = this.project;
+      if (!project || project.id !== targetProjectId || this.running) return false;
+      const slideIdx = project.slides.findIndex((s) => s.id === slideId);
+      if (slideIdx < 0) return false;
+      const revs = project.scriptRevisions?.[slideId] ?? [];
+      const target = revs.find((r) => r.revId === revId);
+      if (!target) return false;
+
+      const slide = project.slides[slideIdx];
+      this.pushScriptRevision(project, slide, '回退前快照', 'restore');
+      slide.cards = JSON.parse(JSON.stringify(target.cards)) as SlideCards;
+      slide.cardsEdited = target.cardsEdited ?? true;
+      stampSlideCardsAligned(slide);
+      await saveStudioProject(project);
+      this.notify('success', `已恢复 P${String(slideIdx + 1).padStart(2, '0')} 讲稿历史版本（${target.reason}）`);
+      await this.emitChanged();
+      return true;
+    });
+  }
+
+  getScriptRevision(slideId: string, revId: string): SlideScriptRevision | null {
+    const project = this.project;
+    if (!project) return null;
+    const target = (project.scriptRevisions?.[slideId] ?? []).find((r) => r.revId === revId);
+    return target ? (JSON.parse(JSON.stringify(target)) as SlideScriptRevision) : null;
+  }
+
+  async undoSlide(slideIndex: number): Promise<boolean> {
+    const initial = this.project;
+    if (!initial || !initial.slides[slideIndex] || this.refuseWhileRunning()) return false;
+    const targetProjectId = initial.id;
+    return this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return false;
+      const project = this.project;
+      if (!project || project.id !== targetProjectId || !project.slides[slideIndex] || this.running) return false;
+      const slide = project.slides[slideIndex];
+      const revs = project.revisions[slide.id] ?? [];
+      if (revs.length === 0) {
+        this.notify('info', '本页没有可撤销的操作');
+        return false;
+      }
+
+      const target = revs.pop()!;
+      const sidecarKeys = target.slotSidecar ? Object.keys(target.slotSidecar) : [];
+      const currentSidecar =
+        sidecarKeys.length > 0 ? await readSidecarSlotEntries(project.id, sidecarKeys) : undefined;
+      if (this.project?.id !== targetProjectId || this.running) {
+        revs.push(target);
+        return false;
+      }
+      const redoList = this.redoStacks.get(slide.id) ?? [];
+      redoList.push({
+        revId: `redo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        createdAt: new Date().toISOString(),
+        reason: target.reason,
+        layoutId: slide.layoutId,
+        sectionHtml: slide.sectionHtml,
+        cards: slide.cards ? JSON.parse(JSON.stringify(slide.cards)) : undefined,
+        ...(currentSidecar ? { slotSidecar: currentSidecar } : {}),
+      });
+      if (redoList.length > MAX_REVISIONS_PER_SLIDE) {
+        redoList.splice(0, redoList.length - MAX_REVISIONS_PER_SLIDE);
+      }
+      this.redoStacks.set(slide.id, redoList);
+      project.revisions[slide.id] = revs;
+
+      slide.layoutId = target.layoutId;
+      if (target.cards) {
+        slide.cards = JSON.parse(JSON.stringify(target.cards));
+        updateSlideHtmlAndCheckStale(slide, target.sectionHtml, true);
+      } else {
+        updateSlideHtmlAndCheckStale(slide, target.sectionHtml, false);
+      }
+      if (target.slotSidecar) {
+        await applySidecarSlotEntries(project.id, target.slotSidecar);
+      }
+
+      if (project.kind === 'template' && project.templateDraft?.publishedAt) {
+        project.templateDraft.dirtySincePublish = true;
+      }
+      await writeDeckHtmlFromProject(project);
+      this.emit('section-updated', {
+        studioId: project.id,
+        slideIndex,
+        sectionHtml: project.slides[slideIndex].sectionHtml,
+      });
+      this.notify('info', `已撤销：${target.reason}`);
+      await this.emitChanged();
+      return true;
+    });
+  }
+
+  async redoSlide(slideIndex: number): Promise<boolean> {
+    const initial = this.project;
+    if (!initial || !initial.slides[slideIndex] || this.refuseWhileRunning()) return false;
+    const targetProjectId = initial.id;
+    return this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return false;
+      const project = this.project;
+      if (!project || project.id !== targetProjectId || !project.slides[slideIndex] || this.running) return false;
+      const slide = project.slides[slideIndex];
+      const redoList = this.redoStacks.get(slide.id) ?? [];
+      if (redoList.length === 0) {
+        this.notify('info', '本页没有可重做的操作');
+        return false;
+      }
+
+      const next = redoList.pop()!;
+      const sidecarKeys = next.slotSidecar ? Object.keys(next.slotSidecar) : [];
+      const currentSidecar =
+        sidecarKeys.length > 0 ? await readSidecarSlotEntries(project.id, sidecarKeys) : undefined;
+      if (this.project?.id !== targetProjectId || this.running) {
+        redoList.push(next);
+        return false;
+      }
+      const revs = project.revisions[slide.id] ?? [];
+      revs.push({
+        revId: `r-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        createdAt: new Date().toISOString(),
+        reason: next.reason,
+        layoutId: slide.layoutId,
+        sectionHtml: slide.sectionHtml,
+        cards: slide.cards ? JSON.parse(JSON.stringify(slide.cards)) : undefined,
+        ...(currentSidecar ? { slotSidecar: currentSidecar } : {}),
+      });
+      if (revs.length > MAX_REVISIONS_PER_SLIDE) {
+        revs.splice(0, revs.length - MAX_REVISIONS_PER_SLIDE);
+      }
+      project.revisions[slide.id] = revs;
+      this.redoStacks.set(slide.id, redoList);
+
+      slide.layoutId = next.layoutId;
+      if (next.cards) {
+        slide.cards = JSON.parse(JSON.stringify(next.cards));
+        updateSlideHtmlAndCheckStale(slide, next.sectionHtml, true);
+      } else {
+        updateSlideHtmlAndCheckStale(slide, next.sectionHtml, false);
+      }
+      if (next.slotSidecar) {
+        await applySidecarSlotEntries(project.id, next.slotSidecar);
+      }
+
+      if (project.kind === 'template' && project.templateDraft?.publishedAt) {
+        project.templateDraft.dirtySincePublish = true;
+      }
+      await writeDeckHtmlFromProject(project);
+      this.emit('section-updated', {
+        studioId: project.id,
+        slideIndex,
+        sectionHtml: project.slides[slideIndex].sectionHtml,
+      });
+      this.notify('info', `已重做：${next.reason}`);
+      await this.emitChanged();
+      return true;
+    });
+  }
+
+  async undoAgentTurn(messageId: string, channel?: StudioChatChannel): Promise<boolean> {
+    const initial = this.project;
+    if (!initial || this.refuseWhileRunning()) return false;
+    const targetProjectId = initial.id;
+    return this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return false;
+      const project = this.project;
+      if (!project || project.id !== targetProjectId || this.running) return false;
+      const candidateBuckets: string[] = [];
+      if (channel) {
+        const ch = resolveChatChannel(project, channel);
+        const sessId = getActiveChannelSessionId(project, ch);
+        if (ch === 'deck' || sessId) {
+          candidateBuckets.push(turnUndoBucketKey(project.id, sessId));
+        }
+      } else {
+        candidateBuckets.push(turnUndoBucketKey(project.id, project.activeSessionId));
+        if (project.activeScriptSessionId) {
+          candidateBuckets.push(turnUndoBucketKey(project.id, project.activeScriptSessionId));
+        }
+      }
+      let map: Map<string, TurnUndoSnapshot> | undefined;
+      let snap: TurnUndoSnapshot | undefined;
+      for (const bk of candidateBuckets) {
+        const m = this.turnUndoSnapshots.get(bk);
+        const s = m?.get(messageId);
+        if (s) {
+          map = m;
+          snap = s;
+          break;
+        }
+      }
+      if (!snap || snap.reverted) {
+        this.notify('info', '本轮修改暂无可撤回的快照');
+        return false;
+      }
+
+      const diverged =
+        (project.deckVersion || 0) !== snap.postTurnDeckVersion ||
+        (project.stateRevision || 0) !== snap.postTurnStateRevision;
+      const sameStructure =
+        !snap.headStyleChanged &&
+        !snap.templateDraftChanged &&
+        !snap.outlineStructureChanged &&
+        project.slides.length === snap.slides.length &&
+        project.slides.every((s, idx) => s.id === snap.slides[idx]?.id);
+
+      // If the user manually edited OTHER slides after this Agent turn and slide order/style didn't change,
+      // perform a surgical rollback of ONLY the slides mutated in this turn so post-turn manual edits survive!
+      if (diverged && sameStructure && snap.mutatedSlideIds.length > 0) {
+        const snapById = new Map(snap.slides.map((s) => [s.id, s] as const));
+        const mutatedSet = new Set(snap.mutatedSlideIds);
+        let restoredCount = 0;
+        project.slides = project.slides.map((cur) => {
+          if (!mutatedSet.has(cur.id)) return cur;
+          const prevSlide = snapById.get(cur.id);
+          if (!prevSlide) return cur;
+          this.pushRevision(project, cur, '撤回本轮改动前快照');
+          if (JSON.stringify(cur.cards ?? null) !== JSON.stringify(prevSlide.cards ?? null)) {
+            this.pushScriptRevision(project, cur, '撤回本轮改动前快照', 'restore');
+          }
+          restoredCount += 1;
+          return JSON.parse(JSON.stringify(prevSlide)) as StudioSlide;
+        });
+        if (project.outline && snap.outline) {
+          const snapOutlineById = new Map(snap.outline.slides.map((os) => [os.id, os] as const));
+          project.outline.slides = project.outline.slides.map((os) =>
+            mutatedSet.has(os.id) && snapOutlineById.has(os.id)
+              ? (JSON.parse(JSON.stringify(snapOutlineById.get(os.id)!)) as StudioOutline['slides'][number])
+              : os,
+          );
+        }
+        invalidateStudioAgentSession(project.id);
+        if (project.kind === 'template' && project.templateDraft?.publishedAt) {
+          project.templateDraft.dirtySincePublish = true;
+        }
+        snap.reverted = true;
+        await writeDeckHtmlFromProject(project);
+        this.emitCanvasSync(project);
+        this.notify(
+          'success',
+          `已精准撤回本轮修改（恢复 ${restoredCount} ${project.kind === 'template' ? '个版式' : '页'}，并保留后续其他页的手动修改）`,
+        );
+        await this.emitChanged();
+        return true;
+      }
+
+      const prevSlideCount = project.slides.length;
+      const prevSlideOrder = project.slides.map((s) => s.id).join(',');
+
+      for (const curSlide of project.slides) {
+        const prevSlide = snap.slides.find((s) => s.id === curSlide.id);
+        if (prevSlide) {
+          this.pushRevision(project, curSlide, '撤回整轮改动前快照');
+          if (JSON.stringify(curSlide.cards ?? null) !== JSON.stringify(prevSlide.cards ?? null)) {
+            this.pushScriptRevision(project, curSlide, '撤回整轮改动前快照', 'restore');
+          }
+        }
+      }
+
+      project.title = snap.title;
+      project.phase = snap.phase;
+      project.outline = snap.outline ? (JSON.parse(JSON.stringify(snap.outline)) as StudioOutline) : undefined;
+      project.templateDraft = snap.templateDraft
+        ? (JSON.parse(JSON.stringify(snap.templateDraft)) as StudioTemplateDraft)
+        : undefined;
+      project.slides = JSON.parse(JSON.stringify(snap.slides)) as StudioSlide[];
+      project.checkReport = snap.checkReport
+        ? (JSON.parse(JSON.stringify(snap.checkReport)) as DeckCheckReport)
+        : undefined;
+      project.slideJob = undefined;
+      invalidateStudioAgentSession(project.id);
+      this.redoStacks.clear();
+
+      snap.reverted = true;
+      if (map) {
+        let seenTarget = false;
+        for (const key of [...map.keys()]) {
+          if (key === messageId) {
+            seenTarget = true;
+            continue;
+          }
+          if (seenTarget) {
+            map.delete(key);
+          }
+        }
+      }
+
+      await writeDeckHtmlFromProject(project);
+      if (
+        snap.headStyleChanged ||
+        prevSlideCount !== project.slides.length ||
+        prevSlideOrder !== project.slides.map((s) => s.id).join(',')
+      ) {
+        this.emit('rail-reconciled', { studioId: project.id });
+      } else {
+        this.emitCanvasSync(project);
+      }
+      const label =
+        snap.changedSlides > 0
+          ? `已撤回本轮修改（恢复 ${snap.changedSlides} ${project.kind === 'template' ? '个版式' : '页'}）`
+          : '已撤回本轮修改';
+      this.notify('success', label);
+      await this.emitChanged();
+      return true;
+    });
+  }
+
+  async applyTweaks(patch: {
+    styleId?: PptStyleId;
+    brandName?: string;
+    projectName?: string;
+    talkSec?: number;
+    qaSec?: number;
+  }): Promise<void> {
+    const project = this.project;
+    if (!project?.outline) return;
+    // Checked before anything is touched: exclusive() below would refuse too, but only after the
+    // outline had already been switched to the new style.
+    if (this.refuseWhileRunning()) return;
+    const outline = project.outline;
+
+    // Capture complete pre-tweak snapshot BEFORE mutating outline, title, or slides so any
+    // abort or non-abort failure during style migration rolls back cleanly with zero drift.
+    const preTitle = project.title;
+    const preStyleOutline = JSON.parse(JSON.stringify(outline)) as StudioOutline;
+    const preStyleSlides = JSON.parse(JSON.stringify(project.slides)) as StudioSlide[];
+    const preStyleRevisions = JSON.parse(JSON.stringify(project.revisions)) as Record<string, SlideRevision[]>;
+    const preStyleRedoStacks = new Map<string, SlideRevision[]>(
+      [...this.redoStacks.entries()].map(([k, v]) => [k, JSON.parse(JSON.stringify(v)) as SlideRevision[]]),
+    );
+
+    const oldBrand = outline.brandName;
+    const oldProject = outline.projectName;
+    const resolvedStyle = resolveValidStyleId(patch.styleId);
+    const styleChanged = Boolean(resolvedStyle && resolvedStyle !== outline.styleId);
+
+    if (patch.brandName !== undefined) outline.brandName = patch.brandName.trim();
+    if (patch.projectName !== undefined && patch.projectName.trim()) {
+      outline.projectName = patch.projectName.trim();
+      project.title = outline.projectName;
+    }
+    if (patch.talkSec !== undefined) outline.talkSec = Math.max(120, Math.round(patch.talkSec));
+    if (patch.qaSec !== undefined) outline.qaSec = Math.max(0, Math.round(patch.qaSec));
+
+    // Carry a renamed brand or project into slides already rendered. Only text content is touched,
+    // never markup; a one-character old name is skipped, since it would also hit ordinary words.
+    const renames: [string, string][] = [];
+    const addRename = (from: string, to: string) => {
+      if (!from || !to || from === to) return;
+      if (from.length < 2) {
+        this.notify('info', `原名称「${from}」只有一个字，已生成的页面里没有自动替换，请在画布上手动修改`);
+        return;
+      }
+      renames.push([from, to]);
+      // The chrome writes ASCII brand names in capitals too (BRAND NAME placeholder)
+      if (/[A-Za-z]/.test(from) && from.toUpperCase() !== from) renames.push([from.toUpperCase(), to.toUpperCase()]);
+    };
+    addRename(oldBrand, outline.brandName);
+    addRename(oldProject, outline.projectName);
+    if (renames.length > 0) {
+      for (const s of project.slides) {
+        let nextHtml = s.sectionHtml;
+        for (const [from, to] of renames) {
+          nextHtml = replaceInTextNodes(nextHtml, from, to);
+        }
+        if (nextHtml !== s.sectionHtml) {
+          this.pushRevision(project, s, '全局更新品牌/项目名称前');
+          updateSlideHtmlAndCheckStale(s, nextHtml, false);
+        }
+      }
+    }
+
+    if (!styleChanged) {
+      if (project.slides.length > 0) {
+        await writeDeckHtmlFromProject(project);
+        this.emitCanvasSync(project);
+      } else {
+        await saveStudioProject(project);
+      }
+      this.notify('success', '全局微调已生效');
+      await this.emitChanged();
+      return;
+    }
+
+    const nextStyle = resolvedStyle!;
+
+    const nextCatalog = (getStyleCatalog(nextStyle) ?? listStyleCatalogs()[0]).layouts;
+    const contentPool = nextCatalog.filter((l) => !['cover', 'toc', 'chapter', 'closing'].includes(l.id));
+
+    const mapLayoutId = (oldId: string, idx: number, total: number): string => {
+      if (idx === 0 && oldId === 'cover' && hasLayout(nextStyle, 'cover')) return 'cover';
+      if (isAutoLayout(oldId)) return AUTO_LAYOUT_ID;
+      if (hasLayout(nextStyle, oldId)) return oldId;
+      if (idx === 0 && hasLayout(nextStyle, 'cover')) return 'cover';
+      if (idx === total - 1 && oldId === 'closing' && hasLayout(nextStyle, 'closing')) return 'closing';
+      return contentPool[idx % contentPool.length]?.id ?? AUTO_LAYOUT_ID;
+    };
+
+    if (project.slides.length === 0) {
+      outline.styleId = nextStyle;
+      project.slideJob = undefined;
+      outline.slides.forEach((s, idx) => {
+        s.layoutId = mapLayoutId(s.layoutId, idx, outline.slides.length);
+      });
+      invalidateStudioAgentSession(project.id);
+      try {
+        await this.scaffoldEnsurer(project.id, nextStyle);
+        await saveStudioProject(project);
+      } catch (err) {
+        project.title = preTitle;
+        project.outline = preStyleOutline;
+        project.slides = preStyleSlides;
+        project.revisions = preStyleRevisions;
+        this.redoStacks = preStyleRedoStacks;
+        throw err;
+      }
+      this.notify('success', `已切换为「${nextStyle}」风格`);
+      await this.emitChanged();
+      return;
+    }
+
+    const restorePreStyleState = async () => {
+      project.title = preTitle;
+      project.outline = preStyleOutline;
+      project.slides = preStyleSlides;
+      project.revisions = preStyleRevisions;
+      this.redoStacks = preStyleRedoStacks;
+      await ensureDeckScaffold(project.id, preStyleOutline.styleId).catch(() => {});
+      await writeDeckHtmlFromProject(project).catch(() => {});
+      this.emit('rail-reconciled', { studioId: project.id });
+    };
+
+    await this.exclusive(async (signal) => {
+      try {
+        outline.styleId = nextStyle;
+        project.slideJob = undefined;
+        outline.slides.forEach((s, idx) => {
+          s.layoutId = mapLayoutId(s.layoutId, idx, outline.slides.length);
+        });
+        invalidateStudioAgentSession(project.id);
+        await this.scaffoldEnsurer(project.id, nextStyle);
+        const total = project.slides.length;
+        let done = 0;
+        this.setProgress({
+          stage: 'slides',
+          label: `正在将 ${total} 页幻灯片无损迁移至新风格（0 / ${total}）…`,
+          done: 0,
+          total,
+        });
+
+        const concurrency = studioBatchConcurrency(4);
+        const failed: number[] = [];
+        const adaptCacheKey = `aside-adapt:${project.id}:${nextStyle}`;
+        const runOneMigration = async (idx: number) => {
+          if (signal.aborted) return;
+          const slide = project.slides[idx];
+          const nextLayout = mapLayoutId(slide.layoutId, idx, total);
+          try {
+            const migratedHtml = await adaptSlideToLayout({
+              targetStyleId: nextStyle,
+              targetLayoutId: nextLayout,
+              slideIndex: idx,
+              totalSlides: total,
+              slideTitle: slide.title,
+              brandName: outline.brandName,
+              projectName: outline.projectName,
+              sourceSectionHtml: slide.sectionHtml,
+              cacheKey: adaptCacheKey,
+              signal,
+            });
+            if (signal.aborted) return;
+            if (migratedHtml !== slide.sectionHtml || nextLayout !== slide.layoutId) {
+              this.pushRevision(project, slide, `切换整套风格 → ${nextStyle}`);
+            }
+            slide.layoutId = nextLayout;
+            slide.sectionHtml = migratedHtml;
+            const spec = outline.slides.find((os) => os.id === slide.id);
+            if (spec) {
+              spec.layoutId = nextLayout;
+              slide.outlineSpecHash = slideOutlineSpecHash(nextStyle, spec);
+            }
+          } catch (err) {
+            if (signal.aborted) throw err;
+            // One slide failing keeps its old markup instead of stopping the whole migration
+            console.warn('[studio] style migration failed on slide', idx + 1, err);
+            failed.push(idx + 1);
+          }
+          done += 1;
+          this.setProgress({
+            stage: 'slides',
+            label: `正在迁移风格（${done} / ${total}）…`,
+            done,
+            total,
+          });
+        };
+
+        const allIndices = project.slides.map((_, i) => i);
+        // Prime-1-Then-Fan-Out so target style.md + standard page shell warm the cache on Slide 0 first.
+        if (allIndices.length > 1 && concurrency > 1) {
+          await runOneMigration(allIndices[0]);
+          if (!signal.aborted) {
+            await runPool(allIndices.slice(1), concurrency, runOneMigration, () => signal.aborted);
+          }
+        } else {
+          await runPool(allIndices, concurrency, runOneMigration, () => signal.aborted);
+        }
+
+        if (signal.aborted) {
+          await restorePreStyleState();
+          return;
+        }
+
+        await writeDeckHtmlFromProject(project);
+        this.emit('rail-reconciled', { studioId: project.id });
+        if (!signal.aborted) {
+          const { report } = await inspectStudioDeck(project.id, { signal });
+          project.checkReport = report;
+          await saveStudioProject(project);
+          if (failed.length > 0) {
+            failed.sort((a, b) => a - b);
+            this.notify(
+              'warning',
+              `风格已切换，但第 ${failed.join('、')} 页迁移失败，仍是旧版式；可在这些页用「换版式」重试`,
+            );
+          } else {
+            this.notify('success', '整套演示文稿风格切换完成');
+          }
+        }
+      } catch (err) {
+        await restorePreStyleState();
+        throw err;
+      }
+    });
+  }
+
+  async uploadBrandLogo(srcFilePath: string): Promise<void> {
+    const initial = this.project;
+    if (!initial?.outline || this.refuseWhileRunning()) return;
+    const targetProjectId = initial.id;
+    await this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return;
+      const project = this.project;
+      if (!project?.outline || project.id !== targetProjectId || this.refuseWhileRunning()) return;
+      const rawExt = path.extname(srcFilePath).toLowerCase();
+      const ext = ['.svg', '.png', '.webp', '.jpg', '.jpeg', '.gif', '.avif'].includes(rawExt) ? rawExt : '.png';
+      const rel = `assets/brand-logo-${Date.now().toString(36).slice(-4)}${ext}`;
+      await copyLocalImageToAsset(srcFilePath, path.join(studioDeckDir(project.id), rel));
+      project.outline.logoAsset = rel;
+      if (project.slides.length > 0) {
+        await writeDeckHtmlFromProject(project);
+        this.emitCanvasSync(project);
+      } else {
+        await saveStudioProject(project);
+      }
+      await gcUnreferencedProjectAssets(project);
+      this.notify('success', '品牌 Logo 已替换');
+      await this.emitChanged();
+    });
+  }
+
+  // ── Image Center (Batch & Per-Slot Generation + Local Upload) ───────────────
+
+  private async runSlotImageBatch(
+    project: StudioProject,
+    slotIds: string[] | undefined,
+    force: boolean,
+    signal: AbortSignal,
+  ): Promise<{ generated: number; skippedUser: number }> {
+    if (project.slides.length === 0) {
+      return { generated: 0, skippedUser: 0 };
+    }
+
+    this.setProgress({
+      stage: 'imaging',
+      label: '正在测量画布配图槽位尺寸…',
+      done: 0,
+      total: 1,
+    });
+
+    await this.ensureLiveDeckHtmlSynced(project);
+    const { slotSizes } = await inspectStudioDeck(project.id, { signal });
+    const allSlots = await readSlotsWithSidecar(project);
+    const skippedUser = allSlots.filter((s) => s.userSource && !s.src).length;
+
+    const explicitSet = slotIds && slotIds.length > 0 ? new Set(slotIds) : null;
+    const targets = allSlots.filter((s) => {
+      if (s.media === 'video') return false;
+      if (explicitSet) return explicitSet.has(s.slotId);
+      // Batch run: strictly skip data-source="user" real evidence slots and already-filled slots (unless force)
+      if (s.userSource) return false;
+      if (!s.prompt.trim()) return false;
+      if (s.src && !force) return false;
+      return true;
+    });
+
+    if (targets.length === 0) {
+      return { generated: 0, skippedUser };
+    }
+
+    let done = 0;
+    let failed = 0;
+    let firstError: unknown = null;
+    this.setProgress({
+      stage: 'imaging',
+      label: `正在生成配图并按槽位居中裁切（0 / ${targets.length}）…`,
+      done: 0,
+      total: targets.length,
+    });
+
+    // Codex CLI scans shared ~/.codex/generated_images by mtime, so serialize Codex jobs to prevent image stealing.
+    // Other providers can safely run 2 concurrent image generations while serializing deck/sidecar commits.
+    const poolConcurrency = imageGenSettings().provider === 'codex' ? 1 : 2;
+    let commitChain: Promise<void> = Promise.resolve();
+    const serializeSlotCommit = (fn: () => Promise<void>) => {
+      const next = commitChain.catch(() => {}).then(fn);
+      commitChain = next.catch(() => {});
+      return next;
+    };
+
+    await runPool(
+      targets,
+      poolConcurrency,
+      async (slot) => {
+        if (signal.aborted) return;
+        const box = slotSizes[slot.slotId];
+        const ratio = box && box.w > 0 && box.h > 0 ? box.w / box.h : undefined;
+        const fileName = `${slot.slotId.replace(/[^A-Za-z0-9_-]/g, '-')}-${Date.now().toString(36).slice(-4)}-${randomUUID().slice(0, 4)}.jpg`;
+        const outPath = path.join(studioAssetsDir(project.id), fileName);
+        const relSrc = `assets/${fileName}`;
+
+        try {
+          await generateSlotImage({
+            prompt: slot.prompt || slot.placeholder,
+            styleId: project.outline?.styleId,
+            outPath,
+            cropRatio: ratio,
+            signal,
+          });
+        } catch (err) {
+          if (signal.aborted || isAbortError(err)) throw err;
+          failed += 1;
+          if (!firstError) firstError = err;
+          console.warn(`[studio] slot image generation failed (${slot.slotId}):`, errorMessage(err));
+          return;
+        }
+
+        await serializeSlotCommit(async () => {
+          if (signal.aborted) return;
+          const slide = project.slides[slot.slideIndex];
+          if (slide) {
+            slide.sectionHtml = updateSlotInSectionHtml(slide.sectionHtml, slot.slotId, {
+              src: relSrc,
+              media: null,
+              poster: null,
+              autoplay: null,
+              loop: null,
+              muted: null,
+              durationSec: null,
+            });
+            await this.serializeProjectAssets(project.id, () => clearSidecarSlotDataUrl(project.id, slot.slotId));
+            await writeDeckHtmlFromProject(project);
+            this.emit('section-updated', {
+              studioId: project.id,
+              slideIndex: slot.slideIndex,
+              sectionHtml: project.slides[slot.slideIndex].sectionHtml,
+            });
+          }
+
+          done += 1;
+          this.setProgress({
+            stage: 'imaging',
+            label: `正在生成配图（${done} / ${targets.length}）…`,
+            done,
+            total: targets.length,
+          });
+          this.scheduleChanged();
+        });
+      },
+      () => signal.aborted,
+      { continueOnError: true },
+    );
+
+    if (done === 0 && failed > 0 && firstError && !signal.aborted) {
+      throw firstError;
+    }
+    if (done > 0 && failed > 0 && !signal.aborted) {
+      this.notify('warning', `已完成 ${done} 张配图，另有 ${failed} 张生成失败，可针对失败槽位单独重试`);
+    }
+
+    if (done > 0 && !signal.aborted) {
+      await this.serializeProjectAssets(project.id, () => gcUnreferencedProjectAssets(project));
+    }
+
+    return { generated: done, skippedUser };
+  }
+
+  async generateImages(slotIds?: string[], force = false): Promise<void> {
+    const project = this.project;
+    if (!project || project.slides.length === 0) return;
+
+    await this.exclusive(async (signal) => {
+      const { generated, skippedUser } = await this.runSlotImageBatch(project, slotIds, force, signal);
+      if (signal.aborted) return;
+      if (generated === 0) {
+        this.notify(
+          'info',
+          skippedUser > 0
+            ? `没有待生成的 AI 插画槽位（另有 ${skippedUser} 处真实截图槽位需手动上传图片）`
+            : '所有配图槽位均已就绪',
+        );
+      } else {
+        this.notify('success', `已完成 ${generated} 张配图生成与裁切`);
+      }
+    });
+  }
+
+  async setLocalSlotImage(slotId: string, srcFilePath: string): Promise<void> {
+    const initial = this.project;
+    if (!initial || !initial.slides.length || this.refuseWhileRunning()) return;
+    const targetProjectId = initial.id;
+    await this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return;
+      const project = this.project;
+      if (!project || project.id !== targetProjectId || !project.slides.length || this.refuseWhileRunning()) return;
+      const slots = await readSlotsWithSidecar(project);
+      const slot = slots.find((s) => s.slotId === slotId);
+      if (!slot) return;
+
+      const rawExt = path.extname(srcFilePath).toLowerCase();
+      const ext = ['.svg', '.png', '.webp', '.jpg', '.jpeg', '.gif', '.avif'].includes(rawExt)
+        ? rawExt
+        : '.jpg';
+      const fileName = `${slotId.replace(/[^A-Za-z0-9_-]/g, '-')}-user-${Date.now().toString(36).slice(-4)}${ext}`;
+      const outPath = path.join(studioAssetsDir(project.id), fileName);
+      await copyLocalImageToAsset(srcFilePath, outPath);
+
+      const relSrc = `assets/${fileName}`;
+      const slide = project.slides[slot.slideIndex];
+      if (slide) {
+        const slotSidecar = await readSidecarSlotEntries(project.id, [slotId]);
+        this.pushRevision(project, slide, `上传本地配图：${slot.placeholder}`, { slotSidecar });
+        slide.sectionHtml = updateSlotInSectionHtml(slide.sectionHtml, slotId, {
+          src: relSrc,
+          media: null,
+          poster: null,
+          autoplay: null,
+          loop: null,
+          muted: null,
+          durationSec: null,
+        });
+        await clearSidecarSlotDataUrl(project.id, slotId);
+        await writeDeckHtmlFromProject(project);
+        await gcUnreferencedProjectAssets(project);
+        this.emit('section-updated', {
+          studioId: project.id,
+          slideIndex: slot.slideIndex,
+          sectionHtml: project.slides[slot.slideIndex].sectionHtml,
+        });
+        this.notify('success', '本地配图已置入，双击图片可拖拽调整构图');
+        await this.emitChanged();
+      }
+    });
+  }
+
+  async stageSlotVideo(
+    slotId: string,
+    srcFilePath: string,
+  ): Promise<{ projectId: string; slotId: string; src: string; copiedFresh: boolean } | null> {
+    const project = this.project;
+    if (!project || !project.slides.length || this.refuseWhileRunning()) return null;
+    if (project.kind === 'template') {
+      throw new Error('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频');
+    }
+    const slots = await readSlotsWithSidecar(project);
+    const slot = slots.find((s) => s.slotId === slotId);
+    if (!slot) return null;
+
+    const ext = path.extname(srcFilePath).toLowerCase();
+    if (!STUDIO_VIDEO_EXTS.has(ext)) {
+      throw new Error('暂仅支持 .mp4 / .webm / .mov / .m4v 格式视频');
+    }
+    const info = await stat(srcFilePath).catch(() => null);
+    if (!info || !info.isFile()) {
+      throw new Error('找不到所选视频文件');
+    }
+    if (info.size <= 0) {
+      throw new Error('所选视频文件为空');
+    }
+    if (info.size > MAX_STUDIO_VIDEO_BYTES) {
+      throw new Error('单个视频不能超过 300 MB，请适当压缩后再置入');
+    }
+
+    const digest = (await hashFileSha256(srcFilePath)).slice(0, 16);
+    const fileName = `video-${digest}${ext}`;
+    const assetsDir = studioAssetsDir(project.id);
+    const outPath = path.join(assetsDir, fileName);
+    const copiedFresh = await ensureContentAddressedVideoFile(
+      { filePath: srcFilePath, expectedSize: info.size },
+      outPath,
+    );
+
+    return { projectId: project.id, slotId, src: `assets/${fileName}`, copiedFresh };
+  }
+
+  async stageSlotVideoBytes(
+    slotId: string,
+    fileNameRaw: string,
+    bytes: Uint8Array,
+  ): Promise<{ projectId: string; slotId: string; src: string; copiedFresh: boolean } | null> {
+    const project = this.project;
+    if (!project || !project.slides.length || this.refuseWhileRunning()) return null;
+    if (project.kind === 'template') {
+      throw new Error('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频');
+    }
+    const slots = await readSlotsWithSidecar(project);
+    const slot = slots.find((s) => s.slotId === slotId);
+    if (!slot) return null;
+
+    const ext = path.extname(fileNameRaw || '').toLowerCase();
+    if (!STUDIO_VIDEO_EXTS.has(ext)) {
+      throw new Error('暂仅支持 .mp4 / .webm / .mov / .m4v 格式视频');
+    }
+    const buf = Buffer.from(bytes);
+    if (buf.length <= 0) {
+      throw new Error('所选视频文件为空');
+    }
+    if (buf.length > MAX_STUDIO_VIDEO_BYTES) {
+      throw new Error('单个视频不能超过 300 MB，请适当压缩后再置入');
+    }
+
+    const digest = createHash('sha256').update(buf).digest('hex').slice(0, 16);
+    const fileName = `video-${digest}${ext}`;
+    const assetsDir = studioAssetsDir(project.id);
+    const outPath = path.join(assetsDir, fileName);
+    const copiedFresh = await ensureContentAddressedVideoFile({ buffer: buf }, outPath);
+
+    return { projectId: project.id, slotId, src: `assets/${fileName}`, copiedFresh };
+  }
+
+  async discardStagedSlotVideo(projectId: string, relSrc: string, copiedFresh: boolean): Promise<void> {
+    if (!copiedFresh || !isSafeStudioId(projectId)) return;
+    if (!/^assets\/video-[a-f0-9]{16}\.(?:mp4|m4v|webm|mov)$/i.test(relSrc)) return;
+    const project = this.project?.id === projectId ? this.project : await loadStudioProject(projectId);
+    if (project && project.slides.some((s) => s.sectionHtml.includes(relSrc))) {
+      return;
+    }
+    const target = path.join(studioDeckDir(projectId), relSrc);
+    await rm(target, { force: true }).catch(() => {});
+  }
+
+  async commitSlotVideo(
+    slotId: string,
+    expectedProjectId: string,
+    relSrc: string,
+    posterDataUrl?: string,
+    durationSec?: number,
+  ): Promise<boolean> {
+    const initial = this.project;
+    if (!initial || initial.id !== expectedProjectId || !initial.slides.length || this.refuseWhileRunning()) {
+      return false;
+    }
+    if (initial.kind === 'template') {
+      throw new Error('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频');
+    }
+    if (!/^assets\/video-[a-f0-9]{16}\.(?:mp4|m4v|webm|mov)$/i.test(relSrc)) {
+      return false;
+    }
+    return this.serializeProjectAssets(expectedProjectId, async () => {
+      const project = this.project;
+      if (!project || project.id !== expectedProjectId || !project.slides.length || this.refuseWhileRunning()) {
+        return false;
+      }
+      const videoFullPath = path.join(studioDeckDir(project.id), relSrc);
+      if (!existsSync(videoFullPath)) {
+        return false;
+      }
+
+      const slots = await readSlotsWithSidecar(project);
+      const slot = slots.find((s) => s.slotId === slotId);
+      if (!slot) return false;
+      const slide = project.slides[slot.slideIndex];
+      if (!slide) return false;
+
+      const relPoster = posterDataUrl
+        ? await writePosterDataUrlAsset(project.id, relSrc, slotId, posterDataUrl)
+        : null;
+
+      const slotSidecar = await readSidecarSlotEntries(project.id, [slotId]);
+      this.pushRevision(project, slide, `置入演示视频：${slot.placeholder}`, { slotSidecar });
+      slide.sectionHtml = updateSlotInSectionHtml(slide.sectionHtml, slotId, {
+        src: relSrc,
+        media: 'video',
+        autoplay: true,
+        loop: false,
+        muted: false,
+        fit: 'contain',
+        poster: relPoster,
+        durationSec: typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0 ? durationSec : null,
+      });
+      await clearSidecarSlotDataUrl(project.id, slotId);
+      await writeDeckHtmlFromProject(project);
+      this.emit('section-updated', {
+        studioId: project.id,
+        slideIndex: slot.slideIndex,
+        sectionHtml: project.slides[slot.slideIndex].sectionHtml,
+      });
+      this.notify('success', '演示视频已置入（放映翻入时自动有声播放）');
+      await this.emitChanged();
+      return true;
+    });
+  }
+
+  async setLocalSlotVideo(
+    slotId: string,
+    srcFilePath: string,
+  ): Promise<{ projectId: string; slotId: string; src: string } | null> {
+    const staged = await this.stageSlotVideo(slotId, srcFilePath);
+    if (!staged) return null;
+    const ok = await this.commitSlotVideo(slotId, staged.projectId, staged.src);
+    if (!ok) {
+      await this.discardStagedSlotVideo(staged.projectId, staged.src, staged.copiedFresh);
+      return null;
+    }
+    return { projectId: staged.projectId, slotId: staged.slotId, src: staged.src };
+  }
+
+  async saveSlotVideoPoster(
+    slotId: string,
+    posterDataUrl: string,
+    durationSec?: number,
+    expectedProjectId?: string,
+    expectedSrc?: string,
+  ): Promise<boolean> {
+    const initial = this.project;
+    if (!initial || !initial.slides.length || this.running) return false;
+    if (expectedProjectId && initial.id !== expectedProjectId) return false;
+    const targetProjectId = initial.id;
+    return this.serializeProjectAssets(targetProjectId, async () => {
+      const project = this.project;
+      if (!project || project.id !== targetProjectId || !project.slides.length || this.running) return false;
+      const slots = await readSlotsWithSidecar(project);
+      if (this.project?.id !== targetProjectId || this.running) return false;
+      const slot = slots.find((s) => s.slotId === slotId);
+      if (!slot || slot.media !== 'video') return false;
+      if (expectedSrc && slot.src !== expectedSrc) return false;
+
+      const relPoster = await writePosterDataUrlAsset(project.id, slot.src || slotId, slotId, posterDataUrl);
+      if (!relPoster) return false;
+      if (this.project?.id !== targetProjectId || this.running) return false;
+
+      const slide = project.slides[slot.slideIndex];
+      if (!slide) return false;
+
+      slide.sectionHtml = updateSlotInSectionHtml(slide.sectionHtml, slotId, {
+        poster: relPoster,
+        ...(typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0
+          ? { durationSec }
+          : {}),
+      });
+      await writeDeckHtmlFromProject(project);
+      if (this.project?.id !== targetProjectId) return true;
+      this.emit('section-updated', {
+        studioId: project.id,
+        slideIndex: slot.slideIndex,
+        sectionHtml: project.slides[slot.slideIndex].sectionHtml,
+      });
+      await this.emitChanged();
+      return true;
+    });
+  }
+
+  async updateSlotVideoOptions(
+    slotId: string,
+    options: { autoplay?: boolean; loop?: boolean; muted?: boolean; fit?: 'contain' | 'cover' },
+  ): Promise<void> {
+    const initial = this.project;
+    if (!initial || !initial.slides.length || this.refuseWhileRunning()) return;
+    const targetProjectId = initial.id;
+    await this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return;
+      const project = this.project;
+      if (!project || project.id !== targetProjectId || !project.slides.length || this.refuseWhileRunning()) return;
+      const slots = await readSlotsWithSidecar(project);
+      const slot = slots.find((s) => s.slotId === slotId);
+      if (!slot || slot.media !== 'video') return;
+      const slide = project.slides[slot.slideIndex];
+      if (!slide) return;
+
+      this.pushRevision(project, slide, `调整视频播放设置：${slot.placeholder}`);
+      slide.sectionHtml = updateSlotInSectionHtml(slide.sectionHtml, slotId, {
+        ...(options.autoplay !== undefined ? { autoplay: Boolean(options.autoplay) } : {}),
+        ...(options.loop !== undefined ? { loop: Boolean(options.loop) } : {}),
+        ...(options.muted !== undefined ? { muted: Boolean(options.muted) } : {}),
+        ...(options.fit === 'contain' || options.fit === 'cover' ? { fit: options.fit } : {}),
+      });
+      await writeDeckHtmlFromProject(project);
+      this.emit('section-updated', {
+        studioId: project.id,
+        slideIndex: slot.slideIndex,
+        sectionHtml: project.slides[slot.slideIndex].sectionHtml,
+      });
+      await this.emitChanged();
+    });
+  }
+
+  async updateSlotPrompt(slotId: string, prompt: string, expectedProjectId?: string): Promise<void> {
+    const initial = this.project;
+    if (!initial || this.refuseWhileRunning()) return;
+    if (expectedProjectId && initial.id !== expectedProjectId) return;
+    const targetProjectId = initial.id;
+    await this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return;
+      const project = this.project;
+      if (!project || project.id !== targetProjectId || this.refuseWhileRunning()) return;
+      const slots = await readSlotsWithSidecar(project);
+      const slot = slots.find((s) => s.slotId === slotId);
+      if (!slot) return;
+      const slide = project.slides[slot.slideIndex];
+      if (!slide) return;
+      slide.sectionHtml = updateSlotInSectionHtml(slide.sectionHtml, slotId, { prompt });
+      await writeDeckHtmlFromProject(project);
+      await this.emitChanged();
+    });
+  }
+
+  async writeSidecar(fileName: string, content: string, expectedProjectId?: string): Promise<void> {
+    const initial = this.project;
+    if (!initial) return;
+    if (expectedProjectId && initial.id !== expectedProjectId) return;
+    const targetProjectId = initial.id;
+    await this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return;
+      if (!this.project || this.project.id !== targetProjectId) return;
+      await writeDeckSidecar(targetProjectId, fileName, content);
+      if (!this.running) {
+        await this.emitChanged();
+      }
+    });
+  }
+
+  // ── Check, PDF Export & Sync to Prep Workbench ──────────────────────────────
+
+  private async ensureLiveDeckHtmlSynced(
+    target: StudioProject,
+    expectedHtml?: string,
+  ): Promise<void> {
+    if (!target.slides.length) return;
+    const htmlPath = studioDeckHtmlPath(target.id);
+    const expected = expectedHtml ?? renderDeckHtmlFromProject(target).fullHtml;
+    const currentDiskHtml = existsSync(htmlPath)
+      ? await readFile(htmlPath, 'utf8').catch(() => null)
+      : null;
+    if (currentDiskHtml !== expected) {
+      await writeDeckHtmlFromProject(target);
+    }
+  }
+
+  async runLayoutCheck(): Promise<DeckCheckReport | undefined> {
+    const project = this.project;
+    if (!project || project.slides.length === 0) return undefined;
+
+    return this.exclusive(async (signal) => {
+      this.setProgress({
+        stage: 'checking',
+        label: '正在运行 1920×1080 浏览器版面质检…',
+        done: 0,
+        total: 1,
+      });
+      await this.ensureLiveDeckHtmlSynced(project);
+      const { report } = await inspectStudioDeck(project.id, { signal });
+      project.checkReport = report;
+      await saveStudioProject(project);
+      this.notify(
+        report.ok ? 'success' : 'warning',
+        report.ok
+          ? '版面自检全部通过（无溢出、无孤字、页码连续）'
+          : `检出 ${report.problems.length + report.residue.length} 处待处理版面问题`,
+      );
+      return report;
+    });
+  }
+
+  private async resolveExportTarget(projectId?: string): Promise<StudioProject> {
+    const targetId = projectId || this.project?.id;
+    if (!targetId || this.deletedProjectIds.has(targetId)) {
+      throw new Error('当前项目尚未生成幻灯片');
+    }
+    const target =
+      this.project?.id === targetId ? this.project : await loadStudioProject(targetId);
+    if (!target || target.slides.length === 0) {
+      throw new Error('当前项目尚未生成幻灯片');
+    }
+    return target;
+  }
+
+  async exportPdf(outPdfPath: string, projectId?: string): Promise<void> {
+    const targetId = projectId || this.project?.id;
+    if (!targetId || this.deletedProjectIds.has(targetId)) throw new Error('当前项目尚未生成幻灯片');
+    await this.exclusive(
+      async (signal) => {
+        await this.serializeProjectAssets(targetId, async () => {
+          const target = await this.resolveExportTarget(targetId);
+          this.setProgress({
+            stage: 'exporting',
+            label: '正在导出 1920×1080 矢量 PDF…',
+            done: 0,
+            total: 1,
+          });
+          await this.ensureLiveDeckHtmlSynced(target);
+          await this.pdfExporter(target.id, outPdfPath, { signal, slideCount: target.slides.length });
+          this.notify('success', `PDF 已导出：${path.basename(outPdfPath)}`);
+        });
+      },
+      { rethrow: true, recordChatError: false },
+    );
+  }
+
+  async exportPptx(outPptxPath: string, projectId?: string): Promise<void> {
+    const targetId = projectId || this.project?.id;
+    if (!targetId || this.deletedProjectIds.has(targetId)) throw new Error('当前项目尚未生成幻灯片');
+    await this.exclusive(
+      async (signal) => {
+        await this.serializeProjectAssets(targetId, async () => {
+          const target = await this.resolveExportTarget(targetId);
+          this.setProgress({
+            stage: 'exporting',
+            label: '正在采样 1920×1080 版面并生成可编辑 PPTX（含演讲者备注）…',
+            done: 0,
+            total: 1,
+          });
+          await this.ensureLiveDeckHtmlSynced(target);
+          const result = await exportStudioDeckPptx(target.id, outPptxPath, {
+            title: target.title,
+            author: target.outline?.brandName || 'Auro PPT 创作坊',
+            slidesMeta: target.slides,
+            signal,
+          });
+          const summary = `${result.slides} 页 · ${result.counts.text} 文本框 / ${result.counts.rect + result.counts.line + result.counts.path + result.counts.group} 矢量元素`;
+          this.notify('success', `可编辑 PPTX 已导出：${path.basename(outPptxPath)}（${summary}）`);
+        });
+      },
+      { rethrow: true, recordChatError: false },
+    );
+  }
+
+  async exportHtml(outHtmlPath: string, projectId?: string): Promise<void> {
+    const targetId = projectId || this.project?.id;
+    if (!targetId || this.deletedProjectIds.has(targetId)) throw new Error('当前项目尚未生成幻灯片');
+    await this.exclusive(
+      async (signal) => {
+        await this.serializeProjectAssets(targetId, async () => {
+          const target = await this.resolveExportTarget(targetId);
+          this.setProgress({
+            stage: 'exporting',
+            label: '正在打包独立演示 HTML（内嵌图片、字体与视频资源）…',
+            done: 0,
+            total: 1,
+          });
+          await this.ensureLiveDeckHtmlSynced(target);
+          const result = await exportStudioDeckHtml(target, outHtmlPath, { signal });
+          const sizeStr = formatReadableBytes(result.bytes);
+          const parts = [`${result.slides} 页`, sizeStr];
+          if (result.inlinedVideos > 0) parts.push(`含 ${result.inlinedVideos} 个内嵌视频`);
+          this.notify('success', `独立 HTML 已导出：${path.basename(outHtmlPath)}（${parts.join(' · ')}）`);
+        });
+      },
+      { rethrow: true, recordChatError: false },
+    );
+  }
+
+  async previewSyncToPrep(): Promise<StudioSyncPreview> {
+    const project = this.project;
+    if (!project || project.slides.length === 0) {
+      return { alreadySynced: false, changedCount: 0, protectedSlides: [] };
+    }
+    const deckId = project.linkedDeckId || deckIdFor(studioDeckHtmlPath(project.id));
+    const existingDeck = await loadDeck(deckId);
+    if (!existingDeck) {
+      return {
+        alreadySynced: false,
+        changedCount: project.slides.length,
+        protectedSlides: [],
+      };
+    }
+
+    const lastFp = project.lastSyncedFingerprints ?? {};
+    let changedCount = 0;
+    const protectedSlides: { slideNumber: number; title: string }[] = [];
+
+    const findPrepSlide = prepSlideFinder(existingDeck);
+    project.slides.forEach((s, idx) => {
+      const htmlHash = slideHtmlHash(s.sectionHtml);
+      const cardsHash = slideCardsHash(s.cards);
+      const packed = packSyncFingerprint(htmlHash, cardsHash);
+      const legacy = slideFingerprint(s.sectionHtml, JSON.stringify(s.cards ?? {}));
+      const prev = lastFp[s.id];
+      const changed = prev !== packed && prev !== legacy;
+      if (changed) changedCount += 1;
+      const prepSlide = findPrepSlide(s.id, idx);
+      // Only warn about a hand-edited Prep slide when its cards genuinely differ from Studio's current cards
+      if (prepSlide?.edited && slideCardsHash(prepSlide.cards) !== cardsHash) {
+        protectedSlides.push({ slideNumber: idx + 1, title: s.title });
+      }
+    });
+
+    const sidecarHash = await imageSlotsSidecarHash(project.id);
+    if (
+      changedCount === 0 &&
+      existingDeck.studio?.sidecarHash !== undefined &&
+      existingDeck.studio.sidecarHash !== sidecarHash
+    ) {
+      changedCount = 1;
+    }
+
+    const nextDeckHtmlHash = deckHtmlHash(renderDeckHtmlFromProject(project).fullHtml);
+    if (
+      changedCount === 0 &&
+      existingDeck.studio?.htmlHash !== undefined &&
+      existingDeck.studio.htmlHash !== nextDeckHtmlHash
+    ) {
+      changedCount = 1;
+    }
+
+    return {
+      alreadySynced: true,
+      linkedDeckId: deckId,
+      changedCount,
+      protectedSlides,
+    };
+  }
+
+  async syncToPrep(keepEditedCards = true): Promise<string | undefined> {
+    const project = this.project;
+    if (!project || project.slides.length === 0) {
+      this.notify('warning', '请先生成幻灯片后再同步到项目');
+      return undefined;
+    }
+
+    return this.exclusive(async () => {
+      const htmlPath = studioDeckHtmlPath(project.id);
+      const liveDeckDir = studioDeckDir(project.id);
+      const liveSidecarPath = path.join(liveDeckDir, '.image-slots.state.json');
+      const deckId = project.linkedDeckId || deckIdFor(htmlPath);
+      const dir = deckDir(deckId);
+      await mkdir(dir, { recursive: true });
+      const pdfPath = path.join(dir, 'slides.pdf');
+      const syncedStageDir = path.join(dir, 'synced-stage');
+      const syncedHtmlPath = path.join(syncedStageDir, 'index.html');
+      const syncedSidecarPath = path.join(syncedStageDir, '.image-slots.state.json');
+      const prevDeck = await loadDeck(deckId);
+      const prevFp = project.lastSyncedFingerprints ?? {};
+
+      // Check whether slide order, skip flags, section HTML, full assembled deck HTML (including global
+      // theme/style CSS in <head>), and image-slot crop/state sidecar are all identical to the last exported PDF.
+      const prevSlideIds = prevDeck?.studio?.slideIds;
+      const sameSlideList =
+        Boolean(prevDeck && prevSlideIds && prevSlideIds.length === project.slides.length) &&
+        project.slides.every((s, idx) => {
+          if (prevSlideIds![idx] !== s.id) return false;
+          if (Boolean(prevDeck!.slides[idx]?.hidden) !== Boolean(s.skip)) return false;
+          const parsed = parseSyncFingerprint(prevFp[s.id]);
+          return Boolean(parsed && parsed.htmlHash === slideHtmlHash(s.sectionHtml));
+        });
+      const sidecarHash = await imageSlotsSidecarHash(project.id);
+      const prevSidecarHash = prevDeck?.studio?.sidecarHash;
+      let sameSidecar = prevSidecarHash !== undefined ? prevSidecarHash === sidecarHash : true;
+      if (prevSidecarHash === undefined) {
+        const [scStat, pStat] = await Promise.all([
+          stat(liveSidecarPath).catch(() => null),
+          stat(pdfPath).catch(() => null),
+        ]);
+        if (scStat) {
+          sameSidecar = Boolean(pStat && scStat.mtimeMs <= (prevDeck?.pdfExportedAt ?? pStat.mtimeMs));
+        }
+      }
+      const { fullHtml: expectedDeckHtml } = renderDeckHtmlFromProject(project);
+      const nextDeckHtmlHash = deckHtmlHash(expectedDeckHtml);
+      const sameDeckHtml = prevDeck?.studio?.htmlHash === nextDeckHtmlHash;
+      const canReusePdf = sameSlideList && sameSidecar && sameDeckHtml && existsSync(pdfPath);
+
+      this.setProgress({
+        stage: 'syncing',
+        label: canReusePdf
+          ? '画布未改动，正在快速同步讲稿与计时…'
+          : '正在渲染备战台预览缩略图并同步提词卡…',
+        done: 0,
+        total: 1,
+      });
+
+      if (!canReusePdf) {
+        await this.ensureLiveDeckHtmlSynced(project, expectedDeckHtml);
+        await this.pdfExporter(project.id, pdfPath);
+      }
+      // Snapshot the synced HTML + image-slot sidecar + referenced local media into the deck folder
+      // so Prep Stage playback is strictly self-contained and bound to the synced version even if
+      // Studio is later edited or the original Studio project is moved/trashed.
+      const liveSidecarRaw = await readFile(liveSidecarPath, 'utf8').catch(() => '{}');
+      let needsSnapshot = !canReusePdf || !existsSync(syncedHtmlPath) || !existsSync(syncedSidecarPath);
+      let referencedMedia: string[] | null = null;
+      if (!needsSnapshot) {
+        referencedMedia = await collectExistingDeckMediaPaths(
+          liveDeckDir,
+          expectedDeckHtml,
+          liveSidecarRaw,
+          [project.outline?.logoAsset],
+        );
+        if (!(await hasAllSyncedStageMedia(syncedStageDir, referencedMedia))) {
+          needsSnapshot = true;
+        }
+      }
+      if (needsSnapshot) {
+        await this.ensureLiveDeckHtmlSynced(project, expectedDeckHtml);
+        const mediaToSnapshot =
+          referencedMedia ??
+          (await collectExistingDeckMediaPaths(
+            liveDeckDir,
+            expectedDeckHtml,
+            liveSidecarRaw,
+            [project.outline?.logoAsset],
+          ));
+        await snapshotSyncedStage({
+          deckRoot: liveDeckDir,
+          syncedStageDir,
+          htmlPath,
+          sidecarRaw: liveSidecarRaw,
+          mediaRelPaths: mediaToSnapshot,
+        });
+      }
+      const pdfStat = await stat(pdfPath).catch(() => null);
+
+      const newFingerprints: Record<string, string> = {};
+      const findPrepSlide = prepSlideFinder(prevDeck);
+      const usedSlideIds = new Set<string>();
+      const preservedSlideIds = project.slides.map((s, idx) => {
+        const prevSlide = findPrepSlide(s.id, idx);
+        const prevId = typeof prevSlide?.id === 'string' ? prevSlide.id.trim() : '';
+        if (prevId && !usedSlideIds.has(prevId)) {
+          usedSlideIds.add(prevId);
+          return prevId;
+        }
+        return '';
+      });
+      const slides: DeckSlide[] = project.slides.map((s, idx) => {
+        const plain = extractSlidePlainText(s.sectionHtml);
+        const prevSlide = findPrepSlide(s.id, idx);
+        const slideId = preservedSlideIds[idx] || makeDeckSlideId(undefined, usedSlideIds);
+        usedSlideIds.add(slideId);
+        const preserveHandEdit = Boolean(keepEditedCards && prevSlide?.edited && prevSlide.cards);
+        const cards = preserveHandEdit ? prevSlide!.cards : s.cards;
+        if (preserveHandEdit && prevSlide?.cards) {
+          // Keep Studio in sync with the preserved Prep hand-edit too (single source of truth)
+          s.cards = JSON.parse(JSON.stringify(prevSlide.cards)) as SlideCards;
+          s.cardsEdited = true;
+          stampSlideCardsAligned(s);
+        }
+        newFingerprints[s.id] = packSyncFingerprint(slideHtmlHash(s.sectionHtml), slideCardsHash(cards));
+
+        return {
+          id: slideId,
+          index: idx + 1,
+          hidden: Boolean(s.skip),
+          title: s.title || plain.title,
+          text: plain.text,
+          notes: s.conclusion ? `本页核心结论：${s.conclusion}` : '',
+          status: cards ? 'done' : 'pending',
+          cards,
+          edited: preserveHandEdit || Boolean(s.cardsEdited),
+          trim: prevSlide?.trim,
+        };
+      });
+
+      const timing = buildStudioTiming(project, slides, prevDeck);
+
+      // Merge Studio positioning & safety boundaries into DeckBrief so Live Q&A Coach enforces them automatically
+      const boundaryNote =
+        project.outline?.boundaries && project.outline.boundaries.length > 0
+          ? `【方案定位】${project.outline.positioning}\n【安全与责任边界】${project.outline.boundaries.join('；')}`
+          : project.outline?.positioning || '';
+      const mergedBrief: DeckBrief = {
+        background: [project.brief.background.trim(), boundaryNote].filter(Boolean).join('\n'),
+        notes: project.brief.notes,
+        files: project.brief.files,
+      };
+
+      const moveTo = studioSlideRenumbering(prevDeck, project.slides);
+      const renumbered = moveTo
+        ? [...(prevDeck?.renumbered ?? []), { at: Date.now(), to: moveTo }]
+        : prevDeck?.renumbered;
+
+      const deck: Deck = {
+        id: deckId,
+        name: `${project.title}.pdf`,
+        sourcePath: pdfPath,
+        model: activeCardModel(),
+        updatedAt: new Date().toISOString(),
+        ...(prevDeck?.stateRevision ? { stateRevision: prevDeck.stateRevision } : {}),
+        pdfExportedAt: pdfStat?.mtimeMs ?? Date.now(),
+        slides,
+        timing,
+        brief: mergedBrief,
+        ...(project.wikiId ? { wikiId: project.wikiId } : prevDeck?.wikiId ? { wikiId: prevDeck.wikiId } : {}),
+        ...(renumbered?.length ? { renumbered } : {}),
+        studio: {
+          studioId: project.id,
+          htmlPath,
+          syncedAt: new Date().toISOString(),
+          slideIds: project.slides.map((s) => s.id),
+          sidecarHash,
+          htmlHash: nextDeckHtmlHash,
+        },
+      };
+
+      await saveDeck(deck);
+      project.linkedDeckId = deckId;
+      project.lastSyncedFingerprints = newFingerprints;
+      await saveStudioProject(project);
+      this.notify(
+        'success',
+        canReusePdf
+          ? '讲稿与计时已极速同步至项目（画布无变动，已跳过重渲染）'
+          : '已同步至项目！可直接演练计时或开启隐身提词全屏放映',
+      );
+      return deckId;
+    });
+  }
+
+  // Builds an in-memory Deck for immediate fullscreen rehearsal ("试映") inside Studio before syncing to Prep.
+  buildPreviewDeck(project = this.project): Deck | null {
+    if (!project || project.slides.length === 0) return null;
+    const htmlPath = studioDeckHtmlPath(project.id);
+    const slides: DeckSlide[] = project.slides.map((s, idx) => {
+      const plain = extractSlidePlainText(s.sectionHtml);
+      return {
+        index: idx + 1,
+        hidden: Boolean(s.skip),
+        title: s.title || plain.title,
+        text: plain.text,
+        notes: s.conclusion,
+        status: s.cards ? 'done' : 'pending',
+        cards: s.cards,
+      };
+    });
+    const timing = buildStudioTiming(project, slides);
+    const boundariesNote = project.outline?.boundaries?.length
+      ? `【安全与责任边界】${project.outline.boundaries.join('；')}`
+      : '';
+    const previewBrief: DeckBrief = boundariesNote && !project.brief.notes.includes(boundariesNote)
+      ? {
+          ...project.brief,
+          notes: project.brief.notes ? `${project.brief.notes}\n\n${boundariesNote}` : boundariesNote,
+        }
+      : project.brief;
+    return {
+      id: project.linkedDeckId || deckIdFor(htmlPath),
+      name: project.title,
+      sourcePath: htmlPath,
+      model: activeCardModel(),
+      updatedAt: project.updatedAt,
+      slides,
+      timing,
+      brief: previewBrief,
+      ...(project.wikiId ? { wikiId: project.wikiId } : {}),
+      studio: {
+        studioId: project.id,
+        htmlPath,
+        syncedAt: new Date().toISOString(),
+      },
+    };
+  }
+}
+
+async function writePosterDataUrlAsset(
+  studioId: string,
+  srcOrId: string,
+  slotId: string,
+  posterDataUrl: string,
+): Promise<string | null> {
+  const match = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i.exec((posterDataUrl || '').trim());
+  if (!match) return null;
+  const buf = Buffer.from(match[2], 'base64');
+  if (buf.length === 0 || buf.length > 5 * 1024 * 1024) return null;
+  const ext = match[1].toLowerCase() === 'png' ? '.png' : match[1].toLowerCase() === 'webp' ? '.webp' : '.jpg';
+  const stem = path.basename(srcOrId || slotId, path.extname(srcOrId || '')).replace(/[^A-Za-z0-9_-]/g, '-');
+  const fileName = `${stem}-poster${ext}`;
+  const assetsDir = studioAssetsDir(studioId);
+  await mkdir(assetsDir, { recursive: true });
+  const outPath = path.join(assetsDir, fileName);
+  const tmpPath = `${outPath}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    await writeFile(tmpPath, buf);
+    await rename(tmpPath, outPath);
+  } catch (err) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  }
+  return `assets/${fileName}`;
+}
+
+async function readSidecarSlotEntries(
+  studioId: string,
+  slotIds: string[],
+): Promise<Record<string, unknown | null>> {
+  const result: Record<string, unknown | null> = {};
+  let parsed: Record<string, unknown> = {};
+  try {
+    const raw = await readFile(path.join(studioDeckDir(studioId), '.image-slots.state.json'), 'utf8');
+    const obj = JSON.parse(raw);
+    if (obj && typeof obj === 'object') parsed = obj as Record<string, unknown>;
+  } catch {}
+  for (const id of slotIds) {
+    result[id] = id in parsed ? JSON.parse(JSON.stringify(parsed[id])) : null;
+  }
+  return result;
+}
+
+async function applySidecarSlotEntries(
+  studioId: string,
+  entries: Record<string, unknown | null>,
+): Promise<void> {
+  const sidecarPath = path.join(studioDeckDir(studioId), '.image-slots.state.json');
+  let parsed: Record<string, unknown> = {};
+  try {
+    const raw = await readFile(sidecarPath, 'utf8');
+    const obj = JSON.parse(raw);
+    if (obj && typeof obj === 'object') parsed = obj as Record<string, unknown>;
+  } catch {}
+  let changed = false;
+  for (const [id, val] of Object.entries(entries)) {
+    if (val === null || val === undefined) {
+      if (id in parsed) {
+        delete parsed[id];
+        changed = true;
+      }
+    } else {
+      parsed[id] = val;
+      changed = true;
+    }
+  }
+  if (changed) {
+    await writeDeckSidecar(studioId, '.image-slots.state.json', JSON.stringify(parsed));
+  }
+}
+
+async function clearSidecarSlotDataUrl(studioId: string, slotId: string): Promise<void> {
+  const sidecarPath = path.join(studioDeckDir(studioId), '.image-slots.state.json');
+  try {
+    const raw = await readFile(sidecarPath, 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (slotId in parsed) {
+      delete parsed[slotId];
+      await writeDeckSidecar(studioId, '.image-slots.state.json', JSON.stringify(parsed));
+    }
+  } catch {}
+}
+
+// The Prep slide that held a Studio slide at the last sync. Matched by Studio slide id so a
+// reorder in Studio still finds the right hand-edited cards; decks synced before ids were
+// recorded fall back to the slide number.
+export function prepSlideFinder(prevDeck: Deck | null): (studioSlideId: string, idx: number) => DeckSlide | undefined {
+  if (!prevDeck) return () => undefined;
+  const ids = prevDeck.studio?.slideIds;
+  if (!ids || ids.length !== prevDeck.slides.length) return (_id, idx) => prevDeck.slides[idx];
+  const byId = new Map(ids.map((id, i) => [id, prevDeck.slides[i]]));
+  return (id) => byId.get(id);
+}
+
+async function imageSlotsSidecarHash(studioId: string): Promise<string> {
+  const sidecarPath = path.join(studioDeckDir(studioId), '.image-slots.state.json');
+  try {
+    const raw = await readFile(sidecarPath, 'utf8');
+    return createHash('sha1').update(raw).digest('hex').slice(0, 16);
+  } catch {
+    return createHash('sha1').update('').digest('hex').slice(0, 16);
+  }
+}
+
+function formatReadableBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.round(bytes || 0))} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export { extractRelativeLocalMediaPaths, normalizeSyncedMediaRelPath };
+
+async function collectExistingDeckMediaPaths(
+  deckRoot: string,
+  html: string,
+  sidecarRaw: string,
+  extraPaths: Array<string | undefined> = [],
+): Promise<string[]> {
+  const candidates = extractRelativeLocalMediaPaths(html, sidecarRaw, extraPaths);
+  const existing: string[] = [];
+  for (const rel of candidates) {
+    const segs = rel.split('/').filter(Boolean);
+    if (segs.length === 0) continue;
+    const src = safeResolveInside(deckRoot, segs.map(encodeURIComponent));
+    if (!src) continue;
+    const st = await stat(src).catch(() => null);
+    if (st && st.isFile()) {
+      existing.push(rel);
+    }
+  }
+  return existing;
+}
+
+async function hasAllSyncedStageMedia(syncedStageDir: string, mediaRelPaths: string[]): Promise<boolean> {
+  for (const rel of mediaRelPaths) {
+    const segs = rel.split('/').filter(Boolean);
+    if (segs.length === 0) continue;
+    const target = safeResolveInside(syncedStageDir, segs.map(encodeURIComponent));
+    if (!target) return false;
+    const st = await stat(target).catch(() => null);
+    if (!st || !st.isFile()) return false;
+  }
+  return true;
+}
+
+async function cloneOrCopyFile(
+  src: string,
+  dest: string,
+  cloneImpl: (srcPath: string, destPath: string) => Promise<void> = (s, d) =>
+    copyFile(s, d, fsConstants.COPYFILE_FICLONE),
+): Promise<void> {
+  await mkdir(path.dirname(dest), { recursive: true });
+  const tmp = `${dest}.${process.pid}-${randomUUID().slice(0, 8)}.tmp`;
+  try {
+    try {
+      await cloneImpl(src, tmp);
+    } catch {
+      await copyFile(src, tmp);
+    }
+    await rename(tmp, dest);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+async function pruneStaleSyncedStageFiles(
+  rootDir: string,
+  keepRelPaths: Set<string>,
+  currentRelDir = '',
+): Promise<boolean> {
+  const absDir = currentRelDir ? path.join(rootDir, currentRelDir) : rootDir;
+  const entries = await readdir(absDir, { withFileTypes: true }).catch(() => []);
+  let hasKeptEntry = false;
+  for (const entry of entries) {
+    const rel = currentRelDir ? `${currentRelDir}/${entry.name}` : entry.name;
+    const full = path.join(absDir, entry.name);
+    if (entry.isDirectory()) {
+      const childKept = await pruneStaleSyncedStageFiles(rootDir, keepRelPaths, rel);
+      if (childKept) {
+        hasKeptEntry = true;
+      } else {
+        await rm(full, { recursive: true, force: true }).catch(() => {});
+      }
+    } else if (keepRelPaths.has(rel)) {
+      hasKeptEntry = true;
+    } else {
+      await rm(full, { force: true }).catch(() => {});
+    }
+  }
+  return hasKeptEntry;
+}
+
+export async function snapshotSyncedStage(opts: {
+  deckRoot: string;
+  syncedStageDir: string;
+  htmlPath: string;
+  sidecarRaw: string;
+  mediaRelPaths: string[];
+  cloneImpl?: (srcPath: string, destPath: string) => Promise<void>;
+}): Promise<string[]> {
+  const { deckRoot, syncedStageDir, htmlPath, sidecarRaw, mediaRelPaths, cloneImpl } = opts;
+  await mkdir(syncedStageDir, { recursive: true });
+
+  const syncedHtmlPath = path.join(syncedStageDir, 'index.html');
+  const syncedSidecarPath = path.join(syncedStageDir, '.image-slots.state.json');
+
+  const htmlTmp = `${syncedHtmlPath}.${process.pid}-${randomUUID().slice(0, 8)}.tmp`;
+  try {
+    await copyFile(htmlPath, htmlTmp);
+    await rename(htmlTmp, syncedHtmlPath);
+  } catch (err) {
+    await rm(htmlTmp, { force: true }).catch(() => {});
+    throw err;
+  }
+
+  const sidecarTmp = `${syncedSidecarPath}.${process.pid}-${randomUUID().slice(0, 8)}.tmp`;
+  try {
+    await writeFile(sidecarTmp, sidecarRaw, 'utf8');
+    await rename(sidecarTmp, syncedSidecarPath);
+  } catch (err) {
+    await rm(sidecarTmp, { force: true }).catch(() => {});
+    throw err;
+  }
+
+  const resolvedStageRoot = path.resolve(syncedStageDir);
+  const snapshotted: string[] = [];
+
+  for (const rel of mediaRelPaths) {
+    const segs = rel.split('/').filter(Boolean);
+    if (segs.length === 0) continue;
+    const src = safeResolveInside(deckRoot, segs.map(encodeURIComponent));
+    if (!src) continue;
+    const srcStat = await stat(src).catch(() => null);
+    if (!srcStat || !srcStat.isFile()) continue;
+
+    const dest = path.resolve(resolvedStageRoot, ...segs);
+    if (!dest.startsWith(resolvedStageRoot + path.sep)) continue;
+
+    await cloneOrCopyFile(src, dest, cloneImpl);
+    snapshotted.push(rel);
+  }
+
+  const keep = new Set<string>(['index.html', '.image-slots.state.json', ...snapshotted]);
+  await pruneStaleSyncedStageFiles(syncedStageDir, keep);
+  return snapshotted;
+}
+
+// Builds the old-index -> new-index mapping whenever Studio slides were reordered, added, or removed
+// compared to the previous synced Prep deck, so historical rehearsal records remap to the right slides.
+export function studioSlideRenumbering(
+  prevDeck: Deck | null,
+  studioSlides: ReadonlyArray<{ id: string }>,
+): Record<number, number> | null {
+  if (!prevDeck) return null;
+  const findPrev = prepSlideFinder(prevDeck);
+  const to: Record<number, number> = {};
+  let changed = prevDeck.slides.length !== studioSlides.length;
+  studioSlides.forEach((s, idx) => {
+    const prev = findPrev(s.id, idx);
+    if (prev) {
+      const nextIndex = idx + 1;
+      to[prev.index] = nextIndex;
+      if (prev.index !== nextIndex) changed = true;
+    } else {
+      changed = true;
+    }
+  });
+  return changed ? to : null;
+}
+
+export function carryStudioTiming(
+  prevDeck: Deck | null,
+  studioSlides: ReadonlyArray<{ id: string }>,
+): DeckTiming | undefined {
+  if (!prevDeck?.timing) return undefined;
+  const findPrev = prepSlideFinder(prevDeck);
+  const to: Record<number, number> = {};
+  studioSlides.forEach((s, idx) => {
+    const prev = findPrev(s.id, idx);
+    if (prev) to[prev.index] = idx + 1;
+  });
+  return carryTiming(prevDeck.timing, to);
+}
+
+export function buildStudioTiming(
+  project: Pick<StudioProject, 'outline' | 'slides'>,
+  slides: DeckSlide[],
+  prevDeck?: Deck | null,
+): DeckTiming {
+  const explicitTalkSec = project.outline?.talkSec;
+  const visibleBudgetSum = project.slides.reduce((sum, s) => {
+    if (s.skip) return sum;
+    if (typeof s.budgetSec === 'number' && Number.isFinite(s.budgetSec) && s.budgetSec > 0) {
+      return sum + Math.max(5, Math.round(s.budgetSec / 5) * 5);
+    }
+    return sum;
+  }, 0);
+  const talkSec =
+    typeof explicitTalkSec === 'number' && Number.isFinite(explicitTalkSec) && explicitTalkSec > 0
+      ? Math.round(explicitTalkSec)
+      : visibleBudgetSum > 0
+        ? visibleBudgetSum
+        : 900;
+  const qaSec =
+    typeof project.outline?.qaSec === 'number' && Number.isFinite(project.outline.qaSec) && project.outline.qaSec >= 0
+      ? Math.round(project.outline.qaSec)
+      : 600;
+  const carriedTiming = prevDeck ? carryStudioTiming(prevDeck, project.slides) : undefined;
+  const timing = makeTiming(slides, talkSec, qaSec, carriedTiming, true);
+  // Apply Studio's explicit per-slide budgets if no rehearsal/lock overrode them
+  project.slides.forEach((s, idx) => {
+    const num = idx + 1;
+    if (
+      !s.skip &&
+      typeof s.budgetSec === 'number' &&
+      Number.isFinite(s.budgetSec) &&
+      s.budgetSec > 0 &&
+      timing.slides[num] &&
+      !timing.slides[num].locked
+    ) {
+      timing.slides[num].budgetSec = Math.max(5, Math.round(s.budgetSec / 5) * 5);
+    }
+  });
+  return timing;
+}
+
+const GC_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif', '.bmp']);
+
+/**
+ * Reclaims unreferenced image files under `deck/assets/` after uploads are removed or logos/slot images
+ * are replaced, while preserving everything referenced by current slides, revision history, sidecar,
+ * uploaded media libraries, design sources, template shell, or the active style scaffold.
+ */
+export async function gcUnreferencedProjectAssets(project: StudioProject): Promise<string[]> {
+  const assetsDir = studioAssetsDir(project.id);
+  if (!existsSync(assetsDir)) return [];
+
+  const referenced = new Set<string>();
+  const addRef = (raw?: string) => {
+    if (!raw) return;
+    const norm = normalizeSyncedMediaRelPath(raw);
+    if (norm) referenced.add(norm);
+  };
+
+  addRef(project.outline?.logoAsset);
+  for (const img of project.uploadedImages ?? []) addRef(img.assetRelPath);
+  for (const vid of project.uploadedVideos ?? []) {
+    addRef(vid.assetRelPath);
+    addRef(vid.posterRelPath);
+  }
+  for (const src of project.designSources ?? []) {
+    for (const asset of src.extractedAssets ?? []) addRef(asset);
+  }
+
+  const htmlChunks: string[] = [];
+  if (project.slides.length > 0) {
+    try {
+      const rendered = renderDeckHtmlFromProject(project);
+      if (rendered.fullHtml) htmlChunks.push(rendered.fullHtml);
+    } catch {
+      for (const s of project.slides) {
+        if (s.sectionHtml) htmlChunks.push(s.sectionHtml);
+      }
+    }
+  }
+  if (project.templateDraft?.shellHtml) {
+    htmlChunks.push(project.templateDraft.shellHtml);
+  }
+
+  const sidecarPayloads: string[] = [];
+  const liveSidecarRaw = await readFile(path.join(studioDeckDir(project.id), '.image-slots.state.json'), 'utf8').catch(
+    () => '',
+  );
+  if (liveSidecarRaw.trim()) sidecarPayloads.push(liveSidecarRaw);
+
+  for (const revList of Object.values(project.revisions ?? {})) {
+    for (const rev of revList) {
+      if (rev.sectionHtml) htmlChunks.push(rev.sectionHtml);
+      if (rev.slotSidecar && Object.keys(rev.slotSidecar).length > 0) {
+        sidecarPayloads.push(JSON.stringify(rev.slotSidecar));
+      }
+    }
+  }
+
+  for (const p of extractRelativeLocalMediaPaths(htmlChunks.join('\n'), '')) {
+    referenced.add(p);
+  }
+  for (const rawSc of sidecarPayloads) {
+    for (const p of extractRelativeLocalMediaPaths('', rawSc)) {
+      referenced.add(p);
+    }
+  }
+
+  const styleScaffoldFiles = new Set<string>();
+  if (project.outline?.styleId) {
+    try {
+      const scaffoldAssetsDir = path.join(styleDir(project.outline.styleId), 'assets');
+      const scaffoldEntries = await readdir(scaffoldAssetsDir).catch(() => [] as string[]);
+      for (const name of scaffoldEntries) styleScaffoldFiles.add(name);
+    } catch {
+      // ignore invalid style dir
+    }
+  }
+
+  const removed: string[] = [];
+  const entries = await readdir(assetsDir, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.name.startsWith('.')) continue;
+    const ext = path.extname(entry.name).toLowerCase();
+    if (!GC_IMAGE_EXTS.has(ext)) continue;
+    if (styleScaffoldFiles.has(entry.name)) continue;
+    const rel = `assets/${entry.name}`;
+    if (referenced.has(rel)) continue;
+    const resolved = safeResolveInside(assetsDir, [entry.name]);
+    if (!resolved) continue;
+    await rm(resolved, { force: true }).catch(() => {});
+    removed.push(rel);
+  }
+  return removed;
+}

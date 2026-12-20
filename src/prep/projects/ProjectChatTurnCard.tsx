@@ -1,0 +1,954 @@
+import {
+  RiArrowDownSLine,
+  RiArrowRightSLine,
+  RiArrowRightUpLine,
+  RiBrainLine,
+  RiErrorWarningLine,
+  RiFileTextLine,
+  RiHammerLine,
+  RiLoader4Line,
+  RiRefreshLine,
+  RiSearchLine,
+  RiStopCircleLine,
+} from '@remixicon/react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  WikiChatCitation,
+  WikiChatMessage,
+  WikiChatStep,
+  WikiPageContent,
+  WikiPageSlug,
+  WikiRawSource,
+  WikiRetrievalHit,
+} from '../../../electron/types';
+import {
+  formatDuration,
+  formatDurationSpaced,
+  formatShortClockTime,
+  formatTokens,
+} from '../studio/agentTimeline';
+import { ChatText, type ChatCitationToken } from '../studio/ChatText';
+import { ElapsedClock } from '../studio/ElapsedClock';
+
+const MAX_COLLAPSED_HITS = 4;
+
+type RuntimeDisclosure = 'collapsed' | 'summary' | 'detail';
+
+const PAGE_SLUG_SET = new Set<string>([
+  'stance-and-redlines',
+  'facts-and-metrics',
+  'product-and-tech',
+  'objections-and-comp',
+]);
+
+const PAGE_TITLE_TO_SLUG: Record<string, WikiPageSlug> = {
+  立场与底线红线: 'stance-and-redlines',
+  核心数据与事实: 'facts-and-metrics',
+  产品与技术架构: 'product-and-tech',
+  竞品与异议拆解: 'objections-and-comp',
+};
+
+const BOILERPLATE_THOUGHT_RE =
+  /^(?:output exceeds limits|tool output exceeded|the tool (?:output|result) (?:exceeds|was too large)|requires local file|truncated output|note:\s*output|system reminder|<system)/i;
+
+function cleanThoughtLine(line: string): string {
+  return line
+    .replace(/^#+\s*/, '')
+    .replace(/^[-*+•]\s+/, '')
+    .replace(/^\d+[.)]\s+/, '')
+    .replace(/^>\s*/, '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/__(.+?)__/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractReadableThoughtPreview(text: string, preferLatest: boolean): string {
+  const lines = text
+    .split('\n')
+    .map(cleanThoughtLine)
+    .filter((l) => l.length >= 2 && !BOILERPLATE_THOUGHT_RE.test(l));
+  if (lines.length === 0) return '';
+  const picked = preferLatest ? lines[lines.length - 1] : lines[0];
+  return picked.length > 72 ? `${picked.slice(0, 71)}…` : picked;
+}
+
+function formatEffortTag(effort?: string): string {
+  const e = (effort || '').trim().toLowerCase();
+  if (!e) return '';
+  if (e === 'minimal') return '极简';
+  if (e === 'low') return '低';
+  if (e === 'medium') return '中';
+  if (e === 'high') return '高';
+  if (e === 'xhigh' || e === 'max') return '极高';
+  return effort || '';
+}
+
+function hitToCitation(hit: WikiRetrievalHit): WikiChatCitation {
+  if (hit.kind === 'page') {
+    return {
+      kind: 'page',
+      label: hit.label,
+      slug: PAGE_SLUG_SET.has(hit.id) ? (hit.id as WikiPageSlug) : undefined,
+      snippet: hit.snippet,
+    };
+  }
+  if (hit.kind === 'raw') {
+    return {
+      kind: 'raw',
+      label: hit.label,
+      sourceId: hit.id,
+      snippet: hit.snippet,
+    };
+  }
+  if (hit.kind === 'qa') {
+    return {
+      kind: 'qa',
+      label: hit.label,
+      qaId: hit.id,
+      snippet: hit.snippet,
+    };
+  }
+  return {
+    kind: 'conflict',
+    label: hit.label,
+    conflictId: hit.id,
+    snippet: hit.snippet,
+  };
+}
+
+function formatHitCounts(hits: WikiRetrievalHit[]): string {
+  let pages = 0;
+  let raws = 0;
+  let qas = 0;
+  let conflicts = 0;
+  for (const h of hits) {
+    if (h.kind === 'page') pages += 1;
+    else if (h.kind === 'raw') raws += 1;
+    else if (h.kind === 'qa') qas += 1;
+    else if (h.kind === 'conflict') conflicts += 1;
+  }
+  const parts: string[] = [];
+  if (pages > 0) parts.push(`${pages} 页脉络`);
+  if (raws > 0) parts.push(`${raws} 份资料`);
+  if (qas > 0) parts.push(`${qas} 条真题`);
+  if (conflicts > 0) parts.push(`${conflicts} 处冲突`);
+  return parts.join(' · ');
+}
+
+function hitKindBadge(kind: WikiRetrievalHit['kind']): string {
+  if (kind === 'page') return '脉络';
+  if (kind === 'raw') return '资料';
+  if (kind === 'qa') return '真题';
+  return '冲突';
+}
+
+function parseToolStepLabel(step: Extract<WikiChatStep, { kind: 'tool' }>): {
+  verb: string;
+  target: string;
+} {
+  const raw = step.label.trim();
+  const sepIdx = raw.indexOf('：') >= 0 ? raw.indexOf('：') : raw.indexOf(':');
+  if (sepIdx > 0) {
+    const rawVerb = raw.slice(0, sepIdx).trim();
+    const target = raw.slice(sepIdx + 1).trim();
+    const compactVerb =
+      rawVerb === '查阅原始资料'
+        ? '查阅资料'
+        : rawVerb === '精读知识页'
+          ? '精读脉络'
+          : rawVerb;
+    return { verb: compactVerb, target };
+  }
+  return {
+    verb: step.name === 'read_raw_source' ? '查阅资料' : '精读脉络',
+    target: raw,
+  };
+}
+
+function resolveToolCitation(
+  step: Extract<WikiChatStep, { kind: 'tool' }>,
+  target: string,
+  allHits: WikiRetrievalHit[],
+  pages?: WikiPageContent[],
+  rawSources?: WikiRawSource[],
+): WikiChatCitation | null {
+  if (!target) return null;
+
+  if (step.name === 'read_wiki_page') {
+    if (target === 'qa-bank' || target === 'qa' || target.includes('真题')) {
+      return { kind: 'qa', label: target };
+    }
+    if (PAGE_SLUG_SET.has(target)) {
+      const matchedPage = pages?.find((p) => p.slug === target);
+      return {
+        kind: 'page',
+        slug: target as WikiPageSlug,
+        label: matchedPage?.title || target,
+      };
+    }
+    const mappedSlug = PAGE_TITLE_TO_SLUG[target];
+    if (mappedSlug) {
+      return { kind: 'page', slug: mappedSlug, label: target };
+    }
+    const byPage = pages?.find((p) => p.title === target || p.slug === target);
+    if (byPage) {
+      return { kind: 'page', slug: byPage.slug, label: byPage.title };
+    }
+    const byHit = allHits.find((h) => h.kind === 'page' && (h.label === target || h.id === target));
+    if (byHit) return hitToCitation(byHit);
+    return null;
+  }
+
+  // read_raw_source
+  const byRaw = rawSources?.find((r) => r.name === target || r.id === target);
+  if (byRaw) {
+    return { kind: 'raw', sourceId: byRaw.id, label: byRaw.name };
+  }
+  const byHit = allHits.find((h) => h.kind === 'raw' && (h.label === target || h.id === target));
+  if (byHit) return hitToCitation(byHit);
+  return null;
+}
+
+function joinChineseParts(parts: string[]): string {
+  if (parts.length <= 1) return parts[0] || '';
+  if (parts.length === 2) return `${parts[0]} 和 ${parts[1]}`;
+  return `${parts.slice(0, -1).join('、')} 和 ${parts[parts.length - 1]}`;
+}
+
+const TraceRetrievalRow = memo(function TraceRetrievalRow({
+  hits,
+  onNavigateCitation,
+}: {
+  hits: WikiRetrievalHit[];
+  onNavigateCitation: (citation: WikiChatCitation) => void;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const breakdown = useMemo(() => formatHitCounts(hits), [hits]);
+  const hasOverflow = hits.length > MAX_COLLAPSED_HITS;
+  const visibleHits = showAll || !hasOverflow ? hits : hits.slice(0, MAX_COLLAPSED_HITS);
+  const hiddenCount = hits.length - visibleHits.length;
+
+  return (
+    <div className="studio-rt-item">
+      <div className="studio-rt-row">
+        <span className="studio-rt-row__ico" aria-hidden="true">
+          <RiSearchLine size={13} />
+        </span>
+        <span className="studio-rt-row__text">
+          {hits.length > 0 ? `已检索 ${hits.length} 处来源` : '已完成项目检索（未命中特定片段）'}
+          {breakdown && <span className="studio-rt-row__sub"> · {breakdown}</span>}
+        </span>
+      </div>
+
+      {hits.length > 0 && (
+        <div className="wk-rt-chips">
+          {visibleHits.map((hit, idx) => (
+            <button
+              key={`${hit.kind}-${hit.id}-${idx}`}
+              type="button"
+              className={`wk-rt-chip wk-rt-chip--${hit.kind}`}
+              title={hit.snippet ? `${hit.label}\n${hit.snippet}` : `点击查看：${hit.label}`}
+              onClick={() => onNavigateCitation(hitToCitation(hit))}
+            >
+              <span className="wk-rt-chip__tag">{hitKindBadge(hit.kind)}</span>
+              <span className="wk-rt-chip__name">{hit.label}</span>
+              <RiArrowRightUpLine size={10} className="wk-rt-chip__arrow" aria-hidden="true" />
+            </button>
+          ))}
+          {hasOverflow && (
+            <button
+              type="button"
+              className="wk-rt-chip wk-rt-chip--more"
+              onClick={() => setShowAll((v) => !v)}
+            >
+              {showAll ? '收起' : `+${hiddenCount} 展开`}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+const TraceToolRow = memo(function TraceToolRow({
+  step,
+  citation,
+  onNavigateCitation,
+}: {
+  step: Extract<WikiChatStep, { kind: 'tool' }>;
+  citation: WikiChatCitation | null;
+  onNavigateCitation: (citation: WikiChatCitation) => void;
+}) {
+  const isRunning = step.status === 'running';
+  const isError = step.status === 'error';
+  const { verb, target } = useMemo(() => parseToolStepLabel(step), [step]);
+  const clickable = Boolean(citation && !isError);
+
+  const hasLiveStart = isRunning && typeof step.startedAt === 'number';
+  const finishedMs =
+    !isRunning &&
+    typeof step.startedAt === 'number' &&
+    typeof step.finishedAt === 'number' &&
+    step.finishedAt >= step.startedAt
+      ? step.finishedAt - step.startedAt
+      : null;
+
+  const labelText = target ? `${verb} ${target}` : verb;
+
+  const content = (
+    <>
+      <span
+        className={`studio-rt-row__ico ${
+          isError ? 'is-error' : isRunning ? 'is-accent' : ''
+        }`}
+        aria-hidden="true"
+      >
+        {isError ? (
+          <RiErrorWarningLine size={13} />
+        ) : isRunning ? (
+          <RiLoader4Line size={13} className="studio-spin" />
+        ) : (
+          <RiFileTextLine size={13} />
+        )}
+      </span>
+
+      <span
+        className={`studio-rt-row__text ${
+          isRunning ? 'studio-run-shimmer' : isError ? 'is-error' : ''
+        }`}
+      >
+        {labelText}
+        {step.detail && <span className="studio-rt-row__sub"> · {step.detail}</span>}
+      </span>
+
+      {hasLiveStart && (
+        <ElapsedClock
+          startedAtMs={step.startedAt!}
+          active={isRunning}
+          as="span"
+          className="studio-rt-row__time"
+        />
+      )}
+      {finishedMs !== null && finishedMs >= 1000 && (
+        <span className="studio-rt-row__time">{formatDuration(finishedMs)}</span>
+      )}
+
+      {clickable && (
+        <span className="studio-rt-row__chev" aria-hidden="true">
+          <RiArrowRightUpLine size={12} />
+        </span>
+      )}
+    </>
+  );
+
+  return (
+    <div className={`studio-rt-item ${isRunning ? 'is-live' : ''}`}>
+      {clickable && citation ? (
+        <button
+          type="button"
+          className="studio-rt-row is-interactive"
+          title={`点击跳转到「${citation.label}」${step.detail ? `（${step.detail}）` : ''}`}
+          onClick={() => onNavigateCitation(citation)}
+        >
+          {content}
+        </button>
+      ) : (
+        <div
+          className="studio-rt-row"
+          title={step.detail ? `${step.label} · ${step.detail}` : step.label}
+        >
+          {content}
+        </div>
+      )}
+    </div>
+  );
+});
+
+const TraceThinkingRow = memo(function TraceThinkingRow({
+  text,
+  done,
+  startedAt,
+  finishedAt,
+  liveTurn,
+}: {
+  text: string;
+  done?: boolean;
+  startedAt?: number;
+  finishedAt?: number;
+  liveTurn: boolean;
+}) {
+  const isLive = Boolean(liveTurn && !done);
+  const [open, setOpen] = useState(false);
+  const trimmed = text.trim();
+
+  const preview = useMemo(
+    () => (trimmed ? extractReadableThoughtPreview(trimmed, isLive) : ''),
+    [trimmed, isLive],
+  );
+
+  if (!trimmed) return null;
+
+  const hasLiveStart = isLive && typeof startedAt === 'number';
+  const finishedMs =
+    !isLive &&
+    typeof startedAt === 'number' &&
+    typeof finishedAt === 'number' &&
+    finishedAt >= startedAt
+      ? finishedAt - startedAt
+      : null;
+
+  return (
+    <div className={`studio-rt-item ${isLive ? 'is-live' : ''}`}>
+      <button
+        type="button"
+        className="studio-rt-row is-interactive"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className={`studio-rt-row__ico ${isLive ? 'is-accent' : ''}`} aria-hidden="true">
+          <RiBrainLine size={13} />
+        </span>
+
+        <span className={`studio-rt-row__text is-thought ${isLive ? 'studio-run-shimmer' : ''}`}>
+          {preview || (isLive ? '正在思考…' : '思考过程')}
+        </span>
+
+        {hasLiveStart && (
+          <ElapsedClock
+            startedAtMs={startedAt!}
+            active={isLive}
+            as="span"
+            className="studio-rt-row__time"
+          />
+        )}
+        {finishedMs !== null && finishedMs >= 1000 && (
+          <span className="studio-rt-row__time">{formatDuration(finishedMs)}</span>
+        )}
+
+        <span className={`studio-rt-row__chev ${open ? 'is-open' : ''}`} aria-hidden="true">
+          <RiArrowRightSLine size={13} />
+        </span>
+      </button>
+
+      {open && (
+        <div className="studio-rt-drawer studio-rt-drawer--thought" role="region" aria-label="深度思考内容">
+          {trimmed}
+        </div>
+      )}
+    </div>
+  );
+});
+
+export interface ProjectChatTurnCardProps {
+  message: WikiChatMessage;
+  running: boolean;
+  projectPages?: WikiPageContent[];
+  projectRawSources?: WikiRawSource[];
+  onNavigateCitation: (citation: WikiChatCitation) => void;
+  onRetry?: () => void;
+  onRegenerate?: () => void;
+}
+
+export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
+  message,
+  running,
+  projectPages,
+  projectRawSources,
+  onNavigateCitation,
+  onRetry,
+  onRegenerate,
+}: ProjectChatTurnCardProps) {
+  const live = Boolean(message.streaming || message.runStatus === 'running');
+  const isError = !live && message.runStatus === 'error';
+  const isStopped = !live && message.runStatus === 'stopped';
+
+  // Normalize steps (synthesize retrieval/thinking steps from flat fields for legacy turns)
+  const normalizedSteps = useMemo<WikiChatStep[]>(() => {
+    const raw = message.steps ?? [];
+    if (raw.length > 0) return raw;
+    const out: WikiChatStep[] = [];
+    if (message.retrievalHits && message.retrievalHits.length > 0) {
+      out.push({
+        id: `${message.id}-ret`,
+        kind: 'retrieval',
+        hits: message.retrievalHits,
+      });
+    }
+    if (message.thinking?.trim()) {
+      out.push({
+        id: `${message.id}-think`,
+        kind: 'thinking',
+        text: message.thinking,
+        done: !live,
+        startedAt: message.startedAt,
+        finishedAt: message.finishedAt,
+      });
+    }
+    return out;
+  }, [
+    live,
+    message.finishedAt,
+    message.id,
+    message.retrievalHits,
+    message.startedAt,
+    message.steps,
+    message.thinking,
+  ]);
+
+  const allHits = useMemo<WikiRetrievalHit[]>(() => {
+    if (message.retrievalHits && message.retrievalHits.length > 0) return message.retrievalHits;
+    const collected: WikiRetrievalHit[] = [];
+    for (const s of normalizedSteps) {
+      if (s.kind === 'retrieval') collected.push(...s.hits);
+    }
+    return collected;
+  }, [message.retrievalHits, normalizedSteps]);
+
+  const hasProcessTrace = normalizedSteps.length > 0 || isError;
+
+  // 3-stage T3 progressive disclosure (1:1 parity with PPT Studio AgentTurnView): collapsed → summary → detail
+  const [disclosure, setDisclosure] = useState<RuntimeDisclosure>(() =>
+    live || isError ? 'detail' : 'collapsed',
+  );
+  const [drawHairline] = useState<boolean>(() => live);
+  const wasLiveRef = useRef(live);
+  const feedScrollRef = useRef<HTMLDivElement>(null);
+  const feedStickToBottomRef = useRef(true);
+
+  useEffect(() => {
+    if (live && !wasLiveRef.current) {
+      feedStickToBottomRef.current = true;
+      setDisclosure('detail');
+    } else if (!live && wasLiveRef.current) {
+      setDisclosure(isError ? 'detail' : 'collapsed');
+    }
+    wasLiveRef.current = live;
+  }, [live, isError]);
+
+  const lastStepSig = useMemo(() => {
+    const tail = normalizedSteps[normalizedSteps.length - 1];
+    if (!tail) return '';
+    if (tail.kind === 'thinking') return `${tail.id}:${tail.text.length}:${tail.done ? 1 : 0}`;
+    if (tail.kind === 'tool') return `${tail.id}:${tail.status}:${tail.detail ?? ''}`;
+    return `${tail.id}:${tail.hits.length}`;
+  }, [normalizedSteps]);
+
+  useEffect(() => {
+    if (!live || disclosure !== 'detail' || !feedStickToBottomRef.current) return;
+    const el = feedScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [live, disclosure, normalizedSteps.length, lastStepSig]);
+
+  const startedAtMs = useMemo(() => {
+    if (typeof message.startedAt === 'number') return message.startedAt;
+    const parsed = Date.parse(message.createdAt);
+    return Number.isFinite(parsed) ? parsed : null;
+  }, [message.startedAt, message.createdAt]);
+
+  const totalDurationMs = useMemo(() => {
+    if (live) return null;
+    if (
+      typeof message.startedAt === 'number' &&
+      typeof message.finishedAt === 'number' &&
+      message.finishedAt >= message.startedAt
+    ) {
+      return message.finishedAt - message.startedAt;
+    }
+    return null;
+  }, [live, message.startedAt, message.finishedAt]);
+
+  const toolStepsCount = useMemo(
+    () => normalizedSteps.filter((s) => s.kind === 'tool').length,
+    [normalizedSteps],
+  );
+
+  const thinkingStepsCount = useMemo(
+    () => normalizedSteps.filter((s) => s.kind === 'thinking' && s.text.trim()).length,
+    [normalizedSteps],
+  );
+
+  const liveHeadline = useMemo(() => {
+    for (let i = normalizedSteps.length - 1; i >= 0; i -= 1) {
+      const s = normalizedSteps[i];
+      if (s.kind === 'tool' && s.status === 'running') {
+        const { target } = parseToolStepLabel(s);
+        if (s.name === 'read_raw_source') {
+          return target ? `正在查阅《${target}》…` : '正在查阅原始资料…';
+        }
+        return target ? `正在精读《${target}》…` : '正在精读项目脉络…';
+      }
+    }
+    for (let i = normalizedSteps.length - 1; i >= 0; i -= 1) {
+      const s = normalizedSteps[i];
+      if (s.kind === 'thinking' && !s.done) {
+        return '正在深度思考…';
+      }
+    }
+    if (message.text.trim()) {
+      return '正在组织回答…';
+    }
+    if (toolStepsCount > 0) {
+      return `已精读 ${toolStepsCount} 处资料 · 推演中…`;
+    }
+    if (allHits.length > 0) {
+      return `已查阅 ${allHits.length} 处来源 · 思考中…`;
+    }
+    return '正在查阅项目资料…';
+  }, [allHits.length, message.text, normalizedSteps, toolStepsCount]);
+
+  // T3-style clean header prefix (1:1 with Studio AgentTurnView)
+  const headerPrefix = useMemo(() => {
+    if (live) return liveHeadline;
+    if (isError) {
+      return totalDurationMs !== null
+        ? `执行中断 · ${formatDurationSpaced(totalDurationMs)}`
+        : '执行中断';
+    }
+    if (isStopped) {
+      return totalDurationMs !== null
+        ? `已停止 · ${formatDurationSpaced(totalDurationMs)}`
+        : '已停止执行';
+    }
+    return totalDurationMs !== null
+      ? `工作了 ${formatDurationSpaced(totalDurationMs)}`
+      : '已完成工作';
+  }, [isError, isStopped, live, liveHeadline, totalDurationMs]);
+
+  // Level-1 concise action summary ("已查阅 9 处来源、深读 8 次资料 和 完成 1 段思考")
+  const actionSummary = useMemo(() => {
+    const sourceCount = Math.max(allHits.length, message.citations?.length ?? 0);
+    const parts: string[] = [];
+    if (sourceCount > 0) parts.push(`已查阅 ${sourceCount} 处来源`);
+    if (toolStepsCount > 0) parts.push(`已精读 ${toolStepsCount} 次资料`);
+    if (thinkingStepsCount > 0) {
+      parts.push(thinkingStepsCount > 1 ? `已完成 ${thinkingStepsCount} 段深度推演` : '已完成深度推演');
+    }
+    return parts.length > 0 ? joinChineseParts(parts) : '查看查阅与推演过程';
+  }, [allHits.length, message.citations?.length, thinkingStepsCount, toolStepsCount]);
+
+  const wallClockLabel = useMemo(
+    () => formatShortClockTime(message.finishedAt ?? message.startedAt ?? message.createdAt),
+    [message.finishedAt, message.startedAt, message.createdAt],
+  );
+
+  const usageMeta = useMemo(() => {
+    const effortTag = formatEffortTag(message.thinkingEffort);
+    const modelBase = (message.modelLabel || '').trim();
+    const modelPart = modelBase && effortTag ? `${modelBase} · ${effortTag}` : modelBase;
+
+    let tokenPart = '';
+    if (message.usage && message.usage.totalTokens > 0) {
+      const { inputTokens, outputTokens, totalTokens } = message.usage;
+      const cached = message.usage.cachedInputTokens ?? 0;
+      const hitPct =
+        cached > 0 && inputTokens > 0
+          ? Math.min(100, Math.round((cached / inputTokens) * 100))
+          : 0;
+      tokenPart =
+        hitPct > 0
+          ? `输入 ${formatTokens(inputTokens)} · 输出 ${formatTokens(outputTokens)} · 缓存命中 ${formatTokens(cached)} (${hitPct}%)`
+          : `输入 ${formatTokens(inputTokens)} · 输出 ${formatTokens(outputTokens)} · 共 ${formatTokens(totalTokens)} tokens`;
+    }
+
+    const combined = [modelPart, tokenPart].filter(Boolean).join(' · ');
+    if (!combined) return null;
+    return { tooltip: combined, barText: combined };
+  }, [message.modelLabel, message.thinkingEffort, message.usage]);
+
+  const handleInlineCitation = useCallback(
+    (token: ChatCitationToken) => {
+      const matched = message.citations?.find((c) => {
+        if (c.kind !== token.kind) return false;
+        if (token.kind === 'page') return c.slug === token.id || c.label === token.id;
+        if (token.kind === 'raw') return c.sourceId === token.id || c.label === token.id;
+        if (token.kind === 'qa') return c.qaId === token.id || c.label === token.id;
+        return c.conflictId === token.id || c.label === token.id;
+      });
+      if (matched) {
+        onNavigateCitation(matched);
+        return;
+      }
+      if (token.kind === 'page') {
+        const resolvedSlug = PAGE_SLUG_SET.has(token.id)
+          ? (token.id as WikiPageSlug)
+          : PAGE_TITLE_TO_SLUG[token.id];
+        onNavigateCitation({
+          kind: 'page',
+          label: token.label ?? token.id,
+          slug: resolvedSlug,
+        });
+      } else if (token.kind === 'raw') {
+        onNavigateCitation({ kind: 'raw', label: token.label ?? token.id, sourceId: token.id });
+      } else if (token.kind === 'qa') {
+        onNavigateCitation({ kind: 'qa', label: token.label ?? token.id, qaId: token.id });
+      } else {
+        onNavigateCitation({ kind: 'conflict', label: token.label ?? token.id, conflictId: token.id });
+      }
+    },
+    [message.citations, onNavigateCitation],
+  );
+
+  // Zero-box boot state before any step or token arrives (1:1 with Studio AgentTurnView)
+  if (live && !hasProcessTrace && !message.text.trim()) {
+    return (
+      <div className="studio-run-boot" role="status" aria-live="polite">
+        <span className="studio-run-shimmer">正在查阅项目资料…</span>
+      </div>
+    );
+  }
+
+  const errorBannerText = (message.errorText || (isError ? message.text : '') || '').trim();
+  const anyToolRunning = normalizedSteps.some((s) => s.kind === 'tool' && s.status === 'running');
+  const openThinking = normalizedSteps.some((s) => s.kind === 'thinking' && !s.done);
+  const isHeadOpen = disclosure !== 'collapsed';
+  const hasExpandableDetail = normalizedSteps.length > 0;
+
+  const handleToggleHeader = () => {
+    setDisclosure((cur) => {
+      if (cur !== 'collapsed') return 'collapsed';
+      return live || !hasExpandableDetail ? 'detail' : 'summary';
+    });
+  };
+
+  const handleToggleDetail = () => {
+    setDisclosure((cur) => (cur === 'detail' ? 'summary' : 'detail'));
+  };
+
+  return (
+    <div className="studio-assistant-turn">
+      {hasProcessTrace && (
+        <div
+          className={`studio-rt ${live ? 'is-live' : ''} ${isError ? 'is-error' : ''}`}
+          data-run-status={live ? 'running' : isError ? 'error' : isStopped ? 'stopped' : 'done'}
+        >
+          {/* Level 0: Clean borderless header bar ("工作了 1 分 48 秒 › Antigravity   16:33") */}
+          <button
+            type="button"
+            className="studio-rt__head"
+            aria-expanded={isHeadOpen}
+            onClick={handleToggleHeader}
+          >
+            {live ? (
+              <RiLoader4Line size={13} className="studio-spin studio-rt__spin" />
+            ) : isError ? (
+              <RiErrorWarningLine size={13} className="studio-rt__err-ico" />
+            ) : null}
+
+            <span
+              className={`studio-rt__title ${live ? 'studio-run-shimmer' : isError ? 'is-error' : ''}`}
+              title={headerPrefix}
+            >
+              {headerPrefix}
+            </span>
+            {live && startedAtMs !== null && (
+              <span className="studio-rt__head-elapsed">
+                <ElapsedClock startedAtMs={startedAtMs} active={live} as="span" />
+              </span>
+            )}
+
+            <span className="studio-rt__head-chev" aria-hidden="true">
+              {isHeadOpen ? <RiArrowDownSLine size={14} /> : <RiArrowRightSLine size={14} />}
+            </span>
+
+            {message.engine === 'codex-cli' && (
+              <span className="studio-rt__engine" title="由本机 Codex CLI 引擎执行">
+                Codex
+              </span>
+            )}
+            {message.engine === 'claude-cli' && (
+              <span className="studio-rt__engine" title="由本机 Claude Code CLI 引擎执行">
+                Claude
+              </span>
+            )}
+            {message.engine === 'antigravity-cli' && (
+              <span className="studio-rt__engine" title="由本机 Antigravity CLI (ACP) 引擎执行">
+                Antigravity
+              </span>
+            )}
+
+            <span className="studio-rt__spacer" />
+
+            {!live && wallClockLabel && (
+              <span className="studio-rt__clock" title={usageMeta?.tooltip}>
+                {wallClockLabel}
+              </span>
+            )}
+          </button>
+
+          {/* Subtle full-width hairline separating header from summary/feed/reply */}
+          <div
+            className={`studio-run-hairline ${drawHairline ? 'studio-run-hairline-draw' : ''}`}
+          />
+
+          {/* Level 1: Usage Bar + Concise Action Summary Row */}
+          {isHeadOpen && (
+            <div className="studio-rt__body">
+              {!live && usageMeta && (
+                <div className="studio-rt__usage-bar" title={usageMeta.tooltip}>
+                  {usageMeta.barText}
+                </div>
+              )}
+
+              {hasExpandableDetail && (
+                <button
+                  type="button"
+                  className={`studio-rt__summary-row ${disclosure === 'detail' ? 'is-open' : ''}`}
+                  aria-expanded={disclosure === 'detail'}
+                  onClick={handleToggleDetail}
+                >
+                  <RiHammerLine size={13} className="studio-rt__summary-ico" />
+                  <span className="studio-rt__summary-text">{actionSummary}</span>
+                  <span
+                    className={`studio-rt-row__chev ${disclosure === 'detail' ? 'is-open' : ''}`}
+                    aria-hidden="true"
+                  >
+                    <RiArrowRightSLine size={13} />
+                  </span>
+                </button>
+              )}
+
+              {/* Level 2: Scrollable Flat Chronological Activity Feed */}
+              {disclosure === 'detail' &&
+                (normalizedSteps.length > 0 || (live && !anyToolRunning && !openThinking && !message.text.trim())) && (
+                  <div
+                    ref={feedScrollRef}
+                    className={`studio-rt__feed ${normalizedSteps.length > 6 ? 'is-scrollable' : ''}`}
+                    onScroll={(e) => {
+                      const el = e.currentTarget;
+                      feedStickToBottomRef.current =
+                        el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+                    }}
+                  >
+                    {normalizedSteps.map((step) => {
+                      if (step.kind === 'retrieval') {
+                        return (
+                          <TraceRetrievalRow
+                            key={step.id}
+                            hits={step.hits}
+                            onNavigateCitation={onNavigateCitation}
+                          />
+                        );
+                      }
+                      if (step.kind === 'thinking') {
+                        return (
+                          <TraceThinkingRow
+                            key={step.id}
+                            text={step.text}
+                            done={step.done}
+                            startedAt={step.startedAt}
+                            finishedAt={step.finishedAt}
+                            liveTurn={live}
+                          />
+                        );
+                      }
+                      const { target } = parseToolStepLabel(step);
+                      const citation = resolveToolCitation(
+                        step,
+                        target,
+                        allHits,
+                        projectPages,
+                        projectRawSources,
+                      );
+                      return (
+                        <TraceToolRow
+                          key={step.id}
+                          step={step}
+                          citation={citation}
+                          onNavigateCitation={onNavigateCitation}
+                        />
+                      );
+                    })}
+
+                    {live && !anyToolRunning && !openThinking && !message.text.trim() && (
+                      <div className="studio-rt-row">
+                        <span className="studio-rt-row__ico is-accent" aria-hidden="true">
+                          <RiBrainLine size={13} />
+                        </span>
+                        <span className="studio-rt-row__text studio-run-shimmer">
+                          正在整理要点与出处…
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+              {isError && (
+                <div className="studio-run-failure" role="alert">
+                  {errorBannerText && (
+                    <div className="studio-run-failure__msg">
+                      <RiErrorWarningLine size={13} />
+                      <span>{errorBannerText}</span>
+                    </div>
+                  )}
+                  {onRetry && !running && (
+                    <div className="studio-run-failure__actions">
+                      <button
+                        type="button"
+                        className="studio-run-failure__btn"
+                        onClick={onRetry}
+                      >
+                        <RiRefreshLine size={12} />
+                        <span>重试</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!hasProcessTrace && isError && (
+        <div className="studio-run-failure" role="alert">
+          <div className="studio-run-failure__msg">
+            <RiErrorWarningLine size={13} />
+            <span>{errorBannerText || '对话执行遇到异常'}</span>
+          </div>
+          {onRetry && !running && (
+            <div className="studio-run-failure__actions">
+              <button type="button" className="studio-run-failure__btn" onClick={onRetry}>
+                <RiRefreshLine size={12} />
+                <span>重试</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Clean borderless final Markdown answer (1:1 with Studio AgentTurnView) */}
+      {message.text.trim() && !isError && (
+        <div className="studio-assistant-answer">
+          <ChatText
+            text={message.text}
+            streaming={live}
+            citations={message.citations}
+            citationStyle="numeric"
+            onClickCitation={handleInlineCitation}
+          />
+        </div>
+      )}
+
+      {isStopped && (
+        <div className="studio-run-stopped">
+          <RiStopCircleLine size={13} />
+          <span>已停止生成</span>
+          {onRegenerate && !running && (
+            <>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                className="studio-run-stopped__regen"
+                onClick={onRegenerate}
+              >
+                重新生成
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});

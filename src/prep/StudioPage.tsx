@@ -1,0 +1,5194 @@
+import {
+  RiAddLine,
+  RiBookMarkedLine,
+  RiErrorWarningLine,
+  RiArrowDownLine,
+  RiArrowDownSLine,
+  RiArrowGoBackLine,
+  RiArrowGoForwardLine,
+  RiArrowLeftLine,
+  RiArrowRightSLine,
+  RiAttachment2,
+  RiChatNewLine,
+  RiCheckDoubleLine,
+  RiCheckLine,
+  RiCloseLine,
+  RiCropLine,
+  RiDeleteBinLine,
+  RiDownload2Line,
+  RiEqualizerLine,
+  RiEyeLine,
+  RiFileTextLine,
+  RiFilmLine,
+  RiHistoryLine,
+  RiHtml5Line,
+  RiImage2Line,
+  RiKey2Line,
+  RiLayoutMasonryLine,
+  RiLoader4Line,
+  RiMagicLine,
+  RiMoreFill,
+  RiPauseFill,
+  RiPictureInPicture2Line,
+  RiPlayFill,
+  RiSettings3Line,
+  RiShieldCheckLine,
+  RiSlideshowLine,
+  RiSparkling2Line,
+  RiUpload2Line,
+} from '@remixicon/react';
+import {
+  Alert,
+  App as AntApp,
+  Button,
+  Drawer,
+  Dropdown,
+  Input,
+  Modal,
+  Popconfirm,
+  Popover,
+  Space,
+  Switch,
+  Tag,
+  Tooltip,
+} from 'antd';
+import type { MenuProps } from 'antd';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import type {
+  ImageGenSettingsView,
+  LlmProfileView,
+  LlmSettingsView,
+  PptStyleId,
+  ScriptStyleSettings,
+  SettingsPatch,
+  SlideCards,
+  SlideRevisionMeta,
+  SlideScriptRevisionMeta,
+  SpeakingTone,
+  StudioAgentSettingsView,
+  StudioAnswerAskPayload,
+  StudioChatChannel,
+  StudioChatMessage,
+  StudioEditScope,
+  StudioGenerateScriptsOptions,
+  StudioHubAttachment,
+  StudioMessageAttachment,
+  StudioScriptRewriteAction,
+  StyleCatalog,
+  StudioOutline,
+  ShortcutBindings,
+  StudioRefTarget,
+  StudioSlide,
+  StudioState,
+  StudioSyncPreview,
+  TtsSettingsView,
+  WikiSummary,
+} from '../../electron/types';
+import { api } from '../api';
+import { copyTextToClipboard } from '../shared/clipboard';
+import { ProjectIcon } from './projects/ProjectIcon';
+import { SidebarIcon } from './SidebarIcon';
+import {
+  clearStudioProjectPersistence,
+  getSession,
+  isBoolean,
+  isNonEmptyString,
+  oneOf,
+  PERSIST_KEYS,
+  readLru,
+  SESSION_KEYS,
+  setSession,
+  usePersistedState,
+  writeLru,
+} from './statePersist';
+import { deriveActiveRunHeadline } from './studio/agentTimeline';
+import { ClarifyHotkeyContext } from './studio/AgentTurnView';
+import { ChatMessageRow } from './studio/ChatMessageRow';
+import { CheckPopover } from './studio/CheckPopover';
+import { ElapsedClock } from './studio/ElapsedClock';
+import { ImageCenterDrawerBody, type ImageCenterDrawerHandle } from './studio/ImageCenter';
+import { LayoutSwitcherPopover } from './studio/LayoutSwitcher';
+import { LivePrepAuraStage } from './studio/LivePrepAuraStage';
+import { OutlineEditor } from './studio/OutlineEditor';
+import {
+  issuesOf,
+  readGuestMessage,
+  sanitizeRect,
+  type CanvasCommand,
+  type LiveIssue,
+  type SelectedCanvasBlock,
+} from './studio/protocol';
+import { ScriptHistoryPanel } from './studio/ScriptHistoryPanel';
+import { ScriptStoryboardView, type ScriptStoryboardHandle } from './studio/ScriptStoryboardView';
+import { SlideInspectorPanel } from './studio/SlideInspectorPanel';
+import { StudioComposer, type StudioComposerHandle } from './studio/StudioComposer';
+import { StudioHub } from './studio/StudioHub';
+import {
+  extractVideoPosterAndMeta,
+  formatVideoDuration,
+  verifyAndCommitStagedVideo,
+} from './studio/videoPoster';
+import { TemplateSpecView } from './studio/TemplateSpecView';
+import { TimelineMinimap } from './studio/TimelineMinimap';
+import { TweaksPanel } from './studio/TweaksPanel';
+import { useStudioTheme, type StudioThemeState } from './studio/studioTheme';
+import { useStudioState } from './studio/useStudioState';
+import './studio/studio-tokens.css';
+import './studio.css';
+import './studio/studio-theme.css';
+import './shared/chat-shared.css';
+
+const STUDIO_CANVAS_ORIGIN = 'studio://project';
+const EMPTY_SLIDES: StudioSlide[] = [];
+const EMPTY_MESSAGES: StudioChatMessage[] = [];
+const EMPTY_REVISIONS: SlideRevisionMeta[] = [];
+const EMPTY_SCRIPT_REVISIONS: SlideScriptRevisionMeta[] = [];
+const MAX_DROPPED_IMAGE_BYTES = 10 * 1024 * 1024;
+const WORKBENCH_WIDTH_STORAGE_KEY = 'auro.studio.workbenchWidth';
+const WORKBENCH_DEFAULT_WIDTH = 368;
+const WORKBENCH_MIN_WIDTH = 320;
+const WORKBENCH_MAX_WIDTH = 560;
+const WORKBENCH_MIN_STAGE_WIDTH = 440;
+
+function clampWorkbenchWidth(raw: number, bodyWidth?: number): number {
+  const safeRaw = Number.isFinite(raw) ? raw : WORKBENCH_DEFAULT_WIDTH;
+  const maxByContainer =
+    typeof bodyWidth === 'number' && bodyWidth > 0
+      ? Math.max(
+          WORKBENCH_MIN_WIDTH,
+          Math.min(WORKBENCH_MAX_WIDTH, Math.floor(bodyWidth * 0.48), bodyWidth - WORKBENCH_MIN_STAGE_WIDTH),
+        )
+      : WORKBENCH_MAX_WIDTH;
+  return Math.max(WORKBENCH_MIN_WIDTH, Math.min(maxByContainer, Math.round(safeRaw)));
+}
+
+function readSavedWorkbenchWidth(): number {
+  try {
+    const raw = localStorage.getItem(WORKBENCH_WIDTH_STORAGE_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return clampWorkbenchWidth(parsed);
+      }
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+  return WORKBENCH_DEFAULT_WIDTH;
+}
+
+function clampSlideIndex(value: unknown, fallback: number, slideCount: number): number {
+  const maxIdx = Math.max(0, slideCount - 1);
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    return Math.max(0, Math.min(maxIdx, fallback));
+  }
+  return Math.max(0, Math.min(maxIdx, value));
+}
+
+function cleanRpcError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
+  return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+}
+
+export type StudioStep = 'outline' | 'slides' | 'script';
+export type StudioRightTab = 'chat' | 'inspector' | 'script-history';
+
+const STUDIO_STEPS = ['outline', 'slides', 'script'] as const satisfies readonly StudioStep[];
+const STUDIO_RIGHT_TABS = ['chat', 'inspector', 'script-history'] as const satisfies readonly StudioRightTab[];
+const STUDIO_EDIT_SCOPES = ['active-slide', 'all-slides'] as const satisfies readonly StudioEditScope[];
+const isStudioStep = oneOf(STUDIO_STEPS);
+const isStudioRightTab = oneOf(STUDIO_RIGHT_TABS);
+const isStudioEditScope = oneOf(STUDIO_EDIT_SCOPES);
+
+interface PersistedStudioProjectState {
+  activeSlideIndex: number;
+  step: StudioStep;
+}
+
+interface StudioProjectUiSession {
+  rightTab: StudioRightTab;
+  editScope: StudioEditScope;
+  scriptEditScope?: StudioEditScope;
+  expandedOutlineId: string | null;
+}
+
+function isPersistedStudioProjectState(v: unknown): v is PersistedStudioProjectState {
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    typeof (v as PersistedStudioProjectState).activeSlideIndex === 'number' &&
+    Number.isInteger((v as PersistedStudioProjectState).activeSlideIndex) &&
+    isStudioStep((v as PersistedStudioProjectState).step)
+  );
+}
+
+interface Props {
+  hasKey: boolean;
+  wikis?: WikiSummary[];
+  wikisLoaded?: boolean;
+  llmModel?: string;
+  llmSettings?: LlmSettingsView;
+  llmProfiles?: LlmProfileView[];
+  activeLlmProfileId?: string;
+  studioAgent?: StudioAgentSettingsView;
+  speechRate: number;
+  speakingTone?: SpeakingTone;
+  scriptStyle?: ScriptStyleSettings;
+  ttsSettings?: TtsSettingsView;
+  imageGen: ImageGenSettingsView;
+  shortcuts?: ShortcutBindings;
+  inShow?: boolean;
+  hubTrigger?: number;
+  openInWorkbench?: boolean;
+  openWorkbenchTrigger?: number;
+  launchRequest?: { projectId: string; seq: number } | null;
+  onConsumeLaunchRequest?(seq: number): void;
+  returnProject?: WikiSummary | null;
+  onReturnToProject?(): void;
+  onOpenTemplates?(): void;
+  onViewChange?(inWorkbench: boolean): void;
+  onCollapseMini?(): void;
+  onOpenSettings(): void;
+  onOpenTtsSettings?(): void;
+  onSyncedToPrep(deckId: string): void;
+}
+
+// Sentence frames for the empty chat: clicking one fills the composer (never sends) and selects
+// the first "…" so the user types straight over it.
+const COMPOSER_STARTERS: Array<{ label: string; text: string }> = [
+  {
+    label: '主题 · 听众 · 时长',
+    text: '帮我规划一份《…》汇报 PPT，听众是…，讲演约 15 分钟、答辩 10 分钟。',
+  },
+  {
+    label: '按已导入的资料出大纲',
+    text: '根据我导入的参考资料，梳理一份约 12 页的方案汇报大纲，重点突出…。',
+  },
+  {
+    label: '强调指标与落地路线',
+    text: '汇报主题是…，请重点讲清业务痛点、量化收益指标和分阶段落地路线，约 12 页。',
+  },
+];
+
+function visibleNumberToSlideIndex(slides: StudioSlide[], visibleOneBased: number): number {
+  if (visibleOneBased <= 0) return 0;
+  let count = 0;
+  for (let i = 0; i < slides.length; i++) {
+    if (!slides[i].skip) {
+      count += 1;
+      if (count === visibleOneBased) return i;
+    }
+  }
+  return Math.max(0, Math.min(slides.length - 1, visibleOneBased - 1));
+}
+
+function formatBriefChars(chars: number): string {
+  if (chars >= 10000) return `${(chars / 10000).toFixed(1)} 万字`;
+  if (chars >= 1000) return `${(chars / 1000).toFixed(1)}k 字`;
+  return `${chars} 字`;
+}
+
+export function StudioPage(props: Props) {
+  const { studio, error, retry } = useStudioState();
+  if (error && !studio) {
+    return (
+      <div className="studio-loading">
+        <span>打开 PPT 创作坊失败：{error}</span>
+        <Button size="small" type="primary" onClick={retry} style={{ marginLeft: 12 }}>
+          重试
+        </Button>
+      </div>
+    );
+  }
+  if (!studio) return <div className="studio-loading">正在打开 PPT 创作坊…</div>;
+  return <StudioPageInner studio={studio} {...props} />;
+}
+
+function StudioPageInner({
+  studio,
+  hubTrigger,
+  openInWorkbench,
+  openWorkbenchTrigger = 0,
+  launchRequest = null,
+  onConsumeLaunchRequest,
+  returnProject,
+  onReturnToProject,
+  onOpenTemplates,
+  onViewChange,
+  ...rest
+}: Props & { studio: StudioState }) {
+  const studioTheme = useStudioTheme();
+  const [preferredStyle, setPreferredStyle] = usePersistedState<PptStyleId>(
+    PERSIST_KEYS.studioPreferredStyle,
+    'cobalt-white',
+    { validate: isNonEmptyString },
+  );
+  const [view, setView] = useState<'hub' | 'workbench'>(() =>
+    studio.running || openInWorkbench || Boolean(launchRequest) ? 'workbench' : 'hub',
+  );
+  const [pendingLaunch, setPendingLaunch] = useState<{ projectId: string; key: string } | null>(() =>
+    launchRequest ? { projectId: launchRequest.projectId, key: `ext:${launchRequest.seq}` } : null,
+  );
+  const localLaunchSeqRef = useRef(0);
+  const consumedExternalSeqRef = useRef(0);
+  const handledLaunchKeysRef = useRef<Set<string>>(new Set());
+
+  const consumePendingLaunch = useCallback((key: string) => {
+    handledLaunchKeysRef.current.add(key);
+    setPendingLaunch((cur) => (cur?.key === key ? null : cur));
+  }, []);
+
+  // Heal stale/deleted custom style once style catalogs have hydrated
+  useEffect(() => {
+    if (studio.catalogs.length === 0) return;
+    if (!studio.catalogs.some((c) => c.id === preferredStyle)) {
+      setPreferredStyle(studio.catalogs[0].id);
+    }
+  }, [studio.catalogs, preferredStyle, setPreferredStyle]);
+
+  const prevHubTrigger = useRef(hubTrigger);
+  useEffect(() => {
+    if (hubTrigger !== prevHubTrigger.current) {
+      prevHubTrigger.current = hubTrigger;
+      setPendingLaunch(null);
+      setView('hub');
+    }
+  }, [hubTrigger]);
+
+  const prevWorkbenchTrigger = useRef(openWorkbenchTrigger);
+  useEffect(() => {
+    if (openWorkbenchTrigger !== prevWorkbenchTrigger.current) {
+      prevWorkbenchTrigger.current = openWorkbenchTrigger;
+      setPendingLaunch(null);
+      setView('workbench');
+    }
+  }, [openWorkbenchTrigger]);
+
+  useEffect(() => {
+    if (!launchRequest || launchRequest.seq === consumedExternalSeqRef.current) return;
+    consumedExternalSeqRef.current = launchRequest.seq;
+    const tokenKey = `ext:${launchRequest.seq}`;
+    onConsumeLaunchRequest?.(launchRequest.seq);
+    if (!handledLaunchKeysRef.current.has(tokenKey)) {
+      setPendingLaunch({ projectId: launchRequest.projectId, key: tokenKey });
+    }
+    setView('workbench');
+  }, [launchRequest, onConsumeLaunchRequest]);
+
+  useEffect(() => {
+    onViewChange?.(view === 'workbench');
+  }, [view, onViewChange]);
+
+  const activeLaunchKey =
+    pendingLaunch && studio.project?.id === pendingLaunch.projectId ? pendingLaunch.key : null;
+
+  return view === 'hub' ? (
+    <StudioHub
+      projects={studio.projects}
+      catalogs={studio.catalogs}
+      wikis={rest.wikis}
+      wikisLoaded={rest.wikisLoaded}
+      preferredStyle={preferredStyle}
+      hasKey={rest.hasKey}
+      llmModel={rest.llmModel}
+      llmSettings={rest.llmSettings}
+      llmProfiles={rest.llmProfiles}
+      activeLlmProfileId={rest.activeLlmProfileId}
+      studioAgent={rest.studioAgent}
+      inShow={rest.inShow}
+      running={studio.running}
+      runningTitle={studio.project?.title}
+      studioTheme={studioTheme}
+      onPreferredStyleChange={setPreferredStyle}
+      onCollapseMini={rest.onCollapseMini}
+      onOpenSettings={rest.onOpenSettings}
+      onOpenTemplates={onOpenTemplates}
+      onStartedFromHub={(projectId) => {
+        const key = `hub:${++localLaunchSeqRef.current}`;
+        setPendingLaunch({ projectId, key });
+        setView('workbench');
+      }}
+      onOpenProject={async (id) => {
+        setPendingLaunch(null);
+        await api.studioOpenProject(id);
+        setView('workbench');
+      }}
+      onResumeRunning={() => {
+        setPendingLaunch(null);
+        setView('workbench');
+      }}
+    />
+  ) : (
+    <StudioWorkspace
+      key={studio.project?.id ?? 'empty'}
+      studio={studio}
+      preferredStyle={preferredStyle}
+      launchTokenKey={activeLaunchKey}
+      onConsumeLaunchToken={consumePendingLaunch}
+      studioTheme={studioTheme}
+      returnProject={returnProject}
+      onPreferredStyleChange={setPreferredStyle}
+      onOpenTemplates={onOpenTemplates}
+      onBackToHub={() => {
+        setPendingLaunch(null);
+        if (studio.project?.kind === 'template' && onOpenTemplates) {
+          onOpenTemplates();
+          return;
+        }
+        if (onReturnToProject) onReturnToProject();
+        else setView('hub');
+      }}
+      {...rest}
+    />
+  );
+}
+
+function StudioWorkspace({
+  studio,
+  preferredStyle,
+  launchTokenKey,
+  onConsumeLaunchToken,
+  studioTheme,
+  returnProject,
+  onPreferredStyleChange: setPreferredStyle,
+  onOpenTemplates,
+  onBackToHub,
+  hasKey,
+  wikis = [],
+  llmModel,
+  llmSettings,
+  llmProfiles,
+  activeLlmProfileId,
+  studioAgent,
+  speechRate,
+  speakingTone,
+  scriptStyle,
+  ttsSettings,
+  imageGen,
+  shortcuts,
+  inShow,
+  onCollapseMini,
+  onOpenSettings,
+  onOpenTtsSettings,
+  onSyncedToPrep,
+}: Omit<Props, 'hubTrigger' | 'openInWorkbench' | 'launchRequest' | 'onConsumeLaunchRequest' | 'onReturnToProject'> & {
+  studio: StudioState;
+  preferredStyle: PptStyleId;
+  launchTokenKey: string | null;
+  onConsumeLaunchToken(key: string): void;
+  studioTheme: StudioThemeState;
+  onPreferredStyleChange(next: PptStyleId): void;
+  onBackToHub(): void;
+}) {
+  const { message, modal } = AntApp.useApp();
+  const { project, catalogs, running, canInterject, progress, activeTurn, activeTurnChannel, deckUrl, slots } = studio;
+  const isTemplateProject = project?.kind === 'template';
+
+  const initialSavedProjectState = useMemo(
+    () =>
+      project?.id
+        ? readLru<PersistedStudioProjectState>(
+            PERSIST_KEYS.studioProjectState,
+            project.id,
+            isPersistedStudioProjectState,
+          )
+        : undefined,
+    // StudioWorkspace is keyed by project?.id, so read once on mount for this project
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [project?.id],
+  );
+
+  const projectUiSessionKey = project?.id
+    ? `${SESSION_KEYS.studioProjectUiPrefix}:${project.id}`
+    : null;
+  const initialProjectUi = useMemo(
+    () =>
+      projectUiSessionKey
+        ? getSession<Partial<StudioProjectUiSession> | null>(projectUiSessionKey, null)
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projectUiSessionKey],
+  );
+
+  const [step, setStep] = useState<StudioStep>(() => {
+    const hasSlidesInit = Boolean(project && project.slides.length > 0 && deckUrl);
+    const hasOutlineInit = Boolean(project?.outline && project.outline.slides.length > 0);
+    const isTplInit = project?.kind === 'template';
+    if (launchTokenKey !== null) {
+      return 'slides';
+    }
+    if (running) {
+      if (
+        !isTplInit &&
+        hasSlidesInit &&
+        (activeTurnChannel === 'script' || progress?.stage === 'scripts')
+      ) {
+        return 'script';
+      }
+      return 'slides';
+    }
+    const savedStep = initialSavedProjectState?.step;
+    if (savedStep === 'script' && hasSlidesInit && !isTplInit) return 'script';
+    if (savedStep === 'slides' && hasSlidesInit) return 'slides';
+    if (savedStep === 'outline' && (hasOutlineInit || !hasSlidesInit)) return 'outline';
+    if (project && project.slides.length > 0) {
+      return 'slides';
+    }
+    return 'outline';
+  });
+  const stepRef = useRef<StudioStep>(step);
+  stepRef.current = step;
+  const chatChannel: StudioChatChannel = !isTemplateProject && step === 'script' ? 'script' : 'deck';
+  const chatChannelRef = useRef<StudioChatChannel>(chatChannel);
+  chatChannelRef.current = chatChannel;
+  const [rightTab, setRightTab] = useState<StudioRightTab>(() =>
+    isStudioRightTab(initialProjectUi?.rightTab) ? initialProjectUi.rightTab : 'chat',
+  );
+  const [workbenchCollapsed, setWorkbenchCollapsed] = usePersistedState<boolean>(
+    PERSIST_KEYS.studioWorkbenchCollapsed,
+    false,
+    { validate: isBoolean },
+  );
+  const [workbenchWidth, setWorkbenchWidth] = useState<number>(readSavedWorkbenchWidth);
+  const [resizingWorkbench, setResizingWorkbench] = useState(false);
+  const workbenchWidthRef = useRef(workbenchWidth);
+  workbenchWidthRef.current = workbenchWidth;
+  const studioBodyRef = useRef<HTMLDivElement>(null);
+  const resizeDragRef = useRef<{ startX: number; startWidth: number; pointerId: number } | null>(null);
+  const [purePreview, setPurePreview] = useState(false);
+
+  // Re-clamp dragged workbench width whenever the Studio body resizes so the main stage always keeps breathing room
+  useEffect(() => {
+    const el = studioBodyRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (typeof w === 'number' && w > 0) {
+        setWorkbenchWidth((cur) => {
+          const clamped = clampWorkbenchWidth(cur, w);
+          return clamped === cur ? cur : clamped;
+        });
+      }
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  const handleWorkbenchResizePointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    resizeDragRef.current = {
+      startX: e.clientX,
+      startWidth: workbenchWidthRef.current,
+      pointerId: e.pointerId,
+    };
+    setResizingWorkbench(true);
+  }, []);
+
+  const handleWorkbenchResizePointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = resizeDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const bodyWidth = studioBodyRef.current?.clientWidth;
+    const next = clampWorkbenchWidth(drag.startWidth + (drag.startX - e.clientX), bodyWidth);
+    setWorkbenchWidth(next);
+  }, []);
+
+  const finishWorkbenchResize = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = resizeDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    resizeDragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    setResizingWorkbench(false);
+    try {
+      localStorage.setItem(WORKBENCH_WIDTH_STORAGE_KEY, String(workbenchWidthRef.current));
+    } catch {
+      /* ignore storage errors */
+    }
+  }, []);
+
+  const handleResetWorkbenchWidth = useCallback(() => {
+    const bodyWidth = studioBodyRef.current?.clientWidth;
+    const next = clampWorkbenchWidth(WORKBENCH_DEFAULT_WIDTH, bodyWidth);
+    setWorkbenchWidth(next);
+    try {
+      localStorage.setItem(WORKBENCH_WIDTH_STORAGE_KEY, String(next));
+    } catch {
+      /* ignore storage errors */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (launchTokenKey !== null) {
+      setStep('slides');
+      setWorkbenchCollapsed(false);
+      setRightTab('chat');
+      onConsumeLaunchToken(launchTokenKey);
+    }
+  }, [launchTokenKey, onConsumeLaunchToken, setWorkbenchCollapsed]);
+
+  const [workbenchDragging, setWorkbenchDragging] = useState(false);
+  const workbenchDragDepthRef = useRef(0);
+  const clearWorkbenchDrag = useCallback(() => {
+    workbenchDragDepthRef.current = 0;
+    setWorkbenchDragging(false);
+  }, []);
+  useEffect(() => {
+    window.addEventListener('drop', clearWorkbenchDrag, true);
+    window.addEventListener('dragend', clearWorkbenchDrag, true);
+    window.addEventListener('blur', clearWorkbenchDrag);
+    return () => {
+      window.removeEventListener('drop', clearWorkbenchDrag, true);
+      window.removeEventListener('dragend', clearWorkbenchDrag, true);
+      window.removeEventListener('blur', clearWorkbenchDrag);
+    };
+  }, [clearWorkbenchDrag]);
+  const [bgDraft, setBgDraft] = useState(() => project?.brief.background ?? '');
+  const bgDraftRef = useRef(bgDraft);
+  const bgServerRef = useRef(project?.brief.background ?? '');
+  const bgDirtyRef = useRef(false);
+  const bgProjectIdRef = useRef<string | null>(project?.id ?? null);
+  bgDraftRef.current = bgDraft;
+
+  const [activeSlideIndex, setActiveSlideIndex] = useState(() =>
+    clampSlideIndex(initialSavedProjectState?.activeSlideIndex, 0, project?.slides.length ?? 0),
+  );
+  const [selectedBlock, setSelectedBlock] = useState<SelectedCanvasBlock | null>(null);
+  const selectedBlockRef = useRef(selectedBlock);
+  selectedBlockRef.current = selectedBlock;
+  const [liveSlideIssues, setLiveSlideIssues] = useState<LiveIssue[]>([]);
+
+  // Keep activeSlideIndex within bounds whenever slide count shrinks
+  const slideCount = project?.slides.length ?? 0;
+  useEffect(() => {
+    setActiveSlideIndex((cur) => {
+      const maxIdx = Math.max(0, slideCount - 1);
+      return cur > maxIdx ? maxIdx : cur;
+    });
+  }, [slideCount]);
+
+  // Persist per-project active slide & step (Tier 1 bounded LRU)
+  useEffect(() => {
+    if (!project?.id) return;
+    writeLru<PersistedStudioProjectState>(PERSIST_KEYS.studioProjectState, project.id, {
+      activeSlideIndex,
+      step,
+    });
+  }, [project?.id, activeSlideIndex, step]);
+
+  const [refTargetByChannel, setRefTargetByChannel] = useState<Record<StudioChatChannel, StudioRefTarget | null>>({
+    deck: null,
+    script: null,
+  });
+  const refTarget = refTargetByChannel[chatChannel];
+  const refTargetRef = useRef(refTarget);
+  refTargetRef.current = refTarget;
+  const setRefTarget = useCallback(
+    (next: StudioRefTarget | null, targetChannel?: StudioChatChannel) => {
+      const ch = targetChannel ?? chatChannelRef.current;
+      setRefTargetByChannel((prev) => (prev[ch] === next ? prev : { ...prev, [ch]: next }));
+    },
+    [],
+  );
+  const [editScopeByChannel, setEditScopeByChannel] = useState<Record<StudioChatChannel, StudioEditScope>>(() => ({
+    deck: isStudioEditScope(initialProjectUi?.editScope) ? initialProjectUi.editScope : 'active-slide',
+    script: isStudioEditScope(initialProjectUi?.scriptEditScope) ? initialProjectUi.scriptEditScope : 'active-slide',
+  }));
+  const editScope = editScopeByChannel[chatChannel];
+  const editScopeRef = useRef<StudioEditScope>(editScope);
+  editScopeRef.current = editScope;
+  const setEditScope = useCallback(
+    (
+      next: StudioEditScope | ((prev: StudioEditScope) => StudioEditScope),
+      targetChannel?: StudioChatChannel,
+    ) => {
+      const ch = targetChannel ?? chatChannelRef.current;
+      setEditScopeByChannel((prev) => {
+        const resolved = typeof next === 'function' ? next(prev[ch]) : next;
+        return prev[ch] === resolved ? prev : { ...prev, [ch]: resolved };
+      });
+    },
+    [],
+  );
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const editingMessageIdRef = useRef(editingMessageId);
+  editingMessageIdRef.current = editingMessageId;
+  const [editingMessageAttachments, setEditingMessageAttachments] = useState<StudioMessageAttachment[] | null>(null);
+  const editingMessageAttachmentsRef = useRef<StudioMessageAttachment[] | null>(editingMessageAttachments);
+  editingMessageAttachmentsRef.current = editingMessageAttachments;
+  const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [isAtBottom, setIsAtBottom] = useState(true);
+  const sendingChatRef = useRef(false);
+  const interjectingRef = useRef(false);
+  const syncingRef = useRef(false);
+  const exportingRef = useRef(false);
+
+  // Stop-landed click guard (500ms) + pending stop timeout (10000ms)
+  const [stopPhase, setStopPhase] = useState<'idle' | 'pending' | 'timedOut' | 'landed'>('idle');
+  const stopPhaseRef = useRef(stopPhase);
+  stopPhaseRef.current = stopPhase;
+  const stopPendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopLandedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevRunningForStopRef = useRef(running);
+
+  useEffect(() => {
+    const wasRunning = prevRunningForStopRef.current;
+    prevRunningForStopRef.current = running;
+    if (running) {
+      if (stopLandedTimerRef.current) {
+        clearTimeout(stopLandedTimerRef.current);
+        stopLandedTimerRef.current = null;
+      }
+      if (stopPhaseRef.current === 'landed') {
+        setStopPhase('idle');
+      }
+      return;
+    }
+    if (wasRunning && !running) {
+      if (stopPendingTimerRef.current) {
+        clearTimeout(stopPendingTimerRef.current);
+        stopPendingTimerRef.current = null;
+      }
+      if (stopPhaseRef.current === 'pending' || stopPhaseRef.current === 'timedOut') {
+        setStopPhase('landed');
+        if (stopLandedTimerRef.current) clearTimeout(stopLandedTimerRef.current);
+        stopLandedTimerRef.current = setTimeout(() => {
+          stopLandedTimerRef.current = null;
+          setStopPhase('idle');
+        }, 500);
+      } else {
+        setStopPhase('idle');
+      }
+    }
+  }, [running]);
+
+  useEffect(
+    () => () => {
+      if (stopPendingTimerRef.current) clearTimeout(stopPendingTimerRef.current);
+      if (stopLandedTimerRef.current) clearTimeout(stopLandedTimerRef.current);
+    },
+    [],
+  );
+
+  const requestStudioStop = useCallback(() => {
+    if (!running || stopPhaseRef.current === 'pending') return;
+    setStopPhase('pending');
+    if (stopPendingTimerRef.current) clearTimeout(stopPendingTimerRef.current);
+    stopPendingTimerRef.current = setTimeout(() => {
+      stopPendingTimerRef.current = null;
+      if (stopPhaseRef.current === 'pending') {
+        setStopPhase('timedOut');
+      }
+    }, 10000);
+    void api.studioStop();
+  }, [running]);
+
+  // Global Escape hotkey to stop an active run from anywhere outside overlays/inputs/IME/canvas editing
+  useEffect(() => {
+    if (!running) return;
+    const onEscStop = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      if (
+        document.querySelector(
+          '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden)',
+        )
+      ) {
+        return;
+      }
+      const visiblePopups = document.querySelectorAll(
+        '.ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden), [role="listbox"]',
+      );
+      for (let i = 0; i < visiblePopups.length; i += 1) {
+        if (visiblePopups[i].getClientRects().length > 0) return;
+      }
+      const isFormOrEditable = (el: HTMLElement | null) => {
+        if (!el) return false;
+        if (el.isContentEditable) return true;
+        const tag = el.tagName;
+        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      };
+      if (
+        isFormOrEditable(e.target as HTMLElement | null) ||
+        isFormOrEditable(document.activeElement as HTMLElement | null)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      requestStudioStop();
+    };
+    window.addEventListener('keydown', onEscStop);
+    return () => window.removeEventListener('keydown', onEscStop);
+  }, [running, requestStudioStop]);
+
+  const [expandedOutlineId, setExpandedOutlineId] = useState<string | null>(() => {
+    const savedId = initialProjectUi?.expandedOutlineId;
+    if (savedId && project?.outline?.slides.some((s) => s.id === savedId)) {
+      return savedId;
+    }
+    return project?.outline?.slides[0]?.id ?? null;
+  });
+  const outlineAutoExpandedRef = useRef(Boolean(expandedOutlineId));
+
+  // Persist per-project Tier 2 session UI state across tab/project switches
+  useEffect(() => {
+    if (!projectUiSessionKey) return;
+    setSession<StudioProjectUiSession>(projectUiSessionKey, {
+      rightTab,
+      editScope: editScopeByChannel.deck,
+      scriptEditScope: editScopeByChannel.script,
+      expandedOutlineId,
+    });
+  }, [projectUiSessionKey, rightTab, editScopeByChannel.deck, editScopeByChannel.script, expandedOutlineId]);
+  const [outlineDraft, setOutlineDraft] = useState<StudioOutline | null>(() =>
+    project?.outline ? (JSON.parse(JSON.stringify(project.outline)) as StudioOutline) : null,
+  );
+
+  const [tweaksOpen, setTweaksOpen] = useState(false);
+  const [layoutPickerOpen, setLayoutPickerOpen] = useState(false);
+  const [checkOpen, setCheckOpen] = useState(false);
+  const [checkingLayout, setCheckingLayout] = useState(false);
+  const checkingLayoutRef = useRef(false);
+  const [imagesOpen, setImagesOpen] = useState(false);
+
+  const [syncPreview, setSyncPreview] = useState<StudioSyncPreview | null>(null);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [publishingTemplate, setPublishingTemplate] = useState(false);
+
+  const handlePublishTemplate = useCallback(async () => {
+    if (!project || project.kind !== 'template' || publishingTemplate || running) return;
+    setPublishingTemplate(true);
+    try {
+      await api.studioPublishTemplate(project.id);
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    } finally {
+      setPublishingTemplate(false);
+    }
+  }, [project, publishingTemplate, running, message]);
+
+  const [reloadSeq, setReloadSeq] = useState(0);
+
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const iframeWrapRef = useRef<HTMLDivElement>(null);
+  const floatBarRef = useRef<HTMLDivElement>(null);
+  const streamRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const scrollPosByChannelRef = useRef<Record<StudioChatChannel, { top: number; atBottom: boolean } | null>>({
+    deck: null,
+    script: null,
+  });
+  const programmaticScrollRef = useRef(false);
+  const programmaticScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reframeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chatEndRef = useRef<HTMLDivElement>(null);
+  const composerHandleRef = useRef<StudioComposerHandle>(null);
+  const storyboardHandleRef = useRef<ScriptStoryboardHandle>(null);
+  const imageCenterHandleRef = useRef<ImageCenterDrawerHandle>(null);
+  const activeSlideIndexRef = useRef(activeSlideIndex);
+  activeSlideIndexRef.current = activeSlideIndex;
+
+  const flushDirtyScripts = useCallback(async () => {
+    await storyboardHandleRef.current?.flushDirtyScripts();
+  }, []);
+
+  const hasSlides = Boolean(project && project.slides.length > 0 && deckUrl);
+  const hasOutline = Boolean(outlineDraft && outlineDraft.slides.length > 0);
+  const showCanvas = hasSlides && step === 'slides';
+
+  // Right workbench tab depends on the active top-level step:
+  // - "大纲" (or before slides exist): AI 助手 only
+  // - "页面": AI 助手 + 版式·历史
+  // - "讲稿": AI 助手 + 讲稿历史
+  const effectiveRightTab: StudioRightTab = !hasSlides || step === 'outline'
+    ? 'chat'
+    : step === 'script'
+      ? rightTab === 'script-history'
+        ? 'script-history'
+        : 'chat'
+      : rightTab === 'inspector'
+        ? 'inspector'
+        : 'chat';
+
+  // While a task runs or pure preview is enabled, hold the guest canvas in read-only preview mode.
+  const guestMode: 'edit' | 'preview' = running || purePreview ? 'preview' : 'edit';
+  const guestModeRef = useRef(guestMode);
+  guestModeRef.current = guestMode;
+  const projectIdRef = useRef<string | null>(project?.id ?? null);
+  projectIdRef.current = project?.id ?? null;
+  const latestSlidesRef = useRef<StudioSlide[] | undefined>(project?.slides);
+  latestSlidesRef.current = project?.slides;
+  const runningRef = useRef(running);
+  runningRef.current = running;
+
+  // Debounced outline draft persistence (guards IME composition against out-of-order state echoes
+  // and pins expectedProjectId so unmount flushes can never overwrite a newly switched/deleted project)
+  const outlineTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const outlineQueued = useRef<StudioOutline | null>(null);
+  const outlineQueuedProjectId = useRef<string | null>(null);
+  const outlineInFlight = useRef(0);
+  const [outlineSettledSeq, setOutlineSettledSeq] = useState(0);
+  const draftProjectId = useRef<string | null>(null);
+
+  const discardPendingOutline = useCallback(() => {
+    if (outlineTimer.current) {
+      clearTimeout(outlineTimer.current);
+      outlineTimer.current = null;
+    }
+    outlineQueued.current = null;
+    outlineQueuedProjectId.current = null;
+  }, []);
+
+  const flushOutlineSave = useCallback(async () => {
+    if (outlineTimer.current) {
+      clearTimeout(outlineTimer.current);
+      outlineTimer.current = null;
+    }
+    const next = outlineQueued.current;
+    const expectedProjectId = outlineQueuedProjectId.current;
+    if (!next) return;
+    outlineQueued.current = null;
+    outlineQueuedProjectId.current = null;
+    outlineInFlight.current += 1;
+    try {
+      await api.studioSaveOutline(next, expectedProjectId ?? undefined);
+    } catch (err) {
+      if (!outlineQueued.current && projectIdRef.current === expectedProjectId) {
+        outlineQueued.current = next;
+        outlineQueuedProjectId.current = expectedProjectId;
+      }
+      message.error(cleanRpcError(err));
+    } finally {
+      outlineInFlight.current -= 1;
+      if (outlineInFlight.current === 0) {
+        setOutlineSettledSeq((n) => n + 1);
+      }
+    }
+  }, [message]);
+
+  useEffect(() => () => void flushOutlineSave(), [flushOutlineSave]);
+
+  const serverOutlineJson = useMemo(
+    () => (project?.outline ? JSON.stringify(project.outline) : ''),
+    [project?.outline],
+  );
+  useEffect(() => {
+    const projectId = project?.id ?? null;
+    const switched = draftProjectId.current !== projectId;
+    draftProjectId.current = projectId;
+    if (switched) {
+      void flushOutlineSave();
+    } else if (outlineQueued.current || outlineInFlight.current > 0) {
+      return;
+    }
+    setOutlineDraft((prev) =>
+      !switched && prev && JSON.stringify(prev) === serverOutlineJson
+        ? prev
+        : serverOutlineJson
+          ? (JSON.parse(serverOutlineJson) as StudioOutline)
+          : null,
+    );
+    if (project?.outline?.styleId) {
+      setPreferredStyle(project.outline.styleId);
+    }
+  }, [project?.id, serverOutlineJson, outlineSettledSeq, flushOutlineSave]);
+
+  const flushBgDraft = useCallback((explicitProjectId?: string | null) => {
+    const pid = explicitProjectId ?? bgProjectIdRef.current ?? projectIdRef.current;
+    if (!bgDirtyRef.current || !pid) return;
+    const next = bgDraftRef.current;
+    bgDirtyRef.current = false;
+    if (next !== bgServerRef.current) {
+      bgServerRef.current = next;
+      void api.studioUpdateBrief({ background: next }, pid).catch((err) => {
+        message.error(cleanRpcError(err));
+      });
+    }
+  }, [message]);
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      flushBgDraft();
+      void flushOutlineSave();
+      void flushDirtyScripts();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      flushBgDraft();
+    };
+  }, [flushBgDraft, flushOutlineSave, flushDirtyScripts]);
+
+  useEffect(() => {
+    const nextProjectId = project?.id ?? null;
+    if (bgProjectIdRef.current !== nextProjectId) {
+      if (bgDirtyRef.current && bgProjectIdRef.current) {
+        flushBgDraft(bgProjectIdRef.current);
+      }
+      bgProjectIdRef.current = nextProjectId;
+      bgDirtyRef.current = false;
+    }
+    const nextBg = project?.brief.background ?? '';
+    bgServerRef.current = nextBg;
+    if (!bgDirtyRef.current) {
+      setBgDraft(nextBg);
+    }
+  }, [project?.id, project?.brief.background, flushBgDraft]);
+
+  // Expand the first outline slide ONCE when an outline first becomes available; never fight manual collapse.
+  useEffect(() => {
+    const firstId = project?.outline?.slides[0]?.id;
+    if (!firstId) {
+      outlineAutoExpandedRef.current = false;
+      return;
+    }
+    if (!outlineAutoExpandedRef.current) {
+      outlineAutoExpandedRef.current = true;
+      setExpandedOutlineId(firstId);
+    }
+  }, [project?.outline]);
+
+  const { pendingOutlineIds, pendingOutlineCount, firstPendingOutlineId } = useMemo(() => {
+    if (!project || project.kind === 'template' || !outlineDraft || project.slides.length === 0) {
+      return {
+        pendingOutlineIds: new Set<string>(),
+        pendingOutlineCount: 0,
+        firstPendingOutlineId: null as string | null,
+      };
+    }
+    const hasDoneSlide = project.slides.some((s) => s.status === 'done');
+    if (!hasDoneSlide) {
+      return {
+        pendingOutlineIds: new Set<string>(),
+        pendingOutlineCount: 0,
+        firstPendingOutlineId: null as string | null,
+      };
+    }
+    const slideById = new Map(project.slides.map((s) => [s.id, s]));
+    const ids = new Set<string>();
+    let firstId: string | null = null;
+    for (const spec of outlineDraft.slides) {
+      const existing = slideById.get(spec.id);
+      if (!existing || (existing.status !== 'done' && existing.status !== 'generating')) {
+        ids.add(spec.id);
+        if (!firstId) firstId = spec.id;
+      }
+    }
+    return { pendingOutlineIds: ids, pendingOutlineCount: ids.size, firstPendingOutlineId: firstId };
+  }, [project, outlineDraft]);
+
+  // Smart step transitions: NEVER switch away from 'slides' while running;
+  // switch to 'outline' when an initial outline finishes OR when an incremental deck outline-ready turn finishes with pending pages.
+  const prevRunning = useRef(running);
+  const prevRunningChannelRef = useRef<StudioChatChannel | null>(
+    running ? (activeTurnChannel ?? (activeTurn ? 'deck' : null)) : null,
+  );
+  const prevHasSlides = useRef(hasSlides);
+  const lastAutoOpenedOutlineMsgIdRef = useRef<string | null>(
+    (() => {
+      const persisted = project?.messages ?? [];
+      const latest = persisted[persisted.length - 1];
+      return latest?.role === 'assistant' && latest.kind === 'outline-ready' ? latest.id : null;
+    })(),
+  );
+  useEffect(() => {
+    const finishedChannel = prevRunningChannelRef.current;
+    if (!prevHasSlides.current && hasSlides) {
+      setStep('slides');
+      setRightTab('chat');
+    } else if (prevRunning.current && !running && !hasSlides && hasOutline && finishedChannel !== 'script') {
+      setStep('outline');
+      if (project?.outline?.slides[0]) {
+        setExpandedOutlineId(project.outline.slides[0].id);
+      }
+    } else if (
+      prevRunning.current &&
+      !running &&
+      finishedChannel !== 'script' &&
+      hasSlides &&
+      pendingOutlineCount > 0 &&
+      firstPendingOutlineId
+    ) {
+      const persisted = project?.messages ?? [];
+      const latestPersisted = persisted[persisted.length - 1];
+      if (
+        latestPersisted?.role === 'assistant' &&
+        latestPersisted.kind === 'outline-ready' &&
+        latestPersisted.id !== lastAutoOpenedOutlineMsgIdRef.current
+      ) {
+        lastAutoOpenedOutlineMsgIdRef.current = latestPersisted.id;
+        setStep('outline');
+        setExpandedOutlineId(firstPendingOutlineId);
+      }
+    }
+    prevHasSlides.current = hasSlides;
+    prevRunning.current = running;
+    prevRunningChannelRef.current = running
+      ? (activeTurnChannel ?? (activeTurn ? 'deck' : prevRunningChannelRef.current))
+      : null;
+  }, [
+    running,
+    activeTurnChannel,
+    activeTurn,
+    hasSlides,
+    hasOutline,
+    project?.outline,
+    project?.messages,
+    pendingOutlineCount,
+    firstPendingOutlineId,
+  ]);
+
+  const scrollChatToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    stickToBottomRef.current = true;
+    setIsAtBottom(true);
+    programmaticScrollRef.current = true;
+    if (programmaticScrollTimerRef.current) {
+      clearTimeout(programmaticScrollTimerRef.current);
+    }
+    programmaticScrollTimerRef.current = setTimeout(
+      () => {
+        programmaticScrollRef.current = false;
+        programmaticScrollTimerRef.current = null;
+      },
+      behavior === 'smooth' ? 420 : 60,
+    );
+    const el = streamRef.current;
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior });
+    }
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (programmaticScrollTimerRef.current) clearTimeout(programmaticScrollTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (reframeTimerRef.current) clearTimeout(reframeTimerRef.current);
+    },
+    [],
+  );
+
+  // Unified human-friendly active status phrase (1s live clock rendered via leaf <ElapsedClock />)
+  const activeShortStatus = useMemo(
+    () => deriveActiveRunHeadline(activeTurn, progress),
+    [activeTurn, progress],
+  );
+  const runFallbackStartRef = useRef<number>(Date.now());
+  const wasRunningTimerRef = useRef<boolean>(running);
+  if (running && !wasRunningTimerRef.current) {
+    runFallbackStartRef.current = Date.now();
+  }
+  wasRunningTimerRef.current = running;
+
+  const effectiveRunStartMs = useMemo(() => {
+    if (typeof activeTurn?.startedAt === 'number') return activeTurn.startedAt;
+    if (activeTurn?.createdAt) {
+      const parsed = Date.parse(activeTurn.createdAt);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return runFallbackStartRef.current;
+  }, [activeTurn?.startedAt, activeTurn?.createdAt]);
+
+  // Channel-scoped messages, sessions, and streaming turn visibility (never bleed across Deck ↔ Script)
+  const channelMessages = useMemo(
+    () =>
+      chatChannel === 'script'
+        ? (project?.scriptMessages ?? EMPTY_MESSAGES)
+        : (project?.messages ?? EMPTY_MESSAGES),
+    [chatChannel, project?.scriptMessages, project?.messages],
+  );
+  const channelSessions = useMemo(
+    () => (project?.sessions ?? []).filter((s) => (s.channel ?? 'deck') === chatChannel),
+    [project?.sessions, chatChannel],
+  );
+  const activeChannelSessionId =
+    chatChannel === 'script' ? project?.activeScriptSessionId : project?.activeSessionId;
+
+  const runningTurnChannel: StudioChatChannel | null = running
+    ? (activeTurnChannel ?? (activeTurn ? 'deck' : null))
+    : null;
+  const isRunningInOtherChannel = Boolean(
+    running && runningTurnChannel !== null && runningTurnChannel !== chatChannel,
+  );
+  const visibleActiveTurn =
+    activeTurn && (activeTurnChannel ?? 'deck') === chatChannel ? activeTurn : null;
+
+  // Auto-scroll chat stream ONLY when pinned at bottom (`stickToBottomRef.current === true`)
+  const prevMessagesCountRef = useRef(channelMessages.length);
+  const prevScrollChannelRef = useRef<StudioChatChannel>(chatChannel);
+  const prevScrollSessionIdRef = useRef<string | undefined>(activeChannelSessionId);
+
+  useEffect(() => {
+    const channelChanged = prevScrollChannelRef.current !== chatChannel;
+    const sessionChanged = prevScrollSessionIdRef.current !== activeChannelSessionId;
+    if (!channelChanged && !sessionChanged) return;
+    prevScrollChannelRef.current = chatChannel;
+    prevScrollSessionIdRef.current = activeChannelSessionId;
+    prevMessagesCountRef.current = channelMessages.length;
+
+    if (channelChanged) {
+      setEditingMessageId(null);
+      setEditingMessageAttachments(null);
+      setSessionMenuOpen(false);
+    }
+
+    if (effectiveRightTab !== 'chat' || workbenchCollapsed) return;
+    const el = streamRef.current;
+    if (!el) return;
+
+    if (channelChanged) {
+      const saved = scrollPosByChannelRef.current[chatChannel];
+      if (saved && !saved.atBottom) {
+        stickToBottomRef.current = false;
+        setIsAtBottom(false);
+        programmaticScrollRef.current = true;
+        if (programmaticScrollTimerRef.current) clearTimeout(programmaticScrollTimerRef.current);
+        programmaticScrollTimerRef.current = setTimeout(() => {
+          programmaticScrollRef.current = false;
+          programmaticScrollTimerRef.current = null;
+        }, 60);
+        el.scrollTop = Math.min(saved.top, Math.max(0, el.scrollHeight - el.clientHeight));
+        return;
+      }
+    } else if (sessionChanged) {
+      scrollPosByChannelRef.current[chatChannel] = null;
+    }
+
+    scrollChatToBottom('auto');
+  }, [
+    chatChannel,
+    activeChannelSessionId,
+    channelMessages.length,
+    effectiveRightTab,
+    workbenchCollapsed,
+    scrollChatToBottom,
+  ]);
+
+  useEffect(() => {
+    const nextCount = channelMessages.length;
+    const grew = nextCount > prevMessagesCountRef.current;
+    prevMessagesCountRef.current = nextCount;
+    if (effectiveRightTab !== 'chat' || workbenchCollapsed) return;
+    if (!stickToBottomRef.current) return;
+    scrollChatToBottom(grew ? 'smooth' : 'auto');
+  }, [channelMessages.length, effectiveRightTab, workbenchCollapsed, scrollChatToBottom]);
+
+  useEffect(() => {
+    if (!visibleActiveTurn || effectiveRightTab !== 'chat' || workbenchCollapsed) return;
+    const el = streamRef.current;
+    if (!el || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [visibleActiveTurn, effectiveRightTab, workbenchCollapsed]);
+
+  const postToCanvas = useCallback((cmd: CanvasCommand) => {
+    iframeRef.current?.contentWindow?.postMessage(cmd, STUDIO_CANVAS_ORIGIN);
+  }, []);
+
+  const handleUndoSlide = useCallback(async (slideIndex: number) => {
+    const ok = await api.studioUndoSlide(slideIndex);
+    if (ok) {
+      setSelectedBlock(null);
+    }
+  }, []);
+
+  const handleRedoSlide = useCallback(async (slideIndex: number) => {
+    const ok = await api.studioRedoSlide(slideIndex);
+    if (ok) {
+      setSelectedBlock(null);
+    }
+  }, []);
+
+  const handleUndoAgentTurn = useCallback(async (messageId: string) => {
+    const ok = await api.studioUndoAgentTurn(messageId, chatChannelRef.current);
+    if (ok) {
+      setSelectedBlock(null);
+    }
+  }, []);
+
+  // Host-side ⌘Z / ⇧⌘Z shortcut when canvas is active and focus is outside text inputs
+  useEffect(() => {
+    if (!showCanvas || guestMode !== 'edit') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key !== 'z' && !(key === 'y' && !e.shiftKey)) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest('input, textarea, [contenteditable], .ant-modal')) return;
+      e.preventDefault();
+      if (key === 'y' || e.shiftKey) {
+        void handleRedoSlide(activeSlideIndexRef.current);
+      } else {
+        void handleUndoSlide(activeSlideIndexRef.current);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showCanvas, guestMode, handleUndoSlide, handleRedoSlide]);
+
+  // Hot-swap single <section> in iframe without reloading when main process emits section-updated
+  useEffect(() => {
+    const offSection = api.onStudioSectionUpdated((payload) => {
+      if (payload.studioId !== projectIdRef.current) return;
+      postToCanvas({
+        __studioCmd: 'replace-section',
+        index: payload.slideIndex,
+        sectionHtml: payload.sectionHtml,
+      });
+    });
+    const offRail = api.onStudioRailReconciled((payload) => {
+      if (payload.studioId !== projectIdRef.current) return;
+      if (payload.sections) {
+        postToCanvas({ __studioCmd: 'sync-sections', sections: payload.sections });
+      } else {
+        setReloadSeq((n) => n + 1);
+      }
+    });
+    const offFocus =
+      typeof api.onStudioFocusSlide === 'function'
+        ? api.onStudioFocusSlide((payload) => {
+            if (payload.studioId !== projectIdRef.current) return;
+            const total = Math.max(latestSlidesRef.current?.length ?? 1, payload.slideIndex + 1);
+            const bounded = clampSlideIndex(payload.slideIndex, activeSlideIndexRef.current, total);
+            setActiveSlideIndex(bounded);
+            if (stepRef.current === 'outline' && runningRef.current) {
+              setPurePreview(false);
+              setStep('slides');
+            }
+            postToCanvas({ __studioCmd: 'goto', index: bounded });
+          })
+        : () => {};
+    return () => {
+      offSection();
+      offRail();
+      offFocus();
+    };
+  }, [postToCanvas]);
+
+  // Sync mode & slide position into guest runtime
+  useEffect(() => {
+    if (running || purePreview || !showCanvas) {
+      setSelectedBlock(null);
+    }
+    if (running || !showCanvas) {
+      postToCanvas({ __studioCmd: 'pause-all-videos' });
+    }
+    if (showCanvas) {
+      postToCanvas({ __studioCmd: 'set-mode', mode: guestMode });
+      postToCanvas({ __studioCmd: 'goto', index: activeSlideIndex });
+    }
+  }, [showCanvas, guestMode, running, purePreview, postToCanvas]);
+
+  const handleStartPreviewShow = useCallback(
+    async (fromSlide: number) => {
+      await flushDirtyScripts();
+      postToCanvas({ __studioCmd: 'pause-all-videos' });
+      try {
+        await api.studioStartPreviewShow(fromSlide);
+      } catch (err) {
+        message.error(cleanRpcError(err));
+      }
+    },
+    [flushDirtyScripts, postToCanvas, message],
+  );
+
+  const handleChooseSlotVideo = useCallback(
+    async (slotId: string) => {
+      if (!slotId) return;
+      if (isTemplateProject) {
+        message.warning('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频');
+        return;
+      }
+      try {
+        const staged = await api.studioChooseSlotVideo(slotId);
+        if (!staged) return;
+        await verifyAndCommitStagedVideo(staged, {
+          commit: (sid, pid, rel, poster, dur) => api.studioCommitSlotVideo(sid, pid, rel, poster, dur),
+          discard: (pid, rel, fresh) => api.studioDiscardStagedSlotVideo(pid, rel, fresh),
+          onError: (msg) => message.warning(msg, 6),
+        });
+      } catch (err) {
+        message.error(cleanRpcError(err));
+      }
+    },
+    [message, isTemplateProject],
+  );
+
+  const handleDropSlotVideo = useCallback(
+    async (slotId: string, file?: File) => {
+      if (!slotId) return;
+      if (isTemplateProject) {
+        message.warning('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频');
+        return;
+      }
+      try {
+        const filePath = file instanceof File ? api.pathForFile(file) : '';
+        let staged = filePath ? await api.studioStageSlotVideo(slotId, filePath) : null;
+        if (!staged && file instanceof File && file.size > 0) {
+          if (file.size <= 150 * 1024 * 1024) {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            staged = await api.studioStageSlotVideoBytes(slotId, file.name || 'video.mp4', bytes);
+          } else {
+            message.info('大体积拖拽文件需通过文件选择器读取，已为你打开选择器');
+            await handleChooseSlotVideo(slotId);
+            return;
+          }
+        }
+        if (!staged) {
+          await handleChooseSlotVideo(slotId);
+          return;
+        }
+        await verifyAndCommitStagedVideo(staged, {
+          commit: (sid, pid, rel, poster, dur) => api.studioCommitSlotVideo(sid, pid, rel, poster, dur),
+          discard: (pid, rel, fresh) => api.studioDiscardStagedSlotVideo(pid, rel, fresh),
+          onError: (msg) => message.warning(msg, 6),
+        });
+      } catch (err) {
+        message.error(cleanRpcError(err));
+      }
+    },
+    [message, isTemplateProject, handleChooseSlotVideo],
+  );
+
+  // Listen to guest postMessage events from studio-guest.js
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (!iframeRef.current || e.source !== iframeRef.current.contentWindow) return;
+      if (e.origin !== STUDIO_CANVAS_ORIGIN) return;
+      const d = readGuestMessage(e.data);
+      if (!d) return;
+      switch (d.type) {
+        case 'ready': {
+          postToCanvas({ __studioCmd: 'set-mode', mode: guestModeRef.current });
+          if (latestSlidesRef.current && latestSlidesRef.current.length > 0) {
+            postToCanvas({
+              __studioCmd: 'sync-sections',
+              sections: latestSlidesRef.current.map((s) => s.sectionHtml),
+            });
+          }
+          if (activeSlideIndexRef.current > 0) {
+            postToCanvas({ __studioCmd: 'goto', index: activeSlideIndexRef.current });
+          }
+          break;
+        }
+        case 'slidechange': {
+          const total = latestSlidesRef.current?.length ?? 1;
+          if (typeof d.index === 'number' && Number.isInteger(d.index)) {
+            setActiveSlideIndex(clampSlideIndex(d.index, activeSlideIndexRef.current, total));
+          }
+          setSelectedBlock(null);
+          setLiveSlideIssues(issuesOf(d.issues));
+          break;
+        }
+        case 'block-selected': {
+          const total = latestSlidesRef.current?.length ?? 1;
+          const issues = issuesOf(d.issues);
+          setSelectedBlock({
+            kind: d.kind === 'image-slot' ? 'image-slot' : 'element',
+            slideIndex: clampSlideIndex(d.slideIndex, activeSlideIndexRef.current, total),
+            label: typeof d.label === 'string' && d.label.trim() ? d.label : '页面元素',
+            text: typeof d.text === 'string' ? d.text : '',
+            slotId: typeof d.slotId === 'string' && d.slotId ? d.slotId : undefined,
+            tagName: typeof d.tagName === 'string' && d.tagName ? d.tagName : undefined,
+            domPath: typeof d.domPath === 'string' && d.domPath ? d.domPath : undefined,
+            inlineStyle: typeof d.inlineStyle === 'string' && d.inlineStyle ? d.inlineStyle : undefined,
+            outerHtmlSnippet:
+              typeof d.outerHtmlSnippet === 'string' && d.outerHtmlSnippet ? d.outerHtmlSnippet : undefined,
+            src: typeof d.src === 'string' ? d.src : '',
+            media: d.media === 'video' ? 'video' : 'image',
+            poster: typeof d.poster === 'string' ? d.poster : '',
+            autoplay: typeof d.autoplay === 'boolean' ? d.autoplay : undefined,
+            loop: typeof d.loop === 'boolean' ? d.loop : undefined,
+            muted: typeof d.muted === 'boolean' ? d.muted : undefined,
+            fit: d.fit === 'cover' || d.fit === 'contain' ? d.fit : undefined,
+            durationSec: typeof d.durationSec === 'number' && Number.isFinite(d.durationSec) ? d.durationSec : undefined,
+            playing: Boolean(d.playing),
+            userSource: Boolean(d.userSource),
+            placeholder: typeof d.placeholder === 'string' ? d.placeholder : '',
+            canEditText: Boolean(d.canEditText),
+            canStepGroup: Boolean(d.canStepGroup),
+            canDelete: d.canDelete !== false,
+            fontSize: typeof d.fontSize === 'number' && Number.isFinite(d.fontSize) ? d.fontSize : undefined,
+            hasOverflow: Boolean(d.hasOverflow),
+            issues,
+            rect: sanitizeRect(d.rect),
+          });
+          setLiveSlideIssues(issues);
+          break;
+        }
+        case 'selection-cleared': {
+          setSelectedBlock(null);
+          break;
+        }
+        case 'section-edited': {
+          const total = latestSlidesRef.current?.length ?? 0;
+          if (
+            typeof d.slideIndex === 'number' &&
+            Number.isInteger(d.slideIndex) &&
+            d.slideIndex >= 0 &&
+            d.slideIndex < total &&
+            typeof d.sectionHtml === 'string'
+          ) {
+            setLiveSlideIssues(issuesOf(d.issues));
+            const reason = typeof d.reason === 'string' && d.reason.trim() ? d.reason : '画布内联改字';
+            void api
+              .studioUpdateSection(
+                d.slideIndex,
+                d.sectionHtml,
+                reason,
+                projectIdRef.current ?? undefined,
+              )
+              .catch((err) => message.error(cleanRpcError(err)));
+          }
+          break;
+        }
+        case 'undo-slide': {
+          const total = latestSlidesRef.current?.length ?? 0;
+          if (typeof d.slideIndex === 'number' && Number.isInteger(d.slideIndex) && d.slideIndex >= 0 && d.slideIndex < total) {
+            void handleUndoSlide(d.slideIndex);
+          }
+          break;
+        }
+        case 'redo-slide': {
+          const total = latestSlidesRef.current?.length ?? 0;
+          if (typeof d.slideIndex === 'number' && Number.isInteger(d.slideIndex) && d.slideIndex >= 0 && d.slideIndex < total) {
+            void handleRedoSlide(d.slideIndex);
+          }
+          break;
+        }
+        case 'section-replaced': {
+          if (d.index === activeSlideIndexRef.current && Array.isArray(d.issues)) {
+            setLiveSlideIssues(issuesOf(d.issues));
+          }
+          break;
+        }
+        case 'deck-mutated': {
+          if (Array.isArray(d.sections) && d.sections.every((x) => typeof x === 'string')) {
+            if (typeof d.activeIndex === 'number' && Number.isInteger(d.activeIndex)) {
+              setActiveSlideIndex(clampSlideIndex(d.activeIndex, activeSlideIndexRef.current, Math.max(1, d.sections.length)));
+            }
+            const { sections, op } = d;
+            const targetProjectId = projectIdRef.current ?? undefined;
+            void flushOutlineSave()
+              .then(() => api.studioRailMutate(sections, op, targetProjectId))
+              .catch((err) => message.error(cleanRpcError(err)));
+          }
+          break;
+        }
+        case 'pick-slot': {
+          if (typeof d.slotId === 'string' && d.slotId) {
+            if (d.media === 'video') {
+              void handleChooseSlotVideo(d.slotId);
+            } else {
+              setImagesOpen(true);
+            }
+          }
+          break;
+        }
+        case 'drop-slot-video': {
+          if (typeof d.slotId === 'string' && d.slotId) {
+            void handleDropSlotVideo(d.slotId, d.file instanceof File ? d.file : undefined);
+          }
+          break;
+        }
+        case 'write-sidecar': {
+          if (typeof d.file === 'string' && typeof d.content === 'string') {
+            void api
+              .studioWriteSidecar(d.file, d.content, projectIdRef.current ?? undefined)
+              .catch((err) => message.error(cleanRpcError(err)));
+          }
+          break;
+        }
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [postToCanvas, flushOutlineSave, handleUndoSlide, handleRedoSlide, handleChooseSlotVideo, handleDropSlotVideo, message]);
+
+  const activeStyleId: PptStyleId = outlineDraft?.styleId ?? project?.outline?.styleId ?? preferredStyle;
+  const activeCatalog: StyleCatalog | undefined = useMemo(
+    () => catalogs.find((c) => c.id === activeStyleId) ?? catalogs[0],
+    [catalogs, activeStyleId],
+  );
+
+  // Stable iframe URL so inline typing & hot section-updated messages never reload the whole iframe
+  const mountedDeckUrl = useMemo(() => {
+    if (!project || !hasSlides) return null;
+    return `studio://project/${encodeURIComponent(project.id)}/deck/index.html?mode=edit&r=${reloadSeq}`;
+  }, [project?.id, hasSlides, reloadSeq]);
+
+  const currentSlide = project?.slides[activeSlideIndex] ?? project?.slides[0] ?? null;
+  const currentSlideIdRef = useRef<string | null>(currentSlide?.id ?? null);
+  currentSlideIdRef.current = currentSlide?.id ?? null;
+  const liveSlideIssuesRef = useRef<LiveIssue[]>(liveSlideIssues);
+  liveSlideIssuesRef.current = liveSlideIssues;
+  const selectedSlide = selectedBlock ? project?.slides[selectedBlock.slideIndex] ?? null : null;
+  const currentRevisions = (project && currentSlide ? project.revisions[currentSlide.id] : undefined) ?? EMPTY_REVISIONS;
+  const currentScriptRevisions =
+    (project && currentSlide ? project.scriptRevisions?.[currentSlide.id] : undefined) ?? EMPTY_SCRIPT_REVISIONS;
+  const currentRedoDepth = currentSlide ? project?.redoCounts?.[currentSlide.id] ?? 0 : 0;
+
+  const selectStep = useCallback(
+    (next: StudioStep) => {
+      setStep(next);
+      setRightTab((prev) => {
+        if (next === 'slides' && prev === 'script-history') return 'chat';
+        if (next === 'script' && prev === 'inspector') return 'chat';
+        return prev;
+      });
+    },
+    [],
+  );
+
+  const selectRightTab = useCallback((next: StudioRightTab) => {
+    setWorkbenchCollapsed(false);
+    setRightTab(next);
+  }, []);
+
+  const jumpToSlide = useCallback(
+    (idx: number, openCanvas = false) => {
+      const slides = latestSlidesRef.current;
+      if (!slides || slides.length === 0) return;
+      const bounded = Math.max(0, Math.min(slides.length - 1, idx));
+      setActiveSlideIndex(bounded);
+      setSelectedBlock(null);
+      if (openCanvas) {
+        setPurePreview(false);
+        setStep('slides');
+      }
+      postToCanvas({ __studioCmd: 'goto', index: bounded });
+    },
+    [postToCanvas],
+  );
+
+  const guardKey = useCallback(() => {
+    if (hasKey) return true;
+    message.warning(
+      studioAgent?.engine === 'codex-cli'
+        ? '未检测到本机 Codex CLI，请在「模型与服务」中配置路径或切换为内置 Agent'
+        : studioAgent?.engine === 'claude-cli'
+          ? '未检测到本机 Claude Code CLI，请在「模型与服务」中配置路径或切换为内置 Agent'
+          : studioAgent?.engine === 'antigravity-cli'
+            ? '未检测到本机 Antigravity CLI (agy)，请在「模型与服务」中配置路径或切换为内置 Agent'
+            : '请先在「模型与服务」中配置可用的 API Key',
+    );
+    onOpenSettings();
+    return false;
+  }, [hasKey, message, studioAgent?.engine, onOpenSettings]);
+
+  const handleSendChat = useCallback(
+    async (
+      promptText: string,
+      overrideStyle?: PptStyleId,
+      extra?: {
+        fromComposer?: boolean;
+        refTarget?: StudioRefTarget;
+        attachments?: StudioHubAttachment[];
+        messageAttachments?: StudioMessageAttachment[];
+        editScope?: StudioEditScope;
+        truncateFromMessageId?: string;
+        answerAsk?: StudioAnswerAskPayload;
+      },
+    ): Promise<boolean> => {
+      const text = promptText.trim();
+      const attachments = extra?.attachments;
+      const hasAttachments = Boolean(attachments && attachments.length > 0);
+      if ((!text && !hasAttachments) || running || stopPhaseRef.current === 'landed' || sendingChatRef.current) {
+        return false;
+      }
+      if (!guardKey()) return false;
+      sendingChatRef.current = true;
+      const sendStep = stepRef.current;
+      const sendChannel = chatChannelRef.current;
+      const sendSlideIndex = activeSlideIndexRef.current;
+      const usingComposer = Boolean(extra?.fromComposer);
+      const prevRef = refTargetRef.current;
+      const prevEditId = editingMessageIdRef.current;
+      const prevEditAtts = editingMessageAttachmentsRef.current;
+      const prevScope = editScopeRef.current;
+      const ref = usingComposer ? prevRef ?? undefined : extra?.refTarget;
+      const scopeToUse = usingComposer ? (ref ? 'active-slide' : prevScope) : extra?.editScope;
+      const truncateFromMessageId = usingComposer
+        ? prevEditId ?? undefined
+        : extra?.truncateFromMessageId;
+      const carriedMessageAttachments =
+        extra?.messageAttachments ?? (usingComposer && prevEditId ? prevEditAtts ?? undefined : undefined);
+      if (usingComposer) {
+        setRefTarget(null, sendChannel);
+        setEditingMessageId(null);
+        setEditingMessageAttachments(null);
+        if (prevScope !== 'active-slide') setEditScope('active-slide', sendChannel);
+      }
+      try {
+        await flushOutlineSave();
+        await flushDirtyScripts();
+        const styleToUse = overrideStyle ?? activeStyleId;
+        setWorkbenchCollapsed(false);
+        setRightTab('chat');
+        scrollChatToBottom('smooth');
+        await api.studioSendChat({
+          prompt: text,
+          refTarget: ref,
+          ...(hasAttachments ? { attachments } : {}),
+          ...(carriedMessageAttachments?.length ? { messageAttachments: carriedMessageAttachments } : {}),
+          ...(scopeToUse ? { editScope: scopeToUse } : {}),
+          activeStep: sendStep,
+          channel: sendChannel,
+          activeSlideIndex: sendSlideIndex,
+          preferredStyleId: styleToUse,
+          truncateFromMessageId,
+          answerAsk: extra?.answerAsk,
+        });
+        return true;
+      } catch (err) {
+        if (usingComposer) {
+          setRefTarget(prevRef, sendChannel);
+          if (chatChannelRef.current === sendChannel) {
+            setEditingMessageId(prevEditId);
+            setEditingMessageAttachments(prevEditAtts);
+          }
+          setEditScope(prevScope, sendChannel);
+        }
+        message.error(cleanRpcError(err));
+        return false;
+      } finally {
+        sendingChatRef.current = false;
+      }
+    },
+    [
+      running,
+      guardKey,
+      flushOutlineSave,
+      flushDirtyScripts,
+      activeStyleId,
+      scrollChatToBottom,
+      setRefTarget,
+      setEditScope,
+      message,
+    ],
+  );
+
+  const handleComposerSend = useCallback(
+    (text: string, attachments?: StudioHubAttachment[]) =>
+      handleSendChat(text, undefined, { fromComposer: true, attachments }),
+    [handleSendChat],
+  );
+
+  const handleInterjectChat = useCallback(
+    async (promptText: string): Promise<boolean> => {
+      const text = promptText.trim();
+      if (!text || !running || !canInterject || isRunningInOtherChannel || interjectingRef.current) return false;
+      interjectingRef.current = true;
+      const sendStep = stepRef.current;
+      const sendChannel = chatChannelRef.current;
+      const sendSlideIndex = activeSlideIndexRef.current;
+      const prevRef = refTargetRef.current;
+      setRefTarget(null, sendChannel);
+      scrollChatToBottom('smooth');
+      try {
+        await api.studioInterject({
+          text,
+          refTarget: prevRef ?? undefined,
+          activeStep: sendStep,
+          channel: sendChannel,
+          activeSlideIndex: sendSlideIndex,
+          preferredStyleId: activeStyleId,
+        });
+        return true;
+      } catch (err) {
+        setRefTarget(prevRef, sendChannel);
+        message.error(cleanRpcError(err));
+        return false;
+      } finally {
+        interjectingRef.current = false;
+      }
+    },
+    [running, canInterject, isRunningInOtherChannel, activeStyleId, scrollChatToBottom, setRefTarget, message],
+  );
+
+  const handleNewChatSession = useCallback(async () => {
+    if (running) return;
+    setSessionMenuOpen(false);
+    try {
+      const ch = chatChannelRef.current;
+      await api.studioNewSession(undefined, ch);
+      scrollPosByChannelRef.current[ch] = null;
+      setEditingMessageId(null);
+      setEditingMessageAttachments(null);
+      setRefTarget(null, ch);
+      composerHandleRef.current?.focus();
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    }
+  }, [running, setRefTarget, message]);
+
+  const handleSwitchChatSession = useCallback(
+    async (sessionId: string) => {
+      if (running) return;
+      setSessionMenuOpen(false);
+      try {
+        const ch = chatChannelRef.current;
+        await api.studioSwitchSession(sessionId, ch);
+        scrollPosByChannelRef.current[ch] = null;
+        setEditingMessageId(null);
+        setEditingMessageAttachments(null);
+        setRefTarget(null, ch);
+        setEditScope('active-slide', ch);
+        scrollChatToBottom('auto');
+      } catch (err) {
+        message.error(cleanRpcError(err));
+      }
+    },
+    [running, setRefTarget, setEditScope, message, scrollChatToBottom],
+  );
+
+  const handleDeleteChatSession = useCallback(
+    async (sessionId: string) => {
+      if (running) return;
+      try {
+        await api.studioDeleteSession(sessionId, chatChannelRef.current);
+        setEditingMessageId(null);
+        setEditingMessageAttachments(null);
+      } catch (err) {
+        message.error(cleanRpcError(err));
+      }
+    },
+    [running, message],
+  );
+
+  const handleJumpToRunningChannel = useCallback(() => {
+    if (!runningTurnChannel) return;
+    setWorkbenchCollapsed(false);
+    selectStep(runningTurnChannel === 'script' ? 'script' : hasSlides ? 'slides' : 'outline');
+    setRightTab('chat');
+  }, [runningTurnChannel, setWorkbenchCollapsed, selectStep, hasSlides]);
+
+  const handleBringScriptSlideToChat = useCallback(
+    (idx: number, freshScript?: string) => {
+      const slide = latestSlidesRef.current?.[idx];
+      if (!slide) return;
+      setActiveSlideIndex(idx);
+      const pad = String(idx + 1).padStart(2, '0');
+      const rawScript = (freshScript ?? slide.cards?.verbatim.script ?? '')
+        .replace(/\*\*/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const snippet = rawScript
+        ? rawScript.length > 90
+          ? `${rawScript.slice(0, 90)}…`
+          : rawScript
+        : slide.conclusion || slide.title || '';
+      setRefTarget(
+        {
+          slideIndex: idx,
+          slideId: slide.id,
+          label: `P${pad} 讲稿 · ${slide.title || `第 ${idx + 1} 页`}`,
+          snippet,
+        },
+        'script',
+      );
+      setWorkbenchCollapsed(false);
+      selectStep('script');
+      setRightTab('chat');
+      setTimeout(() => {
+        composerHandleRef.current?.focus();
+      }, 40);
+    },
+    [setRefTarget, setWorkbenchCollapsed, selectStep],
+  );
+
+  const handleCopyMessage = useCallback(
+    (msgId: string, rawText: string) => {
+      const clean = rawText.trim();
+      if (!clean) return;
+      void copyTextToClipboard(clean)
+        .then(() => {
+          setCopiedMsgId(msgId);
+          if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = setTimeout(() => {
+            setCopiedMsgId((prev) => (prev === msgId ? null : prev));
+            copyTimerRef.current = null;
+          }, 1800);
+        })
+        .catch(() => {
+          message.error('复制失败，请手动选中复制');
+        });
+    },
+    [message],
+  );
+
+  const handleEditUserMessage = useCallback(
+    (m: StudioChatMessage) => {
+      if (running) return;
+      setRefTarget(m.refTarget ?? null);
+      setEditingMessageId(m.id);
+      setEditingMessageAttachments(m.attachments ?? null);
+      composerHandleRef.current?.fill(m.text, false);
+    },
+    [running],
+  );
+
+  const latestMessagesRef = useRef<StudioChatMessage[]>(channelMessages);
+  latestMessagesRef.current = channelMessages;
+
+  const handleRegenerateFromAssistant = useCallback(
+    async (assistantMsgId: string) => {
+      if (running || sendingChatRef.current) return;
+      const list = latestMessagesRef.current ?? [];
+      const idx = list.findIndex((item) => item.id === assistantMsgId);
+      const targetMsg = idx >= 0 ? list[idx] : undefined;
+
+      // Button-triggered deck builds have no preceding user prompt; re-run generateDeck directly
+      // without walking backward and truncating unrelated earlier user turns!
+      if (targetMsg?.trigger === 'generate-deck') {
+        if (!hasOutline || !guardKey()) return;
+        if (pendingOutlineCount > 0) {
+          sendingChatRef.current = true;
+          try {
+            await flushOutlineSave();
+            scrollChatToBottom('smooth');
+            setPurePreview(false);
+            setStep('slides');
+            setRightTab('chat');
+            await api.studioGenerateDeck({ onlyPending: true });
+          } catch (err) {
+            message.error(cleanRpcError(err));
+          } finally {
+            sendingChatRef.current = false;
+          }
+          return;
+        }
+        if (hasSlides) {
+          modal.confirm({
+            title: '按大纲重新生成整套幻灯片？',
+            content: `将根据当前大纲重新生成全部 ${outlineDraft?.slides.length ?? project?.slides.length ?? 0} 页画面（各页历史版本仍会保留在回退列表里；口播稿可在定稿后统一生成）。`,
+            okText: '重新生成',
+            cancelText: '取消',
+            onOk: async () => {
+              if (running || sendingChatRef.current) return;
+              sendingChatRef.current = true;
+              try {
+                await flushOutlineSave();
+                scrollChatToBottom('smooth');
+                await api.studioGenerateDeck();
+              } catch (err) {
+                message.error(cleanRpcError(err));
+              } finally {
+                sendingChatRef.current = false;
+              }
+            },
+          });
+          return;
+        }
+        sendingChatRef.current = true;
+        try {
+          await flushOutlineSave();
+          scrollChatToBottom('smooth');
+          await api.studioGenerateDeck();
+        } catch (err) {
+          message.error(cleanRpcError(err));
+        } finally {
+          sendingChatRef.current = false;
+        }
+        return;
+      }
+
+      // Only pair with the immediately preceding user message (never walk past earlier assistant milestones).
+      const immediatePrev = idx > 0 ? list[idx - 1] : idx < 0 ? list[list.length - 1] : undefined;
+      if (immediatePrev && immediatePrev.role === 'user' && (immediatePrev.text.trim() || immediatePrev.attachments?.length)) {
+        await handleSendChat(immediatePrev.text, undefined, {
+          refTarget: immediatePrev.refTarget,
+          messageAttachments: immediatePrev.attachments,
+          truncateFromMessageId: immediatePrev.id,
+        });
+        return;
+      }
+
+      if (chatChannelRef.current === 'deck' && hasOutline && targetMsg?.trigger !== 'system') {
+        if (!guardKey()) return;
+        sendingChatRef.current = true;
+        try {
+          await flushOutlineSave();
+          scrollChatToBottom('smooth');
+          await api.studioGenerateDeck();
+        } catch (err) {
+          message.error(cleanRpcError(err));
+        } finally {
+          sendingChatRef.current = false;
+        }
+      }
+    },
+    [
+      running,
+      handleSendChat,
+      hasOutline,
+      hasSlides,
+      pendingOutlineCount,
+      outlineDraft?.slides.length,
+      project?.slides.length,
+      guardKey,
+      flushOutlineSave,
+      scrollChatToBottom,
+      modal,
+      message,
+    ],
+  );
+
+  const handleAnswerAsk = useCallback(
+    (messageId: string, stepId: string, answer: string, skipped?: boolean): Promise<boolean> =>
+      handleSendChat(answer, undefined, {
+        answerAsk: { messageId, stepId, answer, skipped },
+      }),
+    [handleSendChat],
+  );
+
+  const handleDropBrief = async (e: React.DragEvent) => {
+    e.preventDefault();
+    clearWorkbenchDrag();
+    if (running) return;
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length === 0) return;
+
+    const paths: string[] = [];
+    const memoryImages: File[] = [];
+    for (const file of files) {
+      const p = api.pathForFile(file);
+      if (p) paths.push(p);
+      else if (file.type.startsWith('image/')) memoryImages.push(file);
+    }
+
+    const added: StudioHubAttachment[] = [];
+    if (paths.length > 0) {
+      const validPaths = paths.filter((p) => !p.toLowerCase().endsWith('.ppt'));
+      if (validPaths.length < paths.length) {
+        message.warning('暂不支持旧版 .ppt 格式，请在 PowerPoint 中另存为 .pptx 后再添加');
+      }
+      if (validPaths.length > 0) {
+        try {
+          const inspected = await api.studioInspectHubPaths(validPaths);
+          if (inspected && inspected.length > 0) {
+            added.push(...inspected);
+          }
+        } catch (err) {
+          message.error(cleanRpcError(err));
+        }
+      }
+    }
+    if (memoryImages.length > 0) {
+      const validMemoryImages: File[] = [];
+      for (const file of memoryImages) {
+        if (file.size > MAX_DROPPED_IMAGE_BYTES) {
+          message.warning(`图片「${file.name || '拖入图片'}」超过 10MB 限制，请压缩后再添加`);
+        } else {
+          validMemoryImages.push(file);
+        }
+      }
+      const readList = await Promise.all(
+        validMemoryImages.map(
+          (file, idx) =>
+            new Promise<StudioHubAttachment | null>((resolve) => {
+              const reader = new FileReader();
+              reader.onload = () => {
+                if (typeof reader.result !== 'string') {
+                  resolve(null);
+                  return;
+                }
+                const ext =
+                  file.type === 'image/svg+xml'
+                    ? 'svg'
+                    : file.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+                resolve({
+                  id: `drop-${Date.now().toString(36)}-${idx}`,
+                  kind: 'image',
+                  name: file.name || `拖入图片-${idx + 1}.${ext}`,
+                  sizeBytes: file.size || undefined,
+                  dataUrl: reader.result,
+                });
+              };
+              reader.onerror = () => resolve(null);
+              reader.readAsDataURL(file);
+            }),
+        ),
+      );
+      for (const item of readList) {
+        if (item) added.push(item);
+      }
+    }
+    if (!mountedRef.current) return;
+    if (added.length > 0) {
+      setRightTab('chat');
+      requestAnimationFrame(() => {
+        if (mountedRef.current) {
+          composerHandleRef.current?.addAttachments(added);
+        }
+      });
+    }
+  };
+
+  const persistOutlineDraft = useCallback(
+    (next: StudioOutline) => {
+      setOutlineDraft(next);
+      outlineQueued.current = next;
+      outlineQueuedProjectId.current = projectIdRef.current;
+      if (outlineTimer.current) clearTimeout(outlineTimer.current);
+      outlineTimer.current = setTimeout(() => void flushOutlineSave(), 600);
+    },
+    [flushOutlineSave],
+  );
+
+  const handleCreateBlankOutline = useCallback(() => {
+    const firstId = `s-${Date.now().toString(36)}-1`;
+    const blank: StudioOutline = {
+      projectName: project?.title || '新建演示方案',
+      audience: '业务与信息化评审团队',
+      positioning: '一句话概括本方案的核心价值主张与交付目标',
+      coreBase: '',
+      boundaries: [],
+      styleId: activeStyleId,
+      brandName: '',
+      talkSec: 900,
+      qaSec: 600,
+      slides: [
+        {
+          id: firstId,
+          chapter: '开场',
+          title: project?.title || '新建演示方案',
+          layoutId: 'cover',
+          conclusion: '副标题或汇报单位署名',
+          pointsMarkdown: '',
+          visualBrief: '',
+          speakerIntent: '',
+          budgetSec: 45,
+        },
+        {
+          id: `s-${Date.now().toString(36)}-2`,
+          chapter: '核心方案',
+          title: '在这里填写结论式页面主标题',
+          layoutId: 'auto',
+          conclusion: '一句话点明本页要传达的核心判断',
+          pointsMarkdown: '关键举措一：核心做法与量化成效\n关键举措二：架构支撑与运行机制\n关键举措三：落地周期与安全保障',
+          visualBrief: '',
+          speakerIntent: '',
+          budgetSec: 90,
+        },
+        {
+          id: `s-${Date.now().toString(36)}-3`,
+          chapter: '总结',
+          title: '总结与下一步合作建议',
+          layoutId: 'closing',
+          conclusion: '携手推进分阶段落地，确保业务成效可衡量',
+          pointsMarkdown: '',
+          visualBrief: '',
+          speakerIntent: '',
+          budgetSec: 45,
+        },
+      ],
+    };
+    persistOutlineDraft(blank);
+    setExpandedOutlineId(firstId);
+  }, [project?.title, activeStyleId, persistOutlineDraft]);
+
+  const handleSelectStyle = useCallback(
+    async (styleId: PptStyleId) => {
+      if (!outlineDraft) {
+        setPreferredStyle(styleId);
+        return;
+      }
+      if (styleId === outlineDraft.styleId) {
+        setPreferredStyle(styleId);
+        return;
+      }
+      await flushOutlineSave();
+      if (!hasSlides) {
+        try {
+          await api.studioApplyTweaks({ styleId });
+          setPreferredStyle(styleId);
+        } catch (err) {
+          message.error(cleanRpcError(err));
+        }
+        return;
+      }
+      modal.confirm({
+        title: '切换整套视觉风格？',
+        content: `将用 AI 把已生成的 ${latestSlidesRef.current?.length ?? 0} 页逐页迁移到新风格（各页旧版本仍可回退）。`,
+        okText: '迁移整套风格',
+        cancelText: '取消',
+        onOk: async () => {
+          try {
+            await api.studioApplyTweaks({ styleId });
+            setPreferredStyle(styleId);
+          } catch (err) {
+            message.error(cleanRpcError(err));
+          }
+        },
+      });
+    },
+    [outlineDraft, setPreferredStyle, flushOutlineSave, hasSlides, message, modal],
+  );
+
+  const handleGeneratePendingSlides = useCallback(async () => {
+    if (running || sendingChatRef.current) return;
+    if (!guardKey()) return;
+    sendingChatRef.current = true;
+    try {
+      await flushOutlineSave();
+      setPurePreview(false);
+      setStep('slides');
+      setRightTab('chat');
+      await api.studioGenerateDeck({ onlyPending: true });
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    } finally {
+      sendingChatRef.current = false;
+    }
+  }, [running, guardKey, flushOutlineSave, message]);
+
+  const handleOpenOutlineReview = useCallback(
+    (targetStep: StudioStep) => {
+      if (targetStep === 'outline' && firstPendingOutlineId) {
+        setExpandedOutlineId(firstPendingOutlineId);
+      }
+      selectStep(targetStep);
+    },
+    [firstPendingOutlineId, selectStep],
+  );
+
+  const handleGenerateDeck = useCallback(async () => {
+    if (running || sendingChatRef.current) return;
+    if (!guardKey()) return;
+    const runGenerate = async () => {
+      sendingChatRef.current = true;
+      try {
+        await flushOutlineSave();
+        setPurePreview(false);
+        setStep('slides');
+        setRightTab('chat');
+        await api.studioGenerateDeck();
+      } catch (err) {
+        message.error(cleanRpcError(err));
+      } finally {
+        sendingChatRef.current = false;
+      }
+    };
+    if (project && project.slides.length > 0) {
+      modal.confirm({
+        title: '按大纲重新生成整套幻灯片？',
+        content: `将根据当前大纲重新生成全部 ${outlineDraft?.slides.length ?? project.slides.length} 页画面（各页历史版本仍会保留在回退列表里；口播稿可在定稿后统一生成）。`,
+        okText: '重新生成',
+        cancelText: '取消',
+        onOk: runGenerate,
+      });
+      return;
+    }
+    await runGenerate();
+  }, [running, guardKey, flushOutlineSave, project, outlineDraft?.slides.length, modal, message]);
+
+  const executeSyncToPrep = useCallback(async () => {
+    if (!project || project.slides.length === 0 || syncingRef.current) return;
+    syncingRef.current = true;
+    try {
+      await flushDirtyScripts();
+      const preview = await api.studioPreviewSync();
+      if (preview.protectedSlides.length > 0) {
+        setSyncPreview(preview);
+        setSyncModalOpen(true);
+        return;
+      }
+      const deckId = await api.studioSyncToPrep(true);
+      if (deckId) onSyncedToPrep(deckId);
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    } finally {
+      syncingRef.current = false;
+    }
+  }, [project, flushDirtyScripts, onSyncedToPrep, message]);
+
+  const handleClickSyncToPrep = useCallback(async () => {
+    if (!project || project.slides.length === 0 || syncingRef.current) return;
+    await flushDirtyScripts();
+    const currentSlides = latestSlidesRef.current ?? project.slides;
+    const missingCount = currentSlides.filter(
+      (s) => !s.skip && !s.cards?.verbatim.script?.trim(),
+    ).length;
+    if (missingCount > 0) {
+      const instance = modal.confirm({
+        title: `还有 ${missingCount} 页未生成口播稿`,
+        content: '建议先通读最终画布一次性生成全篇连贯口播稿，再转入提词器；也可以先直接同步当前画布。',
+        footer: (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+            <Button onClick={() => instance.destroy()}>取消</Button>
+            <Button
+              onClick={() => {
+                instance.destroy();
+                void executeSyncToPrep();
+              }}
+            >
+              直接同步
+            </Button>
+            <Button
+              type="primary"
+              onClick={async () => {
+                instance.destroy();
+                if (!guardKey()) return;
+                try {
+                  await api.studioGenerateDeckScripts({ mode: 'missing', preserveEdited: true });
+                  await executeSyncToPrep();
+                } catch (err) {
+                  message.error(cleanRpcError(err));
+                }
+              }}
+            >
+              生成口播稿并转入
+            </Button>
+          </div>
+        ),
+      });
+      return;
+    }
+    await executeSyncToPrep();
+  }, [project, flushDirtyScripts, modal, guardKey, executeSyncToPrep, message]);
+
+  const confirmSyncWithChoice = useCallback(
+    async (keepEditedCards: boolean) => {
+      if (syncingRef.current) return;
+      syncingRef.current = true;
+      setSyncModalOpen(false);
+      try {
+        await flushDirtyScripts();
+        const deckId = await api.studioSyncToPrep(keepEditedCards);
+        if (deckId) onSyncedToPrep(deckId);
+      } catch (err) {
+        message.error(cleanRpcError(err));
+      } finally {
+        syncingRef.current = false;
+      }
+    },
+    [flushDirtyScripts, onSyncedToPrep, message],
+  );
+
+  const jumpToSlideStayInStep = useCallback(
+    (idx: number) => jumpToSlide(idx, false),
+    [jumpToSlide],
+  );
+
+  const jumpToSlideOpenCanvas = useCallback(
+    (idx: number) => jumpToSlide(idx, true),
+    [jumpToSlide],
+  );
+
+  const jumpToSlideInCurrentView = useCallback(
+    (idx: number) => jumpToSlide(idx, stepRef.current !== 'script'),
+    [jumpToSlide],
+  );
+
+  const handleOutlinePickStyle = useCallback(
+    (styleId: PptStyleId) => {
+      void handleSelectStyle(styleId);
+    },
+    [handleSelectStyle],
+  );
+
+  const handleOutlineChooseLogo = useCallback(async () => {
+    await flushOutlineSave();
+    try {
+      await api.studioChooseLogo();
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    }
+  }, [flushOutlineSave, message]);
+
+  const handleOutlineExport = useCallback(async () => {
+    await flushOutlineSave();
+    try {
+      await api.studioExportOutline();
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    }
+  }, [flushOutlineSave, message]);
+
+  const handleGoSlidesStep = useCallback(() => selectStep('slides'), [selectStep]);
+
+  const handleOutlineJumpSlide = useCallback(
+    (slideId: string) => {
+      const slides = latestSlidesRef.current;
+      if (!slides || slides.length === 0) return;
+      const realIdx = slides.findIndex((sl) => sl.id === slideId);
+      if (realIdx >= 0) jumpToSlide(realIdx, false);
+    },
+    [jumpToSlide],
+  );
+
+  const handleAddDesignSources = useCallback(() => {
+    void api.studioChooseDesignSources().catch((err) => message.error(cleanRpcError(err)));
+  }, [message]);
+
+  const handleTemplateJumpSlide = useCallback(
+    (idx: number) => {
+      if ((latestSlidesRef.current?.length ?? 0) > 0) jumpToSlide(idx, true);
+    },
+    [jumpToSlide],
+  );
+
+  const handleChangeSpeakingStyle = useCallback(async (patch: SettingsPatch) => {
+    await api.updateSettings(patch);
+  }, []);
+
+  const handleDismissStale = useCallback((idx: number) => api.studioDismissCardsStale(idx), []);
+
+  const handleUpdateBudget = useCallback((idx: number, sec: number) => api.studioUpdateSlideBudget(idx, sec), []);
+
+  const handleRewriteSlideCards = useCallback(
+    async (idx: number, action: StudioScriptRewriteAction, instruction?: string) => {
+      if (!guardKey()) return false;
+      setRightTab('chat');
+      return api.studioRewriteSlideCards(idx, action, instruction);
+    },
+    [guardKey],
+  );
+
+  const handleRebalanceScripts = useCallback(
+    async (talkSec: number, rewriteStale: boolean) => {
+      if (rewriteStale && !guardKey()) return;
+      await api.studioRebalanceScripts(talkSec, rewriteStale);
+    },
+    [guardKey],
+  );
+
+  const handleGenerateDeckScripts = useCallback(
+    async (opts?: StudioGenerateScriptsOptions) => {
+      if (!guardKey()) return { generated: 0, skippedEdited: 0 };
+      setRightTab('chat');
+      return api.studioGenerateDeckScripts(opts);
+    },
+    [guardKey],
+  );
+
+  const handleInspectorSwitchLayout = useCallback(
+    (layoutId: string) => {
+      if (!guardKey()) return;
+      void api
+        .studioSwitchLayout(activeSlideIndexRef.current, layoutId)
+        .catch((err) => message.error(cleanRpcError(err)));
+    },
+    [guardKey, message],
+  );
+
+  const handleInspectorRestoreRevision = useCallback(
+    (revId: string) => {
+      const slideId = currentSlideIdRef.current;
+      if (!slideId) return;
+      return api.studioRestoreRevision(slideId, revId).catch((err) => {
+        message.error(cleanRpcError(err));
+      });
+    },
+    [message],
+  );
+
+  const handleInspectorFixLiveOverflow = useCallback(() => {
+    if (!guardKey()) return;
+    void api
+      .studioShortenOverflow(activeSlideIndexRef.current, undefined, liveSlideIssuesRef.current)
+      .catch((err) => message.error(cleanRpcError(err)));
+  }, [guardKey, message]);
+
+  const handleOpenCheckModal = useCallback(() => setCheckOpen(true), []);
+  const handleOpenImagesDrawer = useCallback(() => setImagesOpen(true), []);
+
+  const handleRestoreScriptRevision = useCallback(
+    async (slideId: string, revId: string): Promise<boolean> => {
+      try {
+        return await api.studioRestoreScriptRevision(slideId, revId);
+      } catch (err) {
+        message.error(cleanRpcError(err));
+        return false;
+      }
+    },
+    [message],
+  );
+
+  const handleRestoreCurrentScriptRevision = useCallback(
+    (revId: string) => {
+      const slideId = currentSlideIdRef.current;
+      return slideId ? handleRestoreScriptRevision(slideId, revId) : Promise.resolve(false);
+    },
+    [handleRestoreScriptRevision],
+  );
+
+  const handleGeneratePendingImages = useCallback(() => {
+    void api.studioGenerateImages(undefined, false).catch((err) => {
+      message.error(cleanRpcError(err));
+    });
+  }, [message]);
+
+  const handleDismissEditing = useCallback(() => {
+    setEditingMessageId(null);
+    setEditingMessageAttachments(null);
+  }, []);
+  const handleToggleEditScope = useCallback(() => {
+    setEditScope((cur) => (cur === 'all-slides' ? 'active-slide' : 'all-slides'));
+  }, []);
+  const handleDismissRefTarget = useCallback(() => setRefTarget(null), []);
+
+  const handleSaveCards = useCallback(
+    async (idx: number, cards: SlideCards, opts?: { silent?: boolean }): Promise<boolean> => {
+      const targetProjectId = projectIdRef.current ?? undefined;
+      try {
+        const saved = await api.studioUpdateCards(idx, cards, targetProjectId);
+        if (saved && !opts?.silent) message.success(`P${idx + 1} 讲稿与提词卡已保存`);
+        return saved;
+      } catch (err) {
+        message.error(cleanRpcError(err));
+        return false;
+      }
+    },
+    [message],
+  );
+
+  const totalCheckIssues =
+    (project?.checkReport?.problems.length ?? 0) + (project?.checkReport?.residue.length ?? 0);
+  const pendingAiSlots = slots.filter((s) => s.media !== 'video' && !s.userSource && !s.src && s.prompt.trim()).length;
+  const pendingUserSlots = slots.filter((s) => s.media !== 'video' && s.userSource && !s.src).length;
+  const pendingSlotsTotal = pendingAiSlots + pendingUserSlots;
+
+  // Unified rendered messages (merges live visibleActiveTurn cleanly by stable message ID so settling never unmounts/flickers),
+  // plus hoisted O(N) memoized IDs so the message loop avoids O(N²) scans on 60ms streaming ticks.
+  const { renderedMessages, lastOutlineReadyId, firstDeckReadyId, lastDeckReadyId, lastAskMsgId, lastAssistantId } =
+    useMemo(() => {
+      let outlineId: string | null = null;
+      let firstDeckId: string | null = null;
+      let deckId: string | null = null;
+      let assistantId: string | null = null;
+      const persisted = channelMessages;
+      for (const m of persisted) {
+        if (m.kind === 'outline-ready') outlineId = m.id;
+        if (m.kind === 'deck-ready') {
+          if (!firstDeckId) firstDeckId = m.id;
+          deckId = m.id;
+        }
+        if (m.role === 'assistant') assistantId = m.id;
+      }
+
+      const combined = visibleActiveTurn
+        ? persisted.some((m) => m.id === visibleActiveTurn.id)
+          ? persisted.map((m) => (m.id === visibleActiveTurn.id ? visibleActiveTurn : m))
+          : [...persisted, visibleActiveTurn]
+        : persisted;
+      if (visibleActiveTurn?.role === 'assistant') {
+        assistantId = visibleActiveTurn.id;
+      }
+
+      // Strictly check only the very last message so historical unanswered ClarifyCards never stay armed
+      // with global 1-9 hotkeys after subsequent user/assistant turns.
+      const latestMsg = combined.length > 0 ? combined[combined.length - 1] : undefined;
+      const askId =
+        latestMsg &&
+        latestMsg.role === 'assistant' &&
+        (latestMsg.steps ?? []).some((s) => s.kind === 'ask' && !s.answered && !s.skipped)
+          ? latestMsg.id
+          : null;
+      return {
+        renderedMessages: combined,
+        lastOutlineReadyId: outlineId,
+        firstDeckReadyId: firstDeckId,
+        lastDeckReadyId: deckId,
+        lastAskMsgId: askId,
+        lastAssistantId: assistantId,
+      };
+    }, [channelMessages, visibleActiveTurn]);
+
+  const outlineStyleName = useMemo(
+    () =>
+      outlineDraft
+        ? catalogs.find((c) => c.id === outlineDraft.styleId)?.name ?? outlineDraft.styleId
+        : '',
+    [outlineDraft, catalogs],
+  );
+
+  // Position floating toolbar relative to selected block inside canvas
+  useLayoutEffect(() => {
+    const bar = floatBarRef.current;
+    const wrap = iframeWrapRef.current;
+    if (!bar || !wrap || !selectedBlock) return;
+    const r = selectedBlock.rect;
+    const gap = 8;
+    const pad = 12;
+    const bw = bar.offsetWidth;
+    const bh = bar.offsetHeight;
+    const ww = wrap.clientWidth;
+    const wh = wrap.clientHeight;
+    let top = r.top - bh - gap;
+    if (top < pad) top = r.top + r.height + gap;
+    if (top + bh > wh - pad) top = Math.min(Math.max(pad, r.top + gap), wh - bh - pad);
+    const left = Math.max(pad, Math.min(r.left, ww - bw - pad));
+    bar.style.top = `${Math.max(pad, top)}px`;
+    bar.style.left = `${left}px`;
+    bar.style.visibility = 'visible';
+  }, [selectedBlock, running, purePreview, showCanvas]);
+
+  // Drop stale pixel selection rect whenever canvas container resizes
+  useEffect(() => {
+    const wrap = iframeWrapRef.current;
+    if (!wrap || typeof ResizeObserver === 'undefined') return;
+    let lastW = Math.round(wrap.clientWidth);
+    let lastH = Math.round(wrap.clientHeight);
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      const w = rect ? Math.round(rect.width) : lastW;
+      const h = rect ? Math.round(rect.height) : lastH;
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      if (!selectedBlockRef.current) return;
+      setSelectedBlock(null);
+      postToCanvas({ __studioCmd: 'clear-selection' });
+    });
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, [hasSlides, postToCanvas]);
+
+  // Top-right overflow menu items (memoized so streaming activeTurn deltas never rebuild AntD menu JSX)
+  const hasOutlineObj = Boolean(project?.outline);
+  const hasProjectObj = Boolean(project);
+  const hasCollapseMini = Boolean(onCollapseMini);
+  const overflowMenuItems = useMemo<MenuProps['items']>(
+    () => [
+      ...(hasSlides
+        ? [
+            {
+              key: 'images',
+              icon: <RiImage2Line size={14} />,
+              label:
+                pendingSlotsTotal > 0 ? `配图中心（${pendingSlotsTotal} 处待补齐）` : '配图中心',
+            },
+            {
+              key: 'check',
+              icon: <RiShieldCheckLine size={14} />,
+              label:
+                totalCheckIssues > 0
+                  ? `全篇版面检查（${totalCheckIssues} 处待处理）`
+                  : '全篇版面检查',
+            },
+            {
+              key: 'pure-preview',
+              icon: <RiEyeLine size={14} />,
+              label: purePreview ? '退出画布纯享预览' : '画布纯享预览（隐藏缩略图栏）',
+            },
+          ]
+        : []),
+      ...(hasOutlineObj
+        ? [
+            {
+              key: 'tweaks',
+              icon: <RiEqualizerLine size={14} />,
+              label: '全局风格与品牌微调',
+            },
+          ]
+        : []),
+      ...(hasSlides || hasOutline ? [{ type: 'divider' as const }] : []),
+      ...(hasSlides
+        ? [
+            {
+              key: 'export-pptx',
+              icon: <RiSlideshowLine size={14} />,
+              label: '导出可编辑 PPTX（含演讲者备注）',
+            },
+            {
+              key: 'export-pdf',
+              icon: <RiDownload2Line size={14} />,
+              label: '导出矢量 PDF',
+            },
+            {
+              key: 'export-html',
+              icon: <RiHtml5Line size={14} />,
+              label: '导出独立演示 HTML (.html)',
+            },
+          ]
+        : []),
+      ...(hasOutline
+        ? [
+            {
+              key: 'export-md',
+              icon: <RiFileTextLine size={14} />,
+              label: '导出大纲文档 (.md)',
+            },
+          ]
+        : []),
+      ...(hasCollapseMini
+        ? [
+            ...(hasSlides || hasOutline ? [{ type: 'divider' as const }] : []),
+            {
+              key: 'collapse-mini',
+              icon: <RiPictureInPicture2Line size={14} />,
+              label: '收起为放映小窗',
+            },
+          ]
+        : []),
+      ...(hasProjectObj
+        ? [
+            { type: 'divider' as const },
+            {
+              key: 'delete-project',
+              danger: true,
+              icon: <RiDeleteBinLine size={14} />,
+              label: '删除当前方案',
+            },
+          ]
+        : []),
+    ],
+    [hasSlides, pendingSlotsTotal, totalCheckIssues, purePreview, hasOutlineObj, hasOutline, hasCollapseMini, hasProjectObj],
+  );
+
+  const handleOverflowMenuClick: MenuProps['onClick'] = async ({ key }) => {
+    switch (key) {
+      case 'collapse-mini':
+        onCollapseMini?.();
+        break;
+      case 'images':
+        setImagesOpen(true);
+        break;
+      case 'check':
+        setCheckOpen(true);
+        break;
+      case 'pure-preview':
+        setStep('slides');
+        setPurePreview((v) => !v);
+        break;
+      case 'tweaks':
+        setTweaksOpen(true);
+        break;
+      case 'export-pptx':
+        if (exportingRef.current) break;
+        exportingRef.current = true;
+        try {
+          await flushDirtyScripts();
+          await api.studioExportPptx();
+        } catch (err) {
+          message.error(cleanRpcError(err));
+        } finally {
+          exportingRef.current = false;
+        }
+        break;
+      case 'export-pdf':
+        if (exportingRef.current) break;
+        exportingRef.current = true;
+        try {
+          await flushDirtyScripts();
+          await api.studioExportPdf();
+        } catch (err) {
+          message.error(cleanRpcError(err));
+        } finally {
+          exportingRef.current = false;
+        }
+        break;
+      case 'export-html':
+        if (exportingRef.current) break;
+        exportingRef.current = true;
+        try {
+          await api.studioExportHtml();
+        } catch (err) {
+          message.error(cleanRpcError(err));
+        } finally {
+          exportingRef.current = false;
+        }
+        break;
+      case 'export-md':
+        if (exportingRef.current) break;
+        exportingRef.current = true;
+        try {
+          await flushOutlineSave();
+          await api.studioExportOutline();
+        } catch (err) {
+          message.error(cleanRpcError(err));
+        } finally {
+          exportingRef.current = false;
+        }
+        break;
+      case 'delete-project':
+        if (!project) break;
+        modal.confirm({
+          title: `删除创作坊方案「${project.title}」？`,
+          content:
+            '该方案的大纲与 HTML 画布文件将移入废纸篓；如果之前已同步到项目，项目里的提词卡不受影响。',
+          okText: '删除方案',
+          okButtonProps: { danger: true },
+          cancelText: '取消',
+          onOk: async () => {
+            discardPendingOutline();
+            try {
+              await api.studioDeleteProject(project.id);
+              clearStudioProjectPersistence(project.id);
+              onBackToHub();
+            } catch (err) {
+              message.error(cleanRpcError(err));
+            }
+          },
+        });
+        break;
+    }
+  };
+
+  const briefFiles = project?.brief.files ?? [];
+  const briefFilesCount = briefFiles.length;
+  const uploadedImages = project?.uploadedImages ?? [];
+  const uploadedImagesCount = uploadedImages.length;
+  const uploadedVideos = project?.uploadedVideos ?? [];
+  const uploadedVideosCount = uploadedVideos.length;
+  const mountedRef = useRef(true);
+  const activeProjectIdRef = useRef<string | undefined>(project?.id);
+  activeProjectIdRef.current = project?.id;
+  const inFlightUploadedVideosRef = useRef<Set<string>>(new Set());
+  const doneUploadedVideosRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const pid = project?.id;
+    const list = project?.uploadedVideos;
+    if (!pid || !list || list.length === 0) return;
+    for (const vid of list) {
+      if (vid.posterRelPath) continue;
+      const key = `${pid}:${vid.id}`;
+      if (inFlightUploadedVideosRef.current.has(key) || doneUploadedVideosRef.current.has(key)) continue;
+      inFlightUploadedVideosRef.current.add(key);
+      void (async () => {
+        try {
+          const videoUrl = `studio://project/${encodeURIComponent(pid)}/deck/${vid.assetRelPath}?v=${Date.now()}`;
+          const extracted = await extractVideoPosterAndMeta(videoUrl);
+          if (extracted.ok) {
+            const saved = await api.studioSaveUploadedVideoPoster(
+              vid.id,
+              extracted.posterDataUrl,
+              extracted.durationSec,
+              pid,
+            );
+            if (saved) {
+              doneUploadedVideosRef.current.add(key);
+            }
+          } else {
+            doneUploadedVideosRef.current.add(key);
+            if (mountedRef.current && activeProjectIdRef.current === pid) {
+              message.warning(
+                extracted.reason === 'codec-unsupported'
+                  ? `视频「${vid.name}」编码暂不被内置播放器支持（常见于 HEVC/H.265 .mov），建议转为 H.264 .mp4 后再使用`
+                  : `无法读取视频「${vid.name}」的首帧，请确认文件未损坏`,
+                6,
+              );
+            }
+          }
+        } catch (err) {
+          console.warn('[studio] failed to probe uploaded video:', vid.name, err);
+        } finally {
+          inFlightUploadedVideosRef.current.delete(key);
+        }
+      })();
+    }
+  }, [project?.id, project?.uploadedVideos, message]);
+  const outlineCount = outlineDraft?.slides.length ?? 0;
+  const slidesCount = project?.slides.length ?? 0;
+  const doneSlidesCount = project?.slides.filter((s) => s.status === 'done').length ?? 0;
+  const isGeneratingSlides = Boolean(
+    running && (project?.slides.some((s) => s.status === 'generating') || progress?.stage === 'slides'),
+  );
+
+  const outlineDone = hasOutline || hasSlides;
+  const slidesDone = hasSlides;
+  const { scriptReadyCount, missingScriptSlideNumbers, slideIds } = useMemo(() => {
+    let ready = 0;
+    const missing: number[] = [];
+    const ids: string[] = [];
+    (project?.slides ?? []).forEach((s, idx) => {
+      ids.push(s.id);
+      if (s.skip) return;
+      if (s.cards?.verbatim.script?.trim()) {
+        ready += 1;
+      } else {
+        missing.push(idx + 1);
+      }
+    });
+    return { scriptReadyCount: ready, missingScriptSlideNumbers: missing, slideIds: ids };
+  }, [project?.slides]);
+  const scriptsDone = hasSlides && scriptReadyCount > 0;
+
+  const stepItems: Array<{
+    key: StudioStep;
+    num: string;
+    label: string;
+    count: number;
+    done: boolean;
+  }> = isTemplateProject
+    ? [
+        {
+          key: 'outline',
+          num: '1',
+          label: '设计规范',
+          count: project?.designSources?.length ?? 0,
+          done: Boolean(project?.templateDraft?.styleMd?.trim()),
+        },
+        {
+          key: 'slides',
+          num: '2',
+          label: '版式画布',
+          count: slidesCount,
+          done: slidesDone,
+        },
+      ]
+    : [
+        { key: 'outline', num: '1', label: '大纲', count: outlineCount, done: outlineDone },
+        { key: 'slides', num: '2', label: '页面', count: slidesCount, done: slidesDone },
+        { key: 'script', num: '3', label: '讲稿', count: scriptReadyCount, done: scriptsDone },
+      ];
+
+  const displayTitle = project?.title || (isTemplateProject ? '未命名模板' : '未命名演示方案');
+
+  const handlePublishTemplateClick = useCallback(() => {
+    void handlePublishTemplate();
+  }, [handlePublishTemplate]);
+
+  const handleGenerateScriptsFromChat = useCallback(
+    (slideNumbers?: number[]) => {
+      if (running || !guardKey()) return;
+      selectStep('script');
+      if (slideNumbers && slideNumbers.length > 0) {
+        void handleGenerateDeckScripts({ mode: 'missing', slideNumbers });
+      } else if (scriptReadyCount > 0 && missingScriptSlideNumbers.length > 0) {
+        void handleGenerateDeckScripts({ mode: 'missing' });
+      } else {
+        void handleGenerateDeckScripts({ mode: 'all' });
+      }
+    },
+    [
+      running,
+      guardKey,
+      selectStep,
+      handleGenerateDeckScripts,
+      scriptReadyCount,
+      missingScriptSlideNumbers.length,
+    ],
+  );
+
+  const handleComposerSlashCommand = useCallback(
+    async (cmdId: string, argsText: string) => {
+      if (cmdId === 'new') {
+        await handleNewChatSession();
+        return true;
+      }
+      if (cmdId === 'publish') {
+        await handlePublishTemplate();
+        return true;
+      }
+      if (cmdId === 'check') {
+        setCheckOpen(true);
+        void api.studioRunCheck().catch((err) => message.error(cleanRpcError(err)));
+        return true;
+      }
+      if (cmdId === 'source') {
+        try {
+          await api.studioChooseDesignSources();
+        } catch (err) {
+          message.error(cleanRpcError(err));
+        }
+        return true;
+      }
+      if (cmdId === 'template') {
+        if (!guardKey()) return false;
+        try {
+          const res = await api.studioChooseTemplateSources({
+            prompt: argsText || undefined,
+            autoRunAgent: true,
+          });
+          if (res?.projectId) {
+            setStep('slides');
+          }
+        } catch (err) {
+          message.error(cleanRpcError(err));
+        }
+        return true;
+      }
+      return false;
+    },
+    [guardKey, handleNewChatSession, handlePublishTemplate, message, setStep],
+  );
+
+  const briefPopoverContent = useMemo(
+    () => (
+      <div
+        className="studio-brief-pop studio-theme-scope studio-theme-portal"
+        data-appearance={studioTheme.appearance}
+        data-theme-id={studioTheme.themeId}
+        style={studioTheme.contrastStyle}
+      >
+        <div className="studio-brief-pop__section">
+          <div className="studio-brief-pop__head">
+            <strong>已添加的文件与图片</strong>
+            <button
+              type="button"
+              className="studio-brief-pop__add"
+              disabled={running}
+              onClick={() => void api.studioChooseBriefFiles().catch((err) => message.error(cleanRpcError(err)))}
+            >
+              <RiAddLine size={13} />
+              <span>添加文件</span>
+            </button>
+          </div>
+
+          {briefFiles.length === 0 && uploadedImagesCount === 0 && uploadedVideosCount === 0 ? (
+            <p className="studio-brief-pop__empty">
+              暂无已添加的参考文件或图片，可直接在下方聊天栏点击回形针、拖入或粘贴图片。
+            </p>
+          ) : (
+            <div className="studio-brief-pop__files">
+              {briefFiles.map((f, idx) => (
+                <div key={`${f.name}-${idx}`} className="studio-brief-pop__file" title={f.name}>
+                  <RiFileTextLine size={13} className="studio-brief-pop__file-icon" />
+                  <span className="studio-brief-pop__file-name">{f.name}</span>
+                  <span className="studio-brief-pop__file-chars">
+                    {f.chars > 0 ? formatBriefChars(f.chars) : '0 字'}
+                  </span>
+                  {!running && (
+                    <button
+                      type="button"
+                      className="studio-brief-pop__file-rm"
+                      onClick={() => void api.studioRemoveBriefFile(idx).catch((err) => message.error(cleanRpcError(err)))}
+                      aria-label={`移除 ${f.name}`}
+                    >
+                      <RiCloseLine size={13} />
+                    </button>
+                  )}
+                </div>
+              ))}
+              {uploadedImages.map((img) => (
+                <div key={img.id} className="studio-brief-pop__file" title={`${img.name} (${img.assetRelPath})`}>
+                  <RiImage2Line size={13} className="studio-brief-pop__file-icon" />
+                  <span className="studio-brief-pop__file-name">{img.name}</span>
+                  <span className="studio-brief-pop__file-chars">
+                    {img.isLogo ? 'Logo' : '图片'}
+                  </span>
+                  {!running && (
+                    <button
+                      type="button"
+                      className="studio-brief-pop__file-rm"
+                      onClick={() => void api.studioRemoveUploadedImage(img.id).catch((err) => message.error(cleanRpcError(err)))}
+                      aria-label={`移除 ${img.name}`}
+                    >
+                      <RiCloseLine size={13} />
+                    </button>
+                  )}
+                </div>
+              ))}
+              {uploadedVideos.map((vid) => (
+                <div key={vid.id} className="studio-brief-pop__file" title={`${vid.name} (${vid.assetRelPath})`}>
+                  <RiFilmLine size={13} className="studio-brief-pop__file-icon" />
+                  <span className="studio-brief-pop__file-name">{vid.name}</span>
+                  <span className="studio-brief-pop__file-chars">
+                    {vid.durationSec ? formatVideoDuration(vid.durationSec) : '视频'}
+                  </span>
+                  {!running && (
+                    <button
+                      type="button"
+                      className="studio-brief-pop__file-rm"
+                      onClick={() => void api.studioRemoveUploadedVideo(vid.id).catch((err) => message.error(cleanRpcError(err)))}
+                      aria-label={`移除 ${vid.name}`}
+                    >
+                      <RiCloseLine size={13} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="studio-brief-pop__section">
+          <label className="studio-brief-pop__label">听众与补充口径</label>
+          <Input.TextArea
+            rows={2}
+            disabled={running}
+            value={bgDraft}
+            onChange={(e) => {
+              bgDirtyRef.current = true;
+              setBgDraft(e.target.value);
+            }}
+            onBlur={() => flushBgDraft()}
+            placeholder="例如：面向评审专家，突出量化收益，不现场承诺报价…"
+          />
+        </div>
+      </div>
+    ),
+    [
+      studioTheme.appearance,
+      studioTheme.themeId,
+      studioTheme.contrastStyle,
+      running,
+      briefFiles,
+      uploadedImagesCount,
+      uploadedVideosCount,
+      uploadedImages,
+      uploadedVideos,
+      bgDraft,
+      flushBgDraft,
+      message,
+    ],
+  );
+
+  return (
+    <div
+      className="studio-shell studio-theme-scope"
+      data-appearance={studioTheme.appearance}
+      data-theme-id={studioTheme.themeId}
+      style={studioTheme.contrastStyle}
+    >
+      {/* ── Top Bar: Minimalist Back Breadcrumb · Centered 3-Step Flow · Primary Action ── */}
+      <header className="topbar drag studio-topbar">
+        <div className="studio-topbar__crumb studio-no-drag">
+          <button
+            type="button"
+            className="studio-back-btn"
+            onClick={() => {
+              flushBgDraft();
+              void Promise.all([flushOutlineSave(), flushDirtyScripts()]).finally(() => onBackToHub());
+            }}
+            aria-label={
+              isTemplateProject
+                ? '返回模板库'
+                : returnProject
+                  ? `返回项目「${returnProject.name}」`
+                  : '返回创作坊首页'
+            }
+            title={
+              isTemplateProject
+                ? '返回模板库'
+                : returnProject
+                  ? `返回项目「${returnProject.name}」`
+                  : '返回创作坊首页'
+            }
+          >
+            <RiArrowLeftLine size={14} />
+            <span>{isTemplateProject ? '模板库' : returnProject ? returnProject.name.slice(0, 10) : '返回'}</span>
+          </button>
+          <span className="studio-topbar__sep" aria-hidden="true">
+            /
+          </span>
+          <strong className="studio-topbar__title" title={displayTitle}>
+            {displayTitle}
+          </strong>
+          {isTemplateProject && (
+            <Tag
+              color={project?.templateDraft?.publishedAt ? (project.templateDraft.dirtySincePublish ? 'orange' : 'green') : 'blue'}
+              bordered={false}
+              style={{ marginLeft: 4, flexShrink: 0 }}
+            >
+              {project?.templateDraft?.publishedAt
+                ? project.templateDraft.dirtySincePublish
+                  ? '模板 · 有改动'
+                  : `已发布 v${project.templateDraft.publishedVersion ?? 1}`
+                : '模板设计'}
+            </Tag>
+          )}
+          {!isTemplateProject && wikis.filter((w) => !w.archived).length > 0 && project && (
+            <Dropdown
+              trigger={['click']}
+              disabled={running}
+              menu={{
+                selectedKeys: project.wikiId ? [project.wikiId] : [],
+                items: [
+                  ...wikis
+                    .filter((w) => !w.archived)
+                    .map((w) => ({
+                      key: w.id,
+                      icon: <ProjectIcon icon={w.icon} size={13} />,
+                      label: (
+                        <span className="auro-menu-row">
+                          <span className="auro-menu-row__label">{w.name}</span>
+                          <span className="auro-menu-row__meta">
+                            {w.rawCount} 资料 · {w.qaCount} 题
+                          </span>
+                          {project.wikiId === w.id && (
+                            <RiCheckLine size={13} className="auro-menu-row__check" aria-hidden="true" />
+                          )}
+                        </span>
+                      ),
+                      onClick: () => void api.studioAssignProjectWiki(project.id, w.id),
+                    })),
+                  ...(project.wikiId
+                    ? [
+                        { type: 'divider' as const },
+                        {
+                          key: '__none__',
+                          label: '移出项目（未归类）',
+                          onClick: () => void api.studioAssignProjectWiki(project.id, null),
+                        },
+                      ]
+                    : []),
+                ],
+              }}
+            >
+              <button
+                type="button"
+                className="studio-pill-btn studio-no-drag"
+                style={{ marginLeft: 4 }}
+                title="设置当前方案所属项目（自动读取该项目资料与真题）"
+              >
+                {(() => {
+                  const bound = wikis.find((w) => w.id === project.wikiId);
+                  return bound ? (
+                    <ProjectIcon icon={bound.icon} size={13} />
+                  ) : (
+                    <RiBookMarkedLine size={13} />
+                  );
+                })()}
+                <span>{wikis.find((w) => w.id === project.wikiId)?.name ?? '归属项目'}</span>
+                <RiArrowDownSLine size={12} />
+              </button>
+            </Dropdown>
+          )}
+        </div>
+
+        <nav className="studio-steps studio-no-drag" aria-label="创作流程步骤">
+          {stepItems.map((s, idx) => {
+            const isActive = step === s.key;
+            const showCheck = s.done && !isActive;
+            const showLiveDot =
+              isRunningInOtherChannel &&
+              ((runningTurnChannel === 'script' && s.key === 'script') ||
+                (runningTurnChannel === 'deck' && (hasSlides ? s.key === 'slides' : s.key === 'outline')));
+            return (
+              <span key={s.key} className="studio-step-slot">
+                {idx > 0 && (
+                  <RiArrowRightSLine size={12} className="studio-step-sep" aria-hidden="true" />
+                )}
+                <button
+                  type="button"
+                  className={`studio-step-btn ${isActive ? 'on' : ''} ${showCheck ? 'is-done' : ''}`}
+                  aria-current={isActive ? 'step' : undefined}
+                  onClick={() => selectStep(s.key)}
+                >
+                  <span
+                    className="studio-step-idx"
+                    data-step={showCheck ? undefined : s.num}
+                    aria-hidden="true"
+                  >
+                    {showCheck ? <RiCheckLine size={11} /> : null}
+                  </span>
+                  <span className="studio-step-label">{s.label}</span>
+                  {s.count > 0 && <span className="studio-step-count">{s.count}</span>}
+                  {showLiveDot && (
+                    <span
+                      className="studio-step-live-dot"
+                      title={runningTurnChannel === 'script' ? '讲稿助手正在执行任务' : 'PPT 助手正在执行任务'}
+                      aria-label={runningTurnChannel === 'script' ? '讲稿助手运行中' : 'PPT 助手运行中'}
+                    />
+                  )}
+                </button>
+              </span>
+            );
+          })}
+        </nav>
+
+        <div className="studio-topbar__actions studio-no-drag">
+          {inShow && onCollapseMini && (
+            <Tooltip title="正在放映 · 收起备战台回到放映小窗">
+              <button
+                type="button"
+                className="topbar-mini-btn is-live"
+                onClick={onCollapseMini}
+                aria-label="收起为放映小窗"
+              >
+                <RiPictureInPicture2Line size={16} />
+              </button>
+            </Tooltip>
+          )}
+          {hasSlides && project?.checkReport && totalCheckIssues > 0 && (
+            <Tooltip title={`全篇版面检查：${totalCheckIssues} 处待处理`}>
+              <button
+                type="button"
+                className="studio-pill-btn studio-pill-btn--warn"
+                onClick={() => setCheckOpen(true)}
+                aria-label={`全篇版面检查：${totalCheckIssues} 处待处理`}
+              >
+                <RiErrorWarningLine size={14} />
+                <span className="studio-compact-hide">待收口</span>
+                <span className="studio-pill-count">{totalCheckIssues}</span>
+              </button>
+            </Tooltip>
+          )}
+
+          {isTemplateProject ? (
+            <>
+              {onOpenTemplates && (
+                <Button size="small" disabled={running} onClick={onOpenTemplates}>
+                  查看模板库
+                </Button>
+              )}
+              <Button
+                size="small"
+                type="primary"
+                icon={<RiCheckDoubleLine size={14} />}
+                loading={publishingTemplate}
+                disabled={running || !hasSlides}
+                onClick={() => void handlePublishTemplate()}
+              >
+                {project?.templateDraft?.publishedAt ? '更新到模板库' : '发布到模板库'}
+              </Button>
+            </>
+          ) : hasSlides ? (
+            <>
+              <Space.Compact size="small">
+                <Tooltip title="启动全屏 1920×1080 试映，并联动隐身提词浮窗">
+                  <Button
+                    icon={<RiPlayFill size={14} />}
+                    disabled={running}
+                    onClick={() => handleStartPreviewShow(1)}
+                  >
+                    试映
+                  </Button>
+                </Tooltip>
+                <Dropdown
+                  trigger={['click']}
+                  disabled={running}
+                  placement="bottomRight"
+                  menu={{
+                    items: [
+                      { key: 'start', label: '从第 1 页全屏试映' },
+                      { key: 'current', label: `从当前页（P${activeSlideIndex + 1}）全屏试映` },
+                      { type: 'divider' },
+                      {
+                        key: 'pure',
+                        label: purePreview ? '退出画布内纯享预览' : '画布内纯享预览（收起缩略图）',
+                      },
+                    ],
+                    onClick: ({ key }) => {
+                      if (key === 'pure') {
+                        setStep('slides');
+                        setPurePreview((v) => !v);
+                        return;
+                      }
+                      handleStartPreviewShow(key === 'current' ? activeSlideIndex + 1 : 1);
+                    },
+                  }}
+                >
+                  <Button icon={<RiArrowDownSLine size={14} />} aria-label="试映选项" />
+                </Dropdown>
+              </Space.Compact>
+
+              {pendingOutlineCount > 0 && step !== 'outline' && (
+                <Tooltip title={`仅按大纲生成新增的 ${pendingOutlineCount} 页幻灯片与提词卡，保持已有 ${slidesCount} 页不变`}>
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<RiSparkling2Line size={14} />}
+                    disabled={running}
+                    onClick={() => void handleGeneratePendingSlides()}
+                  >
+                    生成新增 {pendingOutlineCount} 页
+                  </Button>
+                </Tooltip>
+              )}
+
+              <Tooltip
+                title={
+                  project?.wikiId
+                    ? '导出 PDF 与提词卡同步到所属项目，并进入提词演练页'
+                    : '导出 PDF 与提词卡同步到项目方案库，并进入提词演练页'
+                }
+              >
+                <Button
+                  size="small"
+                  type={pendingOutlineCount > 0 || step === 'outline' ? 'default' : 'primary'}
+                  icon={<RiCheckDoubleLine size={14} />}
+                  disabled={running}
+                  onClick={handleClickSyncToPrep}
+                >
+                  <span>
+                    同步<span className="studio-compact-hide">到项目</span>
+                  </span>
+                </Button>
+              </Tooltip>
+            </>
+          ) : (
+            hasOutline &&
+            step !== 'outline' && (
+              <Button
+                size="small"
+                type="primary"
+                icon={<RiSparkling2Line size={14} />}
+                disabled={running}
+                onClick={handleGenerateDeck}
+              >
+                生成幻灯片
+              </Button>
+            )
+          )}
+
+          {overflowMenuItems && overflowMenuItems.length > 0 && (
+            <Dropdown
+              trigger={['click']}
+              disabled={running}
+              placement="bottomRight"
+              menu={{ items: overflowMenuItems, onClick: handleOverflowMenuClick }}
+            >
+              <button
+                type="button"
+                className="icon-button studio-more-btn"
+                disabled={running}
+                aria-label="更多操作"
+                title="配图中心、版面检查、导出与方案管理"
+              >
+                <RiMoreFill size={17} />
+                {pendingUserSlots > 0 && <i className="studio-more-btn__dot" />}
+              </button>
+            </Dropdown>
+          )}
+
+          <Tooltip
+            title={workbenchCollapsed ? '展开右侧工作台' : '收起右侧工作台以放大画面'}
+            placement="bottomRight"
+          >
+            <button
+              type="button"
+              className={`icon-button studio-wb-toggle-btn ${!workbenchCollapsed ? 'is-active' : ''}`}
+              onClick={() => setWorkbenchCollapsed((v) => !v)}
+              aria-label={workbenchCollapsed ? '展开右侧工作台' : '收起右侧工作台'}
+              aria-pressed={!workbenchCollapsed}
+            >
+              <SidebarIcon size={16} side="right" />
+            </button>
+          </Tooltip>
+        </div>
+      </header>
+
+      {/* ── Main Body: Left/Center Stage + Resizer + Right Collapsible Workbench ── */}
+      <div
+        ref={studioBodyRef}
+        className={`studio-body ${resizingWorkbench ? 'is-resizing-wb' : ''}`}
+      >
+        {/* Main Canvas / Stage */}
+        <main className="studio-stage" aria-label="PPT 主舞台">
+          {/* Keep live deck iframe mounted once slides exist so switching steps never reloads */}
+          {hasSlides && (
+            <div
+              ref={iframeWrapRef}
+              className={`studio-iframe-wrap ${showCanvas ? '' : 'is-hidden'}`}
+            >
+              {mountedDeckUrl && (
+                <iframe
+                  ref={iframeRef}
+                  src={mountedDeckUrl}
+                  className="studio-iframe"
+                  sandbox="allow-scripts allow-same-origin"
+                  title="PPT 创作坊画布"
+                />
+              )}
+
+              {running && (
+                <div
+                  className={`studio-live-gen-bar ${
+                    isGeneratingSlides ? '' : 'studio-live-gen-bar--compact'
+                  }`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {isGeneratingSlides ? (
+                    <>
+                      <div className="studio-live-gen-bar__top">
+                        <span className="studio-live-gen-bar__status">
+                          <RiLoader4Line size={14} className="studio-spin studio-live-gen-bar__spin" />
+                          <strong>
+                            正在逐页生成 {doneSlidesCount} / {slidesCount}
+                          </strong>
+                        </span>
+                        <span className="studio-live-gen-bar__sep" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="studio-live-gen-bar__current" title={currentSlide?.title || ''}>
+                          P{String(Math.min(activeSlideIndex, Math.max(0, slidesCount - 1)) + 1).padStart(2, '0')}
+                          {currentSlide?.title ? ` · ${currentSlide.title}` : ''}
+                        </span>
+                      </div>
+
+                      {slidesCount > 0 &&
+                        (slidesCount <= 28 ? (
+                          <div className="studio-live-gen-bar__segments" aria-label="逐页生成进度">
+                            {(project?.slides ?? []).map((s, idx) => {
+                              const segState =
+                                s.status === 'done'
+                                  ? 'is-done'
+                                  : idx === activeSlideIndex || s.status === 'generating'
+                                    ? 'is-active'
+                                    : 'is-pending';
+                              return (
+                                <button
+                                  key={s.id || idx}
+                                  type="button"
+                                  className={`studio-live-gen-bar__seg ${segState} ${
+                                    idx === activeSlideIndex ? 'is-focused' : ''
+                                  }`}
+                                  title={`P${String(idx + 1).padStart(2, '0')}${
+                                    s.title ? ` · ${s.title}` : ''
+                                  }`}
+                                  aria-label={`跳转到第 ${idx + 1} 页`}
+                                  onClick={() => jumpToSlide(idx, false)}
+                                />
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="studio-live-gen-bar__track">
+                            <div
+                              className="studio-live-gen-bar__fill"
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  Math.round((doneSlidesCount / Math.max(1, slidesCount)) * 100),
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        ))}
+                    </>
+                  ) : (
+                    <div className="studio-live-gen-bar__top">
+                      <span className="studio-live-gen-bar__status">
+                        <RiLoader4Line size={14} className="studio-spin studio-live-gen-bar__spin" />
+                        <span>
+                          {activeShortStatus}… ·{' '}
+                          <ElapsedClock
+                            startedAtMs={effectiveRunStartMs}
+                            active={running}
+                            className="studio-tabular-clock"
+                          />
+                        </span>
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Top-right non-colliding canvas status & panel reopen controls */}
+              <div className="studio-canvas-top-actions">
+                {!running && !purePreview && (currentRevisions.length > 0 || currentRedoDepth > 0) && (
+                  <div className="studio-undo-group" role="group" aria-label="单页撤销与重做">
+                    <Tooltip title="撤销本页上一步修改（⌘Z）" placement="bottom">
+                      <button
+                        type="button"
+                        className="studio-undo-btn"
+                        disabled={currentRevisions.length === 0}
+                        aria-label="撤销本页上一步修改"
+                        onClick={() => void handleUndoSlide(activeSlideIndex)}
+                      >
+                        <RiArrowGoBackLine size={13} />
+                      </button>
+                    </Tooltip>
+                    <Tooltip title="重做本页修改（⇧⌘Z）" placement="bottom">
+                      <button
+                        type="button"
+                        className="studio-undo-btn"
+                        disabled={currentRedoDepth === 0}
+                        aria-label="重做本页修改"
+                        onClick={() => void handleRedoSlide(activeSlideIndex)}
+                      >
+                        <RiArrowGoForwardLine size={13} />
+                      </button>
+                    </Tooltip>
+                  </div>
+                )}
+
+                {!running && !purePreview && !selectedBlock && liveSlideIssues.length > 0 && (
+                  <button
+                    type="button"
+                    className="studio-overflow-pill"
+                    onClick={() => {
+                      if (!guardKey()) return;
+                      void api
+                        .studioShortenOverflow(activeSlideIndex, undefined, liveSlideIssues)
+                        .catch((err) => message.error(cleanRpcError(err)));
+                    }}
+                  >
+                    <RiErrorWarningLine size={13} />
+                    <span>本页有 {liveSlideIssues.length} 处文字超限 · AI 收口</span>
+                  </button>
+                )}
+
+                {purePreview && !running && (
+                  <div className="studio-canvas-banner">
+                    <span>纯享预览中</span>
+                    <button type="button" onClick={() => setPurePreview(false)}>
+                      退出预览
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Floating Element Context Toolbar in Edit Mode */}
+              {!purePreview && !running && selectedBlock && (
+                <div ref={floatBarRef} className="studio-float-bar">
+                  <span className="studio-float-bar__label" title={selectedBlock.label}>
+                    {selectedBlock.label}
+                  </span>
+
+                  {selectedBlock.hasOverflow && (
+                    <span className="studio-float-bar__warn">
+                      <RiErrorWarningLine size={12} />
+                      溢出/孤字
+                    </span>
+                  )}
+
+                  {selectedBlock.kind === 'element' ? (
+                    <>
+                      <button
+                        type="button"
+                        className="studio-float-btn studio-float-btn--primary"
+                        onClick={() => {
+                          const pad = String(selectedBlock.slideIndex + 1).padStart(2, '0');
+                          const codePrefix = isTemplateProject ? 'L' : 'P';
+                          setRefTarget(
+                            {
+                              slideIndex: selectedBlock.slideIndex,
+                              slideId: selectedSlide?.id ?? `s-${selectedBlock.slideIndex}`,
+                              label: `${codePrefix}${pad} · ${selectedBlock.label}`,
+                              snippet: selectedBlock.text,
+                              ...(selectedBlock.slotId ? { slotId: selectedBlock.slotId } : {}),
+                              ...(selectedBlock.tagName ? { tagName: selectedBlock.tagName } : {}),
+                              ...(selectedBlock.domPath ? { domPath: selectedBlock.domPath } : {}),
+                              ...(selectedBlock.inlineStyle ? { inlineStyle: selectedBlock.inlineStyle } : {}),
+                              ...(selectedBlock.outerHtmlSnippet ? { outerHtmlSnippet: selectedBlock.outerHtmlSnippet } : {}),
+                            },
+                            'deck',
+                          );
+                          setWorkbenchCollapsed(false);
+                          setStep('slides');
+                          setRightTab('chat');
+                          composerHandleRef.current?.focus();
+                        }}
+                      >
+                        @带入对话
+                      </button>
+
+                      <button
+                        type="button"
+                        className={`studio-float-btn ${
+                          selectedBlock.hasOverflow ? 'studio-float-btn--amber' : ''
+                        }`}
+                        disabled={running}
+                        onClick={() => {
+                          if (!guardKey()) return;
+                          void api
+                            .studioShortenOverflow(
+                              selectedBlock.slideIndex,
+                              selectedBlock.text,
+                              selectedBlock.issues,
+                            )
+                            .catch((err) => message.error(cleanRpcError(err)));
+                        }}
+                      >
+                        <RiMagicLine size={13} />
+                        AI 缩句
+                      </button>
+
+                      {selectedBlock.canStepGroup && (
+                        <>
+                          <button
+                            type="button"
+                            className="studio-float-btn"
+                            disabled={running}
+                            onClick={() =>
+                              void api
+                                .studioStepDelta(selectedBlock.slideIndex, -1, selectedBlock.text)
+                                .catch((err) => message.error(cleanRpcError(err)))
+                            }
+                          >
+                            -1 步
+                          </button>
+                          <button
+                            type="button"
+                            className="studio-float-btn"
+                            disabled={running}
+                            onClick={() =>
+                              void api
+                                .studioStepDelta(selectedBlock.slideIndex, 1, selectedBlock.text)
+                                .catch((err) => message.error(cleanRpcError(err)))
+                            }
+                          >
+                            +1 步
+                          </button>
+                        </>
+                      )}
+
+                      <Tooltip title={selectedBlock.fontSize ? `调小字号（当前 ${selectedBlock.fontSize}px）` : '调小字号 -2px'}>
+                        <button
+                          type="button"
+                          className="studio-float-btn studio-float-btn--mono"
+                          disabled={running}
+                          aria-label="调小字号"
+                          onClick={() => postToCanvas({ __studioCmd: 'adjust-font-size', deltaPx: -2 })}
+                        >
+                          A-
+                        </button>
+                      </Tooltip>
+                      <Tooltip title={selectedBlock.fontSize ? `调大字号（当前 ${selectedBlock.fontSize}px）` : '调大字号 +2px'}>
+                        <button
+                          type="button"
+                          className="studio-float-btn studio-float-btn--mono"
+                          disabled={running}
+                          aria-label="调大字号"
+                          onClick={() => postToCanvas({ __studioCmd: 'adjust-font-size', deltaPx: 2 })}
+                        >
+                          A+
+                        </button>
+                      </Tooltip>
+
+                      <Popover
+                        open={layoutPickerOpen}
+                        onOpenChange={setLayoutPickerOpen}
+                        trigger="click"
+                        placement="bottom"
+                        arrow={false}
+                        content={
+                          <div
+                            className="studio-theme-scope studio-theme-portal"
+                            data-appearance={studioTheme.appearance}
+                            data-theme-id={studioTheme.themeId}
+                            style={studioTheme.contrastStyle}
+                          >
+                            <LayoutSwitcherPopover
+                              catalog={activeCatalog}
+                              currentLayoutId={selectedSlide?.layoutId ?? ''}
+                              busy={running}
+                              onPick={(layoutId) => {
+                                if (!guardKey()) return;
+                                setLayoutPickerOpen(false);
+                                void api
+                                  .studioSwitchLayout(selectedBlock.slideIndex, layoutId)
+                                  .catch((err) => message.error(cleanRpcError(err)));
+                              }}
+                            />
+                          </div>
+                        }
+                      >
+                        <button type="button" className="studio-float-btn" disabled={running}>
+                          <RiLayoutMasonryLine size={13} />
+                          换版式
+                        </button>
+                      </Popover>
+
+                      {selectedBlock.canDelete !== false && (
+                        <Tooltip title="删除所选元素（⌘Z 可撤销）">
+                          <button
+                            type="button"
+                            className="studio-float-btn studio-float-btn--danger"
+                            disabled={running}
+                            aria-label="删除所选元素"
+                            onClick={() => postToCanvas({ __studioCmd: 'delete-selected' })}
+                          >
+                            <RiDeleteBinLine size={13} />
+                          </button>
+                        </Tooltip>
+                      )}
+                    </>
+                  ) : selectedBlock.media === 'video' && selectedBlock.slotId ? (
+                    /* Selected video <image-slot> toolbar */
+                    <>
+                      {selectedBlock.durationSec ? (
+                        <span className="studio-float-bar__meta">
+                          {formatVideoDuration(selectedBlock.durationSec)}
+                        </span>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="studio-float-btn studio-float-btn--primary"
+                        onClick={() =>
+                          selectedBlock.slotId &&
+                          postToCanvas({ __studioCmd: 'toggle-slot-video', slotId: selectedBlock.slotId })
+                        }
+                      >
+                        {selectedBlock.playing ? <RiPauseFill size={13} /> : <RiPlayFill size={13} />}
+                        {selectedBlock.playing ? '暂停' : '试播'}
+                      </button>
+                      <button
+                        type="button"
+                        className="studio-float-btn"
+                        onClick={() => {
+                          const pad = String(selectedBlock.slideIndex + 1).padStart(2, '0');
+                          const codePrefix = isTemplateProject ? 'L' : 'P';
+                          setRefTarget(
+                            {
+                              slideIndex: selectedBlock.slideIndex,
+                              slideId: selectedSlide?.id ?? `s-${selectedBlock.slideIndex}`,
+                              label: `${codePrefix}${pad} · ${selectedBlock.label}`,
+                              snippet: selectedBlock.text,
+                              ...(selectedBlock.slotId ? { slotId: selectedBlock.slotId } : {}),
+                              ...(selectedBlock.tagName ? { tagName: selectedBlock.tagName } : {}),
+                              ...(selectedBlock.domPath ? { domPath: selectedBlock.domPath } : {}),
+                              ...(selectedBlock.inlineStyle ? { inlineStyle: selectedBlock.inlineStyle } : {}),
+                              ...(selectedBlock.outerHtmlSnippet ? { outerHtmlSnippet: selectedBlock.outerHtmlSnippet } : {}),
+                            },
+                            'deck',
+                          );
+                          setWorkbenchCollapsed(false);
+                          setStep('slides');
+                          setRightTab('chat');
+                          composerHandleRef.current?.focus();
+                        }}
+                      >
+                        @带入对话
+                      </button>
+                      <button
+                        type="button"
+                        className="studio-float-btn"
+                        disabled={running}
+                        onClick={() => selectedBlock.slotId && void handleChooseSlotVideo(selectedBlock.slotId)}
+                      >
+                        <RiFilmLine size={13} />
+                        替换视频
+                      </button>
+                      <Popover
+                        trigger="click"
+                        placement="bottom"
+                        content={
+                          <div
+                            className="studio-video-pop studio-theme-scope studio-theme-portal"
+                            data-appearance={studioTheme.appearance}
+                            data-theme-id={studioTheme.themeId}
+                            style={studioTheme.contrastStyle}
+                          >
+                            <div className="studio-video-pop__row">
+                              <span>翻页自动播放</span>
+                              <Switch
+                                size="small"
+                                checked={selectedBlock.autoplay !== false}
+                                onChange={(checked) => {
+                                  const slotId = selectedBlock.slotId;
+                                  if (!slotId) return;
+                                  const prevAutoplay = selectedBlock.autoplay;
+                                  setSelectedBlock((prev) => (prev ? { ...prev, autoplay: checked } : prev));
+                                  void api
+                                    .studioUpdateSlotVideoOptions(slotId, { autoplay: checked })
+                                    .catch((err) => {
+                                      setSelectedBlock((prev) =>
+                                        prev && prev.slotId === slotId ? { ...prev, autoplay: prevAutoplay } : prev,
+                                      );
+                                      message.error(cleanRpcError(err));
+                                    });
+                                }}
+                              />
+                            </div>
+                            <div className="studio-video-pop__row">
+                              <span>静音播放</span>
+                              <Switch
+                                size="small"
+                                checked={Boolean(selectedBlock.muted)}
+                                onChange={(checked) => {
+                                  const slotId = selectedBlock.slotId;
+                                  if (!slotId) return;
+                                  const prevMuted = selectedBlock.muted;
+                                  setSelectedBlock((prev) => (prev ? { ...prev, muted: checked } : prev));
+                                  void api
+                                    .studioUpdateSlotVideoOptions(slotId, { muted: checked })
+                                    .catch((err) => {
+                                      setSelectedBlock((prev) =>
+                                        prev && prev.slotId === slotId ? { ...prev, muted: prevMuted } : prev,
+                                      );
+                                      message.error(cleanRpcError(err));
+                                    });
+                                }}
+                              />
+                            </div>
+                            <div className="studio-video-pop__row">
+                              <span>循环播放</span>
+                              <Switch
+                                size="small"
+                                checked={Boolean(selectedBlock.loop)}
+                                onChange={(checked) => {
+                                  const slotId = selectedBlock.slotId;
+                                  if (!slotId) return;
+                                  const prevLoop = selectedBlock.loop;
+                                  setSelectedBlock((prev) => (prev ? { ...prev, loop: checked } : prev));
+                                  void api
+                                    .studioUpdateSlotVideoOptions(slotId, { loop: checked })
+                                    .catch((err) => {
+                                      setSelectedBlock((prev) =>
+                                        prev && prev.slotId === slotId ? { ...prev, loop: prevLoop } : prev,
+                                      );
+                                      message.error(cleanRpcError(err));
+                                    });
+                                }}
+                              />
+                            </div>
+                            <div className="studio-video-pop__row">
+                              <span>画面填充</span>
+                              <div className="studio-video-pop__seg">
+                                <button
+                                  type="button"
+                                  className={(selectedBlock.fit ?? 'contain') === 'contain' ? 'is-on' : ''}
+                                  onClick={() => {
+                                    const slotId = selectedBlock.slotId;
+                                    if (!slotId) return;
+                                    const prevFit = selectedBlock.fit;
+                                    setSelectedBlock((prev) => (prev ? { ...prev, fit: 'contain' } : prev));
+                                    void api
+                                      .studioUpdateSlotVideoOptions(slotId, { fit: 'contain' })
+                                      .catch((err) => {
+                                        setSelectedBlock((prev) =>
+                                          prev && prev.slotId === slotId ? { ...prev, fit: prevFit } : prev,
+                                        );
+                                        message.error(cleanRpcError(err));
+                                      });
+                                  }}
+                                >
+                                  完整
+                                </button>
+                                <button
+                                  type="button"
+                                  className={selectedBlock.fit === 'cover' ? 'is-on' : ''}
+                                  onClick={() => {
+                                    const slotId = selectedBlock.slotId;
+                                    if (!slotId) return;
+                                    const prevFit = selectedBlock.fit;
+                                    setSelectedBlock((prev) => (prev ? { ...prev, fit: 'cover' } : prev));
+                                    void api
+                                      .studioUpdateSlotVideoOptions(slotId, { fit: 'cover' })
+                                      .catch((err) => {
+                                        setSelectedBlock((prev) =>
+                                          prev && prev.slotId === slotId ? { ...prev, fit: prevFit } : prev,
+                                        );
+                                        message.error(cleanRpcError(err));
+                                      });
+                                  }}
+                                >
+                                  铺满
+                                </button>
+                              </div>
+                            </div>
+                            <div className="studio-video-pop__foot">
+                              <Button
+                                size="small"
+                                block
+                                icon={<RiUpload2Line size={12} />}
+                                onClick={() =>
+                                  selectedBlock.slotId &&
+                                  void api
+                                    .studioChooseSlotImage(selectedBlock.slotId)
+                                    .catch((err) => message.error(cleanRpcError(err)))
+                                }
+                              >
+                                改回本地图片
+                              </Button>
+                            </div>
+                          </div>
+                        }
+                      >
+                        <button type="button" className="studio-float-btn" disabled={running}>
+                          <RiSettings3Line size={13} />
+                          播放设置
+                        </button>
+                      </Popover>
+                      {selectedBlock.canDelete !== false && (
+                        <Tooltip title="删除此视频槽位（⌘Z 可撤销）">
+                          <button
+                            type="button"
+                            className="studio-float-btn studio-float-btn--danger"
+                            disabled={running}
+                            aria-label="删除视频槽位"
+                            onClick={() => postToCanvas({ __studioCmd: 'delete-selected' })}
+                          >
+                            <RiDeleteBinLine size={13} />
+                          </button>
+                        </Tooltip>
+                      )}
+                    </>
+                  ) : (
+                    /* Selected <image-slot> toolbar */
+                    <>
+                      {selectedBlock.userSource && (
+                        <span className="studio-float-bar__warn">真实截图槽位</span>
+                      )}
+                      <button
+                        type="button"
+                        className="studio-float-btn"
+                        onClick={() => {
+                          const pad = String(selectedBlock.slideIndex + 1).padStart(2, '0');
+                          const codePrefix = isTemplateProject ? 'L' : 'P';
+                          setRefTarget(
+                            {
+                              slideIndex: selectedBlock.slideIndex,
+                              slideId: selectedSlide?.id ?? `s-${selectedBlock.slideIndex}`,
+                              label: `${codePrefix}${pad} · ${selectedBlock.label}`,
+                              snippet: selectedBlock.text,
+                              ...(selectedBlock.slotId ? { slotId: selectedBlock.slotId } : {}),
+                              ...(selectedBlock.tagName ? { tagName: selectedBlock.tagName } : {}),
+                              ...(selectedBlock.domPath ? { domPath: selectedBlock.domPath } : {}),
+                              ...(selectedBlock.inlineStyle ? { inlineStyle: selectedBlock.inlineStyle } : {}),
+                              ...(selectedBlock.outerHtmlSnippet ? { outerHtmlSnippet: selectedBlock.outerHtmlSnippet } : {}),
+                            },
+                            'deck',
+                          );
+                          setWorkbenchCollapsed(false);
+                          setStep('slides');
+                          setRightTab('chat');
+                          composerHandleRef.current?.focus();
+                        }}
+                      >
+                        @带入对话
+                      </button>
+                      <button
+                        type="button"
+                        className="studio-float-btn studio-float-btn--primary"
+                        disabled={running}
+                        onClick={() => {
+                          if (selectedBlock.slotId) {
+                            void api
+                              .studioChooseSlotImage(selectedBlock.slotId)
+                              .catch((err) => message.error(cleanRpcError(err)));
+                          }
+                        }}
+                      >
+                        <RiUpload2Line size={13} />
+                        上传本地图
+                      </button>
+                      {!isTemplateProject && (
+                        <button
+                          type="button"
+                          className="studio-float-btn"
+                          disabled={running}
+                          onClick={() => {
+                            if (selectedBlock.slotId) {
+                              void handleChooseSlotVideo(selectedBlock.slotId);
+                            }
+                          }}
+                        >
+                          <RiFilmLine size={13} />
+                          插入视频
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="studio-float-btn"
+                        disabled={running}
+                        onClick={() => {
+                          if (!selectedBlock.slotId) return;
+                          if (imageGen.provider === 'off') {
+                            message.info(
+                              '当前配图通道设为「仅本地上传」，可在「设置 → 模型与服务」开启 AI 生图',
+                            );
+                            return;
+                          }
+                          void api
+                            .studioGenerateImages([selectedBlock.slotId], true)
+                            .catch((err) => message.error(cleanRpcError(err)));
+                        }}
+                      >
+                        <RiSparkling2Line size={13} />
+                        AI 生成此图
+                      </button>
+                      {selectedBlock.src && selectedBlock.slotId && (
+                        <button
+                          type="button"
+                          className="studio-float-btn"
+                          onClick={() =>
+                            selectedBlock.slotId &&
+                            postToCanvas({ __studioCmd: 'enter-reframe', slotId: selectedBlock.slotId })
+                          }
+                        >
+                          <RiCropLine size={13} />
+                          拖拽裁剪
+                        </button>
+                      )}
+                      {selectedBlock.canDelete !== false && (
+                        <Tooltip title="删除此配图槽位（⌘Z 可撤销）">
+                          <button
+                            type="button"
+                            className="studio-float-btn studio-float-btn--danger"
+                            disabled={running}
+                            aria-label="删除配图槽位"
+                            onClick={() => postToCanvas({ __studioCmd: 'delete-selected' })}
+                          >
+                            <RiDeleteBinLine size={13} />
+                          </button>
+                        </Tooltip>
+                      )}
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    className="studio-float-btn"
+                    onClick={() => {
+                      setSelectedBlock(null);
+                      postToCanvas({ __studioCmd: 'clear-selection' });
+                    }}
+                    aria-label="关闭工具条"
+                  >
+                    <RiCloseLine size={13} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Step 1: Full-Stage Structured Outline Editor (or Template Design Spec View) */}
+          {step === 'outline' &&
+            (isTemplateProject ? (
+              <TemplateSpecView
+                draft={project?.templateDraft}
+                designSources={project?.designSources}
+                slides={project?.slides ?? EMPTY_SLIDES}
+                running={running}
+                onAddDesignSources={handleAddDesignSources}
+                onJumpSlide={handleTemplateJumpSlide}
+                onPublish={handlePublishTemplateClick}
+              />
+            ) : (
+              <OutlineEditor
+                outline={outlineDraft}
+                catalogs={catalogs}
+                activeCatalog={activeCatalog}
+                hasSlides={hasSlides}
+                pendingSlideIds={pendingOutlineIds}
+                expandedId={expandedOutlineId}
+                disabled={running}
+                onExpand={setExpandedOutlineId}
+                onChange={persistOutlineDraft}
+                onCreateBlank={handleCreateBlankOutline}
+                onPickStyle={handleOutlinePickStyle}
+                onChooseLogo={handleOutlineChooseLogo}
+                onExportOutline={handleOutlineExport}
+                onGenerateDeck={handleGenerateDeck}
+                onGeneratePendingSlides={handleGeneratePendingSlides}
+                onGoSlides={handleGoSlidesStep}
+                onJumpSlide={handleOutlineJumpSlide}
+              />
+            ))}
+
+          {/* Step 2 before <deck-stage> slides are seeded: Full-bleed Aura Bloom Progress Stage (C1) or Minimalist Empty Card */}
+          {step === 'slides' && !hasSlides && (
+            running ? (
+              <LivePrepAuraStage
+                running={running}
+                isTemplateProject={Boolean(isTemplateProject)}
+                activeShortStatus={activeShortStatus}
+                effectiveRunStartMs={effectiveRunStartMs}
+                activeCatalog={activeCatalog}
+                outlineDraft={outlineDraft}
+                hasTemplateSpec={Boolean(project?.templateDraft?.styleMd?.trim())}
+                designSourcesCount={project?.designSources?.length ?? 0}
+                isGeneratingSlides={isGeneratingSlides}
+                progress={progress}
+                activeTurn={activeTurn}
+                briefFilesCount={briefFilesCount}
+                uploadedImagesCount={uploadedImagesCount}
+                uploadedVideosCount={uploadedVideosCount}
+              />
+            ) : (
+              <div className="studio-canvas-empty-wrap">
+                <div className="studio-canvas-empty">
+                  {hasOutline && outlineDraft ? (
+                    <>
+                      {activeCatalog && (
+                        <span className="studio-canvas-empty__badge">
+                          <i style={{ background: activeCatalog.accentColor }} aria-hidden="true" />
+                          {activeCatalog.name}
+                        </span>
+                      )}
+                      <h3>{outlineDraft.projectName || displayTitle}</h3>
+                      <p>
+                        {outlineCount} 页结构化大纲已就绪 · 讲演约{' '}
+                        {Math.round(outlineDraft.talkSec / 60)} 分钟
+                      </p>
+                      <div className="studio-canvas-empty__actions">
+                        <Button
+                          type="primary"
+                          icon={<RiSparkling2Line size={15} />}
+                          onClick={handleGenerateDeck}
+                        >
+                          开始逐页生成幻灯片
+                        </Button>
+                        <Button onClick={() => selectStep('outline')}>查看/微调大纲</Button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <h3>尚未生成幻灯片画面</h3>
+                      <p>
+                        在右侧「AI 助手」描述汇报主题、听众与时长即可开始生成，或返回创作坊首页发起新方案。
+                      </p>
+                      <div className="studio-canvas-empty__actions">
+                        <Button
+                          onClick={() => {
+                            flushBgDraft();
+                            void Promise.all([flushOutlineSave(), flushDirtyScripts()]).finally(() => onBackToHub());
+                          }}
+                        >
+                          返回创作坊首页
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+            )
+          )}
+
+          {/* Step 3: Dedicated Full-Stage Script Storyboard View (Thumbnail × Cohesive Script) */}
+          {step === 'script' && hasSlides && project && (
+            <ScriptStoryboardView
+              ref={storyboardHandleRef}
+              projectId={project.id}
+              projectTitle={displayTitle}
+              deckVersion={project.deckVersion || 1}
+              slides={project.slides}
+              activeIndex={activeSlideIndex}
+              talkSec={project.outline?.talkSec ?? 900}
+              speechRate={speechRate}
+              speakingTone={speakingTone ?? 'natural'}
+              scriptStyle={scriptStyle}
+              ttsSettings={ttsSettings}
+              inShow={Boolean(inShow)}
+              running={running}
+              progress={progress}
+              studioTheme={studioTheme}
+              scriptRevisions={project.scriptRevisions}
+              onSelectSlide={jumpToSlideStayInStep}
+              onEditSlideInCanvas={jumpToSlideOpenCanvas}
+              onBringSlideToChat={handleBringScriptSlideToChat}
+              onOpenStyleSettings={onOpenSettings}
+              onOpenTtsSettings={onOpenTtsSettings}
+              onChangeSpeakingStyle={handleChangeSpeakingStyle}
+              onSaveCards={handleSaveCards}
+              onDismissStale={handleDismissStale}
+              onUpdateBudget={handleUpdateBudget}
+              onRewriteSlideCards={handleRewriteSlideCards}
+              onRestoreScriptRevision={handleRestoreScriptRevision}
+              onRebalanceScripts={handleRebalanceScripts}
+              onGenerateDeckScripts={handleGenerateDeckScripts}
+            />
+          )}
+
+          {/* Step 3 when slides haven't been generated yet */}
+          {step === 'script' && !hasSlides && (
+            <div className="studio-stage-scroll">
+              <div className="studio-stage-page">
+                <div className="studio-empty-state">
+                  <h3>请先生成幻灯片画面</h3>
+                  <p>
+                    生页阶段已与口播稿解耦：请先在「页面」生成并确认全部 1920×1080 画面，随后在此页对照每页缩略图一键生成上下连贯的全篇口播稿。
+                  </p>
+                  {hasOutline ? (
+                    <Button
+                      type="primary"
+                      icon={<RiSparkling2Line size={15} />}
+                      disabled={running}
+                      onClick={handleGenerateDeck}
+                    >
+                      生成 {outlineCount} 页幻灯片
+                    </Button>
+                  ) : (
+                    <Button onClick={() => selectStep('outline')}>先去规划演示大纲</Button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+
+        {/* ── Drag-to-Resize Handle for Right Workbench ── */}
+        {!workbenchCollapsed && (
+          <div
+            className={`studio-wb-resizer ${resizingWorkbench ? 'is-dragging' : ''}`}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖拽调整右侧对话栏宽度（双击恢复默认）"
+            aria-valuemin={WORKBENCH_MIN_WIDTH}
+            aria-valuemax={WORKBENCH_MAX_WIDTH}
+            aria-valuenow={workbenchWidth}
+            title="拖拽调整宽度（双击恢复默认）"
+            onPointerDown={handleWorkbenchResizePointerDown}
+            onPointerMove={handleWorkbenchResizePointerMove}
+            onPointerUp={finishWorkbenchResize}
+            onPointerCancel={finishWorkbenchResize}
+            onDoubleClick={handleResetWorkbenchWidth}
+          />
+        )}
+
+        {/* ── Right Collapsible Workbench (AI 助手 · 版式·历史 / 讲稿历史) ── */}
+        <aside
+          style={{ '--studio-wb-w': `${workbenchWidth}px` } as CSSProperties}
+          className={[
+            'studio-workbench',
+            workbenchCollapsed ? 'studio-workbench--collapsed' : '',
+            workbenchDragging ? 'is-drag' : '',
+            resizingWorkbench ? 'is-resizing' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
+          aria-label="创作工作台"
+          aria-hidden={workbenchCollapsed || undefined}
+          onDragEnter={(e) => {
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault();
+              workbenchDragDepthRef.current += 1;
+              if (!workbenchDragging) setWorkbenchDragging(true);
+            }
+          }}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault();
+              if (!workbenchDragging) setWorkbenchDragging(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.dataTransfer.types.includes('Files')) return;
+            workbenchDragDepthRef.current = Math.max(0, workbenchDragDepthRef.current - 1);
+            const next = e.relatedTarget as Node | null;
+            if (workbenchDragDepthRef.current === 0 || !next || !e.currentTarget.contains(next)) {
+              workbenchDragDepthRef.current = 0;
+              setWorkbenchDragging(false);
+            }
+          }}
+          onDrop={handleDropBrief}
+        >
+          <div className="studio-workbench__head">
+            <div className="studio-subtabs" role="tablist" aria-label="工作台面板">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveRightTab === 'chat'}
+                className={effectiveRightTab === 'chat' ? 'is-on' : ''}
+                onClick={() => selectRightTab('chat')}
+              >
+                {chatChannel === 'script' ? '讲稿助手' : 'AI 助手'}
+              </button>
+              {step === 'slides' && (
+                <button
+                  type="button"
+                  role="tab"
+                  disabled={!hasSlides}
+                  title={!hasSlides ? '生成幻灯片后可切换版式与恢复历史版本' : undefined}
+                  aria-selected={effectiveRightTab === 'inspector'}
+                  className={effectiveRightTab === 'inspector' ? 'is-on' : ''}
+                  onClick={() => selectRightTab('inspector')}
+                >
+                  <span>版式·历史</span>
+                  {currentRevisions.length > 0 && (
+                    <span className="studio-subtab-badge studio-subtab-badge--neutral">
+                      {currentRevisions.length}
+                    </span>
+                  )}
+                </button>
+              )}
+              {!isTemplateProject && step === 'script' && (
+                <button
+                  type="button"
+                  role="tab"
+                  disabled={!hasSlides}
+                  title={!hasSlides ? '生成幻灯片后可查看本页讲稿修订历史' : '查看并恢复当前选中页的讲稿修订记录'}
+                  aria-selected={effectiveRightTab === 'script-history'}
+                  className={effectiveRightTab === 'script-history' ? 'is-on' : ''}
+                  onClick={() => selectRightTab('script-history')}
+                >
+                  <span>讲稿历史</span>
+                  {currentScriptRevisions.length > 0 && (
+                    <span className="studio-subtab-badge studio-subtab-badge--neutral">
+                      {currentScriptRevisions.length}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {effectiveRightTab === 'chat' && (
+              <div className="studio-workbench__head-actions">
+                <Popover
+                  trigger="click"
+                  placement="bottomRight"
+                  arrow={false}
+                  content={briefPopoverContent}
+                  onOpenChange={(open) => {
+                    if (!open) flushBgDraft();
+                  }}
+                >
+                  <Tooltip
+                    placement="bottomRight"
+                    title={(() => {
+                      const parts = [
+                        briefFilesCount > 0 ? `${briefFilesCount} 份文档` : '',
+                        uploadedImagesCount > 0 ? `${uploadedImagesCount} 张图` : '',
+                        uploadedVideosCount > 0 ? `${uploadedVideosCount} 个视频` : '',
+                      ].filter(Boolean);
+                      if (parts.length > 0) return `背景与资料（${parts.join(' · ')}）`;
+                      return bgDraft.trim() ? '查看背景口径与已添加文件' : '补充背景口径与管理文件';
+                    })()}
+                  >
+                    <button
+                      type="button"
+                      className="studio-chat-bar__btn studio-wb-head-btn"
+                      aria-label="背景与资料"
+                    >
+                      <RiFileTextLine size={14} aria-hidden="true" />
+                      <span className="studio-wb-head-btn__label">资料</span>
+                      {briefFilesCount + uploadedImagesCount + uploadedVideosCount > 0 ? (
+                        <span className="studio-chat-bar__count">
+                          {briefFilesCount + uploadedImagesCount + uploadedVideosCount}
+                        </span>
+                      ) : bgDraft.trim() ? (
+                        <span className="studio-chat-bar__dot" aria-hidden="true" />
+                      ) : null}
+                    </button>
+                  </Tooltip>
+                </Popover>
+
+                {channelSessions.length > 1 && (
+                  <Popover
+                    trigger="click"
+                    placement="bottomRight"
+                    arrow={false}
+                    open={sessionMenuOpen}
+                    onOpenChange={setSessionMenuOpen}
+                    content={
+                      <div
+                        className="studio-session-pop studio-theme-scope studio-theme-portal"
+                        data-appearance={studioTheme.appearance}
+                        data-theme-id={studioTheme.themeId}
+                        style={studioTheme.contrastStyle}
+                      >
+                        <div className="studio-session-pop__head">
+                          <span>{chatChannel === 'script' ? '讲稿历史会话' : '历史会话'}</span>
+                          <span>{channelSessions.length} 个</span>
+                        </div>
+                        <div
+                          className="studio-session-pop__list"
+                          role="listbox"
+                          aria-label={chatChannel === 'script' ? '切换讲稿对话会话' : '切换对话会话'}
+                        >
+                          {channelSessions.map((sess) => {
+                            const isCurrent = sess.id === activeChannelSessionId;
+                            const tokenLabel = sess.totalTokens
+                              ? sess.totalTokens >= 1000
+                                ? `${(sess.totalTokens / 1000).toFixed(1)}k tokens`
+                                : `${sess.totalTokens} tokens`
+                              : '';
+                            return (
+                              <div
+                                key={sess.id}
+                                className={`studio-session-pop__item ${isCurrent ? 'is-active' : ''}`}
+                              >
+                                <button
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isCurrent}
+                                  disabled={running}
+                                  className="studio-session-pop__btn"
+                                  onClick={() => void handleSwitchChatSession(sess.id)}
+                                >
+                                  <span className="studio-session-pop__title" title={sess.title}>
+                                    {sess.title}
+                                  </span>
+                                  <span className="studio-session-pop__meta">
+                                    {sess.messageCount} 条{tokenLabel ? ` · ${tokenLabel}` : ''}
+                                  </span>
+                                </button>
+                                {isCurrent && (
+                                  <RiCheckLine size={13} className="studio-session-pop__check" aria-hidden="true" />
+                                )}
+                                {channelSessions.length > 1 &&
+                                  (sess.messageCount > 0 ? (
+                                    <Popconfirm
+                                      title={`删除会话「${sess.title}」？`}
+                                      description={
+                                        chatChannel === 'script'
+                                          ? '当前各页讲稿内容与修订历史会保留，仅删除该对话记录。'
+                                          : '当前 PPT 页面与资料会保留，仅删除该对话记录。'
+                                      }
+                                      okText="删除"
+                                      cancelText="取消"
+                                      okButtonProps={{ danger: true }}
+                                      onConfirm={() => void handleDeleteChatSession(sess.id)}
+                                    >
+                                      <button
+                                        type="button"
+                                        className="studio-session-pop__del"
+                                        disabled={running}
+                                        aria-label={`删除会话「${sess.title}」`}
+                                        title="删除此会话记录"
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        <RiCloseLine size={12} />
+                                      </button>
+                                    </Popconfirm>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="studio-session-pop__del"
+                                      disabled={running}
+                                      aria-label={`删除会话「${sess.title}」`}
+                                      title="删除此会话记录"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleDeleteChatSession(sess.id);
+                                      }}
+                                    >
+                                      <RiCloseLine size={12} />
+                                    </button>
+                                  ))}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="studio-session-pop__foot">
+                          <button
+                            type="button"
+                            className="studio-session-pop__new"
+                            disabled={running || (channelMessages.length === 0 && !visibleActiveTurn)}
+                            onClick={() => void handleNewChatSession()}
+                          >
+                            <RiChatNewLine size={13} />
+                            <span>{chatChannel === 'script' ? '新建讲稿对话' : '新建对话会话'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    }
+                  >
+                    <Tooltip
+                      title={
+                        chatChannel === 'script'
+                          ? `切换讲稿历史会话（共 ${channelSessions.length} 个）`
+                          : `切换历史会话（共 ${channelSessions.length} 个）`
+                      }
+                      placement="bottomRight"
+                    >
+                      <button
+                        type="button"
+                        className="studio-chat-bar__btn studio-wb-head-btn"
+                        disabled={running}
+                        aria-label={chatChannel === 'script' ? '切换讲稿历史会话' : '切换历史会话'}
+                      >
+                        <RiHistoryLine size={14} aria-hidden="true" />
+                        <span className="studio-wb-head-btn__label">历史</span>
+                        <span className="studio-chat-bar__count">{channelSessions.length}</span>
+                      </button>
+                    </Tooltip>
+                  </Popover>
+                )}
+
+                <Tooltip
+                  placement="bottomRight"
+                  title={
+                    channelMessages.length === 0 && !visibleActiveTurn
+                      ? '当前已是全新空白会话'
+                      : chatChannel === 'script'
+                        ? '新建讲稿对话会话（清空上下文降低 Token 消耗，已生成的讲稿内容完整保留）'
+                        : '新建对话会话（清空上下文降低 Token 消耗，当前 PPT 与资料保留）'
+                  }
+                >
+                  <button
+                    type="button"
+                    className="studio-chat-bar__btn studio-wb-head-btn"
+                    disabled={running || (channelMessages.length === 0 && !visibleActiveTurn)}
+                    onClick={() => void handleNewChatSession()}
+                    aria-label={chatChannel === 'script' ? '新建讲稿对话会话' : '新建对话会话'}
+                  >
+                    <RiChatNewLine size={14} aria-hidden="true" />
+                    <span className="studio-wb-head-btn__label">新对话</span>
+                  </button>
+                </Tooltip>
+              </div>
+            )}
+          </div>
+
+          {!hasKey && (
+            <div className="studio-workbench__alert">
+              <Alert
+                type="warning"
+                showIcon
+                icon={<RiKey2Line size={15} />}
+                title={
+                  studioAgent?.engine === 'codex-cli'
+                    ? '未检测到本机 Codex CLI（请配置路径或切回内置 Agent）'
+                    : studioAgent?.engine === 'claude-cli'
+                      ? '未检测到本机 Claude Code CLI（请配置路径或切回内置 Agent）'
+                      : studioAgent?.engine === 'antigravity-cli'
+                        ? '未检测到本机 Antigravity CLI（请配置路径或切回内置 Agent）'
+                        : '尚未配置模型 API Key'
+                }
+                action={
+                  <Button size="small" type="primary" onClick={onOpenSettings}>
+                    去配置
+                  </Button>
+                }
+              />
+            </div>
+          )}
+
+          {/* Tab 1: AI Copilot Stream + Composer */}
+          {effectiveRightTab === 'chat' && (
+            <ClarifyHotkeyContext.Provider value={!workbenchCollapsed && effectiveRightTab === 'chat'}>
+
+              <div className="studio-stream-wrap">
+                <div
+                  ref={streamRef}
+                  className="studio-stream"
+                  onScroll={(e) => {
+                    if (programmaticScrollRef.current) return;
+                    const el = e.currentTarget;
+                    const atBot = el.scrollHeight - el.scrollTop - el.clientHeight < 44;
+                    stickToBottomRef.current = atBot;
+                    setIsAtBottom(atBot);
+                    scrollPosByChannelRef.current[chatChannelRef.current] = {
+                      top: el.scrollTop,
+                      atBottom: atBot,
+                    };
+                  }}
+                >
+                  {channelMessages.length === 0 && !visibleActiveTurn ? (
+                    chatChannel === 'script' ? (
+                      hasSlides ? (
+                        <div className="studio-chat-welcome">
+                          <span className="studio-chat-welcome__icon" aria-hidden="true">
+                            {channelSessions.length > 1 ? <RiChatNewLine size={16} /> : <RiSparkling2Line size={16} />}
+                          </span>
+                          <strong>
+                            {channelSessions.length > 1 ? '新的讲稿对话' : '和 AI 一起打磨讲稿'}
+                          </strong>
+                          <p>
+                            独立讲稿对话，默认不改动幻灯片画面，可逐页或全篇润色口播稿。
+                          </p>
+                          <div className="studio-chat-welcome__chips">
+                            {(scriptReadyCount === 0
+                              ? [
+                                  {
+                                    label: '全篇生成连贯口播稿',
+                                    text: '请结合全部页面画面与参考资料，生成一套上下连贯的全篇口播稿与提词卡。',
+                                    scope: 'all-slides' as StudioEditScope,
+                                  },
+                                  {
+                                    label: '按目标时长规划讲稿',
+                                    text: `请按 ${Math.round((project?.outline?.talkSec ?? 900) / 60)} 分钟总时长，为全篇生成节奏紧凑的口播稿，封面和目录页简洁带过。`,
+                                    scope: 'all-slides' as StudioEditScope,
+                                  },
+                                  {
+                                    label: '高管汇报风格出稿',
+                                    text: '请用高管汇报口吻（结论先行、突出业务价值与关键数据），为全篇生成口播稿。',
+                                    scope: 'all-slides' as StudioEditScope,
+                                  },
+                                ]
+                              : [
+                                  {
+                                    label: '打磨当前页口播稿',
+                                    text: '请结合当前页画面与上下页衔接，把这一页的口播稿改得更自然、有重点。',
+                                  },
+                                  {
+                                    label: '精简当前页并提炼金句',
+                                    text: '请精简当前页口播稿字数，保留核心数据与 1 句好记的总结金句。',
+                                  },
+                                  {
+                                    label: '顺畅当前页翻页过渡语',
+                                    text: '请优化当前页到下一页的翻页过渡语，承上启下、避免生硬报幕。',
+                                  },
+                                  {
+                                    label: '统一全篇口吻与节奏',
+                                    text: '请通读全篇口播稿，统一口吻并消除重复车轱辘话，让节奏更紧凑。',
+                                    scope: 'all-slides' as StudioEditScope,
+                                  },
+                                ]
+                            ).map((starter) => (
+                              <button
+                                key={starter.label}
+                                type="button"
+                                className="studio-chat-chip"
+                                disabled={running}
+                                onClick={() => {
+                                  if (starter.scope) setEditScope(starter.scope, 'script');
+                                  composerHandleRef.current?.fill(starter.text, false);
+                                }}
+                              >
+                                {starter.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="studio-chat-welcome">
+                          <span className="studio-chat-welcome__icon" aria-hidden="true">
+                            <RiFileTextLine size={16} />
+                          </span>
+                          <strong>生成幻灯片后即可打磨讲稿</strong>
+                          <p>
+                            讲稿对话与排版互不干扰，完成幻灯片画面后即可逐页或全篇润色口播稿。
+                          </p>
+                          <div className="studio-chat-welcome__chips">
+                            <button
+                              type="button"
+                              className="studio-chat-chip"
+                              onClick={() => selectStep(hasOutline ? 'slides' : 'outline')}
+                            >
+                              前往「{hasOutline ? '页面' : '大纲'}」
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    ) : hasSlides || hasOutline ? (
+                      <div className="studio-chat-welcome">
+                        <span className="studio-chat-welcome__icon" aria-hidden="true">
+                          <RiChatNewLine size={16} />
+                        </span>
+                        <strong>已开启新对话</strong>
+                        <p>
+                          上下文已清空，当前
+                          {isTemplateProject
+                            ? '模板版式'
+                            : hasSlides
+                              ? '幻灯片'
+                              : '大纲'}
+                          与资料完整保留，直接说修改方向即可。
+                        </p>
+                        <div className="studio-chat-welcome__chips">
+                          {(isTemplateProject
+                            ? [
+                                { label: '执行版面自检', text: '请对整套模板执行一次 1920×1080 版面自检，并修复发现的问题。' },
+                                { label: '优化当前版式', text: '请优化当前版式的视觉层次与留白节奏，保持色板和网格规范一致。' },
+                                { label: '补充新内容版式', text: '请基于当前设计规范，再补充 1 页适合对比/架构展示的新版式。' },
+                              ]
+                            : [
+                                { label: '全套版面自检', text: '请检查整套 PPT 的版面排版与文字溢出问题，并直接修复。' },
+                                { label: '优化当前页排版', text: '请优化当前页的视觉层次与信息结构，让重点更突出。' },
+                                { label: '精简当前页文字', text: '请精简当前页的文字密度，更适合现场口头汇报展示。' },
+                              ]
+                          ).map((starter) => (
+                            <button
+                              key={starter.label}
+                              type="button"
+                              className="studio-chat-chip"
+                              disabled={running}
+                              onClick={() => {
+                                composerHandleRef.current?.fill(starter.text, false);
+                              }}
+                            >
+                              {starter.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="studio-chat-welcome">
+                        <span className="studio-chat-welcome__icon" aria-hidden="true">
+                          <RiSparkling2Line size={16} />
+                        </span>
+                        <strong>和 AI 一起打磨汇报方案</strong>
+                        <p>说清主题、听众和时长，AI 会先梳理出逐页大纲。</p>
+                        <div className="studio-chat-welcome__chips">
+                          {COMPOSER_STARTERS.map((starter) => (
+                            <button
+                              key={starter.label}
+                              type="button"
+                              className="studio-chat-chip"
+                              disabled={running}
+                              onClick={() => {
+                                composerHandleRef.current?.fill(starter.text, true);
+                              }}
+                            >
+                              {starter.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )
+                  ) : (
+                    <>
+                      {renderedMessages.map((m, msgIdx, msgList) => {
+                        const prevMsg = msgIdx > 0 ? msgList[msgIdx - 1] : undefined;
+                        const isLatestOutlineReady =
+                          m.kind === 'outline-ready' &&
+                          m.id === lastOutlineReadyId &&
+                          hasOutline &&
+                          (!hasSlides || pendingOutlineCount > 0);
+                        const isCompletedOutlineReady =
+                          m.kind === 'outline-ready' && !isLatestOutlineReady;
+                        const isLatestDeckReady =
+                          m.kind === 'deck-ready' && m.id === lastDeckReadyId && hasSlides;
+                        const isSupersededDeckReady =
+                          m.kind === 'deck-ready' && !isLatestDeckReady;
+
+                        return (
+                          <ChatMessageRow
+                            key={m.id}
+                            projectId={project?.id}
+                            message={m}
+                            prevCreatedAt={prevMsg?.createdAt}
+                            hasSlides={hasSlides}
+                            isTemplateProject={isTemplateProject}
+                            templateVibe={project?.templateDraft?.vibe}
+                            running={running}
+                            isLatestAskMessage={m.id === lastAskMsgId}
+                            isLatestOutlineReady={isLatestOutlineReady}
+                            isCompletedOutlineReady={isCompletedOutlineReady}
+                            isLatestDeckReady={isLatestDeckReady}
+                            isSupersededDeckReady={isSupersededDeckReady}
+                            isFirstDeckReady={m.id === firstDeckReadyId}
+                            isEditing={editingMessageId === m.id}
+                            isCopied={copiedMsgId === m.id}
+                            isLatestAssistant={m.id === lastAssistantId}
+                            undoTurnMeta={project?.undoableTurns?.[m.id]}
+                            outlineProjectName={outlineDraft?.projectName}
+                            outlineSlidesCount={outlineCount}
+                            pendingOutlineCount={pendingOutlineCount}
+                            outlineTalkSec={outlineDraft?.talkSec ?? 900}
+                            outlineStyleName={outlineStyleName}
+                            displayTitle={displayTitle}
+                            slidesCount={slidesCount}
+                            slideIds={slideIds}
+                            scriptReadyCount={scriptReadyCount}
+                            missingScriptSlideNumbers={missingScriptSlideNumbers}
+                            activeCatalogName={activeCatalog?.name}
+                            pendingAiSlots={pendingAiSlots}
+                            onJumpSlide={jumpToSlideInCurrentView}
+                            onAnswerAsk={handleAnswerAsk}
+                            onRegenerate={handleRegenerateFromAssistant}
+                            onUndoTurn={handleUndoAgentTurn}
+                            onCopy={handleCopyMessage}
+                            onEditUserMessage={handleEditUserMessage}
+                            onSelectStep={handleOpenOutlineReview}
+                            onGenerateDeck={handleGenerateDeck}
+                            onGeneratePendingSlides={handleGeneratePendingSlides}
+                            onGenerateScripts={handleGenerateScriptsFromChat}
+                            onGeneratePendingImages={handleGeneratePendingImages}
+                          />
+                        );
+                      })}
+                    </>
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+
+                <TimelineMinimap messages={channelMessages} streamRef={streamRef} />
+
+                {!isAtBottom && (
+                  <button
+                    type="button"
+                    className={`studio-scroll-pill ${running && !isRunningInOtherChannel ? 'is-running' : ''}`}
+                    onClick={() => scrollChatToBottom('smooth')}
+                  >
+                    {running && !isRunningInOtherChannel ? (
+                      <>
+                        <RiLoader4Line size={13} className="studio-spin studio-scroll-pill__spin" />
+                        <span className="studio-scroll-pill__status">{activeShortStatus}</span>
+                        <span className="studio-scroll-pill__sep" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="studio-scroll-pill__cta">
+                          <RiArrowDownLine size={12} />
+                          回到底部
+                        </span>
+                      </>
+                    ) : (
+                      <span className="studio-scroll-pill__cta">
+                        <RiArrowDownLine size={13} />
+                        回到底部
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              <StudioComposer
+                key={chatChannel}
+                ref={composerHandleRef}
+                projectId={project?.id ?? null}
+                chatChannel={chatChannel}
+                running={running}
+                runningInOtherChannel={isRunningInOtherChannel ? runningTurnChannel : null}
+                otherChannelStatus={isRunningInOtherChannel ? activeShortStatus : undefined}
+                onJumpToRunningChannel={isRunningInOtherChannel ? handleJumpToRunningChannel : undefined}
+                canInterject={Boolean(canInterject && !isRunningInOtherChannel)}
+                stopPhase={stopPhase}
+                editingMessageId={editingMessageId}
+                refTarget={refTarget}
+                hasSlides={hasSlides}
+                slidesCount={slidesCount}
+                isTemplateProject={isTemplateProject}
+                activeStep={step}
+                activeSlideIndex={activeSlideIndex}
+                editScope={editScope}
+                onToggleEditScope={handleToggleEditScope}
+                hasPendingAsk={Boolean(lastAskMsgId && !running)}
+                hasMessages={channelMessages.length > 0}
+                llmModel={llmModel}
+                llmSettings={llmSettings}
+                llmProfiles={llmProfiles}
+                activeLlmProfileId={activeLlmProfileId}
+                studioAgent={studioAgent}
+                onOpenSettings={onOpenSettings}
+                onDismissEditing={handleDismissEditing}
+                onDismissRefTarget={handleDismissRefTarget}
+                onClickRefTarget={chatChannel === 'script' ? jumpToSlideStayInStep : jumpToSlideOpenCanvas}
+                onRequestStop={requestStudioStop}
+                onSend={handleComposerSend}
+                onInterject={handleInterjectChat}
+                onSlashCommand={handleComposerSlashCommand}
+                onClearParentDrag={clearWorkbenchDrag}
+              />
+            </ClarifyHotkeyContext.Provider>
+          )}
+
+          {/* Tab 2 (Script Step): Current Slide Script Revision History */}
+          {effectiveRightTab === 'script-history' && project && (
+            <ScriptHistoryPanel
+              slide={currentSlide}
+              slideIndex={activeSlideIndex}
+              totalSlides={project.slides.length}
+              speechRate={speechRate}
+              revisions={currentScriptRevisions}
+              running={running}
+              onRestoreScriptRevision={handleRestoreCurrentScriptRevision}
+            />
+          )}
+
+          {/* Tab 2 (Slides Step): Current Slide Layout Switcher & Revision History */}
+          {effectiveRightTab === 'inspector' && project && (
+            <SlideInspectorPanel
+              projectId={project.id}
+              slide={currentSlide}
+              slideIndex={activeSlideIndex}
+              totalSlides={project.slides.length}
+              activeCatalog={activeCatalog}
+              catalogs={catalogs}
+              revisions={currentRevisions}
+              liveIssues={liveSlideIssues}
+              totalCheckIssues={totalCheckIssues}
+              hasCheckReport={Boolean(project.checkReport)}
+              pendingSlotsCount={pendingSlotsTotal}
+              running={running}
+              onSwitchLayout={handleInspectorSwitchLayout}
+              onRestoreRevision={handleInspectorRestoreRevision}
+              onFixLiveOverflow={handleInspectorFixLiveOverflow}
+              onOpenCheckModal={handleOpenCheckModal}
+              onOpenImagesDrawer={handleOpenImagesDrawer}
+            />
+          )}
+        </aside>
+      </div>
+
+      {/* ── Global Style & Brand Tweaks Modal ──────────────────── */}
+      <Modal
+        open={tweaksOpen && Boolean(project?.outline)}
+        onCancel={() => setTweaksOpen(false)}
+        footer={null}
+        width={420}
+        destroyOnHidden
+      >
+        {project?.outline && (
+          <div
+            className="studio-theme-scope studio-theme-portal"
+            data-appearance={studioTheme.appearance}
+            data-theme-id={studioTheme.themeId}
+            style={studioTheme.contrastStyle}
+          >
+            <TweaksPanel
+              outline={project.outline}
+              catalogs={catalogs}
+              hasSlides={hasSlides}
+              busy={running}
+              onBeforeApply={flushOutlineSave}
+              onClose={() => setTweaksOpen(false)}
+            />
+          </div>
+        )}
+      </Modal>
+
+      {/* ── 1920×1080 Layout Check Modal ───────────────────────── */}
+      <Modal
+        open={checkOpen && Boolean(project)}
+        onCancel={() => setCheckOpen(false)}
+        footer={null}
+        width={500}
+      >
+        {project && (
+          <div
+            className="studio-theme-scope studio-theme-portal"
+            data-appearance={studioTheme.appearance}
+            data-theme-id={studioTheme.themeId}
+            style={studioTheme.contrastStyle}
+          >
+            <CheckPopover
+              project={project}
+              busy={running || checkingLayout}
+              onRunCheck={() => {
+                if (running || checkingLayoutRef.current) return;
+                checkingLayoutRef.current = true;
+                setCheckingLayout(true);
+                void api
+                  .studioRunCheck()
+                  .catch((err) => message.error(cleanRpcError(err)))
+                  .finally(() => {
+                    checkingLayoutRef.current = false;
+                    setCheckingLayout(false);
+                  });
+              }}
+              onJump={(vSlide) => {
+                const idx = visibleNumberToSlideIndex(project.slides, vSlide);
+                jumpToSlide(idx, true);
+                setCheckOpen(false);
+              }}
+              onFixSlide={(vSlide, issue) => {
+                if (!guardKey()) return;
+                const idx = visibleNumberToSlideIndex(project.slides, vSlide);
+                jumpToSlide(idx, true);
+                setCheckOpen(false);
+                void api
+                  .studioShortenOverflow(idx, issue.text, [issue])
+                  .catch((err) => message.error(cleanRpcError(err)));
+              }}
+            />
+          </div>
+        )}
+      </Modal>
+
+      {/* ── Image Center Drawer ─────────────────────────────────── */}
+      <Drawer
+        title={
+          <span
+            className="studio-img-drawer-title studio-theme-scope studio-theme-portal"
+            data-appearance={studioTheme.appearance}
+            data-theme-id={studioTheme.themeId}
+            style={studioTheme.contrastStyle}
+          >
+            <span>配图中心</span>
+            {slots.length > 0 && <span className="studio-img-drawer-title__meta">{slots.length} 处槽位</span>}
+          </span>
+        }
+        open={imagesOpen}
+        onClose={() => setImagesOpen(false)}
+        width={480}
+        extra={(() => {
+          const aiSlots = slots.filter((s) => s.media !== 'video' && !s.userSource);
+          const pendingAiCount = aiSlots.filter((s) => !s.src).length;
+          return (
+            <span
+              className="studio-theme-scope studio-theme-portal"
+              data-appearance={studioTheme.appearance}
+              data-theme-id={studioTheme.themeId}
+              style={studioTheme.contrastStyle}
+            >
+              {running && progress?.stage === 'imaging' ? (
+                <span className="studio-img-header-status">
+                  <span className="studio-img-header-status__dot" aria-hidden="true" />
+                  <span>
+                    生成中{progress.total > 0 ? ` ${progress.done}/${progress.total}` : '…'}
+                  </span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="studio-img-batch-btn"
+                  disabled={running || aiSlots.length === 0}
+                  onClick={async () => {
+                    if (imageGen.provider === 'off') {
+                      message.warning('请先在「设置 → 模型与服务」开启生图通道');
+                      return;
+                    }
+                    try {
+                      await imageCenterHandleRef.current?.flushAllPrompts();
+                      await api.studioGenerateImages(undefined, false);
+                    } catch (err) {
+                      message.error(cleanRpcError(err));
+                    }
+                  }}
+                >
+                  <RiSparkling2Line size={13} aria-hidden="true" />
+                  <span>{pendingAiCount > 0 ? `一键补齐 ${pendingAiCount} 张` : '一键生成待补齐插画'}</span>
+                </button>
+              )}
+            </span>
+          );
+        })()}
+      >
+        <div
+          className="studio-theme-scope studio-theme-portal"
+          data-appearance={studioTheme.appearance}
+          data-theme-id={studioTheme.themeId}
+          style={studioTheme.contrastStyle}
+        >
+          <ImageCenterDrawerBody
+            ref={imageCenterHandleRef}
+            projectId={project?.id ?? ''}
+            slots={slots}
+            imageGen={imageGen}
+            running={running}
+            progress={progress}
+            isTemplateProject={isTemplateProject}
+            onStop={() => void api.studioStop()}
+            onOpenSettings={() => {
+              setImagesOpen(false);
+              onOpenSettings();
+            }}
+            onJumpToSlot={(slot) => {
+              setImagesOpen(false);
+              jumpToSlide(slot.slideIndex, true);
+            }}
+            onReframeSlot={(slot) => {
+              setImagesOpen(false);
+              jumpToSlide(slot.slideIndex, true);
+              if (reframeTimerRef.current) clearTimeout(reframeTimerRef.current);
+              reframeTimerRef.current = setTimeout(() => {
+                reframeTimerRef.current = null;
+                postToCanvas({ __studioCmd: 'enter-reframe', slotId: slot.slotId });
+              }, 120);
+            }}
+          />
+        </div>
+      </Drawer>
+
+      {/* ── Sync to Project Protected Edits Modal ─────────────────── */}
+      <Modal
+        title="同步到项目"
+        centered
+        open={syncModalOpen}
+        onCancel={() => setSyncModalOpen(false)}
+        footer={null}
+      >
+        <div
+          className="studio-modal-stack studio-theme-scope studio-theme-portal"
+          data-appearance={studioTheme.appearance}
+          data-theme-id={studioTheme.themeId}
+          style={studioTheme.contrastStyle}
+        >
+          <p className="studio-flush">
+            检测到你在项目提词演练中手改过以下 <strong>{syncPreview?.protectedSlides.length ?? 0} 页</strong>
+            的提词卡：
+          </p>
+          <div className="studio-chip-row">
+            {(syncPreview?.protectedSlides ?? []).map((p) => (
+              <Tag key={p.slideNumber}>
+                P{p.slideNumber} · {p.title}
+              </Tag>
+            ))}
+          </div>
+          <p className="hint">
+            建议保留已精心打磨过的手改口播词，仅更新最新幻灯片画面与其他未手改页讲稿。
+          </p>
+          <div className="studio-actions-end studio-actions-end--spaced">
+            <Button onClick={() => setSyncModalOpen(false)}>取消</Button>
+            <Button danger onClick={() => confirmSyncWithChoice(false)}>
+              用创作坊讲稿全部覆盖
+            </Button>
+            <Button type="primary" onClick={() => confirmSyncWithChoice(true)}>
+              保留手改讲稿并同步
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+}

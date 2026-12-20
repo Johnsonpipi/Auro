@@ -1,0 +1,28 @@
+name: Bug report
+description: Report a reproducible problem in Auro
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report security issues privately as described in SECURITY.md.
+        Use synthetic inputs and remove API keys, personal paths, recordings and client information.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the Auro version or commit, macOS version, chip, and Node.js version for source builds.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Give the smallest example you can share publicly. Include the selected model or CLI if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What did you expect, and what happened?
+    validations:
+      required: true

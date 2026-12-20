@@ -1,0 +1,569 @@
+/* ── Compact GFM Streaming Markdown + Slide Reference Pills (`ChatText`) ──
+   Imported directly by ChatText.tsx so non-Studio views (e.g. WikiPage) always
+   load Markdown table/code/blockquote/list styles even while StudioPage is lazy. */
+
+@keyframes studio-stream-cursor-blink {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  46%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.studio-md {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--contrast-foreground, #1f2329);
+  font-size: 14px;
+  line-height: 1.66;
+  overflow-wrap: anywhere;
+}
+
+.studio-md > :first-child {
+  margin-top: 0;
+}
+
+.studio-md > :last-child {
+  margin-bottom: 0;
+}
+
+.studio-md__p {
+  margin: 0 0 8px;
+  text-wrap: pretty;
+}
+
+.studio-md__h {
+  margin: 12px 0 6px;
+  color: var(--contrast-foreground, #1f2329);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.studio-md h1.studio-md__h {
+  font-size: 16px;
+}
+
+.studio-md h2.studio-md__h {
+  font-size: 15px;
+}
+
+.studio-md h3.studio-md__h,
+.studio-md h4.studio-md__h {
+  font-size: 14px;
+}
+
+.studio-md__ul,
+.studio-md__ol {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.studio-md__li {
+  margin: 3px 0;
+  line-height: 1.62;
+}
+
+.studio-md__li > .studio-md__ul,
+.studio-md__li > .studio-md__ol {
+  margin-top: 3px;
+  margin-bottom: 3px;
+}
+
+.studio-md__task-check {
+  display: inline-block;
+  margin-right: 5px;
+  color: var(--contrast-muted-foreground, #86909c);
+  font-size: 13px;
+}
+
+.studio-md__task-check.is-checked {
+  color: var(--primary, #165dff);
+}
+
+.studio-md__quote {
+  margin: 6px 0 8px;
+  padding: 4px 0 4px 10px;
+  border-left: 2.5px solid #d4e5ff;
+  color: var(--contrast-muted-foreground, #4e5969);
+  font-size: 14px;
+}
+
+.studio-md__quote > :last-child {
+  margin-bottom: 0;
+}
+
+.studio-md__pre {
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 6px 0 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--contrast-border, #e5e6eb);
+  border-radius: 8px;
+  background: var(--code-background, #f7f8fa);
+  color: var(--code-foreground, #1f2329);
+  font: 12.5px/1.55 var(--font-mono);
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.studio-md__pre code {
+  padding: 0;
+  background: none;
+  border: 0;
+  font: inherit;
+  color: inherit;
+}
+
+.studio-md__code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--code-background, #f2f3f5);
+  color: var(--code-foreground, #1f2329);
+  font: 12px/1.4 var(--font-mono);
+}
+
+.studio-md__strong {
+  font-weight: 600;
+  color: var(--contrast-foreground, #1f2329);
+}
+
+.studio-md__em {
+  font-style: italic;
+}
+
+.studio-md__del {
+  color: var(--contrast-muted-foreground, #86909c);
+  text-decoration: line-through;
+}
+
+.studio-md__link {
+  color: var(--primary, #165dff);
+  text-decoration: none;
+}
+
+.studio-md__link:hover {
+  text-decoration: underline;
+}
+
+.studio-md__hr {
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--contrast-border, #e5e6eb);
+}
+
+.studio-md__slide-pill {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 2px;
+  padding: 0 6px;
+  height: 19px;
+  border: 1px solid rgba(22, 93, 255, 0.18);
+  border-radius: 999px;
+  background: #e8f3ff;
+  color: #165dff;
+  font: 600 12px/1 var(--font-sans);
+  vertical-align: baseline;
+  cursor: pointer;
+  transition:
+    background 130ms ease,
+    border-color 130ms ease;
+}
+
+.studio-md__slide-pill:hover {
+  background: #d4e5ff;
+  border-color: rgba(22, 93, 255, 0.42);
+}
+
+.studio-md__table-wrap {
+  position: relative;
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 6px 0 8px;
+  border: 1px solid var(--contrast-border, #e5e6eb);
+  border-radius: 8px;
+  background: var(--card, #ffffff);
+  overflow: hidden;
+}
+
+.studio-md__table-scroll {
+  overflow-x: auto;
+}
+
+.studio-md__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.48;
+}
+
+.studio-md__table th,
+.studio-md__table td {
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--contrast-border, #f0f1f5);
+  white-space: nowrap;
+}
+
+.studio-md__table th {
+  background: var(--muted, #f7f8fa);
+  color: var(--contrast-muted-foreground, #4e5969);
+  font-weight: 600;
+}
+
+.studio-md__table tr:last-child td {
+  border-bottom: 0;
+}
+
+.studio-md__table-shadow {
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 18px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(31, 35, 41, 0.08) 100%);
+}
+
+/* Crisp blinking `#165DFF` `▍` cursor following the last active text node while streaming */
+.studio-md-streaming > :last-child:not(ul):not(ol):not(blockquote):not(div):not(pre):not(hr)::after,
+.studio-md-streaming > blockquote:last-child > p:last-child::after,
+.studio-md-streaming > ul:last-child > li:last-child::after,
+.studio-md-streaming > ol:last-child > li:last-child::after {
+  content: '▍';
+  margin-left: 1px;
+  color: var(--primary, #165dff);
+  animation: studio-stream-cursor-blink 0.9s step-end infinite;
+}
+
+/* ── Studio Theme Scope Overrides (Light / Dark / All Themes) ───────────── */
+
+.studio-theme-scope .studio-md,
+.studio-theme-scope .studio-md__h,
+.studio-theme-scope .studio-md__strong {
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-md__task-check,
+.studio-theme-scope .studio-md__del {
+  color: var(--contrast-muted-foreground);
+}
+
+.studio-theme-scope .studio-md__task-check.is-checked,
+.studio-theme-scope .studio-md__link {
+  color: var(--primary);
+}
+
+.studio-theme-scope .studio-md__quote {
+  border-left-color: color-mix(in srgb, var(--primary) 42%, var(--contrast-border));
+  color: var(--contrast-muted-foreground);
+}
+
+.studio-theme-scope .studio-md__pre {
+  border-color: var(--contrast-border);
+  background: var(--code-background);
+  color: var(--code-foreground);
+  font-family: var(--font-mono);
+}
+
+.studio-theme-scope .studio-md__code {
+  background: var(--code-background);
+  color: var(--code-foreground);
+  border: 1px solid color-mix(in srgb, var(--contrast-border) 70%, transparent);
+  font-family: var(--font-mono);
+}
+
+.studio-theme-scope .studio-md__hr {
+  border-top-color: var(--contrast-border);
+}
+
+.studio-theme-scope .studio-md__slide-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 18px;
+  margin: 0 2px;
+  padding: 0 5.5px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--context-chip-doc-slides) 28%, transparent);
+  background: color-mix(in srgb, var(--context-chip-doc-slides) 11%, transparent);
+  color: var(--context-chip-doc-slides);
+  font: 600 11px/1 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  vertical-align: middle;
+  position: relative;
+  top: -0.06em;
+}
+
+.studio-theme-scope .studio-md__slide-pill:hover {
+  background: color-mix(in srgb, var(--context-chip-doc-slides) 20%, transparent);
+  border-color: color-mix(in srgb, var(--context-chip-doc-slides) 48%, transparent);
+}
+
+/* Inline clickable Wiki citation pills ([脉络:...] / [资料:...] / [真题:...] / [冲突:...]) */
+.studio-md__cite-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  height: 19px;
+  margin: 0 2px;
+  padding: 0 6px 0 5px;
+  border-radius: 5px;
+  border: 0;
+  background: color-mix(in srgb, var(--primary, #165dff) 10%, transparent);
+  color: var(--primary, #165dff);
+  font: 500 11px/1 var(--font-sans);
+  vertical-align: middle;
+  position: relative;
+  top: -0.06em;
+  cursor: pointer;
+  transition: background 130ms ease, color 130ms ease;
+}
+
+.studio-md__cite-pill:hover {
+  background: color-mix(in srgb, var(--primary, #165dff) 18%, transparent);
+}
+
+.studio-md__cite-pill--raw {
+  background: color-mix(in srgb, var(--context-chip-file, #3b82f6) 11%, transparent);
+  color: var(--contrast-foreground, #1f2329);
+}
+
+.studio-md__cite-pill--raw .studio-md__cite-tag {
+  color: var(--context-chip-file, #2563eb);
+  opacity: 0.9;
+}
+
+.studio-md__cite-pill--raw:hover {
+  background: color-mix(in srgb, var(--context-chip-file, #3b82f6) 18%, transparent);
+}
+
+.studio-md__cite-pill--qa {
+  background: color-mix(in srgb, var(--studio-success, #00bc7d) 11%, transparent);
+  color: var(--studio-success-foreground, #007a55);
+}
+
+.studio-md__cite-pill--qa:hover {
+  background: color-mix(in srgb, var(--studio-success, #00bc7d) 19%, transparent);
+}
+
+.studio-md__cite-pill--conflict {
+  background: color-mix(in srgb, var(--studio-warning, #d97706) 13%, transparent);
+  color: var(--studio-warning-foreground, #b45309);
+}
+
+.studio-md__cite-pill--conflict:hover {
+  background: color-mix(in srgb, var(--studio-warning, #d97706) 22%, transparent);
+}
+
+.studio-md__cite-tag {
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+
+.studio-md__cite-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-md__source-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  margin: 0 2px 0 4px;
+  padding: 0 6px;
+  height: 19px;
+  border-radius: 4px;
+  border: 0;
+  background: color-mix(in srgb, var(--contrast-foreground, #18181b) 5.5%, transparent);
+  color: var(--contrast-muted-foreground, #71717a);
+  font: 500 11px/1 var(--font-sans);
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.studio-md__source-chip:hover {
+  background: color-mix(in srgb, var(--primary, #165dff) 12%, transparent);
+  color: var(--primary, #165dff);
+}
+
+/* Academic numeric inline citation superscript (`[1]`, `[2]`) used in Wiki Project Chat */
+.studio-md__cite-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin: 0 2px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--primary, #165dff) 24%, transparent);
+  background: color-mix(in srgb, var(--primary, #165dff) 11%, transparent);
+  color: var(--primary, #165dff);
+  font: 600 11px/1 var(--font-num, var(--font-sans));
+  font-variant-numeric: tabular-nums;
+  vertical-align: 1px;
+  cursor: pointer;
+  transition: background 130ms ease, border-color 130ms ease, transform 120ms ease;
+}
+
+.studio-md__cite-num:hover {
+  background: color-mix(in srgb, var(--primary, #165dff) 20%, transparent);
+  border-color: color-mix(in srgb, var(--primary, #165dff) 44%, transparent);
+  transform: translateY(-0.5px);
+}
+
+.studio-md__cite-num--conflict {
+  border-color: color-mix(in srgb, var(--studio-warning, #d97706) 36%, transparent);
+  background: color-mix(in srgb, var(--studio-warning, #d97706) 13%, transparent);
+  color: var(--studio-warning-foreground, #b45309);
+}
+
+.studio-md__cite-num--conflict:hover {
+  background: color-mix(in srgb, var(--studio-warning, #d97706) 22%, transparent);
+  border-color: color-mix(in srgb, var(--studio-warning, #d97706) 54%, transparent);
+}
+
+/* Quiet tag replacing noisy repeated "（通用建议，非项目实证）" parentheses */
+.studio-md__advice-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  margin: 0 2px 0 4px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--contrast-border, rgba(31, 35, 41, 0.12)) 85%, transparent);
+  background: color-mix(in srgb, var(--contrast-foreground, #18181b) 5%, transparent);
+  color: var(--contrast-muted-foreground, #71717a);
+  font: 500 11px/1 var(--font-sans);
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
+/* Wide Wiki stage: allow Markdown table cells to wrap naturally instead of clipping right columns */
+.wk-chat-stage .studio-md__table {
+  width: 100%;
+  table-layout: auto;
+}
+
+.wk-chat-stage .studio-md__table th,
+.wk-chat-stage .studio-md__table td {
+  white-space: normal;
+  word-break: break-word;
+  vertical-align: top;
+  padding: 9px 12px;
+  line-height: 1.58;
+}
+
+/* Narrow-pane adaptive stacked cards for wide Markdown tables (prevents right-edge clipping) */
+@container wk-chat (max-width: 540px) {
+  .studio-md__table-wrap {
+    border: 0;
+    background: transparent;
+    overflow: visible;
+  }
+
+  .studio-md__table-scroll {
+    overflow-x: visible;
+  }
+
+  .studio-md__table-shadow {
+    display: none;
+  }
+
+  .studio-md__table,
+  .studio-md__table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .studio-md__table thead {
+    display: none;
+  }
+
+  .studio-md__table tr {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--contrast-border, rgba(31, 35, 41, 0.1));
+    background: var(--card, #ffffff);
+  }
+
+  .studio-md__table td {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    text-align: left !important;
+    white-space: normal;
+    word-break: break-word;
+    line-height: 1.58;
+  }
+
+  .studio-md__table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--contrast-muted-foreground, #71717a);
+  }
+
+  .studio-md__table td + td {
+    padding-top: 6px;
+    border-top: 1px solid color-mix(in srgb, var(--contrast-border, rgba(31, 35, 41, 0.08)) 70%, transparent);
+  }
+}
+
+.studio-theme-scope .studio-md__table-wrap {
+  border-color: var(--contrast-border);
+  background: var(--card);
+}
+
+.studio-theme-scope .studio-md__table th,
+.studio-theme-scope .studio-md__table td {
+  border-bottom-color: var(--contrast-border);
+}
+
+.studio-theme-scope .studio-md__table th {
+  background: var(--muted);
+  color: var(--contrast-muted-foreground);
+}
+
+.studio-theme-scope .studio-md__table-shadow {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--contrast-foreground) 12%, transparent) 100%
+  );
+}
+
+.studio-theme-scope .studio-md-streaming > :last-child:not(ul):not(ol):not(blockquote):not(div):not(pre):not(hr)::after,
+.studio-theme-scope .studio-md-streaming > blockquote:last-child > p:last-child::after,
+.studio-theme-scope .studio-md-streaming > ul:last-child > li:last-child::after,
+.studio-theme-scope .studio-md-streaming > ol:last-child > li:last-child::after {
+  color: var(--primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-md-streaming > :last-child:not(ul):not(ol):not(blockquote):not(div):not(pre):not(hr)::after,
+  .studio-md-streaming > blockquote:last-child > p:last-child::after,
+  .studio-md-streaming > ul:last-child > li:last-child::after,
+  .studio-md-streaming > ol:last-child > li:last-child::after {
+    animation: none;
+  }
+}

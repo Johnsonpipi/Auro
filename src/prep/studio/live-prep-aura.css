@@ -1,0 +1,474 @@
+/* ==========================================================================
+   LivePrepAuraStage (C1 · 色韵扩散 + 极细流光轨)
+   Full-bleed center stage progress surface for PPT generation.
+   ========================================================================== */
+
+.studio-aura-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--background, #fcfcfd);
+  color: var(--contrast-foreground, #0f172a);
+}
+
+.studio-aura-stage__bg {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.studio-aura-stage__orb {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(240px + var(--aura-p-num, 18) * 6.8px);
+  height: calc(240px + var(--aura-p-num, 18) * 6.8px);
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background:
+    radial-gradient(
+      circle at 30% 34%,
+      color-mix(in srgb, var(--primary, #2563eb) 38%, transparent) 0%,
+      transparent 56%
+    ),
+    radial-gradient(
+      circle at 72% 36%,
+      color-mix(in srgb, var(--aura-accent, var(--primary, #2563eb)) 34%, transparent) 0%,
+      transparent 58%
+    ),
+    radial-gradient(
+      circle at 50% 74%,
+      color-mix(in srgb, var(--primary, #2563eb) 22%, transparent) 0%,
+      transparent 60%
+    );
+  filter: blur(52px);
+  opacity: calc(0.42 + var(--aura-p-num, 18) * 0.0052);
+  transition:
+    width 600ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 600ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 600ms ease;
+  animation: studioAuraDrift 8s ease-in-out infinite;
+  will-change: transform;
+}
+
+.studio-aura-stage__orb-accent {
+  position: absolute;
+  left: 52%;
+  top: 48%;
+  width: calc(160px + var(--aura-p-num, 18) * 4.2px);
+  height: calc(160px + var(--aura-p-num, 18) * 4.2px);
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: radial-gradient(
+    circle at 50% 50%,
+    color-mix(in srgb, var(--aura-accent, var(--primary, #2563eb)) 28%, transparent) 0%,
+    transparent 65%
+  );
+  filter: blur(56px);
+  opacity: calc(0.32 + var(--aura-p-num, 18) * 0.0038);
+  transition:
+    width 600ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 600ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 600ms ease;
+  animation: studioAuraDriftAlt 11s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes studioAuraDrift {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(1) rotate(0deg);
+  }
+  50% {
+    transform: translate(-50%, -52%) scale(1.06) rotate(14deg);
+  }
+}
+
+@keyframes studioAuraDriftAlt {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+  }
+  50% {
+    transform: translate(-48%, -48%) scale(1.08);
+  }
+}
+
+/* Top floating status & template pills */
+.studio-aura-stage__top {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px 0;
+  pointer-events: none;
+}
+
+.studio-aura-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(56%, 360px);
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--popover, #ffffff) 76%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--contrast-border, rgba(15, 23, 42, 0.08));
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  font-size: 12px;
+  color: var(--contrast-foreground, #374151);
+}
+
+.studio-aura-pill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--primary, #2563eb);
+  flex-shrink: 0;
+  animation: studioAuraDotPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes studioAuraDotPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.36;
+    transform: scale(0.76);
+  }
+}
+
+.studio-aura-pill__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-aura-pill__clock {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-aura-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.studio-aura-swatches i {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: block;
+  border: 1px solid var(--contrast-border, rgba(15, 23, 42, 0.12));
+}
+
+/* Center hero */
+.studio-aura-stage__center {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 32px;
+}
+
+.studio-aura-hero {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.studio-aura-pct {
+  font-family: var(--font-num, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 52px;
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  line-height: 1;
+  color: var(--contrast-foreground, #0f172a);
+  user-select: none;
+}
+
+.studio-aura-pct b {
+  font-weight: 600;
+}
+
+.studio-aura-pct span {
+  font-size: 20px;
+  font-weight: 500;
+  opacity: 0.44;
+  margin-left: 2px;
+}
+
+.studio-aura-title {
+  margin: 4px 0 0;
+  font-size: 16.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--contrast-foreground, #0f172a);
+}
+
+.studio-aura-sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--contrast-muted-foreground, #4b5563);
+  max-width: 400px;
+}
+
+/* Hairline fluid gradient rail (C1) */
+.studio-aura-rail {
+  width: 100%;
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.studio-aura-rail__track {
+  position: relative;
+  width: 100%;
+  height: 3.5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--contrast-foreground, #0f172a) 10%, transparent);
+}
+
+.studio-aura-rail__fill {
+  position: relative;
+  height: 100%;
+  width: var(--aura-p, 12%);
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--primary, #2563eb) 72%, var(--background, #ffffff)) 0%,
+    var(--primary, #2563eb) 65%,
+    color-mix(in srgb, var(--primary, #2563eb) 88%, var(--contrast-foreground, #0f172a)) 100%
+  );
+  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.studio-aura-rail__fill::after {
+  content: '';
+  position: absolute;
+  right: -3.5px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--primary, #2563eb);
+  transform: translateY(-50%);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--primary, #2563eb) 22%, transparent),
+    0 0 12px color-mix(in srgb, var(--primary, #2563eb) 68%, transparent);
+}
+
+.studio-aura-rail__steps {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.studio-aura-rail__step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: color-mix(in srgb, var(--contrast-foreground, #0f172a) 44%, transparent);
+  transition: color 180ms ease;
+  white-space: nowrap;
+}
+
+.studio-aura-rail__step.is-done {
+  color: var(--primary, #2563eb);
+}
+
+.studio-aura-rail__step.is-active {
+  color: var(--contrast-foreground, #0f172a);
+  font-weight: 600;
+}
+
+.studio-aura-rail__num {
+  font-family: var(--font-num, ui-monospace, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.72;
+}
+
+.studio-aura-rail__check {
+  flex-shrink: 0;
+}
+
+/* Optional subtle glass chips once outline slides are ready */
+.studio-aura-outline-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 12px;
+  max-width: 440px;
+}
+
+.studio-aura-outline-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 156px;
+  padding: 3.5px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--popover, #ffffff) 68%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--contrast-border, rgba(15, 23, 42, 0.07));
+  font-size: 11px;
+  color: var(--contrast-foreground, #374151);
+}
+
+.studio-aura-outline-chip em {
+  font-style: normal;
+  font-family: var(--font-num, ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--primary, #2563eb);
+  flex-shrink: 0;
+}
+
+.studio-aura-outline-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-aura-outline-chip--more {
+  color: var(--contrast-muted-foreground, #6b7280);
+}
+
+/* Bottom subtle meta */
+.studio-aura-stage__bottom {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 22px 16px;
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--contrast-foreground, #0f172a) 50%, transparent);
+  pointer-events: none;
+}
+
+.studio-aura-foot-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.studio-aura-foot-tip {
+  text-align: right;
+}
+
+/* ── Dark appearance adaptation ───────────────────────────────────────────── */
+[data-appearance='dark'] .studio-aura-stage {
+  background: var(--background, #0b0c10);
+  color: var(--contrast-foreground, #f4f4f5);
+}
+
+[data-appearance='dark'] .studio-aura-stage__orb {
+  background:
+    radial-gradient(
+      circle at 30% 34%,
+      color-mix(in srgb, var(--primary, #60a5fa) 32%, transparent) 0%,
+      transparent 56%
+    ),
+    radial-gradient(
+      circle at 72% 36%,
+      color-mix(in srgb, var(--aura-accent, var(--primary, #60a5fa)) 30%, transparent) 0%,
+      transparent 58%
+    ),
+    radial-gradient(
+      circle at 50% 74%,
+      color-mix(in srgb, var(--primary, #60a5fa) 20%, transparent) 0%,
+      transparent 60%
+    );
+  opacity: calc(0.46 + var(--aura-p-num, 18) * 0.0046);
+}
+
+[data-appearance='dark'] .studio-aura-pill {
+  background: color-mix(in srgb, var(--popover, #18181b) 74%, transparent);
+  border-color: var(--contrast-border, rgba(255, 255, 255, 0.1));
+  color: var(--contrast-foreground, #d4d4d8);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+[data-appearance='dark'] .studio-aura-pill__dot {
+  background: var(--primary, #60a5fa);
+}
+
+[data-appearance='dark'] .studio-aura-swatches i {
+  border-color: var(--contrast-border, rgba(255, 255, 255, 0.16));
+}
+
+[data-appearance='dark'] .studio-aura-rail__track {
+  background: color-mix(in srgb, var(--contrast-foreground, #ffffff) 12%, transparent);
+}
+
+[data-appearance='dark'] .studio-aura-rail__step {
+  color: color-mix(in srgb, var(--contrast-foreground, #f4f4f5) 44%, transparent);
+}
+
+[data-appearance='dark'] .studio-aura-rail__step.is-done {
+  color: var(--primary, #60a5fa);
+}
+
+[data-appearance='dark'] .studio-aura-rail__step.is-active {
+  color: var(--contrast-foreground, #fafafa);
+}
+
+[data-appearance='dark'] .studio-aura-outline-chip {
+  background: color-mix(in srgb, var(--popover, #18181b) 66%, transparent);
+  border-color: var(--contrast-border, rgba(255, 255, 255, 0.1));
+  color: var(--contrast-foreground, #d4d4d8);
+}
+
+[data-appearance='dark'] .studio-aura-outline-chip em {
+  color: var(--primary, #60a5fa);
+}
+
+[data-appearance='dark'] .studio-aura-stage__bottom {
+  color: color-mix(in srgb, var(--contrast-foreground, #f4f4f5) 48%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-aura-stage__orb,
+  .studio-aura-stage__orb-accent,
+  .studio-aura-pill__dot {
+    animation: none;
+  }
+  .studio-aura-stage__orb,
+  .studio-aura-stage__orb-accent,
+  .studio-aura-rail__fill {
+    transition: none;
+  }
+}

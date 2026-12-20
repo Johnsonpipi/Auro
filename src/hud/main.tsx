@@ -1,0 +1,195 @@
+import { memo, useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { CardMode, HudStatus, ScriptLayout } from '../../electron/types';
+import { deckTitle } from '../../electron/deck-match';
+import { api } from '../api';
+import { CardView } from '../shared/CardView';
+import { ErrorBoundary } from '../shared/ErrorBoundary';
+import { HudHint, HudPanel } from '../shared/HudPanel';
+import { PaceStrip } from '../shared/PaceStrip';
+import './hud.css';
+
+function sameHudSlide(a: HudStatus['slide'], b: HudStatus['slide']): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.index !== b.index || a.status !== b.status || a.error !== b.error) return false;
+  if (a.cards === b.cards) return true;
+  if (!a.cards || !b.cards) return false;
+  return (
+    a.cards.guidance.headline === b.cards.guidance.headline &&
+    a.cards.guidance.transition === b.cards.guidance.transition &&
+    a.cards.verbatim.script === b.cards.verbatim.script &&
+    a.cards.guidance.flow.length === b.cards.guidance.flow.length &&
+    a.cards.guidance.flow.every((v, i) => v === b.cards!.guidance.flow[i]) &&
+    a.cards.guidance.keyFacts.length === b.cards.guidance.keyFacts.length &&
+    a.cards.guidance.keyFacts.every((v, i) => v === b.cards!.guidance.keyFacts[i])
+  );
+}
+
+function Hud() {
+  const [status, setStatus] = useState<HudStatus | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const lastStatusSigRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return api.onHudStatus((next) => {
+      const sig = JSON.stringify(next);
+      if (sig === lastStatusSigRef.current) return;
+      lastStatusSigRef.current = sig;
+      setStatus(next);
+    });
+  }, []);
+
+  useEffect(() => {
+    return api.onHudScroll?.((deltaPx) => {
+      const body = panelRef.current?.querySelector<HTMLElement>('.hud-body');
+      if (!body || typeof deltaPx !== 'number' || !Number.isFinite(deltaPx)) return;
+      body.scrollBy({ top: deltaPx, behavior: 'smooth' });
+    });
+  }, []);
+
+  // A new slide starts from the top.
+  useEffect(() => {
+    const body = panelRef.current?.querySelector('.hud-body');
+    if (body) body.scrollTo({ top: 0 });
+  }, [status?.deckName, status?.slide?.index, status?.mode]);
+
+  // The window follows the card's height (the main process clamps it). The panel stops at the window's
+  // height, so what gets reported is the height the content wants, or the window could never grow back.
+  useEffect(() => {
+    const panel = panelRef.current;
+    const body = panel?.querySelector<HTMLElement>('.hud-body');
+    const inner = body?.firstElementChild;
+    if (!panel || !body || !inner) return;
+    const markMore = () => body.classList.toggle('has-more', body.scrollTop + body.clientHeight < body.scrollHeight - 2);
+    const observer = new ResizeObserver(() => {
+      api.resizeHud(panel.offsetHeight - body.clientHeight + inner.getBoundingClientRect().height);
+      markMore();
+    });
+    for (const el of [panel, body, inner]) observer.observe(el);
+    body.addEventListener('scroll', markMore, { passive: true });
+    return () => {
+      observer.disconnect();
+      body.removeEventListener('scroll', markMore);
+    };
+  }, [status === null]);
+
+  // Stabilize slide reference across 1Hz pace ticks without synchronous JSON.stringify during render.
+  const slideRef = useRef<HudStatus['slide']>(null);
+  const rawSlide = status?.slide ?? null;
+  if (!sameHudSlide(slideRef.current, rawSlide)) {
+    slideRef.current = rawSlide;
+  }
+  const stableSlide = slideRef.current;
+
+  const pptRef = useRef<{ sig: string; value: HudStatus['ppt'] | null }>({ sig: '', value: null });
+  const rawPpt = status?.ppt ?? null;
+  const pptSig =
+    !rawPpt
+      ? ''
+      : rawPpt.kind === 'error'
+        ? `error:${rawPpt.message}`
+        : rawPpt.kind === 'none'
+          ? 'none'
+          : `${rawPpt.kind}:${rawPpt.name}`;
+  if (pptSig !== pptRef.current.sig) {
+    pptRef.current = { sig: pptSig, value: rawPpt };
+  }
+  const stablePpt = pptRef.current.value;
+
+  if (!status || !stablePpt) return null;
+  const { ppt } = status;
+  const unlocked = !status.clickThrough;
+  const paceHint = status.pace?.hint ?? null;
+
+  return (
+    <HudPanel
+      panelRef={panelRef}
+      dragTarget={status.dragTarget}
+      onPointerDown={
+        unlocked
+          ? (e) => {
+              if (e.button !== 0) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              api.dragHud('start');
+            }
+          : undefined
+      }
+      onPointerMove={unlocked ? (e) => e.currentTarget.hasPointerCapture(e.pointerId) && api.dragHud('move') : undefined}
+      onPointerUp={
+        unlocked
+          ? (e) => {
+              if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+              e.currentTarget.releasePointerCapture(e.pointerId);
+              api.dragHud('end');
+            }
+          : undefined
+      }
+      onPointerCancel={
+        unlocked
+          ? (e) => {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+                api.dragHud('end');
+              }
+            }
+          : undefined
+      }
+      look={status.appearance}
+      page={ppt.kind === 'show' || ppt.kind === 'edit' ? { slide: ppt.slide, total: ppt.total } : null}
+      mode={status.mode}
+      stealth={status.stealth}
+      unlocked={unlocked}
+      paused={status.mirrorFused}
+      externalScreen={status.screen.internal ? null : status.screen.name}
+      pace={status.pace ? { hud: status.pace, showClock: status.paceSettings.showClock } : null}
+      shortcuts={status.shortcuts}
+    >
+      <Body
+        ppt={stablePpt}
+        slide={stableSlide}
+        mode={status.mode}
+        scriptLayout={status.appearance.scriptLayout}
+      />
+      {paceHint && <PaceStrip hint={paceHint} />}
+    </HudPanel>
+  );
+}
+
+const Body = memo(function Body({
+  ppt,
+  slide,
+  mode,
+  scriptLayout,
+}: {
+  ppt: HudStatus['ppt'];
+  slide: HudStatus['slide'];
+  mode: CardMode;
+  scriptLayout: ScriptLayout;
+}) {
+  if (ppt.kind === 'error') return <HudHint tone="error" title="读不到 PowerPoint" detail={ppt.message} />;
+  if (ppt.kind === 'none') return <HudHint tone="wait" title="等待打开演示文稿" detail="放映 PDF 或在 PowerPoint 里打开后，浮窗会跟着翻页" />;
+  if (!slide)
+    return (
+      <HudHint
+        tone="wait"
+        title={`《${deckTitle(ppt.name)}》还没有提词卡`}
+        detail="打开 Auro 备战台准备"
+      />
+    );
+  if (slide.status === 'error' && !slide.cards) return <HudHint tone="error" title="这一页生成失败" detail={slide.error} />;
+  if (!slide.cards) return <HudHint tone="busy" title="这一页的提词卡还在生成…" />;
+  return (
+    <CardView
+      cards={slide.cards}
+      mode={mode}
+      layout={scriptLayout}
+    />
+  );
+});
+
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary compact label="提词浮窗">
+    <Hud />
+  </ErrorBoundary>,
+);

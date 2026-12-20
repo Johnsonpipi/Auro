@@ -1,0 +1,39 @@
+html,
+body {
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+}
+body {
+  font-size: 15px;
+  user-select: none;
+}
+
+/* ⌥⌘M unlocked: the whole window is a drag handle (moved by the main process, see onHudDrag). */
+.hud-panel--unlocked {
+  cursor: grab;
+}
+.hud-panel--unlocked:active {
+  cursor: grabbing;
+}
+
+/* The main process caps the window's height. A card taller than that scrolls inside the panel,
+   so the top line and the progress bar stay put; the fade says there is more below. */
+.hud-panel {
+  max-height: 100vh;
+}
+.hud-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  /* Scrolling clips at the box's edge; this leaves room for a focused beat, which reaches past the text. */
+  margin-inline: -8px;
+  padding-inline: 8px;
+}
+.hud-body__inner {
+  display: flow-root;
+}
+.hud-body.has-more {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+}

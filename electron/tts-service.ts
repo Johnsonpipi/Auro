@@ -1,0 +1,943 @@
+import { execFile } from 'child_process';
+import { createHash } from 'crypto';
+import { app, net } from 'electron';
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import * as path from 'path';
+import { promisify } from 'util';
+import { GEMINI_API_BASE } from './gemini-cache';
+import { isLocalEndpoint } from './llm-json';
+import { normalizeScriptText } from './pace';
+import { ttsKeyInfo, ttsSettings } from './settings';
+import type {
+  TtsProvider,
+  TtsSettings,
+  TtsSynthesizeRequest,
+  TtsSynthesizeResult,
+  TtsTestResult,
+  TtsVoiceOption,
+} from './types';
+
+const execFileAsync = promisify(execFile);
+
+const CACHE_MAX_BYTES = 60 * 1024 * 1024; // 60 MB disk LRU cap
+const MEMORY_CACHE_MAX_BYTES = 24 * 1024 * 1024; // 24 MB in-memory cap
+const MEMORY_CACHE_MAX_ITEMS = 10;
+const TTS_FETCH_TIMEOUT_MS = 45_000;
+const MAX_TTS_DOWNLOAD_BYTES = 32 * 1024 * 1024; // 32 MB download cap for remote audio URLs
+const QWEN_MAX_SEGMENT_CHARS = 450;
+const OPENAI_MAX_SEGMENT_CHARS = 3800; // OpenAI /audio/speech hard cap is 4096 chars
+
+export function sniffAudioMimeType(buf: Buffer, headerMime: string, fallback = 'audio/wav'): string {
+  const ct = (headerMime || '').split(';')[0].trim().toLowerCase();
+  if (ct.startsWith('audio/') && ct !== 'audio/octet-stream') {
+    return ct;
+  }
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE') {
+    return 'audio/wav';
+  }
+  if (buf.length >= 4 && buf.toString('ascii', 0, 4) === 'RIFF') {
+    return 'audio/wav';
+  }
+  if (buf.length >= 3 && buf.toString('ascii', 0, 3) === 'ID3') {
+    return 'audio/mpeg';
+  }
+  if (buf.length >= 2 && buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0) {
+    return 'audio/mpeg';
+  }
+  if (buf.length >= 4 && buf.toString('ascii', 0, 4) === 'OggS') {
+    return 'audio/ogg';
+  }
+  if (buf.length >= 8 && buf.toString('ascii', 4, 8) === 'ftyp') {
+    return 'audio/mp4';
+  }
+  if (buf.length >= 4 && buf.toString('ascii', 0, 4) === 'fLaC') {
+    return 'audio/flac';
+  }
+  return fallback;
+}
+
+async function readAudioBufferWithLimit(res: Response, maxBytes = MAX_TTS_DOWNLOAD_BYTES): Promise<Buffer> {
+  const clHeader = res.headers.get('content-length');
+  if (clHeader) {
+    const expected = Number(clHeader);
+    if (Number.isFinite(expected) && expected > maxBytes) {
+      void res.body?.cancel().catch(() => {});
+      throw new Error(`下载语音文件体积过大（超过 ${Math.round(maxBytes / 1048576)} MB 上限）`);
+    }
+  }
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`下载语音文件体积过大（超过 ${Math.round(maxBytes / 1048576)} MB 上限）`);
+        }
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks, total);
+  }
+  const arrayBuf = await res.arrayBuffer();
+  if (arrayBuf.byteLength > maxBytes) {
+    throw new Error(`下载语音文件体积过大（超过 ${Math.round(maxBytes / 1048576)} MB 上限）`);
+  }
+  return Buffer.from(arrayBuf);
+}
+
+export const TTS_VOICES_BY_PROVIDER: Record<TtsProvider, TtsVoiceOption[]> = {
+  gemini: [
+    { id: 'Kore', label: 'Kore（干练女声）', hint: '冷静专业 · 推荐汇报' },
+    { id: 'Orus', label: 'Orus（沉稳男声）', hint: '稳重大气 · 适合方案宣讲' },
+    { id: 'Leda', label: 'Leda（温润女声）', hint: '自然柔和 · 娓娓道来' },
+    { id: 'Puck', label: 'Puck（轻快男声）', hint: '对话感强 · 轻松自然' },
+    { id: 'Zephyr', label: 'Zephyr（明亮女声）', hint: '清晰流畅 · 节奏明快' },
+    { id: 'Charon', label: 'Charon（低沉男声）', hint: '克制有力 · 高管汇报' },
+    { id: 'Aoede', label: 'Aoede（舒展女声）', hint: '亲和舒缓 · 案例讲述' },
+  ],
+  qwen: [
+    { id: 'Cherry', label: 'Cherry · 芊悦', hint: '清晰自然女声 · 推荐' },
+    { id: 'Ethan', label: 'Ethan · 晨煦', hint: '沉稳阳光男声 · 汇报推荐' },
+    { id: 'Serena', label: 'Serena · 苏瑶', hint: '温和知性女声' },
+    { id: 'Chelsie', label: 'Chelsie · 千雪', hint: '轻快灵动女声' },
+    { id: 'Dylan', label: 'Dylan · 北京男声', hint: '接地气对话感' },
+    { id: 'Jada', label: 'Jada · 上海女声', hint: '温婉清晰' },
+    { id: 'Sunny', label: 'Sunny · 四川女声', hint: '亲切自然' },
+  ],
+  openai: [
+    { id: 'coral', label: 'coral（温暖自然）', hint: '推荐 · 接近真人交流' },
+    { id: 'sage', label: 'sage（冷静知性）', hint: '沉稳克制 · 方案演示' },
+    { id: 'alloy', label: 'alloy（中性平衡）', hint: '清晰百搭' },
+    { id: 'onyx', label: 'onyx（沉稳男声）', hint: '低沉有力 · 高管汇报' },
+    { id: 'nova', label: 'nova（明亮女声）', hint: '清亮干练' },
+    { id: 'shimmer', label: 'shimmer（柔和女声）', hint: '舒缓亲和' },
+  ],
+  system: [
+    { id: '', label: '系统默认中文', hint: '离线零延迟（Tingting）' },
+    { id: 'Tingting', label: 'Tingting（普通话女声）', hint: 'macOS 内置中文' },
+    { id: 'Meijia', label: 'Meijia（台湾女声）', hint: 'macOS 内置中文' },
+    { id: 'Sinji', label: 'Sinji（粤语女声）', hint: 'macOS 内置粤语' },
+  ],
+};
+
+export function listTtsVoices(provider?: TtsProvider): TtsVoiceOption[] {
+  const p = provider ?? ttsSettings().provider;
+  return TTS_VOICES_BY_PROVIDER[p] ?? TTS_VOICES_BY_PROVIDER.gemini;
+}
+
+export function activeVoiceForSettings(cfg: TtsSettings): string {
+  switch (cfg.provider) {
+    case 'gemini':
+      return cfg.geminiVoice;
+    case 'qwen':
+      return cfg.qwenVoice;
+    case 'openai':
+      return cfg.openaiVoice;
+    case 'system':
+      return cfg.systemVoice;
+  }
+}
+
+/**
+ * Clean spoken teleprompter script before sending to TTS:
+ * - Strips **bold** emphasis markers while keeping inner words
+ * - Converts breath-pause slashes (" / ") into natural pauses instead of reading "斜杠"
+ * - Turns paired acronym slashes ("ERP / WMS") into Chinese enumeration pauses ("ERP、WMS")
+ * - Protects URLs and numeric ratios (e.g. 138/86)
+ */
+export function prepareScriptForTts(raw: string): string {
+  const normalized = normalizeScriptText(raw || '');
+  if (!normalized) return '';
+
+  const URL_RE = /https?:\/\/[^\s，。！？；：、）】》」"'`]+/g;
+  const saved: string[] = [];
+  const masked = normalized.replace(URL_RE, (m) => {
+    const token = `\uE000${saved.length}\uE001`;
+    saved.push(m);
+    return token;
+  });
+
+  const cleaned = masked
+    // Strip markdown bold markers while keeping the emphasized text
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    // Paired acronyms or short labels separated by slash ("ERP / WMS", "研发 / 运维") -> enumeration pause
+    .replace(/([A-Za-z0-9\u4e00-\u9fff]{1,10})[ \t]*\/[ \t]*([A-Za-z\u4e00-\u9fff]{1,10})(?![0-9/])/g, (match, left, right) => {
+      // Preserve numeric ratios like 138/86 or 24/7
+      if (/^\d+$/.test(left) && /^\d+$/.test(right)) return match;
+      // Preserve long breath pauses (handled below) when both sides are >= 4 Hanzi
+      const leftHan = (left.match(/[\u4e00-\u9fff]/g) ?? []).length;
+      const rightHan = (right.match(/[\u4e00-\u9fff]/g) ?? []).length;
+      if (leftHan >= 4 && rightHan >= 4) return `${left}，${right}`;
+      return `${left}、${right}`;
+    })
+    // Remaining standalone breath slashes -> natural comma pause
+    .replace(/(?<![A-Za-z0-9:/])[ \t]*\/[ \t]*(?![A-Za-z0-9/])/g, '，')
+    // Remove decorative brackets/quotes artifacts around empty space and collapse duplicate commas
+    .replace(/[，,]{2,}/g, '，')
+    .replace(/([。！？!?；;：:])[，,]+/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return cleaned.replace(/\uE000(\d+)\uE001/g, (_m, i) => saved[Number(i)] ?? '');
+}
+
+/**
+ * Split long spoken text into natural paragraph/sentence segments within `maxChars`.
+ */
+export function splitTextForTts(text: string, maxChars = QWEN_MAX_SEGMENT_CHARS): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  if (trimmed.length <= maxChars) return [trimmed];
+
+  const segments: string[] = [];
+  const paragraphs = trimmed.split(/\n+/).map((p) => p.trim()).filter(Boolean);
+  let current = '';
+
+  const pushCurrent = () => {
+    if (current.trim()) {
+      segments.push(current.trim());
+      current = '';
+    }
+  };
+
+  for (const para of paragraphs) {
+    if (para.length <= maxChars) {
+      if (current && current.length + 1 + para.length > maxChars) pushCurrent();
+      current = current ? `${current}\n${para}` : para;
+      continue;
+    }
+    // Split long paragraph by sentence punctuation
+    const sentences = para.split(/(?<=[。！？!?；;])/).map((s) => s.trim()).filter(Boolean);
+    for (const sent of sentences) {
+      if (sent.length <= maxChars) {
+        if (current && current.length + sent.length > maxChars) pushCurrent();
+        current = current ? `${current}${sent}` : sent;
+      } else {
+        // Hard fallback split on commas or fixed chunks
+        pushCurrent();
+        let rest = sent;
+        while (rest.length > maxChars) {
+          let cut = rest.lastIndexOf('，', maxChars);
+          if (cut < Math.floor(maxChars * 0.4)) cut = maxChars;
+          else cut += 1;
+          segments.push(rest.slice(0, cut).trim());
+          rest = rest.slice(cut).trim();
+        }
+        if (rest) current = rest;
+      }
+    }
+    pushCurrent();
+  }
+  pushCurrent();
+  return segments;
+}
+
+/**
+ * Wrap raw 16-bit little-endian PCM bytes into a standard RIFF WAV container
+ * so HTMLAudioElement can play Gemini TTS (`audio/L16;codec=pcm;rate=24000`) directly.
+ */
+export function pcm16ToWav(pcm: Buffer, sampleRate = 24_000, channels = 1): Buffer {
+  const bitsPerSample = 16;
+  const byteRate = sampleRate * channels * (bitsPerSample / 8);
+  const blockAlign = channels * (bitsPerSample / 8);
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 4, 'ascii');
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8, 4, 'ascii');
+  header.write('fmt ', 12, 4, 'ascii');
+  header.writeUInt32LE(16, 16); // PCM fmt chunk size
+  header.writeUInt16LE(1, 20); // PCM format
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36, 4, 'ascii');
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+function extractWavPcmChunk(wav: Buffer): { sampleRate: number; channels: number; pcm: Buffer } | null {
+  if (wav.length < 44 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') {
+    return null;
+  }
+  let sampleRate = 24_000;
+  let channels = 1;
+  let fmtValid = false;
+  let offset = 12;
+  while (offset + 8 <= wav.length) {
+    const id = wav.toString('ascii', offset, offset + 4);
+    const size = wav.readUInt32LE(offset + 4);
+    const bodyStart = offset + 8;
+    const bodyEnd = Math.min(wav.length, bodyStart + size);
+    if (id === 'fmt ' && size >= 16) {
+      const audioFormat = wav.readUInt16LE(bodyStart);
+      channels = wav.readUInt16LE(bodyStart + 2);
+      sampleRate = wav.readUInt32LE(bodyStart + 4);
+      const bitsPerSample = wav.readUInt16LE(bodyStart + 14);
+      if (audioFormat !== 1 || bitsPerSample !== 16) {
+        return null;
+      }
+      fmtValid = true;
+    } else if (id === 'data') {
+      if (!fmtValid) return null;
+      return { sampleRate, channels, pcm: wav.subarray(bodyStart, bodyEnd) };
+    }
+    offset = bodyStart + size + (size % 2);
+  }
+  return null;
+}
+
+export function concatWavBuffers(wavs: Buffer[]): Buffer {
+  if (wavs.length === 0) return Buffer.alloc(0);
+  if (wavs.length === 1) return wavs[0];
+  const parsed = wavs.map(extractWavPcmChunk);
+  if (parsed.some((p) => !p)) {
+    throw new Error('分段语音不是标准 16-bit PCM WAV 格式，无法安全拼接完整音频');
+  }
+  const first = parsed[0]!;
+  if (parsed.some((p) => p!.sampleRate !== first.sampleRate || p!.channels !== first.channels)) {
+    throw new Error('分段语音采样率或声道数不一致，无法拼接完整音频');
+  }
+  // Insert a gentle 240ms silence pause between segments so stitched paragraphs breathe naturally
+  const silenceBytes = Math.round(first.sampleRate * 0.24) * first.channels * 2;
+  const silence = Buffer.alloc(silenceBytes);
+  const chunks: Buffer[] = [];
+  parsed.forEach((p, idx) => {
+    if (idx > 0) chunks.push(silence);
+    chunks.push(p!.pcm);
+  });
+  return pcm16ToWav(Buffer.concat(chunks), first.sampleRate, first.channels);
+}
+
+export function concatAudioSegments(
+  segments: Array<{ buffer: Buffer; mimeType: string }>,
+): { buffer: Buffer; mimeType: string } {
+  if (segments.length === 0) throw new Error('未生成有效语音片段');
+  if (segments.length === 1) return segments[0];
+  const allMp3 = segments.every((s) => /audio\/(?:mpeg|mp3)/i.test(s.mimeType));
+  if (allMp3) {
+    return { buffer: Buffer.concat(segments.map((s) => s.buffer)), mimeType: 'audio/mpeg' };
+  }
+  return {
+    buffer: concatWavBuffers(segments.map((s) => s.buffer)),
+    mimeType: 'audio/wav',
+  };
+}
+
+function getFetcher(): typeof fetch {
+  return (net?.fetch ? net.fetch.bind(net) : globalThis.fetch) as typeof fetch;
+}
+
+function cacheDirPath(): string | null {
+  try {
+    if (app && typeof app.getPath === 'function') {
+      return path.join(app.getPath('userData'), 'tts-cache');
+    }
+  } catch {
+    // Non-Electron test runtime
+  }
+  return null;
+}
+
+const memoryCache = new Map<string, { buffer: Buffer; mimeType: string }>();
+let memoryCacheBytes = 0;
+const inflightSyntheses = new Map<string, Promise<{ buffer: Buffer; mimeType: string }>>();
+
+export function clearTtsMemoryCache(): void {
+  memoryCache.clear();
+  memoryCacheBytes = 0;
+}
+
+function putMemoryCache(hashKey: string, entry: { buffer: Buffer; mimeType: string }): void {
+  const existing = memoryCache.get(hashKey);
+  if (existing) {
+    memoryCacheBytes -= existing.buffer.length;
+    memoryCache.delete(hashKey);
+  }
+  memoryCache.set(hashKey, entry);
+  memoryCacheBytes += entry.buffer.length;
+  while (memoryCache.size > MEMORY_CACHE_MAX_ITEMS || (memoryCacheBytes > MEMORY_CACHE_MAX_BYTES && memoryCache.size > 1)) {
+    const oldestKey = memoryCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = memoryCache.get(oldestKey);
+    if (oldest) memoryCacheBytes -= oldest.buffer.length;
+    memoryCache.delete(oldestKey);
+  }
+}
+
+function cacheExtForMime(mimeType: string): string {
+  if (mimeType.includes('mpeg') || mimeType.includes('mp3')) return 'mp3';
+  if (mimeType.includes('ogg')) return 'ogg';
+  if (mimeType.includes('mp4') || mimeType.includes('m4a')) return 'm4a';
+  return 'wav';
+}
+
+function mimeForExt(ext: string): string {
+  switch (ext.toLowerCase()) {
+    case '.mp3':
+      return 'audio/mpeg';
+    case '.ogg':
+      return 'audio/ogg';
+    case '.m4a':
+      return 'audio/mp4';
+    default:
+      return 'audio/wav';
+  }
+}
+
+async function readCachedAudio(hashKey: string): Promise<{ buffer: Buffer; mimeType: string } | null> {
+  const mem = memoryCache.get(hashKey);
+  if (mem) return mem;
+  const dir = cacheDirPath();
+  if (!dir) return null;
+  for (const ext of ['.wav', '.mp3', '.ogg', '.m4a']) {
+    const filePath = path.join(dir, `${hashKey}${ext}`);
+    try {
+      const buf = await readFile(filePath);
+      if (buf.length > 0) {
+        const mimeType = mimeForExt(ext);
+        putMemoryCache(hashKey, { buffer: buf, mimeType });
+        return { buffer: buf, mimeType };
+      }
+    } catch {
+      // Cache miss
+    }
+  }
+  return null;
+}
+
+async function writeCachedAudio(hashKey: string, buffer: Buffer, mimeType: string): Promise<void> {
+  putMemoryCache(hashKey, { buffer, mimeType });
+  const dir = cacheDirPath();
+  if (!dir) return;
+  try {
+    await mkdir(dir, { recursive: true });
+    const ext = cacheExtForMime(mimeType);
+    await writeFile(path.join(dir, `${hashKey}.${ext}`), buffer);
+    void pruneCacheDir(dir);
+  } catch {
+    // Non-fatal cache write failure
+  }
+}
+
+async function pruneCacheDir(dir: string): Promise<void> {
+  try {
+    const names = await readdir(dir);
+    const entries: Array<{ full: string; size: number; mtimeMs: number }> = [];
+    let total = 0;
+    for (const name of names) {
+      const full = path.join(dir, name);
+      try {
+        const st = await stat(full);
+        if (!st.isFile()) continue;
+        total += st.size;
+        entries.push({ full, size: st.size, mtimeMs: st.mtimeMs });
+      } catch {
+        // skip
+      }
+    }
+    if (total <= CACHE_MAX_BYTES) return;
+    entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const item of entries) {
+      if (total <= Math.floor(CACHE_MAX_BYTES * 0.75)) break;
+      try {
+        await unlink(item.full);
+        total -= item.size;
+      } catch {
+        // skip
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs = TTS_FETCH_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('语音合成请求超时，请检查网络或切换引擎')), timeoutMs);
+  try {
+    return await fetchImpl(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function parseErrorMessage(res: Response): Promise<string> {
+  const fallback = `${res.status} ${res.statusText}`.trim();
+  try {
+    const text = await res.text();
+    if (!text) return fallback;
+    try {
+      const json = JSON.parse(text) as {
+        error?: { message?: string } | string;
+        message?: string;
+        msg?: string;
+      };
+      if (typeof json.error === 'string' && json.error.trim()) return json.error.trim();
+      if (typeof json.error === 'object' && json.error?.message) return json.error.message.trim();
+      if (typeof json.message === 'string' && json.message.trim()) return json.message.trim();
+      if (typeof json.msg === 'string' && json.msg.trim()) return json.msg.trim();
+    } catch {
+      return text.slice(0, 200).trim() || fallback;
+    }
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+async function synthesizeViaGemini(params: {
+  text: string;
+  model: string;
+  voice: string;
+  apiKey: string;
+  fetchImpl: typeof fetch;
+}): Promise<{ buffer: Buffer; mimeType: string }> {
+  if (!params.apiKey) {
+    throw new Error('还没有配置 Gemini API Key，请先到「设置 → 语音试听」或「模型服务」填写');
+  }
+  const modelId = params.model.replace(/^models\//, '').trim() || 'gemini-2.5-flash-preview-tts';
+  const url = `${GEMINI_API_BASE}/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
+
+  // Pass ONLY the verbatim cleaned script text — Gemini TTS models read the user text literally,
+  // so prepending style instructions inside `parts[].text` causes the model to speak the prompt aloud.
+  const body = {
+    contents: [{ role: 'user', parts: [{ text: params.text }] }],
+    generationConfig: {
+      responseModalities: ['AUDIO'],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName: params.voice || 'Kore',
+          },
+        },
+      },
+    },
+  };
+
+  const res = await fetchWithTimeout(params.fetchImpl, url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': params.apiKey,
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Gemini TTS 请求失败：${await parseErrorMessage(res)}`);
+  }
+
+  const json = (await res.json()) as {
+    candidates?: Array<{
+      content?: {
+        parts?: Array<{
+          inlineData?: { mimeType?: string; data?: string };
+          inline_data?: { mime_type?: string; data?: string };
+        }>;
+      };
+    }>;
+  };
+  const parts = json.candidates?.[0]?.content?.parts ?? [];
+  const audioPart = parts.find((p) => p.inlineData?.data || p.inline_data?.data);
+  const inline = audioPart?.inlineData ?? audioPart?.inline_data;
+  const rawB64 = inline?.data;
+  if (!rawB64) {
+    throw new Error('Gemini TTS 未返回音频数据，请确认所选模型支持语音合成（如 gemini-2.5-flash-preview-tts）');
+  }
+
+  const rawMime =
+    ('mimeType' in inline! ? inline.mimeType : undefined) ??
+    ('mime_type' in inline! ? inline.mime_type : undefined) ??
+    'audio/L16;codec=pcm;rate=24000';
+  const rawBuf = Buffer.from(rawB64, 'base64');
+
+  // Gemini TTS typically returns raw 16-bit signed LE PCM ("audio/L16;codec=pcm;rate=24000")
+  if (/audio\/(?:l16|pcm)/i.test(rawMime)) {
+    const rateMatch = rawMime.match(/rate=(\d+)/i);
+    const sampleRate = rateMatch ? Number(rateMatch[1]) : 24_000;
+    return { buffer: pcm16ToWav(rawBuf, Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 24_000, 1), mimeType: 'audio/wav' };
+  }
+
+  return { buffer: rawBuf, mimeType: rawMime.split(';')[0].trim() || 'audio/wav' };
+}
+
+function normalizeQwenTtsEndpoint(baseUrl: string): string {
+  const trimmed = (baseUrl || 'https://dashscope.aliyuncs.com').trim().replace(/\/+$/, '');
+  if (trimmed.includes('/api/v1/services/aigc/multimodal-generation/generation')) {
+    return trimmed;
+  }
+  try {
+    const u = new URL(trimmed);
+    return `${u.protocol}//${u.host}/api/v1/services/aigc/multimodal-generation/generation`;
+  } catch {
+    return 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
+  }
+}
+
+async function synthesizeQwenSegment(params: {
+  text: string;
+  baseUrl: string;
+  model: string;
+  voice: string;
+  apiKey: string;
+  fetchImpl: typeof fetch;
+}): Promise<{ buffer: Buffer; mimeType: string }> {
+  const url = normalizeQwenTtsEndpoint(params.baseUrl);
+  const res = await fetchWithTimeout(params.fetchImpl, url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.apiKey}`,
+    },
+    body: JSON.stringify({
+      model: params.model || 'qwen3-tts-flash',
+      input: {
+        text: params.text,
+        voice: params.voice || 'Cherry',
+        language_type: 'Chinese',
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`阿里云百炼 TTS 请求失败：${await parseErrorMessage(res)}`);
+  }
+
+  const json = (await res.json()) as {
+    code?: string;
+    message?: string;
+    output?: {
+      audio?: {
+        url?: string;
+        data?: string;
+      };
+    };
+  };
+  if (json.code && json.message) {
+    throw new Error(`阿里云百炼 TTS 错误（${json.code}）：${json.message}`);
+  }
+  const audio = json.output?.audio;
+  if (audio?.data) {
+    const buf = Buffer.from(audio.data, 'base64');
+    const isWav = buf.length >= 4 && buf.toString('ascii', 0, 4) === 'RIFF';
+    return { buffer: isWav ? buf : pcm16ToWav(buf, 24_000, 1), mimeType: 'audio/wav' };
+  }
+  if (audio?.url) {
+    if (!/^https?:\/\//i.test(audio.url.trim())) {
+      throw new Error('百炼返回的音频地址协议不受支持（仅允许 http/https）');
+    }
+    const audioRes = await fetchWithTimeout(params.fetchImpl, audio.url.trim(), { method: 'GET' });
+    if (!audioRes.ok) {
+      throw new Error(`下载百炼语音文件失败：${audioRes.status}`);
+    }
+    const buffer = await readAudioBufferWithLimit(audioRes, MAX_TTS_DOWNLOAD_BYTES);
+    const mimeType = sniffAudioMimeType(buffer, audioRes.headers.get('content-type') || '', 'audio/wav');
+    return { buffer, mimeType };
+  }
+  throw new Error('阿里云百炼 TTS 未返回音频链接或数据，请检查模型名与音色配置');
+}
+
+async function synthesizeViaQwen(params: {
+  text: string;
+  baseUrl: string;
+  model: string;
+  voice: string;
+  apiKey: string;
+  fetchImpl: typeof fetch;
+}): Promise<{ buffer: Buffer; mimeType: string }> {
+  if (!params.apiKey && !isLocalEndpoint(params.baseUrl)) {
+    throw new Error('还没有配置阿里云百炼 API Key，请先到「设置 → 语音试听」填写（或留空自动复用已保存的百炼 Key）');
+  }
+  const segments = splitTextForTts(params.text, QWEN_MAX_SEGMENT_CHARS);
+  const results: Array<{ buffer: Buffer; mimeType: string }> = [];
+  for (const seg of segments) {
+    results.push(
+      await synthesizeQwenSegment({
+        ...params,
+        text: seg,
+      }),
+    );
+  }
+  if (results.length === 1) return results[0];
+  return concatAudioSegments(results);
+}
+
+async function synthesizeOpenAiSegment(params: {
+  text: string;
+  url: string;
+  headers: Record<string, string>;
+  model: string;
+  voice: string;
+  fetchImpl: typeof fetch;
+}): Promise<{ buffer: Buffer; mimeType: string }> {
+  const res = await fetchWithTimeout(params.fetchImpl, params.url, {
+    method: 'POST',
+    headers: params.headers,
+    body: JSON.stringify({
+      model: params.model || 'gpt-4o-mini-tts',
+      input: params.text,
+      voice: params.voice || 'coral',
+      response_format: 'mp3',
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`TTS 接口请求失败：${await parseErrorMessage(res)}`);
+  }
+  const ct = (res.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
+  if (ct.includes('json') || ct.includes('text/')) {
+    throw new Error(`TTS 接口返回非音频内容：${await parseErrorMessage(res)}`);
+  }
+  const buffer = await readAudioBufferWithLimit(res, MAX_TTS_DOWNLOAD_BYTES);
+  if (buffer.length < 64) {
+    throw new Error('TTS 接口返回的音频为空');
+  }
+  return { buffer, mimeType: sniffAudioMimeType(buffer, ct, 'audio/mpeg') };
+}
+
+async function synthesizeViaOpenAi(params: {
+  text: string;
+  baseUrl: string;
+  model: string;
+  voice: string;
+  apiKey: string;
+  fetchImpl: typeof fetch;
+}): Promise<{ buffer: Buffer; mimeType: string }> {
+  const base = (params.baseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
+  if (!params.apiKey && !isLocalEndpoint(base)) {
+    throw new Error('还没有配置 OpenAI 兼容 TTS API Key，请先到「设置 → 语音试听」填写');
+  }
+  const url = base.endsWith('/audio/speech') ? base : `${base}/audio/speech`;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (params.apiKey) {
+    headers.Authorization = `Bearer ${params.apiKey}`;
+  }
+  const segments = splitTextForTts(params.text, OPENAI_MAX_SEGMENT_CHARS);
+  const results: Array<{ buffer: Buffer; mimeType: string }> = [];
+  for (const seg of segments) {
+    results.push(
+      await synthesizeOpenAiSegment({
+        text: seg,
+        url,
+        headers,
+        model: params.model,
+        voice: params.voice,
+        fetchImpl: params.fetchImpl,
+      }),
+    );
+  }
+  if (results.length === 1) return results[0];
+  return concatAudioSegments(results);
+}
+
+async function synthesizeViaSystemSay(params: {
+  text: string;
+  voice: string;
+}): Promise<{ buffer: Buffer; mimeType: string }> {
+  if (process.platform !== 'darwin') {
+    throw new Error('离线系统语音目前仅支持 macOS，请切换到云端 TTS API');
+  }
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const txtPath = path.join(tmpdir(), `auro-tts-${stamp}.txt`);
+  const wavPath = path.join(tmpdir(), `auro-tts-${stamp}.wav`);
+  try {
+    await writeFile(txtPath, params.text, 'utf8');
+    const args: string[] = [];
+    const safeVoice = params.voice.trim();
+    if (safeVoice) {
+      if (/^-/.test(safeVoice)) {
+        throw new Error('无效的系统音色名称（不能以 "-" 开头）');
+      }
+      args.push('-v', safeVoice);
+    }
+    args.push('-o', wavPath, '--data-format=LEI16@22050', '-f', txtPath);
+    await execFileAsync('/usr/bin/say', args, { timeout: 30_000 });
+    const buffer = await readFile(wavPath);
+    if (buffer.length < 44) {
+      throw new Error('macOS 系统语音生成结果为空');
+    }
+    return { buffer, mimeType: 'audio/wav' };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`macOS 系统语音合成失败：${msg}`);
+  } finally {
+    await unlink(txtPath).catch(() => {});
+    await unlink(wavPath).catch(() => {});
+  }
+}
+
+export async function synthesizeScriptSpeech(
+  req: TtsSynthesizeRequest,
+  options?: { fetchImpl?: typeof fetch; skipCache?: boolean },
+): Promise<TtsSynthesizeResult> {
+  const cleanedText = prepareScriptForTts(req.text || '');
+  if (!cleanedText) {
+    throw new Error('当前页没有可朗读的口播内容');
+  }
+
+  const saved = ttsSettings();
+  const provider: TtsProvider = req.provider ?? saved.provider;
+  const effectiveCfg: TtsSettings = {
+    ...saved,
+    provider,
+    ...(provider === 'gemini' && req.model ? { geminiModel: req.model.trim() } : {}),
+    ...(provider === 'qwen' && req.baseUrl ? { qwenBaseUrl: req.baseUrl.trim() } : {}),
+    ...(provider === 'qwen' && req.model ? { qwenModel: req.model.trim() } : {}),
+    ...(provider === 'openai' && req.baseUrl ? { openaiBaseUrl: req.baseUrl.trim() } : {}),
+    ...(provider === 'openai' && req.model ? { openaiModel: req.model.trim() } : {}),
+  };
+
+  const voice = (req.voice !== undefined ? req.voice : activeVoiceForSettings(effectiveCfg)).trim();
+  const apiKey = req.apiKey?.trim() || ttsKeyInfo(effectiveCfg).key;
+  const endpointId =
+    provider === 'gemini'
+      ? effectiveCfg.geminiModel
+      : provider === 'qwen'
+        ? `${effectiveCfg.qwenBaseUrl}|${effectiveCfg.qwenModel}`
+        : provider === 'openai'
+          ? `${effectiveCfg.openaiBaseUrl}|${effectiveCfg.openaiModel}`
+          : 'macos-say';
+
+  const hashKey = createHash('sha256')
+    .update(`v2|${provider}|${endpointId}|${voice}|${cleanedText}`)
+    .digest('hex')
+    .slice(0, 32);
+
+  if (!options?.skipCache) {
+    const hit = await readCachedAudio(hashKey);
+    if (hit) {
+      return {
+        audioDataUrl: `data:${hit.mimeType};base64,${hit.buffer.toString('base64')}`,
+        mimeType: hit.mimeType,
+        provider,
+        voice,
+        cached: true,
+        cleanedText,
+      };
+    }
+  }
+
+  const fetchImpl = options?.fetchImpl ?? getFetcher();
+  const runSynthesis = async (): Promise<{ buffer: Buffer; mimeType: string }> => {
+    if (provider === 'gemini') {
+      return synthesizeViaGemini({
+        text: cleanedText,
+        model: effectiveCfg.geminiModel,
+        voice: voice || 'Kore',
+        apiKey,
+        fetchImpl,
+      });
+    }
+    if (provider === 'qwen') {
+      return synthesizeViaQwen({
+        text: cleanedText,
+        baseUrl: effectiveCfg.qwenBaseUrl,
+        model: effectiveCfg.qwenModel,
+        voice: voice || 'Cherry',
+        apiKey,
+        fetchImpl,
+      });
+    }
+    if (provider === 'openai') {
+      return synthesizeViaOpenAi({
+        text: cleanedText,
+        baseUrl: effectiveCfg.openaiBaseUrl,
+        model: effectiveCfg.openaiModel,
+        voice: voice || 'coral',
+        apiKey,
+        fetchImpl,
+      });
+    }
+    return synthesizeViaSystemSay({
+      text: cleanedText,
+      voice,
+    });
+  };
+
+  let synthesized: { buffer: Buffer; mimeType: string };
+  let dedupedInflight = false;
+  if (!options?.skipCache && inflightSyntheses.has(hashKey)) {
+    dedupedInflight = true;
+    synthesized = await inflightSyntheses.get(hashKey)!;
+  } else {
+    const task = runSynthesis();
+    if (!options?.skipCache) {
+      inflightSyntheses.set(hashKey, task);
+    }
+    try {
+      synthesized = await task;
+      await writeCachedAudio(hashKey, synthesized.buffer, synthesized.mimeType);
+    } finally {
+      if (!options?.skipCache && inflightSyntheses.get(hashKey) === task) {
+        inflightSyntheses.delete(hashKey);
+      }
+    }
+  }
+
+  return {
+    audioDataUrl: `data:${synthesized.mimeType};base64,${synthesized.buffer.toString('base64')}`,
+    mimeType: synthesized.mimeType,
+    provider,
+    voice,
+    cached: dedupedInflight,
+    cleanedText,
+  };
+}
+
+export async function testTtsChannel(override?: {
+  provider?: TtsProvider;
+  model?: string;
+  baseUrl?: string;
+  voice?: string;
+  apiKey?: string;
+}): Promise<TtsTestResult> {
+  try {
+    const res = await synthesizeScriptSpeech(
+      {
+        text: '你好，这是口播稿试听语音测试，当前通道连接正常。',
+        provider: override?.provider,
+        model: override?.model,
+        baseUrl: override?.baseUrl,
+        voice: override?.voice,
+        apiKey: override?.apiKey,
+      },
+      { skipCache: true },
+    );
+    const providerLabel =
+      res.provider === 'gemini'
+        ? 'Gemini TTS'
+        : res.provider === 'qwen'
+          ? '阿里云百炼 Qwen-TTS'
+          : res.provider === 'openai'
+            ? 'OpenAI 兼容 TTS'
+            : 'macOS 系统语音';
+    return {
+      ok: true,
+      detail: `${providerLabel}（${res.voice || '默认音色'}）试听合成成功`,
+      audioDataUrl: res.audioDataUrl,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      detail: err instanceof Error ? err.message : String(err),
+    };
+  }
+}

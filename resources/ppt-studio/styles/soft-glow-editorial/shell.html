@@ -1,0 +1,32 @@
+<section class="slide-root" style="width:1920px;height:1080px;background:#F6F3EE;color:#282A27;font-family:'PingFang SC','Noto Sans SC','Microsoft YaHei','Segoe UI',sans-serif;display:flex;flex-direction:column;padding:48px 72px 36px;box-sizing:border-box;overflow:hidden;position:relative;">
+  <!-- 顶部出版级极简页眉区 -->
+  <header style="display:flex;align-items:flex-start;justify-content:space-between;gap:32px;margin-bottom:24px;flex-shrink:0;">
+    <div style="display:flex;flex-direction:column;gap:8px;min-width:0;flex:1;">
+      <div style="font-size:15px;font-weight:700;letter-spacing:0.14em;color:#6E706B;text-transform:uppercase;line-height:1.2;">{{CHAPTER}}</div>
+      <h1 style="margin:0;font-size:40px;font-weight:700;line-height:1.18;color:#282A27;letter-spacing:-0.015em;">{{TITLE}}</h1>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;padding-top:4px;flex-shrink:0;">
+      <span data-studio-role="brand-logo" style="width:10px;height:10px;border-radius:50%;background:#19A1B1;display:inline-block;flex-shrink:0;"></span>
+      <span data-studio-role="brand-name" style="font-size:17px;font-weight:600;color:#6E706B;letter-spacing:0.04em;">{{BRAND}}</span>
+    </div>
+  </header>
+
+  <!-- 核心内容承载区 -->
+  <main style="flex:1;min-height:0;display:flex;flex-direction:column;gap:24px;overflow:hidden;">
+    <!-- CONTENT_AREA -->
+  </main>
+
+  <!-- 底部极简结论条（无圆角粗左框，使用内嵌直立细色标） -->
+  <div data-studio-role="conclusion-bar" style="margin-top:20px;background:#FFFFFF;border:1px solid #E4DFD7;border-radius:14px;padding:13px 22px;display:flex;align-items:center;gap:14px;flex-shrink:0;">
+    <span style="width:3px;height:18px;border-radius:2px;background:#19A1B1;display:inline-block;flex-shrink:0;"></span>
+    <span style="font-size:15px;font-weight:700;color:#282A27;letter-spacing:0.1em;text-transform:uppercase;white-space:nowrap;">核心洞察</span>
+    <span style="width:1px;height:16px;background:#E4DFD7;flex-shrink:0;"></span>
+    <p style="margin:0;font-size:20px;font-weight:400;color:#4D504B;line-height:1.4;">{{CONCLUSION}}</p>
+  </div>
+
+  <!-- 出版级极简页脚（对齐原文档：无顶线、纯两位页码、右衬线报告名） -->
+  <footer style="margin-top:16px;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
+    <span data-studio-role="page-num" style="font-size:17px;font-weight:700;color:#282A27;font-variant-numeric:tabular-nums;letter-spacing:0.02em;">{{PAGE_NUM}}</span>
+    <div data-studio-role="project-name" style="font-family:'Songti SC','Noto Serif SC',Georgia,serif;font-size:16px;color:#666963;letter-spacing:0.02em;">{{PROJECT}}</div>
+  </footer>
+</section>

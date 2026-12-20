@@ -1,0 +1,79 @@
+import { RiCheckLine, RiCloseLine, RiLoader4Line } from '@remixicon/react';
+import { Button } from 'antd';
+import { deckTitle, isPdfPath } from '../../electron/deck-match';
+import type { PrepProgress } from '../../electron/types';
+
+// ── Before the slides are read: where the run is ───────────
+
+const STAGES: { stage: PrepProgress['stage']; label: string; hint: string }[] = [
+  {
+    stage: 'reading',
+    label: '打开并读取',
+    hint: '正在 PowerPoint 里打开，并读取每一页的文字和备注…',
+  },
+  {
+    stage: 'exporting',
+    label: '导出画面',
+    hint: '正在用 PowerPoint 导出每一页的画面。图片多的约 1 分钟，期间 PowerPoint 会暂时没有响应。',
+  },
+  { stage: 'uploading', label: '上传', hint: '正在把页面画面发给模型服务…' },
+  {
+    stage: 'generating',
+    label: '逐页生成',
+    hint: 'AI 正在一页页写口播讲稿与提词卡。',
+  },
+];
+
+export function PrepWait({
+  progress,
+  stopping,
+  usesUpload = true,
+  onStop,
+}: {
+  progress: PrepProgress;
+  stopping: boolean;
+  usesUpload?: boolean;
+  onStop(): void;
+}) {
+  const isPdf = isPdfPath(progress.name);
+  const stages = STAGES.filter((s) => {
+    if (!usesUpload && s.stage === 'uploading') return false;
+    if (isPdf && s.stage === 'exporting') return false;
+    return true;
+  }).map((s) =>
+    isPdf && s.stage === 'reading'
+      ? { ...s, label: '读取页面', hint: '正在读取 PDF 每一页的文字与版面…' }
+      : s,
+  );
+  const current = Math.max(
+    0,
+    stages.findIndex((s) => s.stage === progress.stage),
+  );
+  return (
+    <div className="prep-wait">
+      <section className="prep-wait__card">
+        <span className="prep-wait__eyebrow">
+          <RiLoader4Line size={14} className="spin" />
+          {stopping ? '正在停止' : '正在准备'}
+        </span>
+        <h2>{deckTitle(progress.name)}</h2>
+        <p>{stopping ? '等手上的步骤做完就停。' : stages[current].hint}</p>
+        <ol className="stage-steps">
+          {stages.map((s, i) => (
+            <li key={s.stage} className={i < current ? 'done' : i === current ? 'current' : ''}>
+              <span className="stage-steps__dot">{i < current ? <RiCheckLine size={12} /> : i + 1}</span>
+              {s.label}
+            </li>
+          ))}
+        </ol>
+        <div className="progress-bar progress-bar--indeterminate" />
+        <div className="prep-wait__foot">
+          <span className="hint">读完页面后会直接进入讲稿工作台，写好一页显示一页。</span>
+          <Button icon={<RiCloseLine size={15} />} onClick={onStop} disabled={stopping}>
+            停止
+          </Button>
+        </div>
+      </section>
+    </div>
+  );
+}

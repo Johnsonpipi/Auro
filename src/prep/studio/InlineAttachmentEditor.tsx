@@ -1,0 +1,599 @@
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  type ClipboardEvent,
+  type KeyboardEvent,
+} from 'react';
+import type { StudioHubAttachment } from '../../../electron/types';
+import { classifyAttachmentChipKind } from './studioTheme';
+import './inline-attachment-editor.css';
+
+export interface InlineAttachmentEditorHandle {
+  focus: (opts?: { selectToken?: string }) => void;
+  isCaretAtStart: () => boolean;
+}
+
+export interface InlinePrefixToken {
+  label: string;
+  title?: string;
+}
+
+export interface InlineAttachmentEditorProps {
+  value: string;
+  attachments: StudioHubAttachment[];
+  prefixToken?: InlinePrefixToken | null;
+  placeholder?: string;
+  disabled?: boolean;
+  className?: string;
+  ariaLabel?: string;
+  onChange: (nextText: string) => void;
+  onRemoveAttachments: (ids: string[]) => void;
+  onRemovePrefixToken?: () => void;
+  onKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void;
+  onPaste?: (e: ClipboardEvent<HTMLDivElement>) => void;
+}
+
+export function formatAttachmentSize(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / (1024 * 1024);
+    return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${bytes} B`;
+}
+
+// Crisp 15x15 SVG paths matching RemixIcon file-type line icons so inline contentEditable chips
+// stay pure lightweight DOM nodes (immune to React/IME reconciliation conflicts).
+function docIconSvgMarkup(fileName: string): string {
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
+  const svgOpen =
+    '<svg class="inline-att-chip__icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">';
+  if (ext === 'pdf') {
+    // RemixIcon file-pdf-2-line silhouette with crisp T/PDF center mark
+    return (
+      svgOpen +
+      '<path d="M5 4v16h14V8h-4V4H5zm10-2 6 6v12.008a1 1 0 0 1-.993.992H3.993A1 1 0 0 1 3 20.008V3.992C3 3.444 3.447 3 3.998 3H15zM8.5 11.5h7v1.7h-2.65V18h-1.7v-4.8H8.5v-1.7z"/></svg>'
+    );
+  }
+  if (ext === 'doc' || ext === 'docx') {
+    return (
+      svgOpen +
+      '<path d="M5 4v16h14V8h-4V4H5zm10-2 6 6v12.008a1 1 0 0 1-.993.992H3.993A1 1 0 0 1 3 20.008V3.992C3 3.444 3.447 3 3.998 3H15zM7.6 11.5h1.6l.95 4.25 1.1-4.25h1.5l1.1 4.25.95-4.25h1.6L14.7 18h-1.55L12 13.75 10.85 18H9.3l-1.7-6.5z"/></svg>'
+    );
+  }
+  if (ext === 'ppt' || ext === 'pptx') {
+    return (
+      svgOpen +
+      '<path d="M5 4v16h14V8h-4V4H5zm10-2 6 6v12.008a1 1 0 0 1-.993.992H3.993A1 1 0 0 1 3 20.008V3.992C3 3.444 3.447 3 3.998 3H15zM9 11.5h3.4a2.25 2.25 0 0 1 0 4.5H10.7V18H9v-6.5zm1.7 1.6v1.3h1.65a.65.65 0 1 0 0-1.3H10.7z"/></svg>'
+    );
+  }
+  if (ext === 'xls' || ext === 'xlsx' || ext === 'csv') {
+    return (
+      svgOpen +
+      '<path d="M5 4v16h14V8h-4V4H5zm10-2 6 6v12.008a1 1 0 0 1-.993.992H3.993A1 1 0 0 1 3 20.008V3.992C3 3.444 3.447 3 3.998 3H15zM8.6 11.5h1.95L12 13.6l1.45-2.1h1.95l-2.35 3.25L15.5 18h-1.95L12 15.8 10.45 18H8.5l2.45-3.25-2.35-3.25z"/></svg>'
+    );
+  }
+  if (ext === 'html' || ext === 'htm') {
+    return (
+      svgOpen +
+      '<path d="M5 4v16h14V8h-4V4H5zm10-2 6 6v12.008a1 1 0 0 1-.993.992H3.993A1 1 0 0 1 3 20.008V3.992C3 3.444 3.447 3 3.998 3H15zM10.2 12.1 7.3 15l2.9 2.9 1.15-1.15L9.6 15l1.75-1.75-1.15-1.15zm3.6 0-1.15 1.15L14.4 15l-1.75 1.75 1.15 1.15 2.9-2.9-2.9-2.9z"/></svg>'
+    );
+  }
+  return (
+    svgOpen +
+    '<path d="M5 4v16h14V8h-4V4H5zm10-2 6 6v12.008a1 1 0 0 1-.993.992H3.993A1 1 0 0 1 3 20.008V3.992C3 3.444 3.447 3 3.998 3H15zM8 12h8v1.6H8V12zm0 3.4h6V17H8v-1.6z"/></svg>'
+  );
+}
+
+const CLOSE_SVG =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 10.586 16.95 5.636l1.414 1.414L13.414 12l4.95 4.95-1.414 1.414L12 13.414l-4.95 4.95-1.414-1.414L10.586 12 5.636 7.05 7.05 5.636 12 10.586z"/></svg>';
+
+const VIDEO_SVG =
+  '<svg class="inline-att-chip__icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm1 2v14h14V5H5zm5 3.5 6 3.5-6 3.5v-7z"/></svg>';
+
+function createChipElement(att: StudioHubAttachment): HTMLSpanElement {
+  const chip = document.createElement('span');
+  chip.className =
+    att.kind === 'image'
+      ? 'inline-att-chip inline-att-chip--image'
+      : att.kind === 'video'
+        ? 'inline-att-chip inline-att-chip--video'
+        : 'inline-att-chip';
+  chip.contentEditable = 'false';
+  chip.dataset.attId = att.id;
+  chip.dataset.chipKind =
+    att.kind === 'image' ? 'image' : att.kind === 'video' ? 'video' : classifyAttachmentChipKind(att.name);
+  const sizeLabel = formatAttachmentSize(att.sizeBytes);
+  chip.title = sizeLabel ? `${att.name} · ${sizeLabel}` : att.name;
+
+  if (att.kind === 'image' && att.dataUrl) {
+    const thumb = document.createElement('img');
+    thumb.className = 'inline-att-chip__thumb';
+    thumb.src = att.dataUrl;
+    thumb.alt = att.name;
+    thumb.draggable = false;
+    chip.appendChild(thumb);
+  } else {
+    const iconWrap = document.createElement('span');
+    iconWrap.className = 'inline-att-chip__icon-wrap';
+    iconWrap.innerHTML =
+      att.kind === 'image'
+        ? '<svg class="inline-att-chip__icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 5v14h14V5H5zM4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm4.5 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm9.5 7H6l3.5-4.5 2.5 3 2.5-3.5L18 17z"/></svg>'
+        : att.kind === 'video'
+          ? VIDEO_SVG
+          : docIconSvgMarkup(att.name);
+    chip.appendChild(iconWrap);
+  }
+
+  const nameEl = document.createElement('span');
+  nameEl.className = 'inline-att-chip__name';
+  nameEl.textContent = att.name;
+  chip.appendChild(nameEl);
+
+  if (sizeLabel) {
+    const sizeEl = document.createElement('span');
+    sizeEl.className = 'inline-att-chip__size';
+    sizeEl.textContent = sizeLabel;
+    chip.appendChild(sizeEl);
+  }
+
+  const rmBtn = document.createElement('button');
+  rmBtn.type = 'button';
+  rmBtn.className = 'inline-att-chip__rm';
+  rmBtn.dataset.attRm = att.id;
+  rmBtn.setAttribute('aria-label', `移除 ${att.name}`);
+  rmBtn.innerHTML = CLOSE_SVG;
+  chip.appendChild(rmBtn);
+
+  return chip;
+}
+
+function createPrefixElement(token: InlinePrefixToken): HTMLSpanElement {
+  const el = document.createElement('span');
+  el.className = 'studio-slash-token inline-att-prefix';
+  el.contentEditable = 'false';
+  el.dataset.prefixToken = '1';
+  el.dataset.prefixLabel = token.label;
+  if (token.title) el.title = token.title;
+
+  const label = document.createElement('span');
+  label.textContent = token.label;
+  el.appendChild(label);
+
+  const rm = document.createElement('button');
+  rm.type = 'button';
+  rm.className = 'studio-slash-token__rm inline-att-prefix__rm';
+  rm.dataset.prefixRm = '1';
+  rm.setAttribute('aria-label', `移除 ${token.label}`);
+  rm.innerHTML = CLOSE_SVG;
+  el.appendChild(rm);
+
+  return el;
+}
+
+function extractEditorText(root: HTMLElement): string {
+  const parts: string[] = [];
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      parts.push((node.nodeValue || '').replace(/\u200B/g, ''));
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const el = node as HTMLElement;
+    if (el.dataset.attId || el.dataset.prefixToken) return;
+    if (el.tagName === 'BR') {
+      parts.push('\n');
+      return;
+    }
+    const isBlock = el.tagName === 'DIV' || el.tagName === 'P';
+    if (isBlock && parts.length > 0 && !parts[parts.length - 1].endsWith('\n')) {
+      parts.push('\n');
+    }
+    for (const child of Array.from(el.childNodes)) {
+      walk(child);
+    }
+  };
+  for (const child of Array.from(root.childNodes)) {
+    walk(child);
+  }
+  return parts.join('').replace(/\u00A0/g, ' ').replace(/\n+$/, '');
+}
+
+function getDomAttachmentIds(root: HTMLElement): Set<string> {
+  const ids = new Set<string>();
+  root.querySelectorAll<HTMLElement>('[data-att-id]').forEach((el) => {
+    if (el.dataset.attId) ids.add(el.dataset.attId);
+  });
+  return ids;
+}
+
+function placeCaretAtEnd(el: HTMLElement) {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(false);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+function selectTokenInEditor(el: HTMLElement, token: string): boolean {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (parent?.closest('[data-att-id],[data-prefix-token]')) continue;
+    const text = node.nodeValue || '';
+    const idx = text.indexOf(token);
+    if (idx >= 0) {
+      const sel = window.getSelection();
+      if (!sel) return false;
+      const range = document.createRange();
+      range.setStart(node, idx);
+      range.setEnd(node, idx + token.length);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return true;
+    }
+  }
+  return false;
+}
+
+export const InlineAttachmentEditor = forwardRef<
+  InlineAttachmentEditorHandle,
+  InlineAttachmentEditorProps
+>(function InlineAttachmentEditor(
+  {
+    value,
+    attachments,
+    prefixToken = null,
+    placeholder,
+    disabled = false,
+    className = '',
+    ariaLabel,
+    onChange,
+    onRemoveAttachments,
+    onRemovePrefixToken,
+    onKeyDown,
+    onPaste,
+  },
+  ref,
+) {
+  const editorRef = useRef<HTMLDivElement>(null);
+  const lastEmittedRef = useRef<string>('');
+  const savedRangeRef = useRef<Range | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const attachmentsRef = useRef<StudioHubAttachment[]>(attachments);
+  attachmentsRef.current = attachments;
+  const prefixTokenRef = useRef<InlinePrefixToken | null>(prefixToken);
+  prefixTokenRef.current = prefixToken;
+
+  const updateEmptyAttr = useCallback(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const text = extractEditorText(el).trim();
+    const hasChips = el.querySelector('[data-att-id]') !== null;
+    const hasPrefix = el.querySelector('[data-prefix-token]') !== null;
+    const emptyContent = text.length === 0 && !hasChips;
+    el.dataset.hasPrefix = hasPrefix ? 'true' : 'false';
+    el.dataset.emptyContent = emptyContent ? 'true' : 'false';
+    el.dataset.empty = emptyContent && !hasPrefix ? 'true' : 'false';
+  }, []);
+
+  const saveSelection = useCallback(() => {
+    const el = editorRef.current;
+    const sel = window.getSelection();
+    if (!el || !sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (el.contains(range.commonAncestorContainer)) {
+      savedRangeRef.current = range.cloneRange();
+    }
+  }, []);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: (opts) => {
+        const el = editorRef.current;
+        if (!el) return;
+        el.focus();
+        if (opts?.selectToken && selectTokenInEditor(el, opts.selectToken)) {
+          saveSelection();
+          return;
+        }
+        placeCaretAtEnd(el);
+        saveSelection();
+      },
+      isCaretAtStart: () => {
+        const el = editorRef.current;
+        const sel = window.getSelection();
+        if (!el || !sel || sel.rangeCount === 0) return false;
+        const range = sel.getRangeAt(0);
+        if (!range.collapsed || !el.contains(range.startContainer)) return false;
+        const before = document.createRange();
+        before.selectNodeContents(el);
+        before.setEnd(range.startContainer, range.startOffset);
+        const frag = before.cloneContents();
+        if (frag.querySelector('[data-att-id]')) return false;
+        frag.querySelectorAll('[data-prefix-token]').forEach((n) => n.remove());
+        return (frag.textContent || '').replace(/[\u200B\u00A0 ]/g, '').length === 0;
+      },
+    }),
+    [saveSelection],
+  );
+
+  // Sync optional inline `prefixToken` (e.g. `/template`) as the leading inline node inside the text flow
+  // so wrapped lines return cleanly to the left edge instead of indenting under a flex sibling.
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const existing = el.querySelector<HTMLElement>('[data-prefix-token]');
+    if (!prefixToken) {
+      if (existing) {
+        const next = existing.nextSibling;
+        existing.remove();
+        if (next && next.nodeType === Node.TEXT_NODE && (next.nodeValue === ' ' || next.nodeValue === '\u00A0')) {
+          next.parentNode?.removeChild(next);
+        }
+      }
+      updateEmptyAttr();
+      return;
+    }
+    if (!existing) {
+      const node = createPrefixElement(prefixToken);
+      const first = el.firstChild;
+      if (first) {
+        el.insertBefore(node, first);
+        if (first.nodeType !== Node.TEXT_NODE || !/^\s/.test(first.nodeValue || '')) {
+          el.insertBefore(document.createTextNode(' '), first);
+        }
+      } else {
+        el.appendChild(node);
+        el.appendChild(document.createTextNode(' '));
+      }
+      if (document.activeElement === el) {
+        placeCaretAtEnd(el);
+        saveSelection();
+      }
+    } else if (
+      existing.dataset.prefixLabel !== prefixToken.label ||
+      (existing.title || '') !== (prefixToken.title || '')
+    ) {
+      const replacement = createPrefixElement(prefixToken);
+      existing.replaceWith(replacement);
+    }
+    updateEmptyAttr();
+  }, [prefixToken, saveSelection, updateEmptyAttr]);
+
+  // Sync external `value` mutations (e.g. clicking quick-start prompts, /template snap, submit clear)
+  // without interfering with active user typing or Chinese IME composition.
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    if (value === lastEmittedRef.current) {
+      updateEmptyAttr();
+      return;
+    }
+    const existingPrefix = el.querySelector<HTMLElement>('[data-prefix-token]');
+    const existingChips = Array.from(el.querySelectorAll<HTMLElement>('[data-att-id]'));
+    el.innerHTML = '';
+    if (existingPrefix) {
+      el.appendChild(existingPrefix);
+      el.appendChild(document.createTextNode(' '));
+    }
+    if (existingChips.length > 0) {
+      for (const chip of existingChips) {
+        el.appendChild(chip);
+        el.appendChild(document.createTextNode(' '));
+      }
+    }
+    if (value) {
+      el.appendChild(document.createTextNode(value));
+    }
+    lastEmittedRef.current = value;
+    updateEmptyAttr();
+  }, [value, updateEmptyAttr]);
+
+  // Sync `attachments` array -> inline atomic chips inside the editor at the caret position.
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const propIds = new Set(attachments.map((a) => a.id));
+    const domIds = getDomAttachmentIds(el);
+
+    // 1. Remove chips that are no longer in `attachments`
+    for (const id of domIds) {
+      if (!propIds.has(id)) {
+        const chipEl = el.querySelector<HTMLElement>(`[data-att-id="${CSS.escape(id)}"]`);
+        chipEl?.remove();
+      }
+    }
+
+    // 2. Insert newly added attachments right at the user's caret (or at end)
+    const toInsert = attachments.filter((a) => !domIds.has(a.id));
+    if (toInsert.length > 0) {
+      let range: Range | null = savedRangeRef.current;
+      if (range && !el.contains(range.commonAncestorContainer)) {
+        range = null;
+      }
+      let deletedSelection = false;
+      if (!range) {
+        range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+      } else {
+        range = range.cloneRange();
+        if (!range.collapsed) {
+          range.deleteContents();
+          deletedSelection = true;
+        }
+      }
+
+      // If caret is inside a chip or before/inside the prefix token, jump cleanly outside after it
+      const ancestorEl =
+        range.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.startContainer as HTMLElement)
+          : range.startContainer.parentElement;
+      const insideAtomic = ancestorEl?.closest('[data-att-id],[data-prefix-token]');
+      if (insideAtomic && insideAtomic.parentNode) {
+        range.setStartAfter(insideAtomic);
+        range.collapse(true);
+      }
+      const prefixEl = el.querySelector<HTMLElement>('[data-prefix-token]');
+      if (prefixEl && range.comparePoint(prefixEl, 0) >= 0) {
+        range.setStartAfter(prefixEl);
+        range.collapse(true);
+      }
+
+      const frag = document.createDocumentFragment();
+      let lastInsertedSpace: Text | null = null;
+      for (const att of toInsert) {
+        const chip = createChipElement(att);
+        frag.appendChild(chip);
+        const space = document.createTextNode(' ');
+        frag.appendChild(space);
+        lastInsertedSpace = space;
+      }
+
+      range.insertNode(frag);
+
+      if (lastInsertedSpace) {
+        const nextRange = document.createRange();
+        nextRange.setStart(lastInsertedSpace, lastInsertedSpace.length);
+        nextRange.collapse(true);
+        savedRangeRef.current = nextRange.cloneRange();
+        if (document.activeElement === el) {
+          const sel = window.getSelection();
+          if (sel) {
+            sel.removeAllRanges();
+            sel.addRange(nextRange);
+          }
+        }
+      }
+
+      if (deletedSelection) {
+        const nextText = extractEditorText(el);
+        if (nextText !== lastEmittedRef.current) {
+          lastEmittedRef.current = nextText;
+          onChangeRef.current(nextText);
+        }
+      }
+    }
+
+    updateEmptyAttr();
+  }, [attachments, updateEmptyAttr]);
+
+  const handleInput = useCallback(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    saveSelection();
+
+    // Detect if user deleted the prefix token via keyboard
+    if (prefixTokenRef.current && !el.querySelector('[data-prefix-token]')) {
+      onRemovePrefixToken?.();
+    }
+
+    // Detect if user deleted any inline chip via Backspace / Delete / Select-All
+    const domIds = getDomAttachmentIds(el);
+    const removed = attachmentsRef.current
+      .filter((a) => !domIds.has(a.id))
+      .map((a) => a.id);
+    if (removed.length > 0) {
+      onRemoveAttachments(removed);
+    }
+
+    const nextText = extractEditorText(el);
+    // Clean up stray <br> left by Chromium when editor becomes empty so placeholder shows cleanly
+    if (nextText.length === 0 && domIds.size === 0 && !el.querySelector('[data-prefix-token]') && el.innerHTML !== '') {
+      el.innerHTML = '';
+    }
+    updateEmptyAttr();
+    if (nextText !== lastEmittedRef.current) {
+      lastEmittedRef.current = nextText;
+      onChange(nextText);
+    }
+  }, [onChange, onRemoveAttachments, onRemovePrefixToken, saveSelection, updateEmptyAttr]);
+
+  const handleClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const target = e.target as HTMLElement | null;
+      const prefixRm = target?.closest<HTMLElement>('[data-prefix-rm]');
+      if (prefixRm) {
+        e.preventDefault();
+        e.stopPropagation();
+        onRemovePrefixToken?.();
+        editorRef.current?.focus();
+        saveSelection();
+        return;
+      }
+      const rmBtn = target?.closest<HTMLElement>('[data-att-rm]');
+      if (rmBtn?.dataset.attRm) {
+        e.preventDefault();
+        e.stopPropagation();
+        const id = rmBtn.dataset.attRm;
+        const chipEl = editorRef.current?.querySelector<HTMLElement>(
+          `[data-att-id="${CSS.escape(id)}"]`,
+        );
+        chipEl?.remove();
+        onRemoveAttachments([id]);
+        updateEmptyAttr();
+        editorRef.current?.focus();
+        saveSelection();
+        return;
+      }
+      saveSelection();
+    },
+    [onRemoveAttachments, onRemovePrefixToken, saveSelection, updateEmptyAttr],
+  );
+
+  const handlePasteInternal = useCallback(
+    (e: ClipboardEvent<HTMLDivElement>) => {
+      if (onPaste) {
+        onPaste(e);
+        if (e.defaultPrevented) return;
+      }
+      const items = Array.from(e.clipboardData?.items ?? []);
+      const hasImageFile = items.some((it) => it.kind === 'file' && it.type.startsWith('image/'));
+      if (hasImageFile && !e.clipboardData.getData('text/plain')) {
+        return;
+      }
+      const plain = e.clipboardData?.getData('text/plain');
+      if (typeof plain === 'string') {
+        e.preventDefault();
+        document.execCommand('insertText', false, plain);
+      }
+    },
+    [onPaste],
+  );
+
+  return (
+    <div
+      ref={editorRef}
+      role="textbox"
+      aria-multiline="true"
+      aria-label={ariaLabel}
+      aria-disabled={disabled || undefined}
+      contentEditable={!disabled}
+      suppressContentEditableWarning
+      spellCheck={false}
+      data-placeholder={placeholder}
+      data-has-prefix={prefixToken ? 'true' : 'false'}
+      data-empty-content={value.trim().length === 0 && attachments.length === 0 ? 'true' : 'false'}
+      data-empty={value.trim().length === 0 && attachments.length === 0 && !prefixToken ? 'true' : 'false'}
+      className={`inline-att-editor ${className}`}
+      onInput={handleInput}
+      onClick={handleClick}
+      onKeyUp={saveSelection}
+      onMouseUp={saveSelection}
+      onBlur={saveSelection}
+      onKeyDown={onKeyDown}
+      onPaste={handlePasteInternal}
+    />
+  );
+});

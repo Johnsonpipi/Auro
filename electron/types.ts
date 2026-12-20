@@ -1,0 +1,1887 @@
+// Types shared by the main process and both windows (imported type-only by the renderer).
+import type { ShortcutBindings, ShortcutPatch, ShortcutStatusMap } from './shortcuts';
+export type { ShortcutActionId, ShortcutBinding, ShortcutBindings, ShortcutGroupId, ShortcutMeta, ShortcutPatch, ShortcutStatus, ShortcutStatusMap } from './shortcuts';
+
+export type PptState =
+  | { kind: 'none' }
+  | { kind: 'error'; message: string }
+  | { kind: 'show' | 'edit'; slide: number; total: number; name: string; path: string }; // path: just the name until first saved
+
+export type CardMode = 'guidance' | 'verbatim';
+
+export interface SlideCards {
+  guidance: {
+    headline: string; // 本页核心定调
+    flow: string[]; // 逻辑骨架，3 个递进要点
+    keyFacts: string[]; // 容易说错的数字和名称
+    transition: string; // 引出下一页的过渡语
+  };
+  verbatim: {
+    script: string; // 口语化逐字稿：**重读**，/ 停顿
+    forSec?: number; // the slide's time it was written to; absent when the deck had no time plan
+    forChars?: number; // the length asked for, from forSec and the speaking rate
+  };
+}
+
+export interface SlideSource {
+  index: number; // 1-based, as PowerPoint numbers slides
+  hidden: boolean; // hidden slides are left out of the PDF export
+  title: string;
+  text: string;
+  notes: string;
+  light?: boolean; // structural light slide (cover / toc / chapter / closing) that needs less time
+  sid?: number; // PowerPoint's own id for the slide, kept through edits and moves; absent in decks read before it was
+  media?: string; // fingerprint of the slide's pictures and charts, so a swapped image shows as a change
+}
+
+export type SlideStatus = 'pending' | 'generating' | 'done' | 'error';
+
+export type SlidePriority = 'must' | 'normal' | 'optional'; // 必讲 / 常规 / 可略过
+
+// Judged across the whole deck, so it lives apart from the slide's own cards and survives regenerating them.
+export interface SlideTrim {
+  priority: SlidePriority;
+  brief: string; // 一句话带过版，时间紧时只说这一句
+  edited?: boolean; // set by hand; generating again leaves it alone
+}
+
+export interface DeckSlide extends SlideSource {
+  id?: string; // stable slide id carried across deck-sync reorders/edits (key for scriptRevisions)
+  status: SlideStatus;
+  error?: string;
+  cards?: SlideCards;
+  edited?: boolean; // the user changed the cards by hand; regenerating would overwrite that
+  trim?: SlideTrim;
+}
+
+export interface BriefFile {
+  name: string;
+  chars: number;
+  text: string;
+}
+
+export interface DeckBrief {
+  background: string; // 汇报对象、场景、我方立场与底线（如：面向校方介绍阅读计划，重点说明开放时间和借阅流程）
+  notes: string; // 补充背景、核心数据、没放进 PPT 的方案细节
+  files: BriefFile[]; // 导入的项目文档提取的文本
+}
+
+export interface Deck {
+  id: string;
+  name: string; // file name as PowerPoint reports it
+  sourcePath: string;
+  model: string;
+  updatedAt: string;
+  stateRevision?: number; // monotonically incremented on persisted deck mutations
+  pdf?: { fileUri: string; uploadedAt: number };
+  pdfExportedAt?: number; // bumps whenever slides.pdf is rewritten, so the prep window reloads its previews
+  slides: DeckSlide[];
+  timing?: DeckTiming; // the time plan, once a length has been set
+  brief?: DeckBrief; // background, notes, and attached project documents for Q&A and generation
+  wikiId?: string; // linked project knowledge base (LLM Wiki), layered underneath deck-specific brief
+  renumbered?: Renumbering[]; // each time slides got new numbers, oldest first; records from before are read through them
+  // linked HTML Studio project when created in PPT 创作坊; slideIds[i] is the Studio slide behind slides[i]
+  studio?: {
+    studioId: string;
+    htmlPath: string;
+    syncedAt: string;
+    slideIds?: string[];
+    sidecarHash?: string;
+    htmlHash?: string;
+  };
+}
+
+// Slides were added, removed or moved in PowerPoint: where each old number went. A number left out is a slide removed.
+export interface Renumbering {
+  at: number; // epoch ms; rehearsals started before this used the old numbers
+  to: Record<number, number>;
+}
+
+// How the saved presentation differs from what the cards were made from. Numbers are the file's, except `removed`.
+export interface DeckDrift {
+  changed: number[]; // words or notes differ: new cards
+  pictures: number[]; // only a picture or chart differs
+  added: number[];
+  removed: number[]; // as the cards number them
+  moved: number; // slides that keep their cards under a new number
+  hidden: number[]; // hidden ↔ shown
+  byHand: number[]; // changed, but the cards were edited by hand: left as they are
+  seams: number[]; // unchanged slides now followed by a different slide; their lead-in may no longer fit
+}
+
+// ── Pacing: a set length, split over the slides, and how the talk keeps to it ──
+
+export interface DeckTiming {
+  talkSec: number; // the presentation itself
+  qaSec: number; // questions afterwards, timed on their own; 0 when not timed
+  reserveSec: number; // left out of the split, so a plan kept to the second still ends a little early
+  slides: Record<number, SlidePlan>; // by slide index; hidden slides get no time
+  // Taken from a rehearsal: the seconds each slide really took. While set, the slides not set by hand share the time
+  // in these proportions rather than by how much is on them.
+  learned?: { at: number; secs: Record<number, number> };
+}
+
+export interface SlidePlan {
+  budgetSec: number;
+  locked: boolean; // set by hand; splitting the rest again leaves it alone
+}
+
+export type PaceLevel = 'ahead' | 'ok' | 'behind' | 'critical';
+
+export type PacePhase = 'off' | 'ready' | 'talk' | 'paused' | 'qa' | 'done';
+
+export interface PaceHint {
+  id: number;
+  kind: 'pace' | 'overrun' | 'milestone' | 'trim' | 'brief' | 'wrap';
+  text: string;
+  until: number | null; // epoch ms; null stays until the next phase or a newer hint replaces it
+  urgent: boolean; // outranks the coach's "接着讲"
+}
+
+export interface PaceSlideRow {
+  index: number;
+  budgetSec: number;
+  spentSec: number;
+}
+
+// The whole picture, for the live page in the prep window.
+export interface PaceState {
+  phase: PacePhase;
+  deckName: string | null;
+  segment: 'talk' | 'qa';
+  talkSec: number;
+  qaSec: number;
+  talkElapsedSec: number;
+  qaElapsedSec: number;
+  remainingSec: number; // of the current segment; negative once over
+  driftSec: number; // positive: behind the plan
+  projectedOverSec: number; // when the talk would end past its length, keeping to the plan from here
+  level: PaceLevel;
+  slide: number | null;
+  slideSpentSec: number;
+  slideBudgetSec: number;
+  plannedPos: number; // where the plan says the talk should be now, as slides done (2.5 = halfway through P3)
+  hint: PaceHint | null;
+  rows: PaceSlideRow[];
+}
+
+// The slice the floating window needs.
+export interface PaceHud {
+  phase: PacePhase;
+  segment: 'talk' | 'qa';
+  remainingSec: number;
+  totalSec: number;
+  level: PaceLevel;
+  plannedPos: number;
+  hint: PaceHint | null;
+}
+
+export interface PaceSettings {
+  autoStart: boolean; // start timing when the slide show starts
+  milestones: number[]; // minutes left that get a word, e.g. [5, 2, 1]
+  showClock: boolean; // the time left stays on the top line; off: only when it needs attention
+  aheadHints: boolean; // also say so when running early
+  speechRate: number; // characters a minute, for writing scripts to fit each slide's time
+}
+
+export interface Rehearsal {
+  startedAt: number;
+  deckName: string;
+  talkSec: number; // planned
+  qaSec: number;
+  talkElapsedSec: number;
+  qaElapsedSec: number;
+  slides: { index: number; plannedSec: number; actualSec: number; visits: number }[];
+}
+
+// A saved rehearsal as the prep window lists it; the id is its file name, the start time to the second.
+export interface RehearsalRecord extends Rehearsal {
+  id: string;
+}
+
+// What the home page lists for an earlier deck, without loading all its cards.
+export interface DeckSummary {
+  id: string;
+  name: string;
+  sourcePath: string;
+  slideCount: number;
+  readyCount: number; // slides that have cards
+  failedCount: number;
+  updatedAt: string;
+  pdfExportedAt?: number;
+  timing?: { talkSec: number; qaSec: number }; // the length last set, to offer again
+  hasBrief?: boolean;
+  wikiId?: string;
+  studioId?: string; // created or synced from PPT 创作坊
+}
+
+export interface PresentationInfo {
+  name: string;
+  path: string; // POSIX path once saved; just the name for a never-saved deck
+  saved: boolean;
+  slideCount: number;
+}
+
+export type PrepStage = 'reading' | 'exporting' | 'uploading' | 'generating';
+
+export interface PrepProgress {
+  scope: 'deck' | 'slide'; // a whole-deck run gets its own page; a single slide regenerates in place
+  name: string; // the presentation being prepared
+  stage: PrepStage;
+  done: number; // slides finished, while generating
+  total: number;
+}
+
+export interface PrepState {
+  presentations: PresentationInfo[]; // open in PowerPoint right now
+  deck: Deck | null; // the deck the prep window is showing
+  drift: DeckDrift | null; // the saved file has moved on from the cards; null when they match or the file can't be read
+  running: boolean;
+  playbookGenerating?: boolean;
+  progress: PrepProgress | null;
+  // Outcome of the last action, shown once as a toast. `seq` changes on every new notice.
+  notice: { seq: number; kind: 'success' | 'info' | 'warning' | 'error'; text: string } | null;
+  settings: SettingsView;
+}
+
+export type SpeakingTone = 'demo' | 'natural' | 'executive' | 'keynote' | 'concise';
+
+export type SpeakingTrait =
+  | 'anticipate_objections' // 预判听众顾虑，先说怀疑再打消
+  | 'edge_case_proof'       // 极端/突发场景补刀（如果/哪怕/甚至）
+  | 'human_analogy'         // 用身边角色与日常动词讲技术
+  | 'pain_before_solution'  // 先共情旧做法的麻烦，再引出新方案
+  | 'flowing_cadence'       // 舒展长短句娓娓道来，不切碎成电报体
+  | 'conclusion_first';     // 结论先行、直奔硬数据
+
+export interface CustomSpeakingStyle {
+  id: string;
+  name: string;
+  description: string;
+  instruction: string;
+  referenceSample?: string;
+  audienceGreeting?: string;
+  traits?: SpeakingTrait[];
+  bannedWords?: string[];
+}
+
+export interface ScriptStyleSettings {
+  /** Selected user custom style id; empty/undefined uses built-in `tone`. */
+  activeCustomStyleId?: string;
+  /** Default audience greeting, e.g. "各位领导" / "各位老师"; empty = auto-match audience. */
+  audienceGreeting?: string;
+  /** Composable delivery traits toggled by the user. */
+  traits?: SpeakingTrait[];
+  /** Words/phrases the model must avoid. */
+  bannedWords?: string[];
+  /** Reference dialogue/speech excerpt whose tone & cadence should be mimicked (never copied). */
+  referenceSample?: string;
+  /** User-created reusable speaking style presets. */
+  customStyles?: CustomSpeakingStyle[];
+}
+
+export type ScriptLayout = 'beats' | 'paragraph';
+
+// Who writes the cards and Q&A answers: Google Gemini, or any OpenAI-compatible /chat/completions service
+// (Alibaba Cloud Bailian Qwen, DeepSeek, SiliconFlow, OpenAI, Ollama…).
+export type LlmProvider = 'gemini' | 'openai';
+
+export type LlmThinkingEffort = '' | 'low' | 'medium' | 'high';
+
+export type KeySource = 'settings' | 'shared' | 'env' | 'local' | 'none';
+
+export interface LlmSettings {
+  provider: LlmProvider;
+  baseUrl: string;
+  model: string; // card generation model when provider is 'openai'
+  assistModel: string; // live Q&A model when provider is 'openai'
+  vision: boolean; // send each slide's rendered image; off for text-only models like DeepSeek
+  thinkingEffort?: LlmThinkingEffort; // API-level thinking / reasoning effort for built-in agent
+}
+
+export interface LlmSettingsView extends LlmSettings {
+  keySource: KeySource;
+  keyHint: string;
+  hasOwnKey: boolean; // true when a dedicated LLM key is saved (rather than reused from transcription or env)
+}
+
+export interface LlmProfile {
+  id: string;
+  name: string;
+  provider: LlmProvider;
+  baseUrl: string;
+  model: string;
+  assistModel: string;
+  vision: boolean;
+  thinkingEffort: LlmThinkingEffort;
+}
+
+export interface LlmProfileView extends LlmProfile {
+  keySource: KeySource;
+  keyHint: string;
+  hasOwnKey: boolean;
+  isActive: boolean;
+}
+
+export interface LlmProfileUpsert {
+  id?: string;
+  name?: string;
+  provider?: LlmProvider;
+  baseUrl?: string;
+  model?: string;
+  assistModel?: string;
+  vision?: boolean;
+  thinkingEffort?: LlmThinkingEffort;
+  apiKey?: string | null;
+  activate?: boolean;
+}
+
+export interface LlmCheckOptions {
+  profileId?: string;
+  provider?: LlmProvider;
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+}
+
+export interface ModelSettings {
+  apiKey: string;
+  model: string;
+  concurrency: number;
+  tone: SpeakingTone;
+  speakerNotes: string; // user's speaking habits, catchphrases, or transcribed voice sample
+  scriptStyle: ScriptStyleSettings;
+}
+
+// The floating window's look: dark glass, light paper, high contrast, or bare text like a caption.
+export type HudStyle = 'glass' | 'light' | 'contrast' | 'caption';
+
+// The four spots on a screen: the middle of each edge.
+export type HudDock = 'top' | 'bottom' | 'left' | 'right';
+
+// How the floating window looks and where it sits.
+export interface HudAppearance {
+  style: HudStyle;
+  fontSize: number; // px of the card text; the top line stays small
+  width: number;
+  opacity: number; // of the background, 0.6–1
+  dock: HudDock; // which edge of its screen it sits against
+  qaDock: HudDock; // the answer window's edge during 答辩, on the same screen as the cards
+  displayId: number | null; // the screen it was dragged to; null is the laptop's own screen
+  scriptLayout: ScriptLayout; // 'beats' = stepped breath lines with visual anchors; 'paragraph' = continuous block
+}
+
+// What the renderer may see of the settings: never the key itself.
+export interface SettingsView {
+  model: string;
+  concurrency: number;
+  tone: SpeakingTone;
+  speakerNotes: string;
+  scriptStyle: ScriptStyleSettings;
+  apiKeySource: KeySource; // whether the active LLM provider is ready to run
+  apiKeyHint: string; // last 4 characters of the active provider's key
+  geminiKeySource: 'settings' | 'env' | 'none';
+  geminiKeyHint: string;
+  llm: LlmSettingsView;
+  llmProfiles?: LlmProfileView[];
+  activeLlmProfileId?: string;
+  imageGen: ImageGenSettingsView;
+  studioAgent?: StudioAgentSettingsView;
+  hud: HudAppearance;
+  coach: CoachSettingsView;
+  tts?: TtsSettingsView;
+  pace: PaceSettings;
+  shortcuts: ShortcutBindings;
+  shortcutStatus: ShortcutStatusMap;
+  keychainEncrypted?: boolean;
+  hasSessionOnlyKeys?: boolean;
+}
+
+export interface SettingsPatch {
+  apiKey?: string | null; // null clears the saved Gemini key (falls back to the environment variable)
+  model?: string;
+  concurrency?: number;
+  tone?: SpeakingTone;
+  speakerNotes?: string;
+  scriptStyle?: Partial<ScriptStyleSettings>;
+  llm?: Partial<LlmSettings> & { apiKey?: string | null };
+  activeLlmProfileId?: string;
+  upsertLlmProfile?: LlmProfileUpsert;
+  deleteLlmProfileId?: string;
+  imageGen?: Partial<ImageGenSettings> & { apiKey?: string | null };
+  studioAgent?: Partial<StudioAgentSettings>;
+  hud?: Partial<HudAppearance>;
+  pace?: Partial<PaceSettings>;
+  coach?: Partial<CoachSettings> & { openaiApiKey?: string | null; qwenApiKey?: string | null };
+  tts?: Partial<TtsSettings> & { apiKey?: string | null };
+  shortcuts?: ShortcutPatch;
+}
+
+export interface ModelOption {
+  id: string;
+  displayName: string;
+  description: string;
+  /** Supported thinking / reasoning effort levels reported by live CLI/ACP (empty array = model does not expose manual effort). */
+  efforts?: string[];
+  /** Default effort level reported by live CLI/ACP, if known. */
+  defaultEffort?: string;
+}
+
+// What the prep window and mini controller need from the live PowerPoint poller and the HUDs.
+export interface LiveState {
+  ppt: PptState;
+  mode: CardMode;
+  mini?: boolean; // true while collapsed into the mini control window
+  stageActive?: boolean; // true while the built-in fullscreen StagePlayer is active
+  hud: {
+    stealth: boolean;
+    hidden: boolean; // cardsHidden || mirrorFused
+    userHidden: boolean; // cardsHidden (prompt HUD user toggle: true = closed, false = open)
+    recording?: boolean; // true while MeetingService is actively recording
+    mirrorFused: boolean;
+    screen: HudScreen;
+  };
+}
+
+// A speech clip from the listener window: 16-bit mono PCM.
+export interface AudioClip {
+  pcm: ArrayBuffer;
+  sampleRate: number;
+  startedAt: number;
+  endedAt: number; // when the pause detector cut the clip
+  spokeUntil?: number; // when the voice actually stopped, a pause earlier than endedAt
+  channel?: 'mic' | 'remote'; // 'mic' = speaker's microphone, 'remote' = system audio (online meeting participants)
+}
+
+// Which screen the floating window is on. Anywhere but the laptop's own screen, the audience may see it.
+export interface HudScreen {
+  internal: boolean;
+  name: string;
+}
+
+export interface HudStatus {
+  stealth: boolean;
+  screen: HudScreen;
+  dragTarget: string | null; // while this window is dragged: where it will land when released
+  clickThrough: boolean;
+  mirrorFused: boolean;
+  appearance: HudAppearance;
+  ppt: PptState;
+  mode: CardMode;
+  following: boolean; // the microphone is on for the script highlight
+  deckName: string | null;
+  slide: DeckSlide | null; // the current slide's cards, when the running deck has been prepared
+  pace: PaceHud | null; // null when the deck has no time plan
+  paceSettings: PaceSettings;
+  shortcuts: ShortcutBindings;
+}
+
+// ── Live coach: listen to the speaker, transcribe, and prompt ──────────────────
+
+// Who turns speech into text: Gemini (the same key as the cards), Qwen3-ASR on Alibaba Cloud Bailian (百炼),
+// or any OpenAI-compatible /audio/transcriptions endpoint (OpenAI, Groq, SiliconFlow, a local whisper server…).
+export type TranscribeProvider = 'gemini' | 'qwen' | 'openai';
+
+export interface CoachSettings {
+  provider: TranscribeProvider;
+  geminiModel: string; // transcription model when the provider is Gemini
+  openaiBaseUrl: string; // e.g. https://api.openai.com/v1
+  openaiModel: string; // e.g. gpt-4o-mini-transcribe, whisper-large-v3-turbo, FunAudioLLM/SenseVoiceSmall
+  qwenBaseUrl: string; // Bailian's OpenAI-compatible base: Beijing, Singapore, or a workspace domain
+  qwenModel: string; // e.g. qwen3-asr-flash
+  language: string; // 'zh', 'en', … or 'auto'
+  hotwords: string; // names and terms the recogniser should expect, one per line or comma-separated
+  assistModel: string; // legacy persisted field kept for settings.json backward compatibility
+  deviceId: string; // microphone for meeting recording & script follow; '' is the system default
+  stallSeconds: number; // legacy persisted field
+  showTranscript: boolean; // legacy persisted field
+  followScript: boolean; // during the talk, the script's breath lines follow the speaker's voice
+  meetingDefaultMode?: 'online' | 'offline'; // default mode when starting a meeting recording from mini/shortcut
+  persona: 'calm' | 'text'; // legacy persisted field
+  personaName: string; // legacy persisted field
+}
+
+export interface CoachSettingsView extends CoachSettings {
+  openaiKeySet: boolean;
+  openaiKeyHint: string;
+  openaiKeySource: KeySource;
+  openaiHasOwnKey: boolean;
+  qwenKeySet: boolean;
+  qwenKeyHint: string;
+  qwenKeySource: KeySource;
+  qwenHasOwnKey: boolean;
+}
+
+// ── Text-to-Speech (TTS) script rehearsal preview ──────────────────────────────
+
+export type TtsProvider = 'gemini' | 'qwen' | 'openai' | 'system';
+
+export interface TtsSettings {
+  provider: TtsProvider;
+  geminiModel: string;
+  geminiVoice: string;
+  qwenBaseUrl: string;
+  qwenModel: string;
+  qwenVoice: string;
+  openaiBaseUrl: string;
+  openaiModel: string;
+  openaiVoice: string;
+  systemVoice: string;
+  speed: number;
+}
+
+export interface TtsSettingsView extends TtsSettings {
+  keySource: KeySource;
+  keyHint: string;
+  hasOwnKey: boolean;
+}
+
+export interface TtsVoiceOption {
+  id: string;
+  label: string;
+  hint: string;
+}
+
+export interface TtsSynthesizeRequest {
+  text: string;
+  voice?: string;
+  provider?: TtsProvider;
+  model?: string;
+  baseUrl?: string;
+  apiKey?: string;
+}
+
+export interface TtsSynthesizeResult {
+  audioDataUrl: string;
+  mimeType: string;
+  provider: TtsProvider;
+  voice: string;
+  cached: boolean;
+  cleanedText: string;
+}
+
+export interface TtsTestResult {
+  ok: boolean;
+  detail: string;
+  audioDataUrl?: string;
+}
+
+// ── Data & Storage Management (Settings) ──────────────────────────────────────
+
+export type StorageCleanupCategory =
+  | 'ttsCache'
+  | 'appCache'
+  | 'rehearsals'
+  | 'meetingAudio'
+  | 'meetings'
+  | 'decks'
+  | 'studio'
+  | 'wikis'
+  | 'customStyles';
+
+export interface StorageCategoryStat {
+  id: StorageCleanupCategory;
+  group: 'cache' | 'data';
+  label: string;
+  description: string;
+  bytes: number;
+  itemCount: number;
+  itemUnit: string;
+  usesTrash: boolean;
+  blockedReason?: string;
+}
+
+export interface StorageOverview {
+  dataDir: string;
+  totalBytes: number;
+  cacheBytes: number;
+  dataBytes: number;
+  categories: StorageCategoryStat[];
+  scannedAt: number;
+}
+
+export interface StorageCleanupResult {
+  category: StorageCleanupCategory | 'allCaches';
+  freedBytes: number;
+  removedCount: number;
+  detail: string;
+  overview: StorageOverview;
+}
+
+// One streamed request to the model. If firstMs is nearly the whole request, streaming the answer gains nothing.
+export interface GenerationStats {
+  firstMs: number | null; // from sending to the first words of the answer
+  promptTokens: number | null;
+  cachedInputTokens?: number | null;
+  thoughtTokens: number | null; // above zero: the model is still thinking before it answers
+  outputTokens: number | null;
+  thinking: string; // the setting the model accepted
+}
+
+// Built-in fullscreen stage player for PDF presentations and Studio HTML decks.
+export interface StageState {
+  deckId?: string;
+  studioId?: string;
+  kind?: 'pdf' | 'html';
+  htmlUrl?: string;
+  name: string;
+  sourcePath: string;
+  slide: number;
+  total: number;
+  pdfVersion: number;
+  hiddenSlides?: number[];
+}
+
+// ── PPT 创作坊 (HTML Deck Studio: /solution-ppt methodology × Claude Design canvas) ──
+
+export type BuiltinPptStyleId =
+  | 'cobalt-white'
+  | 'obsidian-editorial'
+  | 'teal-paper'
+  | 'ink-grid'
+  | 'violet-pioneer'
+  | 'vitality-green'
+  | 'soft-glow-editorial'
+  | 'cobalt-risograph';
+export type PptStyleId = BuiltinPptStyleId | (string & {});
+
+export type StudioProjectKind = 'deck' | 'template';
+
+export type ImageGenProvider = 'codex' | 'gemini' | 'openai' | 'off';
+
+export interface ImageGenSettings {
+  provider: ImageGenProvider;
+  codexBin: string; // '' uses auto-detected codex in PATH or /opt/homebrew/bin/codex
+  geminiModel: string; // e.g. gemini-2.5-flash-image
+  openaiBaseUrl: string; // e.g. https://api.openai.com/v1 or https://dashscope.aliyuncs.com/compatible-mode/v1
+  openaiModel: string; // e.g. gpt-image-1 or wanx2.1-t2i-turbo
+}
+
+export interface ImageGenSettingsView extends ImageGenSettings {
+  codexDetected: boolean;
+  codexPath: string;
+  keySource: KeySource;
+  keyHint: string;
+  hasOwnKey: boolean;
+}
+
+export interface LayoutMeta {
+  id: string;
+  name: string;
+  usage: string;
+  capacity: string;
+  images: string;
+  hasImageSlot: boolean;
+  hasUserImageSlot: boolean;
+}
+
+export interface StyleCatalog {
+  id: PptStyleId;
+  name: string;
+  vibe: string;
+  suitableFor: string;
+  accentColor: string;
+  pageBg: string;
+  palette?: string[];
+  dnaSummary?: string;
+  previewUrl: string;
+  coverUrl?: string;
+  layoutsUrl?: string;
+  layouts: LayoutMeta[];
+  source: 'builtin' | 'custom';
+  createdAt?: string;
+  updatedAt?: string;
+  sourceProjectId?: string;
+  sampleTextTokens?: string[];
+  keepTextTokens?: string[];
+}
+
+export interface StyleDetail extends StyleCatalog {
+  styleMd: string;
+  layoutsMd: string;
+  shellHtml?: string;
+}
+
+export type StyleImportConflictStrategy = 'ask' | 'copy' | 'overwrite';
+
+export type StyleImportResult =
+  | { status: 'imported'; catalog: StyleCatalog }
+  | {
+      status: 'conflict';
+      filePath: string;
+      existingStyleId: PptStyleId;
+      existingName: string;
+      incomingName: string;
+      layoutCount: number;
+    };
+
+export interface StyleExportResult {
+  filePath: string;
+  styleId: PptStyleId;
+  name: string;
+}
+
+export interface StudioDesignSourcePageSummary {
+  page: number;
+  title: string;
+  snippet: string;
+}
+
+export interface StudioDesignSource {
+  id: string;
+  kind: 'pdf' | 'html';
+  name: string;
+  relPath: string; // relative inside studio project dir, e.g. design-sources/src-1.pdf
+  pageCount: number;
+  isClaudeDesign?: boolean;
+  extractedAssets?: string[]; // relative inside deck/, e.g. assets/src-bg.jpg
+  importWarnings?: string[]; // non-fatal warnings emitted during source ingestion (e.g. broad-dir asset guard)
+  pagesSummary?: StudioDesignSourcePageSummary[];
+  createdAt: string;
+}
+
+export interface StudioTemplateDraft {
+  styleId?: string;
+  name: string;
+  vibe: string;
+  suitableFor: string;
+  accentColor: string;
+  pageBg: string;
+  palette: string[];
+  /** Optional CSS `:root` theme token overrides (e.g. `--accent`, `--bg`, `--surface`, `--font-heading`, `--radius-card`). */
+  themeOverrides?: Record<string, string>;
+  dnaSummary: string;
+  styleMd: string;
+  shellHtml: string;
+  sampleTextTokens: string[];
+  keepTextTokens: string[];
+  publishedAt?: string;
+  publishedVersion?: number;
+  dirtySincePublish?: boolean;
+}
+
+export interface TemplateSlideLayoutMeta {
+  id: string;
+  name: string;
+  usage: string;
+  capacity: string;
+  images: string;
+}
+
+export interface StudioOutlineSlide {
+  id: string;
+  chapter: string; // 所属章节名（kicker）
+  title: string; // 结论式页标题
+  layoutId: string; // @layout id
+  conclusion: string; // ≤40 字核心结论
+  pointsMarkdown: string; // 版式就绪的结构化要点或表格
+  visualBrief: string; // 建议图示或生图提示
+  speakerIntent: string; // 台面放不下、转入台下口播稿的补充论据与数字口径
+  budgetSec: number; // 预计讲演秒数
+  skip?: boolean;
+}
+
+export interface StudioOutline {
+  projectName: string;
+  audience: string;
+  positioning: string;
+  coreBase: string; // 贯穿全篇的核心技术底座或方法论
+  boundaries: string[]; // 安全/责任边界声明
+  styleId: PptStyleId;
+  /** Optional per-project CSS `:root` theme token overrides (e.g. `--accent`, `--bg`, `--surface`, `--ink`). */
+  themeOverrides?: Record<string, string>;
+  brandName: string;
+  logoAsset?: string; // relative path inside deck/assets/
+  talkSec: number;
+  qaSec: number;
+  slides: StudioOutlineSlide[];
+}
+
+export interface StudioRefTarget {
+  slideIndex: number; // 0-based
+  slideId: string;
+  label: string; // e.g. "P04 · 模块小标题 · 数据孤岛"
+  snippet: string;
+  /** Optional rich DOM metadata captured from canvas selection so Agent can pinpoint exact HTML nodes. */
+  slotId?: string;
+  tagName?: string;
+  domPath?: string;
+  inlineStyle?: string;
+  outerHtmlSnippet?: string;
+}
+
+export type StudioAgentEngine = 'builtin' | 'claude-cli' | 'codex-cli' | 'antigravity-cli';
+
+export type AgyEffortLevel = '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export type CodexEffortLevel = '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+
+export interface StudioFavoriteModels {
+  gemini?: string[];
+  openai?: string[];
+  /** Per-API-profile starred model IDs (isolated by profile.id so different gateways don't cross-contaminate). */
+  profiles?: Record<string, string[]>;
+  codex?: string[];
+  claude?: string[];
+  antigravity?: string[];
+}
+
+export interface StudioAgentSettings {
+  engine: StudioAgentEngine;
+  cliBin: string;
+  codexModel?: string;
+  codexEffort?: CodexEffortLevel;
+  claudeBin?: string;
+  claudeModel?: string;
+  agyBin?: string;
+  agyModel?: string;
+  agyEffort?: AgyEffortLevel;
+  favoriteModels?: StudioFavoriteModels;
+}
+
+export interface StudioAgentSettingsView extends StudioAgentSettings {
+  claudeDetected: boolean;
+  claudePath: string;
+  codexDetected: boolean;
+  codexPath: string;
+  agyDetected: boolean;
+  agyPath: string;
+}
+
+export interface StudioTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  cachedInputTokens?: number;
+  cacheCreationTokens?: number;
+}
+
+export type StudioRunStatus = 'running' | 'done' | 'stopped' | 'error';
+
+export interface StudioAgentTodo {
+  id?: string;
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed' | 'skipped';
+  startedAt?: number;
+  finishedAt?: number;
+  startRound?: number;
+  endRound?: number;
+}
+
+export type StudioAgentStep =
+  | {
+      id: string;
+      kind: 'thinking';
+      text: string;
+      done?: boolean;
+      startedAt?: number;
+      finishedAt?: number;
+      round?: number;
+      todoIndex?: number;
+    }
+  | {
+      id: string;
+      kind: 'text';
+      text: string;
+      startedAt?: number;
+      finishedAt?: number;
+      round?: number;
+      todoIndex?: number;
+    }
+  | {
+      id: string;
+      kind: 'tool';
+      toolName: string;
+      title: string;
+      status: 'running' | 'done' | 'error';
+      detail?: string;
+      slideIndex?: number; // 0-based slide index for quick jump
+      diff?: { before: string; after: string };
+      items?: string[];
+      startedAt?: number;
+      finishedAt?: number;
+      round?: number;
+      todoIndex?: number;
+      progressDone?: number;
+      progressTotal?: number;
+      completedSlides?: Array<{ slideIndex: number; label: string; durationMs?: number }>;
+      activeSlides?: Array<{ slideIndex: number; label: string; startedAt?: number }>;
+      upcomingSlides?: Array<{ slideIndex: number; label: string }>;
+    }
+  | {
+      id: string;
+      kind: 'ask';
+      question: string;
+      options: string[];
+      detail?: string;
+      answered?: string;
+      skipped?: boolean;
+      startedAt?: number;
+      finishedAt?: number;
+      round?: number;
+      todoIndex?: number;
+    }
+  | {
+      id: string;
+      kind: 'interjection';
+      text: string;
+      refTarget?: StudioRefTarget;
+      status: 'queued' | 'delivered';
+      createdAt: number;
+      deliveredAt?: number;
+      round?: number;
+      todoIndex?: number;
+    };
+
+export interface StudioMessageAttachment {
+  id: string;
+  kind: 'doc' | 'image' | 'video';
+  name: string;
+  sizeBytes?: number;
+  assetRelPath?: string;
+}
+
+export type StudioEditScope = 'active-slide' | 'all-slides';
+
+export interface StudioMessageDelivery {
+  /** Whether this deck-ready turn built the whole deck or incrementally added/updated slides. */
+  scope: 'full' | 'incremental';
+  /** Stable slide IDs newly generated/updated in this turn (survives drag-reorder). */
+  slideIds?: string[];
+  /** 1-based slide numbers newly generated/updated in this turn (sorted, deduplicated; legacy fallback). */
+  slideNumbers?: number[];
+  /** Total slide count right after this turn finished. */
+  totalSlides?: number;
+}
+
+export interface StudioChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  createdAt: string;
+  text: string;
+  refTarget?: StudioRefTarget;
+  attachments?: StudioMessageAttachment[];
+  kind?: 'chat' | 'outline-ready' | 'deck-ready' | 'slide-updated' | 'error';
+  delivery?: StudioMessageDelivery;
+  trigger?: 'chat' | 'generate-deck' | 'system';
+  engine?: StudioAgentEngine;
+  steps?: StudioAgentStep[];
+  todos?: StudioAgentTodo[];
+  streaming?: boolean;
+  startedAt?: number;
+  finishedAt?: number;
+  runStatus?: StudioRunStatus;
+  errorText?: string;
+  usage?: StudioTokenUsage;
+}
+
+export type StudioActiveStep = 'outline' | 'slides' | 'script';
+
+export type StudioChatChannel = 'deck' | 'script';
+
+export interface StudioInterjectParams {
+  text: string;
+  refTarget?: StudioRefTarget;
+  activeSlideIndex?: number;
+  preferredStyleId?: PptStyleId;
+  editScope?: StudioEditScope;
+  activeStep?: StudioActiveStep;
+  channel?: StudioChatChannel;
+}
+
+export interface StudioAnswerAskPayload {
+  messageId: string;
+  stepId: string;
+  answer: string;
+  skipped?: boolean;
+}
+
+export interface StudioSendChatParams {
+  prompt: string;
+  refTarget?: StudioRefTarget;
+  attachments?: StudioHubAttachment[];
+  messageAttachments?: StudioMessageAttachment[];
+  activeSlideIndex?: number;
+  preferredStyleId?: PptStyleId;
+  editScope?: StudioEditScope;
+  activeStep?: StudioActiveStep;
+  channel?: StudioChatChannel;
+  truncateFromMessageId?: string;
+  answerAsk?: StudioAnswerAskPayload;
+}
+
+export interface StudioAgentTurnPayload {
+  studioId: string;
+  message: StudioChatMessage | null;
+  channel?: StudioChatChannel;
+}
+
+export interface StudioFocusSlidePayload {
+  studioId: string;
+  slideIndex: number;
+}
+
+export type SlideRevisionSource = 'manual' | 'ai' | 'agent' | 'restore';
+
+export interface SlideRevision {
+  revId: string;
+  createdAt: string;
+  reason: string;
+  source?: SlideRevisionSource;
+  summary?: string;
+  layoutId: string;
+  sectionHtml: string;
+  cards?: SlideCards;
+  slotSidecar?: Record<string, unknown | null>;
+}
+
+export type SlideScriptRevisionSource = SlideRevisionSource;
+
+export interface SlideScriptRevision {
+  revId: string;
+  createdAt: string;
+  reason: string;
+  source?: SlideScriptRevisionSource;
+  cards: SlideCards;
+  cardsEdited?: boolean;
+}
+
+export interface SlideScriptRevisionMeta {
+  revId: string;
+  createdAt: string;
+  reason: string;
+  source?: SlideScriptRevisionSource;
+  scriptPreview: string;
+  scriptChars: number;
+  headline?: string;
+}
+
+export interface DeckCheckIssue {
+  slide: number; // 1-based visible slide number, or 0 for deck-wide
+  label: string;
+  why: string;
+  text: string;
+}
+
+export interface DeckCheckReport {
+  checkedAt: string;
+  total: number;
+  ok: boolean;
+  problems: DeckCheckIssue[];
+  residue: DeckCheckIssue[];
+  warnings: DeckCheckIssue[];
+}
+
+export interface StudioSlotVideoOptions {
+  autoplay?: boolean;
+  loop?: boolean;
+  muted?: boolean;
+  fit?: 'contain' | 'cover';
+}
+
+export interface StudioSlotSummary {
+  slotId: string;
+  slideIndex: number; // 0-based
+  slideLabel: string;
+  placeholder: string;
+  prompt: string;
+  src: string;
+  userSource: boolean;
+  media?: 'image' | 'video';
+  poster?: string;
+  autoplay?: boolean;
+  loop?: boolean;
+  muted?: boolean;
+  fit?: 'contain' | 'cover';
+  durationSec?: number;
+  width?: number;
+  height?: number;
+}
+
+export type StudioScriptRewriteAction =
+  | 'align'
+  | 'shorten'
+  | 'expand'
+  | 'punchy'
+  | 'transition'
+  | 'custom';
+
+export interface StudioGenerateScriptsOptions {
+  /** 'missing': only slides without script or marked stale; 'all': whole deck (default 'all') */
+  mode?: 'missing' | 'all';
+  /** Keep hand-edited slides untouched and use them as neighbor anchors (default true) */
+  preserveEdited?: boolean;
+  /** Optional target talk duration in seconds to rebalance before generating */
+  talkSec?: number;
+  /** Optional specific 1-based slide numbers to generate/regenerate */
+  slideNumbers?: number[];
+  /** Optional user direction for tone/focus */
+  customInstruction?: string;
+  /** Optional whole-deck narrative arc carried from a prior continuation batch */
+  narrativeArc?: string;
+  /** Optional per-call time budget in ms (stops cleanly between windows so MCP never times out) */
+  batchBudgetMs?: number;
+}
+
+export interface StudioGenerateScriptsResult {
+  generated: number;
+  skippedEdited: number;
+  narrativeArc?: string;
+  /** 1-based slide numbers written during this call */
+  completedSlideNumbers?: number[];
+  /** 1-based slide numbers still pending when stopped early by batchBudgetMs */
+  remainingSlideNumbers?: number[];
+  /** True when stopped early by batchBudgetMs with remaining slides to continue */
+  partial?: boolean;
+}
+
+export interface StudioSlide {
+  id: string;
+  layoutId: string;
+  chapter: string;
+  title: string;
+  conclusion: string;
+  skip?: boolean;
+  status: SlideStatus;
+  error?: string;
+  sectionHtml: string;
+  cards?: SlideCards;
+  cardsHtmlHash?: string; // plain-text hash of sectionHtml when cards were last aligned/saved
+  cardsEdited?: boolean; // hand-edited in Studio or written back from Prep
+  cardsStale?: boolean; // true when slide text changed after cards were aligned
+  outlineSpecHash?: string; // hash of outline styleId + slide spec when this slide was generated
+  budgetSec: number;
+  templateMeta?: TemplateSlideLayoutMeta; // metadata when project.kind === 'template'
+}
+
+export interface StudioUploadedImage {
+  id: string;
+  name: string;
+  assetRelPath: string; // e.g. "assets/user-17316...-arch.png"
+  isLogo?: boolean;
+  sha256?: string; // content hash used for deduplication without overwriting distinct same-name files
+}
+
+export interface StudioUploadedVideo {
+  id: string;
+  name: string;
+  assetRelPath: string; // e.g. "assets/video-a1b2c3d4e5f67890.mp4"
+  posterRelPath?: string; // e.g. "assets/video-a1b2c3d4e5f67890-poster.jpg"
+  durationSec?: number;
+  sizeBytes?: number;
+  sha256?: string;
+}
+
+export interface StudioProjectCover {
+  kicker?: string;
+  headline?: string;
+  conclusion?: string;
+  outlineTitles?: string[]; // up to 4 visible outline/slide titles for draft cards
+}
+
+export interface StudioHubAttachment {
+  id: string;
+  kind: 'doc' | 'image' | 'video';
+  name: string;
+  filePath?: string;
+  sizeBytes?: number;
+  dataUrl?: string; // base64 preview/payload for images (both picked local images and ⌘V pasted images)
+}
+
+export interface StudioStartFromHubParams {
+  prompt: string;
+  styleId: PptStyleId;
+  attachments: StudioHubAttachment[];
+  wikiId?: string;
+  kind?: StudioProjectKind;
+}
+
+export interface StudioChatSession {
+  id: string;
+  channel?: StudioChatChannel;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: StudioChatMessage[];
+}
+
+export interface StudioChatSessionSummary {
+  id: string;
+  channel?: StudioChatChannel;
+  title: string;
+  messageCount: number;
+  updatedAt: string;
+  totalTokens?: number;
+}
+
+export interface StudioGenerateDeckOptions {
+  onlyPending?: boolean;
+}
+
+export interface StudioSlideJob {
+  id: string;
+  userPrompt: string;
+  outlineHash: string;
+  targetIds: string[];
+  pendingIds: string[];
+  phase: 'generating' | 'checking' | 'done' | 'failed' | 'stopped';
+  mode?: 'chat' | 'build-deck';
+  activeSlideIndex?: number;
+  incremental?: boolean;
+  error?: string;
+}
+
+export interface StudioProject {
+  slideJob?: StudioSlideJob;
+  id: string;
+  kind?: StudioProjectKind;
+  title: string;
+  phase: 'intake' | 'outline' | 'generating' | 'ready';
+  createdAt: string;
+  updatedAt: string;
+  deckVersion: number; // increments whenever deck/index.html or assets change on disk
+  /** Monotonic state revision incremented on every project.json persist (including script/outline/budget edits). */
+  stateRevision?: number;
+  brief: DeckBrief;
+  wikiId?: string;
+  uploadedImages?: StudioUploadedImage[];
+  uploadedVideos?: StudioUploadedVideo[];
+  designSources?: StudioDesignSource[];
+  templateDraft?: StudioTemplateDraft;
+  outline?: StudioOutline;
+  slides: StudioSlide[];
+  messages: StudioChatMessage[];
+  activeSessionId?: string;
+  activeScriptSessionId?: string;
+  sessions?: StudioChatSession[];
+  revisions: Record<string, SlideRevision[]>;
+  scriptRevisions?: Record<string, SlideScriptRevision[]>;
+  checkReport?: DeckCheckReport;
+  linkedDeckId?: string;
+  lastSyncedFingerprints?: Record<string, string>; // slideId -> hash at last sync to Prep
+}
+
+export interface StudioProjectSummary {
+  id: string;
+  kind?: StudioProjectKind;
+  title: string;
+  phase: StudioProject['phase'];
+  styleId?: PptStyleId;
+  slideCount: number;
+  deckVersion?: number;
+  hasDeckHtml?: boolean;
+  cover?: StudioProjectCover;
+  updatedAt: string;
+  wikiId?: string;
+  linkedDeckId?: string;
+  templateStyleId?: string;
+  templatePublished?: boolean;
+  templatePalette?: string[];
+  templateAccentColor?: string;
+  templateVibe?: string;
+}
+
+export interface StudioProgress {
+  stage: 'outline' | 'slides' | 'scripts' | 'checking' | 'repairing' | 'imaging' | 'exporting' | 'syncing';
+  label: string;
+  done: number;
+  total: number;
+}
+
+// A revision as the renderer lists it: the snapshot HTML stays in the main process until restored.
+export type SlideRevisionMeta = Omit<SlideRevision, 'sectionHtml' | 'cards'>;
+
+export interface StudioTurnUndoMeta {
+  changedSlides: number;
+  reverted?: boolean;
+  canRedo?: boolean;
+  diverged?: boolean;
+}
+
+export type StudioTurnUndoInfo = StudioTurnUndoMeta;
+
+export interface DeckPrepareOptions {
+  skipGenerate?: boolean;
+}
+
+export interface DeckRewriteSlideParams {
+  slideIndex: number; // 0-based index into deck.slides
+  action: StudioScriptRewriteAction;
+  customInstruction?: string;
+}
+
+export interface DeckScriptProgress {
+  stage: string;
+  text: string;
+  done?: number;
+  total?: number;
+}
+
+export interface DeckScriptWorkspaceView {
+  deckId: string | null;
+  activeSessionId?: string;
+  messages: StudioChatMessage[];
+  sessions: StudioChatSessionSummary[];
+  scriptRevisions: Record<string, SlideScriptRevisionMeta[]>;
+  undoableTurns?: Record<string, StudioTurnUndoMeta>;
+  running: boolean;
+  canInterject?: boolean;
+  activeTurn?: StudioChatMessage | null;
+  progress?: DeckScriptProgress | null;
+}
+
+export type DeckScriptState = DeckScriptWorkspaceView;
+
+export interface DeckScriptSendChatParams {
+  prompt: string;
+  refTarget?: StudioRefTarget;
+  attachments?: StudioHubAttachment[];
+  messageAttachments?: StudioMessageAttachment[];
+  activeSlideIndex?: number;
+  editScope?: StudioEditScope;
+  truncateFromMessageId?: string;
+  answerAsk?: StudioAnswerAskPayload;
+}
+
+export interface DeckScriptInterjectParams {
+  text: string;
+  refTarget?: StudioRefTarget;
+  activeSlideIndex?: number;
+  editScope?: StudioEditScope;
+}
+
+export interface DeckScriptTurnPayload {
+  deckId: string;
+  sessionId?: string;
+  message: StudioChatMessage | null;
+}
+
+export interface DeckFocusSlidePayload {
+  deckId: string;
+  slideIndex: number;
+}
+
+// What the renderer receives of a project: no revision snapshots and no reference-file text,
+// which can be megabytes and are only needed by the main process.
+export interface StudioProjectView extends Omit<StudioProject, 'revisions' | 'scriptRevisions' | 'brief' | 'sessions'> {
+  brief: { background: string; notes: string; files: { name: string; chars: number }[] };
+  revisions: Record<string, SlideRevisionMeta[]>;
+  scriptRevisions?: Record<string, SlideScriptRevisionMeta[]>;
+  redoCounts?: Record<string, number>;
+  undoableTurns?: Record<string, StudioTurnUndoMeta>;
+  scriptMessages?: StudioChatMessage[];
+  sessions?: StudioChatSessionSummary[];
+}
+
+// Pushed on its own and often while a task runs; the full StudioState follows at a slower pace.
+export interface StudioProgressState {
+  running: boolean;
+  progress: StudioProgress | null;
+}
+
+export interface StudioState {
+  projects: StudioProjectSummary[];
+  project: StudioProjectView | null;
+  catalogs: StyleCatalog[];
+  running: boolean;
+  canInterject?: boolean;
+  progress: StudioProgress | null;
+  activeTurn?: StudioChatMessage | null;
+  activeTurnChannel?: StudioChatChannel | null;
+  deckUrl: string | null; // studio://project/<id>/deck/index.html?v=...
+  slots: StudioSlotSummary[];
+}
+
+export interface StudioSyncPreview {
+  alreadySynced: boolean;
+  linkedDeckId?: string;
+  changedCount: number;
+  protectedSlides: { slideNumber: number; title: string }[]; // slides whose cards were hand-edited in Prep
+}
+
+// ── Project Knowledge Base (LLM Wiki) ──────────────────────
+
+export type WikiPageSlug =
+  | 'stance-and-redlines'
+  | 'facts-and-metrics'
+  | 'product-and-tech'
+  | 'objections-and-comp';
+
+export interface WikiPageContent {
+  slug: WikiPageSlug;
+  title: string;
+  summary: string;
+  markdown: string;
+  updatedAt: string;
+}
+
+export type WikiRawSourceKind = 'doc' | 'note' | 'session';
+
+export interface WikiRawSource {
+  id: string;
+  kind: WikiRawSourceKind;
+  name: string;
+  relPath: string; // relative path under wiki dir, e.g. "raw/docs/abc123.md"
+  chars: number;
+  summary: string;
+  addedAt: string;
+  compiledAt?: string;
+  factCount?: number;
+  qaCount?: number;
+}
+
+export interface WikiConflictItem {
+  id: string;
+  pageSlug: WikiPageSlug;
+  topic: string;
+  existingClaim: string;
+  existingSource: string;
+  incomingClaim: string;
+  incomingSource: string;
+  createdAt: string;
+}
+
+export interface WikiQaItem {
+  id: string;
+  badge: string; // e.g. 「数据安全」「架构部署」「商务底线」
+  question: string;
+  variants: string[]; // alternative phrasings merged via semantic dedup
+  lead: string; // 开口定调首句
+  items: string[]; // 2~3 条核心支撑论据
+  note?: string; // 翻页配合或底线兜底提醒
+  deckName?: string; // source presentation title
+  hits: number; // how many real Q&A sessions hit this item
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WikiQaDraft {
+  sourceHintId?: number;
+  badge?: string;
+  question: string;
+  lead: string;
+  items: string[];
+  note?: string;
+  deckName?: string;
+}
+
+export interface WikiQaSimilarityMatch {
+  question: string;
+  matchedId: string | null;
+  matchedQuestion: string | null;
+  score: number;
+}
+
+export interface WikiMeta {
+  id: string;
+  name: string;
+  description: string;
+  accentColor: string;
+  icon?: string;
+  pinned?: boolean;
+  archived?: boolean;
+  createdAt: string;
+  updatedAt: string;
+  conflicts: WikiConflictItem[];
+  rawSources: WikiRawSource[];
+  qaItems: WikiQaItem[];
+}
+
+export interface WikiSummary {
+  id: string;
+  name: string;
+  description: string;
+  accentColor: string;
+  icon?: string;
+  pinned?: boolean;
+  archived?: boolean;
+  pageCount: number;
+  rawCount: number;
+  qaCount: number;
+  conflictCount: number;
+  stanceChars: number;
+  updatedAt: string;
+}
+
+export type WikiChatEffortLevel = LlmThinkingEffort | CodexEffortLevel | AgyEffortLevel;
+
+export interface WikiChatModelSelection {
+  engine: StudioAgentEngine;
+  profileId?: string;
+  model?: string;
+  thinkingEffort?: WikiChatEffortLevel;
+}
+
+export interface WikiChatCitation {
+  kind: 'page' | 'raw' | 'qa' | 'conflict';
+  label: string;
+  slug?: WikiPageSlug;
+  sourceId?: string;
+  qaId?: string;
+  conflictId?: string;
+  snippet?: string;
+}
+
+export interface WikiRetrievalHit {
+  kind: 'page' | 'raw' | 'qa' | 'conflict';
+  id: string;
+  label: string;
+  snippet?: string;
+  score?: number;
+}
+
+export type WikiChatStep =
+  | {
+      id: string;
+      kind: 'retrieval';
+      hits: WikiRetrievalHit[];
+      startedAt?: number;
+      finishedAt?: number;
+    }
+  | {
+      id: string;
+      kind: 'thinking';
+      text: string;
+      done?: boolean;
+      startedAt?: number;
+      finishedAt?: number;
+    }
+  | {
+      id: string;
+      kind: 'tool';
+      name: 'read_wiki_page' | 'read_raw_source';
+      label: string;
+      detail?: string;
+      status: 'running' | 'done' | 'error';
+      startedAt?: number;
+      finishedAt?: number;
+    };
+
+export interface WikiChatAttachment {
+  id: string;
+  kind: 'image' | 'file';
+  name: string;
+  path?: string;
+  dataUrl?: string;
+  textExcerpt?: string;
+  sizeBytes?: number;
+}
+
+export interface WikiChatSuggestedQa {
+  badge: string;
+  question: string;
+  lead: string;
+  items: string[];
+  note?: string;
+}
+
+export interface WikiChatScope {
+  wiki?: boolean;
+  raw?: boolean;
+  qa?: boolean;
+}
+
+export interface WikiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: string;
+  citations?: WikiChatCitation[];
+  suggestedQa?: WikiChatSuggestedQa;
+  savedToQa?: boolean;
+  thinking?: string;
+  steps?: WikiChatStep[];
+  retrievalHits?: WikiRetrievalHit[];
+  modelLabel?: string;
+  engine?: StudioAgentEngine;
+  thinkingEffort?: string;
+  streaming?: boolean;
+  startedAt?: number;
+  finishedAt?: number;
+  runStatus?: StudioRunStatus;
+  errorText?: string;
+  usage?: StudioTokenUsage;
+  attachments?: WikiChatAttachment[];
+}
+
+export interface WikiChatSessionSummary {
+  id: string;
+  title: string;
+  messageCount: number;
+  totalTokens?: number;
+  updatedAt: string;
+}
+
+export interface WikiChatSession extends WikiChatSessionSummary {
+  createdAt: string;
+  modelSelection?: WikiChatModelSelection;
+  scope?: WikiChatScope;
+  strictGrounding?: boolean;
+  messages: WikiChatMessage[];
+}
+
+export interface WikiChatSendParams {
+  wikiId: string;
+  sessionId?: string;
+  prompt: string;
+  scope?: WikiChatScope;
+  strictGrounding?: boolean;
+  modelSelection?: WikiChatModelSelection;
+  attachments?: WikiChatAttachment[];
+  truncateFromMessageId?: string;
+}
+
+export interface WikiChatTurnPayload {
+  wikiId: string;
+  sessionId: string;
+  message: WikiChatMessage | null;
+}
+
+export interface WikiExtractQaResult {
+  draft: WikiQaDraft;
+  similar: WikiQaSimilarityMatch[];
+}
+
+export interface WikiClusterProposalInput {
+  key: string;
+  title: string;
+  sourceKind: 'studio' | 'ppt' | 'pdf';
+  slideCount: number;
+}
+
+export interface WikiClusterSuggestion {
+  id: string;
+  action: 'assign' | 'create';
+  targetProjectId?: string;
+  projectName: string;
+  description: string;
+  proposalKeys: string[];
+  reason: string;
+}
+
+export interface WikiDetail extends WikiMeta {
+  pages: WikiPageContent[];
+  logTail: string;
+  chatMessages?: WikiChatMessage[];
+  chatSessions?: WikiChatSessionSummary[];
+  activeChatSessionId?: string;
+  chatModelSelection?: WikiChatModelSelection;
+}
+
+export interface WikiTaskStatus {
+  wikiId: string;
+  kind: 'ingest' | 'note' | 'qa-capture' | 'conflict';
+  label: string;
+  startedAt: number;
+}
+
+export interface WikiState {
+  wikis: WikiSummary[];
+  activeWiki: WikiDetail | null;
+  busy: WikiTaskStatus | null;
+}
+
+export type WikiPathTarget =
+  | { kind: 'dir' }
+  | { kind: 'index' }
+  | { kind: 'schema' }
+  | { kind: 'log' }
+  | { kind: 'qa' }
+  | { kind: 'page'; slug: WikiPageSlug }
+  | { kind: 'raw'; sourceId: string };
+
+export interface WikiResolvedPath {
+  path: string;
+  label: string;
+  exists: boolean;
+}
+
+export interface WikiAgentAccessInfo {
+  wikiId: string;
+  wikiName: string;
+  rootDir: string;
+  indexPath: string;
+  schemaPath: string;
+  qaPath: string;
+  logPath: string;
+  pagesDir: string;
+  rawDir: string;
+  pages: Array<{ slug: WikiPageSlug; title: string; path: string; hasContent: boolean }>;
+  rawSources: Array<{ id: string; name: string; kind: WikiRawSource['kind']; path: string }>;
+  agentPrompt: string;
+}
+
+// ── Meeting Assistant & Project Memory ────────────────────────────────────────
+
+export type MeetingMode = 'online' | 'offline' | 'import';
+
+export type MeetingStatus = 'recording' | 'transcribing' | 'processing' | 'ready' | 'failed';
+
+export type MeetingSpeaker = 'self' | 'other' | 'room';
+
+export interface MeetingTranscriptSegment {
+  id: string;
+  speaker: MeetingSpeaker;
+  startMs: number;
+  endMs: number;
+  text: string;
+  slideIndex?: number | null;
+  starred?: boolean;
+}
+
+export interface MeetingBookmark {
+  id: string;
+  atMs: number;
+  note: string;
+  slideIndex?: number | null;
+}
+
+export interface MeetingActionItem {
+  text: string;
+  owner?: string;
+}
+
+export interface MeetingSummary {
+  headline: string;
+  keyPoints: string[];
+  decisions: string[];
+  actionItems: MeetingActionItem[];
+}
+
+export type MemoryCandidateKind = 'fact' | 'question';
+export type MemoryCandidateStatus = 'pending' | 'committed' | 'dismissed';
+export type MemoryQuestionTag = 'gap' | 'frequent' | 'objection';
+
+export interface MemoryConflictWarning {
+  existingClaim: string;
+  reason: string;
+}
+
+export interface MemoryCandidate {
+  id: string;
+  kind: MemoryCandidateKind;
+  status: MemoryCandidateStatus;
+  // Shared provenance
+  quoteStartMs?: number;
+  quoteText?: string;
+  committedWikiId?: string;
+  committedAt?: string;
+  // Fact fields (kind === 'fact')
+  targetSlug?: WikiPageSlug;
+  title?: string;
+  content?: string;
+  conflictWarning?: MemoryConflictWarning;
+  // Question fields (kind === 'question')
+  badge?: string;
+  tag?: MemoryQuestionTag;
+  question?: string;
+  lead?: string;
+  items?: string[];
+  note?: string;
+}
+
+export interface MeetingProgress {
+  stage: 'encoding' | 'transcribing' | 'processing';
+  done: number;
+  total: number;
+  label: string;
+}
+
+export interface MeetingFailedRange {
+  startMs: number;
+  endMs: number;
+  error: string;
+  channel?: 'mic' | 'remote';
+}
+
+export interface MeetingSession {
+  id: string;
+  title: string;
+  mode: MeetingMode;
+  status: MeetingStatus;
+  projectId: string | null;
+  deckId?: string | null;
+  deckName?: string | null;
+  startedAt: number; // epoch ms
+  endedAt?: number | null;
+  durationMs: number;
+  hasAudio: boolean;
+  audioFileName?: string | null; // e.g. 'audio.m4a'
+  audioUrl?: string | null; // e.g. 'aside-media://meetings/<id>/audio.m4a'
+  recoveredPcm?: boolean; // true if raw PCM survived an unexpected exit and can be transcoded/transcribed
+  error?: string | null;
+  failedRanges?: MeetingFailedRange[]; // audio time ranges whose transcription failed and can be retried individually
+  segments: MeetingTranscriptSegment[];
+  bookmarks: MeetingBookmark[];
+  summary: MeetingSummary | null;
+  candidates: MemoryCandidate[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MeetingListItem {
+  id: string;
+  title: string;
+  mode: MeetingMode;
+  status: MeetingStatus;
+  projectId: string | null;
+  deckName?: string | null;
+  startedAt: number;
+  durationMs: number;
+  hasAudio: boolean;
+  segmentCount: number;
+  pendingMemoryCount: number;
+  committedMemoryCount: number;
+  error?: string | null;
+  updatedAt: string;
+}
+
+export interface MeetingActiveRecording {
+  meetingId: string;
+  mode: 'online' | 'offline';
+  phase: 'starting' | 'recording';
+  startedAt: number;
+  speaking: boolean;
+  systemAudioError: string | null;
+  error: string | null;
+  pendingClips: number;
+  slideIndex: number | null;
+  deckName: string | null;
+}
+
+export interface MeetingState {
+  meetings: MeetingListItem[];
+  activeMeeting: MeetingSession | null;
+  recording: MeetingActiveRecording | null;
+  progress: Record<string, MeetingProgress>;
+}
+
+export interface CommitMeetingMemoriesInput {
+  meetingId: string;
+  meetingTitle: string;
+  meetingDate: string;
+  facts: Array<{
+    id: string;
+    targetSlug: WikiPageSlug;
+    title: string;
+    content: string;
+    quoteStartMs?: number;
+  }>;
+  questions: Array<{
+    id: string;
+    badge: string;
+    tag?: MemoryQuestionTag;
+    question: string;
+    lead: string;
+    items: string[];
+    note?: string;
+  }>;
+  sessionArchiveMarkdown?: string;
+}
+
+export interface PcmChunkPayload {
+  pcm: ArrayBuffer;
+  sampleRate: number;
+  channel: 'mic' | 'remote';
+  startedAt: number;
+}

@@ -1,0 +1,42 @@
+{
+  "name": "stealth-prompter-copilot",
+  "productName": "Auro",
+  "version": "0.1.1",
+  "private": true,
+  "description": "Auro — 汇报与答辩隐身搭档",
+  "main": "build/main.js",
+  "scripts": {
+    "build": "rm -rf build && tsc -p tsconfig.build.json && vite build",
+    "typecheck": "tsc -p . --noEmit && tsc -p src",
+    "test": "rm -rf build-test && tsc -p tsconfig.test.json && node --test build-test/*.test.js && node --experimental-strip-types --test tests/*.test.mjs",
+    "test:startup": "npm run build && node scripts/test-startup.cjs",
+    "start": "npm run build && node scripts/start.mjs",
+    "dev": "node scripts/dev.mjs",
+    "start:no-stealth": "npm run build && node scripts/start.mjs --no-stealth",
+    "package:mac": "node scripts/package-mac.mjs",
+    "pretest": "node -e \"require('electron')\""
+  },
+  "dependencies": {
+    "@remixicon/react": "^4.9.0",
+    "antd": "^6.3.5",
+    "diff": "^9.0.0",
+    "jszip": "^3.10.1",
+    "parse5": "^7.3.0",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.3",
+    "electron": "^45.2.3",
+    "typescript": "^5.6.3",
+    "vite": "^7.3.8"
+  },
+  "license": "SEE LICENSE IN THIRD_PARTY_NOTICES.md",
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

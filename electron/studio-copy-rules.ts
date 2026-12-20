@@ -1,0 +1,986 @@
+import type { StudioOutline, StudioOutlineSlide } from './types';
+
+/**
+ * Static writing & speakable-structure rules for PPT outlines (Stage 1).
+ * Kept 100% static so provider KV-caches stay byte-identical across turns.
+ */
+export const OUTLINE_COPY_RULES = `## 大纲文案与脱稿结构铁律（直观易懂 · 去 AI 味 · 不备稿也能开口讲）
+每页大纲的目标是让讲演者**不看逐字稿，扫一眼标题和要点就能顺畅开口讲人话**，听众也能一秒抓住重点：
+1. **三槽位明确分工，严禁标题和结论互抄**：
+   - \`title\`（≤16 字）：写带主语和动词的直接判断，让讲演者抬头就能念出第一句（例：✅「人工对账卡住交付，一单平均耗 2 天」；❌「传统业务流程痛点与效率瓶颈剖析」）。
+   - \`pointsMarkdown\`（忠实保留真实条数/层数/表格）：每条优先采用「**2～5 字短锚点**：一句带主语动作的白话事实」，按自然说话动线排列——痛点页走「以前怎么干 → 卡在哪 → 代价」，方案页走「输入什么 → 系统做哪一步 → 人拿到什么结果」，对比页同维度直给「旧做法 vs 新做法」，案例页走「原状 → 动作 → 变化/数字」。**上台开口测试**：每条要点必须能看出「谁对什么做了哪步具体动作或带来什么变化」，禁写「构建…体系 / 打造…生态 / 完善…机制 / 形成…闭环」类悬空口号。
+   - \`conclusion\`（≤28 字）：**禁止把 \`title\` 换词复述一遍**；写讲完本页后听众该带走的一句实话，或自然引向下一页的过门句。
+   - \`chapter\`（≤8 字）：按听众关心的问题链起名（如「为什么现在改」「方案怎么跑」「成本与效果」「风险怎么兜底」），告别「背景与趋势 / 痛点与挑战 / 价值展望」八股目录。
+2. **直白去 AI 味硬规矩（只盯高信号句法病灶，同时守住信息守恒）**：
+   - **禁翻案腔**：不写「不是 A，而是 B」「并非……而是……」「与其说……不如说……」「看似……实则……」「不在于……而在于……」，**直接正面下判断**（被否定面若含关键边界，平实并列保留，如「挂在现有系统外层跑，不动原库」）。
+   - **禁提示语冒号与起手式**：不写「核心在于：」「关键是：」「一句话总结：」「原因如下：」「说白了，」「先说结论，」，删掉壳子直接写结论。
+   - **禁长定语与翻译腔壳**：中心词前不堆超过 15 字的长定语或连续两个「的」；不写「对于……来说」「就……而言」「在……方面」「当……时，」，把对象放回主语位拆成短句。
+   - **禁顿号连串过密**：单句内顿号不超过 2 个（不堆「覆盖采集、清洗、建模、治理、编排、审计全流程」），合并概括或拆成具体动作。
+   - **全篇锁死同一个原名（禁同义重命名）**：同一个系统、产品或动作全篇用同一个大白话原名，绝不为了避重复轮换叫「底座 / 中枢 / 引擎 / 基座 / 范式」或「提升 / 提高 / 增强 / 优化」。
+   - **打破机械同构三连**：同一页相邻要点不逐字复刻同一句法骨架（如连续三条全是「通过 X 实现 Y，助力 Z」），按事实本身写；少用装饰性破折号（\`——\`），不用「像一位永不疲倦的超级大脑/智慧导师」类拟人空喻。
+   - **信息守恒与反误伤**：保留具体数字、时间、比例、清晰编号与限定词（「约 / 可能 / 试点阶段」绝不改成绝对断言），绝不为了口语化删减实质事实。`;
+
+/**
+ * Static copy-fidelity rule for Stage 2 HTML slide generation (`SLIDE_FILL_SYSTEM_PROMPT`).
+ * Prevents the slide generator from "polishing" plain outline copy back into AI clichés.
+ */
+export const SLIDE_COPY_FIDELITY_RULE = `5. **白话保真，严禁把大纲润色回 AI 腔**：
+   - 填入卡片标题、正文、结论条的文字必须保留大纲的直白人话与原词，**严禁二次“拔高”成四字口号、翻案腔（「不是……而是……」「并非……而是……」）、提示语冒号（「核心在于：」「关键是：」）、空心公文句（「构建…体系 / 打造…生态」）、过长前置定语或三连同骨架排比句**。
+   - 同一页里指代同一系统或概念只用同一个原名，不轮换「底座 / 中枢 / 引擎 / 范式」；不写装饰性破折号（\`——\`）和拟人空喻；保留大纲里的真实数字、限定词和动作主语，让讲演者看着页面就能顺畅脱稿讲。`;
+
+/**
+ * Concise copy-fidelity rule for `editableFrame` fast-path structural slides (cover / chapter / closing).
+ */
+export const FIXED_FRAME_COPY_RULE =
+  '文案必须白话保真：直接沿用大纲的平实原词与真实业务信息，严禁润色成翻案腔（「不是…而是…」）、空洞四字口号或「构建…体系 / 赋能新范式」类 AI 套话。';
+
+/**
+ * Static anti-AI-tone & natural-speech rules shared by all oral script generators and polishers.
+ */
+export const SCRIPT_ANTI_AI_RULES = `- **直白去 AI 腔（像真人在会议室张嘴说话，绝不写书面报告体）**：
+  - **禁翻案腔**：不写「不是 A，而是 B」「并非……而是……」「与其说……不如说……」「看似……实则……」，直接正面给判断（需要讲清边界时平实并列说，如「挂在现有系统外层跑，不动原库」）。
+  - **禁提示语壳与播音起手式**：不写「核心在于：」「关键是：」「一句话总结：」「原因如下：」「说白了，」「说穿了，」「先说结论，」「换句话说，」「简单来说，」「值得注意的是，」「需要强调的是，」「不难发现，」「更重要的是，」，删掉壳子直接讲内容。
+  - **禁书面翻译腔与公文路标**：不堆超过 15 字的长前置定语，不写「对于……来说」「就……而言」「在……方面」，不在段首写「然而，」「因此，」「此外，」「与此同时，」「综上所述，」，拆成主谓宾短句直说。
+  - **禁顿号连串、破折号泛滥与空心口号**：单句内顿号不超过 2 个（嘴上念不顺的词串直接拆成动作）；口播正文**尽量不用破折号（\`——\`）**，用逗号、句号或自然换气断开；禁写「构建…体系 / 打造…生态 / 完善…机制 / 形成…闭环」类空心公文句和「像一位永不疲倦的助手/导师」类拟人空喻。
+  - **全篇锁死同一个原名（禁同义重命名）**：同一个系统、产品或动作全篇坚持叫同一个大白话原名，不为了避重复轮换「底座 / 中枢 / 引擎 / 基座 / 范式」或「提升 / 提高 / 增强 / 优化」。
+  - **打破机械排比、自问自答、连续报数与页尾报幕**：不连续三句复刻同一句法骨架；全篇自问自答（「这背后的原因是什么呢？」「这意味着什么呢？」）克制在 0～2 处；不要连续 3 页以上都用「顺着看 + 第一/第二/第三」导游报数，案例页直接讲真实业务故事动线，**严禁把「原状 / 动作 / 变化 / 业务变化 / 右边第一条」这类大纲结构标签当台词念出来**；全篇至少一半以上内容页在结论落地处干脆收住，**绝不每页末尾都加「我们看下一页 / 我们往下看 / 接下来我们看…」式报幕预告**；换新话题直接切入画面和事实，不用「这也解释了为什么……」「顺着这个逻辑……」硬粘连，尾页真诚致谢绝不说「感谢聆听」。
+  - **信息守恒**：去掉 AI 腔时完整保留真实数字、时间、比例与限定词（「约 / 可能 / 试点阶段」绝不改成绝对断言）。`;
+
+export type OutlineCopyIssueLevel = 'A' | 'B';
+
+export type OutlineCopyRuleId =
+  | 'reversal'
+  | 'prompt_colon'
+  | 'comma_prompt_shell'
+  | 'mechanical_glue'
+  | 'opener'
+  | 'when_clause'
+  | 'topic_shell'
+  | 'leading_connector'
+  | 'dense_enum'
+  | 'long_modifier'
+  | 'anthropomorphic'
+  | 'hollow_slogan'
+  | 'dash_overuse'
+  | 'synonym_cycling'
+  | 'title_conclusion_dup'
+  | 'isomorphic_bullets'
+  | 'rhetorical_qa_overuse'
+  | 'repeated_opener'
+  | 'outline_label_leak'
+  | 'cliche_closing'
+  | 'trailer_overuse'
+  | 'list_tour_overuse';
+
+export interface OutlineCopyIssue {
+  level: OutlineCopyIssueLevel;
+  ruleId: OutlineCopyRuleId;
+  ruleName: string;
+  /** 1-based slide number, or null for global outline fields. */
+  slideNumber: number | null;
+  field: 'positioning' | 'coreBase' | 'title' | 'conclusion' | 'pointsMarkdown' | 'slide' | 'guidance' | 'outline';
+  excerpt: string;
+  suggestion: string;
+}
+
+export interface OutlineCopyAuditResult {
+  totalIssues: number;
+  highSignalCount: number;
+  needsFix: boolean;
+  issues: OutlineCopyIssue[];
+}
+
+interface RegexRuleDef {
+  level: OutlineCopyIssueLevel;
+  ruleId: OutlineCopyRuleId;
+  ruleName: string;
+  pattern: RegExp;
+  suggestion: string;
+}
+
+const REGEX_RULES: RegexRuleDef[] = [
+  {
+    level: 'A',
+    ruleId: 'reversal',
+    ruleName: '翻案腔',
+    pattern:
+      /(?:不是|并非|不在于|与其说)[^，。！？\n]{1,22}[，、]?(?:而是|而在于|不如说)|(?:看似|表面(?:上)?)[^，。！？\n]{1,18}[，]?(?:实则|其实|实际上)/g,
+    suggestion: '删掉虚立的反面壳子，直接正面给判断（若反面含边界条件，平实并列保留）',
+  },
+  {
+    level: 'A',
+    ruleId: 'prompt_colon',
+    ruleName: '提示语冒号',
+    pattern:
+      /(?:一句话(?:总结|说|概括)|简单说|说白了|总结|小结|结论|核心(?:是|在于|观点)?|关键(?:是|在于)?|重点(?:是)?|原因(?:如下|有|在于)?|问题(?:是|在于)?|答案(?:是)?|本质(?:是|上)?|具体(?:来说|如下|包括)?|举例(?:来说)?|换句话说|也就是说|我的(?:观点|判断|结论)|建议(?:是)?)[：:]/g,
+    suggestion: '删掉提示语直接写结论；若前半句承接上文，保留意思并换逗号或句号',
+  },
+  {
+    level: 'A',
+    ruleId: 'opener',
+    ruleName: '起手式',
+    pattern: /(?:说白了|说穿了|先说结论)[，,]/g,
+    suggestion: '直接删掉起手式，开口给判断',
+  },
+  {
+    level: 'A',
+    ruleId: 'when_clause',
+    ruleName: '当…时从句',
+    pattern: /当[^，。！？\n]{2,20}(?<!的时候)时[，,]/g,
+    suggestion: '删掉「当…时」，让条件直接作前一分句',
+  },
+  {
+    level: 'A',
+    ruleId: 'topic_shell',
+    ruleName: '前置话题壳',
+    pattern: /(?:对于[^，。！？\n]{2,15}来说|对[^，。！？\n]{2,15}而言|就[^，。！？\n]{2,15}而言|在[^，。！？\n]{2,12}方面)/g,
+    suggestion: '删掉话题壳，直接把对象放回主语位置',
+  },
+  {
+    level: 'A',
+    ruleId: 'leading_connector',
+    ruleName: '句首连接词',
+    pattern: /(?:^|\n)\s*(?:[-*+•]\s*)?(?:然而|因此|此外|与此同时|换言之|总而言之|综上所述)[，、,]/g,
+    suggestion: '去掉公文路标词或改放句中，直接切入事实',
+  },
+  {
+    level: 'B',
+    ruleId: 'dense_enum',
+    ruleName: '顿号并列过密',
+    pattern: /[^，。！？；：、|\n]{1,14}、[^，。！？；：、|\n]{1,14}、[^，。！？；：、|\n]{1,14}/g,
+    suggestion: '单句超过 2 个顿号不易口头念顺，建议合并概括或拆成具体动作',
+  },
+  {
+    level: 'B',
+    ruleId: 'long_modifier',
+    ruleName: '过长前置定语',
+    pattern: /(?:一个|一种|一套|这种|这个|面向)[^，。、；：！？\n]{15,}的[\u4e00-\u9fff]{2,5}/g,
+    suggestion: '定语过长像翻译腔，拆成两个主谓宾短句',
+  },
+  {
+    level: 'B',
+    ruleId: 'anthropomorphic',
+    ruleName: '拟人化空喻',
+    pattern:
+      /(?:像|如同|好比|犹如|相当于)[^，。！？\n]{0,6}一[位名个][^，。！？\n]{0,14}(?:导师|秘书|助手|顾问|管家|审查员|实习生|军师|教练|伙伴|专家|舵手|灯塔|大脑)/g,
+    suggestion: '直接平实说明系统实际做了什么动作，不用宏大拟人比喻',
+  },
+  {
+    level: 'B',
+    ruleId: 'hollow_slogan',
+    ruleName: '空心公文动宾句',
+    pattern: /(?:构建|打造|完善|形成|健全|深化)[^，。！？；：\n]{3,16}(?:体系|生态|机制|格局|矩阵|新范式|闭环)/g,
+    suggestion: '空心口号上台不好展开，改成「谁对什么做了哪步具体动作、带来什么变化」',
+  },
+];
+
+// Synonym-cycling groups adapted from lieflat-less-ai-tone + PPT architecture buzzwords.
+const SLIDE_SYN_GROUPS: ReadonlyArray<readonly string[]> = [
+  ['使用', '采用', '运用', '利用', '借助'],
+  ['方法', '方式', '途径', '路径', '做法'],
+  ['提升', '提高', '增强', '强化', '优化'],
+  ['显示', '表明', '揭示', '反映', '说明'],
+  ['重要', '关键', '核心', '至关重要'],
+  ['问题', '难题', '挑战', '困境', '痛点'],
+  ['帮助', '协助', '助力', '支持'],
+];
+
+const PPT_ARCH_SYN_GROUP: readonly string[] = ['底座', '中枢', '引擎', '基座', '范式'];
+
+const STRUCTURAL_LAYOUTS = new Set(['cover', 'toc', 'chapter', 'closing']);
+const TABLE_LINE_RE = /^\s*\|/;
+const URL_RE = /https?:\/\/\S+/g;
+const LEADING_BULLET_RE = /^\s*(?:[-*+•·▪▸]|\d+[.、)])\s*/;
+
+function extractHanzi(text: string): string {
+  return (text.match(/[\u4e00-\u9fff]/g) ?? []).join('');
+}
+
+function hanziBigrams(hanzi: string): Set<string> {
+  const out = new Set<string>();
+  for (let i = 0; i < hanzi.length - 1; i += 1) {
+    out.add(hanzi.slice(i, i + 2));
+  }
+  return out;
+}
+
+function cleanSnippet(raw: string, maxLen = 42): string {
+  const oneLine = raw.replace(/\s+/g, ' ').trim();
+  return oneLine.length > maxLen ? `${oneLine.slice(0, maxLen)}…` : oneLine;
+}
+
+const SHORT_BULLET_ANCHOR_RE = /^(?:问题|原因|建议|重点|结论|总结|小结|核心|关键|答案|本质)[：:]$/;
+
+function isLineEndingColon(text: string, matchEndIndex: number): boolean {
+  // X-level rule from lieflat-less-ai-tone: empty-lead-in colon directly introducing a list ("如下:\n- ...") is NOT AI-specific.
+  const rest = text.slice(matchEndIndex);
+  return /^\s*(?:\n|$)/.test(rest);
+}
+
+function isBulletShortAnchorColon(text: string, matchStartIndex: number, matchedText: string): boolean {
+  if (!SHORT_BULLET_ANCHOR_RE.test(matchedText)) return false;
+  const lineStart = text.lastIndexOf('\n', matchStartIndex - 1) + 1;
+  const beforeOnLine = text.slice(lineStart, matchStartIndex);
+  // Allow optional list marker ("- ", "1. ") and bold opening ("**") right before a 2-char anchor label.
+  return /^\s*(?:[-*+•·▪▸]|\d+[.、)])?\s*(?:\*\*)?$/.test(beforeOnLine);
+}
+
+function scanFieldWithRegex(
+  text: string,
+  slideNumber: number | null,
+  field: OutlineCopyIssue['field'],
+  issues: OutlineCopyIssue[],
+): void {
+  if (!text.trim()) return;
+  const sanitized = text.replace(URL_RE, '');
+  const lines = sanitized.split('\n');
+
+  for (const rule of REGEX_RULES) {
+    if (rule.ruleId === 'dense_enum') {
+      // Skip markdown table rows for dense enumeration checks.
+      for (const line of lines) {
+        if (TABLE_LINE_RE.test(line)) continue;
+        rule.pattern.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = rule.pattern.exec(line)) !== null) {
+          issues.push({
+            level: rule.level,
+            ruleId: rule.ruleId,
+            ruleName: rule.ruleName,
+            slideNumber,
+            field,
+            excerpt: cleanSnippet(m[0]),
+            suggestion: rule.suggestion,
+          });
+          if (m.index === rule.pattern.lastIndex) rule.pattern.lastIndex += 1;
+        }
+      }
+      continue;
+    }
+
+    rule.pattern.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = rule.pattern.exec(sanitized)) !== null) {
+      // Respect X-level boundary (list lead-in colon) and exempt valid 2-char bullet anchor labels ("- 问题：...", "- 原因：...").
+      if (
+        rule.ruleId === 'prompt_colon' &&
+        (isLineEndingColon(sanitized, m.index + m[0].length) ||
+          (field === 'pointsMarkdown' && isBulletShortAnchorColon(sanitized, m.index, m[0])))
+      ) {
+        if (m.index === rule.pattern.lastIndex) rule.pattern.lastIndex += 1;
+        continue;
+      }
+      const ctxStart = Math.max(0, m.index - 6);
+      const ctxEnd = Math.min(sanitized.length, m.index + m[0].length + 14);
+      issues.push({
+        level: rule.level,
+        ruleId: rule.ruleId,
+        ruleName: rule.ruleName,
+        slideNumber,
+        field,
+        excerpt: cleanSnippet(sanitized.slice(ctxStart, ctxEnd)),
+        suggestion: rule.suggestion,
+      });
+      if (m.index === rule.pattern.lastIndex) rule.pattern.lastIndex += 1;
+    }
+  }
+}
+
+function checkTitleConclusionDup(slide: StudioOutlineSlide, slideNumber: number, issues: OutlineCopyIssue[]): void {
+  if (STRUCTURAL_LAYOUTS.has((slide.layoutId || '').trim().toLowerCase())) return;
+  const titleHan = extractHanzi(slide.title || '');
+  const concHan = extractHanzi(slide.conclusion || '');
+  if (titleHan.length < 6 || concHan.length < 6) return;
+
+  const titleBi = hanziBigrams(titleHan);
+  const concBi = hanziBigrams(concHan);
+  if (titleBi.size === 0 || concBi.size === 0) return;
+
+  let shared = 0;
+  for (const bg of titleBi) {
+    if (concBi.has(bg)) shared += 1;
+  }
+  const minSize = Math.min(titleBi.size, concBi.size);
+  const overlap = shared / minSize;
+  if (overlap >= 0.65) {
+    issues.push({
+      level: 'B',
+      ruleId: 'title_conclusion_dup',
+      ruleName: '标题与结论重复',
+      slideNumber,
+      field: 'conclusion',
+      excerpt: cleanSnippet(`${slide.title} / ${slide.conclusion}`, 46),
+      suggestion: '底部结论不要复述标题，改为讲完这页听众该带走的实话或引向下一页的过门句',
+    });
+  }
+}
+
+function bulletSkeletonSignature(line: string): string | null {
+  const cleaned = line
+    .replace(LEADING_BULLET_RE, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .trim();
+  if (cleaned.length < 12 || TABLE_LINE_RE.test(cleaned)) return null;
+
+  // Strip optional short anchor prefix ("锚点：正文") so we compare the body sentence skeleton.
+  const colonIdx = cleaned.search(/[：:]/);
+  const hasAnchor = colonIdx > 0 && colonIdx <= 10;
+  const body = hasAnchor ? cleaned.slice(colonIdx + 1).trim() : cleaned;
+  if (body.length < 10) return null;
+
+  // Only flag genuinely rigid AI template skeletons (never plain natural bullets that merely share a comma count).
+  if (/(?:通过|借助|依托|基于).{2,16}(?:实现|达成|助力|赋能|提升|构建|打造|保障)/.test(body)) {
+    return 'frame:via_achieve';
+  }
+  if (/(?:从|由).{2,10}(?:向|到|升级为|演进为|转向)/.test(body)) {
+    return 'frame:from_to';
+  }
+  if (/^以.{2,10}为.{2,10}/.test(body)) {
+    return 'frame:with_as';
+  }
+  if (/^(?:全面|深度|持续|精准|高效|智能|统一|全链路|全方位|端到端)[\u4e00-\u9fff]{2,6}/.test(body)) {
+    return 'frame:buzz_adv_verb';
+  }
+  // Identical repeated 2-char starter across all 3 bullet bodies ("支持… / 支持… / 支持…", "能够… / 能够… / 能够…")
+  const lead = body.match(/^(?:支持|能够|可以|帮助|助力|实现|提供|构建|打造|覆盖|满足|确保|有效)/)?.[0];
+  if (lead) {
+    return `lead:${lead}`;
+  }
+  return null;
+}
+
+function checkIsomorphicBullets(slide: StudioOutlineSlide, slideNumber: number, issues: OutlineCopyIssue[]): void {
+  if (STRUCTURAL_LAYOUTS.has((slide.layoutId || '').trim().toLowerCase())) return;
+  const raw = (slide.pointsMarkdown || '').replace(/\\r\\n|\\n/g, '\n');
+  const lines = raw
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !TABLE_LINE_RE.test(l));
+  if (lines.length < 3) return;
+
+  for (let i = 0; i <= lines.length - 3; i += 1) {
+    const s0 = bulletSkeletonSignature(lines[i]);
+    if (!s0) continue;
+    const s1 = bulletSkeletonSignature(lines[i + 1]);
+    const s2 = bulletSkeletonSignature(lines[i + 2]);
+    if (s1 === s0 && s2 === s0) {
+      issues.push({
+        level: 'B',
+        ruleId: 'isomorphic_bullets',
+        ruleName: '要点骨架三连同构',
+        slideNumber,
+        field: 'pointsMarkdown',
+        excerpt: cleanSnippet(`${lines[i]} ／ ${lines[i + 1]}`, 48),
+        suggestion: '连续 3 条要点复刻同一句法骨架，建议拆散其中 1～2 条（改为具体场景、数字或直白动作）',
+      });
+      return; // At most once per slide.
+    }
+  }
+}
+
+/**
+ * Pure TypeScript, millisecond-level outline copy auditor based on lieflat-less-ai-tone's
+ * empirically verified A/B rules + PPT speakability checks.
+ */
+export function auditOutlineCopy(outline: StudioOutline): OutlineCopyAuditResult {
+  const issues: OutlineCopyIssue[] = [];
+
+  scanFieldWithRegex(outline.positioning || '', null, 'positioning', issues);
+  scanFieldWithRegex(outline.coreBase || '', null, 'coreBase', issues);
+
+  let totalHan = extractHanzi(`${outline.positioning || ''}${outline.coreBase || ''}`).length;
+  let totalDashes = ((outline.positioning || '') + (outline.coreBase || '')).split('——').length - 1;
+  const archBuzzwordsFound = new Set<string>();
+  const activeSlides = (outline.slides ?? []).filter((s) => !s.skip);
+
+  for (let idx = 0; idx < outline.slides.length; idx += 1) {
+    const slide = outline.slides[idx];
+    if (slide.skip) continue;
+    const slideNumber = idx + 1;
+
+    scanFieldWithRegex(slide.title || '', slideNumber, 'title', issues);
+    scanFieldWithRegex(slide.conclusion || '', slideNumber, 'conclusion', issues);
+    scanFieldWithRegex(slide.pointsMarkdown || '', slideNumber, 'pointsMarkdown', issues);
+
+    checkTitleConclusionDup(slide, slideNumber, issues);
+    checkIsomorphicBullets(slide, slideNumber, issues);
+
+    const slideText = `${slide.title || ''}\n${slide.conclusion || ''}\n${slide.pointsMarkdown || ''}`;
+    totalHan += extractHanzi(slideText).length;
+    totalDashes += slideText.split('——').length - 1;
+
+    for (const w of PPT_ARCH_SYN_GROUP) {
+      if (slideText.includes(w)) archBuzzwordsFound.add(w);
+    }
+
+    // Intra-slide synonym cycling: >=3 distinct members of the same group on one slide.
+    for (const group of SLIDE_SYN_GROUPS) {
+      const hit = group.filter((w) => slideText.includes(w));
+      if (hit.length >= 3) {
+        issues.push({
+          level: 'B',
+          ruleId: 'synonym_cycling',
+          ruleName: '同义词轮换',
+          slideNumber,
+          field: 'slide',
+          excerpt: hit.join(' / '),
+          suggestion: `同一页反复换用近义词（${hit.join('、')}），统一锁定一个最平实的原词更顺嘴`,
+        });
+      }
+    }
+  }
+
+  // Whole-outline architecture buzzword cycling (底座 / 中枢 / 引擎 / 基座 / 范式).
+  if (archBuzzwordsFound.size >= 3 && activeSlides.length >= 3) {
+    const hitList = [...archBuzzwordsFound];
+    issues.push({
+      level: 'B',
+      ruleId: 'synonym_cycling',
+      ruleName: '架构词轮换',
+      slideNumber: null,
+      field: 'outline',
+      excerpt: hitList.join(' / '),
+      suggestion: `全篇轮换使用了 ${hitList.join('、')}，建议统一叫同一个产品/系统原名，少用抽象架构词`,
+    });
+  }
+
+  // Decorative em-dash density check (>2 per 1000 Hanzi and at least 3 occurrences).
+  const dashPerK = totalHan > 0 ? (totalDashes / totalHan) * 1000 : 0;
+  if (totalDashes >= 3 && dashPerK > 2.0) {
+    issues.push({
+      level: 'B',
+      ruleId: 'dash_overuse',
+      ruleName: '破折号偏密',
+      slideNumber: null,
+      field: 'outline',
+      excerpt: `全篇共 ${totalDashes} 处「——」（${dashPerK.toFixed(1)} 次/千字）`,
+      suggestion: '去掉悬置结论或装饰性破折号，直接写完整短句或用逗号/句号',
+    });
+  }
+
+  // Deduplicate identical (slideNumber, ruleId, excerpt) hits and sort A-level first.
+  const seen = new Set<string>();
+  const deduped: OutlineCopyIssue[] = [];
+  for (const item of issues) {
+    const key = `${item.slideNumber ?? 'global'}|${item.ruleId}|${item.excerpt}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(item);
+  }
+  deduped.sort((a, b) => {
+    if (a.level !== b.level) return a.level === 'A' ? -1 : 1;
+    return (a.slideNumber ?? 0) - (b.slideNumber ?? 0);
+  });
+
+  const highSignalCount = deduped.filter(
+    (i) => i.level === 'A' || i.ruleId === 'title_conclusion_dup' || i.ruleId === 'isomorphic_bullets',
+  ).length;
+  const needsFix = highSignalCount >= 2 || deduped.length >= 3;
+
+  return {
+    totalIssues: deduped.length,
+    highSignalCount,
+    needsFix,
+    issues: deduped,
+  };
+}
+
+/**
+ * Compact agent-facing audit payload attached to `write_outline` / `patch_outline`
+ * ONLY when `audit.needsFix` is true.
+ */
+export function formatOutlineCopyAuditForAgent(audit: OutlineCopyAuditResult, maxItems = 8): {
+  issueCount: number;
+  guidance: string;
+  hits: Array<{ where: string; rule: string; excerpt: string; fix: string }>;
+} {
+  const hits = audit.issues.slice(0, maxItems).map((item) => ({
+    where: item.slideNumber === null ? `全局(${item.field})` : `P${String(item.slideNumber).padStart(2, '0')}(${item.field})`,
+    rule: `${item.level}级·${item.ruleName}`,
+    excerpt: item.excerpt,
+    fix: item.suggestion,
+  }));
+  return {
+    issueCount: audit.totalIssues,
+    guidance:
+      '本地文案体检发现上述 AI 腔或重复结构。如你仍在分批追加大纲页，请先补齐全部页面，再统一调用 1 次 patch_outline 按「最小改动 + 信息守恒」修顺上述命中处（保留所有数字、限定词和有效信息）；如全部页面已写入，请现在调用 1 次 patch_outline 局部改顺后再呈现给用户（最多修 1 轮，勿反复重改）。',
+    hits,
+  };
+}
+
+export interface ScriptCopyAuditResult {
+  totalIssues: number;
+  highSignalCount: number;
+  needsFix: boolean;
+  issues: OutlineCopyIssue[];
+}
+
+function stripScriptMarkup(raw: string): string {
+  return raw
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/(?<![A-Za-z0-9:/])\s*\/\s*(?![A-Za-z0-9/])/g, ' ')
+    .replace(/\\r\\n|\\n/g, '\n')
+    .trim();
+}
+
+function checkProseIsomorphicSentences(plainScript: string, slideNumber: number | null, issues: OutlineCopyIssue[]): void {
+  const sents = plainScript
+    .split(/[。！？；\n]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 10);
+  if (sents.length < 3) return;
+  for (let i = 0; i <= sents.length - 3; i += 1) {
+    const s0 = bulletSkeletonSignature(sents[i]);
+    if (!s0) continue;
+    const s1 = bulletSkeletonSignature(sents[i + 1]);
+    const s2 = bulletSkeletonSignature(sents[i + 2]);
+    if (s1 === s0 && s2 === s0) {
+      issues.push({
+        level: 'B',
+        ruleId: 'isomorphic_bullets',
+        ruleName: '三句骨架同构',
+        slideNumber,
+        field: 'slide',
+        excerpt: cleanSnippet(`${sents[i]} ／ ${sents[i + 1]}`, 48),
+        suggestion: '连续 3 句复刻同一句法骨架，打散其中 1～2 句的语序或改成直接陈述',
+      });
+      return;
+    }
+  }
+}
+
+// Spoken-specific regex rules calibrated for oral scripts (reduces false positives on natural speech
+// while catching spoken AI broadcaster habits like comma prompt shells and mechanical transition glue).
+const SPOKEN_EXTRA_RULES: RegexRuleDef[] = [
+  {
+    level: 'A',
+    ruleId: 'comma_prompt_shell',
+    ruleName: '口播提示壳',
+    pattern: /(?:换句话说|简单来说|值得注意的是|需要强调的是|不难发现|更重要的是|不可否认的是|换个角度看)[，,]/g,
+    suggestion: '删掉播音提示壳，直接讲后面的核心事实或判断',
+  },
+  {
+    level: 'A',
+    ruleId: 'mechanical_glue',
+    ruleName: '机械过渡套话',
+    pattern:
+      /(?:这也解释了为什么|顺着这个逻辑(?:往下看|我们再看|来看)?|基于(?:前面|上述|以上)(?:讲的|提到的|分析)?[，,]?|看完(?:了)?[^，。！？\n]{1,10}[，,]?接下来我们(?:再)?看)/g,
+    suggestion: '换新话题直接切入画面或事实，不要用万能过渡套话硬粘连',
+  },
+  {
+    level: 'A',
+    ruleId: 'outline_label_leak',
+    ruleName: '大纲标签当台词念',
+    pattern:
+      /(?:(?:看|对照|来到|到了)(?:左边|右边|下面|上面|右侧|左侧)?第[一二三四\d]+(?:条|步|栏|项)\s*(?:原状|动作|变化|业务变化|落地动作|原业务卡点|痛点|方案|举措)|第[一二三四\d]+(?:条|步)\s*(?:原状|业务变化|落地动作|原业务卡点))/g,
+    suggestion: '删掉大纲结构标签与栏位报数，改用真实业务故事动线直讲（以前怎么卡住 → 接上后怎么做 → 现场有什么变化）',
+  },
+  {
+    level: 'A',
+    ruleId: 'cliche_closing',
+    ruleName: '谦敬误用套话',
+    pattern: /(?:感谢|谢谢)(?:各位|大家|诸位|领导|专家)?聆听/g,
+    suggestion: '「聆听」是听众对长辈/专家的谦敬词，汇报人自用不合语体，改为「今天就聊到这，谢谢大家，欢迎提问交流」',
+  },
+];
+
+// In spoken scripts, bare conversational nouns ("一个问题：上线要停机多久？") are natural;
+// only flag explicit declarative announcement shells with a colon.
+const SPOKEN_PROMPT_COLON_RE =
+  /(?:一句话(?:总结|说|概括)|简单说|说白了|核心(?:是|在于|观点)|关键(?:是|在于)|原因(?:如下|在于)|问题在于|答案是|本质(?:是|上)|具体(?:来说|如下|包括)|举例(?:来说)?|换句话说|也就是说|我的(?:观点|判断|结论)|总结|结论)[：:]/g;
+
+const RHETORICAL_QA_RE =
+  /(?:这背后的原因是|这意味着什么|那(?:我们)?是怎么做到的|那问题(?:就)?来了|为什么会这样|那怎么办)[^。！？\n]{0,8}[？?]/;
+
+const OPENER_BUCKET_PATTERNS: Array<{ key: string; label: string; re: RegExp }> = [
+  { key: 'dajiakan', label: '「大家看…」', re: /^(?:好[，,]?\s*)?(?:那\s*)?大家(?:先|再)?看/ },
+  { key: 'jiexialai', label: '「接下来我们看…」', re: /^(?:好[，,]?\s*)?接下来(?:我们|咱们)(?:再|一起)?看/ },
+  { key: 'zheyiye', label: '「这一页我们看…」', re: /^(?:好[，,]?\s*)?这一页(?:我们|咱们)/ },
+  { key: 'zailaikan', label: '「再来看…」', re: /^(?:好[，,]?\s*)?(?:我们|咱们)?再(?:来)?看/ },
+  { key: 'xiamian', label: '「下面我们看…」', re: /^(?:好[，,]?\s*)?下面(?:我们|咱们)/ },
+];
+
+// End-of-slide "MC trailer" patterns ("我们看下一页 / 我们往下看 / 最后看大家最关心的…")
+const SLIDE_END_TRAILER_RE =
+  /(?:(?:我们|咱们)(?:再|一起|往下)?看(?:下一页|下页|下面|一个|整套|大家|怎么|看)|看下一页|我们往下看|接下来(?:我们|咱们)(?:再|一起)?看|下面(?:我们|咱们)(?:再|一起)?看|最后(?:我们|咱们)?(?:再)?看[^。！？\n]{0,18}|最后用一句话收个尾)/;
+
+const GUIDED_TOUR_CUE_RE = /顺着(?:画面|右边|左边|下面|上面|右侧|左侧|这)/;
+
+function isListTourSlide(plain: string): boolean {
+  const has1 = /第一(?!季度|期|代|版|年|月|周|天|时间|名)/.test(plain);
+  const has2 = /第二(?!季度|期|代|版|年|月|周|天|名)/.test(plain);
+  const has3 = /第三(?!季度|期|代|版|年|月|周|天|名)/.test(plain);
+  if (has1 && has2 && has3) return true;
+  if (GUIDED_TOUR_CUE_RE.test(plain) && has1 && has2) return true;
+  return false;
+}
+
+function lastSpokenSentence(plain: string): string {
+  const parts = plain
+    .split(/[。！？!?\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parts[parts.length - 1] || '';
+}
+
+function scanSpokenFieldWithRegex(
+  text: string,
+  slideNumber: number | null,
+  field: OutlineCopyIssue['field'],
+  issues: OutlineCopyIssue[],
+): void {
+  if (!text.trim()) return;
+  const sanitized = text.replace(URL_RE, '');
+  const lines = sanitized.split('\n');
+
+  const spokenRules: RegexRuleDef[] = [
+    ...REGEX_RULES.map((r) => {
+      if (r.ruleId === 'when_clause') {
+        // In natural speech, a single "当…时，" is often smooth; downgrade to B-level so 1 hit alone won't trigger LLM polish.
+        return { ...r, level: 'B' as const };
+      }
+      if (r.ruleId === 'prompt_colon') {
+        return { ...r, pattern: SPOKEN_PROMPT_COLON_RE };
+      }
+      return r;
+    }),
+    ...SPOKEN_EXTRA_RULES,
+  ];
+
+  for (const rule of spokenRules) {
+    if (rule.ruleId === 'dense_enum') {
+      for (const line of lines) {
+        if (TABLE_LINE_RE.test(line)) continue;
+        rule.pattern.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = rule.pattern.exec(line)) !== null) {
+          issues.push({
+            level: rule.level,
+            ruleId: rule.ruleId,
+            ruleName: rule.ruleName,
+            slideNumber,
+            field,
+            excerpt: cleanSnippet(m[0]),
+            suggestion: rule.suggestion,
+          });
+          if (m.index === rule.pattern.lastIndex) rule.pattern.lastIndex += 1;
+        }
+      }
+      continue;
+    }
+
+    rule.pattern.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = rule.pattern.exec(sanitized)) !== null) {
+      if (rule.ruleId === 'prompt_colon' && isLineEndingColon(sanitized, m.index + m[0].length)) {
+        if (m.index === rule.pattern.lastIndex) rule.pattern.lastIndex += 1;
+        continue;
+      }
+      const ctxStart = Math.max(0, m.index - 6);
+      const ctxEnd = Math.min(sanitized.length, m.index + m[0].length + 14);
+      issues.push({
+        level: rule.level,
+        ruleId: rule.ruleId,
+        ruleName: rule.ruleName,
+        slideNumber,
+        field,
+        excerpt: cleanSnippet(sanitized.slice(ctxStart, ctxEnd)),
+        suggestion: rule.suggestion,
+      });
+      if (m.index === rule.pattern.lastIndex) rule.pattern.lastIndex += 1;
+    }
+  }
+}
+
+/**
+ * 0ms deterministic AI-tone auditor for spoken PPT scripts (`verbatim.script`).
+ * Uses spoken-calibrated rules (`when_clause` as B-level, declarative-only `prompt_colon`,
+ * plus comma prompt shells and mechanical transition glue).
+ */
+export function auditScriptText(script: string, slideNumber: number | null = null): ScriptCopyAuditResult {
+  const plain = stripScriptMarkup(script || '');
+  if (!plain) {
+    return { totalIssues: 0, highSignalCount: 0, needsFix: false, issues: [] };
+  }
+
+  const issues: OutlineCopyIssue[] = [];
+  scanSpokenFieldWithRegex(plain, slideNumber, 'slide', issues);
+  checkProseIsomorphicSentences(plain, slideNumber, issues);
+
+  // Intra-slide synonym cycling (>=3 distinct synonyms on the same slide).
+  for (const group of SLIDE_SYN_GROUPS) {
+    const hit = group.filter((w) => plain.includes(w));
+    if (hit.length >= 3) {
+      issues.push({
+        level: 'B',
+        ruleId: 'synonym_cycling',
+        ruleName: '同义词轮换',
+        slideNumber,
+        field: 'slide',
+        excerpt: hit.join(' / '),
+        suggestion: `同页口播轮换近义词（${hit.join('、')}），统一用同一个最顺口的原词`,
+      });
+    }
+  }
+  const archHits = PPT_ARCH_SYN_GROUP.filter((w) => plain.includes(w));
+  if (archHits.length >= 3) {
+    issues.push({
+      level: 'B',
+      ruleId: 'synonym_cycling',
+      ruleName: '架构词轮换',
+      slideNumber,
+      field: 'slide',
+      excerpt: archHits.join(' / '),
+      suggestion: `同页轮换抽象架构词（${archHits.join('、')}），直接叫系统原名更顺嘴`,
+    });
+  }
+
+  // Spoken teleprompter scripts should avoid stacking em-dashes (>=2 on one slide).
+  const dashCount = plain.split('——').length - 1;
+  if (dashCount >= 2) {
+    issues.push({
+      level: 'B',
+      ruleId: 'dash_overuse',
+      ruleName: '口播破折号过多',
+      slideNumber,
+      field: 'slide',
+      excerpt: `本页出现 ${dashCount} 处「——」`,
+      suggestion: '口播稿用逗号、句号或自然换行断开，去掉装饰性破折号',
+    });
+  }
+
+  const seen = new Set<string>();
+  const deduped: OutlineCopyIssue[] = [];
+  for (const item of issues) {
+    const key = `${item.slideNumber ?? 's'}|${item.ruleId}|${item.excerpt}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(item);
+  }
+  deduped.sort((a, b) => (a.level === b.level ? 0 : a.level === 'A' ? -1 : 1));
+
+  const highSignalCount = deduped.filter((i) => i.level === 'A' || i.ruleId === 'isomorphic_bullets').length;
+  const needsFix = highSignalCount >= 1 || deduped.length >= 2;
+
+  return {
+    totalIssues: deduped.length,
+    highSignalCount,
+    needsFix,
+    issues: deduped,
+  };
+}
+
+/**
+ * 0ms deterministic AI-tone auditor for cue card `guidance` (`headline` / `flow` / `transition`).
+ */
+export function auditGuidanceCard(
+  guidance: { headline?: string; flow?: string[]; transition?: string } | null | undefined,
+  slideNumber: number | null = null,
+): ScriptCopyAuditResult {
+  if (!guidance) return { totalIssues: 0, highSignalCount: 0, needsFix: false, issues: [] };
+  const parts = [
+    (guidance.headline || '').trim(),
+    ...(Array.isArray(guidance.flow) ? guidance.flow.map((f) => String(f || '').trim()) : []),
+    (guidance.transition || '').trim(),
+  ].filter(Boolean);
+  if (parts.length === 0) return { totalIssues: 0, highSignalCount: 0, needsFix: false, issues: [] };
+
+  const issues: OutlineCopyIssue[] = [];
+  for (const part of parts) {
+    scanSpokenFieldWithRegex(part, slideNumber, 'guidance', issues);
+  }
+
+  const seen = new Set<string>();
+  const deduped: OutlineCopyIssue[] = [];
+  for (const item of issues) {
+    const key = `${item.slideNumber ?? 'g'}|${item.ruleId}|${item.excerpt}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(item);
+  }
+  deduped.sort((a, b) => (a.level === b.level ? 0 : a.level === 'A' ? -1 : 1));
+  const highSignalCount = deduped.filter((i) => i.level === 'A' || i.ruleId === 'hollow_slogan').length;
+  return {
+    totalIssues: deduped.length,
+    highSignalCount,
+    needsFix: highSignalCount >= 1 || deduped.length >= 2,
+    issues: deduped,
+  };
+}
+
+/**
+ * Cross-slide deck-level spoken pattern auditor:
+ * - Self-Q&A broadcaster overuse (>=3 slides using rhetorical self-questions)
+ * - Repeated identical opening starter across >=4 slides (or 3 consecutive slides)
+ */
+export function auditDeckSpokenPatterns(
+  entries: Array<{ slideNumber: number; script: string }>,
+): Map<number, OutlineCopyIssue[]> {
+  const bySlide = new Map<number, OutlineCopyIssue[]>();
+  const push = (slideNumber: number, issue: OutlineCopyIssue) => {
+    const list = bySlide.get(slideNumber);
+    if (list) list.push(issue);
+    else bySlide.set(slideNumber, [issue]);
+  };
+
+  const qaMatches: Array<{ slideNumber: number; excerpt: string }> = [];
+  const openerBuckets = new Map<string, { label: string; slides: number[] }>();
+  const slideOpenerSeq: Array<{ slideNumber: number; key: string; label: string }> = [];
+  const trailerMatches: Array<{ slideNumber: number; excerpt: string }> = [];
+  const listTourSlides: number[] = [];
+
+  for (const entry of entries) {
+    const plain = stripScriptMarkup(entry.script || '');
+    if (!plain) continue;
+
+    const qa = plain.match(RHETORICAL_QA_RE);
+    if (qa) {
+      qaMatches.push({ slideNumber: entry.slideNumber, excerpt: cleanSnippet(qa[0], 24) });
+    }
+
+    const lastSent = lastSpokenSentence(plain);
+    if (lastSent && SLIDE_END_TRAILER_RE.test(lastSent)) {
+      trailerMatches.push({ slideNumber: entry.slideNumber, excerpt: cleanSnippet(lastSent, 28) });
+    }
+
+    if (isListTourSlide(plain)) {
+      listTourSlides.push(entry.slideNumber);
+    }
+
+    const firstLine = plain.split('\n')[0]?.trim() || '';
+    for (const pat of OPENER_BUCKET_PATTERNS) {
+      if (pat.re.test(firstLine)) {
+        const bucket = openerBuckets.get(pat.key) ?? { label: pat.label, slides: [] };
+        bucket.slides.push(entry.slideNumber);
+        openerBuckets.set(pat.key, bucket);
+        slideOpenerSeq.push({ slideNumber: entry.slideNumber, key: pat.key, label: pat.label });
+        break;
+      }
+    }
+  }
+
+  // Flag from the 3rd rhetorical self-Q&A slide onward (1-2 uses across a deck can be natural).
+  if (qaMatches.length >= 3) {
+    for (const item of qaMatches.slice(2)) {
+      push(item.slideNumber, {
+        level: 'B',
+        ruleId: 'rhetorical_qa_overuse',
+        ruleName: '自问自答套路偏多',
+        slideNumber: item.slideNumber,
+        field: 'slide',
+        excerpt: item.excerpt,
+        suggestion: `全篇已有 ${qaMatches.length} 页使用自问自答转折，这一页改为直接陈述画面或结论`,
+      });
+    }
+  }
+
+  // Flag opener buckets repeated on >=4 slides (flag from the 4th occurrence onward).
+  const flaggedOpenerSlides = new Set<number>();
+  for (const bucket of openerBuckets.values()) {
+    if (bucket.slides.length >= 4) {
+      for (const sn of bucket.slides.slice(3)) {
+        flaggedOpenerSlides.add(sn);
+        push(sn, {
+          level: 'B',
+          ruleId: 'repeated_opener',
+          ruleName: '跨页起手式雷同',
+          slideNumber: sn,
+          field: 'slide',
+          excerpt: `全篇 ${bucket.slides.length} 页以${bucket.label}开头`,
+          suggestion: `换一种开场切入方式（直接抛结论、数字或事实），避免多页重复${bucket.label}`,
+        });
+      }
+    }
+  }
+
+  // Also flag 3 consecutive slides starting with the exact same opener bucket.
+  for (let i = 2; i < slideOpenerSeq.length; i += 1) {
+    const a = slideOpenerSeq[i - 2];
+    const b = slideOpenerSeq[i - 1];
+    const c = slideOpenerSeq[i];
+    if (a.key === b.key && b.key === c.key && c.slideNumber === b.slideNumber + 1 && b.slideNumber === a.slideNumber + 1) {
+      if (!flaggedOpenerSlides.has(c.slideNumber)) {
+        flaggedOpenerSlides.add(c.slideNumber);
+        push(c.slideNumber, {
+          level: 'B',
+          ruleId: 'repeated_opener',
+          ruleName: '连续三页起手式雷同',
+          slideNumber: c.slideNumber,
+          field: 'slide',
+          excerpt: `P${String(a.slideNumber).padStart(2, '0')}～P${String(c.slideNumber).padStart(2, '0')} 连续以${c.label}开头`,
+          suggestion: `打破连续三页相同的${c.label}开头，改为直接陈述结论或切入新话题`,
+        });
+      }
+    }
+  }
+
+  // Flag from the 3rd end-of-slide MC trailer onward (at most 2 across a deck is natural; most slides should end cleanly on their punchline).
+  if (trailerMatches.length >= 3) {
+    for (const item of trailerMatches.slice(2)) {
+      push(item.slideNumber, {
+        level: 'B',
+        ruleId: 'trailer_overuse',
+        ruleName: '页尾报幕过密',
+        slideNumber: item.slideNumber,
+        field: 'slide',
+        excerpt: item.excerpt,
+        suggestion: `全篇已有 ${trailerMatches.length} 页末尾使用报幕预告句，这一页删掉页尾预告，在上一句结论落地处直接干脆收住`,
+      });
+    }
+  }
+
+  // Flag excessive "guided list tour" slides (>=4 total or 3+ consecutive slides counting 第一/第二/第三).
+  const flaggedTourSlides = new Set<number>();
+  if (listTourSlides.length >= 4) {
+    for (const sn of listTourSlides.slice(3)) {
+      flaggedTourSlides.add(sn);
+      push(sn, {
+        level: 'B',
+        ruleId: 'list_tour_overuse',
+        ruleName: '连续报数导览疲劳',
+        slideNumber: sn,
+        field: 'slide',
+        excerpt: `全篇 ${listTourSlides.length} 页均用「第一/第二/第三」报数导览`,
+        suggestion: '打破报数导览疲劳，这一页改用因果叙述、旧vs新对比或真实业务故事动线直讲，不再报序号',
+      });
+    }
+  }
+  for (let i = 2; i < listTourSlides.length; i += 1) {
+    const a = listTourSlides[i - 2];
+    const b = listTourSlides[i - 1];
+    const c = listTourSlides[i];
+    if (b === a + 1 && c === b + 1 && !flaggedTourSlides.has(c)) {
+      flaggedTourSlides.add(c);
+      push(c, {
+        level: 'B',
+        ruleId: 'list_tour_overuse',
+        ruleName: '连续三页报数导览',
+        slideNumber: c,
+        field: 'slide',
+        excerpt: `P${String(a).padStart(2, '0')}～P${String(c).padStart(2, '0')} 连续用「第一/第二/第三」报数`,
+        suggestion: '打破连续三页报数节奏，这一页改为因果递进或故事动线直讲',
+      });
+    }
+  }
+
+  return bySlide;
+}
+
+export function formatScriptCopyAuditForAgent(issues: OutlineCopyIssue[], maxItems = 6): {
+  issueCount: number;
+  guidance: string;
+  hits: Array<{ where: string; rule: string; excerpt: string; fix: string }>;
+} {
+  const hits = issues.slice(0, maxItems).map((item) => ({
+    where: item.slideNumber === null ? '当前页' : `P${String(item.slideNumber).padStart(2, '0')}`,
+    rule: `${item.level}级·${item.ruleName}`,
+    excerpt: item.excerpt,
+    fix: item.suggestion,
+  }));
+  return {
+    issueCount: issues.length,
+    guidance:
+      '本地口播体检发现上述 AI 书面腔或句法套路。请立即调用 1 次 edit_slide_scripts 按「最小改动 + 信息守恒」仅修顺上述命中处（完整保留真实数字、专有名词与限定词，最多修 1 轮，勿顺手重改无问题句子）。',
+    hits,
+  };
+}

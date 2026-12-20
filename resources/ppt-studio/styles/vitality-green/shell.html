@@ -1,0 +1,42 @@
+<section data-layout="standard-content" style="width:1920px;height:1080px;background:#FFFFFF;color:#22252A;font-family:'PingFang SC','Noto Sans SC','Microsoft YaHei',sans-serif;box-sizing:border-box;display:flex;flex-direction:column;padding:48px 80px 36px 80px;position:relative;overflow:hidden;">
+  <!-- 顶部页眉区：左侧生机绿圆点+竖线+章节眉标与超粗主标题，右侧品牌徽记 -->
+  <header style="display:flex;align-items:flex-start;justify-content:space-between;gap:36px;padding-bottom:24px;border-bottom:1.5px solid #D8DCE2;flex-shrink:0;">
+    <div style="display:flex;align-items:flex-start;gap:24px;flex:1;min-width:0;">
+      <div style="display:flex;align-items:center;gap:14px;padding-top:6px;flex-shrink:0;">
+        <span style="width:28px;height:28px;border-radius:50%;background:#76BC21;display:inline-block;"></span>
+        <span style="width:2px;height:68px;background:#8C939C;display:inline-block;"></span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;min-width:0;">
+        <div style="font-family:Georgia,'Songti SC','Noto Serif SC',serif;font-style:italic;font-size:20px;line-height:1.25;color:#2896C8;font-weight:600;letter-spacing:0.02em;">{{CHAPTER}}</div>
+        <h1 style="margin:0;font-size:40px;line-height:1.18;font-weight:900;color:#0D0E10;letter-spacing:-0.02em;">{{TITLE}}</h1>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;padding-top:10px;flex-shrink:0;">
+      <span data-studio-role="brand-name" style="font-size:22px;font-weight:900;color:#0D0E10;letter-spacing:-0.01em;">{{BRAND}}</span>
+      <span data-studio-role="brand-logo" style="width:10px;height:10px;border-radius:50%;background:#76BC21;display:inline-block;margin-top:6px;"></span>
+    </div>
+  </header>
+
+  <!-- 核心内容工作区 -->
+  <main style="flex:1;min-height:0;display:flex;flex-direction:column;padding:28px 0 22px 0;overflow:hidden;">
+    <!-- CONTENT_AREA -->
+  </main>
+
+  <!-- 底部核心结论条：浅冷灰细框 + 生机绿实心圆点锚点（严禁前端左粗竖条） -->
+  <div data-studio-role="conclusion-bar" style="flex-shrink:0;background:#F4F5F6;border:1px solid #E2E6EC;padding:14px 24px;display:flex;align-items:center;gap:14px;margin-bottom:16px;">
+    <span style="width:10px;height:10px;border-radius:50%;background:#76BC21;display:inline-block;flex-shrink:0;"></span>
+    <span style="font-size:18px;font-weight:900;color:#0D0E10;white-space:nowrap;letter-spacing:0.04em;">核心结论</span>
+    <span style="width:1.5px;height:18px;background:#B8BEC6;flex-shrink:0;"></span>
+    <span style="font-size:20px;line-height:1.4;color:#22252A;font-weight:500;">{{CONCLUSION}}</span>
+  </div>
+
+  <!-- 极简页脚：左单一页码（page-fraction），右项目名 -->
+  <footer style="flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding-top:10px;border-top:1px solid #E5E7EB;font-size:18px;color:#5F6670;">
+    <div style="display:flex;align-items:center;">
+      <span data-studio-role="page-fraction" style="font-weight:700;color:#0D0E10;">{{PAGE_NUM}} / {{PAGE_TOTAL}}</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:18px;">
+      <span data-studio-role="project-name" style="color:#5F6670;font-weight:500;">{{PROJECT}}</span>
+    </div>
+  </footer>
+</section>

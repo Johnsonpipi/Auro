@@ -1,0 +1,1231 @@
+import { sleepAbortable } from './cli-runtime';
+import { generateJson, LlmError, Part } from './llm';
+import { activeCardModel, settingsView } from './settings';
+import type {
+  WikiChatCitation,
+  WikiChatMessage,
+  WikiChatScope,
+  WikiChatSuggestedQa,
+  WikiClusterProposalInput,
+  WikiClusterSuggestion,
+  WikiConflictItem,
+  WikiDetail,
+  WikiPageSlug,
+  WikiQaDraft,
+  WikiQaItem,
+  WikiSummary,
+} from './types';
+import {
+  detectSimilarQaItems,
+  isPlaceholderPage,
+  isSafeWikiId,
+  newItemId,
+  saveWikiPageHistorySnapshot,
+  STANCE_MAX_CHARS,
+  WIKI_PAGE_SPECS,
+} from './wiki-store';
+
+export type WikiLlmCaller = <T>(
+  systemPrompt: string,
+  parts: Part[],
+  responseSchema: object,
+  options?: { signal?: AbortSignal },
+) => Promise<T>;
+
+const RETRYABLE_WIKI_LLM_STATUS = new Set([408, 429, 500, 502, 503, 504, 529]);
+
+function isRetryableWikiLlmError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'AbortError') return false;
+  if ((err as { isIdleTimeout?: boolean }).isIdleTimeout) return true;
+  if (err instanceof LlmError) return RETRYABLE_WIKI_LLM_STATUS.has(err.status);
+  if (err instanceof TypeError) return true;
+  return /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|socket hang up|ERR_HTTP2|UND_ERR/i.test(
+    err.message || '',
+  );
+}
+
+const defaultLlmCaller: WikiLlmCaller = async <T>(
+  systemPrompt: string,
+  parts: Part[],
+  responseSchema: object,
+  options?: { signal?: AbortSignal },
+) => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await generateJson<T>(activeCardModel(), systemPrompt, parts, responseSchema, {
+        signal: options?.signal,
+      });
+    } catch (err) {
+      if (options?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+      if (!isRetryableWikiLlmError(err) || attempt >= 2) throw err;
+      const delayMs = 1500 * 2 ** attempt + Math.round(Math.random() * 400);
+      await sleepAbortable(delayMs, options?.signal);
+    }
+  }
+};
+
+const VALID_SLUGS = new Set<WikiPageSlug>(WIKI_PAGE_SPECS.map((p) => p.slug));
+
+function asTrimmedStr(value: unknown): string {
+  return typeof value === 'string'
+    ? value.trim()
+    : typeof value === 'number' && Number.isFinite(value)
+      ? String(value)
+      : '';
+}
+
+function asStrList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map(asTrimmedStr).filter(Boolean);
+}
+
+const INGEST_SYSTEM_PROMPT = `你是 Auro 项目知识库（LLM Wiki）的架构级知识编译器。
+你的任务是阅读一份新投喂的原始项目资料（或口述笔记），把其中真正有价值的事实、立场红线、关键指标、产品架构和竞品口径，增量合并到现有的 4 张结构化 Markdown 页面中。
+
+严格遵守以下四条编译铁律（简体中文）：
+1. **忠实原文、强制溯源**：严禁编造原文没有的数字、客户名或承诺。写入页面的每条核心事实、指标或红线末尾必须标注简短来源，格式统一为 \`[来源: <资料名>]\`。
+2. **常驻红线页精简（≤ 2500 字）**：\`stance-and-redlines\` 会在现场答辩时常驻缓存，必须高度浓缩——只写项目定位、核心差异化价值主张、绝不能现场口头松口的商务/安全/合规底线。
+3. **只输出需要改动的页面**：如果某页无需改动，不要放进 \`pageUpdates\`。输出页面时请给出该页融合新旧内容后的完整最新 Markdown（保留旧页面中仍然正确的事实，不要丢失原有来源标注）。
+4. **口径冲突显式挂起**：如果新资料中的关键数字、上线周期、准确率、定价模式或合规承诺与现有页面明显矛盾，**不要静默覆盖旧值**，保留旧页面该处原表述，并把矛盾项写入 \`conflicts\` 数组，等待用户裁决。`;
+
+const INGEST_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    summary: { type: 'STRING', description: '一句话总结本次编译提炼了什么，不超过 48 字' },
+    factCount: { type: 'INTEGER', description: '本次新增或强化的关键事实/口径条数' },
+    pageUpdates: {
+      type: 'ARRAY',
+      description: '需要更新的结构化页面列表（未改动的页面不要返回）',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          slug: {
+            type: 'STRING',
+            enum: ['stance-and-redlines', 'facts-and-metrics', 'product-and-tech', 'objections-and-comp'],
+          },
+          markdown: { type: 'STRING', description: '合并更新后的该页完整 Markdown 内容' },
+        },
+        required: ['slug', 'markdown'],
+      },
+    },
+    conflicts: {
+      type: 'ARRAY',
+      description: '新资料与现有页面存在明显矛盾的关键数字或口径列表；没有冲突返回空数组',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          pageSlug: {
+            type: 'STRING',
+            enum: ['stance-and-redlines', 'facts-and-metrics', 'product-and-tech', 'objections-and-comp'],
+          },
+          topic: { type: 'STRING', description: '冲突项简短标题（如「单校部署交付周期」），不超过 24 字' },
+          existingClaim: { type: 'STRING', description: '现有知识库里的旧口径，不超过 80 字' },
+          existingSource: { type: 'STRING', description: '旧口径来源文件名（若未知填「原知识库」）' },
+          incomingClaim: { type: 'STRING', description: '本次新资料里的新口径，不超过 80 字' },
+        },
+        required: ['pageSlug', 'topic', 'existingClaim', 'existingSource', 'incomingClaim'],
+      },
+    },
+  },
+  required: ['summary', 'factCount', 'pageUpdates', 'conflicts'],
+};
+
+interface IngestLlmOutput {
+  summary?: string;
+  factCount?: number;
+  pageUpdates?: Array<{ slug: WikiPageSlug; markdown: string }>;
+  conflicts?: Array<{
+    pageSlug: WikiPageSlug;
+    topic: string;
+    existingClaim: string;
+    existingSource: string;
+    incomingClaim: string;
+  }>;
+}
+
+const QA_CAPTURE_SYSTEM_PROMPT = `你是 Auro 项目知识库的「答辩真题编译器」。
+你会收到当前知识库里已有的真题列表（含 id、question、variants、lead、items）以及本次从现场答辩筛选出的新问答草稿列表（每条均带有从 1 开始的编号 \`draftIndex\`）。
+请对每一条新问答做出去重与融合决策，覆盖全部待入库草稿，不要遗漏：
+- 每条操作都必须准确填写 \`draftIndex\`（1 开始，对应「本次待入库问答」的序号）；若单条操作同时合并了多条语义相同的新草稿，可在 \`draftIndices\` 中列出全部涵盖的 1-based 序号。
+- 如果与已有某条真题语义高度相同（例如都在问“资料是否离校 / 本地部署”或都在问“LMS 接口改造成本”），输出 \`action: "merge"\` 并指定 \`targetId\`，将新问法放进 \`addedVariant\`，并给出融合后更精炼、更适合台上脱口而出的 \`lead\`（≤ 40 字）、\`items\`（2～3 条，每条 ≤ 32 字）和 \`note\`（≤ 28 字）。
+- 如果是全新的高频问题，输出 \`action: "create"\`，给出简洁分类 \`badge\`（≤ 8 字，如「数据安全」「架构部署」「商务底线」「产品价值」）、提炼后的标准 \`question\`（≤ 36 字）、\`lead\`、\`items\`、\`note\`。
+严格忠实原问答内容，不要编造数据。用简体中文。`;
+
+const QA_CAPTURE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    operations: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          draftIndex: { type: 'INTEGER', description: '对应的待入库问答序号（1 开始，必填）' },
+          draftIndices: {
+            type: 'ARRAY',
+            items: { type: 'INTEGER' },
+            description: '可选：当单条操作同时涵盖多条语义相同的新草稿时，列出全部 1-based 序号',
+          },
+          action: { type: 'STRING', enum: ['merge', 'create'] },
+          targetId: { type: 'STRING', description: 'action 为 merge 时必填已有真题的 id；create 时空字符串' },
+          badge: { type: 'STRING', description: '分类标签，不超过 8 字' },
+          question: { type: 'STRING', description: '标准提问表述，不超过 36 字' },
+          addedVariant: { type: 'STRING', description: 'action 为 merge 时可补充的新问法变体；无需则空字符串' },
+          lead: { type: 'STRING', description: '开口定调首句，直接可念，不超过 40 字' },
+          items: { type: 'ARRAY', items: { type: 'STRING' }, description: '2～3 条核心支撑论据，每条不超过 32 字' },
+          note: { type: 'STRING', description: '配合翻页或底线提醒，不超过 28 字；没有则空字符串' },
+        },
+        required: ['draftIndex', 'action', 'targetId', 'badge', 'question', 'addedVariant', 'lead', 'items', 'note'],
+      },
+    },
+  },
+  required: ['operations'],
+};
+
+interface QaCaptureLlmOutput {
+  operations?: Array<{
+    draftIndex?: number;
+    draftIndices?: number[];
+    action: 'merge' | 'create';
+    targetId: string;
+    badge: string;
+    question: string;
+    addedVariant: string;
+    lead: string;
+    items: string[];
+    note: string;
+  }>;
+}
+
+const CONFLICT_RESOLVE_PROMPT = `你是 Auro 项目知识库维护器。用户刚刚拍板采纳了一项新口径，请将下方指定 Markdown 页面中与旧口径对应的描述精准更新为新口径，并更新该处的 \`[来源: ...]\` 标注，其余内容保持原样不增删。直接返回完整更新后的 Markdown。`;
+
+const CONFLICT_RESOLVE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    markdown: { type: 'STRING', description: '更新口径后的完整 Markdown 页面' },
+  },
+  required: ['markdown'],
+};
+
+function currentPagesSnapshot(wiki: WikiDetail): string {
+  return wiki.pages
+    .map((p) => `### 页面 slug: ${p.slug}（${p.title}）\n${isPlaceholderPage(p.markdown) ? '（空页）' : p.markdown}`)
+    .join('\n\n---\n\n');
+}
+
+function clampStance(slug: WikiPageSlug, markdown: string): string {
+  const trimmed = markdown.trim();
+  if (slug !== 'stance-and-redlines' || trimmed.length <= STANCE_MAX_CHARS) return trimmed;
+  return `${trimmed.slice(0, STANCE_MAX_CHARS - 24).trimEnd()}\n\n…（已按常驻缓存上限精简）`;
+}
+
+export interface IngestCompileResult {
+  summary: string;
+  factCount: number;
+  updatedSlugs: WikiPageSlug[];
+  newConflicts: WikiConflictItem[];
+  truncated?: boolean;
+  warnings?: string[];
+}
+
+const MAX_INGEST_SOURCE_CHARS = 28_000;
+const SHRINKAGE_MIN_EXISTING_CHARS = 120;
+const SHRINKAGE_MIN_RETENTION_RATIO = 0.6;
+
+function normalizeSourceCitationToken(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^[\s《「『"'“‘]+/, '')
+    .replace(/[\s》」』"'”’]+$/, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function extractSourceCitations(markdown: string): Set<string> {
+  const out = new Set<string>();
+  const re = /\[来源[:：]\s*([^\]]+?)\s*\]/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(markdown)) !== null) {
+    const body = match[1];
+    if (!body) continue;
+    for (const part of body.split(/[,，、;；/|]+/)) {
+      const label = normalizeSourceCitationToken(part);
+      if (label) out.add(label);
+    }
+  }
+  return out;
+}
+
+export async function compileSourceIntoWiki(
+  wiki: WikiDetail,
+  sourceName: string,
+  rawText: string,
+  callLlm?: WikiLlmCaller,
+  options?: { signal?: AbortSignal },
+): Promise<IngestCompileResult> {
+  const trimmedText = rawText.trim();
+  if (!trimmedText) {
+    return { summary: '资料为空，未产生更新', factCount: 0, updatedSlugs: [], newConflicts: [] };
+  }
+
+  const canCallLlm = Boolean(callLlm || settingsView().apiKeySource !== 'none');
+  if (!canCallLlm) {
+    // Graceful offline fallback: append cleanly to facts-and-metrics so user never loses material.
+    const page = wiki.pages.find((p) => p.slug === 'facts-and-metrics');
+    if (page) {
+      if (isSafeWikiId(wiki.id) && !isPlaceholderPage(page.markdown)) {
+        await saveWikiPageHistorySnapshot(wiki.id, page.slug, page.markdown).catch(() => {});
+      }
+      const base = isPlaceholderPage(page.markdown) ? `# ${page.title}\n` : page.markdown.trimEnd();
+      const excerpt = trimmedText.slice(0, 1200);
+      page.markdown = `${base}\n\n## ${sourceName}\n${excerpt}\n\n[来源: ${sourceName}]\n`;
+    }
+    return {
+      summary: `未配置模型 Key，已将《${sourceName}》原文摘录归档至核心数据页`,
+      factCount: 1,
+      updatedSlugs: ['facts-and-metrics'],
+      newConflicts: [],
+    };
+  }
+
+  const llm = callLlm ?? defaultLlmCaller;
+  // Cap very large documents cleanly while preserving head + tail (summaries often live at both ends).
+  const truncated = trimmedText.length > MAX_INGEST_SOURCE_CHARS;
+  const warnings: string[] = [];
+  if (truncated) {
+    const omitted = Math.max(0, trimmedText.length - 27_000);
+    warnings.push(
+      `《${sourceName}》共 ${trimmedText.length} 字，超过单次编译上限（${MAX_INGEST_SOURCE_CHARS} 字），已保留首尾核心内容并省略中间约 ${omitted} 字`,
+    );
+  }
+  const docBody = truncated
+    ? `${trimmedText.slice(0, 20_000)}\n\n…（中间过长内容已省略）…\n\n${trimmedText.slice(-7_000)}`
+    : trimmedText;
+
+  const userPrompt = `## 当前项目知识库：${wiki.name}
+${wiki.description ? `简介：${wiki.description}\n` : ''}
+## 现有结构化页面
+${currentPagesSnapshot(wiki)}
+
+## 本次新投喂资料：《${sourceName}》（${trimmedText.length} 字）
+${docBody}`;
+
+  const out = await llm<IngestLlmOutput>(
+    INGEST_SYSTEM_PROMPT,
+    [{ text: userPrompt }],
+    INGEST_SCHEMA,
+    { signal: options?.signal },
+  );
+  const safeOut = out && typeof out === 'object' && !Array.isArray(out) ? out : {};
+
+  // Stage all validated updates & conflicts first so a malformed or destructive LLM payload cannot leave partial mutations.
+  const stagedPages: Array<{ slug: WikiPageSlug; rawMarkdown: string; markdown: string }> = [];
+  const rawUpdates = Array.isArray(safeOut.pageUpdates) ? safeOut.pageUpdates : [];
+  for (const upd of rawUpdates) {
+    if (!upd || typeof upd !== 'object') continue;
+    const slug = (typeof upd.slug === 'string' ? upd.slug.trim() : '') as WikiPageSlug;
+    const markdown = typeof upd.markdown === 'string' ? upd.markdown.trim() : '';
+    if (!VALID_SLUGS.has(slug) || !markdown) continue;
+    stagedPages.push({ slug, rawMarkdown: markdown, markdown: clampStance(slug, markdown) });
+  }
+
+  // Shrinkage & citation-loss guard: reject destructive LLM overwrites before mutating any wiki page.
+  // Citation preservation is checked against the unclamped LLM output (`rawMarkdown`) so that
+  // `clampStance` tail truncation never triggers false-positive "missing citation" errors.
+  for (const upd of stagedPages) {
+    const existingPage = wiki.pages.find((p) => p.slug === upd.slug);
+    if (!existingPage || isPlaceholderPage(existingPage.markdown)) continue;
+    const prevTrim = existingPage.markdown.trim();
+    const nextTrim = upd.markdown.trim();
+    if (
+      prevTrim.length >= SHRINKAGE_MIN_EXISTING_CHARS &&
+      nextTrim.length < Math.floor(prevTrim.length * SHRINKAGE_MIN_RETENTION_RATIO)
+    ) {
+      throw new Error(
+        `编译结果疑似误删已有内容（页面「${existingPage.title}」从 ${prevTrim.length} 字骤降至 ${nextTrim.length} 字），已拒绝覆盖以保护现有知识库`,
+      );
+    }
+    const nearStanceCap = upd.slug === 'stance-and-redlines' && prevTrim.length >= STANCE_MAX_CHARS - 200;
+    if (!nearStanceCap) {
+      const prevCitations = extractSourceCitations(prevTrim);
+      if (prevCitations.size > 0) {
+        const nextCitations = extractSourceCitations(upd.rawMarkdown);
+        const lostCitations = [...prevCitations].filter((c) => !nextCitations.has(c));
+        if (lostCitations.length > 0) {
+          throw new Error(
+            `编译结果遗漏了页面「${existingPage.title}」已有来源标注（${lostCitations.slice(0, 3).join('、')}），已拒绝覆盖以保护现有知识库`,
+          );
+        }
+      }
+    }
+  }
+
+  const now = new Date().toISOString();
+  const stagedConflicts: WikiConflictItem[] = [];
+  const rawConflicts = Array.isArray(safeOut.conflicts) ? safeOut.conflicts : [];
+  for (const c of rawConflicts) {
+    if (!c || typeof c !== 'object') continue;
+    const pageSlug = (typeof c.pageSlug === 'string' ? c.pageSlug.trim() : '') as WikiPageSlug;
+    const topic = asTrimmedStr(c.topic);
+    const incomingClaim = asTrimmedStr(c.incomingClaim);
+    if (!VALID_SLUGS.has(pageSlug) || !topic || !incomingClaim) continue;
+    // Skip duplicate conflict topics already pending (either in wiki or earlier in this batch)
+    const exists =
+      wiki.conflicts.some((x) => x.pageSlug === pageSlug && x.topic.trim() === topic) ||
+      stagedConflicts.some((x) => x.pageSlug === pageSlug && x.topic === topic);
+    if (exists) continue;
+    stagedConflicts.push({
+      id: newItemId('cf'),
+      pageSlug,
+      topic: topic.slice(0, 32),
+      existingClaim: asTrimmedStr(c.existingClaim).slice(0, 120),
+      existingSource: (asTrimmedStr(c.existingSource) || '原知识库').slice(0, 48),
+      incomingClaim: incomingClaim.slice(0, 120),
+      incomingSource: sourceName.slice(0, 48),
+      createdAt: now,
+    });
+  }
+
+  const updatedSlugs: WikiPageSlug[] = [];
+  for (const upd of stagedPages) {
+    const page = wiki.pages.find((p) => p.slug === upd.slug);
+    if (!page) continue;
+    if (isSafeWikiId(wiki.id) && !isPlaceholderPage(page.markdown) && page.markdown.trim() !== upd.markdown.trim()) {
+      await saveWikiPageHistorySnapshot(wiki.id, page.slug, page.markdown).catch(() => {});
+    }
+    page.markdown = upd.markdown;
+    updatedSlugs.push(upd.slug);
+  }
+  for (const item of stagedConflicts) {
+    wiki.conflicts.unshift(item);
+  }
+
+  const summaryStr = asTrimmedStr(safeOut.summary);
+  const rawFactCount = Number(safeOut.factCount);
+  const baseSummary =
+    summaryStr ||
+    (updatedSlugs.length > 0
+      ? `已将《${sourceName}》编译进 ${updatedSlugs.length} 张知识页`
+      : `已审阅《${sourceName}》，无新增事实需更新`);
+  return {
+    summary: truncated ? `${baseSummary}（原文超 ${MAX_INGEST_SOURCE_CHARS} 字，已截取首尾编译）` : baseSummary,
+    factCount: Number.isFinite(rawFactCount) && rawFactCount > 0 ? Math.round(rawFactCount) : updatedSlugs.length,
+    updatedSlugs,
+    newConflicts: stagedConflicts,
+    ...(truncated ? { truncated: true } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
+}
+
+export type WikiQaCaptureDraft = WikiQaDraft & {
+  sourceId?: string;
+};
+
+export interface QaCaptureResult {
+  created: number;
+  merged: number;
+  items: WikiQaItem[];
+  appliedDraftIds: string[];
+  appliedDraftIndices: number[];
+  skippedCount: number;
+}
+
+function normalizeQaQuestionKey(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+    .trim();
+}
+
+export async function captureQaDraftsIntoWiki(
+  wiki: WikiDetail,
+  drafts: WikiQaCaptureDraft[],
+  callLlm?: WikiLlmCaller,
+  options?: { signal?: AbortSignal },
+): Promise<QaCaptureResult> {
+  const validDrafts = drafts
+    .map((d, origIdx) => {
+      const question = d.question.trim();
+      const lead = d.lead.trim();
+      const items = d.items.map((x) => x.trim()).filter(Boolean).slice(0, 4);
+      const note = d.note?.trim() || undefined;
+      const badge = d.badge?.trim() || undefined;
+      const sourceId = typeof d.sourceId === 'string' && d.sourceId.trim() ? d.sourceId.trim() : undefined;
+      return {
+        ...d,
+        origIndex: origIdx + 1,
+        promptIndex: 0,
+        sourceId,
+        question,
+        normQuestion: normalizeQaQuestionKey(question),
+        lead: !lead && items.length === 0 ? note || '待补充标准回应方案' : lead,
+        items,
+        note,
+        badge,
+      };
+    })
+    .filter((d) => d.question.length > 0)
+    .map((d, idx) => ({ ...d, promptIndex: idx + 1 }));
+
+  if (validDrafts.length === 0) {
+    return {
+      created: 0,
+      merged: 0,
+      items: [],
+      appliedDraftIds: [],
+      appliedDraftIndices: [],
+      skippedCount: drafts.length,
+    };
+  }
+
+  const buildAppliedTracking = (appliedOrigIndices: Set<number>) => {
+    const appliedDraftIndices = [...appliedOrigIndices].sort((a, b) => a - b);
+    const appliedDraftIds: string[] = [];
+    const seenIds = new Set<string>();
+    for (const d of validDrafts) {
+      if (!appliedOrigIndices.has(d.origIndex) || !d.sourceId || seenIds.has(d.sourceId)) continue;
+      seenIds.add(d.sourceId);
+      appliedDraftIds.push(d.sourceId);
+    }
+    const skippedCount = Math.max(0, drafts.length - appliedOrigIndices.size);
+    return { appliedDraftIds, appliedDraftIndices, skippedCount };
+  };
+
+  const now = new Date().toISOString();
+  const canCallLlm = Boolean(callLlm || settingsView().apiKeySource !== 'none');
+
+  if (canCallLlm) {
+    try {
+      const llm = callLlm ?? defaultLlmCaller;
+      const existingList = wiki.qaItems
+        .map(
+          (q) =>
+            `- id: ${q.id} | badge: ${q.badge} | question: ${q.question}${q.variants.length ? ` | variants: ${q.variants.join(' / ')}` : ''} | lead: ${q.lead} | items: ${q.items.join('；')}`,
+        )
+        .join('\n');
+      const incomingList = validDrafts
+        .map(
+          (d) =>
+            `${d.promptIndex}. [draftIndex=${d.promptIndex}] 提问：${d.question}\n   开口定调：${d.lead || '（无）'}\n   支撑要点：${d.items.join('；') || '（无）'}${d.note ? `\n   提醒：${d.note}` : ''}${d.badge ? `\n   建议分类：${d.badge}` : ''}`,
+        )
+        .join('\n\n');
+
+      const out = await llm<QaCaptureLlmOutput>(
+        QA_CAPTURE_SYSTEM_PROMPT,
+        [
+          {
+            text: `## 项目知识库：${wiki.name}\n\n## 现有真题库（共 ${wiki.qaItems.length} 条）\n${existingList || '（暂无已有真题）'}\n\n## 本次待入库问答（共 ${validDrafts.length} 条）\n${incomingList}`,
+          },
+        ],
+        QA_CAPTURE_SCHEMA,
+        { signal: options?.signal },
+      );
+
+      if (out && typeof out === 'object' && Array.isArray(out.operations) && out.operations.length > 0) {
+        // Clone qaItems before applying LLM operations so any mid-loop failure leaves wiki.qaItems untouched for fallback.
+        const stagedQaItems: WikiQaItem[] = wiki.qaItems.map((q) => ({
+          ...q,
+          variants: [...q.variants],
+          items: [...q.items],
+        }));
+        let created = 0;
+        let merged = 0;
+        const touched: WikiQaItem[] = [];
+        const byId = new Map(stagedQaItems.map((q) => [q.id, q]));
+        const appliedPromptIndices = new Set<number>();
+        const appliedOrigIndices = new Set<number>();
+        const isOneToOneBatch = out.operations.length === validDrafts.length;
+
+        const resolveMatchedDrafts = (
+          op: NonNullable<QaCaptureLlmOutput['operations']>[number],
+          opIndex: number,
+          action: string,
+        ) => {
+          const explicitIndices: number[] = [];
+          const addIfValid = (val: unknown) => {
+            if (typeof val === 'number' && Number.isInteger(val) && val >= 1 && val <= validDrafts.length) {
+              if (!explicitIndices.includes(val)) explicitIndices.push(val);
+            }
+          };
+          addIfValid(op.draftIndex);
+          if (Array.isArray(op.draftIndices)) {
+            for (const v of op.draftIndices) addIfValid(v);
+          }
+          if (explicitIndices.length > 0) {
+            return explicitIndices.map((idx) => validDrafts[idx - 1]);
+          }
+
+          // Fallback 1: exact normalized question match against unapplied drafts
+          const candidateTexts =
+            action === 'merge'
+              ? [asTrimmedStr(op.addedVariant), asTrimmedStr(op.question)]
+              : [asTrimmedStr(op.question), asTrimmedStr(op.addedVariant)];
+          for (const candidateText of candidateTexts) {
+            const key = normalizeQaQuestionKey(candidateText);
+            if (!key) continue;
+            const exact = validDrafts.find(
+              (d) => !appliedPromptIndices.has(d.promptIndex) && d.normQuestion === key,
+            );
+            if (exact) return [exact];
+          }
+
+          // Fallback 2: positional mapping ONLY for 1-to-1 batches where the model omitted draftIndex
+          const hasExplicitIndexField = op.draftIndex !== undefined || op.draftIndices !== undefined;
+          if (
+            !hasExplicitIndexField &&
+            isOneToOneBatch &&
+            opIndex < validDrafts.length &&
+            !appliedPromptIndices.has(validDrafts[opIndex].promptIndex)
+          ) {
+            return [validDrafts[opIndex]];
+          }
+
+          return [];
+        };
+
+        out.operations.forEach((op, i) => {
+          if (!op || typeof op !== 'object') return;
+          const cleanBullets = asStrList(op.items).slice(0, 3);
+          const action = asTrimmedStr(op.action);
+          const targetId = asTrimmedStr(op.targetId);
+          const target = action === 'merge' && targetId ? byId.get(targetId) : undefined;
+          const opLead = asTrimmedStr(op.lead);
+          const opNote = asTrimmedStr(op.note);
+          const opBadge = asTrimmedStr(op.badge);
+          const matchedDrafts = resolveMatchedDrafts(op, i, action);
+          const srcDraft = matchedDrafts[0];
+
+          const markMatchedApplied = () => {
+            for (const d of matchedDrafts) {
+              appliedPromptIndices.add(d.promptIndex);
+              appliedOrigIndices.add(d.origIndex);
+            }
+          };
+
+          if (target) {
+            const candidateVariants = [
+              asTrimmedStr(op.addedVariant),
+              ...matchedDrafts.map((d) => d.question),
+            ].filter(Boolean);
+            for (const candidateVariant of candidateVariants) {
+              if (
+                candidateVariant !== target.question &&
+                !target.variants.includes(candidateVariant) &&
+                target.variants.length < 6
+              ) {
+                target.variants = [...target.variants, candidateVariant];
+              }
+            }
+            if (opLead) target.lead = opLead;
+            if (cleanBullets.length > 0) target.items = cleanBullets;
+            if (opNote) target.note = opNote;
+            if (opBadge) target.badge = opBadge.slice(0, 10);
+            target.hits += 1;
+            target.updatedAt = now;
+            merged += 1;
+            touched.push(target);
+            markMatchedApplied();
+          } else {
+            const qText = asTrimmedStr(op.question) || srcDraft?.question || '';
+            if (!qText) return;
+            const noteVal = opNote || srcDraft?.note;
+            const extraVariants: string[] = [];
+            for (const d of matchedDrafts) {
+              if (d.question && d.question !== qText && !extraVariants.includes(d.question) && extraVariants.length < 6) {
+                extraVariants.push(d.question);
+              }
+            }
+            const createdItem: WikiQaItem = {
+              id: newItemId('qa'),
+              badge: (opBadge || srcDraft?.badge || '答辩真题').slice(0, 10),
+              question: qText,
+              variants: extraVariants,
+              lead: opLead || srcDraft?.lead || noteVal || '待补充标准回应方案',
+              items: cleanBullets.length > 0 ? cleanBullets : (srcDraft?.items ?? []),
+              ...(noteVal ? { note: noteVal } : {}),
+              ...(srcDraft?.deckName ? { deckName: srcDraft.deckName } : {}),
+              hits: 1,
+              createdAt: now,
+              updatedAt: now,
+            };
+            stagedQaItems.unshift(createdItem);
+            byId.set(createdItem.id, createdItem);
+            created += 1;
+            touched.push(createdItem);
+            markMatchedApplied();
+          }
+        });
+
+        if (created + merged > 0) {
+          wiki.qaItems = stagedQaItems;
+          return {
+            created,
+            merged,
+            items: touched,
+            ...buildAppliedTracking(appliedOrigIndices),
+          };
+        }
+      }
+    } catch (err) {
+      if (options?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+      console.warn('[wiki] LLM Q&A dedup failed, falling back to local similarity merge:', err);
+    }
+  }
+
+  // Deterministic local similarity fallback (works offline or if LLM call errors)
+  let created = 0;
+  let merged = 0;
+  const touched: WikiQaItem[] = [];
+  const appliedOrigIndices = new Set<number>();
+  for (const draft of validDrafts) {
+    const [match] = detectSimilarQaItems(wiki.qaItems, [draft.question], 0.55);
+    const existing = match?.matchedId ? wiki.qaItems.find((q) => q.id === match.matchedId) : undefined;
+    if (existing) {
+      if (draft.question !== existing.question && !existing.variants.includes(draft.question)) {
+        existing.variants = [...existing.variants, draft.question].slice(0, 6);
+      }
+      if (draft.lead) existing.lead = draft.lead;
+      if (draft.items.length > 0) existing.items = draft.items;
+      if (draft.note) existing.note = draft.note;
+      existing.hits += 1;
+      existing.updatedAt = now;
+      merged += 1;
+      touched.push(existing);
+      appliedOrigIndices.add(draft.origIndex);
+    } else {
+      const item: WikiQaItem = {
+        id: newItemId('qa'),
+        badge: (draft.badge || '答辩真题').slice(0, 10),
+        question: draft.question,
+        variants: [],
+        lead: draft.lead,
+        items: draft.items,
+        ...(draft.note ? { note: draft.note } : {}),
+        ...(draft.deckName ? { deckName: draft.deckName } : {}),
+        hits: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+      wiki.qaItems.unshift(item);
+      created += 1;
+      touched.push(item);
+      appliedOrigIndices.add(draft.origIndex);
+    }
+  }
+  return {
+    created,
+    merged,
+    items: touched,
+    ...buildAppliedTracking(appliedOrigIndices),
+  };
+}
+
+export async function applyConflictResolution(
+  wiki: WikiDetail,
+  conflictId: string,
+  choice: 'keep' | 'adopt',
+  callLlm?: WikiLlmCaller,
+  options?: { signal?: AbortSignal },
+): Promise<WikiConflictItem | null> {
+  const idx = wiki.conflicts.findIndex((c) => c.id === conflictId);
+  if (idx === -1) return null;
+  const [conflict] = wiki.conflicts.splice(idx, 1);
+
+  if (choice === 'keep') {
+    return conflict;
+  }
+
+  const page = wiki.pages.find((p) => p.slug === conflict.pageSlug);
+  if (!page) return conflict;
+
+  const canCallLlm = Boolean(callLlm || settingsView().apiKeySource !== 'none');
+  if (canCallLlm) {
+    try {
+      const llm = callLlm ?? defaultLlmCaller;
+      const out = await llm<{ markdown?: string }>(
+        CONFLICT_RESOLVE_PROMPT,
+        [
+          {
+            text: `## 目标页面（${page.title}）\n${page.markdown}\n\n## 口径裁决\n- 主题：${conflict.topic}\n- 原口径：${conflict.existingClaim}（${conflict.existingSource}）\n- 采纳新口径：${conflict.incomingClaim}（[来源: ${conflict.incomingSource}]）`,
+          },
+        ],
+        CONFLICT_RESOLVE_SCHEMA,
+        { signal: options?.signal },
+      );
+      if (typeof out?.markdown === 'string' && out.markdown.trim()) {
+        if (isSafeWikiId(wiki.id) && !isPlaceholderPage(page.markdown)) {
+          await saveWikiPageHistorySnapshot(wiki.id, page.slug, page.markdown).catch(() => {});
+        }
+        page.markdown = clampStance(page.slug, out.markdown);
+        return conflict;
+      }
+    } catch (err) {
+      if (options?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        wiki.conflicts.splice(idx, 0, conflict);
+        throw err;
+      }
+      console.warn('[wiki] LLM conflict apply failed, using deterministic append:', err);
+    }
+  }
+
+  // Deterministic fallback when offline
+  if (isSafeWikiId(wiki.id) && !isPlaceholderPage(page.markdown)) {
+    await saveWikiPageHistorySnapshot(wiki.id, page.slug, page.markdown).catch(() => {});
+  }
+  const base = isPlaceholderPage(page.markdown) ? `# ${page.title}\n` : page.markdown.trimEnd();
+  page.markdown = clampStance(
+    page.slug,
+    `${base}\n\n- **${conflict.topic}（最新确认口径）**：${conflict.incomingClaim} [来源: ${conflict.incomingSource}]\n`,
+  );
+  return conflict;
+}
+
+// ── Project Context Chat ──────────────────────────────────────────────────────
+
+const PROJECT_CHAT_SYSTEM_PROMPT = `你是 Auro 项目空间里的专属「项目 AI 助手」。
+你会收到当前项目空间的全部已挂载上下文（包括：结构化知识脉络、原始资料摘录、答辩真题库，以及最近的对话记录）。
+
+请严格遵守以下规则（简体中文）：
+1. **严格基于项目上下文作答**：优先引用项目中的真实数字、架构细节、立场红线与历史真题；如果上下文里没有相关信息，请明确说明「当前项目资料中未提及……」，切勿编造客户名、指标或承诺。
+2. **结构清晰、可直接用于汇报或口播**：善用简短小标题、要点列表与加粗关键词，让售前/方案负责人一眼可用。
+3. **精准标注来源 citations**：仅引用本次实际参考到的页面或资料：
+   - 知识脉络页：kind="page"，slug 必须从 stance-and-redlines / facts-and-metrics / product-and-tech / objections-and-comp 中选取，label 填中文页名；
+   - 原始资料：kind="raw"，sourceId 必须严格使用上下文里给出的 sourceId，label 填资料文件名；
+   - 答辩真题：kind="qa"，label 填「答辩真题库」。
+4. **顺带提炼可沉淀的答辩口径 suggestedQa**：当回答涉及客户高频追问、异议防守、技术边界或核心卖点口径时，顺手提炼一条简洁的 \`suggestedQa\`（badge ≤ 8 字、question ≤ 36 字、lead ≤ 45 字、items 2～3 条每条 ≤ 36 字），方便用户一键存入答辩真题库；如果只是普通闲聊或无需沉淀，question 留空字符串即可。`;
+
+const PROJECT_CHAT_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    answer: { type: 'STRING', description: 'Markdown 格式的完整回答内容' },
+    citations: {
+      type: 'ARRAY',
+      description: '本次回答实际引用到的项目来源列表（最多 4 条）',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          kind: { type: 'STRING', enum: ['page', 'raw', 'qa'] },
+          slug: { type: 'STRING', description: 'kind=page 时必填：stance-and-redlines / facts-and-metrics / product-and-tech / objections-and-comp；其他留空' },
+          sourceId: { type: 'STRING', description: 'kind=raw 时必填上下文里的精确 sourceId；其他留空' },
+          label: { type: 'STRING', description: '简短展示标签' },
+        },
+        required: ['kind', 'slug', 'sourceId', 'label'],
+      },
+    },
+    suggestedQa: {
+      type: 'OBJECT',
+      description: '可选：提炼为可一键存入答辩真题库的结构化口径；不需要时 question 留空字符串',
+      properties: {
+        badge: { type: 'STRING' },
+        question: { type: 'STRING' },
+        lead: { type: 'STRING' },
+        items: { type: 'ARRAY', items: { type: 'STRING' } },
+        note: { type: 'STRING' },
+      },
+      required: ['badge', 'question', 'lead', 'items', 'note'],
+    },
+  },
+  required: ['answer', 'citations', 'suggestedQa'],
+};
+
+interface ProjectChatLlmOutput {
+  answer?: string;
+  citations?: Array<{
+    kind?: string;
+    slug?: string;
+    sourceId?: string;
+    label?: string;
+  }>;
+  suggestedQa?: {
+    badge?: string;
+    question?: string;
+    lead?: string;
+    items?: string[];
+    note?: string;
+  };
+}
+
+export interface ProjectChatResult {
+  answer: string;
+  citations: WikiChatCitation[];
+  suggestedQa?: WikiChatSuggestedQa;
+}
+
+export async function answerProjectChat(
+  wiki: WikiDetail,
+  rawExcerpts: Array<{ sourceId: string; name: string; content: string }>,
+  history: WikiChatMessage[],
+  userPrompt: string,
+  scope: WikiChatScope = {},
+  callLlm?: WikiLlmCaller,
+  options?: { signal?: AbortSignal },
+): Promise<ProjectChatResult> {
+  const canCallLlm = Boolean(callLlm || settingsView().apiKeySource !== 'none');
+  if (!canCallLlm) {
+    throw new Error('请先在「设置 → 模型服务」中配置可用的 API Key 后再使用项目 AI 对话');
+  }
+
+  const useWiki = scope.wiki !== false;
+  const useRaw = scope.raw !== false;
+  const useQa = scope.qa !== false;
+
+  const sections: string[] = [
+    `## 当前项目空间\n- 名称：${wiki.name}\n- 简介：${wiki.description || '（暂未填写简介）'}`,
+  ];
+
+  if (useWiki) {
+    const filledPages = wiki.pages.filter((p) => !isPlaceholderPage(p.markdown));
+    if (filledPages.length > 0) {
+      const pageBlocks = filledPages.map(
+        (p) => `### [page:${p.slug}] ${p.title}\n${p.markdown.slice(0, 3800)}`,
+      );
+      sections.push(`## 已挂载：知识脉络（${filledPages.length}/4）\n${pageBlocks.join('\n\n')}`);
+    } else {
+      sections.push('## 已挂载：知识脉络\n（尚未编译内容）');
+    }
+  }
+
+  if (useRaw) {
+    if (rawExcerpts.length > 0) {
+      const rawBlocks = rawExcerpts.map(
+        (r) => `### [raw:${r.sourceId}] ${r.name}\n${r.content.slice(0, 2600)}`,
+      );
+      sections.push(`## 已挂载：原始资料摘录（共 ${wiki.rawSources.length} 份，以下为高相关片段）\n${rawBlocks.join('\n\n')}`);
+    } else if (wiki.rawSources.length > 0) {
+      const rawIndex = wiki.rawSources
+        .slice(0, 12)
+        .map((r) => `- [raw:${r.id}] ${r.name}：${r.summary}`)
+        .join('\n');
+      sections.push(`## 已挂载：原始资料索引（${wiki.rawSources.length} 份）\n${rawIndex}`);
+    } else {
+      sections.push('## 已挂载：原始资料\n（暂未上传原始资料）');
+    }
+  }
+
+  if (useQa) {
+    if (wiki.qaItems.length > 0) {
+      const qaLines = wiki.qaItems
+        .slice(0, 15)
+        .map(
+          (q) =>
+            `- [${q.badge}] ${q.question}｜开口：${q.lead}｜要点：${q.items.join('；')}${q.note ? `｜提醒：${q.note}` : ''}`,
+        )
+        .join('\n');
+      sections.push(`## 已挂载：答辩真题库（${wiki.qaItems.length} 条）\n${qaLines}`);
+    } else {
+      sections.push('## 已挂载：答辩真题库\n（暂无真题）');
+    }
+  }
+
+  const recentHistory = history.slice(-8);
+  if (recentHistory.length > 0) {
+    const turns = recentHistory
+      .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${m.text.slice(0, 900)}`)
+      .join('\n\n');
+    sections.push(`## 最近对话记录\n${turns}`);
+  }
+
+  sections.push(`## 用户当前提问\n${userPrompt.trim()}`);
+
+  const llm = callLlm ?? defaultLlmCaller;
+  const out = await llm<ProjectChatLlmOutput>(
+    PROJECT_CHAT_SYSTEM_PROMPT,
+    [{ text: sections.join('\n\n---\n\n') }],
+    PROJECT_CHAT_SCHEMA,
+    { signal: options?.signal },
+  );
+  const safeOut = out && typeof out === 'object' && !Array.isArray(out) ? out : {};
+
+  const answer = asTrimmedStr(safeOut.answer) || '当前未能生成有效回复，请换一种问法重试。';
+
+  // Verify and deduplicate citations against actual project assets
+  const pageTitleBySlug = new Map(wiki.pages.map((p) => [p.slug, p.title]));
+  const rawNameById = new Map(wiki.rawSources.map((r) => [r.id, r.name]));
+  const seen = new Set<string>();
+  const citations: WikiChatCitation[] = [];
+
+  const rawCitations = Array.isArray(safeOut.citations) ? safeOut.citations : [];
+  for (const rawCite of rawCitations) {
+    if (citations.length >= 4) break;
+    if (!rawCite || typeof rawCite !== 'object') continue;
+    const kind = asTrimmedStr(rawCite.kind);
+    const label = asTrimmedStr(rawCite.label);
+    if (kind === 'page' && useWiki) {
+      const slug = asTrimmedStr(rawCite.slug) as WikiPageSlug;
+      if (!VALID_SLUGS.has(slug)) continue;
+      const key = `page:${slug}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      citations.push({
+        kind: 'page',
+        slug,
+        label: label || pageTitleBySlug.get(slug) || slug,
+      });
+    } else if (kind === 'raw' && useRaw) {
+      const sourceId = asTrimmedStr(rawCite.sourceId);
+      const realName = rawNameById.get(sourceId);
+      if (!realName) continue;
+      const key = `raw:${sourceId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      citations.push({
+        kind: 'raw',
+        sourceId,
+        label: realName,
+      });
+    } else if (kind === 'qa' && useQa && wiki.qaItems.length > 0) {
+      const key = 'qa:bank';
+      if (seen.has(key)) continue;
+      seen.add(key);
+      citations.push({
+        kind: 'qa',
+        label: label || '答辩真题库',
+      });
+    }
+  }
+
+  let suggestedQa: WikiChatSuggestedQa | undefined;
+  const sq =
+    safeOut.suggestedQa && typeof safeOut.suggestedQa === 'object' && !Array.isArray(safeOut.suggestedQa)
+      ? safeOut.suggestedQa
+      : null;
+  const sqQuestion = asTrimmedStr(sq?.question);
+  const sqLead = asTrimmedStr(sq?.lead);
+  if (sq && sqQuestion && sqLead) {
+    const items = asStrList(sq.items).slice(0, 4);
+    const sqNote = asTrimmedStr(sq.note);
+    suggestedQa = {
+      badge: asTrimmedStr(sq.badge) || '项目口径',
+      question: sqQuestion,
+      lead: sqLead,
+      items: items.length > 0 ? items : [sqLead],
+      ...(sqNote ? { note: sqNote } : {}),
+    };
+  }
+
+  return { answer, citations, ...(suggestedQa ? { suggestedQa } : {}) };
+}
+
+// ── AI Smart Grouping for Uncategorized Proposals ─────────────────────────────
+
+const CLUSTER_SYSTEM_PROMPT = `你是 Auro 演示方案工作区的项目整理助手。
+你会收到「已有项目空间列表」以及一批「未归类 PPT 文稿标题列表」。
+请识别具有明确共同品牌、产品线、客户或主题的文稿，输出简洁合理的归类建议：
+1. 若某几份未归类文稿明确属于某个已有项目（结合项目名称和简介判断），输出 \`action: "assign"\` 并填准确的 \`targetProjectId\`（单份高置信度也可归入已有项目）。
+2. 若有 **2 份及以上**未归类文稿共享同一明确产品/客户主题且暂无对应项目，输出 \`action: "create"\`，给出简洁大气的项目名 \`projectName\`（≤ 16 字）和一句话简介 \`description\`（≤ 48 字）。
+3. 每份文稿 key 最多只能出现在一个分组中；确实零散、无明显归属的文稿不要强行编组，直接忽略即可。`;
+
+const CLUSTER_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    clusters: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          action: { type: 'STRING', enum: ['assign', 'create'] },
+          targetProjectId: { type: 'STRING', description: 'action=assign 时填已有项目 id；create 时留空' },
+          projectName: { type: 'STRING', description: '目标项目名称' },
+          description: { type: 'STRING', description: '新建项目的一句话简介' },
+          proposalKeys: { type: 'ARRAY', items: { type: 'STRING' } },
+          reason: { type: 'STRING', description: '归类理由，不超过 28 字' },
+        },
+        required: ['action', 'targetProjectId', 'projectName', 'description', 'proposalKeys', 'reason'],
+      },
+    },
+  },
+  required: ['clusters'],
+};
+
+interface ClusterLlmOutput {
+  clusters?: Array<{
+    action?: 'assign' | 'create';
+    targetProjectId?: string;
+    projectName?: string;
+    description?: string;
+    proposalKeys?: string[];
+    reason?: string;
+  }>;
+}
+
+function normalizeTitleForPrefix(title: string): string {
+  return title.replace(/[《》【】\[\]()（）·\-_—:：,，。.\s]+/g, '').trim();
+}
+
+function commonLeadingPrefix(a: string, b: string): string {
+  const max = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < max && a[i].toLowerCase() === b[i].toLowerCase()) i += 1;
+  return a.slice(0, i);
+}
+
+function isMeaningfulClusterPrefix(prefix: string): boolean {
+  const cjk = prefix.match(/[\u4e00-\u9fa5]/g)?.length ?? 0;
+  if (cjk >= 2) return true;
+  return /^[A-Za-z][A-Za-z0-9]{3,}$/.test(prefix);
+}
+
+function compactClusterLabel(prefix: string): string {
+  const trimmed = prefix.replace(/[·\-_—:：,，。.\s]+$/g, '').trim();
+  const asciiWord = trimmed.match(/^[A-Za-z][A-Za-z0-9]{2,14}/);
+  if (asciiWord) return asciiWord[0];
+  return trimmed.length > 6 ? trimmed.slice(0, 6) : trimmed;
+}
+
+function heuristicClusters(
+  proposals: WikiClusterProposalInput[],
+  existingProjects: WikiSummary[],
+): WikiClusterSuggestion[] {
+  const active = existingProjects.filter((p) => !p.archived);
+  const used = new Set<string>();
+  const out: WikiClusterSuggestion[] = [];
+
+  // 1) Match against existing project names
+  for (const proj of active) {
+    const core = proj.name.replace(/解决方案|项目空间|项目|方案|平台|系统/g, '').trim();
+    if (core.length < 2) continue;
+    const matched = proposals.filter(
+      (p) => !used.has(p.key) && p.title.toLowerCase().includes(core.toLowerCase()),
+    );
+    if (matched.length > 0) {
+      matched.forEach((m) => used.add(m.key));
+      out.push({
+        id: newItemId('cl'),
+        action: 'assign',
+        targetProjectId: proj.id,
+        projectName: proj.name,
+        description: proj.description,
+        proposalKeys: matched.map((m) => m.key),
+        reason: `标题包含「${core}」，与已有项目高度匹配`,
+      });
+    }
+  }
+
+  // 2) Cluster remaining proposals by shared meaningful leading prefix (handles with/without separators)
+  const remaining = proposals
+    .filter((p) => !used.has(p.key))
+    .map((p) => ({ prop: p, norm: normalizeTitleForPrefix(p.title) }))
+    .filter((x) => x.norm.length >= 2);
+
+  for (let i = 0; i < remaining.length; i++) {
+    const seed = remaining[i];
+    if (used.has(seed.prop.key)) continue;
+
+    // Find all peers sharing a meaningful leading prefix with seed
+    const peers: Array<{ prop: WikiClusterProposalInput; prefix: string }> = [];
+    for (let j = i + 1; j < remaining.length; j++) {
+      const cand = remaining[j];
+      if (used.has(cand.prop.key)) continue;
+      const prefix = commonLeadingPrefix(seed.norm, cand.norm);
+      if (isMeaningfulClusterPrefix(prefix)) {
+        peers.push({ prop: cand.prop, prefix });
+      }
+    }
+    if (peers.length === 0) continue;
+
+    // Use the shortest shared prefix across the cluster as its clean label
+    let clusterPrefix = peers[0].prefix;
+    for (const peer of peers.slice(1)) {
+      clusterPrefix = commonLeadingPrefix(clusterPrefix, peer.prefix);
+    }
+    if (!isMeaningfulClusterPrefix(clusterPrefix)) continue;
+
+    const label = compactClusterLabel(clusterPrefix);
+    const groupProps = [seed.prop, ...peers.map((p) => p.prop)];
+    groupProps.forEach((g) => used.add(g.key));
+    out.push({
+      id: newItemId('cl'),
+      action: 'create',
+      projectName: `${label}项目空间`,
+      description: `围绕「${label}」主题整理的演示方案与知识资料空间。`,
+      proposalKeys: groupProps.map((g) => g.key),
+      reason: `${groupProps.length} 份文稿共享「${label}」核心主题`,
+    });
+  }
+
+  return out;
+}
+
+export async function suggestProposalClusters(
+  proposals: WikiClusterProposalInput[],
+  existingProjects: WikiSummary[],
+  callLlm?: WikiLlmCaller,
+  options?: { signal?: AbortSignal },
+): Promise<WikiClusterSuggestion[]> {
+  if (proposals.length === 0) return [];
+  const activeProjects = existingProjects.filter((p) => !p.archived);
+  const validKeySet = new Set(proposals.map((p) => p.key));
+  const projectById = new Map(activeProjects.map((p) => [p.id, p]));
+
+  const canCallLlm = Boolean(callLlm || settingsView().apiKeySource !== 'none');
+  if (canCallLlm) {
+    try {
+      const llm = callLlm ?? defaultLlmCaller;
+      const projText =
+        activeProjects.length > 0
+          ? activeProjects
+              .map((p) => `- id=${p.id}｜名称=${p.name}｜简介=${p.description || '无'}`)
+              .join('\n')
+          : '（暂无已有项目空间）';
+      const propText = proposals
+        .map((p) => `- key=${p.key}｜标题=${p.title}｜来源=${p.sourceKind}｜${p.slideCount}页`)
+        .join('\n');
+
+      const out = await llm<ClusterLlmOutput>(
+        CLUSTER_SYSTEM_PROMPT,
+        [{ text: `## 已有项目空间\n${projText}\n\n## 未归类文稿列表\n${propText}` }],
+        CLUSTER_SCHEMA,
+        { signal: options?.signal },
+      );
+
+      const safeOut = out && typeof out === 'object' && !Array.isArray(out) ? out : {};
+      const usedKeys = new Set<string>();
+      const validClusters: WikiClusterSuggestion[] = [];
+      const rawClusters = Array.isArray(safeOut.clusters) ? safeOut.clusters : [];
+
+      for (const item of rawClusters) {
+        if (!item || typeof item !== 'object') continue;
+        const rawKeys = Array.isArray(item.proposalKeys) ? item.proposalKeys : [];
+        const keys = rawKeys.filter((k): k is string => typeof k === 'string' && validKeySet.has(k) && !usedKeys.has(k));
+        if (keys.length === 0) continue;
+
+        const action = asTrimmedStr(item.action);
+        const targetProjectId = asTrimmedStr(item.targetProjectId);
+        const projectName = asTrimmedStr(item.projectName);
+        const description = asTrimmedStr(item.description);
+        const reason = asTrimmedStr(item.reason);
+
+        if (action === 'assign' && targetProjectId) {
+          const target = projectById.get(targetProjectId);
+          if (!target) continue;
+          keys.forEach((k) => usedKeys.add(k));
+          validClusters.push({
+            id: newItemId('cl'),
+            action: 'assign',
+            targetProjectId: target.id,
+            projectName: target.name,
+            description: target.description,
+            proposalKeys: keys,
+            reason: reason || '主题与已有项目高度一致',
+          });
+        } else if (action === 'create' && keys.length >= 2 && projectName) {
+          keys.forEach((k) => usedKeys.add(k));
+          validClusters.push({
+            id: newItemId('cl'),
+            action: 'create',
+            projectName: projectName.slice(0, 24),
+            description: description || `围绕「${projectName}」整理的方案与项目知识空间。`,
+            proposalKeys: keys,
+            reason: reason || `${keys.length} 份文稿属于同一主题`,
+          });
+        }
+      }
+
+      if (validClusters.length > 0) return validClusters;
+    } catch (err) {
+      console.warn('[wiki] LLM cluster suggestion failed, falling back to heuristic:', err);
+    }
+  }
+
+  return heuristicClusters(proposals, activeProjects);
+}

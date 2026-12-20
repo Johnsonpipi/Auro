@@ -1,0 +1,978 @@
+import { createHash, randomBytes } from 'crypto';
+import { app, shell } from 'electron';
+import { existsSync } from 'fs';
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
+import * as path from 'path';
+import { normalizeScriptText } from './pace';
+import {
+  assembleDeckHtml,
+  buildDeckThemeStyleTag,
+  extractSlidePlainText,
+  extractSlotsFromSections,
+  hasTagAttr,
+  isDarkHexColor,
+  LEGACY_BUILTIN_STYLE_ALIASES,
+  normalizeStyleId,
+  parseSrcsetCandidates,
+  pickSurfaceColorForPageBg,
+  reconcileDeckChrome,
+  reconcileTemplateSections,
+  removeTagAttr,
+  runtimeDir,
+  sanitizeCssColorOrBackground,
+  sanitizeSectionHtml,
+  setTagAttr,
+  styleDir,
+} from './ppt-styles';
+import {
+  PptStyleId,
+  StudioChatChannel,
+  StudioChatMessage,
+  StudioChatSession,
+  StudioChatSessionSummary,
+  StudioOutline,
+  StudioProject,
+  StudioProjectCover,
+  StudioProjectSummary,
+  StudioSlide,
+  StudioSlotSummary,
+  StudioTemplateDraft,
+} from './types';
+
+const RUNTIME_FILES = ['deck-stage.js', 'image-slot.js', 'studio-guest.js'];
+
+const studioWriteQueues = new Map<string, Promise<unknown>>();
+const deletedStudioProjectKeys = new Set<string>();
+
+function deletedProjectKey(id: string): string {
+  return `${studioRootDir()}:${id}`;
+}
+
+export function markStudioProjectDeleted(id: string): void {
+  if (!isSafeStudioId(id)) return;
+  deletedStudioProjectKeys.add(deletedProjectKey(id));
+}
+
+export function clearStudioProjectDeleted(id: string): void {
+  if (!isSafeStudioId(id)) return;
+  deletedStudioProjectKeys.delete(deletedProjectKey(id));
+}
+
+export function isStudioProjectDeleted(id: string): boolean {
+  if (!isSafeStudioId(id)) return false;
+  return deletedStudioProjectKeys.has(deletedProjectKey(id));
+}
+
+function serializeStudioWrite<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = studioWriteQueues.get(projectId) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.catch(() => {});
+  studioWriteQueues.set(projectId, tail);
+  void tail.finally(() => {
+    if (studioWriteQueues.get(projectId) === tail) {
+      studioWriteQueues.delete(projectId);
+    }
+  });
+  return next;
+}
+
+// Writes go through a temp file then rename. Each write gets its own temp name, because slides
+// generated in parallel can save the same file at the same moment.
+async function writeAtomic(target: string, content: string): Promise<void> {
+  const tmp = `${target}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    await writeFile(tmp, content, 'utf8');
+    await rename(tmp, target);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+// The attribute that ties a <section> in deck/index.html back to its StudioSlide, so rail
+// reorders, duplicates and deletes made inside the canvas can be matched by id.
+export const SLIDE_ID_ATTR = 'data-slide-id';
+
+export function newStudioId(): string {
+  return randomBytes(6).toString('hex');
+}
+
+export function isSafeStudioId(id: string): boolean {
+  return /^[a-z0-9_-]{6,32}$/i.test(id);
+}
+
+export function studioRootDir(): string {
+  return process.env.STUDIO_TEST_ROOT || path.join(app.getPath('userData'), 'studio');
+}
+
+export function studioProjectDir(id: string): string {
+  if (!isSafeStudioId(id)) throw new Error(`Invalid studio project id: ${id}`);
+  return path.join(studioRootDir(), id);
+}
+
+export function studioDeckDir(id: string): string {
+  return path.join(studioProjectDir(id), 'deck');
+}
+
+export function studioDeckHtmlPath(id: string): string {
+  return path.join(studioDeckDir(id), 'index.html');
+}
+
+export function studioAssetsDir(id: string): string {
+  return path.join(studioDeckDir(id), 'assets');
+}
+
+export function studioOutlineMdPath(id: string): string {
+  return path.join(studioProjectDir(id), 'outline.md');
+}
+
+export function slideFingerprint(sectionHtml: string, cardsJson = ''): string {
+  return createHash('sha1').update(sectionHtml).update('\n---\n').update(cardsJson).digest('hex').slice(0, 16);
+}
+
+// Hash of visible slide text only (ignores style/attribute tweaks), used to detect when cards go stale.
+export function slideTextHash(sectionHtml: string): string {
+  const { title, text } = extractSlidePlainText(sectionHtml || '');
+  const normalized = `${title}\n${text}`.replace(/\s+/g, ' ').trim();
+  return createHash('sha1').update(normalized).digest('hex').slice(0, 16);
+}
+
+// Hash of the complete rendered section markup, used to skip redundant PDF re-renders when only scripts changed.
+export function slideHtmlHash(sectionHtml: string): string {
+  return createHash('sha1').update(sectionHtml || '').digest('hex').slice(0, 16);
+}
+
+// Hash of the full assembled deck HTML (including <head> theme/style CSS and all sections).
+export function deckHtmlHash(fullHtml: string): string {
+  return createHash('sha256').update(fullHtml || '').digest('hex').slice(0, 24);
+}
+
+export function slideCardsHash(cards?: unknown): string {
+  return createHash('sha1').update(JSON.stringify(cards ?? {})).digest('hex').slice(0, 16);
+}
+
+export function packSyncFingerprint(htmlHash: string, cardsHash: string): string {
+  return `${htmlHash}:${cardsHash}`;
+}
+
+export function parseSyncFingerprint(raw?: string): { htmlHash: string; cardsHash: string } | null {
+  if (!raw || !raw.includes(':')) return null;
+  const [htmlHash, cardsHash] = raw.split(':');
+  if (!htmlHash || !cardsHash) return null;
+  return { htmlHash, cardsHash };
+}
+
+// Marks a slide's speaker cards as aligned with its current canvas text.
+export function stampSlideCardsAligned(slide: StudioSlide): void {
+  slide.cardsHtmlHash = slideTextHash(slide.sectionHtml);
+  slide.cardsStale = false;
+}
+
+// Updates a slide's HTML and marks cardsStale=true if visible text diverged while cards were not updated.
+export function updateSlideHtmlAndCheckStale(
+  slide: StudioSlide,
+  nextSectionHtml: string,
+  cardsAlsoUpdated = false,
+): boolean {
+  const baseline = slide.cardsHtmlHash ?? (slide.cards ? slideTextHash(slide.sectionHtml) : undefined);
+  slide.sectionHtml = nextSectionHtml;
+  const nextTextHash = slideTextHash(nextSectionHtml);
+  if (cardsAlsoUpdated) {
+    slide.cardsHtmlHash = nextTextHash;
+    slide.cardsStale = false;
+    return false;
+  }
+  if (slide.cards && baseline) {
+    slide.cardsHtmlHash = baseline;
+    slide.cardsStale = nextTextHash !== baseline;
+    return slide.cardsStale;
+  }
+  slide.cardsStale = false;
+  return false;
+}
+
+export function summarizeStudioProject(p: StudioProject): StudioProjectSummary {
+  const slides = p.slides ?? [];
+  const visibleSlides = slides.filter((s) => !s.skip);
+  const firstSlide = visibleSlides[0] ?? slides[0];
+  const outlineSlides = p.outline?.slides ?? [];
+  const visibleOutline = outlineSlides.filter((s) => !s.skip);
+  const firstOutline = visibleOutline[0] ?? outlineSlides[0];
+
+  const kicker = (firstSlide?.chapter || firstOutline?.chapter || p.outline?.positioning || '').trim().slice(0, 48);
+  const headline = (firstSlide?.title || firstOutline?.title || p.title || '').trim().slice(0, 80);
+  const conclusion = (firstSlide?.conclusion || firstOutline?.conclusion || '').trim().slice(0, 100);
+  const outlineTitles = (visibleOutline.length > 0 ? visibleOutline : visibleSlides)
+    .slice(0, 4)
+    .map((s) => (s.title || '').trim())
+    .filter(Boolean);
+
+  const cover: StudioProjectCover = {
+    ...(kicker ? { kicker } : {}),
+    headline,
+    ...(conclusion ? { conclusion } : {}),
+    outlineTitles,
+  };
+
+  return {
+    id: p.id,
+    ...(p.kind ? { kind: p.kind } : {}),
+    title: p.title,
+    phase: p.phase,
+    styleId: p.outline?.styleId,
+    slideCount: slides.length || outlineSlides.length || 0,
+    deckVersion: p.deckVersion || 0,
+    hasDeckHtml: slides.length > 0 && isSafeStudioId(p.id) && existsSync(studioDeckHtmlPath(p.id)),
+    cover,
+    updatedAt: p.updatedAt,
+    wikiId: p.wikiId,
+    linkedDeckId: p.linkedDeckId,
+    ...(p.kind === 'template' && p.templateDraft
+      ? {
+          templateStyleId: p.templateDraft.styleId,
+          templatePublished: Boolean(p.templateDraft.publishedAt),
+          templatePalette: p.templateDraft.palette,
+          templateAccentColor: p.templateDraft.accentColor,
+          templateVibe: p.templateDraft.vibe,
+        }
+      : {}),
+  };
+}
+
+export async function loadStudioProject(id: string): Promise<StudioProject | null> {
+  if (!isSafeStudioId(id)) return null;
+  try {
+    const raw = await readFile(path.join(studioProjectDir(id), 'project.json'), 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const project = parsed as Partial<StudioProject>;
+    if (typeof project.id !== 'string' || !Array.isArray(project.slides) || !Array.isArray(project.messages)) {
+      return null;
+    }
+    if (typeof project.updatedAt !== 'string') project.updatedAt = '';
+    if (typeof project.createdAt !== 'string') project.createdAt = project.updatedAt;
+    if (typeof project.title !== 'string') project.title = project.id;
+    const hydrated = project as StudioProject;
+    if (hydrated.outline?.styleId) {
+      hydrated.outline.styleId = normalizeStyleId(hydrated.outline.styleId);
+    }
+    if (hydrated.templateDraft?.styleId && hydrated.templateDraft.styleId in LEGACY_BUILTIN_STYLE_ALIASES) {
+      delete hydrated.templateDraft.styleId;
+    }
+    // Auto-heal any double-escaped "\\n" sequences stored in saved verbatim scripts
+    if (Array.isArray(hydrated.slides)) {
+      for (const slide of hydrated.slides) {
+        if (slide.cards?.verbatim && typeof slide.cards.verbatim.script === 'string') {
+          const cleaned = normalizeScriptText(slide.cards.verbatim.script);
+          if (cleaned !== slide.cards.verbatim.script) {
+            slide.cards.verbatim.script = cleaned;
+          }
+        }
+      }
+    }
+    // Hydrate deduplicated active deck session messages (saved as [] on disk to avoid writing project.messages twice)
+    if (hydrated.sessions && hydrated.sessions.length > 0) {
+      for (const s of hydrated.sessions) {
+        if (!Array.isArray(s.messages)) s.messages = [];
+      }
+      const deckSessions = hydrated.sessions.filter((s) => normalizeChatChannel(s.channel) === 'deck');
+      const activeDeck = hydrated.activeSessionId
+        ? deckSessions.find((s) => s.id === hydrated.activeSessionId) ?? deckSessions[0]
+        : deckSessions[0];
+      if (activeDeck) {
+        hydrated.activeSessionId = activeDeck.id;
+        if (activeDeck.messages.length === 0 && hydrated.messages.length > 0) {
+          activeDeck.messages = hydrated.messages;
+        }
+      }
+      const scriptSessions = hydrated.sessions.filter((s) => normalizeChatChannel(s.channel) === 'script');
+      if (scriptSessions.length > 0) {
+        const activeScript = hydrated.activeScriptSessionId
+          ? scriptSessions.find((s) => s.id === hydrated.activeScriptSessionId) ?? scriptSessions[0]
+          : scriptSessions[0];
+        hydrated.activeScriptSessionId = activeScript.id;
+      } else if (hydrated.activeScriptSessionId) {
+        hydrated.activeScriptSessionId = undefined;
+      }
+    } else if (hydrated.activeScriptSessionId) {
+      hydrated.activeScriptSessionId = undefined;
+    }
+    // The app quit while slides were being generated: nothing is running any more
+    if (hydrated.phase === 'generating' && !['generating', 'checking'].includes(hydrated.slideJob?.phase ?? '')) {
+      hydrated.slides = hydrated.slides.map((s) =>
+        s.status === 'generating' ? { ...s, status: 'error', error: '上次生成没有完成，可按大纲重新生成' } : s,
+      );
+      hydrated.phase = hydrated.slides.length > 0 ? 'ready' : 'outline';
+    }
+    return hydrated;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeChatChannel(channel?: StudioChatChannel): StudioChatChannel {
+  return channel === 'script' ? 'script' : 'deck';
+}
+
+export function getChannelSessions(project: StudioProject, channel: StudioChatChannel): StudioChatSession[] {
+  if (!project.sessions || project.sessions.length === 0) return [];
+  const target = normalizeChatChannel(channel);
+  return project.sessions.filter((s) => normalizeChatChannel(s.channel) === target);
+}
+
+export function getActiveChannelSessionId(project: StudioProject, channel: StudioChatChannel): string | undefined {
+  return normalizeChatChannel(channel) === 'script' ? project.activeScriptSessionId : project.activeSessionId;
+}
+
+export function getActiveChannelSession(
+  project: StudioProject,
+  channel: StudioChatChannel,
+): StudioChatSession | undefined {
+  const list = getChannelSessions(project, channel);
+  if (list.length === 0) return undefined;
+  const activeId = getActiveChannelSessionId(project, channel);
+  return (activeId ? list.find((s) => s.id === activeId) : undefined) ?? list[0];
+}
+
+export function getChannelMessages(project: StudioProject, channel: StudioChatChannel): StudioChatMessage[] {
+  if (normalizeChatChannel(channel) === 'script') {
+    return getActiveChannelSession(project, 'script')?.messages ?? [];
+  }
+  return project.messages;
+}
+
+export function deriveChatSessionTitle(messages: StudioChatMessage[], fallback = '新对话'): string {
+  const firstUser = messages.find((m) => m.role === 'user' && m.text.trim());
+  if (!firstUser) return fallback;
+  const compact = firstUser.text.replace(/\s+/g, ' ').trim();
+  return compact.length > 22 ? `${compact.slice(0, 22)}…` : compact;
+}
+
+export function syncActiveChatSession(project: StudioProject): void {
+  if (!project.sessions || project.sessions.length === 0) {
+    if (project.activeScriptSessionId) project.activeScriptSessionId = undefined;
+    return;
+  }
+
+  const deckSessions = getChannelSessions(project, 'deck');
+  if (deckSessions.length > 0) {
+    let activeDeck = project.activeSessionId
+      ? deckSessions.find((s) => s.id === project.activeSessionId)
+      : undefined;
+    if (!activeDeck) {
+      activeDeck = deckSessions[0];
+      project.activeSessionId = activeDeck.id;
+    }
+    activeDeck.messages = project.messages;
+    if (project.messages.length > 0) {
+      const lastDeckMsgAt = project.messages[project.messages.length - 1]?.createdAt;
+      if (lastDeckMsgAt && (!activeDeck.updatedAt || lastDeckMsgAt > activeDeck.updatedAt)) {
+        activeDeck.updatedAt = lastDeckMsgAt;
+      }
+      if (!activeDeck.title.trim() || activeDeck.title === '新对话') {
+        activeDeck.title = deriveChatSessionTitle(project.messages, '新对话');
+      }
+    }
+  }
+
+  const scriptSessions = getChannelSessions(project, 'script');
+  if (scriptSessions.length > 0) {
+    let activeScript = project.activeScriptSessionId
+      ? scriptSessions.find((s) => s.id === project.activeScriptSessionId)
+      : undefined;
+    if (!activeScript) {
+      activeScript = scriptSessions[0];
+      project.activeScriptSessionId = activeScript.id;
+    }
+    if (!Array.isArray(activeScript.messages)) activeScript.messages = [];
+    if (activeScript.messages.length > 0) {
+      const lastScriptMsgAt = activeScript.messages[activeScript.messages.length - 1]?.createdAt;
+      if (lastScriptMsgAt && (!activeScript.updatedAt || lastScriptMsgAt > activeScript.updatedAt)) {
+        activeScript.updatedAt = lastScriptMsgAt;
+      }
+      if (!activeScript.title.trim() || activeScript.title === '新对话' || activeScript.title === '讲稿对话') {
+        activeScript.title = deriveChatSessionTitle(activeScript.messages, '新对话');
+      }
+    }
+  } else if (project.activeScriptSessionId) {
+    project.activeScriptSessionId = undefined;
+  }
+}
+
+export function summarizeChatSessions(project: StudioProject): StudioChatSessionSummary[] | undefined {
+  if (!project.sessions || project.sessions.length === 0) return undefined;
+  syncActiveChatSession(project);
+  return project.sessions
+    .map((s) => {
+      const channel = normalizeChatChannel(s.channel);
+      const msgs = Array.isArray(s.messages) ? s.messages : [];
+      const totalTokens = msgs.reduce((sum, m) => sum + (m.usage?.totalTokens ?? 0), 0);
+      return {
+        id: s.id,
+        channel,
+        title: s.title || deriveChatSessionTitle(msgs),
+        messageCount: msgs.length,
+        updatedAt: s.updatedAt,
+        ...(totalTokens > 0 ? { totalTokens } : {}),
+      };
+    })
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/**
+ * Prune orphaned revision entries whose slideId no longer exists in either `project.slides`
+ * or `project.outline.slides` so `project.json` does not grow monotonically across deletions.
+ */
+export function pruneOrphanedProjectRevisions(project: StudioProject): number {
+  const liveIds = new Set<string>();
+  for (const slide of project.slides ?? []) {
+    if (slide?.id) liveIds.add(slide.id);
+  }
+  for (const spec of project.outline?.slides ?? []) {
+    if (spec?.id) liveIds.add(spec.id);
+  }
+
+  let removed = 0;
+  if (project.revisions && typeof project.revisions === 'object') {
+    for (const slideId of Object.keys(project.revisions)) {
+      if (!liveIds.has(slideId)) {
+        delete project.revisions[slideId];
+        removed += 1;
+      }
+    }
+  }
+  if (project.scriptRevisions && typeof project.scriptRevisions === 'object') {
+    for (const slideId of Object.keys(project.scriptRevisions)) {
+      if (!liveIds.has(slideId)) {
+        delete project.scriptRevisions[slideId];
+        removed += 1;
+      }
+    }
+  }
+  return removed;
+}
+
+async function saveStudioProjectUnlocked(project: StudioProject): Promise<void> {
+  if (isStudioProjectDeleted(project.id)) return;
+  const dir = studioProjectDir(project.id);
+  await mkdir(dir, { recursive: true });
+  pruneOrphanedProjectRevisions(project);
+  project.stateRevision = (project.stateRevision || 0) + 1;
+  project.updatedAt = new Date().toISOString();
+  syncActiveChatSession(project);
+  // Deduplicate active deck session's messages on disk (top-level `project.messages` is the canonical
+  // deck copy; `loadStudioProject` re-hydrates `activeDeck.messages = project.messages` on load).
+  // Script sessions stay single-source-of-truth inside `sessions[i].messages`.
+  const activeSessId = project.activeSessionId;
+  const serializedProject =
+    activeSessId && project.sessions && project.sessions.length > 0
+      ? {
+          ...project,
+          sessions: project.sessions.map((s) =>
+            s.id === activeSessId && normalizeChatChannel(s.channel) === 'deck'
+              ? { ...s, messages: [] }
+              : s,
+          ),
+        }
+      : project;
+  await writeAtomic(path.join(dir, 'project.json'), JSON.stringify(serializedProject, null, 2));
+
+  if (project.outline) {
+    await writeAtomic(studioOutlineMdPath(project.id), formatOutlineMarkdown(project.outline));
+  }
+}
+
+export async function saveStudioProject(project: StudioProject): Promise<void> {
+  await serializeStudioWrite(project.id, () => saveStudioProjectUnlocked(project));
+}
+
+export async function listStudioProjects(): Promise<StudioProjectSummary[]> {
+  let ids: string[] = [];
+  try {
+    ids = await readdir(studioRootDir());
+  } catch {
+    return [];
+  }
+  const loaded = await Promise.all(ids.filter(isSafeStudioId).map(loadStudioProject));
+  return loaded
+    .filter((p): p is StudioProject => p !== null)
+    .map(summarizeStudioProject)
+    .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+}
+
+const scaffoldedDecks = new Set<string>();
+
+export async function removeStudioProject(id: string): Promise<void> {
+  if (!isSafeStudioId(id)) return;
+  await serializeStudioWrite(id, async () => {
+    const dir = studioProjectDir(id);
+    if (!existsSync(dir)) {
+      for (const key of scaffoldedDecks) {
+        if (key.startsWith(`${id}:`)) scaffoldedDecks.delete(key);
+      }
+      return;
+    }
+    if (process.env.STUDIO_TEST_ROOT) {
+      await rm(dir, { recursive: true, force: true });
+    } else {
+      await shell.trashItem(dir);
+    }
+    for (const key of scaffoldedDecks) {
+      if (key.startsWith(`${id}:`)) scaffoldedDecks.delete(key);
+    }
+  });
+}
+
+async function ensureDeckScaffoldUnlocked(
+  id: string,
+  styleId: PptStyleId,
+  opts?: { skipStyleAssets?: boolean },
+): Promise<void> {
+  if (isStudioProjectDeleted(id)) return;
+  const deck = studioDeckDir(id);
+  const assets = studioAssetsDir(id);
+  const scaffoldKey = `${id}:${styleId}:${opts?.skipStyleAssets ? '1' : '0'}`;
+  const sidecarPath = path.join(deck, '.image-slots.state.json');
+  if (
+    scaffoldedDecks.has(scaffoldKey) &&
+    existsSync(assets) &&
+    existsSync(sidecarPath) &&
+    existsSync(path.join(deck, RUNTIME_FILES[0]))
+  ) {
+    return;
+  }
+  await mkdir(assets, { recursive: true });
+
+  const rt = runtimeDir();
+  for (const name of RUNTIME_FILES) {
+    const src = path.join(rt, name);
+    if (existsSync(src)) {
+      const dest = path.join(deck, name);
+      const [srcStat, destStat] = await Promise.all([
+        stat(src).catch(() => null),
+        stat(dest).catch(() => null),
+      ]);
+      if (srcStat && destStat && srcStat.size === destStat.size && destStat.mtimeMs >= srcStat.mtimeMs) {
+        continue;
+      }
+      const tmp = `${dest}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`;
+      try {
+        await copyFile(src, tmp);
+        await rename(tmp, dest);
+      } catch (err) {
+        await rm(tmp, { force: true }).catch(() => {});
+        throw err;
+      }
+    }
+  }
+
+  // Ensure an empty sidecar exists so fetch('.image-slots.state.json') returns 200 JSON cleanly
+  if (!existsSync(sidecarPath)) {
+    await writeAtomic(sidecarPath, '{}');
+  }
+
+  if (!opts?.skipStyleAssets) {
+    const tplAssetsDir = path.join(styleDir(styleId), 'assets');
+    if (existsSync(tplAssetsDir)) {
+      const files = await readdir(tplAssetsDir).catch(() => [] as string[]);
+      for (const f of files) {
+        if (f.startsWith('.')) continue;
+        const dest = path.join(assets, f);
+        if (!existsSync(dest)) {
+          await copyFile(path.join(tplAssetsDir, f), dest);
+        }
+      }
+    }
+  }
+  scaffoldedDecks.add(scaffoldKey);
+}
+
+// Prepares deck/ runtime scripts and copies shared decorative style assets without overwriting custom files.
+export async function ensureDeckScaffold(
+  id: string,
+  styleId: PptStyleId,
+  opts?: { skipStyleAssets?: boolean },
+): Promise<void> {
+  await serializeStudioWrite(id, () => ensureDeckScaffoldUnlocked(id, styleId, opts));
+}
+
+// Derives effective CSS `:root` theme token overrides for a template project without misreading
+// 2-element `[accent, pageBg]` palettes as `--accent-deep` or dark ink colors as light `--surface`,
+// while preserving all persisted explicit `themeOverrides`.
+export function extractTemplateThemeOverrides(draft?: StudioTemplateDraft): Record<string, string> {
+  if (!draft) return {};
+  const pal = Array.isArray(draft.palette) ? draft.palette.filter(Boolean) : [];
+  const isTwoSlotPalette = pal.length <= 2;
+  const effectiveBg = draft.pageBg || '#FFFFFF';
+  const derivedSurface = !isTwoSlotPalette
+    ? pickSurfaceColorForPageBg(
+        effectiveBg,
+        pal,
+        draft.accentColor,
+        isDarkHexColor(effectiveBg) ? '#181C24' : '#F4F5F7',
+      )
+    : undefined;
+  const derivedAccentDeep =
+    !isTwoSlotPalette && pal[1] && pal[1].trim().toLowerCase() !== effectiveBg.trim().toLowerCase()
+      ? pal[1]
+      : undefined;
+  const derived: Record<string, string> = {
+    ...(draft.pageBg ? { '--bg': draft.pageBg } : {}),
+    ...(draft.accentColor ? { '--accent': draft.accentColor } : {}),
+    ...(derivedAccentDeep ? { '--accent-deep': derivedAccentDeep } : {}),
+    ...(derivedSurface ? { '--surface': derivedSurface } : {}),
+  };
+  return {
+    ...derived,
+    ...(draft.themeOverrides ?? {}),
+  };
+}
+
+// Purely assembles the expected deck/index.html and reconciled section list without mutating disk or project state.
+export function renderDeckHtmlFromProject(project: StudioProject): { fullHtml: string; sections: string[] } {
+  if (project.slides.length === 0) {
+    return { fullHtml: '', sections: [] };
+  }
+
+  const isTemplate = project.kind === 'template';
+  const styleId: PptStyleId = project.outline?.styleId ?? 'cobalt-white';
+  const sanitizedSections = project.slides.map((s) => sanitizeSectionHtml(s.sectionHtml));
+
+  if (isTemplate) {
+    const labeledSections = project.slides.map((s, idx) => {
+      const pad = String(idx + 1).padStart(2, '0');
+      const lid = (s.templateMeta?.id || s.layoutId || `layout-${pad}`).trim();
+      const lname = (s.templateMeta?.name || s.title || lid).trim();
+      let html = setTagAttr(sanitizedSections[idx], 'section', 'data-layout', lid);
+      html = setTagAttr(html, 'section', 'data-label', `L${pad} ${lname.slice(0, 24)}`);
+      html = setTagAttr(html, 'section', SLIDE_ID_ATTR, s.id);
+      return html;
+    });
+    const sections = reconcileTemplateSections(
+      labeledSections,
+      project.slides.map((s) => ({
+        id: (s.templateMeta?.id || s.layoutId || '').trim(),
+        name: (s.templateMeta?.name || s.title || '').trim(),
+        skip: Boolean(s.skip),
+      })),
+    );
+    const tplOverrides = extractTemplateThemeOverrides(project.templateDraft);
+    const bg = sanitizeCssColorOrBackground(tplOverrides['--bg'] || project.templateDraft?.pageBg, '#FFFFFF');
+    const title = project.templateDraft?.name || project.title || '自定义模板预览';
+    const tplThemeTag = buildDeckThemeStyleTag(styleId, tplOverrides);
+    const fullHtml = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>${title.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+${tplThemeTag}
+<style data-studio-fonts>
+html,body{margin:0;padding:0;background:${bg};font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;}
+section,body{font-family:'Noto Sans SC','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;}
+deck-stage:not(:defined){visibility:hidden}
+</style>
+</head>
+<body>
+<deck-stage width="1920" height="1080">
+
+${sections.join('\n\n')}
+
+</deck-stage>
+<script src="deck-stage.js"></script>
+<script src="image-slot.js"></script>
+<script src="studio-guest.js"></script>
+</body>
+</html>
+`;
+    return { fullHtml, sections };
+  }
+
+  const rawSections = project.slides.map((s, idx) => {
+    const sec = sanitizedSections[idx];
+    const hasSkip = hasTagAttr(sec, 'section', 'data-deck-skip');
+    if (s.skip && !hasSkip) {
+      return setTagAttr(sec, 'section', 'data-deck-skip', '');
+    }
+    if (!s.skip && hasSkip) {
+      return removeTagAttr(sec, 'section', 'data-deck-skip');
+    }
+    return sec;
+  });
+
+  const reconciled = reconcileDeckChrome(rawSections, styleId, {
+    brandName: project.outline?.brandName,
+    projectName: project.outline?.projectName || project.title,
+    logoAsset: project.outline?.logoAsset,
+    slideTitles: project.slides.map((s) => s.title),
+  });
+
+  const sections = reconciled.map((html, idx) => setTagAttr(html, 'section', SLIDE_ID_ATTR, project.slides[idx].id));
+
+  const deckTitle =
+    project.outline?.brandName && project.outline?.projectName
+      ? `${project.outline.brandName} · ${project.outline.projectName}`
+      : project.outline?.projectName || project.title;
+
+  const fullHtml = assembleDeckHtml(
+    styleId,
+    {
+      title: deckTitle,
+      brandName: project.outline?.brandName,
+      projectName: project.outline?.projectName,
+      themeOverrides: project.outline?.themeOverrides,
+    },
+    sections,
+  );
+
+  return { fullHtml, sections };
+}
+
+// Reconciles chrome across all slides, writes deck/index.html atomically, bumps deckVersion, and saves project.json.
+export async function writeDeckHtmlFromProject(project: StudioProject): Promise<string> {
+  return serializeStudioWrite(project.id, async () => {
+    if (isStudioProjectDeleted(project.id)) return '';
+    const isTemplate = project.kind === 'template';
+    const styleId: PptStyleId = project.outline?.styleId ?? 'cobalt-white';
+    await ensureDeckScaffoldUnlocked(project.id, styleId, { skipStyleAssets: isTemplate });
+
+    if (project.slides.length === 0) {
+      await saveStudioProjectUnlocked(project);
+      return '';
+    }
+
+    return writeDeckHtmlBodyUnlocked(project);
+  });
+}
+
+async function writeDeckHtmlBodyUnlocked(project: StudioProject): Promise<string> {
+  const { fullHtml, sections } = renderDeckHtmlFromProject(project);
+  sections.forEach((html, idx) => {
+    project.slides[idx].sectionHtml = html;
+  });
+
+  const htmlPath = studioDeckHtmlPath(project.id);
+  await writeAtomic(htmlPath, fullHtml);
+
+  project.deckVersion = (project.deckVersion || 0) + 1;
+  await saveStudioProjectUnlocked(project);
+  return htmlPath;
+}
+
+export const MAX_DECK_SIDECAR_BYTES = 50 * 1024 * 1024;
+
+// Allowlisted sidecar writer for <image-slot> (*.state.json only).
+export async function writeDeckSidecar(id: string, fileName: string, content: string): Promise<void> {
+  const base = path.basename(fileName);
+  if (base !== fileName || !/^[.\w-]+\.state\.json$/i.test(base)) {
+    throw new Error(`Disallowed sidecar file name: ${fileName}`);
+  }
+  if (typeof content !== 'string') {
+    throw new Error('Sidecar content must be a string');
+  }
+  if (Buffer.byteLength(content, 'utf8') > MAX_DECK_SIDECAR_BYTES) {
+    throw new Error('Sidecar state exceeds 50 MB size limit');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    throw new Error('Sidecar content must be valid JSON');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Sidecar JSON root must be an object');
+  }
+  await serializeStudioWrite(id, async () => {
+    if (isStudioProjectDeleted(id)) return;
+    const deck = studioDeckDir(id);
+    await mkdir(deck, { recursive: true });
+    await writeAtomic(path.join(deck, base), content);
+  });
+}
+
+export async function readSlotsWithSidecar(project: StudioProject): Promise<StudioSlotSummary[]> {
+  if (!project.slides.length) return [];
+  const slots = extractSlotsFromSections(project.slides.map((s) => s.sectionHtml));
+  try {
+    const raw = await readFile(path.join(studioDeckDir(project.id), '.image-slots.state.json'), 'utf8');
+    const state = JSON.parse(raw) as Record<string, string | { u?: string }>;
+    for (const slot of slots) {
+      const entry = state[slot.slotId];
+      const dataUrl = typeof entry === 'string' ? entry : entry?.u;
+      if (!slot.src && dataUrl && dataUrl.startsWith('data:image/')) {
+        slot.src = dataUrl;
+      }
+    }
+  } catch {
+    // ignore missing or empty sidecar
+  }
+  return slots;
+}
+
+const SYNCED_STAGE_RESERVED_PATHS = new Set([
+  'index.html',
+  '.image-slots.state.json',
+  'deck-stage.js',
+  'image-slot.js',
+  'studio-guest.js',
+]);
+
+function decodeBasicHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&quot;/gi, '"')
+    .replace(/&#(?:39|x27);|&apos;/gi, "'")
+    .replace(/&amp;/gi, '&');
+}
+
+export function normalizeSyncedMediaRelPath(raw: string): string | null {
+  let s = decodeBasicHtmlEntities((raw || '').trim());
+  if (!s) return null;
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s) return null;
+  if (s.startsWith('#') || s.startsWith('/') || s.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(s)) {
+    return null;
+  }
+  s = s.split('#')[0].split('?')[0].trim();
+  if (!s) return null;
+  try {
+    s = decodeURIComponent(s);
+  } catch {
+    // keep raw path when percent-encoding is malformed
+  }
+  if (s.includes('\0')) return null;
+  s = s.replace(/\\/g, '/');
+  while (s.startsWith('./')) s = s.slice(2);
+  const normalized = path.posix.normalize(s).replace(/\/+$/, '');
+  if (
+    !normalized ||
+    normalized === '.' ||
+    normalized === '..' ||
+    normalized.startsWith('../') ||
+    normalized.startsWith('/')
+  ) {
+    return null;
+  }
+  if (SYNCED_STAGE_RESERVED_PATHS.has(normalized.toLowerCase())) {
+    return null;
+  }
+  return normalized;
+}
+
+export function extractRelativeLocalMediaPaths(
+  html: string,
+  sidecarRaw: string,
+  extraPaths: Array<string | undefined> = [],
+): string[] {
+  const found = new Set<string>();
+  const add = (candidate?: string) => {
+    if (!candidate) return;
+    const norm = normalizeSyncedMediaRelPath(candidate);
+    if (norm) found.add(norm);
+  };
+
+  // HTML attributes: src, poster, href, xlink:href, data-src
+  const attrRe = /\b(?:src|poster|data-src|(?:xlink:)?href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+  for (const m of html.matchAll(attrRe)) {
+    add(m[1] ?? m[2] ?? m[3]);
+  }
+
+  // Responsive image attributes: srcset, imagesrcset
+  const srcsetRe = /\b(?:srcset|imagesrcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+  for (const m of html.matchAll(srcsetRe)) {
+    const raw = m[1] ?? m[2] ?? m[3] ?? '';
+    for (const cand of parseSrcsetCandidates(decodeBasicHtmlEntities(raw))) {
+      add(cand.url);
+    }
+  }
+
+  // CSS url(...) in <style> blocks and inline style attributes
+  const cssUrlRe = /url\(\s*([^)]+?)\s*\)/gi;
+  for (const m of html.matchAll(cssUrlRe)) {
+    add(m[1]);
+  }
+
+  // .image-slots.state.json sidecar entries
+  if (sidecarRaw.trim()) {
+    try {
+      const parsed = JSON.parse(sidecarRaw) as unknown;
+      const visit = (node: unknown) => {
+        if (typeof node === 'string') {
+          add(node);
+          return;
+        }
+        if (Array.isArray(node)) {
+          for (const item of node) visit(item);
+          return;
+        }
+        if (node && typeof node === 'object') {
+          for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+            if (typeof v === 'string') {
+              if (k === 'u' || k === 'src' || k === 'url' || k === 'poster' || k === 'href' || v.includes('/')) {
+                add(v);
+              }
+            } else if (v && typeof v === 'object') {
+              visit(v);
+            }
+          }
+        }
+      };
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const val of Object.values(parsed as Record<string, unknown>)) {
+          visit(val);
+        }
+      }
+    } catch {
+      // ignore malformed sidecar JSON
+    }
+  }
+
+  for (const p of extraPaths) add(p);
+
+  return [...found].sort();
+}
+
+export function formatOutlineMarkdown(outline: StudioOutline): string {
+  const lines: string[] = [];
+  lines.push(`# 《${outline.projectName || 'PPT 解决方案大纲'}》（版式就绪优化版）`);
+  lines.push('');
+  lines.push('## 一、全局策略与边界');
+  lines.push(`- **汇报对象**：${outline.audience || '业务与技术决策层'}`);
+  lines.push(`- **一句话定位**：${outline.positioning || '—'}`);
+  lines.push(`- **核心底座**：${outline.coreBase || '—'}`);
+  lines.push(`- **视觉风格**：\`${outline.styleId}\` ｜ **品牌署名**：${outline.brandName || '（未填）'}`);
+  lines.push(
+    `- **时间预算**：主讲 ${Math.round((outline.talkSec || 1200) / 60)} 分钟 + 答辩 ${Math.round((outline.qaSec || 600) / 60)} 分钟（共 ${outline.slides.length} 页）`,
+  );
+  if (outline.boundaries.length > 0) {
+    lines.push(`- **安全与责任边界**：`);
+    for (const b of outline.boundaries) {
+      lines.push(`  - ${b}`);
+    }
+  }
+  lines.push('');
+  lines.push('---');
+  lines.push('');
+  lines.push('## 二、逐页大纲（可直接映射版式填充）');
+  lines.push('');
+
+  outline.slides.forEach((s, idx) => {
+    const pNum = String(idx + 1).padStart(2, '0');
+    const skipMark = s.skip ? '（跳过）' : '';
+    lines.push(`### P${pNum}${skipMark}｜${s.title} \`@layout ${s.layoutId}\``);
+    lines.push(`- **章节**：${s.chapter || '—'} ｜ **建议时长**：${s.budgetSec || 60} 秒`);
+    if (s.conclusion) lines.push(`- **页面核心结论**：${s.conclusion}`);
+    if (s.pointsMarkdown.trim()) {
+      lines.push('- **版面结构化要点**：');
+      for (const ln of s.pointsMarkdown.trim().split('\n')) {
+        lines.push(`  ${ln}`);
+      }
+    }
+    if (s.visualBrief.trim()) lines.push(`- **配图/视觉建议**：${s.visualBrief.trim()}`);
+    if (s.speakerIntent.trim()) lines.push(`- **转入提词器口播要点**：${s.speakerIntent.trim()}`);
+    lines.push('');
+  });
+
+  return lines.join('\n');
+}

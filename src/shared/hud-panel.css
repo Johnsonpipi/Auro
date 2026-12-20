@@ -1,0 +1,665 @@
+/* The floating window. Each style is a set of colours; the layout is shared.
+   The window is exactly this panel (no room for a shadow), so depth comes from the fill and a hairline. */
+.hud-panel {
+  --hud-bg: 18 19 23;
+  --hud-line: rgba(255, 255, 255, 0.08);
+  --hud-text: #f3f5f8;
+  --hud-headline: #ffffff;
+  --hud-body: rgba(243, 245, 248, 0.88);
+  --hud-muted: rgba(255, 255, 255, 0.44);
+  --hud-chip: rgba(255, 255, 255, 0.055);
+  --hud-chip-on: rgba(255, 255, 255, 0.13);
+  --hud-ok: #4fbf8b;
+  --hud-flag: #f5b942;
+  --hud-accent: #8ab4ff;
+  --hud-fact-strong: rgba(255, 220, 145, 0.92);
+
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 20px 15px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: rgb(var(--hud-bg) / var(--hud-alpha, 0.92));
+  border: 1px solid var(--hud-line);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: var(--hud-text);
+  font-family: -apple-system, 'SF Pro Text', 'PingFang SC', sans-serif;
+  font-weight: 500;
+  line-height: 1.55;
+  letter-spacing: -0.005em;
+  -webkit-font-smoothing: antialiased;
+  text-align: left;
+}
+
+.hud-panel--light {
+  --hud-bg: 250 249 246;
+  --hud-line: rgba(24, 24, 27, 0.1);
+  --hud-text: #18181b;
+  --hud-headline: #111113;
+  --hud-body: rgba(24, 24, 27, 0.84);
+  --hud-muted: rgba(24, 24, 27, 0.46);
+  --hud-chip: rgba(24, 24, 27, 0.045);
+  --hud-chip-on: rgba(24, 24, 27, 0.09);
+  --hud-ok: #1f9d63;
+  --hud-flag: #b45309;
+  --hud-accent: #2563eb;
+  --hud-fact-strong: #9a4a00;
+  box-shadow: none;
+}
+.hud-panel--light .card {
+  --card-text: #18181b;
+  --card-muted: rgba(24, 24, 27, 0.46);
+  --card-faint: rgba(24, 24, 27, 0.09);
+  --card-step-bg: transparent;
+  --card-step-text: #2563eb;
+  --card-focus: #2563eb;
+  --card-on-focus: #ffffff;
+  --card-fact-bg: transparent;
+  --card-fact-text: rgba(24, 24, 27, 0.66);
+  --card-stress: #9a4a00;
+  --card-stress-bg: rgba(245, 158, 11, 0.14);
+}
+
+.hud-panel--contrast {
+  --hud-bg: 0 0 0;
+  --hud-line: rgba(255, 255, 255, 0.28);
+  --hud-text: #ffffff;
+  --hud-headline: #ffffff;
+  --hud-body: #f5f5f5;
+  --hud-muted: #b8bec9;
+  --hud-chip: rgba(255, 255, 255, 0.1);
+  --hud-chip-on: #ffd400;
+  --hud-ok: #5ee0a0;
+  --hud-flag: #ffd400;
+  --hud-accent: #ffd400;
+  --hud-fact-strong: #ffd400;
+  box-shadow: none;
+  font-weight: 600;
+}
+.hud-panel--contrast .card {
+  --card-text: #ffffff;
+  --card-muted: #b8bec9;
+  --card-faint: rgba(255, 255, 255, 0.22);
+  --card-step-bg: transparent;
+  --card-step-text: #ffd400;
+  --card-focus: #ffd400;
+  --card-on-focus: #000000;
+  --card-fact-bg: transparent;
+  --card-fact-text: #e4e7ec;
+  --card-stress: #ffd400;
+  --card-stress-bg: transparent;
+}
+.hud-panel--contrast .card__headline,
+.hud-panel--contrast .card__script strong,
+.hud-panel--contrast .card__beat-text strong {
+  font-weight: 700;
+}
+
+.hud-panel--caption {
+  --hud-bg: 10 11 14;
+  --hud-line: transparent;
+  --hud-headline: #ffffff;
+  --hud-body: rgba(246, 247, 250, 0.9);
+  --hud-muted: rgba(255, 255, 255, 0.52);
+  padding: 12px 22px 14px;
+  border-radius: 12px;
+  box-shadow: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+.hud-panel--caption .card {
+  --card-text: #f6f7fa;
+  --card-step-bg: transparent;
+  --card-step-text: #9fb9ec;
+  --card-focus: #9fb9ec;
+  --card-fact-bg: transparent;
+  --card-fact-text: rgba(255, 255, 255, 0.72);
+}
+
+/* ── Minimalist HUD Card Typography (Option A · 静谧提词卡) ────────────── */
+.hud-panel .card {
+  gap: 8px;
+}
+.hud-panel .card__headline {
+  font-size: 1.24em;
+  font-weight: 700;
+  line-height: 1.38;
+  letter-spacing: -0.012em;
+  color: var(--hud-headline);
+}
+.hud-panel .card__flow {
+  gap: 6px 20px;
+}
+.hud-panel .card__flow li {
+  align-items: baseline;
+  gap: 6px;
+  color: var(--hud-body);
+}
+.hud-panel .card__flow i {
+  width: auto;
+  height: auto;
+  margin-top: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--card-step-text);
+  font-size: 0.78em;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-box-trim: normal;
+}
+.hud-panel .card__flow li.is-done {
+  opacity: 0.38;
+}
+.hud-panel .card__flow li.is-done i {
+  background: transparent;
+  color: var(--hud-muted);
+}
+
+.hud-panel .card__sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding-top: 3px;
+}
+.hud-panel .card__facts {
+  gap: 0;
+  align-items: baseline;
+}
+.hud-panel .card__facts span {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--card-fact-text);
+  font-size: 0.84em;
+  line-height: 1.5;
+}
+.hud-panel .card__facts span.has-num {
+  color: var(--hud-fact-strong);
+  font-weight: 600;
+}
+.hud-panel .card__facts span + span::before {
+  content: '·';
+  margin: 0 7px;
+  opacity: 0.35;
+  color: var(--hud-muted);
+}
+.hud-panel .card__transition {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+  gap: 5px;
+  align-items: baseline;
+  color: var(--hud-muted);
+  font-size: 0.84em;
+  line-height: 1.5;
+}
+.hud-panel .card__transition svg {
+  margin-top: 0;
+  align-self: center;
+  opacity: 0.75;
+}
+
+/* Verbatim beats inside HUD: clean leading-zero index, soft focus wash, zero circles */
+.hud-panel .card__beats {
+  gap: 5px;
+}
+.hud-panel .card__beat {
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 10px;
+  margin: 0 -10px;
+  border-radius: 8px;
+  font-size: 1.02em;
+  line-height: 1.62;
+  color: var(--hud-body);
+}
+.hud-panel .card__beat-body {
+  align-items: baseline;
+  gap: 10px;
+}
+.hud-panel .card__beat-no {
+  width: 1.6em;
+  height: auto;
+  margin-top: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--hud-muted);
+  opacity: 0.78;
+  font-size: 0.76em;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  justify-content: flex-start;
+  text-box-trim: normal;
+}
+.hud-panel .card__beat.is-done {
+  opacity: 0.34;
+}
+.hud-panel .card__beat.is-done .card__beat-no {
+  background: transparent;
+  color: var(--hud-muted);
+}
+.hud-panel .card__beat.is-focus {
+  background: var(--hud-chip);
+  color: var(--hud-headline);
+  font-weight: 600;
+}
+.hud-panel .card__beat.is-focus .card__beat-no {
+  background: transparent;
+  color: var(--card-focus);
+  opacity: 1;
+}
+.hud-panel .card__beat.is-upcoming {
+  opacity: 0.66;
+}
+.hud-panel .card__script strong,
+.hud-panel .card__beat-text strong {
+  font-weight: 700;
+}
+.hud-panel .card__pause {
+  height: 0.8em;
+  margin: 0 0.4em;
+  opacity: 0.38;
+}
+
+/* 答辩: a quiet change of colour. The accent reaches the mode label and the face. */
+.hud-panel--qa {
+  --hud-bg: 13 29 30;
+  --hud-accent: #2dd4bf;
+  transition: background-color 200ms ease;
+}
+.hud-panel--light.hud-panel--qa {
+  --hud-bg: 236 246 244;
+  --hud-accent: #0f766e;
+}
+.hud-panel--contrast.hud-panel--qa {
+  --hud-bg: 0 22 26;
+  --hud-accent: #00e5ff;
+}
+.hud-panel--caption.hud-panel--qa {
+  --hud-bg: 7 24 24;
+  --hud-accent: #5eead4;
+}
+
+/* ⌥⌘M unlocked: a dashed outline says "you can move me". */
+.hud-panel--unlocked {
+  border: 1.5px dashed var(--hud-flag);
+}
+/* Not hidden from capture: the whole outline turns red, not just the label. */
+.hud-panel--exposed {
+  border: 1.5px solid #e5484d;
+}
+
+/* ── Top line ───────────────────────────────────────────── */
+
+.hud-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 16px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--hud-muted);
+  white-space: nowrap;
+}
+.hud-top__spacer {
+  flex: 1;
+}
+
+.hud-top__page {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.hud-top__page b {
+  color: var(--hud-text);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.hud-top__flag {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--hud-flag);
+}
+.hud-top > :not(.hud-top__flag):not(.hud-top__spacer) {
+  flex: none;
+}
+
+.hud-top__mode {
+  color: var(--hud-muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.hud-top__exposed {
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #d93036;
+  color: #fff;
+  font-weight: 600;
+  text-shadow: none;
+}
+
+.hud-top__qa {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--hud-accent);
+  font-weight: 600;
+}
+.hud-top__qa.is-hearing::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: hud-hearing 1.6s ease-in-out infinite;
+}
+.hud-top__qa.is-speaking::before {
+  animation-duration: 0.7s;
+}
+@keyframes hud-hearing {
+  50% {
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hud-top__qa.is-hearing::before {
+    animation: none;
+  }
+}
+
+.hud-top__held {
+  color: var(--hud-accent);
+  font-weight: 600;
+}
+
+/* Where in the deck: a refined hairline along the bottom edge. */
+.hud-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1.5px;
+  background: var(--hud-chip);
+}
+.hud-progress span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--hud-accent) 55%, transparent), var(--hud-accent));
+  opacity: 0.9;
+  transition: width 200ms ease;
+}
+
+/* ── No card to show ────────────────────────────────────── */
+
+.hud-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 2px 0;
+}
+.hud-hint__icon {
+  flex: none;
+  display: inline-flex;
+  margin-top: 0.15em;
+  color: var(--hud-muted);
+  font-size: 1.05em;
+}
+.hud-hint__icon svg {
+  width: 1em;
+  height: 1em;
+}
+.hud-hint--error .hud-hint__icon {
+  color: var(--hud-flag);
+}
+.hud-hint__spin {
+  animation: hud-spin 1s linear infinite;
+}
+@keyframes hud-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.hud-hint p {
+  margin: 0;
+}
+.hud-hint__title {
+  color: var(--hud-text);
+}
+.hud-hint__detail {
+  margin-top: 2px !important;
+  color: var(--hud-muted);
+  font-size: 0.87em;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.hud-hint kbd {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--hud-chip-on);
+  color: var(--hud-text);
+  font: inherit;
+  font-weight: 600;
+}
+.hud-panel--contrast .hud-hint kbd {
+  color: #000;
+}
+
+/* ── Live coach ─────────────────────────────────────────── */
+
+.hud-coach {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hud-line);
+}
+
+.hud-coach__hint {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.hud-coach__label {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 7px 0 4px;
+  border-radius: 5px;
+  background: var(--hud-chip);
+  color: var(--hud-muted);
+  font-size: 0.8em;
+  font-weight: 600;
+  line-height: 1.7;
+}
+.hud-coach__main {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.hud-coach__text {
+  color: var(--hud-text);
+}
+.hud-coach__hint--next .hud-coach__text {
+  color: var(--hud-muted);
+}
+
+/* A pause mid-talk: the next line stands out. */
+.hud-coach__hint--stall .hud-coach__label {
+  background: var(--hud-accent);
+  color: #fff;
+}
+.hud-coach__hint--stall .hud-coach__text {
+  font-size: 1.12em;
+  font-weight: 600;
+}
+.hud-coach__hint--alert .hud-coach__label {
+  background: var(--hud-flag);
+  color: #000;
+}
+.hud-coach__hint--alert .hud-coach__text {
+  color: var(--hud-flag);
+  font-weight: 600;
+}
+.hud-coach__dismiss {
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--hud-line);
+  border-radius: 4px;
+  background: var(--hud-chip);
+  color: var(--hud-text);
+  font: inherit;
+  font-size: 0.84em;
+  cursor: pointer;
+}
+
+.hud-coach__chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 0.87em;
+}
+.hud-coach__chips em {
+  color: var(--hud-muted);
+  font-style: normal;
+}
+.hud-coach__chips span {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--hud-chip-on);
+  color: var(--hud-flag);
+}
+
+.hud-coach__heard {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--hud-muted);
+  font-size: 0.8em;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.hud-coach__heard svg {
+  flex: none;
+}
+.hud-coach__heard svg.is-live {
+  color: #e5484d;
+}
+.hud-coach__heard span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hud-coach__heard.is-error {
+  color: var(--hud-flag);
+}
+.hud-panel--light .hud-coach__hint--stall .hud-coach__label {
+  color: #fff;
+}
+
+/* ── Pacing ─────────────────────────────────────────────── */
+
+.hud-top__pace {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--hud-text);
+  font-variant-numeric: tabular-nums;
+}
+.hud-top__pace::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hud-muted);
+  opacity: 0.5;
+}
+.hud-top__pace em {
+  font-style: normal;
+  color: var(--hud-muted);
+}
+.hud-top__pace.is-ready {
+  color: var(--hud-muted);
+}
+.hud-top__pace.is-paused {
+  color: var(--hud-muted);
+}
+.hud-top__pace--ahead::before {
+  background: var(--hud-accent);
+  opacity: 1;
+}
+.hud-top__pace--behind::before {
+  background: var(--hud-flag);
+  opacity: 1;
+}
+.hud-top__pace--critical::before,
+.hud-top__pace--over::before {
+  background: #e5484d;
+  opacity: 1;
+}
+.hud-top__pace--over {
+  color: #e5484d;
+  font-weight: 600;
+}
+
+/* The plan's position on the progress line: a short tick above the hairline. */
+.hud-progress__plan {
+  position: absolute;
+  bottom: 0;
+  width: 2px;
+  height: 6px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--hud-text);
+  opacity: 0.55;
+  transition: left 1s linear;
+}
+.hud-progress__plan--behind {
+  background: var(--hud-flag);
+  opacity: 0.9;
+}
+.hud-progress__plan--critical {
+  background: #e5484d;
+  opacity: 1;
+}
+
+.hud-pace .hud-coach__text {
+  color: var(--hud-text);
+}
+.hud-pace--pace .hud-coach__label,
+.hud-pace--overrun .hud-coach__label {
+  background: var(--hud-chip-on);
+  color: var(--hud-text);
+}
+.hud-pace.is-urgent .hud-coach__label {
+  background: var(--hud-flag);
+  color: #000;
+}
+.hud-pace.is-urgent .hud-coach__text {
+  color: var(--hud-flag);
+  font-weight: 600;
+}
+.hud-pace--brief .hud-coach__text {
+  font-size: 1.12em;
+}
+.hud-pace--wrap.is-urgent .hud-coach__label {
+  background: #e5484d;
+  color: #fff;
+}

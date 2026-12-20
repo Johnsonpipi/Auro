@@ -1,0 +1,1847 @@
+// Base stylesheet first, then shared design tokens, then component modules, and unified theme overrides last.
+import './prep.css';
+import './studio/studio-tokens.css';
+
+import { RiLoader4Line, RiPictureInPicture2Line } from '@remixicon/react';
+import { App as AntApp, Button, ConfigProvider, Tooltip } from 'antd';
+import zhCN from 'antd/locale/zh_CN';
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import type {
+  DeckSummary,
+  LiveState,
+  MeetingState,
+  PresentationInfo,
+  PrepState,
+  SettingsView,
+  StudioProjectSummary,
+  StyleCatalog,
+  WikiState,
+} from '../../electron/types';
+import { mergeProjectProposals } from '../../electron/project-proposals';
+import { api } from '../api';
+import { ErrorBoundary } from '../shared/ErrorBoundary';
+import { deckTitle, isPdfPath, showsDeck } from '../../electron/deck-match';
+import type { DeckWorkbenchHandle } from './DeckWorkbenchPage';
+import type { SettingsTab } from './SettingsPage';
+import { Sidebar, type Page, type SideProjectNode, type SideProposal, type StatusSummary } from './Sidebar';
+import { SidebarIcon } from './SidebarIcon';
+import {
+  clearDeckPersistence,
+  clearPersistenceForStorageCategory,
+  clearStudioProjectPersistence,
+  oneOf,
+  PERSIST_KEYS,
+  readLru,
+  usePersistedState,
+  writeLocal,
+  writeLru,
+} from './statePersist';
+import { clearPdfCoverCache } from './pdf';
+import { deckStatus, hudStatus, StatusPanel } from './StatusPanel';
+import { StudioThemeProvider, useStudioTheme } from './studio/studioTheme';
+import { type LengthAsk, LengthDialog, type ScriptOps } from './Timing';
+
+import './app-theme.css';
+
+const StudioPage = lazy(() => import('./StudioPage').then((m) => ({ default: m.StudioPage })));
+const TemplatesPage = lazy(() => import('./studio/TemplatesPage').then((m) => ({ default: m.TemplatesPage })));
+const LivePage = lazy(() => import('./LivePage').then((m) => ({ default: m.LivePage })));
+const WikiPage = lazy(() => import('./WikiPage').then((m) => ({ default: m.WikiPage })));
+const DeckWorkbenchPage = lazy(() => import('./DeckWorkbenchPage').then((m) => ({ default: m.DeckWorkbenchPage })));
+const PrepWait = lazy(() => import('./PrepWait').then((m) => ({ default: m.PrepWait })));
+const SettingsModal = lazy(() => import('./SettingsPage').then((m) => ({ default: m.SettingsModal })));
+
+function cleanPrepError(err: unknown): string {
+  return String(err instanceof Error ? err.message : err ?? '操作失败').replace(
+    /^Error invoking remote method '[^']+': (\w*Error: )?/,
+    '',
+  );
+}
+
+class SettingsErrorBoundary extends Component<
+  { resetKey: string; onClose: () => void; children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[ErrorBoundary:设置面板]', error, info.componentStack);
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
+  }
+
+  render(): ReactNode {
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    return (
+      <div
+        className="settings-modal-backdrop"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) this.props.onClose();
+        }}
+      >
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="设置面板渲染异常"
+          style={{
+            maxWidth: 420,
+            padding: '20px 24px',
+            borderRadius: 12,
+            border: '1px solid var(--border, rgba(128,128,128,0.24))',
+            background: 'var(--card, #ffffff)',
+            color: 'var(--foreground, #18181b)',
+            boxShadow: '0 12px 36px rgba(0,0,0,0.18)',
+            textAlign: 'center',
+          }}
+        >
+          <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>「设置面板」渲染遇到异常</div>
+          <div style={{ fontSize: 12, opacity: 0.72, marginBottom: 16, wordBreak: 'break-word', lineHeight: 1.5 }}>
+            {error.message || '未知错误'}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 8 }}>
+            <Button type="primary" size="small" onClick={() => this.setState({ error: null })}>
+              重试
+            </Button>
+            <Button size="small" onClick={this.props.onClose}>
+              关闭设置
+            </Button>
+            <Button size="small" onClick={() => window.location.reload()}>
+              刷新窗口
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+}
+
+function PageFallback() {
+  return (
+    <div className="page" aria-busy="true" aria-label="页面加载中">
+      <div className="page__inner" style={{ alignItems: 'center', justifyContent: 'center', minHeight: 240 }}>
+        <RiLoader4Line size={18} className="spin" style={{ color: 'var(--text-tertiary)' }} />
+      </div>
+    </div>
+  );
+}
+
+// Isolates meeting state updates from the top-level Prep shell.
+function LivePageContainer({
+  wikis,
+  wikisLoaded,
+  settings,
+  hasKey,
+  inShow,
+  onOpenWiki,
+  onOpenSettings,
+  onCollapseMini,
+}: {
+  wikis: WikiState['wikis'];
+  wikisLoaded: boolean;
+  settings: SettingsView;
+  hasKey: boolean;
+  inShow?: boolean;
+  onOpenWiki(wikiId?: string): void;
+  onOpenSettings(tab?: SettingsTab): void;
+  onCollapseMini?(): void;
+}) {
+  const [meetingState, setMeetingState] = useState<MeetingState | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retrySeq, setRetrySeq] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    let gotPush = false;
+    setLoadError(null);
+    const off = api.onMeetingState((next) => {
+      gotPush = true;
+      setLoadError(null);
+      setMeetingState(next);
+    });
+    api
+      .getMeetingState()
+      .then((initial) => {
+        if (!cancelled && !gotPush) {
+          setLoadError(null);
+          setMeetingState(initial);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled && !gotPush) {
+          setLoadError(cleanPrepError(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+      off();
+    };
+  }, [retrySeq]);
+
+  if (!meetingState) {
+    if (loadError) {
+      return (
+        <div className="page" role="alert">
+          <div
+            className="page__inner"
+            style={{ alignItems: 'center', justifyContent: 'center', minHeight: 280, textAlign: 'center', gap: 12 }}
+          >
+            <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>会议助手状态加载失败</div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', maxWidth: 420, wordBreak: 'break-word' }}>
+              {loadError}
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Button type="primary" size="small" onClick={() => setRetrySeq((n) => n + 1)}>
+                重试
+              </Button>
+              <Button size="small" onClick={() => window.location.reload()}>
+                刷新窗口
+              </Button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return <PageFallback />;
+  }
+
+  return (
+    <LivePage
+      meetingState={meetingState}
+      wikis={wikis}
+      wikisLoaded={wikisLoaded}
+      settings={settings}
+      hasKey={hasKey}
+      inShow={inShow}
+      onOpenWiki={onOpenWiki}
+      onOpenSettings={onOpenSettings}
+      onCollapseMini={onCollapseMini}
+    />
+  );
+}
+
+const SETTINGS_TABS = ['hud', 'pace', 'keys', 'ai', 'agent', 'image', 'asr', 'tts', 'voice', 'data'] as const satisfies readonly SettingsTab[];
+const isSettingsTab = oneOf(SETTINGS_TABS);
+
+function isIntNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v);
+}
+
+// Small per-window preferences; storage can be unavailable, so every access is guarded.
+function usePref(key: string, initial: boolean): [boolean, (v: boolean) => void] {
+  const [value, setValue] = useState(() => {
+    try {
+      const saved = localStorage.getItem(key);
+      return saved === null ? initial : saved === '1';
+    } catch {
+      return initial;
+    }
+  });
+  const set = useCallback(
+    (v: boolean) => {
+      setValue(v);
+      try {
+        localStorage.setItem(key, v ? '1' : '0');
+      } catch {
+        /* not remembered, still works */
+      }
+    },
+    [key],
+  );
+  return [value, set];
+}
+
+// A sidebar with every menu and every presentation; beside it one page: a deck's workbench, the deck list, or a settings page.
+function Prep() {
+  const { message, modal } = AntApp.useApp();
+  const studioTheme = useStudioTheme();
+
+  const [state, setState] = useState<PrepState | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [live, setLive] = useState<LiveState>({
+    ppt: { kind: 'none' },
+    mode: 'guidance',
+    stageActive: false,
+    hud: { stealth: true, hidden: true, userHidden: true, mirrorFused: false, screen: { internal: true, name: '笔记本屏幕' } },
+  });
+  const [page, setPage] = useState<Page>('studio');
+  const [lengthAsk, setLengthAsk] = useState<LengthAsk | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = usePersistedState<SettingsTab>(PERSIST_KEYS.settingsLastTab, 'hud', {
+    validate: isSettingsTab,
+  }); // the gear reopens the tab seen last across sessions and restarts
+  const [selected, setSelected] = useState<number | null>(null);
+  const [deckEditing, setDeckEditing] = useState(false);
+  const deckWorkbenchRef = useRef<DeckWorkbenchHandle>(null);
+  const wikiEditDirtyRef = useRef(false);
+  const [stopping, setStopping] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false);
+  const [decks, setDecks] = useState<DeckSummary[] | null>(null);
+  const decksReqSeqRef = useRef(0);
+  const navReqSeqRef = useRef(0);
+  // Keep only a boolean listening flag at the shell level so high-frequency transcript / 1Hz pace updates
+  // never re-render the entire app tree.
+  const [coachListening, setCoachListening] = useState(false);
+  const [wikiState, setWikiState] = useState<WikiState>({ wikis: [], activeWiki: null, busy: null });
+  const [wikisLoaded, setWikisLoaded] = useState(false);
+  // Keep lightweight Studio summary list in sync without re-rendering Prep on every streaming delta.
+  const [studioRunning, setStudioRunning] = useState(false);
+  const [activeStudioId, setActiveStudioId] = useState<string | null>(null);
+  const [studioProjects, setStudioProjects] = useState<StudioProjectSummary[]>([]);
+  const [studioCatalogs, setStudioCatalogs] = useState<StyleCatalog[]>([]);
+  const studioProjectsSigRef = useRef('');
+  const studioCatalogsSigRef = useRef('');
+  const [studioHubTrigger, setStudioHubTrigger] = useState(0);
+  const [studioOpenInWorkbench, setStudioOpenInWorkbench] = useState(false);
+  const [studioWorkbenchTrigger, setStudioWorkbenchTrigger] = useState(0);
+  const [studioLaunchRequest, setStudioLaunchRequest] = useState<{ projectId: string; seq: number } | null>(null);
+  const studioLaunchSeqRef = useRef(0);
+  const consumeStudioLaunchRequest = useCallback((seq: number) => {
+    setStudioLaunchRequest((cur) => (cur?.seq === seq ? null : cur));
+  }, []);
+  const [studioReturnProjectId, setStudioReturnProjectId] = useState<string | null>(null);
+  const [wikiNewPptRequest, setWikiNewPptRequest] = useState<{ projectId: string; seq: number } | null>(null);
+  const wikiNewPptSeqRef = useRef(0);
+  const consumeWikiNewPptRequest = useCallback((seq: number) => {
+    setWikiNewPptRequest((cur) => (cur?.seq === seq ? null : cur));
+  }, []);
+  const [collapsed, setCollapsed] = usePref('prep.sidebarCollapsed', false);
+  const appRef = useRef<HTMLDivElement>(null);
+  const sidebarAnimTimerRef = useRef<number | null>(null);
+  const toggleSidebar = useCallback(() => {
+    const el = appRef.current;
+    if (el) {
+      el.classList.add('app--sidebar-animating');
+      if (sidebarAnimTimerRef.current !== null) window.clearTimeout(sidebarAnimTimerRef.current);
+      sidebarAnimTimerRef.current = window.setTimeout(() => {
+        el.classList.remove('app--sidebar-animating');
+        sidebarAnimTimerRef.current = null;
+      }, 300);
+    }
+    setCollapsed(!collapsed);
+  }, [collapsed, setCollapsed]);
+  useEffect(
+    () => () => {
+      if (sidebarAnimTimerRef.current !== null) window.clearTimeout(sidebarAnimTimerRef.current);
+    },
+    [],
+  );
+  const [isFullScreen, setIsFullScreen] = useState(false);
+  const lastNotice = useRef<number | null>(null);
+
+  const fetchDecks = useCallback(() => {
+    const seq = ++decksReqSeqRef.current;
+    void api
+      .listDecks()
+      .then((list) => {
+        if (decksReqSeqRef.current === seq) setDecks(list);
+      })
+      .catch(() => {});
+  }, []);
+
+  const syncStudioMeta = useCallback((projects: StudioProjectSummary[], catalogs: StyleCatalog[]) => {
+    const sig = projects
+      .map((p) => `${p.id}|${p.kind ?? 'deck'}|${p.title}|${p.phase}|${p.slideCount}|${p.wikiId ?? ''}|${p.linkedDeckId ?? ''}|${p.templatePublished ? '1' : '0'}|${p.updatedAt}`)
+      .join('\n');
+    if (sig !== studioProjectsSigRef.current) {
+      studioProjectsSigRef.current = sig;
+      setStudioProjects(projects);
+    }
+    const catSig = catalogs
+      .map((c) => `${c.id}|${c.name}|${c.source}|${c.accentColor}|${c.layouts.length}|${c.updatedAt ?? ''}`)
+      .join('\n');
+    if (catSig !== studioCatalogsSigRef.current) {
+      studioCatalogsSigRef.current = catSig;
+      setStudioCatalogs(catalogs);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let gotPrep = false;
+    let gotLive = false;
+    let gotMeeting = false;
+    let gotStudio = false;
+    let gotWiki = false;
+
+    const updateListening = (m: MeetingState | null) => {
+      const next = Boolean(m?.recording);
+      setCoachListening((prev) => (prev === next ? prev : next));
+    };
+
+    const offPrep = api.onPrepState((next) => {
+      gotPrep = true;
+      setLoadError(null);
+      setState(next);
+    });
+    const offLive = api.onLiveState((next) => {
+      gotLive = true;
+      setLive(next);
+    });
+    const offMeeting = api.onMeetingState((next) => {
+      gotMeeting = true;
+      updateListening(next);
+    });
+    const offStudioProgress = api.onStudioProgress((p) => setStudioRunning(p.running));
+    const offStudioState = api.onStudioState((st) => {
+      gotStudio = true;
+      setStudioRunning(st.running);
+      setActiveStudioId(st.project?.id ?? null);
+      syncStudioMeta(st.projects, st.catalogs);
+    });
+    const offWiki = api.onWikiState((next) => {
+      gotWiki = true;
+      setWikiState(next);
+      setWikisLoaded(true);
+    });
+    const offFullscreen = api.onWindowFullscreen?.((next) => setIsFullScreen(Boolean(next)));
+    api
+      .getWindowFullscreen?.()
+      .then((next) => {
+        if (!cancelled) setIsFullScreen(Boolean(next));
+      })
+      .catch(() => {});
+
+    api
+      .getPrepState()
+      .then((next) => {
+        if (!cancelled && !gotPrep) {
+          setLoadError(null);
+          setState(next);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled && !gotPrep) {
+          setLoadError(cleanPrepError(err));
+        }
+      });
+    api
+      .getLiveState()
+      .then((next) => {
+        if (!cancelled && !gotLive) setLive(next);
+      })
+      .catch(() => {});
+    void api.refreshPresentations().catch(() => {});
+    api
+      .getMeetingState()
+      .then((next) => {
+        if (!cancelled && !gotMeeting) updateListening(next);
+      })
+      .catch(() => {});
+    api
+      .getStudioState()
+      .then((st) => {
+        if (cancelled || gotStudio) return;
+        setStudioRunning(st.running);
+        setActiveStudioId(st.project?.id ?? null);
+        syncStudioMeta(st.projects, st.catalogs);
+      })
+      .catch(() => {});
+    api
+      .getWikiState()
+      .then((next) => {
+        if (!cancelled && !gotWiki) {
+          setWikiState(next);
+          setWikisLoaded(true);
+        }
+      })
+      .catch(() => {});
+
+    // Coming back from PowerPoint (after opening or saving a file) should show it straight away.
+    const onFocus = () => void api.refreshPresentations().catch(() => {});
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      offPrep();
+      offLive();
+      offMeeting();
+      offStudioProgress();
+      offStudioState();
+      offWiki();
+      offFullscreen?.();
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [syncStudioMeta]);
+
+  // Each notice from the main process shows once as a toast; the one present at startup is old news.
+  useEffect(() => {
+    const notice = state?.notice;
+    if (!state) return;
+    if (lastNotice.current === null) {
+      lastNotice.current = notice?.seq ?? 0;
+      return;
+    }
+    if (notice && notice.seq !== lastNotice.current) {
+      lastNotice.current = notice.seq;
+      message.open({ type: notice.kind, content: notice.text, duration: notice.kind === 'error' ? 6 : 3 });
+    }
+  }, [state, message]);
+
+  const deck = state?.deck ?? null;
+  const progress = state?.progress ?? null;
+  const running = Boolean(state?.running);
+  const drift = state?.drift ?? null;
+  const preparing = Boolean(running && progress?.scope === 'deck');
+
+  // The saved decks feed both the sidebar and the deck list; debounce during active batch generation.
+  useEffect(() => {
+    if (!running) {
+      fetchDecks();
+      return;
+    }
+    const timer = window.setTimeout(fetchDecks, 250);
+    return () => window.clearTimeout(timer);
+  }, [running, studioRunning, deck?.id, deck?.updatedAt, fetchDecks]);
+
+  // A new run opens its workbench; when it ends, stay there unless it imported no slides (failed early).
+  const wasPreparing = useRef(false);
+  useEffect(() => {
+    if (preparing && !wasPreparing.current) {
+      setPage('deck');
+      setDeckEditing(false);
+    }
+    if (wasPreparing.current && !preparing) {
+      setStopping(false);
+      if (!deck?.slides.length) setPage((p) => (p === 'deck' ? 'wiki' : p));
+    }
+    wasPreparing.current = preparing;
+  }, [preparing, deck?.slides.length]);
+
+  const livePptRef = useRef(live.ppt);
+  livePptRef.current = live.ppt;
+  const deckIdRef = useRef<string | null>(deck?.id ?? null);
+  deckIdRef.current = deck?.id ?? null;
+
+  const setSelectedAndPersist = useCallback((index: number) => {
+    setSelected(index);
+    const id = deckIdRef.current;
+    if (id) {
+      writeLru(PERSIST_KEYS.deskLastSlideByDeck, id, index);
+    }
+  }, []);
+  const setSelectedAndPersistRef = useRef(setSelectedAndPersist);
+  setSelectedAndPersistRef.current = setSelectedAndPersist;
+
+  useEffect(() => {
+    if (!deck) {
+      setSelected(null);
+    } else {
+      const curPpt = livePptRef.current;
+      const showingNow = curPpt.kind === 'show' && showsDeck(curPpt, deck);
+      const pptSlideNow = (curPpt.kind === 'show' || curPpt.kind === 'edit') && showsDeck(curPpt, deck) ? curPpt.slide : null;
+      const preferPptSlide =
+        pptSlideNow !== null &&
+        (!isPdfPath(deck.sourcePath) || showingNow) &&
+        deck.slides.some((s) => s.index === pptSlideNow);
+      if (preferPptSlide) {
+        setSelected(pptSlideNow);
+      } else {
+        const saved = readLru<number>(PERSIST_KEYS.deskLastSlideByDeck, deck.id, isIntNumber);
+        const validSaved = saved !== undefined && deck.slides.some((s) => s.index === saved) ? saved : null;
+        setSelected(validSaved ?? deck.slides[0]?.index ?? null);
+      }
+    }
+    setDeckEditing(false);
+    if (deck?.id && livePptRef.current.kind !== 'show') {
+      setLive((l) => ({ ...l, mode: 'guidance' }));
+      void api.setMode('guidance').catch(() => {});
+    }
+  }, [deck?.id]);
+
+  // Leaving a deck flushes any inline script edit before executing navigation;
+  // leaving a Wiki Markdown section with unsaved edits asks first.
+  const confirmLeave = useCallback(
+    (go: () => void, onCancel?: () => void) => {
+      if (page === 'deck' && deckWorkbenchRef.current) {
+        void deckWorkbenchRef.current
+          .flushDirtyScripts()
+          .catch(() => {})
+          .finally(() => {
+            go();
+          });
+        return;
+      }
+      if (page === 'wiki' && wikiEditDirtyRef.current) {
+        modal.confirm({
+          title: '放弃未保存的知识库修改？',
+          content: '当前正文编辑尚未保存，离开后修改内容将会丢失。',
+          okText: '放弃并离开',
+          okButtonProps: { danger: true },
+          cancelText: '继续编辑',
+          onOk: () => {
+            wikiEditDirtyRef.current = false;
+            go();
+          },
+          onCancel: () => {
+            onCancel?.();
+          },
+        });
+        return;
+      }
+      return go();
+    },
+    [page, modal],
+  );
+
+  const select = useCallback(
+    (index: number) => {
+      if (index === selected) return;
+      setSelectedAndPersist(index);
+    },
+    [selected, setSelectedAndPersist],
+  );
+
+  // While PowerPoint or the built-in PDF stage shows this deck, follow its current slide (but never out of an active inline edit).
+  const ppt = live.ppt;
+  const isPdfDeck = Boolean(deck && isPdfPath(deck.sourcePath));
+  const showingDeck = ppt.kind === 'show' && showsDeck(ppt, deck);
+  const pptSlide = (ppt.kind === 'show' || ppt.kind === 'edit') && showsDeck(ppt, deck) ? ppt.slide : null;
+  const wasShowingDeck = useRef(false);
+  useEffect(() => {
+    const justLeftShow = wasShowingDeck.current && !showingDeck;
+    wasShowingDeck.current = showingDeck;
+    if (pptSlide === null || deckEditing) return;
+    if (!isPdfDeck || showingDeck || justLeftShow) {
+      setSelectedAndPersist(pptSlide);
+    }
+  }, [pptSlide, showingDeck, isPdfDeck, deckEditing, setSelectedAndPersist]);
+
+  // For PDF decks, keep the main process informed of the selected slide in the workbench so HUD previews it live.
+  useEffect(() => {
+    if (isPdfDeck && !showingDeck && selected !== null) {
+      api.selectSlide(selected);
+    }
+  }, [isPdfDeck, showingDeck, selected]);
+
+  const toggleHud = useCallback(
+    (visible: boolean) => {
+      setLive((l) => ({ ...l, hud: { ...l.hud, userHidden: !visible, hidden: !visible || l.hud.mirrorFused } }));
+      void api.setHudHidden(!visible).catch((err) => message.error(cleanPrepError(err)));
+    },
+    [message],
+  );
+
+  const collapseToMini = useCallback(() => {
+    void api.collapseToMini().catch((err) => message.error(cleanPrepError(err)));
+  }, [message]);
+
+  // During a run the deck in state can still be the previous one until the new slides are read.
+  const deckReady = deck !== null && !(preparing && progress && deck.name !== progress.name);
+  const inDeck = page === 'deck' && deckReady;
+  const slide = deck?.slides.find((s) => s.index === selected) ?? deck?.slides[0] ?? null;
+
+  const retryLoadPrep = useCallback(() => {
+    setLoadError(null);
+    api
+      .getPrepState()
+      .then((next) => {
+        setLoadError(null);
+        setState(next);
+      })
+      .catch((err) => {
+        setLoadError(cleanPrepError(err));
+      });
+  }, []);
+
+  // Starts the built-in fullscreen stage by default (Studio HTML, PDF, or prepared .pptx cached PDF);
+  // PowerPoint remains available as an explicit fallback for decks relying on native PowerPoint animations/video.
+  const startShow = useCallback(
+    (sourcePath: string, from = 1, player: 'stage' | 'powerpoint' = 'stage') => {
+      if (running) return message.info('正在生成，等这份做完再放映');
+      const key = 'slideshow';
+      const loadingText =
+        player === 'powerpoint'
+          ? '正在打开 PowerPoint 放映…'
+          : from > 1
+            ? `正在从第 ${from} 页开始全屏放映…`
+            : '正在进入应用内全屏放映…';
+      message.open({ key, type: 'loading', content: loadingText, duration: 0 });
+      api
+        .startSlideShow(sourcePath, from, { player })
+        .then(() => message.destroy(key))
+        .catch((err) => message.open({ key, type: 'error', content: String(err.message ?? err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') }));
+    },
+    [running, message],
+  );
+  const startShowRef = useRef(startShow);
+  startShowRef.current = startShow;
+
+  // ← → (or ↑ ↓) move between slides; ⌘↩ shows from the selected slide and ⇧⌘↩ from the start; Escape closes Stage.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key === ',') {
+        e.preventDefault();
+        setSettingsOpen((prev) => !prev);
+        return;
+      }
+      if (settingsOpen) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest('input, textarea, [contenteditable], .ant-select, .ant-popover, .ant-modal, .ant-dropdown, .ant-drawer')) return;
+      // Not while editing a script inline, where ⌘↩ saves.
+      if (e.metaKey && e.key === 'Enter' && inDeck && deck && !deckEditing) {
+        e.preventDefault();
+        const fromSlide = e.shiftKey ? 1 : (slide?.index ?? 1);
+        void deckWorkbenchRef.current?.flushDirtyScripts().finally(() => {
+          startShowRef.current(deck.sourcePath, fromSlide);
+        });
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (
+        live.stageActive &&
+        e.key === 'Escape' &&
+        !e.defaultPrevented &&
+        !document.querySelector(
+          '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .tpl-modal-backdrop, .settings-modal-backdrop',
+        )
+      ) {
+        e.preventDefault();
+        api.closeStage();
+        return;
+      }
+      if (!inDeck || !deck || !slide || deckEditing) return;
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (step) {
+        e.preventDefault();
+        const indexes = deck.slides.map((s) => s.index);
+        const at = indexes.indexOf(slide.index);
+        setSelectedAndPersistRef.current(indexes[Math.max(0, Math.min(indexes.length - 1, at + step))]);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [inDeck, deck, slide, deckEditing, settingsOpen, live.stageActive]);
+
+  const presentations = state?.presentations ?? [];
+  const { sideProjectNodes, uncategorizedSideProposals, runningDeckPath } = useMemo(
+    () =>
+      buildSidebarTree({
+        wikis: wikiState.wikis,
+        busyWikiId: wikiState.busy?.wikiId ?? null,
+        studioProjects,
+        decks: decks ?? [],
+        preparingName: preparing ? (progress?.name ?? null) : null,
+        runningStudioId: studioRunning ? activeStudioId : null,
+      }),
+    [wikiState.wikis, wikiState.busy?.wikiId, studioProjects, decks, preparing, progress?.name, studioRunning, activeStudioId],
+  );
+  const returnProject = useMemo(
+    () => (studioReturnProjectId ? wikiState.wikis.find((w) => w.id === studioReturnProjectId) ?? null : null),
+    [studioReturnProjectId, wikiState.wikis],
+  );
+  const nonTemplateStudioProjects = useMemo(
+    () => studioProjects.filter((p) => p.kind !== 'template'),
+    [studioProjects],
+  );
+
+  const settings = state?.settings ?? null;
+  const hasKey = settings ? settings.apiKeySource !== 'none' : false;
+  const studioHasKey = settings
+    ? settings.studioAgent?.engine === 'codex-cli'
+      ? Boolean(settings.studioAgent.codexDetected)
+      : settings.studioAgent?.engine === 'claude-cli'
+        ? Boolean(settings.studioAgent.claudeDetected)
+        : settings.studioAgent?.engine === 'antigravity-cli'
+          ? Boolean(settings.studioAgent.agyDetected)
+          : hasKey
+    : false;
+  const openInfo = useMemo(
+    () => (deck ? presentations.find((p) => p.path === deck.sourcePath) : undefined),
+    [deck, presentations],
+  );
+
+  const openSettings = useCallback(
+    (nextTab?: SettingsTab) => {
+      if (nextTab) setSettingsTab(nextTab);
+      else if (!hasKey) setSettingsTab('ai');
+      setSettingsOpen(true);
+    },
+    [hasKey],
+  );
+  const openAiSettings = useCallback(() => openSettings('ai'), [openSettings]);
+  const openStyleSettings = useCallback(() => openSettings('pace'), [openSettings]);
+  const openTtsSettings = useCallback(() => openSettings('tts'), [openSettings]);
+  const openSidebarSettings = useCallback(
+    () => openSettings(hasKey ? settingsTab : 'ai'),
+    [openSettings, hasKey, settingsTab],
+  );
+
+  const navigate = useCallback(
+    (next: Page) =>
+      confirmLeave(() => {
+        navReqSeqRef.current += 1;
+        setSettingsOpen(false);
+        setWikiNewPptRequest(null);
+        setStudioLaunchRequest(null);
+        if (next === 'studio') {
+          setStudioReturnProjectId(null);
+          setStudioOpenInWorkbench(false);
+          setStudioHubTrigger((n) => n + 1);
+        } else if (next === 'wiki') {
+          void api.wikiOpen(null).catch((err) => message.error(cleanPrepError(err)));
+        }
+        setPage(next);
+      }),
+    [confirmLeave, message],
+  );
+
+  const openProjectSpace = useCallback(
+    (projectId: string) => {
+      if (page === 'wiki' && wikiState.activeWiki?.id === projectId) {
+        setSettingsOpen(false);
+        return;
+      }
+      confirmLeave(() => {
+        navReqSeqRef.current += 1;
+        setSettingsOpen(false);
+        setWikiNewPptRequest(null);
+        setStudioLaunchRequest(null);
+        void api.wikiOpen(projectId).catch((err) => message.error(cleanPrepError(err)));
+        setPage('wiki');
+      });
+    },
+    [page, wikiState.activeWiki?.id, confirmLeave, message],
+  );
+
+  const createPptInProject = useCallback(
+    (projectId: string) =>
+      confirmLeave(() => {
+        navReqSeqRef.current += 1;
+        setSettingsOpen(false);
+        const seq = ++wikiNewPptSeqRef.current;
+        setWikiNewPptRequest({ projectId, seq });
+        setPage('wiki');
+      }),
+    [confirmLeave],
+  );
+
+  const quickCreateProject = useCallback(
+    (name: string): Promise<boolean> =>
+      new Promise((resolve) => {
+        confirmLeave(
+          async () => {
+            navReqSeqRef.current += 1;
+            try {
+              const created = await api.wikiCreate({ name });
+              setSettingsOpen(false);
+              setWikiNewPptRequest(null);
+              await api.wikiOpen(created.id);
+              setPage('wiki');
+              resolve(true);
+            } catch (err) {
+              message.error(cleanPrepError(err));
+              resolve(false);
+            }
+          },
+          () => resolve(false),
+        );
+      }),
+    [confirmLeave, message],
+  );
+
+  const requireKey = useCallback(() => {
+    if (hasKey) return true;
+    message.warning('先在「模型服务」里配置 API Key');
+    openSettings('ai');
+    return false;
+  }, [hasKey, message, openSettings]);
+
+  const speechRate = settings?.pace.speechRate ?? 240;
+  const scripts = useMemo<ScriptOps>(
+    () => ({
+      rate: speechRate,
+      busy: running,
+      rewrite: (indices) => {
+        if (requireKey()) void api.rewriteScripts(indices).catch((err) => message.error(cleanPrepError(err)));
+      },
+    }),
+    [speechRate, running, requireKey, message],
+  );
+
+  // Text and notes come from the saved file, the images from what PowerPoint shows now.
+  // Choosing a presentation asks how long the talk is first: user may auto-generate full scripts or import pages only.
+  const prepare = useCallback(
+    (
+      sourcePath: string,
+      info?: PresentationInfo,
+      extra: Pick<LengthAsk, 'note' | 'danger' | 'allowSkipGenerate'> = {},
+      targetWikiId?: string | null,
+    ) => {
+      if (extra.allowSkipGenerate === false && !requireKey()) return;
+      const matchedDeck =
+        deck?.sourcePath === sourcePath
+          ? deck
+          : decks?.find((d) => d.sourcePath === sourcePath);
+      const known = matchedDeck?.timing;
+      const ask = () =>
+        setLengthAsk({
+          name: info?.name ?? matchedDeck?.name ?? sourcePath.split('/').pop() ?? sourcePath,
+          slideCount: info?.slideCount ?? (deck?.sourcePath === sourcePath ? deck.slides.length : undefined),
+          talkSec: known?.talkSec,
+          qaSec: known?.qaSec,
+          ...extra,
+          start: (talkSec, qaSec, options) => {
+            if (!options?.skipGenerate && !requireKey()) return;
+            void api
+              .prepare(sourcePath, talkSec, qaSec, targetWikiId ?? undefined, options)
+              .catch((err) => message.error(cleanPrepError(err)));
+          },
+        });
+      if (info && !info.saved) {
+        modal.confirm({
+          title: 'PowerPoint 里有未保存的修改',
+          content: '页面文字和备注是从已保存的文件里读的，没保存的修改不会算进去。建议先在 PowerPoint 里按 ⌘S 保存。',
+          okText: '仍然开始',
+          cancelText: '先去保存',
+          onOk: ask,
+        });
+        return;
+      }
+      ask();
+    },
+    [requireKey, deck, decks, modal, message],
+  );
+
+  const generateAll = useCallback(
+    () =>
+      confirmLeave(() => {
+        setStatusOpen(false);
+        if (!deck || !requireKey()) return;
+        if (deck.studio?.studioId) {
+          const visibleCount = deck.slides.filter((s) => !s.hidden).length || deck.slides.length;
+          const edited = deck.slides.filter((s) => !s.hidden && s.edited).length;
+          setLengthAsk({
+            name: deck.name,
+            slideCount: visibleCount,
+            talkSec: deck.timing?.talkSec,
+            qaSec: deck.timing?.qaSec,
+            note: edited
+              ? `有 ${edited} 页你手改过，重新生成会覆盖这些修改。`
+              : `会重新写全部 ${visibleCount} 页，大约需要几分钟。`,
+            danger: edited > 0,
+            allowSkipGenerate: false,
+            start: (talkSec, qaSec) => {
+              if (!requireKey()) return;
+              void (async () => {
+                await api.setTiming(talkSec, qaSec);
+                await api.prepGenerateDeckScripts({
+                  mode: 'all',
+                  preserveEdited: false,
+                  talkSec,
+                });
+              })().catch((err) => message.error(cleanPrepError(err)));
+            },
+          });
+          return;
+        }
+        const edited = deck.slides.filter((s) => s.edited).length;
+        prepare(deck.sourcePath, openInfo, {
+          note: edited ? `有 ${edited} 页你手改过，重新生成会覆盖这些修改。` : `会重新写全部 ${deck.slides.length} 页，大约需要几分钟。`,
+          danger: edited > 0,
+          allowSkipGenerate: false,
+        });
+      }),
+    [confirmLeave, deck, requireKey, prepare, openInfo, message],
+  );
+
+  // Deletes the prepared cards and records (to the Trash); the presentation file is left alone.
+  const deleteDeck = useCallback(
+    (d: { id: string; name: string }) => {
+      if (running) return message.info('正在生成，等这份做完再删除');
+      confirmLeave(() => {
+        modal.confirm({
+          title: `删除「${deckTitle(d.name)}」的提词卡？`,
+          content: '会删掉这份演示文稿的提词卡、每页时间、排练和答辩记录，移到废纸篓，需要时可以找回。演示文稿原文件本身不会动，之后还能重新准备。',
+          okText: '删除',
+          okButtonProps: { danger: true },
+          cancelText: '取消',
+          onOk: async () => {
+            try {
+              const ok = await api.deleteDeck(d.id);
+              if (!ok) return;
+              clearDeckPersistence(d.id);
+              if (deck?.id === d.id) {
+                navReqSeqRef.current += 1;
+                setDeckEditing(false);
+                setPage('wiki');
+              }
+              fetchDecks();
+            } catch (err) {
+              message.error(cleanPrepError(err));
+            }
+          },
+        });
+      });
+    },
+    [running, message, confirmLeave, modal, deck?.id, fetchDecks],
+  );
+
+  const openDeck = useCallback(
+    (id: string) =>
+      confirmLeave(async () => {
+        const seq = ++navReqSeqRef.current;
+        try {
+          await api.openDeck(id);
+          if (seq !== navReqSeqRef.current) return;
+          setPage('deck');
+        } catch (err) {
+          if (seq === navReqSeqRef.current) {
+            message.error(err instanceof Error ? err.message : String(err));
+          }
+        }
+      }),
+    [confirmLeave, message],
+  );
+
+  const openFilePath = useCallback(
+    async (file: string, targetProjectId?: string | null) => {
+      if (running) return message.info('正在生成，等这份做完再打开别的');
+      const known = decks?.find((d) => d.sourcePath === file && d.slideCount > 0);
+      if (known) {
+        if (targetProjectId && known.wikiId !== targetProjectId) {
+          try {
+            await api.assignDeckWiki(known.id, targetProjectId);
+            fetchDecks();
+          } catch (err) {
+            message.error(cleanPrepError(err));
+          }
+        }
+        openDeck(known.id);
+      } else {
+        confirmLeave(() => prepare(file, undefined, {}, targetProjectId));
+      }
+    },
+    [running, message, decks, fetchDecks, openDeck, confirmLeave, prepare],
+  );
+
+  const chooseFile = useCallback(
+    async (targetProjectId?: string | null) => {
+      if (running) return message.info('正在生成，等这份做完再打开别的');
+      try {
+        const file = await api.chooseFile();
+        if (!file) return;
+        await openFilePath(file, targetProjectId);
+      } catch (err) {
+        message.error(cleanPrepError(err));
+      }
+    },
+    [running, message, openFilePath],
+  );
+
+  const handleOpenFile = useCallback(() => {
+    void chooseFile();
+  }, [chooseFile]);
+
+  const handleImportInProject = useCallback(
+    (projectId: string) => {
+      void chooseFile(projectId);
+    },
+    [chooseFile],
+  );
+
+  const handleTogglePinProject = useCallback(
+    (projectId: string, nextPinned: boolean) => {
+      void api
+        .wikiUpdateMeta(projectId, { pinned: nextPinned })
+        .catch((err) => message.error(err instanceof Error ? err.message : String(err)));
+    },
+    [message],
+  );
+
+  const handleArchiveProject = useCallback(
+    (projectId: string) => {
+      void api
+        .wikiUpdateMeta(projectId, { archived: true })
+        .catch((err) => message.error(err instanceof Error ? err.message : String(err)));
+    },
+    [message],
+  );
+
+  const refreshAllLists = useCallback(() => {
+    fetchDecks();
+    api
+      .getStudioState()
+      .then((st) => {
+        setStudioRunning(st.running);
+        syncStudioMeta(st.projects, st.catalogs);
+      })
+      .catch(() => {});
+  }, [fetchDecks, syncStudioMeta]);
+
+  const redesignPptx = useCallback(
+    async (sourcePath: string) => {
+      if (running || studioRunning) return message.info('当前有任务正在执行，请稍后再试');
+      const existingWikiId = decks?.find((d) => d.sourcePath === sourcePath)?.wikiId ?? null;
+      const key = 'studio-import-pptx';
+      message.open({ key, type: 'loading', content: '正在提取 PPT 内容与图片…', duration: 0 });
+      try {
+        const res = await api.studioImportPptx(sourcePath, {
+          autoRunAgent: studioHasKey,
+          ...(existingWikiId ? { wikiId: existingWikiId } : {}),
+        });
+        message.destroy(key);
+        if (res?.projectId) {
+          setStudioLaunchRequest(null);
+          setStudioReturnProjectId(existingWikiId);
+          setStudioOpenInWorkbench(true);
+          setPage('studio');
+        }
+      } catch (err) {
+        message.open({
+          key,
+          type: 'error',
+          content: String(err instanceof Error ? err.message : err).replace(
+            /^Error invoking remote method '[^']+': (Error: )?/,
+            '',
+          ),
+        });
+      }
+    },
+    [running, studioRunning, message, decks, studioHasKey],
+  );
+
+  const openStudioProposal = useCallback(
+    (studioId: string, fromProjectId: string | null) =>
+      confirmLeave(async () => {
+        const seq = ++navReqSeqRef.current;
+        try {
+          await api.studioOpenProject(studioId);
+          if (seq !== navReqSeqRef.current) return;
+          setSettingsOpen(false);
+          setActiveStudioId(studioId);
+          setStudioLaunchRequest(null);
+          setStudioReturnProjectId(fromProjectId);
+          setStudioOpenInWorkbench(true);
+          setStudioWorkbenchTrigger((n) => n + 1);
+          setPage('studio');
+        } catch (err) {
+          if (seq === navReqSeqRef.current) {
+            message.error(err instanceof Error ? err.message : String(err));
+          }
+        }
+      }),
+    [confirmLeave, message],
+  );
+
+  const openSideProposal = useCallback(
+    (item: SideProposal, forcedSurface?: 'studio' | 'deck') => {
+      if (forcedSurface === 'studio' && item.studioId) {
+        void openStudioProposal(item.studioId, item.projectId);
+        return;
+      }
+      if (forcedSurface === 'deck' && item.deckId) {
+        openDeck(item.deckId);
+        return;
+      }
+      // Default click behavior (matches prototype): Studio proposals open in Studio (with built-in script workbench);
+      // external PPTX / PDF open in Prep Deck (or prepare if open in PowerPoint and not yet prepared).
+      if (item.studioId) {
+        void openStudioProposal(item.studioId, item.projectId);
+        return;
+      }
+      if (item.state === 'running' || (page !== 'deck' && item.sourcePath && deck?.sourcePath === item.sourcePath && !running)) {
+        navigate('deck');
+        return;
+      }
+      if (running) {
+        message.info('正在生成，等这份做完再切换');
+        return;
+      }
+      if (item.state === 'unsaved') {
+        message.info('这份演示文稿还没保存过，先在 PowerPoint 里按 ⌘S 保存');
+        return;
+      }
+      if (item.deckId && item.slideCount > 0) {
+        openDeck(item.deckId);
+        return;
+      }
+      if (item.sourcePath) {
+        prepare(item.sourcePath, item.openInfo, {}, item.projectId);
+      }
+    },
+    [openStudioProposal, openDeck, page, deck?.sourcePath, running, navigate, message, prepare],
+  );
+
+  const playSideProposal = useCallback(
+    async (item: SideProposal) => {
+      if (running || studioRunning) {
+        message.info('当前有任务正在执行，请稍后再试');
+        return;
+      }
+      try {
+        if (item.studioId) {
+          await api.studioStartProjectShow(item.studioId, 1);
+          return;
+        }
+        if (item.deckId && item.sourcePath) {
+          startShow(item.sourcePath, 1);
+        }
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [running, studioRunning, message, startShow],
+  );
+
+  const handlePlayProposal = useCallback(
+    (item: SideProposal) => {
+      void playSideProposal(item);
+    },
+    [playSideProposal],
+  );
+
+  const moveSideProposal = useCallback(
+    async (item: SideProposal, targetProjectId: string | null) => {
+      if (!item.canMove || item.projectId === targetProjectId) return;
+      try {
+        let ok = false;
+        if (item.studioId) {
+          ok = await api.studioAssignProjectWiki(item.studioId, targetProjectId);
+        } else if (item.deckId) {
+          ok = await api.assignDeckWiki(item.deckId, targetProjectId);
+        } else {
+          return;
+        }
+        refreshAllLists();
+        if (!ok) {
+          message.warning(`「${item.title}」正在生成中或已不存在，暂无法更改项目归属`);
+          return;
+        }
+        const target = targetProjectId ? wikiState.wikis.find((w) => w.id === targetProjectId) : null;
+        message.success(target ? `已将「${item.title}」归入「${target.name}」` : `已将「${item.title}」移至未归类 PPT`);
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [refreshAllLists, message, wikiState.wikis],
+  );
+
+  const handleMoveProposal = useCallback(
+    (item: SideProposal, targetProjectId: string | null) => {
+      void moveSideProposal(item, targetProjectId);
+    },
+    [moveSideProposal],
+  );
+
+  const deleteSideProposal = useCallback(
+    (item: SideProposal) => {
+      if (item.studioId) {
+        modal.confirm({
+          title: `删除方案「${item.title}」？`,
+          content: '该方案的大纲与 HTML 画布文件将移入废纸篓；如已同步到项目，提词卡可独立保留或另行删除。',
+          okText: '删除方案',
+          okButtonProps: { danger: true },
+          cancelText: '取消',
+          onOk: async () => {
+            try {
+              await api.studioDeleteProject(item.studioId!);
+              clearStudioProjectPersistence(item.studioId!);
+              if (activeStudioId === item.studioId && page === 'studio') {
+                setStudioOpenInWorkbench(false);
+                setStudioHubTrigger((n) => n + 1);
+              }
+              refreshAllLists();
+            } catch (err) {
+              message.error(err instanceof Error ? err.message : String(err));
+            }
+          },
+        });
+        return;
+      }
+      if (item.deckId) {
+        deleteDeck({ id: item.deckId, name: item.title });
+      }
+    },
+    [modal, activeStudioId, page, refreshAllLists, message, deleteDeck],
+  );
+
+  const stop = useCallback(() => {
+    setStopping(true);
+    void api.stop().catch((err) => {
+      setStopping(false);
+      message.error(cleanPrepError(err));
+    });
+  }, [message]);
+
+  const activeDeckWikiId = deck?.wikiId ?? null;
+  const handleDeckOpenInStudio = useCallback(
+    (studioId: string) => {
+      void openStudioProposal(studioId, activeDeckWikiId);
+    },
+    [openStudioProposal, activeDeckWikiId],
+  );
+
+  const handleDeckRedesignPptx = useCallback(
+    (sourcePath: string) => {
+      void redesignPptx(sourcePath);
+    },
+    [redesignPptx],
+  );
+
+  const handleOpenTemplates = useCallback(() => navigate('templates'), [navigate]);
+
+  // The bottom of the sidebar: active generation or a problem with the floating window comes first, then the deck's state.
+  const status = useMemo<StatusSummary>(() => {
+    if (!settings) return { tone: 'ok', text: '', detail: '', title: '' };
+    const hud = hudStatus(live.hud, settings.shortcuts);
+    const deckLine = deckStatus(deckReady ? deck : null, progress, preparing, openInfo);
+    return deckLine?.tone === 'busy'
+      ? { ...deckLine, title: hud.title }
+      : hud.tone !== 'ok' || !deckLine
+        ? hud
+        : { ...deckLine, title: hud.title };
+  }, [live.hud, settings, deckReady, deck, progress, preparing, openInfo]);
+
+  if (!state || !settings) {
+    if (loadError) {
+      return (
+        <div
+          className="page"
+          role="alert"
+          style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+        >
+          <div style={{ textAlign: 'center', maxWidth: 420, padding: '24px 28px' }}>
+            <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 8, color: 'var(--text-primary)' }}>
+              应用状态加载失败
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 18, wordBreak: 'break-word', lineHeight: 1.55 }}>
+              {loadError}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'center', gap: 8 }}>
+              <Button type="primary" size="small" onClick={retryLoadPrep}>
+                重试
+              </Button>
+              <Button size="small" onClick={() => window.location.reload()}>
+                刷新窗口
+              </Button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return <PageFallback />;
+  }
+
+  let body;
+  let head: { title: string; meta?: string; tip?: string } = { title: '' };
+  let pageScope: 'studio' | 'workspace' | 'live' | 'wiki' = 'wiki';
+  if (page === 'templates') {
+    pageScope = 'studio';
+    body = (
+      <div
+        className="studio-theme-scope"
+        data-appearance={studioTheme.appearance}
+        data-theme-id={studioTheme.themeId}
+        style={{ height: '100%', ...studioTheme.contrastStyle }}
+      >
+        <TemplatesPage
+          catalogs={studioCatalogs}
+          projects={studioProjects}
+          hasKey={studioHasKey}
+          running={studioRunning}
+          inShow={ppt.kind === 'show'}
+          onCollapseMini={collapsed ? collapseToMini : undefined}
+          onOpenSettings={() => openSettings('ai')}
+          onUseStyleForNewPpt={(styleId) => {
+            writeLocal(PERSIST_KEYS.studioPreferredStyle, styleId);
+            setStudioLaunchRequest(null);
+            setStudioReturnProjectId(null);
+            setStudioOpenInWorkbench(false);
+            setStudioHubTrigger((n) => n + 1);
+            setPage('studio');
+          }}
+          onOpenTemplateWorkbench={(projectId, autoStarted) => {
+            setActiveStudioId(projectId);
+            setStudioReturnProjectId(null);
+            setStudioOpenInWorkbench(true);
+            if (autoStarted) {
+              const seq = ++studioLaunchSeqRef.current;
+              setStudioLaunchRequest({ projectId, seq });
+            } else {
+              setStudioLaunchRequest(null);
+              setStudioWorkbenchTrigger((n) => n + 1);
+            }
+            setPage('studio');
+          }}
+        />
+      </div>
+    );
+  } else if (page === 'studio') {
+    pageScope = 'studio';
+    body = (
+      <StudioPage
+        hasKey={studioHasKey}
+        wikis={wikiState.wikis}
+        wikisLoaded={wikisLoaded}
+        llmModel={settings.model}
+        llmSettings={settings.llm}
+        llmProfiles={settings.llmProfiles}
+        activeLlmProfileId={settings.activeLlmProfileId}
+        studioAgent={settings.studioAgent}
+        speechRate={settings.pace.speechRate}
+        speakingTone={settings.tone}
+        scriptStyle={settings.scriptStyle}
+        ttsSettings={settings.tts}
+        imageGen={settings.imageGen}
+        shortcuts={settings.shortcuts}
+        inShow={ppt.kind === 'show'}
+        hubTrigger={studioHubTrigger}
+        openInWorkbench={studioOpenInWorkbench}
+        openWorkbenchTrigger={studioWorkbenchTrigger}
+        launchRequest={studioLaunchRequest}
+        onConsumeLaunchRequest={consumeStudioLaunchRequest}
+        returnProject={returnProject}
+        onOpenTemplates={handleOpenTemplates}
+        onReturnToProject={
+          returnProject
+            ? () => {
+                const pid = returnProject.id;
+                setStudioReturnProjectId(null);
+                openProjectSpace(pid);
+              }
+            : undefined
+        }
+        onViewChange={setStudioOpenInWorkbench}
+        onCollapseMini={collapsed ? collapseToMini : undefined}
+        onOpenSettings={openAiSettings}
+        onOpenTtsSettings={openTtsSettings}
+        onSyncedToPrep={() => {
+          refreshAllLists();
+          setPage('deck');
+        }}
+      />
+    );
+  } else if (page === 'deck' && preparing && progress && !deckReady) {
+    pageScope = 'workspace';
+    head = { title: deckTitle(progress.name), meta: '正在准备' };
+    body = <PrepWait progress={progress} stopping={stopping} usesUpload={settings.llm.provider === 'gemini'} onStop={stop} />;
+  } else if (page === 'deck' && deck && slide) {
+    pageScope = 'studio';
+    body = (
+      <DeckWorkbenchPage
+        key={deck.id}
+        ref={deckWorkbenchRef}
+        deck={deck}
+        selected={slide}
+        pptSlide={pptSlide}
+        showing={showingDeck}
+        inShow={ppt.kind === 'show'}
+        stageActive={Boolean(live.stageActive)}
+        running={running}
+        progress={progress}
+        scripts={scripts}
+        hasKey={hasKey}
+        studioHasKey={studioHasKey}
+        open={openInfo}
+        drift={drift}
+        wikis={wikiState.wikis}
+        llmModel={settings.model}
+        llmSettings={settings.llm}
+        llmProfiles={settings.llmProfiles}
+        activeLlmProfileId={settings.activeLlmProfileId}
+        studioAgent={settings.studioAgent}
+        speechRate={settings.pace.speechRate}
+        speakingTone={settings.tone}
+        scriptStyle={settings.scriptStyle}
+        ttsSettings={settings.tts}
+        shortcuts={settings.shortcuts}
+        sidebarCollapsed={collapsed}
+        onCollapseMini={collapseToMini}
+        onSelectSlide={select}
+        onStartShow={startShow}
+        onGenerateAll={generateAll}
+        onDeleteDeck={deleteDeck}
+        onRedesignPptx={handleDeckRedesignPptx}
+        onOpenSettings={openAiSettings}
+        onOpenStyleSettings={openStyleSettings}
+        onOpenTtsSettings={openTtsSettings}
+        onOpenInStudio={handleDeckOpenInStudio}
+        onRefreshLists={refreshAllLists}
+        onEditingChange={setDeckEditing}
+      />
+    );
+  } else if (page === 'live') {
+    pageScope = 'live';
+    head = { title: '会议助手' };
+    body = (
+      <LivePageContainer
+        wikis={wikiState.wikis}
+        wikisLoaded={wikisLoaded}
+        settings={settings}
+        hasKey={hasKey}
+        inShow={ppt.kind === 'show'}
+        onOpenWiki={(wikiId) => {
+          if (wikiId) openProjectSpace(wikiId);
+          else navigate('wiki');
+        }}
+        onOpenSettings={(tab) => openSettings(tab ?? 'voice')}
+        onCollapseMini={collapsed ? collapseToMini : undefined}
+      />
+    );
+  } else {
+    pageScope = 'wiki';
+    head = { title: '项目空间' };
+    body = (
+      <WikiPage
+        wikiState={wikiState}
+        wikisLoaded={wikisLoaded}
+        decks={decks}
+        apiKeySource={settings.apiKeySource}
+        llmModel={settings.model}
+        llmSettings={settings.llm}
+        llmProfiles={settings.llmProfiles}
+        activeLlmProfileId={settings.activeLlmProfileId}
+        studioAgent={settings.studioAgent}
+        studioProjects={nonTemplateStudioProjects}
+        studioCatalogs={studioCatalogs}
+        studioRunning={studioRunning}
+        studioHasKey={studioHasKey}
+        prepRunning={running}
+        inShow={ppt.kind === 'show'}
+        newPptRequest={wikiNewPptRequest}
+        onConsumeNewPptRequest={consumeWikiNewPptRequest}
+        onGoLive={() => navigate('live')}
+        onOpenSettings={() => openSettings('ai')}
+        onOpenStudio={() => navigate('studio')}
+        onOpenStudioProject={(studioId, fromProjectId) => void openStudioProposal(studioId, fromProjectId)}
+        onStartedStudioFromProject={(projectId, studioId) => {
+          setActiveStudioId(studioId);
+          setStudioReturnProjectId(projectId);
+          setStudioOpenInWorkbench(true);
+          const seq = ++studioLaunchSeqRef.current;
+          setStudioLaunchRequest({ projectId: studioId, seq });
+          setPage('studio');
+        }}
+        onDropFile={(filePath, targetProjectId) => void openFilePath(filePath, targetProjectId)}
+        onRedesignPptx={(sourcePath) => void redesignPptx(sourcePath)}
+        onOpenDeck={openDeck}
+        onStartDeckShow={(sourcePath) => startShow(sourcePath, 1)}
+        onImportDeckInProject={(projectId) => void chooseFile(projectId)}
+        onDeleteDeck={deleteDeck}
+        onRefreshLists={refreshAllLists}
+        onCollapseMini={collapsed ? collapseToMini : undefined}
+        onEditDirtyChange={(dirty) => {
+          wikiEditDirtyRef.current = dirty;
+        }}
+      />
+    );
+  }
+
+  const mainInner = (
+    <>
+      {pageScope !== 'studio' && pageScope !== 'live' && pageScope !== 'wiki' && (
+        <ErrorBoundary label="顶部工具栏" compact resetKey={`${page}:${deck?.id ?? ''}`}>
+        <header className="topbar drag">
+          <h1 title={head.tip ?? head.title}>{head.title}</h1>
+          {head.meta && <span className="topbar__meta">{head.meta}</span>}
+          <span className="topbar__spacer" />
+          {/* Sidebar footer already hosts the persistent 小窗 button; only show topbar fallback when sidebar is collapsed. */}
+          {collapsed && (
+            <Tooltip title={ppt.kind === 'show' ? '正在放映 · 收起备战台回到放映小窗' : '收起备战台，切换为悬浮放映小窗'}>
+              <button
+                type="button"
+                className={`topbar-mini-btn ${ppt.kind === 'show' ? 'is-live' : ''}`}
+                onClick={collapseToMini}
+                aria-label="收起为放映小窗"
+              >
+                <RiPictureInPicture2Line size={16} />
+              </button>
+            </Tooltip>
+          )}
+        </header>
+        </ErrorBoundary>
+      )}
+      <ErrorBoundary label="当前工作区" resetKey={`${page}:${activeStudioId ?? ''}:${deck?.id ?? ''}`}>
+        <Suspense fallback={<PageFallback />}>{body}</Suspense>
+      </ErrorBoundary>
+    </>
+  );
+
+  const mainScopeClass =
+    pageScope === 'studio'
+      ? 'app__main'
+      : `app__main studio-theme-scope ${pageScope}-theme-scope`;
+
+  return (
+    <div ref={appRef} className={`app ${collapsed ? 'app--collapsed' : ''} ${isFullScreen ? 'app--fullscreen' : ''}`}>
+      <ErrorBoundary label="时长设置" compact resetKey={lengthAsk?.name ?? ''}>
+        <LengthDialog ask={lengthAsk} rate={settings.pace.speechRate} onClose={() => setLengthAsk(null)} />
+      </ErrorBoundary>
+      <ErrorBoundary label="侧边栏" compact resetKey={page}>
+      <Sidebar
+        collapsed={collapsed}
+        appearance={studioTheme.appearance}
+        themeId={studioTheme.themeId}
+        contrastStyle={studioTheme.contrastStyle}
+        page={page}
+        inStudioWorkbench={studioOpenInWorkbench}
+        settingsOpen={settingsOpen}
+        projects={sideProjectNodes}
+        wikisLoaded={wikisLoaded}
+        uncategorizedProposals={uncategorizedSideProposals}
+        activeProjectId={wikiState.activeWiki?.id ?? null}
+        activeStudioId={activeStudioId}
+        activeDeckId={deck?.id ?? null}
+        currentPath={preparing ? (runningDeckPath ?? null) : (deck?.sourcePath ?? null)}
+        hasKey={hasKey}
+        listening={coachListening}
+        studioRunning={studioRunning}
+        wikiBusy={Boolean(wikiState.busy)}
+        hudVisible={!live.hud.userHidden && !live.hud.mirrorFused}
+        mirrorFused={live.hud.mirrorFused}
+        inShow={ppt.kind === 'show'}
+        status={status}
+        statusOpen={statusOpen}
+        shortcuts={settings.shortcuts}
+        onStatusOpenChange={setStatusOpen}
+        onToggleHud={toggleHud}
+        onCollapseMini={collapseToMini}
+        statusPanel={
+          statusOpen ? (
+            <StatusPanel
+              hud={live.hud}
+              settings={settings}
+              deck={deckReady ? deck : null}
+              progress={progress}
+              preparing={preparing}
+              stopping={stopping}
+              running={running}
+              open={openInfo}
+              onToggleHud={toggleHud}
+              onAdjustHud={() => {
+                setStatusOpen(false);
+                openSettings('hud');
+              }}
+              onStop={stop}
+              onJumpTo={(index) => {
+                setStatusOpen(false);
+                confirmLeave(() => {
+                  setPage('deck');
+                  setSelectedAndPersist(index);
+                });
+              }}
+              onStartShow={() => {
+                setStatusOpen(false);
+                if (deck) startShow(deck.sourcePath, 1);
+              }}
+              onOpenInPowerPoint={() => {
+                setStatusOpen(false);
+                if (deck) api.openInPowerPoint(deck.sourcePath).catch((err) => message.error(String(err.message ?? err)));
+              }}
+              onGenerateAll={generateAll}
+            />
+          ) : null
+        }
+        onNavigate={navigate}
+        onOpenProject={openProjectSpace}
+        onQuickCreateProject={quickCreateProject}
+        onCreatePptInProject={createPptInProject}
+        onImportInProject={handleImportInProject}
+        onTogglePinProject={handleTogglePinProject}
+        onArchiveProject={handleArchiveProject}
+        onOpenProposal={openSideProposal}
+        onPlayProposal={handlePlayProposal}
+        onMoveProposal={handleMoveProposal}
+        onDeleteProposal={deleteSideProposal}
+        onOpenSettings={openSidebarSettings}
+        onOpenFile={handleOpenFile}
+      />
+      </ErrorBoundary>
+      <div
+        className={mainScopeClass}
+        data-appearance={pageScope !== 'studio' ? studioTheme.appearance : undefined}
+        data-theme-id={pageScope !== 'studio' ? studioTheme.themeId : undefined}
+        style={pageScope !== 'studio' ? studioTheme.contrastStyle : undefined}
+      >
+        {mainInner}
+      </div>
+      {settingsOpen && (
+        <SettingsErrorBoundary resetKey={settingsTab} onClose={() => setSettingsOpen(false)}>
+          <Suspense
+            fallback={
+              <div className="settings-modal-backdrop" aria-busy="true" aria-label="正在加载设置">
+                <RiLoader4Line size={20} className="spin" style={{ color: 'var(--text-tertiary)' }} />
+              </div>
+            }
+          >
+            <SettingsModal
+              open={settingsOpen}
+              settings={settings}
+              tab={settingsTab}
+              hasKey={hasKey}
+              onTab={setSettingsTab}
+              onClose={() => setSettingsOpen(false)}
+              onDataChanged={(cat) => {
+                clearPersistenceForStorageCategory(cat);
+                if (cat === 'decks' || cat === 'allCaches') {
+                  clearPdfCoverCache();
+                }
+                if (cat === 'decks' && page === 'deck') {
+                  setDeckEditing(false);
+                  setPage('wiki');
+                }
+                if (cat === 'decks' || cat === 'studio' || cat === 'wikis' || cat === 'customStyles' || cat === 'meetings') {
+                  refreshAllLists();
+                }
+              }}
+              hudScreen={live.hud.screen}
+              sample={slide?.cards ?? null}
+              mode={live.mode}
+            />
+          </Suspense>
+        </SettingsErrorBoundary>
+      )}
+      {/* Pinned in the title bar right of the traffic lights, in the same place whether the sidebar is out or not.
+          Last in the page: Electron applies drag regions in document order, so the top bar's would otherwise win over it. */}
+      <Tooltip title={collapsed ? '展开侧边栏' : '收起侧边栏'} placement="bottom" mouseEnterDelay={0.35}>
+        <button type="button" className="icon-button app__toggle no-drag" aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'} aria-expanded={!collapsed} onClick={toggleSidebar}>
+          <SidebarIcon size={18} />
+        </button>
+      </Tooltip>
+    </div>
+  );
+}
+
+// Build the unified project tree (each active project + its merged PPT proposals) and bottom uncategorized PPTs.
+function buildSidebarTree({
+  wikis,
+  busyWikiId,
+  studioProjects,
+  decks,
+  preparingName,
+  runningStudioId,
+}: {
+  wikis: WikiState['wikis'];
+  busyWikiId: string | null;
+  studioProjects: StudioProjectSummary[];
+  decks: DeckSummary[];
+  preparingName: string | null;
+  runningStudioId: string | null;
+}): {
+  sideProjectNodes: SideProjectNode[];
+  uncategorizedSideProposals: SideProposal[];
+  runningDeckPath: string | null;
+} {
+  const merged = mergeProjectProposals(
+    studioProjects.filter((p) => p.kind !== 'template'),
+    decks,
+    wikis,
+  );
+  let runningDeckPath: string | null = null;
+
+  const toSideProposal = (prop: (typeof merged)[number]): SideProposal => {
+    const { studio, deck } = prop;
+    const sourcePath = deck?.sourcePath;
+
+    const isRunningStudio = Boolean(studio && runningStudioId && studio.id === runningStudioId);
+    const isRunningDeck = Boolean(deck && preparingName && deck.name === preparingName);
+    if (isRunningDeck && sourcePath) runningDeckPath = sourcePath;
+
+    let state: SideProposal['state'] = 'draft';
+    if (isRunningStudio || isRunningDeck) {
+      state = 'running';
+    } else if (deck?.failedCount) {
+      state = 'error';
+    } else if (studio) {
+      state = studio.phase === 'ready' && studio.slideCount > 0 ? 'ready' : 'draft';
+    } else if (deck) {
+      state = deck.readyCount === deck.slideCount && deck.slideCount > 0 ? 'ready' : deck.readyCount > 0 ? 'partial' : 'draft';
+    }
+
+    const studioReady = Boolean(studio && studio.phase === 'ready' && studio.slideCount > 0);
+    return {
+      key: prop.key,
+      title: prop.title,
+      projectId: prop.projectId,
+      sourceKind: prop.sourceKind,
+      studioId: studio?.id,
+      deckId: deck?.id,
+      sourcePath,
+      slideCount: prop.slideCount,
+      state,
+      canPlay: studioReady || Boolean(deck),
+      canDelete: Boolean(studio || deck) && state !== 'running',
+      canMove: Boolean(studio || deck),
+    };
+  };
+
+  const byProject = new Map<string, SideProposal[]>();
+  const uncategorized: SideProposal[] = [];
+
+  for (const prop of merged) {
+    const item = toSideProposal(prop);
+    if (item.projectId) {
+      const list = byProject.get(item.projectId) ?? [];
+      list.push(item);
+      byProject.set(item.projectId, list);
+    } else {
+      uncategorized.push(item);
+    }
+  }
+
+  // Keep archived projects out of the primary sidebar tree (their proposals stay accessible in the project overview / archived toggle)
+  const activeWikis = wikis.filter((w) => !w.archived);
+  const sideProjectNodes: SideProjectNode[] = activeWikis.map((w) => ({
+    id: w.id,
+    name: w.name,
+    icon: w.icon,
+    pinned: w.pinned,
+    busy: busyWikiId === w.id,
+    proposals: byProject.get(w.id) ?? [],
+  }));
+
+  return {
+    sideProjectNodes,
+    uncategorizedSideProposals: uncategorized,
+    runningDeckPath,
+  };
+}
+
+function RootContent() {
+  const studioTheme = useStudioTheme();
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.appearance = studioTheme.appearance;
+    root.dataset.themeId = studioTheme.themeId;
+    const style = studioTheme.contrastStyle as Record<string, string | undefined>;
+    for (const key of [
+      '--appearance-contrast-base',
+      '--appearance-contrast-boost',
+      '--appearance-contrast-border-boost',
+    ]) {
+      const val = style[key];
+      if (val) root.style.setProperty(key, val);
+      else root.style.removeProperty(key);
+    }
+  }, [studioTheme.appearance, studioTheme.themeId, studioTheme.contrastStyle]);
+
+  return (
+    <ConfigProvider theme={studioTheme.antdTheme} locale={zhCN} button={{ autoInsertSpace: false }}>
+      <AntApp>
+        <Prep />
+      </AntApp>
+    </ConfigProvider>
+  );
+}
+
+function Root() {
+  return (
+    <ErrorBoundary label="Auro 主窗口">
+      <StudioThemeProvider>
+        <RootContent />
+      </StudioThemeProvider>
+    </ErrorBoundary>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(<Root />);
