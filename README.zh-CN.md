@@ -12,7 +12,7 @@ Auro 把会议记录、项目资料、PPT 创作、排练和放映集中在一�
 
 ![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Electron](https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white) ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB) [![Licenses](https://img.shields.io/badge/licenses-see_notices-111111)](THIRD_PARTY_NOTICES.md)
 
-**[快速开始](#快速开始)** &nbsp;·&nbsp; **[功能](#功能一览)** &nbsp;·&nbsp; [参与贡献](CONTRIBUTING.md) &nbsp;·&nbsp; [English](README.md) · **简体中文**
+**[快速开始](#快速开始)** &nbsp;·&nbsp; **[功能](#功能一览)** &nbsp;·&nbsp; [参与贡献](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; [English](README.md) · **简体中文**
 
 <br>
 
