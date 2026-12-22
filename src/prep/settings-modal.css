@@ -26,6 +26,10 @@
   backdrop-filter: blur(12px) saturate(1.06);
 }
 
+.app--win:not(.app--fullscreen) .settings-modal-backdrop {
+  padding-top: max(clamp(16px, 2.8vw, 36px), 48px);
+}
+
 @keyframes settings-backdrop-in {
   from {
     opacity: 0;

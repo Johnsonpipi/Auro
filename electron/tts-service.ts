@@ -129,8 +129,18 @@ export const TTS_VOICES_BY_PROVIDER: Record<TtsProvider, TtsVoiceOption[]> = {
   ],
 };
 
-export function listTtsVoices(provider?: TtsProvider): TtsVoiceOption[] {
+export const WINDOWS_SYSTEM_TTS_VOICES: TtsVoiceOption[] = [
+  { id: '', label: '系统默认中文', hint: 'Windows 内置离线语音（SAPI）' },
+  { id: 'Microsoft Huihui Desktop', label: 'Huihui（普通话女声）', hint: 'Windows 内置中文' },
+  { id: 'Microsoft Yaoyao Desktop', label: 'Yaoyao（温和女声）', hint: 'Windows 内置中文' },
+  { id: 'Microsoft Kangkang Desktop', label: 'Kangkang（普通话男声）', hint: 'Windows 内置中文' },
+];
+
+export function listTtsVoices(provider?: TtsProvider, platform: NodeJS.Platform = process.platform): TtsVoiceOption[] {
   const p = provider ?? ttsSettings().provider;
+  if (p === 'system' && platform === 'win32') {
+    return WINDOWS_SYSTEM_TTS_VOICES;
+  }
   return TTS_VOICES_BY_PROVIDER[p] ?? TTS_VOICES_BY_PROVIDER.gemini;
 }
 
@@ -748,12 +758,101 @@ async function synthesizeViaOpenAi(params: {
   return concatAudioSegments(results);
 }
 
+export function validateWindowsSapiVoice(voice: string): string {
+  const trimmed = voice.trim();
+  if (!trimmed) return '';
+  if (/^-/.test(trimmed)) {
+    throw new Error('无效的系统音色名称（不能以 "-" 开头）');
+  }
+  if (trimmed.length > 120 || !/^[\p{L}\p{N} ._-]+$/u.test(trimmed)) {
+    throw new Error('无效的系统音色名称（仅允许字母、数字、中文、空格与 . _ -）');
+  }
+  return trimmed;
+}
+
+function escapePowerShellSingleQuoted(value: string): string {
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error('无效的路径参数（包含换行或空字符）');
+  }
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+/**
+ * Build a safe PowerShell script for offline Windows SAPI synthesis.
+ * Reads spoken text exclusively from a UTF-8 temp file so user text can never inject PowerShell code,
+ * escapes single quotes in paths, and strictly validates optional voice names before calling `SelectVoice`.
+ */
+export function buildWindowsSapiScript(params: {
+  textFilePath: string;
+  outputWavPath: string;
+  voice?: string;
+}): string {
+  const safeVoice = validateWindowsSapiVoice(params.voice ?? '');
+  const quotedTxt = escapePowerShellSingleQuoted(params.textFilePath);
+  const quotedWav = escapePowerShellSingleQuoted(params.outputWavPath);
+  const lines = [
+    "$ErrorActionPreference = 'Stop'",
+    'Add-Type -AssemblyName System.Speech',
+    '$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer',
+    'try {',
+    `  $text = [System.IO.File]::ReadAllText(${quotedTxt}, [System.Text.Encoding]::UTF8)`,
+  ];
+  if (safeVoice) {
+    lines.push(`  $synth.SelectVoice(${escapePowerShellSingleQuoted(safeVoice)})`);
+  }
+  lines.push(
+    `  $synth.SetOutputToWaveFile(${quotedWav})`,
+    '  $synth.Speak($text)',
+    '} finally {',
+    '  $synth.Dispose()',
+    '}',
+  );
+  return lines.join('\n');
+}
+
+export async function synthesizeViaWindowsSapi(params: {
+  text: string;
+  voice: string;
+}): Promise<{ buffer: Buffer; mimeType: string }> {
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const txtPath = path.join(tmpdir(), `auro-tts-${stamp}.txt`);
+  const wavPath = path.join(tmpdir(), `auro-tts-${stamp}.wav`);
+  try {
+    const script = buildWindowsSapiScript({
+      textFilePath: txtPath,
+      outputWavPath: wavPath,
+      voice: params.voice,
+    });
+    await writeFile(txtPath, params.text, 'utf8');
+    const encodedCommand = Buffer.from(script, 'utf16le').toString('base64');
+    await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedCommand],
+      { timeout: 30_000, windowsHide: true },
+    );
+    const buffer = await readFile(wavPath);
+    if (buffer.length < 44) {
+      throw new Error('Windows 系统语音生成结果为空');
+    }
+    return { buffer, mimeType: 'audio/wav' };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Windows 系统语音合成失败：${msg}`);
+  } finally {
+    await unlink(txtPath).catch(() => {});
+    await unlink(wavPath).catch(() => {});
+  }
+}
+
 async function synthesizeViaSystemSay(params: {
   text: string;
   voice: string;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
+  if (process.platform === 'win32') {
+    return synthesizeViaWindowsSapi(params);
+  }
   if (process.platform !== 'darwin') {
-    throw new Error('离线系统语音目前仅支持 macOS，请切换到云端 TTS API');
+    throw new Error('离线系统语音目前仅支持 macOS 和 Windows，请切换到云端 TTS API');
   }
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const txtPath = path.join(tmpdir(), `auro-tts-${stamp}.txt`);
@@ -814,7 +913,9 @@ export async function synthesizeScriptSpeech(
         ? `${effectiveCfg.qwenBaseUrl}|${effectiveCfg.qwenModel}`
         : provider === 'openai'
           ? `${effectiveCfg.openaiBaseUrl}|${effectiveCfg.openaiModel}`
-          : 'macos-say';
+          : process.platform === 'win32'
+            ? 'win-sapi'
+            : 'macos-say';
 
   const hashKey = createHash('sha256')
     .update(`v2|${provider}|${endpointId}|${voice}|${cleanedText}`)
@@ -928,7 +1029,9 @@ export async function testTtsChannel(override?: {
           ? '阿里云百炼 Qwen-TTS'
           : res.provider === 'openai'
             ? 'OpenAI 兼容 TTS'
-            : 'macOS 系统语音';
+            : process.platform === 'win32'
+              ? 'Windows 系统语音'
+              : 'macOS 系统语音';
     return {
       ok: true,
       detail: `${providerLabel}（${res.voice || '默认音色'}）试听合成成功`,

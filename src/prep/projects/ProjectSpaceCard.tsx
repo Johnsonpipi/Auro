@@ -9,6 +9,7 @@ import {
   RiPushpin2Line,
   RiRobot2Line,
   RiSparkling2Line,
+  RiVoiceprintLine,
 } from '@remixicon/react';
 import { Dropdown, Tooltip } from 'antd';
 import { memo, useRef, useState } from 'react';
@@ -21,6 +22,7 @@ import { ProposalThumb, useInView } from './ProjectProposalsPane';
 export interface ProjectSpaceCardProps {
   project: WikiSummary;
   proposals: ProjectProposal[];
+  pendingMemoryCount?: number;
   canAcceptDrop?: boolean;
   isDragOver?: boolean;
   onDragEnterProject?(): void;
@@ -40,6 +42,7 @@ export interface ProjectSpaceCardProps {
 export const ProjectSpaceCard = memo(function ProjectSpaceCard({
   project,
   proposals,
+  pendingMemoryCount = 0,
   canAcceptDrop = false,
   isDragOver = false,
   onDragEnterProject,
@@ -61,6 +64,8 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
   const latestProposal = proposals[0] ?? null;
   const hasCompiled = project.pageCount > 0;
   const hasConflict = project.conflictCount > 0;
+  const hasPendingMem = pendingMemoryCount > 0;
+  const compiledDims = Math.max(0, Math.min(4, project.pageCount));
   const customDesc = project.description?.trim() || '';
 
   const metaParts: string[] = [];
@@ -73,7 +78,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
   return (
     <article
       ref={cardRef}
-      className={`wk-space-card ${menuOpen ? 'is-menu-open' : ''} ${
+      className={`wk-space-card ${proposals.length > 1 ? 'has-multiple' : ''} ${menuOpen ? 'is-menu-open' : ''} ${
         canAcceptDrop ? 'is-drop-ready' : ''
       } ${isDragOver ? 'is-drag-over' : ''}`}
       onDragOver={(e) => {
@@ -118,7 +123,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
           </div>
         )}
 
-        {(project.pinned || hasConflict) && (
+        {(project.pinned || hasConflict || hasPendingMem) && (
           <div className="wk-space-card__badges">
             {project.pinned && (
               <span className="wk-space-card__badge-pin" title="已置顶" aria-label="已置顶">
@@ -132,6 +137,15 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
               >
                 <RiErrorWarningLine size={11} />
                 <span>{project.conflictCount} 冲突</span>
+              </span>
+            )}
+            {hasPendingMem && (
+              <span
+                className="wk-space-card__badge-mem"
+                title={`${pendingMemoryCount} 条会议提炼记忆待确认入库`}
+              >
+                <RiVoiceprintLine size={11} />
+                <span>{pendingMemoryCount} 待入库</span>
               </span>
             )}
           </div>
@@ -284,7 +298,19 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
             {customDesc}
           </p>
         )}
-        <div className="wk-space-card__meta">{metaParts.join(' · ')}</div>
+        <div className="wk-space-card__footer">
+          <div className="wk-space-card__meta">{metaParts.join(' · ')}</div>
+          <Tooltip title={`四维知识脉络已编译 ${compiledDims}/4（立场红线 · 核心数据 · 产品架构 · 竞品异议）`}>
+            <div
+              className="wk-space-card__dims"
+              aria-label={`知识脉络已编译 ${compiledDims} / 4 维度`}
+            >
+              {[0, 1, 2, 3].map((idx) => (
+                <span key={idx} className={idx < compiledDims ? 'is-filled' : undefined} />
+              ))}
+            </div>
+          </Tooltip>
+        </div>
       </div>
     </article>
   );

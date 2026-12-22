@@ -15,6 +15,7 @@ const invoke =
     ipcRenderer.invoke(channel, ...args);
 
 contextBridge.exposeInMainWorld('api', {
+  platform: process.platform,
   onHudStatus: (callback: (status: unknown) => void) => subscribe('hud-status', callback),
   onHudScroll: (callback: (deltaPx: unknown) => void) => subscribe('hud-scroll', callback),
   onHudBeat: (callback: (delta: unknown) => void) => subscribe('hud-beat', callback),
@@ -80,6 +81,12 @@ contextBridge.exposeInMainWorld('api', {
   getLiveState: invoke('live:get'),
   onWindowFullscreen: (callback: (fullscreen: unknown) => void) => subscribe('window-fullscreen', callback),
   getWindowFullscreen: invoke('window:is-fullscreen'),
+  onWindowMaximized: (callback: (maximized: unknown) => void) => subscribe('window-maximized', callback),
+  getWindowMaximized: invoke('window:is-maximized'),
+  minimizeWindow: invoke('window:minimize'),
+  toggleMaximizeWindow: invoke('window:toggle-maximize'),
+  closeWindow: invoke('window:close'),
+  setTitleBarOverlay: invoke('window:set-titlebar-overlay'),
   setMode: invoke('live:set-mode'),
   setHudHidden: invoke('live:set-hud-hidden'),
   collapseToMini: invoke('live:collapse-mini'),

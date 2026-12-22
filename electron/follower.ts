@@ -24,6 +24,61 @@ const SLIDE_TURN_GRACE_MS = 300; // straddling clip must contain >=300ms of spee
 const MAX_IN_FLIGHT_CLIPS = 2;
 const MAX_QUEUED_CLIPS = 2;
 
+export interface FollowerMicPermissionPrefs {
+  getMediaAccessStatus?: (mediaType: 'microphone') => string;
+  askForMediaAccess?: (mediaType: 'microphone') => Promise<boolean>;
+}
+
+export interface FollowerMicPermissionResult {
+  granted: boolean;
+  explicitlyDenied: boolean;
+  status: string;
+}
+
+export function formatFollowerMicPermissionError(platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'darwin') {
+    return '没有麦克风权限：请到「系统设置 → 隐私与安全性 → 麦克风」允许 Auro 后重试';
+  }
+  if (platform === 'win32') {
+    return '没有麦克风权限：请到「Windows 设置 → 隐私和安全性 → 麦克风」允许 Auro 后重试';
+  }
+  return '没有麦克风权限：请在系统隐私设置中允许 Auro 访问麦克风后重试';
+}
+
+export async function checkFollowerMicrophonePermission(
+  prefs: FollowerMicPermissionPrefs = systemPreferences,
+  platform: NodeJS.Platform = process.platform,
+): Promise<FollowerMicPermissionResult> {
+  if (platform === 'darwin') {
+    const status = typeof prefs.getMediaAccessStatus === 'function' ? prefs.getMediaAccessStatus('microphone') : 'unknown';
+    if (status === 'denied' || status === 'restricted') {
+      return { granted: false, explicitlyDenied: true, status };
+    }
+    if (status === 'granted') {
+      return { granted: true, explicitlyDenied: false, status };
+    }
+    const granted =
+      status === 'not-determined' && typeof prefs.askForMediaAccess === 'function'
+        ? await prefs.askForMediaAccess('microphone')
+        : false;
+    return { granted, explicitlyDenied: !granted, status };
+  }
+
+  // `askForMediaAccess` is macOS-only in Electron and throws on Windows.
+  let status = 'unknown';
+  if (typeof prefs.getMediaAccessStatus === 'function') {
+    try {
+      status = prefs.getMediaAccessStatus('microphone');
+    } catch {
+      status = 'unknown';
+    }
+  }
+  if (status === 'denied' || status === 'restricted') {
+    return { granted: false, explicitlyDenied: true, status };
+  }
+  return { granted: true, explicitlyDenied: false, status };
+}
+
 export interface FollowerOptions {
   baseBackoffMs?: number;
   maxConsecutiveFailures?: number;
@@ -319,15 +374,9 @@ export class Follower extends EventEmitter {
     let explicitlyDenied = false;
     let permissionCheckThrew = false;
     try {
-      const access = systemPreferences.getMediaAccessStatus('microphone');
-      if (access === 'denied' || access === 'restricted') {
-        explicitlyDenied = true;
-      } else {
-        granted =
-          access === 'granted' ||
-          (access === 'not-determined' && (await systemPreferences.askForMediaAccess('microphone')));
-        if (!granted) explicitlyDenied = true;
-      }
+      const res = await checkFollowerMicrophonePermission(systemPreferences);
+      granted = res.granted;
+      explicitlyDenied = res.explicitlyDenied;
     } catch (err) {
       console.warn('[follow] microphone permission check failed:', err instanceof Error ? err.message : err);
       granted = false;
@@ -336,8 +385,12 @@ export class Follower extends EventEmitter {
       this.opening = false;
     }
     if (!granted) {
-      if (explicitlyDenied) this.permissionBlocked = true;
-      else if (permissionCheckThrew) this.recordFailure();
+      if (explicitlyDenied) {
+        this.permissionBlocked = true;
+        this.lastError = formatFollowerMicPermissionError();
+      } else if (permissionCheckThrew) {
+        this.recordFailure();
+      }
       console.warn('[follow] no microphone permission');
     } else {
       this.permissionBlocked = false;

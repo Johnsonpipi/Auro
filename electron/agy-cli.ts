@@ -1,4 +1,3 @@
-import { spawn } from 'child_process';
 import * as crypto from 'crypto';
 import { existsSync } from 'fs';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'fs/promises';
@@ -10,6 +9,7 @@ import {
   isProcessGroupAlive,
   makeAbortError,
   sleepAbortable,
+  spawnCliProcess,
   terminateChildProcess,
   toStrictJsonSchema,
   trackActiveCliProcess,
@@ -581,10 +581,9 @@ export async function listAgyModels(opts?: {
       const probeDir = await mkdtemp(path.join(os.tmpdir(), 'aside-agy-probe-'));
       try {
         return await new Promise<AcpProbeResult>((resolve, reject) => {
-          const child = spawn(bin, ['acp', '--include-default-customizations=false'], {
+          const child = spawnCliProcess(bin, ['acp', '--include-default-customizations=false'], {
             cwd: probeDir,
             stdio: ['pipe', 'pipe', 'ignore'],
-            detached: process.platform !== 'win32',
             env,
           });
           trackActiveCliProcess(child);
@@ -1227,10 +1226,9 @@ async function executeJsonViaAgyCli<T>(
       stderr: string;
       code: number | null;
     }>((resolve, reject) => {
-      const child = spawn(bin, args, {
+      const child = spawnCliProcess(bin, args, {
         cwd: workDir,
         stdio: ['pipe', 'pipe', 'pipe'],
-        detached: process.platform !== 'win32',
         env: buildAgyEnv(bin),
       });
       didSpawn = true;
@@ -1482,10 +1480,9 @@ async function executeAgyJsonSession<T>(
     ...(effort ? ['--effort', effort] : []),
   ];
 
-  const child = spawn(bin, args, {
+  const child = spawnCliProcess(bin, args, {
     cwd: workDir,
     stdio: ['pipe', 'pipe', 'pipe'],
-    detached: process.platform !== 'win32',
     env: buildAgyEnv(bin),
   });
   trackActiveCliProcess(child);
@@ -1858,10 +1855,9 @@ export async function openAgyAcpSession(
   // - `--sandbox` restricts terminal execution
   const args = ['acp', '--process-per-session', '--include-default-customizations=false', '--sandbox'];
 
-  const child = spawn(bin, args, {
+  const child = spawnCliProcess(bin, args, {
     cwd: scratchDir,
     stdio: ['pipe', 'pipe', 'pipe'],
-    detached: process.platform !== 'win32',
     env: buildAgyEnv(bin),
   });
   trackActiveCliProcess(child);

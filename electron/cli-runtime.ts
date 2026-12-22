@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 import { existsSync, readdirSync, realpathSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -96,44 +96,296 @@ function mergeNoProxy(existingUpper?: string, existingLower?: string): string {
   return merged.join(',');
 }
 
-export function buildCliEnv(binPath: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+export interface BuildCliEnvOptions {
+  platform?: NodeJS.Platform;
+  baseEnv?: NodeJS.ProcessEnv;
+  homeDir?: string;
+}
+
+export const WINDOWS_CLI_EXTENSIONS = ['.exe', '.cmd', '.bat'] as const;
+
+export function readEnvPathValue(env: NodeJS.ProcessEnv = process.env): string {
+  if (typeof env.PATH === 'string' && env.PATH.length > 0) return env.PATH;
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toLowerCase() === 'path' && typeof v === 'string' && v.length > 0) {
+      return v;
+    }
+  }
+  return '';
+}
+
+function getPlatformPathApi(platform: NodeJS.Platform) {
+  return platform === 'win32' ? path.win32 : path.posix;
+}
+
+export function getCliExtraDirs(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  homeOverride?: string,
+): string[] {
+  const pathApi = getPlatformPathApi(platform);
+  const home =
+    homeOverride ??
+    (platform === 'win32' ? env.USERPROFILE || env.HOME || os.homedir() : env.HOME || os.homedir());
+
+  if (platform === 'win32') {
+    const appData = env.APPDATA || (home ? pathApi.join(home, 'AppData', 'Roaming') : '');
+    const localAppData = env.LOCALAPPDATA || (home ? pathApi.join(home, 'AppData', 'Local') : '');
+    return [
+      appData ? pathApi.join(appData, 'npm') : '',
+      localAppData ? pathApi.join(localAppData, 'Programs') : '',
+      ...(home
+        ? [
+            pathApi.join(home, '.local', 'bin'),
+            pathApi.join(home, 'scoop', 'shims'),
+            pathApi.join(home, '.volta', 'bin'),
+            pathApi.join(home, '.bun', 'bin'),
+          ]
+        : []),
+      env.NVM_SYMLINK || '',
+      env.FNM_MULTISHELL_PATH || '',
+    ].filter(Boolean);
+  }
+
+  return [
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    ...(home ? [pathApi.join(home, '.local/bin'), pathApi.join(home, '.npm-global/bin')] : []),
+    ...(platform === process.platform ? discoverNodeVersionManagerBinDirs(home) : []),
+  ].filter(Boolean);
+}
+
+export function expandCliExecutableNames(
+  exeName: string,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  if (platform !== 'win32') return [exeName];
+  if (/\.(exe|cmd|bat)$/i.test(exeName)) return [exeName];
+  return WINDOWS_CLI_EXTENSIONS.map((ext) => `${exeName}${ext}`);
+}
+
+export function buildCliCandidatePaths(
+  tool: 'claude' | 'agy' | 'codex',
+  opts?: BuildCliEnvOptions,
+): string[] {
+  const platform = opts?.platform ?? process.platform;
+  const env = opts?.baseEnv ?? process.env;
+  const pathApi = getPlatformPathApi(platform);
+  const delimiter = platform === 'win32' ? path.win32.delimiter : path.posix.delimiter;
+  const home =
+    opts?.homeDir ??
+    (platform === 'win32' ? env.USERPROFILE || env.HOME || '' : env.HOME || '');
+
+  const pathDirs = readEnvPathValue(env)
+    .split(delimiter)
+    .map((d) => d.trim())
+    .filter(Boolean);
+
+  const toolDirs: string[] = [];
+  if (platform === 'win32') {
+    const appData = env.APPDATA || (home ? pathApi.join(home, 'AppData', 'Roaming') : '');
+    const localAppData = env.LOCALAPPDATA || (home ? pathApi.join(home, 'AppData', 'Local') : '');
+    if (appData) toolDirs.push(pathApi.join(appData, 'npm'));
+    if (localAppData) {
+      toolDirs.push(pathApi.join(localAppData, 'Programs'));
+      if (tool === 'agy') {
+        toolDirs.push(pathApi.join(localAppData, 'Programs', 'antigravity', 'bin'));
+      }
+      if (tool === 'claude') {
+        toolDirs.push(pathApi.join(localAppData, 'Programs', 'claude'));
+      }
+    }
+    if (home) {
+      toolDirs.push(pathApi.join(home, '.local', 'bin'));
+      toolDirs.push(pathApi.join(home, 'scoop', 'shims'));
+      if (tool === 'claude') {
+        toolDirs.push(pathApi.join(home, '.claude', 'local'));
+      } else if (tool === 'agy') {
+        toolDirs.push(
+          pathApi.join(home, '.antigravity', 'bin'),
+          pathApi.join(home, '.gemini', 'antigravity-cli', 'bin'),
+          pathApi.join(home, 'bin'),
+        );
+      }
+      toolDirs.push(
+        pathApi.join(home, '.npm-global'),
+        pathApi.join(home, '.volta', 'bin'),
+        pathApi.join(home, '.bun', 'bin'),
+      );
+    }
+    if (env.NVM_SYMLINK) toolDirs.push(env.NVM_SYMLINK);
+    if (env.FNM_MULTISHELL_PATH) toolDirs.push(env.FNM_MULTISHELL_PATH);
+  } else {
+    toolDirs.push('/opt/homebrew/bin', '/usr/local/bin');
+    if (home) {
+      toolDirs.push(pathApi.join(home, '.local/bin'));
+      if (tool === 'claude') {
+        toolDirs.push(pathApi.join(home, '.claude/local'));
+      } else if (tool === 'agy') {
+        toolDirs.push(
+          pathApi.join(home, '.antigravity/bin'),
+          pathApi.join(home, '.gemini/antigravity-cli/bin'),
+          pathApi.join(home, 'bin'),
+        );
+      }
+      toolDirs.push(pathApi.join(home, '.npm-global/bin'));
+    }
+    if (platform === process.platform) {
+      toolDirs.push(...discoverNodeVersionManagerBinDirs(home));
+    }
+  }
+
+  const dirs: string[] = [];
+  const seenDirs = new Set<string>();
+  for (const dir of [...pathDirs, ...toolDirs]) {
+    if (!dir) continue;
+    const key = platform === 'win32' ? dir.toLowerCase() : dir;
+    if (seenDirs.has(key)) continue;
+    seenDirs.add(key);
+    dirs.push(dir);
+  }
+
+  const exeNames = expandCliExecutableNames(tool, platform);
+  const candidates: string[] = [];
+  for (const dir of dirs) {
+    for (const exe of exeNames) {
+      candidates.push(pathApi.join(dir, exe));
+    }
+  }
+  return candidates;
+}
+
+export function buildCliEnv(binPath: string, opts?: BuildCliEnvOptions): NodeJS.ProcessEnv {
+  const platform = opts?.platform ?? process.platform;
+  const pathApi = getPlatformPathApi(platform);
+  const delimiter = platform === 'win32' ? path.win32.delimiter : path.posix.delimiter;
+  const env: NodeJS.ProcessEnv = { ...(opts?.baseEnv ?? process.env) };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.NODE_OPTIONS;
 
-  const home = env.HOME || os.homedir();
   let realBinDir = '';
-  if (binPath) {
+  if (binPath && platform === process.platform) {
     try {
-      realBinDir = path.dirname(realpathSync(binPath));
+      realBinDir = pathApi.dirname(realpathSync(binPath));
     } catch {
       realBinDir = '';
     }
   }
   const extraDirs = [
-    binPath ? path.dirname(binPath) : '',
+    binPath ? pathApi.dirname(binPath) : '',
     realBinDir,
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    ...(home ? [path.join(home, '.local/bin'), path.join(home, '.npm-global/bin')] : []),
-    ...discoverNodeVersionManagerBinDirs(home),
+    ...getCliExtraDirs(platform, env, opts?.homeDir),
   ].filter(Boolean);
 
-  const existing = (env.PATH || '').split(path.delimiter).filter(Boolean);
+  const existingRaw = readEnvPathValue(env);
+  if (platform === 'win32') {
+    for (const k of Object.keys(env)) {
+      if (k !== 'PATH' && k.toLowerCase() === 'path') {
+        delete env[k];
+      }
+    }
+  }
+  const existing = existingRaw.split(delimiter).filter(Boolean);
   const merged: string[] = [];
   const seen = new Set<string>();
   for (const dir of [...extraDirs, ...existing]) {
-    if (!seen.has(dir)) {
-      seen.add(dir);
+    const key = platform === 'win32' ? dir.toLowerCase() : dir;
+    if (!seen.has(key)) {
+      seen.add(key);
       merged.push(dir);
     }
   }
-  env.PATH = merged.join(path.delimiter);
+  env.PATH = merged.join(delimiter);
 
   const noProxy = mergeNoProxy(env.NO_PROXY, env.no_proxy);
   env.NO_PROXY = noProxy;
   env.no_proxy = noProxy;
   return env;
+}
+
+function escapeCmdExeArg(arg: string): string {
+  if (/[\r\n\0]/.test(arg)) {
+    throw new Error('CLI argument contains disallowed control characters for Windows batch execution');
+  }
+  // Standard Windows CRT argv quoting followed by cmd.exe metacharacter caret-escaping.
+  let escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1');
+  escaped = `"${escaped}"`;
+  return escaped.replace(/([()!^"<>&|%])/g, '^$1');
+}
+
+export interface ResolvedSpawnCommand {
+  command: string;
+  args: string[];
+  windowsVerbatimArguments: boolean;
+  windowsHide: boolean;
+}
+
+/**
+ * Resolves safe spawn arguments for cross-platform CLI execution.
+ * On Windows, Node 20.12+/22+ refuses direct spawning of `.cmd`/`.bat` npm shims without a shell (EINVAL).
+ * Instead of enabling `shell: true`, this wraps only `.cmd`/`.bat` executables in `cmd.exe /d /s /c`
+ * with strict metacharacter escaping and control-character rejection.
+ */
+export function resolveCliSpawnCommand(
+  bin: string,
+  args: string[],
+  opts?: { platform?: NodeJS.Platform; comSpec?: string },
+): ResolvedSpawnCommand {
+  const platform = opts?.platform ?? process.platform;
+  if (platform !== 'win32') {
+    return { command: bin, args, windowsVerbatimArguments: false, windowsHide: false };
+  }
+  if (!/\.(cmd|bat)$/i.test(bin)) {
+    return { command: bin, args, windowsVerbatimArguments: false, windowsHide: true };
+  }
+  if (/[\r\n\0"%]/.test(bin)) {
+    throw new Error('CLI binary path contains disallowed characters for Windows batch execution');
+  }
+  const escapedArgs = args.map(escapeCmdExeArg);
+  const cmdLine = `"${bin}"${escapedArgs.length > 0 ? ` ${escapedArgs.join(' ')}` : ''}`;
+  const comSpec = (opts?.comSpec || process.env.ComSpec || process.env.COMSPEC || 'cmd.exe').trim() || 'cmd.exe';
+  return {
+    command: comSpec,
+    args: ['/d', '/s', '/c', `"${cmdLine}"`],
+    windowsVerbatimArguments: true,
+    windowsHide: true,
+  };
+}
+
+export interface SpawnCliProcessOptions {
+  cwd?: string;
+  stdio?: SpawnOptions['stdio'];
+  env?: NodeJS.ProcessEnv;
+  detached?: boolean;
+  platform?: NodeJS.Platform;
+  spawnImpl?: typeof spawn;
+}
+
+/**
+ * Unified cross-platform CLI spawner used across `codex-cli`, `claude-cli`, `agy-cli`, and `execCliSimple`.
+ * Safely wraps `.cmd`/`.bat` npm shims via `resolveCliSpawnCommand` on Windows (`windowsHide: true`,
+ * `windowsVerbatimArguments: true`, `detached: false`) while preserving POSIX detached process groups.
+ */
+export function spawnCliProcess(
+  bin: string,
+  args: string[],
+  options: SpawnCliProcessOptions = {},
+): ChildProcess {
+  const platform = options.platform ?? process.platform;
+  const resolvedEnv = options.env ?? buildCliEnv(bin, { platform });
+  const spec = resolveCliSpawnCommand(bin, args, {
+    platform,
+    comSpec: resolvedEnv.ComSpec || resolvedEnv.COMSPEC,
+  });
+  const spawnFn = options.spawnImpl ?? spawn;
+  return spawnFn(spec.command, spec.args, {
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    stdio: options.stdio ?? ['pipe', 'pipe', 'pipe'],
+    detached: options.detached ?? platform !== 'win32',
+    windowsVerbatimArguments: spec.windowsVerbatimArguments,
+    windowsHide: spec.windowsHide,
+    env: resolvedEnv,
+  });
 }
 
 // ── Strict JSON Schema Conversion (for `codex exec --output-schema` / `claude --json-schema` / `agy --json-schema`) ──
@@ -336,11 +588,16 @@ export function execCliSimple(
     let stdoutBytes = 0;
     let stderrBytes = 0;
 
-    const child = spawn(bin, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32',
-      env: env ?? buildCliEnv(bin),
-    });
+    let child: ChildProcess;
+    try {
+      child = spawnCliProcess(bin, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: env ?? buildCliEnv(bin),
+      });
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
     trackActiveCliProcess(child);
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');

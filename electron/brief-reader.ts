@@ -1,9 +1,13 @@
 import { execFile } from 'child_process';
 import { readFile, stat } from 'fs/promises';
+import { parse as parseHtml, type DefaultTreeAdapterTypes } from 'parse5';
 import * as path from 'path';
+import { readPdfTextWithPdfJs } from './pdf-slides';
 import { openBoundedZip, readBoundedZipEntryString, readSlides, ZipLimitError } from './pptx-text';
 import { indexPassages, mergeIndexes, PassageIndex, splitPassages, topPassages } from './recall';
 import { BriefFile, DeckBrief } from './types';
+
+export { readPdfTextWithPdfJs };
 
 const MAX_FILE_CHARS = 500_000;
 const MAX_TOTAL_CHARS = 32_000;
@@ -45,7 +49,11 @@ function exec(cmd: string, args: string[], timeoutMs = 15_000): Promise<string> 
 
 const BRIEF_EXTENSIONS_SET = new Set(BRIEF_EXTENSIONS);
 
-export async function readBriefFile(filePath: string): Promise<BriefFile> {
+export async function readBriefFile(
+  filePath: string,
+  opts?: { platform?: NodeJS.Platform },
+): Promise<BriefFile> {
+  const platform = opts?.platform ?? process.platform;
   const resolvedPath = path.resolve(filePath);
   const name = path.basename(resolvedPath);
   const ext = path.extname(resolvedPath).slice(1).toLowerCase();
@@ -62,14 +70,33 @@ export async function readBriefFile(filePath: string): Promise<BriefFile> {
   let raw = '';
 
   if (ext === 'pdf') {
-    raw = await readPdfText(resolvedPath);
+    raw = platform === 'darwin' ? await readPdfText(resolvedPath) : await readPdfTextWithPdfJs(resolvedPath);
   } else if (ext === 'docx') {
     raw = await readDocxText(resolvedPath).catch((err) => {
       if (err instanceof ZipLimitError) throw err;
-      return exec('/usr/bin/textutil', ['-convert', 'txt', '-stdout', resolvedPath]);
+      if (platform === 'darwin') {
+        return exec('/usr/bin/textutil', ['-convert', 'txt', '-stdout', resolvedPath]);
+      }
+      throw new Error(`无法解析「${name}」（DOCX 文件可能已损坏或受密码保护）`);
     });
-  } else if (ext === 'doc' || ext === 'rtf' || ext === 'html' || ext === 'htm') {
-    raw = await exec('/usr/bin/textutil', ['-convert', 'txt', '-stdout', resolvedPath]);
+  } else if (ext === 'doc') {
+    if (platform === 'darwin') {
+      raw = await exec('/usr/bin/textutil', ['-convert', 'txt', '-stdout', resolvedPath]);
+    } else {
+      throw new Error(`「${name}」为旧版 .doc 格式，Windows 暂不支持直接读取，请先另存为 .docx 或 .pdf 后再导入`);
+    }
+  } else if (ext === 'rtf') {
+    if (platform === 'darwin') {
+      raw = await exec('/usr/bin/textutil', ['-convert', 'txt', '-stdout', resolvedPath]);
+    } else {
+      raw = extractRtfText(await readFile(resolvedPath, 'latin1'));
+    }
+  } else if (ext === 'html' || ext === 'htm') {
+    if (platform === 'darwin') {
+      raw = await exec('/usr/bin/textutil', ['-convert', 'txt', '-stdout', resolvedPath]);
+    } else {
+      raw = extractHtmlText(await readFile(resolvedPath, 'utf8'));
+    }
   } else if (ext === 'pptx') {
     const slides = await readSlides(resolvedPath);
     raw = slides.map((s) => `[P${s.index}] ${s.title}\n${s.text}${s.notes ? `\n备注：${s.notes}` : ''}`).join('\n\n');
@@ -83,6 +110,306 @@ export async function readBriefFile(filePath: string): Promise<BriefFile> {
   }
   const text = cleaned.slice(0, MAX_FILE_CHARS);
   return { name, chars: cleaned.length, text };
+}
+
+const HTML_SKIP_TAGS = new Set([
+  'head',
+  'script',
+  'style',
+  'noscript',
+  'template',
+  'svg',
+  'iframe',
+  'object',
+  'embed',
+]);
+
+const HTML_BLOCK_TAGS = new Set([
+  'p',
+  'div',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'main',
+  'aside',
+  'nav',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'li',
+  'ul',
+  'ol',
+  'tr',
+  'table',
+  'blockquote',
+  'pre',
+  'hr',
+  'dt',
+  'dd',
+  'figcaption',
+  'figure',
+]);
+
+const HTML_CELL_TAGS = new Set(['td', 'th']);
+
+export function extractHtmlText(html: string): string {
+  if (!html) return '';
+  const doc = parseHtml(html);
+  const parts: string[] = [];
+
+  const walk = (node: DefaultTreeAdapterTypes.Node) => {
+    if (node.nodeName === '#text') {
+      const textNode = node as DefaultTreeAdapterTypes.TextNode;
+      if (textNode.value) parts.push(textNode.value);
+      return;
+    }
+    if (!('childNodes' in node) || !Array.isArray(node.childNodes)) return;
+
+    const tag = 'tagName' in node ? String(node.tagName).toLowerCase() : '';
+    if (tag && HTML_SKIP_TAGS.has(tag)) return;
+    if (tag === 'br') {
+      parts.push('\n');
+      return;
+    }
+
+    const isBlock = Boolean(tag && HTML_BLOCK_TAGS.has(tag));
+    const isCell = Boolean(tag && HTML_CELL_TAGS.has(tag));
+    if (isBlock) parts.push('\n');
+    for (const child of node.childNodes) {
+      walk(child);
+    }
+    if (isBlock) parts.push('\n');
+    else if (isCell) parts.push('\t');
+  };
+
+  walk(doc);
+  return cleanText(
+    parts
+      .join('')
+      .replace(/[ \t]*\n[ \t]*/g, '\n')
+      .replace(/[ \t]{2,}/g, ' '),
+  );
+}
+
+const RTF_SKIP_DESTINATIONS = new Set([
+  'fonttbl',
+  'colortbl',
+  'stylesheet',
+  'info',
+  'pict',
+  'object',
+  'header',
+  'footer',
+  'headerl',
+  'headerr',
+  'headerf',
+  'footerl',
+  'footerr',
+  'footerf',
+  'listtable',
+  'listoverridetable',
+  'revtbl',
+  'rsidtbl',
+  'generator',
+  'mmathpr',
+  'themedata',
+  'colorschememapping',
+  'datastore',
+  'latentstyles',
+  'xmlnstbl',
+  'pnseclvl',
+]);
+
+function rtfCodePageToEncoding(cpg: number): string {
+  switch (cpg) {
+    case 936:
+    case 54936:
+      return 'gb18030';
+    case 950:
+      return 'big5';
+    case 932:
+      return 'shift_jis';
+    case 949:
+      return 'euc-kr';
+    case 65001:
+      return 'utf-8';
+    default:
+      return 'windows-1252';
+  }
+}
+
+export function extractRtfText(rtf: string): string {
+  if (!rtf) return '';
+  const out: string[] = [];
+  const stack: Array<{ uc: number; skip: boolean }> = [];
+  let uc = 1;
+  let skip = false;
+  let codePage = 1252;
+  let hexBytes: number[] = [];
+
+  const flushHex = () => {
+    if (hexBytes.length === 0) return;
+    if (!skip) {
+      try {
+        const enc = rtfCodePageToEncoding(codePage);
+        out.push(new TextDecoder(enc, { fatal: false }).decode(Uint8Array.from(hexBytes)));
+      } catch {
+        out.push(Buffer.from(hexBytes).toString('latin1'));
+      }
+    }
+    hexBytes = [];
+  };
+
+  let i = 0;
+  const len = rtf.length;
+  while (i < len) {
+    const ch = rtf[i];
+
+    if (ch === '{') {
+      flushHex();
+      stack.push({ uc, skip });
+      i += 1;
+      continue;
+    }
+
+    if (ch === '}') {
+      flushHex();
+      const prev = stack.pop();
+      if (prev) {
+        uc = prev.uc;
+        skip = prev.skip;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '\r' || ch === '\n') {
+      i += 1;
+      continue;
+    }
+
+    if (ch === '\\') {
+      const next = rtf[i + 1];
+      if (next === undefined) break;
+
+      if (next === "'") {
+        const hex = rtf.slice(i + 2, i + 4);
+        if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+          hexBytes.push(parseInt(hex, 16));
+          i += 4;
+          continue;
+        }
+      }
+
+      flushHex();
+
+      if (next === '\\' || next === '{' || next === '}') {
+        if (!skip) out.push(next);
+        i += 2;
+        continue;
+      }
+      if (next === '~') {
+        if (!skip) out.push(' ');
+        i += 2;
+        continue;
+      }
+      if (next === '_') {
+        if (!skip) out.push('-');
+        i += 2;
+        continue;
+      }
+      if (next === '-') {
+        i += 2;
+        continue;
+      }
+      if (next === '*') {
+        skip = true;
+        i += 2;
+        continue;
+      }
+      if (next === '\r' || next === '\n') {
+        if (!skip) out.push('\n');
+        i += next === '\r' && rtf[i + 2] === '\n' ? 3 : 2;
+        continue;
+      }
+
+      // Control word: \[a-zA-Z]+(-?\d+)?[ ]?
+      if (/[a-zA-Z]/.test(next)) {
+        let j = i + 1;
+        while (j < len && /[a-zA-Z]/.test(rtf[j])) j += 1;
+        const word = rtf.slice(i + 1, j).toLowerCase();
+        let paramStr = '';
+        if (j < len && (rtf[j] === '-' || /[0-9]/.test(rtf[j]))) {
+          const pStart = j;
+          if (rtf[j] === '-') j += 1;
+          while (j < len && /[0-9]/.test(rtf[j])) j += 1;
+          paramStr = rtf.slice(pStart, j);
+        }
+        if (j < len && rtf[j] === ' ') j += 1;
+        i = j;
+
+        const param = paramStr ? parseInt(paramStr, 10) : null;
+
+        if (word === 'ansicpg' && param !== null && Number.isFinite(param)) {
+          codePage = param;
+          continue;
+        }
+        if (word === 'uc' && param !== null && Number.isFinite(param) && param >= 0) {
+          uc = param;
+          continue;
+        }
+        if (RTF_SKIP_DESTINATIONS.has(word)) {
+          skip = true;
+          continue;
+        }
+        if (word === 'u' && param !== null && Number.isFinite(param)) {
+          const codeUnit = param < 0 ? param + 65536 : param;
+          if (!skip && codeUnit >= 0 && codeUnit <= 0xffff) {
+            out.push(String.fromCharCode(codeUnit));
+          }
+          // Skip `uc` replacement characters (each may be a \'hh hex escape or a single char)
+          let toSkip = uc;
+          while (toSkip > 0 && i < len) {
+            if (rtf[i] === '{' || rtf[i] === '}') break;
+            if (rtf[i] === '\\' && rtf[i + 1] === "'" && /^[0-9a-fA-F]{2}$/.test(rtf.slice(i + 2, i + 4))) {
+              i += 4;
+            } else if (rtf[i] === '\r' || rtf[i] === '\n') {
+              i += 1;
+              continue;
+            } else {
+              i += 1;
+            }
+            toSkip -= 1;
+          }
+          continue;
+        }
+        if (!skip) {
+          if (word === 'par' || word === 'line' || word === 'row') out.push('\n');
+          else if (word === 'tab' || word === 'cell') out.push('\t');
+          else if (word === 'emdash') out.push('—');
+          else if (word === 'endash') out.push('–');
+          else if (word === 'lquote' || word === 'rquote') out.push("'");
+          else if (word === 'ldblquote' || word === 'rdblquote') out.push('"');
+          else if (word === 'bullet') out.push('•');
+        }
+        continue;
+      }
+
+      i += 2;
+      continue;
+    }
+
+    flushHex();
+    if (!skip) out.push(ch);
+    i += 1;
+  }
+
+  flushHex();
+  return cleanText(out.join(''));
 }
 
 async function readPdfText(filePath: string): Promise<string> {

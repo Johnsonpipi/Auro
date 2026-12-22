@@ -4,13 +4,13 @@
 
 # Auro
 
-### 为 macOS 设计的演示与提词助手
+### 支持 macOS 与 Windows 的演示与提词助手
 
 **用 AI 准备幻灯片，按目标时长排练，放映时在独立浮窗里查看讲稿。**<br>
 Auro 把会议记录、项目资料、PPT 创作、排练和放映集中在一个桌面应用里。<br>
 项目保存在本机。启用云端模型或转写服务时，相关内容会发送给服务商。请在导入敏感资料前阅读[隐私说明](PRIVACY.zh-CN.md)。
 
-![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Electron](https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white) ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB) [![Licenses](https://img.shields.io/badge/licenses-see_notices-111111)](THIRD_PARTY_NOTICES.md)
+![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Electron](https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white) ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB) [![Licenses](https://img.shields.io/badge/licenses-see_notices-111111)](THIRD_PARTY_NOTICES.md)
 
 **[快速开始](#快速开始)** &nbsp;·&nbsp; **[功能](#功能一览)** &nbsp;·&nbsp; [参与贡献](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; [English](README.md) · **简体中文**
 
@@ -33,7 +33,7 @@ Auro 把会议记录、项目资料、PPT 创作、排练和放映集中在一�
 
 如果你经常要做汇报、售前方案讲解或项目答辩，希望准备和开讲都在一个地方完成，那它适合你。如果只需要一个简单的提词器，它可能功能太多了。
 
-需要 **macOS 13 或更新版本**，推荐 Apple Silicon。
+支持 **macOS 13 或更新版本**（推荐 Apple Silicon）以及 **Windows 10/11（64 位）**。
 
 ## 快速开始
 
@@ -63,7 +63,7 @@ flowchart LR
 一个会调用工具的 Agent，把零散材料做成完整的 16:9 PPT。
 
 - **引擎和模型随意换**：内置 Agent（支持 Gemini 和任意 OpenAI 兼容接口），或者本机的 **Codex CLI**、**Claude Code CLI**、**Antigravity CLI**（`agy acp`）。常用模型可以收藏，在对话栏一键切换。
-- **什么材料都能丢进来**：拖拽、选择或 `⌘V` 粘贴 PDF、DOCX、Markdown、CSV、JSON、HTML、图片、Logo、**视频**（MP4 / MOV / WebM）和旧 **`.pptx`**，旧稿里的图片和演讲者备注也会提取出来。
+- **什么材料都能丢进来**：拖拽、选择或粘贴（`⌘V` / `Ctrl+V`）PDF、DOCX、Markdown、CSV、JSON、HTML、图片、Logo、**视频**（MP4 / MOV / WebM）和旧 **`.pptx`**，旧稿里的图片和演讲者备注也会提取出来。
 - **文档式大纲，再逐页生成**：先以文档视图阅读整体叙事大纲，点选即可直接修改；确认后逐页生成幻灯片，中途可随时插话纠偏、原地插页、点选页面元素微调，也能把单页回滚到历史版本。
 - **斜杠命令**：`/new` · `/template` · `/publish` · `/check` · `/source`
 - **导出**。支持 PDF、可编辑 PPTX 和单文件 HTML，也可以同步到备战台。
@@ -76,7 +76,7 @@ flowchart LR
 - **八套内置设计体系**：`钴蓝极白 · 科技白皮书`、`曜石黑 · 瑞士编辑极简`、`青黛纸白 · 智研编辑`、`墨黑极简 · 瑞士网格`、`电光紫 · 黑白先锋咨询`、`锐黑生机绿 · 科技趋势报告`、`柔光编辑 · 年度趋势洞察`、`电光蓝 · 暖米纸编辑网格`，按每页内容自动选择最合适的版式。
 - **从任何文件提取模板**：拖入 PDF 或 HTML（包括 Claude Design 导出的页面），AI 会提炼出色板、字号层级、页眉页脚规范、`style.md` 和整套 1920×1080 版式。
 - **查看与微调**：可以单页精看、全景总览或查看设计规范；通过对话微调模板，或者复制一份作为起点。
-- **用 `.zip` 分享**：导出模板后可以在另一台 Mac 上导入。导入时会检查路径安全，并清理其中的 HTML。
+- **用 `.zip` 分享**：导出模板后可以在另一台电脑上导入。导入时会检查路径安全，并清理其中的 HTML。
 
 <table>
 <tr>
@@ -95,7 +95,7 @@ flowchart LR
 
 - **一体化讲稿分镜**：无论是创作坊生成的文稿，还是外部导入的 `.pptx` / `.pdf`，都统一在讲稿分镜工作台里备课，并配有一条独立的讲稿 AI 对话通道，可按整份或单页对话式润色口播稿。
 - **按时长生成指导卡**：设定陈述和答辩时长，Auro 按每页内容分配秒数（默认每分钟 240 字）。每张卡包含一句话定调、三步推进脉络、容易讲错的数字和名称，以及翻页过渡语；按一下键就能切换到完整口播稿。
-- **口播稿编辑**：`⌘B` 标记重读，`/` 插入换气停顿，支持完整的撤销与重做，底部实时显示字数和预计时长。
+- **口播稿编辑**：`⌘B` / `Ctrl+B` 标记重读，`/` 插入换气停顿，支持完整的撤销与重做，底部实时显示字数和预计时长。
 - **增量同步**：原 `.pptx` 或 `.pdf` 更新后，只重写有变化的页面，手动改过的内容和排练记录都会保留。
 - **现场配速**：计时器显示进度。讲慢了，Auro 会根据每页的优先级（必讲、常规、可略过）建议跳过哪些。
 - **全量口播提词**：口播稿在浮窗中直接完整展示（支持阶梯气口短句或整段排版），无需跟读滚动，一眼扫全页。
@@ -103,17 +103,17 @@ flowchart LR
 
 ### 放映与隐身
 
-- **原生全屏放映**：支持 `.pdf`、`.pptx` 和创作坊 HTML 幻灯片，内嵌视频有声播放，不需要 PowerPoint。也可以切回 **Microsoft PowerPoint** 放映，Auro 会自动跟上页码。
-- **防录屏保护**：提词浮窗和放映小窗默认开启系统级防录屏保护；在较新 macOS（ScreenCaptureKit）下，部分应用的整屏共享仍可能拍到浮窗，线上会议请**只共享放映窗口**（不要共享整个屏幕）。接外接屏放映时，外接屏只显示干净的幻灯片画面。
-- **镜像熔断**：一旦检测到屏幕镜像，提词浮窗会自动隐藏。
+- **原生全屏放映**：支持 `.pdf`、`.pptx` 和创作坊 HTML 幻灯片，内嵌视频有声播放，不需要 PowerPoint。也可以切回 **Microsoft PowerPoint** 放映，Auro 会自动跟上页码（macOS 通过 AppleScript，Windows 通过 PowerPoint COM 联动）。
+- **防录屏保护**：提词浮窗和放映小窗在 macOS 与 Windows 上均默认开启系统级防录屏保护；在较新 macOS（ScreenCaptureKit）或部分共享工具下，整屏共享仍可能拍到浮窗，线上会议请**只共享放映窗口**（不要共享整个屏幕）。接外接屏放映时，外接屏只显示干净的幻灯片画面。
+- **镜像熔断**：一旦检测到屏幕镜像（macOS 通过 `system_profiler`，Windows 通过 Win32 `QueryDisplayConfig`），提词浮窗会自动隐藏。
 - **放映小窗**。演示时可切换提词浮窗、指导卡和口播稿。录音前请先告知参会者并征得同意。
 
 ### 会议助手与项目 Memory
 
-- **三种录音方式**，都会保存为 `.m4a` 原声：
+- **三种录音方式**，默认保存为 `.m4a` 原声（Windows 未安装 `ffmpeg` 时自动降级保存为 `.wav`）：
   - **线上会议**：同时录电脑系统声音（`[对方]`）和麦克风（`[我方]`），去除公放回声，实时转写。
   - **线下会议**。只录麦克风，音频分段写入本机。停止后会调用所选的转写服务，使用云端服务时音频会离开本机。
-  - **导入录音**：支持手机或录音笔的 `.m4a / .mp3 / .wav / .aac / .mp4 / .flac` 文件。
+  - **导入录音**：支持手机或录音笔的 `.m4a / .mp3 / .wav / .aac / .mp4 / .flac` 文件（Windows 上导入非 WAV 音频需本机可用 `ffmpeg`）。
 - **放映锚点**：如果录音时正在放映，每次翻页都会记成 `[P几]`，PPT 里的专有名词也会传给转写服务，帮它写对；会议中还能给重要时刻打星标。
 - **纪要与 Memory 卡**：自动整理结论、拍板事项和双方待办，并提出可以存进知识库的内容；和已有内容矛盾时会提醒你。点任意时间戳就能跳回那段原声复听。确认无误后点 **确认入库**，内容就会加进项目知识库。
 
@@ -134,19 +134,19 @@ API Key 也可以通过环境变量提供：`GEMINI_API_KEY`、`OPENAI_API_KEY`�
 
 ## 快捷键
 
-| 快捷键 | 作用 |
-| :-- | :-- |
-| `⌥⌘1` / `⌥⌘2` | 提词浮窗：指导卡 / 口播稿 |
-| `⌥⌘L` | 开始 / 停止会议录音 |
-| `⌥⌘H` | 隐藏 / 显示提词浮窗 |
-| `⌥⌘M` | 解锁 / 锁定浮窗拖动（松手后吸附到最近的屏幕边缘） |
-| `⌥⌘T` | 开始 / 暂停计时 |
+| macOS | Windows | 作用 |
+| :-- | :-- | :-- |
+| `⌥⌘1` / `⌥⌘2` | `Ctrl+Alt+1` / `Ctrl+Alt+2` | 提词浮窗：指导卡 / 口播稿 |
+| `⌥⌘L` | `Ctrl+Alt+L` | 开始 / 停止会议录音 |
+| `⌥⌘H` | `Ctrl+Alt+H` | 隐藏 / 显示提词浮窗 |
+| `⌥⌘M` | `Ctrl+Alt+M` | 解锁 / 锁定浮窗拖动（松手后吸附到最近的屏幕边缘） |
+| `⌥⌘T` | `Ctrl+Alt+T` | 开始 / 暂停计时 |
 
 所有全局快捷键都可以在 **设置 → 快捷键** 里重新设置，和其他应用冲突时会提醒你。
 
 ## 隐私
 
-- 文稿、模板、知识库、录音和排练记录默认保存在 `~/Library/Application Support/stealth-prompter-copilot/`。源码运行与相同配置的已安装版本可能共用此目录。
+- 文稿、模板、知识库、录音和排练记录默认保存在本机的 `~/Library/Application Support/stealth-prompter-copilot/`（macOS）或 `%APPDATA%\stealth-prompter-copilot\`（Windows）。源码运行与相同配置的已安装版本可能共用此目录。
 - 在应用内填写的 API Key 通过 Electron `safeStorage` 加密后写入设置文件。系统加密不可用时，新输入的密钥仅在当前会话保留。
 - 使用 Gemini 准备演示时可能上传完整 PDF。语音转写、生图、朗读和 CLI 可以各自访问不同的服务商。仅配置本地文本模型不能保证其他功能离线运行。
 - 请查看[数据流向、权限与删除说明](PRIVACY.zh-CN.md)。演示和反馈时使用虚构材料，避免在日志、录音或截图中暴露个人信息。
@@ -157,7 +157,7 @@ API Key 也可以通过环境变量提供：`GEMINI_API_KEY`、`OPENAI_API_KEY`�
 
 ## 从源码构建
 
-需要 macOS 13+ 和 Node.js ≥ 22.12.0。项目使用 npm 锁文件，推荐 Node.js 22 的最新补丁版。可使用 `nvm use` 选择版本。
+需要 macOS 13+ 或 Windows 10/11（64 位）以及 Node.js ≥ 22.12.0。项目使用 npm 锁文件，推荐 Node.js 22 的最新补丁版。可使用 `nvm use` 选择版本。
 
 ```bash
 npm ci
@@ -171,10 +171,13 @@ npm test                  # 单元测试
 npm run test:startup      # 启动冒烟测试
 npm run build             # 生产构建
 npm run package:mac       # 在 release/ 下生成本机架构的 .app 和 .dmg
+npm run package:win       # 在 release/ 下生成 Windows x64 程序与 NSIS 安装包（Setup.exe）
 npm run start:no-stealth  # 关闭防录屏启动（方便截图）
 ```
 
-本地安装包使用临时签名，未经 Apple 公证。只运行你能核实来源的构建。遇到完整性或恶意软件警告时，请停止安装并参考 [Apple 的安全说明](https://support.apple.com/zh-cn/102445)。
+`npm run package:win` 会通过 [NSIS](https://nsis.sourceforge.io/)（`makensis`）生成带安装向导、开始菜单/桌面快捷方式与卸载程序的 `release/Auro-<version>-Setup-x64.exe`。可在 Windows 原生执行，也支持在 macOS 交叉打包（需安装 `brew install makensis`，并将对应版本的 `electron-v<ver>-win32-x64.zip` 放到 `~/Library/Caches/electron/` 或通过 `ELECTRON_WIN_ZIP` 指定）。Windows 上可选将 `ffmpeg` 加入 `PATH`，以支持 `.m4a` 录音和导入非 WAV 音频。
+
+本地 macOS 安装包使用临时签名，未经 Apple 公证；本地 Windows 安装包未做代码签名，首次安装时可能弹出 Windows Defender SmartScreen 提示。只运行你能核实来源的构建。遇到 macOS 完整性或恶意软件警告时，请停止安装并参考 [Apple 的安全说明](https://support.apple.com/zh-cn/102445)。
 
 <details>
 <summary>项目结构</summary>

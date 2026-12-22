@@ -39,6 +39,7 @@ import {
   answerProjectChat,
   applyConflictResolution,
   captureQaDraftsIntoWiki,
+  commitMeetingFactsIntoWiki,
   compileSourceIntoWiki,
   suggestProposalClusters,
   type WikiLlmCaller,
@@ -125,6 +126,7 @@ export class WikiService extends EventEmitter {
   constructor(
     private readonly llmCaller?: WikiLlmCaller,
     private readonly chatTurnRunner?: WikiChatTurnRunner,
+    private readonly removeWikiFn: (id: string) => Promise<void> = removeWiki,
   ) {
     super();
   }
@@ -273,32 +275,47 @@ export class WikiService extends EventEmitter {
     this.deletedIds.add(id);
     this.abortTask(id);
     this.abortChat(id, true);
+    const prevBundle = this.bundles.get(id);
     this.bundles.delete(id);
     if (this.activeWiki?.id === id || this.pendingOpenId === id) {
       this.openSeq += 1;
       if (this.pendingOpenId === id) this.pendingOpenId = null;
     }
     return this.enqueue(id, async () => {
-      const existing = await loadWiki(id);
-      if (!existing) return false;
-      await this.enqueueChat(id, () => removeWiki(id));
-      this.bundles.delete(id);
-      if (this.activeWiki?.id === id) this.activeWiki = null;
-      this.wikis = (await listWikis()).filter((w) => !this.deletedIds.has(w.id));
-      this.notify('success', `已删除项目「${existing.name}」`);
-      this.changed();
-      return true;
+      try {
+        const existing = await loadWiki(id);
+        if (!existing) {
+          this.deletedIds.delete(id);
+          if (prevBundle) this.bundles.set(id, prevBundle);
+          return false;
+        }
+        await this.enqueueChat(id, () => this.removeWikiFn(id));
+        this.bundles.delete(id);
+        if (this.activeWiki?.id === id) this.activeWiki = null;
+        this.wikis = (await listWikis()).filter((w) => !this.deletedIds.has(w.id));
+        this.notify('success', `已删除项目「${existing.name}」`);
+        this.changed();
+        return true;
+      } catch (err) {
+        this.deletedIds.delete(id);
+        if (prevBundle) this.bundles.set(id, prevBundle);
+        this.wikis = (await listWikis().catch(() => this.wikis)).filter((w) => !this.deletedIds.has(w.id));
+        this.changed();
+        throw err;
+      }
     });
   }
 
   async updatePage(id: string, slug: WikiPageSlug, markdown: string): Promise<WikiDetail | null> {
     return this.enqueue(id, async () => {
+      if (this.deletedIds.has(id)) return null;
       const wiki = await loadWiki(id);
-      if (!wiki) return null;
+      if (!wiki || this.deletedIds.has(id)) return null;
       const page = wiki.pages.find((p) => p.slug === slug);
       if (!page) return null;
       page.markdown = markdown;
       const saved = await this.commitWithLog(wiki, `手动修订页面《${page.title}》`);
+      if (this.deletedIds.has(id)) return null;
       this.notify('success', `已保存《${page.title}》`);
       return saved;
     });
@@ -586,6 +603,8 @@ export class WikiService extends EventEmitter {
     qaCreated: number;
     qaMerged: number;
     conflictCount: number;
+    appliedFactIds: string[];
+    skippedFactCount: number;
     appliedQaIds: string[];
     appliedDraftIndices: number[];
     skippedQaCount: number;
@@ -597,6 +616,8 @@ export class WikiService extends EventEmitter {
         qaCreated: 0,
         qaMerged: 0,
         conflictCount: 0,
+        appliedFactIds: [],
+        skippedFactCount: 0,
         appliedQaIds: [],
         appliedDraftIndices: [],
         skippedQaCount: 0,
@@ -611,6 +632,8 @@ export class WikiService extends EventEmitter {
           qaCreated: 0,
           qaMerged: 0,
           conflictCount: 0,
+          appliedFactIds: [],
+          skippedFactCount: input.facts.length,
           appliedQaIds: [],
           appliedDraftIndices: [],
           skippedQaCount: input.questions.length,
@@ -634,6 +657,8 @@ export class WikiService extends EventEmitter {
       try {
         let factCount = 0;
         let conflictCount = 0;
+        let appliedFactIds: string[] = [];
+        let skippedFactCount = 0;
         let qaCreated = 0;
         let qaMerged = 0;
         let appliedQaIds: string[] = [];
@@ -642,22 +667,12 @@ export class WikiService extends EventEmitter {
 
         // 1. Compile approved fact candidates into the 4 structured Markdown pages
         if (input.facts.length > 0) {
-          const slugTitleMap: Record<WikiPageSlug, string> = {
-            'stance-and-redlines': '立场与底线红线',
-            'facts-and-metrics': '核心数据与事实',
-            'product-and-tech': '产品与技术架构',
-            'objections-and-comp': '竞品与异议拆解',
-          };
-          const factsText = input.facts
-            .map((f) => {
-              const ts = typeof f.quoteStartMs === 'number' ? `（原话时间 ${formatMeetingTimestamp(f.quoteStartMs)}）` : '';
-              return `### [${slugTitleMap[f.targetSlug] ?? f.targetSlug}] ${f.title}${ts}\n${f.content}`;
-            })
-            .join('\n\n');
-          const res = await compileSourceIntoWiki(wiki, sourceLabel, factsText, this.llmCaller, {
+          const res = await commitMeetingFactsIntoWiki(wiki, sourceLabel, input.facts, this.llmCaller, {
             signal: taskCtrl.signal,
           });
-          factCount = Math.max(res.factCount, input.facts.length);
+          factCount = res.factCount;
+          appliedFactIds = res.appliedFactIds;
+          skippedFactCount = res.skippedCount;
           conflictCount = res.newConflicts.length;
         }
 
@@ -682,13 +697,59 @@ export class WikiService extends EventEmitter {
           skippedQaCount = qaRes.skippedCount;
         }
 
-        // 3. Archive full meeting summary + transcript into raw/sessions/ (idempotent per meetingId)
+        const totalApplied = appliedFactIds.length + appliedQaIds.length + conflictCount;
+
+        // 3. Archive into raw/sessions/ (idempotent per meetingId):
+        //    - If caller explicitly provided `sessionArchiveMarkdown`, archive that full markdown.
+        //    - Otherwise archive ONLY the approved & applied memory items (never unchecked transcript!).
         const now = new Date().toISOString();
-        if (input.sessionArchiveMarkdown?.trim()) {
-          const archiveId = `mtg-${input.meetingId}`;
-          const existingIdx = wiki.rawSources.findIndex((r) => r.id === archiveId);
+        const archiveId = `mtg-${input.meetingId}`;
+        const existingIdx = wiki.rawSources.findIndex((r) => r.id === archiveId);
+        let archiveMarkdown = input.sessionArchiveMarkdown?.trim() || '';
+        if (!archiveMarkdown && (appliedFactIds.length > 0 || appliedQaIds.length > 0)) {
+          const appliedFactSet = new Set(appliedFactIds);
+          const appliedQaSet = new Set(appliedQaIds);
+          const batchLines: string[] = [];
+          const appliedFacts = input.facts.filter((f) => appliedFactSet.has(f.id));
+          const appliedQuestions = input.questions.filter((q) => appliedQaSet.has(q.id));
+          if (appliedFacts.length > 0) {
+            batchLines.push('### 已确认事实要点');
+            for (const f of appliedFacts) {
+              const ts = typeof f.quoteStartMs === 'number' ? `（${formatMeetingTimestamp(f.quoteStartMs)}）` : '';
+              batchLines.push(`- **${f.title}**${ts}：${f.content}`);
+            }
+          }
+          if (appliedQuestions.length > 0) {
+            if (batchLines.length > 0) batchLines.push('');
+            batchLines.push('### 已确认追问与答辩要点');
+            for (const q of appliedQuestions) {
+              batchLines.push(`- **${q.question}**${q.lead ? `：${q.lead}` : ''}`);
+              for (const item of q.items) {
+                if (item.trim()) batchLines.push(`  - ${item.trim()}`);
+              }
+            }
+          }
+          const batchBlock = batchLines.join('\n').trim();
+          let priorContent = '';
+          if (existingIdx >= 0 && wiki.rawSources[existingIdx].relPath) {
+            try {
+              priorContent = await readWikiRawFile(id, wiki.rawSources[existingIdx].relPath);
+            } catch (readErr) {
+              throw new Error(
+                `读取已有会议归档文件失败（已中止本次入库以保护历史记录，请检查文件状态后重试）：${errorMessage(readErr)}`,
+              );
+            }
+          }
+          if (priorContent.trim()) {
+            archiveMarkdown = `${priorContent.trimEnd()}\n\n${batchBlock}\n`;
+          } else {
+            archiveMarkdown = `# ${input.meetingTitle}\n\n- 会议日期：${input.meetingDate}\n- 归档范围：仅已勾选确认的会议记忆\n\n${batchBlock}\n`;
+          }
+        }
+
+        if (archiveMarkdown && (totalApplied > 0 || Boolean(input.sessionArchiveMarkdown?.trim()))) {
           replacedRawPath = existingIdx >= 0 ? wiki.rawSources[existingIdx].relPath : null;
-          writtenRawPath = await writeWikiRawFile(id, 'sessions', sourceLabel, input.sessionArchiveMarkdown);
+          writtenRawPath = await writeWikiRawFile(id, 'sessions', sourceLabel, archiveMarkdown);
           const summaryBits: string[] = [];
           if (factCount > 0) summaryBits.push(`沉淀 ${factCount} 条事实`);
           if (qaCreated + qaMerged > 0) summaryBits.push(`归档 ${qaCreated + qaMerged} 条问题`);
@@ -697,8 +758,8 @@ export class WikiService extends EventEmitter {
             kind: 'session',
             name: sourceLabel,
             relPath: writtenRawPath,
-            chars: input.sessionArchiveMarkdown.length,
-            summary: summaryBits.join(' · ') || '会议实录归档',
+            chars: archiveMarkdown.length,
+            summary: summaryBits.join(' · ') || '会议记忆归档',
             addedAt: existingIdx >= 0 ? wiki.rawSources[existingIdx].addedAt : now,
             compiledAt: now,
             factCount: (existingIdx >= 0 ? wiki.rawSources[existingIdx].factCount ?? 0 : 0) + factCount,
@@ -715,15 +776,20 @@ export class WikiService extends EventEmitter {
         if (qaCreated > 0) logParts.push(`新增 ${qaCreated} 条问题`);
         if (qaMerged > 0) logParts.push(`合并 ${qaMerged} 条相似问题`);
         if (conflictCount > 0) logParts.push(`检出 ${conflictCount} 处口径冲突`);
+        if (skippedFactCount > 0) logParts.push(`${skippedFactCount} 条事实未写入`);
         if (skippedQaCount > 0) logParts.push(`${skippedQaCount} 条问题未归档`);
-        const saved = await this.commitWithLog(
-          wiki,
-          `会议记忆入库《${input.meetingTitle}》：${logParts.join('，') || '已归档'}`,
-        );
-        if (replacedRawPath && replacedRawPath !== writtenRawPath) {
-          await removeWikiRawFile(id, replacedRawPath);
+
+        let saved: WikiDetail = wiki;
+        if (totalApplied > 0 || Boolean(writtenRawPath)) {
+          saved = await this.commitWithLog(
+            wiki,
+            `会议记忆入库《${input.meetingTitle}》：${logParts.join('，') || '已归档'}`,
+          );
+          if (replacedRawPath && replacedRawPath !== writtenRawPath) {
+            await removeWikiRawFile(id, replacedRawPath);
+          }
         }
-        if (skippedQaCount === 0) {
+        if (skippedFactCount === 0 && skippedQaCount === 0 && totalApplied > 0) {
           this.notify('success', `已存入「${saved.name}」知识库（${logParts.join('，')}）`);
         }
         return {
@@ -731,6 +797,8 @@ export class WikiService extends EventEmitter {
           qaCreated,
           qaMerged,
           conflictCount,
+          appliedFactIds,
+          skippedFactCount,
           appliedQaIds,
           appliedDraftIndices,
           skippedQaCount,
@@ -1041,12 +1109,14 @@ export class WikiService extends EventEmitter {
         if (normalizedModelSelection) {
           chatStore.modelSelection = normalizedModelSelection;
         }
-        const targetSession =
-          (typeof params.sessionId === 'string' && params.sessionId
-            ? chatStore.sessions.find((s) => s.id === params.sessionId)
-            : undefined) ??
-          chatStore.sessions.find((s) => s.id === chatStore.activeSessionId) ??
-          chatStore.sessions[0];
+        const explicitSessionId =
+          typeof params.sessionId === 'string' && params.sessionId.trim() ? params.sessionId.trim() : '';
+        const targetSession = explicitSessionId
+          ? chatStore.sessions.find((s) => s.id === explicitSessionId)
+          : chatStore.sessions.find((s) => s.id === chatStore.activeSessionId) ?? chatStore.sessions[0];
+        if (!targetSession) {
+          throw new Error('目标对话会话不存在或已被删除');
+        }
         chatStore.activeSessionId = targetSession.id;
         turn.sessionId = targetSession.id;
 

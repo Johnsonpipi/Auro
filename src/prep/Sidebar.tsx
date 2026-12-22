@@ -31,7 +31,9 @@ import type { MenuProps } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { formatShortcutHint } from '../../electron/shortcuts';
 import type { PresentationInfo, ShortcutBindings } from '../../electron/types';
+import { formatShortcutLabel } from '../shared/platform';
 import { ProjectIcon } from './projects/ProjectIcon';
+import { SidebarIcon } from './SidebarIcon';
 import type { StudioAppearance, StudioThemeId } from './studio/studioTheme';
 import './studio/studio-tokens.css';
 import './sidebar-glass.css';
@@ -72,6 +74,8 @@ export interface StatusSummary {
 
 interface Props {
   collapsed: boolean;
+  showInlineCollapseToggle?: boolean;
+  onToggleSidebar?(): void;
   appearance?: StudioAppearance;
   themeId?: StudioThemeId;
   contrastStyle?: CSSProperties;
@@ -139,6 +143,8 @@ const EMPTY_MENU: MenuProps = { items: [] };
 
 export const Sidebar = memo(function Sidebar({
   collapsed,
+  showInlineCollapseToggle = false,
+  onToggleSidebar,
   appearance = 'light',
   themeId = 'default',
   contrastStyle,
@@ -535,7 +541,8 @@ export const Sidebar = memo(function Sidebar({
       aria-label="主导航"
       aria-hidden={collapsed || undefined}
     >
-      {/* Unified single-row macOS Titlebar Header: traffic lights + toggle live on left (0..116px), brand sits right beside */}
+      {/* Unified single-row Titlebar Header: macOS leaves left inset for traffic lights + floating toggle;
+          Windows (Plan A) aligns Auro brand flush-left and places import + collapse toggle on the right. */}
       <header className="sb-header drag">
         <button
           type="button"
@@ -546,11 +553,26 @@ export const Sidebar = memo(function Sidebar({
           <img className="sb-logo" src={auroIcon} alt="" />
           <span className="sb-brand-name">Auro</span>
         </button>
-        <Tooltip title="导入本地演示文稿（.pptx / .pdf）" placement="right">
-          <button type="button" className="sb-icon-btn sb-header-import no-drag" onClick={onOpenFile} aria-label="导入演示文稿">
-            <ImportTrayIcon size={15} />
-          </button>
-        </Tooltip>
+        <div className="sb-header-actions no-drag">
+          <Tooltip title="导入本地演示文稿（.pptx / .pdf）" placement="right">
+            <button type="button" className="sb-icon-btn sb-header-import" onClick={onOpenFile} aria-label="导入演示文稿">
+              <ImportTrayIcon size={15} />
+            </button>
+          </Tooltip>
+          {showInlineCollapseToggle && onToggleSidebar && (
+            <Tooltip title="收起侧边栏" placement="bottom" mouseEnterDelay={0.35}>
+              <button
+                type="button"
+                className="sb-icon-btn sb-header-collapse"
+                onClick={onToggleSidebar}
+                aria-label="收起侧边栏"
+                aria-expanded={!collapsed}
+              >
+                <SidebarIcon size={16} />
+              </button>
+            </Tooltip>
+          )}
+        </div>
       </header>
 
       {/* Compact Top Actions: 新建 PPT + 🔍 / 现场答辩 */}
@@ -941,7 +963,7 @@ export const Sidebar = memo(function Sidebar({
         </div>
 
         <div className="sb-foot-bar">
-          <Tooltip title={hasKey ? '设置 · ⌘,' : '设置 · 还没有配置模型 API Key'} placement="top">
+          <Tooltip title={hasKey ? `设置 · ${formatShortcutLabel('⌘,')}` : '设置 · 还没有配置模型 API Key'} placement="top">
             <button
               type="button"
               className={`sb-foot-link ${settingsOpen ? 'is-on' : ''}`}

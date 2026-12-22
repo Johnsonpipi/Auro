@@ -232,6 +232,46 @@ const MAX_INGEST_SOURCE_CHARS = 28_000;
 const SHRINKAGE_MIN_EXISTING_CHARS = 120;
 const SHRINKAGE_MIN_RETENTION_RATIO = 0.6;
 
+function assertSafeWikiPageOverwrite(
+  existingPage: { title: string; slug: WikiPageSlug; markdown: string },
+  rawMarkdown: string,
+  clampedMarkdown: string,
+  opts?: { ignoredCitations?: Iterable<string> },
+): void {
+  if (isPlaceholderPage(existingPage.markdown)) return;
+  const prevTrim = existingPage.markdown.trim();
+  const nextTrim = clampedMarkdown.trim();
+  if (
+    prevTrim.length >= SHRINKAGE_MIN_EXISTING_CHARS &&
+    nextTrim.length < Math.floor(prevTrim.length * SHRINKAGE_MIN_RETENTION_RATIO)
+  ) {
+    throw new Error(
+      `编译结果疑似误删已有内容（页面「${existingPage.title}」从 ${prevTrim.length} 字骤降至 ${nextTrim.length} 字），已拒绝覆盖以保护现有知识库`,
+    );
+  }
+  const nearStanceCap =
+    existingPage.slug === 'stance-and-redlines' && prevTrim.length >= STANCE_MAX_CHARS - 200;
+  if (!nearStanceCap) {
+    const ignored = new Set<string>();
+    if (opts?.ignoredCitations) {
+      for (const c of opts.ignoredCitations) {
+        const norm = normalizeSourceCitationToken(c);
+        if (norm) ignored.add(norm);
+      }
+    }
+    const prevCitations = extractSourceCitations(prevTrim);
+    if (prevCitations.size > 0) {
+      const nextCitations = extractSourceCitations(rawMarkdown);
+      const lostCitations = [...prevCitations].filter((c) => !ignored.has(c) && !nextCitations.has(c));
+      if (lostCitations.length > 0) {
+        throw new Error(
+          `编译结果遗漏了页面「${existingPage.title}」已有来源标注（${lostCitations.slice(0, 3).join('、')}），已拒绝覆盖以保护现有知识库`,
+        );
+      }
+    }
+  }
+}
+
 function normalizeSourceCitationToken(raw: string): string {
   return raw
     .trim()
@@ -334,30 +374,8 @@ ${docBody}`;
   // `clampStance` tail truncation never triggers false-positive "missing citation" errors.
   for (const upd of stagedPages) {
     const existingPage = wiki.pages.find((p) => p.slug === upd.slug);
-    if (!existingPage || isPlaceholderPage(existingPage.markdown)) continue;
-    const prevTrim = existingPage.markdown.trim();
-    const nextTrim = upd.markdown.trim();
-    if (
-      prevTrim.length >= SHRINKAGE_MIN_EXISTING_CHARS &&
-      nextTrim.length < Math.floor(prevTrim.length * SHRINKAGE_MIN_RETENTION_RATIO)
-    ) {
-      throw new Error(
-        `编译结果疑似误删已有内容（页面「${existingPage.title}」从 ${prevTrim.length} 字骤降至 ${nextTrim.length} 字），已拒绝覆盖以保护现有知识库`,
-      );
-    }
-    const nearStanceCap = upd.slug === 'stance-and-redlines' && prevTrim.length >= STANCE_MAX_CHARS - 200;
-    if (!nearStanceCap) {
-      const prevCitations = extractSourceCitations(prevTrim);
-      if (prevCitations.size > 0) {
-        const nextCitations = extractSourceCitations(upd.rawMarkdown);
-        const lostCitations = [...prevCitations].filter((c) => !nextCitations.has(c));
-        if (lostCitations.length > 0) {
-          throw new Error(
-            `编译结果遗漏了页面「${existingPage.title}」已有来源标注（${lostCitations.slice(0, 3).join('、')}），已拒绝覆盖以保护现有知识库`,
-          );
-        }
-      }
-    }
+    if (!existingPage) continue;
+    assertSafeWikiPageOverwrite(existingPage, upd.rawMarkdown, upd.markdown);
   }
 
   const now = new Date().toISOString();
@@ -415,6 +433,358 @@ ${docBody}`;
     ...(truncated ? { truncated: true } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   };
+}
+
+export interface MeetingFactCommitItem {
+  id: string;
+  targetSlug: WikiPageSlug;
+  title: string;
+  content: string;
+  quoteStartMs?: number;
+}
+
+export interface MeetingFactCommitResult {
+  factCount: number;
+  appliedFactIds: string[];
+  skippedCount: number;
+  updatedSlugs: WikiPageSlug[];
+  newConflicts: WikiConflictItem[];
+}
+
+function formatFactTimestamp(ms: number | undefined): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `（原话时间 ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}）`;
+}
+
+export async function commitMeetingFactsIntoWiki(
+  wiki: WikiDetail,
+  sourceName: string,
+  facts: MeetingFactCommitItem[],
+  callLlm?: WikiLlmCaller,
+  options?: { signal?: AbortSignal },
+): Promise<MeetingFactCommitResult> {
+  const validFacts = facts
+    .map((f) => ({
+      ...f,
+      targetSlug: VALID_SLUGS.has(f.targetSlug) ? f.targetSlug : ('facts-and-metrics' as WikiPageSlug),
+      title: f.title.trim() || '会议要点',
+      content: f.content.trim(),
+    }))
+    .filter((f) => f.content.length > 0);
+
+  if (validFacts.length === 0) {
+    return {
+      factCount: 0,
+      appliedFactIds: [],
+      skippedCount: facts.length,
+      updatedSlugs: [],
+      newConflicts: [],
+    };
+  }
+
+  const canCallLlm = Boolean(callLlm || settingsView().apiKeySource !== 'none');
+  if (!canCallLlm) {
+    // Deterministic per-targetSlug append with zero silent truncation:
+    // every fact either lands intact in its target page or is truthfully reported as skipped.
+    const appliedFactIds: string[] = [];
+    const updatedSlugs = new Set<WikiPageSlug>();
+    const snapshotted = new Set<WikiPageSlug>();
+    const appendedSectionHeader = new Set<WikiPageSlug>();
+
+    for (const f of validFacts) {
+      const page = wiki.pages.find((p) => p.slug === f.targetSlug);
+      if (!page) continue;
+
+      const ts = formatFactTimestamp(f.quoteStartMs);
+      const bullet = `- **${f.title}**${ts}：${f.content} [来源: ${sourceName}]`;
+      const base = isPlaceholderPage(page.markdown) ? `# ${page.title}` : page.markdown.trimEnd();
+      const prefix = appendedSectionHeader.has(page.slug) ? '\n' : `\n\n## ${sourceName}\n`;
+      const candidateMarkdown = `${base}${prefix}${bullet}\n`;
+
+      if (page.slug === 'stance-and-redlines' && candidateMarkdown.trim().length > STANCE_MAX_CHARS) {
+        continue;
+      }
+
+      if (!snapshotted.has(page.slug)) {
+        snapshotted.add(page.slug);
+        if (isSafeWikiId(wiki.id) && !isPlaceholderPage(page.markdown)) {
+          await saveWikiPageHistorySnapshot(wiki.id, page.slug, page.markdown).catch(() => {});
+        }
+      }
+      page.markdown = candidateMarkdown;
+      appendedSectionHeader.add(page.slug);
+      updatedSlugs.add(page.slug);
+      appliedFactIds.push(f.id);
+    }
+
+    return {
+      factCount: appliedFactIds.length,
+      appliedFactIds,
+      skippedCount: Math.max(0, facts.length - appliedFactIds.length),
+      updatedSlugs: [...updatedSlugs],
+      newConflicts: [],
+    };
+  }
+
+  const slugTitleMap: Record<WikiPageSlug, string> = {
+    'stance-and-redlines': '立场与底线红线',
+    'facts-and-metrics': '核心数据与事实',
+    'product-and-tech': '产品与技术架构',
+    'objections-and-comp': '竞品与异议拆解',
+  };
+  const factsText = validFacts
+    .map((f) => {
+      const ts = formatFactTimestamp(f.quoteStartMs);
+      return `### [${slugTitleMap[f.targetSlug] ?? f.targetSlug}] ${f.title}${ts}\n${f.content}`;
+    })
+    .join('\n\n');
+
+  const beforeBySlug = new Map<WikiPageSlug, string>(
+    wiki.pages.map((p) => [p.slug, p.markdown.trim()]),
+  );
+
+  const res = await compileSourceIntoWiki(wiki, sourceName, factsText, callLlm, options);
+
+  const changedSlugs = new Set<WikiPageSlug>();
+  const addedBySlug = new Map<WikiPageSlug, string>();
+  for (const page of wiki.pages) {
+    const prevMd = beforeBySlug.get(page.slug) ?? '';
+    const nextMd = page.markdown.trim();
+    if (nextMd !== prevMd) {
+      changedSlugs.add(page.slug);
+      const prevLines = new Set(prevMd.split('\n').map((l) => l.trim()).filter(Boolean));
+      const addedLines = nextMd
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !prevLines.has(l));
+      if (addedLines.length > 0) {
+        addedBySlug.set(page.slug, addedLines.join('\n'));
+      }
+    }
+  }
+
+  if (changedSlugs.size === 0 && res.newConflicts.length === 0) {
+    return {
+      factCount: 0,
+      appliedFactIds: [],
+      skippedCount: facts.length,
+      updatedSlugs: [],
+      newConflicts: [],
+    };
+  }
+
+  const appliedFactIds = resolveAppliedMeetingFactIds(
+    validFacts,
+    changedSlugs,
+    addedBySlug,
+    res.newConflicts,
+  );
+
+  return {
+    factCount: appliedFactIds.length,
+    appliedFactIds,
+    skippedCount: Math.max(0, facts.length - appliedFactIds.length),
+    updatedSlugs: [...changedSlugs],
+    newConflicts: res.newConflicts,
+  };
+}
+
+const FACT_STOP_BIGRAMS = new Set([
+  '我们', '他们', '这个', '那个', '可以', '需要', '要求', '进行', '通过', '支持',
+  '提供', '使用', '相关', '目前', '已经', '没有', '不能', '应该', '必须', '主要',
+  '核心', '会议', '要点', '情况', '问题', '方案', '系统', '项目', '客户', '方面',
+  '工作', '时间', '内容', '实现', '完成', '保证', '确保', '针对', '以及', '或者',
+]);
+
+function normalizeEvidenceText(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\[来源[:：][^\]]*\]/g, ' ')
+    .replace(/[*_`#>~]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractFactEvidenceFeatures(fact: { title: string; content: string }): {
+  normTitle: string;
+  normContent: string;
+  anchors: Set<string>;
+  bigrams: Set<string>;
+} {
+  const normTitle = normalizeEvidenceText(fact.title);
+  const normContent = normalizeEvidenceText(fact.content);
+  const combined = `${normTitle} ${normContent}`.trim();
+
+  const anchors = new Set<string>();
+  const numMatches = combined.match(/\d+(?:\.\d+)?%?/g) ?? [];
+  for (const m of numMatches) {
+    if (m.length >= 2 || m.endsWith('%')) anchors.add(m);
+  }
+  const latinMatches = combined.match(/[a-z][a-z0-9_-]{1,}/g) ?? [];
+  for (const m of latinMatches) {
+    if (m.length >= 2) anchors.add(m);
+  }
+
+  const bigrams = new Set<string>();
+  const cjkRuns = combined.match(/[\u4e00-\u9fff]{2,}/g) ?? [];
+  for (const run of cjkRuns) {
+    for (let i = 0; i < run.length - 1; i++) {
+      const bg = run.slice(i, i + 2);
+      if (!FACT_STOP_BIGRAMS.has(bg)) {
+        bigrams.add(bg);
+      }
+    }
+  }
+
+  return { normTitle, normContent, anchors, bigrams };
+}
+
+function isFactEvidencedInText(
+  fact: { title: string; content: string },
+  evidenceText: string,
+  sharedBigrams: Set<string>,
+  sharedAnchors: Set<string>,
+  duplicateTitles: Set<string>,
+): boolean {
+  const normEvidence = normalizeEvidenceText(evidenceText);
+  if (!normEvidence) return false;
+  const compactEvidence = normEvidence.replace(/[\s\p{P}\p{S}]+/gu, '');
+
+  const { normTitle, normContent, anchors, bigrams } = extractFactEvidenceFeatures(fact);
+  const compactTitle = normTitle.replace(/[\s\p{P}\p{S}]+/gu, '');
+  const compactContent = normContent.replace(/[\s\p{P}\p{S}]+/gu, '');
+
+  // 1. Direct non-generic unique title match
+  if (
+    compactTitle.length >= 2 &&
+    normTitle !== '会议要点' &&
+    !duplicateTitles.has(normTitle) &&
+    compactEvidence.includes(compactTitle)
+  ) {
+    return true;
+  }
+
+  // 2. Direct full content match
+  if (compactContent.length >= 4 && compactEvidence.includes(compactContent)) {
+    return true;
+  }
+
+  // 3. Distinctive numeric metrics / Latin acronyms (unique within batch)
+  const distinctiveAnchors = [...anchors].filter((a) => !sharedAnchors.has(a));
+  const matchedDistinctiveAnchors = distinctiveAnchors.filter((a) => normEvidence.includes(a));
+  const distinctiveBigrams = [...bigrams].filter((b) => !sharedBigrams.has(b));
+  const matchedDistinctiveBigrams = distinctiveBigrams.filter((b) => compactEvidence.includes(b));
+
+  if (matchedDistinctiveAnchors.length > 0) {
+    // A matching distinctive numeric/metric anchor or >=2 anchors or anchor + bigram strongly confirms presence
+    const hasNumericOrLongAnchor = matchedDistinctiveAnchors.some((a) => /\d/.test(a) || a.length >= 3);
+    if (matchedDistinctiveAnchors.length >= 2 || matchedDistinctiveBigrams.length >= 1 || hasNumericOrLongAnchor) {
+      return true;
+    }
+  }
+
+  // 4. Distinctive CJK bigram overlap (tolerates Chinese paraphrasing while excluding omitted facts)
+  if (distinctiveBigrams.length > 0) {
+    const minNeeded = distinctiveBigrams.length === 1 ? 1 : 2;
+    if (matchedDistinctiveBigrams.length >= minNeeded) {
+      return true;
+    }
+  }
+
+  // Fallback when every token was shared across similar facts: require >= 50% of all non-stopword bigrams
+  if (distinctiveBigrams.length === 0 && distinctiveAnchors.length === 0 && bigrams.size > 0) {
+    let allMatched = 0;
+    for (const bg of bigrams) {
+      if (compactEvidence.includes(bg)) allMatched += 1;
+    }
+    if (allMatched >= Math.max(2, Math.ceil(bigrams.size * 0.5))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function resolveAppliedMeetingFactIds(
+  validFacts: Array<{ id: string; targetSlug: WikiPageSlug; title: string; content: string }>,
+  changedSlugs: Set<WikiPageSlug>,
+  addedBySlug: Map<WikiPageSlug, string>,
+  newConflicts: WikiConflictItem[],
+): string[] {
+  const conflictSlugs = new Set<WikiPageSlug>(newConflicts.map((c) => c.pageSlug));
+  const evidenceBySlug = new Map<WikiPageSlug, string>();
+  for (const [slug, added] of addedBySlug.entries()) {
+    evidenceBySlug.set(slug, added);
+  }
+  for (const conflict of newConflicts) {
+    const piece = `${conflict.topic} ${conflict.incomingClaim}`;
+    const prev = evidenceBySlug.get(conflict.pageSlug) ?? '';
+    evidenceBySlug.set(conflict.pageSlug, prev ? `${prev}\n${piece}` : piece);
+  }
+  const combinedEvidence = [...evidenceBySlug.values()].join('\n');
+
+  const factsPerSlug = new Map<WikiPageSlug, number>();
+  const bigramFreq = new Map<string, number>();
+  const anchorFreq = new Map<string, number>();
+  const titleFreq = new Map<string, number>();
+
+  for (const f of validFacts) {
+    factsPerSlug.set(f.targetSlug, (factsPerSlug.get(f.targetSlug) ?? 0) + 1);
+    const feat = extractFactEvidenceFeatures(f);
+    if (feat.normTitle) {
+      titleFreq.set(feat.normTitle, (titleFreq.get(feat.normTitle) ?? 0) + 1);
+    }
+    for (const bg of feat.bigrams) {
+      bigramFreq.set(bg, (bigramFreq.get(bg) ?? 0) + 1);
+    }
+    for (const a of feat.anchors) {
+      anchorFreq.set(a, (anchorFreq.get(a) ?? 0) + 1);
+    }
+  }
+
+  const sharedBigrams = new Set<string>(
+    [...bigramFreq.entries()].filter(([, c]) => c > 1).map(([k]) => k),
+  );
+  const sharedAnchors = new Set<string>(
+    [...anchorFreq.entries()].filter(([, c]) => c > 1).map(([k]) => k),
+  );
+  const duplicateTitles = new Set<string>(
+    [...titleFreq.entries()].filter(([, c]) => c > 1).map(([k]) => k),
+  );
+
+  const appliedFactIds: string[] = [];
+  for (const f of validFacts) {
+    const slugTouched = changedSlugs.has(f.targetSlug) || conflictSlugs.has(f.targetSlug);
+    const countOnSlug = factsPerSlug.get(f.targetSlug) ?? 0;
+
+    if (slugTouched && countOnSlug === 1) {
+      // Single fact targeting this changed/conflicted page: credit legitimate paraphrases directly
+      appliedFactIds.push(f.id);
+      continue;
+    }
+
+    if (slugTouched && countOnSlug > 1) {
+      // Multiple facts targeted the same slug: verify each fact individually against the diff & conflicts
+      const slugEvidence = evidenceBySlug.get(f.targetSlug) ?? '';
+      if (
+        isFactEvidencedInText(f, slugEvidence, sharedBigrams, sharedAnchors, duplicateTitles) ||
+        isFactEvidencedInText(f, combinedEvidence, sharedBigrams, sharedAnchors, duplicateTitles)
+      ) {
+        appliedFactIds.push(f.id);
+      }
+      continue;
+    }
+
+    // Fact targeted an untouched slug: credit only if LLM re-filed it into another changed page/conflict
+    if (isFactEvidencedInText(f, combinedEvidence, sharedBigrams, sharedAnchors, duplicateTitles)) {
+      appliedFactIds.push(f.id);
+    }
+  }
+
+  return appliedFactIds;
 }
 
 export type WikiQaCaptureDraft = WikiQaDraft & {
@@ -720,6 +1090,25 @@ export async function captureQaDraftsIntoWiki(
   };
 }
 
+const STANCE_CONFLICT_OVERFLOW_ERROR = `「立场与底线红线」页面已接近 ${STANCE_MAX_CHARS} 字常驻上限，直接采纳新口径会被截断；已保留该冲突与原页面内容，请先精简「立场与底线红线」后再采纳`;
+
+function adoptedClaimSurvivedStanceClamp(
+  conflict: Pick<WikiConflictItem, 'topic' | 'incomingClaim'>,
+  rawMarkdown: string,
+  clampedMarkdown: string,
+): boolean {
+  const rawTrim = rawMarkdown.trim();
+  const clampedTrim = clampedMarkdown.trim();
+  if (rawTrim.length <= STANCE_MAX_CHARS) return true;
+  const claimNorm = normalizeEvidenceText(conflict.incomingClaim);
+  const clampedNorm = normalizeEvidenceText(clampedTrim);
+  if (claimNorm && clampedNorm.includes(claimNorm)) {
+    return true;
+  }
+  // If clampStance truncated the tail and the incoming claim is not verifiably present in the retained portion, reject.
+  return false;
+}
+
 export async function applyConflictResolution(
   wiki: WikiDetail,
   conflictId: string,
@@ -729,14 +1118,23 @@ export async function applyConflictResolution(
 ): Promise<WikiConflictItem | null> {
   const idx = wiki.conflicts.findIndex((c) => c.id === conflictId);
   if (idx === -1) return null;
-  const [conflict] = wiki.conflicts.splice(idx, 1);
+  const conflict = wiki.conflicts[idx];
+
+  const removeConflict = () => {
+    const curIdx = wiki.conflicts.findIndex((c) => c.id === conflict.id);
+    if (curIdx !== -1) wiki.conflicts.splice(curIdx, 1);
+  };
 
   if (choice === 'keep') {
+    removeConflict();
     return conflict;
   }
 
   const page = wiki.pages.find((p) => p.slug === conflict.pageSlug);
-  if (!page) return conflict;
+  if (!page) {
+    removeConflict();
+    return conflict;
+  }
 
   const canCallLlm = Boolean(callLlm || settingsView().apiKeySource !== 'none');
   if (canCallLlm) {
@@ -753,30 +1151,46 @@ export async function applyConflictResolution(
         { signal: options?.signal },
       );
       if (typeof out?.markdown === 'string' && out.markdown.trim()) {
+        const rawMarkdown = out.markdown.trim();
+        const clampedMarkdown = clampStance(page.slug, rawMarkdown);
+        if (
+          page.slug === 'stance-and-redlines' &&
+          !adoptedClaimSurvivedStanceClamp(conflict, rawMarkdown, clampedMarkdown)
+        ) {
+          throw new Error(STANCE_CONFLICT_OVERFLOW_ERROR);
+        }
+        assertSafeWikiPageOverwrite(page, rawMarkdown, clampedMarkdown, {
+          ignoredCitations: conflict.existingSource ? [conflict.existingSource] : undefined,
+        });
         if (isSafeWikiId(wiki.id) && !isPlaceholderPage(page.markdown)) {
           await saveWikiPageHistorySnapshot(wiki.id, page.slug, page.markdown).catch(() => {});
         }
-        page.markdown = clampStance(page.slug, out.markdown);
+        page.markdown = clampedMarkdown;
+        removeConflict();
         return conflict;
       }
     } catch (err) {
       if (options?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
-        wiki.conflicts.splice(idx, 0, conflict);
+        throw err;
+      }
+      if (err instanceof Error && err.message === STANCE_CONFLICT_OVERFLOW_ERROR) {
         throw err;
       }
       console.warn('[wiki] LLM conflict apply failed, using deterministic append:', err);
     }
   }
 
-  // Deterministic fallback when offline
+  // Deterministic fallback when offline or when LLM output was rejected
+  const base = isPlaceholderPage(page.markdown) ? `# ${page.title}\n` : page.markdown.trimEnd();
+  const candidateMarkdown = `${base}\n\n- **${conflict.topic}（最新确认口径）**：${conflict.incomingClaim} [来源: ${conflict.incomingSource}]\n`;
+  if (page.slug === 'stance-and-redlines' && candidateMarkdown.trim().length > STANCE_MAX_CHARS) {
+    throw new Error(STANCE_CONFLICT_OVERFLOW_ERROR);
+  }
   if (isSafeWikiId(wiki.id) && !isPlaceholderPage(page.markdown)) {
     await saveWikiPageHistorySnapshot(wiki.id, page.slug, page.markdown).catch(() => {});
   }
-  const base = isPlaceholderPage(page.markdown) ? `# ${page.title}\n` : page.markdown.trimEnd();
-  page.markdown = clampStance(
-    page.slug,
-    `${base}\n\n- **${conflict.topic}（最新确认口径）**：${conflict.incomingClaim} [来源: ${conflict.incomingSource}]\n`,
-  );
+  page.markdown = clampStance(page.slug, candidateMarkdown);
+  removeConflict();
   return conflict;
 }
 

@@ -4,13 +4,13 @@
 
 # Auro
 
-### Presentation studio and teleprompter for macOS
+### Presentation studio and teleprompter for macOS & Windows
 
 **Draft slides with AI, rehearse to a time budget and follow your notes in a separate window.**<br>
 Auro brings meeting notes, project files, slide creation, rehearsal and presenting into one desktop app.<br>
 Projects are stored locally. Cloud features send relevant content to the services you select. Read the [privacy guide](PRIVACY.md) before importing sensitive material.
 
-![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Electron](https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white) ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB) [![Licenses](https://img.shields.io/badge/licenses-see_notices-111111)](THIRD_PARTY_NOTICES.md)
+![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Electron](https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white) ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB) [![Licenses](https://img.shields.io/badge/licenses-see_notices-111111)](THIRD_PARTY_NOTICES.md)
 
 **[Quick start](#quick-start)** &nbsp;·&nbsp; **[Features](#what-it-does)** &nbsp;·&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
 
@@ -33,7 +33,7 @@ A big presentation is usually spread across five tools: one to record the kickof
 
 It's for you if you give important talks, pitches or project reviews and want the prep and the delivery in one place. If you only need a plain teleprompter, it's probably more than you need.
 
-Requires **macOS 13 or later**. Apple Silicon is recommended.
+Requires **macOS 13 or later** (Apple Silicon recommended) or **Windows 10/11 (64-bit)**.
 
 ## Quick start
 
@@ -63,7 +63,7 @@ Each step reads what the previous one produced. The studio agent already knows w
 A tool-calling agent that turns rough material into a finished 16:9 deck.
 
 - **Any engine, any model**: the built-in agent (Gemini or any OpenAI-compatible API), or your local **Codex CLI**, **Claude Code CLI** or **Antigravity CLI** (`agy acp`). Star your favorite models and switch between them from the chat bar.
-- **Bring anything**: drag, pick or `⌘V` paste PDFs, DOCX, Markdown, CSV, JSON, HTML, images, logos, **videos** (MP4 / MOV / WebM) and old **`.pptx`** files. Images and speaker notes inside old decks are extracted too.
+- **Bring anything**: drag, pick or paste (`⌘V` / `Ctrl+V`) PDFs, DOCX, Markdown, CSV, JSON, HTML, images, logos, **videos** (MP4 / MOV / WebM) and old **`.pptx`** files. Images and speaker notes inside old decks are extracted too.
 - **Document-first outline, then page by page**: review the storyline in a clean reading layout with click-to-edit sections, then watch slides stream in one at a time. Interrupt and redirect at any point, insert new slides in place, click any element to tweak it, or roll a page back to an earlier version.
 - **Slash commands**: `/new` · `/template` · `/publish` · `/check` · `/source`
 - **Export** a PDF, editable PPTX or self-contained HTML file, or sync the deck to the prep desk.
@@ -76,7 +76,7 @@ A tool-calling agent that turns rough material into a finished 16:9 deck.
 - **Eight built-in design systems**: *Cobalt White · Tech Whitepaper*, *Obsidian · Swiss Editorial*, *Teal Paper · Research Editorial*, *Ink Grid · Swiss Minimal*, *Violet Pioneer · Editorial*, *Vitality Green · Tech Report*, *Soft Glow · Annual Insights* and *Cobalt Risograph · Warm Grid*. For each page, Auro picks the layout that fits the content.
 - **Extract a template from anything**: drop in a PDF or HTML page (including Claude Design exports), and AI extracts the palette, type scale, header and footer rules, a `style.md` and a full set of 1920×1080 layouts.
 - **Inspect and refine**: browse one page at a time, see every page at once, or read the design spec. Tweak a template by chatting with the AI, or duplicate one as a starting point.
-- **Share as `.zip`**: export a template and import it on another Mac. Imports are checked for unsafe paths, and their HTML is cleaned before use.
+- **Share as `.zip`**: export a template and import it on another computer. Imports are checked for unsafe paths, and their HTML is cleaned before use.
 
 <table>
 <tr>
@@ -95,7 +95,7 @@ A tool-calling agent that turns rough material into a finished 16:9 deck.
 
 - **Unified script storyboard**: decks built in PPT Studio and imported `.pptx` / `.pdf` files share the same script storyboard workbench, with a dedicated script-chat channel for polishing talk tracks per slide or across the whole deck.
 - **Time-budgeted cue cards**: set your talk and Q&A length, and Auro gives each page its share of seconds based on its content (240 characters/min by default). Each card has a one-line framing, three talking points, the numbers and names you must get right, and a transition line. The full script is one keypress away.
-- **Script editor**: `⌘B` marks words to stress, `/` inserts a breath pause, and you get full undo, plus a running word count and time estimate.
+- **Script editor**: `⌘B` / `Ctrl+B` marks words to stress, `/` inserts a breath pause, and you get full undo, plus a running word count and time estimate.
 - **Incremental sync**: update the source `.pptx` or `.pdf`, and only the changed pages are rewritten. Your manual edits and rehearsal history are kept.
 - **Live pacing**: a timer with progress ticks. When you fall behind, Auro suggests what to cut based on each page's priority (must-say, normal or skippable).
 - **Full-script teleprompter**: displays the entire page's oral script at once (either in stepped breath beats or continuous paragraphs) so you can scan the whole slide without voice-follow jumping.
@@ -103,17 +103,17 @@ A tool-calling agent that turns rough material into a finished 16:9 deck.
 
 ### Stage & stealth
 
-- **Native full-screen stage** for `.pdf`, `.pptx` and studio HTML decks, with embedded videos that play with sound, all without PowerPoint. You can also switch back to **Microsoft PowerPoint** and Auro will follow along.
-- **Capture protection**: the prompter and mini controller enable macOS capture protection. On newer macOS (`ScreenCaptureKit`), full-screen capture in some apps can still include protected windows, so in online meetings share **only the presentation window** (not the entire screen). On an external display, the audience sees only the clean slides.
-- **Mirroring kill switch**: if Auro detects screen mirroring, the prompter hides itself.
+- **Native full-screen stage** for `.pdf`, `.pptx` and studio HTML decks, with embedded videos that play with sound, all without PowerPoint. You can also switch back to **Microsoft PowerPoint** and Auro will follow along (via AppleScript on macOS and PowerPoint COM on Windows).
+- **Capture protection**: the prompter and mini controller enable OS-level capture protection on both macOS and Windows. On newer macOS (`ScreenCaptureKit`) and some sharing tools, full-screen capture can still include protected windows, so in online meetings share **only the presentation window** (not the entire screen). On an external display, the audience sees only the clean slides.
+- **Mirroring kill switch**: if Auro detects screen mirroring (`system_profiler` on macOS, Win32 `QueryDisplayConfig` on Windows), the prompter hides itself.
 - **Mini controller**. Switch between cue cards and the full script or toggle the prompter. Tell participants and obtain consent before starting a recording.
 
 ### Meeting assistant & memory
 
-- **Three ways to capture**, all saved as `.m4a`:
+- **Three ways to capture**, saved as `.m4a` (or `.wav` on Windows when `ffmpeg` is not installed):
   - **Online**: captures system audio (`[Them]`) and your mic (`[Me]`), removes speaker echo and transcribes live.
   - **In person**. Audio from the microphone is written to disk in chunks. Transcription runs after recording stops. A cloud transcriber receives the audio.
-  - **Import**: `.m4a / .mp3 / .wav / .aac / .mp4 / .flac` files from a phone or voice recorder.
+  - **Import**: `.m4a / .mp3 / .wav / .aac / .mp4 / .flac` files from a phone or voice recorder (non-WAV formats on Windows use `ffmpeg` when installed).
 - **Slide anchors**: if you're presenting while recording, each page turn is logged as `[P#]`, and the deck's terms are passed to the transcriber so it spells them right. You can also star important moments.
 - **Minutes and memory cards**: Auro writes the conclusions, decisions and to-dos from both sides, plus suggested facts for the knowledge base, and warns when something contradicts what's already in it. Click any timestamp to jump to that moment in the audio. Review the suggestions, then click **Confirm** to add them to the project wiki.
 
@@ -134,19 +134,19 @@ Keys can also come from the environment: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `DA
 
 ## Shortcuts
 
-| Shortcut | Action |
-| :-- | :-- |
-| `⌥⌘1` / `⌥⌘2` | Prompter: cue card / script |
-| `⌥⌘L` | Start / stop meeting recording |
-| `⌥⌘H` | Hide / show the prompter |
-| `⌥⌘M` | Unlock / lock prompter dragging (snaps to the nearest screen edge) |
-| `⌥⌘T` | Start / pause the timer |
+| macOS | Windows | Action |
+| :-- | :-- | :-- |
+| `⌥⌘1` / `⌥⌘2` | `Ctrl+Alt+1` / `Ctrl+Alt+2` | Prompter: cue card / script |
+| `⌥⌘L` | `Ctrl+Alt+L` | Start / stop meeting recording |
+| `⌥⌘H` | `Ctrl+Alt+H` | Hide / show the prompter |
+| `⌥⌘M` | `Ctrl+Alt+M` | Unlock / lock prompter dragging (snaps to the nearest screen edge) |
+| `⌥⌘T` | `Ctrl+Alt+T` | Start / pause the timer |
 
 All global shortcuts can be rebound in **Settings → Shortcuts**, which also warns you about conflicts with other apps.
 
 ## Privacy
 
-- Decks, templates, project knowledge, recordings and rehearsal history are stored under `~/Library/Application Support/stealth-prompter-copilot/`. Source and installed builds can share this directory.
+- Decks, templates, project knowledge, recordings and rehearsal history are stored locally under `~/Library/Application Support/stealth-prompter-copilot/` (macOS) or `%APPDATA%\stealth-prompter-copilot\` (Windows). Source and installed builds can share this directory.
 - Auro uses Electron `safeStorage` to encrypt API keys entered in the app before writing them to its settings file. If encryption is unavailable, newly entered keys stay in memory for the current session.
 - Gemini preparation can upload the full PDF. Transcription, images, speech synthesis and CLIs can each use a different provider. A local text model alone does not make these services offline.
 - Review the [data flows, permissions and deletion guide](PRIVACY.md). Use fictional examples when sharing logs or screenshots.
@@ -157,7 +157,7 @@ Follow applicable laws and organizational policies. Use material you have permis
 
 ## Build from source
 
-Use macOS 13+ and Node.js ≥ 22.12.0. The latest patch of Node.js 22 is recommended. With nvm installed, run `nvm use` in the project root.
+Use macOS 13+ or Windows 10/11 (64-bit) and Node.js ≥ 22.12.0. The latest patch of Node.js 22 is recommended. With nvm installed, run `nvm use` in the project root.
 
 ```bash
 npm ci
@@ -171,10 +171,13 @@ npm test                  # unit tests
 npm run test:startup      # startup smoke test
 npm run build             # production build
 npm run package:mac       # create a native-architecture .app and .dmg in release/
+npm run package:win       # build Windows x64 app and NSIS Setup.exe installer in release/
 npm run start:no-stealth  # launch without capture protection (for screenshots)
 ```
 
-Local builds use ad-hoc signing and are not notarized by Apple. Only run builds whose origin you can verify. Stop if macOS reports damage or malware and follow [Apple’s guidance](https://support.apple.com/en-us/102445).
+`npm run package:win` builds `release/Auro-<version>-Setup-x64.exe` (with Start Menu / Desktop shortcuts and uninstaller) via [NSIS](https://nsis.sourceforge.io/) (`makensis`). It runs natively on Windows and can also cross-package from macOS (`brew install makensis`, with the matching `electron-v<ver>-win32-x64.zip` in `~/Library/Caches/electron/` or `ELECTRON_WIN_ZIP`). On Windows, installing `ffmpeg` in `PATH` is optional and enables `.m4a` recording and non-WAV audio imports.
+
+Local macOS builds use ad-hoc signing and are not notarized by Apple; local Windows installers are unsigned and may trigger a Windows Defender SmartScreen warning on first run. Only run builds whose origin you can verify. Stop if macOS reports damage or malware and follow [Apple’s guidance](https://support.apple.com/en-us/102445).
 
 <details>
 <summary>Project layout</summary>

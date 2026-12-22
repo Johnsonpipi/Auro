@@ -65,6 +65,171 @@ repeat
 end repeat
 `;
 
+export const WIN_POLL_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$errWriter = New-Object System.IO.StreamWriter([Console]::OpenStandardError(), $utf8NoBom)
+$errWriter.AutoFlush = $true
+$tab = [char]9
+
+function Release-Com([object]$obj) {
+  if ($null -ne $obj -and [System.Runtime.InteropServices.Marshal]::IsComObject($obj)) {
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($obj) } catch {}
+  }
+}
+
+function Clean-Field([string]$s) {
+  if ([string]::IsNullOrEmpty($s)) { return '' }
+  return ($s -replace '[\\r\\n\\t]+', ' ').Trim()
+}
+
+$lastLogged = ''
+$sinceLogMs = 99999
+
+while ($true) {
+  $stateLine = 'NONE'
+  $nextDelayMs = 1500
+  $app = $null
+  $showWindows = $null
+  $showWin = $null
+  $showPres = $null
+  $showView = $null
+  $showSlide = $null
+  $presentations = $null
+  $docWin = $null
+  $docPres = $null
+  $docView = $null
+  $docSlide = $null
+  $docSel = $null
+  $docRange = $null
+  $docRangeSlide = $null
+  $slides = $null
+
+  try {
+    try {
+      $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
+    } catch {
+      $app = $null
+    }
+
+    if ($null -ne $app) {
+      $showWindows = $app.SlideShowWindows
+      if ($showWindows.Count -gt 0) {
+        $showWin = $showWindows.Item(1)
+        $showPres = $showWin.Presentation
+        $slides = $showPres.Slides
+        $totalSlides = [int]$slides.Count
+        $slideIdx = $totalSlides
+        try {
+          $showView = $showWin.View
+          $showSlide = $showView.Slide
+          $slideIdx = [int]$showSlide.SlideIndex
+        } catch {
+          $slideIdx = $totalSlides
+        }
+        $presName = Clean-Field ([string]$showPres.Name)
+        $presFull = Clean-Field ([string]$showPres.FullName)
+        if ([string]::IsNullOrEmpty($presFull)) { $presFull = $presName }
+        $stateLine = 'SHOW|' + $slideIdx + '|' + $totalSlides + '|' + $presName + $tab + $presFull
+        $nextDelayMs = 150
+      } else {
+        $isVisible = $true
+        try { $isVisible = ([int]$app.Visible -ne 0) } catch { $isVisible = $true }
+        if ($isVisible) {
+          $presentations = $app.Presentations
+          if ($presentations.Count -gt 0) {
+            try {
+              $docWin = $app.ActiveWindow
+              $docPres = $docWin.Presentation
+            } catch {
+              $docWin = $null
+              $docPres = $null
+            }
+            if ($null -eq $docPres) {
+              try { $docPres = $app.ActivePresentation } catch { $docPres = $presentations.Item(1) }
+            }
+            $slides = $docPres.Slides
+            $totalSlides = [int]$slides.Count
+            $slideIdx = 1
+            if ($null -ne $docWin) {
+              try {
+                $docView = $docWin.View
+                $docSlide = $docView.Slide
+                $slideIdx = [int]$docSlide.SlideIndex
+              } catch {
+                try {
+                  $docSel = $docWin.Selection
+                  $docRange = $docSel.SlideRange
+                  if ($docRange.Count -gt 0) {
+                    $docRangeSlide = $docRange.Item(1)
+                    $slideIdx = [int]$docRangeSlide.SlideIndex
+                  }
+                } catch {
+                  $slideIdx = 1
+                }
+              }
+            }
+            $presName = Clean-Field ([string]$docPres.Name)
+            $presFull = Clean-Field ([string]$docPres.FullName)
+            if ([string]::IsNullOrEmpty($presFull)) { $presFull = $presName }
+            $stateLine = 'EDIT|' + $slideIdx + '|' + $totalSlides + '|' + $presName + $tab + $presFull
+            $nextDelayMs = 500
+          }
+        }
+      }
+    }
+  } catch {
+    $hr = 0
+    try { $hr = $_.Exception.HResult } catch {}
+    if ($hr -eq -2147418111 -or $hr -eq -2147417846) {
+      if (-not [string]::IsNullOrEmpty($lastLogged)) { $stateLine = $lastLogged }
+      $nextDelayMs = 500
+    } else {
+      $stateLine = 'NONE'
+      $nextDelayMs = 1500
+    }
+  } finally {
+    Release-Com $docRangeSlide
+    Release-Com $docRange
+    Release-Com $docSel
+    Release-Com $docSlide
+    Release-Com $docView
+    Release-Com $docPres
+    Release-Com $docWin
+    Release-Com $showSlide
+    Release-Com $showView
+    Release-Com $showPres
+    Release-Com $showWin
+    Release-Com $showWindows
+    Release-Com $slides
+    Release-Com $presentations
+    Release-Com $app
+  }
+
+  if ($stateLine -ne $lastLogged -or $sinceLogMs -ge 5000) {
+    $errWriter.WriteLine($stateLine)
+    $lastLogged = $stateLine
+    $sinceLogMs = 0
+  }
+
+  Start-Sleep -Milliseconds $nextDelayMs
+  $sinceLogMs += $nextDelayMs
+}
+`;
+
+export function getPollSpawnConfig(platform: NodeJS.Platform = process.platform): { command: string; args: string[] } {
+  if (platform === 'win32') {
+    return {
+      command: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', WIN_POLL_SCRIPT],
+    };
+  }
+  return {
+    command: 'osascript',
+    args: ['-e', POLL_SCRIPT],
+  };
+}
+
 const RESTART_DELAY_MS = 3000;
 const MAX_ERROR_BACKOFF_MS = 60_000;
 const KILL_ESCALATION_MS = 1000;
@@ -75,6 +240,7 @@ const APPLE_EVENT_TIMEOUT_MESSAGE = 'PowerPoint 响应超时（可能有弹窗�
 export interface PowerPointBridgeDeps {
   hasPowerPoint?: () => Promise<boolean>;
   spawnProcess?: (command: string, args: string[]) => ChildProcess;
+  platform?: NodeJS.Platform;
   restartDelayMs?: number;
   killEscalationMs?: number;
   watchdogTimeoutMs?: number;
@@ -82,18 +248,19 @@ export interface PowerPointBridgeDeps {
 
 // `SHOW|3|28|name<tab>full name`, or `ERR|-1743|...`. A file name can hold a | but not a tab.
 export function parsePollLine(line: string): PptState {
-  if (line.startsWith('ERR|')) {
-    const [, errNum, ...rest] = line.split('|');
+  const clean = line.replace(/\r+$/, '');
+  if (clean.startsWith('ERR|')) {
+    const [, errNum, ...rest] = clean.split('|');
     const detail = rest.join('|').trim();
-    if (errNum === '-1743' || line.includes('-1743')) {
+    if (errNum === '-1743' || clean.includes('-1743')) {
       return { kind: 'error', message: AUTOMATION_DENIED_MESSAGE };
     }
-    if (errNum === '-1712' || line.includes('-1712')) {
+    if (errNum === '-1712' || clean.includes('-1712')) {
       return { kind: 'error', message: APPLE_EVENT_TIMEOUT_MESSAGE };
     }
-    return { kind: 'error', message: detail || line };
+    return { kind: 'error', message: detail || clean };
   }
-  const [fields, fullName] = line.split('\t');
+  const [fields, fullName] = clean.split('\t');
   const [kind, slide, total, ...rest] = fields.split('|');
   if (kind !== 'SHOW' && kind !== 'EDIT') return { kind: 'none' };
   const name = rest.join('|');
@@ -112,6 +279,7 @@ export class PowerPointBridge extends EventEmitter {
   private errorBackoffMs: number;
   private readonly checkPowerPoint: () => Promise<boolean>;
   private readonly spawnProcess: (command: string, args: string[]) => ChildProcess;
+  private readonly platform: NodeJS.Platform;
   private readonly restartDelayMs: number;
   private readonly killEscalationMs: number;
   private readonly watchdogTimeoutMs: number;
@@ -119,7 +287,8 @@ export class PowerPointBridge extends EventEmitter {
   constructor(deps: PowerPointBridgeDeps = {}) {
     super();
     this.checkPowerPoint = deps.hasPowerPoint ?? hasPowerPoint;
-    this.spawnProcess = deps.spawnProcess ?? ((cmd, args) => spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] }));
+    this.spawnProcess = deps.spawnProcess ?? ((cmd, args) => spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }));
+    this.platform = deps.platform ?? process.platform;
     this.restartDelayMs = deps.restartDelayMs ?? RESTART_DELAY_MS;
     this.killEscalationMs = deps.killEscalationMs ?? KILL_ESCALATION_MS;
     this.watchdogTimeoutMs = deps.watchdogTimeoutMs ?? WATCHDOG_TIMEOUT_MS;
@@ -215,7 +384,9 @@ export class PowerPointBridge extends EventEmitter {
         return;
       }
       if (this.stopped) return;
-      const proc = this.spawnProcess('osascript', ['-e', POLL_SCRIPT]);
+      const { command, args } = getPollSpawnConfig(this.platform);
+      const runnerLabel = this.platform === 'win32' ? 'powershell' : 'osascript';
+      const proc = this.spawnProcess(command, args);
       this.proc = proc;
       const startedAt = Date.now();
       let buffer = '';
@@ -229,7 +400,7 @@ export class PowerPointBridge extends EventEmitter {
           if (this.proc !== proc || this.stopped || settled) return;
           settled = true;
           this.proc = null;
-          console.warn('[ppt-bridge] osascript heartbeat watchdog timed out; restarting');
+          console.warn(`[ppt-bridge] ${runnerLabel} heartbeat watchdog timed out; restarting`);
           this.terminateProcess(proc);
           const delay = this.errorBackoffMs;
           this.errorBackoffMs = Math.min(this.errorBackoffMs * 2, MAX_ERROR_BACKOFF_MS);
@@ -255,7 +426,7 @@ export class PowerPointBridge extends EventEmitter {
         }
       });
       proc.on('error', (err) => {
-        console.warn('[ppt-bridge] osascript spawn error:', err instanceof Error ? err.message : err);
+        console.warn(`[ppt-bridge] ${runnerLabel} spawn error:`, err instanceof Error ? err.message : err);
         if (this.proc === proc) {
           this.proc = null;
           this.clearWatchdog();

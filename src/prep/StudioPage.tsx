@@ -95,6 +95,7 @@ import type {
 } from '../../electron/types';
 import { api } from '../api';
 import { copyTextToClipboard } from '../shared/clipboard';
+import { formatShortcutLabel } from '../shared/platform';
 import { ProjectIcon } from './projects/ProjectIcon';
 import { SidebarIcon } from './SidebarIcon';
 import {
@@ -3582,7 +3583,7 @@ function StudioWorkspace({
               <div className="studio-canvas-top-actions">
                 {!running && !purePreview && (currentRevisions.length > 0 || currentRedoDepth > 0) && (
                   <div className="studio-undo-group" role="group" aria-label="单页撤销与重做">
-                    <Tooltip title="撤销本页上一步修改（⌘Z）" placement="bottom">
+                    <Tooltip title={`撤销本页上一步修改（${formatShortcutLabel('⌘Z')}）`} placement="bottom">
                       <button
                         type="button"
                         className="studio-undo-btn"
@@ -3593,7 +3594,7 @@ function StudioWorkspace({
                         <RiArrowGoBackLine size={13} />
                       </button>
                     </Tooltip>
-                    <Tooltip title="重做本页修改（⇧⌘Z）" placement="bottom">
+                    <Tooltip title={`重做本页修改（${formatShortcutLabel('⇧⌘Z')}）`} placement="bottom">
                       <button
                         type="button"
                         className="studio-undo-btn"

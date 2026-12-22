@@ -8,6 +8,7 @@ import * as path from 'path';
 import { isEcho, type HeardClip } from './echo';
 import {
   archiveImportedAudio,
+  copyWavAtomically,
   decodeAudioFileToWavFile,
   deinterleaveStereoWavFile,
   encodePcm16ToM4a,
@@ -15,6 +16,7 @@ import {
   MEETING_SAMPLE_RATE,
   mixRawPcmFilesToWav,
   readPcmSliceRange,
+  resolveAudioTranscoder,
   scanPcmFileSliceRanges,
   SUPPORTED_IMPORT_AUDIO_EXTS,
   type AudioSliceRange,
@@ -225,6 +227,67 @@ export function isSegmentEligibleForRetryReplacement(
   return mostlyContainedByBounds || overlapRatio >= 0.6;
 }
 
+export function inheritStarredFlagsFromPrevious(
+  segments: MeetingTranscriptSegment[],
+  previousSegments: MeetingTranscriptSegment[],
+): void {
+  const starredPrev = previousSegments.filter((s) => s.starred);
+  if (starredPrev.length === 0) return;
+  for (const seg of segments) {
+    if (seg.starred) continue;
+    const overlapsStar = starredPrev.some((p) => {
+      const speakersCompatible =
+        !seg.speaker || !p.speaker || seg.speaker === 'room' || p.speaker === 'room' || seg.speaker === p.speaker;
+      return speakersCompatible && Math.min(seg.endMs, p.endMs) > Math.max(seg.startMs, p.startMs);
+    });
+    if (overlapsStar) seg.starred = true;
+  }
+}
+
+/**
+ * During a full retranscribe (`onlyFailed: false`) that partially fails, keep previously saved
+ * segments (and their `starred` highlights) covering failed ranges so the failed half is never
+ * wiped while newly transcribed slices still inherit stars from overlapping previous segments.
+ */
+export function mergePartialFullRetranscribeSegments(
+  newSegments: MeetingTranscriptSegment[],
+  previousSegments: MeetingTranscriptSegment[],
+  failedRanges: MeetingFailedRange[],
+): MeetingTranscriptSegment[] {
+  const merged = newSegments.map((s) => ({ ...s }));
+  inheritStarredFlagsFromPrevious(merged, previousSegments);
+  if (previousSegments.length === 0 || failedRanges.length === 0) {
+    return merged.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+  }
+
+  for (const prev of previousSegments) {
+    let failedOverlapMs = 0;
+    for (const range of failedRanges) {
+      if (!speakerMatchesFailedChannel(prev.speaker, range.channel)) continue;
+      const overlap = Math.min(prev.endMs, range.endMs) - Math.max(prev.startMs, range.startMs);
+      if (overlap > 0) failedOverlapMs += overlap;
+    }
+    if (failedOverlapMs <= 0) continue;
+
+    let newOverlapMs = 0;
+    for (const seg of merged) {
+      const speakersCompatible =
+        !seg.speaker || !prev.speaker || seg.speaker === 'room' || prev.speaker === 'room' || seg.speaker === prev.speaker;
+      if (!speakersCompatible) continue;
+      const overlap = Math.min(prev.endMs, seg.endMs) - Math.max(prev.startMs, seg.startMs);
+      if (overlap > 0) newOverlapMs += overlap;
+    }
+
+    const prevDuration = Math.max(1, prev.endMs - prev.startMs);
+    const coveredByNewRatio = newOverlapMs / prevDuration;
+    if (failedOverlapMs >= newOverlapMs || coveredByNewRatio < 0.6) {
+      merged.push({ ...prev });
+    }
+  }
+
+  return merged.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+}
+
 export function mergeRetriedSegments(
   originalSegments: MeetingTranscriptSegment[],
   slices: RetrySliceDescriptor[],
@@ -350,6 +413,67 @@ export function calibrateSessionTimestamps(
       mark.atMs = Math.max(0, mark.atMs - delta);
     }
   }
+}
+
+export interface MicrophonePermissionPrefs {
+  getMediaAccessStatus?: (mediaType: 'microphone') => string;
+  askForMediaAccess?: (mediaType: 'microphone') => Promise<boolean>;
+}
+
+export interface MicrophonePermissionResult {
+  granted: boolean;
+  explicitlyDenied: boolean;
+  status: string;
+}
+
+export function formatMicrophonePermissionError(platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'darwin') {
+    return '没有麦克风权限：请到「系统设置 → 隐私与安全性 → 麦克风」允许 Auro 后重试';
+  }
+  if (platform === 'win32') {
+    return '没有麦克风权限：请到「Windows 设置 → 隐私和安全性 → 麦克风」允许 Auro 后重试';
+  }
+  return '没有麦克风权限：请在系统隐私设置中允许 Auro 访问麦克风后重试';
+}
+
+/**
+ * Cross-platform microphone permission check:
+ * - macOS: preserves the native `getMediaAccessStatus` + `askForMediaAccess` TCC flow.
+ * - Windows / Linux: `askForMediaAccess` is macOS-only and throws on Windows; safely inspect
+ *   `getMediaAccessStatus` inside try/catch, block only on explicit `'denied'`/`'restricted'`,
+ *   and otherwise let Chromium's `getUserMedia` proceed.
+ */
+export async function ensureMicrophonePermission(
+  prefs: MicrophonePermissionPrefs = systemPreferences,
+  platform: NodeJS.Platform = process.platform,
+): Promise<MicrophonePermissionResult> {
+  if (platform === 'darwin') {
+    const status = typeof prefs.getMediaAccessStatus === 'function' ? prefs.getMediaAccessStatus('microphone') : 'unknown';
+    if (status === 'denied' || status === 'restricted') {
+      return { granted: false, explicitlyDenied: true, status };
+    }
+    if (status === 'granted') {
+      return { granted: true, explicitlyDenied: false, status };
+    }
+    const granted =
+      status === 'not-determined' && typeof prefs.askForMediaAccess === 'function'
+        ? await prefs.askForMediaAccess('microphone')
+        : false;
+    return { granted, explicitlyDenied: !granted, status };
+  }
+
+  let status = 'unknown';
+  if (typeof prefs.getMediaAccessStatus === 'function') {
+    try {
+      status = prefs.getMediaAccessStatus('microphone');
+    } catch {
+      status = 'unknown';
+    }
+  }
+  if (status === 'denied' || status === 'restricted') {
+    return { granted: false, explicitlyDenied: true, status };
+  }
+  return { granted: true, explicitlyDenied: false, status };
 }
 
 // Run offline/import long-slice transcription sequentially so `previous` sentence context
@@ -572,14 +696,11 @@ export class MeetingService extends EventEmitter {
     const runStart = async (): Promise<MeetingSession | null> => {
       let createdSessionId: string | null = null;
       try {
-        // Request macOS microphone permission cleanly upfront
-        const micAccess = systemPreferences.getMediaAccessStatus('microphone');
-        const micGranted =
-          micAccess === 'granted' ||
-          (micAccess === 'not-determined' && (await systemPreferences.askForMediaAccess('microphone')));
+        // Request/verify microphone permission cleanly upfront (macOS TCC vs Windows privacy check)
+        const micPerm = await ensureMicrophonePermission(systemPreferences);
         if (this.shuttingDown || this.startAbortRequested) return null;
-        if (!micGranted && opts.mode === 'offline') {
-          this.notify('error', '没有麦克风权限：请到「系统设置 → 隐私与安全性 → 麦克风」允许 Auro 后重试');
+        if (!micPerm.granted && opts.mode === 'offline') {
+          this.notify('error', formatMicrophonePermissionError());
           return null;
         }
 
@@ -1286,7 +1407,15 @@ export class MeetingService extends EventEmitter {
     return this.runAbortableJob(meetingId, async (signal) => {
       const session = (await loadMeeting(meetingId)) as PersistedMeetingSession | null;
       if (!session || signal.aborted) return null;
-      const audioPath = session.audioFileName ? meetingAudioPath(session.id, session.audioFileName) : meetingAudioPath(session.id);
+      const defaultM4aPath = meetingAudioPath(session.id, 'audio.m4a');
+      const defaultWavPath = meetingAudioPath(session.id, 'audio.wav');
+      const audioPath = session.audioFileName
+        ? meetingAudioPath(session.id, session.audioFileName)
+        : existsSync(defaultM4aPath)
+          ? defaultM4aPath
+          : existsSync(defaultWavPath)
+            ? defaultWavPath
+            : defaultM4aPath;
       const rawMic = meetingRawPcmPath(session.id, 'mic');
       const rawRemote = meetingRawPcmPath(session.id, 'remote');
       const rawMix = meetingRawPcmPath(session.id, 'mix');
@@ -1327,21 +1456,38 @@ export class MeetingService extends EventEmitter {
               return null;
             }
             if (wavInfo && wavInfo.totalSamples > 0) {
-              const enc = await encodePcm16ToM4a(
-                { wavPath: wavInfo.wavPath, durationMs: wavInfo.durationMs },
-                audioPath,
-                wavInfo.sampleRate,
-                { signal },
-              );
-              if (signal.aborted) {
-                this.clearProgress(session.id);
-                return null;
-              }
-              session.hasAudio = true;
-              session.audioFileName = 'audio.m4a';
-              session.audioUrl = meetingAudioUrl(session.id, 'audio.m4a');
-              if (enc.durationMs > 0) {
-                session.durationMs = enc.durationMs;
+              const transcoder = resolveAudioTranscoder();
+              if (transcoder) {
+                const outM4a = meetingAudioPath(session.id, 'audio.m4a');
+                const enc = await encodePcm16ToM4a(
+                  { wavPath: wavInfo.wavPath, durationMs: wavInfo.durationMs },
+                  outM4a,
+                  wavInfo.sampleRate,
+                  { signal },
+                );
+                if (signal.aborted) {
+                  this.clearProgress(session.id);
+                  return null;
+                }
+                session.hasAudio = true;
+                session.audioFileName = 'audio.m4a';
+                session.audioUrl = meetingAudioUrl(session.id, 'audio.m4a');
+                if (enc.durationMs > 0) {
+                  session.durationMs = enc.durationMs;
+                }
+              } else {
+                const outWav = meetingAudioPath(session.id, 'audio.wav');
+                await copyWavAtomically(wavInfo.wavPath, outWav, signal);
+                if (signal.aborted) {
+                  this.clearProgress(session.id);
+                  return null;
+                }
+                session.hasAudio = true;
+                session.audioFileName = 'audio.wav';
+                session.audioUrl = meetingAudioUrl(session.id, 'audio.wav');
+                if (wavInfo.durationMs > 0) {
+                  session.durationMs = wavInfo.durationMs;
+                }
               }
               session.recoveredPcm = undefined;
               session.trackOffsets = undefined;
@@ -1466,12 +1612,14 @@ export class MeetingService extends EventEmitter {
 
   async commitMemories(
     meetingId: string,
-    payload: { projectId: string; candidateIds: string[] },
+    payload: { projectId: string; candidateIds: string[]; includeFullTranscript?: boolean },
   ): Promise<{
     factCount: number;
     qaCreated: number;
     qaMerged: number;
     conflictCount: number;
+    appliedFactIds: string[];
+    skippedFactCount: number;
     appliedQaIds: string[];
     skippedQaCount: number;
     session: MeetingSession | null;
@@ -1484,6 +1632,8 @@ export class MeetingService extends EventEmitter {
           qaCreated: 0,
           qaMerged: 0,
           conflictCount: 0,
+          appliedFactIds: [],
+          skippedFactCount: 0,
           appliedQaIds: [],
           skippedQaCount: 0,
           session: null,
@@ -1497,6 +1647,8 @@ export class MeetingService extends EventEmitter {
           qaCreated: 0,
           qaMerged: 0,
           conflictCount: 0,
+          appliedFactIds: [],
+          skippedFactCount: 0,
           appliedQaIds: [],
           skippedQaCount: 0,
           session,
@@ -1540,14 +1692,16 @@ export class MeetingService extends EventEmitter {
         meetingDate,
         facts,
         questions,
-        sessionArchiveMarkdown: renderMeetingMarkdown(session),
+        ...(payload.includeFullTranscript
+          ? { sessionArchiveMarkdown: renderMeetingMarkdown(session) }
+          : {}),
       });
 
       if (!res.wiki) {
         throw new Error('目标项目空间不存在或已被删除，请重新选择归属项目后再确认入库');
       }
 
-      const appliedFactIds = new Set<string>(facts.map((f) => f.id));
+      const appliedFactIds = new Set<string>(res.appliedFactIds);
       const appliedQaIds = new Set<string>(res.appliedQaIds);
       const now = new Date().toISOString();
       for (const c of selected) {
@@ -1562,23 +1716,27 @@ export class MeetingService extends EventEmitter {
         c.committedWikiId = payload.projectId;
         c.committedAt = now;
       }
+      const skippedFactIds = facts.map((f) => f.id).filter((id) => !appliedFactIds.has(id));
       const skippedQuestionIds = questions.map((q) => q.id).filter((id) => !appliedQaIds.has(id));
       if (!session.projectId || !(await loadWiki(session.projectId))) {
         session.projectId = payload.projectId;
       }
       const saved = await this.commitSession(session);
-      if (skippedQuestionIds.length > 0) {
+      if (skippedFactIds.length > 0 || skippedQuestionIds.length > 0) {
         const appliedSummaryParts: string[] = [];
         if (res.factCount > 0) appliedSummaryParts.push(`入库 ${res.factCount} 条事实`);
         if (res.qaCreated > 0) appliedSummaryParts.push(`新增 ${res.qaCreated} 条问题`);
         if (res.qaMerged > 0) appliedSummaryParts.push(`合并 ${res.qaMerged} 条相似问题`);
+        const skippedParts: string[] = [];
+        if (skippedFactIds.length > 0) skippedParts.push(`${skippedFactIds.length} 条事实`);
+        if (skippedQuestionIds.length > 0) skippedParts.push(`${skippedQuestionIds.length} 条问题`);
         const prefix =
           appliedSummaryParts.length > 0
             ? `已部分存入「${res.wiki.name}」知识库（${appliedSummaryParts.join('，')}），`
             : '';
         this.notify(
           'warning',
-          `${prefix}有 ${skippedQuestionIds.length} 条问题未归档，已保留为待确认状态，可直接重试入库`,
+          `${prefix}有 ${skippedParts.join('、')}未归档，已保留为待确认状态，可直接重试入库`,
         );
       }
       return {
@@ -1586,6 +1744,8 @@ export class MeetingService extends EventEmitter {
         qaCreated: res.qaCreated,
         qaMerged: res.qaMerged,
         conflictCount: res.conflictCount,
+        appliedFactIds: res.appliedFactIds,
+        skippedFactCount: skippedFactIds.length,
         appliedQaIds: res.appliedQaIds,
         skippedQaCount: skippedQuestionIds.length,
         session: saved,
@@ -1696,21 +1856,37 @@ export class MeetingService extends EventEmitter {
         }
 
         if (wavInfo && wavInfo.totalSamples > 0) {
-          const enc = await encodePcm16ToM4a(
-            { wavPath: wavInfo.wavPath, durationMs: wavInfo.durationMs },
-            outM4a,
-            wavInfo.sampleRate,
-            { signal },
-          );
-          if (signal.aborted) {
-            this.clearProgress(session.id);
-            return;
-          }
-          session.hasAudio = true;
-          session.audioFileName = 'audio.m4a';
-          session.audioUrl = meetingAudioUrl(session.id, 'audio.m4a');
-          if (enc.durationMs > 0) {
-            session.durationMs = enc.durationMs;
+          const transcoder = resolveAudioTranscoder();
+          if (transcoder) {
+            const enc = await encodePcm16ToM4a(
+              { wavPath: wavInfo.wavPath, durationMs: wavInfo.durationMs },
+              outM4a,
+              wavInfo.sampleRate,
+              { signal },
+            );
+            if (signal.aborted) {
+              this.clearProgress(session.id);
+              return;
+            }
+            session.hasAudio = true;
+            session.audioFileName = 'audio.m4a';
+            session.audioUrl = meetingAudioUrl(session.id, 'audio.m4a');
+            if (enc.durationMs > 0) {
+              session.durationMs = enc.durationMs;
+            }
+          } else {
+            const outWav = meetingAudioPath(session.id, 'audio.wav');
+            await copyWavAtomically(wavInfo.wavPath, outWav, signal);
+            if (signal.aborted) {
+              this.clearProgress(session.id);
+              return;
+            }
+            session.hasAudio = true;
+            session.audioFileName = 'audio.wav';
+            session.audioUrl = meetingAudioUrl(session.id, 'audio.wav');
+            if (wavInfo.durationMs > 0) {
+              session.durationMs = wavInfo.durationMs;
+            }
           }
           session.recoveredPcm = undefined;
           session.trackOffsets = undefined;
@@ -1787,9 +1963,10 @@ export class MeetingService extends EventEmitter {
           this.clearProgress(session.id);
           return;
         }
+        const archivedFileName = archived.archivedFileName || 'audio.m4a';
         session.hasAudio = true;
-        session.audioFileName = 'audio.m4a';
-        session.audioUrl = meetingAudioUrl(session.id, 'audio.m4a');
+        session.audioFileName = archivedFileName;
+        session.audioUrl = meetingAudioUrl(session.id, archivedFileName);
         session.durationMs = wavInfo.durationMs;
         await this.commitPipelineSession(session);
 
@@ -1907,10 +2084,13 @@ export class MeetingService extends EventEmitter {
       return;
     }
 
-    // Keep ALL existing segments intact before retry succeeds — never eagerly strip overlapping segments!
-    const originalSegments: MeetingTranscriptSegment[] = retryOnlyFailed
-      ? session.segments.map((seg) => ({ ...seg }))
-      : [];
+    // Always snapshot existing segments before transcription begins so a failed full retranscribe
+    // never wipes out previously saved transcript segments or starred highlights.
+    const previousSegments: MeetingTranscriptSegment[] = session.segments.map((seg) => ({ ...seg }));
+    const previousFailedRanges: MeetingFailedRange[] | undefined = session.failedRanges
+      ? session.failedRanges.map((r) => ({ ...r }))
+      : undefined;
+    const originalSegments: MeetingTranscriptSegment[] = retryOnlyFailed ? previousSegments : [];
 
     session.status = 'transcribing';
     await this.commitPipelineSession(session);
@@ -2057,12 +2237,20 @@ export class MeetingService extends EventEmitter {
               error: retryOnlyFailed && s.originalError ? s.originalError : '上次转写意外中断',
               ...(s.channel ? { channel: s.channel } : {}),
             }));
-            session.segments = mergeRetriedSegments(originalSegments, slices, results);
+            const rawCheckpointSegments = mergeRetriedSegments(originalSegments, slices, results);
             const checkpointRanges = [...failedRanges, ...remainingRanges].sort(
               (a, b) => a.startMs - b.startMs || a.endMs - b.endMs || (a.channel ?? '').localeCompare(b.channel ?? ''),
             );
-            session.failedRanges = checkpointRanges.length > 0 ? checkpointRanges : undefined;
-            await this.commitPipelineSession(session).catch(() => {});
+            const checkpointSegments =
+              !retryOnlyFailed && previousSegments.length > 0 && checkpointRanges.length > 0
+                ? mergePartialFullRetranscribeSegments(rawCheckpointSegments, previousSegments, checkpointRanges)
+                : rawCheckpointSegments;
+            // Never overwrite existing segments with an empty array during full retranscribe checkpointing
+            if (retryOnlyFailed || previousSegments.length === 0 || checkpointSegments.length > 0) {
+              session.segments = checkpointSegments;
+              session.failedRanges = checkpointRanges.length > 0 ? checkpointRanges : undefined;
+              await this.commitPipelineSession(session).catch(() => {});
+            }
           }
         }
       };
@@ -2087,19 +2275,31 @@ export class MeetingService extends EventEmitter {
       (a, b) => a.startMs - b.startMs || a.endMs - b.endMs || (a.channel ?? '').localeCompare(b.channel ?? ''),
     );
 
-    session.segments = segments;
     if (failedRanges.length > 0) {
-      session.failedRanges = failedRanges;
-      session.status = 'failed';
-      if (segments.length === 0) {
-        session.error = `语音转写失败：${failedRanges[0].error}`;
+      if (!retryOnlyFailed && segments.length === 0 && previousSegments.length > 0) {
+        // Full retranscribe failed completely: restore previous transcript & stars intact.
+        session.segments = previousSegments;
+        session.failedRanges = previousFailedRanges;
+        session.status = 'failed';
+        session.error = `重新转写失败，已保留原有转写记录：${failedRanges[0].error}`;
       } else {
-        const rangeLabels = failedRanges
-          .slice(0, 3)
-          .map((r) => `${formatMeetingTimestamp(r.startMs)}-${formatMeetingTimestamp(r.endMs)}`)
-          .join('、');
-        const more = failedRanges.length > 3 ? ` 等 ${failedRanges.length} 段` : '';
-        session.error = `部分语音转写失败（缺失 ${rangeLabels}${more}），已保留其余片段；可点击「补转失败时段」重试：${failedRanges[0].error}`;
+        const preservedSegments =
+          !retryOnlyFailed && segments.length > 0 && previousSegments.length > 0
+            ? mergePartialFullRetranscribeSegments(segments, previousSegments, failedRanges)
+            : segments;
+        session.segments = preservedSegments;
+        session.failedRanges = failedRanges;
+        session.status = 'failed';
+        if (preservedSegments.length === 0) {
+          session.error = `语音转写失败：${failedRanges[0].error}`;
+        } else {
+          const rangeLabels = failedRanges
+            .slice(0, 3)
+            .map((r) => `${formatMeetingTimestamp(r.startMs)}-${formatMeetingTimestamp(r.endMs)}`)
+            .join('、');
+          const more = failedRanges.length > 3 ? ` 等 ${failedRanges.length} 段` : '';
+          session.error = `部分语音转写失败（缺失 ${rangeLabels}${more}），已保留其余片段；可点击「补转失败时段」重试：${failedRanges[0].error}`;
+        }
       }
       this.clearProgress(session.id);
       await this.commitPipelineSession(session);
@@ -2107,6 +2307,23 @@ export class MeetingService extends EventEmitter {
       return;
     }
 
+    // Full retranscribe returned empty speech across every slice: never wipe an existing transcript
+    if (!retryOnlyFailed && segments.length === 0 && previousSegments.length > 0) {
+      session.segments = previousSegments;
+      session.failedRanges = previousFailedRanges;
+      session.status = 'failed';
+      session.error = '重新转写未识别到有效语音内容，已保留原有转写记录，请检查语音识别配置后重试';
+      this.clearProgress(session.id);
+      await this.commitPipelineSession(session);
+      this.notify('warning', session.error);
+      return;
+    }
+
+    // Preserve manual star highlights from previous transcript segments on successful full retranscribe
+    if (!retryOnlyFailed && previousSegments.length > 0) {
+      inheritStarredFlagsFromPrevious(segments, previousSegments);
+    }
+    session.segments = segments;
     session.failedRanges = undefined;
     await this.commitPipelineSession(session);
     await this.runLlmPostProcessing(session, signal);

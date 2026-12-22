@@ -52,7 +52,8 @@ body,
     inset 0 0 0 2.5px var(--ring, #165dff);
 }
 
-/* ── Unified Single-Row macOS Header (traffic lights + toggle sit at 0..116px; collapses left in fullscreen) ── */
+/* ── Unified Single-Row Header: macOS reserves left inset for traffic lights + toggle;
+   Windows (Plan A) aligns Auro brand flush-left and groups import + collapse on the right. ── */
 .sidebar.sidebar--glass .sb-header {
   display: flex;
   align-items: center;
@@ -62,6 +63,18 @@ body,
   padding: 2px 10px 0 calc(52px + var(--tl-inset, 72px));
   flex: none;
   transition: padding-left var(--sidebar-dur, 280ms) var(--sidebar-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.app--win .sidebar.sidebar--glass .sb-header {
+  height: 52px;
+  padding: 0 10px 0 12px;
+}
+
+.sidebar.sidebar--glass .sb-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
 }
 
 .sidebar.sidebar--glass .sb-brand-btn {
@@ -102,7 +115,8 @@ body,
   line-height: 20px;
 }
 
-.sidebar.sidebar--glass .sb-header-import {
+.sidebar.sidebar--glass .sb-header-import,
+.sidebar.sidebar--glass .sb-header-collapse {
   width: 26px;
   height: 26px;
   border-radius: 7px;
@@ -1046,11 +1060,11 @@ body,
   color: #18181b;
 }
 
-.app:not(.app--collapsed):has(.sidebar--glass[data-appearance="dark"]) > .app__toggle {
+.app:has(.sidebar--glass[data-appearance="dark"]) > .app__toggle {
   color: rgb(255 255 255 / 68%);
 }
 
-.app:not(.app--collapsed):has(.sidebar--glass[data-appearance="dark"]) > .app__toggle:hover:not(:disabled) {
+.app:has(.sidebar--glass[data-appearance="dark"]) > .app__toggle:hover:not(:disabled) {
   background: rgb(255 255 255 / 9%);
   color: #ffffff;
 }

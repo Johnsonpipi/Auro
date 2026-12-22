@@ -45,6 +45,7 @@ export const PERSIST_KEYS = {
 export const SESSION_KEYS = {
   studioHubMode: 'studioHub.mode',
   studioHubDraft: 'studioHub.draft',
+  studioHubDraftPrefix: 'studioHub.draft',
   studioComposerDraftPrefix: 'studio.composerDraft',
   studioProjectUiPrefix: 'studio.projectUi',
   deckComposerDraftPrefix: 'deck.composerDraft',
@@ -58,6 +59,13 @@ export const SESSION_KEYS = {
   liveOverview: 'live.overview',
   liveDetailPrefix: 'live.detail',
 } as const;
+
+export const STUDIO_HUB_NO_PROJECT_SCOPE = '__none__';
+
+export function studioHubDraftKey(wikiId: string | null | undefined): string {
+  const scope = typeof wikiId === 'string' && wikiId.trim() ? wikiId.trim() : STUDIO_HUB_NO_PROJECT_SCOPE;
+  return `${SESSION_KEYS.studioHubDraftPrefix}:${scope}`;
+}
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -681,6 +689,7 @@ export function clearWikiPersistence(wikiId: string): void {
   clearEntitySession(SESSION_KEYS.wikiChatDraftPrefix, wikiId);
   clearEntitySession(SESSION_KEYS.wikiDrawerFiltersPrefix, wikiId);
   clearEntitySession(SESSION_KEYS.wikiPptComposerDraftPrefix, wikiId);
+  clearEntitySession(SESSION_KEYS.studioHubDraftPrefix, wikiId);
   if (readLocal<string | null>(PERSIST_KEYS.studioHubWikiId, null, isNullableString) === wikiId) {
     writeLocal<string | null>(PERSIST_KEYS.studioHubWikiId, null);
   }
@@ -748,7 +757,7 @@ export function clearAllStudioPersistence(): void {
   removeLocal(PERSIST_KEYS.studioProjectState);
   clearSessionPrefix(SESSION_KEYS.studioComposerDraftPrefix);
   clearSessionPrefix(SESSION_KEYS.studioProjectUiPrefix);
-  deleteSession(SESSION_KEYS.studioHubDraft);
+  clearSessionPrefix(SESSION_KEYS.studioHubDraftPrefix);
   deleteSession(SESSION_KEYS.studioHubMode);
 }
 
@@ -760,6 +769,14 @@ export function clearAllWikisPersistence(): void {
   clearSessionPrefix(SESSION_KEYS.wikiChatDraftPrefix);
   clearSessionPrefix(SESSION_KEYS.wikiDrawerFiltersPrefix);
   clearSessionPrefix(SESSION_KEYS.wikiPptComposerDraftPrefix);
+  const draftPrefix = `${SESSION_KEYS.studioHubDraftPrefix}:`;
+  const noneKey = studioHubDraftKey(null);
+  for (const k of [...sessionStore.keys()]) {
+    if (k.startsWith(draftPrefix) && k !== noneKey) {
+      sessionStore.delete(k);
+      notifySession(k, UNSET);
+    }
+  }
   deleteSession(SESSION_KEYS.wikiOverviewFilters);
 }
 

@@ -1,4 +1,3 @@
-import { spawn } from 'child_process';
 import * as crypto from 'crypto';
 import * as http from 'http';
 import { mkdir, readFile, unlink, writeFile } from 'fs/promises';
@@ -12,6 +11,7 @@ import {
   makeAbortError,
   normalizeSchemaType,
   reapActiveCliProcesses,
+  spawnCliProcess,
   terminateChildProcess,
   toStrictJsonSchema,
   trackActiveCliProcess,
@@ -25,6 +25,7 @@ export {
   buildCliEnv,
   execCliSimple,
   reapActiveCliProcesses,
+  spawnCliProcess,
   terminateChildProcess,
   toStrictJsonSchema,
   trackActiveCliProcess,
@@ -333,10 +334,9 @@ export async function generateJsonViaCodexCli<T>(
   try {
     const result = await new Promise<{ lastText: string; errorMsg: string; stderr: string; code: number | null }>(
       (resolve, reject) => {
-        const child = spawn(bin, args, {
+        const child = spawnCliProcess(bin, args, {
           cwd: codexWorkDir,
           stdio: ['pipe', 'pipe', 'pipe'],
-          detached: process.platform !== 'win32',
           env: buildCliEnv(bin),
         });
         trackActiveCliProcess(child);
@@ -905,10 +905,9 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
 
   try {
     return await new Promise<CodexExecTurnResult>((resolve, reject) => {
-    const child = spawn(bin, args, {
+    const child = spawnCliProcess(bin, args, {
       cwd: codexWorkDir,
       stdio: ['pipe', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32',
       env: buildCliEnv(bin),
     });
     trackActiveCliProcess(child);

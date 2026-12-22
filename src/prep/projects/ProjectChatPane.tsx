@@ -231,6 +231,9 @@ export interface ProjectChatPaneProps {
   pendingPrompt?: PendingWikiChatPrompt | null;
   onConsumePendingPrompt?: (seq: number) => void;
   knowledgeDrawerOpen?: boolean;
+  /** Compact right-side Copilot mode inside the Hub-First Project Workbench (disables 4th-column inline rail). */
+  copilotMode?: boolean;
+  onCollapseCopilot?: () => void;
   collapsed?: boolean;
   width?: number;
   resizing?: boolean;
@@ -253,6 +256,8 @@ export function ProjectChatPane({
   pendingPrompt,
   onConsumePendingPrompt,
   knowledgeDrawerOpen = false,
+  copilotMode = false,
+  onCollapseCopilot,
   resizing = false,
   onOpenSettings,
   onNavigateCitation,
@@ -318,7 +323,7 @@ export function ProjectChatPane({
   const [inlinePref, setInlinePref] = useState<ChatSidebarPreference>(readChatSidebarPreference);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [railMode, setRailMode] = useState<'inline' | 'overlay'>(() =>
-    knowledgeDrawerOpen ? 'overlay' : 'inline',
+    copilotMode || knowledgeDrawerOpen ? 'overlay' : 'inline',
   );
   const [inlineSlideReady, setInlineSlideReady] = useState(true);
   const prevCanUseInlineRef = useRef<boolean | null>(null);
@@ -481,6 +486,7 @@ export function ProjectChatPane({
 
   const stageMeasured = stageWidth !== null;
   const canUseInlineRail =
+    !copilotMode &&
     !knowledgeDrawerOpen &&
     stageWidth !== null &&
     stageWidth >= CHAT_RAIL_INLINE_MIN_WIDTH;
@@ -1536,6 +1542,7 @@ export function ProjectChatPane({
       ref={stageRef}
       className={[
         'wk-chat-stage',
+        copilotMode ? 'wk-chat-stage--copilot' : '',
         panelDragging ? 'is-drag' : '',
         resizing ? 'is-resizing' : '',
       ]
@@ -1585,39 +1592,81 @@ export function ProjectChatPane({
       />
 
       <div className="wk-chat-column">
-        {/* Seamless Borderless Top Strip: Shown ONLY when the inline history rail is collapsed or in overlay mode */}
+        {/* Seamless Borderless Top Strip: Compact Copilot Session Switcher in copilotMode, or History Rail toggle */}
         {!effectiveInlineOpen && (
-          <div className="wk-chat-head">
+          <div className={`wk-chat-head ${copilotMode ? 'wk-chat-head--copilot' : ''}`}>
             <div className="wk-chat-head__inner">
               <div className="wk-chat-head__left">
-                <Tooltip
-                  placement="bottomLeft"
-                  title={
-                    isOverlayOpen
-                      ? '收起历史会话抽屉 (Esc)'
-                      : canUseInlineRail
-                        ? `展开历史会话栏（当前：${activeSessionTitle}）`
-                        : `打开历史会话抽屉（当前：${activeSessionTitle}）`
-                  }
-                >
-                  <button
-                    ref={railToggleBtnRef}
-                    type="button"
-                    className={`wk-chat-head-btn wk-chat-rail-toggle ${
-                      isOverlayOpen ? 'is-tinted' : ''
-                    }`}
-                    aria-expanded={isRailOpen}
-                    aria-controls={railDomId}
-                    aria-label={isRailOpen ? '收起历史会话' : '展开历史会话'}
-                    onClick={handleToggleRail}
+                {copilotMode ? (
+                  <Dropdown
+                    trigger={['click']}
+                    placement="bottomLeft"
+                    menu={{
+                      items: [
+                        ...sessions.map((s) => ({
+                          key: s.id,
+                          label: (
+                            <span className="wk-copilot-sess-opt">
+                              <span className="wk-copilot-sess-opt__title">{s.title || '新对话'}</span>
+                              {s.id === activeSessionId && <RiCheckLine size={13} />}
+                            </span>
+                          ),
+                          onClick: () => void handleSwitchSession(s.id),
+                        })),
+                        ...(sessions.length > 0 ? [{ type: 'divider' as const }] : []),
+                        {
+                          key: '__manage__',
+                          icon: <RiSideBarLine size={13.5} />,
+                          label: '管理历史会话（重命名 / 删除）…',
+                          onClick: () => handleToggleRail(),
+                        },
+                      ],
+                    }}
                   >
-                    <RiSideBarLine size={13.5} aria-hidden="true" />
-                    <span>历史会话</span>
-                    {sessions.length > 1 && (
-                      <span className="wk-chat-head-btn__count">{sessions.length}</span>
-                    )}
-                  </button>
-                </Tooltip>
+                    <button
+                      ref={railToggleBtnRef}
+                      type="button"
+                      className="wk-chat-head-btn wk-copilot-sess-btn"
+                      aria-label={`切换历史会话（当前：${activeSessionTitle}）`}
+                    >
+                      <RiSparkling2Line size={13} className="wk-copilot-sess-btn__ico" aria-hidden="true" />
+                      <span className="wk-copilot-sess-btn__title">{activeSessionTitle}</span>
+                      {sessions.length > 1 && (
+                        <span className="wk-chat-head-btn__count">{sessions.length}</span>
+                      )}
+                      <RiArrowDownSLine size={13} aria-hidden="true" />
+                    </button>
+                  </Dropdown>
+                ) : (
+                  <Tooltip
+                    placement="bottomLeft"
+                    title={
+                      isOverlayOpen
+                        ? '收起历史会话抽屉 (Esc)'
+                        : canUseInlineRail
+                          ? `展开历史会话栏（当前：${activeSessionTitle}）`
+                          : `打开历史会话抽屉（当前：${activeSessionTitle}）`
+                    }
+                  >
+                    <button
+                      ref={railToggleBtnRef}
+                      type="button"
+                      className={`wk-chat-head-btn wk-chat-rail-toggle ${
+                        isOverlayOpen ? 'is-tinted' : ''
+                      }`}
+                      aria-expanded={isRailOpen}
+                      aria-controls={railDomId}
+                      aria-label={isRailOpen ? '收起历史会话' : '展开历史会话'}
+                      onClick={handleToggleRail}
+                    >
+                      <RiSideBarLine size={13.5} aria-hidden="true" />
+                      <span>历史会话</span>
+                      {sessions.length > 1 && (
+                        <span className="wk-chat-head-btn__count">{sessions.length}</span>
+                      )}
+                    </button>
+                  </Tooltip>
+                )}
               </div>
 
               <div className="wk-chat-head__actions">
@@ -1640,6 +1689,18 @@ export function ProjectChatPane({
                     <span className="wk-chat-head-btn__label">新对话</span>
                   </button>
                 </Tooltip>
+                {copilotMode && onCollapseCopilot && (
+                  <Tooltip placement="bottomRight" title="收起 AI 副驾 (⌘J)">
+                    <button
+                      type="button"
+                      className="wk-icon-btn wk-drawer-close-btn"
+                      aria-label="收起 AI 副驾"
+                      onClick={onCollapseCopilot}
+                    >
+                      <RiCloseLine size={15} />
+                    </button>
+                  </Tooltip>
+                )}
               </div>
             </div>
           </div>

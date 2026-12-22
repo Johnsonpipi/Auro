@@ -42,6 +42,7 @@ import {
 } from 'react';
 import { formatShortcutHint } from '../../electron/shortcuts';
 import { copyTextToClipboard } from '../shared/clipboard';
+import { formatShortcutLabel, isWindowsChrome } from '../shared/platform';
 import { TopbarPageIcon } from './shared/TopbarPageIcon';
 import type {
   MeetingListItem,
@@ -752,10 +753,11 @@ export function LivePage({
   };
 
   const confirmDeleteMeeting = (meeting: Pick<MeetingSession, 'id' | 'title'>) => {
+    const trashName = isWindowsChrome() ? '回收站' : '废纸篓';
     modal.confirm({
       title: '删除这条会议记录？',
-      content: `「${meeting.title}」的录音与记录将移至系统废纸篓，已入库到项目知识库的内容不受影响。`,
-      okText: '移至废纸篓',
+      content: `「${meeting.title}」的录音与记录将移至系统${trashName}，已入库到项目知识库的内容不受影响。`,
+      okText: `移至${trashName}`,
       okButtonProps: { danger: true },
       cancelText: '取消',
       onOk: async () => {
@@ -835,7 +837,7 @@ export function LivePage({
     }
   };
 
-  const recordShortcut = formatShortcutHint(settings.shortcuts, 'qa.toggle');
+  const recordShortcut = formatShortcutLabel(formatShortcutHint(settings.shortcuts, 'qa.toggle'));
   const showDetail = inDetail && Boolean(activeMeeting);
   const isViewingActiveRecording = Boolean(showDetail && recording && activeMeeting && recording.meetingId === activeMeeting.id);
   const activeProgress: MeetingProgress | undefined = activeMeeting ? progress[activeMeeting.id] : undefined;

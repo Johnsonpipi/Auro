@@ -224,12 +224,79 @@ kbd {
   overflow: hidden;
   background: transparent;
   --tl-inset: 72px;
+  --win-controls-inset: 0px;
   --sidebar-w: 264px;
   --sidebar-dur: 280ms;
   --sidebar-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
+.app--win {
+  --tl-inset: 0px;
+  --win-controls-inset: 112px;
+}
 .app--fullscreen {
   --tl-inset: 0px;
+  --win-controls-inset: 0px;
+}
+
+/* Plan B1: compact centered rounded Windows/Linux caption controls pinned in the 52px top bar. */
+.win-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 80;
+  height: var(--app-topbar-height, 52px);
+  width: var(--win-controls-inset, 112px);
+  padding: 0 12px 0 8px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  -webkit-app-region: no-drag;
+  pointer-events: auto;
+}
+.win-controls__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #52525b;
+  cursor: pointer;
+  user-select: none;
+  -webkit-app-region: no-drag;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.win-controls__btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: #18181b;
+}
+.win-controls__btn:active {
+  background: rgba(0, 0, 0, 0.1);
+}
+.win-controls[data-appearance="dark"] .win-controls__btn {
+  color: #a1a1aa;
+}
+.win-controls[data-appearance="dark"] .win-controls__btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fafafa;
+}
+.win-controls[data-appearance="dark"] .win-controls__btn:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+.win-controls__btn--close:hover,
+.win-controls[data-appearance="dark"] .win-controls__btn--close:hover {
+  background: #e5484d;
+  color: #ffffff;
+}
+.win-controls__btn--close:active,
+.win-controls[data-appearance="dark"] .win-controls__btn--close:active {
+  background: #dc2626;
+  color: #ffffff;
 }
 .app--sidebar-animating .app__main iframe {
   pointer-events: none !important;
@@ -820,15 +887,27 @@ kbd {
 
 /* ── Top bar: what this page is, and its tools ───────────── */
 .topbar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
   flex: none;
   height: 52px;
-  padding: 0 16px 0 24px;
+  padding: 0 calc(16px + var(--win-controls-inset, 0px)) 0 24px;
   border-bottom: 1px solid var(--border-subtle);
   box-sizing: border-box;
   transition: padding-left var(--sidebar-dur) var(--sidebar-ease);
+}
+.app--win:not(.app--fullscreen) .topbar::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: var(--win-controls-inset, 112px);
+  width: 1px;
+  height: 16px;
+  transform: translateY(-50%);
+  background: var(--border-default);
+  pointer-events: none;
 }
 /* With the sidebar gone the title follows the traffic lights and the toggle, as a title bar would. */
 .app--collapsed .topbar {

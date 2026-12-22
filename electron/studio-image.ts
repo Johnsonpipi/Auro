@@ -286,16 +286,39 @@ function execCmd(cmd: string, args: string[], timeoutMs = 20_000, env?: NodeJS.P
   });
 }
 
-function canUseSips(): boolean {
+export interface NativeImageInstance {
+  isEmpty: () => boolean;
+  getSize: () => { width: number; height: number };
+  crop: (rect: { x: number; y: number; width: number; height: number }) => NativeImageInstance;
+  resize: (opts: { width?: number; height?: number }) => NativeImageInstance;
+  toJPEG: (quality: number) => Buffer;
+  toPNG: () => Buffer;
+}
+
+export interface NativeImageAdapter {
+  createFromPath: (imgPath: string) => NativeImageInstance;
+}
+
+export interface ImageProcessingDeps {
+  hasSips?: () => boolean;
+  nativeImage?: NativeImageAdapter | null;
+}
+
+export function hasSips(): boolean {
   return process.platform === 'darwin' && existsSync('/usr/bin/sips');
 }
 
-function canUseNativeImage(): boolean {
-  return typeof nativeImage?.createFromPath === 'function';
+function resolveNativeImage(deps?: ImageProcessingDeps): NativeImageAdapter | null {
+  const candidate = deps && 'nativeImage' in deps ? deps.nativeImage : (nativeImage as unknown as NativeImageAdapter | undefined);
+  return candidate && typeof candidate.createFromPath === 'function' ? candidate : null;
 }
 
-async function getImagePixelSize(imgPath: string): Promise<{ w: number; h: number } | null> {
-  if (canUseSips()) {
+export async function getImagePixelSize(
+  imgPath: string,
+  deps?: ImageProcessingDeps,
+): Promise<{ w: number; h: number } | null> {
+  const useSips = deps?.hasSips ? deps.hasSips() : hasSips();
+  if (useSips) {
     try {
       const out = await execCmd('/usr/bin/sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', imgPath]);
       const w = out.match(/pixelWidth:\s*(\d+)/);
@@ -303,9 +326,10 @@ async function getImagePixelSize(imgPath: string): Promise<{ w: number; h: numbe
       if (w && h) return { w: Number(w[1]), h: Number(h[1]) };
     } catch {}
   }
-  if (canUseNativeImage()) {
+  const ni = resolveNativeImage(deps);
+  if (ni) {
     try {
-      const img = nativeImage.createFromPath(imgPath);
+      const img = ni.createFromPath(imgPath);
       if (!img.isEmpty()) {
         const sz = img.getSize();
         if (sz.width > 0 && sz.height > 0) return { w: sz.width, h: sz.height };
@@ -414,9 +438,12 @@ async function centerCropAndSaveWithNativeImage(
   isJpg: boolean,
   crop: { w: number; h: number } | null,
   size: { w: number; h: number } | null,
+  deps?: ImageProcessingDeps,
 ): Promise<boolean> {
-  if (!canUseNativeImage()) return false;
-  let img = nativeImage.createFromPath(srcImagePath);
+  if (!isJpg && !crop) return false;
+  const ni = resolveNativeImage(deps);
+  if (!ni) return false;
+  let img = ni.createFromPath(srcImagePath);
   if (img.isEmpty()) return false;
   const curSize = size ?? (() => {
     const s = img.getSize();
@@ -442,7 +469,7 @@ async function centerCropAndSaveWithNativeImage(
         height: Math.max(1, Math.round(afterCrop.height * scale)),
       });
     }
-    await writeFile(tmpOut, img.toJPEG(86));
+    await writeFile(tmpOut, img.toJPEG(88));
   } else {
     await writeFile(tmpOut, img.toPNG());
   }
@@ -453,10 +480,12 @@ export async function centerCropAndSave(
   srcImagePath: string,
   outPath: string,
   cropRatio?: number,
+  deps?: ImageProcessingDeps,
 ): Promise<void> {
   await mkdir(path.dirname(outPath), { recursive: true });
   const isJpg = /\.jpe?g$/i.test(outPath);
-  const size = await getImagePixelSize(srcImagePath);
+  const useSips = deps?.hasSips ? deps.hasSips() : hasSips();
+  const size = await getImagePixelSize(srcImagePath, deps);
   const crop = computeCenterCrop(size, cropRatio);
 
   const uniq = `${process.pid}-${randomBytes(4).toString('hex')}`;
@@ -464,7 +493,7 @@ export async function centerCropAndSave(
   const tmpCrop = `${outPath}.${uniq}.crop.png`;
   const tmpOut = `${outPath}.${uniq}.tmp${isJpg ? '.jpg' : path.extname(outPath)}`;
   try {
-    if (canUseSips()) {
+    if (useSips) {
       if (crop) {
         await execCmd('/usr/bin/sips', ['-c', String(crop.h), String(crop.w), srcImagePath, '--out', tmpCrop]);
         working = tmpCrop;
@@ -487,7 +516,7 @@ export async function centerCropAndSave(
         await copyFile(working, tmpOut);
       }
     } else {
-      const handled = await centerCropAndSaveWithNativeImage(srcImagePath, tmpOut, isJpg, crop, size);
+      const handled = await centerCropAndSaveWithNativeImage(srcImagePath, tmpOut, isJpg, crop, size, deps);
       if (!handled) {
         await copyFile(srcImagePath, tmpOut);
       }
@@ -503,7 +532,11 @@ export async function centerCropAndSave(
   }
 }
 
-export async function copyLocalImageToAsset(srcFilePath: string, outPath: string): Promise<void> {
+export async function copyLocalImageToAsset(
+  srcFilePath: string,
+  outPath: string,
+  deps?: ImageProcessingDeps,
+): Promise<void> {
   const info = await stat(srcFilePath);
   if (!info.isFile()) {
     throw new Error('所选图片不是有效文件');
@@ -544,12 +577,14 @@ export async function copyLocalImageToAsset(srcFilePath: string, outPath: string
     }
     return;
   }
+  const useSips = deps?.hasSips ? deps.hasSips() : hasSips();
+  const ni = resolveNativeImage(deps);
   const tmpOut = `${outPath}.${process.pid}-${randomBytes(4).toString('hex')}.tmp.jpg`;
   try {
-    if (canUseSips()) {
+    if (useSips) {
       await execCmd('/usr/bin/sips', ['-Z', '1920', '-s', 'format', 'jpeg', '-s', 'formatOptions', '88', srcFilePath, '--out', tmpOut]);
-    } else if (canUseNativeImage()) {
-      let img = nativeImage.createFromPath(srcFilePath);
+    } else if (ni) {
+      let img = ni.createFromPath(srcFilePath);
       if (img.isEmpty()) throw new Error('无法解码所选图片格式');
       const sz = img.getSize();
       const maxDim = Math.max(sz.width, sz.height);
@@ -617,10 +652,14 @@ async function listPngsInDir(rootDir: string): Promise<Map<string, number>> {
   return map;
 }
 
+function isAbsolutePngPath(p: string): boolean {
+  return (p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p)) && /\.png$/i.test(p);
+}
+
 function collectPngPathsFromText(text: string, out: string[]): void {
   const push = (raw: string) => {
     const cleaned = raw.trim().replace(/^[`"']+|[`"']+$/g, '').trim();
-    if (cleaned.startsWith('/') && /\.png$/i.test(cleaned) && !out.includes(cleaned)) {
+    if (isAbsolutePngPath(cleaned) && !out.includes(cleaned)) {
       out.push(cleaned);
     }
   };
@@ -629,16 +668,16 @@ function collectPngPathsFromText(text: string, out: string[]): void {
     const line = rawLine.trim();
     if (!line) continue;
     const stripped = line.replace(/^[-*•]\s*/, '').replace(/^[`"']+|[`"']+$/g, '').trim();
-    if (stripped.startsWith('/') && /\.png$/i.test(stripped)) {
+    if (isAbsolutePngPath(stripped)) {
       push(stripped);
       continue;
     }
     // Extract quoted or backticked paths (preserves spaces inside path names)
-    for (const m of line.matchAll(/[`"'](\/[^`"'<>|\r\n]+?\.png)[`"']/gi)) {
+    for (const m of line.matchAll(/[`"']((?:\/|[A-Za-z]:[\\/])[^`"'<>|\r\n]+?\.png)[`"']/gi)) {
       push(m[1]);
     }
     // Extract unquoted absolute paths (including spaces if terminated by .png)
-    for (const m of line.matchAll(/(?:^|[\s:：=(])(\/[^`"'<>|\r\n]+?\.png)(?=$|[\s"'`)\],;。，！])/gi)) {
+    for (const m of line.matchAll(/(?:^|[\s:：=(])((?:\/|[A-Za-z]:[\\/])[^`"'<>|\r\n]+?\.png)(?=$|[\s"'`)\],;。，！])/gi)) {
       push(m[1]);
     }
   }

@@ -23,7 +23,7 @@
   right: 0;
   z-index: 12;
   height: 52px;
-  padding: 0 20px;
+  padding: 0 calc(20px + var(--win-controls-inset, 0px)) 0 20px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -31,6 +31,18 @@
   box-shadow: none;
   background: transparent;
   transition: padding-left var(--sidebar-dur, 280ms) var(--sidebar-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.app--win:not(.app--fullscreen) .tpl-topbar::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: var(--win-controls-inset, 112px);
+  width: 1px;
+  height: 16px;
+  transform: translateY(-50%);
+  background: var(--contrast-border, var(--border-default));
+  pointer-events: none;
 }
 
 .app--collapsed .tpl-topbar {

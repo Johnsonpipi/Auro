@@ -1,4 +1,3 @@
-import { spawn } from 'child_process';
 import * as crypto from 'crypto';
 import { mkdir, unlink, writeFile } from 'fs/promises';
 import * as os from 'os';
@@ -7,6 +6,7 @@ import {
   buildCliEnv,
   execCliSimple,
   makeAbortError,
+  spawnCliProcess,
   terminateChildProcess,
   toStrictJsonSchema,
   trackActiveCliProcess,
@@ -220,10 +220,9 @@ export async function generateJsonViaClaudeCli<T>(
 
       ({ stdout, stderr, code } = await new Promise<{ stdout: string; stderr: string; code: number | null }>(
         (resolve, reject) => {
-          const child = spawn(bin, args, {
+          const child = spawnCliProcess(bin, args, {
             cwd: CLAUDE_WORK_DIR,
             stdio: ['pipe', 'pipe', 'pipe'],
-            detached: process.platform !== 'win32',
             env: buildClaudeEnv(bin),
           });
           trackActiveCliProcess(child);
@@ -498,10 +497,9 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
 
       let retryFlag: string | null = null;
       const attemptResult = await new Promise<ClaudeExecTurnResult | null>((resolve, reject) => {
-        const child = spawn(bin, args, {
+        const child = spawnCliProcess(bin, args, {
           cwd: CLAUDE_WORK_DIR,
           stdio: ['pipe', 'pipe', 'pipe'],
-          detached: process.platform !== 'win32',
           env: buildClaudeEnv(bin),
         });
         trackActiveCliProcess(child);

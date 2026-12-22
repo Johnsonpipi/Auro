@@ -90,6 +90,7 @@ import type {
 } from '../../electron/types';
 import { api } from '../api';
 import { FRAME_MS, meterLevel, openMic, SAMPLE_RATE, toPcm16 } from '../shared/mic';
+import { formatShortcutLabel, isWindowsChrome } from '../shared/platform';
 import { CardView } from '../shared/CardView';
 import { HUD_STYLES, HudPanel } from '../shared/HudPanel';
 import { ModelLogo, type ModelBrand } from '../shared/ModelLogo';
@@ -224,7 +225,12 @@ export const SETTINGS_HEADS: Record<SettingsTab, [string, string]> = {
   asr: ['语音转写', '会议助手使用的语音转文字服务、语言与热词。'],
   tts: ['语音试听 (TTS)', '配置口播稿朗读试听的语音合成 API、音色与默认倍速。'],
   voice: ['录音与麦克风', '设置会议助手默认录制模式，选择并测试麦克风与语音转写链路。'],
-  data: ['数据管理', '查看本地磁盘占用、一键清理缓存或将旧业务数据安全移至废纸篓。'],
+  data: [
+    '数据管理',
+    isWindowsChrome()
+      ? '查看本地磁盘占用、一键清理缓存或将旧业务数据安全移至回收站。'
+      : '查看本地磁盘占用、一键清理缓存或将旧业务数据安全移至废纸篓。',
+  ],
 };
 
 interface NavGroupSpec {
@@ -296,7 +302,7 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   { id: 'pace-milestones', tab: 'pace', group: '计时', label: '时间节点提醒', hint: '剩 10/5/3/2/1 分钟时浮窗提醒还剩几页', keywords: '里程碑 提醒' },
   // ai
   { id: 'ai-provider', tab: 'ai', group: '服务与认证', label: '服务商', hint: 'Gemini 或 OpenAI 兼容（阿里云百炼 / DeepSeek / 硅基流动 / Ollama）', keywords: 'llm api key openai gemini deepseek qwen ollama 视觉 多模态 vision' },
-  { id: 'ai-key', tab: 'ai', group: '服务与认证', label: 'API Key', hint: '使用 macOS 系统钥匙串加密保存', keywords: '密钥 token key' },
+  { id: 'ai-key', tab: 'ai', group: '服务与认证', label: 'API Key', hint: isWindowsChrome() ? '使用系统凭据加密保存' : '使用 macOS 系统钥匙串加密保存', keywords: '密钥 token key 钥匙串 凭据' },
   { id: 'ai-cardModel', tab: 'ai', group: '模型', label: '默认模型', hint: 'PPT 创作、提词卡与会议纪要默认模型及连接测试', keywords: 'model pro flash vl 写提词卡 会议纪要' },
   { id: 'ai-vision', tab: 'ai', group: '高级选项', label: '发送页面画面', hint: '多模态模型看图写提词卡，纯文本模型可关闭', keywords: '视觉 图片 多模态 vision 截图' },
   { id: 'ai-concurrency', tab: 'ai', group: '高级选项', label: '生成并发数', hint: '同时生成页数，遇到 429 限流时调小', keywords: '并发 429 同时生成几页' },
@@ -312,7 +318,7 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   { id: 'asr-language', tab: 'asr', group: '语音转写', label: '语言', hint: '中文、英文或自动识别', keywords: '语种 zh en' },
   { id: 'asr-hotwords', tab: 'asr', group: '语音转写', label: '热词', hint: '容易认错的产品名、人名、缩写，一行一个', keywords: '专有名词 词表' },
   // tts
-  { id: 'tts-provider', tab: 'tts', group: '语音试听 (TTS)', label: '语音合成服务', hint: 'Gemini TTS、阿里云百炼 Qwen-TTS、OpenAI 兼容 /audio/speech 或 macOS 离线系统语音', keywords: 'tts 朗读 试听 语音合成 播报 audio speech cosyvoice qwen gemini say' },
+  { id: 'tts-provider', tab: 'tts', group: '语音试听 (TTS)', label: '语音合成服务', hint: isWindowsChrome() ? 'Gemini TTS、阿里云百炼 Qwen-TTS、OpenAI 兼容 /audio/speech 或 Windows 离线系统语音' : 'Gemini TTS、阿里云百炼 Qwen-TTS、OpenAI 兼容 /audio/speech 或 macOS 离线系统语音', keywords: 'tts 朗读 试听 语音合成 播报 audio speech cosyvoice qwen gemini say sapi' },
   { id: 'tts-voice', tab: 'tts', group: '语音试听 (TTS)', label: '默认音色与模型', hint: '选择朗读音色、合成模型与默认试听倍速', keywords: 'tts 音色 声音 voice 倍速 speed' },
   { id: 'tts-key', tab: 'tts', group: '语音试听 (TTS)', label: '专用 TTS API Key', hint: '留空自动复用同服务商已保存的 Key', keywords: 'tts key 密钥 api' },
   // voice
@@ -320,7 +326,7 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   { id: 'voice-mic', tab: 'voice', group: '麦克风', label: '麦克风与测试转写', hint: '选择会议录音麦克风并录音测试转写链路', keywords: 'mic 设备 测试' },
   // data
   { id: 'data-cache', tab: 'data', group: '数据管理', label: '清理缓存与临时文件', hint: '一键清理语音试听缓存、浏览器与导出缓存、演练计时记录', keywords: '数据 存储 缓存 清理 释放空间 tts cache export 磁盘 瘦身' },
-  { id: 'data-records', tab: 'data', group: '数据管理', label: '业务数据瘦身与清理', hint: '仅删会议原录音保留纪要，或将旧会议、导入文稿、创作坊项目移至废纸篓', keywords: '数据 清理 录音 瘦身 废纸篓 会议 创作坊 知识库 模板 空间' },
+  { id: 'data-records', tab: 'data', group: '数据管理', label: '业务数据瘦身与清理', hint: isWindowsChrome() ? '仅删会议原录音保留纪要，或将旧会议、导入文稿、创作坊项目移至回收站' : '仅删会议原录音保留纪要，或将旧会议、导入文稿、创作坊项目移至废纸篓', keywords: '数据 清理 录音 瘦身 废纸篓 回收站 会议 创作坊 知识库 模板 空间' },
 ];
 
 export interface SettingsModalProps {
@@ -485,23 +491,25 @@ export function SettingsModal({ open, settings, tab, hasKey, onTab, onClose, onD
       return hay.includes(trimmedQuery);
     });
     const globalShortcutHits: SearchEntry[] = SHORTCUT_META.filter((m) => {
-      const bound = formatAcceleratorMac(settings.shortcuts[m.id]) || '未绑定';
+      const bound = formatShortcutLabel(formatAcceleratorMac(settings.shortcuts[m.id])) || '未绑定';
       const raw = settings.shortcuts[m.id] ?? '';
       return `${bound} ${raw} ${m.title} ${m.detail ?? ''} 快捷键`.toLowerCase().includes(trimmedQuery);
     }).map((m) => ({
       id: `key-${m.id}`,
       tab: 'keys',
       group: '全局快捷键',
-      label: `${formatAcceleratorMac(settings.shortcuts[m.id]) || '未绑定'} · ${m.title}`,
+      label: `${formatShortcutLabel(formatAcceleratorMac(settings.shortcuts[m.id])) || '未绑定'} · ${m.title}`,
       hint: m.detail ?? '可点击自定义全局快捷键',
     }));
     const workbenchShortcutHits: SearchEntry[] = WORKBENCH_SHORTCUTS.filter((s) =>
-      `${s.keys.join(' ')} ${s.title} ${s.detail ?? ''}`.toLowerCase().includes(trimmedQuery),
+      `${s.keys.map((k) => formatShortcutLabel(k)).join(' ')} ${s.keys.join(' ')} ${s.title} ${s.detail ?? ''}`
+        .toLowerCase()
+        .includes(trimmedQuery),
     ).map((s) => ({
       id: `key-${s.keys.join('-')}`,
       tab: 'keys',
       group: '应用内快捷键',
-      label: `${s.keys.join(' / ')} · ${s.title}`,
+      label: `${s.keys.map((k) => formatShortcutLabel(k)).join(' / ')} · ${s.title}`,
       hint: s.detail ?? '快捷键说明',
     }));
     return [...hits, ...globalShortcutHits, ...workbenchShortcutHits];
@@ -695,14 +703,24 @@ export function SettingsModal({ open, settings, tab, hasKey, onTab, onClose, onD
           <Tooltip
             title={
               settings.keychainEncrypted === false
-                ? '当前系统钥匙串加密不可用，API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘（重启后需重新输入）'
-                : 'API Key 均通过 macOS 系统钥匙串加密存储在本地，演示文稿与音频仅发送给你自行配置的服务商'
+                ? isWindowsChrome()
+                  ? '当前系统凭据加密不可用，API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘（重启后需重新输入）'
+                  : '当前系统钥匙串加密不可用，API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘（重启后需重新输入）'
+                : isWindowsChrome()
+                  ? 'API Key 均通过 Windows 系统凭据加密存储在本地，演示文稿与音频仅发送给你自行配置的服务商'
+                  : 'API Key 均通过 macOS 系统钥匙串加密存储在本地，演示文稿与音频仅发送给你自行配置的服务商'
             }
             placement="right"
           >
             <div className="settings-rail__foot">
               <RiShieldCheckLine size={15} />
-              <span>{settings.keychainEncrypted === false ? '仅本次运行有效' : '本机钥匙串加密'}</span>
+              <span>
+                {settings.keychainEncrypted === false
+                  ? '仅本次运行有效'
+                  : isWindowsChrome()
+                    ? '本机安全加密'
+                    : '本机钥匙串加密'}
+              </span>
             </div>
           </Tooltip>
         </aside>
@@ -822,7 +840,7 @@ function HudSettings({
   const set = (patch: Partial<HudAppearance>) =>
     void enqueueSettingsUpdate({ hud: patch }).catch((err) => message.error(cleanError(err)));
   const studioTheme = useStudioTheme();
-  const dragKey = formatShortcutHint(shortcuts, 'hud.dragToggle');
+  const dragKey = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.dragToggle'));
   const activeHudStyleIdx = Math.max(
     0,
     HUD_STYLES.findIndex((s) => s.value === hud.style),
@@ -1692,7 +1710,11 @@ function AiLlmSettings({ settings, flashId }: { settings: SettingsView; flashId:
             {profiles.length > 1 && (
               <Popconfirm
                 title={`删除「${selected.name}」？`}
-                description="将同时移除此配置保存在钥匙串中的专用 Key。"
+                description={
+                  isWindowsChrome()
+                    ? '将同时移除此配置保存在本机加密存储中的专用 Key。'
+                    : '将同时移除此配置保存在钥匙串中的专用 Key。'
+                }
                 okText="删除"
                 cancelText="取消"
                 okButtonProps={{ danger: true }}
@@ -1819,7 +1841,7 @@ function AiLlmSettings({ settings, flashId }: { settings: SettingsView; flashId:
             saveLabel="验证保存"
             onSave={saveKey}
             onClear={async () => {
-              await patchSelected({ apiKey: null }).catch(() => {});
+              await patchSelected({ apiKey: null });
               message.info('已清除此配置保存的 Key');
             }}
           />
@@ -1966,8 +1988,12 @@ function AiLlmSettings({ settings, flashId }: { settings: SettingsView; flashId:
         <p className="settings-footnote">
           <RiShieldCheckLine size={14} />{' '}
           {settings.keychainEncrypted === false
-            ? '当前系统钥匙串加密不可用：API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘。'
-            : '每个 API 配置的 Key 均独立经 macOS 系统钥匙串加密保存，请求仅发送给对应服务商。'}
+            ? isWindowsChrome()
+              ? '当前系统凭据加密不可用：API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘。'
+              : '当前系统钥匙串加密不可用：API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘。'
+            : isWindowsChrome()
+              ? '每个 API 配置的 Key 均独立经 Windows 系统凭据加密保存，请求仅发送给对应服务商。'
+              : '每个 API 配置的 Key 均独立经 macOS 系统钥匙串加密保存，请求仅发送给对应服务商。'}
         </p>
       </div>
     </div>
@@ -3024,7 +3050,10 @@ function ImageGenTab({ settings, flashId }: { settings: SettingsView; flashId: s
             <div className="settings-input">
               <DraftInput
                 value={img.codexBin}
-                placeholder={img.codexPath || '/opt/homebrew/bin/codex'}
+                placeholder={
+                  img.codexPath ||
+                  (isWindowsChrome() ? 'C:\\Users\\<用户>\\AppData\\Roaming\\npm\\codex.cmd' : '/opt/homebrew/bin/codex')
+                }
                 onSave={(codexBin) => void setImg({ codexBin }).catch(() => {})}
               />
             </div>
@@ -3111,7 +3140,7 @@ function ImageGenTab({ settings, flashId }: { settings: SettingsView; flashId: s
             saveLabel="检测并保存"
             onSave={(key) => runCheck(key)}
             onClear={async () => {
-              await setImg({ apiKey: null }).catch(() => {});
+              await setImg({ apiKey: null });
               message.info('已清除专用配图 Key');
             }}
           />
@@ -3167,12 +3196,19 @@ const TTS_VOICE_PRESETS: Record<TtsProvider, Array<{ value: string; label: strin
     { value: 'nova', label: 'nova — 明亮干练' },
     { value: 'shimmer', label: 'shimmer — 柔和舒缓' },
   ],
-  system: [
-    { value: '', label: '系统默认中文（Tingting）' },
-    { value: 'Tingting', label: 'Tingting — 普通话女声' },
-    { value: 'Meijia', label: 'Meijia — 台湾女声' },
-    { value: 'Sinji', label: 'Sinji — 粤语女声' },
-  ],
+  system: isWindowsChrome()
+    ? [
+        { value: '', label: '系统默认中文（Microsoft Huihui / Yaoyao）' },
+        { value: 'Microsoft Huihui Desktop', label: 'Microsoft Huihui — 普通话女声' },
+        { value: 'Microsoft Kangkang', label: 'Microsoft Kangkang — 普通话男声' },
+        { value: 'Microsoft Yaoyao', label: 'Microsoft Yaoyao — 普通话女声' },
+      ]
+    : [
+        { value: '', label: '系统默认中文（Tingting）' },
+        { value: 'Tingting', label: 'Tingting — 普通话女声' },
+        { value: 'Meijia', label: 'Meijia — 台湾女声' },
+        { value: 'Sinji', label: 'Sinji — 粤语女声' },
+      ],
 };
 
 const TTS_OPENAI_PRESETS: Array<{ label: string; baseUrl: string; model: string; voice: string; hint: string }> = [
@@ -3584,8 +3620,12 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
           <Row
             id="tts-voice"
             flashId={flashId}
-            label="macOS 离线音色"
-            hint="调用本机 macOS 系统语音，无需网络与 API Key；自然度弱于云端 TTS，适合离线快速查错"
+            label={isWindowsChrome() ? 'Windows 离线音色' : 'macOS 离线音色'}
+            hint={
+              isWindowsChrome()
+                ? '调用本机 Windows 系统语音，无需网络与 API Key；自然度弱于云端 TTS，适合离线快速查错'
+                : '调用本机 macOS 系统语音，无需网络与 API Key；自然度弱于云端 TTS，适合离线快速查错'
+            }
           >
             <div className="settings-input">
               <Select
@@ -3619,7 +3659,7 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
             saveLabel="试听并保存"
             onSave={(key) => runCheck(key)}
             onClear={async () => {
-              await setTts({ apiKey: null }).catch(() => {});
+              await setTts({ apiKey: null });
               message.info('已清除专用 TTS Key');
             }}
           />
@@ -4099,7 +4139,7 @@ function QwenFields({ c, set }: { c: CoachSettingsView; set: (patch: CoachPatch)
           message.success('转写服务的 Key 已保存');
         }}
         onClear={async () => {
-          await set({ qwenApiKey: null }).catch(() => {});
+          await set({ qwenApiKey: null });
           message.info('已清除单独保存的转写 Key');
         }}
       />
@@ -4138,6 +4178,7 @@ function ApiKeyField({
   onSave: (key: string) => Promise<void>;
   onClear: () => Promise<void>;
 }) {
+  const { modal } = App.useApp();
   const [draft, setDraft] = useState('');
   const [visible, setVisible] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -4175,23 +4216,34 @@ function ApiKeyField({
     }
   };
 
+  const confirmClear = () => {
+    if (clearing) return;
+    modal.confirm({
+      title: '清除已保存的 API Key？',
+      content: '清除后需重新填写密钥才能继续使用对应服务。',
+      okText: '确认清除',
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      centered: true,
+      className: 'settings-portal-scope',
+      onOk: () => handleClear(),
+    });
+  };
+
   const statusText =
     statusLabels[source] ??
     (source === 'none' ? '尚未配置 API Key' : `已配置 API Key${keyHint ? `（…${keyHint}）` : ''}`);
 
   const clearButton = canClear ? (
-    <Popconfirm
-      title="清除已保存的 API Key？"
-      description="清除后需重新填写密钥才能继续使用对应服务。"
-      okText="确认清除"
-      cancelText="取消"
-      okButtonProps={{ danger: true }}
-      onConfirm={() => void handleClear()}
+    <Button
+      type="link"
+      size="small"
+      loading={clearing}
+      onClick={confirmClear}
+      style={{ paddingInline: 4 }}
     >
-      <Button type="link" size="small" loading={clearing} style={{ paddingInline: 4 }}>
-        清除
-      </Button>
-    </Popconfirm>
+      清除
+    </Button>
   ) : null;
 
   const inputRow = (
@@ -4300,7 +4352,7 @@ function OpenAiFields({ c, set }: { c: CoachSettingsView; set: (patch: CoachPatc
           message.success('转写服务的 Key 已保存');
         }}
         onClear={async () => {
-          await set({ openaiApiKey: null }).catch(() => {});
+          await set({ openaiApiKey: null });
           message.info('已清除单独保存的转写 Key');
         }}
       />
@@ -5145,7 +5197,7 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
           label="进入放映自动开始"
           hint={
             formatShortcutHint(settings.shortcuts, 'pace.toggle')
-              ? `关掉的话按 ${formatShortcutHint(settings.shortcuts, 'pace.toggle')} 开始，编辑模式下排练也用它`
+              ? `关掉的话按 ${formatShortcutLabel(formatShortcutHint(settings.shortcuts, 'pace.toggle'))} 开始，编辑模式下排练也用它`
               : '关掉的话需要手动开始计时，编辑模式下排练也用它'
           }
         >
@@ -5239,7 +5291,7 @@ function Shortcuts({
         return;
       }
       if (parsed.kind === 'modifier-only') {
-        setModPreview(parsed.preview);
+        setModPreview(formatShortcutLabel(parsed.preview));
         return;
       }
       if (parsed.kind === 'invalid') {
@@ -5268,12 +5320,13 @@ function Shortcuts({
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      const win = isWindowsChrome();
       const mods: string[] = [];
-      if (e.ctrlKey) mods.push('⌃');
-      if (e.altKey) mods.push('⌥');
-      if (e.shiftKey) mods.push('⇧');
-      if (e.metaKey) mods.push('⌘');
-      setModPreview(mods.join(''));
+      if (e.ctrlKey) mods.push(win ? 'Ctrl' : '⌃');
+      if (e.altKey) mods.push(win ? 'Alt' : '⌥');
+      if (e.shiftKey) mods.push(win ? 'Shift' : '⇧');
+      if (e.metaKey) mods.push(win ? 'Win' : '⌘');
+      setModPreview(win ? mods.join('+') : mods.join(''));
     };
 
     window.addEventListener('keydown', onKeyDown, true);
@@ -5301,7 +5354,7 @@ function Shortcuts({
       if (conflictId) {
         setRowError({
           id,
-          text: `默认键 ${formatAcceleratorMac(def)} 当前被「${SHORTCUT_META_MAP[conflictId].title}」占用，请先修改该项`,
+          text: `默认键 ${formatShortcutLabel(formatAcceleratorMac(def))} 当前被「${SHORTCUT_META_MAP[conflictId].title}」占用，请先修改该项`,
         });
         return;
       }
@@ -5328,11 +5381,14 @@ function Shortcuts({
     }
   };
 
+  const isWin = isWindowsChrome();
+
   return (
     <div className="settings-canvas">
       <div className="settings-shortcuts-bar">
         <p className="settings-shortcuts-bar__lead">
-          点击任意键帽开始录键；支持组合键（搭配 ⌘ / ⌥ / ⌃）或独立功能键 F1–F12，按 <kbd className="settings-kbd-mini">⌫</kbd> 可禁用该项。
+          点击任意键帽开始录键；支持组合键（搭配 {isWin ? 'Ctrl / Alt' : '⌘ / ⌥ / ⌃'}）或独立功能键 F1–F12，按{' '}
+          <kbd className="settings-kbd-mini">{isWin ? 'Backspace' : '⌫'}</kbd> 可禁用该项。
           {customizedCount > 0 && <span className="settings-shortcuts-bar__count"> · 已自定义 {customizedCount} 项</span>}
         </p>
         {anyCustom && (
@@ -5345,7 +5401,9 @@ function Shortcuts({
       {conflictCount > 0 && (
         <div className="settings-warning settings-shortcuts-banner" role="alert">
           <RiErrorWarningLine size={15} />
-          <span>有 {conflictCount} 项全局快捷键注册失败（可能被 macOS 系统或其他应用占用），请点击对应键帽更换组合键。</span>
+          <span>
+            有 {conflictCount} 项全局快捷键注册失败（可能被 {isWin ? 'Windows' : 'macOS'} 系统或其他应用占用），请点击对应键帽更换组合键。
+          </span>
         </div>
       )}
 
@@ -5359,7 +5417,7 @@ function Shortcuts({
               const status = statusMap[meta.id];
               const isRecording = recordingId === meta.id;
               const customized = isShortcutCustomized(bindings, meta.id);
-              const display = formatAcceleratorMac(acc);
+              const display = formatShortcutLabel(formatAcceleratorMac(acc));
               const errText = rowError?.id === meta.id ? rowError.text : null;
 
               return (
@@ -5385,10 +5443,14 @@ function Shortcuts({
                   </div>
 
                   <div className="settings-shortcut-row__controls">
-                    {isRecording && <span className="settings-shortcut-row__rec-hint">Esc 取消 · ⌫ 禁用</span>}
+                    {isRecording && (
+                      <span className="settings-shortcut-row__rec-hint">
+                        Esc 取消 · {isWin ? 'Backspace' : '⌫'} 禁用
+                      </span>
+                    )}
 
                     {!isRecording && customized && (
-                      <Tooltip title={`恢复默认（${formatAcceleratorMac(meta.defaultAccelerator)}）`}>
+                      <Tooltip title={`恢复默认（${formatShortcutLabel(formatAcceleratorMac(meta.defaultAccelerator))}）`}>
                         <button
                           type="button"
                           className="settings-shortcut-row__action"
@@ -5456,7 +5518,7 @@ function Shortcuts({
               <div className="settings-shortcut-row__keys">
                 {entry.keys.map((k) => (
                   <kbd key={k} className="settings-kbd-cap">
-                    {k}
+                    {formatShortcutLabel(k)}
                   </kbd>
                 ))}
               </div>
@@ -5629,12 +5691,14 @@ function DataManagementTab({
         return;
       }
       const isSlimAudio = item.id === 'meetingAudio';
+      const osTrash = isWindowsChrome() ? 'Windows 回收站' : 'macOS 废纸篓';
+      const shortTrash = isWindowsChrome() ? '回收站' : '废纸篓';
       modal.confirm({
         title: isSlimAudio ? '仅清理会议原录音文件？' : `清理「${item.label}」？`,
         content: isSlimAudio
-          ? `将把 ${item.itemCount} 段已完成会议的原录音文件（共 ${formatStorageBytes(item.bytes)}）移至 macOS 废纸篓。所有转写文字、会议纪要与已沉淀到项目空间的记忆都会 100% 保留。`
-          : `将把 ${item.itemCount} ${item.itemUnit.replace(/^[^\u4e00-\u9fff]*/, '')}（共 ${formatStorageBytes(item.bytes)}）移至 macOS 废纸篓，误删可从废纸篓恢复。你的 API Key 与系统设置不受影响。`,
-        okText: isSlimAudio ? '移至废纸篓并保留纪要' : '移至废纸篓',
+          ? `将把 ${item.itemCount} 段已完成会议的原录音文件（共 ${formatStorageBytes(item.bytes)}）移至${osTrash}。所有转写文字、会议纪要与已沉淀到项目空间的记忆都会 100% 保留。`
+          : `将把 ${item.itemCount} ${item.itemUnit.replace(/^[^\u4e00-\u9fff]*/, '')}（共 ${formatStorageBytes(item.bytes)}）移至${osTrash}，误删可从${shortTrash}恢复。你的 API Key 与系统设置不受影响。`,
+        okText: isSlimAudio ? `移至${shortTrash}并保留纪要` : `移至${shortTrash}`,
         okButtonProps: { danger: !isSlimAudio },
         cancelText: '取消',
         onOk: () => executeClear(item.id),
@@ -5783,10 +5847,14 @@ function DataManagementTab({
           id="data-records"
           flashId={flashId}
           label="安全保护说明"
-          hint="下方清理操作均会将文件移至 macOS 废纸篓（误删可随时恢复），且永不清除 API Key 与本机设置。"
+          hint={
+            isWindowsChrome()
+              ? '下方清理操作均会将文件移至 Windows 回收站（误删可随时恢复），且永不清除 API Key 与本机设置。'
+              : '下方清理操作均会将文件移至 macOS 废纸篓（误删可随时恢复），且永不清除 API Key 与本机设置。'
+          }
         >
           <Tag color="green" bordered={false}>
-            移至废纸篓 · 可恢复
+            {isWindowsChrome() ? '移至回收站 · 可恢复' : '移至废纸篓 · 可恢复'}
           </Tag>
         </Row>
 
@@ -5822,7 +5890,7 @@ function DataManagementTab({
                   disabled={anyBusy || empty || blocked}
                   onClick={() => confirmAndClear(item)}
                 >
-                  {item.id === 'meetingAudio' ? '仅删录音' : '移至废纸篓'}
+                  {item.id === 'meetingAudio' ? '仅删录音' : isWindowsChrome() ? '移至回收站' : '移至废纸篓'}
                 </Button>
               </div>
             </Row>

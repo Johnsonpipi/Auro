@@ -34,6 +34,7 @@ import {
   isNullableString,
   PERSIST_KEYS,
   SESSION_KEYS,
+  studioHubDraftKey,
   usePersistedState,
   useSessionState,
 } from '../statePersist';
@@ -254,8 +255,15 @@ export function StudioHub({
 }: StudioHubProps) {
   const { message } = AntApp.useApp();
 
+  const [hubMode, setHubMode] = useSessionState<StudioHubMode>(SESSION_KEYS.studioHubMode, 'deck');
+  const [selectedWikiId, setSelectedWikiId] = usePersistedState<string | null>(
+    PERSIST_KEYS.studioHubWikiId,
+    null,
+    { validate: isNullableString },
+  );
+  const hubDraftKey = studioHubDraftKey(selectedWikiId);
   const [hubDraft, setHubDraft] = useSessionState<StudioHubDraft>(
-    SESSION_KEYS.studioHubDraft,
+    hubDraftKey,
     EMPTY_HUB_DRAFT,
   );
   const { prompt, attachments } = hubDraft;
@@ -277,15 +285,11 @@ export function StudioHub({
     },
     [setHubDraft],
   );
-  const clearHubDraft = useCallback(() => {
-    deleteSession(SESSION_KEYS.studioHubDraft);
-  }, []);
-
-  const [hubMode, setHubMode] = useSessionState<StudioHubMode>(SESSION_KEYS.studioHubMode, 'deck');
-  const [selectedWikiId, setSelectedWikiId] = usePersistedState<string | null>(
-    PERSIST_KEYS.studioHubWikiId,
-    null,
-    { validate: isNullableString },
+  const clearHubDraft = useCallback(
+    (targetKey?: string) => {
+      deleteSession(targetKey ?? hubDraftKey);
+    },
+    [hubDraftKey],
   );
   const justCreatedWikiIdRef = useRef<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -532,6 +536,7 @@ export function StudioHub({
 
   const handleImportPptx = async (pptxPath?: string) => {
     if (submitting || running) return;
+    const submittedDraftKey = hubDraftKey;
     setSubmitting(true);
     try {
       const opts = {
@@ -544,7 +549,7 @@ export function StudioHub({
         ? await api.studioImportPptx(pptxPath, opts)
         : await api.studioChooseImportPptx(opts);
       if (res?.projectId) {
-        clearHubDraft();
+        clearHubDraft(submittedDraftKey);
         if (hasKey) {
           onStartedFromHub(res.projectId);
         } else {
@@ -725,12 +730,13 @@ export function StudioHub({
     }
 
     // If user invoked `/template` with no attachments and no description yet, open the PDF/HTML picker directly!
+    const submittedDraftKey = hubDraftKey;
     if (isTplCommand && attachments.length === 0 && !strippedBody) {
       setSubmitting(true);
       try {
         const res = await api.studioChooseTemplateSources({ autoRunAgent: true });
         if (res?.projectId) {
-          clearHubDraft();
+          clearHubDraft(submittedDraftKey);
           setHubMode('deck');
           onStartedFromHub(res.projectId);
         }
@@ -752,7 +758,7 @@ export function StudioHub({
         ...(!isTplCommand && selectedWikiId ? { wikiId: selectedWikiId } : {}),
       });
       if (res?.projectId) {
-        clearHubDraft();
+        clearHubDraft(submittedDraftKey);
         setHubMode('deck');
         onStartedFromHub(res.projectId);
       }

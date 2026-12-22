@@ -21,11 +21,13 @@ import type {
 import { mergeProjectProposals } from '../../electron/project-proposals';
 import { api } from '../api';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
+import { detectAppPlatform, isWindowsChrome } from '../shared/platform';
 import { deckTitle, isPdfPath, showsDeck } from '../../electron/deck-match';
 import type { DeckWorkbenchHandle } from './DeckWorkbenchPage';
 import type { SettingsTab } from './SettingsPage';
 import { Sidebar, type Page, type SideProjectNode, type SideProposal, type StatusSummary } from './Sidebar';
 import { SidebarIcon } from './SidebarIcon';
+import { WindowControls } from './WindowControls';
 import {
   clearDeckPersistence,
   clearPersistenceForStorageCategory,
@@ -33,13 +35,16 @@ import {
   oneOf,
   PERSIST_KEYS,
   readLru,
+  SESSION_KEYS,
+  setSession,
+  studioHubDraftKey,
   usePersistedState,
   writeLocal,
   writeLru,
 } from './statePersist';
 import { clearPdfCoverCache } from './pdf';
 import { deckStatus, hudStatus, StatusPanel } from './StatusPanel';
-import { StudioThemeProvider, useStudioTheme } from './studio/studioTheme';
+import { STUDIO_THEMES, StudioThemeProvider, useStudioTheme } from './studio/studioTheme';
 import { type LengthAsk, LengthDialog, type ScriptOps } from './Timing';
 
 import './app-theme.css';
@@ -264,6 +269,17 @@ function usePref(key: string, initial: boolean): [boolean, (v: boolean) => void]
 function Prep() {
   const { message, modal } = AntApp.useApp();
   const studioTheme = useStudioTheme();
+  const appPlatform = useMemo(() => detectAppPlatform(), []);
+  const winChrome = isWindowsChrome(appPlatform);
+
+  useEffect(() => {
+    if (!winChrome) return;
+    const meta = STUDIO_THEMES.find((t) => t.id === studioTheme.themeId) ?? STUDIO_THEMES[0];
+    const palette = studioTheme.appearance === 'dark' ? meta.dark : meta.light;
+    void api.setTitleBarOverlay?.({
+      backgroundColor: palette.bg,
+    });
+  }, [winChrome, studioTheme.appearance, studioTheme.themeId]);
 
   const [state, setState] = useState<PrepState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -336,6 +352,7 @@ function Prep() {
     [],
   );
   const [isFullScreen, setIsFullScreen] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
   const lastNotice = useRef<number | null>(null);
 
   const fetchDecks = useCallback(() => {
@@ -410,6 +427,13 @@ function Prep() {
         if (!cancelled) setIsFullScreen(Boolean(next));
       })
       .catch(() => {});
+    const offMaximized = api.onWindowMaximized?.((next) => setIsMaximized(Boolean(next)));
+    api
+      .getWindowMaximized?.()
+      .then((next) => {
+        if (!cancelled) setIsMaximized(Boolean(next));
+      })
+      .catch(() => {});
 
     api
       .getPrepState()
@@ -468,6 +492,7 @@ function Prep() {
       offStudioState();
       offWiki();
       offFullscreen?.();
+      offMaximized?.();
       window.removeEventListener('focus', onFocus);
     };
   }, [syncStudioMeta]);
@@ -814,13 +839,24 @@ function Prep() {
   );
 
   const createPptInProject = useCallback(
-    (projectId: string) =>
+    (projectId: string, initialPrompt?: string) =>
       confirmLeave(() => {
         navReqSeqRef.current += 1;
         setSettingsOpen(false);
-        const seq = ++wikiNewPptSeqRef.current;
-        setWikiNewPptRequest({ projectId, seq });
-        setPage('wiki');
+        setWikiNewPptRequest(null);
+        setStudioLaunchRequest(null);
+        writeLocal(PERSIST_KEYS.studioHubWikiId, projectId);
+        setSession(SESSION_KEYS.studioHubMode, 'deck');
+        if (initialPrompt && initialPrompt.trim()) {
+          setSession(studioHubDraftKey(projectId), {
+            prompt: initialPrompt.trim(),
+            attachments: [],
+          });
+        }
+        setStudioReturnProjectId(projectId);
+        setStudioOpenInWorkbench(false);
+        setStudioHubTrigger((n) => n + 1);
+        setPage('studio');
       }),
     [confirmLeave],
   );
@@ -1513,6 +1549,7 @@ function Prep() {
         onGoLive={() => navigate('live')}
         onOpenSettings={() => openSettings('ai')}
         onOpenStudio={() => navigate('studio')}
+        onOpenStudioForProject={createPptInProject}
         onOpenStudioProject={(studioId, fromProjectId) => void openStudioProposal(studioId, fromProjectId)}
         onStartedStudioFromProject={(projectId, studioId) => {
           setActiveStudioId(studioId);
@@ -1573,13 +1610,19 @@ function Prep() {
       : `app__main studio-theme-scope ${pageScope}-theme-scope`;
 
   return (
-    <div ref={appRef} className={`app ${collapsed ? 'app--collapsed' : ''} ${isFullScreen ? 'app--fullscreen' : ''}`}>
+    <div
+      ref={appRef}
+      data-platform={appPlatform}
+      className={`app ${winChrome ? 'app--win' : ''} ${collapsed ? 'app--collapsed' : ''} ${isFullScreen ? 'app--fullscreen' : ''}`}
+    >
       <ErrorBoundary label="时长设置" compact resetKey={lengthAsk?.name ?? ''}>
         <LengthDialog ask={lengthAsk} rate={settings.pace.speechRate} onClose={() => setLengthAsk(null)} />
       </ErrorBoundary>
       <ErrorBoundary label="侧边栏" compact resetKey={page}>
       <Sidebar
         collapsed={collapsed}
+        showInlineCollapseToggle={winChrome}
+        onToggleSidebar={toggleSidebar}
         appearance={studioTheme.appearance}
         themeId={studioTheme.themeId}
         contrastStyle={studioTheme.contrastStyle}
@@ -1701,13 +1744,19 @@ function Prep() {
           </Suspense>
         </SettingsErrorBoundary>
       )}
-      {/* Pinned in the title bar right of the traffic lights, in the same place whether the sidebar is out or not.
-          Last in the page: Electron applies drag regions in document order, so the top bar's would otherwise win over it. */}
-      <Tooltip title={collapsed ? '展开侧边栏' : '收起侧边栏'} placement="bottom" mouseEnterDelay={0.35}>
-        <button type="button" className="icon-button app__toggle no-drag" aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'} aria-expanded={!collapsed} onClick={toggleSidebar}>
-          <SidebarIcon size={18} />
-        </button>
-      </Tooltip>
+      {/* Pinned in the title bar: on macOS it sits right of the traffic lights in both states;
+          on Windows (Plan A) the expanded collapse button lives inside the sidebar header so only show the floating toggle when collapsed. */}
+      {(!winChrome || collapsed) && (
+        <Tooltip title={collapsed ? '展开侧边栏' : '收起侧边栏'} placement="bottom" mouseEnterDelay={0.35}>
+          <button type="button" className="icon-button app__toggle no-drag" aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'} aria-expanded={!collapsed} onClick={toggleSidebar}>
+            <SidebarIcon size={18} />
+          </button>
+        </Tooltip>
+      )}
+      {/* Plan B1 compact custom Windows/Linux caption controls pinned in the top-right 52px chrome bar */}
+      {winChrome && !isFullScreen && (
+        <WindowControls appearance={studioTheme.appearance} maximized={isMaximized} />
+      )}
     </div>
   );
 }

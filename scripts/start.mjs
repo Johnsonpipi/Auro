@@ -19,8 +19,99 @@ export function mainElectronProcessPattern(appPath, executableName = 'Electron')
   return `^${escapeRegex(mainBin)}( |$)`;
 }
 
+export function resolveElectronBinary(root, platform = process.platform) {
+  const electronDir = join(root, 'node_modules', 'electron');
+  const pathTxt = join(electronDir, 'path.txt');
+  if (existsSync(pathTxt)) {
+    const rel = readFileSync(pathTxt, 'utf8').trim();
+    if (rel) {
+      const candidate = join(electronDir, 'dist', rel);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  if (platform === 'darwin') {
+    return join(electronDir, 'dist', 'Electron.app', 'Contents', 'MacOS', 'Electron');
+  }
+  return join(electronDir, 'dist', platform === 'win32' ? 'electron.exe' : 'electron');
+}
+
+function runDirectElectron(root) {
+  const electronDir = join(root, 'node_modules', 'electron');
+  const launchEnv = join(root, 'build', 'launch-env.json');
+  try {
+    rmSync(launchEnv, { force: true });
+  } catch {
+    // best-effort cleanup
+  }
+
+  let electronBin = resolveElectronBinary(root, process.platform);
+  if (!existsSync(electronBin)) {
+    execFileSync(process.execPath, [join(electronDir, 'cli.js'), '--version'], { stdio: 'inherit' });
+    electronBin = resolveElectronBinary(root, process.platform);
+  }
+  if (!existsSync(electronBin)) {
+    console.error(`[start] 未找到 Electron 可执行文件：${electronBin}`);
+    process.exit(1);
+  }
+
+  const child = spawn(electronBin, [root, ...process.argv.slice(2)], {
+    cwd: root,
+    stdio: 'inherit',
+    env: { ...process.env },
+  });
+  console.log('Auro 已启动');
+
+  let terminated = false;
+  const terminateChild = () => {
+    if (terminated) return;
+    terminated = true;
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    if (process.platform === 'win32') {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      if (child.pid) {
+        const forceTimer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null && child.pid) {
+            execFile('taskkill', ['/pid', String(child.pid), '/t', '/f'], () => {});
+          }
+        }, 1500);
+        forceTimer.unref?.();
+        child.once('exit', () => clearTimeout(forceTimer));
+      }
+      return;
+    }
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+  };
+
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.on(signal, terminateChild);
+  }
+  process.on('message', (msg) => {
+    if (msg === 'shutdown') terminateChild();
+  });
+
+  child.on('error', (err) => {
+    console.error('[start] 无法启动 Auro:', err.message);
+    process.exit(1);
+  });
+  child.on('exit', (code) => {
+    process.exit(code ?? 0);
+  });
+}
+
 function main() {
   const root = resolve(import.meta.dirname, '..');
+  if (process.platform !== 'darwin') {
+    runDirectElectron(root);
+    return;
+  }
   const electron = join(root, 'node_modules', 'electron');
   const pristineApp = join(electron, 'dist', 'Electron.app');
   // Clone into a cached dev bundle inside node_modules/.cache so we never mutate pristine Electron.app

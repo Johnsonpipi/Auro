@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, Display, dialog, globalShortcut, ipcMain, Notification, protocol, screen, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, Display, dialog, globalShortcut, ipcMain, Menu, Notification, protocol, screen, session, shell } from 'electron';
 import { existsSync, readFileSync, realpathSync, rmSync } from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
@@ -150,6 +150,9 @@ process.on('uncaughtException', (err) => {
 // Preserve existing userData folder (decks, Studio projects, settings & keychain entries) after rebranding to Auro.
 const legacyUserData = path.join(app.getPath('appData'), 'stealth-prompter-copilot');
 app.setName('Auro');
+if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
+  app.setAppUserModelId('com.auro.desktop');
+}
 app.setPath('userData', legacyUserData);
 
 // Track shutdown & post-init readiness early so single-instance exits and pre-ready quit signals never race startup.
@@ -477,13 +480,25 @@ function resetHudCrashBreaker() {
   clearHudRecreateTimer();
 }
 
+function configureOverlayWindow(win: BrowserWindow) {
+  win.setContentProtection(stealth); // NSWindow.sharingType = .none on macOS, WDA_EXCLUDEFROMCAPTURE on Windows
+  win.setAlwaysOnTop(true, 'screen-saver');
+  if (process.platform === 'darwin') {
+    // skipTransformProcessType keeps the Dock icon, which the prep window needs.
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  } else if (typeof win.setVisibleOnAllWorkspaces === 'function') {
+    win.setVisibleOnAllWorkspaces(true);
+  }
+}
+
 function createHud() {
   if (quitting) return;
   if (cardsHud && !cardsHud.isDestroyed()) return;
   clearHudRecreateTimer();
+  const isMac = process.platform === 'darwin';
   const win = new BrowserWindow({
     ...hudBounds(),
-    type: 'panel', // NSPanel: floats over full-screen apps
+    ...(isMac ? { type: 'panel' as const, hiddenInMissionControl: true, acceptFirstMouse: true } : {}), // NSPanel floats over full-screen macOS apps; Windows uses alwaysOnTop('screen-saver')
     focusable: false, // never steals focus from PowerPoint, so the clicker keeps working
     frame: false,
     transparent: true,
@@ -493,10 +508,8 @@ function createHud() {
     fullscreenable: false, // prevent macOS from promoting this panel into its own black Fullscreen Space
     maximizable: false,
     minimizable: false,
-    hiddenInMissionControl: true,
     skipTaskbar: true,
     show: false,
-    acceptFirstMouse: true, // it is never focused, so the first press has to start a drag
     webPreferences: {
       preload,
       contextIsolation: true,
@@ -505,10 +518,7 @@ function createHud() {
     },
   });
   cardsHud = win;
-  win.setContentProtection(stealth); // NSWindow.sharingType = .none
-  win.setAlwaysOnTop(true, 'screen-saver');
-  // skipTransformProcessType keeps the Dock icon, which the prep window needs.
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  configureOverlayWindow(win);
   win.setIgnoreMouseEvents(clickThrough);
   void loadPage(win, 'hud', {}).catch((err) => {
     if (!win.isDestroyed()) console.warn('[hud] loadPage failed:', err);
@@ -613,11 +623,11 @@ function createMiniWindow() {
   if (quitting) return;
   if (miniWindow && !miniWindow.isDestroyed()) return;
   clearMiniRecreateTimer();
+  const isMac = process.platform === 'darwin';
   const win = new BrowserWindow({
     ...miniBounds(),
-    type: 'panel', // NSPanel: floats over full-screen PowerPoint and StagePlayer
+    ...(isMac ? { type: 'panel' as const, hiddenInMissionControl: true, acceptFirstMouse: true } : {}), // NSPanel floats over full-screen PowerPoint and StagePlayer on macOS
     focusable: false, // never steals keyboard focus from PowerPoint or StagePlayer
-    acceptFirstMouse: true, // clicks and drags work immediately without focusing
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -626,7 +636,6 @@ function createMiniWindow() {
     fullscreenable: false, // prevent macOS from promoting the mini panel into its own black Fullscreen Space
     maximizable: false,
     minimizable: false,
-    hiddenInMissionControl: true,
     skipTaskbar: true,
     show: false,
     webPreferences: {
@@ -637,9 +646,7 @@ function createMiniWindow() {
     },
   });
   miniWindow = win;
-  win.setContentProtection(stealth);
-  win.setAlwaysOnTop(true, 'screen-saver');
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  configureOverlayWindow(win);
   void loadPage(win, 'mini').catch((err) => {
     if (!win.isDestroyed()) console.warn('[mini] loadPage failed:', err);
   });
@@ -706,6 +713,17 @@ function hidePrepWindowSafely() {
   win.hide();
 }
 
+function resolveWindowsWindowIconPath(): string | undefined {
+  if (process.platform === 'darwin') return undefined;
+  const candidates = [
+    path.join(process.resourcesPath, 'auro.ico'),
+    path.join(process.resourcesPath, 'auro.png'),
+    path.resolve(__dirname, '..', 'assets', 'icon', 'auro.ico'),
+    path.resolve(__dirname, '..', 'assets', 'icon', 'auro.png'),
+  ];
+  return candidates.find((p) => existsSync(p));
+}
+
 function showPrepWindow() {
   if (quitting) return;
   prepHidePending = false;
@@ -714,11 +732,21 @@ function showPrepWindow() {
     prepWindow.show();
     return;
   }
+  const isMac = process.platform === 'darwin';
+  const winIcon = resolveWindowsWindowIconPath();
   const win = new BrowserWindow({
     ...prepWindowBounds(),
     title: 'Auro',
-    titleBarStyle: 'hiddenInset', // traffic lights sit in the sidebar, like the other desktop apps in this family
-    trafficLightPosition: { x: 18, y: 19 },
+    ...(winIcon ? { icon: winIcon } : {}),
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset', // traffic lights sit in the sidebar, like the other desktop apps in this family
+          trafficLightPosition: { x: 18, y: 19 },
+        }
+      : {
+          // Plan B1: frameless hidden titlebar with compact custom React window controls (keeps Win11 corners & Aero Snap).
+          titleBarStyle: 'hidden',
+        }),
     backgroundColor: '#fafafa',
     webPreferences: {
       preload,
@@ -737,6 +765,13 @@ function showPrepWindow() {
     sendTo(win, 'live-state', liveState());
     sendTo(win, 'meeting-state', meeting.state());
     sendTo(win, 'window-fullscreen', win.isFullScreen());
+    sendTo(win, 'window-maximized', win.isMaximized());
+  });
+  win.on('maximize', () => {
+    sendTo(win, 'window-maximized', true);
+  });
+  win.on('unmaximize', () => {
+    sendTo(win, 'window-maximized', false);
   });
   win.on('enter-full-screen', () => {
     sendTo(win, 'window-fullscreen', true);
@@ -762,6 +797,11 @@ function showPrepWindow() {
     if (prepWindow === win) {
       prepHidePending = false;
       prepWindow = null;
+      // On Windows/Linux there is no Dock icon; closing the main window should exit cleanly
+      // instead of leaving hidden skipTaskbar HUD/Mini windows running in the background.
+      if (process.platform !== 'darwin' && !quitting) {
+        app.quit();
+      }
     }
   });
 }
@@ -780,7 +820,13 @@ function applyVisibility(forceOrderFront = false) {
   }
   if (cardsHud && !cardsHud.isDestroyed()) {
     if (vis.cardsVisible) {
-      if (forceOrderFront || !cardsHud.isVisible()) cardsHud.showInactive();
+      if (forceOrderFront || !cardsHud.isVisible()) {
+        cardsHud.showInactive();
+        if (process.platform !== 'darwin') {
+          cardsHud.setAlwaysOnTop(true, 'screen-saver');
+          if (typeof cardsHud.moveTop === 'function') cardsHud.moveTop();
+        }
+      }
     } else if (cardsHud.isVisible()) {
       drag = null;
       dragTarget = null;
@@ -801,6 +847,10 @@ function applyVisibility(forceOrderFront = false) {
       if (forceOrderFront || !miniWindow.isVisible()) {
         if (!miniDrag) placeMiniWindow();
         miniWindow.showInactive();
+        if (process.platform !== 'darwin') {
+          miniWindow.setAlwaysOnTop(true, 'screen-saver');
+          if (typeof miniWindow.moveTop === 'function') miniWindow.moveTop();
+        }
       }
     } else if (miniWindow.isVisible()) {
       miniDrag = null;
@@ -812,9 +862,11 @@ function applyVisibility(forceOrderFront = false) {
 function raiseHuds() {
   if (cardsHud && !cardsHud.isDestroyed()) {
     cardsHud.setAlwaysOnTop(true, 'screen-saver');
+    if (process.platform !== 'darwin' && typeof cardsHud.moveTop === 'function') cardsHud.moveTop();
   }
   if (miniWindow && !miniWindow.isDestroyed()) {
     miniWindow.setAlwaysOnTop(true, 'screen-saver');
+    if (process.platform !== 'darwin' && typeof miniWindow.moveTop === 'function') miniWindow.moveTop();
   }
   applyVisibility(true);
 }
@@ -1099,6 +1151,14 @@ function shortcutHandlers(): Record<ShortcutActionId, () => void | Promise<void>
   };
 }
 
+function toPlatformAccelerator(accelerator: string): string {
+  if (process.platform === 'darwin') return accelerator;
+  const parts = accelerator.split('+');
+  const hasControl = parts.some((p) => p === 'Control' || p === 'Ctrl' || p === 'CommandOrControl' || p === 'CmdOrCtrl');
+  if (hasControl) return accelerator;
+  return parts.map((p) => (p === 'Command' || p === 'Cmd' ? 'CommandOrControl' : p)).join('+');
+}
+
 function registerShortcuts(): ShortcutStatusMap {
   globalShortcut.unregisterAll();
   if (quitting) {
@@ -1115,9 +1175,10 @@ function registerShortcuts(): ShortcutStatusMap {
       status[id] = 'disabled';
       continue;
     }
+    const platformAccelerator = toPlatformAccelerator(accelerator);
     let ok = false;
     try {
-      ok = globalShortcut.register(accelerator, () => {
+      ok = globalShortcut.register(platformAccelerator, () => {
         void Promise.resolve()
           .then(() => handlers[id]())
           .catch((err) => {
@@ -1129,7 +1190,9 @@ function registerShortcuts(): ShortcutStatusMap {
     }
     status[id] = ok ? 'ok' : 'conflict';
     if (!ok) {
-      console.warn(`[shortcuts] failed to register ${id} (${accelerator}) — may be occupied by macOS or another app`);
+      console.warn(
+        `[shortcuts] failed to register ${id} (${platformAccelerator}) — may be occupied by ${process.platform === 'darwin' ? 'macOS' : 'the OS'} or another app`,
+      );
     }
   }
   setShortcutStatus(status);
@@ -1507,8 +1570,11 @@ function registerIpc() {
   handleIpc('prep', 'meeting:update-candidate', (_event, meetingId: string, candidateId: string, patch: Partial<MemoryCandidate>) =>
     meeting.updateCandidate(meetingId, candidateId, patch),
   );
-  handleIpc('prep', 'meeting:commit-memories', (_event, meetingId: string, payload: { projectId: string; candidateIds: string[] }) =>
-    meeting.commitMemories(meetingId, payload),
+  handleIpc(
+    'prep',
+    'meeting:commit-memories',
+    (_event, meetingId: string, payload: { projectId: string; candidateIds: string[]; includeFullTranscript?: boolean }) =>
+      meeting.commitMemories(meetingId, payload),
   );
   handleIpc('prep', 'meeting:delete', (_event, meetingId: string) => meeting.deleteMeeting(meetingId));
   handleIpc('prep', 'meeting:export-markdown', async (_event, meetingId: string) => {
@@ -1566,6 +1632,59 @@ function registerIpc() {
     const win = BrowserWindow.fromWebContents(event.sender);
     return win && !win.isDestroyed() ? win.isFullScreen() : false;
   });
+  handleIpc('prep', 'window:is-maximized', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    return win && !win.isDestroyed() ? win.isMaximized() : false;
+  });
+  handleIpc('prep', 'window:minimize', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && !win.isDestroyed()) win.minimize();
+  });
+  handleIpc('prep', 'window:toggle-maximize', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return false;
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+    return win.isMaximized();
+  });
+  handleIpc('prep', 'window:close', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && !win.isDestroyed()) win.close();
+  });
+  handleIpc(
+    'prep',
+    'window:set-titlebar-overlay',
+    (
+      event,
+      opts: { color?: string; symbolColor?: string; height?: number; backgroundColor?: string } | undefined,
+    ) => {
+      if (process.platform === 'darwin') return false;
+      const win = BrowserWindow.fromWebContents(event.sender);
+      if (!win || win.isDestroyed()) return false;
+      const hexRe = /^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+      if (typeof win.setTitleBarOverlay === 'function' && opts) {
+        const next: Electron.TitleBarOverlayOptions = {};
+        if (typeof opts.color === 'string' && hexRe.test(opts.color)) next.color = opts.color;
+        if (typeof opts.symbolColor === 'string' && hexRe.test(opts.symbolColor)) next.symbolColor = opts.symbolColor;
+        if (typeof opts.height === 'number' && Number.isFinite(opts.height)) {
+          next.height = Math.max(32, Math.min(72, Math.round(opts.height)));
+        }
+        try {
+          win.setTitleBarOverlay(next);
+        } catch {
+          /* ignore on platforms without native overlay support */
+        }
+      }
+      if (typeof opts?.backgroundColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(opts.backgroundColor)) {
+        try {
+          win.setBackgroundColor(opts.backgroundColor);
+        } catch {
+          /* ignore */
+        }
+      }
+      return true;
+    },
+  );
   // A key or endpoint typed into the form can be checked before it is saved.
   handleIpc('prep', 'settings:list-models', (_event, check?: string | LlmCheckOptions) =>
     listModels(typeof check === 'string' ? { apiKey: check } : check),
@@ -2460,8 +2579,41 @@ function isClipboardWritePermittedWebContents(contents: Electron.WebContents | n
   return Boolean(prepWindow && !prepWindow.isDestroyed() && prepWindow.webContents === contents);
 }
 
+function installApplicationMenu(): void {
+  if (process.platform === 'darwin') return;
+  if (typeof Menu?.buildFromTemplate !== 'function' || typeof Menu?.setApplicationMenu !== 'function') return;
+  const template: Electron.MenuItemConstructorOptions[] = [
+    {
+      label: '文件',
+      submenu: [
+        {
+          label: '退出 Auro',
+          accelerator: 'CmdOrCtrl+Q',
+          click: () => app.quit(),
+        },
+        { role: 'quit', label: '关闭应用', accelerator: 'Alt+F4' },
+      ],
+    },
+    { role: 'editMenu' },
+    {
+      label: '视图',
+      submenu: [
+        ...(!app.isPackaged ? ([{ role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, { type: 'separator' }] as Electron.MenuItemConstructorOptions[]) : []),
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+    { role: 'windowMenu' },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock || quitting) return;
+  installApplicationMenu();
   // Block renderer-initiated browser downloads on defaultSession (all legitimate exports use dialog.showSaveDialog).
   session.defaultSession.on('will-download', (event) => {
     event.preventDefault();
@@ -2665,6 +2817,12 @@ app.whenReady().then(async () => {
 });
 
 const QUIT_TEARDOWN_DEADLINE_MS = 5000;
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
 
 // Stopping writes the recording audio and session metadata; let that finish before quitting.
 app.on('before-quit', (event) => {

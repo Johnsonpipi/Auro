@@ -17,14 +17,16 @@ async function main() {
 const root = resolve(import.meta.dirname, '..');
 const args = process.argv.slice(2); // passed on to the app, e.g. --no-stealth
 
-// `open` would only bring a running copy to the front, and it would keep loading build/renderer.
-for (const pattern of devRunningProcessPatterns(root)) {
-  try {
-    execFileSync('pgrep', ['-f', pattern], { stdio: 'ignore' });
-    console.error('[dev] Auro 已经在运行，先按 ⌥⌘Q 退出，再 npm run dev');
-    process.exit(1);
-  } catch {
-    // not running
+// On macOS, `open` would only bring a running copy to the front, and it would keep loading build/renderer.
+if (process.platform === 'darwin') {
+  for (const pattern of devRunningProcessPatterns(root)) {
+    try {
+      execFileSync('pgrep', ['-f', pattern], { stdio: 'ignore' });
+      console.error('[dev] Auro 已经在运行，先按 ⌥⌘Q 退出，再 npm run dev');
+      process.exit(1);
+    } catch {
+      // not running
+    }
   }
 }
 
@@ -37,8 +39,38 @@ let app = null;
 let restarting = false;
 let stopping = false;
 
+function signalAppShutdown(proc) {
+  if (!proc) return;
+  if (process.platform === 'win32') {
+    if (proc.connected) {
+      try {
+        proc.send('shutdown');
+        const forceTimer = setTimeout(() => {
+          try {
+            if (proc.exitCode === null && !proc.killed) proc.kill();
+          } catch {
+            // already exited
+          }
+        }, 3000);
+        forceTimer.unref?.();
+        proc.once('exit', () => clearTimeout(forceTimer));
+        return;
+      } catch {
+        // fall through to kill
+      }
+    }
+    proc.kill();
+    return;
+  }
+  proc.kill('SIGINT'); // start.mjs quits the app, then exits itself
+}
+
 function launch() {
-  app = spawn(process.execPath, [join(root, 'scripts', 'start.mjs'), ...args], { cwd: root, stdio: 'inherit', env: { ...process.env, PROMPTER_DEV_URL: url } });
+  app = spawn(process.execPath, [join(root, 'scripts', 'start.mjs'), ...args], {
+    cwd: root,
+    stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+    env: { ...process.env, PROMPTER_DEV_URL: url },
+  });
   app.on('exit', () => {
     app = null;
     if (restarting && !stopping) {
@@ -56,7 +88,7 @@ function restart() {
   if (restarting) return;
   restarting = true;
   console.log('[dev] electron/ 改了，重启应用');
-  app.kill('SIGINT'); // start.mjs quits the app, then exits itself
+  signalAppShutdown(app);
 }
 
 // tsc prints "Found N errors" after every compile; only a clean one (re)starts the app.
@@ -96,7 +128,7 @@ function stop() {
   if (app) {
     if (!stopSentToApp) {
       stopSentToApp = true;
-      app.kill('SIGINT');
+      signalAppShutdown(app);
     }
   } else {
     finish();

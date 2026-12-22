@@ -968,6 +968,17 @@ export class PrepService extends EventEmitter {
                 targetSlide.edited = false;
               }
               await this.save(deck);
+              if (deck.studio?.studioId && deck.studio.slideIds) {
+                const cardsBySlideId: Record<string, { cards: SlideCards; edited?: boolean }> = {};
+                for (const [slideNum, nextCards] of polished.entries()) {
+                  const pos = deck.slides.findIndex((s) => s.index === slideNum);
+                  const sid = pos >= 0 ? deck.studio.slideIds[pos] : undefined;
+                  if (sid) cardsBySlideId[sid] = { cards: nextCards, edited: false };
+                }
+                if (Object.keys(cardsBySlideId).length > 0) {
+                  this.writebackStudio(deck, { cardsBySlideId });
+                }
+              }
               this.changed();
             }
           } catch (err) {

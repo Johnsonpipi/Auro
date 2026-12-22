@@ -1,8 +1,9 @@
 import { randomUUID } from 'crypto';
 import { app, safeStorage } from 'electron';
-import { accessSync, constants as fsConstants, existsSync, readdirSync, statSync } from 'fs';
+import { accessSync, constants as fsConstants, existsSync, statSync } from 'fs';
 import { chmod, copyFile, mkdir, readFile, rename, unlink, writeFile } from 'fs/promises';
 import * as path from 'path';
+import { buildCliCandidatePaths, expandCliExecutableNames, readEnvPathValue } from './cli-runtime';
 import { isLocalEndpoint } from './llm-json';
 import { SPEECH_RATES } from './pace';
 import {
@@ -359,13 +360,37 @@ function pruneKeyCaches(src: StoredSettings): void {
   }
 }
 
+const RETRYABLE_WIN_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
 async function writeSettingsAtomic(src: StoredSettings): Promise<void> {
   const target = file();
+  const payload = JSON.stringify(serializeStoredForDisk(src), null, 2);
   await mkdir(path.dirname(target), { recursive: true });
   const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    await writeFile(tmp, JSON.stringify(serializeStoredForDisk(src), null, 2), { mode: 0o600 });
-    await rename(tmp, target);
+    await writeFile(tmp, payload, { mode: 0o600 });
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        await rename(tmp, target);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (process.platform === 'win32' && code && RETRYABLE_WIN_RENAME_CODES.has(code)) {
+          await new Promise((r) => setTimeout(r, 30 * (attempt + 1)));
+          continue;
+        }
+        throw err;
+      }
+    }
+    // Final Windows fallback if Defender/indexer holds a brief lock blocking rename over target.
+    if (process.platform === 'win32') {
+      await writeFile(target, payload, { mode: 0o600 });
+      await unlink(tmp).catch(() => {});
+      return;
+    }
+    throw lastErr;
   } catch (err) {
     await unlink(tmp).catch(() => {});
     throw err;
@@ -925,36 +950,6 @@ const STUDIO_AGENT_ENGINES: StudioAgentEngine[] = ['builtin', 'claude-cli', 'cod
 const AGY_EFFORTS = new Set(['', 'low', 'medium', 'high', 'xhigh', 'max']);
 const CODEX_EFFORTS = new Set(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
-function versionManagerBinCandidates(exeName: string): string[] {
-  const home = process.env.HOME || '';
-  if (!home) return [];
-  const results: string[] = [];
-
-  // Scan nvm / fnm versioned node directories sorted descending so newest node wins.
-  const scanVersioned = (root: string, subpath: string) => {
-    try {
-      if (!existsSync(root)) return;
-      const entries = readdirSync(root).sort().reverse();
-      for (const entry of entries) {
-        results.push(path.join(root, entry, subpath, exeName));
-      }
-    } catch {
-      /* ignore unreadable dirs */
-    }
-  };
-
-  scanVersioned(path.join(home, '.nvm/versions/node'), 'bin');
-  scanVersioned(path.join(home, '.fnm/node-versions'), 'installation/bin');
-  scanVersioned(path.join(home, '.local/share/fnm/node-versions'), 'installation/bin');
-
-  results.push(
-    path.join(home, '.volta/bin', exeName),
-    path.join(home, '.bun/bin', exeName),
-    path.join(home, '.npm-global/bin', exeName),
-  );
-  return results;
-}
-
 function isExecutableFile(candidate: string): boolean {
   const trimmed = candidate.trim();
   if (!trimmed || !path.isAbsolute(trimmed)) return false;
@@ -966,6 +961,17 @@ function isExecutableFile(candidate: string): boolean {
   } catch {
     return false;
   }
+}
+
+function resolveExplicitCliPath(rawPath: string | undefined): string {
+  const trimmed = (rawPath || '').trim();
+  if (!trimmed) return '';
+  if (process.platform === 'win32' && !/\.(exe|cmd|bat)$/i.test(trimmed)) {
+    for (const candidate of expandCliExecutableNames(trimmed, 'win32')) {
+      if (isExecutableFile(candidate)) return candidate;
+    }
+  }
+  return isExecutableFile(trimmed) ? trimmed : '';
 }
 
 export const CLI_DETECT_CACHE_TTL_MS = 30_000;
@@ -983,7 +989,16 @@ function cachedCliDetect(
   scan: (trimmedCustom: string) => string,
 ): string {
   const trimmed = customBin.trim();
-  const key = `${tool}\0${trimmed}\0${envOverride || ''}\0${process.env.PATH || ''}\0${process.env.HOME || ''}`;
+  const key = [
+    tool,
+    trimmed,
+    envOverride || '',
+    readEnvPathValue(process.env),
+    process.env.HOME || '',
+    process.env.USERPROFILE || '',
+    process.env.APPDATA || '',
+    process.env.LOCALAPPDATA || '',
+  ].join('\0');
   const now = Date.now();
   const hit = cliDetectCache.get(key);
   if (hit && hit.expiresAt > now) {
@@ -1000,18 +1015,9 @@ function cachedCliDetect(
 
 export function detectClaudeCli(customBin = ''): string {
   return cachedCliDetect('claude', customBin, process.env.CLAUDE_BIN, (trimmed) => {
-    if (trimmed && isExecutableFile(trimmed)) return trimmed;
-    if (process.env.CLAUDE_BIN && isExecutableFile(process.env.CLAUDE_BIN)) return process.env.CLAUDE_BIN;
-    const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
-    const home = process.env.HOME || '';
-    const candidates = [
-      ...pathDirs.map((d) => path.join(d, 'claude')),
-      '/opt/homebrew/bin/claude',
-      '/usr/local/bin/claude',
-      ...(home ? [path.join(home, '.local/bin/claude'), path.join(home, '.claude/local/claude')] : []),
-      ...versionManagerBinCandidates('claude'),
-    ];
-    for (const c of candidates) {
+    const explicit = resolveExplicitCliPath(trimmed) || resolveExplicitCliPath(process.env.CLAUDE_BIN);
+    if (explicit) return explicit;
+    for (const c of buildCliCandidatePaths('claude')) {
       if (c && isExecutableFile(c)) return c;
     }
     return '';
@@ -1020,25 +1026,9 @@ export function detectClaudeCli(customBin = ''): string {
 
 export function detectAgyCli(customBin = ''): string {
   return cachedCliDetect('agy', customBin, process.env.AGY_BIN, (trimmed) => {
-    if (trimmed && isExecutableFile(trimmed)) return trimmed;
-    if (process.env.AGY_BIN && isExecutableFile(process.env.AGY_BIN)) return process.env.AGY_BIN;
-    const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
-    const home = process.env.HOME || '';
-    const candidates = [
-      ...pathDirs.map((d) => path.join(d, 'agy')),
-      '/opt/homebrew/bin/agy',
-      '/usr/local/bin/agy',
-      ...(home
-        ? [
-            path.join(home, '.local/bin/agy'),
-            path.join(home, '.antigravity/bin/agy'),
-            path.join(home, '.gemini/antigravity-cli/bin/agy'),
-            path.join(home, 'bin/agy'),
-          ]
-        : []),
-      ...versionManagerBinCandidates('agy'),
-    ];
-    for (const c of candidates) {
+    const explicit = resolveExplicitCliPath(trimmed) || resolveExplicitCliPath(process.env.AGY_BIN);
+    if (explicit) return explicit;
+    for (const c of buildCliCandidatePaths('agy')) {
       if (c && isExecutableFile(c)) return c;
     }
     return '';
@@ -1183,18 +1173,9 @@ function studioAgentSettingsView(): StudioAgentSettingsView {
 
 export function detectCodexCli(customBin = ''): string {
   return cachedCliDetect('codex', customBin, process.env.CODEX_BIN, (trimmed) => {
-    if (trimmed && isExecutableFile(trimmed)) return trimmed;
-    if (process.env.CODEX_BIN && isExecutableFile(process.env.CODEX_BIN)) return process.env.CODEX_BIN;
-    const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
-    const home = process.env.HOME || '';
-    const candidates = [
-      ...pathDirs.map((d) => path.join(d, 'codex')),
-      '/opt/homebrew/bin/codex',
-      '/usr/local/bin/codex',
-      ...(home ? [path.join(home, '.local/bin/codex'), path.join(home, '.npm-global/bin/codex')] : []),
-      ...versionManagerBinCandidates('codex'),
-    ];
-    for (const c of candidates) {
+    const explicit = resolveExplicitCliPath(trimmed) || resolveExplicitCliPath(process.env.CODEX_BIN);
+    if (explicit) return explicit;
+    for (const c of buildCliCandidatePaths('codex')) {
       if (c && isExecutableFile(c)) return c;
     }
     return '';

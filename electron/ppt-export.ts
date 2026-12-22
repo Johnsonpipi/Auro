@@ -1,7 +1,7 @@
 import { execFile } from 'child_process';
 import { randomBytes } from 'crypto';
 import { existsSync, realpathSync } from 'fs';
-import { mkdir, open, rename, rm, stat } from 'fs/promises';
+import { copyFile, mkdir, open, rename, rm, stat } from 'fs/promises';
 import * as path from 'path';
 import { PresentationInfo } from './types';
 
@@ -33,26 +33,539 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-// Paths go in through `argv` rather than being spliced into the script, so quotes in file names are safe.
-function run(command: string, args: string[], timeoutMs: number, signal?: AbortSignal): Promise<string> {
+// Paths go in through `argv` (macOS) or `env` (Windows) rather than being spliced into the script, so quotes in file names are safe.
+function run(
+  command: string,
+  args: string[],
+  timeoutMs: number,
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv,
+): Promise<string> {
   if (signal?.aborted) return Promise.reject(makeAbortError(signal));
   return new Promise((resolve, reject) => {
-    execFile(command, args, { timeout: timeoutMs, ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
-      if (err) {
-        if (isAbortError(err, signal)) reject(makeAbortError(signal));
-        else reject(new Error(stderr.trim() || err.message));
-      } else {
-        resolve(stdout.trim());
-      }
-    });
+    execFile(
+      command,
+      args,
+      { timeout: timeoutMs, windowsHide: true, ...(env ? { env } : {}), ...(signal ? { signal } : {}) },
+      (err, stdout, stderr) => {
+        if (err) {
+          if (isAbortError(err, signal)) reject(makeAbortError(signal));
+          else reject(new Error(stderr.trim() || err.message));
+        } else {
+          resolve(stdout.trim());
+        }
+      },
+    );
   });
+}
+
+export const POWERSHELL_EXE = 'powershell.exe';
+export const POWERSHELL_BASE_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command'] as const;
+
+export const WIN_HAS_PPT_SCRIPT = `
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+if ($null -ne [Type]::GetTypeFromProgID('PowerPoint.Application')) {
+  [Console]::Out.Write('1')
+}
+`;
+
+export const WIN_LIST_PRESENTATIONS_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$tab = [char]9
+
+function Release-Com([object]$obj) {
+  if ($null -ne $obj -and [System.Runtime.InteropServices.Marshal]::IsComObject($obj)) {
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($obj) } catch {}
+  }
+}
+
+function Clean-Field([string]$s) {
+  if ([string]::IsNullOrEmpty($s)) { return '' }
+  return ($s -replace '[\\r\\n\\t]+', ' ').Trim()
+}
+
+$app = $null
+$presentations = $null
+$activePres = $null
+try {
+  try {
+    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
+  } catch {
+    $app = $null
+  }
+  if ($null -eq $app) { exit 0 }
+
+  $activeFull = $null
+  try {
+    $activePres = $app.ActivePresentation
+    if ($null -ne $activePres) { $activeFull = [string]$activePres.FullName }
+  } catch {
+    $activePres = $null
+  }
+
+  $rows = New-Object System.Collections.Generic.List[string]
+  $activeRows = New-Object System.Collections.Generic.List[string]
+  $presentations = $app.Presentations
+  $count = [int]$presentations.Count
+  for ($i = 1; $i -le $count; $i++) {
+    $p = $null
+    $slides = $null
+    try {
+      $p = $presentations.Item($i)
+      $name = Clean-Field ([string]$p.Name)
+      $rawFull = [string]$p.FullName
+      $fullName = Clean-Field $rawFull
+      if ([string]::IsNullOrEmpty($fullName)) { $fullName = $name }
+      $saved = if ([int]$p.Saved -eq -1) { 'true' } else { 'false' }
+      $slides = $p.Slides
+      $slideCount = [int]$slides.Count
+      $line = $name + $tab + $fullName + $tab + $saved + $tab + $slideCount
+      if ($null -ne $activeFull -and $rawFull -ieq $activeFull -and $activeRows.Count -eq 0) {
+        $activeRows.Add($line)
+      } else {
+        $rows.Add($line)
+      }
+    } finally {
+      Release-Com $slides
+      Release-Com $p
+    }
+  }
+  foreach ($r in $activeRows) { [Console]::Out.WriteLine($r) }
+  foreach ($r in $rows) { [Console]::Out.WriteLine($r) }
+} finally {
+  Release-Com $activePres
+  Release-Com $presentations
+  Release-Com $app
+}
+`;
+
+export const WIN_OPEN_PRESENTATION_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$tab = [char]9
+$targetPath = $env:AURO_PPT_FILE
+if ([string]::IsNullOrEmpty($targetPath)) { throw 'Missing AURO_PPT_FILE' }
+$normTarget = [System.IO.Path]::GetFullPath($targetPath)
+
+function Release-Com([object]$obj) {
+  if ($null -ne $obj -and [System.Runtime.InteropServices.Marshal]::IsComObject($obj)) {
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($obj) } catch {}
+  }
+}
+
+function Clean-Field([string]$s) {
+  if ([string]::IsNullOrEmpty($s)) { return '' }
+  return ($s -replace '[\\r\\n\\t]+', ' ').Trim()
+}
+
+function Same-WinPath([string]$a, [string]$b) {
+  if ([string]::IsNullOrEmpty($a) -or [string]::IsNullOrEmpty($b)) { return $false }
+  if ([System.IO.Path]::IsPathRooted($a) -and [System.IO.Path]::IsPathRooted($b)) {
+    try { return ([System.IO.Path]::GetFullPath($a) -ieq [System.IO.Path]::GetFullPath($b)) } catch {}
+  }
+  return ($a -ieq $b)
+}
+
+$app = $null
+$presentations = $null
+$pres = $null
+$slides = $null
+$wins = $null
+$win = $null
+try {
+  try {
+    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
+  } catch {
+    $app = $null
+  }
+  if ($null -eq $app) {
+    $app = New-Object -ComObject PowerPoint.Application
+  }
+  $app.Visible = -1
+  try {
+    if ([int]$app.WindowState -eq 2) { $app.WindowState = 1 }
+  } catch {}
+
+  $presentations = $app.Presentations
+  $count = [int]$presentations.Count
+  for ($i = 1; $i -le $count; $i++) {
+    $candidate = $presentations.Item($i)
+    if (Same-WinPath ([string]$candidate.FullName) $normTarget) {
+      $pres = $candidate
+      break
+    } else {
+      Release-Com $candidate
+    }
+  }
+  if ($null -eq $pres) {
+    $pres = $presentations.Open($normTarget, 0, 0, -1)
+  }
+
+  try { $app.Activate() } catch {}
+  try {
+    $wins = $pres.Windows
+    if ($wins.Count -gt 0) {
+      $win = $wins.Item(1)
+      $win.Activate()
+    }
+  } catch {}
+
+  $name = Clean-Field ([string]$pres.Name)
+  $fullName = Clean-Field ([string]$pres.FullName)
+  if ([string]::IsNullOrEmpty($fullName)) { $fullName = $normTarget }
+  $saved = if ([int]$pres.Saved -eq -1) { 'true' } else { 'false' }
+  $slides = $pres.Slides
+  $slideCount = [int]$slides.Count
+  [Console]::Out.WriteLine($name + $tab + $fullName + $tab + $saved + $tab + $slideCount)
+} finally {
+  Release-Com $win
+  Release-Com $wins
+  Release-Com $slides
+  Release-Com $pres
+  Release-Com $presentations
+  Release-Com $app
+}
+`;
+
+export const WIN_START_SLIDESHOW_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$targetPath = $env:AURO_PPT_FILE
+if ([string]::IsNullOrEmpty($targetPath)) { throw 'Missing AURO_PPT_FILE' }
+$normTarget = [System.IO.Path]::GetFullPath($targetPath)
+$wanted = 1
+if (-not [int]::TryParse($env:AURO_PPT_SLIDE, [ref]$wanted) -or $wanted -lt 1) { $wanted = 1 }
+$usePresenter = ($env:AURO_PPT_PRESENTER -eq '1')
+
+function Release-Com([object]$obj) {
+  if ($null -ne $obj -and [System.Runtime.InteropServices.Marshal]::IsComObject($obj)) {
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($obj) } catch {}
+  }
+}
+
+function Same-WinPath([string]$a, [string]$b) {
+  if ([string]::IsNullOrEmpty($a) -or [string]::IsNullOrEmpty($b)) { return $false }
+  if ([System.IO.Path]::IsPathRooted($a) -and [System.IO.Path]::IsPathRooted($b)) {
+    try { return ([System.IO.Path]::GetFullPath($a) -ieq [System.IO.Path]::GetFullPath($b)) } catch {}
+  }
+  return ($a -ieq $b)
+}
+
+$app = $null
+$presentations = $null
+$deckRef = $null
+$showWindows = $null
+$showWindow = $null
+$ss = $null
+$view = $null
+$slides = $null
+try {
+  try {
+    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
+  } catch {
+    $app = $null
+  }
+  if ($null -eq $app) {
+    $app = New-Object -ComObject PowerPoint.Application
+  }
+  $app.Visible = -1
+  try {
+    if ([int]$app.WindowState -eq 2) { $app.WindowState = 1 }
+  } catch {}
+
+  $presentations = $app.Presentations
+  $count = [int]$presentations.Count
+  for ($i = 1; $i -le $count; $i++) {
+    $candidate = $presentations.Item($i)
+    if (Same-WinPath ([string]$candidate.FullName) $normTarget) {
+      $deckRef = $candidate
+      break
+    } else {
+      Release-Com $candidate
+    }
+  }
+  if ($null -eq $deckRef) {
+    if (Test-Path -LiteralPath $normTarget) {
+      $deckRef = $presentations.Open($normTarget, 0, 0, -1)
+    } else {
+      [Console]::Out.WriteLine('missing')
+      exit 0
+    }
+  }
+
+  $showWindows = $app.SlideShowWindows
+  $swCount = [int]$showWindows.Count
+  for ($i = 1; $i -le $swCount; $i++) {
+    $w = $showWindows.Item($i)
+    $wp = $null
+    try {
+      $wp = $w.Presentation
+      if (Same-WinPath ([string]$wp.FullName) $normTarget) {
+        $showWindow = $w
+        break
+      }
+    } finally {
+      Release-Com $wp
+      if (-not [Object]::ReferenceEquals($showWindow, $w)) { Release-Com $w }
+    }
+  }
+
+  if ($null -eq $showWindow) {
+    try { $app.Activate() } catch {}
+    $ss = $deckRef.SlideShowSettings
+    $wasSaved = [int]$deckRef.Saved
+    $hadPresenter = $null
+    $changedPresenter = $false
+    if ($usePresenter) {
+      try {
+        $hadPresenter = $ss.ShowPresenterView
+        $ss.ShowPresenterView = -1
+        $changedPresenter = $true
+      } catch {}
+    }
+    try {
+      $showWindow = $ss.Run()
+    } finally {
+      if ($changedPresenter) {
+        try { $ss.ShowPresenterView = $hadPresenter } catch {}
+      }
+      if ($wasSaved -eq -1) {
+        try { $deckRef.Saved = -1 } catch {}
+      }
+    }
+    if ($null -eq $showWindow) {
+      for ($attempt = 0; $attempt -lt 40 -and $null -eq $showWindow; $attempt++) {
+        $swCount = [int]$showWindows.Count
+        for ($i = 1; $i -le $swCount; $i++) {
+          $w = $showWindows.Item($i)
+          $wp = $null
+          try {
+            $wp = $w.Presentation
+            if (Same-WinPath ([string]$wp.FullName) $normTarget) {
+              $showWindow = $w
+              break
+            }
+          } finally {
+            Release-Com $wp
+            if (-not [Object]::ReferenceEquals($showWindow, $w)) { Release-Com $w }
+          }
+        }
+        if ($null -eq $showWindow) { Start-Sleep -Milliseconds 50 }
+      }
+    }
+    if ($null -eq $showWindow) {
+      [Console]::Out.WriteLine('noshow')
+      exit 0
+    }
+  }
+
+  try { $showWindow.Activate() } catch {}
+  $slides = $deckRef.Slides
+  $totalSlides = [int]$slides.Count
+  if ($totalSlides -gt 0 -and $wanted -gt $totalSlides) { $wanted = $totalSlides }
+
+  for ($attempt = 0; $attempt -lt 20; $attempt++) {
+    try {
+      $view = $showWindow.View
+      if ($null -ne $view) { break }
+    } catch {}
+    Start-Sleep -Milliseconds 50
+  }
+  if ($null -eq $view) {
+    [Console]::Out.WriteLine('noshow')
+    exit 0
+  }
+  $view.GotoSlide($wanted)
+  [Console]::Out.WriteLine('ok')
+} finally {
+  Release-Com $slides
+  Release-Com $view
+  Release-Com $ss
+  Release-Com $showWindow
+  Release-Com $showWindows
+  Release-Com $deckRef
+  Release-Com $presentations
+  Release-Com $app
+}
+`;
+
+export const WIN_EXPORT_PDF_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$srcPath = $env:AURO_PPT_SOURCE
+$outPath = $env:AURO_PPT_OUT
+if ([string]::IsNullOrEmpty($srcPath) -or [string]::IsNullOrEmpty($outPath)) {
+  throw 'Missing AURO_PPT_SOURCE or AURO_PPT_OUT'
+}
+$normSrc = [System.IO.Path]::GetFullPath($srcPath)
+$normOut = [System.IO.Path]::GetFullPath($outPath)
+
+function Release-Com([object]$obj) {
+  if ($null -ne $obj -and [System.Runtime.InteropServices.Marshal]::IsComObject($obj)) {
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($obj) } catch {}
+  }
+}
+
+function Same-WinPath([string]$a, [string]$b) {
+  if ([string]::IsNullOrEmpty($a) -or [string]::IsNullOrEmpty($b)) { return $false }
+  if ([System.IO.Path]::IsPathRooted($a) -and [System.IO.Path]::IsPathRooted($b)) {
+    try { return ([System.IO.Path]::GetFullPath($a) -ieq [System.IO.Path]::GetFullPath($b)) } catch {}
+  }
+  return ($a -ieq $b)
+}
+
+$app = $null
+$presentations = $null
+$pres = $null
+$createdApp = $false
+$openedByUs = $false
+
+try {
+  try {
+    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
+  } catch {
+    $app = $null
+  }
+  if ($null -eq $app) {
+    if (-not (Test-Path -LiteralPath $normSrc)) {
+      [Console]::Out.WriteLine('missing')
+      exit 0
+    }
+    $app = New-Object -ComObject PowerPoint.Application
+    $createdApp = $true
+  }
+
+  $presentations = $app.Presentations
+  $count = [int]$presentations.Count
+  for ($i = 1; $i -le $count; $i++) {
+    $candidate = $presentations.Item($i)
+    if (Same-WinPath ([string]$candidate.FullName) $normSrc) {
+      $pres = $candidate
+      break
+    } else {
+      Release-Com $candidate
+    }
+  }
+
+  if ($null -eq $pres) {
+    if (-not (Test-Path -LiteralPath $normSrc)) {
+      [Console]::Out.WriteLine('missing')
+      exit 0
+    }
+    try {
+      $pres = $presentations.Open($normSrc, -1, 0, 0)
+    } catch {
+      $app.Visible = -1
+      $pres = $presentations.Open($normSrc, -1, 0, -1)
+    }
+    $openedByUs = $true
+  }
+
+  $wasSaved = [int]$pres.Saved
+  $pres.SaveAs($normOut, 32)
+  if (-not $openedByUs -and $wasSaved -eq -1) {
+    try { $pres.Saved = -1 } catch {}
+  }
+  [Console]::Out.WriteLine('ok')
+} finally {
+  if ($openedByUs -and $null -ne $pres) {
+    try { $pres.Close() } catch {}
+  }
+  Release-Com $pres
+  if ($createdApp -and $null -ne $app) {
+    $remaining = 0
+    try { $remaining = [int]$presentations.Count } catch {}
+    if ($remaining -eq 0) {
+      try { $app.Quit() } catch {}
+    }
+  }
+  Release-Com $presentations
+  Release-Com $app
+}
+`;
+
+export interface PowerShellInvocation {
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+}
+
+export function buildPowerShellInvocation(
+  script: string,
+  extraEnv?: Record<string, string>,
+): PowerShellInvocation {
+  return {
+    command: POWERSHELL_EXE,
+    args: [...POWERSHELL_BASE_ARGS, script],
+    env: extraEnv ? { ...process.env, ...extraEnv } : { ...process.env },
+  };
+}
+
+export function buildWinOpenPresentationInvocation(file: string): PowerShellInvocation {
+  return buildPowerShellInvocation(WIN_OPEN_PRESENTATION_SCRIPT, {
+    AURO_PPT_FILE: path.win32.resolve(file),
+  });
+}
+
+export function buildWinStartSlideShowInvocation(file: string, slide = 1, presenter = false): PowerShellInvocation {
+  return buildPowerShellInvocation(WIN_START_SLIDESHOW_SCRIPT, {
+    AURO_PPT_FILE: path.win32.resolve(file),
+    AURO_PPT_SLIDE: String(Math.max(1, Math.round(slide))),
+    AURO_PPT_PRESENTER: presenter ? '1' : '0',
+  });
+}
+
+export function buildWinExportPdfInvocation(source: string, stagedPdfPath: string): PowerShellInvocation {
+  return buildPowerShellInvocation(WIN_EXPORT_PDF_SCRIPT, {
+    AURO_PPT_SOURCE: path.win32.resolve(source),
+    AURO_PPT_OUT: path.win32.resolve(stagedPdfPath),
+  });
+}
+
+function runPowerShell(invocation: PowerShellInvocation, timeoutMs: number, signal?: AbortSignal): Promise<string> {
+  return run(invocation.command, invocation.args, timeoutMs, signal, invocation.env);
+}
+
+export function parsePresentationsOutput(out: string): PresentationInfo[] {
+  if (!out) return [];
+  return out
+    .split(/\r?\n/)
+    .filter((row) => row.length > 0)
+    .map((row) => {
+      const [name, fullName, saved, slideCount] = row.split('\t');
+      return { name, path: fullName || name, saved: saved === 'true', slideCount: Number(slideCount) || 0 };
+    });
 }
 
 let cachedPptCheck: { at: number; ok: boolean } | null = null;
 
-// Checks Launch Services before compiling `tell application "Microsoft PowerPoint"`, which would otherwise
-// pop up macOS's "Where is Microsoft PowerPoint?" dialog on Macs that only present PDFs.
+function hasKnownWindowsPowerPointBinary(): boolean {
+  const roots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean) as string[];
+  const subpaths = [
+    ['Microsoft Office', 'root', 'Office16', 'POWERPNT.EXE'],
+    ['Microsoft Office', 'Office16', 'POWERPNT.EXE'],
+    ['Microsoft Office', 'Office15', 'POWERPNT.EXE'],
+  ];
+  for (const root of roots) {
+    for (const parts of subpaths) {
+      if (existsSync(path.win32.join(root, ...parts))) return true;
+    }
+  }
+  return false;
+}
+
+// Checks Launch Services (macOS) or COM ProgID (Windows) before invoking PowerPoint automation.
+// On macOS this avoids popping up "Where is Microsoft PowerPoint?" on Macs that only present PDFs.
 export async function hasPowerPoint(): Promise<boolean> {
+  if (process.platform === 'win32') {
+    if (hasKnownWindowsPowerPointBinary()) return true;
+    if (cachedPptCheck && Date.now() - cachedPptCheck.at < 60_000) return cachedPptCheck.ok;
+    const out = await runPowerShell(buildPowerShellInvocation(WIN_HAS_PPT_SCRIPT), 5_000).catch(() => '');
+    const ok = out === '1';
+    cachedPptCheck = { at: Date.now(), ok };
+    return ok;
+  }
   if (existsSync('/Applications/Microsoft PowerPoint.app')) return true;
   if (cachedPptCheck && Date.now() - cachedPptCheck.at < 60_000) return cachedPptCheck.ok;
   const out = await run(
@@ -77,6 +590,10 @@ const runAppleScript = (script: string, args: string[], timeoutMs: number, signa
 // Variable names avoid PowerPoint's dictionary words (`rows`, `out`…), which break the script.
 export async function listPresentations(): Promise<PresentationInfo[]> {
   if (!(await hasPowerPoint())) return [];
+  if (process.platform === 'win32') {
+    const out = await runPowerShell(buildPowerShellInvocation(WIN_LIST_PRESENTATIONS_SCRIPT), 10_000);
+    return parsePresentationsOutput(out);
+  }
   const out = await runAppleScript(
     `if application "Microsoft PowerPoint" is not running then return ""
 tell application "Microsoft PowerPoint"
@@ -91,14 +608,11 @@ end tell`,
     [],
     10_000,
   );
-  if (!out) return [];
-  return out.split('\n').map((row) => {
-    const [name, fullName, saved, slideCount] = row.split('\t');
-    return { name, path: fullName, saved: saved === 'true', slideCount: Number(slideCount) || 0 };
-  });
+  return parsePresentationsOutput(out);
 }
 
-// `open -a` goes through Launch Services, which also grants sandboxed PowerPoint access to the file.
+// `open -a` goes through Launch Services on macOS (granting sandboxed PowerPoint access to the file);
+// on Windows we open directly via PowerPoint COM automation and bring the window to front.
 export async function openInPowerPoint(file: string): Promise<PresentationInfo> {
   if (typeof file !== 'string' || !path.isAbsolute(file) || !/\.pptx?$/i.test(file)) {
     throw new Error('只能用 Microsoft PowerPoint 打开本地 .pptx 或 .ppt 文件');
@@ -109,6 +623,16 @@ export async function openInPowerPoint(file: string): Promise<PresentationInfo> 
   }
   if (!(await hasPowerPoint())) {
     throw new Error('未检测到 Microsoft PowerPoint；你可以将演示文稿导出为 PDF 后直接在本应用内打开和全屏放映');
+  }
+  if (process.platform === 'win32') {
+    const out = await runPowerShell(buildWinOpenPresentationInvocation(file), 60_000).catch((err) => {
+      throw new Error(`PowerPoint 没能打开这个文件：${err instanceof Error ? err.message : String(err)}`);
+    });
+    const parsed = parsePresentationsOutput(out)[0];
+    if (parsed) return parsed;
+    const found = (await listPresentations().catch(() => [])).find((p) => samePath(p.path, file));
+    if (found) return found;
+    throw new Error('PowerPoint 没能打开这个文件，请在 PowerPoint 里手动打开后再试');
   }
   // `--` terminates option parsing so file paths beginning with `-` can never inject flags into `open(1)`.
   await run('open', ['-a', 'Microsoft PowerPoint', '--', file], 15_000);
@@ -130,6 +654,14 @@ export async function openInPowerPoint(file: string): Promise<PresentationInfo> 
 export async function startSlideShow(file: string, slide = 1, presenter = false): Promise<void> {
   const info = (await findPresentation(file).catch(() => null)) ?? (await openInPowerPoint(file));
   const pptFilePath = info.path || file;
+  if (process.platform === 'win32') {
+    const out = await runPowerShell(buildWinStartSlideShowInvocation(pptFilePath, slide, presenter), 60_000).catch((err) => {
+      throw new Error(`PowerPoint 没能开始放映：${err instanceof Error ? err.message : String(err)}`);
+    });
+    if (out === 'noshow') throw new Error('PowerPoint 没有开始放映，再试一次');
+    if (out !== 'ok') throw new Error('在 PowerPoint 里找不到这份演示文稿，可能已经被关掉了');
+    return;
+  }
   const out = await runAppleScript(
     `on run argv
   set filePath to (item 1 of argv)
@@ -232,8 +764,14 @@ export async function exportPresentationPdf(
   await mkdir(stagingDir, { recursive: true });
   await rm(staged, { force: true });
   try {
-    const out = await runAppleScript(
-      `on run argv
+    const out =
+      process.platform === 'win32'
+        ? await runPowerShell(buildWinExportPdfInvocation(source, staged), 620_000, signal).catch((err) => {
+            if (isAbortError(err, signal)) throw makeAbortError(signal);
+            throw new Error(`PowerPoint 导出画面失败：${err instanceof Error ? err.message : String(err)}`);
+          })
+        : await runAppleScript(
+            `on run argv
   tell application "Microsoft PowerPoint"
     repeat with i from 1 to (count of presentations)
       if (full name of presentation i) is (item 1 of argv) then
@@ -246,20 +784,24 @@ export async function exportPresentationPdf(
   end tell
   return ""
 end run`,
-      [source, staged],
-      620_000,
-      signal,
-    ).catch((err) => {
-      if (isAbortError(err, signal)) throw makeAbortError(signal);
-      if (/-1712/.test(err.message)) throw new Error('PowerPoint 导出画面超过 10 分钟还没完成，可能卡住了。请检查 PowerPoint 有没有弹出对话框，然后再试');
-      throw new Error(`PowerPoint 导出画面失败：${err.message.replace(/^\d+:\d+: execution error: /, '')}`);
-    });
+            [source, staged],
+            620_000,
+            signal,
+          ).catch((err) => {
+            if (isAbortError(err, signal)) throw makeAbortError(signal);
+            if (/-1712/.test(err.message)) throw new Error('PowerPoint 导出画面超过 10 分钟还没完成，可能卡住了。请检查 PowerPoint 有没有弹出对话框，然后再试');
+            throw new Error(`PowerPoint 导出画面失败：${err.message.replace(/^\d+:\d+: execution error: /, '')}`);
+          });
     if (signal?.aborted) throw makeAbortError(signal);
     if (out !== 'ok') throw new Error('导出画面时在 PowerPoint 里找不到这份演示文稿，可能已经被关掉了');
     await waitForFinishedFile(staged, signal);
     if (signal?.aborted) throw makeAbortError(signal);
     await mkdir(path.dirname(targetPath), { recursive: true });
-    await rename(staged, targetPath);
+    await rename(staged, targetPath).catch(async (err: NodeJS.ErrnoException) => {
+      if (err?.code !== 'EXDEV') throw err;
+      await copyFile(staged, targetPath);
+      await rm(staged, { force: true });
+    });
   } catch (err) {
     await rm(staged, { force: true }).catch(() => {});
     throw err;
@@ -301,14 +843,25 @@ export async function waitForFinishedFile(file: string, signal?: AbortSignal) {
 }
 
 // PowerPoint may report a path through a symlink (/tmp rather than /private/tmp), and file names can
-// come back in a different Unicode normal form.
-export function samePath(a: string, b: string) {
-  const canonical = (p: string) => {
-    try {
-      return realpathSync(p).normalize('NFC');
-    } catch {
-      return path.resolve(p).normalize('NFC');
+// come back in a different Unicode normal form. On Windows, paths are matched case-insensitively.
+export function normalizePathForCompare(p: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') {
+    if (process.platform === 'win32') {
+      try {
+        return realpathSync(p).normalize('NFC').toLowerCase();
+      } catch {
+        return path.win32.resolve(p).normalize('NFC').toLowerCase();
+      }
     }
-  };
-  return canonical(a) === canonical(b);
+    return path.win32.resolve(p).normalize('NFC').toLowerCase();
+  }
+  try {
+    return realpathSync(p).normalize('NFC');
+  } catch {
+    return path.resolve(p).normalize('NFC');
+  }
+}
+
+export function samePath(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  return normalizePathForCompare(a, platform) === normalizePathForCompare(b, platform);
 }

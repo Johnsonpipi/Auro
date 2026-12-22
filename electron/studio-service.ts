@@ -8,7 +8,7 @@ import { BRIEF_EXTENSIONS, readBriefFile } from './brief-reader';
 import { runPool } from './card-generator';
 import { deckTitle, isLegacyPptPath } from './deck-match';
 import { carryTiming, makeDeckSlideId } from './deck-sync';
-import { deckDir, deckIdFor, loadDeck, saveDeck } from './deck-store';
+import { deckDir, deckIdFor, loadDeck, saveDeck, serializeDeckWrite } from './deck-store';
 import {
   captureDeckContactSheetJpeg,
   captureHtmlDesignSourceScreenshot,
@@ -310,6 +310,8 @@ export interface StudioServiceOptions {
   deckScriptsGenerator?: typeof generateStudioDeckScripts;
   pdfExporter?: typeof exportStudioDeckPdf;
   scaffoldEnsurer?: typeof ensureDeckScaffold;
+  deckSaver?: typeof saveDeck;
+  projectSaver?: typeof saveStudioProject;
 }
 
 const STUDIO_VIDEO_EXTS = new Set(['.mp4', '.m4v', '.webm', '.mov']);
@@ -529,6 +531,8 @@ export class StudioService extends EventEmitter {
   private readonly deckScriptsGenerator: typeof generateStudioDeckScripts;
   private readonly pdfExporter: typeof exportStudioDeckPdf;
   private readonly scaffoldEnsurer: typeof ensureDeckScaffold;
+  private readonly deckSaver: typeof saveDeck;
+  private readonly projectSaver: typeof saveStudioProject;
   private wiki: WikiService | null = null;
 
   constructor(opts?: StudioServiceOptions) {
@@ -539,6 +543,8 @@ export class StudioService extends EventEmitter {
     this.deckScriptsGenerator = opts?.deckScriptsGenerator ?? generateStudioDeckScripts;
     this.pdfExporter = opts?.pdfExporter ?? exportStudioDeckPdf;
     this.scaffoldEnsurer = opts?.scaffoldEnsurer ?? ensureDeckScaffold;
+    this.deckSaver = opts?.deckSaver ?? saveDeck;
+    this.projectSaver = opts?.projectSaver ?? saveStudioProject;
   }
 
   setWikiService(wiki: WikiService) {
@@ -6621,6 +6627,7 @@ export class StudioService extends EventEmitter {
       const liveSidecarPath = path.join(liveDeckDir, '.image-slots.state.json');
       const deckId = project.linkedDeckId || deckIdFor(htmlPath);
       const dir = deckDir(deckId);
+      const hadDirBefore = existsSync(dir);
       await mkdir(dir, { recursive: true });
       const pdfPath = path.join(dir, 'slides.pdf');
       const syncedStageDir = path.join(dir, 'synced-stage');
@@ -6666,13 +6673,9 @@ export class StudioService extends EventEmitter {
         total: 1,
       });
 
-      if (!canReusePdf) {
-        await this.ensureLiveDeckHtmlSynced(project, expectedDeckHtml);
-        await this.pdfExporter(project.id, pdfPath);
-      }
-      // Snapshot the synced HTML + image-slot sidecar + referenced local media into the deck folder
-      // so Prep Stage playback is strictly self-contained and bound to the synced version even if
-      // Studio is later edited or the original Studio project is moved/trashed.
+      // Snapshot the synced HTML + image-slot sidecar + referenced local media into a staged folder
+      // and stage the PDF before swapping into place, so a disk/write failure never leaves slides.pdf /
+      // synced-stage out of sync with deck.json scripts.
       const liveSidecarRaw = await readFile(liveSidecarPath, 'utf8').catch(() => '{}');
       let needsSnapshot = !canReusePdf || !existsSync(syncedHtmlPath) || !existsSync(syncedSidecarPath);
       let referencedMedia: string[] | null = null;
@@ -6687,112 +6690,221 @@ export class StudioService extends EventEmitter {
           needsSnapshot = true;
         }
       }
-      if (needsSnapshot) {
-        await this.ensureLiveDeckHtmlSynced(project, expectedDeckHtml);
-        const mediaToSnapshot =
-          referencedMedia ??
-          (await collectExistingDeckMediaPaths(
-            liveDeckDir,
-            expectedDeckHtml,
-            liveSidecarRaw,
-            [project.outline?.logoAsset],
-          ));
-        await snapshotSyncedStage({
-          deckRoot: liveDeckDir,
-          syncedStageDir,
-          htmlPath,
-          sidecarRaw: liveSidecarRaw,
-          mediaRelPaths: mediaToSnapshot,
+
+      const txToken = `${process.pid}-${randomUUID().slice(0, 8)}`;
+      const stagedPdfPath = path.join(dir, `slides.${txToken}.tmp.pdf`);
+      const stagedStageDir = path.join(dir, `synced-stage.${txToken}.tmp`);
+      const backupPdfPath = path.join(dir, `slides.${txToken}.bak.pdf`);
+      const backupStageDir = path.join(dir, `synced-stage.${txToken}.bak`);
+
+      let swappedPdf = false;
+      let backedUpPdf = false;
+      let swappedStage = false;
+      let backedUpStage = false;
+      let deckSaved = false;
+      const prevLinkedDeckId = project.linkedDeckId;
+      const prevLastSyncedFingerprints = project.lastSyncedFingerprints;
+      const prevSlideSnapshots: Array<{
+        slide: StudioSlide;
+        cards: SlideCards | undefined;
+        cardsEdited: boolean | undefined;
+        cardsHtmlHash: string | undefined;
+        cardsStale: boolean | undefined;
+      }> = [];
+
+      try {
+        if (!canReusePdf) {
+          await this.ensureLiveDeckHtmlSynced(project, expectedDeckHtml);
+          await this.pdfExporter(project.id, stagedPdfPath);
+        }
+        if (needsSnapshot) {
+          await this.ensureLiveDeckHtmlSynced(project, expectedDeckHtml);
+          const mediaToSnapshot =
+            referencedMedia ??
+            (await collectExistingDeckMediaPaths(
+              liveDeckDir,
+              expectedDeckHtml,
+              liveSidecarRaw,
+              [project.outline?.logoAsset],
+            ));
+          await snapshotSyncedStage({
+            deckRoot: liveDeckDir,
+            syncedStageDir: stagedStageDir,
+            htmlPath,
+            sidecarRaw: liveSidecarRaw,
+            mediaRelPaths: mediaToSnapshot,
+          });
+        }
+
+        const pdfStat = await stat(canReusePdf ? pdfPath : stagedPdfPath).catch(() => null);
+
+        const newFingerprints: Record<string, string> = {};
+        const findPrepSlide = prepSlideFinder(prevDeck);
+        const usedSlideIds = new Set<string>();
+        const preservedSlideIds = project.slides.map((s, idx) => {
+          const prevSlide = findPrepSlide(s.id, idx);
+          const prevId = typeof prevSlide?.id === 'string' ? prevSlide.id.trim() : '';
+          if (prevId && !usedSlideIds.has(prevId)) {
+            usedSlideIds.add(prevId);
+            return prevId;
+          }
+          return '';
         });
-      }
-      const pdfStat = await stat(pdfPath).catch(() => null);
+        const preservedCardUpdates: Array<{ slide: StudioSlide; cards: SlideCards }> = [];
+        const slides: DeckSlide[] = project.slides.map((s, idx) => {
+          const plain = extractSlidePlainText(s.sectionHtml);
+          const prevSlide = findPrepSlide(s.id, idx);
+          const slideId = preservedSlideIds[idx] || makeDeckSlideId(undefined, usedSlideIds);
+          usedSlideIds.add(slideId);
+          const preserveHandEdit = Boolean(keepEditedCards && prevSlide?.edited && prevSlide.cards);
+          const cards = preserveHandEdit ? prevSlide!.cards : s.cards;
+          if (preserveHandEdit && prevSlide?.cards) {
+            preservedCardUpdates.push({
+              slide: s,
+              cards: JSON.parse(JSON.stringify(prevSlide.cards)) as SlideCards,
+            });
+          }
+          newFingerprints[s.id] = packSyncFingerprint(slideHtmlHash(s.sectionHtml), slideCardsHash(cards));
 
-      const newFingerprints: Record<string, string> = {};
-      const findPrepSlide = prepSlideFinder(prevDeck);
-      const usedSlideIds = new Set<string>();
-      const preservedSlideIds = project.slides.map((s, idx) => {
-        const prevSlide = findPrepSlide(s.id, idx);
-        const prevId = typeof prevSlide?.id === 'string' ? prevSlide.id.trim() : '';
-        if (prevId && !usedSlideIds.has(prevId)) {
-          usedSlideIds.add(prevId);
-          return prevId;
-        }
-        return '';
-      });
-      const slides: DeckSlide[] = project.slides.map((s, idx) => {
-        const plain = extractSlidePlainText(s.sectionHtml);
-        const prevSlide = findPrepSlide(s.id, idx);
-        const slideId = preservedSlideIds[idx] || makeDeckSlideId(undefined, usedSlideIds);
-        usedSlideIds.add(slideId);
-        const preserveHandEdit = Boolean(keepEditedCards && prevSlide?.edited && prevSlide.cards);
-        const cards = preserveHandEdit ? prevSlide!.cards : s.cards;
-        if (preserveHandEdit && prevSlide?.cards) {
-          // Keep Studio in sync with the preserved Prep hand-edit too (single source of truth)
-          s.cards = JSON.parse(JSON.stringify(prevSlide.cards)) as SlideCards;
-          s.cardsEdited = true;
-          stampSlideCardsAligned(s);
-        }
-        newFingerprints[s.id] = packSyncFingerprint(slideHtmlHash(s.sectionHtml), slideCardsHash(cards));
+          return {
+            id: slideId,
+            index: idx + 1,
+            hidden: Boolean(s.skip),
+            title: s.title || plain.title,
+            text: plain.text,
+            notes: s.conclusion ? `本页核心结论：${s.conclusion}` : '',
+            status: cards ? 'done' : 'pending',
+            cards,
+            edited: preserveHandEdit || Boolean(s.cardsEdited),
+            trim: prevSlide?.trim,
+          };
+        });
 
-        return {
-          id: slideId,
-          index: idx + 1,
-          hidden: Boolean(s.skip),
-          title: s.title || plain.title,
-          text: plain.text,
-          notes: s.conclusion ? `本页核心结论：${s.conclusion}` : '',
-          status: cards ? 'done' : 'pending',
-          cards,
-          edited: preserveHandEdit || Boolean(s.cardsEdited),
-          trim: prevSlide?.trim,
+        const timing = buildStudioTiming(project, slides, prevDeck);
+
+        // Merge Studio positioning & safety boundaries into DeckBrief so Live Q&A Coach enforces them automatically
+        const boundaryNote =
+          project.outline?.boundaries && project.outline.boundaries.length > 0
+            ? `【方案定位】${project.outline.positioning}\n【安全与责任边界】${project.outline.boundaries.join('；')}`
+            : project.outline?.positioning || '';
+        const mergedBrief: DeckBrief = {
+          background: [project.brief.background.trim(), boundaryNote].filter(Boolean).join('\n'),
+          notes: project.brief.notes,
+          files: project.brief.files,
         };
-      });
 
-      const timing = buildStudioTiming(project, slides, prevDeck);
+        const moveTo = studioSlideRenumbering(prevDeck, project.slides);
+        const renumbered = moveTo
+          ? [...(prevDeck?.renumbered ?? []), { at: Date.now(), to: moveTo }]
+          : prevDeck?.renumbered;
 
-      // Merge Studio positioning & safety boundaries into DeckBrief so Live Q&A Coach enforces them automatically
-      const boundaryNote =
-        project.outline?.boundaries && project.outline.boundaries.length > 0
-          ? `【方案定位】${project.outline.positioning}\n【安全与责任边界】${project.outline.boundaries.join('；')}`
-          : project.outline?.positioning || '';
-      const mergedBrief: DeckBrief = {
-        background: [project.brief.background.trim(), boundaryNote].filter(Boolean).join('\n'),
-        notes: project.brief.notes,
-        files: project.brief.files,
-      };
+        const deck: Deck = {
+          id: deckId,
+          name: `${project.title}.pdf`,
+          sourcePath: pdfPath,
+          model: activeCardModel(),
+          updatedAt: new Date().toISOString(),
+          ...(prevDeck?.stateRevision ? { stateRevision: prevDeck.stateRevision } : {}),
+          pdfExportedAt: pdfStat?.mtimeMs ?? Date.now(),
+          slides,
+          timing,
+          brief: mergedBrief,
+          ...(project.wikiId ? { wikiId: project.wikiId } : prevDeck?.wikiId ? { wikiId: prevDeck.wikiId } : {}),
+          ...(renumbered?.length ? { renumbered } : {}),
+          studio: {
+            studioId: project.id,
+            htmlPath,
+            syncedAt: new Date().toISOString(),
+            slideIds: project.slides.map((s) => s.id),
+            sidecarHash,
+            htmlHash: nextDeckHtmlHash,
+          },
+        };
 
-      const moveTo = studioSlideRenumbering(prevDeck, project.slides);
-      const renumbered = moveTo
-        ? [...(prevDeck?.renumbered ?? []), { at: Date.now(), to: moveTo }]
-        : prevDeck?.renumbered;
+        // Two-phase commit: back up live files, swap staged visuals, then persist deck + project.
+        if (!canReusePdf) {
+          if (existsSync(pdfPath)) {
+            await rename(pdfPath, backupPdfPath);
+            backedUpPdf = true;
+          }
+          await rename(stagedPdfPath, pdfPath);
+          swappedPdf = true;
+        }
+        if (needsSnapshot) {
+          if (existsSync(syncedStageDir)) {
+            await rename(syncedStageDir, backupStageDir);
+            backedUpStage = true;
+          }
+          await rename(stagedStageDir, syncedStageDir);
+          swappedStage = true;
+        }
 
-      const deck: Deck = {
-        id: deckId,
-        name: `${project.title}.pdf`,
-        sourcePath: pdfPath,
-        model: activeCardModel(),
-        updatedAt: new Date().toISOString(),
-        ...(prevDeck?.stateRevision ? { stateRevision: prevDeck.stateRevision } : {}),
-        pdfExportedAt: pdfStat?.mtimeMs ?? Date.now(),
-        slides,
-        timing,
-        brief: mergedBrief,
-        ...(project.wikiId ? { wikiId: project.wikiId } : prevDeck?.wikiId ? { wikiId: prevDeck.wikiId } : {}),
-        ...(renumbered?.length ? { renumbered } : {}),
-        studio: {
-          studioId: project.id,
-          htmlPath,
-          syncedAt: new Date().toISOString(),
-          slideIds: project.slides.map((s) => s.id),
-          sidecarHash,
-          htmlHash: nextDeckHtmlHash,
-        },
-      };
+        await this.deckSaver(deck);
+        deckSaved = true;
 
-      await saveDeck(deck);
-      project.linkedDeckId = deckId;
-      project.lastSyncedFingerprints = newFingerprints;
-      await saveStudioProject(project);
+        // Keep Studio in sync with preserved Prep hand-edits after deck commit succeeds
+        for (const upd of preservedCardUpdates) {
+          prevSlideSnapshots.push({
+            slide: upd.slide,
+            cards: upd.slide.cards,
+            cardsEdited: upd.slide.cardsEdited,
+            cardsHtmlHash: upd.slide.cardsHtmlHash,
+            cardsStale: upd.slide.cardsStale,
+          });
+          upd.slide.cards = upd.cards;
+          upd.slide.cardsEdited = true;
+          stampSlideCardsAligned(upd.slide);
+        }
+        project.linkedDeckId = deckId;
+        project.lastSyncedFingerprints = newFingerprints;
+        await this.projectSaver(project);
+
+        if (backedUpPdf) await rm(backupPdfPath, { force: true }).catch(() => {});
+        if (backedUpStage) await rm(backupStageDir, { recursive: true, force: true }).catch(() => {});
+      } catch (err) {
+        for (const snap of prevSlideSnapshots) {
+          snap.slide.cards = snap.cards;
+          snap.slide.cardsEdited = snap.cardsEdited;
+          snap.slide.cardsHtmlHash = snap.cardsHtmlHash;
+          snap.slide.cardsStale = snap.cardsStale;
+        }
+        project.linkedDeckId = prevLinkedDeckId;
+        project.lastSyncedFingerprints = prevLastSyncedFingerprints;
+        if (deckSaved && prevDeck) {
+          await saveDeck(prevDeck).catch(() => {});
+        } else if (deckSaved && !prevDeck) {
+          await serializeDeckWrite(deckId, async () => {
+            await rm(path.join(dir, 'deck.json'), { force: true });
+          }).catch(() => {});
+        }
+        if (swappedStage) {
+          await rm(syncedStageDir, { recursive: true, force: true }).catch(() => {});
+          if (backedUpStage) {
+            await rename(backupStageDir, syncedStageDir).catch(() => {});
+          }
+        } else if (backedUpStage && !existsSync(syncedStageDir)) {
+          await rename(backupStageDir, syncedStageDir).catch(() => {});
+        }
+        if (swappedPdf) {
+          await rm(pdfPath, { force: true }).catch(() => {});
+          if (backedUpPdf) {
+            await rename(backupPdfPath, pdfPath).catch(() => {});
+          }
+        } else if (backedUpPdf && !existsSync(pdfPath)) {
+          await rename(backupPdfPath, pdfPath).catch(() => {});
+        }
+        await rm(stagedPdfPath, { force: true }).catch(() => {});
+        await rm(stagedStageDir, { recursive: true, force: true }).catch(() => {});
+        if (!prevDeck && !hadDirBefore) {
+          await serializeDeckWrite(deckId, async () => {
+            const entries = await readdir(dir).catch(() => null);
+            if (entries && entries.length === 0) {
+              await rm(dir, { recursive: true, force: true });
+            }
+          }).catch(() => {});
+        }
+        throw err;
+      }
       this.notify(
         'success',
         canReusePdf

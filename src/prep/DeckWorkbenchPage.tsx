@@ -89,6 +89,7 @@ import type {
 } from '../../electron/types';
 import { api } from '../api';
 import { copyTextToClipboard } from '../shared/clipboard';
+import { formatShortcutLabel } from '../shared/platform';
 import { BriefDialog, briefSummaryText, hasBrief } from './Brief';
 import { SlideImage, useSlidesPdf } from './pdf';
 import { ProjectIcon } from './projects/ProjectIcon';
@@ -1466,7 +1467,7 @@ export const DeckWorkbenchPage = memo(
           <div key="count" className="desk__notice" role="status">
             <RiInformationLine size={14} className="desk__notice-ico" />
             <span className="desk__notice-text">
-              PowerPoint 里现在是 {open.slideCount} 页，工作台里是 {deck.slides.length} 页。在 PowerPoint 里保存（⌘S）后即可同步。
+              PowerPoint 里现在是 {open.slideCount} 页，工作台里是 {deck.slides.length} 页。在 PowerPoint 里保存（{formatShortcutLabel('⌘S')}）后即可同步。
             </span>
           </div>,
         );
@@ -1761,7 +1762,7 @@ export const DeckWorkbenchPage = memo(
             )}
 
             <Space.Compact size="small">
-              <Tooltip title="从第 1 页开始应用内全屏放映 · ⇧⌘↩">
+              <Tooltip title={`从第 1 页开始应用内全屏放映 · ${formatShortcutLabel('⇧⌘↩')}`}>
                 <Button
                   type="primary"
                   icon={<RiPlayFill size={14} />}
@@ -1779,11 +1780,11 @@ export const DeckWorkbenchPage = memo(
                 placement="bottomRight"
                 menu={{
                   items: [
-                    { key: 'start', label: '从第 1 页应用内放映', extra: '⇧⌘↩' },
+                    { key: 'start', label: '从第 1 页应用内放映', extra: formatShortcutLabel('⇧⌘↩') },
                     {
                       key: 'current',
                       label: `从当前页（P${selected.index}）应用内放映`,
-                      extra: '⌘↩',
+                      extra: formatShortcutLabel('⌘↩'),
                     },
                     ...(!isPdf
                       ? [

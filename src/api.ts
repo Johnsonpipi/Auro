@@ -77,6 +77,7 @@ import type {
 
 // Typed view of what electron/preload.ts exposes on window.api.
 interface Api {
+  platform?: 'darwin' | 'win32' | 'linux' | string;
   onHudStatus(callback: (status: HudStatus) => void): () => void;
   onHudScroll(callback: (deltaPx: number) => void): () => void;
   onHudBeat(callback: (delta: number) => void): () => void;
@@ -147,6 +148,17 @@ interface Api {
   getLiveState(): Promise<LiveState>;
   onWindowFullscreen?(callback: (fullscreen: boolean) => void): () => void;
   getWindowFullscreen?(): Promise<boolean>;
+  onWindowMaximized?(callback: (maximized: boolean) => void): () => void;
+  getWindowMaximized?(): Promise<boolean>;
+  minimizeWindow?(): Promise<void>;
+  toggleMaximizeWindow?(): Promise<boolean>;
+  closeWindow?(): Promise<void>;
+  setTitleBarOverlay?(opts: {
+    color?: string;
+    symbolColor?: string;
+    height?: number;
+    backgroundColor?: string;
+  }): Promise<boolean>;
   setMode(mode: CardMode): Promise<void>;
   setHudHidden(hidden: boolean): Promise<void>;
   collapseToMini(): Promise<void>;
@@ -173,12 +185,14 @@ interface Api {
   updateMeetingCandidate(meetingId: string, candidateId: string, patch: Partial<MemoryCandidate>): Promise<MeetingSession | null>;
   commitMeetingMemories(
     meetingId: string,
-    payload: { projectId: string; candidateIds: string[] },
+    payload: { projectId: string; candidateIds: string[]; includeFullTranscript?: boolean },
   ): Promise<{
     factCount: number;
     qaCreated: number;
     qaMerged: number;
     conflictCount: number;
+    appliedFactIds: string[];
+    skippedFactCount: number;
     appliedQaIds: string[];
     skippedQaCount: number;
     session: MeetingSession | null;

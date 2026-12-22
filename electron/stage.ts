@@ -286,8 +286,21 @@ export class StagePlayer extends EventEmitter {
       void this.pickTargetDisplay()
         .then((nextTarget) => {
           if (this.win !== win || win.isDestroyed()) return;
+          const displayChanged = this.targetDisplayId !== nextTarget.id;
           this.targetDisplayId = nextTarget.id;
-          win.setBounds(nextTarget.bounds);
+          if (
+            process.platform !== 'darwin' &&
+            displayChanged &&
+            typeof win.isFullScreen === 'function' &&
+            typeof win.setFullScreen === 'function' &&
+            win.isFullScreen()
+          ) {
+            win.setFullScreen(false);
+            win.setBounds(nextTarget.bounds);
+            win.setFullScreen(true);
+          } else {
+            win.setBounds(nextTarget.bounds);
+          }
           if (
             process.platform === 'darwin' &&
             typeof win.setAlwaysOnTop === 'function' &&
@@ -422,12 +435,18 @@ export class StagePlayer extends EventEmitter {
       return;
     }
     try {
-      if (process.platform === 'darwin' && typeof win.setAlwaysOnTop === 'function') {
-        win.setAlwaysOnTop(false);
+      if (process.platform === 'darwin') {
+        if (typeof win.setAlwaysOnTop === 'function') {
+          win.setAlwaysOnTop(false);
+        }
+        if (typeof win.isSimpleFullScreen === 'function' && win.isSimpleFullScreen()) {
+          win.setSimpleFullScreen(false);
+        }
+      } else if (typeof win.isFullScreen === 'function' && typeof win.setFullScreen === 'function' && win.isFullScreen()) {
+        win.setFullScreen(false);
       }
-      if (win.isSimpleFullScreen()) win.setSimpleFullScreen(false);
     } catch {
-      // Ignore fullscreen teardown race if macOS is already closing the window.
+      // Ignore fullscreen teardown race if OS is already closing the window.
     }
     win.close();
   }
@@ -454,17 +473,25 @@ export class StagePlayer extends EventEmitter {
   private enterStageFullscreen(win: BrowserWindow, bounds: Electron.Rectangle) {
     if (win.isDestroyed()) return;
     this.clearFocusConfirmTimer();
-    // Place the window on the target display before showing so macOS associates
-    // simpleFullscreen and activation with the secondary display from the start.
+    // Place the window on the target display before showing so the OS associates
+    // fullscreen and activation with the secondary display from the start.
     win.setBounds(bounds);
     win.show();
-    if (!win.isSimpleFullScreen()) win.setSimpleFullScreen(true);
-    // On macOS (especially notched MacBooks or when the system menu bar is pinned),
-    // a normal-level simpleFullscreen window can remain below the 37pt menu bar.
-    // Elevating to 'pop-up-menu' covers the menu bar while staying strictly below
-    // the invisible HUD NSPanels ('screen-saver').
-    if (process.platform === 'darwin' && typeof win.setAlwaysOnTop === 'function') {
-      win.setAlwaysOnTop(true, 'pop-up-menu');
+    if (process.platform === 'darwin') {
+      if (typeof win.isSimpleFullScreen === 'function' && !win.isSimpleFullScreen()) {
+        win.setSimpleFullScreen(true);
+      }
+      // On macOS (especially notched MacBooks or when the system menu bar is pinned),
+      // a normal-level simpleFullscreen window can remain below the 37pt menu bar.
+      // Elevating to 'pop-up-menu' covers the menu bar while staying strictly below
+      // the invisible HUD NSPanels ('screen-saver').
+      if (typeof win.setAlwaysOnTop === 'function') {
+        win.setAlwaysOnTop(true, 'pop-up-menu');
+      }
+    } else if (typeof win.isFullScreen === 'function' && typeof win.setFullScreen === 'function') {
+      if (!win.isFullScreen()) {
+        win.setFullScreen(true);
+      }
     }
     win.setBounds(bounds);
     if (typeof win.moveTop === 'function') win.moveTop();
