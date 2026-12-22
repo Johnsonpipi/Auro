@@ -846,6 +846,11 @@ test('P1-4, P1-5, P2-7: main.ts validates shell:open-external strictly, denies w
       appEmitter.emit('before-quit', { preventDefault: () => { prevented = true; } });
     });
     assert.equal(prevented, true);
+    // Must not re-enter app.quit() in the same microtask turn (macOS AppKit drops re-entrant terminate calls).
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(quitCalls, 0, 'before-quit must defer app.quit() past microtasks so macOS Cmd+Q exits on the first press');
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(quitCalls, 1, 'pre-ready before-quit must still complete teardown and call app.quit()');
 

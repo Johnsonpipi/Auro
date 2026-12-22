@@ -2866,7 +2866,12 @@ app.on('before-quit', (event) => {
       } catch (err) {
         console.error('[main] meeting.shutdown failed:', err);
       }
-      app.quit();
+      // Defer app.quit() to a fresh macrotask so macOS AppKit finishes unwinding the cancelled
+      // `[NSApplication terminate:]` turn from `event.preventDefault()`; calling `app.quit()` in
+      // the same microtask causes Cocoa to silently drop it, forcing a second Cmd+Q press.
+      setTimeout(() => {
+        app.quit();
+      }, 0);
     });
   }
 });
