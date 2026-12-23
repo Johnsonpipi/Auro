@@ -592,7 +592,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                     <label>讲演时长</label>
                     <InputNumber
                       size="small"
-                      min={2}
+                      min={1}
                       max={120}
                       suffix="分钟"
                       className="studio-full-width"

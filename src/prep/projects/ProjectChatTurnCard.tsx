@@ -27,10 +27,17 @@ import {
   formatShortClockTime,
   formatTokens,
 } from '../studio/agentTimeline';
-import { ChatText, type ChatCitationToken } from '../studio/ChatText';
+import {
+  ChatText,
+  stripWikiCitationTokens,
+  stripWikiCitationTokensIncremental,
+  type ChatCitationToken,
+  type StreamingStripCitationCache,
+} from '../studio/ChatText';
 import { ElapsedClock } from '../studio/ElapsedClock';
 
 const MAX_COLLAPSED_HITS = 4;
+const EMPTY_HITS: WikiRetrievalHit[] = [];
 
 type RuntimeDisclosure = 'collapsed' | 'summary' | 'detail';
 
@@ -64,14 +71,36 @@ function cleanThoughtLine(line: string): string {
     .trim();
 }
 
-function extractReadableThoughtPreview(text: string, preferLatest: boolean): string {
-  const lines = text
-    .split('\n')
-    .map(cleanThoughtLine)
-    .filter((l) => l.length >= 2 && !BOILERPLATE_THOUGHT_RE.test(l));
-  if (lines.length === 0) return '';
-  const picked = preferLatest ? lines[lines.length - 1] : lines[0];
-  return picked.length > 72 ? `${picked.slice(0, 71)}…` : picked;
+export function extractReadableThoughtPreview(text: string, preferLatest: boolean): string {
+  if (!text) return '';
+  if (preferLatest) {
+    let end = text.length;
+    while (end > 0) {
+      const nl = text.lastIndexOf('\n', end - 1);
+      const rawLine = nl === -1 ? text.slice(0, end) : text.slice(nl + 1, end);
+      const cleaned = cleanThoughtLine(rawLine);
+      if (cleaned.length >= 2 && !BOILERPLATE_THOUGHT_RE.test(cleaned)) {
+        return cleaned.length > 72 ? `${cleaned.slice(0, 71)}…` : cleaned;
+      }
+      if (nl === -1) break;
+      end = nl;
+    }
+    return '';
+  }
+
+  let start = 0;
+  const len = text.length;
+  while (start < len) {
+    const nl = text.indexOf('\n', start);
+    const rawLine = nl === -1 ? text.slice(start) : text.slice(start, nl);
+    const cleaned = cleanThoughtLine(rawLine);
+    if (cleaned.length >= 2 && !BOILERPLATE_THOUGHT_RE.test(cleaned)) {
+      return cleaned.length > 72 ? `${cleaned.slice(0, 71)}…` : cleaned;
+    }
+    if (nl === -1) break;
+    start = nl + 1;
+  }
+  return '';
 }
 
 function formatEffortTag(effort?: string): string {
@@ -154,15 +183,17 @@ function parseToolStepLabel(step: Extract<WikiChatStep, { kind: 'tool' }>): {
     const rawVerb = raw.slice(0, sepIdx).trim();
     const target = raw.slice(sepIdx + 1).trim();
     const compactVerb =
-      rawVerb === '查阅原始资料'
-        ? '查阅资料'
-        : rawVerb === '精读知识页'
-          ? '精读脉络'
-          : rawVerb;
+      rawVerb === '检索知识库'
+        ? '检索'
+        : rawVerb === '查阅原始资料'
+          ? '查阅资料'
+          : rawVerb === '精读知识页'
+            ? '精读脉络'
+            : rawVerb;
     return { verb: compactVerb, target };
   }
   return {
-    verb: step.name === 'read_raw_source' ? '查阅资料' : '精读脉络',
+    verb: step.name === 'search_wiki' ? '检索' : step.name === 'read_raw_source' ? '查阅资料' : '精读脉络',
     target: raw,
   };
 }
@@ -174,7 +205,7 @@ function resolveToolCitation(
   pages?: WikiPageContent[],
   rawSources?: WikiRawSource[],
 ): WikiChatCitation | null {
-  if (!target) return null;
+  if (!target || step.name === 'search_wiki') return null;
 
   if (step.name === 'read_wiki_page') {
     if (target === 'qa-bank' || target === 'qa' || target.includes('真题')) {
@@ -274,16 +305,24 @@ const TraceRetrievalRow = memo(function TraceRetrievalRow({
 
 const TraceToolRow = memo(function TraceToolRow({
   step,
-  citation,
+  allHits,
+  projectPages,
+  projectRawSources,
   onNavigateCitation,
 }: {
   step: Extract<WikiChatStep, { kind: 'tool' }>;
-  citation: WikiChatCitation | null;
+  allHits: WikiRetrievalHit[];
+  projectPages?: WikiPageContent[];
+  projectRawSources?: WikiRawSource[];
   onNavigateCitation: (citation: WikiChatCitation) => void;
 }) {
   const isRunning = step.status === 'running';
   const isError = step.status === 'error';
   const { verb, target } = useMemo(() => parseToolStepLabel(step), [step]);
+  const citation = useMemo(
+    () => resolveToolCitation(step, target, allHits, projectPages, projectRawSources),
+    [step, target, allHits, projectPages, projectRawSources],
+  );
   const clickable = Boolean(citation && !isError);
 
   const hasLiveStart = isRunning && typeof step.startedAt === 'number';
@@ -381,14 +420,16 @@ const TraceThinkingRow = memo(function TraceThinkingRow({
 }) {
   const isLive = Boolean(liveTurn && !done);
   const [open, setOpen] = useState(false);
-  const trimmed = text.trim();
+  const hasText = useMemo(() => /\S/.test(text), [text]);
 
   const preview = useMemo(
-    () => (trimmed ? extractReadableThoughtPreview(trimmed, isLive) : ''),
-    [trimmed, isLive],
+    () => (hasText ? extractReadableThoughtPreview(text, isLive) : ''),
+    [hasText, text, isLive],
   );
 
-  if (!trimmed) return null;
+  const trimmedDrawerText = useMemo(() => (open ? text.trim() : ''), [open, text]);
+
+  if (!hasText) return null;
 
   const hasLiveStart = isLive && typeof startedAt === 'number';
   const finishedMs =
@@ -434,7 +475,7 @@ const TraceThinkingRow = memo(function TraceThinkingRow({
 
       {open && (
         <div className="studio-rt-drawer studio-rt-drawer--thought" role="region" aria-label="深度思考内容">
-          {trimmed}
+          {trimmedDrawerText}
         </div>
       )}
     </div>
@@ -499,12 +540,33 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
 
   const allHits = useMemo<WikiRetrievalHit[]>(() => {
     if (message.retrievalHits && message.retrievalHits.length > 0) return message.retrievalHits;
-    const collected: WikiRetrievalHit[] = [];
+    let firstHits: WikiRetrievalHit[] | null = null;
+    let collected: WikiRetrievalHit[] | null = null;
     for (const s of normalizedSteps) {
-      if (s.kind === 'retrieval') collected.push(...s.hits);
+      if (s.kind !== 'retrieval' || s.hits.length === 0) continue;
+      if (!firstHits) {
+        firstHits = s.hits;
+      } else {
+        if (!collected) collected = [...firstHits];
+        collected.push(...s.hits);
+      }
     }
-    return collected;
+    return collected ?? firstHits ?? EMPTY_HITS;
   }, [message.retrievalHits, normalizedSteps]);
+
+  const hasText = useMemo(() => /\S/.test(message.text), [message.text]);
+
+  const stripCacheRef = useRef<StreamingStripCitationCache | null>(null);
+  const displayText = useMemo(() => {
+    if (!hasText || isError) return '';
+    if (live) {
+      const next = stripWikiCitationTokensIncremental(stripCacheRef.current, message.text);
+      stripCacheRef.current = next;
+      return next.output;
+    }
+    stripCacheRef.current = null;
+    return stripWikiCitationTokens(message.text, { trimOuter: true });
+  }, [hasText, isError, live, message.text]);
 
   const hasProcessTrace = normalizedSteps.length > 0 || isError;
 
@@ -516,6 +578,20 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
   const wasLiveRef = useRef(live);
   const feedScrollRef = useRef<HTMLDivElement>(null);
   const feedStickToBottomRef = useRef(true);
+  const feedProgrammaticScrollRef = useRef(false);
+  const feedScrollGenRef = useRef(0);
+  const feedScrollRafRef = useRef<number | null>(null);
+  const feedProgrammaticClearRafRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (feedScrollRafRef.current !== null) cancelAnimationFrame(feedScrollRafRef.current);
+      if (feedProgrammaticClearRafRef.current !== null) {
+        cancelAnimationFrame(feedProgrammaticClearRafRef.current);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (live && !wasLiveRef.current) {
@@ -537,8 +613,27 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
 
   useEffect(() => {
     if (!live || disclosure !== 'detail' || !feedStickToBottomRef.current) return;
-    const el = feedScrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (feedScrollRafRef.current !== null) cancelAnimationFrame(feedScrollRafRef.current);
+    feedScrollRafRef.current = requestAnimationFrame(() => {
+      feedScrollRafRef.current = null;
+      if (!feedStickToBottomRef.current) return;
+      const el = feedScrollRef.current;
+      if (!el) return;
+      const target = el.scrollHeight - el.clientHeight;
+      if (target - el.scrollTop <= 1) return;
+      const gen = ++feedScrollGenRef.current;
+      feedProgrammaticScrollRef.current = true;
+      el.scrollTop = target;
+      if (feedProgrammaticClearRafRef.current !== null) {
+        cancelAnimationFrame(feedProgrammaticClearRafRef.current);
+      }
+      feedProgrammaticClearRafRef.current = requestAnimationFrame(() => {
+        feedProgrammaticClearRafRef.current = null;
+        if (feedScrollGenRef.current === gen) {
+          feedProgrammaticScrollRef.current = false;
+        }
+      });
+    });
   }, [live, disclosure, normalizedSteps.length, lastStepSig]);
 
   const startedAtMs = useMemo(() => {
@@ -565,7 +660,7 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
   );
 
   const thinkingStepsCount = useMemo(
-    () => normalizedSteps.filter((s) => s.kind === 'thinking' && s.text.trim()).length,
+    () => normalizedSteps.filter((s) => s.kind === 'thinking' && /\S/.test(s.text)).length,
     [normalizedSteps],
   );
 
@@ -574,6 +669,9 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
       const s = normalizedSteps[i];
       if (s.kind === 'tool' && s.status === 'running') {
         const { target } = parseToolStepLabel(s);
+        if (s.name === 'search_wiki') {
+          return target ? `正在检索「${target}」…` : '正在检索项目知识库…';
+        }
         if (s.name === 'read_raw_source') {
           return target ? `正在查阅《${target}》…` : '正在查阅原始资料…';
         }
@@ -586,7 +684,7 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
         return '正在深度思考…';
       }
     }
-    if (message.text.trim()) {
+    if (hasText) {
       return '正在组织回答…';
     }
     if (toolStepsCount > 0) {
@@ -596,7 +694,7 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
       return `已查阅 ${allHits.length} 处来源 · 思考中…`;
     }
     return '正在查阅项目资料…';
-  }, [allHits.length, message.text, normalizedSteps, toolStepsCount]);
+  }, [allHits.length, hasText, normalizedSteps, toolStepsCount]);
 
   // T3-style clean header prefix (1:1 with Studio AgentTurnView)
   const headerPrefix = useMemo(() => {
@@ -657,9 +755,14 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
     return { tooltip: combined, barText: combined };
   }, [message.modelLabel, message.thinkingEffort, message.usage]);
 
+  // Keep citations in a ref so `handleInlineCitation` keeps a stable identity across streaming snapshots
+  // and never invalidates `ChatText`'s `inlineCtx` / `React.memo(MarkdownChunk)`.
+  const citationsRef = useRef(message.citations);
+  citationsRef.current = message.citations;
+
   const handleInlineCitation = useCallback(
     (token: ChatCitationToken) => {
-      const matched = message.citations?.find((c) => {
+      const matched = citationsRef.current?.find((c) => {
         if (c.kind !== token.kind) return false;
         if (token.kind === 'page') return c.slug === token.id || c.label === token.id;
         if (token.kind === 'raw') return c.sourceId === token.id || c.label === token.id;
@@ -687,11 +790,11 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
         onNavigateCitation({ kind: 'conflict', label: token.label ?? token.id, conflictId: token.id });
       }
     },
-    [message.citations, onNavigateCitation],
+    [onNavigateCitation],
   );
 
   // Zero-box boot state before any step or token arrives (1:1 with Studio AgentTurnView)
-  if (live && !hasProcessTrace && !message.text.trim()) {
+  if (live && !hasProcessTrace && !hasText) {
     return (
       <div className="studio-run-boot" role="status" aria-live="polite">
         <span className="studio-run-shimmer">正在查阅项目资料…</span>
@@ -811,11 +914,23 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
 
               {/* Level 2: Scrollable Flat Chronological Activity Feed */}
               {disclosure === 'detail' &&
-                (normalizedSteps.length > 0 || (live && !anyToolRunning && !openThinking && !message.text.trim())) && (
+                (normalizedSteps.length > 0 || (live && !anyToolRunning && !openThinking && !hasText)) && (
                   <div
                     ref={feedScrollRef}
                     className={`studio-rt__feed ${normalizedSteps.length > 6 ? 'is-scrollable' : ''}`}
+                    onWheel={(e) => {
+                      if (e.deltaY < 0 && e.currentTarget.scrollHeight - e.currentTarget.clientHeight > 2) {
+                        feedStickToBottomRef.current = false;
+                        feedScrollGenRef.current += 1;
+                        feedProgrammaticScrollRef.current = false;
+                        if (feedScrollRafRef.current !== null) {
+                          cancelAnimationFrame(feedScrollRafRef.current);
+                          feedScrollRafRef.current = null;
+                        }
+                      }
+                    }}
                     onScroll={(e) => {
+                      if (feedProgrammaticScrollRef.current) return;
                       const el = e.currentTarget;
                       feedStickToBottomRef.current =
                         el.scrollHeight - el.scrollTop - el.clientHeight < 32;
@@ -843,25 +958,19 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
                           />
                         );
                       }
-                      const { target } = parseToolStepLabel(step);
-                      const citation = resolveToolCitation(
-                        step,
-                        target,
-                        allHits,
-                        projectPages,
-                        projectRawSources,
-                      );
                       return (
                         <TraceToolRow
                           key={step.id}
                           step={step}
-                          citation={citation}
+                          allHits={allHits}
+                          projectPages={projectPages}
+                          projectRawSources={projectRawSources}
                           onNavigateCitation={onNavigateCitation}
                         />
                       );
                     })}
 
-                    {live && !anyToolRunning && !openThinking && !message.text.trim() && (
+                    {live && !anyToolRunning && !openThinking && !hasText && (
                       <div className="studio-rt-row">
                         <span className="studio-rt-row__ico is-accent" aria-hidden="true">
                           <RiBrainLine size={13} />
@@ -919,10 +1028,10 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
       )}
 
       {/* Clean borderless final Markdown answer (1:1 with Studio AgentTurnView) */}
-      {message.text.trim() && !isError && (
+      {hasText && !isError && (
         <div className="studio-assistant-answer">
           <ChatText
-            text={message.text}
+            text={displayText}
             streaming={live}
             citations={message.citations}
             citationStyle="numeric"

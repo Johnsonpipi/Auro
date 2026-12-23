@@ -119,6 +119,8 @@ interface Props {
 }
 
 const COLLAPSED_PROJECTS_KEY = 'aside.sidebar.collapsedProjects';
+const UNCAT_COLLAPSED_KEY = 'aside.sidebar.uncatCollapsed';
+const UNCAT_PREVIEW_LIMIT = 5;
 
 function readCollapsedProjects(): Set<string> {
   try {
@@ -134,6 +136,22 @@ function readCollapsedProjects(): Set<string> {
 function saveCollapsedProjects(ids: Set<string>) {
   try {
     localStorage.setItem(COLLAPSED_PROJECTS_KEY, JSON.stringify([...ids]));
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+function readUncatCollapsed(): boolean {
+  try {
+    return localStorage.getItem(UNCAT_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveUncatCollapsed(collapsed: boolean) {
+  try {
+    localStorage.setItem(UNCAT_COLLAPSED_KEY, collapsed ? '1' : '0');
   } catch {
     /* ignore storage errors */
   }
@@ -187,6 +205,8 @@ export const Sidebar = memo(function Sidebar({
   onOpenFile,
 }: Props) {
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(readCollapsedProjects);
+  const [uncatCollapsed, setUncatCollapsed] = useState<boolean>(readUncatCollapsed);
+  const [uncatExpandedAll, setUncatExpandedAll] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [creatingProj, setCreatingProj] = useState(false);
@@ -207,6 +227,29 @@ export const Sidebar = memo(function Sidebar({
   useEffect(() => {
     const el = navRef.current as (HTMLElement & { inert?: boolean }) | null;
     if (el) el.inert = collapsed;
+  }, [collapsed]);
+
+  // Global Cmd/Ctrl+K shortcut to focus sidebar quick filter when visible
+  useEffect(() => {
+    if (collapsed) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== 'k') return;
+      e.preventDefault();
+      setSearchOpen((prev) => {
+        if (prev && document.activeElement === searchInputRef.current) {
+          setQuery('');
+          return false;
+        }
+        requestAnimationFrame(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        });
+        return true;
+      });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [collapsed]);
 
   const proposalByKey = useMemo(() => {
@@ -257,6 +300,14 @@ export const Sidebar = memo(function Sidebar({
       if (next.has(projectId)) next.delete(projectId);
       else next.add(projectId);
       saveCollapsedProjects(next);
+      return next;
+    });
+  };
+
+  const toggleUncatCollapsed = () => {
+    setUncatCollapsed((prev) => {
+      const next = !prev;
+      saveUncatCollapsed(next);
       return next;
     });
   };
@@ -321,6 +372,58 @@ export const Sidebar = memo(function Sidebar({
     if (!q) return uncategorizedProposals;
     return uncategorizedProposals.filter((item) => item.title.toLowerCase().includes(q));
   }, [uncategorizedProposals, q]);
+
+  const searchResultCount = useMemo(() => {
+    if (!q) return 0;
+    const projMatches = visibleProjects.reduce((acc, g) => acc + Math.max(1, g.items.length), 0);
+    return projMatches + visibleUncat.length;
+  }, [q, visibleProjects, visibleUncat]);
+
+  const openFirstSearchResult = () => {
+    if (!q) return;
+    for (const g of visibleProjects) {
+      if (g.items.length > 0 && !g.project.name.toLowerCase().includes(q)) {
+        onOpenProposal(g.items[0]);
+        openSearch(false);
+        return;
+      }
+      onOpenProject(g.project.id);
+      openSearch(false);
+      return;
+    }
+    if (visibleUncat.length > 0) {
+      onOpenProposal(visibleUncat[0]);
+      openSearch(false);
+    }
+  };
+
+  const activeUncatItem = useMemo(() => {
+    const idx = uncategorizedProposals.findIndex((item) => {
+      if (page === 'studio' && inStudioWorkbench && item.studioId && item.studioId === activeStudioId) return true;
+      if (page === 'deck') {
+        if (item.deckId && activeDeckId && item.deckId === activeDeckId) return true;
+        if (item.sourcePath && currentPath && item.sourcePath === currentPath) return true;
+      }
+      return false;
+    });
+    return idx >= 0 ? { key: uncategorizedProposals[idx].key, index: idx } : null;
+  }, [uncategorizedProposals, page, inStudioWorkbench, activeStudioId, activeDeckId, currentPath]);
+
+  const lastAutoExpandedUncatKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const activeKey = activeUncatItem?.key ?? null;
+    if (!activeKey) {
+      lastAutoExpandedUncatKeyRef.current = null;
+      return;
+    }
+    if (lastAutoExpandedUncatKeyRef.current === activeKey) return;
+    lastAutoExpandedUncatKeyRef.current = activeKey;
+    setUncatCollapsed(false);
+    saveUncatCollapsed(false);
+    if (activeUncatItem && activeUncatItem.index >= UNCAT_PREVIEW_LIMIT) {
+      setUncatExpandedAll(true);
+    }
+  }, [activeUncatItem]);
 
   const isProposalActive = (item: SideProposal): boolean => {
     if (page === 'studio' && inStudioWorkbench && item.studioId && item.studioId === activeStudioId) return true;
@@ -554,55 +657,40 @@ export const Sidebar = memo(function Sidebar({
           <span className="sb-brand-name">Auro</span>
         </button>
         <div className="sb-header-actions no-drag">
-          <Tooltip title="导入本地演示文稿（.pptx / .pdf）" placement="right">
-            <button type="button" className="sb-icon-btn sb-header-import" onClick={onOpenFile} aria-label="导入演示文稿">
-              <ImportTrayIcon size={15} />
+          <Tooltip title={`${searchOpen ? '收起搜索' : '搜索项目或 PPT'} · ${formatShortcutLabel('⌘K')}`} placement="bottom">
+            <button
+              type="button"
+              className={`sb-icon-btn sb-header-action ${searchOpen ? 'is-on' : ''}`}
+              aria-label="搜索项目或 PPT"
+              aria-pressed={searchOpen}
+              onClick={() => openSearch()}
+            >
+              <RiSearchLine size={14.5} />
+            </button>
+          </Tooltip>
+          <Tooltip title="导入本地演示文稿（.pptx / .pdf）" placement="bottom">
+            <button type="button" className="sb-icon-btn sb-header-action sb-header-import" onClick={onOpenFile} aria-label="导入演示文稿">
+              <ImportTrayIcon size={14.5} />
             </button>
           </Tooltip>
           {showInlineCollapseToggle && onToggleSidebar && (
             <Tooltip title="收起侧边栏" placement="bottom" mouseEnterDelay={0.35}>
               <button
                 type="button"
-                className="sb-icon-btn sb-header-collapse"
+                className="sb-icon-btn sb-header-action sb-header-collapse"
                 onClick={onToggleSidebar}
                 aria-label="收起侧边栏"
                 aria-expanded={!collapsed}
               >
-                <SidebarIcon size={16} />
+                <SidebarIcon size={15.5} />
               </button>
             </Tooltip>
           )}
         </div>
       </header>
 
-      {/* Compact Top Actions: 新建 PPT + 🔍 / 现场答辩 */}
+      {/* Primary Navigation: 4 Symmetrical Full-Width Rows */}
       <div className="sb-top-actions">
-        <div className="sb-new-row">
-          <button
-            type="button"
-            className={`sb-nav-row sb-primary-action ${inNewPptHub ? 'is-active' : ''}`}
-            aria-current={inNewPptHub ? 'page' : undefined}
-            onClick={() => onNavigate('studio')}
-          >
-            <RiAddCircleLine size={16} className="sb-nav-icon" />
-            <span className="sidebar__label">新建 PPT</span>
-            {studioRunning && !activeStudioId && (
-              <RiLoader4Line size={13} className="spin deck-dot--running" aria-label="创作坊生成中" />
-            )}
-          </button>
-          <Tooltip title={searchOpen ? '收起搜索' : '搜索项目或 PPT'} placement="right">
-            <button
-              type="button"
-              className={`sb-icon-btn sb-search-toggle ${searchOpen ? 'is-on' : ''}`}
-              aria-label="搜索项目或 PPT"
-              aria-pressed={searchOpen}
-              onClick={() => openSearch()}
-            >
-              <RiSearchLine size={15} />
-            </button>
-          </Tooltip>
-        </div>
-
         {searchOpen && (
           <div className="sb-search-wrap">
             <RiSearchLine size={13} className="sb-search-prefix" aria-hidden="true" />
@@ -619,9 +707,17 @@ export const Sidebar = memo(function Sidebar({
                 if (e.key === 'Escape') {
                   e.preventDefault();
                   openSearch(false);
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  openFirstSearchResult();
                 }
               }}
             />
+            {q && (
+              <span className="sb-search-count" aria-live="polite">
+                {searchResultCount}
+              </span>
+            )}
             {query && (
               <button
                 type="button"
@@ -640,11 +736,24 @@ export const Sidebar = memo(function Sidebar({
 
         <button
           type="button"
+          className={`sb-nav-row ${inNewPptHub ? 'is-active' : ''}`}
+          aria-current={inNewPptHub ? 'page' : undefined}
+          onClick={() => onNavigate('studio')}
+        >
+          <RiAddCircleLine size={15.5} className="sb-nav-icon" />
+          <span className="sidebar__label">新建 PPT</span>
+          {studioRunning && !activeStudioId && (
+            <RiLoader4Line size={13} className="spin deck-dot--running" aria-label="创作坊生成中" />
+          )}
+        </button>
+
+        <button
+          type="button"
           className={`sb-nav-row ${inProjectsOverview ? 'is-active' : ''}`}
           aria-current={inProjectsOverview ? 'page' : undefined}
           onClick={() => onNavigate('wiki')}
         >
-          <RiLayoutGridLine size={16} className="sb-nav-icon" />
+          <RiLayoutGridLine size={15.5} className="sb-nav-icon" />
           <span className="sidebar__label">项目空间</span>
         </button>
 
@@ -654,7 +763,7 @@ export const Sidebar = memo(function Sidebar({
           aria-current={page === 'templates' ? 'page' : undefined}
           onClick={() => onNavigate('templates')}
         >
-          <RiPaletteLine size={16} className="sb-nav-icon" />
+          <RiPaletteLine size={15.5} className="sb-nav-icon" />
           <span className="sidebar__label">模板库</span>
         </button>
 
@@ -664,7 +773,7 @@ export const Sidebar = memo(function Sidebar({
           aria-current={page === 'live' ? 'page' : undefined}
           onClick={() => onNavigate('live')}
         >
-          <RiVoiceprintLine size={16} className="sb-nav-icon" />
+          <RiVoiceprintLine size={15.5} className="sb-nav-icon" />
           <span className="sidebar__label">会议助手</span>
           {listening && (
             <span className="sidebar__live-pill" aria-label="会议录音进行中">
@@ -765,73 +874,89 @@ export const Sidebar = memo(function Sidebar({
 
               return (
                 <div key={project.id} className="sb-proj-group">
-                  <Dropdown
-                    trigger={['contextMenu']}
-                    open={isProjMenuOpen}
-                    onOpenChange={(v) => setOpenProjMenuId(v ? project.id : null)}
-                    menu={isProjMenuOpen ? buildProjectMenu(project) : EMPTY_MENU}
+                  <div
+                    className={`sb-proj-row ${isProjActive ? 'is-active' : ''} ${isDragOver ? 'is-drag-over' : ''} ${canAcceptDrop ? 'is-drop-ready' : ''} ${isProjMenuOpen ? 'is-menu-open' : ''}`}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setOpenProjMenuId(project.id);
+                    }}
+                    onDragOver={(e) => {
+                      if (!canAcceptDrop) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverProjectId !== project.id) setDragOverProjectId(project.id);
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        if (dragOverProjectId === project.id) setDragOverProjectId(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const key = draggingKey || e.dataTransfer.getData('text/aside-proposal');
+                      const dragged = key ? proposalByKey.get(key) : undefined;
+                      clearDragState();
+                      if (dragged && dragged.projectId !== project.id) {
+                        onMoveProposal(dragged, project.id);
+                      }
+                    }}
                   >
-                    <div
-                      className={`sb-proj-row ${isProjActive ? 'is-active' : ''} ${isDragOver ? 'is-drag-over' : ''} ${canAcceptDrop ? 'is-drop-ready' : ''}`}
-                      onDragOver={(e) => {
-                        if (!canAcceptDrop) return;
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = 'move';
-                        if (dragOverProjectId !== project.id) setDragOverProjectId(project.id);
-                      }}
-                      onDragLeave={(e) => {
-                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                          if (dragOverProjectId === project.id) setDragOverProjectId(null);
-                        }
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const key = draggingKey || e.dataTransfer.getData('text/aside-proposal');
-                        const dragged = key ? proposalByKey.get(key) : undefined;
-                        clearDragState();
-                        if (dragged && dragged.projectId !== project.id) {
-                          onMoveProposal(dragged, project.id);
-                        }
-                      }}
+                    <button
+                      type="button"
+                      className="sb-proj-main"
+                      aria-current={isProjActive ? 'page' : undefined}
+                      title={`${project.name}（点击进入项目空间，可将 PPT 拖到此处归类）`}
+                      onClick={() => onOpenProject(project.id)}
+                    >
+                      <ProjectIcon icon={project.icon} size={14.5} className="sb-proj-icon" />
+                      <span className="sb-proj-name">{project.name}</span>
+                      {project.pinned && (
+                        <RiPushpin2Line size={11} className="sb-proj-pin" aria-label="已置顶" />
+                      )}
+                      {hasRunningChild && <span className="sb-proj-live-dot" aria-label="处理中" />}
+                    </button>
+                    <Tooltip title={`在「${project.name}」内新建 PPT`} placement="top">
+                      <button
+                        type="button"
+                        className="sb-icon-btn sb-proj-add"
+                        aria-label={`在「${project.name}」内新建 PPT`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCreatePptInProject(project.id);
+                        }}
+                      >
+                        <RiAddLine size={13} />
+                      </button>
+                    </Tooltip>
+                    <Dropdown
+                      trigger={['click']}
+                      placement="bottomRight"
+                      open={isProjMenuOpen}
+                      onOpenChange={(v) => setOpenProjMenuId(v ? project.id : null)}
+                      menu={isProjMenuOpen ? buildProjectMenu(project) : EMPTY_MENU}
                     >
                       <button
                         type="button"
-                        className="sb-proj-main"
-                        aria-current={isProjActive ? 'page' : undefined}
-                        title={`${project.name}（点击进入项目空间，可将 PPT 拖到此处归类）`}
-                        onClick={() => onOpenProject(project.id)}
+                        className="sb-icon-btn sb-proj-more"
+                        aria-label={`「${project.name}」更多操作`}
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        <ProjectIcon icon={project.icon} size={15} className="sb-proj-icon" />
-                        <span className="sb-proj-name">{project.name}</span>
-                        {hasRunningChild && <span className="sb-proj-live-dot" aria-label="处理中" />}
+                        <RiMoreFill size={13} />
                       </button>
-                      <Tooltip title={`在「${project.name}」内新建 PPT`} placement="top">
-                        <button
-                          type="button"
-                          className="sb-icon-btn sb-proj-add"
-                          aria-label={`在「${project.name}」内新建 PPT`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onCreatePptInProject(project.id);
-                          }}
-                        >
-                          <RiAddLine size={13} />
-                        </button>
-                      </Tooltip>
-                      <button
-                        type="button"
-                        className={`sb-icon-btn sb-proj-chev ${isExpanded ? 'is-open' : ''}`}
-                        aria-label={isExpanded ? `折叠「${project.name}」` : `展开「${project.name}」`}
-                        aria-expanded={isExpanded}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleProjectCollapsed(project.id);
-                        }}
-                      >
-                        <RiArrowDownSLine size={14} />
-                      </button>
-                    </div>
-                  </Dropdown>
+                    </Dropdown>
+                    <button
+                      type="button"
+                      className={`sb-icon-btn sb-proj-chev ${isExpanded ? 'is-open' : ''}`}
+                      aria-label={isExpanded ? `折叠「${project.name}」` : `展开「${project.name}」`}
+                      aria-expanded={isExpanded}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleProjectCollapsed(project.id);
+                      }}
+                    >
+                      <RiArrowDownSLine size={13.5} />
+                    </button>
+                  </div>
 
                   {isExpanded && (
                     <ul className="sidebar__list sb-proj-children">
@@ -896,12 +1021,23 @@ export const Sidebar = memo(function Sidebar({
           }}
         >
           <div className="sb-sec-head">
-            <span className="sb-sec-title-static">
+            <button
+              type="button"
+              className="sb-sec-title-btn"
+              aria-expanded={q ? true : !uncatCollapsed}
+              title={uncatCollapsed ? '展开未归类 PPT' : '折叠未归类 PPT'}
+              onClick={toggleUncatCollapsed}
+            >
               <span>未归类 PPT</span>
               {uncategorizedProposals.length > 0 && (
                 <span className="sb-sec-count">{uncategorizedProposals.length}</span>
               )}
-            </span>
+              <RiArrowDownSLine
+                size={12.5}
+                className={`sb-sec-chev ${q || !uncatCollapsed ? 'is-open' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
             <Tooltip title="导入未归类演示文稿（.pptx / .pdf）" placement="right">
               <button
                 type="button"
@@ -914,18 +1050,35 @@ export const Sidebar = memo(function Sidebar({
             </Tooltip>
           </div>
 
-          <ul className="sidebar__list sb-uncat-list">
-            {visibleUncat.map((item) => renderProposalRow(item))}
-            {visibleUncat.length === 0 && (
-              <li className="sb-empty-line">
-                {dragOverUncat
-                  ? '松手移至未归类 PPT'
-                  : q
-                    ? '无匹配的未归类 PPT'
-                    : '暂无未归类 PPT'}
-              </li>
-            )}
-          </ul>
+          {(q || !uncatCollapsed || dragOverUncat) && (
+            <ul className="sidebar__list sb-uncat-list">
+              {(q || uncatExpandedAll ? visibleUncat : visibleUncat.slice(0, UNCAT_PREVIEW_LIMIT)).map((item) =>
+                renderProposalRow(item),
+              )}
+              {!q && visibleUncat.length > UNCAT_PREVIEW_LIMIT && (
+                <li className="sb-ppt-li">
+                  <button
+                    type="button"
+                    className="sb-show-more-btn"
+                    onClick={() => setUncatExpandedAll((v) => !v)}
+                  >
+                    {uncatExpandedAll
+                      ? '收起部分未归类 PPT'
+                      : `展开显示其余 ${visibleUncat.length - UNCAT_PREVIEW_LIMIT} 份`}
+                  </button>
+                </li>
+              )}
+              {visibleUncat.length === 0 && (
+                <li className="sb-empty-line">
+                  {dragOverUncat
+                    ? '松手移至未归类 PPT'
+                    : q
+                      ? '无匹配的未归类 PPT'
+                      : '暂无未归类 PPT'}
+                </li>
+              )}
+            </ul>
+          )}
         </section>
       </div>
 

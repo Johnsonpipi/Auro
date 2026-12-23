@@ -31,7 +31,9 @@ export class SseReader {
   }
 
   private ingestText(text: string, isFinal: boolean): string[] {
-    const combined = this.rest + text;
+    if (!text && !isFinal) return [];
+    const prevRestLen = this.rest.length;
+    const combined = prevRestLen > 0 ? this.rest + text : text;
     if (combined.length > MAX_SSE_BUFFER_CHARS) {
       this.rest = '';
       this.data = [];
@@ -39,47 +41,78 @@ export class SseReader {
       throw new Error('SSE stream buffer exceeded limit');
     }
 
+    // Fast path: chunk has no line breaks and stream isn't ending (nor resolving a trailing `\r`),
+    // so skip scanning and array allocations completely until a newline arrives.
+    if (
+      !isFinal &&
+      !(prevRestLen > 0 && this.rest.charCodeAt(prevRestLen - 1) === 13) &&
+      text.indexOf('\n') === -1 &&
+      text.indexOf('\r') === -1
+    ) {
+      this.rest = combined;
+      return [];
+    }
+
     const events: string[] = [];
     // If the chunk ends with a bare `\r` and this isn't EOF, hold it in `rest` so `\r\n` split across chunks isn't double-counted.
-    let work = combined;
+    let endLimit = combined.length;
     let pendingCr = '';
-    if (!isFinal && work.endsWith('\r')) {
-      work = work.slice(0, -1);
+    if (!isFinal && endLimit > 0 && combined.charCodeAt(endLimit - 1) === 13) {
+      endLimit -= 1;
       pendingCr = '\r';
     }
 
-    const lines = work.split(/\r\n|\r|\n/);
-    if (isFinal) {
-      this.rest = '';
-    } else {
-      this.rest = (lines.pop() ?? '') + pendingCr;
-    }
-
-    for (const line of lines) {
-      if (line.startsWith('data:')) {
-        this._sawDataLine = true;
-        const value = line.charCodeAt(5) === 32 ? line.slice(6) : line.slice(5);
-        this.dataChars += value.length;
-        if (this.dataChars > MAX_SSE_BUFFER_CHARS) {
-          this.data = [];
-          this.dataChars = 0;
-          throw new Error('SSE event payload exceeded limit');
+    let lineStart = 0;
+    let i = 0;
+    while (i < endLimit) {
+      const code = combined.charCodeAt(i);
+      if (code === 10 || code === 13) {
+        this.processLine(combined.slice(lineStart, i), events);
+        if (code === 13 && i + 1 < endLimit && combined.charCodeAt(i + 1) === 10) {
+          i += 2;
+        } else {
+          i += 1;
         }
-        this.data.push(value);
-      } else if (!line) {
-        this.flush(events);
-      } else if (
-        this._nonDataSample.length < 512 &&
-        !line.startsWith(':') &&
-        !/^(?:event|id|retry):/i.test(line)
-      ) {
-        const piece = line.trim();
-        if (piece) {
-          this._nonDataSample = (this._nonDataSample ? `${this._nonDataSample}\n${piece}` : piece).slice(0, 512);
-        }
+        lineStart = i;
+      } else {
+        i += 1;
       }
     }
+
+    if (isFinal) {
+      if (lineStart < endLimit) {
+        this.processLine(combined.slice(lineStart, endLimit), events);
+      }
+      this.rest = '';
+    } else {
+      this.rest = (lineStart < endLimit ? combined.slice(lineStart, endLimit) : '') + pendingCr;
+    }
     return events;
+  }
+
+  private processLine(line: string, events: string[]) {
+    if (line.startsWith('data:')) {
+      this._sawDataLine = true;
+      const value = line.charCodeAt(5) === 32 ? line.slice(6) : line.slice(5);
+      this.dataChars += value.length;
+      if (this.dataChars > MAX_SSE_BUFFER_CHARS) {
+        this.data = [];
+        this.dataChars = 0;
+        throw new Error('SSE event payload exceeded limit');
+      }
+      this.data.push(value);
+    } else if (!line) {
+      this.flush(events);
+    } else if (
+      this._nonDataSample.length < 512 &&
+      !line.startsWith(':') &&
+      !/^(?:event|id|retry):/i.test(line)
+    ) {
+      const piece = line.trim();
+      if (piece) {
+        this._nonDataSample = (this._nonDataSample ? `${this._nonDataSample}\n${piece}` : piece).slice(0, 512);
+      }
+    }
   }
 
   private flush(events: string[]) {

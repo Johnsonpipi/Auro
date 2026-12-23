@@ -1008,6 +1008,8 @@ export interface StudioSendChatParams {
   channel?: StudioChatChannel;
   truncateFromMessageId?: string;
   answerAsk?: StudioAnswerAskPayload;
+  /** Opt-in native web search for CLI engines and supported API providers (strictly read-only host isolation preserved). */
+  webSearch?: boolean;
 }
 
 export interface StudioAgentTurnPayload {
@@ -1194,6 +1196,7 @@ export interface StudioStartFromHubParams {
   attachments: StudioHubAttachment[];
   wikiId?: string;
   kind?: StudioProjectKind;
+  webSearch?: boolean;
 }
 
 export interface StudioChatSession {
@@ -1341,6 +1344,8 @@ export interface DeckScriptSendChatParams {
   editScope?: StudioEditScope;
   truncateFromMessageId?: string;
   answerAsk?: StudioAnswerAskPayload;
+  /** Opt-in native web search for CLI engines and supported API providers (strictly read-only host isolation preserved). */
+  webSearch?: boolean;
 }
 
 export interface DeckScriptInterjectParams {
@@ -1549,7 +1554,7 @@ export type WikiChatStep =
   | {
       id: string;
       kind: 'tool';
-      name: 'read_wiki_page' | 'read_raw_source';
+      name: 'search_wiki' | 'read_wiki_page' | 'read_raw_source';
       label: string;
       detail?: string;
       status: 'running' | 'done' | 'error';
@@ -1612,11 +1617,22 @@ export interface WikiChatSessionSummary {
   updatedAt: string;
 }
 
+export interface WikiChatCliSession {
+  engine: 'claude-cli' | 'codex-cli' | 'antigravity-cli';
+  model?: string;
+  sessionId: string;
+  strictGrounding: boolean;
+  webSearch?: boolean;
+  scopeKey: string;
+  wikiUpdatedAt: string;
+}
+
 export interface WikiChatSession extends WikiChatSessionSummary {
   createdAt: string;
   modelSelection?: WikiChatModelSelection;
   scope?: WikiChatScope;
   strictGrounding?: boolean;
+  cliSession?: WikiChatCliSession;
   messages: WikiChatMessage[];
 }
 
@@ -1626,6 +1642,8 @@ export interface WikiChatSendParams {
   prompt: string;
   scope?: WikiChatScope;
   strictGrounding?: boolean;
+  /** Opt-in native web search (automatically disabled when strictGrounding is true). */
+  webSearch?: boolean;
   modelSelection?: WikiChatModelSelection;
   attachments?: WikiChatAttachment[];
   truncateFromMessageId?: string;
@@ -1841,6 +1859,9 @@ export interface MeetingActiveRecording {
   mode: 'online' | 'offline';
   phase: 'starting' | 'recording';
   startedAt: number;
+  paused?: boolean;
+  pausedAt?: number | null;
+  pausedTotalMs?: number;
   speaking: boolean;
   systemAudioError: string | null;
   error: string | null;

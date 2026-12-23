@@ -106,7 +106,7 @@ import {
 } from './types';
 
 const MAX_AGENT_ITERATIONS = 18;
-const TURN_EMIT_THROTTLE_MS = 60;
+export const TURN_EMIT_THROTTLE_MS = 24;
 
 export interface StudioAgentHost {
   readonly project: StudioProject;
@@ -278,6 +278,8 @@ export interface StudioAgentRunParams {
   chatChannel?: StudioChatChannel;
   /** Hard script-only mode for imported external PPTX/PDF decks (zero PPT/HTML/outline tools or prompts). */
   scriptOnlyMode?: boolean;
+  /** Opt-in native web search for CLI engines and supported API providers. */
+  webSearch?: boolean;
   /** Concrete session ID for this channel (used for builtin/CLI session reuse & prompt cache key). */
   chatSessionId?: string;
   /** Canonical message list for this channel (used for recent history & ask-context fallback). Defaults to project.messages. */
@@ -337,7 +339,12 @@ export class TurnRecorder {
   private lastEmitAt = 0;
   private currentRound = 0;
   private activeThinkingId: string | null = null;
+  private activeThinkingStep: Extract<StudioAgentStep, { kind: 'thinking' }> | null = null;
   private activeTextId: string | null = null;
+  private activeTextStep: Extract<StudioAgentStep, { kind: 'text' }> | null = null;
+  private hasOpenThinking = false;
+  private hasOpenText = false;
+  private combinedTextDirty = false;
   private roundHadThinking = false;
   private roundHadText = false;
 
@@ -368,18 +375,32 @@ export class TurnRecorder {
   private clone(): StudioChatMessage {
     return {
       ...this.msg,
+      ...(this.msg.delivery
+        ? {
+            delivery: {
+              ...this.msg.delivery,
+              ...(this.msg.delivery.slideIds ? { slideIds: [...this.msg.delivery.slideIds] } : {}),
+              ...(this.msg.delivery.slideNumbers ? { slideNumbers: [...this.msg.delivery.slideNumbers] } : {}),
+            },
+          }
+        : {}),
       ...(this.msg.steps
         ? {
             steps: this.msg.steps.map((s) =>
               s.kind === 'tool'
                 ? {
                     ...s,
+                    ...(s.diff ? { diff: { ...s.diff } } : {}),
                     ...(s.items ? { items: [...s.items] } : {}),
-                    ...(s.completedSlides ? { completedSlides: [...s.completedSlides] } : {}),
-                    ...(s.activeSlides ? { activeSlides: [...s.activeSlides] } : {}),
-                    ...(s.upcomingSlides ? { upcomingSlides: [...s.upcomingSlides] } : {}),
+                    ...(s.completedSlides ? { completedSlides: s.completedSlides.map((c) => ({ ...c })) } : {}),
+                    ...(s.activeSlides ? { activeSlides: s.activeSlides.map((a) => ({ ...a })) } : {}),
+                    ...(s.upcomingSlides ? { upcomingSlides: s.upcomingSlides.map((u) => ({ ...u })) } : {}),
                   }
-                : { ...s },
+                : s.kind === 'ask'
+                  ? { ...s, options: [...s.options] }
+                  : s.kind === 'interjection'
+                    ? { ...s, ...(s.refTarget ? { refTarget: { ...s.refTarget } } : {}) }
+                    : { ...s },
             ),
           }
         : {}),
@@ -408,6 +429,9 @@ export class TurnRecorder {
       clearTimeout(this.emitTimer);
       this.emitTimer = null;
     }
+    if (this.combinedTextDirty) {
+      this.syncCombinedText();
+    }
     this.lastEmitAt = Date.now();
     this.onUpdate(this.clone());
   }
@@ -428,87 +452,110 @@ export class TurnRecorder {
   appendThinking(delta: string): void {
     if (!delta) return;
     this.roundHadThinking = true;
-    const steps = this.msg.steps!;
-    const existing = this.activeThinkingId
-      ? steps.find(
-          (s): s is Extract<StudioAgentStep, { kind: 'thinking' }> =>
-            s.id === this.activeThinkingId && s.kind === 'thinking',
-        )
-      : undefined;
-    if (existing && !existing.done) {
+    const existing = this.activeThinkingStep;
+    if (existing && !existing.done && existing.id === this.activeThinkingId) {
       existing.text += delta;
-    } else {
-      const id = this.nextStepId('th');
-      const todoIdx = this.activeTodoIndex();
-      this.activeThinkingId = id;
-      steps.push({
-        id,
-        kind: 'thinking',
-        text: delta,
-        done: false,
-        startedAt: Date.now(),
-        round: this.currentRound,
-        ...(todoIdx !== undefined ? { todoIndex: todoIdx } : {}),
-      });
+      this.scheduleEmit();
+      return;
     }
-    this.scheduleEmit();
+    const id = this.nextStepId('th');
+    const todoIdx = this.activeTodoIndex();
+    const nextStep: Extract<StudioAgentStep, { kind: 'thinking' }> = {
+      id,
+      kind: 'thinking',
+      text: delta,
+      done: false,
+      startedAt: Date.now(),
+      round: this.currentRound,
+      ...(todoIdx !== undefined ? { todoIndex: todoIdx } : {}),
+    };
+    this.activeThinkingId = id;
+    this.activeThinkingStep = nextStep;
+    this.hasOpenThinking = true;
+    this.msg.steps!.push(nextStep);
+    this.flushNow();
   }
 
-  closeOpenThinking(): void {
+  closeOpenThinking(emitIfClosed = false): boolean {
+    if (!this.hasOpenThinking && !this.activeThinkingStep) return false;
     const now = Date.now();
+    let closedAny = false;
+    if (this.activeThinkingStep && !this.activeThinkingStep.done) {
+      this.activeThinkingStep.done = true;
+      this.activeThinkingStep.finishedAt = this.activeThinkingStep.finishedAt ?? now;
+      closedAny = true;
+    }
     for (const s of this.msg.steps!) {
       if (s.kind === 'thinking' && !s.done) {
         s.done = true;
         s.finishedAt = s.finishedAt ?? now;
+        closedAny = true;
       }
     }
     this.activeThinkingId = null;
+    this.activeThinkingStep = null;
+    this.hasOpenThinking = false;
+    if (emitIfClosed && closedAny) {
+      this.flushNow();
+    }
+    return closedAny;
   }
 
   appendText(delta: string): void {
     if (!delta) return;
     this.roundHadText = true;
-    this.closeOpenThinking();
-    const steps = this.msg.steps!;
-    const existing = this.activeTextId
-      ? steps.find(
-          (s): s is Extract<StudioAgentStep, { kind: 'text' }> =>
-            s.id === this.activeTextId && s.kind === 'text',
-        )
-      : undefined;
-    if (existing) {
+    const closedThinking = this.closeOpenThinking(false);
+    const existing = this.activeTextStep;
+    if (existing && existing.id === this.activeTextId) {
       existing.text += delta;
-    } else {
-      const id = this.nextStepId('tx');
-      const todoIdx = this.activeTodoIndex();
-      this.activeTextId = id;
-      steps.push({
-        id,
-        kind: 'text',
-        text: delta,
-        startedAt: Date.now(),
-        round: this.currentRound,
-        ...(todoIdx !== undefined ? { todoIndex: todoIdx } : {}),
-      });
+      this.combinedTextDirty = true;
+      if (closedThinking) this.flushNow();
+      else this.scheduleEmit();
+      return;
     }
-    this.syncCombinedText();
-    this.scheduleEmit();
+    const id = this.nextStepId('tx');
+    const todoIdx = this.activeTodoIndex();
+    const nextStep: Extract<StudioAgentStep, { kind: 'text' }> = {
+      id,
+      kind: 'text',
+      text: delta,
+      startedAt: Date.now(),
+      round: this.currentRound,
+      ...(todoIdx !== undefined ? { todoIndex: todoIdx } : {}),
+    };
+    this.activeTextId = id;
+    this.activeTextStep = nextStep;
+    this.hasOpenText = true;
+    this.msg.steps!.push(nextStep);
+    this.combinedTextDirty = true;
+    this.flushNow();
   }
 
-  closeOpenText(): void {
+  closeOpenText(emitIfClosed = false): void {
+    if (!this.hasOpenText && !this.activeTextStep) {
+      if (this.combinedTextDirty) this.syncCombinedText();
+      return;
+    }
     const now = Date.now();
-    if (this.activeTextId) {
-      const existing = this.msg.steps!.find(
-        (s): s is Extract<StudioAgentStep, { kind: 'text' }> =>
-          s.id === this.activeTextId && s.kind === 'text',
-      );
-      if (existing && !existing.finishedAt) existing.finishedAt = now;
-      this.activeTextId = null;
+    let closedAny = false;
+    if (this.activeTextStep && !this.activeTextStep.finishedAt) {
+      this.activeTextStep.finishedAt = now;
+      closedAny = true;
     }
     for (const s of this.msg.steps!) {
       if (s.kind === 'text' && !s.finishedAt) {
         s.finishedAt = now;
+        closedAny = true;
       }
+    }
+    this.activeTextId = null;
+    this.activeTextStep = null;
+    this.hasOpenText = false;
+    if (this.combinedTextDirty) {
+      this.syncCombinedText();
+    }
+    if (emitIfClosed && closedAny) {
+      this.flushNow();
     }
   }
 
@@ -525,6 +572,7 @@ export class TurnRecorder {
   }
 
   private syncCombinedText(): void {
+    this.combinedTextDirty = false;
     const steps = this.msg.steps ?? [];
     let lastActionIdx = -1;
     for (let i = steps.length - 1; i >= 0; i--) {
@@ -550,6 +598,7 @@ export class TurnRecorder {
 
   /** Restore a genuine model summary if a post-loop host check_deck_layout ran after the loop exited. */
   restoreTextIfEmpty(text: string): void {
+    if (this.combinedTextDirty) this.syncCombinedText();
     const trimmed = text.trim();
     if (!trimmed || this.msg.text.trim()) return;
     this.msg.text = trimmed;
@@ -581,7 +630,10 @@ export class TurnRecorder {
       if (!match) continue;
       const cleaned = step.text.slice(0, match.index).trimEnd();
       if (!cleaned) {
-        if (this.activeTextId === step.id) this.activeTextId = null;
+        if (this.activeTextId === step.id) {
+          this.activeTextId = null;
+          this.activeTextStep = null;
+        }
         steps.splice(i, 1);
       } else {
         step.text = cleaned;
@@ -869,7 +921,7 @@ export class TurnRecorder {
       this.msg.errorText = params.errorText;
     }
     this.onUpdate(null);
-    return JSON.parse(JSON.stringify(this.msg)) as StudioChatMessage;
+    return this.clone();
   }
 }
 
@@ -2418,14 +2470,21 @@ export function buildTemplateAgentSystemPrompt(): string {
 
 // ── System Prompt & Workspace Context Builder ──────────────────────────────────
 
+const STUDIO_WEB_SEARCH_PROMPT_ADDENDUM = `
+
+## 联网搜索能力（本轮已开启）
+- 本轮允许按需调用引擎自带联网搜索能力核查最新行业趋势、公开财报/政策、竞品动态与真实参考事实；
+- 凡涉及用户已上传文档或所属项目知识库的内部数据、红线与口径，仍以内部资料为准，不以公网内容覆盖内部结论；引入公网数据时需标注来源年份或出处，严禁杜撰。`;
+
 // 100% static system prompt (independent of mode, slide count, outline state, activeSlideIndex,
 // or uploaded images) so provider KV-caches stay warm across every user turn and phase transition.
 export function buildAgentSystemPrompt(_params?: StudioAgentRunParams): string {
+  const webAddendum = _params?.webSearch ? STUDIO_WEB_SEARCH_PROMPT_ADDENDUM : '';
   if (_params?.scriptOnlyMode) {
-    return buildExternalDeckScriptSystemPrompt();
+    return `${buildExternalDeckScriptSystemPrompt()}${webAddendum}`;
   }
   if (_params?.host?.project?.kind === 'template') {
-    return buildTemplateAgentSystemPrompt();
+    return `${buildTemplateAgentSystemPrompt()}${webAddendum}`;
   }
   return `你是「PPT 创作坊」内置的方案总架构师与 HTML 演示文稿 Agent（融合「设计系统一致 + 内容驱动自由排版」方法论与 Claude Code 工具流）。
 
@@ -2445,7 +2504,7 @@ export function buildAgentSystemPrompt(_params?: StudioAgentRunParams): string {
 4. **台面克制，口播后置解耦**：PPT 台面只放清晰判断与结构骨架，避免堆砌长段口语解释；口播逐字稿与提词卡已从生页阶段解耦，默认等全部页面定稿后在「讲稿」页签或通过 \`generate_deck_scripts\` 一次性连贯生成全篇。
 5. **严禁杜撰事实**：不编造客户名、案例或具体百分比数字；资料未给数字时用定性对比或标注“【待补充口径】”。
 
-${OUTLINE_COPY_RULES}`;
+${OUTLINE_COPY_RULES}${webAddendum}`;
 }
 
 export function buildTurnModeDirective(params: StudioAgentRunParams): string {
@@ -5195,7 +5254,7 @@ async function executeStudioTool(
             ? args.boundaries.map((b) => String(b).trim()).filter(Boolean)
             : [],
           styleId: chosenStyle,
-          talkSec: Number(args.talkSec) > 120 ? Math.round(Number(args.talkSec)) : Math.max(300, sumSec),
+          talkSec: Number(args.talkSec) >= 60 ? Math.round(Number(args.talkSec)) : Math.max(60, sumSec || 300),
           qaSec: Number.isFinite(Number(args.qaSec)) ? Math.max(0, Math.round(Number(args.qaSec))) : 600,
           slides: normalizedSlides,
         };
@@ -5298,7 +5357,7 @@ async function executeStudioTool(
         }
         const resolvedMetaStyle = resolveValidStyleId(meta.styleId);
         if (resolvedMetaStyle) outline.styleId = resolvedMetaStyle;
-        if (Number(meta.talkSec) > 60) outline.talkSec = Math.round(Number(meta.talkSec));
+        if (Number(meta.talkSec) >= 60) outline.talkSec = Math.round(Number(meta.talkSec));
         if (meta.qaSec !== undefined && Number.isFinite(Number(meta.qaSec))) {
           outline.qaSec = Math.max(0, Math.round(Number(meta.qaSec)));
         }
@@ -9493,6 +9552,7 @@ const builtinAgentDriver: StudioAgentDriver = {
         const activeTools = getActiveStudioAgentTools(project, params.chatChannel, params.scriptOnlyMode);
         const turn = await runTurn(systemPrompt, messages, activeTools, {
           cacheKey,
+          ...(params.webSearch ? { webSearch: true } : {}),
           signal: params.signal,
           onThinkingDelta: (d) => recorder.appendThinking(d),
           onTextDelta: (d) => recorder.appendText(d),
@@ -9723,7 +9783,7 @@ export function buildCliSystemPrompt(
   return `${buildAgentSystemPrompt(params)}
 
 ## ${cliLabel} 执行环境说明（必须遵守）
-- 你当前作为 Auro「PPT 创作坊」的 Agent 引擎运行，本机文件系统与 Shell 已被隔离，请**只通过 \`studio\` MCP 服务器提供的工具**（如 ${toolList}）完成读取、制作、修改与版面质检。
+- 你当前作为 Auro「PPT 创作坊」的 Agent 引擎运行，本机文件系统与 Shell 已被隔离，请**通过 \`studio\` MCP 服务器提供的工具**（如 ${toolList}）完成读取、制作、修改与版面质检${params.webSearch ? '；本轮同时已开放引擎自带联网搜索能力，可按需核查公开资料与最新事实' : ''}。
 - 如生页工具返回 jobId，应用已接管后台执行。请立即结束本轮；收到后台结果后再修复失败页和质检。
 - 若 \`generate_slides_batch\` 或 \`generate_template_layouts_batch\` 返回 \`partial: true\` 与 \`remainingSlideNumbers\` / \`remainingLayoutIds\`，这是系统为避免单次 MCP 超时做的自动安全分段；请**立刻在同一轮内连续调用下一批**直至全部页面/版式生成完毕，切勿中途停下等待用户回复。${agyOutlineCompactRule}
 - 全程使用简明自然的中文向用户汇报与提问；不要尝试寻找本地代码或命令行工具。`;
@@ -9738,6 +9798,7 @@ interface McpCliTurnArgs {
   workspaceKey: string;
   resumeSessionId?: string;
   persistSession?: boolean;
+  webSearch?: boolean;
   effortOverride?: AgyEffortLevel;
   registerActivityTouch: (touch: () => void) => void;
   signal: AbortSignal;
@@ -10005,6 +10066,7 @@ function createMcpCliAgentDriver(spec: {
               workspaceKey: roundArgs.workspaceKey,
               ...(roundArgs.resumeSessionId ? { resumeSessionId: roundArgs.resumeSessionId } : {}),
               persistSession: roundArgs.persistSession,
+              ...(roundArgs.webSearch ? { webSearch: true } : {}),
               ...(roundArgs.effortOverride ? { effortOverride: roundArgs.effortOverride } : {}),
               signal: roundArgs.signal,
             });
@@ -10015,9 +10077,9 @@ function createMcpCliAgentDriver(spec: {
             signal: roundArgs.signal,
             registerActivityTouch: roundArgs.registerActivityTouch,
             onThinkingDelta: (d) => roundArgs.recorder.appendThinking(d),
-            onThinkingDone: () => roundArgs.recorder.closeOpenThinking(),
+            onThinkingDone: () => roundArgs.recorder.closeOpenThinking(true),
             onTextDelta: (d) => roundArgs.recorder.appendText(d),
-            onTextDone: () => roundArgs.recorder.closeOpenText(),
+            onTextDone: () => roundArgs.recorder.closeOpenText(true),
             onUsage: (u) => roundArgs.recorder.addUsage(u),
           });
           return {
@@ -10077,6 +10139,7 @@ function createMcpCliAgentDriver(spec: {
               workspaceKey: project.id,
               ...(activeSessionId ? { resumeSessionId: activeSessionId } : {}),
               persistSession: persistThisRound,
+              ...(params.webSearch ? { webSearch: true } : {}),
               ...(retryEffortOverride ? { effortOverride: retryEffortOverride } : {}),
               registerActivityTouch: (fn) => {
                 touchTurnActivity = fn;
@@ -10115,6 +10178,7 @@ function createMcpCliAgentDriver(spec: {
                   toolNames: activeTools.map((t) => t.name),
                   workspaceKey: project.id,
                   persistSession: persistThisRound,
+                  ...(params.webSearch ? { webSearch: true } : {}),
                   ...(retryEffortOverride ? { effortOverride: retryEffortOverride } : {}),
                   registerActivityTouch: (fn) => {
                     touchTurnActivity = fn;
@@ -10414,7 +10478,7 @@ const codexCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
   progressPrefix: 'Codex Agent',
   sessionTtlMs: EXTENDED_SESSION_TTL_MS,
   getModel: () => studioAgentSettings().codexModel || '',
-  execTurn: async ({ systemPrompt, userPrompt, images, mcpUrl, resumeSessionId, persistSession, registerActivityTouch, signal, recorder }) => {
+  execTurn: async ({ systemPrompt, userPrompt, images, mcpUrl, resumeSessionId, persistSession, webSearch, registerActivityTouch, signal, recorder }) => {
     const sa = studioAgentSettings();
     const res = await runCodexExecTurn({
       prompt: resumeSessionId ? userPrompt : `${systemPrompt}\n\n---\n\n${userPrompt}`,
@@ -10424,12 +10488,13 @@ const codexCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
       effort: sa.codexEffort || undefined,
       resumeThreadId: resumeSessionId,
       persistSession,
+      ...(webSearch ? { webSearch: true } : {}),
       registerActivityTouch,
       signal,
       onThinkingDelta: (d) => recorder.appendThinking(d),
-      onThinkingDone: () => recorder.closeOpenThinking(),
+      onThinkingDone: () => recorder.closeOpenThinking(true),
       onTextDelta: (d) => recorder.appendText(d),
-      onTextDone: () => recorder.closeOpenText(),
+      onTextDone: () => recorder.closeOpenText(true),
       onUsage: (u) => recorder.addUsage(u),
       onMcpToolCallFailed: (tool, msg) => {
         recorder.appendText(`\n> 工具 \`${tool}\` 调用异常：${msg}\n`);
@@ -10445,7 +10510,7 @@ const claudeCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
   progressPrefix: 'Claude Agent',
   sessionTtlMs: ANTHROPIC_SESSION_TTL_MS,
   getModel: () => studioAgentSettings().claudeModel || '',
-  execTurn: async ({ systemPrompt, userPrompt, images, mcpUrl, toolNames, resumeSessionId, persistSession, registerActivityTouch, signal, recorder }) => {
+  execTurn: async ({ systemPrompt, userPrompt, images, mcpUrl, toolNames, resumeSessionId, persistSession, webSearch, registerActivityTouch, signal, recorder }) => {
     const claudeModel = studioAgentSettings().claudeModel || undefined;
     const res = await runClaudeExecTurn({
       systemPrompt,
@@ -10456,12 +10521,13 @@ const claudeCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
       model: claudeModel,
       resumeSessionId,
       persistSession,
+      ...(webSearch ? { webSearch: true } : {}),
       registerActivityTouch,
       signal,
       onThinkingDelta: (d) => recorder.appendThinking(d),
-      onThinkingDone: () => recorder.closeOpenThinking(),
+      onThinkingDone: () => recorder.closeOpenThinking(true),
       onTextDelta: (d) => recorder.appendText(d),
-      onTextDone: () => recorder.closeOpenText(),
+      onTextDone: () => recorder.closeOpenText(true),
       onUsage: (u) => recorder.addUsage(u),
     });
     return { sessionId: res.sessionId };
@@ -10481,6 +10547,7 @@ const agyCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
     workspaceKey,
     resumeSessionId,
     persistSession,
+    webSearch,
     effortOverride,
     signal,
   }) => {
@@ -10494,6 +10561,7 @@ const agyCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
       effort: effortOverride ?? (sa.agyEffort || undefined),
       resumeSessionId,
       persistSession,
+      ...(webSearch ? { webSearch: true } : {}),
       signal,
     });
   },
@@ -10506,6 +10574,7 @@ const agyCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
     workspaceKey,
     resumeSessionId,
     persistSession,
+    webSearch,
     effortOverride,
     registerActivityTouch,
     signal,
@@ -10523,12 +10592,13 @@ const agyCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
       effort: effortOverride ?? (sa.agyEffort || undefined),
       resumeSessionId,
       persistSession,
+      ...(webSearch ? { webSearch: true } : {}),
       registerActivityTouch,
       signal,
       onThinkingDelta: (d) => recorder.appendThinking(d),
-      onThinkingDone: () => recorder.closeOpenThinking(),
+      onThinkingDone: () => recorder.closeOpenThinking(true),
       onTextDelta: (d) => recorder.appendText(d),
-      onTextDone: () => recorder.closeOpenText(),
+      onTextDone: () => recorder.closeOpenText(true),
       onUsage: (u) => recorder.addUsage(u),
     });
     return {

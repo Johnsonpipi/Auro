@@ -6,6 +6,7 @@ import {
   RiCheckLine,
   RiCloseLine,
   RiFolder3Line,
+  RiGlobalLine,
   RiKey2Line,
   RiLoader4Line,
   RiPaletteLine,
@@ -31,6 +32,7 @@ import { ProjectIcon } from '../projects/ProjectIcon';
 import { TopbarPageIcon } from '../shared/TopbarPageIcon';
 import {
   deleteSession,
+  isBoolean,
   isNullableString,
   PERSIST_KEYS,
   SESSION_KEYS,
@@ -260,6 +262,11 @@ export function StudioHub({
     PERSIST_KEYS.studioHubWikiId,
     null,
     { validate: isNullableString },
+  );
+  const [webSearch, setWebSearch] = usePersistedState<boolean>(
+    PERSIST_KEYS.studioWebSearch,
+    false,
+    { validate: isBoolean },
   );
   const hubDraftKey = studioHubDraftKey(selectedWikiId);
   const [hubDraft, setHubDraft] = useSessionState<StudioHubDraft>(
@@ -544,6 +551,7 @@ export function StudioHub({
         ...(selectedWikiId ? { wikiId: selectedWikiId } : {}),
         ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
         autoRunAgent: hasKey,
+        ...(webSearch ? { webSearch: true } : {}),
       };
       const res = pptxPath
         ? await api.studioImportPptx(pptxPath, opts)
@@ -756,6 +764,7 @@ export function StudioHub({
         attachments,
         ...(isTplCommand ? { kind: 'template' as const } : {}),
         ...(!isTplCommand && selectedWikiId ? { wikiId: selectedWikiId } : {}),
+        ...(webSearch ? { webSearch: true } : {}),
       });
       if (res?.projectId) {
         clearHubDraft(submittedDraftKey);
@@ -1364,6 +1373,25 @@ export function StudioHub({
                         </div>
                       </>
                     )}
+
+                    <Tooltip
+                      title={
+                        webSearch
+                          ? '已开启联网搜索（允许 CLI 或支持的 API 联网核查最新数据与行业资料；点击关闭）'
+                          : '开启后允许 CLI 或支持的 API 使用自带联网搜索补充最新公开事实'
+                      }
+                    >
+                      <button
+                        type="button"
+                        className={`studio-hub-web-pill ${webSearch ? 'is-active' : ''}`}
+                        aria-pressed={webSearch}
+                        disabled={submitting || running}
+                        onClick={() => setWebSearch((v) => !v)}
+                      >
+                        <RiGlobalLine size={13.5} aria-hidden="true" />
+                        <span>联网</span>
+                      </button>
+                    </Tooltip>
                   </div>
 
                   <div className="studio-hub-foot__right">

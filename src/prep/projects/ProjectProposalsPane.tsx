@@ -23,7 +23,7 @@ import {
 } from '@remixicon/react';
 import { App as AntApp, Button, Dropdown, Input, Modal, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { deckTitle } from '../../../electron/deck-match';
 import type { ProjectProposal } from '../../../electron/project-proposals';
 import type {
@@ -724,6 +724,8 @@ export function ProposalCard({
   proposal,
   projects,
   projectBadge,
+  viewMode = 'grid',
+  listActions,
   busy,
   studioHasKey,
   currentProjectId,
@@ -741,6 +743,8 @@ export function ProposalCard({
   proposal: ProjectProposal;
   projects: WikiSummary[];
   projectBadge?: WikiSummary | null;
+  viewMode?: 'grid' | 'list';
+  listActions?: ReactNode;
   busy: boolean;
   studioHasKey: boolean;
   currentProjectId: string | null;
@@ -973,6 +977,65 @@ export function ProposalCard({
 
   const canDragCard = Boolean(draggableForProject && (studio || deck) && !busy);
 
+  const moreDropdown = (
+    <Dropdown
+      trigger={['click']}
+      placement="bottomRight"
+      open={menuOpen}
+      onOpenChange={setMenuOpen}
+      menu={{
+        items: menuItems,
+        onClick: async ({ key, domEvent }) => {
+          domEvent.stopPropagation();
+          setMenuOpen(false);
+          if (key === 'edit-studio' && studio) onOpenStudio(studio.id);
+          else if (key === 'open-deck' && deck) onOpenDeck(deck.id);
+          else if (key === 'redesign') await handleRedesign();
+          else if (key === 'export-pptx' && studio) {
+            await api.studioExportProjectPptx(studio.id).catch((e) => message.error(cleanRpcError(e)));
+          } else if (key === 'export-pdf' && studio) {
+            await api.studioExportProjectPdf(studio.id).catch((e) => message.error(cleanRpcError(e)));
+          } else if (key === 'export-html' && studio) {
+            await api.studioExportProjectHtml(studio.id).catch((e) => message.error(cleanRpcError(e)));
+          } else if (key === 'rename' && studio) {
+            setRenameValue(studio.title || '');
+            setRenameOpen(true);
+          } else if (key === 'delete') {
+            if (studio) {
+              modal.confirm({
+                title: `删除方案「${proposal.title}」？`,
+                content: '该方案的大纲与 HTML 画布文件将移入废纸篓；如已同步备战台，备战台提词卡可独立保留或另行删除。',
+                okText: '删除方案',
+                okButtonProps: { danger: true },
+                cancelText: '取消',
+                onOk: async () => {
+                  try {
+                    await api.studioDeleteProject(studio.id);
+                    clearStudioProjectPersistence(studio.id);
+                    onRefresh();
+                  } catch (err) {
+                    message.error(cleanRpcError(err));
+                  }
+                },
+              });
+            } else if (deck) {
+              onDeleteDeck(deck);
+            }
+          }
+        },
+      }}
+    >
+      <button
+        type="button"
+        className="wk-prop-card__more"
+        aria-label={`「${proposal.title}」更多操作`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <RiMoreFill size={14} />
+      </button>
+    </Dropdown>
+  );
+
   return (
     <>
       <article
@@ -981,7 +1044,7 @@ export function ProposalCard({
         tabIndex={0}
         aria-label={`打开「${proposal.title}」`}
         draggable={canDragCard}
-        className={`wk-prop-card ${menuOpen ? 'is-menu-open' : ''} ${draggingCard ? 'is-dragging' : ''}`}
+        className={`wk-prop-card ${viewMode === 'list' ? 'is-list' : ''} ${menuOpen ? 'is-menu-open' : ''} ${draggingCard ? 'is-dragging' : ''}`}
         onClick={handlePrimaryClick}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return;
@@ -1003,7 +1066,9 @@ export function ProposalCard({
         }}
       >
         <div className="wk-prop-card__thumb">
-          <ProposalThumb proposal={proposal} inView={inView} />
+          <div className="wk-prop-card__sheet">
+            <ProposalThumb proposal={proposal} inView={inView} compact={viewMode === 'list'} />
+          </div>
           <div className="wk-prop-card__overlay">
             {canPlay ? (
               <Tooltip title="全屏放映">
@@ -1078,62 +1143,7 @@ export function ProposalCard({
                 {proposal.title}
               </button>
             </h3>
-            <Dropdown
-              trigger={['click']}
-              placement="bottomRight"
-              open={menuOpen}
-              onOpenChange={setMenuOpen}
-              menu={{
-                items: menuItems,
-                onClick: async ({ key, domEvent }) => {
-                  domEvent.stopPropagation();
-                  setMenuOpen(false);
-                  if (key === 'edit-studio' && studio) onOpenStudio(studio.id);
-                  else if (key === 'open-deck' && deck) onOpenDeck(deck.id);
-                  else if (key === 'redesign') await handleRedesign();
-                  else if (key === 'export-pptx' && studio) {
-                    await api.studioExportProjectPptx(studio.id).catch((e) => message.error(cleanRpcError(e)));
-                  } else if (key === 'export-pdf' && studio) {
-                    await api.studioExportProjectPdf(studio.id).catch((e) => message.error(cleanRpcError(e)));
-                  } else if (key === 'export-html' && studio) {
-                    await api.studioExportProjectHtml(studio.id).catch((e) => message.error(cleanRpcError(e)));
-                  } else if (key === 'rename' && studio) {
-                    setRenameValue(studio.title || '');
-                    setRenameOpen(true);
-                  } else if (key === 'delete') {
-                    if (studio) {
-                      modal.confirm({
-                        title: `删除方案「${proposal.title}」？`,
-                        content: '该方案的大纲与 HTML 画布文件将移入废纸篓；如已同步备战台，备战台提词卡可独立保留或另行删除。',
-                        okText: '删除方案',
-                        okButtonProps: { danger: true },
-                        cancelText: '取消',
-                        onOk: async () => {
-                          try {
-                            await api.studioDeleteProject(studio.id);
-                            clearStudioProjectPersistence(studio.id);
-                            onRefresh();
-                          } catch (err) {
-                            message.error(cleanRpcError(err));
-                          }
-                        },
-                      });
-                    } else if (deck) {
-                      onDeleteDeck(deck);
-                    }
-                  }
-                },
-              }}
-            >
-              <button
-                type="button"
-                className="wk-prop-card__more"
-                aria-label={`「${proposal.title}」更多操作`}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <RiMoreFill size={14} />
-              </button>
-            </Dropdown>
+            {viewMode !== 'list' && moreDropdown}
           </div>
           <div className="wk-prop-card__meta">
             <span className={`wk-prop-tag wk-prop-tag--${proposal.sourceKind}`}>{stageTag}</span>
@@ -1154,6 +1164,16 @@ export function ProposalCard({
             <span className="wk-prop-card__stat">{metaParts.join(' · ')}</span>
           </div>
         </div>
+
+        {viewMode === 'list' && (
+          <div
+            className="wk-prop-card__list-end"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {listActions}
+            {moreDropdown}
+          </div>
+        )}
       </article>
 
       <Modal

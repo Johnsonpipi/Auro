@@ -16,7 +16,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 2px 4px 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--contrast-muted-foreground, var(--text-tertiary));
   font-variant-numeric: tabular-nums;
@@ -65,7 +65,7 @@
 }
 
 .studio-session-pop__title {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   line-height: 17px;
   color: var(--contrast-foreground, var(--text-primary));
@@ -136,7 +136,7 @@
   border-radius: 7px;
   background: transparent;
   color: var(--contrast-foreground, var(--text-primary));
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease;
@@ -174,6 +174,7 @@
   flex-direction: column;
   gap: 14px;
   scrollbar-width: thin;
+  contain: layout style;
 }
 
 .studio-chat-welcome {
@@ -204,16 +205,16 @@
 }
 
 .studio-chat-welcome strong {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
-  line-height: 1.35;
-  letter-spacing: -0.012em;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
   color: var(--text-primary);
 }
 
 .studio-chat-welcome p {
   margin: -4px 0 0;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--text-secondary);
   text-wrap: pretty;
@@ -268,14 +269,14 @@
 .studio-chat-welcome__chips .studio-chat-chip {
   position: relative;
   width: 100%;
-  min-height: 36px;
+  min-height: 34px;
   height: auto;
-  padding: 8px 30px 8px 10px;
+  padding: 7px 28px 7px 10px;
   border: 1px solid transparent;
   border-radius: 9px;
   background: transparent;
   color: var(--text-secondary);
-  font: 450 13px/1.38 var(--font-sans);
+  font: 450 12px/1.45 var(--font-sans);
   justify-content: flex-start;
   align-items: center;
   text-align: left;
@@ -293,7 +294,7 @@
   right: 10px;
   top: 50%;
   transform: translate3d(-3px, -50%, 0);
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1;
   color: var(--text-tertiary, var(--text-secondary));
   opacity: 0.4;
@@ -321,6 +322,7 @@
   flex-direction: column;
   gap: 10px;
   min-width: 0;
+  contain: layout style;
 }
 
 /* ── Time Divider & Hover Message Action Bar ────────────────────────────── */
@@ -369,7 +371,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.55;
   word-break: break-word;
   overflow-wrap: anywhere;
@@ -564,10 +566,8 @@
 }
 
 .studio-composer-card:focus-within {
-  border-color: #165dff;
-  box-shadow:
-    0 0 0 3px rgba(22, 93, 255, 0.12),
-    0 4px 12px rgba(22, 93, 255, 0.06);
+  border-color: #d5d7dc;
+  box-shadow: none;
 }
 
 .studio-composer-card.is-dragging {
@@ -591,7 +591,7 @@
 }
 
 .studio-composer-card__editor .inline-att-chip {
-  font-size: 12.5px;
+  font-size: 12px;
   height: 22px;
   max-width: min(100%, 240px);
 }
@@ -618,7 +618,7 @@
   padding: 3px 7px 3px 5px;
   border-radius: 7px;
   background: rgba(15, 23, 42, 0.06);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.3;
   color: inherit;
 }
@@ -803,7 +803,7 @@
 .studio-composer-tool--compact {
   height: 26px;
   padding: 0 6px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 /* ── Unified 3-Column Model & Thinking Level Picker Popover ───────────────── */
@@ -963,7 +963,7 @@
 .studio-mp__empty {
   padding: 28px 12px;
   text-align: center;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--muted-foreground, #71717a);
 }
 
@@ -1096,7 +1096,7 @@
 }
 
 .studio-mp__right-model {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted-foreground, #9ca3af);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1396,6 +1396,7 @@
 
 .studio-spin {
   animation: studio-spin 0.95s linear infinite;
+  will-change: transform;
 }
 
 .studio-step-pop {
@@ -1411,7 +1412,7 @@
   background-size: 220% 100%;
   background-clip: text;
   -webkit-background-clip: text;
-  animation: studio-run-shimmer 1.8s linear infinite;
+  animation: studio-run-shimmer 2.2s steps(30, end) infinite;
 }
 
 .studio-run-boot {
@@ -1566,6 +1567,11 @@
   .studio-run-shimmer,
   .studio-run-hairline-draw {
     animation: none;
+    will-change: auto;
+  }
+
+  .studio-theme-scope .studio-msg.is-streaming .studio-md > * {
+    transition: none;
   }
 
   .studio-run-shimmer {
@@ -1739,7 +1745,7 @@
   align-items: center;
   gap: 5px;
   color: var(--contrast-muted-foreground);
-  font: 500 12.5px/18px var(--font-sans);
+  font: 500 13px/18px var(--font-sans);
   font-variant-numeric: tabular-nums;
   text-align: left;
   cursor: pointer;
@@ -1806,7 +1812,7 @@
   border: 1px solid var(--sw-border, var(--contrast-border));
   background: var(--sw-card, var(--card));
   color: var(--contrast-muted-foreground);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 15px;
 }
@@ -1827,7 +1833,7 @@
 
 .studio-theme-scope .studio-rt__clock {
   flex: none;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 400;
   color: color-mix(in srgb, var(--contrast-muted-foreground) 78%, transparent);
   font-variant-numeric: tabular-nums;
@@ -1853,7 +1859,7 @@
   align-items: center;
   gap: 8px;
   color: var(--contrast-muted-foreground);
-  font: 400 12.5px/18px var(--font-sans);
+  font: 400 12px/18px var(--font-sans);
   text-align: left;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
@@ -2013,7 +2019,7 @@
   align-items: center;
   gap: 8px;
   color: var(--contrast-muted-foreground);
-  font: 400 12.5px/18px var(--font-sans);
+  font: 400 12px/18px var(--font-sans);
   text-align: left;
   transition: background 120ms ease, color 120ms ease;
 }
@@ -2285,9 +2291,9 @@
   box-sizing: border-box;
   max-width: 100%;
   border: 1px solid var(--sw-border, var(--contrast-border));
-  border-radius: 16px;
+  border-radius: 18px;
   background: var(--sw-bg, var(--card));
-  box-shadow: 0 1px 2px rgb(0 0 0 / 2.5%);
+  box-shadow: 0 4px 20px -4px rgb(0 0 0 / 5%), 0 1px 2px rgb(0 0 0 / 3%);
   transition:
     border-color 160ms ease,
     box-shadow 160ms ease;
@@ -2295,7 +2301,7 @@
 
 .studio-theme-scope[data-appearance="dark"] .studio-composer-card {
   background: var(--sw-card, var(--card));
-  box-shadow: none;
+  box-shadow: 0 8px 28px -6px rgb(0 0 0 / 48%), inset 0 1px 0 rgb(255 255 255 / 4%);
 }
 
 .studio-theme-scope .studio-composer-card:hover {
@@ -2303,8 +2309,13 @@
 }
 
 .studio-theme-scope .studio-composer-card:focus-within {
-  border-color: color-mix(in srgb, var(--ring) 55%, var(--contrast-input));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 11%, transparent);
+  border-color: var(--sw-border, var(--contrast-border));
+  box-shadow: 0 4px 20px -4px rgb(0 0 0 / 5%), 0 1px 2px rgb(0 0 0 / 3%);
+}
+
+.studio-theme-scope[data-appearance="dark"] .studio-composer-card:focus-within {
+  border-color: var(--sw-border, var(--contrast-border));
+  box-shadow: 0 8px 28px -6px rgb(0 0 0 / 48%), inset 0 1px 0 rgb(255 255 255 / 4%);
 }
 
 .studio-theme-scope .studio-composer-card.is-dragging {
@@ -2315,8 +2326,8 @@
 
 .studio-theme-scope .studio-composer-card__editor {
   padding: 11px 13px 6px;
-  font-size: 13.5px;
-  line-height: 1.56;
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--contrast-foreground);
 }
 
@@ -2327,8 +2338,8 @@
 .studio-theme-scope .studio-composer-card__input.ant-input,
 .studio-theme-scope .studio-composer-card textarea {
   padding: 11px 13px 6px !important;
-  font-size: 13.5px;
-  line-height: 1.56;
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--contrast-foreground);
 }
 
@@ -2364,7 +2375,7 @@
 .studio-theme-scope .studio-composer-tool--compact {
   height: 26px;
   padding: 0 6px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .studio-theme-scope .studio-composer-tool--icon {
@@ -2395,18 +2406,29 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 6.5px;
+  height: 24px;
+  padding: 0 8px;
   margin-left: 2px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--contrast-foreground) 5%, transparent);
-  color: var(--contrast-muted-foreground);
-  font: var(--fw-medium) var(--text-2xs)/1 var(--font-num);
+  border-radius: 7px;
+  background: var(--sel-bg);
+  color: var(--sel-fg);
+  font: var(--fw-medium) 12px/1 var(--font-num);
   font-variant-numeric: tabular-nums;
+  transition: background 130ms ease, color 130ms ease;
+}
+
+.studio-theme-scope .studio-composer-scope-pill.is-global {
+  background: var(--sw-track, color-mix(in srgb, var(--contrast-foreground) 5%, transparent));
+  color: var(--contrast-muted-foreground);
 }
 
 .studio-theme-scope .studio-composer-scope-pill:hover {
-  background: color-mix(in srgb, var(--contrast-foreground) 10%, transparent);
+  background: var(--sel-bg-hover);
+  color: var(--sel-fg);
+}
+
+.studio-theme-scope .studio-composer-scope-pill.is-global:hover {
+  background: color-mix(in srgb, var(--contrast-foreground) 9%, transparent);
   color: var(--contrast-foreground);
 }
 
@@ -2414,6 +2436,41 @@
   background: color-mix(in srgb, var(--primary) 14%, transparent);
   color: var(--primary);
   font-weight: 600;
+}
+
+.studio-theme-scope .studio-composer-web-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--contrast-muted-foreground);
+  font: 500 12px/1 var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 130ms ease, color 130ms ease;
+}
+
+.studio-theme-scope .studio-composer-web-btn:hover {
+  background: var(--studio-hover-surface, color-mix(in srgb, var(--contrast-foreground) 5%, transparent));
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-composer-web-btn.is-active {
+  background: var(--sel-bg);
+  color: var(--sel-fg);
+}
+
+.studio-theme-scope .studio-composer-web-btn.is-active svg {
+  color: var(--sel-icon);
+}
+
+.studio-theme-scope .studio-composer-web-btn.is-active:hover {
+  background: var(--sel-bg-hover, var(--sel-bg));
+  color: var(--sel-fg);
 }
 
 .studio-theme-scope .studio-send-btn {

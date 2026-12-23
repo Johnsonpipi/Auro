@@ -5,6 +5,8 @@ import * as path from 'path';
 import {
   buildCliEnv,
   execCliSimple,
+  IdleActivityWatchdog,
+  LineStreamBuffer,
   makeAbortError,
   spawnCliProcess,
   terminateChildProcess,
@@ -21,8 +23,10 @@ const DEFAULT_JSON_TIMEOUT_MS = 4 * 60_000;
 const CLAUDE_MAX_STDOUT_BYTES = 32 * 1024 * 1024;
 const CLAUDE_WORK_DIR = path.join(os.tmpdir(), 'aside-claude-workspace');
 
-const DISALLOWED_BUILTIN_TOOLS =
-  'Bash,Edit,Write,Read,Glob,Grep,WebFetch,WebSearch,NotebookEdit,NotebookRead,Task,Agent,Skill,SlashCommand,MultiEdit,LS,ToolSearch,CronCreate,TodoWrite';
+const DISALLOWED_HOST_TOOLS =
+  'Bash,Edit,Write,Read,Glob,Grep,NotebookEdit,NotebookRead,Task,Agent,Skill,SlashCommand,MultiEdit,LS,ToolSearch,CronCreate,TodoWrite';
+const DISALLOWED_WEB_TOOLS = 'WebFetch,WebSearch';
+const DISALLOWED_BUILTIN_TOOLS = `${DISALLOWED_HOST_TOOLS},${DISALLOWED_WEB_TOOLS}`;
 
 const CLAUDE_HARDENING_FLAGS = [
   { flag: '--tools', args: ['--tools', ''] as const },
@@ -36,14 +40,34 @@ export function resetClaudeCliFlagCacheForTest(): void {
   claudeUnsupportedFlags.clear();
 }
 
-function buildClaudeHardeningArgs(bin: string): string[] {
+function buildClaudeHardeningArgs(bin: string, opts?: { webSearch?: boolean }): string[] {
   const out: string[] = [];
   for (const entry of CLAUDE_HARDENING_FLAGS) {
     if (!claudeUnsupportedFlags.has(`${bin}|${entry.flag}`)) {
-      out.push(...entry.args);
+      if (entry.flag === '--tools' && opts?.webSearch) {
+        out.push('--tools', 'WebSearch,WebFetch');
+      } else {
+        out.push(...entry.args);
+      }
     }
   }
   return out;
+}
+
+/** Build Claude CLI tool allow/disallow and hardening args (host FS/shell tools remain strictly disallowed even with webSearch). */
+export function buildClaudeTurnToolArgs(
+  bin: string,
+  toolNames: string[],
+  webSearch = false,
+): { hardeningArgs: string[]; disallowedTools: string; allowedTools: string[] } {
+  const mcpAllowed = [...new Set(toolNames.map((n) => n.trim()).filter(Boolean))].map(
+    (n) => `mcp__studio__${n}`,
+  );
+  return {
+    hardeningArgs: buildClaudeHardeningArgs(bin, { webSearch }),
+    disallowedTools: webSearch ? DISALLOWED_HOST_TOOLS : DISALLOWED_BUILTIN_TOOLS,
+    allowedTools: webSearch ? [...mcpAllowed, 'WebSearch', 'WebFetch'] : mcpAllowed,
+  };
 }
 
 function detectRejectedClaudeHardeningFlag(bin: string, detail: string): string | null {
@@ -388,6 +412,8 @@ export interface ClaudeExecTurnParams {
   resumeSessionId?: string;
   /** Persist this CLI session so subsequent turns/nudges can resume it via `resumeSessionId`. */
   persistSession?: boolean;
+  /** Opt-in native WebSearch / WebFetch tools (host filesystem and shell tools stay strictly disabled). */
+  webSearch?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
   /** Optional hook receiving a `touch()` callback that resets the idle timer while MCP tools run. */
@@ -446,10 +472,7 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
       { mode: 0o600 },
     );
 
-    const exactAllowedTools = [
-      ...new Set(params.toolNames.map((n) => n.trim()).filter(Boolean)),
-    ].map((n) => `mcp__studio__${n}`);
-
+    const allowWebSearch = Boolean(params.webSearch);
     const resumeId = params.resumeSessionId?.trim() || undefined;
     const keepSession = Boolean(resumeId || params.persistSession);
 
@@ -475,6 +498,7 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
       : params.prompt;
 
     for (let attempt = 0; attempt <= CLAUDE_HARDENING_FLAGS.length; attempt++) {
+      const toolArgs = buildClaudeTurnToolArgs(bin, params.toolNames, allowWebSearch);
       const args = [
         '-p',
         ...(hasImages ? ['--input-format', 'stream-json'] : []),
@@ -487,10 +511,10 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
         '--strict-mcp-config',
         '--mcp-config',
         mcpConfigPath,
-        ...buildClaudeHardeningArgs(bin),
+        ...toolArgs.hardeningArgs,
         '--disallowedTools',
-        DISALLOWED_BUILTIN_TOOLS,
-        ...(exactAllowedTools.length > 0 ? ['--allowedTools', exactAllowedTools.join(',')] : []),
+        toolArgs.disallowedTools,
+        ...(toolArgs.allowedTools.length > 0 ? ['--allowedTools', toolArgs.allowedTools.join(',')] : []),
         ...(sysPromptFile ? ['--system-prompt-file', sysPromptFile] : []),
         ...(model ? ['--model', model] : []),
       ];
@@ -506,7 +530,7 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
         child.stdout?.setEncoding('utf8');
         child.stderr?.setEncoding('utf8');
 
-        let stdoutBuf = '';
+        const stdoutLines = new LineStreamBuffer(CLAUDE_MAX_STDOUT_BYTES);
         let stderrBuf = '';
         let settled = false;
         let sessionId: string | undefined;
@@ -526,23 +550,18 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
         const finishErr = (err: Error) => {
           if (settled) return;
           settled = true;
-          clearTimeout(idleTimer);
+          idleWatchdog.cancel();
           clearTimeout(wallTimer);
           params.signal?.removeEventListener('abort', onAbort);
           reject(err);
         };
 
-        const scheduleIdle = () =>
-          setTimeout(() => {
-            terminateChildProcess(child);
-            finishErr(new Error(`Claude Code CLI 长时间无响应超时（超过 ${Math.round(idleTimeoutMs / 1000)} 秒）`));
-          }, idleTimeoutMs);
-
-        let idleTimer = scheduleIdle();
+        const idleWatchdog = new IdleActivityWatchdog(idleTimeoutMs, () => {
+          terminateChildProcess(child);
+          finishErr(new Error(`Claude Code CLI 长时间无响应超时（超过 ${Math.round(idleTimeoutMs / 1000)} 秒）`));
+        });
         const touchActivity = () => {
-          if (settled) return;
-          clearTimeout(idleTimer);
-          idleTimer = scheduleIdle();
+          if (!settled) idleWatchdog.touch();
         };
         params.registerActivityTouch?.(touchActivity);
 
@@ -709,15 +728,9 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
         };
 
         child.stdout?.on('data', (chunk) => {
-          stdoutBuf += String(chunk);
-          let nl = stdoutBuf.indexOf('\n');
-          while (nl >= 0) {
-            handleEventLine(stdoutBuf.slice(0, nl));
-            stdoutBuf = stdoutBuf.slice(nl + 1);
-            nl = stdoutBuf.indexOf('\n');
-          }
-          if (stdoutBuf.length > CLAUDE_MAX_STDOUT_BYTES) {
-            stdoutBuf = '';
+          if (settled) return;
+          const ok = stdoutLines.push(String(chunk), handleEventLine, () => !settled);
+          if (!ok) {
             terminateChildProcess(child);
             finishErr(new Error('Claude Code CLI 输出单行超过安全上限'));
           }
@@ -731,10 +744,10 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
         child.on('error', (err) => finishErr(err));
 
         child.on('close', (code) => {
-          if (stdoutBuf.trim()) handleEventLine(stdoutBuf);
+          if (!settled) stdoutLines.flush(handleEventLine);
           if (settled) return;
           settled = true;
-          clearTimeout(idleTimer);
+          idleWatchdog.cancel();
           clearTimeout(wallTimer);
           params.signal?.removeEventListener('abort', onAbort);
 

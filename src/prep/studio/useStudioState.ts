@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { StudioProgress, StudioState } from '../../../electron/types';
+import type {
+  StudioChatChannel,
+  StudioChatMessage,
+  StudioProgress,
+  StudioState,
+} from '../../../electron/types';
 import { api } from '../../api';
 
 function progressEqual(a: StudioProgress | null | undefined, b: StudioProgress | null | undefined): boolean {
@@ -32,15 +37,53 @@ export function useStudioState(): StudioStateResult {
     let pushedDuringFetch = false;
     const seq = ++fetchSeqRef.current;
 
+    type TurnPayload = {
+      studioId?: string;
+      message: StudioChatMessage | null;
+      channel?: StudioChatChannel;
+    };
+    let pendingTurn: TurnPayload | null = null;
+    let turnRafId: number | null = null;
+
+    const cancelPendingTurn = () => {
+      pendingTurn = null;
+      if (turnRafId !== null) {
+        cancelAnimationFrame(turnRafId);
+        turnRafId = null;
+      }
+    };
+
+    const applyTurn = (payload: TurnPayload) => {
+      setState((prev) => {
+        if (!prev) return prev;
+        if (payload.studioId && prev.project?.id !== payload.studioId) return prev;
+        const nextChannel = payload.message ? (payload.channel ?? 'deck') : null;
+        if (prev.activeTurn === payload.message && prev.activeTurnChannel === nextChannel) return prev;
+        return { ...prev, activeTurn: payload.message, activeTurnChannel: nextChannel };
+      });
+    };
+
     const offState = api.onStudioState((next) => {
       if (cancelled) return;
       pushedDuringFetch = true;
+      // Never allow an older rAF-buffered streaming turn to resurrect activeTurn after settlement or project switch.
+      if (
+        pendingTurn &&
+        (!next.running ||
+          next.activeTurn === null ||
+          (pendingTurn.studioId && next.project?.id !== pendingTurn.studioId))
+      ) {
+        cancelPendingTurn();
+      }
       setError(null);
       setState(next);
     });
     const offProgress = api.onStudioProgress((p) => {
       if (cancelled) return;
       const progressStudioId = (p as { studioId?: string }).studioId;
+      if (!p.running && pendingTurn && (!progressStudioId || pendingTurn.studioId === progressStudioId)) {
+        cancelPendingTurn();
+      }
       setState((prev) => {
         if (!prev) return prev;
         if (progressStudioId && prev.project?.id && prev.project.id !== progressStudioId) {
@@ -55,13 +98,25 @@ export function useStudioState(): StudioStateResult {
       typeof api.onStudioAgentTurn === 'function'
         ? api.onStudioAgentTurn((payload) => {
             if (cancelled) return;
-            setState((prev) => {
-              if (!prev) return prev;
-              if (payload.studioId && prev.project?.id !== payload.studioId) return prev;
-              const nextChannel = payload.message ? (payload.channel ?? 'deck') : null;
-              if (prev.activeTurn === payload.message && prev.activeTurnChannel === nextChannel) return prev;
-              return { ...prev, activeTurn: payload.message, activeTurnChannel: nextChannel };
-            });
+            const isTerminal =
+              !payload.message ||
+              !payload.message.streaming ||
+              (payload.message.runStatus !== undefined && payload.message.runStatus !== 'running');
+            if (isTerminal) {
+              cancelPendingTurn();
+              applyTurn(payload);
+              return;
+            }
+            pendingTurn = payload;
+            if (turnRafId === null) {
+              turnRafId = requestAnimationFrame(() => {
+                turnRafId = null;
+                if (cancelled || !pendingTurn) return;
+                const latest = pendingTurn;
+                pendingTurn = null;
+                applyTurn(latest);
+              });
+            }
           })
         : () => {};
 
@@ -82,6 +137,7 @@ export function useStudioState(): StudioStateResult {
 
     return () => {
       cancelled = true;
+      cancelPendingTurn();
       offState();
       offProgress();
       offAgentTurn();

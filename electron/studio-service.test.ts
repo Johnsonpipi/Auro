@@ -421,6 +421,12 @@ test('rebalanceTalkTiming redistributes budgets and rewrites only non-hand-edite
   assert.deepEqual(rewritten.sort(), [1, 2]);
   assert.equal(svc.project!.slides[0].cards?.guidance.headline, '第1页');
   assert.equal(svc.project!.slides[1].cards?.guidance.headline, '重配-2');
+
+  // 1-minute (60s) talks are preserved without clamping up to 2 or 5 minutes
+  await svc.rebalanceTalkTiming(60, false);
+  assert.equal(svc.project!.outline!.talkSec, 60);
+  await svc.applyTweaks({ talkSec: 60 });
+  assert.equal(svc.project!.outline!.talkSec, 60);
 });
 
 test('syncToPrep skips PDF re-export when only cards/budget changed and applyPrepWriteback keeps both sides conflict-free', async () => {

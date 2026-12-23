@@ -313,7 +313,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
                 >
                   <strong>{q.question}</strong>
                   <span>
-                    {q.badge || '答辩真题'} · 实战 {q.hits} 次
+                    {q.badge || '答辩真题'} · {q.hits > 0 ? `实战 ${q.hits} 次` : '待实战'}
                   </span>
                 </button>
               ))}

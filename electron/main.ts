@@ -1541,6 +1541,9 @@ function registerIpc() {
     meeting.startRecording(opts),
   );
   handleIpc('prep-or-mini', 'meeting:stop', () => meeting.stopRecording());
+  handleIpc('prep-or-mini', 'meeting:pause', () => meeting.pauseRecording());
+  handleIpc('prep-or-mini', 'meeting:resume', () => meeting.resumeRecording());
+  handleIpc('prep-or-mini', 'meeting:discard', () => meeting.discardRecording());
   handleIpc('prep', 'meeting:toggle', (_event, opts?: { mode?: 'online' | 'offline'; projectId?: string | null; title?: string }) =>
     meeting.toggleRecording(opts),
   );
@@ -1844,7 +1847,7 @@ function registerIpc() {
     'studio:choose-import-pptx',
     async (
       _event,
-      opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean },
+      opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean; webSearch?: boolean },
     ) => {
       const options: Electron.OpenDialogOptions = {
         title: '选择要翻新的 PPTX 演示文稿',
@@ -1863,7 +1866,7 @@ function registerIpc() {
     (
       _event,
       pptxPath: string,
-      opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean },
+      opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean; webSearch?: boolean },
     ) => studio.importPptxForRedesign(pptxPath, opts),
   );
   handleIpc('prep', 'studio:rename-project', (_event, id: string, title: string) => studio.renameProject(id, title));

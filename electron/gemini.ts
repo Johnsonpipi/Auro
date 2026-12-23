@@ -9,12 +9,12 @@ import {
 import {
   classifySseErrorStatus,
   createLinkedTimeoutSignal,
+  createStreamChunkReader,
   DEFAULT_FETCH_HEADERS_TIMEOUT_MS,
   extractJsonErrorEnvelope,
   isJsonContentType,
   LlmError,
   parseModelJson,
-  readChunkWithIdleTimeout,
   SSE_CHUNK_IDLE_TIMEOUT_MS,
 } from './llm-json';
 import { currentSettings, llmSettings } from './settings';
@@ -867,16 +867,14 @@ async function streamOnceToolOrJson<T>(
     const reader = res.body.getReader();
     const sse = new SseReader();
     const idleMs = options.streamIdleTimeoutMs ?? SSE_CHUNK_IDLE_TIMEOUT_MS;
+    const chunkReader = createStreamChunkReader(reader, idleMs, options.signal);
     try {
-      for (
-        let chunk = await readChunkWithIdleTimeout(reader, idleMs, options.signal);
-        !chunk.done;
-        chunk = await readChunkWithIdleTimeout(reader, idleMs, options.signal)
-      ) {
+      for (let chunk = await chunkReader.read(); !chunk.done; chunk = await chunkReader.read()) {
         read(sse.push(chunk.value));
       }
       read(sse.end());
     } finally {
+      chunkReader.close();
       void reader.cancel().catch(() => {});
     }
     if (!sse.sawDataLine && sse.nonDataSample) {
@@ -966,12 +964,9 @@ async function streamOnce<T>(
     const reader = res.body.getReader();
     const sse = new SseReader();
     const idleMs = options.streamIdleTimeoutMs ?? SSE_CHUNK_IDLE_TIMEOUT_MS;
+    const chunkReader = createStreamChunkReader(reader, idleMs, options.signal);
     try {
-      for (
-        let chunk = await readChunkWithIdleTimeout(reader, idleMs, options.signal);
-        !chunk.done;
-        chunk = await readChunkWithIdleTimeout(reader, idleMs, options.signal)
-      ) {
+      for (let chunk = await chunkReader.read(); !chunk.done; chunk = await chunkReader.read()) {
         read(sse.push(chunk.value));
       }
       read(sse.end());
@@ -981,6 +976,7 @@ async function streamOnce<T>(
       }
       throw err;
     } finally {
+      chunkReader.close();
       void reader.cancel().catch(() => {});
     }
     if (!sse.sawDataLine && sse.nonDataSample) {

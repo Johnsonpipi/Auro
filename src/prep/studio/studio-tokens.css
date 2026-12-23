@@ -27,21 +27,39 @@
     ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
   --font-composer: var(--font-sans);
 
-  /* Unified type scale (Design System §3.2 micro & interface ladder) */
+  /* Unified 6-tier desktop integer type scale (11 / 12 / 13 / 14 / 16-18 / 24px) */
+  --type-micro: 11px;
+  --type-micro-lh: 16px;
+  --type-xs: 12px;
+  --type-xs-lh: 18px;
+  --type-sm: 13px;
+  --type-sm-lh: 20px;
+  --type-md: 14px;
+  --type-md-lh: 20px;
+  --type-lg: 16px;
+  --type-lg-lh: 24px;
+  --type-xl: 18px;
+  --type-xl-lh: 26px;
+  --type-display: 24px;
+  --type-display-lh: 32px;
+
+  /* Backward-compatible token aliases aligned to the same integer ladder */
   --text-3xs: 10px;
   --text-3xs-lh: 14px;
   --text-2xs: 11px;
   --text-2xs-lh: 16px;
   --text-xs: 12px;
-  --text-xs-lh: 16px;
+  --text-xs-lh: 18px;
   --font-size-code: 13px;
-  --font-size-interface: 14px;
-  --text-sm: 14px;
+  --font-size-interface: 13px;
+  --text-sm: 13px;
   --text-sm-lh: 20px;
+  --text-md: 14px;
+  --text-md-lh: 20px;
   --text-base: 16px;
   --text-base-lh: 24px;
   --text-lg: 18px;
-  --text-lg-lh: 28px;
+  --text-lg-lh: 26px;
   --text-xl: 20px;
   --text-xl-lh: 28px;
 
@@ -626,13 +644,14 @@
   --shadow-lg: 0 20px 48px -16px rgb(0 0 0 / 85%);
 }
 
-/* ── Global Unified Selection Grammar (Borderless Neutral Tonal Fill + Crisp Ink + Accent Icon) ── */
+/* ── Global Unified Selection Grammar (Borderless Neutral Tonal Fill + Crisp Ink Icon;
+   Colored themes retain --primary icon accent while default theme stays pure monochrome) ── */
 :root,
 .studio-theme-scope {
   --sel-bg: rgb(15 23 42 / 6%);
   --sel-bg-hover: rgb(15 23 42 / 9%);
   --sel-fg: var(--contrast-foreground);
-  --sel-icon: var(--primary);
+  --sel-icon: var(--contrast-foreground);
 }
 
 :root[data-theme-id]:not([data-theme-id="default"]),
@@ -648,7 +667,7 @@
   --sel-bg: rgb(255 255 255 / 8.5%);
   --sel-bg-hover: rgb(255 255 255 / 12%);
   --sel-fg: var(--contrast-foreground);
-  --sel-icon: var(--primary);
+  --sel-icon: var(--contrast-foreground);
 }
 
 :root[data-appearance="dark"][data-theme-id]:not([data-theme-id="default"]),

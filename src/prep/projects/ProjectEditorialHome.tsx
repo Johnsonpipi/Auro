@@ -6,6 +6,7 @@ import {
   RiChat3Line,
   RiEditLine,
   RiErrorWarningLine,
+  RiGlobalLine,
   RiKey2Line,
   RiMicLine,
   RiQuestionAnswerLine,
@@ -13,20 +14,48 @@ import {
   RiUploadCloud2Line,
   RiVoiceprintLine,
 } from '@remixicon/react';
+import { App as AntApp, Tooltip } from 'antd';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ProjectProposal } from '../../../electron/project-proposals';
 import type {
   DeckSummary,
+  LlmProfileView,
+  LlmSettingsView,
   MeetingListItem,
+  StudioAgentEngine,
+  StudioAgentSettingsView,
+  WikiChatEffortLevel,
+  WikiChatModelSelection,
+  WikiChatScope,
   WikiDetail,
   WikiSummary,
 } from '../../../electron/types';
+import { api } from '../../api';
+import { PERSIST_KEYS, readLru, writeLru } from '../statePersist';
 import { formatRelativeTime } from '../studio/StudioHub';
+import { StudioModelPicker, type ControlledModelValue } from '../studio/StudioModelPicker';
 import { ProjectIcon } from './ProjectIcon';
 import type { EditorialSheetTarget } from './ProjectMemoryRail';
 import { ProposalCard } from './ProjectProposalsPane';
 
 const INITIAL_VISIBLE_PROPOSALS = 4;
+const DEFAULT_WIKI_CHAT_SCOPE: Required<WikiChatScope> = { wiki: true, raw: true, qa: true };
+
+interface HomeGroundingPref {
+  scope: Required<WikiChatScope>;
+  strictGrounding: boolean;
+  webSearch?: boolean;
+}
+
+function isHomeGroundingPref(v: unknown): v is HomeGroundingPref {
+  if (typeof v !== 'object' || v === null) return false;
+  const obj = v as Record<string, unknown>;
+  if (typeof obj.strictGrounding !== 'boolean') return false;
+  if (obj.webSearch !== undefined && typeof obj.webSearch !== 'boolean') return false;
+  if (typeof obj.scope !== 'object' || obj.scope === null) return false;
+  const sc = obj.scope as Record<string, unknown>;
+  return typeof sc.wiki === 'boolean' && typeof sc.raw === 'boolean' && typeof sc.qa === 'boolean';
+}
 
 export interface ProjectEditorialHomeProps {
   project: WikiDetail;
@@ -35,6 +64,11 @@ export interface ProjectEditorialHomeProps {
   meetings: MeetingListItem[];
   activePagesCount: number;
   hasKey: boolean;
+  llmModel?: string;
+  llmSettings?: LlmSettingsView;
+  llmProfiles?: LlmProfileView[];
+  activeLlmProfileId?: string;
+  studioAgent?: StudioAgentSettingsView;
   studioHasKey: boolean;
   prepRunning: boolean;
   anyBusy: boolean;
@@ -60,6 +94,11 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
   meetings,
   activePagesCount,
   hasKey,
+  llmModel,
+  llmSettings,
+  llmProfiles,
+  activeLlmProfileId,
+  studioAgent,
   studioHasKey,
   prepRunning,
   anyBusy,
@@ -77,11 +116,20 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
   onStartedStudio,
   onRefreshLists,
 }: ProjectEditorialHomeProps) {
+  const { message } = AntApp.useApp();
   const [chatDraft, setChatDraft] = useState('');
   const [startingChat, setStartingChat] = useState(false);
   const [showAllProposals, setShowAllProposals] = useState(false);
+  const [localModelSelection, setLocalModelSelection] = useState<WikiChatModelSelection | null>(
+    project.chatModelSelection ?? null,
+  );
+  const [webSearch, setWebSearch] = useState<boolean>(() => {
+    const saved = readLru<HomeGroundingPref>(PERSIST_KEYS.wikiChatGrounding, project.id, isHomeGroundingPref);
+    return Boolean(saved?.webSearch && !saved.strictGrounding);
+  });
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const submittingRef = useRef(false);
+  const pendingModelSaveRef = useRef<Promise<unknown> | null>(null);
   const projectIdRef = useRef(project.id);
   projectIdRef.current = project.id;
 
@@ -90,7 +138,119 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
     setStartingChat(false);
     setChatDraft('');
     setShowAllProposals(false);
+    const saved = readLru<HomeGroundingPref>(PERSIST_KEYS.wikiChatGrounding, project.id, isHomeGroundingPref);
+    setWebSearch(Boolean(saved?.webSearch && !saved.strictGrounding));
   }, [project.id]);
+
+  const handleToggleWebSearch = useCallback(() => {
+    setWebSearch((prev) => {
+      const next = !prev;
+      const existing = readLru<HomeGroundingPref>(
+        PERSIST_KEYS.wikiChatGrounding,
+        projectIdRef.current,
+        isHomeGroundingPref,
+      );
+      writeLru<HomeGroundingPref>(PERSIST_KEYS.wikiChatGrounding, projectIdRef.current, {
+        scope: existing?.scope ?? DEFAULT_WIKI_CHAT_SCOPE,
+        strictGrounding: next ? false : (existing?.strictGrounding ?? false),
+        webSearch: next,
+      });
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    setLocalModelSelection(project.chatModelSelection ?? null);
+  }, [project.id, project.chatModelSelection]);
+
+  const allowedEngines = useMemo<StudioAgentEngine[]>(() => {
+    const list: StudioAgentEngine[] = ['builtin'];
+    if (studioAgent?.codexDetected) list.push('codex-cli');
+    if (studioAgent?.claudeDetected) list.push('claude-cli');
+    if (studioAgent?.agyDetected) list.push('antigravity-cli');
+    if (localModelSelection?.engine && !list.includes(localModelSelection.engine)) {
+      list.push(localModelSelection.engine);
+    }
+    return list;
+  }, [
+    localModelSelection?.engine,
+    studioAgent?.agyDetected,
+    studioAgent?.claudeDetected,
+    studioAgent?.codexDetected,
+  ]);
+
+  const defaultBuiltinProfile = useMemo(
+    () =>
+      llmProfiles?.find((p) => p.id === activeLlmProfileId) ??
+      llmProfiles?.[0],
+    [activeLlmProfileId, llmProfiles],
+  );
+
+  const effectiveModelSelection = useMemo<WikiChatModelSelection>(() => {
+    if (localModelSelection) return localModelSelection;
+    const fallbackModel =
+      defaultBuiltinProfile?.model ||
+      (llmSettings?.provider === 'openai' ? llmSettings.model : llmModel) ||
+      '';
+    return {
+      engine: 'builtin',
+      profileId: defaultBuiltinProfile?.id ?? activeLlmProfileId,
+      model: fallbackModel,
+      thinkingEffort: (defaultBuiltinProfile?.thinkingEffort ?? llmSettings?.thinkingEffort ?? '') as WikiChatEffortLevel,
+    };
+  }, [activeLlmProfileId, defaultBuiltinProfile, llmModel, llmSettings, localModelSelection]);
+
+  const controlledPickerValue = useMemo<ControlledModelValue>(
+    () => ({
+      engine: effectiveModelSelection.engine,
+      profileId: effectiveModelSelection.profileId,
+      model: effectiveModelSelection.model,
+      thinkingEffort: effectiveModelSelection.thinkingEffort ?? '',
+    }),
+    [effectiveModelSelection],
+  );
+
+  const handleModelChange = useCallback(
+    (next: ControlledModelValue) => {
+      const normalized: WikiChatModelSelection = {
+        engine: next.engine,
+        profileId: next.engine === 'builtin' ? next.profileId : undefined,
+        model: next.model,
+        thinkingEffort: (next.thinkingEffort ?? '') as WikiChatEffortLevel,
+      };
+      setLocalModelSelection(normalized);
+      const savePromise = api.wikiSetChatModel(project.id, normalized).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        message.error(msg.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, ''));
+      });
+      pendingModelSaveRef.current = savePromise;
+      void savePromise.finally(() => {
+        if (pendingModelSaveRef.current === savePromise) {
+          pendingModelSaveRef.current = null;
+        }
+      });
+    },
+    [message, project.id],
+  );
+
+  const hasSelectedEngineCreds = useMemo(() => {
+    if (effectiveModelSelection.engine !== 'builtin') return true;
+    if (effectiveModelSelection.profileId && llmProfiles && llmProfiles.length > 0) {
+      const prof = llmProfiles.find((p) => p.id === effectiveModelSelection.profileId);
+      if (prof) return prof.keySource !== 'none';
+    }
+    return hasKey;
+  }, [effectiveModelSelection.engine, effectiveModelSelection.profileId, hasKey, llmProfiles]);
+
+  const startChatWithLatestModel = useCallback(
+    async (prompt: string) => {
+      if (pendingModelSaveRef.current) {
+        await pendingModelSaveRef.current;
+      }
+      return onStartChatWithPrompt(prompt);
+    },
+    [onStartChatWithPrompt],
+  );
 
   const pendingMemoryCount = useMemo(
     () => meetings.reduce((acc, m) => acc + (m.pendingMemoryCount || 0), 0),
@@ -118,6 +278,9 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
       submittingRef.current = true;
       setStartingChat(true);
       try {
+        if (pendingModelSaveRef.current) {
+          await pendingModelSaveRef.current;
+        }
         const ok = await onStartChatWithPrompt(trimmed);
         if (ok && projectIdRef.current === submittedProjectId) {
           setChatDraft((cur) => (cur === submittedRaw ? '' : cur));
@@ -169,10 +332,10 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
 
         {/* Centered Single-Purpose Project Inquiry Composer */}
         <section className="wk-ed-omni" aria-label="项目研判对话输入框">
-          {!hasKey && (
+          {!hasSelectedEngineCreds && (
             <div className="wk-ed-key-hint">
               <RiKey2Line size={13.5} aria-hidden="true" />
-              <span>尚未配置模型 API Key，请先配置或切换已就绪的本地 CLI 引擎。</span>
+              <span>当前模型未配置 API Key，请先配置或在右下角切换已就绪引擎。</span>
               <button type="button" onClick={onOpenSettings}>
                 去设置
               </button>
@@ -209,21 +372,58 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                     {activePagesCount}/4 脉络 · {project.rawSources.length} 资料
                   </i>
                 </button>
+                <Tooltip
+                  title={
+                    webSearch
+                      ? '已开启联网搜索（CLI 原生联网 / 支持的 API 原生联网；仍优先项目资料，点击关闭）'
+                      : '开启后允许 CLI 或支持的 API 使用自带联网搜索核查最新公网动态与竞品信息'
+                  }
+                >
+                  <button
+                    type="button"
+                    className={`wk-ed-composer__web ${webSearch ? 'is-active' : ''}`}
+                    aria-pressed={webSearch}
+                    disabled={startingChat}
+                    onClick={handleToggleWebSearch}
+                  >
+                    <RiGlobalLine size={12.5} aria-hidden="true" />
+                    <span>联网</span>
+                  </button>
+                </Tooltip>
               </div>
-              <button
-                type="submit"
-                className={`studio-send-btn ${canSendChat ? 'is-ready' : ''}`}
-                disabled={!canSendChat}
-                aria-label="发送提问"
-                title="Enter 发送，Shift+Enter 换行"
-              >
-                <RiArrowUpLine size={15} />
-              </button>
+              <div className="wk-ed-composer__actions">
+                <StudioModelPicker
+                  studioAgent={studioAgent}
+                  llmSettings={llmSettings}
+                  llmModel={llmModel}
+                  llmProfiles={llmProfiles}
+                  activeLlmProfileId={activeLlmProfileId}
+                  hasKey={hasKey}
+                  controlledValue={controlledPickerValue}
+                  onControlledChange={handleModelChange}
+                  allowedEngines={allowedEngines}
+                  confirmCacheInvalidation={false}
+                  disabled={startingChat}
+                  isUltrathink={/\bultrathink\b/i.test(chatDraft)}
+                  placement="topRight"
+                  variant="hub"
+                  onOpenSettings={onOpenSettings}
+                />
+                <button
+                  type="submit"
+                  className="wk-ed-send"
+                  disabled={!canSendChat}
+                  aria-label="发送提问"
+                  title="Enter 发送，Shift+Enter 换行"
+                >
+                  <RiArrowUpLine size={15} />
+                </button>
+              </div>
             </div>
           </form>
 
-          {/* Whisper-Quiet Contextual Starter Pills */}
-          <div className="wk-ed-starters">
+          {/* Whisper-Quiet Contextual Starter Pills (1:1 parity with StudioHub starters) */}
+          <div className={`wk-ed-starters ${chatDraft.trim().length > 0 ? 'is-dimmed' : ''}`}>
             {project.conflicts.length > 0 && (
               <button
                 type="button"
@@ -249,7 +449,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
               className="wk-ed-starter"
               disabled={startingChat}
               onClick={() =>
-                void onStartChatWithPrompt(
+                void startChatWithLatestModel(
                   `结合「${project.name}」的立场与核心数据，帮我提炼一段 30 秒开场定调口播。`,
                 )
               }
@@ -262,7 +462,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
               className="wk-ed-starter"
               disabled={startingChat}
               onClick={() =>
-                void onStartChatWithPrompt(
+                void startChatWithLatestModel(
                   `请扮演挑剔的客户或评委，针对「${project.name}」最容易被挑战的薄弱点提出 2 个尖锐追问，并给出稳妥拆招话术。`,
                 )
               }

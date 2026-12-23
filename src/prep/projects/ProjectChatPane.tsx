@@ -14,6 +14,7 @@ import {
   RiFileCopyLine,
   RiFileTextLine,
   RiFolderAddLine,
+  RiGlobalLine,
   RiImage2Line,
   RiKey2Line,
   RiLoader4Line,
@@ -79,7 +80,8 @@ import {
   StudioModelPicker,
   type ControlledModelValue,
 } from '../studio/StudioModelPicker';
-import { TimelineMinimap } from '../studio/TimelineMinimap';
+import { TimelineMinimap, type TimelineMinimapMessage } from '../studio/TimelineMinimap';
+import { stripWikiCitationTokens } from '../studio/ChatText';
 import { ProjectChatHistoryRail } from './ProjectChatHistoryRail';
 import { ProjectChatTurnCard } from './ProjectChatTurnCard';
 
@@ -98,6 +100,7 @@ interface WikiChatDraft {
 interface WikiChatGroundingPref {
   scope: Required<WikiChatScope>;
   strictGrounding: boolean;
+  webSearch?: boolean;
 }
 
 const EMPTY_WIKI_CHAT_DRAFT: WikiChatDraft = { input: '', attachments: [] };
@@ -107,6 +110,7 @@ function isWikiChatGroundingPref(v: unknown): v is WikiChatGroundingPref {
   if (typeof v !== 'object' || v === null) return false;
   const obj = v as Record<string, unknown>;
   if (typeof obj.strictGrounding !== 'boolean') return false;
+  if (obj.webSearch !== undefined && typeof obj.webSearch !== 'boolean') return false;
   if (typeof obj.scope !== 'object' || obj.scope === null) return false;
   const sc = obj.scope as Record<string, unknown>;
   return typeof sc.wiki === 'boolean' && typeof sc.raw === 'boolean' && typeof sc.qa === 'boolean';
@@ -160,35 +164,451 @@ function buildThreadPptPrompt(projectName: string, messages: WikiChatMessage[]):
   const turns = messages
     .filter((m) => m.text.trim().length > 0)
     .slice(-12)
-    .map((m) => `${m.role === 'user' ? '【提问】' : '【结论】'}\n${m.text.trim()}`);
+    .map((m) => {
+      const body = m.role === 'assistant' ? stripWikiCitationTokens(m.text) : m.text.trim();
+      return `${m.role === 'user' ? '【提问】' : '【结论】'}\n${body}`;
+    });
   return `结合项目「${projectName}」的知识库资料与以下完整讨论脉络，梳理并生成一份演示 PPT：\n\n${turns.join('\n\n---\n\n')}`;
 }
 
 const ProjectCitationTray = memo(function ProjectCitationTray({
   citations,
   onNavigateCitation,
+  scrollContainerRef,
 }: {
   citations: WikiChatCitation[];
   onNavigateCitation: (citation: WikiChatCitation) => void;
+  scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
 }) {
+  const trayRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      const tray = trayRef.current;
+      if (!tray) return;
+      const container = scrollContainerRef?.current;
+      if (container) {
+        const containerRect = container.getBoundingClientRect();
+        const trayRect = tray.getBoundingClientRect();
+        const overflowBottom = trayRect.bottom - containerRect.bottom + 16;
+        if (overflowBottom > 0) {
+          container.scrollBy({ top: overflowBottom, behavior: 'smooth' });
+          return;
+        }
+      }
+      tray.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [scrollContainerRef]);
+
   return (
-    <div className="wk-chat-cites-tray">
-      <div className="wk-chat-cites">
-        {citations.map((c, cIdx) => (
-          <button
-            key={`${c.kind}-${c.slug ?? c.sourceId ?? c.qaId ?? c.conflictId ?? cIdx}`}
-            type="button"
-            className={`wk-chat-cite ${c.kind === 'conflict' ? 'is-conflict' : ''}`}
-            title={c.snippet ? `[${cIdx + 1}] ${c.label}\n${c.snippet}` : `[${cIdx + 1}] ${c.label}`}
-            onClick={() => onNavigateCitation(c)}
-          >
-            <span className="wk-chat-cite__num">[{cIdx + 1}]</span>
-            <span className="wk-chat-cite__kind">{CITE_KIND_LABEL[c.kind]}</span>
-            <span className="wk-chat-cite__name">{c.label}</span>
-            <RiArrowRightUpLine size={10.5} className="wk-chat-cite__arrow" />
-          </button>
-        ))}
+    <div ref={trayRef} className="wk-chat-cites-tray" role="region" aria-label="本条回答参考来源">
+      <div className="wk-chat-cites-list">
+        {citations.map((c, cIdx) => {
+          const cleanSnippet = c.snippet?.replace(/\s+/g, ' ').trim();
+          return (
+            <button
+              key={`${c.kind}-${c.slug ?? c.sourceId ?? c.qaId ?? c.conflictId ?? cIdx}`}
+              type="button"
+              className={`wk-chat-cite-row ${c.kind === 'conflict' ? 'is-conflict' : ''}`}
+              title={cleanSnippet ? `${c.label}\n${cleanSnippet}` : `点击查看：${c.label}`}
+              onClick={() => onNavigateCitation(c)}
+            >
+              <span className={`wk-chat-cite-row__kind wk-chat-cite-row__kind--${c.kind}`}>
+                {CITE_KIND_LABEL[c.kind]}
+              </span>
+              <span className="wk-chat-cite-row__body">
+                <span className="wk-chat-cite-row__name">{c.label}</span>
+                {cleanSnippet && (
+                  <span className="wk-chat-cite-row__snippet">{cleanSnippet}</span>
+                )}
+              </span>
+              <RiArrowRightUpLine size={13} className="wk-chat-cite-row__arrow" aria-hidden="true" />
+            </button>
+          );
+        })}
       </div>
+    </div>
+  );
+});
+
+function hasScrollableUpwardAncestor(target: EventTarget | null, boundary: HTMLElement): boolean {
+  let node = target instanceof HTMLElement ? target : null;
+  while (node && node !== boundary) {
+    if (node.scrollTop > 0 && node.scrollHeight - node.clientHeight > 2) {
+      const oy = window.getComputedStyle(node).overflowY;
+      if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+        return true;
+      }
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
+interface ProjectChatMessageRowProps {
+  msg: WikiChatMessage;
+  prevCreatedAt?: string;
+  running: boolean;
+  isCopied: boolean;
+  isEditing: boolean;
+  isLatestAssistant: boolean;
+  isCitesOpen: boolean;
+  openMenuKind: 'save' | 'ppt' | null;
+  isExtractingQa: boolean;
+  canCreateThreadPpt: boolean;
+  projectPages?: WikiDetail['pages'];
+  projectRawSources?: WikiDetail['rawSources'];
+  importedAttPaths?: Record<string, boolean>;
+  importingAttKey?: string | null;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  onNavigateCitation: (citation: WikiChatCitation) => void;
+  onCopyMessage: (msgId: string, rawText: string) => void;
+  onEditUserMessage: (msg: WikiChatMessage) => void;
+  onRegenerate: (assistantMsgId: string) => void;
+  onToggleCites: (msgId: string) => void;
+  onActionMenuOpenChange: (menuKey: string, open: boolean) => void;
+  onSaveToQa: (msg: WikiChatMessage) => void;
+  onSaveToWiki: (msg: WikiChatMessage) => void;
+  onCreateSinglePpt: (rawText: string) => void;
+  onCreateThreadPpt: () => void;
+  onImportAttachment: (att: WikiChatAttachment) => void;
+}
+
+const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
+  msg,
+  prevCreatedAt,
+  running,
+  isCopied,
+  isEditing,
+  isLatestAssistant,
+  isCitesOpen,
+  openMenuKind,
+  isExtractingQa,
+  canCreateThreadPpt,
+  projectPages,
+  projectRawSources,
+  importedAttPaths,
+  importingAttKey,
+  scrollRef,
+  onNavigateCitation,
+  onCopyMessage,
+  onEditUserMessage,
+  onRegenerate,
+  onToggleCites,
+  onActionMenuOpenChange,
+  onSaveToQa,
+  onSaveToWiki,
+  onCreateSinglePpt,
+  onCreateThreadPpt,
+  onImportAttachment,
+}: ProjectChatMessageRowProps) {
+  const timeLabel = useMemo(
+    () =>
+      shouldShowTimeDivider(prevCreatedAt, msg.createdAt)
+        ? formatMessageTimeDivider(msg.createdAt)
+        : '',
+    [prevCreatedAt, msg.createdAt],
+  );
+
+  const handleRegen = useCallback(() => {
+    onRegenerate(msg.id);
+  }, [onRegenerate, msg.id]);
+
+  const isMsgStreaming = Boolean(msg.streaming || msg.runStatus === 'running');
+  const hasAnswerActions = !isMsgStreaming && /\S/.test(msg.text) && msg.runStatus !== 'error';
+  const cites = !isMsgStreaming && msg.citations?.length ? msg.citations : [];
+  const showActions = hasAnswerActions && !running;
+  const saveMenuKey = `save:${msg.id}`;
+  const pptMenuKey = `ppt:${msg.id}`;
+  const saveMenuOpen = openMenuKind === 'save';
+  const pptMenuOpen = openMenuKind === 'ppt';
+
+  return (
+    <div data-msg-id={msg.id} className="studio-msg-group">
+      {timeLabel && (
+        <div className="studio-time-divider" aria-label={`时间 ${timeLabel}`}>
+          <span>{timeLabel}</span>
+        </div>
+      )}
+
+      {msg.role === 'user' ? (
+        <div className="studio-msg studio-msg--user">
+          <div className={`studio-user-bubble ${isEditing ? 'is-editing' : ''}`}>
+            {msg.attachments && msg.attachments.length > 0 && (
+              <div className="studio-user-bubble__attachments">
+                {msg.attachments.map((att) => {
+                  const alreadyImported = Boolean(att.path && importedAttPaths?.[att.path]);
+                  return (
+                    <span key={att.id} className="studio-user-att-chip" title={att.name}>
+                      {att.kind === 'image' && att.dataUrl ? (
+                        <img
+                          src={att.dataUrl}
+                          alt={att.name}
+                          className="studio-user-att-chip__thumb"
+                          draggable={false}
+                        />
+                      ) : att.kind === 'image' ? (
+                        <RiImage2Line size={13} className="studio-user-att-chip__icon" />
+                      ) : (
+                        <RiFileTextLine size={13} className="studio-user-att-chip__icon" />
+                      )}
+                      <span className="studio-user-att-chip__name">{att.name}</span>
+                      {att.kind === 'file' && att.path && (
+                        <Tooltip
+                          title={
+                            alreadyImported
+                              ? '已导入项目原始资料库'
+                              : '一键导入本项目原始资料库并编译'
+                          }
+                        >
+                          <button
+                            type="button"
+                            className={`wk-chat-att-import ${alreadyImported ? 'is-done' : ''}`}
+                            disabled={alreadyImported || importingAttKey === att.path}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onImportAttachment(att);
+                            }}
+                          >
+                            {alreadyImported ? (
+                              <RiCheckLine size={11} />
+                            ) : importingAttKey === att.path ? (
+                              <RiLoader4Line size={11} className="studio-spin" />
+                            ) : (
+                              <RiFolderAddLine size={11} />
+                            )}
+                            <span>{alreadyImported ? '已入库' : '入库'}</span>
+                          </button>
+                        </Tooltip>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+            <div className="studio-user-bubble__text">{msg.text}</div>
+          </div>
+
+          {!running && !msg.id.startsWith('opt-user-') && (
+            <div className="studio-msg-actions studio-msg-actions--user">
+              <button
+                type="button"
+                className={`studio-msg-action-btn ${isCopied ? 'is-copied' : ''}`}
+                onClick={() => onCopyMessage(msg.id, msg.text)}
+              >
+                {isCopied ? <RiCheckLine size={12} /> : <RiFileCopyLine size={12} />}
+                <span>{isCopied ? '已复制' : '复制'}</span>
+              </button>
+              <button
+                type="button"
+                className="studio-msg-action-btn"
+                onClick={() => onEditUserMessage(msg)}
+              >
+                <RiEditLine size={12} />
+                <span>修改</span>
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div
+          className={`studio-msg studio-msg--assistant ${
+            isMsgStreaming ? 'is-streaming' : ''
+          } ${msg.runStatus === 'error' ? 'studio-msg--error' : ''}`}
+        >
+          <ProjectChatTurnCard
+            message={msg}
+            running={running}
+            projectPages={projectPages}
+            projectRawSources={projectRawSources}
+            onNavigateCitation={onNavigateCitation}
+            onRetry={handleRegen}
+            onRegenerate={handleRegen}
+          />
+
+          {(cites.length > 0 || showActions) && (
+            <div className="wk-chat-turn-foot">
+              <div
+                className={`studio-msg-actions studio-msg-actions--assistant wk-chat-msg-actions ${
+                  isLatestAssistant || cites.length > 0 || saveMenuOpen || pptMenuOpen
+                    ? 'is-always-visible'
+                    : ''
+                }`}
+              >
+                <div className="wk-chat-msg-actions__group">
+                  {cites.length > 0 && (
+                    <button
+                      type="button"
+                      className={`wk-chat-act wk-chat-cites-toggle ${isCitesOpen ? 'is-open' : ''}`}
+                      aria-expanded={isCitesOpen}
+                      onClick={() => onToggleCites(msg.id)}
+                    >
+                      <RiBookOpenLine size={13} aria-hidden="true" />
+                      <span>{cites.length} 处来源</span>
+                      <RiArrowDownSLine
+                        size={12.5}
+                        className="wk-chat-act__chev"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  )}
+                  {showActions && (
+                    <>
+                      <button
+                        type="button"
+                        className={`studio-msg-action-btn wk-chat-act ${isCopied ? 'is-copied' : ''}`}
+                        onClick={() => onCopyMessage(msg.id, msg.text)}
+                      >
+                        {isCopied ? (
+                          <RiCheckLine size={13} aria-hidden="true" />
+                        ) : (
+                          <RiFileCopyLine size={13} aria-hidden="true" />
+                        )}
+                        <span>{isCopied ? '已复制' : '复制'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="studio-msg-action-btn wk-chat-act"
+                        onClick={handleRegen}
+                      >
+                        <RiRefreshLine size={13} aria-hidden="true" />
+                        <span>重生成</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {showActions && (
+                  <div className="wk-chat-msg-actions__group">
+                    <Dropdown
+                      trigger={['click']}
+                      placement="topRight"
+                      disabled={isExtractingQa}
+                      onOpenChange={(open) => onActionMenuOpenChange(saveMenuKey, open)}
+                      menu={{
+                        items: [
+                          {
+                            key: 'qa',
+                            icon: msg.savedToQa ? (
+                              <RiCheckLine size={13} />
+                            ) : (
+                              <RiBookmarkLine size={13} />
+                            ),
+                            label: msg.savedToQa ? '已存为答辩真题（重新提炼）' : '存为答辩真题',
+                            onClick: () => onSaveToQa(msg),
+                          },
+                          {
+                            key: 'wiki',
+                            icon: <RiQuillPenLine size={13} />,
+                            label: '写入知识脉络',
+                            onClick: () => onSaveToWiki(msg),
+                          },
+                        ],
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className={`studio-msg-action-btn wk-chat-act ${
+                          msg.savedToQa ? 'is-saved' : ''
+                        } ${saveMenuOpen ? 'is-open' : ''}`}
+                        aria-expanded={saveMenuOpen}
+                        disabled={isExtractingQa}
+                      >
+                        {isExtractingQa ? (
+                          <>
+                            <RiLoader4Line size={13} className="studio-spin" aria-hidden="true" />
+                            <span>提炼中…</span>
+                          </>
+                        ) : msg.savedToQa ? (
+                          <>
+                            <RiCheckLine size={13} aria-hidden="true" />
+                            <span>已沉淀</span>
+                            <RiArrowDownSLine
+                              size={12.5}
+                              className="wk-chat-act__chev"
+                              aria-hidden="true"
+                            />
+                          </>
+                        ) : (
+                          <>
+                            <RiBookmarkLine size={13} aria-hidden="true" />
+                            <span>沉淀</span>
+                            <RiArrowDownSLine
+                              size={12.5}
+                              className="wk-chat-act__chev"
+                              aria-hidden="true"
+                            />
+                          </>
+                        )}
+                      </button>
+                    </Dropdown>
+
+                    {canCreateThreadPpt && isLatestAssistant ? (
+                      <Dropdown
+                        trigger={['click']}
+                        placement="topRight"
+                        onOpenChange={(open) => onActionMenuOpenChange(pptMenuKey, open)}
+                        menu={{
+                          items: [
+                            {
+                              key: 'single',
+                              icon: <RiSparkling2Line size={13} />,
+                              label: '仅用本条回答建 PPT',
+                              onClick: () => onCreateSinglePpt(msg.text),
+                            },
+                            {
+                              key: 'thread',
+                              icon: <RiFileTextLine size={13} />,
+                              label: '汇总整段对话建 PPT',
+                              onClick: onCreateThreadPpt,
+                            },
+                          ],
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className={`studio-msg-action-btn wk-chat-act wk-chat-act--accent ${
+                            pptMenuOpen ? 'is-open' : ''
+                          }`}
+                          aria-expanded={pptMenuOpen}
+                        >
+                          <RiSparkling2Line size={13} aria-hidden="true" />
+                          <span>建 PPT</span>
+                          <RiArrowDownSLine
+                            size={12.5}
+                            className="wk-chat-act__chev"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </Dropdown>
+                    ) : (
+                      <Tooltip title="基于本条回答内容生成 PPT">
+                        <button
+                          type="button"
+                          className="studio-msg-action-btn wk-chat-act wk-chat-act--accent"
+                          onClick={() => onCreateSinglePpt(msg.text)}
+                        >
+                          <RiSparkling2Line size={13} aria-hidden="true" />
+                          <span>建 PPT</span>
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {cites.length > 0 && isCitesOpen && (
+                <ProjectCitationTray
+                  citations={cites}
+                  onNavigateCitation={onNavigateCitation}
+                  scrollContainerRef={scrollRef}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 });
@@ -345,13 +765,42 @@ export function ProjectChatPane({
   const strictGroundingRef = useRef(strictGrounding);
   strictGroundingRef.current = strictGrounding;
 
+  const [webSearch, setWebSearchState] = useState<boolean>(() => {
+    const saved = readLru<WikiChatGroundingPref>(
+      PERSIST_KEYS.wikiChatGrounding,
+      project.id,
+      isWikiChatGroundingPref,
+    );
+    return Boolean(saved?.webSearch && !saved.strictGrounding);
+  });
+  const webSearchRef = useRef(webSearch);
+  webSearchRef.current = webSearch;
+
   const setStrictGrounding = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
     const resolved = typeof next === 'function' ? next(strictGroundingRef.current) : next;
+    const nextWeb = resolved ? false : webSearchRef.current;
     strictGroundingRef.current = resolved;
+    webSearchRef.current = nextWeb;
     setStrictGroundingState(resolved);
+    setWebSearchState(nextWeb);
     writeLru<WikiChatGroundingPref>(PERSIST_KEYS.wikiChatGrounding, projectIdRef.current, {
       scope: DEFAULT_WIKI_CHAT_SCOPE,
       strictGrounding: resolved,
+      webSearch: nextWeb,
+    });
+  }, []);
+
+  const toggleWebSearch = useCallback(() => {
+    const nextWeb = !webSearchRef.current;
+    const nextStrict = nextWeb ? false : strictGroundingRef.current;
+    webSearchRef.current = nextWeb;
+    strictGroundingRef.current = nextStrict;
+    setWebSearchState(nextWeb);
+    setStrictGroundingState(nextStrict);
+    writeLru<WikiChatGroundingPref>(PERSIST_KEYS.wikiChatGrounding, projectIdRef.current, {
+      scope: DEFAULT_WIKI_CHAT_SCOPE,
+      strictGrounding: nextStrict,
+      webSearch: nextWeb,
     });
   }, []);
 
@@ -360,8 +809,11 @@ export function ProjectChatPane({
   );
 
   const [isAtBottom, setIsAtBottom] = useState(true);
+  const isAtBottomRef = useRef(true);
+  isAtBottomRef.current = isAtBottom;
   const stickToBottomRef = useRef(true);
   const programmaticScrollRef = useRef(false);
+  const programmaticScrollGenRef = useRef(0);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<InlineAttachmentEditorHandle>(null);
@@ -375,6 +827,29 @@ export function ProjectChatPane({
   const stopPendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stopLandedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const programmaticScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const programmaticClearRafRef = useRef<number | null>(null);
+  const pendingLiveTurnRef = useRef<{ sessionId: string; message: WikiChatMessage } | null>(null);
+  const liveTurnRafRef = useRef<number | null>(null);
+
+  const cancelPendingLiveTurn = useCallback(() => {
+    pendingLiveTurnRef.current = null;
+    if (liveTurnRafRef.current !== null) {
+      cancelAnimationFrame(liveTurnRafRef.current);
+      liveTurnRafRef.current = null;
+    }
+  }, []);
+
+  const cancelAutoScrollRaf = useCallback(() => {
+    if (autoScrollRafRef.current !== null) {
+      cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+    if (programmaticClearRafRef.current !== null) {
+      cancelAnimationFrame(programmaticClearRafRef.current);
+      programmaticClearRafRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -390,6 +865,8 @@ export function ProjectChatPane({
     return () => {
       mountedRef.current = false;
       sendSeqRef.current += 1;
+      cancelPendingLiveTurn();
+      cancelAutoScrollRaf();
       window.removeEventListener('drop', resetDrag, true);
       window.removeEventListener('dragend', resetDrag, true);
       window.removeEventListener('blur', resetDrag);
@@ -402,7 +879,7 @@ export function ProjectChatPane({
       if (overlayOpenRafRef.current !== null) cancelAnimationFrame(overlayOpenRafRef.current);
       if (focusRestoreRafRef.current !== null) cancelAnimationFrame(focusRestoreRafRef.current);
     };
-  }, []);
+  }, [cancelAutoScrollRaf, cancelPendingLiveTurn]);
 
   // Sync saved per-wiki model selection when project changes or updates
   useEffect(() => {
@@ -414,14 +891,19 @@ export function ProjectChatPane({
     if (projectIdRef.current !== project.id) {
       projectIdRef.current = project.id;
       sendSeqRef.current += 1;
+      cancelPendingLiveTurn();
+      cancelAutoScrollRaf();
       const saved = readLru<WikiChatGroundingPref>(
         PERSIST_KEYS.wikiChatGrounding,
         project.id,
         isWikiChatGroundingPref,
       );
       const nextStrict = saved?.strictGrounding ?? false;
+      const nextWeb = Boolean(saved?.webSearch && !nextStrict);
       strictGroundingRef.current = nextStrict;
+      webSearchRef.current = nextWeb;
       setStrictGroundingState(nextStrict);
+      setWebSearchState(nextWeb);
       setEditingMessageId(null);
       setOptimisticUserMsg(null);
       setTruncatingFromId(null);
@@ -442,25 +924,47 @@ export function ProjectChatPane({
       setOpenActionMenuKey(null);
       setExpandedCitesByMsg({});
       stickToBottomRef.current = true;
+      isAtBottomRef.current = true;
       setIsAtBottom(true);
     }
-  }, [project.id]);
+  }, [cancelAutoScrollRaf, cancelPendingLiveTurn, project.id]);
 
-  // Subscribe to streaming turn updates from main process (`wiki-chat-turn`)
+  // Subscribe to streaming turn updates from main process (`wiki-chat-turn`),
+  // coalesced to animation frames while flushing terminal/null clears immediately.
   useEffect(() => {
     if (typeof api.onWikiChatTurn !== 'function') return;
     return api.onWikiChatTurn((payload) => {
       if (!mountedRef.current) return;
       if (payload.wikiId !== projectIdRef.current) return;
-      if (payload.message) {
-        setLiveTurn({ sessionId: payload.sessionId, message: payload.message });
-      } else {
+      if (!payload.message) {
+        cancelPendingLiveTurn();
         setLiveTurn(null);
+        return;
+      }
+      const isTerminal =
+        !payload.message.streaming ||
+        (payload.message.runStatus !== undefined && payload.message.runStatus !== 'running');
+      if (isTerminal) {
+        cancelPendingLiveTurn();
+        setLiveTurn({ sessionId: payload.sessionId, message: payload.message });
+        return;
+      }
+      pendingLiveTurnRef.current = { sessionId: payload.sessionId, message: payload.message };
+      if (liveTurnRafRef.current === null) {
+        liveTurnRafRef.current = requestAnimationFrame(() => {
+          liveTurnRafRef.current = null;
+          if (!mountedRef.current) return;
+          const next = pendingLiveTurnRef.current;
+          pendingLiveTurnRef.current = null;
+          if (next) setLiveTurn(next);
+        });
       }
     });
-  }, []);
+  }, [cancelPendingLiveTurn]);
 
   const persistedMessages = project.chatMessages ?? [];
+  const persistedMessagesRef = useRef(persistedMessages);
+  persistedMessagesRef.current = persistedMessages;
   const activeSessionId = project.activeChatSessionId;
   const sessions = project.chatSessions ?? [];
 
@@ -732,20 +1236,27 @@ export function ProjectChatPane({
   }, [running]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    cancelAutoScrollRaf();
     const el = scrollRef.current;
     if (!el) return;
     stickToBottomRef.current = true;
-    setIsAtBottom(true);
+    if (!isAtBottomRef.current) {
+      isAtBottomRef.current = true;
+      setIsAtBottom(true);
+    }
+    const gen = ++programmaticScrollGenRef.current;
     programmaticScrollRef.current = true;
     el.scrollTo({ top: el.scrollHeight, behavior });
     if (programmaticScrollTimerRef.current) clearTimeout(programmaticScrollTimerRef.current);
     programmaticScrollTimerRef.current = setTimeout(() => {
-      programmaticScrollRef.current = false;
+      if (programmaticScrollGenRef.current === gen) {
+        programmaticScrollRef.current = false;
+      }
       programmaticScrollTimerRef.current = null;
     }, behavior === 'smooth' ? 280 : 60);
-  }, []);
+  }, [cancelAutoScrollRaf]);
 
-  // Follow streaming output ONLY when user is pinned at bottom (respect reading scroll-away!)
+  // Follow streaming output ONLY when user is pinned at bottom (batched via rAF, respecting scroll-away!)
   const tailStreamingSig = useMemo(() => {
     const last = renderedMessages[renderedMessages.length - 1];
     if (!last) return '';
@@ -754,12 +1265,26 @@ export function ProjectChatPane({
 
   useEffect(() => {
     if (!stickToBottomRef.current) return;
-    const el = scrollRef.current;
-    if (!el) return;
-    programmaticScrollRef.current = true;
-    el.scrollTop = el.scrollHeight;
-    requestAnimationFrame(() => {
-      programmaticScrollRef.current = false;
+    if (autoScrollRafRef.current !== null) cancelAnimationFrame(autoScrollRafRef.current);
+    autoScrollRafRef.current = requestAnimationFrame(() => {
+      autoScrollRafRef.current = null;
+      if (!stickToBottomRef.current) return;
+      const el = scrollRef.current;
+      if (!el) return;
+      const target = el.scrollHeight - el.clientHeight;
+      if (target - el.scrollTop <= 1) return;
+      const gen = ++programmaticScrollGenRef.current;
+      programmaticScrollRef.current = true;
+      el.scrollTop = target;
+      if (programmaticClearRafRef.current !== null) {
+        cancelAnimationFrame(programmaticClearRafRef.current);
+      }
+      programmaticClearRafRef.current = requestAnimationFrame(() => {
+        programmaticClearRafRef.current = null;
+        if (programmaticScrollGenRef.current === gen) {
+          programmaticScrollRef.current = false;
+        }
+      });
     });
   }, [renderedMessages.length, tailStreamingSig]);
 
@@ -1137,6 +1662,7 @@ export function ProjectChatPane({
     setOverlayOpen(false);
     try {
       await api.wikiNewChatSession(project.id);
+      cancelPendingLiveTurn();
       setEditingMessageId(null);
       clearChatDraft();
       setLiveTurn(null);
@@ -1145,7 +1671,7 @@ export function ProjectChatPane({
     } catch (err) {
       message.error(cleanError(err));
     }
-  }, [message, project.id, running, clearChatDraft]);
+  }, [cancelPendingLiveTurn, message, project.id, running, clearChatDraft]);
 
   const handleSwitchSession = useCallback(
     async (sessionId: string) => {
@@ -1159,6 +1685,7 @@ export function ProjectChatPane({
       if (sessionId === activeSessionId || running) return;
       try {
         await api.wikiSwitchChatSession(project.id, sessionId);
+        cancelPendingLiveTurn();
         setEditingMessageId(null);
         setLiveTurn(null);
         setOptimisticUserMsg(null);
@@ -1167,7 +1694,18 @@ export function ProjectChatPane({
         message.error(cleanError(err));
       }
     },
-    [activeSessionId, canUseInlineRail, message, project.id, running, scrollToBottom],
+    [activeSessionId, canUseInlineRail, cancelPendingLiveTurn, message, project.id, running, scrollToBottom],
+  );
+
+  const handleNewSessionClick = useCallback(() => {
+    void handleNewSession();
+  }, [handleNewSession]);
+
+  const handleSwitchSessionClick = useCallback(
+    (sessionId: string) => {
+      void handleSwitchSession(sessionId);
+    },
+    [handleSwitchSession],
   );
 
   const handleRenameSession = useCallback(
@@ -1326,12 +1864,15 @@ export function ProjectChatPane({
       scrollToBottom('smooth');
 
       try {
+        const effectiveStrict = strictGroundingRef.current;
+        const effectiveWeb = webSearchRef.current && !effectiveStrict;
         await api.wikiChat({
           wikiId: sentProjectId,
           sessionId: activeSessionId,
           prompt: effectivePrompt,
           scope: DEFAULT_WIKI_CHAT_SCOPE,
-          strictGrounding,
+          strictGrounding: effectiveStrict,
+          webSearch: effectiveWeb,
           modelSelection: effectiveModelSelection,
           attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
           truncateFromMessageId: truncateId,
@@ -1375,6 +1916,7 @@ export function ProjectChatPane({
       slashCommands,
       stopPhase,
       strictGrounding,
+      webSearch,
     ],
   );
 
@@ -1412,7 +1954,7 @@ export function ProjectChatPane({
 
   const handleCopyMessage = useCallback(
     (msgId: string, rawText: string) => {
-      const clean = rawText.trim();
+      const clean = stripWikiCitationTokens(rawText).trim();
       if (!clean) return;
       void copyTextToClipboard(clean)
         .then(() => {
@@ -1441,11 +1983,17 @@ export function ProjectChatPane({
     [running],
   );
 
+  const extractingQaIdRef = useRef(extractingQaId);
+  extractingQaIdRef.current = extractingQaId;
+  const importingAttKeyRef = useRef(importingAttKey);
+  importingAttKeyRef.current = importingAttKey;
+
   const handleRegenerateFromAssistant = useCallback(
     (assistantMsgId: string) => {
       if (running) return;
-      const idx = persistedMessages.findIndex((m) => m.id === assistantMsgId);
-      const prevUser = idx > 0 ? persistedMessages[idx - 1] : undefined;
+      const list = persistedMessagesRef.current;
+      const idx = list.findIndex((m) => m.id === assistantMsgId);
+      const prevUser = idx > 0 ? list[idx - 1] : undefined;
       if (prevUser && prevUser.role === 'user') {
         void handleSend(prevUser.text, {
           attachments: prevUser.attachments,
@@ -1453,12 +2001,12 @@ export function ProjectChatPane({
         });
       }
     },
-    [handleSend, persistedMessages, running],
+    [handleSend, running],
   );
 
   const handleSaveToQaClick = useCallback(
     async (msg: WikiChatMessage) => {
-      if (extractingQaId === msg.id) return;
+      if (extractingQaIdRef.current === msg.id) return;
       const sourceProjectId = project.id;
       setExtractingQaId(msg.id);
       try {
@@ -1475,22 +2023,23 @@ export function ProjectChatPane({
         }
       }
     },
-    [extractingQaId, message, onOpenExtractQa, project.id],
+    [message, onOpenExtractQa, project.id],
   );
 
   const handleSaveToWikiClick = useCallback(
     (msg: WikiChatMessage) => {
-      const idx = persistedMessages.findIndex((m) => m.id === msg.id);
-      const prevUser = idx > 0 && persistedMessages[idx - 1]?.role === 'user' ? persistedMessages[idx - 1] : null;
+      const list = persistedMessagesRef.current;
+      const idx = list.findIndex((m) => m.id === msg.id);
+      const prevUser = idx > 0 && list[idx - 1]?.role === 'user' ? list[idx - 1] : null;
       const rawTitle = prevUser ? prevUser.text.trim().slice(0, 26) : `${project.name} 对话结论`;
-      onOpenSaveToWiki(`对话沉淀 · ${rawTitle}`, msg.text.trim());
+      onOpenSaveToWiki(`对话沉淀 · ${rawTitle}`, stripWikiCitationTokens(msg.text));
     },
-    [onOpenSaveToWiki, persistedMessages, project.name],
+    [onOpenSaveToWiki, project.name],
   );
 
   const handleImportAttachmentToRaw = useCallback(
     async (att: WikiChatAttachment) => {
-      if (!att.path || importingAttKey) return;
+      if (!att.path || importingAttKeyRef.current) return;
       const sourceProjectId = project.id;
       setImportingAttKey(att.path);
       try {
@@ -1509,11 +2058,105 @@ export function ProjectChatPane({
         }
       }
     },
-    [importingAttKey, message, project.id],
+    [message, project.id],
+  );
+
+  const handleToggleCites = useCallback((msgId: string) => {
+    setExpandedCitesByMsg((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
+  }, []);
+
+  const handleActionMenuOpenChange = useCallback((menuKey: string, open: boolean) => {
+    setOpenActionMenuKey((cur) => (open ? menuKey : cur === menuKey ? null : cur));
+  }, []);
+
+  const handleCreateSinglePpt = useCallback(
+    (rawText: string) => {
+      onCreatePptWithIdea(
+        `结合项目「${project.name}」的资料与以下讨论要点生成一份 PPT：\n\n${stripWikiCitationTokens(rawText)}`,
+      );
+    },
+    [onCreatePptWithIdea, project.name],
+  );
+
+  const handleCreateThreadPpt = useCallback(() => {
+    onCreatePptWithIdea(buildThreadPptPrompt(project.name, persistedMessagesRef.current));
+  }, [onCreatePptWithIdea, project.name]);
+
+  const handleEditorChange = useCallback(
+    (val: string) => {
+      setInput(val);
+      setSlashDismissed(false);
+    },
+    [setInput],
+  );
+
+  const handleEditorKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+      if (slashMenuOpen) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setSlashActiveIdx((i) => (i + 1) % matchedSlashItems.length);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setSlashActiveIdx((i) => (i - 1 + matchedSlashItems.length) % matchedSlashItems.length);
+          return;
+        }
+        if (e.key === 'Enter' || e.key === 'Tab') {
+          e.preventDefault();
+          const chosen =
+            matchedSlashItems[Math.min(slashActiveIdx, matchedSlashItems.length - 1)];
+          if (chosen) handleSelectSlash(chosen);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setSlashDismissed(true);
+          return;
+        }
+      }
+      if (e.key === 'Escape') {
+        if (running) {
+          e.preventDefault();
+          void handleRequestStop();
+          return;
+        }
+        if (editingMessageId) {
+          e.preventDefault();
+          setEditingMessageId(null);
+          clearChatDraft();
+          return;
+        }
+      }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        if (!running && stopPhase !== 'landed') {
+          void handleSend();
+        }
+      }
+    },
+    [
+      clearChatDraft,
+      editingMessageId,
+      handleRequestStop,
+      handleSelectSlash,
+      handleSend,
+      matchedSlashItems,
+      running,
+      slashActiveIdx,
+      slashMenuOpen,
+      stopPhase,
+    ],
   );
 
   const hasContent = input.trim().length > 0 || attachments.length > 0;
-  const multiTurnCount = persistedMessages.filter((m) => m.role === 'assistant' && m.text.trim()).length;
+  const multiTurnCount = useMemo(
+    () => persistedMessages.filter((m) => m.role === 'assistant' && /\S/.test(m.text)).length,
+    [persistedMessages],
+  );
+  const canCreateThreadPpt = multiTurnCount >= 2;
   const latestAssistantId = useMemo(() => {
     for (let i = renderedMessages.length - 1; i >= 0; i -= 1) {
       const m = renderedMessages[i];
@@ -1521,6 +2164,44 @@ export function ProjectChatPane({
     }
     return null;
   }, [renderedMessages]);
+
+  // Stable minimap list that does NOT change identity on streaming token/step/thinking deltas,
+  // so TimelineMinimap skips re-rendering at 60fps while still showing a tick for the live turn.
+  const liveTurnMetaId =
+    liveTurn && (!activeSessionId || liveTurn.sessionId === activeSessionId)
+      ? liveTurn.message.id
+      : null;
+  const liveTurnMetaRunStatus = liveTurnMetaId ? liveTurn?.message.runStatus : undefined;
+  const minimapMessages = useMemo<TimelineMinimapMessage[]>(() => {
+    let base: TimelineMinimapMessage[] = persistedMessages;
+    if (truncatingFromId) {
+      const cutIdx = base.findIndex((m) => m.id === truncatingFromId);
+      if (cutIdx >= 0) base = base.slice(0, cutIdx);
+    }
+    const needsCopy = Boolean(optimisticUserMsg || liveTurnMetaId);
+    if (!needsCopy) return base;
+    const out = [...base];
+    if (
+      optimisticUserMsg &&
+      !out.some((m) => m.role === 'user' && m.text === optimisticUserMsg.text && m.id === optimisticUserMsg.id)
+    ) {
+      const lastPersisted = out[out.length - 1];
+      const alreadyPersisted =
+        lastPersisted?.role === 'user' && lastPersisted.text.trim() === optimisticUserMsg.text.trim();
+      if (!alreadyPersisted && (!liveTurnMetaId || !out.some((m) => m.id === liveTurnMetaId))) {
+        out.push(optimisticUserMsg);
+      }
+    }
+    if (liveTurnMetaId && !out.some((m) => m.id === liveTurnMetaId)) {
+      out.push({
+        id: liveTurnMetaId,
+        role: 'assistant',
+        text: '',
+        runStatus: liveTurnMetaRunStatus,
+      });
+    }
+    return out;
+  }, [liveTurnMetaId, liveTurnMetaRunStatus, optimisticUserMsg, persistedMessages, truncatingFromId]);
 
   const activeLiveHeadline = useMemo(() => {
     if (!running) return '';
@@ -1585,8 +2266,8 @@ export function ProjectChatPane({
         canRename={typeof api.wikiRenameChatSession === 'function'}
         resizing={resizing}
         onClose={handleCloseRail}
-        onNewSession={() => void handleNewSession()}
-        onSelectSession={(sessionId) => void handleSwitchSession(sessionId)}
+        onNewSession={handleNewSessionClick}
+        onSelectSession={handleSwitchSessionClick}
         onRenameSession={handleRenameSession}
         onDeleteSession={handleDeleteSession}
       />
@@ -1711,12 +2392,30 @@ export function ProjectChatPane({
         <div
           ref={scrollRef}
           className="studio-stream wk-chat-stream"
+          onWheel={(e) => {
+            if (e.deltaY < 0) {
+              const el = e.currentTarget;
+              if (el.scrollHeight - el.clientHeight <= 2) return;
+              if (hasScrollableUpwardAncestor(e.target, el)) return;
+              cancelAutoScrollRaf();
+              if (programmaticScrollTimerRef.current) {
+                clearTimeout(programmaticScrollTimerRef.current);
+                programmaticScrollTimerRef.current = null;
+              }
+              programmaticScrollGenRef.current += 1;
+              programmaticScrollRef.current = false;
+              stickToBottomRef.current = false;
+            }
+          }}
           onScroll={(e) => {
             if (programmaticScrollRef.current) return;
             const el = e.currentTarget;
             const atBot = el.scrollHeight - el.scrollTop - el.clientHeight < 44;
             stickToBottomRef.current = atBot;
-            setIsAtBottom(atBot);
+            if (atBot !== isAtBottomRef.current) {
+              isAtBottomRef.current = atBot;
+              setIsAtBottom(atBot);
+            }
           }}
         >
           <div className="wk-chat-stream-inner">
@@ -1765,352 +2464,50 @@ export function ProjectChatPane({
           ) : (
             renderedMessages.map((msg, idx, list) => {
               const prev = idx > 0 ? list[idx - 1] : undefined;
-              const timeLabel = shouldShowTimeDivider(prev?.createdAt, msg.createdAt)
-                ? formatMessageTimeDivider(msg.createdAt)
-                : '';
-              const isMsgStreaming = Boolean(msg.streaming || msg.runStatus === 'running');
-              const isCopied = copiedMsgId === msg.id;
-
+              const openMenuKind =
+                openActionMenuKey === `save:${msg.id}`
+                  ? 'save'
+                  : openActionMenuKey === `ppt:${msg.id}`
+                    ? 'ppt'
+                    : null;
+              const hasUserAtts = msg.role === 'user' && Boolean(msg.attachments?.length);
               return (
-                <div key={msg.id} data-msg-id={msg.id} className="studio-msg-group">
-                  {timeLabel && (
-                    <div className="studio-time-divider" aria-label={`时间 ${timeLabel}`}>
-                      <span>{timeLabel}</span>
-                    </div>
-                  )}
-
-                  {msg.role === 'user' ? (
-                    <div className="studio-msg studio-msg--user">
-                      <div
-                        className={`studio-user-bubble ${
-                          editingMessageId === msg.id ? 'is-editing' : ''
-                        }`}
-                      >
-                        {msg.attachments && msg.attachments.length > 0 && (
-                          <div className="studio-user-bubble__attachments">
-                            {msg.attachments.map((att) => {
-                              const alreadyImported = Boolean(att.path && importedAttPaths[att.path]);
-                              return (
-                                <span
-                                  key={att.id}
-                                  className="studio-user-att-chip"
-                                  title={att.name}
-                                >
-                                  {att.kind === 'image' && att.dataUrl ? (
-                                    <img
-                                      src={att.dataUrl}
-                                      alt={att.name}
-                                      className="studio-user-att-chip__thumb"
-                                      draggable={false}
-                                    />
-                                  ) : att.kind === 'image' ? (
-                                    <RiImage2Line size={13} className="studio-user-att-chip__icon" />
-                                  ) : (
-                                    <RiFileTextLine size={13} className="studio-user-att-chip__icon" />
-                                  )}
-                                  <span className="studio-user-att-chip__name">{att.name}</span>
-                                  {att.kind === 'file' && att.path && (
-                                    <Tooltip
-                                      title={
-                                        alreadyImported
-                                          ? '已导入项目原始资料库'
-                                          : '一键导入本项目原始资料库并编译'
-                                      }
-                                    >
-                                      <button
-                                        type="button"
-                                        className={`wk-chat-att-import ${alreadyImported ? 'is-done' : ''}`}
-                                        disabled={alreadyImported || importingAttKey === att.path}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          void handleImportAttachmentToRaw(att);
-                                        }}
-                                      >
-                                        {alreadyImported ? (
-                                          <RiCheckLine size={11} />
-                                        ) : importingAttKey === att.path ? (
-                                          <RiLoader4Line size={11} className="studio-spin" />
-                                        ) : (
-                                          <RiFolderAddLine size={11} />
-                                        )}
-                                        <span>{alreadyImported ? '已入库' : '入库'}</span>
-                                      </button>
-                                    </Tooltip>
-                                  )}
-                                </span>
-                              );
-                            })}
-                          </div>
-                        )}
-                        <div className="studio-user-bubble__text">{msg.text}</div>
-                      </div>
-
-                      {!running && !msg.id.startsWith('opt-user-') && (
-                        <div className="studio-msg-actions studio-msg-actions--user">
-                          <button
-                            type="button"
-                            className={`studio-msg-action-btn ${isCopied ? 'is-copied' : ''}`}
-                            onClick={() => handleCopyMessage(msg.id, msg.text)}
-                          >
-                            {isCopied ? <RiCheckLine size={12} /> : <RiFileCopyLine size={12} />}
-                            <span>{isCopied ? '已复制' : '复制'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="studio-msg-action-btn"
-                            onClick={() => handleEditUserMessage(msg)}
-                          >
-                            <RiEditLine size={12} />
-                            <span>修改</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    (() => {
-                      const isLatestAssistant = msg.id === latestAssistantId;
-                      const hasAnswerActions =
-                        !isMsgStreaming && Boolean(msg.text.trim()) && msg.runStatus !== 'error';
-                      return (
-                        <div
-                          className={`studio-msg studio-msg--assistant ${
-                            isMsgStreaming ? 'is-streaming' : ''
-                          } ${msg.runStatus === 'error' ? 'studio-msg--error' : ''}`}
-                        >
-                          <ProjectChatTurnCard
-                            message={msg}
-                            running={running}
-                            projectPages={project.pages}
-                            projectRawSources={project.rawSources}
-                            onNavigateCitation={onNavigateCitation}
-                            onRetry={() => handleRegenerateFromAssistant(msg.id)}
-                            onRegenerate={() => handleRegenerateFromAssistant(msg.id)}
-                          />
-
-                          {(() => {
-                            const cites = !isMsgStreaming && msg.citations?.length ? msg.citations : [];
-                            const showActions = hasAnswerActions && !running;
-                            if (cites.length === 0 && !showActions) return null;
-                            const citesOpen = Boolean(expandedCitesByMsg[msg.id]);
-                            const saveMenuKey = `save:${msg.id}`;
-                            const pptMenuKey = `ppt:${msg.id}`;
-                            const saveMenuOpen = openActionMenuKey === saveMenuKey;
-                            const pptMenuOpen = openActionMenuKey === pptMenuKey;
-                            return (
-                              <div className="wk-chat-turn-foot">
-                                <div
-                                  className={`studio-msg-actions studio-msg-actions--assistant wk-chat-msg-actions ${
-                                    isLatestAssistant || cites.length > 0 || saveMenuOpen || pptMenuOpen
-                                      ? 'is-always-visible'
-                                      : ''
-                                  }`}
-                                >
-                                  <div className="wk-chat-msg-actions__group">
-                                    {cites.length > 0 && (
-                                      <button
-                                        type="button"
-                                        className={`wk-chat-act wk-chat-cites-toggle ${citesOpen ? 'is-open' : ''}`}
-                                        aria-expanded={citesOpen}
-                                        onClick={() =>
-                                          setExpandedCitesByMsg((prev) => ({
-                                            ...prev,
-                                            [msg.id]: !prev[msg.id],
-                                          }))
-                                        }
-                                      >
-                                        <RiBookOpenLine size={13} aria-hidden="true" />
-                                        <span>{cites.length} 处来源</span>
-                                        <RiArrowDownSLine
-                                          size={12.5}
-                                          className="wk-chat-act__chev"
-                                          aria-hidden="true"
-                                        />
-                                      </button>
-                                    )}
-                                    {showActions && (
-                                      <>
-                                        <button
-                                          type="button"
-                                          className={`studio-msg-action-btn wk-chat-act ${isCopied ? 'is-copied' : ''}`}
-                                          onClick={() => handleCopyMessage(msg.id, msg.text)}
-                                        >
-                                          {isCopied ? (
-                                            <RiCheckLine size={13} aria-hidden="true" />
-                                          ) : (
-                                            <RiFileCopyLine size={13} aria-hidden="true" />
-                                          )}
-                                          <span>{isCopied ? '已复制' : '复制'}</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="studio-msg-action-btn wk-chat-act"
-                                          onClick={() => handleRegenerateFromAssistant(msg.id)}
-                                        >
-                                          <RiRefreshLine size={13} aria-hidden="true" />
-                                          <span>重生成</span>
-                                        </button>
-                                      </>
-                                    )}
-                                  </div>
-
-                                  {showActions && (
-                                    <div className="wk-chat-msg-actions__group">
-                                      <Dropdown
-                                        trigger={['click']}
-                                        placement="topRight"
-                                        disabled={extractingQaId === msg.id}
-                                        onOpenChange={(open) =>
-                                          setOpenActionMenuKey((cur) =>
-                                            open ? saveMenuKey : cur === saveMenuKey ? null : cur,
-                                          )
-                                        }
-                                        menu={{
-                                          items: [
-                                            {
-                                              key: 'qa',
-                                              icon: msg.savedToQa ? (
-                                                <RiCheckLine size={13} />
-                                              ) : (
-                                                <RiBookmarkLine size={13} />
-                                              ),
-                                              label: msg.savedToQa ? '已存为答辩真题（重新提炼）' : '存为答辩真题',
-                                              onClick: () => void handleSaveToQaClick(msg),
-                                            },
-                                            {
-                                              key: 'wiki',
-                                              icon: <RiQuillPenLine size={13} />,
-                                              label: '写入知识脉络',
-                                              onClick: () => handleSaveToWikiClick(msg),
-                                            },
-                                          ],
-                                        }}
-                                      >
-                                        <button
-                                          type="button"
-                                          className={`studio-msg-action-btn wk-chat-act ${
-                                            msg.savedToQa ? 'is-saved' : ''
-                                          } ${saveMenuOpen ? 'is-open' : ''}`}
-                                          aria-expanded={saveMenuOpen}
-                                          disabled={extractingQaId === msg.id}
-                                        >
-                                          {extractingQaId === msg.id ? (
-                                            <>
-                                              <RiLoader4Line size={13} className="studio-spin" aria-hidden="true" />
-                                              <span>提炼中…</span>
-                                            </>
-                                          ) : msg.savedToQa ? (
-                                            <>
-                                              <RiCheckLine size={13} aria-hidden="true" />
-                                              <span>已沉淀</span>
-                                              <RiArrowDownSLine
-                                                size={12.5}
-                                                className="wk-chat-act__chev"
-                                                aria-hidden="true"
-                                              />
-                                            </>
-                                          ) : (
-                                            <>
-                                              <RiBookmarkLine size={13} aria-hidden="true" />
-                                              <span>沉淀</span>
-                                              <RiArrowDownSLine
-                                                size={12.5}
-                                                className="wk-chat-act__chev"
-                                                aria-hidden="true"
-                                              />
-                                            </>
-                                          )}
-                                        </button>
-                                      </Dropdown>
-
-                                      {multiTurnCount >= 2 && isLatestAssistant ? (
-                                        <Dropdown
-                                          trigger={['click']}
-                                          placement="topRight"
-                                          onOpenChange={(open) =>
-                                            setOpenActionMenuKey((cur) =>
-                                              open ? pptMenuKey : cur === pptMenuKey ? null : cur,
-                                            )
-                                          }
-                                          menu={{
-                                            items: [
-                                              {
-                                                key: 'single',
-                                                icon: <RiSparkling2Line size={13} />,
-                                                label: '仅用本条回答建 PPT',
-                                                onClick: () =>
-                                                  onCreatePptWithIdea(
-                                                    `结合项目「${project.name}」的资料与以下讨论要点生成一份 PPT：\n\n${msg.text.trim()}`,
-                                                  ),
-                                              },
-                                              {
-                                                key: 'thread',
-                                                icon: <RiFileTextLine size={13} />,
-                                                label: '汇总整段对话建 PPT',
-                                                onClick: () =>
-                                                  onCreatePptWithIdea(
-                                                    buildThreadPptPrompt(project.name, persistedMessages),
-                                                  ),
-                                              },
-                                            ],
-                                          }}
-                                        >
-                                          <button
-                                            type="button"
-                                            className={`studio-msg-action-btn wk-chat-act wk-chat-act--accent ${
-                                              pptMenuOpen ? 'is-open' : ''
-                                            }`}
-                                            aria-expanded={pptMenuOpen}
-                                          >
-                                            <RiSparkling2Line size={13} aria-hidden="true" />
-                                            <span>建 PPT</span>
-                                            <RiArrowDownSLine
-                                              size={12.5}
-                                              className="wk-chat-act__chev"
-                                              aria-hidden="true"
-                                            />
-                                          </button>
-                                        </Dropdown>
-                                      ) : (
-                                        <Tooltip title="基于本条回答内容生成 PPT">
-                                          <button
-                                            type="button"
-                                            className="studio-msg-action-btn wk-chat-act wk-chat-act--accent"
-                                            onClick={() =>
-                                              onCreatePptWithIdea(
-                                                `结合项目「${project.name}」的资料与以下讨论要点生成一份 PPT：\n\n${msg.text.trim()}`,
-                                              )
-                                            }
-                                          >
-                                            <RiSparkling2Line size={13} aria-hidden="true" />
-                                            <span>建 PPT</span>
-                                          </button>
-                                        </Tooltip>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-
-                                {cites.length > 0 && citesOpen && (
-                                  <ProjectCitationTray
-                                    citations={cites}
-                                    onNavigateCitation={onNavigateCitation}
-                                  />
-                                )}
-                              </div>
-                            );
-                          })()}
-                        </div>
-                      );
-                    })()
-                  )}
-                </div>
+                <ProjectChatMessageRow
+                  key={msg.id}
+                  msg={msg}
+                  prevCreatedAt={prev?.createdAt}
+                  running={running}
+                  isCopied={copiedMsgId === msg.id}
+                  isEditing={editingMessageId === msg.id}
+                  isLatestAssistant={msg.id === latestAssistantId}
+                  isCitesOpen={Boolean(expandedCitesByMsg[msg.id])}
+                  openMenuKind={openMenuKind}
+                  isExtractingQa={extractingQaId === msg.id}
+                  canCreateThreadPpt={canCreateThreadPpt}
+                  projectPages={project.pages}
+                  projectRawSources={project.rawSources}
+                  importedAttPaths={hasUserAtts ? importedAttPaths : undefined}
+                  importingAttKey={hasUserAtts ? importingAttKey : null}
+                  scrollRef={scrollRef}
+                  onNavigateCitation={onNavigateCitation}
+                  onCopyMessage={handleCopyMessage}
+                  onEditUserMessage={handleEditUserMessage}
+                  onRegenerate={handleRegenerateFromAssistant}
+                  onToggleCites={handleToggleCites}
+                  onActionMenuOpenChange={handleActionMenuOpenChange}
+                  onSaveToQa={handleSaveToQaClick}
+                  onSaveToWiki={handleSaveToWikiClick}
+                  onCreateSinglePpt={handleCreateSinglePpt}
+                  onCreateThreadPpt={handleCreateThreadPpt}
+                  onImportAttachment={handleImportAttachmentToRaw}
+                />
               );
             })
           )}
           </div>
         </div>
 
-        <TimelineMinimap messages={renderedMessages} streamRef={scrollRef} />
+        <TimelineMinimap messages={minimapMessages} streamRef={scrollRef} />
 
         {!isAtBottom && (
           <button
@@ -2240,58 +2637,10 @@ export function ProjectChatPane({
                   ? '正在思考与检索项目资料（按 Esc 可随时停止）…'
                   : `基于「${project.name}」提问，输入 / 呼出指令，或粘贴/拖入文件截图…`
               }
-              onChange={(val) => {
-                setInput(val);
-                setSlashDismissed(false);
-              }}
+              onChange={handleEditorChange}
               onRemoveAttachments={removeAttachments}
               onPaste={handlePaste}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-                if (slashMenuOpen) {
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    setSlashActiveIdx((i) => (i + 1) % matchedSlashItems.length);
-                    return;
-                  }
-                  if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setSlashActiveIdx((i) => (i - 1 + matchedSlashItems.length) % matchedSlashItems.length);
-                    return;
-                  }
-                  if (e.key === 'Enter' || e.key === 'Tab') {
-                    e.preventDefault();
-                    const chosen =
-                      matchedSlashItems[Math.min(slashActiveIdx, matchedSlashItems.length - 1)];
-                    if (chosen) handleSelectSlash(chosen);
-                    return;
-                  }
-                  if (e.key === 'Escape') {
-                    e.preventDefault();
-                    setSlashDismissed(true);
-                    return;
-                  }
-                }
-                if (e.key === 'Escape') {
-                  if (running) {
-                    e.preventDefault();
-                    void handleRequestStop();
-                    return;
-                  }
-                  if (editingMessageId) {
-                    e.preventDefault();
-                    setEditingMessageId(null);
-                    clearChatDraft();
-                    return;
-                  }
-                }
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  if (!running && stopPhase !== 'landed') {
-                    void handleSend();
-                  }
-                }
-              }}
+              onKeyDown={handleEditorKeyDown}
             />
           </div>
 
@@ -2331,23 +2680,43 @@ export function ProjectChatPane({
               />
 
               {!running && (
-                <Tooltip
-                  title={
-                    strictGrounding
-                      ? '当前口径：仅限项目资料（绝不外推，资料未提及直接说明；点击切至「资料+通识」）'
-                      : '当前口径：资料优先 + 通识补充（允许结合行业通识补充建议；点击切至「仅限资料」）'
-                  }
-                >
-                  <button
-                    type="button"
-                    className={`studio-composer-context studio-composer-scope-pill wk-chat-grounding-chip ${strictGrounding ? 'is-global' : ''}`}
-                    aria-pressed={strictGrounding}
-                    onClick={() => setStrictGrounding((v) => !v)}
+                <>
+                  <Tooltip
+                    title={
+                      strictGrounding
+                        ? '当前口径：仅限项目资料（绝不外推，资料未提及直接说明；点击切至「资料+通识」）'
+                        : '当前口径：资料优先 + 通识补充（允许结合行业通识补充建议；点击切至「仅限资料」）'
+                    }
                   >
-                    <RiShieldCheckLine size={11.5} aria-hidden="true" />
-                    <span>{strictGrounding ? '仅限资料' : '资料+通识'}</span>
-                  </button>
-                </Tooltip>
+                    <button
+                      type="button"
+                      className={`studio-composer-context studio-composer-scope-pill wk-chat-grounding-chip ${strictGrounding ? 'is-global' : ''}`}
+                      aria-pressed={strictGrounding}
+                      onClick={() => setStrictGrounding((v) => !v)}
+                    >
+                      <RiShieldCheckLine size={11.5} aria-hidden="true" />
+                      <span>{strictGrounding ? '仅限资料' : '资料+通识'}</span>
+                    </button>
+                  </Tooltip>
+
+                  <Tooltip
+                    title={
+                      webSearch && !strictGrounding
+                        ? '已开启联网搜索（CLI 原生联网 / 支持的 API 原生联网；点击关闭）'
+                        : '开启后允许 CLI 或支持的 API 联网核查最新行业动态与竞品信息（自动切至「资料+通识」）'
+                    }
+                  >
+                    <button
+                      type="button"
+                      className={`studio-composer-web-btn ${webSearch && !strictGrounding ? 'is-active' : ''}`}
+                      aria-pressed={webSearch && !strictGrounding}
+                      onClick={toggleWebSearch}
+                    >
+                      <RiGlobalLine size={12} aria-hidden="true" />
+                      <span>联网</span>
+                    </button>
+                  </Tooltip>
+                </>
               )}
             </div>
 

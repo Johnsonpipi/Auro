@@ -28,6 +28,7 @@ export const SESSION_MAX_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MB aggregate cap
 export const PERSIST_KEYS = {
   studioPreferredStyle: 'studio.preferredStyle',
   studioHubWikiId: 'studioHub.wikiId',
+  studioWebSearch: 'studio.webSearch',
   studioWorkbenchCollapsed: 'studio.workbenchCollapsed',
   studioStoryboardViewMode: 'studio.storyboardViewMode',
   studioProjectState: 'studio.projectState',
@@ -35,6 +36,7 @@ export const PERSIST_KEYS = {
   wikiChatGrounding: 'wiki.chatGrounding',
   wikiKnowledgeTab: 'wiki.knowledgeTab',
   templatesFilterTab: 'templates.filterTab',
+  templatesViewMode: 'templates.viewMode',
   liveLaunchProjectId: 'live.launchProjectId',
   liveAudioSpeedIdx: 'live.audioSpeedIdx',
   deskLastSlideByDeck: 'desk.lastSlideByDeck',

@@ -35,6 +35,11 @@
   text-wrap: pretty;
 }
 
+/* Disable Blink's multi-line optimal-wrap DP reflow on actively streaming paragraphs to keep 60fps smooth and prevent earlier-line jitter */
+.studio-md-streaming .studio-md__p {
+  text-wrap: wrap;
+}
+
 .studio-md__h {
   margin: 12px 0 6px;
   color: var(--contrast-foreground, #1f2329);

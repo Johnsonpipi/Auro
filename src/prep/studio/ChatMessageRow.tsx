@@ -10,6 +10,7 @@ import {
   RiImage2Line,
   RiImageAddLine,
   RiRefreshLine,
+  RiSlideshowLine,
   RiSparkling2Line,
 } from '@remixicon/react';
 import { memo, useCallback, useMemo } from 'react';
@@ -228,9 +229,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                 className="studio-milestone-card studio-milestone-card--settled"
                 onClick={() => onSelectStep('outline')}
               >
-                <span className="studio-milestone-card__icon is-settled" aria-hidden="true">
-                  <RiCheckLine size={13} />
-                </span>
+                <span className="studio-delivery-strip__dot" aria-hidden="true" />
                 <span className="studio-milestone-card__settled-label">
                   大纲已就绪 · {outlineSlidesCount || slidesCount} 页
                 </span>
@@ -274,9 +273,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                     }`}
                   >
                     <div className="studio-delivery-strip__main">
-                      <span className="studio-delivery-strip__icon" aria-hidden="true">
-                        <RiCheckLine size={12} />
-                      </span>
+                      <span className="studio-delivery-strip__dot" aria-hidden="true" />
                       <span className="studio-delivery-strip__text">
                         {isIncrementalDelivery
                           ? visibleChips.length > 0
@@ -383,6 +380,94 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                 }
               }
 
+              const hasAccentCta = nextAction?.kind === 'accent';
+              const metaSubline =
+                isLatestDeckReady && (pendingAiSlots > 0 || activeCatalogName)
+                  ? pendingAiSlots > 0
+                    ? `${pendingAiSlots} 张配图待补`
+                    : activeCatalogName
+                  : null;
+
+              if (hasAccentCta && nextAction) {
+                return (
+                  <div
+                    className={`studio-delivery-strip has-accent-cta ${
+                      isIncrementalDelivery ? 'is-incremental' : ''
+                    }`}
+                  >
+                    <div className="studio-delivery-card__head">
+                      <span className="studio-delivery-card__badge" aria-hidden="true">
+                        <RiSlideshowLine size={14} />
+                      </span>
+                      {isIncrementalDelivery ? (
+                        <div className="studio-delivery-card__info">
+                          <span className="studio-delivery-card__title-row">
+                            <span className="studio-delivery-strip__text">
+                              {visibleChips.length > 0
+                                ? `本轮生成 ${validSlideNums.length} 页`
+                                : `本轮已更新幻灯片 · 共 ${totalCount} 页`}
+                            </span>
+                            <span className="studio-delivery-strip__dot" aria-hidden="true" />
+                          </span>
+                          {visibleChips.length > 0 && (
+                            <span className="studio-delivery-strip__chips">
+                              {visibleChips.map((num) => (
+                                <button
+                                  key={num}
+                                  type="button"
+                                  className="studio-delivery-chip"
+                                  title={`定位到 P${String(num).padStart(2, '0')}`}
+                                  onClick={() => onJumpSlide(num - 1)}
+                                >
+                                  P{String(num).padStart(2, '0')}
+                                </button>
+                              ))}
+                              {extraChipCount > 0 && (
+                                <span className="studio-delivery-chip-more">+{extraChipCount}</span>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="studio-delivery-card__summary"
+                          onClick={() => onSelectStep('slides')}
+                        >
+                          <span className="studio-delivery-card__info">
+                            <span className="studio-delivery-card__title-row">
+                              <span className="studio-delivery-strip__text">
+                                已生成全套 {slidesCount} 页
+                              </span>
+                              <span className="studio-delivery-strip__dot" aria-hidden="true" />
+                            </span>
+                            {metaSubline && (
+                              <span className="studio-delivery-strip__meta">{metaSubline}</span>
+                            )}
+                          </span>
+                          <RiArrowRightSLine
+                            size={14}
+                            className="studio-delivery-card__chev"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      className="studio-delivery-cta is-accent"
+                      disabled={running}
+                      onClick={nextAction.onClick}
+                    >
+                      {nextAction.icon === 'image' && <RiImageAddLine size={13.5} />}
+                      {nextAction.icon === 'sparkle' && <RiSparkling2Line size={13.5} />}
+                      <span>{nextAction.label}</span>
+                    </button>
+                  </div>
+                );
+              }
+
               return (
                 <div
                   className={`studio-delivery-strip ${isSupersededDeckReady ? 'is-settled' : ''} ${
@@ -390,9 +475,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                   }`}
                 >
                   <div className="studio-delivery-strip__main">
-                    <span className="studio-delivery-strip__icon" aria-hidden="true">
-                      <RiCheckLine size={12} />
-                    </span>
+                    <span className="studio-delivery-strip__dot" aria-hidden="true" />
                     {isIncrementalDelivery ? (
                       <>
                         <span className="studio-delivery-strip__text">
@@ -430,10 +513,8 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                             ? `已生成全套 ${slidesCount} 页`
                             : `已完成该版全套 ${totalCount} 页生成`}
                         </span>
-                        {isLatestDeckReady && (pendingAiSlots > 0 || activeCatalogName) && (
-                          <span className="studio-delivery-strip__meta">
-                            · {pendingAiSlots > 0 ? `${pendingAiSlots} 张配图待补` : activeCatalogName}
-                          </span>
+                        {metaSubline && (
+                          <span className="studio-delivery-strip__meta">· {metaSubline}</span>
                         )}
                       </button>
                     )}
@@ -443,11 +524,8 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                     <button
                       type="button"
                       className={`studio-delivery-cta is-${nextAction.kind}`}
-                      disabled={running && nextAction.kind === 'accent'}
                       onClick={nextAction.onClick}
                     >
-                      {nextAction.icon === 'image' && <RiImageAddLine size={13} />}
-                      {nextAction.icon === 'sparkle' && <RiSparkling2Line size={13} />}
                       <span>{nextAction.label}</span>
                       {nextAction.icon === 'arrow' && <RiArrowRightSLine size={13} />}
                     </button>

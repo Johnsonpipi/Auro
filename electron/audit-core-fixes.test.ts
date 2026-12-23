@@ -720,9 +720,11 @@ test('P2-6: wiki-chat-agent filters staticPrefix/tools by scope, enforces scope 
     const qaTools = buildScopedWikiTools(qaOnlyScope);
     assert.deepEqual(
       qaTools.map((t) => t.name),
-      ['read_wiki_page'],
+      ['search_wiki', 'read_wiki_page'],
     );
-    const slugEnum = qaTools[0].parameters.properties?.slug?.enum;
+    const searchKindsEnum = qaTools[0].parameters.properties?.kinds?.items?.enum;
+    assert.deepEqual(searchKindsEnum, ['qa']);
+    const slugEnum = qaTools[1].parameters.properties?.slug?.enum;
     assert.deepEqual(slugEnum, ['qa-bank', 'index']);
 
     // 2. All scopes disabled -> zero tools exposed
@@ -751,6 +753,7 @@ test('P2-6: wiki-chat-agent filters staticPrefix/tools by scope, enforces scope 
             toolCalls: [
               { id: 'tc-1', name: 'read_raw_source', args: { sourceId: 'raw-secret01' } },
               { id: 'tc-2', name: 'read_wiki_page', args: { slug: 'stance-and-redlines' } },
+              { id: 'tc-3', name: 'search_wiki', args: { query: '红线', kinds: ['wiki', 'raw'] } },
             ],
           };
         }
@@ -760,12 +763,13 @@ test('P2-6: wiki-chat-agent filters staticPrefix/tools by scope, enforces scope 
     assert.equal(msg.runStatus, 'done');
     assert.deepEqual(
       seenTools[0].map((t) => t.name),
-      ['read_wiki_page'],
+      ['search_wiki', 'read_wiki_page'],
     );
     const toolResultMsg = seenMessages[1].find((m) => m.role === 'tool');
     assert.ok(toolResultMsg && toolResultMsg.role === 'tool');
     assert.equal((toolResultMsg.results[0].output as { ok: boolean }).ok, false);
     assert.equal((toolResultMsg.results[1].output as { ok: boolean }).ok, false);
+    assert.equal((toolResultMsg.results[2].output as { ok: boolean }).ok, false);
 
     // 4. Image attachment prompt block for claude-cli / codex-cli must NOT falsely claim images were provided
     const cliNote = await resolveAttachmentTextBlock(

@@ -348,3 +348,32 @@ test('WikiService resolves local paths and builds external Agent access guide sa
   assert.ok(access.agentPrompt.includes(access.indexPath));
   assert.ok(access.agentPrompt.includes(access.qaPath));
 });
+
+test('upsertQaItem initializes hits=0 (待实战) and increments on real Q&A absorption', async () => {
+  const svc = new WikiService();
+  const wiki = await svc.create({ name: '真题实战频次语义测试' });
+  const afterManual = await svc.upsertQaItem(wiki.id, {
+    badge: '成本',
+    question: '首年投入预算怎么估算？',
+    lead: '按试点规模分两阶段评估。',
+    items: ['先单点试点验证 ROI', '再按工种扩展订阅'],
+  });
+  assert.ok(afterManual);
+  assert.equal(afterManual.qaItems.length, 1);
+  assert.equal(afterManual.qaItems[0].hits, 0);
+
+  const qaMd = await readFile(wikiQaMarkdownPath(wiki.id), 'utf8');
+  assert.match(qaMd, /待实战/);
+  assert.doesNotMatch(qaMd, /1 次/);
+
+  // Real rehearsal/meeting Q&A match merges and increments hits from 0 -> 1
+  const absorbed = await svc.captureQa(wiki.id, [
+    {
+      badge: '成本',
+      question: '首年投入预算怎么估算？',
+      lead: '按试点规模分两阶段评估。',
+      items: ['先单点试点验证 ROI'],
+    },
+  ]);
+  assert.equal(absorbed.wiki?.qaItems[0].hits, 1);
+});

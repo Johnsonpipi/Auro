@@ -6,6 +6,7 @@ import * as path from 'path';
 import { indexPassages, Passage, PassageIndex, splitPassages, topPassages, topPassagesScored } from './recall';
 import type {
   WikiAgentAccessInfo,
+  WikiChatCliSession,
   WikiChatMessage,
   WikiChatModelSelection,
   WikiChatScope,
@@ -192,6 +193,30 @@ export function normalizeWikiChatModelSelection(raw: unknown): WikiChatModelSele
   };
 }
 
+function normalizeCliSession(raw: unknown): WikiChatCliSession | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Partial<WikiChatCliSession>;
+  if (
+    obj.engine !== 'claude-cli' &&
+    obj.engine !== 'codex-cli' &&
+    obj.engine !== 'antigravity-cli'
+  ) {
+    return undefined;
+  }
+  const sessionId = typeof obj.sessionId === 'string' ? obj.sessionId.trim() : '';
+  if (!sessionId) return undefined;
+  const model = typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : undefined;
+  return {
+    engine: obj.engine,
+    ...(model ? { model } : {}),
+    sessionId,
+    strictGrounding: obj.strictGrounding !== false,
+    ...(obj.webSearch ? { webSearch: true } : {}),
+    scopeKey: typeof obj.scopeKey === 'string' ? obj.scopeKey : '111',
+    wikiUpdatedAt: typeof obj.wikiUpdatedAt === 'string' ? obj.wikiUpdatedAt : '',
+  };
+}
+
 function normalizeChatSession(raw: unknown): WikiChatSession | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Partial<WikiChatSession>;
@@ -209,6 +234,7 @@ function normalizeChatSession(raw: unknown): WikiChatSession | null {
     typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : deriveChatSessionTitle(messages);
   const totalTokens = messages.reduce((sum, m) => sum + (m.usage?.totalTokens ?? 0), 0);
   const modelSelection = normalizeWikiChatModelSelection(obj.modelSelection);
+  const cliSession = normalizeCliSession(obj.cliSession);
   return {
     id: obj.id.trim(),
     title,
@@ -219,6 +245,7 @@ function normalizeChatSession(raw: unknown): WikiChatSession | null {
     ...(modelSelection ? { modelSelection } : {}),
     ...(obj.scope && typeof obj.scope === 'object' ? { scope: obj.scope } : {}),
     ...(typeof obj.strictGrounding === 'boolean' ? { strictGrounding: obj.strictGrounding } : {}),
+    ...(cliSession ? { cliSession } : {}),
     messages,
   };
 }
@@ -434,7 +461,7 @@ export function renderQaBankMarkdown(name: string, qaItems: WikiQaItem[]): strin
   const blocks = sorted.map((item, idx) => {
     const lines: string[] = [
       `## ${idx + 1}. [${item.badge || '高频真题'}] ${item.question}`,
-      `- **实战频次**：${item.hits} 次${item.deckName ? ` · 来源：《${item.deckName}》` : ''}`,
+      `- **实战频次**：${item.hits > 0 ? `${item.hits} 次` : '待实战'}${item.deckName ? ` · 来源：《${item.deckName}》` : ''}`,
     ];
     if (item.variants.length > 0) {
       lines.push(`- **相似问法**：${item.variants.join(' / ')}`);
@@ -464,7 +491,7 @@ export function renderWikiIndexMarkdown(meta: WikiMeta, pages: WikiPageContent[]
   const topQa = [...meta.qaItems]
     .sort((a, b) => b.hits - a.hits)
     .slice(0, 8)
-    .map((q) => `- [${q.badge}] ${q.question}（实战 ${q.hits} 次）`);
+    .map((q) => `- [${q.badge}] ${q.question}（${q.hits > 0 ? `实战 ${q.hits} 次` : '待实战'}）`);
   return `# ${meta.name} · 知识库目录索引
 
 ${meta.description ? `> ${meta.description}\n\n` : ''}最后更新：${meta.updatedAt} ｜ 原始资料：${meta.rawSources.length} 份 ｜ 答辩真题：${meta.qaItems.length} 条 ｜ 待裁决冲突：${meta.conflicts.length} 处
@@ -1384,7 +1411,7 @@ export function recallFromWikiBundle(
   if (matchedQa.length > 0) {
     const qaLines = matchedQa.map((item) => {
       const parts = [
-        `### 真题命中 [${item.badge}] ${item.question}（历史实战 ${item.hits} 次）`,
+        `### 真题命中 [${item.badge}] ${item.question}（${item.hits > 0 ? `历史实战 ${item.hits} 次` : '待实战'}）`,
         item.lead ? `开口定调：${item.lead}` : '',
         item.items.length > 0 ? `核心论据：${item.items.join('；')}` : '',
         item.note ? `底线/配合提醒：${item.note}` : '',

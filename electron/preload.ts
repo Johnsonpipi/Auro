@@ -103,6 +103,9 @@ contextBridge.exposeInMainWorld('api', {
   openMeeting: invoke('meeting:open'),
   startMeetingRecording: invoke('meeting:start'),
   stopMeetingRecording: invoke('meeting:stop'),
+  pauseMeetingRecording: invoke('meeting:pause'),
+  resumeMeetingRecording: invoke('meeting:resume'),
+  discardMeetingRecording: invoke('meeting:discard'),
   toggleMeetingRecording: invoke('meeting:toggle'),
   addMeetingBookmark: invoke('meeting:bookmark'),
   chooseImportMeetingAudio: invoke('meeting:choose-import'),
@@ -124,6 +127,7 @@ contextBridge.exposeInMainWorld('api', {
   listenLevel: (level: number) => ipcRenderer.send('listen:level', level),
   listenClip: (clip: unknown) => ipcRenderer.send('listen:clip', clip),
   listenPcm: (chunk: unknown) => ipcRenderer.send('listen:pcm', chunk),
+  onListenPaused: (callback: (paused: unknown) => void) => subscribe('listen:set-paused', callback),
 
   updateSettings: invoke('settings:update'),
   setShortcutsRecording: invoke('shortcuts:set-recording'),

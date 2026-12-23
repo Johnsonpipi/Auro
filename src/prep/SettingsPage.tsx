@@ -878,8 +878,11 @@ function HudSettings({
                   <i />
                   <i />
                 </span>
-                <strong>{s.label}</strong>
-                <span>{s.hint}</span>
+                <span className="style-option__head">
+                  <strong>{s.label}</strong>
+                  {hud.style === s.value && <span className="style-option__dot" aria-hidden="true" />}
+                </span>
+                <span className="style-option__desc">{s.hint}</span>
               </button>
             ))}
           </div>
@@ -1042,8 +1045,11 @@ function HudSettings({
                       <b style={{ background: pal.primary }} />
                     </span>
                   </span>
-                  <strong>{item.name}</strong>
-                  <span>{item.desc}</span>
+                  <span className="style-option__head">
+                    <strong>{item.name}</strong>
+                    {active && <span className="style-option__dot" aria-hidden="true" />}
+                  </span>
+                  <span className="style-option__desc">{item.desc}</span>
                 </button>
               );
             })}
@@ -4941,46 +4947,63 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
           label="禁用词 / 避雷词"
           hint="口播稿中严禁出现的公文套话或你不喜欢的词汇，支持用逗号或空格一次添加多个"
         >
-          <div className="style-banned-wrap">
+          <div className="style-banned-box">
             <div className="style-banned-tags">
               {effectiveBanned.map((word) => (
-                <Tag
-                  key={word}
-                  closable
-                  onClose={(e) => {
-                    e.preventDefault();
-                    removeBannedWord(word);
-                  }}
-                >
-                  {word}
-                </Tag>
+                <span key={word} className="style-banned-chip">
+                  <span className="style-banned-chip__text">{word}</span>
+                  <button
+                    type="button"
+                    className="style-banned-chip__rm"
+                    aria-label={`移除禁用词「${word}」`}
+                    onClick={() => removeBannedWord(word)}
+                  >
+                    <RiCloseLine size={11} />
+                  </button>
+                </span>
               ))}
               {effectiveBanned.length === 0 && (
-                <span className="style-banned-empty">当前未设置禁用词</span>
+                <span className="style-banned-empty">当前未设置禁用词，可在下方添加</span>
               )}
             </div>
-            <div className="style-banned-input">
-              <Input
-                size="small"
-                value={bannedInput}
-                placeholder="输入避雷词，回车添加…"
-                onChange={(e) => setBannedInput(e.target.value)}
-                onPressEnter={(e) => {
-                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-                  addBannedWord();
-                }}
-                style={{ maxWidth: 220 }}
-              />
-              <Button size="small" onClick={addBannedWord} disabled={!bannedInput.trim()}>
-                添加
-              </Button>
-              <Button
-                size="small"
-                type="text"
-                onClick={() => setStyle({ bannedWords: [...DEFAULT_BANNED_WORDS] })}
-              >
-                恢复默认
-              </Button>
+            <div className="style-banned-foot">
+              <div className="style-banned-input">
+                <input
+                  type="text"
+                  className="style-banned-input__field"
+                  value={bannedInput}
+                  placeholder="输入避雷词，回车或逗号添加…"
+                  aria-label="新增禁用词"
+                  onChange={(e) => setBannedInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addBannedWord();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="style-banned-add-btn"
+                  disabled={!bannedInput.trim()}
+                  onClick={addBannedWord}
+                >
+                  添加
+                </button>
+              </div>
+              <div className="style-banned-foot__meta">
+                {effectiveBanned.length > 0 && (
+                  <span className="style-banned-count">{effectiveBanned.length} 个</span>
+                )}
+                <button
+                  type="button"
+                  className="style-banned-reset-btn"
+                  onClick={() => setStyle({ bannedWords: [...DEFAULT_BANNED_WORDS] })}
+                >
+                  恢复默认
+                </button>
+              </div>
             </div>
           </div>
         </Field>

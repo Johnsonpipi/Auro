@@ -667,3 +667,102 @@ export function execCliSimple(
 export function getActiveCliPidCountForTest(): number {
   return activeCliPids.size;
 }
+
+/**
+ * Cursor-based line buffer for NDJSON CLI stdout streams.
+ * Extracts all complete `\n`-delimited lines in a single linear pass per incoming pipe chunk
+ * (at most one remainder slice per chunk instead of O(lines) slices), while enforcing `maxLineBytes`
+ * and honoring `shouldContinue` immediately on abort/error.
+ */
+export class LineStreamBuffer {
+  private buf = '';
+
+  constructor(private readonly maxLineBytes: number) {}
+
+  push(chunk: string, onLine: (line: string) => void, shouldContinue?: () => boolean): boolean {
+    if (!chunk) return true;
+    this.buf = this.buf ? this.buf + chunk : chunk;
+    let start = 0;
+    let nl = this.buf.indexOf('\n', start);
+    while (nl >= 0) {
+      if (shouldContinue && !shouldContinue()) {
+        this.buf = '';
+        return true;
+      }
+      const line = this.buf.slice(start, nl);
+      start = nl + 1;
+      onLine(line);
+      if (shouldContinue && !shouldContinue()) {
+        this.buf = '';
+        return true;
+      }
+      nl = this.buf.indexOf('\n', start);
+    }
+    if (start > 0) {
+      this.buf = start < this.buf.length ? this.buf.slice(start) : '';
+    }
+    if (this.buf.length > this.maxLineBytes) {
+      this.buf = '';
+      return false;
+    }
+    return true;
+  }
+
+  flush(onLine: (line: string) => void): void {
+    const rest = this.buf;
+    this.buf = '';
+    if (rest.trim()) {
+      onLine(rest);
+    }
+  }
+
+  clear(): void {
+    this.buf = '';
+  }
+}
+
+/**
+ * Lazy-rearm inactivity watchdog for streaming CLI subprocesses.
+ * `touch()` is an O(1) timestamp update with zero `clearTimeout`/`setTimeout` churn per token;
+ * the single timer only re-arms itself on expiry if activity occurred since it was scheduled.
+ */
+export class IdleActivityWatchdog {
+  private lastActivityAt = Date.now();
+  private timer: NodeJS.Timeout | null = null;
+  private disposed = false;
+
+  constructor(
+    private readonly idleMs: number,
+    private readonly onTimeout: () => void,
+  ) {
+    this.arm(Math.max(1, idleMs));
+  }
+
+  private arm(delayMs: number): void {
+    if (this.disposed) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      if (this.disposed) return;
+      const elapsed = Date.now() - this.lastActivityAt;
+      if (elapsed < this.idleMs) {
+        this.arm(Math.max(1, this.idleMs - elapsed));
+        return;
+      }
+      this.disposed = true;
+      this.onTimeout();
+    }, delayMs);
+  }
+
+  touch(): void {
+    this.lastActivityAt = Date.now();
+  }
+
+  cancel(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+}

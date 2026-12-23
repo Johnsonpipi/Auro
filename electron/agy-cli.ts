@@ -7,6 +7,7 @@ import {
   buildCliEnv,
   execCliSimple,
   isProcessGroupAlive,
+  LineStreamBuffer,
   makeAbortError,
   sleepAbortable,
   spawnCliProcess,
@@ -79,6 +80,8 @@ export interface AcpToolCallMeta {
 
 const DISALLOWED_NATIVE_TOOL_RE =
   /^(?:run_command|execute|bash|shell|terminal|write_file|edit_file|replace_file_content|multi_replace_file_content|delete_file|remove_file|read_file|view_file|find_by_name|grep_search|browser_|web_fetch|search_web)/i;
+
+const ALLOWED_WEB_SEARCH_TOOL_RE = /^(?:search_web|web_fetch)$/i;
 
 const DISALLOWED_ACP_TOOL_KINDS = new Set([
   'execute',
@@ -162,8 +165,10 @@ function extractMcpProxyTarget(toolMeta: AcpToolCallMeta): { server: string; too
 export function isAllowedStudioAcpTool(
   toolMeta: AcpToolCallMeta | undefined,
   allowedStudioTools: ReadonlySet<string>,
+  options?: { allowWebSearch?: boolean },
 ): boolean {
-  if (!toolMeta || allowedStudioTools.size === 0) return false;
+  const allowWebSearch = Boolean(options?.allowWebSearch);
+  if (!toolMeta || (allowedStudioTools.size === 0 && !allowWebSearch)) return false;
 
   const rawName =
     (typeof toolMeta.name === 'string' && toolMeta.name.trim()) ||
@@ -189,6 +194,11 @@ export function isAllowedStudioAcpTool(
   const isVerifiedStudioServer = metaServer === 'studio';
 
   if (rawName) {
+    // Opt-in native web search: allow ONLY `search_web` and `web_fetch` while keeping host FS/shell/browser strictly blocked.
+    if (allowWebSearch && ALLOWED_WEB_SEARCH_TOOL_RE.test(rawName)) {
+      return true;
+    }
+
     // Reject native shell/fs/browser tools immediately — never fall through to spoofable title
     if (DISALLOWED_NATIVE_TOOL_RE.test(rawName)) return false;
 
@@ -236,8 +246,9 @@ export function decideAgyPermission(
   toolMeta: AcpToolCallMeta | undefined,
   options: AcpPermissionOption[],
   allowedStudioTools: ReadonlySet<string>,
+  policy?: { allowWebSearch?: boolean },
 ): { allow: boolean; optionId: string | null } {
-  const allow = isAllowedStudioAcpTool(toolMeta, allowedStudioTools);
+  const allow = isAllowedStudioAcpTool(toolMeta, allowedStudioTools, policy);
   if (!Array.isArray(options) || options.length === 0) {
     return { allow, optionId: null };
   }
@@ -589,7 +600,7 @@ export async function listAgyModels(opts?: {
           trackActiveCliProcess(child);
           child.stdout?.setEncoding('utf8');
           const PROBE_MAX_BUF_BYTES = 16 * 1024 * 1024;
-          let buf = '';
+          const probeLines = new LineStreamBuffer(PROBE_MAX_BUF_BYTES);
           let settled = false;
           let canCloseSession = false;
           let pendingResult: AcpProbeResult | null = null;
@@ -719,22 +730,16 @@ export async function listAgyModels(opts?: {
           };
 
           child.stdout?.on('data', (chunk) => {
-            buf += String(chunk);
-            let nl = buf.indexOf('\n');
-            while (nl >= 0) {
-              handleLine(buf.slice(0, nl));
-              buf = buf.slice(nl + 1);
-              nl = buf.indexOf('\n');
-            }
-            if (buf.length > PROBE_MAX_BUF_BYTES) {
-              buf = '';
+            if (settled) return;
+            const ok = probeLines.push(String(chunk), handleLine, () => !settled);
+            if (!ok) {
               done(new Error('agy acp probe stdout buffer exceeded limit'));
             }
           });
           child.stdin?.on('error', () => {});
           child.on('error', (err) => done(err));
           child.on('close', () => {
-            if (buf.trim()) handleLine(buf);
+            if (!settled) probeLines.flush(handleLine);
             done(null, pendingResult ?? { models: [] });
           });
 
@@ -1246,7 +1251,7 @@ async function executeJsonViaAgyCli<T>(
 
       const MAX_LINE_BYTES = 32 * 1024 * 1024;
       const MAX_FALLBACK_BYTES = 16 * 1024 * 1024;
-      let lineBuf = '';
+      const stdoutLines = new LineStreamBuffer(MAX_LINE_BYTES);
       let rawFallback = '';
       let streamedText = '';
       let parsedAnyEvent = false;
@@ -1320,16 +1325,8 @@ async function executeJsonViaAgyCli<T>(
 
       child.stdout?.on('data', (chunk) => {
         if (settled) return;
-        lineBuf += String(chunk);
-        let nl = lineBuf.indexOf('\n');
-        while (nl >= 0) {
-          processLine(lineBuf.slice(0, nl));
-          lineBuf = lineBuf.slice(nl + 1);
-          if (settled) return;
-          nl = lineBuf.indexOf('\n');
-        }
-        if (lineBuf.length > MAX_LINE_BYTES) {
-          lineBuf = '';
+        const ok = stdoutLines.push(String(chunk), processLine, () => !settled);
+        if (!ok) {
           terminateChildProcess(child);
           finishErr(new Error('Antigravity CLI JSON 输出单行超过安全上限'));
         }
@@ -1340,7 +1337,7 @@ async function executeJsonViaAgyCli<T>(
       });
       child.on('error', (err) => finishErr(err));
       child.on('close', (exitCode) => {
-        if (lineBuf.trim() && !settled) processLine(lineBuf);
+        if (!settled) stdoutLines.flush(processLine);
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -1490,7 +1487,7 @@ async function executeAgyJsonSession<T>(
   child.stderr?.setEncoding('utf8');
 
   const MAX_LINE_BYTES = 32 * 1024 * 1024;
-  let lineBuf = '';
+  const sessionLines = new LineStreamBuffer(MAX_LINE_BYTES);
   let stderrBuf = '';
   let conversationId: string | undefined;
   let closed = false;
@@ -1527,10 +1524,7 @@ async function executeAgyJsonSession<T>(
     child.once('close', (code) => {
       closed = true;
       exitCode = code;
-      if (lineBuf.trim()) {
-        processLine(lineBuf);
-        lineBuf = '';
-      }
+      sessionLines.flush(processLine);
       if (activeTurn) {
         const detail = stderrBuf.trim() || `进程退出码 ${code ?? 'null'}`;
         const err = /authentication required|not logged in|unauthorized|login/i.test(detail)
@@ -1611,15 +1605,8 @@ async function executeAgyJsonSession<T>(
   };
 
   child.stdout?.on('data', (chunk) => {
-    lineBuf += String(chunk);
-    let nl = lineBuf.indexOf('\n');
-    while (nl >= 0) {
-      processLine(lineBuf.slice(0, nl));
-      lineBuf = lineBuf.slice(nl + 1);
-      nl = lineBuf.indexOf('\n');
-    }
-    if (lineBuf.length > MAX_LINE_BYTES) {
-      lineBuf = '';
+    const ok = sessionLines.push(String(chunk), processLine);
+    if (!ok) {
       terminated = true;
       terminateChildProcess(child);
       rejectActiveTurn(new Error('Antigravity CLI JSON 输出单行超过安全上限'));
@@ -1763,6 +1750,8 @@ export interface AgyAcpTurnParams {
   workspaceKey?: string;
   resumeSessionId?: string;
   persistSession?: boolean;
+  /** Opt-in native `search_web` / `web_fetch` permission approval (host FS/shell/browser stay blocked). */
+  webSearch?: boolean;
   signal?: AbortSignal;
   /** Inactivity timeout for `session/prompt` (resets on every streaming update or MCP progress pulse). */
   timeoutMs?: number;
@@ -1864,7 +1853,8 @@ export async function openAgyAcpSession(
   child.stdout?.setEncoding('utf8');
   child.stderr?.setEncoding('utf8');
 
-  let stdoutBuf = '';
+  const ACP_MAX_STDOUT_BUF_BYTES = 32 * 1024 * 1024;
+  const stdoutLines = new LineStreamBuffer(ACP_MAX_STDOUT_BUF_BYTES);
   let stderrBuf = '';
   let rpcId = 0;
   let closed = false;
@@ -1939,22 +1929,34 @@ export async function openAgyAcpSession(
       const entry: PendingRpc = {
         resolve: resolve as (v: unknown) => void,
         reject,
-        timer: setTimeout(() => failTimeout(makeAcpTimeoutError(method, reqTimeoutMs)), reqTimeoutMs),
+        timer: undefined as unknown as NodeJS.Timeout,
       };
       if (opts?.activityTimeout) {
-        entry.resetIdle = () => {
-          if (!pending.has(id)) return;
-          clearTimeout(entry.timer);
-          entry.timer = setTimeout(
-            () => failTimeout(Object.assign(new Error(`Antigravity ACP 请求 ${method} 长时间无进展超时`), { isTimeout: true as const })),
-            reqTimeoutMs,
-          );
+        let lastActivityAt = Date.now();
+        const armIdleTimer = (delayMs: number) => {
+          entry.timer = setTimeout(() => {
+            if (!pending.has(id)) return;
+            const elapsed = Date.now() - lastActivityAt;
+            if (elapsed < reqTimeoutMs) {
+              armIdleTimer(Math.max(1, reqTimeoutMs - elapsed));
+              return;
+            }
+            failTimeout(
+              Object.assign(new Error(`Antigravity ACP 请求 ${method} 长时间无进展超时`), { isTimeout: true as const }),
+            );
+          }, delayMs);
         };
+        entry.resetIdle = () => {
+          lastActivityAt = Date.now();
+        };
+        armIdleTimer(reqTimeoutMs);
         const wallCap = Math.max(reqTimeoutMs, opts.maxWallMs ?? MAX_TURN_WALL_TIMEOUT_MS);
         entry.wallTimer = setTimeout(
           () => failTimeout(Object.assign(new Error(`Antigravity ACP 请求 ${method} 超过最大运行时长上限`), { isTimeout: true as const })),
           wallCap,
         );
+      } else {
+        entry.timer = setTimeout(() => failTimeout(makeAcpTimeoutError(method, reqTimeoutMs)), reqTimeoutMs);
       }
       pending.set(id, entry);
       writeMsg({ jsonrpc: '2.0', id, method, params: reqParams });
@@ -2056,7 +2058,9 @@ export async function openAgyAcpSession(
       ...(Object.keys(mergedRawMeta).length > 0 ? { _meta: mergedRawMeta } : {}),
     };
     const options = Array.isArray(reqParams.options) ? (reqParams.options as AcpPermissionOption[]) : [];
-    const decision = decideAgyPermission(mergedMeta, options, allowedTools);
+    const decision = decideAgyPermission(mergedMeta, options, allowedTools, {
+      allowWebSearch: Boolean(params.webSearch),
+    });
     if (!decision.allow) {
       const label = mergedMeta.name || mergedMeta.title || 'unknown_tool';
       deniedTools.push(label);
@@ -2138,17 +2142,10 @@ export async function openAgyAcpSession(
     }
   };
 
-  const ACP_MAX_STDOUT_BUF_BYTES = 32 * 1024 * 1024;
   child.stdout?.on('data', (chunk) => {
-    stdoutBuf += String(chunk);
-    let nl = stdoutBuf.indexOf('\n');
-    while (nl >= 0) {
-      handleLine(stdoutBuf.slice(0, nl));
-      stdoutBuf = stdoutBuf.slice(nl + 1);
-      nl = stdoutBuf.indexOf('\n');
-    }
-    if (stdoutBuf.length > ACP_MAX_STDOUT_BUF_BYTES) {
-      stdoutBuf = '';
+    if (closed) return;
+    const ok = stdoutLines.push(String(chunk), handleLine, () => !closed);
+    if (!ok) {
       closed = true;
       terminateChildProcess(child);
       rejectAllPending(new Error('Antigravity ACP 输出单行超过安全上限'));
@@ -2176,7 +2173,7 @@ export async function openAgyAcpSession(
   });
 
   child.on('close', (code) => {
-    if (stdoutBuf.trim()) handleLine(stdoutBuf);
+    if (!closed) stdoutLines.flush(handleLine);
     closed = true;
     if (abortKillTimer) {
       clearTimeout(abortKillTimer);

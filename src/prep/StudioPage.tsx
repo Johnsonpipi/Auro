@@ -7,7 +7,6 @@ import {
   RiArrowGoBackLine,
   RiArrowGoForwardLine,
   RiArrowLeftLine,
-  RiArrowRightSLine,
   RiAttachment2,
   RiChatNewLine,
   RiCheckDoubleLine,
@@ -18,6 +17,7 @@ import {
   RiDownload2Line,
   RiEqualizerLine,
   RiEyeLine,
+  RiFileList2Line,
   RiFileTextLine,
   RiFilmLine,
   RiHistoryLine,
@@ -27,6 +27,7 @@ import {
   RiLayoutMasonryLine,
   RiLoader4Line,
   RiMagicLine,
+  RiMicLine,
   RiMoreFill,
   RiPauseFill,
   RiPictureInPicture2Line,
@@ -198,6 +199,20 @@ function clampSlideIndex(value: unknown, fallback: number, slideCount: number): 
 function cleanRpcError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
   return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+}
+
+function hasScrollableUpwardAncestor(target: EventTarget | null, boundary: HTMLElement): boolean {
+  let node = target instanceof HTMLElement ? target : null;
+  while (node && node !== boundary) {
+    if (node.scrollTop > 0 && node.scrollHeight - node.clientHeight > 2) {
+      const oy = window.getComputedStyle(node).overflowY;
+      if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+        return true;
+      }
+    }
+    node = node.parentElement;
+  }
+  return false;
 }
 
 export type StudioStep = 'outline' | 'slides' | 'script';
@@ -731,6 +746,8 @@ function StudioWorkspace({
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [isAtBottom, setIsAtBottom] = useState(true);
+  const isAtBottomRef = useRef(true);
+  isAtBottomRef.current = isAtBottom;
   const sendingChatRef = useRef(false);
   const interjectingRef = useRef(false);
   const syncingRef = useRef(false);
@@ -857,6 +874,20 @@ function StudioWorkspace({
   );
 
   const [tweaksOpen, setTweaksOpen] = useState(false);
+  const [webSearch, setWebSearch] = usePersistedState<boolean>(
+    PERSIST_KEYS.studioWebSearch,
+    false,
+    { validate: isBoolean },
+  );
+  const webSearchRef = useRef(webSearch);
+  webSearchRef.current = webSearch;
+  const handleToggleWebSearch = useCallback(() => {
+    setWebSearch((v) => {
+      const next = !v;
+      webSearchRef.current = next;
+      return next;
+    });
+  }, [setWebSearch]);
   const [layoutPickerOpen, setLayoutPickerOpen] = useState(false);
   const [checkOpen, setCheckOpen] = useState(false);
   const [checkingLayout, setCheckingLayout] = useState(false);
@@ -891,7 +922,10 @@ function StudioWorkspace({
     script: null,
   });
   const programmaticScrollRef = useRef(false);
+  const programmaticScrollGenRef = useRef(0);
   const programmaticScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const programmaticClearRafRef = useRef<number | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reframeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -1151,16 +1185,34 @@ function StudioWorkspace({
     firstPendingOutlineId,
   ]);
 
+  const cancelAutoScrollRaf = useCallback(() => {
+    if (autoScrollRafRef.current !== null) {
+      cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+    if (programmaticClearRafRef.current !== null) {
+      cancelAnimationFrame(programmaticClearRafRef.current);
+      programmaticClearRafRef.current = null;
+    }
+  }, []);
+
   const scrollChatToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    cancelAutoScrollRaf();
     stickToBottomRef.current = true;
-    setIsAtBottom(true);
+    if (!isAtBottomRef.current) {
+      isAtBottomRef.current = true;
+      setIsAtBottom(true);
+    }
+    const gen = ++programmaticScrollGenRef.current;
     programmaticScrollRef.current = true;
     if (programmaticScrollTimerRef.current) {
       clearTimeout(programmaticScrollTimerRef.current);
     }
     programmaticScrollTimerRef.current = setTimeout(
       () => {
-        programmaticScrollRef.current = false;
+        if (programmaticScrollGenRef.current === gen) {
+          programmaticScrollRef.current = false;
+        }
         programmaticScrollTimerRef.current = null;
       },
       behavior === 'smooth' ? 420 : 60,
@@ -1169,15 +1221,16 @@ function StudioWorkspace({
     if (el) {
       el.scrollTo({ top: el.scrollHeight, behavior });
     }
-  }, []);
+  }, [cancelAutoScrollRaf]);
 
   useEffect(
     () => () => {
+      cancelAutoScrollRaf();
       if (programmaticScrollTimerRef.current) clearTimeout(programmaticScrollTimerRef.current);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (reframeTimerRef.current) clearTimeout(reframeTimerRef.current);
     },
-    [],
+    [cancelAutoScrollRaf],
   );
 
   // Unified human-friendly active status phrase (1s live clock rendered via leaf <ElapsedClock />)
@@ -1287,9 +1340,28 @@ function StudioWorkspace({
 
   useEffect(() => {
     if (!visibleActiveTurn || effectiveRightTab !== 'chat' || workbenchCollapsed) return;
-    const el = streamRef.current;
-    if (!el || !stickToBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
+    if (!stickToBottomRef.current) return;
+    if (autoScrollRafRef.current !== null) cancelAnimationFrame(autoScrollRafRef.current);
+    autoScrollRafRef.current = requestAnimationFrame(() => {
+      autoScrollRafRef.current = null;
+      if (!stickToBottomRef.current) return;
+      const el = streamRef.current;
+      if (!el) return;
+      const target = el.scrollHeight - el.clientHeight;
+      if (target - el.scrollTop <= 1) return;
+      const gen = ++programmaticScrollGenRef.current;
+      programmaticScrollRef.current = true;
+      el.scrollTop = target;
+      if (programmaticClearRafRef.current !== null) {
+        cancelAnimationFrame(programmaticClearRafRef.current);
+      }
+      programmaticClearRafRef.current = requestAnimationFrame(() => {
+        programmaticClearRafRef.current = null;
+        if (programmaticScrollGenRef.current === gen) {
+          programmaticScrollRef.current = false;
+        }
+      });
+    });
   }, [visibleActiveTurn, effectiveRightTab, workbenchCollapsed]);
 
   const postToCanvas = useCallback((cmd: CanvasCommand) => {
@@ -1749,6 +1821,7 @@ function StudioWorkspace({
           preferredStyleId: styleToUse,
           truncateFromMessageId,
           answerAsk: extra?.answerAsk,
+          ...(webSearchRef.current ? { webSearch: true } : {}),
         });
         return true;
       } catch (err) {
@@ -1775,6 +1848,7 @@ function StudioWorkspace({
       scrollChatToBottom,
       setRefTarget,
       setEditScope,
+      webSearch,
       message,
     ],
   );
@@ -3260,42 +3334,41 @@ function StudioWorkspace({
         </div>
 
         <nav className="studio-steps studio-no-drag" aria-label="创作流程步骤">
-          {stepItems.map((s, idx) => {
+          {stepItems.map((s) => {
             const isActive = step === s.key;
-            const showCheck = s.done && !isActive;
             const showLiveDot =
               isRunningInOtherChannel &&
               ((runningTurnChannel === 'script' && s.key === 'script') ||
                 (runningTurnChannel === 'deck' && (hasSlides ? s.key === 'slides' : s.key === 'outline')));
+            const StepIcon =
+              s.key === 'outline'
+                ? RiFileList2Line
+                : s.key === 'slides'
+                  ? RiSlideshowLine
+                  : RiMicLine;
             return (
-              <span key={s.key} className="studio-step-slot">
-                {idx > 0 && (
-                  <RiArrowRightSLine size={12} className="studio-step-sep" aria-hidden="true" />
+              <button
+                key={s.key}
+                type="button"
+                className={`studio-step-btn ${isActive ? 'on' : ''} ${s.done ? 'is-done' : 'is-pending'}`}
+                aria-current={isActive ? 'step' : undefined}
+                onClick={() => selectStep(s.key)}
+              >
+                <StepIcon size={13.5} className="studio-step-icon" aria-hidden="true" />
+                <span className="studio-step-label">{s.label}</span>
+                {s.count > 0 ? (
+                  <span className="studio-step-count">{s.count}</span>
+                ) : (
+                  s.done && !showLiveDot && <span className="studio-step-done-dot" aria-hidden="true" />
                 )}
-                <button
-                  type="button"
-                  className={`studio-step-btn ${isActive ? 'on' : ''} ${showCheck ? 'is-done' : ''}`}
-                  aria-current={isActive ? 'step' : undefined}
-                  onClick={() => selectStep(s.key)}
-                >
+                {showLiveDot && (
                   <span
-                    className="studio-step-idx"
-                    data-step={showCheck ? undefined : s.num}
-                    aria-hidden="true"
-                  >
-                    {showCheck ? <RiCheckLine size={11} /> : null}
-                  </span>
-                  <span className="studio-step-label">{s.label}</span>
-                  {s.count > 0 && <span className="studio-step-count">{s.count}</span>}
-                  {showLiveDot && (
-                    <span
-                      className="studio-step-live-dot"
-                      title={runningTurnChannel === 'script' ? '讲稿助手正在执行任务' : 'PPT 助手正在执行任务'}
-                      aria-label={runningTurnChannel === 'script' ? '讲稿助手运行中' : 'PPT 助手运行中'}
-                    />
-                  )}
-                </button>
-              </span>
+                    className="studio-step-live-dot"
+                    title={runningTurnChannel === 'script' ? '讲稿助手正在执行任务' : 'PPT 助手正在执行任务'}
+                    aria-label={runningTurnChannel === 'script' ? '讲稿助手运行中' : 'PPT 助手运行中'}
+                  />
+                )}
+              </button>
             );
           })}
         </nav>
@@ -4362,53 +4435,59 @@ function StudioWorkspace({
           onDrop={handleDropBrief}
         >
           <div className="studio-workbench__head">
-            <div className="studio-subtabs" role="tablist" aria-label="工作台面板">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveRightTab === 'chat'}
-                className={effectiveRightTab === 'chat' ? 'is-on' : ''}
-                onClick={() => selectRightTab('chat')}
-              >
+            {step === 'slides' || (!isTemplateProject && step === 'script') ? (
+              <div className="studio-subtabs" role="tablist" aria-label="工作台面板">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveRightTab === 'chat'}
+                  className={effectiveRightTab === 'chat' ? 'is-on' : ''}
+                  onClick={() => selectRightTab('chat')}
+                >
+                  {chatChannel === 'script' ? '讲稿助手' : 'AI 助手'}
+                </button>
+                {step === 'slides' && (
+                  <button
+                    type="button"
+                    role="tab"
+                    disabled={!hasSlides}
+                    title={!hasSlides ? '生成幻灯片后可切换版式与恢复历史版本' : undefined}
+                    aria-selected={effectiveRightTab === 'inspector'}
+                    className={effectiveRightTab === 'inspector' ? 'is-on' : ''}
+                    onClick={() => selectRightTab('inspector')}
+                  >
+                    <span>版式·历史</span>
+                    {currentRevisions.length > 0 && (
+                      <span className="studio-subtab-badge studio-subtab-badge--neutral">
+                        {currentRevisions.length}
+                      </span>
+                    )}
+                  </button>
+                )}
+                {!isTemplateProject && step === 'script' && (
+                  <button
+                    type="button"
+                    role="tab"
+                    disabled={!hasSlides}
+                    title={!hasSlides ? '生成幻灯片后可查看本页讲稿修订历史' : '查看并恢复当前选中页的讲稿修订记录'}
+                    aria-selected={effectiveRightTab === 'script-history'}
+                    className={effectiveRightTab === 'script-history' ? 'is-on' : ''}
+                    onClick={() => selectRightTab('script-history')}
+                  >
+                    <span>讲稿历史</span>
+                    {currentScriptRevisions.length > 0 && (
+                      <span className="studio-subtab-badge studio-subtab-badge--neutral">
+                        {currentScriptRevisions.length}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <span className="studio-wb-title">
                 {chatChannel === 'script' ? '讲稿助手' : 'AI 助手'}
-              </button>
-              {step === 'slides' && (
-                <button
-                  type="button"
-                  role="tab"
-                  disabled={!hasSlides}
-                  title={!hasSlides ? '生成幻灯片后可切换版式与恢复历史版本' : undefined}
-                  aria-selected={effectiveRightTab === 'inspector'}
-                  className={effectiveRightTab === 'inspector' ? 'is-on' : ''}
-                  onClick={() => selectRightTab('inspector')}
-                >
-                  <span>版式·历史</span>
-                  {currentRevisions.length > 0 && (
-                    <span className="studio-subtab-badge studio-subtab-badge--neutral">
-                      {currentRevisions.length}
-                    </span>
-                  )}
-                </button>
-              )}
-              {!isTemplateProject && step === 'script' && (
-                <button
-                  type="button"
-                  role="tab"
-                  disabled={!hasSlides}
-                  title={!hasSlides ? '生成幻灯片后可查看本页讲稿修订历史' : '查看并恢复当前选中页的讲稿修订记录'}
-                  aria-selected={effectiveRightTab === 'script-history'}
-                  className={effectiveRightTab === 'script-history' ? 'is-on' : ''}
-                  onClick={() => selectRightTab('script-history')}
-                >
-                  <span>讲稿历史</span>
-                  {currentScriptRevisions.length > 0 && (
-                    <span className="studio-subtab-badge studio-subtab-badge--neutral">
-                      {currentScriptRevisions.length}
-                    </span>
-                  )}
-                </button>
-              )}
-            </div>
+              </span>
+            )}
 
             {effectiveRightTab === 'chat' && (
               <div className="studio-workbench__head-actions">
@@ -4641,12 +4720,30 @@ function StudioWorkspace({
                 <div
                   ref={streamRef}
                   className="studio-stream"
+                  onWheel={(e) => {
+                    if (e.deltaY < 0) {
+                      const el = e.currentTarget;
+                      if (el.scrollHeight - el.clientHeight <= 2) return;
+                      if (hasScrollableUpwardAncestor(e.target, el)) return;
+                      cancelAutoScrollRaf();
+                      if (programmaticScrollTimerRef.current) {
+                        clearTimeout(programmaticScrollTimerRef.current);
+                        programmaticScrollTimerRef.current = null;
+                      }
+                      programmaticScrollGenRef.current += 1;
+                      programmaticScrollRef.current = false;
+                      stickToBottomRef.current = false;
+                    }
+                  }}
                   onScroll={(e) => {
                     if (programmaticScrollRef.current) return;
                     const el = e.currentTarget;
                     const atBot = el.scrollHeight - el.scrollTop - el.clientHeight < 44;
                     stickToBottomRef.current = atBot;
-                    setIsAtBottom(atBot);
+                    if (atBot !== isAtBottomRef.current) {
+                      isAtBottomRef.current = atBot;
+                      setIsAtBottom(atBot);
+                    }
                     scrollPosByChannelRef.current[chatChannelRef.current] = {
                       top: el.scrollTop,
                       atBottom: atBot,
@@ -4922,6 +5019,8 @@ function StudioWorkspace({
                 activeStep={step}
                 activeSlideIndex={activeSlideIndex}
                 editScope={editScope}
+                webSearch={webSearch}
+                onToggleWebSearch={handleToggleWebSearch}
                 onToggleEditScope={handleToggleEditScope}
                 hasPendingAsk={Boolean(lastAskMsgId && !running)}
                 hasMessages={channelMessages.length > 0}

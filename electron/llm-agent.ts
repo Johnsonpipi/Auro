@@ -14,6 +14,7 @@ import {
 import {
   classifySseErrorStatus,
   createLinkedTimeoutSignal,
+  createStreamChunkReader,
   DEFAULT_FETCH_HEADERS_TIMEOUT_MS,
   DEFAULT_NON_STREAM_TIMEOUT_MS,
   extractFirstBalancedObject,
@@ -21,7 +22,6 @@ import {
   isJsonContentType,
   isLocalEndpoint,
   LlmError,
-  readChunkWithIdleTimeout,
   repairLooseJsonString,
   SSE_CHUNK_IDLE_TIMEOUT_MS,
 } from './llm-json';
@@ -102,6 +102,8 @@ export interface AgentTurnOptions extends AgentTurnCallbacks {
   cacheKey?: string;
   /** Override minimum char threshold for Gemini Explicit Context Caching (mainly for tests). */
   geminiExplicitCacheMinChars?: number;
+  /** Opt-in native web search grounding (Gemini `google_search`, DashScope `enable_search`, OpenAI `web_search_options`, OpenRouter `plugins: [{ id: 'web' }]`). */
+  webSearch?: boolean;
   signal?: AbortSignal;
   fetchTimeoutMs?: number;
   fetchImpl?: typeof fetch;
@@ -131,6 +133,7 @@ const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504, 529]);
 // Capability caches so unsupported optional parameters are probed at most once per session.
 const geminiThoughtsCap = new Map<string, boolean>();
 const geminiThinkingEffortCap = new Map<string, boolean>();
+const geminiWebSearchCap = new Map<string, boolean>();
 const openAiStreamToolsCap = new Map<string, boolean>();
 const openAiStreamUsageCap = new Map<string, boolean>();
 const openAiVisionCap = new Map<string, boolean>();
@@ -140,6 +143,7 @@ const openAiToolCacheControlCap = new Map<string, boolean>();
 const openAiToolMsgCacheControlCap = new Map<string, boolean>();
 const openAiReasoningEffortCap = new Map<string, boolean>();
 const openAiReasoningContentCap = new Map<string, boolean>();
+const openAiWebSearchCap = new Map<string, boolean>();
 
 export function supportsOpenAiPromptCacheKey(baseUrl: string, model: string): boolean {
   return (
@@ -165,6 +169,7 @@ export function supportsOpenAiToolCacheControl(baseUrl: string, model: string): 
 export function resetAgentCapabilityCachesForTest(): void {
   geminiThoughtsCap.clear();
   geminiThinkingEffortCap.clear();
+  geminiWebSearchCap.clear();
   openAiStreamToolsCap.clear();
   openAiStreamUsageCap.clear();
   openAiVisionCap.clear();
@@ -174,6 +179,7 @@ export function resetAgentCapabilityCachesForTest(): void {
   openAiToolMsgCacheControlCap.clear();
   openAiReasoningEffortCap.clear();
   openAiReasoningContentCap.clear();
+  openAiWebSearchCap.clear();
 }
 
 export { buildGeminiThinkingConfig };
@@ -280,13 +286,26 @@ export class StreamThinkSplitter {
 
   push(chunk: string): { thinkingDelta: string; textDelta: string } {
     if (!chunk) return { thinkingDelta: '', textDelta: '' };
-    this.buf += chunk;
+    // Fast path: once started, any chunk (with empty buffer) containing no '<' cannot match
+    // `<think>`, `</think>`, or any partial prefix of either tag — skip `.toLowerCase()` and slicing.
+    if (this.started && !this.buf && chunk.indexOf('<') === -1) {
+      return this.inThink
+        ? { thinkingDelta: chunk, textDelta: '' }
+        : { thinkingDelta: '', textDelta: chunk };
+    }
+    this.buf = this.buf ? this.buf + chunk : chunk;
     let thinkingDelta = '';
     let textDelta = '';
 
     while (this.buf.length > 0) {
       if (this.inThink) {
-        const closeIdx = this.buf.toLowerCase().indexOf('</think>');
+        if (this.buf.indexOf('<') === -1) {
+          thinkingDelta += this.buf;
+          this.buf = '';
+          break;
+        }
+        const lower = this.buf.toLowerCase();
+        const closeIdx = lower.indexOf('</think>');
         if (closeIdx >= 0) {
           thinkingDelta += this.buf.slice(0, closeIdx);
           this.buf = this.buf.slice(closeIdx + 8);
@@ -296,7 +315,7 @@ export class StreamThinkSplitter {
           else if (this.buf.startsWith('\n')) this.buf = this.buf.slice(1);
           continue;
         }
-        const hold = partialSuffixLen(this.buf, '</think>');
+        const hold = partialSuffixLenLower(lower, '</think>');
         const safeLen = this.buf.length - hold;
         if (safeLen > 0) {
           thinkingDelta += this.buf.slice(0, safeLen);
@@ -307,24 +326,35 @@ export class StreamThinkSplitter {
         if (!this.started) {
           const trimmedStart = this.buf.trimStart();
           if (!trimmedStart) break; // wait for first non-whitespace char
-          if ('<think>'.startsWith(trimmedStart.toLowerCase()) && trimmedStart.length < 7) {
-            break; // partial opening <think> at start of message
-          }
-          this.started = true;
-          if (trimmedStart.toLowerCase().startsWith('<think>')) {
-            this.buf = trimmedStart.slice(7);
-            this.inThink = true;
-            continue;
+          if (trimmedStart.charCodeAt(0) === 60) {
+            const lowerTrimmed = trimmedStart.toLowerCase();
+            if ('<think>'.startsWith(lowerTrimmed) && lowerTrimmed.length < 7) {
+              break; // partial opening <think> at start of message
+            }
+            this.started = true;
+            if (lowerTrimmed.startsWith('<think>')) {
+              this.buf = trimmedStart.slice(7);
+              this.inThink = true;
+              continue;
+            }
+          } else {
+            this.started = true;
           }
         }
-        const openIdx = this.buf.toLowerCase().indexOf('<think>');
+        if (this.buf.indexOf('<') === -1) {
+          textDelta += this.buf;
+          this.buf = '';
+          break;
+        }
+        const lower = this.buf.toLowerCase();
+        const openIdx = lower.indexOf('<think>');
         if (openIdx >= 0) {
           textDelta += this.buf.slice(0, openIdx);
           this.buf = this.buf.slice(openIdx + 7);
           this.inThink = true;
           continue;
         }
-        const hold = partialSuffixLen(this.buf, '<think>');
+        const hold = partialSuffixLenLower(lower, '<think>');
         const safeLen = this.buf.length - hold;
         if (safeLen > 0) {
           textDelta += this.buf.slice(0, safeLen);
@@ -349,8 +379,7 @@ export class StreamThinkSplitter {
   }
 }
 
-function partialSuffixLen(str: string, tagLower: string): number {
-  const lower = str.toLowerCase();
+function partialSuffixLenLower(lower: string, tagLower: string): number {
   const maxCheck = Math.min(lower.length, tagLower.length - 1);
   for (let len = maxCheck; len >= 1; len--) {
     if (lower.endsWith(tagLower.slice(0, len))) return len;
@@ -653,8 +682,8 @@ export function createGeminiPartAccumulator(callbacks: AgentTurnCallbacks = {}) 
         const prev = geminiParts[geminiParts.length - 1];
         if (prev && prev.thought === true && !prev.functionCall && !prev.thoughtSignature) {
           prev.text = `${String(prev.text ?? '')}${delta}`;
-          for (const [k, v] of Object.entries(part)) {
-            if (k !== 'text' && k !== 'thought') prev[k] = v;
+          for (const k in part) {
+            if (k !== 'text' && k !== 'thought') prev[k] = part[k];
           }
         } else {
           geminiParts.push({ ...part });
@@ -671,8 +700,8 @@ export function createGeminiPartAccumulator(callbacks: AgentTurnCallbacks = {}) 
         const prev = geminiParts[geminiParts.length - 1];
         if (prev && !prev.thought && !prev.functionCall && typeof prev.text === 'string' && !prev.thoughtSignature) {
           prev.text = `${prev.text}${delta}`;
-          for (const [k, v] of Object.entries(part)) {
-            if (k !== 'text') prev[k] = v;
+          for (const k in part) {
+            if (k !== 'text') prev[k] = part[k];
           }
         } else {
           geminiParts.push({ ...part });
@@ -723,7 +752,16 @@ async function runGeminiAgentTurn(
     description: t.description,
     parameters: toGeminiSchema(t.parameters),
   }));
-  const geminiTools = functionDeclarations.length > 0 ? [{ functionDeclarations }] : undefined;
+  const webSearchCapKey = `${baseUrl}|${model}|${functionDeclarations.length > 0 ? 'fn' : 'plain'}`;
+  let includeWebSearch = Boolean(options.webSearch) && geminiWebSearchCap.get(webSearchCapKey) !== false;
+  let webSearchRejectedInTurn = false;
+  const buildGeminiTools = (withSearch: boolean): Record<string, unknown>[] | undefined => {
+    const out: Record<string, unknown>[] = [];
+    if (functionDeclarations.length > 0) out.push({ functionDeclarations });
+    if (withSearch) out.push({ google_search: {} });
+    return out.length > 0 ? out : undefined;
+  };
+  const initialGeminiTools = buildGeminiTools(includeWebSearch);
 
   const firstMsg = messages[0];
   const leadingStaticPrefix = firstMsg?.role === 'user' && firstMsg.staticPrefix ? firstMsg.staticPrefix : '';
@@ -733,8 +771,8 @@ async function runGeminiAgentTurn(
         model,
         systemPrompt,
         staticPrefix: leadingStaticPrefix,
-        tools: geminiTools,
-        cacheKey: options.cacheKey,
+        tools: initialGeminiTools,
+        cacheKey: options.cacheKey ? (includeWebSearch ? `${options.cacheKey}:web` : options.cacheKey) : undefined,
         minChars: options.geminiExplicitCacheMinChars ?? DEFAULT_GEMINI_EXPLICIT_CACHE_MIN_CHARS,
         baseUrl,
         signal: options.signal,
@@ -752,7 +790,8 @@ async function runGeminiAgentTurn(
   let lastError: LlmError | null = null;
   const safeModelSegment = encodeURIComponent(model.trim().replace(/^models\//, ''));
 
-  for (let attempt = 0; attempt < 5; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const geminiTools = buildGeminiTools(includeWebSearch);
     const contents = buildGeminiContents(messages, {
       omitLeadingStaticPrefix: Boolean(cachedContentName),
     });
@@ -819,6 +858,26 @@ async function runGeminiAgentTurn(
         includeThoughts = false;
         continue;
       }
+      if (
+        includeWebSearch &&
+        res.status === 400 &&
+        /google_search|search.*grounding|tool use with function calling|multiple tools|unsupported.*tool|unknown name.*google_search/i.test(
+          message,
+        )
+      ) {
+        webSearchRejectedInTurn = true;
+        includeWebSearch = false;
+        if (cachedContentName) {
+          invalidateGeminiExplicitCache(cachedContentName, {
+            deleteRemote: true,
+            apiKey: key,
+            baseUrl,
+            fetchImpl: doFetch,
+          });
+          cachedContentName = null;
+        }
+        continue;
+      }
       if (cachedContentName && (res.status === 400 || res.status === 403 || res.status === 404)) {
         invalidateGeminiExplicitCache(cachedContentName, {
           deleteRemote: res.status === 400,
@@ -841,6 +900,10 @@ async function runGeminiAgentTurn(
       if (includeEffort) geminiThinkingEffortCap.set(effortCapKey, true);
       else if (effortRejectedInTurn) geminiThinkingEffortCap.set(effortCapKey, false);
     }
+    if (options.webSearch) {
+      if (includeWebSearch) geminiWebSearchCap.set(webSearchCapKey, true);
+      else if (webSearchRejectedInTurn) geminiWebSearchCap.set(webSearchCapKey, false);
+    }
 
     const acc = createGeminiPartAccumulator(options);
     if (isJsonContentType(res.headers?.get('content-type'))) {
@@ -861,13 +924,10 @@ async function runGeminiAgentTurn(
     if (!res.body) throw new LlmError('Gemini 没有返回内容（空响应）', 0);
 
     const reader = res.body.getReader();
+    const chunkReader = createStreamChunkReader(reader, SSE_CHUNK_IDLE_TIMEOUT_MS, options.signal);
     const sse = new SseReader();
     try {
-      for (
-        let chunk = await readChunkWithIdleTimeout(reader, SSE_CHUNK_IDLE_TIMEOUT_MS, options.signal);
-        !chunk.done;
-        chunk = await readChunkWithIdleTimeout(reader, SSE_CHUNK_IDLE_TIMEOUT_MS, options.signal)
-      ) {
+      for (let chunk = await chunkReader.read(); !chunk.done; chunk = await chunkReader.read()) {
         for (const ev of sse.push(chunk.value)) acc.feedEvent(ev);
       }
       for (const ev of sse.end()) acc.feedEvent(ev);
@@ -883,6 +943,7 @@ async function runGeminiAgentTurn(
       }
       return acc.result();
     } finally {
+      chunkReader.close();
       void reader.cancel().catch(() => {});
     }
   }
@@ -1159,6 +1220,7 @@ export function createOpenAiStreamAccumulator(callbacks: AgentTurnCallbacks = {}
   let usage: AgentTokenUsage | undefined;
   let finishReason: string | undefined;
   const callMap = new Map<number, { id: string; name: string; rawArgs: string }>();
+  const idToSlot = new Map<string, number>();
   // Maps wire `tc.index` to the most recently allocated logical slot so providers reusing `index: 0`
   // for multiple distinct tool_call IDs never collide or route follow-up argument chunks to the wrong call.
   const activeIndexMap = new Map<number, number>();
@@ -1228,15 +1290,16 @@ export function createOpenAiStreamAccumulator(callbacks: AgentTurnCallbacks = {}
       for (const tc of delta.tool_calls) {
         let idx: number;
         if (tc.id) {
-          const existingById = [...callMap.entries()].find(([, s]) => s.id === tc.id);
-          if (existingById) {
-            idx = existingById[0];
+          const existingSlot = idToSlot.get(tc.id);
+          if (existingSlot !== undefined) {
+            idx = existingSlot;
           } else if (typeof tc.index === 'number') {
             const slotAtIdx = callMap.get(tc.index);
             idx = !slotAtIdx || !slotAtIdx.id || slotAtIdx.id === tc.id ? tc.index : allocNextSlot();
           } else {
             idx = allocNextSlot();
           }
+          idToSlot.set(tc.id, idx);
           if (typeof tc.index === 'number') {
             activeIndexMap.set(tc.index, idx);
           }
@@ -1349,6 +1412,16 @@ async function runOpenAiAgentTurn(
     useCacheControl &&
     (openAiToolMsgCacheControlCap.has(capKey) ? openAiToolMsgCacheControlCap.get(capKey) !== false : true);
   let includeReasoningContent = openAiReasoningContentCap.get(capKey) !== false;
+  const openAiWebSearchMode: 'dashscope' | 'openrouter' | 'openai-search' | null = options.webSearch
+    ? isDashScopeUrl(baseUrl)
+      ? 'dashscope'
+      : /openrouter\.ai/i.test(baseUrl)
+        ? 'openrouter'
+        : /search-preview/i.test(model)
+          ? 'openai-search'
+          : null
+    : null;
+  let useWebSearch = Boolean(openAiWebSearchMode) && openAiWebSearchCap.get(capKey) !== false;
 
   // Track specifically which flags were explicitly implicated by targeted 400 errors so a single
   // unrelated 400 never poisons unrelated capability caches (vision / streaming / cache_control).
@@ -1362,6 +1435,7 @@ async function runOpenAiAgentTurn(
     | 'toolMsgCacheControl'
     | 'effort'
     | 'reasoningContent'
+    | 'webSearch'
   >();
 
   const hasAnyImages = messages.some(
@@ -1466,6 +1540,15 @@ async function runOpenAiAgentTurn(
       payload.tools = openAiTools;
       payload.tool_choice = 'auto';
     }
+    if (useWebSearch && openAiWebSearchMode) {
+      if (openAiWebSearchMode === 'dashscope') {
+        payload.enable_search = true;
+      } else if (openAiWebSearchMode === 'openrouter') {
+        payload.plugins = [{ id: 'web' }];
+      } else if (openAiWebSearchMode === 'openai-search') {
+        payload.web_search_options = {};
+      }
+    }
 
     let attemptEmittedDelta = false;
     try {
@@ -1500,6 +1583,9 @@ async function runOpenAiAgentTurn(
       const persistCapabilities = () => {
         if (useStream || implicatedDowngrades.has('stream')) openAiStreamToolsCap.set(capKey, useStream);
         if (includeStreamUsage || implicatedDowngrades.has('streamUsage')) openAiStreamUsageCap.set(capKey, includeStreamUsage);
+        if (openAiWebSearchMode && (useWebSearch || implicatedDowngrades.has('webSearch'))) {
+          openAiWebSearchCap.set(capKey, useWebSearch);
+        }
         if (usePromptCacheKey || implicatedDowngrades.has('cacheKey')) openAiCacheKeyCap.set(capKey, usePromptCacheKey);
         if (useCacheControl || implicatedDowngrades.has('cacheControl')) openAiCacheControlCap.set(capKey, useCacheControl);
         if (useToolCacheControl || implicatedDowngrades.has('toolCacheControl')) openAiToolCacheControlCap.set(capKey, useToolCacheControl);
@@ -1537,13 +1623,10 @@ async function runOpenAiAgentTurn(
       if (!res.body) throw new LlmError('模型没有返回内容（空响应）', 0);
       const acc = createOpenAiStreamAccumulator(options);
       const reader = res.body.getReader();
+      const chunkReader = createStreamChunkReader(reader, SSE_CHUNK_IDLE_TIMEOUT_MS, options.signal);
       const sse = new SseReader();
       try {
-        for (
-          let piece = await readChunkWithIdleTimeout(reader, SSE_CHUNK_IDLE_TIMEOUT_MS, options.signal);
-          !piece.done;
-          piece = await readChunkWithIdleTimeout(reader, SSE_CHUNK_IDLE_TIMEOUT_MS, options.signal)
-        ) {
+        for (let piece = await chunkReader.read(); !piece.done; piece = await chunkReader.read()) {
           for (const ev of sse.push(piece.value)) {
             acc.feedEvent(ev);
             if (acc.hasEmittedDelta()) attemptEmittedDelta = true;
@@ -1554,6 +1637,7 @@ async function runOpenAiAgentTurn(
           if (acc.hasEmittedDelta()) attemptEmittedDelta = true;
         }
       } finally {
+        chunkReader.close();
         if (acc.hasEmittedDelta()) attemptEmittedDelta = true;
         void reader.cancel().catch(() => {});
       }
@@ -1607,6 +1691,11 @@ async function runOpenAiAgentTurn(
         implicatedDowngrades.add('vision');
         continue;
       }
+      if (useWebSearch && /enable_search|web_search_options|plugins|web.*search/i.test(err.message)) {
+        useWebSearch = false;
+        implicatedDowngrades.add('webSearch');
+        continue;
+      }
       if (useReasoningEffort && /reasoning_effort|thinking_budget|enable_thinking|thinking|reasoning/i.test(err.message)) {
         useReasoningEffort = false;
         effortRejectedInTurn = true;
@@ -1629,6 +1718,10 @@ async function runOpenAiAgentTurn(
         continue;
       }
       // Pass 2: Non-targeted fallback peel (NOT added to `implicatedDowngrades` so an unrelated 400 cannot poison global caches!)
+      if (useWebSearch) {
+        useWebSearch = false;
+        continue;
+      }
       if (useReasoningEffort) {
         useReasoningEffort = false;
         effortRejectedInTurn = true;

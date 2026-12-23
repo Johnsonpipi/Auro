@@ -1051,6 +1051,7 @@ test('P1-23 & P2-10: MiniController unlocks recording switch on rec.error, surfa
   ) => {
     isRecording: boolean;
     isStartingRec: boolean;
+    isPaused: boolean;
     switchDisabled: boolean;
     systemAudioWarning: string | null;
     errorBanner: string | null;
@@ -1059,6 +1060,10 @@ test('P1-23 & P2-10: MiniController unlocks recording switch on rec.error, surfa
     a: MeetingState['recording'] | null | undefined,
     b: MeetingState['recording'] | null | undefined,
   ) => boolean;
+  const computeMiniElapsedMs = exportsObj.computeMiniElapsedMs as (
+    rec: MeetingState['recording'] | null | undefined,
+    nowMs: number,
+  ) => number;
 
   const startingClean: NonNullable<MeetingState['recording']> = {
     meetingId: 'm1',
@@ -1099,8 +1104,36 @@ test('P1-23 & P2-10: MiniController unlocks recording switch on rec.error, surfa
   assert.equal(vWarn.systemAudioWarning, '系统音频采集未授权，当前仅录制麦克风');
   assert.equal(vWarn.switchDisabled, false);
 
-  // sameMiniRecording detects systemAudioError & error changes while ignoring speaking-only ticks
+  // sameMiniRecording detects systemAudioError, error, and pause state changes while ignoring speaking-only ticks
   assert.equal(sameMiniRecording(recSysWarn, { ...recSysWarn, speaking: true }), true);
   assert.equal(sameMiniRecording(recSysWarn, { ...recSysWarn, systemAudioError: null }), false);
   assert.equal(sameMiniRecording(startingClean, startingFailed), false);
+
+  // P2-2: Mini window syncs paused / pausedAt / pausedTotalMs and freezes elapsed clock while paused
+  const recPaused: NonNullable<MeetingState['recording']> = {
+    ...recSysWarn,
+    startedAt: 10_000,
+    paused: true,
+    pausedAt: 25_000,
+    pausedTotalMs: 5_000,
+  };
+  assert.equal(sameMiniRecording(recSysWarn, recPaused), false);
+  assert.equal(sameMiniRecording(recPaused, { ...recPaused, pausedAt: 30_000 }), false);
+  assert.equal(sameMiniRecording(recPaused, { ...recPaused, pausedTotalMs: 7_000 }), false);
+  assert.equal(sameMiniRecording(recPaused, { ...recPaused, speaking: true }), true);
+
+  const vPaused = deriveMiniRecordingView(recPaused, true, false, null);
+  assert.equal(vPaused.isRecording, true);
+  assert.equal(vPaused.isPaused, true);
+  // While paused at 25_000 with startedAt=10_000 and prior pausedTotalMs=5_000, elapsed freezes at 10_000ms even at now=99_000
+  assert.equal(computeMiniElapsedMs(recPaused, 99_000), 10_000);
+  // After resuming with total paused=15_000, elapsed at now=40_000 is 40_000 - 10_000 - 15_000 = 15_000ms
+  const recResumed: NonNullable<MeetingState['recording']> = {
+    ...recPaused,
+    paused: false,
+    pausedAt: null,
+    pausedTotalMs: 15_000,
+  };
+  assert.equal(deriveMiniRecordingView(recResumed, true, false, null).isPaused, false);
+  assert.equal(computeMiniElapsedMs(recResumed, 40_000), 15_000);
 });

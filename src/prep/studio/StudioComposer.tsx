@@ -4,6 +4,7 @@ import {
   RiCheckLine,
   RiCloseLine,
   RiEditLine,
+  RiGlobalLine,
   RiLoader4Line,
   RiStopFill,
 } from '@remixicon/react';
@@ -77,6 +78,8 @@ export interface StudioComposerProps {
   activeSlideIndex: number;
   editScope?: StudioEditScope;
   onToggleEditScope?: () => void;
+  webSearch?: boolean;
+  onToggleWebSearch?: () => void;
   hasPendingAsk?: boolean;
   hasMessages?: boolean;
   llmModel?: string;
@@ -116,6 +119,8 @@ export const StudioComposer = memo(
       activeSlideIndex,
       editScope = 'active-slide',
       onToggleEditScope,
+      webSearch = false,
+      onToggleWebSearch,
       hasPendingAsk = false,
       hasMessages = false,
       llmModel,
@@ -778,6 +783,26 @@ export const StudioComposer = memo(
                 variant="composer"
                 onOpenSettings={onOpenSettings}
               />
+
+              {!running && onToggleWebSearch && (
+                <Tooltip
+                  title={
+                    webSearch
+                      ? '已开启联网搜索（CLI 原生联网 / 支持的 API 原生联网；点击关闭）'
+                      : '开启后允许 CLI 或支持的 API 使用自带联网搜索核查最新公网数据'
+                  }
+                >
+                  <button
+                    type="button"
+                    className={`studio-composer-web-btn ${webSearch ? 'is-active' : ''}`}
+                    aria-pressed={webSearch}
+                    onClick={onToggleWebSearch}
+                  >
+                    <RiGlobalLine size={12} aria-hidden="true" />
+                    <span>联网</span>
+                  </button>
+                </Tooltip>
+              )}
 
               {!running && hasSlides && !refTarget && (
                 <Tooltip

@@ -59,9 +59,7 @@
   --sh-kbd-border: #dedee4;
   --sh-card-shadow: 0 1px 2px rgb(0 0 0 / 2.5%);
   --sh-composer-shadow: 0 4px 20px -4px rgb(0 0 0 / 5%), 0 1px 2px rgb(0 0 0 / 3%);
-  --sh-composer-focus-shadow:
-    0 6px 24px -4px rgb(0 0 0 / 8%),
-    0 0 0 1px color-mix(in srgb, var(--ring) 42%, transparent);
+  --sh-composer-focus-shadow: var(--sh-composer-shadow);
   --sh-send-disabled-bg: #e4e4e7;
   --sh-send-disabled-fg: #71717a;
   --sh-swatch-ring: rgb(15 23 42 / 14%);
@@ -88,9 +86,7 @@
     0 1px 2px rgb(0 0 0 / 5%),
     0 0 0 1px color-mix(in srgb, var(--contrast-border) 70%, transparent);
   --sh-composer-shadow: 0 4px 20px -4px rgb(0 0 0 / 5%), 0 1px 2px rgb(0 0 0 / 3%);
-  --sh-composer-focus-shadow:
-    0 6px 24px -4px rgb(0 0 0 / 8%),
-    0 0 0 1px color-mix(in srgb, var(--ring) 46%, transparent);
+  --sh-composer-focus-shadow: var(--sh-composer-shadow);
   --sh-send-disabled-bg: var(--muted);
   --sh-send-disabled-fg: var(--text-disabled);
   --sh-swatch-ring: color-mix(in srgb, var(--contrast-foreground) 15%, transparent);
@@ -117,9 +113,7 @@
   --sh-kbd-border: rgb(255 255 255 / 13%);
   --sh-card-shadow: none;
   --sh-composer-shadow: 0 8px 28px -6px rgb(0 0 0 / 48%), inset 0 1px 0 rgb(255 255 255 / 4%);
-  --sh-composer-focus-shadow:
-    0 10px 32px -6px rgb(0 0 0 / 60%),
-    0 0 0 1px color-mix(in srgb, var(--ring) 55%, transparent);
+  --sh-composer-focus-shadow: var(--sh-composer-shadow);
   --sh-send-disabled-bg: rgb(255 255 255 / 10%);
   --sh-send-disabled-fg: rgb(255 255 255 / 38%);
   --sh-swatch-ring: rgb(255 255 255 / 18%);
@@ -141,9 +135,7 @@
   --sh-pill-bg: color-mix(in srgb, #ffffff 10%, var(--card));
   --sh-pill-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 32%);
   --sh-composer-shadow: 0 8px 28px -6px rgb(0 0 0 / 42%), inset 0 1px 0 rgb(255 255 255 / 5%);
-  --sh-composer-focus-shadow:
-    0 10px 32px -6px rgb(0 0 0 / 54%),
-    0 0 0 1px color-mix(in srgb, var(--ring) 55%, transparent);
+  --sh-composer-focus-shadow: var(--sh-composer-shadow);
   --sh-send-disabled-bg: var(--muted);
   --sh-send-disabled-fg: var(--text-disabled);
   --sh-swatch-ring: color-mix(in srgb, var(--contrast-foreground) 19%, transparent);
@@ -197,7 +189,7 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 20px;
 }
 
@@ -386,7 +378,7 @@
 .studio-theme-scope .studio-hub__hero h1 {
   margin: 0 0 20px;
   text-align: center;
-  font-size: 25px;
+  font-size: 24px;
   line-height: 34px;
   font-weight: 600;
   color: var(--sh-ink);
@@ -417,8 +409,8 @@
 }
 
 .studio-theme-scope .studio-hub-composer:focus-within {
-  border-color: color-mix(in srgb, var(--ring) 60%, var(--sh-control-border-hover));
-  box-shadow: var(--sh-composer-focus-shadow);
+  border-color: var(--sh-card-border);
+  box-shadow: var(--sh-composer-shadow);
 }
 
 .studio-theme-scope .studio-hub-composer.is-dragging {
@@ -445,7 +437,7 @@
   color: var(--sh-ink);
   max-width: min(100%, 360px);
   gap: 6px;
-  font-size: 13.5px;
+  font-size: 13px;
   transition: background 140ms ease, border-color 140ms ease;
 }
 
@@ -477,7 +469,7 @@
 }
 
 .studio-theme-scope .studio-hub-chip-doc__name {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 450;
   color: var(--sh-ink);
   letter-spacing: -0.005em;
@@ -516,7 +508,7 @@
   min-height: 62px;
   max-height: 200px;
   padding: 0 2px;
-  font-size: 14.5px;
+  font-size: 14px;
   line-height: 24px;
   color: var(--sh-ink);
   overflow-y: auto;
@@ -551,6 +543,47 @@
   gap: 6px;
 }
 
+.studio-theme-scope .studio-hub-web-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--sh-muted);
+  font: 500 12px/1 var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 130ms ease, color 130ms ease;
+}
+
+.studio-theme-scope .studio-hub-web-pill:hover:not(:disabled) {
+  background: var(--sh-hover);
+  color: var(--sh-ink);
+}
+
+.studio-theme-scope .studio-hub-web-pill.is-active {
+  background: var(--sel-bg);
+  color: var(--sel-fg);
+}
+
+.studio-theme-scope .studio-hub-web-pill.is-active svg {
+  color: var(--sel-icon);
+}
+
+.studio-theme-scope .studio-hub-web-pill.is-active:hover:not(:disabled) {
+  background: var(--sel-bg-hover);
+  color: var(--sel-fg);
+}
+
+.studio-theme-scope .studio-hub-web-pill:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .studio-theme-scope .studio-hub-icon-btn {
   flex: none;
   width: 28px;
@@ -582,7 +615,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--sh-muted);
-  font: 500 12.5px/1 var(--font-sans);
+  font: 500 12px/1 var(--font-sans);
   cursor: pointer;
   white-space: nowrap;
   transition: background 130ms ease, color 130ms ease;
@@ -614,7 +647,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--sh-muted);
-  font: 400 12.5px/1 var(--font-sans);
+  font: 400 12px/1 var(--font-sans);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -680,7 +713,7 @@
   border-radius: 8px;
   background: transparent;
   color: inherit;
-  font: 400 12.5px/1 var(--font-sans);
+  font: 400 12px/1 var(--font-sans);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -970,7 +1003,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--sh-muted);
-  font: 500 12.5px/1 var(--font-sans);
+  font: 500 12px/1 var(--font-sans);
   cursor: pointer;
   white-space: nowrap;
   transition: background 130ms ease, color 130ms ease;
@@ -1037,7 +1070,7 @@
   padding: 0 9px;
   border-radius: 7px;
   color: var(--sh-ink-sub);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .studio-theme-scope .studio-hub-style-item__label {
@@ -1127,7 +1160,7 @@
   border-radius: 999px;
   background: var(--sh-track-bg);
   color: var(--sh-muted);
-  font: 400 12.5px/1 var(--font-sans);
+  font: 400 12px/1 var(--font-sans);
   cursor: pointer;
   white-space: nowrap;
   transition: background 140ms ease, color 140ms ease;
@@ -1197,7 +1230,7 @@
 
 .studio-theme-scope .studio-hub-history__head h2 {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 14px;
   line-height: 20px;
   font-weight: 600;
   color: var(--sh-ink);
@@ -1215,7 +1248,7 @@
   background: var(--sh-track-bg);
   color: var(--sh-muted);
   font-family: var(--font-num);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -1256,7 +1289,7 @@
   outline: none;
   background: transparent;
   color: var(--sh-ink);
-  font: 400 12.5px/1 var(--font-sans);
+  font: 400 12px/1 var(--font-sans);
 }
 
 .studio-theme-scope .studio-hub-search__input:focus,
@@ -1286,7 +1319,7 @@
   border: 1px solid var(--sh-kbd-border);
   color: var(--sh-muted);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 1;
 }
@@ -1389,7 +1422,7 @@
 }
 
 .studio-theme-scope .studio-hub-card__title {
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 19px;
   font-weight: 600;
   color: var(--sh-ink);
@@ -1548,84 +1581,341 @@
 
 .studio-theme-scope .studio-topbar__title {
   color: var(--contrast-foreground);
-  font-weight: 600;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
   letter-spacing: -0.01em;
 }
 
-/* Segmented stepper (unified with Home & Settings segmented control) */
+/* Segmented stepper (1:1 parity with StudioHub / Project Space / Templates / Meetings) */
 .studio-theme-scope .studio-steps {
   height: 30px;
   padding: 3px;
+  gap: 2px;
+  box-sizing: border-box;
   border-radius: 8px;
-  border: 0;
+  border: 1px solid color-mix(in srgb, var(--sw-border) 68%, transparent);
   background: var(--sw-track);
 }
 
 .studio-theme-scope .studio-step-btn {
-  height: 24px;
+  height: 22px;
+  padding: 0 9px;
+  gap: 5px;
   border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--contrast-muted-foreground);
+  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.studio-theme-scope .studio-step-btn.is-pending:not(.on) {
+  opacity: 0.62;
 }
 
 .studio-theme-scope .studio-step-btn:hover:not(.on) {
   color: var(--contrast-foreground);
   background: transparent;
+  opacity: 1;
 }
 
 .studio-theme-scope .studio-step-btn.on {
   background: var(--sw-pill-bg);
   color: var(--contrast-foreground);
+  font-weight: 500;
   box-shadow: var(--sw-pill-shadow);
 }
 
-.studio-theme-scope .studio-step-idx {
-  background: color-mix(in srgb, var(--contrast-foreground) 9%, transparent);
+.studio-theme-scope .studio-step-icon {
+  flex: none;
   color: var(--contrast-muted-foreground);
+  opacity: 0.78;
+  transition: color 120ms ease, opacity 120ms ease;
 }
 
-.studio-theme-scope .studio-step-btn.on .studio-step-idx {
-  background: var(--primary);
-  color: var(--primary-foreground);
+.studio-theme-scope .studio-step-btn:hover:not(.on) .studio-step-icon {
+  color: var(--contrast-foreground);
+  opacity: 0.92;
 }
 
-.studio-theme-scope .studio-step-btn.is-done .studio-step-idx {
-  background: color-mix(in srgb, var(--studio-success) 16%, transparent);
-  color: var(--studio-success-foreground);
+.studio-theme-scope .studio-step-btn.on .studio-step-icon {
+  color: var(--sel-icon);
+  opacity: 1;
 }
 
 .studio-theme-scope .studio-step-count {
-  background: color-mix(in srgb, var(--contrast-foreground) 8%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: transparent;
   color: var(--contrast-muted-foreground);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+/* Completed stage: soft sage-emerald count pill (replaces checkmark with zero extra clutter) */
+.studio-theme-scope .studio-step-btn.is-done .studio-step-count {
+  background: color-mix(in srgb, #10b981 13%, transparent);
+  color: #047857;
+}
+
+.studio-theme-scope[data-appearance="dark"] .studio-step-btn.is-done .studio-step-count {
+  background: color-mix(in srgb, #34d399 16%, transparent);
+  color: #6ee7b7;
 }
 
 .studio-theme-scope .studio-step-btn.on .studio-step-count {
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
-  color: var(--primary);
-}
-
-.studio-theme-scope .studio-more-btn,
-.studio-theme-scope .studio-pill-btn {
-  border-color: var(--sw-border);
-  background: var(--sw-card);
+  background: color-mix(in srgb, var(--contrast-foreground) 7%, transparent);
   color: var(--contrast-foreground);
-  border-radius: 8px;
 }
 
-.studio-theme-scope .studio-more-btn:hover:not(:disabled),
-.studio-theme-scope .studio-pill-btn:hover:not(:disabled) {
+.studio-theme-scope .studio-step-btn.on.is-done .studio-step-count {
+  background: color-mix(in srgb, #10b981 14%, transparent);
+  color: #047857;
+}
+
+.studio-theme-scope[data-appearance="dark"] .studio-step-btn.on.is-done .studio-step-count {
+  background: color-mix(in srgb, #34d399 18%, transparent);
+  color: #6ee7b7;
+}
+
+/* Fallback 5px completion dot when a done stage has count === 0 (e.g. template spec) */
+.studio-theme-scope .studio-step-done-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #10b981;
+  flex: none;
+}
+
+.studio-theme-scope[data-appearance="dark"] .studio-step-done-dot {
+  background: #34d399;
+}
+
+/* Quiet Borderless Topbar Icon & Pill Controls */
+.studio-theme-scope .studio-more-btn {
+  border: 0;
+  background: transparent;
+  color: var(--contrast-muted-foreground);
+  border-radius: 7px;
+}
+
+.studio-theme-scope .studio-more-btn:hover:not(:disabled) {
+  border-color: transparent;
   background: var(--studio-hover-surface);
-  border-color: var(--contrast-input);
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-pill-btn {
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  background: var(--sw-track);
+  color: color-mix(in oklab, var(--contrast-foreground) 78%, var(--sw-bg));
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.studio-theme-scope .studio-pill-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--contrast-foreground) 7%, var(--sw-track));
+  color: var(--contrast-foreground);
 }
 
 .studio-theme-scope .studio-pill-btn--warn {
-  border-color: color-mix(in srgb, var(--studio-warning) 42%, transparent);
+  border: 1px solid color-mix(in srgb, var(--studio-warning) 36%, transparent);
   background: var(--studio-warning-surface);
   color: var(--studio-warning-foreground);
 }
 
 .studio-theme-scope .studio-pill-count {
-  background: color-mix(in srgb, var(--studio-warning) 22%, transparent);
+  background: color-mix(in srgb, var(--studio-warning) 20%, transparent);
   color: var(--studio-warning-foreground);
+}
+
+.studio-theme-scope .studio-topbar__actions {
+  gap: 6px;
+}
+
+.studio-theme-scope .studio-topbar__actions .ant-btn-default {
+  height: 28px;
+  border-radius: 7px;
+  border-color: var(--sw-border);
+  background: var(--sw-bg);
+  color: var(--contrast-foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.studio-theme-scope .studio-topbar__actions .ant-btn-default:hover:not(:disabled) {
+  border-color: var(--contrast-input);
+  background: var(--studio-hover-surface);
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-topbar__actions .ant-btn-primary {
+  height: 28px;
+  padding-inline: 11px;
+  border-radius: 7px;
+  border: 0;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: var(--inset-shadow-control-highlight);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.studio-theme-scope .studio-topbar__actions .ant-btn-primary:hover:not(:disabled) {
+  background: var(--message-action-hover);
+  color: var(--primary-foreground);
+}
+
+.studio-theme-scope[data-theme-id="default"] .studio-topbar__actions .ant-btn-primary {
+  background: var(--contrast-foreground);
+  color: var(--sw-bg);
+  box-shadow: none;
+}
+
+.studio-theme-scope[data-theme-id="default"] .studio-topbar__actions .ant-btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--contrast-foreground) 86%, var(--sw-bg));
+  color: var(--sw-bg);
+}
+
+/* Unified Calm Paper Button Primitives Across Studio Stage */
+.studio-theme-scope .studio-stage .ant-btn-default {
+  border-radius: 7px;
+  border-color: var(--sw-border);
+  background: var(--sw-bg);
+  color: var(--contrast-foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
+  font-weight: 500;
+}
+
+.studio-theme-scope .studio-stage .ant-btn-default:hover:not(:disabled) {
+  border-color: var(--contrast-input);
+  background: var(--studio-hover-surface);
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-stage .ant-btn-sm {
+  height: 28px;
+  padding-inline: 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.studio-theme-scope .studio-stage .ant-btn-primary:not(.ant-btn-background-ghost) {
+  border-radius: 8px;
+  border: 0;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: var(--inset-shadow-control-highlight);
+  font-weight: 500;
+}
+
+.studio-theme-scope .studio-stage .ant-btn-primary:not(.ant-btn-background-ghost):hover:not(:disabled) {
+  background: var(--message-action-hover);
+  color: var(--primary-foreground);
+}
+
+.studio-theme-scope[data-theme-id="default"] .studio-stage .ant-btn-primary:not(.ant-btn-background-ghost) {
+  background: var(--contrast-foreground);
+  color: var(--sw-bg);
+  box-shadow: none;
+}
+
+.studio-theme-scope[data-theme-id="default"] .studio-stage .ant-btn-primary:not(.ant-btn-background-ghost):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--contrast-foreground) 86%, var(--sw-bg));
+  color: var(--sw-bg);
+}
+
+.studio-theme-scope .studio-stage .ant-btn-primary.ant-btn-background-ghost {
+  border-radius: 7px;
+  border-color: var(--sw-border);
+  background: var(--sw-bg);
+  color: var(--contrast-foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
+  font-weight: 500;
+}
+
+.studio-theme-scope .studio-stage .ant-btn-primary.ant-btn-background-ghost .anticon,
+.studio-theme-scope .studio-stage .ant-btn-primary.ant-btn-background-ghost svg {
+  color: var(--primary);
+}
+
+.studio-theme-scope .studio-stage .ant-btn-primary.ant-btn-background-ghost:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--primary) 30%, var(--sw-border));
+  background: var(--sel-bg);
+  color: var(--sel-fg);
+}
+
+.studio-theme-scope .studio-topbar__actions .ant-space-compact .ant-btn-default {
+  height: 28px;
+  border-color: var(--sw-border);
+  background: var(--sw-bg);
+  color: var(--contrast-foreground);
+  box-shadow: none;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.studio-theme-scope .studio-topbar__actions .ant-space-compact .ant-btn-default:hover:not(:disabled) {
+  border-color: var(--contrast-input);
+  background: var(--studio-hover-surface);
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-topbar__actions .ant-space-compact .ant-btn {
+  height: 28px;
+  border-radius: 0;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.studio-theme-scope .studio-topbar__actions .ant-space-compact .ant-btn:first-child {
+  border-top-left-radius: 7px;
+  border-bottom-left-radius: 7px;
+}
+
+.studio-theme-scope .studio-topbar__actions .ant-space-compact .ant-btn:last-child {
+  border-top-right-radius: 7px;
+  border-bottom-right-radius: 7px;
+}
+
+.studio-theme-scope .studio-topbar__actions .ant-space-compact .ant-btn-primary {
+  border: 0;
+  box-shadow: none;
+}
+
+.studio-theme-scope .studio-topbar__actions .ant-space-compact .ant-btn-primary::before {
+  display: none;
+}
+
+.studio-theme-scope .studio-topbar__actions .ant-space-compact .ant-btn-primary:first-child {
+  padding-inline: 10px 9px;
+}
+
+.studio-theme-scope .studio-topbar__actions .ant-space-compact .ant-btn-primary:last-child {
+  width: 26px;
+  min-width: 26px;
+  margin-inline-start: 0;
+  padding-inline: 0;
+  border-left: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.studio-theme-scope .studio-wb-toggle-btn {
+  border: 0 !important;
+  border-radius: 7px;
 }
 
 /* ── Main Stage & Right Collapsible Workbench ──────────────────────────── */
@@ -1666,27 +1956,51 @@
 }
 
 .studio-theme-scope .studio-workbench__head {
+  min-height: 36px;
+  padding: 4px 12px;
   background: var(--sw-bg);
   border-bottom: 1px solid var(--sw-divider);
 }
 
+.studio-theme-scope .studio-wb-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--contrast-foreground);
+  padding-left: 2px;
+}
+
+/* Frameless Whisper Tabs (zero outer box — yields hierarchy to topbar stepper) */
 .studio-theme-scope .studio-subtabs {
-  padding: 3px;
-  border-radius: 8px;
+  height: 24px;
+  padding: 0;
+  gap: 2px;
+  box-sizing: border-box;
+  border-radius: 0;
   border: 0;
-  background: var(--sw-track);
+  background: transparent;
 }
 
 .studio-theme-scope .studio-subtabs button {
   height: 24px;
+  padding: 0 8px;
   border-radius: 6px;
+  font-size: 12px;
+  font-weight: 450;
   color: var(--contrast-muted-foreground);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.studio-theme-scope .studio-subtabs button:hover:not(.is-on) {
+  background: var(--studio-hover-surface);
+  color: var(--contrast-foreground);
 }
 
 .studio-theme-scope .studio-subtabs button.is-on {
-  background: var(--sw-pill-bg);
+  background: var(--sw-track);
   color: var(--contrast-foreground);
-  box-shadow: var(--sw-pill-shadow);
+  font-weight: 500;
+  box-shadow: none;
 }
 
 .studio-theme-scope .studio-chat-bar {
@@ -2189,31 +2503,59 @@
   color: var(--primary-foreground);
 }
 
+.studio-theme-scope[data-theme-id="default"] .studio-milestone-btn--primary {
+  background: var(--contrast-foreground);
+  color: var(--sw-bg);
+  box-shadow: none;
+}
+
+.studio-theme-scope[data-theme-id="default"] .studio-milestone-btn--primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--contrast-foreground) 86%, var(--sw-bg));
+  color: var(--sw-bg);
+}
+
 .studio-theme-scope .studio-milestone-card--settled {
-  background: color-mix(in srgb, var(--card) 60%, var(--background));
-  border: 1px solid var(--contrast-border);
+  background: var(--sw-track);
+  border: 0;
   box-shadow: none;
 }
 
 .studio-theme-scope .studio-milestone-card--settled:hover {
-  background: var(--studio-hover-surface);
+  background: color-mix(in srgb, var(--contrast-foreground) 5.5%, var(--sw-track));
   box-shadow: none;
 }
 
-/* ── Compact Delivery & Change Summary Strip (`deck-ready`) ────────────── */
+/* ── Compact Delivery & Change Summary Strip / Card (`deck-ready`) ─────── */
 .studio-theme-scope .studio-delivery-strip {
-  background: color-mix(in srgb, var(--card) 72%, var(--background));
-  border-color: var(--contrast-border);
+  background: var(--sw-track);
+  border: 0;
 }
 
 .studio-theme-scope .studio-delivery-strip.is-settled {
-  background: color-mix(in srgb, var(--card) 48%, var(--background));
-  border-color: color-mix(in srgb, var(--contrast-border) 75%, transparent);
+  background: color-mix(in srgb, var(--sw-track) 76%, transparent);
 }
 
-.studio-theme-scope .studio-delivery-strip__icon {
-  background: color-mix(in srgb, var(--studio-success) 15%, transparent);
-  color: var(--studio-success-foreground);
+.studio-theme-scope .studio-delivery-strip__dot {
+  background: #10b981;
+}
+
+.studio-theme-scope[data-appearance="dark"] .studio-delivery-strip__dot {
+  background: #34d399;
+}
+
+.studio-theme-scope .studio-delivery-card__badge {
+  background: var(--sw-bg);
+  color: var(--contrast-foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
+}
+
+.studio-theme-scope[data-appearance="dark"] .studio-delivery-card__badge {
+  background: var(--sw-card);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 32%);
+}
+
+.studio-theme-scope .studio-delivery-card__chev {
+  color: var(--contrast-muted-foreground);
 }
 
 .studio-theme-scope .studio-delivery-strip__text {
@@ -2224,8 +2566,9 @@
   color: var(--contrast-muted-foreground);
 }
 
-.studio-theme-scope .studio-delivery-strip__summary-btn:hover .studio-delivery-strip__text {
-  color: var(--primary);
+.studio-theme-scope .studio-delivery-strip__summary-btn:hover .studio-delivery-strip__text,
+.studio-theme-scope .studio-delivery-card__summary:hover .studio-delivery-strip__text {
+  color: var(--contrast-foreground);
 }
 
 .studio-theme-scope .studio-delivery-strip__meta,
@@ -2234,25 +2577,45 @@
 }
 
 .studio-theme-scope .studio-delivery-chip {
-  background: color-mix(in srgb, var(--studio-warn, #d97706) 11%, transparent);
-  border-color: color-mix(in srgb, var(--studio-warn, #d97706) 28%, transparent);
-  color: var(--studio-warn-foreground, #b45309);
+  background: var(--sw-bg);
+  border-color: var(--sw-border);
+  color: var(--contrast-foreground);
 }
 
 .studio-theme-scope .studio-delivery-chip:hover {
-  background: color-mix(in srgb, var(--studio-warn, #d97706) 20%, transparent);
-  border-color: color-mix(in srgb, var(--studio-warn, #d97706) 44%, transparent);
+  background: var(--sel-bg);
+  border-color: color-mix(in srgb, var(--primary) 28%, var(--sw-border));
+  color: var(--sel-fg);
 }
 
+/* Full-width Calm Paper AI Action inside Matte Delivery Tray */
 .studio-theme-scope .studio-delivery-cta.is-accent {
-  border-color: color-mix(in srgb, var(--primary) 26%, transparent);
-  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  border: 1px solid var(--sw-border);
+  background: var(--sw-bg);
+  color: var(--contrast-foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+}
+
+.studio-theme-scope[data-appearance="dark"] .studio-delivery-cta.is-accent {
+  background: var(--sw-card);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 28%);
+}
+
+.studio-theme-scope .studio-delivery-cta.is-accent svg {
   color: var(--primary);
+  flex: none;
 }
 
 .studio-theme-scope .studio-delivery-cta.is-accent:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--primary) 42%, transparent);
-  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  border-color: color-mix(in srgb, var(--primary) 28%, var(--sw-border));
+  background: var(--sel-bg);
+  color: var(--sel-fg);
+}
+
+.studio-theme-scope .studio-delivery-cta.is-accent:focus-visible,
+.studio-theme-scope .studio-delivery-card__summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 .studio-theme-scope .studio-delivery-cta.is-subtle {
@@ -2260,7 +2623,7 @@
 }
 
 .studio-theme-scope .studio-delivery-cta.is-subtle:hover:not(:disabled) {
-  color: var(--primary);
+  color: var(--contrast-foreground);
 }
 
 .studio-theme-scope .studio-slide-item.is-pending:not(.is-active) .studio-slide-num {
@@ -2280,6 +2643,61 @@
 
 .studio-theme-scope button.studio-ol-meta-strip:active:not(:disabled):not([aria-haspopup]) {
   transform: none;
+}
+
+/* Outline View Calm Surface Alignment (Matte Meta Tray, Tactile CTA & Soft Speech Note) */
+.studio-theme-scope .studio-ol-meta-strip {
+  min-height: 36px;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--sw-track);
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.studio-theme-scope .studio-ol-meta-strip:hover,
+.studio-theme-scope .studio-ol-meta-strip.is-open {
+  background: color-mix(in srgb, var(--contrast-foreground) 6%, var(--sw-track));
+}
+
+.studio-theme-scope .studio-ol-tonal-btn {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--sw-border);
+  background: var(--sw-bg);
+  color: var(--contrast-foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 3.5%);
+}
+
+.studio-theme-scope .studio-ol-tonal-btn:hover:not(:disabled) {
+  border-color: var(--contrast-input);
+  background: var(--studio-hover-surface);
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-ol-doc__notes {
+  border-left: 0;
+  padding: 7px 11px;
+  margin-top: 4px;
+  border-radius: 9px;
+  background: var(--ol-notes-bg);
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.studio-theme-scope .studio-ol-doc__notes-label {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  margin-top: 1px;
+  border-radius: 5px;
+  background: var(--sw-track);
+  color: var(--contrast-muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 1;
 }
 
 .studio-theme-scope .studio-ol-notes-input.ant-input,
@@ -2808,27 +3226,163 @@
 }
 
 .studio-theme-scope .studio-sb-header {
-  background: color-mix(in srgb, var(--card) 94%, transparent);
-  border-bottom-color: var(--contrast-border);
+  background: color-mix(in srgb, var(--sw-bg) 96%, transparent);
+  border-bottom-color: var(--sw-divider);
 }
 
 .studio-theme-scope .studio-sb-subbar {
-  border-top-color: var(--contrast-border);
-  background: color-mix(in srgb, var(--muted) 42%, transparent);
+  border-top: 0;
+  background: transparent;
 }
 
+/* Frameless Whisper View Switcher (逐字口播 / 指导卡 — zero nested box chrome) */
 .studio-theme-scope .studio-sb-segmented {
-  background: var(--muted);
-  border-color: var(--contrast-border);
+  height: 24px;
+  padding: 0;
+  gap: 2px;
+  border-radius: 0;
+  background: transparent;
+  border: 0;
 }
 
 .studio-theme-scope .studio-sb-segmented button {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 450;
+  line-height: 24px;
   color: var(--contrast-muted-foreground);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.studio-theme-scope .studio-sb-segmented button:hover:not(.is-on) {
+  background: var(--studio-hover-surface);
+  color: var(--contrast-foreground);
 }
 
 .studio-theme-scope .studio-sb-segmented button.is-on {
-  background: var(--card);
+  background: var(--sw-track);
   color: var(--contrast-foreground);
+  font-weight: 500;
+  box-shadow: none;
+}
+
+/* De-emphasize Secondary Toolbar AI CTA ("全篇顺稿") so Topbar "同步到项目" remains sole solid primary */
+.studio-theme-scope[data-theme-id] .studio-stage .ant-btn.ant-btn-primary.studio-sb-toolbar-cta {
+  height: 26px;
+  padding-inline: 9px;
+  border-radius: 6px;
+  border: 1px solid var(--sw-border);
+  background: var(--sw-bg);
+  color: var(--contrast-foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.studio-theme-scope[data-theme-id] .studio-stage .ant-btn.ant-btn-primary.studio-sb-toolbar-cta svg {
+  color: var(--primary);
+}
+
+.studio-theme-scope[data-theme-id] .studio-stage .ant-btn.ant-btn-primary.studio-sb-toolbar-cta:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--primary) 28%, var(--sw-border));
+  background: var(--sel-bg);
+  color: var(--sel-fg);
+}
+
+/* Unified Matte Empty Banner & Missing Tray */
+.studio-theme-scope .studio-sb-empty-banner {
+  background: var(--sw-track);
+  border: 0;
+}
+
+.studio-theme-scope .studio-sb-empty-banner__icon {
+  background: var(--sw-bg);
+  color: var(--primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
+}
+
+.studio-theme-scope[data-appearance="dark"] .studio-sb-empty-banner__icon {
+  background: var(--sw-card);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 28%);
+}
+
+.studio-theme-scope .studio-sb-empty-banner__head {
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-sb-empty-banner__copy p {
+  color: var(--contrast-muted-foreground);
+}
+
+.studio-theme-scope .studio-sb-banner-cta {
+  flex: none;
+  height: 32px;
+  padding-inline: 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.studio-theme-scope .studio-sb-missing-bar {
+  background: var(--sw-track);
+  border: 0;
+  color: var(--contrast-muted-foreground);
+}
+
+.studio-theme-scope .studio-sb-missing-bar strong {
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-sb-pill-cta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--sw-border);
+  background: var(--sw-bg);
+  color: var(--contrast-foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.studio-theme-scope .studio-sb-pill-cta svg {
+  color: var(--primary);
+  flex: none;
+}
+
+.studio-theme-scope .studio-sb-pill-cta:hover:not(:disabled) {
+  background: var(--sel-bg);
+  border-color: color-mix(in srgb, var(--primary) 26%, var(--sw-border));
+  color: var(--sel-fg);
+}
+
+.studio-theme-scope .studio-sb-pill-cta:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.studio-theme-scope .studio-sb-pill-cta:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.studio-theme-scope .studio-sb-empty-banner + .studio-sb-list,
+.studio-theme-scope .studio-sb-missing-bar + .studio-sb-list {
+  border-top-color: var(--sw-divider);
 }
 
 .studio-theme-scope .studio-sb-pace-summary,
@@ -2913,19 +3467,95 @@
 }
 
 .studio-theme-scope .studio-sb-row {
-  border-bottom-color: var(--contrast-border);
+  border-bottom-color: var(--sw-divider);
 }
 
 .studio-theme-scope .studio-sb-row:hover:not(.is-selected) {
-  background: color-mix(in srgb, var(--contrast-foreground) 2.2%, transparent);
+  background: color-mix(in srgb, var(--contrast-foreground) 2%, transparent);
 }
 
 .studio-theme-scope .studio-sb-row.is-selected {
-  background: var(--sel-bg);
+  background: color-mix(in srgb, var(--primary) 3.5%, var(--sw-bg));
+}
+
+.studio-theme-scope[data-appearance="dark"] .studio-sb-row.is-selected {
+  background: color-mix(in srgb, var(--primary) 7%, var(--sw-bg));
 }
 
 .studio-theme-scope .studio-sb-row.is-selected .studio-sb-thumb__num-text {
   color: var(--sel-icon);
+}
+
+/* Calm Empty Script Placeholder & Restrained Row Action Pills */
+.studio-theme-scope .studio-sb-row-empty {
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, var(--sw-border) 92%, transparent);
+  background: color-mix(in srgb, var(--sw-track) 46%, transparent);
+  padding: 14px 16px;
+  gap: 10px;
+}
+
+.studio-theme-scope .studio-sb-row.is-selected .studio-sb-row-empty {
+  background: color-mix(in srgb, var(--sw-bg) 86%, transparent);
+  border-color: color-mix(in srgb, var(--sw-border) 100%, transparent);
+}
+
+.studio-theme-scope .studio-sb-row-empty p {
+  color: var(--contrast-muted-foreground);
+}
+
+.studio-theme-scope .studio-sb-empty-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--sw-border);
+  background: var(--sw-bg);
+  color: var(--contrast-muted-foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.studio-theme-scope .studio-sb-empty-btn:hover:not(:disabled) {
+  border-color: var(--contrast-input);
+  background: var(--studio-hover-surface);
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-sb-empty-btn--ai {
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-sb-empty-btn--ai svg {
+  color: var(--primary);
+  flex: none;
+}
+
+.studio-theme-scope .studio-sb-empty-btn--ai:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--primary) 26%, var(--sw-border));
+  background: var(--sel-bg);
+  color: var(--sel-fg);
+}
+
+.studio-theme-scope .studio-sb-empty-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.studio-theme-scope .studio-sb-empty-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .studio-theme-scope .studio-sb-thumb {
@@ -3142,7 +3772,7 @@
   border-radius: 7px;
   background: transparent;
   color: var(--contrast-muted-foreground);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   box-shadow: none;
   transition: background 120ms ease, color 120ms ease;
@@ -3232,7 +3862,7 @@
   border: 1px solid var(--contrast-border);
   background: var(--card);
   color: var(--contrast-foreground);
-  font: 500 11.5px/1 var(--font-sans);
+  font: 500 12px/1 var(--font-sans);
   cursor: pointer;
   white-space: nowrap;
   transition: border-color 120ms ease, background 120ms ease;
@@ -3320,7 +3950,7 @@
 }
 
 .studio-theme-scope .deck-browse__thumb.is-active .deck-browse__thumb-num {
-  color: var(--primary);
+  color: var(--sel-icon);
 }
 
 .studio-theme-scope .deck-browse__thumb-frame {
@@ -3337,18 +3967,18 @@
 }
 
 .studio-theme-scope .deck-browse__thumb:hover .deck-browse__thumb-frame {
-  outline-color: color-mix(in srgb, var(--primary) 38%, transparent);
+  outline-color: color-mix(in srgb, var(--sel-icon) 30%, transparent);
 }
 
 .studio-theme-scope .deck-browse__thumb:focus-visible .deck-browse__thumb-frame,
 .studio-theme-scope .deck-browse__thumb.is-active .deck-browse__thumb-frame {
-  outline-color: var(--primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
+  outline-color: var(--sel-icon);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sel-icon) 12%, transparent);
 }
 
 .studio-theme-scope[data-appearance="dark"] .deck-browse__thumb.is-active .deck-browse__thumb-frame {
-  outline-color: var(--primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 24%, transparent);
+  outline-color: var(--sel-icon);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sel-icon) 18%, transparent);
 }
 
 /* Main Stage Paper Cards */
@@ -3356,14 +3986,14 @@
   box-shadow:
     0 16px 38px rgba(26, 26, 46, 0.11),
     0 3px 10px rgba(26, 26, 46, 0.05),
-    0 0 0 1.5px color-mix(in srgb, var(--primary) 34%, transparent);
+    0 0 0 1.5px color-mix(in srgb, var(--sel-icon) 24%, transparent);
 }
 
 .studio-theme-scope .deck-browse__paper.is-active {
   box-shadow:
-    0 18px 42px color-mix(in srgb, var(--primary) 12%, rgba(26, 26, 46, 0.06)),
+    0 18px 42px rgba(26, 26, 46, 0.1),
     0 4px 12px rgba(26, 26, 46, 0.06),
-    0 0 0 2px color-mix(in srgb, var(--primary) 62%, transparent);
+    0 0 0 1.5px color-mix(in srgb, var(--sel-icon) 44%, transparent);
 }
 
 .studio-theme-scope[data-appearance="dark"] .deck-browse__paper {
@@ -3376,13 +4006,13 @@
 .studio-theme-scope[data-appearance="dark"] .deck-browse__paper:hover {
   box-shadow:
     0 16px 40px rgb(0 0 0 / 50%),
-    0 0 0 1.5px color-mix(in srgb, var(--primary) 46%, transparent);
+    0 0 0 1.5px color-mix(in srgb, var(--sel-icon) 34%, transparent);
 }
 
 .studio-theme-scope[data-appearance="dark"] .deck-browse__paper.is-active {
   box-shadow:
     0 18px 44px rgb(0 0 0 / 56%),
-    0 0 0 2px color-mix(in srgb, var(--primary) 72%, transparent);
+    0 0 0 1.5px color-mix(in srgb, var(--sel-icon) 54%, transparent);
 }
 
 .studio-theme-scope[data-appearance="dark"] .deck-browse__placeholder {
@@ -3447,7 +4077,7 @@
   border-radius: 6px;
   background: transparent;
   color: var(--contrast-muted-foreground);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .studio-theme-scope .deck-browse .budget:hover,

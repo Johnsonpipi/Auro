@@ -9,6 +9,7 @@ import {
 import {
   classifySseErrorStatus,
   createLinkedTimeoutSignal,
+  createStreamChunkReader,
   DEFAULT_FETCH_HEADERS_TIMEOUT_MS,
   DEFAULT_NON_STREAM_TIMEOUT_MS,
   extractJsonErrorEnvelope,
@@ -16,7 +17,6 @@ import {
   isLocalEndpoint,
   LlmError,
   parseModelJson,
-  readChunkWithIdleTimeout,
   schemaPrompt,
   SSE_CHUNK_IDLE_TIMEOUT_MS,
   stripThinking,
@@ -499,12 +499,9 @@ async function streamOpenAiOnce<T>(
   const reader = res.body.getReader();
   const sse = new SseReader();
   const idleMs = options.streamIdleTimeoutMs ?? SSE_CHUNK_IDLE_TIMEOUT_MS;
+  const chunkReader = createStreamChunkReader(reader, idleMs, options.signal);
   try {
-    for (
-      let piece = await readChunkWithIdleTimeout(reader, idleMs, options.signal);
-      !piece.done;
-      piece = await readChunkWithIdleTimeout(reader, idleMs, options.signal)
-    ) {
+    for (let piece = await chunkReader.read(); !piece.done; piece = await chunkReader.read()) {
       consume(sse.push(piece.value));
     }
     consume(sse.end());
@@ -514,6 +511,7 @@ async function streamOpenAiOnce<T>(
     }
     throw err;
   } finally {
+    chunkReader.close();
     void reader.cancel().catch(() => {});
   }
 

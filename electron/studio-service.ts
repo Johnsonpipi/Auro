@@ -1738,6 +1738,7 @@ export class StudioService extends EventEmitter {
       prompt: effectivePrompt,
       preferredStyleId: project.outline?.styleId,
       ...(initialMessageAttachments.length > 0 ? { messageAttachments: initialMessageAttachments } : {}),
+      ...(params.webSearch ? { webSearch: true } : {}),
     })
       .catch((err) => {
         console.error('[studio] background hub chat failed:', err);
@@ -2210,7 +2211,7 @@ export class StudioService extends EventEmitter {
 
   async importPptxForRedesign(
     pptxPath: string,
-    opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean },
+    opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean; webSearch?: boolean },
   ): Promise<{ projectId: string } | null> {
     if (this.startingFromHub || this.refuseWhileRunning()) return null;
     const fp = (pptxPath || '').trim();
@@ -2317,7 +2318,7 @@ export class StudioService extends EventEmitter {
         text: briefText,
       };
 
-      const talkSec = Math.max(300, Math.min(3600, Math.round((slidesForOutline.length * 60) / 60) * 60));
+      const talkSec = Math.max(60, Math.min(3600, Math.round((slidesForOutline.length * 60) / 60) * 60));
       const outlineSlides: StudioOutlineSlide[] = slidesForOutline.map((s, idx) => {
         const isFirst = idx === 0;
         const isLast = idx === slidesForOutline.length - 1 && slidesForOutline.length >= 2;
@@ -2410,6 +2411,7 @@ export class StudioService extends EventEmitter {
       hubTask = this.sendChat({
         prompt: redesignPrompt,
         preferredStyleId: project.outline?.styleId,
+        ...(opts?.webSearch ? { webSearch: true } : {}),
       })
         .catch((err) => {
           console.error('[studio] background redesign chat failed:', err);
@@ -3841,6 +3843,7 @@ export class StudioService extends EventEmitter {
             chatMessages: getChannelMessages(project, channel),
             askContext: resolvedAskContext,
             ...(turnUserImages.length > 0 ? { userImages: turnUserImages } : {}),
+            ...(params.webSearch ? { webSearch: true } : {}),
             signal,
             onTurnUpdate: (turn) => {
               if (turn) this.setActiveTurn(project.id, turn, channel);
@@ -4460,8 +4463,8 @@ export class StudioService extends EventEmitter {
 
     const hasExplicitTalkSec = typeof opts.talkSec === 'number' && Number.isFinite(opts.talkSec) && opts.talkSec > 0;
     const targetTalkSec = hasExplicitTalkSec
-      ? Math.max(120, Math.round(opts.talkSec!))
-      : Math.max(120, Math.round(outline.talkSec || 900));
+      ? Math.max(60, Math.round(opts.talkSec!))
+      : Math.max(60, Math.round(outline.talkSec || 900));
     const talkSecChanged = hasExplicitTalkSec && targetTalkSec !== outline.talkSec;
 
     if (targetIndices.length === 0) {
@@ -4803,7 +4806,7 @@ export class StudioService extends EventEmitter {
     if (!project?.outline || project.slides.length === 0) return;
     if (this.refuseWhileRunning()) return;
 
-    const safeTalk = Math.max(120, Math.round(talkSec));
+    const safeTalk = Math.max(60, Math.round(talkSec));
     const qaSec = project.outline.qaSec ?? 600;
     project.outline.talkSec = safeTalk;
 
@@ -5724,7 +5727,7 @@ export class StudioService extends EventEmitter {
       outline.projectName = patch.projectName.trim();
       project.title = outline.projectName;
     }
-    if (patch.talkSec !== undefined) outline.talkSec = Math.max(120, Math.round(patch.talkSec));
+    if (patch.talkSec !== undefined) outline.talkSec = Math.max(60, Math.round(patch.talkSec));
     if (patch.qaSec !== undefined) outline.qaSec = Math.max(0, Math.round(patch.qaSec));
 
     // Carry a renamed brand or project into slides already rendered. Only text content is touched,

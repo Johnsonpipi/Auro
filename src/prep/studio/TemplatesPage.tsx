@@ -14,7 +14,10 @@ import {
   RiFolderZipLine,
   RiGridLine,
   RiImageLine,
+  RiKey2Line,
   RiLayoutGridLine,
+  RiListUnordered,
+  RiLoader4Line,
   RiMoreFill,
   RiPaletteLine,
   RiPictureInPicture2Line,
@@ -53,10 +56,13 @@ import { useStudioTheme } from './studioTheme';
 import './templates.css';
 
 type FilterTab = 'all' | 'custom' | 'builtin' | 'draft';
+type TemplateViewMode = 'grid' | 'list';
 type DetailViewTab = 'stage' | 'sheet' | 'spec';
 
 const FILTER_TABS = ['all', 'custom', 'builtin', 'draft'] as const satisfies readonly FilterTab[];
+const TEMPLATE_VIEW_MODES = ['grid', 'list'] as const satisfies readonly TemplateViewMode[];
 const isFilterTab = oneOf(FILTER_TABS);
+const isTemplateViewMode = oneOf(TEMPLATE_VIEW_MODES);
 
 interface TemplatesUiSession {
   searchQuery: string;
@@ -155,6 +161,17 @@ export const TemplatesPage = memo(function TemplatesPage({
     'all',
     { validate: isFilterTab },
   );
+  const [viewMode, setViewMode] = usePersistedState<TemplateViewMode>(
+    PERSIST_KEYS.templatesViewMode,
+    'grid',
+    { validate: isTemplateViewMode },
+  );
+  const filterTabRefs = useRef<Record<FilterTab, HTMLButtonElement | null>>({
+    all: null,
+    custom: null,
+    builtin: null,
+    draft: null,
+  });
   const [uiSession, setUiSession] = useSessionState<TemplatesUiSession>(
     SESSION_KEYS.templatesUi,
     DEFAULT_TEMPLATES_UI,
@@ -911,6 +928,27 @@ export const TemplatesPage = memo(function TemplatesPage({
     ];
 
     const isMenuOpen = openMenuId === style.id;
+    const isList = viewMode === 'list';
+    const stackDepth = !isList && !showSheet ? (style.layouts.length >= 3 ? 3 : style.layouts.length === 2 ? 2 : 1) : 1;
+
+    const moreDropdown = (
+      <Dropdown
+        trigger={['click']}
+        placement="bottomRight"
+        open={isMenuOpen}
+        onOpenChange={(open) => setOpenMenuId(open ? style.id : null)}
+        menu={{ items: menuItems }}
+      >
+        <button
+          type="button"
+          className="tpl-card__more"
+          aria-label={`「${style.name}」更多操作`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <RiMoreFill size={15} />
+        </button>
+      </Dropdown>
+    );
 
     return (
       <Dropdown
@@ -918,7 +956,7 @@ export const TemplatesPage = memo(function TemplatesPage({
         trigger={['contextMenu']}
         menu={{ items: menuItems }}
       >
-        <article className={`tpl-card ${isMenuOpen ? 'is-menu-open' : ''}`}>
+        <article className={`tpl-card ${isList ? 'is-list' : ''} ${isMenuOpen ? 'is-menu-open' : ''}`}>
           <div
             className={`tpl-card__thumb ${showSheet ? 'tpl-card__thumb--sheet' : ''}`}
             role="button"
@@ -934,12 +972,23 @@ export const TemplatesPage = memo(function TemplatesPage({
             }}
             title="点击浏览全部版式与设计规范"
           >
-            <TemplateCardThumb style={style} showSheet={showSheet} />
-            <span className={`tpl-card__badge ${isCustom ? 'tpl-card__badge--custom' : ''}`}>
-              {isCustom ? '自定义' : '内置'}
-            </span>
+            <div
+              className={`tpl-card__deck ${
+                stackDepth === 3 ? 'is-stack-3' : stackDepth === 2 ? 'is-stack-2' : ''
+              }`}
+            >
+              {stackDepth >= 3 && (
+                <span className="tpl-card__layer tpl-card__layer--back" aria-hidden="true" />
+              )}
+              {stackDepth >= 2 && (
+                <span className="tpl-card__layer tpl-card__layer--mid" aria-hidden="true" />
+              )}
+              <div className="tpl-card__sheet">
+                <TemplateCardThumb style={style} showSheet={isList ? false : showSheet} />
+              </div>
+            </div>
 
-            {style.previewUrl && (
+            {!isList && style.previewUrl && (
               <Tooltip title={showSheet ? '切回封面单页' : '查看多页全景图'}>
                 <button
                   type="button"
@@ -956,36 +1005,38 @@ export const TemplatesPage = memo(function TemplatesPage({
               </Tooltip>
             )}
 
-            <div className="tpl-card__hoverbar" onClick={(e) => e.stopPropagation()}>
-              <button
-                type="button"
-                className="tpl-card__qbtn"
-                onClick={() => setDetailStyleId(style.id)}
-              >
-                <RiEyeLine size={13} />
-                <span>预览</span>
-              </button>
-              {isCustom && (
+            {!isList && (
+              <div className="tpl-card__hoverbar" onClick={(e) => e.stopPropagation()}>
                 <button
                   type="button"
                   className="tpl-card__qbtn"
-                  disabled={busy || running}
-                  onClick={() => void handleEditCustomStyle(style.id)}
+                  onClick={() => setDetailStyleId(style.id)}
                 >
-                  <RiChat3Line size={13} />
-                  <span>调整</span>
+                  <RiEyeLine size={12.5} />
+                  <span>预览</span>
                 </button>
-              )}
-              <button
-                type="button"
-                className="tpl-card__qbtn tpl-card__qbtn--primary"
-                disabled={running}
-                onClick={() => onUseStyleForNewPpt(style.id)}
-              >
-                <RiSparkling2Line size={13} />
-                <span>做 PPT</span>
-              </button>
-            </div>
+                {isCustom && (
+                  <button
+                    type="button"
+                    className="tpl-card__qbtn"
+                    disabled={busy || running}
+                    onClick={() => void handleEditCustomStyle(style.id)}
+                  >
+                    <RiChat3Line size={12.5} />
+                    <span>调整</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="tpl-card__qbtn tpl-card__qbtn--primary"
+                  disabled={running}
+                  onClick={() => onUseStyleForNewPpt(style.id)}
+                >
+                  <RiSparkling2Line size={12.5} />
+                  <span>做 PPT</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="tpl-card__body">
@@ -1007,24 +1058,9 @@ export const TemplatesPage = memo(function TemplatesPage({
               >
                 <span className="tpl-card__dot" style={{ background: style.accentColor }} />
                 <h3 className="tpl-card__title">{style.name}</h3>
+                {isCustom && <span className="tpl-card__tag">自定义</span>}
               </div>
-              <Dropdown
-                trigger={['click']}
-                placement="bottomRight"
-                open={isMenuOpen}
-                onOpenChange={(open) => setOpenMenuId(open ? style.id : null)}
-                menu={{ items: menuItems }}
-              >
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label={`「${style.name}」更多操作`}
-                  style={{ width: 26, height: 26 }}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <RiMoreFill size={14} />
-                </button>
-              </Dropdown>
+              {!isList && moreDropdown}
             </div>
 
             <p className="tpl-card__vibe" title={style.vibe || style.suitableFor}>
@@ -1039,12 +1075,27 @@ export const TemplatesPage = memo(function TemplatesPage({
                   </Tooltip>
                 ))}
               </div>
-              <span>
+              <span className="tpl-card__stat">
                 {style.layouts.length} 版式
                 {style.updatedAt ? ` · ${formatRelativeTime(style.updatedAt)}` : ''}
               </span>
             </div>
           </div>
+
+          {isList && (
+            <div className="tpl-card__list-end" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className="tpl-list-act-btn"
+                disabled={running}
+                onClick={() => onUseStyleForNewPpt(style.id)}
+              >
+                <RiSparkling2Line size={12.5} className="tpl-list-act-btn__ico" />
+                <span>做 PPT</span>
+              </button>
+              {moreDropdown}
+            </div>
+          )}
         </article>
       </Dropdown>
     );
@@ -1052,8 +1103,24 @@ export const TemplatesPage = memo(function TemplatesPage({
 
   const renderDraftCard = (d: StudioProjectSummary) => {
     const swatches = (d.templatePalette ?? [d.templateAccentColor || '#1A56C2']).slice(0, 5);
+    const isList = viewMode === 'list';
+    const deleteDraftBtn = (
+      <Tooltip title="删除草稿">
+        <button
+          type="button"
+          className="tpl-card__more"
+          aria-label={`删除草稿「${d.title}」`}
+          onClick={(e) => {
+            e.stopPropagation();
+            handleDeleteDraft(d);
+          }}
+        >
+          <RiDeleteBinLine size={14} />
+        </button>
+      </Tooltip>
+    );
     return (
-      <article key={d.id} className="tpl-card">
+      <article key={d.id} className={`tpl-card tpl-card--draft ${isList ? 'is-list' : ''}`}>
         <div
           className="tpl-card__thumb"
           role="button"
@@ -1069,19 +1136,24 @@ export const TemplatesPage = memo(function TemplatesPage({
           }}
           title="点击继续对话制作"
         >
-          <LazyDraftCover project={d} />
-          <span className="tpl-card__badge tpl-card__badge--draft">未发布草稿</span>
-          <div className="tpl-card__hoverbar" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              className="tpl-card__qbtn tpl-card__qbtn--primary"
-              disabled={busy || running}
-              onClick={() => void handleOpenDraft(d.id)}
-            >
-              <RiChat3Line size={13} />
-              <span>继续制作</span>
-            </button>
+          <div className="tpl-card__deck">
+            <div className="tpl-card__sheet">
+              <LazyDraftCover project={d} />
+            </div>
           </div>
+          {!isList && (
+            <div className="tpl-card__hoverbar" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className="tpl-card__qbtn tpl-card__qbtn--primary"
+                disabled={busy || running}
+                onClick={() => void handleOpenDraft(d.id)}
+              >
+                <RiChat3Line size={12.5} />
+                <span>继续制作</span>
+              </button>
+            </div>
+          )}
         </div>
         <div className="tpl-card__body">
           <div className="tpl-card__row">
@@ -1105,18 +1177,9 @@ export const TemplatesPage = memo(function TemplatesPage({
                 style={{ background: d.templateAccentColor || 'var(--primary)' }}
               />
               <h3 className="tpl-card__title">{d.title}</h3>
+              <span className="tpl-card__tag tpl-card__tag--draft">草稿</span>
             </div>
-            <Tooltip title="删除草稿">
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={`删除草稿「${d.title}」`}
-                onClick={() => handleDeleteDraft(d)}
-                style={{ width: 26, height: 26 }}
-              >
-                <RiDeleteBinLine size={13} />
-              </button>
-            </Tooltip>
+            {!isList && deleteDraftBtn}
           </div>
           <p className="tpl-card__vibe">{d.templateVibe || '继续和 Agent 对话完善版式并发布'}</p>
           <div className="tpl-card__meta">
@@ -1125,11 +1188,25 @@ export const TemplatesPage = memo(function TemplatesPage({
                 <span key={`${hex}-${idx}`} className="tpl-palette-strip__chip" style={{ background: hex }} />
               ))}
             </div>
-            <span>
+            <span className="tpl-card__stat">
               {d.slideCount} 版式 · {formatRelativeTime(d.updatedAt)}
             </span>
           </div>
         </div>
+        {isList && (
+          <div className="tpl-card__list-end" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="tpl-list-act-btn"
+              disabled={busy || running}
+              onClick={() => void handleOpenDraft(d.id)}
+            >
+              <RiChat3Line size={12.5} />
+              <span>继续制作</span>
+            </button>
+            {deleteDraftBtn}
+          </div>
+        )}
       </article>
     );
   };
@@ -1172,10 +1249,35 @@ export const TemplatesPage = memo(function TemplatesPage({
   const detailTabLabel =
     detailTab === 'stage' ? '单页精览' : detailTab === 'sheet' ? '全景总览' : '设计规范';
 
+  const visibleFilterTabs = useMemo<FilterTab[]>(
+    () => (draftProjects.length > 0 ? ['all', 'custom', 'builtin', 'draft'] : ['all', 'custom', 'builtin']),
+    [draftProjects.length],
+  );
+
+  const handleFilterTabKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLButtonElement>) => {
+      const curIdx = visibleFilterTabs.indexOf(filterTab);
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % visibleFilterTabs.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + visibleFilterTabs.length) % visibleFilterTabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = visibleFilterTabs.length - 1;
+      if (nextIdx < 0) return;
+      e.preventDefault();
+      const next = visibleFilterTabs[nextIdx];
+      setFilterTab(next);
+      requestAnimationFrame(() => filterTabRefs.current[next]?.focus());
+    },
+    [filterTab, setFilterTab, visibleFilterTabs],
+  );
+
   return (
     <div
       ref={pageRef}
       className="tpl-page"
+      data-appearance={studioTheme.appearance}
+      data-theme-id={studioTheme.themeId}
+      style={studioTheme.contrastStyle}
       onDragEnter={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           dragDepthRef.current += 1;
@@ -1196,18 +1298,53 @@ export const TemplatesPage = memo(function TemplatesPage({
       }}
       onDrop={(e) => void handleDropFiles(e)}
     >
-      {/* Borderless macOS Drag Topbar */}
+      {/* Borderless 52px Topbar — 1:1 parity with StudioHub & Project Space */}
       <header className="topbar tpl-topbar drag">
         <div className="tpl-topbar__crumb">
           <span className="tpl-topbar__badge" aria-hidden="true">
             <TopbarPageIcon kind="templates" size={16} />
           </span>
-          <span>PPT 创作坊</span>
-          <span className="tpl-topbar__sep" aria-hidden="true">/</span>
-          <span className="tpl-topbar__leaf">模板库</span>
+          <h1 className="tpl-topbar__title">模板库</h1>
         </div>
         <span className="topbar__spacer" />
         <div className="tpl-topbar__actions no-drag">
+          {!hasKey && (
+            <button
+              type="button"
+              className="tpl-topbar-warn-btn"
+              onClick={onOpenSettings}
+              title="前往设置配置模型或 CLI 通道"
+            >
+              <RiKey2Line size={13} />
+              <span>配置模型</span>
+            </button>
+          )}
+          <Tooltip title="直接导入本应用导出的 .zip 模板包（离线秒装，无需消耗 Token）">
+            <button
+              type="button"
+              className="tpl-topbar-btn tpl-topbar-btn--ghost"
+              disabled={busy || running}
+              onClick={() => void handleChooseImportStyleZip()}
+            >
+              {busy ? <RiLoader4Line size={14} className="spin" /> : <RiFolderZipLine size={14} />}
+              <span>导入模板包</span>
+            </button>
+          </Tooltip>
+          <Tooltip title="上传 PDF / HTML（含 Claude Design）由 AI 提取为模板，也可直接拖入本页或在首页输入 /template">
+            <button
+              type="button"
+              className="tpl-topbar-btn tpl-topbar-btn--create"
+              disabled={busy || running}
+              onClick={() => void handleImportDesignDoc()}
+            >
+              {busy ? (
+                <RiLoader4Line size={14} className="spin" />
+              ) : (
+                <RiFileUploadLine size={14} className="tpl-topbar-btn__ico" />
+              )}
+              <span>AI 提取模板</span>
+            </button>
+          </Tooltip>
           {onCollapseMini && (
             <Tooltip title={inShow ? '正在放映 · 收起备战台回到放映小窗' : '收起备战台，切换为悬浮放映小窗'}>
               <button
@@ -1231,46 +1368,66 @@ export const TemplatesPage = memo(function TemplatesPage({
         }}
       >
         <div className="tpl-inner">
-          {/* Unified Filter, Search & Import Toolbar */}
+          {/* Unified Filter, Search & View-Mode Toolbar */}
           <div className="tpl-toolbar">
             <div className="tpl-tabs" role="tablist" aria-label="模板分类筛选">
               <button
+                ref={(el) => {
+                  filterTabRefs.current.all = el;
+                }}
                 type="button"
                 role="tab"
+                tabIndex={filterTab === 'all' ? 0 : -1}
                 aria-selected={filterTab === 'all'}
                 className={`tpl-tab ${filterTab === 'all' ? 'is-active' : ''}`}
                 onClick={() => setFilterTab('all')}
+                onKeyDown={handleFilterTabKeyDown}
               >
                 <span>全部</span>
                 <span className="tpl-tab__count">{catalogs.length + draftProjects.length}</span>
               </button>
               <button
+                ref={(el) => {
+                  filterTabRefs.current.custom = el;
+                }}
                 type="button"
                 role="tab"
+                tabIndex={filterTab === 'custom' ? 0 : -1}
                 aria-selected={filterTab === 'custom'}
                 className={`tpl-tab ${filterTab === 'custom' ? 'is-active' : ''}`}
                 onClick={() => setFilterTab('custom')}
+                onKeyDown={handleFilterTabKeyDown}
               >
                 <span>自定义</span>
                 <span className="tpl-tab__count">{customCatalogs.length}</span>
               </button>
               <button
+                ref={(el) => {
+                  filterTabRefs.current.builtin = el;
+                }}
                 type="button"
                 role="tab"
+                tabIndex={filterTab === 'builtin' ? 0 : -1}
                 aria-selected={filterTab === 'builtin'}
                 className={`tpl-tab ${filterTab === 'builtin' ? 'is-active' : ''}`}
                 onClick={() => setFilterTab('builtin')}
+                onKeyDown={handleFilterTabKeyDown}
               >
                 <span>内置精选</span>
                 <span className="tpl-tab__count">{builtinCatalogs.length}</span>
               </button>
               {draftProjects.length > 0 && (
                 <button
+                  ref={(el) => {
+                    filterTabRefs.current.draft = el;
+                  }}
                   type="button"
                   role="tab"
+                  tabIndex={filterTab === 'draft' ? 0 : -1}
                   aria-selected={filterTab === 'draft'}
                   className={`tpl-tab ${filterTab === 'draft' ? 'is-active' : ''}`}
                   onClick={() => setFilterTab('draft')}
+                  onKeyDown={handleFilterTabKeyDown}
                 >
                   <span>制作中草稿</span>
                   <span className="tpl-tab__count">{draftProjects.length}</span>
@@ -1292,8 +1449,8 @@ export const TemplatesPage = memo(function TemplatesPage({
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === 'Escape') {
-                      setSearchQuery('');
-                      searchInputRef.current?.blur();
+                      if (searchQuery) setSearchQuery('');
+                      else searchInputRef.current?.blur();
                     }
                   }}
                 />
@@ -1310,49 +1467,52 @@ export const TemplatesPage = memo(function TemplatesPage({
                     <RiCloseLine size={13} />
                   </button>
                 ) : (
-                  <kbd className="studio-kbd tpl-search__kbd" aria-hidden="true">/</kbd>
+                  <kbd className="tpl-search__kbd" aria-hidden="true">/</kbd>
                 )}
               </div>
 
-              <Tooltip title="直接导入本应用导出的 .zip 模板包（离线秒装，无需消耗 Token）">
-                <Button
-                  icon={<RiFolderZipLine size={14} />}
-                  loading={busy}
-                  disabled={running}
-                  onClick={() => void handleChooseImportStyleZip()}
-                >
-                  导入模板包
-                </Button>
-              </Tooltip>
-
-              <Tooltip title="上传 PDF / HTML（含 Claude Design）由 AI 提取为模板，也可直接拖入本页或在首页输入 /template">
-                <Button
-                  type="primary"
-                  icon={<RiFileUploadLine size={14} />}
-                  loading={busy}
-                  disabled={running}
-                  onClick={() => void handleImportDesignDoc()}
-                >
-                  AI 提取模板
-                </Button>
-              </Tooltip>
+              <div className="tpl-view-toggle" role="group" aria-label="视图切换">
+                <Tooltip title="卡片视图">
+                  <button
+                    type="button"
+                    className={`tpl-view-toggle__btn ${viewMode === 'grid' ? 'is-active' : ''}`}
+                    aria-label="卡片视图"
+                    aria-pressed={viewMode === 'grid'}
+                    onClick={() => setViewMode('grid')}
+                  >
+                    <RiLayoutGridLine size={14} />
+                  </button>
+                </Tooltip>
+                <Tooltip title="列表视图">
+                  <button
+                    type="button"
+                    className={`tpl-view-toggle__btn ${viewMode === 'list' ? 'is-active' : ''}`}
+                    aria-label="列表视图"
+                    aria-pressed={viewMode === 'list'}
+                    onClick={() => setViewMode('list')}
+                  >
+                    <RiListUnordered size={14} />
+                  </button>
+                </Tooltip>
+              </div>
             </div>
           </div>
 
           {!hasAnyVisible ? (
             <div className="tpl-empty-state">
-              <RiSearchLine size={24} />
+              <RiSearchLine size={20} />
               <h3>没有找到匹配的模板</h3>
               <p>试试更换关键词，或清空筛选查看全部模板。</p>
-              <Button
-                size="small"
+              <button
+                type="button"
+                className="tpl-empty-reset-btn"
                 onClick={() => {
                   setSearchQuery('');
                   setFilterTab('all');
                 }}
               >
                 重置筛选
-              </Button>
+              </button>
             </div>
           ) : (
             <>
@@ -1367,7 +1527,9 @@ export const TemplatesPage = memo(function TemplatesPage({
                       </div>
                     </div>
                   )}
-                  <div className="tpl-grid">{filteredDrafts.map(renderDraftCard)}</div>
+                  <div className={`tpl-grid ${viewMode === 'list' ? 'is-list' : ''}`}>
+                    {filteredDrafts.map(renderDraftCard)}
+                  </div>
                 </section>
               )}
 
@@ -1385,7 +1547,9 @@ export const TemplatesPage = memo(function TemplatesPage({
                   {filteredCustom.length === 0 && !normalizedQuery ? (
                     renderCustomEmptyState()
                   ) : (
-                    <div className="tpl-grid">{filteredCustom.map(renderStyleCard)}</div>
+                    <div className={`tpl-grid ${viewMode === 'list' ? 'is-list' : ''}`}>
+                      {filteredCustom.map(renderStyleCard)}
+                    </div>
                   )}
                 </section>
               )}
@@ -1401,7 +1565,9 @@ export const TemplatesPage = memo(function TemplatesPage({
                       </div>
                     </div>
                   )}
-                  <div className="tpl-grid">{filteredBuiltin.map(renderStyleCard)}</div>
+                  <div className={`tpl-grid ${viewMode === 'list' ? 'is-list' : ''}`}>
+                    {filteredBuiltin.map(renderStyleCard)}
+                  </div>
                 </section>
               )}
             </>

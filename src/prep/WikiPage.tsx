@@ -13,11 +13,15 @@ import {
   RiFilePdf2Line,
   RiFilePpt2Line,
   RiFileTextLine,
+  RiFolder3Line,
   RiFolderAddLine,
   RiFolderOpenLine,
   RiFolderTransferLine,
+  RiInboxLine,
   RiInboxUnarchiveLine,
   RiKey2Line,
+  RiLayoutGridLine,
+  RiListUnordered,
   RiLoader4Line,
   RiMicLine,
   RiMoreFill,
@@ -32,7 +36,7 @@ import {
   RiUploadCloud2Line,
   RiVoiceprintLine,
 } from '@remixicon/react';
-import { App as AntApp, Button, Dropdown, Input, Modal, Select, Tooltip } from 'antd';
+import { App as AntApp, Button, Dropdown, Input, Modal, Tooltip } from 'antd';
 import { TopbarPageIcon } from './shared/TopbarPageIcon';
 import {
   memo,
@@ -111,17 +115,21 @@ function readSavedMemoryRailOpen(): boolean {
 
 type OverviewTab = 'spaces' | 'inbox' | 'all';
 type SpaceFilter = 'all' | 'pinned';
+type OverviewViewMode = 'grid' | 'list';
 type ProposalSourceFilter = 'all' | 'studio' | 'ppt' | 'pdf';
 
 const OVERVIEW_TABS = ['spaces', 'inbox', 'all'] as const satisfies readonly OverviewTab[];
 const SPACE_FILTERS = ['all', 'pinned'] as const satisfies readonly SpaceFilter[];
+const OVERVIEW_VIEW_MODES = ['grid', 'list'] as const satisfies readonly OverviewViewMode[];
 const isOverviewTab = oneOf(OVERVIEW_TABS);
 const isSpaceFilter = oneOf(SPACE_FILTERS);
+const isOverviewViewMode = oneOf(OVERVIEW_VIEW_MODES);
 
 interface WikiOverviewPrefs {
   overviewTab: OverviewTab;
   spaceFilter: SpaceFilter;
   showArchived: boolean;
+  viewMode?: OverviewViewMode;
 }
 
 interface WikiOverviewFilters {
@@ -140,6 +148,7 @@ const DEFAULT_WIKI_OVERVIEW_PREFS: WikiOverviewPrefs = {
   overviewTab: 'spaces',
   spaceFilter: 'all',
   showArchived: false,
+  viewMode: 'grid',
 };
 
 const DEFAULT_WIKI_OVERVIEW_FILTERS: WikiOverviewFilters = {
@@ -160,7 +169,8 @@ function isWikiOverviewPrefs(v: unknown): v is WikiOverviewPrefs {
   return (
     isOverviewTab(obj.overviewTab) &&
     isSpaceFilter(obj.spaceFilter) &&
-    typeof obj.showArchived === 'boolean'
+    typeof obj.showArchived === 'boolean' &&
+    (obj.viewMode === undefined || isOverviewViewMode(obj.viewMode))
   );
 }
 
@@ -270,9 +280,16 @@ export function WikiPage({
     { validate: isWikiOverviewPrefs },
   );
   const { overviewTab, spaceFilter, showArchived } = overviewPrefs;
+  const overviewViewMode: OverviewViewMode = overviewPrefs.viewMode ?? 'grid';
   const setOverviewTab = useCallback(
     (next: OverviewTab) => {
       setOverviewPrefs((cur) => (cur.overviewTab === next ? cur : { ...cur, overviewTab: next }));
+    },
+    [setOverviewPrefs],
+  );
+  const setOverviewViewMode = useCallback(
+    (next: OverviewViewMode) => {
+      setOverviewPrefs((cur) => ((cur.viewMode ?? 'grid') === next ? cur : { ...cur, viewMode: next }));
     },
     [setOverviewPrefs],
   );
@@ -317,7 +334,31 @@ export function WikiPage({
   );
   const debouncedPropQuery = useDebouncedValue(propQuery, 150);
   const [overviewDragging, setOverviewDragging] = useState(false);
+  const [projFilterOpen, setProjFilterOpen] = useState(false);
   const propSearchRef = useRef<HTMLInputElement>(null);
+  const overviewTabRefs = useRef<Record<OverviewTab, HTMLButtonElement | null>>({
+    spaces: null,
+    inbox: null,
+    all: null,
+  });
+
+  const handleOverviewTabKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLButtonElement>) => {
+      const order: OverviewTab[] = ['spaces', 'inbox', 'all'];
+      const curIdx = order.indexOf(overviewTab);
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % order.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + order.length) % order.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = order.length - 1;
+      if (nextIdx < 0) return;
+      e.preventDefault();
+      const nextTab = order[nextIdx];
+      setOverviewTab(nextTab);
+      requestAnimationFrame(() => overviewTabRefs.current[nextTab]?.focus());
+    },
+    [overviewTab, setOverviewTab],
+  );
 
   // AI Smart Grouping & Same-Screen Inbox Shelf Drag-to-Project State
   const [clusterLoading, setClusterLoading] = useState(false);
@@ -1708,10 +1749,21 @@ export function WikiPage({
             </div>
             <span className="wk-spacer" />
             <div className="wk-topbar__actions no-drag">
+              {apiKeySource === 'none' && (
+                <button
+                  type="button"
+                  className="wk-topbar-warn-btn"
+                  onClick={onOpenSettings}
+                  title="前往设置配置模型或 CLI 通道"
+                >
+                  <RiKey2Line size={13} />
+                  <span>配置模型</span>
+                </button>
+              )}
               <Tooltip title="导入已有 .pptx / .pdf 准备提词卡">
                 <button
                   type="button"
-                  className="wk-btn"
+                  className="wk-btn wk-btn--ghost wk-topbar-ghost-btn"
                   disabled={prepRunning}
                   onClick={() => onImportDeckInProject(null)}
                 >
@@ -1719,8 +1771,8 @@ export function WikiPage({
                   <span>导入文稿</span>
                 </button>
               </Tooltip>
-              <button type="button" className="wk-btn wk-btn--primary" onClick={openCreateModal}>
-                <RiAddLine size={15} />
+              <button type="button" className="wk-btn wk-topbar-create-btn" onClick={openCreateModal}>
+                <RiAddLine size={14} className="wk-topbar-create-btn__ico" aria-hidden="true" />
                 <span>新建项目空间</span>
               </button>
               {onCollapseMini && (
@@ -1754,29 +1806,14 @@ export function WikiPage({
             onDrop={(e) => handleDropDeckFiles(e, null)}
           >
             <div className="wk-col wk-col--overview">
-              {/* Missing API Key Banner */}
-              {apiKeySource === 'none' && (
-                <div className="wk-notice" role="status">
-                  <span className="wk-notice__icon" aria-hidden="true">
-                    <RiKey2Line size={16} />
-                  </span>
-                  <div className="wk-notice__text">
-                    <strong>尚未配置模型服务的 API Key</strong>
-                    <span>填写密钥后即可自动生成 PPT 方案、编译项目知识库与使用项目 AI 对话。</span>
-                  </div>
-                  <Button size="small" type="primary" onClick={onOpenSettings}>
-                    去设置
-                  </Button>
-                </div>
-              )}
-
               {/* First-time onboarding card when completely empty (preserve archived toggle if archived projects exist) */}
               {wikis.length === 0 && allProposals.length === 0 ? (
-                <section>
-                  <div className="wk-sec-head">
-                    <span className="wk-sec-title">快速开始</span>
-                  </div>
-                  <div className={`wk-group-card ${overviewDragging ? 'is-drag' : ''}`}>
+                <section className="wk-onboard-hero">
+                  <h2 className="wk-onboard-hero__title">按项目沉淀资料与演示方案</h2>
+                  <p className="wk-onboard-hero__sub">
+                    集中管理项目资料、四维知识脉络与答辩真题，生成 PPT 与现场答辩时自动调用。
+                  </p>
+                  <div className={`wk-group-card wk-onboard-card ${overviewDragging ? 'is-drag' : ''}`}>
                     <div
                       role="button"
                       tabIndex={0}
@@ -1845,37 +1882,52 @@ export function WikiPage({
                     <div className="wk-overview-bar__left">
                       <div className="wk-seg" role="tablist" aria-label="项目空间视图切换">
                         <button
+                          ref={(el) => {
+                            overviewTabRefs.current.spaces = el;
+                          }}
+                          id="wk-tab-spaces"
                           type="button"
                           role="tab"
+                          tabIndex={overviewTab === 'spaces' ? 0 : -1}
                           aria-selected={overviewTab === 'spaces'}
+                          aria-controls="wk-tabpanel-spaces"
                           className={`wk-seg__btn ${overviewTab === 'spaces' ? 'is-active' : ''}`}
                           onClick={() => setOverviewTab('spaces')}
+                          onKeyDown={handleOverviewTabKeyDown}
                         >
                           <span>项目空间</span>
                           <span className="wk-seg__count">{activeProjects.length}</span>
                         </button>
                         <button
+                          ref={(el) => {
+                            overviewTabRefs.current.inbox = el;
+                          }}
+                          id="wk-tab-inbox"
                           type="button"
                           role="tab"
+                          tabIndex={overviewTab === 'inbox' ? 0 : -1}
                           aria-selected={overviewTab === 'inbox'}
+                          aria-controls="wk-tabpanel-inbox"
                           className={`wk-seg__btn ${overviewTab === 'inbox' ? 'is-active' : ''}`}
                           onClick={() => setOverviewTab('inbox')}
+                          onKeyDown={handleOverviewTabKeyDown}
                         >
                           <span>未归类收件箱</span>
-                          <span
-                            className={`wk-seg__count ${
-                              uncategorizedProposals.length > 0 ? 'wk-seg__count--accent' : ''
-                            }`}
-                          >
-                            {uncategorizedProposals.length}
-                          </span>
+                          <span className="wk-seg__count">{uncategorizedProposals.length}</span>
                         </button>
                         <button
+                          ref={(el) => {
+                            overviewTabRefs.current.all = el;
+                          }}
+                          id="wk-tab-all"
                           type="button"
                           role="tab"
+                          tabIndex={overviewTab === 'all' ? 0 : -1}
                           aria-selected={overviewTab === 'all'}
+                          aria-controls="wk-tabpanel-all"
                           className={`wk-seg__btn ${overviewTab === 'all' ? 'is-active' : ''}`}
                           onClick={() => setOverviewTab('all')}
+                          onKeyDown={handleOverviewTabKeyDown}
                         >
                           <span>全部文稿</span>
                           <span className="wk-seg__count">{allProposals.length}</span>
@@ -1883,11 +1935,10 @@ export function WikiPage({
                       </div>
 
                       {overviewTab === 'spaces' && activeProjects.some((w) => w.pinned) && (
-                        <div className="wk-pills wk-pills--compact" role="tablist" aria-label="筛选项目空间">
+                        <div className="wk-pills wk-pills--compact" role="group" aria-label="筛选项目空间">
                           <button
                             type="button"
-                            role="tab"
-                            aria-selected={spaceFilter === 'all'}
+                            aria-pressed={spaceFilter === 'all'}
                             className={`wk-pill ${spaceFilter === 'all' ? 'is-active' : ''}`}
                             onClick={() => setSpaceFilter('all')}
                           >
@@ -1895,8 +1946,7 @@ export function WikiPage({
                           </button>
                           <button
                             type="button"
-                            role="tab"
-                            aria-selected={spaceFilter === 'pinned'}
+                            aria-pressed={spaceFilter === 'pinned'}
                             className={`wk-pill ${spaceFilter === 'pinned' ? 'is-active' : ''}`}
                             onClick={() => setSpaceFilter('pinned')}
                           >
@@ -1906,7 +1956,7 @@ export function WikiPage({
                       )}
 
                       {overviewTab === 'all' && activeSourceKinds.length > 1 && (
-                        <div className="wk-pills wk-pills--compact" role="tablist" aria-label="按来源筛选">
+                        <div className="wk-pills wk-pills--compact" role="group" aria-label="按来源筛选">
                           {(
                             [
                               ['all', '全部来源'],
@@ -1918,8 +1968,7 @@ export function WikiPage({
                             <button
                               key={id}
                               type="button"
-                              role="tab"
-                              aria-selected={propSourceFilter === id}
+                              aria-pressed={propSourceFilter === id}
                               className={`wk-pill ${propSourceFilter === id ? 'is-active' : ''}`}
                               onClick={() => setPropSourceFilter(id)}
                             >
@@ -1942,22 +1991,158 @@ export function WikiPage({
                         </button>
                       )}
 
-                      {overviewTab === 'all' && (activeProjects.length >= 1 || uncategorizedProposals.length > 0) && (
-                        <Select
-                          size="small"
-                          className="wk-proj-filter"
-                          value={propProjectFilter}
-                          onChange={setPropProjectFilter}
-                          popupMatchSelectWidth={false}
-                          options={[
-                            { value: 'all', label: '全部项目' },
-                            ...activeProjects.map((w) => ({ value: w.id, label: w.name })),
-                            ...(uncategorizedProposals.length > 0
-                              ? [{ value: '__uncategorized__', label: '未归类' }]
-                              : []),
-                          ]}
-                        />
-                      )}
+                      {overviewTab === 'all' && (activeProjects.length >= 1 || uncategorizedProposals.length > 0) && (() => {
+                        const selectedFilterProject =
+                          propProjectFilter !== 'all' && propProjectFilter !== '__uncategorized__'
+                            ? activeProjects.find((w) => w.id === propProjectFilter) ?? null
+                            : null;
+                        const isFiltered = propProjectFilter !== 'all';
+                        const triggerLabel =
+                          propProjectFilter === '__uncategorized__'
+                            ? '未归类'
+                            : selectedFilterProject
+                              ? selectedFilterProject.name
+                              : '全部项目';
+                        return (
+                          <div className="wk-proj-filter-wrap">
+                            <Dropdown
+                              trigger={['click']}
+                              placement="bottomLeft"
+                              open={projFilterOpen}
+                              onOpenChange={setProjFilterOpen}
+                              popupRender={() => (
+                                <div
+                                  className="wk-proj-filter-menu wiki-portal-scope"
+                                  role="listbox"
+                                  aria-label="按项目筛选"
+                                >
+                                  <button
+                                    type="button"
+                                    role="option"
+                                    aria-selected={propProjectFilter === 'all'}
+                                    className={`wk-proj-filter-item ${propProjectFilter === 'all' ? 'is-selected' : ''}`}
+                                    onClick={() => {
+                                      setPropProjectFilter('all');
+                                      setProjFilterOpen(false);
+                                    }}
+                                  >
+                                    <span className="wk-proj-filter-item__ico" aria-hidden="true">
+                                      <RiFolder3Line size={14} />
+                                    </span>
+                                    <span className="wk-proj-filter-item__name">全部项目</span>
+                                    <span className="wk-proj-filter-item__meta">{allProposals.length}</span>
+                                    {propProjectFilter === 'all' && (
+                                      <RiCheckLine size={13} className="wk-proj-filter-item__check" />
+                                    )}
+                                  </button>
+
+                                  {activeProjects.length > 0 && <div className="wk-proj-filter-divider" />}
+
+                                  {activeProjects.map((w) => {
+                                    const isSel = propProjectFilter === w.id;
+                                    const count = proposalsByProject.get(w.id)?.length ?? 0;
+                                    return (
+                                      <button
+                                        key={w.id}
+                                        type="button"
+                                        role="option"
+                                        aria-selected={isSel}
+                                        className={`wk-proj-filter-item ${isSel ? 'is-selected' : ''}`}
+                                        onClick={() => {
+                                          setPropProjectFilter(w.id);
+                                          setProjFilterOpen(false);
+                                        }}
+                                      >
+                                        <span className="wk-proj-filter-item__ico" aria-hidden="true">
+                                          <ProjectIcon icon={w.icon} size={14} />
+                                        </span>
+                                        <span className="wk-proj-filter-item__name">{w.name}</span>
+                                        <span className="wk-proj-filter-item__meta">{count}</span>
+                                        {isSel && <RiCheckLine size={13} className="wk-proj-filter-item__check" />}
+                                      </button>
+                                    );
+                                  })}
+
+                                  {uncategorizedProposals.length > 0 && (
+                                    <>
+                                      <div className="wk-proj-filter-divider" />
+                                      <button
+                                        type="button"
+                                        role="option"
+                                        aria-selected={propProjectFilter === '__uncategorized__'}
+                                        className={`wk-proj-filter-item ${
+                                          propProjectFilter === '__uncategorized__' ? 'is-selected' : ''
+                                        }`}
+                                        onClick={() => {
+                                          setPropProjectFilter('__uncategorized__');
+                                          setProjFilterOpen(false);
+                                        }}
+                                      >
+                                        <span className="wk-proj-filter-item__ico" aria-hidden="true">
+                                          <RiInboxLine size={14} />
+                                        </span>
+                                        <span className="wk-proj-filter-item__name">未归类</span>
+                                        <span className="wk-proj-filter-item__meta">
+                                          {uncategorizedProposals.length}
+                                        </span>
+                                        {propProjectFilter === '__uncategorized__' && (
+                                          <RiCheckLine size={13} className="wk-proj-filter-item__check" />
+                                        )}
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              )}
+                            >
+                              <div
+                                className={`wk-proj-filter-pill ${isFiltered ? 'is-selected' : ''} ${
+                                  projFilterOpen ? 'is-open' : ''
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  className="wk-proj-filter-pill__btn"
+                                  aria-haspopup="listbox"
+                                  aria-expanded={projFilterOpen}
+                                >
+                                  <span className="wk-proj-filter-pill__ico" aria-hidden="true">
+                                    {selectedFilterProject ? (
+                                      <ProjectIcon icon={selectedFilterProject.icon} size={13} />
+                                    ) : propProjectFilter === '__uncategorized__' ? (
+                                      <RiInboxLine size={13} />
+                                    ) : (
+                                      <RiFolder3Line size={13} />
+                                    )}
+                                  </span>
+                                  <span className="wk-proj-filter-pill__label">{triggerLabel}</span>
+                                  {!isFiltered && (
+                                    <RiArrowDownSLine
+                                      size={13}
+                                      className="wk-proj-filter-pill__chev"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </button>
+                                {isFiltered && (
+                                  <button
+                                    type="button"
+                                    className="wk-proj-filter-pill__clear"
+                                    aria-label="重置项目筛选"
+                                    title="查看全部项目"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setPropProjectFilter('all');
+                                      setProjFilterOpen(false);
+                                    }}
+                                  >
+                                    <RiCloseLine size={12} />
+                                  </button>
+                                )}
+                              </div>
+                            </Dropdown>
+                          </div>
+                        );
+                      })()}
 
                       <div className="wk-search">
                         <RiSearchLine size={13} className="wk-search__icon" aria-hidden="true" />
@@ -1997,256 +2182,320 @@ export function WikiPage({
                             <RiCloseLine size={13} />
                           </button>
                         ) : (
-                          <kbd className="studio-kbd wk-search__kbd" aria-hidden="true">/</kbd>
+                          <kbd className="wk-search__kbd" aria-hidden="true">/</kbd>
                         )}
+                      </div>
+
+                      <div className="wk-view-toggle" role="group" aria-label="视图切换">
+                        <Tooltip title="卡片视图">
+                          <button
+                            type="button"
+                            className={`wk-view-toggle__btn ${overviewViewMode === 'grid' ? 'is-active' : ''}`}
+                            aria-label="卡片视图"
+                            aria-pressed={overviewViewMode === 'grid'}
+                            onClick={() => setOverviewViewMode('grid')}
+                          >
+                            <RiLayoutGridLine size={14} />
+                          </button>
+                        </Tooltip>
+                        <Tooltip title="列表视图">
+                          <button
+                            type="button"
+                            className={`wk-view-toggle__btn ${overviewViewMode === 'list' ? 'is-active' : ''}`}
+                            aria-label="列表视图"
+                            aria-pressed={overviewViewMode === 'list'}
+                            onClick={() => setOverviewViewMode('list')}
+                          >
+                            <RiListUnordered size={14} />
+                          </button>
+                        </Tooltip>
                       </div>
                     </div>
                   </div>
 
                   {/* ── Tab 1: Pure Project Spaces Gallery FIRST + Quiet Collapsible Uncategorized Inbox Strip Below ── */}
                   {overviewTab === 'spaces' && (
-                    <section className="wk-ov-section">
-                      <div className="wk-spaces-grid">
-                        {filteredProjects.map((w) => (
-                          <ProjectSpaceCard
-                            key={w.id}
-                            project={w}
-                            proposals={proposalsByProject.get(w.id) ?? EMPTY_PROJECT_PROPOSALS}
-                            pendingMemoryCount={pendingMemoriesByProject.get(w.id) ?? 0}
-                            canAcceptDrop={Boolean(draggingProposalKey)}
-                            isDragOver={dragOverProjectId === w.id}
-                            onDragEnterProject={() => setDragOverProjectId(w.id)}
-                            onDragLeaveProject={() =>
-                              setDragOverProjectId((cur) => (cur === w.id ? null : cur))
-                            }
-                            onDropProposal={() => {
-                              const dragged = draggingProposalKey
-                                ? proposalByKey.get(draggingProposalKey)
-                                : undefined;
-                              setDraggingProposalKey(null);
-                              setDragOverProjectId(null);
-                              if (dragged) {
-                                void handleAssignProposalToProject(dragged, w.id);
-                              }
-                            }}
-                            onOpen={handleOpenProjectCard}
-                            onOpenChat={handleOpenProjectChat}
-                            onNewPpt={handleNewPptInProjectCard}
-                            onTogglePin={handleTogglePinProject}
-                            onEdit={openEditMetaModal}
-                            onCopyPath={(proj) => void handleCopyWikiPath(proj.id, { kind: 'dir' })}
-                            onCopyAgentGuide={(proj) => void handleCopyAgentGuide(proj.id)}
-                            onArchive={handleArchiveProject}
-                            onDelete={confirmDeleteProject}
-                          />
-                        ))}
-
-                        <button
-                          type="button"
-                          className="wk-space-new-card"
-                          onClick={openCreateModal}
-                        >
-                          <span className="wk-space-new-card__ico" aria-hidden="true">
-                            <RiAddLine size={17} />
-                          </span>
-                          <strong>新建项目空间</strong>
-                        </button>
-                      </div>
-
-                      {uncategorizedProposals.length > 0 && (
-                        <div className={`wk-inbox-shelf ${inboxShelfExpanded ? 'is-open' : 'is-collapsed'}`}>
-                          <div className="wk-inbox-shelf__head">
-                            <button
-                              type="button"
-                              className="wk-inbox-shelf__toggle"
-                              aria-expanded={inboxShelfExpanded}
-                              onClick={() => setInboxShelfExpanded((v) => !v)}
-                            >
-                              <RiArrowDownSLine
-                                size={14}
-                                className="wk-inbox-shelf__chev"
-                                aria-hidden="true"
-                              />
-                              <strong>未归类文稿</strong>
-                              <span className="wk-inbox-shelf__count">{uncategorizedProposals.length}</span>
-                              <span className="wk-inbox-shelf__hint">
-                                {draggingProposalKey
-                                  ? '拖放到上方任意项目卡片即可归类'
-                                  : `有 ${uncategorizedProposals.length} 份文稿暂存在收件箱，可拖入上方项目或由 AI 分组`}
-                              </span>
+                    <section
+                      id="wk-tabpanel-spaces"
+                      role="tabpanel"
+                      aria-labelledby="wk-tab-spaces"
+                      className="wk-ov-section"
+                    >
+                      {debouncedPropQuery.trim() && filteredProjects.length === 0 ? (
+                        <div className="wk-empty-box">
+                          <RiSearchLine size={18} />
+                          <div>未找到与「{debouncedPropQuery.trim()}」匹配的项目空间</div>
+                          <div style={{ display: 'flex', gap: 8 }}>
+                            <button type="button" className="wk-btn" onClick={() => setPropQuery('')}>
+                              清除搜索
                             </button>
-
-                            <div className="wk-inbox-shelf__acts">
+                            {filteredUncategorized.length > 0 && (
                               <button
                                 type="button"
-                                className="wk-btn wk-btn--sm wk-btn--soft-primary"
-                                disabled={clusterLoading || clusterApplying}
-                                onClick={() => {
-                                  setInboxShelfExpanded(true);
-                                  void handleRequestClusters();
-                                }}
-                              >
-                                {clusterLoading ? (
-                                  <RiLoader4Line size={12.5} className="spin" />
-                                ) : (
-                                  <RiSparkling2Line size={12.5} />
-                                )}
-                                <span>{clusterLoading ? '分析中…' : 'AI 智能分组'}</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="wk-ghost-btn"
-                                onClick={() => setInboxShelfExpanded((v) => !v)}
-                              >
-                                <span>{inboxShelfExpanded ? '收起整理' : '展开整理'}</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="wk-ghost-btn"
+                                className="wk-btn wk-btn--ghost"
                                 onClick={() => setOverviewTab('inbox')}
                               >
-                                <span>收件箱</span>
-                                <RiArrowRightLine size={12} />
+                                查看收件箱中的 {filteredUncategorized.length} 份匹配文稿
                               </button>
-                            </div>
+                            )}
                           </div>
+                        </div>
+                      ) : (
+                        <div className={`wk-spaces-grid ${overviewViewMode === 'list' ? 'is-list' : ''}`}>
+                          {filteredProjects.map((w) => (
+                            <ProjectSpaceCard
+                              key={w.id}
+                              project={w}
+                              proposals={proposalsByProject.get(w.id) ?? EMPTY_PROJECT_PROPOSALS}
+                              pendingMemoryCount={pendingMemoriesByProject.get(w.id) ?? 0}
+                              viewMode={overviewViewMode}
+                              canAcceptDrop={Boolean(draggingProposalKey)}
+                              isDragOver={dragOverProjectId === w.id}
+                              onDragEnterProject={() => setDragOverProjectId(w.id)}
+                              onDragLeaveProject={() =>
+                                setDragOverProjectId((cur) => (cur === w.id ? null : cur))
+                              }
+                              onDropProposal={() => {
+                                const dragged = draggingProposalKey
+                                  ? proposalByKey.get(draggingProposalKey)
+                                  : undefined;
+                                setDraggingProposalKey(null);
+                                setDragOverProjectId(null);
+                                if (dragged) {
+                                  void handleAssignProposalToProject(dragged, w.id);
+                                }
+                              }}
+                              onOpen={handleOpenProjectCard}
+                              onOpenChat={handleOpenProjectChat}
+                              onNewPpt={handleNewPptInProjectCard}
+                              onTogglePin={handleTogglePinProject}
+                              onEdit={openEditMetaModal}
+                              onCopyPath={(proj) => void handleCopyWikiPath(proj.id, { kind: 'dir' })}
+                              onCopyAgentGuide={(proj) => void handleCopyAgentGuide(proj.id)}
+                              onArchive={handleArchiveProject}
+                              onDelete={confirmDeleteProject}
+                            />
+                          ))}
 
-                          {inboxShelfExpanded && (
-                            <div className="wk-inbox-shelf__body">
-                              {visibleClusterSuggestions.length > 0 && (
-                                <div className="wk-cluster-panel wk-cluster-panel--inline">
-                                  <div className="wk-cluster-panel__head">
-                                    <div className="wk-cluster-panel__title">
-                                      <span className="wk-cluster-badge">AI 整理方案</span>
-                                      <strong>
-                                        已识别 {visibleClusterSuggestions.length} 组主题（覆盖 {clusterCoveredCount} 份文稿）
-                                      </strong>
-                                    </div>
-                                    <div className="wk-cluster-panel__actions">
-                                      <button
-                                        type="button"
-                                        className="wk-btn wk-btn--sm"
-                                        disabled={clusterApplying}
-                                        onClick={() => setClusterSuggestions(null)}
-                                      >
-                                        先不整理
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="wk-btn wk-btn--primary wk-btn--sm"
-                                        disabled={clusterApplying}
-                                        onClick={() => void handleApplyClusters()}
-                                      >
-                                        {clusterApplying ? (
-                                          <RiLoader4Line size={12.5} className="spin" />
-                                        ) : (
-                                          <RiCheckLine size={13} />
-                                        )}
-                                        <span>{clusterApplying ? '归档中…' : '一键采纳'}</span>
-                                      </button>
-                                    </div>
-                                  </div>
-                                  <div className="wk-cluster-grid">
-                                    {visibleClusterSuggestions.map((cl) => (
-                                      <div key={cl.id} className="wk-cluster-card">
-                                        <div className="wk-cluster-card__head">
-                                          <strong>{cl.projectName}</strong>
-                                          <span
-                                            className={`wk-cluster-tag ${
-                                              cl.action === 'assign'
-                                                ? 'wk-cluster-tag--assign'
-                                                : 'wk-cluster-tag--create'
-                                            }`}
-                                          >
-                                            {cl.action === 'assign' ? '归入已有' : '新建项目'}
-                                          </span>
-                                        </div>
-                                        <p className="wk-cluster-card__reason">{cl.reason}</p>
+                          {!debouncedPropQuery.trim() && (
+                            <button
+                              type="button"
+                              className={`wk-space-new-card ${overviewViewMode === 'list' ? 'is-list' : ''}`}
+                              onClick={openCreateModal}
+                            >
+                              <span className="wk-space-new-card__stage">
+                                <span className="wk-space-new-card__ico" aria-hidden="true">
+                                  <RiAddLine size={18} />
+                                </span>
+                                <strong>新建项目空间</strong>
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {(debouncedPropQuery.trim() ? filteredUncategorized : uncategorizedProposals).length > 0 && (() => {
+                        const shelfProposals = debouncedPropQuery.trim()
+                          ? filteredUncategorized
+                          : uncategorizedProposals;
+                        return (
+                          <div className={`wk-inbox-shelf ${inboxShelfExpanded ? 'is-open' : 'is-collapsed'}`}>
+                            <div className="wk-inbox-shelf__head">
+                              <button
+                                type="button"
+                                className="wk-inbox-shelf__toggle"
+                                aria-expanded={inboxShelfExpanded}
+                                onClick={() => setInboxShelfExpanded((v) => !v)}
+                              >
+                                <RiArrowDownSLine
+                                  size={14}
+                                  className="wk-inbox-shelf__chev"
+                                  aria-hidden="true"
+                                />
+                                <strong>未归类文稿</strong>
+                                <span className="wk-inbox-shelf__count">{shelfProposals.length}</span>
+                                <span className="wk-inbox-shelf__hint">
+                                  {draggingProposalKey
+                                    ? '拖放到上方任意项目卡片即可归类'
+                                    : debouncedPropQuery.trim()
+                                      ? `匹配到 ${shelfProposals.length} 份暂存文稿`
+                                      : '拖入上方项目归类，或由 AI 自动分组'}
+                                </span>
+                              </button>
+
+                              <div className="wk-inbox-shelf__acts">
+                                <button
+                                  type="button"
+                                  className="wk-inbox-ai-pill"
+                                  disabled={clusterLoading || clusterApplying}
+                                  onClick={() => {
+                                    setInboxShelfExpanded(true);
+                                    void handleRequestClusters();
+                                  }}
+                                >
+                                  {clusterLoading ? (
+                                    <RiLoader4Line size={13} className="spin" />
+                                  ) : (
+                                    <RiSparkling2Line size={13} className="wk-inbox-ai-pill__ico" />
+                                  )}
+                                  <span>{clusterLoading ? '分析中…' : 'AI 智能分组'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="wk-ghost-btn"
+                                  onClick={() => setOverviewTab('inbox')}
+                                >
+                                  <span>收件箱</span>
+                                  <RiArrowRightLine size={12} />
+                                </button>
+                              </div>
+                            </div>
+
+                            {inboxShelfExpanded && (
+                              <div className="wk-inbox-shelf__body">
+                                {visibleClusterSuggestions.length > 0 && (
+                                  <div className="wk-cluster-panel wk-cluster-panel--inline">
+                                    <div className="wk-cluster-panel__head">
+                                      <div className="wk-cluster-panel__title">
+                                        <span className="wk-cluster-badge">AI 整理方案</span>
+                                        <strong>
+                                          已识别 {visibleClusterSuggestions.length} 组主题（覆盖 {clusterCoveredCount} 份文稿）
+                                        </strong>
                                       </div>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-
-                              <div className="wk-inbox-mini-row">
-                                {uncategorizedProposals.slice(0, 6).map((prop) => (
-                                  <div
-                                    key={prop.key}
-                                    draggable
-                                    className={`wk-inbox-mini ${
-                                      draggingProposalKey === prop.key ? 'is-dragging' : ''
-                                    }`}
-                                    onDragStart={(e) => {
-                                      setDraggingProposalKey(prop.key);
-                                      e.dataTransfer.effectAllowed = 'move';
-                                      e.dataTransfer.setData('text/aside-proposal', prop.key);
-                                    }}
-                                    onDragEnd={() => {
-                                      setDraggingProposalKey(null);
-                                      setDragOverProjectId(null);
-                                    }}
-                                  >
-                                    <div className="wk-inbox-mini__thumb">
-                                      <ProposalThumb proposal={prop} inView compact />
+                                      <div className="wk-cluster-panel__actions">
+                                        <button
+                                          type="button"
+                                          className="wk-btn wk-btn--sm"
+                                          disabled={clusterApplying}
+                                          onClick={() => setClusterSuggestions(null)}
+                                        >
+                                          先不整理
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="wk-btn wk-btn--primary wk-btn--sm"
+                                          disabled={clusterApplying}
+                                          onClick={() => void handleApplyClusters()}
+                                        >
+                                          {clusterApplying ? (
+                                            <RiLoader4Line size={12.5} className="spin" />
+                                          ) : (
+                                            <RiCheckLine size={13} />
+                                          )}
+                                          <span>{clusterApplying ? '归档中…' : '一键采纳'}</span>
+                                        </button>
+                                      </div>
                                     </div>
-                                    <div className="wk-inbox-mini__copy">
-                                      <button
-                                        type="button"
-                                        className="wk-inbox-mini__title"
-                                        title={prop.title}
-                                        onClick={() => {
-                                          if (prop.studio) onOpenStudioProject(prop.studio.id, null);
-                                          else if (prop.deck) onOpenDeck(prop.deck.id);
-                                        }}
-                                      >
-                                        {prop.title}
-                                      </button>
-                                      <div className="wk-inbox-mini__foot">
-                                        <span>
+                                    <div className="wk-cluster-grid">
+                                      {visibleClusterSuggestions.map((cl) => (
+                                        <div key={cl.id} className="wk-cluster-card">
+                                          <div className="wk-cluster-card__head">
+                                            <strong>{cl.projectName}</strong>
+                                            <span
+                                              className={`wk-cluster-tag ${
+                                                cl.action === 'assign'
+                                                  ? 'wk-cluster-tag--assign'
+                                                  : 'wk-cluster-tag--create'
+                                              }`}
+                                            >
+                                              {cl.action === 'assign' ? '归入已有' : '新建项目'}
+                                            </span>
+                                          </div>
+                                          <p className="wk-cluster-card__reason">{cl.reason}</p>
+                                          <ul className="wk-cluster-card__list">
+                                            {cl.proposalKeys.map((k) => {
+                                              const p = proposalByKey.get(k);
+                                              return <li key={k}>{p ? `${p.title}（${p.slideCount}p）` : k}</li>;
+                                            })}
+                                          </ul>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+
+                                <div className="wk-inbox-mini-row">
+                                  {shelfProposals.slice(0, 6).map((prop) => (
+                                    <div
+                                      key={prop.key}
+                                      draggable
+                                      className={`wk-inbox-mini ${
+                                        draggingProposalKey === prop.key ? 'is-dragging' : ''
+                                      }`}
+                                      onDragStart={(e) => {
+                                        setDraggingProposalKey(prop.key);
+                                        e.dataTransfer.effectAllowed = 'move';
+                                        e.dataTransfer.setData('text/aside-proposal', prop.key);
+                                      }}
+                                      onDragEnd={() => {
+                                        setDraggingProposalKey(null);
+                                        setDragOverProjectId(null);
+                                      }}
+                                    >
+                                      <div className="wk-inbox-mini__thumb">
+                                        <ProposalThumb proposal={prop} inView compact />
+                                      </div>
+                                      <div className="wk-inbox-mini__copy">
+                                        <button
+                                          type="button"
+                                          className="wk-inbox-mini__title"
+                                          title={prop.title}
+                                          onClick={() => {
+                                            if (prop.studio) onOpenStudioProject(prop.studio.id, null);
+                                            else if (prop.deck) onOpenDeck(prop.deck.id);
+                                          }}
+                                        >
+                                          {prop.title}
+                                        </button>
+                                        <div className="wk-inbox-mini__meta">
                                           {prop.sourceKind === 'studio'
                                             ? '创作坊'
                                             : prop.sourceKind === 'ppt'
                                               ? 'PPTX'
                                               : 'PDF'}
-                                          {prop.slideCount > 0 ? ` · ${prop.slideCount}p` : ''}
-                                        </span>
-                                        {activeProjects.length > 0 && (
-                                          <Dropdown
-                                            trigger={['click']}
-                                            menu={{
-                                              items: activeProjects.map((w) => ({
-                                                key: w.id,
-                                                icon: <ProjectIcon icon={w.icon} size={13} />,
-                                                label: w.name,
-                                                onClick: () => void handleAssignProposalToProject(prop, w.id),
-                                              })),
-                                            }}
-                                          >
-                                            <button type="button" className="wk-inbox-mini__assign">
-                                              <span>归入</span>
-                                              <RiArrowDownSLine size={11} />
-                                            </button>
-                                          </Dropdown>
-                                        )}
+                                          {prop.slideCount > 0 ? ` · ${prop.slideCount} 页` : ''}
+                                        </div>
                                       </div>
+                                      {activeProjects.length > 0 && (
+                                        <Dropdown
+                                          trigger={['click']}
+                                          placement="bottomRight"
+                                          menu={{
+                                            items: activeProjects.map((w) => ({
+                                              key: w.id,
+                                              icon: <ProjectIcon icon={w.icon} size={13} />,
+                                              label: w.name,
+                                              onClick: () => void handleAssignProposalToProject(prop, w.id),
+                                            })),
+                                          }}
+                                        >
+                                          <button type="button" className="wk-inbox-mini__assign">
+                                            <span>归入</span>
+                                            <RiArrowDownSLine size={12} />
+                                          </button>
+                                        </Dropdown>
+                                      )}
                                     </div>
+                                  ))}
+                                </div>
+
+                                {shelfProposals.length > 6 && (
+                                  <div className="wk-inbox-shelf__foot">
+                                    <button
+                                      type="button"
+                                      className="wk-inbox-shelf__more"
+                                      onClick={() => setOverviewTab('inbox')}
+                                    >
+                                      <span>查看其余 {shelfProposals.length - 6} 份未归类文稿</span>
+                                      <RiArrowRightLine size={13} />
+                                    </button>
                                   </div>
-                                ))}
-                                {uncategorizedProposals.length > 6 && (
-                                  <button
-                                    type="button"
-                                    className="wk-inbox-mini wk-inbox-mini--more"
-                                    onClick={() => setOverviewTab('inbox')}
-                                  >
-                                    <span>查看其余 {uncategorizedProposals.length - 6} 份</span>
-                                    <RiArrowRightLine size={13} />
-                                  </button>
                                 )}
                               </div>
-                            </div>
-                          )}
-                        </div>
-                      )}
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {showArchived && archivedProjects.length > 0 && (
                         <div className="wk-group-card">
@@ -2283,21 +2532,26 @@ export function WikiPage({
 
                   {/* ── Tab 2: Uncategorized Inbox + AI Smart Grouping ── */}
                   {overviewTab === 'inbox' && (
-                    <section className="wk-ov-section">
+                    <section
+                      id="wk-tabpanel-inbox"
+                      role="tabpanel"
+                      aria-labelledby="wk-tab-inbox"
+                      className="wk-ov-section"
+                    >
                       <div className="wk-inbox-bar">
                         <span className="wk-inbox-bar__hint">
                           首页随手新建或导入的文稿暂存于此，可单份归入项目、转为新项目，或由 AI 按主题自动分组
                         </span>
                         <button
                           type="button"
-                          className="wk-btn wk-btn--soft-primary wk-inbox-bar__ai"
+                          className="wk-inbox-ai-pill wk-inbox-bar__ai"
                           disabled={clusterLoading || clusterApplying || uncategorizedProposals.length === 0}
                           onClick={() => void handleRequestClusters()}
                         >
                           {clusterLoading ? (
                             <RiLoader4Line size={13} className="spin" />
                           ) : (
-                            <RiSparkling2Line size={13} />
+                            <RiSparkling2Line size={13} className="wk-inbox-ai-pill__ico" />
                           )}
                           <span>{clusterLoading ? '正在分析主题…' : 'AI 智能分组'}</span>
                         </button>
@@ -2380,23 +2634,9 @@ export function WikiPage({
                           </button>
                         </div>
                       ) : (
-                        <div className="wk-prop-grid wk-prop-grid--overview">
-                          {filteredUncategorized.map((prop) => (
-                            <div key={prop.key} className="wk-inbox-item">
-                              <ProposalCard
-                                proposal={prop}
-                                projects={wikis}
-                                projectBadge={null}
-                                busy={anyBusy}
-                                studioHasKey={studioHasKey}
-                                currentProjectId={null}
-                                onOpenStudio={(sid) => onOpenStudioProject(sid, null)}
-                                onOpenDeck={onOpenDeck}
-                                onStartDeckShow={onStartDeckShow}
-                                onDeleteDeck={onDeleteDeck}
-                                onStartedStudio={(sid) => onOpenStudioProject(sid, null)}
-                                onRefresh={onRefreshLists}
-                              />
+                        <div className={`wk-prop-grid wk-prop-grid--overview ${overviewViewMode === 'list' ? 'is-list' : ''}`}>
+                          {filteredUncategorized.map((prop) => {
+                            const inboxActions = (
                               <div className="wk-inbox-item__bar">
                                 {activeProjects.length > 0 ? (
                                   <Dropdown
@@ -2431,8 +2671,29 @@ export function WikiPage({
                                   <span>转为新项目</span>
                                 </button>
                               </div>
-                            </div>
-                          ))}
+                            );
+                            return (
+                              <div key={prop.key} className={`wk-inbox-item ${overviewViewMode === 'list' ? 'is-list' : ''}`}>
+                                <ProposalCard
+                                  proposal={prop}
+                                  projects={wikis}
+                                  projectBadge={null}
+                                  viewMode={overviewViewMode}
+                                  listActions={overviewViewMode === 'list' ? inboxActions : undefined}
+                                  busy={anyBusy}
+                                  studioHasKey={studioHasKey}
+                                  currentProjectId={null}
+                                  onOpenStudio={(sid) => onOpenStudioProject(sid, null)}
+                                  onOpenDeck={onOpenDeck}
+                                  onStartDeckShow={onStartDeckShow}
+                                  onDeleteDeck={onDeleteDeck}
+                                  onStartedStudio={(sid) => onOpenStudioProject(sid, null)}
+                                  onRefresh={onRefreshLists}
+                                />
+                                {overviewViewMode !== 'list' && inboxActions}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </section>
@@ -2440,7 +2701,12 @@ export function WikiPage({
 
                   {/* ── Tab 3: All Decks Fallback Gallery ── */}
                   {overviewTab === 'all' && (
-                    <section className="wk-ov-section">
+                    <section
+                      id="wk-tabpanel-all"
+                      role="tabpanel"
+                      aria-labelledby="wk-tab-all"
+                      className="wk-ov-section"
+                    >
                       {allProposals.length === 0 ? (
                         <div className="wk-empty-box">
                           <p style={{ margin: 0 }}>
@@ -2483,13 +2749,14 @@ export function WikiPage({
                           </button>
                         </div>
                       ) : (
-                        <div className="wk-prop-grid wk-prop-grid--overview">
+                        <div className={`wk-prop-grid wk-prop-grid--overview ${overviewViewMode === 'list' ? 'is-list' : ''}`}>
                           {filteredAllProposals.map((prop) => (
                             <ProposalCard
                               key={prop.key}
                               proposal={prop}
                               projects={wikis}
                               projectBadge={prop.projectId ? projectById.get(prop.projectId) ?? null : null}
+                              viewMode={overviewViewMode}
                               busy={anyBusy}
                               studioHasKey={studioHasKey}
                               currentProjectId={prop.projectId}
@@ -2790,6 +3057,11 @@ export function WikiPage({
                   meetings={activeProjectMeetings}
                   activePagesCount={activePagesCount}
                   hasKey={apiKeySource !== 'none'}
+                  llmModel={llmModel}
+                  llmSettings={llmSettings}
+                  llmProfiles={llmProfiles}
+                  activeLlmProfileId={activeLlmProfileId}
+                  studioAgent={studioAgent}
                   studioHasKey={studioHasKey}
                   prepRunning={prepRunning}
                   anyBusy={anyBusy}

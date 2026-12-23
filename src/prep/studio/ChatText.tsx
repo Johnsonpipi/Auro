@@ -73,7 +73,151 @@ const SLIDE_REF_RE = /(?<![A-Za-z0-9])P0?([1-9]\d?)(?![A-Za-z0-9])|第\s*([1-9]\
 const TEMPLATE_SLIDE_REF_RE =
   /(?<![A-Za-z0-9])[LP]0?([1-9]\d?)(?![A-Za-z0-9])|第\s*([1-9]\d?)\s*(?:页|个?版式)/g;
 const WIKI_CITATION_RE = /\[(脉络|资料|真题|冲突)[:：]\s*([^\]\n]+?)\]/g;
+const WIKI_CITATION_STRIP_RE = /`?[\[【]\s*(?:脉络|资料|真题|冲突)\s*[:：]\s*[^\]】\n`]+?[\]】]`?/g;
 const WIKI_SOURCE_CHIP_RE = /[ \t]*[\[【]\s*来源\s*[:：]\s*([^\]】\n]+?)[\]】]/g;
+
+const WIKI_CITATION_FAST_RE = /(?:脉络|资料|真题|冲突)\s*[:：]/;
+
+function stripWikiCitationLine(line: string): string {
+  const indentMatch = line.match(/^(\s*)/);
+  const indent = indentMatch ? indentMatch[1] : '';
+  const body = line.slice(indent.length);
+  const nextBody = body
+    .replace(WIKI_CITATION_STRIP_RE, '')
+    .replace(/[ \t]+([。，、；：！？）》」』,.!?;:])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trimEnd();
+  return nextBody ? `${indent}${nextBody}` : '';
+}
+
+function stripWikiCitationLinesWithSplit(raw: string): {
+  output: string;
+  settledRawLen: number;
+  settledStripped: string;
+} {
+  const rawLines = raw.split('\n');
+  const strippedLines = new Array<string>(rawLines.length);
+  let lastCompletedNonEmptyIdx = -1;
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const cleaned = stripWikiCitationLine(rawLines[i]);
+    strippedLines[i] = cleaned;
+    // Only consider lines terminated by `\n` (i < rawLines.length - 1) so the active tail line
+    // is never frozen prematurely, and require non-empty output so `\n{3,}` never crosses the boundary.
+    if (i < rawLines.length - 1 && cleaned.length > 0) {
+      lastCompletedNonEmptyIdx = i;
+    }
+  }
+  const output = strippedLines.join('\n').replace(/\n{3,}/g, '\n\n');
+  if (lastCompletedNonEmptyIdx < 0) {
+    return { output, settledRawLen: 0, settledStripped: '' };
+  }
+  let settledRawLen = 0;
+  for (let i = 0; i <= lastCompletedNonEmptyIdx; i += 1) {
+    settledRawLen += rawLines[i].length;
+    if (i < lastCompletedNonEmptyIdx) settledRawLen += 1; // `\n`
+  }
+  const settledStripped = strippedLines
+    .slice(0, lastCompletedNonEmptyIdx + 1)
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n');
+  return { output, settledRawLen, settledStripped };
+}
+
+/** Remove inline `[脉络:...]` / `[资料:...]` / `[真题:...]` / `[冲突:...]` markers (bare or backtick-wrapped) for clean reading and copying. */
+export function stripWikiCitationTokens(raw: string, options?: { trimOuter?: boolean }): string {
+  if (!raw) return raw;
+  const trimOuter = options?.trimOuter !== false;
+  if (!WIKI_CITATION_FAST_RE.test(raw)) {
+    return trimOuter ? raw.trim() : raw;
+  }
+  const cleaned = raw
+    .split('\n')
+    .map(stripWikiCitationLine)
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n');
+  return trimOuter ? cleaned.trim() : cleaned;
+}
+
+export interface StreamingStripCitationCache {
+  prevRaw: string;
+  hasCitation: boolean;
+  settledRawLen: number;
+  settledStripped: string;
+  output: string;
+}
+
+/**
+ * Incrementally strips wiki citation tokens across append-only streaming text deltas (`trimOuter: false`).
+ * Produces output bit-for-bit identical to `stripWikiCitationTokens(raw, { trimOuter: false })` while
+ * scanning only the active tail lines instead of the full document on every token.
+ */
+export function stripWikiCitationTokensIncremental(
+  cache: StreamingStripCitationCache | null,
+  raw: string,
+): StreamingStripCitationCache {
+  if (!raw) {
+    if (cache && cache.prevRaw === '') return cache;
+    return { prevRaw: '', hasCitation: false, settledRawLen: 0, settledStripped: '', output: '' };
+  }
+  if (cache && cache.prevRaw === raw) return cache;
+
+  if (cache && raw.startsWith(cache.prevRaw)) {
+    if (!cache.hasCitation) {
+      // Backtrack slightly in case a citation marker like `资料:` straddled the chunk boundary.
+      const probeStart = Math.max(0, cache.prevRaw.length - 16);
+      if (!WIKI_CITATION_FAST_RE.test(raw.slice(probeStart))) {
+        return {
+          prevRaw: raw,
+          hasCitation: false,
+          settledRawLen: 0,
+          settledStripped: '',
+          output: raw,
+        };
+      }
+      // First citation token just arrived: do one full pass to establish the settled prefix.
+      const full = stripWikiCitationLinesWithSplit(raw);
+      return {
+        prevRaw: raw,
+        hasCitation: true,
+        settledRawLen: full.settledRawLen,
+        settledStripped: full.settledStripped,
+        output: full.output,
+      };
+    }
+
+    const tailRaw = raw.slice(cache.settledRawLen);
+    const tailRes = stripWikiCitationLinesWithSplit(tailRaw);
+    const output = cache.settledStripped + tailRes.output;
+    if (tailRes.settledRawLen > 0) {
+      return {
+        prevRaw: raw,
+        hasCitation: true,
+        settledRawLen: cache.settledRawLen + tailRes.settledRawLen,
+        settledStripped: cache.settledStripped + tailRes.settledStripped,
+        output,
+      };
+    }
+    return {
+      prevRaw: raw,
+      hasCitation: true,
+      settledRawLen: cache.settledRawLen,
+      settledStripped: cache.settledStripped,
+      output,
+    };
+  }
+
+  if (!WIKI_CITATION_FAST_RE.test(raw)) {
+    return { prevRaw: raw, hasCitation: false, settledRawLen: 0, settledStripped: '', output: raw };
+  }
+  const full = stripWikiCitationLinesWithSplit(raw);
+  return {
+    prevRaw: raw,
+    hasCitation: true,
+    settledRawLen: full.settledRawLen,
+    settledStripped: full.settledStripped,
+    output: full.output,
+  };
+}
 
 function formatShortSourceLabel(raw: string): string {
   const cleaned = raw
@@ -684,19 +828,26 @@ function ScrollableTable({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const update = () => {
-      setMoreRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+    let rafId: number | null = null;
+    const scheduleUpdate = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        const next = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+        setMoreRight((prev) => (prev === next ? prev : next));
+      });
     };
-    update();
-    el.addEventListener('scroll', update, { passive: true });
-    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    scheduleUpdate();
+    el.addEventListener('scroll', scheduleUpdate, { passive: true });
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleUpdate);
     ro?.observe(el);
     if (el.firstElementChild) ro?.observe(el.firstElementChild);
     return () => {
-      el.removeEventListener('scroll', update);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      el.removeEventListener('scroll', scheduleUpdate);
       ro?.disconnect();
     };
-  }, [headers.length, rows.length]);
+  }, []);
 
   const headerLabels = useMemo(
     () =>
@@ -836,16 +987,45 @@ function renderBlocks(blocks: MdBlock[], ctx: InlineRenderContext, prefix: strin
   });
 }
 
-/**
- * Splits a Markdown document into independent top-level chunks along safe blank-line boundaries
- * (never splitting inside fenced code blocks or multi-paragraph lists). Completed prefix chunks
- * retain identical string references across streaming deltas so React.memo skips re-parsing them.
- */
-function splitMarkdownChunks(src: string): string[] {
-  const normalized = src.replace(/\r\n?/g, '\n');
-  const lines = normalized.split('\n');
+interface ChunkSplitMeta {
+  chunks: string[];
+  settledCount: number;
+  tailStartOffset: number;
+}
+
+function splitLinesWithOffsets(src: string): Array<{ text: string; start: number; hasTerminator: boolean }> {
+  const out: Array<{ text: string; start: number; hasTerminator: boolean }> = [];
+  const len = src.length;
+  let lineStart = 0;
+  let i = 0;
+  while (i < len) {
+    const ch = src.charCodeAt(i);
+    if (ch === 10 || ch === 13) {
+      out.push({ text: src.slice(lineStart, i), start: lineStart, hasTerminator: true });
+      if (ch === 13 && i + 1 < len && src.charCodeAt(i + 1) === 10) {
+        i += 2;
+      } else {
+        i += 1;
+      }
+      lineStart = i;
+    } else {
+      i += 1;
+    }
+  }
+  out.push({ text: src.slice(lineStart, len), start: lineStart, hasTerminator: false });
+  return out;
+}
+
+function splitMarkdownChunksWithMeta(src: string): ChunkSplitMeta {
+  const lines = splitLinesWithOffsets(src);
   const chunks: string[] = [];
+  const chunkRawStarts: number[] = [];
+  const chunkEndedInList: boolean[] = [];
+  const chunkFirstLineTerminated: boolean[] = [];
+
   let current: string[] = [];
+  let currentStart = 0;
+  let currentFirstLineTerminated = false;
   let inFence = false;
   let fenceCloseRe: RegExp | null = null;
   let inList = false;
@@ -853,16 +1033,29 @@ function splitMarkdownChunks(src: string): string[] {
   const flush = () => {
     if (current.length > 0) {
       chunks.push(current.join('\n'));
+      chunkRawStarts.push(currentStart);
+      chunkEndedInList.push(inList);
+      chunkFirstLineTerminated.push(currentFirstLineTerminated);
       current = [];
+      currentFirstLineTerminated = false;
     }
     inList = false;
   };
 
+  const pushLine = (entry: { text: string; start: number; hasTerminator: boolean }) => {
+    if (current.length === 0) {
+      currentStart = entry.start;
+      currentFirstLineTerminated = entry.hasTerminator;
+    }
+    current.push(entry.text);
+  };
+
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
+    const entry = lines[i];
+    const line = entry.text;
 
     if (inFence) {
-      current.push(line);
+      pushLine(entry);
       if (fenceCloseRe && fenceCloseRe.test(line)) {
         inFence = false;
         fenceCloseRe = null;
@@ -874,15 +1067,15 @@ function splitMarkdownChunks(src: string): string[] {
       if (current.length === 0) continue;
       if (inList) {
         let nextIdx = i + 1;
-        while (nextIdx < lines.length && !lines[nextIdx].trim()) nextIdx += 1;
+        while (nextIdx < lines.length && !lines[nextIdx].text.trim()) nextIdx += 1;
         if (nextIdx >= lines.length) {
           // Trailing blank line after an open list: wait until a non-list block follows
-          current.push(line);
+          pushLine(entry);
           continue;
         }
-        const nextLine = lines[nextIdx];
+        const nextLine = lines[nextIdx].text;
         if (UL_ITEM_RE.test(nextLine) || OL_ITEM_RE.test(nextLine) || /^\s+/.test(nextLine)) {
-          current.push(line);
+          pushLine(entry);
           continue;
         }
       }
@@ -896,7 +1089,7 @@ function splitMarkdownChunks(src: string): string[] {
       inFence = true;
       fenceCloseRe = new RegExp(`^ {0,3}${marker[0]}{${marker.length},}\\s*$`);
       inList = false;
-      current.push(line);
+      pushLine(entry);
       continue;
     }
 
@@ -906,11 +1099,93 @@ function splitMarkdownChunks(src: string): string[] {
       inList = false;
     }
 
-    current.push(line);
+    pushLine(entry);
   }
 
   flush();
-  return chunks;
+
+  if (chunks.length < 2) {
+    return { chunks, settledCount: 0, tailStartOffset: 0 };
+  }
+
+  // Every chunk strictly before the active tail is immutable unless the chunk right before the
+  // tail ended in a list AND the tail's first line is still incomplete (could become `- item`).
+  let safeSettled = chunks.length - 1;
+  if (chunkEndedInList[safeSettled - 1] && !chunkFirstLineTerminated[safeSettled]) {
+    safeSettled -= 1;
+  }
+  if (safeSettled <= 0) {
+    return { chunks, settledCount: 0, tailStartOffset: 0 };
+  }
+  return {
+    chunks,
+    settledCount: safeSettled,
+    tailStartOffset: chunkRawStarts[safeSettled],
+  };
+}
+
+/**
+ * Splits a Markdown document into independent top-level chunks along safe blank-line boundaries
+ * (never splitting inside fenced code blocks or multi-paragraph lists). Completed prefix chunks
+ * retain identical string references across streaming deltas so React.memo skips re-parsing them.
+ */
+export function splitMarkdownChunks(src: string): string[] {
+  return splitMarkdownChunksWithMeta(src).chunks;
+}
+
+export interface StreamingChunkCache {
+  prevText: string;
+  settledChunks: string[];
+  tailStartOffset: number;
+  chunks: string[];
+}
+
+/**
+ * Incrementally splits streaming Markdown text into top-level chunks by scanning ONLY the active
+ * tail when `text` appends onto `cache.prevText`. Guaranteed bit-for-bit identical to
+ * `splitMarkdownChunks(text)` across all streaming prefixes and non-append edits.
+ */
+export function resolveStreamingMarkdownChunks(
+  cache: StreamingChunkCache | null,
+  text: string,
+): StreamingChunkCache {
+  if (!text) {
+    if (cache && cache.prevText === '') return cache;
+    return { prevText: '', settledChunks: [], tailStartOffset: 0, chunks: [] };
+  }
+  if (cache && cache.prevText === text) return cache;
+
+  if (cache && cache.settledChunks.length > 0 && text.startsWith(cache.prevText)) {
+    const tail = text.slice(cache.tailStartOffset);
+    const tailMeta = splitMarkdownChunksWithMeta(tail);
+    if (tailMeta.settledCount > 0) {
+      const nextSettled = [
+        ...cache.settledChunks,
+        ...tailMeta.chunks.slice(0, tailMeta.settledCount),
+      ];
+      const remainingTail = tailMeta.chunks.slice(tailMeta.settledCount);
+      return {
+        prevText: text,
+        settledChunks: nextSettled,
+        tailStartOffset: cache.tailStartOffset + tailMeta.tailStartOffset,
+        chunks: [...nextSettled, ...remainingTail],
+      };
+    }
+    return {
+      prevText: text,
+      settledChunks: cache.settledChunks,
+      tailStartOffset: cache.tailStartOffset,
+      chunks: [...cache.settledChunks, ...tailMeta.chunks],
+    };
+  }
+
+  const full = splitMarkdownChunksWithMeta(text);
+  return {
+    prevText: text,
+    settledChunks: full.settledCount > 0 ? full.chunks.slice(0, full.settledCount) : [],
+    tailStartOffset: full.tailStartOffset,
+    chunks: full.chunks,
+  };
 }
 
 const MarkdownChunk = memo(function MarkdownChunk({
@@ -1090,6 +1365,34 @@ export function resolveStreamingCitationIndexMap(
   };
 }
 
+function citationsStructurallyEqual(
+  a?: ChatTextCitation[],
+  b?: ChatTextCitation[],
+): boolean {
+  if (a === b) return true;
+  const aLen = a?.length ?? 0;
+  const bLen = b?.length ?? 0;
+  if (aLen === 0 && bLen === 0) return true;
+  if (!a || !b || aLen !== bLen) return false;
+  for (let i = 0; i < aLen; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (
+      x.kind !== y.kind ||
+      x.label !== y.label ||
+      x.slug !== y.slug ||
+      x.sourceId !== y.sourceId ||
+      x.qaId !== y.qaId ||
+      x.conflictId !== y.conflictId ||
+      x.snippet !== y.snippet
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Compact GFM Markdown renderer tailored for the ~340px Studio & Wiki panels.
  * Supports headings (h1-h4), bullet/ordered/task lists, blockquotes, fenced & inline code,
@@ -1107,7 +1410,22 @@ export const ChatText = memo(function ChatText({
   onClickCitation,
   onClickSourceChip,
 }: ChatTextProps) {
-  const baseLookups = useMemo(() => buildBaseCitationLookups(citations), [citations]);
+  // Preserve `baseLookups` identity when upstream snapshots pass a cloned `citations` array
+  // with identical entries, keeping `inlineCtx` stable so React.memo(MarkdownChunk) skips settled chunks.
+  const baseLookupCacheRef = useRef<{
+    citations?: ChatTextCitation[];
+    lookups: BaseCitationLookups;
+  } | null>(null);
+  const baseLookups = useMemo(() => {
+    const prev = baseLookupCacheRef.current;
+    if (prev && citationsStructurallyEqual(prev.citations, citations)) {
+      return prev.lookups;
+    }
+    const lookups = buildBaseCitationLookups(citations);
+    baseLookupCacheRef.current = { citations, lookups };
+    return lookups;
+  }, [citations]);
+
   const streamIndexCacheRef = useRef<StreamingCitationIndexCache | null>(null);
   const resolvedIndexCache = useMemo(() => {
     const next = resolveStreamingCitationIndexMap(
@@ -1136,7 +1454,12 @@ export const ChatText = memo(function ChatText({
     [onJumpSlide, isTemplateProject, onClickCitation, onClickSourceChip, citationMap, citationIndexMap, citationStyle],
   );
 
-  const chunks = useMemo(() => (text ? splitMarkdownChunks(text) : []), [text]);
+  const chunkCacheRef = useRef<StreamingChunkCache | null>(null);
+  const chunks = useMemo(() => {
+    const next = resolveStreamingMarkdownChunks(chunkCacheRef.current, text);
+    chunkCacheRef.current = next;
+    return next.chunks;
+  }, [text]);
 
   if (chunks.length === 0) {
     if (!streaming) return null;

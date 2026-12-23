@@ -696,7 +696,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                             <div className="wk-qa-row__meta">
                               <span className="wk-qa-badge">{item.badge}</span>
                               <span className="wk-qa-hits">
-                                实战 {item.hits} 次
+                                {item.hits > 0 ? `实战 ${item.hits} 次` : '待实战'}
                                 {item.variants.length > 0 ? ` · ${item.variants.length + 1} 种问法` : ''}
                               </span>
                             </div>

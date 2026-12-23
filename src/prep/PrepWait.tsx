@@ -1,5 +1,6 @@
 import { RiCheckLine, RiCloseLine, RiLoader4Line } from '@remixicon/react';
 import { Button } from 'antd';
+import { useEffect, useState } from 'react';
 import { deckTitle, isPdfPath } from '../../electron/deck-match';
 import type { PrepProgress } from '../../electron/types';
 
@@ -36,6 +37,16 @@ export function PrepWait({
   onStop(): void;
 }) {
   const isPdf = isPdfPath(progress.name);
+  const needsPowerPointGrantHint = !isPdf && (progress.stage === 'reading' || progress.stage === 'exporting');
+  const [waitLong, setWaitLong] = useState(false);
+
+  useEffect(() => {
+    setWaitLong(false);
+    if (!needsPowerPointGrantHint || stopping) return;
+    const id = window.setTimeout(() => setWaitLong(true), 6000);
+    return () => window.clearTimeout(id);
+  }, [needsPowerPointGrantHint, progress.stage, progress.name, stopping]);
+
   const stages = STAGES.filter((s) => {
     if (!usesUpload && s.stage === 'uploading') return false;
     if (isPdf && s.stage === 'exporting') return false;
@@ -67,6 +78,16 @@ export function PrepWait({
           ))}
         </ol>
         <div className="progress-bar progress-bar--indeterminate" />
+        {needsPowerPointGrantHint && !stopping && (
+          <div className={`prep-wait__notice ${waitLong ? 'is-emphasis' : ''}`} role="status">
+            <i className="prep-wait__notice-dot" aria-hidden="true" />
+            <span>
+              {waitLong
+                ? '等待时间较长：请切换到 Microsoft PowerPoint，检查是否弹出了「授予文件访问权限」或文件夹授权确认框，点击允许后会自动继续。'
+                : '若 PowerPoint 弹出「授予文件访问权限」或文件夹授权提示，请切到 PowerPoint 点击允许后即可自动继续。'}
+            </span>
+          </div>
+        )}
         <div className="prep-wait__foot">
           <span className="hint">读完页面后会直接进入讲稿工作台，写好一页显示一页。</span>
           <Button icon={<RiCloseLine size={15} />} onClick={onStop} disabled={stopping}>

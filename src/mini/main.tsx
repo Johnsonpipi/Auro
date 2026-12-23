@@ -28,9 +28,22 @@ export function sameMiniRecording(
     a.mode === b.mode &&
     a.phase === b.phase &&
     a.startedAt === b.startedAt &&
+    Boolean(a.paused) === Boolean(b.paused) &&
+    (a.pausedAt ?? null) === (b.pausedAt ?? null) &&
+    (a.pausedTotalMs ?? 0) === (b.pausedTotalMs ?? 0) &&
     a.error === b.error &&
     a.systemAudioError === b.systemAudioError
   );
+}
+
+export function computeMiniElapsedMs(
+  rec: MeetingState['recording'] | null | undefined,
+  nowMs: number,
+): number {
+  if (!rec) return 0;
+  const effectiveNow = rec.paused && typeof rec.pausedAt === 'number' ? rec.pausedAt : nowMs;
+  const pausedTotal = typeof rec.pausedTotalMs === 'number' ? rec.pausedTotalMs : 0;
+  return Math.max(0, effectiveNow - rec.startedAt - pausedTotal);
 }
 
 export function deriveMiniRecordingView(
@@ -41,15 +54,18 @@ export function deriveMiniRecordingView(
 ): {
   isRecording: boolean;
   isStartingRec: boolean;
+  isPaused: boolean;
   switchDisabled: boolean;
   systemAudioWarning: string | null;
   errorBanner: string | null;
 } {
   const isRecording = Boolean(rec || hudRecording);
   const isStartingRec = rec?.phase === 'starting' && !rec?.error;
+  const isPaused = Boolean(rec?.paused);
   return {
     isRecording,
     isStartingRec,
+    isPaused,
     switchDisabled: togglingRec || isStartingRec,
     systemAudioWarning: rec?.systemAudioError || null,
     errorBanner: rec?.error || actionError || null,
@@ -209,21 +225,18 @@ function MiniController() {
   }, []);
 
   const rec = meeting?.recording ?? null;
-  const { isRecording, isStartingRec, switchDisabled, systemAudioWarning, errorBanner } = deriveMiniRecordingView(
-    rec,
-    live.hud.recording,
-    togglingRec,
-    actionError,
-  );
+  const { isRecording, isStartingRec, isPaused, switchDisabled, systemAudioWarning, errorBanner } =
+    deriveMiniRecordingView(rec, live.hud.recording, togglingRec, actionError);
   isRecordingRef.current = isRecording;
 
-  // Tick live timer once per second while recording
+  // Tick live timer once per second while recording (frozen while paused)
   useEffect(() => {
     if (!rec) return;
     setNowMs(Date.now());
+    if (isPaused) return;
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [rec?.meetingId]);
+  }, [rec?.meetingId, isPaused, rec?.pausedAt, rec?.pausedTotalMs]);
 
   // Report exact content height (+8px for #root 4px top/bottom frame buffer) so nothing clips.
   useEffect(() => {
@@ -299,7 +312,7 @@ function MiniController() {
     }
   };
 
-  const elapsed = rec ? formatClock(nowMs - rec.startedAt) : '00:00';
+  const elapsed = rec ? formatClock(computeMiniElapsedMs(rec, nowMs)) : '00:00';
   const activeModeLabel = (rec?.mode ?? recordMode) === 'online' ? '线上双路' : '线下麦克风';
 
   return (
@@ -430,7 +443,10 @@ function MiniController() {
         </section>
 
         {/* Row 2: 会议录音 */}
-        <section className={`mini-row mini-row--rec ${isRecording ? 'is-on' : ''}`} aria-label="会议录音控制">
+        <section
+          className={`mini-row mini-row--rec ${isRecording ? 'is-on' : ''} ${isPaused ? 'is-paused' : ''}`}
+          aria-label="会议录音控制"
+        >
           <div className="mini-row__left">
             <span className="mini-row__icon" aria-hidden="true">
               <RiVoiceprintLine size={14} />
@@ -443,6 +459,11 @@ function MiniController() {
               <span className="mini-status mini-status--starting">
                 <i className="mini-dot mini-dot--starting" aria-hidden="true" />
                 接入中…
+              </span>
+            ) : isRecording && isPaused ? (
+              <span className="mini-status mini-status--paused" title={`已暂停 · ${activeModeLabel}`}>
+                <i className="mini-dot mini-dot--paused" aria-hidden="true" />
+                已暂停 {elapsed}
               </span>
             ) : isRecording ? (
               <span className="mini-status mini-status--live" title={`录制中 · ${activeModeLabel}`}>

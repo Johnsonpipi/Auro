@@ -116,7 +116,7 @@ export function TweaksPanel({
           <label>讲演时长（分钟）</label>
           <InputNumber
             size="small"
-            min={2}
+            min={1}
             max={120}
             className="studio-full-width"
             value={talkMin}

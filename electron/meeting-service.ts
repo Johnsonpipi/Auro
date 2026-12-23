@@ -532,6 +532,7 @@ export class MeetingService extends EventEmitter {
     private readonly llmCaller?: MeetingLlmCaller,
     private readonly transcribeFn: typeof transcribe = transcribe,
     private readonly retryDelayMs = 600,
+    private readonly removeMeetingFn: typeof removeMeeting = removeMeeting,
   ) {
     super();
   }
@@ -622,8 +623,9 @@ export class MeetingService extends EventEmitter {
         this.recording.slideIndex = this.ctx.slideIndex;
         this.recording.deckName = session.deckName ?? this.ctx.deckName;
         if (this.ctx.slideIndex && (this.ctx.slideIndex !== prevSlide || this.ctx.deckId !== prevDeckId)) {
+          const now = Date.now();
           this.slideTimeline.push({
-            atMs: Math.max(0, Date.now() - this.recording.startedAt),
+            atMs: Math.max(0, now - this.recording.startedAt - this.currentRecordingPausedMs(now)),
             slideIndex: this.ctx.slideIndex,
           });
           session.slideTimeline = [...this.slideTimeline];
@@ -779,6 +781,9 @@ export class MeetingService extends EventEmitter {
           mode: opts.mode,
           phase: 'starting',
           startedAt,
+          paused: false,
+          pausedAt: null,
+          pausedTotalMs: 0,
           speaking: false,
           systemAudioError: null,
           error: null,
@@ -912,6 +917,9 @@ export class MeetingService extends EventEmitter {
     if (!this.recording) return;
     this.recording.phase = 'recording';
     this.recording.error = null;
+    if (this.recording.paused && this.listener && !this.listener.isDestroyed()) {
+      this.listener.webContents.send('listen:set-paused', true);
+    }
     this.changed();
   }
 
@@ -995,7 +1003,109 @@ export class MeetingService extends EventEmitter {
     this.changed();
   }
 
+  private currentRecordingPausedMs(now = Date.now()): number {
+    if (!this.recording) return 0;
+    const activePause =
+      this.recording.paused && this.recording.pausedAt
+        ? Math.max(0, now - this.recording.pausedAt)
+        : 0;
+    return (this.recording.pausedTotalMs ?? 0) + activePause;
+  }
+
+  pauseRecording(): MeetingState {
+    if (!this.recording || this.recording.paused || this.stopping) return this.state();
+    this.recording.paused = true;
+    this.recording.pausedAt = Date.now();
+    this.recording.speaking = false;
+    this.micSpeaking = false;
+    this.remoteSpeaking = false;
+    if (this.listener && !this.listener.isDestroyed()) {
+      this.listener.webContents.send('listen:set-paused', true);
+    }
+    this.changed();
+    return this.state();
+  }
+
+  resumeRecording(): MeetingState {
+    if (!this.recording || !this.recording.paused || this.stopping) return this.state();
+    const now = Date.now();
+    if (this.recording.pausedAt) {
+      this.recording.pausedTotalMs = (this.recording.pausedTotalMs ?? 0) + Math.max(0, now - this.recording.pausedAt);
+    }
+    this.recording.paused = false;
+    this.recording.pausedAt = null;
+    if (this.listener && !this.listener.isDestroyed()) {
+      this.listener.webContents.send('listen:set-paused', false);
+    }
+    this.changed();
+    return this.state();
+  }
+
+  async discardRecording(): Promise<boolean> {
+    if (this.opening) {
+      this.startAbortRequested = true;
+      if (this.startPromise) {
+        await this.startPromise.catch(() => null);
+      }
+    }
+    const targetId = this.recording?.meetingId ?? this.recordingSession?.id ?? this.startingSessionId;
+    if (!targetId) return false;
+    this.deletedIds.add(targetId);
+    this.openSeq += 1;
+    this.pendingOpenId = null;
+    try {
+      if (this.recording?.meetingId === targetId || this.recordingSession?.id === targetId) {
+        await this.stopRecording({ skipFinalize: true });
+      }
+      this.abortMeetingJob(targetId);
+      const pendingJob = this.jobQueues.get(targetId);
+      if (pendingJob) {
+        await pendingJob.catch(() => {});
+      }
+    } catch (err) {
+      this.deletedIds.delete(targetId);
+      throw err;
+    }
+    return this.enqueue(targetId, async () => {
+      const rollbackDiscardFailure = async (): Promise<false> => {
+        this.deletedIds.delete(targetId);
+        const existing = await loadMeeting(targetId).catch(() => null);
+        if (existing && existing.status === 'recording') {
+          const hasRaw = hasRawPcmFilesSync(targetId);
+          existing.recoveredPcm = hasRaw || undefined;
+          existing.status = 'failed';
+          existing.endedAt = existing.endedAt ?? Date.now();
+          existing.error = '丢弃录音失败，录音文件仍保留在本地';
+          await saveMeeting(existing).catch(() => {});
+        }
+        await this.refreshList().catch(() => {});
+        this.activeMeeting = existing ?? (await loadMeeting(targetId).catch(() => null));
+        this.notify('error', '丢弃录音失败，音频文件仍保留在本地，请重试');
+        this.changed();
+        return false;
+      };
+
+      try {
+        const removed = await this.removeMeetingFn(targetId);
+        if (!removed) {
+          return await rollbackDiscardFailure();
+        }
+        this.progress.delete(targetId);
+        await this.refreshList();
+        if (this.activeMeeting?.id === targetId) {
+          this.activeMeeting = this.meetings.length > 0 ? await loadMeeting(this.meetings[0].id) : null;
+        }
+        this.notify('info', '已丢弃本次录音');
+        this.changed();
+        return true;
+      } catch {
+        return await rollbackDiscardFailure();
+      }
+    });
+  }
+
   onVoice(mic: boolean, system: boolean): void {
+    if (this.recording?.paused) return;
     this.micSpeaking = mic;
     this.remoteSpeaking = system;
     if (!this.recording) return;
@@ -1008,6 +1118,10 @@ export class MeetingService extends EventEmitter {
 
   onPcmChunk(payload: PcmChunkPayload): void {
     if (!this.recordingSession || !payload?.pcm) return;
+    // Drop chunks started strictly after pause (while still allowing the synchronous pre-pause buffer flush).
+    if (this.recording?.paused && this.recording.pausedAt && payload.startedAt > this.recording.pausedAt + 1500) {
+      return;
+    }
     const writer = payload.channel === 'remote' ? this.remoteWriter : this.micWriter;
     if (!writer || writer.failed || writer.stream.destroyed || writer.stream.writableEnded) return;
     const buf = Buffer.from(payload.pcm);
@@ -1029,11 +1143,15 @@ export class MeetingService extends EventEmitter {
   onClip(clip: AudioClip): void {
     if (!this.recording || !this.recordingSession || !this.recordingRuntime) return;
     if (this.recording.mode !== 'online') return; // Offline mode does zero real-time ASR
+    if (this.recording.paused && this.recording.pausedAt && clip.startedAt > this.recording.pausedAt + 1500) {
+      return;
+    }
     const runtime = this.recordingRuntime;
     const session = runtime.session;
     const channel: 'mic' | 'remote' = clip.channel === 'remote' ? 'remote' : 'mic';
-    const startMs = Math.max(0, clip.startedAt - session.startedAt);
-    const endMs = Math.max(startMs + 200, (clip.spokeUntil ?? clip.endedAt) - session.startedAt);
+    const pausedOffsetMs = this.recording.pausedTotalMs ?? 0;
+    const startMs = Math.max(0, clip.startedAt - session.startedAt - pausedOffsetMs);
+    const endMs = Math.max(startMs + 200, (clip.spokeUntil ?? clip.endedAt) - session.startedAt - pausedOffsetMs);
     const slideAtClip = this.slideAtTime(startMs);
     const item: OnlineQueuedClip = { clip, channel, slideAtClip, startMs, endMs };
 
@@ -1166,7 +1284,8 @@ export class MeetingService extends EventEmitter {
 
   async addBookmark(note = ''): Promise<MeetingSession | null> {
     if (!this.recording || !this.recordingSession) return null;
-    const atMs = Math.max(0, Date.now() - this.recording.startedAt);
+    const now = Date.now();
+    const atMs = Math.max(0, now - this.recording.startedAt - this.currentRecordingPausedMs(now));
     const session = this.recordingSession;
     return this.enqueue(session.id, async () => {
       session.bookmarks.push({
@@ -1210,6 +1329,7 @@ export class MeetingService extends EventEmitter {
       const runtime = this.recordingRuntime;
       const mode = this.recording!.mode;
       const startedAt = this.recording!.startedAt;
+      const pausedTotalMsAtStop = this.currentRecordingPausedMs();
       const slideMarks = [...this.slideTimeline];
       const micWriter = this.micWriter;
       const remoteWriter = this.remoteWriter;
@@ -1310,7 +1430,7 @@ export class MeetingService extends EventEmitter {
         const originShiftMs = audioOriginAt > startedAt ? audioOriginAt - startedAt : 0;
         calibrateSessionTimestamps(session, originShiftMs, slideMarks);
         const effectiveShiftMs = originShiftMs > 150 ? originShiftMs : 0;
-        const calibratedWallMs = Math.max(0, endedAt - startedAt - effectiveShiftMs);
+        const calibratedWallMs = Math.max(0, endedAt - startedAt - effectiveShiftMs - pausedTotalMsAtStop);
         const maxSegEndMs = session.segments.reduce((m, s) => Math.max(m, s.endMs), 0);
         session.durationMs = Math.max(calibratedWallMs, maxSegEndMs);
         const persisted = session as PersistedMeetingSession;

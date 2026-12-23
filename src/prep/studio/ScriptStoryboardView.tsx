@@ -527,7 +527,7 @@ export const ScriptStoryboardView = memo(
     `${filterSessionPrefix ?? SESSION_KEYS.studioProjectUiPrefix}:${projectId}:storyboardFilter`,
     'all',
   );
-  const [talkMinDraft, setTalkMinDraft] = useState(() => Math.max(2, Math.round((talkSec || 900) / 60)));
+  const [talkMinDraft, setTalkMinDraft] = useState(() => Math.max(1, Math.round((talkSec || 900) / 60)));
   const [talkMinDirty, setTalkMinDirty] = useState(false);
   const [targetPopOpen, setTargetPopOpen] = useState(false);
   const [stylePopOpen, setStylePopOpen] = useState(false);
@@ -613,7 +613,7 @@ export const ScriptStoryboardView = memo(
   );
 
   useEffect(() => {
-    setTalkMinDraft(Math.max(2, Math.round((talkSec || 900) / 60)));
+    setTalkMinDraft(Math.max(1, Math.round((talkSec || 900) / 60)));
     setTalkMinDirty(false);
   }, [talkSec]);
 
@@ -1358,14 +1358,14 @@ export const ScriptStoryboardView = memo(
       <div className="studio-sb-target-pop__row">
         <InputNumber
           size="small"
-          min={2}
+          min={1}
           max={120}
           disabled={running}
           value={talkMinDraft}
           onChange={(v) => {
-            if (typeof v === 'number' && v >= 2) {
+            if (typeof v === 'number' && v >= 1) {
               setTalkMinDraft(v);
-              setTalkMinDirty(v !== Math.max(2, Math.round((talkSec || 900) / 60)));
+              setTalkMinDirty(v !== Math.max(1, Math.round((talkSec || 900) / 60)));
             }
           }}
           onPressEnter={() => {
@@ -1491,6 +1491,7 @@ export const ScriptStoryboardView = memo(
                 <Button
                   type="primary"
                   size="small"
+                  className="studio-sb-toolbar-cta"
                   icon={<RiSparkling2Line size={13} />}
                   loading={isGeneratingScripts}
                   disabled={running && !isGeneratingScripts}
@@ -1502,8 +1503,9 @@ export const ScriptStoryboardView = memo(
             </div>
           </div>
 
-          {/* Whisper-Quiet Filter Strip (Text Tabs, No Boxed Pills) */}
-          {totals.ready > 0 && (
+          {/* Whisper-Quiet Filter Strip: only appears when there are actual subset filters to toggle */}
+          {totals.ready > 0 &&
+            (totals.missingCount > 0 || totals.staleCount > 0 || totals.editedCount > 0) && (
             <div className="studio-sb-subbar">
               <div className="studio-sb-filters" role="group" aria-label="筛选页面">
                 <button
@@ -1547,13 +1549,11 @@ export const ScriptStoryboardView = memo(
                 )}
               </div>
 
-              {narrativeArc ? (
+              {narrativeArc && (
                 <div className="studio-sb-arc" title={narrativeArc}>
                   <span className="studio-sb-arc__tag">主线</span>
                   <span className="studio-sb-arc__text">{narrativeArc}</span>
                 </div>
-              ) : (
-                <span className="studio-sb-sub-hint">点击任意处直接改 · Tab 切下页 · ⌘B 重读</span>
               )}
             </div>
           )}
@@ -1575,51 +1575,68 @@ export const ScriptStoryboardView = memo(
         {/* ── External Drift / Key Notice Slot ── */}
         {driftBanner && <div className="studio-sb-drift-slot">{driftBanner}</div>}
 
-        {/* ── Empty CTA Banner (still keeps every PPT slide thumbnail row visible below!) ── */}
-        {totals.ready === 0 && (!isExternalDeck || (!isGeneratingScripts && !anyRowGenerating)) && (
-          <div className="studio-sb-empty-banner">
-            <div className="studio-sb-empty-banner__copy">
-              <div className="studio-sb-empty-banner__head">
-                <span className="studio-sb-empty-banner__icon" aria-hidden="true">
-                  <RiSparkling2Line size={15} />
-                </span>
-                <strong>
-                  {isExternalDeck
-                    ? `已导入演示文稿（共 ${totals.visibleCount} 页），口播稿尚未生成`
-                    : `画布已定稿（共 ${totals.visibleCount} 页），口播稿尚未生成`}
-                </strong>
+        {/* ── Empty CTA Banner (never contradict active slide/script generation) ── */}
+        {totals.ready === 0 && !isGeneratingScripts && !anyRowGenerating && (
+          !isExternalDeck && running ? (
+            <div className="studio-sb-empty-banner" role="status">
+              <div className="studio-sb-empty-banner__copy">
+                <div className="studio-sb-empty-banner__head">
+                  <span className="studio-sb-empty-banner__icon" aria-hidden="true">
+                    <RiLoader4Line size={15} className="spin" />
+                  </span>
+                  <strong>幻灯片仍在生成中（当前已出 {totals.visibleCount} 页）</strong>
+                </div>
+                <p>
+                  待全部页面生成并定稿后，可在此一键通读全篇生成上下咬合的连贯口播稿。
+                </p>
               </div>
-              <p>
-                {isExternalDeck
-                  ? '可先补充背景资料或切换说话风格，核对下方各页画面无误后一键生成上下咬合的全篇口播稿，也可直接点任意一栏手动填写。'
-                  : '生页阶段已自动跳过口播稿，避免边改画面边失效。核对下方各页缩略图无误后，一键通读全篇生成上下咬合的连贯口播稿，也可直接点任意一栏手动填写。'}
-              </p>
             </div>
-            <Button
-              type="primary"
-              icon={<RiSparkling2Line size={14} />}
-              loading={isGeneratingScripts}
-              disabled={running && !isGeneratingScripts}
-              onClick={() => void runDeckGenerate({ mode: 'all', preserveEdited: true })}
-            >
-              一键生成全篇连贯口播稿
-            </Button>
-          </div>
+          ) : (
+            <div className="studio-sb-empty-banner">
+              <div className="studio-sb-empty-banner__copy">
+                <div className="studio-sb-empty-banner__head">
+                  <span className="studio-sb-empty-banner__icon" aria-hidden="true">
+                    <RiSparkling2Line size={15} />
+                  </span>
+                  <strong>
+                    {isExternalDeck
+                      ? `已导入演示文稿（共 ${totals.visibleCount} 页），口播稿尚未生成`
+                      : `画布已定稿（共 ${totals.visibleCount} 页），口播稿尚未生成`}
+                  </strong>
+                </div>
+                <p>
+                  {isExternalDeck
+                    ? '可先补充背景资料或切换说话风格，核对下方各页画面无误后一键生成上下咬合的全篇口播稿，也可直接点任意一栏手动填写。'
+                    : '生页阶段已自动跳过口播稿，避免边改画面边失效。核对下方各页缩略图无误后，一键通读全篇生成上下咬合的连贯口播稿，也可直接点任意一栏手动填写。'}
+                </p>
+              </div>
+              <Button
+                type="primary"
+                className="studio-sb-banner-cta"
+                icon={<RiSparkling2Line size={14} />}
+                loading={isGeneratingScripts}
+                disabled={running && !isGeneratingScripts}
+                onClick={() => void runDeckGenerate({ mode: 'all', preserveEdited: true })}
+              >
+                一键生成全篇连贯口播稿
+              </Button>
+            </div>
+          )
         )}
 
         {/* ── Partial Missing Notice (e.g. after incremental new slides) ── */}
         {totals.ready > 0 && totals.missingCount > 0 && !isGeneratingScripts && !anyRowGenerating && (
           <div className="studio-sb-missing-bar" role="status">
             <span>还有 <strong>{totals.missingCount}</strong> 页尚未生成口播稿，可参照相邻已定稿自动衔接补齐。</span>
-            <Button
-              size="small"
-              type="primary"
-              ghost
+            <button
+              type="button"
+              className="studio-sb-pill-cta"
               disabled={running}
               onClick={() => void runDeckGenerate({ mode: 'missing', preserveEdited: true })}
             >
-              一键补齐缺失页
-            </Button>
+              <RiSparkling2Line size={13} aria-hidden="true" />
+              <span>一键补齐缺失页</span>
+            </button>
           </div>
         )}
 
@@ -1858,22 +1875,25 @@ export const ScriptStoryboardView = memo(
                         {rowError ? `生成失败：${rowError}` : '本页指导卡尚未生成。'}
                       </p>
                       <div className="studio-sb-row-empty__btns">
-                        <Button size="small" onClick={() => startEditGuidance(slide, idx, 'headline')}>
+                        <button
+                          type="button"
+                          className="studio-sb-empty-btn"
+                          onClick={() => startEditGuidance(slide, idx, 'headline')}
+                        >
                           手动填写指导卡
-                        </Button>
+                        </button>
                         {rowError && (
-                          <Button
-                            size="small"
-                            type="primary"
-                            ghost
-                            icon={<RiRefreshLine size={12} />}
+                          <button
+                            type="button"
+                            className="studio-sb-empty-btn studio-sb-empty-btn--ai"
                             disabled={running}
                             onClick={() =>
                               void (onRetrySlide ? onRetrySlide(idx) : runSlideRewrite(idx, 'align'))
                             }
                           >
-                            重试
-                          </Button>
+                            <RiRefreshLine size={12.5} aria-hidden="true" />
+                            <span>重试</span>
+                          </button>
                         )}
                       </div>
                     </div>
@@ -2068,25 +2088,29 @@ export const ScriptStoryboardView = memo(
                           : '本页口播稿尚未生成，可点顶部一键生成全篇，或单独处理本页。'}
                       </p>
                       <div className="studio-sb-row-empty__btns">
-                        <Button
-                          size="small"
+                        <button
+                          type="button"
+                          className="studio-sb-empty-btn"
                           disabled={running}
                           onClick={() => startEditScript(slide, idx)}
                         >
                           手动填写本页口播
-                        </Button>
-                        <Button
-                          size="small"
-                          type="primary"
-                          ghost
-                          icon={rowError ? <RiRefreshLine size={12} /> : <RiSparkling2Line size={12} />}
+                        </button>
+                        <button
+                          type="button"
+                          className="studio-sb-empty-btn studio-sb-empty-btn--ai"
                           disabled={running}
                           onClick={() =>
                             void (rowError && onRetrySlide ? onRetrySlide(idx) : runSlideRewrite(idx, 'align'))
                           }
                         >
-                          {rowError ? '重试生成' : '仅生成此页'}
-                        </Button>
+                          {rowError ? (
+                            <RiRefreshLine size={12.5} aria-hidden="true" />
+                          ) : (
+                            <RiSparkling2Line size={12.5} aria-hidden="true" />
+                          )}
+                          <span>{rowError ? '重试生成' : '仅生成此页'}</span>
+                        </button>
                       </div>
                     </div>
                   );

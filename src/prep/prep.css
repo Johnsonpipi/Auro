@@ -65,26 +65,26 @@
   --font-num: -apple-system, BlinkMacSystemFont, "Inter Variable", "Inter", "Helvetica Neue", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
   --fs-2xs: 11px;
-  --lh-2xs: 15px;
+  --lh-2xs: 16px;
   --fs-xs: 12px;
-  --lh-xs: 16px;
+  --lh-xs: 18px;
   --fs-sm: 13px;
-  --lh-sm: 19px;
+  --lh-sm: 20px;
   --fs-md: 14px;
-  --lh-md: 21px;
-  --fs-lg: 15px;
-  --lh-lg: 22px;
-  --fs-xl: 17px;
-  --lh-xl: 24px;
-  --fs-2xl: 22px;
-  --lh-2xl: 30px;
+  --lh-md: 20px;
+  --fs-lg: 16px;
+  --lh-lg: 24px;
+  --fs-xl: 18px;
+  --lh-xl: 26px;
+  --fs-2xl: 24px;
+  --lh-2xl: 32px;
   --fw-regular: 400;
   --fw-medium: 500;
   --fw-semibold: 600;
 
   font-family: var(--font-sans);
-  font-size: var(--fs-md);
-  line-height: var(--lh-md);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
   font-weight: var(--fw-regular);
   letter-spacing: 0;
   color: var(--text-primary);
@@ -1790,6 +1790,31 @@ kbd {
   height: 6px;
   margin: 4px 0 0;
   border-radius: var(--radius-full);
+}
+.prep-wait__notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-container-low);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.prep-wait__notice.is-emphasis {
+  border-color: color-mix(in srgb, #d97706 32%, var(--border));
+  background: color-mix(in srgb, #d97706 6%, var(--surface));
+  color: var(--text-primary);
+}
+.prep-wait__notice-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: #d97706;
 }
 .prep-wait__foot {
   display: flex;
@@ -4905,7 +4930,7 @@ kbd {
 .live-answer-card__lead {
   padding: 10px 12px;
   border-radius: var(--radius-lg);
-  border-left: 3px solid var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border-subtle, #e4e4e7));
   background: #ffffff;
   box-shadow: var(--shadow-xs);
 }

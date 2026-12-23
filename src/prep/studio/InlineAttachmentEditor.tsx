@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -244,7 +245,7 @@ function selectTokenInEditor(el: HTMLElement, token: string): boolean {
   return false;
 }
 
-export const InlineAttachmentEditor = forwardRef<
+export const InlineAttachmentEditor = memo(forwardRef<
   InlineAttachmentEditorHandle,
   InlineAttachmentEditorProps
 >(function InlineAttachmentEditor(
@@ -596,4 +597,4 @@ export const InlineAttachmentEditor = forwardRef<
       onPaste={handlePasteInternal}
     />
   );
-});
+}));

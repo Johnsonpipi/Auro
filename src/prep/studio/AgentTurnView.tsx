@@ -56,21 +56,33 @@ function pad2(n: number): string {
   return String(Math.max(1, n)).padStart(2, '0');
 }
 
-function firstReadableLine(text: string): string {
-  const lines = text
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const first = lines[0] ?? '';
-  return first.replace(/^#+\s*/, '');
+export function firstReadableLine(text: string): string {
+  if (!text) return '';
+  let start = 0;
+  const len = text.length;
+  while (start < len) {
+    const nl = text.indexOf('\n', start);
+    const raw = nl === -1 ? text.slice(start) : text.slice(start, nl);
+    const trimmed = raw.trim();
+    if (trimmed) return trimmed.replace(/^#+\s*/, '');
+    if (nl === -1) break;
+    start = nl + 1;
+  }
+  return '';
 }
 
-function latestReadableLine(text: string): string {
-  const lines = text
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  return (lines[lines.length - 1] ?? '').replace(/^#+\s*/, '');
+export function latestReadableLine(text: string): string {
+  if (!text) return '';
+  let end = text.length;
+  while (end > 0) {
+    const nl = text.lastIndexOf('\n', end - 1);
+    const raw = nl === -1 ? text.slice(0, end) : text.slice(nl + 1, end);
+    const trimmed = raw.trim();
+    if (trimmed) return trimmed.replace(/^#+\s*/, '');
+    if (nl === -1) break;
+    end = nl;
+  }
+  return '';
 }
 
 function renderSemanticToolIcon(key: StudioToolIconKey, size = 13): ReactNode {
@@ -263,10 +275,14 @@ const ThinkingFeedRow = memo(function ThinkingFeedRow({
 }) {
   const isLive = Boolean(liveTurn && !step.done);
   const [open, setOpen] = useState(false);
-  const trimmed = step.text.trim();
-  if (!trimmed) return null;
+  const hasText = useMemo(() => /\S/.test(step.text), [step.text]);
+  const preview = useMemo(
+    () => (hasText ? (isLive ? latestReadableLine(step.text) : firstReadableLine(step.text)) : ''),
+    [hasText, isLive, step.text],
+  );
+  const drawerText = useMemo(() => (open ? step.text.trim() : ''), [open, step.text]);
+  if (!hasText) return null;
 
-  const preview = isLive ? latestReadableLine(trimmed) : firstReadableLine(trimmed);
   const hasLiveStart = isLive && typeof step.startedAt === 'number';
   const finishedMs =
     !isLive &&
@@ -308,7 +324,7 @@ const ThinkingFeedRow = memo(function ThinkingFeedRow({
 
       {open && (
         <div className="studio-rt-drawer studio-rt-drawer--thought">
-          {trimmed}
+          {drawerText}
         </div>
       )}
     </div>
@@ -628,7 +644,7 @@ const ToolFeedRow = memo(function ToolFeedRow({
   );
 });
 
-function InterjectionBubble({
+const InterjectionBubble = memo(function InterjectionBubble({
   step,
   liveTurn,
 }: {
@@ -648,9 +664,9 @@ function InterjectionBubble({
       </div>
     </div>
   );
-}
+});
 
-function SettledAskRow({ step }: { step: StudioAskStep }) {
+const SettledAskRow = memo(function SettledAskRow({ step }: { step: StudioAskStep }) {
   const summary = step.skipped
     ? '已跳过确认 · 由 AI 自行判断'
     : step.answered
@@ -667,7 +683,7 @@ function SettledAskRow({ step }: { step: StudioAskStep }) {
       </span>
     </div>
   );
-}
+});
 
 export const ClarifyHotkeyContext = createContext<boolean>(true);
 
@@ -688,7 +704,7 @@ function hasBlockingOverlayOpen(): boolean {
   return false;
 }
 
-function ClarifyCard({
+const ClarifyCard = memo(function ClarifyCard({
   step,
   disabled,
   active = true,
@@ -839,7 +855,7 @@ function ClarifyCard({
       </div>
     </div>
   );
-}
+});
 
 function RunFailure({
   errorText,
@@ -964,12 +980,19 @@ export const AgentTurnView = memo(function AgentTurnView({
     () =>
       traceSteps.filter((s) => {
         if (s.kind === 'tool' && s.toolName === 'update_todos') return false;
-        if ((s.kind === 'thinking' || s.kind === 'text' || s.kind === 'interjection') && !s.text.trim()) {
+        if ((s.kind === 'thinking' || s.kind === 'text' || s.kind === 'interjection') && !/\S/.test(s.text)) {
           return false;
         }
         return true;
       }),
     [traceSteps],
+  );
+
+  const activeAskId = activeAskStep?.id ?? null;
+  const handleActiveAskAnswer = useCallback(
+    (ans: string, skipped?: boolean) =>
+      activeAskId ? onAnswerAsk(activeAskId, ans, skipped) : undefined,
+    [activeAskId, onAnswerAsk],
   );
 
   const actionSummary = useMemo(
@@ -990,6 +1013,20 @@ export const AgentTurnView = memo(function AgentTurnView({
   const wasLiveRef = useRef(live);
   const feedScrollRef = useRef<HTMLDivElement>(null);
   const feedStickToBottomRef = useRef(true);
+  const feedProgrammaticScrollRef = useRef(false);
+  const feedScrollGenRef = useRef(0);
+  const feedScrollRafRef = useRef<number | null>(null);
+  const feedProgrammaticClearRafRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (feedScrollRafRef.current !== null) cancelAnimationFrame(feedScrollRafRef.current);
+      if (feedProgrammaticClearRafRef.current !== null) {
+        cancelAnimationFrame(feedProgrammaticClearRafRef.current);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (live && !wasLiveRef.current) {
@@ -1014,12 +1051,31 @@ export const AgentTurnView = memo(function AgentTurnView({
     return tail.id;
   }, [visibleFeedSteps]);
 
-  // Keep live chronological feed scrolled to the latest activity ONLY while pinned at bottom
+  // Keep live chronological feed scrolled to the latest activity ONLY while pinned at bottom (batched via rAF)
   useEffect(() => {
     if (!live || disclosure !== 'detail' || !feedStickToBottomRef.current) return;
-    const el = feedScrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [live, disclosure, visibleFeedSteps.length, lastFeedStepSig, streamingTailNote?.text]);
+    if (feedScrollRafRef.current !== null) cancelAnimationFrame(feedScrollRafRef.current);
+    feedScrollRafRef.current = requestAnimationFrame(() => {
+      feedScrollRafRef.current = null;
+      if (!feedStickToBottomRef.current) return;
+      const el = feedScrollRef.current;
+      if (!el) return;
+      const target = el.scrollHeight - el.clientHeight;
+      if (target - el.scrollTop <= 1) return;
+      const gen = ++feedScrollGenRef.current;
+      feedProgrammaticScrollRef.current = true;
+      el.scrollTop = target;
+      if (feedProgrammaticClearRafRef.current !== null) {
+        cancelAnimationFrame(feedProgrammaticClearRafRef.current);
+      }
+      feedProgrammaticClearRafRef.current = requestAnimationFrame(() => {
+        feedProgrammaticClearRafRef.current = null;
+        if (feedScrollGenRef.current === gen) {
+          feedProgrammaticScrollRef.current = false;
+        }
+      });
+    });
+  }, [live, disclosure, visibleFeedSteps.length, lastFeedStepSig, streamingTailNote?.text.length]);
 
   const startedAtMs = useMemo(() => {
     if (typeof message.startedAt === 'number') return message.startedAt;
@@ -1107,7 +1163,7 @@ export const AgentTurnView = memo(function AgentTurnView({
     live &&
     rawSteps.length === 0 &&
     todos.length === 0 &&
-    !message.text.trim()
+    !/\S/.test(message.text)
   ) {
     return (
       <div className="studio-run-boot" role="status" aria-live="polite">
@@ -1274,7 +1330,19 @@ export const AgentTurnView = memo(function AgentTurnView({
                     <div
                       ref={feedScrollRef}
                       className={`studio-rt__feed ${visibleFeedSteps.length > 6 ? 'is-scrollable' : ''}`}
+                      onWheel={(e) => {
+                        if (e.deltaY < 0 && e.currentTarget.scrollHeight - e.currentTarget.clientHeight > 2) {
+                          feedStickToBottomRef.current = false;
+                          feedScrollGenRef.current += 1;
+                          feedProgrammaticScrollRef.current = false;
+                          if (feedScrollRafRef.current !== null) {
+                            cancelAnimationFrame(feedScrollRafRef.current);
+                            feedScrollRafRef.current = null;
+                          }
+                        }
+                      }}
                       onScroll={(e) => {
+                        if (feedProgrammaticScrollRef.current) return;
                         const el = e.currentTarget;
                         feedStickToBottomRef.current =
                           el.scrollHeight - el.scrollTop - el.clientHeight < 32;
@@ -1287,19 +1355,25 @@ export const AgentTurnView = memo(function AgentTurnView({
                               <ThinkingFeedRow key={step.id} step={step} liveTurn={live} />
                             );
                           case 'tool': {
-                            const recovered =
+                            let recovered = false;
+                            if (
                               step.status === 'error' &&
                               typeof step.slideIndex === 'number' &&
-                              (step.toolName === 'edit_slide' || step.toolName === 'write_slide') &&
-                              visibleFeedSteps
-                                .slice(stepIdx + 1)
-                                .some(
-                                  (later) =>
-                                    later.kind === 'tool' &&
-                                    later.status === 'done' &&
-                                    later.slideIndex === step.slideIndex &&
-                                    (later.toolName === 'edit_slide' || later.toolName === 'write_slide'),
-                                );
+                              (step.toolName === 'edit_slide' || step.toolName === 'write_slide')
+                            ) {
+                              for (let j = stepIdx + 1; j < visibleFeedSteps.length; j += 1) {
+                                const later = visibleFeedSteps[j];
+                                if (
+                                  later.kind === 'tool' &&
+                                  later.status === 'done' &&
+                                  later.slideIndex === step.slideIndex &&
+                                  (later.toolName === 'edit_slide' || later.toolName === 'write_slide')
+                                ) {
+                                  recovered = true;
+                                  break;
+                                }
+                              }
+                            }
                             return (
                               <ToolFeedRow
                                 key={step.id}
@@ -1399,7 +1473,7 @@ export const AgentTurnView = memo(function AgentTurnView({
         <ClarifyCard
           step={activeAskStep}
           disabled={running}
-          onAnswer={(ans, skipped) => onAnswerAsk(activeAskStep.id, ans, skipped)}
+          onAnswer={handleActiveAskAnswer}
         />
       )}
 

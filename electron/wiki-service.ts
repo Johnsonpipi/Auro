@@ -8,6 +8,7 @@ import type {
   CommitMeetingMemoriesInput,
   WikiAgentAccessInfo,
   WikiChatAttachment,
+  WikiChatCliSession,
   WikiChatMessage,
   WikiChatModelSelection,
   WikiChatScope,
@@ -34,6 +35,7 @@ import {
   inspectWikiChatAttachments,
   runWikiChatTurn,
   type WikiChatTurnRunner,
+  type WikiCliTurnRunner,
 } from './wiki-chat-agent';
 import {
   answerProjectChat,
@@ -127,6 +129,7 @@ export class WikiService extends EventEmitter {
     private readonly llmCaller?: WikiLlmCaller,
     private readonly chatTurnRunner?: WikiChatTurnRunner,
     private readonly removeWikiFn: (id: string) => Promise<void> = removeWiki,
+    private readonly cliTurnRunner?: WikiCliTurnRunner,
   ) {
     super();
   }
@@ -866,7 +869,7 @@ export class WikiService extends EventEmitter {
           items: cleanItems,
           ...(payload.note?.trim() ? { note: payload.note.trim() } : {}),
           ...(payload.deckName ? { deckName: payload.deckName } : {}),
-          hits: 1,
+          hits: 0,
           createdAt: now,
           updatedAt: now,
         };
@@ -1070,6 +1073,7 @@ export class WikiService extends EventEmitter {
         : '请结合我附加的文件与本项目资料进行分析。');
     const scope: WikiChatScope = params.scope && typeof params.scope === 'object' ? params.scope : {};
     const strictGrounding = params.strictGrounding !== false;
+    const webSearch = Boolean(params.webSearch) && !strictGrounding;
     const normalizedModelSelection =
       params.modelSelection !== undefined
         ? normalizeWikiChatModelSelection(params.modelSelection)
@@ -1084,17 +1088,6 @@ export class WikiService extends EventEmitter {
     };
     this.chatTurns.set(id, turn);
 
-    // Throttle live `wiki-chat-turn` snapshots (~50ms) so fast SSE token streams never saturate IPC.
-    let lastEmitAt = 0;
-    let pendingSnap: WikiChatMessage | null = null;
-    let flushTimer: NodeJS.Timeout | null = null;
-    const clearFlushTimer = () => {
-      if (flushTimer) {
-        clearTimeout(flushTimer);
-        flushTimer = null;
-      }
-      pendingSnap = null;
-    };
     const isStillCurrent = () => !turn.superseded && this.chatTurns.get(id) === turn && !this.deletedIds.has(id);
 
     try {
@@ -1122,9 +1115,11 @@ export class WikiService extends EventEmitter {
 
         let workingMessages = [...targetSession.messages];
         let skipAppendUserMsg = false;
+        let truncated = false;
         if (typeof params.truncateFromMessageId === 'string' && params.truncateFromMessageId) {
           const truncIdx = workingMessages.findIndex((m) => m.id === params.truncateFromMessageId);
           if (truncIdx >= 0) {
+            truncated = true;
             const truncatedTarget = workingMessages[truncIdx];
             workingMessages = workingMessages.slice(0, truncIdx);
             if (
@@ -1137,6 +1132,11 @@ export class WikiService extends EventEmitter {
             }
           }
         }
+        if (truncated) {
+          // Branching/editing history must start a fresh CLI thread so the backend never recalls deleted turns.
+          delete targetSession.cliSession;
+        }
+        const existingCliSession = targetSession.cliSession;
 
         const historyForModel = skipAppendUserMsg ? workingMessages.slice(0, -1) : [...workingMessages];
         const nowIso = new Date().toISOString();
@@ -1193,6 +1193,7 @@ export class WikiService extends EventEmitter {
           historyForModel,
           skipAppendUserMsg,
           lastUserAttachments: workingMessages[workingMessages.length - 1]?.attachments ?? [],
+          existingCliSession,
         };
       });
 
@@ -1207,34 +1208,23 @@ export class WikiService extends EventEmitter {
         historyForModel,
         skipAppendUserMsg,
         lastUserAttachments,
+        existingCliSession,
       } = prepared;
 
       this.syncChatStoreToActiveWiki(id, savedBeforeTurn, wiki);
       this.changed();
 
+      // `runWikiChatTurn` already frame-paces high-frequency text/thinking deltas (~24ms leading+trailing)
+      // while flushing structural transitions (start, tool start/done, thinking done) immediately.
+      // Forward directly without a secondary blunt timer that would delay or swallow structural events.
       const pushLiveTurn = (snap: WikiChatMessage) => {
         if (!isStillCurrent()) return;
-        const now = Date.now();
-        if (lastEmitAt === 0 || now - lastEmitAt >= 50) {
-          clearFlushTimer();
-          lastEmitAt = now;
-          this.emitChatTurn({ wikiId: id, sessionId: targetSessionId, message: snap });
-        } else {
-          pendingSnap = snap;
-          if (!flushTimer) {
-            flushTimer = setTimeout(() => {
-              flushTimer = null;
-              if (!pendingSnap || !isStillCurrent()) return;
-              const toSend = pendingSnap;
-              pendingSnap = null;
-              lastEmitAt = Date.now();
-              this.emitChatTurn({ wikiId: id, sessionId: targetSessionId, message: toSend });
-            }, Math.max(10, 50 - (now - lastEmitAt)));
-          }
-        }
+        this.emitChatTurn({ wikiId: id, sessionId: targetSessionId, message: snap });
       };
 
       let assistantMsg: WikiChatMessage;
+      let nextCliSession: WikiChatCliSession | undefined = existingCliSession;
+      let cliSessionChanged = false;
 
       if (this.llmCaller && !this.chatTurnRunner) {
         // Legacy test seam: preserve `answerProjectChat` behavior when only a mock `WikiLlmCaller` is injected.
@@ -1289,15 +1279,21 @@ export class WikiService extends EventEmitter {
           userPrompt: effectivePrompt,
           scope,
           strictGrounding,
+          ...(webSearch ? { webSearch: true } : {}),
           modelSelection: effectiveModelSelection,
           attachments: effectiveAttachments,
+          cliSession: existingCliSession,
+          onCliSessionChange: (next) => {
+            nextCliSession = next;
+            cliSessionChanged = true;
+          },
           signal: turn.ctrl.signal,
           onUpdate: pushLiveTurn,
           turnRunner: this.chatTurnRunner,
+          cliTurnRunner: this.cliTurnRunner,
         });
       }
 
-      clearFlushTimer();
       // If a newer turn, clearChat, session switch/delete, or wiki delete superseded this turn,
       // exit silently without clobbering disk state or clearing the newer turn's live UI.
       if (!isStillCurrent()) {
@@ -1314,6 +1310,10 @@ export class WikiService extends EventEmitter {
         // Merge assistantMsg onto freshly read messages so concurrent `savedToQa` flags are preserved.
         latestSession.messages = [...latestSession.messages, assistantMsg];
         latestSession.updatedAt = new Date().toISOString();
+        if (cliSessionChanged) {
+          if (nextCliSession) latestSession.cliSession = nextCliSession;
+          else delete latestSession.cliSession;
+        }
         return saveWikiChatStore(id, latestStore);
       });
 
@@ -1331,13 +1331,11 @@ export class WikiService extends EventEmitter {
       this.changed();
       return synced;
     } catch (err) {
-      clearFlushTimer();
       if (isStillCurrent() && turn.sessionId) {
         this.emitChatTurn({ wikiId: id, sessionId: turn.sessionId, message: null });
       }
       throw err;
     } finally {
-      clearFlushTimer();
       if (this.chatTurns.get(id) === turn) {
         this.chatTurns.delete(id);
       }
@@ -1538,6 +1536,7 @@ export class WikiService extends EventEmitter {
         active.messages = [];
         active.title = '新对话';
         active.updatedAt = new Date().toISOString();
+        delete active.cliSession;
       }
       const saved = await saveWikiChatStore(id, store);
       if (this.deletedIds.has(id)) return null;
@@ -1628,7 +1627,7 @@ export class WikiService extends EventEmitter {
         .slice(0, 12)
         .map(
           (q) =>
-            `- [${q.badge}] ${q.question}（实战 ${q.hits} 次）｜开口：${q.lead}｜要点：${q.items.join('；')}${q.note ? `｜提醒：${q.note}` : ''}`,
+            `- [${q.badge}] ${q.question}（${q.hits > 0 ? `实战 ${q.hits} 次` : '待实战'}）｜开口：${q.lead}｜要点：${q.items.join('；')}${q.note ? `｜提醒：${q.note}` : ''}`,
         )
         .join('\n');
       parts.push(`### 历次现场答辩沉淀真题（请优先吸收并结合当前 PPT 页码映射）\n${qaSummary}`);

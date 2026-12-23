@@ -8,8 +8,12 @@ import { createOpenAiStreamAccumulator } from './llm-agent';
 import type { WikiChatTurnPayload, WikiConflictItem, WikiRawSource } from './types';
 import {
   inspectWikiChatAttachments,
+  isStaleCliSessionError,
   parseAndValidateWikiCitations,
+  stripWikiCitationTokens,
   type WikiChatTurnRunner,
+  type WikiCliTurnExecutionInput,
+  type WikiCliTurnRunner,
 } from './wiki-chat-agent';
 import type { WikiLlmCaller } from './wiki-compiler';
 import { WikiService } from './wiki-service';
@@ -170,12 +174,19 @@ test('Streaming Wiki Chat emits retrieval/thinking/tool steps, validates inline 
       .join('\n');
 
     if (roundCount === 1) {
-      assert.equal(tools.length, 2);
-      options.onThinkingDelta?.('先核查项目产品架构页面与未裁决冲突…');
+      assert.equal(tools.length, 3);
+      assert.deepEqual(
+        tools.map((t) => t.name),
+        ['search_wiki', 'read_wiki_page', 'read_raw_source'],
+      );
+      options.onThinkingDelta?.('先主动检索再核查项目产品架构页面与未裁决冲突…');
       return {
         text: '',
-        thinking: '先核查项目产品架构页面与未裁决冲突…',
-        toolCalls: [{ id: 'tc-1', name: 'read_wiki_page', args: { slug: 'product-and-tech' } }],
+        thinking: '先主动检索再核查项目产品架构页面与未裁决冲突…',
+        toolCalls: [
+          { id: 'tc-0', name: 'search_wiki', args: { query: '云舟平台 部署' } },
+          { id: 'tc-1', name: 'read_wiki_page', args: { slug: 'product-and-tech' } },
+        ],
         usage: { inputTokens: 800, outputTokens: 60, totalTokens: 860, cachedInputTokens: 500 },
       };
     }
@@ -228,9 +239,9 @@ test('Streaming Wiki Chat emits retrieval/thinking/tool steps, validates inline 
   assert.match(capturedMessagesText, /cf-99887766/);
   assert.equal(roundCount, 2);
 
-  // First live event has retrieval step, final event clears active turn atomically (`message: null`)
+  // Architecture B: no forced pre-retrieval step before the model runs; final event clears active turn atomically (`message: null`)
   assert.ok(turnEvents.length >= 2);
-  assert.equal(turnEvents[0].message?.steps?.[0].kind, 'retrieval');
+  assert.equal(turnEvents[0].message?.steps, undefined);
   assert.equal(turnEvents[turnEvents.length - 1].message, null);
 
   assert.equal(res.chatMessages?.length, 2);
@@ -240,14 +251,18 @@ test('Streaming Wiki Chat emits retrieval/thinking/tool steps, validates inline 
   assert.equal(reply.modelLabel, 'gemini-2.5-pro');
   assert.equal(reply.thinkingEffort, 'medium');
   assert.match(reply.thinking ?? '', /核查项目产品架构/);
+  assert.ok(reply.steps?.some((s) => s.kind === 'tool' && s.name === 'search_wiki' && s.status === 'done'));
   assert.ok(reply.steps?.some((s) => s.kind === 'tool' && s.name === 'read_wiki_page' && s.status === 'done'));
   assert.equal(reply.usage?.totalTokens, 2200);
   assert.equal(reply.usage?.cachedInputTokens, 1400);
 
-  // Validated citations keep product-and-tech + cf-99887766 and reject fake-slug
+  // Validated citations keep product-and-tech + cf-99887766 and reject fake-slug,
+  // while raw inline `[脉络:...]` / `[冲突:...]` tokens are stripped cleanly from prose for reading & copying.
   assert.ok(reply.citations?.some((c) => c.kind === 'page' && c.slug === 'product-and-tech'));
   assert.ok(reply.citations?.some((c) => c.kind === 'conflict' && c.conflictId === 'cf-99887766'));
   assert.ok(!reply.citations?.some((c) => c.slug === ('fake-slug' as never)));
+  assert.doesNotMatch(reply.text, /\[(?:脉络|资料|真题|冲突):/);
+  assert.match(reply.text, /系统采用纯内网容器化部署，同时需注意交付周期存在待裁决口径冲突；/);
 
   // Verify strictGrounding=false switches system prompt mode + regenerate via truncateFromMessageId avoids duplicate user bubble
   roundCount = 0;
@@ -385,6 +400,19 @@ test('parseAndValidateWikiCitations handles qaId, sourceId, slug, and conflictId
   assert.equal(cites[0].qaId, qaId);
   assert.equal(cites[1].kind, 'page');
   assert.equal(cites[1].slug, 'stance-and-redlines');
+
+  // Also verify backtick-wrapped and indented inline tokens are cleanly stripped without breaking Markdown indentation
+  const messy = [
+    '- **高管关注点**：避免被供应商绑定 `[脉络:objections-and-comp]` `[资料:raw-99cce73b]`。',
+    '  - **按工种计费**：规避全员普及成本飙升 `[脉络:stance-and-redlines]` [资料:raw-99cce73b] 。',
+  ].join('\n');
+  assert.equal(
+    stripWikiCitationTokens(messy),
+    [
+      '- **高管关注点**：避免被供应商绑定。',
+      '  - **按工种计费**：规避全员普及成本飙升。',
+    ].join('\n'),
+  );
 });
 
 test('Superseded turns (new turn / clearChat / deleteChatSession) never overwrite newer state or unrelated sessions', async () => {
@@ -722,4 +750,226 @@ rl.on('line', async (line) => {
     if (prevAgyBin === undefined) delete process.env.AGY_BIN;
     else process.env.AGY_BIN = prevAgyBin;
   }
+});
+
+test('Architecture B pure follow-up turn skips forced retrieval and produces zero spurious citations', async () => {
+  const seenPrompts: string[] = [];
+  const runner: WikiChatTurnRunner = async (_sys, messages, _tools, options) => {
+    const lastMsg = messages[messages.length - 1];
+    seenPrompts.push(lastMsg.role === 'user' ? lastMsg.text : '');
+    const replyText =
+      seenPrompts.length === 1
+        ? '本方案采用三层解耦架构，支持离线私有部署。'
+        : '精简版：三层解耦，纯离线私有部署。';
+    options.onTextDelta?.(replyText);
+    return { text: replyText, thinking: '', toolCalls: [] };
+  };
+
+  const svc = new WikiService(undefined, runner);
+  const wiki = await svc.create({ name: '架构B上下文测试' });
+  await svc.updatePage(wiki.id, 'product-and-tech', '# 产品架构\n- 三层解耦，支持纯离线私有化。');
+
+  await svc.chat({ wikiId: wiki.id, prompt: '介绍一下产品架构' });
+  const followUp = await svc.chat({ wikiId: wiki.id, prompt: '精简成一句话' });
+
+  const reply2 = followUp!.chatMessages![3];
+  assert.equal(reply2.text, '精简版：三层解耦，纯离线私有部署。');
+  // Follow-up user prompt is sent cleanly without pre-dumped BM25 excerpts or forced retrieval steps.
+  assert.equal(seenPrompts[1], '精简成一句话');
+  assert.ok(!reply2.steps?.some((s) => s.kind === 'retrieval'));
+  assert.equal(reply2.citations, undefined);
+});
+
+test('CLI engines persist and resume native multi-turn sessions, inject wiki delta notices, recover from stale sessions, and invalidate on branch/reset', async () => {
+  const calls: WikiCliTurnExecutionInput[] = [];
+  let failNextResumeWithStale = false;
+  let seq = 0;
+
+  const mockCliRunner: WikiCliTurnRunner = async (input) => {
+    calls.push(input);
+    if (input.resumeSessionId && failNextResumeWithStale) {
+      failNextResumeWithStale = false;
+      throw new Error('Session not found: expired cli cache');
+    }
+    const sid = input.resumeSessionId || `cli-sess-${++seq}`;
+    const reply = `CLI回复#${calls.length} (${sid})`;
+    input.onTextDelta(reply);
+    return { text: reply, sessionId: sid };
+  };
+
+  const svc = new WikiService(undefined, undefined, undefined, mockCliRunner);
+  const wiki = await svc.create({ name: 'CLI多轮会话测试' });
+  await svc.updatePage(wiki.id, 'product-and-tech', '# 产品与技术架构\n- DataOS 支持多源异构接入。');
+
+  const sel = { engine: 'antigravity-cli' as const, model: 'gemini-2.5-pro' };
+
+  // Turn 1: Cold start -> persistSession=true, no resumeSessionId, includes staticPrefix directory map
+  await svc.chat({ wikiId: wiki.id, prompt: '介绍一下 DataOS', modelSelection: sel });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].persistSession, true);
+  assert.equal(calls[0].resumeSessionId, undefined);
+  assert.match(calls[0].prompt, /当前项目空间/);
+  assert.ok(calls[0].toolNames.includes('search_wiki'));
+
+  const storeAfter1 = await loadWikiChatStore(wiki.id);
+  assert.equal(storeAfter1.sessions[0].cliSession?.sessionId, 'cli-sess-1');
+
+  // Turn 2: Warm resume -> reuses cli-sess-1 and sends ONLY the follow-up message (no redundant staticPrefix)
+  await svc.chat({ wikiId: wiki.id, prompt: '展开说说第二点', modelSelection: sel });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].resumeSessionId, 'cli-sess-1');
+  assert.equal(calls[1].prompt, '展开说说第二点');
+  assert.doesNotMatch(calls[1].prompt, /此前对话脉络/);
+
+  // Turn 3: Mid-session wiki update -> STILL resumes cli-sess-1 and prepends incremental wiki update notice
+  await new Promise((r) => setTimeout(r, 15));
+  await svc.updatePage(wiki.id, 'facts-and-metrics', '# 核心数据\n- 交付周期 4 周。');
+  await svc.chat({ wikiId: wiki.id, prompt: '那交付周期是多久？', modelSelection: sel });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].resumeSessionId, 'cli-sess-1');
+  assert.match(calls[2].prompt, /项目知识库增量更新提示/);
+  assert.match(calls[2].prompt, /那交付周期是多久/);
+
+  // Turn 4: Stale CLI session error -> auto-falls back to fresh cold start with hydrated history
+  failNextResumeWithStale = true;
+  await svc.chat({ wikiId: wiki.id, prompt: '改成高管口吻', modelSelection: sel });
+  assert.equal(calls.length, 5); // call 4 tried resume & failed, call 5 fell back cleanly
+  assert.equal(calls[3].resumeSessionId, 'cli-sess-1');
+  assert.equal(calls[4].resumeSessionId, undefined);
+  assert.match(calls[4].prompt, /此前对话脉络/);
+  const storeAfter4 = await loadWikiChatStore(wiki.id);
+  assert.equal(storeAfter4.sessions[0].cliSession?.sessionId, 'cli-sess-2');
+
+  // Turn 5: Regenerate / branch via truncateFromMessageId -> invalidates cliSession and starts fresh
+  const lastAssistantId = storeAfter4.sessions[0].messages[storeAfter4.sessions[0].messages.length - 1].id;
+  await svc.chat({
+    wikiId: wiki.id,
+    prompt: '改成高管口吻',
+    modelSelection: sel,
+    truncateFromMessageId: lastAssistantId,
+  });
+  assert.equal(calls.length, 6);
+  assert.equal(calls[5].resumeSessionId, undefined);
+
+  // clearChat clears persisted cliSession
+  await svc.clearChat(wiki.id);
+  const storeAfterClear = await loadWikiChatStore(wiki.id);
+  assert.equal(storeAfterClear.sessions[0].cliSession, undefined);
+});
+
+test('P2-3: CLI resume fallback honors structured isResumeError even with localized Chinese error messages', async () => {
+  const localizedErr = Object.assign(new Error('无法恢复历史会话：服务端上下文已清理'), { isResumeError: true });
+  assert.equal(isStaleCliSessionError(localizedErr), true);
+  assert.equal(isStaleCliSessionError(new Error('网络超时')), false);
+
+  const calls: WikiCliTurnExecutionInput[] = [];
+  let seq = 0;
+  const mockCliRunner: WikiCliTurnRunner = async (input) => {
+    calls.push(input);
+    if (input.resumeSessionId === 'cli-cn-1') {
+      throw Object.assign(new Error('会话恢复失败：上游未找到对应历史'), { isResumeError: true });
+    }
+    const sid = input.resumeSessionId || `cli-cn-${++seq}`;
+    const reply = `中文恢复容错回复#${calls.length} (${sid})`;
+    input.onTextDelta(reply);
+    return { text: reply, sessionId: sid };
+  };
+
+  const svc = new WikiService(undefined, undefined, undefined, mockCliRunner);
+  const wiki = await svc.create({ name: '中文恢复错误测试' });
+  const sel = { engine: 'antigravity-cli' as const, model: 'neon-medium' };
+
+  await svc.chat({ wikiId: wiki.id, prompt: '第一轮问题', modelSelection: sel });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].resumeSessionId, undefined);
+
+  // Turn 2: fails resume with Chinese message + isResumeError=true -> falls back cleanly to cold start cli-cn-2
+  const afterTurn2 = await svc.chat({ wikiId: wiki.id, prompt: '第二轮追问', modelSelection: sel });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].resumeSessionId, 'cli-cn-1');
+  assert.equal(calls[2].resumeSessionId, undefined);
+  assert.match(calls[2].prompt, /此前对话脉络/);
+  const storeAfter2 = await loadWikiChatStore(wiki.id);
+  assert.equal(storeAfter2.sessions[0].cliSession?.sessionId, 'cli-cn-2');
+  assert.match(afterTurn2!.chatMessages![3].text, /cli-cn-2/);
+
+  // Turn 3: resumes the newly persisted cli-cn-2 cleanly without failing again
+  await svc.chat({ wikiId: wiki.id, prompt: '第三轮追问', modelSelection: sel });
+  assert.equal(calls.length, 4);
+  assert.equal(calls[3].resumeSessionId, 'cli-cn-2');
+});
+
+test('P2-4: search_wiki strictly separates wiki and conflict kinds in tool output and citations', async () => {
+  const toolOutputs: Array<Record<string, unknown>> = [];
+  let turn = 0;
+  const runner: WikiChatTurnRunner = async (_sys, messages, _tools, options) => {
+    turn += 1;
+    // Turn 1: request ONLY conflict kind
+    if (turn === 1) {
+      return {
+        text: '',
+        thinking: '',
+        toolCalls: [{ id: 'c1', name: 'search_wiki', args: { query: '并发指标', kinds: ['conflict'] } }],
+      };
+    }
+    if (turn === 2) {
+      const toolMsg = messages[messages.length - 1];
+      if (toolMsg.role === 'tool' && toolMsg.results[0]) {
+        toolOutputs.push(toolMsg.results[0].output as Record<string, unknown>);
+      }
+      const reply = '冲突核查完毕。';
+      options.onTextDelta?.(reply);
+      return { text: reply, thinking: '', toolCalls: [] };
+    }
+    // Turn 3 (second chat): request ONLY wiki kind
+    if (turn === 3) {
+      return {
+        text: '',
+        thinking: '',
+        toolCalls: [{ id: 'c2', name: 'search_wiki', args: { query: '并发指标', kinds: ['wiki'] } }],
+      };
+    }
+    const toolMsg = messages[messages.length - 1];
+    if (toolMsg.role === 'tool' && toolMsg.results[0]) {
+      toolOutputs.push(toolMsg.results[0].output as Record<string, unknown>);
+    }
+    const reply = '脉络核查完毕。';
+    options.onTextDelta?.(reply);
+    return { text: reply, thinking: '', toolCalls: [] };
+  };
+
+  const svc = new WikiService(undefined, runner);
+  const wiki = await svc.create({ name: '检索类型隔离测试' });
+  await svc.updatePage(wiki.id, 'facts-and-metrics', '# 核心数据\n- 并发指标实测 5000 QPS。');
+  const loaded = (await loadWiki(wiki.id))!;
+  const conflict: WikiConflictItem = {
+    id: 'conf-qps-1',
+    pageSlug: 'facts-and-metrics',
+    topic: '并发指标口径差异',
+    existingSource: '旧版白皮书',
+    existingClaim: '并发指标为 3000 QPS',
+    incomingSource: '2026 压测报告',
+    incomingClaim: '并发指标提升至 5000 QPS',
+    createdAt: new Date().toISOString(),
+  };
+  loaded.conflicts = [conflict];
+  await saveWikiDetail(loaded);
+
+  // Chat 1: kinds=['conflict'] -> MUST return conflicts ONLY and zero wiki pages or page citations
+  const res1 = await svc.chat({ wikiId: wiki.id, prompt: '只看并发指标冲突' });
+  assert.equal(toolOutputs.length, 1);
+  assert.deepEqual(toolOutputs[0].pages, []);
+  assert.equal((toolOutputs[0].conflicts as unknown[]).length, 1);
+  const reply1 = res1!.chatMessages![1];
+  assert.ok((reply1.citations ?? []).length > 0);
+  assert.ok((reply1.citations ?? []).every((c) => c.kind === 'conflict'));
+
+  // Chat 2: kinds=['wiki'] -> MUST return wiki pages ONLY and zero conflicts or conflict citations
+  const res2 = await svc.chat({ wikiId: wiki.id, prompt: '只看并发指标脉络' });
+  assert.equal(toolOutputs.length, 2);
+  assert.equal((toolOutputs[1].pages as unknown[]).length, 1);
+  assert.deepEqual(toolOutputs[1].conflicts, []);
+  const reply2 = res2!.chatMessages![3];
+  assert.ok((reply2.citations ?? []).length > 0);
+  assert.ok((reply2.citations ?? []).every((c) => c.kind === 'page'));
 });

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Upgraded Project Space, Templates, Meetings, Studio Detail, and Settings to the unified Calm Paper design system with matte plinth cards, grid/list view switching, monochrome focus states, and integer typography scale.
+- Switched project Q&A to on-demand `search_wiki` retrieval with native CLI multi-turn session resume (including structured `isResumeError` fallback), opt-in CLI/API web search, project home model selector, and collapsible source trays.
+- Optimized streaming runtime rendering performance and added meeting recording pause/resume/discard controls, mini-window pause sync, and early ASR API key reminders.
+- Fixed review and E2E findings across web-search closure state, single-PPTX redesign forwarding, ASR key modal Esc handling, discard rollback, pause-adjusted slide timeline, 1-minute minimum talk duration, PowerPoint permission guidance, script empty-state clarity, initial QA practice count, and topbar split-button styling.
 - Added Windows 10/11 (x64) support: compact custom window controls, Win32 `QueryDisplayConfig` mirror detection, PowerPoint COM bridge, cross-platform PDF/RTF/HTML/audio/SAPI5 TTS support, CLI `.cmd` launcher, and NSIS `Setup.exe` packaging (`npm run package:win`).
 - Redesigned the Project Space into an editorial home layout with direct handoff to PPT Studio and deep-linked project memory items.
 - Fixed data integrity and reliability issues across meeting retranscribe preservation, selective memory archival, per-fact commit tracking, project deletion rollback, atomic Studio sync, cross-project draft/chat isolation, and Windows API key clearing.

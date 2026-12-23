@@ -290,6 +290,10 @@ body {
   color: var(--mini-error);
 }
 
+.mini-row--rec.is-paused .mini-row__icon {
+  color: var(--mini-warn);
+}
+
 .mini-row__title {
   font-size: 13px;
   font-weight: 600;
@@ -367,6 +371,10 @@ body {
   color: var(--mini-warn);
 }
 
+.mini-status--paused {
+  color: var(--mini-warn);
+}
+
 .mini-dot {
   flex: none;
   width: 5px;
@@ -382,6 +390,10 @@ body {
 .mini-dot--starting {
   background: var(--mini-warn);
   animation: mini-pulse 1.2s ease-in-out infinite;
+}
+
+.mini-dot--paused {
+  background: var(--mini-warn);
 }
 
 .mini-dot--live {

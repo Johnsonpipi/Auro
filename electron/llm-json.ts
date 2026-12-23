@@ -503,6 +503,126 @@ export function createLinkedTimeoutSignal(
   };
 }
 
+export interface StreamChunkReader {
+  read(): Promise<ReadableStreamReadResult<Uint8Array>>;
+  close(): void;
+}
+
+/**
+ * Wraps a `ReadableStreamDefaultReader` with a single lazy-rearm idle timeout and single
+ * `AbortSignal` listener for the entire stream lifecycle — eliminating per-chunk `setTimeout`,
+ * `clearTimeout`, and `addEventListener` churn on high-frequency SSE token streams.
+ */
+export function createStreamChunkReader(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  idleMs: number = SSE_CHUNK_IDLE_TIMEOUT_MS,
+  signal?: AbortSignal,
+): StreamChunkReader {
+  const effectiveIdleMs =
+    Number.isFinite(idleMs) && idleMs > 0 ? Math.round(idleMs) : SSE_CHUNK_IDLE_TIMEOUT_MS;
+  let lastActivityAt = Date.now();
+  let closed = false;
+  let terminalErr: Error | null = null;
+  let rejectActiveRead: ((err: Error) => void) | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const failStream = (err: Error) => {
+    if (terminalErr) return;
+    terminalErr = err;
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+    const rej = rejectActiveRead;
+    rejectActiveRead = null;
+    // Reject before cancelling the reader so reader.cancel()'s synchronous `{ done: true }`
+    // cannot win ahead of the timeout/abort error.
+    rej?.(err);
+    void reader.cancel().catch(() => {});
+  };
+
+  const armIdleTimer = (delayMs: number) => {
+    if (closed || terminalErr) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (closed || terminalErr) return;
+      const elapsed = Date.now() - lastActivityAt;
+      if (elapsed < effectiveIdleMs) {
+        armIdleTimer(Math.max(1, effectiveIdleMs - elapsed));
+        return;
+      }
+      failStream(
+        Object.assign(
+          new LlmError(`模型流式连接超过 ${Math.round(effectiveIdleMs / 1000)} 秒无响应，已自动断开`, 504),
+          { isIdleTimeout: true },
+        ),
+      );
+    }, delayMs);
+  };
+
+  const onAbort = () => {
+    failStream(new DOMException('Aborted', 'AbortError'));
+  };
+
+  if (signal) {
+    if (signal.aborted) {
+      terminalErr = new DOMException('Aborted', 'AbortError');
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  }
+  if (!terminalErr) {
+    armIdleTimer(effectiveIdleMs);
+  }
+
+  return {
+    read(): Promise<ReadableStreamReadResult<Uint8Array>> {
+      if (terminalErr) return Promise.reject(terminalErr);
+      if (signal?.aborted) {
+        failStream(new DOMException('Aborted', 'AbortError'));
+        return Promise.reject(terminalErr!);
+      }
+      const pendingRead = reader.read();
+      return new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+        let settled = false;
+        rejectActiveRead = (err) => {
+          if (settled) return;
+          settled = true;
+          rejectActiveRead = null;
+          reject(err);
+        };
+        pendingRead.then(
+          (res) => {
+            if (settled) return;
+            settled = true;
+            rejectActiveRead = null;
+            lastActivityAt = Date.now();
+            resolve(res);
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            rejectActiveRead = null;
+            reject(err);
+          },
+        );
+      });
+    },
+    close(): void {
+      if (closed) return;
+      closed = true;
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      rejectActiveRead = null;
+    },
+  };
+}
+
 export async function readChunkWithIdleTimeout(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   idleMs: number = SSE_CHUNK_IDLE_TIMEOUT_MS,

@@ -124,6 +124,27 @@ let activeSys: Mic | null = null;
 let slowTimer: ReturnType<typeof setTimeout> | null = null;
 let disposed = false;
 let readySent = false;
+let paused = false;
+
+api.onListenPaused?.((nextPaused) => {
+  const next = Boolean(nextPaused);
+  if (next === paused) return;
+  paused = next;
+  if (paused) {
+    micSegmenter?.flush();
+    sysSegmenter?.flush();
+    micSpooler?.flush();
+    sysSpooler?.flush();
+    micRms = 0;
+    sysRms = 0;
+    offlineQuietCount = 0;
+    micSpeaking = false;
+    sysSpeaking = false;
+    syncVoice();
+    lastLevel = Date.now();
+    api.listenLevel(0);
+  }
+});
 
 function signalReadyOnce() {
   if (readySent || disposed) return;
@@ -172,7 +193,7 @@ async function startMicTrack(): Promise<boolean> {
     const mic = await openMic(
       device,
       (frame, rms) => {
-        if (disposed || lost) return;
+        if (disposed || lost || paused) return;
         micRms = rms;
         if (micSegmenter) {
           micSegmenter.push(frame, rms);
@@ -243,7 +264,7 @@ async function startSystemTrack(): Promise<boolean> {
   try {
     const sys = await openSystemAudio(
       (frame, rms) => {
-        if (disposed || lost) return;
+        if (disposed || lost || paused) return;
         sysRms = rms;
         sysSegmenter?.push(frame, rms);
         sysSpooler?.push(frame);

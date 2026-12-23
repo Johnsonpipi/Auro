@@ -23,6 +23,7 @@ export interface ProjectSpaceCardProps {
   project: WikiSummary;
   proposals: ProjectProposal[];
   pendingMemoryCount?: number;
+  viewMode?: 'grid' | 'list';
   canAcceptDrop?: boolean;
   isDragOver?: boolean;
   onDragEnterProject?(): void;
@@ -43,6 +44,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
   project,
   proposals,
   pendingMemoryCount = 0,
+  viewMode = 'grid',
   canAcceptDrop = false,
   isDragOver = false,
   onDragEnterProject,
@@ -62,6 +64,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
   const cardRef = useRef<HTMLElement>(null);
   const inView = useInView(cardRef);
   const latestProposal = proposals[0] ?? null;
+  const stackDepth = proposals.length >= 3 ? 3 : proposals.length === 2 ? 2 : 1;
   const hasCompiled = project.pageCount > 0;
   const hasConflict = project.conflictCount > 0;
   const hasPendingMem = pendingMemoryCount > 0;
@@ -75,10 +78,142 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
   if (metaParts.length === 0) metaParts.push('空空间');
   metaParts.push(formatRelativeTime(project.updatedAt));
 
+  const rowActions = (
+    <div className="wk-space-card__row-acts">
+      <Tooltip title={`打开「${project.name}」项目对话`}>
+        <button
+          type="button"
+          className="wk-space-card__chat-btn"
+          aria-label={`打开「${project.name}」项目对话`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenChat(project.id);
+          }}
+        >
+          <RiChat3Line size={13.5} />
+          <span>对话</span>
+        </button>
+      </Tooltip>
+
+      <Dropdown
+        trigger={['click']}
+        placement="bottomRight"
+        open={menuOpen}
+        onOpenChange={setMenuOpen}
+        menu={{
+          items: [
+            {
+              key: 'new-ppt',
+              icon: <RiSparkling2Line size={14} />,
+              label: '基于项目新建 PPT',
+              onClick: ({ domEvent }) => {
+                domEvent.stopPropagation();
+                setMenuOpen(false);
+                onNewPpt(project.id);
+              },
+            },
+            {
+              key: 'pin',
+              icon: <RiPushpin2Line size={14} />,
+              label: project.pinned ? '取消置顶' : '置顶项目',
+              onClick: ({ domEvent }) => {
+                domEvent.stopPropagation();
+                setMenuOpen(false);
+                onTogglePin(project);
+              },
+            },
+            {
+              key: 'edit',
+              icon: <RiEditLine size={14} />,
+              label: '编辑名称与简介…',
+              onClick: ({ domEvent }) => {
+                domEvent.stopPropagation();
+                setMenuOpen(false);
+                onEdit(project);
+              },
+            },
+            ...(onCopyPath || onCopyAgentGuide ? [{ type: 'divider' as const }] : []),
+            ...(onCopyPath
+              ? [
+                  {
+                    key: 'copy-path',
+                    icon: <RiFileCopyLine size={14} />,
+                    label: '复制知识库目录地址',
+                    onClick: ({ domEvent }: { domEvent: { stopPropagation(): void } }) => {
+                      domEvent.stopPropagation();
+                      setMenuOpen(false);
+                      onCopyPath(project);
+                    },
+                  },
+                ]
+              : []),
+            ...(onCopyAgentGuide
+              ? [
+                  {
+                    key: 'copy-agent-guide',
+                    icon: <RiRobot2Line size={14} />,
+                    label: '复制给外部 Agent 的读取指引',
+                    onClick: ({ domEvent }: { domEvent: { stopPropagation(): void } }) => {
+                      domEvent.stopPropagation();
+                      setMenuOpen(false);
+                      onCopyAgentGuide(project);
+                    },
+                  },
+                ]
+              : []),
+            {
+              key: 'archive',
+              icon: <RiArchiveLine size={14} />,
+              label: '归档项目',
+              onClick: ({ domEvent }) => {
+                domEvent.stopPropagation();
+                setMenuOpen(false);
+                onArchive(project);
+              },
+            },
+            { type: 'divider' },
+            {
+              key: 'delete',
+              danger: true,
+              icon: <RiDeleteBinLine size={14} />,
+              label: '删除项目…',
+              onClick: ({ domEvent }) => {
+                domEvent.stopPropagation();
+                setMenuOpen(false);
+                onDelete(project);
+              },
+            },
+          ],
+        }}
+      >
+        <button
+          type="button"
+          className="wk-space-card__more"
+          aria-label={`「${project.name}」更多操作`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <RiMoreFill size={15} />
+        </button>
+      </Dropdown>
+    </div>
+  );
+
+  const readinessBadge = (
+    <Tooltip title={`四维知识脉络已编译 ${compiledDims}/4（立场红线 · 核心数据 · 产品架构 · 竞品异议）`}>
+      <span
+        className={`wk-space-card__readiness ${hasCompiled ? 'is-ready' : ''}`}
+        tabIndex={0}
+        aria-label={`知识脉络已编译 ${compiledDims} / 4 维度`}
+      >
+        {hasCompiled ? `脉络 ${compiledDims}/4` : '未编译'}
+      </span>
+    </Tooltip>
+  );
+
   return (
     <article
       ref={cardRef}
-      className={`wk-space-card ${proposals.length > 1 ? 'has-multiple' : ''} ${menuOpen ? 'is-menu-open' : ''} ${
+      className={`wk-space-card ${viewMode === 'list' ? 'is-list' : ''} ${proposals.length > 1 ? 'has-multiple' : ''} ${menuOpen ? 'is-menu-open' : ''} ${
         canAcceptDrop ? 'is-drop-ready' : ''
       } ${isDragOver ? 'is-drag-over' : ''}`}
       onDragOver={(e) => {
@@ -114,12 +249,28 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
 
       <div className="wk-space-card__stage">
         {latestProposal ? (
-          <ProposalThumb proposal={latestProposal} inView={inView} />
+          <div
+            className={`wk-space-card__deck ${
+              stackDepth === 3 ? 'is-stack-3' : stackDepth === 2 ? 'is-stack-2' : ''
+            }`}
+          >
+            {stackDepth >= 3 && (
+              <span className="wk-space-card__layer wk-space-card__layer--back" aria-hidden="true" />
+            )}
+            {stackDepth >= 2 && (
+              <span className="wk-space-card__layer wk-space-card__layer--mid" aria-hidden="true" />
+            )}
+            <div className="wk-space-card__sheet">
+              <ProposalThumb proposal={latestProposal} inView={inView} compact={viewMode === 'list'} />
+            </div>
+          </div>
         ) : (
-          <div className="wk-space-card__empty-stage" aria-hidden="true">
-            <span className="wk-space-card__empty-ico">
-              <ProjectIcon icon={project.icon} size={22} />
-            </span>
+          <div className="wk-space-card__deck" aria-hidden="true">
+            <div className="wk-space-card__sheet wk-space-card__sheet--empty">
+              <span className="wk-space-card__empty-ico">
+                <ProjectIcon icon={project.icon} size={22} />
+              </span>
+            </div>
           </div>
         )}
 
@@ -151,129 +302,6 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
           </div>
         )}
 
-        {proposals.length > 1 && (
-          <span className="wk-space-card__count" aria-hidden="true">
-            {proposals.length} 份
-          </span>
-        )}
-
-        <div className="wk-space-card__actions">
-          <Tooltip title={`打开「${project.name}」项目 AI 对话`}>
-            <button
-              type="button"
-              className="wk-space-card__chat-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenChat(project.id);
-              }}
-            >
-              <RiChat3Line size={13} />
-              <span>Chat</span>
-            </button>
-          </Tooltip>
-
-          <Dropdown
-            trigger={['click']}
-            placement="bottomRight"
-            open={menuOpen}
-            onOpenChange={setMenuOpen}
-            menu={{
-              items: [
-                {
-                  key: 'new-ppt',
-                  icon: <RiSparkling2Line size={14} />,
-                  label: '基于项目新建 PPT',
-                  onClick: ({ domEvent }) => {
-                    domEvent.stopPropagation();
-                    setMenuOpen(false);
-                    onNewPpt(project.id);
-                  },
-                },
-                {
-                  key: 'pin',
-                  icon: <RiPushpin2Line size={14} />,
-                  label: project.pinned ? '取消置顶' : '置顶项目',
-                  onClick: ({ domEvent }) => {
-                    domEvent.stopPropagation();
-                    setMenuOpen(false);
-                    onTogglePin(project);
-                  },
-                },
-                {
-                  key: 'edit',
-                  icon: <RiEditLine size={14} />,
-                  label: '编辑名称与简介…',
-                  onClick: ({ domEvent }) => {
-                    domEvent.stopPropagation();
-                    setMenuOpen(false);
-                    onEdit(project);
-                  },
-                },
-                ...(onCopyPath || onCopyAgentGuide ? [{ type: 'divider' as const }] : []),
-                ...(onCopyPath
-                  ? [
-                      {
-                        key: 'copy-path',
-                        icon: <RiFileCopyLine size={14} />,
-                        label: '复制知识库目录地址',
-                        onClick: ({ domEvent }: { domEvent: { stopPropagation(): void } }) => {
-                          domEvent.stopPropagation();
-                          setMenuOpen(false);
-                          onCopyPath(project);
-                        },
-                      },
-                    ]
-                  : []),
-                ...(onCopyAgentGuide
-                  ? [
-                      {
-                        key: 'copy-agent-guide',
-                        icon: <RiRobot2Line size={14} />,
-                        label: '复制给外部 Agent 的读取指引',
-                        onClick: ({ domEvent }: { domEvent: { stopPropagation(): void } }) => {
-                          domEvent.stopPropagation();
-                          setMenuOpen(false);
-                          onCopyAgentGuide(project);
-                        },
-                      },
-                    ]
-                  : []),
-                {
-                  key: 'archive',
-                  icon: <RiArchiveLine size={14} />,
-                  label: '归档项目',
-                  onClick: ({ domEvent }) => {
-                    domEvent.stopPropagation();
-                    setMenuOpen(false);
-                    onArchive(project);
-                  },
-                },
-                { type: 'divider' },
-                {
-                  key: 'delete',
-                  danger: true,
-                  icon: <RiDeleteBinLine size={14} />,
-                  label: '删除项目…',
-                  onClick: ({ domEvent }) => {
-                    domEvent.stopPropagation();
-                    setMenuOpen(false);
-                    onDelete(project);
-                  },
-                },
-              ],
-            }}
-          >
-            <button
-              type="button"
-              className="wk-space-card__more"
-              aria-label={`「${project.name}」更多操作`}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <RiMoreFill size={15} />
-            </button>
-          </Dropdown>
-        </div>
-
         {isDragOver && (
           <div className="wk-space-card__drop-overlay">
             <span>松手归入「{project.name}」</span>
@@ -286,12 +314,10 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
           <span className="wk-space-card__ico" aria-hidden="true">
             <ProjectIcon icon={project.icon} size={15} />
           </span>
-          <h3 className="wk-space-card__name" title={project.name}>
+          <h2 className="wk-space-card__name" title={project.name}>
             {project.name}
-          </h3>
-          {hasCompiled && !hasConflict && (
-            <span className="wk-space-card__dot" title="知识库已编译" aria-label="知识库已编译" />
-          )}
+          </h2>
+          {viewMode !== 'list' && rowActions}
         </div>
         {customDesc && (
           <p className="wk-space-card__desc" title={customDesc}>
@@ -300,18 +326,16 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
         )}
         <div className="wk-space-card__footer">
           <div className="wk-space-card__meta">{metaParts.join(' · ')}</div>
-          <Tooltip title={`四维知识脉络已编译 ${compiledDims}/4（立场红线 · 核心数据 · 产品架构 · 竞品异议）`}>
-            <div
-              className="wk-space-card__dims"
-              aria-label={`知识脉络已编译 ${compiledDims} / 4 维度`}
-            >
-              {[0, 1, 2, 3].map((idx) => (
-                <span key={idx} className={idx < compiledDims ? 'is-filled' : undefined} />
-              ))}
-            </div>
-          </Tooltip>
+          {viewMode !== 'list' && readinessBadge}
         </div>
       </div>
+
+      {viewMode === 'list' && (
+        <div className="wk-space-card__list-end">
+          {readinessBadge}
+          {rowActions}
+        </div>
+      )}
     </article>
   );
 });

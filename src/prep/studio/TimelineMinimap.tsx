@@ -80,6 +80,8 @@ export const TimelineMinimap = memo(function TimelineMinimap({
   streamRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const [hoveredTickIdx, setHoveredTickIdx] = useState<number | null>(null);
+  const hoveredTickIdxRef = useRef<number | null>(null);
+  hoveredTickIdxRef.current = hoveredTickIdx;
   const [passThrough, setPassThrough] = useState(false);
   const [previewTop, setPreviewTop] = useState(0);
   const railRef = useRef<HTMLDivElement>(null);
@@ -91,7 +93,11 @@ export const TimelineMinimap = memo(function TimelineMinimap({
   useEffect(() => {
     const el = streamRef.current;
     if (!el) return;
-    const onScroll = () => setHoveredTickIdx(null);
+    const onScroll = () => {
+      if (hoveredTickIdxRef.current !== null) {
+        setHoveredTickIdx(null);
+      }
+    };
     el.addEventListener('scroll', onScroll, { passive: true });
     return () => el.removeEventListener('scroll', onScroll);
   }, [streamRef]);

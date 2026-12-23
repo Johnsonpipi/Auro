@@ -175,6 +175,9 @@ interface Api {
   openMeeting(id: string | null): Promise<MeetingSession | null>;
   startMeetingRecording(opts: { mode: 'online' | 'offline'; projectId?: string | null; title?: string }): Promise<MeetingSession | null>;
   stopMeetingRecording(): Promise<MeetingSession | null>;
+  pauseMeetingRecording(): Promise<MeetingState>;
+  resumeMeetingRecording(): Promise<MeetingState>;
+  discardMeetingRecording(): Promise<boolean>;
   toggleMeetingRecording(opts?: { mode?: 'online' | 'offline'; projectId?: string | null; title?: string }): Promise<MeetingState>;
   addMeetingBookmark(note?: string): Promise<MeetingSession | null>;
   chooseImportMeetingAudio(opts?: { projectId?: string | null }): Promise<MeetingSession | null>;
@@ -208,6 +211,7 @@ interface Api {
   listenLevel(level: number): void;
   listenClip(clip: AudioClip): void;
   listenPcm?(chunk: PcmChunkPayload): void;
+  onListenPaused?(callback: (paused: boolean) => void): () => void;
 
   updateSettings(patch: SettingsPatch): Promise<void>;
   setShortcutsRecording(active: boolean): Promise<void>;
@@ -274,10 +278,11 @@ interface Api {
     wikiId?: string;
     prompt?: string;
     autoRunAgent?: boolean;
+    webSearch?: boolean;
   }): Promise<{ projectId: string } | null>;
   studioImportPptx(
     pptxPath: string,
-    opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean },
+    opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean; webSearch?: boolean },
   ): Promise<{ projectId: string } | null>;
   studioStartProjectShow(id: string, fromSlide?: number): Promise<void>;
   studioRenameProject(id: string, title: string): Promise<void>;

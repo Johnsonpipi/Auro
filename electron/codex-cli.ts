@@ -8,6 +8,8 @@ import { testClaudeAgentChannel } from './claude-cli';
 import {
   buildCliEnv,
   execCliSimple,
+  IdleActivityWatchdog,
+  LineStreamBuffer,
   makeAbortError,
   normalizeSchemaType,
   reapActiveCliProcesses,
@@ -208,9 +210,10 @@ function normalizeMcpToolSchema(node: ToolParamSchema): Record<string, unknown> 
 
 export function baseCodexExecArgs(
   model?: string,
-  opts?: { ephemeral?: boolean; effort?: CodexEffortLevel },
+  opts?: { ephemeral?: boolean; effort?: CodexEffortLevel; webSearch?: boolean },
 ): string[] {
   const args = [
+    ...(opts?.webSearch ? ['--search'] : []),
     'exec',
     ...(opts?.ephemeral !== false ? ['--ephemeral'] : []),
     '--skip-git-repo-check',
@@ -242,12 +245,14 @@ export function buildCodexResumeArgs(
   model?: string,
   effort?: CodexEffortLevel,
   imagePaths?: string[],
+  opts?: { webSearch?: boolean },
 ): string[] {
   const trimmedThreadId = typeof threadId === 'string' ? threadId.trim() : '';
   if (!trimmedThreadId || trimmedThreadId.startsWith('-') || !/^[a-zA-Z0-9._:-]+$/.test(trimmedThreadId)) {
     throw new Error(`Invalid Codex threadId: ${JSON.stringify(threadId)}`);
   }
   const args = [
+    ...(opts?.webSearch ? ['--search'] : []),
     'exec',
     'resume',
     '--skip-git-repo-check',
@@ -343,7 +348,8 @@ export async function generateJsonViaCodexCli<T>(
         child.stdout?.setEncoding('utf8');
         child.stderr?.setEncoding('utf8');
 
-        let stdoutBuf = '';
+        const CODEX_MAX_STDOUT_BUF_BYTES = 32 * 1024 * 1024;
+        const stdoutLines = new LineStreamBuffer(CODEX_MAX_STDOUT_BUF_BYTES);
         let stderrBuf = '';
         let lastText = '';
         let errorMsg = '';
@@ -416,17 +422,10 @@ export async function generateJsonViaCodexCli<T>(
           }
         };
 
-        const CODEX_MAX_STDOUT_BUF_BYTES = 32 * 1024 * 1024;
         child.stdout?.on('data', (chunk) => {
-          stdoutBuf += String(chunk);
-          let nl = stdoutBuf.indexOf('\n');
-          while (nl >= 0) {
-            processLine(stdoutBuf.slice(0, nl));
-            stdoutBuf = stdoutBuf.slice(nl + 1);
-            nl = stdoutBuf.indexOf('\n');
-          }
-          if (stdoutBuf.length > CODEX_MAX_STDOUT_BUF_BYTES) {
-            stdoutBuf = '';
+          if (settled) return;
+          const ok = stdoutLines.push(String(chunk), processLine, () => !settled);
+          if (!ok) {
             terminateChildProcess(child);
             finish(new Error('Codex CLI 输出单行超过安全上限'));
           }
@@ -439,7 +438,7 @@ export async function generateJsonViaCodexCli<T>(
 
         child.on('error', (err) => finish(err));
         child.on('close', (code) => {
-          if (stdoutBuf.trim()) processLine(stdoutBuf);
+          if (!settled) stdoutLines.flush(processLine);
           if (settled) return;
           settled = true;
           clearTimeout(timer);
@@ -802,6 +801,8 @@ export interface CodexExecTurnParams {
   resumeThreadId?: string;
   /** Persist this Codex thread (omit `--ephemeral`) so subsequent turns/nudges can resume it. */
   persistSession?: boolean;
+  /** Opt-in live web search via Codex `--search` (keeps read-only sandbox and shell_tool disabled). */
+  webSearch?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
   /** Optional hook receiving a `touch()` callback that resets the idle timer while MCP tools run. */
@@ -859,7 +860,7 @@ function computeDelta(seenMap: Map<string, string>, id: string, full: string): s
   const prev = seenMap.get(id) ?? '';
   if (full === prev) return '';
   seenMap.set(id, full);
-  if (prev && full.startsWith(prev)) {
+  if (prev && full.length > prev.length && full.startsWith(prev)) {
     return full.slice(prev.length);
   }
   return full;
@@ -899,9 +900,21 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
     }
   }
   const imageArgs = tempImagePaths.flatMap((p) => ['-i', p]);
+  const allowWebSearch = Boolean(params.webSearch);
   const args = resumeId
-    ? buildCodexResumeArgs(resumeId, mcpToml, model, effort, tempImagePaths)
-    : [...baseCodexExecArgs(model, { ephemeral: !params.persistSession, effort }), '-c', mcpToml, ...imageArgs, '--json', '-'];
+    ? buildCodexResumeArgs(resumeId, mcpToml, model, effort, tempImagePaths, { webSearch: allowWebSearch })
+    : [
+        ...baseCodexExecArgs(model, {
+          ephemeral: !params.persistSession,
+          effort,
+          webSearch: allowWebSearch,
+        }),
+        '-c',
+        mcpToml,
+        ...imageArgs,
+        '--json',
+        '-',
+      ];
 
   try {
     return await new Promise<CodexExecTurnResult>((resolve, reject) => {
@@ -914,7 +927,8 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
 
-    let stdoutBuf = '';
+    const CODEX_MAX_STDOUT_BUF_BYTES = 32 * 1024 * 1024;
+    const stdoutLines = new LineStreamBuffer(CODEX_MAX_STDOUT_BUF_BYTES);
     let stderrBuf = '';
     let settled = false;
     let threadId: string | undefined;
@@ -929,23 +943,18 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
     const finishErr = (err: Error) => {
       if (settled) return;
       settled = true;
-      clearTimeout(idleTimer);
+      idleWatchdog.cancel();
       clearTimeout(wallTimer);
       params.signal?.removeEventListener('abort', onAbort);
       reject(err);
     };
 
-    const scheduleIdle = () =>
-      setTimeout(() => {
-        terminateChildProcess(child);
-        finishErr(new Error(`Codex CLI 长时间无响应超时（超过 ${Math.round(idleTimeoutMs / 1000)} 秒）`));
-      }, idleTimeoutMs);
-
-    let idleTimer = scheduleIdle();
+    const idleWatchdog = new IdleActivityWatchdog(idleTimeoutMs, () => {
+      terminateChildProcess(child);
+      finishErr(new Error(`Codex CLI 长时间无响应超时（超过 ${Math.round(idleTimeoutMs / 1000)} 秒）`));
+    });
     const touchActivity = () => {
-      if (settled) return;
-      clearTimeout(idleTimer);
-      idleTimer = scheduleIdle();
+      if (!settled) idleWatchdog.touch();
     };
     params.registerActivityTouch?.(touchActivity);
 
@@ -1060,17 +1069,10 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
       }
     };
 
-    const CODEX_MAX_STDOUT_BUF_BYTES = 32 * 1024 * 1024;
     child.stdout?.on('data', (chunk) => {
-      stdoutBuf += String(chunk);
-      let nl = stdoutBuf.indexOf('\n');
-      while (nl >= 0) {
-        handleEventLine(stdoutBuf.slice(0, nl));
-        stdoutBuf = stdoutBuf.slice(nl + 1);
-        nl = stdoutBuf.indexOf('\n');
-      }
-      if (stdoutBuf.length > CODEX_MAX_STDOUT_BUF_BYTES) {
-        stdoutBuf = '';
+      if (settled) return;
+      const ok = stdoutLines.push(String(chunk), handleEventLine, () => !settled);
+      if (!ok) {
         terminateChildProcess(child);
         finishErr(new Error('Codex CLI 输出单行超过安全上限'));
       }
@@ -1084,10 +1086,10 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
     child.on('error', (err) => finishErr(err));
 
     child.on('close', (code) => {
-      if (stdoutBuf.trim()) handleEventLine(stdoutBuf);
+      if (!settled) stdoutLines.flush(handleEventLine);
       if (settled) return;
       settled = true;
-      clearTimeout(idleTimer);
+      idleWatchdog.cancel();
       clearTimeout(wallTimer);
       params.signal?.removeEventListener('abort', onAbort);
 
