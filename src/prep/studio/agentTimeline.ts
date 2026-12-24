@@ -181,6 +181,7 @@ export function summarizeTurnActions(
         editCount += 1;
         break;
       case 'check_deck_layout':
+      case 'audit_deck_copy':
       case 'polish_deck_scripts':
       case 'generate_slot_images':
         checkOrImageCount += 1;
@@ -610,6 +611,22 @@ export function toolPhrase(
         icon: 'check',
         running: '正在执行 1920×1080 版面质检…',
         done: issueCount > 0 ? `完成版面质检（发现 ${issueCount} 处待收口）` : '通过了版面质检',
+      };
+    }
+
+    case 'audit_deck_copy': {
+      const issueMatch = (step.detail ?? '').match(/([1-9]\d*)\s*处/);
+      const issueCount = issueMatch ? Number(issueMatch[1]) : 0;
+      const pageNumMatch = step.title.match(/第\s*(\d+)\s*页/);
+      const runningLabel = pageNumMatch
+        ? `正在检查文案（第 ${pageNumMatch[1]} 页）…`
+        : slideTag
+          ? `正在检查文案（第 ${Number(slideTag.slice(1))} 页）…`
+          : '正在检查文案…';
+      return {
+        icon: 'check',
+        running: runningLabel,
+        done: issueCount > 0 ? `文案去 AI 味检查（检出 ${issueCount} 处文案问题）` : '文案去 AI 味检查（文案检查通过）',
       };
     }
 

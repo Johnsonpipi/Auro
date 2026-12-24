@@ -9,8 +9,11 @@ import {
   auditGuidanceCard,
   auditOutlineCopy,
   auditScriptText,
+  auditSlideCopy,
+  extractSlideCopyText,
   formatOutlineCopyAuditForAgent,
   formatScriptCopyAuditForAgent,
+  formatSlideCopyAuditForAgent,
 } from './studio-copy-rules';
 import type { SlideCards, StudioOutline, StudioSlide } from './types';
 
@@ -384,4 +387,341 @@ test('spoken rules catch outline label leaks, 感谢聆听, MC trailer overuse, 
   const p5 = flagged.find((f) => f.slideNumber === 5);
   assert.ok(p5, 'P05 repeating P03 mechanism verbatim should be flagged');
   assert.ok(p5.reasons.some((r) => r.includes('隔页机制复述') && r.includes('P03')));
+});
+
+test('extractSlideCopyText strips style/script/svg/pre/comments/attributes and preserves block boundaries & entities', () => {
+  const html = `
+    <section data-label="赋能底座" title="a > b" style="background:#fff">
+      <!-- 注释里的不是A而是B和赋能绝不能被提取 -->
+      <style>
+        .hero::after { content: "核心在于：全面赋能"; }
+      </style>
+      <script>
+        const slogan = "不是替代，而是构建全生命周期体系";
+      </script>
+      <svg viewBox="0 0 200 100">
+        <style>.label { fill: #333; }</style>
+        <g><svg><text>嵌套SVG里的赋能与抓手</text></svg></g>
+        <text x="10" y="20">核心在于：图标文字</text>
+      </svg>
+      <pre><code>// 然而，这段代码示例里有赋能和闭环</code></pre>
+      <image-slot placeholder="全面赋能生态图">占位图</image-slot>
+      <h1>客服质检&nbsp;&amp;&nbsp;提速方案</h1>
+      <p>这不是<strong>简单的工具</strong>，而是<span class="hl">新的流程</span>。</p>
+      <ul>
+        <li>第一条要点<br/>换行补充</li>
+        <li>第二条：&lt;直接&gt;保留 &amp;lt;实体&amp;gt; &mdash;&mdash; 原样</li>
+      </ul>
+      <table>
+        <tr><th>维度</th><th>指标</th></tr>
+        <tr><td>覆盖率</td><td>95%</td></tr>
+      </table>
+    </section>
+  `;
+
+  const text = extractSlideCopyText(html);
+  const lines = text.split('\n');
+
+  assert.doesNotMatch(text, /赋能|抓手|闭环|核心在于|嵌套SVG|代码示例|占位图|注释/);
+  assert.doesNotMatch(text, /b"/, 'should not leak > inside quoted attribute values');
+  assert.equal(lines[0], '客服质检 & 提速方案');
+  assert.equal(lines[1], '这不是简单的工具，而是新的流程。');
+  assert.equal(lines[2], '第一条要点');
+  assert.equal(lines[3], '换行补充');
+  assert.equal(lines[4], '第二条：<直接>保留 &lt;实体&gt; —— 原样');
+  assert.deepEqual(lines.slice(5), ['维度', '指标', '覆盖率', '95%']);
+  assert.equal(extractSlideCopyText('   '), '');
+});
+
+test('auditSlideCopy returns 0 issues on clean slides and avoids false positives on HTML/SVG/CSS and script-only rules', () => {
+  const cleanHtml = `
+    <section data-label="赋能平台" style="color:#111">
+      <style>.tag { content: "不是A而是B 抓手"; }</style>
+      <svg><text>赋能 闭环 感谢各位聆听</text></svg>
+      <pre><code>const note = "说白了，赋能全链路";</code></pre>
+      <h1>人工抽检只覆 3%，漏掉八成投诉隐患</h1>
+      <ul>
+        <li>问题：售后组客诉占比最高，人工复核积压超过 3 天</li>
+        <li>原因：退换货政策条文多，新人靠背规则容易判偏</li>
+        <li>建议：先接入售后 20 人小组，每天早会复核标红单</li>
+        <li>重点：高金额赔付工单仍由主管最终签字放行</li>
+      </ul>
+      <p>试点阶段预计覆盖率提到 95% 左右，复核人效提升约 4 倍。</p>
+    </section>
+  `;
+
+  // Also ensure script-only rules (cliche_closing / trailer_overuse / list_tour_overuse) do NOT fire on slide canvas text.
+  const canvasOnlyWithSpokenPhrases = [
+    {
+      slideNumber: 1,
+      sectionHtml: cleanHtml,
+      // Dirty script & guidance should be ignored when target is default 'slide'.
+      script: '说白了，不是替代人工，而是赋能全链路，感谢各位聆听！',
+      guidance: { headline: '核心在于：全面赋能', items: ['不是A而是B'], note: '顺着这个逻辑我们再看下一页' },
+    },
+    {
+      slideNumber: 2,
+      sectionHtml: '<section><h1>收尾页</h1><p>感谢各位聆听，欢迎扫码预约演示。我们看下一页。</p></section>',
+    },
+    {
+      slideNumber: 3,
+      sectionHtml: '<section><h1>步骤页</h1><p>第一看数据口径，第二看审批边界，第三看回写日志。我们看下一页。</p></section>',
+    },
+    {
+      slideNumber: 4,
+      sectionHtml: '<section><h1>流程页</h1><p>第一只读接入，第二规则校验，第三人工审批。我们看下一页。</p></section>',
+    },
+  ];
+
+  const audit = auditSlideCopy(canvasOnlyWithSpokenPhrases, { bannedWords: ['赋能', '抓手', '闭环'] });
+  assert.equal(audit.totalIssues, 0, `expected 0 issues, got: ${JSON.stringify(audit.issues)}`);
+  assert.equal(audit.highSignalCount, 0);
+  assert.equal(audit.needsFix, false);
+  assert.deepEqual(audit.issues, []);
+
+  const formatted = formatSlideCopyAuditForAgent(audit);
+  assert.equal(formatted.totalIssues, 0);
+  assert.equal(formatted.highSignalCount, 0);
+  assert.equal(formatted.needsFix, false);
+  assert.deepEqual(formatted.hits, []);
+  assert.match(formatted.instruction, /通过/);
+});
+
+test('auditSlideCopy flags Level-A and Level-B slide copy issues including card isomorphic bullets and synonym cycling', () => {
+  const aiSlideHtml = `
+    <section>
+      <h1>核心在于：传统质检效率瓶颈</h1>
+      <p>说白了，这不是简单替换工具，而是构建全生命周期治理体系。</p>
+      <p>值得注意的是，对于客服团队来说，当录音数量暴涨时，人工根本听不完。</p>
+      <p>然而，老系统覆盖采集、清洗、建模、治理、编排全流程。</p>
+      <p>一个能够帮助团队在不增加任何人力成本的情况下实现毫秒级自动质检的系统。</p>
+      <p>它就像一位永不疲倦的智慧导师随时在旁把关&mdash;&mdash;稳住底线&mdash;&mdash;守住质量&mdash;&mdash;托住增长。</p>
+      <div class="cards">
+        <div class="card"><h3>能力一</h3><p>通过智能引擎实现跨部门审批提速，持续优化业务体验</p></div>
+        <div class="card"><h3>能力二</h3><p>通过统一中枢实现跨系统数据流转，持续提升协同效率</p></div>
+        <div class="card"><h3>能力三</h3><p>通过可信基座实现全过程合规留痕，持续增强审计能力</p></div>
+      </div>
+    </section>
+  `;
+
+  const audit = auditSlideCopy([{ slideNumber: 2, sectionHtml: aiSlideHtml }]);
+  const ruleIds = new Set(audit.issues.map((i) => i.ruleId));
+
+  assert.equal(audit.needsFix, true);
+  assert.ok(audit.highSignalCount > 0);
+  assert.equal(
+    audit.highSignalCount,
+    audit.issues.filter((i) => i.level === 'A').length,
+    'highSignalCount should equal count of Level-A issues',
+  );
+
+  // Level-A rules
+  assert.ok(ruleIds.has('prompt_colon'));
+  assert.ok(ruleIds.has('opener'));
+  assert.ok(ruleIds.has('reversal'));
+  assert.ok(ruleIds.has('comma_prompt_shell'));
+  assert.ok(ruleIds.has('topic_shell'));
+  assert.ok(ruleIds.has('when_clause'));
+  assert.ok(ruleIds.has('leading_connector'));
+
+  // Level-B rules
+  assert.ok(ruleIds.has('hollow_slogan'));
+  assert.ok(ruleIds.has('dense_enum'));
+  assert.ok(ruleIds.has('long_modifier'));
+  assert.ok(ruleIds.has('anthropomorphic'));
+  assert.ok(ruleIds.has('dash_overuse'));
+  assert.ok(ruleIds.has('isomorphic_bullets'), 'should catch 3-card isomorphic bodies across short headings');
+  assert.ok(ruleIds.has('synonym_cycling'), 'should catch synonym & architecture buzzword cycling');
+
+  // Verify Level-A hits sort before Level-B hits and formatSlideCopyAuditForAgent respects maxItems
+  const firstBIdx = audit.issues.findIndex((i) => i.level === 'B');
+  const lastAIdx = audit.issues.map((i) => i.level).lastIndexOf('A');
+  assert.ok(firstBIdx > lastAIdx, 'Level-A issues must sort before Level-B issues');
+
+  const formatted = formatSlideCopyAuditForAgent(audit, 5);
+  assert.equal(formatted.totalIssues, audit.totalIssues);
+  assert.equal(formatted.highSignalCount, audit.highSignalCount);
+  assert.equal(formatted.needsFix, true);
+  assert.equal(formatted.hits.length, 5);
+  assert.equal(formatted.hits[0].level, 'A');
+  assert.equal(formatted.hits[0].where, 'P02(slide)');
+  assert.ok(formatted.hits[0].rule.length > 0);
+  assert.ok(formatted.hits[0].suggestion.length > 0);
+});
+
+test('auditSlideCopy counts highSignalCount strictly for Level A and keeps single Level-B hit as needsFix=false', () => {
+  const singleB = auditSlideCopy([
+    {
+      slideNumber: 1,
+      text: '系统覆盖采集、清洗、建模、治理全流程。',
+    },
+  ]);
+  assert.equal(singleB.totalIssues, 1);
+  assert.equal(singleB.highSignalCount, 0);
+  assert.equal(singleB.needsFix, false);
+  assert.equal(singleB.issues[0].level, 'B');
+  assert.equal(singleB.issues[0].ruleId, 'dense_enum');
+
+  const formatted = formatSlideCopyAuditForAgent(singleB);
+  assert.equal(formatted.needsFix, false);
+  assert.match(formatted.instruction, /B 级/);
+});
+
+test('auditSlideCopy detects custom bannedWords case-insensitively, deduplicated per slide+word, including inline HTML and ellipsis patterns', () => {
+  const audit = auditSlideCopy(
+    [
+      {
+        slideNumber: 1,
+        sectionHtml: `
+          <section>
+            <h1>用<span>赋</span><strong>能</strong>思路推动 SYNERGY</h1>
+            <p>再次提到赋能和 synergy，随着大模型技术的发展，业务效率翻倍。</p>
+          </section>
+        `,
+        // Stale title should NOT cause extra hits when sectionHtml is present.
+        title: '核心在于：抓手',
+      },
+      {
+        slideNumber: 2,
+        text: '这页只有干净的业务数字：响应耗时从 4 小时压到 15 分钟。',
+      },
+      {
+        slideNumber: 3,
+        title: '纯标题回退：找到增长抓手',
+      },
+    ],
+    {
+      target: 'slide',
+      bannedWords: ['赋能', ' 赋能 ', 'Synergy', 'synergy', '随着…的发展', '抓手', '   ', ''],
+    },
+  );
+
+  const bannedHits = audit.issues.filter((i) => i.ruleId === 'banned_word');
+  // Slide 1: 赋能 (1x), Synergy (1x), 随着…的发展 (1x); Slide 2: 0; Slide 3: 抓手 (1x) -> total 4
+  assert.equal(bannedHits.length, 4, `expected 4 deduplicated banned hits, got: ${JSON.stringify(bannedHits)}`);
+  assert.ok(bannedHits.every((h) => h.level === 'A' && h.ruleName === '禁用词' && h.field === 'slide'));
+  assert.equal(bannedHits.filter((h) => h.slideNumber === 1).length, 3);
+  assert.equal(bannedHits.filter((h) => h.slideNumber === 2).length, 0);
+  assert.equal(bannedHits.filter((h) => h.slideNumber === 3).length, 1);
+  assert.equal(audit.highSignalCount, 4);
+  assert.equal(audit.needsFix, true);
+});
+
+test('auditSlideCopy supports target="script" and target="both" with script, guidance (both shapes), and bannedWords', () => {
+  const slides = [
+    {
+      slideNumber: 1,
+      sectionHtml: '<section><h1>这不是工具升级，而是全面赋能。</h1></section>',
+      script: '大家好，今天用**赋能**一词开场，最后感谢各位聆听。',
+      guidance: {
+        headline: '核心在于：找准抓手',
+        items: ['不是替代老系统，而是新旧并行'],
+        note: '顺着这个逻辑我们再看下一页',
+      },
+    },
+    {
+      slideNumber: 2,
+      sectionHtml: '<section><h1>干净页面</h1><p>订单对账耗时压到 10 分钟。</p></section>',
+      script: '订单对账耗时已经压到 10 分钟。',
+      guidance: {
+        headline: '直接给实测数字',
+        flow: ['对比人工与自动耗时'],
+        transition: '落地节奏如下',
+      },
+    },
+  ];
+
+  // target: 'script' ignores slide HTML issues, audits script + guidance + bannedWords
+  const scriptOnly = auditSlideCopy(slides, { target: 'script', bannedWords: ['赋能', '抓手'] });
+  assert.ok(scriptOnly.issues.every((i) => i.field === 'script' || i.field === 'guidance'));
+  assert.ok(scriptOnly.issues.some((i) => i.field === 'script' && i.ruleId === 'cliche_closing'));
+  assert.ok(scriptOnly.issues.some((i) => i.field === 'script' && i.ruleId === 'banned_word'));
+  assert.ok(scriptOnly.issues.some((i) => i.field === 'guidance' && i.ruleId === 'banned_word'));
+  assert.ok(scriptOnly.issues.some((i) => i.field === 'guidance' && i.ruleId === 'reversal'));
+  assert.ok(scriptOnly.issues.some((i) => i.field === 'guidance' && i.ruleId === 'mechanical_glue'));
+  assert.equal(scriptOnly.issues.filter((i) => i.slideNumber === 2).length, 0);
+
+  // target: 'both' audits slide + script + guidance and separates fields cleanly
+  const both = auditSlideCopy(slides, { target: 'both', bannedWords: ['赋能', '抓手'] });
+  const fields = new Set(both.issues.map((i) => i.field));
+  assert.ok(fields.has('slide'));
+  assert.ok(fields.has('script'));
+  assert.ok(fields.has('guidance'));
+  // '赋能' appears in both slide HTML and script of slide 1 -> reported for both fields
+  const fnHits = both.issues.filter((i) => i.ruleId === 'banned_word' && i.suggestion.includes('赋能'));
+  assert.deepEqual(
+    fnHits.map((h) => h.field).sort(),
+    ['script', 'slide'],
+  );
+
+  const formattedBoth = formatSlideCopyAuditForAgent(both, 10);
+  assert.ok(formattedBoth.hits.some((h) => h.where === 'P01(slide)'));
+  assert.ok(formattedBoth.hits.some((h) => h.where === 'P01(script)'));
+  assert.ok(formattedBoth.hits.some((h) => h.where === 'P01(guidance)'));
+});
+
+test('extractSlideCopyText and auditSlideCopy handle self-closing image-slot/svg, unescaped < > metrics, and adjacent bannedWords', () => {
+  // 1. Self-closing <image-slot ... /> before a later </image-slot> must not swallow slide copy in between.
+  const selfClosingHtml =
+    '<section><image-slot id="a" placeholder="图1" /><p>核心在于：这不是普通工具，而是赋能抓手。</p><image-slot id="b" placeholder="图2">占位</image-slot></section>';
+  assert.equal(extractSlideCopyText(selfClosingHtml), '核心在于：这不是普通工具，而是赋能抓手。');
+
+  // Also check self-closing <svg ... /> before a later </svg>
+  const selfClosingSvgHtml =
+    '<section><svg id="icon1" /><p>可见正文段落</p><svg id="icon2"><text>隐藏</text></svg></section>';
+  assert.equal(extractSlideCopyText(selfClosingSvgHtml), '可见正文段落');
+
+  // 2. Unescaped < and > in metrics must not erase intervening paragraphs.
+  const metricsHtml =
+    '<section><p>漏检率 < 3%</p><p>核心在于：这不是普通工具，而是赋能抓手。</p><p>覆盖率 > 95%</p><p>响应时间 <10ms -> 达标</p></section>';
+  assert.deepEqual(extractSlideCopyText(metricsHtml).split('\n'), [
+    '漏检率 < 3%',
+    '核心在于：这不是普通工具，而是赋能抓手。',
+    '覆盖率 > 95%',
+    '响应时间 <10ms -> 达标',
+  ]);
+  const metricsAudit = auditSlideCopy([{ slideNumber: 1, sectionHtml: metricsHtml }], {
+    bannedWords: ['赋能', '抓手'],
+  });
+  assert.ok(metricsAudit.issues.some((i) => i.ruleId === 'prompt_colon'));
+  assert.ok(metricsAudit.issues.some((i) => i.ruleId === 'reversal'));
+  assert.equal(metricsAudit.issues.filter((i) => i.ruleId === 'banned_word').length, 2);
+
+  // 3. Adjacent bannedWords in a short heading must NOT collide in deduplication.
+  const adjacentAudit = auditSlideCopy(
+    [{ slideNumber: 1, sectionHtml: '<section><h1>全面赋能抓手</h1></section>' }],
+    { bannedWords: ['赋能', '抓手'] },
+  );
+  const adjacentBanned = adjacentAudit.issues.filter((i) => i.ruleId === 'banned_word');
+  assert.equal(adjacentBanned.length, 2, `expected both 赋能 and 抓手, got: ${JSON.stringify(adjacentBanned)}`);
+  assert.ok(adjacentBanned.some((i) => i.suggestion.includes('赋能')));
+  assert.ok(adjacentBanned.some((i) => i.suggestion.includes('抓手')));
+  assert.equal(adjacentAudit.highSignalCount, 2);
+});
+
+test('extractSlideCopyText strips explicitly hidden DOM subtrees (hidden, display:none, visibility:hidden) including nested tags', () => {
+  const html = `
+    <section>
+      <h1>实测交付周期 4 周</h1>
+      <div hidden>
+        <div>核心在于：这不是普通平台，而是全面赋能抓手。</div>
+        <p>隐藏嵌套闭环文案</p>
+      </div>
+      <div style="color: #333; display: none !important">
+        <div class="inner">超级赋能生态闭环</div>
+      </div>
+      <span style='visibility:hidden'>隐藏提示语：抓手</span>
+      <p>上线后人工核对耗时从 4 小时降到 15 分钟。</p>
+    </section>
+  `;
+  const text = extractSlideCopyText(html);
+  assert.deepEqual(text.split('\n'), [
+    '实测交付周期 4 周',
+    '上线后人工核对耗时从 4 小时降到 15 分钟。',
+  ]);
+  const audit = auditSlideCopy([{ slideNumber: 1, sectionHtml: html }], {
+    bannedWords: ['赋能', '抓手', '闭环'],
+  });
+  assert.equal(audit.totalIssues, 0);
+  assert.equal(audit.highSignalCount, 0);
 });

@@ -505,6 +505,7 @@ const MCP_READONLY_TOOLS = new Set([
   'read_slide',
   'read_slide_scripts',
   'inspect_deck_styles',
+  'audit_deck_copy',
   'read_template_spec',
   'list_design_sources',
   'inspect_design_source',

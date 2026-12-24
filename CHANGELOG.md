@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added the read-only `audit_deck_copy` Studio Agent tool (available across Builtin API, Antigravity, Claude Code, and Codex CLI), visible-HTML copy extractor (stripping hidden DOM subtrees and preserving metric symbols), user custom banned-word auditing, read-only scope protection for pure copy-inspection prompts, and zero-noise high-signal passive guardrails on text-changing slide edits.
 - Added configurable LLM Wiki compiler model selection in Settings (supporting custom API profiles and sandboxed Antigravity / Claude Code / Codex CLI engines), drag-and-drop visual feedback with inline compilation progress in the Raw Sources sheet, topbar breadcrumb overflow protection, editorial sheet close button drag-region fix, and isolated `Auro Dev` profile for unpackaged development runs.
 - Upgraded Project Space, Templates, Meetings, Studio Detail, and Settings to the unified Calm Paper design system with matte plinth cards, grid/list view switching, monochrome focus states, and integer typography scale.
 - Switched project Q&A to on-demand `search_wiki` retrieval with native CLI multi-turn session resume (including structured `isResumeError` fallback), opt-in CLI/API web search, project home model selector, and collapsible source trays.

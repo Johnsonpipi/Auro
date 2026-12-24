@@ -1,15 +1,20 @@
 import * as crypto from 'crypto';
 import { isSlideUpToDateDone, slideOutlineSpecHash, StudioSlideJobs, syncInPlaceGeneratingSlides } from './studio-slide-jobs';
 import { cleanGeneratedScript, normalizeScriptText, scriptLength } from './pace';
-import { SCRIPT_STYLE, speakerStylePrompt } from './script-style';
+import { DEFAULT_BANNED_WORDS, resolveActiveCustomStyle, SCRIPT_STYLE, speakerStylePrompt } from './script-style';
 import {
   auditGuidanceCard,
   auditOutlineCopy,
   auditScriptText,
+  auditSlideCopy,
+  extractSlideCopyText,
   formatOutlineCopyAuditForAgent,
   formatScriptCopyAuditForAgent,
+  formatSlideCopyAuditForAgent,
   OUTLINE_COPY_RULES,
+  type OutlineCopyAuditResult,
   type OutlineCopyIssue,
+  type SlideCopyAuditInput,
 } from './studio-copy-rules';
 import { runPool } from './card-generator';
 import { openAgyAcpSession, runAgyAcpTurn, type AgyAcpSessionHandle } from './agy-cli';
@@ -1935,6 +1940,26 @@ const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
     },
   },
   {
+    name: 'audit_deck_copy',
+    description:
+      '纯本地只读文案去 AI 味体检工具（毫秒级）：检查指定页码或全篇幻灯片画布文字（及可选口播讲稿/提词卡）中的 AI 书面腔、翻案腔、提示语壳、空心公文口号、同义词轮换、三连同构排比与用户自定义禁用词。当用户仅要求检查/体检文案时，只调用本工具返回问题清单与建议，严禁擅自修改页面；当用户明确要求优化/润色/改写文案时，先用本工具定位病灶，再在允许作用域内用 edit_slide 做最小范围改写，必要时复查验证。',
+    parameters: {
+      type: 'object',
+      properties: {
+        slideNumbers: {
+          type: 'array',
+          items: { type: 'integer' },
+          description: '可选：要检查的 1-based 页码数组（如 [2, 3]）；省略则检查整套全部页面',
+        },
+        target: {
+          type: 'string',
+          enum: ['slide', 'script', 'both'],
+          description: '检查目标：slide=仅检查幻灯片画布文案（默认）；script=仅检查口播讲稿与提词卡；both=同时检查画布文案与讲稿',
+        },
+      },
+    },
+  },
+  {
     name: 'view_slide_screenshot',
     description:
       '截取指定 1 页或多页（最多 4 页，单窗口一次批截更快）幻灯片的真实 1920×1080 渲染画面（多模态视觉复查），用于检查留白均衡度、视觉重心、配色对比或用户询问某页视觉观感时使用。',
@@ -2480,7 +2505,10 @@ const STUDIO_WEB_SEARCH_PROMPT_ADDENDUM = `
 // or uploaded images) so provider KV-caches stay warm across every user turn and phase transition.
 export function buildAgentSystemPrompt(_params?: StudioAgentRunParams): string {
   const webAddendum = _params?.webSearch ? STUDIO_WEB_SEARCH_PROMPT_ADDENDUM : '';
-  if (_params?.scriptOnlyMode) {
+  const isScriptOnly = _params?.host?.project
+    ? isScriptOnlyAgentRun(_params.host.project, _params.chatChannel, _params.scriptOnlyMode)
+    : Boolean(_params?.scriptOnlyMode) || _params?.chatChannel === 'script';
+  if (isScriptOnly) {
     return `${buildExternalDeckScriptSystemPrompt()}${webAddendum}`;
   }
   if (_params?.host?.project?.kind === 'template') {
@@ -2503,6 +2531,9 @@ export function buildAgentSystemPrompt(_params?: StudioAgentRunParams): string {
    - **优先复用用户已上传图片**：若工作区上下文包含已存入 \`deck/assets/\` 的用户图片，规划大纲时在对应页 \`visualBrief\` 中注明引用 \`assets/...\`，生成或编辑页面时直接在 \`<image-slot src="assets/..." data-source="user">\` 或 \`<img src="assets/..." data-slot-user="1">\`（Logo 用 \`logoAsset\`）中引用该路径。
 4. **台面克制，口播后置解耦**：PPT 台面只放清晰判断与结构骨架，避免堆砌长段口语解释；口播逐字稿与提词卡已从生页阶段解耦，默认等全部页面定稿后在「讲稿」页签或通过 \`generate_deck_scripts\` 一次性连贯生成全篇。
 5. **严禁杜撰事实**：不编造客户名、案例或具体百分比数字；资料未给数字时用定性对比或标注“【待补充口径】”。
+6. **文案体检与润色严分边界**：
+   - 当用户**仅要求检查/体检/审计文案**（如「检查全篇文案」「看看有没有 AI 味」「排查禁用词」，未要求修改）时，**只调用 \`audit_deck_copy\` 汇报问题清单与改法建议，严禁擅自调用 \`edit_slide\` / \`batch_edit_slides\` 改动任何页面**，待用户确认后再修改。
+   - 当用户**明确要求优化/润色/重写页面文字描述或去除 AI 味**（如「优化当前文字描述」「把这页去 AI 味改顺」）时，先调用 \`audit_deck_copy\` 精准定位问题与禁用词，再在允许的修改作用域内结合 \`read_slide\` + \`edit_slide\` 按最小改动和信息守恒原则修顺，必要时复调 \`audit_deck_copy\` 验证。
 
 ${OUTLINE_COPY_RULES}${webAddendum}`;
 }
@@ -3142,6 +3173,10 @@ interface RuntimeTracker {
   scriptCopyAuditShown: boolean;
   /** True once the agent has completed its 1-pass follow-up script polish after seeing `copyAudit`. */
   scriptCopyAuditResolved: boolean;
+  /** True once passive high-signal slide `copyAudit` has been surfaced on a slide HTML edit in this turn. */
+  slideCopyAuditShown: boolean;
+  /** True once the agent has performed a follow-up slide text edit after seeing `copyAudit` (prevents loops). */
+  slideCopyAuditResolved: boolean;
   builtFullDeck: boolean;
   /** True when an incremental batch of newly added pending slides completed in this turn. */
   builtIncrementalSlides: boolean;
@@ -3172,6 +3207,7 @@ interface RuntimeTracker {
 
 export type ChatMutationScope =
   | { mode: 'unrestricted'; reason: string }
+  | { mode: 'read-only'; reason: string }
   | {
       mode: 'scoped' | 'single-active';
       allowedSlideNumbers: Set<number>;
@@ -3179,6 +3215,23 @@ export type ChatMutationScope =
       primarySlideNumber?: number;
     }
   | { mode: 'single-any'; maxDistinctSlides: 1 };
+
+const COPY_INSPECTION_CUE_RE =
+  /(?:检查|体检|审计|排查|扫描|看看|评估|核查)[^。！？\n]{0,18}(?:文案|文字|表述|用词|口播|讲稿|AI\s*味|禁用词|套话)|(?:文案|文字|表述|口播|讲稿)[^。！？\n]{0,12}(?:检查|体检|审计|排查|扫描|有没有\s*AI\s*味|有没有问题|有哪些问题)|\b(?:audit|inspect|check)\b[^.\n]{0,24}\b(?:copy|text|wording|script|ai\s*tone)\b/i;
+
+const EXPLICIT_NO_EDIT_RE =
+  /(?:只|仅|先)(?:检查|审计|排查|看看|列出|汇报)[^。！？\n]{0,12}(?:不(?:要)?改|别改|不修改|别修改|不改动)|(?:不(?:要)?|先别|暂不)(?:直接)?(?:修改|改动|改写|编辑|动手改|改)/i;
+
+const COPY_MUTATION_INTENT_RE =
+  /优化|润色|修改|改写|重写|精修|改一下|改掉|改一改|改顺|改得|改成|改好|帮我改|直接改|顺手改|修复|修顺|消除|去掉|去除|删掉|删除|替换|调整|精简|压缩|扩写|升级|重构|生成|补齐|重做|\b(?:fix|rewrite|polish|edit|update|optimize|refine|remove|replace|apply|change)\b/i;
+
+export function isPureCopyInspectionPrompt(text: string): boolean {
+  const clean = (text || '').trim();
+  if (!clean) return false;
+  if (!COPY_INSPECTION_CUE_RE.test(clean)) return false;
+  if (EXPLICIT_NO_EDIT_RE.test(clean)) return true;
+  return !COPY_MUTATION_INTENT_RE.test(clean);
+}
 
 const SINGLE_SLIDE_ONLY_RE =
   /(?:仅|只|仅仅|单单|仅限|只要)(?:修改|调整|改动|微调|针对|保留|限|改|调|动|换)?(?:当前页|本页|这一页|这页|该页|此页|当前版式|本版式|这一版|[PL]0?\d+|第\s*(?:\d+|[一二三四五六七八九十两]+)\s*页)/i;
@@ -3411,6 +3464,12 @@ export function resolveChatMutationScope(
     }
   }
 
+  // Pure copy-inspection turns (e.g. "检查全篇文案") must never unlock deck-wide or even single-slide edits.
+  const latestSeg = effectiveSegments[effectiveSegments.length - 1] ?? '';
+  if (latestSeg && isPureCopyInspectionPrompt(latestSeg)) {
+    return { mode: 'read-only', reason: 'copy-inspection-only' };
+  }
+
   // Evaluate scope polarity in chronological order (last-writer-wins across interjections!)
   let scopePolarity: 'global' | 'single' | 'neutral' =
     params.editScope === 'all-slides' ? 'global' : 'neutral';
@@ -3641,6 +3700,10 @@ function checkSlideMutationGuard(
   const unit = project.kind === 'template' ? '版式' : '页';
   const total = project.slides.length;
 
+  if (scope.mode === 'read-only') {
+    return `【只读检查保护已拦截】本轮用户仅要求检查/体检文案，未授权修改页面，禁止擅自改动 ${prefix}${pad2(slideNum)}！请仅通过 audit_deck_copy 汇报问题清单与改法建议，等用户明确同意修改后再执行编辑。`;
+  }
+
   if (scope.mode === 'single-active') {
     if (scope.allowedSlideNumbers.has(slideNum) || (slide && scope.allowedSlideIds.has(slide.id))) {
       return null;
@@ -3688,6 +3751,9 @@ function checkBatchGenerationGuard(
   }
   const scope = resolveChatMutationScope(project, params, tracker);
   if (scope.mode === 'unrestricted') return null;
+  if (scope.mode === 'read-only') {
+    return '【只读检查保护已拦截】本轮用户仅要求检查/体检文案，未授权生成或改写任何页面！请仅通过 audit_deck_copy 返回问题清单与建议，等用户确认修改后再执行。';
+  }
 
   const total = project.outline?.slides.length ?? project.slides.length;
 
@@ -3746,6 +3812,48 @@ function syncSlideOutlineHash(project: StudioProject, slide: StudioSlide): void 
   if (spec && slide.status === 'done') {
     slide.outlineSpecHash = slideOutlineSpecHash(project.outline.styleId, spec);
   }
+}
+
+function resolveEffectiveBannedWords(): string[] {
+  const styleConfig = currentSettings().scriptStyle;
+  if (styleConfig?.bannedWords !== undefined) {
+    return styleConfig.bannedWords;
+  }
+  const customStyle = resolveActiveCustomStyle(styleConfig);
+  if (customStyle?.bannedWords !== undefined) {
+    return customStyle.bannedWords;
+  }
+  return DEFAULT_BANNED_WORDS;
+}
+
+function runPassiveSlideCopyGuardrail(
+  project: StudioProject,
+  slides: SlideCopyAuditInput[],
+  tracker: RuntimeTracker,
+): ReturnType<typeof formatSlideCopyAuditForAgent> | undefined {
+  if (project.kind === 'template' || slides.length === 0) return undefined;
+  if (tracker.slideCopyAuditShown) {
+    tracker.slideCopyAuditResolved = true;
+  }
+  if (tracker.slideCopyAuditResolved) return undefined;
+
+  const audit = auditSlideCopy(slides, {
+    target: 'slide',
+    bannedWords: resolveEffectiveBannedWords(),
+  });
+  if (audit.highSignalCount <= 0) return undefined;
+
+  const levelAIssues = audit.issues.filter((i) => i.level === 'A');
+  if (levelAIssues.length === 0) return undefined;
+
+  tracker.slideCopyAuditShown = true;
+  const filteredAudit: OutlineCopyAuditResult = {
+    totalIssues: levelAIssues.length,
+    highSignalCount: levelAIssues.length,
+    needsFix: true,
+    issues: levelAIssues,
+  };
+  return formatSlideCopyAuditForAgent(filteredAudit, 5);
 }
 
 async function executeStudioTool(
@@ -6425,6 +6533,7 @@ async function executeStudioTool(
 
         let diff: { before: string; after: string } | undefined;
         let revisionPushed = false;
+        const beforeVisibleCopy = rawEdits.length > 0 ? extractSlideCopyText(slide.sectionHtml) : '';
         if (rawEdits.length > 0) {
           const patched = applySurgicalSectionEdits(slide.sectionHtml, rawEdits, project.id);
           if (!patched.ok) {
@@ -6502,6 +6611,16 @@ async function executeStudioTool(
           true,
         );
 
+        const copyTextChanged =
+          rawEdits.length > 0 && extractSlideCopyText(slide.sectionHtml) !== beforeVisibleCopy;
+        const copyAudit = copyTextChanged
+          ? runPassiveSlideCopyGuardrail(
+              project,
+              [{ slideNumber: slideNum, title: slide.title, sectionHtml: slide.sectionHtml }],
+              tracker,
+            )
+          : undefined;
+
         return {
           callId: call.id,
           name: call.name,
@@ -6510,6 +6629,7 @@ async function executeStudioTool(
             slideNumber: slideNum,
             appliedEdits: rawEdits.length,
             updatedCards: Boolean(cardsPatch),
+            ...(copyAudit ? { copyAudit } : {}),
           },
         };
       }
@@ -6780,10 +6900,19 @@ async function executeStudioTool(
         }
 
         const reason = String(args.reason || 'Agent 批量样式替换').trim().slice(0, 32);
+        const copyChangedInputs: SlideCopyAuditInput[] = [];
         for (const item of staged) {
           const slide = project.slides[item.idx];
+          const beforeText = extractSlideCopyText(slide.sectionHtml);
           host.pushRevision(slide, reason);
           updateSlideHtmlAndCheckStale(slide, item.nextHtml, false);
+          if (extractSlideCopyText(slide.sectionHtml) !== beforeText) {
+            copyChangedInputs.push({
+              slideNumber: item.slideNum,
+              title: slide.title,
+              sectionHtml: slide.sectionHtml,
+            });
+          }
           slide.status = 'done';
           slide.error = undefined;
           syncSlideOutlineHash(project, slide);
@@ -6808,6 +6937,11 @@ async function executeStudioTool(
           true,
         );
 
+        const copyAudit =
+          copyChangedInputs.length > 0
+            ? runPassiveSlideCopyGuardrail(project, copyChangedInputs, tracker)
+            : undefined;
+
         return {
           callId: call.id,
           name: call.name,
@@ -6816,12 +6950,19 @@ async function executeStudioTool(
             modifiedSlides: staged.length,
             totalReplacements,
             perSlide: perSlideReport,
+            ...(copyAudit ? { copyAudit } : {}),
           },
         };
       }
 
       case 'update_theme_tokens': {
         const scope = resolveChatMutationScope(project, params, tracker);
+        if (scope.mode === 'read-only') {
+          const err =
+            '【只读检查保护已拦截】本轮用户仅要求检查/体检文案，未授权修改主题或页面！请仅通过 audit_deck_copy 返回问题清单与建议。';
+          recorder.updateTool(stepId, { status: 'error', detail: '只读检查保护已拦截主题修改' }, true);
+          return { callId: call.id, name: call.name, output: { ok: false, error: err } };
+        }
         if (project.slides.length > 1 && scope.mode !== 'unrestricted') {
           const pfx = slideScopePrefix(project);
           const unit = project.kind === 'template' ? '版式' : '页';
@@ -7123,10 +7264,22 @@ async function executeStudioTool(
           true,
         );
 
+        const copyAudit = runPassiveSlideCopyGuardrail(
+          project,
+          [{ slideNumber: slideNum, title: slide.title, sectionHtml: slide.sectionHtml }],
+          tracker,
+        );
+
         return {
           callId: call.id,
           name: call.name,
-          output: { ok: true, slideNumber: slideNum, layoutId: slide.layoutId, title: slide.title },
+          output: {
+            ok: true,
+            slideNumber: slideNum,
+            layoutId: slide.layoutId,
+            title: slide.title,
+            ...(copyAudit ? { copyAudit } : {}),
+          },
         };
       }
 
@@ -7747,6 +7900,187 @@ async function executeStudioTool(
             residue: cappedResidue.items,
             ...(cappedResidue.truncated ? { residueTruncated: true, totalResidue: mappedResidue.length } : {}),
             warnings: mappedWarnings.slice(0, 10),
+          },
+        };
+      }
+
+      case 'audit_deck_copy': {
+        if (project.kind === 'template') {
+          recorder.updateTool(stepId, { status: 'error', detail: '模板模式不支持文案体检' }, true);
+          return {
+            callId: call.id,
+            name: call.name,
+            output: { ok: false, error: '模板制作模式不支持调用 audit_deck_copy' },
+          };
+        }
+        if (project.slides.length === 0) {
+          recorder.updateTool(stepId, { status: 'error', detail: '尚未生成任何幻灯片' }, true);
+          return { callId: call.id, name: call.name, output: { ok: false, error: '当前没有可检查的幻灯片' } };
+        }
+
+        const rawTarget = typeof args.target === 'string' ? args.target.trim() : 'slide';
+        const target: 'slide' | 'script' | 'both' =
+          rawTarget === 'script' || rawTarget === 'both' ? rawTarget : 'slide';
+
+        const rawSlideNumbers = Array.isArray(args.slideNumbers) ? (args.slideNumbers as unknown[]) : null;
+        const filteredNums = rawSlideNumbers
+          ? [
+              ...new Set(
+                rawSlideNumbers
+                  .map((n) => Math.round(Number(n)))
+                  .filter((n) => Number.isInteger(n) && n >= 1 && n <= project.slides.length),
+              ),
+            ].sort((a, b) => a - b)
+          : [];
+        if (rawSlideNumbers && rawSlideNumbers.length > 0 && filteredNums.length === 0) {
+          recorder.updateTool(stepId, { status: 'error', detail: '指定页码超出范围' }, true);
+          return {
+            callId: call.id,
+            name: call.name,
+            output: { ok: false, error: `slideNumbers 超出有效范围（当前共 ${project.slides.length} 页）` },
+          };
+        }
+        const targetNums = filteredNums.length > 0 ? filteredNums : project.slides.map((_, i) => i + 1);
+
+        const inputs: SlideCopyAuditInput[] = [];
+        const auditedSlides: number[] = [];
+        const skippedSlides: number[] = [];
+        const missingCanvasSlides: number[] = [];
+        const missingScriptSlides: number[] = [];
+
+        for (const num of targetNums) {
+          const slide = project.slides[num - 1];
+          const hasCanvasText = extractSlideCopyText(slide.sectionHtml).length > 0;
+          const scriptText = slide.cards?.verbatim?.script?.trim() ?? '';
+          const g = slide.cards?.guidance ?? null;
+          const hasGuidance = Boolean(
+            g &&
+              (g.headline?.trim() ||
+                (g.flow && g.flow.some((it) => it.trim())) ||
+                (g.keyFacts && g.keyFacts.some((it) => it.trim())) ||
+                g.transition?.trim()),
+          );
+          const hasScriptContent = Boolean(scriptText || hasGuidance);
+
+          if ((target === 'slide' || target === 'both') && !hasCanvasText) {
+            missingCanvasSlides.push(num);
+          }
+          if ((target === 'script' || target === 'both') && !hasScriptContent) {
+            missingScriptSlides.push(num);
+          }
+
+          const hasAuditableContent =
+            target === 'slide'
+              ? hasCanvasText
+              : target === 'script'
+                ? hasScriptContent
+                : hasCanvasText || hasScriptContent;
+
+          if (!hasAuditableContent) {
+            skippedSlides.push(num);
+            continue;
+          }
+
+          auditedSlides.push(num);
+          inputs.push({
+            slideNumber: num,
+            title: slide.title,
+            ...(target !== 'script' ? { sectionHtml: slide.sectionHtml } : {}),
+            ...(target !== 'slide'
+              ? {
+                  script: slide.cards?.verbatim?.script ?? '',
+                  guidance: slide.cards?.guidance ?? null,
+                }
+              : {}),
+          });
+        }
+
+        if (auditedSlides.length === 0) {
+          const emptyDetail =
+            target === 'script'
+              ? `所选 ${targetNums.length} 页暂无口播稿，跳过检查`
+              : `所选 ${targetNums.length} 页暂无可检查文案，跳过检查`;
+          const emptyInstruction =
+            target === 'script'
+              ? `所选 ${targetNums.length} 页均尚未生成口播稿或提词卡，无法执行讲稿检查；请告知用户先生成口播稿后再检查。`
+              : `所选 ${targetNums.length} 页暂无可检查的可见文案内容。`;
+          recorder.updateTool(
+            stepId,
+            {
+              status: 'done',
+              title:
+                targetNums.length === 1
+                  ? `文案去 AI 味检查（第 ${targetNums[0]} 页）`
+                  : `文案去 AI 味检查（共 ${targetNums.length} 页）`,
+              detail: emptyDetail,
+              ...(targetNums.length === 1 ? { slideIndex: targetNums[0] - 1 } : {}),
+            },
+            true,
+          );
+          return {
+            callId: call.id,
+            name: call.name,
+            output: {
+              ok: true,
+              status: 'no_content',
+              auditedSlides: [],
+              skippedSlides,
+              ...(missingCanvasSlides.length > 0 ? { missingCanvasSlides } : {}),
+              ...(missingScriptSlides.length > 0 ? { missingScriptSlides } : {}),
+              target,
+              totalIssues: 0,
+              highSignalCount: 0,
+              needsFix: false,
+              hits: [],
+              instruction: emptyInstruction,
+            },
+          };
+        }
+
+        const audit = auditSlideCopy(inputs, {
+          target,
+          bannedWords: resolveEffectiveBannedWords(),
+        });
+        const formatted = formatSlideCopyAuditForAgent(audit);
+        const partialNote =
+          missingScriptSlides.length > 0
+            ? `（另有 ${missingScriptSlides.length} 页暂无讲稿未纳入检查）`
+            : skippedSlides.length > 0
+              ? `（另有 ${skippedSlides.length} 页无内容跳过）`
+              : '';
+        const detail =
+          audit.totalIssues > 0
+            ? `检出 ${audit.totalIssues} 处文案问题${audit.highSignalCount > 0 ? `（含 ${audit.highSignalCount} 处高信号）` : ''}${partialNote}`
+            : partialNote
+              ? `已检查 ${auditedSlides.length} 页通过${partialNote}`
+              : '文案检查通过';
+
+        recorder.updateTool(
+          stepId,
+          {
+            status: 'done',
+            title:
+              targetNums.length === 1
+                ? `文案去 AI 味检查（第 ${targetNums[0]} 页）`
+                : `文案去 AI 味检查（共 ${targetNums.length} 页）`,
+            detail,
+            ...(targetNums.length === 1 ? { slideIndex: targetNums[0] - 1 } : {}),
+          },
+          true,
+        );
+
+        return {
+          callId: call.id,
+          name: call.name,
+          output: {
+            ok: true,
+            status: skippedSlides.length > 0 || missingScriptSlides.length > 0 || missingCanvasSlides.length > 0 ? 'partial' : 'ok',
+            auditedSlides,
+            ...(skippedSlides.length > 0 ? { skippedSlides } : {}),
+            ...(missingCanvasSlides.length > 0 ? { missingCanvasSlides } : {}),
+            ...(missingScriptSlides.length > 0 ? { missingScriptSlides } : {}),
+            target,
+            ...formatted,
           },
         };
       }
@@ -8393,6 +8727,26 @@ function describeToolStart(
     }
     case 'check_deck_layout':
       return { title: '1920×1080 真实版面质检…' };
+    case 'audit_deck_copy': {
+      const nums = Array.isArray(args.slideNumbers)
+        ? [
+            ...new Set(
+              args.slideNumbers
+                .map((n) => Math.round(Number(n)))
+                .filter((n) => Number.isInteger(n) && n >= 1 && n <= project.slides.length),
+            ),
+          ]
+        : [];
+      if (nums.length === 1) {
+        return {
+          title: `正在检查文案（第 ${nums[0]} 页）…`,
+          slideIndex: nums[0] - 1,
+        };
+      }
+      return {
+        title: nums.length > 1 ? `正在检查 ${nums.length} 页文案…` : '正在检查文案…',
+      };
+    }
     case 'view_slide_screenshot':
       return {
         title: `截取查看 P${pad2(slideNum)} 渲染画面…`,
@@ -8495,6 +8849,8 @@ function createInitialTracker(
     outlineCopyAuditResolved: false,
     scriptCopyAuditShown: false,
     scriptCopyAuditResolved: false,
+    slideCopyAuditShown: false,
+    slideCopyAuditResolved: false,
     builtFullDeck: false,
     builtIncrementalSlides: false,
     incrementalBuiltNumbers: new Set<number>(),
@@ -9773,7 +10129,7 @@ export function buildCliSystemPrompt(
   const isTemplate = params.host.project.kind === 'template';
   const toolList = isTemplate
     ? '`update_todos`、`list_design_sources`、`inspect_design_source`、`read_template_spec`、`save_template_spec`、`save_template_layout`、`generate_template_layouts_batch`、`publish_template`、`inspect_deck_styles`、`update_theme_tokens`、`batch_edit_slides`、`read_slide`、`edit_slide`、`write_slide`、`manage_slides`、`check_deck_layout`、`view_slide_screenshot`、`generate_slot_images`、`ask_user`'
-    : '`update_todos`、`read_brief`、`read_style_spec`、`get_layout_template`、`get_deck_status`、`write_outline`、`patch_outline`、`generate_slides_batch`、`inspect_deck_styles`、`update_theme_tokens`、`batch_edit_slides`、`read_slide`、`edit_slide`、`write_slide`、`manage_slides`、`check_deck_layout`、`view_slide_screenshot`、`generate_slot_images`、`generate_deck_scripts`、`ask_user`';
+    : '`update_todos`、`read_brief`、`read_style_spec`、`get_layout_template`、`get_deck_status`、`write_outline`、`patch_outline`、`generate_slides_batch`、`inspect_deck_styles`、`update_theme_tokens`、`batch_edit_slides`、`read_slide`、`edit_slide`、`write_slide`、`manage_slides`、`check_deck_layout`、`audit_deck_copy`、`view_slide_screenshot`、`generate_slot_images`、`generate_deck_scripts`、`ask_user`';
   const isAgy = isAgyCli || /antigravity/i.test(cliLabel);
   const agyOutlineCompactRule = !isAgy
     ? ''

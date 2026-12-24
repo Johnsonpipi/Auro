@@ -70,7 +70,8 @@ export type OutlineCopyRuleId =
   | 'outline_label_leak'
   | 'cliche_closing'
   | 'trailer_overuse'
-  | 'list_tour_overuse';
+  | 'list_tour_overuse'
+  | 'banned_word';
 
 export interface OutlineCopyIssue {
   level: OutlineCopyIssueLevel;
@@ -78,7 +79,16 @@ export interface OutlineCopyIssue {
   ruleName: string;
   /** 1-based slide number, or null for global outline fields. */
   slideNumber: number | null;
-  field: 'positioning' | 'coreBase' | 'title' | 'conclusion' | 'pointsMarkdown' | 'slide' | 'guidance' | 'outline';
+  field:
+    | 'positioning'
+    | 'coreBase'
+    | 'title'
+    | 'conclusion'
+    | 'pointsMarkdown'
+    | 'slide'
+    | 'script'
+    | 'guidance'
+    | 'outline';
   excerpt: string;
   suggestion: string;
 }
@@ -210,6 +220,7 @@ function cleanSnippet(raw: string, maxLen = 42): string {
 }
 
 const SHORT_BULLET_ANCHOR_RE = /^(?:问题|原因|建议|重点|结论|总结|小结|核心|关键|答案|本质)[：:]$/;
+const SLIDE_SHORT_LABEL_RE = /^(?:问题|原因|建议|重点)[：:]$/;
 
 function isLineEndingColon(text: string, matchEndIndex: number): boolean {
   // X-level rule from lieflat-less-ai-tone: empty-lead-in colon directly introducing a list ("如下:\n- ...") is NOT AI-specific.
@@ -217,8 +228,13 @@ function isLineEndingColon(text: string, matchEndIndex: number): boolean {
   return /^\s*(?:\n|$)/.test(rest);
 }
 
-function isBulletShortAnchorColon(text: string, matchStartIndex: number, matchedText: string): boolean {
-  if (!SHORT_BULLET_ANCHOR_RE.test(matchedText)) return false;
+function isBulletShortAnchorColon(
+  text: string,
+  matchStartIndex: number,
+  matchedText: string,
+  pattern: RegExp = SHORT_BULLET_ANCHOR_RE,
+): boolean {
+  if (!pattern.test(matchedText)) return false;
   const lineStart = text.lastIndexOf('\n', matchStartIndex - 1) + 1;
   const beforeOnLine = text.slice(lineStart, matchStartIndex);
   // Allow optional list marker ("- ", "1. ") and bold opening ("**") right before a 2-char anchor label.
@@ -265,7 +281,8 @@ function scanFieldWithRegex(
       if (
         rule.ruleId === 'prompt_colon' &&
         (isLineEndingColon(sanitized, m.index + m[0].length) ||
-          (field === 'pointsMarkdown' && isBulletShortAnchorColon(sanitized, m.index, m[0])))
+          (field === 'pointsMarkdown' && isBulletShortAnchorColon(sanitized, m.index, m[0])) ||
+          (field === 'slide' && isBulletShortAnchorColon(sanitized, m.index, m[0], SLIDE_SHORT_LABEL_RE)))
       ) {
         if (m.index === rule.pattern.lastIndex) rule.pattern.lastIndex += 1;
         continue;
@@ -982,5 +999,660 @@ export function formatScriptCopyAuditForAgent(issues: OutlineCopyIssue[], maxIte
     guidance:
       '本地口播体检发现上述 AI 书面腔或句法套路。请立即调用 1 次 edit_slide_scripts 按「最小改动 + 信息守恒」仅修顺上述命中处（完整保留真实数字、专有名词与限定词，最多修 1 轮，勿顺手重改无问题句子）。',
     hits,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Slide canvas & unified deck copy auditing (zero-Electron, pure TypeScript)
+// ---------------------------------------------------------------------------
+
+const HTML_ENTITY_MAP: Record<string, string> = {
+  nbsp: ' ',
+  ensp: ' ',
+  emsp: ' ',
+  thinsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  mdash: '—',
+  ndash: '–',
+  hellip: '…',
+  bull: '•',
+  middot: '·',
+  times: '×',
+  divide: '÷',
+  plusmn: '±',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+  laquo: '«',
+  raquo: '»',
+  rarr: '→',
+  larr: '←',
+  uarr: '↑',
+  darr: '↓',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+};
+
+function decodeHtmlEntities(input: string): string {
+  return input.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, (full, dec, hex, named) => {
+    if (dec) {
+      const cp = Number.parseInt(dec, 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+    }
+    if (hex) {
+      const cp = Number.parseInt(hex, 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+    }
+    if (named) {
+      const mapped = HTML_ENTITY_MAP[named.toLowerCase()];
+      if (mapped !== undefined) return mapped;
+    }
+    return full;
+  });
+}
+
+const SELF_CLOSING_NON_COPY_RE =
+  /<(?:style|script|noscript|template|pre|image-slot|svg)\b(?:[^>"']|"[^"]*"|'[^']*')*\/\s*>/gi;
+const NON_COPY_SUBTREE_RE =
+  /<(style|script|noscript|template|pre|image-slot)\b(?:[^>"']|"[^"]*"|'[^']*')*(?<!\/)>[\s\S]*?<\/\1\s*>/gi;
+const UNCLOSED_NON_COPY_RE = /<(?:image-slot|svg)\b(?:[^>"']|"[^"]*"|'[^']*')*\/?>/gi;
+const INNER_SVG_SUBTREE_RE =
+  /<svg\b(?:[^>"']|"[^"]*"|'[^']*')*(?<!\/)>(?:(?!<svg\b)[\s\S])*?<\/svg\s*>/gi;
+const BLOCK_BOUNDARY_TAG_RE =
+  /<\/?(?:h[1-6]|p|div|section|article|header|footer|main|aside|nav|blockquote|ul|ol|li|dl|dt|dd|table|thead|tbody|tfoot|tr|td|th|figcaption|figure|caption|summary|details|br|hr)(?=\s|\/?>)(?:[^>"']|"[^"]*"|'[^']*')*\/?>/gi;
+const ANY_HTML_TAG_RE =
+  /<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:\s+(?:[^>"']|"[^"]*"|'[^']*')*)?\s*\/?>|<!DOCTYPE[^>]*>/gi;
+
+const VOID_HTML_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+]);
+
+const HIDDEN_ATTR_RE =
+  /(?:^|\s)hidden(?:\s*=\s*(?:"(?:hidden|true|)"|'(?:hidden|true|)'|hidden|true))?(?=[\s/>]|$)/i;
+const HIDDEN_STYLE_RE =
+  /(?:^|\s)style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const HIDDEN_CSS_DECL_RE = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important)?\s*(?:;|$)/i;
+
+function isHiddenOpeningTag(tagAttrs: string): boolean {
+  if (!tagAttrs) return false;
+  if (HIDDEN_ATTR_RE.test(tagAttrs)) return true;
+  const styleMatch = HIDDEN_STYLE_RE.exec(tagAttrs);
+  if (styleMatch) {
+    const cssText = styleMatch[1] ?? styleMatch[2] ?? styleMatch[3] ?? '';
+    if (HIDDEN_CSS_DECL_RE.test(cssText)) return true;
+  }
+  return false;
+}
+
+/**
+ * Linear-time tag-depth stripper removing explicitly hidden DOM subtrees
+ * (`hidden`, `style="display: none"`, `style="visibility: hidden"`), safely handling
+ * nested same-name elements and `>` inside quoted attribute values.
+ */
+function stripHiddenDomSubtrees(html: string): string {
+  let out = '';
+  let i = 0;
+  const len = html.length;
+  let skippingTag: string | null = null;
+  let skipDepth = 0;
+
+  while (i < len) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) {
+      if (!skippingTag) out += html.slice(i);
+      break;
+    }
+    if (!skippingTag && lt > i) {
+      out += html.slice(i, lt);
+    }
+
+    // Parse tag start: must begin with `<tagName` or `</tagName`
+    let j = lt + 1;
+    let isClosing = false;
+    if (j < len && html[j] === '/') {
+      isClosing = true;
+      j += 1;
+    }
+    const nameStart = j;
+    if (j < len && /[a-zA-Z]/.test(html[j])) {
+      j += 1;
+      while (j < len && /[a-zA-Z0-9:-]/.test(html[j])) j += 1;
+    }
+    const tagName = html.slice(nameStart, j).toLowerCase();
+    if (!tagName || (j < len && !/[\s/>]/.test(html[j]))) {
+      // Not a real HTML tag (e.g. `< 3%` or `<10ms`): keep `<` literal when not skipping.
+      if (!skippingTag) out += '<';
+      i = lt + 1;
+      continue;
+    }
+
+    // Scan to closing `>` honoring single/double quoted attribute values.
+    let quote: string | null = null;
+    let gt = -1;
+    for (let k = j; k < len; k += 1) {
+      const ch = html[k];
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        gt = k;
+        break;
+      }
+    }
+    if (gt < 0) {
+      if (!skippingTag) out += html.slice(lt);
+      break;
+    }
+
+    const rawAttrs = html.slice(j, gt);
+    const isSelfClosing = !isClosing && /\/\s*$/.test(rawAttrs);
+
+    if (skippingTag) {
+      if (tagName === skippingTag) {
+        if (isClosing) {
+          skipDepth -= 1;
+          if (skipDepth <= 0) {
+            skippingTag = null;
+            skipDepth = 0;
+            out += '\n';
+          }
+        } else if (!isSelfClosing && !VOID_HTML_TAGS.has(tagName)) {
+          skipDepth += 1;
+        }
+      }
+      i = gt + 1;
+      continue;
+    }
+
+    if (!isClosing && isHiddenOpeningTag(rawAttrs)) {
+      if (isSelfClosing || VOID_HTML_TAGS.has(tagName)) {
+        out += '\n';
+      } else {
+        skippingTag = tagName;
+        skipDepth = 1;
+      }
+      i = gt + 1;
+      continue;
+    }
+
+    out += html.slice(lt, gt + 1);
+    i = gt + 1;
+  }
+
+  return out;
+}
+
+/**
+ * Extracts clean visible copy text from a slide's `sectionHtml`.
+ * Strips `<style>`, `<script>`, `<svg>`, `<pre>`, `<image-slot>`, explicitly hidden DOM subtrees
+ * (`hidden`, `display: none`, `visibility: hidden`), comments, HTML tags/attributes,
+ * decodes HTML entities, collapses inline whitespace, and preserves block/line boundaries for
+ * headings, paragraphs, list items, and table cells while keeping inline spans joined.
+ */
+export function extractSlideCopyText(sectionHtml: string): string {
+  if (typeof sectionHtml !== 'string' || !sectionHtml.trim()) return '';
+
+  let html = sectionHtml.replace(/<!--[\s\S]*?-->/g, '');
+  // Strip explicit self-closing non-copy elements BEFORE subtree matching so e.g.
+  // `<image-slot ... />` cannot swallow slide copy up to a later `</image-slot>`.
+  html = html.replace(SELF_CLOSING_NON_COPY_RE, '\n');
+  html = html.replace(NON_COPY_SUBTREE_RE, '\n');
+
+  // Strip <svg>...</svg> (including nested <svg>) safely with bounded passes.
+  for (let pass = 0; pass < 8; pass += 1) {
+    const next = html.replace(INNER_SVG_SUBTREE_RE, '\n');
+    if (next === html) break;
+    html = next;
+  }
+  html = html.replace(UNCLOSED_NON_COPY_RE, '\n');
+
+  // Strip explicitly hidden DOM subtrees (`hidden`, `display: none`, `visibility: hidden`).
+  html = stripHiddenDomSubtrees(html);
+
+  // Preserve block/line boundaries before stripping inline markup.
+  html = html.replace(BLOCK_BOUNDARY_TAG_RE, '\n');
+  html = html.replace(ANY_HTML_TAG_RE, '');
+
+  const decoded = decodeHtmlEntities(html).replace(/\r\n?/g, '\n');
+  const lines = decoded
+    .split('\n')
+    .map((line) => line.replace(/[ \t\u00a0\u2002\u2003\u2009]+/g, ' ').trim())
+    .filter(Boolean);
+
+  return lines.join('\n');
+}
+
+export interface SlideCopyAuditInput {
+  slideNumber: number;
+  title?: string;
+  sectionHtml?: string;
+  text?: string;
+  script?: string;
+  guidance?: {
+    headline?: string;
+    items?: string[];
+    note?: string;
+    flow?: string[];
+    keyFacts?: string[];
+    transition?: string;
+  } | null;
+}
+
+export interface SlideCopyAuditOptions {
+  target?: 'slide' | 'script' | 'both';
+  bannedWords?: string[];
+}
+
+const SLIDE_COMMA_PROMPT_SHELL_RULE: RegexRuleDef = {
+  level: 'A',
+  ruleId: 'comma_prompt_shell',
+  ruleName: '提示语外壳',
+  pattern: /(?:换句话说|简单来说|值得注意的是|需要强调的是|不难发现|更重要的是|不可否认的是|换个角度看)[，,]/g,
+  suggestion: '删掉空泛提示壳，直接呈现核心事实或判断',
+};
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+interface CompiledBannedWord {
+  raw: string;
+  key: string;
+  pattern: RegExp | null;
+}
+
+function compileBannedWords(words?: string[]): CompiledBannedWord[] {
+  if (!Array.isArray(words) || words.length === 0) return [];
+  const seen = new Set<string>();
+  const out: CompiledBannedWord[] = [];
+  for (const w of words) {
+    if (typeof w !== 'string') continue;
+    const trimmed = w.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    // Support placeholder ellipsis patterns like "随着…的发展" in addition to literal substring matches.
+    let pattern: RegExp | null = null;
+    if (/[…]|\.{3}/.test(trimmed)) {
+      const parts = trimmed.split(/…|\.{3}/).filter((p) => p.length > 0);
+      if (parts.length >= 2) {
+        pattern = new RegExp(parts.map(escapeRegExp).join('[^，。！？\\n]{0,16}'), 'i');
+      }
+    }
+    out.push({ raw: trimmed, key, pattern });
+  }
+  return out;
+}
+
+function scanBannedWords(
+  text: string,
+  slideNumber: number,
+  field: OutlineCopyIssue['field'],
+  bannedWords: CompiledBannedWord[],
+  issues: OutlineCopyIssue[],
+): void {
+  if (!text.trim() || bannedWords.length === 0) return;
+  const lower = text.toLowerCase();
+
+  for (const bw of bannedWords) {
+    let matchIndex = lower.indexOf(bw.key);
+    let matchLen = bw.raw.length;
+
+    if (matchIndex < 0 && bw.pattern) {
+      const m = bw.pattern.exec(text);
+      if (m) {
+        matchIndex = m.index;
+        matchLen = m[0].length;
+      }
+    }
+    if (matchIndex < 0) continue;
+
+    const ctxStart = Math.max(0, matchIndex - 8);
+    const ctxEnd = Math.min(text.length, matchIndex + matchLen + 14);
+    issues.push({
+      level: 'A',
+      ruleId: 'banned_word',
+      ruleName: '禁用词',
+      slideNumber,
+      field,
+      excerpt: cleanSnippet(text.slice(ctxStart, ctxEnd)),
+      suggestion: `命中禁用词「${bw.raw}」，请替换为更具体直白的业务原词`,
+    });
+  }
+}
+
+function scanSlideCanvasCommaShells(text: string, slideNumber: number, issues: OutlineCopyIssue[]): void {
+  if (!text.trim()) return;
+  const sanitized = text.replace(URL_RE, '');
+  const rule = SLIDE_COMMA_PROMPT_SHELL_RULE;
+  rule.pattern.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = rule.pattern.exec(sanitized)) !== null) {
+    const ctxStart = Math.max(0, m.index - 6);
+    const ctxEnd = Math.min(sanitized.length, m.index + m[0].length + 14);
+    issues.push({
+      level: rule.level,
+      ruleId: rule.ruleId,
+      ruleName: rule.ruleName,
+      slideNumber,
+      field: 'slide',
+      excerpt: cleanSnippet(sanitized.slice(ctxStart, ctxEnd)),
+      suggestion: rule.suggestion,
+    });
+    if (m.index === rule.pattern.lastIndex) rule.pattern.lastIndex += 1;
+  }
+}
+
+function checkSlideIsomorphicBullets(slideText: string, slideNumber: number, issues: OutlineCopyIssue[]): void {
+  const substantiveLines = slideText
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => {
+      if (!l || TABLE_LINE_RE.test(l)) return false;
+      const cleaned = l.replace(LEADING_BULLET_RE, '').replace(/\*\*([^*]+)\*\*/g, '$1').trim();
+      return cleaned.length >= 12;
+    });
+  if (substantiveLines.length < 3) return;
+
+  for (let i = 0; i <= substantiveLines.length - 3; i += 1) {
+    const s0 = bulletSkeletonSignature(substantiveLines[i]);
+    if (!s0) continue;
+    const s1 = bulletSkeletonSignature(substantiveLines[i + 1]);
+    const s2 = bulletSkeletonSignature(substantiveLines[i + 2]);
+    if (s1 === s0 && s2 === s0) {
+      issues.push({
+        level: 'B',
+        ruleId: 'isomorphic_bullets',
+        ruleName: '要点骨架三连同构',
+        slideNumber,
+        field: 'slide',
+        excerpt: cleanSnippet(`${substantiveLines[i]} ／ ${substantiveLines[i + 1]}`, 48),
+        suggestion: '连续 3 条要点复刻同一句法骨架，建议拆散其中 1～2 条（改为具体场景、数字或直白动作）',
+      });
+      return;
+    }
+  }
+}
+
+/**
+ * Pure TypeScript, millisecond-level slide canvas & script copy auditor.
+ * Supports auditing slide HTML/text (`target: 'slide'`), scripts & guidance (`target: 'script'`),
+ * or both (`target: 'both'`), plus user-configured `bannedWords`.
+ */
+export function auditSlideCopy(
+  slides: SlideCopyAuditInput[],
+  options?: SlideCopyAuditOptions,
+): OutlineCopyAuditResult {
+  const target = options?.target ?? 'slide';
+  const auditSlide = target === 'slide' || target === 'both';
+  const auditScript = target === 'script' || target === 'both';
+  const bannedWords = compileBannedWords(options?.bannedWords);
+
+  const issues: OutlineCopyIssue[] = [];
+  let totalSlideHan = 0;
+  let totalSlideDashes = 0;
+  let auditedSlideCount = 0;
+  const archBuzzwordsFound = new Set<string>();
+  const scriptEntriesForDeck: Array<{ slideNumber: number; script: string }> = [];
+
+  for (const slide of slides ?? []) {
+    const slideNumber = slide.slideNumber;
+
+    if (auditSlide) {
+      const visibleText =
+        typeof slide.sectionHtml === 'string' && slide.sectionHtml.trim()
+          ? extractSlideCopyText(slide.sectionHtml)
+          : typeof slide.text === 'string' && slide.text.trim()
+            ? slide.text.replace(/\r\n?/g, '\n').trim()
+            : typeof slide.title === 'string'
+              ? slide.title.trim()
+              : '';
+
+      if (visibleText) {
+        auditedSlideCount += 1;
+        scanFieldWithRegex(visibleText, slideNumber, 'slide', issues);
+        scanSlideCanvasCommaShells(visibleText, slideNumber, issues);
+        checkSlideIsomorphicBullets(visibleText, slideNumber, issues);
+        scanBannedWords(visibleText, slideNumber, 'slide', bannedWords, issues);
+
+        totalSlideHan += extractHanzi(visibleText).length;
+        totalSlideDashes += visibleText.split('——').length - 1;
+
+        for (const w of PPT_ARCH_SYN_GROUP) {
+          if (visibleText.includes(w)) archBuzzwordsFound.add(w);
+        }
+
+        // Intra-slide synonym cycling (>=3 distinct members on the same slide).
+        for (const group of SLIDE_SYN_GROUPS) {
+          const hit = group.filter((w) => visibleText.includes(w));
+          if (hit.length >= 3) {
+            issues.push({
+              level: 'B',
+              ruleId: 'synonym_cycling',
+              ruleName: '同义词轮换',
+              slideNumber,
+              field: 'slide',
+              excerpt: hit.join(' / '),
+              suggestion: `同一页反复换用近义词（${hit.join('、')}），统一锁定一个最平实的原词更顺嘴`,
+            });
+          }
+        }
+        const slideArchHits = PPT_ARCH_SYN_GROUP.filter((w) => visibleText.includes(w));
+        if (slideArchHits.length >= 3) {
+          issues.push({
+            level: 'B',
+            ruleId: 'synonym_cycling',
+            ruleName: '架构词轮换',
+            slideNumber,
+            field: 'slide',
+            excerpt: slideArchHits.join(' / '),
+            suggestion: `同页轮换抽象架构词（${slideArchHits.join('、')}），直接叫系统原名更清晰`,
+          });
+        }
+      }
+    }
+
+    if (auditScript) {
+      if (typeof slide.script === 'string' && slide.script.trim()) {
+        const scriptAudit = auditScriptText(slide.script, slideNumber);
+        for (const item of scriptAudit.issues) {
+          issues.push({ ...item, field: 'script' });
+        }
+        const plainScript = stripScriptMarkup(slide.script);
+        scanBannedWords(plainScript, slideNumber, 'script', bannedWords, issues);
+        scriptEntriesForDeck.push({ slideNumber, script: slide.script });
+      }
+
+      if (slide.guidance) {
+        const g = slide.guidance;
+        const flowItems = [
+          ...(Array.isArray(g.flow) ? g.flow : []),
+          ...(Array.isArray(g.items) ? g.items : []),
+        ]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean);
+        const transitionText = [g.transition, g.note]
+          .map((v) => (typeof v === 'string' ? v.trim() : ''))
+          .filter(Boolean)
+          .join('\n');
+
+        const gAudit = auditGuidanceCard(
+          {
+            headline: g.headline,
+            flow: flowItems,
+            transition: transitionText,
+          },
+          slideNumber,
+        );
+        issues.push(...gAudit.issues);
+
+        const guidancePlain = [
+          typeof g.headline === 'string' ? g.headline.trim() : '',
+          ...flowItems,
+          ...(Array.isArray(g.keyFacts) ? g.keyFacts.map((v) => String(v || '').trim()) : []),
+          transitionText,
+        ]
+          .filter(Boolean)
+          .join('\n');
+        if (guidancePlain) {
+          scanBannedWords(guidancePlain, slideNumber, 'guidance', bannedWords, issues);
+        }
+      }
+    }
+  }
+
+  // Whole-deck slide checks (architecture buzzword cycling & em-dash density).
+  if (auditSlide) {
+    if (archBuzzwordsFound.size >= 3 && auditedSlideCount >= 3) {
+      const hitList = [...archBuzzwordsFound];
+      issues.push({
+        level: 'B',
+        ruleId: 'synonym_cycling',
+        ruleName: '架构词轮换',
+        slideNumber: null,
+        field: 'slide',
+        excerpt: hitList.join(' / '),
+        suggestion: `全篇轮换使用了 ${hitList.join('、')}，建议统一叫同一个产品/系统原名，少用抽象架构词`,
+      });
+    }
+
+    const dashPerK = totalSlideHan > 0 ? (totalSlideDashes / totalSlideHan) * 1000 : 0;
+    if (totalSlideDashes >= 3 && dashPerK > 2.0) {
+      const onlySlideNum = auditedSlideCount === 1 && slides.length === 1 ? slides[0].slideNumber : null;
+      issues.push({
+        level: 'B',
+        ruleId: 'dash_overuse',
+        ruleName: '破折号偏密',
+        slideNumber: onlySlideNum,
+        field: 'slide',
+        excerpt: `共 ${totalSlideDashes} 处「——」（${dashPerK.toFixed(1)} 次/千字）`,
+        suggestion: '去掉悬置结论或装饰性破折号，直接写完整短句或用逗号/句号',
+      });
+    }
+  }
+
+  // Cross-slide spoken patterns when auditing scripts across multiple slides.
+  if (auditScript && scriptEntriesForDeck.length >= 3) {
+    const deckSpoken = auditDeckSpokenPatterns(scriptEntriesForDeck);
+    for (const list of deckSpoken.values()) {
+      for (const item of list) {
+        issues.push({ ...item, field: 'script' });
+      }
+    }
+  }
+
+  // Deduplicate and sort: Level A before Level B, then slideNumber ascending (global last),
+  // banned_word first within same slide+level.
+  const seen = new Set<string>();
+  const deduped: OutlineCopyIssue[] = [];
+  for (const item of issues) {
+    const key =
+      item.ruleId === 'banned_word'
+        ? `${item.slideNumber ?? 'global'}|${item.field}|${item.ruleId}|${item.suggestion}`
+        : `${item.slideNumber ?? 'global'}|${item.field}|${item.ruleId}|${item.excerpt}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(item);
+  }
+
+  const fieldOrder = (f: OutlineCopyIssue['field']): number => {
+    if (f === 'slide') return 0;
+    if (f === 'script') return 1;
+    if (f === 'guidance') return 2;
+    return 3;
+  };
+
+  deduped.sort((a, b) => {
+    if (a.level !== b.level) return a.level === 'A' ? -1 : 1;
+    const sa = a.slideNumber ?? Number.MAX_SAFE_INTEGER;
+    const sb = b.slideNumber ?? Number.MAX_SAFE_INTEGER;
+    if (sa !== sb) return sa - sb;
+    if (a.ruleId !== b.ruleId) {
+      if (a.ruleId === 'banned_word') return -1;
+      if (b.ruleId === 'banned_word') return 1;
+    }
+    return fieldOrder(a.field) - fieldOrder(b.field);
+  });
+
+  const highSignalCount = deduped.filter((i) => i.level === 'A').length;
+  const needsFix = highSignalCount >= 1 || deduped.length >= 2;
+
+  return {
+    totalIssues: deduped.length,
+    highSignalCount,
+    needsFix,
+    issues: deduped,
+  };
+}
+
+/**
+ * Compact agent-facing payload for `audit_deck_copy` and the high-signal `edit_slide` guardrail.
+ */
+export function formatSlideCopyAuditForAgent(
+  audit: OutlineCopyAuditResult,
+  maxItems = 10,
+): {
+  totalIssues: number;
+  highSignalCount: number;
+  needsFix: boolean;
+  hits: Array<{
+    level: OutlineCopyIssueLevel;
+    rule: string;
+    where: string;
+    excerpt: string;
+    suggestion: string;
+  }>;
+  instruction: string;
+} {
+  const limit = Math.max(0, maxItems);
+  const hits = audit.issues.slice(0, limit).map((item) => ({
+    level: item.level,
+    rule: item.ruleName,
+    where:
+      item.slideNumber === null
+        ? `全局(${item.field})`
+        : `P${String(item.slideNumber).padStart(2, '0')}(${item.field})`,
+    excerpt: item.excerpt,
+    suggestion: item.suggestion,
+  }));
+
+  let instruction: string;
+  if (audit.totalIssues === 0) {
+    instruction = '文案检查通过，未发现 AI 书面腔或禁用词命中，无需改动。';
+  } else if (audit.needsFix) {
+    instruction =
+      '请按「最小改动 + 信息守恒」仅修顺上述命中处（优先清除所有 A 级问题与禁用词，完整保留真实数字、专有名词、限定词和原有版式样式，勿顺手重改无问题句子）。';
+  } else {
+    instruction = '仅检出少量 B 级可优化项，按需局部微调即可，无需大幅改写。';
+  }
+
+  return {
+    totalIssues: audit.totalIssues,
+    highSignalCount: audit.highSignalCount,
+    needsFix: audit.needsFix,
+    hits,
+    instruction,
   };
 }
