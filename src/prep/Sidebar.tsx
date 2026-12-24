@@ -31,6 +31,7 @@ import type { MenuProps } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { formatShortcutHint } from '../../electron/shortcuts';
 import type { PresentationInfo, ShortcutBindings } from '../../electron/types';
+import { api } from '../api';
 import { formatShortcutLabel } from '../shared/platform';
 import { ProjectIcon } from './projects/ProjectIcon';
 import { SidebarIcon } from './SidebarIcon';
@@ -650,11 +651,11 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           className="sb-brand-btn no-drag"
-          title="回到首页"
+          title={api.isDevProfile ? 'Auro Dev · 回到首页' : '回到首页'}
           onClick={() => onNavigate('studio')}
         >
           <img className="sb-logo" src={auroIcon} alt="" />
-          <span className="sb-brand-name">Auro</span>
+          <span className="sb-brand-name">{api.isDevProfile ? 'Dev' : 'Auro'}</span>
         </button>
         <div className="sb-header-actions no-drag">
           <Tooltip title={`${searchOpen ? '收起搜索' : '搜索项目或 PPT'} · ${formatShortcutLabel('⌘K')}`} placement="bottom">

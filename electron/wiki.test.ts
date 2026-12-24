@@ -377,3 +377,134 @@ test('upsertQaItem initializes hits=0 (待实战) and increments on real Q&A abs
   ]);
   assert.equal(absorbed.wiki?.qaItems[0].hits, 1);
 });
+
+test('Wiki compiler model setting normalizes and routes structured JSON compilation across API and CLI engines', async () => {
+  const { normalizeWikiCompilerModel } = await import('./settings');
+  const { runWikiCompilerJson } = await import('./wiki-compiler');
+
+  // Normalization validates engine and sanitizes optional fields
+  assert.equal(normalizeWikiCompilerModel(null), null);
+  assert.equal(normalizeWikiCompilerModel({ engine: 'evil-engine' }), null);
+  assert.deepEqual(
+    normalizeWikiCompilerModel({
+      engine: 'antigravity-cli',
+      profileId: 'should-be-dropped-for-cli',
+      model: '  gemini-4-neon  ',
+      thinkingEffort: 'HIGH',
+    }),
+    { engine: 'antigravity-cli', model: 'gemini-4-neon', thinkingEffort: 'high' },
+  );
+  assert.deepEqual(
+    normalizeWikiCompilerModel({
+      engine: 'builtin',
+      profileId: 'prof-1',
+      model: 'qwen-plus',
+      thinkingEffort: 'low',
+    }),
+    { engine: 'builtin', profileId: 'prof-1', model: 'qwen-plus', thinkingEffort: 'low' },
+  );
+
+  const schema = {
+    type: 'OBJECT',
+    properties: { summary: { type: 'STRING' } },
+    required: ['summary'],
+  };
+
+  // 1. Default (null) routes to generateJson
+  let defaultCalled = 0;
+  const rDefault = await runWikiCompilerJson<{ summary: string }>(
+    'sys',
+    [{ text: 'user-doc' }],
+    schema,
+    undefined,
+    {
+      selection: null,
+      generateJsonFn: (async () => {
+        defaultCalled += 1;
+        return { summary: 'default-api' };
+      }) as never,
+    },
+  );
+  assert.equal(defaultCalled, 1);
+  assert.equal(rDefault.summary, 'default-api');
+
+  // 2. Codex CLI routes to generateJsonViaCodexCli with model & effort
+  let codexCaptured = null as { model?: string; effort?: string; prompt: string } | null;
+  const rCodex = await runWikiCompilerJson<{ summary: string }>(
+    'sys',
+    [{ text: 'doc-body' }],
+    schema,
+    undefined,
+    {
+      selection: { engine: 'codex-cli', model: 'gpt-5.3-codex', thinkingEffort: 'medium' },
+      generateCodexJsonFn: (async (
+        _sys: string,
+        prompt: string,
+        _schema: Record<string, unknown>,
+        opts?: { model?: string; effort?: string },
+      ) => {
+        codexCaptured = { model: opts?.model, effort: opts?.effort, prompt };
+        return { summary: 'codex-ok' };
+      }) as never,
+    },
+  );
+  assert.equal(rCodex.summary, 'codex-ok');
+  assert.deepEqual(codexCaptured, { model: 'gpt-5.3-codex', effort: 'medium', prompt: 'doc-body' });
+
+  // 3. Claude CLI runs with empty tools, no persistence, no webSearch, and parses fenced JSON
+  let claudeCaptured = null as Record<string, unknown> | null;
+  let mcpClosedCount = 0;
+  const fakeStartMcp = (async () => ({
+    url: 'http://127.0.0.1:0/mcp',
+    close: async () => {
+      mcpClosedCount += 1;
+    },
+  })) as never;
+
+  const rClaude = await runWikiCompilerJson<{ summary: string }>(
+    'sys-claude',
+    [{ text: 'claude-doc' }],
+    schema,
+    undefined,
+    {
+      selection: { engine: 'claude-cli', model: 'sonnet' },
+      startMcpServerFn: fakeStartMcp,
+      runClaudeTurnFn: (async (params: unknown) => {
+        claudeCaptured = params as Record<string, unknown>;
+        return { text: '```json\n{"summary":"claude-ok"}\n```' };
+      }) as never,
+    },
+  );
+  assert.equal(rClaude.summary, 'claude-ok');
+  assert.equal(mcpClosedCount, 1);
+  assert.deepEqual(claudeCaptured?.toolNames, []);
+  assert.equal(claudeCaptured?.persistSession, false);
+  assert.equal(claudeCaptured?.webSearch, false);
+  assert.equal(claudeCaptured?.model, 'sonnet');
+  assert.match(String(claudeCaptured?.systemPrompt ?? ''), /输出格式要求/);
+
+  // 4. Antigravity CLI runs with empty tools, workspaceKey='wiki-compiler', no webSearch, and strips <think>
+  let agyCaptured = null as Record<string, unknown> | null;
+  const rAgy = await runWikiCompilerJson<{ summary: string }>(
+    'sys-agy',
+    [{ text: 'agy-doc' }],
+    schema,
+    undefined,
+    {
+      selection: { engine: 'antigravity-cli', model: 'gemini-4-neon', thinkingEffort: 'max' },
+      startMcpServerFn: fakeStartMcp,
+      runAgyTurnFn: (async (params: unknown) => {
+        agyCaptured = params as Record<string, unknown>;
+        return { text: '<think>reasoning</think>\n{"summary":"agy-ok"}' };
+      }) as never,
+    },
+  );
+  assert.equal(rAgy.summary, 'agy-ok');
+  assert.equal(mcpClosedCount, 2);
+  assert.deepEqual(agyCaptured?.toolNames, []);
+  assert.equal(agyCaptured?.persistSession, false);
+  assert.equal(agyCaptured?.webSearch, false);
+  assert.equal(agyCaptured?.workspaceKey, 'wiki-compiler');
+  assert.equal(agyCaptured?.model, 'gemini-4-neon');
+  assert.equal(agyCaptured?.effort, 'xhigh');
+});

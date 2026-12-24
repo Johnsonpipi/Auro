@@ -26,7 +26,7 @@ Google documents automatic deletion of Files API uploads after 48 hours. For som
 
 ## Storage and deletion
 
-- Source and installed builds can share `~/Library/Application Support/stealth-prompter-copilot/`. The data management panel in Settings shows disk usage and cleanup options.
+- Under `~/Library/Application Support/` on macOS or `%APPDATA%` on Windows, installed builds use `stealth-prompter-copilot` and source builds use `auro-dev`. The data management panel in Settings shows disk usage and cleanup options for the current profile.
 - The `decks/`, `studio/`, `wikis/` and `meetings/` folders contain presentations, project material, knowledge, recordings and transcripts. Custom styles use `ppt-styles/`. Speech audio uses `tts-cache/`.
 - Auro encrypts new API keys entered through Settings with Electron `safeStorage` before persisting them in `settings.json`. When encryption is unavailable, newly entered keys stay in memory for the current run. Treat other settings, documents and recordings as unencrypted. Manage environment variables and third-party CLI credentials separately.
 - Source builds may briefly write launch variables to `build/launch-env.json` and attempt to remove that file on launch. Keep build folders, user data, configuration files, recordings and raw logs private.

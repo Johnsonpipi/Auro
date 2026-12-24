@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   buildCliEnv,
+  cliWorkspacePath,
   execCliSimple,
   IdleActivityWatchdog,
   LineStreamBuffer,
@@ -21,7 +22,7 @@ const DEFAULT_TURN_TIMEOUT_MS = 180_000;
 const MAX_TURN_WALL_TIMEOUT_MS = 45 * 60_000;
 const DEFAULT_JSON_TIMEOUT_MS = 4 * 60_000;
 const CLAUDE_MAX_STDOUT_BYTES = 32 * 1024 * 1024;
-const CLAUDE_WORK_DIR = path.join(os.tmpdir(), 'aside-claude-workspace');
+const CLAUDE_WORK_DIR = cliWorkspacePath('aside-claude-workspace');
 
 const DISALLOWED_HOST_TOOLS =
   'Bash,Edit,Write,Read,Glob,Grep,NotebookEdit,NotebookRead,Task,Agent,Skill,SlashCommand,MultiEdit,LS,ToolSearch,CronCreate,TodoWrite';

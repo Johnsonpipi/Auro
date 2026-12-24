@@ -347,12 +347,24 @@ export class WikiService extends EventEmitter {
           this.setBusy({
             wikiId: id,
             kind: 'ingest',
-            label: `正在编译资料（${i + 1}/${filePaths.length}）：${baseName}`,
+            label: `正在解析资料（${i + 1}/${filePaths.length}）：${baseName}`,
             startedAt: Date.now(),
+            current: i + 1,
+            total: filePaths.length,
+            itemName: baseName,
           });
           let writtenRawPath: string | null = null;
           try {
             const parsed = await readBriefFile(fp);
+            this.setBusy({
+              wikiId: id,
+              kind: 'ingest',
+              label: `正在编译资料（${i + 1}/${filePaths.length}）：${baseName}`,
+              startedAt: Date.now(),
+              current: i + 1,
+              total: filePaths.length,
+              itemName: baseName,
+            });
             const result = await compileSourceIntoWiki(wiki, parsed.name, parsed.text, this.llmCaller, {
               signal: taskCtrl.signal,
             });
@@ -417,6 +429,9 @@ export class WikiService extends EventEmitter {
         kind: 'note',
         label: `正在编译笔记「${noteTitle}」…`,
         startedAt: Date.now(),
+        current: 1,
+        total: 1,
+        itemName: noteTitle,
       });
       const taskCtrl = new AbortController();
       this.taskControllers.set(id, taskCtrl);

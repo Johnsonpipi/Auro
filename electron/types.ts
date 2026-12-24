@@ -387,6 +387,7 @@ export interface SettingsView {
   activeLlmProfileId?: string;
   imageGen: ImageGenSettingsView;
   studioAgent?: StudioAgentSettingsView;
+  wikiCompilerModel?: WikiCompilerModelSelection | null;
   hud: HudAppearance;
   coach: CoachSettingsView;
   tts?: TtsSettingsView;
@@ -410,6 +411,7 @@ export interface SettingsPatch {
   deleteLlmProfileId?: string;
   imageGen?: Partial<ImageGenSettings> & { apiKey?: string | null };
   studioAgent?: Partial<StudioAgentSettings>;
+  wikiCompilerModel?: WikiCompilerModelSelection | null;
   hud?: Partial<HudAppearance>;
   pace?: Partial<PaceSettings>;
   coach?: Partial<CoachSettings> & { openaiApiKey?: string | null; qwenApiKey?: string | null };
@@ -1517,6 +1519,8 @@ export interface WikiChatModelSelection {
   thinkingEffort?: WikiChatEffortLevel;
 }
 
+export type WikiCompilerModelSelection = WikiChatModelSelection;
+
 export interface WikiChatCitation {
   kind: 'page' | 'raw' | 'qa' | 'conflict';
   label: string;
@@ -1691,6 +1695,9 @@ export interface WikiTaskStatus {
   kind: 'ingest' | 'note' | 'qa-capture' | 'conflict';
   label: string;
   startedAt: number;
+  current?: number;
+  total?: number;
+  itemName?: string;
 }
 
 export interface WikiState {

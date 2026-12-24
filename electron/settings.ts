@@ -47,6 +47,8 @@ import {
   TtsProvider,
   TtsSettings,
   TtsSettingsView,
+  WikiChatEffortLevel,
+  WikiCompilerModelSelection,
 } from './types';
 
 export const DEFAULT_MODEL = 'gemini-pro-latest';
@@ -94,6 +96,7 @@ interface StoredSettings {
   imageGen?: Partial<ImageGenSettings>;
   tts?: Partial<TtsSettings>;
   studioAgent?: Partial<StudioAgentSettings>;
+  wikiCompilerModel?: WikiCompilerModelSelection | null;
   coach?: Partial<CoachSettings>;
   model?: string;
   concurrency?: number;
@@ -1061,6 +1064,34 @@ function sanitizeProfileFavorites(raw: unknown): Record<string, string[]> {
   return out;
 }
 
+const VALID_WIKI_EFFORTS = new Set<string>(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+
+export function normalizeWikiCompilerModel(raw: unknown): WikiCompilerModelSelection | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const engine = typeof obj.engine === 'string' ? obj.engine.trim() : '';
+  if (!STUDIO_AGENT_ENGINES.includes(engine as StudioAgentEngine)) return null;
+  const profileId =
+    engine === 'builtin' && typeof obj.profileId === 'string' && obj.profileId.trim()
+      ? obj.profileId.trim().slice(0, 80)
+      : undefined;
+  const model =
+    typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim().slice(0, 160) : undefined;
+  const rawEffort = typeof obj.thinkingEffort === 'string' ? obj.thinkingEffort.trim().toLowerCase() : '';
+  const thinkingEffort =
+    rawEffort && VALID_WIKI_EFFORTS.has(rawEffort) ? (rawEffort as WikiChatEffortLevel) : undefined;
+  return {
+    engine: engine as StudioAgentEngine,
+    ...(profileId ? { profileId } : {}),
+    ...(model ? { model } : {}),
+    ...(thinkingEffort ? { thinkingEffort } : {}),
+  };
+}
+
+export function wikiCompilerModelSettings(): WikiCompilerModelSelection | null {
+  return normalizeWikiCompilerModel(stored.wikiCompilerModel);
+}
+
 export function studioAgentSettings(): StudioAgentSettings {
   const sa = { ...STUDIO_AGENT_DEFAULTS, ...stored.studioAgent };
   const engine: StudioAgentEngine = STUDIO_AGENT_ENGINES.includes(sa.engine as StudioAgentEngine)
@@ -1470,6 +1501,7 @@ export function settingsView(): SettingsView {
     imageGen: imageGenSettingsView(),
     tts: ttsSettingsView(),
     studioAgent: studioAgentSettingsView(),
+    wikiCompilerModel: wikiCompilerModelSettings(),
     hud: hudAppearance(),
     coach: coachSettingsView(),
     pace: paceSettings(),
@@ -1983,6 +2015,14 @@ async function applySettingsUpdate(patch: SettingsPatch) {
       ...(referenceSample ? { referenceSample } : {}),
       ...(customStyles.length > 0 ? { customStyles } : {}),
     };
+  }
+  if (patch.wikiCompilerModel !== undefined) {
+    const normalized = normalizeWikiCompilerModel(patch.wikiCompilerModel);
+    if (normalized) {
+      draft.wikiCompilerModel = normalized;
+    } else {
+      delete draft.wikiCompilerModel;
+    }
   }
   if (patch.hud) draft.hud = { ...draft.hud, ...patch.hud };
   if (patch.pace) draft.pace = { ...draft.pace, ...patch.pace };

@@ -146,7 +146,7 @@ API Key 也可以通过环境变量提供：`GEMINI_API_KEY`、`OPENAI_API_KEY`�
 
 ## 隐私
 
-- 文稿、模板、知识库、录音和排练记录默认保存在本机的 `~/Library/Application Support/stealth-prompter-copilot/`（macOS）或 `%APPDATA%\stealth-prompter-copilot\`（Windows）。源码运行与相同配置的已安装版本可能共用此目录。
+- 文稿、模板、知识库、录音和排练记录保存在本机。macOS 的数据根目录是 `~/Library/Application Support/`，Windows 为 `%APPDATA%`。安装版使用其中的 `stealth-prompter-copilot`，源码版（`npm run dev` 和 `npm start`）使用独立的 `auro-dev`，两者不会自动同步。
 - 在应用内填写的 API Key 通过 Electron `safeStorage` 加密后写入设置文件。系统加密不可用时，新输入的密钥仅在当前会话保留。
 - 使用 Gemini 准备演示时可能上传完整 PDF。语音转写、生图、朗读和 CLI 可以各自访问不同的服务商。仅配置本地文本模型不能保证其他功能离线运行。
 - 请查看[数据流向、权限与删除说明](PRIVACY.zh-CN.md)。演示和反馈时使用虚构材料，避免在日志、录音或截图中暴露个人信息。

@@ -11,7 +11,7 @@ npm ci
 npm run dev
 ```
 
-The first Electron launch may download its runtime. Development and installed copies can share the data directory. Use a separate macOS account for private test data, or run the isolated startup scenarios below. Keep external services disconnected while trying synthetic examples.
+The first Electron launch may download its runtime. Both `npm run dev` and `npm start` run Auro Dev with a separate `auro-dev` data directory. On macOS the development bundle ID is `local.prompter.app.dev`, so macOS may ask for permissions again. The installed app keeps `local.prompter.app` and its existing `stealth-prompter-copilot` directory. Startup never copies data between them. External files and third-party CLI accounts can still be shared. Keep external services disconnected while trying synthetic examples.
 
 ## Before submitting a change
 

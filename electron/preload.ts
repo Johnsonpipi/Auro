@@ -16,6 +16,7 @@ const invoke =
 
 contextBridge.exposeInMainWorld('api', {
   platform: process.platform,
+  isDevProfile: process.argv.includes('--auro-dev-profile'),
   onHudStatus: (callback: (status: unknown) => void) => subscribe('hud-status', callback),
   onHudScroll: (callback: (deltaPx: unknown) => void) => subscribe('hud-scroll', callback),
   onHudBeat: (callback: (delta: unknown) => void) => subscribe('hud-beat', callback),

@@ -146,7 +146,7 @@ All global shortcuts can be rebound in **Settings → Shortcuts**, which also wa
 
 ## Privacy
 
-- Decks, templates, project knowledge, recordings and rehearsal history are stored locally under `~/Library/Application Support/stealth-prompter-copilot/` (macOS) or `%APPDATA%\stealth-prompter-copilot\` (Windows). Source and installed builds can share this directory.
+- Installed builds store presentations, templates, project knowledge, recordings and rehearsal history in `stealth-prompter-copilot` under `~/Library/Application Support/` (macOS) or `%APPDATA%` (Windows). Source builds (`npm run dev` and `npm start`) use a separate `auro-dev` folder in the same parent directory. The two profiles do not sync.
 - Auro uses Electron `safeStorage` to encrypt API keys entered in the app before writing them to its settings file. If encryption is unavailable, newly entered keys stay in memory for the current session.
 - Gemini preparation can upload the full PDF. Transcription, images, speech synthesis and CLIs can each use a different provider. A local text model alone does not make these services offline.
 - Review the [data flows, permissions and deletion guide](PRIVACY.md). Use fictional examples when sharing logs or screenshots.

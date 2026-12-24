@@ -1,7 +1,14 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
+import { app } from 'electron';
 import { existsSync, readdirSync, realpathSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+
+// CLI tools can key their history by working directory. A development snapshot
+// has the same project IDs, so scope stable workspaces by environment too.
+export function cliWorkspacePath(name: string): string {
+  return path.join(os.tmpdir(), app?.isPackaged === false ? `${name}-dev` : name);
+}
 
 export function makeAbortError(signal?: AbortSignal): Error {
   if (signal?.reason instanceof Error) return signal.reason;

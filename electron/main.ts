@@ -147,20 +147,23 @@ process.on('unhandledRejection', (reason) => {
 process.on('uncaughtException', (err) => {
   console.error('[main] uncaughtException:', err);
 });
-// Preserve existing userData folder (decks, Studio projects, settings & keychain entries) after rebranding to Auro.
-const legacyUserData = path.join(app.getPath('appData'), 'stealth-prompter-copilot');
-app.setName('Auro');
+// Select the profile before taking the instance lock. Both npm start and npm run dev
+// are unpackaged, even when Vite isn't running. Never seed from the installed profile on startup.
+const userData = path.join(app.getPath('appData'), app.isPackaged ? 'stealth-prompter-copilot' : 'auro-dev');
+const appName = app.isPackaged ? 'Auro' : 'Auro Dev';
+app.setName(appName);
 if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
-  app.setAppUserModelId('com.auro.desktop');
+  app.setAppUserModelId(app.isPackaged ? 'com.auro.desktop' : 'com.auro.desktop.dev');
 }
-app.setPath('userData', legacyUserData);
+app.setPath('userData', userData);
+if (!app.isPackaged) app.setPath('sessionData', userData);
 
 // Track shutdown & post-init readiness early so single-instance exits and pre-ready quit signals never race startup.
 let quitting = false;
 let startupReady = false;
 let screenListenersAttached = false;
 
-// Ensure only one instance accesses the shared userData directory (settings, meetings, wikis, studios, shortcuts).
+// Only one instance per profile.
 const hasSingleInstanceLock =
   typeof app.requestSingleInstanceLock === 'function' ? app.requestSingleInstanceLock() : true;
 if (!hasSingleInstanceLock) {
@@ -736,7 +739,7 @@ function showPrepWindow() {
   const winIcon = resolveWindowsWindowIconPath();
   const win = new BrowserWindow({
     ...prepWindowBounds(),
-    title: 'Auro',
+    title: appName,
     ...(winIcon ? { icon: winIcon } : {}),
     ...(isMac
       ? {
@@ -750,12 +753,14 @@ function showPrepWindow() {
     backgroundColor: '#fafafa',
     webPreferences: {
       preload,
+      additionalArguments: app.isPackaged ? [] : ['--auro-dev-profile'],
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
     },
   });
   prepWindow = win;
+  if (!app.isPackaged) win.on('page-title-updated', (event) => event.preventDefault());
   rememberPrepWindow(win);
   void loadPage(win, 'prep').catch((err) => {
     if (!win.isDestroyed()) console.warn('[prep] loadPage failed:', err);
@@ -2590,7 +2595,7 @@ function installApplicationMenu(): void {
       label: '文件',
       submenu: [
         {
-          label: '退出 Auro',
+          label: `退出 ${appName}`,
           accelerator: 'CmdOrCtrl+Q',
           click: () => app.quit(),
         },

@@ -7,6 +7,7 @@ import { listAgyModels, testAgyAgentChannel } from './agy-cli';
 import { testClaudeAgentChannel } from './claude-cli';
 import {
   buildCliEnv,
+  cliWorkspacePath,
   execCliSimple,
   IdleActivityWatchdog,
   LineStreamBuffer,
@@ -322,7 +323,7 @@ export async function generateJsonViaCodexCli<T>(
   const outPath = path.join(tmpDir, `aside-codex-out-${suffix}.json`);
 
   await writeFile(schemaPath, JSON.stringify(toStrictJsonSchema(schema)), { mode: 0o600 });
-  const codexWorkDir = path.join(os.tmpdir(), 'aside-codex-workspace');
+  const codexWorkDir = cliWorkspacePath('aside-codex-workspace');
   await mkdir(codexWorkDir, { recursive: true });
 
   const fullPrompt = `${systemPrompt.trim()}\n\n---\n\n${userPrompt.trim()}`;
@@ -881,7 +882,7 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
   const effort = (params.effort ?? cfg.codexEffort ?? '') as CodexEffortLevel;
   const idleTimeoutMs = params.timeoutMs ?? 180_000;
   const wallTimeoutMs = Math.max(idleTimeoutMs, 45 * 60_000);
-  const codexWorkDir = path.join(os.tmpdir(), 'aside-codex-workspace');
+  const codexWorkDir = cliWorkspacePath('aside-codex-workspace');
   await mkdir(codexWorkDir, { recursive: true });
 
   const mcpToml = `mcp_servers.studio={url=${JSON.stringify(params.mcpUrl)}, tool_timeout_sec=600, startup_timeout_sec=30, default_tools_approval_mode="approve"}`;

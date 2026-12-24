@@ -25,6 +25,7 @@ import type {
   WikiPageSlug,
   WikiPathTarget,
   WikiQaItem,
+  WikiTaskStatus,
 } from '../../../electron/types';
 import { ChatText } from '../studio/ChatText';
 import { isWindowsChrome } from '../../shared/platform';
@@ -48,6 +49,7 @@ export interface ProjectEditorialSheetProps {
   recordingActive: boolean;
   stanceChars: number;
   isBusyHere: boolean;
+  busy?: WikiTaskStatus | null;
   copiedPathKey: string | null;
   // Wiki editing state (owned by WikiPage so dirty-guard stays unified)
   editingSlug: WikiPageSlug | null;
@@ -103,6 +105,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
   recordingActive,
   stanceChars,
   isBusyHere,
+  busy = null,
   copiedPathKey,
   editingSlug,
   editDraft,
@@ -221,6 +224,42 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
   );
   const triageTotal = project.conflicts.length + pendingMemoryCount;
 
+  const [isDragOver, setIsDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+  }, [target?.section, project.id]);
+
+  const handleDragEnter = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = isBusyHere ? 'none' : 'copy';
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    if (!e.dataTransfer.types.includes('Files')) return;
+    onDropFiles(e);
+  };
+
   if (!target) return null;
 
   const activePage =
@@ -314,11 +353,11 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
 
         {/* Right Spacious Editorial Canvas */}
         <div
-          className="wk-ed-sheet__main"
-          onDragOver={(e) => {
-            if (e.dataTransfer.types.includes('Files')) e.preventDefault();
-          }}
-          onDrop={onDropFiles}
+          className={`wk-ed-sheet__main ${isDragOver ? 'is-drag-over' : ''}`}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
         >
           <header className="wk-ed-sheet__head">
             <div className="wk-ed-sheet__crumb">
@@ -387,6 +426,30 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
               </button>
             </div>
           </header>
+
+          {isBusyHere && busy && target.section !== 'raw' && (
+            <div className="wk-ed-sheet__busy-bar" role="status">
+              <RiLoader4Line size={13} className="spin" aria-hidden="true" />
+              <span title={busy.label}>{busy.label}</span>
+              {busy.total && busy.total > 1 && (
+                <span className="wk-drop-strip__step">
+                  {busy.current ?? 1} / {busy.total}
+                </span>
+              )}
+            </div>
+          )}
+
+          {isDragOver && target.section !== 'raw' && (
+            <div className="wk-ed-sheet__drop-veil" aria-hidden="true">
+              <div className="wk-ed-sheet__drop-veil-card">
+                <RiUploadCloud2Line size={22} />
+                <strong>
+                  {isBusyHere ? '当前有资料正在编译，请稍候再拖入' : '松开鼠标，立即导入到「原始资料」并增量编译'}
+                </strong>
+                <span>支持 PDF、Word、PPTX、Markdown、HTML 与纯文本</span>
+              </div>
+            </div>
+          )}
 
           <div className="wk-ed-sheet__body">
             <div className="wk-ed-sheet__col">
@@ -769,29 +832,70 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
               {/* ── Section 4: Raw Sources Library ── */}
               {target.section === 'raw' && (
                 <div className="wk-ed-raw">
-                  <div className="wk-drop-strip">
-                    <div className="wk-drop-strip__copy">
-                      <RiUploadCloud2Line size={14} aria-hidden="true" />
-                      <span>拖入 PDF / Word / PPTX / Markdown 留档并增量编译</span>
+                  <div
+                    className={`wk-drop-strip ${isDragOver ? 'is-drag' : ''} ${isBusyHere ? 'is-busy' : ''}`}
+                  >
+                    <div className="wk-drop-strip__row">
+                      <div className="wk-drop-strip__copy">
+                        {isBusyHere ? (
+                          <RiLoader4Line size={14} className="spin" aria-hidden="true" />
+                        ) : (
+                          <RiUploadCloud2Line size={14} aria-hidden="true" />
+                        )}
+                        <span title={busy?.label}>
+                          {isDragOver
+                            ? isBusyHere
+                              ? '当前有资料正在编译，请等待完成后再拖入'
+                              : '松开鼠标，立即导入并增量编译到项目记忆'
+                            : isBusyHere && busy
+                              ? busy.label
+                              : '拖入 PDF / Word / PPTX / Markdown 留档并增量编译'}
+                        </span>
+                      </div>
+                      <div className="wk-drop-strip__acts">
+                        {isBusyHere && busy?.total && busy.total > 0 ? (
+                          <span className="wk-drop-strip__step">
+                            {busy.current ?? 1} / {busy.total}
+                          </span>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="wk-ghost-btn"
+                              disabled={isBusyHere}
+                              onClick={onOpenNoteModal}
+                            >
+                              粘贴笔记
+                            </button>
+                            <button
+                              type="button"
+                              className="wk-ghost-btn wk-ghost-btn--primary"
+                              disabled={isBusyHere}
+                              onClick={onChooseFiles}
+                            >
+                              选择文件
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
-                    <div className="wk-drop-strip__acts">
-                      <button
-                        type="button"
-                        className="wk-ghost-btn"
-                        disabled={isBusyHere}
-                        onClick={onOpenNoteModal}
-                      >
-                        粘贴笔记
-                      </button>
-                      <button
-                        type="button"
-                        className="wk-ghost-btn wk-ghost-btn--primary"
-                        disabled={isBusyHere}
-                        onClick={onChooseFiles}
-                      >
-                        选择文件
-                      </button>
-                    </div>
+                    {isBusyHere && (
+                      <div className="wk-drop-strip__track" role="progressbar" aria-label="资料编译进度">
+                        <div
+                          className="wk-drop-strip__bar"
+                          style={
+                            busy?.total && busy.total > 0
+                              ? {
+                                  width: `${Math.max(
+                                    18,
+                                    Math.min(94, Math.round((((busy.current ?? 1) - 0.35) / busy.total) * 100)),
+                                  )}%`,
+                                }
+                              : undefined
+                          }
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {(project.rawSources.length >= 2 || rawQuery) && (

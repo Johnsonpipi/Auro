@@ -78,6 +78,7 @@ import type {
 // Typed view of what electron/preload.ts exposes on window.api.
 interface Api {
   platform?: 'darwin' | 'win32' | 'linux' | string;
+  isDevProfile?: boolean;
   onHudStatus(callback: (status: HudStatus) => void): () => void;
   onHudScroll(callback: (deltaPx: number) => void): () => void;
   onHudBeat(callback: (delta: number) => void): () => void;

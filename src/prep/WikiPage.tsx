@@ -1214,7 +1214,11 @@ export function WikiPage({
 
   const handleDropFilesOnDetail = async (e: React.DragEvent) => {
     e.preventDefault();
-    if (!activeWiki || isBusyHere) return;
+    if (!activeWiki) return;
+    if (isBusyHere) {
+      message.info('当前有资料正在编译，请等待本批完成后再拖入');
+      return;
+    }
     const paths = Array.from(e.dataTransfer.files)
       .map((f) => api.pathForFile(f))
       .filter(Boolean);
@@ -1740,7 +1744,7 @@ export function WikiPage({
       {!activeWiki ? (
         /* ── Level 1: Project Spaces Center + Uncategorized Inbox + All Decks ── */
         <>
-          <header className="wk-topbar wk-topbar--workspace drag">
+          <header className={`wk-topbar wk-topbar--workspace${sheetTarget ? '' : ' drag'}`}>
             <div className="wk-topbar__crumb">
               <span className="wk-topbar__badge" aria-hidden="true">
                 <TopbarPageIcon kind="projects" size={16} />
@@ -2781,7 +2785,7 @@ export function WikiPage({
       ) : (
         /* ── Level 2: Editorial Space (Centered Home / Focused Chat + Right Quiet Memory Rail + Editorial Sheet) ── */
         <>
-          <header className="wk-topbar wk-topbar--workspace drag">
+          <header className={`wk-topbar wk-topbar--workspace${sheetTarget ? '' : ' drag'}`}>
             {stageMode === 'chat' ? (
               <button
                 type="button"
@@ -2841,9 +2845,21 @@ export function WikiPage({
             )}
 
             {isBusyHere && busy ? (
-              <span className="wk-space-status wk-space-status--busy no-drag" role="status">
+              <span
+                className="wk-space-status wk-space-status--busy no-drag"
+                role="status"
+                title={busy.label}
+              >
                 <RiLoader4Line size={11} className="spin" />
-                <span>{busy.label}</span>
+                <span>
+                  {busy.total && busy.total > 1
+                    ? `编译中 ${busy.current ?? 1}/${busy.total}`
+                    : busy.kind === 'ingest'
+                      ? '编译资料中'
+                      : busy.kind === 'note'
+                        ? '编译笔记中'
+                        : '处理中'}
+                </span>
               </span>
             ) : activeWiki.conflicts.length > 0 ? (
               <button
@@ -3127,6 +3143,7 @@ export function WikiPage({
             recordingActive={Boolean(meetingState?.recording)}
             stanceChars={stanceChars}
             isBusyHere={isBusyHere}
+            busy={isBusyHere ? busy : null}
             copiedPathKey={copiedPathKey}
             editingSlug={editingSlug}
             editDraft={editDraft}

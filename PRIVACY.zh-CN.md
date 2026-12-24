@@ -26,7 +26,7 @@ Gemini Files API 文档说明上传的文件通常会在 48 小时后自动删�
 
 ## 本机存储与删除
 
-- 数据目录为 `~/Library/Application Support/stealth-prompter-copilot/`，源码版与已安装版本可能共用。可以在设置的「数据管理」中查看空间用量和清理选项。
+- 在 macOS 的 `~/Library/Application Support/` 或 Windows 的 `%APPDATA%` 下，安装版使用 `stealth-prompter-copilot`，源码版使用 `auro-dev`。设置中的「数据管理」显示当前版本的数据目录、空间用量和清理选项。
 - `decks/`、`studio/`、`wikis/` 和 `meetings/` 存放文稿、项目资料、知识库、会议录音与转写。自定义模板保存在 `ppt-styles/`，语音缓存保存在 `tts-cache/`。
 - 在应用中保存的新密钥由 Electron 的 `safeStorage` 加密后写入 `settings.json`。加密不可用时，新密钥仅在本次运行期间保留。其他文稿、录音和设置不能视为已加密。环境变量和第三方 CLI 的凭据由你管理。
 - 源码版启动时可能在 `build/launch-env.json` 暂存启动环境，启动程序会尝试清除它。不要共享构建目录、用户数据、配置文件、录音或未经检查的日志。

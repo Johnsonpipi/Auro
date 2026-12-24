@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   buildCliEnv,
+  cliWorkspacePath,
   execCliSimple,
   isProcessGroupAlive,
   LineStreamBuffer,
@@ -911,8 +912,8 @@ let lastAgyJsonFinishedAt = 0;
 
 // Reusable isolated empty cwd & content-hashed schema cache for headless `agy` JSON calls
 // (eliminates per-call mkdtemp/rm churn and keeps cwd-keyed backend caches warm).
-const AGY_JSON_WORK_DIR = path.join(os.tmpdir(), 'aside-agy-json-workspace');
-const AGY_SCHEMA_CACHE_DIR = path.join(os.tmpdir(), 'aside-agy-schema-cache');
+const AGY_JSON_WORK_DIR = cliWorkspacePath('aside-agy-json-workspace');
+const AGY_SCHEMA_CACHE_DIR = cliWorkspacePath('aside-agy-schema-cache');
 let agyJsonDirsReady = false;
 const cachedSchemaPaths = new Set<string>();
 
@@ -1834,7 +1835,7 @@ export async function openAgyAcpSession(
     cleanupScratchDir = true;
   } else {
     const safeKey = (params.workspaceKey || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'default';
-    scratchDir = path.join(os.tmpdir(), 'aside-agy-acp-workspaces', safeKey);
+    scratchDir = path.join(cliWorkspacePath('aside-agy-acp-workspaces'), safeKey);
     await mkdir(scratchDir, { recursive: true });
   }
 

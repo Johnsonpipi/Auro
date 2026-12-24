@@ -87,6 +87,8 @@ import type {
   TtsProvider,
   TtsSettings,
   TtsSettingsView,
+  WikiChatEffortLevel,
+  WikiCompilerModelSelection,
 } from '../../electron/types';
 import { api } from '../api';
 import { FRAME_MS, meterLevel, openMic, SAMPLE_RATE, toPcm16 } from '../shared/mic';
@@ -94,6 +96,7 @@ import { formatShortcutLabel, isWindowsChrome } from '../shared/platform';
 import { CardView } from '../shared/CardView';
 import { HUD_STYLES, HudPanel } from '../shared/HudPanel';
 import { ModelLogo, type ModelBrand } from '../shared/ModelLogo';
+import { StudioModelPicker, type ControlledModelValue } from './studio/StudioModelPicker';
 import { STUDIO_THEMES, useStudioTheme, type StudioAppearancePreference } from './studio/studioTheme';
 import {
   LLM_EFFORT_OPTIONS,
@@ -219,8 +222,8 @@ export const SETTINGS_HEADS: Record<SettingsTab, [string, string]> = {
   hud: ['外观', '提词浮窗与应用界面的视觉风格，改动立刻生效。'],
   pace: ['讲稿与时间', '口播稿怎么写、放映时怎么计时。每份演示讲多久，在演示文稿右上角设。'],
   keys: ['快捷键', '放映时在任何应用里都能用，不会打断 PowerPoint 翻页。'],
-  ai: ['模型服务', '配置生成提词卡、会议纪要与项目 Memory 的大语言模型和 API Key。'],
-  agent: ['创作坊引擎', '选择 PPT 创作坊的 Agent 执行引擎（内置 / 本机 CLI）。'],
+  ai: ['模型服务', '配置生成提词卡、会议纪要与项目知识库（LLM Wiki）的大语言模型和 API Key。'],
+  agent: ['创作坊引擎', '选择 PPT 创作坊的 Agent 执行引擎（内置 / 本机 CLI），CLI 引擎也可用于项目知识库问答与编译。'],
   image: ['AI 配图', '配置 PPT 创作坊的 AI 插画生图通道与专用密钥。'],
   asr: ['语音转写', '会议助手使用的语音转文字服务、语言与热词。'],
   tts: ['语音试听 (TTS)', '配置口播稿朗读试听的语音合成 API、音色与默认倍速。'],
@@ -306,6 +309,7 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   { id: 'ai-cardModel', tab: 'ai', group: '模型', label: '默认模型', hint: 'PPT 创作、提词卡与会议纪要默认模型及连接测试', keywords: 'model pro flash vl 写提词卡 会议纪要' },
   { id: 'ai-vision', tab: 'ai', group: '高级选项', label: '发送页面画面', hint: '多模态模型看图写提词卡，纯文本模型可关闭', keywords: '视觉 图片 多模态 vision 截图' },
   { id: 'ai-concurrency', tab: 'ai', group: '高级选项', label: '生成并发数', hint: '同时生成页数，遇到 429 限流时调小', keywords: '并发 429 同时生成几页' },
+  { id: 'ai-wiki-compiler', tab: 'ai', group: '项目知识库（LLM Wiki）编译', label: 'Wiki 编译模型', hint: '自定义资料投喂、笔记与真题入库使用的 API 或本机 CLI 模型', keywords: 'wiki 知识库 编译 投喂 memory cli codex claude antigravity agy 模型' },
   // agent
   { id: 'agent-engine', tab: 'agent', group: 'Agent 执行引擎', label: '执行方式', hint: '内置 Agent、本机 Codex CLI、Claude Code CLI 或 Antigravity CLI', keywords: 'codex claude antigravity agy acp cli studio ppt 创作坊' },
   { id: 'agent-cli-path', tab: 'agent', group: 'Agent 执行引擎', label: 'CLI 路径与模型', hint: '手动指定 Codex / Claude Code / Antigravity (agy) 可执行文件路径或模型名', keywords: 'codex claude antigravity agy path bin 路径 模型 思考深度' },
@@ -768,7 +772,7 @@ export function SettingsModal({ open, settings, tab, hasKey, onTab, onClose, onD
                 {tab === 'hud' && <HudSettings hud={settings.hud} shortcuts={settings.shortcuts} screen={hudScreen} sample={sample ?? SAMPLE} mode={mode} flashId={flashRowId} />}
                 {tab === 'pace' && <PaceSettingsForm settings={settings} flashId={flashRowId} />}
                 {tab === 'keys' && <Shortcuts settings={settings} flashId={flashRowId} onRecordingChange={setRecordingShortcut} />}
-                {tab === 'ai' && <AiLlmSettings settings={settings} flashId={flashRowId} />}
+                {tab === 'ai' && <AiLlmSettings settings={settings} hasKey={hasKey} onTab={onTab} flashId={flashRowId} />}
                 {tab === 'agent' && <StudioAgentTab settings={settings} hasKey={hasKey} onTab={onTab} flashId={flashRowId} />}
                 {tab === 'image' && <ImageGenTab settings={settings} flashId={flashRowId} />}
                 {tab === 'asr' && <AsrSettingsTab settings={settings} flashId={flashRowId} />}
@@ -1235,7 +1239,17 @@ function profileBrand(p: LlmProfileView): ModelBrand {
   return 'generic';
 }
 
-function AiLlmSettings({ settings, flashId }: { settings: SettingsView; flashId: string | null }) {
+function AiLlmSettings({
+  settings,
+  hasKey,
+  onTab,
+  flashId,
+}: {
+  settings: SettingsView;
+  hasKey: boolean;
+  onTab: (tab: SettingsTab) => void;
+  flashId: string | null;
+}) {
   const { message } = App.useApp();
 
   const profiles = useMemo<LlmProfileView[]>(() => {
@@ -2002,6 +2016,190 @@ function AiLlmSettings({ settings, flashId }: { settings: SettingsView; flashId:
               : '每个 API 配置的 Key 均独立经 macOS 系统钥匙串加密保存，请求仅发送给对应服务商。'}
         </p>
       </div>
+
+      {/* 3. Dedicated LLM Wiki Compiler Model (supports Builtin API profiles & local CLI engines) */}
+      <WikiCompilerModelSection
+        settings={settings}
+        activeProfile={profiles.find((p) => p.id === activeProfileId) ?? profiles[0]}
+        hasKey={hasKey}
+        onTab={onTab}
+        flashId={flashId}
+      />
+    </div>
+  );
+}
+
+function WikiCompilerModelSection({
+  settings,
+  activeProfile,
+  hasKey,
+  onTab,
+  flashId,
+}: {
+  settings: SettingsView;
+  activeProfile: LlmProfileView;
+  hasKey: boolean;
+  onTab: (tab: SettingsTab) => void;
+  flashId: string | null;
+}) {
+  const { message } = App.useApp();
+  const custom = settings.wikiCompilerModel ?? null;
+  const agent = settings.studioAgent;
+  const isCustom = Boolean(custom);
+
+  const saveWikiCompilerModel = async (next: WikiCompilerModelSelection | null) => {
+    try {
+      await enqueueSettingsUpdate({ wikiCompilerModel: next });
+    } catch (err) {
+      message.error(cleanError(err));
+    }
+  };
+
+  const buildInitialCustomSelection = (): WikiCompilerModelSelection => {
+    if (agent?.engine === 'antigravity-cli' && agent.agyDetected) {
+      return {
+        engine: 'antigravity-cli',
+        ...(agent.agyModel ? { model: agent.agyModel } : {}),
+        ...(agent.agyEffort ? { thinkingEffort: agent.agyEffort } : {}),
+      };
+    }
+    if (agent?.engine === 'claude-cli' && agent.claudeDetected) {
+      return {
+        engine: 'claude-cli',
+        ...(agent.claudeModel ? { model: agent.claudeModel } : {}),
+      };
+    }
+    if (agent?.engine === 'codex-cli' && agent.codexDetected) {
+      return {
+        engine: 'codex-cli',
+        ...(agent.codexModel ? { model: agent.codexModel } : {}),
+        ...(agent.codexEffort ? { thinkingEffort: agent.codexEffort } : {}),
+      };
+    }
+    return {
+      engine: 'builtin',
+      profileId: activeProfile.id,
+      ...(activeProfile.model ? { model: activeProfile.model } : {}),
+      ...(activeProfile.thinkingEffort ? { thinkingEffort: activeProfile.thinkingEffort } : {}),
+    };
+  };
+
+  const controlledValue: ControlledModelValue | undefined = custom
+    ? {
+        engine: custom.engine,
+        ...(custom.engine === 'builtin' && custom.profileId ? { profileId: custom.profileId } : {}),
+        ...(custom.model ? { model: custom.model } : {}),
+        ...(custom.thinkingEffort ? { thinkingEffort: custom.thinkingEffort } : {}),
+      }
+    : undefined;
+
+  const cliReadyHint = useMemo(() => {
+    if (!custom) return null;
+    if (custom.engine === 'antigravity-cli') {
+      return {
+        ok: Boolean(agent?.agyDetected),
+        text: agent?.agyDetected
+          ? '已检测到本机 Antigravity CLI，知识库编译将在无工具只读沙盒中执行。'
+          : '未检测到本机 Antigravity CLI，请前往「创作坊引擎」检查路径或安装。',
+      };
+    }
+    if (custom.engine === 'claude-cli') {
+      return {
+        ok: Boolean(agent?.claudeDetected),
+        text: agent?.claudeDetected
+          ? '已检测到本机 Claude Code CLI，知识库编译将在无工具只读沙盒中执行。'
+          : '未检测到本机 Claude Code CLI，请前往「创作坊引擎」检查路径或安装。',
+      };
+    }
+    if (custom.engine === 'codex-cli') {
+      return {
+        ok: Boolean(agent?.codexDetected),
+        text: agent?.codexDetected
+          ? '已检测到本机 Codex CLI，知识库编译将使用只读沙盒与结构化 Schema 输出。'
+          : '未检测到本机 Codex CLI，请前往「创作坊引擎」检查路径或安装。',
+      };
+    }
+    const targetProfile =
+      (custom.profileId ? settings.llmProfiles?.find((p) => p.id === custom.profileId) : null) ?? activeProfile;
+    const isLocal = targetProfile.provider === 'openai' && /^https?:\/\/(localhost|127\.|\[::1\])/i.test(targetProfile.baseUrl || '');
+    const keyReady = targetProfile.keySource !== 'none' || isLocal;
+    return {
+      ok: keyReady,
+      text: keyReady
+        ? `使用「${targetProfile.name}」的 API 通道编译项目知识库（不影响上方默认模型服务）。`
+        : `所选 API 配置「${targetProfile.name}」尚未填写 API Key，请先在上方补充或切换至其他模型。`,
+    };
+  }, [custom, agent, settings.llmProfiles, activeProfile]);
+
+  return (
+    <div className="agent-detail">
+      <Group title="项目知识库（LLM Wiki）编译">
+        <Row
+          id="ai-wiki-compiler"
+          flashId={flashId}
+          label="编译模型来源"
+          hint={
+            isCustom
+              ? '用于资料投喂编译、口述笔记入库、会议事实合并与真题去重；支持自由切换任意 API 配置或本机 CLI 模型。'
+              : `当前跟随默认模型服务（${activeProfile.name} · ${activeProfile.model || '未指定'}），用于资料投喂、笔记与会议事实编译。`
+          }
+        >
+          <Segmented
+            size="small"
+            value={isCustom ? 'custom' : 'default'}
+            onChange={(val) => {
+              if (val === 'default') {
+                void saveWikiCompilerModel(null);
+              } else {
+                void saveWikiCompilerModel(buildInitialCustomSelection());
+              }
+            }}
+            options={[
+              { label: '跟随默认服务', value: 'default' },
+              { label: '自定义（API / CLI）', value: 'custom' },
+            ]}
+          />
+        </Row>
+
+        {isCustom && controlledValue && (
+          <Row
+            label="指定编译模型"
+            hint={cliReadyHint?.text}
+            below={
+              cliReadyHint && !cliReadyHint.ok && custom?.engine !== 'builtin' ? (
+                <div style={{ marginTop: 6 }}>
+                  <Button size="small" onClick={() => onTab('agent')}>
+                    前往配置 CLI 引擎 <RiArrowRightSLine size={14} />
+                  </Button>
+                </div>
+              ) : undefined
+            }
+          >
+            <StudioModelPicker
+              studioAgent={settings.studioAgent}
+              llmSettings={settings.llm}
+              llmModel={settings.model}
+              llmProfiles={settings.llmProfiles}
+              activeLlmProfileId={settings.activeLlmProfileId}
+              hasKey={hasKey}
+              controlledValue={controlledValue}
+              onControlledChange={(next) => {
+                void saveWikiCompilerModel({
+                  engine: next.engine,
+                  ...(next.engine === 'builtin' && next.profileId ? { profileId: next.profileId } : {}),
+                  ...(next.model ? { model: next.model } : {}),
+                  ...(next.thinkingEffort
+                    ? { thinkingEffort: next.thinkingEffort as WikiChatEffortLevel }
+                    : {}),
+                });
+              }}
+              placement="bottomRight"
+              variant="hub"
+              onOpenSettings={() => onTab('agent')}
+            />
+          </Row>
+        )}
+      </Group>
     </div>
   );
 }

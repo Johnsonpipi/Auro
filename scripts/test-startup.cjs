@@ -3,15 +3,23 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 
 if (!process.versions.electron) {
+  let binary = require('electron');
+  if (process.platform === 'darwin') {
+    const { app } = require('./start.mjs').prepareMacDevBundle(path.resolve(__dirname, '..'));
+    const plist = path.join(app, 'Contents', 'Info.plist');
+    const id = execFileSync('plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist], { encoding: 'utf8' });
+    assert.equal(id.trim(), 'local.prompter.app.dev');
+    binary = path.join(app, 'Contents', 'MacOS', 'Electron');
+  }
   for (const scenario of ['empty', 'existing']) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auro-startup-'));
     try {
       const result = spawnSync(
-        require('electron'),
+        binary,
         ['--use-mock-keychain', `--user-data-dir=${root}`, __filename, root, scenario],
         {
           stdio: 'inherit', timeout: 45000,
@@ -45,6 +53,11 @@ if (!process.versions.electron) {
       return loadSettings();
     };
     require('../build/main');
+    assert.equal(app.isPackaged, false);
+    assert.equal(app.getName(), 'Auro Dev');
+    for (const key of ['userData', 'sessionData']) assert.equal(app.getPath(key), path.join(root, 'auro-dev'));
+    assert.equal(require('../build/cli-runtime').cliWorkspacePath('aside-codex-workspace'),
+      path.join(os.tmpdir(), 'aside-codex-workspace-dev'));
     await entered.promise;
     if (scenario === 'existing') await require('../build/wiki-store').createWiki({ name: 'Startup fixture' });
     app.emit('activate');
@@ -59,10 +72,13 @@ if (!process.versions.electron) {
           await win.webContents.executeJavaScript("!!document.querySelector('.studio-hub-proj-pill__btn')")) {
         const names = await win.webContents.executeJavaScript('window.api.getWikiState().then(s => s.wikis.map(w => w.name))');
         assert.deepEqual(names, scenario === 'existing' ? ['Startup fixture'] : []);
+        assert.equal(win.getTitle(), 'Auro Dev');
+        assert.equal(await win.webContents.executeJavaScript("document.querySelector('.sb-brand-name')?.textContent"), 'Dev');
         win.hide();
         app.emit('activate');
         assert.ok(win.isVisible());
         assert.deepEqual(prepWindows().map(w => w.id), [win.id]);
+        assert.equal(fs.existsSync(path.join(root, 'stealth-prompter-copilot')), false);
         console.log(`Cold startup passed (${scenario})`);
         return;
       }

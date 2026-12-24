@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added configurable LLM Wiki compiler model selection in Settings (supporting custom API profiles and sandboxed Antigravity / Claude Code / Codex CLI engines), drag-and-drop visual feedback with inline compilation progress in the Raw Sources sheet, topbar breadcrumb overflow protection, editorial sheet close button drag-region fix, and isolated `Auro Dev` profile for unpackaged development runs.
 - Upgraded Project Space, Templates, Meetings, Studio Detail, and Settings to the unified Calm Paper design system with matte plinth cards, grid/list view switching, monochrome focus states, and integer typography scale.
 - Switched project Q&A to on-demand `search_wiki` retrieval with native CLI multi-turn session resume (including structured `isResumeError` fallback), opt-in CLI/API web search, project home model selector, and collapsible source trays.
 - Optimized streaming runtime rendering performance and added meeting recording pause/resume/discard controls, mini-window pause sync, and early ASR API key reminders.

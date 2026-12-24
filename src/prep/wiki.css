@@ -361,6 +361,8 @@
 }
 
 .wk-crumb-btn {
+  flex: none;
+  white-space: nowrap;
   border: 0;
   background: transparent;
   color: var(--wk-muted);
@@ -378,6 +380,7 @@
 }
 
 .wk-crumb-sep {
+  flex: none;
   color: var(--wk-control-border);
   font-size: 13px;
 }
@@ -386,6 +389,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  flex-shrink: 1;
   max-width: 240px;
   height: var(--app-topbar-btn-height, 28px);
   padding: 0 9px;
@@ -4586,14 +4591,25 @@
 
 /* ── Level 2: Slim 2-Row Knowledge Drawer + Editorial Stream + Flat Minimal Rows ── */
 .wk-space-status {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  max-width: 160px;
   height: 21px;
   padding: 0 8px;
   border-radius: 999px;
   border: 1px solid transparent;
   font: 500 12px/1 var(--font-sans);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wk-space-status > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -5379,35 +5395,67 @@
 
 .wk-drop-strip {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--wk-drawer-hairline);
+  background: var(--wk-drawer-surface-soft);
+  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}
+
+.wk-drop-strip__row {
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
-  padding: 8px 10px 8px 12px;
-  border-radius: 9px;
-  border: 1px dashed transparent;
-  background: var(--wk-drawer-surface-soft);
-  transition: border-color 130ms ease, background 130ms ease;
 }
 
 .wk-drop-strip:hover {
+  border-color: color-mix(in srgb, var(--wk-ink) 20%, transparent);
   background: var(--wk-drawer-surface-hover);
 }
 
 .wk-drop-strip.is-drag {
-  border-color: color-mix(in srgb, var(--primary) 55%, transparent);
-  background: color-mix(in srgb, var(--primary) 7%, transparent);
+  border-style: dashed;
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 8%, var(--wk-bg));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+
+.wk-drop-strip.is-drag .wk-drop-strip__copy {
+  color: var(--primary);
+  font-weight: 500;
+}
+
+.wk-drop-strip.is-busy {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--primary) 26%, var(--wk-drawer-hairline));
+  background: color-mix(in srgb, var(--primary) 4%, var(--wk-drawer-surface-soft));
 }
 
 .wk-drop-strip__copy {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
-  flex: 1 1 180px;
+  flex: 1 1 200px;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.45;
   color: var(--wk-muted);
+}
+
+.wk-drop-strip.is-busy .wk-drop-strip__copy {
+  color: var(--wk-ink);
+  font-weight: 500;
+}
+
+.wk-drop-strip__copy > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wk-drop-strip__copy svg {
@@ -5420,6 +5468,45 @@
   align-items: center;
   gap: 2px;
   flex: none;
+}
+
+.wk-drop-strip__step {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--primary);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+.wk-drop-strip__track {
+  position: relative;
+  height: 3px;
+  width: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--wk-ink) 8%, transparent);
+  overflow: hidden;
+}
+
+.wk-drop-strip__bar {
+  position: relative;
+  height: 100%;
+  width: 42%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: wk-drop-bar-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes wk-drop-bar-pulse {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 .wk-drop-strip__acts .wk-ghost-btn {
@@ -6579,8 +6666,9 @@
 }
 
 .wk-drawer-close-btn {
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
+  -webkit-app-region: no-drag;
 }
 
 /* Topbar Right Actions: Calm Borderless Ghost + Soft Tonal Active Pill */
@@ -7819,9 +7907,18 @@
   background: var(--wk-card-bg);
   font-size: 12px;
   color: var(--wk-ink-sub);
+  min-width: 0;
+}
+
+.wk-ed-busy-bar > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wk-ed-busy-bar svg {
+  flex: none;
   color: var(--primary);
 }
 
@@ -9217,6 +9314,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  -webkit-app-region: no-drag;
+}
+
+.wk-ed-sheet__head button {
+  -webkit-app-region: no-drag;
 }
 
 .wk-ed-sheet__crumb {
@@ -9364,6 +9466,73 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.wk-ed-sheet__main {
+  position: relative;
+}
+
+.wk-ed-sheet__busy-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--wk-drawer-hairline);
+  background: color-mix(in srgb, var(--primary) 5%, var(--wk-drawer-surface-soft));
+  font-size: 12px;
+  color: var(--wk-ink);
+  min-width: 0;
+}
+
+.wk-ed-sheet__busy-bar > span:first-of-type {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wk-ed-sheet__busy-bar svg {
+  flex: none;
+  color: var(--primary);
+}
+
+.wk-ed-sheet__drop-veil {
+  position: absolute;
+  inset: 48px 14px 14px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  border: 1.5px dashed var(--primary);
+  background: color-mix(in srgb, var(--wk-bg) 88%, var(--primary) 6%);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+}
+
+.wk-ed-sheet__drop-veil-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  color: var(--wk-ink);
+}
+
+.wk-ed-sheet__drop-veil-card svg {
+  color: var(--primary);
+}
+
+.wk-ed-sheet__drop-veil-card strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.wk-ed-sheet__drop-veil-card span {
+  font-size: 12px;
+  color: var(--wk-muted);
 }
 
 .wk-ed-triage__head h2 {

@@ -1,13 +1,30 @@
+import { runAgyAcpTurn } from './agy-cli';
+import { runClaudeExecTurn } from './claude-cli';
 import { sleepAbortable } from './cli-runtime';
-import { generateJson, LlmError, Part } from './llm';
-import { activeCardModel, settingsView } from './settings';
+import { generateJsonViaCodexCli, startStudioMcpServer } from './codex-cli';
+import { generateJson as generateGeminiJson } from './gemini';
+import { generateJson, generateOpenAiJson, LlmError, Part } from './llm';
+import { isLocalEndpoint, parseModelJson, schemaPrompt, type SchemaNode } from './llm-json';
+import {
+  activeCardModel,
+  activeLlmProvider,
+  llmSettings,
+  resolveLlmProfileAuth,
+  settingsView,
+  studioAgentSettings,
+  wikiCompilerModelSettings,
+} from './settings';
 import type {
+  AgyEffortLevel,
+  CodexEffortLevel,
+  LlmThinkingEffort,
   WikiChatCitation,
   WikiChatMessage,
   WikiChatScope,
   WikiChatSuggestedQa,
   WikiClusterProposalInput,
   WikiClusterSuggestion,
+  WikiCompilerModelSelection,
   WikiConflictItem,
   WikiDetail,
   WikiPageSlug,
@@ -45,25 +62,207 @@ function isRetryableWikiLlmError(err: unknown): boolean {
   );
 }
 
+function clampWikiApiEffort(effort?: string): LlmThinkingEffort {
+  const e = (effort ?? '').trim().toLowerCase();
+  if (e === 'low' || e === 'medium' || e === 'high') return e;
+  if (e === 'xhigh' || e === 'max' || e === 'ultra') return 'high';
+  return '';
+}
+
+function clampWikiCodexEffort(effort?: string): CodexEffortLevel {
+  const e = (effort ?? '').trim().toLowerCase();
+  if (
+    e === 'none' ||
+    e === 'minimal' ||
+    e === 'low' ||
+    e === 'medium' ||
+    e === 'high' ||
+    e === 'xhigh' ||
+    e === 'max' ||
+    e === 'ultra'
+  ) {
+    return e;
+  }
+  return '';
+}
+
+function clampWikiAgyEffort(effort?: string): AgyEffortLevel {
+  const e = (effort ?? '').trim().toLowerCase();
+  if (e === 'low' || e === 'medium' || e === 'high' || e === 'xhigh') return e;
+  if (e === 'max' || e === 'ultra') return 'xhigh';
+  return '';
+}
+
+function flattenPartsToPrompt(parts: Part[]): string {
+  return parts
+    .map((p) => ('text' in p && typeof p.text === 'string' ? p.text : ''))
+    .filter(Boolean)
+    .join('\n\n')
+    .trim();
+}
+
+export interface WikiCompilerExecutorDeps {
+  selection?: WikiCompilerModelSelection | null;
+  generateJsonFn?: typeof generateJson;
+  generateGeminiJsonFn?: typeof generateGeminiJson;
+  generateOpenAiJsonFn?: typeof generateOpenAiJson;
+  generateCodexJsonFn?: typeof generateJsonViaCodexCli;
+  runClaudeTurnFn?: typeof runClaudeExecTurn;
+  runAgyTurnFn?: typeof runAgyAcpTurn;
+  startMcpServerFn?: typeof startStudioMcpServer;
+}
+
+export async function runWikiCompilerJson<T>(
+  systemPrompt: string,
+  parts: Part[],
+  responseSchema: object,
+  options?: { signal?: AbortSignal },
+  deps?: WikiCompilerExecutorDeps,
+): Promise<T> {
+  const sel = deps?.selection !== undefined ? deps.selection : wikiCompilerModelSettings();
+
+  // 1. Follow default active API service when unset
+  if (!sel) {
+    const genJson = deps?.generateJsonFn ?? generateJson;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await genJson<T>(activeCardModel(), systemPrompt, parts, responseSchema, {
+          signal: options?.signal,
+        });
+      } catch (err) {
+        if (options?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+        if (!isRetryableWikiLlmError(err) || attempt >= 2) throw err;
+        const delayMs = 1500 * 2 ** attempt + Math.round(Math.random() * 400);
+        await sleepAbortable(delayMs, options?.signal);
+      }
+    }
+  }
+
+  // 2. Explicit builtin API profile/model selection
+  if (sel.engine === 'builtin') {
+    const profileAuth = sel.profileId ? resolveLlmProfileAuth(sel.profileId) : null;
+    const provider = profileAuth ? profileAuth.profile.provider : activeLlmProvider();
+    const cfg = llmSettings();
+    const model = (sel.model || profileAuth?.profile.model || activeCardModel()).trim();
+    const baseUrl = provider === 'openai' ? (profileAuth ? profileAuth.profile.baseUrl : cfg.baseUrl) : undefined;
+    const apiKey = profileAuth ? profileAuth.key : undefined;
+    const thinkingEffort =
+      sel.thinkingEffort !== undefined
+        ? clampWikiApiEffort(sel.thinkingEffort)
+        : profileAuth
+          ? profileAuth.profile.thinkingEffort
+          : (cfg.thinkingEffort ?? '');
+
+    if (profileAuth && profileAuth.keySource === 'none' && !(baseUrl && isLocalEndpoint(baseUrl))) {
+      throw new LlmError(
+        `所选的 Wiki 编译 API 配置「${profileAuth.profile.name}」尚未填写 API Key，请前往「设置 → 模型服务」补充或切换其他模型`,
+        0,
+      );
+    }
+
+    const genGemini = deps?.generateGeminiJsonFn ?? generateGeminiJson;
+    const genOpenAi = deps?.generateOpenAiJsonFn ?? generateOpenAiJson;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        if (provider === 'gemini') {
+          return await genGemini<T>(model, systemPrompt, parts, responseSchema, {
+            signal: options?.signal,
+            ...(apiKey !== undefined ? { apiKey } : {}),
+            ...(thinkingEffort ? { thinkingEffort } : {}),
+          });
+        }
+        return await genOpenAi<T>(model, systemPrompt, parts, responseSchema as SchemaNode, {
+          signal: options?.signal,
+          ...(baseUrl ? { baseUrl } : {}),
+          ...(apiKey !== undefined ? { apiKey } : {}),
+          ...(thinkingEffort ? { thinkingEffort } : {}),
+        });
+      } catch (err) {
+        if (options?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+        if (!isRetryableWikiLlmError(err) || attempt >= 2) throw err;
+        const delayMs = 1500 * 2 ** attempt + Math.round(Math.random() * 400);
+        await sleepAbortable(delayMs, options?.signal);
+      }
+    }
+  }
+
+  // 3. CLI engines (sandboxed, zero tools, zero host FS/shell/network access)
+  const sa = studioAgentSettings();
+  const userPrompt = flattenPartsToPrompt(parts);
+
+  if (sel.engine === 'codex-cli') {
+    const genCodex = deps?.generateCodexJsonFn ?? generateJsonViaCodexCli;
+    const model = (sel.model || sa.codexModel || '').trim() || undefined;
+    const effort = clampWikiCodexEffort(sel.thinkingEffort ?? sa.codexEffort);
+    return await genCodex<T>(systemPrompt, userPrompt, responseSchema as Record<string, unknown>, {
+      model,
+      effort,
+      cliBin: sa.cliBin,
+      signal: options?.signal,
+    });
+  }
+
+  const schemaContract = schemaPrompt(responseSchema as SchemaNode);
+  const sysWithSchema = `${systemPrompt.trim()}\n\n${schemaContract}\n\n请直接输出严格符合上述结构的单个 JSON 对象，不要调用任何工具，不要输出任何额外说明文字。`;
+  const startMcp = deps?.startMcpServerFn ?? startStudioMcpServer;
+  const mcp = await startMcp([], async (call) => ({
+    callId: call.id,
+    name: call.name,
+    output: { ok: false, error: '知识库编译模式禁止调用工具，请直接输出 JSON 结果。' },
+  }));
+
+  try {
+    if (sel.engine === 'claude-cli') {
+      const runClaude = deps?.runClaudeTurnFn ?? runClaudeExecTurn;
+      const model = (sel.model || sa.claudeModel || '').trim() || undefined;
+      const res = await runClaude({
+        systemPrompt: sysWithSchema,
+        prompt: userPrompt,
+        mcpUrl: mcp.url,
+        toolNames: [],
+        model,
+        claudeBin: sa.claudeBin,
+        persistSession: false,
+        webSearch: false,
+        signal: options?.signal,
+      });
+      if (!res.text?.trim()) {
+        throw new Error('Claude Code CLI 未返回有效的知识库编译结果');
+      }
+      return parseModelJson<T>(res.text);
+    }
+
+    const runAgy = deps?.runAgyTurnFn ?? runAgyAcpTurn;
+    const model = (sel.model || sa.agyModel || '').trim() || undefined;
+    const effort = clampWikiAgyEffort(sel.thinkingEffort ?? sa.agyEffort);
+    const res = await runAgy({
+      systemPrompt: sysWithSchema,
+      prompt: userPrompt,
+      mcpUrl: mcp.url,
+      toolNames: [],
+      model,
+      effort,
+      agyBin: sa.agyBin,
+      workspaceKey: 'wiki-compiler',
+      persistSession: false,
+      webSearch: false,
+      signal: options?.signal,
+    });
+    if (!res.text?.trim()) {
+      throw new Error('Antigravity CLI 未返回有效的知识库编译结果');
+    }
+    return parseModelJson<T>(res.text);
+  } finally {
+    await mcp.close().catch(() => {});
+  }
+}
+
 const defaultLlmCaller: WikiLlmCaller = async <T>(
   systemPrompt: string,
   parts: Part[],
   responseSchema: object,
   options?: { signal?: AbortSignal },
-) => {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await generateJson<T>(activeCardModel(), systemPrompt, parts, responseSchema, {
-        signal: options?.signal,
-      });
-    } catch (err) {
-      if (options?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
-      if (!isRetryableWikiLlmError(err) || attempt >= 2) throw err;
-      const delayMs = 1500 * 2 ** attempt + Math.round(Math.random() * 400);
-      await sleepAbortable(delayMs, options?.signal);
-    }
-  }
-};
+) => runWikiCompilerJson<T>(systemPrompt, parts, responseSchema, options);
 
 const VALID_SLUGS = new Set<WikiPageSlug>(WIKI_PAGE_SPECS.map((p) => p.slug));
 

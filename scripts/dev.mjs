@@ -22,7 +22,7 @@ if (process.platform === 'darwin') {
   for (const pattern of devRunningProcessPatterns(root)) {
     try {
       execFileSync('pgrep', ['-f', pattern], { stdio: 'ignore' });
-      console.error('[dev] Auro 已经在运行，先按 ⌥⌘Q 退出，再 npm run dev');
+      console.error('[dev] Auro Dev 已经在运行，先退出开发版，再 npm run dev');
       process.exit(1);
     } catch {
       // not running

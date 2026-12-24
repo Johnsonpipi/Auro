@@ -59,7 +59,7 @@ function runDirectElectron(root) {
     stdio: 'inherit',
     env: { ...process.env },
   });
-  console.log('Auro 已启动');
+  console.log('Auro Dev 已启动');
 
   let terminated = false;
   const terminateChild = () => {
@@ -106,12 +106,7 @@ function runDirectElectron(root) {
   });
 }
 
-function main() {
-  const root = resolve(import.meta.dirname, '..');
-  if (process.platform !== 'darwin') {
-    runDirectElectron(root);
-    return;
-  }
+export function prepareMacDevBundle(root) {
   const electron = join(root, 'node_modules', 'electron');
   const pristineApp = join(electron, 'dist', 'Electron.app');
   // Clone into a cached dev bundle inside node_modules/.cache so we never mutate pristine Electron.app
@@ -123,32 +118,16 @@ function main() {
   const iconName = 'auro.icns';
   const sourceIcon = join(root, 'assets', 'icon', iconName);
   const bundleIcon = join(app, 'Contents', 'Resources', iconName);
-  const log = join(root, 'build', 'app.log');
-  const launchEnv = join(root, 'build', 'launch-env.json');
-
   const IDENTITY = {
-    CFBundleIdentifier: 'local.prompter.app',
-    CFBundleName: 'Auro',
-    CFBundleDisplayName: 'Auro',
+    CFBundleIdentifier: 'local.prompter.app.dev',
+    CFBundleName: 'Auro Dev',
+    CFBundleDisplayName: 'Auro Dev',
     CFBundleIconFile: iconName,
     NSMicrophoneUsageDescription: '听取你的讲解语音以驱动提词跟随与会议转写',
     NSAudioCaptureUsageDescription: '在你启动线上会议录音后采集系统音频，用于录音和转写',
     NSScreenCaptureUsageDescription: '用于获取线上会议的系统音频，请在录制前征得参会者同意',
     NSAppleEventsUsageDescription: '读取并控制 PowerPoint 的放映',
   };
-  // `open` doesn't pass the shell's environment on, and its --env would show these in `ps` for as
-  // long as the app runs, so they go in a private file that the app deletes as soon as it starts.
-  // PROMPTER_DEV_URL comes from scripts/dev.mjs: load the pages from Vite instead of build/renderer.
-  const KEPT_ENV = [
-    'GEMINI_API_KEY',
-    'GEMINI_MODEL',
-    'OPENAI_API_KEY',
-    'DASHSCOPE_API_KEY',
-    'DEEPSEEK_API_KEY',
-    'SILICONFLOW_API_KEY',
-    'PROMPTER_DEV_URL',
-  ];
-
   const mainBinaryPattern = mainElectronProcessPattern(app, 'Electron');
 
   function isAppRunning() {
@@ -172,14 +151,6 @@ function main() {
     }
   }
 
-  function cleanupLaunchEnv() {
-    try {
-      rmSync(launchEnv, { force: true });
-    } catch {
-      // best-effort cleanup
-    }
-  }
-
   // Electron downloads its binary on first run.
   if (!existsSync(pristineApp)) {
     execFileSync(process.execPath, [join(electron, 'cli.js'), '--version'], { stdio: 'inherit' });
@@ -196,7 +167,7 @@ function main() {
 
   if (!existsSync(app) || (electronVersion && cachedVersion !== electronVersion)) {
     if (isAppRunning()) {
-      console.warn('[start] Auro 正在运行，跳过缓存 Electron 副本更新（退出后再次启动将自动应用）');
+      console.warn('[start] Auro Dev 正在运行，跳过缓存 Electron 副本更新（退出后再次启动将自动应用）');
     } else {
       mkdirSync(devCacheDir, { recursive: true });
       rmSync(app, { recursive: true, force: true });
@@ -212,12 +183,45 @@ function main() {
 
   if (stale.length || iconChanged) {
     if (isAppRunning()) {
-      console.warn('[start] Auro 正在运行，跳过应用签名/图标更新（退出后再次启动将自动应用）');
-    } else {
-      if (iconChanged) copyFileSync(sourceIcon, bundleIcon);
-      for (const [key, value] of stale) execFileSync('plutil', ['-replace', key, '-string', value, plist]);
-      // Only when something changed: macOS ties granted permissions to the signature.
-      execFileSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: ['ignore', 'ignore', 'inherit'] });
+      throw new Error('[start] 请退出正在运行的开发版，再更新 Auro Dev 的应用标识或签名。');
+    }
+    if (iconChanged) copyFileSync(sourceIcon, bundleIcon);
+    for (const [key, value] of stale) execFileSync('plutil', ['-replace', key, '-string', value, plist]);
+    // Only when something changed: macOS ties granted permissions to the signature.
+    execFileSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: ['ignore', 'ignore', 'inherit'] });
+  }
+
+  return { app, mainBinaryPattern, isAppRunning };
+}
+
+function main() {
+  const root = resolve(import.meta.dirname, '..');
+  if (process.platform !== 'darwin') {
+    runDirectElectron(root);
+    return;
+  }
+  const { app, mainBinaryPattern, isAppRunning } = prepareMacDevBundle(root);
+  const log = join(root, 'build', 'app.log');
+  const launchEnv = join(root, 'build', 'launch-env.json');
+
+  // `open` doesn't pass the shell's environment on, and its --env would show these in `ps` for as
+  // long as the app runs, so they go in a private file that the app deletes as soon as it starts.
+  // PROMPTER_DEV_URL comes from scripts/dev.mjs: load the pages from Vite instead of build/renderer.
+  const KEPT_ENV = [
+    'GEMINI_API_KEY',
+    'GEMINI_MODEL',
+    'OPENAI_API_KEY',
+    'DASHSCOPE_API_KEY',
+    'DEEPSEEK_API_KEY',
+    'SILICONFLOW_API_KEY',
+    'PROMPTER_DEV_URL',
+  ];
+
+  function cleanupLaunchEnv() {
+    try {
+      rmSync(launchEnv, { force: true });
+    } catch {
+      // best-effort cleanup
     }
   }
 
@@ -232,7 +236,7 @@ function main() {
   const opened = spawn('open', ['-W', '--stdout', log, '--stderr', log, app, '--args', root, ...process.argv.slice(2)], {
     stdio: 'inherit',
   });
-  console.log(`Auro 已启动，日志在 ${log}`);
+  console.log(`Auro Dev 已启动，日志在 ${log}`);
 
   let terminated = false;
   const terminateApp = () => {
