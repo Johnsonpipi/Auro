@@ -710,11 +710,15 @@ function scanSpokenFieldWithRegex(
 }
 
 /**
- * 0ms deterministic AI-tone auditor for spoken PPT scripts (`verbatim.script`).
+ * 0ms deterministic AI-tone & banned-word auditor for spoken PPT scripts (`verbatim.script`).
  * Uses spoken-calibrated rules (`when_clause` as B-level, declarative-only `prompt_colon`,
- * plus comma prompt shells and mechanical transition glue).
+ * plus comma prompt shells, mechanical transition glue, and optional user `bannedWords`).
  */
-export function auditScriptText(script: string, slideNumber: number | null = null): ScriptCopyAuditResult {
+export function auditScriptText(
+  script: string,
+  slideNumber: number | null = null,
+  bannedWords?: string[],
+): ScriptCopyAuditResult {
   const plain = stripScriptMarkup(script || '');
   if (!plain) {
     return { totalIssues: 0, highSignalCount: 0, needsFix: false, issues: [] };
@@ -723,6 +727,10 @@ export function auditScriptText(script: string, slideNumber: number | null = nul
   const issues: OutlineCopyIssue[] = [];
   scanSpokenFieldWithRegex(plain, slideNumber, 'slide', issues);
   checkProseIsomorphicSentences(plain, slideNumber, issues);
+  const compiledBanned = compileBannedWords(bannedWords);
+  if (compiledBanned.length > 0) {
+    scanBannedWords(plain, slideNumber, 'script', compiledBanned, issues);
+  }
 
   // Intra-slide synonym cycling (>=3 distinct synonyms on the same slide).
   for (const group of SLIDE_SYN_GROUPS) {
@@ -769,12 +777,22 @@ export function auditScriptText(script: string, slideNumber: number | null = nul
   const seen = new Set<string>();
   const deduped: OutlineCopyIssue[] = [];
   for (const item of issues) {
-    const key = `${item.slideNumber ?? 's'}|${item.ruleId}|${item.excerpt}`;
+    const key =
+      item.ruleId === 'banned_word'
+        ? `${item.slideNumber ?? 's'}|${item.ruleId}|${item.suggestion}`
+        : `${item.slideNumber ?? 's'}|${item.ruleId}|${item.excerpt}`;
     if (seen.has(key)) continue;
     seen.add(key);
     deduped.push(item);
   }
-  deduped.sort((a, b) => (a.level === b.level ? 0 : a.level === 'A' ? -1 : 1));
+  deduped.sort((a, b) => {
+    if (a.level !== b.level) return a.level === 'A' ? -1 : 1;
+    if (a.ruleId !== b.ruleId) {
+      if (a.ruleId === 'banned_word') return -1;
+      if (b.ruleId === 'banned_word') return 1;
+    }
+    return 0;
+  });
 
   const highSignalCount = deduped.filter((i) => i.level === 'A' || i.ruleId === 'isomorphic_bullets').length;
   const needsFix = highSignalCount >= 1 || deduped.length >= 2;
@@ -788,11 +806,16 @@ export function auditScriptText(script: string, slideNumber: number | null = nul
 }
 
 /**
- * 0ms deterministic AI-tone auditor for cue card `guidance` (`headline` / `flow` / `transition`).
+ * 0ms deterministic AI-tone & banned-word auditor for cue card `guidance`
+ * (`headline` / `flow` / `keyFacts` / `transition`).
  */
 export function auditGuidanceCard(
-  guidance: { headline?: string; flow?: string[]; transition?: string } | null | undefined,
+  guidance:
+    | { headline?: string; flow?: string[]; keyFacts?: string[]; transition?: string }
+    | null
+    | undefined,
   slideNumber: number | null = null,
+  bannedWords?: string[],
 ): ScriptCopyAuditResult {
   if (!guidance) return { totalIssues: 0, highSignalCount: 0, needsFix: false, issues: [] };
   const parts = [
@@ -800,22 +823,44 @@ export function auditGuidanceCard(
     ...(Array.isArray(guidance.flow) ? guidance.flow.map((f) => String(f || '').trim()) : []),
     (guidance.transition || '').trim(),
   ].filter(Boolean);
-  if (parts.length === 0) return { totalIssues: 0, highSignalCount: 0, needsFix: false, issues: [] };
+  const keyFacts = Array.isArray(guidance.keyFacts)
+    ? guidance.keyFacts.map((f) => String(f || '').trim()).filter(Boolean)
+    : [];
+  if (parts.length === 0 && keyFacts.length === 0) {
+    return { totalIssues: 0, highSignalCount: 0, needsFix: false, issues: [] };
+  }
 
   const issues: OutlineCopyIssue[] = [];
   for (const part of parts) {
     scanSpokenFieldWithRegex(part, slideNumber, 'guidance', issues);
   }
+  const compiledBanned = compileBannedWords(bannedWords);
+  if (compiledBanned.length > 0) {
+    const bannedTarget = [...parts, ...keyFacts].join('\n');
+    if (bannedTarget) {
+      scanBannedWords(bannedTarget, slideNumber, 'guidance', compiledBanned, issues);
+    }
+  }
 
   const seen = new Set<string>();
   const deduped: OutlineCopyIssue[] = [];
   for (const item of issues) {
-    const key = `${item.slideNumber ?? 'g'}|${item.ruleId}|${item.excerpt}`;
+    const key =
+      item.ruleId === 'banned_word'
+        ? `${item.slideNumber ?? 'g'}|${item.ruleId}|${item.suggestion}`
+        : `${item.slideNumber ?? 'g'}|${item.ruleId}|${item.excerpt}`;
     if (seen.has(key)) continue;
     seen.add(key);
     deduped.push(item);
   }
-  deduped.sort((a, b) => (a.level === b.level ? 0 : a.level === 'A' ? -1 : 1));
+  deduped.sort((a, b) => {
+    if (a.level !== b.level) return a.level === 'A' ? -1 : 1;
+    if (a.ruleId !== b.ruleId) {
+      if (a.ruleId === 'banned_word') return -1;
+      if (b.ruleId === 'banned_word') return 1;
+    }
+    return 0;
+  });
   const highSignalCount = deduped.filter((i) => i.level === 'A' || i.ruleId === 'hollow_slogan').length;
   return {
     totalIssues: deduped.length,
@@ -997,7 +1042,7 @@ export function formatScriptCopyAuditForAgent(issues: OutlineCopyIssue[], maxIte
   return {
     issueCount: issues.length,
     guidance:
-      '本地口播体检发现上述 AI 书面腔或句法套路。请立即调用 1 次 edit_slide_scripts 按「最小改动 + 信息守恒」仅修顺上述命中处（完整保留真实数字、专有名词与限定词，最多修 1 轮，勿顺手重改无问题句子）。',
+      '本地口播体检发现上述 AI 书面腔、句法套路或禁用词。请立即调用 1 次 edit_slide_scripts 按「最小改动 + 信息守恒」仅修顺上述命中处（完整保留真实数字、专有名词与限定词，最多修 1 轮，勿顺手重改无问题句子）。',
     hits,
   };
 }
@@ -1086,20 +1131,120 @@ const VOID_HTML_TAGS = new Set([
   'wbr',
 ]);
 
-const HIDDEN_ATTR_RE =
-  /(?:^|\s)hidden(?:\s*=\s*(?:"(?:hidden|true|)"|'(?:hidden|true|)'|hidden|true))?(?=[\s/>]|$)/i;
-const HIDDEN_STYLE_RE =
-  /(?:^|\s)style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
-const HIDDEN_CSS_DECL_RE = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important)?\s*(?:;|$)/i;
+const HIDDEN_CSS_DECL_RE =
+  /^(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*(?:0+(?:\.0+)?%?|\.0+%?))(?:\s*!important)?$/i;
 
-function isHiddenOpeningTag(tagAttrs: string): boolean {
-  if (!tagAttrs) return false;
-  if (HIDDEN_ATTR_RE.test(tagAttrs)) return true;
-  const styleMatch = HIDDEN_STYLE_RE.exec(tagAttrs);
-  if (styleMatch) {
-    const cssText = styleMatch[1] ?? styleMatch[2] ?? styleMatch[3] ?? '';
-    if (HIDDEN_CSS_DECL_RE.test(cssText)) return true;
+function splitCssDeclarationsOutsideStrings(cssText: string): string[] {
+  const withoutComments = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const decls: string[] = [];
+  let start = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < withoutComments.length; i += 1) {
+    const ch = withoutComments[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ';') {
+      const part = withoutComments.slice(start, i).trim();
+      if (part) decls.push(part);
+      start = i + 1;
+    }
   }
+  const tail = withoutComments.slice(start).trim();
+  if (tail) decls.push(tail);
+  return decls;
+}
+
+function hasHiddenCssDeclaration(rawStyleValue: string): boolean {
+  if (!rawStyleValue) return false;
+  const decoded = decodeHtmlEntities(rawStyleValue);
+  for (const decl of splitCssDeclarationsOutsideStrings(decoded)) {
+    if (HIDDEN_CSS_DECL_RE.test(decl)) return true;
+  }
+  return false;
+}
+
+/**
+ * Lexical HTML opening-tag attribute scanner (honoring single-quoted, double-quoted, and
+ * unquoted attribute values). Only matches genuine HTML attribute names:
+ * - boolean `hidden` (empty, `hidden`, `true`, `until-found`, or valueless)
+ * - `style` containing a real CSS hiding declaration (`display:none`, `visibility:hidden`, `opacity:0`)
+ * Never false-matches words like `hidden` or `style=display:none` inside other attribute values
+ * (such as `data-label`, `class`, `title`, or `aria-label`).
+ */
+export function isHiddenOpeningTag(tagAttrs: string): boolean {
+  if (!tagAttrs) return false;
+  let i = 0;
+  const len = tagAttrs.length;
+  let sawStyle = false;
+
+  while (i < len) {
+    while (i < len && (/\s/.test(tagAttrs[i]) || tagAttrs[i] === '/')) {
+      i += 1;
+    }
+    if (i >= len) break;
+
+    const nameStart = i;
+    while (i < len && !/[\s=/>]/.test(tagAttrs[i])) {
+      i += 1;
+    }
+    const name = tagAttrs.slice(nameStart, i).toLowerCase();
+    if (!name) {
+      i += 1;
+      continue;
+    }
+
+    while (i < len && /\s/.test(tagAttrs[i])) i += 1;
+
+    let hasValue = false;
+    let value = '';
+    if (i < len && tagAttrs[i] === '=') {
+      hasValue = true;
+      i += 1;
+      while (i < len && /\s/.test(tagAttrs[i])) i += 1;
+
+      if (i < len && (tagAttrs[i] === '"' || tagAttrs[i] === "'")) {
+        const quote = tagAttrs[i];
+        i += 1;
+        const valStart = i;
+        while (i < len && tagAttrs[i] !== quote) {
+          i += 1;
+        }
+        value = tagAttrs.slice(valStart, i);
+        if (i < len && tagAttrs[i] === quote) i += 1;
+      } else {
+        const valStart = i;
+        while (i < len && !/[\s>]/.test(tagAttrs[i])) {
+          i += 1;
+        }
+        value = tagAttrs.slice(valStart, i);
+        if (i === len && value.endsWith('/')) {
+          value = value.slice(0, -1);
+        }
+      }
+    }
+
+    if (name === 'hidden') {
+      if (!hasValue) return true;
+      const norm = decodeHtmlEntities(value).trim().toLowerCase();
+      if (norm === '' || norm === 'hidden' || norm === 'true' || norm === 'until-found') {
+        return true;
+      }
+    } else if (name === 'style' && !sawStyle) {
+      sawStyle = true;
+      if (hasValue && hasHiddenCssDeclaration(value)) {
+        return true;
+      }
+    }
+  }
+
   return false;
 }
 
@@ -1308,7 +1453,7 @@ function compileBannedWords(words?: string[]): CompiledBannedWord[] {
 
 function scanBannedWords(
   text: string,
-  slideNumber: number,
+  slideNumber: number | null,
   field: OutlineCopyIssue['field'],
   bannedWords: CompiledBannedWord[],
   issues: OutlineCopyIssue[],

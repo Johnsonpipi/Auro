@@ -9,6 +9,8 @@ import { SPEECH_RATES } from './pace';
 import {
   createDefaultShortcutStatus,
   findShortcutConflict,
+  isShortcutCustomized,
+  normalizePlatformAccelerator,
   resolveShortcutBindings,
   SHORTCUT_ACTION_IDS,
   SHORTCUT_DEFAULTS,
@@ -292,9 +294,14 @@ const file = () => path.join(process.env.SETTINGS_TEST_ROOT || app.getPath('user
 
 let stored: StoredSettings = {};
 const opened = new Map<string, string>(); // encrypted value → the key, so the keychain is asked once
+const failedDecrypts = new Set<string>(); // encrypted values that failed safeStorage decryption (negative cache)
 const sessionOnlyKeys = new Map<string, string>(); // opaque session token → plaintext key kept in memory only
 let keychainAvailable: boolean | null = null;
 let liveShortcutStatus: ShortcutStatusMap = createDefaultShortcutStatus();
+
+export function hasFailedKeyDecrypts(): boolean {
+  return failedDecrypts.size > 0;
+}
 
 export function shortcutBindings(): ShortcutBindings {
   return resolveShortcutBindings(stored.shortcuts);
@@ -357,6 +364,9 @@ function pruneKeyCaches(src: StoredSettings): void {
   const live = collectLiveKeys(src);
   for (const k of opened.keys()) {
     if (!live.encrypted.has(k)) opened.delete(k);
+  }
+  for (const k of failedDecrypts) {
+    if (!live.encrypted.has(k)) failedDecrypts.delete(k);
   }
   for (const k of sessionOnlyKeys.keys()) {
     if (!live.session.has(k)) sessionOnlyKeys.delete(k);
@@ -431,6 +441,7 @@ async function probeKeychainAvailability(): Promise<boolean> {
 
 export async function loadSettings() {
   opened.clear();
+  failedDecrypts.clear();
   sessionOnlyKeys.clear();
   keychainAvailable = null;
   invalidateCliDetectionCache();
@@ -483,7 +494,19 @@ export async function loadSettings() {
   await probeKeychainAvailability();
 
   let needsMigrationSave = false;
+  const inflightOpens = new Map<string, Promise<{ key?: StoredKey; migrated: boolean }>>();
   const openAndMaybeMigrate = async (key?: StoredKey): Promise<StoredKey | undefined> => {
+    const cacheKey = key?.encrypted && typeof key.value === 'string' && key.value.trim() ? key.value : null;
+    if (cacheKey) {
+      let pending = inflightOpens.get(cacheKey);
+      if (!pending) {
+        pending = openKey(key);
+        inflightOpens.set(cacheKey, pending);
+      }
+      const res = await pending;
+      if (res.migrated) needsMigrationSave = true;
+      return res.key;
+    }
     const res = await openKey(key);
     if (res.migrated) needsMigrationSave = true;
     return res.key;
@@ -528,6 +551,7 @@ async function openKey(key?: StoredKey): Promise<{ key?: StoredKey; migrated: bo
       try {
         const encrypted = (await safeStorage.encryptStringAsync(plain)).toString('base64');
         opened.set(encrypted, plain);
+        failedDecrypts.delete(encrypted);
         return { key: { encrypted: true, value: encrypted }, migrated: true };
       } catch {
         // Keep readable in memory if keychain encryption declines
@@ -536,6 +560,9 @@ async function openKey(key?: StoredKey): Promise<{ key?: StoredKey; migrated: bo
     return { key, migrated: false };
   }
   if (!key.value.trim()) return { key, migrated: false };
+  if (opened.has(key.value) || failedDecrypts.has(key.value)) {
+    return { key, migrated: false };
+  }
   if (!keychainAvailable || typeof safeStorage?.decryptStringAsync !== 'function') {
     return { key, migrated: false };
   }
@@ -545,19 +572,25 @@ async function openKey(key?: StoredKey): Promise<{ key?: StoredKey; migrated: bo
       | string;
     const plain = typeof decrypted === 'string' ? decrypted : decrypted?.result;
     const shouldReEncrypt = typeof decrypted === 'object' && decrypted !== null && Boolean(decrypted.shouldReEncrypt);
-    if (typeof plain !== 'string') return { key, migrated: false };
+    if (typeof plain !== 'string') {
+      failedDecrypts.add(key.value);
+      return { key, migrated: false };
+    }
     if (shouldReEncrypt && keychainAvailable && typeof safeStorage?.encryptStringAsync === 'function') {
       try {
         const reEncrypted = (await safeStorage.encryptStringAsync(plain)).toString('base64');
         opened.set(reEncrypted, plain);
+        failedDecrypts.delete(reEncrypted);
         return { key: { encrypted: true, value: reEncrypted }, migrated: true };
       } catch {
         // Fall back to keeping decrypted original key in cache
       }
     }
     opened.set(key.value, plain);
+    failedDecrypts.delete(key.value);
   } catch {
-    // decryptStoredKey tries once more synchronously if needed
+    // Negative-cache failed decryption so subsequent settingsView() reads never re-trigger sync Keychain prompts.
+    failedDecrypts.add(key.value);
   }
   return { key, migrated: false };
 }
@@ -569,12 +602,15 @@ function decryptStoredKey(key?: StoredKey): string {
   if (!key.encrypted) return key.value;
   const known = opened.get(key.value);
   if (known !== undefined) return known;
+  if (failedDecrypts.has(key.value)) return '';
   if (keychainAvailable === false) return '';
   try {
     const plain = safeStorage.decryptString(Buffer.from(key.value, 'base64'));
     opened.set(key.value, plain);
+    failedDecrypts.delete(key.value);
     return plain;
   } catch {
+    failedDecrypts.add(key.value);
     return '';
   }
 }
@@ -636,12 +672,24 @@ function parseHostname(rawUrl: string): string {
   }
 }
 
+function parseHttpsHostname(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return '';
+    return parsed.hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 function isHostOrSubdomain(hostname: string, domain: string): boolean {
   return hostname === domain || hostname.endsWith(`.${domain}`);
 }
 
 export function isDashScopeUrl(url: string): boolean {
-  const host = parseHostname(url);
+  const host = parseHttpsHostname(url);
   return isHostOrSubdomain(host, 'dashscope.aliyuncs.com') || isHostOrSubdomain(host, 'dashscope-intl.aliyuncs.com');
 }
 
@@ -650,7 +698,7 @@ function cleanBaseUrl(v: unknown, fallback: string): string {
 }
 
 function envKeyForUrl(baseUrl: string): string {
-  const host = parseHostname(baseUrl);
+  const host = parseHttpsHostname(baseUrl);
   if (!host) return '';
   if (isHostOrSubdomain(host, 'dashscope.aliyuncs.com') || isHostOrSubdomain(host, 'dashscope-intl.aliyuncs.com')) {
     return process.env.DASHSCOPE_API_KEY || '';
@@ -1507,7 +1555,7 @@ export function settingsView(): SettingsView {
     pace: paceSettings(),
     shortcuts: shortcutBindings(),
     shortcutStatus: shortcutStatus(),
-    keychainEncrypted: keychainAvailable !== false && !hasSessionOnlyKeys(),
+    keychainEncrypted: keychainAvailable !== false && !hasSessionOnlyKeys() && !hasFailedKeyDecrypts(),
     hasSessionOnlyKeys: hasSessionOnlyKeys(),
   };
 }
@@ -1724,6 +1772,9 @@ async function applySettingsUpdate(patch: SettingsPatch) {
         draft.llmProfiles = next;
         if (draft.activeLlmProfileId === patch.deleteLlmProfileId) {
           draft.activeLlmProfileId = next[0].id;
+        }
+        if (draft.wikiCompilerModel?.profileId === patch.deleteLlmProfileId) {
+          delete draft.wikiCompilerModel;
         }
         if (draft.studioAgent?.favoriteModels?.profiles && patch.deleteLlmProfileId in draft.studioAgent.favoriteModels.profiles) {
           const restProfiles = { ...draft.studioAgent.favoriteModels.profiles };
@@ -2058,19 +2109,21 @@ async function applySettingsUpdate(patch: SettingsPatch) {
       for (const id of SHORTCUT_ACTION_IDS) {
         const acc = next[id];
         if (!acc) continue;
-        if (seen.has(acc)) {
+        const effective = normalizePlatformAccelerator(acc);
+        if (!effective || seen.has(effective)) {
           // Revert duplicate patched key back to previous value if unique, else disable.
           const prev = current[id];
-          next[id] = prev && !seen.has(prev) ? prev : null;
-          if (next[id]) seen.add(next[id]!);
+          const prevEffective = prev ? normalizePlatformAccelerator(prev) : null;
+          next[id] = prev && prevEffective && !seen.has(prevEffective) ? prev : null;
+          if (next[id] && prevEffective) seen.add(prevEffective);
         } else {
-          seen.add(acc);
+          seen.add(effective);
         }
       }
     }
     const overrides: ShortcutPatch = {};
     for (const id of SHORTCUT_ACTION_IDS) {
-      if (next[id] !== SHORTCUT_DEFAULTS[id]) {
+      if (isShortcutCustomized(next, id)) {
         overrides[id] = next[id];
       }
     }
@@ -2081,7 +2134,10 @@ async function applySettingsUpdate(patch: SettingsPatch) {
   await writeSettingsAtomic(draft);
 
   // Commit staged keys and mutated draft only after disk persistence succeeds.
-  for (const [k, v] of staging.opened) opened.set(k, v);
+  for (const [k, v] of staging.opened) {
+    opened.set(k, v);
+    failedDecrypts.delete(k);
+  }
   for (const [k, v] of staging.session) sessionOnlyKeys.set(k, v);
   stored = draft;
   pruneKeyCaches(stored);

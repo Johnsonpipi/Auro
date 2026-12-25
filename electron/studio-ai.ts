@@ -25,7 +25,7 @@ import {
   updateSlotInSectionHtml,
 } from './ppt-styles';
 import { cleanGeneratedScript, normalizeScriptText, scriptLength, scriptTarget } from './pace';
-import { SCRIPT_STYLE, speakerStylePrompt } from './script-style';
+import { DEFAULT_BANNED_WORDS, resolveActiveCustomStyle, SCRIPT_STYLE, speakerStylePrompt } from './script-style';
 import {
   auditDeckSpokenPatterns,
   auditGuidanceCard,
@@ -1892,9 +1892,23 @@ function cjkNGrams(text: string, n: number): Set<string> {
   return out;
 }
 
+function resolveEffectiveScriptBannedWords(override?: string[]): string[] {
+  if (override !== undefined) return override;
+  const styleConfig = currentSettings().scriptStyle;
+  if (styleConfig?.bannedWords !== undefined) {
+    return styleConfig.bannedWords;
+  }
+  const customStyle = resolveActiveCustomStyle(styleConfig);
+  if (customStyle?.bannedWords !== undefined) {
+    return customStyle.bannedWords;
+  }
+  return DEFAULT_BANNED_WORDS;
+}
+
 /**
  * 0ms deterministic script auditor: checks generated PPT scripts for meta-talk/hype clichés,
- * fake software UI clicking on non-media slides, bloated light slides, and adjacent-slide overlap.
+ * AI tone, effective user-configured bannedWords, fake software UI clicking on non-media slides,
+ * bloated light slides, and adjacent-slide overlap.
  * Used to skip Stage 3 Editorial Polish completely when Stage 2 is already clean, or focus polish
  * surgically on only the flagged slides.
  */
@@ -1902,7 +1916,9 @@ export function detectScriptQualityIssues(
   slides: StudioSlide[],
   cardsByIndex: Map<number, SlideCards>,
   generatedIndices: number[],
+  bannedWords?: string[],
 ): ScriptQualityIssue[] {
+  const effectiveBannedWords = resolveEffectiveScriptBannedWords(bannedWords);
   const visibleIndices = slides.map((s, i) => (s.skip ? -1 : i)).filter((i) => i >= 0);
   const visiblePosByIndex = new Map<number, number>();
   visibleIndices.forEach((idx, pos) => visiblePosByIndex.set(idx, pos));
@@ -1929,17 +1945,21 @@ export function detectScriptQualityIssues(
       if (pat.re.test(script)) reasons.push(pat.label);
     }
 
-    const copyAudit = auditScriptText(script, idx + 1);
+    const copyAudit = auditScriptText(script, idx + 1, effectiveBannedWords);
     if (copyAudit.needsFix) {
       for (const hit of copyAudit.issues.slice(0, 3)) {
-        reasons.push(`AI 腔·${hit.ruleName}「${hit.excerpt}」`);
+        reasons.push(
+          hit.ruleId === 'banned_word' ? hit.suggestion : `AI 腔·${hit.ruleName}「${hit.excerpt}」`,
+        );
       }
     }
 
-    const guidanceAudit = auditGuidanceCard(card?.guidance, idx + 1);
+    const guidanceAudit = auditGuidanceCard(card?.guidance, idx + 1, effectiveBannedWords);
     if (guidanceAudit.needsFix) {
       for (const hit of guidanceAudit.issues.slice(0, 2)) {
-        reasons.push(`指导卡·${hit.ruleName}「${hit.excerpt}」`);
+        reasons.push(
+          hit.ruleId === 'banned_word' ? `指导卡·${hit.suggestion}` : `指导卡·${hit.ruleName}「${hit.excerpt}」`,
+        );
       }
     }
 

@@ -217,12 +217,20 @@ async function parsePptx(pptxPath: string, extractMedia: boolean): Promise<PptxS
     maxEntries: MAX_PPTX_ENTRIES,
     label: 'PPTX',
   });
-  const budget: ZipDecompressBudget = {
+  const xmlBudget: ZipDecompressBudget = {
     totalBytes: 0,
     maxTotalBytes: MAX_PPTX_TOTAL_UNCOMPRESSED_BYTES,
   };
-  const presentation = await readEntry(zip, 'ppt/presentation.xml', budget);
-  const presentationRels = await readRels(zip, 'ppt/presentation.xml', budget);
+  const mediaBudget: ZipDecompressBudget = {
+    totalBytes: 0,
+    maxTotalBytes: MAX_PPTX_TOTAL_UNCOMPRESSED_BYTES,
+  };
+  const mediaPrintBudget: ZipDecompressBudget = {
+    totalBytes: 0,
+    maxTotalBytes: MAX_PPTX_TOTAL_UNCOMPRESSED_BYTES,
+  };
+  const presentation = await readEntry(zip, 'ppt/presentation.xml', xmlBudget);
+  const presentationRels = await readRels(zip, 'ppt/presentation.xml', xmlBudget);
   // <p:sldIdLst> lists slides in presentation order.
   const slideIds = [...presentation.matchAll(/<p:sldId\b([^>]*)>/g)].flatMap(([, attrs]) => {
     const relId = attr(attrs, 'r:id');
@@ -232,14 +240,17 @@ async function parsePptx(pptxPath: string, extractMedia: boolean): Promise<PptxS
   const textLimit = extractMedia ? MAX_STUDIO_TEXT_CHARS : MAX_TEXT_CHARS;
   const slides: SlideSource[] = [];
   const mediaByHash = new Map<string, PptxExtractedMedia>();
+  const hashByTarget = new Map<string, string | null>();
+  const knownImageCrcs = new Set<number>();
+  let mediaBudgetExhausted = false;
 
   for (const [i, { relId, sid }] of slideIds.entries()) {
     const slidePath = presentationRels.get(relId)?.target;
     if (!slidePath) continue;
-    const xml = await readEntry(zip, slidePath, budget);
-    const rels = [...(await readRels(zip, slidePath, budget)).values()];
+    const xml = await readEntry(zip, slidePath, xmlBudget);
+    const rels = [...(await readRels(zip, slidePath, xmlBudget)).values()];
     const notesPath = rels.find((r) => r.type.endsWith('/notesSlide'))?.target;
-    const notesXml = notesPath ? await readEntry(zip, notesPath, budget) : '';
+    const notesXml = notesPath ? await readEntry(zip, notesPath, xmlBudget) : '';
 
     const shapes = xml.match(/<p:sp\b[\s\S]*?<\/p:sp>/g) ?? [];
     const title = shapes.filter(isTitleShape).map(shapeText).join(' ').trim();
@@ -253,6 +264,17 @@ async function parsePptx(pptxPath: string, extractMedia: boolean): Promise<PptxS
     if (extractMedia) {
       for (const rel of rels) {
         if (!rel.type.endsWith('/image')) continue;
+        // Fast-path: reuse already-hashed zip target without redundant decompression
+        if (hashByTarget.has(rel.target)) {
+          const cachedHash = hashByTarget.get(rel.target);
+          if (cachedHash) {
+            const existing = mediaByHash.get(cachedHash);
+            if (existing && !existing.slideNumbers.includes(slideNumber)) {
+              existing.slideNumbers.push(slideNumber);
+            }
+          }
+          continue;
+        }
         const rawExt = path.posix.extname(rel.target).replace(/^\./, '').toLowerCase();
         const ext: PptxExtractedMedia['ext'] | null =
           rawExt === 'png'
@@ -262,32 +284,61 @@ async function parsePptx(pptxPath: string, extractMedia: boolean): Promise<PptxS
               : rawExt === 'webp'
                 ? 'webp'
                 : null;
-        if (!ext) continue;
+        if (!ext) {
+          hashByTarget.set(rel.target, null);
+          continue;
+        }
         const entry = zip.file(rel.target);
         if (!entry) continue;
-        const declared = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
-        if (typeof declared === 'number' && declared > MAX_STUDIO_IMAGE_BYTES) continue;
+        const entryMeta = (entry as unknown as { _data?: { uncompressedSize?: number; crc32?: number } })._data;
+        const declared = entryMeta?.uncompressedSize;
+        if (typeof declared === 'number' && declared > MAX_STUDIO_IMAGE_BYTES) {
+          hashByTarget.set(rel.target, null);
+          continue;
+        }
+        const crc = typeof entryMeta?.crc32 === 'number' ? entryMeta.crc32 >>> 0 : null;
+        // Once MAX_STUDIO_IMAGES is reached, never decompress brand-new images;
+        // only allow decompression when CRC matches an already-kept image for cross-slide hash reuse.
+        if (mediaByHash.size >= MAX_STUDIO_IMAGES && (crc === null || !knownImageCrcs.has(crc))) {
+          hashByTarget.set(rel.target, null);
+          continue;
+        }
+        if (mediaBudgetExhausted) {
+          continue;
+        }
         let data: Buffer;
         try {
           data = await readBoundedZipEntryBuffer(entry, {
             maxEntryBytes: MAX_STUDIO_IMAGE_BYTES,
-            budget,
+            budget: mediaBudget,
             label: 'PPTX 图片',
           });
         } catch (err) {
           if (err instanceof ZipLimitError) {
-            if (budget.totalBytes >= budget.maxTotalBytes || err.message.includes('总大小')) break;
+            if (mediaBudget.totalBytes >= mediaBudget.maxTotalBytes || err.message.includes('总大小')) {
+              mediaBudgetExhausted = true;
+              continue;
+            }
+            hashByTarget.set(rel.target, null);
             continue;
           }
           throw err;
         }
-        if (data.length < MIN_STUDIO_IMAGE_BYTES || data.length > MAX_STUDIO_IMAGE_BYTES) continue;
+        if (data.length < MIN_STUDIO_IMAGE_BYTES || data.length > MAX_STUDIO_IMAGE_BYTES) {
+          hashByTarget.set(rel.target, null);
+          continue;
+        }
         const hash = createHash('sha1').update(data).digest('hex');
         const existing = mediaByHash.get(hash);
         if (existing) {
+          hashByTarget.set(rel.target, hash);
           if (!existing.slideNumbers.includes(slideNumber)) existing.slideNumbers.push(slideNumber);
         } else if (mediaByHash.size < MAX_STUDIO_IMAGES) {
           mediaByHash.set(hash, { ext, data, slideNumbers: [slideNumber] });
+          hashByTarget.set(rel.target, hash);
+          if (crc !== null) knownImageCrcs.add(crc);
+        } else {
+          hashByTarget.set(rel.target, null);
         }
       }
     }
@@ -299,7 +350,7 @@ async function parsePptx(pptxPath: string, extractMedia: boolean): Promise<PptxS
       text: body.slice(0, textLimit),
       notes: notes.slice(0, textLimit),
       sid,
-      media: await mediaPrint(zip, rels, budget),
+      media: await mediaPrint(zip, rels, mediaPrintBudget),
     });
   }
   return { slides, media: [...mediaByHash.values()] };
@@ -323,12 +374,21 @@ async function mediaPrint(
     if (typeof crc === 'number') {
       prints.push((crc >>> 0).toString(16));
     } else {
-      const buf = await readBoundedZipEntryBuffer(entry, {
-        maxEntryBytes: MAX_STUDIO_IMAGE_BYTES,
-        budget,
-        label: 'PPTX 媒体',
-      });
-      prints.push(createHash('sha1').update(buf).digest('hex').slice(0, 8));
+      try {
+        const buf = await readBoundedZipEntryBuffer(entry, {
+          maxEntryBytes: MAX_STUDIO_IMAGE_BYTES,
+          budget,
+          label: 'PPTX 媒体',
+        });
+        prints.push(createHash('sha1').update(buf).digest('hex').slice(0, 8));
+      } catch (err) {
+        if (err instanceof ZipLimitError) {
+          const declared = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
+          prints.push(`lim:${rel.target}:${typeof declared === 'number' ? declared : 0}`);
+          continue;
+        }
+        throw err;
+      }
     }
   }
   return prints.sort().join(' ');

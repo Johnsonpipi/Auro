@@ -3,7 +3,7 @@ import {
   RiUpload2Line,
 } from '@remixicon/react';
 import { App as AntApp, Button, Input, InputNumber } from 'antd';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PptStyleId, StyleCatalog, StudioOutline } from '../../../electron/types';
 import { api } from '../../api';
 
@@ -16,14 +16,20 @@ export function TweaksPanel({
   outline,
   catalogs,
   hasSlides,
+  hasKey = true,
   busy,
+  onGuardKey,
+  onOpenSettings,
   onBeforeApply,
   onClose,
 }: {
   outline: StudioOutline;
   catalogs: StyleCatalog[];
   hasSlides: boolean;
+  hasKey?: boolean;
   busy: boolean;
+  onGuardKey?(): boolean;
+  onOpenSettings?(): void;
   onBeforeApply?(): Promise<void>;
   onClose(): void;
 }) {
@@ -35,6 +41,13 @@ export function TweaksPanel({
   const [qaMin, setQaMin] = useState(Math.round(outline.qaSec / 60));
   const [saving, setSaving] = useState(false);
   const [choosingLogo, setChoosingLogo] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // The fields start from the outline when the popover opens (it is destroyed on close), and are
   // not reset by later state pushes, which would wipe what is being typed.
 
@@ -103,7 +116,9 @@ export function TweaksPanel({
               void api
                 .studioChooseLogo()
                 .catch((err) => message.error(cleanRpcError(err)))
-                .finally(() => setChoosingLogo(false));
+                .finally(() => {
+                  if (mountedRef.current) setChoosingLogo(false);
+                });
             }}
           >
             换 Logo
@@ -147,21 +162,47 @@ export function TweaksPanel({
           disabled={busy || saving}
           onClick={async () => {
             if (busy || saving) return;
+            const requiresAiMigration = styleChanged && hasSlides;
+            if (requiresAiMigration) {
+              if (!hasKey) {
+                if (onGuardKey) {
+                  onGuardKey();
+                } else {
+                  message.warning('请先在「模型与服务」中配置可用的 API Key');
+                  onOpenSettings?.();
+                }
+                return;
+              }
+              if (onGuardKey && !onGuardKey()) return;
+            }
             setSaving(true);
             try {
               if (onBeforeApply) await onBeforeApply();
-              await api.studioApplyTweaks({
+              if (!mountedRef.current) return;
+              const patch = {
                 styleId,
                 projectName,
                 brandName,
                 talkSec: talkMin * 60,
                 qaSec: qaMin * 60,
-              });
-              onClose();
+              };
+              if (requiresAiMigration) {
+                // Close immediately so outer canvas progress bar & Stop button remain visible during AI migration
+                void api.studioApplyTweaks(patch).catch((err) => {
+                  message.error(cleanRpcError(err));
+                });
+                if (mountedRef.current) {
+                  setSaving(false);
+                  onClose();
+                }
+                return;
+              }
+              await api.studioApplyTweaks(patch);
+              if (mountedRef.current) onClose();
             } catch (err) {
               message.error(cleanRpcError(err));
             } finally {
-              setSaving(false);
+              if (mountedRef.current) setSaving(false);
             }
           }}
         >

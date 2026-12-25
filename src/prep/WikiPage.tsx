@@ -73,6 +73,8 @@ import type {
 } from '../../electron/types';
 import { api } from '../api';
 import { copyTextToClipboard } from '../shared/clipboard';
+import { ErrorBoundary } from '../shared/ErrorBoundary';
+import { hasBlockingOverlayOpen } from '../shared/overlayGuard';
 import { formatShortcutLabel, isWindowsChrome } from '../shared/platform';
 import { ProjectChatPane, type PendingWikiChatPrompt } from './projects/ProjectChatPane';
 import { ProjectEditorialHome } from './projects/ProjectEditorialHome';
@@ -520,16 +522,41 @@ export function WikiPage({
   const [rawPreview, setRawPreview] = useState<{ wikiId: string; sourceId: string; name: string; content: string } | null>(null);
   const [rawPreviewExpanded, setRawPreviewExpanded] = useState(false);
   const [loadingRawId, setLoadingRawId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
   const rawReqSeqRef = useRef(0);
   const openReqSeqRef = useRef(0);
+  const sessionOpenSeqRef = useRef(0);
+  const savingEditRef = useRef(false);
+  const overwriteConfirmOpenRef = useRef(false);
   const [copiedPathKey, setCopiedPathKey] = useState<string | null>(null);
   const copyPathTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      rawReqSeqRef.current += 1;
+      openReqSeqRef.current += 1;
+      sessionOpenSeqRef.current += 1;
+      startChatReqSeqRef.current += 1;
+      savingEditRef.current = false;
+      overwriteConfirmOpenRef.current = false;
       if (copyPathTimerRef.current !== null) {
         window.clearTimeout(copyPathTimerRef.current);
       }
+    };
+  }, []);
+
+  // Global fallback listeners clear stuck Level 1 drag-over veil when drags end/cancel outside window
+  useEffect(() => {
+    const resetOverviewDrag = () => setOverviewDragging(false);
+    window.addEventListener('dragend', resetOverviewDrag, true);
+    window.addEventListener('drop', resetOverviewDrag, true);
+    window.addEventListener('blur', resetOverviewDrag);
+    return () => {
+      window.removeEventListener('dragend', resetOverviewDrag, true);
+      window.removeEventListener('drop', resetOverviewDrag, true);
+      window.removeEventListener('blur', resetOverviewDrag);
     };
   }, []);
 
@@ -750,14 +777,8 @@ export function WikiPage({
   useEffect(() => {
     if (activeWiki) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (
-        document.querySelector(
-          '.settings-modal-backdrop, .ant-modal-root .ant-modal-wrap:not([style*="display: none"])',
-        )
-      ) {
-        return;
-      }
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      if (hasBlockingOverlayOpen()) return;
       if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         const target = e.target instanceof Element ? e.target : null;
         if (target?.closest('input, textarea, [contenteditable]')) return;
@@ -957,8 +978,10 @@ export function WikiPage({
   useEffect(() => {
     const nextId = activeWiki?.id ?? null;
     if (nextId !== prevActiveIdRef.current) {
-      rawReqSeqRef.current += 1;
       startChatReqSeqRef.current += 1;
+      sessionOpenSeqRef.current += 1;
+      setOverviewDragging(false);
+      rawReqSeqRef.current += 1;
       setRawPreview(null);
       setRawPreviewExpanded(false);
       setLoadingRawId(null);
@@ -991,6 +1014,16 @@ export function WikiPage({
     prevActiveIdRef.current = nextId;
   }, [activeWiki?.id]);
 
+  const openCreateModal = useCallback(() => {
+    confirmDiscardWikiEdit(() => {
+      setMetaEditId(null);
+      setMetaName('');
+      setMetaDesc('');
+      setMetaIcon(DEFAULT_PROJECT_ICON);
+      setMetaModalOpen(true);
+    });
+  }, [confirmDiscardWikiEdit]);
+
   // Open create-project modal when triggered from Sidebar "+"
   const prevCreateTriggerRef = useRef(createTrigger);
   useEffect(() => {
@@ -998,15 +1031,7 @@ export function WikiPage({
       prevCreateTriggerRef.current = createTrigger;
       openCreateModal();
     }
-  }, [createTrigger]);
-
-  const openCreateModal = () => {
-    setMetaEditId(null);
-    setMetaName('');
-    setMetaDesc('');
-    setMetaIcon(DEFAULT_PROJECT_ICON);
-    setMetaModalOpen(true);
-  };
+  }, [createTrigger, openCreateModal]);
 
   const openEditMetaModal = useCallback((w: WikiSummary | WikiDetail) => {
     setMetaEditId(w.id);
@@ -1058,15 +1083,9 @@ export function WikiPage({
   useEffect(() => {
     if (!activeWiki) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'j') return;
-      if (
-        document.querySelector(
-          '.settings-modal-backdrop, .ant-modal-root .ant-modal-wrap:not([style*="display: none"])',
-        )
-      ) {
-        return;
-      }
+      if (hasBlockingOverlayOpen()) return;
       e.preventDefault();
       toggleMemoryRail();
     };
@@ -1096,28 +1115,48 @@ export function WikiPage({
       const proceed = async () => {
         const seq = ++openReqSeqRef.current;
         startChatReqSeqRef.current += 1;
+        sessionOpenSeqRef.current += 1;
         const targetStage: 'home' | 'chat' = opts?.openChat ? 'chat' : 'home';
         pendingStageModeRef.current = { id, mode: targetStage };
         pendingSheetTargetRef.current = { id, target: opts?.sheet ?? null };
-        setPendingChatPrompt(null);
-        setEditingSlug(null);
-        setEditBaseMarkdown(null);
-        setEditInitialDraft('');
-        setStageMode(targetStage);
-        setSheetTarget(opts?.sheet ?? null);
-        const restoredFilters = getSession<WikiDrawerFilters>(
-          `${SESSION_KEYS.wikiDrawerFiltersPrefix}:${id}`,
-          DEFAULT_WIKI_DRAWER_FILTERS,
-        );
-        drawerFiltersRef.current = restoredFilters;
-        setQaBadgeFilterRaw(restoredFilters.qaBadgeFilter);
-        setQaQueryRaw(restoredFilters.qaQuery);
         try {
-          await api.wikiOpen(id);
-          if (seq !== openReqSeqRef.current) return;
+          const opened = await api.wikiOpen(id);
+          if (!mountedRef.current || seq !== openReqSeqRef.current) return;
+          if (!opened) {
+            if (pendingStageModeRef.current?.id === id) pendingStageModeRef.current = null;
+            if (pendingSheetTargetRef.current?.id === id) pendingSheetTargetRef.current = null;
+            return;
+          }
+          // Commit target UI state only after `wikiOpen` succeeds so failed opens never corrupt the current view.
+          // If `wiki-state` has not yet propagated the new `activeWiki.id`, keep `pendingStageModeRef` /
+          // `pendingSheetTargetRef` intact so the `[activeWiki?.id]` effect applies them atomically on arrival.
+          if (activeWikiIdRef.current === opened.id) {
+            pendingStageModeRef.current = null;
+            pendingSheetTargetRef.current = null;
+            setPendingChatPrompt(null);
+            setEditingSlug(null);
+            setEditBaseMarkdown(null);
+            setEditInitialDraft('');
+            setStageMode(targetStage);
+            setSheetTarget(opts?.sheet ?? null);
+            const restoredFilters = getSession<WikiDrawerFilters>(
+              `${SESSION_KEYS.wikiDrawerFiltersPrefix}:${opened.id}`,
+              DEFAULT_WIKI_DRAWER_FILTERS,
+            );
+            drawerFiltersRef.current = restoredFilters;
+            setQaBadgeFilterRaw(restoredFilters.qaBadgeFilter);
+            setQaQueryRaw(restoredFilters.qaQuery);
+            if (switchingAway) {
+              setRawQuery('');
+            }
+          }
         } catch (err) {
           if (seq === openReqSeqRef.current) {
-            message.error(cleanWikiError(err));
+            if (pendingStageModeRef.current?.id === id) pendingStageModeRef.current = null;
+            if (pendingSheetTargetRef.current?.id === id) pendingSheetTargetRef.current = null;
+            if (mountedRef.current) {
+              message.error(cleanWikiError(err));
+            }
           }
         }
       };
@@ -1145,21 +1184,24 @@ export function WikiPage({
     confirmDiscardWikiEdit(() => {
       void (async () => {
         const seq = ++openReqSeqRef.current;
+        sessionOpenSeqRef.current += 1;
         rawReqSeqRef.current += 1;
-        setRawPreview(null);
-        setRawPreviewExpanded(false);
-        setLoadingRawId(null);
-        setPendingChatPrompt(null);
-        setEditingSlug(null);
-        setEditBaseMarkdown(null);
-        setEditInitialDraft('');
-        setStageMode('home');
-        setSheetTarget(null);
         try {
           await api.wikiOpen(null);
-          if (seq !== openReqSeqRef.current) return;
+          if (!mountedRef.current || seq !== openReqSeqRef.current) return;
+          setRawPreview(null);
+          setRawPreviewExpanded(false);
+          setLoadingRawId(null);
+          setPendingChatPrompt(null);
+          setEditingSlug(null);
+          setEditBaseMarkdown(null);
+          setEditInitialDraft('');
+          setStageMode('home');
+          setSheetTarget(null);
         } catch (err) {
-          if (seq === openReqSeqRef.current) message.error(cleanWikiError(err));
+          if (mountedRef.current && seq === openReqSeqRef.current) {
+            message.error(cleanWikiError(err));
+          }
         }
       })();
     });
@@ -1522,27 +1564,47 @@ export function WikiPage({
   const handleSaveEditPage = useCallback(
     (slug: WikiPageSlug, hasExternalUpdate: boolean) => {
       const wikiId = activeWikiIdRef.current;
-      if (!wikiId) return;
+      if (!wikiId || savingEditRef.current) return;
       const commitPageSave = async () => {
+        if (savingEditRef.current) return;
+        if (activeWikiIdRef.current !== wikiId) return;
+        savingEditRef.current = true;
         setSavingEdit(true);
         try {
           await api.wikiUpdatePage(wikiId, slug, editDraft);
+          if (!mountedRef.current || activeWikiIdRef.current !== wikiId) return;
           setEditingSlug(null);
           setEditBaseMarkdown(null);
           setEditInitialDraft('');
         } catch (err) {
-          message.error(cleanWikiError(err));
+          if (mountedRef.current && activeWikiIdRef.current === wikiId) {
+            message.error(cleanWikiError(err));
+          }
         } finally {
-          setSavingEdit(false);
+          savingEditRef.current = false;
+          if (mountedRef.current) {
+            setSavingEdit(false);
+          }
         }
       };
       if (hasExternalUpdate) {
+        if (overwriteConfirmOpenRef.current) return;
+        overwriteConfirmOpenRef.current = true;
         modal.confirm({
           title: '确认覆盖后台新编译内容？',
           content: '编辑期间 AI 编译更新了该板块。继续保存将以你的草稿为准。',
           okText: '以我的草稿保存',
           cancelText: '返回检查',
-          onOk: commitPageSave,
+          onOk: async () => {
+            overwriteConfirmOpenRef.current = false;
+            await commitPageSave();
+          },
+          onCancel: () => {
+            overwriteConfirmOpenRef.current = false;
+          },
+          afterClose: () => {
+            overwriteConfirmOpenRef.current = false;
+          },
         });
       } else {
         void commitPageSave();
@@ -1592,9 +1654,27 @@ export function WikiPage({
     return true;
   }, []);
 
+  const activeChatTurns = wikiState.activeChatTurns ?? {};
+  const activeChatTurn = activeWiki ? activeChatTurns[activeWiki.id] ?? null : null;
+
+  const handleResumeRunningChat = useCallback(() => {
+    setSheetTarget(null);
+    setStageMode('chat');
+  }, []);
+
   const handleStartChatFromHome = useCallback(
     async (text: string): Promise<boolean> => {
       if (!activeWiki) return false;
+      const runningTurn = activeChatTurns[activeWiki.id];
+      if (
+        runningTurn &&
+        (runningTurn.status === 'running' ||
+          runningTurn.message?.streaming ||
+          runningTurn.message?.runStatus === 'running')
+      ) {
+        message.info('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问');
+        return false;
+      }
       const targetWikiId = activeWiki.id;
       const reqSeq = ++startChatReqSeqRef.current;
       try {
@@ -1610,23 +1690,57 @@ export function WikiPage({
       }
       return handleAskInChat(text, targetWikiId);
     },
-    [activeWiki, handleAskInChat, message],
+    [activeChatTurns, activeWiki, handleAskInChat, message],
   );
 
   const handleOpenSession = useCallback(
     async (sessionId: string) => {
       if (!activeWiki) return;
+      const targetWikiId = activeWiki.id;
+      const runningTurn = activeChatTurns[targetWikiId];
+      const isTurnRunning = Boolean(
+        runningTurn &&
+          (runningTurn.status === 'running' ||
+            runningTurn.message?.streaming ||
+            runningTurn.message?.runStatus === 'running'),
+      );
+      if (isTurnRunning) {
+        if (
+          sessionId === runningTurn?.sessionId ||
+          sessionId === activeWiki.activeChatSessionId
+        ) {
+          setSheetTarget(null);
+          setStageMode('chat');
+          return;
+        }
+        message.info('当前项目对话正在生成中，请先停止后再切换其他会话');
+        return;
+      }
+      const seq = ++sessionOpenSeqRef.current;
       try {
         if (activeWiki.activeChatSessionId !== sessionId) {
-          await api.wikiSwitchChatSession(activeWiki.id, sessionId);
+          await api.wikiSwitchChatSession(targetWikiId, sessionId);
+        }
+        if (
+          !mountedRef.current ||
+          activeWikiIdRef.current !== targetWikiId ||
+          seq !== sessionOpenSeqRef.current
+        ) {
+          return;
         }
         setSheetTarget(null);
         setStageMode('chat');
       } catch (err) {
-        message.error(cleanWikiError(err));
+        if (
+          mountedRef.current &&
+          activeWikiIdRef.current === targetWikiId &&
+          seq === sessionOpenSeqRef.current
+        ) {
+          message.error(cleanWikiError(err));
+        }
       }
     },
-    [activeWiki, message],
+    [activeChatTurns, activeWiki, message],
   );
 
   const handleConsumePendingPrompt = useCallback((seq: number) => {
@@ -2217,6 +2331,10 @@ export function WikiPage({
                     </div>
                   </div>
 
+                  <ErrorBoundary
+                    label="项目空间列表"
+                    resetKey={`${overviewTab}:${spaceFilter}:${showArchived}:${overviewViewMode}`}
+                  >
                   {/* ── Tab 1: Pure Project Spaces Gallery FIRST + Quiet Collapsible Uncategorized Inbox Strip Below ── */}
                   {overviewTab === 'spaces' && (
                     <section
@@ -2777,6 +2895,7 @@ export function WikiPage({
                       )}
                     </section>
                   )}
+                  </ErrorBoundary>
                 </>
               )}
             </div>
@@ -3066,135 +3185,152 @@ export function WikiPage({
               )}
 
               {stageMode === 'home' ? (
-                <ProjectEditorialHome
-                  project={activeWiki}
-                  allProjects={wikis}
-                  proposals={activeProjectProposals}
-                  meetings={activeProjectMeetings}
-                  activePagesCount={activePagesCount}
-                  hasKey={apiKeySource !== 'none'}
-                  llmModel={llmModel}
-                  llmSettings={llmSettings}
-                  llmProfiles={llmProfiles}
-                  activeLlmProfileId={activeLlmProfileId}
-                  studioAgent={studioAgent}
-                  studioHasKey={studioHasKey}
-                  prepRunning={prepRunning}
-                  anyBusy={anyBusy}
-                  onEditMeta={() => openEditMetaModal(activeWiki)}
-                  onOpenSettings={onOpenSettings}
-                  onStartChatWithPrompt={(prompt) => handleStartChatFromHome(prompt)}
-                  onOpenSession={(sid) => void handleOpenSession(sid)}
-                  onOpenSheet={handleSelectSheetTarget}
-                  onCreatePpt={(prompt) => jumpToStudioNewPpt(activeWiki.id, prompt)}
-                  onImportDeck={() => onImportDeckInProject(activeWiki.id)}
-                  onOpenStudio={(sid) => onOpenStudioProject(sid, activeWiki.id)}
-                  onOpenDeck={onOpenDeck}
-                  onStartDeckShow={onStartDeckShow}
-                  onDeleteDeck={onDeleteDeck}
-                  onStartedStudio={(sid) => onStartedStudioFromProject(activeWiki.id, sid)}
-                  onRefreshLists={onRefreshLists}
-                />
+                <ErrorBoundary label="项目主页" resetKey={`${activeWiki.id}:home`}>
+                  <ProjectEditorialHome
+                    project={activeWiki}
+                    allProjects={wikis}
+                    proposals={activeProjectProposals}
+                    meetings={activeProjectMeetings}
+                    activePagesCount={activePagesCount}
+                    hasKey={apiKeySource !== 'none'}
+                    llmModel={llmModel}
+                    llmSettings={llmSettings}
+                    llmProfiles={llmProfiles}
+                    activeLlmProfileId={activeLlmProfileId}
+                    studioAgent={studioAgent}
+                    studioHasKey={studioHasKey}
+                    prepRunning={prepRunning}
+                    anyBusy={anyBusy}
+                    activeChatTurn={activeChatTurn}
+                    onEditMeta={() => openEditMetaModal(activeWiki)}
+                    onOpenSettings={onOpenSettings}
+                    onStartChatWithPrompt={(prompt) => handleStartChatFromHome(prompt)}
+                    onOpenSession={(sid) => void handleOpenSession(sid)}
+                    onResumeRunningChat={handleResumeRunningChat}
+                    onOpenSheet={handleSelectSheetTarget}
+                    onCreatePpt={(prompt) => jumpToStudioNewPpt(activeWiki.id, prompt)}
+                    onImportDeck={() => onImportDeckInProject(activeWiki.id)}
+                    onOpenStudio={(sid) => onOpenStudioProject(sid, activeWiki.id)}
+                    onOpenDeck={onOpenDeck}
+                    onStartDeckShow={onStartDeckShow}
+                    onDeleteDeck={onDeleteDeck}
+                    onStartedStudio={(sid) => onStartedStudioFromProject(activeWiki.id, sid)}
+                    onRefreshLists={onRefreshLists}
+                  />
+                </ErrorBoundary>
               ) : (
-                <ProjectChatPane
-                  key={activeWiki.id}
-                  project={activeWiki}
-                  activePagesCount={activePagesCount}
-                  hasKey={apiKeySource !== 'none'}
-                  llmModel={llmModel}
-                  llmSettings={llmSettings}
-                  llmProfiles={llmProfiles}
-                  activeLlmProfileId={activeLlmProfileId}
-                  studioAgent={studioAgent}
-                  pendingPrompt={pendingChatPrompt && pendingChatPrompt.wikiId === activeWiki.id ? pendingChatPrompt : null}
-                  onConsumePendingPrompt={handleConsumePendingPrompt}
-                  knowledgeDrawerOpen={false}
-                  copilotMode
-                  onOpenSettings={onOpenSettings}
-                  onNavigateCitation={handleNavigateCitation}
-                  onCreatePptWithIdea={handleCreatePptWithIdea}
-                  onOpenExtractQa={handleOpenExtractQa}
-                  onOpenSaveToWiki={handleOpenSaveToWiki}
-                />
+                <ErrorBoundary
+                  label="项目研判对话"
+                  resetKey={`${activeWiki.id}:chat:${activeWiki.activeChatSessionId ?? ''}`}
+                >
+                  <ProjectChatPane
+                    key={activeWiki.id}
+                    project={activeWiki}
+                    activePagesCount={activePagesCount}
+                    hasKey={apiKeySource !== 'none'}
+                    llmModel={llmModel}
+                    llmSettings={llmSettings}
+                    llmProfiles={llmProfiles}
+                    activeLlmProfileId={activeLlmProfileId}
+                    studioAgent={studioAgent}
+                    activeChatTurn={activeChatTurn}
+                    pendingPrompt={pendingChatPrompt && pendingChatPrompt.wikiId === activeWiki.id ? pendingChatPrompt : null}
+                    onConsumePendingPrompt={handleConsumePendingPrompt}
+                    knowledgeDrawerOpen={Boolean(sheetTarget)}
+                    copilotMode
+                    onOpenSettings={onOpenSettings}
+                    onNavigateCitation={handleNavigateCitation}
+                    onCreatePptWithIdea={handleCreatePptWithIdea}
+                    onOpenExtractQa={handleOpenExtractQa}
+                    onOpenSaveToWiki={handleOpenSaveToWiki}
+                  />
+                </ErrorBoundary>
               )}
             </section>
 
             {/* Right Quiet Project Memory Index Rail (288px, toggleable via ⌘J) */}
             {memoryRailOpen && (
-              <ProjectMemoryRail
-                project={activeWiki}
-                meetings={activeProjectMeetings}
-                isBusyHere={isBusyHere}
-                recordingActive={Boolean(meetingState?.recording)}
-                onOpenSheet={handleSelectSheetTarget}
-                onChooseFiles={() => void runWikiAction(() => api.wikiChooseFiles(activeWiki.id))}
-                onOpenNoteModal={() => setNoteModalOpen(true)}
-                onStartMeeting={(mode) => void handleStartProjectMeeting(mode)}
-                onDropFiles={(e) => void handleDropFilesOnDetail(e)}
-              />
+              <ErrorBoundary label="项目记忆索引" compact resetKey={`${activeWiki.id}:rail`}>
+                <ProjectMemoryRail
+                  project={activeWiki}
+                  meetings={activeProjectMeetings}
+                  isBusyHere={isBusyHere}
+                  recordingActive={Boolean(meetingState?.recording)}
+                  onOpenSheet={handleSelectSheetTarget}
+                  onChooseFiles={() => void runWikiAction(() => api.wikiChooseFiles(activeWiki.id))}
+                  onOpenNoteModal={() => setNoteModalOpen(true)}
+                  onStartMeeting={(mode) => void handleStartProjectMeeting(mode)}
+                  onDropFiles={(e) => void handleDropFilesOnDetail(e)}
+                />
+              </ErrorBoundary>
             )}
           </div>
 
           {/* Frosted-Backdrop Full-Width Editorial Reader & Triage Sheet */}
-          <ProjectEditorialSheet
-            project={activeWiki}
-            target={sheetTarget}
-            meetings={activeProjectMeetings}
-            recordingActive={Boolean(meetingState?.recording)}
-            stanceChars={stanceChars}
-            isBusyHere={isBusyHere}
-            busy={isBusyHere ? busy : null}
-            copiedPathKey={copiedPathKey}
-            editingSlug={editingSlug}
-            editDraft={editDraft}
-            editBaseMarkdown={editBaseMarkdown}
-            savingEdit={savingEdit}
-            onStartEditPage={handleStartEditPage}
-            onChangeEditDraft={setEditDraft}
-            onCancelEditPage={handleCancelEditPage}
-            onReloadExternalMarkdown={(md) => {
-              setEditBaseMarkdown(md);
-              setEditInitialDraft(md);
-              setEditDraft(md);
-            }}
-            onSaveEditPage={handleSaveEditPage}
-            qaBadges={qaBadges}
-            qaBadgeFilter={qaBadgeFilter}
-            qaQuery={qaQuery}
-            filteredQa={filteredQa}
-            highlightedQaId={highlightedQaId}
-            onQaBadgeFilterChange={setQaBadgeFilter}
-            onQaQueryChange={setQaQuery}
-            onOpenQaModal={openQaModal}
-            onDeleteQa={(qaId) => void runWikiAction(() => api.wikiDeleteQa(activeWiki.id, qaId))}
-            rawQuery={rawQuery}
-            filteredRawSources={filteredRawSources}
-            loadingRawId={loadingRawId}
-            onRawQueryChange={setRawQuery}
-            onOpenRawPreview={(sid) => void openRawPreview(sid)}
-            onDeleteRaw={(sid) => void runWikiAction(() => api.wikiDeleteRaw(activeWiki.id, sid))}
-            onChooseFiles={() => void runWikiAction(() => api.wikiChooseFiles(activeWiki.id))}
-            onOpenNoteModal={() => setNoteModalOpen(true)}
-            onDropFiles={(e) => void handleDropFilesOnDetail(e)}
-            onClickSourceChip={handleClickSourceChip}
-            highlightedConflictId={highlightedConflictId}
-            onResolveConflict={(cfId, choice) =>
-              void runWikiAction(() => api.wikiResolveConflict(activeWiki.id, cfId, choice))
-            }
-            onStartRecording={(mode) => void handleStartProjectMeeting(mode)}
-            onImportAudio={() => void handleImportProjectMeetingAudio()}
-            onOpenMeeting={(mid) => void handleOpenProjectMeeting(mid)}
-            onGoLive={onGoLive}
-            onCopyWikiPath={(t, key) => void handleCopyWikiPath(activeWiki.id, t, key)}
-            onCopyAgentGuide={(key) => void handleCopyAgentGuide(activeWiki.id, key)}
-            onOpenFinder={() => void runWikiAction(() => api.wikiOpenInFinder(activeWiki.id))}
-            onAskInChat={handleAskInChat}
-            onSelectTarget={handleSelectSheetTarget}
-            onClose={handleCloseSheet}
-            quickIngestSlot={
-              <WikiQuickIngestDock disabled={isBusyHere} onSubmitText={handleQuickIngestText} />
-            }
-          />
+          <ErrorBoundary
+            label="项目精读面板"
+            resetKey={`${activeWiki.id}:${sheetTarget?.section ?? 'closed'}:${sheetTarget?.section === 'wiki' ? sheetTarget.slug : ''}`}
+          >
+            <ProjectEditorialSheet
+              project={activeWiki}
+              target={sheetTarget}
+              meetings={activeProjectMeetings}
+              recordingActive={Boolean(meetingState?.recording)}
+              stanceChars={stanceChars}
+              isBusyHere={isBusyHere}
+              busy={isBusyHere ? busy : null}
+              copiedPathKey={copiedPathKey}
+              editingSlug={editingSlug}
+              editDraft={editDraft}
+              editBaseMarkdown={editBaseMarkdown}
+              savingEdit={savingEdit}
+              onStartEditPage={handleStartEditPage}
+              onChangeEditDraft={setEditDraft}
+              onCancelEditPage={handleCancelEditPage}
+              onReloadExternalMarkdown={(md) => {
+                setEditBaseMarkdown(md);
+                setEditInitialDraft(md);
+                setEditDraft(md);
+              }}
+              onSaveEditPage={handleSaveEditPage}
+              qaBadges={qaBadges}
+              qaBadgeFilter={qaBadgeFilter}
+              qaQuery={qaQuery}
+              filteredQa={filteredQa}
+              highlightedQaId={highlightedQaId}
+              onQaBadgeFilterChange={setQaBadgeFilter}
+              onQaQueryChange={setQaQuery}
+              onOpenQaModal={openQaModal}
+              onDeleteQa={(qaId) => void runWikiAction(() => api.wikiDeleteQa(activeWiki.id, qaId))}
+              rawQuery={rawQuery}
+              filteredRawSources={filteredRawSources}
+              loadingRawId={loadingRawId}
+              onRawQueryChange={setRawQuery}
+              onOpenRawPreview={(sid) => void openRawPreview(sid)}
+              onDeleteRaw={(sid) => void runWikiAction(() => api.wikiDeleteRaw(activeWiki.id, sid))}
+              onChooseFiles={() => void runWikiAction(() => api.wikiChooseFiles(activeWiki.id))}
+              onOpenNoteModal={() => setNoteModalOpen(true)}
+              onDropFiles={(e) => void handleDropFilesOnDetail(e)}
+              onClickSourceChip={handleClickSourceChip}
+              highlightedConflictId={highlightedConflictId}
+              onResolveConflict={(cfId, choice) =>
+                void runWikiAction(() => api.wikiResolveConflict(activeWiki.id, cfId, choice))
+              }
+              onStartRecording={(mode) => void handleStartProjectMeeting(mode)}
+              onImportAudio={() => void handleImportProjectMeetingAudio()}
+              onOpenMeeting={(mid) => void handleOpenProjectMeeting(mid)}
+              onGoLive={onGoLive}
+              onCopyWikiPath={(t, key) => void handleCopyWikiPath(activeWiki.id, t, key)}
+              onCopyAgentGuide={(key) => void handleCopyAgentGuide(activeWiki.id, key)}
+              onOpenFinder={() => void runWikiAction(() => api.wikiOpenInFinder(activeWiki.id))}
+              onAskInChat={handleAskInChat}
+              onSelectTarget={handleSelectSheetTarget}
+              onClose={handleCloseSheet}
+              quickIngestSlot={
+                <WikiQuickIngestDock disabled={isBusyHere} onSubmitText={handleQuickIngestText} />
+              }
+            />
+          </ErrorBoundary>
         </>
       )}
 
@@ -3539,6 +3675,8 @@ const WikiQuickIngestDock = memo(function WikiQuickIngestDock({
               void handleSubmit();
             } else if (e.key === 'Escape' && !submitting) {
               e.preventDefault();
+              e.stopPropagation();
+              e.nativeEvent.stopImmediatePropagation?.();
               setExpanded(false);
             }
           }}

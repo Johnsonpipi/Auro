@@ -6,6 +6,9 @@ import * as path from 'path';
 import { listAgyModels, testAgyAgentChannel } from './agy-cli';
 import { testClaudeAgentChannel } from './claude-cli';
 import {
+  assertSafeCliEffort,
+  assertSafeCliModelName,
+  assertSafeCliSessionId,
   buildCliEnv,
   cliWorkspacePath,
   execCliSimple,
@@ -69,6 +72,9 @@ export async function testStudioAgentChannel(opts?: {
     });
   }
 
+  const modelSuffix = assertSafeCliModelName(opts?.codexModel ?? cfg.codexModel, 'Codex model');
+  const effortSuffix = assertSafeCliEffort(opts?.codexEffort ?? cfg.codexEffort, 'Codex effort');
+
   const bin = resolveStudioCodexBin(opts?.cliBin);
   if (!bin) {
     throw new Error('未找到本机 codex 可执行文件，请先安装 Codex CLI 或手动填写路径');
@@ -89,8 +95,6 @@ export async function testStudioAgentChannel(opts?: {
     loginLine = 'OPENAI_API_KEY';
   }
 
-  const modelSuffix = (opts?.codexModel ?? cfg.codexModel)?.trim();
-  const effortSuffix = (opts?.codexEffort ?? cfg.codexEffort)?.trim();
   const extras = [
     version,
     loginLine,
@@ -229,11 +233,11 @@ export function baseCodexExecArgs(
     '--disable',
     'plugins',
   ];
-  const m = model?.trim();
+  const m = assertSafeCliModelName(model, 'Codex model');
   if (m) {
     args.push('-m', m);
   }
-  const eff = opts?.effort?.trim();
+  const eff = assertSafeCliEffort(opts?.effort, 'Codex effort');
   if (eff) {
     args.push('-c', `model_reasoning_effort=${JSON.stringify(eff)}`);
   }
@@ -248,8 +252,11 @@ export function buildCodexResumeArgs(
   imagePaths?: string[],
   opts?: { webSearch?: boolean },
 ): string[] {
-  const trimmedThreadId = typeof threadId === 'string' ? threadId.trim() : '';
-  if (!trimmedThreadId || trimmedThreadId.startsWith('-') || !/^[a-zA-Z0-9._:-]+$/.test(trimmedThreadId)) {
+  const trimmedThreadId = assertSafeCliSessionId(
+    typeof threadId === 'string' ? threadId : '',
+    'Codex threadId',
+  );
+  if (!trimmedThreadId) {
     throw new Error(`Invalid Codex threadId: ${JSON.stringify(threadId)}`);
   }
   const args = [
@@ -270,11 +277,11 @@ export function buildCodexResumeArgs(
     '-c',
     mcpToml,
   ];
-  const m = model?.trim();
+  const m = assertSafeCliModelName(model, 'Codex model');
   if (m) {
     args.push('-m', m);
   }
-  const eff = effort?.trim();
+  const eff = assertSafeCliEffort(effort, 'Codex effort');
   if (eff) {
     args.push('-c', `model_reasoning_effort=${JSON.stringify(eff)}`);
   }
@@ -312,32 +319,32 @@ export async function generateJsonViaCodexCli<T>(
   }
 
   const cfg = studioAgentSettings();
-  const model = options?.model ?? (cfg.codexModel || undefined);
-  const effort = (options?.effort ?? cfg.codexEffort ?? '') as CodexEffortLevel;
+  const model = assertSafeCliModelName(options?.model ?? (cfg.codexModel || undefined), 'Codex model');
+  const effort = (assertSafeCliEffort(options?.effort ?? cfg.codexEffort ?? '', 'Codex effort') ?? '') as CodexEffortLevel;
   const timeoutMs = options?.timeoutMs ?? DEFAULT_JSON_TIMEOUT_MS;
 
   const tmpDir = os.tmpdir();
-  await mkdir(tmpDir, { recursive: true });
   const suffix = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
   const schemaPath = path.join(tmpDir, `aside-codex-schema-${suffix}.json`);
   const outPath = path.join(tmpDir, `aside-codex-out-${suffix}.json`);
 
-  await writeFile(schemaPath, JSON.stringify(toStrictJsonSchema(schema)), { mode: 0o600 });
-  const codexWorkDir = cliWorkspacePath('aside-codex-workspace');
-  await mkdir(codexWorkDir, { recursive: true });
-
-  const fullPrompt = `${systemPrompt.trim()}\n\n---\n\n${userPrompt.trim()}`;
-  const args = [
-    ...baseCodexExecArgs(model, { effort }),
-    '--output-schema',
-    schemaPath,
-    '-o',
-    outPath,
-    '--json',
-    '-',
-  ];
-
   try {
+    await mkdir(tmpDir, { recursive: true });
+    await writeFile(schemaPath, JSON.stringify(toStrictJsonSchema(schema)), { mode: 0o600 });
+    const codexWorkDir = cliWorkspacePath('aside-codex-workspace');
+    await mkdir(codexWorkDir, { recursive: true });
+
+    const fullPrompt = `${systemPrompt.trim()}\n\n---\n\n${userPrompt.trim()}`;
+    const args = [
+      ...baseCodexExecArgs(model, { effort }),
+      '--output-schema',
+      schemaPath,
+      '-o',
+      outPath,
+      '--json',
+      '-',
+    ];
+
     const result = await new Promise<{ lastText: string; errorMsg: string; stderr: string; code: number | null }>(
       (resolve, reject) => {
         const child = spawnCliProcess(bin, args, {
@@ -879,46 +886,48 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
   }
 
   const cfg = studioAgentSettings();
-  const model = params.model ?? (cfg.codexModel || undefined);
-  const effort = (params.effort ?? cfg.codexEffort ?? '') as CodexEffortLevel;
+  const model = assertSafeCliModelName(params.model ?? (cfg.codexModel || undefined), 'Codex model');
+  const effort = (assertSafeCliEffort(params.effort ?? cfg.codexEffort ?? '', 'Codex effort') ?? '') as CodexEffortLevel;
   const idleTimeoutMs = params.timeoutMs ?? 180_000;
   const wallTimeoutMs = Math.max(idleTimeoutMs, 45 * 60_000);
-  const codexWorkDir = cliWorkspacePath('aside-codex-workspace');
-  await mkdir(codexWorkDir, { recursive: true });
 
-  const mcpToml = `mcp_servers.studio={url=${JSON.stringify(params.mcpUrl)}, tool_timeout_sec=600, startup_timeout_sec=30, default_tools_approval_mode="approve"}`;
-  const resumeId = params.resumeThreadId?.trim() || undefined;
   const tempImagePaths: string[] = [];
-  if (params.images?.length) {
-    const suffix = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-    for (let i = 0; i < params.images.length; i += 1) {
-      const img = params.images[i];
-      if (!img?.data) continue;
-      const mime = (img.mimeType || 'image/png').toLowerCase();
-      const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : mime.includes('gif') ? 'gif' : 'png';
-      const filePath = path.join(os.tmpdir(), `aside-codex-img-${suffix}-${i}.${ext}`);
-      await writeFile(filePath, Buffer.from(img.data, 'base64'), { mode: 0o600 });
-      tempImagePaths.push(filePath);
-    }
-  }
-  const imageArgs = tempImagePaths.flatMap((p) => ['-i', p]);
-  const allowWebSearch = Boolean(params.webSearch);
-  const args = resumeId
-    ? buildCodexResumeArgs(resumeId, mcpToml, model, effort, tempImagePaths, { webSearch: allowWebSearch })
-    : [
-        ...baseCodexExecArgs(model, {
-          ephemeral: !params.persistSession,
-          effort,
-          webSearch: allowWebSearch,
-        }),
-        '-c',
-        mcpToml,
-        ...imageArgs,
-        '--json',
-        '-',
-      ];
-
   try {
+    const codexWorkDir = cliWorkspacePath('aside-codex-workspace');
+    await mkdir(codexWorkDir, { recursive: true });
+
+    const mcpToml = `mcp_servers.studio={url=${JSON.stringify(params.mcpUrl)}, tool_timeout_sec=600, startup_timeout_sec=30, default_tools_approval_mode="approve"}`;
+    const resumeId = params.resumeThreadId?.trim() || undefined;
+    if (params.images?.length) {
+      await mkdir(os.tmpdir(), { recursive: true });
+      const suffix = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+      for (let i = 0; i < params.images.length; i += 1) {
+        const img = params.images[i];
+        if (!img?.data) continue;
+        const mime = (img.mimeType || 'image/png').toLowerCase();
+        const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : mime.includes('gif') ? 'gif' : 'png';
+        const filePath = path.join(os.tmpdir(), `aside-codex-img-${suffix}-${i}.${ext}`);
+        tempImagePaths.push(filePath);
+        await writeFile(filePath, Buffer.from(img.data, 'base64'), { mode: 0o600 });
+      }
+    }
+    const imageArgs = tempImagePaths.flatMap((p) => ['-i', p]);
+    const allowWebSearch = Boolean(params.webSearch);
+    const args = resumeId
+      ? buildCodexResumeArgs(resumeId, mcpToml, model, effort, tempImagePaths, { webSearch: allowWebSearch })
+      : [
+          ...baseCodexExecArgs(model, {
+            ephemeral: !params.persistSession,
+            effort,
+            webSearch: allowWebSearch,
+          }),
+          '-c',
+          mcpToml,
+          ...imageArgs,
+          '--json',
+          '-',
+        ];
+
     return await new Promise<CodexExecTurnResult>((resolve, reject) => {
     const child = spawnCliProcess(bin, args, {
       cwd: codexWorkDir,

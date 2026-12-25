@@ -8081,6 +8081,64 @@
   background: var(--wk-hover);
 }
 
+.wk-ed-running-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--wk-card-border));
+  background: color-mix(in srgb, var(--primary) 7%, var(--wk-card-solid));
+  color: var(--wk-ink);
+  font-size: 12px;
+}
+
+.wk-ed-running-hint > svg {
+  flex: none;
+  color: var(--primary);
+}
+
+.wk-ed-running-hint__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wk-ed-running-hint__acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.wk-ed-running-hint__view,
+.wk-ed-running-hint__stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--wk-control-border);
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: var(--wk-control-bg);
+  color: var(--wk-ink);
+  font: 500 12px/1.2 var(--font-sans);
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.wk-ed-running-hint__view:hover,
+.wk-ed-running-hint__stop:hover:not(:disabled) {
+  background: var(--wk-hover);
+  border-color: var(--wk-control-border-hover);
+}
+
+.wk-ed-running-hint__stop:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .wk-ed-composer {
   border-radius: 18px;
   border: 1px solid var(--wk-card-border);
@@ -8470,6 +8528,11 @@
   color: var(--wk-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.wk-ed-thread-row.is-running .wk-ed-thread-row__ico,
+.wk-ed-thread-row.is-running .wk-ed-thread-row__meta {
+  color: var(--primary);
 }
 
 /* ── Right Quiet Project Memory Index Rail (288px) ──────────────────────── */
@@ -9179,11 +9242,16 @@
 }
 
 /* ── Level 2: Frosted-Backdrop Editorial Reader Sheet (template-detail.png) ── */
+/* Portaled into `.app` (fallback `document.body`) to escape `.app__main`'s stacking context
+   so `.app__toggle` (z-index: 40) never floats over the sheet, while staying below `.settings-modal-backdrop` (60) and `.win-controls` (80). */
 
 .wk-ed-sheet-backdrop {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 56;
+  box-sizing: border-box;
+  container-type: inline-size;
+  container-name: wk-ed-sheet-backdrop;
   -webkit-app-region: no-drag;
   background: rgba(15, 17, 21, 0.36);
   backdrop-filter: blur(8px);
@@ -9194,7 +9262,8 @@
   animation: wk-ed-fade-in 150ms ease;
 }
 
-.app--win:not(.app--fullscreen) .wk-ed-sheet-backdrop {
+.app--win:not(.app--fullscreen) .wk-ed-sheet-backdrop,
+body:has(.app--win:not(.app--fullscreen)) .wk-ed-sheet-backdrop {
   padding-top: max(24px, 48px);
 }
 
@@ -9577,14 +9646,24 @@
   .wk-prop-grid--editorial {
     grid-template-columns: 1fr;
   }
-  .wk-ed-sheet-backdrop {
-    padding: 12px;
-  }
+}
+
+@container wk-ed-sheet-backdrop (max-width: 920px) {
   .wk-ed-sheet__nav {
     width: 184px;
   }
   .wk-ed-sheet__body {
     padding: 20px 20px 36px;
+  }
+}
+
+@media (max-width: 920px) {
+  .wk-ed-sheet-backdrop {
+    padding: 12px;
+  }
+  .app--win:not(.app--fullscreen) .wk-ed-sheet-backdrop,
+  body:has(.app--win:not(.app--fullscreen)) .wk-ed-sheet-backdrop {
+    padding-top: max(12px, 48px);
   }
 }
 

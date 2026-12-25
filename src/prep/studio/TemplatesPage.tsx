@@ -29,6 +29,7 @@ import type { MenuProps } from 'antd';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { copyTextToClipboard } from '../../shared/clipboard';
+import { hasBlockingOverlayOpen } from '../../shared/overlayGuard';
 import { TopbarPageIcon } from '../shared/TopbarPageIcon';
 import type {
   PptStyleId,
@@ -309,9 +310,20 @@ export const TemplatesPage = memo(function TemplatesPage({
 
   // Press `/` to jump into search input when modal is closed
   useEffect(() => {
-    if (detailStyleId || renameTarget) return;
+    if (detailStyleId || renameTarget || importConflict) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        e.key !== '/' ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey
+      ) {
+        return;
+      }
+      if (hasBlockingOverlayOpen()) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -324,7 +336,7 @@ export const TemplatesPage = memo(function TemplatesPage({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [detailStyleId, renameTarget]);
+  }, [detailStyleId, renameTarget, importConflict]);
 
   const activeStyleSummary = useMemo(
     () => (detailStyleId ? catalogs.find((c) => c.id === detailStyleId) ?? null : null),
@@ -2067,7 +2079,7 @@ export const TemplatesPage = memo(function TemplatesPage({
               </section>
             </div>
           </div>,
-          document.body,
+          pageRef.current?.closest('.app') ?? document.body,
         )}
 
       {/* Import Conflict Resolution Modal */}

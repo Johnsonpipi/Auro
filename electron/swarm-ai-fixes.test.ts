@@ -997,9 +997,14 @@ test('P2-15: read_raw_source keeps query BM25 filtering consistent when paginati
     // Both calls MUST operate on the exact same BM25-filtered text (same totalChars, NOT falling back to rawContent.length!)
     assert.equal(out1.totalChars, out2.totalChars, 'offset > 0 with query must paginate the same filtered text');
     assert.ok(Number(out1.totalChars) < rawContent.length, 'filtered text should be shorter than full raw doc');
+    const unwrapRaw = (wrapped: string): string => {
+      const m = /^<untrusted_document\b[^>]*>\n([\s\S]*)\n<\/untrusted_document>$/.exec(wrapped);
+      assert.ok(m, 'read_raw_source content must be isolated inside <untrusted_document>');
+      return m[1];
+    };
     assert.equal(
-      String(out1.content).slice(120, 220),
-      String(out2.content).slice(0, 100),
+      unwrapRaw(String(out1.content)).slice(120, 220),
+      unwrapRaw(String(out2.content)).slice(0, 100),
       'offset=120 slice must align exactly with offset=0 filtered text',
     );
   } finally {

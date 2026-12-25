@@ -1700,10 +1700,22 @@ export interface WikiTaskStatus {
   itemName?: string;
 }
 
+export interface WikiActiveChatTurn {
+  wikiId: string;
+  sessionId: string;
+  turnId: string;
+  startedAt: number;
+  status: StudioRunStatus;
+  /** Latest in-flight assistant turn snapshot (null during initial setup/TTFB before first delta). */
+  message: WikiChatMessage | null;
+}
+
 export interface WikiState {
   wikis: WikiSummary[];
   activeWiki: WikiDetail | null;
   busy: WikiTaskStatus | null;
+  /** Active in-flight project chat turns keyed by wikiId so remounted views restore running/stop state. */
+  activeChatTurns?: Record<string, WikiActiveChatTurn>;
 }
 
 export type WikiPathTarget =

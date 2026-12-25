@@ -8,9 +8,11 @@ import {
   RiErrorWarningLine,
   RiGlobalLine,
   RiKey2Line,
+  RiLoader4Line,
   RiMicLine,
   RiQuestionAnswerLine,
   RiSlideshow2Line,
+  RiStopFill,
   RiUploadCloud2Line,
   RiVoiceprintLine,
 } from '@remixicon/react';
@@ -24,6 +26,7 @@ import type {
   MeetingListItem,
   StudioAgentEngine,
   StudioAgentSettingsView,
+  WikiActiveChatTurn,
   WikiChatEffortLevel,
   WikiChatModelSelection,
   WikiChatScope,
@@ -72,10 +75,12 @@ export interface ProjectEditorialHomeProps {
   studioHasKey: boolean;
   prepRunning: boolean;
   anyBusy: boolean;
+  activeChatTurn?: WikiActiveChatTurn | null;
   onEditMeta(): void;
   onOpenSettings(): void;
   onStartChatWithPrompt(prompt: string): Promise<boolean> | boolean;
   onOpenSession(sessionId: string): void;
+  onResumeRunningChat?(): void;
   onOpenSheet(target: EditorialSheetTarget): void;
   onCreatePpt(initialPrompt?: string): void;
   onImportDeck(): void;
@@ -102,10 +107,12 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
   studioHasKey,
   prepRunning,
   anyBusy,
+  activeChatTurn = null,
   onEditMeta,
   onOpenSettings,
   onStartChatWithPrompt,
   onOpenSession,
+  onResumeRunningChat,
   onOpenSheet,
   onCreatePpt,
   onImportDeck,
@@ -119,6 +126,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
   const { message } = AntApp.useApp();
   const [chatDraft, setChatDraft] = useState('');
   const [startingChat, setStartingChat] = useState(false);
+  const [stoppingChat, setStoppingChat] = useState(false);
   const [showAllProposals, setShowAllProposals] = useState(false);
   const [localModelSelection, setLocalModelSelection] = useState<WikiChatModelSelection | null>(
     project.chatModelSelection ?? null,
@@ -128,14 +136,44 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
     return Boolean(saved?.webSearch && !saved.strictGrounding);
   });
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const mountedRef = useRef(true);
   const submittingRef = useRef(false);
+  const stoppingChatRef = useRef(false);
   const pendingModelSaveRef = useRef<Promise<unknown> | null>(null);
   const projectIdRef = useRef(project.id);
   projectIdRef.current = project.id;
 
+  const chatRunning = Boolean(
+    activeChatTurn &&
+      activeChatTurn.wikiId === project.id &&
+      (activeChatTurn.status === 'running' ||
+        activeChatTurn.message?.streaming ||
+        activeChatTurn.message?.runStatus === 'running'),
+  );
+  const chatRunningRef = useRef(chatRunning);
+  chatRunningRef.current = chatRunning;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      submittingRef.current = false;
+      stoppingChatRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!chatRunning) {
+      stoppingChatRef.current = false;
+      setStoppingChat(false);
+    }
+  }, [chatRunning]);
+
   useEffect(() => {
     submittingRef.current = false;
+    stoppingChatRef.current = false;
     setStartingChat(false);
+    setStoppingChat(false);
     setChatDraft('');
     setShowAllProposals(false);
     const saved = readLru<HomeGroundingPref>(PERSIST_KEYS.wikiChatGrounding, project.id, isHomeGroundingPref);
@@ -212,6 +250,8 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
 
   const handleModelChange = useCallback(
     (next: ControlledModelValue) => {
+      const targetProjectId = project.id;
+      const fallbackSelection = project.chatModelSelection ?? null;
       const normalized: WikiChatModelSelection = {
         engine: next.engine,
         profileId: next.engine === 'builtin' ? next.profileId : undefined,
@@ -219,9 +259,12 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
         thinkingEffort: (next.thinkingEffort ?? '') as WikiChatEffortLevel,
       };
       setLocalModelSelection(normalized);
-      const savePromise = api.wikiSetChatModel(project.id, normalized).catch((err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        message.error(msg.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, ''));
+      const savePromise = api.wikiSetChatModel(targetProjectId, normalized).catch((err) => {
+        if (mountedRef.current && projectIdRef.current === targetProjectId) {
+          setLocalModelSelection(fallbackSelection);
+          const msg = err instanceof Error ? err.message : String(err);
+          message.error(msg.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, ''));
+        }
       });
       pendingModelSaveRef.current = savePromise;
       void savePromise.finally(() => {
@@ -230,7 +273,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
         }
       });
     },
-    [message, project.id],
+    [message, project.chatModelSelection, project.id],
   );
 
   const hasSelectedEngineCreds = useMemo(() => {
@@ -242,14 +285,55 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
     return hasKey;
   }, [effectiveModelSelection.engine, effectiveModelSelection.profileId, hasKey, llmProfiles]);
 
-  const startChatWithLatestModel = useCallback(
-    async (prompt: string) => {
-      if (pendingModelSaveRef.current) {
-        await pendingModelSaveRef.current;
+  const handleStopRunningChat = useCallback(async () => {
+    if (!chatRunningRef.current || stoppingChatRef.current) return;
+    const targetProjectId = projectIdRef.current;
+    stoppingChatRef.current = true;
+    setStoppingChat(true);
+    try {
+      await api.wikiStopChat(targetProjectId);
+    } catch (err) {
+      if (mountedRef.current && projectIdRef.current === targetProjectId) {
+        stoppingChatRef.current = false;
+        setStoppingChat(false);
+        const msg = err instanceof Error ? err.message : String(err);
+        message.error(msg.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, ''));
       }
-      return onStartChatWithPrompt(prompt);
+    }
+  }, [message]);
+
+  const startChatWithLatestModel = useCallback(
+    async (prompt: string): Promise<boolean> => {
+      if (submittingRef.current) return false;
+      if (chatRunningRef.current) {
+        message.info('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问');
+        return false;
+      }
+      const submittedProjectId = projectIdRef.current;
+      submittingRef.current = true;
+      setStartingChat(true);
+      try {
+        if (pendingModelSaveRef.current) {
+          await pendingModelSaveRef.current;
+        }
+        if (!mountedRef.current || projectIdRef.current !== submittedProjectId) {
+          return false;
+        }
+        if (chatRunningRef.current) {
+          message.info('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问');
+          return false;
+        }
+        return await onStartChatWithPrompt(prompt);
+      } finally {
+        if (projectIdRef.current === submittedProjectId) {
+          submittingRef.current = false;
+          if (mountedRef.current) {
+            setStartingChat(false);
+          }
+        }
+      }
     },
-    [onStartChatWithPrompt],
+    [message, onStartChatWithPrompt],
   );
 
   const pendingMemoryCount = useMemo(
@@ -262,6 +346,11 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
     [project.chatSessions],
   );
 
+  const runningSessionTitle = useMemo(() => {
+    if (!chatRunning || !activeChatTurn?.sessionId) return '';
+    return (project.chatSessions ?? []).find((s) => s.id === activeChatTurn.sessionId)?.title ?? '';
+  }, [activeChatTurn?.sessionId, chatRunning, project.chatSessions]);
+
   const visibleProposals = useMemo(
     () => (showAllProposals ? proposals : proposals.slice(0, INITIAL_VISIBLE_PROPOSALS)),
     [proposals, showAllProposals],
@@ -271,6 +360,10 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
     async (e?: React.FormEvent) => {
       e?.preventDefault();
       if (submittingRef.current) return;
+      if (chatRunningRef.current) {
+        message.info('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问');
+        return;
+      }
       const trimmed = chatDraft.trim();
       if (!trimmed) return;
       const submittedRaw = chatDraft;
@@ -281,21 +374,32 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
         if (pendingModelSaveRef.current) {
           await pendingModelSaveRef.current;
         }
+        if (!mountedRef.current || projectIdRef.current !== submittedProjectId) {
+          return;
+        }
+        if (chatRunningRef.current) {
+          message.info('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问');
+          return;
+        }
         const ok = await onStartChatWithPrompt(trimmed);
         if (ok && projectIdRef.current === submittedProjectId) {
-          setChatDraft((cur) => (cur === submittedRaw ? '' : cur));
+          if (mountedRef.current) {
+            setChatDraft((cur) => (cur === submittedRaw ? '' : cur));
+          }
         }
       } finally {
         if (projectIdRef.current === submittedProjectId) {
           submittingRef.current = false;
-          setStartingChat(false);
+          if (mountedRef.current) {
+            setStartingChat(false);
+          }
         }
       }
     },
-    [chatDraft, onStartChatWithPrompt, project.id],
+    [chatDraft, message, onStartChatWithPrompt, project.id],
   );
 
-  const canSendChat = chatDraft.trim().length > 0 && !startingChat;
+  const canSendChat = chatDraft.trim().length > 0 && !startingChat && !chatRunning;
 
   return (
     <div className="wk-ed-home">
@@ -332,6 +436,41 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
 
         {/* Centered Single-Purpose Project Inquiry Composer */}
         <section className="wk-ed-omni" aria-label="项目研判对话输入框">
+          {chatRunning && (
+            <div className="wk-ed-running-hint" role="status">
+              <RiLoader4Line size={13.5} className="spin" aria-hidden="true" />
+              <span className="wk-ed-running-hint__text">
+                {runningSessionTitle
+                  ? `「${runningSessionTitle}」正在生成中，发起新提问前请先查看或停止`
+                  : '当前项目有一轮研判对话正在生成中，发起新提问前请先查看或停止'}
+              </span>
+              <div className="wk-ed-running-hint__acts">
+                <button
+                  type="button"
+                  className="wk-ed-running-hint__view"
+                  onClick={() => {
+                    if (onResumeRunningChat) {
+                      onResumeRunningChat();
+                    } else if (activeChatTurn?.sessionId) {
+                      onOpenSession(activeChatTurn.sessionId);
+                    }
+                  }}
+                >
+                  查看对话
+                </button>
+                <button
+                  type="button"
+                  className="wk-ed-running-hint__stop"
+                  disabled={stoppingChat}
+                  onClick={() => void handleStopRunningChat()}
+                >
+                  <RiStopFill size={10} aria-hidden="true" />
+                  <span>{stoppingChat ? '停止中…' : '停止'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {!hasSelectedEngineCreds && (
             <div className="wk-ed-key-hint">
               <RiKey2Line size={13.5} aria-hidden="true" />
@@ -447,7 +586,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
             <button
               type="button"
               className="wk-ed-starter"
-              disabled={startingChat}
+              disabled={startingChat || chatRunning}
               onClick={() =>
                 void startChatWithLatestModel(
                   `结合「${project.name}」的立场与核心数据，帮我提炼一段 30 秒开场定调口播。`,
@@ -460,7 +599,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
             <button
               type="button"
               className="wk-ed-starter"
-              disabled={startingChat}
+              disabled={startingChat || chatRunning}
               onClick={() =>
                 void startChatWithLatestModel(
                   `请扮演挑剔的客户或评委，针对「${project.name}」最容易被挑战的薄弱点提出 2 个尖锐追问，并给出稳妥拆招话术。`,
@@ -572,22 +711,37 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
             </div>
           ) : (
             <div className="wk-ed-threads">
-              {sessions.slice(0, 8).map((sess) => (
-                <button
-                  key={sess.id}
-                  type="button"
-                  className="wk-ed-thread-row"
-                  onClick={() => onOpenSession(sess.id)}
-                >
-                  <span className="wk-ed-thread-row__ico" aria-hidden="true">
-                    <RiChat3Line size={13.5} />
-                  </span>
-                  <span className="wk-ed-thread-row__title">{sess.title || '未命名对话'}</span>
-                  <span className="wk-ed-thread-row__meta">
-                    {sess.messageCount} 条消息 · {formatRelativeTime(sess.updatedAt)}
-                  </span>
-                </button>
-              ))}
+              {sessions.slice(0, 8).map((sess) => {
+                const isRunningHere = chatRunning && activeChatTurn?.sessionId === sess.id;
+                return (
+                  <button
+                    key={sess.id}
+                    type="button"
+                    className={`wk-ed-thread-row ${isRunningHere ? 'is-running' : ''}`}
+                    onClick={() => {
+                      if (isRunningHere && onResumeRunningChat) {
+                        onResumeRunningChat();
+                      } else {
+                        onOpenSession(sess.id);
+                      }
+                    }}
+                  >
+                    <span className="wk-ed-thread-row__ico" aria-hidden="true">
+                      {isRunningHere ? (
+                        <RiLoader4Line size={13.5} className="spin" />
+                      ) : (
+                        <RiChat3Line size={13.5} />
+                      )}
+                    </span>
+                    <span className="wk-ed-thread-row__title">{sess.title || '未命名对话'}</span>
+                    <span className="wk-ed-thread-row__meta">
+                      {isRunningHere
+                        ? '生成中… · 点击查看'
+                        : `${sess.messageCount} 条消息 · ${formatRelativeTime(sess.updatedAt)}`}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </section>

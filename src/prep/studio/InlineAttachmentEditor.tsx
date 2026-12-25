@@ -6,6 +6,7 @@ import {
   useImperativeHandle,
   useRef,
   type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
 } from 'react';
 import type { StudioHubAttachment } from '../../../electron/types';
@@ -559,18 +560,63 @@ export const InlineAttachmentEditor = memo(forwardRef<
         onPaste(e);
         if (e.defaultPrevented) return;
       }
-      const items = Array.from(e.clipboardData?.items ?? []);
-      const hasImageFile = items.some((it) => it.kind === 'file' && it.type.startsWith('image/'));
-      if (hasImageFile && !e.clipboardData.getData('text/plain')) {
-        return;
-      }
+      // Always block default contentEditable HTML/image injection; insert plain text only.
+      e.preventDefault();
+      if (disabled) return;
       const plain = e.clipboardData?.getData('text/plain');
-      if (typeof plain === 'string') {
-        e.preventDefault();
+      if (typeof plain === 'string' && plain.length > 0) {
         document.execCommand('insertText', false, plain);
       }
     },
-    [onPaste],
+    [disabled, onPaste],
+  );
+
+  const handleDropInternal = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      const hasFiles =
+        Array.from(dt.types ?? []).includes('Files') || (dt.files?.length ?? 0) > 0;
+      if (hasFiles) {
+        // Let parent file-drop handlers intercept Files drops
+        return;
+      }
+      // Prevent rich HTML / <img> drops into contentEditable; insert plain text only.
+      e.preventDefault();
+      if (disabled) return;
+      const plain = dt.getData('text/plain');
+      if (!plain) return;
+      const el = editorRef.current;
+      if (!el) return;
+      el.focus();
+      const doc = document as Document & {
+        caretRangeFromPoint?: (x: number, y: number) => Range | null;
+        caretPositionFromPoint?: (
+          x: number,
+          y: number,
+        ) => { offsetNode: Node; offset: number } | null;
+      };
+      let dropRange: Range | null = null;
+      if (typeof doc.caretRangeFromPoint === 'function') {
+        dropRange = doc.caretRangeFromPoint(e.clientX, e.clientY);
+      } else if (typeof doc.caretPositionFromPoint === 'function') {
+        const pos = doc.caretPositionFromPoint(e.clientX, e.clientY);
+        if (pos) {
+          dropRange = document.createRange();
+          dropRange.setStart(pos.offsetNode, pos.offset);
+          dropRange.collapse(true);
+        }
+      }
+      if (dropRange && el.contains(dropRange.startContainer)) {
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(dropRange);
+        }
+      }
+      document.execCommand('insertText', false, plain);
+    },
+    [disabled],
   );
 
   return (
@@ -595,6 +641,7 @@ export const InlineAttachmentEditor = memo(forwardRef<
       onBlur={saveSelection}
       onKeyDown={onKeyDown}
       onPaste={handlePasteInternal}
+      onDrop={handleDropInternal}
     />
   );
 }));

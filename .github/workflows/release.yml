@@ -19,6 +19,22 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Verify release tag matches package.json version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          EXPECTED_TAG="v${VERSION}"
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" || "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME:-${GITHUB_REF#refs/tags/}}"
+            if [[ "${TAG}" != "${EXPECTED_TAG}" ]]; then
+              echo "Release tag mismatch: tag '${TAG}' does not match package.json version '${EXPECTED_TAG}'." >&2
+              exit 1
+            fi
+            echo "Verified release tag ${TAG} matches package.json version ${VERSION}"
+          else
+            echo "Manual branch build (${GITHUB_REF_NAME:-local}) for package.json version ${VERSION}"
+          fi
       - run: npm ci
       - run: npm run typecheck
       - run: npm test

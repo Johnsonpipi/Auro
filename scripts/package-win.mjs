@@ -280,8 +280,8 @@ export function findMakensis({ platform = process.platform, env = process.env } 
   return null;
 }
 
-function escapeNsisStr(value) {
-  return String(value).replace(/\$/g, '$$').replace(/"/g, '$\\"');
+export function escapeNsisStr(value) {
+  return String(value).replace(/\$/g, '$$$$').replace(/"/g, '$\\"');
 }
 
 function toNsisHostPath(p) {
@@ -382,8 +382,9 @@ Section "\${APP_NAME} 主程序（必需）" SecMain
   Pop $1
   Sleep 350
 
-  ; Remove previous app bundle code before extracting new version (preserves userData in %APPDATA%)
+  ; Remove previous app bundle code and bundled PPT Studio templates before extracting new version (preserves userData in %APPDATA%)
   RMDir /r "$INSTDIR\\resources\\app"
+  RMDir /r "$INSTDIR\\resources\\ppt-studio"
 
   SetOutPath "$INSTDIR"
   File /r "${escapeNsisStr(toNsisHostPath(sourceDir))}/*"

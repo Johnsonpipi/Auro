@@ -35,6 +35,8 @@ export interface PdfImageElectronRuntime {
 export interface RenderPdfPageJpegOptions {
   maxEdge?: number;
   quality?: number;
+  /** Optional render timeout in milliseconds (defaults to 15000). */
+  timeoutMs?: number;
   /** Test-only override to exercise the Electron offscreen renderer or headless fallback on any OS. */
   electronRuntime?: PdfImageElectronRuntime | null;
 }
@@ -183,6 +185,7 @@ export async function renderPdfPageJpegCrossPlatform(
 
     const renderPromise = (async () => {
       await win!.loadURL('about:blank');
+      if (win!.isDestroyed?.()) return null;
       const script = buildRendererScript(
         pdfSrc,
         workerSrc,
@@ -195,9 +198,12 @@ export async function renderPdfPageJpegCrossPlatform(
       const b64 = typeof raw === 'string' ? raw.trim() : '';
       return b64.length > 32 ? b64 : null;
     })();
+    // Absorb late rejection if timeoutPromise wins and finally destroys the window.
+    void renderPromise.catch(() => {});
 
+    const timeoutMs = Math.max(10, Math.round(opts?.timeoutMs ?? 15_000));
     const timeoutPromise = new Promise<null>((resolve) => {
-      timeoutId = setTimeout(() => resolve(null), 15_000);
+      timeoutId = setTimeout(() => resolve(null), timeoutMs);
     });
 
     return await Promise.race([renderPromise, timeoutPromise]);

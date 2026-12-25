@@ -112,6 +112,33 @@ export interface WikiCompilerExecutorDeps {
   startMcpServerFn?: typeof startStudioMcpServer;
 }
 
+export function canRunWikiCompilerLlm(
+  callLlm?: WikiLlmCaller,
+  selectionOverride?: WikiCompilerModelSelection | null,
+): boolean {
+  if (callLlm) return true;
+  const sel = selectionOverride !== undefined ? selectionOverride : wikiCompilerModelSettings();
+  if (sel) {
+    if (sel.engine === 'claude-cli' || sel.engine === 'codex-cli' || sel.engine === 'antigravity-cli') {
+      return true;
+    }
+    if (sel.profileId) {
+      const auth = resolveLlmProfileAuth(sel.profileId);
+      if (auth) {
+        return (
+          auth.keySource !== 'none' ||
+          (auth.profile.provider === 'openai' &&
+            Boolean(auth.profile.baseUrl) &&
+            isLocalEndpoint(auth.profile.baseUrl))
+        );
+      }
+    }
+  }
+  if (settingsView().apiKeySource !== 'none') return true;
+  const cfg = llmSettings();
+  return cfg.provider === 'openai' && Boolean(cfg.baseUrl) && isLocalEndpoint(cfg.baseUrl);
+}
+
 export async function runWikiCompilerJson<T>(
   systemPrompt: string,
   parts: Part[],
@@ -141,13 +168,19 @@ export async function runWikiCompilerJson<T>(
   // 2. Explicit builtin API profile/model selection
   if (sel.engine === 'builtin') {
     const profileAuth = sel.profileId ? resolveLlmProfileAuth(sel.profileId) : null;
+    const isDanglingProfile = Boolean(sel.profileId && !profileAuth);
     const provider = profileAuth ? profileAuth.profile.provider : activeLlmProvider();
     const cfg = llmSettings();
-    const model = (sel.model || profileAuth?.profile.model || activeCardModel()).trim();
+    // When `sel.profileId` points to a deleted/missing profile, fall back cleanly to the active
+    // provider's default model/effort instead of sending a stale cross-provider model name.
+    const model = (
+      isDanglingProfile ? activeCardModel() : sel.model || profileAuth?.profile.model || activeCardModel()
+    ).trim();
     const baseUrl = provider === 'openai' ? (profileAuth ? profileAuth.profile.baseUrl : cfg.baseUrl) : undefined;
     const apiKey = profileAuth ? profileAuth.key : undefined;
-    const thinkingEffort =
-      sel.thinkingEffort !== undefined
+    const thinkingEffort = isDanglingProfile
+      ? (cfg.thinkingEffort ?? '')
+      : sel.thinkingEffort !== undefined
         ? clampWikiApiEffort(sel.thinkingEffort)
         : profileAuth
           ? profileAuth.profile.thinkingEffort
@@ -160,6 +193,7 @@ export async function runWikiCompilerJson<T>(
       );
     }
 
+    const hasExplicitThinkingEffort = Boolean(profileAuth) || (!isDanglingProfile && sel.thinkingEffort !== undefined);
     const genGemini = deps?.generateGeminiJsonFn ?? generateGeminiJson;
     const genOpenAi = deps?.generateOpenAiJsonFn ?? generateOpenAiJson;
     for (let attempt = 0; ; attempt++) {
@@ -168,14 +202,14 @@ export async function runWikiCompilerJson<T>(
           return await genGemini<T>(model, systemPrompt, parts, responseSchema, {
             signal: options?.signal,
             ...(apiKey !== undefined ? { apiKey } : {}),
-            ...(thinkingEffort ? { thinkingEffort } : {}),
+            ...(hasExplicitThinkingEffort || thinkingEffort ? { thinkingEffort } : {}),
           });
         }
         return await genOpenAi<T>(model, systemPrompt, parts, responseSchema as SchemaNode, {
           signal: options?.signal,
           ...(baseUrl ? { baseUrl } : {}),
           ...(apiKey !== undefined ? { apiKey } : {}),
-          ...(thinkingEffort ? { thinkingEffort } : {}),
+          ...(hasExplicitThinkingEffort || thinkingEffort ? { thinkingEffort } : {}),
         });
       } catch (err) {
         if (options?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
@@ -507,7 +541,7 @@ export async function compileSourceIntoWiki(
     return { summary: '资料为空，未产生更新', factCount: 0, updatedSlugs: [], newConflicts: [] };
   }
 
-  const canCallLlm = Boolean(callLlm || settingsView().apiKeySource !== 'none');
+  const canCallLlm = canRunWikiCompilerLlm(callLlm);
   if (!canCallLlm) {
     // Graceful offline fallback: append cleanly to facts-and-metrics so user never loses material.
     const page = wiki.pages.find((p) => p.slug === 'facts-and-metrics');
@@ -684,7 +718,7 @@ export async function commitMeetingFactsIntoWiki(
     };
   }
 
-  const canCallLlm = Boolean(callLlm || settingsView().apiKeySource !== 'none');
+  const canCallLlm = canRunWikiCompilerLlm(callLlm);
   if (!canCallLlm) {
     // Deterministic per-targetSlug append with zero silent truncation:
     // every fact either lands intact in its target page or is truthfully reported as skipped.
@@ -1061,7 +1095,7 @@ export async function captureQaDraftsIntoWiki(
   };
 
   const now = new Date().toISOString();
-  const canCallLlm = Boolean(callLlm || settingsView().apiKeySource !== 'none');
+  const canCallLlm = canRunWikiCompilerLlm(callLlm);
 
   if (canCallLlm) {
     try {
@@ -1335,7 +1369,7 @@ export async function applyConflictResolution(
     return conflict;
   }
 
-  const canCallLlm = Boolean(callLlm || settingsView().apiKeySource !== 'none');
+  const canCallLlm = canRunWikiCompilerLlm(callLlm);
   if (canCallLlm) {
     try {
       const llm = callLlm ?? defaultLlmCaller;
@@ -1473,7 +1507,7 @@ export async function answerProjectChat(
   callLlm?: WikiLlmCaller,
   options?: { signal?: AbortSignal },
 ): Promise<ProjectChatResult> {
-  const canCallLlm = Boolean(callLlm || settingsView().apiKeySource !== 'none');
+  const canCallLlm = canRunWikiCompilerLlm(callLlm);
   if (!canCallLlm) {
     throw new Error('请先在「设置 → 模型服务」中配置可用的 API Key 后再使用项目 AI 对话');
   }
@@ -1770,7 +1804,7 @@ export async function suggestProposalClusters(
   const validKeySet = new Set(proposals.map((p) => p.key));
   const projectById = new Map(activeProjects.map((p) => [p.id, p]));
 
-  const canCallLlm = Boolean(callLlm || settingsView().apiKeySource !== 'none');
+  const canCallLlm = canRunWikiCompilerLlm(callLlm);
   if (canCallLlm) {
     try {
       const llm = callLlm ?? defaultLlmCaller;

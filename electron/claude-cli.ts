@@ -3,12 +3,16 @@ import { mkdir, unlink, writeFile } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  assertSafeCliModelName,
+  assertSafeCliSessionId,
   buildCliEnv,
   cliWorkspacePath,
   execCliSimple,
   IdleActivityWatchdog,
   LineStreamBuffer,
   makeAbortError,
+  resolveCliSpawnCommand,
+  type ResolveCliSpawnOptions,
   spawnCliProcess,
   terminateChildProcess,
   toStrictJsonSchema,
@@ -100,6 +104,7 @@ export async function testClaudeAgentChannel(opts?: {
   claudeModel?: string;
 }): Promise<{ ok: boolean; detail: string }> {
   const cfg = studioAgentSettings();
+  const modelSuffix = assertSafeCliModelName(opts?.claudeModel ?? cfg.claudeModel, 'Claude model');
   const override = opts?.claudeBin?.trim() || (cfg.engine === 'claude-cli' ? opts?.cliBin?.trim() : '') || '';
   const bin = resolveStudioClaudeBin(override);
   if (!bin) {
@@ -146,7 +151,6 @@ export async function testClaudeAgentChannel(opts?: {
     }
   }
 
-  const modelSuffix = (opts?.claudeModel ?? cfg.claudeModel)?.trim();
   return {
     ok: true,
     detail: `已就绪：${bin}（${version} · ${loginLine}${modelSuffix ? ` · 模型 ${modelSuffix}` : ''}）`,
@@ -186,6 +190,96 @@ function extractErrorDetail(ev: Record<string, unknown>): string {
 
 // ── Structured JSON Generation via `claude -p --output-format json --json-schema` ──
 
+const WINDOWS_CMD_EXE_MAX_CHARS = 8_191;
+const WINDOWS_CMD_EXE_SAFE_BUDGET = 7_800;
+
+function compactStrictJsonSchema(
+  node: Record<string, unknown>,
+  mode: 'collapse-whitespace' | 'strip-descriptions',
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(node)) {
+    if (key === 'description') {
+      if (mode === 'strip-descriptions') continue;
+      if (typeof val === 'string') {
+        const compacted = val.replace(/\s+/g, ' ').trim();
+        if (compacted) out.description = compacted;
+      }
+      continue;
+    }
+    if (key === 'properties' && val && typeof val === 'object' && !Array.isArray(val)) {
+      const nextProps: Record<string, Record<string, unknown>> = {};
+      for (const [propName, propSchema] of Object.entries(val as Record<string, unknown>)) {
+        nextProps[propName] =
+          propSchema && typeof propSchema === 'object' && !Array.isArray(propSchema)
+            ? compactStrictJsonSchema(propSchema as Record<string, unknown>, mode)
+            : { type: 'string' };
+      }
+      out.properties = nextProps;
+      continue;
+    }
+    if (key === 'items' && val && typeof val === 'object' && !Array.isArray(val)) {
+      out.items = compactStrictJsonSchema(val as Record<string, unknown>, mode);
+      continue;
+    }
+    out[key] = Array.isArray(val) ? [...val] : val;
+  }
+  return out;
+}
+
+function estimateCmdExeCommandLength(command: string, args: string[]): number {
+  return command.length + 1 + args.reduce((acc, a) => acc + a.length + 1, 0);
+}
+
+/**
+ * Serializes `schema` for Claude CLI's `--json-schema` argv flag.
+ * On macOS/Linux, native Windows `.exe`, or Windows npm `.cmd` shims resolved directly to
+ * `node.exe` (32,767-char `CreateProcessW` limit), preserves the full strict schema verbatim.
+ * Only when forced onto the Windows `cmd.exe /d /s /c` fallback path (8,191-char limit) and
+ * the double-escaped command line would exceed the safe threshold does it compact non-essential
+ * whitespace or omit non-structural `description` strings, throwing a clear error if still over 8,191.
+ */
+export function prepareClaudeJsonSchemaArg(
+  bin: string,
+  otherArgs: string[],
+  schema: Record<string, unknown>,
+  opts?: ResolveCliSpawnOptions,
+): string {
+  const strictSchema = toStrictJsonSchema(schema);
+  const fullJson = JSON.stringify(strictSchema);
+  const platform = opts?.platform ?? process.platform;
+  if (platform !== 'win32') return fullJson;
+
+  const measure = (schemaJson: string) => {
+    const spec = resolveCliSpawnCommand(bin, [...otherArgs, '--json-schema', schemaJson], opts);
+    return {
+      usesCmdFallback: spec.windowsVerbatimArguments,
+      cmdLen: estimateCmdExeCommandLength(spec.command, spec.args),
+    };
+  };
+
+  const fullMeasure = measure(fullJson);
+  if (!fullMeasure.usesCmdFallback || fullMeasure.cmdLen <= WINDOWS_CMD_EXE_SAFE_BUDGET) {
+    return fullJson;
+  }
+
+  const wsCompactJson = JSON.stringify(compactStrictJsonSchema(strictSchema, 'collapse-whitespace'));
+  const wsMeasure = measure(wsCompactJson);
+  if (wsMeasure.cmdLen <= WINDOWS_CMD_EXE_SAFE_BUDGET) {
+    return wsCompactJson;
+  }
+
+  const strippedJson = JSON.stringify(compactStrictJsonSchema(strictSchema, 'strip-descriptions'));
+  const strippedMeasure = measure(strippedJson);
+  if (strippedMeasure.cmdLen <= WINDOWS_CMD_EXE_MAX_CHARS) {
+    return strippedJson;
+  }
+
+  throw new Error(
+    `Windows cmd.exe 命令行长度超出 ${WINDOWS_CMD_EXE_MAX_CHARS} 字符上限（当前 ${strippedMeasure.cmdLen} 字符），无法通过批处理壳传递 --json-schema；请安装本机 Node.js（供 .cmd shim 直启 node.exe）或改用原生 claude.exe`,
+  );
+}
+
 export async function generateJsonViaClaudeCli<T>(
   systemPrompt: string,
   userPrompt: string,
@@ -208,9 +302,9 @@ export async function generateJsonViaClaudeCli<T>(
   }
 
   const cfg = studioAgentSettings();
-  const model = (options?.model ?? cfg.claudeModel)?.trim() || undefined;
+  const model = assertSafeCliModelName(options?.model ?? cfg.claudeModel, 'Claude model');
   const timeoutMs = options?.timeoutMs ?? DEFAULT_JSON_TIMEOUT_MS;
-  const strictSchemaJson = JSON.stringify(toStrictJsonSchema(schema));
+  const env = buildClaudeEnv(bin);
   const enhancedSystemPrompt = `${systemPrompt.trim()}\n\n请严格按照给定 JSON Schema 输出有效 JSON，不要包含 Markdown 代码块或额外解释文字。`;
 
   await mkdir(CLAUDE_WORK_DIR, { recursive: true });
@@ -228,6 +322,19 @@ export async function generateJsonViaClaudeCli<T>(
     }
 
     for (let attempt = 0; attempt <= CLAUDE_HARDENING_FLAGS.length; attempt++) {
+      const baseOtherArgs = [
+        '-p',
+        '--output-format',
+        'json',
+        '--no-session-persistence',
+        '--strict-mcp-config',
+        ...buildClaudeHardeningArgs(bin),
+        '--disallowedTools',
+        DISALLOWED_BUILTIN_TOOLS,
+        ...(sysPromptFile ? ['--system-prompt-file', sysPromptFile] : []),
+        ...(model ? ['--model', model] : []),
+      ];
+      const strictSchemaJson = prepareClaudeJsonSchemaArg(bin, baseOtherArgs, schema, { env });
       const args = [
         '-p',
         '--output-format',
@@ -248,7 +355,7 @@ export async function generateJsonViaClaudeCli<T>(
           const child = spawnCliProcess(bin, args, {
             cwd: CLAUDE_WORK_DIR,
             stdio: ['pipe', 'pipe', 'pipe'],
-            env: buildClaudeEnv(bin),
+            env,
           });
           trackActiveCliProcess(child);
           child.stdout?.setEncoding('utf8');
@@ -443,7 +550,8 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
   }
 
   const cfg = studioAgentSettings();
-  const model = (params.model ?? cfg.claudeModel)?.trim() || undefined;
+  const model = assertSafeCliModelName(params.model ?? cfg.claudeModel, 'Claude model');
+  const resumeId = assertSafeCliSessionId(params.resumeSessionId, 'Claude resumeSessionId');
   const idleTimeoutMs = params.timeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
   const wallTimeoutMs = Math.max(idleTimeoutMs, MAX_TURN_WALL_TIMEOUT_MS);
 
@@ -474,7 +582,6 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
     );
 
     const allowWebSearch = Boolean(params.webSearch);
-    const resumeId = params.resumeSessionId?.trim() || undefined;
     const keepSession = Boolean(resumeId || params.persistSession);
 
     const hasImages = Array.isArray(params.images) && params.images.length > 0;

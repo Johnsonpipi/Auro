@@ -228,11 +228,11 @@ test('audit_deck_copy is read-only and exposed cleanly across all 4 engines (exc
   const tplToolNames = getActiveStudioAgentTools(tplProject).map((t) => t.name);
   assert.equal(tplToolNames.includes('audit_deck_copy'), false, 'template mode must exclude audit_deck_copy');
 
-  // Script-only modes MUST NOT expose audit_deck_copy
+  // Script-only modes MUST expose audit_deck_copy (for read-only script copy audits)
   const scriptTools = getActiveStudioAgentTools(deckProject, 'script', false).map((t) => t.name);
-  assert.equal(scriptTools.includes('audit_deck_copy'), false);
+  assert.equal(scriptTools.includes('audit_deck_copy'), true);
   const externalScriptTools = getActiveStudioAgentTools(deckProject, 'script', true).map((t) => t.name);
-  assert.equal(externalScriptTools.includes('audit_deck_copy'), false);
+  assert.equal(externalScriptTools.includes('audit_deck_copy'), true);
 
   // System prompt stays static (KV-cache identical) and guides audit_deck_copy usage
   const sysA = buildAgentSystemPrompt();
@@ -834,8 +834,8 @@ test('Review P2 #2: pure style/color edit_slide and batch_edit_slides skip passi
   }
 });
 
-test('Review P2 #3 & #4: audit_deck_copy reports missing scripts honestly and script channel prompt never mentions audit_deck_copy', async () => {
-  // #4: Studio script channel (`chatChannel === 'script'`) prompt aligns with isScriptOnlyAgentRun across Builtin & CLI
+test('Review P2 #3 & #4: audit_deck_copy reports missing scripts honestly and script channel prompt guides audit_deck_copy', async () => {
+  // #4 (updated by P1-12): Studio script channel (`chatChannel === 'script'`) exposes & guides audit_deck_copy across Builtin & CLI
   const project = makeDeckProject('review-p2-script-empty', [
     { ...makeSlide(0, '无讲稿1', '<p>页面一</p>'), cards: undefined },
     { ...makeSlide(1, '无讲稿2', '<p>页面二</p>'), cards: undefined },
@@ -852,8 +852,8 @@ test('Review P2 #3 & #4: audit_deck_copy reports missing scripts honestly and sc
   };
   const builtinScriptSys = buildAgentSystemPrompt(scriptParams);
   const cliScriptSys = buildCliSystemPrompt(scriptParams, 'Antigravity CLI', true);
-  assert.doesNotMatch(builtinScriptSys, /audit_deck_copy/);
-  assert.doesNotMatch(cliScriptSys, /audit_deck_copy/);
+  assert.match(builtinScriptSys, /audit_deck_copy/);
+  assert.match(cliScriptSys, /audit_deck_copy/);
 
   // #3: target='script' when neither slide has cards -> status='no_content', auditedSlides=[], missingScriptSlides=[1,2]
   let scriptOut: Record<string, unknown> | undefined;

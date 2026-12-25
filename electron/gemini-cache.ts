@@ -154,6 +154,15 @@ function rememberHandle(hash: string, handle: CachedHandle): void {
   }
 }
 
+export function isCacheCapabilityError(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  if (!/cached[_ ]?content|context[\s_-]*cach/i.test(m)) return false;
+  if (/not found|expired|deleted/i.test(m)) return false;
+  return /not supported|unsupported|cannot be used|incompatible|not allowed|not enabled|invalid|does not support|rejected|disallowed/i.test(
+    m,
+  );
+}
+
 export function markGeminiExplicitCacheUnsupported(model: string, baseUrl = GEMINI_API_BASE): void {
   const normalizedBase = baseUrl.replace(/\/+$/, '');
   unsupportedCacheModels.add(`${normalizedBase}|${model}`);
@@ -304,17 +313,26 @@ export async function ensureGeminiExplicitCache(
         }
         const isMissingFileOrResourceError =
           /file\b.*not found|files\/|permission denied.*file|uri.*not found|file_uri|active state/i.test(errText);
-        const explicitlyUnsupported = /not supported|does not support|cachedContent.*not enabled/i.test(errText);
-        if (
+        const isTooSmall = /too small|min_total_token_count|minimum.*token/i.test(errText);
+        const hasGoogleSearchTool = Boolean(
+          params.tools?.some((t) => t && typeof t === 'object' && 'google_search' in t),
+        );
+        const isNonCacheToolOrMediaError =
+          /google_search|search.*grounding|function calling|multiple tools|mime[_ ]?type|media type|unsupported.*file|file_uri/i.test(
+            errText,
+          );
+        const explicitlyUnsupported =
+          !isTooSmall &&
+          !isNonCacheToolOrMediaError &&
+          isCacheCapabilityError(errText) &&
+          !(hasGoogleSearchTool && /tool|search/i.test(errText));
+        if (res.status === 400 && isTooSmall) {
+          rememberRejectedHash(hash);
+        } else if (
           explicitlyUnsupported ||
           (res.status === 404 && !hasSharedMediaParts && !isMissingFileOrResourceError)
         ) {
           unsupportedCacheModels.add(modelCapKey);
-        } else if (
-          res.status === 400 &&
-          /too small|min_total_token_count|minimum.*token/i.test(errText)
-        ) {
-          rememberRejectedHash(hash);
         }
         console.warn(
           `[gemini-cache] explicit cache skipped for ${params.model} (${res.status}): ${errText.slice(0, 180) || res.statusText}`,

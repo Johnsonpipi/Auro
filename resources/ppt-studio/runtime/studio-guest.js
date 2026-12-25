@@ -727,12 +727,32 @@
   const SRCSET_ATTR_SET = new Set(['srcset', 'imagesrcset']);
   const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)(?:[;,]|$)/i;
 
+  function hasRelativeParentTraversal(normalizedUrl) {
+    if (normalizedUrl.startsWith('#') || /^[a-z][a-z0-9+.-]*:/i.test(normalizedUrl)) {
+      return false;
+    }
+    const pathOnly = normalizedUrl.split(/[?#]/, 1)[0];
+    if (!pathOnly) return false;
+    let decoded = pathOnly;
+    for (let pass = 0; pass < 3; pass += 1) {
+      const next = decoded.replace(/%[0-9a-f]{2}/gi, (hex) =>
+        String.fromCharCode(parseInt(hex.slice(1), 16)),
+      );
+      if (next === decoded) break;
+      decoded = next;
+    }
+    const compactDecoded = decoded.replace(/[\u0000-\u0020\u007f]+/g, '');
+    if (compactDecoded.startsWith('/') || compactDecoded.startsWith('\\')) return true;
+    return compactDecoded.split(/[/\\]/).some((seg) => seg === '..');
+  }
+
   function isDangerousDomUrl(raw) {
     const normalized = String(raw || '').replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
     if (!normalized) return false;
     if (/^(?:javascript|vbscript|studio|file):/i.test(normalized)) return true;
     if (normalized.startsWith('//') || normalized.startsWith('/') || normalized.startsWith('\\')) return true;
     if (/^data:/i.test(normalized)) return !SAFE_DATA_IMAGE_RE.test(normalized);
+    if (hasRelativeParentTraversal(normalized)) return true;
     return false;
   }
 
@@ -1057,8 +1077,14 @@
         const secs = getSections();
         const target = secs[d.index];
         if (target && typeof d.sectionHtml === 'string') {
+          const selectionAffected = Boolean(
+            (selectedEl && (target.contains(selectedEl) || !selectedEl.isConnected)) ||
+              (editingEl && (target.contains(editingEl) || !editingEl.isConnected)),
+          );
           clearHover();
-          clearSelection(false);
+          if (selectionAffected) {
+            clearSelection(true);
+          }
           const tpl = document.createElement('template');
           tpl.innerHTML = d.sectionHtml.trim();
           sanitizeDomTree(tpl.content);

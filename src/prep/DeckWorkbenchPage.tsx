@@ -89,6 +89,7 @@ import type {
 } from '../../electron/types';
 import { api } from '../api';
 import { copyTextToClipboard } from '../shared/clipboard';
+import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { formatShortcutLabel } from '../shared/platform';
 import { BriefDialog, briefSummaryText, hasBrief } from './Brief';
 import { SlideImage, useSlidesPdf } from './pdf';
@@ -194,6 +195,20 @@ function cleanRpcError(err: unknown): string {
   return raw.replace(/^Error invoking remote method '[^']+': (\w*Error: )?/, '');
 }
 
+function hasScrollableUpwardAncestor(target: EventTarget | null, boundary: HTMLElement): boolean {
+  let node = target instanceof HTMLElement ? target : null;
+  while (node && node !== boundary) {
+    if (node.scrollTop > 0 && node.scrollHeight - node.clientHeight > 2) {
+      const oy = window.getComputedStyle(node).overflowY;
+      if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+        return true;
+      }
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
 // ── Shared bidirectional IntersectionObserver for PDF thumbnails (recycles off-screen canvases) ──
 
 const PDF_THUMB_MARGIN = '600px 0px';
@@ -293,7 +308,12 @@ function useDeckScriptState(
   useEffect(() => {
     let cancelled = false;
     let pushedDuringFetch = false;
+    let pendingTurn: { hasValue: boolean; message: StudioChatMessage | null } = {
+      hasValue: false,
+      message: null,
+    };
     const seq = ++fetchSeqRef.current;
+    setScriptState(null);
 
     const offState =
       typeof api.onPrepScriptState === 'function'
@@ -301,6 +321,7 @@ function useDeckScriptState(
             if (cancelled) return;
             if (next.deckId && next.deckId !== deckId) return;
             pushedDuringFetch = true;
+            pendingTurn = { hasValue: false, message: null };
             setScriptState(next);
           })
         : () => {};
@@ -309,10 +330,16 @@ function useDeckScriptState(
       typeof api.onPrepScriptTurn === 'function'
         ? api.onPrepScriptTurn((payload) => {
             if (cancelled || payload.deckId !== deckId) return;
+            pendingTurn = { hasValue: true, message: payload.message };
             setScriptState((prev) => {
               if (!prev) return prev;
+              pendingTurn = { hasValue: false, message: null };
               if (prev.activeTurn === payload.message) return prev;
-              return { ...prev, activeTurn: payload.message };
+              return {
+                ...prev,
+                activeTurn: payload.message,
+                running: payload.message ? true : prev.running,
+              };
             });
           })
         : () => {};
@@ -331,7 +358,23 @@ function useDeckScriptState(
         .then((initial) => {
           if (cancelled || fetchSeqRef.current !== seq || pushedDuringFetch) return;
           if (!initial.deckId || initial.deckId === deckId) {
-            setScriptState(initial);
+            const buffered = pendingTurn.hasValue ? pendingTurn.message : undefined;
+            pendingTurn = { hasValue: false, message: null };
+            if (buffered !== undefined) {
+              const alreadyCommitted =
+                buffered !== null && initial.messages.some((m) => m.id === buffered.id);
+              setScriptState(
+                alreadyCommitted
+                  ? initial
+                  : {
+                      ...initial,
+                      activeTurn: buffered,
+                      running: buffered ? true : initial.running,
+                    },
+              );
+            } else {
+              setScriptState(initial);
+            }
           }
         })
         .catch(() => {});
@@ -626,7 +669,12 @@ export const DeckWorkbenchPage = memo(
     const streamRef = useRef<HTMLDivElement>(null);
     const chatEndRef = useRef<HTMLDivElement>(null);
     const stickToBottomRef = useRef(true);
+    const isAtBottomRef = useRef(true);
     const programmaticScrollRef = useRef(false);
+    const programmaticScrollGenRef = useRef(0);
+    const programmaticScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const autoScrollRafRef = useRef<number | null>(null);
+    const programmaticClearRafRef = useRef<number | null>(null);
     const [isAtBottom, setIsAtBottom] = useState(true);
 
     const flushDirtyScripts = useCallback(async () => {
@@ -641,17 +689,54 @@ export const DeckWorkbenchPage = memo(
       [flushDirtyScripts],
     );
 
-    const scrollChatToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
-      const el = streamRef.current;
-      if (!el) return;
-      programmaticScrollRef.current = true;
-      stickToBottomRef.current = true;
-      setIsAtBottom(true);
-      el.scrollTo({ top: el.scrollHeight, behavior });
-      requestAnimationFrame(() => {
-        programmaticScrollRef.current = false;
-      });
+    const cancelAutoScrollRaf = useCallback(() => {
+      if (autoScrollRafRef.current !== null) {
+        cancelAnimationFrame(autoScrollRafRef.current);
+        autoScrollRafRef.current = null;
+      }
+      if (programmaticClearRafRef.current !== null) {
+        cancelAnimationFrame(programmaticClearRafRef.current);
+        programmaticClearRafRef.current = null;
+      }
     }, []);
+
+    useEffect(
+      () => () => {
+        cancelAutoScrollRaf();
+        if (programmaticScrollTimerRef.current) {
+          clearTimeout(programmaticScrollTimerRef.current);
+          programmaticScrollTimerRef.current = null;
+        }
+      },
+      [cancelAutoScrollRaf],
+    );
+
+    const scrollChatToBottom = useCallback(
+      (behavior: ScrollBehavior = 'auto') => {
+        cancelAutoScrollRaf();
+        const el = streamRef.current;
+        if (!el) return;
+        stickToBottomRef.current = true;
+        if (!isAtBottomRef.current) {
+          isAtBottomRef.current = true;
+          setIsAtBottom(true);
+        }
+        const gen = ++programmaticScrollGenRef.current;
+        programmaticScrollRef.current = true;
+        el.scrollTo({ top: el.scrollHeight, behavior });
+        if (programmaticScrollTimerRef.current) clearTimeout(programmaticScrollTimerRef.current);
+        programmaticScrollTimerRef.current = setTimeout(
+          () => {
+            if (programmaticScrollGenRef.current === gen) {
+              programmaticScrollRef.current = false;
+            }
+            programmaticScrollTimerRef.current = null;
+          },
+          behavior === 'smooth' ? 320 : 60,
+        );
+      },
+      [cancelAutoScrollRaf],
+    );
 
     // ── Stop State Machine (mirrors StudioPage) ──
     const [stopPhase, setStopPhase] = useState<'idle' | 'pending' | 'timedOut' | 'landed'>('idle');
@@ -721,7 +806,7 @@ export const DeckWorkbenchPage = memo(
         if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
         if (
           document.querySelector(
-            '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .settings-modal-backdrop',
+            '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .tpl-modal-backdrop, .settings-modal-backdrop, .wk-ed-sheet-backdrop',
           )
         ) {
           return;
@@ -753,6 +838,9 @@ export const DeckWorkbenchPage = memo(
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const sendingChatRef = useRef(false);
     const interjectingRef = useRef(false);
+    const sessionActionBusyRef = useRef(false);
+    const undoTurnBusyRef = useRef(false);
+    const restoreRevBusyRef = useRef(false);
 
     useEffect(
       () => () => {
@@ -767,12 +855,6 @@ export const DeckWorkbenchPage = memo(
     const sessions = scriptState?.sessions ?? [];
     const activeSessionId = scriptState?.activeSessionId;
     const visibleActiveTurn = scriptState?.activeTurn ?? null;
-
-    // Auto-scroll when new messages or streaming chunks arrive while stuck to bottom
-    useEffect(() => {
-      if (rightTab !== 'chat' || workbenchCollapsed || !stickToBottomRef.current) return;
-      scrollChatToBottom('auto');
-    }, [messages.length, visibleActiveTurn, rightTab, workbenchCollapsed, scrollChatToBottom]);
 
     const { renderedMessages, lastAskMsgId, lastAssistantId } = useMemo(() => {
       let assistantId: string | null = null;
@@ -799,6 +881,32 @@ export const DeckWorkbenchPage = memo(
         lastAssistantId: assistantId,
       };
     }, [messages, visibleActiveTurn]);
+
+    // Auto-scroll when new messages or streaming chunks arrive ONLY while pinned to bottom (rAF-batched)
+    useEffect(() => {
+      if (rightTab !== 'chat' || workbenchCollapsed || !stickToBottomRef.current) return;
+      if (autoScrollRafRef.current !== null) cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = requestAnimationFrame(() => {
+        autoScrollRafRef.current = null;
+        if (!stickToBottomRef.current) return;
+        const el = streamRef.current;
+        if (!el) return;
+        const target = el.scrollHeight - el.clientHeight;
+        if (target - el.scrollTop <= 1) return;
+        const gen = ++programmaticScrollGenRef.current;
+        programmaticScrollRef.current = true;
+        el.scrollTop = target;
+        if (programmaticClearRafRef.current !== null) {
+          cancelAnimationFrame(programmaticClearRafRef.current);
+        }
+        programmaticClearRafRef.current = requestAnimationFrame(() => {
+          programmaticClearRafRef.current = null;
+          if (programmaticScrollGenRef.current === gen) {
+            programmaticScrollRef.current = false;
+          }
+        });
+      });
+    }, [renderedMessages.length, visibleActiveTurn, rightTab, workbenchCollapsed]);
 
     // ── Adapted Slides & Extras for Shared Studio Components ──
     const adaptedSlides = useMemo<StudioSlide[]>(() => {
@@ -966,13 +1074,14 @@ export const DeckWorkbenchPage = memo(
         if (!guardBuiltinKey()) return false;
         setRightTab('chat');
         try {
+          await flushDirtyScripts();
           return await api.prepRewriteSlideCards(zeroIdx, action, instruction);
         } catch (err) {
           message.error(cleanRpcError(err));
           return false;
         }
       },
-      [guardBuiltinKey, message],
+      [guardBuiltinKey, flushDirtyScripts, message],
     );
 
     const handleRetrySlide = useCallback(
@@ -984,11 +1093,15 @@ export const DeckWorkbenchPage = memo(
 
     const handleRestoreScriptRevision = useCallback(
       async (slideId: string, revId: string): Promise<boolean> => {
+        if (restoreRevBusyRef.current) return false;
+        restoreRevBusyRef.current = true;
         try {
           return await api.prepRestoreScriptRevision(slideId, revId);
         } catch (err) {
-          message.error(cleanRpcError(err));
+          if (mountedRef.current) message.error(cleanRpcError(err));
           return false;
+        } finally {
+          restoreRevBusyRef.current = false;
         }
       },
       [message],
@@ -1006,6 +1119,7 @@ export const DeckWorkbenchPage = memo(
       async (nextTalkSec: number, rewriteStale: boolean) => {
         if (rewriteStale && !guardBuiltinKey()) return;
         try {
+          await flushDirtyScripts();
           await api.setTiming(nextTalkSec, deck.timing?.qaSec ?? 0);
           if (rewriteStale) {
             await api.rewriteScripts();
@@ -1014,7 +1128,7 @@ export const DeckWorkbenchPage = memo(
           message.error(cleanRpcError(err));
         }
       },
-      [deck.timing?.qaSec, guardBuiltinKey, message],
+      [deck.timing?.qaSec, guardBuiltinKey, flushDirtyScripts, message],
     );
 
     const handleGenerateDeckScripts = useCallback(
@@ -1022,13 +1136,14 @@ export const DeckWorkbenchPage = memo(
         if (!guardBuiltinKey()) return { generated: 0, skippedEdited: 0 };
         setRightTab('chat');
         try {
+          await flushDirtyScripts();
           return await api.prepGenerateDeckScripts(opts);
         } catch (err) {
           message.error(cleanRpcError(err));
           return { generated: 0, skippedEdited: 0 };
         }
       },
-      [guardBuiltinKey, message],
+      [guardBuiltinKey, flushDirtyScripts, message],
     );
 
     const handleChangeSpeakingStyle = useCallback(
@@ -1201,32 +1316,40 @@ export const DeckWorkbenchPage = memo(
     );
 
     const handleNewSession = useCallback(async () => {
-      if (effectiveRunning) return;
+      if (effectiveRunning || sessionActionBusyRef.current) return;
+      sessionActionBusyRef.current = true;
       setSessionMenuOpen(false);
       try {
         await api.prepNewScriptSession();
+        if (!mountedRef.current) return;
         setEditingMessageId(null);
         setEditingMessageAttachments(null);
         setRefTarget(null);
         composerHandleRef.current?.focus();
       } catch (err) {
-        message.error(cleanRpcError(err));
+        if (mountedRef.current) message.error(cleanRpcError(err));
+      } finally {
+        sessionActionBusyRef.current = false;
       }
     }, [effectiveRunning, message]);
 
     const handleSwitchSession = useCallback(
       async (sessionId: string) => {
-        if (effectiveRunning) return;
+        if (effectiveRunning || sessionActionBusyRef.current) return;
+        sessionActionBusyRef.current = true;
         setSessionMenuOpen(false);
         try {
           await api.prepSwitchScriptSession(sessionId);
+          if (!mountedRef.current) return;
           setEditingMessageId(null);
           setEditingMessageAttachments(null);
           setRefTarget(null);
           setEditScope('active-slide');
           scrollChatToBottom('auto');
         } catch (err) {
-          message.error(cleanRpcError(err));
+          if (mountedRef.current) message.error(cleanRpcError(err));
+        } finally {
+          sessionActionBusyRef.current = false;
         }
       },
       [effectiveRunning, message, scrollChatToBottom],
@@ -1234,13 +1357,17 @@ export const DeckWorkbenchPage = memo(
 
     const handleDeleteSession = useCallback(
       async (sessionId: string) => {
-        if (effectiveRunning) return;
+        if (effectiveRunning || sessionActionBusyRef.current) return;
+        sessionActionBusyRef.current = true;
         try {
           await api.prepDeleteScriptSession(sessionId);
+          if (!mountedRef.current) return;
           setEditingMessageId(null);
           setEditingMessageAttachments(null);
         } catch (err) {
-          message.error(cleanRpcError(err));
+          if (mountedRef.current) message.error(cleanRpcError(err));
+        } finally {
+          sessionActionBusyRef.current = false;
         }
       },
       [effectiveRunning, message],
@@ -1259,11 +1386,14 @@ export const DeckWorkbenchPage = memo(
 
     const handleUndoTurn = useCallback(
       async (msgId: string) => {
-        if (effectiveRunning) return;
+        if (effectiveRunning || undoTurnBusyRef.current) return;
+        undoTurnBusyRef.current = true;
         try {
           await api.prepUndoScriptTurn(msgId);
         } catch (err) {
-          message.error(cleanRpcError(err));
+          if (mountedRef.current) message.error(cleanRpcError(err));
+        } finally {
+          undoTurnBusyRef.current = false;
         }
       },
       [effectiveRunning, message],
@@ -1607,13 +1737,13 @@ export const DeckWorkbenchPage = memo(
     const handleAssignWiki = useCallback(
       async (wikiId: string | null) => {
         try {
-          await api.setDeckWiki(wikiId);
+          await api.assignDeckWiki(deck.id, wikiId);
           onRefreshLists();
         } catch (err) {
           message.error(cleanRpcError(err));
         }
       },
-      [onRefreshLists, message],
+      [deck.id, onRefreshLists, message],
     );
 
     const handleSwitchViewTab = useCallback(
@@ -1858,69 +1988,74 @@ export const DeckWorkbenchPage = memo(
           className={`studio-body ${resizingWorkbench ? 'is-resizing-wb' : ''}`}
         >
           <main className="studio-stage" aria-label={viewTab === 'script' ? '讲稿分镜台' : '只读幻灯片浏览'}>
-            {viewTab === 'script' ? (
-              <ScriptStoryboardView
-                ref={storyboardHandleRef}
-                projectId={deck.id}
-                projectTitle={displayTitle}
-                deckVersion={deck.pdfExportedAt ?? deck.pdf?.uploadedAt ?? 1}
-                slides={adaptedSlides}
-                activeIndex={activeSlideIdx}
-                talkSec={deck.timing?.talkSec ?? 900}
-                hasTiming={hasTiming}
-                speechRate={speechRate}
-                speakingTone={speakingTone}
-                scriptStyle={scriptStyle}
-                ttsSettings={ttsSettings}
-                inShow={Boolean(inShow || stageActive)}
-                running={effectiveRunning}
-                progress={storyboardProgress}
-                studioTheme={studioTheme}
-                scriptRevisions={scriptState?.scriptRevisions}
-                sourceKind="deck"
-                filterSessionPrefix={SESSION_KEYS.deckWorkbenchUiPrefix}
-                driftBanner={noticesNode}
-                liveSlideIndex={liveSlideIdx}
-                liveBadgeLabel={liveBadgeLabel}
-                slideExtras={slideExtras}
-                renderSlideThumb={renderSlideThumb}
-                loadRevisionDetail={api.prepGetScriptRevision}
-                onSelectSlide={handleSelectSlideByZeroBased}
-                onBringSlideToChat={handleBringSlideToChat}
-                onOpenStyleSettings={onOpenStyleSettings}
-                onOpenTtsSettings={onOpenTtsSettings}
-                onChangeSpeakingStyle={handleChangeSpeakingStyle}
-                onSaveCards={handleSaveCards}
-                onDismissStale={handleDismissStale}
-                onUpdateBudget={handleUpdateBudget}
-                onUnlockBudget={handleUnlockBudget}
-                onChangeTrim={handleChangeTrim}
-                onRetrySlide={handleRetrySlide}
-                onEditingChange={onEditingChange}
-                onRewriteSlideCards={handleRewriteSlideCards}
-                onRestoreScriptRevision={handleRestoreScriptRevision}
-                onRebalanceScripts={handleRebalanceScripts}
-                onGenerateDeckScripts={handleGenerateDeckScripts}
-              />
-            ) : (
-              <DeckBrowseView
-                deck={deck}
-                pdf={pdf}
-                selected={selected}
-                liveSlideNum={liveSlideNum}
-                showing={showing}
-                scripts={scripts}
-                notices={noticesNode}
-                running={effectiveRunning}
-                studioTheme={studioTheme}
-                onSelectSlide={onSelectSlide}
-                onOpenScriptForSlide={(slideIdx) => {
-                  onSelectSlide(slideIdx);
-                  setViewTab('script');
-                }}
-                onBringSlideToChat={handleBringSlideToChat}
-              />
-            )}
+            <ErrorBoundary
+              label={viewTab === 'script' ? '讲稿分镜台' : '幻灯片浏览'}
+              resetKey={`${deck.id}:${viewTab}`}
+            >
+              {viewTab === 'script' ? (
+                <ScriptStoryboardView
+                  ref={storyboardHandleRef}
+                  projectId={deck.id}
+                  projectTitle={displayTitle}
+                  deckVersion={deck.pdfExportedAt ?? deck.pdf?.uploadedAt ?? 1}
+                  slides={adaptedSlides}
+                  activeIndex={activeSlideIdx}
+                  talkSec={deck.timing?.talkSec ?? 900}
+                  hasTiming={hasTiming}
+                  speechRate={speechRate}
+                  speakingTone={speakingTone}
+                  scriptStyle={scriptStyle}
+                  ttsSettings={ttsSettings}
+                  inShow={Boolean(inShow || stageActive)}
+                  running={effectiveRunning}
+                  progress={storyboardProgress}
+                  studioTheme={studioTheme}
+                  scriptRevisions={scriptState?.scriptRevisions}
+                  sourceKind="deck"
+                  filterSessionPrefix={SESSION_KEYS.deckWorkbenchUiPrefix}
+                  driftBanner={noticesNode}
+                  liveSlideIndex={liveSlideIdx}
+                  liveBadgeLabel={liveBadgeLabel}
+                  slideExtras={slideExtras}
+                  renderSlideThumb={renderSlideThumb}
+                  loadRevisionDetail={api.prepGetScriptRevision}
+                  onSelectSlide={handleSelectSlideByZeroBased}
+                  onBringSlideToChat={handleBringSlideToChat}
+                  onOpenStyleSettings={onOpenStyleSettings}
+                  onOpenTtsSettings={onOpenTtsSettings}
+                  onChangeSpeakingStyle={handleChangeSpeakingStyle}
+                  onSaveCards={handleSaveCards}
+                  onDismissStale={handleDismissStale}
+                  onUpdateBudget={handleUpdateBudget}
+                  onUnlockBudget={handleUnlockBudget}
+                  onChangeTrim={handleChangeTrim}
+                  onRetrySlide={handleRetrySlide}
+                  onEditingChange={onEditingChange}
+                  onRewriteSlideCards={handleRewriteSlideCards}
+                  onRestoreScriptRevision={handleRestoreScriptRevision}
+                  onRebalanceScripts={handleRebalanceScripts}
+                  onGenerateDeckScripts={handleGenerateDeckScripts}
+                />
+              ) : (
+                <DeckBrowseView
+                  deck={deck}
+                  pdf={pdf}
+                  selected={selected}
+                  liveSlideNum={liveSlideNum}
+                  showing={showing}
+                  scripts={scripts}
+                  notices={noticesNode}
+                  running={effectiveRunning}
+                  studioTheme={studioTheme}
+                  onSelectSlide={onSelectSlide}
+                  onOpenScriptForSlide={(slideIdx) => {
+                    onSelectSlide(slideIdx);
+                    setViewTab('script');
+                  }}
+                  onBringSlideToChat={handleBringSlideToChat}
+                />
+              )}
+            </ErrorBoundary>
           </main>
 
           {/* ── Drag-to-Resize Handle for Right Workbench ── */}
@@ -2187,45 +2322,71 @@ export const DeckWorkbenchPage = memo(
               )}
             </div>
 
-            {!studioHasKey && (
-              <div className="studio-workbench__alert">
-                <Alert
-                  type="warning"
-                  showIcon
-                  icon={<RiKey2Line size={15} />}
-                  title={
-                    studioAgent?.engine === 'codex-cli'
-                      ? '未检测到本机 Codex CLI（请配置路径或切回内置 Agent）'
-                      : studioAgent?.engine === 'claude-cli'
-                        ? '未检测到本机 Claude Code CLI（请配置路径或切回内置 Agent）'
-                        : studioAgent?.engine === 'antigravity-cli'
-                          ? '未检测到本机 Antigravity CLI（请配置路径或切回内置 Agent）'
-                          : '尚未配置模型 API Key'
-                  }
-                  action={
-                    <Button size="small" type="primary" onClick={onOpenSettings}>
-                      去配置
-                    </Button>
-                  }
-                />
-              </div>
-            )}
+            <ErrorBoundary
+              label={rightTab === 'chat' ? '讲稿助手' : '讲稿历史'}
+              resetKey={`${deck.id}:${rightTab}:${activeSessionId ?? ''}:${currentSlideId ?? ''}`}
+            >
+              {!studioHasKey && (
+                <div className="studio-workbench__alert">
+                  <Alert
+                    type="warning"
+                    showIcon
+                    icon={<RiKey2Line size={15} />}
+                    title={
+                      studioAgent?.engine === 'codex-cli'
+                        ? '未检测到本机 Codex CLI（请配置路径或切回内置 Agent）'
+                        : studioAgent?.engine === 'claude-cli'
+                          ? '未检测到本机 Claude Code CLI（请配置路径或切回内置 Agent）'
+                          : studioAgent?.engine === 'antigravity-cli'
+                            ? '未检测到本机 Antigravity CLI（请配置路径或切回内置 Agent）'
+                            : '尚未配置模型 API Key'
+                    }
+                    action={
+                      <Button size="small" type="primary" onClick={onOpenSettings}>
+                        去配置
+                      </Button>
+                    }
+                  />
+                </div>
+              )}
 
-            {/* Tab 1: Script Copilot Stream + Composer */}
-            {rightTab === 'chat' && (
-              <ClarifyHotkeyContext.Provider value={!workbenchCollapsed && rightTab === 'chat'}>
-                <div className="studio-stream-wrap">
-                  <div
-                    ref={streamRef}
-                    className="studio-stream"
-                    onScroll={(e) => {
-                      if (programmaticScrollRef.current) return;
-                      const el = e.currentTarget;
-                      const atBot = el.scrollHeight - el.scrollTop - el.clientHeight < 44;
-                      stickToBottomRef.current = atBot;
-                      setIsAtBottom(atBot);
-                    }}
-                  >
+              {/* Tab 1: Script Copilot Stream + Composer */}
+              {rightTab === 'chat' && (
+                <ClarifyHotkeyContext.Provider value={!workbenchCollapsed && rightTab === 'chat'}>
+                  <div className="studio-stream-wrap">
+                    <div
+                      ref={streamRef}
+                      className="studio-stream"
+                      onWheel={(e) => {
+                        if (e.deltaY < 0) {
+                          const el = e.currentTarget;
+                          if (el.scrollHeight - el.clientHeight <= 2) return;
+                          if (hasScrollableUpwardAncestor(e.target, el)) return;
+                          cancelAutoScrollRaf();
+                          if (programmaticScrollTimerRef.current) {
+                            clearTimeout(programmaticScrollTimerRef.current);
+                            programmaticScrollTimerRef.current = null;
+                          }
+                          programmaticScrollGenRef.current += 1;
+                          programmaticScrollRef.current = false;
+                          stickToBottomRef.current = false;
+                          if (isAtBottomRef.current) {
+                            isAtBottomRef.current = false;
+                            setIsAtBottom(false);
+                          }
+                        }
+                      }}
+                      onScroll={(e) => {
+                        if (programmaticScrollRef.current) return;
+                        const el = e.currentTarget;
+                        const atBot = el.scrollHeight - el.scrollTop - el.clientHeight < 44;
+                        stickToBottomRef.current = atBot;
+                        if (atBot !== isAtBottomRef.current) {
+                          isAtBottomRef.current = atBot;
+                          setIsAtBottom(atBot);
+                        }
+                      }}
+                    >
                     {messages.length === 0 && !visibleActiveTurn ? (
                       <div className="studio-chat-welcome">
                         <span className="studio-chat-welcome__icon" aria-hidden="true">
@@ -2347,7 +2508,7 @@ export const DeckWorkbenchPage = memo(
                     <div ref={chatEndRef} />
                   </div>
 
-                  <TimelineMinimap messages={messages} streamRef={streamRef} />
+                  <TimelineMinimap messages={renderedMessages} streamRef={streamRef} />
 
                   {!isAtBottom && (
                     <button
@@ -2428,6 +2589,7 @@ export const DeckWorkbenchPage = memo(
                 onRestoreScriptRevision={handleRestoreCurrentScriptRevision}
               />
             )}
+            </ErrorBoundary>
           </aside>
         </div>
 
@@ -2477,11 +2639,13 @@ function padSlideNum(num: number): string {
 type StudioThemeHandle = ReturnType<typeof useStudioTheme>;
 
 const BrowseTrimPill = memo(function BrowseTrimPill({
+  deckId,
   index,
   trim,
   disabled,
   studioTheme,
 }: {
+  deckId: string;
   index: number;
   trim: SlideTrim;
   disabled: boolean;
@@ -2496,19 +2660,19 @@ const BrowseTrimPill = memo(function BrowseTrimPill({
   useEffect(() => {
     setBrief(trim.brief);
     briefRef.current = trim.brief;
-  }, [trim.brief]);
+  }, [deckId, index, trim.brief]);
 
   const saveBrief = useCallback(() => {
     const trimmed = briefRef.current.trim();
     if (trimmed && trimmed !== trim.brief) {
       setBrief(trimmed);
       void api
-        .setTrim(index, { ...trim, brief: trimmed, edited: true })
+        .setTrim(index, { ...trim, brief: trimmed, edited: true }, deckId)
         .catch((err) => message.error(cleanRpcError(err)));
     } else {
       setBrief(trim.brief);
     }
-  }, [index, trim, message]);
+  }, [deckId, index, trim, message]);
 
   return (
     <Popover
@@ -2537,7 +2701,11 @@ const BrowseTrimPill = memo(function BrowseTrimPill({
               const nextBrief = briefRef.current.trim() || trim.brief;
               if (nextBrief !== briefRef.current) setBrief(nextBrief);
               void api
-                .setTrim(index, { ...trim, brief: nextBrief, priority: priority as SlidePriority, edited: true })
+                .setTrim(
+                  index,
+                  { ...trim, brief: nextBrief, priority: priority as SlidePriority, edited: true },
+                  deckId,
+                )
                 .catch((err) => message.error(cleanRpcError(err)));
             }}
           />
@@ -3090,12 +3258,20 @@ const DeckBrowseView = memo(function DeckBrowseView({
   // Shortcut `R` -> jump back to slide 1 (matches Studio `deck-stage.js` 首页 R).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key !== 'r' && e.key !== 'R') return;
+      if (
+        document.querySelector(
+          '.settings-modal-backdrop, .tpl-modal-backdrop, .wk-ed-sheet-backdrop, .ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden)',
+        )
+      ) {
+        return;
+      }
       const target = e.target instanceof Element ? e.target : null;
       if (
         target?.closest(
-          'input, textarea, [contenteditable], .ant-select, .ant-popover, .ant-modal, .ant-dropdown, .ant-drawer',
+          'input, textarea, [contenteditable], .ant-select, .ant-popover, .ant-modal, .ant-dropdown, .ant-drawer, .settings-modal-backdrop',
         )
       ) {
         return;
@@ -3178,6 +3354,7 @@ const DeckBrowseView = memo(function DeckBrowseView({
 
           {selected.trim && !selected.hidden && (
             <BrowseTrimPill
+              deckId={deck.id}
               index={selected.index}
               trim={selected.trim}
               disabled={running}

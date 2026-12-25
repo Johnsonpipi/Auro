@@ -51,6 +51,19 @@ export function meetingAudioUrl(id: string, fileName = 'audio.m4a'): string {
 }
 
 const meetingWriteQueues = new Map<string, Promise<unknown>>();
+const deletedMeetingIds = new Set<string>();
+
+export function markMeetingDeleted(id: string): void {
+  if (isSafeMeetingId(id)) deletedMeetingIds.add(id);
+}
+
+export function clearMeetingDeleted(id: string): void {
+  deletedMeetingIds.delete(id);
+}
+
+export function isMeetingDeleted(id: string): boolean {
+  return deletedMeetingIds.has(id);
+}
 
 function serializeMeetingWrite<T>(id: string, fn: () => Promise<T>): Promise<T> {
   const prev = meetingWriteQueues.get(id) ?? Promise.resolve();
@@ -153,10 +166,10 @@ function hydrateSession(raw: MeetingSession): MeetingSession {
     recoveredPcm,
     error: raw.error ?? null,
     failedRanges: Array.isArray(raw.failedRanges) && raw.failedRanges.length > 0 ? raw.failedRanges : undefined,
-    segments: Array.isArray(raw.segments) ? raw.segments : [],
-    bookmarks: Array.isArray(raw.bookmarks) ? raw.bookmarks : [],
+    segments: Array.isArray(raw.segments) ? [...raw.segments] : [],
+    bookmarks: Array.isArray(raw.bookmarks) ? [...raw.bookmarks] : [],
     summary: raw.summary ?? null,
-    candidates: Array.isArray(raw.candidates) ? raw.candidates : [],
+    candidates: Array.isArray(raw.candidates) ? [...raw.candidates] : [],
   };
 }
 
@@ -195,13 +208,14 @@ export async function createMeeting(input: {
     createdAt: nowIso,
     updatedAt: nowIso,
   };
+  clearMeetingDeleted(id);
   await mkdir(meetingDir(id), { recursive: true });
-  await saveMeeting(session);
+  await saveMeeting(session, { allowCreate: true });
   return session;
 }
 
 export async function loadMeeting(id: string): Promise<MeetingSession | null> {
-  if (!isSafeMeetingId(id)) return null;
+  if (!isSafeMeetingId(id) || deletedMeetingIds.has(id)) return null;
   try {
     const raw = JSON.parse(await readFile(meetingJsonPath(id), 'utf8')) as unknown;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -213,9 +227,22 @@ export async function loadMeeting(id: string): Promise<MeetingSession | null> {
   }
 }
 
-export async function saveMeeting(session: MeetingSession): Promise<MeetingSession> {
+export async function saveMeeting(
+  session: MeetingSession,
+  opts?: { allowCreate?: boolean },
+): Promise<MeetingSession> {
   if (!isSafeMeetingId(session.id)) throw new Error(`Invalid meeting id: ${session.id}`);
+  if (deletedMeetingIds.has(session.id) && !opts?.allowCreate) {
+    throw new Error(`Meeting has been deleted: ${session.id}`);
+  }
   return serializeMeetingWrite(session.id, async () => {
+    if (deletedMeetingIds.has(session.id)) {
+      if (opts?.allowCreate) {
+        deletedMeetingIds.delete(session.id);
+      } else {
+        throw new Error(`Meeting has been deleted: ${session.id}`);
+      }
+    }
     const hydrated = hydrateSession({
       ...session,
       updatedAt: new Date().toISOString(),
@@ -238,7 +265,8 @@ export async function recoverInterruptedMeetings(options?: {
   if (!existsSync(root)) return 0;
   const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
   const excluded = options?.excludeIds ? new Set(options.excludeIds) : null;
-  const isSkipped = (id: string) => Boolean(excluded?.has(id) || options?.shouldSkip?.(id));
+  const isSkipped = (id: string) =>
+    Boolean(deletedMeetingIds.has(id) || excluded?.has(id) || options?.shouldSkip?.(id));
   let recovered = 0;
 
   for (const entry of entries) {
@@ -302,7 +330,7 @@ export async function listMeetings(): Promise<MeetingListItem[]> {
   const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
   const items: MeetingListItem[] = [];
   for (const entry of entries) {
-    if (!entry.isDirectory() || !isSafeMeetingId(entry.name)) continue;
+    if (!entry.isDirectory() || !isSafeMeetingId(entry.name) || deletedMeetingIds.has(entry.name)) continue;
     const session = await loadMeeting(entry.name);
     if (session) items.push(summarizeMeeting(session));
   }
@@ -313,14 +341,20 @@ export async function listMeetings(): Promise<MeetingListItem[]> {
 export async function removeMeeting(id: string): Promise<boolean> {
   if (!isSafeMeetingId(id)) return false;
   const dir = meetingDir(id);
+  deletedMeetingIds.add(id);
   return serializeMeetingWrite(id, async () => {
     if (!existsSync(dir)) return false;
-    if (process.env.MEETING_TEST_ROOT) {
-      await rm(dir, { recursive: true, force: true });
+    try {
+      if (process.env.MEETING_TEST_ROOT) {
+        await rm(dir, { recursive: true, force: true });
+        return true;
+      }
+      await shell.trashItem(dir);
       return true;
+    } catch (err) {
+      if (existsSync(dir)) deletedMeetingIds.delete(id);
+      throw err;
     }
-    await shell.trashItem(dir);
-    return true;
   });
 }
 

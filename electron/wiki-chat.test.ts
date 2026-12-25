@@ -734,16 +734,25 @@ rl.on('line', async (line) => {
       assert.equal(captured.page3.nextOffset, null);
     }
 
-    // read_raw_source capped <= 3400 with clean pagination
+    // read_raw_source capped <= 3400, wrapped in <untrusted_document>, with lossless pagination
+    const unwrapRaw = (wrapped: string): string => {
+      const m = /^<untrusted_document\b[^>]*>\n([\s\S]*)\n<\/untrusted_document>$/.exec(wrapped);
+      assert.ok(m, 'read_raw_source content must be isolated inside <untrusted_document>');
+      return m[1];
+    };
     assert.equal(captured.raw1.ok, true);
     assert.ok(captured.raw1.content.length <= 3_400);
-    assert.ok(captured.raw1.content.endsWith('\n'));
+    const raw1Body = unwrapRaw(captured.raw1.content);
+    assert.ok(raw1Body.endsWith('\n'));
+    assert.equal(captured.raw1.returnedChars, raw1Body.length);
     assert.equal(captured.raw1.totalChars, longRawText.length);
     assert.equal(captured.raw1.hasMore, true);
-    assert.equal(captured.raw1.nextOffset, captured.raw1.content.length);
+    assert.equal(captured.raw1.nextOffset, raw1Body.length);
     assert.equal(captured.raw2.ok, true);
     assert.ok(captured.raw2.content.length <= 3_400);
-    assert.equal(captured.raw1.content + captured.raw2.content, longRawText);
+    const raw2Body = unwrapRaw(captured.raw2.content);
+    assert.equal(captured.raw2.returnedChars, raw2Body.length);
+    assert.equal(raw1Body + raw2Body, longRawText);
     assert.equal(captured.raw2.hasMore, false);
     assert.equal(captured.raw2.nextOffset, null);
   } finally {

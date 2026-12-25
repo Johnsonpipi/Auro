@@ -416,6 +416,11 @@ test('P3-15: StagePlayer reads displays after async mirror probe and tracks conc
     stage.close();
 
     // 2. Concurrent opens (A then B) -> closeIfMatching(A) still matches A in pendingOpens Set
+    // Restore 2 displays so pickTargetDisplay() invokes async isAnyDisplayMirrored() (P2-3 skips probe on single display).
+    displays = [
+      { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, internal: true },
+      { id: 2, bounds: { x: 1440, y: 0, width: 1920, height: 1080 }, internal: false },
+    ];
     const openA = stage.startStudioHtml({ studioId: 'st-a', htmlPath: '/tmp/a.html', name: 'A', total: 2 });
     const openB = stage.startStudioHtml({ studioId: 'st-b', htmlPath: '/tmp/b.html', name: 'B', total: 2 });
     await new Promise((r) => setImmediate(r));

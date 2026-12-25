@@ -1293,6 +1293,18 @@
   backdrop-filter: blur(12px) saturate(1.06);
 }
 
+/* Match settings-modal.css: reserve 48px top clearance on Windows non-fullscreen so .win-controls (z-index: 80) never overlaps .tpl-close-btn */
+.app--win:not(.app--fullscreen) .tpl-modal-backdrop,
+body:has(.app--win:not(.app--fullscreen)) .tpl-modal-backdrop {
+  padding-top: max(clamp(16px, 2.8vw, 36px), 48px);
+}
+
+.app--win:not(.app--fullscreen) .tpl-modal,
+body:has(.app--win:not(.app--fullscreen)) .tpl-modal {
+  min-height: min(500px, calc(100vh - 72px));
+  max-height: calc(100vh - 72px);
+}
+
 @keyframes tpl-backdrop-in {
   from {
     opacity: 0;

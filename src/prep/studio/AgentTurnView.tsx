@@ -25,6 +25,7 @@ import {
 } from '@remixicon/react';
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { StudioAgentStep, StudioChatMessage, StudioTurnUndoMeta } from '../../../electron/types';
+import { hasBlockingOverlayOpen } from '../../shared/overlayGuard';
 import {
   deriveActiveRunHeadline,
   formatDuration,
@@ -687,23 +688,6 @@ const SettledAskRow = memo(function SettledAskRow({ step }: { step: StudioAskSte
 
 export const ClarifyHotkeyContext = createContext<boolean>(true);
 
-function hasBlockingOverlayOpen(): boolean {
-  if (
-    document.querySelector(
-      '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden)',
-    )
-  ) {
-    return true;
-  }
-  const popups = document.querySelectorAll(
-    '.ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden), [role="listbox"]',
-  );
-  for (let i = 0; i < popups.length; i += 1) {
-    if (popups[i].getClientRects().length > 0) return true;
-  }
-  return false;
-}
-
 const ClarifyCard = memo(function ClarifyCard({
   step,
   disabled,
@@ -761,7 +745,7 @@ const ClarifyCard = memo(function ClarifyCard({
   useEffect(() => {
     if (!isHotkeyActive || disabled || optimisticIdx !== null || options.length === 0) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing || e.keyCode === 229) return;
       if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
       if (cardRef.current?.closest('[aria-hidden="true"]')) return;
       if (hasBlockingOverlayOpen()) return;

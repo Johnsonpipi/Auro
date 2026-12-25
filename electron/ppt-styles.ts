@@ -4,7 +4,7 @@
 
 import { createHash, randomBytes } from 'crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
-import { parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
+import { parse as parseHtml, parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
 import * as path from 'path';
 import {
   isDangerousInlineCssStyle,
@@ -1957,22 +1957,186 @@ const COVER_FIT_SCRIPT = `
 
 export const COVER_FIT_SCRIPT_CSP_HASH = `sha256-${createHash('sha256').update(COVER_FIT_SCRIPT, 'utf8').digest('base64')}`;
 
-export function buildStudioCoverHtml(deckHtml: string, slideIndex?: number): string {
+export interface StudioCoverHtmlOptions {
+  slotState?: Record<string, unknown> | null;
+}
+
+const ALLOWED_COVER_META_NAMES = new Set(['viewport', 'deck-style']);
+const ALLOWED_COVER_STYLE_ATTRS = new Set(['data-studio-theme', 'data-studio-fonts']);
+const SAFE_COVER_LINK_MEDIA_RE = /^[a-z0-9\s(),.:-]{1,64}$/i;
+
+function isAllowedCoverStylesheetHref(rawHref: string): boolean {
+  const trimmed = rawHref.trim();
+  if (!trimmed || trimmed.length > 1024 || /[\u0000-\u001f\u007f]/.test(trimmed)) return false;
+  if (/^https:\/\//i.test(trimmed)) {
+    try {
+      const u = new URL(trimmed);
+      return u.protocol === 'https:' && u.hostname.toLowerCase() === 'fonts.googleapis.com';
+    } catch {
+      return false;
+    }
+  }
+  if (isDangerousUrlValue(trimmed)) return false;
+  const pathOnly = trimmed.split(/[?#]/, 1)[0];
+  if (!pathOnly || !/\.css$/i.test(pathOnly)) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('\\')) {
+    return false;
+  }
+  return !pathOnly.split(/[/\\]/).some((seg) => seg === '..');
+}
+
+function sanitizeCoverHeadHtml(deckHtml: string): string {
+  if (!deckHtml) return '';
+  const doc = parseHtml(deckHtml);
+  const htmlEl = doc.childNodes.find(
+    (n): n is DefaultTreeAdapterTypes.Element =>
+      isAstElement(n) && n.namespaceURI === XHTML_NS && n.tagName.toLowerCase() === 'html',
+  );
+  const headEl = htmlEl?.childNodes.find(
+    (n): n is DefaultTreeAdapterTypes.Element =>
+      isAstElement(n) && n.namespaceURI === XHTML_NS && n.tagName.toLowerCase() === 'head',
+  );
+  if (!headEl) return '';
+
+  const out: string[] = [];
+  for (const child of headEl.childNodes) {
+    if (!isAstElement(child) || child.namespaceURI !== XHTML_NS) continue;
+    const tag = child.tagName.toLowerCase();
+
+    if (tag === 'meta') {
+      // Drop charset (emitted cleanly by cover shell), http-equiv (refresh/CSP/cookie), and unknown meta tags.
+      if (getAstAttrOptional(child, 'http-equiv') !== undefined) continue;
+      if (getAstAttrOptional(child, 'charset') !== undefined) continue;
+      const nameVal = (getAstAttrOptional(child, 'name') ?? '').trim().toLowerCase();
+      if (!ALLOWED_COVER_META_NAMES.has(nameVal)) continue;
+      const contentVal = (getAstAttrOptional(child, 'content') ?? '')
+        .replace(/[\r\n\0]+/g, ' ')
+        .trim()
+        .slice(0, 256);
+      if (!contentVal) continue;
+      out.push(`<meta name="${escapeAttr(nameVal)}" content="${escapeAttr(contentVal)}">`);
+      continue;
+    }
+
+    if (tag === 'title') {
+      const titleText = child.childNodes
+        .map((n) => ('value' in n && typeof n.value === 'string' ? n.value : ''))
+        .join('')
+        .replace(/[\r\n\0]+/g, ' ')
+        .trim()
+        .slice(0, 256);
+      if (titleText) {
+        out.push(`<title>${escapeHtml(titleText)}</title>`);
+      }
+      continue;
+    }
+
+    if (tag === 'style') {
+      const rawCss = child.childNodes
+        .map((n) => ('value' in n && typeof n.value === 'string' ? n.value : ''))
+        .join('');
+      const safeCss = sanitizeStyleSheetCss(rawCss);
+      if (!safeCss.trim() || STYLE_CLOSE_IN_TEXT_RE.test(safeCss)) continue;
+      const keptAttrs: string[] = [];
+      for (const attr of child.attrs ?? []) {
+        if (attr.prefix) continue;
+        const lower = attr.name.toLowerCase();
+        if (ALLOWED_COVER_STYLE_ATTRS.has(lower) && !keptAttrs.includes(lower)) {
+          keptAttrs.push(lower);
+        }
+      }
+      const attrSuffix = keptAttrs.length > 0 ? ` ${keptAttrs.join(' ')}` : '';
+      out.push(`<style${attrSuffix}>${safeCss}</style>`);
+      continue;
+    }
+
+    if (tag === 'link') {
+      const rel = (getAstAttrOptional(child, 'rel') ?? '').trim().toLowerCase();
+      if (rel !== 'stylesheet') continue;
+      const href = (getAstAttrOptional(child, 'href') ?? '').trim();
+      if (!isAllowedCoverStylesheetHref(href)) continue;
+      const media = (getAstAttrOptional(child, 'media') ?? '').trim();
+      const mediaAttr = media && SAFE_COVER_LINK_MEDIA_RE.test(media) ? ` media="${escapeAttr(media)}"` : '';
+      out.push(`<link rel="stylesheet" href="${escapeAttr(href)}"${mediaAttr}>`);
+    }
+  }
+
+  return out.join('\n  ');
+}
+
+function serializeCoverJsonScript(value: Record<string, unknown>): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function buildInlineCoverSlotStateJson(
+  sectionHtml: string,
+  rawSlotState?: Record<string, unknown> | null,
+): string {
+  if (!sectionHtml || !rawSlotState || typeof rawSlotState !== 'object' || Array.isArray(rawSlotState)) {
+    return '{}';
+  }
+  const slotIds = new Set<string>();
+  for (const el of collectElementsInHtml(sectionHtml, 'image-slot')) {
+    const id = (getAstAttrOptional(el, 'id') ?? '').trim();
+    if (id) slotIds.add(id);
+  }
+  if (slotIds.size === 0) return '{}';
+
+  const filtered: Record<string, unknown> = {};
+  for (const slotId of slotIds) {
+    if (!Object.prototype.hasOwnProperty.call(rawSlotState, slotId)) continue;
+    const rawVal = rawSlotState[slotId];
+    if (typeof rawVal === 'string') {
+      const trimmed = rawVal.trim();
+      if (SAFE_DATA_IMAGE_RE.test(trimmed)) {
+        filtered[slotId] = trimmed;
+      }
+      continue;
+    }
+    if (rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)) {
+      const obj = rawVal as Record<string, unknown>;
+      const entry: Record<string, unknown> = {};
+      if (typeof obj.u === 'string') {
+        const trimmed = obj.u.trim();
+        if (SAFE_DATA_IMAGE_RE.test(trimmed)) {
+          entry.u = trimmed;
+        }
+      }
+      if (typeof obj.s === 'number' && Number.isFinite(obj.s)) entry.s = obj.s;
+      if (typeof obj.x === 'number' && Number.isFinite(obj.x)) entry.x = obj.x;
+      if (typeof obj.y === 'number' && Number.isFinite(obj.y)) entry.y = obj.y;
+      if (Object.keys(entry).length > 0) {
+        filtered[slotId] = entry;
+      }
+    }
+  }
+  return serializeCoverJsonScript(filtered);
+}
+
+export function buildStudioCoverHtml(
+  deckHtml: string,
+  slideIndex?: number,
+  opts?: StudioCoverHtmlOptions,
+): string {
   const sections = parseDeckSections(deckHtml);
   const targetSection =
     typeof slideIndex === 'number' && Number.isInteger(slideIndex) && slideIndex >= 0 && slideIndex < sections.length
       ? sections[slideIndex]
       : (sections.find((s) => !hasTagAttr(s, 'section', 'data-deck-skip')) ?? sections[0] ?? '');
-  return buildStudioSectionCoverHtml(deckHtml, targetSection);
+  return buildStudioSectionCoverHtml(deckHtml, targetSection, opts);
 }
 
-export function buildStudioSectionCoverHtml(deckHtml: string, rawSectionHtml: string): string {
-  const headMatch = deckHtml.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i);
-  const headInner = (headMatch ? headMatch[1] : '')
-    .replace(/<meta\b[^>]*charset[^>]*>/gi, '')
-    .replace(/<script\b[^>]*(?:deck-stage|studio-guest|image-slot)\.js[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<script\b[^>]*(?:deck-stage|studio-guest|image-slot)\.js[^>]*\/>/gi, '')
-    .trim();
+export function buildStudioSectionCoverHtml(
+  deckHtml: string,
+  rawSectionHtml: string,
+  opts?: StudioCoverHtmlOptions,
+): string {
+  const headInner = sanitizeCoverHeadHtml(deckHtml);
 
   let firstSectionHtml = rawSectionHtml || '';
   if (firstSectionHtml) {
@@ -1984,6 +2148,8 @@ export function buildStudioSectionCoverHtml(deckHtml: string, rawSectionHtml: st
       firstSectionHtml = setTagAttr(firstSectionHtml, 'section', 'data-deck-active', '');
     }
   }
+
+  const inlineSlotStateJson = buildInlineCoverSlotStateJson(firstSectionHtml, opts?.slotState);
 
   return `<!DOCTYPE html>
 <html lang="zh-CN" data-om-exporting>
@@ -2041,6 +2207,7 @@ export function buildStudioSectionCoverHtml(deckHtml: string, rawSectionHtml: st
   <div id="studio-cover-viewport">
     <deck-stage id="studio-cover-stage" width="1920" height="1080">${firstSectionHtml}</deck-stage>
   </div>
+  <script type="application/json" id="studio-image-slots-state">${inlineSlotStateJson}</script>
   <script src="./image-slot.js"></script>
   <script>${COVER_FIT_SCRIPT}</script>
 </body>
@@ -3442,9 +3609,9 @@ export function sanitizeHtmlCommentText(raw: string): string {
     .trim();
 }
 
-const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+export const XHTML_NS = 'http://www.w3.org/1999/xhtml';
 
-const DANGEROUS_ELEMENTS = new Set([
+export const DANGEROUS_ELEMENTS = new Set([
   'script',
   'iframe',
   'frame',
@@ -3471,7 +3638,7 @@ const DANGEROUS_ELEMENTS = new Set([
   'discard',
 ]);
 
-const URL_ATTRS = new Set([
+export const URL_ATTRS = new Set([
   'href',
   'src',
   'xlink:href',
@@ -3483,11 +3650,34 @@ const URL_ATTRS = new Set([
   'lowsrc',
 ]);
 
-const SRCSET_ATTRS = new Set(['srcset', 'imagesrcset']);
+export const SRCSET_ATTRS = new Set(['srcset', 'imagesrcset']);
 
-const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)(?:[;,]|$)/i;
+export const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)(?:[;,]|$)/i;
 
-function isDangerousUrlValue(raw: string): boolean {
+function hasRelativeParentTraversal(normalizedUrl: string): boolean {
+  // Fragments and explicit external schemes (e.g. https:, http:, mailto:, data:) are not relative asset paths.
+  if (normalizedUrl.startsWith('#') || /^[a-z][a-z0-9+.-]*:/i.test(normalizedUrl)) {
+    return false;
+  }
+  const pathOnly = normalizedUrl.split(/[?#]/, 1)[0];
+  if (!pathOnly) return false;
+  // Decode %XX tokens repeatedly (per-token so malformed `%ZZ` cannot skip decoding `%2e%2e`).
+  let decoded = pathOnly;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = decoded.replace(/%[0-9a-f]{2}/gi, (hex) =>
+      String.fromCharCode(parseInt(hex.slice(1), 16)),
+    );
+    if (next === decoded) break;
+    decoded = next;
+  }
+  const compactDecoded = decoded.replace(/[\u0000-\u0020\u007f]+/g, '');
+  if (compactDecoded.startsWith('/') || compactDecoded.startsWith('\\')) {
+    return true;
+  }
+  return compactDecoded.split(/[/\\]/).some((seg) => seg === '..');
+}
+
+export function isDangerousUrlValue(raw: string): boolean {
   // parse5 already decoded HTML entities once; decode once more & strip control/whitespace chars
   // that browsers ignore inside URL schemes (e.g. tabs, newlines, NULs, spaces).
   const normalized = decodeEntities(raw).replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
@@ -3498,6 +3688,9 @@ function isDangerousUrlValue(raw: string): boolean {
   }
   if (/^data:/i.test(normalized)) {
     return !SAFE_DATA_IMAGE_RE.test(normalized);
+  }
+  if (hasRelativeParentTraversal(normalized)) {
+    return true;
   }
   return false;
 }
@@ -3559,8 +3752,12 @@ function sanitizeSrcsetValue(raw: string): { safe: string; changed: boolean } {
   return { safe: kept.join(', '), changed };
 }
 
+const STYLE_CLOSE_IN_TEXT_RE = /<\/\s*style/i;
+const MAX_SECTION_SANITIZE_PASSES = 6;
+
 function sanitizeAstContainer(
   container: DefaultTreeAdapterTypes.DocumentFragment | DefaultTreeAdapterTypes.Element,
+  stripAllStyleElements = false,
 ): boolean {
   let mutated = false;
   const kept: DefaultTreeAdapterTypes.ChildNode[] = [];
@@ -3569,7 +3766,10 @@ function sanitizeAstContainer(
     if ('tagName' in child) {
       const tag = child.tagName.toLowerCase();
       // Strip dangerous active/embedded/SMIL elements, plus <style> inside foreign SVG/MathML namespaces (mXSS vector)
-      if (DANGEROUS_ELEMENTS.has(tag) || (tag === 'style' && child.namespaceURI !== XHTML_NS)) {
+      if (
+        DANGEROUS_ELEMENTS.has(tag) ||
+        (tag === 'style' && (stripAllStyleElements || child.namespaceURI !== XHTML_NS))
+      ) {
         mutated = true;
         continue;
       }
@@ -3580,6 +3780,10 @@ function sanitizeAstContainer(
           .map((n) => ('value' in n && typeof n.value === 'string' ? n.value : ''))
           .join('');
         const safeCss = sanitizeStyleSheetCss(rawCss);
+        if (STYLE_CLOSE_IN_TEXT_RE.test(safeCss)) {
+          mutated = true;
+          continue;
+        }
         if (safeCss !== rawCss || child.attrs.length > 0 || child.childNodes.some((n) => !('value' in n))) {
           mutated = true;
         }
@@ -3644,11 +3848,11 @@ function sanitizeAstContainer(
       }
 
       // Recurse into normal children and <template> content DocumentFragment
-      if (sanitizeAstContainer(child)) {
+      if (sanitizeAstContainer(child, stripAllStyleElements)) {
         mutated = true;
       }
       if ('content' in child && child.content) {
-        if (sanitizeAstContainer(child.content)) {
+        if (sanitizeAstContainer(child.content, stripAllStyleElements)) {
           mutated = true;
         }
       }
@@ -3660,6 +3864,30 @@ function sanitizeAstContainer(
     container.childNodes = kept;
   }
   return mutated;
+}
+
+function assertNoUnsafeStyleTextInAst(
+  container: DefaultTreeAdapterTypes.DocumentFragment | DefaultTreeAdapterTypes.Element,
+): void {
+  for (const child of container.childNodes ?? []) {
+    if (!('tagName' in child)) continue;
+    const tag = child.tagName.toLowerCase();
+    if (tag === 'style') {
+      if (child.namespaceURI !== XHTML_NS) {
+        throw new Error('HTML 安全净化校验失败：检测到非 XHTML 命名空间 <style> 元素');
+      }
+      const text = child.childNodes
+        .map((n) => ('value' in n && typeof n.value === 'string' ? n.value : ''))
+        .join('');
+      if (STYLE_CLOSE_IN_TEXT_RE.test(text)) {
+        throw new Error('HTML 安全净化校验失败：<style> 文本节点残留非法闭合标记');
+      }
+    }
+    assertNoUnsafeStyleTextInAst(child);
+    if ('content' in child && child.content) {
+      assertNoUnsafeStyleTextInAst(child.content);
+    }
+  }
 }
 
 const SANITIZE_CACHE_MAX = 256;
@@ -3683,16 +3911,45 @@ export function sanitizeSectionHtml(html: string): string {
     }
   }
 
-  const frag = parseFragment(html);
-  sanitizeAstContainer(frag);
-
-  // Always serialize through parse5 and run a second AST pass to guarantee idempotence and defeat
-  // mXSS / rawtext / foreign-content re-parse mutations (never bypass serialization on !mutated).
-  let out = serializeAstSafely(frag);
-  const verify = parseFragment(out);
-  if (sanitizeAstContainer(verify)) {
-    out = serializeAstSafely(verify);
+  // Run parse -> sanitize -> serialize to a verified fixed point (at least 2 AST passes so
+  // serialization + re-parse idempotence and mXSS stability are always verified).
+  let out = html;
+  let converged = false;
+  for (let pass = 0; pass < MAX_SECTION_SANITIZE_PASSES; pass++) {
+    const frag = parseFragment(out);
+    const mutated = sanitizeAstContainer(frag, false);
+    const next = serializeAstSafely(frag);
+    if (pass > 0 && !mutated && next === out) {
+      converged = true;
+      out = next;
+      break;
+    }
+    out = next;
   }
+
+  // If HTML/CSS did not converge within MAX_SECTION_SANITIZE_PASSES, fail closed by stripping
+  // all <style> elements and converging cleanly.
+  if (!converged) {
+    let strippedConverged = false;
+    for (let pass = 0; pass < MAX_SECTION_SANITIZE_PASSES; pass++) {
+      const frag = parseFragment(out);
+      const mutated = sanitizeAstContainer(frag, true);
+      const next = serializeAstSafely(frag);
+      if (pass > 0 && !mutated && next === out) {
+        strippedConverged = true;
+        out = next;
+        break;
+      }
+      out = next;
+    }
+    if (!strippedConverged) {
+      throw new Error('HTML 安全净化校验失败：内容未能在最大轮次内收敛');
+    }
+  }
+
+  // Hard post-serialization assertion: re-parse final HTML and verify no <style> text node
+  // contains a `</style` breakout sequence.
+  assertNoUnsafeStyleTextInAst(parseFragment(out));
 
   if (canCache) {
     if (sanitizeSectionCache.size >= SANITIZE_CACHE_MAX) {

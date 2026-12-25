@@ -8,6 +8,23 @@ import { PptState } from './types';
 // `is running` is checked first so polling never launches PowerPoint by itself.
 // Don't name variables `out`: it's a reserved word in PowerPoint's dictionary and breaks compilation.
 export const POLL_SCRIPT = `
+on cleanField(rawText)
+  if rawText is missing value then return ""
+  set s to rawText as text
+  set oldDelims to AppleScript's text item delimiters
+  try
+    set AppleScript's text item delimiters to {return & linefeed, tab, return, linefeed}
+    set parts to text items of s
+    set AppleScript's text item delimiters to " "
+    set cleaned to parts as text
+    set AppleScript's text item delimiters to oldDelims
+    return cleaned
+  on error
+    set AppleScript's text item delimiters to oldDelims
+    return s
+  end try
+end cleanField
+
 set lastLogged to ""
 set sinceLog to 99
 repeat
@@ -26,7 +43,9 @@ repeat
             on error
               set slideIdx to totalSlides
             end try
-            set stateLine to "SHOW|" & slideIdx & "|" & totalSlides & "|" & (name of showPres) & tab & (full name of showPres)
+            set presName to my cleanField(name of showPres)
+            set presFull to my cleanField(full name of showPres)
+            set stateLine to "SHOW|" & slideIdx & "|" & totalSlides & "|" & presName & tab & presFull
             set nextDelay to 0.15
           else if (count of presentations) > 0 then
             set docPres to active presentation
@@ -40,7 +59,9 @@ repeat
             on error
               set slideIdx to 1
             end try
-            set stateLine to "EDIT|" & slideIdx & "|" & totalSlides & "|" & (name of docPres) & tab & (full name of docPres)
+            set presName to my cleanField(name of docPres)
+            set presFull to my cleanField(full name of docPres)
+            set stateLine to "EDIT|" & slideIdx & "|" & totalSlides & "|" & presName & tab & presFull
             set nextDelay to 0.5
           end if
         end timeout

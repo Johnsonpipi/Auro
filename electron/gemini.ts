@@ -5,6 +5,7 @@ import {
   ensureGeminiExplicitCache,
   GEMINI_API_BASE,
   invalidateGeminiExplicitCache,
+  isCacheCapabilityError,
 } from './gemini-cache';
 import {
   classifySseErrorStatus,
@@ -34,12 +35,42 @@ function apiKey(): string {
   return key;
 }
 
-async function check(res: Response): Promise<Response> {
+async function readResponseTextWithSignal(res: Response, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) {
+    void res.body?.cancel().catch(() => {});
+    throw makeAbortError(signal);
+  }
+  const textPromise = res.text();
+  return await new Promise<string>((resolve, reject) => {
+    const onAbort = () => {
+      void res.body?.cancel().catch(() => {});
+      textPromise.catch(() => {});
+      reject(makeAbortError(signal));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    textPromise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function check(res: Response, signal?: AbortSignal): Promise<Response> {
   if (res.ok) return res;
   let message = `${res.status} ${res.statusText}`;
   try {
-    message = (await res.json()).error?.message ?? message;
-  } catch {
+    const raw = signal ? await readResponseTextWithSignal(res, signal) : await res.text();
+    if (raw) {
+      message = (JSON.parse(raw) as { error?: { message?: string } }).error?.message ?? message;
+    }
+  } catch (err) {
+    if (signal?.aborted) throw err;
     // keep the status line
   }
   throw new GeminiError(message, res.status);
@@ -116,6 +147,7 @@ export async function uploadFile(
         body: JSON.stringify({ file: { display_name: displayName } }),
         signal: startTimeout.signal,
       }),
+      startTimeout.signal,
     );
   } catch (err) {
     if (signal?.aborted) throw makeAbortError(signal);
@@ -131,9 +163,9 @@ export async function uploadFile(
 
   const uploadTimeoutMs = options?.uploadTimeoutMs ?? DEFAULT_UPLOAD_TRANSFER_TIMEOUT_MS;
   const uploadTimeout = createLinkedTimeoutSignal(uploadTimeoutMs, signal, '上传文件到 Gemini 超时，请稍后重试');
-  let uploaded: Response;
+  let file: { name?: string; state?: string; uri: string };
   try {
-    uploaded = await check(
+    const uploaded = await check(
       await doFetch(uploadUrl, {
         method: 'POST',
         headers: { 'X-Goog-Upload-Offset': '0', 'X-Goog-Upload-Command': 'upload, finalize' },
@@ -143,7 +175,9 @@ export async function uploadFile(
             : new Uint8Array(data),
         signal: uploadTimeout.signal,
       }),
+      uploadTimeout.signal,
     );
+    file = JSON.parse(await readResponseTextWithSignal(uploaded, uploadTimeout.signal)).file;
   } catch (err) {
     if (signal?.aborted) throw makeAbortError(signal);
     if (uploadTimeout.timedOut()) {
@@ -153,7 +187,6 @@ export async function uploadFile(
   } finally {
     uploadTimeout.cleanup();
   }
-  let file = (await uploaded.json()).file;
   const pollTimeoutMs = options?.pollTimeoutMs ?? DEFAULT_UPLOAD_POLL_TIMEOUT_MS;
   const pollIntervalMs = options?.pollIntervalMs ?? 1000;
   const pollDeadline = Date.now() + pollTimeoutMs;
@@ -196,8 +229,9 @@ export type Part = { text: string } | { fileData: { mimeType: string; fileUri: s
 
 // Fatal HTTP 400 errors (invalid key, over-context, safety/policy, missing model, quota) that must fail fast
 // instead of retrying cache/effort/tool-JSON fallbacks or poisoning model capability caches.
-const FATAL_400_RE =
+export const GEMINI_FATAL_400_RE =
   /API_KEY_INVALID|api key not valid|invalid_api_key|context_length_exceeded|maximum context length|token count(?:\s*\(\d+\))?\s*exceeds|exceeds the maximum number of tokens|too many tokens|content_policy|safety|model_not_found|does not exist|insufficient_quota|permission_denied/i;
+const FATAL_400_RE = GEMINI_FATAL_400_RE;
 
 // `fast` turns thinking off for the live coach, where a second matters more than depth.
 // Models disagree on how (or whether) it can be turned off, so whatever a model rejects is remembered.
@@ -396,12 +430,7 @@ export function buildGeminiJsonRequestBody(
   });
 }
 
-export function isCacheCapabilityError(message: string): boolean {
-  const m = (message || '').toLowerCase();
-  if (!/cached[_ ]?content|context[\s_-]*cach/i.test(m)) return false;
-  if (/not found|expired|deleted/i.test(m)) return false;
-  return /not supported|unsupported|cannot be used|incompatible|not allowed|invalid|does not support|rejected|disallowed/i.test(m);
-}
+export { isCacheCapabilityError };
 
 export function isThinkingConfigError(message: string): boolean {
   return /thinking[_ ]?(config|budget|level)|include[_ ]?thoughts/i.test(message || '');
@@ -424,9 +453,18 @@ export async function generateJson<T>(model: string, systemPrompt: string, parts
     Boolean(parts[1].fileData?.fileUri);
   const sharedStaticParts = hasSharedPdfPart ? [parts[1] as unknown as Record<string, unknown>] : undefined;
   const cachedPartsCount = hasSharedPdfPart ? 2 : 1;
+  const cfg = llmSettings();
+  const isExplicitNonActiveProfile =
+    (options.baseUrl !== undefined && baseUrl.toLowerCase() !== API.toLowerCase()) ||
+    (options.apiKey !== undefined && options.apiKey !== currentSettings().apiKey) ||
+    cfg.provider !== 'gemini';
   const desiredEffort: LlmThinkingEffort = options.fast
     ? ''
-    : (options.thinkingEffort ?? llmSettings().thinkingEffort ?? '');
+    : options.thinkingEffort !== undefined
+      ? options.thinkingEffort
+      : isExplicitNonActiveProfile
+        ? ''
+        : (cfg.thinkingEffort ?? '');
   const effortCapKey = desiredEffort ? `${modelCapKey}|${desiredEffort}` : '';
 
   // ── Primary Path for Batch JSON: Tool-Call JSON (`submit_result`) + SSE ─────
@@ -514,13 +552,14 @@ export async function generateJson<T>(model: string, systemPrompt: string, parts
           (err.status === 400 || err.status === 403 || err.status === 404)
         ) {
           console.warn(`[gemini] cachedContent rejected in tool-JSON mode for ${model} (${err.status}), falling back inline: ${err.message.slice(0, 180)}`);
+          const cacheCapErr = err.status === 400 && isCacheCapabilityError(err.message);
           invalidateGeminiExplicitCache(cachedContentName, {
-            deleteRemote: err.status === 400,
+            deleteRemote: cacheCapErr,
             apiKey: key,
             baseUrl,
             fetchImpl: doFetch,
           });
-          if (err.status === 400) cacheRejectedMessage = err.message;
+          if (cacheCapErr) cacheRejectedMessage = err.message;
           cachedContentName = null;
           continue;
         }
@@ -617,13 +656,14 @@ export async function generateJson<T>(model: string, systemPrompt: string, parts
         (err.status === 400 || err.status === 403 || err.status === 404)
       ) {
         console.warn(`[gemini] cachedContent rejected for ${model} (${err.status}), falling back inline: ${err.message.slice(0, 180)}`);
+        const cacheCapErr = err.status === 400 && isCacheCapabilityError(err.message);
         invalidateGeminiExplicitCache(cachedContentName, {
-          deleteRemote: err.status === 400,
+          deleteRemote: cacheCapErr,
           apiKey: key,
           baseUrl,
           fetchImpl: doFetch,
         });
-        if (err.status === 400) {
+        if (cacheCapErr) {
           fallbackCacheRejectedMessage = err.message;
         }
         cachedContentName = null;
@@ -670,7 +710,7 @@ function throwNonSseGeminiError(sample: string): never {
   throw new GeminiError(`Gemini 流式接口返回了非 SSE 响应：${sample.slice(0, 180)}`, 502);
 }
 
-async function fetchGeminiWithHeadersTimeout(
+async function fetchGeminiStreamOrJson(
   model: string,
   method: string,
   body: string,
@@ -678,13 +718,21 @@ async function fetchGeminiWithHeadersTimeout(
   key: string,
   baseUrl: string,
   doFetch: typeof fetch,
-): Promise<Response> {
+): Promise<{ res: Response; jsonBody: string | null }> {
   const timeout = createLinkedTimeoutSignal(
     options.fetchTimeoutMs ?? DEFAULT_FETCH_HEADERS_TIMEOUT_MS,
     options.signal,
   );
   try {
-    return await check(await send(model, method, body, timeout.signal, key, baseUrl, doFetch));
+    const res = await check(
+      await send(model, method, body, timeout.signal, key, baseUrl, doFetch),
+      timeout.signal,
+    );
+    if (isJsonContentType(res.headers?.get('content-type'))) {
+      const jsonBody = await readResponseTextWithSignal(res, timeout.signal);
+      return { res, jsonBody };
+    }
+    return { res, jsonBody: null };
   } catch (err) {
     if (timeout.timedOut()) throw timeout.timeoutError();
     throw err;
@@ -805,7 +853,7 @@ async function streamOnceToolOrJson<T>(
   baseUrl = API,
   doFetch: typeof fetch = (url, init) => net.fetch(url as string, init),
 ): Promise<T | null> {
-  const res = await fetchGeminiWithHeadersTimeout(
+  const { res, jsonBody } = await fetchGeminiStreamOrJson(
     model,
     'streamGenerateContent?alt=sse',
     body,
@@ -850,8 +898,8 @@ async function streamOnceToolOrJson<T>(
     }
   };
 
-  if (isJsonContentType(res.headers?.get('content-type'))) {
-    const rawJson = await res.text();
+  if (jsonBody !== null) {
+    const rawJson = jsonBody;
     let parsedBody: unknown;
     try {
       parsedBody = JSON.parse(rawJson);
@@ -906,7 +954,7 @@ async function streamOnce<T>(
   doFetch: typeof fetch = (url, init) => net.fetch(url as string, init),
 ): Promise<T> {
   const sent = Date.now();
-  const res = await fetchGeminiWithHeadersTimeout(
+  const { res, jsonBody } = await fetchGeminiStreamOrJson(
     model,
     'streamGenerateContent?alt=sse',
     body,
@@ -947,8 +995,8 @@ async function streamOnce<T>(
     }
   };
 
-  if (isJsonContentType(res.headers?.get('content-type'))) {
-    const rawJson = await res.text();
+  if (jsonBody !== null) {
+    const rawJson = jsonBody;
     let parsedBody: unknown;
     try {
       parsedBody = JSON.parse(rawJson);

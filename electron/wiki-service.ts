@@ -6,6 +6,8 @@ import * as path from 'path';
 import { readBriefFile } from './brief-reader';
 import type {
   CommitMeetingMemoriesInput,
+  StudioRunStatus,
+  WikiActiveChatTurn,
   WikiAgentAccessInfo,
   WikiChatAttachment,
   WikiChatCliSession,
@@ -112,6 +114,30 @@ async function persistInlineChatImage(
   return { path: filePath, sizeBytes: buf.length };
 }
 
+function cloneWikiChatMessageSnapshot(msg: WikiChatMessage): WikiChatMessage {
+  try {
+    return structuredClone(msg);
+  } catch {
+    return {
+      ...msg,
+      ...(msg.citations ? { citations: msg.citations.map((c) => ({ ...c })) } : {}),
+      ...(msg.steps ? { steps: msg.steps.map((s) => ({ ...s })) } : {}),
+      ...(msg.retrievalHits ? { retrievalHits: msg.retrievalHits.map((h) => ({ ...h })) } : {}),
+      ...(msg.attachments ? { attachments: msg.attachments.map((a) => ({ ...a })) } : {}),
+    };
+  }
+}
+
+interface ActiveChatTurnRecord {
+  ctrl: AbortController;
+  superseded: boolean;
+  sessionId: string;
+  turnId: string;
+  startedAt: number;
+  status: StudioRunStatus;
+  latestMessage: WikiChatMessage | null;
+}
+
 export class WikiService extends EventEmitter {
   private wikis: WikiSummary[] = [];
   private activeWiki: WikiDetail | null = null;
@@ -119,7 +145,7 @@ export class WikiService extends EventEmitter {
   private bundles = new Map<string, WikiRecallBundle>();
   private queues = new Map<string, Promise<unknown>>();
   private chatQueues = new Map<string, Promise<unknown>>();
-  private chatTurns = new Map<string, { ctrl: AbortController; superseded: boolean; sessionId: string }>();
+  private chatTurns = new Map<string, ActiveChatTurnRecord>();
   private taskControllers = new Map<string, AbortController>();
   private openSeq = 0;
   private pendingOpenId: string | null = null;
@@ -161,10 +187,23 @@ export class WikiService extends EventEmitter {
       (this.activeWiki ? this.busyByWiki.get(this.activeWiki.id) : undefined) ??
       this.busyByWiki.values().next().value ??
       null;
+    const activeChatTurns: Record<string, WikiActiveChatTurn> = {};
+    for (const [wikiId, turn] of this.chatTurns.entries()) {
+      if (turn.superseded || this.deletedIds.has(wikiId)) continue;
+      activeChatTurns[wikiId] = {
+        wikiId,
+        sessionId: turn.sessionId,
+        turnId: turn.turnId,
+        startedAt: turn.startedAt,
+        status: turn.status,
+        message: turn.latestMessage ? cloneWikiChatMessageSnapshot(turn.latestMessage) : null,
+      };
+    }
     return {
       wikis: this.wikis,
       activeWiki: this.activeWiki,
       busy,
+      activeChatTurns,
     };
   }
 
@@ -1015,7 +1054,7 @@ export class WikiService extends EventEmitter {
     this.emit('chat-turn', payload);
   }
 
-  private abortChat(wikiId: string, superseded: boolean): void {
+  private abortChat(wikiId: string, superseded: boolean, emitChange = true): void {
     const active = this.chatTurns.get(wikiId);
     if (!active) return;
     if (superseded) {
@@ -1023,6 +1062,9 @@ export class WikiService extends EventEmitter {
       this.chatTurns.delete(wikiId);
       if (active.sessionId) {
         this.emitChatTurn({ wikiId, sessionId: active.sessionId, message: null });
+      }
+      if (emitChange) {
+        this.changed();
       }
     }
     if (!active.ctrl.signal.aborted) {
@@ -1095,13 +1137,18 @@ export class WikiService extends EventEmitter {
         : undefined;
 
     // Supersede any prior in-flight chat and register turn ownership synchronously BEFORE any await.
-    this.abortChat(id, true);
-    const turn = {
+    this.abortChat(id, true, false);
+    const turn: ActiveChatTurnRecord = {
       ctrl: new AbortController(),
       superseded: false,
-      sessionId: typeof params.sessionId === 'string' ? params.sessionId : '',
+      sessionId: typeof params.sessionId === 'string' ? params.sessionId.trim() : '',
+      turnId: newItemId('turn'),
+      startedAt: Date.now(),
+      status: 'running',
+      latestMessage: null,
     };
     this.chatTurns.set(id, turn);
+    this.changed();
 
     const isStillCurrent = () => !turn.superseded && this.chatTurns.get(id) === turn && !this.deletedIds.has(id);
 
@@ -1234,6 +1281,8 @@ export class WikiService extends EventEmitter {
       // Forward directly without a secondary blunt timer that would delay or swallow structural events.
       const pushLiveTurn = (snap: WikiChatMessage) => {
         if (!isStillCurrent()) return;
+        turn.latestMessage = cloneWikiChatMessageSnapshot(snap);
+        turn.status = snap.runStatus ?? (snap.streaming ? 'running' : 'done');
         this.emitChatTurn({ wikiId: id, sessionId: targetSessionId, message: snap });
       };
 
@@ -1341,7 +1390,10 @@ export class WikiService extends EventEmitter {
         return this.activeWiki;
       }
       const synced = this.syncChatStoreToActiveWiki(id, savedAfter, latestWiki);
-      // Atomic settle handoff: clear active turn before pushing updated `wiki-state`.
+      // Atomic settle handoff: remove active turn entry & emit null turn before pushing settled `wiki-state`.
+      if (this.chatTurns.get(id) === turn) {
+        this.chatTurns.delete(id);
+      }
       this.emitChatTurn({ wikiId: id, sessionId: targetSessionId, message: null });
       this.changed();
       return synced;
@@ -1353,6 +1405,7 @@ export class WikiService extends EventEmitter {
     } finally {
       if (this.chatTurns.get(id) === turn) {
         this.chatTurns.delete(id);
+        this.changed();
       }
     }
   }

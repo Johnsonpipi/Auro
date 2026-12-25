@@ -1,6 +1,7 @@
 import { net } from 'electron';
 import {
   buildGeminiThinkingConfig,
+  GEMINI_FATAL_400_RE,
   isCacheCapabilityError,
   isThinkingConfigError,
 } from './gemini';
@@ -96,6 +97,8 @@ export interface AgentTurnOptions extends AgentTurnCallbacks {
   model?: string;
   baseUrl?: string;
   apiKey?: string;
+  /** Optional vision capability override for multi-profile OpenAI-compatible calls (defaults to active profile's vision). */
+  vision?: boolean;
   /** Optional thinking / reasoning effort override for API models (defaults to active profile's thinkingEffort). */
   thinkingEffort?: LlmThinkingEffort;
   /** Stable per-project / per-deck routing key for provider prompt caching (e.g. OpenAI prompt_cache_key). */
@@ -734,6 +737,34 @@ export function createGeminiPartAccumulator(callbacks: AgentTurnCallbacks = {}) 
   return { feedEvent, result };
 }
 
+async function readResponseTextWithSignal(res: Response, signal: AbortSignal): Promise<string> {
+  const makeAbort = () =>
+    signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError');
+  if (signal.aborted) {
+    void res.body?.cancel().catch(() => {});
+    throw makeAbort();
+  }
+  const textPromise = res.text();
+  return await new Promise<string>((resolve, reject) => {
+    const onAbort = () => {
+      void res.body?.cancel().catch(() => {});
+      textPromise.catch(() => {});
+      reject(makeAbort());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    textPromise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function runGeminiAgentTurn(
   model: string,
   systemPrompt: string,
@@ -781,7 +812,17 @@ async function runGeminiAgentTurn(
     : null;
 
   const tryThoughts = geminiThoughtsCap.get(model) !== false;
-  const desiredEffort: LlmThinkingEffort = options.thinkingEffort ?? llmSettings().thinkingEffort ?? '';
+  const cfg = llmSettings();
+  const isExplicitNonActiveProfile =
+    (options.baseUrl !== undefined && baseUrl.toLowerCase() !== GEMINI_API.toLowerCase()) ||
+    (options.apiKey !== undefined && options.apiKey !== currentSettings().apiKey) ||
+    (cfg.provider !== 'gemini' && options.provider === 'gemini');
+  const desiredEffort: LlmThinkingEffort =
+    options.thinkingEffort !== undefined
+      ? options.thinkingEffort
+      : isExplicitNonActiveProfile
+        ? ''
+        : (cfg.thinkingEffort ?? '');
   const effortCapKey = desiredEffort ? `${baseUrl}|${model}|${desiredEffort}` : '';
   let includeThoughts = tryThoughts;
   let includeEffort = Boolean(desiredEffort) && geminiThinkingEffortCap.get(effortCapKey) !== false;
@@ -820,6 +861,8 @@ async function runGeminiAgentTurn(
       options.signal,
     );
     let res: Response;
+    let errorBodyText: string | null = null;
+    let jsonFallbackRaw: string | null = null;
     try {
       res = await doFetch(`${baseUrl}/v1beta/models/${safeModelSegment}:streamGenerateContent?alt=sse`, {
         method: 'POST',
@@ -830,6 +873,16 @@ async function runGeminiAgentTurn(
         body: JSON.stringify(bodyObj),
         signal: headersTimeout.signal,
       });
+      if (!res.ok) {
+        try {
+          errorBodyText = await readResponseTextWithSignal(res, headersTimeout.signal);
+        } catch (err) {
+          if (headersTimeout.timedOut() || options.signal?.aborted) throw err;
+          errorBodyText = '';
+        }
+      } else if (isJsonContentType(res.headers?.get('content-type'))) {
+        jsonFallbackRaw = await readResponseTextWithSignal(res, headersTimeout.signal);
+      }
     } catch (err) {
       if (headersTimeout.timedOut()) throw headersTimeout.timeoutError();
       throw err;
@@ -839,15 +892,20 @@ async function runGeminiAgentTurn(
 
     if (!res.ok) {
       let message = `${res.status} ${res.statusText}`;
-      try {
-        const errJson = (await res.json()) as { error?: { message?: string } };
-        message = errJson.error?.message ?? message;
-      } catch {
-        // ignore
+      if (errorBodyText) {
+        try {
+          const errJson = JSON.parse(errorBodyText) as { error?: { message?: string } };
+          message = errJson.error?.message ?? message;
+        } catch {
+          // ignore
+        }
       }
       const err = new LlmError(message, res.status) as LlmError & { retryAfterMs?: number };
       err.retryAfterMs = parseRetryAfterMs(res.headers?.get('retry-after'));
       lastError = err;
+      if (res.status === 400 && GEMINI_FATAL_400_RE.test(message)) {
+        throw err;
+      }
       if (includeEffort && res.status === 400 && isThinkingConfigError(message)) {
         effortRejectedInTurn = true;
         includeEffort = false;
@@ -869,7 +927,7 @@ async function runGeminiAgentTurn(
         includeWebSearch = false;
         if (cachedContentName) {
           invalidateGeminiExplicitCache(cachedContentName, {
-            deleteRemote: true,
+            deleteRemote: isCacheCapabilityError(message),
             apiKey: key,
             baseUrl,
             fetchImpl: doFetch,
@@ -879,13 +937,14 @@ async function runGeminiAgentTurn(
         continue;
       }
       if (cachedContentName && (res.status === 400 || res.status === 403 || res.status === 404)) {
+        const cacheCapErr = res.status === 400 && isCacheCapabilityError(message);
         invalidateGeminiExplicitCache(cachedContentName, {
-          deleteRemote: res.status === 400,
+          deleteRemote: cacheCapErr,
           apiKey: key,
           baseUrl,
           fetchImpl: doFetch,
         });
-        if (res.status === 400 && isCacheCapabilityError(message)) {
+        if (cacheCapErr) {
           markGeminiExplicitCacheUnsupported(model, baseUrl);
         }
         cachedContentName = null;
@@ -894,20 +953,22 @@ async function runGeminiAgentTurn(
       throw err;
     }
 
-    if (includeThoughts) geminiThoughtsCap.set(model, true);
-    else if (thoughtsRejectedInTurn) geminiThoughtsCap.set(model, false);
-    if (effortCapKey) {
-      if (includeEffort) geminiThinkingEffortCap.set(effortCapKey, true);
-      else if (effortRejectedInTurn) geminiThinkingEffortCap.set(effortCapKey, false);
-    }
-    if (options.webSearch) {
-      if (includeWebSearch) geminiWebSearchCap.set(webSearchCapKey, true);
-      else if (webSearchRejectedInTurn) geminiWebSearchCap.set(webSearchCapKey, false);
-    }
+    const persistGeminiCapabilities = () => {
+      if (includeThoughts) geminiThoughtsCap.set(model, true);
+      else if (thoughtsRejectedInTurn) geminiThoughtsCap.set(model, false);
+      if (effortCapKey) {
+        if (includeEffort) geminiThinkingEffortCap.set(effortCapKey, true);
+        else if (effortRejectedInTurn) geminiThinkingEffortCap.set(effortCapKey, false);
+      }
+      if (options.webSearch) {
+        if (includeWebSearch) geminiWebSearchCap.set(webSearchCapKey, true);
+        else if (webSearchRejectedInTurn) geminiWebSearchCap.set(webSearchCapKey, false);
+      }
+    };
 
     const acc = createGeminiPartAccumulator(options);
-    if (isJsonContentType(res.headers?.get('content-type'))) {
-      const rawJson = await res.text();
+    if (jsonFallbackRaw !== null) {
+      const rawJson = jsonFallbackRaw;
       let parsedBody: unknown;
       try {
         parsedBody = JSON.parse(rawJson);
@@ -918,7 +979,9 @@ async function runGeminiAgentTurn(
       for (const item of items) {
         if (item && typeof item === 'object') acc.feedEvent(JSON.stringify(item));
       }
-      return acc.result();
+      const resTurn = acc.result();
+      persistGeminiCapabilities();
+      return resTurn;
     }
 
     if (!res.body) throw new LlmError('Gemini 没有返回内容（空响应）', 0);
@@ -931,17 +994,22 @@ async function runGeminiAgentTurn(
         for (const ev of sse.push(chunk.value)) acc.feedEvent(ev);
       }
       for (const ev of sse.end()) acc.feedEvent(ev);
-      if (!sse.sawDataLine && sse.nonDataSample) {
-        try {
-          const parsedSample = JSON.parse(sse.nonDataSample) as unknown;
-          const errEnv = extractJsonErrorEnvelope(parsedSample);
-          if (errEnv) throw new LlmError(errEnv.message, errEnv.status);
-        } catch (err) {
-          if (err instanceof LlmError) throw err;
+      if (!sse.sawDataLine) {
+        if (sse.nonDataSample) {
+          try {
+            const parsedSample = JSON.parse(sse.nonDataSample) as unknown;
+            const errEnv = extractJsonErrorEnvelope(parsedSample);
+            if (errEnv) throw new LlmError(errEnv.message, errEnv.status);
+          } catch (err) {
+            if (err instanceof LlmError) throw err;
+          }
+          throw new LlmError(`Gemini 流式接口返回了非 SSE 响应：${sse.nonDataSample.slice(0, 180)}`, 502);
         }
-        throw new LlmError(`Gemini 流式接口返回了非 SSE 响应：${sse.nonDataSample.slice(0, 180)}`, 502);
+        throw new LlmError('模型流式连接提前断开（未收到任何数据事件）', 502);
       }
-      return acc.result();
+      const resTurn = acc.result();
+      persistGeminiCapabilities();
+      return resTurn;
     } finally {
       chunkReader.close();
       void reader.cancel().catch(() => {});
@@ -1357,9 +1425,9 @@ export function createOpenAiStreamAccumulator(callbacks: AgentTurnCallbacks = {}
   return { feedEvent, finish, hasEmittedDelta: () => emittedDelta };
 }
 
-async function checkOpenAiResponse(res: Response): Promise<Response> {
+async function checkOpenAiResponse(res: Response, signal?: AbortSignal): Promise<Response> {
   if (res.ok) return res;
-  const raw = await res.text();
+  const raw = signal ? await readResponseTextWithSignal(res, signal) : await res.text();
   let message = `${res.status} ${res.statusText}`;
   try {
     const json = JSON.parse(raw);
@@ -1380,7 +1448,11 @@ async function runOpenAiAgentTurn(
   options: AgentTurnOptions,
 ): Promise<AgentTurnResult> {
   const cfg = llmSettings();
+  const normalizedCfgBaseUrl = cfg.baseUrl.trim().replace(/\/+$/, '');
   const baseUrl = (options.baseUrl ?? cfg.baseUrl).trim().replace(/\/+$/, '');
+  const isDifferentBaseUrl =
+    options.baseUrl !== undefined &&
+    baseUrl.toLowerCase() !== normalizedCfgBaseUrl.toLowerCase();
   const key = options.apiKey ?? llmApiKey(baseUrl);
   if (!key && !isLocalEndpoint(baseUrl)) {
     throw new LlmError('还没有配置模型服务的 API Key，请先到「设置 → 模型与服务」里填写', 0);
@@ -1390,7 +1462,8 @@ async function runOpenAiAgentTurn(
   const capKey = `${baseUrl}|${model}`;
   let useStream = openAiStreamToolsCap.get(capKey) !== false;
   let includeStreamUsage = openAiStreamUsageCap.get(capKey) !== false;
-  let allowVision = cfg.vision && openAiVisionCap.get(capKey) !== false;
+  const visionEnabled = options.vision ?? cfg.vision;
+  let allowVision = visionEnabled && openAiVisionCap.get(capKey) !== false;
   let usePromptCacheKey =
     Boolean(options.cacheKey) &&
     (openAiCacheKeyCap.has(capKey)
@@ -1399,7 +1472,12 @@ async function runOpenAiAgentTurn(
   let useCacheControl = openAiCacheControlCap.has(capKey)
     ? openAiCacheControlCap.get(capKey) !== false
     : supportsOpenAiExplicitCacheControl(baseUrl, model);
-  const desiredEffort: LlmThinkingEffort = options.thinkingEffort ?? cfg.thinkingEffort ?? '';
+  const desiredEffort: LlmThinkingEffort =
+    options.thinkingEffort !== undefined
+      ? options.thinkingEffort
+      : isDifferentBaseUrl
+        ? ''
+        : (cfg.thinkingEffort ?? '');
   const effortCapKey = desiredEffort ? `${capKey}|${desiredEffort}` : '';
   let useReasoningEffort = Boolean(desiredEffort) && openAiReasoningEffortCap.get(effortCapKey) !== false;
   let effortRejectedInTurn = false;
@@ -1503,7 +1581,7 @@ async function runOpenAiAgentTurn(
     };
   };
 
-  for (let attempt = 0; attempt < 10; attempt++) {
+  for (let attempt = 0; attempt < 12; attempt++) {
     const applyToolBp = useCacheControl && useToolCacheControl && baseOpenAiTools.length > 0;
     const openAiTools = applyToolBp
       ? baseOpenAiTools.map((tool, idx) =>
@@ -1558,6 +1636,7 @@ async function runOpenAiAgentTurn(
       );
       let res: Response;
       let nonStreamJson: OpenAiNonStreamReply | null = null;
+      let jsonFallbackRaw: string | null = null;
       try {
         res = await checkOpenAiResponse(
           await doFetch(`${baseUrl}/chat/completions`, {
@@ -1569,9 +1648,17 @@ async function runOpenAiAgentTurn(
             body: JSON.stringify(payload),
             signal: fetchTimeout.signal,
           }),
+          fetchTimeout.signal,
         );
         if (!useStream) {
-          nonStreamJson = (await res.json()) as OpenAiNonStreamReply;
+          const rawText = await readResponseTextWithSignal(res, fetchTimeout.signal);
+          try {
+            nonStreamJson = JSON.parse(rawText) as OpenAiNonStreamReply;
+          } catch {
+            throw new LlmError(`模型返回了无效 JSON 响应：${rawText.slice(0, 180)}`, 502);
+          }
+        } else if (isJsonContentType(res.headers?.get('content-type'))) {
+          jsonFallbackRaw = await readResponseTextWithSignal(res, fetchTimeout.signal);
         }
       } catch (err) {
         if (fetchTimeout.timedOut()) throw fetchTimeout.timeoutError();
@@ -1607,8 +1694,8 @@ async function runOpenAiAgentTurn(
       }
 
       // Some gateways return HTTP 200 with `Content-Type: application/json` (error envelope or non-stream reply).
-      if (isJsonContentType(res.headers?.get('content-type'))) {
-        const rawJson = await res.text();
+      if (jsonFallbackRaw !== null) {
+        const rawJson = jsonFallbackRaw;
         let parsedJson: OpenAiNonStreamReply;
         try {
           parsedJson = JSON.parse(rawJson) as OpenAiNonStreamReply;
@@ -1641,15 +1728,18 @@ async function runOpenAiAgentTurn(
         if (acc.hasEmittedDelta()) attemptEmittedDelta = true;
         void reader.cancel().catch(() => {});
       }
-      if (!sse.sawDataLine && !attemptEmittedDelta && sse.nonDataSample) {
-        try {
-          const parsedSample = JSON.parse(sse.nonDataSample) as unknown;
-          const errEnv = extractJsonErrorEnvelope(parsedSample);
-          if (errEnv) throw new LlmError(errEnv.message, errEnv.status);
-        } catch (err) {
-          if (err instanceof LlmError) throw err;
+      if (!sse.sawDataLine && !attemptEmittedDelta) {
+        if (sse.nonDataSample) {
+          try {
+            const parsedSample = JSON.parse(sse.nonDataSample) as unknown;
+            const errEnv = extractJsonErrorEnvelope(parsedSample);
+            if (errEnv) throw new LlmError(errEnv.message, errEnv.status);
+          } catch (err) {
+            if (err instanceof LlmError) throw err;
+          }
+          throw new LlmError(`模型流式接口返回了非 SSE 响应：${sse.nonDataSample.slice(0, 180)}`, 502);
         }
-        throw new LlmError(`模型流式接口返回了非 SSE 响应：${sse.nonDataSample.slice(0, 180)}`, 502);
+        throw new LlmError('模型流式连接提前断开（未收到任何数据事件）', 502);
       }
       persistCapabilities();
       return acc.finish();

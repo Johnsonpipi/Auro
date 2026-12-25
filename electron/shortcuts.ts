@@ -208,8 +208,31 @@ const KEY_ALIASES: Record<string, string> = {
   backquote: '`',
 };
 
+export type ShortcutPlatform = 'darwin' | 'win32' | 'linux';
+
+export function detectShortcutPlatform(): ShortcutPlatform {
+  const proc = (globalThis as { process?: { platform?: unknown } }).process;
+  if (typeof proc?.platform === 'string') {
+    if (proc.platform === 'darwin' || proc.platform === 'win32' || proc.platform === 'linux') {
+      return proc.platform;
+    }
+    return 'linux';
+  }
+  const globalApi = (globalThis as { api?: { platform?: unknown } }).api;
+  if (globalApi?.platform === 'darwin' || globalApi?.platform === 'win32' || globalApi?.platform === 'linux') {
+    return globalApi.platform;
+  }
+  if (typeof navigator !== 'undefined') {
+    const raw = `${navigator.platform || ''} ${navigator.userAgent || ''}`.toLowerCase();
+    if (raw.includes('win')) return 'win32';
+    if (raw.includes('linux')) return 'linux';
+    if (raw.includes('mac')) return 'darwin';
+  }
+  return 'darwin';
+}
+
 // macOS system & ubiquitous app shortcuts that must never be hijacked globally.
-const RESERVED_ACCELERATORS: Record<string, string> = {
+const RESERVED_ACCELERATORS_DARWIN: Record<string, string> = {
   'Command+Tab': '系统切换应用快捷键',
   'Command+Space': '系统聚焦搜索快捷键',
   'Command+Q': '系统退出应用快捷键',
@@ -223,6 +246,23 @@ const RESERVED_ACCELERATORS: Record<string, string> = {
   'Command+Z': '系统撤销快捷键',
   'Shift+Command+Z': '系统重做快捷键',
   'Command+,': 'Auro 系统设置快捷键',
+};
+
+// Windows / Linux system & ubiquitous app shortcuts that must never be hijacked globally.
+// Keys follow canonical MODIFIER_ORDER: Control -> Alt -> Shift -> Command.
+const RESERVED_ACCELERATORS_NON_DARWIN: Record<string, string> = {
+  'Alt+Tab': '系统切换应用快捷键',
+  'Alt+F4': '系统关闭窗口快捷键',
+  'Control+Q': '系统退出应用快捷键',
+  'Control+W': '系统关闭窗口快捷键',
+  'Control+C': '系统复制快捷键',
+  'Control+V': '系统粘贴快捷键',
+  'Control+X': '系统剪切快捷键',
+  'Control+A': '系统全选快捷键',
+  'Control+Z': '系统撤销快捷键',
+  'Control+Y': '系统重做快捷键',
+  'Control+Shift+Z': '系统重做快捷键',
+  'Control+,': 'Auro 系统设置快捷键',
 };
 
 function canonicalizeKeyToken(raw: string): string | null {
@@ -266,14 +306,63 @@ export function normalizeAccelerator(input: string): string | null {
   return [...orderedMods, mainKey].join('+');
 }
 
+export function normalizePlatformAccelerator(
+  input: string | null | undefined,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): string | null {
+  if (typeof input !== 'string') return null;
+  const canonical = normalizeAccelerator(input);
+  if (!canonical) return null;
+  if (platform === 'darwin') return canonical;
+
+  const parts = canonical.split('+');
+  const mainKey = parts[parts.length - 1];
+  const mods = new Set<CanonicalModifier>();
+  for (const mod of parts.slice(0, -1)) {
+    if (mod === 'Command' || mod === 'Control') {
+      mods.add('Control');
+    } else if (mod === 'Alt' || mod === 'Shift') {
+      mods.add(mod);
+    }
+  }
+  const orderedMods = MODIFIER_ORDER.filter((m) => mods.has(m));
+  return [...orderedMods, mainKey].join('+');
+}
+
+export function toPlatformAccelerator(
+  accelerator: string,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): string {
+  return normalizePlatformAccelerator(accelerator, platform) ?? accelerator;
+}
+
+export function formatAcceleratorForPlatform(
+  accelerator: ShortcutBinding | undefined,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): string {
+  if (!accelerator) return '';
+  if (platform === 'darwin') return formatAcceleratorMac(accelerator);
+  const normalized = normalizePlatformAccelerator(accelerator, platform);
+  if (!normalized) return accelerator;
+  const parts = normalized.split('+');
+  const mainKey = parts[parts.length - 1];
+  const mods = parts.slice(0, -1).map((m) => (m === 'Control' ? 'Ctrl' : m));
+  const keyLabel = mainKey === 'Return' ? 'Enter' : mainKey;
+  return [...mods, keyLabel].join('+');
+}
+
 export type ShortcutValidationResult = { ok: true; accelerator: string } | { ok: false; reason: string };
 
-export function validateShortcutAccelerator(input: string): ShortcutValidationResult {
+export function validateShortcutAccelerator(
+  input: string,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): ShortcutValidationResult {
   const normalized = normalizeAccelerator(input);
-  if (!normalized) {
+  const platformNormalized = normalizePlatformAccelerator(input, platform);
+  if (!normalized || !platformNormalized) {
     return { ok: false, reason: '不支持该按键组合，请使用字母、数字、方向键或 F1–F12' };
   }
-  const parts = normalized.split('+');
+  const parts = platformNormalized.split('+');
   const mainKey = parts[parts.length - 1];
   const mods = new Set(parts.slice(0, -1));
   const isFunctionKey = FUNCTION_KEY_RE.test(mainKey);
@@ -281,13 +370,23 @@ export function validateShortcutAccelerator(input: string): ShortcutValidationRe
   if (!isFunctionKey) {
     const hasPrimaryModifier = mods.has('Command') || mods.has('Control') || mods.has('Alt');
     if (!hasPrimaryModifier) {
-      return { ok: false, reason: '请搭配 ⌘、⌥ 或 ⌃ 修饰键（功能键 F1–F12 可单独使用）' };
+      return {
+        ok: false,
+        reason:
+          platform === 'darwin'
+            ? '请搭配 ⌘、⌥ 或 ⌃ 修饰键（功能键 F1–F12 可单独使用）'
+            : '请搭配 Ctrl 或 Alt 修饰键（功能键 F1–F12 可单独使用）',
+      };
     }
   }
 
-  const reservedReason = RESERVED_ACCELERATORS[normalized];
+  const reservedMap = platform === 'darwin' ? RESERVED_ACCELERATORS_DARWIN : RESERVED_ACCELERATORS_NON_DARWIN;
+  const reservedReason = reservedMap[platformNormalized];
   if (reservedReason) {
-    return { ok: false, reason: `${formatAcceleratorMac(normalized)} 为${reservedReason}，不可占用` };
+    return {
+      ok: false,
+      reason: `${formatAcceleratorForPlatform(platformNormalized, platform)} 为${reservedReason}，不可占用`,
+    };
   }
 
   return { ok: true, accelerator: normalized };
@@ -329,7 +428,10 @@ function keyTokenFromCode(code: string): string | null {
   return CODE_TO_KEY[code] ?? null;
 }
 
-export function eventToAccelerator(e: KeyEventLike): RecordedKeyResult {
+export function eventToAccelerator(
+  e: KeyEventLike,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): RecordedKeyResult {
   const hasAnyMod = e.ctrlKey || e.altKey || e.shiftKey || e.metaKey;
 
   if (!hasAnyMod && (e.code === 'Escape' || e.key === 'Escape')) {
@@ -357,7 +459,7 @@ export function eventToAccelerator(e: KeyEventLike): RecordedKeyResult {
   }
 
   const raw = [...mods, mainKey].join('+');
-  const validated = validateShortcutAccelerator(raw);
+  const validated = validateShortcutAccelerator(raw, platform);
   if (!validated.ok) return { kind: 'invalid', reason: validated.reason };
   return { kind: 'ok', accelerator: validated.accelerator };
 }
@@ -386,20 +488,24 @@ export function findShortcutConflict(
   bindings: ShortcutBindings,
   targetId: ShortcutActionId,
   candidateAccelerator: string,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
 ): ShortcutActionId | null {
-  const normalized = normalizeAccelerator(candidateAccelerator);
+  const normalized = normalizePlatformAccelerator(candidateAccelerator, platform);
   if (!normalized) return null;
   for (const id of SHORTCUT_ACTION_IDS) {
     if (id === targetId) continue;
     const current = bindings[id];
-    if (current && normalizeAccelerator(current) === normalized) {
+    if (current && normalizePlatformAccelerator(current, platform) === normalized) {
       return id;
     }
   }
   return null;
 }
 
-export function resolveShortcutBindings(stored?: ShortcutPatch | null): ShortcutBindings {
+export function resolveShortcutBindings(
+  stored?: ShortcutPatch | null,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): ShortcutBindings {
   const result: ShortcutBindings = { ...SHORTCUT_DEFAULTS };
   if (!stored || typeof stored !== 'object') return result;
 
@@ -412,30 +518,42 @@ export function resolveShortcutBindings(stored?: ShortcutPatch | null): Shortcut
       continue;
     }
     if (typeof raw === 'string') {
-      const check = validateShortcutAccelerator(raw);
+      const check = validateShortcutAccelerator(raw, platform);
       if (check.ok) result[id] = check.accelerator;
     }
   }
 
-  // Guard against duplicate bindings from hand-edited settings.json: keep the first valid owner, disable duplicates.
+  // Guard against duplicate effective bindings (including Control vs Command equivalence on non-darwin):
+  // keep the first valid owner, disable duplicates.
   const seen = new Set<string>();
   for (const id of SHORTCUT_ACTION_IDS) {
     const acc = result[id];
     if (!acc) continue;
-    if (seen.has(acc)) {
+    const effective = normalizePlatformAccelerator(acc, platform);
+    if (!effective || seen.has(effective)) {
       result[id] = null;
     } else {
-      seen.add(acc);
+      seen.add(effective);
     }
   }
 
   return result;
 }
 
-export function isShortcutCustomized(bindings: ShortcutBindings, id: ShortcutActionId): boolean {
-  return bindings[id] !== SHORTCUT_DEFAULTS[id];
+export function isShortcutCustomized(
+  bindings: ShortcutBindings,
+  id: ShortcutActionId,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): boolean {
+  const cur = bindings[id];
+  const def = SHORTCUT_DEFAULTS[id];
+  if (cur === null || def === null) return cur !== def;
+  return normalizePlatformAccelerator(cur, platform) !== normalizePlatformAccelerator(def, platform);
 }
 
-export function hasAnyCustomShortcut(bindings: ShortcutBindings): boolean {
-  return SHORTCUT_ACTION_IDS.some((id) => isShortcutCustomized(bindings, id));
+export function hasAnyCustomShortcut(
+  bindings: ShortcutBindings,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): boolean {
+  return SHORTCUT_ACTION_IDS.some((id) => isShortcutCustomized(bindings, id, platform));
 }

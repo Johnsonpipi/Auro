@@ -4,6 +4,8 @@ import { mkdir, mkdtemp, rm, stat, writeFile } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  assertSafeCliEffort,
+  assertSafeCliModelName,
   buildCliEnv,
   cliWorkspacePath,
   execCliSimple,
@@ -32,7 +34,26 @@ const ACP_INIT_TIMEOUT_MS = 30_000;
 const ACP_SESSION_OPEN_TIMEOUT_MS = 60_000;
 const ACP_CLOSE_TIMEOUT_MS = 1_500;
 const ACP_ABORT_FLUSH_MS = 140;
+const ACP_STDIN_EXIT_GRACE_MS = 150;
+const ACP_TERMINATE_GRACE_MS = 600;
+const ACP_CHILD_EXIT_WAIT_MS = 1_500;
 const AGY_MODEL_CACHE_TTL_MS = 60_000;
+
+async function raceWithTimeout(waiter: Promise<void>, timeoutMs: number): Promise<void> {
+  if (timeoutMs <= 0) return;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      waiter,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 const agyModelCache = new Map<string, { models: ModelOption[]; expiresAt: number }>();
 const inflightAgyModelLists = new Map<string, Promise<ModelOption[]>>();
@@ -591,6 +612,7 @@ export async function listAgyModels(opts?: {
 
     const probeAcp = async (): Promise<AcpProbeResult> => {
       const probeDir = await mkdtemp(path.join(os.tmpdir(), 'aside-agy-probe-'));
+      let childCloseWaiter: Promise<void> | null = null;
       try {
         return await new Promise<AcpProbeResult>((resolve, reject) => {
           const child = spawnCliProcess(bin, ['acp', '--include-default-customizations=false'], {
@@ -599,6 +621,14 @@ export async function listAgyModels(opts?: {
             env,
           });
           trackActiveCliProcess(child);
+          childCloseWaiter = new Promise<void>((resolveClose) => {
+            if (child.exitCode !== null || child.signalCode !== null) {
+              resolveClose();
+              return;
+            }
+            child.once('close', () => resolveClose());
+            child.once('error', () => resolveClose());
+          });
           child.stdout?.setEncoding('utf8');
           const PROBE_MAX_BUF_BYTES = 16 * 1024 * 1024;
           const probeLines = new LineStreamBuffer(PROBE_MAX_BUF_BYTES);
@@ -617,7 +647,7 @@ export async function listAgyModels(opts?: {
             } catch {
               /* ignore */
             }
-            terminateChildProcess(child);
+            terminateChildProcess(child, ACP_TERMINATE_GRACE_MS);
             if (err) reject(err);
             else resolve(res ?? { models: [] });
           };
@@ -760,6 +790,9 @@ export async function listAgyModels(opts?: {
       } catch {
         return { models: [] };
       } finally {
+        if (childCloseWaiter) {
+          await raceWithTimeout(childCloseWaiter, ACP_CHILD_EXIT_WAIT_MS);
+        }
         await rm(probeDir, { recursive: true, force: true }).catch(() => {});
       }
     };
@@ -839,6 +872,8 @@ export async function testAgyAgentChannel(opts?: {
   agyEffort?: AgyEffortLevel;
 }): Promise<{ ok: boolean; detail: string }> {
   const cfg = studioAgentSettings();
+  const modelSuffix = assertSafeCliModelName(opts?.agyModel ?? cfg.agyModel, 'Antigravity model');
+  const effortSuffix = assertSafeCliEffort(opts?.agyEffort ?? cfg.agyEffort, 'Antigravity effort');
   const override = opts?.agyBin?.trim() || (cfg.engine === 'antigravity-cli' ? opts?.cliBin?.trim() : '') || '';
   const bin = resolveStudioAgyBin(override);
   if (!bin) {
@@ -879,8 +914,6 @@ export async function testAgyAgentChannel(opts?: {
     }
   }
 
-  const modelSuffix = (opts?.agyModel ?? cfg.agyModel)?.trim();
-  const effortSuffix = (opts?.agyEffort ?? cfg.agyEffort)?.trim();
   const extras = [
     version,
     authInfo,
@@ -1188,8 +1221,8 @@ async function executeJsonViaAgyCli<T>(
   }
 
   const cfg = studioAgentSettings();
-  const model = (options?.model ?? cfg.agyModel)?.trim() || undefined;
-  const effort = (options?.effort ?? cfg.agyEffort)?.trim() || undefined;
+  const model = assertSafeCliModelName(options?.model ?? cfg.agyModel, 'Antigravity model');
+  const effort = assertSafeCliEffort(options?.effort ?? cfg.agyEffort, 'Antigravity effort');
   const timeoutMs = options?.timeoutMs ?? DEFAULT_JSON_TIMEOUT_MS;
 
   const strictSchema = toStrictJsonSchema(schema);
@@ -1452,8 +1485,8 @@ async function executeAgyJsonSession<T>(
   }
 
   const cfg = studioAgentSettings();
-  const model = (options?.model ?? cfg.agyModel)?.trim() || undefined;
-  const effort = (options?.effort ?? cfg.agyEffort)?.trim() || undefined;
+  const model = assertSafeCliModelName(options?.model ?? cfg.agyModel, 'Antigravity model');
+  const effort = assertSafeCliEffort(options?.effort ?? cfg.agyEffort, 'Antigravity effort');
   const defaultTimeoutMs = options?.timeoutMs ?? DEFAULT_JSON_TIMEOUT_MS;
 
   const strictSchema = toStrictJsonSchema(schema);
@@ -1639,14 +1672,8 @@ async function executeAgyJsonSession<T>(
       ]);
       if (!closed) {
         terminated = true;
-        terminateChildProcess(child);
-        await Promise.race([
-          childCloseWaiter,
-          new Promise<void>((resolve) => {
-            const t = setTimeout(resolve, 500);
-            t.unref?.();
-          }),
-        ]);
+        terminateChildProcess(child, ACP_TERMINATE_GRACE_MS);
+        await raceWithTimeout(childCloseWaiter, ACP_CHILD_EXIT_WAIT_MS);
       }
     }
   };
@@ -1851,6 +1878,14 @@ export async function openAgyAcpSession(
     env: buildAgyEnv(bin),
   });
   trackActiveCliProcess(child);
+  const childCloseWaiter = new Promise<void>((resolveClose) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolveClose();
+      return;
+    }
+    child.once('close', () => resolveClose());
+    child.once('error', () => resolveClose());
+  });
   child.stdout?.setEncoding('utf8');
   child.stderr?.setEncoding('utf8');
 
@@ -2205,7 +2240,7 @@ export async function openAgyAcpSession(
         }
         // Unconditionally invoke terminateChildProcess so detached process-group workers
         // are still reaped even if the leader process already exited (`closed === true`).
-        terminateChildProcess(child);
+        terminateChildProcess(child, ACP_TERMINATE_GRACE_MS);
       }, ACP_ABORT_FLUSH_MS);
       abortKillTimer.unref?.();
     }
@@ -2214,77 +2249,54 @@ export async function openAgyAcpSession(
 
   const onSessionAbort = () => triggerAbortTeardown();
 
-  const closeSession = async (opts?: { closeRemoteSession?: boolean }): Promise<void> => {
-    if (disposed) return;
+  let closePromise: Promise<void> | null = null;
+
+  const closeSession = (opts?: { closeRemoteSession?: boolean }): Promise<void> => {
+    if (closePromise) return closePromise;
     disposed = true;
-    params.signal?.removeEventListener('abort', onSessionAbort);
-    const shouldCloseRemote = opts?.closeRemoteSession ?? !persistSession;
-    if (shouldCloseRemote && activeSessionId && canCloseSession && !closed && !aborted) {
-      try {
-        await sendRequest('session/close', { sessionId: activeSessionId }, ACP_CLOSE_TIMEOUT_MS);
-      } catch {
-        /* best effort cleanup */
-      }
-    }
-    rejectAllPending(new Error('closed'));
-    if (abortKillTimer) {
-      clearTimeout(abortKillTimer);
-      abortKillTimer = null;
-    }
-    try {
-      if (child.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) {
-        child.stdin.end();
-      }
-    } catch {
-      /* ignore */
-    }
-    const needsTermination =
-      (!closed && child.exitCode === null && child.signalCode === null) || hasLiveProcessGroup();
-    if (needsTermination) {
-      if (aborted) {
-        // Give the just-written `session/cancel` notification a brief flush window, then guarantee termination.
-        const killTimer = setTimeout(() => {
-          terminateChildProcess(child);
-        }, ACP_ABORT_FLUSH_MS);
-        killTimer.unref?.();
-        child.once('close', () => {
-          if (!hasLiveProcessGroup()) clearTimeout(killTimer);
-        });
-        await new Promise<void>((resolveWait) => {
-          const t = setTimeout(resolveWait, ACP_ABORT_FLUSH_MS + 40);
-          t.unref?.();
-          child.once('close', () => {
-            clearTimeout(t);
-            resolveWait();
-          });
-        });
-        terminateChildProcess(child);
-      } else {
-        const killTimer = setTimeout(() => {
-          terminateChildProcess(child);
-        }, 150);
-        killTimer.unref?.();
-        child.once('close', () => {
-          if (!hasLiveProcessGroup()) clearTimeout(killTimer);
-        });
-        if (closed && hasLiveProcessGroup()) {
-          terminateChildProcess(child);
+    closePromise = (async () => {
+      params.signal?.removeEventListener('abort', onSessionAbort);
+      const shouldCloseRemote = opts?.closeRemoteSession ?? !persistSession;
+      if (shouldCloseRemote && activeSessionId && canCloseSession && !closed && !aborted) {
+        try {
+          await sendRequest('session/close', { sessionId: activeSessionId }, ACP_CLOSE_TIMEOUT_MS);
+        } catch {
+          /* best effort cleanup */
         }
       }
-    }
-    if (cleanupScratchDir) {
-      if (!closed && child.exitCode === null && child.signalCode === null) {
-        await new Promise<void>((resolveWait) => {
-          const t = setTimeout(resolveWait, 500);
-          t.unref?.();
-          child.once('close', () => {
-            clearTimeout(t);
-            resolveWait();
-          });
-        });
+      rejectAllPending(new Error('closed'));
+      if (abortKillTimer) {
+        clearTimeout(abortKillTimer);
+        abortKillTimer = null;
       }
-      await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
-    }
+      try {
+        if (child.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) {
+          child.stdin.end();
+        }
+      } catch {
+        /* ignore */
+      }
+
+      const initialWaitMs = aborted ? ACP_ABORT_FLUSH_MS : ACP_STDIN_EXIT_GRACE_MS;
+      if (!closed && child.exitCode === null && child.signalCode === null) {
+        await raceWithTimeout(childCloseWaiter, initialWaitMs);
+      }
+
+      const needsTermination =
+        (!closed && child.exitCode === null && child.signalCode === null) || hasLiveProcessGroup();
+      if (needsTermination) {
+        terminateChildProcess(child, ACP_TERMINATE_GRACE_MS);
+      }
+
+      if (!closed && child.exitCode === null && child.signalCode === null) {
+        await raceWithTimeout(childCloseWaiter, Math.max(0, ACP_CHILD_EXIT_WAIT_MS - initialWaitMs));
+      }
+
+      if (cleanupScratchDir) {
+        await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
+      }
+    })();
+    return closePromise;
   };
 
   const wrapAcpError = (err: unknown, signal?: AbortSignal): Error => {

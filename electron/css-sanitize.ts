@@ -6,6 +6,10 @@ const SAFE_DATA_IMAGE_RE =
 
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 
+export const MAX_CSS_SANITIZE_PASSES = 12;
+const STYLE_CLOSE_STICKY_RE = /<\/\s*style/iy;
+const STYLE_CLOSE_RE = /<\/\s*style/i;
+
 export interface CssSanitizeOptions {
   /** Allow relative local asset paths (e.g. `assets/foo.png`, `./assets/foo.png`, `font.woff2`). */
   allowLocalRelativeUrls?: boolean;
@@ -38,13 +42,10 @@ export const SVG_CSS_SANITIZE_OPTIONS: Readonly<Required<CssSanitizeOptions>> = 
   allowRewrittenLocalImports: false,
 };
 
-/**
- * Decode CSS backslash escapes per CSS Syntax Level 3:
- * - `\<1..6 hex>[optional single whitespace]` -> Unicode code point
- * - `\<newline>` -> line continuation (removed)
- * - `\<other char>` -> literal char
- */
-export function decodeCssEscapes(input: string, preserveQuotes = false): string {
+function decodeCssEscapesInternal(
+  input: string,
+  quoteMode: 'raw' | 'escape' | 'neutralize',
+): string {
   if (!input || !input.includes('\\')) return input;
   let out = '';
   let i = 0;
@@ -87,7 +88,9 @@ export function decodeCssEscapes(input: string, preserveQuotes = false): string 
       const isValidCp =
         Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
       const decoded = isValidCp ? String.fromCodePoint(cp) : '\uFFFD';
-      if (preserveQuotes && (decoded === '"' || decoded === "'" || decoded === '\\')) {
+      if (quoteMode === 'neutralize' && (decoded === '"' || decoded === "'")) {
+        out += '\uFFFD';
+      } else if (quoteMode === 'escape' && (decoded === '"' || decoded === "'" || decoded === '\\')) {
         out += `\\${decoded}`;
       } else {
         out += decoded;
@@ -96,7 +99,9 @@ export function decodeCssEscapes(input: string, preserveQuotes = false): string 
       continue;
     }
     // Single-character non-hex escape
-    if (preserveQuotes && (next === '"' || next === "'" || next === '\\')) {
+    if (quoteMode === 'neutralize' && (next === '"' || next === "'")) {
+      out += '\uFFFD';
+    } else if (quoteMode === 'escape' && (next === '"' || next === "'" || next === '\\')) {
       out += `\\${next}`;
     } else {
       out += next;
@@ -107,9 +112,21 @@ export function decodeCssEscapes(input: string, preserveQuotes = false): string 
 }
 
 /**
+ * Decode CSS backslash escapes per CSS Syntax Level 3:
+ * - `\<1..6 hex>[optional single whitespace]` -> Unicode code point
+ * - `\<newline>` -> line continuation (removed)
+ * - `\<other char>` -> literal char
+ */
+export function decodeCssEscapes(input: string, preserveQuotes = false): string {
+  return decodeCssEscapesInternal(input, preserveQuotes ? 'escape' : 'raw');
+}
+
+/**
  * Strip CSS comments outside string literals (including unclosed trailing comments) and
  * decode CSS escapes outside string literals so obfuscated tokens like
  * `@im/* *\/port`, `\75 rl(...)`, `ex\70 ression(...)`, `be\68 avior:` canonicalize before filtering.
+ * Escapes outside strings that would decode to `"` or `'` are replaced with `\uFFFD` so `\22`,
+ * `\27`, `\"`, `\'` can never forge string delimiters and hide subsequent CSS declarations.
  */
 export function normalizeCssOutsideStrings(rawCss: string): string {
   if (!rawCss) return '';
@@ -119,9 +136,15 @@ export function normalizeCssOutsideStrings(rawCss: string): string {
   let quote: '"' | "'" | null = null;
   let nonStringChunk = '';
 
-  const flushNonString = () => {
+  const flushNonString = (followedByDelimiter: boolean) => {
     if (!nonStringChunk) return;
-    out += decodeCssEscapes(nonStringChunk, false);
+    const decoded = decodeCssEscapesInternal(nonStringChunk, 'neutralize');
+    out += decoded;
+    // If decoding `\\` leaves a trailing literal `\` immediately before a real quote, insert a
+    // space separator so the decoded backslash cannot escape the opening quote on a subsequent pass.
+    if (followedByDelimiter && decoded.endsWith('\\')) {
+      out += ' ';
+    }
     nonStringChunk = '';
   };
 
@@ -129,8 +152,19 @@ export function normalizeCssOutsideStrings(rawCss: string): string {
     const ch = rawCss[i];
     if (quote) {
       if (ch === '\\' && i + 1 < n) {
+        if (rawCss[i + 1] === '\r' && rawCss[i + 2] === '\n') {
+          out += rawCss.slice(i, i + 3);
+          i += 3;
+          continue;
+        }
         out += rawCss.slice(i, i + 2);
         i += 2;
+        continue;
+      }
+      if (ch === '\n' || ch === '\r' || ch === '\f') {
+        quote = null;
+        out += ch;
+        i += 1;
         continue;
       }
       out += ch;
@@ -138,8 +172,19 @@ export function normalizeCssOutsideStrings(rawCss: string): string {
       i += 1;
       continue;
     }
+    // Outside strings, keep backslash escapes intact so `\"` / `\'` never open a string literal.
+    if (ch === '\\' && i + 1 < n) {
+      if (rawCss[i + 1] === '\r' && rawCss[i + 2] === '\n') {
+        nonStringChunk += rawCss.slice(i, i + 3);
+        i += 3;
+        continue;
+      }
+      nonStringChunk += rawCss.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
     if (ch === '"' || ch === "'") {
-      flushNonString();
+      flushNonString(true);
       quote = ch;
       out += ch;
       i += 1;
@@ -157,7 +202,60 @@ export function normalizeCssOutsideStrings(rawCss: string): string {
     nonStringChunk += ch;
     i += 1;
   }
-  flushNonString();
+  flushNonString(false);
+  return out;
+}
+
+/**
+ * Replace the contents of quoted CSS string literals with empty strings while keeping delimiters
+ * intact, so outside-string keyword checks cannot be triggered or bypassed by string interiors.
+ */
+export function stripCssStringLiterals(css: string): string {
+  if (!css) return '';
+  let out = '';
+  let i = 0;
+  const n = css.length;
+  let quote: '"' | "'" | null = null;
+
+  while (i < n) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < n) {
+        i += css[i + 1] === '\r' && css[i + 2] === '\n' ? 3 : 2;
+        continue;
+      }
+      if (ch === '\n' || ch === '\r' || ch === '\f') {
+        quote = null;
+        out += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        out += ch;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < n) {
+      if (css[i + 1] === '\r' && css[i + 2] === '\n') {
+        out += css.slice(i, i + 3);
+        i += 3;
+        continue;
+      }
+      out += css.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
   return out;
 }
 
@@ -173,9 +271,22 @@ export function isSafeCssUrlTarget(rawTarget: string, opts?: CssSanitizeOptions)
   ) {
     unquoted = unquoted.slice(1, -1);
   }
-  // Decode CSS escapes inside the URL string, strip ASCII control characters and whitespace for scheme inspection
-  const decoded = decodeCssEscapes(unquoted, false).trim();
+  // Decode CSS escapes iteratively inside the URL string; fail closed if deeply nested escapes do not converge.
+  let decoded = unquoted;
+  let converged = false;
+  for (let pass = 0; pass < MAX_CSS_SANITIZE_PASSES; pass++) {
+    const next = decodeCssEscapes(decoded, false);
+    if (next === decoded) {
+      converged = true;
+      break;
+    }
+    decoded = next;
+  }
+  if (!converged) return false;
+  decoded = decoded.trim();
   if (!decoded) return false;
+  // Disallow angle brackets and lingering backslashes inside CSS url() targets to block </style> smuggling.
+  if (/[<>\\]/.test(decoded)) return false;
   const compact = decoded.replace(/[\u0000-\u0020\u007f]+/g, '');
   if (!compact) return false;
 
@@ -232,13 +343,34 @@ function rewriteCssFunctionCalls(
     const ch = css[i];
     if (quote) {
       if (ch === '\\' && i + 1 < n) {
+        if (css[i + 1] === '\r' && css[i + 2] === '\n') {
+          out += css.slice(i, i + 3);
+          i += 3;
+          continue;
+        }
         out += css.slice(i, i + 2);
         i += 2;
+        continue;
+      }
+      if (ch === '\n' || ch === '\r' || ch === '\f') {
+        quote = null;
+        out += ch;
+        i += 1;
         continue;
       }
       out += ch;
       if (ch === quote) quote = null;
       i += 1;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < n) {
+      if (css[i + 1] === '\r' && css[i + 2] === '\n') {
+        out += css.slice(i, i + 3);
+        i += 3;
+        continue;
+      }
+      out += css.slice(i, i + 2);
+      i += 2;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -261,11 +393,20 @@ function rewriteCssFunctionCalls(
         const c = css[j];
         if (innerQuote) {
           if (c === '\\' && j + 1 < n) {
-            j += 2;
+            j += css[j + 1] === '\r' && css[j + 2] === '\n' ? 3 : 2;
+            continue;
+          }
+          if (c === '\n' || c === '\r' || c === '\f') {
+            innerQuote = null;
+            j += 1;
             continue;
           }
           if (c === innerQuote) innerQuote = null;
           j += 1;
+          continue;
+        }
+        if (c === '\\' && j + 1 < n) {
+          j += css[j + 1] === '\r' && css[j + 2] === '\n' ? 3 : 2;
           continue;
         }
         if (c === '"' || c === "'") {
@@ -310,13 +451,34 @@ function stripAtImportRules(css: string, allowRewrittenLocalImports = false): st
     const ch = css[i];
     if (quote) {
       if (ch === '\\' && i + 1 < n) {
+        if (css[i + 1] === '\r' && css[i + 2] === '\n') {
+          out += css.slice(i, i + 3);
+          i += 3;
+          continue;
+        }
         out += css.slice(i, i + 2);
         i += 2;
+        continue;
+      }
+      if (ch === '\n' || ch === '\r' || ch === '\f') {
+        quote = null;
+        out += ch;
+        i += 1;
         continue;
       }
       out += ch;
       if (ch === quote) quote = null;
       i += 1;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < n) {
+      if (css[i + 1] === '\r' && css[i + 2] === '\n') {
+        out += css.slice(i, i + 3);
+        i += 3;
+        continue;
+      }
+      out += css.slice(i, i + 2);
+      i += 2;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -334,11 +496,20 @@ function stripAtImportRules(css: string, allowRewrittenLocalImports = false): st
           const c = css[j];
           if (q) {
             if (c === '\\' && j + 1 < n) {
-              j += 2;
+              j += css[j + 1] === '\r' && css[j + 2] === '\n' ? 3 : 2;
+              continue;
+            }
+            if (c === '\n' || c === '\r' || c === '\f') {
+              q = null;
+              j += 1;
               continue;
             }
             if (c === q) q = null;
             j += 1;
+            continue;
+          }
+          if (c === '\\' && j + 1 < n) {
+            j += css[j + 1] === '\r' && css[j + 2] === '\n' ? 3 : 2;
             continue;
           }
           if (c === '"' || c === "'") {
@@ -373,35 +544,262 @@ function stripAtImportRules(css: string, allowRewrittenLocalImports = false): st
   return out;
 }
 
+/**
+ * Neutralize `</style` breakout sequences without empty-string deletion (which can concatenate
+ * surrounding tokens like `<<<<</style/style/...`).
+ * - Outside CSS string literals, `</style` is never valid CSS: fail closed and clear the stylesheet.
+ * - Inside CSS string literals, escape `<` as `\3c ` so HTML5 RAWTEXT cannot close `<style>` while
+ *   preserving CSS string semantics and converging in a single pass.
+ */
+function neutralizeStyleCloseTags(css: string): { css: string; cleared: boolean } {
+  if (!STYLE_CLOSE_RE.test(css)) {
+    return { css, cleared: false };
+  }
+  let out = '';
+  let i = 0;
+  const n = css.length;
+  let quote: '"' | "'" | null = null;
+
+  while (i < n) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < n) {
+        if (css[i + 1] === '\r' && css[i + 2] === '\n') {
+          out += css.slice(i, i + 3);
+          i += 3;
+          continue;
+        }
+        // Do not let `\</style` hide `<` from HTML5 RAWTEXT: replace `\<` with `\3c `.
+        if (css[i + 1] === '<' && css[i + 2] === '/') {
+          STYLE_CLOSE_STICKY_RE.lastIndex = i + 1;
+          const m = STYLE_CLOSE_STICKY_RE.exec(css);
+          if (m) {
+            if (/[\r\n\f]/.test(m[0])) {
+              return { css: '', cleared: true };
+            }
+            out += '\\3c ';
+            i += 2;
+            continue;
+          }
+        }
+        out += css.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (ch === '\n' || ch === '\r' || ch === '\f') {
+        quote = null;
+        out += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '<' && css[i + 1] === '/') {
+        STYLE_CLOSE_STICKY_RE.lastIndex = i;
+        const m = STYLE_CLOSE_STICKY_RE.exec(css);
+        if (m) {
+          if (/[\r\n\f]/.test(m[0])) {
+            return { css: '', cleared: true };
+          }
+          out += '\\3c ';
+          i += 1;
+          continue;
+        }
+      }
+      out += ch;
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '\\' && i + 1 < n) {
+      if (css[i + 1] === '\r' && css[i + 2] === '\n') {
+        out += css.slice(i, i + 3);
+        i += 3;
+        continue;
+      }
+      if (css[i + 1] === '<' && css[i + 2] === '/') {
+        STYLE_CLOSE_STICKY_RE.lastIndex = i + 1;
+        if (STYLE_CLOSE_STICKY_RE.test(css)) {
+          return { css: '', cleared: true };
+        }
+      }
+      out += css.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '<' && css[i + 1] === '/') {
+      STYLE_CLOSE_STICKY_RE.lastIndex = i;
+      if (STYLE_CLOSE_STICKY_RE.test(css)) {
+        return { css: '', cleared: true };
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return { css: out, cleared: false };
+}
+
+const LEGACY_ACTIVE_PROP_STICKY_RE = /(?:-moz-binding|-webkit-binding|behavior)\s*:/iy;
+
+/**
+ * Remove legacy active CSS declarations (`behavior:`, `-moz-binding:`, `-webkit-binding:`) ONLY
+ * outside quoted string literals so string content like `content: " behavior:a"` never loses its
+ * closing quote or corrupts quote parity for subsequent `url(...)` rules.
+ */
+function stripLegacyActiveCssDeclarations(css: string): string {
+  let out = '';
+  let i = 0;
+  const n = css.length;
+  let quote: '"' | "'" | null = null;
+
+  while (i < n) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < n) {
+        if (css[i + 1] === '\r' && css[i + 2] === '\n') {
+          out += css.slice(i, i + 3);
+          i += 3;
+          continue;
+        }
+        out += css.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (ch === '\n' || ch === '\r' || ch === '\f') {
+        quote = null;
+        out += ch;
+        i += 1;
+        continue;
+      }
+      out += ch;
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '\\' && i + 1 < n) {
+      if (css[i + 1] === '\r' && css[i + 2] === '\n') {
+        out += css.slice(i, i + 3);
+        i += 3;
+        continue;
+      }
+      out += css.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (i === 0 || /[;\s{}]/.test(css[i - 1])) {
+      LEGACY_ACTIVE_PROP_STICKY_RE.lastIndex = i;
+      const m = LEGACY_ACTIVE_PROP_STICKY_RE.exec(css);
+      if (m) {
+        let j = i + m[0].length;
+        let q: '"' | "'" | null = null;
+        while (j < n) {
+          const c = css[j];
+          if (q) {
+            if (c === '\\' && j + 1 < n) {
+              j += css[j + 1] === '\r' && css[j + 2] === '\n' ? 3 : 2;
+              continue;
+            }
+            if (c === '\n' || c === '\r' || c === '\f') {
+              q = null;
+              j += 1;
+              continue;
+            }
+            if (c === q) q = null;
+            j += 1;
+            continue;
+          }
+          if (c === '\\' && j + 1 < n) {
+            j += css[j + 1] === '\r' && css[j + 2] === '\n' ? 3 : 2;
+            continue;
+          }
+          if (c === '"' || c === "'") {
+            q = c;
+            j += 1;
+            continue;
+          }
+          if (c === ';') {
+            j += 1;
+            break;
+          }
+          if (c === '{' || c === '}') {
+            break;
+          }
+          j += 1;
+        }
+        i = j;
+        continue;
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+function decodeCssEscapesToFixedPoint(input: string): string | null {
+  let cur = input;
+  for (let pass = 0; pass < MAX_CSS_SANITIZE_PASSES; pass++) {
+    const next = decodeCssEscapes(cur, false);
+    if (next === cur) return cur;
+    cur = next;
+  }
+  return null;
+}
+
 function sanitizeCssOnce(rawCss: string, opts?: CssSanitizeOptions): string {
   // 1. Strip comments and decode escapes outside strings so obfuscated constructs cannot evade rules.
   let css = normalizeCssOutsideStrings(rawCss);
 
-  // 2. Neutralize closing </style> breakout attempts (even inside strings)
-  css = css.replace(/<\/\s*style/gi, '');
+  // 2. Neutralize closing </style> breakout attempts without empty-string deletion concatenation.
+  const preNeutralized = neutralizeStyleCloseTags(css);
+  if (preNeutralized.cleared) return '';
+  css = preNeutralized.css;
 
   // 3. Remove all @import rules (optionally preserving already-rewritten local hash CSS imports)
   css = stripAtImportRules(css, Boolean(opts?.allowRewrittenLocalImports));
 
   // 4. Neutralize legacy active CSS features: expression(...), behavior:..., -moz-binding:..., -webkit-binding:...
   css = rewriteCssFunctionCalls(css, EXPRESSION_FN_RE, () => 'none');
-  css = css
-    .replace(/(?:^|[;\s{])(?:-moz-binding|-webkit-binding|behavior)\s*:[^;{}]*(?:;|$)/gi, (m) =>
-      m.startsWith('{') ? '{' : m.startsWith(';') ? ';' : '',
-    );
+  css = stripLegacyActiveCssDeclarations(css);
 
   // 5. Filter all url(...) and src(...) calls through strict URL allowlist
   css = rewriteCssFunctionCalls(css, URL_FN_RE, (fnName, inner) => {
-    const cleanTarget = decodeCssEscapes(inner.trim(), false);
-    if (!isSafeCssUrlTarget(cleanTarget, opts)) {
+    const trimmed = inner.trim();
+    if (!isSafeCssUrlTarget(trimmed, opts)) {
       return 'none';
     }
-    const trimmed = inner.trim();
     const quoted =
       (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
       (trimmed.startsWith("'") && trimmed.endsWith("'"));
     const unwrapped = quoted ? trimmed.slice(1, -1) : trimmed;
-    const normalizedTarget = decodeCssEscapes(unwrapped, false).trim();
+    const decodedTarget = decodeCssEscapesToFixedPoint(unwrapped);
+    if (decodedTarget === null) {
+      return 'none';
+    }
+    const normalizedTarget = decodedTarget.trim();
+    if (!isSafeCssUrlTarget(normalizedTarget, opts) || /[<>\\]/.test(normalizedTarget)) {
+      return 'none';
+    }
     if (!quoted && /^[#a-zA-Z0-9_./+-]+(?:\?[a-zA-Z0-9_=&%.-]+)?$/.test(normalizedTarget)) {
       return `${fnName.toLowerCase()}(${normalizedTarget})`;
     }
@@ -424,69 +822,98 @@ function sanitizeCssOnce(rawCss: string, opts?: CssSanitizeOptions): string {
     return full;
   });
 
-  return css;
+  // 7. Re-check </style> after rule rewrites so removed rules can never expose a closing tag.
+  const postNeutralized = neutralizeStyleCloseTags(css);
+  if (postNeutralized.cleared) return '';
+  return postNeutralized.css;
 }
 
 /**
- * Sanitize a CSS stylesheet or `<style>` block. Runs to fixed point (up to 3 passes) to guarantee
- * idempotence against nested comment/escape reconstruction.
+ * Sanitize a CSS stylesheet or `<style>` block. Runs to fixed point (up to MAX_CSS_SANITIZE_PASSES)
+ * and fails closed to `''` if convergence is not reached or any `</style` sequence remains.
  */
 export function sanitizeStyleSheetCss(rawCss: string, opts?: CssSanitizeOptions): string {
   if (!rawCss) return '';
   let current = String(rawCss);
-  for (let pass = 0; pass < 3; pass++) {
+  let converged = false;
+  for (let pass = 0; pass < MAX_CSS_SANITIZE_PASSES; pass++) {
     const next = sanitizeCssOnce(current, opts);
-    if (next === current) return next;
+    if (next === current) {
+      converged = true;
+      break;
+    }
     current = next;
+  }
+  if (!converged || STYLE_CLOSE_RE.test(current)) {
+    return '';
   }
   return current;
 }
 
 /**
+ * Extract all raw target strings referenced by `url(...)`, `src(...)`, and `image-set(...)` calls
+ * in an already-normalized CSS string.
+ */
+export function extractCssUrlTargets(normalizedCss: string): string[] {
+  const targets: string[] = [];
+  rewriteCssFunctionCalls(normalizedCss, URL_FN_RE, (_fn, inner, full) => {
+    targets.push(inner);
+    return full;
+  });
+  rewriteCssFunctionCalls(normalizedCss, IMAGE_SET_FN_RE, (_fn, inner, full) => {
+    const stringUrls = [...inner.matchAll(/"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'/g)];
+    for (const sm of stringUrls) {
+      const val = sm[1] ?? sm[2] ?? '';
+      const before = inner.slice(0, sm.index ?? 0);
+      if (/\btype\s*\(\s*$/i.test(before)) continue;
+      targets.push(val);
+    }
+    return full;
+  });
+  return targets;
+}
+
+/**
  * Check whether an inline HTML or SVG `style="..."` attribute value contains dangerous CSS
- * constructs (comments/escapes stripped and decoded first) or disallowed `url(...)` targets.
+ * constructs (comments/escapes stripped and decoded to fixed point) or disallowed `url(...)` targets.
  */
 export function isDangerousInlineCssStyle(rawStyle: string, opts?: CssSanitizeOptions): boolean {
   if (!rawStyle) return false;
-  // Normalize iteratively (up to 3 passes) to defeat nested comment/escape constructions
-  let normalized = String(rawStyle);
-  for (let pass = 0; pass < 3; pass++) {
+  const raw = String(rawStyle);
+  if (STYLE_CLOSE_RE.test(raw)) return true;
+
+  // Normalize iteratively to fixed point; fail closed if nested escapes/comments do not converge.
+  let normalized = raw;
+  let converged = false;
+  for (let pass = 0; pass < MAX_CSS_SANITIZE_PASSES; pass++) {
     const next = normalizeCssOutsideStrings(normalized);
-    if (next === normalized) break;
+    if (next === normalized) {
+      converged = true;
+      break;
+    }
     normalized = next;
   }
-  const fullyDecoded = decodeCssEscapes(normalized, false);
-  const compact = fullyDecoded.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+  if (!converged || STYLE_CLOSE_RE.test(normalized)) {
+    return true;
+  }
+
+  const compactOutside = stripCssStringLiterals(normalized)
+    .replace(/[\u0000-\u0020\u007f]+/g, '')
+    .toLowerCase();
 
   if (
-    /(?:javascript|vbscript):|expression\(|-moz-binding|-webkit-binding|behavior:|@import|<\/style|data:(?:text\/html|image\/svg\+xml|application\/xhtml\+xml)/i.test(
-      compact,
+    /(?:javascript|vbscript):|expression\(|-moz-binding|-webkit-binding|behavior:|@import|<\/style|data:(?:text\/html|image\/svg\+xml|application\/xhtml\+xml|text\/javascript|application\/javascript|text\/xml|application\/xml)/i.test(
+      compactOutside,
     )
   ) {
     return true;
   }
 
   // Validate every url(...) / src(...) / image-set(...) reference inside the inline style
-  let unsafeUrl = false;
-  rewriteCssFunctionCalls(normalized, URL_FN_RE, (_fn, inner, full) => {
-    if (!isSafeCssUrlTarget(inner, opts)) {
-      unsafeUrl = true;
+  for (const target of extractCssUrlTargets(normalized)) {
+    if (!isSafeCssUrlTarget(target, opts)) {
+      return true;
     }
-    return full;
-  });
-  if (unsafeUrl) return true;
-
-  rewriteCssFunctionCalls(normalized, IMAGE_SET_FN_RE, (_fn, inner, full) => {
-    const stringUrls = [...inner.matchAll(/"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'/g)];
-    for (const sm of stringUrls) {
-      const val = sm[1] ?? sm[2] ?? '';
-      const before = inner.slice(0, sm.index ?? 0);
-      if (/\btype\s*\(\s*$/i.test(before)) continue;
-      if (!isSafeCssUrlTarget(val, opts)) {
-        unsafeUrl = true;
-      }
-    }
-    return full;
-  });
-  return unsafeUrl;
+  }
+  return false;
 }

@@ -1,6 +1,6 @@
-import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
+import { execFile, spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'child_process';
 import { app } from 'electron';
-import { existsSync, readdirSync, realpathSync } from 'fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -310,14 +310,305 @@ export function buildCliEnv(binPath: string, opts?: BuildCliEnvOptions): NodeJS.
   return env;
 }
 
-function escapeCmdExeArg(arg: string): string {
+const SAFE_CLI_MODEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$/;
+const SAFE_CLI_SESSION_ID_RE = /^[a-zA-Z0-9._:-]{1,256}$/;
+const SAFE_CLI_EFFORT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+/**
+ * Validates a CLI `--model` argument against a strict character whitelist.
+ * Rejects leading dashes (flag injection), quotes, control characters, whitespace,
+ * and shell metacharacters (`&|<>^%!;`, etc.) while allowing standard model slugs
+ * such as `claude-sonnet-4-5`, `o3-mini`, `gemini-2.5-pro`, `provider/model:tag`, and `models/...`.
+ */
+export function assertSafeCliModelName(raw: string | undefined, label = 'CLI model'): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (!SAFE_CLI_MODEL_RE.test(trimmed)) {
+    throw new Error(`Invalid ${label}: ${JSON.stringify(raw)}`);
+  }
+  return trimmed;
+}
+
+/**
+ * Validates a CLI `--resume` / thread session ID against `^[a-zA-Z0-9._:-]+$`
+ * and forbids leading dashes to prevent flag injection.
+ */
+export function assertSafeCliSessionId(raw: string | undefined, label = 'CLI sessionId'): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('-') || !SAFE_CLI_SESSION_ID_RE.test(trimmed)) {
+    throw new Error(`Invalid ${label}: ${JSON.stringify(raw)}`);
+  }
+  return trimmed;
+}
+
+/**
+ * Validates a CLI reasoning effort argument (`low`, `medium`, `high`, `xhigh`, `max`, etc.).
+ */
+export function assertSafeCliEffort(raw: string | undefined, label = 'CLI effort'): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (!SAFE_CLI_EFFORT_RE.test(trimmed)) {
+    throw new Error(`Invalid ${label}: ${JSON.stringify(raw)}`);
+  }
+  return trimmed;
+}
+
+const CMD_EXE_META_RE = /([()!^"<>&|])/g;
+
+/**
+ * Returns true if `bin` resolves to a Windows batch script (`.cmd` or `.bat`)
+ * after stripping trailing dots and whitespace that Win32 path normalization ignores.
+ */
+export function isWindowsBatchFilePath(bin: string): boolean {
+  const normalized = bin.replace(/[.\s]+$/, '');
+  return /\.(cmd|bat)$/i.test(normalized);
+}
+
+/**
+ * Escapes an argument for Windows `cmd.exe /d /s /c` invoking a `.cmd`/`.bat` file.
+ * Applies CRT backslash/quote escaping followed by double-layer `^` escaping for `cmd.exe`
+ * metacharacters (preventing BatBadBut / CVE-2024-27980 quote-state flipping across Pass 1
+ * `cmd.exe /c` and Pass 2 batch `%*` expansion). `%` is escaped once as `^%` after the double
+ * pass so Pass 1 breaks any `%VAR%` lookup (e.g. `%PATH^%`) and strips `^%` -> `%`, while Pass 2
+ * `%*` expansion does not re-expand `%VAR%` and treats `%` literally.
+ */
+export function escapeCmdExeArg(arg: string): string {
   if (/[\r\n\0]/.test(arg)) {
     throw new Error('CLI argument contains disallowed control characters for Windows batch execution');
   }
-  // Standard Windows CRT argv quoting followed by cmd.exe metacharacter caret-escaping.
   let escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1');
   escaped = `"${escaped}"`;
-  return escaped.replace(/([()!^"<>&|%])/g, '^$1');
+  escaped = escaped.replace(CMD_EXE_META_RE, '^$1');
+  escaped = escaped.replace(CMD_EXE_META_RE, '^$1');
+  escaped = escaped.replace(/%/g, '^%');
+  return escaped;
+}
+
+export interface ResolveWindowsBatchShimOptions {
+  env?: NodeJS.ProcessEnv;
+  existsSyncImpl?: (p: string) => boolean;
+  readFileSyncImpl?: (p: string, encoding: BufferEncoding) => string;
+}
+
+export interface WindowsBatchShimResolution {
+  command: string;
+  args: string[];
+}
+
+const MAX_BATCH_SHIM_BYTES = 16_384;
+const ALLOWED_SHIM_SET_VARS = new Set(['dp0', '_prog', 'pathext']);
+const SAFE_NODE_FLAG_RE = /^--?[a-zA-Z0-9._=-]+$/;
+const NODE_SHIM_LINE_RE =
+  /(?:^|[&|]\s*)@?(?:"(%_prog%|node(?:\.exe)?|(?:%dp0%|%~dp0)[\\/]*node\.exe|[^"\r\n]+[\\/]node\.exe)"|(node(?:\.exe)?))\s+((?:--?[a-zA-Z0-9._=-]+\s+)*)"([^"\r\n]+\.(?:[cm]?js))"\s+%\*\s*$/i;
+const EXE_SHIM_LINE_RE =
+  /^@?"([^"\r\n]+\.exe)"(?:\s+((?:--?[a-zA-Z0-9._=-]+\s+)*))?\s*%\*\s*$/i;
+
+function isWindowsStylePath(p: string): boolean {
+  return process.platform === 'win32' || /^[a-zA-Z]:[\\/]/.test(p) || p.includes('\\');
+}
+
+function expandBatchDp0Path(
+  rawPath: string,
+  shimDir: string,
+  useWinPath: boolean,
+): string | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed || /[\r\n\0"]/.test(trimmed)) return null;
+  const pathApi = useWinPath ? path.win32 : path.posix;
+  const dp0Match = /^(?:%dp0%|%~dp0)[\\/]*(.*)$/i.exec(trimmed);
+  let resolved: string;
+  if (dp0Match) {
+    const rel = useWinPath ? dp0Match[1] : dp0Match[1].replace(/\\/g, '/');
+    resolved = rel ? pathApi.resolve(shimDir, rel) : shimDir;
+  } else {
+    resolved = useWinPath ? trimmed : trimmed.replace(/\\/g, '/');
+  }
+  // Reject any remaining unexpanded `%VAR%` batch references.
+  if (resolved.includes('%')) return null;
+  return resolved;
+}
+
+function findWindowsNodeExecutable(
+  shimDir: string,
+  explicitProg: string | undefined,
+  useWinPath: boolean,
+  env: NodeJS.ProcessEnv,
+  existsFn: (p: string) => boolean,
+): string | null {
+  const pathApi = useWinPath ? path.win32 : path.posix;
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (p: string | null | undefined) => {
+    if (!p) return;
+    const key = useWinPath ? p.toLowerCase() : p;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(p);
+  };
+
+  if (
+    explicitProg &&
+    explicitProg.toLowerCase() !== '%_prog%' &&
+    !/^node(?:\.exe)?$/i.test(explicitProg) &&
+    !/^(?:%dp0%|%~dp0)[\\/]*node\.exe$/i.test(explicitProg)
+  ) {
+    const resolvedExplicit = expandBatchDp0Path(explicitProg, shimDir, useWinPath);
+    if (resolvedExplicit && /\.exe$/i.test(resolvedExplicit)) {
+      addCandidate(resolvedExplicit);
+    }
+  }
+
+  // Match npm `cmd-shim` preference: sibling `node.exe` beside the `.cmd` shim first.
+  addCandidate(pathApi.join(shimDir, 'node.exe'));
+
+  const delimiter = useWinPath ? path.win32.delimiter : path.posix.delimiter;
+  const pathDirs = readEnvPathValue(env)
+    .split(delimiter)
+    .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(Boolean);
+  const extraDirs = useWinPath ? getCliExtraDirs('win32', env) : [];
+  for (const dir of [...pathDirs, ...extraDirs]) {
+    addCandidate(pathApi.join(dir, 'node.exe'));
+  }
+
+  if (useWinPath) {
+    if (env.ProgramFiles) addCandidate(path.win32.join(env.ProgramFiles, 'nodejs', 'node.exe'));
+    if (env['ProgramFiles(x86)']) addCandidate(path.win32.join(env['ProgramFiles(x86)'], 'nodejs', 'node.exe'));
+    addCandidate('C:\\Program Files\\nodejs\\node.exe');
+    addCandidate('C:\\Program Files (x86)\\nodejs\\node.exe');
+  }
+
+  for (const cand of candidates) {
+    try {
+      if (existsFn(cand)) return cand;
+    } catch {
+      /* ignore inaccessible path */
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a standard Windows npm/scoop `.cmd`/`.bat` shim to its direct `node.exe` + JS entry
+ * (or target native `.exe`), bypassing `cmd.exe %*` second-pass parsing and the 8,191-char limit.
+ * Returns `null` on any ambiguity, custom `SET`/`CALL` logic, or missing binary so callers
+ * safely fall back to `cmd.exe /d /s /c` with double-layer escaping.
+ */
+export function resolveWindowsBatchShim(
+  bin: string,
+  args: string[],
+  opts?: ResolveWindowsBatchShimOptions,
+): WindowsBatchShimResolution | null {
+  const normalizedBin = bin.replace(/[.\s]+$/, '');
+  if (!/\.(cmd|bat)$/i.test(normalizedBin) || /[\r\n\0"%]/.test(normalizedBin)) {
+    return null;
+  }
+
+  const existsFn = opts?.existsSyncImpl ?? existsSync;
+  const readFn = opts?.readFileSyncImpl ?? ((p: string, enc: BufferEncoding) => readFileSync(p, enc));
+  const env = opts?.env ?? process.env;
+
+  let content: string;
+  try {
+    content = readFn(normalizedBin, 'utf8');
+  } catch {
+    return null;
+  }
+  if (!content || content.length > MAX_BATCH_SHIM_BYTES) return null;
+
+  const lines = content.split(/\r?\n/);
+
+  // Fail closed if the batch file sets custom environment variables or invokes helper batch scripts.
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim().replace(/^@+/, '').trim();
+    if (!trimmed || /^::/.test(trimmed) || /^rem(?:\s|$)/i.test(trimmed)) continue;
+    const setRe = /(?:^|[&|(]\s*)@?SET\s+([^&|)\r\n]+)/gi;
+    for (const setMatch of trimmed.matchAll(setRe)) {
+      const rest = setMatch[1].trim();
+      if (/^\/[ap]\b/i.test(rest)) return null;
+      const varMatch = /^"?([a-zA-Z_][a-zA-Z0-9_]*)=/.exec(rest);
+      if (!varMatch || !ALLOWED_SHIM_SET_VARS.has(varMatch[1].toLowerCase())) {
+        return null;
+      }
+    }
+    const callRe = /(?:^|[&|(]\s*)@?CALL\s+(\S+)/gi;
+    for (const callMatch of trimmed.matchAll(callRe)) {
+      if (callMatch[1].toLowerCase() !== ':find_dp0') {
+        return null;
+      }
+    }
+  }
+
+  const useWinPath = isWindowsStylePath(normalizedBin);
+  const pathApi = useWinPath ? path.win32 : path.posix;
+  const shimDir = pathApi.dirname(normalizedBin);
+
+  // 1. Standard npm / scoop Node.js `.cmd` shims (`"%_prog%" "%dp0%\node_modules\...\cli.js" %*`)
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || !trimmed.includes('%*')) continue;
+    const match = NODE_SHIM_LINE_RE.exec(trimmed);
+    if (!match) continue;
+
+    const progToken = match[1] || match[2];
+    const rawFlags = (match[3] || '').trim();
+    const rawEntry = match[4];
+
+    const extraNodeFlags = rawFlags ? rawFlags.split(/\s+/).filter(Boolean) : [];
+    if (extraNodeFlags.some((flag) => !SAFE_NODE_FLAG_RE.test(flag))) {
+      return null;
+    }
+
+    const resolvedEntry = expandBatchDp0Path(rawEntry, shimDir, useWinPath);
+    if (!resolvedEntry || isWindowsBatchFilePath(resolvedEntry)) continue;
+    try {
+      if (!existsFn(resolvedEntry)) continue;
+    } catch {
+      continue;
+    }
+
+    const nodeExe = findWindowsNodeExecutable(shimDir, progToken, useWinPath, env, existsFn);
+    if (!nodeExe || isWindowsBatchFilePath(nodeExe)) continue;
+
+    return {
+      command: nodeExe,
+      args: [...extraNodeFlags, resolvedEntry, ...args],
+    };
+  }
+
+  // 2. Simple Scoop native `.exe` forwarding shims (`@"C:\...\tool.exe" %*`)
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || !trimmed.includes('%*')) continue;
+    const match = EXE_SHIM_LINE_RE.exec(trimmed);
+    if (!match) continue;
+
+    const rawExe = match[1];
+    const rawFlags = (match[2] || '').trim();
+    const prefixFlags = rawFlags ? rawFlags.split(/\s+/).filter(Boolean) : [];
+    if (prefixFlags.some((flag) => !SAFE_NODE_FLAG_RE.test(flag))) {
+      return null;
+    }
+
+    const resolvedExe = expandBatchDp0Path(rawExe, shimDir, useWinPath);
+    if (!resolvedExe || isWindowsBatchFilePath(resolvedExe)) continue;
+    try {
+      if (!existsFn(resolvedExe)) continue;
+    } catch {
+      continue;
+    }
+
+    return {
+      command: resolvedExe,
+      args: [...prefixFlags, ...args],
+    };
+  }
+
+  return null;
 }
 
 export interface ResolvedSpawnCommand {
@@ -327,30 +618,59 @@ export interface ResolvedSpawnCommand {
   windowsHide: boolean;
 }
 
+export interface ResolveCliSpawnOptions extends ResolveWindowsBatchShimOptions {
+  platform?: NodeJS.Platform;
+  comSpec?: string;
+  /** Set to `false` to skip direct shim resolution and force the `cmd.exe` fallback path. */
+  resolveBatchShim?: boolean;
+}
+
 /**
  * Resolves safe spawn arguments for cross-platform CLI execution.
  * On Windows, Node 20.12+/22+ refuses direct spawning of `.cmd`/`.bat` npm shims without a shell (EINVAL).
- * Instead of enabling `shell: true`, this wraps only `.cmd`/`.bat` executables in `cmd.exe /d /s /c`
- * with strict metacharacter escaping and control-character rejection.
+ * This first strips Windows-ignored trailing dots/spaces to detect batch scripts, attempts direct
+ * resolution of standard npm/scoop `.cmd` shims to `node.exe` + JS entrypoint (or native `.exe`)
+ * without any shell, and otherwise wraps `.cmd`/`.bat` in `cmd.exe /d /s /c` with double-layer `^`
+ * metacharacter escaping and control-character rejection.
  */
 export function resolveCliSpawnCommand(
   bin: string,
   args: string[],
-  opts?: { platform?: NodeJS.Platform; comSpec?: string },
+  opts?: ResolveCliSpawnOptions,
 ): ResolvedSpawnCommand {
   const platform = opts?.platform ?? process.platform;
   if (platform !== 'win32') {
     return { command: bin, args, windowsVerbatimArguments: false, windowsHide: false };
   }
-  if (!/\.(cmd|bat)$/i.test(bin)) {
+  if (!isWindowsBatchFilePath(bin)) {
     return { command: bin, args, windowsVerbatimArguments: false, windowsHide: true };
   }
   if (/[\r\n\0"%]/.test(bin)) {
     throw new Error('CLI binary path contains disallowed characters for Windows batch execution');
   }
+
+  const normalizedBin = bin.replace(/[.\s]+$/, '');
+  if (opts?.resolveBatchShim !== false) {
+    const direct = resolveWindowsBatchShim(normalizedBin, args, {
+      env: opts?.env,
+      existsSyncImpl: opts?.existsSyncImpl,
+      readFileSyncImpl: opts?.readFileSyncImpl,
+    });
+    if (direct && !isWindowsBatchFilePath(direct.command)) {
+      return {
+        command: direct.command,
+        args: direct.args,
+        windowsVerbatimArguments: false,
+        windowsHide: true,
+      };
+    }
+  }
+
   const escapedArgs = args.map(escapeCmdExeArg);
-  const cmdLine = `"${bin}"${escapedArgs.length > 0 ? ` ${escapedArgs.join(' ')}` : ''}`;
-  const comSpec = (opts?.comSpec || process.env.ComSpec || process.env.COMSPEC || 'cmd.exe').trim() || 'cmd.exe';
+  const cmdLine = `"${normalizedBin}"${escapedArgs.length > 0 ? ` ${escapedArgs.join(' ')}` : ''}`;
+  const comSpec =
+    (opts?.comSpec || opts?.env?.ComSpec || opts?.env?.COMSPEC || process.env.ComSpec || process.env.COMSPEC || 'cmd.exe').trim() ||
+    'cmd.exe';
   return {
     command: comSpec,
     args: ['/d', '/s', '/c', `"${cmdLine}"`],
@@ -366,11 +686,15 @@ export interface SpawnCliProcessOptions {
   detached?: boolean;
   platform?: NodeJS.Platform;
   spawnImpl?: typeof spawn;
+  resolveBatchShim?: boolean;
+  existsSyncImpl?: (p: string) => boolean;
+  readFileSyncImpl?: (p: string, encoding: BufferEncoding) => string;
 }
 
 /**
  * Unified cross-platform CLI spawner used across `codex-cli`, `claude-cli`, `agy-cli`, and `execCliSimple`.
- * Safely wraps `.cmd`/`.bat` npm shims via `resolveCliSpawnCommand` on Windows (`windowsHide: true`,
+ * Directly resolves standard npm/scoop `.cmd` shims to `node.exe` when possible, and safely wraps
+ * remaining `.cmd`/`.bat` scripts via `resolveCliSpawnCommand` on Windows (`windowsHide: true`,
  * `windowsVerbatimArguments: true`, `detached: false`) while preserving POSIX detached process groups.
  */
 export function spawnCliProcess(
@@ -383,6 +707,10 @@ export function spawnCliProcess(
   const spec = resolveCliSpawnCommand(bin, args, {
     platform,
     comSpec: resolvedEnv.ComSpec || resolvedEnv.COMSPEC,
+    env: resolvedEnv,
+    resolveBatchShim: options.resolveBatchShim,
+    existsSyncImpl: options.existsSyncImpl,
+    readFileSyncImpl: options.readFileSyncImpl,
   });
   const spawnFn = options.spawnImpl ?? spawn;
   return spawnFn(spec.command, spec.args, {
@@ -468,24 +796,66 @@ function clearGroupWatcher(pid: number): void {
   }
 }
 
-export function reapActiveCliProcesses(): void {
-  for (const pid of [...activeCliPids]) {
-    clearGroupWatcher(pid);
-    if (process.platform !== 'win32') {
+export interface TerminateChildProcessOptions {
+  platform?: NodeJS.Platform;
+  execFileImpl?: typeof execFile;
+}
+
+export interface ReapActiveCliProcessesOptions {
+  platform?: NodeJS.Platform;
+  spawnSyncImpl?: typeof spawnSync;
+  killPidImpl?: (pid: number, signal: NodeJS.Signals) => void;
+  pids?: Iterable<number>;
+}
+
+const WINDOWS_TASKKILL_EXIT_TIMEOUT_MS = 2_000;
+
+export function reapActiveCliProcesses(opts?: ReapActiveCliProcessesOptions): void {
+  const resolvedOpts = opts && typeof opts === 'object' ? opts : undefined;
+  const platform = resolvedOpts?.platform ?? process.platform;
+  const useInternalSet = !resolvedOpts?.pids;
+  const targetPids = resolvedOpts?.pids ? [...resolvedOpts.pids] : [...activeCliPids];
+  const killPid = resolvedOpts?.killPidImpl ?? ((pid: number, sig: NodeJS.Signals) => process.kill(pid, sig));
+
+  for (const pid of targetPids) {
+    if (useInternalSet) clearGroupWatcher(pid);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    if (platform === 'win32') {
+      let treeKilled = false;
       try {
-        process.kill(-pid, 'SIGKILL');
-        continue;
+        const spawnSyncFn = resolvedOpts?.spawnSyncImpl ?? spawnSync;
+        const res = spawnSyncFn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+          windowsHide: true,
+          timeout: WINDOWS_TASKKILL_EXIT_TIMEOUT_MS,
+        });
+        treeKilled = !res?.error && res?.status === 0;
       } catch {
-        // Process may not be a group leader; fall back to direct PID kill.
+        treeKilled = false;
       }
+      if (!treeKilled) {
+        try {
+          killPid(pid, 'SIGKILL');
+        } catch {
+          /* already exited */
+        }
+      }
+      continue;
     }
     try {
-      process.kill(pid, 'SIGKILL');
+      killPid(-pid, 'SIGKILL');
+      continue;
+    } catch {
+      // Process may not be a group leader; fall back to direct PID kill.
+    }
+    try {
+      killPid(pid, 'SIGKILL');
     } catch {
       /* already exited */
     }
   }
-  activeCliPids.clear();
+  if (useInternalSet) {
+    activeCliPids.clear();
+  }
 }
 
 export function trackActiveCliProcess(child: ChildProcess): void {
@@ -493,7 +863,9 @@ export function trackActiveCliProcess(child: ChildProcess): void {
   if (!pid || pid <= 0) return;
   if (!cliExitReaperInstalled) {
     cliExitReaperInstalled = true;
-    process.on('exit', reapActiveCliProcesses);
+    process.on('exit', () => {
+      reapActiveCliProcesses();
+    });
   }
   activeCliPids.add(pid);
 
@@ -527,17 +899,71 @@ export function trackActiveCliProcess(child: ChildProcess): void {
   });
 }
 
-export function terminateChildProcess(child: ChildProcess, graceMs = 1000): void {
+export function terminateChildProcess(
+  child: ChildProcess,
+  graceMs = 1000,
+  opts?: TerminateChildProcessOptions,
+): void {
   if (terminatingChildren.has(child)) return;
+  const platform = opts?.platform ?? process.platform;
   const pid = child.pid;
   const leaderExited = child.exitCode !== null || child.signalCode !== null;
-  const groupStillAlive = pid ? isProcessGroupAlive(pid) : false;
+  const groupStillAlive = platform !== 'win32' && pid ? isProcessGroupAlive(pid) : false;
   if (leaderExited && !groupStillAlive) return;
 
   terminatingChildren.add(child);
 
+  if (platform === 'win32') {
+    const fallbackKill = () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill();
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+
+    if (pid && pid > 0) {
+      const execFileFn = opts?.execFileImpl ?? execFile;
+      try {
+        execFileFn(
+          'taskkill',
+          ['/PID', String(pid), '/T', '/F'],
+          { windowsHide: true },
+          (err) => {
+            if (err) {
+              fallbackKill();
+            }
+            if (child.exitCode !== null || child.signalCode !== null) {
+              activeCliPids.delete(pid);
+            }
+          },
+        );
+      } catch {
+        fallbackKill();
+      }
+
+      const fallbackTimer = setTimeout(() => {
+        fallbackKill();
+        if (child.exitCode !== null || child.signalCode !== null) {
+          activeCliPids.delete(pid);
+        }
+      }, Math.max(50, graceMs));
+      fallbackTimer.unref?.();
+
+      child.once('exit', () => {
+        clearTimeout(fallbackTimer);
+        activeCliPids.delete(pid);
+      });
+    } else {
+      fallbackKill();
+    }
+    return;
+  }
+
   const killGroup = (sig: NodeJS.Signals) => {
-    if (process.platform !== 'win32' && pid && pid > 0) {
+    if (pid && pid > 0) {
       try {
         process.kill(-pid, sig);
         return;

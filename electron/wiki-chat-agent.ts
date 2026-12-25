@@ -4,7 +4,7 @@ import { runAgyAcpTurn } from './agy-cli';
 import { BRIEF_EXTENSIONS, readBriefFile } from './brief-reader';
 import { runClaudeExecTurn } from './claude-cli';
 import { runCodexExecTurn, startStudioMcpServer } from './codex-cli';
-import { generateJson, Part } from './llm';
+import type { Part } from './llm';
 import {
   AgentMessage,
   AgentTokenUsage,
@@ -59,7 +59,7 @@ import {
   WIKI_PAGE_SPECS,
   type WikiRecallBundle,
 } from './wiki-store';
-import type { WikiLlmCaller } from './wiki-compiler';
+import { canRunWikiCompilerLlm, runWikiCompilerJson, type WikiLlmCaller } from './wiki-compiler';
 
 export type WikiChatTurnRunner = (
   systemPrompt: string,
@@ -151,12 +151,17 @@ function escapeTagAttr(val: string): string {
   return val.replace(/["<>]/g, '_');
 }
 
-function wrapUntrustedDocument(attrs: Record<string, string>, content: string): string {
+function escapeUntrustedDocumentBody(content: string): string {
+  return content.replace(/<\/(\s*untrusted_document)/gi, '<\\/$1');
+}
+
+export function wrapUntrustedDocument(attrs: Record<string, string>, content: string): string {
   const attrText = Object.entries(attrs)
     .filter(([, v]) => Boolean(v))
     .map(([k, v]) => `${k}="${escapeTagAttr(v)}"`)
     .join(' ');
-  return `<untrusted_document${attrText ? ` ${attrText}` : ''}>\n${content}\n</untrusted_document>`;
+  const safeContent = escapeUntrustedDocumentBody(content);
+  return `<untrusted_document${attrText ? ` ${attrText}` : ''}>\n${safeContent}\n</untrusted_document>`;
 }
 
 function sliceTextAtNewlineBoundary(text: string, offset: number, maxChars: number): string {
@@ -323,6 +328,7 @@ interface ResolvedBuiltinRuntime {
   apiKey?: string;
   keySource: KeySource;
   hasExplicitProfile: boolean;
+  vision: boolean;
   thinkingEffort: LlmThinkingEffort;
   modelLabel: string;
 }
@@ -359,15 +365,19 @@ export function resolveWikiModelRuntime(selection?: WikiChatModelSelection): Res
         apiKey: profileAuth.key,
         keySource: profileAuth.keySource,
         hasExplicitProfile: true,
+        vision: profileAuth.profile.vision !== false,
         thinkingEffort,
         modelLabel: model,
       };
     }
+    const isDanglingProfile = Boolean(selection?.profileId);
     const provider = activeLlmProvider();
     const cfg = llmSettings();
-    const model = (selection?.model || activeCardModel()).trim();
+    // If `selection.profileId` points to a deleted/missing profile, fall back cleanly to the active
+    // provider's default model/effort instead of sending a stale cross-provider model name.
+    const model = (isDanglingProfile ? activeCardModel() : selection?.model || activeCardModel()).trim();
     const thinkingEffort =
-      selection?.thinkingEffort !== undefined
+      !isDanglingProfile && selection?.thinkingEffort !== undefined
         ? clampApiThinkingEffort(selection.thinkingEffort)
         : (cfg.thinkingEffort ?? '');
     return {
@@ -377,6 +387,7 @@ export function resolveWikiModelRuntime(selection?: WikiChatModelSelection): Res
       ...(provider === 'openai' ? { baseUrl: cfg.baseUrl } : {}),
       keySource: settingsView().apiKeySource,
       hasExplicitProfile: false,
+      vision: provider === 'gemini' ? true : cfg.vision,
       thinkingEffort,
       modelLabel: model,
     };
@@ -756,6 +767,15 @@ export function parseAndValidateWikiCitations(
           ...(snippet ? { snippet } : {}),
         });
       } else if (prefix === '真题') {
+        if (id === 'qa-bank') {
+          const bankSnippet = hitSnippetByKey?.get('qa:qa-bank');
+          pushUnique({
+            kind: 'qa',
+            label: '答辩真题库',
+            ...(bankSnippet ? { snippet: bankSnippet } : {}),
+          });
+          continue;
+        }
         const qa = qaById.get(id);
         if (!qa) continue;
         pushUnique({
@@ -778,8 +798,28 @@ export function parseAndValidateWikiCitations(
   }
 
   // If the model didn't emit inline citation tokens, fall back to the top retrieved hits so sources remain traceable.
+  // Prioritize genuine BM25-scored matches (`score > 0`) over unconditional background hits like `stance-and-redlines`.
   if (citations.length === 0 && retrievalHits.length > 0) {
-    for (const hit of retrievalHits.slice(0, 5)) {
+    const prioritizedHits = retrievalHits
+      .map((hit, idx) => {
+        const score = typeof hit.score === 'number' && Number.isFinite(hit.score) && hit.score > 0 ? hit.score : 0;
+        const isUnconditionalStance = hit.kind === 'page' && hit.id === 'stance-and-redlines' && score === 0;
+        return { hit, idx, score, isUnconditionalStance };
+      })
+      .sort((a, b) => {
+        const aScored = a.score > 0 ? 1 : 0;
+        const bScored = b.score > 0 ? 1 : 0;
+        if (aScored !== bScored) return bScored - aScored;
+        if (a.score !== b.score) return b.score - a.score;
+        if (a.isUnconditionalStance !== b.isUnconditionalStance) {
+          return a.isUnconditionalStance ? 1 : -1;
+        }
+        return a.idx - b.idx;
+      })
+      .map((entry) => entry.hit);
+
+    for (const hit of prioritizedHits) {
+      if (citations.length >= 5) break;
       if (hit.kind === 'page' && VALID_SLUGS.has(hit.id as WikiPageSlug)) {
         pushUnique({
           kind: 'page',
@@ -794,13 +834,21 @@ export function parseAndValidateWikiCitations(
           label: hit.label,
           ...(hit.snippet ? { snippet: hit.snippet } : {}),
         });
-      } else if (hit.kind === 'qa' && qaById.has(hit.id)) {
-        pushUnique({
-          kind: 'qa',
-          qaId: hit.id,
-          label: hit.label.length > 26 ? `${hit.label.slice(0, 26)}…` : hit.label,
-          ...(hit.snippet ? { snippet: hit.snippet } : {}),
-        });
+      } else if (hit.kind === 'qa') {
+        if (qaById.has(hit.id)) {
+          pushUnique({
+            kind: 'qa',
+            qaId: hit.id,
+            label: hit.label.length > 26 ? `${hit.label.slice(0, 26)}…` : hit.label,
+            ...(hit.snippet ? { snippet: hit.snippet } : {}),
+          });
+        } else if (hit.id === 'qa-bank') {
+          pushUnique({
+            kind: 'qa',
+            label: hit.label || '答辩真题库',
+            ...(hit.snippet ? { snippet: hit.snippet } : {}),
+          });
+        }
       } else if (hit.kind === 'conflict' && conflictById.has(hit.id)) {
         pushUnique({
           kind: 'conflict',
@@ -1098,16 +1146,29 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
 
   const mergeRetrievalHits = (incoming: WikiRetrievalHit[]) => {
     if (incoming.length === 0) return;
-    const existingKeys = new Set(retrievalHits.map((h) => `${h.kind}:${h.id}`));
-    const added: WikiRetrievalHit[] = [];
+    const next = [...retrievalHits];
+    const indexByKey = new Map(next.map((h, idx) => [`${h.kind}:${h.id}`, idx]));
+    let changed = false;
     for (const h of incoming) {
       const k = `${h.kind}:${h.id}`;
-      if (existingKeys.has(k)) continue;
-      existingKeys.add(k);
-      added.push(h);
+      const existingIdx = indexByKey.get(k);
+      if (existingIdx === undefined) {
+        indexByKey.set(k, next.length);
+        next.push(h);
+        changed = true;
+      } else {
+        const prev = next[existingIdx];
+        const nextScore = typeof h.score === 'number' && Number.isFinite(h.score) && h.score > 0 ? h.score : undefined;
+        const prevScore =
+          typeof prev.score === 'number' && Number.isFinite(prev.score) && prev.score > 0 ? prev.score : undefined;
+        if (nextScore !== undefined && (prevScore === undefined || nextScore > prevScore)) {
+          next[existingIdx] = { ...prev, ...h, score: nextScore };
+          changed = true;
+        }
+      }
     }
-    if (added.length > 0) {
-      retrievalHits = [...retrievalHits, ...added];
+    if (changed) {
+      retrievalHits = next;
       retrievalVersion += 1;
     }
   };
@@ -1267,6 +1328,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
       const requestedOffset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
       let fullText = '';
       let maxChars = isAgyCli ? AGY_WIKI_TOOL_MAX_CHARS : DEFAULT_WIKI_PAGE_MAX_CHARS;
+      let rawSourceMeta: { id: string; name: string } | null = null;
       if (isPageTool) {
         if (argSlug === 'index') {
           if (!useWiki && !useQa) {
@@ -1278,6 +1340,14 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
             throw new Error('当前对话已关闭「答辩真题」检索范围，无法读取答辩真题库');
           }
           fullText = renderQaBankMarkdown(wiki.name, wiki.qaItems);
+          mergeRetrievalHits([
+            {
+              kind: 'qa',
+              id: 'qa-bank',
+              label: '答辩真题库',
+              snippet: wiki.qaItems.length > 0 ? `共 ${wiki.qaItems.length} 条答辩真题` : '暂无沉淀真题',
+            },
+          ]);
         } else {
           if (!useWiki) {
             throw new Error('当前对话已关闭「知识脉络」检索范围，无法读取结构化知识页');
@@ -1298,6 +1368,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
         if (!src) {
           throw new Error(`未找到原始资料 ${argSourceId}`);
         }
+        rawSourceMeta = { id: src.id, name: src.name };
         const rawText = (await readWikiRawFile(wiki.id, src.relPath).catch(() => '')).trim();
         const queryThreshold = isAgyCli ? AGY_WIKI_TOOL_MAX_CHARS : 4_000;
         if (!rawText) {
@@ -1314,12 +1385,19 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
         ]);
       }
       const offset = Math.min(fullText.length, requestedOffset);
-      const content = sliceTextAtNewlineBoundary(fullText, offset, maxChars);
+      const untrustedAttrs = rawSourceMeta
+        ? { sourceId: rawSourceMeta.id, name: rawSourceMeta.name, kind: 'raw_source' }
+        : null;
+      const wrapperOverhead = untrustedAttrs ? wrapUntrustedDocument(untrustedAttrs, '').length : 0;
+      const sliceMaxChars = untrustedAttrs ? Math.max(256, maxChars - wrapperOverhead) : maxChars;
+      const rawSlice = sliceTextAtNewlineBoundary(fullText, offset, sliceMaxChars);
       const totalChars = fullText.length;
-      const hasMore = offset + content.length < totalChars;
-      const nextOffset = hasMore ? offset + content.length : null;
+      const returnedChars = rawSlice.length;
+      const hasMore = offset + returnedChars < totalChars;
+      const nextOffset = hasMore ? offset + returnedChars : null;
+      const content = untrustedAttrs ? wrapUntrustedDocument(untrustedAttrs, rawSlice) : rawSlice;
       if (hasMore || offset > 0) {
-        const rangeLabel = `${content.length}/${totalChars} 字`;
+        const rangeLabel = `${returnedChars}/${totalChars} 字`;
         toolStep.detail = toolStep.detail ? `${toolStep.detail}（${rangeLabel}）` : rangeLabel;
       }
       toolStep.status = 'done';
@@ -1332,7 +1410,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
           ok: true,
           content,
           offset,
-          returnedChars: content.length,
+          returnedChars,
           totalChars,
           hasMore,
           nextOffset,
@@ -1430,7 +1508,8 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
             model: runtime.model,
             ...(runtime.baseUrl ? { baseUrl: runtime.baseUrl } : {}),
             ...(runtime.hasExplicitProfile || runtime.apiKey !== undefined ? { apiKey: runtime.apiKey ?? '' } : {}),
-            ...(runtime.thinkingEffort ? { thinkingEffort: runtime.thinkingEffort } : {}),
+            vision: runtime.vision,
+            thinkingEffort: runtime.thinkingEffort,
             ...(effectiveWebSearch ? { webSearch: true } : {}),
             cacheKey: `wiki:${wiki.id}:${sessionId}`,
             signal,
@@ -1634,9 +1713,11 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
         };
 
         let res: WikiCliTurnExecutionResult;
+        let resumedSuccessfully = false;
         if (canResume && cliSession) {
           try {
             res = await runCli(cliSession.sessionId);
+            resumedSuccessfully = true;
           } catch (resumeErr) {
             if (!signal?.aborted && !isAbortError(resumeErr) && !text.trim() && isStaleCliSessionError(resumeErr)) {
               // Stale or pruned local CLI session — transparently re-hydrate into a fresh session.
@@ -1656,7 +1737,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
         if (res.text && !text) setFullText(res.text);
         if (res.usage && !usage) usage = mergeUsage(usage, res.usage);
 
-        const resolvedCliSessionId = res.sessionId?.trim() || (canResume ? cliSession?.sessionId : undefined);
+        const resolvedCliSessionId = res.sessionId?.trim() || (resumedSuccessfully ? cliSession?.sessionId : undefined);
         if (resolvedCliSessionId) {
           onCliSessionChange?.({
             engine: runtime.engine,
@@ -1769,13 +1850,13 @@ export async function extractQaDraftFromAnswer(
       ...(message.suggestedQa.note ? { note: message.suggestedQa.note } : {}),
     };
   } else {
-    const canCallLlm = Boolean(llmCaller || settingsView().apiKeySource !== 'none');
+    const canCallLlm = canRunWikiCompilerLlm(llmCaller);
     if (canCallLlm) {
       try {
         const caller: WikiLlmCaller =
           llmCaller ??
-          (<T>(sys: string, parts: Part[], schema: object) =>
-            generateJson<T>(activeCardModel(), sys, parts, schema));
+          (<T>(sys: string, parts: Part[], schema: object, opts?: { signal?: AbortSignal }) =>
+            runWikiCompilerJson<T>(sys, parts, schema, opts));
         const cleanAnswer = message.text.replace(/\[(脉络|资料|真题|冲突):[^\]]+\]/g, '').slice(0, 4000);
         const out = await caller<QaExtractLlmOutput>(
           QA_EXTRACT_SYSTEM_PROMPT,

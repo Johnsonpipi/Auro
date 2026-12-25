@@ -255,6 +255,7 @@ export class Pacer extends EventEmitter {
     this.phase = 'done';
     this.hint = this.standing = null;
     clearInterval(this.timer);
+    this.timer = undefined;
     if (keep) this.save().catch((err) => console.error('[pace] save failed', err));
   }
 

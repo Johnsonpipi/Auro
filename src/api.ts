@@ -173,6 +173,7 @@ interface Api {
   onMeetingState(callback: (state: MeetingState) => void): () => void;
   onMeetingLevel(callback: (level: number) => void): () => void;
   getMeetingState(): Promise<MeetingState>;
+  getMeeting(id: string): Promise<MeetingSession | null>;
   openMeeting(id: string | null): Promise<MeetingSession | null>;
   startMeetingRecording(opts: { mode: 'online' | 'offline'; projectId?: string | null; title?: string }): Promise<MeetingSession | null>;
   stopMeetingRecording(): Promise<MeetingSession | null>;
@@ -358,7 +359,16 @@ interface Api {
     customInstruction?: string,
   ): Promise<boolean>;
   studioRebalanceScripts(talkSec: number, rewriteStaleScripts?: boolean): Promise<void>;
-  studioGenerateDeckScripts(opts?: StudioGenerateScriptsOptions): Promise<StudioGenerateScriptsResult>;
+  studioGenerateDeckScripts(
+    opts?: StudioGenerateScriptsOptions,
+  ): Promise<
+    StudioGenerateScriptsResult & {
+      aborted?: boolean;
+      failed?: boolean;
+      error?: string;
+      projectId?: string;
+    }
+  >;
   studioRailMutate(
     sections: string[],
     op?: { op?: string; index?: number; from?: number; to?: number },
@@ -421,8 +431,8 @@ interface Api {
   studioExportPdf(): Promise<void>;
   studioExportPptx(): Promise<void>;
   studioExportHtml(): Promise<void>;
-  studioPreviewSync(): Promise<StudioSyncPreview>;
-  studioSyncToPrep(keepEditedCards?: boolean): Promise<string | null>;
+  studioPreviewSync(expectedProjectId?: string): Promise<StudioSyncPreview>;
+  studioSyncToPrep(keepEditedCards?: boolean, expectedProjectId?: string): Promise<string | null>;
   studioSetWiki(wikiId: string | null): Promise<void>;
   studioAssignProjectWiki(studioId: string, wikiId: string | null): Promise<boolean>;
   studioStartPreviewShow(fromSlide?: number): Promise<void>;

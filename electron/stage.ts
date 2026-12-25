@@ -85,6 +85,14 @@ export class StagePlayer extends EventEmitter {
     return true;
   }
 
+  closeIfStudio(): boolean {
+    const matchesPending = [...this.pendingOpens].some((p) => Boolean(p.studioId));
+    const matchesCurrent = Boolean(this.current?.studioId);
+    if (!matchesCurrent && !matchesPending) return false;
+    this.close();
+    return true;
+  }
+
   pptState(): PptState {
     if (!this.active || !this.current) return { kind: 'none' };
     return {
@@ -514,17 +522,22 @@ export class StagePlayer extends EventEmitter {
   }
 
   private async pickTargetDisplay() {
-    const mirrored = await isAnyDisplayMirrored().catch(() => false);
     const all = screen.getAllDisplays();
-    const internal = findInternalDisplay();
-    if (all.length > 1 && !mirrored) {
-      return all.find((d) => d.id !== internal.id) ?? internal;
+    if (all.length > 1) {
+      const mirrored = await isAnyDisplayMirrored().catch(() => false);
+      if (!mirrored) {
+        const latestAll = screen.getAllDisplays();
+        const latestInternal = findInternalDisplay();
+        if (latestAll.length > 1) {
+          return latestAll.find((d) => d.id !== latestInternal.id) ?? latestInternal;
+        }
+      }
     }
     const ref = this.opts.getReferenceWindow?.();
     if (ref && !ref.isDestroyed()) {
       return screen.getDisplayMatching(ref.getBounds());
     }
-    return internal;
+    return findInternalDisplay();
   }
 
   private pushToRenderer() {

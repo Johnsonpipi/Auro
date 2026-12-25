@@ -6,6 +6,7 @@ import { clock, plannedTotal, scriptLength, scriptStale, scriptTarget, spoken, S
 import { formatShortcutHint } from '../../electron/shortcuts';
 import type { Deck, DeckPrepareOptions, DeckSlide, ShortcutBindings, SlidePlan } from '../../electron/types';
 import { api } from '../api';
+import { formatShortcutLabel } from '../shared/platform';
 
 // Writing scripts to the time: the speaking rate, whether a run is going, and how to start one (it checks for a key first).
 export interface ScriptOps {
@@ -142,7 +143,7 @@ export function LengthDialog({ ask, rate, onClose }: { ask: LengthAsk | null; ra
 export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts: ScriptOps; shortcuts?: ShortcutBindings }) {
   const { message } = App.useApp();
   const t = deck.timing;
-  const kToggle = formatShortcutHint(shortcuts, 'pace.toggle');
+  const kToggle = formatShortcutLabel(formatShortcutHint(shortcuts, 'pace.toggle'));
   const [open, setOpen] = useState(false);
   const [talk, setTalk] = useState<number | null>(15);
   const [qa, setQa] = useState<number | null>(0);

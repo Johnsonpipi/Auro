@@ -4,6 +4,7 @@ import { formatShortcutHint } from '../../electron/shortcuts';
 import type { CardMode, HudAppearance, HudStyle, PaceHud, ShortcutBindings } from '../../electron/types';
 import { MODE_LABELS } from './CardView';
 import { RiErrorWarningLine, RiLoader4Line, RiTimerLine } from './icons';
+import { formatShortcutLabel } from './platform';
 import './hud-panel.css';
 
 export const HUD_STYLES: { value: HudStyle; label: string; hint: string }[] = [
@@ -41,10 +42,10 @@ export function HudPanel({ look, page, mode, stealth, unlocked, paused, external
   const chrome = look.style !== 'caption' || !stealth || unlocked || paused || !!externalScreen || timeCalls;
   const plan = pace && page && pace.hud.segment === 'talk' && pace.hud.phase !== 'ready' ? Math.min(1, pace.hud.plannedPos / Math.max(1, page.total)) : null;
   const className = ['hud-panel', `hud-panel--${look.style}`, unlocked && 'hud-panel--unlocked', !stealth && 'hud-panel--exposed'].filter(Boolean).join(' ');
-  const kGuidance = formatShortcutHint(shortcuts, 'hud.modeGuidance');
-  const kVerbatim = formatShortcutHint(shortcuts, 'hud.modeVerbatim');
-  const kRecord = formatShortcutHint(shortcuts, 'qa.toggle');
-  const kDrag = formatShortcutHint(shortcuts, 'hud.dragToggle');
+  const kGuidance = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.modeGuidance'));
+  const kVerbatim = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.modeVerbatim'));
+  const kRecord = formatShortcutLabel(formatShortcutHint(shortcuts, 'qa.toggle'));
+  const kDrag = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.dragToggle'));
   const modesTitle = [
     [kGuidance, kVerbatim].filter(Boolean).length ? `${[kGuidance, kVerbatim].filter(Boolean).join(' / ')} 切换` : '',
     kRecord ? `${kRecord} 会议录音` : '',
@@ -100,7 +101,7 @@ function PaceClock({ pace, inQa, shortcuts }: { pace: PaceHud; inQa: boolean; sh
   const over = pace.remainingSec < 0;
   const text = ready ? `${Math.round(pace.totalSec / 60)} 分钟` : hudClock(pace.remainingSec);
   const className = ['hud-top__pace', `hud-top__pace--${over ? 'over' : pace.level}`, ready && 'is-ready', pace.phase === 'paused' && 'is-paused'].filter(Boolean).join(' ');
-  const kToggle = formatShortcutHint(shortcuts, 'pace.toggle');
+  const kToggle = formatShortcutLabel(formatShortcutHint(shortcuts, 'pace.toggle'));
   const title = ready
     ? kToggle
       ? `${kToggle} 开始计时；进入放映会自动开始`

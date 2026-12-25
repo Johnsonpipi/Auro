@@ -364,17 +364,30 @@ export const StudioComposer = memo(
 
     const handlePaste = useCallback(
       (e: ClipboardEvent<HTMLDivElement>) => {
-        if (running) return;
         const items = Array.from(e.clipboardData?.items ?? []);
+        const files = Array.from(e.clipboardData?.files ?? []);
+        const hasFileOrImage = items.some((it) => it.kind === 'file') || files.length > 0;
+        const plain = e.clipboardData?.getData('text/plain') ?? '';
+        if (running) {
+          if (hasFileOrImage && !plain) {
+            e.preventDefault();
+          }
+          return;
+        }
         let imageFiles = items
           .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
           .map((it) => it.getAsFile())
           .filter((f): f is File => Boolean(f));
-        if (imageFiles.length === 0 && e.clipboardData?.files) {
-          imageFiles = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'));
+        if (imageFiles.length === 0 && files.length > 0) {
+          imageFiles = files.filter((f) => f.type.startsWith('image/'));
         }
-        if (imageFiles.length === 0) return;
-        if (!e.clipboardData.getData('text/plain')) {
+        if (imageFiles.length === 0) {
+          if (hasFileOrImage && !plain) {
+            e.preventDefault();
+          }
+          return;
+        }
+        if (!plain) {
           e.preventDefault();
         }
         for (const file of imageFiles) {

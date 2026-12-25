@@ -7,6 +7,7 @@ import { habits, measuredRate, reviewOf, type Review, type ReviewRow } from '../
 import { formatShortcutHint } from '../../electron/shortcuts';
 import type { Deck, RehearsalRecord, ShortcutBindings } from '../../electron/types';
 import { api } from '../api';
+import { formatShortcutLabel } from '../shared/platform';
 import { dayLabel, type ScriptOps, staleScripts } from './Timing';
 
 // Looking back at the timed runs of a deck: how long each slide really took against its time, which slides keep
@@ -23,7 +24,7 @@ function verdict(run: RehearsalRecord, review: Review, slideCount: number): { te
 }
 
 export function RehearsalButton({ deck, scripts, shortcuts, onSelect }: { deck: Deck; scripts: ScriptOps; shortcuts?: ShortcutBindings; onSelect(index: number): void }) {
-  const kToggle = formatShortcutHint(shortcuts, 'pace.toggle');
+  const kToggle = formatShortcutLabel(formatShortcutHint(shortcuts, 'pace.toggle'));
   const { message } = App.useApp();
   const [runs, setRuns] = useState<RehearsalRecord[]>([]);
   const [open, setOpen] = useState(false);

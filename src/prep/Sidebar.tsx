@@ -1103,7 +1103,7 @@ export const Sidebar = memo(function Sidebar({
               mirrorFused
                 ? '屏幕镜像中，为防投影泄露已暂停浮窗'
                 : (() => {
-                    const k = formatShortcutHint(shortcuts, 'hud.toggle');
+                    const k = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.toggle'));
                     const base = hudVisible ? '关闭提示浮窗' : '开启提示浮窗';
                     return k ? `${base} · ${k}` : base;
                   })()

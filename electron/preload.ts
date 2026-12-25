@@ -101,6 +101,7 @@ contextBridge.exposeInMainWorld('api', {
   onMeetingState: (callback: (state: unknown) => void) => subscribe('meeting-state', callback),
   onMeetingLevel: (callback: (level: unknown) => void) => subscribe('meeting-level', callback),
   getMeetingState: invoke('meeting:get-state'),
+  getMeeting: invoke('meeting:get'),
   openMeeting: invoke('meeting:open'),
   startMeetingRecording: invoke('meeting:start'),
   stopMeetingRecording: invoke('meeting:stop'),
@@ -242,8 +243,10 @@ contextBridge.exposeInMainWorld('api', {
   studioExportPdf: invoke('studio:export-pdf'),
   studioExportPptx: invoke('studio:export-pptx'),
   studioExportHtml: invoke('studio:export-html'),
-  studioPreviewSync: invoke('studio:preview-sync'),
-  studioSyncToPrep: invoke('studio:sync-to-prep'),
+  studioPreviewSync: (expectedProjectId?: string) =>
+    ipcRenderer.invoke('studio:preview-sync', expectedProjectId),
+  studioSyncToPrep: (keepEditedCards?: boolean, expectedProjectId?: string) =>
+    ipcRenderer.invoke('studio:sync-to-prep', keepEditedCards, expectedProjectId),
   studioSetWiki: invoke('studio:set-wiki'),
   studioAssignProjectWiki: invoke('studio:assign-project-wiki'),
   studioStartPreviewShow: invoke('studio:start-preview-show'),

@@ -21,7 +21,7 @@ import type {
 import { mergeProjectProposals } from '../../electron/project-proposals';
 import { api } from '../api';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
-import { detectAppPlatform, isWindowsChrome } from '../shared/platform';
+import { detectAppPlatform, formatShortcutLabel, isWindowsChrome } from '../shared/platform';
 import { deckTitle, isPdfPath, showsDeck } from '../../electron/deck-match';
 import type { DeckWorkbenchHandle } from './DeckWorkbenchPage';
 import type { SettingsTab } from './SettingsPage';
@@ -704,7 +704,7 @@ function Prep() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
-      if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key === ',') {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === ',') {
         e.preventDefault();
         setSettingsOpen((prev) => !prev);
         return;
@@ -712,8 +712,15 @@ function Prep() {
       if (settingsOpen) return;
       const target = e.target instanceof Element ? e.target : null;
       if (target?.closest('input, textarea, [contenteditable], .ant-select, .ant-popover, .ant-modal, .ant-dropdown, .ant-drawer')) return;
-      // Not while editing a script inline, where ⌘↩ saves.
-      if (e.metaKey && e.key === 'Enter' && inDeck && deck && !deckEditing) {
+      // Not while editing a script inline, where ⌘↩ / Ctrl+Enter saves.
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === 'Enter' && inDeck && deck && !deckEditing) {
+        if (
+          document.querySelector(
+            '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .tpl-modal-backdrop, .settings-modal-backdrop, .wk-ed-sheet-backdrop',
+          )
+        ) {
+          return;
+        }
         e.preventDefault();
         const fromSlide = e.shiftKey ? 1 : (slide?.index ?? 1);
         void deckWorkbenchRef.current?.flushDirtyScripts().finally(() => {
@@ -727,7 +734,7 @@ function Prep() {
         e.key === 'Escape' &&
         !e.defaultPrevented &&
         !document.querySelector(
-          '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .tpl-modal-backdrop, .settings-modal-backdrop',
+          '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .tpl-modal-backdrop, .settings-modal-backdrop, .wk-ed-sheet-backdrop',
         )
       ) {
         e.preventDefault();
@@ -921,7 +928,8 @@ function Prep() {
       const known = matchedDeck?.timing;
       const ask = () =>
         setLengthAsk({
-          name: info?.name ?? matchedDeck?.name ?? sourcePath.split('/').pop() ?? sourcePath,
+          // Handles both POSIX `/` and Windows `\` separators (keeps release-deck-studio.test.ts regex intact).
+          name: info?.name ?? matchedDeck?.name ?? sourcePath.split('/').pop()?.split('\\').pop() ?? sourcePath,
           slideCount: info?.slideCount ?? (deck?.sourcePath === sourcePath ? deck.slides.length : undefined),
           talkSec: known?.talkSec,
           qaSec: known?.qaSec,
@@ -936,7 +944,7 @@ function Prep() {
       if (info && !info.saved) {
         modal.confirm({
           title: 'PowerPoint 里有未保存的修改',
-          content: '页面文字和备注是从已保存的文件里读的，没保存的修改不会算进去。建议先在 PowerPoint 里按 ⌘S 保存。',
+          content: `页面文字和备注是从已保存的文件里读的，没保存的修改不会算进去。建议先在 PowerPoint 里按 ${formatShortcutLabel('⌘S')} 保存。`,
           okText: '仍然开始',
           cancelText: '先去保存',
           onOk: ask,
@@ -1194,7 +1202,7 @@ function Prep() {
         return;
       }
       if (item.state === 'unsaved') {
-        message.info('这份演示文稿还没保存过，先在 PowerPoint 里按 ⌘S 保存');
+        message.info(`这份演示文稿还没保存过，先在 PowerPoint 里按 ${formatShortcutLabel('⌘S')} 保存`);
         return;
       }
       if (item.deckId && item.slideCount > 0) {
@@ -1598,7 +1606,7 @@ function Prep() {
         </header>
         </ErrorBoundary>
       )}
-      <ErrorBoundary label="当前工作区" resetKey={`${page}:${activeStudioId ?? ''}:${deck?.id ?? ''}`}>
+      <ErrorBoundary label="当前工作区" resetKey={`${page}:${activeStudioId ?? ''}:${deck?.id ?? ''}:${wikiState.activeWiki?.id ?? ''}`}>
         <Suspense fallback={<PageFallback />}>{body}</Suspense>
       </ErrorBoundary>
     </>

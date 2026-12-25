@@ -4357,18 +4357,45 @@ export class StudioService extends EventEmitter {
     return Boolean(done);
   }
 
-  async generateDeckScripts(opts?: StudioGenerateScriptsOptions): Promise<StudioGenerateScriptsResult> {
+  async generateDeckScripts(opts?: StudioGenerateScriptsOptions): Promise<
+    StudioGenerateScriptsResult & {
+      aborted?: boolean;
+      failed?: boolean;
+      error?: string;
+      projectId?: string;
+    }
+  > {
     const project = this.project;
     if (!project || project.slides.length === 0) {
-      return { generated: 0, skippedEdited: 0 };
+      return {
+        generated: 0,
+        skippedEdited: 0,
+        failed: true,
+        error: '当前方案尚未生成幻灯片',
+        ...(project?.id ? { projectId: project.id } : {}),
+      };
     }
     if (this.refuseWhileRunning()) {
-      return { generated: 0, skippedEdited: 0 };
+      return {
+        generated: 0,
+        skippedEdited: 0,
+        failed: true,
+        error: '当前正在执行生成任务，可先点击停止后再试',
+        projectId: project.id,
+      };
     }
 
+    let aborted = false;
+    let failed = false;
+    let errorText: string | undefined;
+
     const res = await this.exclusive(async (signal) => {
-      const result = await this.runDeckScriptsGeneration(project, opts ?? {}, signal, { emitScriptChatTurn: true });
-      if (!signal.aborted) {
+      try {
+        const result = await this.runDeckScriptsGeneration(project, opts ?? {}, signal, { emitScriptChatTurn: true });
+        if (signal.aborted) {
+          aborted = true;
+          return { ...result, aborted: true, projectId: project.id };
+        }
         if (result.generated > 0) {
           this.notify(
             'success',
@@ -4381,11 +4408,27 @@ export class StudioService extends EventEmitter {
         } else {
           this.notify('info', '当前全部可见页的口播稿均已就绪且与画布一致');
         }
+        return { ...result, projectId: project.id };
+      } catch (err) {
+        if (signal.aborted || isAbortError(err)) {
+          aborted = true;
+        } else {
+          failed = true;
+          errorText = errorMessage(err);
+        }
+        throw err;
       }
-      return result;
     }, { chatChannel: 'script', recordChatError: false });
 
-    return res ?? { generated: 0, skippedEdited: 0 };
+    if (res) {
+      return res;
+    }
+    return {
+      generated: 0,
+      skippedEdited: 0,
+      projectId: project.id,
+      ...(aborted ? { aborted: true } : { failed: true, error: errorText || '生成口播稿失败' }),
+    };
   }
 
   private async runDeckScriptsGeneration(
@@ -6556,8 +6599,11 @@ export class StudioService extends EventEmitter {
     );
   }
 
-  async previewSyncToPrep(): Promise<StudioSyncPreview> {
+  async previewSyncToPrep(expectedProjectId?: string): Promise<StudioSyncPreview> {
     const project = this.project;
+    if (expectedProjectId !== undefined && (!project || project.id !== expectedProjectId)) {
+      throw new Error('当前方案已切换，已取消同步');
+    }
     if (!project || project.slides.length === 0) {
       return { alreadySynced: false, changedCount: 0, protectedSlides: [] };
     }
@@ -6617,14 +6663,20 @@ export class StudioService extends EventEmitter {
     };
   }
 
-  async syncToPrep(keepEditedCards = true): Promise<string | undefined> {
+  async syncToPrep(keepEditedCards = true, expectedProjectId?: string): Promise<string | undefined> {
     const project = this.project;
+    if (expectedProjectId !== undefined && (!project || project.id !== expectedProjectId)) {
+      throw new Error('当前方案已切换，已取消同步');
+    }
     if (!project || project.slides.length === 0) {
       this.notify('warning', '请先生成幻灯片后再同步到项目');
       return undefined;
     }
 
     return this.exclusive(async () => {
+      if (expectedProjectId !== undefined && (!this.project || this.project.id !== expectedProjectId)) {
+        throw new Error('当前方案已切换，已取消同步');
+      }
       const htmlPath = studioDeckHtmlPath(project.id);
       const liveDeckDir = studioDeckDir(project.id);
       const liveSidecarPath = path.join(liveDeckDir, '.image-slots.state.json');

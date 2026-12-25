@@ -44,6 +44,7 @@ import type {
   StudioAgentEngine,
   StudioAgentSettingsView,
   StudioHubAttachment,
+  WikiActiveChatTurn,
   WikiChatAttachment,
   WikiChatCitation,
   WikiChatEffortLevel,
@@ -55,6 +56,7 @@ import type {
 } from '../../../electron/types';
 import { api } from '../../api';
 import { copyTextToClipboard } from '../../shared/clipboard';
+import { hasBlockingOverlayOpen } from '../../shared/overlayGuard';
 import {
   deleteSession,
   PERSIST_KEYS,
@@ -638,6 +640,23 @@ export function shouldConsumePendingPrompt(
   return true;
 }
 
+export function resolveRestoredLiveTurn(
+  activeChatTurn: WikiActiveChatTurn | null | undefined,
+  projectId: string,
+  activeSessionId?: string,
+): { sessionId: string; message: WikiChatMessage } | null {
+  if (!activeChatTurn || activeChatTurn.wikiId !== projectId || !activeChatTurn.message) {
+    return null;
+  }
+  if (activeSessionId && activeChatTurn.sessionId && activeChatTurn.sessionId !== activeSessionId) {
+    return null;
+  }
+  return {
+    sessionId: activeChatTurn.sessionId || activeSessionId || '',
+    message: activeChatTurn.message,
+  };
+}
+
 export interface ProjectChatPaneProps {
   project: WikiDetail;
   activePagesCount: number;
@@ -647,6 +666,8 @@ export interface ProjectChatPaneProps {
   llmProfiles?: LlmProfileView[];
   activeLlmProfileId?: string;
   studioAgent?: StudioAgentSettingsView;
+  /** Live in-flight turn snapshot from WikiState so remounting preserves running/stop state. */
+  activeChatTurn?: WikiActiveChatTurn | null;
   /** External prompt trigger (e.g. clicking "追问此页" from a knowledge card), scoped by wikiId. */
   pendingPrompt?: PendingWikiChatPrompt | null;
   onConsumePendingPrompt?: (seq: number) => void;
@@ -673,6 +694,7 @@ export function ProjectChatPane({
   llmProfiles,
   activeLlmProfileId,
   studioAgent,
+  activeChatTurn = null,
   pendingPrompt,
   onConsumePendingPrompt,
   knowledgeDrawerOpen = false,
@@ -723,7 +745,7 @@ export function ProjectChatPane({
   const stopPhaseRef = useRef(stopPhase);
   stopPhaseRef.current = stopPhase;
   const [liveTurn, setLiveTurn] = useState<{ sessionId: string; message: WikiChatMessage } | null>(
-    null,
+    () => resolveRestoredLiveTurn(activeChatTurn, project.id, project.activeChatSessionId),
   );
   const [optimisticUserMsg, setOptimisticUserMsg] = useState<WikiChatMessage | null>(null);
   const [truncatingFromId, setTruncatingFromId] = useState<string | null>(null);
@@ -822,6 +844,9 @@ export function ProjectChatPane({
   const lastPendingSeqRef = useRef(0);
   const projectIdRef = useRef(project.id);
   const sendSeqRef = useRef(0);
+  const sessionOpSeqRef = useRef(0);
+  const attachOpSeqRef = useRef(0);
+  const lastLiveEventSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stopPendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -865,6 +890,8 @@ export function ProjectChatPane({
     return () => {
       mountedRef.current = false;
       sendSeqRef.current += 1;
+      sessionOpSeqRef.current += 1;
+      attachOpSeqRef.current += 1;
       cancelPendingLiveTurn();
       cancelAutoScrollRaf();
       window.removeEventListener('drop', resetDrag, true);
@@ -891,6 +918,9 @@ export function ProjectChatPane({
     if (projectIdRef.current !== project.id) {
       projectIdRef.current = project.id;
       sendSeqRef.current += 1;
+      sessionOpSeqRef.current += 1;
+      attachOpSeqRef.current += 1;
+      lastLiveEventSeqRef.current += 1;
       cancelPendingLiveTurn();
       cancelAutoScrollRaf();
       const saved = readLru<WikiChatGroundingPref>(
@@ -907,7 +937,7 @@ export function ProjectChatPane({
       setEditingMessageId(null);
       setOptimisticUserMsg(null);
       setTruncatingFromId(null);
-      setLiveTurn(null);
+      setLiveTurn(resolveRestoredLiveTurn(activeChatTurn, project.id, project.activeChatSessionId));
       setSending(false);
       setExtractingQaId(null);
       setImportingAttKey(null);
@@ -936,6 +966,7 @@ export function ProjectChatPane({
     return api.onWikiChatTurn((payload) => {
       if (!mountedRef.current) return;
       if (payload.wikiId !== projectIdRef.current) return;
+      lastLiveEventSeqRef.current += 1;
       if (!payload.message) {
         cancelPendingLiveTurn();
         setLiveTurn(null);
@@ -1137,19 +1168,7 @@ export function ProjectChatPane({
     if (!isOverlayOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-      if (
-        document.querySelector(
-          '.settings-modal-backdrop, .tpl-modal-backdrop, .ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden)',
-        )
-      ) {
-        return;
-      }
-      const visiblePopups = document.querySelectorAll(
-        '.ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden), [role="listbox"]',
-      );
-      for (let i = 0; i < visiblePopups.length; i += 1) {
-        if (visiblePopups[i].getClientRects().length > 0) return;
-      }
+      if (hasBlockingOverlayOpen()) return;
       // Let inline rename or inline delete-confirm handle Escape first
       if (
         stageRef.current?.querySelector(
@@ -1171,6 +1190,86 @@ export function ProjectChatPane({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [isOverlayOpen]);
 
+  const matchingActiveTurn = useMemo(() => {
+    if (!activeChatTurn || activeChatTurn.wikiId !== project.id) return null;
+    if (activeSessionId && activeChatTurn.sessionId && activeChatTurn.sessionId !== activeSessionId) {
+      return null;
+    }
+    return activeChatTurn;
+  }, [activeChatTurn, activeSessionId, project.id]);
+
+  const prevActiveTurnIdRef = useRef<string | null>(matchingActiveTurn?.turnId ?? null);
+
+  // Restore & hydrate latest live turn snapshot on mount or when returning to an in-flight chat
+  useEffect(() => {
+    const nextTurnId = matchingActiveTurn?.turnId ?? null;
+    const prevTurnId = prevActiveTurnIdRef.current;
+    prevActiveTurnIdRef.current = nextTurnId;
+
+    if (!matchingActiveTurn) {
+      if (prevTurnId !== null && !sending) {
+        cancelPendingLiveTurn();
+        setLiveTurn(null);
+      }
+      return;
+    }
+
+    const restored = resolveRestoredLiveTurn(matchingActiveTurn, project.id, activeSessionId);
+    if (restored) {
+      setLiveTurn((prev) => {
+        if (!prev) return restored;
+        if (prev.message.id !== restored.message.id) return restored;
+        if (
+          restored.message.text.length > prev.message.text.length ||
+          (restored.message.steps?.length ?? 0) > (prev.message.steps?.length ?? 0) ||
+          (restored.message.thinking?.length ?? 0) > (prev.message.thinking?.length ?? 0)
+        ) {
+          return restored;
+        }
+        return prev;
+      });
+    }
+
+    // When remounting while a turn is already running in main process, pull the freshest snapshot once
+    // so text/thinking/steps streamed while unmounted appear immediately even during a slow tool pause.
+    if (!sending && typeof api.getWikiState === 'function') {
+      const targetProjectId = project.id;
+      const targetTurnId = matchingActiveTurn.turnId;
+      const eventSeqBefore = lastLiveEventSeqRef.current;
+      void api
+        .getWikiState()
+        .then((fresh) => {
+          if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
+          if (lastLiveEventSeqRef.current !== eventSeqBefore) return;
+          const freshTurn = fresh?.activeChatTurns?.[targetProjectId];
+          if (!freshTurn || freshTurn.turnId !== targetTurnId) {
+            cancelPendingLiveTurn();
+            setLiveTurn(null);
+            return;
+          }
+          const hydrated = resolveRestoredLiveTurn(freshTurn, targetProjectId, activeSessionId);
+          if (hydrated) {
+            setLiveTurn(hydrated);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [activeSessionId, cancelPendingLiveTurn, matchingActiveTurn, project.id, sending]);
+
+  const projectTurnRunning = Boolean(
+    activeChatTurn &&
+      activeChatTurn.wikiId === project.id &&
+      (activeChatTurn.status === 'running' ||
+        activeChatTurn.message?.streaming ||
+        activeChatTurn.message?.runStatus === 'running'),
+  );
+  const serverTurnRunning = Boolean(
+    matchingActiveTurn &&
+      (matchingActiveTurn.status === 'running' ||
+        matchingActiveTurn.message?.streaming ||
+        matchingActiveTurn.message?.runStatus === 'running'),
+  );
+
   // Merge persisted messages + optimistic user turn + live streaming assistant turn
   const renderedMessages = useMemo<WikiChatMessage[]>(() => {
     let base = [...persistedMessages];
@@ -1190,18 +1289,45 @@ export function ProjectChatPane({
         base.push(optimisticUserMsg);
       }
     }
-    if (liveTurn && (!activeSessionId || liveTurn.sessionId === activeSessionId)) {
+    if (liveTurn && (!activeSessionId || !liveTurn.sessionId || liveTurn.sessionId === activeSessionId)) {
       const idx = base.findIndex((m) => m.id === liveTurn.message.id);
       if (idx >= 0) {
         base[idx] = liveTurn.message;
       } else {
         base.push(liveTurn.message);
       }
+    } else if (serverTurnRunning && matchingActiveTurn) {
+      const placeholderMsg: WikiChatMessage = matchingActiveTurn.message ?? {
+        id: matchingActiveTurn.turnId,
+        role: 'assistant',
+        text: '',
+        createdAt: new Date(matchingActiveTurn.startedAt).toISOString(),
+        streaming: true,
+        startedAt: matchingActiveTurn.startedAt,
+        runStatus: 'running',
+      };
+      const idx = base.findIndex((m) => m.id === placeholderMsg.id);
+      if (idx >= 0) {
+        base[idx] = placeholderMsg;
+      } else {
+        base.push(placeholderMsg);
+      }
     }
     return base;
-  }, [activeSessionId, liveTurn, optimisticUserMsg, persistedMessages, truncatingFromId]);
+  }, [
+    activeSessionId,
+    liveTurn,
+    matchingActiveTurn,
+    optimisticUserMsg,
+    persistedMessages,
+    serverTurnRunning,
+    truncatingFromId,
+  ]);
 
-  const running = sending || Boolean(liveTurn?.message.streaming || liveTurn?.message.runStatus === 'running');
+  const running =
+    sending ||
+    projectTurnRunning ||
+    Boolean(liveTurn?.message.streaming || liveTurn?.message.runStatus === 'running');
   const prevRunningForStopRef = useRef(running);
 
   useEffect(() => {
@@ -1342,6 +1468,8 @@ export function ProjectChatPane({
 
   const handleModelChange = useCallback(
     (next: ControlledModelValue) => {
+      const targetProjectId = project.id;
+      const fallbackSelection = project.chatModelSelection ?? null;
       const normalized: WikiChatModelSelection = {
         engine: next.engine,
         profileId: next.engine === 'builtin' ? next.profileId : undefined,
@@ -1349,11 +1477,14 @@ export function ProjectChatPane({
         thinkingEffort: (next.thinkingEffort ?? '') as WikiChatEffortLevel,
       };
       setLocalModelSelection(normalized);
-      void api.wikiSetChatModel(project.id, normalized).catch((err) => {
-        message.error(cleanError(err));
+      void api.wikiSetChatModel(targetProjectId, normalized).catch((err) => {
+        if (mountedRef.current && projectIdRef.current === targetProjectId) {
+          setLocalModelSelection(fallbackSelection);
+          message.error(cleanError(err));
+        }
       });
     },
-    [message, project.id],
+    [message, project.chatModelSelection, project.id],
   );
 
   const hasSelectedEngineCreds = useMemo(() => {
@@ -1548,9 +1679,10 @@ export function ProjectChatPane({
         message.warning(`图片「${file.name || '粘贴图片'}」超过 10MB 限制，请压缩后再添加`);
         return;
       }
+      const targetProjectId = projectIdRef.current;
       const reader = new FileReader();
       reader.onload = () => {
-        if (!mountedRef.current || typeof reader.result !== 'string') return;
+        if (!mountedRef.current || projectIdRef.current !== targetProjectId || typeof reader.result !== 'string') return;
         const ext =
           file.type === 'image/svg+xml'
             ? 'svg'
@@ -1565,23 +1697,40 @@ export function ProjectChatPane({
         setAttachments((prev) => [...prev, att]);
       };
       reader.onerror = () => {
-        if (mountedRef.current) message.error(`读取图片「${file.name || '粘贴图片'}」失败`);
+        if (mountedRef.current && projectIdRef.current === targetProjectId) {
+          message.error(`读取图片「${file.name || '粘贴图片'}」失败`);
+        }
       };
       reader.readAsDataURL(file);
     },
-    [message],
+    [message, setAttachments],
   );
 
   const handlePickFiles = useCallback(async () => {
     if (running) return;
+    const targetProjectId = projectIdRef.current;
+    const seq = ++attachOpSeqRef.current;
     try {
       const picked = await api.wikiPickChatFiles('any');
+      if (
+        !mountedRef.current ||
+        projectIdRef.current !== targetProjectId ||
+        seq !== attachOpSeqRef.current
+      ) {
+        return;
+      }
       if (picked && picked.length > 0) {
         appendAttachments(picked);
         editorRef.current?.focus();
       }
     } catch (err) {
-      message.error(cleanError(err));
+      if (
+        mountedRef.current &&
+        projectIdRef.current === targetProjectId &&
+        seq === attachOpSeqRef.current
+      ) {
+        message.error(cleanError(err));
+      }
     }
   }, [appendAttachments, message, running]);
 
@@ -1629,6 +1778,9 @@ export function ProjectChatPane({
         else if (file.type.startsWith('image/')) memoryImages.push(file);
       }
 
+      const targetProjectId = projectIdRef.current;
+      const seq = ++attachOpSeqRef.current;
+
       if (paths.length > 0) {
         const validPaths = paths.filter((p) => !p.toLowerCase().endsWith('.ppt'));
         if (validPaths.length < paths.length) {
@@ -1637,14 +1789,28 @@ export function ProjectChatPane({
         if (validPaths.length > 0) {
           try {
             const inspected = await api.wikiInspectChatAttachments(validPaths);
+            if (
+              !mountedRef.current ||
+              projectIdRef.current !== targetProjectId ||
+              seq !== attachOpSeqRef.current
+            ) {
+              return;
+            }
             if (inspected && inspected.length > 0) {
               appendAttachments(inspected);
             }
           } catch (err) {
-            message.error(cleanError(err));
+            if (
+              mountedRef.current &&
+              projectIdRef.current === targetProjectId &&
+              seq === attachOpSeqRef.current
+            ) {
+              message.error(cleanError(err));
+            }
           }
         }
       }
+      if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
       for (const img of memoryImages) {
         readImageFileToAttachments(img);
       }
@@ -1660,8 +1826,17 @@ export function ProjectChatPane({
       overlayOpenRafRef.current = null;
     }
     setOverlayOpen(false);
+    const targetProjectId = projectIdRef.current;
+    const seq = ++sessionOpSeqRef.current;
     try {
-      await api.wikiNewChatSession(project.id);
+      await api.wikiNewChatSession(targetProjectId);
+      if (
+        !mountedRef.current ||
+        projectIdRef.current !== targetProjectId ||
+        seq !== sessionOpSeqRef.current
+      ) {
+        return;
+      }
       cancelPendingLiveTurn();
       setEditingMessageId(null);
       clearChatDraft();
@@ -1669,9 +1844,15 @@ export function ProjectChatPane({
       setOptimisticUserMsg(null);
       editorRef.current?.focus();
     } catch (err) {
-      message.error(cleanError(err));
+      if (
+        mountedRef.current &&
+        projectIdRef.current === targetProjectId &&
+        seq === sessionOpSeqRef.current
+      ) {
+        message.error(cleanError(err));
+      }
     }
-  }, [cancelPendingLiveTurn, message, project.id, running, clearChatDraft]);
+  }, [cancelPendingLiveTurn, message, running, clearChatDraft]);
 
   const handleSwitchSession = useCallback(
     async (sessionId: string) => {
@@ -1683,18 +1864,33 @@ export function ProjectChatPane({
         setOverlayOpen(false);
       }
       if (sessionId === activeSessionId || running) return;
+      const targetProjectId = projectIdRef.current;
+      const seq = ++sessionOpSeqRef.current;
       try {
-        await api.wikiSwitchChatSession(project.id, sessionId);
+        await api.wikiSwitchChatSession(targetProjectId, sessionId);
+        if (
+          !mountedRef.current ||
+          projectIdRef.current !== targetProjectId ||
+          seq !== sessionOpSeqRef.current
+        ) {
+          return;
+        }
         cancelPendingLiveTurn();
         setEditingMessageId(null);
         setLiveTurn(null);
         setOptimisticUserMsg(null);
         scrollToBottom('auto');
       } catch (err) {
-        message.error(cleanError(err));
+        if (
+          mountedRef.current &&
+          projectIdRef.current === targetProjectId &&
+          seq === sessionOpSeqRef.current
+        ) {
+          message.error(cleanError(err));
+        }
       }
     },
-    [activeSessionId, canUseInlineRail, cancelPendingLiveTurn, message, project.id, running, scrollToBottom],
+    [activeSessionId, canUseInlineRail, cancelPendingLiveTurn, message, running, scrollToBottom],
   );
 
   const handleNewSessionClick = useCallback(() => {
@@ -1711,26 +1907,44 @@ export function ProjectChatPane({
   const handleRenameSession = useCallback(
     async (sessionId: string, title: string) => {
       if (running || typeof api.wikiRenameChatSession !== 'function') return;
+      const targetProjectId = projectIdRef.current;
       try {
-        await api.wikiRenameChatSession(project.id, sessionId, title);
+        await api.wikiRenameChatSession(targetProjectId, sessionId, title);
       } catch (err) {
-        message.error(cleanError(err));
+        if (mountedRef.current && projectIdRef.current === targetProjectId) {
+          message.error(cleanError(err));
+        }
       }
     },
-    [message, project.id, running],
+    [message, running],
   );
 
   const handleDeleteSession = useCallback(
     async (sessionId: string) => {
       if (running || sessions.length <= 1) return;
+      const targetProjectId = projectIdRef.current;
+      const seq = ++sessionOpSeqRef.current;
       try {
-        await api.wikiDeleteChatSession(project.id, sessionId);
+        await api.wikiDeleteChatSession(targetProjectId, sessionId);
+        if (
+          !mountedRef.current ||
+          projectIdRef.current !== targetProjectId ||
+          seq !== sessionOpSeqRef.current
+        ) {
+          return;
+        }
         setEditingMessageId(null);
       } catch (err) {
-        message.error(cleanError(err));
+        if (
+          mountedRef.current &&
+          projectIdRef.current === targetProjectId &&
+          seq === sessionOpSeqRef.current
+        ) {
+          message.error(cleanError(err));
+        }
       }
     },
-    [message, project.id, running, sessions.length],
+    [message, running, sessions.length],
   );
 
   const handleRequestStop = useCallback(async () => {
@@ -1762,19 +1976,7 @@ export function ProjectChatPane({
     if (!running || isOverlayOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-      if (
-        document.querySelector(
-          '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden)',
-        )
-      ) {
-        return;
-      }
-      const visiblePopups = document.querySelectorAll(
-        '.ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden), [role="listbox"]',
-      );
-      for (let i = 0; i < visiblePopups.length; i += 1) {
-        if (visiblePopups[i].getClientRects().length > 0) return;
-      }
+      if (hasBlockingOverlayOpen()) return;
       const isFormOrEditable = (el: HTMLElement | null) => {
         if (!el) return false;
         if (el.isContentEditable) return true;
@@ -1838,7 +2040,8 @@ export function ProjectChatPane({
       }
 
       const sentProjectId = project.id;
-      const truncateId = opts?.truncateFromMessageId ?? editingMessageId ?? undefined;
+      const prevEditingId = editingMessageId;
+      const truncateId = opts?.truncateFromMessageId ?? prevEditingId ?? undefined;
       const seq = ++sendSeqRef.current;
 
       const savedDraft = input;
@@ -1889,6 +2092,9 @@ export function ProjectChatPane({
               input: cur.input ? cur.input : savedDraft,
               attachments: cur.attachments.length > 0 ? cur.attachments : savedAttachments,
             }));
+            if (prevEditingId) {
+              setEditingMessageId((cur) => cur ?? prevEditingId);
+            }
           }
         }
       } finally {

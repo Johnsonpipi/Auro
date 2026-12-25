@@ -62,6 +62,12 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 const STREAMABLE_MEDIA_EXTS = new Set(['.mp4', '.m4v', '.webm', '.mov', '.ogv']);
+const FONT_EXTS = new Set(['.woff', '.woff2', '.ttf', '.otf']);
+const MAX_COVER_SIDECAR_BYTES = 50 * 1024 * 1024;
+
+export type StudioCoverCspScope =
+  | { kind: 'project'; studioId: string }
+  | { kind: 'style'; styleId: string };
 
 export function safeResolveInside(baseDir: string, relSegments: string[]): string | null {
   const root = path.resolve(baseDir);
@@ -96,7 +102,7 @@ export function safeResolveInside(baseDir: string, relSegments: string[]): strin
 
 export function studioResponseHeaders(
   ext: string,
-  opts?: { isCoverHtml?: boolean; cacheControl?: string },
+  opts?: { isCoverHtml?: boolean; cacheControl?: string; coverScope?: StudioCoverCspScope },
 ): Record<string, string> {
   const lower = ext.toLowerCase();
   const contentType = MIME_TYPES[lower] || 'application/octet-stream';
@@ -108,16 +114,31 @@ export function studioResponseHeaders(
   if (lower === '.svg') {
     headers['Content-Security-Policy'] = 'sandbox';
   } else if (lower === '.html' || lower === '.htm') {
+    // Opaque-origin sandboxed cover iframes (sandbox="allow-scripts" without allow-same-origin)
+    // cannot match CSP `'self'`, so scope static cover subresources explicitly to their own deck/style prefix.
+    let scriptAllow = '';
+    let assetAllow = '';
+    if (opts?.isCoverHtml && opts.coverScope) {
+      if (opts.coverScope.kind === 'project' && isSafeStudioId(opts.coverScope.studioId)) {
+        const deckBase = `${STUDIO_SCHEME}://project/${encodeURIComponent(opts.coverScope.studioId)}/deck/`;
+        scriptAllow = ` ${deckBase}image-slot.js`;
+        assetAllow = ` ${deckBase}`;
+      } else if (opts.coverScope.kind === 'style' && isValidStyleId(opts.coverScope.styleId)) {
+        const styleBase = `${STUDIO_SCHEME}://styles/${encodeURIComponent(opts.coverScope.styleId)}/`;
+        scriptAllow = ` ${STUDIO_SCHEME}://styles/runtime/image-slot.js`;
+        assetAllow = ` ${styleBase}`;
+      }
+    }
     const scriptSrc = opts?.isCoverHtml
-      ? `script-src 'self' '${COVER_FIT_SCRIPT_CSP_HASH}'`
+      ? `script-src 'self'${scriptAllow} '${COVER_FIT_SCRIPT_CSP_HASH}'`
       : `script-src 'self'`;
     headers['Content-Security-Policy'] = [
       `default-src 'self'`,
       scriptSrc,
-      `style-src 'self' 'unsafe-inline' data: https://fonts.googleapis.com`,
-      `img-src 'self' data: blob:`,
-      `media-src 'self' data: blob:`,
-      `font-src 'self' data: https://fonts.gstatic.com`,
+      `style-src 'self'${assetAllow} 'unsafe-inline' data: https://fonts.googleapis.com`,
+      `img-src 'self'${assetAllow} data: blob:`,
+      `media-src 'self'${assetAllow} data: blob:`,
+      `font-src 'self'${assetAllow} data: https://fonts.gstatic.com`,
       `connect-src 'self' data: blob:`,
       `object-src 'none'`,
       `base-uri 'none'`,
@@ -125,6 +146,22 @@ export function studioResponseHeaders(
     ].join('; ');
   }
   return headers;
+}
+
+async function readCoverSlotState(deckRoot: string): Promise<Record<string, unknown> | null> {
+  const sidecarPath = safeResolveInside(deckRoot, ['.image-slots.state.json']);
+  if (!sidecarPath) return null;
+  try {
+    const st = await stat(sidecarPath);
+    if (!st.isFile() || st.size === 0 || st.size > MAX_COVER_SIDECAR_BYTES) return null;
+    const raw = await readFile(sidecarPath, 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 const LIVE_RUNTIME_SCRIPTS = new Set(['deck-stage.js', 'image-slot.js', 'studio-guest.js']);
@@ -505,11 +542,19 @@ export async function handleStudioRequest(
           }
           const rawSlide = url.searchParams.get('slide');
           const slideIdx = rawSlide !== null && /^\d+$/.test(rawSlide) ? Number(rawSlide) : undefined;
-          const deckHtml = await readFile(deckPath, 'utf8');
-          const html = buildStudioCoverHtml(deckHtml, slideIdx);
+          const deckRoot = path.join(studioProjectDir(studioId), 'deck');
+          const [deckHtml, slotState] = await Promise.all([
+            readFile(deckPath, 'utf8'),
+            readCoverSlotState(deckRoot),
+          ]);
+          const html = buildStudioCoverHtml(deckHtml, slideIdx, { slotState });
           return new Response(html, {
             status: 200,
-            headers: studioResponseHeaders('.html', { isCoverHtml: true, cacheControl: 'no-cache' }),
+            headers: studioResponseHeaders('.html', {
+              isCoverHtml: true,
+              cacheControl: 'no-cache',
+              coverScope: { kind: 'project', studioId },
+            }),
           });
         } else if (rest.length === 2 && rest[0] === 'deck' && rest[1] === 'revision.html') {
           const deckPath = studioDeckHtmlPath(studioId);
@@ -523,11 +568,19 @@ export async function handleStudioRequest(
           if (!rev?.sectionHtml) {
             return new Response('Not Found', { status: 404 });
           }
-          const deckHtml = await readFile(deckPath, 'utf8');
-          const html = buildStudioSectionCoverHtml(deckHtml, rev.sectionHtml);
+          const deckRoot = path.join(studioProjectDir(studioId), 'deck');
+          const [deckHtml, slotState] = await Promise.all([
+            readFile(deckPath, 'utf8'),
+            readCoverSlotState(deckRoot),
+          ]);
+          const html = buildStudioSectionCoverHtml(deckHtml, rev.sectionHtml, { slotState });
           return new Response(html, {
             status: 200,
-            headers: studioResponseHeaders('.html', { isCoverHtml: true, cacheControl: 'no-cache' }),
+            headers: studioResponseHeaders('.html', {
+              isCoverHtml: true,
+              cacheControl: 'no-cache',
+              coverScope: { kind: 'project', studioId },
+            }),
           });
         } else {
           if (rest.length === 2 && rest[0] === 'deck' && LIVE_RUNTIME_SCRIPTS.has(rest[1])) {
@@ -561,7 +614,11 @@ export async function handleStudioRequest(
             );
             return new Response(html, {
               status: 200,
-              headers: studioResponseHeaders('.html', { isCoverHtml: true, cacheControl: 'no-cache' }),
+              headers: studioResponseHeaders('.html', {
+                isCoverHtml: true,
+                cacheControl: 'no-cache',
+                coverScope: { kind: 'style', styleId: segs[0] },
+              }),
             });
           }
           if (segs.length === 2 && LIVE_RUNTIME_SCRIPTS.has(segs[1])) {
@@ -601,9 +658,17 @@ export async function handleStudioRequest(
       return await serveStudioMediaFile(filePath, request);
     }
     const bytes = await readFile(filePath);
+    const headers = studioResponseHeaders(ext);
+    if (FONT_EXTS.has(ext)) {
+      const corsOrigin = resolveStudioMediaCorsOrigin(request.headers.get('origin'));
+      if (corsOrigin) {
+        headers['Access-Control-Allow-Origin'] = corsOrigin;
+        headers.Vary = 'Origin';
+      }
+    }
     return new Response(new Uint8Array(bytes), {
       status: 200,
-      headers: studioResponseHeaders(ext),
+      headers,
     });
   } catch (err) {
     console.error('[studio-protocol] error handling', request.url, err);

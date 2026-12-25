@@ -347,9 +347,11 @@ export class StudioSlideJobs {
           for (let attempt = 1; ; attempt++) {
             signal.throwIfAborted();
             const start = Date.now();
+            const actualSlideIdx = host.project.slides.findIndex((s) => s.id === input.slideSpec.id);
+            const displayPageNum = actualSlideIdx >= 0 ? actualSlideIdx + 1 : input.slideIndex + 1;
             const progress = () => host.setProgress({
               stage: 'slides', done: job.targetIds.length - job.pendingIds.length, total: job.targetIds.length,
-              label: `正在${attempt > 1 ? '重试' : '生成'} P${String(input.slideIndex + 1).padStart(2, '0')} · ${Math.floor((Date.now() - start) / 1000)} 秒`,
+              label: `正在${attempt > 1 ? '重试' : '生成'} P${String(displayPageNum).padStart(2, '0')} · ${Math.floor((Date.now() - start) / 1000)} 秒`,
             });
             progress();
             const timer = setInterval(progress, 1000);
@@ -365,7 +367,11 @@ export class StudioSlideJobs {
         generateSlidesBatchFromSpecs: host.generateSlidesBatchFromSpecs
           ? async (input) => {
               const pageLabel = input.items
-                .map((it) => `P${String(it.slideIndex + 1).padStart(2, '0')}`)
+                .map((it) => {
+                  const actualIdx = host.project.slides.findIndex((s) => s.id === it.slideSpec.id);
+                  const displayNum = actualIdx >= 0 ? actualIdx + 1 : it.slideIndex + 1;
+                  return `P${String(displayNum).padStart(2, '0')}`;
+                })
                 .join(' / ');
               for (let attempt = 1; ; attempt++) {
                 signal.throwIfAborted();
@@ -393,7 +399,7 @@ export class StudioSlideJobs {
           // The host commits slide content and this checkpoint in the same project.json.
           if (mode !== 'single' || index === undefined) return host.writeDeckAndSyncCanvas(mode, index);
           const slide = host.project.slides[index];
-          const slideId = slide?.id ?? outline.slides[index]?.id;
+          const slideId = slide?.id;
           const hadPendingId = Boolean(slideId && job.pendingIds.includes(slideId));
           let removedSlideId = false;
           // Only checkpoint a page out of pendingIds when it actually succeeded (`done`);
@@ -459,14 +465,15 @@ export class StudioSlideJobs {
 
   incompletePages(): string[] {
     const project = this.params.host.project;
-    const byId = new Map(project.slides.map(s => [s.id, s]));
     const outline = project.outline;
-    return (this.job?.targetIds || []).flatMap(id => {
-      const index = outline?.slides.findIndex(s => s.id === id) ?? -1;
-      const slide = byId.get(id);
-      if (index >= 0 && slide?.status === 'done' && slide.sectionHtml.trim()) return [];
+    return (this.job?.targetIds || []).flatMap((id) => {
+      const projectIndex = project.slides.findIndex((s) => s.id === id);
+      const outlineIndex = outline?.slides.findIndex((s) => s.id === id) ?? -1;
+      const slide = projectIndex >= 0 ? project.slides[projectIndex] : undefined;
+      if (outlineIndex >= 0 && slide?.status === 'done' && slide.sectionHtml.trim()) return [];
+      const displayIndex = projectIndex >= 0 ? projectIndex : outlineIndex;
       const reason = slide?.error || (slide?.status === 'done' ? '缺少页面内容' : '未完成');
-      return [`${index >= 0 ? 'P' + (index + 1) : id} ${reason}`];
+      return [`${displayIndex >= 0 ? 'P' + (displayIndex + 1) : id} ${reason}`];
     });
   }
 }

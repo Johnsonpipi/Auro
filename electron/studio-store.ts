@@ -239,75 +239,118 @@ export function summarizeStudioProject(p: StudioProject): StudioProjectSummary {
   };
 }
 
-export async function loadStudioProject(id: string): Promise<StudioProject | null> {
-  if (!isSafeStudioId(id)) return null;
-  try {
-    const raw = await readFile(path.join(studioProjectDir(id), 'project.json'), 'utf8');
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    const project = parsed as Partial<StudioProject>;
-    if (typeof project.id !== 'string' || !Array.isArray(project.slides) || !Array.isArray(project.messages)) {
-      return null;
-    }
-    if (typeof project.updatedAt !== 'string') project.updatedAt = '';
-    if (typeof project.createdAt !== 'string') project.createdAt = project.updatedAt;
-    if (typeof project.title !== 'string') project.title = project.id;
-    const hydrated = project as StudioProject;
-    if (hydrated.outline?.styleId) {
-      hydrated.outline.styleId = normalizeStyleId(hydrated.outline.styleId);
-    }
-    if (hydrated.templateDraft?.styleId && hydrated.templateDraft.styleId in LEGACY_BUILTIN_STYLE_ALIASES) {
-      delete hydrated.templateDraft.styleId;
-    }
-    // Auto-heal any double-escaped "\\n" sequences stored in saved verbatim scripts
-    if (Array.isArray(hydrated.slides)) {
-      for (const slide of hydrated.slides) {
-        if (slide.cards?.verbatim && typeof slide.cards.verbatim.script === 'string') {
-          const cleaned = normalizeScriptText(slide.cards.verbatim.script);
-          if (cleaned !== slide.cards.verbatim.script) {
-            slide.cards.verbatim.script = cleaned;
-          }
+function parseAndHydrateStudioProject(raw: string): StudioProject | null {
+  const parsed = JSON.parse(raw) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const project = parsed as Partial<StudioProject>;
+  if (typeof project.id !== 'string' || !Array.isArray(project.slides) || !Array.isArray(project.messages)) {
+    return null;
+  }
+  if (typeof project.updatedAt !== 'string') project.updatedAt = '';
+  if (typeof project.createdAt !== 'string') project.createdAt = project.updatedAt;
+  if (typeof project.title !== 'string') project.title = project.id;
+  const hydrated = project as StudioProject;
+  if (hydrated.outline?.styleId) {
+    hydrated.outline.styleId = normalizeStyleId(hydrated.outline.styleId);
+  }
+  if (hydrated.templateDraft?.styleId && hydrated.templateDraft.styleId in LEGACY_BUILTIN_STYLE_ALIASES) {
+    delete hydrated.templateDraft.styleId;
+  }
+  // Auto-heal any double-escaped "\\n" sequences stored in saved verbatim scripts
+  if (Array.isArray(hydrated.slides)) {
+    for (const slide of hydrated.slides) {
+      if (slide.cards?.verbatim && typeof slide.cards.verbatim.script === 'string') {
+        const cleaned = normalizeScriptText(slide.cards.verbatim.script);
+        if (cleaned !== slide.cards.verbatim.script) {
+          slide.cards.verbatim.script = cleaned;
         }
       }
     }
-    // Hydrate deduplicated active deck session messages (saved as [] on disk to avoid writing project.messages twice)
-    if (hydrated.sessions && hydrated.sessions.length > 0) {
-      for (const s of hydrated.sessions) {
-        if (!Array.isArray(s.messages)) s.messages = [];
+  }
+  // Hydrate deduplicated active deck session messages (saved as [] on disk to avoid writing project.messages twice)
+  if (hydrated.sessions && hydrated.sessions.length > 0) {
+    for (const s of hydrated.sessions) {
+      if (!Array.isArray(s.messages)) s.messages = [];
+    }
+    const deckSessions = hydrated.sessions.filter((s) => normalizeChatChannel(s.channel) === 'deck');
+    const activeDeck = hydrated.activeSessionId
+      ? deckSessions.find((s) => s.id === hydrated.activeSessionId) ?? deckSessions[0]
+      : deckSessions[0];
+    if (activeDeck) {
+      hydrated.activeSessionId = activeDeck.id;
+      if (activeDeck.messages.length === 0 && hydrated.messages.length > 0) {
+        activeDeck.messages = hydrated.messages;
       }
-      const deckSessions = hydrated.sessions.filter((s) => normalizeChatChannel(s.channel) === 'deck');
-      const activeDeck = hydrated.activeSessionId
-        ? deckSessions.find((s) => s.id === hydrated.activeSessionId) ?? deckSessions[0]
-        : deckSessions[0];
-      if (activeDeck) {
-        hydrated.activeSessionId = activeDeck.id;
-        if (activeDeck.messages.length === 0 && hydrated.messages.length > 0) {
-          activeDeck.messages = hydrated.messages;
-        }
-      }
-      const scriptSessions = hydrated.sessions.filter((s) => normalizeChatChannel(s.channel) === 'script');
-      if (scriptSessions.length > 0) {
-        const activeScript = hydrated.activeScriptSessionId
-          ? scriptSessions.find((s) => s.id === hydrated.activeScriptSessionId) ?? scriptSessions[0]
-          : scriptSessions[0];
-        hydrated.activeScriptSessionId = activeScript.id;
-      } else if (hydrated.activeScriptSessionId) {
-        hydrated.activeScriptSessionId = undefined;
-      }
+    }
+    const scriptSessions = hydrated.sessions.filter((s) => normalizeChatChannel(s.channel) === 'script');
+    if (scriptSessions.length > 0) {
+      const activeScript = hydrated.activeScriptSessionId
+        ? scriptSessions.find((s) => s.id === hydrated.activeScriptSessionId) ?? scriptSessions[0]
+        : scriptSessions[0];
+      hydrated.activeScriptSessionId = activeScript.id;
     } else if (hydrated.activeScriptSessionId) {
       hydrated.activeScriptSessionId = undefined;
     }
-    // The app quit while slides were being generated: nothing is running any more
-    if (hydrated.phase === 'generating' && !['generating', 'checking'].includes(hydrated.slideJob?.phase ?? '')) {
-      hydrated.slides = hydrated.slides.map((s) =>
-        s.status === 'generating' ? { ...s, status: 'error', error: '上次生成没有完成，可按大纲重新生成' } : s,
-      );
-      hydrated.phase = hydrated.slides.length > 0 ? 'ready' : 'outline';
-    }
-    return hydrated;
-  } catch {
-    return null;
+  } else if (hydrated.activeScriptSessionId) {
+    hydrated.activeScriptSessionId = undefined;
   }
+  // The app quit while slides were being generated: nothing is running any more
+  if (hydrated.phase === 'generating' && !['generating', 'checking'].includes(hydrated.slideJob?.phase ?? '')) {
+    hydrated.slides = hydrated.slides.map((s) =>
+      s.status === 'generating' ? { ...s, status: 'error', error: '上次生成没有完成，可按大纲重新生成' } : s,
+    );
+    hydrated.phase = hydrated.slides.length > 0 ? 'ready' : 'outline';
+  }
+  return hydrated;
+}
+
+export async function loadStudioProject(id: string): Promise<StudioProject | null> {
+  if (!isSafeStudioId(id)) return null;
+  const dir = studioProjectDir(id);
+  const primaryPath = path.join(dir, 'project.json');
+  const backupPath = path.join(dir, 'project.json.bak');
+
+  let primaryErr: unknown = null;
+  let primaryInvalidStructure = false;
+  try {
+    const raw = await readFile(primaryPath, 'utf8');
+    const hydrated = parseAndHydrateStudioProject(raw);
+    if (hydrated) return hydrated;
+    primaryInvalidStructure = true;
+  } catch (err) {
+    primaryErr = err;
+  }
+
+  // Automatic fallback to rolling backup project.json.bak when primary JSON is corrupted or invalid.
+  const isMissingPrimary =
+    primaryErr !== null &&
+    typeof primaryErr === 'object' &&
+    'code' in primaryErr &&
+    (primaryErr as NodeJS.ErrnoException).code === 'ENOENT';
+
+  try {
+    const bakRaw = await readFile(backupPath, 'utf8');
+    const recovered = parseAndHydrateStudioProject(bakRaw);
+    if (recovered) {
+      const reason = primaryInvalidStructure
+        ? 'invalid project structure'
+        : primaryErr instanceof Error
+          ? primaryErr.message
+          : String(primaryErr);
+      console.warn(`[studio-store] project.json corrupted for ${id} (${reason}); recovered from project.json.bak`);
+      return recovered;
+    }
+  } catch {
+    // No usable backup
+  }
+
+  if (primaryErr && !isMissingPrimary) {
+    console.warn(
+      `[studio-store] failed to load project.json for ${id} and no valid project.json.bak backup was available:`,
+      primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
+    );
+  }
+  return null;
 }
 
 export function normalizeChatChannel(channel?: StudioChatChannel): StudioChatChannel {
@@ -475,7 +518,18 @@ async function saveStudioProjectUnlocked(project: StudioProject): Promise<void> 
           ),
         }
       : project;
-  await writeAtomic(path.join(dir, 'project.json'), JSON.stringify(serializedProject, null, 2));
+  const projectJsonPath = path.join(dir, 'project.json');
+  const backupJsonPath = path.join(dir, 'project.json.bak');
+  // Roll the previous valid project.json into project.json.bak before overwriting so disk corruption can auto-recover.
+  try {
+    const prevRaw = await readFile(projectJsonPath, 'utf8');
+    if (parseAndHydrateStudioProject(prevRaw)) {
+      await writeAtomic(backupJsonPath, prevRaw);
+    }
+  } catch {
+    // No existing valid project.json to back up
+  }
+  await writeAtomic(projectJsonPath, JSON.stringify(serializedProject, null, 2));
 
   if (project.outline) {
     await writeAtomic(studioOutlineMdPath(project.id), formatOutlineMarkdown(project.outline));

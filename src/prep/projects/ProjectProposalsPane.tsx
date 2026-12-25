@@ -36,6 +36,7 @@ import type {
   WikiSummary,
 } from '../../../electron/types';
 import { api } from '../../api';
+import { formatShortcutLabel } from '../../shared/platform';
 import { usePdfCoverUrl } from '../pdf';
 import {
   clearStudioProjectPersistence,
@@ -674,7 +675,7 @@ export const ProposalThumb = memo(function ProposalThumb({
             tabIndex={-1}
             aria-hidden="true"
             loading="lazy"
-            sandbox="allow-scripts allow-same-origin"
+            sandbox="allow-scripts"
             style={{
               width: COVER_LOGICAL_W,
               height: COVER_LOGICAL_H,
@@ -1206,9 +1207,16 @@ export function ProposalCard({
 
 // ── Live PowerPoint Presentation Row (shown on Overview when PowerPoint is open) ──
 
-function folderOf(p: string): string {
-  const parts = p.split('/');
-  return parts.length > 2 ? parts[parts.length - 2] : '';
+export function isAbsolutePresentationPath(p: string): boolean {
+  if (!p) return false;
+  return p.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(p) || /^\\\\[^\\]/.test(p);
+}
+
+export function folderOf(p: string): string {
+  const parts = p.split(/[\\/]+/).filter(Boolean);
+  if (parts.length < 2) return '';
+  const parent = parts[parts.length - 2];
+  return /^[a-zA-Z]:$/.test(parent) ? '' : parent;
 }
 
 export function OpenPresentationRow({
@@ -1234,7 +1242,7 @@ export function OpenPresentationRow({
   onStartShow(): void;
   onRedesign(): void;
 }) {
-  const neverSaved = !info.path.startsWith('/');
+  const neverSaved = !isAbsolutePresentationPath(info.path);
   const canRedesign = !neverSaved && info.path.toLowerCase().endsWith('.pptx');
   const ready = deck && deck.readyCount === deck.slideCount && deck.slideCount === info.slideCount;
   const coverUrl = usePdfCoverUrl(deck?.pdfExportedAt, deck?.id, true, 280);
@@ -1288,7 +1296,7 @@ export function OpenPresentationRow({
         </span>
         <div className="wk-open-row__actions">
           {neverSaved ? (
-            <Tooltip title="在 PowerPoint 里按 ⌘S 保存后就能准备">
+            <Tooltip title={`在 PowerPoint 里按 ${formatShortcutLabel('⌘S')} 保存后就能准备`}>
               <Button size="small" icon={<RiSave3Line size={14} />} disabled>
                 请先保存
               </Button>

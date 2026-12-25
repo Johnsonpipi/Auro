@@ -19,6 +19,7 @@ import {
 } from '@remixicon/react';
 import { Dropdown, Input, Popconfirm, Tooltip } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type {
   MeetingListItem,
   WikiDetail,
@@ -27,6 +28,8 @@ import type {
   WikiQaItem,
   WikiTaskStatus,
 } from '../../../electron/types';
+import { ErrorBoundary } from '../../shared/ErrorBoundary';
+import { isOverlayElementVisible } from '../../shared/overlayGuard';
 import { ChatText } from '../studio/ChatText';
 import { isWindowsChrome } from '../../shared/platform';
 import { ProjectMeetingsPane } from './ProjectMeetingsPane';
@@ -35,6 +38,19 @@ import {
   isWikiPagePlaceholder,
   type EditorialSheetTarget,
 } from './ProjectMemoryRail';
+
+/** Overlays stacked ABOVE ProjectEditorialSheet (excludes `.wk-ed-sheet-backdrop` itself). */
+const SHEET_BLOCKING_OVERLAY_SELECTOR = [
+  '.settings-modal-backdrop',
+  '.tpl-modal-backdrop',
+  '.ant-modal-wrap:not([style*="display: none"])',
+  '.ant-modal-root .ant-modal',
+  '.ant-drawer-open',
+  '.ant-popover:not(.ant-popover-hidden)',
+  '.ant-dropdown:not(.ant-dropdown-hidden)',
+  '.ant-select-dropdown:not(.ant-select-dropdown-hidden)',
+  '[role="listbox"]',
+].join(', ');
 
 function formatShortDate(iso: string): string {
   const d = new Date(iso);
@@ -199,11 +215,20 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
   useEffect(() => {
     if (!target) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      const blocking = document.querySelectorAll(SHEET_BLOCKING_OVERLAY_SELECTOR);
+      for (let i = 0; i < blocking.length; i += 1) {
+        if (isOverlayElementVisible(blocking[i])) return;
+      }
+      const isEditable = (el: Element | null) => {
+        if (!el) return false;
+        if (el instanceof HTMLElement && el.isContentEditable) return true;
+        const tag = el.tagName;
+        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      };
       if (
-        document.querySelector(
-          '.settings-modal-backdrop, .ant-modal-root .ant-modal-wrap:not([style*="display: none"]), .ant-popover:not(.ant-popover-hidden)',
-        )
+        isEditable(e.target instanceof Element ? e.target : null) ||
+        isEditable(document.activeElement)
       ) {
         return;
       }
@@ -231,6 +256,22 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
     dragDepthRef.current = 0;
     setIsDragOver(false);
   }, [target?.section, project.id]);
+
+  // Global fallback listeners clear stuck drop overlays when drags end or cancel outside the sheet
+  useEffect(() => {
+    const resetDrag = () => {
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+    };
+    window.addEventListener('dragend', resetDrag, true);
+    window.addEventListener('drop', resetDrag, true);
+    window.addEventListener('blur', resetDrag);
+    return () => {
+      window.removeEventListener('dragend', resetDrag, true);
+      window.removeEventListener('drop', resetDrag, true);
+      window.removeEventListener('blur', resetDrag);
+    };
+  }, []);
 
   const handleDragEnter = (e: React.DragEvent) => {
     if (!e.dataTransfer.types.includes('Files')) return;
@@ -278,9 +319,9 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
             ? '原始资料'
             : '关联会议';
 
-  return (
+  const sheetContent = (
     <div
-      className="wk-ed-sheet-backdrop"
+      className="wk-ed-sheet-backdrop wiki-portal-scope"
       role="dialog"
       aria-modal="true"
       aria-label={`${project.name} · ${crumbTitle}`}
@@ -453,6 +494,10 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
 
           <div className="wk-ed-sheet__body">
             <div className="wk-ed-sheet__col">
+              <ErrorBoundary
+                label="精读内容区"
+                resetKey={`${project.id}:${target.section}:${target.section === 'wiki' ? target.slug : ''}`}
+              >
               {/* ── Section 1: Wide Wiki Page Reader / Inline Editor ── */}
               {target.section === 'wiki' && activePage && (() => {
                 const info = EDITORIAL_PAGE_META[activePage.slug];
@@ -1057,10 +1102,15 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                   onGoLive={onGoLive}
                 />
               )}
+              </ErrorBoundary>
             </div>
           </div>
         </div>
       </div>
     </div>
   );
+
+  const portalContainer =
+    typeof document !== 'undefined' ? (document.querySelector('.app') ?? document.body) : null;
+  return portalContainer ? createPortal(sheetContent, portalContainer) : sheetContent;
 });

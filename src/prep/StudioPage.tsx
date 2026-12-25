@@ -98,6 +98,7 @@ import { api } from '../api';
 import { copyTextToClipboard } from '../shared/clipboard';
 import { formatShortcutLabel } from '../shared/platform';
 import { ProjectIcon } from './projects/ProjectIcon';
+import { hasBlockingOverlayOpen } from '../shared/overlayGuard';
 import { SidebarIcon } from './SidebarIcon';
 import {
   clearStudioProjectPersistence,
@@ -818,19 +819,7 @@ function StudioWorkspace({
     if (!running) return;
     const onEscStop = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-      if (
-        document.querySelector(
-          '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden)',
-        )
-      ) {
-        return;
-      }
-      const visiblePopups = document.querySelectorAll(
-        '.ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden), [role="listbox"]',
-      );
-      for (let i = 0; i < visiblePopups.length; i += 1) {
-        if (visiblePopups[i].getClientRects().length > 0) return;
-      }
+      if (hasBlockingOverlayOpen()) return;
       const isFormOrEditable = (el: HTMLElement | null) => {
         if (!el) return false;
         if (el.isContentEditable) return true;
@@ -896,6 +885,7 @@ function StudioWorkspace({
 
   const [syncPreview, setSyncPreview] = useState<StudioSyncPreview | null>(null);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const syncTargetProjectIdRef = useRef<string | null>(null);
   const [publishingTemplate, setPublishingTemplate] = useState(false);
 
   const handlePublishTemplate = useCallback(async () => {
@@ -961,6 +951,13 @@ function StudioWorkspace({
   const guestMode: 'edit' | 'preview' = running || purePreview ? 'preview' : 'edit';
   const guestModeRef = useRef(guestMode);
   guestModeRef.current = guestMode;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const projectIdRef = useRef<string | null>(project?.id ?? null);
   projectIdRef.current = project?.id ?? null;
   const latestSlidesRef = useRef<StudioSlide[] | undefined>(project?.slides);
@@ -1389,15 +1386,23 @@ function StudioWorkspace({
     }
   }, []);
 
-  // Host-side ⌘Z / ⇧⌘Z shortcut when canvas is active and focus is outside text inputs
+  // Host-side ⌘Z / ⇧⌘Z shortcut when canvas is active and focus is outside text inputs/overlays
   useEffect(() => {
     if (!showCanvas || guestMode !== 'edit') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       const key = e.key.toLowerCase();
       if (key !== 'z' && !(key === 'y' && !e.shiftKey)) return;
+      if (hasBlockingOverlayOpen()) return;
       const target = e.target instanceof Element ? e.target : null;
-      if (target?.closest('input, textarea, [contenteditable], .ant-modal')) return;
+      const active = document.activeElement instanceof Element ? document.activeElement : null;
+      if (
+        target?.closest('input, textarea, [contenteditable], .ant-modal') ||
+        active?.closest('input, textarea, [contenteditable], .ant-modal')
+      ) {
+        return;
+      }
       e.preventDefault();
       if (key === 'y' || e.shiftKey) {
         void handleRedoSlide(activeSlideIndexRef.current);
@@ -1642,6 +1647,9 @@ function StudioWorkspace({
         case 'section-replaced': {
           if (d.index === activeSlideIndexRef.current && Array.isArray(d.issues)) {
             setLiveSlideIssues(issuesOf(d.issues));
+          }
+          if (selectedBlockRef.current?.slideIndex === d.index) {
+            setSelectedBlock(null);
           }
           break;
         }
@@ -2293,22 +2301,25 @@ function StudioWorkspace({
         }
         return;
       }
+      if (!guardKey()) return;
       modal.confirm({
         title: '切换整套视觉风格？',
         content: `将用 AI 把已生成的 ${latestSlidesRef.current?.length ?? 0} 页逐页迁移到新风格（各页旧版本仍可回退）。`,
         okText: '迁移整套风格',
         cancelText: '取消',
-        onOk: async () => {
-          try {
-            await api.studioApplyTweaks({ styleId });
-            setPreferredStyle(styleId);
-          } catch (err) {
-            message.error(cleanRpcError(err));
-          }
+        onOk: () => {
+          void api
+            .studioApplyTweaks({ styleId })
+            .then(() => {
+              if (mountedRef.current) setPreferredStyle(styleId);
+            })
+            .catch((err) => {
+              message.error(cleanRpcError(err));
+            });
         },
       });
     },
-    [outlineDraft, setPreferredStyle, flushOutlineSave, hasSlides, message, modal],
+    [outlineDraft, setPreferredStyle, flushOutlineSave, hasSlides, guardKey, message, modal],
   );
 
   const handleGeneratePendingSlides = useCallback(async () => {
@@ -2368,29 +2379,43 @@ function StudioWorkspace({
     await runGenerate();
   }, [running, guardKey, flushOutlineSave, project, outlineDraft?.slides.length, modal, message]);
 
-  const executeSyncToPrep = useCallback(async () => {
-    if (!project || project.slides.length === 0 || syncingRef.current) return;
-    syncingRef.current = true;
-    try {
-      await flushDirtyScripts();
-      const preview = await api.studioPreviewSync();
-      if (preview.protectedSlides.length > 0) {
-        setSyncPreview(preview);
-        setSyncModalOpen(true);
-        return;
+  const executeSyncToPrep = useCallback(
+    async (explicitProjectId?: string) => {
+      const targetProjectId = explicitProjectId ?? projectIdRef.current;
+      if (!targetProjectId || !project || project.slides.length === 0 || syncingRef.current) return;
+      if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
+      syncingRef.current = true;
+      try {
+        await flushDirtyScripts();
+        if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
+        const preview = await api.studioPreviewSync(targetProjectId);
+        if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
+        if (preview.protectedSlides.length > 0) {
+          syncTargetProjectIdRef.current = targetProjectId;
+          setSyncPreview(preview);
+          setSyncModalOpen(true);
+          return;
+        }
+        const deckId = await api.studioSyncToPrep(true, targetProjectId);
+        if (deckId && mountedRef.current && projectIdRef.current === targetProjectId) {
+          onSyncedToPrep(deckId);
+        }
+      } catch (err) {
+        if (mountedRef.current && projectIdRef.current === targetProjectId) {
+          message.error(cleanRpcError(err));
+        }
+      } finally {
+        syncingRef.current = false;
       }
-      const deckId = await api.studioSyncToPrep(true);
-      if (deckId) onSyncedToPrep(deckId);
-    } catch (err) {
-      message.error(cleanRpcError(err));
-    } finally {
-      syncingRef.current = false;
-    }
-  }, [project, flushDirtyScripts, onSyncedToPrep, message]);
+    },
+    [project, flushDirtyScripts, onSyncedToPrep, message],
+  );
 
   const handleClickSyncToPrep = useCallback(async () => {
-    if (!project || project.slides.length === 0 || syncingRef.current) return;
+    const targetProjectId = projectIdRef.current;
+    if (!targetProjectId || !project || project.slides.length === 0 || syncingRef.current) return;
     await flushDirtyScripts();
+    if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
     const currentSlides = latestSlidesRef.current ?? project.slides;
     const missingCount = currentSlides.filter(
       (s) => !s.skip && !s.cards?.verbatim.script?.trim(),
@@ -2405,7 +2430,8 @@ function StudioWorkspace({
             <Button
               onClick={() => {
                 instance.destroy();
-                void executeSyncToPrep();
+                if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
+                void executeSyncToPrep(targetProjectId);
               }}
             >
               直接同步
@@ -2414,12 +2440,25 @@ function StudioWorkspace({
               type="primary"
               onClick={async () => {
                 instance.destroy();
+                if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
                 if (!guardKey()) return;
                 try {
-                  await api.studioGenerateDeckScripts({ mode: 'missing', preserveEdited: true });
-                  await executeSyncToPrep();
+                  const res = await api.studioGenerateDeckScripts({ mode: 'missing', preserveEdited: true });
+                  if (
+                    !mountedRef.current ||
+                    projectIdRef.current !== targetProjectId ||
+                    res.aborted ||
+                    res.failed ||
+                    res.partial ||
+                    (res.projectId && res.projectId !== targetProjectId)
+                  ) {
+                    return;
+                  }
+                  await executeSyncToPrep(targetProjectId);
                 } catch (err) {
-                  message.error(cleanRpcError(err));
+                  if (mountedRef.current && projectIdRef.current === targetProjectId) {
+                    message.error(cleanRpcError(err));
+                  }
                 }
               }}
             >
@@ -2430,20 +2469,30 @@ function StudioWorkspace({
       });
       return;
     }
-    await executeSyncToPrep();
+    await executeSyncToPrep(targetProjectId);
   }, [project, flushDirtyScripts, modal, guardKey, executeSyncToPrep, message]);
 
   const confirmSyncWithChoice = useCallback(
     async (keepEditedCards: boolean) => {
-      if (syncingRef.current) return;
+      const targetProjectId = syncTargetProjectIdRef.current ?? projectIdRef.current;
+      if (!targetProjectId || syncingRef.current) return;
+      if (!mountedRef.current || projectIdRef.current !== targetProjectId) {
+        setSyncModalOpen(false);
+        return;
+      }
       syncingRef.current = true;
       setSyncModalOpen(false);
       try {
         await flushDirtyScripts();
-        const deckId = await api.studioSyncToPrep(keepEditedCards);
-        if (deckId) onSyncedToPrep(deckId);
+        if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
+        const deckId = await api.studioSyncToPrep(keepEditedCards, targetProjectId);
+        if (deckId && mountedRef.current && projectIdRef.current === targetProjectId) {
+          onSyncedToPrep(deckId);
+        }
       } catch (err) {
-        message.error(cleanRpcError(err));
+        if (mountedRef.current && projectIdRef.current === targetProjectId) {
+          message.error(cleanRpcError(err));
+        }
       } finally {
         syncingRef.current = false;
       }
@@ -2918,18 +2967,10 @@ function StudioWorkspace({
   const uploadedImagesCount = uploadedImages.length;
   const uploadedVideos = project?.uploadedVideos ?? [];
   const uploadedVideosCount = uploadedVideos.length;
-  const mountedRef = useRef(true);
   const activeProjectIdRef = useRef<string | undefined>(project?.id);
   activeProjectIdRef.current = project?.id;
   const inFlightUploadedVideosRef = useRef<Set<string>>(new Set());
   const doneUploadedVideosRef = useRef<Set<string>>(new Set());
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   useEffect(() => {
     const pid = project?.id;
@@ -5099,7 +5140,10 @@ function StudioWorkspace({
               outline={project.outline}
               catalogs={catalogs}
               hasSlides={hasSlides}
+              hasKey={hasKey}
               busy={running}
+              onGuardKey={guardKey}
+              onOpenSettings={onOpenSettings}
               onBeforeApply={flushOutlineSave}
               onClose={() => setTweaksOpen(false)}
             />

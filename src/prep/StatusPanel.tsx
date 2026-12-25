@@ -3,13 +3,14 @@ import { Button, Switch, Tooltip } from 'antd';
 import { deckTitle, isPdfPath } from '../../electron/deck-match';
 import { formatShortcutHint } from '../../electron/shortcuts';
 import type { Deck, LiveState, PrepProgress, PresentationInfo, SettingsView, ShortcutBindings } from '../../electron/types';
+import { formatShortcutLabel } from '../shared/platform';
 import type { StatusSummary } from './Sidebar';
 
 const SECONDS_PER_SLIDE = 20;
 
 // What the floating window is doing right now, and whether the audience could see it.
 export function hudStatus(hud: LiveState['hud'], shortcuts?: ShortcutBindings): StatusSummary {
-  const kToggle = formatShortcutHint(shortcuts, 'hud.toggle');
+  const kToggle = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.toggle'));
   if (hud.userHidden) return { tone: 'idle', title: '浮窗已关闭', detail: kToggle ? `点开关或按 ${kToggle} 开启` : '点右侧开关开启' };
   if (!hud.stealth) return { tone: 'error', title: '浮窗没有隐身', detail: '录屏和共享屏幕会拍到它' };
   if (hud.mirrorFused) return { tone: 'warn', title: '浮窗已暂停', detail: '屏幕正在镜像，投影上会出现，所以先不显示' };
@@ -56,7 +57,7 @@ interface Props {
 // Opened from the bottom of the sidebar: the details behind the one-line status, and what to do about them.
 export function StatusPanel({ hud, settings, deck, progress, preparing, stopping, running, open, onToggleHud, onAdjustHud, onStop, onJumpTo, onOpenInPowerPoint, onStartShow, onGenerateAll }: Props) {
   const h = hudStatus(hud, settings.shortcuts);
-  const kToggle = formatShortcutHint(settings.shortcuts, 'hud.toggle');
+  const kToggle = formatShortcutLabel(formatShortcutHint(settings.shortcuts, 'hud.toggle'));
   const toggleParen = kToggle ? `（${kToggle}）` : '';
   const hudVisible = !hud.userHidden && !hud.mirrorFused;
   const docks = { top: '顶部', bottom: '底部', left: '左侧', right: '右侧' };

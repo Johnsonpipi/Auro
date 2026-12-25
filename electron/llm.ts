@@ -94,7 +94,11 @@ export async function generateOpenAiJson<T>(
   options: GenerateOptions,
 ): Promise<T> {
   const cfg = llmSettings();
-  const baseUrl = (options.baseUrl ?? cfg.baseUrl).replace(/\/+$/, '');
+  const normalizedCfgBaseUrl = cfg.baseUrl.trim().replace(/\/+$/, '');
+  const baseUrl = (options.baseUrl ?? cfg.baseUrl).trim().replace(/\/+$/, '');
+  const isDifferentBaseUrl =
+    options.baseUrl !== undefined &&
+    baseUrl.toLowerCase() !== normalizedCfgBaseUrl.toLowerCase();
   const key = options.apiKey ?? llmApiKey(baseUrl);
   if (!key && !isLocalEndpoint(baseUrl)) {
     throw new LlmError('还没有配置模型服务的 API Key，请先到「设置 → 模型与服务」里填写', 0);
@@ -103,7 +107,11 @@ export async function generateOpenAiJson<T>(
   const caps = getCaps(baseUrl, model);
   const desiredEffort: LlmThinkingEffort = options.fast
     ? ''
-    : (options.thinkingEffort ?? cfg.thinkingEffort ?? '');
+    : options.thinkingEffort !== undefined
+      ? options.thinkingEffort
+      : isDifferentBaseUrl
+        ? ''
+        : (cfg.thinkingEffort ?? '');
   const effortKey = desiredEffort ? `${baseUrl}|${model}|${desiredEffort}` : '';
   let useReasoningEffort = Boolean(desiredEffort) && !openAiJsonEffortUnsupported.has(effortKey);
   let effortRejectedInCall = false;
@@ -117,15 +125,21 @@ export async function generateOpenAiJson<T>(
   let lastError: LlmError | null = null;
   const FATAL_400_RE = /context_length_exceeded|maximum context length|too many tokens|content_policy|safety|invalid_api_key|model_not_found|does not exist|insufficient_quota/i;
 
-  const useStream = Boolean(options.fast || options.stream || options.onText);
   for (let attempt = 0; attempt < 9; attempt++) {
+    const autoStreamThinking =
+      !options.fast &&
+      useReasoningEffort &&
+      Boolean(desiredEffort) &&
+      (isDashScopeUrl(baseUrl) || /qwen3/i.test(model));
+    const useStream = Boolean(options.fast || options.stream || options.onText || autoStreamThinking);
+    const attemptOptions = useTemperature ? options : { ...options, temperature: undefined };
     const body = buildOpenAiJsonBody(
       baseUrl,
       model,
       systemPrompt,
       activeParts,
       responseSchema,
-      useTemperature ? options : { ...options, temperature: undefined },
+      autoStreamThinking ? { ...attemptOptions, stream: true } : attemptOptions,
       trialCaps,
       useReasoningEffort ? desiredEffort : '',
     );
@@ -165,7 +179,9 @@ export async function generateOpenAiJson<T>(
       ) {
         useReasoningEffort = false;
         effortRejectedInCall = true;
-        effortImplicated = true;
+        if (!/non[- ]?streaming/i.test(err.message)) {
+          effortImplicated = true;
+        }
         continue;
       }
       if (useTemperature && /temperature/i.test(err.message)) {
@@ -281,7 +297,9 @@ export function buildOpenAiJsonBody(
       }
     : { role: 'system', content: system };
 
-  const useStream = Boolean(options.fast || options.stream || options.onText);
+  const autoStreamThinking =
+    !options.fast && Boolean(thinkingEffort) && (isDashScopeUrl(baseUrl) || /qwen3/i.test(model));
+  const useStream = Boolean(options.fast || options.stream || options.onText || autoStreamThinking);
   const payload: Record<string, unknown> = {
     model,
     messages: [systemMessage, { role: 'user', content: userContent }],
@@ -311,9 +329,37 @@ function authHeaders(key: string): Record<string, string> {
   };
 }
 
-async function checkOpenAi(res: Response): Promise<Response> {
+async function readResponseTextWithSignal(res: Response, signal: AbortSignal): Promise<string> {
+  const makeAbort = () =>
+    signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError');
+  if (signal.aborted) {
+    void res.body?.cancel().catch(() => {});
+    throw makeAbort();
+  }
+  const textPromise = res.text();
+  return await new Promise<string>((resolve, reject) => {
+    const onAbort = () => {
+      void res.body?.cancel().catch(() => {});
+      textPromise.catch(() => {});
+      reject(makeAbort());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    textPromise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function checkOpenAi(res: Response, signal?: AbortSignal): Promise<Response> {
   if (res.ok) return res;
-  const raw = await res.text();
+  const raw = signal ? await readResponseTextWithSignal(res, signal) : await res.text();
   let message = `${res.status} ${res.statusText}`;
   try {
     const json = JSON.parse(raw);
@@ -357,8 +403,10 @@ async function callOpenAiOnce<T>(baseUrl: string, key: string, body: string, opt
         body,
         signal: timeout.signal,
       }),
+      timeout.signal,
     );
-    const json: OpenAiReply = await res.json();
+    const rawJson = await readResponseTextWithSignal(res, timeout.signal);
+    const json: OpenAiReply = JSON.parse(rawJson);
     const errEnv = extractJsonErrorEnvelope(json);
     if (errEnv) {
       throw new LlmError(errEnv.message, errEnv.status);
@@ -402,6 +450,7 @@ async function streamOpenAiOnce<T>(
     options.signal,
   );
   let res: Response;
+  let jsonFallbackRaw: string | null = null;
   try {
     res = await checkOpenAi(
       await doFetch(`${baseUrl}/chat/completions`, {
@@ -410,7 +459,13 @@ async function streamOpenAiOnce<T>(
         body,
         signal: headersTimeout.signal,
       }),
+      headersTimeout.signal,
     );
+    // Some OpenAI-compatible proxies return HTTP 200 with `application/json` (either a JSON error envelope
+    // or a non-streamed completion ignoring `stream: true`). Read body under timeout before releasing headers timer.
+    if (isJsonContentType(res.headers?.get('content-type'))) {
+      jsonFallbackRaw = await readResponseTextWithSignal(res, headersTimeout.signal);
+    }
   } catch (err) {
     if (headersTimeout.timedOut()) throw headersTimeout.timeoutError();
     throw err;
@@ -418,10 +473,8 @@ async function streamOpenAiOnce<T>(
     headersTimeout.cleanup();
   }
 
-  // Some OpenAI-compatible proxies return HTTP 200 with `application/json` (either a JSON error envelope
-  // or a non-streamed completion ignoring `stream: true`). Handle explicitly instead of dropping in SseReader.
-  if (isJsonContentType(res.headers?.get('content-type'))) {
-    const rawJson = await res.text();
+  if (jsonFallbackRaw !== null) {
+    const rawJson = jsonFallbackRaw;
     let json: OpenAiReply;
     try {
       json = JSON.parse(rawJson) as OpenAiReply;

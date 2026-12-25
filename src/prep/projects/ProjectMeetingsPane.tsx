@@ -56,6 +56,10 @@ function statusLabel(status: MeetingListItem['status']): string | null {
   return null;
 }
 
+function meetingListSig(m: MeetingListItem): string {
+  return `${m.updatedAt}|${m.status}|${m.pendingMemoryCount}|${m.committedMemoryCount}`;
+}
+
 export interface ProjectMeetingsPaneProps {
   project: WikiDetail;
   meetings: MeetingListItem[];
@@ -86,47 +90,166 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
   const [committingId, setCommittingId] = useState<string | null>(null);
   const loadSeqRef = useRef(0);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const projectIdRef = useRef(project.id);
+  projectIdRef.current = project.id;
+  const projectEpochRef = useRef(0);
+  const meetingsRef = useRef(meetings);
+  meetingsRef.current = meetings;
+  const cachedMetaSigRef = useRef<Record<string, string>>({});
+  const committingRef = useRef<string | null>(null);
 
-  // Reset expansion when switching projects
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+      committingRef.current = null;
+    };
+  }, []);
+
+  // Reset expansion, cache, and commit locks when switching projects
+  useEffect(() => {
+    projectEpochRef.current += 1;
     loadSeqRef.current += 1;
+    cachedMetaSigRef.current = {};
+    committingRef.current = null;
     setExpandedId(null);
     setHighlightedMeetingId(null);
     setLoadingId(null);
     setCommittingId(null);
+    setSessionCache({});
+    setSelectedMap({});
   }, [project.id]);
 
-  const expandMeeting = useCallback(
-    async (meetingId: string) => {
-      setExpandedId(meetingId);
+  const loadMeetingSnapshot = useCallback(
+    async (meetingId: string, opts?: { silent?: boolean; expectedSig?: string }) => {
+      const targetProjectId = projectIdRef.current;
+      const epoch = projectEpochRef.current;
       const seq = ++loadSeqRef.current;
-      setLoadingId(meetingId);
+      const listItem = meetingsRef.current.find((m) => m.id === meetingId);
+      const sigBefore = opts?.expectedSig ?? (listItem ? meetingListSig(listItem) : '');
+      if (sigBefore) {
+        cachedMetaSigRef.current[meetingId] = sigBefore;
+      }
+      if (!opts?.silent) {
+        setLoadingId(meetingId);
+      }
       try {
-        const session = await api.openMeeting(meetingId);
-        if (seq !== loadSeqRef.current) return;
+        const session = await api.getMeeting(meetingId);
+        if (
+          !mountedRef.current ||
+          seq !== loadSeqRef.current ||
+          projectIdRef.current !== targetProjectId ||
+          projectEpochRef.current !== epoch
+        ) {
+          return;
+        }
         if (session) {
           setSessionCache((prev) => ({ ...prev, [meetingId]: session }));
-          const defaults: Record<string, boolean> = {};
-          for (const c of session.candidates) {
-            if (c.status === 'pending') defaults[c.id] = true;
-          }
-          setSelectedMap((prev) => ({
-            ...prev,
-            [meetingId]: prev[meetingId] ?? defaults,
-          }));
+          setSelectedMap((prev) => {
+            const existing = prev[meetingId] ?? {};
+            const nextForMeeting: Record<string, boolean> = {};
+            for (const c of session.candidates) {
+              if (c.status === 'pending') {
+                nextForMeeting[c.id] = existing[c.id] !== undefined ? existing[c.id] : true;
+              }
+            }
+            return { ...prev, [meetingId]: nextForMeeting };
+          });
+        } else {
+          delete cachedMetaSigRef.current[meetingId];
+          setSessionCache((prev) => {
+            if (!(meetingId in prev)) return prev;
+            const next = { ...prev };
+            delete next[meetingId];
+            return next;
+          });
         }
       } catch (err) {
-        if (seq === loadSeqRef.current) {
+        if (sigBefore && cachedMetaSigRef.current[meetingId] === sigBefore) {
+          delete cachedMetaSigRef.current[meetingId];
+        }
+        if (
+          !opts?.silent &&
+          mountedRef.current &&
+          seq === loadSeqRef.current &&
+          projectIdRef.current === targetProjectId &&
+          projectEpochRef.current === epoch
+        ) {
           message.error(cleanError(err));
         }
       } finally {
-        if (seq === loadSeqRef.current) {
+        if (
+          !opts?.silent &&
+          mountedRef.current &&
+          seq === loadSeqRef.current &&
+          projectIdRef.current === targetProjectId &&
+          projectEpochRef.current === epoch
+        ) {
           setLoadingId((cur) => (cur === meetingId ? null : cur));
         }
       }
     },
     [message],
   );
+
+  const expandMeeting = useCallback(
+    async (meetingId: string) => {
+      setExpandedId(meetingId);
+      await loadMeetingSnapshot(meetingId);
+    },
+    [loadMeetingSnapshot],
+  );
+
+  // Invalidate cached snapshots whenever meeting metadata changes; silently refresh the expanded card.
+  useEffect(() => {
+    const byId = new Map<string, MeetingListItem>();
+    for (const m of meetings) byId.set(m.id, m);
+
+    const staleCollapsed: string[] = [];
+    for (const cachedId of Object.keys(cachedMetaSigRef.current)) {
+      if (cachedId === expandedId) continue;
+      const item = byId.get(cachedId);
+      const nextSig = item ? meetingListSig(item) : '';
+      if (!item || cachedMetaSigRef.current[cachedId] !== nextSig) {
+        delete cachedMetaSigRef.current[cachedId];
+        staleCollapsed.push(cachedId);
+      }
+    }
+    if (staleCollapsed.length > 0) {
+      setSessionCache((prev) => {
+        let mutated = false;
+        const next = { ...prev };
+        for (const id of staleCollapsed) {
+          if (id in next) {
+            delete next[id];
+            mutated = true;
+          }
+        }
+        return mutated ? next : prev;
+      });
+    }
+
+    if (!expandedId) return;
+    const expandedItem = byId.get(expandedId);
+    if (!expandedItem) {
+      delete cachedMetaSigRef.current[expandedId];
+      setSessionCache((prev) => {
+        if (!(expandedId in prev)) return prev;
+        const next = { ...prev };
+        delete next[expandedId];
+        return next;
+      });
+      setExpandedId(null);
+      return;
+    }
+    const nextSig = meetingListSig(expandedItem);
+    const prevSig = cachedMetaSigRef.current[expandedId];
+    if (prevSig && prevSig !== nextSig) {
+      void loadMeetingSnapshot(expandedId, { silent: true, expectedSig: nextSig });
+    }
+  }, [expandedId, loadMeetingSnapshot, meetings]);
 
   const toggleExpand = useCallback(
     async (meetingId: string) => {
@@ -180,7 +303,7 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
   const handleCommit = useCallback(
     async (meetingId: string) => {
       const session = sessionCache[meetingId];
-      if (!session || committingId) return;
+      if (!session || committingRef.current || committingId) return;
       const checkedMap = selectedMap[meetingId] ?? {};
       const candidateIds = session.candidates
         .filter((c) => c.status === 'pending' && checkedMap[c.id] !== false)
@@ -189,14 +312,35 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
         message.warning('请先勾选至少一条待入库记忆');
         return;
       }
+      const targetProjectId = projectIdRef.current;
+      const epoch = projectEpochRef.current;
+      committingRef.current = meetingId;
       setCommittingId(meetingId);
       try {
         const res = await api.commitMeetingMemories(meetingId, {
-          projectId: project.id,
+          projectId: targetProjectId,
           candidateIds,
         });
+        if (
+          !mountedRef.current ||
+          projectIdRef.current !== targetProjectId ||
+          projectEpochRef.current !== epoch
+        ) {
+          return;
+        }
         if (res.session) {
-          setSessionCache((prev) => ({ ...prev, [meetingId]: res.session! }));
+          const updatedSession = res.session;
+          setSessionCache((prev) => ({ ...prev, [meetingId]: updatedSession }));
+          setSelectedMap((prev) => {
+            const existing = prev[meetingId] ?? {};
+            const nextForMeeting: Record<string, boolean> = {};
+            for (const c of updatedSession.candidates) {
+              if (c.status === 'pending') {
+                nextForMeeting[c.id] = existing[c.id] !== undefined ? existing[c.id] : true;
+              }
+            }
+            return { ...prev, [meetingId]: nextForMeeting };
+          });
         }
         const parts: string[] = [];
         if (res.factCount > 0) parts.push(`${res.factCount} 条事实脉络`);
@@ -212,12 +356,25 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
           message.warning('未产生知识库更新，所选记忆已保留为待确认状态');
         }
       } catch (err) {
-        message.error(cleanError(err));
+        if (
+          mountedRef.current &&
+          projectIdRef.current === targetProjectId &&
+          projectEpochRef.current === epoch
+        ) {
+          message.error(cleanError(err));
+        }
       } finally {
-        setCommittingId(null);
+        if (projectEpochRef.current === epoch) {
+          if (committingRef.current === meetingId) {
+            committingRef.current = null;
+          }
+          if (mountedRef.current && projectIdRef.current === targetProjectId) {
+            setCommittingId((cur) => (cur === meetingId ? null : cur));
+          }
+        }
       }
     },
-    [committingId, message, project.id, selectedMap, sessionCache],
+    [committingId, message, selectedMap, sessionCache],
   );
 
   const renderCandidateRow = (meetingId: string, c: MemoryCandidate) => {

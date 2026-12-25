@@ -19,6 +19,7 @@ import { App as AntApp, Button, ConfigProvider, Input, InputNumber, Popconfirm, 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import type { PptStyleId, StyleCatalog, StudioOutline, StudioOutlineSlide } from '../../../electron/types';
 import { api } from '../../api';
+import { hasBlockingOverlayOpen } from '../../shared/overlayGuard';
 import { layoutName, layoutSummary } from './layoutNames';
 
 function parseBoundaries(raw: string): string[] {
@@ -83,16 +84,6 @@ function renderInlineBold(text: string): ReactNode {
     }
     return part;
   });
-}
-
-function hasVisibleAntdOverlay(): boolean {
-  const overlays = document.querySelectorAll(
-    '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden), [role="listbox"]',
-  );
-  for (let i = 0; i < overlays.length; i += 1) {
-    if (overlays[i].getClientRects().length > 0) return true;
-  }
-  return false;
 }
 
 function formatSlideSec(sec?: number): string {
@@ -187,7 +178,7 @@ export const OutlineEditor = memo(function OutlineEditor({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       const container = slidesContainerRef.current;
-      if (hasVisibleAntdOverlay() || Boolean(container?.querySelector('.ant-select-open'))) return;
+      if (hasBlockingOverlayOpen() || Boolean(container?.querySelector('.ant-select-open'))) return;
       const activeEl = document.activeElement as HTMLElement | null;
       const targetEl = e.target as HTMLElement | null;
       const isOutsideEditable = (el: HTMLElement | null) => {

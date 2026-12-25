@@ -1,7 +1,7 @@
 import { execFile } from 'child_process';
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { app, net } from 'electron';
-import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'fs/promises';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import * as path from 'path';
 import { promisify } from 'util';
@@ -24,6 +24,7 @@ const CACHE_MAX_BYTES = 60 * 1024 * 1024; // 60 MB disk LRU cap
 const MEMORY_CACHE_MAX_BYTES = 24 * 1024 * 1024; // 24 MB in-memory cap
 const MEMORY_CACHE_MAX_ITEMS = 10;
 const TTS_FETCH_TIMEOUT_MS = 45_000;
+const TTS_TIMEOUT_ERROR_MESSAGE = '语音合成请求超时，请检查网络或切换引擎';
 const MAX_TTS_DOWNLOAD_BYTES = 32 * 1024 * 1024; // 32 MB download cap for remote audio URLs
 const QWEN_MAX_SEGMENT_CHARS = 450;
 const OPENAI_MAX_SEGMENT_CHARS = 3800; // OpenAI /audio/speech hard cap is 4096 chars
@@ -57,7 +58,17 @@ export function sniffAudioMimeType(buf: Buffer, headerMime: string, fallback = '
   return fallback;
 }
 
-async function readAudioBufferWithLimit(res: Response, maxBytes = MAX_TTS_DOWNLOAD_BYTES): Promise<Buffer> {
+async function readAudioBufferWithLimit(
+  res: Response,
+  maxBytes = MAX_TTS_DOWNLOAD_BYTES,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  const makeAbortError = () =>
+    signal?.reason instanceof Error ? signal.reason : new Error(TTS_TIMEOUT_ERROR_MESSAGE);
+  if (signal?.aborted) {
+    void res.body?.cancel().catch(() => {});
+    throw makeAbortError();
+  }
   const clHeader = res.headers.get('content-length');
   if (clHeader) {
     const expected = Number(clHeader);
@@ -68,11 +79,17 @@ async function readAudioBufferWithLimit(res: Response, maxBytes = MAX_TTS_DOWNLO
   }
   if (res.body && typeof res.body.getReader === 'function') {
     const reader = res.body.getReader();
+    const onAbort = () => {
+      void reader.cancel().catch(() => {});
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     const chunks: Buffer[] = [];
     let total = 0;
     try {
       while (true) {
+        if (signal?.aborted) throw makeAbortError();
         const { done, value } = await reader.read();
+        if (signal?.aborted) throw makeAbortError();
         if (done) break;
         if (!value || value.byteLength === 0) continue;
         total += value.byteLength;
@@ -83,11 +100,13 @@ async function readAudioBufferWithLimit(res: Response, maxBytes = MAX_TTS_DOWNLO
         chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
       }
     } finally {
+      signal?.removeEventListener('abort', onAbort);
       reader.releaseLock();
     }
     return Buffer.concat(chunks, total);
   }
   const arrayBuf = await res.arrayBuffer();
+  if (signal?.aborted) throw makeAbortError();
   if (arrayBuf.byteLength > maxBytes) {
     throw new Error(`下载语音文件体积过大（超过 ${Math.round(maxBytes / 1048576)} MB 上限）`);
   }
@@ -350,6 +369,9 @@ function getFetcher(): typeof fetch {
 }
 
 function cacheDirPath(): string | null {
+  if (process.env.TTS_CACHE_TEST_ROOT) {
+    return process.env.TTS_CACHE_TEST_ROOT;
+  }
   try {
     if (app && typeof app.getPath === 'function') {
       return path.join(app.getPath('userData'), 'tts-cache');
@@ -386,14 +408,16 @@ function putMemoryCache(hashKey: string, entry: { buffer: Buffer; mimeType: stri
   }
 }
 
-function cacheExtForMime(mimeType: string): string {
-  if (mimeType.includes('mpeg') || mimeType.includes('mp3')) return 'mp3';
-  if (mimeType.includes('ogg')) return 'ogg';
-  if (mimeType.includes('mp4') || mimeType.includes('m4a')) return 'm4a';
+export function cacheExtForMime(mimeType: string): string {
+  const lower = (mimeType || '').toLowerCase();
+  if (lower.includes('mpeg') || lower.includes('mp3')) return 'mp3';
+  if (lower.includes('ogg')) return 'ogg';
+  if (lower.includes('mp4') || lower.includes('m4a')) return 'm4a';
+  if (lower.includes('flac')) return 'flac';
   return 'wav';
 }
 
-function mimeForExt(ext: string): string {
+export function mimeForExt(ext: string): string {
   switch (ext.toLowerCase()) {
     case '.mp3':
       return 'audio/mpeg';
@@ -401,6 +425,8 @@ function mimeForExt(ext: string): string {
       return 'audio/ogg';
     case '.m4a':
       return 'audio/mp4';
+    case '.flac':
+      return 'audio/flac';
     default:
       return 'audio/wav';
   }
@@ -411,7 +437,7 @@ async function readCachedAudio(hashKey: string): Promise<{ buffer: Buffer; mimeT
   if (mem) return mem;
   const dir = cacheDirPath();
   if (!dir) return null;
-  for (const ext of ['.wav', '.mp3', '.ogg', '.m4a']) {
+  for (const ext of ['.wav', '.mp3', '.ogg', '.m4a', '.flac']) {
     const filePath = path.join(dir, `${hashKey}${ext}`);
     try {
       const buf = await readFile(filePath);
@@ -434,7 +460,15 @@ async function writeCachedAudio(hashKey: string, buffer: Buffer, mimeType: strin
   try {
     await mkdir(dir, { recursive: true });
     const ext = cacheExtForMime(mimeType);
-    await writeFile(path.join(dir, `${hashKey}.${ext}`), buffer);
+    const target = path.join(dir, `${hashKey}.${ext}`);
+    const tmp = `${target}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`;
+    try {
+      await writeFile(tmp, buffer);
+      await rename(tmp, target);
+    } catch (err) {
+      await unlink(tmp).catch(() => {});
+      throw err;
+    }
     void pruneCacheDir(dir);
   } catch {
     // Non-fatal cache write failure
@@ -447,6 +481,7 @@ async function pruneCacheDir(dir: string): Promise<void> {
     const entries: Array<{ full: string; size: number; mtimeMs: number }> = [];
     let total = 0;
     for (const name of names) {
+      if (name.endsWith('.tmp')) continue;
       const full = path.join(dir, name);
       try {
         const st = await stat(full);
@@ -473,22 +508,47 @@ async function pruneCacheDir(dir: string): Promise<void> {
   }
 }
 
-async function fetchWithTimeout(
+async function withFetchTimeout<T>(
   fetchImpl: typeof fetch,
   url: string,
   init: RequestInit,
+  consume: (res: Response, signal: AbortSignal) => Promise<T>,
   timeoutMs = TTS_FETCH_TIMEOUT_MS,
-): Promise<Response> {
+): Promise<T> {
+  const effectiveMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.round(timeoutMs) : TTS_FETCH_TIMEOUT_MS;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('语音合成请求超时，请检查网络或切换引擎')), timeoutMs);
+  let timedOut = false;
+  let res: Response | undefined;
+  let rejectTimeout!: (err: Error) => void;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    rejectTimeout = reject;
+  });
+  const makeTimeoutError = () => new Error(TTS_TIMEOUT_ERROR_MESSAGE);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    const err = makeTimeoutError();
+    controller.abort(err);
+    rejectTimeout(err);
+    void res?.body?.cancel().catch(() => {});
+  }, effectiveMs);
+
+  const raceTimeout = <R>(work: Promise<R>): Promise<R> => {
+    work.catch(() => {});
+    return Promise.race([work, timeoutPromise]);
+  };
+
   try {
-    return await fetchImpl(url, { ...init, signal: controller.signal });
+    res = await raceTimeout(fetchImpl(url, { ...init, signal: controller.signal }));
+    return await raceTimeout(consume(res, controller.signal));
+  } catch (err) {
+    if (timedOut) throw makeTimeoutError();
+    throw err;
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function parseErrorMessage(res: Response): Promise<string> {
+async function parseErrorMessage(res: Response, signal?: AbortSignal): Promise<string> {
   const fallback = `${res.status} ${res.statusText}`.trim();
   try {
     const text = await res.text();
@@ -506,7 +566,8 @@ async function parseErrorMessage(res: Response): Promise<string> {
     } catch {
       return text.slice(0, 200).trim() || fallback;
     }
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) throw err;
     // ignore
   }
   return fallback;
@@ -518,6 +579,7 @@ async function synthesizeViaGemini(params: {
   voice: string;
   apiKey: string;
   fetchImpl: typeof fetch;
+  timeoutMs?: number;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
   if (!params.apiKey) {
     throw new Error('还没有配置 Gemini API Key，请先到「设置 → 语音试听」或「模型服务」填写');
@@ -541,29 +603,34 @@ async function synthesizeViaGemini(params: {
     },
   };
 
-  const res = await fetchWithTimeout(params.fetchImpl, url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': params.apiKey,
+  const json = await withFetchTimeout(
+    params.fetchImpl,
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': params.apiKey,
+      },
+      body: JSON.stringify(body),
     },
-    body: JSON.stringify(body),
-  });
-
-  if (!res.ok) {
-    throw new Error(`Gemini TTS 请求失败：${await parseErrorMessage(res)}`);
-  }
-
-  const json = (await res.json()) as {
-    candidates?: Array<{
-      content?: {
-        parts?: Array<{
-          inlineData?: { mimeType?: string; data?: string };
-          inline_data?: { mime_type?: string; data?: string };
+    async (res, signal) => {
+      if (!res.ok) {
+        throw new Error(`Gemini TTS 请求失败：${await parseErrorMessage(res, signal)}`);
+      }
+      return (await res.json()) as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{
+              inlineData?: { mimeType?: string; data?: string };
+              inline_data?: { mime_type?: string; data?: string };
+            }>;
+          };
         }>;
       };
-    }>;
-  };
+    },
+    params.timeoutMs,
+  );
   const parts = json.candidates?.[0]?.content?.parts ?? [];
   const audioPart = parts.find((p) => p.inlineData?.data || p.inline_data?.data);
   const inline = audioPart?.inlineData ?? audioPart?.inline_data;
@@ -608,38 +675,44 @@ async function synthesizeQwenSegment(params: {
   voice: string;
   apiKey: string;
   fetchImpl: typeof fetch;
+  timeoutMs?: number;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
   const url = normalizeQwenTtsEndpoint(params.baseUrl);
-  const res = await fetchWithTimeout(params.fetchImpl, url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${params.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: params.model || 'qwen3-tts-flash',
-      input: {
-        text: params.text,
-        voice: params.voice || 'Cherry',
-        language_type: 'Chinese',
+  const json = await withFetchTimeout(
+    params.fetchImpl,
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.apiKey}`,
       },
-    }),
-  });
-
-  if (!res.ok) {
-    throw new Error(`阿里云百炼 TTS 请求失败：${await parseErrorMessage(res)}`);
-  }
-
-  const json = (await res.json()) as {
-    code?: string;
-    message?: string;
-    output?: {
-      audio?: {
-        url?: string;
-        data?: string;
+      body: JSON.stringify({
+        model: params.model || 'qwen3-tts-flash',
+        input: {
+          text: params.text,
+          voice: params.voice || 'Cherry',
+          language_type: 'Chinese',
+        },
+      }),
+    },
+    async (res, signal) => {
+      if (!res.ok) {
+        throw new Error(`阿里云百炼 TTS 请求失败：${await parseErrorMessage(res, signal)}`);
+      }
+      return (await res.json()) as {
+        code?: string;
+        message?: string;
+        output?: {
+          audio?: {
+            url?: string;
+            data?: string;
+          };
+        };
       };
-    };
-  };
+    },
+    params.timeoutMs,
+  );
   if (json.code && json.message) {
     throw new Error(`阿里云百炼 TTS 错误（${json.code}）：${json.message}`);
   }
@@ -653,13 +726,21 @@ async function synthesizeQwenSegment(params: {
     if (!/^https?:\/\//i.test(audio.url.trim())) {
       throw new Error('百炼返回的音频地址协议不受支持（仅允许 http/https）');
     }
-    const audioRes = await fetchWithTimeout(params.fetchImpl, audio.url.trim(), { method: 'GET' });
-    if (!audioRes.ok) {
-      throw new Error(`下载百炼语音文件失败：${audioRes.status}`);
-    }
-    const buffer = await readAudioBufferWithLimit(audioRes, MAX_TTS_DOWNLOAD_BYTES);
-    const mimeType = sniffAudioMimeType(buffer, audioRes.headers.get('content-type') || '', 'audio/wav');
-    return { buffer, mimeType };
+    return await withFetchTimeout(
+      params.fetchImpl,
+      audio.url.trim(),
+      { method: 'GET' },
+      async (audioRes, signal) => {
+        if (!audioRes.ok) {
+          void audioRes.body?.cancel().catch(() => {});
+          throw new Error(`下载百炼语音文件失败：${audioRes.status}`);
+        }
+        const buffer = await readAudioBufferWithLimit(audioRes, MAX_TTS_DOWNLOAD_BYTES, signal);
+        const mimeType = sniffAudioMimeType(buffer, audioRes.headers.get('content-type') || '', 'audio/wav');
+        return { buffer, mimeType };
+      },
+      params.timeoutMs,
+    );
   }
   throw new Error('阿里云百炼 TTS 未返回音频链接或数据，请检查模型名与音色配置');
 }
@@ -671,6 +752,7 @@ async function synthesizeViaQwen(params: {
   voice: string;
   apiKey: string;
   fetchImpl: typeof fetch;
+  timeoutMs?: number;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
   if (!params.apiKey && !isLocalEndpoint(params.baseUrl)) {
     throw new Error('还没有配置阿里云百炼 API Key，请先到「设置 → 语音试听」填写（或留空自动复用已保存的百炼 Key）');
@@ -696,29 +778,37 @@ async function synthesizeOpenAiSegment(params: {
   model: string;
   voice: string;
   fetchImpl: typeof fetch;
+  timeoutMs?: number;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
-  const res = await fetchWithTimeout(params.fetchImpl, params.url, {
-    method: 'POST',
-    headers: params.headers,
-    body: JSON.stringify({
-      model: params.model || 'gpt-4o-mini-tts',
-      input: params.text,
-      voice: params.voice || 'coral',
-      response_format: 'mp3',
-    }),
-  });
-  if (!res.ok) {
-    throw new Error(`TTS 接口请求失败：${await parseErrorMessage(res)}`);
-  }
-  const ct = (res.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
-  if (ct.includes('json') || ct.includes('text/')) {
-    throw new Error(`TTS 接口返回非音频内容：${await parseErrorMessage(res)}`);
-  }
-  const buffer = await readAudioBufferWithLimit(res, MAX_TTS_DOWNLOAD_BYTES);
-  if (buffer.length < 64) {
-    throw new Error('TTS 接口返回的音频为空');
-  }
-  return { buffer, mimeType: sniffAudioMimeType(buffer, ct, 'audio/mpeg') };
+  return await withFetchTimeout(
+    params.fetchImpl,
+    params.url,
+    {
+      method: 'POST',
+      headers: params.headers,
+      body: JSON.stringify({
+        model: params.model || 'gpt-4o-mini-tts',
+        input: params.text,
+        voice: params.voice || 'coral',
+        response_format: 'mp3',
+      }),
+    },
+    async (res, signal) => {
+      if (!res.ok) {
+        throw new Error(`TTS 接口请求失败：${await parseErrorMessage(res, signal)}`);
+      }
+      const ct = (res.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
+      if (ct.includes('json') || ct.includes('text/')) {
+        throw new Error(`TTS 接口返回非音频内容：${await parseErrorMessage(res, signal)}`);
+      }
+      const buffer = await readAudioBufferWithLimit(res, MAX_TTS_DOWNLOAD_BYTES, signal);
+      if (buffer.length < 64) {
+        throw new Error('TTS 接口返回的音频为空');
+      }
+      return { buffer, mimeType: sniffAudioMimeType(buffer, ct, 'audio/mpeg') };
+    },
+    params.timeoutMs,
+  );
 }
 
 async function synthesizeViaOpenAi(params: {
@@ -728,6 +818,7 @@ async function synthesizeViaOpenAi(params: {
   voice: string;
   apiKey: string;
   fetchImpl: typeof fetch;
+  timeoutMs?: number;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
   const base = (params.baseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
   if (!params.apiKey && !isLocalEndpoint(base)) {
@@ -751,6 +842,7 @@ async function synthesizeViaOpenAi(params: {
         model: params.model,
         voice: params.voice,
         fetchImpl: params.fetchImpl,
+        timeoutMs: params.timeoutMs,
       }),
     );
   }
@@ -770,17 +862,72 @@ export function validateWindowsSapiVoice(voice: string): string {
   return trimmed;
 }
 
-function escapePowerShellSingleQuoted(value: string): string {
+// PowerShell treats ASCII `'` and Unicode curly/low single quotes (U+2018..U+201B) as string delimiters.
+const POWERSHELL_SINGLE_QUOTE_RE = /['\u2018\u2019\u201a\u201b]/g;
+
+export const WINDOWS_SAPI_ENV_KEYS = {
+  textPath: 'AURO_TTS_TEXT_PATH',
+  wavPath: 'AURO_TTS_WAV_PATH',
+  voice: 'AURO_TTS_VOICE',
+} as const;
+
+export function escapePowerShellSingleQuoted(value: string): string {
   if (/[\r\n\0]/.test(value)) {
     throw new Error('无效的路径参数（包含换行或空字符）');
   }
-  return `'${value.replace(/'/g, "''")}'`;
+  return `'${value.replace(POWERSHELL_SINGLE_QUOTE_RE, '$&$&')}'`;
+}
+
+/**
+ * Build an environment-variable-driven PowerShell invocation for offline Windows SAPI synthesis.
+ * File paths and voice name are passed strictly via `$env:AURO_TTS_*` so neither ASCII nor Unicode
+ * curly single quotes in Windows paths can ever break out of PowerShell string literals.
+ */
+export function buildWindowsSapiEnvInvocation(params: {
+  textFilePath: string;
+  outputWavPath: string;
+  voice?: string;
+}): { script: string; env: Record<string, string> } {
+  if (/[\r\n\0]/.test(params.textFilePath) || /[\r\n\0]/.test(params.outputWavPath)) {
+    throw new Error('无效的路径参数（包含换行或空字符）');
+  }
+  const safeVoice = validateWindowsSapiVoice(params.voice ?? '');
+  const lines = [
+    "$ErrorActionPreference = 'Stop'",
+    'Add-Type -AssemblyName System.Speech',
+    '$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer',
+    'try {',
+    `  $textPath = $env:${WINDOWS_SAPI_ENV_KEYS.textPath}`,
+    `  $wavPath = $env:${WINDOWS_SAPI_ENV_KEYS.wavPath}`,
+    '  if ([string]::IsNullOrWhiteSpace($textPath) -or [string]::IsNullOrWhiteSpace($wavPath)) {',
+    "    throw 'Missing TTS file path environment variable'",
+    '  }',
+    '  $text = [System.IO.File]::ReadAllText($textPath, [System.Text.Encoding]::UTF8)',
+  ];
+  if (safeVoice) {
+    lines.push(`  $synth.SelectVoice($env:${WINDOWS_SAPI_ENV_KEYS.voice})`);
+  }
+  lines.push(
+    '  $synth.SetOutputToWaveFile($wavPath)',
+    '  $synth.Speak($text)',
+    '} finally {',
+    '  $synth.Dispose()',
+    '}',
+  );
+  return {
+    script: lines.join('\n'),
+    env: {
+      [WINDOWS_SAPI_ENV_KEYS.textPath]: params.textFilePath,
+      [WINDOWS_SAPI_ENV_KEYS.wavPath]: params.outputWavPath,
+      [WINDOWS_SAPI_ENV_KEYS.voice]: safeVoice,
+    },
+  };
 }
 
 /**
  * Build a safe PowerShell script for offline Windows SAPI synthesis.
  * Reads spoken text exclusively from a UTF-8 temp file so user text can never inject PowerShell code,
- * escapes single quotes in paths, and strictly validates optional voice names before calling `SelectVoice`.
+ * escapes single quotes (including Unicode curly single quotes) in paths, and strictly validates optional voice names.
  */
 export function buildWindowsSapiScript(params: {
   textFilePath: string;
@@ -810,25 +957,37 @@ export function buildWindowsSapiScript(params: {
   return lines.join('\n');
 }
 
-export async function synthesizeViaWindowsSapi(params: {
-  text: string;
-  voice: string;
-}): Promise<{ buffer: Buffer; mimeType: string }> {
+export async function synthesizeViaWindowsSapi(
+  params: {
+    text: string;
+    voice: string;
+  },
+  options?: {
+    execFileImpl?: (
+      file: string,
+      args: string[],
+      opts: { timeout: number; windowsHide: boolean; env: NodeJS.ProcessEnv },
+    ) => Promise<unknown>;
+    tempDir?: string;
+  },
+): Promise<{ buffer: Buffer; mimeType: string }> {
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const txtPath = path.join(tmpdir(), `auro-tts-${stamp}.txt`);
-  const wavPath = path.join(tmpdir(), `auro-tts-${stamp}.wav`);
+  const baseTmp = options?.tempDir ?? tmpdir();
+  const txtPath = path.join(baseTmp, `auro-tts-${stamp}.txt`);
+  const wavPath = path.join(baseTmp, `auro-tts-${stamp}.wav`);
   try {
-    const script = buildWindowsSapiScript({
+    const { script, env } = buildWindowsSapiEnvInvocation({
       textFilePath: txtPath,
       outputWavPath: wavPath,
       voice: params.voice,
     });
     await writeFile(txtPath, params.text, 'utf8');
     const encodedCommand = Buffer.from(script, 'utf16le').toString('base64');
-    await execFileAsync(
+    const execImpl = options?.execFileImpl ?? ((file, args, opts) => execFileAsync(file, args, opts));
+    await execImpl(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedCommand],
-      { timeout: 30_000, windowsHide: true },
+      { timeout: 30_000, windowsHide: true, env: { ...process.env, ...env } },
     );
     const buffer = await readFile(wavPath);
     if (buffer.length < 44) {
@@ -885,7 +1044,7 @@ async function synthesizeViaSystemSay(params: {
 
 export async function synthesizeScriptSpeech(
   req: TtsSynthesizeRequest,
-  options?: { fetchImpl?: typeof fetch; skipCache?: boolean },
+  options?: { fetchImpl?: typeof fetch; skipCache?: boolean; timeoutMs?: number },
 ): Promise<TtsSynthesizeResult> {
   const cleanedText = prepareScriptForTts(req.text || '');
   if (!cleanedText) {
@@ -937,6 +1096,7 @@ export async function synthesizeScriptSpeech(
   }
 
   const fetchImpl = options?.fetchImpl ?? getFetcher();
+  const timeoutMs = options?.timeoutMs;
   const runSynthesis = async (): Promise<{ buffer: Buffer; mimeType: string }> => {
     if (provider === 'gemini') {
       return synthesizeViaGemini({
@@ -945,6 +1105,7 @@ export async function synthesizeScriptSpeech(
         voice: voice || 'Kore',
         apiKey,
         fetchImpl,
+        timeoutMs,
       });
     }
     if (provider === 'qwen') {
@@ -955,6 +1116,7 @@ export async function synthesizeScriptSpeech(
         voice: voice || 'Cherry',
         apiKey,
         fetchImpl,
+        timeoutMs,
       });
     }
     if (provider === 'openai') {
@@ -965,6 +1127,7 @@ export async function synthesizeScriptSpeech(
         voice: voice || 'coral',
         apiKey,
         fetchImpl,
+        timeoutMs,
       });
     }
     return synthesizeViaSystemSay({

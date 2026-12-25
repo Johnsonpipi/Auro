@@ -173,11 +173,21 @@ function cleanTtsError(err: unknown): string {
   return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim() || '语音合成失败';
 }
 
+function isFocusedTextEditor(): boolean {
+  if (typeof document === 'undefined') return false;
+  const el = document.activeElement as HTMLElement | null;
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA';
+}
+
 export interface UseScriptTtsOptions {
   projectId: string;
   slides: TtsPlayableSlide[];
   ttsSettings?: TtsSettingsView;
   inShow?: boolean;
+  isEditing?: boolean;
   onFocusSlide?: (slideIndex: number) => void;
   onOpenTtsSettings?: () => void;
 }
@@ -213,6 +223,7 @@ export function useScriptTts({
   slides,
   ttsSettings,
   inShow = false,
+  isEditing = false,
   onFocusSlide,
   onOpenTtsSettings,
 }: UseScriptTtsOptions): ScriptTtsController {
@@ -233,6 +244,7 @@ export function useScriptTts({
   const voice = voiceOverride !== null ? voiceOverride : configuredVoice;
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const resumingAudioRef = useRef<HTMLAudioElement | null>(null);
   const activeCacheKeyRef = useRef<string | null>(null);
   const reqSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -293,8 +305,12 @@ export function useScriptTts({
     }
   }, [configuredSpeed]);
 
+  // Clear local voiceOverride whenever Settings updates the provider or configured default voice
   useEffect(() => {
     setVoiceOverride(null);
+  }, [provider, configuredVoice]);
+
+  useEffect(() => {
     let cancelled = false;
     setVoices(FALLBACK_VOICES[provider]);
     api
@@ -309,6 +325,7 @@ export function useScriptTts({
   }, [provider]);
 
   const teardownAudio = useCallback(() => {
+    resumingAudioRef.current = null;
     const el = audioRef.current;
     if (el) {
       el.onended = null;
@@ -349,6 +366,28 @@ export function useScriptTts({
   useEffect(() => {
     if (inShow) stop();
   }, [inShow, stop]);
+
+  // Stop playback automatically if the active slide disappears from `slides`, or if its script
+  // becomes empty outside an active text edit (e.g. skipped, deleted, or cleared after saving).
+  useEffect(() => {
+    if (status === 'idle' && activeSlideId === null && activeSlideIndex === null) return;
+    const activeSlide =
+      activeSlideId !== null
+        ? slides.find((s) => s.id === activeSlideId)
+        : activeSlideIndex !== null
+          ? slides.find((s) => s.index === activeSlideIndex)
+          : undefined;
+    if (!activeSlide) {
+      stop();
+      return;
+    }
+    if (activeSlide.index !== activeSlideIndex) {
+      setActiveSlideIndex(activeSlide.index);
+    }
+    if (!activeSlide.script.trim() && !isEditing && !isFocusedTextEditor()) {
+      stop();
+    }
+  }, [activeSlideId, activeSlideIndex, isEditing, slides, status, stop]);
 
   // Clear renderer Blob URL cache immediately when user clears TTS cache in Settings -> Data Management
   useEffect(() => {
@@ -450,9 +489,9 @@ export function useScriptTts({
       let audioUrl: string;
       try {
         audioUrl = await synthesizeOrReuse(target.script, useVoice, useEndpoint);
-        if (seq !== reqSeqRef.current) return;
+        if (!mountedRef.current || seq !== reqSeqRef.current) return;
       } catch (err) {
-        if (seq !== reqSeqRef.current) return;
+        if (!mountedRef.current || seq !== reqSeqRef.current) return;
         setStatus('idle');
         setActiveSlideId(null);
         setActiveSlideIndex(null);
@@ -470,7 +509,7 @@ export function useScriptTts({
         return;
       }
 
-      if (seq !== reqSeqRef.current || !audioUrl) return;
+      if (!mountedRef.current || seq !== reqSeqRef.current || !audioUrl) return;
 
       const audio = new Audio(audioUrl);
       audio.defaultPlaybackRate = speedRef.current;
@@ -479,14 +518,14 @@ export function useScriptTts({
       activeCacheKeyRef.current = key;
 
       audio.onloadedmetadata = () => {
-        if (seq !== reqSeqRef.current) return;
+        if (!mountedRef.current || audioRef.current !== audio) return;
         if (Number.isFinite(audio.duration) && audio.duration > 0) {
           updatePlaybackTime(playbackTimeRef.current.currentTime, audio.duration);
         }
       };
 
       audio.ontimeupdate = () => {
-        if (seq !== reqSeqRef.current) return;
+        if (!mountedRef.current || audioRef.current !== audio) return;
         const nextDur =
           Number.isFinite(audio.duration) && audio.duration > 0
             ? audio.duration
@@ -495,15 +534,16 @@ export function useScriptTts({
       };
 
       audio.onerror = () => {
-        if (seq !== reqSeqRef.current) return;
+        if (!mountedRef.current || audioRef.current !== audio) return;
         setStatus('idle');
         message.error('音频播放失败，请重试或切换音色');
       };
 
       audio.onended = () => {
-        if (seq !== reqSeqRef.current) return;
+        if (!mountedRef.current || audioRef.current !== audio) return;
         if (autoNextRef.current) {
-          const nextIdx = findNextPlayableIndex(target.index, 1);
+          const currentIdx = activeSlideIndexRef.current ?? target.index;
+          const nextIdx = findNextPlayableIndex(currentIdx, 1);
           if (nextIdx !== null) {
             onFocusSlideRef.current?.(nextIdx);
             void playSlideInternal(nextIdx);
@@ -518,10 +558,11 @@ export function useScriptTts({
 
       try {
         await audio.play();
-        if (seq !== reqSeqRef.current) {
+        if (!mountedRef.current || audioRef.current !== audio) {
           audio.pause();
           return;
         }
+        if (seq !== reqSeqRef.current) return;
         setStatus('playing');
         // Pre-synthesize the next playable slide silently when autoNext is enabled
         if (autoNextRef.current) {
@@ -531,7 +572,7 @@ export function useScriptTts({
           }
         }
       } catch (err) {
-        if (seq !== reqSeqRef.current) return;
+        if (!mountedRef.current || seq !== reqSeqRef.current || audioRef.current !== audio) return;
         setStatus('paused');
         message.error(`播放受阻：${cleanTtsError(err)}`);
       }
@@ -559,6 +600,41 @@ export function useScriptTts({
     [cacheKeyFor],
   );
 
+  const resumeActiveAudio = useCallback(
+    (audio: HTMLAudioElement) => {
+      if (resumingAudioRef.current === audio) return;
+      const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+      if (audio.ended || (dur > 0 && audio.currentTime >= dur - 0.1)) {
+        audio.currentTime = 0;
+        updatePlaybackTime(0, dur);
+      }
+      resumingAudioRef.current = audio;
+      const seq = ++reqSeqRef.current;
+      void audio
+        .play()
+        .then(() => {
+          if (resumingAudioRef.current === audio && reqSeqRef.current === seq) {
+            resumingAudioRef.current = null;
+          }
+          if (!mountedRef.current || audioRef.current !== audio) {
+            audio.pause();
+            return;
+          }
+          if (reqSeqRef.current !== seq) return;
+          setStatus('playing');
+        })
+        .catch((err) => {
+          if (resumingAudioRef.current === audio && reqSeqRef.current === seq) {
+            resumingAudioRef.current = null;
+          }
+          if (!mountedRef.current || reqSeqRef.current !== seq || audioRef.current !== audio) return;
+          setStatus('paused');
+          message.error(`播放受阻：${cleanTtsError(err)}`);
+        });
+    },
+    [message, updatePlaybackTime],
+  );
+
   const toggleSlide = useCallback(
     (slideIndex: number) => {
       if (activeSlideIndexRef.current === slideIndex) {
@@ -571,19 +647,13 @@ export function useScriptTts({
           return;
         }
         if (status === 'paused' && audioRef.current && isActiveAudioFresh(slideIndex)) {
-          const audio = audioRef.current;
-          const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
-          if (audio.ended || (dur > 0 && audio.currentTime >= dur - 0.1)) {
-            audio.currentTime = 0;
-            updatePlaybackTime(0, dur);
-          }
-          void audio.play().then(() => setStatus('playing')).catch(() => {});
+          resumeActiveAudio(audioRef.current);
           return;
         }
       }
       void playSlideInternal(slideIndex);
     },
-    [isActiveAudioFresh, playSlideInternal, status, stop, updatePlaybackTime],
+    [isActiveAudioFresh, playSlideInternal, resumeActiveAudio, status, stop],
   );
 
   const togglePlayPause = useCallback(() => {
@@ -594,6 +664,8 @@ export function useScriptTts({
     const idx = activeSlideIndexRef.current;
     const audio = audioRef.current;
     if (status === 'playing' && audio) {
+      resumingAudioRef.current = null;
+      reqSeqRef.current += 1;
       audio.pause();
       setStatus('paused');
       return;
@@ -604,13 +676,8 @@ export function useScriptTts({
       void playSlideInternal(idx);
       return;
     }
-    const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
-    if (audio.ended || (dur > 0 && audio.currentTime >= dur - 0.1)) {
-      audio.currentTime = 0;
-      updatePlaybackTime(0, dur);
-    }
-    void audio.play().then(() => setStatus('playing')).catch(() => {});
-  }, [isActiveAudioFresh, playSlideInternal, status, stop, updatePlaybackTime]);
+    resumeActiveAudio(audio);
+  }, [isActiveAudioFresh, playSlideInternal, resumeActiveAudio, status, stop]);
 
   const seek = useCallback(
     (sec: number) => {

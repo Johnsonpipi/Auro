@@ -1,5 +1,6 @@
 import {
   RiAddLine,
+  RiArrowDownLine,
   RiArrowDownSLine,
   RiArrowLeftLine,
   RiArrowRightSLine,
@@ -38,14 +39,17 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type DragEvent,
+  type ReactNode,
   type RefObject,
 } from 'react';
 import { formatShortcutHint } from '../../electron/shortcuts';
 import { copyTextToClipboard } from '../shared/clipboard';
+import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { formatShortcutLabel, isWindowsChrome } from '../shared/platform';
 import { ProjectIcon } from './projects/ProjectIcon';
 import { TopbarPageIcon } from './shared/TopbarPageIcon';
@@ -243,6 +247,20 @@ function cleanMeetingError(err: unknown): string {
   );
 }
 
+function hasScrollableUpwardAncestor(target: EventTarget | null, boundary: HTMLElement): boolean {
+  let node = target instanceof HTMLElement ? target : null;
+  while (node && node !== boundary) {
+    if (node.scrollTop > 0 && node.scrollHeight - node.clientHeight > 2) {
+      const oy = window.getComputedStyle(node).overflowY;
+      if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+        return true;
+      }
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
 export function LivePage({
   meetingState,
   wikis,
@@ -257,8 +275,20 @@ export function LivePage({
   const { message, modal } = App.useApp();
   const { meetings, activeMeeting, recording, progress } = meetingState;
   const asrKeyStatus = useMemo(() => resolveAsrKeyStatus(settings), [settings]);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const [pausingToggle, setPausingToggle] = useState(false);
+  const pausingToggleRef = useRef(false);
+  const [stopping, setStopping] = useState(false);
+  const stoppingRef = useRef(false);
   const [discarding, setDiscarding] = useState(false);
+  const discardingRef = useRef(false);
 
   const activeMeetingIdRef = useRef<string | null>(activeMeeting?.id ?? null);
   activeMeetingIdRef.current = activeMeeting?.id ?? null;
@@ -318,6 +348,25 @@ export function LivePage({
   const [dragActive, setDragActive] = useState(false);
   const [asrConfirmMode, setAsrConfirmMode] = useState<'online' | 'offline' | null>(null);
 
+  const clearDragActive = useCallback(() => {
+    setDragActive(false);
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('dragend', clearDragActive, true);
+    window.addEventListener('drop', clearDragActive, true);
+    window.addEventListener('blur', clearDragActive);
+    return () => {
+      window.removeEventListener('dragend', clearDragActive, true);
+      window.removeEventListener('drop', clearDragActive, true);
+      window.removeEventListener('blur', clearDragActive);
+    };
+  }, [clearDragActive]);
+
+  useEffect(() => {
+    if (recording) setDragActive(false);
+  }, [recording]);
+
   // Clear any stale launchModeOverride whenever Settings `meetingDefaultMode` changed (even while LivePage was unmounted).
   useEffect(() => {
     if (
@@ -345,7 +394,89 @@ export function LivePage({
   // Active recording UI state (mic level & 1Hz clock isolated in leaf components)
   const [bookmarkInput, setBookmarkInputRaw] = useState(() => initialDetailSession?.bookmarkDraft ?? '');
   const liveScrollRef = useRef<HTMLDivElement>(null);
+  const liveStickToBottomRef = useRef(true);
+  const liveIsAtBottomRef = useRef(true);
+  const liveProgrammaticScrollRef = useRef(false);
+  const liveProgrammaticGenRef = useRef(0);
+  const liveProgrammaticTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liveAutoScrollRafRef = useRef<number | null>(null);
+  const liveProgrammaticClearRafRef = useRef<number | null>(null);
+  const [liveIsAtBottom, setLiveIsAtBottom] = useState(true);
   const docColRef = useRef<HTMLDivElement>(null);
+
+  const cancelLiveAutoScrollRaf = useCallback(() => {
+    if (liveAutoScrollRafRef.current !== null) {
+      cancelAnimationFrame(liveAutoScrollRafRef.current);
+      liveAutoScrollRafRef.current = null;
+    }
+    if (liveProgrammaticClearRafRef.current !== null) {
+      cancelAnimationFrame(liveProgrammaticClearRafRef.current);
+      liveProgrammaticClearRafRef.current = null;
+    }
+  }, []);
+
+  useEffect(
+    () => () => {
+      cancelLiveAutoScrollRaf();
+      if (liveProgrammaticTimerRef.current) {
+        clearTimeout(liveProgrammaticTimerRef.current);
+        liveProgrammaticTimerRef.current = null;
+      }
+    },
+    [cancelLiveAutoScrollRaf],
+  );
+
+  const scrollLiveToBottom = useCallback(
+    (behavior: ScrollBehavior = 'smooth') => {
+      cancelLiveAutoScrollRaf();
+      const el = liveScrollRef.current;
+      if (!el) return;
+      liveStickToBottomRef.current = true;
+      if (!liveIsAtBottomRef.current) {
+        liveIsAtBottomRef.current = true;
+        setLiveIsAtBottom(true);
+      }
+      const gen = ++liveProgrammaticGenRef.current;
+      liveProgrammaticScrollRef.current = true;
+      el.scrollTo({ top: el.scrollHeight, behavior });
+      if (liveProgrammaticTimerRef.current) clearTimeout(liveProgrammaticTimerRef.current);
+      liveProgrammaticTimerRef.current = setTimeout(
+        () => {
+          if (liveProgrammaticGenRef.current === gen) {
+            liveProgrammaticScrollRef.current = false;
+          }
+          liveProgrammaticTimerRef.current = null;
+        },
+        behavior === 'smooth' ? 320 : 60,
+      );
+    },
+    [cancelLiveAutoScrollRaf],
+  );
+
+  const scheduleLiveAutoScroll = useCallback(() => {
+    if (!liveStickToBottomRef.current) return;
+    if (liveAutoScrollRafRef.current !== null) cancelAnimationFrame(liveAutoScrollRafRef.current);
+    liveAutoScrollRafRef.current = requestAnimationFrame(() => {
+      liveAutoScrollRafRef.current = null;
+      if (!liveStickToBottomRef.current) return;
+      const el = liveScrollRef.current;
+      if (!el) return;
+      const target = el.scrollHeight - el.clientHeight;
+      if (target - el.scrollTop <= 1) return;
+      const gen = ++liveProgrammaticGenRef.current;
+      liveProgrammaticScrollRef.current = true;
+      el.scrollTop = target;
+      if (liveProgrammaticClearRafRef.current !== null) {
+        cancelAnimationFrame(liveProgrammaticClearRafRef.current);
+      }
+      liveProgrammaticClearRafRef.current = requestAnimationFrame(() => {
+        liveProgrammaticClearRafRef.current = null;
+        if (liveProgrammaticGenRef.current === gen) {
+          liveProgrammaticScrollRef.current = false;
+        }
+      });
+    });
+  }, []);
 
   // Detail view state (restored per meeting from Tier 2 session cache)
   const [detailTab, setDetailTabRaw] = useState<DetailTab>(() => initialDetailSession?.detailTab ?? 'summary');
@@ -355,6 +486,7 @@ export function LivePage({
   const flushEditingCandidateRef = useRef<(() => Promise<void>) | null>(null);
   const [commitProjectId, setCommitProjectId] = useState<string | null>(null);
   const [committing, setCommitting] = useState(false);
+  const committingRef = useRef(false);
   const [transcriptQuery, setTranscriptQueryRaw] = useState(() => initialDetailSession?.transcriptQuery ?? '');
   const [starredOnly, setStarredOnlyRaw] = useState(() => initialDetailSession?.starredOnly ?? false);
 
@@ -499,12 +631,39 @@ export function LivePage({
     prevRecordingIdRef.current = nextRecId;
   }, [recording?.meetingId, setInDetail]);
 
-  // Auto-scroll live transcript in online mode
+  // Reset stick-to-bottom when starting or entering a new live recording
   useEffect(() => {
-    if (inDetail && recording && recording.meetingId === activeMeeting?.id && liveScrollRef.current) {
-      liveScrollRef.current.scrollTop = liveScrollRef.current.scrollHeight;
+    liveStickToBottomRef.current = true;
+    if (!liveIsAtBottomRef.current) {
+      liveIsAtBottomRef.current = true;
+      setLiveIsAtBottom(true);
     }
-  }, [inDetail, activeMeeting?.segments.length, recording?.meetingId, activeMeeting?.id]);
+  }, [recording?.meetingId]);
+
+  const lastLiveSeg = activeMeeting?.segments[activeMeeting.segments.length - 1];
+  const liveStreamTailSig = lastLiveSeg ? `${lastLiveSeg.id}:${lastLiveSeg.text.length}` : '';
+
+  // Auto-scroll live transcript in online mode ONLY while pinned to bottom
+  useEffect(() => {
+    if (
+      !inDetail ||
+      !recording ||
+      recording.meetingId !== activeMeeting?.id ||
+      recording.mode !== 'online' ||
+      !liveStickToBottomRef.current
+    ) {
+      return;
+    }
+    scheduleLiveAutoScroll();
+  }, [
+    inDetail,
+    recording?.meetingId,
+    recording?.mode,
+    activeMeeting?.id,
+    activeMeeting?.segments.length,
+    liveStreamTailSig,
+    scheduleLiveAutoScroll,
+  ]);
 
   // Restore per-meeting Tier 2 detail state when switching active meeting
   const prevPendingIdsRef = useRef<Set<string>>(new Set());
@@ -712,7 +871,8 @@ export function LivePage({
   };
 
   const handleTogglePauseRecording = async () => {
-    if (!recording || pausingToggle) return;
+    if (!recording || pausingToggleRef.current || stoppingRef.current || discardingRef.current) return;
+    pausingToggleRef.current = true;
     setPausingToggle(true);
     try {
       if (recording.paused) {
@@ -721,33 +881,60 @@ export function LivePage({
         await api.pauseMeetingRecording();
       }
     } catch (err) {
-      message.error(cleanMeetingError(err));
+      if (mountedRef.current) message.error(cleanMeetingError(err));
     } finally {
-      setPausingToggle(false);
+      pausingToggleRef.current = false;
+      if (mountedRef.current) setPausingToggle(false);
     }
   };
 
   const handleStopRecording = async () => {
+    if (!recording || stoppingRef.current || discardingRef.current) return;
+    stoppingRef.current = true;
+    setStopping(true);
     try {
       await api.stopMeetingRecording();
     } catch (err) {
-      message.error(cleanMeetingError(err));
+      if (mountedRef.current) message.error(cleanMeetingError(err));
+    } finally {
+      stoppingRef.current = false;
+      if (mountedRef.current) setStopping(false);
     }
   };
 
   const handleDiscardRecording = async () => {
-    if (discarding) return;
+    if (!recording || discardingRef.current || stoppingRef.current) return;
+    const discardedId = recording.meetingId ?? activeMeetingIdRef.current;
+    discardingRef.current = true;
     setDiscarding(true);
     try {
       const ok = await api.discardMeetingRecording();
       if (ok) {
-        setBookmarkInput('');
-        handleBackToOverview();
+        if (mountedRef.current) {
+          detailSessionRef.current = {
+            ...detailSessionRef.current,
+            bookmarkDraft: '',
+            transcriptQuery: '',
+            starredOnly: false,
+          };
+          setBookmarkInputRaw('');
+          openMeetingSeqRef.current += 1;
+          audioPlayerRef.current?.reset();
+          setEditingTitle(false);
+          setEditingCandidateId(null);
+          setTranscriptQueryRaw('');
+          setStarredOnlyRaw(false);
+          setInDetail(false);
+        }
+        if (discardedId) {
+          clearMeetingPersistence(discardedId);
+        }
       }
     } catch (err) {
-      message.error(cleanMeetingError(err));
+      if (mountedRef.current) message.error(cleanMeetingError(err));
     } finally {
-      setDiscarding(false);
+      discardingRef.current = false;
+      if (mountedRef.current) setDiscarding(false);
     }
   };
 
@@ -780,6 +967,10 @@ export function LivePage({
     setDragActive(false);
     const files = Array.from(e.dataTransfer.files);
     if (files.length === 0) return;
+    if (recording) {
+      message.info('当前正在录音，请先结束或丢弃本次录音后再导入音频文件');
+      return;
+    }
     if (!asrKeyStatus.ready) {
       modal.confirm({
         title: '请先配置语音转写 API Key',
@@ -800,10 +991,10 @@ export function LivePage({
         const session = await api.importMeetingAudio(fp, { projectId: proj });
         if (session?.id) openedId = session.id;
       } catch (err) {
-        message.error(cleanMeetingError(err));
+        if (mountedRef.current) message.error(cleanMeetingError(err));
       }
     }
-    if (seq === openMeetingSeqRef.current && openedId) setInDetail(true, openedId);
+    if (mountedRef.current && seq === openMeetingSeqRef.current && openedId) setInDetail(true, openedId);
   };
 
   const handleAddBookmark = async () => {
@@ -886,20 +1077,12 @@ export function LivePage({
     });
   };
 
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
   const registerActiveCandidateFlush = useCallback((fn: (() => Promise<void>) | null) => {
     flushEditingCandidateRef.current = fn;
   }, []);
 
   const handleCommitMemories = async () => {
-    if (!activeMeeting) return;
+    if (!activeMeeting || committingRef.current) return;
     const meetingId = activeMeeting.id;
     const targetWikiId =
       validMeetingProjectId || (commitProjectId && wikiMap.has(commitProjectId) ? commitProjectId : null);
@@ -914,23 +1097,59 @@ export function LivePage({
       message.info('请先勾选至少一条待确认 Memory 卡片');
       return;
     }
+    committingRef.current = true;
     setCommitting(true);
     try {
       if (flushEditingCandidateRef.current) {
         await flushEditingCandidateRef.current();
       }
-      await api.commitMeetingMemories(meetingId, {
+      const res = await api.commitMeetingMemories(meetingId, {
         projectId: targetWikiId,
         candidateIds: ids,
       });
+      const appliedIds = new Set<string>([
+        ...(res?.appliedFactIds ?? []),
+        ...(res?.appliedQaIds ?? []),
+      ]);
+      const skippedCount = (res?.skippedFactCount ?? 0) + (res?.skippedQaCount ?? 0);
+      const unappliedIds = ids.filter((id) => !appliedIds.has(id));
+      const totalSkipped = Math.max(skippedCount, unappliedIds.length);
       if (mountedRef.current && activeMeetingIdRef.current === meetingId) {
-        setSelectedIds(new Set());
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of appliedIds) next.delete(id);
+          return next;
+        });
+        const remainingPendingSet = new Set(
+          (res?.session?.candidates ?? activeMeeting.candidates)
+            .filter((c) => c.status === 'pending' && !appliedIds.has(c.id))
+            .map((c) => c.id),
+        );
+        const nextUnchecked = detailSessionRef.current.uncheckedCandidateIds.filter(
+          (id) => !appliedIds.has(id) && remainingPendingSet.has(id),
+        );
+        saveDetailPatch({ uncheckedCandidateIds: nextUnchecked }, meetingId);
+      }
+      if (mountedRef.current) {
+        const parts: string[] = [];
+        if (res.factCount > 0) parts.push(`${res.factCount} 条事实脉络`);
+        if (res.qaCreated + res.qaMerged > 0) parts.push(`${res.qaCreated + res.qaMerged} 条答辩真题`);
+        if (res.conflictCount > 0) parts.push(`发现 ${res.conflictCount} 处口径冲突`);
+        if (totalSkipped > 0) {
+          const prefix = parts.length > 0 ? `已部分入库（${parts.join('、')}），` : '';
+          message.warning(`${prefix}有 ${totalSkipped} 条记忆未写入知识库，已保留勾选态可直接重试`);
+        } else if (parts.length > 0) {
+          message.success(`已确认入库：${parts.join('、')}`);
+        } else {
+          message.warning('未产生知识库更新，所选记忆已保留勾选态');
+        }
       }
     } catch (err) {
       if (mountedRef.current) {
-        message.error(err instanceof Error ? err.message : String(err));
+        message.error(cleanMeetingError(err));
       }
     } finally {
+      committingRef.current = false;
       if (mountedRef.current) {
         setCommitting(false);
       }
@@ -1236,10 +1455,14 @@ export function LivePage({
 
   return (
     <div
-      className={`mtg-page ${dragActive ? 'is-drag-over' : ''}`}
+      className={`mtg-page ${!recording && dragActive ? 'is-drag-over' : ''}`}
       onDragOver={(e) => {
         if (!Array.from(e.dataTransfer.types).includes('Files')) return;
         e.preventDefault();
+        if (recording) {
+          if (dragActive) setDragActive(false);
+          return;
+        }
         if (!dragActive) setDragActive(true);
       }}
       onDragLeave={(e) => {
@@ -1345,7 +1568,7 @@ export function LivePage({
                     <button
                       type="button"
                       className="mtg-btn"
-                      disabled={pausingToggle}
+                      disabled={pausingToggle || stopping || discarding}
                       onClick={() => void handleTogglePauseRecording()}
                     >
                       {recording.paused ? <RiPlayFill size={13} /> : <RiPauseFill size={13} />}
@@ -1354,14 +1577,17 @@ export function LivePage({
                     <button
                       type="button"
                       className="mtg-btn mtg-btn--danger"
+                      disabled={stopping || discarding}
                       onClick={() => void handleStopRecording()}
                     >
                       <RiCheckLine size={13} />
-                      <span>完成</span>
+                      <span>{stopping ? '正在完成…' : '完成'}</span>
                     </button>
                   </div>
                 </div>
               )}
+
+              <ErrorBoundary label="会议列表" resetKey={`${projectFilter}:${searchQuery}`}>
 
               {/* Early ASR Key Reminder Banner */}
               {!asrKeyStatus.ready && !recording && (
@@ -1628,6 +1854,7 @@ export function LivePage({
                   ))}
                 </div>
               )}
+              </ErrorBoundary>
             </div>
           </div>
         </>
@@ -1707,8 +1934,41 @@ export function LivePage({
           {/* STATE A: Zen Live Recording View */}
           {isViewingActiveRecording && recording ? (
             <div className="mtg-zen-wrap">
-              <div className="mtg-zen-scroll" ref={liveScrollRef}>
-                <div className="mtg-zen-col">
+              <div
+                className="mtg-zen-scroll"
+                ref={liveScrollRef}
+                onWheel={(e) => {
+                  if (e.deltaY < 0) {
+                    const el = e.currentTarget;
+                    if (el.scrollHeight - el.clientHeight <= 2) return;
+                    if (hasScrollableUpwardAncestor(e.target, el)) return;
+                    cancelLiveAutoScrollRaf();
+                    if (liveProgrammaticTimerRef.current) {
+                      clearTimeout(liveProgrammaticTimerRef.current);
+                      liveProgrammaticTimerRef.current = null;
+                    }
+                    liveProgrammaticGenRef.current += 1;
+                    liveProgrammaticScrollRef.current = false;
+                    liveStickToBottomRef.current = false;
+                    if (liveIsAtBottomRef.current) {
+                      liveIsAtBottomRef.current = false;
+                      setLiveIsAtBottom(false);
+                    }
+                  }
+                }}
+                onScroll={(e) => {
+                  if (liveProgrammaticScrollRef.current) return;
+                  const el = e.currentTarget;
+                  const atBot = el.scrollHeight - el.scrollTop - el.clientHeight < 44;
+                  liveStickToBottomRef.current = atBot;
+                  if (atBot !== liveIsAtBottomRef.current) {
+                    liveIsAtBottomRef.current = atBot;
+                    setLiveIsAtBottom(atBot);
+                  }
+                }}
+              >
+                <ErrorBoundary label="实时转写面板" resetKey={activeMeeting.id}>
+                  <div className="mtg-zen-col">
                   <div className="mtg-zen-title-row">
                     {editingTitle ? (
                       <Input
@@ -1804,26 +2064,19 @@ export function LivePage({
                         </span>
                       </div>
                     ) : (
-                      <div className="mtg-zen-stream">
-                        {activeMeeting.segments.map((seg) => (
-                          <div key={seg.id} className={`mtg-stream-row ${seg.starred ? 'is-starred' : ''}`}>
-                            <div className="mtg-stream-row__gutter">
-                              <span className={`mtg-stream-speaker is-${seg.speaker}`}>
-                                {seg.speaker === 'other' ? '对方' : seg.speaker === 'self' ? '我方' : '现场'}
-                              </span>
-                              <span className="mtg-stream-ts mtg-num">{formatTs(seg.startMs)}</span>
-                            </div>
-                            <div className="mtg-stream-row__body">
-                              <p>{seg.text}</p>
-                              {seg.slideIndex && <span className="mtg-stream-slide">联动 P{seg.slideIndex}</span>}
-                            </div>
+                      <VirtualizedTranscriptList
+                        meetingId={activeMeeting.id}
+                        segments={activeMeeting.segments}
+                        scrollContainerRef={liveScrollRef}
+                        variant="live"
+                        onMeasured={scheduleLiveAutoScroll}
+                        footer={
+                          <div className="mtg-stream-live-foot">
+                            <span className={`mtg-rec-dot ${recording.paused ? 'is-paused' : ''}`} />
+                            <span>{recording.paused ? '已暂停录制，点击下方「继续」恢复收音' : '正在聆听…'}</span>
                           </div>
-                        ))}
-                        <div className="mtg-stream-live-foot">
-                          <span className={`mtg-rec-dot ${recording.paused ? 'is-paused' : ''}`} />
-                          <span>{recording.paused ? '已暂停录制，点击下方「继续」恢复收音' : '正在聆听…'}</span>
-                        </div>
-                      </div>
+                        }
+                      />
                     )
                   ) : (
                     <div className="mtg-offline-zen">
@@ -1853,8 +2106,29 @@ export function LivePage({
                       </span>
                     </div>
                   )}
-                </div>
+                  </div>
+                </ErrorBoundary>
               </div>
+
+              {recording.mode === 'online' && activeMeeting.segments.length > 0 && !liveIsAtBottom && (
+                <button
+                  type="button"
+                  className="mtg-btn mtg-zen-scroll-bottom"
+                  style={{
+                    position: 'absolute',
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    bottom: 92,
+                    zIndex: 12,
+                    borderRadius: 999,
+                    boxShadow: '0 4px 16px rgba(0, 0, 0, 0.14)',
+                  }}
+                  onClick={() => scrollLiveToBottom('smooth')}
+                >
+                  <RiArrowDownLine size={13} />
+                  <span>回到最新转写</span>
+                </button>
+              )}
 
               {/* Floating Bottom Zen Control Pill */}
               <div className="mtg-zen-dock-outer">
@@ -1890,7 +2164,7 @@ export function LivePage({
                       <button
                         type="button"
                         className={`mtg-btn mtg-zen-dock__ctrl ${recording.paused ? 'is-resume' : ''}`}
-                        disabled={pausingToggle || discarding}
+                        disabled={pausingToggle || stopping || discarding}
                         onClick={() => void handleTogglePauseRecording()}
                       >
                         {recording.paused ? <RiPlayFill size={13} /> : <RiPauseFill size={13} />}
@@ -1903,14 +2177,15 @@ export function LivePage({
                       description="本次录音将移入系统废纸篓，不会进行转写。"
                       okText="确认丢弃"
                       cancelText="取消"
-                      okButtonProps={{ danger: true, loading: discarding }}
+                      disabled={discarding || stopping}
+                      okButtonProps={{ danger: true, loading: discarding, disabled: stopping }}
                       placement="topRight"
                       onConfirm={() => void handleDiscardRecording()}
                     >
                       <button
                         type="button"
                         className="mtg-btn mtg-btn--ghost mtg-zen-dock__discard"
-                        disabled={discarding}
+                        disabled={discarding || stopping}
                         title="放弃本次录音且不保存"
                       >
                         <RiDeleteBinLine size={13} />
@@ -1922,11 +2197,11 @@ export function LivePage({
                       <button
                         type="button"
                         className="mtg-btn mtg-btn--danger mtg-zen-dock__stop"
-                        disabled={discarding}
+                        disabled={stopping || discarding}
                         onClick={() => void handleStopRecording()}
                       >
                         <RiCheckLine size={14} />
-                        <span>完成</span>
+                        <span>{stopping ? '正在完成…' : '完成'}</span>
                       </button>
                     </Tooltip>
                   </div>
@@ -1973,6 +2248,7 @@ export function LivePage({
             <div className="mtg-detail-split">
               {/* Left Column: Editorial Document + Transcript */}
               <div ref={docColRef} className="mtg-doc-col">
+                <ErrorBoundary label="会议纪要与转写" resetKey={`${activeMeeting.id}:${detailTab}`}>
                 <div className="mtg-doc-inner">
                   {/* Editorial Title + Quiet Meta */}
                   <div className="mtg-doc-head">
@@ -2217,6 +2493,7 @@ export function LivePage({
                         <div className="mtg-empty-note">没有符合条件的转写片段。</div>
                       ) : (
                         <VirtualizedTranscriptList
+                          meetingId={activeMeeting.id}
                           segments={filteredTranscript}
                           hasAudio={Boolean(activeMeeting.hasAudio)}
                           onSeek={seekAndPlay}
@@ -2226,10 +2503,12 @@ export function LivePage({
                     </div>
                   )}
                 </div>
+                </ErrorBoundary>
               </div>
 
               {/* Right Column: Calm Memory Triage Column */}
               <aside className="mtg-mem-col" aria-label="项目知识库 Memory 沉淀">
+                <ErrorBoundary label="项目 Memory 审核" resetKey={`${activeMeeting.id}:${candFilter}`}>
                 <div className="mtg-mem-col__head">
                   <div className="mtg-mem-col__title">
                     <RiSparkling2Line size={14} className="mtg-mem-col__spark" />
@@ -2379,6 +2658,7 @@ export function LivePage({
                     </div>
                   </div>
                 )}
+                </ErrorBoundary>
               </aside>
             </div>
           )}
@@ -2408,7 +2688,7 @@ export function LivePage({
         />
       </Modal>
 
-      {dragActive && (
+      {!recording && dragActive && (
         <div className="mtg-drop-overlay">
           <div className="mtg-drop-overlay__box">
             <RiUpload2Line size={26} />
@@ -2720,20 +3000,22 @@ const TranscriptRow = memo(function TranscriptRow({
   hasAudio,
   onSeek,
   onMeasure,
+  layoutEpoch = 0,
 }: {
   seg: TranscriptSegment;
   hasAudio: boolean;
   onSeek(ms: number): void;
   onMeasure?: (id: string, height: number) => void;
+  layoutEpoch?: number;
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!onMeasure || !rowRef.current) return;
     const el = rowRef.current;
     const h = el.getBoundingClientRect().height;
     if (h > 0) onMeasure(seg.id, h);
-  }, [seg.id, seg.text, onMeasure]);
+  }, [seg.id, seg.text, layoutEpoch, onMeasure]);
 
   return (
     <div ref={rowRef} className={`mtg-tx-row ${seg.starred ? 'is-starred' : ''}`}>
@@ -2761,23 +3043,71 @@ const TranscriptRow = memo(function TranscriptRow({
   );
 });
 
+const LiveStreamRow = memo(function LiveStreamRow({
+  seg,
+  onMeasure,
+  layoutEpoch = 0,
+}: {
+  seg: TranscriptSegment;
+  onMeasure?: (id: string, height: number) => void;
+  layoutEpoch?: number;
+}) {
+  const rowRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (!onMeasure || !rowRef.current) return;
+    const el = rowRef.current;
+    const h = el.getBoundingClientRect().height;
+    if (h > 0) onMeasure(seg.id, h);
+  }, [seg.id, seg.text, layoutEpoch, onMeasure]);
+
+  return (
+    <div ref={rowRef} className={`mtg-stream-row ${seg.starred ? 'is-starred' : ''}`}>
+      <div className="mtg-stream-row__gutter">
+        <span className={`mtg-stream-speaker is-${seg.speaker}`}>
+          {seg.speaker === 'other' ? '对方' : seg.speaker === 'self' ? '我方' : '现场'}
+        </span>
+        <span className="mtg-stream-ts mtg-num">{formatTs(seg.startMs)}</span>
+      </div>
+      <div className="mtg-stream-row__body">
+        <p>{seg.text}</p>
+        {seg.slideIndex && <span className="mtg-stream-slide">联动 P{seg.slideIndex}</span>}
+      </div>
+    </div>
+  );
+});
+
 const VIRTUAL_TRANSCRIPT_THRESHOLD = 80;
 const VIRTUAL_TRANSCRIPT_EST_ROW_H = 74;
+const VIRTUAL_LIVE_EST_ROW_H = 68;
 const VIRTUAL_TRANSCRIPT_OVERSCAN_PX = 600;
+const NOOP_SEEK = () => {};
 
 const VirtualizedTranscriptList = memo(function VirtualizedTranscriptList({
+  meetingId,
   segments,
-  hasAudio,
-  onSeek,
+  hasAudio = false,
+  onSeek = NOOP_SEEK,
   scrollContainerRef,
+  variant = 'detail',
+  footer,
+  onMeasured,
 }: {
+  meetingId: string;
   segments: TranscriptSegment[];
-  hasAudio: boolean;
-  onSeek(ms: number): void;
+  hasAudio?: boolean;
+  onSeek?(ms: number): void;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
+  variant?: 'detail' | 'live';
+  footer?: ReactNode;
+  onMeasured?: () => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const heightsRef = useRef<Map<string, number>>(new Map());
+  const lastWidthRef = useRef(0);
+  const onMeasuredRef = useRef(onMeasured);
+  onMeasuredRef.current = onMeasured;
+  const [layoutEpoch, setLayoutEpoch] = useState(0);
   const [measureVersion, setMeasureVersion] = useState(0);
   const [viewport, setViewport] = useState<{ scrollTop: number; height: number }>({
     scrollTop: 0,
@@ -2785,6 +3115,31 @@ const VirtualizedTranscriptList = memo(function VirtualizedTranscriptList({
   });
 
   const shouldVirtualize = segments.length > VIRTUAL_TRANSCRIPT_THRESHOLD;
+  const rowGap = variant === 'live' ? 16 : 6;
+  const estRowH = variant === 'live' ? VIRTUAL_LIVE_EST_ROW_H : VIRTUAL_TRANSCRIPT_EST_ROW_H;
+  const listClassName = variant === 'live' ? 'mtg-zen-stream' : 'mtg-transcript-list';
+
+  // Clear cached row heights when switching meetings or list variants
+  useEffect(() => {
+    heightsRef.current.clear();
+    lastWidthRef.current = 0;
+    setLayoutEpoch((e) => e + 1);
+    setMeasureVersion((v) => v + 1);
+  }, [meetingId, variant]);
+
+  // Prune stale IDs if a meeting is retranscribed in place with fresh segment IDs
+  useEffect(() => {
+    if (segments.length === 0) {
+      if (heightsRef.current.size > 0) heightsRef.current.clear();
+      return;
+    }
+    if (heightsRef.current.size > segments.length + 128) {
+      const validIds = new Set(segments.map((s) => s.id));
+      for (const id of heightsRef.current.keys()) {
+        if (!validIds.has(id)) heightsRef.current.delete(id);
+      }
+    }
+  }, [segments]);
 
   const handleMeasure = useCallback((id: string, height: number) => {
     const rounded = Math.ceil(height);
@@ -2792,14 +3147,16 @@ const VirtualizedTranscriptList = memo(function VirtualizedTranscriptList({
     if (prev !== rounded) {
       heightsRef.current.set(id, rounded);
       setMeasureVersion((v) => v + 1);
+      onMeasuredRef.current?.();
     }
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!shouldVirtualize) return;
     const docCol = scrollContainerRef.current;
     if (!docCol) return;
-    const parentScroller = docCol.parentElement;
+    const parentScroller = variant === 'detail' ? docCol.parentElement : null;
+    const listEl = listRef.current;
     let rafId: number | null = null;
     const syncViewport = () => {
       rafId = null;
@@ -2807,10 +3164,19 @@ const VirtualizedTranscriptList = memo(function VirtualizedTranscriptList({
       // overflow:visible and its parent (.mtg-detail-split) becomes the active scroll container.
       const overflowY = window.getComputedStyle(docCol).overflowY;
       const scroller =
-        overflowY === 'visible' && parentScroller ? parentScroller : docCol;
-      const listEl = listRef.current;
-      const listTop = listEl
-        ? listEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
+        variant === 'detail' && overflowY === 'visible' && parentScroller ? parentScroller : docCol;
+      const curListEl = listRef.current;
+      const nextWidth = Math.round(curListEl?.clientWidth || scroller.clientWidth);
+      if (nextWidth > 0) {
+        if (lastWidthRef.current > 0 && Math.abs(lastWidthRef.current - nextWidth) >= 2) {
+          heightsRef.current.clear();
+          setLayoutEpoch((e) => e + 1);
+          setMeasureVersion((v) => v + 1);
+        }
+        lastWidthRef.current = nextWidth;
+      }
+      const listTop = curListEl
+        ? curListEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
         : 0;
       const relTop = Math.max(0, scroller.scrollTop - listTop);
       const h = scroller.clientHeight || 800;
@@ -2827,6 +3193,7 @@ const VirtualizedTranscriptList = memo(function VirtualizedTranscriptList({
     parentScroller?.addEventListener('scroll', schedule, { passive: true });
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
     ro?.observe(docCol);
+    if (listEl) ro?.observe(listEl);
     if (parentScroller) ro?.observe(parentScroller);
     return () => {
       docCol.removeEventListener('scroll', schedule);
@@ -2834,7 +3201,7 @@ const VirtualizedTranscriptList = memo(function VirtualizedTranscriptList({
       ro?.disconnect();
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [shouldVirtualize, scrollContainerRef, segments.length]);
+  }, [shouldVirtualize, scrollContainerRef, segments.length, variant, meetingId]);
 
   const windowSlice = useMemo(() => {
     if (!shouldVirtualize) return null;
@@ -2845,7 +3212,8 @@ const VirtualizedTranscriptList = memo(function VirtualizedTranscriptList({
     offsets[0] = 0;
     const hMap = heightsRef.current;
     for (let i = 0; i < n; i += 1) {
-      offsets[i + 1] = offsets[i] + (hMap.get(segments[i].id) ?? VIRTUAL_TRANSCRIPT_EST_ROW_H);
+      const h = hMap.get(segments[i].id) ?? estRowH;
+      offsets[i + 1] = offsets[i] + h + (i < n - 1 ? rowGap : 0);
     }
     const minY = Math.max(0, viewport.scrollTop - VIRTUAL_TRANSCRIPT_OVERSCAN_PX);
     const maxY = viewport.scrollTop + viewport.height + VIRTUAL_TRANSCRIPT_OVERSCAN_PX;
@@ -2871,34 +3239,50 @@ const VirtualizedTranscriptList = memo(function VirtualizedTranscriptList({
     return {
       startIdx,
       endIdx,
-      topPad: offsets[startIdx],
-      bottomPad: Math.max(0, offsets[n] - offsets[endIdx]),
+      topPad: startIdx > 0 ? Math.max(0, offsets[startIdx] - rowGap) : 0,
+      bottomPad: endIdx < n ? Math.max(0, offsets[n] - offsets[endIdx]) : 0,
     };
-  }, [shouldVirtualize, segments, viewport.scrollTop, viewport.height, measureVersion]);
+  }, [shouldVirtualize, segments, viewport.scrollTop, viewport.height, measureVersion, estRowH, rowGap]);
 
   if (!windowSlice) {
     return (
-      <div ref={listRef} className="mtg-transcript-list">
-        {segments.map((seg) => (
-          <TranscriptRow key={seg.id} seg={seg} hasAudio={hasAudio} onSeek={onSeek} />
-        ))}
+      <div ref={listRef} className={listClassName}>
+        {segments.map((seg) =>
+          variant === 'live' ? (
+            <LiveStreamRow key={seg.id} seg={seg} />
+          ) : (
+            <TranscriptRow key={seg.id} seg={seg} hasAudio={hasAudio} onSeek={onSeek} />
+          ),
+        )}
+        {footer}
       </div>
     );
   }
 
   return (
-    <div ref={listRef} className="mtg-transcript-list">
+    <div ref={listRef} className={listClassName}>
       {windowSlice.topPad > 0 && <div style={{ height: windowSlice.topPad }} aria-hidden="true" />}
-      {segments.slice(windowSlice.startIdx, windowSlice.endIdx).map((seg) => (
-        <TranscriptRow
-          key={seg.id}
-          seg={seg}
-          hasAudio={hasAudio}
-          onSeek={onSeek}
-          onMeasure={handleMeasure}
-        />
-      ))}
+      {segments.slice(windowSlice.startIdx, windowSlice.endIdx).map((seg) =>
+        variant === 'live' ? (
+          <LiveStreamRow
+            key={seg.id}
+            seg={seg}
+            layoutEpoch={layoutEpoch}
+            onMeasure={handleMeasure}
+          />
+        ) : (
+          <TranscriptRow
+            key={seg.id}
+            seg={seg}
+            hasAudio={hasAudio}
+            onSeek={onSeek}
+            layoutEpoch={layoutEpoch}
+            onMeasure={handleMeasure}
+          />
+        ),
+      )}
       {windowSlice.bottomPad > 0 && <div style={{ height: windowSlice.bottomPad }} aria-hidden="true" />}
+      {footer}
     </div>
   );
 });

@@ -260,7 +260,7 @@ function buildDeckScriptPreview(cards: SlideCards): string {
 }
 
 export async function loadDeckScriptWorkspace(deckId: string): Promise<DeckScriptWorkspaceDisk> {
-  if (!isSafeDeckId(deckId)) return emptyDeckScriptWorkspace();
+  if (!isSafeDeckId(deckId) || deletedDeckIds.has(deckId)) return emptyDeckScriptWorkspace();
   try {
     const raw = JSON.parse(await readFile(deckScriptWorkspacePath(deckId), 'utf8')) as unknown;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return emptyDeckScriptWorkspace();

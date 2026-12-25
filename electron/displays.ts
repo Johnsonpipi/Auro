@@ -1,7 +1,35 @@
 import { execFile } from 'child_process';
-import { Display, screen } from 'electron';
+import { createHash } from 'crypto';
+import { app, Display, screen } from 'electron';
+import * as path from 'path';
 
 export type DisplayMirrorProbe = 'mirrored' | 'extended' | 'unknown';
+export type DisplayChangeKind = 'startup' | 'display-added' | 'display-removed' | 'display-metrics-changed';
+
+export interface DisplayChangeAction {
+  optimisticHide: boolean;
+  debounceMs: number;
+}
+
+export function classifyDisplayChange(
+  kind: DisplayChangeKind,
+  changedMetrics?: readonly string[],
+): DisplayChangeAction {
+  if (kind === 'display-added' || kind === 'display-removed') {
+    return { optimisticHide: true, debounceMs: 0 };
+  }
+  if (kind === 'display-metrics-changed') {
+    const metrics = Array.isArray(changedMetrics) ? changedMetrics : [];
+    const hasTopologyRisk =
+      metrics.length === 0 ||
+      metrics.includes('bounds') ||
+      metrics.includes('scaleFactor');
+    return hasTopologyRisk
+      ? { optimisticHide: true, debounceMs: 0 }
+      : { optimisticHide: false, debounceMs: 300 };
+  }
+  return { optimisticHide: false, debounceMs: 0 };
+}
 
 export function resolveMirrorFuseState(
   enabled: boolean,
@@ -65,14 +93,12 @@ export function parseSystemProfilerMirrored(stdout: string): boolean {
 export const SYSTEM_PROFILER_BIN = '/usr/sbin/system_profiler';
 export const WINDOWS_POWERSHELL_BIN = 'powershell.exe';
 
-// Win32 QueryDisplayConfig probe:
+// Win32 QueryDisplayConfig C# probe source.
 // 1. Queries QDC_DATABASE_CURRENT (0x4) to check DISPLAYCONFIG_TOPOLOGY_CLONE (0x2).
 // 2. Queries QDC_ONLY_ACTIVE_PATHS (0x2, currentTopologyId = IntPtr.Zero) and detects any
 //    two active paths sharing the same (sourceInfo.adapterId, sourceInfo.id), which catches
 //    clone/duplicate displays even in mixed 3-monitor setups.
-export const WINDOWS_MIRROR_PROBE_SCRIPT = `$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @"
-using System;
+const WINDOWS_MIRROR_PROBE_CSHARP = `using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
@@ -219,11 +245,86 @@ public static class AuroDisplayProbe {
       ",\\"activePaths\\":" + activePaths +
       ",\\"duplicateSources\\":" + dupSources + "}";
   }
+}`;
+
+export const WINDOWS_MIRROR_PROBE_HASH = createHash('sha256')
+  .update(WINDOWS_MIRROR_PROBE_CSHARP)
+  .digest('hex')
+  .slice(0, 12);
+
+// Reuses a content-hashed precompiled probe assembly inside the user's private userData cache
+// directory so Windows probes skip invoking csc.exe (1.5-4s) after the first compile, with safe
+// fallback to in-memory compilation if the cache path is unavailable or unreadable.
+export const WINDOWS_MIRROR_PROBE_SCRIPT = `$ErrorActionPreference = 'Stop'
+$dllPath = $env:AURO_DISPLAY_PROBE_DLL
+$loaded = $false
+if ($dllPath -and (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
+  try {
+    Add-Type -Path $dllPath -ErrorAction Stop
+    $loaded = $true
+  } catch {
+    $loaded = $false
+    Remove-Item -LiteralPath $dllPath -Force -ErrorAction SilentlyContinue
+  }
 }
-"@
+if (-not $loaded) {
+  $src = @'
+${WINDOWS_MIRROR_PROBE_CSHARP}
+'@
+  if ($dllPath) {
+    $tmp = $dllPath + '.' + $PID + '.tmp.dll'
+    try {
+      $dir = [System.IO.Path]::GetDirectoryName($dllPath)
+      if ($dir -and -not (Test-Path -LiteralPath $dir -PathType Container)) {
+        [System.IO.Directory]::CreateDirectory($dir) | Out-Null
+      }
+      Add-Type -TypeDefinition $src -OutputAssembly $tmp -OutputType Library -ErrorAction Stop
+      try {
+        [System.IO.File]::Move($tmp, $dllPath)
+      } catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+      }
+      if ('AuroDisplayProbe' -as [type]) {
+        $loaded = $true
+      } elseif (Test-Path -LiteralPath $dllPath -PathType Leaf) {
+        Add-Type -Path $dllPath -ErrorAction Stop
+        $loaded = $true
+      }
+    } catch {
+      $loaded = $false
+    } finally {
+      if (Test-Path -LiteralPath $tmp -PathType Leaf) {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
+  if (-not $loaded -and -not ('AuroDisplayProbe' -as [type])) {
+    Add-Type -TypeDefinition $src -ErrorAction Stop
+  }
+}
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [AuroDisplayProbe]::ProbeJson()
 `;
+
+export function resolveWindowsMirrorProbeDllPath(cacheDir?: string): string | null {
+  let baseDir = typeof cacheDir === 'string' && cacheDir.trim() ? cacheDir.trim() : '';
+  if (!baseDir) {
+    try {
+      if (app && typeof app.getPath === 'function') {
+        const userData = app.getPath('userData');
+        if (typeof userData === 'string' && userData.trim()) {
+          const joinUser = userData.includes('\\') || /^[a-zA-Z]:/.test(userData) ? path.win32.join : path.join;
+          baseDir = joinUser(userData.trim(), 'cache', 'display-probe');
+        }
+      }
+    } catch {
+      baseDir = '';
+    }
+  }
+  if (!baseDir || /[\x00-\x1f]/.test(baseDir)) return null;
+  const joinFn = baseDir.includes('\\') || /^[a-zA-Z]:/.test(baseDir) ? path.win32.join : path.join;
+  return joinFn(baseDir, `auro-display-probe-${WINDOWS_MIRROR_PROBE_HASH}.dll`);
+}
 
 export function parseWindowsMirrorProbeOutput(stdout: string): DisplayMirrorProbe {
   const trimmed = stdout.trim();
@@ -271,9 +372,13 @@ export interface MirrorProbeCommand {
   bin: string;
   args: string[];
   windowsHide?: boolean;
+  env?: NodeJS.ProcessEnv;
 }
 
-export function getMirrorProbeCommand(platform: NodeJS.Platform = process.platform): MirrorProbeCommand | null {
+export function getMirrorProbeCommand(
+  platform: NodeJS.Platform = process.platform,
+  opts?: { cacheDir?: string },
+): MirrorProbeCommand | null {
   if (platform === 'darwin') {
     return {
       bin: SYSTEM_PROFILER_BIN,
@@ -281,10 +386,12 @@ export function getMirrorProbeCommand(platform: NodeJS.Platform = process.platfo
     };
   }
   if (platform === 'win32') {
+    const dllPath = resolveWindowsMirrorProbeDllPath(opts?.cacheDir);
     return {
       bin: WINDOWS_POWERSHELL_BIN,
       args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', WINDOWS_MIRROR_PROBE_SCRIPT],
       windowsHide: true,
+      ...(dllPath ? { env: { ...process.env, AURO_DISPLAY_PROBE_DLL: dllPath } } : {}),
     };
   }
   return null;
@@ -295,16 +402,17 @@ export type MirrorProbeRunner = () => Promise<DisplayMirrorProbe>;
 export type ExecFileLike = (
   file: string,
   args: readonly string[],
-  options: { timeout: number; maxBuffer: number; windowsHide?: boolean },
+  options: { timeout: number; maxBuffer: number; windowsHide?: boolean; env?: NodeJS.ProcessEnv },
   callback: (err: Error | null, stdout: string, stderr: string) => void,
 ) => unknown;
 
 export function createPlatformMirrorProbeRunner(
   platform: NodeJS.Platform = process.platform,
   execFileImpl: ExecFileLike = execFile as unknown as ExecFileLike,
+  opts?: { cacheDir?: string },
 ): MirrorProbeRunner {
   return () => {
-    const cmd = getMirrorProbeCommand(platform);
+    const cmd = getMirrorProbeCommand(platform, opts);
     if (!cmd) return Promise.resolve('unknown');
     return new Promise<DisplayMirrorProbe>((resolve) => {
       execFileImpl(
@@ -314,6 +422,7 @@ export function createPlatformMirrorProbeRunner(
           timeout: platform === 'win32' ? 8000 : 5000,
           maxBuffer: 4 * 1024 * 1024,
           ...(cmd.windowsHide ? { windowsHide: true } : {}),
+          ...(cmd.env ? { env: cmd.env } : {}),
         },
         (err, stdout) => {
           if (err || !stdout || !stdout.trim()) {

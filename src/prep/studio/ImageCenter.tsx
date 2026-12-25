@@ -22,6 +22,120 @@ function cleanRpcError(err: unknown): string {
   return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
+const SAFE_IMAGE_CENTER_DATA_RE =
+  /^data:image\/(?:png|jpe?g|webp|gif|avif|bmp);base64,[a-z0-9+/]+={0,2}$/i;
+const HAS_URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+
+function safeDecodePercentRepeated(raw: string): string {
+  let cur = raw;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = cur.replace(/%[0-9a-f]{2}/gi, (hex) =>
+      String.fromCharCode(parseInt(hex.slice(1), 16)),
+    );
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+/**
+ * Whitelist-validates an <image-slot> thumbnail src/poster before rendering inside the privileged
+ * main window. Only allows:
+ *  1. Safe raster base64 data URIs (`data:image/(png|jpe?g|webp|gif|avif|bmp);base64,...`)
+ *  2. Valid `https://` URLs (rendered directly, never concatenated onto `studio://`)
+ *  3. Project-internal relative paths that contain no `..` traversal, backslashes, schemes, or leading slashes
+ * Arbitrary `studio:` URLs (which could bypass cross-project isolation from the main window) are strictly rejected.
+ */
+export function resolveSafeImageCenterThumbSrc(projectId: string, rawSrc: string): string {
+  if (typeof rawSrc !== 'string') return '';
+  const trimmed = rawSrc.trim();
+  if (!trimmed) return '';
+
+  // 1. Safe raster data:image/*;base64,...
+  if (/^data:/i.test(trimmed)) {
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(trimmed)) return '';
+    const compact = trimmed.replace(/\s+/g, '');
+    return SAFE_IMAGE_CENTER_DATA_RE.test(compact) ? compact : '';
+  }
+
+  // Reject any ASCII control characters in non-data URLs / relative paths
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return '';
+
+  // 2. Valid https:// URL
+  if (/^https:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' && parsed.hostname) {
+        return parsed.href;
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  }
+
+  // 3. Strictly reject any other scheme (including studio:, http:, file:, javascript:, vbscript:, blob:),
+  //    protocol-relative `//`, leading `/` or `\`, or any backslash.
+  const compactNoWs = trimmed.replace(/\s+/g, '');
+  if (
+    HAS_URL_SCHEME_RE.test(compactNoWs) ||
+    compactNoWs.startsWith('/') ||
+    compactNoWs.startsWith('\\') ||
+    trimmed.includes('\\')
+  ) {
+    return '';
+  }
+
+  // Require valid projectId for project-internal relative paths
+  if (
+    typeof projectId !== 'string' ||
+    !projectId.trim() ||
+    projectId === '.' ||
+    projectId === '..' ||
+    /[/\\]/.test(projectId)
+  ) {
+    return '';
+  }
+
+  // Reject fragments (not valid deck asset paths and would break `?v=` cache busting)
+  if (trimmed.includes('#')) return '';
+  const qIdx = trimmed.indexOf('?');
+  const rawPathPart = qIdx >= 0 ? trimmed.slice(0, qIdx) : trimmed;
+  const queryPart = qIdx >= 0 ? trimmed.slice(qIdx) : '';
+  if (!rawPathPart) return '';
+
+  // Decode percent sequences repeatedly (resists %2e%2e, %252e%252e, %2f, %5c, %3a, and %ZZ tricks)
+  const decodedPath = safeDecodePercentRepeated(rawPathPart);
+  if (
+    /[\u0000-\u001f\u007f]/.test(decodedPath) ||
+    decodedPath.includes('\\') ||
+    decodedPath.startsWith('/') ||
+    HAS_URL_SCHEME_RE.test(decodedPath.replace(/\s+/g, ''))
+  ) {
+    return '';
+  }
+
+  for (const seg of decodedPath.split('/')) {
+    if (seg.replace(/[\u0000-\u0020\u007f]+/g, '') === '..') return '';
+  }
+
+  const normalizedSegments: string[] = [];
+  for (const seg of rawPathPart.split('/')) {
+    if (!seg || seg === '.') continue;
+    const decodedSeg = safeDecodePercentRepeated(seg);
+    const cleanDecoded = decodedSeg.replace(/[\u0000-\u0020\u007f]+/g, '');
+    if (decodedSeg.includes('/') || decodedSeg.includes('\\') || cleanDecoded === '..') {
+      return '';
+    }
+    if (cleanDecoded === '.') continue;
+    normalizedSegments.push(seg);
+  }
+  if (normalizedSegments.length === 0) return '';
+
+  const safeRelPath = normalizedSegments.join('/');
+  return `studio://project/${encodeURIComponent(projectId)}/deck/${safeRelPath}${queryPart}`;
+}
+
 export const ImageCenterDrawerBody = forwardRef<
   ImageCenterDrawerHandle,
   {
@@ -231,14 +345,9 @@ export const ImageCenterDrawerBody = forwardRef<
         const rev = slotImgRev[slot.slotId] ?? 0;
         const isVideo = slot.media === 'video';
         const thumbSrc = isVideo ? slot.poster || '' : slot.src;
-        const baseUrl =
-          thumbSrc && projectId
-            ? thumbSrc.startsWith('data:') || thumbSrc.startsWith('studio:')
-              ? thumbSrc
-              : `studio://project/${encodeURIComponent(projectId)}/deck/${thumbSrc}`
-            : '';
+        const baseUrl = resolveSafeImageCenterThumbSrc(projectId, thumbSrc);
         const imgUrl =
-          baseUrl && !baseUrl.startsWith('data:')
+          baseUrl && baseUrl.startsWith('studio://')
             ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}v=${rev}`
             : baseUrl;
         const slotBusy = busySlotId === slot.slotId;

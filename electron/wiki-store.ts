@@ -808,10 +808,33 @@ export async function writeWikiRawFile(
 }
 
 export async function removeWikiRawFile(id: string, relPath: string): Promise<void> {
-  const base = path.resolve(wikiDir(id), 'raw');
+  if (!isSafeWikiId(id) || typeof relPath !== 'string' || !relPath.trim()) return;
+  const rawBase = path.resolve(wikiDir(id), 'raw');
   const full = path.resolve(wikiDir(id), relPath);
-  if (!full.startsWith(base + path.sep)) return;
-  await rm(full, { force: true }).catch(() => {});
+  if (!full.startsWith(rawBase + path.sep)) return;
+  let realRawBase: string;
+  let realParent: string;
+  try {
+    realRawBase = realpathSync(rawBase);
+    realParent = realpathSync(path.dirname(full));
+  } catch {
+    return;
+  }
+  if (realParent !== realRawBase && !realParent.startsWith(realRawBase + path.sep)) {
+    return;
+  }
+  const safeTarget = path.join(realParent, path.basename(full));
+  if (!safeTarget.startsWith(realRawBase + path.sep)) return;
+  try {
+    const lst = lstatSync(safeTarget);
+    if (lst.isSymbolicLink()) {
+      const realFull = realpathSync(safeTarget);
+      if (!realFull.startsWith(realRawBase + path.sep)) return;
+    }
+  } catch {
+    return;
+  }
+  await rm(safeTarget, { force: true }).catch(() => {});
 }
 
 export async function readWikiRawFile(id: string, relPath: string): Promise<string> {
@@ -1232,18 +1255,19 @@ export function searchWikiForChat(
   const rawExcerpts: Array<{ sourceId: string; name: string; content: string }> = [];
   const qaExcerpts: WikiQaItem[] = [];
   const conflictExcerpts: WikiConflictItem[] = [];
+  let stanceHit: WikiRetrievalHit | null = null;
 
   if (useWiki) {
     const stancePage = bundle.pageBySlug.get('stance-and-redlines');
     const seenSlugs = new Set<WikiPageSlug>();
     if (stancePage && !isPlaceholderPage(stancePage.markdown)) {
       seenSlugs.add('stance-and-redlines');
-      hits.push({
+      stanceHit = {
         kind: 'page',
         id: 'stance-and-redlines',
         label: stancePage.title,
         snippet: compactSnippet(stancePage.summary || stancePage.markdown),
-      });
+      };
     }
     const matchedPages = q ? topPassagesScored(bundle.pageIndex, q, maxPages * 2) : [];
     const groupedBySlug = new Map<WikiPageSlug, { title: string; snippets: string[]; topScore: number }>();
@@ -1380,7 +1404,26 @@ export function searchWikiForChat(
     }
   }
 
-  return { hits, pageExcerpts, rawExcerpts, qaExcerpts, conflictExcerpts };
+  if (stanceHit) {
+    hits.push(stanceHit);
+  }
+
+  const orderedHits = hits
+    .map((hit, idx) => ({
+      hit,
+      idx,
+      score: typeof hit.score === 'number' && Number.isFinite(hit.score) && hit.score > 0 ? hit.score : 0,
+    }))
+    .sort((a, b) => {
+      const aScored = a.score > 0 ? 1 : 0;
+      const bScored = b.score > 0 ? 1 : 0;
+      if (aScored !== bScored) return bScored - aScored;
+      if (a.score !== b.score) return b.score - a.score;
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.hit);
+
+  return { hits: orderedHits, pageExcerpts, rawExcerpts, qaExcerpts, conflictExcerpts };
 }
 
 export function recallFromWikiBundle(

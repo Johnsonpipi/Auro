@@ -592,12 +592,14 @@ export async function mixRawPcmFilesToWav(opts: {
     trackASamples = micSamples;
     trackBPath = opts.remotePath;
     trackBSamples = remoteSamples;
-    const micStart = opts.micStartMs ?? 0;
-    const remStart = opts.remoteStartMs ?? 0;
-    if (micStart > 0 && remStart > 0 && Math.abs(micStart - remStart) > 150) {
-      const deltaMs = Math.min(MAX_TRACK_ALIGN_PAD_MS, Math.abs(micStart - remStart));
+    const hasMicStart =
+      typeof opts.micStartMs === 'number' && Number.isFinite(opts.micStartMs) && opts.micStartMs >= 0;
+    const hasRemStart =
+      typeof opts.remoteStartMs === 'number' && Number.isFinite(opts.remoteStartMs) && opts.remoteStartMs >= 0;
+    if (hasMicStart && hasRemStart && Math.abs(opts.micStartMs! - opts.remoteStartMs!) > 150) {
+      const deltaMs = Math.min(MAX_TRACK_ALIGN_PAD_MS, Math.abs(opts.micStartMs! - opts.remoteStartMs!));
       const padSamples = Math.round((deltaMs / 1000) * sampleRate);
-      if (micStart > remStart) trackAPad = padSamples;
+      if (opts.micStartMs! > opts.remoteStartMs!) trackAPad = padSamples;
       else trackBPad = padSamples;
     }
   } else if (micSamples > 0) {
@@ -619,10 +621,28 @@ export async function mixRawPcmFilesToWav(opts: {
   const resolvedOut = path.resolve(opts.outWavPath);
   await mkdir(path.dirname(resolvedOut), { recursive: true });
 
-  const fhA = trackAPath ? await open(trackAPath, 'r') : null;
-  const fhB = trackBPath ? await open(trackBPath, 'r') : null;
-  const outFh = await open(resolvedOut, 'w');
+  let fhA: FileHandle | null = null;
+  let fhB: FileHandle | null = null;
+  let outFh: FileHandle | null = null;
+  let outOpened = false;
+  const closeHandles = async () => {
+    const a = fhA;
+    const b = fhB;
+    const o = outFh;
+    fhA = null;
+    fhB = null;
+    outFh = null;
+    await Promise.all([
+      a?.close().catch(() => {}),
+      b?.close().catch(() => {}),
+      o?.close().catch(() => {}),
+    ]);
+  };
   try {
+    fhA = trackAPath ? await open(trackAPath, 'r') : null;
+    fhB = trackBPath ? await open(trackBPath, 'r') : null;
+    outFh = await open(resolvedOut, 'w');
+    outOpened = true;
     const channels: 1 | 2 = opts.stereo && fhA && fhB ? 2 : 1;
     const dataByteLength = totalSamples * channels * 2;
     await writeFullBuffer(outFh, buildWavHeader(dataByteLength, sampleRate, channels));
@@ -666,15 +686,13 @@ export async function mixRawPcmFilesToWav(opts: {
       durationMs: Math.round((totalSamples / sampleRate) * 1000),
     };
   } catch (err) {
-    await outFh.close().catch(() => {});
-    await rm(resolvedOut, { force: true }).catch(() => {});
+    await closeHandles();
+    if (outOpened) {
+      await rm(resolvedOut, { force: true }).catch(() => {});
+    }
     throw err;
   } finally {
-    await Promise.all([
-      fhA?.close().catch(() => {}),
-      fhB?.close().catch(() => {}),
-      outFh.close().catch(() => {}),
-    ]);
+    await closeHandles();
   }
 }
 
@@ -1079,9 +1097,20 @@ export async function decodeWavFilePureJs(
     ? `${resolvedOut}.${process.pid}-${randomBytes(4).toString('hex')}.tmp.wav`
     : resolvedOut;
 
-  const inFh = await open(resolvedInput, 'r');
-  const outFh = await open(writeTarget, 'w');
+  let inFh: FileHandle | null = null;
+  let outFh: FileHandle | null = null;
+  let outOpened = false;
+  const closeHandles = async () => {
+    const i = inFh;
+    const o = outFh;
+    inFh = null;
+    outFh = null;
+    await Promise.all([i?.close().catch(() => {}), o?.close().catch(() => {})]);
+  };
   try {
+    inFh = await open(resolvedInput, 'r');
+    outFh = await open(writeTarget, 'w');
+    outOpened = true;
     const outDataBytes = totalOutFrames * targetChannels * 2;
     await writeFullBuffer(outFh, buildWavHeader(outDataBytes, targetRate, targetChannels));
 
@@ -1167,11 +1196,13 @@ export async function decodeWavFilePureJs(
       }
     }
   } catch (err) {
-    await outFh.close().catch(() => {});
-    await rm(writeTarget, { force: true }).catch(() => {});
+    await closeHandles();
+    if (outOpened) {
+      await rm(writeTarget, { force: true }).catch(() => {});
+    }
     throw err;
   } finally {
-    await Promise.all([inFh.close().catch(() => {}), outFh.close().catch(() => {})]);
+    await closeHandles();
   }
 
   if (sameFile) {
@@ -1273,10 +1304,30 @@ export async function deinterleaveStereoWavFile(
   await mkdir(path.dirname(resolvedLeft), { recursive: true });
   await mkdir(path.dirname(resolvedRight), { recursive: true });
 
-  const inFh = await open(stereo.filePath, 'r');
-  const leftFh = await open(resolvedLeft, 'w');
-  const rightFh = await open(resolvedRight, 'w');
+  let inFh: FileHandle | null = null;
+  let leftFh: FileHandle | null = null;
+  let rightFh: FileHandle | null = null;
+  let leftOpened = false;
+  let rightOpened = false;
+  const closeHandles = async () => {
+    const i = inFh;
+    const l = leftFh;
+    const r = rightFh;
+    inFh = null;
+    leftFh = null;
+    rightFh = null;
+    await Promise.all([
+      i?.close().catch(() => {}),
+      l?.close().catch(() => {}),
+      r?.close().catch(() => {}),
+    ]);
+  };
   try {
+    inFh = await open(stereo.filePath, 'r');
+    leftFh = await open(resolvedLeft, 'w');
+    leftOpened = true;
+    rightFh = await open(resolvedRight, 'w');
+    rightOpened = true;
     await writeFullBuffer(leftFh, buildWavHeader(monoBytes, sampleRate, 1));
     await writeFullBuffer(rightFh, buildWavHeader(monoBytes, sampleRate, 1));
     const chunkFrames = Math.min(STREAM_CHUNK_SAMPLES, Math.max(1, totalFrames));
@@ -1330,17 +1381,15 @@ export async function deinterleaveStereoWavFile(
       },
     };
   } catch (err) {
+    // Close all handles BEFORE unlinking partial outputs to avoid Windows EBUSY/EPERM
+    await closeHandles();
     await Promise.all([
-      rm(resolvedLeft, { force: true }).catch(() => {}),
-      rm(resolvedRight, { force: true }).catch(() => {}),
+      leftOpened ? rm(resolvedLeft, { force: true }).catch(() => {}) : Promise.resolve(),
+      rightOpened ? rm(resolvedRight, { force: true }).catch(() => {}) : Promise.resolve(),
     ]);
     throw err;
   } finally {
-    await Promise.all([
-      inFh.close().catch(() => {}),
-      leftFh.close().catch(() => {}),
-      rightFh.close().catch(() => {}),
-    ]);
+    await closeHandles();
   }
 }
 

@@ -906,6 +906,9 @@ export class PrepService extends EventEmitter {
       return { generated: 0, skippedEdited, completedSlideNumbers: [] };
     }
 
+    const editVersionOf = (slideIndex: number) => this.slideEditVersions.get(`${deck.id}:${slideIndex}`) ?? 0;
+    const entryEditVersions = new Map(targets.map((s) => [s.index, editVersionOf(s.index)]));
+
     if (usesCloudPdfUpload() && (!deck.pdf || Date.now() - deck.pdf.uploadedAt > UPLOAD_TTL_MS)) {
       await this.upload(deck, targets.length === 1 ? 'slide' : 'deck');
     }
@@ -923,11 +926,18 @@ export class PrepService extends EventEmitter {
       undefined,
       signal,
       silentNotify,
+      entryEditVersions,
     );
 
     // 0ms deterministic AI-tone audit + surgical polish for external imported PPTX/PDF decks (non-fatal).
     if (!this.isStopped() && !signal.aborted && targets.length >= 2) {
-      const doneTargets = targets.filter((s) => s.status === 'done' && s.cards?.verbatim.script?.trim());
+      const doneTargets = targets.filter(
+        (s) =>
+          s.status === 'done' &&
+          !s.edited &&
+          editVersionOf(s.index) === (entryEditVersions.get(s.index) ?? 0) &&
+          Boolean(s.cards?.verbatim.script?.trim()),
+      );
       if (doneTargets.length >= 2) {
         const deckPatterns = auditDeckSpokenPatterns(
           deck.slides
@@ -952,34 +962,39 @@ export class PrepService extends EventEmitter {
           if (reasons.length > 0) flagged.push({ slide: s, reasons });
         }
         if (flagged.length > 0) {
+          const prePolishVersions = new Map(flagged.map(({ slide }) => [slide.index, editVersionOf(slide.index)]));
+          const isUnedited = (slide: DeckSlide) => {
+            const snap = prePolishVersions.get(slide.index);
+            return snap !== undefined && !slide.edited && editVersionOf(slide.index) === snap;
+          };
           try {
-            const polished = await polishExternalDeckCards({
-              deck,
-              flagged,
-              model: activeCardModel(),
-              signal,
-            });
+            const polished = await polishExternalDeckCards({ deck, flagged, model: activeCardModel(), signal });
             if (polished.size > 0 && !this.isStopped() && !signal.aborted) {
+              const applied: Array<[DeckSlide, SlideCards]> = [];
               for (const [slideNum, nextCards] of polished.entries()) {
                 const targetSlide = doneTargets.find((s) => s.index === slideNum);
-                if (!targetSlide) continue;
+                if (!targetSlide || !isUnedited(targetSlide)) continue;
                 await this.recordScriptRevision(deck, targetSlide, 'AI 去 AI 腔精修', 'ai');
+                if (!isUnedited(targetSlide)) continue;
                 targetSlide.cards = nextCards;
                 targetSlide.edited = false;
+                applied.push([targetSlide, nextCards]);
               }
-              await this.save(deck);
-              if (deck.studio?.studioId && deck.studio.slideIds) {
-                const cardsBySlideId: Record<string, { cards: SlideCards; edited?: boolean }> = {};
-                for (const [slideNum, nextCards] of polished.entries()) {
-                  const pos = deck.slides.findIndex((s) => s.index === slideNum);
-                  const sid = pos >= 0 ? deck.studio.slideIds[pos] : undefined;
-                  if (sid) cardsBySlideId[sid] = { cards: nextCards, edited: false };
+              if (applied.length > 0) {
+                await this.save(deck);
+                if (deck.studio?.studioId && deck.studio.slideIds) {
+                  const cardsBySlideId: Record<string, { cards: SlideCards; edited?: boolean }> = {};
+                  for (const [targetSlide, nextCards] of applied) {
+                    if (!isUnedited(targetSlide)) continue;
+                    const sid = deck.studio.slideIds[deck.slides.indexOf(targetSlide)];
+                    if (sid) cardsBySlideId[sid] = { cards: nextCards, edited: false };
+                  }
+                  if (Object.keys(cardsBySlideId).length > 0) {
+                    this.writebackStudio(deck, { cardsBySlideId });
+                  }
                 }
-                if (Object.keys(cardsBySlideId).length > 0) {
-                  this.writebackStudio(deck, { cardsBySlideId });
-                }
+                this.changed();
               }
-              this.changed();
             }
           } catch (err) {
             if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
