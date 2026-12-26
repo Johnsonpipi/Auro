@@ -1,5 +1,7 @@
 // Step 1 ("大纲") main stage: document-first reading view ("一览全文 · 点击编辑") with
 // single-line global properties strip, full scannable editorial slides, and click-to-edit inline editor.
+import { DragDropProvider, DragOverlay } from '@dnd-kit/react';
+import { isSortable, useSortable } from '@dnd-kit/react/sortable';
 import {
   RiAddLine,
   RiArrowDownLine,
@@ -9,6 +11,7 @@ import {
   RiCheckLine,
   RiDeleteBinLine,
   RiDownload2Line,
+  RiDraggable,
   RiEditLine,
   RiImage2Line,
   RiRefreshLine,
@@ -16,7 +19,7 @@ import {
   RiUpload2Line,
 } from '@remixicon/react';
 import { App as AntApp, Button, ConfigProvider, Input, InputNumber, Popconfirm, Select, Tooltip } from 'antd';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import type { PptStyleId, StyleCatalog, StudioOutline, StudioOutlineSlide } from '../../../electron/types';
 import { api } from '../../api';
 import { hasBlockingOverlayOpen } from '../../shared/overlayGuard';
@@ -101,6 +104,81 @@ function nextOutlineSlideId(): string {
   return `s-${rand}`;
 }
 
+function SortableOutlineList({
+  slides, containerRef, onMove, children,
+}: {
+  slides: StudioOutlineSlide[];
+  containerRef: RefObject<HTMLDivElement>;
+  onMove(from: number, to: number): void;
+  children: ReactNode;
+}) {
+  return (
+    <DragDropProvider
+      onDragOver={(event) => {
+        // Moving unequal-height rows under the pointer can repeatedly reverse the
+        // target. Keep the document still and mark the insertion edge until drop.
+        if (!(event.operation.activatorEvent instanceof KeyboardEvent)) event.preventDefault();
+      }}
+      onDragEnd={({ canceled, operation: { source, target, activatorEvent } }) => {
+        if (canceled || !isSortable(source) || !isSortable(target)) return;
+        const from = slides.findIndex((slide) => slide.id === source.id);
+        onMove(from, activatorEvent instanceof KeyboardEvent ? source.index : target.index);
+      }}
+    >
+      <div className="studio-outline-slides" ref={containerRef}>{children}</div>
+      <DragOverlay dropAnimation={null} className="studio-ol-preview">
+        {(source) => {
+          const idx = slides.findIndex((slide) => slide.id === source.id);
+          if (idx === -1) return null;
+          return (
+            <>
+              <RiDraggable size={16} aria-hidden="true" />
+              <span className="studio-slide-num">P{String(idx + 1).padStart(2, '0')}</span>
+              <strong>{slides[idx].title || '未填写标题'}</strong>
+            </>
+          );
+        }}
+      </DragOverlay>
+    </DragDropProvider>
+  );
+}
+
+function SortableSlide({
+  id, index, disabled, className, onClick, children,
+}: {
+  id: string;
+  index: number;
+  disabled: boolean;
+  className: string;
+  onClick?(event: MouseEvent<HTMLElement>): void;
+  children: ReactNode;
+}) {
+  const { ref, handleRef, isDragSource, isDropTarget } = useSortable({ id, index, disabled });
+  return (
+    <article
+      ref={ref}
+      data-outline-slide-id={id}
+      data-sorting={isDragSource || undefined}
+      data-drop={(!isDragSource && isDropTarget) || undefined}
+      className={className}
+      onClick={onClick}
+    >
+      <button
+        ref={handleRef}
+        className="studio-ol-grip"
+        type="button"
+        disabled={disabled}
+        aria-label={`移动第 ${index + 1} 页`}
+        title="拖动排序，也可按空格拿起，用方向键移动，再按空格放下"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <RiDraggable size={16} aria-hidden="true" />
+      </button>
+      {children}
+    </article>
+  );
+}
+
 export const OutlineEditor = memo(function OutlineEditor({
   outline,
   catalogs,
@@ -128,7 +206,7 @@ export const OutlineEditor = memo(function OutlineEditor({
   expandedId: string | null;
   onExpand(id: string | null): void;
   disabled: boolean;
-  onChange(next: StudioOutline): void;
+  onChange(next: StudioOutline, immediate?: boolean): void;
   onCreateBlank(): void;
   onPickStyle(styleId: PptStyleId): void;
   onChooseLogo?: () => void | Promise<void>;
@@ -178,6 +256,7 @@ export const OutlineEditor = memo(function OutlineEditor({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       const container = slidesContainerRef.current;
+      if (container?.querySelector('[data-sorting]')) return;
       if (hasBlockingOverlayOpen() || Boolean(container?.querySelector('.ant-select-open'))) return;
       const activeEl = document.activeElement as HTMLElement | null;
       const targetEl = e.target as HTMLElement | null;
@@ -288,13 +367,12 @@ export const OutlineEditor = memo(function OutlineEditor({
     onChange({ ...outline, slides });
   };
 
-  const moveSlide = (idx: number, delta: -1 | 1) => {
-    const target = idx + delta;
-    if (target < 0 || target >= outline.slides.length) return;
+  const moveSlide = (idx: number, target: number) => {
+    if (disabled || idx < 0 || idx === target || target < 0 || target >= outline.slides.length) return;
     const slides = [...outline.slides];
     const [moved] = slides.splice(idx, 1);
     slides.splice(target, 0, moved);
-    onChange({ ...outline, slides });
+    onChange({ ...outline, slides }, true);
   };
 
   const addSlideAfter = (idx: number) => {
@@ -399,7 +477,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                     disabled={disabled}
                     onClick={onGeneratePendingSlides}
                   >
-                    生成新增（{pendingCount} 页）
+                    仅生成这 {pendingCount} 页
                   </Button>
                 </>
               ) : (
@@ -669,7 +747,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                 </button>
               </div>
 
-              <div className="studio-outline-slides" ref={slidesContainerRef}>
+              <SortableOutlineList slides={outline.slides} containerRef={slidesContainerRef} onMove={moveSlide}>
                 {outline.slides.map((s, idx) => {
                   const isEditing = !disabled && editingId === s.id;
                   const isPending = Boolean(hasSlides && pendingSlideIds?.has(s.id));
@@ -685,9 +763,11 @@ export const OutlineEditor = memo(function OutlineEditor({
 
                   if (!isEditing) {
                     return (
-                      <article
+                      <SortableSlide
                         key={s.id}
-                        data-outline-slide-id={s.id}
+                        id={s.id}
+                        index={idx}
+                        disabled={disabled || outline.slides.length < 2}
                         className={`studio-slide-item studio-ol-doc ${isPending ? 'is-pending' : ''} ${disabled ? 'is-disabled' : ''}`}
                         onClick={(e) => handleReadingBlockClick(e, s.id, isPending)}
                       >
@@ -761,14 +841,16 @@ export const OutlineEditor = memo(function OutlineEditor({
                             <p className="studio-ol-doc__empty">点击补充本页要点…</p>
                           )}
                         </div>
-                      </article>
+                      </SortableSlide>
                     );
                   }
 
                   return (
-                    <div
+                    <SortableSlide
                       key={s.id}
-                      data-outline-slide-id={s.id}
+                      id={s.id}
+                      index={idx}
+                      disabled={disabled || outline.slides.length < 2}
                       className={`studio-slide-item is-active is-editing ${isPending ? 'is-pending' : ''}`}
                     >
                       <div
@@ -932,7 +1014,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                               type="button"
                               className="studio-ol-tool-btn"
                               disabled={disabled || idx === 0}
-                              onClick={() => moveSlide(idx, -1)}
+                              onClick={() => moveSlide(idx, idx - 1)}
                             >
                               <RiArrowUpLine size={13} aria-hidden="true" />
                               <span>上移</span>
@@ -941,7 +1023,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                               type="button"
                               className="studio-ol-tool-btn"
                               disabled={disabled || idx === outline.slides.length - 1}
-                              onClick={() => moveSlide(idx, 1)}
+                              onClick={() => moveSlide(idx, idx + 1)}
                             >
                               <RiArrowDownLine size={13} aria-hidden="true" />
                               <span>下移</span>
@@ -988,10 +1070,10 @@ export const OutlineEditor = memo(function OutlineEditor({
                           </div>
                         </div>
                       </div>
-                    </div>
+                    </SortableSlide>
                   );
                 })}
-              </div>
+              </SortableOutlineList>
             </section>
           </div>
         </ConfigProvider>

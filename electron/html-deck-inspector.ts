@@ -5,10 +5,13 @@ import * as path from 'path';
 import { checkSampleResidue, runtimeDir, translateCheckWhy } from './ppt-styles';
 import {
   type DeckExportData,
+  type DeckExportPatch,
+  type PptxPatchItem,
   matte,
   PATCH_SCALE,
   type PatchShot,
   type PptxExportResult,
+  pptxLeaves,
   TEXT_MODEL,
   writeDeckPptxFile,
   type WritePptxOptions,
@@ -275,7 +278,7 @@ async function runWithWindowDeadline<T>(
   }
 }
 
-async function withHiddenDeckWindow<T>(
+export async function withInspectorWindow<T>(
   studioId: string,
   fn: (win: BrowserWindow, effectiveSignal: AbortSignal) => Promise<T>,
   opts?: HiddenWindowOptions,
@@ -304,14 +307,25 @@ async function withHiddenDeckWindow<T>(
     inspectorStudioByWebContentsId.delete(wcId);
   });
 
-  try {
-    return await runWithWindowDeadline(
-      win,
-      opts?.timeoutMs ?? DEFAULT_DECK_WINDOW_TIMEOUT_MS,
-      '离屏页面渲染超时，已终止任务',
-      opts?.signal,
-      async (effectiveSignal) => {
+  return runWithWindowDeadline(
+    win,
+    opts?.timeoutMs ?? DEFAULT_DECK_WINDOW_TIMEOUT_MS,
+    '离屏页面渲染超时，已终止任务',
+    opts?.signal,
+    async (signal) => {
       attachHiddenWindowGuards(win);
+      return fn(win, signal);
+    },
+    () => inspectorStudioByWebContentsId.delete(wcId),
+  );
+}
+
+async function withHiddenDeckWindow<T>(
+  studioId: string,
+  fn: (win: BrowserWindow, effectiveSignal: AbortSignal) => Promise<T>,
+  opts?: HiddenWindowOptions,
+): Promise<T> {
+  return withInspectorWindow(studioId, async (win, effectiveSignal) => {
       const fontsKnownOffline = Date.now() < googleFontsOfflineUntilMs;
       const fontsWaitCapMs = fontsKnownOffline ? 150 : 2500;
       const url = `studio://project/${encodeURIComponent(studioId)}/deck/index.html?mode=preview&inspect=${Date.now()}`;
@@ -357,11 +371,7 @@ async function withHiddenDeckWindow<T>(
       }
 
       return await fn(win, effectiveSignal);
-    },
-    );
-  } finally {
-    inspectorStudioByWebContentsId.delete(wcId);
-  }
+  }, opts);
 }
 
 export async function inspectStudioDeck(
@@ -479,6 +489,41 @@ export async function exportStudioDeckPdf(
   );
 }
 
+// CSS pseudo-elements aren't DOM children. CDP exposes their real, possibly disjoint
+// boxes in viewport coordinates. Fall back to the full allowed clip if unavailable.
+async function measureGeneratedPatch(
+  dbg: Electron.Debugger,
+  rootId: number,
+  patch: DeckExportPatch,
+): Promise<DeckExportPatch> {
+  if (!patch.generated || !rootId) return patch;
+  const { parts, pad, scrollX, scrollY } = patch.generated;
+  const { nodeId } = await dbg.sendCommand('DOM.querySelector', {
+    nodeId: rootId, selector: `[data-pptx-generated="${patch.id}"]`,
+  });
+  if (!nodeId) return patch;
+  const { node } = await dbg.sendCommand('DOM.describeNode', { nodeId, depth: 1 });
+  const pseudos: { pseudoType: string; backendNodeId: number }[] = node.pseudoElements ?? [];
+  const xs: number[] = [], ys: number[] = [];
+  for (const part of parts) {
+    const pseudo = pseudos.find(p => p.pseudoType === part);
+    if (!pseudo) return patch;
+    const { quads } = await dbg.sendCommand('DOM.getContentQuads', { backendNodeId: pseudo.backendNodeId });
+    if (!quads?.length) return patch;
+    for (const quad of quads) {
+      for (let i = 0; i < quad.length; i += 2) {
+        xs.push(quad[i] + scrollX);
+        ys.push(quad[i + 1] + scrollY);
+      }
+    }
+  }
+  const x = Math.max(patch.x, Math.floor(Math.min(...xs) - pad));
+  const y = Math.max(patch.y, Math.floor(Math.min(...ys) - pad));
+  const w = Math.min(patch.x + patch.w, Math.ceil(Math.max(...xs) + pad)) - x;
+  const h = Math.min(patch.y + patch.h, Math.ceil(Math.max(...ys) + pad)) - y;
+  return w > 0 && h > 0 && (w < patch.w || h < patch.h) ? { ...patch, x, y, w, h } : patch;
+}
+
 // High-fidelity editable PPTX export (ported from solution-ppt):
 // 1. Preloads exact web-font subsets used across all slides in <deck-stage>.
 // 2. Emulates print media (1920x1080 authored coordinates) and runs deck_export.js.
@@ -561,18 +606,43 @@ export async function exportStudioDeckPptx(
         true,
       );
 
+      const patchItems = new Map<number, PptxPatchItem>();
+      for (const slide of data.slides) {
+        for (const item of pptxLeaves(slide.items)) {
+          if (item.t === 'patch') patchItems.set(item.id, item);
+        }
+      }
+      const rootId = data.patches.some(p => p.generated)
+        ? await dbg.sendCommand('DOM.getDocument', { depth: 0 }).then(r => r.root.nodeId).catch(() => 0)
+        : 0;
       const shoot = async (
         p: DeckExportData['patches'][number],
         bg: '#000' | '#fff',
       ): Promise<Buffer> => {
-        const sel = `html.pptx-cap [data-pptx-patch="${p.id}"]`;
+        const attr = p.generated ? 'data-pptx-generated' : 'data-pptx-patch';
+        const sel = `html.pptx-cap [${attr}="${p.id}"]`;
+        let visible: string;
+        if (p.generated) {
+          const marker = p.generated.parts.includes('marker');
+          visible = 'html.pptx-cap *::before,html.pptx-cap *::after,html.pptx-cap *::marker{visibility:hidden !important}';
+          if (marker) {
+            visible += `${sel}{visibility:visible !important;background:none !important;border-color:transparent !important;box-shadow:none !important;text-shadow:none !important;color:transparent !important}`;
+          }
+          for (const part of p.generated.parts) {
+            const color = marker ? `color:var(--pptx-${part}) !important` : '';
+            visible += `${sel}::${part}{visibility:visible !important;${color}}`;
+          }
+        } else if (p.deep) {
+          visible = `${sel},${sel} *{visibility:visible !important}`;
+        } else {
+          visible = `${sel}{visibility:visible !important;color:transparent !important;-webkit-text-fill-color:transparent !important;text-shadow:none !important}` +
+            `${sel}::before,${sel}::after,${sel}::marker{visibility:hidden !important}`;
+        }
         const css =
           'html.pptx-cap *{visibility:hidden !important}' +
           `html.pptx-cap deck-stage>section:not([data-pptx-patch="${p.id}"]){background:none !important;border-color:transparent !important;box-shadow:none !important;outline:none !important}` +
           `#pptx-cap-backdrop{position:absolute;left:${p.x - 2}px;top:${p.y - 2}px;width:${p.w + 4}px;height:${p.h + 4}px;z-index:-2147483647;background:${bg};visibility:visible !important}` +
-          (p.deep
-            ? `${sel},${sel} *{visibility:visible !important}`
-            : `${sel}{visibility:visible !important;color:transparent !important;-webkit-text-fill-color:transparent !important;text-shadow:none !important}`);
+          visible;
 
         await win.webContents.executeJavaScript(
           `(async () => {
@@ -607,11 +677,25 @@ export async function exportStudioDeckPptx(
           if (!(p.w > 0 && p.h > 0)) continue;
           let onWhite: Buffer | null = null;
           try {
-            const onBlack = await shoot(p, '#000');
-            if (effectiveSignal.aborted) throw new Error('操作已取消');
-            onWhite = await shoot(p, '#fff');
-            const png = matte(onBlack, onWhite);
+            let frame = await measureGeneratedPatch(dbg, rootId, p).catch(() => p);
+            let png: Buffer | null;
+            for (;;) {
+              if (effectiveSignal.aborted) throw new Error('操作已取消');
+              const onBlack = await shoot(frame, '#000');
+              if (effectiveSignal.aborted) throw new Error('操作已取消');
+              onWhite = await shoot(frame, '#fff');
+              png = matte(onBlack, onWhite, frame !== p);
+              if (png || frame === p) break;
+              frame = p;
+            }
             if (png) {
+              const item = patchItems.get(p.id);
+              if (item && frame !== p) {
+                item.x += frame.x - p.x;
+                item.y += frame.y - p.y;
+                item.w = frame.w;
+                item.h = frame.h;
+              }
               shots.set(p.id, {
                 data: png,
                 key: `patch-${crypto.createHash('sha1').update(png).digest('hex')}`,
@@ -621,16 +705,19 @@ export async function exportStudioDeckPptx(
             if (effectiveSignal.aborted) throw err;
             const msg = err instanceof Error ? err.message : String(err);
             console.warn(`[pptx-export] patch matte failed for ${p.id}, falling back:`, msg);
-            const ownerIdx = data.slides.findIndex((s) =>
-              s.items.some((it) => it.t === 'patch' && it.id === p.id),
-            );
+            const ownerIdx = data.slides.findIndex((s) => {
+              for (const item of pptxLeaves(s.items)) {
+                if (item.t === 'patch' && item.id === p.id) return true;
+              }
+              return false;
+            });
             data.warnings.push({
               slide: ownerIdx >= 0 ? ownerIdx + 1 : 0,
               label: ownerIdx >= 0 ? (data.slides[ownerIdx].label ?? '') : '',
               why: 'Patch 透明抠图失败，已降级处理',
               text: `patch#${p.id}: ${msg}`,
             });
-            if (onWhite && onWhite.length > 0) {
+            if (!p.generated && onWhite && onWhite.length > 0) {
               shots.set(p.id, {
                 data: onWhite,
                 key: `patch-fb-${crypto.createHash('sha1').update(onWhite).digest('hex')}`,
@@ -645,7 +732,9 @@ export async function exportStudioDeckPptx(
               document.getElementById('pptx-cap-style')?.remove();
               document.getElementById('pptx-cap-backdrop')?.remove();
               document.documentElement.classList.remove('pptx-cap');
-              document.querySelectorAll('[data-pptx-patch]').forEach(e => e.removeAttribute('data-pptx-patch'));
+              for (const attr of ['data-pptx-patch', 'data-pptx-generated']) {
+                document.querySelectorAll('[' + attr + ']').forEach(e => e.removeAttribute(attr));
+              }
             })()`,
             true,
           )

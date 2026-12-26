@@ -1,7 +1,7 @@
 {
   "name": "stealth-prompter-copilot",
   "productName": "Auro",
-  "version": "0.1.1",
+  "version": "0.1.5",
   "private": true,
   "description": "Auro — 汇报与答辩隐身搭档",
   "main": "build/main.js",
@@ -15,17 +15,29 @@
     "start:no-stealth": "npm run build && node scripts/start.mjs --no-stealth",
     "package:mac": "node scripts/package-mac.mjs",
     "package:win": "node scripts/package-win.mjs",
-    "pretest": "node -e \"require('electron')\""
+    "pretest": "node -e \"require('electron')\"",
+    "test:charts": "node scripts/run-studio-charts.cjs all",
+    "test:column": "node scripts/run-studio-charts.cjs column",
+    "test:business": "node scripts/run-studio-charts.cjs business",
+    "test:finance": "node scripts/run-studio-charts.cjs finance",
+    "test:chart-edit": "node scripts/run-studio-charts.cjs edit",
+    "dev:charts": "npm run build && electron --use-mock-keychain scripts/dev-studio-charts.cjs"
   },
   "dependencies": {
+    "@dnd-kit/react": "^0.5.4",
+    "@floating-ui/react-dom": "^2.1.10",
+    "@number-flow/react": "^0.6.2",
     "@remixicon/react": "^4.9.0",
     "antd": "^6.3.5",
+    "cmdk": "^1.1.1",
     "diff": "^9.0.0",
+    "echarts": "6.1.0",
     "jszip": "^3.10.1",
     "parse5": "^8.1.1",
     "pdfjs-dist": "^4.10.38",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "react-dropzone": "^20.2.3"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

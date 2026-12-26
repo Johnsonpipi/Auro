@@ -2,6 +2,7 @@ import { readFile, stat } from 'fs/promises';
 import * as path from 'path';
 import { runAgyAcpTurn } from './agy-cli';
 import { BRIEF_EXTENSIONS, readBriefFile } from './brief-reader';
+import { MAX_WIKI_CHAT_IMAGE_BYTES as MAX_IMAGE_BYTES, MAX_WIKI_CHAT_IMAGES, MAX_WIKI_CHAT_PICK_FILES } from './file-formats';
 import { runClaudeExecTurn } from './claude-cli';
 import { runCodexExecTurn, startStudioMcpServer } from './codex-cli';
 import type { Part } from './llm';
@@ -125,8 +126,6 @@ const VALID_SLUGS = new Set<WikiPageSlug>(WIKI_PAGE_SPECS.map((p) => p.slug));
 const MAX_TOOL_ROUNDS = 5;
 const MAX_TOOLS_PER_ROUND = 6;
 const MAX_TOOL_OUTPUT_CHARS_PER_ROUND = 24_000;
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-const MAX_IMAGES_PER_TURN = 4;
 const MAX_ATTACHMENT_TEXT_CHARS = 8_000;
 const AGY_WIKI_TOOL_MAX_CHARS = 3_400;
 const DEFAULT_WIKI_PAGE_MAX_CHARS = 6_000;
@@ -177,7 +176,7 @@ function sliceTextAtNewlineBoundary(text: string, offset: number, maxChars: numb
   return raw;
 }
 
-export const WIKI_CHAT_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif'] as const;
+export { WIKI_CHAT_IMAGE_EXTENSIONS } from './file-formats';
 const RASTER_MIMES: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -554,7 +553,7 @@ export function buildStaticPrefix(wiki: WikiDetail, bundle: WikiRecallBundle, sc
 
 export async function resolveAttachmentTextBlock(
   attachments: WikiChatAttachment[],
-  options?: { supportsImages?: boolean; engineLabel?: string; loadedImageCount?: number },
+  options?: { supportsImages?: boolean; engineLabel?: string; loadedImageNames?: string[] },
 ): Promise<string> {
   const fileBlocks: string[] = [];
   for (const att of attachments) {
@@ -589,29 +588,35 @@ export async function resolveAttachmentTextBlock(
       sections.push(
         `## 本轮用户临时附加图片（当前引擎不支持传图）\n用户附加了图片：${imageNames.join('、')}，但 ${engineName} 未向模型传入图片二进制内容，你看不到图片画面。严禁猜测或编造图片内容；请如实说明无法查看图片，并建议切换至内置模型或 Antigravity CLI，或以文字描述图片关键信息。`,
       );
-    } else if (options?.loadedImageCount === 0) {
+    } else if (!options?.loadedImageNames?.length) {
       sections.push(
         `## 本轮用户临时附加图片（图片未能读取）\n用户附加了图片：${imageNames.join('、')}，但图片文件不可读或超过大小限制，本轮未传入图片画面。请如实告知用户重新附加图片，切勿编造图片内容。`,
       );
     } else {
-      sections.push(`## 本轮用户临时附加图片\n已附带图片：${imageNames.join('、')}（请结合图片画面与项目资料回答）`);
+      const loaded = options.loadedImageNames;
+      sections.push(`## 本轮用户临时附加图片\n已附带图片：${loaded.join('、')}（请结合图片画面与项目资料回答）`);
+      if (loaded.length < imageNames.length) {
+        sections.push(`另有 ${imageNames.length - loaded.length} 张图片未能传入，请告知用户并仅分析实际收到的图片。`);
+      }
     }
   }
   return sections.join('\n\n');
 }
 
-async function resolveAttachmentImages(
-  attachments: WikiChatAttachment[],
-): Promise<Array<{ mimeType: string; data: string }>> {
+async function resolveAttachmentImages(attachments: WikiChatAttachment[]) {
   const images: Array<{ mimeType: string; data: string }> = [];
+  const names: string[] = [];
   for (const att of attachments) {
-    if (att.kind !== 'image' || images.length >= MAX_IMAGES_PER_TURN) continue;
+    if (images.length >= MAX_WIKI_CHAT_IMAGES) break;
+    if (att.kind !== 'image') continue;
     if (att.dataUrl && att.dataUrl.startsWith('data:image/')) {
       const match = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(att.dataUrl);
       if (match && match[2]) {
-        const approxBytes = Math.floor((match[2].length * 3) / 4);
+        const padding = match[2].endsWith('==') ? 2 : match[2].endsWith('=') ? 1 : 0;
+        const approxBytes = Math.floor((match[2].length * 3) / 4) - padding;
         if (approxBytes > 0 && approxBytes <= MAX_IMAGE_BYTES) {
           images.push({ mimeType: match[1].toLowerCase(), data: match[2] });
+          names.push(att.name);
           continue;
         }
       }
@@ -625,13 +630,14 @@ async function resolveAttachmentImages(
         if (st.isFile() && st.size > 0 && st.size <= MAX_IMAGE_BYTES) {
           const buf = await readFile(att.path);
           images.push({ mimeType, data: buf.toString('base64') });
+          names.push(att.name);
         }
       } catch {
         // Skip unreadable attachment gracefully.
       }
     }
   }
-  return images;
+  return { images, names };
 }
 
 const INLINE_WIKI_CITATION_TOKEN_RE = /`?[\[【]\s*(?:脉络|资料|真题|冲突)\s*[:：]\s*[^\]】\n`]+?[\]】]`?/g;
@@ -1132,11 +1138,11 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
   const staticPrefix = buildStaticPrefix(wiki, bundle, scope);
 
   const supportsImages = runtime.engine === 'builtin' || runtime.engine === 'antigravity-cli';
-  const attachmentImages = supportsImages ? await resolveAttachmentImages(attachments) : [];
+  const { images: attachmentImages, names: loadedImageNames } = await resolveAttachmentImages(supportsImages ? attachments : []);
   const attachmentTextBlock = await resolveAttachmentTextBlock(attachments, {
     supportsImages,
     engineLabel: runtime.modelLabel,
-    loadedImageCount: attachmentImages.length,
+    loadedImageNames,
   });
 
   const dynamicSections: string[] = [];
@@ -1898,7 +1904,7 @@ export async function extractQaDraftFromAnswer(
 
 export async function inspectWikiChatAttachments(filePaths: string[]): Promise<WikiChatAttachment[]> {
   const out: WikiChatAttachment[] = [];
-  for (const rawPath of filePaths.slice(0, 6)) {
+  for (const rawPath of filePaths.slice(0, MAX_WIKI_CHAT_PICK_FILES)) {
     if (typeof rawPath !== 'string' || !rawPath.trim()) continue;
     const resolved = path.resolve(rawPath.trim());
     const name = path.basename(resolved);

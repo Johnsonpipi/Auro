@@ -418,7 +418,8 @@ export class PrepService extends EventEmitter {
         }
       }
 
-      this.setProgress({ scope: 'deck', name, stage: 'reading', done: 0, total: 0 });
+      const requestedId = path.isAbsolute(sourcePath) ? resolveDeckIdFor(sourcePath) : null;
+      this.setProgress({ scope: 'deck', deckId: requestedId, name, stage: 'reading', done: 0, total: 0 });
       const pdf = isPdfPath(sourcePath);
       let resolvedPath = sourcePath;
       let resolvedName = name;
@@ -435,7 +436,10 @@ export class PrepService extends EventEmitter {
         resolvedName = info.name;
       }
 
-      const id = resolveDeckIdFor(resolvedPath);
+      const id = requestedId && resolvedPath === sourcePath ? requestedId : resolveDeckIdFor(resolvedPath);
+      if (id !== requestedId || resolvedName !== name) {
+        this.setProgress({ scope: 'deck', deckId: id, name: resolvedName, stage: 'reading', done: 0, total: 0 });
+      }
       clearDeckDeleted(id);
       this.stagingDeckId = id;
       const slides = await this.readSourceSlides(resolvedPath);
@@ -497,7 +501,7 @@ export class PrepService extends EventEmitter {
         if (pdf) {
           await copyFile(resolvedPath, stagedPdf);
         } else {
-          this.setProgress({ scope: 'deck', name: resolvedName, stage: 'exporting', done: 0, total: deck.slides.length });
+          this.setProgress({ scope: 'deck', deckId: deck.id, name: deck.name, stage: 'exporting', done: 0, total: deck.slides.length });
           await exportPresentationPdf(resolvedPath, stagedPdf, exportStagingDir(), this.abortController?.signal);
         }
         if (this.isStopped()) {
@@ -564,7 +568,7 @@ export class PrepService extends EventEmitter {
       const syncStartEditVersions = new Map(
         before.slides.map((s) => [s.index, this.slideEditVersions.get(`${before.id}:${s.index}`) ?? 0]),
       );
-      this.setProgress({ scope: 'deck', name: before.name, stage: 'reading', done: 0, total: 0 });
+      this.setProgress({ scope: 'deck', deckId: before.id, name: before.name, stage: 'reading', done: 0, total: 0 });
       const pdf = isPdfPath(before.sourcePath);
       const info = pdf ? null : ((await findPresentation(before.sourcePath)) ?? (await openInPowerPoint(before.sourcePath)));
       if (!pdf) await this.refreshPresentations();
@@ -591,7 +595,7 @@ export class PrepService extends EventEmitter {
         if (pdf) {
           await copyFile(before.sourcePath, stagedPdf);
         } else {
-          this.setProgress({ scope: 'deck', name: before.name, stage: 'exporting', done: 0, total: file.length });
+          this.setProgress({ scope: 'deck', deckId: before.id, name: before.name, stage: 'exporting', done: 0, total: file.length });
           await exportPresentationPdf(info?.path || before.sourcePath, stagedPdf, exportStagingDir(), this.abortController?.signal);
         }
         if (this.isStopped()) {
@@ -600,7 +604,7 @@ export class PrepService extends EventEmitter {
           return;
         }
         if (usesCloudPdfUpload()) {
-          this.setProgress({ scope: 'deck', name: before.name, stage: 'uploading', done: 0, total: file.length });
+          this.setProgress({ scope: 'deck', deckId: before.id, name: before.name, stage: 'uploading', done: 0, total: file.length });
           uploadedPdf = {
             fileUri: await uploadFile(stagedPdf, 'application/pdf', before.name, { signal: this.abortController?.signal }),
             uploadedAt: Date.now(),
@@ -752,6 +756,7 @@ export class PrepService extends EventEmitter {
 
       this.setProgress({
         scope: 'slide',
+        deckId: deck.id,
         name: deck.name,
         stage: 'generating',
         done: 0,
@@ -1379,7 +1384,7 @@ export class PrepService extends EventEmitter {
     const model = activeCardModel();
     const pdfPath = this.pdfPath(deck);
     deck.model = model;
-    const progress: PrepProgress = { scope, name: deck.name, stage: 'generating', done: 0, total: slides.length };
+    const progress: PrepProgress = { scope, deckId: deck.id, name: deck.name, stage: 'generating', done: 0, total: slides.length };
     this.setProgress(progress);
     const signal = externalSignal ?? this.abortController?.signal;
     const slideByNum = new Map(slides.map((s) => [s.index, s]));
@@ -1618,7 +1623,7 @@ export class PrepService extends EventEmitter {
   }
 
   private async upload(deck: Deck, scope: PrepProgress['scope']) {
-    this.setProgress({ scope, name: deck.name, stage: 'uploading', done: 0, total: deck.slides.length });
+    this.setProgress({ scope, deckId: deck.id, name: deck.name, stage: 'uploading', done: 0, total: deck.slides.length });
     deck.pdf = {
       fileUri: await uploadFile(this.pdfPath(deck), 'application/pdf', deck.name, { signal: this.abortController?.signal }),
       uploadedAt: Date.now(),

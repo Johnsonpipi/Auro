@@ -24,6 +24,8 @@ import {
 import { App as AntApp, Button, Dropdown, Input, Modal, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { FileDropHint } from '../shared/FileDropHint';
+import { useStudioFileDrop } from '../studio/useStudioFileDrop';
 import { deckTitle } from '../../../electron/deck-match';
 import type { ProjectProposal } from '../../../electron/project-proposals';
 import type {
@@ -179,7 +181,6 @@ export function ProjectPptComposer({
     { validate: isNonEmptyString },
   );
   const [submitting, setSubmitting] = useState(false);
-  const [dragging, setDragging] = useState(false);
   const editorRef = useRef<InlineAttachmentEditorHandle>(null);
   const projectIdRef = useRef(project.id);
   const mountedRef = useRef(true);
@@ -219,7 +220,6 @@ export function ProjectPptComposer({
       attachmentsRef.current = loaded.attachments;
       setPromptRaw(loaded.prompt);
       setAttachmentsRaw(loaded.attachments);
-      setDragging(false);
     }
   }, [project.id, initialPrompt]);
 
@@ -358,46 +358,15 @@ export function ProjectPptComposer({
     }
   };
 
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDragging(false);
-    if (submitting) return;
-    const files = Array.from(e.dataTransfer.files ?? []);
-    if (files.length === 0) return;
-
-    const paths: string[] = [];
-    const memImages: File[] = [];
-    for (const f of files) {
-      const p = api.pathForFile(f);
-      if (p) paths.push(p);
-      else if (f.type.startsWith('image/')) memImages.push(f);
-    }
-
-    if (
-      paths.length === 1 &&
-      memImages.length === 0 &&
-      attachments.length === 0 &&
-      paths[0].toLowerCase().endsWith('.pptx')
-    ) {
-      await handleImportPptx(paths[0]);
-      return;
-    }
-    const validPaths = paths.filter((p) => !p.toLowerCase().endsWith('.ppt'));
-    if (validPaths.length < paths.length) {
-      message.warning('暂不支持旧版 .ppt 格式，请在 PowerPoint 中另存为 .pptx 后再导入');
-    }
-    if (validPaths.length > 0) {
-      try {
-        const inspected = await api.studioInspectHubPaths(validPaths);
-        if (inspected?.length) appendAttachments(inspected);
-      } catch (err) {
-        message.error(cleanRpcError(err));
-      }
-    }
-    for (const img of memImages) readImageFile(img);
-    requestAnimationFrame(() => editorRef.current?.focus());
-  };
+  const { dragCount, dropProps } = useStudioFileDrop({
+    scope: project.id,
+    disabled: submitting,
+    importPptx: !attachments.length && !running ? handleImportPptx : undefined,
+    addAttachments(items) {
+      appendAttachments(items);
+      requestAnimationFrame(() => editorRef.current?.focus());
+    },
+  });
 
   const removeAttachments = useCallback((ids: string[]) => {
     if (ids.length === 0) return;
@@ -410,21 +379,10 @@ export function ProjectPptComposer({
 
   return (
     <div
-      className={`wk-composer wk-composer--collapsible is-expanded ${dragging ? 'is-dragging' : ''}`}
-      onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('Files')) {
-          e.preventDefault();
-          e.stopPropagation();
-          if (!dragging) setDragging(true);
-        }
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          setDragging(false);
-        }
-      }}
-      onDrop={(e) => void handleDrop(e)}
+      className={`wk-composer wk-composer--collapsible is-expanded ${dragCount ? 'is-dragging' : ''}`}
+      {...dropProps}
     >
+      <FileDropHint count={dragCount} label="松开添加参考资料" />
       <div className="wk-composer__main">
         <InlineAttachmentEditor
           ref={editorRef}
@@ -832,7 +790,7 @@ export function ProposalCard({
         return;
       }
       const targetName = targetProjectId ? projects.find((p) => p.id === targetProjectId)?.name : null;
-      message.success(targetName ? `已移入项目「${targetName}」` : '已移出项目至未归类');
+      message.success(targetName ? `已移入项目「${targetName}」` : '已移至未归类文稿');
     } catch (err) {
       message.error(cleanRpcError(err));
     }
@@ -876,7 +834,7 @@ export function ProposalCard({
           ...(activeProjects.length > 0 ? [{ type: 'divider' as const }] : []),
           {
             key: 'move:__none__',
-            label: '移出项目（未归类）',
+            label: '移至未归类文稿',
             onClick: () => void handleMoveToProject(null),
           },
         ]
@@ -1028,7 +986,7 @@ export function ProposalCard({
     >
       <button
         type="button"
-        className="wk-prop-card__more"
+        className="overview-more"
         aria-label={`「${proposal.title}」更多操作`}
         onClick={(e) => e.stopPropagation()}
       >

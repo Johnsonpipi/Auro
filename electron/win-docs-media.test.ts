@@ -16,6 +16,8 @@ import {
   renderPdfPageJpegCrossPlatform,
 } from './pdf-image';
 import { readPdfSlidesWithPdfJs } from './pdf-slides';
+import { checkDesignPdfSize } from './template-source';
+import { MAX_CROSS_PLATFORM_PDF_BYTES } from './file-formats';
 import {
   centerCropAndSave,
   copyLocalImageToAsset,
@@ -167,6 +169,7 @@ test('pdf-slides: pdfjs-dist maps locked, too_many_pages, empty, corrupt, and mi
     const corruptPath = path.join(dir, 'corrupt.pdf');
     await writeFile(corruptPath, 'not a real pdf payload', 'utf8');
     await assert.rejects(() => readPdfSlidesWithPdfJs(corruptPath), /无法打开这份 PDF 文件/);
+    await assert.rejects(() => readBriefFile(corruptPath, { platform: 'win32' }), /corrupt.pdf.*无法打开/);
 
     // Empty (0-page) PDF
     const emptyPath = path.join(dir, 'empty.pdf');
@@ -185,6 +188,50 @@ test('pdf-slides: pdfjs-dist maps locked, too_many_pages, empty, corrupt, and mi
     const lockedPath = path.join(dir, 'locked.pdf');
     await writeFile(lockedPath, buildMinimalPdfBuffer([['Secret Slide']], { encrypted: true }));
     await assert.rejects(() => readPdfSlidesWithPdfJs(lockedPath), /设了密码保护/);
+  });
+});
+
+test('Windows design PDF imports respect the page renderer limit', () => {
+  checkDesignPdfSize('模板.pdf', MAX_CROSS_PLATFORM_PDF_BYTES, 'win32');
+  assert.throws(() => checkDesignPdfSize('模板.pdf', MAX_CROSS_PLATFORM_PDF_BYTES + 1, 'win32'), /模板.pdf.*压缩或拆分/);
+  checkDesignPdfSize('模板.pdf', MAX_CROSS_PLATFORM_PDF_BYTES + 1, 'darwin');
+});
+
+test('Studio Hub keeps failed PDF drafts and separates same-named references by source', async () => {
+  const previous = process.env.STUDIO_TEST_ROOT;
+  await withTempDir('auro-hub-pdfs-', async dir => {
+    const root = path.join(dir, 'studio');
+    process.env.STUDIO_TEST_ROOT = root;
+    try {
+      const svc = new StudioService();
+      const calls: string[][] = [];
+      svc.sendChat = async params => { calls.push((params.messageAttachments ?? []).map(a => a.name)); };
+      const pdf = async (folder: string, text: string) => {
+        const file = path.join(dir, folder, '汇报.pdf');
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, buildMinimalPdfBuffer([text ? [text] : []]));
+        return file;
+      };
+      const blank = await pdf('blank', '');
+      const start = async (paths: string[]) => svc.startFromHub({
+        styleId: 'cobalt-white', prompt: '', attachments: await svc.inspectHubPaths(paths),
+      });
+      assert.equal(await start([blank]), null);
+      assert.equal(calls.length, 0);
+      assert.deepEqual(await readdir(root), []);
+
+      const first = await pdf('a', 'First half');
+      const second = await pdf('b', 'Second half');
+      assert.ok(await start([first, blank, second]));
+      await svc.waitForIdle();
+      assert.deepEqual(calls, [['汇报.pdf', '汇报 (2).pdf']]);
+      assert.deepEqual(svc.project?.brief.files.map(f => f.text.trim()), ['First half', 'Second half']);
+      await svc.attachBriefFiles([await pdf('b', 'Updated')]);
+      assert.deepEqual(svc.project?.brief.files.map(f => f.text.trim()), ['First half', 'Updated']);
+    } finally {
+      if (previous === undefined) delete process.env.STUDIO_TEST_ROOT;
+      else process.env.STUDIO_TEST_ROOT = previous;
+    }
   });
 });
 
@@ -227,6 +274,7 @@ test('pdf-image: cross-platform renderer degrades to null in headless Node and u
         constructor(options: Record<string, unknown>) {
           capturedWinOpts = options;
         }
+        async loadFile(file: string): Promise<void> { loadedUrl = file; }
         async loadURL(url: string): Promise<void> {
           loadedUrl = url;
         }
@@ -247,10 +295,10 @@ test('pdf-image: cross-platform renderer degrades to null in headless Node and u
 
     assert.equal(rendered, fakeJpegB64);
     assert.equal(readyAwaited, true);
-    assert.equal(loadedUrl, 'about:blank');
+    assert.equal(path.basename(loadedUrl), 'pdf-render.html');
     assert.equal(destroyed, true);
-    assert.ok(executedCode.includes('pdfjsWorker'));
-    assert.ok(executedCode.includes("toDataURL('image/jpeg'"));
+    assert.ok(executedCode.startsWith('window.renderPdfPage('));
+    assert.ok(executedCode.includes(',1,800,0.8]'));
 
     const wp = (capturedWinOpts as { show?: boolean; webPreferences?: Record<string, unknown> } | null)?.webPreferences;
     assert.equal((capturedWinOpts as { show?: boolean } | null)?.show, false);

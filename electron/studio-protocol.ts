@@ -71,13 +71,7 @@ export type StudioCoverCspScope =
 
 export function safeResolveInside(baseDir: string, relSegments: string[]): string | null {
   const root = path.resolve(baseDir);
-  const decoded = relSegments.map((s) => {
-    try {
-      return decodeURIComponent(s);
-    } catch {
-      return s;
-    }
-  });
+  const decoded = relSegments.map(decodeStudioSeg);
   if (decoded.some((s) => s.includes('\0'))) return null;
   const candidate = path.resolve(root, ...decoded);
   if (!(candidate === root || candidate.startsWith(root + path.sep))) {
@@ -286,7 +280,8 @@ export interface StudioUrlScope {
 
 function decodeStudioSeg(seg: string): string {
   try {
-    return decodeURIComponent(seg);
+    // A literal percent in a file name must not prevent decoding the other UTF-8 escapes.
+    return decodeURIComponent(seg.replace(/%(?![\da-f]{2})/gi, '%25'));
   } catch {
     return seg;
   }

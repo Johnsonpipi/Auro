@@ -255,6 +255,7 @@ contextBridge.exposeInMainWorld('api', {
   onWikiState: (callback: (state: unknown) => void) => subscribe('wiki-state', callback),
   onWikiChatTurn: (callback: (payload: unknown) => void) => subscribe('wiki-chat-turn', callback),
   getWikiState: invoke('wiki:get-state'),
+  wikiSearchKnowledge: invoke('wiki:search-knowledge'),
   wikiOpen: invoke('wiki:open'),
   wikiCreate: invoke('wiki:create'),
   wikiUpdateMeta: invoke('wiki:update-meta'),

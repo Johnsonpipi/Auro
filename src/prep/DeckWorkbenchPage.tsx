@@ -14,7 +14,6 @@ import {
   RiFileTextLine,
   RiHistoryLine,
   RiInformationLine,
-  RiKey2Line,
   RiLoader4Line,
   RiLoopLeftLine,
   RiMoreFill,
@@ -25,7 +24,6 @@ import {
   RiStickyNoteLine,
 } from '@remixicon/react';
 import {
-  Alert,
   App as AntApp,
   Button,
   Dropdown,
@@ -52,6 +50,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
+import { useStudioFileDrop } from './studio/useStudioFileDrop';
 import { deckTitle, isPdfPath } from '../../electron/deck-match';
 import { driftText } from '../../electron/deck-sync';
 import { pdfPageFor } from '../../electron/slide-pages';
@@ -87,6 +86,7 @@ import type {
   TtsSettingsView,
   WikiSummary,
 } from '../../electron/types';
+import { ApiKeyBanner, describeMissingEngine } from './shared/ApiKeyNotice';
 import { api } from '../api';
 import { copyTextToClipboard } from '../shared/clipboard';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
@@ -131,7 +131,6 @@ const WORKBENCH_DEFAULT_WIDTH = 368;
 const WORKBENCH_MIN_WIDTH = 320;
 const WORKBENCH_MAX_WIDTH = 560;
 const WORKBENCH_MIN_STAGE_WIDTH = 440;
-const MAX_DROPPED_IMAGE_BYTES = 10 * 1024 * 1024;
 const EMPTY_MESSAGES: StudioChatMessage[] = [];
 const EMPTY_SCRIPT_REVISIONS: SlideScriptRevisionMeta[] = [];
 
@@ -430,6 +429,7 @@ export interface DeckWorkbenchPageProps {
   onDeleteDeck(deck: { id: string; name: string }): void;
   onRedesignPptx?(sourcePath: string): void;
   onOpenSettings(): void;
+  onOpenEngineSettings(): void;
   onOpenStyleSettings(): void;
   onOpenTtsSettings?(): void;
   onOpenInStudio?(studioId: string): void;
@@ -472,6 +472,7 @@ export const DeckWorkbenchPage = memo(
       onDeleteDeck,
       onRedesignPptx,
       onOpenSettings,
+      onOpenEngineSettings,
       onOpenStyleSettings,
       onOpenTtsSettings,
       onOpenInStudio,
@@ -642,26 +643,11 @@ export const DeckWorkbenchPage = memo(
     const [briefOpen, setBriefOpen] = useState(false);
     const [syncOpen, setSyncOpen] = useState(false);
     const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
-    const [workbenchDragging, setWorkbenchDragging] = useState(false);
-    const workbenchDragDepthRef = useRef(0);
     const mountedRef = useRef(true);
-    const clearWorkbenchDrag = useCallback(() => {
-      workbenchDragDepthRef.current = 0;
-      setWorkbenchDragging(false);
-    }, []);
-
     useEffect(() => {
       mountedRef.current = true;
-      window.addEventListener('drop', clearWorkbenchDrag, true);
-      window.addEventListener('dragend', clearWorkbenchDrag, true);
-      window.addEventListener('blur', clearWorkbenchDrag);
-      return () => {
-        mountedRef.current = false;
-        window.removeEventListener('drop', clearWorkbenchDrag, true);
-        window.removeEventListener('dragend', clearWorkbenchDrag, true);
-        window.removeEventListener('blur', clearWorkbenchDrag);
-      };
-    }, [clearWorkbenchDrag]);
+      return () => { mountedRef.current = false; };
+    }, []);
 
     // ── Storyboard & Composer Refs ──
     const storyboardHandleRef = useRef<ScriptStoryboardHandle>(null);
@@ -998,10 +984,10 @@ export const DeckWorkbenchPage = memo(
 
     const guardChatKey = useCallback(() => {
       if (studioHasKey) return true;
-      message.warning('先在「设置」里配置模型 API Key 或本地 Agent CLI');
-      onOpenSettings();
+      message.warning(describeMissingEngine(studioAgent).toastText);
+      onOpenEngineSettings();
       return false;
-    }, [studioHasKey, message, onOpenSettings]);
+    }, [studioHasKey, message, studioAgent, onOpenEngineSettings]);
 
     // ── Storyboard Callbacks ──
     const handleSelectSlideByZeroBased = useCallback(
@@ -1482,97 +1468,26 @@ export const DeckWorkbenchPage = memo(
     }, []);
     const handleNoop = useCallback(() => {}, []);
 
-    const handleDropFilesOnWorkbench = useCallback(
-      async (e: React.DragEvent) => {
-        e.preventDefault();
-        clearWorkbenchDrag();
-        if (effectiveRunning) return;
-        const files = Array.from(e.dataTransfer.files ?? []);
-        if (files.length === 0) return;
-
-        const paths: string[] = [];
-        const memoryImages: File[] = [];
-        for (const file of files) {
-          const p = api.pathForFile(file);
-          if (p) paths.push(p);
-          else if (file.type.startsWith('image/')) memoryImages.push(file);
-        }
-
-        const added: StudioHubAttachment[] = [];
-        if (paths.length > 0) {
-          const validPaths = paths.filter((p) => !p.toLowerCase().endsWith('.ppt'));
-          if (validPaths.length < paths.length) {
-            message.warning('暂不支持旧版 .ppt 格式，请在 PowerPoint 中另存为 .pptx 后再添加');
-          }
-          if (validPaths.length > 0) {
-            try {
-              const inspected = await api.studioInspectHubPaths(validPaths);
-              if (inspected && inspected.length > 0) added.push(...inspected);
-            } catch (err) {
-              message.error(cleanRpcError(err));
-            }
-          }
-        }
-        if (memoryImages.length > 0) {
-          const validImgs: File[] = [];
-          for (const file of memoryImages) {
-            if (file.size > MAX_DROPPED_IMAGE_BYTES) {
-              message.warning(`图片「${file.name || '拖入图片'}」超过 10MB 限制，请压缩后再添加`);
-            } else {
-              validImgs.push(file);
-            }
-          }
-          const readList = await Promise.all(
-            validImgs.map(
-              (file, i) =>
-                new Promise<StudioHubAttachment | null>((resolve) => {
-                  const reader = new FileReader();
-                  reader.onload = () => {
-                    if (typeof reader.result !== 'string') return resolve(null);
-                    const ext =
-                      file.type === 'image/svg+xml'
-                        ? 'svg'
-                        : file.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
-                    resolve({
-                      id: `drop-${Date.now().toString(36)}-${i}`,
-                      kind: 'image',
-                      name: file.name || `拖入图片-${i + 1}.${ext}`,
-                      sizeBytes: file.size || undefined,
-                      dataUrl: reader.result,
-                    });
-                  };
-                  reader.onerror = () => resolve(null);
-                  reader.readAsDataURL(file);
-                }),
-            ),
-          );
-          for (const item of readList) {
-            if (item) added.push(item);
-          }
-        }
-        if (!mountedRef.current || added.length === 0) return;
-        setRightTab('chat');
-        requestAnimationFrame(() => {
-          if (mountedRef.current) composerHandleRef.current?.addAttachments(added);
-        });
-      },
-      [clearWorkbenchDrag, effectiveRunning, message],
-    );
+    const { dragCount, dropProps } = useStudioFileDrop({
+      scope: `${deck.id}:${activeSessionId}`,
+      disabled: effectiveRunning || workbenchCollapsed,
+      openChat: () => setRightTab('chat'),
+      addAttachments: (items) => composerHandleRef.current?.addAttachments(items),
+    });
 
     // ── Notices Banner (External Drift / Unsaved PPT / Missing API Key) ──
     const noticesNode = useMemo<ReactNode>(() => {
       const items: ReactNode[] = [];
       if (!hasKey) {
         items.push(
-          <div key="key" className="desk__notice desk__notice--warn" role="status">
-            <RiKey2Line size={14} className="desk__notice-ico" />
-            <span className="desk__notice-text">
-              还没有配置模型服务的 API Key，一键生成或同步重算讲稿前需要先填写。
-            </span>
-            <button type="button" className="desk__notice-btn" onClick={onOpenSettings}>
-              去设置
-            </button>
-          </div>,
+          <ApiKeyBanner
+            key="key"
+            layout="inline"
+            title="尚未配置模型 API Key"
+            description="填写后即可一键生成或同步重算讲稿"
+            actionLabel="去配置"
+            onAction={onOpenSettings}
+          />,
         );
       }
       if (drift) {
@@ -1811,7 +1726,7 @@ export const DeckWorkbenchPage = memo(
                           { type: 'divider' as const },
                           {
                             key: '__none__',
-                            label: '移出项目（未归类）',
+                            label: '移至未归类文稿',
                             onClick: () => void handleAssignWiki(null),
                           },
                         ]
@@ -1851,7 +1766,7 @@ export const DeckWorkbenchPage = memo(
             )}
           </div>
 
-          <nav className="studio-steps studio-no-drag" aria-label="外部文稿工作视图">
+          <nav className="studio-steps overview-segments studio-no-drag" aria-label="外部文稿工作视图">
             <button
               type="button"
               className={`studio-step-btn ${viewTab === 'script' ? 'on' : ''}`}
@@ -2083,36 +1998,14 @@ export const DeckWorkbenchPage = memo(
             className={[
               'studio-workbench',
               workbenchCollapsed ? 'studio-workbench--collapsed' : '',
-              workbenchDragging ? 'is-drag' : '',
+              dragCount ? 'is-drag' : '',
               resizingWorkbench ? 'is-resizing' : '',
             ]
               .filter(Boolean)
               .join(' ')}
             aria-label="讲稿工作台"
             aria-hidden={workbenchCollapsed || undefined}
-            onDragEnter={(e) => {
-              if (e.dataTransfer.types.includes('Files')) {
-                e.preventDefault();
-                workbenchDragDepthRef.current += 1;
-                if (!workbenchDragging) setWorkbenchDragging(true);
-              }
-            }}
-            onDragOver={(e) => {
-              if (e.dataTransfer.types.includes('Files')) {
-                e.preventDefault();
-                if (!workbenchDragging) setWorkbenchDragging(true);
-              }
-            }}
-            onDragLeave={(e) => {
-              if (!e.dataTransfer.types.includes('Files')) return;
-              workbenchDragDepthRef.current = Math.max(0, workbenchDragDepthRef.current - 1);
-              const next = e.relatedTarget as Node | null;
-              if (workbenchDragDepthRef.current === 0 || !next || !e.currentTarget.contains(next)) {
-                workbenchDragDepthRef.current = 0;
-                setWorkbenchDragging(false);
-              }
-            }}
-            onDrop={(e) => void handleDropFilesOnWorkbench(e)}
+            {...dropProps}
           >
             <div className="studio-workbench__head">
               <div className="studio-subtabs" role="tablist" aria-label="右侧讲稿面板">
@@ -2326,29 +2219,21 @@ export const DeckWorkbenchPage = memo(
               label={rightTab === 'chat' ? '讲稿助手' : '讲稿历史'}
               resetKey={`${deck.id}:${rightTab}:${activeSessionId ?? ''}:${currentSlideId ?? ''}`}
             >
-              {!studioHasKey && (
-                <div className="studio-workbench__alert">
-                  <Alert
-                    type="warning"
-                    showIcon
-                    icon={<RiKey2Line size={15} />}
-                    title={
-                      studioAgent?.engine === 'codex-cli'
-                        ? '未检测到本机 Codex CLI（请配置路径或切回内置 Agent）'
-                        : studioAgent?.engine === 'claude-cli'
-                          ? '未检测到本机 Claude Code CLI（请配置路径或切回内置 Agent）'
-                          : studioAgent?.engine === 'antigravity-cli'
-                            ? '未检测到本机 Antigravity CLI（请配置路径或切回内置 Agent）'
-                            : '尚未配置模型 API Key'
-                    }
-                    action={
-                      <Button size="small" type="primary" onClick={onOpenSettings}>
-                        去配置
-                      </Button>
-                    }
-                  />
-                </div>
-              )}
+              {!studioHasKey && (() => {
+                const missing = describeMissingEngine(studioAgent);
+                return (
+                  <div className="studio-workbench__alert">
+                    <ApiKeyBanner
+                      layout="compact"
+                      iconKind={missing.isCli ? 'cli' : 'key'}
+                      title={missing.title}
+                      description={missing.description}
+                      actionLabel={missing.actionLabel}
+                      onAction={onOpenEngineSettings}
+                    />
+                  </div>
+                );
+              })()}
 
               {/* Tab 1: Script Copilot Stream + Composer */}
               {rightTab === 'chat' && (
@@ -2562,7 +2447,7 @@ export const DeckWorkbenchPage = memo(
                   llmProfiles={llmProfiles}
                   activeLlmProfileId={activeLlmProfileId}
                   studioAgent={studioAgent}
-                  onOpenSettings={onOpenSettings}
+                  onOpenSettings={onOpenEngineSettings}
                   onDismissEditing={handleDismissEditing}
                   onDismissRefTarget={handleDismissRefTarget}
                   onClickRefTarget={handleSelectSlideByZeroBased}
@@ -2570,7 +2455,7 @@ export const DeckWorkbenchPage = memo(
                   onSend={handleComposerSend}
                   onInterject={handleInterject}
                   onSlashCommand={handleSlashCommand}
-                  onClearParentDrag={clearWorkbenchDrag}
+                  dragCount={dragCount}
                 />
               </ClarifyHotkeyContext.Provider>
             )}

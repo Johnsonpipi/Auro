@@ -27,6 +27,7 @@ import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayou
 import type { FocusEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { clock, normalizeScriptText, scriptLength } from '../../../electron/pace';
 import { copyTextToClipboard } from '../../shared/clipboard';
+import { FlowClock, FlowNumber } from '../shared/FlowNumber';
 import {
   activeSpeakingStyleName,
   resolveActiveCustomStyle,
@@ -1424,7 +1425,7 @@ export const ScriptStoryboardView = memo(
               </div>
 
               <div className="studio-sb-pace-summary">
-                <strong>{totals.ready > 0 ? clock(totals.estSec) : '0:00'}</strong>
+                <strong><FlowClock seconds={totals.estSec} /></strong>
                 <span className="studio-sb-sep">/</span>
                 <Popover
                   open={targetPopOpen}
@@ -1447,7 +1448,7 @@ export const ScriptStoryboardView = memo(
                 {totals.totalChars > 0 && (
                   <>
                     <span className="studio-sb-sep">·</span>
-                    <span className="studio-sb-chars">{totals.totalChars.toLocaleString()} 字</span>
+                    <span className="studio-sb-chars"><FlowNumber value={totals.totalChars} grouped /> 字</span>
                   </>
                 )}
               </div>
@@ -1566,7 +1567,7 @@ export const ScriptStoryboardView = memo(
                 {progress?.label || '正在通读全篇并生成连贯口播稿…'}
               </span>
               {progressPct !== null && (
-                <span className="studio-sb-progress__pct">{progressPct}%</span>
+                <span className="studio-sb-progress__pct"><FlowNumber value={progressPct} />%</span>
               )}
             </div>
           )}
@@ -2268,10 +2269,12 @@ export const ScriptStoryboardView = memo(
                             <>
                               {hasScript || isEditingScript ? (
                                 <>
-                                  <span className="studio-sb-len">{chars} 字</span>
+                                  <span className="studio-sb-len">
+                                    {isEditingScript ? <FlowNumber value={chars} /> : chars} 字
+                                  </span>
                                   <span className="studio-sb-sep">·</span>
                                   <span className={`studio-sb-len ${isOverBudget ? 'is-over' : ''}`}>
-                                    约 {clock(estSec)}
+                                    约 {isEditingScript ? <FlowClock seconds={estSec} /> : clock(estSec)}
                                   </span>
                                   {hasTiming && <span className="studio-sb-sep">/</span>}
                                 </>

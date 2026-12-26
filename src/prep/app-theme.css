@@ -107,6 +107,17 @@
 }
 
 /* ── Unified 52px Borderless Topbar & Whisper-Quiet Ghost Controls ──────── */
+.studio-theme-scope :is(.studio-hub__crumb-root, .wk-topbar__title, .tpl-topbar__title, .mtg-topbar__title) {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--contrast-foreground);
+  font: var(--fw-medium) var(--type-md)/var(--type-md-lh) var(--font-sans);
+  letter-spacing: -0.01em;
+}
+
 .workspace-theme-scope > .topbar {
   height: var(--app-topbar-height, 52px);
   background: var(--ws-bg);

@@ -536,7 +536,7 @@ export async function startStudioMcpServer(
     name: t.name,
     description: t.description,
     annotations: {
-      readOnlyHint: true,
+      readOnlyHint: isReadOnlyStudioTool(t.name),
       destructiveHint: false,
       openWorldHint: false,
     },

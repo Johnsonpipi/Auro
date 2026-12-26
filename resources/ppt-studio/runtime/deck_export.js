@@ -151,6 +151,25 @@ async (opts) => {
 
   for (const s of slides) {
     slideNo++;
+    // The export window is disposable. Lift the ECharts SVG labels into the
+    // existing text pipeline at their measured screen positions before painting.
+    for (const svg of s.querySelectorAll('[data-plot] > svg[data-echarts]')) {
+      const host = svg.parentElement;
+      const origin = host.getBoundingClientRect();
+      for (const text of svg.querySelectorAll('text')) {
+        const box = text.getBoundingClientRect(), cs = CS(text);
+        const label = document.createElement('div');
+        label.setAttribute('data-chart-text', '');
+        Object.assign(label.style, {
+          position: 'absolute', whiteSpace: 'pre', color: cs.fill, fontFamily: cs.fontFamily,
+          fontSize: cs.fontSize, fontWeight: cs.fontWeight, lineHeight: box.height + 'px',
+          left: (box.left - origin.left) + 'px', top: (box.top - origin.top) + 'px',
+        });
+        label.textContent = text.textContent;
+        host.append(label);
+        text.remove();
+      }
+    }
     const o = s.getBoundingClientRect();
     const slideRect = { x: 0, y: 0, w: o.width, h: o.height };
     const slide = { slideId: s.getAttribute('data-slide-id') || '', label: s.getAttribute('data-label') || '', bg: null, items: [] };
@@ -245,7 +264,7 @@ async (opts) => {
           if (!fill && !line) continue;
           const d = cmds.map(k => { const q = [k[0]]; for (let i = 1; i < k.length; i += 2) q.push(m.a * k[i] + m.c * k[i + 1] + m.e - o.left, m.b * k[i] + m.d * k[i + 1] + m.f - o.top); return q; });
           const key = fill ? null : JSON.stringify(line); const last = shapes[shapes.length - 1];
-          if (key && last && last.key === key) last.d.push(...d); else shapes.push({ key, d, fill, line }); // strokes of one pen stay one shape
+          if (key && last && last.key === key) last.d.push(...d); else shapes.push({ key, d, fill, line, name: c.getAttribute('data-label') }); // strokes of one pen stay one shape
         }
       };
       try { walkSvg(svg, 1); } catch { return null; }
@@ -253,7 +272,7 @@ async (opts) => {
         // the frame takes in the control points too: PowerPoint refuses to open a file whose path has negative coordinates
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
         for (const k of sh.d) for (let i = 1; i < k.length; i += 2) { x0 = Math.min(x0, k[i]); y0 = Math.min(y0, k[i + 1]); x1 = Math.max(x1, k[i]); y1 = Math.max(y1, k[i + 1]); }
-        return { t: 'path', x: x0, y: y0, w: x1 - x0, h: y1 - y0, d: sh.d.map(k => k.map((v, i) => i ? v - (i % 2 ? x0 : y0) : v)), fill: sh.fill, line: sh.line, name: 'icon ' + nameOf(svg) };
+        return { t: 'path', x: x0, y: y0, w: x1 - x0, h: y1 - y0, d: sh.d.map(k => k.map((v, i) => i ? v - (i % 2 ? x0 : y0) : v)), fill: sh.fill, line: sh.line, name: sh.name || 'icon ' + nameOf(svg) };
       }).filter(it => { if (it.w < 0.05 || it.h < 0.05) it.fill = null; return Number.isFinite(it.w + it.h) && (it.fill || it.line); }); // (a filled shape without area stalls PowerPoint's PDF export)
       if (!items.length) return [];
       const u = { x: Math.min(...items.map(i => i.x)), y: Math.min(...items.map(i => i.y)) }; u.w = Math.max(...items.map(i => i.x + i.w)) - u.x; u.h = Math.max(...items.map(i => i.y + i.h)) - u.y;
@@ -261,16 +280,16 @@ async (opts) => {
       const pen = Math.max(0, ...items.map(i => i.line ? i.line.w / 2 : 0)); const ink = { x: u.x - pen, y: u.y - pen, w: u.w + 2 * pen, h: u.h + 2 * pen };
       const within = (a, b, tol) => a.x >= b.x - tol && a.y >= b.y - tol && a.x + a.w <= b.x + b.w + tol && a.y + a.h <= b.y + b.h + tol;
       if (!within(ink, st.clip, 0.75) || (rcs.overflow !== 'visible' && !within(ink, box, 1.5))) return null;
-      return items.length === 1 ? items : [{ t: 'group', ...u, items, name: 'icon ' + nameOf(svg) }];
+      return items.length === 1 || svg.hasAttribute('data-echarts') ? items : [{ t: 'group', ...u, items, name: 'icon ' + nameOf(svg) }];
     };
 
     // deep: the element with everything inside it; otherwise only its own background / border
-    const patch = (el, box, st, deep, sink, grow = 0) => {
+    const patch = (el, box, st, deep, sink, grow = 0, generated) => {
       const g = { x: Math.floor(box.x - grow), y: Math.floor(box.y - grow) }; g.w = Math.ceil(box.x + box.w + grow) - g.x; g.h = Math.ceil(box.y + box.h + grow) - g.y;
       const v = inter(g, st.clip); if (!v) return;
-      const id = ++patchSeq; el.setAttribute('data-pptx-patch', String(id));
-      out.patches.push({ id, deep, x: v.x + o.left + scrollX, y: v.y + o.top + scrollY, w: v.w, h: v.h });
-      sink.push({ t: 'patch', id, x: v.x, y: v.y, w: v.w, h: v.h, name: (deep ? 'graphic ' : 'background ') + nameOf(el) });
+      const id = ++patchSeq; el.setAttribute(generated ? 'data-pptx-generated' : 'data-pptx-patch', String(id));
+      out.patches.push({ id, deep, generated, x: v.x + o.left + scrollX, y: v.y + o.top + scrollY, w: v.w, h: v.h });
+      sink.push({ t: 'patch', id, x: v.x, y: v.y, w: v.w, h: v.h, name: (generated ? 'generated ' : deep ? 'graphic ' : 'background ') + nameOf(el) });
     };
 
     let handDown = null; // shadow of an unfilled masking box, waiting for the picture that fills it
@@ -415,8 +434,14 @@ async (opts) => {
         return null;
       }
       if (tag === 'IMG') {
-        const nm = 'image ' + (el.getAttribute('alt') || decodeURIComponent((el.getAttribute('src') || '').split(/[?#]/)[0].split('/').pop()) || 'img').slice(0, 40);
-        if (!hidden && !emitImg(el, box, el, st, opacity, sink, nm) && el.naturalWidth) whole('image in an unsupported format (svg / webp / remote) → picture');
+        let label = el.getAttribute('alt');
+        if (!label) {
+          label = (el.getAttribute('src') || '').split(/[?#]/)[0].split('/').pop();
+          try { label = decodeURIComponent(label); } catch { /* Keep literal % in a filename. */ }
+        }
+        const nm = 'image ' + (label || 'img').slice(0, 40);
+        if (!hidden && !el.naturalWidth) warn('图片未能加载', nm);
+        else if (!hidden && !emitImg(el, box, el, st, opacity, sink, nm)) whole('image in an unsupported format (svg / webp / remote) → picture');
         return null;
       }
       if (el instanceof SVGElement) { if (hidden) return null; const v = svgShapes(el, box, st, opacity); if (!v) return whole('inline SVG → picture', 2); sink.push(...v); return null; }
@@ -432,8 +457,31 @@ async (opts) => {
           if (bg) slide.bg = bg.c;
           if (cs.backgroundImage !== 'none') emitBox(el, cs, box, st, opacity, sink);
         } else emitBox(el, cs, box, st, opacity, sink);
-        for (const pe of ['::before', '::after']) { const c = getComputedStyle(el, pe); if (c.content && c.content !== 'none' && c.content !== 'normal' && c.display !== 'none') { warn(`${pe} content is not exported — move it into a real element`, c.content); break; } }
-        if (cs.display === 'list-item' && cs.listStyleType !== 'none') warn('list bullet / number is not exported — write it as text', el.textContent);
+        // Generated text isn't in childNodes. Isolate only that ink in a
+        // transparent layer so its host and the list body stay editable.
+        const parts = [];
+        let pad = 2;
+        const candidates = cs.display === 'list-item' ? ['marker', 'before', 'after'] : ['before', 'after'];
+        for (const part of candidates) {
+          const style = getComputedStyle(el, '::' + part);
+          if (style.display === 'none' || style.visibility !== 'visible' || parseFloat(style.opacity) === 0) continue;
+          const content = style.content;
+          if (!content || content === 'none') continue;
+          if (content === 'normal' && (part !== 'marker' || (cs.listStyleType === 'none' && cs.listStyleImage === 'none'))) continue;
+          // Clearfixes have no ink. Empty boxes with fills, borders or shadows are real decorations.
+          if (content === '""' && style.backgroundImage === 'none' && parseColor(style.backgroundColor)?.a === 0 &&
+              style.boxShadow === 'none' && style.outlineStyle === 'none' && style.borderImageSource === 'none' &&
+              !['Top', 'Right', 'Bottom', 'Left'].some(side =>
+                parseFloat(style['border' + side + 'Width']) && parseColor(style['border' + side + 'Color'])?.a !== 0)) continue;
+          parts.push(part);
+          pad = Math.max(pad, Math.ceil(parseFloat(style.fontSize) || 0), shadowGrow(style));
+          if (parts[0] === 'marker') el.style.setProperty('--pptx-' + part, style.color);
+        }
+        if (parts.length) {
+          // Only the slide and its clipping ancestors bound generated ink. The inspector
+          // narrows this rectangle to Chromium's actual pseudo-element layout before capture.
+          patch(el, st.clip, st, false, sink, 0, { parts, pad, scrollX, scrollY });
+        }
       }
       let clip = st.clip, hard = st.hard, clipR = st.clipR;
       if (el !== s && /hidden|clip|scroll|auto/.test(cs.overflowX + ' ' + cs.overflowY)) {
@@ -568,6 +616,8 @@ async (opts) => {
     // "layers" (positioned, translucent, transformed, z-indexed flex items) paint after the normal flow of the layer
     // they sit in, ordered by z-index; everything else paints in document order.
     const isLayer = (cs, parentCs) => cs.position !== 'static' || parseFloat(cs.opacity) < 1 || cs.transform !== 'none' || (cs.zIndex !== 'auto' && /flex|grid/.test(parentCs.display));
+    // Index before painting: when an ancestor is rasterized we never visit the block.
+    const blocks = new Map([...s.querySelectorAll('[data-chart-root] > [data-chart-id]')].map(el => [el, null]));
     const walk = (el, cs, st, flow, layers) => {
       let group = [];
       const flush = () => { if (group.length) { emitText(group, el, flow); group = []; } };
@@ -585,17 +635,49 @@ async (opts) => {
       };
       visit(el, cs, st); flush();
     };
-    const paint = (root, st, sink) => {
+    const paint = (root, st, target) => {
       const cs = CS(root); if (cs.display === 'none') return;
-      const child = emitElement(root, cs, st, sink); if (!child) return;
+      // A chart owns a positioned layer. Preserve its paint order and absolute slide
+      // coordinates (the OOXML writer uses the same box for off/ext and chOff/chExt).
+      const grouped = blocks.has(root);
+      const sink = grouped ? [] : target;
+      const child = emitElement(root, cs, st, sink);
+      if (!child) {
+        if (grouped) target.push(...sink);
+        return;
+      }
       const flow = [], layers = [];
       walk(root, cs, child, flow, layers);
       const neg = layers.filter(l => l.z < 0).sort((a, b) => a.z - b.z), pos = layers.filter(l => l.z >= 0).sort((a, b) => a.z - b.z);
       for (const l of neg) paint(l.el, l.st, sink);
       sink.push(...flow);
       for (const l of pos) paint(l.el, l.st, sink);
+      if (grouped && sink.length) {
+        const box = rel(root.getBoundingClientRect());
+        if (box.w > 0 && box.h > 0) {
+          blocks.set(root, sink);
+          target.push({ t: 'group', ...box, items: sink, name: nameOf(root) });
+        }
+        else target.push(...sink);
+      }
     };
     paint(s, { clip: slideRect, hard: { x: -1e6, y: -1e6, w: 2e6, h: 2e6 }, clipR: null, opacity: 1 }, slide.items);
+    for (const [el, items] of blocks) {
+      const check = { slide: slideNo, blockId: el.getAttribute('data-chart-id'), text: 0, shape: 0, path: 0, patch: 0 };
+      const count = it => {
+        if (it.t === 'group') it.items.forEach(count);
+        else if (it.t === 'rect' || it.t === 'line') check.shape++;
+        else if (it.t === 'text' || it.t === 'path' || it.t === 'patch') check[it.t]++;
+      };
+      if (items) items.forEach(count);
+      else if (el.closest('[data-pptx-patch]')) check.patch++;
+      if (check.patch) check.reason = '组件或其父元素包含栅格化内容';
+      else if (!items) check.reason = '组件未导出为独立分组';
+      else if (check.text < el.querySelectorAll('[data-chart-text]').length ||
+               check.path < el.querySelectorAll('[data-chart-row]').length) check.reason = '组件缺少可编辑文本或路径';
+      if (check.reason) warn(check.reason, nameOf(el));
+      (out.chartChecks ??= []).push(check);
+    }
     out.slides.push(slide);
   }
   return out;

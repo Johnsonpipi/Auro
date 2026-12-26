@@ -73,6 +73,7 @@ import type {
   WikiQaSimilarityMatch,
   WikiResolvedPath,
   WikiState,
+  WikiSearchHit,
 } from '../electron/types';
 
 // Typed view of what electron/preload.ts exposes on window.api.
@@ -441,6 +442,7 @@ interface Api {
   onWikiState(callback: (state: WikiState) => void): () => void;
   onWikiChatTurn(callback: (payload: WikiChatTurnPayload) => void): () => void;
   getWikiState(): Promise<WikiState>;
+  wikiSearchKnowledge(query: string): Promise<WikiSearchHit[]>;
   wikiOpen(id: string | null): Promise<WikiDetail | null>;
   wikiCreate(input: { name: string; description?: string; accentColor?: string; icon?: string; open?: boolean }): Promise<WikiDetail>;
   wikiUpdateMeta(

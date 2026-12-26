@@ -8,6 +8,7 @@ interface ErrorBoundaryProps {
   label?: string;
   /** Changing this key automatically clears the error state when navigating away. */
   resetKey?: string | number | null;
+  onError?(error: Error): void;
 }
 
 interface ErrorBoundaryState {
@@ -23,6 +24,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error(`[ErrorBoundary:${this.props.label ?? 'app'}]`, error, info.componentStack);
+    this.props.onError?.(error);
   }
 
   componentDidUpdate(prevProps: ErrorBoundaryProps): void {

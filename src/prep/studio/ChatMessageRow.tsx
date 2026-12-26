@@ -14,6 +14,7 @@ import {
   RiSparkling2Line,
 } from '@remixicon/react';
 import { memo, useCallback, useMemo } from 'react';
+import { resolveStudioRefTarget } from '../../../electron/studio-ref-target';
 import type { StudioChatMessage, StudioTurnUndoMeta } from '../../../electron/types';
 import { formatMessageTimeDivider, shouldShowTimeDivider } from './agentTimeline';
 import { AgentTurnView } from './AgentTurnView';
@@ -105,6 +106,10 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onGenerateScripts,
   onGeneratePendingImages,
 }: ChatMessageRowProps) {
+  const target = useMemo(
+    () => m.refTarget && resolveStudioRefTarget(m.refTarget, slideIds, isTemplateProject),
+    [m.refTarget, slideIds, isTemplateProject],
+  );
   const timeLabel = useMemo(() => {
     if (!shouldShowTimeDivider(prevCreatedAt, m.createdAt)) return '';
     return formatMessageTimeDivider(m.createdAt);
@@ -183,7 +188,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                           {outlineProjectName || displayTitle}
                         </strong>
                         <span className="studio-milestone-card__badge">
-                          {isIncrementalOutline ? `新增 ${pendingOutlineCount} 页` : `${outlineSlidesCount} 页`}
+                          {isIncrementalOutline ? `待生成 ${pendingOutlineCount} 页` : `${outlineSlidesCount} 页`}
                         </span>
                       </span>
                       <span className="studio-milestone-card__meta">
@@ -215,7 +220,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                     >
                       <RiSparkling2Line size={13} />
                       <span>
-                        {isIncrementalOutline ? `生成新增 ${pendingOutlineCount} 页` : '生成幻灯片'}
+                        {isIncrementalOutline ? `仅生成这 ${pendingOutlineCount} 页` : '生成幻灯片'}
                       </span>
                     </button>
                   </div>
@@ -594,10 +599,11 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                 <button
                   type="button"
                   className="studio-user-bubble__ref"
-                  title={`${m.refTarget.snippet || m.refTarget.label}（点击跳转画布）`}
-                  onClick={() => onJumpSlide(m.refTarget!.slideIndex)}
+                  disabled={!target}
+                  title={target ? `${target.snippet || target.label}（点击跳转画布）` : '引用的页面已删除'}
+                  onClick={() => target && onJumpSlide(target.slideIndex)}
                 >
-                  @{m.refTarget.label}
+                  @{target?.label ?? '页面已删除'}
                 </button>
               )}
               {m.attachments && m.attachments.length > 0 && (

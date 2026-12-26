@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { autoUpdate, flip, offset, shift, size, useFloating } from '@floating-ui/react-dom';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 
 export interface TimelineMinimapMessage {
   id: string;
@@ -83,8 +84,24 @@ export const TimelineMinimap = memo(function TimelineMinimap({
   const hoveredTickIdxRef = useRef<number | null>(null);
   hoveredTickIdxRef.current = hoveredTickIdx;
   const [passThrough, setPassThrough] = useState(false);
-  const [previewTop, setPreviewTop] = useState(0);
-  const railRef = useRef<HTMLDivElement>(null);
+  const previewId = useId();
+  const { refs, floatingStyles, isPositioned } = useFloating({
+    open: hoveredTickIdx !== null,
+    placement: 'right-start',
+    transform: false,
+    whileElementsMounted: autoUpdate,
+    middleware: [
+      offset({ mainAxis: 4, crossAxis: -12 }),
+      flip({ padding: 8, crossAxis: false }),
+      shift({ padding: 8 }),
+      size({
+        padding: 8,
+        apply({ elements, availableWidth }) {
+          elements.floating.style.maxWidth = `${Math.max(0, availableWidth)}px`;
+        },
+      }),
+    ],
+  });
   const railPointerDownRef = useRef(false);
 
   const entries = useMemo(() => sampleMessages(messages), [messages]);
@@ -136,7 +153,6 @@ export const TimelineMinimap = memo(function TimelineMinimap({
 
   return (
     <div
-      ref={railRef}
       className={`studio-minimap ${hoveredTickIdx !== null ? 'is-awake' : ''} ${passThrough ? 'is-passthrough' : ''}`}
       aria-label="对话时间轴导览"
       onPointerDown={() => {
@@ -170,26 +186,15 @@ export const TimelineMinimap = memo(function TimelineMinimap({
                 hoveredTickIdx === tickIdx ? 'is-hovered' : ''
               }`}
               aria-label={`跳转到第 ${originalIdx + 1} 条消息`}
+              aria-describedby={hoveredTickIdx === tickIdx ? previewId : undefined}
+              ref={hoveredTickIdx === tickIdx ? refs.setReference : undefined}
               onPointerEnter={(e) => {
                 if (e.buttons !== 0 && !railPointerDownRef.current) return;
                 setHoveredTickIdx(tickIdx);
-                const railRect = railRef.current?.getBoundingClientRect();
-                const btnRect = e.currentTarget.getBoundingClientRect();
-                if (railRect) {
-                  const clamped = Math.max(
-                    12,
-                    Math.min(railRect.height - 56, btnRect.top - railRect.top - 12),
-                  );
-                  setPreviewTop(clamped);
-                }
               }}
-              onFocus={(e) => {
-                setHoveredTickIdx(tickIdx);
-                const railRect = railRef.current?.getBoundingClientRect();
-                const btnRect = e.currentTarget.getBoundingClientRect();
-                if (railRect) {
-                  setPreviewTop(Math.max(12, Math.min(railRect.height - 56, btnRect.top - railRect.top - 12)));
-                }
+              onFocus={() => setHoveredTickIdx(tickIdx)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setHoveredTickIdx(null);
               }}
               onBlur={() => setHoveredTickIdx(null)}
               onClick={() => jumpToMessage(m.id)}
@@ -203,7 +208,9 @@ export const TimelineMinimap = memo(function TimelineMinimap({
       {hoveredEntry && (
         <div
           className="studio-minimap__preview studio-dropdown-glass"
-          style={{ top: `${previewTop}px` }}
+          id={previewId}
+          ref={refs.setFloating}
+          style={{ ...floatingStyles, visibility: isPositioned ? 'visible' : 'hidden' }}
           role="tooltip"
         >
           <div className="studio-minimap__preview-head">

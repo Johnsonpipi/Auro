@@ -10,7 +10,19 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Include the Auro version or commit, macOS version, chip, and Node.js version for source builds.
+      description: Include the Auro version or commit, Windows or macOS version, and processor architecture. For source builds, include the Node.js version.
+      placeholder: Auro 0.1.5, Windows 11 24H2, x64
+    validations:
+      required: true
+  - type: dropdown
+    id: build
+    attributes:
+      label: How did you run Auro?
+      options:
+        - Installed app
+        - Unpacked or locally packaged app
+        - From source (npm start or npm run dev)
+        - Other or unsure
     validations:
       required: true
   - type: textarea
@@ -21,8 +33,16 @@ body:
     validations:
       required: true
   - type: textarea
+    id: documents
+    attributes:
+      label: PDF or PPTX details (if applicable)
+      description: |
+        For PDFs, include the file size, page count and whether text can be selected. Say where you imported it (Studio reference, template, prep desk or project knowledge) and whether you used the file picker or drag and drop.
+        For PPTX, say whether the problem occurs during export, when opening the file or on specific slides. Include the viewer and version, any affected slide numbers and whether the destination file was open.
+  - type: textarea
     id: behavior
     attributes:
       label: What did you expect, and what happened?
+      description: Include the exact error or warning if available. Remove personal details from error messages and screenshots.
     validations:
       required: true

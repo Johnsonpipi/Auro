@@ -1,4 +1,4 @@
 {
   "extends": "./tsconfig.json",
-  "exclude": ["electron/**/*.test.ts"]
+  "exclude": ["electron/**/*.test.ts", "electron/test-support"]
 }

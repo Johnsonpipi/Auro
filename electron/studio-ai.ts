@@ -1,3 +1,5 @@
+import { businessSystem, generateBusinessPage, columnSchema, columnSystem, generateColumnPage, type GeneratedSlideResult } from './studio-charts/generate';
+import type { SlideRoute } from './studio-charts/route';
 import { formatBriefContext } from './brief-reader';
 import { editableFrame } from './studio-fixed-layout';
 import { AgyJsonSession, AgyJsonSessionOptions, generateJsonViaAgyCli, withAgyJsonSession } from './agy-cli';
@@ -447,6 +449,8 @@ const SLIDE_FILL_SYSTEM_PROMPT = `你是一位精通 1920×1080 政企科技演�
 ${SLIDE_COPY_FIDELITY_RULE}`;
 
 export async function generateStudioSlide(params: {
+  projectId: string;
+  route?: SlideRoute;
   outline: StudioOutline;
   slideIndex: number;
   slideSpec: StudioOutlineSlide;
@@ -457,7 +461,7 @@ export async function generateStudioSlide(params: {
   cacheKey?: string;
   onUsage?: (usage: StudioTokenUsage) => void;
   signal?: AbortSignal;
-}): Promise<{ sectionHtml: string }> {
+}): Promise<GeneratedSlideResult> {
   const model = activeCardModel();
   const opts = {
     signal: params.signal,
@@ -465,6 +469,23 @@ export async function generateStudioSlide(params: {
     minChars: BATCH_GEMINI_EXPLICIT_CACHE_MIN_CHARS,
     onUsage: params.onUsage,
   };
+  const { route, outline, slideSpec, slideIndex, signal, projectId } = params;
+  if (route?.kind === 'missing') throw new Error(route.error);
+  if (route) {
+    const ask = (suffix: string, schema: Record<string, unknown>) => {
+      signal?.throwIfAborted();
+      return generateStudioJson<Record<string, unknown>>(model, route.kind === 'column' ? columnSystem : businessSystem, {
+        staticPrefix: route.kind === 'column' ? 'ECharts · 左侧结论卡，右侧单系列柱状图。百分比按比例存储。' : '商业数据页 · 单位已统一，缺失值以破折号表示。',
+        dynamicSuffix: [suffix, params.extraInstruction, params.wikiStanceBlock].filter(Boolean).join('\n'),
+      }, schema, { ...opts, cacheKey: `aside-${route.kind}:v1:${projectId}:${outline.styleId}`, temperature: 0.2 });
+    };
+    const page = route.kind === 'column'
+      ? await generateColumnPage(route, outline, slideIndex, slideSpec, suffix => ask(suffix, columnSchema(route.dataset)))
+      : await generateBusinessPage(route, outline, slideIndex, slideSpec, ask);
+    const { renderChartPages } = await import('./studio-charts/measure');
+    const [{ sectionHtml, composition }] = await renderChartPages(projectId, [page], { signal });
+    return { sectionHtml, composition };
+  }
   const layout = (params.slideSpec.layoutId || '').trim();
 
   // Check fixed editableFrame for structural cover/closing/chapter slides across ALL engines BEFORE building
@@ -588,6 +609,7 @@ const SLIDES_MICRO_BATCH_SYSTEM_PROMPT = `${SLIDE_FILL_SYSTEM_PROMPT}
  * caller seamlessly falls back to single-slide generation.
  */
 export async function generateStudioSlidesMicroBatch(params: {
+  projectId: string;
   outline: StudioOutline;
   items: { slideIndex: number; slideSpec: StudioOutlineSlide }[];
   brief: DeckBrief;
@@ -597,12 +619,13 @@ export async function generateStudioSlidesMicroBatch(params: {
   cacheKey?: string;
   onUsage?: (usage: StudioTokenUsage) => void;
   signal?: AbortSignal;
-}): Promise<Map<number, { sectionHtml: string }>> {
-  const out = new Map<number, { sectionHtml: string }>();
+}): Promise<Map<number, GeneratedSlideResult>> {
+  const out = new Map<number, GeneratedSlideResult>();
   if (params.items.length === 0) return out;
   if (params.items.length === 1) {
     const only = params.items[0];
     const single = await generateStudioSlide({
+      projectId: params.projectId,
       outline: params.outline,
       slideIndex: only.slideIndex,
       slideSpec: only.slideSpec,

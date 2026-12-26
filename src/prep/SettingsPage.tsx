@@ -4476,7 +4476,7 @@ function ApiKeyField({
     return (
       <Row id={id} flashId={flashId} label={label} hint={hint} below={inputRow}>
         <span className={`settings-key-pill ${source !== 'none' ? 'is-ok' : 'is-none'}`}>
-          {source !== 'none' && <RiCheckLine size={12} />}
+          {source !== 'none' ? <RiCheckLine size={12} /> : <i className="settings-key-pill__dot" aria-hidden="true" />}
           <span>{statusText}</span>
         </span>
         {clearButton}

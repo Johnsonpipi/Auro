@@ -19,9 +19,6 @@ import {
   RiFolderTransferLine,
   RiInboxLine,
   RiInboxUnarchiveLine,
-  RiKey2Line,
-  RiLayoutGridLine,
-  RiListUnordered,
   RiLoader4Line,
   RiMicLine,
   RiMoreFill,
@@ -37,6 +34,8 @@ import {
   RiVoiceprintLine,
 } from '@remixicon/react';
 import { App as AntApp, Button, Dropdown, Input, Modal, Tooltip } from 'antd';
+import { ApiKeyChip } from './shared/ApiKeyNotice';
+import { OverviewSearch, SegmentedTabs, ViewToggle } from './shared/OverviewControls';
 import { TopbarPageIcon } from './shared/TopbarPageIcon';
 import {
   memo,
@@ -47,7 +46,7 @@ import {
   useState,
   type FormEvent,
 } from 'react';
-import { isLegacyPptPath, isSupportedDeckPath } from '../../electron/deck-match';
+import { useFileDrop } from './shared/useFileDrop';
 import { countProposalsByProject, mergeProjectProposals, type ProjectProposal } from '../../electron/project-proposals';
 import type {
   DeckSummary,
@@ -69,6 +68,7 @@ import type {
   WikiQaItem,
   WikiQaSimilarityMatch,
   WikiState,
+  WikiSearchHit,
   WikiSummary,
 } from '../../electron/types';
 import { api } from '../api';
@@ -178,6 +178,8 @@ function isWikiOverviewPrefs(v: unknown): v is WikiOverviewPrefs {
 
 interface Props {
   wikiState: WikiState;
+  searchTarget?: WikiSearchHit | null;
+  onSearchHandled?(): void;
   wikisLoaded?: boolean;
   decks: DeckSummary[] | null;
   apiKeySource: PrepState['settings']['apiKeySource'];
@@ -239,6 +241,8 @@ function cleanWikiError(err: unknown): string {
 
 export function WikiPage({
   wikiState,
+  searchTarget,
+  onSearchHandled,
   wikisLoaded = false,
   decks,
   apiKeySource,
@@ -335,32 +339,7 @@ export function WikiPage({
     [setOverviewFilters],
   );
   const debouncedPropQuery = useDebouncedValue(propQuery, 150);
-  const [overviewDragging, setOverviewDragging] = useState(false);
   const [projFilterOpen, setProjFilterOpen] = useState(false);
-  const propSearchRef = useRef<HTMLInputElement>(null);
-  const overviewTabRefs = useRef<Record<OverviewTab, HTMLButtonElement | null>>({
-    spaces: null,
-    inbox: null,
-    all: null,
-  });
-
-  const handleOverviewTabKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLButtonElement>) => {
-      const order: OverviewTab[] = ['spaces', 'inbox', 'all'];
-      const curIdx = order.indexOf(overviewTab);
-      let nextIdx = -1;
-      if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % order.length;
-      else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + order.length) % order.length;
-      else if (e.key === 'Home') nextIdx = 0;
-      else if (e.key === 'End') nextIdx = order.length - 1;
-      if (nextIdx < 0) return;
-      e.preventDefault();
-      const nextTab = order[nextIdx];
-      setOverviewTab(nextTab);
-      requestAnimationFrame(() => overviewTabRefs.current[nextTab]?.focus());
-    },
-    [overviewTab, setOverviewTab],
-  );
 
   // AI Smart Grouping & Same-Screen Inbox Shelf Drag-to-Project State
   const [clusterLoading, setClusterLoading] = useState(false);
@@ -544,19 +523,6 @@ export function WikiPage({
       if (copyPathTimerRef.current !== null) {
         window.clearTimeout(copyPathTimerRef.current);
       }
-    };
-  }, []);
-
-  // Global fallback listeners clear stuck Level 1 drag-over veil when drags end/cancel outside window
-  useEffect(() => {
-    const resetOverviewDrag = () => setOverviewDragging(false);
-    window.addEventListener('dragend', resetOverviewDrag, true);
-    window.addEventListener('drop', resetOverviewDrag, true);
-    window.addEventListener('blur', resetOverviewDrag);
-    return () => {
-      window.removeEventListener('dragend', resetOverviewDrag, true);
-      window.removeEventListener('drop', resetOverviewDrag, true);
-      window.removeEventListener('blur', resetOverviewDrag);
     };
   }, []);
 
@@ -773,24 +739,6 @@ export function WikiPage({
     }
   }, [uncategorizedProposals.length, clusterSuggestions]);
 
-  // `/` shortcut on Level 1 jumps into search
-  useEffect(() => {
-    if (activeWiki) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-      if (hasBlockingOverlayOpen()) return;
-      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        const target = e.target instanceof Element ? e.target : null;
-        if (target?.closest('input, textarea, [contenteditable]')) return;
-        e.preventDefault();
-        propSearchRef.current?.focus();
-        propSearchRef.current?.select();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeWiki]);
-
   const handleAssignProposalToProject = useCallback(
     async (proposal: ProjectProposal, targetProjectId: string) => {
       if (proposal.projectId === targetProjectId) return;
@@ -953,23 +901,14 @@ export function WikiPage({
     }
   }, [clusterApplying, visibleClusterSuggestions, message, onRefreshLists, proposalByKey]);
 
-  const handleDropDeckFiles = (e: React.DragEvent, targetProjectId: string | null) => {
-    e.preventDefault();
-    setOverviewDragging(false);
-    if (prepRunning) return;
-    const files = Array.from(e.dataTransfer.files);
-    for (const f of files) {
-      const p = api.pathForFile(f);
-      if (p && isSupportedDeckPath(p)) {
-        onDropFile(p, targetProjectId);
-        return;
-      }
-      if (p && isLegacyPptPath(p)) {
-        message.warning('暂不支持旧版 .ppt 格式，请在 PowerPoint 中另存为 .pptx 后再导入');
-        return;
-      }
-    }
-  };
+  const { dragCount: overviewDragging, dropProps: overviewDropProps } = useFileDrop({
+    target: 'deck',
+    disabled: prepRunning || Boolean(activeWiki),
+    onFiles({ paths }) {
+      if (paths.length > 1) message.info('每次导入一份演示文稿，已选择第一份');
+      onDropFile(paths[0], null);
+    },
+  });
 
   // Reset Editorial Space stage & restore per-project sheet filters when switching projects
   const prevActiveIdRef = useRef<string | null>(activeWiki?.id ?? null);
@@ -980,7 +919,6 @@ export function WikiPage({
     if (nextId !== prevActiveIdRef.current) {
       startChatReqSeqRef.current += 1;
       sessionOpenSeqRef.current += 1;
-      setOverviewDragging(false);
       rawReqSeqRef.current += 1;
       setRawPreview(null);
       setRawPreviewExpanded(false);
@@ -1254,17 +1192,8 @@ export function WikiPage({
     [activeWiki, openRawPreview, message],
   );
 
-  const handleDropFilesOnDetail = async (e: React.DragEvent) => {
-    e.preventDefault();
-    if (!activeWiki) return;
-    if (isBusyHere) {
-      message.info('当前有资料正在编译，请等待本批完成后再拖入');
-      return;
-    }
-    const paths = Array.from(e.dataTransfer.files)
-      .map((f) => api.pathForFile(f))
-      .filter(Boolean);
-    if (paths.length === 0) return;
+  const handleDropFilesOnDetail = async (paths: string[]) => {
+    if (!activeWiki || isBusyHere || !paths.length) return;
     setSheetTarget({ section: 'raw' });
     try {
       await api.wikiIngestPaths(activeWiki.id, paths);
@@ -1436,7 +1365,7 @@ export function WikiPage({
       const trashName = isWindowsChrome() ? '回收站' : '废纸篓';
       modal.confirm({
         title: `删除项目「${w.name}」？`,
-        content: `该项目的知识库与原始资料目录将移入${trashName}；项目下的 PPT 方案与提词卡不会被删除，会自动转入「未归类收件箱」。`,
+        content: `该项目的知识库与原始资料目录将移入${trashName}；项目下的 PPT 方案与提词卡不会被删除，会自动转入「未归类文稿」。`,
         okText: `移入${trashName}`,
         cancelText: '取消',
         okButtonProps: { danger: true },
@@ -1643,6 +1572,12 @@ export function WikiPage({
     },
     [handleSelectSheetTarget, openRawPreview, scheduleHighlightScroll, setQaBadgeFilter, setQaQuery],
   );
+
+  useEffect(() => {
+    if (!searchTarget || activeWiki?.id !== searchTarget.wikiId) return;
+    handleNavigateCitation(searchTarget.citation);
+    onSearchHandled?.();
+  }, [activeWiki?.id, searchTarget, handleNavigateCitation, onSearchHandled]);
 
   const handleAskInChat = useCallback((text: string, expectedWikiId?: string): boolean => {
     const wikiId = expectedWikiId ?? activeWikiIdRef.current;
@@ -1867,17 +1802,7 @@ export function WikiPage({
             </div>
             <span className="wk-spacer" />
             <div className="wk-topbar__actions no-drag">
-              {apiKeySource === 'none' && (
-                <button
-                  type="button"
-                  className="wk-topbar-warn-btn"
-                  onClick={onOpenSettings}
-                  title="前往设置配置模型或 CLI 通道"
-                >
-                  <RiKey2Line size={13} />
-                  <span>配置模型</span>
-                </button>
-              )}
+              {apiKeySource === 'none' && <ApiKeyChip onClick={onOpenSettings} />}
               <Tooltip title="导入已有 .pptx / .pdf 准备提词卡">
                 <button
                   type="button"
@@ -1910,18 +1835,7 @@ export function WikiPage({
 
           <div
             className={`wk-scroll wk-scroll--overview ${overviewDragging ? 'is-drag' : ''}`}
-            onDragOver={(e) => {
-              if (e.dataTransfer.types.includes('Files')) {
-                e.preventDefault();
-                if (!overviewDragging) setOverviewDragging(true);
-              }
-            }}
-            onDragLeave={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                setOverviewDragging(false);
-              }
-            }}
-            onDrop={(e) => handleDropDeckFiles(e, null)}
+            {...overviewDropProps}
           >
             <div className="wk-col wk-col--overview">
               {/* First-time onboarding card when completely empty (preserve archived toggle if archived projects exist) */}
@@ -1996,61 +1910,19 @@ export function WikiPage({
               ) : (
                 <>
                   {/* Level 1 Sub-Navigation Bar */}
-                  <div className="wk-overview-bar wk-overview-bar--top">
-                    <div className="wk-overview-bar__left">
-                      <div className="wk-seg" role="tablist" aria-label="项目空间视图切换">
-                        <button
-                          ref={(el) => {
-                            overviewTabRefs.current.spaces = el;
-                          }}
-                          id="wk-tab-spaces"
-                          type="button"
-                          role="tab"
-                          tabIndex={overviewTab === 'spaces' ? 0 : -1}
-                          aria-selected={overviewTab === 'spaces'}
-                          aria-controls="wk-tabpanel-spaces"
-                          className={`wk-seg__btn ${overviewTab === 'spaces' ? 'is-active' : ''}`}
-                          onClick={() => setOverviewTab('spaces')}
-                          onKeyDown={handleOverviewTabKeyDown}
-                        >
-                          <span>项目空间</span>
-                          <span className="wk-seg__count">{activeProjects.length}</span>
-                        </button>
-                        <button
-                          ref={(el) => {
-                            overviewTabRefs.current.inbox = el;
-                          }}
-                          id="wk-tab-inbox"
-                          type="button"
-                          role="tab"
-                          tabIndex={overviewTab === 'inbox' ? 0 : -1}
-                          aria-selected={overviewTab === 'inbox'}
-                          aria-controls="wk-tabpanel-inbox"
-                          className={`wk-seg__btn ${overviewTab === 'inbox' ? 'is-active' : ''}`}
-                          onClick={() => setOverviewTab('inbox')}
-                          onKeyDown={handleOverviewTabKeyDown}
-                        >
-                          <span>未归类收件箱</span>
-                          <span className="wk-seg__count">{uncategorizedProposals.length}</span>
-                        </button>
-                        <button
-                          ref={(el) => {
-                            overviewTabRefs.current.all = el;
-                          }}
-                          id="wk-tab-all"
-                          type="button"
-                          role="tab"
-                          tabIndex={overviewTab === 'all' ? 0 : -1}
-                          aria-selected={overviewTab === 'all'}
-                          aria-controls="wk-tabpanel-all"
-                          className={`wk-seg__btn ${overviewTab === 'all' ? 'is-active' : ''}`}
-                          onClick={() => setOverviewTab('all')}
-                          onKeyDown={handleOverviewTabKeyDown}
-                        >
-                          <span>全部文稿</span>
-                          <span className="wk-seg__count">{allProposals.length}</span>
-                        </button>
-                      </div>
+                  <div className="overview-toolbar">
+                    <div className="overview-toolbar__group">
+                      <SegmentedTabs<OverviewTab>
+                        label="项目空间视图切换"
+                        idPrefix="wk"
+                        value={overviewTab}
+                        onChange={setOverviewTab}
+                        items={[
+                          { value: 'spaces', label: '项目空间', count: activeProjects.length },
+                          { value: 'inbox', label: '未归类文稿', count: uncategorizedProposals.length },
+                          { value: 'all', label: '全部文稿', count: allProposals.length },
+                        ]}
+                      />
 
                       {overviewTab === 'spaces' && activeProjects.some((w) => w.pinned) && (
                         <div className="wk-pills wk-pills--compact" role="group" aria-label="筛选项目空间">
@@ -2097,7 +1969,7 @@ export function WikiPage({
                       )}
                     </div>
 
-                    <div className="wk-overview-bar__right">
+                    <div className="overview-toolbar__group overview-toolbar__group--end">
                       {overviewTab === 'spaces' && archivedProjects.length > 0 && (
                         <button
                           type="button"
@@ -2262,72 +2134,19 @@ export function WikiPage({
                         );
                       })()}
 
-                      <div className="wk-search">
-                        <RiSearchLine size={13} className="wk-search__icon" aria-hidden="true" />
-                        <input
-                          ref={propSearchRef}
-                          type="text"
-                          className="wk-search__input"
-                          placeholder={
-                            overviewTab === 'spaces'
-                              ? '搜索项目空间…'
-                              : overviewTab === 'inbox'
-                                ? '搜索未归类文稿…'
-                                : '搜索全部文稿…'
-                          }
-                          aria-label="搜索项目空间或文稿"
-                          value={propQuery}
-                          onChange={(e) => setPropQuery(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-                            if (e.key === 'Escape') {
-                              e.preventDefault();
-                              if (propQuery) setPropQuery('');
-                              else propSearchRef.current?.blur();
-                            }
-                          }}
-                        />
-                        {propQuery ? (
-                          <button
-                            type="button"
-                            className="wk-search__clear"
-                            aria-label="清除搜索"
-                            onClick={() => {
-                              setPropQuery('');
-                              propSearchRef.current?.focus();
-                            }}
-                          >
-                            <RiCloseLine size={13} />
-                          </button>
-                        ) : (
-                          <kbd className="wk-search__kbd" aria-hidden="true">/</kbd>
-                        )}
-                      </div>
-
-                      <div className="wk-view-toggle" role="group" aria-label="视图切换">
-                        <Tooltip title="卡片视图">
-                          <button
-                            type="button"
-                            className={`wk-view-toggle__btn ${overviewViewMode === 'grid' ? 'is-active' : ''}`}
-                            aria-label="卡片视图"
-                            aria-pressed={overviewViewMode === 'grid'}
-                            onClick={() => setOverviewViewMode('grid')}
-                          >
-                            <RiLayoutGridLine size={14} />
-                          </button>
-                        </Tooltip>
-                        <Tooltip title="列表视图">
-                          <button
-                            type="button"
-                            className={`wk-view-toggle__btn ${overviewViewMode === 'list' ? 'is-active' : ''}`}
-                            aria-label="列表视图"
-                            aria-pressed={overviewViewMode === 'list'}
-                            onClick={() => setOverviewViewMode('list')}
-                          >
-                            <RiListUnordered size={14} />
-                          </button>
-                        </Tooltip>
-                      </div>
+                      <OverviewSearch
+                        label="搜索项目空间或文稿"
+                        placeholder={
+                          overviewTab === 'spaces'
+                            ? '搜索项目空间…'
+                            : overviewTab === 'inbox'
+                              ? '搜索未归类文稿…'
+                              : '搜索全部文稿…'
+                        }
+                        value={propQuery}
+                        onChange={setPropQuery}
+                      />
+                      <ViewToggle value={overviewViewMode} onChange={setOverviewViewMode} />
                     </div>
                   </div>
 
@@ -2357,7 +2176,7 @@ export function WikiPage({
                                 className="wk-btn wk-btn--ghost"
                                 onClick={() => setOverviewTab('inbox')}
                               >
-                                查看收件箱中的 {filteredUncategorized.length} 份匹配文稿
+                                查看 {filteredUncategorized.length} 份匹配的未归类文稿
                               </button>
                             )}
                           </div>
@@ -2467,7 +2286,7 @@ export function WikiPage({
                                   className="wk-ghost-btn"
                                   onClick={() => setOverviewTab('inbox')}
                                 >
-                                  <span>收件箱</span>
+                                  <span>查看未归类文稿</span>
                                   <RiArrowRightLine size={12} />
                                 </button>
                               </div>
@@ -2527,7 +2346,7 @@ export function WikiPage({
                                           <ul className="wk-cluster-card__list">
                                             {cl.proposalKeys.map((k) => {
                                               const p = proposalByKey.get(k);
-                                              return <li key={k}>{p ? `${p.title}（${p.slideCount}p）` : k}</li>;
+                                              return <li key={k}>{p ? `${p.title}（${p.slideCount} 页）` : k}</li>;
                                             })}
                                           </ul>
                                         </div>
@@ -2730,7 +2549,7 @@ export function WikiPage({
                                 <ul className="wk-cluster-card__list">
                                   {cl.proposalKeys.map((k) => {
                                     const p = proposalByKey.get(k);
-                                    return <li key={k}>{p ? `${p.title}（${p.slideCount}p）` : k}</li>;
+                                    return <li key={k}>{p ? `${p.title}（${p.slideCount} 页）` : k}</li>;
                                   })}
                                 </ul>
                               </div>
@@ -2742,7 +2561,7 @@ export function WikiPage({
                       {uncategorizedProposals.length === 0 ? (
                         <div className="wk-empty-box">
                           <RiCheckLine size={20} />
-                          <div>收件箱已清空，所有文稿都已井然有序地归入项目空间。</div>
+                          <div>暂无未归类文稿，所有文稿都已归入项目空间。</div>
                           <button type="button" className="wk-btn" onClick={() => setOverviewTab('spaces')}>
                             返回项目空间
                           </button>
@@ -3260,7 +3079,7 @@ export function WikiPage({
                   onChooseFiles={() => void runWikiAction(() => api.wikiChooseFiles(activeWiki.id))}
                   onOpenNoteModal={() => setNoteModalOpen(true)}
                   onStartMeeting={(mode) => void handleStartProjectMeeting(mode)}
-                  onDropFiles={(e) => void handleDropFilesOnDetail(e)}
+                  onDropFiles={handleDropFilesOnDetail}
                 />
               </ErrorBoundary>
             )}
@@ -3310,7 +3129,7 @@ export function WikiPage({
               onDeleteRaw={(sid) => void runWikiAction(() => api.wikiDeleteRaw(activeWiki.id, sid))}
               onChooseFiles={() => void runWikiAction(() => api.wikiChooseFiles(activeWiki.id))}
               onOpenNoteModal={() => setNoteModalOpen(true)}
-              onDropFiles={(e) => void handleDropFilesOnDetail(e)}
+              onDropFiles={handleDropFilesOnDetail}
               onClickSourceChip={handleClickSourceChip}
               highlightedConflictId={highlightedConflictId}
               onResolveConflict={(cfId, choice) =>

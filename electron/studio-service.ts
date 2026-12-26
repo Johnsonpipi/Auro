@@ -1,10 +1,17 @@
+import { captionSlots } from './studio-charts/captions';
+import { migrateChartPages } from './studio-charts/migrate';
+import { planSlideRoute } from './studio-charts/route';
+import { renderChanges, mutationKey, planChartEdit, pointEditArgs, chartPage, reflowEdits } from './studio-charts/edit';
+import { compareChartBodies, protectBody, restoreComposition, revisionFields, semanticSection, sourceChanged, slideView, stale, validatePoint } from './studio-charts/snapshot';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import type { WikiService } from './wiki-service';
 import { constants as fsConstants, createReadStream, existsSync } from 'fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
 import * as path from 'path';
-import { BRIEF_EXTENSIONS, readBriefFile } from './brief-reader';
+import { briefSourceId, readBriefFile } from './brief-reader';
+import { uniqueDocumentName, upsertBriefFile } from './brief-files';
+import { HUB_DOC_EXTENSIONS, HUB_IMAGE_EXTENSIONS, HUB_VIDEO_EXTENSIONS } from './file-formats';
 import { runPool } from './card-generator';
 import { deckTitle, isLegacyPptPath } from './deck-match';
 import { carryTiming, makeDeckSlideId } from './deck-sync';
@@ -45,7 +52,8 @@ import {
   styleDir,
   updateSlotInSectionHtml,
 } from './ppt-styles';
-import { slideOutlineSpecHash, suspendSlideJob } from './studio-slide-jobs';
+import { previousSlide, slideOutlineSpecHash, suspendSlideJob } from './studio-slide-jobs';
+import { resolveStudioRefTarget } from './studio-ref-target';
 import { activeCardModel, imageGenSettings, paceSettings, studioAgentSettings, studioBatchConcurrency } from './settings';
 import {
   clearRedactedHtmlCache,
@@ -91,6 +99,7 @@ import {
   packSyncFingerprint,
   parseSyncFingerprint,
   readSlotsWithSidecar,
+  discardStudioDraft,
   removeStudioProject,
   renderDeckHtmlFromProject,
   saveStudioProject,
@@ -106,6 +115,7 @@ import {
   studioDeckDir,
   studioDeckHtmlPath,
   studioProjectDir,
+  commitChartChange,
   updateSlideHtmlAndCheckStale,
   writeDeckHtmlFromProject,
   writeDeckSidecar,
@@ -115,6 +125,7 @@ import {
   importCustomStyleFromZipBuffer,
 } from './style-archive';
 import {
+  checkDesignPdfSize,
   publishableTemplateSlides,
   ingestDesignSource,
   isDesignSourceExtension,
@@ -175,17 +186,12 @@ import {
   StyleImportResult,
 } from './types';
 
+export { HUB_DOC_EXTENSIONS, HUB_IMAGE_EXTENSIONS, HUB_VIDEO_EXTENSIONS, HUB_ALL_EXTENSIONS } from './file-formats';
+
 const MAX_REVISIONS_PER_SLIDE = 12;
 const MAX_SCRIPT_REVISIONS_PER_SLIDE = 20;
 const CHANGED_THROTTLE_MS = 400;
 const MAX_HUB_IMAGE_BYTES = 20 * 1024 * 1024; // 20 MB
-
-export const HUB_DOC_EXTENSIONS = Array.from(new Set(['md', 'markdown', 'htm', ...BRIEF_EXTENSIONS]));
-export const HUB_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'avif', 'bmp'];
-export const HUB_VIDEO_EXTENSIONS = ['mp4', 'm4v', 'webm', 'mov'];
-export const HUB_ALL_EXTENSIONS = Array.from(
-  new Set([...HUB_DOC_EXTENSIONS, ...HUB_IMAGE_EXTENSIONS, ...HUB_VIDEO_EXTENSIONS]),
-);
 
 const HUB_IMAGE_MIMES: Record<string, string> = {
   svg: 'image/svg+xml',
@@ -436,6 +442,7 @@ function slideContentKey(slide: StudioSlide): string {
     budgetSec: slide.budgetSec ?? null,
     skip: Boolean(slide.skip),
     sectionHtml: slide.sectionHtml,
+    composition: slide.composition,
     cards: slide.cards ?? null,
     templateMeta: slide.templateMeta ?? null,
   });
@@ -637,58 +644,35 @@ export class StudioService extends EventEmitter {
     await this.refreshProjects();
     if (seq !== this.openProjectSeq) return;
     if (!this.project && this.projects.length > 0) {
-      const loaded = await loadStudioProject(this.projects[0].id);
+      const loaded = await loadStudioProject(this.projects[0].id, { forEditing: true });
       if (seq !== this.openProjectSeq || this.project) return;
       if (loaded && !this.deletedProjectIds.has(loaded.id)) {
-        // Never silently launch background agy jobs on app boot, and don't leave the UI stuck shimmering
-        // in `phase: 'generating'` or per-slide `status: 'generating'` while nothing is running.
-        // Preserving `slideJob` allows explicit resume.
-        if (loaded.phase === 'generating') {
-          loaded.phase = loaded.slides.length > 0 ? 'ready' : 'outline';
-        }
-        if (loaded.slides.some((s) => s.status === 'generating')) {
-          loaded.slides = loaded.slides.map((s) =>
-            s.status === 'generating'
-              ? {
-                  ...s,
-                  status: 'error',
-                  error: loaded.slideJob
-                    ? '上次页面生成中断，可点击继续生成或单页重试'
-                    : '上次页面生成未完成，请重新生成该页',
-                }
-              : s,
-          );
-        }
+        // App boot never launches background jobs. Keep the checkpoint for explicit resume.
+        await this.prepareOpenedProject(loaded);
+        if (seq !== this.openProjectSeq || this.project) return;
         this.project = loaded;
       }
     }
   }
 
-  private resumeOpenedSlideJob(): void {
-    const project = this.project;
-    const job = project?.slideJob;
-    if (!project || !job || (job.phase !== 'generating' && job.phase !== 'checking')) return;
-    if (studioAgentSettings().engine !== 'antigravity-cli') {
-      let settled = false;
-      if (project.phase === 'generating') {
-        project.phase = project.slides.length > 0 ? 'ready' : 'outline';
-        settled = true;
-      }
-      if (project.slides.some((s) => s.status === 'generating')) {
-        project.slides = project.slides.map((s) =>
-          s.status === 'generating'
-            ? { ...s, status: 'error', error: '此页在 Antigravity 模式下尚未完成，切回 Antigravity 重开可续跑或重新生成' }
-            : s,
-        );
-        settled = true;
-      }
-      if (settled) {
-        void saveStudioProject(project).catch(() => {});
-      }
-      this.notify('info', '此项目有未完成的 agy 任务，切回 Antigravity 后重新打开项目即可续跑。');
-      return;
+  private async prepareOpenedProject(project: StudioProject, resume = false): Promise<void> {
+    const restored = !resume && this.restoreInterruptedSlides(project);
+    const migrated = await migrateChartPages(project);
+    if (restored || migrated) await writeDeckHtmlFromProject(project);
+  }
+
+  private restoreInterruptedSlides(project: StudioProject): boolean {
+    if (project.phase === 'generating') project.phase = project.slides.length ? 'ready' : 'outline';
+    let restored = false;
+    for (const [i, slide] of project.slides.entries()) {
+      if (slide.status !== 'generating') continue;
+      const previous = previousSlide(project, slide);
+      if (previous.status === 'done') restored = true;
+      else previous.status = 'error';
+      previous.error = project.slideJob ? '上次页面生成中断，可点击继续生成或单页重试' : '上次页面生成未完成，请重新生成该页';
+      project.slides[i] = previous;
     }
-    void this.generateDeck(true).catch(err => this.notify('error', errorMessage(err)));
+    return restored;
   }
 
   // The project list is read from disk only when projects are created, opened or deleted; the
@@ -709,6 +693,7 @@ export class StudioService extends EventEmitter {
     const sessionSummaries = summarizeChatSessions(project);
     return {
       ...rest,
+      slides: project.slides.map(s => slideView(s, project.brief)),
       brief: {
         background: brief.background,
         notes: brief.notes,
@@ -1109,6 +1094,24 @@ export class StudioService extends EventEmitter {
     return {
       project,
       saveProject: () => saveStudioProject(project),
+      commitChart: async (index, expected, next, reason, signal) => {
+        await commitChartChange(project, index, expected, (draft, slide) => {
+          if (this.project !== project) throw stale();
+          this.pushRevision(draft, slide, reason, { source: 'agent', keepRedo: true });
+          const os = draft.outline!.slides.find(o => o.id === slide.id);
+          const meta = { title: next.title, conclusion: next.conclusion };
+          if (os) {
+            Object.assign(os, meta);
+            slide.outlineSpecHash = slideOutlineSpecHash(draft.outline!.styleId, os);
+          }
+          Object.assign(slide, meta);
+          updateSlideHtmlAndCheckStale(slide, next.sectionHtml);
+          slide.composition = next.composition;
+        }, signal);
+        const slide = project.slides[index];
+        this.redoStacks.delete(slide.id);
+        this.emit('section-updated', { studioId: project.id, slideIndex: index, sectionHtml: slide.sectionHtml });
+      },
       writeDeckAndSyncCanvas: async (mode, slideIndex) => {
         await writeDeckHtmlFromProject(project);
         if (mode === 'single' && typeof slideIndex === 'number' && project.slides[slideIndex]) {
@@ -1148,20 +1151,25 @@ export class StudioService extends EventEmitter {
                 `${p.slideSpec.title} ${p.slideSpec.conclusion} ${p.slideSpec.pointsMarkdown}`,
               )
             : undefined;
+        let route = p.route;
+        if (route?.kind === 'missing' && route.recall && wikiCtx?.recalledBlock) {
+          const target = project.slides.find(s => s.id === p.slideSpec.id);
+          route = planSlideRoute(project, p.slideSpec, target && previousSlide(project, target), '', wikiCtx.recalledBlock);
+        }
         return generateStudioSlide({
-          ...p,
+          ...p, projectId: project.id, route,
           ...(wikiCtx?.stanceBlock ? { wikiStanceBlock: wikiCtx.stanceBlock } : {}),
           ...(wikiCtx?.recalledBlock ? { wikiRecalledBlock: wikiCtx.recalledBlock } : {}),
         });
       },
       ...(studioAgentSettings().engine === 'antigravity-cli'
         ? {
-            generateSlidesBatchFromSpecs: async (p: Parameters<typeof generateStudioSlidesMicroBatch>[0]) => {
+            generateSlidesBatchFromSpecs: async (p: Omit<Parameters<typeof generateStudioSlidesMicroBatch>[0], 'projectId'>) => {
               const query = p.items.map((it) => `${it.slideSpec.title} ${it.slideSpec.conclusion}`).join(' ');
               const wikiCtx =
                 project.wikiId && this.wiki ? await this.wiki.getCardContext(project.wikiId, query) : undefined;
               return generateStudioSlidesMicroBatch({
-                ...p,
+                ...p, projectId: project.id,
                 ...(wikiCtx?.stanceBlock ? { wikiStanceBlock: wikiCtx.stanceBlock } : {}),
                 ...(wikiCtx?.recalledBlock ? { wikiRecalledBlock: wikiCtx.recalledBlock } : {}),
               });
@@ -1197,8 +1205,16 @@ export class StudioService extends EventEmitter {
         }
 
         if (src.kind === 'pdf') {
-          const base64Jpeg = await renderPdfPageJpeg(absPath, safePage);
           const summary = src.pagesSummary?.find((p) => p.page === safePage);
+          const base64Jpeg = await renderPdfPageJpeg(absPath, safePage);
+          if (!base64Jpeg && !summary?.snippet?.trim()) {
+            try {
+              checkDesignPdfSize(src.name, (await stat(absPath)).size);
+            } catch (err) {
+              return { output: { ok: false, error: errorMessage(err) } };
+            }
+            return { output: { ok: false, error: `「${src.name}」第 ${safePage} 页没有可读文字，页面图像读取失败，请重试或重新导入` } };
+          }
           return {
             output: {
               ok: true,
@@ -1401,7 +1417,8 @@ export class StudioService extends EventEmitter {
     const list = project.revisions[slide.id] ?? [];
     const last = list[list.length - 1];
     const hasSidecar = Boolean(opts?.slotSidecar && Object.keys(opts.slotSidecar).length > 0);
-    const sameHtml = last?.sectionHtml === slide.sectionHtml;
+    const sameHtml = last?.sectionHtml === slide.sectionHtml &&
+      JSON.stringify(last.composition) === JSON.stringify(slide.composition);
     if (last && sameHtml && !hasSidecar) return;
     if (!opts?.keepRedo) {
       this.redoStacks.delete(slide.id);
@@ -1422,6 +1439,7 @@ export class StudioService extends EventEmitter {
       reason,
       source: resolvedSource,
       summary: buildSlideRevisionSummary(slide.sectionHtml),
+      ...revisionFields(slide),
       layoutId: slide.layoutId,
       sectionHtml: slide.sectionHtml,
       cards: slide.cards ? JSON.parse(JSON.stringify(slide.cards)) : undefined,
@@ -1512,15 +1530,20 @@ export class StudioService extends EventEmitter {
   async openProject(id: string): Promise<void> {
     if (this.running || this.startingFromHub || this.deletedProjectIds.has(id)) return;
     const seq = ++this.openProjectSeq;
-    const loaded = await loadStudioProject(id);
+    const loaded = await loadStudioProject(id, { forEditing: true });
     if (seq !== this.openProjectSeq || this.running || this.startingFromHub || this.deletedProjectIds.has(id)) return;
     if (!loaded) {
       this.notify('error', '未找到该创作坊项目');
       return;
     }
+    const pendingJob = loaded.slideJob?.phase === 'generating' || loaded.slideJob?.phase === 'checking';
+    const resume = pendingJob && studioAgentSettings().engine === 'antigravity-cli';
+    await this.prepareOpenedProject(loaded, resume);
+    if (seq !== this.openProjectSeq) return;
     this.redoStacks.clear();
     this.project = loaded;
-    this.resumeOpenedSlideJob();
+    if (resume) void this.generateDeck(true).catch(err => this.notify('error', errorMessage(err)));
+    else if (pendingJob) this.notify('info', '此项目有未完成的 agy 任务，切回 Antigravity 后重新打开项目即可续跑。');
     await this.refreshProjects();
     if (seq !== this.openProjectSeq) return;
     await this.emitChanged();
@@ -1659,6 +1682,7 @@ export class StudioService extends EventEmitter {
       if (slash.isTemplate) {
         cleanedPrompt = slash.body;
       }
+      if (!cleanedPrompt && !attachments.length) return null;
       const styleId: PptStyleId = resolveValidStyleId(params.styleId) ?? 'cobalt-white';
       const title = isTemplate
         ? deriveHubProjectTitle(cleanedPrompt, attachments).replace(/PPT模板|模板/g, '').trim() || '新建自定义模板'
@@ -1717,6 +1741,11 @@ export class StudioService extends EventEmitter {
       await ensureDeckScaffold(id, styleId, { skipStyleAssets: isTemplate });
 
       initialMessageAttachments = await this.ingestAttachmentsIntoProject(project, attachments);
+      // The Hub clears its draft as soon as it receives a project ID.
+      if (attachments.length && !initialMessageAttachments.length) {
+        await discardStudioDraft(id);
+        return null;
+      }
 
       await saveStudioProject(project);
       this.openProjectSeq += 1;
@@ -1818,11 +1847,17 @@ export class StudioService extends EventEmitter {
           revisions: {},
         };
         await ensureDeckScaffold(id, 'cobalt-white', { skipStyleAssets: true });
-        for (const fp of files) {
-          if (isDesignSourceExtension(fp)) {
-            const src = await ingestDesignSource(fp, studioProjectDir(id), studioAssetsDir(id));
-            project.designSources!.push(src);
+        try {
+          for (const fp of files) {
+            if (isDesignSourceExtension(fp)) {
+              const src = await ingestDesignSource(fp, studioProjectDir(id), studioAssetsDir(id));
+              src.name = uniqueDocumentName(project.designSources!, src.name);
+              project.designSources!.push(src);
+            }
           }
+        } catch (err) {
+          await discardStudioDraft(id);
+          throw err;
         }
         await saveStudioProject(project);
         this.openProjectSeq += 1;
@@ -1867,6 +1902,7 @@ export class StudioService extends EventEmitter {
       }
       try {
         const src = await ingestDesignSource(fp, studioProjectDir(project.id), studioAssetsDir(project.id));
+        src.name = uniqueDocumentName(project.designSources ?? [], src.name);
         project.designSources = [...(project.designSources ?? []), src];
         added += 1;
       } catch (err) {
@@ -2950,9 +2986,7 @@ export class StudioService extends EventEmitter {
       try {
         const bf = await readBriefFile(fp);
         if (this.refuseWhileRunning() || this.project?.id !== project.id) break;
-        const existingIdx = project.brief.files.findIndex((f) => f.name === bf.name);
-        if (existingIdx >= 0) project.brief.files[existingIdx] = bf;
-        else project.brief.files.push(bf);
+        upsertBriefFile(project.brief.files, bf);
         added += 1;
       } catch (err) {
         this.notify('error', errorMessage(err));
@@ -3342,11 +3376,12 @@ export class StudioService extends EventEmitter {
         if (isTemplate && isDesignSourceExtension(att.filePath)) {
           try {
             const src = await ingestDesignSource(att.filePath, studioProjectDir(project.id), studioAssetsDir(project.id));
+            src.name = uniqueDocumentName(project.designSources ?? [], src.name);
             project.designSources = [...(project.designSources ?? []), src];
             messageAttachments.push({
               id: att.id || src.id,
               kind: 'doc',
-              name: (att.name || src.name).trim(),
+              name: src.name,
               sizeBytes: att.sizeBytes,
             });
           } catch (err) {
@@ -3415,12 +3450,11 @@ export class StudioService extends EventEmitter {
               const briefText = mdLines.join('\n').trim();
               const bf: BriefFile = {
                 name: `原PPT提取-${rawName}.md`,
+                sourceId: briefSourceId(att.filePath),
                 chars: briefText.length,
                 text: briefText,
               };
-              const existingIdx = project.brief.files.findIndex((f) => f.name === bf.name);
-              if (existingIdx >= 0) project.brief.files[existingIdx] = bf;
-              else project.brief.files.push(bf);
+              upsertBriefFile(project.brief.files, bf);
               messageAttachments.push({
                 id: att.id || `doc-${Date.now().toString(36)}-${idx}`,
                 kind: 'doc',
@@ -3435,13 +3469,11 @@ export class StudioService extends EventEmitter {
         }
         try {
           const bf = await readBriefFile(att.filePath);
-          const existingIdx = project.brief.files.findIndex((f) => f.name === bf.name);
-          if (existingIdx >= 0) project.brief.files[existingIdx] = bf;
-          else project.brief.files.push(bf);
+          const name = upsertBriefFile(project.brief.files, bf);
           messageAttachments.push({
             id: att.id || `doc-${Date.now().toString(36)}-${idx}`,
             kind: 'doc',
-            name: (att.name || bf.name).trim(),
+            name,
             sizeBytes: att.sizeBytes,
           });
         } catch (err) {
@@ -3628,10 +3660,32 @@ export class StudioService extends EventEmitter {
   }
 
   async sendChat(params: StudioSendChatParams): Promise<void> {
-    if (this.refuseWhileRunning()) return;
-    const project = await this.ensureActiveProjectForChat(params.preferredStyleId);
-    if (this.refuseWhileRunning()) return;
+    // Resolve point edits synchronously against the open project before exclusive() takes the lock.
+    // Never create a project or truncate a retry's history for a stale canvas selection.
+    const point = params.refTarget?.elementPath?.length ? params.refTarget : undefined;
+    if (params.refTarget?.blockId && !point) throw stale();
+    let project: StudioProject;
+    if (point) {
+      if (!this.project || this.project.id !== params.expectedProjectId || this.deletedProjectIds.has(this.project.id)) {
+        throw new Error('项目已切换，请回到原项目重新选择要修改的元素');
+      }
+      if (this.running || this.startingFromHub) throw new Error('正在执行其他任务，请稍后重试');
+      project = this.project;
+      const refTarget = resolveStudioRefTarget(point, project.slides, project.kind === 'template');
+      if (!refTarget) throw new Error('选中的页面已不存在，请重新选择要修改的元素');
+      validatePoint(project.slides[refTarget.slideIndex], refTarget);
+      params = { ...params, activeSlideIndex: refTarget.slideIndex, editScope: 'active-slide', refTarget };
+    } else {
+      if (this.refuseWhileRunning()) return;
+      project = await this.ensureActiveProjectForChat(params.preferredStyleId);
+      if (this.refuseWhileRunning()) return;
+    }
     const rawPrompt = (params.prompt || '').trim();
+    if (params.refTarget?.blockId && !params.attachments?.length) {
+      const slide = project.slides[params.refTarget.slideIndex];
+      const args = pointEditArgs(slide, params.refTarget, rawPrompt);
+      if (args) planChartEdit(slide, args, rawPrompt, params.refTarget);
+    }
     const incomingAttachments = params.attachments ?? [];
     const baseText =
       rawPrompt ||
@@ -3653,7 +3707,7 @@ export class StudioService extends EventEmitter {
     await this.exclusive(
       async (signal) => {
         const turnStartedAt = Date.now();
-        const previous = new Map(project.slides.map((s) => [s.id, { ...s }] as const));
+        const previous = new Map(project.slides.map((s) => [s.id, previousSlide(project, s)] as const));
         const preTurnSnapshot = this.activeTurnPreSnapshot ?? captureTurnPreSnapshot(project);
         const channelSessionId =
           channel === 'script'
@@ -3767,7 +3821,7 @@ export class StudioService extends EventEmitter {
               priorUserPrompt,
             };
           }
-        } else if (!params.truncateFromMessageId && currentChannelMessages.length > 0) {
+        } else if (!params.truncateFromMessageId && !params.refTarget && currentChannelMessages.length > 0) {
           // Auto-settle an unanswered ClarifyCard on the immediately preceding assistant message
           // when the user naturally replies in the main Composer instead of clicking the card.
           const lastIdx = currentChannelMessages.length - 1;
@@ -3966,15 +4020,34 @@ export class StudioService extends EventEmitter {
       await this.createProject(outline.projectName.trim() || '新建演示方案', outline.styleId);
     }
     if (!this.project) return;
-    this.project.outline = outline;
-    this.project.slideJob = undefined;
+    const project = this.project;
+    const previous = project.outline?.slides ?? [];
+    project.outline = outline;
+    project.slideJob = undefined;
     if (outline.projectName.trim()) {
-      this.project.title = outline.projectName.trim();
+      project.title = outline.projectName.trim();
     }
-    if (this.project.phase === 'intake' && outline.slides.length > 0) {
-      this.project.phase = 'outline';
+    if (project.phase === 'intake' && outline.slides.length > 0) {
+      project.phase = 'outline';
     }
-    await saveStudioProject(this.project);
+    // Only move existing pages whose relative outline order changed. Keep pending
+    // specs out of the canvas and leave generated pages without a spec in place.
+    const rank = new Map(outline.slides.map((s, i) => [s.id, i]));
+    const shared = previous.filter((s) => rank.has(s.id));
+    const reordered = shared.some((s, i) => i > 0 && rank.get(s.id)! < rank.get(shared[i - 1].id)!);
+    if (reordered && project.slides.length > 1) {
+      const sorted = project.slides.filter((s) => rank.has(s.id)).sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
+      let cursor = 0;
+      const next = project.slides.map((s) => rank.has(s.id) ? sorted[cursor++] : s);
+      if (next.some((s, i) => project.slides[i] !== s)) {
+        project.slides = next;
+        await writeDeckHtmlFromProject(project);
+        this.emit('rail-reconciled', { studioId: project.id });
+        await this.emitChanged();
+        return;
+      }
+    }
+    await saveStudioProject(project);
     await this.emitChanged();
   }
 
@@ -4007,7 +4080,7 @@ export class StudioService extends EventEmitter {
       const pendingNums = outlineForScope.slides
         .map((spec, idx) => {
           const existing = existingById.get(spec.id);
-          return !existing || existing.status !== 'done' ? idx + 1 : -1;
+          return !existing || existing.status !== 'done' || existing.error || sourceChanged(existing, project.brief) ? idx + 1 : -1;
         })
         .filter((n) => n > 0);
       if (pendingNums.length === 0) {
@@ -4024,7 +4097,7 @@ export class StudioService extends EventEmitter {
         const turnStartedAt = Date.now();
         const outline = project.outline!;
         const total = outline.slides.length;
-        const previous = new Map(project.slides.map((s) => [s.id, { ...s }] as const));
+        const previous = new Map(project.slides.map((s) => [s.id, previousSlide(project, s)] as const));
         const preTurnSnapshot = this.activeTurnPreSnapshot ?? captureTurnPreSnapshot(project);
         project.phase = 'generating';
         let reply: StudioChatMessage | null = null;
@@ -4039,7 +4112,7 @@ export class StudioService extends EventEmitter {
             ? incrementalSlideNumbers.map((n) => `P${String(n).padStart(2, '0')}`).join('、')
             : '';
           const defaultPrompt = incrementalSlideNumbers
-            ? `请仅按当前确认的新增大纲生成 ${pageLabels}（共 ${incrementalSlideNumbers.length} 页）幻灯片与隐身提词卡，保持其余 ${completedExistingCount} 页已有页面完全不变，并对本次新增的 ${incrementalSlideNumbers.length} 页完成 1920×1080 版面质检与自动收口。`
+            ? `请仅按当前确认的大纲生成 ${pageLabels}（共 ${incrementalSlideNumbers.length} 页）幻灯片与隐身提词卡，保持其余页面不变，并对本次生成的 ${incrementalSlideNumbers.length} 页完成 1920×1080 版面质检与自动收口。`
             : '请按当前确认的大纲生成全套幻灯片与隐身提词卡，并完成 1920×1080 版面质检与自动收口。';
           reply = await this.agentRunner({
             host: this.createAgentHost(project),
@@ -4089,13 +4162,13 @@ export class StudioService extends EventEmitter {
             sessionId: project.activeSessionId,
           });
           const targetSlidesDone = incrementalSlideNumbers
-            ? incrementalSlideNumbers.every((n) => project.slides[n - 1]?.status === 'done')
-            : project.slides.length > 0 && project.slides.every((s) => s.status === 'done');
+            ? incrementalSlideNumbers.every(n => project.slides.some(s => s.id === outline.slides[n - 1].id && s.status === 'done' && !s.error))
+            : project.slides.length > 0 && project.slides.every(s => s.status === 'done' && !s.error);
           if (!signal.aborted && targetSlidesDone) {
             this.notify(
               'success',
               incrementalSlideNumbers
-                ? `已完成新增 ${incrementalSlideNumbers.length} 页幻灯片生成`
+                ? `本轮已生成 ${incrementalSlideNumbers.length} 页幻灯片`
                 : '幻灯片生成完成',
             );
           }
@@ -4151,6 +4224,28 @@ export class StudioService extends EventEmitter {
     if (expectedProjectId !== undefined && project.id !== expectedProjectId) return;
     if (this.refuseWhileRunning(true)) return;
     const slide = project.slides[slideIndex];
+    if (slide.composition) {
+      await commitChartChange(project, slideIndex, { inlineSlideId: slide.id }, (draft, current) => {
+        if (this.project !== project || this.running) throw stale();
+        const sections = compareChartBodies(current.sectionHtml, sectionHtml);
+        this.pushRevision(draft, current, reason, { keepRedo: true });
+        const outlineSlide = draft.outline!.slides.find(o => o.id === current.id);
+        const previous = captionSlots(sections.previous);
+        const next = captionSlots(sections.next);
+        for (const field of ['title', 'conclusion'] as const) {
+          const text = next[field]?.value.trim();
+          if (!text || text === previous[field]?.value.trim()) continue;
+          current[field] = text;
+          if (outlineSlide) outlineSlide[field] = text;
+        }
+        if (outlineSlide) current.outlineSpecHash = slideOutlineSpecHash(draft.outline!.styleId, outlineSlide);
+        updateSlideHtmlAndCheckStale(current, sectionHtml);
+      });
+      this.redoStacks.delete(slide.id);
+      // The guest already owns this DOM. Replacing it here would cancel the next edit.
+      await this.emitChanged();
+      return;
+    }
     this.pushRevision(project, slide, reason);
     updateSlideHtmlAndCheckStale(slide, sectionHtml, false);
     if (project.kind === 'template' && project.templateDraft?.publishedAt) {
@@ -4285,7 +4380,7 @@ export class StudioService extends EventEmitter {
       });
       emitLiveRewriteTurn(makeLiveStep('running', `正在对照 P${pad}《${slide.title}》画布与前后页衔接重写…`));
 
-      const plain = extractSlidePlainText(slide.sectionHtml);
+      const plain = extractSlidePlainText(semanticSection(slide));
       const wikiRes =
         project.wikiId && this.wiki
           ? await this.wiki.getCardContext(project.wikiId, `${slide.title} ${plain.text}`)
@@ -4297,7 +4392,7 @@ export class StudioService extends EventEmitter {
         slideIndex,
         totalSlides: project.slides.length,
         slideTitle: slide.title,
-        sectionHtml: slide.sectionHtml,
+        sectionHtml: semanticSection(slide),
         prevSlideTitle: prevVisible?.title,
         prevSlideScriptTail: scriptTailExcerpt(prevVisible?.cards?.verbatim.script, 2) || undefined,
         nextSlideTitle: nextVisible?.title,
@@ -4535,7 +4630,7 @@ export class StudioService extends EventEmitter {
       if (project.outline) project.outline.talkSec = targetTalkSec;
       let visPos = 0;
       const syntheticSlides: DeckSlide[] = project.slides.map((s, idx) => {
-        const plain = extractSlidePlainText(s.sectionHtml);
+        const plain = extractSlidePlainText(semanticSection(s));
         const curPos = s.skip ? -1 : visPos++;
         return {
           index: idx + 1,
@@ -4692,7 +4787,7 @@ export class StudioService extends EventEmitter {
 
     const genRes = await this.deckScriptsGenerator({
       outline,
-      slides: project.slides,
+      slides: project.slides.map(s => s.composition ? { ...s, composition: undefined, sectionHtml: semanticSection(s) } : s),
       targetIndices,
       brief: project.brief,
       customInstruction: opts.customInstruction,
@@ -4856,7 +4951,7 @@ export class StudioService extends EventEmitter {
     const visibleCount = project.slides.filter((s) => !s.skip).length;
     let visPos = 0;
     const syntheticSlides: DeckSlide[] = project.slides.map((s, idx) => {
-      const plain = extractSlidePlainText(s.sectionHtml);
+      const plain = extractSlidePlainText(semanticSection(s));
       const curPos = s.skip ? -1 : visPos++;
       const lid = (s.layoutId || '').trim().toLowerCase();
       const light =
@@ -4957,7 +5052,7 @@ export class StudioService extends EventEmitter {
             : currentChars > targetChars
               ? 'shorten'
               : 'expand';
-        const plain = extractSlidePlainText(slide.sectionHtml);
+        const plain = extractSlidePlainText(semanticSection(slide));
         const wikiRes =
           project.wikiId && this.wiki
             ? await this.wiki.getCardContext(project.wikiId, `${slide.title} ${plain.text}`)
@@ -4968,7 +5063,7 @@ export class StudioService extends EventEmitter {
           slideIndex: idx,
           totalSlides: project.slides.length,
           slideTitle: slide.title,
-          sectionHtml: slide.sectionHtml,
+          sectionHtml: semanticSection(slide),
           prevSlideTitle: prevVisible?.title,
           prevSlideScriptTail: scriptTailExcerpt(prevVisible?.cards?.verbatim.script, 2) || undefined,
           nextSlideTitle: nextVisible?.title,
@@ -5155,6 +5250,7 @@ export class StudioService extends EventEmitter {
         if (matchIdx >= 0) {
           usedOld.add(matchIdx);
           const prev = oldSlides[matchIdx];
+          protectBody(prev, secHtml);
           return {
             ...prev,
             skip: isSkip,
@@ -5167,11 +5263,14 @@ export class StudioService extends EventEmitter {
           (stampedId ? oldSlides.find((s) => s.id === stampedId) : undefined) ??
           oldSlides[Math.max(0, Math.min(oldSlides.length - 1, idx - 1))] ??
           oldSlides[0];
+        const cloned = stampedId === donor?.id && donor?.composition ? donor : undefined;
+        if (cloned) protectBody(cloned, secHtml);
         return {
+          ...(cloned ? structuredClone(cloned) : {}),
           id: `s-${Date.now().toString(36)}-${idx + 1}-${Math.random().toString(36).slice(2, 5)}`,
           layoutId,
           chapter: donor?.chapter || '补充页',
-          title: plain.title,
+          title: cloned?.title ?? plain.title,
           conclusion: donor?.conclusion || '',
           skip: isSkip,
           status: 'done',
@@ -5284,6 +5383,7 @@ export class StudioService extends EventEmitter {
       }
 
       this.pushRevision(project, slide, `切换版式：${slide.layoutId} → ${normalizedTarget}`);
+      delete slide.composition;
       slide.layoutId = normalizedTarget;
       updateSlideHtmlAndCheckStale(slide, nextHtml, false);
       const spec = project.outline!.slides.find((os) => os.id === slide.id);
@@ -5317,6 +5417,7 @@ export class StudioService extends EventEmitter {
       this.notify('info', res.message);
       return res;
     }
+    protectBody(slide, res.html);
     this.pushRevision(project, slide, delta > 0 ? '成组增加 1 步' : '成组减少 1 步');
     updateSlideHtmlAndCheckStale(slide, res.html, false);
     if (project.kind === 'template' && project.templateDraft?.publishedAt) {
@@ -5366,8 +5467,10 @@ export class StudioService extends EventEmitter {
         this.notify('info', 'AI 未检测到可继续安全压缩的文本，原版面已保留');
         return;
       }
+      const rendered = (await reflowEdits(project, [{ idx: slideIndex, nextHtml: res.sectionHtml }], signal)).get(slideIndex);
       this.pushRevision(project, slide, 'AI 一键缩句收口');
-      updateSlideHtmlAndCheckStale(slide, res.sectionHtml, false);
+      if (rendered) slide.composition = rendered.composition;
+      updateSlideHtmlAndCheckStale(slide, rendered?.sectionHtml ?? res.sectionHtml, false);
       if (project.kind === 'template' && project.templateDraft?.publishedAt) {
         project.templateDraft.dirtySincePublish = true;
       }
@@ -5405,6 +5508,7 @@ export class StudioService extends EventEmitter {
         ...(currentSidecar ? { slotSidecar: currentSidecar } : {}),
       });
       slide.layoutId = target.layoutId;
+      restoreComposition(project, slide, target);
       // Only restore slide layout/HTML/sidecar; keep separately edited scripts intact and mark stale if needed.
       updateSlideHtmlAndCheckStale(slide, target.sectionHtml, false);
       if (target.slotSidecar) {
@@ -5486,6 +5590,7 @@ export class StudioService extends EventEmitter {
         revId: `redo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
         createdAt: new Date().toISOString(),
         reason: target.reason,
+        ...revisionFields(slide),
         layoutId: slide.layoutId,
         sectionHtml: slide.sectionHtml,
         cards: slide.cards ? JSON.parse(JSON.stringify(slide.cards)) : undefined,
@@ -5498,9 +5603,14 @@ export class StudioService extends EventEmitter {
       project.revisions[slide.id] = revs;
 
       slide.layoutId = target.layoutId;
+      restoreComposition(project, slide, target);
       if (target.cards) {
         slide.cards = JSON.parse(JSON.stringify(target.cards));
         updateSlideHtmlAndCheckStale(slide, target.sectionHtml, true);
+        if (target.chartMeta?.cardsStale) {
+          slide.cardsStale = true;
+          slide.cardsHtmlHash = target.chartMeta.cardsHtmlHash;
+        }
       } else {
         updateSlideHtmlAndCheckStale(slide, target.sectionHtml, false);
       }
@@ -5551,6 +5661,7 @@ export class StudioService extends EventEmitter {
         revId: `r-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
         createdAt: new Date().toISOString(),
         reason: next.reason,
+        ...revisionFields(slide),
         layoutId: slide.layoutId,
         sectionHtml: slide.sectionHtml,
         cards: slide.cards ? JSON.parse(JSON.stringify(slide.cards)) : undefined,
@@ -5563,9 +5674,14 @@ export class StudioService extends EventEmitter {
       this.redoStacks.set(slide.id, redoList);
 
       slide.layoutId = next.layoutId;
+      restoreComposition(project, slide, next);
       if (next.cards) {
         slide.cards = JSON.parse(JSON.stringify(next.cards));
         updateSlideHtmlAndCheckStale(slide, next.sectionHtml, true);
+        if (next.chartMeta?.cardsStale) {
+          slide.cardsStale = true;
+          slide.cardsHtmlHash = next.chartMeta.cardsHtmlHash;
+        }
       } else {
         updateSlideHtmlAndCheckStale(slide, next.sectionHtml, false);
       }
@@ -5790,6 +5906,8 @@ export class StudioService extends EventEmitter {
     addRename(oldProject, outline.projectName);
     if (renames.length > 0) {
       for (const s of project.slides) {
+        // Component shells already use the brand/project roles updated by reconcileDeckChrome.
+        if (s.composition) continue;
         let nextHtml = s.sectionHtml;
         for (const [from, to] of renames) {
           nextHtml = replaceInTextNodes(nextHtml, from, to);
@@ -5881,13 +5999,19 @@ export class StudioService extends EventEmitter {
 
         const concurrency = studioBatchConcurrency(4);
         const failed: number[] = [];
+        const managed = project.slides.flatMap((s, idx) => s.composition ? [idx] : []);
+        const compiled = await renderChanges(project, managed.map(idx => ({
+          ...chartPage(project, project.slides[idx], idx), shellHtml: undefined,
+        })), signal);
+        const migrated = new Map(managed.map((idx, i) => [idx, compiled[i]]));
         const adaptCacheKey = `aside-adapt:${project.id}:${nextStyle}`;
         const runOneMigration = async (idx: number) => {
           if (signal.aborted) return;
           const slide = project.slides[idx];
           const nextLayout = mapLayoutId(slide.layoutId, idx, total);
           try {
-            const migratedHtml = await adaptSlideToLayout({
+            const result = migrated.get(idx);
+            const migratedHtml = result?.sectionHtml ?? await adaptSlideToLayout({
               targetStyleId: nextStyle,
               targetLayoutId: nextLayout,
               slideIndex: idx,
@@ -5905,6 +6029,7 @@ export class StudioService extends EventEmitter {
             }
             slide.layoutId = nextLayout;
             slide.sectionHtml = migratedHtml;
+            if (result) slide.composition = result.composition;
             const spec = outline.slides.find((os) => os.id === slide.id);
             if (spec) {
               spec.layoutId = nextLayout;
@@ -5912,6 +6037,7 @@ export class StudioService extends EventEmitter {
             }
           } catch (err) {
             if (signal.aborted) throw err;
+            if (managed.length) throw err;
             // One slide failing keeps its old markup instead of stopping the whole migration
             console.warn('[studio] style migration failed on slide', idx + 1, err);
             failed.push(idx + 1);
@@ -6567,7 +6693,13 @@ export class StudioService extends EventEmitter {
             signal,
           });
           const summary = `${result.slides} 页 · ${result.counts.text} 文本框 / ${result.counts.rect + result.counts.line + result.counts.path + result.counts.group} 矢量元素`;
-          this.notify('success', `可编辑 PPTX 已导出：${path.basename(outPptxPath)}（${summary}）`);
+          const staleNotes = target.slides.filter(s => !s.skip && s.composition && s.cardsStale && s.cards).length;
+          const hint = staleNotes ? `其中 ${staleNotes} 页图表已修改，演讲者备注保留原稿，请核对数据。` : '';
+          const pages = [...new Set(result.warnings.map(w => w.slide).filter(page => page > 0))].sort((a, b) => a - b);
+          const affected = pages.length ? `第 ${pages.slice(0, 8).join('、')}${pages.length > 8 ? ' 等' : ''} 页` : '部分页面';
+          const warning = result.warnings.length ? `${affected}可能有内容缺失或转为图片，请核对导出文件。` : '';
+          const detail = warning + hint;
+          this.notify(detail ? 'warning' : 'success', `可编辑 PPTX 已导出：${path.basename(outPptxPath)}（${summary}）${detail ? '。' + detail : ''}`);
         });
       },
       { rethrow: true, recordChatError: false },
@@ -6807,7 +6939,7 @@ export class StudioService extends EventEmitter {
         });
         const preservedCardUpdates: Array<{ slide: StudioSlide; cards: SlideCards }> = [];
         const slides: DeckSlide[] = project.slides.map((s, idx) => {
-          const plain = extractSlidePlainText(s.sectionHtml);
+          const plain = extractSlidePlainText(semanticSection(s));
           const prevSlide = findPrepSlide(s.id, idx);
           const slideId = preservedSlideIds[idx] || makeDeckSlideId(undefined, usedSlideIds);
           usedSlideIds.add(slideId);
@@ -6975,7 +7107,7 @@ export class StudioService extends EventEmitter {
     if (!project || project.slides.length === 0) return null;
     const htmlPath = studioDeckHtmlPath(project.id);
     const slides: DeckSlide[] = project.slides.map((s, idx) => {
-      const plain = extractSlidePlainText(s.sectionHtml);
+      const plain = extractSlidePlainText(semanticSection(s));
       return {
         index: idx + 1,
         hidden: Boolean(s.skip),

@@ -12,7 +12,7 @@ Projects are stored locally. Cloud features send relevant content to the service
 
 ![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Electron](https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white) ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB) [![Licenses](https://img.shields.io/badge/licenses-see_notices-111111)](THIRD_PARTY_NOTICES.md)
 
-**[Quick start](#quick-start)** &nbsp;·&nbsp; **[Features](#what-it-does)** &nbsp;·&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
+**[Quick start](#quick-start)** &nbsp;·&nbsp; **[Features](#what-it-does)** &nbsp;·&nbsp; [Windows FAQ](#windows-faq) &nbsp;·&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
 
 <br>
 
@@ -37,7 +37,9 @@ Requires **macOS 13 or later** (Apple Silicon recommended) or **Windows 10/11 (6
 
 ## Quick start
 
-**1 · Run from source**. Install Node.js 22.12.0 or later and run `npm ci && npm start` in the project root. Electron may download its runtime on the first launch. See [Build from source](#build-from-source).
+**1 · Install Auro 0.1.5**. Download the [macOS DMG (Apple Silicon)](https://github.com/Johnsonpipi/Auro/releases/download/v0.1.5/Auro-0.1.5-arm64.dmg) or the [Windows installer (x64)](https://github.com/Johnsonpipi/Auro/releases/download/v0.1.5/Auro-0.1.5-Setup-x64.exe). The Mac app is ad hoc signed and has not been notarized. The Windows installer is unsigned. See the [release notes and SHA-256 checksums](https://github.com/Johnsonpipi/Auro/releases/tag/v0.1.5) before installing.
+
+To run from source, install Node.js 22.12.0 or later. In the project root, run `npm ci` and then `npm start`. Electron may download its runtime on the first launch. See [Build from source](#build-from-source).
 
 **2 · Select a provider**. Configure an API key or local endpoint in **Settings → Model Services**. Studio can also use a signed-in Codex, Claude Code or Antigravity CLI. An installed CLI may send requests to a remote provider.
 
@@ -63,10 +65,12 @@ Each step reads what the previous one produced. The studio agent already knows w
 A tool-calling agent that turns rough material into a finished 16:9 deck.
 
 - **Any engine, any model**: the built-in agent (Gemini or any OpenAI-compatible API), or your local **Codex CLI**, **Claude Code CLI** or **Antigravity CLI** (`agy acp`). Star your favorite models and switch between them from the chat bar.
-- **Bring anything**: drag, pick or paste (`⌘V` / `Ctrl+V`) PDFs, DOCX, Markdown, CSV, JSON, HTML, images, logos, **videos** (MP4 / MOV / WebM) and old **`.pptx`** files. Images and speaker notes inside old decks are extracted too.
-- **Document-first outline, then page by page**: review the storyline in a clean reading layout with click-to-edit sections, then watch slides stream in one at a time. Interrupt and redirect at any point, insert new slides in place, click any element to tweak it, or roll a page back to an earlier version.
+- **Add references**. Drop in or pick PDFs, DOCX, Markdown, CSV, JSON, HTML, images and videos (MP4 / MOV / WebM). Paste screenshots with `⌘V` / `Ctrl+V`. Drop in a single `.pptx` to redesign an existing deck using its images and speaker notes as references.
+- **Keep files with the same name**. Import two copies of `Report.pdf` from different folders and the second appears as `Report (2).pdf`. Reimporting from the same path updates that reference. When you start a new deck, Studio keeps your draft and skips generation if every attachment fails to import.
+- **Edit and reorder the outline**. Click to edit text or drag a slide by its handle. To use the keyboard, focus the handle, press Space to pick up the slide, move it with the arrow keys and press Space to drop it. Once you confirm the outline, you can give more instructions or insert slides as the deck takes shape.
+- **Edit a selection**. Select an element on a slide and tell the agent what to change. For example, on a supported ECharts chart in units of ¥10,000, select the Q4 bar and enter `把 Q4 改为 192 万元，并同步本页关联指标` to set Q4 to ¥1.92 million and update the related figures on that slide. You can also restore an earlier version of a single slide.
 - **Slash commands**: `/new` · `/template` · `/publish` · `/check` · `/source`
-- **Export** a PDF, editable PPTX or self-contained HTML file, or sync the deck to the prep desk.
+- **Export** a PDF, editable PPTX with speaker notes or self-contained HTML file, or sync the deck to the prep desk. Supported charts become editable text and vector shapes in PowerPoint. Some complex effects are preserved as images.
 - **Prompt caching everywhere** (Gemini, OpenAI, Anthropic and CLI session reuse), with live hit rate and usage stats.
 
 <img src="assets/screenshots/engines.png" width="760" alt="Choose between the built-in agent and installed CLIs in Studio settings">
@@ -74,7 +78,7 @@ A tool-calling agent that turns rough material into a finished 16:9 deck.
 ### Template library
 
 - **Eight built-in design systems**: *Cobalt White · Tech Whitepaper*, *Obsidian · Swiss Editorial*, *Teal Paper · Research Editorial*, *Ink Grid · Swiss Minimal*, *Violet Pioneer · Editorial*, *Vitality Green · Tech Report*, *Soft Glow · Annual Insights* and *Cobalt Risograph · Warm Grid*. For each page, Auro picks the layout that fits the content.
-- **Extract a template from anything**: drop in a PDF or HTML page (including Claude Design exports), and AI extracts the palette, type scale, header and footer rules, a `style.md` and a full set of 1920×1080 layouts.
+- **Extract a template from PDF or HTML**. Choose **Create template** and drop in a design file, including HTML exported by Claude Design. AI extracts the palette, type scale, header and footer rules, a `style.md` and a full set of 1920×1080 layouts.
 - **Inspect and refine**: browse one page at a time, see every page at once, or read the design spec. Tweak a template by chatting with the AI, or duplicate one as a starting point.
 - **Share as `.zip`**: export a template and import it on another computer. Imports are checked for unsafe paths, and their HTML is cleaned before use.
 
@@ -87,12 +91,14 @@ A tool-calling agent that turns rough material into a finished 16:9 deck.
 
 ### Projects & knowledge base
 
+- **Global search**. Click the search button in the sidebar or press `⌘K` / `Ctrl+K` in the main window to find projects, decks, meetings, wiki content, settings and commands.
 - **Multi-session project AI chat**: each project puts a wide AI chat front and center, paired with a collapsible session history rail and an on-demand knowledge drawer. Answers retrieve across project files and wiki pages with clickable inline citations, and useful takeaways can be promoted straight to the Q&A bank.
 - **Structured project wiki**: four dedicated pages—**positions & red lines**, **key data & facts**, **product & architecture**, and **competitors & objections**—plus a **Q&A bank**.
 - **Auto-filing & conflict alerts**: import `md`, `docx`, `pdf`, `pptx`, `csv`, `html` and more. AI files the content into the right pages and flags anything that contradicts existing facts. Both the studio and project chat look things up in milliseconds.
 
 ### Script workbench & live pacing
 
+- **Track script generation**. The sidebar marks only the deck being processed, even when two projects contain decks with the same name.
 - **Unified script storyboard**: decks built in PPT Studio and imported `.pptx` / `.pdf` files share the same script storyboard workbench, with a dedicated script-chat channel for polishing talk tracks per slide or across the whole deck.
 - **Time-budgeted cue cards**: set your talk and Q&A length, and Auro gives each page its share of seconds based on its content (240 characters/min by default). Each card has a one-line framing, three talking points, the numbers and names you must get right, and a transition line. The full script is one keypress away.
 - **Script editor**: `⌘B` / `Ctrl+B` marks words to stress, `/` inserts a breath pause, and you get full undo, plus a running word count and time estimate.
@@ -103,7 +109,7 @@ A tool-calling agent that turns rough material into a finished 16:9 deck.
 
 ### Stage & stealth
 
-- **Native full-screen stage** for `.pdf`, `.pptx` and studio HTML decks, with embedded videos that play with sound, all without PowerPoint. You can also switch back to **Microsoft PowerPoint** and Auro will follow along (via AppleScript on macOS and PowerPoint COM on Windows).
+- **Native full-screen stage**. Auro can present PDFs, Studio HTML decks with embedded video and external PPTX files already prepared in the prep desk. Preparing an external PPTX for the first time requires desktop PowerPoint to render the slides. You can also present in **Microsoft PowerPoint** and Auro will follow along via AppleScript on macOS or PowerPoint COM on Windows.
 - **Capture protection**: the prompter and mini controller enable OS-level capture protection on both macOS and Windows. On newer macOS (`ScreenCaptureKit`) and some sharing tools, full-screen capture can still include protected windows, so in online meetings share **only the presentation window** (not the entire screen). On an external display, the audience sees only the clean slides.
 - **Mirroring kill switch**: if Auro detects screen mirroring (`system_profiler` on macOS, Win32 `QueryDisplayConfig` on Windows), the prompter hides itself.
 - **Mini controller**. Switch between cue cards and the full script or toggle the prompter. Tell participants and obtain consent before starting a recording.
@@ -136,13 +142,24 @@ Keys can also come from the environment: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `DA
 
 | macOS | Windows | Action |
 | :-- | :-- | :-- |
+| `⌘K` | `Ctrl+K` | Open global search in the main Auro window |
 | `⌥⌘1` / `⌥⌘2` | `Ctrl+Alt+1` / `Ctrl+Alt+2` | Prompter: cue card / script |
 | `⌥⌘L` | `Ctrl+Alt+L` | Start / stop meeting recording |
 | `⌥⌘H` | `Ctrl+Alt+H` | Hide / show the prompter |
 | `⌥⌘M` | `Ctrl+Alt+M` | Unlock / lock prompter dragging (snaps to the nearest screen edge) |
 | `⌥⌘T` | `Ctrl+Alt+T` | Start / pause the timer |
 
-All global shortcuts can be rebound in **Settings → Shortcuts**, which also warns you about conflicts with other apps.
+The search shortcut works in the main window. You can rebind the system-wide shortcuts in **Settings → Shortcuts**, which also warns you about conflicts with other apps.
+
+## Windows FAQ
+
+| Question | What to try |
+| :-- | :-- |
+| Why can't Studio read my PDF reference? | Each file can be up to **50 MB**. Try selecting and copying text from the PDF. For a scan, run optical character recognition (OCR) first or paste the relevant text into the prompt. |
+| Why won't my PDF load as a template? | On Windows, a PDF design source can be up to **80 MB** and **300 pages**. If it exceeds either limit, compress it or extract a few representative pages. |
+| Why can't I save a PPTX? | Close the destination file if it's open in PowerPoint, or save a copy with a shorter name in a folder you can write to. |
+| Why does Auro ask me to check certain slides after export? | Review images, labels and list numbers on the slides listed in the warning. If an image is missing, check that the original loads in Studio before exporting again. |
+| What can I do without PowerPoint? | Studio can export PPTX directly. To prepare a script for an external deck, save it as a PDF in your slide editor and import that PDF into the prep desk. |
 
 ## Privacy
 
@@ -157,18 +174,19 @@ Follow applicable laws and organizational policies. Use material you have permis
 
 ## Build from source
 
-Use macOS 13+ or Windows 10/11 (64-bit) and Node.js ≥ 22.12.0. The latest patch of Node.js 22 is recommended. With nvm installed, run `nvm use` in the project root.
+Use macOS 13+ or Windows 10/11 (64-bit) and Node.js ≥ 22.12.0. The latest patch of Node.js 22 is recommended. Check your installed version with `node -v`.
 
 ```bash
 npm ci
-npm start          # build and launch as the standalone "Auro" app
+npm start          # build and launch Auro Dev
 npm run dev        # dev mode with hot reload
 ```
 
 ```bash
 npm run typecheck         # TypeScript checks
 npm test                  # unit tests
-npm run test:startup      # startup smoke test
+npm run test:startup      # desktop checks for startup, controls, PDF import and PPTX export
+npm run test:charts       # chart generation, point editing and export checks
 npm run build             # production build
 npm run package:mac       # create a native-architecture .app and .dmg in release/
 npm run package:win       # build Windows x64 app and NSIS Setup.exe installer in release/

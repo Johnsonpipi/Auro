@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import JSZip from 'jszip';
 import { readSlides } from './pptx-text';
+import { sanitizeDialogFilename } from './file-formats';
 import {
   assembleDeckForPptx,
   buildPptxBuffer,
@@ -314,4 +315,98 @@ test('assembleDeckForPptx & writeDeckPptxFile emit calibrated OOXML vectors, cro
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('nested PPTX groups count fonts and vectors and resolve fallback patches without flattening the source', () => {
+  const box = { x: 100, y: 60, w: 320, h: 240 };
+  const patch = { ...box, t: 'patch' as const, id: 19 };
+  const { deck, counts, fonts } = assembleDeckForPptx({
+    slides: [{ items: [{ ...box, t: 'group', items: [
+      { ...box, t: 'text', paras: [{ L: 30, runs: [{ text: '120', font: 'Arial', size: 22, weight: 400, color: '000000' }] }] },
+      { ...box, t: 'group', items: [{ ...box, t: 'path', d: [['M', 0, 0], ['L', 10, 10]] }] }, patch,
+    ] }] }], patches: [], notes: {}, warnings: [],
+  }, new Map([[19, { data: Buffer.from('placeholder'), key: 'image' }]]));
+  assert.deepEqual([counts.group, counts.text, counts.path, counts.patch], [2, 1, 1, 1]);
+  assert.ok(fonts.includes('Arial'));
+  const group = deck.slides[0].items[0];
+  assert.equal(group.t, 'group');
+  assert.deepEqual(group.items.map(i => i.t), ['text', 'group', 'pic']);
+  assert.equal(patch.t, 'patch');
+});
+
+test('the PPTX writer prepares media inside groups without losing the group or its child', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'pptx-group-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'group.pptx');
+  const box = { x: 12, y: 20, w: 60, h: 60 };
+  const png = encodePng(1, 1, Buffer.from([20, 60, 200, 255]));
+  const url = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>';
+  const result = await writeDeckPptxFile({
+    slides: [{ items: [{ ...box, t: 'group', items: [{ ...box, t: 'pic', url }] }] }],
+    patches: [], notes: {}, warnings: [],
+  }, new Map(), file, {
+    transcodeImageToPngAsync: async req => {
+      assert.equal(req.url, url);
+      return png;
+    },
+  });
+  assert.equal(result.warnings.length, 0);
+  const zip = await JSZip.loadAsync(await readFile(file));
+  assert.match(await zip.file('ppt/slides/slide1.xml')!.async('string'), /<p:grpSp>.*<p:pic>.*<\/p:grpSp>/s);
+  const media = zip.file(/^ppt\/media\/.*\.png$/);
+  assert.equal(media.length, 1);
+  assert.deepEqual(await media[0].async('nodebuffer'), png);
+});
+
+test('save dialog defaults avoid Windows device names and preserve whole Unicode characters', () => {
+  for (const name of ['CON', 'con.export', 'nul', 'LPT1', 'COM²', 'aUx .txt']) {
+    assert.equal(sanitizeDialogFilename(name, '演示'), '_' + name);
+  }
+  assert.equal(sanitizeDialogFilename(' ...  ', '演示'), '演示');
+  assert.equal(sanitizeDialogFilename(' .总结:二期? . ', '演示'), '总结-二期-');
+  assert.equal(sanitizeDialogFilename('COM10', '演示'), 'COM10');
+  const long = sanitizeDialogFilename('年'.repeat(73) + '📌', '演示');
+  assert.equal(long, '年'.repeat(73));
+});
+
+test('PPTX staging does not lengthen long filenames and cleans up after failed replacement', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'auro-name-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const data: DeckExportData = { slides: [{ items: [] }], notes: {}, warnings: [], patches: [] };
+  const name = 'x'.repeat(240) + '.pptx';
+  const file = path.join(dir, name);
+  await writeFile(file, 'old');
+  await writeDeckPptxFile(data, new Map(), file);
+  const zip = await JSZip.loadAsync(await readFile(file), { checkCRC32: true });
+  assert.ok(zip.file('ppt/slides/slide1.xml'));
+  const occupied = path.join(dir, 'occupied.pptx');
+  await mkdir(occupied);
+  await assert.rejects(writeDeckPptxFile(data, new Map(), occupied));
+  assert.deepEqual((await readdir(dir)).sort(), ['occupied.pptx', name]);
+});
+
+test('missing PPTX snapshots report the affected slide instead of silently dropping content', () => {
+  const { warnings } = assembleDeckForPptx({
+    slides: [{ items: [] }, { label: '列表', items: [
+      { t: 'patch', id: 4, x: 1, y: 1, w: 130, h: 60, name: 'generated li' },
+    ] }], notes: {}, warnings: [], patches: [],
+  }, new Map());
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].slide, 2);
+  assert.equal(warnings[0].label, '列表');
+});
+
+test('a Windows file lock leaves the original PPTX intact and suggests saving elsewhere', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'auro-locked-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, '正在演示.pptx');
+  await writeFile(file, 'original');
+  const promises = require('node:fs/promises') as typeof import('node:fs/promises');
+  t.mock.method(promises, 'rename', async () => {
+    throw Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
+  });
+  const data: DeckExportData = { slides: [{ items: [] }], notes: {}, warnings: [], patches: [] };
+  await assert.rejects(writeDeckPptxFile(data, new Map(), file), /关闭正在使用该文件的程序.*另存/);
+  assert.equal(await readFile(file, 'utf8'), 'original');
+  assert.deepEqual(await readdir(dir), [path.basename(file)]);
 });

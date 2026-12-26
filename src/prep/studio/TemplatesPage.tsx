@@ -14,9 +14,7 @@ import {
   RiFolderZipLine,
   RiGridLine,
   RiImageLine,
-  RiKey2Line,
   RiLayoutGridLine,
-  RiListUnordered,
   RiLoader4Line,
   RiMoreFill,
   RiPaletteLine,
@@ -27,12 +25,15 @@ import {
 import { App as AntApp, Button, Dropdown, Input, Modal, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useFileDrop } from '../shared/useFileDrop';
 import { createPortal } from 'react-dom';
 import { copyTextToClipboard } from '../../shared/clipboard';
-import { hasBlockingOverlayOpen } from '../../shared/overlayGuard';
+import { ApiKeyChip, describeMissingEngine } from '../shared/ApiKeyNotice';
+import { OverviewSearch, SegmentedTabs, ViewToggle } from '../shared/OverviewControls';
 import { TopbarPageIcon } from '../shared/TopbarPageIcon';
 import type {
   PptStyleId,
+  StudioAgentSettingsView,
   StudioProjectSummary,
   StyleCatalog,
   StyleDetail,
@@ -95,6 +96,7 @@ interface TemplatesPageProps {
   catalogs: StyleCatalog[];
   projects: StudioProjectSummary[];
   hasKey: boolean;
+  studioAgent?: StudioAgentSettingsView;
   running: boolean;
   inShow?: boolean;
   onCollapseMini?(): void;
@@ -132,6 +134,7 @@ export const TemplatesPage = memo(function TemplatesPage({
   catalogs,
   projects,
   hasKey,
+  studioAgent,
   running,
   inShow,
   onCollapseMini,
@@ -147,14 +150,12 @@ export const TemplatesPage = memo(function TemplatesPage({
   const scrollTopRef = useRef<number>(
     getSession<TemplatesUiSession>(SESSION_KEYS.templatesUi, DEFAULT_TEMPLATES_UI).scrollTop,
   );
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const detailDialogRef = useRef<HTMLDivElement>(null);
   const detailSearchRef = useRef<HTMLInputElement>(null);
   const detailBodyRef = useRef<HTMLDivElement>(null);
   const detailIframeRef = useRef<HTMLIFrameElement>(null);
   const railListRef = useRef<HTMLDivElement>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
-  const dragDepthRef = useRef(0);
 
   const [busy, setBusy] = useState(false);
   const [filterTab, setFilterTab] = usePersistedState<FilterTab>(
@@ -167,12 +168,6 @@ export const TemplatesPage = memo(function TemplatesPage({
     'grid',
     { validate: isTemplateViewMode },
   );
-  const filterTabRefs = useRef<Record<FilterTab, HTMLButtonElement | null>>({
-    all: null,
-    custom: null,
-    builtin: null,
-    draft: null,
-  });
   const [uiSession, setUiSession] = useSessionState<TemplatesUiSession>(
     SESSION_KEYS.templatesUi,
     DEFAULT_TEMPLATES_UI,
@@ -199,7 +194,6 @@ export const TemplatesPage = memo(function TemplatesPage({
     },
     [setUiSession],
   );
-  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   // Restore page scrollTop on remount and flush latest scrollTop on unmount without per-scroll re-renders
@@ -307,36 +301,6 @@ export const TemplatesPage = memo(function TemplatesPage({
   const filteredDrafts = useMemo(() => draftProjects.filter(matchesDraft), [draftProjects, matchesDraft]);
   const filteredCustom = useMemo(() => customCatalogs.filter(matchesStyle), [customCatalogs, matchesStyle]);
   const filteredBuiltin = useMemo(() => builtinCatalogs.filter(matchesStyle), [builtinCatalogs, matchesStyle]);
-
-  // Press `/` to jump into search input when modal is closed
-  useEffect(() => {
-    if (detailStyleId || renameTarget || importConflict) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.defaultPrevented ||
-        e.isComposing ||
-        e.keyCode === 229 ||
-        e.key !== '/' ||
-        e.metaKey ||
-        e.ctrlKey ||
-        e.altKey
-      ) {
-        return;
-      }
-      if (hasBlockingOverlayOpen()) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-      ) {
-        return;
-      }
-      e.preventDefault();
-      searchInputRef.current?.focus();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [detailStyleId, renameTarget, importConflict]);
 
   const activeStyleSummary = useMemo(
     () => (detailStyleId ? catalogs.find((c) => c.id === detailStyleId) ?? null : null),
@@ -459,20 +423,6 @@ export const TemplatesPage = memo(function TemplatesPage({
     },
     [totalDetailSlides, detailStageOrigin],
   );
-
-  // Reset drag overlay if drag is cancelled outside the window or window loses focus
-  useEffect(() => {
-    const resetDrag = () => {
-      dragDepthRef.current = 0;
-      setIsDraggingFiles(false);
-    };
-    window.addEventListener('dragend', resetDrag);
-    window.addEventListener('blur', resetDrag);
-    return () => {
-      window.removeEventListener('dragend', resetDrag);
-      window.removeEventListener('blur', resetDrag);
-    };
-  }, []);
 
   // Listen to slide index updates posted from deck-stage.js inside the detail iframe
   useEffect(() => {
@@ -620,7 +570,7 @@ export const TemplatesPage = memo(function TemplatesPage({
   const handleImportDesignDoc = useCallback(async () => {
     if (busy || running) return;
     if (!hasKey) {
-      message.warning('请先在「模型与服务」中配置可用的 API Key 或 CLI 通道');
+      message.warning(describeMissingEngine(studioAgent).toastText);
       onOpenSettings();
       return;
     }
@@ -635,7 +585,7 @@ export const TemplatesPage = memo(function TemplatesPage({
     } finally {
       setBusy(false);
     }
-  }, [busy, running, hasKey, message, onOpenSettings, onOpenTemplateWorkbench]);
+  }, [busy, running, hasKey, studioAgent, message, onOpenSettings, onOpenTemplateWorkbench]);
 
   const handleImportArchiveResult = useCallback(
     (res: StyleImportResult | null) => {
@@ -699,28 +649,13 @@ export const TemplatesPage = memo(function TemplatesPage({
     [busy, message],
   );
 
-  const handleDropFiles = useCallback(
-    async (e: React.DragEvent) => {
-      e.preventDefault();
-      dragDepthRef.current = 0;
-      setIsDraggingFiles(false);
-      if (busy || running) return;
-
-      const files = Array.from(e.dataTransfer.files ?? []);
-      if (files.length === 0) return;
-
-      const zipPaths: string[] = [];
-      const supportedPaths: string[] = [];
-      for (const f of files) {
-        const fp = api.pathForFile(f);
-        if (!fp) continue;
-        if (SUPPORTED_ARCHIVE_RE.test(fp)) {
-          zipPaths.push(fp);
-        } else if (SUPPORTED_SOURCE_RE.test(fp)) {
-          supportedPaths.push(fp);
-        }
-      }
-
+  const { dragCount, dropProps } = useFileDrop({
+    target: 'template',
+    disabled: busy || running,
+    rootRef: pageRef,
+    async onFiles({ paths }) {
+      const zipPaths = paths.filter(path => SUPPORTED_ARCHIVE_RE.test(path));
+      const supportedPaths = paths.filter(path => SUPPORTED_SOURCE_RE.test(path));
       if (zipPaths.length > 0 && supportedPaths.length > 0) {
         message.warning('请分开拖入 .zip 模板包或 PDF / HTML 设计文档');
         return;
@@ -740,7 +675,7 @@ export const TemplatesPage = memo(function TemplatesPage({
       }
 
       if (!hasKey) {
-        message.warning('请先在「模型与服务」中配置可用的 API Key 或 CLI 通道');
+        message.warning(describeMissingEngine(studioAgent).toastText);
         onOpenSettings();
         return;
       }
@@ -760,8 +695,7 @@ export const TemplatesPage = memo(function TemplatesPage({
         setBusy(false);
       }
     },
-    [busy, running, hasKey, message, onOpenSettings, onOpenTemplateWorkbench, handleImportStyleZipPath],
-  );
+  });
 
   const handleEditCustomStyle = useCallback(
     async (styleId: PptStyleId) => {
@@ -953,7 +887,7 @@ export const TemplatesPage = memo(function TemplatesPage({
       >
         <button
           type="button"
-          className="tpl-card__more"
+          className="overview-more"
           aria-label={`「${style.name}」更多操作`}
           onClick={(e) => e.stopPropagation()}
         >
@@ -1120,7 +1054,7 @@ export const TemplatesPage = memo(function TemplatesPage({
       <Tooltip title="删除草稿">
         <button
           type="button"
-          className="tpl-card__more"
+          className="overview-more"
           aria-label={`删除草稿「${d.title}」`}
           onClick={(e) => {
             e.stopPropagation();
@@ -1261,54 +1195,13 @@ export const TemplatesPage = memo(function TemplatesPage({
   const detailTabLabel =
     detailTab === 'stage' ? '单页精览' : detailTab === 'sheet' ? '全景总览' : '设计规范';
 
-  const visibleFilterTabs = useMemo<FilterTab[]>(
-    () => (draftProjects.length > 0 ? ['all', 'custom', 'builtin', 'draft'] : ['all', 'custom', 'builtin']),
-    [draftProjects.length],
-  );
-
-  const handleFilterTabKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLButtonElement>) => {
-      const curIdx = visibleFilterTabs.indexOf(filterTab);
-      let nextIdx = -1;
-      if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % visibleFilterTabs.length;
-      else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + visibleFilterTabs.length) % visibleFilterTabs.length;
-      else if (e.key === 'Home') nextIdx = 0;
-      else if (e.key === 'End') nextIdx = visibleFilterTabs.length - 1;
-      if (nextIdx < 0) return;
-      e.preventDefault();
-      const next = visibleFilterTabs[nextIdx];
-      setFilterTab(next);
-      requestAnimationFrame(() => filterTabRefs.current[next]?.focus());
-    },
-    [filterTab, setFilterTab, visibleFilterTabs],
-  );
-
   return (
     <div
-      ref={pageRef}
       className="tpl-page"
       data-appearance={studioTheme.appearance}
       data-theme-id={studioTheme.themeId}
       style={studioTheme.contrastStyle}
-      onDragEnter={(e) => {
-        if (e.dataTransfer.types.includes('Files')) {
-          dragDepthRef.current += 1;
-          setIsDraggingFiles(true);
-        }
-      }}
-      onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('Files')) {
-          e.preventDefault();
-          e.dataTransfer.dropEffect = 'copy';
-        }
-      }}
-      onDragLeave={(e) => {
-        if (e.dataTransfer.types.includes('Files')) {
-          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-          if (dragDepthRef.current === 0) setIsDraggingFiles(false);
-        }
-      }}
-      onDrop={(e) => void handleDropFiles(e)}
+      {...dropProps}
     >
       {/* Borderless 52px Topbar — 1:1 parity with StudioHub & Project Space */}
       <header className="topbar tpl-topbar drag">
@@ -1320,17 +1213,7 @@ export const TemplatesPage = memo(function TemplatesPage({
         </div>
         <span className="topbar__spacer" />
         <div className="tpl-topbar__actions no-drag">
-          {!hasKey && (
-            <button
-              type="button"
-              className="tpl-topbar-warn-btn"
-              onClick={onOpenSettings}
-              title="前往设置配置模型或 CLI 通道"
-            >
-              <RiKey2Line size={13} />
-              <span>配置模型</span>
-            </button>
-          )}
+          {!hasKey && <ApiKeyChip onClick={onOpenSettings} />}
           <Tooltip title="直接导入本应用导出的 .zip 模板包（离线秒装，无需消耗 Token）">
             <button
               type="button"
@@ -1381,132 +1264,29 @@ export const TemplatesPage = memo(function TemplatesPage({
       >
         <div className="tpl-inner">
           {/* Unified Filter, Search & View-Mode Toolbar */}
-          <div className="tpl-toolbar">
-            <div className="tpl-tabs" role="tablist" aria-label="模板分类筛选">
-              <button
-                ref={(el) => {
-                  filterTabRefs.current.all = el;
-                }}
-                type="button"
-                role="tab"
-                tabIndex={filterTab === 'all' ? 0 : -1}
-                aria-selected={filterTab === 'all'}
-                className={`tpl-tab ${filterTab === 'all' ? 'is-active' : ''}`}
-                onClick={() => setFilterTab('all')}
-                onKeyDown={handleFilterTabKeyDown}
-              >
-                <span>全部</span>
-                <span className="tpl-tab__count">{catalogs.length + draftProjects.length}</span>
-              </button>
-              <button
-                ref={(el) => {
-                  filterTabRefs.current.custom = el;
-                }}
-                type="button"
-                role="tab"
-                tabIndex={filterTab === 'custom' ? 0 : -1}
-                aria-selected={filterTab === 'custom'}
-                className={`tpl-tab ${filterTab === 'custom' ? 'is-active' : ''}`}
-                onClick={() => setFilterTab('custom')}
-                onKeyDown={handleFilterTabKeyDown}
-              >
-                <span>自定义</span>
-                <span className="tpl-tab__count">{customCatalogs.length}</span>
-              </button>
-              <button
-                ref={(el) => {
-                  filterTabRefs.current.builtin = el;
-                }}
-                type="button"
-                role="tab"
-                tabIndex={filterTab === 'builtin' ? 0 : -1}
-                aria-selected={filterTab === 'builtin'}
-                className={`tpl-tab ${filterTab === 'builtin' ? 'is-active' : ''}`}
-                onClick={() => setFilterTab('builtin')}
-                onKeyDown={handleFilterTabKeyDown}
-              >
-                <span>内置精选</span>
-                <span className="tpl-tab__count">{builtinCatalogs.length}</span>
-              </button>
-              {draftProjects.length > 0 && (
-                <button
-                  ref={(el) => {
-                    filterTabRefs.current.draft = el;
-                  }}
-                  type="button"
-                  role="tab"
-                  tabIndex={filterTab === 'draft' ? 0 : -1}
-                  aria-selected={filterTab === 'draft'}
-                  className={`tpl-tab ${filterTab === 'draft' ? 'is-active' : ''}`}
-                  onClick={() => setFilterTab('draft')}
-                  onKeyDown={handleFilterTabKeyDown}
-                >
-                  <span>制作中草稿</span>
-                  <span className="tpl-tab__count">{draftProjects.length}</span>
-                </button>
-              )}
-            </div>
-
-            <div className="tpl-toolbar__right">
-              <div className="tpl-search">
-                <RiSearchLine size={13} className="tpl-search__ico" aria-hidden="true" />
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  className="tpl-search__input"
-                  value={searchQuery}
-                  placeholder="搜索模板名、风格或版式…"
-                  aria-label="搜索模板"
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                    if (e.key === 'Escape') {
-                      if (searchQuery) setSearchQuery('');
-                      else searchInputRef.current?.blur();
-                    }
-                  }}
-                />
-                {searchQuery ? (
-                  <button
-                    type="button"
-                    className="tpl-search__clear"
-                    aria-label="清除搜索"
-                    onClick={() => {
-                      setSearchQuery('');
-                      searchInputRef.current?.focus();
-                    }}
-                  >
-                    <RiCloseLine size={13} />
-                  </button>
-                ) : (
-                  <kbd className="tpl-search__kbd" aria-hidden="true">/</kbd>
-                )}
-              </div>
-
-              <div className="tpl-view-toggle" role="group" aria-label="视图切换">
-                <Tooltip title="卡片视图">
-                  <button
-                    type="button"
-                    className={`tpl-view-toggle__btn ${viewMode === 'grid' ? 'is-active' : ''}`}
-                    aria-label="卡片视图"
-                    aria-pressed={viewMode === 'grid'}
-                    onClick={() => setViewMode('grid')}
-                  >
-                    <RiLayoutGridLine size={14} />
-                  </button>
-                </Tooltip>
-                <Tooltip title="列表视图">
-                  <button
-                    type="button"
-                    className={`tpl-view-toggle__btn ${viewMode === 'list' ? 'is-active' : ''}`}
-                    aria-label="列表视图"
-                    aria-pressed={viewMode === 'list'}
-                    onClick={() => setViewMode('list')}
-                  >
-                    <RiListUnordered size={14} />
-                  </button>
-                </Tooltip>
-              </div>
+          <div className="overview-toolbar">
+            <SegmentedTabs<FilterTab>
+              label="模板分类筛选"
+              value={filterTab}
+              onChange={setFilterTab}
+              items={[
+                { value: 'all', label: '全部', count: catalogs.length + draftProjects.length },
+                { value: 'custom', label: '自定义', count: customCatalogs.length },
+                { value: 'builtin', label: '内置精选', count: builtinCatalogs.length },
+                ...(draftProjects.length
+                  ? [{ value: 'draft' as const, label: '制作中草稿', count: draftProjects.length }]
+                  : []),
+              ]}
+            />
+            <div className="overview-toolbar__group overview-toolbar__group--end">
+              <OverviewSearch
+                label="搜索模板"
+                placeholder="搜索模板名、风格或版式…"
+                value={searchQuery}
+                onChange={setSearchQuery}
+                shortcut={!detailStyleId && !renameTarget && !importConflict}
+              />
+              <ViewToggle value={viewMode} onChange={setViewMode} />
             </div>
           </div>
 
@@ -1588,13 +1368,13 @@ export const TemplatesPage = memo(function TemplatesPage({
       </div>
 
       {/* Full-page Drag & Drop Overlay */}
-      {isDraggingFiles && (
+      {dragCount > 0 && (
         <div className="tpl-drop-veil" aria-hidden="true">
           <div className="tpl-drop-veil__box">
             <span className="tpl-drop-veil__ico">
               <RiFileUploadLine size={24} />
             </span>
-            <strong>松开即可导入模板</strong>
+            <strong>松开导入模板{dragCount > 1 ? ` · ${dragCount} 个文件` : ''}</strong>
             <span>.zip 模板包将直接安装到本地库 · PDF / HTML 将由 AI 提取为新模板</span>
           </div>
         </div>

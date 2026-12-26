@@ -1,5 +1,12 @@
+import { captionSlots, replaceCaption } from './studio-charts/captions';
+import { blockNames } from './studio-charts/business';
+import { planSlideRoute, type SlideRoute } from './studio-charts/route';
+import type { GeneratedSlideResult } from './studio-charts/generate';
+import { renderChanges, describeComposition, mutationKey, planChartEdit, pointEditArgs, chartPage, reflowEdits } from './studio-charts/edit';
+import { digest, protectBody, semanticSection, stale } from './studio-charts/snapshot';
 import * as crypto from 'crypto';
-import { isSlideUpToDateDone, slideOutlineSpecHash, StudioSlideJobs, syncInPlaceGeneratingSlides } from './studio-slide-jobs';
+import { resolveStudioRefTarget } from './studio-ref-target';
+import { isSlideUpToDateDone, previousSlide, slideOutlineSpecHash, StudioSlideJobs, syncInPlaceGeneratingSlides } from './studio-slide-jobs';
 import { cleanGeneratedScript, normalizeScriptText, scriptLength } from './pace';
 import { DEFAULT_BANNED_WORDS, resolveActiveCustomStyle, SCRIPT_STYLE, speakerStylePrompt } from './script-style';
 import {
@@ -116,6 +123,8 @@ export const TURN_EMIT_THROTTLE_MS = 24;
 export interface StudioAgentHost {
   readonly project: StudioProject;
   saveProject(): Promise<void>;
+  commitChart?(index: number, expected: string, next: Required<Pick<StudioSlide, 'title' | 'conclusion' | 'sectionHtml' | 'composition'>>,
+    reason: string, signal: AbortSignal): Promise<void>;
   writeDeckAndSyncCanvas(mode: 'single' | 'rail' | 'reload', slideIndex?: number): Promise<void>;
   pushRevision(slide: StudioSlide, reason: string): void;
   pushScriptRevision?(slide: StudioSlide, reason: string, source?: SlideScriptRevisionSource): void;
@@ -135,6 +144,7 @@ export interface StudioAgentHost {
     signal?: AbortSignal,
   ): Promise<StudioGenerateScriptsResult>;
   generateSingleSlideFromSpec(params: {
+    route?: SlideRoute;
     outline: StudioOutline;
     slideIndex: number;
     slideSpec: StudioOutlineSlide;
@@ -143,7 +153,7 @@ export interface StudioAgentHost {
     cacheKey?: string;
     onUsage?: (usage: AgentTokenUsage) => void;
     signal?: AbortSignal;
-  }): Promise<{ sectionHtml: string; cards?: SlideCards }>;
+  }): Promise<GeneratedSlideResult>;
   generateSlidesBatchFromSpecs?(params: {
     outline: StudioOutline;
     items: { slideIndex: number; slideSpec: StudioOutlineSlide }[];
@@ -152,7 +162,7 @@ export interface StudioAgentHost {
     cacheKey?: string;
     onUsage?: (usage: AgentTokenUsage) => void;
     signal?: AbortSignal;
-  }): Promise<Map<number, { sectionHtml: string; cards?: SlideCards }>>;
+  }): Promise<Map<number, GeneratedSlideResult>>;
   getWikiPrefixSync?(): string;
   readWikiPage?(slug: string): Promise<string>;
   searchWiki?(query: string): Promise<string>;
@@ -1650,9 +1660,9 @@ const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
               pointsMarkdown: {
                 type: 'string',
                 description:
-                  '按自然说话动线排布的结构化要点（- 列表，每条优先「2～5 字锚点：一句主谓宾白话事实」，忠实保留真实条数/架构层数/表格/步骤，禁顿号连串和三连同构骨架）',
+                  '按自然说话动线排布的结构化要点（- 列表，每条优先「2～5 字锚点：一句主谓宾白话事实」，忠实保留真实条数/架构层数/表格/步骤，禁顿号连串和三连同构骨架）。数据图保留带单位表头和原始数据的 Markdown 表格。瀑布图用项目、类型和数值三列，类型为 start、delta、subtotal 或 total，变动项保留正负号。环形图用类别与数值两列。分层架构每行写“层名：模块、模块”，治理柱写“治理：项目、项目”，关系写“连线：模块→模块”。泳道图使用 ID、角色、阶段、节点、下一步五列表，下一步写目标 ID，可写“B[通过]；A[退回]”。时间轴用时间、阶段、说明、状态表，缺失日期不补造。战略象限每行写“横轴：投入（低→高）”“纵轴：收益（低→高）”及“左上：分区名：事项、事项”等四区。只有已有数值时才用数字轴范围和名称、X、Y 三列表。',
               },
-              visualBrief: { type: 'string', description: '推荐版面组织形式（如“四层架构图”“六宫格能力矩阵”）或配图画面主体' },
+              visualBrief: { type: 'string', description: '推荐版面组织形式（如“四层架构图”“六宫格能力矩阵”）或配图画面主体。数据页写明图表类型，跨柱增长箭头写明指标列和起止类别。' },
               speakerIntent: { type: 'string', description: '下沉到隐身提词器的补充论据与数字口径（≤80 字）' },
               budgetSec: { type: 'integer', description: '本页讲演秒数（20～120）' },
             },
@@ -1744,6 +1754,25 @@ const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
         includeCards: { type: 'boolean', description: '是否同时返回提词卡与口播稿（默认 true；仅看 HTML 调样式时可传 false）' },
       },
       required: ['slideNumber'],
+    },
+  },
+  {
+    name: 'edit_chart',
+    description: '仅用于 read_slide 返回的可编辑组件。复制 slideId、revision、key 和 blockId，一次仅修改一个组件。setHighlight 传 rowId，setValue 传 rowId、datasetId、columnId 与 value（数值列传十进制字符串，表格文本列传新文本），setLabel 传组件标题 text。涉及结论卡、KPI 或关联文案时，必须先获用户明确同步授权再传 syncLinked=true。',
+    parameters: {
+      type: 'object',
+      properties: {
+        slideNumber: { type: 'integer' }, slideId: { type: 'string' }, blockId: { type: 'string' },
+        revision: { type: 'integer' }, key: { type: 'string' }, syncLinked: { type: 'boolean' },
+        operations: { type: 'array', items: {
+          type: 'object', required: ['op'], properties: {
+            op: { type: 'string', enum: ['setHighlight', 'setLabel', 'setValue'] },
+            rowId: { type: 'string' }, datasetId: { type: 'string' }, columnId: { type: 'string' },
+            value: { type: 'string' }, text: { type: 'string' },
+          },
+        } },
+      },
+      required: ['slideNumber', 'slideId', 'blockId', 'revision', 'key', 'operations'],
     },
   },
   {
@@ -2149,6 +2178,18 @@ function buildDeckAgentTools(): AgentToolSpec[] {
   });
 }
 
+// Each of these tools checks slide numbers or slot IDs before writing. Deck-wide and structural
+// tools must stay out of point edits, including tools added in the future.
+const POINT_EDIT_TOOL_NAMES = new Set([
+  'edit_chart',
+  'edit_slide',
+  'write_slide',
+  'batch_edit_slides',
+  'edit_slide_scripts',
+  'check_deck_layout',
+  'generate_slot_images',
+]);
+
 const SHARED_TEMPLATE_TOOL_NAMES = new Set([
   'update_todos',
   'read_slide',
@@ -2480,7 +2521,8 @@ export function getActiveStudioAgentTools(
     );
     return [...TEMPLATE_ONLY_TOOLS, ...shared];
   }
-  return buildDeckAgentTools();
+  const tools = buildDeckAgentTools();
+  return project.slides.some(s => s.composition) ? tools : tools.filter(t => t.name !== 'edit_chart');
 }
 
 export function buildExternalDeckScriptSystemPrompt(): string {
@@ -2653,14 +2695,14 @@ ${SCRIPT_STYLE}`;
     if (params.incrementalSlideNumbers && params.incrementalSlideNumbers.length > 0) {
       const nums = [...new Set(params.incrementalSlideNumbers)].sort((a, b) => a - b);
       const pageLabels = nums.map((n) => `P${pad2(n)}`).join('、');
-      return `## 本轮任务模式：增量新增页面逐页构建与局部质检收口（仅生成 ${pageLabels}，共 ${nums.length} 页）
-用户已审阅并确认新增大纲，点击了「生成新增 ${nums.length} 页」。请严格按以下闭环执行，**严禁触碰其余已有页面**：
-1. 调用 \`update_todos\` 列出 3 步计划（逐页生成新增 ${nums.length} 页 1920×1080 画面 → 对新增页执行 1920×1080 真实版面质检 → 修复新增页版面问题并复检收口）；
-2. 调用 \`generate_slides_batch({ slideNumbers: ${JSON.stringify(nums)} })\` 仅生成本次新增页面 HTML（不顺带生成口播稿，其余已有页面自动原样保留）；
-3. 根据 \`generate_slides_batch\` 返回的 \`generatedSlideNumbers\`（或省略 \`slideNumbers\` 由系统自动限定本次新增页）调用 \`check_deck_layout\` 仅对本次新增页执行 1920×1080 真实浏览器 DOM 质检；
-4. 若 \`problems\` 或 \`residue\` 非空，仅针对新增问题页调用 \`read_slide\` + \`edit_slide\`（或 \`manage_slides\` 的 \`step_delta\`）精准修复，然后再次调用 \`check_deck_layout\` 复检，直到 \`ok: true\`（最多修 2～3 轮）；
+      return `## 本轮任务模式：指定页逐页构建与局部质检收口（仅生成 ${pageLabels}，共 ${nums.length} 页）
+用户已审阅并确认大纲，点击了「仅生成这 ${nums.length} 页」。请严格按以下闭环执行，**严禁触碰其余已有页面**：
+1. 调用 \`update_todos\` 列出 3 步计划（逐页生成 ${nums.length} 页 1920×1080 画面 → 对指定页执行 1920×1080 真实版面质检 → 修复指定页版面问题并复检收口）；
+2. 调用 \`generate_slides_batch({ slideNumbers: ${JSON.stringify(nums)} })\` 仅生成指定页面（不顺带生成口播稿，其余已有页面自动原样保留）；
+3. 根据 \`generate_slides_batch\` 返回的 \`generatedSlideNumbers\`（或省略 \`slideNumbers\` 由系统自动限定本次指定页）调用 \`check_deck_layout\` 仅对本次指定页执行 1920×1080 真实浏览器 DOM 质检；
+4. 若 \`problems\` 或 \`residue\` 非空，仅针对指定范围内的问题页调用 \`read_slide\` + \`edit_slide\`（或 \`manage_slides\` 的 \`step_delta\`）精准修复，然后再次调用 \`check_deck_layout\` 复检，直到 \`ok: true\`（最多修 2～3 轮）；
 5. **不要主动调用 \`generate_slot_images\` 或 \`generate_deck_scripts\`**（配图与全篇口播稿均等用户审阅定稿后按需触发）；
-6. 最后用 2～4 句简明中文汇报本次新增生成的页数、页面标题与版面质检结果，并提醒用户确认画面后可在「讲稿」页签补齐或重顺全篇口播稿。`;
+6. 最后用 2～4 句简明中文汇报本次生成的页数、页面标题与版面质检结果，并提醒用户确认画面后可在「讲稿」页签补齐或重顺全篇口播稿。`;
     }
     return `## 本轮任务模式：全篇幻灯片逐页构建与质检收口
 用户已确认当前大纲并点击「生成幻灯片」。请严格按以下闭环执行：
@@ -3022,28 +3064,44 @@ ${JSON.stringify(project.outline, null, 2)}
   };
 }
 
-function formatRefTargetContextBlock(
+export function formatRefTargetContextBlock(
   project: StudioProject,
-  refTarget: StudioRefTarget,
+  ref: StudioRefTarget,
   activeStep?: StudioActiveStep,
 ): string {
+  const refTarget = resolveStudioRefTarget(ref, project.slides, project.kind === 'template');
+  if (!refTarget) return '选中的页面已不存在，请停止修改并让用户重新选择。';
   const targetSlideNum = refTarget.slideIndex + 1;
   const prefix = slideScopePrefix(project);
   const isScriptRef =
-    activeStep === 'script' && !refTarget.domPath && !refTarget.slotId && !refTarget.outerHtmlSnippet;
+    activeStep === 'script' &&
+    !refTarget.domPath &&
+    !refTarget.elementPath?.length &&
+    !refTarget.slotId &&
+    !refTarget.outerHtmlSnippet;
+  const bm = refTarget.boxMetrics;
+  const metricsText = bm
+    ? `1920×1080 基准宽 ${Math.round(bm.width)}px × 高 ${Math.round(bm.height)}px（坐标 x=${Math.round(bm.x)}, y=${Math.round(bm.y)}；父容器 ${Math.round(bm.parentWidth)}×${Math.round(bm.parentHeight)}px${bm.display ? `，display: ${bm.display}` : ''}${bm.gridColumns ? `，grid-template-columns: ${bm.gridColumns}` : ''}${bm.fontSize ? `，当前字号 ${Math.round(bm.fontSize)}px` : ''}）`
+    : '';
   const refLines = [
     isScriptRef
       ? '## 用户从讲稿页带入的 @指定页引用目标（请优先针对该页讲稿与提词卡精准修改，保持其余页不动）'
       : '## 用户在画布上框选的 @局部引用目标（请优先针对该模块精准修改，保持本页其余部分不动）',
     `- 所在页码：${prefix}${pad2(targetSlideNum)}（\`slideNumber: ${targetSlideNum}\`）`,
+    ...(refTarget.elementPath?.length ? ['- 本轮指哪改哪仅允许修改此页，忽略此前对话中的其他页码和全局范围。'] : []),
     `- ${isScriptRef ? '引用对象' : '模块标识'}：${refTarget.label}`,
     ...(refTarget.snippet.trim()
       ? [`- ${isScriptRef ? '当前讲稿摘录' : '模块当前文本'}：「${refTarget.snippet}」`]
       : []),
+    ...(refTarget.blockId ? [`- 仅通过 edit_chart 更新选中组件 ${refTarget.blockId}${refTarget.partId ? '，限定 partId=' + refTarget.partId + ' 对应的数据行和列' : ''}。请先 read_slide 获取当前 revision 和 key，禁止直接改 DOM。`] : []),
     ...(refTarget.slotId ? [`- 媒体槽位 ID：\`${refTarget.slotId}\``] : []),
     ...(refTarget.tagName || refTarget.domPath
       ? [`- DOM 定位：\`${refTarget.domPath || refTarget.tagName}\``]
       : []),
+    ...(refTarget.elementPath?.length
+      ? [`- 元素下标路径：\`[${refTarget.elementPath.join(', ')}]\``]
+      : []),
+    ...(metricsText ? [`- 目标盒模型度量：${metricsText}`] : []),
     ...(refTarget.inlineStyle ? [`- 当前行内样式：\`${refTarget.inlineStyle}\``] : []),
     ...(refTarget.outerHtmlSnippet
       ? [`- 目标元素 HTML 片段：\n\`\`\`html\n${refTarget.outerHtmlSnippet}\n\`\`\``]
@@ -3521,6 +3579,22 @@ export function resolveChatMutationScope(
   >,
   tracker?: Pick<RuntimeTracker, 'extraUserPrompts' | 'createdSlideIds' | 'initialActiveSlideId' | 'initialRefSlideId'>,
 ): ChatMutationScope {
+  // A point pick grants access to one stable slide. Neither prior asks nor wording like
+  // “把这里的字都改成红色” can expand it, even during an interjection or a resumed session.
+  if (params.mode === 'chat' && params.refTarget?.elementPath?.length) {
+    const { slideId } = params.refTarget;
+    const slideNumber = resolveCurrentSlideNumberById(project, slideId);
+    if (!slideNumber) return { mode: 'read-only', reason: 'missing-point-target' };
+    if (isPureCopyInspectionPrompt(tracker?.extraUserPrompts.at(-1) ?? params.userPrompt)) {
+      return { mode: 'read-only', reason: 'copy-inspection-only' };
+    }
+    return {
+      mode: 'scoped',
+      allowedSlideNumbers: new Set([slideNumber]),
+      allowedSlideIds: new Set([slideId]),
+      primarySlideNumber: slideNumber,
+    };
+  }
   if (params.mode !== 'chat' || project.slides.length === 0 || params.activeSlideJob || params.recoverSlideJob) {
     return { mode: 'unrestricted', reason: 'build-or-empty' };
   }
@@ -3800,7 +3874,7 @@ function checkSlideMutationGuard(
     const allowedList = displayNums.map((n) => `P${pad2(n)}`).join('、');
     return `【增量构建保护已拦截】本轮仅允许生成并质检修复新增页面（${allowedList}），严禁修改已有页面 P${pad2(slideNum)}！`;
   }
-  if (slide && tracker.createdSlideIds.has(slide.id)) return null;
+  if (slide && tracker.createdSlideIds.has(slide.id) && !params.refTarget?.elementPath?.length) return null;
   const scope = resolveChatMutationScope(project, params, tracker);
   if (scope.mode === 'unrestricted') return null;
 
@@ -3851,10 +3925,14 @@ function checkBatchGenerationGuard(
     return null;
   }
   const combinedPrompt = [params.userPrompt, ...tracker.extraUserPrompts].join('\n');
+  if (!explicitRebuild(combinedPrompt) && targetSlideNumbers.some(n =>
+    project.slides.find(s => s.id === project.outline?.slides[n - 1]?.id)?.composition)) {
+    return '生成会覆盖已有组件。请用 edit_chart，或明确要求整页重做。';
+  }
   if (OUTLINE_ONLY_INTENT_RE.test(combinedPrompt)) {
     const count = tracker.insertedOutlineSlideIds.size;
     return count > 0
-      ? `【大纲优先保护已拦截】用户本轮明确要求先调整/确认大纲而不直接生页，刚刚通过 patch_outline 新增了 ${count} 页大纲。请立即结束本轮，用简明中文汇总新增大纲页的标题与要点，邀请用户审阅后点击「生成新增 ${count} 页」或在对话中确认生成。`
+      ? `【大纲优先保护已拦截】用户本轮明确要求先调整/确认大纲而不直接生页，刚刚通过 patch_outline 新增了 ${count} 页大纲。请立即结束本轮，用简明中文汇总新增大纲页的标题与要点，邀请用户审阅后点击「仅生成这 ${count} 页」或在对话中确认生成。`
       : `【大纲优先保护已拦截】用户本轮明确要求先修改/调整大纲、等待确认后再生成幻灯片，禁止直接调用 generate_slides_batch！请仅使用 patch_outline / write_outline 更新大纲，然后立即结束本轮并邀请用户审阅确认。`;
   }
   const scope = resolveChatMutationScope(project, params, tracker);
@@ -3994,6 +4072,11 @@ function checkDeckScriptsScopeGuard(
   return null;
 }
 
+function explicitRebuild(prompt: string): boolean {
+  return !/(不要|无需|禁止|别).{0,6}(重做|重写|重新生成|重建|换版式)/.test(prompt) &&
+    /(重做|重写|重新生成|重建|换版式|更换版式).{0,10}(页|整套|全部|全篇)|(整页|本页|这页|整套|全部|全篇).{0,8}(重做|重写|重新生成|重建|换版式|更换版式)/.test(prompt);
+}
+
 function recordMutatedSlide(tracker: RuntimeTracker, slide?: StudioSlide): void {
   tracker.mutatedSlides = true;
   tracker.dirtySinceLastCheck = true;
@@ -4124,7 +4207,24 @@ async function executeStudioTool(
   // 3. Unified read-only guard: block ALL non-read-only tools when the user only requested copy inspection.
   if (!isReadOnlyStudioTool(call.name)) {
     const entryScope = resolveChatMutationScope(project, params, tracker);
+    if (
+      params.refTarget?.elementPath?.length &&
+      !POINT_EDIT_TOOL_NAMES.has(call.name) &&
+      !(call.name === 'manage_slides' && args.action === 'step_delta')
+    ) {
+      return {
+        callId: call.id,
+        name: call.name,
+        output: { ok: false, error: '【防扩散保护】指哪改哪仅允许修改选中页面的内容，请使用 edit_slide。' },
+      };
+    }
+    if (params.refTarget?.blockId && !['edit_chart', 'check_deck_layout'].includes(call.name)) {
+      return { callId: call.id, name: call.name, output: { ok: false, error: '选中了受管组件，仅可通过 edit_chart 修改。' } };
+    }
     if (entryScope.mode === 'read-only') {
+      if (entryScope.reason === 'missing-point-target') {
+        return { callId: call.id, name: call.name, output: { ok: false, error: '选中的页面已不存在，请重新选择。' } };
+      }
       const scriptOnly = isScriptOnlyAgentRun(project, params.chatChannel, params.scriptOnlyMode);
       return {
         callId: call.id,
@@ -5905,7 +6005,7 @@ async function executeStudioTool(
             ...(project.slides.length > 0 && directTargetNums.length > 0
               ? {
                   nextStepHint: userAskedOutlineOnly
-                    ? `已将新增页面（${directTargetLabels}，共 ${directTargetNums.length} 页）写入大纲，原有 ${project.slides.length} 页保持不变。请立即停止本轮工具调用，用简明中文汇总本次新增页的标题与核心要点，邀请用户在左侧大纲视图审阅确认后点击「生成新增 ${directTargetNums.length} 页」或在对话中确认生成。`
+                    ? `已将新增页面（${directTargetLabels}，共 ${directTargetNums.length} 页）写入大纲，原有 ${project.slides.length} 页保持不变。请立即停止本轮工具调用，用简明中文汇总本次新增页的标题与核心要点，邀请用户在左侧大纲视图审阅确认后点击「仅生成这 ${directTargetNums.length} 页」或在对话中确认生成。`
                     : `已将新增页面直接插入目标位置（${directTargetLabels}，共 ${directTargetNums.length} 页），原有 ${project.slides.length} 页保持不变。无需等待确认，请立即在同一轮调用 generate_slides_batch({ slideNumbers: ${JSON.stringify(directTargetNums)} }) 在插入位置原位生成画面，随后按 generate_slides_batch 返回的 generatedSlideNumbers 调用 check_deck_layout（或省略 slideNumbers 由系统自动限定新增页）仅质检新增页。`,
                 }
               : {}),
@@ -5923,7 +6023,8 @@ async function executeStudioTool(
           };
         }
 
-        const outline = project.outline;
+        const projectId = project.id;
+        const outline = { ...project.outline, slides: project.outline.slides.map(s => ({ ...s })) };
         const slideById = new Map(project.slides.map((s) => [s.id, s]));
         const preExistingDoneIds = new Set(
           project.slides.filter((s) => s.status === 'done').map((s) => s.id),
@@ -5958,7 +6059,7 @@ async function executeStudioTool(
         const confirmFullRebuild = Boolean(args.confirmFullRebuild);
         const upToDateDoneIds = new Set(
           outline.slides
-            .filter((spec) => isSlideUpToDateDone(slideById.get(spec.id), outline.styleId, spec))
+            .filter((spec) => isSlideUpToDateDone(slideById.get(spec.id), outline.styleId, spec, project.brief))
             .map((spec) => spec.id),
         );
         const hasMissingOrStale = outline.slides.some((s) => !upToDateDoneIds.has(s.id));
@@ -6003,7 +6104,13 @@ async function executeStudioTool(
           .map((n) => outline.slides[n - 1]?.id)
           .filter((id): id is string => Boolean(id));
         const targetIdSet = new Set(effectiveTargetIds);
-        const prevById = new Map(project.slides.map((s) => [s.id, { ...s }] as const));
+        const prevById = new Map(project.slides.map(s => [s.id, previousSlide(project, s)]));
+        const routes = new Map<string, SlideRoute>();
+        const prompt = params.mode === 'chat' ? params.userPrompt : project.messages.filter(m => m.role === 'user').at(-1)?.text;
+        for (const id of effectiveTargetIds) {
+          const spec = outline.slides.find(s => s.id === id)!;
+          routes.set(id, planSlideRoute(project, spec, prevById.get(id), prompt));
+        }
         const expectedSlideIds = outline.slides
           .filter((s) => targetIdSet.has(s.id) || prevById.has(s.id))
           .map((s) => s.id);
@@ -6079,13 +6186,20 @@ async function executeStudioTool(
             : project.brief;
 
         type PendingSlideOutcome =
-          | { ok: true; idx: number; sectionHtml: string; cards?: SlideCards; durationMs?: number }
+          | ({ ok: true; idx: number; durationMs?: number } & GeneratedSlideResult)
           | { ok: false; idx: number; error: string }
           | { skipped: true; idx: number };
 
         const readyBySlot = new Array<PendingSlideOutcome | undefined>(targetIndices.length);
         let nextCommitSlot = 0;
         let commitChain: Promise<void> = Promise.resolve();
+
+        const restoreFailedSlide = (slide: StudioSlide, error: string) => {
+          const previous = prevById.get(slide.id);
+          if (previous?.status === 'done') Object.assign(slide, previous);
+          else slide.status = 'error';
+          slide.error = error;
+        };
 
         const enqueueOrderedFlush = () => {
           commitChain = commitChain
@@ -6101,7 +6215,7 @@ async function executeStudioTool(
                 const spec = outline.slides[idx];
                 const slideIdx = spec ? project.slides.findIndex((s) => s.id === spec.id) : -1;
                 const targetSlide = slideIdx >= 0 ? project.slides[slideIdx] : undefined;
-                if (!spec || !targetSlide) continue;
+                if (!spec || !targetSlide || host.project.id !== projectId || !project.outline?.slides.some(s => s.id === spec.id)) continue;
 
                 const displaySlideNum = slideIdx + 1;
                 if (outcome.ok) {
@@ -6115,6 +6229,7 @@ async function executeStudioTool(
                     }
                   }
                   const dedupedSectionHtml = dedupeSlideImageSlotIds(outcome.sectionHtml, slideIdx, otherSlotIds);
+                  targetSlide.composition = outcome.composition;
                   targetSlide.layoutId = spec.layoutId;
                   targetSlide.chapter = spec.chapter;
                   targetSlide.title = spec.title;
@@ -6142,8 +6257,7 @@ async function executeStudioTool(
                   });
                   generatedSlideIds.push(targetSlide.id);
                 } else {
-                  targetSlide.status = 'error';
-                  targetSlide.error = outcome.error;
+                  restoreFailedSlide(targetSlide, outcome.error);
                   failedSlides.push({ slideNumber: displaySlideNum, error: outcome.error });
                   completedItems.push(`✕ P${pad2(displaySlideNum)} ${spec.title}：${outcome.error.slice(0, 40)}`);
                 }
@@ -6165,12 +6279,12 @@ async function executeStudioTool(
                 } catch (err) {
                   console.warn(`[studio-agent] slide P${pad2(displaySlideNum)} commit flush failed:`, err);
                   const errMsg = err instanceof Error ? err.message : String(err);
-                  if (targetSlide.status === 'done') {
-                    targetSlide.status = 'error';
-                    targetSlide.error = `页面保存失败：${errMsg}`;
+                  if (outcome.ok) {
+                    const error = '页面保存失败：' + errMsg;
+                    restoreFailedSlide(targetSlide, error);
                     const genIdx = generatedSlideIds.lastIndexOf(targetSlide.id);
                     if (genIdx >= 0) generatedSlideIds.splice(genIdx, 1);
-                    failedSlides.push({ slideNumber: displaySlideNum, error: targetSlide.error });
+                    failedSlides.push({ slideNumber: displaySlideNum, error });
                   }
                 }
               }
@@ -6306,6 +6420,7 @@ async function executeStudioTool(
               targetSlide.status = 'generating';
             }
             const res = await host.generateSingleSlideFromSpec({
+              route: routes.get(spec.id),
               outline,
               slideIndex: idx,
               slideSpec: spec,
@@ -6318,8 +6433,7 @@ async function executeStudioTool(
             readyBySlot[slot] = {
               ok: true,
               idx,
-              sectionHtml: res.sectionHtml,
-              cards: res.cards,
+              ...res,
               durationMs: Date.now() - slideStartedAt,
             };
           } catch (err) {
@@ -6344,9 +6458,9 @@ async function executeStudioTool(
           typeof host.generateSlidesBatchFromSpecs === 'function' &&
           concurrency <= 1 &&
           allSlots.length >= 2;
-        const isFixedStructural = (idx: number) => {
+        const needsSingle = (idx: number) => {
           const lid = (outline.slides[idx]?.layoutId || '').trim();
-          return lid === 'cover' || lid === 'closing' || lid === 'chapter';
+          return Boolean(routes.get(outline.slides[idx].id)) || ['cover', 'closing', 'chapter', 'toc'].includes(lid);
         };
 
         if (canMicroBatch) {
@@ -6354,14 +6468,15 @@ async function executeStudioTool(
           let cursor = 0;
           let microChunksCreated = 0;
           while (cursor < allSlots.length) {
-            if (isFixedStructural(allSlots[cursor].idx)) {
+            if (needsSingle(allSlots[cursor].idx)) {
               groups.push({ kind: 'single', entry: allSlots[cursor] });
               cursor += 1;
               continue;
             }
             const chunkLimit = microChunksCreated === 0 ? 2 : 3;
             const runEntries: { idx: number; slot: number }[] = [];
-            while (cursor < allSlots.length && runEntries.length < chunkLimit && !isFixedStructural(allSlots[cursor].idx)) {
+            while (cursor < allSlots.length && runEntries.length < chunkLimit && !needsSingle(allSlots[cursor].idx)) {
+              if (runEntries.length && allSlots[cursor].idx !== runEntries.at(-1)!.idx + 1) break;
               runEntries.push(allSlots[cursor]);
               cursor += 1;
             }
@@ -6437,7 +6552,7 @@ async function executeStudioTool(
               total,
             });
 
-            let resultsMap: Map<number, { sectionHtml: string; cards?: SlideCards }> | null = null;
+            let resultsMap: Map<number, GeneratedSlideResult> | null = null;
             try {
               resultsMap = await host.generateSlidesBatchFromSpecs!({
                 outline,
@@ -6463,8 +6578,7 @@ async function executeStudioTool(
                 readyBySlot[e.slot] = {
                   ok: true,
                   idx: e.idx,
-                  sectionHtml: hit.sectionHtml,
-                  cards: hit.cards,
+                  ...hit,
                   durationMs: perSlideDuration,
                 };
               } else {
@@ -6510,6 +6624,7 @@ async function executeStudioTool(
         }
         await commitChain;
         signal.throwIfAborted();
+        if (host.project.id !== projectId) throw new Error('已切换项目，本次页面生成已停止。');
 
         const remainingSlideNumbers = targetIndices
           .filter((idx) => !attemptedIndices.has(idx))
@@ -6549,6 +6664,7 @@ async function executeStudioTool(
           !pausedForInterjection &&
           !isPartialBudgetChunk &&
           !anyStillGenerating &&
+          !failedSlides.length &&
           project.slides.length === outline.slides.length
         ) {
           tracker.builtFullDeck = true;
@@ -6567,8 +6683,8 @@ async function executeStudioTool(
           }
         }
 
-        const successCount = done - failedSlides.length;
-        const totalCompletedInDeck = project.slides.filter((s) => s.status === 'done').length;
+        const successCount = generatedSlideIds.length;
+        const totalCompletedInDeck = project.slides.filter((s) => s.status === 'done' && !s.error).length;
         const hasCacheTotals =
           batchUsage.cachedInputTokens > 0 || (usageReports > 0 && cachedTelemetryReports === usageReports);
         const batchUsageSummary: AgentTokenUsage | undefined =
@@ -6610,7 +6726,7 @@ async function executeStudioTool(
                   ? `全篇进度 ${totalCompletedInDeck}/${outline.slides.length} · 剩余 ${remainingSlideNumbers.length} 页自动续批`
                   : failedSlides.length > 0
                     ? `成功 ${successCount} 页，失败 ${failedSlides.length} 页`
-                    : `全部 ${total} 页 HTML 画面与提词卡已就绪`
+                    : `已生成 ${total} 页画面`
             }${batchUsageSuffix}`,
             items: completedItems,
             progressDone: successCount,
@@ -6668,7 +6784,8 @@ async function executeStudioTool(
           };
         }
         const includeCards = args.includeCards !== false;
-        const redacted = redactBulkySlideHtml(slide.sectionHtml, project.id);
+        const { sectionHtml, composition } = describeComposition(slide);
+        const redacted = redactBulkySlideHtml(sectionHtml, project.id);
         recorder.updateTool(
           stepId,
           {
@@ -6694,6 +6811,7 @@ async function executeStudioTool(
             skip: Boolean(slide.skip),
             budgetSec: slide.budgetSec,
             ...(includeCards ? { cards: slide.cards ?? null } : {}),
+            ...(composition && { composition }),
             sectionHtml: redacted.html,
             ...(redacted.redactedCount > 0
               ? {
@@ -6703,6 +6821,33 @@ async function executeStudioTool(
               : {}),
           },
         };
+      }
+
+      case 'edit_chart': {
+        const num = Number(args.slideNumber);
+        const idx = num - 1;
+        const slide = project.slides[idx];
+        if (project.kind === 'template' || !Number.isInteger(num) || !slide?.composition ||
+            !host.commitChart || params.activeStep === 'outline') throw stale();
+        const scopeErr = checkSlideMutationGuard(project, params, tracker, num, slide);
+        if (scopeErr) throw new Error(scopeErr);
+        signal.throwIfAborted();
+        const expected = mutationKey(project, slide);
+        const change = planChartEdit(slide, args, params.userPrompt, params.refTarget);
+        if (digest(change.spec) === slide.composition.specKey) {
+          recorder.updateTool(stepId, { status: 'done', detail: '组件已符合要求，未重复写入' }, true);
+          return { callId: call.id, name: call.name, output: { ok: true, unchanged: true } };
+        }
+        const [rendered] = await renderChanges(project, [chartPage(project, slide, idx, change)], signal);
+        const kind = change.spec.blocks.find(b => b.id === args.blockId)!.kind;
+        const reason = '更新' + blockNames[kind];
+        await host.commitChart(idx, expected, { ...rendered, title: change.title, conclusion: change.conclusion }, reason, signal);
+        const current = project.slides[idx];
+        recordMutatedSlide(tracker, current);
+        host.focusSlide(idx);
+        await host.emitStateChanged();
+        recorder.updateTool(stepId, { status: 'done', slideIndex: idx, detail: reason }, true);
+        return { callId: call.id, name: call.name, output: { ok: true, composition: describeComposition(current).composition } };
       }
 
       case 'edit_slide': {
@@ -6786,9 +6931,12 @@ async function executeStudioTool(
               output: { ok: false, error: patched.error },
             };
           }
+          const reflow = slide.composition
+            ? (await reflowEdits(project, [{ idx, nextHtml: patched.html }], signal)).get(idx) : undefined;
           host.pushRevision(slide, String(args.reason || 'Agent 局部编辑').trim().slice(0, 32));
           revisionPushed = true;
-          updateSlideHtmlAndCheckStale(slide, patched.html, Boolean(cardsPatch));
+          if (reflow) slide.composition = reflow.composition;
+          updateSlideHtmlAndCheckStale(slide, reflow?.sectionHtml ?? patched.html, Boolean(cardsPatch));
           diff = buildCompactEditDiff(rawEdits);
         }
 
@@ -7134,11 +7282,14 @@ async function executeStudioTool(
 
         const reason = String(args.reason || 'Agent 批量样式替换').trim().slice(0, 32);
         const copyChangedInputs: SlideCopyAuditInput[] = [];
+        const reflowed = await reflowEdits(project, staged, signal);
         for (const item of staged) {
           const slide = project.slides[item.idx];
           const beforeText = extractSlideCopyText(slide.sectionHtml);
           host.pushRevision(slide, reason);
-          updateSlideHtmlAndCheckStale(slide, item.nextHtml, false);
+          const candidate = reflowed.get(item.idx);
+          if (candidate) slide.composition = candidate.composition;
+          updateSlideHtmlAndCheckStale(slide, candidate?.sectionHtml ?? item.nextHtml, false);
           if (extractSlideCopyText(slide.sectionHtml) !== beforeText) {
             copyChangedInputs.push({
               slideNumber: item.slideNum,
@@ -7255,6 +7406,10 @@ async function executeStudioTool(
         }
 
         const nextResolved = resolveDeckThemeTokens(styleId, nextOverrides);
+        const managed = project.slides.flatMap((s, idx) => s.composition ? [idx] : []);
+        const candidates = await renderChanges(project, managed.map(idx => ({
+          ...chartPage(project, project.slides[idx], idx), themeOverrides: nextOverrides,
+        })), signal);
 
         if (project.kind === 'template') {
           if (project.templateDraft) {
@@ -7314,6 +7469,13 @@ async function executeStudioTool(
           }
         }
 
+        managed.forEach((idx, i) => {
+          const slide = project.slides[idx];
+          host.pushRevision(slide, '组件更新主题前');
+          slide.composition = candidates[i].composition;
+          updateSlideHtmlAndCheckStale(slide, candidates[i].sectionHtml);
+          recordMutatedSlide(tracker, slide);
+        });
         let inlineSyncedSlides = 0;
         let inlineReplacements = 0;
         if (syncInlineColors && project.slides.length > 0) {
@@ -7328,6 +7490,7 @@ async function executeStudioTool(
           if (hexPairs.length > 0) {
             const reason = String(args.reason || '更新全局主题配色').trim().slice(0, 32);
             project.slides.forEach((slide) => {
+              if (slide.composition) return;
               const { html, count } = replaceHexColorsSinglePass(slide.sectionHtml || '', hexPairs);
               if (count > 0 && /<section\b[\s\S]*<\/section>/i.test(html)) {
                 host.pushRevision(slide, reason);
@@ -7429,6 +7592,9 @@ async function executeStudioTool(
         }
 
         const beforeVisibleCopy = extractSlideCopyText(slide.sectionHtml);
+        if (slide.composition && (params.refTarget?.elementPath?.length || !explicitRebuild(params.userPrompt))) {
+          throw new Error('请使用 edit_chart。仅在明确要求整页重做时可解除组件绑定。');
+        }
         host.pushRevision(slide, String(args.reason || 'Agent 重写本页').trim().slice(0, 32));
         const styleId = project.outline?.styleId ?? 'cobalt-white';
         const outlineSlide = project.outline?.slides.find((os) => os.id === slide.id);
@@ -7460,6 +7626,7 @@ async function executeStudioTool(
         }
 
         const hasNewCards = Boolean(args.cards && typeof args.cards === 'object');
+        delete slide.composition;
         updateSlideHtmlAndCheckStale(slide, cleaned, hasNewCards);
         if (hasNewCards) {
           host.pushScriptRevision?.(
@@ -7548,6 +7715,7 @@ async function executeStudioTool(
             recorder.updateTool(stepId, { status: 'error', detail: res.message, slideIndex: idx }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error: res.message } };
           }
+          protectBody(slide, res.html);
           host.pushRevision(slide, delta > 0 ? '成组增加 1 步' : '成组减少 1 步');
           updateSlideHtmlAndCheckStale(slide, res.html, false);
           markTemplateDirtyIfPublished(project);
@@ -7820,9 +7988,13 @@ async function executeStudioTool(
           const copy: StudioSlide = {
             ...JSON.parse(JSON.stringify(src)),
             id: newId,
-            title: String(args.title || `${src.title}（续）`).trim(),
+            title: String(args.title || (src.composition ? src.title : `${src.title}（续）`)).trim(),
             sectionHtml: dedupeSlideImageSlotIds(src.sectionHtml || '', idx + 1, existingDupSlotIds),
           };
+          if (src.composition && copy.title !== src.title) {
+            const { title } = captionSlots(copy.sectionHtml);
+            if (title) copy.sectionHtml = replaceCaption(copy.sectionHtml, title, copy.title);
+          }
           project.slides.splice(idx + 1, 0, copy);
           if (project.outline) {
             const srcOutlineIdx = project.outline.slides.findIndex((os) => os.id === src.id);
@@ -8223,7 +8395,7 @@ async function executeStudioTool(
           inputs.push({
             slideNumber: num,
             title: slide.title,
-            ...(target !== 'script' ? { sectionHtml: slide.sectionHtml } : {}),
+            ...(target !== 'script' ? { sectionHtml: semanticSection(slide) } : {}),
             ...(target !== 'slide'
               ? {
                   script: slide.cards?.verbatim?.script ?? '',
@@ -8403,6 +8575,20 @@ async function executeStudioTool(
         const slotIds = Array.isArray(args.slotIds)
           ? args.slotIds.map((s) => String(s).trim()).filter(Boolean)
           : undefined;
+        if (params.refTarget?.elementPath?.length) {
+          const { slideId } = params.refTarget;
+          const local = new Set<string>();
+          const other = new Set<string>();
+          for (const slide of project.slides) {
+            const ids = slide.id === slideId ? local : other;
+            for (const id of collectImageSlotIds(slide.sectionHtml)) ids.add(id);
+          }
+          if (!slotIds?.length || slotIds.some((id) => !local.has(id) || other.has(id))) {
+            const error = '指哪改哪必须显式指定仅属于选中页面的配图槽位 slotIds。';
+            recorder.updateTool(stepId, { status: 'error', detail: error }, true);
+            return { callId: call.id, name: call.name, output: { ok: false, error } };
+          }
+        }
         const force = Boolean(args.force);
         const res = await host.generateSlotImages(slotIds, force, signal);
         if (res.generated > 0) {
@@ -8567,7 +8753,7 @@ async function executeStudioTool(
           const chars = scriptLength(rawScript);
           const estimatedSec = chars > 0 ? Math.round((chars / speechRate) * 60) : 0;
           const externalCtx = host.readSlideContext?.(slideNumber - 1) ?? null;
-          const visual = !externalCtx && includeSlideText ? extractSlideVisualOutline(slide.sectionHtml) : undefined;
+          const visual = !externalCtx && includeSlideText ? extractSlideVisualOutline(semanticSection(slide)) : undefined;
           const plainText = externalCtx
             ? includeSlideText
               ? (externalCtx.text ?? '').slice(0, 1400)
@@ -8974,6 +9160,8 @@ function describeToolStart(
         title: `读取 P${pad2(slideNum)}${slide ? `《${slide.title}》` : ''}`,
         slideIndex: slideIdx,
       };
+    case 'edit_chart':
+      return { title: `更新 P${pad2(slideNum)} 组件`, slideIndex: slideIdx };
     case 'edit_slide':
       return {
         title: `精准编辑 P${pad2(slideNum)}${slide ? `《${slide.title}》` : ''}`,
@@ -9113,10 +9301,8 @@ function createInitialTracker(
     project && typeof params?.activeSlideIndex === 'number'
       ? project.slides[params.activeSlideIndex]?.id
       : undefined;
-  const initialRefSlideId =
-    project && params?.refTarget
-      ? project.slides[params.refTarget.slideIndex]?.id
-      : undefined;
+  const ref = params?.refTarget;
+  const initialRefSlideId = ref?.elementPath?.length ? ref.slideId : ref && project?.slides[ref.slideIndex]?.id;
   return {
     wroteOutline: false,
     outlineCopyAuditShown: false,
@@ -9220,7 +9406,7 @@ function settleFinalMessage(
   const fallbackText =
     kind === 'outline-ready'
       ? isIncrementalOutlineReady
-        ? `已将新增的 **${pendingOutline.length} 页**写入大纲（全篇共 ${project.outline?.slides.length ?? 0} 页，原有 ${project.slides.length} 页不变），请在左侧大纲视图审阅确认后点击「生成新增 ${pendingOutline.length} 页」。`
+        ? `已将新增的 **${pendingOutline.length} 页**写入大纲（全篇共 ${project.outline?.slides.length ?? 0} 页，原有 ${project.slides.length} 页不变），请在左侧大纲视图审阅确认后点击「仅生成这 ${pendingOutline.length} 页」。`
         : `已整理完成《${project.outline?.projectName || project.title}》共 ${project.outline?.slides.length ?? 0} 页结构化大纲，请审阅后确认生成幻灯片。`
       : kind === 'deck-ready'
         ? isIncrementalDeck && incrementalCount > 0
@@ -9608,6 +9794,10 @@ export function compactAgentMessagesIfNeeded(
         changed = true;
       }
     }
+    if (name === 'edit_chart' && Array.isArray(nextArgs.operations)) {
+      changed = true;
+      nextArgs.operations = `[已执行 ${nextArgs.operations.length} 项组件修改，请重新 read_slide 获取当前版本]`;
+    }
     if (name === 'edit_slide' && Array.isArray(nextArgs.edits)) {
       const serialized = JSON.stringify(nextArgs.edits);
       if (serialized.length > 2000) {
@@ -9697,6 +9887,10 @@ export function compactAgentMessagesIfNeeded(
         }
       }
 
+      if ((r.name === 'read_slide' || r.name === 'edit_chart') && nextOutput.composition) {
+        nextOutput = { ...nextOutput, composition: '[历史组件版本已折叠，请重新 read_slide]' };
+        changed = true;
+      }
       if (
         r.name === 'read_slide' &&
         typeof nextOutput.sectionHtml === 'string' &&
@@ -10013,6 +10207,9 @@ ${pendingLines}
     }
   }
 
+  if (project.slides.some(s => s.composition) && project.kind !== 'template' && params.chatChannel !== 'script') {
+    sections.push('受管组件页先 read_slide。仅通过 edit_chart 修改组件，使用最新的 slideId、revision、key 和 blockId。共享数值未获用户明确同步许可时先询问。禁止用 HTML 重写绕开限制。');
+  }
   if (params.refTarget) {
     sections.push(formatRefTargetContextBlock(project, params.refTarget, params.activeStep));
   } else if (params.mode === 'chat' && project.slides.length > 0) {
@@ -10408,7 +10605,7 @@ export function buildCliSystemPrompt(
   const isTemplate = params.host.project.kind === 'template';
   const toolList = isTemplate
     ? '`update_todos`、`list_design_sources`、`inspect_design_source`、`read_template_spec`、`save_template_spec`、`save_template_layout`、`generate_template_layouts_batch`、`publish_template`、`inspect_deck_styles`、`update_theme_tokens`、`batch_edit_slides`、`read_slide`、`edit_slide`、`write_slide`、`manage_slides`、`check_deck_layout`、`view_slide_screenshot`、`generate_slot_images`、`ask_user`'
-    : '`update_todos`、`read_brief`、`read_style_spec`、`get_layout_template`、`get_deck_status`、`write_outline`、`patch_outline`、`generate_slides_batch`、`inspect_deck_styles`、`update_theme_tokens`、`batch_edit_slides`、`read_slide`、`edit_slide`、`write_slide`、`manage_slides`、`check_deck_layout`、`audit_deck_copy`、`view_slide_screenshot`、`generate_slot_images`、`generate_deck_scripts`、`ask_user`';
+    : (params.host.project.slides.some(s => s.composition) ? '`edit_chart`、' : '') + '`update_todos`、`read_brief`、`read_style_spec`、`get_layout_template`、`get_deck_status`、`write_outline`、`patch_outline`、`generate_slides_batch`、`inspect_deck_styles`、`update_theme_tokens`、`batch_edit_slides`、`read_slide`、`edit_slide`、`write_slide`、`manage_slides`、`check_deck_layout`、`audit_deck_copy`、`view_slide_screenshot`、`generate_slot_images`、`generate_deck_scripts`、`ask_user`';
   const isAgy = isAgyCli || /antigravity/i.test(cliLabel);
   const agyOutlineCompactRule = !isAgy
     ? ''
@@ -10485,7 +10682,7 @@ function createMcpCliAgentDriver(spec: {
         await s.close(closeRemoteSession !== undefined ? { closeRemoteSession } : undefined).catch(() => {});
       };
       const jobs =
-        spec.id === 'antigravity-cli' && params.host.project.kind !== 'template' && !scriptOnlyRun
+        spec.id === 'antigravity-cli' && params.host.project.kind !== 'template' && !scriptOnlyRun && !params.refTarget?.elementPath?.length
           ? new StudioSlideJobs(
             params,
             (call, workerParams) => executeStudioTool(call, workerParams, recorder, tracker),
@@ -11266,6 +11463,31 @@ export function getStudioAgentDriver(engine?: StudioAgentEngine): StudioAgentDri
 export async function runStudioAgent(
   params: StudioAgentRunParams & { engine?: StudioAgentEngine },
 ): Promise<StudioChatMessage> {
+  const ref = params.refTarget;
+  if (params.mode === 'chat' && ref?.blockId && !params.turnRunner && !params.userImages?.length &&
+      !isScriptOnlyAgentRun(params.host.project, params.chatChannel, params.scriptOnlyMode)) {
+    const slide = params.host.project.slides[ref.slideIndex];
+    if (!slide || slide.id !== ref.slideId) throw stale();
+    const args = pointEditArgs(slide, ref, params.userPrompt);
+    if (args) {
+      const recorder = new TurnRecorder('builtin', params.onTurnUpdate);
+      const tracker = createInitialTracker(params.host.project, params);
+      const run = (name: string, input: Record<string, unknown>) => executeStudioTool(
+        { id: crypto.randomUUID(), name, args: input }, params, recorder, tracker);
+      const { output } = await run('edit_chart', args);
+      if (!output.ok) return settleFinalMessage(params, recorder, tracker, { errorText: String(output.error) });
+      if (output.unchanged) recorder.appendText('组件已符合要求，无需修改。');
+      else {
+        const check = await run('check_deck_layout', { slideNumbers: [args.slideNumber] });
+        const op = args.operations[0];
+        recorder.appendText(op.op === 'setHighlight' ? '已更新所选项的高亮，数据保持不变。' :
+          op.op === 'setLabel' ? '已更新图表标题。' :
+            args.syncLinked ? `已将选中项改为 ${op.value}，并重新计算本页关联指标。` : `已将选中项改为 ${op.value}。`);
+        if (check.output.error || check.output.ok === false) recorder.appendText('请查看版面检查提示。');
+      }
+      return settleFinalMessage(params, recorder, tracker);
+    }
+  }
   const configured = params.engine ?? studioAgentSettings().engine;
   const driver = AGENT_DRIVERS[configured] ?? builtinAgentDriver;
   return driver.run(params);

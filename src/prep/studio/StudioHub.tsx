@@ -7,7 +7,6 @@ import {
   RiCloseLine,
   RiFolder3Line,
   RiGlobalLine,
-  RiKey2Line,
   RiLoader4Line,
   RiPaletteLine,
   RiPictureInPicture2Line,
@@ -15,6 +14,8 @@ import {
 } from '@remixicon/react';
 import { App as AntApp, Tooltip } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FileDropHint } from '../shared/FileDropHint';
+import { useStudioFileDrop } from './useStudioFileDrop';
 import type {
   LlmProfileView,
   LlmSettingsView,
@@ -29,6 +30,8 @@ import type {
 export type { StudioHubAttachment, StudioStartFromHubParams };
 import { api } from '../../api';
 import { ProjectIcon } from '../projects/ProjectIcon';
+import { ApiKeyChip, describeMissingEngine } from '../shared/ApiKeyNotice';
+import { SegmentedTabs } from '../shared/OverviewControls';
 import { TopbarPageIcon } from '../shared/TopbarPageIcon';
 import {
   deleteSession,
@@ -300,7 +303,6 @@ export function StudioHub({
   );
   const justCreatedWikiIdRef = useRef<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const [styleActiveIdx, setStyleActiveIdx] = useState(0);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
@@ -311,8 +313,6 @@ export function StudioHub({
   const [savingNewProject, setSavingNewProject] = useState(false);
 
   const editorRef = useRef<InlineAttachmentEditorHandle>(null);
-  const deckModeTabRef = useRef<HTMLButtonElement>(null);
-  const templateModeTabRef = useRef<HTMLButtonElement>(null);
   const styleMenuWrapRef = useRef<HTMLDivElement>(null);
   const styleTriggerRef = useRef<HTMLButtonElement>(null);
   const styleMenuRef = useRef<HTMLDivElement>(null);
@@ -321,7 +321,6 @@ export function StudioHub({
   const projectListRef = useRef<HTMLDivElement>(null);
   const projectSearchRef = useRef<HTMLInputElement>(null);
   const newProjectInputRef = useRef<HTMLInputElement>(null);
-  const dragDepthRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(
@@ -463,20 +462,6 @@ export function StudioHub({
     };
   }, [projectMenuOpen, creatingProject]);
 
-  // Reset drag highlight if drag leaves window or finishes elsewhere
-  useEffect(() => {
-    const resetDrag = () => {
-      dragDepthRef.current = 0;
-      setIsDragging(false);
-    };
-    window.addEventListener('dragend', resetDrag);
-    window.addEventListener('blur', resetDrag);
-    return () => {
-      window.removeEventListener('dragend', resetDrag);
-      window.removeEventListener('blur', resetDrag);
-    };
-  }, []);
-
   const appendAttachments = useCallback((incoming: StudioHubAttachment[]) => {
     if (incoming.length === 0) return;
     setAttachments((prev) => {
@@ -591,57 +576,15 @@ export function StudioHub({
     }
   };
 
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    dragDepthRef.current = 0;
-    setIsDragging(false);
-    if (submitting) return;
-
-    const files = Array.from(e.dataTransfer.files ?? []);
-    if (files.length === 0) return;
-
-    const paths: string[] = [];
-    const memoryImages: File[] = [];
-    for (const file of files) {
-      const p = api.pathForFile(file);
-      if (p) {
-        paths.push(p);
-      } else if (file.type.startsWith('image/')) {
-        memoryImages.push(file);
-      }
-    }
-
-    if (paths.length > 0) {
-      if (
-        !effectiveTemplateMode &&
-        paths.length === 1 &&
-        memoryImages.length === 0 &&
-        attachments.length === 0 &&
-        paths[0].toLowerCase().endsWith('.pptx')
-      ) {
-        await handleImportPptx(paths[0]);
-        return;
-      }
-      const validPaths = paths.filter((p) => !p.toLowerCase().endsWith('.ppt'));
-      if (validPaths.length < paths.length) {
-        message.warning('暂不支持旧版 .ppt 格式，请在 PowerPoint 中另存为 .pptx 后再导入翻新');
-      }
-      if (validPaths.length > 0) {
-        try {
-          const inspected = await api.studioInspectHubPaths(validPaths);
-          if (inspected && inspected.length > 0) {
-            appendAttachments(inspected);
-          }
-        } catch (err) {
-          message.error(cleanRpcError(err));
-        }
-      }
-    }
-    for (const img of memoryImages) {
-      readImageFileToAttachments(img);
-    }
-    requestAnimationFrame(() => editorRef.current?.focus());
-  };
+  const { dragCount, dropProps } = useStudioFileDrop({
+    scope: hubDraftKey,
+    disabled: submitting,
+    importPptx: !effectiveTemplateMode && !attachments.length && !running ? handleImportPptx : undefined,
+    addAttachments(items) {
+      appendAttachments(items);
+      requestAnimationFrame(() => editorRef.current?.focus());
+    },
+  });
 
   const switchHubMode = useCallback(
     (next: StudioHubMode, opts?: { focusEditor?: boolean }) => {
@@ -663,26 +606,6 @@ export function StudioHub({
     },
     [effectiveTemplateMode, hubMode, prompt, setHubMode, setPrompt],
   );
-
-  const handleModeTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (submitting || e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-      e.preventDefault();
-      const next: StudioHubMode = effectiveTemplateMode ? 'deck' : 'template';
-      switchHubMode(next, { focusEditor: false });
-      requestAnimationFrame(() =>
-        (next === 'template' ? templateModeTabRef.current : deckModeTabRef.current)?.focus(),
-      );
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      switchHubMode('deck', { focusEditor: false });
-      requestAnimationFrame(() => deckModeTabRef.current?.focus());
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      switchHubMode('template', { focusEditor: false });
-      requestAnimationFrame(() => templateModeTabRef.current?.focus());
-    }
-  };
 
   const handleQuickCreateProject = async () => {
     const trimmed = newProjectName.trim();
@@ -710,15 +633,7 @@ export function StudioHub({
     const rawTrimmed = prompt.trim();
 
     if (!hasKey) {
-      message.warning(
-        studioAgent?.engine === 'codex-cli'
-          ? '未检测到本机 Codex CLI，请在「模型与服务」中配置路径或切换为内置 Agent'
-          : studioAgent?.engine === 'claude-cli'
-            ? '未检测到本机 Claude Code CLI，请在「模型与服务」中配置路径或切换为内置 Agent'
-            : studioAgent?.engine === 'antigravity-cli'
-              ? '未检测到本机 Antigravity CLI (agy)，请在「模型与服务」中配置路径或切换为内置 Agent'
-              : '请先在「模型与服务」中配置可用的 API Key',
-      );
+      message.warning(describeMissingEngine(studioAgent).toastText);
       onOpenSettings();
       return;
     }
@@ -791,25 +706,7 @@ export function StudioHub({
       data-appearance={studioTheme.appearance}
       data-theme-id={studioTheme.themeId}
       style={studioTheme.contrastStyle}
-      onDragEnter={(e) => {
-        if (e.dataTransfer.types.includes('Files')) {
-          e.preventDefault();
-          dragDepthRef.current += 1;
-          setIsDragging(true);
-        }
-      }}
-      onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('Files')) {
-          e.preventDefault();
-        }
-      }}
-      onDragLeave={(e) => {
-        if (e.dataTransfer.types.includes('Files')) {
-          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-          if (dragDepthRef.current === 0) setIsDragging(false);
-        }
-      }}
-      onDrop={(e) => void handleDrop(e)}
+      {...dropProps}
     >
       {/* ── Borderless 52px Topbar: Brand Left · Conditional Status Right ─── */}
       <header className="topbar studio-hub__topbar drag">
@@ -834,17 +731,7 @@ export function StudioHub({
               </span>
             </button>
           )}
-          {!hasKey && (
-            <button
-              type="button"
-              className="studio-hub__warn-btn"
-              onClick={onOpenSettings}
-              title="前往设置配置模型或 CLI 通道"
-            >
-              <RiKey2Line size={13} />
-              <span>配置模型</span>
-            </button>
-          )}
+          {!hasKey && <ApiKeyChip onClick={onOpenSettings} />}
           {onCollapseMini && (
             <Tooltip title={inShow ? '正在放映 · 收起备战台回到放映小窗' : '收起备战台，切换为悬浮放映小窗'}>
               <button
@@ -865,34 +752,16 @@ export function StudioHub({
           {/* ── Centered Minimal Hero Canvas ─────────────────────────────── */}
           <section className="studio-hub__hero studio-hub__hero--solo">
             <div className="studio-hub-mode-row">
-              <div className="studio-hub-mode-seg" role="tablist" aria-label="创作模式">
-                <button
-                  ref={deckModeTabRef}
-                  type="button"
-                  role="tab"
-                  tabIndex={!effectiveTemplateMode ? 0 : -1}
-                  aria-selected={!effectiveTemplateMode}
-                  className={`studio-hub-mode-tab ${!effectiveTemplateMode ? 'is-active' : ''}`}
-                  disabled={submitting}
-                  onClick={() => switchHubMode('deck')}
-                  onKeyDown={handleModeTabKeyDown}
-                >
-                  制作 PPT
-                </button>
-                <button
-                  ref={templateModeTabRef}
-                  type="button"
-                  role="tab"
-                  tabIndex={effectiveTemplateMode ? 0 : -1}
-                  aria-selected={effectiveTemplateMode}
-                  className={`studio-hub-mode-tab ${effectiveTemplateMode ? 'is-active' : ''}`}
-                  disabled={submitting}
-                  onClick={() => switchHubMode('template')}
-                  onKeyDown={handleModeTabKeyDown}
-                >
-                  制作模板
-                </button>
-              </div>
+              <SegmentedTabs<StudioHubMode>
+                label="创作模式"
+                value={effectiveTemplateMode ? 'template' : 'deck'}
+                disabled={submitting}
+                items={[
+                  { value: 'deck', label: '制作 PPT' },
+                  { value: 'template', label: '制作模板' },
+                ]}
+                onChange={(next, source) => switchHubMode(next, { focusEditor: source === 'click' })}
+              />
             </div>
 
             <h1>{effectiveTemplateMode ? '提取或设计一套新模板' : '今天想做什么演示？'}</h1>
@@ -900,10 +769,16 @@ export function StudioHub({
             {/* ── Unified Tactile Composer Card ─────────────────────────── */}
             <div className="studio-hub-composer-wrap">
               <div
-                className={`studio-hub-composer ${isDragging ? 'is-dragging' : ''} ${
+                className={`studio-hub-composer ${dragCount ? 'is-dragging' : ''} ${
                   effectiveTemplateMode ? 'is-template-mode' : ''
                 } ${isUltrathink ? 'ultrathink-frame' : ''}`}
               >
+                <FileDropHint
+                  count={dragCount}
+                  label="松开添加参考资料"
+                  detail={!effectiveTemplateMode && !attachments.length && !running && dragCount === 1
+                    ? '单独拖入 PPTX 可直接导入翻新' : '支持文档、图片和视频'}
+                />
                 <div
                   className="studio-hub-input-row"
                   onClick={(e) => {
@@ -1346,7 +1221,7 @@ export function StudioHub({
                                       )}
                                     </span>
                                     {opt.layoutCount > 0 && (
-                                      <span className="studio-hub-style-item__meta">{opt.layoutCount}p</span>
+                                      <span className="studio-hub-style-item__meta">{opt.layoutCount} 版式</span>
                                     )}
                                     {selected && <RiCheckLine size={13} className="studio-hub-style-item__check" />}
                                   </button>

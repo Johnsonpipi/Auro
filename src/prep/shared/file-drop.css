@@ -1,0 +1,30 @@
+.file-drop-hint {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--primary, var(--accent)) 5%, var(--sw-bg, var(--wk-card-bg, var(--surface))));
+  color: var(--primary, var(--accent));
+  text-align: center;
+  line-height: 1.45;
+}
+
+.file-drop-hint__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.file-drop-hint__detail {
+  color: var(--contrast-muted-foreground, var(--text-secondary));
+  font-size: 12px;
+}

@@ -341,10 +341,12 @@ test('P2-30: DeckWorkbenchPage fixes smooth scroll, onWheel unstick, early activ
   assert.match(deckSrc, /const handleUndoTurn = useCallback\(\s*async \(msgId: string\) => \{\s*if \(effectiveRunning \|\| undoTurnBusyRef\.current\) return;/);
 
   // 7) LivePage window dragend/drop/blur reset & active recording blocks audio drop import
-  assert.match(liveSrc, /window\.addEventListener\('dragend', clearDragActive, true\);/);
-  assert.match(liveSrc, /window\.addEventListener\('drop', clearDragActive, true\);/);
-  assert.match(liveSrc, /window\.addEventListener\('blur', clearDragActive\);/);
-  assert.match(liveSrc, /if \(recording\) \{\s*message\.info\('当前正在录音，请先结束或丢弃本次录音后再导入音频文件'\);\s*return;\s*\}/);
+  const dropSrc = await readSrc('src/prep/shared/useFileDrop.ts');
+  assert.match(dropSrc, /window\.addEventListener\('dragend', clearDragActive, true\);/);
+  assert.match(dropSrc, /window\.addEventListener\('drop', clearDragActive, true\);/);
+  assert.match(dropSrc, /window\.addEventListener\('blur', clearDragActive\);/);
+  assert.match(liveSrc, /useFileDrop\(\{\s*target: 'audio',\s*disabled: Boolean\(recording\),\s*disabledHint: '当前正在录音，请先结束或丢弃本次录音后再导入音频文件'/);
+  assert.match(liveSrc, /\{\.\.\.dropProps\}/);
   assert.match(liveSrc, /\{!recording && dragActive && \(/);
 });
 

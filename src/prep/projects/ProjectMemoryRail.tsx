@@ -9,7 +9,9 @@ import {
   RiVoiceprintLine,
 } from '@remixicon/react';
 import { Dropdown } from 'antd';
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo } from 'react';
+import { useFileDrop } from '../shared/useFileDrop';
+import { FileDropHint } from '../shared/FileDropHint';
 import type {
   MeetingListItem,
   WikiDetail,
@@ -74,7 +76,7 @@ export interface ProjectMemoryRailProps {
   onChooseFiles(): void;
   onOpenNoteModal(): void;
   onStartMeeting(mode: 'online' | 'offline'): void;
-  onDropFiles(e: React.DragEvent): void;
+  onDropFiles(paths: string[]): Promise<void>;
 }
 
 export const ProjectMemoryRail = memo(function ProjectMemoryRail({
@@ -88,7 +90,12 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
   onStartMeeting,
   onDropFiles,
 }: ProjectMemoryRailProps) {
-  const [dragging, setDragging] = useState(false);
+  const { dragCount, dropProps } = useFileDrop({
+    target: 'documents',
+    disabled: isBusyHere,
+    disabledHint: '当前有资料正在编译，请等待本批完成后再拖入',
+    onFiles: ({ paths }) => onDropFiles(paths),
+  });
 
   const compiledCount = useMemo(
     () => project.pages.filter((p) => !isWikiPagePlaceholder(p.markdown)).length,
@@ -150,24 +157,11 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
 
   return (
     <aside
-      className={`wk-ed-rail ${dragging ? 'is-drag' : ''}`}
+      className={`wk-ed-rail ${dragCount ? 'is-drag' : ''}`}
       aria-label="项目记忆索引栏"
-      onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('Files')) {
-          e.preventDefault();
-          if (!dragging) setDragging(true);
-        }
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          setDragging(false);
-        }
-      }}
-      onDrop={(e) => {
-        setDragging(false);
-        onDropFiles(e);
-      }}
+      {...dropProps}
     >
+      <FileDropHint count={dragCount} label="松开导入项目资料" />
       <div className="wk-ed-rail__head">
         <span className="wk-ed-rail__title">项目记忆</span>
         <Dropdown

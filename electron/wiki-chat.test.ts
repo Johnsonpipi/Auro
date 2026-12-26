@@ -10,12 +10,14 @@ import {
   inspectWikiChatAttachments,
   isStaleCliSessionError,
   parseAndValidateWikiCitations,
+  runWikiChatTurn,
   stripWikiCitationTokens,
   type WikiChatTurnRunner,
   type WikiCliTurnExecutionInput,
   type WikiCliTurnRunner,
 } from './wiki-chat-agent';
 import type { WikiLlmCaller } from './wiki-compiler';
+import { cleanSnippet, highlightSegments, searchTerms } from './quick-search';
 import { WikiService } from './wiki-service';
 import {
   buildWikiRecallBundle,
@@ -40,6 +42,59 @@ before(async () => {
 after(async () => {
   delete process.env.WIKI_TEST_ROOT;
   if (tmpRoot) await rm(tmpRoot, { recursive: true, force: true });
+});
+
+test('global search finds local knowledge without changing the active project or retaining deleted results', async () => {
+  const svc = new WikiService();
+  const wiki = await svc.create({ name: '检索测试' });
+  await svc.updatePage(wiki.id, 'facts-and-metrics', '# 交付指标\n\n第二季度上线，目标 QPS 1200。');
+  await svc.upsertQaItem(wiki.id, { question: '交付时间？', lead: '第二季度', items: ['目标 QPS 1200'] });
+  const other = await svc.create({ name: '当前项目', open: true });
+  const hits = await svc.searchKnowledge('Ｑｐｓ　第二季度');
+  assert.deepEqual(hits.map((hit) => hit.citation.kind).sort(), ['page', 'qa']);
+  assert.ok(hits.every((hit) => hit.wikiId === wiki.id && hit.citation.snippet?.includes('1200')));
+  assert.equal(svc.state().activeWiki?.id, other.id);
+  assert.deepEqual(await svc.searchKnowledge('  '), []);
+  await svc.delete(wiki.id);
+  assert.deepEqual(await svc.searchKnowledge('QPS'), []);
+});
+
+test('knowledge search ranks all hits but only builds snippets for the best 30', async (t) => {
+  const wiki = await new WikiService().create({ name: '摘要范围测试' });
+  const detail = (await loadWiki(wiki.id))!;
+  const keyword = '摘要预算测试';
+  detail.qaItems = Array.from({ length: 45 }, (_, i) => ({
+    id: 'qa-budget-' + i, question: i === 44 ? keyword : '问题 ' + i, lead: keyword,
+    badge: '真题', variants: [], items: [], hits: 0, createdAt: wiki.updatedAt, updatedAt: wiki.updatedAt,
+  }));
+  await saveWikiDetail(detail);
+  const svc = new WikiService();
+  await svc.refreshList();
+  const clean = t.mock.method(require('./quick-search'), 'cleanSnippet');
+  const hits = await svc.searchKnowledge(keyword);
+  assert.equal(hits.length, 30);
+  assert.equal(hits[0].citation.label, keyword);
+  assert.ok(hits.every(hit => hit.citation.snippet?.includes(keyword)));
+  assert.equal(clean.mock.callCount(), 30);
+});
+
+test('quick-search highlights NFKC matches cleanly and strips markdown from knowledge snippets', () => {
+  const segs = highlightSegments('某大型水务集团DataOS落地案例', searchTerms('dataos 水务'));
+  assert.equal(segs.map((s) => s.text).join(''), '某大型水务集团DataOS落地案例');
+  assert.deepEqual(
+    segs.filter((s) => s.hit).map((s) => s.text),
+    ['水务', 'DataOS'],
+  );
+
+  const fullWidth = highlightSegments('目标 QPS 1200', searchTerms('Ｑｐｓ'));
+  assert.deepEqual(
+    fullWidth.filter((s) => s.hit).map((s) => s.text),
+    ['QPS'],
+  );
+
+  const snippet = cleanSnippet('# 核心指标\n\n- 季度转化率提升至 **37%**，目标 `QPS 1200`。', searchTerms('Ｑｐｓ'), 96);
+  assert.ok(!snippet.includes('#') && !snippet.includes('**') && !snippet.includes('`'));
+  assert.ok(snippet.includes('37%') && snippet.includes('QPS 1200'));
 });
 
 test('BM25 raw source passage retrieval finds deep content inside raw docs and surfaces unresolved conflicts', async () => {
@@ -378,6 +433,36 @@ test('inspectWikiChatAttachments reads ad-hoc text & image files without writing
   const imgAtt = atts.find((a) => a.kind === 'image');
   assert.ok(fileAtt?.textExcerpt?.includes('500 并发'));
   assert.ok(imgAtt?.dataUrl?.startsWith('data:image/png;base64,'));
+});
+
+test('wiki chat rejects excess images before sending and names only delivered images when replaying a draft', async () => {
+  const svc = new WikiService();
+  const created = await svc.create({ name: '图片数量测试' });
+  const wiki = (await loadWiki(created.id))!;
+  const images = Array.from({ length: 5 }, (_, i) => ({
+    id: 'pic-' + i, kind: 'image' as const, name: `pic-${i}.png`, dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+  }));
+  await assert.rejects(svc.chat({ wikiId: wiki.id, prompt: '对比', attachments: images }), /最多发送 4 张图片/);
+  const history = (await loadWikiChatStore(wiki.id)).sessions;
+  assert.ok(history.every(session => session.messages.length === 0));
+
+  // Existing drafts can contain both missing files and more than four images.
+  let prompt = '';
+  let imageCount = 0;
+  await runWikiChatTurn({
+    wiki, bundle: buildWikiRecallBundle(wiki), sessionId: 'cs-images', history: [], userPrompt: '对比',
+    attachments: [{ id: 'unreadable', name: 'missing.png', kind: 'image' }, ...images],
+    turnRunner: async (_sys, messages) => {
+      const user = messages.find(m => m.role === 'user');
+      prompt = user?.text ?? '';
+      imageCount = user?.images?.length ?? 0;
+      return { text: '完成', thinking: '', hadReasoningField: false, toolCalls: [] };
+    },
+  });
+  assert.equal(imageCount, 4);
+  assert.ok(prompt.includes('已附带图片：pic-0.png、pic-1.png、pic-2.png、pic-3.png'));
+  assert.doesNotMatch(prompt, /missing\.png|pic-4\.png/);
+  assert.match(prompt, /2 张图片未能传入/);
 });
 
 test('parseAndValidateWikiCitations handles qaId, sourceId, slug, and conflictId accurately', async () => {

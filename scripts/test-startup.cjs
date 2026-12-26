@@ -15,7 +15,7 @@ if (!process.versions.electron) {
     assert.equal(id.trim(), 'local.prompter.app.dev');
     binary = path.join(app, 'Contents', 'MacOS', 'Electron');
   }
-  for (const scenario of ['empty', 'existing']) {
+  for (const scenario of ['empty', 'existing', 'controls', 'documents']) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auro-startup-'));
     try {
       const result = spawnSync(
@@ -43,6 +43,8 @@ if (!process.versions.electron) {
     globalShortcut.register = () => true;
     require('../build/ppt-export').listPresentations = async () => [];
     require('../build/ppt-bridge').PowerPointBridge.prototype.start = () => {};
+    if (scenario === 'documents') return require('./test-document-io.cjs').run(root);
+    if (scenario === 'controls') return require('./test-prep-controls.cjs').run();
     const settings = require('../build/settings');
     const loadSettings = settings.loadSettings;
     const entered = Promise.withResolvers();

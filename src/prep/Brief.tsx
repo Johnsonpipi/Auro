@@ -3,6 +3,7 @@ import { App, Button, Input, Modal, Popconfirm, Select } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import type { BriefFile, Deck, DeckBrief, WikiSummary } from '../../electron/types';
 import { deckTitle } from '../../electron/deck-match';
+import { upsertBriefFile } from '../../electron/brief-files';
 import { api } from '../api';
 
 export function hasBrief(brief?: DeckBrief): boolean {
@@ -63,9 +64,9 @@ export function BriefDialog({
       const added = await api.chooseBriefFiles();
       if (added.length > 0) {
         setFiles((prev) => {
-          const map = new Map(prev.map((f) => [f.name, f]));
-          for (const f of added) map.set(f.name, f);
-          return [...map.values()];
+          const next = [...prev];
+          for (const file of added) upsertBriefFile(next, file);
+          return next;
         });
         message.success(`已导入 ${added.length} 份资料`);
       }

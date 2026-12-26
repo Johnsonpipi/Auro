@@ -12,7 +12,7 @@ Auro 把会议记录、项目资料、PPT 创作、排练和放映集中在一�
 
 ![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Electron](https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white) ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB) [![Licenses](https://img.shields.io/badge/licenses-see_notices-111111)](THIRD_PARTY_NOTICES.md)
 
-**[快速开始](#快速开始)** &nbsp;·&nbsp; **[功能](#功能一览)** &nbsp;·&nbsp; [参与贡献](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; [English](README.md) · **简体中文**
+**[快速开始](#快速开始)** &nbsp;·&nbsp; **[功能](#功能一览)** &nbsp;·&nbsp; [Windows 常见问题](#windows-常见问题) &nbsp;·&nbsp; [参与贡献](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; [English](README.md) · **简体中文**
 
 <br>
 
@@ -37,7 +37,9 @@ Auro 把会议记录、项目资料、PPT 创作、排练和放映集中在一�
 
 ## 快速开始
 
-**1 · 从源码启动**。安装 Node.js 22.12.0 或更新版本，在项目根目录运行 `npm ci && npm start`。首次启动可能需要下载 Electron。详见[构建步骤](#从源码构建)。
+**1 · 安装 Auro 0.1.5**。下载 [macOS 磁盘映像（Apple 芯片）](https://github.com/Johnsonpipi/Auro/releases/download/v0.1.5/Auro-0.1.5-arm64.dmg) 或 [Windows 安装包（x64）](https://github.com/Johnsonpipi/Auro/releases/download/v0.1.5/Auro-0.1.5-Setup-x64.exe)。macOS 版使用临时签名，未经 Apple 公证。Windows 安装包未签名。安装前请查看[发布说明和 SHA-256 校验值](https://github.com/Johnsonpipi/Auro/releases/tag/v0.1.5)。
+
+从源码启动时，先安装 Node.js 22.12.0 或更新版本，在项目根目录依次运行 `npm ci` 和 `npm start`。首次启动可能需要下载 Electron。详见[构建步骤](#从源码构建)。
 
 **2 · 选择服务**。在「设置 → 模型服务」配置 API Key 或本地服务。创作坊还支持已登录的 Codex、Claude Code 和 Antigravity CLI。使用本机 CLI 时，模型请求仍可能发往云端。
 
@@ -63,10 +65,12 @@ flowchart LR
 一个会调用工具的 Agent，把零散材料做成完整的 16:9 PPT。
 
 - **引擎和模型随意换**：内置 Agent（支持 Gemini 和任意 OpenAI 兼容接口），或者本机的 **Codex CLI**、**Claude Code CLI**、**Antigravity CLI**（`agy acp`）。常用模型可以收藏，在对话栏一键切换。
-- **什么材料都能丢进来**：拖拽、选择或粘贴（`⌘V` / `Ctrl+V`）PDF、DOCX、Markdown、CSV、JSON、HTML、图片、Logo、**视频**（MP4 / MOV / WebM）和旧 **`.pptx`**，旧稿里的图片和演讲者备注也会提取出来。
-- **文档式大纲，再逐页生成**：先以文档视图阅读整体叙事大纲，点选即可直接修改；确认后逐页生成幻灯片，中途可随时插话纠偏、原地插页、点选页面元素微调，也能把单页回滚到历史版本。
+- **添加参考资料**。拖入或选择 PDF、DOCX、Markdown、CSV、JSON、HTML、图片和视频（MP4 / MOV / WebM）。截图可用 `⌘V` / `Ctrl+V` 直接粘贴。单独拖入一份旧 `.pptx` 可以翻新文稿，保留原图和演讲者备注作为参考。
+- **管理同名资料**。从不同文件夹导入两份 `汇报.pdf`，第二份会显示为 `汇报 (2).pdf`。重新导入同一路径的文件会更新对应资料。新建 PPT 时，若所有附件都导入失败，草稿会保留，生成不会启动。
+- **编辑大纲和排序**。点选文字直接修改，拖动页码旁的手柄调整顺序。也可以让手柄获得焦点，按空格键拿起，用方向键移动，再按空格键放下。确认后逐页生成，过程中可以补充要求或插页。
+- **点选修改**。选中幻灯片里的元素，告诉 Agent 要改什么。例如，在支持点选、以万元为单位的 ECharts 柱状图中，选中第四季度的柱子，输入「把 Q4 改为 192 万元，并同步本页关联指标」。也可以把单页恢复到历史版本。
 - **斜杠命令**：`/new` · `/template` · `/publish` · `/check` · `/source`
-- **导出**。支持 PDF、可编辑 PPTX 和单文件 HTML，也可以同步到备战台。
+- **导出**。支持 PDF、含演讲者备注的可编辑 PPTX 和单文件 HTML，也可以同步到备战台。支持的图表会导出为可编辑的文字和矢量图形，部分复杂效果会保留为图片。
 - **全链路 Prompt 缓存**（Gemini、OpenAI、Anthropic 以及 CLI 会话复用），实时显示缓存命中率和用量。
 
 <img src="assets/screenshots/engines.png" width="760" alt="在创作坊引擎设置中选择内置 Agent 或本机 CLI">
@@ -74,7 +78,7 @@ flowchart LR
 ### 模板库
 
 - **八套内置设计体系**：`钴蓝极白 · 科技白皮书`、`曜石黑 · 瑞士编辑极简`、`青黛纸白 · 智研编辑`、`墨黑极简 · 瑞士网格`、`电光紫 · 黑白先锋咨询`、`锐黑生机绿 · 科技趋势报告`、`柔光编辑 · 年度趋势洞察`、`电光蓝 · 暖米纸编辑网格`，按每页内容自动选择最合适的版式。
-- **从任何文件提取模板**：拖入 PDF 或 HTML（包括 Claude Design 导出的页面），AI 会提炼出色板、字号层级、页眉页脚规范、`style.md` 和整套 1920×1080 版式。
+- **从 PDF 或 HTML 提取模板**。选择「制作模板」，拖入设计稿（支持 Claude Design 导出的 HTML），AI 会提炼出色板、字号层级、页眉页脚规范、`style.md` 和整套 1920×1080 版式。
 - **查看与微调**：可以单页精看、全景总览或查看设计规范；通过对话微调模板，或者复制一份作为起点。
 - **用 `.zip` 分享**：导出模板后可以在另一台电脑上导入。导入时会检查路径安全，并清理其中的 HTML。
 
@@ -87,12 +91,14 @@ flowchart LR
 
 ### 项目空间与知识库
 
+- **全局搜索**。点击侧边栏的搜索按钮，或在主窗口按 `⌘K` / `Ctrl+K`，查找项目、演示文稿、会议、知识库内容、设置和命令。
 - **主舞台多会话 AI 对话**：每个项目都配有一块宽幅 AI 对话工作区，带可折叠的历史会话栏和按需展开的知识抽屉。提问自动检索项目资料与知识库，回复附带可点选的引用溯源，并支持一键把问答沉淀进高频问答库。
 - **结构化项目知识库**：包含四个固定维度页面——**立场与底线红线**、**核心数据与事实**、**产品与技术架构**、**竞品与异议拆解**，以及一份**高频问答库**。
 - **资料自动归档与冲突提醒**：支持导入 `md`、`docx`、`pdf`、`pptx`、`csv`、`html` 等文件，AI 自动归档到对应页面并在发现与已有内容矛盾时给出提醒。创作坊和项目对话都能毫秒级检索。
 
 ### 讲稿工作台与现场配速
 
+- **查看生成进度**。生成讲稿时，侧边栏只在当前任务对应的文稿旁显示「处理中」。即使两个项目的 PPT 同名，也能看出正在处理哪一份。
 - **一体化讲稿分镜**：无论是创作坊生成的文稿，还是外部导入的 `.pptx` / `.pdf`，都统一在讲稿分镜工作台里备课，并配有一条独立的讲稿 AI 对话通道，可按整份或单页对话式润色口播稿。
 - **按时长生成指导卡**：设定陈述和答辩时长，Auro 按每页内容分配秒数（默认每分钟 240 字）。每张卡包含一句话定调、三步推进脉络、容易讲错的数字和名称，以及翻页过渡语；按一下键就能切换到完整口播稿。
 - **口播稿编辑**：`⌘B` / `Ctrl+B` 标记重读，`/` 插入换气停顿，支持完整的撤销与重做，底部实时显示字数和预计时长。
@@ -103,7 +109,7 @@ flowchart LR
 
 ### 放映与隐身
 
-- **原生全屏放映**：支持 `.pdf`、`.pptx` 和创作坊 HTML 幻灯片，内嵌视频有声播放，不需要 PowerPoint。也可以切回 **Microsoft PowerPoint** 放映，Auro 会自动跟上页码（macOS 通过 AppleScript，Windows 通过 PowerPoint COM 联动）。
+- **原生全屏放映**。Auro 可以直接放映 PDF、创作坊 HTML 和已在备战台准备好的外部 PPTX。创作坊 HTML 支持播放内嵌视频。首次为外部 PPTX 备稿时，需要桌面版 PowerPoint 导出页面画面。也可以切回 **Microsoft PowerPoint** 放映，Auro 会自动跟上页码（macOS 通过 AppleScript，Windows 通过 PowerPoint COM 联动）。
 - **防录屏保护**：提词浮窗和放映小窗在 macOS 与 Windows 上均默认开启系统级防录屏保护；在较新 macOS（ScreenCaptureKit）或部分共享工具下，整屏共享仍可能拍到浮窗，线上会议请**只共享放映窗口**（不要共享整个屏幕）。接外接屏放映时，外接屏只显示干净的幻灯片画面。
 - **镜像熔断**：一旦检测到屏幕镜像（macOS 通过 `system_profiler`，Windows 通过 Win32 `QueryDisplayConfig`），提词浮窗会自动隐藏。
 - **放映小窗**。演示时可切换提词浮窗、指导卡和口播稿。录音前请先告知参会者并征得同意。
@@ -136,13 +142,24 @@ API Key 也可以通过环境变量提供：`GEMINI_API_KEY`、`OPENAI_API_KEY`�
 
 | macOS | Windows | 作用 |
 | :-- | :-- | :-- |
+| `⌘K` | `Ctrl+K` | 在 Auro 主窗口打开全局搜索 |
 | `⌥⌘1` / `⌥⌘2` | `Ctrl+Alt+1` / `Ctrl+Alt+2` | 提词浮窗：指导卡 / 口播稿 |
 | `⌥⌘L` | `Ctrl+Alt+L` | 开始 / 停止会议录音 |
 | `⌥⌘H` | `Ctrl+Alt+H` | 隐藏 / 显示提词浮窗 |
 | `⌥⌘M` | `Ctrl+Alt+M` | 解锁 / 锁定浮窗拖动（松手后吸附到最近的屏幕边缘） |
 | `⌥⌘T` | `Ctrl+Alt+T` | 开始 / 暂停计时 |
 
-所有全局快捷键都可以在 **设置 → 快捷键** 里重新设置，和其他应用冲突时会提醒你。
+搜索快捷键在主窗口内使用。其余系统级快捷键可在 **设置 → 快捷键** 中修改，和其他应用冲突时会提醒你。
+
+## Windows 常见问题
+
+| 遇到的问题 | 可以怎么做 |
+| :-- | :-- |
+| 创作坊读不出 PDF 参考资料 | 每份上限 **50 MB**。先试试能否选中并复制文字。纯扫描件可先做文字识别（OCR），或把需要的文字粘贴到输入框。 |
+| 「制作模板」导入 PDF 失败 | Windows 上每份设计源 PDF 最多 **80 MB、300 页**。超过任一上限，请压缩文件或拆出有代表性的页面。 |
+| 导出 PPTX 时无法保存 | 关闭 PowerPoint 中打开的同名目标文件，或用较短的文件名另存到有写入权限的文件夹。 |
+| 导出后提示某些页面需要核对 | 按提示的页码检查图片、标签和列表编号。若图片缺失，请先在创作坊确认原图能正常显示，再重新导出。 |
+| 没安装 PowerPoint，能做哪些操作？ | 创作坊可直接导出 PPTX。为外部文稿生成讲稿时，可以先把原稿另存为 PDF，再导入备战台。 |
 
 ## 隐私
 
@@ -157,18 +174,19 @@ API Key 也可以通过环境变量提供：`GEMINI_API_KEY`、`OPENAI_API_KEY`�
 
 ## 从源码构建
 
-需要 macOS 13+ 或 Windows 10/11（64 位）以及 Node.js ≥ 22.12.0。项目使用 npm 锁文件，推荐 Node.js 22 的最新补丁版。可使用 `nvm use` 选择版本。
+需要 macOS 13+ 或 Windows 10/11（64 位）以及 Node.js ≥ 22.12.0。项目使用 npm 锁文件，推荐 Node.js 22 的最新补丁版。用 `node -v` 检查当前版本。
 
 ```bash
 npm ci
-npm start          # 构建并以独立应用「Auro」启动
+npm start          # 构建并启动 Auro Dev
 npm run dev        # 开发模式，支持热更新
 ```
 
 ```bash
 npm run typecheck         # TypeScript 类型检查
 npm test                  # 单元测试
-npm run test:startup      # 启动冒烟测试
+npm run test:startup      # 桌面测试，覆盖启动、交互、PDF 导入和 PPTX 导出
+npm run test:charts       # 图表生成、点选修改和导出测试
 npm run build             # 生产构建
 npm run package:mac       # 在 release/ 下生成本机架构的 .app 和 .dmg
 npm run package:win       # 在 release/ 下生成 Windows x64 程序与 NSIS 安装包（Setup.exe）

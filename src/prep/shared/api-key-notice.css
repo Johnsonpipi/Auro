@@ -1,0 +1,308 @@
+/* ==========================================================================
+   统一缺 API Key 提示原语 (ApiKeyChip / ApiKeyBanner / ApiKeyDialogBody)
+   对齐 Auro 素纸 / 曜黑 / 6 套色板 / Oklab 动态对比度体系：
+   克制暖珀微光信标 + 中性微温承载面 + 1px 发丝线 + 一键直达配置。
+   ========================================================================== */
+
+:root {
+  --ak-warn-dot: #f59e0b;
+  --ak-warn-halo: color-mix(in srgb, #f59e0b 24%, transparent);
+  --ak-warn-ico-bg: color-mix(in srgb, #f59e0b 13%, transparent);
+  --ak-warn-ico-fg: #b45309;
+
+  --ak-ink: var(--contrast-foreground, #18181b);
+  --ak-muted: color-mix(
+    in oklab,
+    var(--contrast-muted-foreground, var(--muted-foreground, #71717b)) 88%,
+    var(--ak-ink)
+  );
+  --ak-chip-bg: color-mix(in srgb, var(--ak-ink) 3.5%, var(--card, #ffffff));
+  --ak-chip-bg-hover: color-mix(in srgb, #f59e0b 8%, var(--card, #ffffff));
+  --ak-chip-border: color-mix(in srgb, var(--contrast-border, #e4e4e7) 90%, transparent);
+  --ak-chip-border-hover: color-mix(in srgb, #f59e0b 34%, var(--contrast-border, #e4e4e7));
+
+  --ak-banner-bg: color-mix(in srgb, #f59e0b 4.5%, var(--card, #ffffff));
+  --ak-banner-border: color-mix(in srgb, #f59e0b 24%, var(--contrast-border, #e4e4e7));
+  --ak-btn-bg: var(--card, #ffffff);
+  --ak-btn-bg-hover: color-mix(in srgb, var(--ak-ink) 4%, var(--card, #ffffff));
+  --ak-btn-border: var(--contrast-border, #e4e4e7);
+  --ak-btn-border-hover: var(--contrast-input, #c4c4ce);
+  --ak-btn-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+}
+
+:root[data-appearance='dark'] {
+  --ak-warn-dot: #fbbf24;
+  --ak-warn-halo: color-mix(in srgb, #fbbf24 22%, transparent);
+  --ak-warn-ico-bg: color-mix(in srgb, #f59e0b 16%, transparent);
+  --ak-warn-ico-fg: #fcd34d;
+
+  --ak-chip-bg: rgb(255 255 255 / 5.5%);
+  --ak-chip-bg-hover: color-mix(in srgb, #f59e0b 12%, rgb(255 255 255 / 6%));
+  --ak-chip-border: rgb(255 255 255 / 11%);
+  --ak-chip-border-hover: color-mix(in srgb, #fbbf24 34%, rgb(255 255 255 / 12%));
+
+  --ak-banner-bg: color-mix(in srgb, #f59e0b 7%, var(--card, #141418));
+  --ak-banner-border: color-mix(in srgb, #fbbf24 22%, rgb(255 255 255 / 10%));
+  --ak-btn-bg: rgb(255 255 255 / 8%);
+  --ak-btn-bg-hover: rgb(255 255 255 / 13%);
+  --ak-btn-border: rgb(255 255 255 / 13%);
+  --ak-btn-border-hover: rgb(255 255 255 / 22%);
+  --ak-btn-shadow: inset 0 1px 0 rgb(255 255 255 / 6%);
+}
+
+:root[data-appearance='dark'][data-theme-id]:not([data-theme-id='default']) {
+  --ak-chip-bg: color-mix(in srgb, var(--contrast-foreground) 7%, var(--card));
+  --ak-chip-border: var(--contrast-border);
+  --ak-banner-border: color-mix(in srgb, #fbbf24 26%, var(--contrast-border));
+  --ak-btn-bg: color-mix(in srgb, var(--contrast-foreground) 9%, var(--card));
+  --ak-btn-border: var(--contrast-border);
+}
+
+/* ── Shared Warm Amber Beacon Dot ─────────────────────────────────────────── */
+.ak-beacon {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ak-warn-dot);
+  box-shadow: 0 0 0 2.5px var(--ak-warn-halo);
+}
+
+/* ── Topbar Chip (28px unified height) ────────────────────────────────────── */
+.ak-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--app-topbar-btn-height, 28px);
+  padding: 0 7px 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--ak-chip-border);
+  background: var(--ak-chip-bg);
+  color: var(--ak-ink);
+  font-family: var(--font-sans);
+  font-size: var(--type-xs, 12px);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex: none;
+  cursor: pointer;
+  transition:
+    background 130ms ease,
+    border-color 130ms ease,
+    color 130ms ease,
+    transform 100ms ease;
+}
+
+.ak-chip:hover {
+  background: var(--ak-chip-bg-hover);
+  border-color: var(--ak-chip-border-hover);
+}
+
+.ak-chip:active {
+  transform: scale(0.97);
+}
+
+.ak-chip:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px var(--background),
+    inset 0 0 0 2.5px var(--ring);
+}
+
+.ak-chip__label {
+  letter-spacing: -0.005em;
+}
+
+.ak-chip__chev {
+  flex: none;
+  color: var(--ak-muted);
+  transition: transform 140ms var(--ease-spring), color 130ms ease;
+}
+
+.ak-chip:hover .ak-chip__chev {
+  color: var(--ak-ink);
+  transform: translateX(1.5px);
+}
+
+/* ── Unified Inline / Compact Banner ──────────────────────────────────────── */
+.ak-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 10px 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--ak-banner-border);
+  background: var(--ak-banner-bg);
+  color: var(--ak-ink);
+  font-family: var(--font-sans);
+  box-sizing: border-box;
+}
+
+.ak-banner--compact {
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 10px;
+}
+
+.ak-banner__ico {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6.5px;
+  background: var(--ak-warn-ico-bg);
+  color: var(--ak-warn-ico-fg);
+}
+
+.ak-banner--compact .ak-banner__ico {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  margin-top: 1px;
+}
+
+.ak-banner__copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ak-banner--inline .ak-banner__copy {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 7px;
+}
+
+.ak-banner__title {
+  color: var(--ak-ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 18px;
+  letter-spacing: -0.005em;
+}
+
+.ak-banner__desc {
+  color: var(--ak-muted);
+  font-size: var(--type-xs, 12px);
+  font-weight: 400;
+  line-height: 17px;
+}
+
+.ak-banner__btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 0 7px 0 9px;
+  border-radius: 6.5px;
+  border: 1px solid var(--ak-btn-border);
+  background: var(--ak-btn-bg);
+  color: var(--ak-ink);
+  font-family: var(--font-sans);
+  font-size: var(--type-xs, 12px);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: var(--ak-btn-shadow);
+  transition:
+    background 120ms ease,
+    border-color 120ms ease,
+    transform 100ms ease;
+}
+
+.ak-banner--compact .ak-banner__btn {
+  align-self: center;
+}
+
+.ak-banner__btn:hover {
+  background: var(--ak-btn-bg-hover);
+  border-color: var(--ak-btn-border-hover);
+}
+
+.ak-banner__btn:active {
+  transform: scale(0.97);
+}
+
+.ak-banner__btn:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px var(--background),
+    inset 0 0 0 2.5px var(--ring);
+}
+
+.ak-banner__chev {
+  flex: none;
+  color: var(--ak-muted);
+  transition: transform 140ms var(--ease-spring), color 120ms ease;
+}
+
+.ak-banner__btn:hover .ak-banner__chev {
+  color: var(--ak-ink);
+  transform: translateX(1.5px);
+}
+
+/* ── Confirmation Modal Body (LivePage ASR & Audio Import) ────────────────── */
+.ak-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ak-dialog__head {
+  position: relative;
+  display: block;
+  padding: 0 28px 0 46px;
+  line-height: 20px;
+}
+
+.ak-dialog__ico {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--ak-warn-ico-bg);
+  color: var(--ak-warn-ico-fg);
+}
+
+.ak-dialog__title {
+  color: var(--ak-ink);
+  font-size: var(--type-md, 14px);
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.ak-dialog__desc {
+  margin: 0 28px 0 46px;
+  color: var(--ak-muted);
+  font-size: var(--type-sm, 13px);
+  line-height: 20px;
+}
+
+.ak-dialog__hint {
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--contrast-border, #e4e4e7) 82%, transparent);
+  background: color-mix(in srgb, var(--ak-ink) 3.2%, transparent);
+  color: var(--ak-muted);
+  font-size: var(--type-xs, 12px);
+  line-height: 18px;
+}
+
+:root[data-appearance='dark'] .ak-dialog__hint {
+  border-color: rgb(255 255 255 / 9%);
+  background: rgb(255 255 255 / 4.5%);
+}

@@ -6,6 +6,7 @@ import type {
   StudioProgress,
   StyleCatalog,
 } from '../../../electron/types';
+import { FlowNumber } from '../shared/FlowNumber';
 import { ElapsedClock } from './ElapsedClock';
 import './live-prep-aura.css';
 
@@ -222,7 +223,7 @@ export const LivePrepAuraStage = memo(function LivePrepAuraStage({
       <div className="studio-aura-stage__center">
         <div className="studio-aura-hero">
           <div className="studio-aura-pct" aria-label={`当前进度 ${displayPct}%`}>
-            <b>{displayPct}</b>
+            <b><FlowNumber key={runKey} value={displayPct} /></b>
             <span>%</span>
           </div>
 

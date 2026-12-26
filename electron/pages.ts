@@ -2,7 +2,7 @@ import { app, BrowserWindow } from 'electron';
 import { existsSync } from 'fs';
 import * as path from 'path';
 
-export type PageName = 'hud' | 'prep' | 'listen' | 'stage' | 'mini';
+export type PageName = 'hud' | 'prep' | 'listen' | 'stage' | 'mini' | 'pdf-render';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
@@ -26,7 +26,7 @@ export function resolveTrustedDevUrl(
 // otherwise they are the files `vite build` left next to the compiled main process.
 // If the Vite dev server exits while the app stays open, fall back to the built page instead of
 // leaving newly opened windows (such as fullscreen Stage) stuck on a black screen.
-export async function loadPage(window: BrowserWindow, name: PageName, query: Record<string, string> = {}) {
+export async function loadPage(window: Pick<BrowserWindow, 'loadURL' | 'loadFile' | 'isDestroyed'>, name: PageName, query: Record<string, string> = {}) {
   const fallbackFile = path.join(__dirname, 'renderer', `${name}.html`);
   const dev = resolveTrustedDevUrl();
   if (!dev) return window.loadFile(fallbackFile, { query });

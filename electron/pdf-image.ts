@@ -1,5 +1,6 @@
 import { execFile } from 'child_process';
-import { existsSync } from 'fs';
+import { loadPage } from './pages';
+import { MAX_CROSS_PLATFORM_PDF_BYTES } from './file-formats';
 import { readFile, stat } from 'fs/promises';
 import * as path from 'path';
 
@@ -10,17 +11,17 @@ import * as path from 'path';
 // and degrades gracefully to `null` when Electron is unavailable (e.g. headless Node unit tests).
 
 const MAX_CACHE = 64;
-const MAX_CROSS_PLATFORM_PDF_BYTES = 80 * 1024 * 1024;
 export const PDF_PAGE_IMAGE_MAX_EDGE = 960;
 export const PDF_PAGE_IMAGE_JPEG_QUALITY = 0.72;
 const cache = new Map<string, Promise<string | null>>();
 
 export interface PdfImageBrowserWindowLike {
   loadURL: (url: string) => Promise<void>;
+  loadFile: (file: string) => Promise<void>;
   webContents: {
     executeJavaScript: (code: string, userGesture?: boolean) => Promise<unknown>;
   };
-  isDestroyed?: () => boolean;
+  isDestroyed: () => boolean;
   destroy: () => void;
 }
 
@@ -41,29 +42,6 @@ export interface RenderPdfPageJpegOptions {
   electronRuntime?: PdfImageElectronRuntime | null;
 }
 
-let cachedPdfJsBrowserSources: Promise<{ pdfSrc: string; workerSrc: string }> | null = null;
-
-async function loadPdfJsBrowserSources(): Promise<{ pdfSrc: string; workerSrc: string }> {
-  if (!cachedPdfJsBrowserSources) {
-    cachedPdfJsBrowserSources = (async () => {
-      const pkgDir = path.dirname(require.resolve('pdfjs-dist/package.json'));
-      const pdfMin = path.join(pkgDir, 'build', 'pdf.min.mjs');
-      const pdfFull = path.join(pkgDir, 'build', 'pdf.mjs');
-      const workerMin = path.join(pkgDir, 'build', 'pdf.worker.min.mjs');
-      const workerFull = path.join(pkgDir, 'build', 'pdf.worker.mjs');
-      const [pdfSrc, workerSrc] = await Promise.all([
-        readFile(existsSync(pdfMin) ? pdfMin : pdfFull, 'utf8'),
-        readFile(existsSync(workerMin) ? workerMin : workerFull, 'utf8'),
-      ]);
-      return { pdfSrc, workerSrc };
-    })().catch((err) => {
-      cachedPdfJsBrowserSources = null;
-      throw err;
-    });
-  }
-  return cachedPdfJsBrowserSources;
-}
-
 function resolveElectronRuntime(override?: PdfImageElectronRuntime | null): PdfImageElectronRuntime | null {
   if (override !== undefined) return override;
   try {
@@ -82,63 +60,6 @@ function resolveElectronRuntime(override?: PdfImageElectronRuntime | null): PdfI
   } catch {
     return null;
   }
-}
-
-function buildRendererScript(
-  pdfJsSrc: string,
-  workerSrc: string,
-  pdfBase64: string,
-  pageNumber: number,
-  maxEdge: number,
-  quality: number,
-): string {
-  return `(async () => {
-    const pdfJsCode = ${JSON.stringify(pdfJsSrc)};
-    const workerCode = ${JSON.stringify(workerSrc)};
-    const pdfB64 = ${JSON.stringify(pdfBase64)};
-    const pageNum = ${JSON.stringify(pageNumber)};
-    const maxEdge = ${JSON.stringify(maxEdge)};
-    const quality = ${JSON.stringify(quality)};
-    const workerUrl = URL.createObjectURL(new Blob([workerCode], { type: 'text/javascript' }));
-    const pdfUrl = URL.createObjectURL(new Blob([pdfJsCode], { type: 'text/javascript' }));
-    let doc = null;
-    try {
-      const workerMod = await import(workerUrl);
-      globalThis.pdfjsWorker = workerMod;
-      const pdfjs = await import(pdfUrl);
-      const bin = atob(pdfB64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const loadingTask = pdfjs.getDocument({
-        data: bytes,
-        useWorkerFetch: false,
-        isEvalSupported: false,
-        verbosity: 0,
-      });
-      doc = await loadingTask.promise;
-      if (pageNum < 1 || pageNum > doc.numPages) return '';
-      const page = await doc.getPage(pageNum);
-      const baseVp = page.getViewport({ scale: 1 });
-      const longest = Math.max(baseVp.width, baseVp.height) || 1;
-      const scale = maxEdge / longest;
-      const vp = page.getViewport({ scale });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(vp.width));
-      canvas.height = Math.max(1, Math.round(vp.height));
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return '';
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
-      const dataUrl = canvas.toDataURL('image/jpeg', quality);
-      const prefix = 'data:image/jpeg;base64,';
-      return dataUrl.startsWith(prefix) ? dataUrl.slice(prefix.length) : '';
-    } finally {
-      try { if (doc) await doc.destroy(); } catch {}
-      try { URL.revokeObjectURL(workerUrl); } catch {}
-      try { URL.revokeObjectURL(pdfUrl); } catch {}
-    }
-  })()`;
 }
 
 export async function renderPdfPageJpegCrossPlatform(
@@ -165,10 +86,7 @@ export async function renderPdfPageJpegCrossPlatform(
     if (!runtime.app.isReady()) {
       await runtime.app.whenReady();
     }
-    const [{ pdfSrc, workerSrc }, pdfBuf] = await Promise.all([
-      loadPdfJsBrowserSources(),
-      readFile(resolvedPdfPath),
-    ]);
+    const pdfBuf = await readFile(resolvedPdfPath);
 
     win = new runtime.BrowserWindow({
       width: maxEdge,
@@ -184,17 +102,10 @@ export async function renderPdfPageJpegCrossPlatform(
     });
 
     const renderPromise = (async () => {
-      await win!.loadURL('about:blank');
-      if (win!.isDestroyed?.()) return null;
-      const script = buildRendererScript(
-        pdfSrc,
-        workerSrc,
-        pdfBuf.toString('base64'),
-        pageNumber,
-        maxEdge,
-        quality,
-      );
-      const raw = await win!.webContents.executeJavaScript(script, false);
+      await loadPage(win!, 'pdf-render');
+      if (win!.isDestroyed()) return null;
+      const args = JSON.stringify([pdfBuf.toString('base64'), pageNumber, maxEdge, quality]);
+      const raw = await win!.webContents.executeJavaScript(`window.renderPdfPage(...${args})`, false);
       const b64 = typeof raw === 'string' ? raw.trim() : '';
       return b64.length > 32 ? b64 : null;
     })();
@@ -217,7 +128,7 @@ export async function renderPdfPageJpegCrossPlatform(
     if (timeoutId) clearTimeout(timeoutId);
     if (win) {
       try {
-        if (!win.isDestroyed?.()) win.destroy();
+        if (!win.isDestroyed()) win.destroy();
       } catch {}
     }
   }

@@ -774,7 +774,7 @@ test('P2-6: wiki-chat-agent filters staticPrefix/tools by scope, enforces scope 
     // 4. Image attachment prompt block for claude-cli / codex-cli must NOT falsely claim images were provided
     const cliNote = await resolveAttachmentTextBlock(
       [{ id: 'img-1', kind: 'image', name: 'architecture.png' }],
-      { supportsImages: false, engineLabel: 'Claude CLI', loadedImageCount: 0 },
+      { supportsImages: false, engineLabel: 'Claude CLI', loadedImageNames: [] },
     );
     assert.doesNotMatch(cliNote, /已附带图片：architecture\.png（请结合图片画面与项目资料回答）/);
     assert.match(cliNote, /不支持传图|未向模型传入图片/);
@@ -783,7 +783,7 @@ test('P2-6: wiki-chat-agent filters staticPrefix/tools by scope, enforces scope 
     // Builtin with loaded image keeps the visual instruction
     const builtinNote = await resolveAttachmentTextBlock(
       [{ id: 'img-1', kind: 'image', name: 'architecture.png' }],
-      { supportsImages: true, loadedImageCount: 1 },
+      { supportsImages: true, loadedImageNames: ['architecture.png'] },
     );
     assert.match(builtinNote, /已附带图片：architecture\.png（请结合图片画面与项目资料回答）/);
   });

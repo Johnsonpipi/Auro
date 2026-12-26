@@ -16,7 +16,6 @@ import {
   RiFolderAddLine,
   RiGlobalLine,
   RiImage2Line,
-  RiKey2Line,
   RiLoader4Line,
   RiQuillPenLine,
   RiRefreshLine,
@@ -36,8 +35,11 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
-  type DragEvent,
 } from 'react';
+import { MAX_WIKI_CHAT_IMAGE_BYTES, MAX_WIKI_CHAT_IMAGES } from '../../../electron/file-formats';
+import { useFileDrop } from '../shared/useFileDrop';
+import { ApiKeyBanner } from '../shared/ApiKeyNotice';
+import { FileDropHint } from '../shared/FileDropHint';
 import type {
   LlmProfileView,
   LlmSettingsView,
@@ -59,6 +61,7 @@ import { copyTextToClipboard } from '../../shared/clipboard';
 import { hasBlockingOverlayOpen } from '../../shared/overlayGuard';
 import {
   deleteSession,
+  getSession,
   PERSIST_KEYS,
   readLru,
   SESSION_KEYS,
@@ -87,7 +90,6 @@ import { stripWikiCitationTokens } from '../studio/ChatText';
 import { ProjectChatHistoryRail } from './ProjectChatHistoryRail';
 import { ProjectChatTurnCard } from './ProjectChatTurnCard';
 
-const MAX_PASTED_IMAGE_BYTES = 10 * 1024 * 1024;
 const STOP_LANDED_MS = 500;
 const STOP_TIMEOUT_MS = 10000;
 const CHAT_SIDEBAR_STORAGE_KEY = 'auro:wiki-chat-sidebar-open';
@@ -735,8 +737,6 @@ export function ProjectChatPane({
     deleteSession(chatDraftKey);
   }, [chatDraftKey]);
 
-  const [isDragging, setIsDragging] = useState(false);
-  const [panelDragging, setPanelDragging] = useState(false);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
 
@@ -839,8 +839,6 @@ export function ProjectChatPane({
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<InlineAttachmentEditorHandle>(null);
-  const dragDepthRef = useRef(0);
-  const panelDragDepthRef = useRef(0);
   const lastPendingSeqRef = useRef(0);
   const projectIdRef = useRef(project.id);
   const sendSeqRef = useRef(0);
@@ -878,15 +876,6 @@ export function ProjectChatPane({
 
   useEffect(() => {
     mountedRef.current = true;
-    const resetDrag = () => {
-      dragDepthRef.current = 0;
-      panelDragDepthRef.current = 0;
-      setIsDragging(false);
-      setPanelDragging(false);
-    };
-    window.addEventListener('drop', resetDrag, true);
-    window.addEventListener('dragend', resetDrag, true);
-    window.addEventListener('blur', resetDrag);
     return () => {
       mountedRef.current = false;
       sendSeqRef.current += 1;
@@ -894,9 +883,6 @@ export function ProjectChatPane({
       attachOpSeqRef.current += 1;
       cancelPendingLiveTurn();
       cancelAutoScrollRaf();
-      window.removeEventListener('drop', resetDrag, true);
-      window.removeEventListener('dragend', resetDrag, true);
-      window.removeEventListener('blur', resetDrag);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (stopPendingTimerRef.current) clearTimeout(stopPendingTimerRef.current);
       if (stopLandedTimerRef.current) clearTimeout(stopLandedTimerRef.current);
@@ -1649,62 +1635,67 @@ export function ProjectChatPane({
     [attachments],
   );
 
-  const appendAttachments = useCallback((incoming: WikiChatAttachment[]) => {
-    if (incoming.length === 0) return;
-    setAttachments((prev) => {
-      const next = [...prev];
-      for (const item of incoming) {
-        if (item.path) {
-          const existingIdx = next.findIndex((x) => x.path === item.path);
-          if (existingIdx >= 0) {
-            next[existingIdx] = item;
-            continue;
-          }
-        }
-        next.push(item);
+  // FileReader and picker results may finish between renders. Read the latest
+  // draft (updated synchronously by useSessionState) before consuming slots.
+  const appendAttachments = useCallback((incoming: WikiChatAttachment[], overflow = false) => {
+    const prev = getSession(chatDraftKey, EMPTY_WIKI_CHAT_DRAFT).attachments;
+    const next = [...prev];
+    let imageCount = prev.filter(item => item.kind === 'image').length;
+    for (const item of incoming) {
+      const index = item.path ? next.findIndex(existing => existing.path === item.path) : -1;
+      if (index >= 0) {
+        next[index] = item;
+        continue;
       }
-      return next;
-    });
-  }, []);
+      if (item.kind === 'image') {
+        if (imageCount >= MAX_WIKI_CHAT_IMAGES) {
+          overflow = true;
+          continue;
+        }
+        imageCount++;
+      }
+      next.push(item);
+    }
+    if (overflow) {
+      message.warning({ key: 'wiki-chat-image-limit', content: `每轮最多添加 ${MAX_WIKI_CHAT_IMAGES} 张图片，已跳过多余图片` });
+    }
+    if (incoming.length) setAttachments(next);
+  }, [chatDraftKey, message, setAttachments]);
 
   const removeAttachments = useCallback((ids: string[]) => {
     if (ids.length === 0) return;
     const drop = new Set(ids);
     setAttachments((prev) => prev.filter((item) => !drop.has(item.id)));
-  }, []);
+  }, [setAttachments]);
 
-  const readImageFileToAttachments = useCallback(
-    (file: File) => {
-      if (file.size > MAX_PASTED_IMAGE_BYTES) {
-        message.warning(`图片「${file.name || '粘贴图片'}」超过 10MB 限制，请压缩后再添加`);
-        return;
-      }
-      const targetProjectId = projectIdRef.current;
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (!mountedRef.current || projectIdRef.current !== targetProjectId || typeof reader.result !== 'string') return;
-        const ext =
-          file.type === 'image/svg+xml'
-            ? 'svg'
-            : file.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
-        const att: WikiChatAttachment = {
-          id: `paste-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-          kind: 'image',
-          name: file.name || `粘贴截图.${ext}`,
-          sizeBytes: file.size || undefined,
-          dataUrl: reader.result,
+  const addImageFiles = useCallback(async (files: File[]) => {
+    if (!files.length) return;
+    const targetProjectId = projectIdRef.current;
+    const valid = files.filter(file => file.size > 0 && file.size <= MAX_WIKI_CHAT_IMAGE_BYTES);
+    if (valid.length !== files.length) message.warning('已跳过空图片或超过 4 MB 的图片');
+    const prev = getSession(chatDraftKey, EMPTY_WIKI_CHAT_DRAFT).attachments;
+    const slots = Math.max(0, MAX_WIKI_CHAT_IMAGES - prev.filter(item => item.kind === 'image').length);
+    const results = await Promise.all(valid.slice(0, slots).map(file =>
+      new Promise<WikiChatAttachment | null>(resolve => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          if (typeof reader.result !== 'string') return resolve(null);
+          const ext = file.type === 'image/svg+xml' ? 'svg' : file.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+          resolve({
+            id: `paste-${crypto.randomUUID()}`,
+            kind: 'image',
+            name: file.name || `粘贴截图.${ext}`,
+            sizeBytes: file.size,
+            dataUrl: reader.result,
+          });
         };
-        setAttachments((prev) => [...prev, att]);
-      };
-      reader.onerror = () => {
-        if (mountedRef.current && projectIdRef.current === targetProjectId) {
-          message.error(`读取图片「${file.name || '粘贴图片'}」失败`);
-        }
-      };
-      reader.readAsDataURL(file);
-    },
-    [message, setAttachments],
-  );
+        reader.readAsDataURL(file);
+      }),
+    ));
+    if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
+    if (results.includes(null)) message.warning('部分图片读取失败，已跳过');
+    appendAttachments(results.filter((item): item is WikiChatAttachment => item !== null), valid.length > slots);
+  }, [appendAttachments, chatDraftKey, message]);
 
   const handlePickFiles = useCallback(async () => {
     if (running) return;
@@ -1749,75 +1740,35 @@ export function ProjectChatPane({
       if (!e.clipboardData.getData('text/plain')) {
         e.preventDefault();
       }
-      for (const file of imageFiles) {
-        readImageFileToAttachments(file);
-      }
+      void addImageFiles(imageFiles);
     },
-    [readImageFileToAttachments, running],
+    [addImageFiles, running],
   );
 
-  const handleDrop = useCallback(
-    async (e: DragEvent<HTMLElement>) => {
-      if (!e.dataTransfer.types.includes('Files')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      dragDepthRef.current = 0;
-      panelDragDepthRef.current = 0;
-      setIsDragging(false);
-      setPanelDragging(false);
-      if (running) return;
-
-      const files = Array.from(e.dataTransfer.files ?? []);
-      if (files.length === 0) return;
-
-      const paths: string[] = [];
-      const memoryImages: File[] = [];
-      for (const file of files) {
-        const p = api.pathForFile(file);
-        if (p) paths.push(p);
-        else if (file.type.startsWith('image/')) memoryImages.push(file);
-      }
-
+  const { dragCount, dropProps } = useFileDrop({
+    target: 'chat',
+    disabled: running,
+    rootRef: stageRef,
+    async onFiles({ paths, images }) {
       const targetProjectId = projectIdRef.current;
       const seq = ++attachOpSeqRef.current;
-
-      if (paths.length > 0) {
-        const validPaths = paths.filter((p) => !p.toLowerCase().endsWith('.ppt'));
-        if (validPaths.length < paths.length) {
-          message.warning('暂不支持旧版 .ppt 格式，请在 PowerPoint 中另存为 .pptx 后再添加');
-        }
-        if (validPaths.length > 0) {
-          try {
-            const inspected = await api.wikiInspectChatAttachments(validPaths);
-            if (
-              !mountedRef.current ||
-              projectIdRef.current !== targetProjectId ||
-              seq !== attachOpSeqRef.current
-            ) {
-              return;
-            }
-            if (inspected && inspected.length > 0) {
-              appendAttachments(inspected);
-            }
-          } catch (err) {
-            if (
-              mountedRef.current &&
-              projectIdRef.current === targetProjectId &&
-              seq === attachOpSeqRef.current
-            ) {
-              message.error(cleanError(err));
-            }
-          }
+      const current = () =>
+        mountedRef.current && projectIdRef.current === targetProjectId && seq === attachOpSeqRef.current;
+      if (paths.length) {
+        try {
+          const inspected = await api.wikiInspectChatAttachments(paths);
+          if (!current()) return;
+          appendAttachments(inspected);
+        } catch (err) {
+          if (!current()) return;
+          message.error(cleanError(err));
         }
       }
-      if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
-      for (const img of memoryImages) {
-        readImageFileToAttachments(img);
-      }
+      await addImageFiles(images);
+      if (!current()) return;
       editorRef.current?.focus();
     },
-    [appendAttachments, message, readImageFileToAttachments, running],
-  );
+  });
 
   const handleNewSession = useCallback(async () => {
     if (running) return;
@@ -2007,6 +1958,11 @@ export function ProjectChatPane({
       const rawText = (overrideText ?? input).trim();
       const outgoingAttachments = opts?.attachments ?? (overrideText === undefined ? attachments : []);
       if ((!rawText && outgoingAttachments.length === 0) || running || stopPhase === 'landed') return;
+
+      if (outgoingAttachments.filter(item => item.kind === 'image').length > MAX_WIKI_CHAT_IMAGES) {
+        message.warning(`每轮最多发送 ${MAX_WIKI_CHAT_IMAGES} 张图片，请移除多余图片后重试`);
+        return;
+      }
 
       // Handle explicit slash commands typed directly when no attachments are queued
       let finalPrompt = rawText;
@@ -2426,39 +2382,16 @@ export function ProjectChatPane({
 
   return (
     <section
-      ref={stageRef}
       className={[
         'wk-chat-stage',
         copilotMode ? 'wk-chat-stage--copilot' : '',
-        panelDragging ? 'is-drag' : '',
+        dragCount ? 'is-drag' : '',
         resizing ? 'is-resizing' : '',
       ]
         .filter(Boolean)
         .join(' ')}
       aria-label="项目上下文 AI 对话"
-      onDragEnter={(e) => {
-        if (!running && e.dataTransfer.types.includes('Files')) {
-          e.preventDefault();
-          panelDragDepthRef.current += 1;
-          if (!panelDragging) setPanelDragging(true);
-        }
-      }}
-      onDragOver={(e) => {
-        if (!running && e.dataTransfer.types.includes('Files')) {
-          e.preventDefault();
-          if (!panelDragging) setPanelDragging(true);
-        }
-      }}
-      onDragLeave={(e) => {
-        if (!e.dataTransfer.types.includes('Files')) return;
-        panelDragDepthRef.current = Math.max(0, panelDragDepthRef.current - 1);
-        const next = e.relatedTarget as Node | null;
-        if (panelDragDepthRef.current === 0 || !next || !e.currentTarget.contains(next)) {
-          panelDragDepthRef.current = 0;
-          setPanelDragging(false);
-        }
-      }}
-      onDrop={(e) => void handleDrop(e)}
+      {...dropProps}
     >
       {/* Collapsible Left Chat History Rail (Inline Push on Wide Screens / Overlay Drawer on Narrow or Knowledge Open) */}
       <ProjectChatHistoryRail
@@ -2626,13 +2559,13 @@ export function ProjectChatPane({
         >
           <div className="wk-chat-stream-inner">
           {!hasSelectedEngineCreds && (
-            <div className="wk-chat-key-warn">
-              <RiKey2Line size={14} />
-              <span>当前模型未配置 API Key，配置后或在左下角切换已就绪引擎即可对话。</span>
-              <button type="button" onClick={onOpenSettings}>
-                去配置
-              </button>
-            </div>
+            <ApiKeyBanner
+              layout="compact"
+              title="当前模型未配置 API Key"
+              description="配置后或在左下角切换已就绪引擎即可对话"
+              actionLabel="去配置"
+              onAction={onOpenSettings}
+            />
           )}
 
           {renderedMessages.length === 0 ? (
@@ -2790,31 +2723,10 @@ export function ProjectChatPane({
         <div
           style={{ position: 'relative' }}
           className={`studio-composer-card ${running ? 'is-running' : ''} ${
-            isDragging ? 'is-dragging' : ''
+            dragCount ? 'is-dragging' : ''
           }`}
-          onDragEnter={(e) => {
-            if (!running && e.dataTransfer.types.includes('Files')) {
-              e.preventDefault();
-              e.stopPropagation();
-              dragDepthRef.current += 1;
-              setIsDragging(true);
-            }
-          }}
-          onDragOver={(e) => {
-            if (!running && e.dataTransfer.types.includes('Files')) {
-              e.preventDefault();
-              e.stopPropagation();
-            }
-          }}
-          onDragLeave={(e) => {
-            if (e.dataTransfer.types.includes('Files')) {
-              e.stopPropagation();
-              dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-              if (dragDepthRef.current === 0) setIsDragging(false);
-            }
-          }}
-          onDrop={(e) => void handleDrop(e)}
         >
+          <FileDropHint count={dragCount} label="松开添加到对话" />
           {slashMenuOpen && (
             <SlashCommandMenu
               items={matchedSlashItems}

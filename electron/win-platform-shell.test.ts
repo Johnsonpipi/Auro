@@ -249,6 +249,7 @@ test('win-platform-shell: scripts/package-win.mjs resolves Windows runtime clean
   );
   assert.ok(winPkgMod.WIN_RUNTIME_DEPS.includes('parse5'));
   assert.ok(winPkgMod.WIN_RUNTIME_DEPS.includes('jszip'));
+  assert.ok(winPkgMod.WIN_RUNTIME_DEPS.includes('echarts'));
   assert.equal(winPkgMod.shouldBundleWinDep('pdfjs-dist'), true);
   assert.equal(winPkgMod.shouldBundleWinDep('@napi-rs/canvas'), false);
   assert.equal(winPkgMod.shouldBundleWinDep('@napi-rs/canvas-darwin-arm64'), false);

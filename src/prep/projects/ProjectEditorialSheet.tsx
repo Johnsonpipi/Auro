@@ -19,6 +19,7 @@ import {
 } from '@remixicon/react';
 import { Dropdown, Input, Popconfirm, Tooltip } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useFileDrop } from '../shared/useFileDrop';
 import { createPortal } from 'react-dom';
 import type {
   MeetingListItem,
@@ -96,7 +97,7 @@ export interface ProjectEditorialSheetProps {
   onDeleteRaw(sourceId: string): void;
   onChooseFiles(): void;
   onOpenNoteModal(): void;
-  onDropFiles(e: React.DragEvent): void;
+  onDropFiles(paths: string[]): Promise<void>;
   onClickSourceChip(label: string): void;
   // Conflicts & Meetings & Navigation
   highlightedConflictId: string | null;
@@ -249,58 +250,15 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
   );
   const triageTotal = project.conflicts.length + pendingMemoryCount;
 
-  const [isDragOver, setIsDragOver] = useState(false);
-  const dragDepthRef = useRef(0);
+  const { dragCount, dropProps } = useFileDrop({
+    target: 'documents',
+    disabled: isBusyHere,
+    disabledHint: '当前有资料正在编译，请等待本批完成后再拖入',
+    onFiles: ({ paths }) => onDropFiles(paths),
+  });
 
-  useEffect(() => {
-    dragDepthRef.current = 0;
-    setIsDragOver(false);
-  }, [target?.section, project.id]);
-
-  // Global fallback listeners clear stuck drop overlays when drags end or cancel outside the sheet
-  useEffect(() => {
-    const resetDrag = () => {
-      dragDepthRef.current = 0;
-      setIsDragOver(false);
-    };
-    window.addEventListener('dragend', resetDrag, true);
-    window.addEventListener('drop', resetDrag, true);
-    window.addEventListener('blur', resetDrag);
-    return () => {
-      window.removeEventListener('dragend', resetDrag, true);
-      window.removeEventListener('drop', resetDrag, true);
-      window.removeEventListener('blur', resetDrag);
-    };
-  }, []);
-
-  const handleDragEnter = (e: React.DragEvent) => {
-    if (!e.dataTransfer.types.includes('Files')) return;
-    e.preventDefault();
-    dragDepthRef.current += 1;
-    setIsDragOver(true);
-  };
-
-  const handleDragOver = (e: React.DragEvent) => {
-    if (!e.dataTransfer.types.includes('Files')) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = isBusyHere ? 'none' : 'copy';
-  };
-
-  const handleDragLeave = (e: React.DragEvent) => {
-    if (!e.dataTransfer.types.includes('Files')) return;
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) {
-      setIsDragOver(false);
-    }
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    dragDepthRef.current = 0;
-    setIsDragOver(false);
-    if (!e.dataTransfer.types.includes('Files')) return;
-    onDropFiles(e);
-  };
-
+  const isDragOver = dragCount > 0;
+  const dropLabel = dragCount > 1 ? `松开导入 ${dragCount} 个文件并更新项目记忆` : '松开导入资料并更新项目记忆';
   if (!target) return null;
 
   const activePage =
@@ -395,10 +353,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
         {/* Right Spacious Editorial Canvas */}
         <div
           className={`wk-ed-sheet__main ${isDragOver ? 'is-drag-over' : ''}`}
-          onDragEnter={handleDragEnter}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onDrop={handleDrop}
+          {...dropProps}
         >
           <header className="wk-ed-sheet__head">
             <div className="wk-ed-sheet__crumb">
@@ -484,9 +439,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
             <div className="wk-ed-sheet__drop-veil" aria-hidden="true">
               <div className="wk-ed-sheet__drop-veil-card">
                 <RiUploadCloud2Line size={22} />
-                <strong>
-                  {isBusyHere ? '当前有资料正在编译，请稍候再拖入' : '松开鼠标，立即导入到「原始资料」并增量编译'}
-                </strong>
+                <strong>{dropLabel}</strong>
                 <span>支持 PDF、Word、PPTX、Markdown、HTML 与纯文本</span>
               </div>
             </div>
@@ -889,9 +842,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                         )}
                         <span title={busy?.label}>
                           {isDragOver
-                            ? isBusyHere
-                              ? '当前有资料正在编译，请等待完成后再拖入'
-                              : '松开鼠标，立即导入并增量编译到项目记忆'
+                            ? dropLabel
                             : isBusyHere && busy
                               ? busy.label
                               : '拖入 PDF / Word / PPTX / Markdown 留档并增量编译'}

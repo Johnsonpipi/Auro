@@ -15,6 +15,7 @@ import {
   probeDisplayMirroring,
   resolveMirrorFuseState,
 } from './displays';
+import { sanitizeDialogFilename, TEMPLATE_SOURCE_EXTENSIONS, WIKI_CHAT_IMAGE_EXTENSIONS } from './file-formats';
 import { landingDock } from './hud-move';
 import { listModels, pingModel } from './llm';
 import { SUPPORTED_IMPORT_AUDIO_EXTS } from './meeting-audio';
@@ -1573,14 +1574,6 @@ function handleIpc<Args extends unknown[], R>(
   });
 }
 
-function sanitizeDialogFilename(raw: string | undefined | null, fallback: string): string {
-  const cleaned = (raw || '')
-    .replace(/[\\/:*?"<>|\x00-\x1f]+/g, '-')
-    .replace(/^\.+/, '')
-    .trim();
-  return cleaned || fallback;
-}
-
 function registerIpc() {
   ipcMain.on('hud:resize', (event, height: number) => {
     if (!isCardsHudEvent(event)) return;
@@ -2269,7 +2262,7 @@ function registerIpc() {
         title: '选择带有设计的 PDF 或 HTML 文档',
         buttonLabel: '导入并提取模板',
         properties: ['openFile', 'multiSelections'],
-        filters: [{ name: '设计文档 (.pdf, .html, .dc.html)', extensions: ['pdf', 'html', 'htm'] }],
+        filters: [{ name: '设计文档 (.pdf, .html, .dc.html)', extensions: TEMPLATE_SOURCE_EXTENSIONS }],
       };
       const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
       if (result.canceled || result.filePaths.length === 0) return null;
@@ -2291,7 +2284,7 @@ function registerIpc() {
       title: '追加设计参考文档（PDF / HTML）',
       buttonLabel: '导入',
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: '设计文档 (.pdf, .html, .dc.html)', extensions: ['pdf', 'html', 'htm'] }],
+      filters: [{ name: '设计文档 (.pdf, .html, .dc.html)', extensions: TEMPLATE_SOURCE_EXTENSIONS }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     if (!result.canceled && result.filePaths.length > 0) {
@@ -2684,6 +2677,7 @@ function registerIpc() {
 
   // Project Knowledge Base (LLM Wiki)
   handleIpc('prep', 'wiki:get-state', () => wiki.state());
+  handleIpc('prep', 'wiki:search-knowledge', (_event, query: string) => wiki.searchKnowledge(query));
   handleIpc('prep', 'wiki:open', (_event, id: string | null) => wiki.openWiki(id));
   handleIpc(
     'prep',
@@ -2807,7 +2801,7 @@ function registerIpc() {
   );
   handleIpc('prep', 'wiki:pick-chat-files', async (_event, kind?: 'any' | 'doc' | 'image') => {
     const safeKind = kind === 'doc' || kind === 'image' ? kind : 'any';
-    const imgExts = ['png', 'jpg', 'jpeg', 'webp', 'gif'];
+    const imgExts = [...WIKI_CHAT_IMAGE_EXTENSIONS];
     const filters =
       safeKind === 'image'
         ? [{ name: '参考图片', extensions: imgExts }]

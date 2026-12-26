@@ -7,6 +7,7 @@ import type {
   StudioAgentTodo,
   StudioChatMessage,
   StudioProgress,
+  StudioTokenUsage,
 } from '../../../electron/types';
 
 export const TIME_DIVIDER_GAP_MS = 30 * 60_000;
@@ -120,6 +121,8 @@ export function summarizeTurnActions(
   let batchFailedTotal = 0;
   let checkOrImageCount = 0;
   let otherToolCount = 0;
+  let failedCount = 0;
+  let runningCount = 0;
   let thinkingCount = 0;
 
   for (const s of steps) {
@@ -128,6 +131,13 @@ export function summarizeTurnActions(
       continue;
     }
     if (s.kind !== 'tool' || s.toolName === 'update_todos') continue;
+    // Batch generators report partial successes even when the batch fails. Other tools
+    // contribute to completed action counts only after they actually succeed.
+    if (s.toolName !== 'generate_slides_batch' && s.toolName !== 'generate_deck_scripts' && s.status !== 'done') {
+      if (s.status === 'error') failedCount += 1;
+      if (s.status === 'running') runningCount += 1;
+      continue;
+    }
     switch (s.toolName) {
       case 'read_brief':
       case 'read_wiki_page':
@@ -173,6 +183,7 @@ export function summarizeTurnActions(
       case 'write_outline':
       case 'patch_outline':
       case 'write_slide':
+      case 'edit_chart':
       case 'edit_slide':
       case 'batch_edit_slides':
       case 'update_theme_tokens':
@@ -220,6 +231,8 @@ export function summarizeTurnActions(
 
   if (checkOrImageCount > 0) clauses.push(`已执行 ${checkOrImageCount} 项质检与配图`);
   if (otherToolCount > 0) clauses.push(`已执行 ${otherToolCount} 项其他操作`);
+  if (failedCount > 0) clauses.push(`${failedCount} 项操作未成功`);
+  if (runningCount > 0) clauses.push(`${runningCount} 项操作进行中`);
 
   if (clauses.length === 0) {
     if (todos && todos.length > 0) {
@@ -259,6 +272,16 @@ export function formatTokens(n: number): string {
     return `${k < 100 ? k.toFixed(1) : Math.round(k)}k tokens`;
   }
   return `${(n / 1_000_000).toFixed(1)}M tokens`;
+}
+
+export function formatTokenUsage(usage?: StudioTokenUsage): string {
+  if (!usage || !(usage.totalTokens > 0)) return '';
+  const { inputTokens, outputTokens, totalTokens, cachedInputTokens = 0 } = usage;
+  const hitPct = inputTokens > 0 ? Math.min(100, Math.round((cachedInputTokens / inputTokens) * 100)) : 0;
+  const detail = hitPct > 0
+    ? `缓存命中 ${formatTokens(cachedInputTokens)} (${hitPct}%)`
+    : `共 ${formatTokens(totalTokens)}`;
+  return `输入 ${formatTokens(inputTokens)} · 输出 ${formatTokens(outputTokens)} · ${detail}`;
 }
 
 export function shouldShowTimeDivider(
@@ -531,6 +554,13 @@ export function toolPhrase(
         icon: 'check',
         running: '正在做口播去 AI 腔质检与精修…',
         done: '完成了口播去 AI 腔质检',
+      };
+
+    case 'edit_chart':
+      return {
+        icon: 'edit-slide',
+        running: `正在更新 ${slideTag || '当前页'} 的组件…`,
+        done: `更新了 ${slideTag || '当前页'} 的组件`,
       };
 
     case 'edit_slide':

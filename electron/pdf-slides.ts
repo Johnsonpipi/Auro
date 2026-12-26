@@ -351,7 +351,7 @@ export async function readPdfTextWithPdfJs(
 ): Promise<string> {
   const resolvedPdfPath = path.resolve(pdfPath);
   const info = await stat(resolvedPdfPath).catch(() => null);
-  if (!info || !info.isFile()) return '';
+  if (!info || !info.isFile()) throw new Error('找不到这份 PDF 文件，可能已被移动或删除');
 
   const maxChars = opts?.maxChars ?? 600_000;
   const runtime = await loadPdfJsRuntime();
@@ -376,7 +376,7 @@ export async function readPdfTextWithPdfJs(
       if (isPasswordError(err, runtime.pdfjs)) {
         throw new Error('这份 PDF 设了密码保护，请先解除密码后再导入');
       }
-      return '';
+      throw new Error('无法打开这份 PDF 文件，请检查文件是否损坏', { cause: err });
     }
 
     const pages: string[] = [];

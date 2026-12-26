@@ -11,6 +11,7 @@ import {
   RiFilePdf2Line,
   RiFilePpt2Line,
   RiFileTextLine,
+  RiFilter3Line,
   RiFolderAddLine,
   RiFolderOpenLine,
   RiFolderTransferLine,
@@ -28,7 +29,7 @@ import {
 } from '@remixicon/react';
 import { Dropdown, Popover, Switch, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { formatShortcutHint } from '../../electron/shortcuts';
 import type { PresentationInfo, ShortcutBindings } from '../../electron/types';
 import { api } from '../api';
@@ -49,6 +50,7 @@ export interface SideProposal {
   studioId?: string;
   deckId?: string;
   sourcePath?: string;
+  updatedAt?: string;
   openInfo?: PresentationInfo;
   slideCount: number;
   state: 'running' | 'ready' | 'open' | 'partial' | 'draft' | 'unsaved' | 'error';
@@ -89,7 +91,6 @@ interface Props {
   activeProjectId?: string | null;
   activeStudioId?: string | null;
   activeDeckId?: string | null;
-  currentPath: string | null;
   hasKey: boolean;
   listening: boolean;
   studioRunning?: boolean;
@@ -117,6 +118,7 @@ interface Props {
   onDeleteProposal(proposal: SideProposal): void;
   onOpenSettings(): void;
   onOpenFile(): void;
+  onOpenSearch(): void;
 }
 
 const COLLAPSED_PROJECTS_KEY = 'aside.sidebar.collapsedProjects';
@@ -176,7 +178,6 @@ export const Sidebar = memo(function Sidebar({
   activeProjectId = null,
   activeStudioId = null,
   activeDeckId = null,
-  currentPath,
   hasKey,
   listening,
   studioRunning = false,
@@ -204,6 +205,7 @@ export const Sidebar = memo(function Sidebar({
   onDeleteProposal,
   onOpenSettings,
   onOpenFile,
+  onOpenSearch,
 }: Props) {
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(readCollapsedProjects);
   const [uncatCollapsed, setUncatCollapsed] = useState<boolean>(readUncatCollapsed);
@@ -228,29 +230,6 @@ export const Sidebar = memo(function Sidebar({
   useEffect(() => {
     const el = navRef.current as (HTMLElement & { inert?: boolean }) | null;
     if (el) el.inert = collapsed;
-  }, [collapsed]);
-
-  // Global Cmd/Ctrl+K shortcut to focus sidebar quick filter when visible
-  useEffect(() => {
-    if (collapsed) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
-      if (e.key.toLowerCase() !== 'k') return;
-      e.preventDefault();
-      setSearchOpen((prev) => {
-        if (prev && document.activeElement === searchInputRef.current) {
-          setQuery('');
-          return false;
-        }
-        requestAnimationFrame(() => {
-          searchInputRef.current?.focus();
-          searchInputRef.current?.select();
-        });
-        return true;
-      });
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
   }, [collapsed]);
 
   const proposalByKey = useMemo(() => {
@@ -398,17 +377,15 @@ export const Sidebar = memo(function Sidebar({
     }
   };
 
+  const isProposalActive = useCallback((item: SideProposal): boolean => {
+    if (page === 'studio' && inStudioWorkbench) return Boolean(item.studioId && item.studioId === activeStudioId);
+    return page === 'deck' && Boolean(item.deckId && item.deckId === activeDeckId);
+  }, [page, inStudioWorkbench, activeStudioId, activeDeckId]);
+
   const activeUncatItem = useMemo(() => {
-    const idx = uncategorizedProposals.findIndex((item) => {
-      if (page === 'studio' && inStudioWorkbench && item.studioId && item.studioId === activeStudioId) return true;
-      if (page === 'deck') {
-        if (item.deckId && activeDeckId && item.deckId === activeDeckId) return true;
-        if (item.sourcePath && currentPath && item.sourcePath === currentPath) return true;
-      }
-      return false;
-    });
+    const idx = uncategorizedProposals.findIndex(isProposalActive);
     return idx >= 0 ? { key: uncategorizedProposals[idx].key, index: idx } : null;
-  }, [uncategorizedProposals, page, inStudioWorkbench, activeStudioId, activeDeckId, currentPath]);
+  }, [uncategorizedProposals, isProposalActive]);
 
   const lastAutoExpandedUncatKeyRef = useRef<string | null>(null);
   useEffect(() => {
@@ -425,15 +402,6 @@ export const Sidebar = memo(function Sidebar({
       setUncatExpandedAll(true);
     }
   }, [activeUncatItem]);
-
-  const isProposalActive = (item: SideProposal): boolean => {
-    if (page === 'studio' && inStudioWorkbench && item.studioId && item.studioId === activeStudioId) return true;
-    if (page === 'deck') {
-      if (item.deckId && activeDeckId && item.deckId === activeDeckId) return true;
-      if (item.sourcePath && currentPath && item.sourcePath === currentPath) return true;
-    }
-    return false;
-  };
 
   const clearDragState = () => {
     setDraggingKey(null);
@@ -457,7 +425,7 @@ export const Sidebar = memo(function Sidebar({
             ...(moveTargets.length > 0 ? [{ type: 'divider' as const }] : []),
             {
               key: 'move:__none__',
-              label: '移至未归类 PPT',
+              label: '移至未归类文稿',
               onClick: () => onMoveProposal(item, null),
             },
           ]
@@ -605,7 +573,7 @@ export const Sidebar = memo(function Sidebar({
               {item.state === 'running' ? (
                 <span className="sb-pill sb-pill--busy">处理中</span>
               ) : item.slideCount > 0 ? (
-                <span className="sb-pages">{item.slideCount}p</span>
+                <span className="sb-pages">{item.slideCount} 页</span>
               ) : null}
             </span>
             {hasMenu && (
@@ -658,13 +626,13 @@ export const Sidebar = memo(function Sidebar({
           <span className="sb-brand-name">{api.isDevProfile ? 'Dev' : 'Auro'}</span>
         </button>
         <div className="sb-header-actions no-drag">
-          <Tooltip title={`${searchOpen ? '收起搜索' : '搜索项目或 PPT'} · ${formatShortcutLabel('⌘K')}`} placement="bottom">
+          <Tooltip title={`全局搜索 · ${formatShortcutLabel('⌘K')}`} placement="bottom">
             <button
               type="button"
-              className={`sb-icon-btn sb-header-action ${searchOpen ? 'is-on' : ''}`}
-              aria-label="搜索项目或 PPT"
-              aria-pressed={searchOpen}
-              onClick={() => openSearch()}
+              className="sb-icon-btn sb-header-action"
+              aria-label="全局搜索"
+              aria-haspopup="dialog"
+              onClick={onOpenSearch}
             >
               <RiSearchLine size={14.5} />
             </button>
@@ -804,6 +772,17 @@ export const Sidebar = memo(function Sidebar({
               ) : null}
             </button>
             <div className="sb-sec-tools">
+              <Tooltip title="筛选侧栏项目和文稿" placement="top">
+                <button
+                  type="button"
+                  className={`sb-icon-btn ${searchOpen ? 'is-on' : ''}`}
+                  aria-label="筛选侧栏项目和文稿"
+                  aria-pressed={searchOpen}
+                  onClick={() => openSearch()}
+                >
+                  <RiFilter3Line size={13} />
+                </button>
+              </Tooltip>
               {projects.length > 0 && (
                 <Tooltip title={anyProjectCollapsed ? '展开全部项目' : '折叠全部项目'} placement="top">
                   <button
@@ -1026,10 +1005,10 @@ export const Sidebar = memo(function Sidebar({
               type="button"
               className="sb-sec-title-btn"
               aria-expanded={q ? true : !uncatCollapsed}
-              title={uncatCollapsed ? '展开未归类 PPT' : '折叠未归类 PPT'}
+              title={uncatCollapsed ? '展开未归类文稿' : '折叠未归类文稿'}
               onClick={toggleUncatCollapsed}
             >
-              <span>未归类 PPT</span>
+              <span>未归类文稿</span>
               {uncategorizedProposals.length > 0 && (
                 <span className="sb-sec-count">{uncategorizedProposals.length}</span>
               )}
@@ -1039,11 +1018,11 @@ export const Sidebar = memo(function Sidebar({
                 aria-hidden="true"
               />
             </button>
-            <Tooltip title="导入未归类演示文稿（.pptx / .pdf）" placement="right">
+            <Tooltip title="导入未归类文稿（.pptx / .pdf）" placement="right">
               <button
                 type="button"
                 className="sb-icon-btn"
-                aria-label="导入未归类演示文稿"
+                aria-label="导入未归类文稿"
                 onClick={onOpenFile}
               >
                 <RiAddLine size={14} />
@@ -1064,7 +1043,7 @@ export const Sidebar = memo(function Sidebar({
                     onClick={() => setUncatExpandedAll((v) => !v)}
                   >
                     {uncatExpandedAll
-                      ? '收起部分未归类 PPT'
+                      ? '收起部分未归类文稿'
                       : `展开显示其余 ${visibleUncat.length - UNCAT_PREVIEW_LIMIT} 份`}
                   </button>
                 </li>
@@ -1072,10 +1051,10 @@ export const Sidebar = memo(function Sidebar({
               {visibleUncat.length === 0 && (
                 <li className="sb-empty-line">
                   {dragOverUncat
-                    ? '松手移至未归类 PPT'
+                    ? '松手移至未归类文稿'
                     : q
-                      ? '无匹配的未归类 PPT'
-                      : '暂无未归类 PPT'}
+                      ? '无匹配的未归类文稿'
+                      : '暂无未归类文稿'}
                 </li>
               )}
             </ul>
@@ -1117,7 +1096,7 @@ export const Sidebar = memo(function Sidebar({
         </div>
 
         <div className="sb-foot-bar">
-          <Tooltip title={hasKey ? `设置 · ${formatShortcutLabel('⌘,')}` : '设置 · 还没有配置模型 API Key'} placement="top">
+          <Tooltip title={hasKey ? `设置 · ${formatShortcutLabel('⌘,')}` : '设置 · 尚未配置模型 API Key'} placement="top">
             <button
               type="button"
               className={`sb-foot-link ${settingsOpen ? 'is-on' : ''}`}
@@ -1127,7 +1106,7 @@ export const Sidebar = memo(function Sidebar({
             >
               <RiSettings3Line size={14} />
               <span>设置</span>
-              {!hasKey && <span className="sidebar__todo" aria-label="还没有配置 API Key" />}
+              {!hasKey && <span className="sidebar__todo" aria-label="尚未配置 API Key" />}
             </button>
           </Tooltip>
 

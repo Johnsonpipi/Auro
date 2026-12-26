@@ -444,11 +444,12 @@ test('P1-22: hasBlockingOverlayOpen detects visible custom/AntD overlays and ign
   assert.equal(mod.hasBlockingOverlayOpen({ root: makeFakeRoot([listbox]), includePopups: false }), false);
 
   // Studio consumers wire shared hasBlockingOverlayOpen + e.defaultPrevented
-  const [studioSrc, agentSrc, outlineSrc, tplSrc] = await Promise.all([
+  const [studioSrc, agentSrc, outlineSrc, tplSrc, controlsSrc] = await Promise.all([
     readSrc('src/prep/StudioPage.tsx'),
     readSrc('src/prep/studio/AgentTurnView.tsx'),
     readSrc('src/prep/studio/OutlineEditor.tsx'),
     readSrc('src/prep/studio/TemplatesPage.tsx'),
+    readSrc('src/prep/shared/OverviewControls.tsx'),
   ]);
   assert.match(studioSrc, /import \{ hasBlockingOverlayOpen \} from '\.\.\/shared\/overlayGuard';/);
   assert.match(studioSrc, /const onEscStop = \(e: KeyboardEvent\) => \{\s*if \(e\.key !== 'Escape' \|\| e\.isComposing \|\| e\.keyCode === 229 \|\| e\.defaultPrevented\) return;\s*if \(hasBlockingOverlayOpen\(\)\) return;/);
@@ -462,8 +463,9 @@ test('P1-22: hasBlockingOverlayOpen detects visible custom/AntD overlays and ign
   assert.match(outlineSrc, /if \(hasBlockingOverlayOpen\(\) \|\| Boolean\(container\?\.querySelector\('\.ant-select-open'\)\)\) return;/);
   assert.doesNotMatch(outlineSrc, /function hasVisibleAntdOverlay\(/);
 
-  assert.match(tplSrc, /import \{ hasBlockingOverlayOpen \} from '\.\.\/\.\.\/shared\/overlayGuard';/);
-  assert.match(tplSrc, /if \(hasBlockingOverlayOpen\(\)\) return;/);
+  assert.match(tplSrc, /<OverviewSearch/);
+  assert.match(controlsSrc, /import \{ hasBlockingOverlayOpen \} from '\.\.\/\.\.\/shared\/overlayGuard';/);
+  assert.match(controlsSrc, /if \(hasBlockingOverlayOpen\(\)\) return;/);
 });
 
 // ── 5. P1-23: StudioService.generateDeckScripts abort/failure status & expectedProjectId sync guard ──

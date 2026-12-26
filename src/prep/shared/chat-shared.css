@@ -1831,6 +1831,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.studio-theme-scope .studio-rt__usage-bar > span {
+  white-space: nowrap;
+}
+
 .studio-theme-scope .studio-rt__clock {
   flex: none;
   font-size: 12px;
@@ -2683,8 +2687,7 @@
 }
 
 .studio-theme-scope .studio-minimap__preview {
-  position: absolute;
-  left: 26px;
+  box-sizing: border-box;
   width: 212px;
   padding: 7px 9px;
   border-radius: 10px;

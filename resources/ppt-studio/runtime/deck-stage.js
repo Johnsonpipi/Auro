@@ -482,7 +482,13 @@
 
     .ctxmenu {
       position: fixed;
-      min-width: 150px;
+      box-sizing: border-box;
+      width: max-content;
+      min-width: min(160px, calc(100vw - 8px));
+      max-width: calc(100vw - 8px);
+      max-height: calc(100vh - 8px);
+      overflow: auto;
+      overscroll-behavior: contain;
       padding: 4px;
       background: #242424;
       border: 1px solid rgba(255,255,255,0.12);
@@ -2019,6 +2025,7 @@
 
     _onResize() {
       this._fit();
+      if (this._menuAnchor) this._positionMenu();
       // Crossing the narrow-viewport breakpoint reveals the rail — rerun the
       // thumbnail scale the same way _setRailWidth does.
       if (!this._scaleRaf) {
@@ -3053,18 +3060,23 @@
       const del = this._menu.querySelector('[data-act="delete"]');
       del.textContent = bulk ? '删除选中的 ' + sel.length + ' 页' : '删除此页';
       del.disabled = bulk ? sel.length >= this._slides.length : this._slides.length <= 1;
-      // Place, then clamp to viewport after it's measurable.
-      this._menu.style.left = x + 'px';
-      this._menu.style.top = y + 'px';
+      this._menuAnchor = { x, y };
       this._menu.setAttribute('data-open', '');
-      const r = this._menu.getBoundingClientRect();
-      const nx = Math.min(x, window.innerWidth - r.width - 4);
-      const ny = Math.min(y, window.innerHeight - r.height - 4);
-      this._menu.style.left = Math.max(4, nx) + 'px';
-      this._menu.style.top = Math.max(4, ny) + 'px';
+      this._positionMenu();
+    }
+
+    // The standalone HTML export also runs this menu, without the React host.
+    _positionMenu() {
+      const { x, y } = this._menuAnchor;
+      const { width, height } = this._menu.getBoundingClientRect();
+      const left = x + width + 4 > window.innerWidth ? x - width : x;
+      const top = y + height + 4 > window.innerHeight ? y - height : y;
+      this._menu.style.left = Math.max(4, Math.min(left, window.innerWidth - width - 4)) + 'px';
+      this._menu.style.top = Math.max(4, Math.min(top, window.innerHeight - height - 4)) + 'px';
     }
 
     _closeMenu() {
+      this._menuAnchor = null;
       if (this._menu) this._menu.removeAttribute('data-open');
       this._menuIndex = -1;
       this._menuIndices = null;

@@ -1,6 +1,7 @@
 // Shared blocking-overlay detector for global keyboard/Escape/shortcut guards across Studio, Wiki, and Prep shell.
 
 export const BLOCKING_MODAL_OVERLAY_SELECTOR = [
+  '.global-search[open]',
   '.settings-modal-backdrop',
   '.tpl-modal-backdrop',
   '.wk-ed-sheet-backdrop',

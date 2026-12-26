@@ -53,8 +53,6 @@
   --sh-control-border-hover: #c4c4ce;
   --sh-track-bg: #f2f2f5;
   --sh-track-hover: #e9e9ee;
-  --sh-pill-bg: #ffffff;
-  --sh-pill-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 0 0 1px rgb(0 0 0 / 4%);
   --sh-kbd-bg: #ececf0;
   --sh-kbd-border: #dedee4;
   --sh-card-shadow: 0 1px 2px rgb(0 0 0 / 2.5%);
@@ -81,10 +79,6 @@
   --sh-control-border-hover: color-mix(in srgb, var(--contrast-foreground) 22%, var(--contrast-border));
   --sh-track-bg: var(--muted);
   --sh-track-hover: color-mix(in srgb, var(--contrast-foreground) 7%, var(--muted));
-  --sh-pill-bg: var(--card);
-  --sh-pill-shadow:
-    0 1px 2px rgb(0 0 0 / 5%),
-    0 0 0 1px color-mix(in srgb, var(--contrast-border) 70%, transparent);
   --sh-composer-shadow: 0 4px 20px -4px rgb(0 0 0 / 5%), 0 1px 2px rgb(0 0 0 / 3%);
   --sh-composer-focus-shadow: var(--sh-composer-shadow);
   --sh-send-disabled-bg: var(--muted);
@@ -107,8 +101,6 @@
   --sh-control-border-hover: rgb(255 255 255 / 22%);
   --sh-track-bg: rgb(255 255 255 / 7%);
   --sh-track-hover: rgb(255 255 255 / 11%);
-  --sh-pill-bg: rgb(255 255 255 / 12%);
-  --sh-pill-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 30%);
   --sh-kbd-bg: rgb(255 255 255 / 9%);
   --sh-kbd-border: rgb(255 255 255 / 13%);
   --sh-card-shadow: none;
@@ -132,8 +124,6 @@
   --sh-control-border-hover: color-mix(in srgb, #ffffff 18%, var(--contrast-border));
   --sh-track-bg: var(--muted);
   --sh-track-hover: color-mix(in srgb, #ffffff 8%, var(--muted));
-  --sh-pill-bg: color-mix(in srgb, #ffffff 10%, var(--card));
-  --sh-pill-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 32%);
   --sh-composer-shadow: 0 8px 28px -6px rgb(0 0 0 / 42%), inset 0 1px 0 rgb(255 255 255 / 5%);
   --sh-composer-focus-shadow: var(--sh-composer-shadow);
   --sh-send-disabled-bg: var(--muted);
@@ -189,8 +179,6 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
-  font-size: 13px;
-  line-height: 20px;
 }
 
 .studio-theme-scope .studio-hub__crumb-badge {
@@ -204,15 +192,6 @@
   border: none;
   border-radius: 0;
   color: var(--sh-ink);
-}
-
-.studio-theme-scope .studio-hub__crumb-root {
-  color: var(--sh-ink);
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .studio-theme-scope .studio-hub__top-actions {
@@ -243,33 +222,6 @@
 
 .studio-theme-scope .studio-hub__running-pill svg {
   flex: none;
-}
-
-.studio-theme-scope .studio-hub__warn-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid color-mix(in srgb, #f59e0b 32%, var(--sh-card-border));
-  background: color-mix(in srgb, #f59e0b 9%, var(--sh-card-bg));
-  color: #b45309;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
-}
-
-.studio-theme-scope[data-appearance="dark"] .studio-hub__warn-btn {
-  color: #fcd34d;
-  background: color-mix(in srgb, #f59e0b 14%, var(--sh-card-bg));
-  border-color: color-mix(in srgb, #f59e0b 36%, transparent);
-}
-
-.studio-theme-scope .studio-hub__warn-btn:hover {
-  background: color-mix(in srgb, #f59e0b 15%, var(--sh-card-bg));
 }
 
 .studio-theme-scope .studio-hub__topbar .topbar-mini-btn {
@@ -328,51 +280,6 @@
   display: flex;
   justify-content: center;
   margin-bottom: 16px;
-}
-
-.studio-theme-scope .studio-hub-mode-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 30px;
-  padding: 3px;
-  box-sizing: border-box;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--sh-card-border) 68%, transparent);
-  background: var(--sh-track-bg);
-  flex-shrink: 0;
-}
-
-.studio-theme-scope .studio-hub-mode-tab {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 22px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--sh-muted);
-  font: 500 12px/1 var(--font-sans);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
-}
-
-.studio-theme-scope .studio-hub-mode-tab:hover:not(:disabled):not(.is-active) {
-  color: var(--sh-ink);
-}
-
-.studio-theme-scope .studio-hub-mode-tab.is-active {
-  background: var(--sh-pill-bg);
-  color: var(--sh-ink);
-  font-weight: 600;
-  box-shadow: var(--sh-pill-shadow);
-}
-
-.studio-theme-scope .studio-hub-mode-tab:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .studio-theme-scope .studio-hub__hero h1 {
@@ -1159,7 +1066,7 @@
   border: 0;
   border-radius: 999px;
   background: var(--sh-track-bg);
-  color: var(--sh-muted);
+  color: var(--overview-muted);
   font: 400 12px/1 var(--font-sans);
   cursor: pointer;
   white-space: nowrap;
@@ -1587,50 +1494,9 @@
   letter-spacing: -0.01em;
 }
 
-/* Segmented stepper (1:1 parity with StudioHub / Project Space / Templates / Meetings) */
-.studio-theme-scope .studio-steps {
-  height: 30px;
-  padding: 3px;
-  gap: 2px;
-  box-sizing: border-box;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--sw-border) 68%, transparent);
-  background: var(--sw-track);
-}
-
-.studio-theme-scope .studio-step-btn {
-  height: 22px;
-  padding: 0 9px;
-  gap: 5px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--contrast-muted-foreground);
-  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
-}
-
-.studio-theme-scope .studio-step-btn.is-pending:not(.on) {
-  opacity: 0.62;
-}
-
-.studio-theme-scope .studio-step-btn:hover:not(.on) {
-  color: var(--contrast-foreground);
-  background: transparent;
-  opacity: 1;
-}
-
-.studio-theme-scope .studio-step-btn.on {
-  background: var(--sw-pill-bg);
-  color: var(--contrast-foreground);
-  font-weight: 500;
-  box-shadow: var(--sw-pill-shadow);
-}
-
 .studio-theme-scope .studio-step-icon {
   flex: none;
-  color: var(--contrast-muted-foreground);
-  opacity: 0.78;
-  transition: color 120ms ease, opacity 120ms ease;
+  transition: color 120ms ease;
 }
 
 .studio-theme-scope .studio-step-btn:hover:not(.on) .studio-step-icon {
@@ -1641,24 +1507,6 @@
 .studio-theme-scope .studio-step-btn.on .studio-step-icon {
   color: var(--sel-icon);
   opacity: 1;
-}
-
-.studio-theme-scope .studio-step-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 17px;
-  height: 16px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--contrast-muted-foreground);
-  font-size: 11px;
-  line-height: 16px;
-  font-weight: 500;
-  font-family: var(--font-num);
-  font-variant-numeric: tabular-nums;
-  transition: background 120ms ease, color 120ms ease;
 }
 
 /* Completed stage: soft sage-emerald count pill (replaces checkmark with zero extra clutter) */

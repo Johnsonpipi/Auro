@@ -1,4 +1,5 @@
-import { memo } from 'react';
+import { autoUpdate, flip, offset, shift, size, useFloating } from '@floating-ui/react-dom';
+import { memo, useCallback, useLayoutEffect } from 'react';
 import './templates.css';
 
 export interface SlashCommandItem {
@@ -47,10 +48,43 @@ export const SlashCommandMenu = memo(function SlashCommandMenu({
   onHover(index: number): void;
   onSelect(item: SlashCommandItem): void;
 }) {
+  const { refs, floatingStyles, isPositioned } = useFloating({
+    placement: placement === 'top' ? 'top-start' : 'bottom-start',
+    transform: false,
+    whileElementsMounted: autoUpdate,
+    middleware: [
+      offset({ mainAxis: 6, crossAxis: 8 }),
+      flip({ padding: 8, crossAxis: false }),
+      shift({ padding: 8 }),
+      size({
+        padding: 8,
+        apply({ elements, availableHeight }) {
+          elements.floating.style.maxHeight = `${Math.max(0, availableHeight)}px`;
+        },
+      }),
+    ],
+  });
+  // Both editors mount the list directly inside the composer card.
+  const setMenu = useCallback((node: HTMLDivElement | null) => {
+    refs.setReference(node?.parentElement ?? null);
+    refs.setFloating(node);
+  }, [refs]);
+
+  useLayoutEffect(() => {
+    const list = refs.floating.current;
+    const active = list?.children[activeIndex] as HTMLElement | undefined;
+    if (!isPositioned || !list || !active) return;
+    const bottom = active.offsetTop + active.offsetHeight;
+    if (active.offsetTop < list.scrollTop) list.scrollTop = active.offsetTop;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+  }, [refs, isPositioned, activeIndex, items]);
+
   if (items.length === 0) return null;
   return (
     <div
-      className={`studio-slash-menu studio-slash-menu--${placement}`}
+      ref={setMenu}
+      className="studio-slash-menu"
+      style={{ ...floatingStyles, visibility: isPositioned ? 'visible' : 'hidden' }}
       role="listbox"
       aria-label="斜杠命令"
     >

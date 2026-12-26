@@ -18,7 +18,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 // Main-process runtime npm dependencies (renderer deps are bundled into build/renderer by Vite).
-export const MAIN_RUNTIME_DEPS = ['parse5', 'jszip'];
+export const MAIN_RUNTIME_DEPS = ['parse5', 'jszip', 'echarts'];
 
 // Official Electron Fuse V1 binary wire sentinel (32 ASCII bytes) followed by [version:uint8, count:uint8, flags:ASCII].
 export const ELECTRON_FUSE_SENTINEL = 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX';

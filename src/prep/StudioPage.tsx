@@ -23,7 +23,6 @@ import {
   RiHistoryLine,
   RiHtml5Line,
   RiImage2Line,
-  RiKey2Line,
   RiLayoutMasonryLine,
   RiLoader4Line,
   RiMagicLine,
@@ -39,7 +38,6 @@ import {
   RiUpload2Line,
 } from '@remixicon/react';
 import {
-  Alert,
   App as AntApp,
   Button,
   Drawer,
@@ -64,6 +62,8 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { ApiKeyBanner, describeMissingEngine } from './shared/ApiKeyNotice';
+import { useStudioFileDrop } from './studio/useStudioFileDrop';
 import type {
   ImageGenSettingsView,
   LlmProfileView,
@@ -99,6 +99,8 @@ import { copyTextToClipboard } from '../shared/clipboard';
 import { formatShortcutLabel } from '../shared/platform';
 import { ProjectIcon } from './projects/ProjectIcon';
 import { hasBlockingOverlayOpen } from '../shared/overlayGuard';
+import { createCanvasSync, createPointProgress } from '../../electron/studio-canvas-sync';
+import { pointCommand, resolveStudioRefTarget } from '../../electron/studio-ref-target';
 import { SidebarIcon } from './SidebarIcon';
 import {
   clearStudioProjectPersistence,
@@ -122,6 +124,12 @@ import { ImageCenterDrawerBody, type ImageCenterDrawerHandle } from './studio/Im
 import { LayoutSwitcherPopover } from './studio/LayoutSwitcher';
 import { LivePrepAuraStage } from './studio/LivePrepAuraStage';
 import { OutlineEditor } from './studio/OutlineEditor';
+import { FlowNumber } from './shared/FlowNumber';
+import { CanvasFloat } from './studio/CanvasFloat';
+import {
+  PointEditCapsule,
+  type PointPickState,
+} from './studio/PointEditCapsule';
 import {
   issuesOf,
   readGuestMessage,
@@ -155,7 +163,6 @@ const EMPTY_SLIDES: StudioSlide[] = [];
 const EMPTY_MESSAGES: StudioChatMessage[] = [];
 const EMPTY_REVISIONS: SlideRevisionMeta[] = [];
 const EMPTY_SCRIPT_REVISIONS: SlideScriptRevisionMeta[] = [];
-const MAX_DROPPED_IMAGE_BYTES = 10 * 1024 * 1024;
 const WORKBENCH_WIDTH_STORAGE_KEY = 'auro.studio.workbenchWidth';
 const WORKBENCH_DEFAULT_WIDTH = 368;
 const WORKBENCH_MIN_WIDTH = 320;
@@ -272,9 +279,11 @@ interface Props {
   returnProject?: WikiSummary | null;
   onReturnToProject?(): void;
   onOpenTemplates?(): void;
+  onOpenSearch?(): void;
   onViewChange?(inWorkbench: boolean): void;
   onCollapseMini?(): void;
   onOpenSettings(): void;
+  onOpenEngineSettings(): void;
   onOpenTtsSettings?(): void;
   onSyncedToPrep(deckId: string): void;
 }
@@ -427,7 +436,7 @@ function StudioPageInner({
       studioTheme={studioTheme}
       onPreferredStyleChange={setPreferredStyle}
       onCollapseMini={rest.onCollapseMini}
-      onOpenSettings={rest.onOpenSettings}
+      onOpenSettings={rest.onOpenEngineSettings}
       onOpenTemplates={onOpenTemplates}
       onStartedFromHub={(projectId) => {
         const key = `hub:${++localLaunchSeqRef.current}`;
@@ -478,6 +487,7 @@ function StudioWorkspace({
   returnProject,
   onPreferredStyleChange: setPreferredStyle,
   onOpenTemplates,
+  onOpenSearch,
   onBackToHub,
   hasKey,
   wikis = [],
@@ -495,6 +505,7 @@ function StudioWorkspace({
   inShow,
   onCollapseMini,
   onOpenSettings,
+  onOpenEngineSettings,
   onOpenTtsSettings,
   onSyncedToPrep,
 }: Omit<Props, 'hubTrigger' | 'openInWorkbench' | 'launchRequest' | 'onConsumeLaunchRequest' | 'onReturnToProject'> & {
@@ -655,22 +666,6 @@ function StudioWorkspace({
     }
   }, [launchTokenKey, onConsumeLaunchToken, setWorkbenchCollapsed]);
 
-  const [workbenchDragging, setWorkbenchDragging] = useState(false);
-  const workbenchDragDepthRef = useRef(0);
-  const clearWorkbenchDrag = useCallback(() => {
-    workbenchDragDepthRef.current = 0;
-    setWorkbenchDragging(false);
-  }, []);
-  useEffect(() => {
-    window.addEventListener('drop', clearWorkbenchDrag, true);
-    window.addEventListener('dragend', clearWorkbenchDrag, true);
-    window.addEventListener('blur', clearWorkbenchDrag);
-    return () => {
-      window.removeEventListener('drop', clearWorkbenchDrag, true);
-      window.removeEventListener('dragend', clearWorkbenchDrag, true);
-      window.removeEventListener('blur', clearWorkbenchDrag);
-    };
-  }, [clearWorkbenchDrag]);
   const [bgDraft, setBgDraft] = useState(() => project?.brief.background ?? '');
   const bgDraftRef = useRef(bgDraft);
   const bgServerRef = useRef(project?.brief.background ?? '');
@@ -681,9 +676,29 @@ function StudioWorkspace({
   const [activeSlideIndex, setActiveSlideIndex] = useState(() =>
     clampSlideIndex(initialSavedProjectState?.activeSlideIndex, 0, project?.slides.length ?? 0),
   );
+  // An outline reorder changes the active page's number, not its identity.
+  const previousSlides = useRef(project?.slides);
+  useLayoutEffect(() => {
+    const before = previousSlides.current;
+    const after = project?.slides;
+    previousSlides.current = after;
+    if (step !== 'outline' || !before || !after || before === after || before.length !== after.length) return;
+    const id = before[activeSlideIndex]?.id;
+    if (!id || after[activeSlideIndex]?.id === id) return;
+    const index = after.findIndex((slide) => slide.id === id);
+    if (index >= 0) setActiveSlideIndex(index);
+  }, [step, project?.slides, activeSlideIndex]);
   const [selectedBlock, setSelectedBlock] = useState<SelectedCanvasBlock | null>(null);
   const selectedBlockRef = useRef(selectedBlock);
   selectedBlockRef.current = selectedBlock;
+  const [pointMode, setPointMode] = useState(false);
+  const pointModeRef = useRef(pointMode);
+  pointModeRef.current = pointMode;
+  const [pointPick, setPointPick] = useState<PointPickState | null>(null);
+  const pointPickRef = useRef(pointPick);
+  pointPickRef.current = pointPick;
+  const [suppressCanvasProgress, setSuppressCanvasProgress] = useState(false);
+  const [pointProgress] = useState(() => createPointProgress(setSuppressCanvasProgress));
   const [liveSlideIssues, setLiveSlideIssues] = useState<LiveIssue[]>([]);
 
   // Keep activeSlideIndex within bounds whenever slide count shrinks
@@ -904,7 +919,6 @@ function StudioWorkspace({
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const iframeWrapRef = useRef<HTMLDivElement>(null);
-  const floatBarRef = useRef<HTMLDivElement>(null);
   const streamRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const scrollPosByChannelRef = useRef<Record<StudioChatChannel, { top: number; atBottom: boolean } | null>>({
@@ -1113,7 +1127,7 @@ function StudioWorkspace({
     let firstId: string | null = null;
     for (const spec of outlineDraft.slides) {
       const existing = slideById.get(spec.id);
-      if (!existing || (existing.status !== 'done' && existing.status !== 'generating')) {
+      if (!existing || (existing.status !== 'done' && existing.status !== 'generating') || existing.error || existing.componentInfo?.sourceChanged) {
         ids.add(spec.id);
         if (!firstId) firstId = spec.id;
       }
@@ -1414,24 +1428,13 @@ function StudioWorkspace({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showCanvas, guestMode, handleUndoSlide, handleRedoSlide]);
 
-  // Hot-swap single <section> in iframe without reloading when main process emits section-updated
+  const [canvasSync] = useState(() => createCanvasSync(postToCanvas, () => setReloadSeq(n => n + 1)));
+  useLayoutEffect(() => canvasSync.open(project?.id), [canvasSync, project?.id, hasSlides]);
+  useLayoutEffect(() => canvasSync.mounted(), [canvasSync, reloadSeq]);
+
   useEffect(() => {
-    const offSection = api.onStudioSectionUpdated((payload) => {
-      if (payload.studioId !== projectIdRef.current) return;
-      postToCanvas({
-        __studioCmd: 'replace-section',
-        index: payload.slideIndex,
-        sectionHtml: payload.sectionHtml,
-      });
-    });
-    const offRail = api.onStudioRailReconciled((payload) => {
-      if (payload.studioId !== projectIdRef.current) return;
-      if (payload.sections) {
-        postToCanvas({ __studioCmd: 'sync-sections', sections: payload.sections });
-      } else {
-        setReloadSeq((n) => n + 1);
-      }
-    });
+    const offSection = api.onStudioSectionUpdated(canvasSync.sectionUpdated);
+    const offRail = api.onStudioRailReconciled(canvasSync.railReconciled);
     const offFocus =
       typeof api.onStudioFocusSlide === 'function'
         ? api.onStudioFocusSlide((payload) => {
@@ -1451,21 +1454,71 @@ function StudioWorkspace({
       offRail();
       offFocus();
     };
-  }, [postToCanvas]);
+  }, [canvasSync, postToCanvas]);
+
+  useEffect(() => pointProgress.runningChanged(running), [pointProgress, running]);
 
   // Sync mode & slide position into guest runtime
   useEffect(() => {
     if (running || purePreview || !showCanvas) {
       setSelectedBlock(null);
+      if (pointModeRef.current || pointPickRef.current) {
+        setPointMode(false);
+        setPointPick(null);
+      }
     }
     if (running || !showCanvas) {
       postToCanvas({ __studioCmd: 'pause-all-videos' });
     }
     if (showCanvas) {
       postToCanvas({ __studioCmd: 'set-mode', mode: guestMode });
+      postToCanvas({ __studioCmd: 'set-point-mode', active: pointModeRef.current && guestMode === 'edit' });
       postToCanvas({ __studioCmd: 'goto', index: activeSlideIndex });
     }
   }, [showCanvas, guestMode, running, purePreview, postToCanvas]);
+
+  // Reset point-and-edit transient UI when switching projects
+  useEffect(() => {
+    setPointMode(false);
+    setPointPick(null);
+    pointProgress.reset();
+  }, [project?.id, pointProgress]);
+
+  // Sync pointMode toggle into guest runtime
+  useEffect(() => {
+    if (!showCanvas || guestMode !== 'edit') return;
+    postToCanvas({ __studioCmd: 'set-point-mode', active: pointMode });
+    if (pointMode) {
+      setSelectedBlock(null);
+    } else {
+      setPointPick(null);
+    }
+  }, [pointMode, showCanvas, guestMode, postToCanvas]);
+
+  const handleClosePointPick = useCallback(() => {
+    setPointPick(null);
+    postToCanvas({ __studioCmd: 'clear-point-target' });
+  }, [postToCanvas]);
+
+  const handleExpandPointParent = useCallback(() => {
+    const pick = pointPickRef.current;
+    if (!pick || !pick.parentPath?.length) return;
+    postToCanvas({ __studioCmd: 'expand-point-target', anchorId: pick.anchorId });
+  }, [postToCanvas]);
+
+  const handlePointEscape = useCallback((e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+    if (hasBlockingOverlayOpen()) return;
+    e.preventDefault();
+    if (pointPickRef.current) handleClosePointPick();
+    else setPointMode(false);
+  }, [handleClosePointPick]);
+
+  useEffect(() => {
+    if (!pointMode) return;
+    window.addEventListener('keydown', handlePointEscape);
+    return () => window.removeEventListener('keydown', handlePointEscape);
+  }, [pointMode, handlePointEscape]);
 
   const handleStartPreviewShow = useCallback(
     async (fromSlide: number) => {
@@ -1546,16 +1599,12 @@ function StudioWorkspace({
       const d = readGuestMessage(e.data);
       if (!d) return;
       switch (d.type) {
+        case 'open-search':
+          if (document.activeElement === iframeRef.current) onOpenSearch?.();
+          break;
         case 'ready': {
-          postToCanvas({ __studioCmd: 'set-mode', mode: guestModeRef.current });
-          if (latestSlidesRef.current && latestSlidesRef.current.length > 0) {
-            postToCanvas({
-              __studioCmd: 'sync-sections',
-              sections: latestSlidesRef.current.map((s) => s.sectionHtml),
-            });
-          }
-          if (activeSlideIndexRef.current > 0) {
-            postToCanvas({ __studioCmd: 'goto', index: activeSlideIndexRef.current });
+          if (canvasSync.ready(guestModeRef.current, pointModeRef.current, activeSlideIndexRef.current)) {
+            setPointPick(null);
           }
           break;
         }
@@ -1565,9 +1614,71 @@ function StudioWorkspace({
             setActiveSlideIndex(clampSlideIndex(d.index, activeSlideIndexRef.current, total));
           }
           setSelectedBlock(null);
+          setPointPick(null);
           setLiveSlideIssues(issuesOf(d.issues));
           break;
         }
+        case 'chart-hint':
+          message.info('请开启「指哪改哪」，再点击图形、数值或指标卡。');
+          break;
+        case 'point-geometry':
+        case 'point-pick': {
+          if (!pointModeRef.current || guestModeRef.current !== 'edit') break;
+          const iframeEl = iframeRef.current;
+          const wrapEl = iframeWrapRef.current;
+          const offX = iframeEl && wrapEl ? iframeEl.getBoundingClientRect().left - wrapEl.getBoundingClientRect().left : 0;
+          const offY = iframeEl && wrapEl ? iframeEl.getBoundingClientRect().top - wrapEl.getBoundingClientRect().top : 0;
+          const geometry = {
+            clickX: Math.round(d.clickX + offX),
+            clickY: Math.round(d.clickY + offY),
+            rect: {
+              left: Math.round(d.rect.left + offX),
+              top: Math.round(d.rect.top + offY),
+              width: d.rect.width,
+              height: d.rect.height,
+            },
+          };
+          if (d.type === 'point-geometry') {
+            setPointPick((prev) => prev?.anchorId === d.anchorId ? { ...prev, ...geometry } : prev);
+            break;
+          }
+          // Older sections may lack the stamp. Bind once at pick time, never clamp a stale index.
+          const slides = latestSlidesRef.current;
+          const index = d.slideId ? slides?.findIndex((s) => s.id === d.slideId) ?? -1 : d.slideIndex;
+          const slide = slides?.[index];
+          if (!slide?.id) {
+            setPointPick(null);
+            postToCanvas({ __studioCmd: 'clear-point-target' });
+            break;
+          }
+          setSelectedBlock(null);
+          setPointPick({ ...d, ...geometry, slideIndex: index, slideId: slide.id });
+          break;
+        }
+        case 'point-clear': {
+          setPointPick(null);
+          break;
+        }
+        case 'point-escape': {
+          if (hasBlockingOverlayOpen()) break;
+          if (pointPickRef.current) {
+            setPointPick(null);
+            postToCanvas({ __studioCmd: 'clear-point-target' });
+          } else {
+            setPointMode(false);
+          }
+          break;
+        }
+        case 'block-geometry':
+          setSelectedBlock((prev) => {
+            if (!prev) return null;
+            const { left, top, width, height } = prev.rect;
+            if (d.rect.left === left && d.rect.top === top && d.rect.width === width && d.rect.height === height) {
+              return prev;
+            }
+            return { ...prev, rect: d.rect };
+          });
+          break;
         case 'block-selected': {
           const total = latestSlidesRef.current?.length ?? 1;
           const issues = issuesOf(d.issues);
@@ -1694,7 +1805,7 @@ function StudioWorkspace({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [postToCanvas, flushOutlineSave, handleUndoSlide, handleRedoSlide, handleChooseSlotVideo, handleDropSlotVideo, message]);
+  }, [canvasSync, postToCanvas, flushOutlineSave, handleUndoSlide, handleRedoSlide, handleChooseSlotVideo, handleDropSlotVideo, message, onOpenSearch]);
 
   const activeStyleId: PptStyleId = outlineDraft?.styleId ?? project?.outline?.styleId ?? preferredStyle;
   const activeCatalog: StyleCatalog | undefined = useMemo(
@@ -1754,18 +1865,10 @@ function StudioWorkspace({
 
   const guardKey = useCallback(() => {
     if (hasKey) return true;
-    message.warning(
-      studioAgent?.engine === 'codex-cli'
-        ? '未检测到本机 Codex CLI，请在「模型与服务」中配置路径或切换为内置 Agent'
-        : studioAgent?.engine === 'claude-cli'
-          ? '未检测到本机 Claude Code CLI，请在「模型与服务」中配置路径或切换为内置 Agent'
-          : studioAgent?.engine === 'antigravity-cli'
-            ? '未检测到本机 Antigravity CLI (agy)，请在「模型与服务」中配置路径或切换为内置 Agent'
-            : '请先在「模型与服务」中配置可用的 API Key',
-    );
-    onOpenSettings();
+    message.warning(describeMissingEngine(studioAgent).toastText);
+    onOpenEngineSettings();
     return false;
-  }, [hasKey, message, studioAgent?.engine, onOpenSettings]);
+  }, [hasKey, message, studioAgent, onOpenEngineSettings]);
 
   const handleSendChat = useCallback(
     async (
@@ -1777,6 +1880,7 @@ function StudioWorkspace({
         attachments?: StudioHubAttachment[];
         messageAttachments?: StudioMessageAttachment[];
         editScope?: StudioEditScope;
+        overrideSlideIndex?: number;
         truncateFromMessageId?: string;
         answerAsk?: StudioAnswerAskPayload;
       },
@@ -1787,17 +1891,23 @@ function StudioWorkspace({
       if ((!text && !hasAttachments) || running || stopPhaseRef.current === 'landed' || sendingChatRef.current) {
         return false;
       }
-      if (!guardKey()) return false;
+      const target = extra?.fromComposer ? refTargetRef.current : extra?.refTarget;
+      if (!(target?.blockId && !hasAttachments && pointCommand(text, target)) && !guardKey()) return false;
       sendingChatRef.current = true;
       const sendStep = stepRef.current;
       const sendChannel = chatChannelRef.current;
-      const sendSlideIndex = activeSlideIndexRef.current;
+      const sendSlideIndex =
+        typeof extra?.overrideSlideIndex === 'number' ? extra.overrideSlideIndex : activeSlideIndexRef.current;
       const usingComposer = Boolean(extra?.fromComposer);
       const prevRef = refTargetRef.current;
       const prevEditId = editingMessageIdRef.current;
       const prevEditAtts = editingMessageAttachmentsRef.current;
       const prevScope = editScopeRef.current;
       const ref = usingComposer ? prevRef ?? undefined : extra?.refTarget;
+      const expectedProjectId = ref?.elementPath?.length ? projectIdRef.current : undefined;
+      const pointProjectChanged = () =>
+        expectedProjectId !== undefined &&
+        (!mountedRef.current || !expectedProjectId || projectIdRef.current !== expectedProjectId);
       const scopeToUse = usingComposer ? (ref ? 'active-slide' : prevScope) : extra?.editScope;
       const truncateFromMessageId = usingComposer
         ? prevEditId ?? undefined
@@ -1812,13 +1922,18 @@ function StudioWorkspace({
       }
       try {
         await flushOutlineSave();
+        if (pointProjectChanged()) return false;
         await flushDirtyScripts();
+        if (pointProjectChanged()) return false;
         const styleToUse = overrideStyle ?? activeStyleId;
         setWorkbenchCollapsed(false);
         setRightTab('chat');
         scrollChatToBottom('smooth');
+        // New picks, edits of a previous prompt and retries share this dispatch path.
+        if (ref?.elementPath?.length) pointProgress.start();
         await api.studioSendChat({
           prompt: text,
+          ...(expectedProjectId ? { expectedProjectId } : {}),
           refTarget: ref,
           ...(hasAttachments ? { attachments } : {}),
           ...(carriedMessageAttachments?.length ? { messageAttachments: carriedMessageAttachments } : {}),
@@ -1844,11 +1959,13 @@ function StudioWorkspace({
         message.error(cleanRpcError(err));
         return false;
       } finally {
+        if (ref?.elementPath?.length) pointProgress.settled();
         sendingChatRef.current = false;
       }
     },
     [
       running,
+      pointProgress,
       guardKey,
       flushOutlineSave,
       flushDirtyScripts,
@@ -1859,6 +1976,52 @@ function StudioWorkspace({
       webSearch,
       message,
     ],
+  );
+
+  const handleSubmitPointPatch = useCallback(
+    async (instruction: string) => {
+      const pick = pointPickRef.current;
+      if (!pick || sendingChatRef.current) return;
+      const trimmed = instruction.trim();
+      if (!trimmed) return;
+
+      const slideIndex = latestSlidesRef.current?.findIndex((slide) => slide.id === pick.slideId) ?? -1;
+      if (slideIndex < 0) {
+        message.warning('选中的页面已不存在，请重新选择要修改的元素');
+        return;
+      }
+      const pad = String(slideIndex + 1).padStart(2, '0');
+      const codePrefix = isTemplateProject ? 'L' : 'P';
+      const snippet = pick.text.trim() || pick.role;
+      const refTarget: StudioRefTarget = {
+        slideIndex,
+        slideId: pick.slideId,
+        label: `${codePrefix}${pad} · ${pick.role}`,
+        snippet: snippet.slice(0, 180),
+        ...(pick.slotId ? { slotId: pick.slotId } : {}),
+        ...(pick.tagName ? { tagName: pick.tagName } : {}),
+        ...(pick.domPath ? { domPath: pick.domPath } : {}),
+        elementPath: pick.elementPath,
+        ...(pick.blockId ? { blockId: pick.blockId, partId: pick.partId,
+          compositionRevision: pick.compositionRevision, compositionKey: pick.compositionKey } : {}),
+        ...(pick.inlineStyle ? { inlineStyle: pick.inlineStyle } : {}),
+        ...(pick.outerHtmlSnippet ? { outerHtmlSnippet: pick.outerHtmlSnippet } : {}),
+        ...(pick.boxMetrics ? { boxMetrics: pick.boxMetrics } : {}),
+      };
+
+      // Keep the draft mounted through validation, saves and IPC. The running effect closes it
+      // when the turn starts. A preflight rejection must leave the same selection editable.
+      const sent = await handleSendChat(trimmed, undefined, {
+        refTarget,
+        editScope: 'active-slide',
+        overrideSlideIndex: slideIndex,
+      });
+      if (sent && pointPickRef.current?.anchorId === pick.anchorId) {
+        setPointPick(null);
+        setPointMode(false);
+      }
+    },
+    [isTemplateProject, handleSendChat, message],
   );
 
   const handleComposerSend = useCallback(
@@ -2135,96 +2298,21 @@ function StudioWorkspace({
     [handleSendChat],
   );
 
-  const handleDropBrief = async (e: React.DragEvent) => {
-    e.preventDefault();
-    clearWorkbenchDrag();
-    if (running) return;
-    const files = Array.from(e.dataTransfer.files ?? []);
-    if (files.length === 0) return;
-
-    const paths: string[] = [];
-    const memoryImages: File[] = [];
-    for (const file of files) {
-      const p = api.pathForFile(file);
-      if (p) paths.push(p);
-      else if (file.type.startsWith('image/')) memoryImages.push(file);
-    }
-
-    const added: StudioHubAttachment[] = [];
-    if (paths.length > 0) {
-      const validPaths = paths.filter((p) => !p.toLowerCase().endsWith('.ppt'));
-      if (validPaths.length < paths.length) {
-        message.warning('暂不支持旧版 .ppt 格式，请在 PowerPoint 中另存为 .pptx 后再添加');
-      }
-      if (validPaths.length > 0) {
-        try {
-          const inspected = await api.studioInspectHubPaths(validPaths);
-          if (inspected && inspected.length > 0) {
-            added.push(...inspected);
-          }
-        } catch (err) {
-          message.error(cleanRpcError(err));
-        }
-      }
-    }
-    if (memoryImages.length > 0) {
-      const validMemoryImages: File[] = [];
-      for (const file of memoryImages) {
-        if (file.size > MAX_DROPPED_IMAGE_BYTES) {
-          message.warning(`图片「${file.name || '拖入图片'}」超过 10MB 限制，请压缩后再添加`);
-        } else {
-          validMemoryImages.push(file);
-        }
-      }
-      const readList = await Promise.all(
-        validMemoryImages.map(
-          (file, idx) =>
-            new Promise<StudioHubAttachment | null>((resolve) => {
-              const reader = new FileReader();
-              reader.onload = () => {
-                if (typeof reader.result !== 'string') {
-                  resolve(null);
-                  return;
-                }
-                const ext =
-                  file.type === 'image/svg+xml'
-                    ? 'svg'
-                    : file.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
-                resolve({
-                  id: `drop-${Date.now().toString(36)}-${idx}`,
-                  kind: 'image',
-                  name: file.name || `拖入图片-${idx + 1}.${ext}`,
-                  sizeBytes: file.size || undefined,
-                  dataUrl: reader.result,
-                });
-              };
-              reader.onerror = () => resolve(null);
-              reader.readAsDataURL(file);
-            }),
-        ),
-      );
-      for (const item of readList) {
-        if (item) added.push(item);
-      }
-    }
-    if (!mountedRef.current) return;
-    if (added.length > 0) {
-      setRightTab('chat');
-      requestAnimationFrame(() => {
-        if (mountedRef.current) {
-          composerHandleRef.current?.addAttachments(added);
-        }
-      });
-    }
-  };
+  const { dragCount, dropProps } = useStudioFileDrop({
+    scope: `${project?.id}:${chatChannel}:${activeChannelSessionId}`,
+    disabled: running || workbenchCollapsed,
+    openChat: () => setRightTab('chat'),
+    addAttachments: (items) => composerHandleRef.current?.addAttachments(items),
+  });
 
   const persistOutlineDraft = useCallback(
-    (next: StudioOutline) => {
+    (next: StudioOutline, immediate = false) => {
       setOutlineDraft(next);
       outlineQueued.current = next;
       outlineQueuedProjectId.current = projectIdRef.current;
       if (outlineTimer.current) clearTimeout(outlineTimer.current);
-      outlineTimer.current = setTimeout(() => void flushOutlineSave(), 600);
+      if (immediate) void flushOutlineSave();
+      else outlineTimer.current = setTimeout(() => void flushOutlineSave(), 600);
     },
     [flushOutlineSave],
   );
@@ -2301,10 +2389,11 @@ function StudioWorkspace({
         }
         return;
       }
-      if (!guardKey()) return;
+      const local = project?.slides.every(s => s.componentInfo?.status === 'ready');
+      if (!local && !guardKey()) return;
       modal.confirm({
         title: '切换整套视觉风格？',
-        content: `将用 AI 把已生成的 ${latestSlidesRef.current?.length ?? 0} 页逐页迁移到新风格（各页旧版本仍可回退）。`,
+        content: local ? '将按新风格重新排版组件，保留现有数据和高亮。' : `将用 AI 把已生成的 ${latestSlidesRef.current?.length ?? 0} 页逐页迁移到新风格（各页旧版本仍可回退）。`,
         okText: '迁移整套风格',
         cancelText: '取消',
         onOk: () => {
@@ -2319,7 +2408,7 @@ function StudioWorkspace({
         },
       });
     },
-    [outlineDraft, setPreferredStyle, flushOutlineSave, hasSlides, guardKey, message, modal],
+    [project, outlineDraft, setPreferredStyle, flushOutlineSave, hasSlides, guardKey, message, modal],
   );
 
   const handleGeneratePendingSlides = useCallback(async () => {
@@ -2738,48 +2827,6 @@ function StudioWorkspace({
     [outlineDraft, catalogs],
   );
 
-  // Position floating toolbar relative to selected block inside canvas
-  useLayoutEffect(() => {
-    const bar = floatBarRef.current;
-    const wrap = iframeWrapRef.current;
-    if (!bar || !wrap || !selectedBlock) return;
-    const r = selectedBlock.rect;
-    const gap = 8;
-    const pad = 12;
-    const bw = bar.offsetWidth;
-    const bh = bar.offsetHeight;
-    const ww = wrap.clientWidth;
-    const wh = wrap.clientHeight;
-    let top = r.top - bh - gap;
-    if (top < pad) top = r.top + r.height + gap;
-    if (top + bh > wh - pad) top = Math.min(Math.max(pad, r.top + gap), wh - bh - pad);
-    const left = Math.max(pad, Math.min(r.left, ww - bw - pad));
-    bar.style.top = `${Math.max(pad, top)}px`;
-    bar.style.left = `${left}px`;
-    bar.style.visibility = 'visible';
-  }, [selectedBlock, running, purePreview, showCanvas]);
-
-  // Drop stale pixel selection rect whenever canvas container resizes
-  useEffect(() => {
-    const wrap = iframeWrapRef.current;
-    if (!wrap || typeof ResizeObserver === 'undefined') return;
-    let lastW = Math.round(wrap.clientWidth);
-    let lastH = Math.round(wrap.clientHeight);
-    const ro = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect;
-      const w = rect ? Math.round(rect.width) : lastW;
-      const h = rect ? Math.round(rect.height) : lastH;
-      if (w === lastW && h === lastH) return;
-      lastW = w;
-      lastH = h;
-      if (!selectedBlockRef.current) return;
-      setSelectedBlock(null);
-      postToCanvas({ __studioCmd: 'clear-selection' });
-    });
-    ro.observe(wrap);
-    return () => ro.disconnect();
-  }, [hasSlides, postToCanvas]);
-
   // Top-right overflow menu items (memoized so streaming activeTurn deltas never rebuild AntD menu JSX)
   const hasOutlineObj = Boolean(project?.outline);
   const hasProjectObj = Boolean(project);
@@ -3017,9 +3064,60 @@ function StudioWorkspace({
   const outlineCount = outlineDraft?.slides.length ?? 0;
   const slidesCount = project?.slides.length ?? 0;
   const doneSlidesCount = project?.slides.filter((s) => s.status === 'done').length ?? 0;
+  const allSlidesDone = slidesCount > 0 && doneSlidesCount >= slidesCount;
+  // A stale `progress.stage === 'slides'` must not keep the per-page bar alive once every page is done
+  // (e.g. the agent is now refining one page) — that produced the contradictory "19 / 19 · P17" pill.
   const isGeneratingSlides = Boolean(
-    running && (project?.slides.some((s) => s.status === 'generating') || progress?.stage === 'slides'),
+    running &&
+      (project?.slides.some((s) => s.status === 'generating') ||
+        (progress?.stage === 'slides' && !allSlidesDone)),
   );
+  // The page actually being generated (not the page the user happens to be viewing).
+  const generatingSlideIndex = useMemo(() => {
+    const slides = project?.slides ?? [];
+    const gen = slides.findIndex((s) => s.status === 'generating');
+    if (gen >= 0) return gen;
+    const pending = slides.findIndex((s) => s.status !== 'done');
+    return pending >= 0 ? pending : Math.max(0, slides.length - 1);
+  }, [project?.slides]);
+  const generatingSlide = project?.slides[generatingSlideIndex] ?? null;
+  // Rolling per-page duration → remaining-time estimate for the live generation ring.
+  const genPaceRef = useRef<{ lastDone: number; lastAt: number; samples: number[] }>({
+    lastDone: -1,
+    lastAt: 0,
+    samples: [],
+  });
+  const [genEtaSec, setGenEtaSec] = useState<number | null>(null);
+  useEffect(() => {
+    const pace = genPaceRef.current;
+    if (!isGeneratingSlides) {
+      pace.lastDone = -1;
+      pace.samples = [];
+      setGenEtaSec(null);
+      return;
+    }
+    const now = Date.now();
+    if (pace.lastDone >= 0 && doneSlidesCount > pace.lastDone) {
+      const per = (now - pace.lastAt) / (doneSlidesCount - pace.lastDone);
+      pace.samples = [...pace.samples, per].slice(-5);
+    }
+    if (pace.lastDone !== doneSlidesCount) {
+      pace.lastDone = doneSlidesCount;
+      pace.lastAt = now;
+    }
+    if (pace.samples.length === 0) {
+      setGenEtaSec(null);
+      return;
+    }
+    const avg = pace.samples.reduce((a, b) => a + b, 0) / pace.samples.length;
+    setGenEtaSec(Math.max(1, Math.round(((slidesCount - doneSlidesCount) * avg) / 1000)));
+  }, [isGeneratingSlides, doneSlidesCount, slidesCount]);
+  const genEtaLabel =
+    genEtaSec == null
+      ? null
+      : genEtaSec >= 60
+        ? `约剩 ${Math.round(genEtaSec / 60)} 分钟`
+        : `约剩 ${genEtaSec} 秒`;
 
   const outlineDone = hasOutline || hasSlides;
   const slidesDone = hasSlides;
@@ -3039,6 +3137,9 @@ function StudioWorkspace({
     return { scriptReadyCount: ready, missingScriptSlideNumbers: missing, slideIds: ids };
   }, [project?.slides]);
   const scriptsDone = hasSlides && scriptReadyCount > 0;
+  // Preserve a deleted reference until explicitly dismissed. Silently dropping it would send
+  // the edited prompt as an ordinary chat request against a different slide.
+  const composerTarget = refTarget && resolveStudioRefTarget(refTarget, slideIds, isTemplateProject);
 
   const stepItems: Array<{
     key: StudioStep;
@@ -3069,6 +3170,7 @@ function StudioWorkspace({
         { key: 'script', num: '3', label: '讲稿', count: scriptReadyCount, done: scriptsDone },
       ];
 
+  const assignedWiki = wikis.find((wiki) => wiki.id === project?.wikiId);
   const displayTitle = project?.title || (isTemplateProject ? '未命名模板' : '未命名演示方案');
 
   const handlePublishTemplateClick = useCallback(() => {
@@ -3270,7 +3372,7 @@ function StudioWorkspace({
     >
       {/* ── Top Bar: Minimalist Back Breadcrumb · Centered 3-Step Flow · Primary Action ── */}
       <header className="topbar drag studio-topbar">
-        <div className="studio-topbar__crumb studio-no-drag">
+        <div className="studio-topbar__crumb studio-editor-crumb studio-no-drag">
           <button
             type="button"
             className="studio-back-btn"
@@ -3294,7 +3396,7 @@ function StudioWorkspace({
             }
           >
             <RiArrowLeftLine size={14} />
-            <span>{isTemplateProject ? '模板库' : returnProject ? returnProject.name.slice(0, 10) : '返回'}</span>
+            <span>{isTemplateProject ? '模板库' : '返回'}</span>
           </button>
           <span className="studio-topbar__sep" aria-hidden="true">
             /
@@ -3345,7 +3447,7 @@ function StudioWorkspace({
                         { type: 'divider' as const },
                         {
                           key: '__none__',
-                          label: '移出项目（未归类）',
+                          label: '移至未归类文稿',
                           onClick: () => void api.studioAssignProjectWiki(project.id, null),
                         },
                       ]
@@ -3355,26 +3457,19 @@ function StudioWorkspace({
             >
               <button
                 type="button"
-                className="studio-pill-btn studio-no-drag"
-                style={{ marginLeft: 4 }}
-                title="设置当前方案所属项目（自动读取该项目资料与真题）"
+                className="studio-pill-btn studio-project-picker"
+                aria-label={assignedWiki ? `归属项目：${assignedWiki.name}，点击更改` : '设置归属项目'}
+                title={assignedWiki ? `归属项目：${assignedWiki.name}` : '设置当前方案所属项目（自动读取该项目资料与真题）'}
               >
-                {(() => {
-                  const bound = wikis.find((w) => w.id === project.wikiId);
-                  return bound ? (
-                    <ProjectIcon icon={bound.icon} size={13} />
-                  ) : (
-                    <RiBookMarkedLine size={13} />
-                  );
-                })()}
-                <span>{wikis.find((w) => w.id === project.wikiId)?.name ?? '归属项目'}</span>
+                {assignedWiki ? <ProjectIcon icon={assignedWiki.icon} size={13} /> : <RiBookMarkedLine size={13} />}
+                <span>{assignedWiki?.name ?? '归属项目'}</span>
                 <RiArrowDownSLine size={12} />
               </button>
             </Dropdown>
           )}
         </div>
 
-        <nav className="studio-steps studio-no-drag" aria-label="创作流程步骤">
+        <nav className="studio-steps overview-segments studio-no-drag" aria-label="创作流程步骤">
           {stepItems.map((s) => {
             const isActive = step === s.key;
             const showLiveDot =
@@ -3392,6 +3487,7 @@ function StudioWorkspace({
                 key={s.key}
                 type="button"
                 className={`studio-step-btn ${isActive ? 'on' : ''} ${s.done ? 'is-done' : 'is-pending'}`}
+                title={s.count > 0 ? `${s.label}（${s.count}）` : s.label}
                 aria-current={isActive ? 'step' : undefined}
                 onClick={() => selectStep(s.key)}
               >
@@ -3466,10 +3562,11 @@ function StudioWorkspace({
                 <Tooltip title="启动全屏 1920×1080 试映，并联动隐身提词浮窗">
                   <Button
                     icon={<RiPlayFill size={14} />}
+                    aria-label="试映"
                     disabled={running}
                     onClick={() => handleStartPreviewShow(1)}
                   >
-                    试映
+                    <span className="studio-action-label">试映</span>
                   </Button>
                 </Tooltip>
                 <Dropdown
@@ -3501,7 +3598,7 @@ function StudioWorkspace({
               </Space.Compact>
 
               {pendingOutlineCount > 0 && step !== 'outline' && (
-                <Tooltip title={`仅按大纲生成新增的 ${pendingOutlineCount} 页幻灯片与提词卡，保持已有 ${slidesCount} 页不变`}>
+                <Tooltip title={`仅生成新增、出错或资料有变的 ${pendingOutlineCount} 页幻灯片与提词卡，保留其他页`}>
                   <Button
                     size="small"
                     type="primary"
@@ -3509,7 +3606,7 @@ function StudioWorkspace({
                     disabled={running}
                     onClick={() => void handleGeneratePendingSlides()}
                   >
-                    生成新增 {pendingOutlineCount} 页
+                    仅生成这 {pendingOutlineCount} 页
                   </Button>
                 </Tooltip>
               )}
@@ -3525,10 +3622,11 @@ function StudioWorkspace({
                   size="small"
                   type={pendingOutlineCount > 0 || step === 'outline' ? 'default' : 'primary'}
                   icon={<RiCheckDoubleLine size={14} />}
+                  aria-label="同步到项目"
                   disabled={running}
                   onClick={handleClickSyncToPrep}
                 >
-                  <span>
+                  <span className="studio-action-label">
                     同步<span className="studio-compact-hide">到项目</span>
                   </span>
                 </Button>
@@ -3601,6 +3699,7 @@ function StudioWorkspace({
             >
               {mountedDeckUrl && (
                 <iframe
+                  key={mountedDeckUrl}
                   ref={iframeRef}
                   src={mountedDeckUrl}
                   className="studio-iframe"
@@ -3609,78 +3708,84 @@ function StudioWorkspace({
                 />
               )}
 
-              {running && (
+              {running && !suppressCanvasProgress && (
                 <div
                   className={`studio-live-gen-bar ${
-                    isGeneratingSlides ? '' : 'studio-live-gen-bar--compact'
+                    isGeneratingSlides ? 'studio-live-gen-bar--ring' : 'studio-live-gen-bar--compact'
                   }`}
                   role="status"
                   aria-live="polite"
                 >
                   {isGeneratingSlides ? (
-                    <>
-                      <div className="studio-live-gen-bar__top">
-                        <span className="studio-live-gen-bar__status">
-                          <RiLoader4Line size={14} className="studio-spin studio-live-gen-bar__spin" />
-                          <strong>
-                            正在逐页生成 {doneSlidesCount} / {slidesCount}
-                          </strong>
-                        </span>
-                        <span className="studio-live-gen-bar__sep" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="studio-live-gen-bar__current" title={currentSlide?.title || ''}>
-                          P{String(Math.min(activeSlideIndex, Math.max(0, slidesCount - 1)) + 1).padStart(2, '0')}
-                          {currentSlide?.title ? ` · ${currentSlide.title}` : ''}
-                        </span>
-                      </div>
-
-                      {slidesCount > 0 &&
-                        (slidesCount <= 28 ? (
-                          <div className="studio-live-gen-bar__segments" aria-label="逐页生成进度">
-                            {(project?.slides ?? []).map((s, idx) => {
-                              const segState =
-                                s.status === 'done'
-                                  ? 'is-done'
-                                  : idx === activeSlideIndex || s.status === 'generating'
-                                    ? 'is-active'
-                                    : 'is-pending';
-                              return (
-                                <button
-                                  key={s.id || idx}
-                                  type="button"
-                                  className={`studio-live-gen-bar__seg ${segState} ${
-                                    idx === activeSlideIndex ? 'is-focused' : ''
-                                  }`}
-                                  title={`P${String(idx + 1).padStart(2, '0')}${
-                                    s.title ? ` · ${s.title}` : ''
-                                  }`}
-                                  aria-label={`跳转到第 ${idx + 1} 页`}
-                                  onClick={() => jumpToSlide(idx, false)}
-                                />
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <div className="studio-live-gen-bar__track">
-                            <div
-                              className="studio-live-gen-bar__fill"
-                              style={{
-                                width: `${Math.min(
-                                  100,
-                                  Math.round((doneSlidesCount / Math.max(1, slidesCount)) * 100),
-                                )}%`,
-                              }}
-                            />
-                          </div>
-                        ))}
-                    </>
+                    (() => {
+                      const R = 13;
+                      const C = 2 * Math.PI * R;
+                      const ratio = Math.min(1, doneSlidesCount / Math.max(1, slidesCount));
+                      const genNo = generatingSlideIndex + 1;
+                      const genTag = `P${String(genNo).padStart(2, '0')}`;
+                      return (
+                        <button
+                          type="button"
+                          className="studio-live-gen-ring"
+                          title={`已完成 ${doneSlidesCount} / ${slidesCount} 页 · 点击查看正在生成的 ${genTag}`}
+                          aria-label={`已完成 ${doneSlidesCount} / ${slidesCount} 页，正在生成第 ${genNo} 页，点击跳转`}
+                          onClick={() => jumpToSlide(generatingSlideIndex, false)}
+                        >
+                          <span className="studio-live-gen-ring__dial" aria-hidden="true">
+                            <svg viewBox="0 0 32 32">
+                              <circle className="studio-live-gen-ring__bg" cx="16" cy="16" r={R} />
+                              <circle
+                                className="studio-live-gen-ring__fg"
+                                cx="16"
+                                cy="16"
+                                r={R}
+                                strokeDasharray={C}
+                                strokeDashoffset={C * (1 - ratio)}
+                              />
+                            </svg>
+                            <span className="studio-live-gen-ring__num">
+                              <FlowNumber value={doneSlidesCount} />
+                            </span>
+                          </span>
+                          <span className="studio-live-gen-ring__text">
+                            <span className="studio-live-gen-ring__meta">
+                              正在生成第 <FlowNumber value={genNo} /> / {slidesCount} 页
+                              {genEtaLabel ? ` · ${genEtaLabel}` : ''}
+                            </span>
+                            <span
+                              key={generatingSlide?.id || generatingSlideIndex}
+                              className="studio-live-gen-ring__title"
+                            >
+                              {genTag}
+                              {generatingSlide?.title ? ` · ${generatingSlide.title}` : ''}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })()
                   ) : (
                     <div className="studio-live-gen-bar__top">
-                      <span className="studio-live-gen-bar__status">
-                        <RiLoader4Line size={14} className="studio-spin studio-live-gen-bar__spin" />
-                        <span>
-                          {activeShortStatus}… ·{' '}
+                      <span className="studio-live-gen-bar__status studio-live-gen-bar__status--fluid">
+                        {allSlidesDone ? (
+                          <span className="studio-live-gen-bar__done">
+                            <RiCheckLine size={12} />
+                          </span>
+                        ) : (
+                          <RiLoader4Line size={14} className="studio-spin studio-live-gen-bar__spin" />
+                        )}
+                        {allSlidesDone && (
+                          <strong className="studio-live-gen-bar__done-label">
+                            {slidesCount} 页已生成 ·
+                          </strong>
+                        )}
+                        <span
+                          className="studio-live-gen-bar__activity"
+                          title={`${activeShortStatus.replace(/[…。.]+$/, '')}…`}
+                        >
+                          {activeShortStatus.replace(/[…。.]+$/, '')}…
+                        </span>
+                        <span className="studio-live-gen-bar__clock">
+                          ·{' '}
                           <ElapsedClock
                             startedAtMs={effectiveRunStartMs}
                             active={running}
@@ -3695,6 +3800,44 @@ function StudioWorkspace({
 
               {/* Top-right non-colliding canvas status & panel reopen controls */}
               <div className="studio-canvas-top-actions">
+                {!running && !purePreview && hasSlides && (
+                  <Tooltip
+                    title={
+                      pointMode
+                        ? '正在「指哪改哪」模式：点画布任意处直接输入指令（Esc 退出）'
+                        : '进入「指哪改哪」模式：点击页面任意位置，直接在鼠标旁输入局部修改指令'
+                    }
+                    placement="bottom"
+                  >
+                    <button
+                      type="button"
+                      className={`studio-point-btn ${pointMode ? 'is-active' : ''}`}
+                      aria-label={pointMode ? '退出指哪改哪模式' : '指哪改哪'}
+                      aria-pressed={pointMode}
+                      onClick={() => setPointMode((v) => !v)}
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.1"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <circle cx="12" cy="12" r="9" />
+                        <circle cx="12" cy="12" r="2.5" />
+                        <line x1="12" y1="2" x2="12" y2="5" />
+                        <line x1="12" y1="19" x2="12" y2="22" />
+                        <line x1="2" y1="12" x2="5" y2="12" />
+                        <line x1="19" y1="12" x2="22" y2="12" />
+                      </svg>
+                    </button>
+                  </Tooltip>
+                )}
+
                 {!running && !purePreview && (currentRevisions.length > 0 || currentRedoDepth > 0) && (
                   <div className="studio-undo-group" role="group" aria-label="单页撤销与重做">
                     <Tooltip title={`撤销本页上一步修改（${formatShortcutLabel('⌘Z')}）`} placement="bottom">
@@ -3749,8 +3892,14 @@ function StudioWorkspace({
               </div>
 
               {/* Floating Element Context Toolbar in Edit Mode */}
-              {!purePreview && !running && selectedBlock && (
-                <div ref={floatBarRef} className="studio-float-bar">
+              {!purePreview && !running && !pointMode && selectedBlock && (
+                <CanvasFloat
+                  className="studio-float-bar"
+                  wrapRef={iframeWrapRef}
+                  rect={selectedBlock.rect}
+                  placement="top-start"
+                  gap={8}
+                >
                   <span className="studio-float-bar__label" title={selectedBlock.label}>
                     {selectedBlock.label}
                   </span>
@@ -4249,7 +4398,19 @@ function StudioWorkspace({
                   >
                     <RiCloseLine size={13} />
                   </button>
-                </div>
+                </CanvasFloat>
+              )}
+
+              {/* Dedicated Point-and-Edit Ultra-Minimal Input Capsule */}
+              {!purePreview && !running && pointMode && pointPick && (
+                <PointEditCapsule
+                  key={pointPick.anchorId}
+                  pick={pointPick}
+                  wrapRef={iframeWrapRef}
+                  onSubmit={(instruction) => void handleSubmitPointPatch(instruction)}
+                  onClose={handleClosePointPick}
+                  onExpandParent={handleExpandPointParent}
+                />
               )}
             </div>
           )}
@@ -4444,36 +4605,14 @@ function StudioWorkspace({
           className={[
             'studio-workbench',
             workbenchCollapsed ? 'studio-workbench--collapsed' : '',
-            workbenchDragging ? 'is-drag' : '',
+            dragCount ? 'is-drag' : '',
             resizingWorkbench ? 'is-resizing' : '',
           ]
             .filter(Boolean)
             .join(' ')}
           aria-label="创作工作台"
           aria-hidden={workbenchCollapsed || undefined}
-          onDragEnter={(e) => {
-            if (e.dataTransfer.types.includes('Files')) {
-              e.preventDefault();
-              workbenchDragDepthRef.current += 1;
-              if (!workbenchDragging) setWorkbenchDragging(true);
-            }
-          }}
-          onDragOver={(e) => {
-            if (e.dataTransfer.types.includes('Files')) {
-              e.preventDefault();
-              if (!workbenchDragging) setWorkbenchDragging(true);
-            }
-          }}
-          onDragLeave={(e) => {
-            if (!e.dataTransfer.types.includes('Files')) return;
-            workbenchDragDepthRef.current = Math.max(0, workbenchDragDepthRef.current - 1);
-            const next = e.relatedTarget as Node | null;
-            if (workbenchDragDepthRef.current === 0 || !next || !e.currentTarget.contains(next)) {
-              workbenchDragDepthRef.current = 0;
-              setWorkbenchDragging(false);
-            }
-          }}
-          onDrop={handleDropBrief}
+          {...dropProps}
         >
           <div className="studio-workbench__head">
             {step === 'slides' || (!isTemplateProject && step === 'script') ? (
@@ -4729,29 +4868,21 @@ function StudioWorkspace({
             )}
           </div>
 
-          {!hasKey && (
-            <div className="studio-workbench__alert">
-              <Alert
-                type="warning"
-                showIcon
-                icon={<RiKey2Line size={15} />}
-                title={
-                  studioAgent?.engine === 'codex-cli'
-                    ? '未检测到本机 Codex CLI（请配置路径或切回内置 Agent）'
-                    : studioAgent?.engine === 'claude-cli'
-                      ? '未检测到本机 Claude Code CLI（请配置路径或切回内置 Agent）'
-                      : studioAgent?.engine === 'antigravity-cli'
-                        ? '未检测到本机 Antigravity CLI（请配置路径或切回内置 Agent）'
-                        : '尚未配置模型 API Key'
-                }
-                action={
-                  <Button size="small" type="primary" onClick={onOpenSettings}>
-                    去配置
-                  </Button>
-                }
-              />
-            </div>
-          )}
+          {!hasKey && (() => {
+            const missing = describeMissingEngine(studioAgent);
+            return (
+              <div className="studio-workbench__alert">
+                <ApiKeyBanner
+                  layout="compact"
+                  iconKind={missing.isCli ? 'cli' : 'key'}
+                  title={missing.title}
+                  description={missing.description}
+                  actionLabel={missing.actionLabel}
+                  onAction={onOpenEngineSettings}
+                />
+              </div>
+            );
+          })()}
 
           {/* Tab 1: AI Copilot Stream + Composer */}
           {effectiveRightTab === 'chat' && (
@@ -5053,7 +5184,7 @@ function StudioWorkspace({
                 canInterject={Boolean(canInterject && !isRunningInOtherChannel)}
                 stopPhase={stopPhase}
                 editingMessageId={editingMessageId}
-                refTarget={refTarget}
+                refTarget={composerTarget ?? (refTarget && { ...refTarget, label: '页面已删除' })}
                 hasSlides={hasSlides}
                 slidesCount={slidesCount}
                 isTemplateProject={isTemplateProject}
@@ -5070,15 +5201,15 @@ function StudioWorkspace({
                 llmProfiles={llmProfiles}
                 activeLlmProfileId={activeLlmProfileId}
                 studioAgent={studioAgent}
-                onOpenSettings={onOpenSettings}
+                onOpenSettings={onOpenEngineSettings}
                 onDismissEditing={handleDismissEditing}
                 onDismissRefTarget={handleDismissRefTarget}
-                onClickRefTarget={chatChannel === 'script' ? jumpToSlideStayInStep : jumpToSlideOpenCanvas}
+                onClickRefTarget={!composerTarget ? undefined : chatChannel === 'script' ? jumpToSlideStayInStep : jumpToSlideOpenCanvas}
                 onRequestStop={requestStudioStop}
                 onSend={handleComposerSend}
                 onInterject={handleInterjectChat}
                 onSlashCommand={handleComposerSlashCommand}
-                onClearParentDrag={clearWorkbenchDrag}
+                dragCount={dragCount}
               />
             </ClarifyHotkeyContext.Provider>
           )}

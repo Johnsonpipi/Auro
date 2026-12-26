@@ -421,7 +421,6 @@ body,
 }
 
 .sidebar.sidebar--glass .sb-sec-chev {
-  opacity: 0.56;
   transform: rotate(-90deg);
   transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), opacity 120ms ease;
 }
@@ -431,7 +430,7 @@ body,
 }
 
 .sidebar.sidebar--glass .sb-sec-title-btn:hover .sb-sec-chev {
-  opacity: 0.9;
+  color: var(--contrast-foreground);
 }
 
 .sidebar.sidebar--glass .sb-sec-title-btn {
@@ -462,7 +461,6 @@ body,
 .sidebar.sidebar--glass .sb-sec-count {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  opacity: 0.72;
 }
 
 .sidebar.sidebar--glass .sb-sec-tools {
@@ -656,10 +654,10 @@ body,
   flex: none;
 }
 
-/* Collapse `+` & `···` width at rest so project names use the full row width */
+/* Keep both action slots in the layout when hidden so the label never reflows. */
 .sidebar.sidebar--glass .sb-proj-add,
 .sidebar.sidebar--glass .sb-proj-more {
-  width: 0;
+  width: 20px;
   height: 20px;
   opacity: 0;
   overflow: hidden;
@@ -672,7 +670,6 @@ body,
 .sidebar.sidebar--glass .sb-proj-row:hover .sb-proj-more,
 .sidebar.sidebar--glass .sb-proj-row:focus-within .sb-proj-more,
 .sidebar.sidebar--glass .sb-proj-row.is-menu-open .sb-proj-more {
-  width: 20px;
   opacity: 1;
   pointer-events: auto;
 }
@@ -680,12 +677,11 @@ body,
 .sidebar.sidebar--glass .sb-proj-chev {
   width: 20px;
   height: 20px;
-  opacity: 0.48;
 }
 
 .sidebar.sidebar--glass .sb-proj-row:hover .sb-proj-chev,
 .sidebar.sidebar--glass .sb-proj-row.is-active .sb-proj-chev {
-  opacity: 0.92;
+  color: var(--contrast-foreground);
 }
 
 .sidebar.sidebar--glass .sb-proj-chev svg {
@@ -720,15 +716,13 @@ body,
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--contrast-muted-foreground, #71717b);
+  color: var(--overview-muted);
   font: 400 12px/18px var(--font-sans);
   text-align: left;
-  opacity: 0.74;
   cursor: pointer;
 }
 
 .sidebar.sidebar--glass .sb-proj-empty:hover {
-  opacity: 1;
   color: var(--primary, #165dff);
 }
 
@@ -876,18 +870,20 @@ body,
 /* Tail Slot: cleanly swaps meta <-> `···` on hover with zero opaque overlay */
 .sidebar.sidebar--glass .sb-ppt-tail {
   flex: none;
-  display: inline-flex;
+  display: grid;
   align-items: center;
-  justify-content: flex-end;
+  justify-items: end;
 }
 
 .sidebar.sidebar--glass .sb-ppt-meta {
+  grid-area: 1 / 1;
   display: inline-flex;
   align-items: center;
 }
 
 .sidebar.sidebar--glass .sb-ppt-more {
-  width: 0;
+  grid-area: 1 / 1;
+  width: 20px;
   height: 20px;
   opacity: 0;
   overflow: hidden;
@@ -897,13 +893,12 @@ body,
 .sidebar.sidebar--glass .sb-ppt-row:hover .sb-ppt-meta,
 .sidebar.sidebar--glass .sb-ppt-row:focus-within .sb-ppt-meta,
 .sidebar.sidebar--glass .sb-ppt-row.is-menu-open .sb-ppt-meta {
-  display: none;
+  visibility: hidden;
 }
 
 .sidebar.sidebar--glass .sb-ppt-row:hover .sb-ppt-more,
 .sidebar.sidebar--glass .sb-ppt-row:focus-within .sb-ppt-more,
 .sidebar.sidebar--glass .sb-ppt-row.is-menu-open .sb-ppt-more {
-  width: 20px;
   opacity: 1;
   pointer-events: auto;
 }
@@ -911,8 +906,7 @@ body,
 .sidebar.sidebar--glass .sb-pages {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  color: var(--contrast-muted-foreground, #71717b);
-  opacity: 0.65;
+  color: var(--overview-muted);
 }
 
 .sidebar.sidebar--glass .sb-show-more-btn {
@@ -971,8 +965,7 @@ body,
   padding: 5px 8px;
   font-size: 12px;
   line-height: 18px;
-  color: var(--contrast-muted-foreground, #71717b);
-  opacity: 0.68;
+  color: var(--overview-muted);
 }
 
 /* Uncategorized Bottom Drop Zone */

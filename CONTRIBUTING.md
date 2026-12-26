@@ -4,14 +4,21 @@ English and Chinese reports are welcome. For sensitive findings, follow [SECURIT
 
 ## Local development
 
-Use macOS 13 or later, Node.js 22.12.0 or newer and npm. With nvm installed, run `nvm use` first.
+On macOS 13+ or 64-bit Windows 10/11, install Node.js 22.12.0 or newer and npm. We recommend the latest patch of Node.js 22. Check the active version with `node -v`.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-The first Electron launch may download its runtime. Both `npm run dev` and `npm start` run Auro Dev with a separate `auro-dev` data directory. On macOS the development bundle ID is `local.prompter.app.dev`, so macOS may ask for permissions again. The installed app keeps `local.prompter.app` and its existing `stealth-prompter-copilot` directory. Startup never copies data between them. External files and third-party CLI accounts can still be shared. Keep external services disconnected while trying synthetic examples.
+The first Electron launch may download its runtime. Both `npm run dev` and `npm start` use a separate Auro Dev profile. The installed app keeps its existing `stealth-prompter-copilot` directory. Startup never copies data between them. External files and third-party CLI accounts can still be shared. Keep external services disconnected while trying synthetic examples.
+
+| Platform | Auro Dev profile | Packaging |
+| --- | --- | --- |
+| macOS | `~/Library/Application Support/auro-dev/` | Run `npm run package:mac` for a native-architecture app and DMG. |
+| Windows x64 | `%APPDATA%\auro-dev\` | Install NSIS and run `npm run package:win` to build the app and installer. For the app folder alone, run `npm run package:win -- --no-installer`. |
+
+On macOS, the development bundle ID is `local.prompter.app.dev`. The installed app uses `local.prompter.app`, so macOS may ask for permissions separately. Both packaging commands write to `release/`. For Windows builds from macOS, see [Build from source](README.md#build-from-source).
 
 ## Before submitting a change
 
@@ -22,7 +29,12 @@ npm run build
 npm run test:startup
 ```
 
-The startup smoke test needs an interactive macOS desktop. It uses temporary profiles. For a packaging change, also run `npm run package:mac` and inspect the app and its license files. Check dependency updates with `npm audit`.
+The startup suite needs an interactive desktop. It uses temporary profiles to check cold starts, workspace controls, Chinese PDF import and PPTX export. For chart changes, also run `npm run test:charts`. For packaging changes, inspect the output for each affected platform, including runtime assets and notices. Check dependency updates with `npm audit`.
+
+For Windows document changes, record which checks ran on Windows and which used the cross-platform code path on another OS. Use fictional documents for these checks.
+
+- **PDF import**. Try a text PDF as a Studio reference and a design PDF as a template. Check that a failed import keeps the draft. Use files with the same name in two folders to check that both references remain available.
+- **PPTX export**. Open the exported file in desktop PowerPoint when available. Compare labels, list numbers, charts and speaker notes with the source. Check the message shown when the destination file is locked.
 
 - Describe the problem, the change and the checks you ran. Include a regression test for a bug when practical.
 - Use fictional examples. Keep meeting data, client decks, personal paths, settings and authentication material out of source, fixtures, screenshots and logs.
@@ -31,4 +43,8 @@ The startup smoke test needs an interactive macOS desktop. It uses temporary pro
 
 ## 参与贡献
 
-欢迎用中文提交问题和改进建议。请说明复现步骤、系统版本、预期与实际结果。提交前运行上方检查，用虚构数据制作示例，确认没有个人路径、密钥、客户文稿和录音。引入素材或第三方代码时，请注明来源和授权。改变数据流向或系统权限时，请同步更新中英文隐私说明。
+欢迎用中文提交问题和改进建议。请说明 Auro 版本、安装方式、操作系统版本、复现步骤、预期与实际结果。反馈 PDF 问题时请注明导入入口、文件大小和页数。反馈 PPTX 问题时请说明是保存失败、打不开，还是打开后内容异常，并附上所用软件的版本。
+
+提交前运行上方检查。`npm run test:startup` 需要桌面环境。Windows 打包需要 NSIS，只生成应用目录可运行 `npm run package:win -- --no-installer`。请区分 Windows 真机验证和在其他系统上运行的跨平台检查。
+
+请用虚构数据制作示例，确认没有个人路径、密钥、客户文稿和录音。引入素材或第三方代码时，请注明来源和授权。改变数据流向或系统权限时，请同步更新中英文隐私说明。

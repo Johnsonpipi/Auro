@@ -1,13 +1,15 @@
 import { execFile } from 'child_process';
+import { createHash } from 'crypto';
 import { readFile, stat } from 'fs/promises';
 import { parse as parseHtml, type DefaultTreeAdapterTypes } from 'parse5';
 import * as path from 'path';
+import { BRIEF_EXTENSIONS } from './file-formats';
 import { readPdfTextWithPdfJs } from './pdf-slides';
 import { openBoundedZip, readBoundedZipEntryString, readSlides, ZipLimitError } from './pptx-text';
 import { indexPassages, mergeIndexes, PassageIndex, splitPassages, topPassages } from './recall';
 import { BriefFile, DeckBrief } from './types';
 
-export { readPdfTextWithPdfJs };
+export { BRIEF_EXTENSIONS, readPdfTextWithPdfJs };
 
 const MAX_FILE_CHARS = 500_000;
 const MAX_TOTAL_CHARS = 32_000;
@@ -17,26 +19,6 @@ export const MAX_DOCX_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_DOCX_ENTRIES = 500;
 export const MAX_DOCX_XML_ENTRY_BYTES = 15 * 1024 * 1024;
 export const MAX_PLAIN_BRIEF_BYTES = 50 * 1024 * 1024;
-
-export const BRIEF_EXTENSIONS = [
-  'md',
-  'markdown',
-  'txt',
-  'docx',
-  'doc',
-  'pdf',
-  'pptx',
-  'csv',
-  'tsv',
-  'json',
-  'yaml',
-  'yml',
-  'xml',
-  'rtf',
-  'html',
-  'htm',
-  'log',
-];
 
 function exec(cmd: string, args: string[], timeoutMs = 15_000): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -48,6 +30,10 @@ function exec(cmd: string, args: string[], timeoutMs = 15_000): Promise<string> 
 }
 
 const BRIEF_EXTENSIONS_SET = new Set(BRIEF_EXTENSIONS);
+
+export function briefSourceId(filePath: string): string {
+  return createHash('sha256').update(path.resolve(filePath)).digest('hex');
+}
 
 export async function readBriefFile(
   filePath: string,
@@ -70,7 +56,11 @@ export async function readBriefFile(
   let raw = '';
 
   if (ext === 'pdf') {
-    raw = platform === 'darwin' ? await readPdfText(resolvedPath) : await readPdfTextWithPdfJs(resolvedPath);
+    try {
+      raw = platform === 'darwin' ? await readPdfText(resolvedPath) : await readPdfTextWithPdfJs(resolvedPath);
+    } catch (err) {
+      throw new Error(`「${name}」${err instanceof Error ? err.message : '无法读取 PDF'}`, { cause: err });
+    }
   } else if (ext === 'docx') {
     raw = await readDocxText(resolvedPath).catch((err) => {
       if (err instanceof ZipLimitError) throw err;
@@ -109,7 +99,7 @@ export async function readBriefFile(
     throw new Error(`「${name}」没有读出文字内容（如果是扫描版图片 PDF，建议复制文字粘贴到补充说明里）`);
   }
   const text = cleaned.slice(0, MAX_FILE_CHARS);
-  return { name, chars: cleaned.length, text };
+  return { name, sourceId: briefSourceId(resolvedPath), chars: cleaned.length, text };
 }
 
 const HTML_SKIP_TAGS = new Set([
@@ -417,7 +407,8 @@ async function readPdfText(filePath: string): Promise<string> {
     ObjC.import('Quartz');
     var url = $.NSURL.fileURLWithPath(argv[0]);
     var doc = $.PDFDocument.alloc.initWithURL(url);
-    if (!doc || doc.isNil()) return '';
+    if (!doc || doc.isNil()) throw new Error('无法打开这份 PDF 文件，请检查文件是否损坏');
+    if (doc.isLocked) throw new Error('这份 PDF 设了密码保护，请先解除密码后再导入');
     var s = doc.string;
     return s && !s.isNil() ? s.js : '';
   }`;

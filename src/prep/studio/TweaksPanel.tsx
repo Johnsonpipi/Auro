@@ -168,7 +168,7 @@ export function TweaksPanel({
                 if (onGuardKey) {
                   onGuardKey();
                 } else {
-                  message.warning('请先在「模型与服务」中配置可用的 API Key');
+                  message.warning('请先在「模型服务」中配置可用的 API Key');
                   onOpenSettings?.();
                 }
                 return;

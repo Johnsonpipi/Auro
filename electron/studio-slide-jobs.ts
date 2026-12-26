@@ -1,3 +1,4 @@
+import { sourceChanged } from './studio-charts/snapshot';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentToolCall, AgentToolResultItem } from './llm-agent';
 import { buildGeneratingSlideSection } from './ppt-styles';
@@ -31,8 +32,16 @@ export function slideOutlineSpecHash(styleId: string, spec: StudioOutlineSlide):
     .slice(0, 16);
 }
 
-export function isSlideUpToDateDone(slide: StudioSlide | undefined, styleId: string, spec: StudioOutlineSlide): boolean {
-  if (!slide || slide.status !== 'done') return false;
+// An ACP job can have inserted its placeholders before the generation worker starts.
+export function previousSlide(project: StudioProject, slide: StudioSlide): StudioSlide {
+  const revision = slide.status === 'generating' && project.revisions[slide.id]?.at(-1);
+  if (!revision) return { ...slide };
+  return { ...slide, ...revision.chartMeta, status: 'done', layoutId: revision.layoutId,
+    sectionHtml: revision.sectionHtml, composition: revision.composition };
+}
+
+export function isSlideUpToDateDone(slide: StudioSlide | undefined, styleId: string, spec: StudioOutlineSlide, brief: StudioProject['brief']): boolean {
+  if (!slide || slide.status !== 'done' || slide.error || sourceChanged(slide, brief)) return false;
   if (slide.outlineSpecHash) {
     return slide.outlineSpecHash === slideOutlineSpecHash(styleId, spec);
   }
@@ -105,6 +114,7 @@ export async function syncInPlaceGeneratingSlides(
         : undefined);
     nextSlides.push({
       ...(prev ?? {}),
+      ...(prev?.composition ? { composition: undefined } : {}),
       id: spec.id,
       layoutId: spec.layoutId,
       chapter: spec.chapter,
@@ -210,7 +220,7 @@ export class StudioSlideJobs {
     const slideById = new Map(project.slides.map((s) => [s.id, s]));
     const upToDateDoneIds = new Set(
       outline.slides
-        .filter((spec) => isSlideUpToDateDone(slideById.get(spec.id), outline.styleId, spec))
+        .filter((spec) => isSlideUpToDateDone(slideById.get(spec.id), outline.styleId, spec, project.brief))
         .map((spec) => spec.id),
     );
     const hasMissingOrStale = outline.slides.some((s) => !upToDateDoneIds.has(s.id));
@@ -239,10 +249,7 @@ export class StudioSlideJobs {
         targetIds.length === this.job.targetIds.length &&
         targetIds.every((id) => this.job!.targetIds.includes(id)),
     );
-    const allTargetsAlreadyHealthy = targetIds.every((id) => {
-      const s = slideById.get(id);
-      return Boolean(s && s.status === 'done' && s.sectionHtml.trim());
-    });
+    const allTargetsAlreadyHealthy = targetIds.every(id => upToDateDoneIds.has(id) && slideById.get(id)?.sectionHtml.trim());
     const isActiveGenerating = Boolean(this.worker || this.job?.phase === 'generating');
     const isReusablePostJob =
       !isActiveGenerating &&
@@ -308,7 +315,7 @@ export class StudioSlideJobs {
     this.plannerIdleResolved = false;
     this.start(job, { deferUntilPlannerIdleMs: 2_500 });
     return respond({ ok: true, jobId: job.id, status: 'accepted',
-      instruction: '应用正在后台于插入位置原位逐页生成并保存。请立即结束本轮，应用会在完成后唤起你质检新增页面。' });
+      instruction: '应用正在后台于插入位置原位逐页生成并保存。请立即结束本轮，应用会在完成后唤起你质检本次生成的页面。' });
   }
 
   start(job: StudioSlideJob, opts?: { deferUntilPlannerIdleMs?: number }): void {
@@ -404,7 +411,7 @@ export class StudioSlideJobs {
           let removedSlideId = false;
           // Only checkpoint a page out of pendingIds when it actually succeeded (`done`);
           // failed pages stay pending so quitting and reopening retries them instead of skipping to QA.
-          if (slide?.status === 'done' && slideId && hadPendingId) {
+          if (slide?.status === 'done' && !slide.error && slideId && hadPendingId) {
             job.pendingIds = job.pendingIds.filter((id) => id !== slideId);
             removedSlideId = true;
           }
@@ -470,7 +477,7 @@ export class StudioSlideJobs {
       const projectIndex = project.slides.findIndex((s) => s.id === id);
       const outlineIndex = outline?.slides.findIndex((s) => s.id === id) ?? -1;
       const slide = projectIndex >= 0 ? project.slides[projectIndex] : undefined;
-      if (outlineIndex >= 0 && slide?.status === 'done' && slide.sectionHtml.trim()) return [];
+      if (outlineIndex >= 0 && slide?.status === 'done' && !slide.error && slide.sectionHtml.trim()) return [];
       const displayIndex = projectIndex >= 0 ? projectIndex : outlineIndex;
       const reason = slide?.error || (slide?.status === 'done' ? '缺少页面内容' : '未完成');
       return [`${displayIndex >= 0 ? 'P' + (displayIndex + 1) : id} ${reason}`];

@@ -1,27 +1,7 @@
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
 import { memo, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-
-type PdfJsModule = typeof import('pdfjs-dist');
-let pdfJsPromise: Promise<PdfJsModule> | null = null;
-
-function loadPdfJs(): Promise<PdfJsModule> {
-  if (!pdfJsPromise) {
-    pdfJsPromise = Promise.all([
-      import('pdfjs-dist'),
-      import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-    ])
-      .then(([pdfjs, workerMod]) => {
-        pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
-        return pdfjs;
-      })
-      .catch((err) => {
-        pdfJsPromise = null;
-        throw err;
-      });
-  }
-  return pdfJsPromise;
-}
+import { loadPdfJs, openPdf } from '../shared/pdf-document';
 
 // ── Cover thumbnail cache (renders page 1 to a lightweight dataURL then destroys the PDF doc) ──
 
@@ -73,7 +53,7 @@ async function renderCoverDataUrl(deckId: string, width: number): Promise<string
   try {
     const [data, pdfjs] = await Promise.all([api.readPdf(deckId), loadPdfJs()]);
     if (!data) return null;
-    loadingTask = pdfjs.getDocument({ data, isEvalSupported: false });
+    loadingTask = openPdf(pdfjs, data);
     doc = await loadingTask.promise;
     if (!doc || doc.numPages < 1) return null;
     const page = await doc.getPage(1);
@@ -163,7 +143,7 @@ export function useSlidesPdf(version: number | undefined, deckId?: string): PDFD
     Promise.all([api.readPdf(deckId), loadPdfJs()])
       .then(([data, pdfjs]) => {
         if (cancelled || !data) return null;
-        loadingTask = pdfjs.getDocument({ data, isEvalSupported: false });
+        loadingTask = openPdf(pdfjs, data);
         return loadingTask.promise;
       })
       .then((d) => {

@@ -7,6 +7,7 @@ import { formatShortcutHint } from '../../electron/shortcuts';
 import type { Deck, DeckPrepareOptions, DeckSlide, ShortcutBindings, SlidePlan } from '../../electron/types';
 import { api } from '../api';
 import { formatShortcutLabel } from '../shared/platform';
+import { FlowClock, FlowNumber } from './shared/FlowNumber';
 
 // Writing scripts to the time: the speaking rate, whether a run is going, and how to start one (it checks for a key first).
 export interface ScriptOps {
@@ -129,7 +130,7 @@ export function LengthDialog({ ask, rate, onClose }: { ask: LengthAsk | null; ra
 
         {talk ? (
           <div className="timing-pop__sum">
-            口播稿约 {chars} 字（{rate} 字/分）{perSlide ? ` · 平均每页 ${spoken(perSlide)}` : ''}
+            口播稿约 <FlowNumber value={chars} /> 字（{rate} 字/分）{perSlide ? ` · 平均每页 ${spoken(perSlide)}` : ''}
           </div>
         ) : null}
         {ask?.note && <p className="timing-pop__stale">{ask.note}</p>}
@@ -250,7 +251,7 @@ export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts
 
           {t && (
             <div className={`timing-pop__sum ${over > 0 ? 'is-over' : ''}`}>
-              已分配 {clock(total)} / {clock(t.talkSec)}
+              已分配 <FlowClock seconds={total} /> / <FlowClock seconds={t.talkSec} />
               {over > 0 ? ` · 超出 ${spoken(over)}` : ` · 留 ${spoken(t.reserveSec)} 余量`}
             </div>
           )}
@@ -349,7 +350,7 @@ export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts
           <RiTimerLine size={15} />
           {t ? (
             <>
-              {writtenCount > 0 && <span className="topbar-chip__script">{clock(scriptSec)} /</span>}
+              {writtenCount > 0 && <span className="topbar-chip__script"><FlowClock seconds={scriptSec} /> /</span>}
               <span>{minutes(t.talkSec)}m</span>
             </>
           ) : (

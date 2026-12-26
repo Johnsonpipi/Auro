@@ -7,7 +7,6 @@ import {
   RiEditLine,
   RiErrorWarningLine,
   RiGlobalLine,
-  RiKey2Line,
   RiLoader4Line,
   RiMicLine,
   RiQuestionAnswerLine,
@@ -34,6 +33,7 @@ import type {
   WikiSummary,
 } from '../../../electron/types';
 import { api } from '../../api';
+import { ApiKeyBanner } from '../shared/ApiKeyNotice';
 import { PERSIST_KEYS, readLru, writeLru } from '../statePersist';
 import { formatRelativeTime } from '../studio/StudioHub';
 import { StudioModelPicker, type ControlledModelValue } from '../studio/StudioModelPicker';
@@ -472,13 +472,13 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
           )}
 
           {!hasSelectedEngineCreds && (
-            <div className="wk-ed-key-hint">
-              <RiKey2Line size={13.5} aria-hidden="true" />
-              <span>当前模型未配置 API Key，请先配置或在右下角切换已就绪引擎。</span>
-              <button type="button" onClick={onOpenSettings}>
-                去设置
-              </button>
-            </div>
+            <ApiKeyBanner
+              layout="inline"
+              title="当前模型未配置 API Key"
+              description="前往配置或在右下角切换已就绪引擎即可对话"
+              actionLabel="去配置"
+              onAction={onOpenSettings}
+            />
           )}
 
           <form className="wk-ed-composer" onSubmit={handleSubmitChat}>

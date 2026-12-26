@@ -21,11 +21,12 @@ import type {
   WikiRawSource,
   WikiRetrievalHit,
 } from '../../../electron/types';
+import { TokenUsageBar } from '../shared/FlowNumber';
 import {
   formatDuration,
   formatDurationSpaced,
   formatShortClockTime,
-  formatTokens,
+  formatTokenUsage,
 } from '../studio/agentTimeline';
 import {
   ChatText,
@@ -731,29 +732,11 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
     [message.finishedAt, message.startedAt, message.createdAt],
   );
 
-  const usageMeta = useMemo(() => {
-    const effortTag = formatEffortTag(message.thinkingEffort);
-    const modelBase = (message.modelLabel || '').trim();
-    const modelPart = modelBase && effortTag ? `${modelBase} · ${effortTag}` : modelBase;
-
-    let tokenPart = '';
-    if (message.usage && message.usage.totalTokens > 0) {
-      const { inputTokens, outputTokens, totalTokens } = message.usage;
-      const cached = message.usage.cachedInputTokens ?? 0;
-      const hitPct =
-        cached > 0 && inputTokens > 0
-          ? Math.min(100, Math.round((cached / inputTokens) * 100))
-          : 0;
-      tokenPart =
-        hitPct > 0
-          ? `输入 ${formatTokens(inputTokens)} · 输出 ${formatTokens(outputTokens)} · 缓存命中 ${formatTokens(cached)} (${hitPct}%)`
-          : `输入 ${formatTokens(inputTokens)} · 输出 ${formatTokens(outputTokens)} · 共 ${formatTokens(totalTokens)} tokens`;
-    }
-
-    const combined = [modelPart, tokenPart].filter(Boolean).join(' · ');
-    if (!combined) return null;
-    return { tooltip: combined, barText: combined };
-  }, [message.modelLabel, message.thinkingEffort, message.usage]);
+  const usageText = formatTokenUsage(message.usage);
+  const effortTag = formatEffortTag(message.thinkingEffort);
+  const modelBase = message.modelLabel?.trim();
+  const modelPart = modelBase && effortTag ? `${modelBase} · ${effortTag}` : modelBase;
+  const usageTooltip = [modelPart, usageText].filter(Boolean).join(' · ');
 
   // Keep citations in a ref so `handleInlineCitation` keeps a stable identity across streaming snapshots
   // and never invalidates `ChatText`'s `inlineCtx` / `React.memo(MarkdownChunk)`.
@@ -874,7 +857,7 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
             <span className="studio-rt__spacer" />
 
             {!live && wallClockLabel && (
-              <span className="studio-rt__clock" title={usageMeta?.tooltip}>
+              <span className="studio-rt__clock" title={usageTooltip || undefined}>
                 {wallClockLabel}
               </span>
             )}
@@ -888,11 +871,7 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
           {/* Level 1: Usage Bar + Concise Action Summary Row */}
           {isHeadOpen && (
             <div className="studio-rt__body">
-              {!live && usageMeta && (
-                <div className="studio-rt__usage-bar" title={usageMeta.tooltip}>
-                  {usageMeta.barText}
-                </div>
-              )}
+              {(usageText || (!live && modelPart)) && <TokenUsageBar usage={usageText} model={modelPart} />}
 
               {hasExpandableDetail && (
                 <button

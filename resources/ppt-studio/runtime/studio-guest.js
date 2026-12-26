@@ -13,6 +13,8 @@
     'data-studio-hover',
     'data-studio-selected',
     'data-studio-overflow',
+    'data-studio-point-hover',
+    'data-studio-point-target',
   ];
   const TRANSIENT_CHILD_ATTRS = [
     'contenteditable',
@@ -20,6 +22,8 @@
     'data-studio-hover',
     'data-studio-selected',
     'data-studio-overflow',
+    'data-studio-point-hover',
+    'data-studio-point-target',
   ];
 
   const params = new URLSearchParams(location.search);
@@ -68,6 +72,21 @@
       outline: 2.5px solid #D97706 !important;
       outline-offset: 3px !important;
     }
+    html[data-studio-mode="edit"][data-studio-point-mode="1"] deck-stage > section {
+      cursor: crosshair !important;
+    }
+    html[data-studio-mode="edit"][data-studio-point-mode="1"] deck-stage > section * {
+      cursor: crosshair !important;
+    }
+    html[data-studio-mode="edit"][data-studio-point-mode="1"] deck-stage > section [data-studio-point-hover] {
+      outline: 1.5px dashed rgba(59, 130, 246, 0.72) !important;
+      outline-offset: 3px !important;
+    }
+    html[data-studio-mode="edit"][data-studio-point-mode="1"] deck-stage > section [data-studio-point-target] {
+      outline: 1.5px solid rgba(59, 130, 246, 0.92) !important;
+      outline-offset: 3px !important;
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.14) !important;
+    }
     html[data-studio-mode="edit"] deck-stage > section [contenteditable="plaintext-only"] {
       outline: 2.5px solid #1A56C2 !important;
       outline-offset: 4px !important;
@@ -113,7 +132,8 @@
       }
     }
     @media print {
-      [data-studio-hover], [data-studio-selected], [data-studio-overflow] {
+      [data-studio-hover], [data-studio-selected], [data-studio-overflow],
+      [data-studio-point-hover], [data-studio-point-target] {
         outline: none !important;
       }
     }
@@ -242,6 +262,269 @@
   let selectedEl = null;
   let editingEl = null;
   let editingStartHtml = '';
+  let pointMode = false;
+  let pointHoveredEl = null;
+  let pointTargetEl = null;
+  let pointAnchor = null;
+  let pointSequence = 0;
+  let anchorFrame = 0;
+
+  function clearPointHover() {
+    if (pointHoveredEl) {
+      pointHoveredEl.removeAttribute('data-studio-point-hover');
+      pointHoveredEl = null;
+    }
+  }
+
+  function clearPointTarget() {
+    pointAnchor = null;
+    if (anchorFrame) cancelAnimationFrame(anchorFrame);
+    anchorFrame = 0;
+    if (pointTargetEl) {
+      pointTargetEl.removeAttribute('data-studio-point-target');
+      pointTargetEl = null;
+    }
+    document.querySelectorAll('[data-studio-point-target]').forEach((n) => n.removeAttribute('data-studio-point-target'));
+  }
+
+  function setPointMode(active) {
+    const next = Boolean(active) && currentMode === 'edit';
+    pointMode = next;
+    document.documentElement.setAttribute('data-studio-point-mode', next ? '1' : '0');
+    clearPointHover();
+    clearPointTarget();
+    if (next) {
+      clearHover();
+      clearSelection(true);
+    }
+  }
+
+  function getIndexedChildren(parent) {
+    if (!parent || !parent.children) return [];
+    return Array.from(parent.children).filter((c) => {
+      const t = (c.tagName || '').toLowerCase();
+      return t !== 'style' && t !== 'script';
+    });
+  }
+
+  function buildElementIndexPath(el, sec) {
+    const path = [];
+    let cur = el;
+    while (cur && cur !== sec && cur.parentElement) {
+      const parent = cur.parentElement;
+      const kids = getIndexedChildren(parent);
+      const idx = kids.indexOf(cur);
+      if (idx < 0) return [];
+      path.unshift(idx);
+      cur = parent;
+    }
+    return cur === sec ? path : [];
+  }
+
+  function chartBlock(el) {
+    const block = el?.closest?.('[data-chart-id]');
+    return block?.parentElement?.hasAttribute('data-chart-root') ? block : null;
+  }
+
+  function inferElementRole(el) {
+    if (!el) return '页面元素';
+    const block = chartBlock(el);
+    if (block) {
+      const part = el.getAttribute('data-chart-part');
+      if (part) {
+        const label = el.getAttribute('data-label') || part;
+        if (block.getAttribute('data-chart-kind') !== 'column') return label;
+        return label + (el.getAttribute('data-chart-row') ? ' · 柱形' : ' · 数据标签');
+      }
+      return block.getAttribute('data-label') || (block.getAttribute('data-chart-kind') === 'insight' ? '结论卡' : '柱状图');
+    }
+    const tag = (el.tagName || '').toLowerCase();
+    if (tag === 'image-slot') return '配图槽位';
+    if (tag === 'table') return '数据表格';
+    if (tag === 'svg') return '矢量图示';
+    if (tag === 'tr') return '表格行';
+    if (tag === 'th' || tag === 'td') return '单元格';
+    const raw = (el.textContent || '').trim().replace(/\s+/g, ' ');
+    const cs = getComputedStyle(el);
+    const fs = parseFloat(cs.fontSize) || 20;
+    const hasBg = cs.backgroundColor && cs.backgroundColor !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(cs.backgroundColor);
+    const hasBorder = ['Top', 'Right', 'Bottom', 'Left'].some(
+      (k) => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none',
+    );
+    if (cs.display.includes('grid') && getIndexedChildren(el).length >= 2) return '多栏区域';
+    const directText = Array.from(el.childNodes)
+      .filter((n) => n.nodeType === 3)
+      .map((n) => (n.textContent || '').trim())
+      .join('');
+    if (!directText && el.querySelector && el.querySelector('svg')) return '图示容器';
+    if (!directText && el.querySelector && el.querySelector('image-slot')) return '配图容器';
+    if (el.children.length > 0 && (hasBg || hasBorder)) {
+      if (raw.startsWith('结论')) return '结论条';
+      return '卡片区块';
+    }
+    if (!directText && el.children.length > 0) return '内容区块';
+    if (fs >= 44) return '页面标题';
+    if (raw.startsWith('结论')) return '结论条';
+    if (fs >= 26 && parseInt(cs.fontWeight, 10) >= 700) return '模块小标题';
+    return '文本块';
+  }
+
+  function findPointTarget(hit, sec) {
+    if (!hit || !sec || !sec.contains(hit) || hit === sec) return null;
+    const block = chartBlock(hit);
+    if (block) return hit.closest('[data-chart-part]') || block;
+    const slot = hit.closest && hit.closest('image-slot');
+    if (slot && sec.contains(slot)) return slot;
+    const svg = hit.closest && hit.closest('svg');
+    if (svg && sec.contains(svg)) {
+      const svgRect = svg.getBoundingClientRect();
+      // Small decorative icons belong to their parent text/card; large SVGs (charts/diagrams) are directly selectable
+      if (svgRect.width >= 90 || svgRect.height >= 90) return svg;
+    }
+    const sem = findSemanticBlock(hit, sec);
+    if (sem) return sem;
+    const table = hit.closest && hit.closest('table');
+    if (table && sec.contains(table)) return table;
+    let cur = hit;
+    while (cur && cur !== sec) {
+      const tag = (cur.tagName || '').toLowerCase();
+      if (tag !== 'style' && tag !== 'script') {
+        const r = cur.getBoundingClientRect();
+        if (r.width >= 20 && r.height >= 16) return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function findExpandableParent(el, sec) {
+    if (!el || !sec) return null;
+    const block = chartBlock(el);
+    if (block) return el === block ? null : block;
+    const er = el.getBoundingClientRect();
+    let cur = el.parentElement;
+    while (cur && cur !== sec) {
+      const tag = (cur.tagName || '').toLowerCase();
+      if (tag === 'header' || tag === 'footer' || cur.hasAttribute('data-chrome')) return null;
+      const r = cur.getBoundingClientRect();
+      const meaningfullyLarger = r.width > er.width + 24 || r.height > er.height + 24;
+      const cs = getComputedStyle(cur);
+      const hasBox =
+        (cs.backgroundColor && cs.backgroundColor !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(cs.backgroundColor)) ||
+        ['Top', 'Right', 'Bottom', 'Left'].some(
+          (k) => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none',
+        ) ||
+        cs.display.includes('grid') ||
+        cs.display.includes('flex') ||
+        tag === 'table' ||
+        tag === 'tr' ||
+        tag === 'ul' ||
+        tag === 'ol';
+      if (meaningfullyLarger && hasBox && r.width < sec.getBoundingClientRect().width * 0.96) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  // Keep the pin relative to the original hit even when the selection expands to its parent.
+  function pointGeometry() {
+    const { id, hit, x, y } = pointAnchor;
+    const origin = hit.getBoundingClientRect();
+    const r = pointTargetEl === hit ? origin : pointTargetEl.getBoundingClientRect();
+    return {
+      anchorId: id,
+      clickX: Math.round(origin.left + origin.width * x),
+      clickY: Math.round(origin.top + origin.height * y),
+      rect: {
+        left: Math.round(r.left),
+        top: Math.round(r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+      },
+    };
+  }
+
+  // Only send the position during scroll, resize or text selection. The full
+  // block report also serializes HTML and runs overflow checks.
+  function selectionRect(el) {
+    const selection = el === editingEl && window.getSelection();
+    const range = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null;
+    const target = range && el.contains(range.commonAncestorContainer) ? range : el;
+    const { left, top, width, height } = target.getBoundingClientRect();
+    return { left, top, width, height };
+  }
+
+  function refreshAnchorGeometry() {
+    if ((!pointAnchor && !selectedEl) || anchorFrame) return;
+    anchorFrame = requestAnimationFrame(() => {
+      anchorFrame = 0;
+      if (!pointAnchor) {
+        if (selectedEl?.isConnected) post({ type: 'block-geometry', rect: selectionRect(selectedEl) });
+        return;
+      }
+      if (!pointAnchor.hit.isConnected || !pointTargetEl.isConnected) {
+        clearPointTarget();
+        post({ type: 'point-clear' });
+        return;
+      }
+      post({ type: 'point-geometry', ...pointGeometry() });
+    });
+  }
+
+  function reportPointPick(el, sec, slideIndex) {
+    if (!el || !sec) return;
+    const elementPath = buildElementIndexPath(el, sec);
+    if (elementPath.length === 0) return;
+
+    const sr = sec.getBoundingClientRect();
+    const scale = sr.width ? 1920 / sr.width : 1;
+    const r = el.getBoundingClientRect();
+    const pr = (el.parentElement || sec).getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    const pcs = getComputedStyle(el.parentElement || sec);
+    const parentEl = findExpandableParent(el, sec);
+    const parentPath = parentEl ? buildElementIndexPath(parentEl, sec) : [];
+
+    const block = chartBlock(el);
+    post({
+      type: 'point-pick',
+      ...(block ? {
+        blockId: block.getAttribute('data-chart-id'),
+        partId: el.getAttribute('data-chart-part') || undefined,
+        compositionRevision: Number(block.parentElement.getAttribute('data-chart-revision')),
+        compositionKey: block.parentElement.getAttribute('data-chart-key'),
+      } : {}),
+      slideIndex,
+      slideId: sec.getAttribute('data-slide-id') || undefined,
+      ...pointGeometry(),
+      elementPath,
+      ...(parentPath.length > 0 ? { parentPath, parentRole: inferElementRole(parentEl) } : {}),
+      tagName: (el.tagName || '').toLowerCase(),
+      domPath: buildCompactDomPath(el, sec),
+      inlineStyle: (el.getAttribute('style') || '').replace(/\s+/g, ' ').trim().slice(0, 300),
+      role: inferElementRole(el),
+      text: (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 180),
+      ...(el.tagName && el.tagName.toLowerCase() === 'image-slot' && el.id ? { slotId: el.id } : {}),
+      outerHtmlSnippet: extractCleanOuterHtmlSnippet(el),
+      boxMetrics: {
+        x: Math.round((r.left - sr.left) * scale),
+        y: Math.round((r.top - sr.top) * scale),
+        width: Math.round(r.width * scale),
+        height: Math.round(r.height * scale),
+        parentWidth: Math.round(pr.width * scale),
+        parentHeight: Math.round(pr.height * scale),
+        display: pcs.display || '',
+        ...(pcs.gridTemplateColumns && pcs.gridTemplateColumns !== 'none'
+          ? { gridColumns: pcs.gridTemplateColumns }
+          : {}),
+        fontSize: Math.round(parseFloat(cs.fontSize) || 18),
+        color: cs.color || '',
+        backgroundColor: cs.backgroundColor || '',
+      },
+    });
+  }
 
   function clearHover() {
     if (hoveredEl) {
@@ -377,7 +660,9 @@
           if (
             attr.name === 'data-studio-selected' ||
             attr.name === 'data-studio-hover' ||
-            attr.name === 'data-studio-overflow'
+            attr.name === 'data-studio-overflow' ||
+            attr.name === 'data-studio-point-hover' ||
+            attr.name === 'data-studio-point-target'
           ) {
             node.removeAttribute(attr.name);
           }
@@ -467,7 +752,6 @@
 
   function reportSelection(el, sec, slideIndex) {
     if (!el || !sec) return;
-    const r = el.getBoundingClientRect();
     const info = summarizeBlock(el, sec);
     const issues = checkLiveSlide(sec);
     const elOverflow = el.hasAttribute('data-studio-overflow') || Boolean(el.querySelector && el.querySelector('[data-studio-overflow]'));
@@ -477,7 +761,7 @@
         slideIndex,
         hasOverflow: elOverflow,
         issues,
-        rect: { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) },
+        rect: selectionRect(el),
       }),
     );
   }
@@ -534,6 +818,7 @@
       }
     }
     if (nextMode !== 'edit') {
+      setPointMode(false);
       clearHover();
       clearSelection(false);
       if (nextMode === 'preview') pauseAllVideos(false);
@@ -561,9 +846,20 @@
         sections[stage.index];
       if (!sec || sec.getAttribute('data-studio-generating') === '1') {
         clearHover();
+        clearPointHover();
         return;
       }
       const hit = path.find((n) => n && n.nodeType === 1 && sec.contains(n));
+      if (pointMode) {
+        const target = hit ? findPointTarget(hit, sec) : null;
+        if (target === pointHoveredEl) return;
+        clearPointHover();
+        if (target && target !== pointTargetEl) {
+          pointHoveredEl = target;
+          pointHoveredEl.setAttribute('data-studio-point-hover', '');
+        }
+        return;
+      }
       const block = hit ? findSemanticBlock(hit, sec) : null;
       if (block === hoveredEl) return;
       clearHover();
@@ -588,6 +884,11 @@
 
       const sec = path.find((n) => n && n.tagName === 'SECTION' && sections.includes(n));
       if (!sec) {
+        if (pointMode) {
+          clearPointTarget();
+          post({ type: 'point-clear' });
+          return;
+        }
         clearSelection(true);
         return;
       }
@@ -598,17 +899,58 @@
         else stage.goTo(slideIndex);
       }
       if (sec.getAttribute('data-studio-generating') === '1') {
-        clearSelection(true);
+        if (pointMode) {
+          clearPointTarget();
+          post({ type: 'point-clear' });
+        } else {
+          clearSelection(true);
+        }
         return;
       }
       const targetIndex = slideIndex >= 0 ? slideIndex : stage.index;
 
       const hit = path.find((n) => n && n.nodeType === 1 && sec.contains(n));
       if (!hit) {
+        if (pointMode) {
+          clearPointTarget();
+          post({ type: 'point-clear' });
+          return;
+        }
         clearSelection(true);
         return;
       }
 
+      // Dedicated Point-and-Edit Mode: isolate cleanly from normal editing, pick target & report exact mouse point
+      if (pointMode) {
+        e.preventDefault();
+        e.stopPropagation();
+        const target = findPointTarget(hit, sec);
+        if (!target) {
+          clearPointTarget();
+          post({ type: 'point-clear' });
+          return;
+        }
+        clearPointHover();
+        clearPointTarget();
+        pointTargetEl = target;
+        pointTargetEl.setAttribute('data-studio-point-target', '');
+        const r = target.getBoundingClientRect();
+        pointAnchor = {
+          id: ++pointSequence,
+          hit: target,
+          x: (e.clientX - r.left) / (r.width || 1),
+          y: (e.clientY - r.top) / (r.height || 1),
+        };
+        reportPointPick(target, sec, targetIndex);
+        return;
+      }
+
+      if (chartBlock(hit)) {
+        if (editingEl) finishEditing(true);
+        clearSelection(true);
+        post({ type: 'chart-hint' });
+        return;
+      }
       const slot = hit.closest && hit.closest('image-slot');
       if (slot && sec.contains(slot)) {
         const hasSrc = Boolean((slot.getAttribute('src') || '').trim() || slot.hasAttribute('data-filled'));
@@ -668,6 +1010,13 @@
   window.addEventListener(
     'keydown',
     (e) => {
+      if (currentMode !== 'present' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey &&
+          !e.isComposing && e.keyCode !== 229 && !e.defaultPrevented && (e.key || '').toLowerCase() === 'k') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) post({ type: 'open-search' });
+        return;
+      }
       if (editingEl) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -679,6 +1028,13 @@
           e.stopPropagation();
           editingEl.blur();
         }
+        return;
+      }
+      if (currentMode === 'edit' && pointMode && e.key === 'Escape') {
+        if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+        e.preventDefault();
+        e.stopPropagation();
+        post({ type: 'point-escape' });
         return;
       }
       if (currentMode === 'edit' && (e.metaKey || e.ctrlKey) && !e.altKey) {
@@ -919,8 +1275,20 @@
     if (!stage || stage.__studioBound) return;
     stage.__studioBound = true;
 
+    // The scroll container is inside deck-stage's shadow root. Its scroll events don't bubble out.
+    const viewport = stage.shadowRoot?.querySelector('.stage');
+    viewport?.addEventListener('scroll', refreshAnchorGeometry, { passive: true });
+    window.addEventListener('resize', refreshAnchorGeometry);
+    document.addEventListener('selectionchange', () => {
+      if (editingEl) refreshAnchorGeometry();
+    });
+    if (viewport && typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(refreshAnchorGeometry).observe(viewport);
+    }
     stage.addEventListener('slidechange', (e) => {
       clearHover();
+      clearPointHover();
+      if (pointAnchor) clearPointTarget();
       if (selectedEl) clearSelection(true);
       const sec = getSections()[e.detail.index];
       const issues = currentMode === 'edit' && sec ? checkLiveSlide(sec) : [];
@@ -964,6 +1332,27 @@
       case 'set-mode':
         applyMode(d.mode || 'edit');
         break;
+      case 'set-point-mode':
+        setPointMode(Boolean(d.active));
+        break;
+      case 'clear-point-target':
+        clearPointHover();
+        clearPointTarget();
+        break;
+      case 'expand-point-target': {
+        if (!pointMode || !pointAnchor || pointAnchor.id !== d.anchorId) break;
+        const sec = pointTargetEl.closest('section');
+        const index = getSections().indexOf(sec);
+        const nextEl = index >= 0 && findExpandableParent(pointTargetEl, sec);
+        if (nextEl) {
+          clearPointHover();
+          pointTargetEl.removeAttribute('data-studio-point-target');
+          pointTargetEl = nextEl;
+          pointTargetEl.setAttribute('data-studio-point-target', '');
+          reportPointPick(nextEl, sec, index);
+        }
+        break;
+      }
       case 'goto':
         if (stage && typeof d.index === 'number') stage.goTo(d.index);
         break;
@@ -1082,6 +1471,11 @@
               (editingEl && (target.contains(editingEl) || !editingEl.isConnected)),
           );
           clearHover();
+          clearPointHover();
+          if (pointTargetEl && target.contains(pointTargetEl)) {
+            clearPointTarget();
+            post({ type: 'point-clear' });
+          }
           if (selectionAffected) {
             clearSelection(true);
           }
@@ -1128,6 +1522,10 @@
           sanitizeDomTree(tpl.content);
           const incoming = tpl.content.querySelector('section');
           if (!incoming || serializeCleanSection(incoming) === serializeCleanSection(target)) return;
+          if (pointTargetEl && target.contains(pointTargetEl)) {
+            clearPointTarget();
+            post({ type: 'point-clear' });
+          }
           if (!changed) {
             clearHover();
             clearSelection(true);

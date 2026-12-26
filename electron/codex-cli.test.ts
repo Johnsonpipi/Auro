@@ -135,6 +135,8 @@ test('startStudioMcpServer handles initialize, notifications, tools/list, tools/
           required: ['slideNumber'],
         },
       },
+      { name: 'edit_chart', description: 'Edit a chart', parameters: { type: 'object', properties: {} } },
+      { name: 'edit_slide', description: 'Edit a slide', parameters: { type: 'object', properties: {} } },
     ],
     async (call) => ({
       callId: call.id,
@@ -182,9 +184,8 @@ test('startStudioMcpServer handles initialize, notifications, tools/list, tools/
     const listJson = (await listRes.json()) as {
       result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean } }> };
     };
-    assert.equal(listJson.result.tools.length, 1);
-    assert.equal(listJson.result.tools[0].name, 'view_slide_screenshot');
-    assert.equal(listJson.result.tools[0].annotations.readOnlyHint, true);
+    const hints = Object.fromEntries(listJson.result.tools.map(t => [t.name, t.annotations.readOnlyHint]));
+    assert.deepEqual(hints, { view_slide_screenshot: true, edit_chart: false, edit_slide: false });
 
     const callRes = await fetch(server.url, {
       method: 'POST',

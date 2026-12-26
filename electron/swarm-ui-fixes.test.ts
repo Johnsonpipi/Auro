@@ -400,8 +400,10 @@ test('P1-27 & Perf: Stage lazily imports pdfjs-dist and synchronizes keyboard fo
   const src = await readSrc('src/stage/main.tsx');
   assert.doesNotMatch(src, /^import\s+\{[^}]*\}\s+from\s+'pdfjs-dist'/m, 'must not statically import pdfjs-dist values');
   assert.doesNotMatch(src, /^import\s+\w+\s+from\s+'pdfjs-dist\/build\/pdf\.worker\.min\.mjs\?url'/m, 'must not statically import pdf worker');
-  assert.match(src, /import\('pdfjs-dist'\)/);
-  assert.match(src, /import\('pdfjs-dist\/build\/pdf\.worker\.min\.mjs\?url'\)/);
+  assert.match(src, /openPdf\(pdfjs, data\)/);
+  const loader = await readSrc('src/shared/pdf-document.ts');
+  assert.match(loader, /import\('pdfjs-dist'\)/);
+  assert.match(loader, /import\('pdfjs-dist\/build\/pdf\.worker\.min\.mjs\?url'\)/);
   assert.match(src, /blackoutRef\.current\?\.focus\(\)/);
   assert.match(src, /else if\s*\(wasBlackout && isHtmlMode\)\s*\{\s*iframeRef\.current\?\.focus\(\);/);
   assert.match(src, /ref=\{blackoutRef\}\s+tabIndex=\{-1\}/);
@@ -431,8 +433,10 @@ test('P1-30 & Perf: pdf.tsx lazily imports pdfjs-dist, exposes clearPdfCoverCach
   const pdfSrc = await readSrc('src/prep/pdf.tsx');
   assert.doesNotMatch(pdfSrc, /^import\s+\{[^}]*\}\s+from\s+'pdfjs-dist'/m, 'must not statically import pdfjs-dist values');
   assert.doesNotMatch(pdfSrc, /^import\s+\w+\s+from\s+'pdfjs-dist\/build\/pdf\.worker\.min\.mjs\?url'/m, 'must not statically import pdf worker');
-  assert.match(pdfSrc, /import\('pdfjs-dist'\)/);
-  assert.match(pdfSrc, /import\('pdfjs-dist\/build\/pdf\.worker\.min\.mjs\?url'\)/);
+  assert.match(pdfSrc, /openPdf\(pdfjs, data\)/);
+  const loader = await readSrc('src/shared/pdf-document.ts');
+  assert.match(loader, /import\('pdfjs-dist'\)/);
+  assert.match(loader, /import\('pdfjs-dist\/build\/pdf\.worker\.min\.mjs\?url'\)/);
   assert.match(pdfSrc, /export function clearPdfCoverCache\(\): void/);
   assert.match(pdfSrc, /coverCacheEpoch === epoch/);
 

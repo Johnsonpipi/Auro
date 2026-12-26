@@ -9,30 +9,10 @@ import {
 } from '../../electron/slide-pages';
 import type { StageState } from '../../electron/types';
 import { api } from '../api';
+import { loadPdfJs, openPdf } from '../shared/pdf-document';
 import { readGuestMessage } from '../prep/studio/protocol';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
 import './stage.css';
-
-type PdfJsModule = typeof import('pdfjs-dist');
-let stagePdfJsPromise: Promise<PdfJsModule> | null = null;
-
-function loadStagePdfJs(): Promise<PdfJsModule> {
-  if (!stagePdfJsPromise) {
-    stagePdfJsPromise = Promise.all([
-      import('pdfjs-dist'),
-      import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-    ])
-      .then(([pdfjs, workerMod]) => {
-        pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
-        return pdfjs;
-      })
-      .catch((err) => {
-        stagePdfJsPromise = null;
-        throw err;
-      });
-  }
-  return stagePdfJsPromise;
-}
 
 interface CachedFrame {
   canvas: HTMLCanvasElement;
@@ -198,11 +178,11 @@ function Stage() {
     let loaded: PDFDocumentProxy | null = null;
     setError(null);
 
-    Promise.all([api.readStagePdf(), loadStagePdfJs()])
+    Promise.all([api.readStagePdf(), loadPdfJs()])
       .then(([data, pdfjs]) => {
         if (cancelled) return null;
         if (!data) throw new Error('找不到 PDF 文件');
-        loadingTask = pdfjs.getDocument({ data, isEvalSupported: false });
+        loadingTask = openPdf(pdfjs, data);
         return loadingTask.promise;
       })
       .then((d) => {

@@ -6,11 +6,12 @@ import * as os from 'os';
 import * as path from 'path';
 import { promisify } from 'util';
 
+export { SUPPORTED_IMPORT_AUDIO_EXTS, MAX_IMPORT_AUDIO_BYTES } from './file-formats';
+
 const execFileAsync = promisify(execFile);
 
 export const MEETING_SAMPLE_RATE = 16000;
 export const AFCONVERT_TIMEOUT_MS = 120_000;
-export const MAX_IMPORT_AUDIO_BYTES = 500 * 1024 * 1024;
 const AFCONVERT_BIN = '/usr/bin/afconvert';
 const STREAM_CHUNK_SAMPLES = 512 * 1024; // 1 MB per PCM16 chunk (~32s at 16 kHz)
 const MAX_TRACK_ALIGN_PAD_MS = 4 * 60 * 60 * 1000; // cap track-offset padding at 4 hours
@@ -111,8 +112,6 @@ function makeAbortError(signal?: AbortSignal): Error {
   if (signal?.reason instanceof Error) return signal.reason;
   return Object.assign(new Error('Aborted'), { name: 'AbortError' });
 }
-
-export const SUPPORTED_IMPORT_AUDIO_EXTS = new Set(['.m4a', '.mp3', '.wav', '.aac', '.mp4', '.flac', '.ogg', '.caf', '.aiff', '.aif']);
 
 export interface AudioSlice {
   index: number;

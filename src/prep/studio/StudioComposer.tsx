@@ -19,8 +19,8 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
-  type DragEvent,
 } from 'react';
+import { FileDropHint } from '../shared/FileDropHint';
 import type {
   LlmProfileView,
   LlmSettingsView,
@@ -95,7 +95,7 @@ export interface StudioComposerProps {
   onSend(text: string, attachments?: StudioHubAttachment[]): Promise<boolean>;
   onInterject(text: string): Promise<boolean>;
   onSlashCommand?(commandId: string, argsText: string): Promise<boolean> | boolean;
-  onClearParentDrag?(): void;
+  dragCount: number;
 }
 
 export const StudioComposer = memo(
@@ -136,7 +136,7 @@ export const StudioComposer = memo(
       onSend,
       onInterject,
       onSlashCommand,
-      onClearParentDrag,
+      dragCount,
     },
     ref,
   ) {
@@ -173,7 +173,6 @@ export const StudioComposer = memo(
     const clearDraft = useCallback(() => {
       deleteSession(draftKey);
     }, [draftKey]);
-    const [isDragging, setIsDragging] = useState(false);
     const [slashDismissed, setSlashDismissed] = useState(false);
     const [slashActiveIdx, setSlashActiveIdx] = useState(0);
     const [submitting, setSubmitting] = useState(false);
@@ -181,7 +180,6 @@ export const StudioComposer = memo(
     const [interjecting, setInterjecting] = useState(false);
     const interjectingRef = useRef(false);
     const mountedRef = useRef(true);
-    const dragDepthRef = useRef(0);
     const editorRef = useRef<InlineAttachmentEditorHandle>(null);
     const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -190,18 +188,8 @@ export const StudioComposer = memo(
 
     useEffect(() => {
       mountedRef.current = true;
-      const resetDrag = () => {
-        dragDepthRef.current = 0;
-        setIsDragging(false);
-      };
-      window.addEventListener('drop', resetDrag, true);
-      window.addEventListener('dragend', resetDrag, true);
-      window.addEventListener('blur', resetDrag);
       return () => {
         mountedRef.current = false;
-        window.removeEventListener('drop', resetDrag, true);
-        window.removeEventListener('dragend', resetDrag, true);
-        window.removeEventListener('blur', resetDrag);
         if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
       };
     }, []);
@@ -341,7 +329,7 @@ export const StudioComposer = memo(
           focusComposer();
         },
         addAttachments(items: StudioHubAttachment[]) {
-          if (items.length === 0) return;
+          if (submittingRef.current || items.length === 0) return;
           appendAttachments(items);
           focusComposer();
         },
@@ -395,51 +383,6 @@ export const StudioComposer = memo(
         }
       },
       [running, readImageFileToAttachments],
-    );
-
-    const handleDrop = useCallback(
-      async (e: DragEvent<HTMLDivElement>) => {
-        if (!e.dataTransfer.types.includes('Files')) return;
-        e.preventDefault();
-        e.stopPropagation();
-        dragDepthRef.current = 0;
-        setIsDragging(false);
-        onClearParentDrag?.();
-        if (running || submittingRef.current) return;
-
-        const files = Array.from(e.dataTransfer.files ?? []);
-        if (files.length === 0) return;
-
-        const paths: string[] = [];
-        const memoryImages: File[] = [];
-        for (const file of files) {
-          const p = api.pathForFile(file);
-          if (p) paths.push(p);
-          else if (file.type.startsWith('image/')) memoryImages.push(file);
-        }
-
-        if (paths.length > 0) {
-          const validPaths = paths.filter((p) => !p.toLowerCase().endsWith('.ppt'));
-          if (validPaths.length < paths.length) {
-            message.warning('暂不支持旧版 .ppt 格式，请在 PowerPoint 中另存为 .pptx 后再添加');
-          }
-          if (validPaths.length > 0) {
-            try {
-              const inspected = await api.studioInspectHubPaths(validPaths);
-              if (inspected && inspected.length > 0) {
-                appendAttachments(inspected);
-              }
-            } catch (err) {
-              message.error(err instanceof Error ? err.message : String(err));
-            }
-          }
-        }
-        for (const img of memoryImages) {
-          readImageFileToAttachments(img);
-        }
-        focusComposer();
-      },
-      [running, appendAttachments, readImageFileToAttachments, focusComposer, message, onClearParentDrag],
     );
 
     const runSlashAction = useCallback(
@@ -542,6 +485,7 @@ export const StudioComposer = memo(
     const slideUnit = isTemplateProject ? '版式' : '页';
     const activeSlideCode = `${slidePrefix}${String(activeSlideIndex + 1).padStart(2, '0')}`;
     const isGlobalScope = editScope === 'all-slides' && !refTarget;
+    const pageScopeLabel = isScriptStep ? `仅 ${activeSlideCode} 讲稿` : `仅 ${activeSlideCode}`;
 
     return (
       <div className="studio-composer">
@@ -638,32 +582,10 @@ export const StudioComposer = memo(
         <div
           style={{ position: 'relative' }}
           className={`studio-composer-card ${running ? 'is-running' : ''} ${
-            isDragging ? 'is-dragging' : ''
+            dragCount ? 'is-dragging' : ''
           } ${isUltrathink ? 'ultrathink-frame' : ''}`}
-          onDragEnter={(e) => {
-            if (!running && e.dataTransfer.types.includes('Files')) {
-              e.preventDefault();
-              e.stopPropagation();
-              dragDepthRef.current += 1;
-              setIsDragging(true);
-              onClearParentDrag?.();
-            }
-          }}
-          onDragOver={(e) => {
-            if (!running && e.dataTransfer.types.includes('Files')) {
-              e.preventDefault();
-              e.stopPropagation();
-            }
-          }}
-          onDragLeave={(e) => {
-            if (e.dataTransfer.types.includes('Files')) {
-              e.stopPropagation();
-              dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-              if (dragDepthRef.current === 0) setIsDragging(false);
-            }
-          }}
-          onDrop={(e) => void handleDrop(e)}
         >
+          <FileDropHint count={dragCount} label="松开添加到对话" />
           {slashMenuOpen && (
             <SlashCommandMenu
               items={matchedSlashItems}
@@ -758,10 +680,10 @@ export const StudioComposer = memo(
                         ? isScriptStep
                           ? isGlobalScope
                             ? `告诉 AI 如何修改全篇 ${slidesCount || ''} 页讲稿（如：统一口吻、压缩到 10 分钟）…`
-                            : `告诉 AI 如何修改 ${activeSlideCode} 讲稿（点左下角胶囊可切至全篇）…`
+                            : `输入讲稿修改要求，点「${pageScopeLabel}」可切至全篇…`
                           : isGlobalScope
                             ? `正在对整套全部 ${slidesCount || ''} ${slideUnit}下达指令…`
-                            : `仅调整 ${activeSlideCode}（点击左下角胶囊可切至整套）…`
+                            : `输入修改要求，点「${pageScopeLabel}」可切至整套…`
                         : isTemplateProject
                           ? '输入微调意见，或直接粘贴/拖入参考图片与文档…'
                           : '输入汇报主题、听众与时长，或直接添加图片与参考文件…'
@@ -835,13 +757,11 @@ export const StudioComposer = memo(
                     onClick={onToggleEditScope}
                     aria-pressed={isGlobalScope}
                   >
-                    {isScriptStep
-                      ? isGlobalScope
+                    {isGlobalScope
+                      ? isScriptStep
                         ? `全篇 ${slidesCount} 页讲稿`
-                        : `仅 ${activeSlideCode} 讲稿`
-                      : isGlobalScope
-                        ? `整套 ${slidesCount} ${slideUnit}`
-                        : `仅 ${activeSlideCode}`}
+                        : `整套 ${slidesCount} ${slideUnit}`
+                      : pageScopeLabel}
                   </button>
                 </Tooltip>
               )}

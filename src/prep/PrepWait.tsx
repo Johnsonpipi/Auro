@@ -45,7 +45,7 @@ export function PrepWait({
     if (!needsPowerPointGrantHint || stopping) return;
     const id = window.setTimeout(() => setWaitLong(true), 6000);
     return () => window.clearTimeout(id);
-  }, [needsPowerPointGrantHint, progress.stage, progress.name, stopping]);
+  }, [needsPowerPointGrantHint, progress.stage, progress.deckId, stopping]);
 
   const stages = STAGES.filter((s) => {
     if (!usesUpload && s.stage === 'uploading') return false;

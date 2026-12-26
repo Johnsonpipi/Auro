@@ -2,6 +2,9 @@
 // Guest data is untrusted input: these types say what the guest sends, and the handler still
 // checks each field before using it.
 
+import type { CanvasSyncCommand } from '../../../electron/studio-canvas-sync';
+import type { StudioPointBoxMetrics, StudioChartRef } from '../../../electron/types';
+
 export interface LiveIssue {
   why: string;
   text: string;
@@ -12,6 +15,13 @@ export interface CanvasRect {
   top: number;
   width: number;
   height: number;
+}
+
+export interface PointGeometry {
+  anchorId: number;
+  clickX: number;
+  clickY: number;
+  rect: CanvasRect;
 }
 
 // A rail edit made inside the canvas, as deck-stage's dc-op describes it.
@@ -55,6 +65,7 @@ export type GuestMessage =
       issues?: LiveIssue[];
       rect?: CanvasRect;
     }
+  | { type: 'block-geometry'; rect: CanvasRect }
   | { type: 'selection-cleared' }
   | { type: 'section-edited'; slideIndex: number; sectionHtml: string; reason?: string; issues?: LiveIssue[] }
   | { type: 'section-replaced'; index: number; issues?: LiveIssue[] }
@@ -73,19 +84,39 @@ export type GuestMessage =
   | { type: 'undo-slide'; slideIndex: number }
   | { type: 'redo-slide'; slideIndex: number }
   | { type: 'present-exit' }
-  | { type: 'present-blackout' };
+  | { type: 'present-blackout' }
+  | ({
+      type: 'point-pick';
+      slideIndex: number;
+      slideId?: string;
+      elementPath: number[];
+      parentPath?: number[];
+      parentRole?: string;
+      tagName?: string;
+      domPath?: string;
+      inlineStyle?: string;
+      role: string;
+      text: string;
+      slotId?: string;
+      outerHtmlSnippet?: string;
+      boxMetrics?: StudioPointBoxMetrics;
+    } & PointGeometry & Partial<StudioChartRef>)
+  | { type: 'chart-hint' }
+  | ({ type: 'point-geometry' } & PointGeometry)
+  | { type: 'point-clear' }
+  | { type: 'open-search' }
+  | { type: 'point-escape' };
 
 export type CanvasCommand =
-  | { __studioCmd: 'set-mode'; mode: 'edit' | 'preview' | 'present' }
-  | { __studioCmd: 'goto'; index: number }
+  | CanvasSyncCommand
+  | { __studioCmd: 'expand-point-target'; anchorId: number }
+  | { __studioCmd: 'clear-point-target' }
   | { __studioCmd: 'step'; delta: number }
   | { __studioCmd: 'clear-selection' }
   | { __studioCmd: 'open-local-file'; slotId: string }
   | { __studioCmd: 'enter-reframe'; slotId: string }
   | { __studioCmd: 'toggle-slot-video'; slotId: string }
   | { __studioCmd: 'pause-all-videos'; reset?: boolean }
-  | { __studioCmd: 'replace-section'; index: number; sectionHtml: string }
-  | { __studioCmd: 'sync-sections'; sections: string[] }
   | { __studioCmd: 'adjust-font-size'; deltaPx: number }
   | { __studioCmd: 'delete-selected' };
 
@@ -93,6 +124,7 @@ const GUEST_TYPES = new Set<GuestMessage['type']>([
   'ready',
   'slidechange',
   'block-selected',
+  'block-geometry',
   'selection-cleared',
   'section-edited',
   'section-replaced',
@@ -104,6 +136,12 @@ const GUEST_TYPES = new Set<GuestMessage['type']>([
   'redo-slide',
   'present-exit',
   'present-blackout',
+  'point-pick',
+  'chart-hint',
+  'point-geometry',
+  'point-clear',
+  'point-escape',
+  'open-search',
 ]);
 
 function isFiniteInt(value: unknown): value is number {
@@ -136,6 +174,11 @@ export function readGuestMessage(data: unknown): GuestMessage | null {
       if (d.media !== undefined && d.media !== 'image' && d.media !== 'video') return null;
       if (d.fit !== undefined && d.fit !== 'contain' && d.fit !== 'cover') return null;
       return data as GuestMessage;
+    }
+    case 'block-geometry': {
+      const rect = d.rect as Partial<CanvasRect> | undefined;
+      if (!rect || ![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)) return null;
+      return { type: 'block-geometry', rect: sanitizeRect(rect) };
     }
     case 'selection-cleared':
       return { type: 'selection-cleared' };
@@ -199,6 +242,67 @@ export function readGuestMessage(data: unknown): GuestMessage | null {
       return { type: 'present-exit' };
     case 'present-blackout':
       return { type: 'present-blackout' };
+    case 'chart-hint':
+      return { type: 'chart-hint' };
+    case 'point-geometry':
+    case 'point-pick': {
+      if (!isFiniteInt(d.anchorId) || d.anchorId < 1 || !Number.isFinite(d.clickX) || !Number.isFinite(d.clickY)) {
+        return null;
+      }
+      const geometry: PointGeometry = {
+        anchorId: d.anchorId,
+        clickX: Math.round(Number(d.clickX)),
+        clickY: Math.round(Number(d.clickY)),
+        rect: sanitizeRect(d.rect),
+      };
+      if (d.type === 'point-geometry') return { type: 'point-geometry', ...geometry };
+      if (
+        !isFiniteInt(d.slideIndex) ||
+        d.slideIndex < 0 ||
+        (d.slideId !== undefined && (typeof d.slideId !== 'string' || !d.slideId.trim())) ||
+        !Array.isArray(d.elementPath) ||
+        d.elementPath.length === 0 ||
+        !d.elementPath.every((n) => isFiniteInt(n) && n >= 0)
+      ) {
+        return null;
+      }
+      const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z][\w-]{0,47}$/.test(id);
+      let chart: StudioChartRef | undefined;
+      if ([d.blockId, d.partId, d.compositionRevision, d.compositionKey].some(v => v !== undefined)) {
+        if (!validId(d.blockId) || (d.partId !== undefined && !validId(d.partId)) ||
+            !isFiniteInt(d.compositionRevision) || d.compositionRevision < 1 ||
+            typeof d.compositionKey !== 'string' || !/^[a-f0-9]{24}$/.test(d.compositionKey)) return null;
+        chart = { blockId: d.blockId, partId: d.partId, compositionRevision: d.compositionRevision, compositionKey: d.compositionKey };
+      }
+      const parentPath =
+        Array.isArray(d.parentPath) && d.parentPath.every((n) => isFiniteInt(n) && n >= 0) && d.parentPath.length > 0
+          ? (d.parentPath as number[])
+          : undefined;
+      return {
+        type: 'point-pick',
+        ...geometry,
+        ...chart,
+        slideIndex: d.slideIndex,
+        slideId: d.slideId,
+        elementPath: d.elementPath as number[],
+        ...(parentPath ? { parentPath } : {}),
+        ...(typeof d.parentRole === 'string' && d.parentRole.trim() ? { parentRole: d.parentRole } : {}),
+        ...(typeof d.tagName === 'string' ? { tagName: d.tagName } : {}),
+        ...(typeof d.domPath === 'string' && d.domPath.trim() ? { domPath: d.domPath } : {}),
+        ...(typeof d.inlineStyle === 'string' && d.inlineStyle.trim() ? { inlineStyle: d.inlineStyle } : {}),
+        role: typeof d.role === 'string' && d.role.trim() ? d.role : '页面元素',
+        text: typeof d.text === 'string' ? d.text : '',
+        ...(typeof d.slotId === 'string' && d.slotId.trim() ? { slotId: d.slotId } : {}),
+        ...(typeof d.outerHtmlSnippet === 'string' ? { outerHtmlSnippet: d.outerHtmlSnippet } : {}),
+        ...(d.boxMetrics && typeof d.boxMetrics === 'object' ? { boxMetrics: d.boxMetrics as StudioPointBoxMetrics } : {}),
+      };
+    }
+    case 'point-clear':
+      return { type: 'point-clear' };
+    case 'open-search':
+      return { type: 'open-search' };
+    case 'point-escape':
+      return { type: 'point-escape' };
     default:
       return null;
   }

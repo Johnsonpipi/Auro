@@ -4,6 +4,7 @@ import { existsSync } from 'fs';
 import { readFile, stat } from 'fs/promises';
 import * as path from 'path';
 import { readBriefFile } from './brief-reader';
+import { upsertBriefFile } from './brief-files';
 import { deckTitle, isPdfPath } from './deck-match';
 import {
   DeckScriptWorkspaceDisk,
@@ -755,14 +756,12 @@ export class DeckScriptService extends EventEmitter {
                 if (!deck.brief) {
                   deck.brief = { background: '', notes: '', files: [] };
                 }
-                const existingIdx = deck.brief.files.findIndex((f) => f.name === briefFile.name);
-                if (existingIdx >= 0) deck.brief.files[existingIdx] = briefFile;
-                else deck.brief.files.push(briefFile);
+                const name = upsertBriefFile(deck.brief.files, briefFile);
                 briefChanged = true;
                 displayAttachments.push({
                   id: att.id,
                   kind: 'doc',
-                  name: briefFile.name,
+                  name,
                   ...(att.sizeBytes ? { sizeBytes: att.sizeBytes } : {}),
                 });
               } else {

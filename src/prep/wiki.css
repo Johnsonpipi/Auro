@@ -23,8 +23,6 @@
   --wk-control-border-hover: #c4c4ce;
   --wk-track-bg: #f2f2f5;
   --wk-track-hover: #e9e9ee;
-  --wk-pill-active-bg: #ffffff;
-  --wk-pill-active-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 0 0 1px rgb(0 0 0 / 4%);
   --wk-warn-bg: var(--studio-warning-surface, #fffbeb);
   --wk-warn-border: color-mix(in srgb, var(--studio-warning, #fe9a00) 32%, var(--wk-card-border));
   --wk-warn-fg: var(--studio-warning-foreground, #92400e);
@@ -116,7 +114,6 @@
   --wk-control-border-hover: color-mix(in srgb, var(--contrast-foreground) 24%, var(--contrast-border));
   --wk-track-bg: var(--muted);
   --wk-track-hover: color-mix(in srgb, var(--contrast-foreground) 7%, var(--muted));
-  --wk-pill-active-bg: var(--card);
   --wk-plinth-bg: color-mix(in srgb, var(--muted) 78%, var(--background));
   --wk-plinth-hover: color-mix(in srgb, var(--contrast-foreground) 4.5%, var(--wk-plinth-bg));
   --wk-sheet-front: var(--card);
@@ -175,8 +172,6 @@
   --wk-control-border-hover: rgb(255 255 255 / 22%);
   --wk-track-bg: rgb(255 255 255 / 7%);
   --wk-track-hover: rgb(255 255 255 / 11%);
-  --wk-pill-active-bg: rgb(255 255 255 / 12%);
-  --wk-pill-active-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 30%);
   --wk-warn-bg: var(--studio-warning-surface, rgb(245 158 11 / 12%));
   --wk-warn-border: color-mix(in srgb, var(--studio-warning, #fe9a00) 30%, transparent);
   --wk-warn-fg: var(--studio-warning-foreground, #fcd34d);
@@ -249,7 +244,6 @@
   --wk-control-border-hover: color-mix(in srgb, var(--contrast-foreground) 26%, var(--contrast-border));
   --wk-track-bg: var(--muted);
   --wk-track-hover: color-mix(in srgb, #ffffff 8%, var(--muted));
-  --wk-pill-active-bg: color-mix(in srgb, var(--card) 85%, #ffffff);
   --wk-plinth-bg: color-mix(in srgb, var(--muted) 72%, var(--background));
   --wk-plinth-hover: color-mix(in srgb, #ffffff 5%, var(--wk-plinth-bg));
   --wk-sheet-front: var(--card);
@@ -350,16 +344,6 @@
   mask-image: linear-gradient(to bottom, #000 0%, #000 62%, transparent 100%);
 }
 
-.wk-topbar__title {
-  margin: 0;
-  font-size: 14px;
-  line-height: 20px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  color: var(--wk-ink);
-  white-space: nowrap;
-}
-
 .wk-crumb-btn {
   flex: none;
   white-space: nowrap;
@@ -427,87 +411,7 @@
   flex: none;
 }
 
-/* Segmented Control — 1:1 parity with StudioHub (.studio-hub-mode-seg) */
-.wk-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 30px;
-  padding: 3px;
-  box-sizing: border-box;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--wk-card-border) 68%, transparent);
-  background: var(--wk-track-bg);
-  flex-shrink: 0;
-}
-
-.wk-seg__btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--wk-muted);
-  font: 500 12px/1 var(--font-sans);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
-}
-
-.wk-seg__btn:hover:not(.is-active) {
-  color: var(--wk-ink);
-}
-
-.wk-seg__btn.is-active {
-  background: var(--wk-pill-active-bg);
-  color: var(--wk-ink);
-  font-weight: 600;
-  box-shadow: var(--wk-pill-active-shadow);
-}
-
-.wk-seg__count {
-  font-size: 11px;
-  font-weight: 500;
-  font-family: var(--font-num);
-  font-variant-numeric: tabular-nums;
-  color: var(--wk-muted);
-}
-
-.wk-seg__btn.is-active .wk-seg__count {
-  color: var(--wk-ink-sub);
-}
-
 /* StudioHub-aligned Quiet Topbar Controls */
-.wk-topbar-warn-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid color-mix(in srgb, #f59e0b 32%, var(--wk-card-border));
-  background: color-mix(in srgb, #f59e0b 9%, var(--wk-card-bg));
-  color: #b45309;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
-}
-
-.wiki-theme-scope[data-appearance='dark'] .wk-topbar-warn-btn {
-  color: #fcd34d;
-  background: color-mix(in srgb, #f59e0b 14%, var(--wk-card-bg));
-  border-color: color-mix(in srgb, #f59e0b 36%, transparent);
-}
-
-.wk-topbar-warn-btn:hover {
-  background: color-mix(in srgb, #f59e0b 15%, var(--wk-card-bg));
-}
-
 .wk-topbar .wk-topbar-create-btn {
   height: 28px;
   padding: 0 11px;
@@ -1180,7 +1084,6 @@
   .wk-space-new-card,
   .wk-space-new-card__stage,
   .wk-space-card__chat-btn,
-  .wk-space-card__more,
   .wk-prop-card,
   .wk-prop-card__thumb,
   .wk-prop-card__sheet,
@@ -1673,14 +1576,6 @@
   max-width: 55%;
 }
 
-.wk-seg__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--studio-warning, #d97706);
-  flex: none;
-}
-
 .wk-archive-toggle {
   display: inline-flex;
   align-items: center;
@@ -1710,6 +1605,7 @@
 
 /* Inline Project-Context PPT Composer */
 .wk-composer {
+  position: relative;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--wk-card-border);
@@ -2236,34 +2132,6 @@
   white-space: nowrap;
 }
 
-.wk-prop-card__more {
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--wk-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex: none;
-  opacity: 0.56;
-  transition: opacity 130ms ease, background 130ms ease, color 130ms ease;
-}
-
-.wk-prop-card:hover .wk-prop-card__more,
-.wk-prop-card.is-menu-open .wk-prop-card__more,
-.wk-prop-card__more:focus-visible {
-  opacity: 1;
-}
-
-.wk-prop-card__more:hover {
-  background: var(--wk-hover);
-  color: var(--wk-ink);
-}
-
 .wk-prop-card__meta {
   display: flex;
   align-items: center;
@@ -2304,20 +2172,6 @@
 
 
 /* ── Merged Home + Projects Overview Additions ── */
-.wk-seg--overview {
-  margin-left: 12px;
-}
-
-.wk-seg--compact {
-  padding: 2px;
-}
-
-.wk-seg--compact .wk-seg__btn {
-  height: 24px;
-  padding: 0 9px;
-  font-size: 12px;
-}
-
 .wk-scroll.is-drag {
   outline: 2px dashed color-mix(in srgb, var(--primary) 45%, transparent);
   outline-offset: -10px;
@@ -2585,82 +2439,6 @@
 .wk-proj-filter {
   min-width: 118px;
   max-width: 180px;
-}
-
-.wk-search {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  width: 196px;
-  height: 30px;
-  padding: 0 8px 0 10px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--wk-card-border) 68%, transparent);
-  background: var(--wk-track-bg);
-  color: var(--wk-muted);
-  box-sizing: border-box;
-  transition: background 140ms ease, border-color 140ms ease, box-shadow 160ms ease;
-}
-
-.wk-search:hover {
-  background: var(--wk-track-hover);
-  border-color: var(--wk-card-border);
-}
-
-.wk-search:focus-within {
-  background: var(--wk-card-solid);
-  border-color: color-mix(in srgb, var(--ring) 55%, var(--wk-control-border-hover));
-  box-shadow:
-    0 2px 10px -2px rgb(0 0 0 / 6%),
-    0 0 0 1px color-mix(in srgb, var(--ring) 28%, transparent);
-}
-
-.wk-search__icon {
-  flex: none;
-  color: var(--wk-muted);
-  pointer-events: none;
-}
-
-.wk-search__input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--wk-ink);
-  font: 400 12px/1 var(--font-sans);
-  outline: none;
-  box-shadow: none;
-}
-
-.wk-search__input::placeholder {
-  color: var(--wk-muted);
-}
-
-.wk-search__input:focus,
-.wk-search__input:focus-visible {
-  outline: none;
-  box-shadow: none;
-}
-
-.wk-search__clear {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--wk-muted);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-}
-
-.wk-search__clear:hover {
-  background: var(--wk-hover);
-  color: var(--wk-ink);
 }
 
 /* Clickable Project Pill on Proposal Cards & Open Rows */
@@ -3442,6 +3220,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
 }
 
 .wk-topbar__badge {
@@ -3458,12 +3237,12 @@
 }
 
 .wk-scroll--overview {
-  padding: 64px 20px 56px;
+  padding: var(--overview-gallery-padding);
 }
 
 .wk-col--overview {
   max-width: none;
-  gap: 20px;
+  gap: var(--overview-gap);
 }
 
 .wk-onboard-hero {
@@ -3795,32 +3574,6 @@
 }
 
 /* Unified Proposals Gallery Toolbar & Wide Grid */
-.wk-overview-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.wk-overview-bar__left,
-.wk-overview-bar__right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.wk-search__kbd {
-  flex-shrink: 0;
-  pointer-events: none;
-  font: 500 11px/1 var(--font-mono);
-  color: var(--wk-muted);
-  padding: 0 3px;
-  background: transparent;
-  border: 0;
-}
-
 .wk-prop-grid--overview {
   grid-template-columns: repeat(auto-fill, minmax(264px, 1fr));
   gap: 16px;
@@ -3836,18 +3589,6 @@
    New Project Spaces Center (Level 1) + Knowledge Workspace & Context Chat (Level 2)
    Fully aligned with Auro global tokens (--wk-*, --primary, light/dark + 6 themes)
    ========================================================================== */
-
-.wk-overview-bar--top {
-  margin-bottom: 4px;
-}
-
-.wk-seg__count--accent {
-  background: color-mix(in srgb, var(--primary) 13%, transparent);
-  color: var(--primary);
-  padding: 0 6px;
-  border-radius: 999px;
-  font-weight: 600;
-}
 
 .wk-drag-hint-bar {
   padding: 8px 12px;
@@ -4077,8 +3818,7 @@
   margin-right: -4px;
 }
 
-.wk-space-card__chat-btn,
-.wk-space-card__more {
+.wk-space-card__chat-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4089,20 +3829,12 @@
   color: var(--wk-muted);
   cursor: pointer;
   transition: opacity 130ms ease, background 120ms ease, color 120ms ease;
-}
-
-.wk-space-card__chat-btn {
   gap: 4px;
   padding: 0 7px;
   font: 500 12px/1 var(--font-sans);
   white-space: nowrap;
   opacity: 0;
   pointer-events: none;
-}
-
-.wk-space-card__more {
-  width: 24px;
-  opacity: 0.56;
 }
 
 .wk-space-card:hover .wk-space-card__chat-btn,
@@ -4112,22 +3844,14 @@
   pointer-events: auto;
 }
 
-.wk-space-card:hover .wk-space-card__more,
-.wk-space-card.is-menu-open .wk-space-card__more,
-.wk-space-card:focus-within .wk-space-card__more {
-  opacity: 1;
-}
-
 @media (hover: none) {
-  .wk-space-card__chat-btn,
-  .wk-space-card__more {
+  .wk-space-card__chat-btn {
     opacity: 1;
     pointer-events: auto;
   }
 }
 
-.wk-space-card__chat-btn:hover,
-.wk-space-card__more:hover {
+.wk-space-card__chat-btn:hover {
   background: var(--wk-hover);
   color: var(--wk-ink);
 }
@@ -6924,47 +6648,6 @@
 }
 
 /* ── Project-Specific Chat Extensions (Stream, Bubbles, Runtime Feed & Composer live in chat-shared.css) ── */
-.wk-chat-key-warn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--wk-divider);
-  background: var(--wk-track-bg);
-  color: var(--wk-ink-sub);
-  font-size: 12px;
-  line-height: 1.45;
-  min-width: 0;
-}
-
-.wk-chat-key-warn svg {
-  flex: none;
-  color: var(--wk-warn-fg);
-}
-
-.wk-chat-key-warn span {
-  min-width: 0;
-}
-
-.wk-chat-key-warn button {
-  margin-left: auto;
-  border: 0;
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--wk-ink);
-  font: 500 12px/1 var(--font-sans);
-  cursor: pointer;
-  white-space: nowrap;
-  flex: none;
-  transition: background 120ms ease;
-}
-
-.wk-chat-key-warn button:hover {
-  background: var(--wk-hover);
-}
-
 /* Inline "入库" pill inside neutral .studio-user-att-chip */
 .wk-chat-att-import {
   display: inline-flex;
@@ -8048,39 +7731,6 @@
   margin: -10px auto 0;
 }
 
-.wk-ed-key-hint {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
-  border-radius: 11px;
-  border: 1px solid var(--wk-divider);
-  background: var(--wk-track-bg);
-  color: var(--wk-ink-sub);
-  font-size: 12px;
-}
-
-.wk-ed-key-hint > svg {
-  flex: none;
-  color: var(--wk-warn-fg);
-}
-
-.wk-ed-key-hint > button {
-  margin-left: auto;
-  border: 0;
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--wk-ink);
-  font: 500 12px/1 var(--font-sans);
-  cursor: pointer;
-  transition: background 120ms ease;
-}
-
-.wk-ed-key-hint > button:hover {
-  background: var(--wk-hover);
-}
-
 .wk-ed-running-hint {
   display: flex;
   align-items: center;
@@ -8538,6 +8188,7 @@
 /* ── Right Quiet Project Memory Index Rail (288px) ──────────────────────── */
 
 .wk-ed-rail {
+  position: relative;
   width: 288px;
   flex: none;
   min-height: 0;
@@ -9669,44 +9320,6 @@ body:has(.app--win:not(.app--fullscreen)) .wk-ed-sheet-backdrop {
 
 /* ── Grid / List View Switcher & Editorial Flat List View ───────────────── */
 
-.wk-view-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 30px;
-  padding: 3px;
-  box-sizing: border-box;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--wk-card-border) 68%, transparent);
-  background: var(--wk-track-bg);
-  flex-shrink: 0;
-}
-
-.wk-view-toggle__btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--wk-muted);
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
-}
-
-.wk-view-toggle__btn:hover:not(.is-active) {
-  color: var(--wk-ink);
-}
-
-.wk-view-toggle__btn.is-active {
-  background: var(--wk-pill-active-bg);
-  color: var(--wk-ink);
-  box-shadow: var(--wk-pill-active-shadow);
-}
-
 /* Tab 1: Project Spaces List View */
 .wk-spaces-grid.is-list {
   display: flex;
@@ -9892,11 +9505,6 @@ body:has(.app--win:not(.app--fullscreen)) .wk-ed-sheet-backdrop {
   gap: 8px;
   flex: none;
   margin-left: auto;
-}
-
-.wk-prop-card.is-list .wk-prop-card__more {
-  width: 26px;
-  height: 26px;
 }
 
 /* Inbox List Row: single unified ProposalCard row with trailing inline triage controls + far-right more menu */

@@ -56,6 +56,7 @@ export interface DeckSlide extends SlideSource {
 
 export interface BriefFile {
   name: string;
+  sourceId?: string; // Stable across edits, without saving the user's local path.
   chars: number;
   text: string;
 }
@@ -226,7 +227,8 @@ export type PrepStage = 'reading' | 'exporting' | 'uploading' | 'generating';
 
 export interface PrepProgress {
   scope: 'deck' | 'slide'; // a whole-deck run gets its own page; a single slide regenerates in place
-  name: string; // the presentation being prepared
+  deckId: string | null; // null only while PowerPoint resolves a presentation without a saved path
+  name: string; // display only, different decks can have the same name
   stage: PrepStage;
   done: number; // slides finished, while generating
   total: number;
@@ -799,7 +801,28 @@ export interface StudioOutline {
   slides: StudioOutlineSlide[];
 }
 
-export interface StudioRefTarget {
+export interface StudioPointBoxMetrics {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  parentWidth: number;
+  parentHeight: number;
+  display?: string;
+  gridColumns?: string;
+  fontSize?: number;
+  color?: string;
+  backgroundColor?: string;
+}
+
+export interface StudioChartRef {
+  blockId: string;
+  partId?: string;
+  compositionRevision: number;
+  compositionKey: string;
+}
+
+export interface StudioRefTarget extends Partial<StudioChartRef> {
   slideIndex: number; // 0-based
   slideId: string;
   label: string; // e.g. "P04 · 模块小标题 · 数据孤岛"
@@ -808,8 +831,10 @@ export interface StudioRefTarget {
   slotId?: string;
   tagName?: string;
   domPath?: string;
+  elementPath?: number[];
   inlineStyle?: string;
   outerHtmlSnippet?: string;
+  boxMetrics?: StudioPointBoxMetrics;
 }
 
 export type StudioAgentEngine = 'builtin' | 'claude-cli' | 'codex-cli' | 'antigravity-cli';
@@ -1000,6 +1025,8 @@ export interface StudioAnswerAskPayload {
 
 export interface StudioSendChatParams {
   prompt: string;
+  /** Required for canvas point edits, including retries after a project switch. */
+  expectedProjectId?: string;
   refTarget?: StudioRefTarget;
   attachments?: StudioHubAttachment[];
   messageAttachments?: StudioMessageAttachment[];
@@ -1028,6 +1055,8 @@ export interface StudioFocusSlidePayload {
 export type SlideRevisionSource = 'manual' | 'ai' | 'agent' | 'restore';
 
 export interface SlideRevision {
+  composition?: StudioComposition;
+  chartMeta?: Pick<StudioSlide, 'title' | 'conclusion' | 'chapter' | 'budgetSec' | 'skip' | 'cardsStale' | 'cardsHtmlHash' | 'outlineSpecHash'>;
   revId: string;
   createdAt: string;
   reason: string;
@@ -1139,7 +1168,18 @@ export interface StudioGenerateScriptsResult {
   partial?: boolean;
 }
 
+export interface StudioComposition {
+  spec: import('./studio-charts/model').ChartSpec;
+  rendererVersion: string;
+  revision: number;
+  themeKey: string;
+  bodyKey: string;
+  blockKeys: Record<string, string>;
+  specKey: string;
+}
+
 export interface StudioSlide {
+  composition?: StudioComposition;
   id: string;
   layoutId: string;
   chapter: string;
@@ -1294,7 +1334,7 @@ export interface StudioProgress {
 }
 
 // A revision as the renderer lists it: the snapshot HTML stays in the main process until restored.
-export type SlideRevisionMeta = Omit<SlideRevision, 'sectionHtml' | 'cards'>;
+export type SlideRevisionMeta = Omit<SlideRevision, 'sectionHtml' | 'cards' | 'composition' | 'chartMeta' | 'slotSidecar'>;
 
 export interface StudioTurnUndoMeta {
   changedSlides: number;
@@ -1370,7 +1410,12 @@ export interface DeckFocusSlidePayload {
 
 // What the renderer receives of a project: no revision snapshots and no reference-file text,
 // which can be megabytes and are only needed by the main process.
-export interface StudioProjectView extends Omit<StudioProject, 'revisions' | 'scriptRevisions' | 'brief' | 'sessions'> {
+export type StudioSlideView = Omit<StudioSlide, 'composition'> & {
+  componentInfo?: { status: 'ready' | 'stale'; sourceChanged?: boolean; revision: number; blocks: { id: string; kind: string }[] };
+};
+
+export interface StudioProjectView extends Omit<StudioProject, 'slides' | 'revisions' | 'scriptRevisions' | 'brief' | 'sessions'> {
+  slides: StudioSlideView[];
   brief: { background: string; notes: string; files: { name: string; chars: number }[] };
   revisions: Record<string, SlideRevisionMeta[]>;
   scriptRevisions?: Record<string, SlideScriptRevisionMeta[]>;
@@ -1529,6 +1574,11 @@ export interface WikiChatCitation {
   qaId?: string;
   conflictId?: string;
   snippet?: string;
+}
+
+export interface WikiSearchHit {
+  wikiId: string;
+  citation: WikiChatCitation;
 }
 
 export interface WikiRetrievalHit {

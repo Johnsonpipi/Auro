@@ -1,0 +1,182 @@
+/* Shared across the creation, project, meeting and template workspaces. */
+.studio-theme-scope {
+  --overview-gallery-padding: calc(var(--app-topbar-height) + 12px) 20px 56px;
+  --overview-gap: 22px;
+  --overview-search-width: 212px;
+  --overview-muted: color-mix(in srgb, var(--contrast-muted-foreground) 86%, var(--contrast-foreground));
+  --overview-active: var(--card);
+  --overview-hover: color-mix(in srgb, var(--contrast-foreground) 6%, var(--muted));
+}
+
+.studio-theme-scope[data-appearance='dark'] {
+  --overview-active: color-mix(in srgb, var(--card) 87%, white);
+}
+
+.overview-toolbar,
+.overview-toolbar__group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.overview-toolbar {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.overview-toolbar__group--end {
+  margin-left: auto;
+}
+
+.overview-segments,
+.overview-search {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--app-card-btn-height);
+  border: 1px solid color-mix(in srgb, var(--contrast-border) 68%, transparent);
+  border-radius: 8px;
+  background: var(--muted);
+  color: var(--overview-muted);
+}
+
+.overview-segments {
+  flex: none;
+  padding: 3px;
+  gap: 2px;
+}
+
+.overview-segments button,
+.overview-search button,
+.overview-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--overview-muted);
+  background: transparent;
+  cursor: pointer;
+}
+
+.overview-segments button {
+  height: 100%;
+  gap: 5px;
+  padding: 0 11px;
+  font: 500 var(--type-xs)/1 var(--font-sans);
+  white-space: nowrap;
+}
+
+.overview-segments button:where(:hover:not(:disabled)),
+.overview-search button:hover,
+.overview-more:hover {
+  color: var(--contrast-foreground);
+  background: var(--overview-hover);
+}
+
+.overview-segments button:is([aria-selected='true'], [aria-pressed='true'], [aria-current]) {
+  color: var(--contrast-foreground);
+  background: var(--overview-active);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 0 0 1px rgb(0 0 0 / 4%);
+}
+
+.overview-segments button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.overview-segments button:focus-visible,
+.overview-more:focus-visible,
+.overview-search button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.overview-segments__count {
+  font: 500 var(--type-micro)/1 var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-view button {
+  width: 24px;
+  padding: 0;
+}
+
+.overview-search {
+  gap: 6px;
+  width: var(--overview-search-width);
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 8px 0 10px;
+}
+
+.overview-search:hover {
+  background: var(--overview-hover);
+  border-color: var(--contrast-border);
+}
+
+.overview-search:focus-within {
+  background: var(--card);
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 22%, transparent);
+}
+
+.overview-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--contrast-foreground);
+  font: 400 var(--type-xs)/1 var(--font-sans);
+}
+
+.overview-search input,
+.overview-search input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.overview-search input::placeholder {
+  color: var(--overview-muted);
+}
+
+.overview-search button,
+.overview-search kbd {
+  width: 18px;
+  text-align: center;
+}
+
+.overview-search button {
+  height: 18px;
+}
+
+.overview-search kbd {
+  border: 0;
+  background: transparent;
+  font: 500 var(--type-micro)/1 var(--font-mono);
+}
+
+.overview-more {
+  width: 24px;
+  height: 24px;
+}
+
+.is-list .overview-more {
+  width: 26px;
+  height: 26px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .overview-segments button,
+  .overview-search,
+  .overview-search button,
+  .overview-more {
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  }
+}

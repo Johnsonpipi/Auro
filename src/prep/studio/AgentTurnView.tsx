@@ -26,12 +26,13 @@ import {
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { StudioAgentStep, StudioChatMessage, StudioTurnUndoMeta } from '../../../electron/types';
 import { hasBlockingOverlayOpen } from '../../shared/overlayGuard';
+import { TokenUsageBar } from '../shared/FlowNumber';
 import {
   deriveActiveRunHeadline,
   formatDuration,
   formatDurationSpaced,
   formatShortClockTime,
-  formatTokens,
+  formatTokenUsage,
   partitionAssistantTurn,
   summarizeTurnActions,
   toolPhrase,
@@ -1123,24 +1124,7 @@ export const AgentTurnView = memo(function AgentTurnView({
     [message.finishedAt, message.startedAt, message.createdAt],
   );
 
-  const usageMeta = useMemo(() => {
-    if (!message.usage || message.usage.totalTokens <= 0) return null;
-    const { inputTokens, outputTokens, totalTokens } = message.usage;
-    const cached = message.usage.cachedInputTokens ?? 0;
-    const hitPct =
-      cached > 0 && inputTokens > 0
-        ? Math.min(100, Math.round((cached / inputTokens) * 100))
-        : 0;
-    const label =
-      hitPct > 0
-        ? `${formatTokens(totalTokens)} · 缓存 ${hitPct}%`
-        : formatTokens(totalTokens);
-    const tooltip =
-      hitPct > 0
-        ? `输入 ${formatTokens(inputTokens)} · 输出 ${formatTokens(outputTokens)} · 缓存命中 ${formatTokens(cached)} (${hitPct}%)`
-        : `输入 ${formatTokens(inputTokens)} · 输出 ${formatTokens(outputTokens)} · 共 ${formatTokens(totalTokens)} tokens`;
-    return { label, tooltip };
-  }, [message.usage]);
+  const usageText = formatTokenUsage(message.usage);
 
   // Zero-box Boot State: single borderless shimmer line before any token/tool/todo arrives
   if (
@@ -1229,7 +1213,7 @@ export const AgentTurnView = memo(function AgentTurnView({
             <span className="studio-rt__spacer" />
 
             {!live && wallClockLabel && (
-              <span className="studio-rt__clock" title={usageMeta?.tooltip}>
+              <span className="studio-rt__clock" title={usageText || undefined}>
                 {wallClockLabel}
               </span>
             )}
@@ -1243,11 +1227,7 @@ export const AgentTurnView = memo(function AgentTurnView({
           {/* Level 1: Concise Action Summary Row ("🔨 已读取…、已更新… 和 已执行…") */}
           {isHeadOpen && (
             <div className="studio-rt__body">
-              {!live && usageMeta && (
-                <div className="studio-rt__usage-bar" title={usageMeta.tooltip}>
-                  {usageMeta.tooltip}
-                </div>
-              )}
+              {usageText && <TokenUsageBar usage={usageText} />}
               {hasExpandableDetail && (
                 <button
                   type="button"

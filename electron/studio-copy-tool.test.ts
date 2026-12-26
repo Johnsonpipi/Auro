@@ -1,3 +1,6 @@
+import { renderColumn } from './test-support/chart-render';
+import { planChartEdit } from './studio-charts/edit';
+import { validateComposition } from './studio-charts/snapshot';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import * as os from 'node:os';
@@ -381,6 +384,27 @@ test('audit_deck_copy catches AI clichés & custom user bannedWords, passes clea
   }
   const summary = summarizeTurnActions(finalMsg.steps ?? []);
   assert.match(summary, /3 项质检/);
+});
+
+test('turn summary separates completed edits from blocked and still-running tools', async () => {
+  const { summarizeTurnActions } = await loadAgentTimeline();
+  const edit = (n: number, status: 'done' | 'error' | 'running'): StudioAgentStep => ({
+    id: String(n), kind: 'tool', toolName: 'edit_slide', title: '页面微调', status, slideIndex: n - 1,
+  });
+  const summary = summarizeTurnActions([
+    edit(1, 'error'), edit(2, 'done'), edit(3, 'error'),
+    { id: 'qa', kind: 'tool', toolName: 'check_deck_layout', title: '质检', status: 'done' },
+  ]);
+  assert.match(summary, /已更新 1 处/);
+  assert.match(summary, /已执行 1 项质检/);
+  assert.match(summary, /2 项操作未成功/);
+  const pending = summarizeTurnActions([edit(1, 'error'), edit(2, 'running')]);
+  assert.doesNotMatch(pending, /已更新|已完成/);
+  assert.match(pending, /1 项操作进行中/);
+  assert.match(summarizeTurnActions([{
+    kind: 'tool', id: 'batch', toolName: 'generate_slides_batch', title: '批量生成',
+    status: 'error', progressDone: 2, progressTotal: 3,
+  }]), /已生成 2 页幻灯片（部分失败）/);
 });
 
 test('edit_slide passive guardrail: omits copyAudit on clean copy & Level-B only, surfaces on Level-A/bannedWord, never loops on 2nd edit', async () => {
@@ -889,4 +913,85 @@ test('Review P2 #3 & #4: audit_deck_copy reports missing scripts honestly and sc
   assert.ok(toolStep && toolStep.kind === 'tool');
   assert.doesNotMatch(toolStep.detail ?? '', /文案检查通过/);
   assert.match(toolStep.detail ?? '', /暂无口播稿/);
+});
+
+
+test('read_slide returns editable row IDs without SVG, and a review turn cannot invoke edit_chart', async () => {
+  const page = require('../scripts/studio-chart-fixture.cjs')();
+  const { sectionHtml, composition } = renderColumn(page);
+  const slide = { ...makeSlide(0, page.title, ''), sectionHtml, composition };
+  const project = makeDeckProject('review-chart', [slide]);
+  const host = makeHost(project);
+  let read: Record<string, unknown> | undefined;
+  let write: Record<string, unknown> | undefined;
+  let turn = 0;
+  await runStudioAgent({
+    host, mode: 'chat', userPrompt: '检查全篇文案', activeSlideIndex: 0,
+    signal: new AbortController().signal, onTurnUpdate: () => {}, disableSessionReuse: true,
+    turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+      if (++turn === 1) return {
+        text: '', thinking: '', toolCalls: [
+          { id: 'summary', name: 'read_slide', args: { slideNumber: 1 } },
+          { id: 'write', name: 'edit_chart', args: { slideNumber: 1, blockId: 'income',
+            operations: [{ op: 'setHighlight', rowId: 'q3' }] } },
+        ],
+      };
+      read = extractToolResult(messages, 'summary')?.output;
+      write = extractToolResult(messages, 'write')?.output;
+      return { text: '检查完毕。', thinking: '', toolCalls: [] };
+    },
+  });
+  assert.ok(read?.ok);
+  assert.match(JSON.stringify(read.composition), /"rowId":"q3"/);
+  assert.doesNotMatch(String(read.sectionHtml), /<svg|data-chart/);
+  assert.match(String(write?.error), /只读检查保护/);
+  assert.equal(slide.composition.spec.layout, 'split-4-8');
+  assert.equal(slide.composition.spec.blocks[1].highlight.mode, 'max');
+});
+
+test('script agent reads intermediate chart data without SVG or plot ticks', async () => {
+  const page = require('../scripts/studio-chart-fixture.cjs')();
+  const slide = { ...makeSlide(0, page.title, ''), ...renderColumn(page) };
+  const host = makeHost(makeDeckProject('script-chart', [slide]));
+  let read: Record<string, unknown> | undefined;
+  await runStudioAgent({
+    host, mode: 'chat', chatChannel: 'script', userPrompt: '核对本页讲稿数据', activeSlideIndex: 0,
+    signal: new AbortController().signal, onTurnUpdate: () => {}, disableSessionReuse: true,
+    turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+      if (!messages.some(m => m.role === 'tool')) return { text: '', thinking: '', toolCalls: [
+        { id: 'script', name: 'read_slide_scripts', args: { slideNumbers: [1], includeSlideText: true } },
+      ] };
+      read = extractToolResult(messages, 'script')?.output;
+      return { text: '已核对。', thinking: '', toolCalls: [] };
+    },
+  });
+  assert.ok(read?.ok);
+  assert.match(JSON.stringify(read), /Q3\s*165万元/);
+  assert.doesNotMatch(JSON.stringify(read), /<svg|data-chart/);
+});
+
+test('manage_slides duplicates a chart with a consistent title, leaving its source editable', async () => {
+  const page = require('../scripts/studio-chart-fixture.cjs')();
+  for (const title of [undefined, '复制的季度回顾']) {
+    const slide = { ...makeSlide(0, page.title, ''), conclusion: page.conclusion,
+      ...renderColumn(page) };
+    const project = makeDeckProject('duplicate-chart', [slide]);
+    let turn = 0;
+    await runStudioAgent({
+      host: makeHost(project), mode: 'chat', userPrompt: '复制第一页', activeSlideIndex: 0,
+      signal: new AbortController().signal, onTurnUpdate: () => {}, disableSessionReuse: true,
+      turnRunner: async (): Promise<AgentTurnResult> => ++turn === 1 ? { text: '', thinking: '', toolCalls: [
+        { id: 'copy', name: 'manage_slides', args: { action: 'duplicate', slideNumber: 1, title } },
+      ] } : { text: '已复制。', thinking: '', toolCalls: [] },
+    });
+    const copy = project.slides[1];
+    assert.equal(copy.title, title ?? page.title);
+    assert.ok(copy.sectionHtml.includes('>' + copy.title + '</h1>'));
+    const change = planChartEdit(copy, { slideId: copy.id, revision: 1, key: validateComposition(copy).key,
+      blockId: 'income', syncLinked: true, operations: [{ op: 'setValue', datasetId: 't1', columnId: 'revenue',
+        rowId: 'q4', value: '192' }] }, '同步更新标题和结论');
+    assert.equal(change.title, title ?? page.title.replace('180', '192'));
+    assert.match(change.conclusion, /192/);
+    assert.equal(slide.title, page.title);
+  }
 });

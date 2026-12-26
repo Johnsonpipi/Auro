@@ -451,7 +451,7 @@ test('StudioService guards brief/project mutations while running, preserves part
   assert.ok(lastMsg.text.includes('已先完成第 1 页视觉框架'), 'partial reply.text must be preserved');
   assert.match(lastMsg.text, /完成 1 \/ 2 页/);
 
-  // 3. resumeOpenedSlideJob settles phase cleanly when engine !== 'antigravity-cli'
+  // 3. openProject restores interrupted slides when engine !== 'antigravity-cli'
   await updateSettings({ studioAgent: { engine: 'builtin' } });
   const staleProj = await svc.createProject('跨引擎挂起测试', 'azure-white');
   staleProj.phase = 'generating';

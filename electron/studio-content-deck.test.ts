@@ -554,3 +554,129 @@ test('generate_slides_batch seeds blueprint sections, streams focusSlide(idx) pa
     assert.equal(getTagAttr(s.sectionHtml, 'section', 'data-studio-generating'), '');
   }
 });
+
+function mixedProject() {
+  const project = createBaseProject('generation-mixed');
+  project.outline = {
+    styleId: 'cobalt-white', brandName: '市场部', projectName: '年度经营', talkSec: 360, qaSec: 0,
+    positioning: '', boundaries: [], audience: '', coreBase: '',
+    slides: Array.from({ length: 6 }, (_, i) => ({
+      id: 'page-' + i, chapter: '经营', budgetSec: 60, layoutId: i === 0 ? 'cover' : 'auto',
+      title: i === 3 ? '收入表现' : '普通正文' + i, conclusion: '本期经营回顾', speakerIntent: '',
+      pointsMarkdown: i === 3 ? '季度,收入（万元）\nQ1,120\nQ2,150\nQ3,165\nQ4,180' : '客户走访',
+      visualBrief: i === 3 ? '柱形图' : '纯文字',
+    })),
+  };
+  return project;
+}
+
+async function runMixed(host: StudioAgentHost, slideNumbers?: number[]) {
+  let count = 0;
+  let result: Record<string, unknown> | undefined;
+  await runStudioAgent({
+    host, mode: 'build-deck', userPrompt: '按照大纲生成幻灯片', signal: new AbortController().signal,
+    batchWarmupStaggerMs: 0, onTurnUpdate: () => {}, disableSessionReuse: true,
+    turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+      if (count++ === 0) return { text: '', thinking: '', toolCalls: [
+        { id: 'build', name: 'generate_slides_batch', args: { slideNumbers } },
+      ] };
+      if (count === 2) {
+        for (const m of messages) if (m.role === 'tool') {
+          const entry = m.results.find(r => r.callId === 'build');
+          if (entry) result = entry.output;
+        }
+        return { text: '', thinking: '', toolCalls: [{ id: 'check', name: 'check_deck_layout', args: {} }] };
+      }
+      return { text: '生成结束。', thinking: '', toolCalls: [] };
+    },
+  });
+  return result!;
+}
+
+test('mixed micro-batches split at component pages, partial results stay in order, usage includes each call', async t => {
+  t.mock.method(require('./settings'), 'studioBatchConcurrency', () => 1);
+  const project = mixedProject();
+  const seen: string[] = [];
+  const order: number[] = [];
+  const { host } = createMockHost(project, { onSingleSync: i => order.push(i) });
+  const html = (idx: number) => ({ sectionHtml: '<section><p>普通内容' + idx + '</p></section>' });
+  const usage = { inputTokens: 11, outputTokens: 7, totalTokens: 18 };
+  host.generateSlidesBatchFromSpecs = async ({ items, onUsage }) => {
+    onUsage!(usage);
+    seen.push('multi ' + items.map(it => it.slideIndex).join(','));
+    return new Map(items.filter(it => it.slideIndex !== 1).map(it => [it.slideIndex, html(it.slideIndex)]));
+  };
+  host.generateSingleSlideFromSpec = async ({ route, slideSpec, slideIndex, outline, onUsage }) => {
+    seen.push((route?.kind ?? 'single') + ' ' + slideIndex);
+    onUsage!(usage);
+    if (route?.kind !== 'column') return html(slideIndex);
+    const { generateColumnPage } = await import('./studio-charts/generate');
+    const { renderColumn } = await import('./test-support/chart-render');
+    const page = await generateColumnPage(route, outline, slideIndex, slideSpec, async () => ({
+      title: '收入对比', headline: '年末最高', highlight: 'max',
+    }));
+    return renderColumn(page);
+  };
+  const result = await runMixed(host);
+  assert.deepEqual(seen, ['single 0', 'multi 1,2', 'single 1', 'column 3', 'multi 4,5']);
+  assert.deepEqual(order, [0, 1, 2, 3, 4, 5]);
+  assert.equal(result.generatedCount, 6);
+  assert.equal((result.subcallUsage as typeof usage).totalTokens, 90);
+  const { loadStudioProject } = await import('./studio-store');
+  const saved = (await loadStudioProject(project.id))!;
+  assert.deepEqual(saved.slides.map(s => !!s.composition), [false, false, false, true, false, false]);
+  const { validateComposition } = await import('./studio-charts/snapshot');
+  const { data } = validateComposition(saved.slides[3]);
+  assert.ok('metricValue' in data);
+  assert.equal(data.metricValue, '+50%');
+  const before = structuredClone(project.slides);
+  host.generateSingleSlideFromSpec = async ({ route }) => {
+    assert.equal(route?.kind, 'column');
+    assert.equal(project.slides[3].composition, undefined);
+    throw new Error('模型不可用');
+  };
+  const failed = await runMixed(host, [4]);
+  assert.equal(failed.generatedCount, 0);
+  assert.deepEqual(project.slides[3].composition, before[3].composition);
+  assert.equal(project.slides[3].sectionHtml, before[3].sectionHtml);
+  assert.equal(project.slides[3].error, '模型不可用');
+  assert.deepEqual(project.slides[4], before[4]);
+});
+
+test('generation commits by stable slide id even if outline and deck are both reordered mid-call', async () => {
+  const project = mixedProject();
+  project.id = 'stable-order';
+  project.outline!.slides = project.outline!.slides.slice(0, 2);
+  const { host } = createMockHost(project);
+  host.generateSingleSlideFromSpec = async ({ slideSpec, slideIndex }) => {
+    if (slideIndex === 0) {
+      project.slides.reverse();
+      project.outline!.slides.reverse();
+    }
+    return { sectionHtml: '<section><p>正文 ' + slideSpec.id + '</p></section>' };
+  };
+  await runMixed(host);
+  assert.deepEqual(project.slides.map(s => s.id), ['page-1', 'page-0']);
+  for (const s of project.slides) assert.ok(s.sectionHtml.includes('正文 ' + s.id));
+});
+
+test('an in-flight component result is discarded when the project changes even if slide ids are reused', async () => {
+  const project = mixedProject();
+  project.id = 'original-deck';
+  project.outline!.slides = [project.outline!.slides[3]];
+  const other = structuredClone(project);
+  other.id = 'next-deck';
+  other.slides = [{ ...other.outline!.slides[0], status: 'done', sectionHtml: '<section>另一个项目的原文</section>' }];
+  const saved = structuredClone(other.slides);
+  const commits: number[] = [];
+  const { host } = createMockHost(project, { onSingleSync: i => commits.push(i) });
+  host.generateSingleSlideFromSpec = async ({ route }) => {
+    assert.equal(route?.kind, 'column');
+    Object.defineProperty(host, 'project', { value: other });
+    return { sectionHtml: '<section>已过期的结果</section>' };
+  };
+  const result = await runMixed(host);
+  assert.equal(result.ok, false);
+  assert.deepEqual(other.slides, saved);
+  assert.deepEqual(commits, []);
+});

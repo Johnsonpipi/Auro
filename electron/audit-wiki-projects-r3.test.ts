@@ -427,13 +427,14 @@ test('P2-29 & P2-30: WikiPage & ProjectEditorialSheet wrap core sub-panels in Er
   assert.match(wikiSrc, /<ErrorBoundary\s+label="项目精读面板"/);
   assert.match(sheetSrc, /<ErrorBoundary\s+label="精读内容区"/);
 
-  // P2-30: Global window dragend / drop / blur fallback reset listeners
-  assert.match(
-    wikiSrc,
-    /window\.addEventListener\('dragend',\s*resetOverviewDrag,\s*true\);\s*window\.addEventListener\('drop',\s*resetOverviewDrag,\s*true\);\s*window\.addEventListener\('blur',\s*resetOverviewDrag\);/,
-  );
-  assert.match(
-    sheetSrc,
-    /window\.addEventListener\('dragend',\s*resetDrag,\s*true\);\s*window\.addEventListener\('drop',\s*resetDrag,\s*true\);\s*window\.addEventListener\('blur',\s*resetDrag\);/,
-  );
+  // P2-30: Both targets use the shared window fallback and remove its listeners.
+  const dropSrc = await readSrc('src/prep/shared/useFileDrop.ts');
+  assert.match(wikiSrc, /useFileDrop\(\{\s*target: 'deck'/);
+  assert.match(wikiSrc, /\{\.\.\.overviewDropProps\}/);
+  assert.match(sheetSrc, /useFileDrop\(\{\s*target: 'documents'/);
+  assert.match(sheetSrc, /\{\.\.\.dropProps\}/);
+  for (const target of ["'dragend', clearDragActive, true", "'drop', clearDragActive, true", "'blur', clearDragActive"]) {
+    assert.ok(dropSrc.includes(`window.addEventListener(${target})`));
+    assert.ok(dropSrc.includes(`window.removeEventListener(${target})`));
+  }
 });

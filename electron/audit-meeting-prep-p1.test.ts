@@ -1368,6 +1368,7 @@ test('P2-14: renderPdfPageJpegCrossPlatform absorbs late renderPromise rejection
               return '';
             },
           };
+          loadFile() { return this.loadURL(); }
           loadURL(): Promise<void> {
             return new Promise((_resolve, reject) => {
               this.rejectLoad = reject;
@@ -1407,6 +1408,7 @@ test('P2-14: renderPdfPageJpegCrossPlatform absorbs late renderPromise rejection
               return 'should-not-run';
             },
           };
+          loadFile() { return this.loadURL(); }
           async loadURL(): Promise<void> {
             this.destroyed = true;
           }

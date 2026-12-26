@@ -1,7 +1,30 @@
 # Changelog
 
-## Unreleased
+## [0.1.5](https://github.com/Johnsonpipi/Auro/releases/tag/v0.1.5) · 2026-12-26
 
+### Added
+
+- Open global search with `⌘K` or `Ctrl+K` to find projects, decks, meetings, wiki content, settings and commands.
+- Reorder slides in the outline by dragging the handle or using Space and the arrow keys.
+- Select slide elements for targeted edits, update supported ECharts data points and export chart labels and shapes as editable PowerPoint objects.
+
+### Changed
+
+- Unified file drops across the main workspace. Floating controls adjust to available space, and numeric indicators animate as values change.
+- Bundled PDF.js character maps and standard fonts for offline PDF rendering. Windows now checks the 80 MB template PDF limit before copying the file.
+- Expanded desktop smoke tests to cover search, file drops, outline sorting, Chinese PDF import and editable PPTX export.
+
+### Fixed
+
+- Isolated script progress and sidebar selection for decks that share a title.
+- Kept references with identical filenames from different folders separate. Reimporting the same path updates the existing reference.
+- Preserved the Studio draft when all attachments fail to import. Damaged PDFs now produce a distinct error from scans without readable text.
+- Fixed clipped labels, hidden text appearing in PPTX files and false warnings for empty layout elements. Export now identifies slides that need review.
+- Handled literal percent signs in image filenames and improved save errors for long paths, locked files and unwritable folders on Windows.
+
+### Other changes since 0.1.1
+
+- Updated Electron to 45.8.2 and fixed quitting the macOS app with a single press of `⌘Q`.
 - Hardened HTML/CSS/SVG sanitization and standalone HTML export against fixed-point, CSS quote-parity, and SVG namespace bypasses, upgraded Studio static cover previews to sandboxed iframes with AST-level `<head>` sanitization and project-scoped CSP, and hardened Windows CLI `.cmd`/`.bat` argument validation and process-tree cleanup.
 - Fixed backend reliability and isolation issues across keychain negative-caching and atomic writes, HTTPS-only provider key matching, cross-platform shortcuts and display handling, streaming LLM/TTS timeouts and multi-profile isolation, Wiki compiler model gating and citation provenance, meeting read-only peek and stereo echo deduplication, PDF/PPTX media handling, NSIS `$` escaping, and tag-version validation in the manual macOS build workflow.
 - Hardened Studio, Workbench, Live, Wiki, and Project UI flows against async race conditions, asset URL leakage, Esc/portal overlay conflicts, Windows shortcut conflicts, large-transcript rendering bottlenecks, and copy-audit guardrails.
@@ -14,6 +37,9 @@
 - Added Windows 10/11 (x64) support: compact custom window controls, Win32 `QueryDisplayConfig` mirror detection, PowerPoint COM bridge, cross-platform PDF/RTF/HTML/audio/SAPI5 TTS support, CLI `.cmd` launcher, and NSIS `Setup.exe` packaging (`npm run package:win`).
 - Redesigned the Project Space into an editorial home layout with direct handoff to PPT Studio and deep-linked project memory items.
 - Fixed data integrity and reliability issues across meeting retranscribe preservation, selective memory archival, per-fact commit tracking, project deletion rollback, atomic Studio sync, cross-project draft/chat isolation, and Windows API key clearing.
+
+## [0.1.1](https://github.com/Johnsonpipi/Auro/releases/tag/v0.1.1)
+
 - Replaced example projects and screenshots with fictional material and rebuilt template previews.
 - Documented local storage, cloud processing, recording permissions and private security reporting.
 - Updated Vite and its build dependencies. The project now declares Node.js 22.12.0 as its minimum version.

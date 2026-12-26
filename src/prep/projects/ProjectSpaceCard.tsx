@@ -188,7 +188,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
       >
         <button
           type="button"
-          className="wk-space-card__more"
+          className="overview-more"
           aria-label={`「${project.name}」更多操作`}
           onClick={(e) => e.stopPropagation()}
         >

@@ -259,7 +259,15 @@ export type PptxDisplayItem =
   | PptxPicItem
   | PptxPatchItem;
 
+export function* pptxLeaves(items: PptxDisplayItem[]): Generator<Exclude<PptxDisplayItem, PptxGroupItem>> {
+  for (const it of items) {
+    if (it.t === 'group') yield* pptxLeaves(it.items);
+    else yield it;
+  }
+}
+
 export interface DeckExportPatch {
+  generated?: { parts: ('marker' | 'before' | 'after')[]; pad: number; scrollX: number; scrollY: number };
   id: number;
   deep: boolean;
   x: number;
@@ -282,7 +290,18 @@ export interface DeckExportSlide {
   items: PptxDisplayItem[];
 }
 
+export interface PptxChartCheck {
+  slide: number;
+  blockId: string;
+  text: number;
+  shape: number;
+  path: number;
+  patch: number;
+  reason?: string;
+}
+
 export interface DeckExportData {
+  chartChecks?: PptxChartCheck[];
   slides: DeckExportSlide[];
   patches: DeckExportPatch[];
   notes: Record<string, number[]>;
@@ -316,6 +335,7 @@ export interface PptxExportCounts {
 }
 
 export interface PptxExportResult {
+  chartChecks?: PptxChartCheck[];
   slides: number;
   counts: PptxExportCounts;
   notes: Record<string, number[]>;
@@ -654,7 +674,7 @@ export function encodePng(w: number, h: number, rgba: Buffer): Buffer {
 
 // The same element photographed on black and on white recovers its exact colour and transparency:
 // white = a*c + (1-a)*255, black = a*c  =>  a = 1 - (white - black)/255, c = black / a.
-export function matte(onBlack: Buffer, onWhite: Buffer): Buffer | null {
+export function matte(onBlack: Buffer, onWhite: Buffer, requireClearEdges = false): Buffer | null {
   const B = decodePng(onBlack);
   const W = decodePng(onWhite);
   if (B.w !== W.w || B.h !== W.h || B.w <= 0 || B.h <= 0) return null;
@@ -673,6 +693,8 @@ export function matte(onBlack: Buffer, onWhite: Buffer): Buffer | null {
         0,
       );
     if (a <= 0) continue;
+    // Text can overflow its CSS box. Reject a tight capture if it cuts through ink.
+    if (requireClearEdges && (i < B.w || i >= n - B.w || i % B.w === 0 || i % B.w === B.w - 1)) return null;
     any = true;
     out[i * 4] = Math.min(255, Math.round((B.px[b] * 255) / a));
     out[i * 4 + 1] = Math.min(255, Math.round((B.px[b + 1] * 255) / a));
@@ -1202,8 +1224,17 @@ export function assembleDeckForPptx(
     const meta = (s.slideId && metaById.get(s.slideId)) || visibleMeta[si];
     const notes = formatCardsAsSpeakerNotes(meta?.cards);
 
-    const items: PptxDisplayItem[] = [];
-    for (const it of s.items || []) {
+    // Geometry-only groups used to be opaque. Composed blocks can also contain text and media.
+    function append(it: PptxDisplayItem, items: PptxDisplayItem[]): void {
+      if (it.t === 'group') {
+        const children: PptxDisplayItem[] = [];
+        for (const child of it.items) append(child, children);
+        if (children.length) {
+          counts.group += 1;
+          items.push({ ...it, items: children });
+        }
+        return;
+      }
       if (it.t === 'text') {
         for (const p of it.paras || []) {
           for (const r of p.runs || []) {
@@ -1212,11 +1243,14 @@ export function assembleDeckForPptx(
         }
         counts.text += 1;
         items.push(it);
-        continue;
+        return;
       }
       if (it.t === 'patch') {
         const shot = shots.get(it.id);
-        if (!shot) continue;
+        if (!shot) {
+          warnings.push({ slide: si + 1, label: s.label || '', why: '局部图像未能导出', text: it.name || '' });
+          return;
+        }
         counts.patch += 1;
         items.push({
           t: 'pic',
@@ -1229,7 +1263,7 @@ export function assembleDeckForPptx(
           key: shot.key,
           ext: 'png',
         });
-        continue;
+        return;
       }
       if (it.t === 'pic') {
         counts.pic += 1;
@@ -1256,10 +1290,10 @@ export function assembleDeckForPptx(
                 text: (it.src || it.name || '').slice(0, 80),
               });
             }
-            continue;
+            return;
           }
           items.push(it);
-          continue;
+          return;
         }
         const url = it.url || '';
         const { url: _ignored, ...rest } = it;
@@ -1272,7 +1306,7 @@ export function assembleDeckForPptx(
             key: `data-${crypto.createHash('sha1').update(buf).digest('hex')}`,
             ext: m[1].toLowerCase(),
           });
-          continue;
+          return;
         }
         const otherDataMatch = /^data:image\/([a-z0-9.+-]+)[;,]/i.exec(url);
         if (otherDataMatch) {
@@ -1295,7 +1329,7 @@ export function assembleDeckForPptx(
               text: url.slice(0, 80),
             });
           }
-          continue;
+          return;
         }
         let file: string | null = null;
         if (opts.resolveUrlToFile) {
@@ -1316,7 +1350,7 @@ export function assembleDeckForPptx(
             why: 'image file could not be read — left out of the pptx',
             text: url.slice(0, 80),
           });
-          continue;
+          return;
         }
         const fileExt = path.extname(file).slice(1).toLowerCase();
         const normFileExt = fileExt === 'jpeg' ? 'jpg' : fileExt;
@@ -1339,18 +1373,19 @@ export function assembleDeckForPptx(
               text: url.slice(0, 80),
             });
           }
-          continue;
+          return;
         }
         items.push({ ...rest, src: file });
-        continue;
+        return;
       }
       if (it.t === 'rect') counts.rect += 1;
       else if (it.t === 'line') counts.line += 1;
       else if (it.t === 'path') counts.path += 1;
-      else if (it.t === 'group') counts.group += 1;
       items.push(it);
     }
 
+    const items: PptxDisplayItem[] = [];
+    for (const it of s.items || []) append(it, items);
     return {
       slideId: s.slideId,
       bg: s.bg,
@@ -1389,7 +1424,7 @@ export async function writeDeckPptxFile(
   if (opts.transcodeImageToPngAsync) {
     const cache = new Map<string, Buffer | null>();
     for (const slide of data.slides || []) {
-      for (const it of slide.items || []) {
+      for (const it of pptxLeaves(slide.items || [])) {
         if (opts.signal?.aborted) throw new Error('操作已取消');
         if (it.t !== 'pic' || it.data) continue;
         const url = it.url || '';
@@ -1443,17 +1478,28 @@ export async function writeDeckPptxFile(
   const buf = buildPptxBuffer(assembled.deck);
   if (opts.signal?.aborted) throw new Error('操作已取消');
 
-  const tmp = `${outPptxPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  // Stage beside the target for atomic replacement without lengthening its basename.
+  const tmp = path.join(path.dirname(outPptxPath), `.auro-${crypto.randomBytes(8).toString('hex')}.tmp`);
+  let written = false;
   try {
-    await writeFile(tmp, buf);
+    await writeFile(tmp, buf, { flag: 'wx' });
+    written = true;
     if (opts.signal?.aborted) throw new Error('操作已取消');
     await rename(tmp, outPptxPath);
   } catch (err) {
-    await rm(tmp, { force: true }).catch(() => {});
+    const code = (err as NodeJS.ErrnoException).code;
+    if (written || code !== 'EEXIST') await rm(tmp, { force: true }).catch(() => {});
+    if (code === 'ENAMETOOLONG') {
+      throw new Error('PPTX 保存路径过长，请缩短文件名或选择上一级文件夹', { cause: err });
+    }
+    if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+      throw new Error('无法保存 PPTX，请关闭正在使用该文件的程序，或另存到有写入权限的文件夹', { cause: err });
+    }
     throw err;
   }
   return {
     slides: assembled.deck.slides.length,
+    ...(data.chartChecks && { chartChecks: data.chartChecks }),
     counts: assembled.counts,
     notes: data.notes || {},
     warnings: assembled.warnings,

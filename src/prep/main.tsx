@@ -16,15 +16,19 @@ import type {
   SettingsView,
   StudioProjectSummary,
   StyleCatalog,
+  WikiSearchHit,
   WikiState,
 } from '../../electron/types';
 import { mergeProjectProposals } from '../../electron/project-proposals';
 import { api } from '../api';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
+import { hasBlockingOverlayOpen } from '../shared/overlayGuard';
+import { GlobalSearch } from './GlobalSearch';
 import { detectAppPlatform, formatShortcutLabel, isWindowsChrome } from '../shared/platform';
 import { deckTitle, isPdfPath, showsDeck } from '../../electron/deck-match';
 import type { DeckWorkbenchHandle } from './DeckWorkbenchPage';
 import type { SettingsTab } from './SettingsPage';
+import { describeMissingEngine } from './shared/ApiKeyNotice';
 import { Sidebar, type Page, type SideProjectNode, type SideProposal, type StatusSummary } from './Sidebar';
 import { SidebarIcon } from './SidebarIcon';
 import { WindowControls } from './WindowControls';
@@ -48,6 +52,7 @@ import { STUDIO_THEMES, StudioThemeProvider, useStudioTheme } from './studio/stu
 import { type LengthAsk, LengthDialog, type ScriptOps } from './Timing';
 
 import './app-theme.css';
+import './shared/overview.css';
 
 const StudioPage = lazy(() => import('./StudioPage').then((m) => ({ default: m.StudioPage })));
 const TemplatesPage = lazy(() => import('./studio/TemplatesPage').then((m) => ({ default: m.TemplatesPage })));
@@ -290,6 +295,14 @@ function Prep() {
     hud: { stealth: true, hidden: true, userHidden: true, mirrorFused: false, screen: { internal: true, name: '笔记本屏幕' } },
   });
   const [page, setPage] = useState<Page>('studio');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [knowledgeTarget, setKnowledgeTarget] = useState<WikiSearchHit | null>(null);
+  const [meetingOpenSeq, setMeetingOpenSeq] = useState(0);
+  const searchMeetings = useRef<MeetingState['meetings']>([]);
+  const openSearch = useCallback(() => {
+    if (hasBlockingOverlayOpen() || document.querySelector('.studio-slide-item[data-sorting]')) return;
+    setSearchOpen(true);
+  }, []);
   const [lengthAsk, setLengthAsk] = useState<LengthAsk | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = usePersistedState<SettingsTab>(PERSIST_KEYS.settingsLastTab, 'hud', {
@@ -391,6 +404,7 @@ function Prep() {
     let gotWiki = false;
 
     const updateListening = (m: MeetingState | null) => {
+      searchMeetings.current = m?.meetings ?? [];
       const next = Boolean(m?.recording);
       setCoachListening((prev) => (prev === next ? prev : next));
     };
@@ -516,6 +530,7 @@ function Prep() {
   const running = Boolean(state?.running);
   const drift = state?.drift ?? null;
   const preparing = Boolean(running && progress?.scope === 'deck');
+  const preparingDeckId = preparing ? (progress?.deckId ?? null) : null;
 
   // The saved decks feed both the sidebar and the deck list; debounce during active batch generation.
   useEffect(() => {
@@ -660,7 +675,7 @@ function Prep() {
   }, [message]);
 
   // During a run the deck in state can still be the previous one until the new slides are read.
-  const deckReady = deck !== null && !(preparing && progress && deck.name !== progress.name);
+  const deckReady = deck !== null && (!preparing || deck.id === preparingDeckId);
   const inDeck = page === 'deck' && deckReady;
   const slide = deck?.slides.find((s) => s.index === selected) ?? deck?.slides[0] ?? null;
 
@@ -700,10 +715,22 @@ function Prep() {
   const startShowRef = useRef(startShow);
   startShowRef.current = startShow;
 
+  useEffect(() => {
+    if (searchOpen || settingsOpen || lengthAsk) return;
+    const onSearchKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'k') return;
+      e.preventDefault();
+      if (!e.repeat) openSearch();
+    };
+    window.addEventListener('keydown', onSearchKey);
+    return () => window.removeEventListener('keydown', onSearchKey);
+  }, [searchOpen, settingsOpen, lengthAsk, openSearch]);
+
   // ← → (or ↑ ↓) move between slides; ⌘↩ shows from the selected slide and ⇧⌘↩ from the start; Escape closes Stage.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === ',') {
         e.preventDefault();
         setSettingsOpen((prev) => !prev);
@@ -755,17 +782,17 @@ function Prep() {
   }, [inDeck, deck, slide, deckEditing, settingsOpen, live.stageActive]);
 
   const presentations = state?.presentations ?? [];
-  const { sideProjectNodes, uncategorizedSideProposals, runningDeckPath } = useMemo(
+  const { sideProjectNodes, uncategorizedSideProposals, allProposals } = useMemo(
     () =>
       buildSidebarTree({
         wikis: wikiState.wikis,
         busyWikiId: wikiState.busy?.wikiId ?? null,
         studioProjects,
         decks: decks ?? [],
-        preparingName: preparing ? (progress?.name ?? null) : null,
+        preparingDeckId,
         runningStudioId: studioRunning ? activeStudioId : null,
       }),
-    [wikiState.wikis, wikiState.busy?.wikiId, studioProjects, decks, preparing, progress?.name, studioRunning, activeStudioId],
+    [wikiState.wikis, wikiState.busy?.wikiId, studioProjects, decks, preparingDeckId, studioRunning, activeStudioId],
   );
   const returnProject = useMemo(
     () => (studioReturnProjectId ? wikiState.wikis.find((w) => w.id === studioReturnProjectId) ?? null : null),
@@ -801,6 +828,8 @@ function Prep() {
     [hasKey],
   );
   const openAiSettings = useCallback(() => openSettings('ai'), [openSettings]);
+  const engineTab = describeMissingEngine(settings?.studioAgent).isCli ? 'agent' : 'ai';
+  const openEngineSettings = useCallback(() => openSettings(engineTab), [openSettings, engineTab]);
   const openStyleSettings = useCallback(() => openSettings('pace'), [openSettings]);
   const openTtsSettings = useCallback(() => openSettings('tts'), [openSettings]);
   const openSidebarSettings = useCallback(
@@ -844,6 +873,38 @@ function Prep() {
     },
     [page, wikiState.activeWiki?.id, confirmLeave, message],
   );
+
+  const openSearchMeeting = useCallback((id: string) => {
+    confirmLeave(async () => {
+      const seq = ++navReqSeqRef.current;
+      try {
+        const meeting = await api.openMeeting(id);
+        if (seq !== navReqSeqRef.current) return;
+        if (meeting?.id !== id) return void message.warning('未找到该会议');
+        setSession(SESSION_KEYS.liveNav, { inDetail: true, meetingId: id });
+        // Also restore detail when searching from the already mounted meeting list.
+        setMeetingOpenSeq(seq);
+        setPage('live');
+      } catch (err) {
+        if (seq === navReqSeqRef.current) message.error(cleanPrepError(err));
+      }
+    });
+  }, [confirmLeave, message]);
+
+  const openSearchKnowledge = useCallback((hit: WikiSearchHit) => {
+    confirmLeave(async () => {
+      const seq = ++navReqSeqRef.current;
+      try {
+        const wiki = await api.wikiOpen(hit.wikiId);
+        if (seq !== navReqSeqRef.current) return;
+        if (wiki?.id !== hit.wikiId) return void message.warning('未找到该项目');
+        setKnowledgeTarget(hit);
+        setPage('wiki');
+      } catch (err) {
+        if (seq === navReqSeqRef.current) message.error(cleanPrepError(err));
+      }
+    });
+  }, [confirmLeave, message]);
 
   const createPptInProject = useCallback(
     (projectId: string, initialPrompt?: string) =>
@@ -1193,7 +1254,7 @@ function Prep() {
         void openStudioProposal(item.studioId, item.projectId);
         return;
       }
-      if (item.state === 'running' || (page !== 'deck' && item.sourcePath && deck?.sourcePath === item.sourcePath && !running)) {
+      if (item.state === 'running' || (page !== 'deck' && item.deckId && deck?.id === item.deckId && !running)) {
         navigate('deck');
         return;
       }
@@ -1213,7 +1274,7 @@ function Prep() {
         prepare(item.sourcePath, item.openInfo, {}, item.projectId);
       }
     },
-    [openStudioProposal, openDeck, page, deck?.sourcePath, running, navigate, message, prepare],
+    [openStudioProposal, openDeck, page, deck?.id, running, navigate, message, prepare],
   );
 
   const playSideProposal = useCallback(
@@ -1262,7 +1323,7 @@ function Prep() {
           return;
         }
         const target = targetProjectId ? wikiState.wikis.find((w) => w.id === targetProjectId) : null;
-        message.success(target ? `已将「${item.title}」归入「${target.name}」` : `已将「${item.title}」移至未归类 PPT`);
+        message.success(target ? `已将「${item.title}」归入「${target.name}」` : `已将「${item.title}」移至未归类文稿`);
       } catch (err) {
         message.error(err instanceof Error ? err.message : String(err));
       }
@@ -1392,10 +1453,11 @@ function Prep() {
           catalogs={studioCatalogs}
           projects={studioProjects}
           hasKey={studioHasKey}
+          studioAgent={settings?.studioAgent}
           running={studioRunning}
           inShow={ppt.kind === 'show'}
           onCollapseMini={collapsed ? collapseToMini : undefined}
-          onOpenSettings={() => openSettings('ai')}
+          onOpenSettings={openEngineSettings}
           onUseStyleForNewPpt={(styleId) => {
             writeLocal(PERSIST_KEYS.studioPreferredStyle, styleId);
             setStudioLaunchRequest(null);
@@ -1446,6 +1508,7 @@ function Prep() {
         onConsumeLaunchRequest={consumeStudioLaunchRequest}
         returnProject={returnProject}
         onOpenTemplates={handleOpenTemplates}
+        onOpenSearch={openSearch}
         onReturnToProject={
           returnProject
             ? () => {
@@ -1458,6 +1521,7 @@ function Prep() {
         onViewChange={setStudioOpenInWorkbench}
         onCollapseMini={collapsed ? collapseToMini : undefined}
         onOpenSettings={openAiSettings}
+        onOpenEngineSettings={openEngineSettings}
         onOpenTtsSettings={openTtsSettings}
         onSyncedToPrep={() => {
           refreshAllLists();
@@ -1507,6 +1571,7 @@ function Prep() {
         onDeleteDeck={deleteDeck}
         onRedesignPptx={handleDeckRedesignPptx}
         onOpenSettings={openAiSettings}
+        onOpenEngineSettings={openEngineSettings}
         onOpenStyleSettings={openStyleSettings}
         onOpenTtsSettings={openTtsSettings}
         onOpenInStudio={handleDeckOpenInStudio}
@@ -1519,6 +1584,7 @@ function Prep() {
     head = { title: '会议助手' };
     body = (
       <LivePageContainer
+        key={meetingOpenSeq}
         wikis={wikiState.wikis}
         wikisLoaded={wikisLoaded}
         settings={settings}
@@ -1538,6 +1604,8 @@ function Prep() {
     body = (
       <WikiPage
         wikiState={wikiState}
+        searchTarget={knowledgeTarget}
+        onSearchHandled={() => setKnowledgeTarget(null)}
         wikisLoaded={wikisLoaded}
         decks={decks}
         apiKeySource={settings.apiKeySource}
@@ -1626,6 +1694,26 @@ function Prep() {
       <ErrorBoundary label="时长设置" compact resetKey={lengthAsk?.name ?? ''}>
         <LengthDialog ask={lengthAsk} rate={settings.pace.speechRate} onClose={() => setLengthAsk(null)} />
       </ErrorBoundary>
+      {searchOpen && (
+        <ErrorBoundary label="全局搜索" compact onError={() => {
+          setSearchOpen(false);
+          message.error('暂时无法打开全局搜索，请稍后重试');
+        }}>
+          <GlobalSearch
+            wikis={wikiState.wikis}
+            proposals={allProposals}
+            meetings={searchMeetings.current}
+            onClose={() => setSearchOpen(false)}
+            onNavigate={navigate}
+            onSettings={openSettings}
+            onImport={handleOpenFile}
+            onProject={openProjectSpace}
+            onProposal={openSideProposal}
+            onMeeting={openSearchMeeting}
+            onKnowledge={openSearchKnowledge}
+          />
+        </ErrorBoundary>
+      )}
       <ErrorBoundary label="侧边栏" compact resetKey={page}>
       <Sidebar
         collapsed={collapsed}
@@ -1642,8 +1730,7 @@ function Prep() {
         uncategorizedProposals={uncategorizedSideProposals}
         activeProjectId={wikiState.activeWiki?.id ?? null}
         activeStudioId={activeStudioId}
-        activeDeckId={deck?.id ?? null}
-        currentPath={preparing ? (runningDeckPath ?? null) : (deck?.sourcePath ?? null)}
+        activeDeckId={preparing ? preparingDeckId : deck?.id}
         hasKey={hasKey}
         listening={coachListening}
         studioRunning={studioRunning}
@@ -1705,6 +1792,7 @@ function Prep() {
         onMoveProposal={handleMoveProposal}
         onDeleteProposal={deleteSideProposal}
         onOpenSettings={openSidebarSettings}
+        onOpenSearch={openSearch}
         onOpenFile={handleOpenFile}
       />
       </ErrorBoundary>
@@ -1775,34 +1863,32 @@ function buildSidebarTree({
   busyWikiId,
   studioProjects,
   decks,
-  preparingName,
+  preparingDeckId,
   runningStudioId,
 }: {
   wikis: WikiState['wikis'];
   busyWikiId: string | null;
   studioProjects: StudioProjectSummary[];
   decks: DeckSummary[];
-  preparingName: string | null;
+  preparingDeckId: string | null;
   runningStudioId: string | null;
 }): {
   sideProjectNodes: SideProjectNode[];
   uncategorizedSideProposals: SideProposal[];
-  runningDeckPath: string | null;
+  allProposals: SideProposal[];
 } {
   const merged = mergeProjectProposals(
     studioProjects.filter((p) => p.kind !== 'template'),
     decks,
     wikis,
   );
-  let runningDeckPath: string | null = null;
 
   const toSideProposal = (prop: (typeof merged)[number]): SideProposal => {
     const { studio, deck } = prop;
     const sourcePath = deck?.sourcePath;
 
     const isRunningStudio = Boolean(studio && runningStudioId && studio.id === runningStudioId);
-    const isRunningDeck = Boolean(deck && preparingName && deck.name === preparingName);
-    if (isRunningDeck && sourcePath) runningDeckPath = sourcePath;
+    const isRunningDeck = deck?.id === preparingDeckId;
 
     let state: SideProposal['state'] = 'draft';
     if (isRunningStudio || isRunningDeck) {
@@ -1818,6 +1904,7 @@ function buildSidebarTree({
     const studioReady = Boolean(studio && studio.phase === 'ready' && studio.slideCount > 0);
     return {
       key: prop.key,
+      updatedAt: prop.updatedAt,
       title: prop.title,
       projectId: prop.projectId,
       sourceKind: prop.sourceKind,
@@ -1835,8 +1922,8 @@ function buildSidebarTree({
   const byProject = new Map<string, SideProposal[]>();
   const uncategorized: SideProposal[] = [];
 
-  for (const prop of merged) {
-    const item = toSideProposal(prop);
+  const allProposals = merged.map(toSideProposal);
+  for (const item of allProposals) {
     if (item.projectId) {
       const list = byProject.get(item.projectId) ?? [];
       list.push(item);
@@ -1860,7 +1947,7 @@ function buildSidebarTree({
   return {
     sideProjectNodes,
     uncategorizedSideProposals: uncategorized,
-    runningDeckPath,
+    allProposals,
   };
 }
 

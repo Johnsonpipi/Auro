@@ -13,7 +13,6 @@ import {
   RiErrorWarningLine,
   RiFileCopyLine,
   RiFolder3Line,
-  RiKey2Line,
   RiLoader4Line,
   RiMicFill,
   RiMicLine,
@@ -23,7 +22,6 @@ import {
   RiPlayFill,
   RiQuestionLine,
   RiRefreshLine,
-  RiSearchLine,
   RiSettings3Line,
   RiSparkling2Line,
   RiStarFill,
@@ -43,15 +41,17 @@ import {
   useMemo,
   useRef,
   useState,
-  type DragEvent,
   type ReactNode,
   type RefObject,
 } from 'react';
+import { ApiKeyBanner, ApiKeyChip, ApiKeyDialogBody, ApiKeyDialogTitle } from './shared/ApiKeyNotice';
+import { useFileDrop } from './shared/useFileDrop';
 import { formatShortcutHint } from '../../electron/shortcuts';
 import { copyTextToClipboard } from '../shared/clipboard';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { formatShortcutLabel, isWindowsChrome } from '../shared/platform';
 import { ProjectIcon } from './projects/ProjectIcon';
+import { OverviewSearch, SegmentedTabs } from './shared/OverviewControls';
 import { TopbarPageIcon } from './shared/TopbarPageIcon';
 import type {
   MeetingListItem,
@@ -345,27 +345,8 @@ export function LivePage({
     { validate: isNullableString },
   );
   const justCreatedWikiIdRef = useRef<string | null>(null);
-  const [dragActive, setDragActive] = useState(false);
-  const [asrConfirmMode, setAsrConfirmMode] = useState<'online' | 'offline' | null>(null);
-
-  const clearDragActive = useCallback(() => {
-    setDragActive(false);
-  }, []);
-
-  useEffect(() => {
-    window.addEventListener('dragend', clearDragActive, true);
-    window.addEventListener('drop', clearDragActive, true);
-    window.addEventListener('blur', clearDragActive);
-    return () => {
-      window.removeEventListener('dragend', clearDragActive, true);
-      window.removeEventListener('drop', clearDragActive, true);
-      window.removeEventListener('blur', clearDragActive);
-    };
-  }, [clearDragActive]);
-
-  useEffect(() => {
-    if (recording) setDragActive(false);
-  }, [recording]);
+  const [asrConfirmMode, setAsrConfirmMode] = useState<'online' | 'offline' | 'import' | 'drop' | null>(null);
+  const importingAudio = asrConfirmMode === 'import' || asrConfirmMode === 'drop';
 
   // Clear any stale launchModeOverride whenever Settings `meetingDefaultMode` changed (even while LivePage was unmounted).
   useEffect(() => {
@@ -557,7 +538,6 @@ export function LivePage({
   const [launchProjSelectOpen, setLaunchProjSelectOpen] = useState(false);
   const [detailProjSelectOpen, setDetailProjSelectOpen] = useState(false);
   const [commitProjSelectOpen, setCommitProjSelectOpen] = useState(false);
-  const overviewSearchRef = useRef<HTMLInputElement>(null);
 
   const openCreateProjectModal = useCallback(() => {
     setLaunchProjSelectOpen(false);
@@ -940,13 +920,7 @@ export function LivePage({
 
   const handleImportChoose = async () => {
     if (!asrKeyStatus.ready) {
-      modal.confirm({
-        title: '请先配置语音转写 API Key',
-        content: `当前语音转写服务（${asrKeyStatus.providerLabel}）尚未配置 API Key，导入音频后将无法进行语音转写。`,
-        okText: '去配置语音转写',
-        cancelText: '取消',
-        onOk: () => onOpenSettings('asr'),
-      });
+      setAsrConfirmMode('import');
       return;
     }
     const seq = ++openMeetingSeqRef.current;
@@ -962,40 +936,30 @@ export function LivePage({
     }
   };
 
-  const handleDropFiles = async (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setDragActive(false);
-    const files = Array.from(e.dataTransfer.files);
-    if (files.length === 0) return;
-    if (recording) {
-      message.info('当前正在录音，请先结束或丢弃本次录音后再导入音频文件');
-      return;
-    }
-    if (!asrKeyStatus.ready) {
-      modal.confirm({
-        title: '请先配置语音转写 API Key',
-        content: `当前语音转写服务（${asrKeyStatus.providerLabel}）尚未配置 API Key，请先配置后再导入音频转写。`,
-        okText: '去配置语音转写',
-        cancelText: '取消',
-        onOk: () => onOpenSettings('asr'),
-      });
-      return;
-    }
-    const seq = ++openMeetingSeqRef.current;
-    const proj = projectFilter !== 'all' && projectFilter !== 'unassigned' ? projectFilter : effectiveLaunchProjectId;
-    let openedId: string | null = null;
-    for (const f of files) {
-      const fp = api.pathForFile(f);
-      if (!fp) continue;
-      try {
-        const session = await api.importMeetingAudio(fp, { projectId: proj });
-        if (session?.id) openedId = session.id;
-      } catch (err) {
-        if (mountedRef.current) message.error(cleanMeetingError(err));
+  const { dragCount, dropProps } = useFileDrop({
+    target: 'audio',
+    disabled: Boolean(recording),
+    disabledHint: '当前正在录音，请先结束或丢弃本次录音后再导入音频文件',
+    async onFiles({ paths }) {
+      if (!asrKeyStatus.ready) {
+        setAsrConfirmMode('drop');
+        return;
       }
-    }
-    if (mountedRef.current && seq === openMeetingSeqRef.current && openedId) setInDetail(true, openedId);
-  };
+      const seq = ++openMeetingSeqRef.current;
+      const proj = projectFilter !== 'all' && projectFilter !== 'unassigned' ? projectFilter : effectiveLaunchProjectId;
+      let openedId: string | null = null;
+      for (const fp of paths) {
+        try {
+          const session = await api.importMeetingAudio(fp, { projectId: proj });
+          if (session?.id) openedId = session.id;
+        } catch (err) {
+          if (mountedRef.current) message.error(cleanMeetingError(err));
+        }
+      }
+      if (mountedRef.current && seq === openMeetingSeqRef.current && openedId) setInDetail(true, openedId);
+    },
+  });
+  const dragActive = dragCount > 0;
 
   const handleAddBookmark = async () => {
     const note = bookmarkInput.trim();
@@ -1307,31 +1271,6 @@ export function LivePage({
     return items;
   }, [activeMeeting, isViewingActiveRecording, isBusyDetail]);
 
-  // `/` shortcut on Level 1 jumps into meeting search (aligned with WikiPage & TemplatesPage)
-  useEffect(() => {
-    if (showDetail) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (
-        document.querySelector(
-          '.settings-modal-backdrop, .ant-modal-root .ant-modal-wrap:not([style*="display: none"])',
-        )
-      ) {
-        return;
-      }
-      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        const target = e.target instanceof Element ? e.target : null;
-        if (target?.closest('input, textarea, [contenteditable]')) return;
-        if (!overviewSearchRef.current) return;
-        e.preventDefault();
-        overviewSearchRef.current.focus();
-        overviewSearchRef.current.select();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showDetail]);
-
   const renderProjectPicker = useCallback(
     ({
       value,
@@ -1456,19 +1395,7 @@ export function LivePage({
   return (
     <div
       className={`mtg-page ${!recording && dragActive ? 'is-drag-over' : ''}`}
-      onDragOver={(e) => {
-        if (!Array.from(e.dataTransfer.types).includes('Files')) return;
-        e.preventDefault();
-        if (recording) {
-          if (dragActive) setDragActive(false);
-          return;
-        }
-        if (!dragActive) setDragActive(true);
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragActive(false);
-      }}
-      onDrop={(e) => void handleDropFiles(e)}
+      {...dropProps}
     >
       {!showDetail ? (
         /* ═══════════════════════════════════════════════════════════════════
@@ -1485,25 +1412,17 @@ export function LivePage({
             <span className="mtg-spacer" />
             <div className="mtg-topbar__actions no-drag">
               {!asrKeyStatus.ready && recording ? (
-                <button
-                  type="button"
-                  className="mtg-topbar-warn-btn"
-                  onClick={() => onOpenSettings('asr')}
+                <ApiKeyChip
+                  label="配置语音转写"
                   title={`当前转写通道（${asrKeyStatus.providerLabel}）未配置 API Key，点击前往配置`}
-                >
-                  <i className="mtg-status-dot is-warn" aria-hidden="true" />
-                  <span>配置语音转写</span>
-                </button>
+                  onClick={() => onOpenSettings('asr')}
+                />
               ) : asrKeyStatus.ready && !hasKey ? (
-                <button
-                  type="button"
-                  className="mtg-topbar-warn-btn"
+                <ApiKeyChip
+                  label="配置模型"
+                  title="前往设置配置模型 API Key 或本地 CLI 通道"
                   onClick={() => onOpenSettings('ai')}
-                  title="前往设置配置模型或 CLI 通道"
-                >
-                  <i className="mtg-status-dot is-warn" aria-hidden="true" />
-                  <span>配置模型</span>
-                </button>
+                />
               ) : null}
               <Tooltip title="导入手机或录音笔音频（也支持直接拖入页面）">
                 <button
@@ -1591,24 +1510,13 @@ export function LivePage({
 
               {/* Early ASR Key Reminder Banner */}
               {!asrKeyStatus.ready && !recording && (
-                <div className="mtg-asr-banner" role="status">
-                  <i className="mtg-status-dot is-warn" aria-hidden="true" />
-                  <span className="mtg-asr-banner__text">
-                    <strong>尚未配置语音转写 API Key</strong>
-                    <span className="mtg-asr-banner__sep" aria-hidden="true">·</span>
-                    <span className="mtg-asr-banner__sub">
-                      当前为 {asrKeyStatus.providerLabel}，录音结束后需配置才能自动转写
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    className="mtg-asr-banner__btn"
-                    onClick={() => onOpenSettings('asr')}
-                  >
-                    <span>去配置语音转写</span>
-                    <RiArrowRightSLine size={14} aria-hidden="true" />
-                  </button>
-                </div>
+                <ApiKeyBanner
+                  layout="inline"
+                  title="尚未配置语音转写 API Key"
+                  description={`当前通道为 ${asrKeyStatus.providerLabel}，配置后录音结束即可自动转写`}
+                  actionLabel="配置转写"
+                  onAction={() => onOpenSettings('asr')}
+                />
               )}
 
               {/* Tactile Quick-Start Capture Dock (StudioHub-Aligned Surface) */}
@@ -1617,28 +1525,15 @@ export function LivePage({
                   <div className="mtg-dock">
                     <div className="mtg-dock__top">
                       <div className="mtg-dock__controls">
-                        <div className="mtg-seg-toggle" role="tablist" aria-label="录制模式">
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={launchMode === 'online'}
-                            className={`mtg-seg-toggle__btn ${launchMode === 'online' ? 'is-active' : ''}`}
-                            onClick={() => setLaunchMode('online')}
-                          >
-                            <RiComputerLine size={13} />
-                            <span>线上双路</span>
-                          </button>
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={launchMode === 'offline'}
-                            className={`mtg-seg-toggle__btn ${launchMode === 'offline' ? 'is-active' : ''}`}
-                            onClick={() => setLaunchMode('offline')}
-                          >
-                            <RiMicFill size={13} />
-                            <span>线下静默</span>
-                          </button>
-                        </div>
+                        <SegmentedTabs<'online' | 'offline'>
+                          label="录制模式"
+                          value={launchMode}
+                          onChange={setLaunchMode}
+                          items={[
+                            { value: 'online', label: '线上双路', icon: <RiComputerLine size={13} /> },
+                            { value: 'offline', label: '线下静默', icon: <RiMicFill size={13} /> },
+                          ]}
+                        />
 
                         {renderProjectPicker({
                           value: effectiveLaunchProjectId,
@@ -1671,79 +1566,23 @@ export function LivePage({
 
               {/* Quiet Filter & Search Strip */}
               {meetings.length > 0 && (
-                <div className="mtg-filter-row">
-                  <div className="mtg-filter-pills" role="group" aria-label="按项目筛选会议">
-                    <button
-                      type="button"
-                      aria-pressed={projectFilter === 'all'}
-                      className={`mtg-filter-pill ${projectFilter === 'all' ? 'is-active' : ''}`}
-                      onClick={() => setProjectFilter('all')}
-                    >
-                      <span>全部</span>
-                      <em className="mtg-num">{meetings.length}</em>
-                    </button>
-                    {wikis
-                      .filter((w) => !w.archived || projectFilter === w.id)
-                      .map((w) => (
-                        <button
-                          key={w.id}
-                          type="button"
-                          aria-pressed={projectFilter === w.id}
-                          className={`mtg-filter-pill ${projectFilter === w.id ? 'is-active' : ''}`}
-                          onClick={() => setProjectFilter(w.id)}
-                        >
-                          <ProjectIcon icon={w.icon} size={12.5} />
-                          <span>
-                            {w.name}
-                            {w.archived ? '（已归档）' : ''}
-                          </span>
-                        </button>
-                      ))}
-                    {hasUnassignedMeetings && (
-                      <button
-                        type="button"
-                        aria-pressed={projectFilter === 'unassigned'}
-                        className={`mtg-filter-pill ${projectFilter === 'unassigned' ? 'is-active' : ''}`}
-                        onClick={() => setProjectFilter('unassigned')}
-                      >
-                        <span>未归属</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="mtg-search-box">
-                    <RiSearchLine size={13} className="mtg-search-box__ico" aria-hidden="true" />
-                    <input
-                      ref={overviewSearchRef}
-                      type="text"
-                      aria-label="搜索会议"
-                      placeholder="搜索会议…"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                        if (e.key === 'Escape') {
-                          if (searchQuery) setSearchQuery('');
-                          else overviewSearchRef.current?.blur();
-                        }
-                      }}
-                    />
-                    {searchQuery ? (
-                      <button
-                        type="button"
-                        className="mtg-search-clear"
-                        aria-label="清空搜索"
-                        onClick={() => {
-                          setSearchQuery('');
-                          overviewSearchRef.current?.focus();
-                        }}
-                      >
-                        <RiCloseLine size={13} />
-                      </button>
-                    ) : (
-                      <kbd className="mtg-search-kbd" aria-hidden="true">/</kbd>
-                    )}
-                  </div>
+                <div className="overview-toolbar mtg-filter-row">
+                  <Select
+                    className="mtg-project-filter"
+                    aria-label="按项目筛选会议"
+                    prefix={<RiFolder3Line size={13} />}
+                    showSearch={{ optionFilterProp: 'label' }}
+                    value={projectFilter}
+                    onChange={setProjectFilter}
+                    options={[
+                      { value: 'all', label: `全部项目 · ${meetings.length} 场会议` },
+                      ...buildProjectSelectOptions(projectFilter),
+                      ...(hasUnassignedMeetings || projectFilter === 'unassigned'
+                        ? [{ value: 'unassigned', label: '未归属' }]
+                        : []),
+                    ]}
+                  />
+                  <OverviewSearch label="搜索会议" value={searchQuery} onChange={setSearchQuery} />
                 </div>
               )}
 
@@ -2014,20 +1853,13 @@ export function LivePage({
                   </div>
 
                   {!asrKeyStatus.ready && (
-                    <div className="mtg-alert mtg-alert--warn">
-                      <i className="mtg-status-dot is-warn" aria-hidden="true" />
-                      <span className="mtg-alert__text">
-                        尚未配置 {asrKeyStatus.providerLabel} API Key · 音频会安全写盘，结束前补配即可转写
-                      </span>
-                      <button
-                        type="button"
-                        className="mtg-alert__action"
-                        onClick={() => onOpenSettings('asr')}
-                      >
-                        <span>立即配置</span>
-                        <RiArrowRightSLine size={14} aria-hidden="true" />
-                      </button>
-                    </div>
+                    <ApiKeyBanner
+                      layout="inline"
+                      title={`尚未配置 ${asrKeyStatus.providerLabel} API Key`}
+                      description="音频将保存在本地。结束后补配需在会议详情中手动重转写"
+                      actionLabel="配置转写"
+                      onAction={() => onOpenSettings('asr')}
+                    />
                   )}
 
                   {(recording.systemAudioError || recording.error) && (
@@ -2352,13 +2184,13 @@ export function LivePage({
                   )}
 
                   {!hasKey && (
-                    <div className="mtg-alert mtg-alert--warn">
-                      <RiErrorWarningLine size={15} />
-                      <span>尚未配置大模型 API Key，配置后可在右上角菜单选择「重新提炼」生成纪要与项目 Memory。</span>
-                      <button type="button" className="mtg-btn mtg-btn--ghost" onClick={() => onOpenSettings('ai')}>
-                        去配置
-                      </button>
-                    </div>
+                    <ApiKeyBanner
+                      layout="inline"
+                      title="尚未配置大模型 API Key"
+                      description="配置后可在右上角菜单选择「重新提炼」生成纪要与项目 Memory"
+                      actionLabel="去配置"
+                      onAction={() => onOpenSettings('ai')}
+                    />
                   )}
 
                   {/* Slim Inline Audio Player (isolated leaf so 4Hz timeupdate never re-renders LivePage) */}
@@ -2459,26 +2291,12 @@ export function LivePage({
                     /* Full Transcript Tab */
                     <div className="mtg-transcript-pane">
                       <div className="mtg-transcript-tools">
-                        <div className="mtg-search-box mtg-search-box--wide">
-                          <RiSearchLine size={13} />
-                          <input
-                            type="text"
-                            aria-label="在完整转写中搜索发言"
-                            placeholder="在完整转写中搜索发言…"
-                            value={transcriptQuery}
-                            onChange={(e) => setTranscriptQuery(e.target.value)}
-                          />
-                          {transcriptQuery && (
-                            <button
-                              type="button"
-                              className="mtg-search-clear"
-                              aria-label="清空转写搜索"
-                              onClick={() => setTranscriptQuery('')}
-                            >
-                              <RiCloseLine size={12} />
-                            </button>
-                          )}
-                        </div>
+                        <OverviewSearch
+                          label="在完整转写中搜索发言"
+                          value={transcriptQuery}
+                          onChange={setTranscriptQuery}
+                          shortcut={false}
+                        />
                         <button
                           type="button"
                           className={`mtg-btn mtg-btn--ghost ${starredOnly ? 'is-toggled' : ''}`}
@@ -2692,7 +2510,7 @@ export function LivePage({
         <div className="mtg-drop-overlay">
           <div className="mtg-drop-overlay__box">
             <RiUpload2Line size={26} />
-            <strong>松手导入会议录音</strong>
+            <strong>{dragCount > 1 ? `松开导入 ${dragCount} 个录音文件` : '松开导入会议录音'}</strong>
             <span>支持 .m4a / .mp3 / .wav / .aac / .mp4 / .flac，导入后自动切片转写并提炼项目 Memory</span>
           </div>
         </div>
@@ -2700,20 +2518,22 @@ export function LivePage({
 
       <Modal
         open={asrConfirmMode !== null}
-        title="尚未配置语音转写 API Key"
+        title={<ApiKeyDialogTitle title={importingAudio ? '请先配置语音转写 API Key' : '尚未配置语音转写 API Key'} />}
+        styles={{ header: { marginBottom: 4 } }}
+        destroyOnHidden
         onCancel={() => setAsrConfirmMode(null)}
         centered
-        width={440}
+        width={importingAudio ? 440 : 450}
         footer={[
           <Button key="cancel" onClick={() => setAsrConfirmMode(null)}>
             取消
           </Button>,
-          <Button
+          !importingAudio && <Button
             key="proceed"
             onClick={() => {
               const mode = asrConfirmMode;
               setAsrConfirmMode(null);
-              if (mode) void startRecordingNow(mode);
+              if (mode === 'online' || mode === 'offline') void startRecordingNow(mode);
             }}
           >
             仍然开始录音
@@ -2730,11 +2550,16 @@ export function LivePage({
           </Button>,
         ]}
       >
-        <p style={{ margin: 0, lineHeight: 1.65 }}>
-          {asrConfirmMode === 'online'
-            ? `当前语音转写服务（${asrKeyStatus.providerLabel}）未配置 API Key，线上双路模式将无法实时转写文字。建议先前往设置完成配置。`
-            : `当前语音转写服务（${asrKeyStatus.providerLabel}）未配置 API Key。线下静默模式仍可纯本地录盘，但录音结束后需要补配 Key 才能转写。`}
-        </p>
+        <ApiKeyDialogBody
+          description={`当前语音转写服务（${asrKeyStatus.providerLabel}）尚未配置 API Key。`}
+          hint={
+            importingAudio
+              ? `请先在「语音转写」中完成配置，再重新${asrConfirmMode === 'drop' ? '拖入' : '选择'}音频文件。`
+              : asrConfirmMode === 'online'
+                ? '现在开始录音会在本地保存音频，但无法实时转写。配置后可在会议详情中重新转写。'
+                : '可以先在本地录音。若录音结束时仍未配置，请补配后在会议详情中点击「重新转写」或「全部重转写」。'
+          }
+        />
       </Modal>
     </div>
   );

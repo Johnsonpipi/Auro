@@ -1,9 +1,10 @@
 import { createHash } from 'crypto';
 import { existsSync } from 'fs';
-import { copyFile, mkdir, readFile, realpath, stat, writeFile } from 'fs/promises';
+import { copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { sanitizeStyleSheetCss } from './css-sanitize';
+import { MAX_CROSS_PLATFORM_PDF_BYTES } from './file-formats';
 import { extractSlidePlainText, parseDeckSections, parseSrcsetCandidates, sanitizeSvgContent } from './ppt-styles';
 import { readPdfSlides } from './pdf-slides';
 import { safeResolveInside } from './studio-protocol';
@@ -368,6 +369,12 @@ function summarizeHtmlSections(html: string): StudioDesignSourcePageSummary[] {
   ];
 }
 
+export function checkDesignPdfSize(name: string, size: number, platform = process.platform): void {
+  if (platform !== 'darwin' && size > MAX_CROSS_PLATFORM_PDF_BYTES) {
+    throw new Error(`「${name}」超过模板 PDF 的 ${MAX_CROSS_PLATFORM_PDF_BYTES / 1048576} MB 上限，请压缩或拆分后重新导入`);
+  }
+}
+
 export async function ingestDesignSource(
   filePath: string,
   projectDir: string,
@@ -388,10 +395,14 @@ export async function ingestDesignSource(
   const now = new Date().toISOString();
 
   if (ext === '.pdf') {
+    checkDesignPdfSize(name, (await stat(filePath)).size);
     const destName = `${id}-${slug}.pdf`;
     const destPath = path.join(designDir, destName);
     await copyFile(filePath, destPath);
-    const slides = await readPdfSlides(destPath);
+    const slides = await readPdfSlides(destPath).catch(async (err) => {
+      await rm(destPath, { force: true }).catch(() => {});
+      throw err;
+    });
     const pagesSummary: StudioDesignSourcePageSummary[] = slides.map((s) => ({
       page: s.index,
       title: (s.title || `第 ${s.index} 页`).slice(0, 48),

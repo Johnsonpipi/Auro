@@ -43,7 +43,7 @@ export function writeThirdPartyLicenses(root, destination) {
   copyFileSync(join(root, 'LICENSE'), join(destination, 'LICENSE'));
   const notices = readText(join(root, 'THIRD_PARTY_NOTICES.md'))
     .replaceAll('](licenses/', '](')
-    .replace(/\[([^\]]+)\]\(((?:scripts|resources|electron)\/[^)]+|package-lock\.json)\)/g, '$1 (source: $2)');
+    .replace(/\[([^\]]+)\]\(((?:scripts|resources|electron)\/[^)]+|package-lock\.json|vite\.config\.mts)\)/g, '$1 (source: $2)');
   writeFileSync(join(destination, 'THIRD_PARTY_NOTICES.md'), notices + '\n');
   const runtime = resolve(root, 'node_modules/electron/dist');
   copyFileSync(join(runtime, 'LICENSE'), join(destination, 'LICENSE.electron.txt'));

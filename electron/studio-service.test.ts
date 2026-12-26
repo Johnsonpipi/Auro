@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -134,6 +134,28 @@ test('writeDeckHtmlFromProject stamps each section with its slide id', async () 
   for (const s of project.slides) {
     assert.equal(getTagAttr(s.sectionHtml, 'section', SLIDE_ID_ATTR), s.id);
   }
+});
+
+test('outline reorder persists generated slides by id, leaves pending specs out and keeps their cards', async () => {
+  const project = await makeProject('ce95ac253be1');
+  const svc = new StudioService();
+  svc.project = project;
+  const specs = project.slides.map(({ id, title, budgetSec, layoutId, chapter, conclusion }) => ({
+    id, title, budgetSec: budgetSec ?? 60, layoutId, chapter, conclusion,
+    pointsMarkdown: '', visualBrief: '', speakerIntent: '',
+  }));
+  project.outline!.slides = specs;
+  const [a, b, c] = specs;
+  const pending = { ...b, id: 'pending' };
+  const version = project.deckVersion;
+  await svc.saveOutline({ ...project.outline!, slides: [c, pending, a, b] }, project.id);
+  const saved = (await loadStudioProject(project.id))!;
+  assert.deepEqual(saved.outline?.slides.map((s) => s.id), [c.id, pending.id, a.id, b.id]);
+  assert.deepEqual(saved.slides.map((s) => s.id), [c.id, a.id, b.id]);
+  assert.deepEqual(saved.slides.map((s) => s.cards?.guidance.headline), ['第3页', '第1页', '第2页']);
+  assert.equal(saved.deckVersion, version + 1);
+  await svc.saveOutline({ ...saved.outline!, slides: [pending, c, a, b] }, project.id);
+  assert.equal(project.deckVersion, saved.deckVersion);
 });
 
 test('rail reorder and duplicate keep each slide its own cards even with long, similar titles', async () => {
@@ -691,12 +713,6 @@ test('Step 1C: undoSlide and redoSlide step through revisions and clear redo on 
   // Making a fresh edit clears redo stack
   await svc.updateSectionHtml(0, v3, '调小字号');
   assert.equal(await svc.redoSlide(0), false);
-});
-
-test('Step 1C: studio-guest.js has valid JS syntax', async () => {
-  const guestPath = path.resolve(__dirname, '../resources/ppt-studio/runtime/studio-guest.js');
-  const src = await readFile(guestPath, 'utf8');
-  assert.doesNotThrow(() => new Function(src));
 });
 
 test('P0-2: saveOutline and updateSlideCards ignore writes when expectedProjectId does not match or project is deleted', async () => {

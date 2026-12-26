@@ -8,6 +8,7 @@ import { formatShortcutHint } from '../../electron/shortcuts';
 import type { Deck, RehearsalRecord, ShortcutBindings } from '../../electron/types';
 import { api } from '../api';
 import { formatShortcutLabel } from '../shared/platform';
+import { FlowClock, FlowMetricText } from './shared/FlowNumber';
 import { dayLabel, type ScriptOps, staleScripts } from './Timing';
 
 // Looking back at the timed runs of a deck: how long each slide really took against its time, which slides keep
@@ -209,10 +210,10 @@ function RunDetail({ deck, run, runs, scripts, onSelect }: { deck: Deck; run: Re
     <section className="rehearsal__detail">
       <header className="rehearsal__head">
         <div className="rehearsal__total">
-          <strong className={`is-${v.tone}`}>{v.text}</strong>
+          <strong className={`is-${v.tone}`}><FlowMetricText text={v.text} /></strong>
           <span>
-            讲了 {clock(run.talkElapsedSec)}，计划 {clock(run.talkSec)}
-            {run.qaElapsedSec > 0 && ` · 答辩 ${clock(run.qaElapsedSec)}`}
+            讲了 <FlowClock seconds={run.talkElapsedSec} />，计划 <FlowClock seconds={run.talkSec} />
+            {run.qaElapsedSec > 0 && <> · 答辩 <FlowClock seconds={run.qaElapsedSec} /></>}
             {counts.length > 0 && ` · ${counts.join('，')}`}
           </span>
         </div>

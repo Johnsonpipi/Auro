@@ -495,7 +495,7 @@ test('P2-3, P2-6, P2-8: main.ts startup/quit guards & saveDialog sanitization, p
   // P2-6: all 6 showSaveDialog calls use sanitizeDialogFilename
   assert.doesNotMatch(mainSrc, /defaultPath:\s*`\$\{project\.title/);
   const saveDialogCount = (mainSrc.match(/showSaveDialog\(/g) ?? []).length / 2;
-  const sanitizedCallCount = (mainSrc.match(/sanitizeDialogFilename\(/g) ?? []).length - 1; // exclude definition
+  const sanitizedCallCount = (mainSrc.match(/sanitizeDialogFilename\(/g) ?? []).length; // helper is imported from file-formats
   assert.equal(sanitizedCallCount, saveDialogCount, 'every showSaveDialog handler should sanitize its filename');
 
   // P2-8: pptxgenjs removed & start.mjs has NSMicrophoneUsageDescription

@@ -4,6 +4,8 @@ import { EventEmitter } from 'events';
 import { mkdir, writeFile } from 'fs/promises';
 import * as path from 'path';
 import { readBriefFile } from './brief-reader';
+import { MAX_WIKI_CHAT_IMAGES, MAX_WIKI_CHAT_PICK_FILES } from './file-formats';
+import { cleanSnippet, searchScore, searchTerms } from './quick-search';
 import type {
   CommitMeetingMemoriesInput,
   StudioRunStatus,
@@ -27,6 +29,7 @@ import type {
   WikiQaSimilarityMatch,
   WikiRawSource,
   WikiResolvedPath,
+  WikiSearchHit,
   WikiState,
   WikiSummary,
   WikiTaskStatus,
@@ -1119,6 +1122,9 @@ export class WikiService extends EventEmitter {
     const id = params?.wikiId;
     const cleanPrompt = typeof params?.prompt === 'string' ? params.prompt.trim() : '';
     const attachments = Array.isArray(params?.attachments) ? params.attachments : [];
+    if (attachments.filter(a => a.kind === 'image').length > MAX_WIKI_CHAT_IMAGES) {
+      throw new Error(`每轮最多发送 ${MAX_WIKI_CHAT_IMAGES} 张图片，请移除多余图片后重试`);
+    }
     if ((!cleanPrompt && attachments.length === 0) || !isSafeWikiId(id) || this.deletedIds.has(id)) {
       return this.activeWiki;
     }
@@ -1562,7 +1568,11 @@ export class WikiService extends EventEmitter {
   }
 
   async inspectChatAttachments(filePaths: string[]): Promise<WikiChatAttachment[]> {
-    return inspectWikiChatAttachments(filePaths);
+    const items = await inspectWikiChatAttachments(filePaths);
+    if (items.length < filePaths.length) {
+      this.notify('warning', `部分附件未添加。每次最多读取 ${MAX_WIKI_CHAT_PICK_FILES} 个本地文件，请确认文件可读且图片不超过 4 MB`);
+    }
+    return items;
   }
 
   async markChatMessageSavedQa(id: string, messageId: string): Promise<WikiDetail | null> {
@@ -1738,6 +1748,40 @@ export class WikiService extends EventEmitter {
       return `未知页面 "${slug}"。可用页面：stance-and-redlines, facts-and-metrics, product-and-tech, objections-and-comp, qa-bank, index。`;
     }
     return page.markdown;
+  }
+
+  // Search the existing local index without switching the active wiki, opening
+  // source files or sending the query to an agent.
+  async searchKnowledge(query: string): Promise<WikiSearchHit[]> {
+    const terms = typeof query === 'string' ? searchTerms(query.slice(0, 160)) : [];
+    if (!terms.length) return [];
+    const hits: { score: number; hit: WikiSearchHit; text: string }[] = [];
+    for (const wiki of this.wikis) {
+      if (this.deletedIds.has(wiki.id)) continue;
+      const bundle = this.bundles.get(wiki.id) ?? await this.ensureBundle(wiki.id);
+      if (!bundle) continue;
+      const add = (citation: WikiSearchHit['citation'], text: string) => {
+        const score = searchScore(terms, citation.label, text);
+        if (!score) return;
+        hits.push({ score, hit: { wikiId: wiki.id, citation }, text });
+      };
+      for (const page of bundle.pageBySlug.values()) {
+        if (!isPlaceholderPage(page.markdown)) {
+          add({ kind: 'page', slug: page.slug, label: page.title }, page.markdown);
+        }
+      }
+      for (const qa of bundle.qaById.values()) {
+        add({ kind: 'qa', qaId: qa.id, label: qa.question }, [qa.lead, ...qa.items, ...qa.variants, qa.badge, qa.note].join(' '));
+      }
+      for (const source of bundle.rawById.values()) {
+        add({ kind: 'raw', sourceId: source.id, label: source.name }, source.summary);
+      }
+    }
+    // Only clean Markdown and map Unicode offsets for the hits we return over IPC.
+    return hits.sort((a, b) => b.score - a.score).slice(0, 30).map(({ hit, text }) => {
+      hit.citation.snippet = cleanSnippet(text, terms, 96);
+      return hit;
+    });
   }
 
   /** Tool handler for StudioAgent `search_wiki(query)`. */

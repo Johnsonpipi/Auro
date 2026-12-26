@@ -1,3 +1,5 @@
+import { validateComposition, stale } from './studio-charts/snapshot';
+import { mutationKey } from './studio-charts/edit';
 import { createHash, randomBytes } from 'crypto';
 import { app, shell } from 'electron';
 import { existsSync } from 'fs';
@@ -134,7 +136,10 @@ export function slideFingerprint(sectionHtml: string, cardsJson = ''): string {
 export function slideTextHash(sectionHtml: string): string {
   const { title, text } = extractSlidePlainText(sectionHtml || '');
   const normalized = `${title}\n${text}`.replace(/\s+/g, ' ').trim();
-  return createHash('sha1').update(normalized).digest('hex').slice(0, 16);
+  const hash = createHash('sha1').update(normalized);
+  // SVG values count toward narration freshness. Ticks, theme and highlight do not.
+  for (const match of sectionHtml.matchAll(/ data-chart-values="([a-f0-9]{24})"/g)) hash.update(match[1]);
+  return hash.digest('hex').slice(0, 16);
 }
 
 // Hash of the complete rendered section markup, used to skip redundant PDF re-renders when only scripts changed.
@@ -239,7 +244,7 @@ export function summarizeStudioProject(p: StudioProject): StudioProjectSummary {
   };
 }
 
-function parseAndHydrateStudioProject(raw: string): StudioProject | null {
+function parseAndHydrateStudioProject(raw: string, forEditing = false): StudioProject | null {
   const parsed = JSON.parse(raw) as unknown;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const project = parsed as Partial<StudioProject>;
@@ -294,8 +299,8 @@ function parseAndHydrateStudioProject(raw: string): StudioProject | null {
   } else if (hydrated.activeScriptSessionId) {
     hydrated.activeScriptSessionId = undefined;
   }
-  // The app quit while slides were being generated: nothing is running any more
-  if (hydrated.phase === 'generating' && !['generating', 'checking'].includes(hydrated.slideJob?.phase ?? '')) {
+  // The editor restores preceding revisions and refreshes deck.html before displaying a project.
+  if (!forEditing && hydrated.phase === 'generating' && !['generating', 'checking'].includes(hydrated.slideJob?.phase ?? '')) {
     hydrated.slides = hydrated.slides.map((s) =>
       s.status === 'generating' ? { ...s, status: 'error', error: '上次生成没有完成，可按大纲重新生成' } : s,
     );
@@ -304,7 +309,7 @@ function parseAndHydrateStudioProject(raw: string): StudioProject | null {
   return hydrated;
 }
 
-export async function loadStudioProject(id: string): Promise<StudioProject | null> {
+export async function loadStudioProject(id: string, { forEditing = false } = {}): Promise<StudioProject | null> {
   if (!isSafeStudioId(id)) return null;
   const dir = studioProjectDir(id);
   const primaryPath = path.join(dir, 'project.json');
@@ -314,7 +319,7 @@ export async function loadStudioProject(id: string): Promise<StudioProject | nul
   let primaryInvalidStructure = false;
   try {
     const raw = await readFile(primaryPath, 'utf8');
-    const hydrated = parseAndHydrateStudioProject(raw);
+    const hydrated = parseAndHydrateStudioProject(raw, forEditing);
     if (hydrated) return hydrated;
     primaryInvalidStructure = true;
   } catch (err) {
@@ -330,7 +335,7 @@ export async function loadStudioProject(id: string): Promise<StudioProject | nul
 
   try {
     const bakRaw = await readFile(backupPath, 'utf8');
-    const recovered = parseAndHydrateStudioProject(bakRaw);
+    const recovered = parseAndHydrateStudioProject(bakRaw, forEditing);
     if (recovered) {
       const reason = primaryInvalidStructure
         ? 'invalid project structure'
@@ -529,11 +534,11 @@ async function saveStudioProjectUnlocked(project: StudioProject): Promise<void> 
   } catch {
     // No existing valid project.json to back up
   }
-  await writeAtomic(projectJsonPath, JSON.stringify(serializedProject, null, 2));
-
   if (project.outline) {
     await writeAtomic(studioOutlineMdPath(project.id), formatOutlineMarkdown(project.outline));
   }
+  // The JSON snapshot is the final commit point. All other files are derived from it.
+  await writeAtomic(projectJsonPath, JSON.stringify(serializedProject, null, 2));
 }
 
 export async function saveStudioProject(project: StudioProject): Promise<void> {
@@ -547,7 +552,7 @@ export async function listStudioProjects(): Promise<StudioProjectSummary[]> {
   } catch {
     return [];
   }
-  const loaded = await Promise.all(ids.filter(isSafeStudioId).map(loadStudioProject));
+  const loaded = await Promise.all(ids.filter(isSafeStudioId).map(id => loadStudioProject(id)));
   return loaded
     .filter((p): p is StudioProject => p !== null)
     .map(summarizeStudioProject)
@@ -555,6 +560,18 @@ export async function listStudioProjects(): Promise<StudioProjectSummary[]> {
 }
 
 const scaffoldedDecks = new Set<string>();
+
+// An aborted first import only has generated files. Never discard a saved project.
+export async function discardStudioDraft(id: string): Promise<void> {
+  await serializeStudioWrite(id, async () => {
+    const dir = studioProjectDir(id);
+    if (existsSync(path.join(dir, 'project.json')) || existsSync(path.join(dir, 'project.json.bak'))) return;
+    await rm(dir, { recursive: true, force: true });
+    for (const key of scaffoldedDecks) {
+      if (key.startsWith(`${id}:`)) scaffoldedDecks.delete(key);
+    }
+  });
+}
 
 export async function removeStudioProject(id: string): Promise<void> {
   if (!isSafeStudioId(id)) return;
@@ -799,18 +816,49 @@ export async function writeDeckHtmlFromProject(project: StudioProject): Promise<
   });
 }
 
-async function writeDeckHtmlBodyUnlocked(project: StudioProject): Promise<string> {
+async function writeDeckHtmlBodyUnlocked(project: StudioProject, componentIndex?: number, signal?: AbortSignal): Promise<string> {
   const { fullHtml, sections } = renderDeckHtmlFromProject(project);
   sections.forEach((html, idx) => {
     project.slides[idx].sectionHtml = html;
   });
 
+  if (componentIndex !== undefined) validateComposition(project.slides[componentIndex]);
   const htmlPath = studioDeckHtmlPath(project.id);
   await writeAtomic(htmlPath, fullHtml);
-
+  signal?.throwIfAborted();
   project.deckVersion = (project.deckVersion || 0) + 1;
   await saveStudioProjectUnlocked(project);
   return htmlPath;
+}
+
+// Prepare outside the queue, then revalidate and commit against a private draft. Never publish
+// candidate HTML, revisions or redo changes to the live project before the JSON rename succeeds.
+export async function commitChartChange(
+  project: StudioProject, index: number, expected: string | { inlineSlideId: string },
+  apply: (draft: StudioProject, slide: StudioSlide) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return serializeStudioWrite(project.id, async () => {
+    signal?.throwIfAborted();
+    if (isStudioProjectDeleted(project.id)) throw stale();
+    await ensureDeckScaffoldUnlocked(project.id, project.outline!.styleId);
+    const slide = project.slides[index];
+    // A blur carries the full current DOM. Previous blurs may already have saved the
+    // shell while the chart itself must still match the one visible in that DOM.
+    const inline = typeof expected !== 'string';
+    if (!slide || (inline ? slide.id !== expected.inlineSlideId || !slide.composition : mutationKey(project, slide) !== expected)) throw stale();
+    const draft = structuredClone(project);
+    apply(draft, draft.slides[index]);
+    try {
+      await writeDeckHtmlBodyUnlocked(draft, inline ? undefined : index, signal);
+    } catch (err) {
+      await writeAtomic(studioDeckHtmlPath(project.id), renderDeckHtmlFromProject(project).fullHtml);
+      if (project.outline) await writeAtomic(studioOutlineMdPath(project.id), formatOutlineMarkdown(project.outline));
+      throw err;
+    }
+    Object.assign(project, { outline: draft.outline, slides: draft.slides, revisions: draft.revisions,
+      stateRevision: draft.stateRevision, updatedAt: draft.updatedAt, deckVersion: draft.deckVersion });
+  });
 }
 
 export const MAX_DECK_SIDECAR_BYTES = 50 * 1024 * 1024;
