@@ -34,7 +34,7 @@
     "echarts": "6.1.0",
     "jszip": "^3.10.1",
     "parse5": "^8.1.1",
-    "pdfjs-dist": "^4.10.38",
+    "pdfjs-dist": "^6.5.438",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-dropzone": "^20.2.3"
