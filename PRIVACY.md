@@ -15,7 +15,7 @@ Auro stores projects locally. The features you use and the providers you select 
 | Activity | Potential input | Destination |
 | --- | --- | --- |
 | Editing, viewing rehearsal history and navigating slides | Slides, scripts and timings | Local storage |
-| AI writing, project Q&A or knowledge compilation | Instructions, chat history, attached files, images and retrieved project context | Selected model service or CLI and its providers |
+| AI writing, project Q&A or knowledge compilation | Instructions, chat history, attached files, images, video keyframes and retrieved project context | Selected model service or CLI and its providers |
 | Preparing a presentation with Gemini | Full PDF and filename, including PDFs exported from PowerPoint | [Gemini Files API](https://ai.google.dev/gemini-api/docs/files) |
 | Online meeting | Microphone, system audio, transcription hints and recent text | Local recording, with chunks sent to the selected transcriber in real time |
 | In-person meeting or imported recording | Microphone recording or imported audio | Local storage, then the configured transcriber after recording stops or the file is imported |
@@ -27,7 +27,7 @@ Google documents automatic deletion of Files API uploads after 48 hours. For som
 ## Storage and deletion
 
 - Under `~/Library/Application Support/` on macOS or `%APPDATA%` on Windows, installed builds use `stealth-prompter-copilot` and source builds use `auro-dev`. The data management panel in Settings shows disk usage and cleanup options for the current profile.
-- The `decks/`, `studio/`, `wikis/` and `meetings/` folders contain presentations, project material, knowledge, recordings and transcripts. Custom styles use `ppt-styles/`. Speech audio uses `tts-cache/`.
+- The `decks/`, `studio/`, `wikis/` and `meetings/` folders contain presentations, project material, knowledge, recordings and transcripts. Custom styles use `ppt-styles/` and custom playbooks use `studio-playbooks/`. Speech audio uses `tts-cache/`.
 - Auro encrypts new API keys entered through Settings with Electron `safeStorage` before persisting them in `settings.json`. When encryption is unavailable, newly entered keys stay in memory for the current run. Treat other settings, documents and recordings as unencrypted. Manage environment variables and third-party CLI credentials separately.
 - Source builds may briefly write launch variables to `build/launch-env.json` and attempt to remove that file on launch. Keep build folders, user data, configuration files, recordings and raw logs private.
 - Local deletion does not retract requests or remove exports, shared copies, external backups or provider sessions. Review and remove those separately where necessary.

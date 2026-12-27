@@ -43,6 +43,7 @@ import type {
   StudioGenerateScriptsOptions,
   StudioGenerateScriptsResult,
   StudioScriptRewriteAction,
+  StudioImportPptxOptions,
   StudioSendChatParams,
   StudioStartFromHubParams,
   StudioState,
@@ -276,16 +277,10 @@ interface Api {
   studioPickHubFiles(kind: 'any' | 'doc' | 'image' | 'video'): Promise<StudioHubAttachment[]>;
   studioInspectHubPaths(filePaths: string[]): Promise<StudioHubAttachment[]>;
   studioStartFromHub(params: StudioStartFromHubParams): Promise<{ projectId: string } | null>;
-  studioChooseImportPptx(opts?: {
-    styleId?: PptStyleId;
-    wikiId?: string;
-    prompt?: string;
-    autoRunAgent?: boolean;
-    webSearch?: boolean;
-  }): Promise<{ projectId: string } | null>;
+  studioChooseImportPptx(opts?: StudioImportPptxOptions): Promise<{ projectId: string } | null>;
   studioImportPptx(
     pptxPath: string,
-    opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean; webSearch?: boolean },
+    opts?: StudioImportPptxOptions,
   ): Promise<{ projectId: string } | null>;
   studioStartProjectShow(id: string, fromSlide?: number): Promise<void>;
   studioRenameProject(id: string, title: string): Promise<void>;
@@ -299,11 +294,13 @@ interface Api {
   studioChooseTemplateSources(opts?: {
     prompt?: string;
     autoRunAgent?: boolean;
+    extractPlaybook?: boolean;
   }): Promise<{ projectId: string } | null>;
   studioStartTemplateProject(params: {
     filePaths?: string[];
     prompt?: string;
     autoRunAgent?: boolean;
+    extractPlaybook?: boolean;
   }): Promise<{ projectId: string } | null>;
   studioChooseDesignSources(): Promise<void>;
   studioAttachDesignSources(filePaths: string[]): Promise<void>;
@@ -318,6 +315,21 @@ interface Api {
     filePath: string,
     conflictStrategy?: import('../electron/types').StyleImportConflictStrategy,
   ): Promise<import('../electron/types').StyleImportResult>;
+  studioListPlaybooks(): Promise<import('../electron/types').DeckPlaybookCatalogItem[]>;
+  studioRenameCustomPlaybook(
+    playbookId: import('../electron/types').DeckPlaybookId,
+    name: string,
+  ): Promise<import('../electron/types').DeckPlaybookCatalogItem>;
+  studioDeleteCustomPlaybook(playbookId: import('../electron/types').DeckPlaybookId): Promise<boolean>;
+  studioExportCustomPlaybook(
+    playbookId: import('../electron/types').DeckPlaybookId,
+  ): Promise<import('../electron/types').PlaybookExportResult | null>;
+  studioChooseImportCustomPlaybook(): Promise<import('../electron/types').PlaybookImportResult | null>;
+  studioImportCustomPlaybook(
+    filePath: string,
+    conflictStrategy?: import('../electron/types').StyleImportConflictStrategy,
+  ): Promise<import('../electron/types').PlaybookImportResult>;
+  studioDetectZipArchiveKind(filePath: string): Promise<'playbook' | 'style'>;
   studioChooseBriefFiles(): Promise<void>;
   studioAttachBriefPaths(filePaths: string[]): Promise<void>;
   studioRemoveBriefFile(index: number): Promise<void>;

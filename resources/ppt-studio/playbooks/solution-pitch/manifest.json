@@ -1,0 +1,17 @@
+{
+  "id": "solution-pitch",
+  "version": 1,
+  "name": "商业与政企解决方案",
+  "summary": "面向汇报答辩、售前方案与立项评审：按听众问题链组织章节，判断式长标题搭配底部核心结论收口，突出架构边界与投入产出。",
+  "defaultDeliveryMode": "live-talk",
+  "defaultChromeMode": "standard",
+  "defaultProjectTitleFallback": "专项解决方案汇报",
+  "defaultChapterFallback": "核心方案",
+  "recommendedArchetypes": ["argument", "architecture", "comparison", "data-chart"],
+  "copyPolicy": {
+    "requireConclusion": true,
+    "allowActionStepList": false,
+    "allowBreadcrumbArrows": false,
+    "titleMaxChars": 16
+  }
+}

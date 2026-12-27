@@ -1,5 +1,7 @@
 import { validateComposition, stale } from './studio-charts/snapshot';
 import { mutationKey } from './studio-charts/edit';
+import { showcaseMutationKey } from './studio-showcase/edit';
+import { validateShowcaseComposition } from './studio-showcase/snapshot';
 import { createHash, randomBytes } from 'crypto';
 import { app, shell } from 'electron';
 import { existsSync } from 'fs';
@@ -225,6 +227,7 @@ export function summarizeStudioProject(p: StudioProject): StudioProjectSummary {
     title: p.title,
     phase: p.phase,
     styleId: p.outline?.styleId,
+    ...(p.outline?.playbookId ? { playbookId: p.outline.playbookId } : {}),
     slideCount: slides.length || outlineSlides.length || 0,
     deckVersion: p.deckVersion || 0,
     hasDeckHtml: slides.length > 0 && isSafeStudioId(p.id) && existsSync(studioDeckHtmlPath(p.id)),
@@ -816,13 +819,21 @@ export async function writeDeckHtmlFromProject(project: StudioProject): Promise<
   });
 }
 
-async function writeDeckHtmlBodyUnlocked(project: StudioProject, componentIndex?: number, signal?: AbortSignal): Promise<string> {
+async function writeDeckHtmlBodyUnlocked(
+  project: StudioProject,
+  component?: { kind: 'chart' | 'showcase'; index: number },
+  signal?: AbortSignal,
+): Promise<string> {
   const { fullHtml, sections } = renderDeckHtmlFromProject(project);
   sections.forEach((html, idx) => {
     project.slides[idx].sectionHtml = html;
   });
 
-  if (componentIndex !== undefined) validateComposition(project.slides[componentIndex]);
+  if (component?.kind === 'chart') validateComposition(project.slides[component.index]);
+  if (component?.kind === 'showcase' &&
+      validateShowcaseComposition(project.slides[component.index], project)?.status !== 'ready') {
+    throw stale();
+  }
   const htmlPath = studioDeckHtmlPath(project.id);
   await writeAtomic(htmlPath, fullHtml);
   signal?.throwIfAborted();
@@ -850,7 +861,7 @@ export async function commitChartChange(
     const draft = structuredClone(project);
     apply(draft, draft.slides[index]);
     try {
-      await writeDeckHtmlBodyUnlocked(draft, inline ? undefined : index, signal);
+      await writeDeckHtmlBodyUnlocked(draft, inline ? undefined : { kind: 'chart', index }, signal);
     } catch (err) {
       await writeAtomic(studioDeckHtmlPath(project.id), renderDeckHtmlFromProject(project).fullHtml);
       if (project.outline) await writeAtomic(studioOutlineMdPath(project.id), formatOutlineMarkdown(project.outline));
@@ -858,6 +869,47 @@ export async function commitChartChange(
     }
     Object.assign(project, { outline: draft.outline, slides: draft.slides, revisions: draft.revisions,
       stateRevision: draft.stateRevision, updatedAt: draft.updatedAt, deckVersion: draft.deckVersion });
+  });
+}
+
+export async function commitShowcaseChange(
+  project: StudioProject,
+  index: number,
+  expected: string | { inlineSlideId: string },
+  apply: (draft: StudioProject, slide: StudioSlide) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return serializeStudioWrite(project.id, async () => {
+    signal?.throwIfAborted();
+    if (isStudioProjectDeleted(project.id)) throw stale();
+    await ensureDeckScaffoldUnlocked(project.id, project.outline!.styleId);
+    const slide = project.slides[index];
+    const inline = typeof expected !== 'string';
+    if (
+      !slide ||
+      (inline
+        ? slide.id !== expected.inlineSlideId || !slide.showcase
+        : showcaseMutationKey(project, slide) !== expected)
+    ) {
+      throw stale();
+    }
+    const draft = structuredClone(project);
+    apply(draft, draft.slides[index]);
+    try {
+      await writeDeckHtmlBodyUnlocked(draft, { kind: 'showcase', index }, signal);
+    } catch (err) {
+      await writeAtomic(studioDeckHtmlPath(project.id), renderDeckHtmlFromProject(project).fullHtml);
+      if (project.outline) await writeAtomic(studioOutlineMdPath(project.id), formatOutlineMarkdown(project.outline));
+      throw err;
+    }
+    Object.assign(project, {
+      outline: draft.outline,
+      slides: draft.slides,
+      revisions: draft.revisions,
+      stateRevision: draft.stateRevision,
+      updatedAt: draft.updatedAt,
+      deckVersion: draft.deckVersion,
+    });
   });
 }
 

@@ -1,0 +1,17 @@
+{
+  "id": "product-showcase",
+  "version": 1,
+  "name": "产品介绍与特性发布",
+  "summary": "面向产品推介、发布会与功能路演：高呼吸感无结论条大画幅，Hero 单点特写与 Bento 特性拼图交替，台面极简克制、突出真实产品视觉。",
+  "defaultDeliveryMode": "live-talk",
+  "defaultChromeMode": "no-conclusion",
+  "defaultProjectTitleFallback": "产品核心特性介绍",
+  "defaultChapterFallback": "核心亮点",
+  "recommendedArchetypes": ["hero-feature", "bento-grid", "scenario-flow", "comparison", "data-chart"],
+  "copyPolicy": {
+    "requireConclusion": false,
+    "allowActionStepList": false,
+    "allowBreadcrumbArrows": false,
+    "titleMaxChars": 16
+  }
+}

@@ -99,6 +99,17 @@
   font-size: 0.87em;
   line-height: 1.6;
 }
+.card__facts em.card__facts-tag {
+  font-style: normal;
+  font-size: 0.78em;
+  font-weight: 600;
+  color: var(--card-step-text);
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--card-faint);
+  line-height: 1.5;
+  align-self: center;
+}
 
 .card__transition {
   display: flex;

@@ -9,6 +9,7 @@ export interface GeneratedSlideResult {
   sectionHtml: string;
   cards?: SlideCards;
   composition?: StudioComposition;
+  showcase?: import('../studio-showcase/types').StudioShowcaseComposition;
 }
 
 export const columnSystem = '为单系列柱状图拟定中文标题、左侧结论卡短标题和高亮项。只返回指定 JSON。两个标题各不超过 16 字，使用纯文字，不写数字、单位、标记或公式。结论卡下方由系统计算首末变化。默认高亮最大值，用户明确强调某一项才选对应行 ID。';

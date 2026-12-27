@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
+import vm from 'node:vm';
 import {
   adjustSectionStepCount,
   assembleDeckHtml,
@@ -14,6 +17,7 @@ import {
   normalizeStyleId,
   parseDeckSections,
   reconcileDeckChrome,
+  translateCheckWhy,
 } from './ppt-styles';
 
 test('ppt-styles parses all 8 built-in style catalogs with expected layout counts and legacy aliases', () => {
@@ -234,4 +238,231 @@ test('extractSlideVisualOutline detects hasMedia across all built-in image-slot 
   const tableVisual = extractSlideVisualOutline(longTableSlide);
   assert.ok(tableVisual.outline.includes('合计') && tableVisual.outline.includes('550 万'), 'must retain final summary/total row');
   assert.ok(tableVisual.outline.includes('项目 1'), 'must retain early rows');
+});
+
+test('reconcileDeckChrome updates split-span page-fraction totals both with and without page-total role', () => {
+  // Legacy split-span footer missing data-studio-role="page-total" (repro of 658c366c02b2 P12 "12 / 12")
+  const legacySplit = `<section data-layout="chapter">
+    <footer>
+      <div data-studio-role="page-fraction" style="display:flex;gap:6px;">
+        <span data-studio-role="page-num">12</span>
+        <span style="color:#8F8A82;">/</span>
+        <span style="color:#8F8A82;">12</span>
+      </div>
+    </footer>
+  </section>`;
+  const deck16 = Array.from({ length: 16 }, (_, idx) =>
+    idx === 11 ? legacySplit : '<section data-layout="auto"><span data-studio-role="page-num">01</span></section>',
+  );
+  const rec = reconcileDeckChrome(deck16, 'cobalt-risograph');
+  assert.match(rec[11], /data-studio-role="page-num">12<\/span>/);
+  assert.match(rec[11], /<span style="color:#8F8A82;">\/<\/span>\s*<span style="color:#8F8A82;">16<\/span>/);
+
+  // Built-in cobalt-risograph chapter & shell templates now carry explicit page-total markers
+  const crChapter = extractLayoutSection('cobalt-risograph', 'chapter');
+  assert.match(crChapter, /data-studio-role="page-total"/);
+  const recChapter = reconcileDeckChrome(
+    Array.from({ length: 16 }, (_, idx) => (idx === 4 ? crChapter : '<section data-layout="auto"></section>')),
+    'cobalt-risograph',
+  );
+  assert.match(recChapter[4], /data-studio-role="page-num">05<\/span>/);
+  assert.match(recChapter[4], /data-studio-role="page-total"[^>]*>16<\/span>/);
+});
+
+test('checkSampleResidue exempts shell chrome labels, dates, CHAPTER N, THANK YOU boilerplate, and generic uppercase headings', () => {
+  const res = checkSampleResidue(
+    [
+      {
+        slide: 1,
+        label: '01 封面',
+        texts: ['2026 年 12 月', 'CHAPTER 01', 'THANK YOU · 感谢聆听', 'GOVERNANCE', '核心洞察', '核心结论'],
+      },
+    ],
+    '全球人形机器人产业深度研究报告',
+    '<section></section>',
+  );
+  assert.deepEqual(res.fatal, []);
+  assert.deepEqual(res.minor, []);
+
+  // Real sample tokens inside THANK YOU or standalone still trigger fatal errors
+  const contaminated = checkSampleResidue(
+    [{ slide: 1, label: '01', texts: ['THANK YOU · 星云数智', '品牌名称'] }],
+    '正常标题',
+    '<section></section>',
+  );
+  assert.equal(contaminated.fatal.length, 2);
+});
+
+test('built-in shell contrast tokens, user-slot semantics, and playbook budgets are clean', () => {
+  const tealShell = readFileSync(path.join(process.cwd(), 'resources/ppt-studio/styles/teal-paper/shell.html'), 'utf8');
+  assert.equal(tealShell.includes('#A8A69E'), false, 'teal-paper/shell.html should not use low-contrast #A8A69E');
+  assert.ok(tealShell.includes('#6B6A64'));
+
+  const obsShell = readFileSync(path.join(process.cwd(), 'resources/ppt-studio/styles/obsidian-editorial/shell.html'), 'utf8');
+  assert.equal(/#(?:999999|A3A3A3|8C8C8C)/i.test(obsShell), false, 'obsidian-editorial/shell.html should use >=4.5:1 chrome ink');
+  assert.ok(obsShell.includes('#6E6E6E'));
+
+  for (const rel of [
+    'resources/ppt-studio/styles/vitality-green/layouts.html',
+    'resources/ppt-studio/styles/violet-pioneer/layouts.html',
+  ]) {
+    const html = readFileSync(path.join(process.cwd(), rel), 'utf8');
+    const userSlots = html.match(/<image-slot\b[^>]*data-source="user"[^>]*>/g) || [];
+    assert.ok(userSlots.length >= 1, `${rel} should have at least one data-source="user" slot`);
+    for (const tag of userSlots) {
+      assert.equal(/\bdata-prompt=/.test(tag), false, `${rel} data-source="user" slot must not carry conflicting data-prompt`);
+    }
+  }
+
+  const industryPb = readFileSync(path.join(process.cwd(), 'resources/ppt-studio/playbooks/industry-research/playbook.md'), 'utf8');
+  assert.match(industryPb, /280～360/);
+  assert.match(industryPb, /<image-slot>/);
+
+  const keynotePb = readFileSync(path.join(process.cwd(), 'resources/ppt-studio/playbooks/keynote-speech/playbook.md'), 'utf8');
+  assert.match(keynotePb, /fit="cover"/);
+  assert.match(keynotePb, /章节/);
+});
+
+test('deck_checks.js promotes absolute/transformed text overlaps to problems with 0.15 ratio threshold', () => {
+  type Rect = { left: number; top: number; right: number; bottom: number; width: number; height: number };
+  type MockEl = {
+    nodeType: number;
+    tagName?: string;
+    attrs: Record<string, string>;
+    style: Record<string, string>;
+    rect: Rect;
+    parentElement: MockEl | null;
+    childNodes: MockEl[];
+    children: MockEl[];
+    nodeValue?: string;
+    textContent: string;
+    scrollWidth: number;
+    clientWidth: number;
+    scrollHeight: number;
+    clientHeight: number;
+    hasAttribute: (k: string) => boolean;
+    getAttribute: (k: string) => string | null;
+    getBoundingClientRect: () => Rect;
+    closest: (sel: string) => MockEl | null;
+    querySelector: () => MockEl | null;
+    querySelectorAll: (sel: string) => MockEl[];
+    contains: (other: MockEl) => boolean;
+    remove: () => void;
+  };
+  const makeRect = (l: number, t: number, w: number, h: number): Rect => ({
+    left: l, top: t, width: w, height: h, right: l + w, bottom: t + h,
+  });
+  const makeEl = (tag: string, rect: Rect, style: Record<string, string> = {}, attrs: Record<string, string> = {}): MockEl => {
+    const el: MockEl = {
+      nodeType: 1, tagName: tag.toUpperCase(), attrs,
+      style: {
+        display: 'block', visibility: 'visible', opacity: '1', overflowX: 'visible', overflowY: 'visible',
+        color: 'rgb(10, 10, 10)', backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', fontSize: '20px', fontFamily: 'sans-serif', writingMode: 'horizontal-tb',
+        position: 'static', transform: 'none', ...style,
+      },
+      rect, parentElement: null, childNodes: [], children: [], textContent: '',
+      scrollWidth: rect.width, clientWidth: rect.width, scrollHeight: rect.height, clientHeight: rect.height,
+      hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+      getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+      getBoundingClientRect: () => rect,
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll(sel: string) {
+        if (sel !== '*') return [];
+        const list: MockEl[] = [];
+        const walk = (n: MockEl) => {
+          for (const ch of n.children) { list.push(ch); walk(ch); }
+        };
+        walk(el);
+        return list;
+      },
+      contains(other: MockEl) {
+        let cur: MockEl | null = other;
+        while (cur) { if (cur === el) return true; cur = cur.parentElement; }
+        return false;
+      },
+      remove() {},
+    };
+    return el;
+  };
+  const addChild = (p: MockEl, c: MockEl) => {
+    c.parentElement = p;
+    p.childNodes.push(c);
+    if (c.nodeType === 1) p.children.push(c);
+    return c;
+  };
+  const addText = (p: MockEl, text: string) => {
+    const tn: MockEl = {
+      nodeType: 3, attrs: {}, style: {}, rect: p.rect, parentElement: p, childNodes: [], children: [],
+      nodeValue: text, textContent: text, scrollWidth: 0, clientWidth: 0, scrollHeight: 0, clientHeight: 0,
+      hasAttribute: () => false, getAttribute: () => null, getBoundingClientRect: () => p.rect,
+      closest: () => null, querySelector: () => null, querySelectorAll: () => [], contains: () => false, remove() {},
+    };
+    p.childNodes.push(tn);
+    p.textContent += text;
+    return tn;
+  };
+
+  const runChecks = (slides: MockEl[]) => {
+    const src = readFileSync(path.join(process.cwd(), 'resources/ppt-studio/runtime/deck_checks.js'), 'utf8');
+    let selNode: MockEl | null = null;
+    const doc = {
+      querySelectorAll: (sel: string) => (sel === 'deck-stage > section' ? slides : []),
+      createRange: () => ({
+        selectNodeContents: (n: MockEl) => { selNode = n; },
+        setStart: (n: MockEl) => { selNode = n; },
+        setEnd() {},
+        getClientRects: () => (selNode ? [selNode.parentElement!.rect] : []),
+        getBoundingClientRect: () => (selNode ? selNode.parentElement!.rect : makeRect(0, 0, 0, 0)),
+      }),
+      createTreeWalker: (root: MockEl) => {
+        const nodes: MockEl[] = [];
+        const walk = (n: MockEl) => {
+          for (const ch of n.childNodes) {
+            if (ch.nodeType === 3) nodes.push(ch);
+            else walk(ch);
+          }
+        };
+        walk(root);
+        let idx = 0;
+        return { nextNode: () => (idx < nodes.length ? nodes[idx++] : null) };
+      },
+      createElement: (tag: string) => makeEl(tag, makeRect(0, 0, 100, 20)),
+      body: { appendChild() {} },
+    };
+    const fn = vm.runInNewContext(`(${src})`, {
+      document: doc,
+      NodeFilter: { SHOW_TEXT: 4 },
+      getComputedStyle: (el: MockEl) => el.style,
+    }) as (opts?: Record<string, unknown>) => {
+      problems: Array<{ slide: number; why: string; text: string }>;
+      warnings: Array<{ slide: number; why: string; text: string }>;
+    };
+    return fn({});
+  };
+
+  // Case 1: Rotated absolute vertical axis label clipping a quadrant label by ~22% (repro of de42adb285bf P13)
+  const slide1 = makeEl('section', makeRect(0, 0, 1920, 1080), { backgroundColor: 'rgb(255, 255, 255)' }, { 'data-label': '13 战略象限' });
+  const rotatedWrap = addChild(slide1, makeEl('div', makeRect(100, 420, 28, 220), { position: 'absolute', transform: 'matrix(0, -1, 1, 0, 0, 0)' }));
+  addText(rotatedWrap, 'AI大模型投入与估值');
+  const quadLabel = addChild(slide1, makeEl('div', makeRect(114, 520, 240, 100)));
+  addText(quadLabel, '左下：垂直与合规先锋');
+
+  const res1 = runChecks([slide1]);
+  assert.ok(
+    res1.problems.some((p) => p.why === 'overlapping text blocks'),
+    `expected rotated overlap to be promoted to problem, got problems=${JSON.stringify(res1.problems)} warnings=${JSON.stringify(res1.warnings)}`,
+  );
+  assert.equal(translateCheckWhy('overlapping text blocks'), '文字块发生重叠遮挡');
+
+  // Case 2: Static siblings sharing an outer absolute wrapper with ~20% overlap do NOT become a problem
+  const slide2 = makeEl('section', makeRect(0, 0, 1920, 1080), { backgroundColor: 'rgb(255, 255, 255)' }, { 'data-label': '02 正常页' });
+  const sharedAbs = addChild(slide2, makeEl('div', makeRect(0, 0, 1920, 1080), { position: 'absolute' }));
+  const boxA = addChild(sharedAbs, makeEl('div', makeRect(100, 100, 200, 100)));
+  addText(boxA, '左侧标题标签');
+  const boxB = addChild(sharedAbs, makeEl('div', makeRect(260, 100, 200, 100)));
+  addText(boxB, '右侧相邻内容');
+  const res2 = runChecks([slide2]);
+  assert.equal(res2.problems.some((p) => p.why === 'overlapping text blocks'), false);
+  assert.equal(res2.warnings.some((p) => p.why === 'overlapping text blocks'), false);
 });

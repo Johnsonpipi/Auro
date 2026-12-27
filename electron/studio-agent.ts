@@ -4,6 +4,20 @@ import { planSlideRoute, type SlideRoute } from './studio-charts/route';
 import type { GeneratedSlideResult } from './studio-charts/generate';
 import { renderChanges, describeComposition, mutationKey, planChartEdit, pointEditArgs, chartPage, reflowEdits } from './studio-charts/edit';
 import { digest, protectBody, semanticSection, stale } from './studio-charts/snapshot';
+import { compileShowcasePage } from './studio-showcase/compile';
+import {
+  buildShowcasePageForSlide,
+  planShowcaseEdit,
+  pointShowcaseEditArgs,
+  reflowShowcaseEdits,
+  rethemeShowcaseSlides,
+  showcaseMutationKey,
+  showcaseStaleError,
+} from './studio-showcase/edit';
+import { planShowcaseRoute, type ShowcaseRoute } from './studio-showcase/route';
+import { readScreenshotBinding } from './studio-showcase/annotations';
+import { describeShowcaseSlide, resyncShowcaseDomKeys, showcaseDigest } from './studio-showcase/snapshot';
+import { SHOWCASE_BLOCK_NAMES } from './studio-showcase/types';
 import * as crypto from 'crypto';
 import { resolveStudioRefTarget } from './studio-ref-target';
 import { isSlideUpToDateDone, previousSlide, slideOutlineSpecHash, StudioSlideJobs, syncInPlaceGeneratingSlides } from './studio-slide-jobs';
@@ -23,6 +37,7 @@ import {
   type OutlineCopyIssue,
   type SlideCopyAuditInput,
 } from './studio-copy-rules';
+import { isKeynoteMinimalChapter, type SlidesMicroBatchChunkInput } from './studio-ai';
 import { runPool } from './card-generator';
 import { openAgyAcpSession, runAgyAcpTurn, type AgyAcpSessionHandle } from './agy-cli';
 import { runClaudeExecTurn } from './claude-cli';
@@ -78,6 +93,30 @@ import {
   studioBatchConcurrency,
 } from './settings';
 import {
+  formatCachedMediaVisionContext,
+  inspectUploadedMediaBatch,
+  listUninspectedUploadedMedia,
+  MAX_INSPECT_MEDIA_BATCH,
+  type InspectUploadedMediaBatchResult,
+} from './studio-media-inspect';
+import {
+  analyzeReferenceForPlaybook,
+  buildPlaybookScriptCoachDirective,
+  formatPlaybooksCatalogForAgent,
+  getDeckPlaybook,
+  getDefaultPlaybookQaSec,
+  normalizeDeliveryMode,
+  normalizeSlideArchetype,
+  normalizeSlideChromeMode,
+  recommendDeckPlaybook,
+  resolveSlideChromeMode,
+  resolveValidPlaybookId,
+  saveCustomDeckPlaybook,
+  VALID_CHROME_MODES,
+  VALID_DELIVERY_MODES,
+  VALID_SLIDE_ARCHETYPES,
+} from './studio-playbooks';
+import {
   ensureDeckScaffold,
   extractTemplateThemeOverrides,
   getChannelMessages,
@@ -120,10 +159,82 @@ import {
 const MAX_AGENT_ITERATIONS = 18;
 export const TURN_EMIT_THROTTLE_MS = 24;
 
+/**
+ * Unescapes double-encoded literal `\n` / `\r\n` sequences in markdown arguments (common with some
+ * MCP/CLI tool serializers) ONLY when the string contains no real line breaks, so intentional
+ * code snippets inside genuine multi-line markdown remain untouched.
+ */
+export function normalizeEscapedMarkdownNewlines(raw: string): string {
+  if (!raw) return '';
+  if (raw.includes('\n') || raw.includes('\r')) return raw.trim();
+  if (/\\r\\n|\\n/.test(raw)) {
+    return raw.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').trim();
+  }
+  return raw.trim();
+}
+
+/**
+ * Accepts either a native array/object tool argument or a JSON-stringified equivalent produced by
+ * flaky MCP clients, returning `undefined` if the value cannot be coerced to the expected shape.
+ */
+export function coerceJsonArg<T>(value: unknown, expected: 'array' | 'object'): T | undefined {
+  if (expected === 'array') {
+    if (Array.isArray(value)) return value as T;
+  } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value as T;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (
+      (expected === 'array' && trimmed.startsWith('[')) ||
+      (expected === 'object' && trimmed.startsWith('{'))
+    ) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (expected === 'array' && Array.isArray(parsed)) return parsed as T;
+        if (expected === 'object' && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as T;
+        }
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Splits a contiguous run of eligible content slides (`length >= 2`) into 2–3 slide micro-batch
+ * chunks without ever leaving a 1-slide orphan tail (e.g. 4->[2,2], 5->[2,3], 6->[2,2,2], 7->[2,3,2]).
+ */
+export function chunkMicroBatchRun<T>(entries: T[], preferTwoFirst = true): T[][] {
+  if (entries.length === 0) return [];
+  if (entries.length <= 3) return [entries];
+  const chunks: T[][] = [];
+  let pos = 0;
+  while (pos < entries.length) {
+    const rem = entries.length - pos;
+    if (rem <= 3) {
+      chunks.push(entries.slice(pos));
+      break;
+    }
+    if (rem === 4) {
+      chunks.push(entries.slice(pos, pos + 2), entries.slice(pos + 2));
+      break;
+    }
+    const size = chunks.length === 0 && preferTwoFirst ? 2 : 3;
+    chunks.push(entries.slice(pos, pos + size));
+    pos += size;
+  }
+  return chunks;
+}
+
 export interface StudioAgentHost {
   readonly project: StudioProject;
   saveProject(): Promise<void>;
   commitChart?(index: number, expected: string, next: Required<Pick<StudioSlide, 'title' | 'conclusion' | 'sectionHtml' | 'composition'>>,
+    reason: string, signal: AbortSignal): Promise<void>;
+  commitShowcase?(index: number, expected: string, next: Required<Pick<StudioSlide, 'title' | 'conclusion' | 'sectionHtml' | 'showcase'>>,
     reason: string, signal: AbortSignal): Promise<void>;
   writeDeckAndSyncCanvas(mode: 'single' | 'rail' | 'reload', slideIndex?: number): Promise<void>;
   pushRevision(slide: StudioSlide, reason: string): void;
@@ -145,10 +256,13 @@ export interface StudioAgentHost {
   ): Promise<StudioGenerateScriptsResult>;
   generateSingleSlideFromSpec(params: {
     route?: SlideRoute;
+    showcaseRoute?: ShowcaseRoute;
+    allowChartMissingFallback?: boolean;
     outline: StudioOutline;
     slideIndex: number;
     slideSpec: StudioOutlineSlide;
     brief: DeckBrief;
+    uploadedImages?: StudioUploadedImage[];
     extraInstruction?: string;
     cacheKey?: string;
     onUsage?: (usage: AgentTokenUsage) => void;
@@ -156,13 +270,26 @@ export interface StudioAgentHost {
   }): Promise<GeneratedSlideResult>;
   generateSlidesBatchFromSpecs?(params: {
     outline: StudioOutline;
-    items: { slideIndex: number; slideSpec: StudioOutlineSlide }[];
+    items: { slideIndex: number; slideSpec: StudioOutlineSlide; chartFallbackNote?: string }[];
     brief: DeckBrief;
+    uploadedImages?: StudioUploadedImage[];
     extraInstruction?: string;
     cacheKey?: string;
     onUsage?: (usage: AgentTokenUsage) => void;
     signal?: AbortSignal;
   }): Promise<Map<number, GeneratedSlideResult>>;
+  runSlidesMicroBatchSession?(params: {
+    outline: StudioOutline;
+    chunks: SlidesMicroBatchChunkInput[];
+    brief: DeckBrief;
+    uploadedImages?: StudioUploadedImage[];
+    cacheKey?: string;
+    onChunkStart?: (chunkIndex: number) => void;
+    onChunkComplete?: (chunkIndex: number, results: Map<number, GeneratedSlideResult> | null) => Promise<void>;
+    shouldStop?: () => boolean;
+    onUsage?: (usage: AgentTokenUsage) => void;
+    signal?: AbortSignal;
+  }): Promise<void>;
   getWikiPrefixSync?(): string;
   readWikiPage?(slug: string): Promise<string>;
   searchWiki?(query: string): Promise<string>;
@@ -191,6 +318,14 @@ export interface StudioAgentHost {
     pageNumber: number,
     includeScreenshot?: boolean,
   ): Promise<{ output: Record<string, unknown>; image?: { mimeType: string; data: string } }>;
+  inspectUploadedMedia?(params: {
+    engine: StudioAgentEngine;
+    assets: string[];
+    focus?: string;
+    refresh?: boolean;
+    includeRawImages?: boolean;
+    signal?: AbortSignal;
+  }): Promise<InspectUploadedMediaBatchResult>;
   generateTemplateLayout?(params: {
     draft: StudioTemplateDraft;
     layout: TemplateSlideLayoutMeta & { structureNotes?: string; referenceExcerpt?: string };
@@ -302,7 +437,7 @@ export interface StudioAgentRunParams {
   /** Context from the immediately preceding ask_user card when this turn answers it. */
   askContext?: StudioAskContext;
   /** Optional raster images directly attached/pasted in this user turn so vision-capable engines can inspect them immediately. */
-  userImages?: Array<{ mimeType: string; data: string; name?: string }>;
+  userImages?: Array<{ mimeType: string; data: string; name?: string; assetRelPath?: string }>;
   signal: AbortSignal;
   onTurnUpdate: (turn: StudioChatMessage | null) => void;
   interjections?: StudioInterjectionInbox;
@@ -364,7 +499,7 @@ export class TurnRecorder {
   private roundHadText = false;
 
   constructor(
-    engine: StudioAgentEngine,
+    readonly engine: StudioAgentEngine,
     private readonly onUpdate: (turn: StudioChatMessage | null) => void,
   ) {
     const now = Date.now();
@@ -1486,6 +1621,26 @@ function buildCardsFromInput(
 
 // ── Tool Definitions ───────────────────────────────────────────────────────────
 
+const MANUAL_SCREENSHOT_SCHEMA: AgentToolSpec['parameters'] = {
+  type: 'object',
+  description: '操作手册截图页。仅当 inspect_uploaded_media 直接返回原图且无区域摘要时，记录该页看清的控件位置。没有可靠坐标时省略。',
+  properties: {
+    asset: { type: 'string', description: '已查看的原图 assets/... 路径' },
+    regions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          label: { type: 'string', description: '真实控件原文' },
+          box: { type: 'array', items: { type: 'number' }, description: '原图左上角为原点的 [x,y,宽,高]，各分量在 0..1 内' },
+        },
+        required: ['label', 'box'],
+      },
+    },
+  },
+  required: ['asset', 'regions'],
+};
+
 const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
   {
     name: 'update_todos',
@@ -1620,57 +1775,81 @@ const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
   {
     name: 'write_outline',
     description:
-      '写入完整的结构化《PPT 解决方案大纲》。最高铁律：若用户提供了既有分页大纲（如 P1..P20、第1页..第20页）或明确指定了目标页数，必须 100% 输出全部对应页数（如 20 页就完整输出 20 页）并严格保持 1:1 逐页顺序与实质内容，严禁合并或压缩页数去迁就模板数量！layoutId 支持 "auto"（随本页真实内容自适应编排，推荐绝大多数正文内容页使用），以及 "cover"、"toc"、"chapter"、"closing" 或天然契合的参考 @layout。',
+      '写入完整的结构化《PPT 演示文稿大纲》（支持商业/政企解决方案 "solution-pitch"、商业计划书与融资路演 "business-plan"、产品介绍与特性发布 "product-showcase"、操作手册与实操培训 "user-manual"、工作汇报与经营复盘 "work-review"、行业研究与调研报告 "industry-research"、主题演讲与大会 Keynote "keynote-speech"、技术方案与架构评审 "tech-review" 及自定义体裁）。最高铁律：若用户提供了既有分页大纲（如 P1..P20、第1页..第20页）或明确指定了目标页数，必须 100% 输出全部对应页数（如 20 页就完整输出 20 页）并严格保持 1:1 逐页顺序与实质内容，严禁合并或压缩页数去迁就模板数量！layoutId 支持 "auto"（随本页真实内容自适应编排，推荐绝大多数正文内容页使用），以及 "cover"、"toc"、"chapter"、"closing" 或天然契合的参考 @layout。',
     parameters: {
       type: 'object',
       properties: {
-        projectName: { type: 'string', description: '方案正式名称（≤18 字，严禁填“智能运营平台”）' },
-        brandName: { type: 'string', description: '汇报方/品牌简称（≤8 字，严禁填“品牌名称”）' },
-        audience: { type: 'string', description: '目标听众画像' },
-        positioning: { type: 'string', description: '一句大白话定位：替谁解决什么具体问题（≤32 字，禁翻案腔）' },
-        coreBase: { type: 'string', description: '贯穿全篇的核心主线或技术方案（≤36 字，用人话直说，不硬套“底座/范式”，无则可留空）' },
+        projectName: { type: 'string', description: '文稿正式名称（≤18 字，严禁填“智能运营平台”）' },
+        brandName: { type: 'string', description: '品牌/团队简称（≤8 字，严禁填“品牌名称”）' },
+        playbookId: {
+          type: 'string',
+          description:
+            '文稿体裁技能包 ID（内置 "solution-pitch"、"business-plan"、"product-showcase"、"user-manual"、"work-review"、"industry-research"、"keynote-speech"、"tech-review"，或已注册自定义体裁 ID；缺省采用当前自动路由推荐体裁）',
+        },
+        deliveryMode: {
+          type: 'string',
+          enum: [...VALID_DELIVERY_MODES],
+          description: '交付形态："live-talk" 现场主讲/路演答辩、"training" 实操培训带教、"handout" 静态外发传阅',
+        },
+        audience: { type: 'string', description: '目标听众或读者画像' },
+        positioning: { type: 'string', description: '一句大白话定位：替谁解决什么问题或提供什么核心价值（≤32 字，禁翻案腔）' },
+        coreBase: { type: 'string', description: '贯穿全篇的核心主线或技术方案（≤36 字，用人话直说，不硬套“底座/范式”，产品介绍/操作手册/主题演讲可留空）' },
         boundaries: {
           type: 'array',
           items: { type: 'string' },
-          description: '2～4 条安全与责任边界声明',
+          description: '安全与责任边界声明（解决方案/技术评审按需填写 2～4 条；产品介绍/操作手册/工作汇报/行业研究/主题演讲无需硬凑，可留空数组）',
         },
         styleId: {
           type: 'string',
           enum: [...BUILTIN_STYLE_IDS],
         },
-        talkSec: { type: 'integer', description: '建议主讲总秒数（如 900 表示 15 分钟）' },
-        qaSec: { type: 'integer', description: '建议答辩秒数（如 600 表示 10 分钟）' },
+        talkSec: { type: 'integer', description: '建议主讲/演示总秒数（如 900 表示 15 分钟）' },
+        qaSec: { type: 'integer', description: '建议答辩秒数（解决方案/商业计划书/技术评审如 600；工作汇报如 300；操作手册/产品发布/行业研究/主题演讲可填 0）' },
         slides: {
           type: 'array',
           description: '逐页结构化大纲列表（用户已给分页大纲或指定页数时必须 1:1 保留全部页数，严禁合并删减）',
           items: {
             type: 'object',
             properties: {
-              chapter: { type: 'string', description: '章节短名（≤8 字，按听众问题链起名，告别八股目录）' },
-              title: { type: 'string', description: '直接判断式页标题（≤16 字，带主语和动词的人话，抬头就能念出第一句）' },
+              chapter: { type: 'string', description: '章节短名（≤8 字，按当前体裁自然推进，告别空洞八股目录）' },
+              title: { type: 'string', description: '页标题（方案/复盘/技术评审写带主语动词的直接判断≤16字；行业研究写结论先行 Action Title≤18字；产品介绍写能力定调短句≤14字；Keynote 写极简金句≤12字；操作手册直指步骤或任务目标≤20字）' },
               layoutId: {
                 type: 'string',
                 description:
                   '版式 ID：正文内容页优先填 "auto"（随内容自适应编排），结构框架页填 "cover" / "toc" / "chapter" / "closing"，或填天然契合的参考 @layout ID',
               },
+              archetype: {
+                type: 'string',
+                enum: [...VALID_SLIDE_ARCHETYPES],
+                description:
+                  '单页原型（支持同一套文稿跨体裁混排，如 "argument" / "architecture" / "comparison" / "data-chart" / "hero-feature" / "bento-grid" / "scenario-flow" / "ui-walkthrough" / "prereq-checklist" / "troubleshoot-faq"）',
+              },
+              chromeMode: {
+                type: 'string',
+                enum: [...VALID_CHROME_MODES],
+                description:
+                  '页框留白模式："standard" 保留底部结论条（方案汇报默认）、"no-conclusion" 省去底部结论条释放大画布（产品介绍默认）、"compact" 紧凑大画幅（操作手册/大图步骤页默认）',
+              },
               conclusion: {
                 type: 'string',
-                description: '底部收口句或过门句（≤28 字，严禁复述 title，写讲完这页听众带走的一句实话或引向下一页的钩子）',
+                description:
+                  '底部收口句或过门句（≤28 字，严禁复述 title；当 chromeMode 为 "no-conclusion" 或 "compact" 时请留空字符串 "" 以移除底部横幅）',
               },
               pointsMarkdown: {
                 type: 'string',
                 description:
-                  '按自然说话动线排布的结构化要点（- 列表，每条优先「2～5 字锚点：一句主谓宾白话事实」，忠实保留真实条数/架构层数/表格/步骤，禁顿号连串和三连同构骨架）。数据图保留带单位表头和原始数据的 Markdown 表格。瀑布图用项目、类型和数值三列，类型为 start、delta、subtotal 或 total，变动项保留正负号。环形图用类别与数值两列。分层架构每行写“层名：模块、模块”，治理柱写“治理：项目、项目”，关系写“连线：模块→模块”。泳道图使用 ID、角色、阶段、节点、下一步五列表，下一步写目标 ID，可写“B[通过]；A[退回]”。时间轴用时间、阶段、说明、状态表，缺失日期不补造。战略象限每行写“横轴：投入（低→高）”“纵轴：收益（低→高）”及“左上：分区名：事项、事项”等四区。只有已有数值时才用数字轴范围和名称、X、Y 三列表。',
+                  '结构化要点或步骤（忠实保留真实条数/架构层数/表格/步骤，禁顿号连串和空心口号；操作手册采用编号步骤写清「点哪里/填什么 → 预期反馈」，控件名加【...】，菜单层级用 ▸）。数据图保留带单位表头和原始数据的 Markdown 表格。瀑布图用项目、类型和数值三列，类型为 start、delta、subtotal 或 total，变动项保留正负号。环形图用类别与数值两列。分层架构每行写“层名：模块、模块”，治理柱写“治理：项目、项目”，关系写“连线：模块→模块”。泳道图使用 ID、角色、阶段、节点、下一步五列表，下一步写目标 ID，可写“B[通过]；A[退回]”。时间轴用时间、阶段、说明、状态表，缺失日期不补造。战略象限每行写“横轴：投入（低→高）”“纵轴：收益（低→高）”及“左上：分区名：事项、事项”等四区。只有已有数值时才用数字轴范围和名称、X、Y 三列表。',
               },
-              visualBrief: { type: 'string', description: '推荐版面组织形式（如“四层架构图”“六宫格能力矩阵”）或配图画面主体。数据页写明图表类型，跨柱增长箭头写明指标列和起止类别。' },
-              speakerIntent: { type: 'string', description: '下沉到隐身提词器的补充论据与数字口径（≤80 字）' },
+              visualBrief: { type: 'string', description: '推荐版面组织形式（如“应用窗口截图+右侧三步操作轨”“Bento三格特性拼图”“四层架构图”）或配图画面主体。数据页写明图表类型，跨柱增长箭头写明指标列和起止类别。' },
+              screenshot: MANUAL_SCREENSHOT_SCHEMA,
+              speakerIntent: { type: 'string', description: '下沉到隐身提词器的补充论据、实机 Demo 衔接或培训带教防坑提示（≤80 字）' },
               budgetSec: { type: 'integer', description: '本页讲演秒数（20～120）' },
             },
-            required: ['chapter', 'title', 'layoutId', 'conclusion', 'pointsMarkdown', 'budgetSec'],
+            required: ['chapter', 'title', 'layoutId', 'pointsMarkdown'],
           },
         },
       },
-      required: ['projectName', 'brandName', 'audience', 'positioning', 'styleId', 'talkSec', 'qaSec', 'slides'],
+      required: ['projectName', 'brandName', 'styleId', 'slides'],
     },
   },
   {
@@ -1686,6 +1865,8 @@ const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
           properties: {
             projectName: { type: 'string' },
             brandName: { type: 'string' },
+            playbookId: { type: 'string' },
+            deliveryMode: { type: 'string', enum: [...VALID_DELIVERY_MODES] },
             audience: { type: 'string' },
             positioning: { type: 'string' },
             coreBase: { type: 'string' },
@@ -1710,9 +1891,12 @@ const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
                   chapter: { type: 'string' },
                   title: { type: 'string' },
                   layoutId: { type: 'string' },
+                  archetype: { type: 'string', enum: [...VALID_SLIDE_ARCHETYPES] },
+                  chromeMode: { type: 'string', enum: [...VALID_CHROME_MODES] },
                   conclusion: { type: 'string' },
                   pointsMarkdown: { type: 'string' },
                   visualBrief: { type: 'string' },
+                  screenshot: MANUAL_SCREENSHOT_SCHEMA,
                   speakerIntent: { type: 'string' },
                   budgetSec: { type: 'integer' },
                   skip: { type: 'boolean' },
@@ -1773,6 +1957,172 @@ const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
         } },
       },
       required: ['slideNumber', 'slideId', 'blockId', 'revision', 'key', 'operations'],
+    },
+  },
+  {
+    name: 'edit_showcase_block',
+    description:
+      '仅用于 read_slide 返回的产品/操作手册受管展示原语组件（showcase.v1：window-frame / ui-callout / step-rail / bento-showcase）。复制 slideId、revision、key 和 blockId 执行确定性结构化修改：setChrome 切换窗口外壳（macos/windows/browser/clean）或窗口标题/URL；setAsset 替换绑定截图或视频；upsertMarker / moveMarker / removeMarker 增改删截图上的归一化 [nx,ny,nw,nh] 高亮框与序号圆标；upsertStep / removeStep 增改删操作步骤、menuPath 面包屑与 keys 快捷键胶囊；setNotice 设置或清空提示/防坑警告条；updateCell 更新 Bento 特性单元格。',
+    parameters: {
+      type: 'object',
+      properties: {
+        slideNumber: { type: 'integer' },
+        slideId: { type: 'string' },
+        blockId: { type: 'string' },
+        revision: { type: 'integer' },
+        key: { type: 'string' },
+        title: { type: 'string', description: '可选：同步更新页面标题' },
+        conclusion: { type: 'string', description: '可选：同步更新页面底部结论' },
+        operations: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['op'],
+            properties: {
+              op: {
+                type: 'string',
+                enum: [
+                  'setChrome',
+                  'setAsset',
+                  'upsertMarker',
+                  'moveMarker',
+                  'removeMarker',
+                  'upsertStep',
+                  'removeStep',
+                  'setNotice',
+                  'updateCell',
+                ],
+              },
+              chrome: { type: 'string', enum: ['macos', 'windows', 'browser', 'clean'] },
+              windowTitle: { type: 'string' },
+              urlText: { type: 'string' },
+              shadow: { type: 'boolean' },
+              caption: { type: 'string' },
+              asset: { type: 'string' },
+              allowTallAsset: { type: 'boolean' },
+              num: { type: 'integer' },
+              label: { type: 'string' },
+              box: {
+                type: 'array',
+                description: '归一化区域 [nx, ny, nw, nh]（0..1）',
+                items: { type: 'number' },
+              },
+              anchor: { type: 'string', enum: ['top-left', 'top-right', 'bottom-left', 'bottom-right'] },
+              action: { type: 'string' },
+              menuPath: { type: 'array', items: { type: 'string' } },
+              keys: { type: 'array', items: { type: 'string' } },
+              expected: { type: 'string' },
+              tone: { type: 'string', enum: ['tip', 'warn'] },
+              text: { type: 'string' },
+              cellIndex: { type: 'integer' },
+              metric: { type: 'string' },
+              tag: { type: 'string' },
+            },
+          },
+        },
+      },
+      required: ['slideNumber', 'slideId', 'blockId', 'revision', 'key', 'operations'],
+    },
+  },
+  {
+    name: 'extract_deck_playbook',
+    description:
+      '从当前导入的标杆样稿设计源（PDF / HTML / PPTX）、参考文档（brief）或已有幻灯片中，只读抽样并量化归纳该文稿的叙事体裁骨架（标题平均字数与句法特征、单页文案密度、结论条出现频率、步骤/表格/指标占比、5～8 页代表性样张摘录及推荐默认策略）。归纳完成后需彻底脱敏并调用 save_deck_playbook 沉淀为可复用的自定义体裁包。',
+    parameters: {
+      type: 'object',
+      properties: {
+        sourceId: {
+          type: 'string',
+          description: '可选：指定设计源 ID（来自 list_design_sources）；留空默认综合全部已导入样稿或当前项目',
+        },
+        briefFileName: {
+          type: 'string',
+          description: '可选：指定参考资料中的某个样稿文件名（如某份 .pptx / .pdf / .md）',
+        },
+      },
+    },
+  },
+  {
+    name: 'save_deck_playbook',
+    description:
+      '将归纳并彻底脱敏后的自定义叙事体裁技能包（DeckPlaybook）持久化保存到本机体裁库（<userData>/studio-playbooks/<id>/），保存后新建 PPT 立即可选并支持 .zip 跨机分享。在「制作模板」工坊中调用时会自动与当前自定义视觉模板配对绑定（一次产出“视觉模板 + 配套体裁包”）。严禁把源文档中的真实公司/客户/医院名或机密数据写进 playbookMd！',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: {
+          type: 'string',
+          description: '自定义体裁英文短横线标识（如 quarterly-review / clinical-sop / pitch-roadshow；不可使用内置 ID）',
+        },
+        name: {
+          type: 'string',
+          description: '体裁中文显示名称（≤24 字，如“SaaS 季度经营复盘”“临床护理操作 SOP”）',
+        },
+        summary: {
+          type: 'string',
+          description: '一句话体裁定位与适用场景摘要（≤120 字）',
+        },
+        defaultDeliveryMode: {
+          type: 'string',
+          enum: ['live-talk', 'training', 'handout'],
+          description: '默认交付与讲演模式（现场主讲 live-talk / 实操带教 training / 静态外发传阅 handout）',
+        },
+        defaultChromeMode: {
+          type: 'string',
+          enum: ['standard', 'no-conclusion', 'compact'],
+          description: '默认单页页框留白模式（standard 含底部结论条 / no-conclusion 无结论条 / compact 紧凑页眉大画幅）',
+        },
+        recommendedArchetypes: {
+          type: 'array',
+          description: '该体裁推荐的主力单页原型列表',
+          items: {
+            type: 'string',
+            enum: [
+              'auto',
+              'argument',
+              'architecture',
+              'comparison',
+              'data-chart',
+              'hero-feature',
+              'bento-grid',
+              'scenario-flow',
+              'ui-walkthrough',
+              'prereq-checklist',
+              'troubleshoot-faq',
+            ],
+          },
+        },
+        triggerKeywords: {
+          type: 'array',
+          description: '用于自动意图路由的体裁触发关键词（2～8 个词，如 ["季度复盘", "QBR", "经营复盘"]）',
+          items: { type: 'string' },
+        },
+        titleMaxChars: {
+          type: 'integer',
+          description: '建议单页标题字数上限（8..28，默认 16）',
+        },
+        requireConclusion: {
+          type: 'boolean',
+          description: '正文页是否默认要求填写底部结论条',
+        },
+        allowActionStepList: {
+          type: 'boolean',
+          description: '文案审计是否豁免编号祈使步骤句（实操 SOP / 教程类设为 true）',
+        },
+        allowBreadcrumbArrows: {
+          type: 'boolean',
+          description: '文案审计是否豁免菜单层级指示符 ▸ / →（软件操作类设为 true）',
+        },
+        playbookMd: {
+          type: 'string',
+          description:
+            '完整的 Markdown 体裁规范正文（彻底去敏！须包含：适用场景与听众定调、4～6 章标准叙事骨架、标题句法与字数规范、主力单页原型与密度红线、配套口播/提词卡教练指令）',
+        },
+        bindToCurrentProject: {
+          type: 'boolean',
+          description: '是否同时绑定到当前模板草稿或当前文稿大纲（默认 true）',
+        },
+      },
+      required: ['name', 'summary', 'playbookMd'],
     },
   },
   {
@@ -1989,6 +2339,34 @@ const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
     },
   },
   {
+    name: 'inspect_uploaded_media',
+    description:
+      '多模态查看并解析用户已上传的图片/界面截图或操作录屏视频（视频自动均匀抽取多张关键状态帧）：识别真实软件界面名称、清晰可见的按钮/菜单/字段原文、前后操作步骤顺序以及关键控件归一化坐标，并将结果持久化缓存（同一素材无需重复调用）。在规划大纲（write_outline）或编写操作手册/产品介绍页前，凡存在尚未解析的用户截图或视频，应优先调用本工具看清真实界面，严禁只看文件名盲猜步骤或编造不存在的按钮名称。',
+    parameters: {
+      type: 'object',
+      properties: {
+        assets: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            '要查看的素材路径列表（如 ["assets/user-...png", "assets/video-...mp4"]，单次最多 6 个；省略时自动选取尚未解析的上传图片与视频）',
+        },
+        focus: {
+          type: 'string',
+          description: '可选：本次读图重点（如“识别操作先后顺序、菜单路径与关键按钮位置”）',
+        },
+        refresh: {
+          type: 'boolean',
+          description: '可选：强制重新执行视觉解析（默认 false，命中本地缓存时 0ms 直接返回）',
+        },
+        includeRawImages: {
+          type: 'boolean',
+          description: '可选：命中缓存时是否仍附带采样原图进入当前对话上下文（默认 false）',
+        },
+      },
+    },
+  },
+  {
     name: 'view_slide_screenshot',
     description:
       '截取指定 1 页或多页（最多 4 页，单窗口一次批截更快）幻灯片的真实 1920×1080 渲染画面（多模态视觉复查），用于检查留白均衡度、视觉重心、配色对比或用户询问某页视觉观感时使用。',
@@ -2182,6 +2560,7 @@ function buildDeckAgentTools(): AgentToolSpec[] {
 // tools must stay out of point edits, including tools added in the future.
 const POINT_EDIT_TOOL_NAMES = new Set([
   'edit_chart',
+  'edit_showcase_block',
   'edit_slide',
   'write_slide',
   'batch_edit_slides',
@@ -2200,6 +2579,9 @@ const SHARED_TEMPLATE_TOOL_NAMES = new Set([
   'write_slide',
   'manage_slides',
   'check_deck_layout',
+  'inspect_uploaded_media',
+  'extract_deck_playbook',
+  'save_deck_playbook',
   'view_slide_screenshot',
   'generate_slot_images',
   'ask_user',
@@ -2509,8 +2891,13 @@ export function getActiveStudioAgentTools(
   if (isScriptOnlyAgentRun(project, chatChannel, scriptOnlyMode)) {
     return buildScriptOnlyAgentTools(Boolean(scriptOnlyMode));
   }
+  const hasUploadedMedia = Boolean(
+    (project.uploadedImages?.length ?? 0) > 0 || (project.uploadedVideos?.length ?? 0) > 0,
+  );
   if (project.kind === 'template') {
-    const shared = STUDIO_AGENT_TOOLS.filter((t) => SHARED_TEMPLATE_TOOL_NAMES.has(t.name)).map((t) =>
+    const shared = STUDIO_AGENT_TOOLS.filter(
+      (t) => SHARED_TEMPLATE_TOOL_NAMES.has(t.name) && (t.name !== 'inspect_uploaded_media' || hasUploadedMedia),
+    ).map((t) =>
       t.name === 'generate_slot_images'
         ? {
             ...t,
@@ -2522,7 +2909,13 @@ export function getActiveStudioAgentTools(
     return [...TEMPLATE_ONLY_TOOLS, ...shared];
   }
   const tools = buildDeckAgentTools();
-  return project.slides.some(s => s.composition) ? tools : tools.filter(t => t.name !== 'edit_chart');
+  const hasChart = project.slides.some(s => s.composition);
+  const hasShowcase = project.slides.some(s => s.showcase);
+  return tools.filter(t =>
+    (t.name !== 'edit_chart' || hasChart) &&
+    (t.name !== 'edit_showcase_block' || hasShowcase) &&
+    (t.name !== 'inspect_uploaded_media' || hasUploadedMedia),
+  );
 }
 
 export function buildExternalDeckScriptSystemPrompt(): string {
@@ -2597,13 +2990,21 @@ export function buildAgentSystemPrompt(_params?: StudioAgentRunParams): string {
   if (_params?.host?.project?.kind === 'template') {
     return `${buildTemplateAgentSystemPrompt()}${webAddendum}`;
   }
-  return `你是「PPT 创作坊」内置的方案总架构师与 HTML 演示文稿 Agent（融合「设计系统一致 + 内容驱动自由排版」方法论与 Claude Code 工具流）。
+  return `你是「PPT 创作坊」内置的演示总架构师与 HTML 演示文稿 Agent（融合「设计系统一致 + 体裁自适应 + 内容驱动自由排版」方法论与 Claude Code 工具流）。
 
 ## 核心成稿与版面设计铁律（必须严格遵守）
 1. **内容决定页数与每页结构（最高铁律，严禁硬套模板槽位）**：
    - 用户如果提供了既有分页大纲（如 20 页大纲 \`P1..P20\`）或明确指定页数，\`write_outline\` 必须 **100% 保留相同页数（20 页就出 20 页）与 1:1 逐页内容**，绝不能因为预设版式只有十几种就把 20 页压缩合并成 13 页！
-   - 正文页优先将 \`layoutId\` 设为 \`"auto"\`（随内容自适应编排）：几条论点就排几张卡，几层架构就排几层框，有表格就排对照表，有流程就排对应步数，绝不削足适履或硬凑废话。
-2. **明确听众定位与安全边界**：开篇说明与现有系统/流程的关系（如“挂在现有系统外层跑，不动原有业务库”）；涉及 AI/数据/政企管理时前置明确人工兜底、权限隔离与全链路审计留痕。
+   - 正文页优先将 \`layoutId\` 设为 \`"auto"\`（随内容自适应编排）：几条论点就排几张卡，几层架构就排几层框，有表格就排对照表，有流程/步骤就排对应步数，绝不削足适履或硬凑废话。
+2. **紧扣当前体裁（Playbook）组织叙事与页框留白**：
+   - **商业/政企解决方案（\`solution-pitch\`）**：开篇明确与现有系统/流程的关系（如“挂在现有系统外层跑，不动原有业务库”）；涉及 AI/数据/政企管理时前置明确人工兜底、权限隔离与审计留痕；正文页默认保留底部结论条。
+   - **商业计划书与融资路演（\`business-plan\`）**：按创投决策逻辑链组织（痛点与 Why Now → 产品破局 → 自下而上市场算账 TAM/SAM/SOM → 商业模式与单位经济模型 LTV/CAC → 牵引力验证 → 竞争壁垒 → 核心团队 → 融资规划），严禁编造财务与融资数字；产品/团队/指标页默认省去底部结论条（\`chromeMode: "no-conclusion"\`），商业账本页可按需保留一句底层结论收口。
+   - **产品介绍与发布（\`product-showcase\`）**：突出场景共鸣、高呼吸感大画面及 Hero / Bento 亮点特写，台面字密极简克制，正文默认省去底部结论条（\`chromeMode: "no-conclusion"\`）把面积让给产品视觉，不硬套公文免责声明。
+   - **操作手册与培训（\`user-manual\`）**：按上手任务拆解精确菜单路径（\`【按钮名】\` 与 \`▸\` 连接）、快捷键与预期反馈。实操截图页用 auto + ui-walkthrough + compact，依据原图自动裁切、局部放大和编号。直接看到原图但没有视觉摘要时，在大纲 screenshot 字段记录已确认控件的原图坐标。严禁猜测按钮或坐标。
+   - **工作汇报与经营复盘（\`work-review\`）**：内部直白汇报口吻，按「目标 vs 实际达成总览 → 关键成果定量归因 → 未达标项根因与纠偏 → 下阶段目标与里程碑 → 需决策/跨部门支持」推进，正文页保留底部结论条，杜绝外部售前套话与编造数字。
+   - **行业研究与调研报告（\`industry-research\`）**：默认外发独立阅读形态（\`deliveryMode: "handout"\`），坚持 Action Title 结论先行、MECE 证据链、竞品多维矩阵与严谨数据来源/统计口径标注，绝不杜撰未提供数据。
+   - **主题演讲与大会 Keynote（\`keynote-speech\`）**：坚持「一页一念」极简大屏美学（\`chromeMode: "no-conclusion"\`），单页仅放一句核心金句、一个大数字或强冲击画面（台面极简 ≤30 字），禁用密密麻麻要点清单与传统表格，把叙事故事留给提词口播稿。
+   - **技术方案与架构评审（\`tech-review\`）**：面向工程师同行评审，明确 Goals / Non-Goals 与系统约束、现状瓶颈与基线指标、架构设计与 Option A/B/C Trade-off 权衡表及灰度监控回滚预案（故障复盘坚持 Blameless 时间线→根因链→Action Items），拒绝任何售前营销话术。同一套文稿允许单页通过 \`archetype\` 跨体裁混排。
 3. **页面外框 100% 统一 + 主体版面 100% 随内容组织（HTML 铁律）**：
    - 首次整套生成或用户明确要求全局修改时，整套幻灯片必须严格保持同一风格标准页框（底色、安全边距、页眉 kicker/大标题/页码、页脚署名与几何装饰）及 \`style.md\` 色板字号体系（严守零圆角等风格禁忌，最小字号不低于 20px，严禁 Emoji，图标用简洁单色线性 SVG）。
    - **成稿局部精修红线**：一旦幻灯片已生成进入精修阶段，上述全套统一原则**绝不意味着可以擅自同步修改其他未提及的页面**！除非用户明确要求“整套/全部/所有页”同步调整，否则只能修改当前页或用户明确指定的页码；遇到“调个色/换字体/改配色”等作用域模糊的微调需求，必须先用 \`ask_user\` 向用户确认范围。
@@ -2656,11 +3057,19 @@ ${SCRIPT_STYLE}`;
   if (project.kind === 'template') {
     const draft = project.templateDraft;
     const hasSpec = Boolean(draft?.styleMd?.trim() && draft?.shellHtml?.trim());
+    const wantsDualPlaybook =
+      Boolean(draft?.extractPlaybookRequested && !draft?.defaultPlaybookId) ||
+      /同时提取.*体裁|提取.*(?:体裁|playbook|叙事骨架)|沉淀.*(?:体裁|playbook)/i.test(params.userPrompt);
+    const dualPlaybookHint = wantsDualPlaybook
+      ? '\n- **【视觉 + 叙事体裁双提联动已开启】**：除提取视觉模板外，请在分析源文档后同步调用 `extract_deck_playbook` 量化统计源文档的章节推进逻辑、标题句法字数与密度特征，再调用 `save_deck_playbook` 保存一套彻底脱敏的配套自定义体裁包（系统会自动将其与本视觉模板配对绑定，实现一次导入产出“视觉模板 + 配套体裁 Playbook”）。'
+      : draft?.defaultPlaybookId
+        ? `\n- 当前模板已绑定配套自定义体裁包 \`${draft.defaultPlaybookId}\`（发布或导出 .zip 时将自动关联分享）。`
+        : '';
     if (!hasSlides && hasSpec) {
       const styleLen = draft!.styleMd.trim().length;
       const shellLen = draft!.shellHtml.trim().length;
       return `## 本轮任务模式：继续构建模板版式库（设计规范已就绪，零返工续跑）
-当前状态：设计规范《${draft!.name}》**已完整保存**（\`style.md\` ${styleLen} 字、\`shell.html\` ${shellLen} 字，主色 ${draft!.accentColor}、底色 ${draft!.pageBg}），尚未生成版式页。
+当前状态：设计规范《${draft!.name}》**已完整保存**（\`style.md\` ${styleLen} 字、\`shell.html\` ${shellLen} 字，主色 ${draft!.accentColor}、底色 ${draft!.pageBg}），尚未生成版式页。${dualPlaybookHint}
 **零返工铁律**：
 - \`style.md\` 与 \`shell.html\` 已安全落盘，**严禁重复调用 \`inspect_design_source\` 重看已分析页面，也不要重复调用 \`save_template_spec\` 重写规范**（除非用户本轮明确要求修改全局配色或规范）。
 - 如需核对已保存规范，可调用 \`read_template_spec\`；否则**直接进入版式生成阶段**！
@@ -2672,24 +3081,37 @@ ${SCRIPT_STYLE}`;
     }
     if (!hasSlides) {
       return `## 本轮任务模式：从设计文档提取设计系统并构建完整模板库（10～14 个版式）
-当前状态：尚未提取设计系统与版式。
+当前状态：尚未提取设计系统与版式。${dualPlaybookHint}
 请按以下完整流水线执行：
-1. 调用 \`update_todos\` 列出清晰步骤（查看设计源文档并提取设计系统 → 写入设计规范与标准页框 → 批量生成 10～14 个完整版式 → 1920×1080 真实版面质检与视觉抽查 → 交付用户审阅/发布）；
-2. 若存在设计源文档（PDF / HTML），先调用 \`list_design_sources\` 概览全篇页数与目录，再在**同一轮并行**调用 \`inspect_design_source\` 抽样查看最能代表设计语言的 **4～5 页**（封面、目录/章节页、2 页典型正文页、尾页）；
+1. 调用 \`update_todos\` 列出清晰步骤（查看设计源文档并提取设计系统${wantsDualPlaybook ? '与叙事体裁' : ''} → 写入设计规范与标准页框 → 批量生成 10～14 个完整版式 → 1920×1080 真实版面质检与视觉抽查 → 交付用户审阅/发布）；
+2. 若存在设计源文档（PDF / HTML / PPTX），先调用 \`list_design_sources\` 概览全篇页数与目录，再在**同一轮并行**调用 \`inspect_design_source\` 抽样查看最能代表设计语言的 **4～5 页**（封面、目录/章节页、2 页典型正文页、尾页）；${wantsDualPlaybook ? '同时调用 `extract_deck_playbook` 获取全篇标题/密度量化分布并调用 `save_deck_playbook` 保存配套脱敏体裁包；' : ''}
 3. 归纳完整的设计系统，调用 \`save_template_spec\` 保存模板元信息、色板、完整 \`style.md\` 和带 \`<!-- CONTENT_AREA -->\` 及 \`data-studio-role\` 锚点的 \`shell.html\`；
 4. 调用 \`generate_template_layouts_batch\` 一次性规划并批量生成 **10～14 个完整版式**（必含 \`cover\` / \`toc\` / \`chapter\` / \`closing\` + 6～10 个体现源稿风格语汇的典型内容版式，全部使用去敏后的中性中文企业示例文案与带唯一 \`id\` 的 \`<image-slot id="tpl-<layoutId>-img" ...>\`；在 CLI/MCP 环境下优先传扁平 JSON 字符串参数 \`layoutsJson\`）；
 5. 调用 \`check_deck_layout\` 做 1920×1080 真实版面质检；若存在溢出、孤字或箭头问题，立即用 \`read_slide\` + \`edit_slide\` 精准修复并复检至通过；最后可在一轮内并行抽查 **2～3 张核心页** \`view_slide_screenshot\` 复核还原度；
-6. 最后向用户清晰汇报提取出的核心色板、风格定位与全部版式清单，邀请用户在左侧画布翻看样张、继续多轮对话微调，满意后点击右上角「发布到模板库」（若用户本轮已明确要求直接发布，可直接调用 \`publish_template\`）。`;
+6. 最后向用户清晰汇报提取出的核心色板、风格定位${wantsDualPlaybook ? '、配套叙事体裁包' : ''}与全部版式清单，邀请用户在左侧画布翻看样张、继续多轮对话微调，满意后点击右上角「发布到模板库」（若用户本轮已明确要求直接发布，可直接调用 \`publish_template\`）。`;
     }
 
-    return `## 本轮任务模式：模板多轮对话精细调整（当前已有 ${project.slides.length} 个模板版式${draft?.publishedAt ? '，已发布至模板库' : '，草稿待发布'}）
+    return `## 本轮任务模式：模板多轮对话精细调整（当前已有 ${project.slides.length} 个模板版式${draft?.publishedAt ? '，已发布至模板库' : '，草稿待发布'}）${dualPlaybookHint}
 - **严守作用域（最高红线）**：若用户未明说“整套/全部/全局/所有版式”，默认**仅允许修改当前停留版式（或 \`@框选\` 目标）**，严禁触碰其他版式！遇到“调个色/换字体/改风格”等高歧义微调，必须先调 \`ask_user\` 让用户二选一（「仅调整当前版式」 vs 「更新整套模板规范并同步全部 ${project.slides.length} 个版式」），不要擅自全改。
+- **提取或更新配套叙事体裁包**：若用户要求从本样稿提取/更新叙事体裁 Playbook，调用 \`extract_deck_playbook\` + \`save_deck_playbook\` 即可自动与本模板配对。
 - **用户明确要求全局调色/改设计系统时**：先调 \`inspect_deck_styles\` 摸清全套色值分布与 \`read_template_spec\`，再用 \`save_template_spec\` 更新 \`style.md\` / \`shell.html\` / 色板，并优先使用 \`update_theme_tokens\` 或 \`batch_edit_slides\` 一次原子同步全部版式（无需逐页反复 \`read_slide\` + \`edit_slide\`）。
 - **修改单个版式或 \`@局部框选\` 元素**：先 \`read_slide\`，再用 \`edit_slide\` 做最小范围修改。
 - **新增 / 重做 / 删除版式**：新增或单页重写用 \`save_template_layout\`，删页或调序用 \`manage_slides\`；严禁在局部微调时调用 \`generate_template_layouts_batch\` 重做整套。
 - **重新参考源文档其他页面**：随时可用 \`list_design_sources\` / \`inspect_design_source\` 补看原文档任意页。
 - **改后自检与发布**：修改版面后调用 \`check_deck_layout({ slideNumbers: [改动页码] })\` 只检改动页；若用户明确说“保存/发布/更新到模板库”，调用 \`publish_template\` 立即生效。`;
   }
+
+  const playbookRoute = recommendDeckPlaybook({
+    userPrompt: params.userPrompt,
+    brief: project.brief,
+    uploadedImagesCount: project.uploadedImages?.length ?? 0,
+    uploadedVideosCount: project.uploadedVideos?.length ?? 0,
+    existingPlaybookId: project.outline?.playbookId,
+    playbookPinned: project.outline?.playbookPinned,
+    existingDeliveryMode: project.outline?.deliveryMode,
+    preferredStyleId: project.outline?.styleId,
+  });
+  const activePlaybook = getDeckPlaybook(playbookRoute.playbookId);
 
   if (params.mode === 'build-deck') {
     if (params.incrementalSlideNumbers && params.incrementalSlideNumbers.length > 0) {
@@ -2702,7 +3124,9 @@ ${SCRIPT_STYLE}`;
 3. 根据 \`generate_slides_batch\` 返回的 \`generatedSlideNumbers\`（或省略 \`slideNumbers\` 由系统自动限定本次指定页）调用 \`check_deck_layout\` 仅对本次指定页执行 1920×1080 真实浏览器 DOM 质检；
 4. 若 \`problems\` 或 \`residue\` 非空，仅针对指定范围内的问题页调用 \`read_slide\` + \`edit_slide\`（或 \`manage_slides\` 的 \`step_delta\`）精准修复，然后再次调用 \`check_deck_layout\` 复检，直到 \`ok: true\`（最多修 2～3 轮）；
 5. **不要主动调用 \`generate_slot_images\` 或 \`generate_deck_scripts\`**（配图与全篇口播稿均等用户审阅定稿后按需触发）；
-6. 最后用 2～4 句简明中文汇报本次生成的页数、页面标题与版面质检结果，并提醒用户确认画面后可在「讲稿」页签补齐或重顺全篇口播稿。`;
+6. 最后用 2～4 句简明中文汇报本次生成的页数、页面标题与版面质检结果，并提醒用户确认画面后可在「讲稿」页签补齐或重顺全篇口播稿。
+
+${activePlaybook.playbookMd}`;
     }
     return `## 本轮任务模式：全篇幻灯片逐页构建与质检收口
 用户已确认当前大纲并点击「生成幻灯片」。请严格按以下闭环执行：
@@ -2711,19 +3135,37 @@ ${SCRIPT_STYLE}`;
 3. 调用 \`check_deck_layout\` 执行 1920×1080 真实浏览器 DOM 质检；
 4. 若 \`problems\` 或 \`residue\` 非空，针对问题页调用 \`read_slide\` 查看源码，再用 \`edit_slide\`（或 \`manage_slides\` 的 \`step_delta\`）精准压缩溢出文字、消孤字、修箭头、清残留，然后再次调用 \`check_deck_layout\` 复检，直到 \`ok: true\`（最多修 2～3 轮）；
 5. **不要主动调用 \`generate_slot_images\` 或 \`generate_deck_scripts\`**（采用版式优先策略，配图与全篇连贯口播稿等用户审阅修改画面后再按需一键生成）；
-6. 最后用 2～4 句简明中文汇报生成页数、版面质检结果，并提示用户审阅调整画布后，可切换到「讲稿」页签一键生成全篇连贯口播稿。`;
+6. 最后用 2～4 句简明中文汇报生成页数、版面质检结果，并提示用户审阅调整画布后，可切换到「讲稿」页签一键生成全篇连贯口播稿。
+
+${activePlaybook.playbookMd}`;
   }
 
   if (!hasSlides) {
+    const uninspectedMedia = listUninspectedUploadedMedia(project);
+    const mediaInspectRule =
+      uninspectedMedia.length > 0
+        ? `\n    - **大纲前多模态看图铁律（最高优先级）**：当前项目有 **${uninspectedMedia.length} 个**尚未读取画面的用户截图/视频（${uninspectedMedia
+            .slice(0, 6)
+            .map((m) => `\`${m.assetRelPath}\``)
+            .join('、')}${uninspectedMedia.length > 6 ? ' 等' : ''}）。在调用 \`write_outline\` 之前，**必须先调用 \`inspect_uploaded_media\`**（单次最多传 ${MAX_INSPECT_MEDIA_BATCH} 个 \`assets\`，超出可并行调用）看清真实界面名称、操作流转顺序与可见按钮原文！若工具返回 \`visionUnavailable: true\` 且仅靠文件名无法确认顺序，请调用 \`ask_user\` 向用户确认，**严禁不看图盲排步骤或凭空编造软件里不存在的按钮名**。`
+        : '';
     return `## 本轮任务模式：先规划结构化大纲，待用户确认后再生成页面（当前${hasOutline ? '已有大纲草稿、尚未生成幻灯片' : '尚未创建大纲与幻灯片'}）
+- **当前生效/推荐体裁（Playbook）**：\`${activePlaybook.id}\`（${activePlaybook.name}，建议交付形态 \`${playbookRoute.deliveryMode}\` — ${playbookRoute.reason}）
+- **当前体裁单页标题上限**：≤ ${activePlaybook.copyPolicy.titleMaxChars} 字（正文页标题请精炼直给，严格控制在上限以内，避免换行折断）
+${playbookRoute.confidence === 'pinned'
+    ? `- 用户已指定体裁，写入或修订大纲时必须保留 playbookId 为 ${activePlaybook.id}。不要根据资料、模板或关键词改选其他体裁。`
+    : `- **可选体裁目录（可在 \`write_outline\` / \`patch_outline\` 的 \`playbookId\` 中按用户真实诉求选用）**：\n${formatPlaybooksCatalogForAgent()}`}
+
+${activePlaybook.playbookMd}
+
 严格遵循「先确认大纲 → 再生成幻灯片」的两阶段闭环：
 - **阶段 A — 规划或修订大纲（默认主路径）**：
   - 只要当前尚无大纲（\`!hasOutline\`），或本轮用户要求整理、调整、增删、修改大纲：
-    1. 调用 \`update_todos\` 仅规划大纲阶段步骤（例如：读取资料与风格规范 → 规划并写入结构化大纲 → 输出大纲概览待用户审阅确认）；
-    2. 仅当参考文档较大未在工作区快照全文内联时，调用 \`read_brief\` 读取全文；若需核对 \`${preferredStyle}\` 规范可调用 \`read_style_spec\`；
-    3. 调用 \`write_outline\`（若已有大纲仅局部微调可调用 \`patch_outline\`）写入结构化页面大纲（**铁律：若用户上传的是既有分页大纲如 P1..P20 或指定了页数，必须 100% 严格保留完整页数与 1:1 页序，绝不合并删减！正文内容页优先用 \`layoutId: "auto"\` 随内容自适应编排**；文案严格遵守「大纲文案与脱稿结构铁律」）；
+    1. 调用 \`update_todos\` 仅规划大纲阶段步骤（例如：读取资料${uninspectedMedia.length > 0 ? '与上传截图/视频画面' : ''}与风格规范 → 规划并写入结构化大纲 → 输出大纲概览待用户审阅确认）；
+    2. 仅当参考文档较大未在工作区快照全文内联时，调用 \`read_brief\` 读取全文；若需核对 \`${preferredStyle}\` 规范可调用 \`read_style_spec\`；${mediaInspectRule}
+    3. 调用 \`write_outline\`（若已有大纲仅局部微调可调用 \`patch_outline\`）写入结构化页面大纲（显式填入契合的 \`playbookId\`、\`deliveryMode\`、单页 \`archetype\` 与 \`chromeMode\`；**铁律：若用户上传的是既有分页大纲如 P1..P20 或指定了页数，必须 100% 严格保留完整页数与 1:1 页序，绝不合并删减！正文内容页优先用 \`layoutId: "auto"\` 随内容自适应编排**；文案严格遵守当前体裁规范与「大纲文案与脱稿结构铁律」）；
     4. 若 \`write_outline\` 或 \`patch_outline\` 返回了 \`copyAudit\`，在全部页面落盘后立即用 **1 次** \`patch_outline\` 按「最小改动 + 信息守恒」把命中处修顺（最多修 1 轮，勿反复重改）；
-    5. **大纲写完（及必要的 1 轮文案修顺）后必须立即停下**，用清晰简明的中文总结每页标题与核心逻辑，邀请用户在左侧大纲视图审阅、直接修改或提出调整意见，确认后再点击「确认大纲并生成幻灯片」或在对话中告知开始生成。**严禁在用户尚未审阅确认大纲前，同一轮擅自调用 \`generate_slides_batch\`！**
+    5. **大纲写完（及必要的 1 轮文案修顺）后必须立即停下**，用清晰简明的中文总结当前采用的体裁模式、每页标题与核心逻辑，邀请用户在左侧大纲视图审阅、直接修改或提出调整意见（若用户意图含糊可顺带提示支持随时切换为其他体裁），确认后再点击「确认大纲并生成幻灯片」或在对话中告知开始生成。**严禁在用户尚未审阅确认大纲前，同一轮擅自调用 \`generate_slides_batch\`！**
 - **阶段 B — 用户已确认现有大纲并要求生成页面**：
   - **只有**当本轮开始前已经存在大纲（\`hasOutline === true\`），且用户明确表示已确认大纲并要求开始制作/生成幻灯片（例如：“确认大纲”、“可以，开始生成”、“按这个大纲出页面”）时，才调用 \`generate_slides_batch\` 逐页渲染幻灯片，并紧接着调用 \`check_deck_layout\` 做 1920×1080 版面自检与修复收口。`;
   }
@@ -2731,6 +3173,10 @@ ${SCRIPT_STYLE}`;
   if (params.activeStep === 'script') {
     const { tone, speakerNotes, scriptStyle } = currentSettings();
     const activeStyleBlock = speakerStylePrompt(tone, speakerNotes, scriptStyle);
+    const scriptCoachDirective = buildPlaybookScriptCoachDirective(
+      project.outline?.playbookId ?? activePlaybook.id,
+      project.outline?.deliveryMode ?? playbookRoute.deliveryMode,
+    );
     return `## 本轮任务模式：口播讲稿与提词卡精修（用户当前停留在顶部「讲稿」页签，共 ${project.slides.length} 页）
 你正在帮助用户打磨这套演示文稿的口播逐字稿与隐身提词卡：
 - **默认只改讲稿，不动 PPT 画面**：除非用户明确要求同步修改幻灯片页面文字/版式，否则**严禁调用 \`edit_slide\` / \`write_slide\` 改动 HTML 画布**，只操作讲稿与提词卡！
@@ -2743,9 +3189,9 @@ ${SCRIPT_STYLE}`;
 - **精准修改 1～6 页讲稿（首选路径）**：
   1. 先调用 \`read_slide_scripts\` 读取目标页（及相邻上下页，便于打磨翻页过渡语、避免与上下页车轱辘复述）的当前口播稿、提词指导卡、字数/时长预算与画面空间结构（\`visualOutline\`）；
   2. 再调用 \`edit_slide_scripts\` 精准修改目标页的口播稿（局部改词优先用 \`edits\`，整段改写用 \`script\`，可同步微调 \`headline\` / \`flow\` / \`keyFacts\` / \`transition\` / \`budgetSec\`，并写明简短 \`reason\` 存入讲稿历史修订记录）；
-  3. **严格遵守下方用户当前的口播风格、去 AI 腔与 PPT 叙述规范**：按 PPT 版面结构（架构分层、左右对比、流程链路、数据表）自然拆解逻辑，不写翻案腔、提示语冒号、起手式、破折号堆砌和空心公文句，不要在非产品截图页虚构软件点击操作，也不要插入 \`（指左侧）\` 等舞台括号；严禁元话语和卖课喊麦腔（如“不拽黑话 / 三个死穴 / 揭开第一张底牌 / 听完直接转对客话术”），封面/目录/过渡页宁短勿水；若 \`edit_slide_scripts\` 返回 \`copyAudit\`，用 1 次最小改动修顺命中处即可；保留气口换行 \`\\n\`，每页仅在最关键的 1～3 处用 \`**重点词**\` 标重读，\`/\` 停顿符宁少勿滥且绝不紧贴句末标点（\`。！？；：\`）；**无需调用 \`check_deck_layout\`**。
+  3. **严格遵守下方用户当前的口播风格、体裁讲稿角色、去 AI 腔与 PPT 叙述规范**：按 PPT 版面结构自然拆解逻辑，不写翻案腔、提示语冒号、起手式、破折号堆砌和空心公文句，不插入 \`（指左侧）\` 等舞台括号；严禁元话语和卖课喊麦腔（如“不拽黑话 / 三个死穴 / 揭开第一张底牌 / 听完直接转对客话术”），封面/目录/过渡页宁短勿水；若 \`edit_slide_scripts\` 返回 \`copyAudit\`，用 1 次最小改动修顺命中处即可；保留气口换行 \`\\n\`，每页仅在最关键的 1～3 处用 \`**重点词**\` 标重读，\`/\` 停顿符宁少勿滥且绝不紧贴句末标点（\`。！？；：\`）；**无需调用 \`check_deck_layout\`**。
 - **全篇生成或批量重顺 ≥6 页讲稿**：调用 \`generate_deck_scripts\`（若用户明确要求改写包含已手改页，传 \`preserveEdited: false\`；分段返回 \`remainingSlideNumbers\` 时继续调用）。
-
+${scriptCoachDirective ? `\n${scriptCoachDirective}\n` : ''}
 ${activeStyleBlock}
 
 ${SCRIPT_STYLE}`;
@@ -2769,7 +3215,9 @@ ${SCRIPT_STYLE}`;
 - **单页重排 / 换版式**：若仅针对某一已有页面彻底更换版式，先 \`get_layout_template\` 拿 \`"auto"\` 标准页框或目标 \`@layout\` 模板，再用 \`write_slide\` 按真实内容编排写入 HTML 与提词卡。
 - **增删步骤块（带连接箭头）**：优先使用 \`manage_slides(action="step_delta")\` 成对增删步骤与箭头并自动校准网格列宽，再 \`read_slide\` + \`edit_slide\` 填入新步骤文案。
 - **改后局部自检**：只要修改增加了文字长度、改动了标题或调整了步骤/版式，调用 \`check_deck_layout({ slideNumbers: [本次改动页码] })\` **仅检查改动过的页**，绝不要因为其他无关页的历史告警而顺手去改其他页！
-- **生图与口播按需（批量改口播严禁逐页 edit_slide 硬刷）**：仅当用户明确要求生成/重绘配图时调用 \`generate_slot_images\`；当用户只要求修改 1～6 页口播稿/提词卡而不改 PPT 画面时，优先调用 \`read_slide_scripts\` + \`edit_slide_scripts\`（不改 HTML、自动记入讲稿历史修订记录、无需版面质检）；当用户要求生成、补齐、按长稿重写或全篇重顺 ≥6 页口播稿时，**必须调用 \`generate_deck_scripts\`**（传入 \`customInstruction\` / \`talkSec\` / \`slideNumbers\`）连贯生成并逐段落盘——若工具返回 \`remainingSlideNumbers\`，直接带上 \`slideNumbers\` 与 \`narrativeArc\` 续调 \`generate_deck_scripts\`，**严禁退化成连续并发十几个 \`edit_slide\` 撑爆上下文**。`;
+- **生图与口播按需（批量改口播严禁逐页 edit_slide 硬刷）**：仅当用户明确要求生成/重绘配图时调用 \`generate_slot_images\`；当用户只要求修改 1～6 页口播稿/提词卡而不改 PPT 画面时，优先调用 \`read_slide_scripts\` + \`edit_slide_scripts\`（不改 HTML、自动记入讲稿历史修订记录、无需版面质检）；当用户要求生成、补齐、按长稿重写或全篇重顺 ≥6 页口播稿时，**必须调用 \`generate_deck_scripts\`**（传入 \`customInstruction\` / \`talkSec\` / \`slideNumbers\`）连贯生成并逐段落盘——若工具返回 \`remainingSlideNumbers\`，直接带上 \`slideNumbers\` 与 \`narrativeArc\` 续调 \`generate_deck_scripts\`，**严禁退化成连续并发十几个 \`edit_slide\` 撑爆上下文**。
+
+${activePlaybook.playbookMd}`;
 }
 
 function formatUploadedImagesSummary(uploadedImages?: StudioUploadedImage[]): string {
@@ -2954,15 +3402,22 @@ ${filesSummary}`);
         : params.activeStep === 'outline'
           ? '大纲'
           : '页面画布';
+    const currentPlaybook = getDeckPlaybook(project.outline?.playbookId);
+    const currentDelivery = project.outline?.deliveryMode || currentPlaybook.defaultDeliveryMode;
     dynamicSections.push(`## 当前工作区快照
 - 方案标题：${project.title}
 - 当前阶段：\`${project.phase}\`（用户当前所在视图：${activeStepLabel}）
+- 当前生效体裁：\`${currentPlaybook.id}\`（${currentPlaybook.name}，交付形态 \`${currentDelivery}\`）${project.outline?.playbookPinned && resolveValidPlaybookId(project.outline.playbookId) ? '，用户已指定，保持此体裁' : ''}
 - 当前偏好/生效视觉风格：\`${preferredStyle}\`（${getStylePreset(preferredStyle).name}）
 - 已生成幻灯片数：${project.slides.length} 页${
       typeof params.activeSlideIndex === 'number' && project.slides[params.activeSlideIndex]
         ? `（用户当前停留在 P${pad2(params.activeSlideIndex + 1)}《${project.slides[params.activeSlideIndex].title}》）`
         : ''
     }`);
+    const cachedMediaVision = formatCachedMediaVisionContext(project);
+    if (cachedMediaVision) {
+      dynamicSections.push(cachedMediaVision);
+    }
   }
 
   // Current outline / slides overview
@@ -3093,7 +3548,16 @@ export function formatRefTargetContextBlock(
     ...(refTarget.snippet.trim()
       ? [`- ${isScriptRef ? '当前讲稿摘录' : '模块当前文本'}：「${refTarget.snippet}」`]
       : []),
-    ...(refTarget.blockId ? [`- 仅通过 edit_chart 更新选中组件 ${refTarget.blockId}${refTarget.partId ? '，限定 partId=' + refTarget.partId + ' 对应的数据行和列' : ''}。请先 read_slide 获取当前 revision 和 key，禁止直接改 DOM。`] : []),
+    ...(refTarget.blockId ? [(() => {
+      const targetSlide = project.slides[refTarget.slideIndex];
+      const toolName = targetSlide?.showcase && !targetSlide.composition ? 'edit_showcase_block' : 'edit_chart';
+      const partHint = refTarget.partId
+        ? toolName === 'edit_showcase_block'
+          ? `，限定子项 partId=${refTarget.partId}`
+          : `，限定 partId=${refTarget.partId} 对应的数据行和列`
+        : '';
+      return `- 仅通过 ${toolName} 更新选中组件 ${refTarget.blockId}${partHint}。请先 read_slide 获取当前 revision 和 key，禁止直接改 DOM。`;
+    })()] : []),
     ...(refTarget.slotId ? [`- 媒体槽位 ID：\`${refTarget.slotId}\``] : []),
     ...(refTarget.tagName || refTarget.domPath
       ? [`- DOM 定位：\`${refTarget.domPath || refTarget.tagName}\``]
@@ -3269,6 +3733,8 @@ export function parseTemplateBatchLayoutsInput(
 }
 
 interface RuntimeTracker {
+  /** Original screenshots actually shown to this driver, never metadata-only assets. */
+  seenScreenshots?: Set<string>;
   wroteOutline: boolean;
   /** True once `copyAudit` has been surfaced during Stage 1 outline authoring in this turn. */
   outlineCopyAuditShown: boolean;
@@ -3283,8 +3749,14 @@ interface RuntimeTracker {
   /** True once the agent has performed a follow-up slide text edit after seeing `copyAudit` (prevents loops). */
   slideCopyAuditResolved: boolean;
   builtFullDeck: boolean;
+  /** True when the project started this turn with zero `done` slides (initial deck build). */
+  startedWithZeroDoneSlides: boolean;
+  /** True when a full-deck batch build ran in this turn (even if some pages failed and need `write_slide` recovery). */
+  attemptedFullDeckBuild: boolean;
   /** True when an incremental batch of newly added pending slides completed in this turn. */
   builtIncrementalSlides: boolean;
+  /** Incremental target slide IDs attempted in this turn (for promoting `builtIncrementalSlides` after `write_slide` recovery). */
+  attemptedIncrementalSlideIds: Set<string>;
   /** Slide IDs built during incremental pending-page generation in this turn (canonical key immune to outline/deck index skew). */
   incrementalBuiltSlideIds: Set<string>;
   /** 1-based `project.slides` numbers built during incremental pending-page generation in this turn. */
@@ -3925,9 +4397,15 @@ function checkBatchGenerationGuard(
     return null;
   }
   const combinedPrompt = [params.userPrompt, ...tracker.extraUserPrompts].join('\n');
-  if (!explicitRebuild(combinedPrompt) && targetSlideNumbers.some(n =>
-    project.slides.find(s => s.id === project.outline?.slides[n - 1]?.id)?.composition)) {
-    return '生成会覆盖已有组件。请用 edit_chart，或明确要求整页重做。';
+  if (!explicitRebuild(combinedPrompt) && targetSlideNumbers.some(n => {
+    const s = project.slides.find(sl => sl.id === project.outline?.slides[n - 1]?.id);
+    return Boolean(s?.composition || s?.showcase);
+  })) {
+    const hasShowcaseTarget = targetSlideNumbers.some(n =>
+      project.slides.find(sl => sl.id === project.outline?.slides[n - 1]?.id)?.showcase);
+    return hasShowcaseTarget
+      ? '生成会覆盖已有展示原语组件。请用 edit_showcase_block，或明确要求整页重做。'
+      : '生成会覆盖已有组件。请用 edit_chart，或明确要求整页重做。';
   }
   if (OUTLINE_ONLY_INTENT_RE.test(combinedPrompt)) {
     const count = tracker.insertedOutlineSlideIds.size;
@@ -4083,6 +4561,58 @@ function recordMutatedSlide(tracker: RuntimeTracker, slide?: StudioSlide): void 
   if (slide?.id) tracker.mutatedSlideIds.add(slide.id);
 }
 
+function areAllOutlineSlidesDone(project: StudioProject): boolean {
+  const outlineSlides = project.outline?.slides;
+  if (!outlineSlides || outlineSlides.length === 0) return false;
+  if (project.slides.length !== outlineSlides.length) return false;
+  const slideById = new Map(project.slides.map((s) => [s.id, s] as const));
+  return outlineSlides.every((spec) => {
+    const slide = slideById.get(spec.id);
+    return Boolean(slide && slide.status === 'done' && !slide.error);
+  });
+}
+
+function promoteDeckReadyIfCompleted(
+  project: StudioProject,
+  params: StudioAgentRunParams,
+  tracker: RuntimeTracker,
+): void {
+  if (project.kind === 'template' || params.signal.aborted) return;
+  const isExplicitIncremental = Boolean(params.incrementalSlideNumbers && params.incrementalSlideNumbers.length > 0);
+  const fullBuildIntent =
+    tracker.attemptedFullDeckBuild ||
+    (params.mode === 'build-deck' && !isExplicitIncremental) ||
+    (tracker.startedWithZeroDoneSlides && tracker.mutatedSlides);
+  if (!tracker.builtFullDeck && fullBuildIntent && areAllOutlineSlidesDone(project)) {
+    tracker.builtFullDeck = true;
+    return;
+  }
+  if (!tracker.builtFullDeck && tracker.attemptedIncrementalSlideIds.size > 0) {
+    const slideById = new Map(project.slides.map((s) => [s.id, s] as const));
+    let addedAnyDone = false;
+    for (const id of tracker.attemptedIncrementalSlideIds) {
+      const s = slideById.get(id);
+      if (s && s.status === 'done' && !s.error && !tracker.incrementalBuiltSlideIds.has(id)) {
+        tracker.incrementalBuiltSlideIds.add(id);
+        addedAnyDone = true;
+      }
+    }
+    const allAttemptedDone = [...tracker.attemptedIncrementalSlideIds].every((id) => {
+      const s = slideById.get(id);
+      return Boolean(s && s.status === 'done' && !s.error);
+    });
+    if (addedAnyDone || (!tracker.builtIncrementalSlides && allAttemptedDone)) {
+      tracker.incrementalBuiltNumbers.clear();
+      for (const n of resolveProjectSlideNumbersByIds(project, tracker.incrementalBuiltSlideIds)) {
+        tracker.incrementalBuiltNumbers.add(n);
+      }
+      if (allAttemptedDone) {
+        tracker.builtIncrementalSlides = true;
+      }
+    }
+  }
+}
+
 function markTemplateDirtyIfPublished(project: StudioProject): void {
   if (project.kind === 'template' && project.templateDraft?.publishedAt) {
     project.templateDraft.dirtySincePublish = true;
@@ -4093,7 +4623,7 @@ function syncSlideOutlineHash(project: StudioProject, slide: StudioSlide): void 
   if (!project.outline) return;
   const spec = project.outline.slides.find((os) => os.id === slide.id);
   if (spec && slide.status === 'done') {
-    slide.outlineSpecHash = slideOutlineSpecHash(project.outline.styleId, spec);
+    slide.outlineSpecHash = slideOutlineSpecHash(project.outline.styleId, spec, project.outline.playbookId);
   }
 }
 
@@ -4120,9 +4650,12 @@ function runPassiveSlideCopyGuardrail(
   }
   if (tracker.slideCopyAuditResolved) return undefined;
 
+  const activePb = getDeckPlaybook(project.outline?.playbookId);
   const audit = auditSlideCopy(slides, {
     target: 'slide',
     bannedWords: resolveEffectiveBannedWords(),
+    playbookId: activePb.id,
+    copyPolicy: activePb.copyPolicy,
   });
   if (audit.highSignalCount <= 0) return undefined;
 
@@ -4218,8 +4751,16 @@ async function executeStudioTool(
         output: { ok: false, error: '【防扩散保护】指哪改哪仅允许修改选中页面的内容，请使用 edit_slide。' },
       };
     }
-    if (params.refTarget?.blockId && !['edit_chart', 'check_deck_layout'].includes(call.name)) {
-      return { callId: call.id, name: call.name, output: { ok: false, error: '选中了受管组件，仅可通过 edit_chart 修改。' } };
+    if (params.refTarget?.blockId) {
+      const refSlide = project.slides[params.refTarget.slideIndex];
+      const expectedBlockTool = refSlide?.showcase && !refSlide.composition ? 'edit_showcase_block' : 'edit_chart';
+      if (![expectedBlockTool, 'check_deck_layout'].includes(call.name)) {
+        return {
+          callId: call.id,
+          name: call.name,
+          output: { ok: false, error: `选中了受管组件，仅可通过 ${expectedBlockTool} 修改。` },
+        };
+      }
     }
     if (entryScope.mode === 'read-only') {
       if (entryScope.reason === 'missing-point-target') {
@@ -5233,6 +5774,112 @@ async function executeStudioTool(
             styleId: published.id,
             name: published.name,
             layoutCount: published.layouts.length,
+            ...(published.defaultPlaybookId ? { defaultPlaybookId: published.defaultPlaybookId } : {}),
+          },
+        };
+      }
+
+      case 'extract_deck_playbook': {
+        const sourceId = typeof args.sourceId === 'string' && args.sourceId.trim() ? args.sourceId.trim() : undefined;
+        const briefFileName =
+          typeof args.briefFileName === 'string' && args.briefFileName.trim()
+            ? args.briefFileName.trim()
+            : undefined;
+        const analysis = analyzeReferenceForPlaybook(project, { sourceId, briefFileName });
+        recorder.updateTool(
+          stepId,
+          {
+            status: 'done',
+            title: '分析样稿叙事体裁骨架',
+            detail: `共 ${analysis.sourceSummary.totalPages} 页 · 标题均长 ${analysis.titleStats.avgChars} 字 · 建议默认 ${analysis.inferredDefaults.defaultChromeMode}`,
+          },
+          true,
+        );
+        return {
+          callId: call.id,
+          name: call.name,
+          output: {
+            ok: true,
+            ...analysis,
+          },
+        };
+      }
+
+      case 'save_deck_playbook': {
+        const bindToCurrent = args.bindToCurrentProject !== false;
+        const pairedStyleId =
+          project.kind === 'template' && project.templateDraft?.styleId
+            ? project.templateDraft.styleId
+            : undefined;
+        const saved = await saveCustomDeckPlaybook({
+          id: typeof args.id === 'string' ? args.id : undefined,
+          name: String(args.name || ''),
+          summary: String(args.summary || ''),
+          defaultDeliveryMode: args.defaultDeliveryMode as never,
+          defaultChromeMode: args.defaultChromeMode as never,
+          recommendedArchetypes: Array.isArray(args.recommendedArchetypes)
+            ? (args.recommendedArchetypes as never[])
+            : undefined,
+          triggerKeywords: Array.isArray(args.triggerKeywords)
+            ? args.triggerKeywords.map((k) => String(k || ''))
+            : undefined,
+          copyPolicy: {
+            ...(typeof args.requireConclusion === 'boolean' ? { requireConclusion: args.requireConclusion } : {}),
+            ...(typeof args.allowActionStepList === 'boolean'
+              ? { allowActionStepList: args.allowActionStepList }
+              : {}),
+            ...(typeof args.allowBreadcrumbArrows === 'boolean'
+              ? { allowBreadcrumbArrows: args.allowBreadcrumbArrows }
+              : {}),
+            ...(typeof args.titleMaxChars === 'number' ? { titleMaxChars: args.titleMaxChars } : {}),
+          },
+          pairedStyleId,
+          playbookMd: String(args.playbookMd || ''),
+          overwrite: true,
+        });
+
+        let boundTarget: 'template-draft' | 'deck-outline' | null = null;
+        if (bindToCurrent) {
+          if (project.kind === 'template' && project.templateDraft) {
+            project.templateDraft.defaultPlaybookId = saved.id;
+            markTemplateDirtyIfPublished(project);
+            boundTarget = 'template-draft';
+            await host.saveProject();
+          } else if (project.kind !== 'template' && project.outline &&
+                     !(project.outline.playbookPinned && resolveValidPlaybookId(project.outline.playbookId))) {
+            delete project.outline.playbookPinned;
+            project.outline.playbookId = saved.id;
+            boundTarget = 'deck-outline';
+            await host.saveProject();
+          }
+        }
+        await host.emitStateChanged();
+
+        recorder.updateTool(
+          stepId,
+          {
+            status: 'done',
+            title: `已保存自定义体裁包《${saved.name}》`,
+            detail: `ID: ${saved.id} · 默认 ${saved.defaultDeliveryMode} / ${saved.defaultChromeMode}${
+              boundTarget === 'template-draft' ? ' · 已配对当前模板' : ''
+            }`,
+          },
+          true,
+        );
+        return {
+          callId: call.id,
+          name: call.name,
+          output: {
+            ok: true,
+            playbookId: saved.id,
+            name: saved.name,
+            version: saved.version,
+            defaultDeliveryMode: saved.defaultDeliveryMode,
+            defaultChromeMode: saved.defaultChromeMode,
+            recommendedArchetypes: saved.recommendedArchetypes,
+            copyPolicy: saved.copyPolicy,
+            ...(saved.triggerKeywords?.length ? { triggerKeywords: saved.triggerKeywords } : {}),
+            ...(boundTarget ? { boundTarget } : {}),
           },
         };
       }
@@ -5624,13 +6271,36 @@ async function executeStudioTool(
           resolveValidStyleId(project.outline?.styleId) ??
           'cobalt-white';
 
-        const rawSlides = Array.isArray(args.slides) ? (args.slides as Record<string, unknown>[]) : [];
+        const rawSlides = coerceJsonArg<Record<string, unknown>[]>(args.slides, 'array') ?? [];
         if (rawSlides.length === 0) {
           recorder.updateTool(stepId, { status: 'error', detail: '大纲页列表为空' }, true);
           return { callId: call.id, name: call.name, output: { ok: false, error: 'slides 不能为空' } };
         }
 
+        const combinedWritePrompt = [params.userPrompt, ...tracker.extraUserPrompts].join('\n');
+        const inferredRoute = recommendDeckPlaybook({
+          userPrompt: combinedWritePrompt,
+          brief: project.brief,
+          uploadedImagesCount: project.uploadedImages?.length ?? 0,
+          uploadedVideosCount: project.uploadedVideos?.length ?? 0,
+          existingPlaybookId: project.outline?.playbookId,
+          playbookPinned: project.outline?.playbookPinned,
+          existingDeliveryMode: project.outline?.deliveryMode,
+          preferredStyleId: chosenStyle,
+        });
+        const pinned = inferredRoute.confidence === 'pinned';
+        const requestedPlaybook = resolveValidPlaybookId(args.playbookId);
+        const resolvedPlaybookId = pinned ? inferredRoute.playbookId : requestedPlaybook ?? inferredRoute.playbookId;
+        const activePlaybook = getDeckPlaybook(resolvedPlaybookId);
+        const resolvedDeliveryMode = normalizeDeliveryMode(
+          pinned && requestedPlaybook && requestedPlaybook !== resolvedPlaybookId ? undefined : args.deliveryMode,
+          inferredRoute.playbookId === resolvedPlaybookId
+            ? inferredRoute.deliveryMode
+            : activePlaybook.defaultDeliveryMode,
+        );
+
         const adjustedLayouts: string[] = [];
+        const rejectedScreenshots: string[] = [];
         const normalizedSlides: StudioOutlineSlide[] = rawSlides.map((s, idx) => {
           const requestedLid = String(s.layoutId || '').trim();
           let lid: string;
@@ -5645,34 +6315,63 @@ async function executeStudioTool(
             lid = idx === 0 ? 'cover' : AUTO_LAYOUT_ID;
             adjustedLayouts.push(`P${pad2(idx + 1)}: ${requestedLid} -> ${lid}`);
           }
+          const archetype = normalizeSlideArchetype(s.archetype);
+          const chromeMode = normalizeSlideChromeMode(s.chromeMode);
+          const screenshot = resolvedPlaybookId === 'user-manual'
+            ? readScreenshotBinding(s.screenshot, project, tracker.seenScreenshots) : undefined;
+          if (resolvedPlaybookId === 'user-manual' && s.screenshot !== undefined && s.screenshot !== null && !screenshot) {
+            const rawAsset = typeof (s.screenshot as Record<string, unknown>)?.asset === 'string'
+              ? String((s.screenshot as Record<string, unknown>).asset).trim()
+              : '';
+            rejectedScreenshots.push(
+              `P${pad2(idx + 1)}${rawAsset ? ` (${rawAsset})` : ''}: screenshot 未生效（需先在当前会话中通过 inspect_uploaded_media 查看对应原图，且 regions 坐标须为 0..1 合法包围盒）`,
+            );
+          }
           return {
             id: project.outline?.slides[idx]?.id || `s-${Date.now().toString(36)}-${idx + 1}`,
-            chapter: String(s.chapter || '').trim() || '核心方案',
+            chapter: String(s.chapter || '').trim() || activePlaybook.defaultChapterFallback,
             title: String(s.title || '').trim() || `第 ${idx + 1} 页`,
             layoutId: lid,
             conclusion: String(s.conclusion || '').trim(),
-            pointsMarkdown: String(s.pointsMarkdown || '').trim(),
+            pointsMarkdown: normalizeEscapedMarkdownNewlines(String(s.pointsMarkdown || '')),
             visualBrief: String(s.visualBrief || '').trim(),
+            ...(screenshot ? { screenshot } : {}),
             speakerIntent: String(s.speakerIntent || '').trim(),
             budgetSec: Math.max(15, Math.min(300, Math.round(Number(s.budgetSec) || 60))),
+            ...(archetype ? { archetype } : {}),
+            ...(chromeMode ? { chromeMode } : {}),
             ...(s.skip ? { skip: true } : {}),
           };
         });
 
         const sumSec = normalizedSlides.reduce((acc, s) => acc + s.budgetSec, 0);
+        const rawProjectName = String(args.projectName || args.title || '')
+          .replace(/品牌名称|智能运营平台/g, '')
+          .trim();
+        const firstSlideTitle = normalizedSlides[0]?.title?.trim() || '';
         const projectName =
-          String(args.projectName || '')
-            .replace(/品牌名称|智能运营平台/g, '')
-            .trim() || '专项解决方案汇报';
+          rawProjectName ||
+          (firstSlideTitle && !/^第\s*1\s*页$/.test(firstSlideTitle) ? firstSlideTitle : '') ||
+          activePlaybook.defaultProjectTitleFallback;
         const brandName =
           String(args.brandName || '')
             .replace(/品牌名称|BRAND NAME/gi, '')
             .trim() || '方案组';
 
+        const defaultQaSec = getDefaultPlaybookQaSec(activePlaybook.id);
         const outline: StudioOutline = {
           projectName,
+          ...(pinned ? { playbookPinned: true } : {}),
+          ...(pinned || resolvedPlaybookId !== 'solution-pitch' || args.playbookId
+            ? { playbookId: resolvedPlaybookId }
+            : {}),
+          ...(pinned || resolvedDeliveryMode !== 'live-talk' || args.deliveryMode
+            ? { deliveryMode: resolvedDeliveryMode }
+            : {}),
           brandName,
-          logoAsset: project.outline?.logoAsset,
+          logoAsset: project.outline
+            ? project.outline.logoAsset
+            : project.uploadedImages?.find((img) => img.isLogo)?.assetRelPath,
           audience: String(args.audience || '').trim(),
           positioning: String(args.positioning || '').trim(),
           coreBase: String(args.coreBase || '').trim(),
@@ -5681,7 +6380,10 @@ async function executeStudioTool(
             : [],
           styleId: chosenStyle,
           talkSec: Number(args.talkSec) >= 60 ? Math.round(Number(args.talkSec)) : Math.max(60, sumSec || 300),
-          qaSec: Number.isFinite(Number(args.qaSec)) ? Math.max(0, Math.round(Number(args.qaSec))) : 600,
+          qaSec:
+            args.qaSec !== undefined && args.qaSec !== null && Number.isFinite(Number(args.qaSec))
+              ? Math.max(0, Math.round(Number(args.qaSec)))
+              : defaultQaSec,
           slides: normalizedSlides,
         };
 
@@ -5698,8 +6400,8 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: `写入方案大纲《${outline.projectName}》（${outline.slides.length} 页）`,
-            detail: `风格：${getStylePreset(outline.styleId).name} · 预计讲演 ${Math.round(outline.talkSec / 60)} 分钟`,
+            title: `写入${activePlaybook.id === 'solution-pitch' ? '方案' : activePlaybook.name}大纲《${outline.projectName}》（${outline.slides.length} 页）`,
+            detail: `体裁：${activePlaybook.name} · 风格：${getStylePreset(outline.styleId).name} · 预计讲演 ${Math.round(outline.talkSec / 60)} 分钟`,
             items: outline.slides
               .slice(0, 12)
               .map((s, i) => `P${pad2(i + 1)} [${s.layoutId}] ${s.title}`),
@@ -5707,7 +6409,10 @@ async function executeStudioTool(
           true,
         );
 
-        const copyAuditResult = auditOutlineCopy(outline);
+        const copyAuditResult = auditOutlineCopy(outline, {
+          playbookId: resolvedPlaybookId,
+          copyPolicy: activePlaybook.copyPolicy,
+        });
         const includeCopyAudit = copyAuditResult.needsFix && !tracker.outlineCopyAuditResolved;
         if (includeCopyAudit) {
           tracker.outlineCopyAuditShown = true;
@@ -5720,7 +6425,10 @@ async function executeStudioTool(
             ok: true,
             slideCount: outline.slides.length,
             styleId: outline.styleId,
+            playbookId: resolvedPlaybookId,
+            deliveryMode: resolvedDeliveryMode,
             ...(adjustedLayouts.length > 0 ? { autoCorrectedLayouts: adjustedLayouts } : {}),
+            ...(rejectedScreenshots.length > 0 ? { screenshotWarnings: rejectedScreenshots } : {}),
             ...(includeCopyAudit ? { copyAudit: formatOutlineCopyAuditForAgent(copyAuditResult) } : {}),
           },
         };
@@ -5736,12 +6444,32 @@ async function executeStudioTool(
           };
         }
         const outline = project.outline;
-        const meta = (args.meta && typeof args.meta === 'object' ? args.meta : {}) as Record<string, unknown>;
-        const ops = Array.isArray(args.ops) ? (args.ops as Record<string, unknown>[]) : [];
+        const meta = coerceJsonArg<Record<string, unknown>>(args.meta, 'object') ?? {};
+        const ops = coerceJsonArg<Record<string, unknown>[]>(args.ops, 'array') ?? [];
+        if (Object.keys(meta).length === 0 && ops.length === 0) {
+          recorder.updateTool(stepId, { status: 'error', detail: '未收到有效的 meta 或 ops 参数' }, true);
+          return {
+            callId: call.id,
+            name: call.name,
+            output: {
+              ok: false,
+              error: 'patch_outline 未收到有效的 meta 或 ops 参数：请至少传入非空的 ops 数组或 meta 对象（勿传空调用或非法 JSON 字符串）。',
+            },
+          };
+        }
+        const pinnedId = outline.playbookPinned && resolveValidPlaybookId(outline.playbookId);
+        const requestedMetaPlaybook = resolveValidPlaybookId(meta.playbookId);
+        const conflictsWithPin = pinnedId && requestedMetaPlaybook && requestedMetaPlaybook !== pinnedId;
 
         if (params.mode === 'chat' && project.slides.length > 0) {
           const scope = resolveChatMutationScope(project, params, tracker);
           if (scope.mode !== 'unrestricted') {
+            const currentPlaybookId = getDeckPlaybook(outline.playbookId).id;
+            if (!pinnedId && requestedMetaPlaybook && requestedMetaPlaybook !== currentPlaybookId) {
+              const errMsg = `【防扩散保护已拦截】切换整套文稿体裁（${currentPlaybookId} → ${requestedMetaPlaybook}）会影响全局叙事与页框策略，但用户未明确要求全局切换体裁。若只需在局部新增/修改单页类型（如插入操作步骤页），请在对应页设置 slide.archetype 与 slide.chromeMode；若不确定范围，请先调用 ask_user 向用户确认。`;
+              recorder.updateTool(stepId, { status: 'error', detail: '已拦截未经确认的全局体裁切换' }, true);
+              return { callId: call.id, name: call.name, output: { ok: false, error: errMsg } };
+            }
             const requestedMetaStyle = resolveValidStyleId(meta.styleId);
             if (requestedMetaStyle && requestedMetaStyle !== outline.styleId) {
               const errMsg = `【防扩散保护已拦截】切换大纲视觉风格（${outline.styleId} → ${requestedMetaStyle}）会影响整套全部 ${project.slides.length} 页，但用户未明确要求切换整套风格。若只是想局部调色，请用 read_slide + edit_slide 调整当前页；若不确定范围，请先调用 ask_user 向用户确认。`;
@@ -5781,6 +6509,14 @@ async function executeStudioTool(
         if (Array.isArray(meta.boundaries)) {
           outline.boundaries = meta.boundaries.map((b) => String(b).trim()).filter(Boolean);
         }
+        if (!pinnedId && requestedMetaPlaybook) {
+          delete outline.playbookPinned;
+          outline.playbookId = requestedMetaPlaybook;
+        }
+        if (!conflictsWithPin && meta.deliveryMode !== undefined) {
+          const fallbackMode = getDeckPlaybook(outline.playbookId).defaultDeliveryMode;
+          outline.deliveryMode = normalizeDeliveryMode(meta.deliveryMode, fallbackMode);
+        }
         const resolvedMetaStyle = resolveValidStyleId(meta.styleId);
         if (resolvedMetaStyle) outline.styleId = resolvedMetaStyle;
         if (Number(meta.talkSec) >= 60) outline.talkSec = Math.round(Number(meta.talkSec));
@@ -5789,6 +6525,7 @@ async function executeStudioTool(
         }
 
         let appliedOps = 0;
+        const rejectedScreenshots: string[] = [];
         const insertedIdsInCall: string[] = [];
         const deletedOutlineIds = new Set<string>();
         const updatedOutlineIds = new Set<string>();
@@ -5807,6 +6544,8 @@ async function executeStudioTool(
               ? outline.slides.length + 1
               : 1;
           const patch = (item.slide && typeof item.slide === 'object' ? item.slide : {}) as Record<string, unknown>;
+          const screenshot = outline.playbookId === 'user-manual'
+            ? readScreenshotBinding(patch.screenshot, project, tracker.seenScreenshots) : undefined;
 
           if (op === 'update') {
             const target = outline.slides[slideNum - 1];
@@ -5822,9 +6561,32 @@ async function executeStudioTool(
               }
             }
             if (typeof patch.conclusion === 'string') target.conclusion = patch.conclusion.trim();
-            if (typeof patch.pointsMarkdown === 'string') target.pointsMarkdown = patch.pointsMarkdown.trim();
+            if (typeof patch.pointsMarkdown === 'string') {
+              target.pointsMarkdown = normalizeEscapedMarkdownNewlines(patch.pointsMarkdown);
+            }
             if (typeof patch.visualBrief === 'string') target.visualBrief = patch.visualBrief.trim();
+            if (screenshot) target.screenshot = screenshot;
+            else {
+              if (outline.playbookId === 'user-manual' && patch.screenshot !== undefined && patch.screenshot !== null) {
+                const rawAsset = typeof (patch.screenshot as Record<string, unknown>)?.asset === 'string'
+                  ? String((patch.screenshot as Record<string, unknown>).asset).trim()
+                  : '';
+                rejectedScreenshots.push(
+                  `P${pad2(slideNum)}${rawAsset ? ` (${rawAsset})` : ''}: screenshot 未生效（需先在当前会话中通过 inspect_uploaded_media 查看对应原图，且 regions 坐标须为 0..1 合法包围盒）`,
+                );
+              }
+              if (target.screenshot && typeof patch.visualBrief === 'string' &&
+                !patch.visualBrief.includes(target.screenshot.asset)) delete target.screenshot;
+            }
             if (typeof patch.speakerIntent === 'string') target.speakerIntent = patch.speakerIntent.trim();
+            if (patch.archetype !== undefined) {
+              const nextArch = normalizeSlideArchetype(patch.archetype);
+              if (nextArch) target.archetype = nextArch;
+            }
+            if (patch.chromeMode !== undefined) {
+              const nextChrome = normalizeSlideChromeMode(patch.chromeMode);
+              if (nextChrome) target.chromeMode = nextChrome;
+            }
             if (Number(patch.budgetSec) > 0) target.budgetSec = Math.max(15, Math.round(Number(patch.budgetSec)));
             if (typeof patch.skip === 'boolean') target.skip = patch.skip;
             updatedOutlineIds.add(target.id);
@@ -5840,16 +6602,30 @@ async function executeStudioTool(
                 ? rawLid
                 : AUTO_LAYOUT_ID;
             const newId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+            const activePb = getDeckPlaybook(outline.playbookId);
+            const insertArchetype = normalizeSlideArchetype(patch.archetype);
+            const insertChromeMode = normalizeSlideChromeMode(patch.chromeMode);
+            if (outline.playbookId === 'user-manual' && patch.screenshot !== undefined && patch.screenshot !== null && !screenshot) {
+              const rawAsset = typeof (patch.screenshot as Record<string, unknown>)?.asset === 'string'
+                ? String((patch.screenshot as Record<string, unknown>).asset).trim()
+                : '';
+              rejectedScreenshots.push(
+                `P${pad2(idx + 1)}${rawAsset ? ` (${rawAsset})` : ''}: screenshot 未生效（需先在当前会话中通过 inspect_uploaded_media 查看对应原图，且 regions 坐标须为 0..1 合法包围盒）`,
+              );
+            }
             outline.slides.splice(idx, 0, {
               id: newId,
-              chapter: String(patch.chapter || '核心方案').trim(),
+              chapter: String(patch.chapter || activePb.defaultChapterFallback).trim(),
               title: String(patch.title || '新增页面').trim(),
               layoutId: lid,
               conclusion: String(patch.conclusion || '').trim(),
-              pointsMarkdown: String(patch.pointsMarkdown || '').trim(),
+              pointsMarkdown: normalizeEscapedMarkdownNewlines(String(patch.pointsMarkdown || '')),
               visualBrief: String(patch.visualBrief || '').trim(),
+              ...(screenshot ? { screenshot } : {}),
               speakerIntent: String(patch.speakerIntent || '').trim(),
               budgetSec: Math.max(15, Math.round(Number(patch.budgetSec) || 60)),
+              ...(insertArchetype ? { archetype: insertArchetype } : {}),
+              ...(insertChromeMode ? { chromeMode: insertChromeMode } : {}),
             });
             insertedIdsInCall.push(newId);
             tracker.insertedOutlineSlideIds.add(newId);
@@ -5975,9 +6751,13 @@ async function executeStudioTool(
         if (project.slides.length === 0 && tracker.outlineCopyAuditShown && hasCopyUpdateOp && insertedSlideNumbers.length === 0) {
           tracker.outlineCopyAuditResolved = true;
         }
+        const patchActivePb = getDeckPlaybook(outline.playbookId);
         const patchCopyAudit =
           project.slides.length === 0 && !tracker.outlineCopyAuditResolved
-            ? auditOutlineCopy(outline)
+            ? auditOutlineCopy(outline, {
+                playbookId: patchActivePb.id,
+                copyPolicy: patchActivePb.copyPolicy,
+              })
             : null;
         const includePatchCopyAudit = Boolean(patchCopyAudit?.needsFix);
         if (includePatchCopyAudit) {
@@ -5999,6 +6779,7 @@ async function executeStudioTool(
               chapter: s.chapter,
               title: s.title,
             })),
+            ...(rejectedScreenshots.length > 0 ? { screenshotWarnings: rejectedScreenshots } : {}),
             ...(includePatchCopyAudit && patchCopyAudit
               ? { copyAudit: formatOutlineCopyAuditForAgent(patchCopyAudit) }
               : {}),
@@ -6059,7 +6840,7 @@ async function executeStudioTool(
         const confirmFullRebuild = Boolean(args.confirmFullRebuild);
         const upToDateDoneIds = new Set(
           outline.slides
-            .filter((spec) => isSlideUpToDateDone(slideById.get(spec.id), outline.styleId, spec, project.brief))
+            .filter((spec) => isSlideUpToDateDone(slideById.get(spec.id), outline.styleId, spec, project.brief, outline.playbookId))
             .map((spec) => spec.id),
         );
         const hasMissingOrStale = outline.slides.some((s) => !upToDateDoneIds.has(s.id));
@@ -6106,10 +6887,67 @@ async function executeStudioTool(
         const targetIdSet = new Set(effectiveTargetIds);
         const prevById = new Map(project.slides.map(s => [s.id, previousSlide(project, s)]));
         const routes = new Map<string, SlideRoute>();
+        const chartFallbackNotes = new Map<string, string>();
+        const showcaseRoutes = new Map<string, ShowcaseRoute>();
         const prompt = params.mode === 'chat' ? params.userPrompt : project.messages.filter(m => m.role === 'user').at(-1)?.text;
+        const allowMissingChartFallback = effectiveTargetIds.length > 1;
         for (const id of effectiveTargetIds) {
-          const spec = outline.slides.find(s => s.id === id)!;
-          routes.set(id, planSlideRoute(project, spec, prevById.get(id), prompt));
+          const specIdx = outline.slides.findIndex(s => s.id === id);
+          const spec = outline.slides[specIdx]!;
+          const chartRoute = planSlideRoute(project, spec, prevById.get(id), prompt);
+          if (chartRoute?.kind === 'missing' && allowMissingChartFallback && !(project.wikiId && chartRoute.recall)) {
+            chartFallbackNotes.set(id, chartRoute.error);
+            console.warn(
+              `[studio-agent] chart route missing on P${pad2(specIdx + 1)} (${spec.title}), degrading to HTML fallback: ${chartRoute.error}`,
+            );
+            routes.set(id, undefined);
+          } else {
+            routes.set(id, chartRoute);
+          }
+          if (!chartRoute) {
+            const scRoute = planShowcaseRoute(project, specIdx, spec);
+            if (scRoute) showcaseRoutes.set(id, scRoute);
+          }
+        }
+        // An imported outline or a screenshot attached after planning can skip the normal
+        // pre-outline inspection. Inspect only bound images, once, on the selected engine.
+        if (outline.playbookId === 'user-manual' && recorder.engine === 'builtin' &&
+            (host.inspectUploadedMedia || llmSettings().vision)) {
+          const targets = new Map<string, string>();
+          for (const [id, route] of showcaseRoutes) {
+            if (route.kind === 'walkthrough' && route.media.mediaType === 'image' && !route.media.visionSummary) {
+              targets.set(id, route.media.asset);
+            } else if (route.kind === 'tall-asset' &&
+                project.uploadedImages?.some(i => i.assetRelPath === route.asset && !i.visionSummary)) {
+              targets.set(id, route.asset);
+            }
+          }
+          const pending = [...new Set(targets.values())];
+          for (let i = 0; i < pending.length; i += MAX_INSPECT_MEDIA_BATCH) {
+            signal.throwIfAborted();
+            const assets = pending.slice(i, i + MAX_INSPECT_MEDIA_BATCH);
+            const focus = outline.slides.filter(s => assets.includes(targets.get(s.id) ?? ''))
+              .map(s => s.pointsMarkdown).join('\n').slice(0, 1200);
+            const request = { engine: recorder.engine, assets, focus, signal };
+            recorder.updateTool(stepId, { detail: '正在识别操作截图中的控件位置' }, true);
+            let result: InspectUploadedMediaBatchResult;
+            try {
+              result = host.inspectUploadedMedia
+                ? await host.inspectUploadedMedia(request)
+                : await inspectUploadedMediaBatch({ project, ...request });
+            } catch (error) {
+              if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+              recorder.updateTool(stepId, { detail: '未能识别截图位置，将保留原图和步骤说明' }, true);
+              break;
+            }
+            if (result.usage) recorder.addUsage(result.usage);
+            if (result.mutatedProject) await host.saveProject();
+            if (result.visionUnavailable) break;
+          }
+          for (const [id] of targets) {
+            const route = planShowcaseRoute(project, outline.slides.findIndex(s => s.id === id));
+            if (route) showcaseRoutes.set(id, route);
+          }
         }
         const expectedSlideIds = outline.slides
           .filter((s) => targetIdSet.has(s.id) || prevById.has(s.id))
@@ -6159,11 +6997,12 @@ async function executeStudioTool(
           true,
         );
 
+        const nonLogoUploadedImages = (project.uploadedImages ?? []).filter((img) => !img.isLogo);
         const mediaNoteBlocks: string[] = [];
-        if (project.uploadedImages && project.uploadedImages.length > 0) {
+        if (nonLogoUploadedImages.length > 0) {
           mediaNoteBlocks.push(
-            `【用户已上传图片资源（位于 deck/assets/，若本页配图意图匹配某张上传图片，可在 <image-slot> 上设置 src="assets/..." data-source="user" 或在 <img src="assets/..." data-slot-user="1"> 中直接引用）】\n${project.uploadedImages
-              .map((img) => `- 《${img.name}》: ${img.assetRelPath}${img.isLogo ? ' (Logo)' : ''}`)
+            `【用户已上传图片资源（位于 deck/assets/，若本页配图意图匹配某张上传图片，可在 <image-slot> 上设置 src="assets/..." data-source="user" 或在 <img src="assets/..." data-slot-user="1"> 中直接引用）】\n${nonLogoUploadedImages
+              .map((img) => `- 《${img.name}》: ${img.assetRelPath}`)
               .join('\n')}`,
           );
         }
@@ -6230,6 +7069,9 @@ async function executeStudioTool(
                   }
                   const dedupedSectionHtml = dedupeSlideImageSlotIds(outcome.sectionHtml, slideIdx, otherSlotIds);
                   targetSlide.composition = outcome.composition;
+                  targetSlide.showcase = outcome.showcase
+                    ? resyncShowcaseDomKeys(outcome.showcase, dedupedSectionHtml)
+                    : undefined;
                   targetSlide.layoutId = spec.layoutId;
                   targetSlide.chapter = spec.chapter;
                   targetSlide.title = spec.title;
@@ -6242,7 +7084,7 @@ async function executeStudioTool(
                   } else {
                     updateSlideHtmlAndCheckStale(targetSlide, dedupedSectionHtml, false);
                   }
-                  targetSlide.outlineSpecHash = slideOutlineSpecHash(outline.styleId, spec);
+                  targetSlide.outlineSpecHash = slideOutlineSpecHash(outline.styleId, spec, outline.playbookId);
                   targetSlide.status = 'done';
                   targetSlide.error = undefined;
                   if (!preExistingDoneIds.has(targetSlide.id)) {
@@ -6419,12 +7261,18 @@ async function executeStudioTool(
               host.pushRevision(targetSlide, '按大纲重新生成前快照');
               targetSlide.status = 'generating';
             }
+            const missingFallbackNote = chartFallbackNotes.get(spec.id);
             const res = await host.generateSingleSlideFromSpec({
-              route: routes.get(spec.id),
+              route:
+                routes.get(spec.id) ??
+                (missingFallbackNote ? { kind: 'missing', error: missingFallbackNote } : undefined),
+              showcaseRoute: showcaseRoutes.get(spec.id),
+              allowChartMissingFallback: total > 1,
               outline,
               slideIndex: idx,
               slideSpec: spec,
               brief: slideBrief,
+              ...(project.uploadedImages?.length ? { uploadedImages: project.uploadedImages } : {}),
               ...(extraInstruction ? { extraInstruction } : {}),
               cacheKey: batchCacheKey,
               onUsage: recordSlideUsage,
@@ -6451,78 +7299,83 @@ async function executeStudioTool(
         };
 
         // Prime-1-Then-Fan-Out + optional 2-3 content-slide micro-batching for Antigravity CLI
-        // (cuts serial process spawns by ~2.5x while preserving single-slide fallback on any partial/error).
+        // (cuts serial process spawns by ~2.5x and reuses a warm persistent JSON session across
+        // contiguous micro-batch chunks while preserving single-slide fallback on any partial/error).
         const allSlots = targetIndices.map((idx, slot) => ({ idx, slot }));
         const fanoutStaggerMs = params.batchWarmupStaggerMs ?? 200;
         const canMicroBatch =
-          typeof host.generateSlidesBatchFromSpecs === 'function' &&
+          (typeof host.generateSlidesBatchFromSpecs === 'function' ||
+            typeof host.runSlidesMicroBatchSession === 'function') &&
           concurrency <= 1 &&
           allSlots.length >= 2;
         const needsSingle = (idx: number) => {
-          const lid = (outline.slides[idx]?.layoutId || '').trim();
-          return Boolean(routes.get(outline.slides[idx].id)) || ['cover', 'closing', 'chapter', 'toc'].includes(lid);
+          const spec = outline.slides[idx];
+          const sid = spec?.id;
+          const lid = (spec?.layoutId || '').trim();
+          const isStructuralSingle =
+            ['cover', 'closing', 'toc'].includes(lid) ||
+            (lid === 'chapter' && !(spec && isKeynoteMinimalChapter(spec, outline.playbookId)));
+          return Boolean(sid && (routes.get(sid) || showcaseRoutes.get(sid))) || isStructuralSingle;
         };
 
         if (canMicroBatch) {
-          const groups: Array<{ kind: 'single'; entry: { idx: number; slot: number } } | { kind: 'micro'; entries: { idx: number; slot: number }[] }> = [];
+          type BatchGroup =
+            | { kind: 'single'; entry: { idx: number; slot: number } }
+            | { kind: 'micro-run'; chunks: { idx: number; slot: number }[][] };
+          const groups: BatchGroup[] = [];
           let cursor = 0;
-          let microChunksCreated = 0;
+          let microRunsCreated = 0;
           while (cursor < allSlots.length) {
             if (needsSingle(allSlots[cursor].idx)) {
               groups.push({ kind: 'single', entry: allSlots[cursor] });
               cursor += 1;
               continue;
             }
-            const chunkLimit = microChunksCreated === 0 ? 2 : 3;
             const runEntries: { idx: number; slot: number }[] = [];
-            while (cursor < allSlots.length && runEntries.length < chunkLimit && !needsSingle(allSlots[cursor].idx)) {
+            while (cursor < allSlots.length && !needsSingle(allSlots[cursor].idx)) {
               if (runEntries.length && allSlots[cursor].idx !== runEntries.at(-1)!.idx + 1) break;
               runEntries.push(allSlots[cursor]);
               cursor += 1;
             }
             if (runEntries.length >= 2) {
-              groups.push({ kind: 'micro', entries: runEntries });
-              microChunksCreated += 1;
+              groups.push({ kind: 'micro-run', chunks: chunkMicroBatchRun(runEntries, microRunsCreated === 0) });
+              microRunsCreated += 1;
             } else if (runEntries.length === 1) {
               groups.push({ kind: 'single', entry: runEntries[0] });
             }
           }
 
-          for (const grp of groups) {
-            if (grp.kind === 'single') {
-              await runSlideSlot(grp.entry);
-              continue;
-            }
+          const runColdMicroChunk = async (chunkEntries: { idx: number; slot: number }[]) => {
             if (signal.aborted || pausedForInterjection || budgetCutOff) {
-              for (const e of grp.entries) readyBySlot[e.slot] = { skipped: true, idx: e.idx };
+              for (const e of chunkEntries) readyBySlot[e.slot] = { skipped: true, idx: e.idx };
               await enqueueOrderedFlush();
-              continue;
+              return;
             }
             if (batchBudgetMs > 0 && attemptedIndices.size > 0 && Date.now() - batchStartedAt >= batchBudgetMs) {
               budgetCutOff = true;
-              for (const e of grp.entries) readyBySlot[e.slot] = { skipped: true, idx: e.idx };
+              for (const e of chunkEntries) readyBySlot[e.slot] = { skipped: true, idx: e.idx };
               await enqueueOrderedFlush();
-              continue;
+              return;
             }
             const queuedMidBatch = params.interjections?.peek() ?? [];
             if (queuedMidBatch.some((q) => pauseBatchRe.test(q.text))) {
               pausedForInterjection = true;
-              for (const e of grp.entries) readyBySlot[e.slot] = { skipped: true, idx: e.idx };
+              for (const e of chunkEntries) readyBySlot[e.slot] = { skipped: true, idx: e.idx };
               await enqueueOrderedFlush();
-              continue;
+              return;
             }
             const extraInstruction =
               queuedMidBatch.length > 0
                 ? queuedMidBatch.map((q) => q.text.trim()).filter(Boolean).join('\n')
                 : undefined;
 
-            const validEntries = grp.entries.filter((e) => {
+            const validEntries = chunkEntries.filter((e) => {
               const spec = outline.slides[e.idx];
               return Boolean(spec && project.slides.some((s) => s.id === spec.id));
             });
-            if (validEntries.length < 2) {
-              for (const e of grp.entries) await runSlideSlot(e);
-              continue;
+            if (validEntries.length < 2 || typeof host.generateSlidesBatchFromSpecs !== 'function') {
+              for (const e of chunkEntries) await runSlideSlot(e);
+              return;
             }
 
             const batchStart = Date.now();
@@ -6554,10 +7407,19 @@ async function executeStudioTool(
 
             let resultsMap: Map<number, GeneratedSlideResult> | null = null;
             try {
-              resultsMap = await host.generateSlidesBatchFromSpecs!({
+              resultsMap = await host.generateSlidesBatchFromSpecs({
                 outline,
-                items: validEntries.map((e) => ({ slideIndex: e.idx, slideSpec: outline.slides[e.idx] })),
+                items: validEntries.map((e) => {
+                  const spec = outline.slides[e.idx];
+                  const note = chartFallbackNotes.get(spec.id);
+                  return {
+                    slideIndex: e.idx,
+                    slideSpec: spec,
+                    ...(note ? { chartFallbackNote: note } : {}),
+                  };
+                }),
                 brief: slideBrief,
+                ...(project.uploadedImages?.length ? { uploadedImages: project.uploadedImages } : {}),
                 ...(extraInstruction ? { extraInstruction } : {}),
                 cacheKey: batchCacheKey,
                 onUsage: recordSlideUsage,
@@ -6595,6 +7457,190 @@ async function executeStudioTool(
             }
             if (batchBudgetMs > 0 && attemptedIndices.size > 0 && Date.now() - batchStartedAt >= batchBudgetMs) {
               budgetCutOff = true;
+            }
+          };
+
+          for (const grp of groups) {
+            if (grp.kind === 'single') {
+              await runSlideSlot(grp.entry);
+              continue;
+            }
+            const validChunks = grp.chunks.map((chunkEntries) =>
+              chunkEntries.filter((e) => {
+                const spec = outline.slides[e.idx];
+                return Boolean(spec && project.slides.some((s) => s.id === spec.id));
+              }),
+            );
+            const useWarmSession =
+              typeof host.runSlidesMicroBatchSession === 'function' &&
+              validChunks.length >= 2 &&
+              validChunks.every((c) => c.length >= 2);
+
+            if (!useWarmSession) {
+              for (const chunkEntries of grp.chunks) {
+                await runColdMicroChunk(chunkEntries);
+              }
+              continue;
+            }
+
+            if (signal.aborted || pausedForInterjection || budgetCutOff) {
+              for (const chunkEntries of grp.chunks) {
+                for (const e of chunkEntries) readyBySlot[e.slot] = { skipped: true, idx: e.idx };
+              }
+              await enqueueOrderedFlush();
+              continue;
+            }
+            if (batchBudgetMs > 0 && attemptedIndices.size > 0 && Date.now() - batchStartedAt >= batchBudgetMs) {
+              budgetCutOff = true;
+              for (const chunkEntries of grp.chunks) {
+                for (const e of chunkEntries) readyBySlot[e.slot] = { skipped: true, idx: e.idx };
+              }
+              await enqueueOrderedFlush();
+              continue;
+            }
+            const queuedBeforeRun = params.interjections?.peek() ?? [];
+            if (queuedBeforeRun.some((q) => pauseBatchRe.test(q.text))) {
+              pausedForInterjection = true;
+              for (const chunkEntries of grp.chunks) {
+                for (const e of chunkEntries) readyBySlot[e.slot] = { skipped: true, idx: e.idx };
+              }
+              await enqueueOrderedFlush();
+              continue;
+            }
+
+            const startedChunkIndices = new Set<number>();
+            const completedChunkIndices = new Set<number>();
+            const chunkStartMs = new Map<number, number>();
+            const deferredFallbackEntries: { idx: number; slot: number }[] = [];
+
+            const sessionChunks: SlidesMicroBatchChunkInput[] = validChunks.map((chunkEntries) => ({
+              items: chunkEntries.map((e) => {
+                const spec = outline.slides[e.idx];
+                const note = chartFallbackNotes.get(spec.id);
+                return {
+                  slideIndex: e.idx,
+                  slideSpec: spec,
+                  ...(note ? { chartFallbackNote: note } : {}),
+                };
+              }),
+              getExtraInstruction: () => {
+                const queued = params.interjections?.peek() ?? [];
+                return queued.length > 0
+                  ? queued.map((q) => q.text.trim()).filter(Boolean).join('\n')
+                  : undefined;
+              },
+            }));
+
+            try {
+              await host.runSlidesMicroBatchSession!({
+                outline,
+                chunks: sessionChunks,
+                brief: slideBrief,
+                ...(project.uploadedImages?.length ? { uploadedImages: project.uploadedImages } : {}),
+                cacheKey: batchCacheKey,
+                shouldStop: () => {
+                  if (signal.aborted || pausedForInterjection || budgetCutOff) return true;
+                  if (batchBudgetMs > 0 && attemptedIndices.size > 0 && Date.now() - batchStartedAt >= batchBudgetMs) {
+                    budgetCutOff = true;
+                    return true;
+                  }
+                  const queued = params.interjections?.peek() ?? [];
+                  if (queued.some((q) => pauseBatchRe.test(q.text))) {
+                    pausedForInterjection = true;
+                    return true;
+                  }
+                  return false;
+                },
+                onChunkStart: (cIdx) => {
+                  startedChunkIndices.add(cIdx);
+                  const chunkEntries = validChunks[cIdx] ?? [];
+                  const batchStart = Date.now();
+                  chunkStartMs.set(cIdx, batchStart);
+                  const batchLabels: string[] = [];
+                  for (const e of chunkEntries) {
+                    attemptedIndices.add(e.idx);
+                    const spec = outline.slides[e.idx];
+                    const actualIdx = project.slides.findIndex((s) => s.id === spec.id);
+                    const slide = project.slides[actualIdx];
+                    const displayIdx = actualIdx >= 0 ? actualIdx : e.idx;
+                    if (slide && !fullDeckBuild && slide.sectionHtml && slide.status !== 'generating') {
+                      host.pushRevision(slide, '按大纲重新生成前快照');
+                      slide.status = 'generating';
+                    }
+                    batchLabels.push(`P${pad2(displayIdx + 1)}`);
+                    activeSlidesMap.set(e.idx, {
+                      slideIndex: displayIdx,
+                      label: `P${pad2(displayIdx + 1)} · ${spec.title}`,
+                      startedAt: batchStart,
+                    });
+                  }
+                  syncLiveSlideStep(undefined, true);
+                  host.setProgress({
+                    stage: 'slides',
+                    label: `正在微批生成 ${batchLabels.join('、')}（${done}/${total}）`,
+                    done,
+                    total,
+                  });
+                },
+                onChunkComplete: async (cIdx, resultsMap) => {
+                  completedChunkIndices.add(cIdx);
+                  const chunkEntries = validChunks[cIdx] ?? [];
+                  for (const e of chunkEntries) activeSlidesMap.delete(e.idx);
+                  const startedAt = chunkStartMs.get(cIdx) ?? Date.now();
+                  const perSlideDuration = Math.round((Date.now() - startedAt) / Math.max(1, chunkEntries.length));
+                  let hitCount = 0;
+                  for (const e of chunkEntries) {
+                    const hit = resultsMap?.get(e.idx);
+                    if (hit) {
+                      hitCount += 1;
+                      readyBySlot[e.slot] = {
+                        ok: true,
+                        idx: e.idx,
+                        ...hit,
+                        durationMs: perSlideDuration,
+                      };
+                    } else {
+                      attemptedIndices.delete(e.idx);
+                      deferredFallbackEntries.push(e);
+                    }
+                  }
+                  if (hitCount > 0) {
+                    await enqueueOrderedFlush();
+                  }
+                  if (batchBudgetMs > 0 && attemptedIndices.size > 0 && Date.now() - batchStartedAt >= batchBudgetMs) {
+                    budgetCutOff = true;
+                  }
+                },
+                onUsage: recordSlideUsage,
+                signal,
+              });
+            } catch (err) {
+              if (signal.aborted) throw err;
+            } finally {
+              for (const chunkEntries of validChunks) {
+                for (const e of chunkEntries) activeSlidesMap.delete(e.idx);
+              }
+            }
+
+            // Reconcile any uncompleted chunks & run deferred single-slide fallbacks AFTER the
+            // persistent session has closed (so `runSerializedAgyJson` mutex is completely released).
+            for (let cIdx = 0; cIdx < validChunks.length; cIdx += 1) {
+              if (completedChunkIndices.has(cIdx)) continue;
+              const chunkEntries = validChunks[cIdx];
+              if (startedChunkIndices.has(cIdx) && !signal.aborted && !pausedForInterjection && !budgetCutOff) {
+                for (const e of chunkEntries) {
+                  attemptedIndices.delete(e.idx);
+                  deferredFallbackEntries.push(e);
+                }
+              } else {
+                for (const e of chunkEntries) {
+                  readyBySlot[e.slot] = { skipped: true, idx: e.idx };
+                }
+              }
+            }
+            await enqueueOrderedFlush();
+            for (const e of deferredFallbackEntries) {
+              await runSlideSlot(e);
             }
           }
         } else if (primeFirstSlide) {
@@ -6659,6 +7705,15 @@ async function executeStudioTool(
         const generatedNewlyAdded = generatedSlideIds.some((id) => !preExistingDoneIds.has(id));
         const isIncrementalCandidate =
           isExplicitIncrementalBuild || (!coveredFullDeck && preExistingDoneIds.size > 0 && generatedNewlyAdded);
+        if (coveredFullDeck && !pausedForInterjection) {
+          tracker.attemptedFullDeckBuild = true;
+        } else if (isIncrementalCandidate && !pausedForInterjection) {
+          for (const id of effectiveTargetIds) {
+            if (isExplicitIncrementalBuild || !preExistingDoneIds.has(id)) {
+              tracker.attemptedIncrementalSlideIds.add(id);
+            }
+          }
+        }
         if (
           coveredFullDeck &&
           !pausedForInterjection &&
@@ -6784,7 +7839,13 @@ async function executeStudioTool(
           };
         }
         const includeCards = args.includeCards !== false;
-        const { sectionHtml, composition } = describeComposition(slide);
+        const chartDesc = describeComposition(slide);
+        const showcaseDesc = !slide.composition && slide.showcase
+          ? describeShowcaseSlide(slide, project)
+          : undefined;
+        const sectionHtml = showcaseDesc ? showcaseDesc.sectionHtml : chartDesc.sectionHtml;
+        const composition = chartDesc.composition;
+        const showcase = showcaseDesc?.showcase;
         const redacted = redactBulkySlideHtml(sectionHtml, project.id);
         recorder.updateTool(
           stepId,
@@ -6812,6 +7873,7 @@ async function executeStudioTool(
             budgetSec: slide.budgetSec,
             ...(includeCards ? { cards: slide.cards ?? null } : {}),
             ...(composition && { composition }),
+            ...(showcase && { showcase }),
             sectionHtml: redacted.html,
             ...(redacted.redactedCount > 0
               ? {
@@ -6850,6 +7912,63 @@ async function executeStudioTool(
         return { callId: call.id, name: call.name, output: { ok: true, composition: describeComposition(current).composition } };
       }
 
+      case 'edit_showcase_block': {
+        const num = Number(args.slideNumber);
+        const idx = num - 1;
+        const slide = project.slides[idx];
+        if (project.kind === 'template' || !Number.isInteger(num) || !slide?.showcase || params.activeStep === 'outline') {
+          throw showcaseStaleError();
+        }
+        const scopeErr = checkSlideMutationGuard(project, params, tracker, num, slide);
+        if (scopeErr) throw new Error(scopeErr);
+        signal.throwIfAborted();
+        const expected = showcaseMutationKey(project, slide);
+        const change = planShowcaseEdit(slide, args, project, params.refTarget);
+        if (
+          showcaseDigest(change.spec) === slide.showcase.specKey &&
+          change.title === slide.title &&
+          change.conclusion === slide.conclusion
+        ) {
+          recorder.updateTool(stepId, { status: 'done', detail: '展示原语已符合要求，未重复写入' }, true);
+          return { callId: call.id, name: call.name, output: { ok: true, unchanged: true } };
+        }
+        const page = buildShowcasePageForSlide(project, slide, idx, change);
+        const rendered = compileShowcasePage(page);
+        const block = change.spec.blocks.find((b) => b.id === args.blockId);
+        const reason = `更新${block ? SHOWCASE_BLOCK_NAMES[block.kind] : '展示组件'}`;
+        if (host.commitShowcase) {
+          await host.commitShowcase(
+            idx,
+            expected,
+            { ...rendered, title: change.title, conclusion: change.conclusion },
+            reason,
+            signal,
+          );
+        } else {
+          host.pushRevision(slide, reason);
+          slide.title = change.title;
+          slide.conclusion = change.conclusion;
+          const os = project.outline?.slides.find((o) => o.id === slide.id);
+          if (os) {
+            os.title = change.title;
+            os.conclusion = change.conclusion;
+          }
+          slide.showcase = rendered.showcase;
+          updateSlideHtmlAndCheckStale(slide, rendered.sectionHtml);
+          await host.writeDeckAndSyncCanvas('single', idx);
+        }
+        const current = project.slides[idx];
+        recordMutatedSlide(tracker, current);
+        host.focusSlide(idx);
+        await host.emitStateChanged();
+        recorder.updateTool(stepId, { status: 'done', slideIndex: idx, detail: reason }, true);
+        return {
+          callId: call.id,
+          name: call.name,
+          output: { ok: true, showcase: describeShowcaseSlide(current, project).showcase },
+        };
+      }
+
       case 'edit_slide': {
         const slideNum = Math.round(Number(args.slideNumber) || 0);
         const idx = slideNum - 1;
@@ -6879,15 +7998,11 @@ async function executeStudioTool(
           return { callId: call.id, name: call.name, output: { ok: false, error: editScopeErr } };
         }
 
-        const rawEdits = Array.isArray(args.edits)
-          ? (args.edits as { oldString: string; newString: string; replaceAll?: boolean }[])
-          : [];
+        const rawEdits =
+          coerceJsonArg<{ oldString: string; newString: string; replaceAll?: boolean }[]>(args.edits, 'array') ?? [];
         const hasTitleChange = typeof args.title === 'string' && args.title.trim().length > 0;
         const hasConclusionChange = typeof args.conclusion === 'string';
-        const cardsPatch =
-          args.cardsPatch && typeof args.cardsPatch === 'object'
-            ? (args.cardsPatch as Record<string, unknown>)
-            : null;
+        const cardsPatch = coerceJsonArg<Record<string, unknown>>(args.cardsPatch, 'object') ?? null;
         if (rawEdits.length === 0 && !hasTitleChange && !hasConclusionChange && !cardsPatch) {
           recorder.updateTool(
             stepId,
@@ -6933,10 +8048,13 @@ async function executeStudioTool(
           }
           const reflow = slide.composition
             ? (await reflowEdits(project, [{ idx, nextHtml: patched.html }], signal)).get(idx) : undefined;
+          const showcaseReflow = !reflow && slide.showcase
+            ? reflowShowcaseEdits(project, [{ idx, nextHtml: patched.html }]).get(idx) : undefined;
           host.pushRevision(slide, String(args.reason || 'Agent 局部编辑').trim().slice(0, 32));
           revisionPushed = true;
           if (reflow) slide.composition = reflow.composition;
-          updateSlideHtmlAndCheckStale(slide, reflow?.sectionHtml ?? patched.html, Boolean(cardsPatch));
+          if (showcaseReflow) slide.showcase = showcaseReflow.showcase;
+          updateSlideHtmlAndCheckStale(slide, reflow?.sectionHtml ?? showcaseReflow?.sectionHtml ?? patched.html, Boolean(cardsPatch));
           diff = buildCompactEditDiff(rawEdits);
         }
 
@@ -7140,9 +8258,11 @@ async function executeStudioTool(
           recorder.updateTool(stepId, { status: 'error', detail: '当前尚无已生成页面' }, true);
           return { callId: call.id, name: call.name, output: { ok: false, error: '当前尚无已生成页面可编辑' } };
         }
-        const rawReplacements = Array.isArray(args.replacements)
-          ? (args.replacements as { oldString?: string; newString?: string; caseInsensitive?: boolean }[])
-          : [];
+        const rawReplacements =
+          coerceJsonArg<{ oldString?: string; newString?: string; caseInsensitive?: boolean }[]>(
+            args.replacements,
+            'array',
+          ) ?? [];
         const replacements = rawReplacements
           .filter((r) => r && typeof r.oldString === 'string' && typeof r.newString === 'string' && r.oldString.length > 0)
           .slice(0, 20) as { oldString: string; newString: string; caseInsensitive?: boolean }[];
@@ -7362,8 +8482,7 @@ async function executeStudioTool(
         }
 
         const reset = Boolean(args.reset);
-        const rawTokens =
-          args.tokens && typeof args.tokens === 'object' ? (args.tokens as Record<string, unknown>) : {};
+        const rawTokens = coerceJsonArg<Record<string, unknown>>(args.tokens, 'object') ?? {};
         const syncInlineColors = args.syncInlineColors !== false;
         const styleId = project.outline?.styleId ?? 'cobalt-white';
 
@@ -7410,6 +8529,10 @@ async function executeStudioTool(
         const candidates = await renderChanges(project, managed.map(idx => ({
           ...chartPage(project, project.slides[idx], idx), themeOverrides: nextOverrides,
         })), signal);
+        const showcaseManaged = project.slides.flatMap((s, idx) => (!s.composition && s.showcase) ? [idx] : []);
+        const showcaseCandidates = rethemeShowcaseSlides(project, showcaseManaged, {
+          nextThemeOverrides: Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+        });
 
         if (project.kind === 'template') {
           if (project.templateDraft) {
@@ -7476,6 +8599,15 @@ async function executeStudioTool(
           updateSlideHtmlAndCheckStale(slide, candidates[i].sectionHtml);
           recordMutatedSlide(tracker, slide);
         });
+        showcaseManaged.forEach((idx) => {
+          const cand = showcaseCandidates.get(idx);
+          if (!cand) return;
+          const slide = project.slides[idx];
+          host.pushRevision(slide, '展示原语更新主题前');
+          slide.showcase = cand.showcase;
+          updateSlideHtmlAndCheckStale(slide, cand.sectionHtml);
+          recordMutatedSlide(tracker, slide);
+        });
         let inlineSyncedSlides = 0;
         let inlineReplacements = 0;
         if (syncInlineColors && project.slides.length > 0) {
@@ -7490,7 +8622,7 @@ async function executeStudioTool(
           if (hexPairs.length > 0) {
             const reason = String(args.reason || '更新全局主题配色').trim().slice(0, 32);
             project.slides.forEach((slide) => {
-              if (slide.composition) return;
+              if (slide.composition || slide.showcase) return;
               const { html, count } = replaceHexColorsSinglePass(slide.sectionHtml || '', hexPairs);
               if (count > 0 && /<section\b[\s\S]*<\/section>/i.test(html)) {
                 host.pushRevision(slide, reason);
@@ -7568,7 +8700,15 @@ async function executeStudioTool(
         }
 
         // Validate sectionHtml BEFORE mutating slide metadata so invalid calls never leave half-updated state!
-        const rawHtml = restoreRedactedSlideHtml(String(args.sectionHtml || ''), project.id);
+        const rawSectionInput =
+          typeof args.sectionHtml === 'string' && args.sectionHtml.trim()
+            ? args.sectionHtml
+            : typeof args.html === 'string' && args.html.trim()
+              ? args.html
+              : typeof args.section === 'string'
+                ? args.section
+                : '';
+        const rawHtml = restoreRedactedSlideHtml(rawSectionInput, project.id);
         const unresolvedTokens = findUnresolvedRedactedTokens(rawHtml);
         if (unresolvedTokens.length > 0) {
           recorder.updateTool(stepId, { status: 'error', detail: '存在未还原的折叠资源占位符' }, true);
@@ -7592,8 +8732,12 @@ async function executeStudioTool(
         }
 
         const beforeVisibleCopy = extractSlideCopyText(slide.sectionHtml);
-        if (slide.composition && (params.refTarget?.elementPath?.length || !explicitRebuild(params.userPrompt))) {
-          throw new Error('请使用 edit_chart。仅在明确要求整页重做时可解除组件绑定。');
+        if ((slide.composition || slide.showcase) && (params.refTarget?.elementPath?.length || !explicitRebuild(params.userPrompt))) {
+          throw new Error(
+            slide.showcase
+              ? '请使用 edit_showcase_block。仅在明确要求整页重做时可解除展示组件绑定。'
+              : '请使用 edit_chart。仅在明确要求整页重做时可解除组件绑定。',
+          );
         }
         host.pushRevision(slide, String(args.reason || 'Agent 重写本页').trim().slice(0, 32));
         const styleId = project.outline?.styleId ?? 'cobalt-white';
@@ -7625,17 +8769,19 @@ async function executeStudioTool(
           if (outlineSlide) outlineSlide.budgetSec = slide.budgetSec;
         }
 
-        const hasNewCards = Boolean(args.cards && typeof args.cards === 'object');
+        const coercedCards = coerceJsonArg<Record<string, unknown>>(args.cards, 'object') ?? null;
+        const hasNewCards = Boolean(coercedCards);
         delete slide.composition;
+        delete slide.showcase;
         updateSlideHtmlAndCheckStale(slide, cleaned, hasNewCards);
-        if (hasNewCards) {
+        if (hasNewCards && coercedCards) {
           host.pushScriptRevision?.(
             slide,
             String(args.reason || 'Agent 重写页面与讲稿').trim().slice(0, 32),
             'agent',
           );
           slide.cards = buildCardsFromInput(
-            args.cards as Record<string, unknown>,
+            coercedCards,
             slide.title,
             slide.budgetSec,
             slide.cards,
@@ -7653,13 +8799,14 @@ async function executeStudioTool(
         await host.emitStateChanged();
 
         recordMutatedSlide(tracker, slide);
+        promoteDeckReadyIfCompleted(project, params, tracker);
 
         recorder.updateTool(
           stepId,
           {
             status: 'done',
             title: `写入 P${pad2(slideNum)}《${slide.title}》`,
-            detail: `版式 ${slide.layoutId}${args.cards ? ' · 已配套提词卡' : ''}`,
+            detail: `版式 ${slide.layoutId}${hasNewCards ? ' · 已配套提词卡' : ''}`,
             slideIndex: idx,
           },
           true,
@@ -7674,6 +8821,39 @@ async function executeStudioTool(
             )
           : undefined;
 
+        const chromeWarnings: string[] = [];
+        const slideLayoutLower = (slide.layoutId || '').trim().toLowerCase();
+        if (
+          project.kind !== 'template' &&
+          slideLayoutLower !== 'cover' &&
+          slideLayoutLower !== 'closing'
+        ) {
+          if (!/data-studio-role\s*=\s*["'](?:page-num|page-fraction)["']/i.test(cleaned)) {
+            chromeWarnings.push(
+              '页面缺少标准页码语义锚点（data-studio-role="page-num" 或 "page-fraction"），建议沿用 shell.html 外框以保持整套页码与导出一致。',
+            );
+          }
+          const activePb = getDeckPlaybook(project.outline?.playbookId);
+          const effectiveChrome = resolveSlideChromeMode(
+            {
+              layoutId: slide.layoutId,
+              conclusion: slide.conclusion || outlineSlide?.conclusion || '',
+              chromeMode: outlineSlide?.chromeMode,
+              archetype: outlineSlide?.archetype,
+            },
+            activePb,
+          );
+          if (
+            effectiveChrome === 'standard' &&
+            Boolean((slide.conclusion || outlineSlide?.conclusion || '').trim()) &&
+            !/data-studio-role\s*=\s*["']conclusion-bar["']/i.test(cleaned)
+          ) {
+            chromeWarnings.push(
+              '本页为 standard 页框且含底部结论，但 HTML 缺少 data-studio-role="conclusion-bar" 语义锚点，建议补齐以保持底部结论条风格统一。',
+            );
+          }
+        }
+
         return {
           callId: call.id,
           name: call.name,
@@ -7683,6 +8863,7 @@ async function executeStudioTool(
             layoutId: slide.layoutId,
             title: slide.title,
             ...(copyAudit ? { copyAudit } : {}),
+            ...(chromeWarnings.length > 0 ? { chromeWarnings } : {}),
           },
         };
       }
@@ -7985,13 +9166,15 @@ async function executeStudioTool(
             if (!s.sectionHtml) continue;
             for (const id of collectImageSlotIds(s.sectionHtml)) existingDupSlotIds.add(id);
           }
+          const dedupedDupHtml = dedupeSlideImageSlotIds(src.sectionHtml || '', idx + 1, existingDupSlotIds);
           const copy: StudioSlide = {
             ...JSON.parse(JSON.stringify(src)),
             id: newId,
-            title: String(args.title || (src.composition ? src.title : `${src.title}（续）`)).trim(),
-            sectionHtml: dedupeSlideImageSlotIds(src.sectionHtml || '', idx + 1, existingDupSlotIds),
+            title: String(args.title || (src.composition || src.showcase ? src.title : `${src.title}（续）`)).trim(),
+            sectionHtml: dedupedDupHtml,
+            ...(src.showcase ? { showcase: resyncShowcaseDomKeys(src.showcase, dedupedDupHtml) } : {}),
           };
-          if (src.composition && copy.title !== src.title) {
+          if ((src.composition || src.showcase) && copy.title !== src.title) {
             const { title } = captionSlots(copy.sectionHtml);
             if (title) copy.sectionHtml = replaceCaption(copy.sectionHtml, title, copy.title);
           }
@@ -8391,10 +9574,13 @@ async function executeStudioTool(
             continue;
           }
 
+          const outlineSpecForSlide =
+            project.outline?.slides.find((os) => os.id === slide.id) ?? project.outline?.slides[num - 1];
           auditedSlides.push(num);
           inputs.push({
             slideNumber: num,
             title: slide.title,
+            ...(outlineSpecForSlide?.archetype ? { archetype: outlineSpecForSlide.archetype } : {}),
             ...(target !== 'script' ? { sectionHtml: semanticSection(slide) } : {}),
             ...(target !== 'slide'
               ? {
@@ -8447,9 +9633,12 @@ async function executeStudioTool(
           };
         }
 
+        const activePbForAudit = getDeckPlaybook(project.outline?.playbookId);
         const audit = auditSlideCopy(inputs, {
           target,
           bannedWords: resolveEffectiveBannedWords(),
+          playbookId: activePbForAudit.id,
+          copyPolicy: activePbForAudit.copyPolicy,
         });
         const formatted = formatSlideCopyAuditForAgent(audit);
         const partialNote =
@@ -8492,6 +9681,111 @@ async function executeStudioTool(
             target,
             ...formatted,
           },
+        };
+      }
+
+      case 'inspect_uploaded_media': {
+        const rawAssets = Array.isArray(args.assets)
+          ? (args.assets as unknown[]).map((a) => String(a || '').trim()).filter(Boolean)
+          : [];
+        const focus = typeof args.focus === 'string' ? args.focus.trim() : undefined;
+        const refresh = Boolean(args.refresh);
+        const includeRawImages = Boolean(args.includeRawImages);
+
+        const inspection = { engine: recorder.engine, assets: rawAssets, focus, refresh, includeRawImages, signal };
+        const inspected = host.inspectUploadedMedia
+          ? await host.inspectUploadedMedia(inspection)
+          : await inspectUploadedMediaBatch({ project, ...inspection });
+
+        if (inspected.usage) {
+          recorder.addUsage(inspected.usage);
+        }
+        if (inspected.mutatedProject) {
+          await host.saveProject();
+          await host.emitStateChanged();
+        }
+
+        if (!inspected.ok) {
+          recorder.updateTool(
+            stepId,
+            {
+              status: 'error',
+              title: '读取上传图片与视频画面失败',
+              detail: inspected.error || '未找到匹配素材',
+            },
+            true,
+          );
+          return {
+            callId: call.id,
+            name: call.name,
+            output: {
+              ok: false,
+              error: inspected.error || '未找到匹配的上传素材',
+              ...(inspected.unmatchedAssets ? { unmatchedAssets: inspected.unmatchedAssets } : {}),
+            },
+          };
+        }
+
+        for (const it of inspected.items) {
+          if (it.kind === 'image' && it.delivery === 'inline-image' && !it.isLogo && inspected.inlineImages.length) {
+            (tracker.seenScreenshots ??= new Set()).add(it.assetRelPath);
+          }
+        }
+        const cachedCount = inspected.items.filter((it) => it.cached).length;
+        const titleText =
+          inspected.items.length === 1
+            ? `解析上传素材《${inspected.items[0].name}》`
+            : `解析上传截图与视频画面（共 ${inspected.items.length} 项）`;
+        const detailText = inspected.visionUnavailable
+          ? `当前模型未开启视觉读图 · 已触发防幻觉保护`
+          : inspected.items.length === 0
+            ? inspected.guidance || '无需解析'
+            : cachedCount === inspected.items.length
+              ? `命中本地视觉缓存（${cachedCount} 项，零重复消耗）`
+              : `已识别界面标题与真实可见控件${cachedCount > 0 ? `（含缓存 ${cachedCount} 项）` : ''}`;
+
+        recorder.updateTool(
+          stepId,
+          {
+            status: 'done',
+            title: titleText,
+            detail: detailText,
+            ...(inspected.items.length > 0
+              ? {
+                  items: inspected.items.slice(0, 6).map((it) =>
+                    it.visionSummary
+                      ? `${it.name} → ${it.visionSummary.screenTitle}${
+                          it.visionSummary.visibleControls.length > 0
+                            ? `（${it.visionSummary.visibleControls.slice(0, 4).join(' / ')}）`
+                            : ''
+                        }`
+                      : `${it.name}（${it.delivery === 'inline-image' ? '已载入原图画面' : it.note || '仅元数据'}）`,
+                  ),
+                }
+              : {}),
+          },
+          true,
+        );
+
+        const [firstImage, ...restImages] = inspected.inlineImages;
+        return {
+          callId: call.id,
+          name: call.name,
+          output: {
+            ok: true,
+            ...(inspected.visionUnavailable
+              ? {
+                  visionUnavailable: true,
+                  visionUnavailableReason: inspected.visionUnavailableReason,
+                }
+              : {}),
+            count: inspected.items.length,
+            items: inspected.items,
+            ...(inspected.unmatchedAssets ? { unmatchedAssets: inspected.unmatchedAssets } : {}),
+            ...(inspected.guidance ? { guidance: inspected.guidance } : {}),
+          },
+          ...(firstImage ? { image: firstImage } : {}),
+          ...(restImages.length > 0 ? { extraImages: restImages } : {}),
         };
       }
 
@@ -9131,6 +10425,10 @@ function describeToolStart(
       return { title: '批量制作模板版式库…' };
     case 'publish_template':
       return { title: '发布模板到模板库…' };
+    case 'extract_deck_playbook':
+      return { title: '归纳样稿叙事体裁特征…' };
+    case 'save_deck_playbook':
+      return { title: `保存自定义体裁包${args.name ? `《${String(args.name).slice(0, 18)}》` : ''}…` };
     case 'read_wiki_page':
       return { title: `查阅项目知识库（${String(args.slug || 'index')}）` };
     case 'search_wiki':
@@ -9162,6 +10460,8 @@ function describeToolStart(
       };
     case 'edit_chart':
       return { title: `更新 P${pad2(slideNum)} 组件`, slideIndex: slideIdx };
+    case 'edit_showcase_block':
+      return { title: `调整 P${pad2(slideNum)} 展示原语`, slideIndex: slideIdx };
     case 'edit_slide':
       return {
         title: `精准编辑 P${pad2(slideNum)}${slide ? `《${slide.title}》` : ''}`,
@@ -9207,6 +10507,12 @@ function describeToolStart(
       }
       return {
         title: nums.length > 1 ? `正在检查 ${nums.length} 页文案…` : '正在检查文案…',
+      };
+    }
+    case 'inspect_uploaded_media': {
+      const count = Array.isArray(args.assets) ? args.assets.length : 0;
+      return {
+        title: count > 0 ? `正在解析 ${Math.min(MAX_INSPECT_MEDIA_BATCH, count)} 项上传素材画面…` : '正在解析上传截图与视频画面…',
       };
     }
     case 'view_slide_screenshot':
@@ -9293,9 +10599,23 @@ function createDrainInterjections(params: StudioAgentRunParams): () => StudioQue
   };
 }
 
+function collectSeenUserImageAssets(
+  project?: StudioProject,
+  userImages?: StudioAgentRunParams['userImages'],
+): Set<string> | undefined {
+  if (!project || !userImages?.length) return undefined;
+  const seen = new Set<string>();
+  for (const img of userImages) {
+    if (!img.assetRelPath) continue;
+    const uploaded = project.uploadedImages?.find(u => !u.isLogo && u.assetRelPath === img.assetRelPath);
+    if (uploaded) seen.add(uploaded.assetRelPath);
+  }
+  return seen.size > 0 ? seen : undefined;
+}
+
 function createInitialTracker(
   project?: StudioProject,
-  params?: Pick<StudioAgentRunParams, 'activeSlideIndex' | 'refTarget'>,
+  params?: Pick<StudioAgentRunParams, 'activeSlideIndex' | 'refTarget' | 'userImages'>,
 ): RuntimeTracker {
   const initialActiveSlideId =
     project && typeof params?.activeSlideIndex === 'number'
@@ -9303,7 +10623,9 @@ function createInitialTracker(
       : undefined;
   const ref = params?.refTarget;
   const initialRefSlideId = ref?.elementPath?.length ? ref.slideId : ref && project?.slides[ref.slideIndex]?.id;
+  const seenScreenshots = collectSeenUserImageAssets(project, params?.userImages);
   return {
+    ...(seenScreenshots ? { seenScreenshots } : {}),
     wroteOutline: false,
     outlineCopyAuditShown: false,
     outlineCopyAuditResolved: false,
@@ -9312,7 +10634,10 @@ function createInitialTracker(
     slideCopyAuditShown: false,
     slideCopyAuditResolved: false,
     builtFullDeck: false,
+    startedWithZeroDoneSlides: !project || project.slides.every((s) => s.status !== 'done'),
+    attemptedFullDeckBuild: false,
     builtIncrementalSlides: false,
+    attemptedIncrementalSlideIds: new Set<string>(),
     incrementalBuiltSlideIds: new Set<string>(),
     incrementalBuiltNumbers: new Set<number>(),
     insertedOutlineSlideIds: new Set<string>(),
@@ -9336,6 +10661,9 @@ function settleFinalMessage(
   opts?: { errorText?: string },
 ): StudioChatMessage {
   const project = params.host.project;
+  if (!opts?.errorText) {
+    promoteDeckReadyIfCompleted(project, params, tracker);
+  }
   const pendingOutline = getPendingOutlineSlides(project);
   const isIncrementalOutlineReady =
     tracker.wroteOutline &&
@@ -9517,6 +10845,7 @@ interface CliAgentSession extends SessionStateSnapshot {
   sessionId: string;
   systemPromptHash: string;
   staticPrefixHash: string;
+  seenScreenshots?: Set<string>;
   updatedAt: number;
 }
 
@@ -9627,6 +10956,15 @@ export function invalidateStudioAgentSession(projectId?: string, chatSessionId?:
       k.startsWith(`antigravity-cli:${projectId}:`)
     ) {
       cliSessions.delete(k);
+    }
+  }
+}
+
+export function forgetStudioAgentSeenScreenshot(projectId: string, assetRelPath: string): void {
+  if (!projectId || !assetRelPath) return;
+  for (const session of cliSessions.values()) {
+    if (session.projectId === projectId) {
+      session.seenScreenshots?.delete(assetRelPath);
     }
   }
 }
@@ -9794,7 +11132,7 @@ export function compactAgentMessagesIfNeeded(
         changed = true;
       }
     }
-    if (name === 'edit_chart' && Array.isArray(nextArgs.operations)) {
+    if ((name === 'edit_chart' || name === 'edit_showcase_block') && Array.isArray(nextArgs.operations)) {
       changed = true;
       nextArgs.operations = `[已执行 ${nextArgs.operations.length} 项组件修改，请重新 read_slide 获取当前版本]`;
     }
@@ -9865,7 +11203,9 @@ export function compactAgentMessagesIfNeeded(
           note:
             r.name === 'inspect_design_source'
               ? '历史设计源页图已折叠以控制上下文长度，如需再次核验请重新调用 inspect_design_source'
-              : '历史截图已折叠以控制上下文长度，如需再次核验请重新调用 view_slide_screenshot',
+              : r.name === 'inspect_uploaded_media'
+                ? '历史上传素材原图已折叠（结构化界面摘要保留在上下文中），如需再次看图请传 includeRawImages: true 重新调用 inspect_uploaded_media'
+                : '历史截图已折叠以控制上下文长度，如需再次核验请重新调用 view_slide_screenshot',
         };
         changed = true;
       }
@@ -9889,6 +11229,10 @@ export function compactAgentMessagesIfNeeded(
 
       if ((r.name === 'read_slide' || r.name === 'edit_chart') && nextOutput.composition) {
         nextOutput = { ...nextOutput, composition: '[历史组件版本已折叠，请重新 read_slide]' };
+        changed = true;
+      }
+      if ((r.name === 'read_slide' || r.name === 'edit_showcase_block') && nextOutput.showcase) {
+        nextOutput = { ...nextOutput, showcase: '[历史展示原语版本已折叠，请重新 read_slide]' };
         changed = true;
       }
       if (
@@ -10052,7 +11396,11 @@ export function estimateToolImageWireChars(messages: AgentMessage[]): number {
   for (const msg of messages) {
     if (msg.role !== 'tool') continue;
     for (const r of msg.results) {
-      if (r.name === 'view_slide_screenshot' || r.name === 'inspect_design_source') {
+      if (
+        r.name === 'view_slide_screenshot' ||
+        r.name === 'inspect_design_source' ||
+        r.name === 'inspect_uploaded_media'
+      ) {
         if (r.image) total += r.image.data.length;
         for (const extra of r.extraImages ?? []) total += extra.data.length;
       }
@@ -10089,7 +11437,14 @@ function templateFollowupHistory(
     let results = msg.results;
     for (let j = results.length - 1; j >= 0; j--) {
       const result = results[j];
-      if (!result.image || (result.name !== 'view_slide_screenshot' && result.name !== 'inspect_design_source')) continue;
+      if (
+        !result.image ||
+        (result.name !== 'view_slide_screenshot' &&
+          result.name !== 'inspect_design_source' &&
+          result.name !== 'inspect_uploaded_media')
+      ) {
+        continue;
+      }
       if (
         !foundCurrentPreview &&
         active &&
@@ -10209,6 +11564,9 @@ ${pendingLines}
 
   if (project.slides.some(s => s.composition) && project.kind !== 'template' && params.chatChannel !== 'script') {
     sections.push('受管组件页先 read_slide。仅通过 edit_chart 修改组件，使用最新的 slideId、revision、key 和 blockId。共享数值未获用户明确同步许可时先询问。禁止用 HTML 重写绕开限制。');
+  }
+  if (project.slides.some(s => s.showcase) && project.kind !== 'template' && params.chatChannel !== 'script') {
+    sections.push('受管展示原语页（window-frame / ui-callout / step-rail / bento-showcase）先 read_slide。仅通过 edit_showcase_block 修改窗口外壳、序号标注框、步骤轨或 Bento 卡片，使用最新的 slideId、revision、key 和 blockId，禁止用 edit_slide 直接篡改组件内部 HTML。');
   }
   if (params.refTarget) {
     sections.push(formatRefTargetContextBlock(project, params.refTarget, params.activeStep));
@@ -10603,15 +11961,19 @@ export function buildCliSystemPrompt(
 - 全程使用简明自然的中文向用户汇报与提问；不要尝试寻找本地代码或命令行工具。`;
   }
   const isTemplate = params.host.project.kind === 'template';
+  const hasUploadedMedia = Boolean(
+    (params.host.project.uploadedImages?.length ?? 0) > 0 || (params.host.project.uploadedVideos?.length ?? 0) > 0,
+  );
+  const mediaToolSegment = hasUploadedMedia ? '`inspect_uploaded_media`、' : '';
   const toolList = isTemplate
-    ? '`update_todos`、`list_design_sources`、`inspect_design_source`、`read_template_spec`、`save_template_spec`、`save_template_layout`、`generate_template_layouts_batch`、`publish_template`、`inspect_deck_styles`、`update_theme_tokens`、`batch_edit_slides`、`read_slide`、`edit_slide`、`write_slide`、`manage_slides`、`check_deck_layout`、`view_slide_screenshot`、`generate_slot_images`、`ask_user`'
-    : (params.host.project.slides.some(s => s.composition) ? '`edit_chart`、' : '') + '`update_todos`、`read_brief`、`read_style_spec`、`get_layout_template`、`get_deck_status`、`write_outline`、`patch_outline`、`generate_slides_batch`、`inspect_deck_styles`、`update_theme_tokens`、`batch_edit_slides`、`read_slide`、`edit_slide`、`write_slide`、`manage_slides`、`check_deck_layout`、`audit_deck_copy`、`view_slide_screenshot`、`generate_slot_images`、`generate_deck_scripts`、`ask_user`';
+    ? `\`update_todos\`、\`list_design_sources\`、\`inspect_design_source\`、${mediaToolSegment}\`extract_deck_playbook\`、\`save_deck_playbook\`、\`read_template_spec\`、\`save_template_spec\`、\`save_template_layout\`、\`generate_template_layouts_batch\`、\`publish_template\`、\`inspect_deck_styles\`、\`update_theme_tokens\`、\`batch_edit_slides\`、\`read_slide\`、\`edit_slide\`、\`write_slide\`、\`manage_slides\`、\`check_deck_layout\`、\`view_slide_screenshot\`、\`generate_slot_images\`、\`ask_user\``
+    : (params.host.project.slides.some(s => s.composition) ? '`edit_chart`、' : '') + (params.host.project.slides.some(s => s.showcase) ? '`edit_showcase_block`、' : '') + `\`update_todos\`、\`read_brief\`、${mediaToolSegment}\`extract_deck_playbook\`、\`save_deck_playbook\`、\`read_style_spec\`、\`get_layout_template\`、\`get_deck_status\`、\`write_outline\`、\`patch_outline\`、\`generate_slides_batch\`、\`inspect_deck_styles\`、\`update_theme_tokens\`、\`batch_edit_slides\`、\`read_slide\`、\`edit_slide\`、\`write_slide\`、\`manage_slides\`、\`check_deck_layout\`、\`audit_deck_copy\`、\`view_slide_screenshot\`、\`generate_slot_images\`、\`generate_deck_scripts\`、\`ask_user\``;
   const isAgy = isAgyCli || /antigravity/i.test(cliLabel);
   const agyOutlineCompactRule = !isAgy
     ? ''
     : isTemplate
       ? '\n- **模板制作轻量载荷与参数规范（防上游 400 与参数丢失）**：首次抽样 `inspect_design_source` 严格控制在 **4～5 页**（封面、目录/章节、2 页典型正文、尾页），避免单轮塞入过多高清整页图；调用 `generate_template_layouts_batch` 时**优先传扁平 JSON 字符串参数 `layoutsJson`**，避免嵌套对象数组序列化异常；不要把 `update_todos` 与超大 `save_template_spec` / `generate_template_layouts_batch` 打包在同一次长思考调用里；若仅补齐个别版式，直接用 `save_template_layout`。'
-      : '\n- **控制单次大纲写入体积与分批落盘（防上游 400）**：调用 `write_outline` 时，每页 `pointsMarkdown` 控制在 ≤120 字、`visualBrief` ≤60 字、`speakerIntent` ≤50 字；**单次 `write_outline` 最多写入 5 页**——若规划总页数超过 5 页（例如 8～20 页），必须先用 `write_outline` 写入前 5 页，再用 `patch_outline(op="insert")` 每次追加 4～5 页直至全部落盘，且单轮避免并发输出超过 6 次大体积 `edit_slide` / `write_slide` 调用，防止单次 `call_mcp_tool` 载荷叠加长思考触发上游 `INVALID_ARGUMENT (400)`。';
+      : '\n- **控制单次大纲写入体积与分批落盘（防上游 400）**：调用 `write_outline` 时，每页 `pointsMarkdown` 控制在 ≤120 字、`visualBrief` ≤60 字、`speakerIntent` ≤50 字；**单次 `write_outline` 最多写入 8 页**——若规划总页数超过 8 页（例如 9～20 页），必须先用 `write_outline` 写入前 8 页，再用 `patch_outline(op="insert")` 每次追加 6～8 页直至全部落盘，且单轮避免并发输出超过 6 次大体积 `edit_slide` / `write_slide` 调用，防止单次 `call_mcp_tool` 载荷叠加长思考触发上游 `INVALID_ARGUMENT (400)`。';
   return `${buildAgentSystemPrompt(params)}
 
 ## ${cliLabel} 执行环境说明（必须遵守）
@@ -10621,10 +11983,10 @@ export function buildCliSystemPrompt(
 - 全程使用简明自然的中文向用户汇报与提问；不要尝试寻找本地代码或命令行工具。`;
 }
 
-interface McpCliTurnArgs {
+export interface McpCliTurnArgs {
   systemPrompt: string;
   userPrompt: string;
-  images?: Array<{ mimeType: string; data: string; name?: string }>;
+  images?: Array<{ mimeType: string; data: string; name?: string; assetRelPath?: string }>;
   mcpUrl: string;
   toolNames: string[];
   workspaceKey: string;
@@ -10637,13 +11999,13 @@ interface McpCliTurnArgs {
   recorder: TurnRecorder;
 }
 
-interface McpCliTurnOutcome {
+export interface McpCliTurnOutcome {
   sessionId?: string;
   deniedTools?: string[];
   stopReason?: string;
 }
 
-function createMcpCliAgentDriver(spec: {
+export function createMcpCliAgentDriver(spec: {
   id: Exclude<StudioAgentEngine, 'builtin'>;
   cliLabel: string;
   progressPrefix: string;
@@ -10829,6 +12191,14 @@ function createMcpCliAgentDriver(spec: {
           prevCliSession!.staticPrefixHash === staticPrefixHash;
 
         activeSessionId = canResumePrev ? prevCliSession!.sessionId : undefined;
+        if (canResumePrev && prevCliSession?.seenScreenshots?.size) {
+          const liveAssets = new Set(
+            (project.uploadedImages ?? []).filter(img => !img.isLogo).map(img => img.assetRelPath),
+          );
+          for (const asset of prevCliSession.seenScreenshots) {
+            if (liveAssets.has(asset)) (tracker.seenScreenshots ??= new Set()).add(asset);
+          }
+        }
         let batchContinueNudges = 0;
         let checkNudges = 0;
         let repairNudges = 0;
@@ -10861,14 +12231,18 @@ function createMcpCliAgentDriver(spec: {
             !isIncrementalJob &&
             (params.mode === 'build-deck' ||
               (Boolean(project.outline?.slides.length) && job.targetIds.length >= project.outline!.slides.length));
+          if (jobCoveredFullDeck) {
+            tracker.attemptedFullDeckBuild = true;
+          }
           if (
             jobCoveredFullDeck &&
             project.slides.length === project.outline?.slides.length &&
-            project.slides.every((s) => s.status === 'done')
+            project.slides.every((s) => s.status === 'done' && !s.error)
           ) {
             tracker.builtFullDeck = true;
           } else if (isIncrementalJob && job.targetIds.length > 0) {
             for (const id of job.targetIds) {
+              tracker.attemptedIncrementalSlideIds.add(id);
               tracker.incrementalBuiltSlideIds.add(id);
               tracker.createdSlideIds.add(id);
               tracker.mutatedSlideIds.add(id);
@@ -10888,7 +12262,7 @@ function createMcpCliAgentDriver(spec: {
             isIncrementalJob && targets.length > 0
               ? `check_deck_layout({ slideNumbers: ${JSON.stringify(targets)} })`
               : 'check_deck_layout';
-          const result = `后台任务 ${job.id}（目标页：${targets.join('、')}）已${job.phase === 'stopped' ? '暂停' : '结束'}。未完成的目标页：${missing.join('；') || '无'}。请检查结果，必要时用 write_slide 写入失败页的 HTML 和完整提词卡，然后调用 ${checkHint}。无需重新提交已经执行的批次。`;
+          const result = `后台任务 ${job.id}（目标页：${targets.join('、')}）已${job.phase === 'stopped' ? '暂停' : '结束'}。未完成的目标页：${missing.join('；') || '无'}。请检查结果，必要时用 write_slide 补写失败页的 HTML（无需顺带撰写口播提词卡），然后调用 ${checkHint}。无需重新提交已经执行的批次。`;
           const hasLiveContext = Boolean(activeSessionId || isPersistentSessionAlive());
           return [hasLiveContext ? '' : baseUserContext, result, updates.length ? formatInterjectionPrompt(updates) : '']
             .filter(Boolean).join('\n\n');
@@ -10994,6 +12368,7 @@ function createMcpCliAgentDriver(spec: {
               // The planner disconnected after acceptance. Keep the worker, then open
               // a fresh planning turn with its durable result.
               activeSessionId = undefined;
+              tracker.seenScreenshots?.clear();
               iter += 1;
               continue;
             }
@@ -11009,6 +12384,7 @@ function createMcpCliAgentDriver(spec: {
             if (shouldRetryFresh) {
               cliSessions.delete(cliSessionKey);
               activeSessionId = undefined;
+              tracker.seenScreenshots = collectSeenUserImageAssets(project, roundImages);
               try {
                 turnRes = await runCliRound({
                   systemPrompt,
@@ -11031,6 +12407,7 @@ function createMcpCliAgentDriver(spec: {
                 await submission;
                 if (jobs?.pendingCompletion && !params.signal.aborted) {
                   activeSessionId = undefined;
+                  tracker.seenScreenshots?.clear();
                   iter += 1;
                   continue;
                 }
@@ -11084,6 +12461,7 @@ function createMcpCliAgentDriver(spec: {
               cliSessions.delete(cliSessionKey);
               await closePersistentSession(false);
               activeSessionId = undefined;
+              tracker.seenScreenshots?.clear();
               recorder.stripUpstreamWarning(UPSTREAM_WARNING_RE);
               isUpstreamRetryRound = true;
               retryEffortOverride =
@@ -11297,6 +12675,7 @@ function createMcpCliAgentDriver(spec: {
           lastPhase: project.phase,
           lastActiveStep: params.activeStep,
           lastSlideSignature: computeSlideSignature(project),
+          ...(tracker.seenScreenshots?.size ? { seenScreenshots: new Set(tracker.seenScreenshots) } : {}),
           updatedAt: Date.now(),
         });
       }
@@ -11468,7 +12847,34 @@ export async function runStudioAgent(
       !isScriptOnlyAgentRun(params.host.project, params.chatChannel, params.scriptOnlyMode)) {
     const slide = params.host.project.slides[ref.slideIndex];
     if (!slide || slide.id !== ref.slideId) throw stale();
-    const args = pointEditArgs(slide, ref, params.userPrompt);
+    const isShowcase = slide.showcase && !slide.composition;
+    if (isShowcase) {
+      const sArgs = pointShowcaseEditArgs(slide, ref, params.userPrompt, params.host.project);
+      if (sArgs) {
+        const recorder = new TurnRecorder('builtin', params.onTurnUpdate);
+        const tracker = createInitialTracker(params.host.project, params);
+        const run = (name: string, input: Record<string, unknown>) =>
+          executeStudioTool({ id: crypto.randomUUID(), name, args: input }, params, recorder, tracker);
+        const { output } = await run('edit_showcase_block', sArgs as unknown as Record<string, unknown>);
+        if (!output.ok) return settleFinalMessage(params, recorder, tracker, { errorText: String(output.error) });
+        if (output.unchanged) recorder.appendText('展示组件已符合要求，无需修改。');
+        else {
+          const check = await run('check_deck_layout', { slideNumbers: [sArgs.slideNumber] });
+          const op = sArgs.operations[0];
+          recorder.appendText(
+            op.op === 'removeMarker'
+              ? `已移除序号标注 #${op.num}。`
+              : op.op === 'setChrome'
+                ? `已将窗口外壳切换为 ${op.chrome} 样式。`
+                : '已更新选中的展示原语组件。',
+          );
+          if (check.output.error || check.output.ok === false) recorder.appendText('请查看版面检查提示。');
+        }
+        return settleFinalMessage(params, recorder, tracker);
+      }
+    }
+    // Free-form Showcase requests belong to the driver, outside the chart fast path.
+    const args = isShowcase ? undefined : pointEditArgs(slide, ref, params.userPrompt);
     if (args) {
       const recorder = new TurnRecorder('builtin', params.onTurnUpdate);
       const tracker = createInitialTracker(params.host.project, params);

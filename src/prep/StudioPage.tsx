@@ -63,6 +63,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { ApiKeyBanner, describeMissingEngine } from './shared/ApiKeyNotice';
+import { cleanRpcError } from './shared/cleanRpcError';
 import { useStudioFileDrop } from './studio/useStudioFileDrop';
 import type {
   ImageGenSettingsView,
@@ -81,6 +82,7 @@ import type {
   StudioChatMessage,
   StudioEditScope,
   StudioGenerateScriptsOptions,
+  DeckPlaybookId,
   StudioHubAttachment,
   StudioMessageAttachment,
   StudioScriptRewriteAction,
@@ -202,11 +204,6 @@ function clampSlideIndex(value: unknown, fallback: number, slideCount: number): 
     return Math.max(0, Math.min(maxIdx, fallback));
   }
   return Math.max(0, Math.min(maxIdx, value));
-}
-
-function cleanRpcError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
-  return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
 function hasScrollableUpwardAncestor(target: EventTarget | null, boundary: HTMLElement): boolean {
@@ -421,6 +418,7 @@ function StudioPageInner({
     <StudioHub
       projects={studio.projects}
       catalogs={studio.catalogs}
+      playbooks={studio.playbooks}
       wikis={rest.wikis}
       wikisLoaded={rest.wikisLoaded}
       preferredStyle={preferredStyle}
@@ -1619,7 +1617,7 @@ function StudioWorkspace({
           break;
         }
         case 'chart-hint':
-          message.info('请开启「指哪改哪」，再点击图形、数值或指标卡。');
+          message.info('请开启「指哪改哪」，再点击要调整的图表、窗口标注或步骤组件。');
           break;
         case 'point-geometry':
         case 'point-pick': {
@@ -1876,6 +1874,7 @@ function StudioWorkspace({
       overrideStyle?: PptStyleId,
       extra?: {
         fromComposer?: boolean;
+        playbookId?: DeckPlaybookId | null;
         refTarget?: StudioRefTarget;
         attachments?: StudioHubAttachment[];
         messageAttachments?: StudioMessageAttachment[];
@@ -1933,6 +1932,7 @@ function StudioWorkspace({
         if (ref?.elementPath?.length) pointProgress.start();
         await api.studioSendChat({
           prompt: text,
+          ...(extra?.playbookId !== undefined ? { playbookId: extra.playbookId } : {}),
           ...(expectedProjectId ? { expectedProjectId } : {}),
           refTarget: ref,
           ...(hasAttachments ? { attachments } : {}),
@@ -2025,8 +2025,8 @@ function StudioWorkspace({
   );
 
   const handleComposerSend = useCallback(
-    (text: string, attachments?: StudioHubAttachment[]) =>
-      handleSendChat(text, undefined, { fromComposer: true, attachments }),
+    (text: string, attachments?: StudioHubAttachment[], playbookId?: DeckPlaybookId | null) =>
+      handleSendChat(text, undefined, { fromComposer: true, attachments, playbookId }),
     [handleSendChat],
   );
 
@@ -2743,6 +2743,23 @@ function StudioWorkspace({
     });
   }, [message]);
 
+  const handleOpenImageCenter = useCallback(() => {
+    setImagesOpen(true);
+  }, []);
+
+  const handleExportPptx = useCallback(async () => {
+    if (exportingRef.current) return;
+    exportingRef.current = true;
+    try {
+      await flushDirtyScripts();
+      await api.studioExportPptx();
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    } finally {
+      exportingRef.current = false;
+    }
+  }, [flushDirtyScripts, message]);
+
   const handleDismissEditing = useCallback(() => {
     setEditingMessageId(null);
     setEditingMessageAttachments(null);
@@ -2770,8 +2787,9 @@ function StudioWorkspace({
   const totalCheckIssues =
     (project?.checkReport?.problems.length ?? 0) + (project?.checkReport?.residue.length ?? 0);
   const pendingAiSlots = slots.filter((s) => s.media !== 'video' && !s.userSource && !s.src && s.prompt.trim()).length;
+  const pendingPromptlessAiSlots = slots.filter((s) => s.media !== 'video' && !s.userSource && !s.src && !s.prompt.trim()).length;
   const pendingUserSlots = slots.filter((s) => s.media !== 'video' && s.userSource && !s.src).length;
-  const pendingSlotsTotal = pendingAiSlots + pendingUserSlots;
+  const pendingSlotsTotal = pendingAiSlots + pendingPromptlessAiSlots + pendingUserSlots;
 
   // Unified rendered messages (merges live visibleActiveTurn cleanly by stable message ID so settling never unmounts/flickers),
   // plus hoisted O(N) memoized IDs so the message loop avoids O(N²) scans on 60ms streaming ticks.
@@ -2798,6 +2816,13 @@ function StudioWorkspace({
         : persisted;
       if (visibleActiveTurn?.role === 'assistant') {
         assistantId = visibleActiveTurn.id;
+      }
+      if (visibleActiveTurn && !visibleActiveTurn.streaming) {
+        if (visibleActiveTurn.kind === 'outline-ready') outlineId = visibleActiveTurn.id;
+        if (visibleActiveTurn.kind === 'deck-ready') {
+          if (!firstDeckId) firstDeckId = visibleActiveTurn.id;
+          deckId = visibleActiveTurn.id;
+        }
       }
 
       // Strictly check only the very last message so historical unanswered ClarifyCards never stay armed
@@ -2938,16 +2963,7 @@ function StudioWorkspace({
         setTweaksOpen(true);
         break;
       case 'export-pptx':
-        if (exportingRef.current) break;
-        exportingRef.current = true;
-        try {
-          await flushDirtyScripts();
-          await api.studioExportPptx();
-        } catch (err) {
-          message.error(cleanRpcError(err));
-        } finally {
-          exportingRef.current = false;
-        }
+        await handleExportPptx();
         break;
       case 'export-pdf':
         if (exportingRef.current) break;
@@ -3136,7 +3152,7 @@ function StudioWorkspace({
     });
     return { scriptReadyCount: ready, missingScriptSlideNumbers: missing, slideIds: ids };
   }, [project?.slides]);
-  const scriptsDone = hasSlides && scriptReadyCount > 0;
+  const scriptsDone = hasSlides && scriptReadyCount > 0 && missingScriptSlideNumbers.length === 0;
   // Preserve a deleted reference until explicitly dismissed. Silently dropping it would send
   // the edited prompt as an ordinary chat request against a different slide.
   const composerTarget = refTarget && resolveStudioRefTarget(refTarget, slideIds, isTemplateProject);
@@ -3169,6 +3185,15 @@ function StudioWorkspace({
         { key: 'slides', num: '2', label: '页面', count: slidesCount, done: slidesDone },
         { key: 'script', num: '3', label: '讲稿', count: scriptReadyCount, done: scriptsDone },
       ];
+
+  const activeImagingProgress = useMemo(
+    () =>
+      running && progress?.stage === 'imaging'
+        ? { done: progress.done, total: progress.total, label: progress.label }
+        : null,
+    [running, progress?.stage, progress?.done, progress?.total, progress?.label],
+  );
+  const activeDeliveryMode = outlineDraft?.deliveryMode ?? project?.outline?.deliveryMode;
 
   const assignedWiki = wikis.find((wiki) => wiki.id === project?.wikiId);
   const displayTitle = project?.title || (isTemplateProject ? '未命名模板' : '未命名演示方案');
@@ -3662,7 +3687,7 @@ function StudioWorkspace({
                 title="配图中心、版面检查、导出与方案管理"
               >
                 <RiMoreFill size={17} />
-                {pendingUserSlots > 0 && <i className="studio-more-btn__dot" />}
+                {pendingSlotsTotal > 0 && <i className="studio-more-btn__dot" />}
               </button>
             </Dropdown>
           )}
@@ -4524,6 +4549,8 @@ function StudioWorkspace({
               ref={storyboardHandleRef}
               projectId={project.id}
               projectTitle={displayTitle}
+              playbookId={project.outline?.playbookId}
+              deliveryMode={project.outline?.deliveryMode}
               deckVersion={project.deckVersion || 1}
               slides={project.slides}
               activeIndex={activeSlideIndex}
@@ -5122,7 +5149,11 @@ function StudioWorkspace({
                             scriptReadyCount={scriptReadyCount}
                             missingScriptSlideNumbers={missingScriptSlideNumbers}
                             activeCatalogName={activeCatalog?.name}
+                            deliveryMode={activeDeliveryMode}
+                            imagingProgress={isLatestDeckReady ? activeImagingProgress : null}
                             pendingAiSlots={pendingAiSlots}
+                            pendingUserSlots={pendingUserSlots}
+                            pendingSlotsTotal={pendingSlotsTotal}
                             onJumpSlide={jumpToSlideInCurrentView}
                             onAnswerAsk={handleAnswerAsk}
                             onRegenerate={handleRegenerateFromAssistant}
@@ -5134,6 +5165,8 @@ function StudioWorkspace({
                             onGeneratePendingSlides={handleGeneratePendingSlides}
                             onGenerateScripts={handleGenerateScriptsFromChat}
                             onGeneratePendingImages={handleGeneratePendingImages}
+                            onOpenImageCenter={handleOpenImageCenter}
+                            onExportPptx={handleExportPptx}
                           />
                         );
                       })}
@@ -5176,6 +5209,8 @@ function StudioWorkspace({
                 key={chatChannel}
                 ref={composerHandleRef}
                 projectId={project?.id ?? null}
+                playbooks={studio.playbooks}
+                pinnedPlaybookId={project?.outline?.playbookPinned ? project.outline.playbookId : undefined}
                 chatChannel={chatChannel}
                 running={running}
                 runningInOtherChannel={isRunningInOtherChannel ? runningTurnChannel : null}

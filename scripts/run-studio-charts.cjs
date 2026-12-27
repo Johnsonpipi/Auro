@@ -10,6 +10,7 @@ const suites = {
   business: ['test-studio-business.cjs'],
   finance: ['test-studio-business.cjs', '--finance'],
   edit: ['test-studio-chart-edit.cjs'],
+  showcase: ['test-studio-showcase.cjs'],
 };
 
 if (selection === 'edit' && args.includes('--desktop')) {

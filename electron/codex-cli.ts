@@ -516,6 +516,8 @@ const MCP_READONLY_TOOLS = new Set([
   'read_template_spec',
   'list_design_sources',
   'inspect_design_source',
+  'inspect_uploaded_media',
+  'extract_deck_playbook',
   'view_slide_screenshot',
   'read_wiki_page',
   'read_raw_source',

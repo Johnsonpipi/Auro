@@ -7,6 +7,7 @@ import {
   useRef,
   type ClipboardEvent,
   type DragEvent,
+  type FormEvent,
   type KeyboardEvent,
 } from 'react';
 import type { StudioHubAttachment } from '../../../electron/types';
@@ -14,12 +15,14 @@ import { classifyAttachmentChipKind } from './studioTheme';
 import './inline-attachment-editor.css';
 
 export interface InlineAttachmentEditorHandle {
-  focus: (opts?: { selectToken?: string }) => void;
+  focus: (opts?: { selectToken?: string; edge?: 'start' | 'end' }) => void;
   isCaretAtStart: () => boolean;
+  isCaretAtEnd: () => boolean;
 }
 
 export interface InlinePrefixToken {
   label: string;
+  icon?: 'ppt';
   title?: string;
 }
 
@@ -31,9 +34,9 @@ export interface InlineAttachmentEditorProps {
   disabled?: boolean;
   className?: string;
   ariaLabel?: string;
-  onChange: (nextText: string) => void;
+  onChange: (nextText: string, meta?: { isComposing?: boolean }) => void;
   onRemoveAttachments: (ids: string[]) => void;
-  onRemovePrefixToken?: () => void;
+  onRemovePrefixToken?: (source?: 'button' | 'input') => void;
   onKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void;
   onPaste?: (e: ClipboardEvent<HTMLDivElement>) => void;
 }
@@ -163,6 +166,10 @@ function createPrefixElement(token: InlinePrefixToken): HTMLSpanElement {
   el.dataset.prefixToken = '1';
   el.dataset.prefixLabel = token.label;
   if (token.title) el.title = token.title;
+  if (token.icon) {
+    el.dataset.prefixIcon = token.icon;
+    el.innerHTML = docIconSvgMarkup(token.icon);
+  }
 
   const label = document.createElement('span');
   label.textContent = token.label;
@@ -179,8 +186,9 @@ function createPrefixElement(token: InlinePrefixToken): HTMLSpanElement {
   return el;
 }
 
-function extractEditorText(root: HTMLElement): string {
+export function extractEditorText(root: HTMLElement): string {
   const parts: string[] = [];
+  let sawPrefix = false;
   const walk = (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) {
       parts.push((node.nodeValue || '').replace(/\u200B/g, ''));
@@ -188,7 +196,11 @@ function extractEditorText(root: HTMLElement): string {
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const el = node as HTMLElement;
-    if (el.dataset.attId || el.dataset.prefixToken) return;
+    if (el.dataset.prefixToken) {
+      sawPrefix = true;
+      return;
+    }
+    if (el.dataset.attId) return;
     if (el.tagName === 'BR') {
       parts.push('\n');
       return;
@@ -204,7 +216,11 @@ function extractEditorText(root: HTMLElement): string {
   for (const child of Array.from(root.childNodes)) {
     walk(child);
   }
-  return parts.join('').replace(/\u00A0/g, ' ').replace(/\n+$/, '');
+  let out = parts.join('').replace(/\u00A0/g, ' ').replace(/\n+$/, '');
+  if (sawPrefix && out.startsWith(' ')) {
+    out = out.slice(1);
+  }
+  return out;
 }
 
 function getDomAttachmentIds(root: HTMLElement): Set<string> {
@@ -213,6 +229,27 @@ function getDomAttachmentIds(root: HTMLElement): Set<string> {
     if (el.dataset.attId) ids.add(el.dataset.attId);
   });
   return ids;
+}
+
+function placeCaretAtStart(el: HTMLElement) {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  const prefix = el.querySelector<HTMLElement>('[data-prefix-token]');
+  if (prefix) {
+    const next = prefix.nextSibling;
+    if (next && next.nodeType === Node.TEXT_NODE && /^[ \u00A0]/.test(next.nodeValue || '')) {
+      range.setStart(next, 1);
+    } else {
+      range.setStartAfter(prefix);
+    }
+    range.collapse(true);
+  } else {
+    range.selectNodeContents(el);
+    range.collapse(true);
+  }
+  sel.removeAllRanges();
+  sel.addRange(range);
 }
 
 function placeCaretAtEnd(el: HTMLElement) {
@@ -268,6 +305,10 @@ export const InlineAttachmentEditor = memo(forwardRef<
 ) {
   const editorRef = useRef<HTMLDivElement>(null);
   const lastEmittedRef = useRef<string>('');
+  const valueRef = useRef<string>(value);
+  valueRef.current = value;
+  const composingRef = useRef(false);
+  const pendingComposeFlushRef = useRef(false);
   const savedRangeRef = useRef<Range | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -309,7 +350,11 @@ export const InlineAttachmentEditor = memo(forwardRef<
           saveSelection();
           return;
         }
-        placeCaretAtEnd(el);
+        if (opts?.edge === 'start') {
+          placeCaretAtStart(el);
+        } else {
+          placeCaretAtEnd(el);
+        }
         saveSelection();
       },
       isCaretAtStart: () => {
@@ -326,6 +371,20 @@ export const InlineAttachmentEditor = memo(forwardRef<
         frag.querySelectorAll('[data-prefix-token]').forEach((n) => n.remove());
         return (frag.textContent || '').replace(/[\u200B\u00A0 ]/g, '').length === 0;
       },
+      isCaretAtEnd: () => {
+        const el = editorRef.current;
+        if (!el) return false;
+        const sel = window.getSelection();
+        const live = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+        const range = live && el.contains(live.endContainer) ? live : savedRangeRef.current;
+        if (!range || !range.collapsed || !el.contains(range.endContainer)) return false;
+        const after = document.createRange();
+        after.selectNodeContents(el);
+        after.setStart(range.endContainer, range.endOffset);
+        const frag = after.cloneContents();
+        if (frag.querySelector('[data-att-id],[data-prefix-token]')) return false;
+        return (frag.textContent || '').replace(/\u200B/g, '').length === 0;
+      },
     }),
     [saveSelection],
   );
@@ -340,8 +399,13 @@ export const InlineAttachmentEditor = memo(forwardRef<
       if (existing) {
         const next = existing.nextSibling;
         existing.remove();
-        if (next && next.nodeType === Node.TEXT_NODE && (next.nodeValue === ' ' || next.nodeValue === '\u00A0')) {
-          next.parentNode?.removeChild(next);
+        if (next && next.nodeType === Node.TEXT_NODE) {
+          const raw = next.nodeValue || '';
+          if (raw === ' ' || raw === '\u00A0') {
+            next.parentNode?.removeChild(next);
+          } else if (raw.startsWith(' ') || raw.startsWith('\u00A0')) {
+            next.nodeValue = raw.slice(1);
+          }
         }
       }
       updateEmptyAttr();
@@ -352,9 +416,7 @@ export const InlineAttachmentEditor = memo(forwardRef<
       const first = el.firstChild;
       if (first) {
         el.insertBefore(node, first);
-        if (first.nodeType !== Node.TEXT_NODE || !/^\s/.test(first.nodeValue || '')) {
-          el.insertBefore(document.createTextNode(' '), first);
-        }
+        el.insertBefore(document.createTextNode(' '), first);
       } else {
         el.appendChild(node);
         el.appendChild(document.createTextNode(' '));
@@ -365,6 +427,7 @@ export const InlineAttachmentEditor = memo(forwardRef<
       }
     } else if (
       existing.dataset.prefixLabel !== prefixToken.label ||
+      existing.dataset.prefixIcon !== prefixToken.icon ||
       (existing.title || '') !== (prefixToken.title || '')
     ) {
       const replacement = createPrefixElement(prefixToken);
@@ -373,34 +436,44 @@ export const InlineAttachmentEditor = memo(forwardRef<
     updateEmptyAttr();
   }, [prefixToken, saveSelection, updateEmptyAttr]);
 
-  // Sync external `value` mutations (e.g. clicking quick-start prompts, /template snap, submit clear)
+  // Sync external `value` mutations (e.g. clicking quick-start prompts, slash command snaps, submit clear)
   // without interfering with active user typing or Chinese IME composition.
-  useEffect(() => {
-    const el = editorRef.current;
-    if (!el) return;
-    if (value === lastEmittedRef.current) {
-      updateEmptyAttr();
-      return;
-    }
-    const existingPrefix = el.querySelector<HTMLElement>('[data-prefix-token]');
-    const existingChips = Array.from(el.querySelectorAll<HTMLElement>('[data-att-id]'));
-    el.innerHTML = '';
-    if (existingPrefix) {
-      el.appendChild(existingPrefix);
-      el.appendChild(document.createTextNode(' '));
-    }
-    if (existingChips.length > 0) {
-      for (const chip of existingChips) {
-        el.appendChild(chip);
+  const syncValueToDom = useCallback(
+    (expected: string) => {
+      const el = editorRef.current;
+      if (!el) return;
+      if (expected === lastEmittedRef.current) {
+        updateEmptyAttr();
+        return;
+      }
+      const existingPrefix = el.querySelector<HTMLElement>('[data-prefix-token]');
+      const existingChips = Array.from(el.querySelectorAll<HTMLElement>('[data-att-id]'));
+      el.innerHTML = '';
+      if (existingPrefix) {
+        el.appendChild(existingPrefix);
         el.appendChild(document.createTextNode(' '));
       }
-    }
-    if (value) {
-      el.appendChild(document.createTextNode(value));
-    }
-    lastEmittedRef.current = value;
-    updateEmptyAttr();
-  }, [value, updateEmptyAttr]);
+      if (existingChips.length > 0) {
+        for (const chip of existingChips) {
+          el.appendChild(chip);
+          el.appendChild(document.createTextNode(' '));
+        }
+      }
+      if (expected) {
+        el.appendChild(document.createTextNode(expected));
+      }
+      lastEmittedRef.current = expected;
+      updateEmptyAttr();
+    },
+    [updateEmptyAttr],
+  );
+
+  // Reconcile on every render so snapping a pasted/dropped command back to the previous `value`
+  // (where Object.is(prevValue, nextValue) is true) still clears the stale DOM text.
+  useEffect(() => {
+    if (composingRef.current) return;
+    syncValueToDom(value);
+  });
 
   // Sync `attachments` array -> inline atomic chips inside the editor at the caret position.
   useEffect(() => {
@@ -491,45 +564,79 @@ export const InlineAttachmentEditor = memo(forwardRef<
     updateEmptyAttr();
   }, [attachments, updateEmptyAttr]);
 
-  const handleInput = useCallback(() => {
-    const el = editorRef.current;
-    if (!el) return;
-    saveSelection();
+  const emitInput = useCallback(
+    (isComposing: boolean) => {
+      const el = editorRef.current;
+      if (!el) return;
+      saveSelection();
 
-    // Detect if user deleted the prefix token via keyboard
-    if (prefixTokenRef.current && !el.querySelector('[data-prefix-token]')) {
-      onRemovePrefixToken?.();
-    }
+      // Detect if user deleted the prefix token via keyboard (e.g. Select-All + type/paste/Backspace)
+      if (prefixTokenRef.current && !el.querySelector('[data-prefix-token]')) {
+        onRemovePrefixToken?.('input');
+      }
 
-    // Detect if user deleted any inline chip via Backspace / Delete / Select-All
-    const domIds = getDomAttachmentIds(el);
-    const removed = attachmentsRef.current
-      .filter((a) => !domIds.has(a.id))
-      .map((a) => a.id);
-    if (removed.length > 0) {
-      onRemoveAttachments(removed);
-    }
+      // Detect if user deleted any inline chip via Backspace / Delete / Select-All
+      const domIds = getDomAttachmentIds(el);
+      const removed = attachmentsRef.current
+        .filter((a) => !domIds.has(a.id))
+        .map((a) => a.id);
+      if (removed.length > 0) {
+        onRemoveAttachments(removed);
+      }
 
-    const nextText = extractEditorText(el);
-    // Clean up stray <br> left by Chromium when editor becomes empty so placeholder shows cleanly
-    if (nextText.length === 0 && domIds.size === 0 && !el.querySelector('[data-prefix-token]') && el.innerHTML !== '') {
-      el.innerHTML = '';
-    }
-    updateEmptyAttr();
-    if (nextText !== lastEmittedRef.current) {
-      lastEmittedRef.current = nextText;
-      onChange(nextText);
-    }
-  }, [onChange, onRemoveAttachments, onRemovePrefixToken, saveSelection, updateEmptyAttr]);
+      const nextText = extractEditorText(el);
+      // Clean up stray <br> left by Chromium when editor becomes empty so placeholder shows cleanly
+      if (
+        !isComposing &&
+        nextText.length === 0 &&
+        domIds.size === 0 &&
+        !el.querySelector('[data-prefix-token]') &&
+        el.innerHTML !== ''
+      ) {
+        el.innerHTML = '';
+      }
+      updateEmptyAttr();
+      const textChanged = nextText !== lastEmittedRef.current;
+      if (textChanged || (!isComposing && pendingComposeFlushRef.current)) {
+        pendingComposeFlushRef.current = isComposing;
+        lastEmittedRef.current = nextText;
+        onChangeRef.current(nextText, { isComposing });
+        if (!isComposing) {
+          queueMicrotask(() => {
+            if (!composingRef.current) syncValueToDom(valueRef.current);
+          });
+        }
+      }
+    },
+    [onRemoveAttachments, onRemovePrefixToken, saveSelection, syncValueToDom, updateEmptyAttr],
+  );
+
+  const handleInput = useCallback(
+    (e: FormEvent<HTMLDivElement>) => {
+      const composing = composingRef.current || Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing);
+      emitInput(composing);
+    },
+    [emitInput],
+  );
+
+  const handleCompositionStart = useCallback(() => {
+    composingRef.current = true;
+  }, []);
+
+  const handleCompositionEnd = useCallback(() => {
+    composingRef.current = false;
+    emitInput(false);
+  }, [emitInput]);
 
   const handleClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      if (disabled) return;
       const target = e.target as HTMLElement | null;
       const prefixRm = target?.closest<HTMLElement>('[data-prefix-rm]');
       if (prefixRm) {
         e.preventDefault();
         e.stopPropagation();
-        onRemovePrefixToken?.();
+        onRemovePrefixToken?.('button');
         editorRef.current?.focus();
         saveSelection();
         return;
@@ -551,7 +658,7 @@ export const InlineAttachmentEditor = memo(forwardRef<
       }
       saveSelection();
     },
-    [onRemoveAttachments, onRemovePrefixToken, saveSelection, updateEmptyAttr],
+    [disabled, onRemoveAttachments, onRemovePrefixToken, saveSelection, updateEmptyAttr],
   );
 
   const handlePasteInternal = useCallback(
@@ -635,6 +742,8 @@ export const InlineAttachmentEditor = memo(forwardRef<
       data-empty={value.trim().length === 0 && attachments.length === 0 && !prefixToken ? 'true' : 'false'}
       className={`inline-att-editor ${className}`}
       onInput={handleInput}
+      onCompositionStart={handleCompositionStart}
+      onCompositionEnd={handleCompositionEnd}
       onClick={handleClick}
       onKeyUp={saveSelection}
       onMouseUp={saveSelection}

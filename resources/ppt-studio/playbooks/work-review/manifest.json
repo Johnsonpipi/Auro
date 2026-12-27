@@ -1,0 +1,17 @@
+{
+  "id": "work-review",
+  "version": 1,
+  "name": "工作汇报与经营复盘",
+  "summary": "面向周/月/季报、QBR、OKR 复盘与年终总结：目标与达成一页对齐，定量归因关键成果与未达标根因，收口下阶段里程碑与所需资源决策。",
+  "defaultDeliveryMode": "live-talk",
+  "defaultChromeMode": "standard",
+  "defaultProjectTitleFallback": "阶段工作汇报与经营复盘",
+  "defaultChapterFallback": "阶段复盘",
+  "recommendedArchetypes": ["data-chart", "comparison", "argument", "scenario-flow"],
+  "copyPolicy": {
+    "requireConclusion": true,
+    "allowActionStepList": false,
+    "allowBreadcrumbArrows": false,
+    "titleMaxChars": 16
+  }
+}

@@ -65,12 +65,15 @@ Each step reads what the previous one produced. The studio agent already knows w
 A tool-calling agent that turns rough material into a finished 16:9 deck.
 
 - **Any engine, any model**: the built-in agent (Gemini or any OpenAI-compatible API), or your local **Codex CLI**, **Claude Code CLI** or **Antigravity CLI** (`agy acp`). Star your favorite models and switch between them from the chat bar.
-- **Add references**. Drop in or pick PDFs, DOCX, Markdown, CSV, JSON, HTML, images and videos (MP4 / MOV / WebM). Paste screenshots with `⌘V` / `Ctrl+V`. Drop in a single `.pptx` to redesign an existing deck using its images and speaker notes as references.
+- **Eight built-in playbooks & delivery modes**: tailor deck structure, pacing and copy rules with *Solution Pitch* (`/解决方案`), *Product Showcase* (`/产品介绍`), *User Manual & Training* (`/操作手册`), *Business Plan & Pitch* (`/商业计划书`), *Work Review & Ops Retro* (`/工作汇报`), *Industry Research* (`/行业研究`, defaults to `handout`), *Keynote Speech* (`/主题演讲`) and *Technical Review* (`/技术方案`). Type `/` in Studio Hub, the composer or PPTX import to pin or switch a playbook (`/auto` / `/自动` restores auto-detection), or extract custom playbooks locally from existing PPTX, PDF or document files. Delivery adapts across `live-talk`, `training` and self-contained `handout` modes.
+- **Add references**. Drop in or pick PDFs, DOCX, Markdown, CSV, JSON, HTML, images and videos (MP4 / MOV / WebM). Paste screenshots with `⌘V` / `Ctrl+V`. Uploaded screenshots and short screen recordings support keyframe inspection so UI walkthroughs align with real visible controls. Drop in a single `.pptx` to redesign an existing deck using its images and speaker notes as references.
 - **Keep files with the same name**. Import two copies of `Report.pdf` from different folders and the second appears as `Report (2).pdf`. Reimporting from the same path updates that reference. When you start a new deck, Studio keeps your draft and skips generation if every attachment fails to import.
 - **Edit and reorder the outline**. Click to edit text or drag a slide by its handle. To use the keyboard, focus the handle, press Space to pick up the slide, move it with the arrow keys and press Space to drop it. Once you confirm the outline, you can give more instructions or insert slides as the deck takes shape.
+- **Editable showcase & screenshot auto-focus**: structured showcase blocks (`window-frame`, `ui-callout` with `autoFocus` numbered callouts and magnified detail panels, `step-rail` and `bento-showcase`) stay editable via Point-and-Edit and export as native PowerPoint groups with `<a:srcRect>` cropped images.
 - **Edit a selection**. Select an element on a slide and tell the agent what to change. For example, on a supported ECharts chart in units of ¥10,000, select the Q4 bar and enter `把 Q4 改为 192 万元，并同步本页关联指标` to set Q4 to ¥1.92 million and update the related figures on that slide. You can also restore an earlier version of a single slide.
-- **Slash commands**: `/new` · `/template` · `/publish` · `/check` · `/source`
-- **Export** a PDF, editable PPTX with speaker notes or self-contained HTML file, or sync the deck to the prep desk. Supported charts become editable text and vector shapes in PowerPoint. Some complex effects are preserved as images.
+- **Guided image completion & delivery**: once a deck is built, a delivery card tracks remaining AI illustrations and user-uploaded screenshot slots, displays live generation progress, and switches to export-first actions (with optional reading notes) for `handout` decks.
+- **Slash commands**: `/new` · `/template` · `/publish` · `/check` · `/source` (plus `/` playbook pickers and `/auto` / `/自动`)
+- **Export** a PDF, editable PPTX with speaker notes or self-contained HTML file, or sync the deck to the prep desk. Supported charts and showcase blocks become editable text, vector shapes and natively cropped images in PowerPoint. Some complex effects are preserved as images.
 - **Prompt caching everywhere** (Gemini, OpenAI, Anthropic and CLI session reuse), with live hit rate and usage stats.
 
 <img src="assets/screenshots/engines.png" width="760" alt="Choose between the built-in agent and installed CLIs in Studio settings">
@@ -80,7 +83,7 @@ A tool-calling agent that turns rough material into a finished 16:9 deck.
 - **Eight built-in design systems**: *Cobalt White · Tech Whitepaper*, *Obsidian · Swiss Editorial*, *Teal Paper · Research Editorial*, *Ink Grid · Swiss Minimal*, *Violet Pioneer · Editorial*, *Vitality Green · Tech Report*, *Soft Glow · Annual Insights* and *Cobalt Risograph · Warm Grid*. For each page, Auro picks the layout that fits the content.
 - **Extract a template from PDF or HTML**. Choose **Create template** and drop in a design file, including HTML exported by Claude Design. AI extracts the palette, type scale, header and footer rules, a `style.md` and a full set of 1920×1080 layouts.
 - **Inspect and refine**: browse one page at a time, see every page at once, or read the design spec. Tweak a template by chatting with the AI, or duplicate one as a starting point.
-- **Share as `.zip`**: export a template and import it on another computer. Imports are checked for unsafe paths, and their HTML is cleaned before use.
+- **Share as `.zip`**: export a custom style template or custom playbook archive and import it on another computer. Imports are checked for unsafe paths, and their HTML is cleaned before use.
 
 <table>
 <tr>
@@ -187,6 +190,7 @@ npm run typecheck         # TypeScript checks
 npm test                  # unit tests
 npm run test:startup      # desktop checks for startup, controls, PDF import and PPTX export
 npm run test:charts       # chart generation, point editing and export checks
+npm run test:showcase     # showcase primitives, auto-focus and native PPTX export checks
 npm run build             # production build
 npm run package:mac       # create a native-architecture .app and .dmg in release/
 npm run package:win       # build Windows x64 app and NSIS Setup.exe installer in release/
@@ -208,7 +212,7 @@ src/
 ├── mini/      Mini controller
 ├── stage/     Full-screen stage renderer
 └── listen/    System audio capture
-resources/     PPT Studio runtime and built-in design systems
+resources/     PPT Studio runtime, built-in design systems and deck playbooks
 ```
 
 </details>

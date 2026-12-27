@@ -16,6 +16,7 @@ import {
   DeckCheckIssue,
   LayoutMeta,
   PptStyleId,
+  SlideChromeMode,
   StudioSlotSummary,
   StyleCatalog,
   StyleDetail,
@@ -77,6 +78,7 @@ export interface StylePreset {
   sampleTextTokens?: string[];
   keepTextTokens?: string[];
   themeOverrides?: Record<string, string>;
+  defaultPlaybookId?: string;
 }
 
 export interface CustomStyleManifest {
@@ -95,6 +97,7 @@ export interface CustomStyleManifest {
   sampleTextTokens?: string[];
   keepTextTokens?: string[];
   themeOverrides?: Record<string, string>;
+  defaultPlaybookId?: string;
   version?: number;
 }
 
@@ -373,6 +376,9 @@ export function readCustomStyleManifest(styleId: string): CustomStyleManifest | 
       ...(Array.isArray(raw.sampleTextTokens) ? { sampleTextTokens: raw.sampleTextTokens.map(String) } : {}),
       ...(Array.isArray(raw.keepTextTokens) ? { keepTextTokens: raw.keepTextTokens.map(String) } : {}),
       ...(themeOverrides ? { themeOverrides } : {}),
+      ...(typeof raw.defaultPlaybookId === 'string' && raw.defaultPlaybookId.trim()
+        ? { defaultPlaybookId: raw.defaultPlaybookId.trim() }
+        : {}),
       ...(typeof raw.version === 'number' ? { version: raw.version } : {}),
     };
   } catch {
@@ -433,6 +439,7 @@ export function getStylePreset(styleId: PptStyleId): StylePreset {
       sampleTextTokens: mf.sampleTextTokens,
       keepTextTokens: mf.keepTextTokens,
       ...(mf.themeOverrides ? { themeOverrides: mf.themeOverrides } : {}),
+      ...(mf.defaultPlaybookId ? { defaultPlaybookId: mf.defaultPlaybookId } : {}),
     };
   }
   return STYLE_PRESETS[DEFAULT_BUILTIN_STYLE_ID];
@@ -542,6 +549,7 @@ export function listStyleCatalogs(): StyleCatalog[] {
       sourceProjectId: preset.sourceProjectId,
       sampleTextTokens: preset.sampleTextTokens,
       keepTextTokens: preset.keepTextTokens,
+      ...(preset.defaultPlaybookId ? { defaultPlaybookId: preset.defaultPlaybookId } : {}),
     };
   };
 
@@ -716,6 +724,7 @@ export interface SaveCustomStyleInput {
   sampleTextTokens?: string[];
   keepTextTokens?: string[];
   themeOverrides?: Record<string, string>;
+  defaultPlaybookId?: string;
   sourceProjectId?: string;
   layouts: Array<{
     meta: TemplateSlideLayoutMeta;
@@ -772,6 +781,9 @@ export function saveCustomStylePackage(input: SaveCustomStyleInput): StyleCatalo
     sampleTextTokens: input.sampleTextTokens ?? existing?.sampleTextTokens ?? [],
     keepTextTokens: input.keepTextTokens ?? existing?.keepTextTokens ?? [],
     ...(safeThemeOverrides ? { themeOverrides: safeThemeOverrides } : {}),
+    ...((input.defaultPlaybookId ?? existing?.defaultPlaybookId)
+      ? { defaultPlaybookId: (input.defaultPlaybookId ?? existing?.defaultPlaybookId)!.trim() }
+      : {}),
     version: nextVersion,
   };
 
@@ -932,6 +944,42 @@ function buildReusableShell(styleId: PptStyleId): string {
   });
 }
 
+export function stripConclusionBarFromSectionHtml(html: string): string {
+  if (!html || !/data-studio-role=["']conclusion-bar["']/i.test(html)) return html;
+  // Some shells (e.g. violet-pioneer) wrap ONLY brand-logo + conclusion-bar inside <footer>
+  // while placing brand-name, project-name, and page-fraction inside <header>. Remove such
+  // conclusion-only footers cleanly so an empty gray bar never remains at the bottom.
+  const withoutDedicatedFooter = html.replace(/<footer\b[\s\S]*?<\/footer>\s*/gi, (footerBlock) => {
+    if (!/data-studio-role=["']conclusion-bar["']/i.test(footerBlock)) return footerBlock;
+    if (/data-studio-role=["'](?:page-num|page-fraction|brand-name|project-name)["']/i.test(footerBlock)) {
+      return footerBlock;
+    }
+    return '';
+  });
+  return removeRoleElements(withoutDedicatedFooter, 'conclusion-bar');
+}
+
+export function applySlideChromeModeToHtml(
+  sectionHtml: string,
+  opts?: {
+    chromeMode?: SlideChromeMode;
+    hasConclusion?: boolean;
+    isStructuralFrame?: boolean;
+  },
+): string {
+  if (!sectionHtml || opts?.isStructuralFrame) return sectionHtml;
+  const mode: SlideChromeMode =
+    opts?.chromeMode ?? (opts?.hasConclusion === false ? 'no-conclusion' : 'standard');
+  let out = sectionHtml;
+  if (mode === 'no-conclusion' || mode === 'compact' || opts?.hasConclusion === false) {
+    out = stripConclusionBarFromSectionHtml(out);
+  }
+  if (mode === 'compact') {
+    out = setTagAttr(out, 'section', 'data-chrome-mode', 'compact');
+  }
+  return out;
+}
+
 export function buildStandardPageShell(
   styleId: PptStyleId,
   slideIndex: number,
@@ -943,6 +991,7 @@ export function buildStandardPageShell(
     title?: string;
     conclusion?: string;
     layoutId?: string;
+    chromeMode?: SlideChromeMode;
     reusable?: boolean;
   },
 ): string {
@@ -953,6 +1002,9 @@ export function buildStandardPageShell(
   const safeChapter = stripSamplePlaceholders(meta?.chapter, '核心内容');
   const safeTitle = stripSamplePlaceholders(meta?.title, `第 ${slideIndex + 1} 页核心结论`);
   const safeConclusion = meta?.conclusion ? stripSamplePlaceholders(meta.conclusion, '') : '';
+  const omitConclusionBar =
+    !meta?.reusable &&
+    (!safeConclusion || meta?.chromeMode === 'no-conclusion' || meta?.chromeMode === 'compact');
   const dataLabel = `${padNum} ${safeTitle.slice(0, 24)}`;
   const dataLayout = (meta?.layoutId || AUTO_LAYOUT_ID).trim() || AUTO_LAYOUT_ID;
 
@@ -980,8 +1032,11 @@ export function buildStandardPageShell(
       .replace(/\{\{PAGE_TOTAL\}\}/g, padTotal);
     out = setTagAttr(out, 'section', 'data-label', dataLabel);
     out = setTagAttr(out, 'section', 'data-layout', dataLayout);
-    if (!safeConclusion) {
-      out = removeRoleElements(out, 'conclusion-bar');
+    if (omitConclusionBar) {
+      out = stripConclusionBarFromSectionHtml(out);
+    }
+    if (!meta?.reusable && meta?.chromeMode === 'compact') {
+      out = setTagAttr(out, 'section', 'data-chrome-mode', 'compact');
     }
     if (!out.includes('<!-- CONTENT_AREA -->')) {
       out = out.replace(/<\/section>\s*$/i, '  <!-- CONTENT_AREA -->\n</section>');
@@ -995,10 +1050,11 @@ export function buildStandardPageShell(
   const ink = isDark ? '#F4F6FA' : '#1B2230';
   const muted = isDark ? 'rgba(244,246,250,0.68)' : '#5A6578';
   const border = isDark ? 'rgba(255,255,255,0.16)' : 'rgba(20,30,50,0.12)';
-  const conclusionBlock = safeConclusion
+  const conclusionBlock = !omitConclusionBar && safeConclusion
     ? `\n  <div data-studio-role="conclusion-bar" style="margin-top:24px;flex:none;display:flex;align-items:center;gap:20px;padding:18px 28px;background:${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.035)'};border-left:6px solid ${escapeAttr(accent)}"><div style="font-size:26px;font-weight:700;color:${ink};line-height:1.45">${escapeHtml(safeConclusion)}</div></div>`
     : '';
-  return `<section data-label="${escapeAttr(dataLabel)}" data-layout="${escapeAttr(dataLayout)}" style="box-sizing:border-box;background:${escapeAttr(bg)};color:${ink};font-family:${CJK_FALLBACK_STACK};position:relative;display:flex;flex-direction:column;padding:56px 92px 96px;overflow:hidden">
+  const compactAttr = !meta?.reusable && meta?.chromeMode === 'compact' ? ' data-chrome-mode="compact"' : '';
+  return `<section data-label="${escapeAttr(dataLabel)}" data-layout="${escapeAttr(dataLayout)}"${compactAttr} style="box-sizing:border-box;background:${escapeAttr(bg)};color:${ink};font-family:${CJK_FALLBACK_STACK};position:relative;display:flex;flex-direction:column;padding:56px 92px 96px;overflow:hidden">
   <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:32px">
     <div>
       <div style="display:flex;align-items:center;gap:12px"><div style="width:28px;height:6px;background:${escapeAttr(accent)}"></div><div style="font-size:24px;font-weight:700;color:${escapeAttr(accent)};letter-spacing:3px">${escapeHtml(safeChapter)}</div></div>
@@ -1542,7 +1598,7 @@ function reconcilePageFraction(sec: string, padNum: string, padTotal: string): s
       ? `${padNum} / ${padTotal}`
       : /data-studio-role=["']page-total["']/i.test(inner)
         ? inner
-        : inner.replace(/(\/\s*)\d{1,3}/, `$1${padTotal}`);
+        : inner.replace(/(^[^<]*\/|>[^<]*\/)((?:\s|<[^>]+>)*)\d{1,3}/, `$1$2${padTotal}`);
     out = out.slice(0, r.openEnd) + nextInner + out.slice(r.closeStart);
   }
   return out;
@@ -2521,12 +2577,16 @@ export function extractSlotsFromSections(sections: string[]): StudioSlotSummary[
     const slideLabel = getTagAttr(sec, 'section', 'data-label') || `P${pad2(slideIndex + 1)}`;
     for (const el of collectElementsInHtml(sec, 'image-slot')) {
       const slotId = (getAstAttrOptional(el, 'id') || '').trim() || `p${pad2(slideIndex + 1)}-slot`;
-      const placeholder = getAstAttrOptional(el, 'placeholder') || slotId;
-      const prompt = getAstAttrOptional(el, 'data-prompt') || '';
+      const rawPlaceholder = (getAstAttrOptional(el, 'placeholder') || '').trim();
+      const placeholder = rawPlaceholder || slotId;
+      const rawPrompt = (getAstAttrOptional(el, 'data-prompt') || '').trim();
       const src = getAstAttrOptional(el, 'src') || '';
       const userSource = getAstAttrOptional(el, 'data-source') === 'user';
       const rawMedia = (getAstAttrOptional(el, 'media') || '').toLowerCase();
       const media: 'image' | 'video' = rawMedia === 'video' || isVideoAssetSrc(src) ? 'video' : 'image';
+      // Fall back to explicit placeholder text on AI image slots when data-prompt is missing/blank
+      // so LLM-authored `<image-slot placeholder="...">` still participates in pendingAiSlots & batch generation.
+      const prompt = rawPrompt || (!userSource && media !== 'video' ? rawPlaceholder : '');
       const poster = getAstAttrOptional(el, 'poster') || undefined;
       const rawFit = (getAstAttrOptional(el, 'fit') || '').toLowerCase();
       const fit: 'contain' | 'cover' | undefined =
@@ -3013,9 +3073,20 @@ function getLibraryCorpus(): LibraryCorpus {
   const cRoot = customStylesRoot();
   if (cRoot) rootsToScan.push(cRoot);
 
+  const shellChromeTexts = new Set<string>();
   for (const stylesRoot of rootsToScan) {
     if (!existsSync(stylesRoot)) continue;
     for (const id of readdirSync(stylesRoot)) {
+      const shellPath = path.join(stylesRoot, id, 'shell.html');
+      if (existsSync(shellPath)) {
+        const shellBody = readFileSync(shellPath, 'utf8')
+          .replace(/<!--[\s\S]*?-->/g, '')
+          .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, '');
+        for (const seg of shellBody.split(/<[^>]+>/)) {
+          const t = normSpace(decodeEntities(seg));
+          if (t && !t.includes('{{')) shellChromeTexts.add(t);
+        }
+      }
       const f = path.join(stylesRoot, id, 'layouts.html');
       if (!existsSync(f)) continue;
       const html = readFileSync(f, 'utf8');
@@ -3037,8 +3108,23 @@ function getLibraryCorpus(): LibraryCorpus {
       }
     }
   }
+  for (const t of shellChromeTexts) {
+    if (!sampleTokens.has(t)) keep.add(t);
+  }
   cachedCorpus = { libText, libTitles, sampleTokens, keep };
   return cachedCorpus;
+}
+
+const RESIDUE_EXEMPT_PATTERNS = [
+  /^\d{4}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?$/,
+  /^\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?$/,
+  /^CHAPTER\s+\d{1,3}$/i,
+  /^THANK\s+YOU\b/i,
+  /^[A-Z][A-Z0-9_-]{2,24}$/,
+];
+
+function isExemptTemplateBoilerplate(text: string): boolean {
+  return RESIDUE_EXEMPT_PATTERNS.some((re) => re.test(text));
 }
 
 export function checkSampleResidue(
@@ -3080,6 +3166,8 @@ export function checkSampleResidue(
       const tok = [...base.sampleTokens].find((k) => !keep.has(k) && hasToken(t, k));
       if (tok) {
         fatal.push({ slide: s.slide, label: s.label, why: `残留模板占位词「${tok}」`, text: t.slice(0, 60) });
+      } else if (isExemptTemplateBoilerplate(t)) {
+        continue;
       } else if (base.libText.has(t) && sigCount(t) >= 8) {
         fatal.push({ slide: s.slide, label: s.label, why: '残留未改写的模板示例长句', text: t.slice(0, 60) });
       } else if (base.libText.has(t) && sigCount(t) >= 4) {
@@ -3112,6 +3200,7 @@ export function translateCheckWhy(why: string): string {
   if (why.includes('dangling arrow')) return '步骤行首或行尾残留悬空箭头';
   if (why.includes('arrow separated from its steps')) return '步骤与箭头发生换行错位（同行放不下）';
   if (why.includes('starts with arrow') || why.includes('ends with arrow')) return '正文折行导致行首或行尾孤立箭头';
+  if (why === 'overlapping text blocks') return '文字块发生重叠遮挡';
   if (why === 'image failed to load') return '配图加载失败（文件缺失或路径错误）';
   const pageMatch = why.match(/^page number shows (\d+) but this is slide (\d+)$/);
   if (pageMatch) return `页码显示为 ${pageMatch[1]}，实际应为第 ${pageMatch[2]} 页`;

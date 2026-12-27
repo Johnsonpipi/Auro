@@ -1,0 +1,17 @@
+{
+  "id": "tech-review",
+  "version": 1,
+  "name": "技术方案与架构评审",
+  "summary": "面向技术方案评审（RFC）、系统架构设计、性能优化与故障复盘（Postmortem）：明确 Goals/Non-Goals、多方案 Trade-off 权衡、压测容量与灰度回滚预案。",
+  "defaultDeliveryMode": "live-talk",
+  "defaultChromeMode": "standard",
+  "defaultProjectTitleFallback": "技术方案与架构评审",
+  "defaultChapterFallback": "技术方案",
+  "recommendedArchetypes": ["architecture", "comparison", "data-chart", "scenario-flow", "troubleshoot-faq"],
+  "copyPolicy": {
+    "requireConclusion": false,
+    "allowActionStepList": false,
+    "allowBreadcrumbArrows": false,
+    "titleMaxChars": 16
+  }
+}

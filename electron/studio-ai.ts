@@ -1,5 +1,10 @@
 import { businessSystem, generateBusinessPage, columnSchema, columnSystem, generateColumnPage, type GeneratedSlideResult } from './studio-charts/generate';
 import type { SlideRoute } from './studio-charts/route';
+import {
+  generateShowcaseSlideFromRoute,
+  SHOWCASE_SYSTEM_PROMPT,
+  type ShowcaseRoute,
+} from './studio-showcase/route';
 import { formatBriefContext } from './brief-reader';
 import { editableFrame } from './studio-fixed-layout';
 import { AgyJsonSession, AgyJsonSessionOptions, generateJsonViaAgyCli, withAgyJsonSession } from './agy-cli';
@@ -9,6 +14,7 @@ import { BATCH_GEMINI_EXPLICIT_CACHE_MIN_CHARS } from './gemini-cache';
 import { generateJson, LlmError } from './llm';
 import { extractCompletedArrayObjects, isLikelyTruncatedJsonError } from './llm-json';
 import {
+  applySlideChromeModeToHtml,
   AUTO_LAYOUT_ID,
   buildStandardPageShell,
   extractLayoutSection,
@@ -35,11 +41,18 @@ import {
   FIXED_FRAME_COPY_RULE,
   SLIDE_COPY_FIDELITY_RULE,
 } from './studio-copy-rules';
+import {
+  buildPlaybookScriptCoachDirective,
+  getDeckPlaybook,
+  resolveEffectivePlaybookProfile,
+  resolveSlideChromeMode,
+} from './studio-playbooks';
 import { activeCardModel, currentSettings, paceSettings, studioAgentSettings } from './settings';
 import {
   AgyEffortLevel,
   DeckBrief,
   DeckCheckIssue,
+  DeckPlaybookId,
   PptStyleId,
   SlideCards,
   StudioOutline,
@@ -48,6 +61,7 @@ import {
   StudioSlide,
   StudioTemplateDraft,
   StudioTokenUsage,
+  StudioUploadedImage,
   TemplateSlideLayoutMeta,
 } from './types';
 
@@ -258,14 +272,29 @@ export const SLIDE_AND_CARDS_SCHEMA = SLIDE_HTML_SCHEMA;
 // stay inside the shared cached `staticPrefix` instead of busting cache with N × 6k per-slide chunks!
 export const SHARED_BRIEF_INLINE_MAX_CHARS = 36_000;
 
+export function isKeynoteMinimalChapter(
+  slideSpec: Pick<StudioOutlineSlide, 'layoutId' | 'pointsMarkdown'>,
+  playbookId?: DeckPlaybookId,
+): boolean {
+  if (playbookId !== 'keynote-speech') return false;
+  if ((slideSpec.layoutId || '').trim() !== 'chapter') return false;
+  const pointLines = (slideSpec.pointsMarkdown || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return pointLines.length <= 1;
+}
+
 export function buildSlidePromptParts(params: {
   outline: StudioOutline;
   slideIndex: number;
   slideSpec: StudioOutlineSlide;
   brief: DeckBrief;
   extraInstruction?: string;
+  chartFallbackNote?: string;
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
+  mediaVisionBlock?: string;
   tone?: string;
   speakerNotes?: string;
   speechRate?: number;
@@ -278,11 +307,18 @@ export function buildSlidePromptParts(params: {
 } {
   const speechRate = params.speechRate ?? paceSettings().speechRate;
   const styleId = params.outline.styleId;
+  const playbook = getDeckPlaybook(params.outline.playbookId);
+  const effectiveChromeMode = resolveSlideChromeMode(params.slideSpec, playbook);
+  const hasConclusion = Boolean((params.slideSpec.conclusion || '').trim());
+  const omitConclusionBar =
+    effectiveChromeMode === 'no-conclusion' || effectiveChromeMode === 'compact' || !hasConclusion;
 
   const padNum = String(params.slideIndex + 1).padStart(2, '0');
   const padTotal = String(Math.max(1, params.outline.slides.length)).padStart(2, '0');
   const rawLayoutId = (params.slideSpec.layoutId || '').trim();
-  const isStructuralFrame = STRUCTURAL_FRAME_LAYOUTS.has(rawLayoutId) && hasLayout(styleId, rawLayoutId);
+  const minimalKeynoteChapter = isKeynoteMinimalChapter(params.slideSpec, playbook.id);
+  const isStructuralFrame =
+    !minimalKeynoteChapter && STRUCTURAL_FRAME_LAYOUTS.has(rawLayoutId) && hasLayout(styleId, rawLayoutId);
   const effectiveLayoutId = isAutoLayout(rawLayoutId) ? AUTO_LAYOUT_ID : rawLayoutId;
 
   // Shared parameterized standard page shell: 100% byte-identical across ALL slides in the deck so it
@@ -304,6 +340,7 @@ export function buildSlidePromptParts(params: {
     title: params.slideSpec.title,
     conclusion: params.slideSpec.conclusion,
     layoutId: effectiveLayoutId,
+    chromeMode: effectiveChromeMode,
   });
 
   const structuralOrRefHtml =
@@ -360,13 +397,22 @@ export function buildSlidePromptParts(params: {
       ? '`auto`（随本页真实内容自适应编排组件与网格）'
       : `\`${rawLayoutId}\`（${catMeta ? `${catMeta.name} — 仅作同风格组件质感参考，卡片/层级数量须按本页真实内容排布` : '内容页'}）`;
 
-  const templateSectionPrompt = isStructuralFrame
+  const chromeDirective = omitConclusionBar
+    ? effectiveChromeMode === 'compact'
+      ? '本页采用紧凑大画幅页框（`chromeMode: "compact"`）：**直接删除标准页框中整个 `data-studio-role="conclusion-bar"` 结论条节点**（严禁保留空结论条或把标题抄进结论条），并将页眉顶部留白适度收紧，把最大纵向高度完整让给 `<!-- CONTENT_AREA -->` 主体画面、截图或步骤'
+      : '本页不设底部结论条（`chromeMode: "no-conclusion"`）：**直接删除标准页框中整个 `data-studio-role="conclusion-bar"` 结论条节点**（严禁保留空结论条或把标题抄进结论条），将纵向画布完整让给 `<!-- CONTENT_AREA -->` 主体版面'
+    : '将 `{{CONCLUSION}}` 替换为本页核心结论';
+
+  const templateSectionPrompt = minimalKeynoteChapter
+    ? `## 极简主题演讲章节过渡页要求（严禁硬套多卡摘要模板）
+请以本风格的深色/主色背景与字体体系编排一页极简大会章节过渡页（设置 \`data-label="${padNum} ${params.slideSpec.title.slice(0, 18)}"\`、\`data-layout="chapter"\`、页码 \`${padNum} / ${padTotal}\`）：仅呈现醒目的章节编号、一句核心短标题（≤${playbook.copyPolicy.titleMaxChars} 字）与克制的留白/几何线条，**严禁生成 3 张摘要卡片或大段导语凑字数**。`
+    : isStructuralFrame
     ? `## 结构框架 \`<section>\` HTML 模板（保留框架视觉设计，替换全部示例文案并按真实章节/内容适配）
 \`\`\`html
 ${structuralOrRefHtml}
 \`\`\``
     : `## 本页页框实例化要求
-请直接沿用上方【本风格 1920×1080 标准内容页外框】，将 \`data-label\` 设为 \`${padNum} ${params.slideSpec.title.slice(0, 18)}\`、\`data-layout\` 设为 \`${effectiveLayoutId}\`、\`{{PAGE_NUM}}\` 设为 \`${padNum}\`、\`{{PAGE_TOTAL}}\` 设为 \`${padTotal}\`，将 \`{{CHAPTER}}\` / \`{{TITLE}}\` / \`{{CONCLUSION}}\` 替换为本页真实值（无结论时可省去结论条），并在 \`<!-- CONTENT_AREA -->\` 内编排核心内容。${
+请直接沿用上方【本风格 1920×1080 标准内容页外框】，将 \`data-label\` 设为 \`${padNum} ${params.slideSpec.title.slice(0, 18)}\`、\`data-layout\` 设为 \`${effectiveLayoutId}\`、\`{{PAGE_NUM}}\` 设为 \`${padNum}\`、\`{{PAGE_TOTAL}}\` 设为 \`${padTotal}\`，将 \`{{CHAPTER}}\` / \`{{TITLE}}\` 替换为本页真实值，${chromeDirective}，并在 \`<!-- CONTENT_AREA -->\` 内编排核心内容。${
         structuralOrRefHtml
           ? `\n\n## 同风格组件与内联样式参考（仅供参考配色、字号与边框质感，切勿硬套其卡片/层数数量！）
 \`\`\`html
@@ -377,16 +423,20 @@ ${structuralOrRefHtml}
 
   const wikiStance = params.wikiStanceBlock?.trim() || '';
   const wikiRecalled = params.wikiRecalledBlock?.trim() || '';
+  const mediaVision = params.mediaVisionBlock?.trim() || '';
 
   // Static prefix: 100% byte-identical across ALL slides of the deck!
-  const staticPrefix = `## 全局方案信息
-- 方案名称：${params.outline.projectName}
+  const staticPrefix = `## 全局文稿信息
+- 文稿名称：${params.outline.projectName}
+- 体裁模式：${playbook.name}（\`${playbook.id}\`，交付形态 \`${params.outline.deliveryMode || playbook.defaultDeliveryMode}\`，单页主标题上限 ≤ ${playbook.copyPolicy.titleMaxChars} 字）
 - 品牌署名：${params.outline.brandName}
-- 目标听众：${params.outline.audience}
-- 一句话定位：${params.outline.positioning}
-- 核心底座：${params.outline.coreBase}
-- 安全与责任边界：${params.outline.boundaries.join('；') || '无'}
+- 目标受众：${params.outline.audience || '未指定'}
+- 一句话定位：${params.outline.positioning || '见全篇目录'}
+- 核心主线：${params.outline.coreBase || '无'}
+- 边界与注意事项：${params.outline.boundaries.join('；') || '无'}
 - 风格铁律（${styleId}）：${getStyleDnaSummary(styleId)}
+
+${playbook.playbookMd}
 ${styleMd ? `\n## 本套风格完整设计规范（style.md，请严格遵循色值、字号层级、组件写法与禁忌）\n${styleMd}` : ''}
 
 ## 本风格 1920×1080 标准内容页外框（正文页必须原样保留此 HTML 外框底色、安全边距、页眉、页脚与装饰块，替换占位变量并将主体内容填入 \`<!-- CONTENT_AREA -->\`）
@@ -395,8 +445,11 @@ ${sharedShellHtml}
 \`\`\`
 
 ## 全篇目录脉络（共 ${params.outline.slides.length} 页）
-${outlineOverview}${wikiStance ? `\n\n${wikiStance}` : ''}${sharedBriefBlock ? `\n\n${sharedBriefBlock}` : ''}`;
+${outlineOverview}${wikiStance ? `\n\n${wikiStance}` : ''}${sharedBriefBlock ? `\n\n${sharedBriefBlock}` : ''}${mediaVision ? `\n\n${mediaVision}` : ''}`;
 
+  const chartFallbackDirective = params.chartFallbackNote?.trim()
+    ? `\n\n## 数据可视化降级说明（请忠实呈现原始口径，严禁虚构缺失数字）\n本页数据格式未命中受管 ECharts 模板（${params.chartFallbackNote.trim()}）。请直接使用标准 HTML 指标卡、对照表或简洁内联 SVG 图表清晰呈现大纲中已有的真实数据，缺失或标注「待补充」的项原样保留，绝不自行补造中间数据。`
+    : '';
   const extraNote = params.extraInstruction?.trim()
     ? `\n\n## 用户运行中补充要求（仅作用于本页与后续页，严禁破坏统一风格规范）\n${params.extraInstruction.trim()}`
     : '';
@@ -409,7 +462,8 @@ ${outlineOverview}${wikiStance ? `\n\n${wikiStance}` : ''}${sharedBriefBlock ? `
 - 章节：${params.slideSpec.chapter}
 - 页面标题：${params.slideSpec.title}
 - 版面模式：${layoutModeDesc}
-- 核心结论：${params.slideSpec.conclusion || '（见要点）'}
+- 单页原型（archetype）：\`${params.slideSpec.archetype || 'auto'}\`｜页框模式（chromeMode）：\`${effectiveChromeMode}\`
+- 核心结论：${omitConclusionBar ? '（本页不设底部结论条，已释放全高正文画布）' : params.slideSpec.conclusion || '（见要点）'}
 - 本页真实内容要点（请根据条目数量与内在逻辑组织最匹配的卡片/架构层/表格/流程，严禁硬凑或删减实质要点）：
 ${params.slideSpec.pointsMarkdown || '（请根据定位与章节主旨展开）'}
 - 版面组织/配图意图：${params.slideSpec.visualBrief || '按内容结构使用 HTML 组件清晰排布'}
@@ -419,20 +473,20 @@ ${params.slideSpec.pointsMarkdown || '（请根据定位与章节主旨展开）
 - 视觉节奏提示：请避免与上一页/下一页雷同的卡片网格结构，使翻页节奏错落有致。
 - 计划讲演时长：${budgetSec} 秒（供信息密度参考，口播稿将在全部页面定稿后统一生成）
 
-${templateSectionPrompt}${extraNote}`;
+${templateSectionPrompt}${chartFallbackDirective}${extraNote}`;
 
   return { staticPrefix, dynamicSuffix, fallbackHtml, budgetSec, targetChars };
 }
 
-const SLIDE_FILL_SYSTEM_PROMPT = `你是一位精通 1920×1080 政企科技演示设计系统的 HTML 幻灯片版面工程师。
-你会收到一页幻灯片的【大纲规格】、【本套风格的完整设计系统规范（style.md）】以及【标准页框或结构框架 HTML】。请专注做好一件事：生成风格高度统一、版面忠实贴合本页内容结构的 \`<section>\` HTML（输出 \`sectionHtml\`）。
+const SLIDE_FILL_SYSTEM_PROMPT = `你是一位精通 1920×1080 企业与产品演示设计系统的 HTML 幻灯片版面工程师。
+你会收到一页幻灯片的【大纲规格（含当前体裁 Playbook 与页框模式）】、【本套风格的完整设计系统规范（style.md）】以及【标准页框或结构框架 HTML】。请专注做好一件事：生成风格高度统一、版面忠实贴合本页体裁与内容结构的 \`<section>\` HTML（输出 \`sectionHtml\`）。
 （口播稿与提词卡将在全部页面生成并定稿后统一连贯撰写，本阶段无需输出口播稿。）
 
-## HTML 幻灯片编排铁律（「设计基因 100% 统一 + 主体版面 100% 随内容组织」）
+## HTML 幻灯片编排铁律（「设计基因 100% 统一 + 主体版面 100% 随内容与体裁组织」）
 1. **页面外框与视觉基因 100% 统一**：
-   - **结构框架页（\`cover\` / \`toc\` / \`chapter\` / \`closing\`）**：沿用所给结构框架模板的构成、背景、几何装饰与内联样式，目录条目数或标签按本方案真实章节干净适配。
-   - **正文内容页（\`auto\` 或任意内容版式）**：严格使用所给【本风格 1920×1080 标准内容页外框】（底色、安全边距、页眉章节 kicker / 大标题 / 页码、底部结论条、页脚品牌署名及装饰线条原封不动保留），并严格遵守 \`style.md\` 色板、边框与字号层级！
-   - **严守风格禁忌**：零圆角风格严禁写 \`border-radius\`，严禁重阴影与花哨渐变，严禁出现低于 \`20px\` 的过小字号，严禁使用任何 Emoji（如需图标一律手写简洁单色线性 \`<svg>\`）。
+   - **结构框架页（\`cover\` / \`toc\` / \`chapter\` / \`closing\`）**：沿用所给结构框架模板的构成、背景、几何装饰与内联样式，目录条目数或标签按本文稿真实章节干净适配。
+   - **正文内容页（\`auto\` 或任意内容版式）**：严格使用所给【本风格 1920×1080 标准内容页外框】（底色、安全边距、页眉章节 kicker / 大标题 / 页码、页脚品牌署名及装饰线条原封不动保留；若本页要求 \`no-conclusion\` 或 \`compact\` 无结论条模式，则移除 \`data-studio-role="conclusion-bar"\` 节点把纵向空间让给正文区），并严格遵守 \`style.md\` 色板、边框与字号层级！
+   - **严守风格禁忌**：零圆角风格严禁写 \`border-radius\`，严禁重阴影与花哨渐变，严禁出现低于 \`20px\` 的过小字号，严禁使用任何 Emoji（如需图标一律手写简洁单色线性 \`<svg>\`）；圆角卡片严禁加粗左侧装饰竖线（\`border-left: 3px/4px solid ...\`），统一用细全边框或柔和底色块区分层次；纵轴竖排标题优先使用 \`writing-mode: vertical-rl\`（若使用 \`rotate(-90deg)\` 必须同步写 \`transform: translate(-50%, -50%) rotate(-90deg)\` 并避开相邻元素防堆叠）。
 2. **主体版面 100% 根据本页内容自由组织（严禁硬套模板槽位）**：
    - 在内容安全区（替换 \`<!-- CONTENT_AREA -->\`）内，全部使用 inline \`style="..."\`（Flexbox / CSS Grid）按本页 \`pointsMarkdown\` 的真实结构编排最舒展合理的版面：
      - 有几条核心论点就排几张卡片（如双栏对比、3 栏等高卡、\`2×2\` 四象限/四宫格、\`3×2\` 六宫格、上 2 下 3 组合或结构化条目矩阵）；
@@ -441,60 +495,264 @@ const SLIDE_FILL_SYSTEM_PROMPT = `你是一位精通 1920×1080 政企科技演�
      - 有业务流程/演进阶段就排 \`N\` 步横向或纵向链路（**严格遵守 \`N\` 个步骤块配 \`N-1\` 个独立箭头格 \`→\` 或 \`↓\`**，并同步设置 \`grid-template-columns\`，绝不留悬空箭头或连续两个箭头；正文句子中间不要写 \`→\`，改用“由 A 升级为 B”或“从 A 走向 B”防止断行孤立箭头）。
    - 若附带了「同风格组件与内联样式参考」，**仅借鉴其配色、字号、边框与角标质感，切勿硬套其卡片或层数数量**！绝不为了凑格子编造废话，也绝不因为参考模板格子少而删减用户的实质内容！
 3. **1920×1080 零溢出与台面克制**：
-   - 每张卡片短标题精炼单行落稳（避免末行掉出 1 个单字），卡片正文简明扼要、留白得当，确保 \`1920×1080\` 画布内零溢出裁切；长段解释与口语铺陈留到后续全篇口播阶段，切勿堆砌在台面上。
+   - 页面主标题严格遵守当前体裁的字数上限（单行落稳、不折行掉孤字），每张卡片短标题精炼单行落稳，卡片正文简明扼要、留白得当，确保 \`1920×1080\` 画布内零溢出裁切；大字号数字指标（\`≥36px\`）请使用 \`line-height: 1.15\` 并预留 \`padding-block: 2px\`，避免字形盒出现 3～6px 微溢出；长段解释与口语铺陈留到后续全篇口播阶段，切勿堆砌在台面上。
    - **零模板残留**：彻底清除一切“品牌名称”“BRAND NAME”“智能运营平台”等示例占位词。
 4. **配图槽位 \`<image-slot>\` 规则**：
-   - 若结构模板或本页视觉需求确需 AI 配图位，保留或使用 \`<image-slot id="p页码-短id" shape="16:9" fit="contain" placeholder="中文生图提示词" data-prompt="中文生图提示词">\`，**不要写 \`src\` 属性**，提示词延续本风格材质与底色并注明“无文字、无 Logo”；纯架构/多卡/表格/流程页优先用纯粹 HTML 组件排布，无需强塞配图位。
-   - 原框架中非 \`<image-slot>\` 的装饰 \`<img src="assets/...">\` 保持原路径不动。
+   - 若结构模板或本页视觉需求确需 AI 配图位，保留或使用 \`<image-slot id="p页码-短id" shape="16:9" fit="contain" placeholder="中文生图提示词" data-prompt="中文生图提示词">\`，**不要写 \`src\` 属性**，提示词控制在 120～220 字以内、延续本风格材质与底色并注明“无文字、无 Logo”；主题演讲（\`keynote-speech\`）全幅或视觉主图 \`<image-slot>\` 默认使用 \`fit="cover"\`；纯架构/多卡/表格/流程页优先用纯粹 HTML 组件排布，无需强塞配图位。
+   - 未上传真实产品截图时，概念插图/示意图严禁打 \`data-source="user"\`（不要把 \`data-source="user"\` 与 AI \`data-prompt\` 混写在同一槽位）；原框架中非 \`<image-slot>\` 的装饰 \`<img src="assets/...">\` 保持原路径不动。
 ${SLIDE_COPY_FIDELITY_RULE}`;
+
+const UPLOADED_IMAGE_NOTE_HEADER = '【用户已上传图片资源';
+const UPLOADED_MEDIA_BLOCK_RE = /【用户已上传(?:图片|演示视频)资源[\s\S]*?(?=\n\n|$)/g;
+const VISUAL_BRIEF_USER_IMAGE_CUE_RE =
+  /(?:使用|放|嵌入|展示|复用|采用|替换为|配以|配上).{0,10}(?:用户上传|已上传|上传的|实拍|截图|现场照|真实照片|附件图|本地图|合影)|(?:用户上传|已上传).{0,6}(?:图片|照片|截图|封面图|主视觉|背景图|实拍)|data-source\s*=\s*["']user["']/i;
+const STRUCTURAL_ROLE_CUES: Record<'cover' | 'toc' | 'chapter' | 'closing', RegExp> = {
+  cover: /封面|首页|开场页|\bcover\b/i,
+  toc: /目录|\btoc\b/i,
+  chapter: /章节页|过渡页|分节页|\bchapter\b/i,
+  closing: /尾页|封底|致谢页|结束页|\bclosing\b/i,
+};
+const NOTES_USER_IMAGE_CUE_RE = /上传|这张图|附图|实拍|截图|照片|合影|assets\//i;
+const NOTES_NEGATED_IMAGE_CUE_RE = /(?:不要|别|无需|不用|勿).{0,6}(?:上传|这张图|附图|实拍|截图|照片|合影|assets\/)/i;
+
+interface UploadedImageRef {
+  name: string;
+  assetRelPath: string;
+  isLogo?: boolean;
+}
+
+function parseUploadedImageRefsFromNotes(notes: string): { hasBlock: boolean; refs: UploadedImageRef[] } {
+  const normalized = (notes || '').replace(/\r\n/g, '\n');
+  const idx = normalized.indexOf(UPLOADED_IMAGE_NOTE_HEADER);
+  if (idx < 0) return { hasBlock: false, refs: [] };
+  const tail = normalized.slice(idx);
+  const endIdx = tail.slice(1).search(/\n\n/);
+  const block = endIdx >= 0 ? tail.slice(0, endIdx + 1) : tail;
+  const refs: UploadedImageRef[] = [];
+  for (const m of block.matchAll(/^\s*-\s*《([^》]+)》:\s*(\S+)(.*)$/gm)) {
+    const name = m[1].trim();
+    const assetRelPath = m[2].trim();
+    const suffix = m[3] || '';
+    const isLogo = /\(Logo\)/i.test(suffix);
+    refs.push({ name, assetRelPath, isLogo });
+  }
+  return { hasBlock: true, refs };
+}
+
+/**
+ * Returns true only when THIS specific slide actually targets/references a non-logo uploaded image
+ * (via `slideSpec.screenshot`, `visualBrief`/points/title referencing an asset/filename/user-photo cue,
+ * or explicit user notes targeting this structural slide). Merely having a brand Logo or inner-slide
+ * screenshots in the project must NOT disable fixed-frame structural templates.
+ */
+export function slideTargetsUploadedImage(params: {
+  layout: string;
+  slideSpec: StudioOutlineSlide;
+  brief: DeckBrief;
+  uploadedImages?: ReadonlyArray<Pick<StudioUploadedImage, 'name' | 'assetRelPath' | 'isLogo'>>;
+}): boolean {
+  const { layout, slideSpec, brief } = params;
+  const parsedFromNotes = parseUploadedImageRefsFromNotes(brief.notes || '');
+  const allRefs: UploadedImageRef[] =
+    params.uploadedImages !== undefined
+      ? params.uploadedImages.map((img) => ({
+          name: img.name,
+          assetRelPath: img.assetRelPath,
+          isLogo: img.isLogo,
+        }))
+      : parsedFromNotes.refs;
+
+  const nonLogoRefs = allRefs.filter((r) => !r.isLogo);
+  const logoAssetPaths = new Set(allRefs.filter((r) => r.isLogo).map((r) => r.assetRelPath.toLowerCase()));
+  const hasUnparsedNotesBlock =
+    params.uploadedImages === undefined && parsedFromNotes.hasBlock && parsedFromNotes.refs.length === 0;
+
+  if (nonLogoRefs.length === 0 && !hasUnparsedNotesBlock) return false;
+
+  if (slideSpec.screenshot?.asset?.trim()) return true;
+
+  const slideCorpus = [slideSpec.visualBrief, slideSpec.pointsMarkdown, slideSpec.title]
+    .filter(Boolean)
+    .join('\n')
+    .toLowerCase();
+
+  for (const img of nonLogoRefs) {
+    const rel = img.assetRelPath.toLowerCase();
+    const base = rel.split('/').pop() || '';
+    const name = img.name.trim().toLowerCase();
+    const stem = name.replace(/\.[a-z0-9]+$/i, '');
+    if (
+      (rel && slideCorpus.includes(rel)) ||
+      (base.length >= 4 && slideCorpus.includes(base)) ||
+      (name.length >= 3 && slideCorpus.includes(name)) ||
+      (stem.length >= 3 && slideCorpus.includes(stem))
+    ) {
+      return true;
+    }
+  }
+
+  const assetMentions = (slideSpec.visualBrief || '').match(/assets\/[^\s"'`）)，。,;；]+/gi) ?? [];
+  if (assetMentions.some((m) => !logoAssetPaths.has(m.toLowerCase()))) {
+    return true;
+  }
+
+  if (VISUAL_BRIEF_USER_IMAGE_CUE_RE.test(slideSpec.visualBrief || '')) {
+    return true;
+  }
+
+  const roleRe = STRUCTURAL_ROLE_CUES[layout as keyof typeof STRUCTURAL_ROLE_CUES];
+  if (roleRe) {
+    const userNotes = (brief.notes || '').replace(/\r\n/g, '\n').replace(UPLOADED_MEDIA_BLOCK_RE, '').trim();
+    if (userNotes) {
+      for (const clause of userNotes.split(/[\r\n。！？!?；;，,]+/)) {
+        const s = clause.trim();
+        if (s && roleRe.test(s) && NOTES_USER_IMAGE_CUE_RE.test(s) && !NOTES_NEGATED_IMAGE_CUE_RE.test(s)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+export function canUseFixedFrameForSlide(params: {
+  styleId: PptStyleId;
+  slideSpec: StudioOutlineSlide;
+  brief: DeckBrief;
+  playbookId?: DeckPlaybookId;
+  uploadedImages?: ReadonlyArray<Pick<StudioUploadedImage, 'name' | 'assetRelPath' | 'isLogo'>>;
+  extraInstruction?: string;
+}): boolean {
+  const layout = (params.slideSpec.layoutId || '').trim();
+  if (layout !== 'cover' && layout !== 'closing' && layout !== 'chapter') return false;
+  if (!hasLayout(params.styleId, layout)) return false;
+  if (params.extraInstruction) return false;
+  if (isKeynoteMinimalChapter(params.slideSpec, params.playbookId)) return false;
+  if (
+    slideTargetsUploadedImage({
+      layout,
+      slideSpec: params.slideSpec,
+      brief: params.brief,
+      uploadedImages: params.uploadedImages,
+    })
+  ) {
+    return false;
+  }
+  return true;
+}
 
 export async function generateStudioSlide(params: {
   projectId: string;
   route?: SlideRoute;
+  showcaseRoute?: ShowcaseRoute;
   outline: StudioOutline;
   slideIndex: number;
   slideSpec: StudioOutlineSlide;
   brief: DeckBrief;
+  uploadedImages?: StudioUploadedImage[];
+  allowChartMissingFallback?: boolean;
   extraInstruction?: string;
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
+  mediaVisionBlock?: string;
   cacheKey?: string;
   onUsage?: (usage: StudioTokenUsage) => void;
   signal?: AbortSignal;
+  jsonGenerator?: <T>(
+    systemPrompt: string,
+    userContent: string | { staticPrefix: string; dynamicSuffix: string },
+    schema: Record<string, unknown>,
+  ) => Promise<T>;
 }): Promise<GeneratedSlideResult> {
   const model = activeCardModel();
+  const playbook = getDeckPlaybook(params.outline.playbookId);
+  const pbKeySuffix = playbook.id === 'solution-pitch' ? '' : `:${playbook.id}`;
   const opts = {
     signal: params.signal,
-    cacheKey: params.cacheKey ?? `aside-slide:${params.outline.styleId}:${params.outline.projectName}`,
+    cacheKey: params.cacheKey ?? `aside-slide:${params.outline.styleId}${pbKeySuffix}:${params.outline.projectName}`,
     minChars: BATCH_GEMINI_EXPLICIT_CACHE_MIN_CHARS,
     onUsage: params.onUsage,
   };
-  const { route, outline, slideSpec, slideIndex, signal, projectId } = params;
-  if (route?.kind === 'missing') throw new Error(route.error);
-  if (route) {
+  const invokeSlideJson = <T>(
+    systemPrompt: string,
+    userContent: string | { staticPrefix: string; dynamicSuffix: string },
+    schema: Record<string, unknown>,
+    callOpts?: typeof opts & { temperature?: number },
+  ): Promise<T> =>
+    params.jsonGenerator
+      ? params.jsonGenerator<T>(systemPrompt, userContent, schema)
+      : generateStudioJson<T>(model, systemPrompt, userContent, schema, callOpts ?? opts);
+  const { route, showcaseRoute, outline, slideSpec, slideIndex, signal, projectId } = params;
+  const allowChartMissingFallback = params.allowChartMissingFallback ?? outline.slides.length > 1;
+  let effectiveRoute = route;
+  let chartFallbackNote: string | undefined;
+  if (effectiveRoute?.kind === 'missing') {
+    if (!allowChartMissingFallback) {
+      throw new Error(effectiveRoute.error);
+    }
+    chartFallbackNote = effectiveRoute.error;
+    console.warn(
+      `[studio-ai] P${String(slideIndex + 1).padStart(2, '0')} chart route missing (${effectiveRoute.error}); falling back to HTML slide generation`,
+    );
+    effectiveRoute = undefined;
+  }
+  if (effectiveRoute) {
+    const activeRoute = effectiveRoute;
     const ask = (suffix: string, schema: Record<string, unknown>) => {
       signal?.throwIfAborted();
-      return generateStudioJson<Record<string, unknown>>(model, route.kind === 'column' ? columnSystem : businessSystem, {
-        staticPrefix: route.kind === 'column' ? 'ECharts · 左侧结论卡，右侧单系列柱状图。百分比按比例存储。' : '商业数据页 · 单位已统一，缺失值以破折号表示。',
+      return invokeSlideJson<Record<string, unknown>>(activeRoute.kind === 'column' ? columnSystem : businessSystem, {
+        staticPrefix: activeRoute.kind === 'column' ? 'ECharts · 左侧结论卡，右侧单系列柱状图。百分比按比例存储。' : '商业数据页 · 单位已统一，缺失值以破折号表示。',
         dynamicSuffix: [suffix, params.extraInstruction, params.wikiStanceBlock].filter(Boolean).join('\n'),
-      }, schema, { ...opts, cacheKey: `aside-${route.kind}:v1:${projectId}:${outline.styleId}`, temperature: 0.2 });
+      }, schema, { ...opts, cacheKey: `aside-${activeRoute.kind}:v1:${projectId}:${outline.styleId}`, temperature: 0.2 });
     };
-    const page = route.kind === 'column'
-      ? await generateColumnPage(route, outline, slideIndex, slideSpec, suffix => ask(suffix, columnSchema(route.dataset)))
-      : await generateBusinessPage(route, outline, slideIndex, slideSpec, ask);
+    const page = activeRoute.kind === 'column'
+      ? await generateColumnPage(activeRoute, outline, slideIndex, slideSpec, suffix => ask(suffix, columnSchema(activeRoute.dataset)))
+      : await generateBusinessPage(activeRoute, outline, slideIndex, slideSpec, ask);
     const { renderChartPages } = await import('./studio-charts/measure');
     const [{ sectionHtml, composition }] = await renderChartPages(projectId, [page], { signal });
     return { sectionHtml, composition };
+  }
+  if (showcaseRoute?.kind === 'tall-asset') {
+    throw new Error(showcaseRoute.error);
+  }
+  if (showcaseRoute) {
+    const { sectionHtml, showcase } = await generateShowcaseSlideFromRoute({
+      route: showcaseRoute,
+      outline,
+      slideIndex,
+      slideSpec,
+      brief: params.brief,
+      extraInstruction: params.extraInstruction,
+      wikiStanceBlock: params.wikiStanceBlock,
+      askJson: (staticPrefix, dynamicSuffix, schema) => {
+        signal?.throwIfAborted();
+        return invokeSlideJson<Record<string, unknown>>(
+          SHOWCASE_SYSTEM_PROMPT,
+          { staticPrefix, dynamicSuffix },
+          schema,
+          {
+            ...opts,
+            cacheKey: `aside-showcase:${showcaseRoute.kind}:v1:${projectId}:${outline.styleId}`,
+            temperature: 0.2,
+          },
+        );
+      },
+    });
+    return { sectionHtml, showcase };
   }
   const layout = (params.slideSpec.layoutId || '').trim();
 
   // Check fixed editableFrame for structural cover/closing/chapter slides across ALL engines BEFORE building
   // the full style.md prompt (saves ~70% tokens & avoids LLM layout drift on structural pages).
-  const canTryFixedFrame =
-    (layout === 'cover' || layout === 'closing' || layout === 'chapter') &&
-    hasLayout(params.outline.styleId, layout) &&
-    !params.extraInstruction &&
-    !params.brief.notes.includes('【用户已上传图片资源');
+  const canTryFixedFrame = canUseFixedFrameForSlide({
+    styleId: params.outline.styleId,
+    slideSpec: params.slideSpec,
+    brief: params.brief,
+    playbookId: playbook.id,
+    uploadedImages: params.uploadedImages,
+    extraInstruction: params.extraInstruction,
+  });
   let frame: ReturnType<typeof editableFrame> = null;
   if (canTryFixedFrame) {
     const padNum = String(params.slideIndex + 1).padStart(2, '0');
@@ -517,12 +775,12 @@ export async function generateStudioSlide(params: {
     const { outline, slideSpec } = params;
     const hasImagePromptField = Object.values(frame.fields).some((desc) => desc.startsWith('data-prompt · '));
     const styleVisualGuide = hasImagePromptField
-      ? `配图提示词（data-prompt）规范：必须贴合「${getStylePreset(outline.styleId).name}」视觉基因（${getStyleDnaSummary(outline.styleId)}），画面干净无文字、无水印、无 Logo。`
+      ? `配图提示词（data-prompt）规范：必须贴合「${getStylePreset(outline.styleId).name}」视觉基因（${getStyleDnaSummary(outline.styleId)}），控制在 120～220 字以内，画面干净无文字、无水印、无 Logo。`
       : '';
     const prompt = [
       `项目：${outline.projectName}｜品牌：${outline.brandName}｜听众：${outline.audience}｜定位：${outline.positioning}`,
       `核心底座：${outline.coreBase}｜边界：${outline.boundaries.join('；')}`,
-      `第 ${params.slideIndex + 1}/${outline.slides.length} 页 · ${layout}。`,
+      `第 ${params.slideIndex + 1}/${outline.slides.length} 页 · ${layout}（本页体裁标题上限 ≤ ${playbook.copyPolicy.titleMaxChars} 字）。`,
       JSON.stringify(slideSpec),
       ...(params.wikiStanceBlock?.trim() ? [params.wikiStanceBlock.trim()] : []),
       ...(params.wikiRecalledBlock?.trim() ? [params.wikiRecalledBlock.trim()] : []),
@@ -531,8 +789,7 @@ export async function generateStudioSlide(params: {
       '模板字段（含标签/字号/原字数与示例）。逐项改写，文案严格接近原字数（超大装饰缩写位仅填 2～4 个字母/短标识），无依据的联系方式等可留空。',
       JSON.stringify(frame.fields),
     ].join('\n\n');
-    const filled = await generateStudioJson<{ fields: Record<string, string> }>(
-      model,
+    const filled = await invokeSlideJson<{ fields: Record<string, string> }>(
       `请依据本页大纲填写现有演示模板的文字与配图描述。使用真实项目信息，保留原模板视觉语言。${FIXED_FRAME_COPY_RULE}仅输出字段值。`,
       prompt,
       schema,
@@ -541,27 +798,41 @@ export async function generateStudioSlide(params: {
     sectionHtml = frame.fill(filled.fields);
   }
   if (!sectionHtml) {
-    const { staticPrefix, dynamicSuffix, fallbackHtml } = buildSlidePromptParts(params);
-    let full = await generateStudioJson<{ sectionHtml: string }>(
-      model,
+    const minimalKeynoteChapter = isKeynoteMinimalChapter(params.slideSpec, playbook.id);
+    const isStructuralFrame =
+      !minimalKeynoteChapter && STRUCTURAL_FRAME_LAYOUTS.has(layout) && hasLayout(params.outline.styleId, layout);
+    const effectiveChromeMode = resolveSlideChromeMode(params.slideSpec, playbook);
+    const hasConclusion = Boolean((params.slideSpec.conclusion || '').trim());
+    const { staticPrefix, dynamicSuffix, fallbackHtml } = buildSlidePromptParts({
+      ...params,
+      ...(chartFallbackNote ? { chartFallbackNote } : {}),
+    });
+    let full = await invokeSlideJson<{ sectionHtml: string }>(
       SLIDE_FILL_SYSTEM_PROMPT,
       { staticPrefix, dynamicSuffix },
       SLIDE_HTML_SCHEMA,
       opts,
     );
-    let cleaned = cleanSectionHtml(full.sectionHtml, fallbackHtml);
+    let cleaned = applySlideChromeModeToHtml(cleanSectionHtml(full.sectionHtml, fallbackHtml), {
+      chromeMode: effectiveChromeMode,
+      hasConclusion,
+      isStructuralFrame,
+    });
     const defects = detectGeneratedSlideDefects(full.sectionHtml, cleaned);
     if (defects.length > 0 && !params.signal?.aborted) {
       const correctiveSuffix = `${dynamicSuffix}\n\n## 【结构校验重试提醒】\n你上一版输出存在以下必须修复的缺陷：${defects.join('；')}。请重新输出完整闭合的 \`<section ...>...</section>\`（替换全部 \`{{...}}\` 与 \`<!-- CONTENT_AREA -->\`）。`;
       try {
-        const retried = await generateStudioJson<{ sectionHtml: string }>(
-          model,
+        const retried = await invokeSlideJson<{ sectionHtml: string }>(
           SLIDE_FILL_SYSTEM_PROMPT,
           { staticPrefix, dynamicSuffix: correctiveSuffix },
           SLIDE_HTML_SCHEMA,
           opts,
         );
-        const retryCleaned = cleanSectionHtml(retried.sectionHtml, fallbackHtml);
+        const retryCleaned = applySlideChromeModeToHtml(cleanSectionHtml(retried.sectionHtml, fallbackHtml), {
+          chromeMode: effectiveChromeMode,
+          hasConclusion,
+          isStructuralFrame,
+        });
         const retryDefects = detectGeneratedSlideDefects(retried.sectionHtml, retryCleaned);
         if (retryDefects.length < defects.length || retryDefects.length === 0) {
           full = retried;
@@ -602,59 +873,41 @@ const SLIDES_MICRO_BATCH_SYSTEM_PROMPT = `${SLIDE_FILL_SYSTEM_PROMPT}
 - 本次你将一次性收到 **2～3 页**同风格正文内容页的大纲规格，请在同一份 JSON 的 \`slides\` 数组中按 \`slideNumber\` 逐页完整输出每一页的 \`sectionHtml\`。
 - 严格保留每页各自的 \`slideNumber\`、\`data-label\`、\`{{PAGE_NUM}}\` 与内容要点，严禁漏页、合并页或在不同页之间复用完全相同的卡片排版（相邻两页视觉节奏应适度错落）。`;
 
-/**
- * Generate 2–3 eligible content slides in a single headless CLI / JSON call (primarily for
- * Antigravity CLI where each process spawn incurs ~1.2s cooldown + full prompt overhead).
- * Returns a Map keyed by 0-based `slideIndex`; any missing or malformed slide is omitted so the
- * caller seamlessly falls back to single-slide generation.
- */
-export async function generateStudioSlidesMicroBatch(params: {
-  projectId: string;
+type MicroBatchEntry = {
+  slideNumber?: number;
+  sectionHtml?: string;
+};
+
+type BuiltMicroBatchItem = {
+  slideIndex: number;
+  slideSpec: StudioOutlineSlide;
+  parts: ReturnType<typeof buildSlidePromptParts>;
+};
+
+function buildMicroBatchPayload(params: {
   outline: StudioOutline;
-  items: { slideIndex: number; slideSpec: StudioOutlineSlide }[];
+  items: { slideIndex: number; slideSpec: StudioOutlineSlide; chartFallbackNote?: string }[];
   brief: DeckBrief;
   extraInstruction?: string;
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
-  cacheKey?: string;
-  onUsage?: (usage: StudioTokenUsage) => void;
-  signal?: AbortSignal;
-}): Promise<Map<number, GeneratedSlideResult>> {
-  const out = new Map<number, GeneratedSlideResult>();
-  if (params.items.length === 0) return out;
-  if (params.items.length === 1) {
-    const only = params.items[0];
-    const single = await generateStudioSlide({
-      projectId: params.projectId,
-      outline: params.outline,
-      slideIndex: only.slideIndex,
-      slideSpec: only.slideSpec,
-      brief: params.brief,
-      extraInstruction: params.extraInstruction,
-      wikiStanceBlock: params.wikiStanceBlock,
-      wikiRecalledBlock: params.wikiRecalledBlock,
-      cacheKey: params.cacheKey,
-      onUsage: params.onUsage,
-      signal: params.signal,
-    });
-    out.set(only.slideIndex, single);
-    return out;
-  }
-
-  const model = activeCardModel();
-  const builtItems = params.items.map((it) => ({
-    ...it,
+  mediaVisionBlock?: string;
+}): { builtItems: BuiltMicroBatchItem[]; staticPrefix: string; dynamicSuffix: string } {
+  const builtItems: BuiltMicroBatchItem[] = params.items.map((it) => ({
+    slideIndex: it.slideIndex,
+    slideSpec: it.slideSpec,
     parts: buildSlidePromptParts({
       outline: params.outline,
       slideIndex: it.slideIndex,
       slideSpec: it.slideSpec,
       brief: params.brief,
       extraInstruction: params.extraInstruction,
+      chartFallbackNote: it.chartFallbackNote,
       wikiStanceBlock: params.wikiStanceBlock,
       wikiRecalledBlock: params.wikiRecalledBlock,
+      mediaVisionBlock: params.mediaVisionBlock,
     }),
   }));
-
   const staticPrefix = builtItems[0].parts.staticPrefix;
   const pageListLabel = builtItems.map((it) => `P${String(it.slideIndex + 1).padStart(2, '0')}`).join('、');
   const dynamicSuffix = [
@@ -663,24 +916,16 @@ export async function generateStudioSlidesMicroBatch(params: {
       (it) => `### === 第 ${it.slideIndex + 1} 页（slideNumber: ${it.slideIndex + 1}）===\n${it.parts.dynamicSuffix}`,
     ),
   ].join('\n\n');
+  return { builtItems, staticPrefix, dynamicSuffix };
+}
 
-  type MicroBatchEntry = {
-    slideNumber?: number;
-    sectionHtml?: string;
-  };
-  const res = await generateStudioJson<{ slides?: MicroBatchEntry[] }>(
-    model,
-    SLIDES_MICRO_BATCH_SYSTEM_PROMPT,
-    { staticPrefix, dynamicSuffix },
-    SLIDES_MICRO_BATCH_SCHEMA,
-    {
-      signal: params.signal,
-      cacheKey: params.cacheKey ?? `aside-slide:${params.outline.styleId}:${params.outline.projectName}`,
-      minChars: BATCH_GEMINI_EXPLICIT_CACHE_MIN_CHARS,
-      onUsage: params.onUsage,
-    },
-  );
-
+function parseMicroBatchSlidesResult(
+  outline: StudioOutline,
+  builtItems: BuiltMicroBatchItem[],
+  res: { slides?: MicroBatchEntry[] } | null | undefined,
+): Map<number, GeneratedSlideResult> {
+  const out = new Map<number, GeneratedSlideResult>();
+  const playbook = getDeckPlaybook(outline.playbookId);
   const rawList = Array.isArray(res?.slides) ? res.slides : [];
   const bySlideNum = new Map<number, MicroBatchEntry>();
   rawList.forEach((entry, i) => {
@@ -702,14 +947,290 @@ export async function generateStudioSlidesMicroBatch(params: {
     if (!entry || typeof entry.sectionHtml !== 'string' || !/<section\b[\s\S]*<\/section>/i.test(entry.sectionHtml)) {
       continue;
     }
-    const cleaned = cleanSectionHtml(entry.sectionHtml, item.parts.fallbackHtml);
+    const rawLid = (item.slideSpec.layoutId || '').trim();
+    const minimalKeynoteChapter = isKeynoteMinimalChapter(item.slideSpec, playbook.id);
+    const isStructuralFrame =
+      !minimalKeynoteChapter && STRUCTURAL_FRAME_LAYOUTS.has(rawLid) && hasLayout(outline.styleId, rawLid);
+    const effectiveChromeMode = resolveSlideChromeMode(item.slideSpec, playbook);
+    const hasConclusion = Boolean((item.slideSpec.conclusion || '').trim());
+    const cleaned = applySlideChromeModeToHtml(cleanSectionHtml(entry.sectionHtml, item.parts.fallbackHtml), {
+      chromeMode: effectiveChromeMode,
+      hasConclusion,
+      isStructuralFrame,
+    });
     if (!cleaned || /<!--\s*CONTENT_AREA\s*-->/.test(cleaned)) {
       continue;
     }
     out.set(item.slideIndex, { sectionHtml: cleaned });
   }
-
   return out;
+}
+
+const SLIDES_MICRO_BATCH_SESSION_CONTINUE_PREFIX =
+  '沿用上方会话中已载入的【全局文稿信息、体裁 Playbook、本套风格完整设计规范（style.md）、1920×1080 标准内容页外框、全篇目录脉络与参考资料】，继续按相同 JSON 结构输出以下下一页组的完整 `sectionHtml`（保持视觉基因 100% 统一、相邻页面版面节奏错落有致，严禁遗漏页码或输出占位注释）：';
+
+export type SlidesMicroBatchJsonSessionRunner = <T>(
+  schema: Record<string, unknown>,
+  options: AgyJsonSessionOptions | undefined,
+  run: (session: AgyJsonSession) => Promise<T>,
+) => Promise<T>;
+
+export interface SlidesMicroBatchChunkInput {
+  items: { slideIndex: number; slideSpec: StudioOutlineSlide; chartFallbackNote?: string }[];
+  getExtraInstruction?: () => string | undefined;
+  wikiRecalledBlock?: string;
+}
+
+/**
+ * Runs multiple consecutive 2–3 slide micro-batches inside ONE persistent `withAgyJsonSession`
+ * on Antigravity CLI so Turn 1 loads `staticPrefix` (`style.md` + `shell.html` + `playbook.md` + outline)
+ * once and Turn 2..K send only per-chunk `dynamicSuffix`, unlocking KV-cache reuse across the deck build.
+ * On any non-abort session disconnect/error, releases the session cleanly, falls back to cold
+ * `generateStudioSlidesMicroBatch` for the failed chunk, and resumes remaining chunks safely.
+ */
+export async function runStudioSlidesMicroBatchSession(params: {
+  projectId: string;
+  outline: StudioOutline;
+  chunks: SlidesMicroBatchChunkInput[];
+  brief: DeckBrief;
+  uploadedImages?: StudioUploadedImage[];
+  wikiStanceBlock?: string;
+  mediaVisionBlock?: string;
+  cacheKey?: string;
+  onChunkStart?: (chunkIndex: number) => void;
+  onChunkComplete?: (chunkIndex: number, results: Map<number, GeneratedSlideResult> | null) => Promise<void>;
+  shouldStop?: () => boolean;
+  onUsage?: (usage: StudioTokenUsage) => void;
+  signal?: AbortSignal;
+  jsonSessionRunner?: SlidesMicroBatchJsonSessionRunner;
+  coldFallback?: (
+    chunk: SlidesMicroBatchChunkInput,
+    extraInstruction?: string,
+  ) => Promise<Map<number, GeneratedSlideResult>>;
+}): Promise<void> {
+  if (params.chunks.length === 0) return;
+  const agentCfg = studioAgentSettings();
+  const sessionRunner = params.jsonSessionRunner ?? withAgyJsonSession;
+  const runCold =
+    params.coldFallback ??
+    ((chunk: SlidesMicroBatchChunkInput, extraInstruction?: string) =>
+      generateStudioSlidesMicroBatch({
+        projectId: params.projectId,
+        outline: params.outline,
+        items: chunk.items,
+        brief: params.brief,
+        uploadedImages: params.uploadedImages,
+        ...(extraInstruction ? { extraInstruction } : {}),
+        wikiStanceBlock: params.wikiStanceBlock,
+        wikiRecalledBlock: chunk.wikiRecalledBlock,
+        mediaVisionBlock: params.mediaVisionBlock,
+        cacheKey: params.cacheKey,
+        onUsage: params.onUsage,
+        signal: params.signal,
+      }));
+
+  let cursor = 0;
+  const startedChunks = new Set<number>();
+  const startChunkOnce = (idx: number) => {
+    if (startedChunks.has(idx)) return;
+    startedChunks.add(idx);
+    params.onChunkStart?.(idx);
+  };
+  while (cursor < params.chunks.length) {
+    if (params.signal?.aborted || params.shouldStop?.()) break;
+
+    // If only 1 chunk remains, a cold single-turn call avoids unnecessary persistent-session overhead.
+    if (params.chunks.length - cursor === 1 && !params.jsonSessionRunner) {
+      const idx = cursor++;
+      const chunk = params.chunks[idx];
+      startChunkOnce(idx);
+      const extraInstruction = chunk.getExtraInstruction?.();
+      let resMap: Map<number, GeneratedSlideResult> | null = null;
+      try {
+        resMap = await runCold(chunk, extraInstruction);
+      } catch (err) {
+        if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+        resMap = null;
+      }
+      await params.onChunkComplete?.(idx, resMap);
+      break;
+    }
+
+    const cursorBefore = cursor;
+    let failedChunkIdx: number | null = null;
+    let failedExtraInstruction: string | undefined;
+    let callbackError: unknown;
+    let hasCallbackError = false;
+    try {
+      await sessionRunner(
+        SLIDES_MICRO_BATCH_SCHEMA,
+        {
+          model: agentCfg.agyModel || undefined,
+          effort: agentCfg.agyEffort || undefined,
+          signal: params.signal,
+          timeoutMs: 180_000,
+        },
+        async (session) => {
+          let sessionTurnCount = 0;
+          while (cursor < params.chunks.length) {
+            if (params.signal?.aborted || params.shouldStop?.()) break;
+            if (!session.alive) break;
+
+            const idx = cursor;
+            const chunk = params.chunks[idx];
+            startChunkOnce(idx);
+            const extraInstruction = chunk.getExtraInstruction?.();
+            const { builtItems, staticPrefix, dynamicSuffix } = buildMicroBatchPayload({
+              outline: params.outline,
+              items: chunk.items,
+              brief: params.brief,
+              extraInstruction,
+              wikiStanceBlock: params.wikiStanceBlock,
+              wikiRecalledBlock: chunk.wikiRecalledBlock,
+              mediaVisionBlock: params.mediaVisionBlock,
+            });
+            const prompt =
+              sessionTurnCount === 0
+                ? `${SLIDES_MICRO_BATCH_SYSTEM_PROMPT}\n\n${staticPrefix}\n\n${dynamicSuffix}`
+                : `${SLIDES_MICRO_BATCH_SESSION_CONTINUE_PREFIX}\n\n${dynamicSuffix}`;
+            let res: { slides?: MicroBatchEntry[] };
+            try {
+              res = await session.sendTurn<{ slides?: MicroBatchEntry[] }>(prompt, {
+                signal: params.signal,
+                timeoutMs: 180_000,
+                onUsage: params.onUsage,
+              });
+            } catch (err) {
+              if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+              // Release session cleanly before running cold fallback so runSerializedAgyJson never deadlocks.
+              failedChunkIdx = idx;
+              failedExtraInstruction = extraInstruction;
+              cursor += 1;
+              break;
+            }
+            sessionTurnCount += 1;
+            cursor += 1;
+            const parsed = parseMicroBatchSlidesResult(params.outline, builtItems, res);
+            try {
+              await params.onChunkComplete?.(idx, parsed);
+            } catch (err) {
+              callbackError = err;
+              hasCallbackError = true;
+              throw err;
+            }
+          }
+        },
+      );
+    } catch (err) {
+      if (hasCallbackError) throw callbackError;
+      if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+      if (failedChunkIdx === null && cursor < params.chunks.length) {
+        failedChunkIdx = cursor;
+        failedExtraInstruction = params.chunks[cursor].getExtraInstruction?.();
+        cursor += 1;
+      }
+    }
+    if (hasCallbackError) throw callbackError;
+
+    // Guard against dead-on-arrival sessions (e.g. session.alive === false before Turn 0)
+    // so the outer loop never spins infinitely spawning sessions.
+    if (
+      !params.signal?.aborted &&
+      !params.shouldStop?.() &&
+      failedChunkIdx === null &&
+      cursor === cursorBefore &&
+      cursor < params.chunks.length
+    ) {
+      failedChunkIdx = cursor;
+      failedExtraInstruction = params.chunks[cursor].getExtraInstruction?.();
+      cursor += 1;
+    }
+
+    if (failedChunkIdx !== null && !params.signal?.aborted) {
+      const chunk = params.chunks[failedChunkIdx];
+      startChunkOnce(failedChunkIdx);
+      let fallbackRes: Map<number, GeneratedSlideResult> | null = null;
+      try {
+        fallbackRes = await runCold(chunk, failedExtraInstruction);
+      } catch (err) {
+        if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+        fallbackRes = null;
+      }
+      await params.onChunkComplete?.(failedChunkIdx, fallbackRes);
+    }
+  }
+}
+
+/**
+ * Generate 2–3 eligible content slides in a single headless CLI / JSON call (primarily for
+ * Antigravity CLI where each process spawn incurs ~1.2s cooldown + full prompt overhead).
+ * Returns a Map keyed by 0-based `slideIndex`; any missing or malformed slide is omitted so the
+ * caller seamlessly falls back to single-slide generation.
+ */
+export async function generateStudioSlidesMicroBatch(params: {
+  projectId: string;
+  outline: StudioOutline;
+  items: { slideIndex: number; slideSpec: StudioOutlineSlide; chartFallbackNote?: string }[];
+  brief: DeckBrief;
+  uploadedImages?: StudioUploadedImage[];
+  extraInstruction?: string;
+  wikiStanceBlock?: string;
+  wikiRecalledBlock?: string;
+  mediaVisionBlock?: string;
+  cacheKey?: string;
+  onUsage?: (usage: StudioTokenUsage) => void;
+  signal?: AbortSignal;
+}): Promise<Map<number, GeneratedSlideResult>> {
+  const out = new Map<number, GeneratedSlideResult>();
+  if (params.items.length === 0) return out;
+  if (params.items.length === 1) {
+    const only = params.items[0];
+    const single = await generateStudioSlide({
+      projectId: params.projectId,
+      outline: params.outline,
+      slideIndex: only.slideIndex,
+      slideSpec: only.slideSpec,
+      brief: params.brief,
+      uploadedImages: params.uploadedImages,
+      extraInstruction: params.extraInstruction,
+      wikiStanceBlock: params.wikiStanceBlock,
+      wikiRecalledBlock: params.wikiRecalledBlock,
+      mediaVisionBlock: params.mediaVisionBlock,
+      cacheKey: params.cacheKey,
+      onUsage: params.onUsage,
+      signal: params.signal,
+    });
+    out.set(only.slideIndex, single);
+    return out;
+  }
+
+  const model = activeCardModel();
+  const { builtItems, staticPrefix, dynamicSuffix } = buildMicroBatchPayload({
+    outline: params.outline,
+    items: params.items,
+    brief: params.brief,
+    extraInstruction: params.extraInstruction,
+    wikiStanceBlock: params.wikiStanceBlock,
+    wikiRecalledBlock: params.wikiRecalledBlock,
+    mediaVisionBlock: params.mediaVisionBlock,
+  });
+
+  const playbook = getDeckPlaybook(params.outline.playbookId);
+  const pbKeySuffix = playbook.id === 'solution-pitch' ? '' : `:${playbook.id}`;
+  const res = await generateStudioJson<{ slides?: MicroBatchEntry[] }>(
+    model,
+    SLIDES_MICRO_BATCH_SYSTEM_PROMPT,
+    { staticPrefix, dynamicSuffix },
+    SLIDES_MICRO_BATCH_SCHEMA,
+    {
+      signal: params.signal,
+      cacheKey: params.cacheKey ?? `aside-slide:${params.outline.styleId}${pbKeySuffix}:${params.outline.projectName}`,
+      minChars: BATCH_GEMINI_EXPLICIT_CACHE_MIN_CHARS,
+      onUsage: params.onUsage,
+    },
+  );
+
+  return parseMicroBatchSlidesResult(params.outline, builtItems, res);
 }
 
 // ── Auto DOM Self-Healing Pass ─────────────────────────────────────────────────
@@ -1170,13 +1691,15 @@ export function buildSlideCardsRewritePromptParts(params: {
     ? params.wikiRecalledBlock?.trim() || ''
     : params.wikiContext?.trim() || '';
 
+  const coachDirective = buildPlaybookScriptCoachDirective(params.outline.playbookId, params.outline.deliveryMode);
+
   // Static deck-level prefix: 100% byte-identical across rewrites on the same deck!
   const staticPrefix = `## 全局方案与口径背景
 - 方案：《${params.outline.projectName}》（汇报对象：${params.outline.audience || '业务与评审团队'}）
 - 核心定位：${params.outline.positioning || '—'}
 - 安全边界：${params.outline.boundaries.join('；') || '无'}
 - 演讲语速基准：${speechRate} 字/分钟
-${speakerStylePrompt(tone, speakerNotes, scriptStyle)}${
+${speakerStylePrompt(tone, speakerNotes, scriptStyle)}${coachDirective ? `\n\n${coachDirective}` : ''}${
     outlineOverview ? `\n\n## 全篇目录脉络（共 ${params.outline.slides.length} 页）\n${outlineOverview}` : ''
   }${stanceBlock ? `\n\n${stanceBlock}` : ''}${sharedBriefBlock ? `\n\n${sharedBriefBlock}` : ''}`;
 
@@ -1242,12 +1765,16 @@ export async function rewriteStudioSlideCards(params: {
   const { staticPrefix, dynamicSuffix, safeSec, targetChars, fallbackTitle } = buildSlideCardsRewritePromptParts(params);
 
   const agentCfg = studioAgentSettings();
+  const coachTag =
+    params.outline.playbookId || params.outline.deliveryMode
+      ? `:${params.outline.playbookId || 'solution-pitch'}:${params.outline.deliveryMode || 'auto'}`
+      : '';
   const res = await generateStudioJson<{
     guidance: SlideCards['guidance'];
     script: string;
   }>(model, SLIDE_CARDS_REWRITE_SYSTEM_PROMPT, { staticPrefix, dynamicSuffix }, SLIDE_CARDS_REWRITE_SCHEMA, {
     signal: params.signal,
-    cacheKey: params.cacheKey ?? `aside-cards:${params.outline.projectName}`,
+    cacheKey: params.cacheKey ?? `aside-cards:${params.outline.projectName}${coachTag}`,
     minChars: BATCH_GEMINI_EXPLICIT_CACHE_MIN_CHARS,
     temperature: 0.65,
     effortOverride: resolveScriptAgyEffort(agentCfg.agyEffort),
@@ -1566,6 +2093,7 @@ export function buildDeckScriptsPromptParts(params: DeckScriptsPromptBatchInput)
 
   const stanceBlock = params.wikiStanceBlock?.trim() || '';
   const recalledBlock = params.wikiRecalledBlock?.trim() || '';
+  const coachDirective = buildPlaybookScriptCoachDirective(params.outline.playbookId, params.outline.deliveryMode);
 
   // Static deck-level prefix: 100% byte-identical across single-shot / continuation / fallback calls!
   const staticPrefix = `## 全局方案与汇报设定
@@ -1575,7 +2103,9 @@ export function buildDeckScriptsPromptParts(params: DeckScriptsPromptBatchInput)
 - 一句话定位：${params.outline.positioning || '—'}
 - 核心底座：${params.outline.coreBase || '—'}
 - 安全与责任边界：${params.outline.boundaries.join('；') || '无'}
-- 整场规划时长：约 ${Math.round(totalTalkSec / 60)} 分钟（${totalTalkSec} 秒），语速基准 ${speechRate} 字/分钟
+- 整场规划时长：约 ${Math.round(totalTalkSec / 60)} 分钟（${totalTalkSec} 秒），语速基准 ${speechRate} 字/分钟${
+    coachDirective ? `\n\n${coachDirective}` : ''
+  }
 
 ## 全篇最终目录与角色脉络（共 ${visibleIndices.length} 页可见页）
 ${outlineOverview}
@@ -1901,9 +2431,14 @@ const META_HYPE_PATTERNS: Array<{ re: RegExp; label: string }> = [
   { re: /(?:感谢|谢谢)(?:各位|大家|诸位|领导|专家)?聆听/, label: '命中模板套话「感谢聆听」' },
 ];
 
+const STAGE_BRACKET_PATTERN: { re: RegExp; label: string } = {
+  re: /[（(]\s*(?:指|切回|点击|停顿|等待)[^）)\n]{1,16}[）)]/,
+  label: '出现舞台/录屏动作括号',
+};
+
 const FAKE_UI_PATTERNS: Array<{ re: RegExp; label: string }> = [
   { re: /等待\s*\d+\s*秒|弹出抽屉|切回主窗口/, label: 'PPT 页出现软件录屏实操腔' },
-  { re: /[（(]\s*(?:指|切回|点击|停顿|等待)[^）)\n]{1,16}[）)]/, label: '出现舞台/录屏动作括号' },
+  STAGE_BRACKET_PATTERN,
 ];
 
 function cjkNGrams(text: string, n: number): Set<string> {
@@ -1940,8 +2475,15 @@ export function detectScriptQualityIssues(
   cardsByIndex: Map<number, SlideCards>,
   generatedIndices: number[],
   bannedWords?: string[],
+  opts?: {
+    playbookId?: import('./types').DeckPlaybookId;
+    deliveryMode?: import('./types').DeckDeliveryMode;
+  },
 ): ScriptQualityIssue[] {
   const effectiveBannedWords = resolveEffectiveScriptBannedWords(bannedWords);
+  const profile = resolveEffectivePlaybookProfile(opts?.playbookId, opts?.deliveryMode);
+  const allowOperationalWalkthrough =
+    profile.playbookKey === 'user-manual' || profile.deliveryMode === 'training' || profile.deliveryMode === 'handout';
   const visibleIndices = slides.map((s, i) => (s.skip ? -1 : i)).filter((i) => i >= 0);
   const visiblePosByIndex = new Map<number, number>();
   visibleIndices.forEach((idx, pos) => visiblePosByIndex.set(idx, pos));
@@ -1995,8 +2537,14 @@ export function detectScriptQualityIssues(
 
     const visual = extractSlideVisualOutline(slide.sectionHtml);
     if (!visual.hasMedia) {
-      for (const pat of FAKE_UI_PATTERNS) {
-        if (pat.re.test(script)) reasons.push(pat.label);
+      if (allowOperationalWalkthrough) {
+        if (STAGE_BRACKET_PATTERN.re.test(script)) {
+          reasons.push(STAGE_BRACKET_PATTERN.label);
+        }
+      } else {
+        for (const pat of FAKE_UI_PATTERNS) {
+          if (pat.re.test(script)) reasons.push(pat.label);
+        }
       }
     }
 
@@ -2125,10 +2673,12 @@ export async function polishStudioDeckScripts(params: {
     })
     .join('\n\n');
 
+  const coachDirective = buildPlaybookScriptCoachDirective(params.outline.playbookId, params.outline.deliveryMode);
   const prompt = [
     `## 方案信息\n方案：《${params.outline.projectName}》｜听众：${params.outline.audience || '业务与评审团队'}${
       params.narrativeArc ? `\n既定主线：${params.narrativeArc}` : ''
     }`,
+    ...(coachDirective ? [coachDirective] : []),
     speakerStylePrompt(tone, speakerNotes, scriptStyle),
     params.customInstruction?.trim() ? `## 演讲者本次额外要求\n${params.customInstruction.trim()}` : '',
     `## 待审校口播稿（仅在 \`edits\` 中输出需要修改的页面）\n${scriptDump}`,
@@ -2255,7 +2805,11 @@ export async function generateStudioDeckScripts(params: {
   let inlineSlidePlan: string[] = [];
   let completedCount = 0;
   const totalTargets = validTargets.length;
-  const cacheKey = params.cacheKey ?? `aside-deck-scripts:${params.outline.projectName}`;
+  const coachTag =
+    params.outline.playbookId || params.outline.deliveryMode
+      ? `:${params.outline.playbookId || 'solution-pitch'}:${params.outline.deliveryMode || 'auto'}`
+      : '';
+  const cacheKey = params.cacheKey ?? `aside-deck-scripts:${params.outline.projectName}${coachTag}`;
   const startedAt = Date.now();
   const remainingIndices: number[] = [];
   const queue: number[][] = [...initialChunks];
@@ -2320,7 +2874,10 @@ export async function generateStudioDeckScripts(params: {
     if (!shouldRunPolish || remainingIndices.length > 0 || cardsByIndex.size < 3) return;
     if (budgetMs > 0 && Date.now() - startedAt >= budgetMs - 25_000) return;
     const generatedIndices = [...cardsByIndex.keys()].sort((a, b) => a - b);
-    const flaggedIssues = detectScriptQualityIssues(params.slides, cardsByIndex, generatedIndices);
+    const flaggedIssues = detectScriptQualityIssues(params.slides, cardsByIndex, generatedIndices, undefined, {
+      playbookId: params.outline.playbookId,
+      deliveryMode: params.outline.deliveryMode,
+    });
     // In real runtime (when no custom editorialPolisher hook is forced), skip LLM polish completely
     // if the 0ms deterministic auditor finds zero defects -> zero extra CLI startup latency!
     if (params.editorialPolisher === undefined && params.enablePolish !== true && flaggedIssues.length === 0) {

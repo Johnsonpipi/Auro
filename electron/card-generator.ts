@@ -6,6 +6,11 @@ import { renderPdfPageJpeg } from './pdf-image';
 import { roleText, SCRIPT_STYLE, speakerStylePrompt } from './script-style';
 import { currentSettings, llmSettings } from './settings';
 import { pdfPageFor } from './slide-pages';
+import {
+  buildPlaybookScriptCoachDirective,
+  buildPlaybookTrimHint,
+  getPlaybookGuidanceLabels,
+} from './studio-playbooks/policies';
 import { Deck, DeckSlide, SlideCards, SlidePriority, SlideTrim } from './types';
 
 const str = (description: string) => ({ type: 'STRING', description });
@@ -167,11 +172,12 @@ export async function generateTrims(deck: Deck, model: string, signal?: AbortSig
       const script = s.cards!.verbatim.script.replace(/\*\*|\//g, '').replace(/\s+/g, ' ').slice(0, 240);
       return `P${s.index}${plan ? `（${spokenTime(plan.budgetSec)}）` : ''}：${s.title}｜${s.cards!.guidance.headline}｜${script}`;
     });
+  const trimHint = buildPlaybookTrimHint(deck.playbookId, deck.deliveryMode);
   const found = await withRetry(async () => {
     const raw = await generateJson<{ pages?: unknown }>(
       model,
       TRIM_PROMPT,
-      [{ text: `演示文稿《${deck.name}》共 ${pages.length} 页：\n${pages.join('\n')}` }],
+      [{ text: `演示文稿《${deck.name}》共 ${pages.length} 页：\n${pages.join('\n')}${trimHint}` }],
       TRIM_SCHEMA,
       { signal },
     );
@@ -220,8 +226,14 @@ export function buildCardPromptParts(
           ? '这是隐藏页，没有画面，只能依据文字'
           : '请依据下面提取的页面文字、表格和演讲者备注生成';
   const whole = deck.timing ? `整场陈述计划 ${spokenTime(deck.timing.talkSec)}，稿子里提到时长时以此为准。` : '稿子里不要提整场讲多久。';
-  const time = target ? `\n\n这一页计划讲 ${spokenTime(target.sec)}，口播稿写约 ${target.chars} 字。${whole}` : `\n\n${whole}`;
-  const shortFlowNote = target !== null && target.sec < 30 ? '\n- 本页时长很短，指导卡逻辑顺序只需 1～2 个要点。' : '';
+  const coachDirective = buildPlaybookScriptCoachDirective(deck.playbookId, deck.deliveryMode);
+  const isHandout = deck.deliveryMode === 'handout';
+  const time = isHandout
+    ? '\n\n当前为静态外发阅读/备注模式，不必写口头寒暄，请将本页操作前提、步骤说明或关键背景写完整。'
+    : target
+      ? `\n\n这一页计划讲 ${spokenTime(target.sec)}，口播稿写约 ${target.chars} 字。${whole}`
+      : `\n\n${whole}`;
+  const shortFlowNote = !isHandout && target !== null && target.sec < 30 ? '\n- 本页时长很短，指导卡逻辑顺序只需 1～2 个要点。' : '';
   const brief = formatBriefContext(deck.brief, 12_000);
   const { tone, speakerNotes, scriptStyle } = currentSettings();
   const styleBlock = speakerStylePrompt(tone, speakerNotes, scriptStyle);
@@ -229,7 +241,7 @@ export function buildCardPromptParts(
 
   // 100% deck-wide static prefix shared across all slides in the batch!
   const staticPrefix = `## 全文大纲
-${outline}${wikiContext?.stanceBlock ? `\n\n${wikiContext.stanceBlock}` : ''}${brief ? `\n\n${brief}` : ''}
+${outline}${coachDirective ? `\n\n${coachDirective}` : ''}${wikiContext?.stanceBlock ? `\n\n${wikiContext.stanceBlock}` : ''}${brief ? `\n\n${brief}` : ''}
 
 ${styleBlock}`;
 
@@ -252,15 +264,16 @@ ${instruction.trim()}` : ''}`;
   return { staticPrefix, dynamicSuffix };
 }
 
-function guidanceText(cards: SlideCards): string {
+function guidanceText(cards: SlideCards, deck?: Pick<Deck, 'playbookId' | 'deliveryMode'>): string {
   const g = cards.guidance;
+  const labels = getPlaybookGuidanceLabels(deck?.playbookId, deck?.deliveryMode);
   const flow = Array.isArray(g.flow) ? g.flow : [];
   const keyFacts = Array.isArray(g.keyFacts) ? g.keyFacts : [];
   return `## 这一页的讲解指导
-核心观点：${g.headline}
-逻辑顺序：${flow.join(' → ')}
-关键数字和名称：${keyFacts.length ? keyFacts.join('；') : '（无）'}
-过渡语：${g.transition}`;
+${labels.headlineLabel}：${g.headline}
+${labels.flowLabel}：${flow.join(' → ')}
+${labels.keyFactsLabel}：${keyFacts.length ? keyFacts.join('；') : '（无）'}
+${labels.transitionLabel}：${g.transition}`;
 }
 
 async function resolveSlideVisual(deck: Deck, slide: DeckSlide, pdfPath?: string): Promise<{ part: Part | null; kind: 'pdf' | 'image' | 'none' }> {
@@ -293,7 +306,9 @@ export async function generateSlideCards(
   const { staticPrefix, dynamicSuffix } = buildCardPromptParts(deck, slide, instruction, target, visual.kind, wikiContext);
   // Keep staticPrefix as parts[0] so OpenAI/DashScope/Anthropic `cache_control` and Gemini Explicit Cache pin it!
   const parts: Part[] = [{ text: staticPrefix }, ...(visual.part ? [visual.part] : []), { text: dynamicSuffix }];
-  const cacheKey = `aside-cards:${deck.id}`;
+  const pbCacheTag =
+    deck.playbookId || deck.deliveryMode ? `:${deck.playbookId || 'solution-pitch'}:${deck.deliveryMode || 'auto'}` : '';
+  const cacheKey = `aside-cards:${deck.id}${pbCacheTag}`;
   const maxBold = target && target.chars < 100 ? 2 : 3;
   const cards = await withRetry(
     async () =>
@@ -303,14 +318,14 @@ export async function generateSlideCards(
       ),
     signal,
   );
-  if (target) {
+  if (target && deck.deliveryMode !== 'handout') {
     cards.verbatim.script = cleanGeneratedScript(
       await fitLength(
         cards.verbatim.script,
         target,
         model,
         SCRIPT_PROMPT,
-        guidanceText(cards),
+        guidanceText(cards, deck),
         slide.title,
         signal,
       ),
@@ -338,9 +353,11 @@ export async function generateScript(
   const parts: Part[] = [
     { text: staticPrefix },
     ...(visual.part ? [visual.part] : []),
-    { text: `${dynamicSuffix}\n\n${guidanceText(cards)}` },
+    { text: `${dynamicSuffix}\n\n${guidanceText(cards, deck)}` },
   ];
-  const cacheKey = `aside-script:${deck.id}`;
+  const pbCacheTag =
+    deck.playbookId || deck.deliveryMode ? `:${deck.playbookId || 'solution-pitch'}:${deck.deliveryMode || 'auto'}` : '';
+  const cacheKey = `aside-script:${deck.id}${pbCacheTag}`;
   const maxBold = target.chars < 100 ? 2 : 3;
   const script = await withRetry(
     async () =>
@@ -350,11 +367,12 @@ export async function generateScript(
       ),
     signal,
   );
+  const fittedScript =
+    deck.deliveryMode === 'handout'
+      ? script
+      : await fitLength(script, target, model, SCRIPT_PROMPT, guidanceText(cards, deck), slide.title, signal);
   return {
-    script: cleanGeneratedScript(
-      await fitLength(script, target, model, SCRIPT_PROMPT, guidanceText(cards), slide.title, signal),
-      maxBold,
-    ),
+    script: cleanGeneratedScript(fittedScript, maxBold),
     forSec: target.sec,
     forChars: target.chars,
   };
@@ -638,9 +656,12 @@ export function buildDeckCohesivePromptParts(params: {
     })
     .join('\n\n');
 
+  const coachDirective = buildPlaybookScriptCoachDirective(deck.playbookId, deck.deliveryMode);
   const staticPrefix = `## 演示文稿全局设定
 - 文稿名称：《${deck.name}》（共 ${deck.slides.length} 页）
-- ${whole}${params.hasCloudPdf ? '\n- 已随附整份演示文稿 PDF，请结合每页画面中的图表、架构与文字一起撰写。' : ''}
+- ${whole}${params.hasCloudPdf ? '\n- 已随附整份演示文稿 PDF，请结合每页画面中的图表、架构与文字一起撰写。' : ''}${
+    coachDirective ? `\n\n${coachDirective}` : ''
+  }
 
 ## 全篇各页完整内容（已按页码顺序完整提供，请通盘统筹全局）
 ${fullDeckBlock}
@@ -781,7 +802,9 @@ export async function generateDeckCardsCohesive(params: {
   const retriedMissingKeys = new Set<string>();
   const missingSlides: DeckSlide[] = [];
   const totalTargets = targetSlides.length;
-  const cacheKey = `aside-deck-cohesive-${part}:${deck.id}`;
+  const pbCacheTag =
+    deck.playbookId || deck.deliveryMode ? `:${deck.playbookId || 'solution-pitch'}:${deck.deliveryMode || 'auto'}` : '';
+  const cacheKey = `aside-deck-cohesive-${part}:${deck.id}${pbCacheTag}`;
   const systemPrompt = part === 'script' ? WHOLE_DECK_SCRIPTS_SYSTEM_PROMPT : WHOLE_DECK_CARDS_SYSTEM_PROMPT;
   const schema = part === 'script' ? WHOLE_DECK_SCRIPTS_SCHEMA : WHOLE_DECK_CARDS_SCHEMA;
 

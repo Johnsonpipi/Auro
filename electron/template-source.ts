@@ -7,6 +7,7 @@ import { sanitizeStyleSheetCss } from './css-sanitize';
 import { MAX_CROSS_PLATFORM_PDF_BYTES } from './file-formats';
 import { extractSlidePlainText, parseDeckSections, parseSrcsetCandidates, sanitizeSvgContent } from './ppt-styles';
 import { readPdfSlides } from './pdf-slides';
+import { readPptxForStudio } from './pptx-text';
 import { safeResolveInside } from './studio-protocol';
 import { StudioDesignSource, StudioDesignSourcePageSummary, StudioHubAttachment, StudioSlide } from './types';
 
@@ -77,7 +78,7 @@ export function isTemplateCreationIntent(
 
 export function isDesignSourceExtension(filePathOrName: string): boolean {
   const lower = (filePathOrName || '').toLowerCase();
-  return lower.endsWith('.pdf') || lower.endsWith('.html') || lower.endsWith('.htm');
+  return lower.endsWith('.pdf') || lower.endsWith('.html') || lower.endsWith('.htm') || lower.endsWith('.pptx');
 }
 
 export function isClaudeDesignHtml(rawHtml: string): boolean {
@@ -382,8 +383,8 @@ export async function ingestDesignSource(
 ): Promise<StudioDesignSource> {
   const name = path.basename(filePath);
   const ext = path.extname(filePath).toLowerCase();
-  if (ext !== '.pdf' && ext !== '.html' && ext !== '.htm') {
-    throw new Error(`模板设计提取目前支持 PDF 与 HTML 文件，暂不支持「${name}」`);
+  if (ext !== '.pdf' && ext !== '.html' && ext !== '.htm' && ext !== '.pptx') {
+    throw new Error(`设计源与体裁样稿导入支持 PDF、HTML 与 PPTX 文件，暂不支持「${name}」`);
   }
 
   const designDir = path.join(projectDir, 'design-sources');
@@ -391,8 +392,44 @@ export async function ingestDesignSource(
   await mkdir(deckAssetsDir, { recursive: true });
 
   const id = `ds-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  const slug = sanitizeSourceSlug(name, ext === '.pdf' ? 'design-pdf' : 'design-html');
+  const slug = sanitizeSourceSlug(
+    name,
+    ext === '.pdf' ? 'design-pdf' : ext === '.pptx' ? 'design-pptx' : 'design-html',
+  );
   const now = new Date().toISOString();
+
+  if (ext === '.pptx') {
+    const destName = `${id}-${slug}.pptx`;
+    const destPath = path.join(designDir, destName);
+    await copyFile(filePath, destPath);
+    const parsed = await readPptxForStudio(destPath).catch(async (err) => {
+      await rm(destPath, { force: true }).catch(() => {});
+      throw err;
+    });
+    const extractedAssets: string[] = [];
+    for (const m of parsed.media) {
+      const digest = createHash('sha256').update(m.data).digest('hex').slice(0, 10);
+      const assetFileName = `src-${id}-${digest}.${m.ext}`;
+      await writeFile(path.join(deckAssetsDir, assetFileName), m.data).catch(() => {});
+      extractedAssets.push(`assets/${assetFileName}`);
+    }
+    const pagesSummary: StudioDesignSourcePageSummary[] = parsed.slides.map((s) => ({
+      page: s.index,
+      title: (s.title || `第 ${s.index} 页`).slice(0, 48),
+      snippet: (s.text || '').replace(/\s+/g, ' ').slice(0, 220),
+      ...(s.notes?.trim() ? { notesSnippet: s.notes.replace(/\s+/g, ' ').trim().slice(0, 180) } : {}),
+    }));
+    return {
+      id,
+      kind: 'pptx',
+      name,
+      relPath: `design-sources/${destName}`,
+      pageCount: Math.max(1, pagesSummary.length),
+      ...(extractedAssets.length > 0 ? { extractedAssets } : {}),
+      pagesSummary,
+      createdAt: now,
+    };
+  }
 
   if (ext === '.pdf') {
     checkDesignPdfSize(name, (await stat(filePath)).size);

@@ -1,10 +1,22 @@
 import { randomUUID } from 'crypto';
 import { existsSync, readdirSync } from 'fs';
-import { mkdir, readFile, rename, rm, writeFile } from 'fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'fs/promises';
 import JSZip from 'jszip';
 import * as path from 'path';
 import { sanitizeStyleSheetCss } from './css-sanitize';
 import { readBoundedZipEntryBuffer, ZipLimitError } from './pptx-text';
+import { commitStagedDirectories, type StagedDirectory } from './staged-directories';
+import {
+  invalidatePlaybookCache,
+  isBuiltinPlaybookId,
+  preparePlaybookImport,
+  readInstalledPlaybook,
+  resolveCustomPlaybookDir,
+  sanitizePlaybookMarkdown,
+  serializeCustomPlaybookFiles,
+  stageCustomDeckPlaybook,
+  validateSerializedPlaybookManifest,
+} from './studio-playbooks';
 import {
   buildCustomLayoutsHtml,
   buildLayoutsMarkdown,
@@ -164,6 +176,21 @@ export async function exportCustomStyleToZipBuffer(
     }
   }
 
+  // Bundle paired custom Playbook automatically so one `.zip` shares both visual template & narrative genre!
+  if (
+    manifest.defaultPlaybookId &&
+    !isBuiltinPlaybookId(manifest.defaultPlaybookId) &&
+    resolveCustomPlaybookDir(manifest.defaultPlaybookId)
+  ) {
+    try {
+      const pbFiles = serializeCustomPlaybookFiles(manifest.defaultPlaybookId);
+      zip.file('playbook/manifest.json', pbFiles.manifestJson);
+      zip.file('playbook/playbook.md', pbFiles.playbookMd);
+    } catch {
+      // keep visual template export succeeding even if companion playbook was removed
+    }
+  }
+
   const buffer = await zip.generateAsync({
     type: 'nodebuffer',
     compression: 'DEFLATE',
@@ -229,14 +256,16 @@ export async function importCustomStyleFromZipBuffer(
 
   const rootBuffers = new Map<string, Buffer>();
   const assetBuffers = new Map<string, Buffer>();
+  const playbookBuffers = new Map<string, Buffer>();
   const budget = { totalBytes: 0, maxTotalBytes: MAX_ARCHIVE_TOTAL_BYTES };
 
   for (const { path: fullPath, entry } of rawFiles) {
     const rel = stripPrefix && fullPath.startsWith(stripPrefix) ? fullPath.slice(stripPrefix.length) : fullPath;
     const isRootFile = !rel.includes('/') && ALLOWED_ROOT_FILES.has(rel);
     const isAssetFile = rel.startsWith('assets/') && !rel.slice('assets/'.length).includes('/') && isSafeAssetFileName(rel.slice('assets/'.length));
+    const isBundledPlaybookFile = rel === 'playbook/manifest.json' || rel === 'playbook/playbook.md';
 
-    if (!isRootFile && !isAssetFile) {
+    if (!isRootFile && !isAssetFile && !isBundledPlaybookFile) {
       throw new Error(`模板包包含不支持或不安全的文件：${rel}`);
     }
 
@@ -259,11 +288,28 @@ export async function importCustomStyleFromZipBuffer(
 
     if (isRootFile) {
       rootBuffers.set(rel, buf);
+    } else if (isBundledPlaybookFile) {
+      playbookBuffers.set(rel.slice('playbook/'.length), buf);
     } else {
       assetBuffers.set(rel.slice('assets/'.length), buf);
     }
   }
 
+  if (
+    playbookBuffers.size > 0 &&
+    (!playbookBuffers.has('manifest.json') || !playbookBuffers.has('playbook.md'))
+  ) {
+    throw new Error('模板包内嵌的 playbook/ 目录不完整：缺少 manifest.json 或 playbook.md');
+  }
+
+  const hasBundledPlaybook = playbookBuffers.has('manifest.json') && playbookBuffers.has('playbook.md');
+  if (hasBundledPlaybook) {
+    validateSerializedPlaybookManifest(playbookBuffers.get('manifest.json')!.toString('utf8'));
+    const pbMdText = sanitizePlaybookMarkdown(playbookBuffers.get('playbook.md')!.toString('utf8'));
+    if (pbMdText.length < 40) {
+      throw new Error('模板包内嵌的 playbook.md 内容过短或已损坏');
+    }
+  }
   const manifestBuf = rootBuffers.get('manifest.json');
   const layoutsBuf = rootBuffers.get('layouts.html');
   if (!manifestBuf || !layoutsBuf) {
@@ -365,6 +411,10 @@ export async function importCustomStyleFromZipBuffer(
   const themeOverrides = sanitizeThemeOverridesRecord(
     (parsedManifest as Record<string, unknown>).themeOverrides,
   );
+  const initialDefaultPlaybookId =
+    typeof parsedManifest.defaultPlaybookId === 'string' && parsedManifest.defaultPlaybookId.trim()
+      ? parsedManifest.defaultPlaybookId.trim()
+      : undefined;
 
   const finalManifest: CustomStyleManifest = {
     id: targetStyleId,
@@ -381,6 +431,7 @@ export async function importCustomStyleFromZipBuffer(
     sampleTextTokens,
     keepTextTokens,
     ...(themeOverrides ? { themeOverrides } : {}),
+    ...(initialDefaultPlaybookId ? { defaultPlaybookId: initialDefaultPlaybookId } : {}),
     version: nextVersion,
   };
 
@@ -420,13 +471,25 @@ export async function importCustomStyleFromZipBuffer(
   const sanitizedShellHtml = rawShellHtml ? sanitizeSectionHtml(rawShellHtml).trim() : '';
   const previewJpeg = rootBuffers.get('preview.jpg');
 
-  // Atomic staging write -> swap into target directory
+  // Resolve the companion ID before writing the manifest, including copy-on-conflict.
   await mkdir(cRoot, { recursive: true });
   const stageDir = path.join(cRoot, `.import-tmp-${randomUUID().slice(0, 8)}`);
   const targetDir = path.join(cRoot, targetStyleId);
-  const backupDir = path.join(cRoot, `.import-bak-${randomUUID().slice(0, 8)}`);
+  const staged: StagedDirectory[] = [{ stageDir, targetDir }];
 
   try {
+    if (hasBundledPlaybook) {
+      const input = preparePlaybookImport({
+        manifestJson: playbookBuffers.get('manifest.json')!.toString('utf8'),
+        playbookMd: playbookBuffers.get('playbook.md')!.toString('utf8'),
+        conflictStrategy: strategy === 'overwrite' ? 'overwrite' : 'copy',
+        pairedStyleIdOverride: targetStyleId,
+      });
+      if ('status' in input) throw new Error('模板内嵌体裁包 ID 冲突');
+      const playbook = await stageCustomDeckPlaybook(input);
+      staged.push(playbook);
+      finalManifest.defaultPlaybookId = playbook.id;
+    }
     await mkdir(path.join(stageDir, 'assets'), { recursive: true });
     await writeFile(path.join(stageDir, 'manifest.json'), JSON.stringify(finalManifest, null, 2) + '\n', 'utf8');
     await writeFile(path.join(stageDir, 'style.md'), styleMd ? `${styleMd}\n` : '', 'utf8');
@@ -448,30 +511,20 @@ export async function importCustomStyleFromZipBuffer(
       await writeFile(path.join(stageDir, 'assets', assetName), data);
     }
 
-    const hadTarget = existsSync(targetDir);
-    if (hadTarget) {
-      await rename(targetDir, backupDir);
-    }
-    try {
-      await rename(stageDir, targetDir);
-    } catch (swapErr) {
-      if (hadTarget && existsSync(backupDir)) {
-        await rename(backupDir, targetDir).catch(() => {});
+    const catalog = await commitStagedDirectories(staged, () => {
+      if (hasBundledPlaybook) readInstalledPlaybook(finalManifest.defaultPlaybookId!);
+      invalidateStyleCache(targetStyleId);
+      const installed = getStyleCatalog(targetStyleId);
+      if (!installed || (hasBundledPlaybook && installed.defaultPlaybookId !== finalManifest.defaultPlaybookId)) {
+        throw new Error(`导入模板 ${targetStyleId} 后读取失败`);
       }
-      throw swapErr;
-    }
-    if (existsSync(backupDir)) {
-      await rm(backupDir, { recursive: true, force: true }).catch(() => {});
-    }
+      return installed;
+    });
+    return { status: 'imported', catalog };
   } catch (err) {
-    await rm(stageDir, { recursive: true, force: true }).catch(() => {});
+    invalidateStyleCache(targetStyleId);
+    if (hasBundledPlaybook) invalidatePlaybookCache();
+    await Promise.all(staged.map(({ stageDir }) => rm(stageDir, { recursive: true, force: true }).catch(() => {})));
     throw err;
   }
-
-  invalidateStyleCache(targetStyleId);
-  const catalog = getStyleCatalog(targetStyleId);
-  if (!catalog) {
-    throw new Error(`导入模板 ${targetStyleId} 后读取失败`);
-  }
-  return { status: 'imported', catalog };
 }

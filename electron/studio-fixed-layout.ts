@@ -45,9 +45,16 @@ export function editableFrame(html: string) {
       });
     } else if ('tagName' in node) {
       if (['style', 'script', 'textarea', 'noscript', 'template', 'title', 'xmp', 'plaintext', 'noembed', 'noframes'].includes(node.tagName)) return;
+      const isAiImageSlot =
+        node.tagName === 'image-slot' &&
+        !node.attrs.some((a) => a.name === 'data-source' && a.value.trim().toLowerCase() === 'user');
       for (const attr of node.attrs) {
         if (['alt', 'title', 'aria-label', 'data-prompt', 'placeholder'].includes(attr.name) && attr.value.trim()) {
-          field(attr.name, attr.value, value => { attr.value = value; });
+          const originalValue = attr.value;
+          const preserveIfBlank = isAiImageSlot && attr.name === 'data-prompt';
+          field(attr.name, originalValue, value => {
+            attr.value = preserveIfBlank && !value.trim() ? originalValue : value;
+          });
         }
       }
       for (const child of node.childNodes) visit(child, node);

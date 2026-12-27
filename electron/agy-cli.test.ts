@@ -3005,7 +3005,7 @@ rl.on('line', async (line) => {
       true,
     );
     assert.match(agyPrompt, /pointsMarkdown.*≤120 字/);
-    assert.match(agyPrompt, /单次 `write_outline` 最多写入 5 页/);
+    assert.match(agyPrompt, /单次 `write_outline` 最多写入 8 页/);
     assert.match(agyPrompt, /patch_outline\(op="insert"\)/);
 
     const codexPrompt = buildCliSystemPrompt(

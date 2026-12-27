@@ -22,6 +22,8 @@ import {
 } from 'react';
 import { FileDropHint } from '../shared/FileDropHint';
 import type {
+  DeckPlaybookCatalogItem,
+  DeckPlaybookId,
   LlmProfileView,
   LlmSettingsView,
   StudioActiveStep,
@@ -37,16 +39,14 @@ import {
   InlineAttachmentEditor,
   type InlineAttachmentEditorHandle,
 } from './InlineAttachmentEditor';
-import {
-  filterSlashCommands,
-  SlashCommandMenu,
-  type SlashCommandItem,
-} from './SlashCommandMenu';
+import type { SlashCommandItem } from './SlashCommandMenu';
+import { useDeckSlash } from './useDeckSlash';
 import { StudioModelPicker } from './StudioModelPicker';
 
 const MAX_PASTED_IMAGE_BYTES = 10 * 1024 * 1024;
 
 interface StudioComposerDraft {
+  playbookId?: DeckPlaybookId | null;
   text: string;
   attachments: StudioHubAttachment[];
 }
@@ -62,6 +62,8 @@ export interface StudioComposerHandle {
 export interface StudioComposerProps {
   projectId?: string | null;
   draftScopePrefix?: string;
+  playbooks?: DeckPlaybookCatalogItem[];
+  pinnedPlaybookId?: DeckPlaybookId;
   chatChannel?: StudioChatChannel;
   running: boolean;
   runningInOtherChannel?: StudioChatChannel | null;
@@ -92,7 +94,7 @@ export interface StudioComposerProps {
   onDismissRefTarget(): void;
   onClickRefTarget?(slideIndex: number): void;
   onRequestStop(): void;
-  onSend(text: string, attachments?: StudioHubAttachment[]): Promise<boolean>;
+  onSend(text: string, attachments?: StudioHubAttachment[], playbookId?: DeckPlaybookId | null): Promise<boolean>;
   onInterject(text: string): Promise<boolean>;
   onSlashCommand?(commandId: string, argsText: string): Promise<boolean> | boolean;
   dragCount: number;
@@ -103,6 +105,8 @@ export const StudioComposer = memo(
     {
       projectId = null,
       draftScopePrefix,
+      playbooks,
+      pinnedPlaybookId,
       chatChannel,
       running,
       runningInOtherChannel = null,
@@ -173,8 +177,6 @@ export const StudioComposer = memo(
     const clearDraft = useCallback(() => {
       deleteSession(draftKey);
     }, [draftKey]);
-    const [slashDismissed, setSlashDismissed] = useState(false);
-    const [slashActiveIdx, setSlashActiveIdx] = useState(0);
     const [submitting, setSubmitting] = useState(false);
     const submittingRef = useRef(false);
     const [interjecting, setInterjecting] = useState(false);
@@ -239,19 +241,6 @@ export const StudioComposer = memo(
         },
       ];
     }, [isTemplateProject, isScriptStep]);
-
-    const matchedSlashItems = useMemo(
-      () =>
-        running || slashDismissed || !onSlashCommand || attachments.length > 0
-          ? []
-          : filterSlashCommands(chatInput, slashCommands),
-      [running, slashDismissed, onSlashCommand, attachments.length, chatInput, slashCommands],
-    );
-    const slashMenuOpen = matchedSlashItems.length > 0;
-
-    useEffect(() => {
-      setSlashActiveIdx(0);
-    }, [matchedSlashItems.length, chatInput]);
 
     const focusComposer = useCallback((selectEllipsisIn?: string) => {
       if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
@@ -391,7 +380,6 @@ export const StudioComposer = memo(
         submittingRef.current = true;
         setSubmitting(true);
         clearDraft();
-        setSlashDismissed(false);
         try {
           return await onSlashCommand(commandId, argsText);
         } finally {
@@ -402,19 +390,30 @@ export const StudioComposer = memo(
       [onSlashCommand, clearDraft],
     );
 
-    const handleSelectSlash = useCallback(
-      (item: SlashCommandItem) => {
-        void runSlashAction(item.id, '');
+    const supportsPlaybooks = !isScriptStep && !isTemplateProject;
+    const slash = useDeckSlash({
+      editorRef, text: chatInput, disabled: running || submitting,
+      actions: onSlashCommand && !attachments.length ? slashCommands : undefined,
+      onAction: id => void runSlashAction(id),
+      playbooks: supportsPlaybooks ? playbooks : undefined,
+      selectedId: draft.playbookId === undefined ? pinnedPlaybookId : draft.playbookId,
+      onSelect(id, text) {
+        setDraft(cur => ({
+          ...cur,
+          text,
+          playbookId: id === null ? (pinnedPlaybookId ? null : undefined) : id === pinnedPlaybookId ? undefined : id,
+        }));
       },
-      [runSlashAction],
-    );
+    });
 
-    const handleSubmitSend = useCallback(async () => {
+    const handleSubmitSend = async () => {
       const trimmed = chatInput.trim();
       const currentAttachments = attachments;
       if ((!trimmed && currentAttachments.length === 0) || running || stopPhase === 'landed' || submittingRef.current) {
         return;
       }
+
+      if (slash.selectActive()) return;
 
       // Dispatch explicit slash commands when no attachments are queued
       if (onSlashCommand && currentAttachments.length === 0 && trimmed.startsWith('/')) {
@@ -436,30 +435,35 @@ export const StudioComposer = memo(
 
       submittingRef.current = true;
       setSubmitting(true);
-      const savedDraft = chatInput;
-      const savedAttachments = currentAttachments;
+      const restoreDraft = () => setDraft(cur => ({
+        playbookId: cur.playbookId === undefined ? draft.playbookId : cur.playbookId,
+        text: cur.text || chatInput,
+        attachments: cur.attachments.length ? cur.attachments : currentAttachments,
+      }));
+      const outboundPlaybookId = !supportsPlaybooks
+        ? undefined
+        : draft.playbookId === null
+          ? pinnedPlaybookId
+            ? null
+            : undefined
+          : draft.playbookId === pinnedPlaybookId
+            ? undefined
+            : draft.playbookId;
       clearDraft();
       try {
         const ok = await onSend(
           trimmed,
-          savedAttachments.length > 0 ? savedAttachments : undefined,
+          currentAttachments.length > 0 ? currentAttachments : undefined,
+          outboundPlaybookId,
         );
-        if (!ok) {
-          setDraft((cur) => ({
-            text: cur.text ? cur.text : savedDraft,
-            attachments: cur.attachments.length > 0 ? cur.attachments : savedAttachments,
-          }));
-        }
+        if (!ok) restoreDraft();
       } catch {
-        setDraft((cur) => ({
-          text: cur.text ? cur.text : savedDraft,
-          attachments: cur.attachments.length > 0 ? cur.attachments : savedAttachments,
-        }));
+        restoreDraft();
       } finally {
         submittingRef.current = false;
         setSubmitting(false);
       }
-    }, [chatInput, attachments, running, stopPhase, onSlashCommand, slashCommands, runSlashAction, onSend, clearDraft, setDraft]);
+    };
 
     const handleSubmitInterject = useCallback(async () => {
       const trimmed = chatInput.trim();
@@ -586,15 +590,7 @@ export const StudioComposer = memo(
           } ${isUltrathink ? 'ultrathink-frame' : ''}`}
         >
           <FileDropHint count={dragCount} label="松开添加到对话" />
-          {slashMenuOpen && (
-            <SlashCommandMenu
-              items={matchedSlashItems}
-              activeIndex={Math.min(slashActiveIdx, matchedSlashItems.length - 1)}
-              placement="top"
-              onHover={setSlashActiveIdx}
-              onSelect={handleSelectSlash}
-            />
-          )}
+          {slash.menu}
 
           <div
             className="studio-composer-card__editor-wrap"
@@ -609,36 +605,15 @@ export const StudioComposer = memo(
               attachments={attachments}
               disabled={running ? interjecting : submitting}
               ariaLabel="AI 对话输入框"
-              onChange={(val) => {
-                setChatInput(val);
-                setSlashDismissed(false);
+              prefixToken={running || submitting ? null : slash.prefixToken}
+              onRemovePrefixToken={slash.onRemovePrefixToken}
+              onChange={(val, meta) => {
+                if (!slash.onChange(val, meta)) setChatInput(val);
               }}
               onRemoveAttachments={removeAttachments}
               onPaste={handlePaste}
               onKeyDown={(e) => {
-                if (slashMenuOpen && !e.nativeEvent.isComposing) {
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    setSlashActiveIdx((i) => (i + 1) % matchedSlashItems.length);
-                    return;
-                  }
-                  if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setSlashActiveIdx((i) => (i - 1 + matchedSlashItems.length) % matchedSlashItems.length);
-                    return;
-                  }
-                  if (e.key === 'Enter' || e.key === 'Tab') {
-                    e.preventDefault();
-                    const chosen = matchedSlashItems[Math.min(slashActiveIdx, matchedSlashItems.length - 1)];
-                    if (chosen) handleSelectSlash(chosen);
-                    return;
-                  }
-                  if (e.key === 'Escape') {
-                    e.preventDefault();
-                    setSlashDismissed(true);
-                    return;
-                  }
-                }
+                if (slash.onKeyDown(e)) return;
                 if (e.key === 'Escape') {
                   if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (running) {
@@ -686,7 +661,7 @@ export const StudioComposer = memo(
                             : `输入修改要求，点「${pageScopeLabel}」可切至整套…`
                         : isTemplateProject
                           ? '输入微调意见，或直接粘贴/拖入参考图片与文档…'
-                          : '输入汇报主题、听众与时长，或直接添加图片与参考文件…'
+                          : slash.prefixToken ? '输入汇报主题、听众与时长…' : '输入 / 选择体裁，或描述汇报要求…'
               }
             />
           </div>

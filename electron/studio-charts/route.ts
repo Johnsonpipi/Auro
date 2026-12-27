@@ -15,10 +15,15 @@ export type SlideRoute =
 type Table = { fields: string[]; rows: { values: string[]; line: number; role?: ReturnType<typeof stepRole> }[]; header: number };
 const chart = /柱状图|柱形图|柱图|column chart/i;
 const numberUnit = new RegExp(String.raw`^([+−-]?\d+(?:\.\d+)?)\s*(${unitPattern})?$`);
-const entryPattern = new RegExp(String.raw`^(?:[^：:]+[：:]\s*)?([^：:=\s]{1,16}?)\s*(?:[：:=为]\s*|\s+)([+−-]?\d+(?:\.\d+)?\s*(?:${unitPattern})?|—|-|N\/A|缺失|暂无|待补|)$`, 'i');
-const missing = /^(?:—|–|-|N\/A|缺失|暂无|待补|)$/i;
+const entryPattern = new RegExp(String.raw`^(?:[^：:]+[：:]\s*)?([^：:=\s]{1,16}?)\s*(?:[：:=为]\s*|\s+)([+−-]?\d+(?:\.\d+)?\s*(?:${unitPattern})?|—|-|N\/A|缺失|暂无|待补|【待补(?:充)?[^】]*】|)$`, 'i');
+const missing = /^(?:—|–|-|N\/A|缺失|暂无|待补|【待补(?:充)?[^】]*】|)$/i;
 const clean = (s: string) => s.trim().replace(/^"(.*)"$/, '$1').replaceAll('**', '');
-const units = new RegExp(String.raw`(?:[（(/]\s*(?:单位[：:为]?\s*)?|单位[：:为]?\s*)(${unitPattern})\s*[）)]?$`);
+const knownUnitBase = String.raw`(?:[%％‰]|pct|bps|百分点|亿美元|万美元|美元|亿元|万元|千元|百元|元|人民币|港币|欧元|日元|RMB|USD|EUR|CNY|HKD|[$¥￥€£]|(?:[亿万千])?(?:人次|台|人|户|家|单|件|次|个|条|项|套|辆|张|座|支|片|颗|吨|亩|斤|席|名|款|笔|例|份|股|票|批|轮)|亿|万|倍|分|星|级|点|折|米|升|克|度|公里|公斤|厘米|毫米|平方米|立方米|千瓦时|千瓦|兆瓦|小时|分钟|秒|天|日|周|月|年|(?:[GMKT]B|KB|B)\/s|Gbps|Mbps|Kbps|QPS|TPS|RPM|FPS|TFLOPS|FLOPS|TOPS|PB|TB|GB|MB|KB|GHz|MHz|kHz|Hz|kWh|mWh|MW|kW|mV|mA|ms|μs|µs|ns|min|hrs?|km²|km|cm|mm|μm|µm|nm|㎡|m²|m³|kg|mg|mL|℃|°C|°|dB|px|s)`;
+const knownUnitToken = String.raw`${knownUnitBase}(?:\/(?:人|台|件|次|年|月|日|天|小时|秒|席|家|户|s|h))?`;
+const strictParenUnit = new RegExp(String.raw`[（(]\s*(?:单位[：:为]?\s*(${unitPattern})|(${knownUnitToken})(?:\s*[·•,，;；、\s][^）)]*)?)\s*[）)]`);
+const strictTrailUnit = new RegExp(String.raw`(?:[（(/]\s*(?:单位[：:为]?\s*(${unitPattern})|(${knownUnitToken})(?:\s*[·•,，;；、\s][^）)]*)?)|单位[：:为]?\s*(${unitPattern}))\s*[）)]?$`);
+const annotationHeader = /(?:备注|说明|来源|属性|口径|注释|notes?|remarks?|source|comment)/i;
+const seriesKeyword = /(?<!占|占总|较|人均)(收入|营收|销量|销售额|毛利|利润|投入|费用|成本|订单量|转化率|访问量)/;
 const unitHint = new RegExp(String.raw`单位[：:为]?\s*(${unitPattern})(?=[，。；\s）)]|$)`);
 const growthRequest = /跨柱|增长箭头|增幅箭头|(?:增长|增幅|增速|变化)(?:率)?标注|标(?:注|明|出|示).{0,24}(?:增幅|增长|变化率)|growth arrow/i;
 const quarter = /^(Q[1-4]|第?[一二三四1-4]季度)$/i;
@@ -44,16 +49,39 @@ function tables(lines: string[], allowText: boolean): Table[] {
   return result;
 }
 
-function keyValues(lines: string[], series: string, kind?: Kind): Table[] {
+function inferSeriesLabel(title: string, visual: string, pointsMarkdown: string): string {
+  const stripParens = (s: string) => s.replace(/[（(][^）)]*[）)]/g, '');
+  const fromHeader = (stripParens(title) + '\n' + stripParens(visual)).match(seriesKeyword)?.[1];
+  if (fromHeader) return fromHeader;
+  // Only inspect leading metric labels before a colon, never ratio prose like "占营收24.2%".
+  for (const rawLine of pointsMarkdown.split(/\r?\n/)) {
+    const cleaned = stripParens(clean(rawLine).replace(/^[-*•]\s+/, ''));
+    const colonIdx = cleaned.search(/[：:]/);
+    if (colonIdx <= 0) continue;
+    const hit = cleaned.slice(0, colonIdx).match(seriesKeyword)?.[1];
+    if (hit) return hit;
+  }
+  return '数值';
+}
+
+function keyValues(lines: string[], series: string, kind?: Kind, strictCoverage = false): Table[] {
   const rows: Table['rows'] = [];
+  const matchedLines = new Set<number>();
   for (const [line, text] of lines.entries()) {
     for (const item of text.split(/[，,、；;]/)) {
       const entry = clean(item).replace(/^[-*]\s+/, '').replace(/[。.]$/, '');
       const hit = entry.match(entryPattern);
-      if (hit) rows.push({ values: [hit[1], hit[2]], line });
+      if (hit) {
+        rows.push({ values: [hit[1], hit[2]], line });
+        matchedLines.add(line);
+      }
     }
   }
   if (rows.length < (kind === 'kpi' || kind === 'donut' || kind === 'pie' ? 1 : 2)) return [];
+  if (strictCoverage) {
+    const numericLines = lines.filter(l => /\d/.test(l) && !/^\s*(?:单位|来源|口径|注)[：:]/.test(clean(l))).length;
+    if (numericLines >= 2 && (numericLines - matchedLines.size) / numericLines > 0.4) return [];
+  }
   return [{ fields: [rows.every(r => quarter.test(r.values[0])) ? '季度' : '类别', series], rows, header: rows[0].line }];
 }
 
@@ -82,7 +110,35 @@ function bridgeTable(table: Table): Table {
   return { ...table, fields, rows };
 }
 
+function extractHeaderUnit(header: string): { unit: string; cleanLabel: string } {
+  const m = header.match(strictTrailUnit) || header.match(strictParenUnit);
+  if (!m) return { unit: '', cleanLabel: header.trim() || '数值' };
+  const rawUnit = m[1] || m[2] || m[3] || '';
+  const idx = m.index ?? 0;
+  const cleanLabel = (header.slice(0, idx) + header.slice(idx + m[0].length)).trim() || '数值';
+  return { unit: normalizeUnit(rawUnit), cleanLabel };
+}
+
+function stripTrailingAnnotationColumns(table: Table): Table {
+  let end = table.fields.length;
+  while (end > 2) {
+    const idx = end - 1;
+    const header = table.fields[idx];
+    if (!annotationHeader.test(header) || extractHeaderUnit(header).unit) break;
+    const hasNumericCell = table.rows.some(r => numberUnit.test(normalizeUnit(r.values[idx])));
+    if (hasNumericCell) break;
+    end -= 1;
+  }
+  if (end === table.fields.length) return table;
+  return {
+    ...table,
+    fields: table.fields.slice(0, end),
+    rows: table.rows.map(r => ({ ...r, values: r.values.slice(0, end) })),
+  };
+}
+
 function bind(table: Table, name: string, lines: string[], hint: string, kind?: Kind): Dataset {
+  if (kind !== 'table') table = stripTrailingAnnotationColumns(table);
   if (kind === 'waterfall') table = bridgeTable(table);
   // A list of independent indicators may mix currency, counts and percentages. Each
   // indicator gets its own unit-bearing column instead of sharing a chart axis.
@@ -93,6 +149,7 @@ function bind(table: Table, name: string, lines: string[], hint: string, kind?: 
   }
   const { fields, header } = table;
   const lastLine = table.rows.reduce((end, row) => Math.max(end, row.line + 1), header + 1);
+  const col0Unit = extractHeaderUnit(fields[0]).unit;
   const dataset: Dataset = { id: 't1', source: { name, firstLine: header + 1, lastLine, hash: digest(lines.slice(header, lastLine)) },
     columns: [{ id: 'category', type: 'text', label: fields[0] }],
     rows: table.rows.map(({ values, role }, i) => ({ id: 'r' + (i + 1), ...(role && { role }), cells: { category: { kind: 'text', value: values[0] } } })) };
@@ -101,10 +158,10 @@ function bind(table: Table, name: string, lines: string[], hint: string, kind?: 
   if (new Set(fields).size !== fields.length) throw new Error(name + '有重复列名，请明确字段。');
   for (let j = 1; j < fields.length; j++) {
     const id = j === 1 ? 'value' : 'value' + j;
-    const label = fields[j].replace(units, '').trim() || '数值';
+    const { unit: explicitUnit, cleanLabel: label } = extractHeaderUnit(fields[j]);
     const hits = table.rows.map(r => normalizeUnit(r.values[j]).match(numberUnit));
-    const numeric = hits.some(Boolean) || (units.test(fields[j]) && table.rows.every(r => missing.test(r.values[j])));
-    const unit = normalizeUnit(fields[j].match(units)?.[1] || hint || hits.find(v => v?.[2])?.[2] || '');
+    const numeric = hits.some(Boolean) || (Boolean(explicitUnit) && table.rows.every(r => missing.test(r.values[j])));
+    const unit = normalizeUnit(explicitUnit || hint || hits.find(v => v?.[2])?.[2] || col0Unit || '');
     if (kind !== 'table' && (!unit || !numeric)) throw new Error(label + ' 缺少数值或单位，请在列名或数值中标注。');
     dataset.columns.push(numeric ? { id, type: 'number', label, unit } : { id, type: 'text', label });
     table.rows.forEach(({ values, line }, i) => {
@@ -133,7 +190,7 @@ type Kind = ChartKind | 'table' | 'kpi';
 function intentKind(text: string): Kind | undefined {
   if (/瀑布图|桥接图|waterfall/i.test(text)) return 'waterfall';
   if (/饼图|饼状图|pie chart/i.test(text)) return 'pie';
-  if (/环形(?:占比)?图|圆环图|环图|甜甜圈图|doughnut|donut/i.test(text)) return 'donut';
+  if (/环形.{0,10}图|圆环图|环图|甜甜圈图|doughnut|donut/i.test(text)) return 'donut';
   if (/堆叠|堆积|stacked/i.test(text)) return /百分比|100[%％]|占比|percent/i.test(text) ? 'percentStacked' : 'stacked';
   if (/折线|line chart/i.test(text)) return 'line';
   if (/排名|排行|条形图|横向条|bar chart|top\s*\d/i.test(text)) return 'ranking';
@@ -202,7 +259,7 @@ function planBusiness(dataset: Dataset, kind: Kind, intent: string, title: strin
 
 // Check units and values only between sources for the same fields and categories.
 function tableScope(table: Table) {
-  return JSON.stringify([table.fields.map(f => f.replace(units, '').trim()), table.rows.map(r => r.values[0]).sort()]);
+  return JSON.stringify([table.fields.map(f => extractHeaderUnit(f).cleanLabel), table.rows.map(r => r.values[0]).sort()]);
 }
 
 function signature(d: Dataset) {
@@ -216,7 +273,7 @@ export function planSlideRoute(project: StudioProject, spec: StudioOutlineSlide,
   if (project.kind === 'template' || !outline ||
       !isAutoLayout(spec.layoutId) || /<image-slot\b|<video\b|<img\b/i.test(previous?.sectionHtml ?? '')) return;
   const visual = spec.visualBrief;
-  if (/文字卡片|纯文字|截图|录屏|视频|原图|照片|插图|图片槽|配图位|(?:不要|不用|无需).*(?:柱|瀑布图|环形图|环图|饼图|折线图|条形图)/.test(visual)) return;
+  if (/文字卡片|纯文字|截图|录屏|视频|原图|照片|插图|图片槽|配图位|(?:不要|不用|无需).*(?:柱|瀑布图|环形.{0,10}图|环图|饼图|折线图|条形图)/.test(visual)) return;
   const revision = (previous?.composition?.revision ?? 0) + 1;
   if (/架构图|流程图|泳道图|时间线|时间轴|四象限|architecture|swimlane|timeline|quadrant/i.test(visual || spec.title)) return;
   const preferred = intentKind(visual);
@@ -224,14 +281,14 @@ export function planSlideRoute(project: StudioProject, spec: StudioOutlineSlide,
     (outline.slides.length === 1 ? intentKind(prompt) : undefined);
   if (!requested && !spec.pointsMarkdown) return;
   const intent = [spec.title, visual, spec.pointsMarkdown].join('\n');
-  const series = intent.match(/收入|营收|销量|销售额|利润|成本|订单量|转化率|访问量/)?.[0] ?? '数值';
+  const series = inferSeriesLabel(spec.title, visual, spec.pointsMarkdown);
   const local = spec.pointsMarkdown.split(/\r?\n/);
   const candidates = tables(local, requested === 'table');
-  if (!candidates.length) candidates.push(...keyValues(local, series, requested));
+  if (!candidates.length) candidates.push(...keyValues(local, series, requested, true));
   if (!requested && !candidates.length) return;
   if (!getStyleDocs(outline.styleId).shellHtml.includes('CONTENT_AREA')) return;
 
-  const hint = spec.title.match(units)?.[1] ?? intent.match(unitHint)?.[1] ?? '';
+  const hint = extractHeaderUnit(spec.title).unit || intent.match(unitHint)?.[1] || '';
   const found: Dataset[] = [];
   const tabular = requested === 'table' || requested === 'kpi';
   try {
@@ -251,7 +308,7 @@ export function planSlideRoute(project: StudioProject, spec: StudioOutlineSlide,
         for (const item of options) {
           const order = localScopes.get(tableScope(item));
           if (localScopes.size && !order) continue;
-          if (!named && !item.fields.slice(1).some(f => intent.includes(f.replace(units, '').trim()))) continue;
+          if (!named && !item.fields.slice(1).some(f => intent.includes(extractHeaderUnit(f).cleanLabel))) continue;
           // Keep the approved row order (and stable row IDs) even if the source is sorted differently.
           if (order) item.rows.sort((a, b) => order.get(a.values[0])! - order.get(b.values[0])!);
           found.push(bind(item, name, lines, hint, requested));

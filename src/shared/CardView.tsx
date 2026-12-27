@@ -1,6 +1,13 @@
 import { Fragment, memo, useMemo } from 'react';
 import { normalizeScriptText, splitScriptBeats } from '../../electron/pace';
-import type { CardMode, ScriptLayout, SlideCards } from '../../electron/types';
+import { getPlaybookGuidanceLabels } from '../../electron/studio-playbooks/policies';
+import type {
+  CardMode,
+  DeckDeliveryMode,
+  DeckPlaybookId,
+  ScriptLayout,
+  SlideCards,
+} from '../../electron/types';
 import { RiCheckLine, RiCornerDownRightLine, RiEditLine } from './icons';
 import './cards.css';
 
@@ -24,6 +31,8 @@ export type EditTarget =
 interface CardViewProps {
   cards: SlideCards;
   mode: CardMode;
+  playbookId?: DeckPlaybookId;
+  deliveryMode?: DeckDeliveryMode;
   theme?: 'dark' | 'light';
   covered?: number[];
   layout?: ScriptLayout;
@@ -37,6 +46,8 @@ interface CardViewProps {
 export const CardView = memo(function CardView({
   cards,
   mode,
+  playbookId,
+  deliveryMode,
   theme = 'dark',
   covered,
   layout = 'beats',
@@ -49,7 +60,14 @@ export const CardView = memo(function CardView({
       {mode === 'verbatim' ? (
         <Script text={cards.verbatim.script} layout={layout} focusBeat={focusBeat} zeroPad={theme === 'dark'} onSelectBeat={onSelectBeat} onRequestEdit={onRequestEdit} />
       ) : (
-        <Guidance card={cards.guidance} covered={covered} zeroPad={theme === 'dark'} onRequestEdit={onRequestEdit} />
+        <Guidance
+          card={cards.guidance}
+          playbookId={playbookId}
+          deliveryMode={deliveryMode}
+          covered={covered}
+          zeroPad={theme === 'dark'}
+          onRequestEdit={onRequestEdit}
+        />
       )}
     </div>
   );
@@ -62,22 +80,27 @@ function formatStepIndex(i: number, zeroPad: boolean): string {
 
 function Guidance({
   card,
+  playbookId,
+  deliveryMode,
   covered = [],
   zeroPad = false,
   onRequestEdit,
 }: {
   card: SlideCards['guidance'];
+  playbookId?: DeckPlaybookId;
+  deliveryMode?: DeckDeliveryMode;
   covered?: number[];
   zeroPad?: boolean;
   onRequestEdit?: (target: EditTarget) => void;
 }) {
+  const labels = getPlaybookGuidanceLabels(playbookId, deliveryMode);
   const hasSub = card.keyFacts.length > 0 || Boolean(card.transition);
   return (
     <>
       <div
         className="card__headline"
         onDoubleClick={onRequestEdit ? () => onRequestEdit({ kind: 'headline' }) : undefined}
-        title={onRequestEdit ? '双击修改核心定调' : undefined}
+        title={onRequestEdit ? `双击修改${labels.headlineLabel}` : undefined}
       >
         {card.headline}
       </div>
@@ -90,7 +113,7 @@ function Guidance({
                 key={i}
                 className={done ? 'is-done' : undefined}
                 onDoubleClick={onRequestEdit ? () => onRequestEdit({ kind: 'flow', index: i }) : undefined}
-                title={onRequestEdit ? '双击修改这一要点' : undefined}
+                title={onRequestEdit ? `双击修改${labels.flowLabel}` : undefined}
               >
                 <i>{done && !zeroPad ? <RiCheckLine size="1em" /> : formatStepIndex(i, zeroPad)}</i>
                 {step}
@@ -103,12 +126,15 @@ function Guidance({
         <div className="card__sub">
           {card.keyFacts.length > 0 && (
             <div className="card__facts">
+              {labels.keyFactsHudBadge && (
+                <em className="card__facts-tag">{labels.keyFactsHudBadge}</em>
+              )}
               {card.keyFacts.map((fact, i) => (
                 <span
                   key={i}
                   className={/\d/.test(fact) ? 'has-num' : undefined}
                   onDoubleClick={onRequestEdit ? () => onRequestEdit({ kind: 'facts', index: i }) : undefined}
-                  title={onRequestEdit ? '双击修改关键数字与名称' : undefined}
+                  title={onRequestEdit ? `双击修改${labels.keyFactsLabel}` : undefined}
                 >
                   {fact}
                 </span>
@@ -119,7 +145,7 @@ function Guidance({
             <div
               className="card__transition"
               onDoubleClick={onRequestEdit ? () => onRequestEdit({ kind: 'transition' }) : undefined}
-              title={onRequestEdit ? '双击修改过渡语' : undefined}
+              title={onRequestEdit ? `双击修改${labels.transitionLabel}` : undefined}
             >
               <RiCornerDownRightLine size="1em" />
               <span>{card.transition}</span>

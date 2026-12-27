@@ -1,0 +1,17 @@
+{
+  "id": "user-manual",
+  "version": 1,
+  "name": "操作手册与实操培训",
+  "summary": "面向软件上手指南、SOP 与培训带教。按操作步骤智能裁切截图、局部放大小控件、自动编号标注，配合菜单路径、快捷键与常见报错排查。",
+  "defaultDeliveryMode": "training",
+  "defaultChromeMode": "compact",
+  "defaultProjectTitleFallback": "系统操作与上手手册",
+  "defaultChapterFallback": "操作步骤",
+  "recommendedArchetypes": ["prereq-checklist", "ui-walkthrough", "troubleshoot-faq", "comparison"],
+  "copyPolicy": {
+    "requireConclusion": false,
+    "allowActionStepList": true,
+    "allowBreadcrumbArrows": true,
+    "titleMaxChars": 20
+  }
+}

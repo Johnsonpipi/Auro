@@ -1,0 +1,17 @@
+{
+  "id": "business-plan",
+  "version": 1,
+  "name": "商业计划书与融资路演",
+  "summary": "面向创业融资路演、新业务立项 BP 与投资人沟通：遵循经典创投叙事弧线，直给市场真痛点与 Why Now、产品破局、自下而上市场测算（TAM/SAM/SOM）、商业模式与单位经济模型、竞争壁垒、核心团队与融资规划。",
+  "defaultDeliveryMode": "live-talk",
+  "defaultChromeMode": "no-conclusion",
+  "defaultProjectTitleFallback": "商业计划书",
+  "defaultChapterFallback": "核心逻辑",
+  "recommendedArchetypes": ["data-chart", "comparison", "hero-feature", "argument", "scenario-flow"],
+  "copyPolicy": {
+    "requireConclusion": false,
+    "allowActionStepList": false,
+    "allowBreadcrumbArrows": false,
+    "titleMaxChars": 16
+  }
+}

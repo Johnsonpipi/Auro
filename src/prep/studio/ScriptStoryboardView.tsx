@@ -26,6 +26,7 @@ import { App as AntApp, Button, Input, InputNumber, Modal, Popover, Tooltip } fr
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FocusEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { clock, normalizeScriptText, scriptLength } from '../../../electron/pace';
+import { getPlaybookGuidanceLabels } from '../../../electron/studio-playbooks/policies';
 import { copyTextToClipboard } from '../../shared/clipboard';
 import { FlowClock, FlowNumber } from '../shared/FlowNumber';
 import {
@@ -417,6 +418,8 @@ export interface StoryboardSlideExtra {
 export interface ScriptStoryboardViewProps {
   projectId: string;
   projectTitle: string;
+  playbookId?: import('../../../electron/types').DeckPlaybookId;
+  deliveryMode?: import('../../../electron/types').DeckDeliveryMode;
   deckVersion: number;
   slides: StudioSlide[];
   activeIndex: number;
@@ -474,6 +477,8 @@ export const ScriptStoryboardView = memo(
     {
       projectId,
       projectTitle,
+      playbookId,
+      deliveryMode,
       deckVersion,
       slides,
       activeIndex,
@@ -518,6 +523,10 @@ export const ScriptStoryboardView = memo(
   ) {
   const { message } = AntApp.useApp();
   const isExternalDeck = sourceKind === 'deck';
+  const guidanceLabels = useMemo(
+    () => getPlaybookGuidanceLabels(playbookId, deliveryMode),
+    [playbookId, deliveryMode],
+  );
 
   const [viewMode, setViewMode] = usePersistedState<StoryboardViewMode>(
     PERSIST_KEYS.studioStoryboardViewMode,
@@ -1800,7 +1809,7 @@ export const ScriptStoryboardView = memo(
                       onKeyDown={onGuidanceKeyDown}
                     >
                       <label className="studio-sb-field">
-                        <span>核心定调</span>
+                        <span>{guidanceLabels.headlineLabel}</span>
                         <Input
                           size="small"
                           autoFocus={guidanceFocusField === 'headline'}
@@ -1808,11 +1817,11 @@ export const ScriptStoryboardView = memo(
                           onChange={(e) =>
                             setGuidanceDraft({ ...guidanceDraft, headline: e.target.value })
                           }
-                          placeholder="一句话点破本页核心判断"
+                          placeholder={guidanceLabels.headlinePlaceholder}
                         />
                       </label>
                       <label className="studio-sb-field">
-                        <span>讲解顺序（每行一条）</span>
+                        <span>{guidanceLabels.flowEditLabel}</span>
                         <Input.TextArea
                           autoSize={{ minRows: 2, maxRows: 8 }}
                           autoFocus={guidanceFocusField === 'flow'}
@@ -1826,7 +1835,7 @@ export const ScriptStoryboardView = memo(
                         />
                       </label>
                       <label className="studio-sb-field">
-                        <span>关键数字 / 口径备忘（每行一条）</span>
+                        <span>{guidanceLabels.keyFactsEditLabel}</span>
                         <Input.TextArea
                           autoSize={{ minRows: 2, maxRows: 6 }}
                           autoFocus={guidanceFocusField === 'keyFacts'}
@@ -1840,7 +1849,7 @@ export const ScriptStoryboardView = memo(
                         />
                       </label>
                       <label className="studio-sb-field">
-                        <span>翻页过渡语</span>
+                        <span>{guidanceLabels.transitionLabel}</span>
                         <Input
                           size="small"
                           autoFocus={guidanceFocusField === 'transition'}
@@ -1848,7 +1857,7 @@ export const ScriptStoryboardView = memo(
                           onChange={(e) =>
                             setGuidanceDraft({ ...guidanceDraft, transition: e.target.value })
                           }
-                          placeholder="自然引出下一页的一句过渡语"
+                          placeholder={guidanceLabels.transitionPlaceholder}
                         />
                       </label>
                     </div>
@@ -1914,7 +1923,7 @@ export const ScriptStoryboardView = memo(
                       className="studio-sb-guidance__headline"
                       role="button"
                       tabIndex={running ? -1 : 0}
-                      aria-label="编辑本页核心定调"
+                      aria-label={`编辑本页${guidanceLabels.headlineLabel}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (!running) startEditGuidance(slide, idx, 'headline');
@@ -1928,7 +1937,7 @@ export const ScriptStoryboardView = memo(
                         }
                       }}
                     >
-                      <span className="studio-sb-guidance__label">核心定调</span>
+                      <span className="studio-sb-guidance__label">{guidanceLabels.headlineLabel}</span>
                       <strong>{g.headline || slide.conclusion || slide.title}</strong>
                     </div>
                     <div className="studio-sb-guidance__grid">
@@ -1936,7 +1945,7 @@ export const ScriptStoryboardView = memo(
                         className="studio-sb-guidance__box"
                         role="button"
                         tabIndex={running ? -1 : 0}
-                        aria-label="编辑本页讲解顺序"
+                        aria-label={`编辑本页${guidanceLabels.flowLabel}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           if (!running) startEditGuidance(slide, idx, 'flow');
@@ -1950,7 +1959,7 @@ export const ScriptStoryboardView = memo(
                           }
                         }}
                       >
-                        <span className="studio-sb-guidance__label">讲解顺序</span>
+                        <span className="studio-sb-guidance__label">{guidanceLabels.flowLabel}</span>
                         {g.flow.length > 0 ? (
                           <ol>
                             {g.flow.map((f, i) => (
@@ -1965,7 +1974,7 @@ export const ScriptStoryboardView = memo(
                         className="studio-sb-guidance__box"
                         role="button"
                         tabIndex={running ? -1 : 0}
-                        aria-label="编辑本页关键数字与口径"
+                        aria-label={`编辑本页${guidanceLabels.keyFactsLabel}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           if (!running) startEditGuidance(slide, idx, 'keyFacts');
@@ -1979,7 +1988,7 @@ export const ScriptStoryboardView = memo(
                           }
                         }}
                       >
-                        <span className="studio-sb-guidance__label">关键数字 / 口径</span>
+                        <span className="studio-sb-guidance__label">{guidanceLabels.keyFactsLabel}</span>
                         {g.keyFacts.length > 0 ? (
                           <div className="studio-sb-facts">
                             {g.keyFacts.map((k, i) => (
@@ -1989,7 +1998,7 @@ export const ScriptStoryboardView = memo(
                             ))}
                           </div>
                         ) : (
-                          <span className="studio-sb-muted">（无特定数字备忘）</span>
+                          <span className="studio-sb-muted">{guidanceLabels.keyFactsEmpty}</span>
                         )}
                       </div>
                     </div>
@@ -1998,7 +2007,7 @@ export const ScriptStoryboardView = memo(
                         className="studio-sb-guidance__box"
                         role="button"
                         tabIndex={running ? -1 : 0}
-                        aria-label="编辑本页翻页过渡语"
+                        aria-label={`编辑本页${guidanceLabels.transitionLabel}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           if (!running) startEditGuidance(slide, idx, 'transition');
@@ -2012,7 +2021,7 @@ export const ScriptStoryboardView = memo(
                           }
                         }}
                       >
-                        <span className="studio-sb-guidance__label">翻页过渡语</span>
+                        <span className="studio-sb-guidance__label">{guidanceLabels.transitionLabel}</span>
                         <span>{g.transition}</span>
                       </div>
                     )}

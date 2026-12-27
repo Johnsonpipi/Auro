@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Deck Playbook engine with 8 built-in playbooks (`solution-pitch`, `product-showcase`, `user-manual`, `business-plan`, `work-review`, `industry-research`, `keynote-speech`, `tech-review`), custom playbook extraction from reference documents, `live-talk` / `training` / `handout` delivery modes, and `/` slash commands to pin or switch playbooks across Studio Hub, Composer and PPTX import.
+- Editable showcase primitives (`window-frame`, `ui-callout`, `step-rail`, `bento-showcase`) with manual screenshot `autoFocus` framing, magnified detail callouts, uploaded screenshot and video keyframe inspection, Point-and-Edit preservation, and native grouped PowerPoint export with `<a:srcRect>` cropped images.
+- Archive import and export for custom style template packages and custom playbooks, plus Electron showcase PPTX export regression coverage (`npm run test:showcase`).
+
+### Changed
+
+- Reused persistent `withAgyJsonSession` sessions across contiguous 2–3 slide micro-batches during Antigravity CLI deck builds, raised the initial outline chunk size to 8 slides, gated media-inspection tools on uploaded assets and adapted post-deck delivery cards for `handout` exports with live `X / Y` serial image-generation progress.
+- Enforced per-playbook title length budgets (`titleMaxChars`) in outline copy checks and broadened `studio-charts` parsing to cover donut aliases, trailing annotation columns and unordered categorical series summaries without cross-category deltas.
+
+### Fixed
+
+- Restored the post-deck image-completion delivery card across partial-failure slide recoveries (`promoteDeckReadyIfCompleted`), preserved fixed-frame cover and closing AI image slots when inner slides use screenshots, kept Step 3 script completion strict until every slide has a script and stopped `write_slide` recovery prompts from drafting unnecessary full scripts.
+- Degraded missing chart data gracefully to HTML slides during multi-slide builds, fixed `studio-charts` prose ratio misreads and parenthetical qualifier unit parsing, caught rotated and absolutely positioned text overlaps in `deck_checks.js`, and fixed split-span `page-total` numbering, low-contrast template footers, stale empty-slot warnings and unreferenced `tpl-*` scaffold cleanup.
+- Hardened Studio agent tool calls against JSON-stringified arguments, double-escaped markdown newlines, empty `patch_outline` calls and missing `projectName` fields, and prevented `editableFrame` from wiping AI `<image-slot>` `data-prompt` values.
+
 ## [0.1.5](https://github.com/Johnsonpipi/Auro/releases/tag/v0.1.5) · 2026-12-26
 
 ### Added

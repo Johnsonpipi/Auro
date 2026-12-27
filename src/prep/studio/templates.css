@@ -2267,11 +2267,11 @@ body:has(.app--win:not(.app--fullscreen)) .tpl-modal {
 
 .studio-slash-menu {
   box-sizing: border-box;
-  width: max-content;
-  min-width: min(232px, calc(100% - 16px));
-  max-width: min(320px, calc(100% - 16px));
   overflow-y: auto;
   overscroll-behavior: contain;
+  scroll-padding-block: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--app-scrollbar-thumb, rgba(15, 23, 42, 0.16)) transparent;
   z-index: 40;
   background: var(--popover, var(--card, #ffffff));
   border: 1px solid var(--contrast-border, rgba(15, 23, 42, 0.1));
@@ -2313,7 +2313,17 @@ body:has(.app--win:not(.app--fullscreen)) .tpl-modal {
   color: var(--sel-icon);
 }
 
+.studio-slash-item__icon {
+  display: inline-flex;
+  flex: 0 0 16px;
+  color: var(--context-chip-doc-slides, #c65a21);
+}
+
 .studio-slash-item__cmd {
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
   font-size: 12px;
   font-weight: 600;
@@ -2359,6 +2369,17 @@ body:has(.app--win:not(.app--fullscreen)) .tpl-modal {
   user-select: none;
   cursor: pointer;
   transition: background 0.12s ease;
+  max-width: min(240px, 90%);
+}
+
+.studio-slash-token > svg {
+  flex: none;
+}
+
+.studio-slash-token > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .studio-slash-token:hover {
@@ -2429,6 +2450,41 @@ body:has(.app--win:not(.app--fullscreen)) .tpl-modal {
 
 .studio-composer-context {
   flex-shrink: 0;
+}
+
+/* ── Delivery Card Multi-Action Row (AI / User Pending Image Prompt Card) ── */
+
+.studio-delivery-card__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.studio-delivery-card__actions .studio-delivery-cta.is-accent {
+  width: auto;
+  flex: 1 1 132px;
+  min-width: 0;
+}
+
+.studio-delivery-cta.is-secondary {
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--contrast-muted-foreground, #71717a);
+}
+
+.studio-delivery-cta.is-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--contrast-foreground, #18181b) 6%, transparent);
+  color: var(--contrast-foreground, #18181b);
+}
+
+.studio-delivery-cta.is-secondary:focus-visible {
+  outline: 2px solid var(--ring, #1a56c2);
+  outline-offset: 2px;
 }
 
 .studio-hub-model-menu {

@@ -327,8 +327,10 @@ function Prep() {
   const [activeStudioId, setActiveStudioId] = useState<string | null>(null);
   const [studioProjects, setStudioProjects] = useState<StudioProjectSummary[]>([]);
   const [studioCatalogs, setStudioCatalogs] = useState<StyleCatalog[]>([]);
+  const [studioPlaybooks, setStudioPlaybooks] = useState<import('../../electron/types').DeckPlaybookCatalogItem[]>([]);
   const studioProjectsSigRef = useRef('');
   const studioCatalogsSigRef = useRef('');
+  const studioPlaybooksSigRef = useRef('');
   const [studioHubTrigger, setStudioHubTrigger] = useState(0);
   const [studioOpenInWorkbench, setStudioOpenInWorkbench] = useState(false);
   const [studioWorkbenchTrigger, setStudioWorkbenchTrigger] = useState(0);
@@ -378,22 +380,38 @@ function Prep() {
       .catch(() => {});
   }, []);
 
-  const syncStudioMeta = useCallback((projects: StudioProjectSummary[], catalogs: StyleCatalog[]) => {
-    const sig = projects
-      .map((p) => `${p.id}|${p.kind ?? 'deck'}|${p.title}|${p.phase}|${p.slideCount}|${p.wikiId ?? ''}|${p.linkedDeckId ?? ''}|${p.templatePublished ? '1' : '0'}|${p.updatedAt}`)
-      .join('\n');
-    if (sig !== studioProjectsSigRef.current) {
-      studioProjectsSigRef.current = sig;
-      setStudioProjects(projects);
-    }
-    const catSig = catalogs
-      .map((c) => `${c.id}|${c.name}|${c.source}|${c.accentColor}|${c.layouts.length}|${c.updatedAt ?? ''}`)
-      .join('\n');
-    if (catSig !== studioCatalogsSigRef.current) {
-      studioCatalogsSigRef.current = catSig;
-      setStudioCatalogs(catalogs);
-    }
-  }, []);
+  const syncStudioMeta = useCallback(
+    (
+      projects: StudioProjectSummary[],
+      catalogs: StyleCatalog[],
+      playbooks?: import('../../electron/types').DeckPlaybookCatalogItem[],
+    ) => {
+      const sig = projects
+        .map((p) => `${p.id}|${p.kind ?? 'deck'}|${p.title}|${p.phase}|${p.slideCount}|${p.wikiId ?? ''}|${p.linkedDeckId ?? ''}|${p.templatePublished ? '1' : '0'}|${p.updatedAt}`)
+        .join('\n');
+      if (sig !== studioProjectsSigRef.current) {
+        studioProjectsSigRef.current = sig;
+        setStudioProjects(projects);
+      }
+      const catSig = catalogs
+        .map((c) => `${c.id}|${c.name}|${c.source}|${c.accentColor}|${c.layouts.length}|${c.defaultPlaybookId ?? ''}|${c.updatedAt ?? ''}`)
+        .join('\n');
+      if (catSig !== studioCatalogsSigRef.current) {
+        studioCatalogsSigRef.current = catSig;
+        setStudioCatalogs(catalogs);
+      }
+      if (playbooks) {
+        const pbSig = playbooks
+          .map((pb) => `${pb.id}|${pb.name}|${pb.source}|${pb.version}|${pb.updatedAt ?? ''}`)
+          .join('\n');
+        if (pbSig !== studioPlaybooksSigRef.current) {
+          studioPlaybooksSigRef.current = pbSig;
+          setStudioPlaybooks(playbooks);
+        }
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -427,7 +445,7 @@ function Prep() {
       gotStudio = true;
       setStudioRunning(st.running);
       setActiveStudioId(st.project?.id ?? null);
-      syncStudioMeta(st.projects, st.catalogs);
+      syncStudioMeta(st.projects, st.catalogs, st.playbooks);
     });
     const offWiki = api.onWikiState((next) => {
       gotWiki = true;
@@ -481,7 +499,7 @@ function Prep() {
         if (cancelled || gotStudio) return;
         setStudioRunning(st.running);
         setActiveStudioId(st.project?.id ?? null);
-        syncStudioMeta(st.projects, st.catalogs);
+        syncStudioMeta(st.projects, st.catalogs, st.playbooks);
       })
       .catch(() => {});
     api
@@ -1451,6 +1469,7 @@ function Prep() {
       >
         <TemplatesPage
           catalogs={studioCatalogs}
+          playbooks={studioPlaybooks}
           projects={studioProjects}
           hasKey={studioHasKey}
           studioAgent={settings?.studioAgent}

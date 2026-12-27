@@ -21,6 +21,7 @@
     "test:business": "node scripts/run-studio-charts.cjs business",
     "test:finance": "node scripts/run-studio-charts.cjs finance",
     "test:chart-edit": "node scripts/run-studio-charts.cjs edit",
+    "test:showcase": "node scripts/run-studio-charts.cjs showcase",
     "dev:charts": "npm run build && electron --use-mock-keychain scripts/dev-studio-charts.cjs"
   },
   "dependencies": {

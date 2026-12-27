@@ -1,0 +1,17 @@
+{
+  "id": "industry-research",
+  "version": 1,
+  "name": "行业研究与调研报告",
+  "summary": "面向行业研究、市场调研、竞品深度分析与咨询专题报告：默认独立阅读体（handout），Action Title 结论先行搭配 MECE 证据链、数据来源口径与战略建议。",
+  "defaultDeliveryMode": "handout",
+  "defaultChromeMode": "standard",
+  "defaultProjectTitleFallback": "行业研究与专题调研报告",
+  "defaultChapterFallback": "核心发现",
+  "recommendedArchetypes": ["data-chart", "comparison", "argument", "architecture"],
+  "copyPolicy": {
+    "requireConclusion": true,
+    "allowActionStepList": false,
+    "allowBreadcrumbArrows": false,
+    "titleMaxChars": 18
+  }
+}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -17,18 +17,39 @@ import {
 import { loadDeck } from './deck-store';
 import { readPptxForStudio } from './pptx-text';
 import { activeSpeakingStyleName, speakerStylePrompt } from './script-style';
-import { buildTurnModeDirective } from './studio-agent';
+import {
+  buildCliSystemPrompt,
+  buildTurnModeDirective,
+  chunkMicroBatchRun,
+  coerceJsonArg,
+  getActiveStudioAgentTools,
+  normalizeEscapedMarkdownNewlines,
+  runStudioAgent,
+  type StudioAgentHost,
+} from './studio-agent';
 import {
   buildDeckScriptsPromptParts,
   buildSlideCardsRewritePromptParts,
+  canUseFixedFrameForSlide,
   chunkScriptSlideTargets,
   DEFAULT_DECK_SCRIPTS_MAX_SINGLE_SHOT,
   detectScriptQualityIssues,
   generateStudioDeckScripts,
+  generateStudioSlide,
+  isKeynoteMinimalChapter,
+  runStudioSlidesMicroBatchSession,
   SLIDE_HTML_SCHEMA,
+  slideTargetsUploadedImage,
 } from './studio-ai';
+import { editableFrame } from './studio-fixed-layout';
 import { writeDeckPptxFile } from './studio-pptx-export';
-import { carryStudioTiming, prepSlideFinder, StudioService } from './studio-service';
+import {
+  carryStudioTiming,
+  gcUnreferencedProjectAssets,
+  prepSlideFinder,
+  pruneResolvedSlotWarnings,
+  StudioService,
+} from './studio-service';
 import { StudioSlideJobs } from './studio-slide-jobs';
 import {
   loadStudioProject,
@@ -38,7 +59,7 @@ import {
   studioProjectDir,
   writeDeckHtmlFromProject,
 } from './studio-store';
-import type { Deck, DeckSlide, SlideCards, StudioProject, StudioSlide } from './types';
+import type { Deck, DeckCheckReport, DeckSlide, SlideCards, StudioOutlineSlide, StudioProject, StudioSlide, StudioUploadedImage } from './types';
 
 let tmpRoot = '';
 
@@ -647,12 +668,17 @@ test('Step 1C: readPptxForStudio & importPptxForRedesign extract slides, notes, 
   const svc = new StudioService();
   const res = await svc.importPptxForRedesign(pptxPath, {
     styleId: 'teal-paper',
+    playbookId: 'user-manual',
     autoRunAgent: false,
   });
   assert.ok(res?.projectId);
   const project = svc.project!;
   assert.equal(project.phase, 'outline');
   assert.equal(project.outline?.styleId, 'teal-paper');
+  const savedOutline = (await loadStudioProject(project.id))?.outline;
+  assert.equal(savedOutline?.playbookId, 'user-manual');
+  assert.equal(savedOutline?.playbookPinned, true);
+  assert.equal(savedOutline?.deliveryMode, 'training');
   assert.equal(project.outline?.slides.length, 2);
   assert.equal(project.outline?.slides[0].layoutId, 'cover');
   assert.equal(project.outline?.slides[1].layoutId, 'closing');
@@ -663,6 +689,146 @@ test('Step 1C: readPptxForStudio & importPptxForRedesign extract slides, notes, 
   assert.equal(project.uploadedImages?.length, 1);
   const savedImgPath = path.join(studioAssetsDir(project.id), path.basename(project.uploadedImages![0].assetRelPath));
   assert.equal(existsSync(savedImgPath), true);
+
+  // Omitted playbookId keeps playbookPinned unset; invalid playbookId is rejected before creating a project
+  const defaultRes = await svc.importPptxForRedesign(pptxPath, {
+    styleId: 'teal-paper',
+    autoRunAgent: false,
+  });
+  assert.ok(defaultRes?.projectId);
+  const defaultSaved = await loadStudioProject(defaultRes!.projectId);
+  assert.equal(defaultSaved?.outline?.playbookPinned, undefined);
+  assert.equal(defaultSaved?.outline?.playbookId, undefined);
+
+  assert.throws(() => svc.validatePlaybookSelection('missing-custom-pb'), /重新选择/);
+  await assert.rejects(
+    svc.importPptxForRedesign(pptxPath, { playbookId: 'missing-custom-pb', autoRunAgent: false }),
+    /重新选择/,
+  );
+});
+
+test('removeUploadedImage and saveOutline prune stale slide.screenshot bindings while keeping valid ones', async () => {
+  const svc = new StudioService();
+  await svc.createProject('截图绑定清理测试', 'cobalt-white');
+  const project = svc.project!;
+  const imgA = 'assets/user-a.png';
+  const imgB = 'assets/user-b.png';
+  const imgLogo = 'assets/user-logo.png';
+  project.uploadedImages = [
+    { id: 'img-a', name: 'A.png', assetRelPath: imgA, width: 1280, height: 720 },
+    { id: 'img-b', name: 'B.png', assetRelPath: imgB, width: 1280, height: 720 },
+    { id: 'img-logo', name: 'logo.png', assetRelPath: imgLogo, isLogo: true, width: 200, height: 200 },
+  ];
+  project.outline = {
+    projectName: '截图绑定清理测试',
+    playbookId: 'user-manual',
+    playbookPinned: true,
+    deliveryMode: 'training',
+    audience: '',
+    positioning: '',
+    coreBase: '',
+    boundaries: [],
+    styleId: 'cobalt-white',
+    brandName: 'Auro',
+    talkSec: 300,
+    qaSec: 0,
+    slides: [
+      {
+        id: 's-1',
+        chapter: '配置',
+        title: '第一步',
+        layoutId: 'auto',
+        archetype: 'ui-walkthrough',
+        conclusion: '',
+        pointsMarkdown: '1. 点击【确定】',
+        visualBrief: `主图 ${imgA}`,
+        screenshot: { asset: imgA, regions: [{ label: '确定', box: [0.2, 0.3, 0.1, 0.05] }] },
+        speakerIntent: '',
+        budgetSec: 60,
+      },
+      {
+        id: 's-2',
+        chapter: '配置',
+        title: '第二步',
+        layoutId: 'auto',
+        archetype: 'ui-walkthrough',
+        conclusion: '',
+        pointsMarkdown: '1. 点击【保存】',
+        visualBrief: `主图 ${imgB}`,
+        screenshot: { asset: imgB, regions: [{ label: '保存', box: [0.6, 0.7, 0.1, 0.05] }] },
+        speakerIntent: '',
+        budgetSec: 60,
+      },
+    ],
+  };
+
+  // 1. Removing img-a clears slide 1's screenshot while preserving slide 2's screenshot
+  await svc.removeUploadedImage('img-a');
+  assert.equal(project.outline.slides[0].screenshot, undefined);
+  assert.deepEqual(project.outline.slides[1].screenshot, {
+    asset: imgB,
+    regions: [{ label: '保存', box: [0.6, 0.7, 0.1, 0.05] }],
+  });
+
+  // 2. saveOutline preserves valid screenshot when only title changes
+  const titleOnlyOutline = JSON.parse(JSON.stringify(project.outline)) as NonNullable<StudioProject['outline']>;
+  titleOnlyOutline.slides[1].title = '第二步（改标题）';
+  await svc.saveOutline(titleOnlyOutline, project.id);
+  assert.deepEqual(project.outline.slides[1].screenshot?.asset, imgB);
+
+  // 3. saveOutline strips screenshot referencing logo or missing asset, or when visualBrief moves off the bound asset
+  const editedOutline = JSON.parse(JSON.stringify(project.outline)) as NonNullable<StudioProject['outline']>;
+  editedOutline.slides[0].screenshot = { asset: imgLogo, regions: [{ label: 'Logo', box: [0.1, 0.1, 0.1, 0.1] }] };
+  editedOutline.slides[1].visualBrief = '改用文字流程示意，不再引用原截图';
+  await svc.saveOutline(editedOutline, project.id);
+  assert.equal(project.outline.slides[0].screenshot, undefined, 'logo asset screenshot must be pruned');
+  assert.equal(project.outline.slides[1].screenshot, undefined, 'screenshot must be pruned when visualBrief drops asset');
+});
+
+test('startFromHub and sendChat pin all 4 new built-in playbooks with expected default deliveryMode', async () => {
+  const noopAgent = async () => ({
+    id: 'm-noop',
+    role: 'assistant' as const,
+    createdAt: new Date().toISOString(),
+    text: '已收到',
+  });
+  const cases: Array<{
+    playbookId: 'work-review' | 'industry-research' | 'keynote-speech' | 'tech-review';
+    expectedDeliveryMode: 'live-talk' | 'handout';
+  }> = [
+    { playbookId: 'work-review', expectedDeliveryMode: 'live-talk' },
+    { playbookId: 'industry-research', expectedDeliveryMode: 'handout' },
+    { playbookId: 'keynote-speech', expectedDeliveryMode: 'live-talk' },
+    { playbookId: 'tech-review', expectedDeliveryMode: 'live-talk' },
+  ];
+
+  // 1. startFromHub pins each new built-in playbook and persists expected deliveryMode
+  for (const tc of cases) {
+    const svc = new StudioService({ agentRunner: noopAgent });
+    const started = await svc.startFromHub({
+      prompt: `按 ${tc.playbookId} 准备文稿`,
+      styleId: 'cobalt-white',
+      playbookId: tc.playbookId,
+      attachments: [],
+    });
+    assert.ok(started?.projectId);
+    await svc.waitForIdle();
+    const saved = await loadStudioProject(started!.projectId);
+    assert.equal(saved?.outline?.playbookId, tc.playbookId);
+    assert.equal(saved?.outline?.playbookPinned, true);
+    assert.equal(saved?.outline?.deliveryMode, tc.expectedDeliveryMode);
+  }
+
+  // 2. sendChat switches pinned playbook across all 4 new built-ins and updates deliveryMode accordingly
+  const chatSvc = new StudioService({ agentRunner: noopAgent });
+  await chatSvc.createProject('新体裁切换测试', 'cobalt-white');
+  for (const tc of cases) {
+    await chatSvc.sendChat({ prompt: `切换到 ${tc.playbookId}`, playbookId: tc.playbookId });
+    const saved = await loadStudioProject(chatSvc.project!.id);
+    assert.equal(saved?.outline?.playbookId, tc.playbookId);
+    assert.equal(saved?.outline?.playbookPinned, true);
+    assert.equal(saved?.outline?.deliveryMode, tc.expectedDeliveryMode);
+  }
 });
 
 test('Step 1C: undoSlide and redoSlide step through revisions and clear redo on new edits', async () => {
@@ -1839,4 +2005,1029 @@ test('Review regressions (P2-1, P2-2, P2-3): reject out-of-range batch slideNumb
     [60, 60, 60],
     'mode=missing must not rewrite existing slide budgets when nothing needs generation',
   );
+});
+
+test('deck-ready recovery: partial batch failure + write_slide repair emits deck-ready, while normal single-slide edit stays slide-updated', async () => {
+  const makeOutlineProject = (id: string, uploadedImages?: StudioUploadedImage[]): StudioProject => ({
+    id,
+    title: '配图恢复测试',
+    phase: 'outline',
+    createdAt: '2026-12-27T08:00:00.000Z',
+    updatedAt: '2026-12-27T08:00:00.000Z',
+    deckVersion: 0,
+    brief: { background: '', notes: '', files: [] },
+    ...(uploadedImages ? { uploadedImages } : {}),
+    outline: {
+      projectName: '配图恢复测试',
+      brandName: 'Auro',
+      audience: '管理层',
+      positioning: '验证批量失败后单页修复仍能交付 deck-ready',
+      coreBase: '',
+      boundaries: [],
+      styleId: 'cobalt-white',
+      talkSec: 300,
+      qaSec: 120,
+      slides: [
+        {
+          id: 'r-s1',
+          chapter: '封面',
+          title: '项目总览',
+          layoutId: 'cover',
+          conclusion: '',
+          pointsMarkdown: '',
+          visualBrief: '科技感蓝色主视觉',
+          speakerIntent: '',
+          budgetSec: 30,
+        },
+        {
+          id: 'r-s2',
+          chapter: '方案',
+          title: '核心架构',
+          layoutId: 'auto',
+          conclusion: '架构清晰稳定',
+          pointsMarkdown: '- 要点一\n- 要点二',
+          visualBrief: '三层架构图',
+          speakerIntent: '',
+          budgetSec: 60,
+        },
+      ],
+    },
+    slides: [],
+    messages: [],
+    revisions: {},
+  });
+
+  const makeAgentHost = (
+    project: StudioProject,
+    generateSlide: StudioAgentHost['generateSingleSlideFromSpec'],
+  ): StudioAgentHost => ({
+    project,
+    saveProject: async () => {},
+    writeDeckAndSyncCanvas: async () => {},
+    pushRevision: () => {},
+    focusSlide: () => {},
+    setProgress: () => {},
+    emitStateChanged: async () => {},
+    inspectDeck: async () => ({
+      report: {
+        checkedAt: '2026-12-27T08:05:00.000Z',
+        total: project.slides.length,
+        ok: true,
+        problems: [],
+        residue: [],
+        warnings: [],
+      } satisfies DeckCheckReport,
+      slotSizes: {},
+    }),
+    captureSlideScreenshot: async () => ({
+      slideIndex: 0,
+      slideLabel: '01',
+      width: 1280,
+      height: 720,
+      mimeType: 'image/jpeg',
+      base64Jpeg: '',
+    }),
+    generateSlotImages: async () => ({ generated: 0, skippedUser: 0 }),
+    generateSingleSlideFromSpec: generateSlide,
+  });
+
+  // 1. Full build where P02 fails in generate_slides_batch and agent repairs P02 via write_slide -> must emit kind='deck-ready'
+  const logoOnly: StudioUploadedImage[] = [
+    { id: 'u-logo', name: 'brand-logo.png', assetRelPath: 'assets/logo.png', isLogo: true },
+  ];
+  const recoveryProj = makeOutlineProject('deck-ready-recovery', logoOnly);
+  const capturedNotes: string[] = [];
+  const capturedUploadedCounts: number[] = [];
+  const recoveryHost = makeAgentHost(recoveryProj, async ({ slideIndex, brief, uploadedImages }) => {
+    capturedNotes.push(brief.notes);
+    capturedUploadedCounts.push(uploadedImages?.length ?? 0);
+    if (slideIndex === 1) {
+      throw new Error('transient JSON error on P02');
+    }
+    return {
+      sectionHtml:
+        '<section><h1>项目总览</h1><image-slot id="p01-cover" placeholder="主视觉" data-prompt="blue 3d glass"></image-slot></section>',
+    };
+  });
+
+  let step = 0;
+  const recoveredReply = await runStudioAgent({
+    engine: 'builtin',
+    host: recoveryHost,
+    mode: 'build-deck',
+    userPrompt: '生成全套幻灯片',
+    disableSessionReuse: true,
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    turnRunner: async () => {
+      step += 1;
+      if (step === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{ id: 'b1', name: 'generate_slides_batch', args: {} }],
+        };
+      }
+      if (step === 2) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              id: 'w2',
+              name: 'write_slide',
+              args: {
+                slideNumber: 2,
+                sectionHtml: '<section><h1>核心架构</h1><p>已补写 P02</p></section>',
+                reason: '补写失败页',
+              },
+            },
+          ],
+        };
+      }
+      if (step === 3) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{ id: 'c1', name: 'check_deck_layout', args: {} }],
+        };
+      }
+      return { text: '全部 2 页已生成并通过质检。', thinking: '', toolCalls: [] };
+    },
+  });
+
+  assert.equal(recoveredReply.kind, 'deck-ready', 'batch failure repaired via write_slide must still emit deck-ready');
+  assert.deepEqual(recoveredReply.delivery, { scope: 'full', totalSlides: 2 });
+  assert.ok(
+    capturedNotes.every((n) => !n.includes('【用户已上传图片资源')),
+    'logo-only uploadedImages must not inject 【用户已上传图片资源 into slideBrief.notes',
+  );
+  assert.ok(
+    capturedUploadedCounts.every((c) => c === 1),
+    'generate_slides_batch must forward uploadedImages to generateSingleSlideFromSpec',
+  );
+
+  // 2. Unrepaired batch failure (P02 stays status='error') must NOT falsely emit deck-ready
+  const partialFailProj = makeOutlineProject('deck-ready-unrepaired');
+  const partialFailHost = makeAgentHost(partialFailProj, async ({ slideIndex }) => {
+    if (slideIndex === 1) throw new Error('permanent error');
+    return { sectionHtml: '<section><h1>P01</h1></section>' };
+  });
+  let failStep = 0;
+  const partialFailReply = await runStudioAgent({
+    engine: 'builtin',
+    host: partialFailHost,
+    mode: 'build-deck',
+    userPrompt: '生成全套幻灯片',
+    disableSessionReuse: true,
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    turnRunner: async () => {
+      failStep += 1;
+      if (failStep === 1) {
+        return { text: '', thinking: '', toolCalls: [{ id: 'b-fail', name: 'generate_slides_batch', args: {} }] };
+      }
+      if (failStep === 2) {
+        return { text: '', thinking: '', toolCalls: [{ id: 'c-fail', name: 'check_deck_layout', args: {} }] };
+      }
+      return { text: 'P02 生成失败。', thinking: '', toolCalls: [] };
+    },
+  });
+  assert.equal(partialFailReply.kind, 'slide-updated', 'deck with unrepaired error slide must not emit deck-ready');
+
+  // 3. Normal single-slide write_slide edit on an already-complete deck stays kind='slide-updated'
+  const editProj = makeOutlineProject('deck-ready-normal-edit');
+  editProj.phase = 'ready';
+  editProj.slides = editProj.outline!.slides.map((s) => ({
+    id: s.id,
+    layoutId: s.layoutId,
+    chapter: s.chapter,
+    title: s.title,
+    conclusion: s.conclusion,
+    status: 'done',
+    sectionHtml: `<section><h1>${s.title}</h1></section>`,
+    budgetSec: s.budgetSec,
+  }));
+  const editHost = makeAgentHost(editProj, async () => ({ sectionHtml: '<section></section>' }));
+  let editStep = 0;
+  const editReply = await runStudioAgent({
+    engine: 'builtin',
+    host: editHost,
+    mode: 'chat',
+    activeSlideIndex: 1,
+    userPrompt: '重写第 2 页的内容',
+    disableSessionReuse: true,
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    turnRunner: async () => {
+      editStep += 1;
+      if (editStep === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              id: 'w-edit',
+              name: 'write_slide',
+              args: {
+                slideNumber: 2,
+                sectionHtml: '<section><h1>核心架构 v2</h1></section>',
+                reason: '重写第二页',
+              },
+            },
+          ],
+        };
+      }
+      return { text: '已重写 P02。', thinking: '', toolCalls: [] };
+    },
+  });
+  assert.equal(editReply.kind, 'slide-updated', 'normal single-slide write_slide on complete deck must stay slide-updated');
+});
+
+test('canUseFixedFrameForSlide preserves structural cover/chapter/closing fixed frames unless that slide targets a non-logo uploaded image', () => {
+  const baseCover: StudioOutlineSlide = {
+    id: 'c1',
+    chapter: '封面',
+    title: '智能运营平台方案',
+    layoutId: 'cover',
+    conclusion: '',
+    pointsMarkdown: '',
+    visualBrief: '深蓝 3D 透明玻璃科技主视觉',
+    speakerIntent: '',
+    budgetSec: 30,
+  };
+  const logoOnly: StudioUploadedImage[] = [
+    { id: 'img-1', name: 'acme-logo.png', assetRelPath: 'assets/logo.png', isLogo: true },
+  ];
+  const innerScreenshots: StudioUploadedImage[] = [
+    ...logoOnly,
+    { id: 'img-2', name: 'settings-screen.png', assetRelPath: 'assets/img-settings.png', isLogo: false },
+  ];
+  const injectedMediaNotes =
+    '【用户已上传图片资源（位于 deck/assets/，若本页配图意图匹配某张上传图片，可在 <image-slot> 上设置 src="assets/..." data-source="user"）】\n' +
+    '- 《settings-screen.png》: assets/img-settings.png';
+
+  // Logo-only project: cover keeps fixed frame (both via uploadedImages and via legacy notes block)
+  assert.equal(
+    canUseFixedFrameForSlide({
+      styleId: 'cobalt-white',
+      slideSpec: baseCover,
+      brief: {
+        background: '',
+        notes: '【用户已上传图片资源】\n- 《acme-logo.png》: assets/logo.png (Logo)',
+        files: [],
+      },
+      uploadedImages: logoOnly,
+    }),
+    true,
+  );
+  assert.equal(
+    canUseFixedFrameForSlide({
+      styleId: 'cobalt-white',
+      slideSpec: baseCover,
+      brief: {
+        background: '',
+        notes: '【用户已上传图片资源】\n- 《acme-logo.png》: assets/logo.png (Logo)',
+        files: [],
+      },
+    }),
+    true,
+  );
+
+  // Project with screenshots intended for inner content slides: cover & closing still keep fixed frame!
+  assert.equal(
+    canUseFixedFrameForSlide({
+      styleId: 'cobalt-white',
+      slideSpec: baseCover,
+      brief: { background: '', notes: injectedMediaNotes, files: [] },
+      uploadedImages: innerScreenshots,
+    }),
+    true,
+  );
+  assert.equal(
+    canUseFixedFrameForSlide({
+      styleId: 'cobalt-white',
+      slideSpec: baseCover,
+      brief: {
+        background: '',
+        notes: `产品演示截图放在正文步骤页，封面保持原风格不要用上传的截图\n\n${injectedMediaNotes}`,
+        files: [],
+      },
+      uploadedImages: innerScreenshots,
+    }),
+    true,
+  );
+
+  // Explicit asset path / filename / user-photo cue / screenshot binding on cover -> MUST bypass fixed frame
+  assert.equal(
+    canUseFixedFrameForSlide({
+      styleId: 'cobalt-white',
+      slideSpec: { ...baseCover, visualBrief: '复用 assets/img-settings.png 作为封面展示' },
+      brief: { background: '', notes: injectedMediaNotes, files: [] },
+      uploadedImages: innerScreenshots,
+    }),
+    false,
+  );
+  assert.equal(
+    canUseFixedFrameForSlide({
+      styleId: 'cobalt-white',
+      slideSpec: { ...baseCover, visualBrief: '封面采用用户上传的真实产品截图' },
+      brief: { background: '', notes: injectedMediaNotes, files: [] },
+      uploadedImages: innerScreenshots,
+    }),
+    false,
+  );
+  assert.equal(
+    canUseFixedFrameForSlide({
+      styleId: 'cobalt-white',
+      slideSpec: {
+        ...baseCover,
+        screenshot: { asset: 'assets/img-settings.png', regions: [{ label: '保存', box: [0.1, 0.1, 0.2, 0.1] }] },
+      },
+      brief: { background: '', notes: injectedMediaNotes, files: [] },
+      uploadedImages: innerScreenshots,
+    }),
+    false,
+  );
+  assert.equal(
+    canUseFixedFrameForSlide({
+      styleId: 'cobalt-white',
+      slideSpec: baseCover,
+      brief: { background: '', notes: `封面用我上传的照片\n\n${injectedMediaNotes}`, files: [] },
+      uploadedImages: innerScreenshots,
+    }),
+    false,
+  );
+  // Mentioning ONLY the logo asset path in visualBrief must NOT bypass fixed frame
+  assert.equal(
+    slideTargetsUploadedImage({
+      layout: 'cover',
+      slideSpec: { ...baseCover, visualBrief: '顶部放 assets/logo.png，下方用深蓝3D科技主视觉' },
+      brief: { background: '', notes: injectedMediaNotes, files: [] },
+      uploadedImages: innerScreenshots,
+    }),
+    false,
+  );
+});
+
+test('editableFrame preserves original AI <image-slot> data-prompt when LLM returns empty or whitespace string', () => {
+  const html =
+    '<section><h1>原标题</h1>' +
+    '<image-slot id="p01-cover" placeholder="主视觉图" data-prompt="Minimalist blue 3D glass cube, no text"></image-slot>' +
+    '<image-slot id="p01-user" data-source="user" placeholder="产品截图" data-prompt="Original user prompt"></image-slot>' +
+    '</section>';
+  const frame = editableFrame(html)!;
+  assert.ok(frame);
+  // Fields: f0=h1 text, f1=p01-cover placeholder, f2=p01-cover data-prompt, f3=p01-user placeholder, f4=p01-user data-prompt
+  const filledBlankPrompt = frame.fill({
+    f0: '新方案标题',
+    f1: '科技感主视觉',
+    f2: '   ',
+    f3: '实机截图',
+    f4: '',
+  })!;
+  assert.ok(filledBlankPrompt.includes('<h1>新方案标题</h1>'));
+  assert.ok(
+    filledBlankPrompt.includes('data-prompt="Minimalist blue 3D glass cube, no text"'),
+    'blank LLM output must preserve the original template data-prompt on AI <image-slot>',
+  );
+  assert.ok(
+    filledBlankPrompt.includes('id="p01-user" data-source="user" placeholder="实机截图" data-prompt=""'),
+    'data-source="user" slot behavior stays unaffected',
+  );
+
+  // Non-empty LLM prompt still updates the AI slot's data-prompt normally
+  const frame2 = editableFrame(html)!;
+  const filledCustomPrompt = frame2.fill({
+    f0: '新方案标题',
+    f1: '科技感主视觉',
+    f2: '深蓝电光玻璃立方体，无文字',
+    f3: '实机截图',
+    f4: '自定义截图描述',
+  })!;
+  assert.ok(filledCustomPrompt.includes('data-prompt="深蓝电光玻璃立方体，无文字"'));
+});
+
+test('Log-audit #69: warm persistent micro-batch session reuses staticPrefix, recovers cleanly on disconnect, and chunks without 1-slide orphans', async () => {
+  // 1. Orphan-free chunking across lengths 2..9
+  assert.deepEqual(chunkMicroBatchRun([1, 2]).map((c) => c.length), [2]);
+  assert.deepEqual(chunkMicroBatchRun([1, 2, 3]).map((c) => c.length), [3]);
+  assert.deepEqual(chunkMicroBatchRun([1, 2, 3, 4]).map((c) => c.length), [2, 2]);
+  assert.deepEqual(chunkMicroBatchRun([1, 2, 3, 4, 5]).map((c) => c.length), [2, 3]);
+  assert.deepEqual(chunkMicroBatchRun([1, 2, 3, 4, 5, 6]).map((c) => c.length), [2, 2, 2]);
+  assert.deepEqual(chunkMicroBatchRun([1, 2, 3, 4, 5, 6, 7]).map((c) => c.length), [2, 3, 2]);
+  assert.deepEqual(chunkMicroBatchRun([1, 2, 3, 4, 5, 6, 7, 8]).map((c) => c.length), [2, 3, 3]);
+
+  const outline = {
+    projectName: '热会话复用验证',
+    brandName: 'Auro',
+    audience: '架构师',
+    positioning: '复用持久会话降低延迟',
+    coreBase: 'ACP Session',
+    boundaries: [],
+    styleId: 'cobalt-white' as const,
+    talkSec: 360,
+    qaSec: 120,
+    slides: Array.from({ length: 6 }, (_, i) => ({
+      id: `ws-${i + 1}`,
+      chapter: '核心章节',
+      title: `第 ${i + 1} 页核心内容`,
+      layoutId: 'auto',
+      conclusion: `结论 ${i + 1}`,
+      pointsMarkdown: `- 要点 ${i + 1}`,
+      visualBrief: '结构图',
+      speakerIntent: '',
+      budgetSec: 60,
+    })),
+  };
+
+  // 2. Happy path: 3 chunks inside ONE session; Turn 1 has full style.md/staticPrefix, Turn 2 & 3 use compact continuation
+  const sentPrompts: string[] = [];
+  let sessionOpenCount = 0;
+  const completedChunks: number[] = [];
+  await runStudioSlidesMicroBatchSession({
+    projectId: 'warm-session-happy',
+    outline,
+    brief: { background: '全局业务背景信息', notes: '', files: [] },
+    chunks: [
+      { items: [{ slideIndex: 0, slideSpec: outline.slides[0] }, { slideIndex: 1, slideSpec: outline.slides[1] }] },
+      { items: [{ slideIndex: 2, slideSpec: outline.slides[2] }, { slideIndex: 3, slideSpec: outline.slides[3] }] },
+      { items: [{ slideIndex: 4, slideSpec: outline.slides[4] }, { slideIndex: 5, slideSpec: outline.slides[5] }] },
+    ],
+    jsonSessionRunner: async (_schema, _opts, run) => {
+      sessionOpenCount += 1;
+      const fakeSession = {
+        conversationId: 'conv-happy-1',
+        alive: true,
+        async close() {},
+        async sendTurn<T>(prompt: string): Promise<T> {
+          sentPrompts.push(prompt);
+          const nums = [...prompt.matchAll(/slideNumber:\s*(\d+)/g)].map((m) => Number(m[1]));
+          return {
+            slides: nums.map((n) => ({
+              slideNumber: n,
+              sectionHtml: `<section data-layout="auto"><h1>页面 ${n}</h1><span data-studio-role="page-num">${n}</span></section>`,
+            })),
+          } as unknown as T;
+        },
+      };
+      return run(fakeSession);
+    },
+    onChunkComplete: async (chunkIdx, results) => {
+      completedChunks.push(chunkIdx);
+      assert.equal(results?.size, 2);
+    },
+  });
+  assert.equal(sessionOpenCount, 1, 'all 3 contiguous chunks must share ONE persistent session');
+  assert.deepEqual(completedChunks, [0, 1, 2]);
+  assert.equal(sentPrompts.length, 3);
+  assert.ok(sentPrompts[0].includes('style.md') || sentPrompts[0].includes('全局文稿信息'), 'Turn 1 must send staticPrefix');
+  assert.ok(sentPrompts[1].startsWith('沿用上方会话中已载入的'), 'Turn 2 must use compact continuation prefix');
+  assert.ok(sentPrompts[2].startsWith('沿用上方会话中已载入的'), 'Turn 3 must use compact continuation prefix');
+  assert.ok(sentPrompts[1].length < sentPrompts[0].length * 0.5, 'Turn 2 prompt must be dramatically smaller than Turn 1');
+
+  // 3. Disconnect recovery: Turn 2 throws -> session closes FIRST -> coldFallback runs outside lock -> Turn 3 succeeds
+  let insideSession = false;
+  const coldCalls: number[][] = [];
+  const recovered: number[] = [];
+  await runStudioSlidesMicroBatchSession({
+    projectId: 'warm-session-recover',
+    outline,
+    brief: { background: '', notes: '', files: [] },
+    chunks: [
+      { items: [{ slideIndex: 0, slideSpec: outline.slides[0] }, { slideIndex: 1, slideSpec: outline.slides[1] }] },
+      { items: [{ slideIndex: 2, slideSpec: outline.slides[2] }, { slideIndex: 3, slideSpec: outline.slides[3] }] },
+      { items: [{ slideIndex: 4, slideSpec: outline.slides[4] }, { slideIndex: 5, slideSpec: outline.slides[5] }] },
+    ],
+    jsonSessionRunner: async (_schema, _opts, run) => {
+      insideSession = true;
+      try {
+        let localTurn = 0;
+        return await run({
+          conversationId: 'conv-recover-1',
+          alive: true,
+          async close() {},
+          async sendTurn<T>(prompt: string): Promise<T> {
+            localTurn += 1;
+            if (localTurn === 2 && prompt.includes('P03')) {
+              throw new Error('ACP connection reset');
+            }
+            const nums = [...prompt.matchAll(/slideNumber:\s*(\d+)/g)].map((m) => Number(m[1]));
+            return {
+              slides: nums.map((n) => ({
+                slideNumber: n,
+                sectionHtml: `<section><h1>Recovered ${n}</h1></section>`,
+              })),
+            } as unknown as T;
+          },
+        });
+      } finally {
+        insideSession = false;
+      }
+    },
+    coldFallback: async (chunk) => {
+      assert.equal(insideSession, false, 'coldFallback MUST run after session closes (zero serialized-mutex deadlock)');
+      coldCalls.push(chunk.items.map((it) => it.slideIndex));
+      return new Map(chunk.items.map((it) => [it.slideIndex, { sectionHtml: `<section><h1>Cold ${it.slideIndex}</h1></section>` }]));
+    },
+    onChunkComplete: async (chunkIdx, results) => {
+      recovered.push(chunkIdx);
+      assert.equal(results?.size, 2);
+    },
+  });
+  assert.deepEqual(coldCalls, [[2, 3]]);
+  assert.deepEqual(recovered, [0, 1, 2]);
+
+  // 4. Dead-on-arrival session (alive=false on entry) + spawn throw: must NOT infinite-loop and MUST call onChunkStart before coldFallback
+  const doaEvents: string[] = [];
+  let doaAttempts = 0;
+  await runStudioSlidesMicroBatchSession({
+    projectId: 'warm-session-doa',
+    outline,
+    brief: { background: '', notes: '', files: [] },
+    chunks: [
+      { items: [{ slideIndex: 0, slideSpec: outline.slides[0] }, { slideIndex: 1, slideSpec: outline.slides[1] }] },
+      { items: [{ slideIndex: 2, slideSpec: outline.slides[2] }, { slideIndex: 3, slideSpec: outline.slides[3] }] },
+    ],
+    jsonSessionRunner: async (_schema, _opts, run) => {
+      doaAttempts += 1;
+      if (doaAttempts === 1) {
+        return run({
+          conversationId: 'conv-doa-1',
+          alive: false,
+          async close() {},
+          async sendTurn() {
+            throw new Error('should not call sendTurn on dead session');
+          },
+        });
+      }
+      throw new Error('spawn failed before entering run');
+    },
+    coldFallback: async (chunk) => {
+      doaEvents.push(`cold:${chunk.items.map((it) => it.slideIndex).join(',')}`);
+      return new Map(chunk.items.map((it) => [it.slideIndex, { sectionHtml: `<section><h1>DOA ${it.slideIndex}</h1></section>` }]));
+    },
+    onChunkStart: (chunkIdx) => {
+      doaEvents.push(`start:${chunkIdx}`);
+    },
+    onChunkComplete: async (chunkIdx, results) => {
+      doaEvents.push(`complete:${chunkIdx}:${results?.size ?? 0}`);
+    },
+  });
+  assert.equal(doaAttempts, 2, 'must advance cursor once per dead/failed session without infinite loop');
+  assert.deepEqual(doaEvents, [
+    'start:0',
+    'cold:0,1',
+    'complete:0:2',
+    'start:1',
+    'cold:2,3',
+    'complete:1:2',
+  ]);
+
+  // 5. onChunkComplete error propagation: must NOT double-increment cursor, re-run coldFallback, or fire onChunkComplete twice
+  let errColdCount = 0;
+  const errCompleteCalls: number[] = [];
+  await assert.rejects(
+    () =>
+      runStudioSlidesMicroBatchSession({
+        projectId: 'warm-session-callback-err',
+        outline,
+        brief: { background: '', notes: '', files: [] },
+        chunks: [
+          { items: [{ slideIndex: 0, slideSpec: outline.slides[0] }, { slideIndex: 1, slideSpec: outline.slides[1] }] },
+          { items: [{ slideIndex: 2, slideSpec: outline.slides[2] }, { slideIndex: 3, slideSpec: outline.slides[3] }] },
+        ],
+        jsonSessionRunner: async (_schema, _opts, run) =>
+          run({
+            conversationId: 'conv-cb-err',
+            alive: true,
+            async close() {},
+            async sendTurn<T>(prompt: string): Promise<T> {
+              const nums = [...prompt.matchAll(/slideNumber:\s*(\d+)/g)].map((m) => Number(m[1]));
+              return {
+                slides: nums.map((n) => ({
+                  slideNumber: n,
+                  sectionHtml: `<section><h1>OK ${n}</h1></section>`,
+                })),
+              } as unknown as T;
+            },
+          }),
+        coldFallback: async () => {
+          errColdCount += 1;
+          return new Map();
+        },
+        onChunkComplete: async (chunkIdx) => {
+          errCompleteCalls.push(chunkIdx);
+          throw new Error('simulated commit persistence failure');
+        },
+      }),
+    /simulated commit persistence failure/,
+  );
+  assert.equal(errColdCount, 0, 'callback failure after sendTurn must NOT trigger coldFallback');
+  assert.deepEqual(errCompleteCalls, [0], 'onChunkComplete must NOT fire twice or skip to next chunk');
+});
+
+test('Log-audit #69: generateStudioSlide degrades missing chart route to HTML in multi-slide decks while preserving strict throw on single-slide', async () => {
+  const slideSpec: StudioOutlineSlide = {
+    id: 'c1',
+    chapter: '财务',
+    title: '收入趋势概览',
+    layoutId: 'auto',
+    conclusion: '全年保持稳步增长',
+    pointsMarkdown: '- Q1 到 Q4 持续上行',
+    visualBrief: '季度收入柱状图',
+    speakerIntent: '',
+    budgetSec: 60,
+  };
+  const multiOutline = {
+    projectName: '财务汇报',
+    brandName: 'Auro',
+    audience: '管理层',
+    positioning: '复盘',
+    coreBase: '',
+    boundaries: [],
+    styleId: 'cobalt-white' as const,
+    talkSec: 300,
+    qaSec: 60,
+    slides: [slideSpec, { ...slideSpec, id: 'c2', title: '下季度计划' }],
+  };
+  const missingRoute = { kind: 'missing' as const, error: '当前数据缺少季度明细表，无法直接渲染柱状图' };
+
+  // Multi-slide deck -> gracefully degrades to HTML generation with chartFallbackNote injected
+  let capturedDynamic = '';
+  const fallbackRes = await generateStudioSlide({
+    projectId: 'chart-fallback-multi',
+    route: missingRoute,
+    outline: multiOutline,
+    slideIndex: 0,
+    slideSpec,
+    brief: { background: '', notes: '', files: [] },
+    jsonGenerator: async <T>(_systemPrompt: string, userContent: string | { staticPrefix: string; dynamicSuffix: string }) => {
+      capturedDynamic = typeof userContent === 'string' ? userContent : userContent.dynamicSuffix;
+      return { sectionHtml: '<section data-layout="auto"><h1>收入趋势概览</h1><p>稳步增长</p></section>' } as unknown as T;
+    },
+  });
+  assert.match(fallbackRes.sectionHtml, /收入趋势概览/);
+  assert.match(capturedDynamic, /数据可视化降级说明/);
+  assert.match(capturedDynamic, /严禁虚构缺失数字/);
+
+  // Explicit single-slide (allowChartMissingFallback: false) -> still throws route.error
+  await assert.rejects(
+    () =>
+      generateStudioSlide({
+        projectId: 'chart-fallback-single',
+        route: missingRoute,
+        allowChartMissingFallback: false,
+        outline: { ...multiOutline, slides: [slideSpec] },
+        slideIndex: 0,
+        slideSpec,
+        brief: { background: '', notes: '', files: [] },
+      }),
+    /当前数据缺少季度明细表/,
+  );
+});
+
+test('Log-audit #69: tool hardening (newline unescaping, JSON arg coercion, projectName fallback, patch_outline empty guard, write_slide html alias & chromeWarnings, tool-surface slimming, Keynote minimal chapter)', async () => {
+  // 1. Helper unit checks
+  assert.equal(normalizeEscapedMarkdownNewlines('- 第一条\\n- 第二条\\r\\n- 第三条'), '- 第一条\n- 第二条\n- 第三条');
+  assert.equal(normalizeEscapedMarkdownNewlines('- 已含真实换行\n- 代码含 literal \\n'), '- 已含真实换行\n- 代码含 literal \\n');
+  assert.deepEqual(coerceJsonArg<number[]>('[1,2,3]', 'array'), [1, 2, 3]);
+  assert.deepEqual(coerceJsonArg<{ a: number }>('{"a":1}', 'object'), { a: 1 });
+  assert.equal(coerceJsonArg('{bad json', 'object'), undefined);
+  assert.equal(coerceJsonArg('[1,2]', 'object'), undefined);
+
+  // 2. Keynote minimal chapter bypasses 3-card chapter fixed frame; solution-pitch chapter keeps it
+  const keynoteChapter: StudioOutlineSlide = {
+    id: 'ch1',
+    chapter: '第一幕',
+    title: '算力拐点已至',
+    layoutId: 'chapter',
+    conclusion: '',
+    pointsMarkdown: '- 引出核心转折',
+    visualBrief: '极简大字转场',
+    speakerIntent: '',
+    budgetSec: 15,
+  };
+  assert.equal(isKeynoteMinimalChapter(keynoteChapter, 'keynote-speech'), true);
+  assert.equal(isKeynoteMinimalChapter(keynoteChapter, 'solution-pitch'), false);
+  assert.equal(
+    canUseFixedFrameForSlide({
+      styleId: 'cobalt-white',
+      playbookId: 'keynote-speech',
+      slideSpec: keynoteChapter,
+      brief: { background: '', notes: '', files: [] },
+    }),
+    false,
+  );
+  assert.equal(
+    canUseFixedFrameForSlide({
+      styleId: 'cobalt-white',
+      playbookId: 'solution-pitch',
+      slideSpec: keynoteChapter,
+      brief: { background: '', notes: '', files: [] },
+    }),
+    true,
+  );
+
+  // 3. Tool-surface slimming & prompt directives
+  const projNoMedia: StudioProject = {
+    id: 'tool-slim-1',
+    title: '新方案',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    deckVersion: 1,
+    phase: 'intake',
+    brief: { background: '做一个演讲 Keynote', notes: '', files: [] },
+    slides: [],
+    revisions: {},
+    messages: [],
+  };
+  assert.equal(
+    getActiveStudioAgentTools(projNoMedia).some((t) => t.name === 'inspect_uploaded_media'),
+    false,
+    'inspect_uploaded_media must be hidden when 0 uploaded media exist',
+  );
+  const projWithMedia: StudioProject = {
+    ...projNoMedia,
+    uploadedImages: [{ id: 'img-1', name: 'shot.png', assetRelPath: 'assets/shot.png' }],
+  };
+  assert.equal(
+    getActiveStudioAgentTools(projWithMedia).some((t) => t.name === 'inspect_uploaded_media'),
+    true,
+    'inspect_uploaded_media must appear when uploaded media exist',
+  );
+  const mockHost: StudioAgentHost = {
+    project: projNoMedia,
+    saveProject: async () => {},
+    writeDeckAndSyncCanvas: async () => {},
+    pushRevision: () => {},
+    focusSlide: () => {},
+    setProgress: () => {},
+    emitStateChanged: async () => {},
+    inspectDeck: async () => ({
+      report: { checkedAt: new Date().toISOString(), total: 0, ok: true, problems: [], warnings: [], residue: [] },
+      slotSizes: {},
+    }),
+    captureSlideScreenshot: async () => ({
+      slideIndex: 0,
+      slideLabel: 'P01',
+      mimeType: 'image/jpeg',
+      base64Jpeg: '',
+      width: 1920,
+      height: 1080,
+    }),
+    generateSlotImages: async () => ({ generated: 0, skippedUser: 0 }),
+    generateSingleSlideFromSpec: async () => ({ sectionHtml: '<section>ok</section>' }),
+  };
+  const stage1Directive = buildTurnModeDirective({
+    host: mockHost,
+    mode: 'chat',
+    userPrompt: '帮我写一份大会主题演讲 Keynote',
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+  });
+  assert.match(stage1Directive, /\*\*当前体裁单页标题上限\*\*：≤ \d+ 字/);
+  const agyCliPrompt = buildCliSystemPrompt(
+    { host: mockHost, mode: 'chat', userPrompt: '规划大纲', signal: new AbortController().signal, onTurnUpdate: () => {} },
+    'Antigravity CLI',
+    true,
+  );
+  assert.doesNotMatch(agyCliPrompt, /`inspect_uploaded_media`/);
+  assert.match(agyCliPrompt, /单次 `write_outline` 最多写入 8 页/);
+
+  // 4. End-to-end tool dispatch: write_outline fallback + newline unescape, patch_outline stringified ops + empty error,
+  //    edit_slide stringified edits, write_slide `html` alias + chromeWarnings
+  const toolOutputs = new Map<string, Record<string, unknown>>();
+  let turn = 0;
+  await runStudioAgent({
+    engine: 'builtin',
+    host: mockHost,
+    mode: 'chat',
+    userPrompt: '先规划一份测试方案大纲',
+    disableSessionReuse: true,
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    turnRunner: async (_systemPrompt, messages) => {
+      for (const m of messages) {
+        if (m.role === 'tool') {
+          for (const r of m.results) toolOutputs.set(r.callId, r.output);
+        }
+      }
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              id: 't-write-outline',
+              name: 'write_outline',
+              args: {
+                brandName: '测试组',
+                styleId: 'cobalt-white',
+                slides: JSON.stringify([
+                  { chapter: '封面', title: '智能质检落地实战', layoutId: 'cover', pointsMarkdown: '- 汇报人：测试组' },
+                  {
+                    chapter: '方案',
+                    title: '三步打通自动抽检',
+                    layoutId: 'auto',
+                    conclusion: '上线两周即可跑通全量质检。',
+                    pointsMarkdown: '- 第一步：接入录音\\n- 第二步：规则标红',
+                  },
+                ]),
+              },
+            },
+          ],
+        };
+      }
+      if (turn === 2) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            { id: 't-patch-empty', name: 'patch_outline', args: {} },
+            {
+              id: 't-patch-str',
+              name: 'patch_outline',
+              args: {
+                ops: JSON.stringify([
+                  { op: 'update', slideNumber: 2, slide: { pointsMarkdown: '- 改后第一条\\n- 改后第二条' } },
+                ]),
+              },
+            },
+          ],
+        };
+      }
+      return { text: '大纲完成。', thinking: '', toolCalls: [] };
+    },
+  });
+  assert.equal(projNoMedia.outline?.projectName, '智能质检落地实战', 'missing projectName should fall back to P01 cover title');
+  assert.equal(projNoMedia.outline?.slides[1].pointsMarkdown, '- 改后第一条\n- 改后第二条');
+  assert.equal(toolOutputs.get('t-patch-empty')?.ok, false, 'empty patch_outline must return ok: false');
+  assert.equal(toolOutputs.get('t-patch-str')?.ok, true, 'stringified ops in patch_outline must succeed');
+
+  // Now attach slides and test edit_slide stringified edits + write_slide `html` alias & chromeWarnings
+  projNoMedia.slides = [
+    {
+      id: projNoMedia.outline!.slides[0].id,
+      layoutId: 'cover',
+      chapter: '封面',
+      title: '智能质检落地实战',
+      conclusion: '',
+      status: 'done',
+      sectionHtml: '<section data-layout="cover"><h1>智能质检落地实战</h1></section>',
+      budgetSec: 30,
+    },
+    {
+      id: projNoMedia.outline!.slides[1].id,
+      layoutId: 'auto',
+      chapter: '方案',
+      title: '三步打通自动抽检',
+      conclusion: '上线两周即可跑通全量质检。',
+      status: 'done',
+      sectionHtml: '<section data-layout="auto"><h1>旧文案</h1></section>',
+      budgetSec: 60,
+    },
+  ];
+  projNoMedia.phase = 'ready';
+  const slideToolOutputs = new Map<string, Record<string, unknown>>();
+  let slideTurn = 0;
+  await runStudioAgent({
+    engine: 'builtin',
+    host: mockHost,
+    mode: 'chat',
+    activeSlideIndex: 1,
+    userPrompt: '修改 P02 的标题与版面',
+    disableSessionReuse: true,
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    turnRunner: async (_systemPrompt, messages) => {
+      for (const m of messages) {
+        if (m.role === 'tool') {
+          for (const r of m.results) slideToolOutputs.set(r.callId, r.output);
+        }
+      }
+      slideTurn += 1;
+      if (slideTurn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              id: 't-edit-str',
+              name: 'edit_slide',
+              args: {
+                slideNumber: 2,
+                edits: JSON.stringify([{ oldString: '旧文案', newString: '新文案' }]),
+              },
+            },
+          ],
+        };
+      }
+      if (slideTurn === 2) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              id: 't-write-alias',
+              name: 'write_slide',
+              args: {
+                slideNumber: 2,
+                html: '<section data-layout="auto"><h1>纯重写正文</h1><p>缺少页码与结论条锚点</p></section>',
+              },
+            },
+          ],
+        };
+      }
+      return { text: '已更新 P02。', thinking: '', toolCalls: [] };
+    },
+  });
+  assert.equal(slideToolOutputs.get('t-edit-str')?.ok, true, 'edit_slide must accept JSON-stringified edits');
+  const writeOut = slideToolOutputs.get('t-write-alias') as { ok?: boolean; chromeWarnings?: string[] } | undefined;
+  assert.equal(writeOut?.ok, true, 'write_slide must accept `html` fallback alias');
+  assert.ok(Array.isArray(writeOut?.chromeWarnings) && writeOut.chromeWarnings.length === 2, 'must warn missing page-num & conclusion-bar anchors');
+});
+
+test('Log-audit #69: pruneResolvedSlotWarnings clears filled slot warnings and gcUnreferencedProjectAssets prunes tpl-*.jpg only after all AI slots are filled', async () => {
+  const proj: StudioProject = {
+    id: 'gc-tpl-prune-test',
+    title: '配图收口测试',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    deckVersion: 1,
+    phase: 'ready',
+    brief: { background: '', notes: '', files: [] },
+    outline: {
+      projectName: '配图收口测试',
+      brandName: 'Auro',
+      audience: '',
+      positioning: '',
+      coreBase: '',
+      boundaries: [],
+      styleId: 'cobalt-white',
+      talkSec: 120,
+      qaSec: 0,
+      slides: [],
+    },
+    slides: [
+      {
+        id: 's1',
+        layoutId: 'cover',
+        chapter: '封面',
+        title: '配图收口测试',
+        conclusion: '',
+        status: 'done',
+        sectionHtml:
+          '<section data-layout="cover"><image-slot id="slot-cover" placeholder="主图" data-prompt="科技主视觉"></image-slot></section>',
+        budgetSec: 30,
+      },
+    ],
+    revisions: {},
+    messages: [],
+    checkReport: {
+      checkedAt: new Date().toISOString(),
+      total: 1,
+      ok: true,
+      problems: [],
+      residue: [],
+      warnings: [
+        { slide: 1, label: 'P01', why: '配图槽位尚未生成图片', text: 'slot-cover' },
+        { slide: 2, label: 'P02', why: '配图槽位为空', text: 'slot-body' },
+        { slide: 1, label: 'P01', why: '字号略小', text: 'slot-cover' },
+      ],
+    },
+  };
+
+  // 1. pruneResolvedSlotWarnings removes ONLY the resolved empty-slot warning
+  const pruned = pruneResolvedSlotWarnings(proj, ['slot-cover']);
+  assert.equal(pruned, 1);
+  assert.equal(proj.checkReport?.warnings.length, 2);
+  assert.ok(proj.checkReport?.warnings.some((w) => w.text === 'slot-body' && w.why === '配图槽位为空'));
+  assert.ok(proj.checkReport?.warnings.some((w) => w.why === '字号略小'));
+
+  // 2. While AI slot `slot-cover` is STILL unfilled, gcUnreferencedProjectAssets must preserve tpl-*.jpg scaffold copies
+  const assetsDir = studioAssetsDir(proj.id);
+  await mkdir(assetsDir, { recursive: true });
+  const tplScaffoldName = 'tpl-cover-img-rlwa.jpg';
+  await writeFile(path.join(assetsDir, tplScaffoldName), Buffer.from('tpl-scaffold'));
+  const removedBeforeFill = await gcUnreferencedProjectAssets(proj);
+  assert.equal(
+    removedBeforeFill.includes(`assets/${tplScaffoldName}`),
+    false,
+    'must keep tpl-* scaffold photo while any AI slot is still unfilled',
+  );
+  assert.equal(existsSync(path.join(assetsDir, tplScaffoldName)), true);
+
+  // 3. Once all AI slots are filled, unreferenced tpl-* scaffold photo is cleanly pruned
+  await writeFile(path.join(assetsDir, 'slot-cover-gen.jpg'), Buffer.from('real-img'));
+  proj.slides[0].sectionHtml =
+    '<section data-layout="cover"><image-slot id="slot-cover" src="assets/slot-cover-gen.jpg" placeholder="主图" data-prompt="科技主视觉"></image-slot></section>';
+  const removedAfterFill = await gcUnreferencedProjectAssets(proj);
+  assert.ok(
+    removedAfterFill.includes(`assets/${tplScaffoldName}`),
+    'must prune unreferenced tpl-* scaffold photo once all AI slots are filled',
+  );
+  assert.equal(existsSync(path.join(assetsDir, tplScaffoldName)), false);
+  assert.equal(existsSync(path.join(assetsDir, 'slot-cover-gen.jpg')), true, 'referenced generated asset must stay');
 });

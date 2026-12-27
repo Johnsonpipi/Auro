@@ -80,12 +80,16 @@ export interface Deck {
   timing?: DeckTiming; // the time plan, once a length has been set
   brief?: DeckBrief; // background, notes, and attached project documents for Q&A and generation
   wikiId?: string; // linked project knowledge base (LLM Wiki), layered underneath deck-specific brief
+  playbookId?: DeckPlaybookId; // optional genre playbook propagated from Studio or set on Deck
+  deliveryMode?: DeckDeliveryMode; // optional delivery profile ('live-talk' | 'training' | 'handout')
   renumbered?: Renumbering[]; // each time slides got new numbers, oldest first; records from before are read through them
   // linked HTML Studio project when created in PPT 创作坊; slideIds[i] is the Studio slide behind slides[i]
   studio?: {
     studioId: string;
     htmlPath: string;
     syncedAt: string;
+    playbookId?: DeckPlaybookId;
+    deliveryMode?: DeckDeliveryMode;
     slideIds?: string[];
     sidecarHash?: string;
     htmlHash?: string;
@@ -474,6 +478,8 @@ export interface HudStatus {
   mode: CardMode;
   following: boolean; // the microphone is on for the script highlight
   deckName: string | null;
+  playbookId?: DeckPlaybookId;
+  deliveryMode?: DeckDeliveryMode;
   slide: DeckSlide | null; // the current slide's cards, when the running deck has been prepared
   pace: PaceHud | null; // null when the deck has no time plan
   paceSettings: PaceSettings;
@@ -698,6 +704,7 @@ export interface StyleCatalog {
   sourceProjectId?: string;
   sampleTextTokens?: string[];
   keepTextTokens?: string[];
+  defaultPlaybookId?: DeckPlaybookId;
 }
 
 export interface StyleDetail extends StyleCatalog {
@@ -729,11 +736,12 @@ export interface StudioDesignSourcePageSummary {
   page: number;
   title: string;
   snippet: string;
+  notesSnippet?: string;
 }
 
 export interface StudioDesignSource {
   id: string;
-  kind: 'pdf' | 'html';
+  kind: 'pdf' | 'html' | 'pptx';
   name: string;
   relPath: string; // relative inside studio project dir, e.g. design-sources/src-1.pdf
   pageCount: number;
@@ -759,6 +767,10 @@ export interface StudioTemplateDraft {
   shellHtml: string;
   sampleTextTokens: string[];
   keepTextTokens: string[];
+  /** Optional companion DeckPlaybook ID extracted/paired with this custom template. */
+  defaultPlaybookId?: DeckPlaybookId;
+  /** True when user opted in to extract narrative playbook alongside visual template. */
+  extractPlaybookRequested?: boolean;
   publishedAt?: string;
   publishedVersion?: number;
   dirtySincePublish?: boolean;
@@ -772,25 +784,106 @@ export interface TemplateSlideLayoutMeta {
   images: string;
 }
 
+export const BUILTIN_PLAYBOOK_IDS = [
+  'solution-pitch',
+  'product-showcase',
+  'user-manual',
+  'business-plan',
+  'work-review',
+  'industry-research',
+  'keynote-speech',
+  'tech-review',
+] as const;
+export type BuiltinPlaybookId = (typeof BUILTIN_PLAYBOOK_IDS)[number];
+export type DeckPlaybookId = BuiltinPlaybookId | (string & {});
+
+export type DeckDeliveryMode =
+  | 'live-talk' // 现场主讲（汇报答辩 / 发布会演说）
+  | 'training' // 实操带教（边演示边等听众跟做）
+  | 'handout'; // 静态外发传阅（高自解释度，重演讲者备注）
+
+export type SlideArchetype =
+  | 'auto'
+  | 'argument'
+  | 'architecture'
+  | 'comparison'
+  | 'data-chart'
+  | 'hero-feature'
+  | 'bento-grid'
+  | 'scenario-flow'
+  | 'ui-walkthrough'
+  | 'prereq-checklist'
+  | 'troubleshoot-faq';
+
+export type SlideChromeMode =
+  | 'standard' // 标准页眉 + 正文 + 底部结论条 + 页脚
+  | 'no-conclusion' // 标准页眉 + 全高正文 + 页脚（省去底部结论条）
+  | 'compact'; // 紧凑页眉 + 最大化正文画布 + 页脚（重截图/大图页适用）
+
+export interface DeckPlaybookCatalogItem {
+  id: DeckPlaybookId;
+  version: number;
+  name: string;
+  summary: string;
+  source: 'builtin' | 'custom';
+  defaultDeliveryMode: DeckDeliveryMode;
+  defaultChromeMode: SlideChromeMode;
+  defaultProjectTitleFallback: string;
+  defaultChapterFallback: string;
+  recommendedArchetypes: SlideArchetype[];
+  triggerKeywords?: string[];
+  pairedStyleId?: PptStyleId;
+  titleMaxChars: number;
+  requireConclusion: boolean;
+  allowActionStepList: boolean;
+  allowBreadcrumbArrows: boolean;
+  playbookMd: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type PlaybookImportResult =
+  | { status: 'imported'; playbook: DeckPlaybookCatalogItem }
+  | {
+      status: 'conflict';
+      filePath: string;
+      existingPlaybookId: DeckPlaybookId;
+      existingName: string;
+      incomingName: string;
+    };
+
+export interface PlaybookExportResult {
+  filePath: string;
+  playbookId: DeckPlaybookId;
+  name: string;
+}
+
 export interface StudioOutlineSlide {
   id: string;
   chapter: string; // 所属章节名（kicker）
-  title: string; // 结论式页标题
+  title: string; // 页标题
   layoutId: string; // @layout id
-  conclusion: string; // ≤40 字核心结论
+  conclusion: string; // ≤40 字核心结论（无结论页可为空字符串）
   pointsMarkdown: string; // 版式就绪的结构化要点或表格
   visualBrief: string; // 建议图示或生图提示
+  /** Controls observed directly in an uploaded screenshot during manual outline planning. */
+  screenshot?: { asset: string; regions: StudioMediaCandidateRegion[] };
   speakerIntent: string; // 台面放不下、转入台下口播稿的补充论据与数字口径
   budgetSec: number; // 预计讲演秒数
+  archetype?: SlideArchetype; // 单页叙事与版面原型（允许同套文稿跨体裁混排）
+  chromeMode?: SlideChromeMode; // 单页页框留白模式
   skip?: boolean;
 }
 
 export interface StudioOutline {
   projectName: string;
+  playbookId?: DeckPlaybookId; // 文稿体裁技能包 ID（缺省回退 solution-pitch）
+  playbookPinned?: boolean; // 聊天中手动指定，自动路由和工具调用不得替换
+  deliveryMode?: DeckDeliveryMode; // 交付与讲演形态
   audience: string;
   positioning: string;
-  coreBase: string; // 贯穿全篇的核心技术底座或方法论
-  boundaries: string[]; // 安全/责任边界声明
+  coreBase: string; // 贯穿全篇的核心技术底座或方法论（非方案类可为空字符串）
+  boundaries: string[]; // 安全/责任边界声明（非方案类可为空数组）
   styleId: PptStyleId;
   /** Optional per-project CSS `:root` theme token overrides (e.g. `--accent`, `--bg`, `--surface`, `--ink`). */
   themeOverrides?: Record<string, string>;
@@ -1025,6 +1118,8 @@ export interface StudioAnswerAskPayload {
 
 export interface StudioSendChatParams {
   prompt: string;
+  /** Omit to inherit the current selection. null explicitly restores automatic routing. */
+  playbookId?: DeckPlaybookId | null;
   /** Required for canvas point edits, including retries after a project switch. */
   expectedProjectId?: string;
   refTarget?: StudioRefTarget;
@@ -1056,6 +1151,7 @@ export type SlideRevisionSource = 'manual' | 'ai' | 'agent' | 'restore';
 
 export interface SlideRevision {
   composition?: StudioComposition;
+  showcase?: import('./studio-showcase/types').StudioShowcaseComposition;
   chartMeta?: Pick<StudioSlide, 'title' | 'conclusion' | 'chapter' | 'budgetSec' | 'skip' | 'cardsStale' | 'cardsHtmlHash' | 'outlineSpecHash'>;
   revId: string;
   createdAt: string;
@@ -1180,6 +1276,7 @@ export interface StudioComposition {
 
 export interface StudioSlide {
   composition?: StudioComposition;
+  showcase?: import('./studio-showcase/types').StudioShowcaseComposition;
   id: string;
   layoutId: string;
   chapter: string;
@@ -1198,12 +1295,34 @@ export interface StudioSlide {
   templateMeta?: TemplateSlideLayoutMeta; // metadata when project.kind === 'template'
 }
 
+export interface StudioMediaCandidateRegion {
+  /** Exact visible UI control or focal area name (e.g. "右上角设置按钮", "API Key 输入框") */
+  label: string;
+  /** Normalized bounding box [x, y, width, height] in [0, 1] relative to the uncropped frame */
+  box: [number, number, number, number];
+}
+
+export interface StudioMediaVisionSummary {
+  contentHash: string;
+  analyzedAt: string;
+  width?: number;
+  height?: number;
+  screenTitle: string;
+  visibleControls: string[];
+  suggestedStepHint: string;
+  candidateRegions?: StudioMediaCandidateRegion[];
+  frameCount?: number;
+}
+
 export interface StudioUploadedImage {
   id: string;
   name: string;
   assetRelPath: string; // e.g. "assets/user-17316...-arch.png"
   isLogo?: boolean;
   sha256?: string; // content hash used for deduplication without overwriting distinct same-name files
+  width?: number;
+  height?: number;
+  visionSummary?: StudioMediaVisionSummary;
 }
 
 export interface StudioUploadedVideo {
@@ -1214,6 +1333,9 @@ export interface StudioUploadedVideo {
   durationSec?: number;
   sizeBytes?: number;
   sha256?: string;
+  width?: number;
+  height?: number;
+  visionSummary?: StudioMediaVisionSummary;
 }
 
 export interface StudioProjectCover {
@@ -1235,9 +1357,20 @@ export interface StudioHubAttachment {
 export interface StudioStartFromHubParams {
   prompt: string;
   styleId: PptStyleId;
+  playbookId?: DeckPlaybookId;
   attachments: StudioHubAttachment[];
   wikiId?: string;
   kind?: StudioProjectKind;
+  webSearch?: boolean;
+  extractPlaybook?: boolean;
+}
+
+export interface StudioImportPptxOptions {
+  styleId?: PptStyleId;
+  playbookId?: DeckPlaybookId;
+  wikiId?: string;
+  prompt?: string;
+  autoRunAgent?: boolean;
   webSearch?: boolean;
 }
 
@@ -1312,6 +1445,7 @@ export interface StudioProjectSummary {
   title: string;
   phase: StudioProject['phase'];
   styleId?: PptStyleId;
+  playbookId?: DeckPlaybookId;
   slideCount: number;
   deckVersion?: number;
   hasDeckHtml?: boolean;
@@ -1334,7 +1468,7 @@ export interface StudioProgress {
 }
 
 // A revision as the renderer lists it: the snapshot HTML stays in the main process until restored.
-export type SlideRevisionMeta = Omit<SlideRevision, 'sectionHtml' | 'cards' | 'composition' | 'chartMeta' | 'slotSidecar'>;
+export type SlideRevisionMeta = Omit<SlideRevision, 'sectionHtml' | 'cards' | 'composition' | 'showcase' | 'chartMeta' | 'slotSidecar'>;
 
 export interface StudioTurnUndoMeta {
   changedSlides: number;
@@ -1410,8 +1544,14 @@ export interface DeckFocusSlidePayload {
 
 // What the renderer receives of a project: no revision snapshots and no reference-file text,
 // which can be megabytes and are only needed by the main process.
-export type StudioSlideView = Omit<StudioSlide, 'composition'> & {
-  componentInfo?: { status: 'ready' | 'stale'; sourceChanged?: boolean; revision: number; blocks: { id: string; kind: string }[] };
+export type StudioSlideView = Omit<StudioSlide, 'composition' | 'showcase'> & {
+  componentInfo?: {
+    domain?: 'chart' | 'showcase';
+    status: 'ready' | 'stale';
+    sourceChanged?: boolean;
+    revision: number;
+    blocks: { id: string; kind: string }[];
+  };
 };
 
 export interface StudioProjectView extends Omit<StudioProject, 'slides' | 'revisions' | 'scriptRevisions' | 'brief' | 'sessions'> {
@@ -1435,6 +1575,7 @@ export interface StudioState {
   projects: StudioProjectSummary[];
   project: StudioProjectView | null;
   catalogs: StyleCatalog[];
+  playbooks?: DeckPlaybookCatalogItem[];
   running: boolean;
   canInterject?: boolean;
   progress: StudioProgress | null;

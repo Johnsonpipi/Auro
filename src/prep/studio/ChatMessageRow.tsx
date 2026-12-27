@@ -2,6 +2,7 @@ import {
   RiArrowGoBackLine,
   RiArrowRightSLine,
   RiCheckLine,
+  RiDownload2Line,
   RiEditLine,
   RiFileCopyLine,
   RiFileList3Line,
@@ -9,17 +10,299 @@ import {
   RiFilmLine,
   RiImage2Line,
   RiImageAddLine,
+  RiLoader4Line,
   RiRefreshLine,
   RiSlideshowLine,
   RiSparkling2Line,
 } from '@remixicon/react';
 import { memo, useCallback, useMemo } from 'react';
 import { resolveStudioRefTarget } from '../../../electron/studio-ref-target';
-import type { StudioChatMessage, StudioTurnUndoMeta } from '../../../electron/types';
+import type { DeckDeliveryMode, StudioChatMessage, StudioTurnUndoMeta } from '../../../electron/types';
 import { formatMessageTimeDivider, shouldShowTimeDivider } from './agentTimeline';
 import { AgentTurnView } from './AgentTurnView';
+import './templates.css';
 
 export type ChatStepTarget = 'outline' | 'slides' | 'script';
+
+export interface DeckDeliveryAction {
+  label: string;
+  kind: 'accent' | 'subtle';
+  icon?: 'image' | 'sparkle' | 'arrow' | 'export' | 'loader';
+  onClick: () => void;
+}
+
+export interface DeckDeliverySecondaryAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface DeckImagingProgress {
+  done: number;
+  total: number;
+  label?: string;
+}
+
+export interface DeckDeliveryPlan {
+  nextAction: DeckDeliveryAction | null;
+  secondaryAction: DeckDeliverySecondaryAction | null;
+  metaSubline: string | null;
+  pendingTotal: number;
+}
+
+export function resolveDeckDeliveryPlan({
+  isLatestDeckReady,
+  isIncrementalDelivery,
+  slidesCount,
+  scriptReadyCount,
+  incrementalMissingNums,
+  totalMissingCount,
+  activeCatalogName,
+  deliveryMode,
+  imagingProgress,
+  pendingAiSlots,
+  pendingUserSlots = 0,
+  pendingSlotsTotal,
+  onGeneratePendingImages,
+  onOpenImageCenter,
+  onGenerateScripts,
+  onSelectStep,
+  onExportPptx,
+}: {
+  isLatestDeckReady: boolean;
+  isIncrementalDelivery: boolean;
+  slidesCount: number;
+  scriptReadyCount: number;
+  incrementalMissingNums: readonly number[];
+  totalMissingCount: number;
+  activeCatalogName?: string;
+  deliveryMode?: DeckDeliveryMode;
+  imagingProgress?: DeckImagingProgress | null;
+  pendingAiSlots: number;
+  pendingUserSlots?: number;
+  pendingSlotsTotal?: number;
+  onGeneratePendingImages(): void;
+  onOpenImageCenter?(): void;
+  onGenerateScripts(slideNumbers?: number[]): void;
+  onSelectStep(step: ChatStepTarget): void;
+  onExportPptx?(): void | Promise<void>;
+}): DeckDeliveryPlan {
+  const safeAi = Math.max(0, pendingAiSlots);
+  const safeUser = Math.max(0, pendingUserSlots);
+  const pendingTotal = Math.max(pendingSlotsTotal ?? 0, safeAi + safeUser);
+  const pendingOther = Math.max(0, pendingTotal - safeAi);
+  const pendingPromptlessAi = Math.max(0, pendingOther - safeUser);
+  const isHandout = deliveryMode === 'handout';
+
+  if (!isLatestDeckReady) {
+    return { nextAction: null, secondaryAction: null, metaSubline: null, pendingTotal };
+  }
+
+  if (imagingProgress) {
+    const done = Math.max(0, imagingProgress.done);
+    const total = Math.max(0, imagingProgress.total);
+    const trimmedLabel = imagingProgress.label?.trim();
+    return {
+      nextAction: {
+        label: total > 0 ? `正在生成配图 ${done} / ${total}` : '正在生成配图…',
+        kind: 'accent',
+        icon: 'loader',
+        onClick: onOpenImageCenter ?? onGeneratePendingImages,
+      },
+      secondaryAction: null,
+      metaSubline: trimmedLabel || (total > 0 ? `已完成 ${done} / ${total} 张` : '正在生成插画并自动裁切…'),
+      pendingTotal: Math.max(pendingTotal, total > 0 ? Math.max(1, total - done) : 1),
+    };
+  }
+
+  let scriptAction: (DeckDeliveryAction & { skipLabel: string }) | null = null;
+  if (isIncrementalDelivery) {
+    if (scriptReadyCount > 0 && incrementalMissingNums.length > 0) {
+      scriptAction = {
+        label: `补这 ${incrementalMissingNums.length} 页讲稿`,
+        skipLabel: `跳过，补这 ${incrementalMissingNums.length} 页讲稿`,
+        kind: 'accent',
+        icon: 'sparkle',
+        onClick: () => onGenerateScripts([...incrementalMissingNums]),
+      };
+    } else if (scriptReadyCount === 0 && slidesCount > 0) {
+      scriptAction = {
+        label: '生成全篇讲稿',
+        skipLabel: '跳过，生成全篇讲稿',
+        kind: 'accent',
+        icon: 'sparkle',
+        onClick: () => onGenerateScripts(),
+      };
+    }
+  } else if (scriptReadyCount === 0 && slidesCount > 0) {
+    scriptAction = {
+      label: '生成全篇讲稿',
+      skipLabel: '跳过，生成全篇讲稿',
+      kind: 'accent',
+      icon: 'sparkle',
+      onClick: () => onGenerateScripts(),
+    };
+  } else if (totalMissingCount > 0) {
+    scriptAction = {
+      label: `补齐 ${totalMissingCount} 页讲稿`,
+      skipLabel: `跳过，补齐 ${totalMissingCount} 页讲稿`,
+      kind: 'accent',
+      icon: 'sparkle',
+      onClick: () => onGenerateScripts(),
+    };
+  } else {
+    scriptAction = {
+      label: '审阅讲稿',
+      skipLabel: '审阅讲稿',
+      kind: 'subtle',
+      icon: 'arrow',
+      onClick: () => onSelectStep('script'),
+    };
+  }
+
+  const exportAction: (DeckDeliveryAction & { skipLabel: string }) | null = onExportPptx
+    ? {
+        label: '导出 PPTX',
+        skipLabel: '跳过，导出 PPTX',
+        kind: 'accent',
+        icon: 'export',
+        onClick: () => void onExportPptx(),
+      }
+    : null;
+
+  let handoutNotesAction: DeckDeliverySecondaryAction | null = null;
+  if (isHandout) {
+    if (isIncrementalDelivery) {
+      if (scriptReadyCount > 0 && incrementalMissingNums.length > 0) {
+        handoutNotesAction = {
+          label: `补这 ${incrementalMissingNums.length} 页批注`,
+          onClick: () => onGenerateScripts([...incrementalMissingNums]),
+        };
+      } else if (scriptReadyCount === 0 && slidesCount > 0) {
+        handoutNotesAction = {
+          label: '生成阅读批注',
+          onClick: () => onGenerateScripts(),
+        };
+      }
+    } else if (scriptReadyCount === 0 && slidesCount > 0) {
+      handoutNotesAction = {
+        label: '生成阅读批注',
+        onClick: () => onGenerateScripts(),
+      };
+    } else if (totalMissingCount > 0) {
+      handoutNotesAction = {
+        label: `补齐 ${totalMissingCount} 页批注`,
+        onClick: () => onGenerateScripts(),
+      };
+    } else {
+      handoutNotesAction = {
+        label: '审阅批注',
+        onClick: () => onSelectStep('script'),
+      };
+    }
+  }
+
+  if (safeAi > 0) {
+    const metaSubline =
+      pendingOther === 0
+        ? `${safeAi} 张配图待补`
+        : safeUser > 0 && pendingPromptlessAi === 0
+          ? `${safeAi} 张 AI 配图、${safeUser} 张实拍/截图待补`
+          : safeUser > 0
+            ? `${pendingTotal} 张配图待补（含 ${safeUser} 张实拍/截图）`
+            : `${pendingTotal} 张配图待补（其中 ${safeAi} 张可一键生成）`;
+    const secondaryAction: DeckDeliverySecondaryAction | null =
+      pendingOther > 0 && onOpenImageCenter
+        ? { label: '配图中心', onClick: onOpenImageCenter }
+        : isHandout
+          ? exportAction
+            ? { label: exportAction.skipLabel, onClick: exportAction.onClick }
+            : null
+          : scriptAction
+            ? { label: scriptAction.skipLabel, onClick: scriptAction.onClick }
+            : null;
+    return {
+      nextAction: {
+        label: `补齐 ${safeAi} 张配图`,
+        kind: 'accent',
+        icon: 'image',
+        onClick: onGeneratePendingImages,
+      },
+      secondaryAction,
+      metaSubline,
+      pendingTotal,
+    };
+  }
+
+  if (pendingTotal > 0) {
+    const metaSubline =
+      safeUser === pendingTotal
+        ? `${safeUser} 张实拍/截图待补`
+        : safeUser > 0
+          ? `${pendingTotal} 张配图待补（含 ${safeUser} 张实拍/截图）`
+          : `${pendingTotal} 张配图待补`;
+    const secondaryAction: DeckDeliverySecondaryAction | null = isHandout
+      ? exportAction
+        ? { label: exportAction.skipLabel, onClick: exportAction.onClick }
+        : null
+      : scriptAction
+        ? { label: scriptAction.skipLabel, onClick: scriptAction.onClick }
+        : null;
+    return {
+      nextAction: {
+        label: '去配图中心补齐',
+        kind: 'accent',
+        icon: 'image',
+        onClick: onOpenImageCenter ?? onGeneratePendingImages,
+      },
+      secondaryAction,
+      metaSubline,
+      pendingTotal,
+    };
+  }
+
+  if (isHandout) {
+    if (exportAction) {
+      return {
+        nextAction: {
+          label: exportAction.label,
+          kind: exportAction.kind,
+          icon: exportAction.icon,
+          onClick: exportAction.onClick,
+        },
+        secondaryAction: handoutNotesAction,
+        metaSubline: activeCatalogName || null,
+        pendingTotal: 0,
+      };
+    }
+    return {
+      nextAction: handoutNotesAction
+        ? {
+            label: handoutNotesAction.label,
+            kind: 'subtle',
+            icon: 'arrow',
+            onClick: handoutNotesAction.onClick,
+          }
+        : null,
+      secondaryAction: null,
+      metaSubline: activeCatalogName || null,
+      pendingTotal: 0,
+    };
+  }
+
+  return {
+    nextAction: scriptAction
+      ? {
+          label: scriptAction.label,
+          kind: scriptAction.kind,
+          icon: scriptAction.icon,
+          onClick: scriptAction.onClick,
+        }
+      : null,
+    secondaryAction: null,
+    metaSubline: activeCatalogName || null,
+    pendingTotal: 0,
+  };
+}
 
 export interface ChatMessageRowProps {
   projectId?: string;
@@ -50,7 +333,11 @@ export interface ChatMessageRowProps {
   scriptReadyCount: number;
   missingScriptSlideNumbers: readonly number[];
   activeCatalogName?: string;
+  deliveryMode?: DeckDeliveryMode;
+  imagingProgress?: DeckImagingProgress | null;
   pendingAiSlots: number;
+  pendingUserSlots?: number;
+  pendingSlotsTotal?: number;
   onJumpSlide(idx: number): void;
   onAnswerAsk(msgId: string, stepId: string, answer: string, skipped?: boolean): Promise<boolean> | boolean | void;
   onRegenerate(msgId: string): void;
@@ -62,6 +349,8 @@ export interface ChatMessageRowProps {
   onGeneratePendingSlides?: () => void;
   onGenerateScripts(slideNumbers?: number[]): void;
   onGeneratePendingImages(): void;
+  onOpenImageCenter?(): void;
+  onExportPptx?(): void | Promise<void>;
 }
 
 export const ChatMessageRow = memo(function ChatMessageRow({
@@ -93,7 +382,11 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   scriptReadyCount,
   missingScriptSlideNumbers,
   activeCatalogName,
+  deliveryMode,
+  imagingProgress,
   pendingAiSlots,
+  pendingUserSlots = 0,
+  pendingSlotsTotal,
   onJumpSlide,
   onAnswerAsk,
   onRegenerate,
@@ -105,6 +398,8 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onGeneratePendingSlides,
   onGenerateScripts,
   onGeneratePendingImages,
+  onOpenImageCenter,
+  onExportPptx,
 }: ChatMessageRowProps) {
   const target = useMemo(
     () => m.refTarget && resolveStudioRefTarget(m.refTarget, slideIds, isTemplateProject),
@@ -328,70 +623,27 @@ export const ChatMessageRow = memo(function ChatMessageRow({
               const incrementalMissingNums = validSlideNums.filter((n) => missingSet.has(n));
               const totalMissingCount = missingScriptSlideNumbers.length;
 
-              let nextAction:
-                | {
-                    label: string;
-                    kind: 'accent' | 'subtle';
-                    icon?: 'image' | 'sparkle' | 'arrow';
-                    onClick: () => void;
-                  }
-                | null = null;
-
-              if (isLatestDeckReady) {
-                if (pendingAiSlots > 0) {
-                  nextAction = {
-                    label: `补齐 ${pendingAiSlots} 张配图`,
-                    kind: 'accent',
-                    icon: 'image',
-                    onClick: onGeneratePendingImages,
-                  };
-                } else if (isIncrementalDelivery) {
-                  if (scriptReadyCount > 0 && incrementalMissingNums.length > 0) {
-                    nextAction = {
-                      label: `补这 ${incrementalMissingNums.length} 页讲稿`,
-                      kind: 'accent',
-                      icon: 'sparkle',
-                      onClick: () => onGenerateScripts(incrementalMissingNums),
-                    };
-                  } else if (scriptReadyCount === 0 && slidesCount > 0) {
-                    nextAction = {
-                      label: '生成全篇讲稿',
-                      kind: 'accent',
-                      icon: 'sparkle',
-                      onClick: () => onGenerateScripts(),
-                    };
-                  }
-                } else if (scriptReadyCount === 0 && slidesCount > 0) {
-                  nextAction = {
-                    label: '生成全篇讲稿',
-                    kind: 'accent',
-                    icon: 'sparkle',
-                    onClick: () => onGenerateScripts(),
-                  };
-                } else if (totalMissingCount > 0) {
-                  nextAction = {
-                    label: `补齐 ${totalMissingCount} 页讲稿`,
-                    kind: 'accent',
-                    icon: 'sparkle',
-                    onClick: () => onGenerateScripts(),
-                  };
-                } else {
-                  nextAction = {
-                    label: '审阅讲稿',
-                    kind: 'subtle',
-                    icon: 'arrow',
-                    onClick: () => onSelectStep('script'),
-                  };
-                }
-              }
+              const { nextAction, secondaryAction, metaSubline, pendingTotal } = resolveDeckDeliveryPlan({
+                isLatestDeckReady,
+                isIncrementalDelivery,
+                slidesCount,
+                scriptReadyCount,
+                incrementalMissingNums,
+                totalMissingCount,
+                activeCatalogName,
+                deliveryMode,
+                imagingProgress,
+                pendingAiSlots,
+                pendingUserSlots,
+                pendingSlotsTotal,
+                onGeneratePendingImages,
+                onOpenImageCenter,
+                onGenerateScripts,
+                onSelectStep,
+                onExportPptx,
+              });
 
               const hasAccentCta = nextAction?.kind === 'accent';
-              const metaSubline =
-                isLatestDeckReady && (pendingAiSlots > 0 || activeCatalogName)
-                  ? pendingAiSlots > 0
-                    ? `${pendingAiSlots} 张配图待补`
-                    : activeCatalogName
-                  : null;
 
               if (hasAccentCta && nextAction) {
                 return (
@@ -414,6 +666,9 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                             </span>
                             <span className="studio-delivery-strip__dot" aria-hidden="true" />
                           </span>
+                          {pendingTotal > 0 && metaSubline && (
+                            <span className="studio-delivery-strip__meta">{metaSubline}</span>
+                          )}
                           {visibleChips.length > 0 && (
                             <span className="studio-delivery-strip__chips">
                               {visibleChips.map((num) => (
@@ -459,16 +714,43 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      className="studio-delivery-cta is-accent"
-                      disabled={running}
-                      onClick={nextAction.onClick}
-                    >
-                      {nextAction.icon === 'image' && <RiImageAddLine size={13.5} />}
-                      {nextAction.icon === 'sparkle' && <RiSparkling2Line size={13.5} />}
-                      <span>{nextAction.label}</span>
-                    </button>
+                    {secondaryAction ? (
+                      <div className="studio-delivery-card__actions">
+                        <button
+                          type="button"
+                          className="studio-delivery-cta is-accent"
+                          disabled={running}
+                          onClick={nextAction.onClick}
+                        >
+                          {nextAction.icon === 'image' && <RiImageAddLine size={13.5} />}
+                          {nextAction.icon === 'sparkle' && <RiSparkling2Line size={13.5} />}
+                          {nextAction.icon === 'export' && <RiDownload2Line size={13.5} />}
+                          {nextAction.icon === 'loader' && <RiLoader4Line size={13.5} className="studio-spin" />}
+                          <span>{nextAction.label}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="studio-delivery-cta is-secondary"
+                          disabled={running}
+                          onClick={secondaryAction.onClick}
+                        >
+                          <span>{secondaryAction.label}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="studio-delivery-cta is-accent"
+                        disabled={running}
+                        onClick={nextAction.onClick}
+                      >
+                        {nextAction.icon === 'image' && <RiImageAddLine size={13.5} />}
+                        {nextAction.icon === 'sparkle' && <RiSparkling2Line size={13.5} />}
+                        {nextAction.icon === 'export' && <RiDownload2Line size={13.5} />}
+                        {nextAction.icon === 'loader' && <RiLoader4Line size={13.5} className="studio-spin" />}
+                        <span>{nextAction.label}</span>
+                      </button>
+                    )}
                   </div>
                 );
               }

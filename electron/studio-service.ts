@@ -3,6 +3,13 @@ import { migrateChartPages } from './studio-charts/migrate';
 import { planSlideRoute } from './studio-charts/route';
 import { renderChanges, mutationKey, planChartEdit, pointEditArgs, chartPage, reflowEdits } from './studio-charts/edit';
 import { compareChartBodies, protectBody, restoreComposition, revisionFields, semanticSection, sourceChanged, slideView, stale, validatePoint } from './studio-charts/snapshot';
+import {
+  planShowcaseEdit,
+  pointShowcaseEditArgs,
+  reflowShowcaseEdits,
+  rethemeShowcaseSlides,
+} from './studio-showcase/edit';
+import { mergeShowcaseShellEdit } from './studio-showcase/snapshot';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import type { WikiService } from './wiki-service';
@@ -52,12 +59,14 @@ import {
   styleDir,
   updateSlotInSectionHtml,
 } from './ppt-styles';
+import { formatCachedMediaVisionContext, readImageDimensionsFromBuffer } from './studio-media-inspect';
 import { previousSlide, slideOutlineSpecHash, suspendSlideJob } from './studio-slide-jobs';
 import { resolveStudioRefTarget } from './studio-ref-target';
 import { activeCardModel, imageGenSettings, paceSettings, studioAgentSettings, studioBatchConcurrency } from './settings';
 import {
   clearRedactedHtmlCache,
   createStudioInterjectionInbox,
+  forgetStudioAgentSeenScreenshot,
   invalidateStudioAgentSession,
   rekeyStudioAgentSession,
   runStudioAgent,
@@ -71,6 +80,7 @@ import {
   generateStudioSlidesMicroBatch,
   generateTemplateLayoutSection,
   rewriteStudioSlideCards,
+  runStudioSlidesMicroBatchSession,
   scriptHeadExcerpt,
   scriptTailExcerpt,
   shortenSlideOverflowText,
@@ -116,6 +126,7 @@ import {
   studioDeckHtmlPath,
   studioProjectDir,
   commitChartChange,
+  commitShowcaseChange,
   updateSlideHtmlAndCheckStale,
   writeDeckHtmlFromProject,
   writeDeckSidecar,
@@ -124,6 +135,19 @@ import {
   exportCustomStyleToZipBuffer,
   importCustomStyleFromZipBuffer,
 } from './style-archive';
+import {
+  deleteCustomDeckPlaybook,
+  exportCustomPlaybookToZipBuffer,
+  getDeckPlaybook,
+  importCustomPlaybookFromZipBuffer,
+  isBuiltinPlaybookId,
+  isStandalonePlaybookZipBuffer,
+  listDeckPlaybookCatalogItems,
+  listDeckPlaybooks,
+  renameCustomDeckPlaybook,
+  resolveValidPlaybookId,
+  saveCustomDeckPlaybook,
+} from './studio-playbooks';
 import {
   checkDesignPdfSize,
   publishableTemplateSlides,
@@ -137,8 +161,12 @@ import {
   Deck,
   DeckBrief,
   DeckCheckReport,
+  DeckPlaybookCatalogItem,
+  DeckPlaybookId,
   DeckSlide,
   DeckTiming,
+  PlaybookExportResult,
+  PlaybookImportResult,
   PptStyleId,
   SlideCards,
   SlideRevision,
@@ -170,6 +198,7 @@ import {
   StudioRefTarget,
   StudioRunStatus,
   StudioScriptRewriteAction,
+  StudioImportPptxOptions,
   StudioSendChatParams,
   StudioSlide,
   StudioStartFromHubParams,
@@ -258,6 +287,13 @@ function sanitizeImageSlug(name: string, fallback: string): string {
     .slice(0, 24)
     .toLowerCase();
   return slug || fallback;
+}
+
+function selectedPlaybookFields(id?: DeckPlaybookId | null) {
+  if (id == null) return undefined;
+  const playbookId = resolveValidPlaybookId(id);
+  if (!playbookId) throw new Error('所选文稿体裁已不可用，请输入 / 重新选择');
+  return { playbookId, playbookPinned: true, deliveryMode: getDeckPlaybook(playbookId).defaultDeliveryMode };
 }
 
 function newMsg(
@@ -443,6 +479,7 @@ function slideContentKey(slide: StudioSlide): string {
     skip: Boolean(slide.skip),
     sectionHtml: slide.sectionHtml,
     composition: slide.composition,
+    showcase: slide.showcase,
     cards: slide.cards ?? null,
     templateMeta: slide.templateMeta ?? null,
   });
@@ -779,6 +816,7 @@ export class StudioService extends EventEmitter {
       projects: this.projectList(),
       project: this.project ? this.projectView(this.project) : null,
       catalogs: listStyleCatalogs(),
+      playbooks: listDeckPlaybookCatalogItems(),
       running: this.running,
       canInterject: Boolean(this.running && this.activeInterjectionInbox && !this.activeInterjectionInbox.isClosed),
       progress: this.progress,
@@ -1102,11 +1140,29 @@ export class StudioService extends EventEmitter {
           const meta = { title: next.title, conclusion: next.conclusion };
           if (os) {
             Object.assign(os, meta);
-            slide.outlineSpecHash = slideOutlineSpecHash(draft.outline!.styleId, os);
+            slide.outlineSpecHash = slideOutlineSpecHash(draft.outline!.styleId, os, draft.outline!.playbookId);
           }
           Object.assign(slide, meta);
           updateSlideHtmlAndCheckStale(slide, next.sectionHtml);
           slide.composition = next.composition;
+        }, signal);
+        const slide = project.slides[index];
+        this.redoStacks.delete(slide.id);
+        this.emit('section-updated', { studioId: project.id, slideIndex: index, sectionHtml: slide.sectionHtml });
+      },
+      commitShowcase: async (index, expected, next, reason, signal) => {
+        await commitShowcaseChange(project, index, expected, (draft, slide) => {
+          if (this.project !== project) throw stale();
+          this.pushRevision(draft, slide, reason, { source: 'agent', keepRedo: true });
+          const os = draft.outline!.slides.find(o => o.id === slide.id);
+          const meta = { title: next.title, conclusion: next.conclusion };
+          if (os) {
+            Object.assign(os, meta);
+            slide.outlineSpecHash = slideOutlineSpecHash(draft.outline!.styleId, os, draft.outline!.playbookId);
+          }
+          Object.assign(slide, meta);
+          updateSlideHtmlAndCheckStale(slide, next.sectionHtml);
+          slide.showcase = next.showcase;
         }, signal);
         const slide = project.slides[index];
         this.redoStacks.delete(slide.id);
@@ -1156,10 +1212,13 @@ export class StudioService extends EventEmitter {
           const target = project.slides.find(s => s.id === p.slideSpec.id);
           route = planSlideRoute(project, p.slideSpec, target && previousSlide(project, target), '', wikiCtx.recalledBlock);
         }
+        const mediaVisionBlock = formatCachedMediaVisionContext(project);
         return generateStudioSlide({
           ...p, projectId: project.id, route,
+          uploadedImages: p.uploadedImages ?? project.uploadedImages,
           ...(wikiCtx?.stanceBlock ? { wikiStanceBlock: wikiCtx.stanceBlock } : {}),
           ...(wikiCtx?.recalledBlock ? { wikiRecalledBlock: wikiCtx.recalledBlock } : {}),
+          ...(mediaVisionBlock ? { mediaVisionBlock } : {}),
         });
       },
       ...(studioAgentSettings().engine === 'antigravity-cli'
@@ -1168,10 +1227,43 @@ export class StudioService extends EventEmitter {
               const query = p.items.map((it) => `${it.slideSpec.title} ${it.slideSpec.conclusion}`).join(' ');
               const wikiCtx =
                 project.wikiId && this.wiki ? await this.wiki.getCardContext(project.wikiId, query) : undefined;
+              const mediaVisionBlock = formatCachedMediaVisionContext(project);
               return generateStudioSlidesMicroBatch({
                 ...p, projectId: project.id,
+                uploadedImages: p.uploadedImages ?? project.uploadedImages,
                 ...(wikiCtx?.stanceBlock ? { wikiStanceBlock: wikiCtx.stanceBlock } : {}),
                 ...(wikiCtx?.recalledBlock ? { wikiRecalledBlock: wikiCtx.recalledBlock } : {}),
+                ...(mediaVisionBlock ? { mediaVisionBlock } : {}),
+              });
+            },
+            runSlidesMicroBatchSession: async (
+              p: Omit<Parameters<typeof runStudioSlidesMicroBatchSession>[0], 'projectId'>,
+            ) => {
+              let wikiStanceBlock: string | undefined;
+              const chunksWithWiki =
+                project.wikiId && this.wiki
+                  ? await Promise.all(
+                      p.chunks.map(async (chunk) => {
+                        const query = chunk.items.map((it) => `${it.slideSpec.title} ${it.slideSpec.conclusion}`).join(' ');
+                        const wikiCtx = await this.wiki!.getCardContext(project.wikiId!, query);
+                        if (!wikiStanceBlock && wikiCtx?.stanceBlock) {
+                          wikiStanceBlock = wikiCtx.stanceBlock;
+                        }
+                        return {
+                          ...chunk,
+                          ...(wikiCtx?.recalledBlock ? { wikiRecalledBlock: wikiCtx.recalledBlock } : {}),
+                        };
+                      }),
+                    )
+                  : p.chunks;
+              const mediaVisionBlock = formatCachedMediaVisionContext(project);
+              return runStudioSlidesMicroBatchSession({
+                ...p,
+                projectId: project.id,
+                chunks: chunksWithWiki,
+                uploadedImages: p.uploadedImages ?? project.uploadedImages,
+                ...(wikiStanceBlock ? { wikiStanceBlock } : {}),
+                ...(mediaVisionBlock ? { mediaVisionBlock } : {}),
               });
             },
           }
@@ -1202,6 +1294,26 @@ export class StudioService extends EventEmitter {
         const absPath = safeResolveInside(projDir, src.relPath.split(/[\\/]+/));
         if (!absPath || !existsSync(absPath)) {
           return { output: { ok: false, error: `设计源文件已丢失或路径非法：${src.name}` } };
+        }
+
+        if (src.kind === 'pptx') {
+          const parsed = await readPptxForStudio(absPath);
+          const slide = parsed.slides[safePage - 1] ?? parsed.slides[0];
+          return {
+            output: {
+              ok: true,
+              sourceId: src.id,
+              sourceName: src.name,
+              kind: 'pptx',
+              pageNumber: safePage,
+              totalPages: Math.max(1, parsed.slides.length),
+              pageTitle: slide?.title || `第 ${safePage} 页`,
+              textExcerpt: slide?.text || '',
+              speakerNotes: slide?.notes || '',
+              extractedAssets: src.extractedAssets ?? [],
+              hasVisualScreenshot: false,
+            },
+          };
         }
 
         if (src.kind === 'pdf') {
@@ -1418,7 +1530,8 @@ export class StudioService extends EventEmitter {
     const last = list[list.length - 1];
     const hasSidecar = Boolean(opts?.slotSidecar && Object.keys(opts.slotSidecar).length > 0);
     const sameHtml = last?.sectionHtml === slide.sectionHtml &&
-      JSON.stringify(last.composition) === JSON.stringify(slide.composition);
+      JSON.stringify(last.composition) === JSON.stringify(slide.composition) &&
+      JSON.stringify(last.showcase) === JSON.stringify(slide.showcase);
     if (last && sameHtml && !hasSidecar) return;
     if (!opts?.keepRedo) {
       this.redoStacks.delete(slide.id);
@@ -1717,11 +1830,13 @@ export class StudioService extends EventEmitter {
                 shellHtml: '',
                 sampleTextTokens: ['品牌名称', 'BRAND NAME', '智能运营平台'],
                 keepTextTokens: ['目录', 'CONTENTS', 'THANK YOU'],
+                ...(params.extractPlaybook ? { extractPlaybookRequested: true } : {}),
               },
             }
           : {
               outline: {
                 projectName: title,
+                ...selectedPlaybookFields(params.playbookId),
                 audience: '',
                 positioning: '',
                 coreBase: '',
@@ -1792,9 +1907,11 @@ export class StudioService extends EventEmitter {
     filePaths?: string[];
     prompt?: string;
     autoRunAgent?: boolean;
+    extractPlaybook?: boolean;
   }): Promise<{ projectId: string } | null> {
     if (this.startingFromHub || this.refuseWhileRunning()) return null;
     const files = (params.filePaths ?? []).map((p) => String(p || '').trim()).filter(Boolean);
+    const extractPlaybook = Boolean(params.extractPlaybook);
     const attachments: StudioHubAttachment[] = files.map((fp, idx) => ({
       id: `tpl-src-${Date.now().toString(36)}-${idx}`,
       kind: 'doc',
@@ -1834,6 +1951,7 @@ export class StudioService extends EventEmitter {
             shellHtml: '',
             sampleTextTokens: ['品牌名称', 'BRAND NAME', '智能运营平台'],
             keepTextTokens: ['目录', 'CONTENTS', 'THANK YOU'],
+            ...(extractPlaybook ? { extractPlaybookRequested: true } : {}),
           },
           slides: [],
           messages: [
@@ -1871,13 +1989,16 @@ export class StudioService extends EventEmitter {
       }
     }
 
+    const defaultTplPrompt = extractPlaybook
+      ? '请提取我上传设计文档的完整视觉设计系统（制作包含 10～14 个完整版式的 PPT 模板），并同时提取这套文档的叙事体裁沉淀为配套自定义 Playbook（调用 extract_deck_playbook + save_deck_playbook）。'
+      : '请提取我上传设计文档的完整设计系统（色板、字体、页框、组件与配图画风），并制作一套包含 10～14 个完整版式的 PPT 模板。';
+
     return this.startFromHub({
       kind: 'template',
       styleId: 'cobalt-white',
       attachments,
-      prompt:
-        (params.prompt || '').trim() ||
-        '请提取我上传设计文档的完整设计系统（色板、字体、页框、组件与配图画风），并制作一套包含 10～14 个完整版式的 PPT 模板。',
+      extractPlaybook,
+      prompt: (params.prompt || '').trim() || defaultTplPrompt,
     });
   }
 
@@ -1985,11 +2106,34 @@ export class StudioService extends EventEmitter {
       shellHtml: draft.shellHtml,
       sampleTextTokens: draft.sampleTextTokens,
       keepTextTokens: draft.keepTextTokens,
+      defaultPlaybookId: draft.defaultPlaybookId,
       sourceProjectId: project.id,
       layouts,
       sourceAssetsDir: studioAssetsDir(project.id),
       previewJpeg,
     });
+
+    // Ensure companion custom Playbook records back-link `pairedStyleId = catalog.id`
+    if (draft.defaultPlaybookId && !isBuiltinPlaybookId(draft.defaultPlaybookId)) {
+      const pb = listDeckPlaybooks().find((item) => item.id === draft.defaultPlaybookId && item.source === 'custom');
+      if (pb && pb.pairedStyleId !== catalog.id) {
+        await saveCustomDeckPlaybook({
+          id: pb.id,
+          name: pb.name,
+          summary: pb.summary,
+          defaultDeliveryMode: pb.defaultDeliveryMode,
+          defaultChromeMode: pb.defaultChromeMode,
+          defaultProjectTitleFallback: pb.defaultProjectTitleFallback,
+          defaultChapterFallback: pb.defaultChapterFallback,
+          recommendedArchetypes: pb.recommendedArchetypes,
+          copyPolicy: pb.copyPolicy,
+          triggerKeywords: pb.triggerKeywords,
+          pairedStyleId: catalog.id,
+          playbookMd: pb.playbookMd,
+          overwrite: true,
+        }).catch(() => {});
+      }
+    }
 
     project.templateDraft = {
       ...draft,
@@ -2130,6 +2274,7 @@ export class StudioService extends EventEmitter {
         styleMd: docs.styleMd,
         shellHtml: detail.shellHtml,
         sampleTextTokens: detail.sampleTextTokens ?? ['品牌名称', 'BRAND NAME', '智能运营平台'],
+        ...(detail.defaultPlaybookId ? { defaultPlaybookId: detail.defaultPlaybookId } : {}),
         keepTextTokens: detail.keepTextTokens ?? ['目录', 'CONTENTS', 'THANK YOU'],
       },
       slides,
@@ -2239,17 +2384,97 @@ export class StudioService extends EventEmitter {
       });
       if (result.status === 'imported') {
         await this.emitChanged();
-        this.notify('success', `已导入模板「${result.catalog.name}」（共 ${result.catalog.layouts.length} 个版式）`);
+        const pairedNote = result.catalog.defaultPlaybookId
+          ? `，并同步载入配套体裁「${getDeckPlaybook(result.catalog.defaultPlaybookId).name}」`
+          : '';
+        this.notify(
+          'success',
+          `已导入模板「${result.catalog.name}」（共 ${result.catalog.layouts.length} 个版式${pairedNote}）`,
+        );
       }
       return result;
     });
   }
 
+  listPlaybooks(): DeckPlaybookCatalogItem[] {
+    return listDeckPlaybookCatalogItems();
+  }
+
+  async renameCustomPlaybook(playbookId: DeckPlaybookId, name: string): Promise<DeckPlaybookCatalogItem> {
+    if (this.refuseWhileRunning()) {
+      throw new Error('正在执行生成任务，请稍后再试');
+    }
+    const updated = await renameCustomDeckPlaybook(playbookId, name);
+    await this.emitChanged();
+    this.notify('success', `已将体裁包重命名为「${updated.name}」`);
+    return listDeckPlaybookCatalogItems().find((p) => p.id === updated.id)!;
+  }
+
+  async deleteCustomPlaybook(playbookId: DeckPlaybookId): Promise<boolean> {
+    if (this.refuseWhileRunning()) return false;
+    const existing = listDeckPlaybooks().find((p) => p.id === playbookId && p.source === 'custom');
+    const ok = await deleteCustomDeckPlaybook(playbookId);
+    if (!ok) {
+      this.notify('error', '删除体裁包失败（内置体裁不可删除）');
+      return false;
+    }
+    await this.emitChanged();
+    this.notify('success', `已移除自定义体裁包「${existing?.name || playbookId}」`);
+    return true;
+  }
+
+  async exportCustomPlaybook(playbookId: DeckPlaybookId, targetPath: string): Promise<PlaybookExportResult> {
+    const { buffer, name } = await exportCustomPlaybookToZipBuffer(playbookId);
+    await writeFile(targetPath, buffer);
+    this.notify('success', `已导出体裁包「${name}」到 ${path.basename(targetPath)}`);
+    return { filePath: targetPath, playbookId, name };
+  }
+
+  async importCustomPlaybook(
+    filePath: string,
+    conflictStrategy: StyleImportConflictStrategy = 'ask',
+  ): Promise<PlaybookImportResult> {
+    return this.serializeProjectAssets('__custom_playbooks__', async () => {
+      if (this.refuseWhileRunning()) {
+        throw new Error('当前有正在执行的任务，请完成后再导入体裁包');
+      }
+      const st = await stat(filePath);
+      if (!st.isFile()) {
+        throw new Error('体裁包不是有效的普通文件');
+      }
+      if (st.size > 10 * 1024 * 1024) {
+        throw new Error('体裁包文件过大（上限 10 MB）');
+      }
+      const zipBuffer = await readFile(filePath);
+      const result = await importCustomPlaybookFromZipBuffer(zipBuffer, {
+        conflictStrategy,
+        filePath,
+      });
+      if (result.status === 'imported') {
+        await this.emitChanged();
+        this.notify('success', `已导入叙事体裁包「${result.playbook.name}」`);
+      }
+      return result;
+    });
+  }
+
+  async detectZipArchiveKind(filePath: string): Promise<'playbook' | 'style'> {
+    const st = await stat(filePath);
+    if (!st.isFile() || st.size > 50 * 1024 * 1024) return 'style';
+    const buf = await readFile(filePath);
+    return (await isStandalonePlaybookZipBuffer(buf)) ? 'playbook' : 'style';
+  }
+
+  validatePlaybookSelection(id?: DeckPlaybookId | null): void {
+    selectedPlaybookFields(id);
+  }
+
   async importPptxForRedesign(
     pptxPath: string,
-    opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean; webSearch?: boolean },
+    opts?: StudioImportPptxOptions,
   ): Promise<{ projectId: string } | null> {
     if (this.startingFromHub || this.refuseWhileRunning()) return null;
+    const selectedPlaybook = selectedPlaybookFields(opts?.playbookId);
     const fp = (pptxPath || '').trim();
     if (!fp) return null;
     if (isLegacyPptPath(fp)) {
@@ -2303,11 +2528,13 @@ export class StudioService extends EventEmitter {
         const filename = `pptx-${Date.now()}-${i + 1}.${m.ext}`;
         await writeFile(path.join(studioAssetsDir(id), filename), m.data);
         const assetRelPath = `assets/${filename}`;
+        const dims = readImageDimensionsFromBuffer(m.data);
         uploadedImages.push({
           id: `pptx-img-${i + 1}`,
           name: displayName,
           assetRelPath,
           isLogo: repeated,
+          ...(dims ? { width: dims.width, height: dims.height } : {}),
         });
         if (repeated && !logoAsset) {
           logoAsset = assetRelPath;
@@ -2393,6 +2620,7 @@ export class StudioService extends EventEmitter {
         ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
         outline: {
           projectName: rawName,
+          ...selectedPlaybook,
           audience: '',
           positioning: '',
           coreBase: '',
@@ -2638,12 +2866,14 @@ export class StudioService extends EventEmitter {
 
           const assetRelPath = `assets/${filename}`;
           const displayName = makeUniqueDisplayName(rawName);
+          const dims = ext !== 'svg' ? readImageDimensionsFromBuffer(bytes) : null;
           const entry: StudioUploadedImage = {
             id: `img-${Date.now().toString(36)}-${uniqueToken}`,
             name: displayName,
             assetRelPath,
             isLogo,
             sha256,
+            ...(dims ? { width: dims.width, height: dims.height } : {}),
           };
           existing.push(entry);
           added.push(entry);
@@ -2693,6 +2923,14 @@ export class StudioService extends EventEmitter {
         const nextLogo = project.uploadedImages.find((u) => u.isLogo);
         project.outline.logoAsset = nextLogo?.assetRelPath;
       }
+      if (project.outline?.slides.length) {
+        for (const slide of project.outline.slides) {
+          if (slide.screenshot?.asset === target.assetRelPath) {
+            delete slide.screenshot;
+          }
+        }
+      }
+      forgetStudioAgentSeenScreenshot(project.id, target.assetRelPath);
       invalidateStudioAgentSession(project.id);
       await saveStudioProject(project);
       await gcUnreferencedProjectAssets(project);
@@ -3408,11 +3646,13 @@ export class StudioService extends EventEmitter {
                 const filename = `pptx-${Date.now()}-${idx}-${mi + 1}.${m.ext}`;
                 await writeFile(path.join(studioAssetsDir(project.id), filename), m.data);
                 const assetRelPath = `assets/${filename}`;
+                const dims = readImageDimensionsFromBuffer(m.data);
                 uploadedImages.push({
                   id: `pptx-img-${idx}-${mi + 1}`,
                   name: displayName,
                   assetRelPath,
                   isLogo: repeated,
+                  ...(dims ? { width: dims.width, height: dims.height } : {}),
                 });
                 if (repeated && project.outline && !project.outline.logoAsset) {
                   project.outline.logoAsset = assetRelPath;
@@ -3490,6 +3730,7 @@ export class StudioService extends EventEmitter {
           const slug = sanitizeImageSlug(imgName, isLogo ? 'logo' : 'img');
           let assetRelPath = '';
           let imgSha256: string | undefined;
+          let parsedDims: { width: number; height: number } | null = null;
           let reusedExisting: StudioUploadedImage | undefined;
 
           const findExistingByHash = async (hash: string): Promise<StudioUploadedImage | undefined> => {
@@ -3526,14 +3767,16 @@ export class StudioService extends EventEmitter {
                 await writeFile(path.join(studioAssetsDir(project.id), filename), safeBuf);
               }
             } else {
-              imgSha256 = await hashFileSha256(att.filePath);
+              const fileBytes = await readFile(att.filePath);
+              parsedDims = readImageDimensionsFromBuffer(fileBytes);
+              imgSha256 = createHash('sha256').update(fileBytes).digest('hex');
               reusedExisting = await findExistingByHash(imgSha256);
               if (reusedExisting) {
                 assetRelPath = reusedExisting.assetRelPath;
               } else {
                 const filename = `user-${Date.now()}-${idx}-${slug}.${ext}`;
                 assetRelPath = `assets/${filename}`;
-                await copyFile(att.filePath, path.join(studioAssetsDir(project.id), filename));
+                await writeFile(path.join(studioAssetsDir(project.id), filename), fileBytes);
               }
             }
           } else if (att.dataUrl) {
@@ -3546,6 +3789,8 @@ export class StudioService extends EventEmitter {
                 if (buf.length <= MAX_HUB_IMAGE_BYTES) {
                   if (ext === 'svg') {
                     buf = Buffer.from(sanitizeSvgContent(buf.toString('utf8')), 'utf8');
+                  } else {
+                    parsedDims = readImageDimensionsFromBuffer(buf);
                   }
                   imgSha256 = createHash('sha256').update(buf).digest('hex');
                   reusedExisting = await findExistingByHash(imgSha256);
@@ -3570,7 +3815,11 @@ export class StudioService extends EventEmitter {
                 assetRelPath,
                 isLogo,
                 ...(imgSha256 ? { sha256: imgSha256 } : {}),
+                ...(parsedDims ? { width: parsedDims.width, height: parsedDims.height } : {}),
               });
+            } else if (parsedDims && (!reusedExisting.width || !reusedExisting.height)) {
+              reusedExisting.width = parsedDims.width;
+              reusedExisting.height = parsedDims.height;
             }
             if (isLogo && project.outline && !project.outline.logoAsset) {
               project.outline.logoAsset = assetRelPath;
@@ -3660,6 +3909,7 @@ export class StudioService extends EventEmitter {
   }
 
   async sendChat(params: StudioSendChatParams): Promise<void> {
+    const selection = selectedPlaybookFields(params.playbookId);
     // Resolve point edits synchronously against the open project before exclusive() takes the lock.
     // Never create a project or truncate a retry's history for a stale canvas selection.
     const point = params.refTarget?.elementPath?.length ? params.refTarget : undefined;
@@ -3677,14 +3927,25 @@ export class StudioService extends EventEmitter {
       params = { ...params, activeSlideIndex: refTarget.slideIndex, editScope: 'active-slide', refTarget };
     } else {
       if (this.refuseWhileRunning()) return;
+      if (
+        params.playbookId !== undefined &&
+        (this.project?.kind === 'template' || resolveChatChannel(this.project, params.channel, params.activeStep) !== 'deck')
+      ) {
+        throw new Error('请在 PPT 大纲或页面对话中选择文稿体裁');
+      }
       project = await this.ensureActiveProjectForChat(params.preferredStyleId);
       if (this.refuseWhileRunning()) return;
     }
     const rawPrompt = (params.prompt || '').trim();
     if (params.refTarget?.blockId && !params.attachments?.length) {
       const slide = project.slides[params.refTarget.slideIndex];
-      const args = pointEditArgs(slide, params.refTarget, rawPrompt);
-      if (args) planChartEdit(slide, args, rawPrompt, params.refTarget);
+      if (slide?.showcase && !slide.composition) {
+        const sArgs = pointShowcaseEditArgs(slide, params.refTarget, rawPrompt, project);
+        if (sArgs) planShowcaseEdit(slide, sArgs, project, params.refTarget);
+      } else {
+        const args = pointEditArgs(slide, params.refTarget, rawPrompt);
+        if (args) planChartEdit(slide, args, rawPrompt, params.refTarget);
+      }
     }
     const incomingAttachments = params.attachments ?? [];
     const baseText =
@@ -3697,6 +3958,9 @@ export class StudioService extends EventEmitter {
     if (!baseText && incomingAttachments.length === 0) return;
 
     const channel = resolveChatChannel(project, params.channel, params.activeStep);
+    if (params.playbookId !== undefined && (channel !== 'deck' || project.kind === 'template' || !project.outline)) {
+      throw new Error('请在 PPT 大纲或页面对话中选择文稿体裁');
+    }
     const effectiveActiveStep: StudioActiveStep | undefined =
       project.kind === 'template'
         ? params.activeStep === 'outline'
@@ -3741,7 +4005,7 @@ export class StudioService extends EventEmitter {
 
         // Load user-attached raster images (up to 4 images, <= 4MB each) so vision-capable engines
         // (Builtin Gemini/OpenAI & Antigravity ACP) can directly inspect pasted screenshots in this turn.
-        const turnUserImages: Array<{ mimeType: string; data: string; name?: string }> = [];
+        const turnUserImages: Array<{ mimeType: string; data: string; name?: string; assetRelPath?: string }> = [];
         const RASTER_MIMES: Record<string, string> = {
           '.png': 'image/png',
           '.jpg': 'image/jpeg',
@@ -3759,7 +4023,13 @@ export class StudioService extends EventEmitter {
             const st = await stat(abs);
             if (st.size > 0 && st.size <= 4 * 1024 * 1024) {
               const buf = await readFile(abs);
-              turnUserImages.push({ mimeType, data: buf.toString('base64'), name: att.name });
+              const uploaded = project.uploadedImages?.find(u => u.assetRelPath === att.assetRelPath);
+              turnUserImages.push({
+                mimeType,
+                data: buf.toString('base64'),
+                name: att.name,
+                ...(uploaded && !uploaded.isLogo ? { assetRelPath: att.assetRelPath } : {}),
+              });
             }
           } catch {
             /* skip unreadable image */
@@ -3866,6 +4136,25 @@ export class StudioService extends EventEmitter {
           }
         }
 
+        // Apply only once the turn is accepted, after capturing the undo checkpoint.
+        // A follow-up may clarify the brief before write_outline is ever called.
+        if (params.playbookId !== undefined && project.outline) {
+          const outline = project.outline;
+          if (selection) {
+            if (getDeckPlaybook(outline.playbookId).id !== selection.playbookId) {
+              outline.deliveryMode = selection.deliveryMode;
+            }
+            outline.playbookId = selection.playbookId;
+            outline.playbookPinned = true;
+          } else {
+            delete outline.playbookPinned;
+            if (!outline.slides.length) {
+              delete outline.playbookId;
+              delete outline.deliveryMode;
+            }
+          }
+          invalidateStudioAgentSession(project.id);
+        }
         const msgExtra: Partial<Pick<StudioChatMessage, 'refTarget' | 'attachments'>> = {};
         if (params.refTarget) msgExtra.refTarget = params.refTarget;
         if (displayAttachments.length > 0) msgExtra.attachments = displayAttachments;
@@ -4022,7 +4311,25 @@ export class StudioService extends EventEmitter {
     if (!this.project) return;
     const project = this.project;
     const previous = project.outline?.slides ?? [];
-    project.outline = outline;
+    const prevById = new Map(previous.map((s) => [s.id, s] as const));
+    const validScreenshotAssets = new Set(
+      (project.uploadedImages ?? []).filter((u) => !u.isLogo).map((u) => u.assetRelPath),
+    );
+    const sanitizedSlides = outline.slides.map((s) => {
+      if (!s.screenshot) return s;
+      const asset = s.screenshot.asset;
+      const prevSlide = prevById.get(s.id);
+      const briefMovedOffAsset =
+        prevSlide !== undefined &&
+        prevSlide.visualBrief !== s.visualBrief &&
+        !s.visualBrief.includes(asset);
+      if (!validScreenshotAssets.has(asset) || briefMovedOffAsset) {
+        const { screenshot: _dropped, ...rest } = s;
+        return rest;
+      }
+      return s;
+    });
+    project.outline = { ...outline, slides: sanitizedSlides };
     project.slideJob = undefined;
     if (outline.projectName.trim()) {
       project.title = outline.projectName.trim();
@@ -4224,6 +4531,27 @@ export class StudioService extends EventEmitter {
     if (expectedProjectId !== undefined && project.id !== expectedProjectId) return;
     if (this.refuseWhileRunning(true)) return;
     const slide = project.slides[slideIndex];
+    if (slide.showcase && !slide.composition) {
+      await commitShowcaseChange(project, slideIndex, { inlineSlideId: slide.id }, (draft, current) => {
+        if (this.project !== project || this.running) throw stale();
+        const merged = mergeShowcaseShellEdit(current.sectionHtml, sectionHtml);
+        this.pushRevision(draft, current, reason, { keepRedo: true });
+        const outlineSlide = draft.outline!.slides.find(o => o.id === current.id);
+        const previous = captionSlots(current.sectionHtml);
+        const next = captionSlots(merged);
+        for (const field of ['title', 'conclusion'] as const) {
+          const text = next[field]?.value.trim();
+          if (!text || text === previous[field]?.value.trim()) continue;
+          current[field] = text;
+          if (outlineSlide) outlineSlide[field] = text;
+        }
+        if (outlineSlide) current.outlineSpecHash = slideOutlineSpecHash(draft.outline!.styleId, outlineSlide, draft.outline!.playbookId);
+        updateSlideHtmlAndCheckStale(current, merged);
+      });
+      this.redoStacks.delete(slide.id);
+      await this.emitChanged();
+      return;
+    }
     if (slide.composition) {
       await commitChartChange(project, slideIndex, { inlineSlideId: slide.id }, (draft, current) => {
         if (this.project !== project || this.running) throw stale();
@@ -4238,7 +4566,7 @@ export class StudioService extends EventEmitter {
           current[field] = text;
           if (outlineSlide) outlineSlide[field] = text;
         }
-        if (outlineSlide) current.outlineSpecHash = slideOutlineSpecHash(draft.outline!.styleId, outlineSlide);
+        if (outlineSlide) current.outlineSpecHash = slideOutlineSpecHash(draft.outline!.styleId, outlineSlide, draft.outline!.playbookId);
         updateSlideHtmlAndCheckStale(current, sectionHtml);
       });
       this.redoStacks.delete(slide.id);
@@ -4787,7 +5115,13 @@ export class StudioService extends EventEmitter {
 
     const genRes = await this.deckScriptsGenerator({
       outline,
-      slides: project.slides.map(s => s.composition ? { ...s, composition: undefined, sectionHtml: semanticSection(s) } : s),
+      slides: project.slides.map(s =>
+        s.composition
+          ? { ...s, composition: undefined, showcase: undefined, sectionHtml: semanticSection(s) }
+          : s.showcase
+            ? { ...s, showcase: undefined }
+            : s,
+      ),
       targetIndices,
       brief: project.brief,
       customInstruction: opts.customInstruction,
@@ -5263,7 +5597,7 @@ export class StudioService extends EventEmitter {
           (stampedId ? oldSlides.find((s) => s.id === stampedId) : undefined) ??
           oldSlides[Math.max(0, Math.min(oldSlides.length - 1, idx - 1))] ??
           oldSlides[0];
-        const cloned = stampedId === donor?.id && donor?.composition ? donor : undefined;
+        const cloned = stampedId === donor?.id && (donor?.composition || donor?.showcase) ? donor : undefined;
         if (cloned) protectBody(cloned, secHtml);
         return {
           ...(cloned ? structuredClone(cloned) : {}),
@@ -5384,12 +5718,13 @@ export class StudioService extends EventEmitter {
 
       this.pushRevision(project, slide, `切换版式：${slide.layoutId} → ${normalizedTarget}`);
       delete slide.composition;
+      delete slide.showcase;
       slide.layoutId = normalizedTarget;
       updateSlideHtmlAndCheckStale(slide, nextHtml, false);
       const spec = project.outline!.slides.find((os) => os.id === slide.id);
       if (spec) {
         spec.layoutId = normalizedTarget;
-        slide.outlineSpecHash = slideOutlineSpecHash(styleId, spec);
+        slide.outlineSpecHash = slideOutlineSpecHash(styleId, spec, project.outline!.playbookId);
       }
       await writeDeckHtmlFromProject(project);
       this.emit('section-updated', {
@@ -5467,10 +5802,16 @@ export class StudioService extends EventEmitter {
         this.notify('info', 'AI 未检测到可继续安全压缩的文本，原版面已保留');
         return;
       }
-      const rendered = (await reflowEdits(project, [{ idx: slideIndex, nextHtml: res.sectionHtml }], signal)).get(slideIndex);
+      const rendered = slide.composition
+        ? (await reflowEdits(project, [{ idx: slideIndex, nextHtml: res.sectionHtml }], signal)).get(slideIndex)
+        : undefined;
+      const showcaseReflow = !rendered && slide.showcase
+        ? reflowShowcaseEdits(project, [{ idx: slideIndex, nextHtml: res.sectionHtml }]).get(slideIndex)
+        : undefined;
       this.pushRevision(project, slide, 'AI 一键缩句收口');
       if (rendered) slide.composition = rendered.composition;
-      updateSlideHtmlAndCheckStale(slide, rendered?.sectionHtml ?? res.sectionHtml, false);
+      if (showcaseReflow) slide.showcase = showcaseReflow.showcase;
+      updateSlideHtmlAndCheckStale(slide, rendered?.sectionHtml ?? showcaseReflow?.sectionHtml ?? res.sectionHtml, false);
       if (project.kind === 'template' && project.templateDraft?.publishedAt) {
         project.templateDraft.dirtySincePublish = true;
       }
@@ -5907,7 +6248,7 @@ export class StudioService extends EventEmitter {
     if (renames.length > 0) {
       for (const s of project.slides) {
         // Component shells already use the brand/project roles updated by reconcileDeckChrome.
-        if (s.composition) continue;
+        if (s.composition || s.showcase) continue;
         let nextHtml = s.sectionHtml;
         for (const [from, to] of renames) {
           nextHtml = replaceInTextNodes(nextHtml, from, to);
@@ -6004,6 +6345,11 @@ export class StudioService extends EventEmitter {
           ...chartPage(project, project.slides[idx], idx), shellHtml: undefined,
         })), signal);
         const migrated = new Map(managed.map((idx, i) => [idx, compiled[i]]));
+        const showcaseManaged = project.slides.flatMap((s, idx) => (!s.composition && s.showcase) ? [idx] : []);
+        const showcaseMigrated = rethemeShowcaseSlides(project, showcaseManaged, {
+          nextStyleId: nextStyle,
+          rebuildShell: true,
+        });
         const adaptCacheKey = `aside-adapt:${project.id}:${nextStyle}`;
         const runOneMigration = async (idx: number) => {
           if (signal.aborted) return;
@@ -6011,7 +6357,8 @@ export class StudioService extends EventEmitter {
           const nextLayout = mapLayoutId(slide.layoutId, idx, total);
           try {
             const result = migrated.get(idx);
-            const migratedHtml = result?.sectionHtml ?? await adaptSlideToLayout({
+            const showcaseResult = showcaseMigrated.get(idx);
+            const migratedHtml = result?.sectionHtml ?? showcaseResult?.sectionHtml ?? await adaptSlideToLayout({
               targetStyleId: nextStyle,
               targetLayoutId: nextLayout,
               slideIndex: idx,
@@ -6030,10 +6377,11 @@ export class StudioService extends EventEmitter {
             slide.layoutId = nextLayout;
             slide.sectionHtml = migratedHtml;
             if (result) slide.composition = result.composition;
+            if (showcaseResult) slide.showcase = showcaseResult.showcase;
             const spec = outline.slides.find((os) => os.id === slide.id);
             if (spec) {
               spec.layoutId = nextLayout;
-              slide.outlineSpecHash = slideOutlineSpecHash(nextStyle, spec);
+              slide.outlineSpecHash = slideOutlineSpecHash(nextStyle, spec, outline.playbookId);
             }
           } catch (err) {
             if (signal.aborted) throw err;
@@ -6215,6 +6563,7 @@ export class StudioService extends EventEmitter {
               durationSec: null,
             });
             await this.serializeProjectAssets(project.id, () => clearSidecarSlotDataUrl(project.id, slot.slotId));
+            pruneResolvedSlotWarnings(project, [slot.slotId]);
             await writeDeckHtmlFromProject(project);
             this.emit('section-updated', {
               studioId: project.id,
@@ -6306,6 +6655,7 @@ export class StudioService extends EventEmitter {
           durationSec: null,
         });
         await clearSidecarSlotDataUrl(project.id, slotId);
+        pruneResolvedSlotWarnings(project, [slotId]);
         await writeDeckHtmlFromProject(project);
         await gcUnreferencedProjectAssets(project);
         this.emit('section-updated', {
@@ -6689,7 +7039,10 @@ export class StudioService extends EventEmitter {
           const result = await exportStudioDeckPptx(target.id, outPptxPath, {
             title: target.title,
             author: target.outline?.brandName || 'Auro PPT 创作坊',
+            playbookId: target.outline?.playbookId,
+            deliveryMode: target.outline?.deliveryMode,
             slidesMeta: target.slides,
+            outlineSlides: target.outline?.slides,
             signal,
           });
           const summary = `${result.slides} 页 · ${result.counts.text} 文本框 / ${result.counts.rect + result.counts.line + result.counts.path + result.counts.group} 矢量元素`;
@@ -6783,6 +7136,14 @@ export class StudioService extends EventEmitter {
       changedCount === 0 &&
       existingDeck.studio?.htmlHash !== undefined &&
       existingDeck.studio.htmlHash !== nextDeckHtmlHash
+    ) {
+      changedCount = 1;
+    }
+
+    if (
+      changedCount === 0 &&
+      ((existingDeck.playbookId ?? undefined) !== (project.outline?.playbookId ?? undefined) ||
+        (existingDeck.deliveryMode ?? undefined) !== (project.outline?.deliveryMode ?? undefined))
     ) {
       changedCount = 1;
     }
@@ -6953,13 +7314,22 @@ export class StudioService extends EventEmitter {
           }
           newFingerprints[s.id] = packSyncFingerprint(slideHtmlHash(s.sectionHtml), slideCardsHash(cards));
 
+          const outlineSpec =
+            project.outline?.slides.find((os) => os.id === s.id) ?? project.outline?.slides[idx];
+          const syncedNotes = [
+            s.conclusion ? `本页核心结论：${s.conclusion}` : '',
+            outlineSpec?.speakerIntent?.trim() ? `补充说明：${outlineSpec.speakerIntent.trim()}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
+
           return {
             id: slideId,
             index: idx + 1,
             hidden: Boolean(s.skip),
             title: s.title || plain.title,
             text: plain.text,
-            notes: s.conclusion ? `本页核心结论：${s.conclusion}` : '',
+            notes: syncedNotes,
             status: cards ? 'done' : 'pending',
             cards,
             edited: preserveHandEdit || Boolean(s.cardsEdited),
@@ -6996,12 +7366,16 @@ export class StudioService extends EventEmitter {
           slides,
           timing,
           brief: mergedBrief,
+          ...(project.outline?.playbookId ? { playbookId: project.outline.playbookId } : {}),
+          ...(project.outline?.deliveryMode ? { deliveryMode: project.outline.deliveryMode } : {}),
           ...(project.wikiId ? { wikiId: project.wikiId } : prevDeck?.wikiId ? { wikiId: prevDeck.wikiId } : {}),
           ...(renumbered?.length ? { renumbered } : {}),
           studio: {
             studioId: project.id,
             htmlPath,
             syncedAt: new Date().toISOString(),
+            ...(project.outline?.playbookId ? { playbookId: project.outline.playbookId } : {}),
+            ...(project.outline?.deliveryMode ? { deliveryMode: project.outline.deliveryMode } : {}),
             slideIds: project.slides.map((s) => s.id),
             sidecarHash,
             htmlHash: nextDeckHtmlHash,
@@ -7108,12 +7482,20 @@ export class StudioService extends EventEmitter {
     const htmlPath = studioDeckHtmlPath(project.id);
     const slides: DeckSlide[] = project.slides.map((s, idx) => {
       const plain = extractSlidePlainText(semanticSection(s));
+      const outlineSpec =
+        project.outline?.slides.find((os) => os.id === s.id) ?? project.outline?.slides[idx];
+      const previewNotes = [
+        s.conclusion || '',
+        outlineSpec?.speakerIntent?.trim() ? `补充说明：${outlineSpec.speakerIntent.trim()}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
       return {
         index: idx + 1,
         hidden: Boolean(s.skip),
         title: s.title || plain.title,
         text: plain.text,
-        notes: s.conclusion,
+        notes: previewNotes,
         status: s.cards ? 'done' : 'pending',
         cards: s.cards,
       };
@@ -7137,11 +7519,15 @@ export class StudioService extends EventEmitter {
       slides,
       timing,
       brief: previewBrief,
+      ...(project.outline?.playbookId ? { playbookId: project.outline.playbookId } : {}),
+      ...(project.outline?.deliveryMode ? { deliveryMode: project.outline.deliveryMode } : {}),
       ...(project.wikiId ? { wikiId: project.wikiId } : {}),
       studio: {
         studioId: project.id,
         htmlPath,
         syncedAt: new Date().toISOString(),
+        ...(project.outline?.playbookId ? { playbookId: project.outline.playbookId } : {}),
+        ...(project.outline?.deliveryMode ? { deliveryMode: project.outline.deliveryMode } : {}),
       },
     };
   }
@@ -7553,13 +7939,21 @@ export async function gcUnreferencedProjectAssets(project: StudioProject): Promi
     }
   }
 
+  const canPruneTplScaffold = await (async () => {
+    if (project.kind === 'template' || project.slides.length === 0) return false;
+    if (!project.slides.every((s) => s.status === 'done')) return false;
+    const slots = await readSlotsWithSidecar(project);
+    return slots.every((s) => s.media === 'video' || s.userSource || Boolean(s.src.trim()));
+  })();
+
   const removed: string[] = [];
   const entries = await readdir(assetsDir, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {
     if (!entry.isFile() || entry.name.startsWith('.')) continue;
     const ext = path.extname(entry.name).toLowerCase();
     if (!GC_IMAGE_EXTS.has(ext)) continue;
-    if (styleScaffoldFiles.has(entry.name)) continue;
+    const isTplScaffoldPhoto = /^tpl-[^/]+\.(?:jpe?g|png|webp)$/i.test(entry.name);
+    if (styleScaffoldFiles.has(entry.name) && !(canPruneTplScaffold && isTplScaffoldPhoto)) continue;
     const rel = `assets/${entry.name}`;
     if (referenced.has(rel)) continue;
     const resolved = safeResolveInside(assetsDir, [entry.name]);
@@ -7568,4 +7962,31 @@ export async function gcUnreferencedProjectAssets(project: StudioProject): Promi
     removed.push(rel);
   }
   return removed;
+}
+
+const EMPTY_SLOT_WARNING_WHY_RE = /^配图槽位(?:尚未生成图片|为空)|^image slot is empty/i;
+
+/**
+ * Removes stale "empty image slot" warnings from `project.checkReport.warnings` for slot IDs that
+ * have just been filled (via AI image generation or local image upload), keeping all other
+ * layout/slot warnings intact.
+ */
+export function pruneResolvedSlotWarnings(project: StudioProject, filledSlotIds: Iterable<string>): number {
+  if (!project.checkReport?.warnings || project.checkReport.warnings.length === 0) return 0;
+  const filledSet = new Set<string>();
+  for (const id of filledSlotIds) {
+    const trimmed = String(id || '').trim();
+    if (trimmed) filledSet.add(trimmed);
+  }
+  if (filledSet.size === 0) return 0;
+
+  const prev = project.checkReport.warnings;
+  const next = prev.filter(
+    (w) => !(EMPTY_SLOT_WARNING_WHY_RE.test(w.why || '') && filledSet.has((w.text || '').trim())),
+  );
+  const pruned = prev.length - next.length;
+  if (pruned > 0) {
+    project.checkReport = { ...project.checkReport, warnings: next };
+  }
+  return pruned;
 }

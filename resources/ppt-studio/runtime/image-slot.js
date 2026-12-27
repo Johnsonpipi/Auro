@@ -576,7 +576,7 @@
   class ImageSlot extends HTMLElement {
     static get observedAttributes() {
       return [
-        'shape', 'radius', 'mask', 'fit', 'placeholder', 'src', 'id',
+        'shape', 'radius', 'mask', 'fit', 'placeholder', 'src', 'id', 'data-showcase-crop',
         'credit', 'credit-href', 'media', 'poster', 'autoplay', 'loop', 'muted', 'data-duration',
       ];
     }
@@ -780,6 +780,7 @@
       this._img.addEventListener('load', () => {
         this._loadPending = false;
         this._releaseMask(true);
+        this._clampView();
         this._applyView();
       });
       this._img.addEventListener('error', () => {
@@ -1033,6 +1034,14 @@
     // handleEvent — one listener object for all four drag events keeps the
     // add/remove symmetric and the depth counter correct.
     handleEvent(e) {
+      if (this.hasAttribute('data-showcase-crop')) {
+        e.preventDefault();
+        e.stopPropagation();
+        if ((e.type === 'dragenter' || e.type === 'dragover') && e.dataTransfer) {
+          e.dataTransfer.dropEffect = 'none';
+        }
+        return;
+      }
       if (e.type === 'dragenter' || e.type === 'dragover') {
         // Without preventDefault the browser never fires 'drop'.
         e.preventDefault();
@@ -1312,6 +1321,20 @@
       // Pan range on each axis is half the overflow past the frame edge.
       const g = this._geom();
       if (!g) return;
+      // Managed overview and detail slots use the same source. The crop is in
+      // original-image fractions, independent of stage zoom and sidecar edits.
+      const crop = this.getAttribute('data-showcase-crop');
+      if (crop) {
+        const [x, y, w, h] = crop.split(',').map(Number);
+        if (x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= 1.00001 && y + h <= 1.00001) {
+          const k = Math.min(g.fw / (g.iw * w), g.fh / (g.ih * h));
+          this._view = {
+            s: k / g.base,
+            x: (0.5 - x - w / 2) * g.iw * k / g.fw * 100,
+            y: (0.5 - y - h / 2) * g.ih * k / g.fh * 100,
+          };
+        }
+      }
       const mx = Math.max(0, (g.iw * g.base * this._view.s / g.fw - 1) * 50);
       const my = Math.max(0, (g.ih * g.base * this._view.s / g.fh - 1) * 50);
       this._view.x = Math.max(-mx, Math.min(mx, this._view.x));
@@ -1408,7 +1431,8 @@
       this._ring.style.display = mask ? 'none' : '';
 
       // Controls and reframe entry gate on this so share links stay read-only.
-      const editable = !!(window.omelette && window.omelette.writeFile);
+      const managedCrop = this.hasAttribute('data-showcase-crop');
+      const editable = !managedCrop && !!(window.omelette && window.omelette.writeFile);
       this.toggleAttribute('data-editable', editable);
       this._sub.style.display = editable ? '' : 'none';
 
@@ -1416,7 +1440,7 @@
       // tool, so its value isn't guaranteed canvas-originated — only accept
       // data:image/ URLs from it. The `src` attribute is author-controlled
       // (Claude wrote it into the HTML) so it passes through unchanged.
-      let stored = this.id ? getSlot(this.id) : this._local;
+      let stored = managedCrop ? null : this.id ? getSlot(this.id) : this._local;
       if (stored && stored.u && !/^data:image\//i.test(stored.u)) stored = null;
       const srcAttr = this.getAttribute('src') || '';
       const isVideo = this.isVideoSlot();

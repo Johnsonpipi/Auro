@@ -16,7 +16,10 @@ import { App as AntApp, Tooltip } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileDropHint } from '../shared/FileDropHint';
 import { useStudioFileDrop } from './useStudioFileDrop';
+import { useDeckSlash } from './useDeckSlash';
 import type {
+  DeckPlaybookCatalogItem,
+  DeckPlaybookId,
   LlmProfileView,
   LlmSettingsView,
   PptStyleId,
@@ -69,6 +72,7 @@ type StudioHubMode = 'deck' | 'template';
 
 interface StudioHubDraft {
   prompt: string;
+  playbookId?: DeckPlaybookId;
   attachments: StudioHubAttachment[];
 }
 
@@ -212,6 +216,7 @@ export function formatRelativeTime(iso: string): string {
 
 export interface StudioHubProps {
   projects: StudioProjectSummary[];
+  playbooks?: DeckPlaybookCatalogItem[];
   catalogs: StyleCatalog[];
   wikis?: WikiSummary[];
   wikisLoaded?: boolean;
@@ -237,6 +242,7 @@ export interface StudioHubProps {
 
 export function StudioHub({
   catalogs,
+  playbooks,
   wikis = [],
   wikisLoaded = false,
   preferredStyle,
@@ -390,6 +396,15 @@ export function StudioHub({
   const isEmptyComposer = prompt.trim() === '' && attachments.length === 0;
   const canSend = !isEmptyComposer && !submitting && !running;
   const isUltrathink = /\bultrathink\b/i.test(prompt);
+  const slash = useDeckSlash({
+    editorRef, text: prompt, placement: 'bottom', playbooks: effectiveTemplateMode ? undefined : playbooks,
+    selectedId: hubDraft.playbookId, disabled: submitting,
+    onSelect(id, body) {
+      setHubDraft(cur => ({ ...cur, playbookId: id ?? undefined, prompt: body }));
+      setProjectMenuOpen(false);
+      setStyleMenuOpen(false);
+    },
+  });
 
   // Close style menu on outside click or Escape
   useEffect(() => {
@@ -533,6 +548,7 @@ export function StudioHub({
     try {
       const opts = {
         styleId: preferredStyle,
+        playbookId: hubDraft.playbookId,
         ...(selectedWikiId ? { wikiId: selectedWikiId } : {}),
         ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
         autoRunAgent: hasKey,
@@ -630,6 +646,7 @@ export function StudioHub({
 
   const handleSubmit = async () => {
     if (!canSend) return;
+    if (slash.selectActive()) return;
     const rawTrimmed = prompt.trim();
 
     if (!hasKey) {
@@ -676,6 +693,7 @@ export function StudioHub({
       const res = await api.studioStartFromHub({
         prompt: isTplCommand ? strippedBody : rawTrimmed,
         styleId: preferredStyle,
+        ...(!isTplCommand && hubDraft.playbookId ? { playbookId: hubDraft.playbookId } : {}),
         attachments,
         ...(isTplCommand ? { kind: 'template' as const } : {}),
         ...(!isTplCommand && selectedWikiId ? { wikiId: selectedWikiId } : {}),
@@ -779,6 +797,7 @@ export function StudioHub({
                   detail={!effectiveTemplateMode && !attachments.length && !running && dragCount === 1
                     ? '单独拖入 PPTX 可直接导入翻新' : '支持文档、图片和视频'}
                 />
+                {slash.menu}
                 <div
                   className="studio-hub-input-row"
                   onClick={(e) => {
@@ -790,17 +809,20 @@ export function StudioHub({
                     className="studio-hub-input"
                     value={prompt}
                     attachments={attachments}
-                    prefixToken={null}
+                    prefixToken={effectiveTemplateMode ? null : slash.prefixToken}
+                    onRemovePrefixToken={slash.onRemovePrefixToken}
                     disabled={submitting}
                     ariaLabel={effectiveTemplateMode ? '输入模板风格要求或参考说明' : '输入汇报主题与要求'}
-                    onChange={(val) => {
-                      if (hubMode !== 'template') {
-                        const snap = val.match(/^\/(?:template|tpl|模板)\s+([\s\S]*)$/i);
+                    onChange={(val, meta) => {
+                      if (slash.onChange(val, meta)) return;
+                      if (!meta?.isComposing && hubMode !== 'template') {
+                        const snap = val.match(/^\s*\/(?:template|tpl|模板)\s+([\s\S]*)$/i);
                         if (snap) {
                           setHubMode('template');
                           setStyleMenuOpen(false);
                           setProjectMenuOpen(false);
                           setPrompt(snap[1] || '');
+                          requestAnimationFrame(() => editorRef.current?.focus());
                           return;
                         }
                       }
@@ -809,6 +831,7 @@ export function StudioHub({
                     onRemoveAttachments={removeAttachments}
                     onPaste={handlePaste}
                     onKeyDown={(e) => {
+                      if (slash.onKeyDown(e)) return;
                       if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                         e.preventDefault();
                         void handleSubmit();
@@ -817,7 +840,9 @@ export function StudioHub({
                     placeholder={
                       effectiveTemplateMode
                         ? '拖入参考 PDF / HTML / 设计稿，或描述想要的色彩、字体与版式风格…'
-                        : '描述汇报主题、听众与时长，或拖入参考文档 / 旧 PPTX…'
+                        : slash.prefixToken
+                          ? '描述主题、听众与时长，或拖入参考资料…'
+                          : '输入 / 选择体裁，或直接描述汇报主题、听众与时长…'
                     }
                   />
                 </div>

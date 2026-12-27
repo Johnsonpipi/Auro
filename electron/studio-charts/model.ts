@@ -146,6 +146,18 @@ export function storedValue(text: string, unit: string) {
   return formatDecimal(value / 100n).replace('−', '-');
 }
 
+const ORDERED_CATEGORY_HEADER_RE =
+  /(?:时间|日期|年份?|年度|季度?|月份?|周次?|周期|阶段|时期|期次|里程碑|版本|period|date|year|quarter|month|week|stage|phase|time)/i;
+const ORDERED_CATEGORY_LABEL_RE =
+  /^(?:(?:19|20)\d{2}(?:\s*(?:年|Q[1-4]|[E预估]|[-—–~至]\s*(?:(?:19|20)?\d{2}\s*年?)?)?)?|Q[1-4]|第?[一二三四1-4]季度?|(?:1[0-2]|0?[1-9])月|(?:一|二|三|四|五|六|七|八|九|十|十一|十二)月|\d{1,2}[:：]\d{2}|\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?|第?[一二三四五六七八九十\d]+[期阶段步轮批次]|(?:T\+|Day|Week|Month|Year|Phase|Stage|V)\s*\d+(?:\.\d+)?|期初|期末|基期|本期|上期|同期|去年同期|改造前|改造后|上线前|上线后|当前|目标)$/i;
+
+function isOrderedCategorySeries(categoryHeader: string, labels: string[]): boolean {
+  if (labels.length < 2) return true;
+  if (ORDERED_CATEGORY_HEADER_RE.test(categoryHeader.trim())) return true;
+  const orderedCount = labels.filter((l) => ORDERED_CATEGORY_LABEL_RE.test(l.trim())).length;
+  return orderedCount * 5 >= labels.length * 3;
+}
+
 export function resolveComposition(spec: SplitSpec) {
   if (spec?.version !== 1 || spec.layout !== 'split-4-8' || !Array.isArray(spec.blocks) ||
       spec.blocks.length !== 2 || !Array.isArray(spec.datasets) || spec.datasets.length !== 1) {
@@ -169,7 +181,8 @@ export function resolveComposition(spec: SplitSpec) {
   validateIds(table.columns, 'columns.id');
   validateIds(table.rows, 'rows.id');
   const column = table.columns.find(c => c.id === series && c.type === 'number');
-  if (!column || !table.columns.some(c => c.id === chart.category && c.type === 'text')) {
+  const categoryColumn = table.columns.find(c => c.id === chart.category && c.type === 'text');
+  if (!column || !categoryColumn) {
     throw new ChartError('SOURCE', 'columns');
   }
   const unit = column.unit ? checkedText(column.unit, 'unit', 16) : '';
@@ -190,6 +203,54 @@ export function resolveComposition(spec: SplitSpec) {
     throw new ChartError('SOURCE', 'highlight');
   }
   const max = data.reduce((prev, curr) => curr.value > prev ? curr.value : prev, data[0].value);
+  const explicitSpan = metric.from !== data[0].id || metric.to !== data.at(-1)!.id;
+  const ordered = explicitSpan || isOrderedCategorySeries(categoryColumn.label, data.map(d => d.label));
+
+  let period = `${first.label} 至 ${last.label}`;
+  let endpoints = (first === last ? [first] : [first, last]).map(p => ({
+    label: p.label, display: formatDecimal(p.value) + (unit ? ' ' + unit : ''),
+  }));
+  let metricLabel = percent ? '变化（百分点）' : first.value > 0n ? '区间增幅' : '区间变化' + (unit ? `（${unit}）` : '');
+  let metricValue = !percent && first.value > 0n ? growthLabel(first.value, last.value) : formatDecimal(last.value - first.value);
+
+  if (!ordered) {
+    const ranked = [...data].sort((a, b) => (b.value > a.value ? 1 : b.value < a.value ? -1 : 0));
+    const leader = ranked[0];
+    const runnerUp = ranked[1];
+    const sum = data.reduce((acc, p) => acc + p.value, 0n);
+    const allNonNeg = data.every(p => p.value >= 0n);
+    const isShareComposition = percent && allNonNeg && sum >= 95n * SCALE && sum <= 105n * SCALE;
+    const fmtDisplay = (val: bigint) => formatDecimal(val) + (unit ? ' ' + unit : '');
+    period = leader.label;
+    if (isShareComposition) {
+      metricLabel = '最高占比';
+      metricValue = formatDecimal(leader.value) + '%';
+      endpoints = (runnerUp ? [leader, runnerUp] : [leader]).map(p => ({
+        label: p.label, display: fmtDisplay(p.value),
+      }));
+    } else if (percent) {
+      metricLabel = '最高项';
+      metricValue = formatDecimal(leader.value) + '%';
+      endpoints = (runnerUp ? [leader, runnerUp] : [leader]).map(p => ({
+        label: p.label, display: fmtDisplay(p.value),
+      }));
+    } else if (allNonNeg && sum > 0n && data.length > 1) {
+      const tenths = (leader.value * 1000n + sum / 2n) / sum;
+      metricLabel = '最高项占比';
+      metricValue = String(tenths / 10n) + (tenths % 10n ? '.' + String(tenths % 10n) : '') + '%';
+      endpoints = [
+        { label: leader.label, display: fmtDisplay(leader.value) },
+        { label: '合计', display: fmtDisplay(sum) },
+      ];
+    } else {
+      metricLabel = '最高项' + (unit ? `（${unit}）` : '');
+      metricValue = formatDecimal(leader.value);
+      endpoints = (runnerUp ? [leader, runnerUp] : [leader]).map(p => ({
+        label: p.label, display: fmtDisplay(p.value),
+      }));
+    }
+  }
+
   return {
     insightId: insight.id,
     chartId: chart.id,
@@ -198,13 +259,11 @@ export function resolveComposition(spec: SplitSpec) {
     headline: checkedText(insight.headline, 'headline'),
     title: checkedText(chart.title, 'title'),
     unit,
-    period: `${first.label} 至 ${last.label}`,
+    period,
     captionValues: { from: formatDecimal(first.value), to: formatDecimal(last.value), delta: formatDecimal(last.value - first.value) },
-    endpoints: (first === last ? [first] : [first, last]).map(p => ({
-      label: p.label, display: formatDecimal(p.value) + (unit ? ' ' + unit : ''),
-    })),
-    metricLabel: percent ? '变化（百分点）' : first.value > 0n ? '区间增幅' : '区间变化' + (unit ? `（${unit}）` : ''),
-    metricValue: !percent && first.value > 0n ? growthLabel(first.value, last.value) : formatDecimal(last.value - first.value),
+    endpoints,
+    metricLabel,
+    metricValue,
     points: data.map(({ id, label, value }) => ({
       id, label, value: Number(value) / Number(SCALE), display: formatDecimal(value),
       highlighted: high.mode === 'max' ? value === max : high.rowId === id,

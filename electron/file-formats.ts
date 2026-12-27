@@ -26,7 +26,7 @@ export const HUB_VIDEO_EXTENSIONS = ['mp4', 'm4v', 'webm', 'mov'];
 export const HUB_ALL_EXTENSIONS = Array.from(
   new Set([...HUB_DOC_EXTENSIONS, ...HUB_IMAGE_EXTENSIONS, ...HUB_VIDEO_EXTENSIONS]),
 );
-export const TEMPLATE_SOURCE_EXTENSIONS = ['pdf', 'html', 'htm'];
+export const TEMPLATE_SOURCE_EXTENSIONS = ['pdf', 'html', 'htm', 'pptx'];
 export const MAX_CROSS_PLATFORM_PDF_BYTES = 80 * 1024 * 1024;
 
 export const SUPPORTED_IMPORT_AUDIO_EXTS = new Set(['.m4a', '.mp3', '.wav', '.aac', '.mp4', '.flac', '.ogg', '.caf', '.aiff', '.aif']);

@@ -168,6 +168,19 @@
     }
 
     // ---- 1b. sibling text-block overlap detection ----
+    const branchPosFlags = (node, other) => {
+      let abs = false;
+      let transformed = false;
+      let cur = node;
+      while (cur && cur !== s && !cur.contains(other)) {
+        const curCs = getComputedStyle(cur);
+        if (curCs.position === 'absolute') abs = true;
+        if (curCs.transform && curCs.transform !== 'none') transformed = true;
+        if (abs && transformed) break;
+        cur = cur.parentElement;
+      }
+      return { abs, transformed };
+    };
     for (let a = 0; a < textBoxes.length; a++) {
       const ba = textBoxes[a];
       for (let b = a + 1; b < textBoxes.length; b++) {
@@ -175,11 +188,20 @@
         if (ba.el.contains(bb.el) || bb.el.contains(ba.el)) continue;
         const ox = Math.min(ba.r.right, bb.r.right) - Math.max(ba.r.left, bb.r.left);
         const oy = Math.min(ba.r.bottom, bb.r.bottom) - Math.max(ba.r.top, bb.r.top);
-        if (ox > 10 && oy > 10) {
+        if (ox <= 6 || oy <= 6) continue;
+        const fa = branchPosFlags(ba.el, bb.el);
+        const fb = branchPosFlags(bb.el, ba.el);
+        const isTransformed = fa.transformed || fb.transformed;
+        const isAbsolute = fa.abs || fb.abs;
+        const minOverlapPx = isTransformed ? 6 : 10;
+        const minRatio = isTransformed ? 0.15 : 0.35;
+        if (ox > minOverlapPx && oy > minOverlapPx) {
           const inter = ox * oy;
           const minArea = Math.min(ba.r.width * ba.r.height, bb.r.width * bb.r.height);
-          if (minArea > 0 && inter / minArea > 0.35) {
-            warn('overlapping text blocks', `${snip(ba.text, 18)} ∩ ${snip(bb.text, 18)}`);
+          if (minArea > 0 && inter / minArea > minRatio) {
+            const detail = `${snip(ba.text, 18)} ∩ ${snip(bb.text, 18)}`;
+            if (isAbsolute || isTransformed) problem('overlapping text blocks', detail);
+            else warn('overlapping text blocks', detail);
           }
         }
       }

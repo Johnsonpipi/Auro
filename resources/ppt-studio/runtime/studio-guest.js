@@ -26,6 +26,12 @@
     'data-studio-point-target',
   ];
 
+  // image-slot.js recomputes these on connection. Keep slot IDs and authored attributes.
+  const TRANSIENT_SLOT_ATTRS = [
+    'data-filled', 'data-editable', 'data-video', 'data-no-poster', 'data-swapping',
+    'data-attribution-error', 'data-credit', 'data-reframe', 'data-panning', 'data-over',
+  ];
+
   const params = new URLSearchParams(location.search);
   const isInspect = params.has('inspect');
   let currentMode = params.get('mode') || 'edit'; // 'edit' | 'preview' | 'present'
@@ -160,6 +166,9 @@
     TRANSIENT_SECTION_ATTRS.forEach((a) => clone.removeAttribute(a));
     clone.querySelectorAll('*').forEach((el) => {
       TRANSIENT_CHILD_ATTRS.forEach((a) => el.removeAttribute(a));
+    });
+    clone.querySelectorAll('[data-primitive-root="showcase"] image-slot').forEach((slot) => {
+      TRANSIENT_SLOT_ATTRS.forEach((a) => slot.removeAttribute(a));
     });
     return clone.outerHTML;
   }
@@ -326,8 +335,21 @@
     return block?.parentElement?.hasAttribute('data-chart-root') ? block : null;
   }
 
+  function showcaseBlock(el) {
+    const block = el?.closest?.('[data-primitive-id]');
+    return block?.parentElement?.getAttribute('data-primitive-root') === 'showcase' ? block : null;
+  }
+
   function inferElementRole(el) {
     if (!el) return '页面元素';
+    const sBlock = showcaseBlock(el);
+    if (sBlock) {
+      const partEl = el.closest?.('[data-primitive-part]');
+      if (partEl && sBlock.contains(partEl)) {
+        return partEl.getAttribute('data-label') || partEl.getAttribute('data-primitive-part') || '展示子项';
+      }
+      return sBlock.getAttribute('data-label') || '展示原语组件';
+    }
     const block = chartBlock(el);
     if (block) {
       const part = el.getAttribute('data-chart-part');
@@ -371,6 +393,8 @@
 
   function findPointTarget(hit, sec) {
     if (!hit || !sec || !sec.contains(hit) || hit === sec) return null;
+    const sBlock = showcaseBlock(hit);
+    if (sBlock) return hit.closest('[data-primitive-part]') || sBlock;
     const block = chartBlock(hit);
     if (block) return hit.closest('[data-chart-part]') || block;
     const slot = hit.closest && hit.closest('image-slot');
@@ -399,6 +423,8 @@
 
   function findExpandableParent(el, sec) {
     if (!el || !sec) return null;
+    const sBlock = showcaseBlock(el);
+    if (sBlock) return el === sBlock ? null : sBlock;
     const block = chartBlock(el);
     if (block) return el === block ? null : block;
     const er = el.getBoundingClientRect();
@@ -487,15 +513,26 @@
     const parentEl = findExpandableParent(el, sec);
     const parentPath = parentEl ? buildElementIndexPath(parentEl, sec) : [];
 
+    const sBlock = showcaseBlock(el);
     const block = chartBlock(el);
+    const managedRef = sBlock
+      ? {
+          blockId: sBlock.getAttribute('data-primitive-id'),
+          partId: el.getAttribute('data-primitive-part') || undefined,
+          compositionRevision: Number(sBlock.parentElement.getAttribute('data-primitive-revision')),
+          compositionKey: sBlock.parentElement.getAttribute('data-primitive-key'),
+        }
+      : block
+        ? {
+            blockId: block.getAttribute('data-chart-id'),
+            partId: el.getAttribute('data-chart-part') || undefined,
+            compositionRevision: Number(block.parentElement.getAttribute('data-chart-revision')),
+            compositionKey: block.parentElement.getAttribute('data-chart-key'),
+          }
+        : {};
     post({
       type: 'point-pick',
-      ...(block ? {
-        blockId: block.getAttribute('data-chart-id'),
-        partId: el.getAttribute('data-chart-part') || undefined,
-        compositionRevision: Number(block.parentElement.getAttribute('data-chart-revision')),
-        compositionKey: block.parentElement.getAttribute('data-chart-key'),
-      } : {}),
+      ...managedRef,
       slideIndex,
       slideId: sec.getAttribute('data-slide-id') || undefined,
       ...pointGeometry(),
@@ -945,11 +982,15 @@
         return;
       }
 
-      if (chartBlock(hit)) {
-        if (editingEl) finishEditing(true);
-        clearSelection(true);
-        post({ type: 'chart-hint' });
-        return;
+      if (chartBlock(hit) || showcaseBlock(hit)) {
+        // Allow clicking a video slot inside a showcase window so video playback controls still work
+        const vSlot = hit.closest && hit.closest('image-slot[media="video"]');
+        if (!vSlot) {
+          if (editingEl) finishEditing(true);
+          clearSelection(true);
+          post({ type: 'chart-hint' });
+          return;
+        }
       }
       const slot = hit.closest && hit.closest('image-slot');
       if (slot && sec.contains(slot)) {

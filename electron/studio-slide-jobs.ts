@@ -14,20 +14,29 @@ function outlineHash(outline: StudioOutline): string {
   return createHash('sha256').update(JSON.stringify(outline)).digest('hex');
 }
 
-export function slideOutlineSpecHash(styleId: string, spec: StudioOutlineSlide): string {
+export function slideOutlineSpecHash(styleId: string, spec: StudioOutlineSlide, playbookId?: string): string {
+  const payload: Record<string, unknown> = {
+    styleId,
+    layoutId: spec.layoutId,
+    chapter: spec.chapter,
+    title: spec.title,
+    conclusion: spec.conclusion,
+    pointsMarkdown: spec.pointsMarkdown,
+    visualBrief: spec.visualBrief,
+    ...(spec.screenshot ? { screenshot: spec.screenshot } : {}),
+    speakerIntent: spec.speakerIntent,
+  };
+  if (playbookId && playbookId !== 'solution-pitch') {
+    payload.playbookId = playbookId;
+  }
+  if (spec.archetype && spec.archetype !== 'auto') {
+    payload.archetype = spec.archetype;
+  }
+  if (spec.chromeMode && spec.chromeMode !== 'standard') {
+    payload.chromeMode = spec.chromeMode;
+  }
   return createHash('sha256')
-    .update(
-      JSON.stringify({
-        styleId,
-        layoutId: spec.layoutId,
-        chapter: spec.chapter,
-        title: spec.title,
-        conclusion: spec.conclusion,
-        pointsMarkdown: spec.pointsMarkdown,
-        visualBrief: spec.visualBrief,
-        speakerIntent: spec.speakerIntent,
-      }),
-    )
+    .update(JSON.stringify(payload))
     .digest('hex')
     .slice(0, 16);
 }
@@ -37,13 +46,19 @@ export function previousSlide(project: StudioProject, slide: StudioSlide): Studi
   const revision = slide.status === 'generating' && project.revisions[slide.id]?.at(-1);
   if (!revision) return { ...slide };
   return { ...slide, ...revision.chartMeta, status: 'done', layoutId: revision.layoutId,
-    sectionHtml: revision.sectionHtml, composition: revision.composition };
+    sectionHtml: revision.sectionHtml, composition: revision.composition, showcase: revision.showcase };
 }
 
-export function isSlideUpToDateDone(slide: StudioSlide | undefined, styleId: string, spec: StudioOutlineSlide, brief: StudioProject['brief']): boolean {
+export function isSlideUpToDateDone(
+  slide: StudioSlide | undefined,
+  styleId: string,
+  spec: StudioOutlineSlide,
+  brief: StudioProject['brief'],
+  playbookId?: string,
+): boolean {
   if (!slide || slide.status !== 'done' || slide.error || sourceChanged(slide, brief)) return false;
   if (slide.outlineSpecHash) {
-    return slide.outlineSpecHash === slideOutlineSpecHash(styleId, spec);
+    return slide.outlineSpecHash === slideOutlineSpecHash(styleId, spec, playbookId);
   }
   // Legacy slides generated before `outlineSpecHash` existed: match visible outline fields.
   return (
@@ -220,7 +235,7 @@ export class StudioSlideJobs {
     const slideById = new Map(project.slides.map((s) => [s.id, s]));
     const upToDateDoneIds = new Set(
       outline.slides
-        .filter((spec) => isSlideUpToDateDone(slideById.get(spec.id), outline.styleId, spec, project.brief))
+        .filter((spec) => isSlideUpToDateDone(slideById.get(spec.id), outline.styleId, spec, project.brief, outline.playbookId))
         .map((spec) => spec.id),
     );
     const hasMissingOrStale = outline.slides.some((s) => !upToDateDoneIds.has(s.id));

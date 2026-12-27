@@ -20,6 +20,7 @@
     "../electron/deck-sync.ts",
     "../electron/deck-match.ts",
     "../electron/project-proposals.ts",
-    "../electron/shortcuts.ts"
+    "../electron/shortcuts.ts",
+    "../electron/studio-playbooks/policies.ts"
   ]
 }

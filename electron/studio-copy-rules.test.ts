@@ -10,6 +10,7 @@ import {
   auditOutlineCopy,
   auditScriptText,
   auditSlideCopy,
+  countTitleDisplayChars,
   extractSlideCopyText,
   formatOutlineCopyAuditForAgent,
   formatScriptCopyAuditForAgent,
@@ -58,7 +59,7 @@ function makeOutline(overrides: Partial<StudioOutline> = {}): StudioOutline {
       {
         id: 's3',
         chapter: '方案怎么跑',
-        title: '录音落盘自动筛查，可疑单 5 分钟推给班组长',
+        title: '录音自动筛查，可疑单 5 分钟推送',
         layoutId: 'auto',
         conclusion: '机器负责海选，最终定责仍留在人手里。',
         pointsMarkdown: [
@@ -98,7 +99,7 @@ test('auditOutlineCopy passes clean speakable outlines and respects X-level non-
       {
         id: 's5',
         chapter: '试点安排',
-        title: '先拿售后组试跑两周，验证后再全员推广',
+        title: '先拿售后组试跑两周，验证后推广',
         layoutId: 'auto',
         conclusion: '两周后按实测漏检率决定是否扩到全客服中心。',
         pointsMarkdown: [
@@ -724,4 +725,88 @@ test('extractSlideCopyText strips explicitly hidden DOM subtrees (hidden, displa
   });
   assert.equal(audit.totalIssues, 0);
   assert.equal(audit.highSignalCount, 0);
+});
+
+test('countTitleDisplayChars and auditOutlineCopy enforce playbook titleMaxChars on content slides while skipping structural layouts', () => {
+  // CJK counts as 1, ASCII alnum counts as 0.5, spaces & punctuation excluded
+  assert.equal(countTitleDisplayChars('人工抽检只覆 3%，漏掉八成投诉隐患'), 15);
+  assert.equal(countTitleDisplayChars('API Key 配置与验证'), 8);
+  assert.equal(countTitleDisplayChars('2026 Q1 Revenue'), 7);
+
+  // Keynote (titleMaxChars = 12) flags 15-char content title, skips cover/chapter/closing
+  const keynoteOutline = makeOutline({
+    playbookId: 'keynote-speech',
+    slides: [
+      {
+        id: 'k1',
+        chapter: '封面',
+        title: '超过十二个字的演讲大会总标题完全不应该被标题上限拦截',
+        layoutId: 'cover',
+        conclusion: '',
+        pointsMarkdown: '- 主题演讲',
+        visualBrief: '封面',
+        speakerIntent: '',
+        budgetSec: 20,
+      },
+      {
+        id: 'k2',
+        chapter: '第一幕',
+        title: '这是一句超过十二字的过渡章节页标题也不拦截',
+        layoutId: 'chapter',
+        conclusion: '',
+        pointsMarkdown: '- 引出核心转折',
+        visualBrief: '极简章节页',
+        speakerIntent: '',
+        budgetSec: 15,
+      },
+      {
+        id: 'k3',
+        chapter: '转折',
+        title: '人工智能正在重塑每一家制造企业的现场决策方式',
+        layoutId: 'auto',
+        conclusion: '',
+        pointsMarkdown: '- 现场响应缩短到秒级',
+        visualBrief: '大字金句',
+        speakerIntent: '',
+        budgetSec: 45,
+      },
+    ],
+  });
+  const keynoteAudit = auditOutlineCopy(keynoteOutline, {
+    playbookId: 'keynote-speech',
+    copyPolicy: { requireConclusion: false, allowActionStepList: false, allowBreadcrumbArrows: false, titleMaxChars: 12 },
+  });
+  const titleIssues = keynoteAudit.issues.filter((i) => i.ruleId === 'title_too_long');
+  assert.equal(titleIssues.length, 1);
+  assert.equal(titleIssues[0].slideNumber, 3);
+  assert.equal(titleIssues[0].level, 'B');
+  assert.match(titleIssues[0].suggestion, /12 字/);
+
+  // Same 18-char title passes industry-research (titleMaxChars = 18) but flags business-plan (titleMaxChars = 16)
+  const eighteenCharOutline = makeOutline({
+    slides: [
+      {
+        id: 'r1',
+        chapter: '市场',
+        title: '国产工业视觉质检渗透率三年内翻倍增长',
+        layoutId: 'auto',
+        conclusion: '头部三家厂商合计拿走六成新增订单。',
+        pointsMarkdown: '- 华东产线替换速度最快',
+        visualBrief: '柱状图',
+        speakerIntent: '',
+        budgetSec: 60,
+      },
+    ],
+  });
+  const researchRes = auditOutlineCopy(eighteenCharOutline, {
+    playbookId: 'industry-research',
+    copyPolicy: { requireConclusion: true, allowActionStepList: false, allowBreadcrumbArrows: false, titleMaxChars: 18 },
+  });
+  assert.equal(researchRes.issues.filter((i) => i.ruleId === 'title_too_long').length, 0);
+
+  const bpRes = auditOutlineCopy(eighteenCharOutline, {
+    playbookId: 'business-plan',
+    copyPolicy: { requireConclusion: false, allowActionStepList: false, allowBreadcrumbArrows: false, titleMaxChars: 16 },
+  });
+  assert.equal(bpRes.issues.filter((i) => i.ruleId === 'title_too_long').length, 1);
 });

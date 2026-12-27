@@ -1,24 +1,34 @@
-import type { StudioOutline, StudioOutlineSlide } from './types';
+import {
+  getBuiltinOrDefaultCopyPolicy,
+  type PlaybookCopyPolicy,
+} from './studio-playbooks/policies';
+import type { DeckPlaybookId, SlideArchetype, StudioOutline, StudioOutlineSlide } from './types';
+
+/**
+ * Cross-genre universal syntactic anti-AI rules (shared across solution pitches,
+ * product showcases, user manuals, and custom playbooks).
+ */
+export const UNIVERSAL_ANTI_AI_RULES = `2. **直白去 AI 味硬规矩（只盯高信号句法病灶，同时守住信息守恒）**：
+   - **禁翻案腔**：不写「不是 A，而是 B」「并非……而是……」「与其说……不如说……」「看似……实则……」「不在于……而在于……」，**直接正面下判断**（被否定面若含关键边界，平实并列保留，如「挂在现有系统外层跑，不动原库」）。
+   - **禁提示语冒号与起手式**：不写「核心在于：」「关键是：」「一句话总结：」「原因如下：」「说白了，」「先说结论，」，删掉壳子直接写结论。
+   - **禁长定语与翻译腔壳**：中心词前不堆超过 15 字的长定语或连续两个「的」；不写「对于……来说」「就……而言」「在……方面」「当……时，」（操作手册中确需描述界面触发条件除外），把对象放回主语位拆成短句。
+   - **禁顿号连串过密**：单句内顿号不超过 2 个（不堆「覆盖采集、清洗、建模、治理、编排、审计全流程」），合并概括或拆成具体动作。
+   - **全篇锁死同一个原名（禁同义重命名）**：同一个系统、产品、界面模块或动作全篇用同一个大白话原名，绝不为了避重复轮换叫「底座 / 中枢 / 引擎 / 基座 / 范式」或「提升 / 提高 / 增强 / 优化」。
+   - **打破机械同构三连**：非编号操作步骤页的相邻要点不逐字复刻同一句法骨架（如连续三条全是「通过 X 实现 Y，助力 Z」），按事实本身写；少用装饰性破折号（\`——\`），不用「像一位永不疲倦的超级大脑/智慧导师」类拟人空喻。
+   - **信息守恒与反误伤**：保留具体数字、时间、比例、清晰编号、精确控件名称与限定词（「约 / 可能 / 试点阶段」绝不改成绝对断言），绝不为了口语化删减实质事实。`;
 
 /**
  * Static writing & speakable-structure rules for PPT outlines (Stage 1).
  * Kept 100% static so provider KV-caches stay byte-identical across turns.
  */
-export const OUTLINE_COPY_RULES = `## 大纲文案与脱稿结构铁律（直观易懂 · 去 AI 味 · 不备稿也能开口讲）
-每页大纲的目标是让讲演者**不看逐字稿，扫一眼标题和要点就能顺畅开口讲人话**，听众也能一秒抓住重点：
-1. **三槽位明确分工，严禁标题和结论互抄**：
-   - \`title\`（≤16 字）：写带主语和动词的直接判断，让讲演者抬头就能念出第一句（例：✅「人工对账卡住交付，一单平均耗 2 天」；❌「传统业务流程痛点与效率瓶颈剖析」）。
-   - \`pointsMarkdown\`（忠实保留真实条数/层数/表格）：每条优先采用「**2～5 字短锚点**：一句带主语动作的白话事实」，按自然说话动线排列——痛点页走「以前怎么干 → 卡在哪 → 代价」，方案页走「输入什么 → 系统做哪一步 → 人拿到什么结果」，对比页同维度直给「旧做法 vs 新做法」，案例页走「原状 → 动作 → 变化/数字」。**上台开口测试**：每条要点必须能看出「谁对什么做了哪步具体动作或带来什么变化」，禁写「构建…体系 / 打造…生态 / 完善…机制 / 形成…闭环」类悬空口号。
-   - \`conclusion\`（≤28 字）：**禁止把 \`title\` 换词复述一遍**；写讲完本页后听众该带走的一句实话，或自然引向下一页的过门句。
-   - \`chapter\`（≤8 字）：按听众关心的问题链起名（如「为什么现在改」「方案怎么跑」「成本与效果」「风险怎么兜底」），告别「背景与趋势 / 痛点与挑战 / 价值展望」八股目录。
-2. **直白去 AI 味硬规矩（只盯高信号句法病灶，同时守住信息守恒）**：
-   - **禁翻案腔**：不写「不是 A，而是 B」「并非……而是……」「与其说……不如说……」「看似……实则……」「不在于……而在于……」，**直接正面下判断**（被否定面若含关键边界，平实并列保留，如「挂在现有系统外层跑，不动原库」）。
-   - **禁提示语冒号与起手式**：不写「核心在于：」「关键是：」「一句话总结：」「原因如下：」「说白了，」「先说结论，」，删掉壳子直接写结论。
-   - **禁长定语与翻译腔壳**：中心词前不堆超过 15 字的长定语或连续两个「的」；不写「对于……来说」「就……而言」「在……方面」「当……时，」，把对象放回主语位拆成短句。
-   - **禁顿号连串过密**：单句内顿号不超过 2 个（不堆「覆盖采集、清洗、建模、治理、编排、审计全流程」），合并概括或拆成具体动作。
-   - **全篇锁死同一个原名（禁同义重命名）**：同一个系统、产品或动作全篇用同一个大白话原名，绝不为了避重复轮换叫「底座 / 中枢 / 引擎 / 基座 / 范式」或「提升 / 提高 / 增强 / 优化」。
-   - **打破机械同构三连**：同一页相邻要点不逐字复刻同一句法骨架（如连续三条全是「通过 X 实现 Y，助力 Z」），按事实本身写；少用装饰性破折号（\`——\`），不用「像一位永不疲倦的超级大脑/智慧导师」类拟人空喻。
-   - **信息守恒与反误伤**：保留具体数字、时间、比例、清晰编号与限定词（「约 / 可能 / 试点阶段」绝不改成绝对断言），绝不为了口语化删减实质事实。`;
+export const OUTLINE_COPY_RULES = `## 大纲文案与脱稿结构铁律（直观易懂 · 去 AI 味 · 随体裁自适应）
+每页大纲的目标是让主讲人或读者**一秒抓住核心重点，扫一眼标题和结构就能顺畅开口讲人话或照着操作**：
+1. **槽位明确分工，随当前体裁（Playbook）自适应，严禁标题和结论互抄**：
+   - \`title\`：按当前生效体裁起名——方案汇报写带主语和动词的直接业务判断（≤16 字，例：✅「人工对账卡住交付，一单平均耗 2 天」；❌「传统业务流程痛点与效率瓶颈剖析」）；商业计划书（BP）写投资人扫一眼记住的算账结论或硬核验证判断（≤16 字，例：「付费转化率 11.4%，单客 4 个月回本」）；产品介绍写高记忆点能力定调或用户体感短句（≤14 字）；操作手册直指当前任务或步骤目标（≤20 字，例：「步骤 2：填写模型 API Key 并验证连通性」）。
+   - \`pointsMarkdown\`（忠实保留真实条数/层数/表格/步骤）：禁写「构建…体系 / 打造…生态 / 完善…机制 / 形成…闭环」类悬空口号。方案汇报页采用「**2～5 字短锚点**：一句带主语动作的白话事实」（痛点走「以前怎么干 → 卡在哪 → 代价」，方案走「输入 → 系统动作 → 结果」，对比直给「旧做法 vs 新做法」）；商业计划书页直给自下而上的市场算账、单位经济模型（LTV/CAC/回本周期）、壁垒证据与融资里程碑；产品介绍页提炼极简特性短句与关键指标；操作手册页采用编号步骤写清「点哪里/填什么 → 预期界面反馈」（控件原名加 \`【...】\`，菜单路径用 \`▸\` 连接）。
+   - \`conclusion\`：**禁止把 \`title\` 换词复述一遍**；方案汇报页写讲完本页后听众该带走的一句实话或过门句（≤28 字）；商业计划书、产品特写页与操作手册步骤页若无需底部横幅可留空 \`""\`（配合 \`chromeMode: "no-conclusion"\` 或 \`"compact"\` 释放核心数字与大画面空间）。
+   - \`chapter\`（≤8 字）：按当前体裁自然推进（方案按听众问题链、BP 按创投决策逻辑链、产品按场景与亮点体验流、手册按上手任务流），告别「背景与趋势 / 痛点与挑战 / 价值展望」空洞八股目录。
+${UNIVERSAL_ANTI_AI_RULES}`;
 
 /**
  * Static copy-fidelity rule for Stage 2 HTML slide generation (`SLIDE_FILL_SYSTEM_PROMPT`).
@@ -64,6 +74,7 @@ export type OutlineCopyRuleId =
   | 'dash_overuse'
   | 'synonym_cycling'
   | 'title_conclusion_dup'
+  | 'title_too_long'
   | 'isomorphic_bullets'
   | 'rhetorical_qa_overuse'
   | 'repeated_opener'
@@ -220,7 +231,25 @@ function cleanSnippet(raw: string, maxLen = 42): string {
 }
 
 const SHORT_BULLET_ANCHOR_RE = /^(?:问题|原因|建议|重点|结论|总结|小结|核心|关键|答案|本质)[：:]$/;
-const SLIDE_SHORT_LABEL_RE = /^(?:问题|原因|建议|重点)[：:]$/;
+const SLIDE_SHORT_LABEL_RE = /^(?:问题|原因|建议|重点|现象|排查|注意|提示)[：:]$/;
+const MANUAL_SLIDE_ARCHETYPES = new Set<string>(['ui-walkthrough', 'prereq-checklist', 'troubleshoot-faq']);
+const NUMBERED_OR_UI_ACTION_LINE_RE =
+  /^(?:\d+[.、)]|[①②③④⑤⑥⑦⑧⑨⑩]|步骤\s*\d+[：:.\s])\s*|【[^】\n]{1,24}】|▸|(?:⌘|⌥|⇧|⌃|Ctrl\+|Alt\+|Shift\+)/i;
+
+function resolveCopyPolicy(
+  playbookId?: unknown,
+  override?: Partial<PlaybookCopyPolicy>,
+  slideArchetype?: SlideArchetype,
+): PlaybookCopyPolicy {
+  const base = getBuiltinOrDefaultCopyPolicy(playbookId);
+  const isManualArchetype = Boolean(slideArchetype && MANUAL_SLIDE_ARCHETYPES.has(slideArchetype));
+  return {
+    requireConclusion: isManualArchetype ? false : (override?.requireConclusion ?? base.requireConclusion),
+    allowActionStepList: isManualArchetype ? true : (override?.allowActionStepList ?? base.allowActionStepList),
+    allowBreadcrumbArrows: isManualArchetype ? true : (override?.allowBreadcrumbArrows ?? base.allowBreadcrumbArrows),
+    titleMaxChars: override?.titleMaxChars ?? base.titleMaxChars,
+  };
+}
 
 function isLineEndingColon(text: string, matchEndIndex: number): boolean {
   // X-level rule from lieflat-less-ai-tone: empty-lead-in colon directly introducing a list ("如下:\n- ...") is NOT AI-specific.
@@ -246,12 +275,17 @@ function scanFieldWithRegex(
   slideNumber: number | null,
   field: OutlineCopyIssue['field'],
   issues: OutlineCopyIssue[],
+  policy?: PlaybookCopyPolicy,
 ): void {
   if (!text.trim()) return;
   const sanitized = text.replace(URL_RE, '');
   const lines = sanitized.split('\n');
 
   for (const rule of REGEX_RULES) {
+    if (rule.ruleId === 'when_clause' && policy?.allowActionStepList) {
+      // Operational manuals and troubleshooting guides naturally describe conditional triggers ("当提示端口占用时，关闭旧进程").
+      continue;
+    }
     if (rule.ruleId === 'dense_enum') {
       // Skip markdown table rows for dense enumeration checks.
       for (const line of lines) {
@@ -332,8 +366,63 @@ function checkTitleConclusionDup(slide: StudioOutlineSlide, slideNumber: number,
   }
 }
 
-function bulletSkeletonSignature(line: string): string | null {
-  const cleaned = line
+/**
+ * Computes CJK-equivalent display width of a slide title: Hanzi/full-width chars count as 1,
+ * ASCII letters/digits count as 0.5, and whitespace/punctuation are excluded.
+ */
+export function countTitleDisplayChars(title: string): number {
+  const cleaned = (title || '')
+    .replace(/\*\*|__/g, '')
+    .replace(/`/g, '')
+    .replace(/[\s，。、：；！？,.;:!?()（）【】[\]「」『』《》·—–\-…/\\'"+*%％]/g, '');
+  let units = 0;
+  for (const ch of cleaned) {
+    units += /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/.test(ch) ? 1 : 0.5;
+  }
+  return Math.ceil(units);
+}
+
+function checkTitleMaxChars(
+  slide: StudioOutlineSlide,
+  slideNumber: number,
+  issues: OutlineCopyIssue[],
+  policy: PlaybookCopyPolicy,
+): void {
+  if (STRUCTURAL_LAYOUTS.has((slide.layoutId || '').trim().toLowerCase())) return;
+  const maxChars = policy.titleMaxChars;
+  if (!Number.isFinite(maxChars) || maxChars <= 0) return;
+  const rawTitle = (slide.title || '').trim();
+  if (!rawTitle) return;
+  const displayLen = countTitleDisplayChars(rawTitle);
+  if (displayLen > maxChars) {
+    issues.push({
+      level: 'B',
+      ruleId: 'title_too_long',
+      ruleName: '页面标题偏长',
+      slideNumber,
+      field: 'title',
+      excerpt: cleanSnippet(rawTitle, 36),
+      suggestion: `当前体裁单页标题上限为 ≤${maxChars} 字（当前约 ${displayLen} 字），请精简修饰词保留核心判断，确保单行落稳`,
+    });
+  }
+}
+
+function bulletSkeletonSignature(line: string, policy?: PlaybookCopyPolicy): string | null {
+  const trimmedRaw = line.trim();
+  if (policy?.allowActionStepList && NUMBERED_OR_UI_ACTION_LINE_RE.test(trimmedRaw)) {
+    // Still flag genuine AI buzzword adverbial slogans even inside numbered lists,
+    // while exempting natural numbered UI operation steps, hotkeys, and menu paths.
+    const bodyOnly = trimmedRaw
+      .replace(LEADING_BULLET_RE, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .trim();
+    if (/^(?:全面|深度|持续|精准|高效|智能|统一|全链路|全方位|端到端)[\u4e00-\u9fff]{2,6}/.test(bodyOnly)) {
+      return 'frame:buzz_adv_verb';
+    }
+    return null;
+  }
+
+  const cleaned = trimmedRaw
     .replace(LEADING_BULLET_RE, '')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .trim();
@@ -366,7 +455,12 @@ function bulletSkeletonSignature(line: string): string | null {
   return null;
 }
 
-function checkIsomorphicBullets(slide: StudioOutlineSlide, slideNumber: number, issues: OutlineCopyIssue[]): void {
+function checkIsomorphicBullets(
+  slide: StudioOutlineSlide,
+  slideNumber: number,
+  issues: OutlineCopyIssue[],
+  policy?: PlaybookCopyPolicy,
+): void {
   if (STRUCTURAL_LAYOUTS.has((slide.layoutId || '').trim().toLowerCase())) return;
   const raw = (slide.pointsMarkdown || '').replace(/\\r\\n|\\n/g, '\n');
   const lines = raw
@@ -376,10 +470,10 @@ function checkIsomorphicBullets(slide: StudioOutlineSlide, slideNumber: number, 
   if (lines.length < 3) return;
 
   for (let i = 0; i <= lines.length - 3; i += 1) {
-    const s0 = bulletSkeletonSignature(lines[i]);
+    const s0 = bulletSkeletonSignature(lines[i], policy);
     if (!s0) continue;
-    const s1 = bulletSkeletonSignature(lines[i + 1]);
-    const s2 = bulletSkeletonSignature(lines[i + 2]);
+    const s1 = bulletSkeletonSignature(lines[i + 1], policy);
+    const s2 = bulletSkeletonSignature(lines[i + 2], policy);
     if (s1 === s0 && s2 === s0) {
       issues.push({
         level: 'B',
@@ -395,15 +489,25 @@ function checkIsomorphicBullets(slide: StudioOutlineSlide, slideNumber: number, 
   }
 }
 
+export interface OutlineCopyAuditOptions {
+  playbookId?: DeckPlaybookId;
+  copyPolicy?: Partial<PlaybookCopyPolicy>;
+}
+
 /**
  * Pure TypeScript, millisecond-level outline copy auditor based on lieflat-less-ai-tone's
- * empirically verified A/B rules + PPT speakability checks.
+ * empirically verified A/B rules + Playbook-aware PPT speakability checks.
  */
-export function auditOutlineCopy(outline: StudioOutline): OutlineCopyAuditResult {
+export function auditOutlineCopy(
+  outline: StudioOutline,
+  options?: OutlineCopyAuditOptions,
+): OutlineCopyAuditResult {
   const issues: OutlineCopyIssue[] = [];
+  const effectivePlaybookId = options?.playbookId ?? outline.playbookId;
+  const deckPolicy = resolveCopyPolicy(effectivePlaybookId, options?.copyPolicy);
 
-  scanFieldWithRegex(outline.positioning || '', null, 'positioning', issues);
-  scanFieldWithRegex(outline.coreBase || '', null, 'coreBase', issues);
+  scanFieldWithRegex(outline.positioning || '', null, 'positioning', issues, deckPolicy);
+  scanFieldWithRegex(outline.coreBase || '', null, 'coreBase', issues, deckPolicy);
 
   let totalHan = extractHanzi(`${outline.positioning || ''}${outline.coreBase || ''}`).length;
   let totalDashes = ((outline.positioning || '') + (outline.coreBase || '')).split('——').length - 1;
@@ -414,13 +518,15 @@ export function auditOutlineCopy(outline: StudioOutline): OutlineCopyAuditResult
     const slide = outline.slides[idx];
     if (slide.skip) continue;
     const slideNumber = idx + 1;
+    const slidePolicy = resolveCopyPolicy(effectivePlaybookId, options?.copyPolicy, slide.archetype);
 
-    scanFieldWithRegex(slide.title || '', slideNumber, 'title', issues);
-    scanFieldWithRegex(slide.conclusion || '', slideNumber, 'conclusion', issues);
-    scanFieldWithRegex(slide.pointsMarkdown || '', slideNumber, 'pointsMarkdown', issues);
+    scanFieldWithRegex(slide.title || '', slideNumber, 'title', issues, slidePolicy);
+    scanFieldWithRegex(slide.conclusion || '', slideNumber, 'conclusion', issues, slidePolicy);
+    scanFieldWithRegex(slide.pointsMarkdown || '', slideNumber, 'pointsMarkdown', issues, slidePolicy);
 
     checkTitleConclusionDup(slide, slideNumber, issues);
-    checkIsomorphicBullets(slide, slideNumber, issues);
+    checkTitleMaxChars(slide, slideNumber, issues, slidePolicy);
+    checkIsomorphicBullets(slide, slideNumber, issues, slidePolicy);
 
     const slideText = `${slide.title || ''}\n${slide.conclusion || ''}\n${slide.pointsMarkdown || ''}`;
     totalHan += extractHanzi(slideText).length;
@@ -1390,6 +1496,7 @@ export function extractSlideCopyText(sectionHtml: string): string {
 export interface SlideCopyAuditInput {
   slideNumber: number;
   title?: string;
+  archetype?: SlideArchetype;
   sectionHtml?: string;
   text?: string;
   script?: string;
@@ -1406,6 +1513,8 @@ export interface SlideCopyAuditInput {
 export interface SlideCopyAuditOptions {
   target?: 'slide' | 'script' | 'both';
   bannedWords?: string[];
+  playbookId?: DeckPlaybookId;
+  copyPolicy?: Partial<PlaybookCopyPolicy>;
 }
 
 const SLIDE_COMMA_PROMPT_SHELL_RULE: RegexRuleDef = {
@@ -1510,7 +1619,12 @@ function scanSlideCanvasCommaShells(text: string, slideNumber: number, issues: O
   }
 }
 
-function checkSlideIsomorphicBullets(slideText: string, slideNumber: number, issues: OutlineCopyIssue[]): void {
+function checkSlideIsomorphicBullets(
+  slideText: string,
+  slideNumber: number,
+  issues: OutlineCopyIssue[],
+  policy?: PlaybookCopyPolicy,
+): void {
   const substantiveLines = slideText
     .split('\n')
     .map((l) => l.trim())
@@ -1522,10 +1636,10 @@ function checkSlideIsomorphicBullets(slideText: string, slideNumber: number, iss
   if (substantiveLines.length < 3) return;
 
   for (let i = 0; i <= substantiveLines.length - 3; i += 1) {
-    const s0 = bulletSkeletonSignature(substantiveLines[i]);
+    const s0 = bulletSkeletonSignature(substantiveLines[i], policy);
     if (!s0) continue;
-    const s1 = bulletSkeletonSignature(substantiveLines[i + 1]);
-    const s2 = bulletSkeletonSignature(substantiveLines[i + 2]);
+    const s1 = bulletSkeletonSignature(substantiveLines[i + 1], policy);
+    const s2 = bulletSkeletonSignature(substantiveLines[i + 2], policy);
     if (s1 === s0 && s2 === s0) {
       issues.push({
         level: 'B',
@@ -1577,9 +1691,10 @@ export function auditSlideCopy(
 
       if (visibleText) {
         auditedSlideCount += 1;
-        scanFieldWithRegex(visibleText, slideNumber, 'slide', issues);
+        const slidePolicy = resolveCopyPolicy(options?.playbookId, options?.copyPolicy, slide.archetype);
+        scanFieldWithRegex(visibleText, slideNumber, 'slide', issues, slidePolicy);
         scanSlideCanvasCommaShells(visibleText, slideNumber, issues);
-        checkSlideIsomorphicBullets(visibleText, slideNumber, issues);
+        checkSlideIsomorphicBullets(visibleText, slideNumber, issues, slidePolicy);
         scanBannedWords(visibleText, slideNumber, 'slide', bannedWords, issues);
 
         totalSlideHan += extractHanzi(visibleText).length;

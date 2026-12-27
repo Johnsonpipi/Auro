@@ -33,6 +33,7 @@ import { createDefaultShortcutStatus, SHORTCUT_ACTION_IDS, toPlatformAccelerator
 import { canPresentInStage, StagePlayer } from './stage';
 import { testImageGenChannel } from './studio-image';
 import { invalidateStyleCache, setCustomStylesRoot } from './ppt-styles';
+import { setCustomPlaybooksRoot } from './studio-playbooks';
 import { installStudioProtocolHandler, STUDIO_SCHEME } from './studio-protocol';
 import {
   HUB_ALL_EXTENSIONS,
@@ -95,6 +96,7 @@ import {
   StudioProject,
   StudioGenerateScriptsOptions,
   StudioScriptRewriteAction,
+  StudioImportPptxOptions,
   StudioSendChatParams,
   StudioStartFromHubParams,
   WikiChatModelSelection,
@@ -1170,6 +1172,8 @@ function hudStatus(): HudStatus {
     mode,
     following: follower.active,
     deckName: deck?.name ?? null,
+    ...(deck?.playbookId ? { playbookId: deck.playbookId } : {}),
+    ...(deck?.deliveryMode ? { deliveryMode: deck.deliveryMode } : {}),
     slide: slide ?? null,
     pace: pacer.hud(),
     paceSettings: paceSettings(),
@@ -2123,8 +2127,9 @@ function registerIpc() {
     'studio:choose-import-pptx',
     async (
       _event,
-      opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean; webSearch?: boolean },
+      opts?: StudioImportPptxOptions,
     ) => {
+      studio.validatePlaybookSelection(opts?.playbookId);
       const options: Electron.OpenDialogOptions = {
         title: '选择要翻新的 PPTX 演示文稿',
         buttonLabel: '导入翻新',
@@ -2142,7 +2147,7 @@ function registerIpc() {
     (
       _event,
       pptxPath: string,
-      opts?: { styleId?: PptStyleId; wikiId?: string; prompt?: string; autoRunAgent?: boolean; webSearch?: boolean },
+      opts?: StudioImportPptxOptions,
     ) => studio.importPptxForRedesign(pptxPath, opts),
   );
   handleIpc('prep', 'studio:rename-project', (_event, id: string, title: string) => studio.renameProject(id, title));
@@ -2257,12 +2262,12 @@ function registerIpc() {
   handleIpc(
     'prep',
     'studio:choose-template-sources',
-    async (_event, opts?: { prompt?: string; autoRunAgent?: boolean }) => {
+    async (_event, opts?: { prompt?: string; autoRunAgent?: boolean; extractPlaybook?: boolean }) => {
       const options: Electron.OpenDialogOptions = {
-        title: '选择带有设计的 PDF 或 HTML 文档',
-        buttonLabel: '导入并提取模板',
+        title: '选择带有设计或体裁结构的 PDF、HTML 或 PPTX 样稿',
+        buttonLabel: opts?.extractPlaybook ? '导入并双提模板与体裁' : '导入并提取模板',
         properties: ['openFile', 'multiSelections'],
-        filters: [{ name: '设计文档 (.pdf, .html, .dc.html)', extensions: TEMPLATE_SOURCE_EXTENSIONS }],
+        filters: [{ name: '设计源与样稿 (.pdf, .html, .dc.html, .pptx)', extensions: TEMPLATE_SOURCE_EXTENSIONS }],
       };
       const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
       if (result.canceled || result.filePaths.length === 0) return null;
@@ -2270,21 +2275,22 @@ function registerIpc() {
         filePaths: result.filePaths,
         prompt: opts?.prompt,
         autoRunAgent: opts?.autoRunAgent,
+        extractPlaybook: opts?.extractPlaybook,
       });
     },
   );
   handleIpc(
     'prep',
     'studio:start-template-project',
-    (_event, params: { filePaths?: string[]; prompt?: string; autoRunAgent?: boolean }) =>
+    (_event, params: { filePaths?: string[]; prompt?: string; autoRunAgent?: boolean; extractPlaybook?: boolean }) =>
       studio.startTemplateProject(params),
   );
   handleIpc('prep', 'studio:choose-design-sources', async () => {
     const options: Electron.OpenDialogOptions = {
-      title: '追加设计参考文档（PDF / HTML）',
+      title: '追加设计或体裁参考样稿（PDF / HTML / PPTX）',
       buttonLabel: '导入',
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: '设计文档 (.pdf, .html, .dc.html)', extensions: TEMPLATE_SOURCE_EXTENSIONS }],
+      filters: [{ name: '设计源与样稿 (.pdf, .html, .dc.html, .pptx)', extensions: TEMPLATE_SOURCE_EXTENSIONS }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     if (!result.canceled && result.filePaths.length > 0) {
@@ -2337,6 +2343,49 @@ function registerIpc() {
     'studio:import-custom-style',
     (_event, filePath: string, conflictStrategy?: 'ask' | 'copy' | 'overwrite') =>
       studio.importCustomStyle(filePath, conflictStrategy ?? 'ask'),
+  );
+  handleIpc('prep', 'studio:list-playbooks', () => studio.listPlaybooks());
+  handleIpc('prep', 'studio:rename-custom-playbook', (_event, playbookId: string, name: string) =>
+    studio.renameCustomPlaybook(playbookId, name),
+  );
+  handleIpc('prep', 'studio:delete-custom-playbook', (_event, playbookId: string) =>
+    studio.deleteCustomPlaybook(playbookId),
+  );
+  handleIpc('prep', 'studio:export-custom-playbook', async (_event, playbookId: string) => {
+    const target = studio.listPlaybooks().find((p) => p.id === playbookId && p.source === 'custom');
+    if (!target) {
+      throw new Error('暂仅支持导出自定义体裁包');
+    }
+    const safeName = sanitizeDialogFilename(target.name, '自定义体裁包');
+    const options: Electron.SaveDialogOptions = {
+      title: `导出叙事体裁包「${target.name}」`,
+      defaultPath: `${safeName}.playbook.zip`,
+      filters: [{ name: 'Auro 体裁包 (.zip)', extensions: ['zip'] }],
+    };
+    const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return null;
+    const outPath = result.filePath.toLowerCase().endsWith('.zip') ? result.filePath : `${result.filePath}.zip`;
+    return studio.exportCustomPlaybook(playbookId, outPath);
+  });
+  handleIpc('prep', 'studio:choose-import-custom-playbook', async () => {
+    const options: Electron.OpenDialogOptions = {
+      title: '导入 Auro 叙事体裁包 (.zip)',
+      buttonLabel: '导入',
+      properties: ['openFile'],
+      filters: [{ name: 'Auro 体裁包 (.zip)', extensions: ['zip'] }],
+    };
+    const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return studio.importCustomPlaybook(result.filePaths[0], 'ask');
+  });
+  handleIpc(
+    'prep',
+    'studio:import-custom-playbook',
+    (_event, filePath: string, conflictStrategy?: 'ask' | 'copy' | 'overwrite') =>
+      studio.importCustomPlaybook(filePath, conflictStrategy ?? 'ask'),
+  );
+  handleIpc('prep', 'studio:detect-zip-archive-kind', (_event, filePath: string) =>
+    studio.detectZipArchiveKind(filePath),
   );
   handleIpc('prep', 'studio:choose-brief-files', async () => {
     const options: Electron.OpenDialogOptions = {
@@ -2929,6 +2978,7 @@ app.whenReady().then(async () => {
   });
 
   setCustomStylesRoot(path.join(app.getPath('userData'), 'ppt-styles'));
+  setCustomPlaybooksRoot(path.join(app.getPath('userData'), 'studio-playbooks'));
   installStudioProtocolHandler();
   installMeetingMediaProtocolHandler();
   await loadSettings();

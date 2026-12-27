@@ -2,6 +2,11 @@ import { businessLines, resolveBusiness } from './business';
 import { createHash } from 'node:crypto';
 import { parseFragment, type DefaultTreeAdapterTypes as Tree } from 'parse5';
 import { resolveDeckThemeTokens, sanitizeSectionHtml } from '../ppt-styles';
+import {
+  assertShowcaseSubtreeIntact,
+  validateShowcaseComposition,
+  validateShowcasePoint,
+} from '../studio-showcase/snapshot';
 import type { DeckBrief, SlideRevision, StudioComposition, StudioProject, StudioRefTarget, StudioSlide, StudioSlideView } from '../types';
 import { resolveComposition, type ChartSpec, type ChartPage } from './model';
 
@@ -95,19 +100,40 @@ export function sourceChanged(slide: StudioSlide, brief: DeckBrief): boolean {
 }
 
 export function slideView(slide: StudioSlide, brief?: DeckBrief): StudioSlideView {
-  const { composition, ...view } = slide;
-  if (!composition) return view;
-  try {
-    validateComposition(slide);
-    return { ...view, componentInfo: { status: 'ready', revision: composition.revision,
-      ...(brief && sourceChanged(slide, brief) && { sourceChanged: true }),
-      blocks: composition.spec.blocks.map(({ id, kind }) => ({ id, kind })) } };
-  } catch {
-    return { ...view, componentInfo: { status: 'stale', revision: 0, blocks: [] } };
+  const { composition, showcase, ...view } = slide;
+  if (composition) {
+    try {
+      validateComposition(slide);
+      return { ...view, componentInfo: { domain: 'chart', status: 'ready', revision: composition.revision,
+        ...(brief && sourceChanged(slide, brief) && { sourceChanged: true }),
+        blocks: composition.spec.blocks.map(({ id, kind }) => ({ id, kind })) } };
+    } catch {
+      return { ...view, componentInfo: { domain: 'chart', status: 'stale', revision: 0, blocks: [] } };
+    }
   }
+  if (showcase) {
+    const check = validateShowcaseComposition(slide);
+    return {
+      ...view,
+      componentInfo:
+        check?.status === 'ready'
+          ? {
+              domain: 'showcase',
+              status: 'ready',
+              revision: showcase.revision,
+              blocks: showcase.spec.blocks.map(({ id, kind }) => ({ id, kind })),
+            }
+          : { domain: 'showcase', status: 'stale', revision: 0, blocks: [] },
+    };
+  }
+  return view;
 }
 
 export function validatePoint(slide: StudioSlide, ref: StudioRefTarget) {
+  if (slide.showcase && !slide.composition) {
+    validateShowcasePoint(slide, ref);
+    return;
+  }
   if (!ref.blockId && !slide.composition) return;
   if (!slide.composition || ref.slideId !== slide.id || !ref.elementPath?.length) throw stale();
   const current = validateComposition(slide);
@@ -127,6 +153,10 @@ export function validatePoint(slide: StudioSlide, ref: StudioRefTarget) {
 }
 
 export function protectBody(slide: StudioSlide, html: string) {
+  if (slide.showcase) {
+    assertShowcaseSubtreeIntact(slide.sectionHtml, html);
+    return;
+  }
   if (!slide.composition) return;
   const previous = validateComposition(slide);
   compareChartBodies(previous, html);
@@ -142,17 +172,22 @@ export function compareChartBodies(before: string | ReturnType<typeof tree>, aft
   return { previous: previous.section, next: next.section };
 }
 
-export function revisionFields(s: StudioSlide): Pick<SlideRevision, 'composition' | 'chartMeta'> {
-  return { ...(s.composition && { composition: structuredClone(s.composition) }),
+export function revisionFields(s: StudioSlide): Pick<SlideRevision, 'composition' | 'showcase' | 'chartMeta'> {
+  return {
+    ...(s.composition && { composition: structuredClone(s.composition) }),
+    ...(s.showcase && { showcase: structuredClone(s.showcase) }),
     chartMeta: { title: s.title, conclusion: s.conclusion, chapter: s.chapter, budgetSec: s.budgetSec, skip: s.skip,
       cardsHtmlHash: s.cardsHtmlHash,
       cardsStale: s.cardsStale, outlineSpecHash: s.outlineSpecHash } };
 }
 
 export function restoreComposition(project: StudioProject, slide: StudioSlide, rev: SlideRevision) {
-  if (!slide.composition && !rev.composition) return;
+  const touchedManaged = Boolean(slide.composition || rev.composition || slide.showcase || rev.showcase);
+  if (!touchedManaged) return;
   if (rev.composition) slide.composition = structuredClone(rev.composition);
   else delete slide.composition;
+  if (rev.showcase) slide.showcase = structuredClone(rev.showcase);
+  else delete slide.showcase;
   if (!rev.chartMeta) return;
   const { title, conclusion, outlineSpecHash } = rev.chartMeta;
   Object.assign(slide, { title, conclusion, outlineSpecHash });

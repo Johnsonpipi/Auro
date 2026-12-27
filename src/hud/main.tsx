@@ -1,7 +1,14 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { CardMode, HudStatus, ScriptLayout } from '../../electron/types';
+import type {
+  CardMode,
+  DeckDeliveryMode,
+  DeckPlaybookId,
+  HudStatus,
+  ScriptLayout,
+} from '../../electron/types';
 import { deckTitle } from '../../electron/deck-match';
+import { getPlaybookGuidanceLabels } from '../../electron/studio-playbooks/policies';
 import { api } from '../api';
 import { CardView } from '../shared/CardView';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
@@ -101,6 +108,8 @@ function Hud() {
   const { ppt } = status;
   const unlocked = !status.clickThrough;
   const paceHint = status.pace?.hint ?? null;
+  const guidanceLabels = getPlaybookGuidanceLabels(status.playbookId, status.deliveryMode);
+  const modeLabel = status.mode === 'verbatim' ? guidanceLabels.verbatimModeLabel : undefined;
 
   return (
     <HudPanel
@@ -138,6 +147,7 @@ function Hud() {
       look={status.appearance}
       page={ppt.kind === 'show' || ppt.kind === 'edit' ? { slide: ppt.slide, total: ppt.total } : null}
       mode={status.mode}
+      modeLabel={modeLabel}
       stealth={status.stealth}
       unlocked={unlocked}
       paused={status.mirrorFused}
@@ -149,6 +159,8 @@ function Hud() {
         ppt={stablePpt}
         slide={stableSlide}
         mode={status.mode}
+        playbookId={status.playbookId}
+        deliveryMode={status.deliveryMode}
         scriptLayout={status.appearance.scriptLayout}
       />
       {paceHint && <PaceStrip hint={paceHint} />}
@@ -160,11 +172,15 @@ const Body = memo(function Body({
   ppt,
   slide,
   mode,
+  playbookId,
+  deliveryMode,
   scriptLayout,
 }: {
   ppt: HudStatus['ppt'];
   slide: HudStatus['slide'];
   mode: CardMode;
+  playbookId?: DeckPlaybookId;
+  deliveryMode?: DeckDeliveryMode;
   scriptLayout: ScriptLayout;
 }) {
   if (ppt.kind === 'error') return <HudHint tone="error" title="读不到 PowerPoint" detail={ppt.message} />;
@@ -183,6 +199,8 @@ const Body = memo(function Body({
     <CardView
       cards={slide.cards}
       mode={mode}
+      playbookId={playbookId}
+      deliveryMode={deliveryMode}
       layout={scriptLayout}
     />
   );

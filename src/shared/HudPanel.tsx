@@ -18,6 +18,7 @@ interface Props {
   look: Pick<HudAppearance, 'style' | 'fontSize' | 'opacity'>;
   page: { slide: number; total: number } | null;
   mode: CardMode;
+  modeLabel?: string;
   stealth: boolean;
   unlocked?: boolean; // ⌥⌘M: the window can be dragged
   paused?: boolean; // displays are mirrored, so the cards are held back
@@ -35,7 +36,7 @@ interface Props {
 }
 
 // The floating window itself, shared by the real window and the preview on the settings page.
-export function HudPanel({ look, page, mode, stealth, unlocked, paused, externalScreen, dragTarget, pace, shortcuts, panelRef, style, children, ...pointer }: Props) {
+export function HudPanel({ look, page, mode, modeLabel, stealth, unlocked, paused, externalScreen, dragTarget, pace, shortcuts, panelRef, style, children, ...pointer }: Props) {
   const timeCalls = pace ? paceNeedsLook(pace.hud) : false;
   const showTime = pace && (timeCalls || (pace.showClock && look.style !== 'caption'));
   // The caption style keeps only the text; the top line comes back when something needs attention.
@@ -70,7 +71,7 @@ export function HudPanel({ look, page, mode, stealth, unlocked, paused, external
           {!stealth && <span className="hud-top__exposed">未隐身 · 会被录屏</span>}
           {look.style !== 'caption' && (
             <span className="hud-top__mode" title={modesTitle || undefined}>
-              {MODE_LABELS[mode]}
+              {modeLabel || MODE_LABELS[mode]}
             </span>
           )}
         </div>

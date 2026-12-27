@@ -1,0 +1,17 @@
+{
+  "id": "keynote-speech",
+  "version": 1,
+  "name": "主题演讲与大会 Keynote",
+  "summary": "面向行业峰会、大会主旨演讲、TED 与愿景宣讲：默认无结论条极简大屏美学，坚持一页一念与大字留白，把 85% 故事细节与气口留给提词稿。",
+  "defaultDeliveryMode": "live-talk",
+  "defaultChromeMode": "no-conclusion",
+  "defaultProjectTitleFallback": "大会主题演讲",
+  "defaultChapterFallback": "核心观点",
+  "recommendedArchetypes": ["hero-feature", "argument", "scenario-flow", "data-chart"],
+  "copyPolicy": {
+    "requireConclusion": false,
+    "allowActionStepList": false,
+    "allowBreadcrumbArrows": false,
+    "titleMaxChars": 12
+  }
+}

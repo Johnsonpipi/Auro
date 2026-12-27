@@ -15,8 +15,8 @@ deck-stage:not(:defined){visibility:hidden}
 <body>
 <deck-stage width="1920" height="1080">
 
-<!-- @layout layout-01 | 放射光晕居中封面 | 通用内容版式 | 容量：控制文案不溢出 1920×1080 容器 | 图片：无 -->
-<section data-layout="layout-01" data-label="L01 放射光晕居中封面" style="background:#F6F3EE;color:#282A27;font-family:'PingFang SC','Noto Sans SC','Microsoft YaHei','Segoe UI',sans-serif;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden;" data-slide-id="tpl-b2570352-6d79-40ae-ac59-155a1ec85ff4">
+<!-- @layout cover | 放射光晕居中封面 | 封面主视觉，展示方案主标题、副标题与核心价值标签 | 容量：主标题≤18字、副标题≤48字、4个价值标签 | 图片：有（16:9 放射光晕暖白封面背景 AI 生图槽位） -->
+<section data-layout="cover" data-label="L01 放射光晕居中封面" style="background:#F6F3EE;color:#282A27;font-family:'PingFang SC','Noto Sans SC','Microsoft YaHei','Segoe UI',sans-serif;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden;" data-slide-id="tpl-b2570352-6d79-40ae-ac59-155a1ec85ff4">
   <div style="position:relative;width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;padding:52px 80px 44px;box-sizing:border-box;overflow:hidden;">
     <!-- AI 生图放射光晕背景层 -->
     <image-slot id="tpl-layout-01-bg" shape="rect" fit="cover" placeholder="放射光晕暖白纸面封面背景" data-prompt="Ultra-minimalist high-end editorial annual report cover background in 16:9 widescreen, seamless warm off-white matte linen paper canvas (#F6F3EE), a clean warm-white circular disc placed precisely in the exact geometric center of the entire 16:9 canvas (dead center horizontally and vertically), surrounded by a very soft high-key diffused pastel halo glowing gently in muted sky blue (#7BB8E0), soft lavender (#B084E6), warm coral peach (#F5945C) and pale gold, hundreds of ultra-fine delicate hairlines of varying lengths radiating 360 degrees symmetrically outward from the centered disc and fading seamlessly into the warm off-white paper edges, airy bright low-contrast editorial luxury aesthetic ideal behind dark charcoal text, strictly NO text, NO letters, NO numbers, NO logos, NO boxes, NO people." style="position:absolute;inset:0;width:100%;height:100%;z-index:0;pointer-events:none;display:block;" src="assets/tpl-layout-01-bg-x53z-f972.jpg"></image-slot>
@@ -93,8 +93,8 @@ deck-stage:not(:defined){visibility:hidden}
   </div>
 </section>
 
-<!-- @layout layout-02 | 极简细线目录页 | 通用内容版式 | 容量：控制文案不溢出 1920×1080 容器 | 图片：无 -->
-<section data-label="L02 极简细线目录页" data-layout="layout-02" style="background:#F6F3EE;color:#282A27;font-family:'PingFang SC','Noto Sans SC','Microsoft YaHei','Segoe UI',sans-serif;display:flex;flex-direction:column;padding:48px 72px 40px;box-sizing:border-box;overflow:hidden;" data-slide-id="tpl-49448e95-ee87-4594-9d53-1578b7b289bf">
+<!-- @layout toc | 极简细线目录页 | 全篇目录导览与章节结构总览 | 容量：左侧导语+右侧4章目录 | 图片：无 -->
+<section data-label="L02 极简细线目录页" data-layout="toc" style="background:#F6F3EE;color:#282A27;font-family:'PingFang SC','Noto Sans SC','Microsoft YaHei','Segoe UI',sans-serif;display:flex;flex-direction:column;padding:48px 72px 40px;box-sizing:border-box;overflow:hidden;" data-slide-id="tpl-49448e95-ee87-4594-9d53-1578b7b289bf">
   <!-- 顶部极简页眉 -->
   <header style="display:flex;align-items:center;justify-content:space-between;margin-bottom:36px;flex-shrink:0;">
     <div style="display:inline-flex;align-items:center;gap:0;">
@@ -267,8 +267,8 @@ deck-stage:not(:defined){visibility:hidden}
   </footer>
 </section>
 
-<!-- @layout layout-03 | 左文右光晕章节页 | 通用内容版式 | 容量：控制文案不溢出 1920×1080 容器 | 图片：无 -->
-<section data-label="L03 左文右光晕章节页" data-layout="layout-03" style="background:#F6F3EE;color:#282A27;font-family:'PingFang SC','Noto Sans SC','Microsoft YaHei','Segoe UI',sans-serif;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden;" data-slide-id="tpl-4361c10d-45f0-4be6-8dbe-a5bf279569e1">
+<!-- @layout chapter | 左文右光晕章节页 | 大章节过渡与本章议题导览 | 容量：章节序号+主标题+导语+3议题卡 | 图片：有（右侧放射光晕章节视觉 AI 生图槽位） -->
+<section data-label="L03 左文右光晕章节页" data-layout="chapter" style="background:#F6F3EE;color:#282A27;font-family:'PingFang SC','Noto Sans SC','Microsoft YaHei','Segoe UI',sans-serif;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden;" data-slide-id="tpl-4361c10d-45f0-4be6-8dbe-a5bf279569e1">
   <div style="position:relative;flex:1;display:flex;flex-direction:column;padding:48px 72px 40px;box-sizing:border-box;overflow:hidden;">
     <!-- 纯净画布背景（柔光视觉由右侧 AI 生图承载） -->
 
@@ -2476,8 +2476,8 @@ deck-stage:not(:defined){visibility:hidden}
   </footer>
 </section>
 
-<!-- @layout layout-13 | 放射光晕极简致谢尾页 | 通用内容版式 | 容量：控制文案不溢出 1920×1080 容器 | 图片：无 -->
-<section data-layout="layout-13" data-label="L13 放射光晕极简致谢尾页" style="background:#F6F3EE;color:#282A27;font-family:'PingFang SC','Noto Sans SC','Microsoft YaHei','Segoe UI',sans-serif;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden;" data-slide-id="tpl-e89813b8-6085-423e-9370-433d7a3da001">
+<!-- @layout closing | 放射光晕极简致谢尾页 | 结束致谢与联络收束 | 容量：致谢标题+寄语+3项联络信息 | 图片：有（16:9 放射光晕暖白尾页背景 AI 生图槽位） -->
+<section data-layout="closing" data-label="L13 放射光晕极简致谢尾页" style="background:#F6F3EE;color:#282A27;font-family:'PingFang SC','Noto Sans SC','Microsoft YaHei','Segoe UI',sans-serif;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden;" data-slide-id="tpl-e89813b8-6085-423e-9370-433d7a3da001">
   <div style="position:relative;flex:1;display:flex;flex-direction:column;padding:52px 80px 44px;box-sizing:border-box;overflow:hidden;background:#F6F3EE;">
     <!-- AI 生图放射光晕背景底纹 -->
     <image-slot id="tpl-layout-13-bg" shape="rect" fit="cover" placeholder="放射光晕暖白纸面尾页背景" data-prompt="Ultra-minimalist high-end editorial annual report closing background in 16:9 widescreen, seamless warm off-white matte linen paper canvas (#F6F3EE) across the entire frame, a subtle clean warm-white circular disc softly positioned near the bottom edge surrounded by an ethereal diffused pastel halo in muted teal (#19A1B1), soft lavender (#B084E6) and warm peach (#F5945C), hundreds of ultra-fine delicate hairlines of varying lengths radiating outward and fading smoothly into the bright clean warm off-white upper and center paper space, completely flat seamless background, strictly NO boxes, NO rectangles, NO cards, NO borders, NO frames, NO text, NO letters, NO numbers, NO people." style="position:absolute;inset:0;width:100%;height:100%;z-index:0;pointer-events:none;display:block;" src="assets/tpl-layout-13-bg-ts1w-80e9.jpg"></image-slot>

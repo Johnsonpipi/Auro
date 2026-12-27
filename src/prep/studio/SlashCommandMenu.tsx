@@ -1,9 +1,11 @@
-import { autoUpdate, flip, offset, shift, size, useFloating } from '@floating-ui/react-dom';
+import { autoUpdate, flip, offset, size, useFloating } from '@floating-ui/react-dom';
+import { RiFilePpt2Line } from '@remixicon/react';
 import { memo, useCallback, useLayoutEffect } from 'react';
 import './templates.css';
 
 export interface SlashCommandItem {
   id: string;
+  icon?: 'ppt';
   command: string; // e.g. "/template"
   aliases?: string[]; // e.g. ["/模板", "/tpl"]
   description: string; // crisp single-line label
@@ -25,7 +27,7 @@ export function filterSlashCommands(
 ): SlashCommandItem[] {
   const q = extractSlashQuery(input);
   if (q === null) return [];
-  if (!q) return commands;
+  if (!q) return [...commands];
   return commands.filter((cmd) => {
     const cmdRaw = cmd.command.replace(/^\//, '').toLowerCase();
     if (cmdRaw.startsWith(q) || cmdRaw.includes(q)) return true;
@@ -34,6 +36,8 @@ export function filterSlashCommands(
     return false;
   });
 }
+
+const MAX_MENU_HEIGHT = 276;
 
 export const SlashCommandMenu = memo(function SlashCommandMenu({
   items,
@@ -53,13 +57,13 @@ export const SlashCommandMenu = memo(function SlashCommandMenu({
     transform: false,
     whileElementsMounted: autoUpdate,
     middleware: [
-      offset({ mainAxis: 6, crossAxis: 8 }),
+      offset(6),
       flip({ padding: 8, crossAxis: false }),
-      shift({ padding: 8 }),
       size({
         padding: 8,
-        apply({ elements, availableHeight }) {
-          elements.floating.style.maxHeight = `${Math.max(0, availableHeight)}px`;
+        apply({ elements, rects, availableHeight }) {
+          elements.floating.style.width = `${rects.reference.width}px`;
+          elements.floating.style.maxHeight = `${Math.max(0, Math.min(availableHeight, MAX_MENU_HEIGHT))}px`;
         },
       }),
     ],
@@ -74,12 +78,17 @@ export const SlashCommandMenu = memo(function SlashCommandMenu({
     const list = refs.floating.current;
     const active = list?.children[activeIndex] as HTMLElement | undefined;
     if (!isPositioned || !list || !active) return;
-    const bottom = active.offsetTop + active.offsetHeight;
-    if (active.offsetTop < list.scrollTop) list.scrollTop = active.offsetTop;
+    const style = getComputedStyle(list);
+    const padTop = parseFloat(style.paddingTop) || 0;
+    const padBottom = parseFloat(style.paddingBottom) || 0;
+    const top = active.offsetTop - padTop;
+    const bottom = active.offsetTop + active.offsetHeight + padBottom;
+    if (top < list.scrollTop) list.scrollTop = Math.max(0, top);
     else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
   }, [refs, isPositioned, activeIndex, items]);
 
   if (items.length === 0) return null;
+  const showIcons = items.some(item => item.icon);
   return (
     <div
       ref={setMenu}
@@ -96,13 +105,17 @@ export const SlashCommandMenu = memo(function SlashCommandMenu({
             type="button"
             role="option"
             aria-selected={active}
+            title={item.command + ' · ' + item.description}
             className={`studio-slash-item ${active ? 'is-active' : ''}`}
             onMouseEnter={() => onHover(idx)}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              onSelect(item);
-            }}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onSelect(item)}
           >
+            {showIcons && (
+              <span className="studio-slash-item__icon" aria-hidden="true">
+                {item.icon === 'ppt' && <RiFilePpt2Line size={16} />}
+              </span>
+            )}
             <code className="studio-slash-item__cmd">{item.command}</code>
             <span className="studio-slash-item__desc">{item.description}</span>
           </button>

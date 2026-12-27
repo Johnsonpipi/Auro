@@ -147,6 +147,8 @@ export function summarizeTurnActions(
       case 'get_deck_status':
       case 'read_slide':
       case 'inspect_deck_styles':
+      case 'inspect_uploaded_media':
+      case 'extract_deck_playbook':
       case 'view_slide_screenshot':
       case 'read_slide_scripts':
         readCount += 1;
@@ -184,11 +186,13 @@ export function summarizeTurnActions(
       case 'patch_outline':
       case 'write_slide':
       case 'edit_chart':
+      case 'edit_showcase_block':
       case 'edit_slide':
       case 'batch_edit_slides':
       case 'update_theme_tokens':
       case 'manage_slides':
       case 'edit_slide_scripts':
+      case 'save_deck_playbook':
         editCount += 1;
         break;
       case 'check_deck_layout':
@@ -563,6 +567,13 @@ export function toolPhrase(
         done: `更新了 ${slideTag || '当前页'} 的组件`,
       };
 
+    case 'edit_showcase_block':
+      return {
+        icon: 'edit-slide',
+        running: `正在调整 ${slideTag || '当前页'} 的展示原语…`,
+        done: `调整了 ${slideTag || '当前页'} 的展示原语`,
+      };
+
     case 'edit_slide':
       return {
         icon: 'edit-slide',
@@ -659,6 +670,27 @@ export function toolPhrase(
         done: issueCount > 0 ? `文案去 AI 味检查（检出 ${issueCount} 处文案问题）` : '文案去 AI 味检查（文案检查通过）',
       };
     }
+
+    case 'inspect_uploaded_media':
+      return {
+        icon: 'image',
+        running: '正在解析上传截图与视频画面…',
+        done: step.title.replace(/…+|\.{3}$/g, '').trim() || '解析了上传素材画面',
+      };
+
+    case 'extract_deck_playbook':
+      return {
+        icon: 'brief',
+        running: '正在归纳样稿叙事体裁与句法特征…',
+        done: '归纳了样稿叙事体裁特征',
+      };
+
+    case 'save_deck_playbook':
+      return {
+        icon: 'check',
+        running: '正在保存自定义叙事体裁包…',
+        done: step.title.replace(/…+|\.{3}$/g, '').trim() || '保存了自定义叙事体裁包',
+      };
 
     case 'view_slide_screenshot':
       return {

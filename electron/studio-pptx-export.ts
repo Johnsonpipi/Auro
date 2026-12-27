@@ -16,7 +16,14 @@ import * as fs from 'fs';
 import { rename, rm, writeFile } from 'fs/promises';
 import * as path from 'path';
 import * as zlib from 'zlib';
-import type { SlideCards, StudioSlide } from './types';
+import { getPlaybookGuidanceLabels, resolveEffectivePlaybookProfile } from './studio-playbooks/policies';
+import type {
+  DeckDeliveryMode,
+  DeckPlaybookId,
+  SlideCards,
+  StudioOutlineSlide,
+  StudioSlide,
+} from './types';
 
 export const EMU = 6350; // 12192000 EMU (13.333in) / 1920 px
 export const PATCH_SCALE = 2; // rasterised pieces are captured at 2x (3840 px across a full slide)
@@ -296,6 +303,7 @@ export interface PptxChartCheck {
   text: number;
   shape: number;
   path: number;
+  pic?: number;
   patch: number;
   reason?: string;
 }
@@ -344,54 +352,133 @@ export interface PptxExportResult {
   bytes: number;
 }
 
+export type PptxSlideMetaInput = Pick<StudioSlide, 'id' | 'skip' | 'cards'> & {
+  conclusion?: string;
+};
+
+export type PptxOutlineSlideMetaInput = {
+  id: string;
+  skip?: boolean;
+  speakerIntent?: string;
+  conclusion?: string;
+};
+
 export interface WritePptxOptions {
   title?: string;
   author?: string;
   font?: string;
-  slidesMeta?: ReadonlyArray<Pick<StudioSlide, 'id' | 'skip' | 'cards'>>;
+  playbookId?: DeckPlaybookId;
+  deliveryMode?: DeckDeliveryMode;
+  slidesMeta?: ReadonlyArray<PptxSlideMetaInput>;
+  outlineSlides?: ReadonlyArray<PptxOutlineSlideMetaInput>;
+}
+
+export interface SpeakerNotesFormatOptions {
+  playbookId?: DeckPlaybookId;
+  deliveryMode?: DeckDeliveryMode;
+  conclusion?: string;
+  speakerIntent?: string;
 }
 
 // ---------------------------------------------------------------- speaker notes
 
+function cleanReadableScriptText(rawScript: string): string {
+  const trimmed = (rawScript || '').trim();
+  if (!trimmed) return '';
+  const URL_OR_PATH_RE =
+    /https?:\/\/[^\s，。！？；：、）】》」"'`]+|(?<=^|[\s（([【《「"'])\/[^\s，。！？；：、）】》」"'`]+\/[^\s，。！？；：、）】》」"'`]*/g;
+  const saved: string[] = [];
+  const masked = trimmed.replace(URL_OR_PATH_RE, (m) => {
+    const token = `\uE000${saved.length}\uE001`;
+    saved.push(m);
+    return token;
+  });
+  return masked
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    // Replace explicit breath slashes (space-padded " / " between clauses, or CJK-adjacent "/") without touching CI/CD or 7/24.
+    .replace(/(?<=[\u4e00-\u9fff，。！？；：、”’）\])])\s*\/\s*(?=[\u4e00-\u9fff“‘（\[(])/g, '，')
+    .replace(/[ \t]+\/[ \t]+(?=[\u4e00-\u9fff])/g, '，')
+    .replace(/(?<=[\u4e00-\u9fff])[ \t]+\/[ \t]+/g, '，')
+    .replace(/([，。！？；：])，/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/\uE000(\d+)\uE001/g, (_m, i) => saved[Number(i)] ?? '')
+    .trim();
+}
+
 // Strips Aside's inline **stress** and breath / pause markers into clean, readable PowerPoint Speaker Notes
 // while preserving URLs, POSIX/Chinese paths, numeric ratios (7/24), and compact technical slashes (CI/CD, TCP/IP).
-export function formatCardsAsSpeakerNotes(cards?: SlideCards | null): string {
-  if (!cards) return '';
-  const parts: string[] = [];
-  const rawScript = (cards.verbatim?.script || '').trim();
-  if (rawScript) {
-    const URL_OR_PATH_RE =
-      /https?:\/\/[^\s，。！？；：、）】》」"'`]+|(?<=^|[\s（([【《「"'])\/[^\s，。！？；：、）】》」"'`]+\/[^\s，。！？；：、）】》」"'`]*/g;
-    const saved: string[] = [];
-    const masked = rawScript.replace(URL_OR_PATH_RE, (m) => {
-      const token = `\uE000${saved.length}\uE001`;
-      saved.push(m);
-      return token;
-    });
-    const readable = masked
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      // Replace explicit breath slashes (space-padded " / " between clauses, or CJK-adjacent "/") without touching CI/CD or 7/24.
-      .replace(/(?<=[\u4e00-\u9fff，。！？；：、”’）\])])\s*\/\s*(?=[\u4e00-\u9fff“‘（\[(])/g, '，')
-      .replace(/[ \t]+\/[ \t]+(?=[\u4e00-\u9fff])/g, '，')
-      .replace(/(?<=[\u4e00-\u9fff])[ \t]+\/[ \t]+/g, '，')
-      .replace(/([，。！？；：])，/g, '$1')
-      .replace(/\n{3,}/g, '\n\n')
-      .replace(/\uE000(\d+)\uE001/g, (_m, i) => saved[Number(i)] ?? '')
-      .trim();
-    if (readable) parts.push(readable);
+// Adapts section headers to the active Playbook/deliveryMode, and enriches `handout` / `user-manual` exports
+// with outline `speakerIntent` / `conclusion` even before full verbatim scripts are generated.
+export function formatCardsAsSpeakerNotes(
+  cards?: SlideCards | null,
+  opts?: SpeakerNotesFormatOptions,
+): string {
+  const labels = getPlaybookGuidanceLabels(opts?.playbookId, opts?.deliveryMode);
+  const profile = resolveEffectivePlaybookProfile(opts?.playbookId, opts?.deliveryMode);
+  const isHandout = profile.deliveryMode === 'handout';
+  const isManual = profile.playbookKey === 'user-manual' || profile.deliveryMode === 'training';
+
+  const readable = cards ? cleanReadableScriptText(cards.verbatim?.script || '') : '';
+  const speakerIntent = (opts?.speakerIntent || '').trim();
+  const conclusion = (opts?.conclusion || '').trim();
+
+  if (!cards) {
+    if (!isHandout && !isManual) return '';
+    const fallbackLines: string[] = [];
+    if (conclusion) fallbackLines.push(`【${labels.headlineNoteTag}】${conclusion}`);
+    if (speakerIntent) fallbackLines.push(`【补充说明】${speakerIntent}`);
+    return fallbackLines.join('\n');
   }
+
+  const parts: string[] = [];
+  if (isHandout) {
+    if (cards.guidance?.headline?.trim()) {
+      parts.push(`【${labels.headlineNoteTag}】${cards.guidance.headline.trim()}`);
+    } else if (conclusion) {
+      parts.push(`【${labels.headlineNoteTag}】${conclusion}`);
+    }
+    if (readable) {
+      parts.push(readable);
+    }
+    const detailLines: string[] = [];
+    if (cards.guidance?.flow?.length) {
+      detailLines.push(
+        `【${labels.flowNoteTag}】\n${cards.guidance.flow.map((f, idx) => `${idx + 1}. ${f}`).join('\n')}`,
+      );
+    }
+    if (cards.guidance?.keyFacts?.length) {
+      detailLines.push(
+        `【${labels.keyFactsNoteTag}】\n${cards.guidance.keyFacts.map((k) => `• ${k}`).join('\n')}`,
+      );
+    }
+    if (!readable && speakerIntent) {
+      detailLines.push(`【补充说明】${speakerIntent}`);
+    }
+    if (cards.guidance?.transition?.trim()) {
+      detailLines.push(`【${labels.transitionNoteTag}】${cards.guidance.transition.trim()}`);
+    }
+    if (detailLines.length > 0) {
+      parts.push(detailLines.join('\n\n'));
+    }
+    return parts.join('\n\n');
+  }
+
+  if (readable) parts.push(readable);
   const metaLines: string[] = [];
   if (cards.guidance?.headline?.trim()) {
-    metaLines.push(`【核心定调】${cards.guidance.headline.trim()}`);
+    metaLines.push(`【${labels.headlineNoteTag}】${cards.guidance.headline.trim()}`);
   }
   if (cards.guidance?.flow?.length) {
-    metaLines.push(`【讲演脉络】${cards.guidance.flow.join(' → ')}`);
+    metaLines.push(`【${labels.flowNoteTag}】${cards.guidance.flow.join(' → ')}`);
   }
   if (cards.guidance?.keyFacts?.length) {
-    metaLines.push(`【关键锚点】${cards.guidance.keyFacts.join(' ｜ ')}`);
+    metaLines.push(`【${labels.keyFactsNoteTag}】${cards.guidance.keyFacts.join(' ｜ ')}`);
   }
   if (cards.guidance?.transition?.trim()) {
-    metaLines.push(`【翻页过渡】${cards.guidance.transition.trim()}`);
+    metaLines.push(`【${labels.transitionNoteTag}】${cards.guidance.transition.trim()}`);
+  }
+  if (!readable && isManual && speakerIntent) {
+    metaLines.push(`【带教备忘】${speakerIntent}`);
   }
   if (metaLines.length > 0) {
     parts.push(metaLines.join('\n'));
@@ -1213,16 +1300,34 @@ export function assembleDeckForPptx(
   const fonts = new Set<string>();
   const warnings: DeckExportWarning[] = [...(data.warnings || [])];
 
-  const metaById = new Map<string, Pick<StudioSlide, 'id' | 'skip' | 'cards'>>();
-  const visibleMeta: Pick<StudioSlide, 'id' | 'skip' | 'cards'>[] = [];
+  const metaById = new Map<string, PptxSlideMetaInput>();
+  const visibleMeta: PptxSlideMetaInput[] = [];
   for (const m of opts.slidesMeta ?? []) {
     if (m.id) metaById.set(m.id, m);
     if (!m.skip) visibleMeta.push(m);
   }
+  const outlineById = new Map<string, PptxOutlineSlideMetaInput>();
+  const visibleOutline: PptxOutlineSlideMetaInput[] = [];
+  for (const o of opts.outlineSlides ?? []) {
+    if (o.id) outlineById.set(o.id, o);
+    if (!o.skip) visibleOutline.push(o);
+  }
+  const hasPlaybookNotesOpts = Boolean(opts.playbookId || opts.deliveryMode || opts.outlineSlides?.length);
 
   const slides: PptxBuildSlide[] = (data.slides || []).map((s, si) => {
     const meta = (s.slideId && metaById.get(s.slideId)) || visibleMeta[si];
-    const notes = formatCardsAsSpeakerNotes(meta?.cards);
+    const outlineSpec =
+      (s.slideId && outlineById.get(s.slideId)) ||
+      (meta?.id && outlineById.get(meta.id)) ||
+      visibleOutline[si];
+    const notes = hasPlaybookNotesOpts
+      ? formatCardsAsSpeakerNotes(meta?.cards, {
+          playbookId: opts.playbookId,
+          deliveryMode: opts.deliveryMode,
+          conclusion: meta?.conclusion || outlineSpec?.conclusion,
+          speakerIntent: outlineSpec?.speakerIntent,
+        })
+      : formatCardsAsSpeakerNotes(meta?.cards);
 
     // Geometry-only groups used to be opaque. Composed blocks can also contain text and media.
     function append(it: PptxDisplayItem, items: PptxDisplayItem[]): void {

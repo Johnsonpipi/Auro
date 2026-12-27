@@ -2,6 +2,7 @@ import { App } from 'antd';
 import { useLayoutEffect, useRef } from 'react';
 import type { StudioHubAttachment } from '../../../electron/types';
 import { api } from '../../api';
+import { cleanRpcError } from '../shared/cleanRpcError';
 import { useFileDrop } from '../shared/useFileDrop';
 
 function imageAttachment(file: File): Promise<StudioHubAttachment | null> {
@@ -50,8 +51,7 @@ export function useStudioFileDrop({ scope, disabled, importPptx, openChat, addAt
           added.push(...await api.studioInspectHubPaths(paths));
         } catch (error) {
           if (generation.current !== start) return;
-          const details = error instanceof Error ? error.message : String(error);
-          message.error(details.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+          message.error(cleanRpcError(error));
         }
       }
       if (generation.current !== start) return;

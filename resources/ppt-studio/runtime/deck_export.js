@@ -319,6 +319,42 @@ async (opts) => {
       return true;
     };
 
+    // Showcase windows have solid, full-width bars and notices have a narrow
+    // left accent. Clip just the fill to the inner corners of its parent. The
+    // separator on the straight edge, text and media still paint independently.
+    const edgeFillPath = (box, pad, radius, cs) => {
+      const { x, y, w, h } = box;
+      if (cs.backgroundImage !== 'none' || !parseColor(cs.backgroundColor)?.a ||
+          cs.boxShadow !== 'none' || parseRadius(cs, w, h).max || cs.transform !== 'none') return null;
+      const r = radius;
+      const noBorder = side => !parseFloat(cs['border' + side + 'Width']);
+      if (Math.abs(w - pad.w) < 0.1 && h >= r && pad.h - h >= r && noBorder('Left') && noBorder('Right')) {
+        const top = Math.abs(y - pad.y) < 0.1;
+        if (!top && Math.abs(y + h - pad.y - pad.h) >= 0.1) return null;
+        if (!noBorder(top ? 'Top' : 'Bottom')) return null;
+        const edge = top ? 0 : h, inside = top ? r : h - r, base = top ? h : 0;
+        const d = [['M', 0, base], ['L', 0, inside]];
+        arcTo(d, 0, inside, r, r, 0, 0, +top, r, edge);
+        d.push(['L', w - r, edge]);
+        arcTo(d, w - r, edge, r, r, 0, 0, +top, w, inside);
+        d.push(['L', w, base], ['Z']);
+        return d;
+      }
+      if (Math.abs(h - pad.h) < 0.1 && Math.abs(x - pad.x) < 0.1 && pad.w - w >= r &&
+          ['Top', 'Right', 'Bottom', 'Left'].every(noBorder)) {
+        // When the accent is thinner than the radius it ends partway through each arc.
+        const end = Math.min(w, r), inset = r - Math.sqrt(r * r - (r - end) ** 2);
+        const d = [['M', 0, h - r], ['L', 0, r]];
+        arcTo(d, 0, r, r, r, 0, 0, 1, end, inset);
+        if (w > r) d.push(['L', w, 0], ['L', w, h]);
+        d.push(['L', end, h - inset]);
+        arcTo(d, end, h - inset, r, r, 0, 0, 1, 0, h - r);
+        d.push(['Z']);
+        return d;
+      }
+      return null;
+    };
+
     // own decoration of a box: background, borders, radius, shadow
     const emitBox = (el, cs, box, st, opacity, sink) => {
       const side = k => ({ w: parseFloat(cs[`border${k}Width`]) || 0, style: cs[`border${k}Style`], col: parseColor(cs[`border${k}Color`]) });
@@ -394,7 +430,9 @@ async (opts) => {
         } else if (fill || sh) {
           // plain boxes are cut to an overflow:hidden ancestor; rounded / shadowed ones keep their shape
           const r = cuttable && !sh && rad.max < 0.5 ? inter(bx, st.clip) : bx;
-          sink.push({ t: 'rect', ...geomFor(rad, r.w, r.h), ...r, fill, shadow: sh, name: nameOf(el) });
+          const d = st.clipR?.edgeFills?.get(el);
+          if (d) sink.push({ t: 'path', ...r, d, fill, name: nameOf(el) });
+          else sink.push({ t: 'rect', ...geomFor(rad, r.w, r.h), ...r, fill, shadow: sh, name: nameOf(el) });
         }
         for (const f of extra.splice(0)) f();
         if (!uniform) for (const k of visible) {
@@ -489,8 +527,14 @@ async (opts) => {
         const pad = { x: box.x + bl, y: box.y + bt, w: box.w - bl - br, h: box.h - bt - bb };
         const rad = parseRadius(cs, box.w, box.h); clipR = null;
         if (rad.max > 2) {
-          // Rounded mask. A child that fills it takes the rounded shape itself (picture or colour block); anything else
-          // that would stick out past a corner cannot be cut natively, so the whole element becomes one picture.
+          // Rounded mask. Keep whole fills and supported edge strips native.
+          // Any other corner intersection still needs a picture of the whole element.
+          const visiblePad = inter(pad, hard);
+          if (rad.uniform && visiblePad && Math.abs(visiblePad.w - pad.w) < 0.5 && Math.abs(visiblePad.h - pad.h) < 0.5) {
+            clipR = { ...pad, rad };
+          }
+          const edgeRadius = clipR && bl === br && bl === bt && bl === bb && el.closest('[data-primitive-root="showcase"]')
+            ? rad.max - bl : 0;
           const R = rad.max, outside = (x, y) => { const dx = x < pad.x + R ? pad.x + R - x : x > pad.x + pad.w - R ? x - (pad.x + pad.w - R) : 0, dy = y < pad.y + R ? pad.y + R - y : y > pad.y + pad.h - R ? y - (pad.y + pad.h - R) : 0; return dx > 0 && dy > 0 && Math.hypot(dx, dy) > R + 0.75; };
           for (const d of el.querySelectorAll('*')) {
             const c = CS(d); if (c.display === 'none' || c.visibility !== 'visible') continue;
@@ -499,9 +543,15 @@ async (opts) => {
             const r = inter(rel(d.getBoundingClientRect()), pad); if (!r) continue;
             const fills = r.x <= pad.x + 1 && r.y <= pad.y + 1 && r.x + r.w >= pad.x + pad.w - 1 && r.y + r.h >= pad.y + pad.h - 1;
             if (fills && rad.uniform && (d.tagName === 'IMG' || d.tagName === 'IMAGE-SLOT' || (!media && c.backgroundImage === 'none'))) continue;
-            if (outside(r.x, r.y) || outside(r.x + r.w, r.y) || outside(r.x, r.y + r.h) || outside(r.x + r.w, r.y + r.h)) { sink.length = sinkMark; out.patches.length = patchMark; return whole('content cut by rounded corners → picture', shadowGrow(cs)); }
+            if (outside(r.x, r.y) || outside(r.x + r.w, r.y) || outside(r.x, r.y + r.h) || outside(r.x + r.w, r.y + r.h)) {
+              if (edgeRadius > 0 && !media && d.parentElement === el) {
+                const path = edgeFillPath(r, pad, edgeRadius, c);
+                if (path) { (clipR.edgeFills ??= new Map()).set(d, path); continue; }
+              }
+              sink.length = sinkMark; out.patches.length = patchMark;
+              return whole('content cut by rounded corners → picture', shadowGrow(cs));
+            }
           }
-          if (rad.uniform && inter(pad, hard) && Math.abs(inter(pad, hard).w - pad.w) < 0.5 && Math.abs(inter(pad, hard).h - pad.h) < 0.5) clipR = { ...pad, rad };
         }
         clip = inter(clip, pad) || { x: 0, y: 0, w: 0, h: 0 }; hard = inter(hard, pad) || { x: 0, y: 0, w: 0, h: 0 };
       }
@@ -617,7 +667,11 @@ async (opts) => {
     // they sit in, ordered by z-index; everything else paints in document order.
     const isLayer = (cs, parentCs) => cs.position !== 'static' || parseFloat(cs.opacity) < 1 || cs.transform !== 'none' || (cs.zIndex !== 'auto' && /flex|grid/.test(parentCs.display));
     // Index before painting: when an ancestor is rasterized we never visit the block.
-    const blocks = new Map([...s.querySelectorAll('[data-chart-root] > [data-chart-id]')].map(el => [el, null]));
+    const blocks = new Map(
+      [...s.querySelectorAll('[data-chart-root] > [data-chart-id], [data-primitive-root="showcase"] > [data-primitive-id]')].map(
+        el => [el, null],
+      ),
+    );
     const walk = (el, cs, st, flow, layers) => {
       let group = [];
       const flush = () => { if (group.length) { emitText(group, el, flow); group = []; } };
@@ -627,6 +681,8 @@ async (opts) => {
           if (n.nodeType !== 1) continue;
           const c = CS(n); if (c.display === 'none') continue;
           if (isLayer(c, nodeCs)) { layers.push({ el: n, st: stIn, z: c.position !== 'static' || /flex|grid/.test(nodeCs.display) ? (parseInt(c.zIndex, 10) || 0) : 0 }); continue; }
+          // Static grid items also need their own group, at their normal flow position.
+          if (blocks.has(n)) { flush(); paint(n, stIn, flow); continue; }
           if (c.display === 'inline' && !isReplaced(n)) { const child = emitElement(n, c, stIn, flow); if (child) visit(n, c, child); continue; }
           if (!isReplaced(n) || c.display !== 'inline') flush();
           const child = emitElement(n, c, stIn, flow);
@@ -637,7 +693,7 @@ async (opts) => {
     };
     const paint = (root, st, target) => {
       const cs = CS(root); if (cs.display === 'none') return;
-      // A chart owns a positioned layer. Preserve its paint order and absolute slide
+      // A component owns its child layers. Preserve their paint order and absolute slide
       // coordinates (the OOXML writer uses the same box for off/ext and chOff/chExt).
       const grouped = blocks.has(root);
       const sink = grouped ? [] : target;
@@ -663,17 +719,23 @@ async (opts) => {
     };
     paint(s, { clip: slideRect, hard: { x: -1e6, y: -1e6, w: 2e6, h: 2e6 }, clipR: null, opacity: 1 }, slide.items);
     for (const [el, items] of blocks) {
-      const check = { slide: slideNo, blockId: el.getAttribute('data-chart-id'), text: 0, shape: 0, path: 0, patch: 0 };
+      const isShowcase = el.hasAttribute('data-primitive-id');
+      const blockId = isShowcase ? el.getAttribute('data-primitive-id') : el.getAttribute('data-chart-id');
+      const check = { slide: slideNo, blockId, text: 0, shape: 0, path: 0, pic: 0, patch: 0 };
       const count = it => {
         if (it.t === 'group') it.items.forEach(count);
         else if (it.t === 'rect' || it.t === 'line') check.shape++;
-        else if (it.t === 'text' || it.t === 'path' || it.t === 'patch') check[it.t]++;
+        else if (it.t === 'text' || it.t === 'path' || it.t === 'pic' || it.t === 'patch') check[it.t]++;
       };
       if (items) items.forEach(count);
       else if (el.closest('[data-pptx-patch]')) check.patch++;
       if (check.patch) check.reason = '组件或其父元素包含栅格化内容';
       else if (!items) check.reason = '组件未导出为独立分组';
-      else if (check.text < el.querySelectorAll('[data-chart-text]').length ||
+      else if (isShowcase) {
+        if (el.querySelectorAll('[data-showcase-text]').length > 0 && check.text === 0) {
+          check.reason = '展示原语缺少可编辑文本';
+        }
+      } else if (check.text < el.querySelectorAll('[data-chart-text]').length ||
                check.path < el.querySelectorAll('[data-chart-row]').length) check.reason = '组件缺少可编辑文本或路径';
       if (check.reason) warn(check.reason, nameOf(el));
       (out.chartChecks ??= []).push(check);
