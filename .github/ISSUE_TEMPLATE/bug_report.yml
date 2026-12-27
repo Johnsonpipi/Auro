@@ -11,7 +11,7 @@ body:
     attributes:
       label: Environment
       description: Include the Auro version or commit, Windows or macOS version, and processor architecture. For source builds, include the Node.js version.
-      placeholder: Auro 0.1.5, Windows 11 24H2, x64
+      placeholder: Auro 0.2.0, Windows 11 24H2, x64
     validations:
       required: true
   - type: dropdown

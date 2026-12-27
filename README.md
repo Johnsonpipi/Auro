@@ -37,7 +37,7 @@ Requires **macOS 13 or later** (Apple Silicon recommended) or **Windows 10/11 (6
 
 ## Quick start
 
-**1 · Install Auro 0.1.5**. Download the [macOS DMG (Apple Silicon)](https://github.com/Johnsonpipi/Auro/releases/download/v0.1.5/Auro-0.1.5-arm64.dmg) or the [Windows installer (x64)](https://github.com/Johnsonpipi/Auro/releases/download/v0.1.5/Auro-0.1.5-Setup-x64.exe). The Mac app is ad hoc signed and has not been notarized. The Windows installer is unsigned. See the [release notes and SHA-256 checksums](https://github.com/Johnsonpipi/Auro/releases/tag/v0.1.5) before installing.
+**1 · Install Auro 0.2.0**. Download the [macOS DMG (Apple Silicon)](https://github.com/Johnsonpipi/Auro/releases/download/v0.2.0/Auro-0.2.0-arm64.dmg) or the [Windows installer (x64)](https://github.com/Johnsonpipi/Auro/releases/download/v0.2.0/Auro-0.2.0-Setup-x64.exe). The Mac app is ad hoc signed and has not been notarized. The Windows installer is unsigned. See the [release notes and SHA-256 checksums](https://github.com/Johnsonpipi/Auro/releases/tag/v0.2.0) before installing.
 
 To run from source, install Node.js 22.12.0 or later. In the project root, run `npm ci` and then `npm start`. Electron may download its runtime on the first launch. See [Build from source](#build-from-source).
 
