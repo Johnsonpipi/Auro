@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1](https://github.com/Johnsonpipi/Auro/releases/tag/v0.2.1) · 2026-12-28
+
+### Fixed
+
+- Windows now accepts an Antigravity CLI installation folder or executable path on any drive. Auro reports invalid custom paths and checks the registered Windows PATH when detecting agy automatically.
+- Antigravity connection checks now require available models and a successful Studio MCP handshake and tool listing. Sign-in and account verification failures show separate guidance.
+- Studio retries a missing Antigravity MCP connection once with a fresh session before any tool has run. This avoids repeating edits.
+
 ## [0.2.0](https://github.com/Johnsonpipi/Auro/releases/tag/v0.2.0) · 2026-12-27
 
 ### Added
