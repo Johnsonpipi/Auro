@@ -1,3 +1,4 @@
+import { discoverStudioTools } from './test-support/mcp-discovery';
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -461,6 +462,7 @@ for await (const line of rl) {
     const seq = nextSeq();
     sid = 'tpl-sid-' + seq;
     mcpUrl = msg.params?.mcpServers?.[0]?.url || '';
+    ${discoverStudioTools}
     fs.appendFileSync(logPath, JSON.stringify({ event: 'new', mode, sid }) + '\\n');
     send({
       jsonrpc: '2.0',

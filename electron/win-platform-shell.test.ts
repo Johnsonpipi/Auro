@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import {
   buildCliCandidatePaths,
+  windowsAgyCandidates,
   buildCliEnv,
   expandCliExecutableNames,
   resolveCliSpawnCommand,
@@ -571,4 +572,32 @@ test('win-platform-shell: Plan B1 custom Windows controls and API Key clear dial
   assert.match(settingsPageSrc, /const confirmClear = \(\) => \{[\s\S]*?modal\.confirm\(/);
   assert.doesNotMatch(settingsPageSrc, /await patchSelected\(\{ apiKey: null \}\)\.catch\(\(\) => \{\}\)/);
   assert.match(settingsSvcSrc, /RETRYABLE_WIN_RENAME_CODES/);
+});
+
+test('standalone agy resolves without PATH and follows relocated Windows user profiles', () => {
+  for (const local of ['C:/Users/Bob/AppData/Local', 'E:/Profiles/Test User/Local']) {
+    const candidates = buildCliCandidatePaths('agy', {
+      platform: 'win32', baseEnv: { Path: 'D:/ppt_app', LOCALAPPDATA: local },
+    });
+    const exe = path.win32.join(local, 'agy', 'bin', 'agy.exe');
+    assert.ok(candidates.includes(exe));
+    assert.ok(candidates.indexOf(path.win32.join('D:/ppt_app', 'agy.exe')) < candidates.indexOf(exe));
+  }
+  const fallback = buildCliCandidatePaths('agy', { platform: 'win32', baseEnv: { USERPROFILE: 'E:/User' } });
+  assert.ok(fallback.includes(path.win32.join('E:/User', 'AppData', 'Local', 'agy', 'bin', 'agy.exe')));
+});
+
+test('Windows agy accepts a custom install folder, file or PATH on a different drive', () => {
+  const exe = path.win32.normalize('D:/ppt_app/agy.exe');
+  assert.equal(windowsAgyCandidates('D:/ppt_app/')[0], exe);
+  assert.deepEqual(windowsAgyCandidates('"D:/ppt_app/agy.exe"'), [exe]);
+  assert.ok(windowsAgyCandidates('D:/Apps With Spaces/').includes(path.win32.normalize('D:/Apps With Spaces/bin/agy.exe')));
+  assert.ok(windowsAgyCandidates('E:/我的工具').includes(path.win32.normalize('E:/我的工具/agy/bin/agy.exe')));
+  assert.deepEqual(windowsAgyCandidates('relative/path'), []);
+  const registered = buildCliCandidatePaths('agy', {
+    platform: 'win32', baseEnv: { Path: 'C:/Windows', LOCALAPPDATA: 'C:/Local' }, registeredPath: ['D:/ppt_app'],
+  });
+  assert.ok(registered.indexOf(exe) >= 0);
+  assert.ok(registered.indexOf(exe) < registered.indexOf(path.win32.normalize('C:/Local/agy/bin/agy.exe')));
+  assert.equal(buildCliCandidatePaths('agy', { platform: 'win32', baseEnv: { Path: '"D:/ppt_app"' } })[0], exe);
 });

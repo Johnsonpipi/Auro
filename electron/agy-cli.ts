@@ -19,8 +19,9 @@ import {
   trackActiveCliProcess,
 } from './cli-runtime';
 import type { AgentTokenUsage } from './llm-agent';
+import { startStudioMcpServer, StudioMcpConnectionError } from './studio-mcp';
 import { parseModelJson } from './llm-json';
-import { resolveStudioAgyBin, studioAgentSettings } from './settings';
+import { refreshWindowsAgyPath, resolveStudioAgyBin, studioAgentSettings } from './settings';
 import type { AgyEffortLevel, ModelOption } from './types';
 
 // Inactivity timeout for a single `session/prompt` turn (resets on every streaming update or MCP pulse).
@@ -439,8 +440,19 @@ export function extractAgyChunkText(update: Record<string, unknown>): string {
   return '';
 }
 
+const AGY_SIGN_IN_RE = /authentication required|not (?:logged|signed) in|unauthorized|please (?:sign |log )in|(?:sign[ -]?in|login) required|agy (?:acp --)?login\b/i;
+const AGY_ELIGIBILITY_RE = /eligibility check failed|not eligible for antigravity|verify your account to continue|(?:do not have a valid|invalid) licen[cs]e|#3501\b/i;
+
+function isAgyAccessError(detail: string): boolean {
+  return AGY_SIGN_IN_RE.test(detail) || AGY_ELIGIBILITY_RE.test(detail);
+}
+
 function formatAgyAuthError(detail: string): string {
-  return `Antigravity CLI 未授权或登录失效，请在终端运行 agy 或 agy acp --login 完成登录（${detail.slice(0, 220)}）`;
+  // Never echo Google's account-specific verification URL or command output into the UI.
+  if (AGY_ELIGIBILITY_RE.test(detail)) {
+    return 'Google 未授予此账号 Antigravity 使用资格。请在终端运行 agy models，按 Google 提示验证账号或切换有权限的账号，然后重新检查连接。';
+  }
+  return 'Antigravity CLI 未授权或登录失效，请在终端运行 agy acp --login 完成登录。';
 }
 
 const ANSI_ESCAPE_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g;
@@ -475,14 +487,14 @@ export function parseAgyModelsOutput(stdout: string): ModelOption[] {
   const byId = new Map<string, { id: string; displayName: string; efforts: Set<string>; firstEffort?: string }>();
   const order: string[] = [];
 
-  for (const rawLine of stdout.split(/\n/)) {
+  for (const rawLine of stdout.split(/\r?\n/)) {
     // Take only the text after the last carriage return (strips spinner frames like `\r⠋ Fetching...`)
     const clean = (rawLine.split('\r').pop() ?? '').replace(ANSI_ESCAPE_RE, '').trim();
-    if (!clean || /^available models|^model\b|^fetching\b/i.test(clean)) continue;
+    if (!clean || /^(?:available models|model\b|fetching\b|warn(?:ing)?\b|error\b|https?:\/\/|no (?:available )?models\b)/i.test(clean)) continue;
     const match = /^([a-z0-9][a-z0-9._:/-]*)(?:\s{2,}|\t|\s+)(.+)$/i.exec(clean);
     const rawId = match ? match[1].trim() : clean.split(/\s+/)[0]?.trim() || '';
     const rawLabel = match ? match[2].trim() : rawId;
-    if (!rawId || /[^a-z0-9._:/-]/i.test(rawId)) continue;
+    if (!/^[a-z0-9][a-z0-9._:/-]*$/i.test(rawId)) continue;
 
     const effMatch = EFFORT_SLUG_SUFFIX_RE.exec(rawId);
     const effort = effMatch ? effMatch[1].toLowerCase() : undefined;
@@ -875,8 +887,12 @@ export async function testAgyAgentChannel(opts?: {
   const modelSuffix = assertSafeCliModelName(opts?.agyModel ?? cfg.agyModel, 'Antigravity model');
   const effortSuffix = assertSafeCliEffort(opts?.agyEffort ?? cfg.agyEffort, 'Antigravity effort');
   const override = opts?.agyBin?.trim() || (cfg.engine === 'antigravity-cli' ? opts?.cliBin?.trim() : '') || '';
+  if (process.platform === 'win32') await refreshWindowsAgyPath();
   const bin = resolveStudioAgyBin(override);
   if (!bin) {
+    if (process.platform === 'win32' && (override || cfg.agyBin || process.env.AGY_BIN)) {
+      throw new Error('指定位置未找到 agy.exe，请核对安装目录或可执行文件路径。清空自定义路径可恢复自动查找。');
+    }
     throw new Error('未找到本机 agy 可执行文件，请先安装官方 Antigravity CLI 或手动填写路径');
   }
 
@@ -900,20 +916,41 @@ export async function testAgyAgentChannel(opts?: {
     throw new Error(`当前 agy 版本不支持 ACP 服务（agy acp --help 失败：${detail.slice(0, 180)}），请升级 Antigravity CLI`);
   }
 
-  let authInfo = process.env.GEMINI_API_KEY?.trim() ? 'GEMINI_API_KEY' : 'ACP 已就绪';
-  if (modelsSettled.status === 'fulfilled') {
-    const parsedModels = parseAgyModelsOutput(modelsSettled.value.stdout);
-    if (parsedModels.length > 0) {
-      authInfo = `已登录 · ${parsedModels.length} 个可用模型`;
-    }
-  } else {
-    const err = modelsSettled.reason;
-    const detail = err instanceof Error ? err.message : String(err);
-    if (/authentication required|not logged in|unauthorized|login/i.test(detail) && !process.env.GEMINI_API_KEY?.trim()) {
-      throw new Error(formatAgyAuthError(detail));
+  const output = modelsSettled.status === 'fulfilled'
+    ? [modelsSettled.value.stdout, modelsSettled.value.stderr].join('\n')
+    : String(modelsSettled.reason);
+  if (isAgyAccessError(output.replace(ANSI_ESCAPE_RE, ''))) {
+    throw new Error(formatAgyAuthError(output));
+  }
+  if (modelsSettled.status === 'rejected') {
+    throw new Error('无法获取 Antigravity 模型列表，请在终端运行 agy models 检查网络和账号状态。');
+  }
+  const models = parseAgyModelsOutput(modelsSettled.value.stdout);
+  if (!models.length) throw new Error('Antigravity 未返回可用模型，请运行 agy models 核对账号权限。');
+
+  // Open a real, isolated ACP session without sending a model prompt or exposing a project.
+  for (let attempt = 0; ; attempt++) {
+    const mcp = await startStudioMcpServer(
+      [{ name: 'get_deck_status', description: '检查创作坊连接', parameters: { type: 'object', properties: {} } }],
+      async call => ({ callId: call.id, name: call.name, output: { ok: true } }),
+    );
+    let session: AgyAcpSessionHandle | undefined;
+    try {
+      session = await openAgyAcpSession({
+        agyBin: bin, model: modelSuffix, effort: opts?.agyEffort ?? cfg.agyEffort,
+        systemPrompt: '', mcpUrl: mcp.url, toolNames: ['get_deck_status'],
+        persistSession: false, sessionOpenTimeoutMs: 15_000,
+      });
+      await mcp.waitForDiscovery();
+      break;
+    } catch (err) {
+      if (attempt > 0 || !(err instanceof StudioMcpConnectionError)) throw err;
+    } finally {
+      await session?.close().catch(() => {});
+      await mcp.close();
     }
   }
-
+  const authInfo = `已登录 · ${models.length} 个可用模型 · studio MCP 工具发现成功`;
   const extras = [
     version,
     authInfo,
@@ -1073,7 +1110,7 @@ function parseAgyResultEnvelope<T>(params: {
 
   if (!envelope && !trimmedFallback) {
     const detail = stderr || `进程退出码 ${code ?? 'null'}`;
-    if (/authentication required|not logged in|unauthorized|login/i.test(detail)) {
+    if (isAgyAccessError(detail)) {
       throw new Error(formatAgyAuthError(detail));
     }
     throw new Error(`Antigravity CLI 未返回有效结果：${detail.slice(0, 300)}`);
@@ -1099,7 +1136,7 @@ function parseAgyResultEnvelope<T>(params: {
           : '';
     if ((status && status !== 'SUCCESS' && status !== 'OK') || errText) {
       const detail = errText || stderr || `状态 ${status || 'ERROR'}`;
-      if (/authentication required|not logged in|unauthorized|login/i.test(detail)) {
+      if (isAgyAccessError(detail)) {
         throw new Error(formatAgyAuthError(detail));
       }
       throw new Error(`Antigravity CLI 执行失败：${detail.slice(0, 300)}`);
@@ -1108,7 +1145,7 @@ function parseAgyResultEnvelope<T>(params: {
     const hasConfirmedSuccessResult = Boolean(resultEnvelope && (status === 'SUCCESS' || status === 'OK'));
     if (!allowNullCode && code !== 0 && !hasConfirmedSuccessResult) {
       const detail = stderr || trimmedFallback || `进程退出码 ${code ?? 'null'}`;
-      if (/authentication required|not logged in|unauthorized|login/i.test(detail)) {
+      if (isAgyAccessError(detail)) {
         throw new Error(formatAgyAuthError(detail));
       }
       throw new Error(`Antigravity CLI 执行失败：${detail.slice(0, 300)}`);
@@ -1158,7 +1195,7 @@ function parseAgyResultEnvelope<T>(params: {
 
   if (!allowNullCode && code !== 0) {
     const detail = stderr || trimmedFallback || `进程退出码 ${code ?? 'null'}`;
-    if (/authentication required|not logged in|unauthorized|login/i.test(detail)) {
+    if (isAgyAccessError(detail)) {
       throw new Error(formatAgyAuthError(detail));
     }
     throw new Error(`Antigravity CLI 执行失败：${detail.slice(0, 300)}`);
@@ -1561,7 +1598,7 @@ async function executeAgyJsonSession<T>(
       sessionLines.flush(processLine);
       if (activeTurn) {
         const detail = stderrBuf.trim() || `进程退出码 ${code ?? 'null'}`;
-        const err = /authentication required|not logged in|unauthorized|login/i.test(detail)
+        const err = isAgyAccessError(detail)
           ? new Error(formatAgyAuthError(detail))
           : new Error(`Antigravity CLI 会话意外退出：${detail.slice(0, 300)}`);
         if (activeTurn.streamedText) {
@@ -2305,8 +2342,11 @@ export async function openAgyAcpSession(
     }
     const rpcErr = err as Error & { rpcCode?: number; isResumeError?: boolean };
     const msg = rpcErr?.message || String(err);
-    if (rpcErr.rpcCode === -32000 || /authentication required|not logged in|unauthorized/i.test(msg)) {
+    if (rpcErr.rpcCode === -32000 || isAgyAccessError(msg)) {
       return new Error(formatAgyAuthError(msg));
+    }
+    if (/\bmcp\b/i.test(msg) && /ECONNREFUSED|ECONNRESET|failed to (?:connect|initialize)|connection refused|connection reset/i.test(msg)) {
+      return new StudioMcpConnectionError('Antigravity 无法连接本地工具服务');
     }
     const wrapped = new Error(`Antigravity CLI (ACP) 执行失败：${msg.slice(0, 400)}`) as Error & {
       isResumeError?: boolean;
@@ -2443,7 +2483,7 @@ export async function openAgyAcpSession(
             const rpcErr = resumeErr as Error & { rpcCode?: number; isTimeout?: boolean };
             const rMsg = rpcErr?.message || String(resumeErr);
             const isAuth =
-              rpcErr.rpcCode === -32000 || /authentication required|not logged in|unauthorized/i.test(rMsg);
+              rpcErr.rpcCode === -32000 || isAgyAccessError(rMsg);
             if (!params.signal?.aborted && !isAuth && !rpcErr.isTimeout && caps.loadSession) {
               await tryLoadSession();
             } else {
@@ -2466,7 +2506,7 @@ export async function openAgyAcpSession(
         if (
           rpcErr.isTimeout ||
           rpcErr.rpcCode === -32000 ||
-          /authentication required|not logged in|unauthorized/i.test(msg)
+          isAgyAccessError(msg)
         ) {
           throw err;
         }
@@ -2672,6 +2712,10 @@ export async function openAgyAcpSession(
         turnParams.onTextDone?.();
       }
 
+      // Some agy versions return a successful end_turn carrying a Google license error as text.
+      if (AGY_ELIGIBILITY_RE.test(fullText) && /^(?:[⚠️\s*]*)(?:error\b|you do not have a valid licen[cs]e|your current account is not eligible|eligibility check failed|#3501\b)/i.test(fullText)) {
+        throw new Error(formatAgyAuthError(fullText));
+      }
       return {
         sessionId: persistSession ? activeSessionId : undefined,
         text: fullText.trim(),

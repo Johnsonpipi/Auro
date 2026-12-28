@@ -2943,11 +2943,11 @@ function StudioAgentTab({
                 <Row
                   id="agent-cli-path"
                   flashId={flashId}
-                  label="可执行文件路径"
+                  label="agy 路径"
                   hint={
                     agent.agyDetected
-                      ? `自定义 agy 路径，留空自动选择（已检测：${agent.agyPath}）`
-                      : '自定义 agy 绝对路径，留空自动从本机 PATH 查找（需先完成 agy login / agy acp --login）'
+                      ? `已检测到 ${agent.agyPath}。留空自动选择，Windows 也可填写安装目录。`
+                      : '填写 agy 可执行文件的完整路径，Windows 也可填写安装目录。留空自动查找。'
                   }
                 >
                   <div className="settings-input">

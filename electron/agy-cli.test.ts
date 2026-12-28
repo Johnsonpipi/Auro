@@ -1,3 +1,4 @@
+import { discoverStudioTools } from './test-support/mcp-discovery';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -32,6 +33,7 @@ import { slideOutlineSpecHash, StudioSlideJobs } from './studio-slide-jobs';
 import {
   applySurgicalSectionEdits,
   buildCliSystemPrompt,
+  createMcpCliAgentDriver,
   resolveAgyUpstreamRetryEffort,
   runStudioAgent,
   TurnRecorder,
@@ -394,6 +396,7 @@ rl.on('line', async (line) => {
   if (msg.method === 'session/new') {
     const studioSrv = (msg.params?.mcpServers ?? []).find((s) => s.name === 'studio');
     mcpUrl = studioSrv?.url ?? '';
+    ${discoverStudioTools}
     send({
       jsonrpc: '2.0',
       id: msg.id,
@@ -975,7 +978,20 @@ const a = process.argv.slice(2);
 if (a[0] === '--version') { console.log('agy 2.4.0'); process.exit(0); }
 if (a[0] === 'acp' && a[1] === '--help') { console.log('Usage: agy acp --process-per-session'); process.exit(0); }
 if (a[0] === 'models') { console.log('Available models:\\ngemini-3.6-pro\\ngemini-3.6-flash'); process.exit(0); }
-process.exit(1);
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+for await (const line of rl) {
+  const { id, method, params } = JSON.parse(line);
+  let result = {};
+  if (method === 'initialize') result = { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } };
+  if (method === 'session/new') {
+    const mcpUrl = params.mcpServers.find(s => s.name === 'studio').url;
+    ${discoverStudioTools}
+    result = { sessionId: 'probe' };
+  }
+  if (method === 'session/prompt') throw new Error('channel check must not invoke a model');
+  console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+}
 `,
     'utf8',
   );
@@ -990,6 +1006,7 @@ process.exit(1);
   assert.equal(okRes.ok, true);
   assert.match(okRes.detail, /agy 2\.4\.0/);
   assert.match(okRes.detail, /2 个可用模型/);
+  assert.match(okRes.detail, /studio MCP 工具发现成功/);
   assert.match(okRes.detail, /gemini-3\.6-pro/);
   assert.match(okRes.detail, /high/);
 
@@ -1967,6 +1984,7 @@ rl.on('line', async (line) => {
   }
   if (msg.method === 'session/new') {
     mcpUrl = (msg.params?.mcpServers ?? []).find((s) => s.name === 'studio')?.url ?? '';
+    ${discoverStudioTools}
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-chunk-1' } });
     return;
   }
@@ -2267,6 +2285,7 @@ rl.on('line', async (line) => {
   }
   if (msg.method === 'session/new') {
     mcpUrl = (msg.params?.mcpServers ?? []).find((s) => s.name === 'studio')?.url ?? '';
+    ${discoverStudioTools}
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-tpl-chunk-1' } });
     return;
   }
@@ -2489,6 +2508,7 @@ rl.on('line', async (line) => {
   }
   if (msg.method === 'session/new' || msg.method === 'session/resume') {
     mcpUrl = (msg.params?.mcpServers ?? []).find((s) => s.name === 'studio')?.url ?? mcpUrl;
+    ${discoverStudioTools}
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-reg-1' } });
     return;
   }
@@ -2696,6 +2716,7 @@ rl.on('line', async (line) => {
   }
   if (msg.method === 'session/new' || msg.method === 'session/resume') {
     mcpUrl = (msg.params?.mcpServers ?? []).find((s) => s.name === 'studio')?.url ?? mcpUrl;
+    ${discoverStudioTools}
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-color-guard' } });
     return;
   }
@@ -2933,6 +2954,7 @@ rl.on('line', async (line) => {
   }
   if (msg.method === 'session/new' || msg.method === 'session/resume') {
     mcpUrl = (msg.params?.mcpServers ?? []).find((s) => s.name === 'studio')?.url ?? mcpUrl;
+    ${discoverStudioTools}
     send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-mcp-cap' } });
     return;
   }
@@ -3184,6 +3206,7 @@ rl.on('line', async (line) => {
   }
   if (msg.method === 'session/new' || msg.method === 'session/resume') {
     mcpUrl = (msg.params?.mcpServers ?? []).find((s) => s.name === 'studio')?.url ?? mcpUrl;
+    ${discoverStudioTools}
     const attempt = nextAttempt();
     sid = 'sess-' + mode + '-' + attempt;
     fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ mode, event: msg.method, sid, resume: msg.params?.sessionId ?? null }) + '\\n');
@@ -3530,4 +3553,111 @@ rl.on('line', (line) => {
 
   const methods = JSON.parse(await readFile(capturePath, 'utf8')) as string[];
   assert.deepEqual(methods, ['initialize', 'session/resume']);
+});
+
+test('Antigravity rejects unavailable, unauthenticated or empty models without echoing a verification URL', async () => {
+  const mock = path.join(tmpRoot, 'model-failure.mjs');
+  assert.deepEqual(parseAgyModelsOutput('Available models:\r\nhelium-high  Helium (High)\r\n').map(m => m.id), ['helium']);
+  for (const [output, code, expected] of [
+    ['Please sign in to continue', 1, /agy acp --login/],
+    ['Eligibility check failed: Verify your account to continue. https://example.invalid/?secret=foo', 1, /验证账号/],
+    ['You do not have a valid license of this product. (#3501)', 0, /使用资格/],
+    ['Available models:', 0, /未返回可用模型/],
+    ['network failure', 1, /无法获取/],
+  ] as const) {
+    await writeFile(mock, `#!/usr/bin/env node
+if (process.argv[2] === 'models') { console.log(${JSON.stringify(output)}); process.exit(${code}); }
+console.log('agy 1.6.4');
+`, { mode: 0o755 });
+    await assert.rejects(testStudioAgentChannel({ engine: 'antigravity-cli', agyBin: mock }), (err: Error) => {
+      assert.match(err.message, expected);
+      assert.doesNotMatch(err.message, /secret|https?:/);
+      return true;
+    });
+  }
+});
+
+async function studioRequest(url: string, method: string, name?: string) {
+  const response = await fetch(url, {
+    method: 'POST',
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: name ? { name, arguments: {} } : {} }),
+  });
+  assert.ok(response.ok);
+  return response.json();
+}
+
+test('studio discovery requires an ordered handshake on this endpoint and respects cancellation', async () => {
+  const mcp = await startStudioMcpServer(
+    [{ name: 'get_deck_status', description: 'status', parameters: { type: 'object' } }],
+    async () => { throw new Error('no prompt or tools expected'); },
+  );
+  try {
+    await studioRequest(mcp.url, 'tools/list');
+    await assert.rejects(mcp.waitForDiscovery(undefined, 20), /initialize/);
+    await studioRequest(mcp.url, 'initialize');
+    await assert.rejects(mcp.waitForDiscovery(undefined, 20), /tools\/list/);
+    const ctrl = new AbortController();
+    const cancelled = mcp.waitForDiscovery(ctrl.signal);
+    ctrl.abort();
+    await assert.rejects(cancelled, { name: 'AbortError' });
+    const ready = mcp.waitForDiscovery();
+    await studioRequest(mcp.url, 'tools/list');
+    await ready;
+    await mcp.waitForDiscovery();
+    assert.equal(mcp.callCount, 0);
+  } finally {
+    await mcp.close();
+  }
+});
+
+test('Antigravity reconnects once with fresh tools, never resends after calls, denial or cancellation', async () => {
+  const missing = '当前会话未挂载「PPT 创作坊」所需的 studio MCP 服务器工具集，以下核心工具不可用';
+  for (const scenario of ['missing-list', 'missing-text', 'always', 'already-called', 'cancel', 'denied', 'normal']) {
+    const endpoints = new Set<string>();
+    const ctrl = new AbortController();
+    let closed = 0;
+    let prompts = 0;
+    const driver = createMcpCliAgentDriver({
+      id: 'antigravity-cli', cliLabel: 'Antigravity', progressPrefix: 'test', sessionTtlMs: 100,
+      getModel: () => 'test', execTurn: async () => { throw new Error('unexpected fallback'); },
+      openSession: async ({ mcpUrl }) => {
+        assert.ok(!endpoints.has(mcpUrl));
+        endpoints.add(mcpUrl);
+        await studioRequest(mcpUrl, 'initialize');
+        if (scenario === 'cancel') ctrl.abort();
+        if (scenario !== 'missing-list' || endpoints.size > 1) await studioRequest(mcpUrl, 'tools/list');
+        return {
+          sessionId: 'test', isAlive: () => true, close: async () => { closed++; },
+          runPrompt: async ({ onTextDelta, prompt }) => {
+            assert.match(prompt, /检查测试文档/);
+            prompts++;
+            if (scenario === 'already-called') await studioRequest(mcpUrl, 'tools/call', 'list_design_sources');
+            const text = scenario === 'normal' || (endpoints.size > 1 && scenario !== 'always') || scenario === 'missing-list'
+              ? '测试完成' : missing;
+            onTextDelta?.(text);
+            return { text, deniedTools: scenario === 'denied' ? ['terminal'] : [] };
+          },
+        };
+      },
+    });
+    const now = new Date().toISOString();
+    const host = createMockHost({
+      id: 'test-bridge-' + scenario, kind: 'template', title: '验证', phase: 'intake',
+      createdAt: now, updatedAt: now, deckVersion: 0, brief: { background: '', notes: '', files: [] },
+      slides: [], messages: [], revisions: {}, designSources: [],
+    });
+    const pending = driver.run({
+      host, mode: 'chat', userPrompt: '检查测试文档', onTurnUpdate: () => {}, signal: ctrl.signal,
+    });
+    if (scenario === 'always') {
+      await assert.rejects(pending, /studio MCP 连接失败/);
+    } else {
+      const result = await pending;
+      if (scenario === 'missing-text' || scenario === 'missing-list') assert.equal(result.text, '测试完成');
+    }
+    const retry = ['always', 'missing-list', 'missing-text'].includes(scenario);
+    assert.equal(endpoints.size, retry ? 2 : 1, scenario);
+    assert.equal(closed, endpoints.size, scenario);
+    assert.equal(prompts, scenario === 'cancel' ? 0 : retry && scenario !== 'missing-list' ? 2 : 1, scenario);
+  }
 });

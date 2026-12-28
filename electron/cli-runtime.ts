@@ -171,9 +171,42 @@ export function expandCliExecutableNames(
   return WINDOWS_CLI_EXTENSIONS.map((ext) => `${exeName}${ext}`);
 }
 
+// Accept a path copied from Explorer, a CLI install root, or its bin directory.
+export function windowsAgyCandidates(input: string): string[] {
+  const raw = input.trim().replace(/^"(.+)"$/, '$1');
+  if (!path.win32.isAbsolute(raw)) return [];
+  const target = path.win32.normalize(raw);
+  if (/\.(exe|cmd|bat)$/i.test(target)) return [target];
+  const dirs = [target, path.win32.join(target, 'bin'), path.win32.join(target, 'agy', 'bin')];
+  return [
+    ...dirs.flatMap(dir => expandCliExecutableNames('agy', 'win32').map(name => path.win32.join(dir, name))),
+    ...(!/[\\/]$/.test(raw) && path.win32.basename(target).toLowerCase() === 'agy'
+      ? expandCliExecutableNames(target, 'win32') : []),
+  ];
+}
+
+// A launcher may still have its pre-install PATH. Read only the registered PATH values,
+// never scan drive roots or change the user's environment.
+export async function readRegisteredWindowsPath(): Promise<string[]> {
+  if (process.platform !== 'win32' || !process.env.SystemRoot) return [];
+  const reg = path.join(process.env.SystemRoot, 'System32', 'reg.exe');
+  const query = (key: string) => new Promise<string>((resolve) => {
+    execFile(reg, ['query', key, '/v', 'Path'], { timeout: 1_000, windowsHide: true }, (err, stdout) => {
+      resolve(err ? '' : /^\s*Path\s+REG_(?:EXPAND_)?SZ\s+(.+)$/im.exec(stdout)?.[1] ?? '');
+    });
+  });
+  const paths = await Promise.all([
+    query('HKCU\\Environment'),
+    query('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'),
+  ]);
+  return paths.flatMap(value => value.split(';')).map(dir =>
+    dir.trim().replace(/^"(.+)"$/, '$1').replace(/%([^%]+)%/g, (full, key) => process.env[key] || full),
+  ).filter(dir => /^[a-z]:[\\/]/i.test(dir) && !/[%\ufffd]/.test(dir));
+}
+
 export function buildCliCandidatePaths(
   tool: 'claude' | 'agy' | 'codex',
-  opts?: BuildCliEnvOptions,
+  opts?: BuildCliEnvOptions & { registeredPath?: string[] },
 ): string[] {
   const platform = opts?.platform ?? process.platform;
   const env = opts?.baseEnv ?? process.env;
@@ -188,6 +221,11 @@ export function buildCliCandidatePaths(
     .map((d) => d.trim())
     .filter(Boolean);
 
+  if (platform === 'win32' && tool === 'agy') {
+    for (let i = 0; i < pathDirs.length; i++) pathDirs[i] = pathDirs[i].replace(/^"(.+)"$/, '$1');
+    pathDirs.push(...(opts?.registeredPath ?? []));
+  }
+
   const toolDirs: string[] = [];
   if (platform === 'win32') {
     const appData = env.APPDATA || (home ? pathApi.join(home, 'AppData', 'Roaming') : '');
@@ -196,6 +234,8 @@ export function buildCliCandidatePaths(
     if (localAppData) {
       toolDirs.push(pathApi.join(localAppData, 'Programs'));
       if (tool === 'agy') {
+        // The standalone installer updates the user PATH, but a running launcher may still inherit the old one.
+        toolDirs.push(pathApi.join(localAppData, 'agy', 'bin'));
         toolDirs.push(pathApi.join(localAppData, 'Programs', 'antigravity', 'bin'));
       }
       if (tool === 'claude') {

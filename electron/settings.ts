@@ -3,7 +3,9 @@ import { app, safeStorage } from 'electron';
 import { accessSync, constants as fsConstants, existsSync, statSync } from 'fs';
 import { chmod, copyFile, mkdir, readFile, rename, unlink, writeFile } from 'fs/promises';
 import * as path from 'path';
-import { buildCliCandidatePaths, expandCliExecutableNames, readEnvPathValue } from './cli-runtime';
+import {
+  buildCliCandidatePaths, expandCliExecutableNames, readEnvPathValue, readRegisteredWindowsPath, windowsAgyCandidates,
+} from './cli-runtime';
 import { isLocalEndpoint } from './llm-json';
 import { SPEECH_RATES } from './pace';
 import {
@@ -445,6 +447,7 @@ export async function loadSettings() {
   sessionOnlyKeys.clear();
   keychainAvailable = null;
   invalidateCliDetectionCache();
+  if (process.platform === 'win32') await refreshWindowsAgyPath();
   const settingsPath = file();
   let rawText: string | null = null;
   try {
@@ -1075,11 +1078,24 @@ export function detectClaudeCli(customBin = ''): string {
   });
 }
 
+let registeredAgyPath: string[] = [];
+
+export async function refreshWindowsAgyPath(): Promise<void> {
+  if (process.platform !== 'win32') return;
+  registeredAgyPath = await readRegisteredWindowsPath();
+  invalidateCliDetectionCache();
+}
+
 export function detectAgyCli(customBin = ''): string {
   return cachedCliDetect('agy', customBin, process.env.AGY_BIN, (trimmed) => {
+    if (process.platform === 'win32') {
+      // Never silently use a different installation when the user explicitly selected one.
+      const raw = trimmed || process.env.AGY_BIN?.trim();
+      if (raw) return windowsAgyCandidates(raw).find(isExecutableFile) || '';
+    }
     const explicit = resolveExplicitCliPath(trimmed) || resolveExplicitCliPath(process.env.AGY_BIN);
     if (explicit) return explicit;
-    for (const c of buildCliCandidatePaths('agy')) {
+    for (const c of buildCliCandidatePaths('agy', { registeredPath: registeredAgyPath })) {
       if (c && isExecutableFile(c)) return c;
     }
     return '';
@@ -1183,12 +1199,12 @@ export function resolveStudioAgyBin(overrideBin = ''): string {
   const custom = overrideBin.trim();
   if (custom) {
     const hit = detectAgyCli(custom);
-    if (hit) return hit;
+    if (hit || process.platform === 'win32') return hit;
   }
   const sa = studioAgentSettings();
   if (sa.agyBin) {
     const hit = detectAgyCli(sa.agyBin);
-    if (hit) return hit;
+    if (hit || process.platform === 'win32') return hit;
   }
   if (sa.engine === 'antigravity-cli' && sa.cliBin) {
     const hit = detectAgyCli(sa.cliBin);

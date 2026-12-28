@@ -41,7 +41,8 @@ import { isKeynoteMinimalChapter, type SlidesMicroBatchChunkInput } from './stud
 import { runPool } from './card-generator';
 import { openAgyAcpSession, runAgyAcpTurn, type AgyAcpSessionHandle } from './agy-cli';
 import { runClaudeExecTurn } from './claude-cli';
-import { isReadOnlyStudioTool, runCodexExecTurn, startStudioMcpServer } from './codex-cli';
+import { runCodexExecTurn } from './codex-cli';
+import { isReadOnlyStudioTool, startStudioMcpServer, StudioMcpConnectionError } from './studio-mcp';
 import { DeckInspectionResult, SlideScreenshotResult } from './html-deck-inspector';
 import {
   AgentMessage,
@@ -12005,6 +12006,12 @@ export interface McpCliTurnOutcome {
   stopReason?: string;
 }
 
+// Only match an explicit missing-tool report. A normal conversational answer needs no tool call.
+function reportsMissingStudioMcp(text: string): boolean {
+  return /\bstudio\b/i.test(text) && /\bmcp\b/i.test(text) &&
+    /(?:未能?|没有|无法)(?:成功)?(?:挂载|加载|连接|接入)|工具(?:集)?(?:均)?不可用|(?:not |isn't |aren't )(?:mounted|available|connected|loaded)|no access to/i.test(text);
+}
+
 export function createMcpCliAgentDriver(spec: {
   id: Exclude<StudioAgentEngine, 'builtin'>;
   cliLabel: string;
@@ -12063,7 +12070,7 @@ export function createMcpCliAgentDriver(spec: {
       const defaultBatchBudgetMs = spec.id === 'antigravity-cli' ? 45_000 : 0;
       const mcpBatchBudgetMs = params.mcpBatchBudgetMs ?? defaultBatchBudgetMs;
       const mcpToolMaxChars = params.mcpToolMaxChars ?? (spec.id === 'antigravity-cli' ? 3_400 : undefined);
-      const mcp = await startStudioMcpServer(activeTools, async (call, callSignal) => {
+      const startBridge = () => startStudioMcpServer(activeTools, async (call, callSignal) => {
         touchTurnActivity?.();
         if (params.signal.aborted || callSignal.aborted) {
           return { callId: call.id, name: call.name, output: { ok: false, error: '已停止执行' } };
@@ -12166,6 +12173,8 @@ export function createMcpCliAgentDriver(spec: {
         return item;
       });
 
+      let mcp = await startBridge();
+      let bridgeAttached = false;
       const project = params.host.project;
       const cliSessionKey = cliSessionCacheKey(spec.id, params);
       const allowReuse = !params.disableSessionReuse;
@@ -12273,9 +12282,16 @@ export function createMcpCliAgentDriver(spec: {
           }
           if (!persistentSession || !persistentSession.isAlive()) {
             await closePersistentSession(false);
+            // Each ACP process must discover its own endpoint. A previous process's HTTP
+            // traffic must never satisfy the check on a resume or fresh-session retry.
+            if (bridgeAttached) {
+              await mcp.close();
+              mcp = await startBridge();
+            }
+            bridgeAttached = true;
             persistentSession = await spec.openSession({
               systemPrompt: roundArgs.systemPrompt,
-              mcpUrl: roundArgs.mcpUrl,
+              mcpUrl: mcp.url,
               toolNames: roundArgs.toolNames,
               workspaceKey: roundArgs.workspaceKey,
               ...(roundArgs.resumeSessionId ? { resumeSessionId: roundArgs.resumeSessionId } : {}),
@@ -12284,6 +12300,7 @@ export function createMcpCliAgentDriver(spec: {
               ...(roundArgs.effortOverride ? { effortOverride: roundArgs.effortOverride } : {}),
               signal: roundArgs.signal,
             });
+            await mcp.waitForDiscovery(roundArgs.signal);
           }
           const res = await persistentSession.runPrompt({
             prompt: roundArgs.userPrompt,
@@ -12296,6 +12313,10 @@ export function createMcpCliAgentDriver(spec: {
             onTextDone: () => roundArgs.recorder.closeOpenText(true),
             onUsage: (u) => roundArgs.recorder.addUsage(u),
           });
+          if (iter === 0 && !mcp.callCount && !res.deniedTools?.length &&
+              res.stopReason !== 'cancelled' && res.stopReason !== 'refusal' && reportsMissingStudioMcp(res.text)) {
+            throw new StudioMcpConnectionError('工具已列出，但模型未能调用');
+          }
           return {
             sessionId: res.sessionId ?? persistentSession.sessionId,
             ...(res.deniedTools ? { deniedTools: res.deniedTools } : {}),
@@ -12376,15 +12397,22 @@ export function createMcpCliAgentDriver(spec: {
             // (never re-run mid-prompt 429/timeout/auth failures after output or tools have already run).
             const isResumeErr = Boolean((err as { isResumeError?: boolean } | null)?.isResumeError);
             const hadTurnProgress = recorder.stepCount() > stepsBeforeTurn;
-            const shouldRetryFresh =
-              attemptingResume &&
-              !params.signal.aborted &&
-              !isAbortError(err) &&
-              (isResumeErr || (spec.id !== 'antigravity-cli' && !hadTurnProgress));
+            const retryMcp = err instanceof StudioMcpConnectionError && iter === 0 && mcp.callCount === 0;
+            const shouldRetryFresh = !plannerSignal.aborted && !isAbortError(err) &&
+              (retryMcp || (attemptingResume && (isResumeErr || (spec.id !== 'antigravity-cli' && !hadTurnProgress))));
             if (shouldRetryFresh) {
               cliSessions.delete(cliSessionKey);
               activeSessionId = undefined;
               tracker.seenScreenshots = collectSeenUserImageAssets(project, roundImages);
+              if (retryMcp) {
+                recorder.stripUpstreamWarning(/^[\s\S]+/);
+                params.host.setProgress({
+                  stage: scriptOnlyRun ? 'scripts' : project.slides.length ? 'slides' : 'outline',
+                  label: '正在重连 studio MCP 工具并新建会话（1/1）…',
+                  done: 0,
+                  total: 0,
+                });
+              }
               try {
                 turnRes = await runCliRound({
                   systemPrompt,
