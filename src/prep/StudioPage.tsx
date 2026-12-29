@@ -16,7 +16,6 @@ import {
   RiDeleteBinLine,
   RiDownload2Line,
   RiEqualizerLine,
-  RiEyeLine,
   RiFileList2Line,
   RiFileTextLine,
   RiFilmLine,
@@ -29,7 +28,6 @@ import {
   RiMicLine,
   RiMoreFill,
   RiPauseFill,
-  RiPictureInPicture2Line,
   RiPlayFill,
   RiSettings3Line,
   RiShieldCheckLine,
@@ -104,6 +102,7 @@ import { hasBlockingOverlayOpen } from '../shared/overlayGuard';
 import { createCanvasSync, createPointProgress } from '../../electron/studio-canvas-sync';
 import { pointCommand, resolveStudioRefTarget } from '../../electron/studio-ref-target';
 import { SidebarIcon } from './SidebarIcon';
+import { TopbarMiniButton } from './TopbarMiniButton';
 import {
   clearStudioProjectPersistence,
   getSession,
@@ -268,6 +267,7 @@ interface Props {
   imageGen: ImageGenSettingsView;
   shortcuts?: ShortcutBindings;
   inShow?: boolean;
+  sidebarCollapsed?: boolean;
   hubTrigger?: number;
   openInWorkbench?: boolean;
   openWorkbenchTrigger?: number;
@@ -429,6 +429,7 @@ function StudioPageInner({
       activeLlmProfileId={rest.activeLlmProfileId}
       studioAgent={rest.studioAgent}
       inShow={rest.inShow}
+      sidebarCollapsed={Boolean(rest.sidebarCollapsed)}
       running={studio.running}
       runningTitle={studio.project?.title}
       studioTheme={studioTheme}
@@ -501,6 +502,7 @@ function StudioWorkspace({
   imageGen,
   shortcuts,
   inShow,
+  sidebarCollapsed = false,
   onCollapseMini,
   onOpenSettings,
   onOpenEngineSettings,
@@ -1530,6 +1532,28 @@ function StudioWorkspace({
     },
     [flushDirtyScripts, postToCanvas, message],
   );
+
+  // ⌘↩ shows from the active slide and ⇧⌘↩ from slide 1 (matching DeckWorkbenchPage).
+  useEffect(() => {
+    if (isTemplateProject || !hasSlides || running) return;
+    const onShowKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key !== 'Enter') return;
+      if (hasBlockingOverlayOpen()) return;
+      const target = e.target instanceof Element ? e.target : null;
+      const active = document.activeElement instanceof Element ? document.activeElement : null;
+      if (
+        target?.closest('input, textarea, [contenteditable], .ant-select, .ant-popover, .ant-modal, .ant-dropdown, .ant-drawer') ||
+        active?.closest('input, textarea, [contenteditable], .ant-select, .ant-popover, .ant-modal, .ant-dropdown, .ant-drawer')
+      ) {
+        return;
+      }
+      e.preventDefault();
+      void handleStartPreviewShow(e.shiftKey ? 1 : activeSlideIndexRef.current + 1);
+    };
+    window.addEventListener('keydown', onShowKey);
+    return () => window.removeEventListener('keydown', onShowKey);
+  }, [isTemplateProject, hasSlides, running, handleStartPreviewShow]);
 
   const handleChooseSlotVideo = useCallback(
     async (slotId: string) => {
@@ -2855,7 +2879,6 @@ function StudioWorkspace({
   // Top-right overflow menu items (memoized so streaming activeTurn deltas never rebuild AntD menu JSX)
   const hasOutlineObj = Boolean(project?.outline);
   const hasProjectObj = Boolean(project);
-  const hasCollapseMini = Boolean(onCollapseMini);
   const overflowMenuItems = useMemo<MenuProps['items']>(
     () => [
       ...(hasSlides
@@ -2873,11 +2896,6 @@ function StudioWorkspace({
                 totalCheckIssues > 0
                   ? `全篇版面检查（${totalCheckIssues} 处待处理）`
                   : '全篇版面检查',
-            },
-            {
-              key: 'pure-preview',
-              icon: <RiEyeLine size={14} />,
-              label: purePreview ? '退出画布纯享预览' : '画布纯享预览（隐藏缩略图栏）',
             },
           ]
         : []),
@@ -2919,16 +2937,6 @@ function StudioWorkspace({
             },
           ]
         : []),
-      ...(hasCollapseMini
-        ? [
-            ...(hasSlides || hasOutline ? [{ type: 'divider' as const }] : []),
-            {
-              key: 'collapse-mini',
-              icon: <RiPictureInPicture2Line size={14} />,
-              label: '收起为放映小窗',
-            },
-          ]
-        : []),
       ...(hasProjectObj
         ? [
             { type: 'divider' as const },
@@ -2941,23 +2949,16 @@ function StudioWorkspace({
           ]
         : []),
     ],
-    [hasSlides, pendingSlotsTotal, totalCheckIssues, purePreview, hasOutlineObj, hasOutline, hasCollapseMini, hasProjectObj],
+    [hasSlides, pendingSlotsTotal, totalCheckIssues, hasOutlineObj, hasOutline, hasProjectObj],
   );
 
   const handleOverflowMenuClick: MenuProps['onClick'] = async ({ key }) => {
     switch (key) {
-      case 'collapse-mini':
-        onCollapseMini?.();
-        break;
       case 'images':
         setImagesOpen(true);
         break;
       case 'check':
         setCheckOpen(true);
-        break;
-      case 'pure-preview':
-        setStep('slides');
-        setPurePreview((v) => !v);
         break;
       case 'tweaks':
         setTweaksOpen(true);
@@ -3536,18 +3537,6 @@ function StudioWorkspace({
         </nav>
 
         <div className="studio-topbar__actions studio-no-drag">
-          {inShow && onCollapseMini && (
-            <Tooltip title="正在放映 · 收起备战台回到放映小窗">
-              <button
-                type="button"
-                className="topbar-mini-btn is-live"
-                onClick={onCollapseMini}
-                aria-label="收起为放映小窗"
-              >
-                <RiPictureInPicture2Line size={16} />
-              </button>
-            </Tooltip>
-          )}
           {hasSlides && project?.checkReport && totalCheckIssues > 0 && (
             <Tooltip title={`全篇版面检查：${totalCheckIssues} 处待处理`}>
               <button
@@ -3584,14 +3573,14 @@ function StudioWorkspace({
           ) : hasSlides ? (
             <>
               <Space.Compact size="small">
-                <Tooltip title="启动全屏 1920×1080 试映，并联动隐身提词浮窗">
+                <Tooltip title={`从第 1 页开始放映 · ${formatShortcutLabel('⇧⌘↩')}`}>
                   <Button
                     icon={<RiPlayFill size={14} />}
-                    aria-label="试映"
+                    aria-label="放映"
                     disabled={running}
                     onClick={() => handleStartPreviewShow(1)}
                   >
-                    <span className="studio-action-label">试映</span>
+                    <span className="studio-action-label">放映</span>
                   </Button>
                 </Tooltip>
                 <Dropdown
@@ -3600,8 +3589,12 @@ function StudioWorkspace({
                   placement="bottomRight"
                   menu={{
                     items: [
-                      { key: 'start', label: '从第 1 页全屏试映' },
-                      { key: 'current', label: `从当前页（P${activeSlideIndex + 1}）全屏试映` },
+                      { key: 'start', label: '从第 1 页放映', extra: formatShortcutLabel('⇧⌘↩') },
+                      {
+                        key: 'current',
+                        label: `从当前页（P${activeSlideIndex + 1}）放映`,
+                        extra: formatShortcutLabel('⌘↩'),
+                      },
                       { type: 'divider' },
                       {
                         key: 'pure',
@@ -3618,7 +3611,7 @@ function StudioWorkspace({
                     },
                   }}
                 >
-                  <Button icon={<RiArrowDownSLine size={14} />} aria-label="试映选项" />
+                  <Button icon={<RiArrowDownSLine size={14} />} aria-label="放映选项" />
                 </Dropdown>
               </Space.Compact>
 
@@ -3706,6 +3699,12 @@ function StudioWorkspace({
               <SidebarIcon size={16} side="right" />
             </button>
           </Tooltip>
+
+          <TopbarMiniButton
+            sidebarCollapsed={sidebarCollapsed}
+            inShow={inShow}
+            onCollapseMini={onCollapseMini}
+          />
         </div>
       </header>
 

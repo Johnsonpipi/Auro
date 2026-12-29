@@ -18,7 +18,6 @@ import {
   RiLoader4Line,
   RiMoreFill,
   RiPaletteLine,
-  RiPictureInPicture2Line,
   RiSearchLine,
   RiSparkling2Line,
 } from '@remixicon/react';
@@ -32,6 +31,7 @@ import { ApiKeyChip, describeMissingEngine } from '../shared/ApiKeyNotice';
 import { cleanRpcError } from '../shared/cleanRpcError';
 import { OverviewSearch, SegmentedTabs, ViewToggle } from '../shared/OverviewControls';
 import { TopbarPageIcon } from '../shared/TopbarPageIcon';
+import { TopbarMiniButton } from '../TopbarMiniButton';
 import type {
   DeckPlaybookCatalogItem,
   DeckPlaybookId,
@@ -104,6 +104,7 @@ interface TemplatesPageProps {
   studioAgent?: StudioAgentSettingsView;
   running: boolean;
   inShow?: boolean;
+  sidebarCollapsed?: boolean;
   onCollapseMini?(): void;
   onOpenSettings(): void;
   onUseStyleForNewPpt(styleId: PptStyleId): void;
@@ -143,6 +144,7 @@ export const TemplatesPage = memo(function TemplatesPage({
   studioAgent,
   running,
   inShow,
+  sidebarCollapsed = false,
   onCollapseMini,
   onOpenSettings,
   onUseStyleForNewPpt,
@@ -1412,18 +1414,11 @@ export const TemplatesPage = memo(function TemplatesPage({
               <span>{extractPlaybookWithTemplate ? 'AI 双提模板+体裁' : 'AI 提取模板'}</span>
             </button>
           </Tooltip>
-          {onCollapseMini && (
-            <Tooltip title={inShow ? '正在放映 · 收起备战台回到放映小窗' : '收起备战台，切换为悬浮放映小窗'}>
-              <button
-                type="button"
-                className={`topbar-mini-btn ${inShow ? 'is-live' : ''}`}
-                onClick={onCollapseMini}
-                aria-label="收起为放映小窗"
-              >
-                <RiPictureInPicture2Line size={16} />
-              </button>
-            </Tooltip>
-          )}
+          <TopbarMiniButton
+            sidebarCollapsed={sidebarCollapsed}
+            inShow={inShow}
+            onCollapseMini={onCollapseMini}
+          />
         </div>
       </header>
 

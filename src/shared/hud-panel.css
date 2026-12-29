@@ -284,9 +284,38 @@
   --hud-accent: #5eead4;
 }
 
-/* ⌥⌘M unlocked: a dashed outline says "you can move me". */
+/* ⌥⌘M unlocked: a dashed outline and restrained single-line top drag handle bar. */
 .hud-panel--unlocked {
   border: 1.5px dashed var(--hud-flag);
+}
+.hud-drag-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: -12px -20px 2px;
+  padding: 5px 14px;
+  border-bottom: 1px solid var(--hud-line);
+  background: var(--hud-chip);
+  color: var(--hud-flag);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hud-drag-bar svg {
+  flex: none;
+  opacity: 0.78;
+}
+.hud-drag-bar span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hud-panel--caption .hud-drag-bar {
+  margin: -12px -22px 2px;
 }
 /* Not hidden from capture: the whole outline turns red, not just the label. */
 .hud-panel--exposed {

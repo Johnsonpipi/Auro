@@ -435,6 +435,7 @@ export interface ScriptStoryboardViewProps {
   studioTheme?: StudioThemeState;
   scriptRevisions?: Record<string, SlideScriptRevisionMeta[]>;
   sourceKind?: 'studio' | 'deck';
+  hideTargetDuration?: boolean;
   filterSessionPrefix?: string;
   driftBanner?: ReactNode;
   liveSlideIndex?: number | null;
@@ -494,6 +495,7 @@ export const ScriptStoryboardView = memo(
       studioTheme,
       scriptRevisions,
       sourceKind = 'studio',
+      hideTargetDuration = false,
       filterSessionPrefix,
       driftBanner,
       liveSlideIndex = null,
@@ -1420,7 +1422,7 @@ export const ScriptStoryboardView = memo(
                   className={viewMode === 'script' ? 'is-on' : ''}
                   onClick={() => setViewMode('script')}
                 >
-                  逐字口播
+                  口播稿
                 </button>
                 <button
                   type="button"
@@ -1435,25 +1437,29 @@ export const ScriptStoryboardView = memo(
 
               <div className="studio-sb-pace-summary">
                 <strong><FlowClock seconds={totals.estSec} /></strong>
-                <span className="studio-sb-sep">/</span>
-                <Popover
-                  open={targetPopOpen}
-                  onOpenChange={setTargetPopOpen}
-                  trigger="click"
-                  placement="bottomLeft"
-                  arrow={false}
-                  content={targetDurationContent}
-                >
-                  <button
-                    type="button"
-                    className="studio-sb-ghost-btn studio-sb-target-trigger"
-                    disabled={running}
-                    title={hasTiming ? '点击调整目标主讲总时长' : '当前为不计时模式，点击可设定目标主讲总时长'}
-                  >
-                    <span>{hasTiming ? `目标 ${talkMinDraft} 分钟` : '不计时'}</span>
-                    <RiArrowDownSLine size={12} />
-                  </button>
-                </Popover>
+                {!hideTargetDuration && !isExternalDeck && (
+                  <>
+                    <span className="studio-sb-sep">/</span>
+                    <Popover
+                      open={targetPopOpen}
+                      onOpenChange={setTargetPopOpen}
+                      trigger="click"
+                      placement="bottomLeft"
+                      arrow={false}
+                      content={targetDurationContent}
+                    >
+                      <button
+                        type="button"
+                        className="studio-sb-ghost-btn studio-sb-target-trigger"
+                        disabled={running}
+                        title={hasTiming ? '点击调整目标主讲总时长' : '当前为不计时模式，点击可设定目标主讲总时长'}
+                      >
+                        <span>{hasTiming ? `目标 ${talkMinDraft} 分钟` : '不计时'}</span>
+                        <RiArrowDownSLine size={12} />
+                      </button>
+                    </Popover>
+                  </>
+                )}
                 {totals.totalChars > 0 && (
                   <>
                     <span className="studio-sb-sep">·</span>

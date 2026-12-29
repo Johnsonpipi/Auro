@@ -3,7 +3,7 @@ import { hudClock } from '../../electron/pace';
 import { formatShortcutHint } from '../../electron/shortcuts';
 import type { CardMode, HudAppearance, HudStyle, PaceHud, ShortcutBindings } from '../../electron/types';
 import { MODE_LABELS } from './CardView';
-import { RiErrorWarningLine, RiLoader4Line, RiTimerLine } from './icons';
+import { RiDraggable, RiErrorWarningLine, RiLoader4Line, RiTimerLine } from './icons';
 import { formatShortcutLabel } from './platform';
 import './hud-panel.css';
 
@@ -21,6 +21,7 @@ interface Props {
   modeLabel?: string;
   stealth: boolean;
   unlocked?: boolean; // ⌥⌘M: the window can be dragged
+  clickThrough?: boolean; // true when pointer events pass through the floating window (omit unreachable hover tooltips)
   paused?: boolean; // displays are mirrored, so the cards are held back
   externalScreen?: string | null; // name of the screen it sits on, when that is not the laptop's own
   dragTarget?: string | null; // while dragging: the screen edge it will snap to
@@ -36,17 +37,39 @@ interface Props {
 }
 
 // The floating window itself, shared by the real window and the preview on the settings page.
-export function HudPanel({ look, page, mode, modeLabel, stealth, unlocked, paused, externalScreen, dragTarget, pace, shortcuts, panelRef, style, children, ...pointer }: Props) {
+export function HudPanel({
+  look,
+  page,
+  mode,
+  modeLabel,
+  stealth,
+  unlocked,
+  clickThrough,
+  paused,
+  externalScreen,
+  dragTarget,
+  pace,
+  shortcuts,
+  panelRef,
+  style,
+  children,
+  ...pointer
+}: Props) {
   const timeCalls = pace ? paceNeedsLook(pace.hud) : false;
   const showTime = pace && (timeCalls || (pace.showClock && look.style !== 'caption'));
   // The caption style keeps only the text; the top line comes back when something needs attention.
-  const chrome = look.style !== 'caption' || !stealth || unlocked || paused || !!externalScreen || timeCalls;
+  const chrome = look.style !== 'caption' || !stealth || paused || !!externalScreen || timeCalls;
+  const interactive = !clickThrough;
   const plan = pace && page && pace.hud.segment === 'talk' && pace.hud.phase !== 'ready' ? Math.min(1, pace.hud.plannedPos / Math.max(1, page.total)) : null;
   const className = ['hud-panel', `hud-panel--${look.style}`, unlocked && 'hud-panel--unlocked', !stealth && 'hud-panel--exposed'].filter(Boolean).join(' ');
   const kGuidance = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.modeGuidance'));
   const kVerbatim = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.modeVerbatim'));
   const kRecord = formatShortcutLabel(formatShortcutHint(shortcuts, 'qa.toggle'));
   const kDrag = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.dragToggle'));
+  const dragLockKey = kDrag || '⌥⌘M';
+  const dragBarText = dragTarget
+    ? `松手停在${dragTarget} · 按 ${dragLockKey} 锁定`
+    : `拖动调整位置或换屏 · 按 ${dragLockKey} 锁定`;
   const modesTitle = [
     [kGuidance, kVerbatim].filter(Boolean).length ? `${[kGuidance, kVerbatim].filter(Boolean).join(' / ')} 切换` : '',
     kRecord ? `${kRecord} 会议录音` : '',
@@ -55,6 +78,12 @@ export function HudPanel({ look, page, mode, modeLabel, stealth, unlocked, pause
     .join(' · ');
   return (
     <div ref={panelRef} className={className} style={{ fontSize: look.fontSize, '--hud-alpha': look.opacity, ...style } as CSSProperties} {...pointer}>
+      {unlocked && (
+        <div className="hud-drag-bar">
+          <RiDraggable size={12} aria-hidden="true" />
+          <span>{dragBarText}</span>
+        </div>
+      )}
       {chrome && (
         <div className="hud-top">
           {page && (
@@ -63,14 +92,13 @@ export function HudPanel({ look, page, mode, modeLabel, stealth, unlocked, pause
               <span>/ {page.total}</span>
             </span>
           )}
-          {showTime && <PaceClock pace={pace.hud} inQa={false} shortcuts={shortcuts} />}
-          {unlocked && <span className="hud-top__flag">{dragTarget ? `松手停在${dragTarget}` : kDrag ? `拖到哪条边就停哪边 · ${kDrag} 锁定` : '拖到哪条边就停哪边'}</span>}
+          {showTime && <PaceClock pace={pace.hud} inQa={false} shortcuts={shortcuts} interactive={interactive} />}
           {paused && <span className="hud-top__flag">屏幕镜像中，已暂停显示</span>}
           {externalScreen && <span className="hud-top__flag">在「{externalScreen}」上 · 别让观众看到这块屏</span>}
           <span className="hud-top__spacer" />
           {!stealth && <span className="hud-top__exposed">未隐身 · 会被录屏</span>}
           {look.style !== 'caption' && (
-            <span className="hud-top__mode" title={modesTitle || undefined}>
+            <span className="hud-top__mode" title={interactive ? modesTitle || undefined : undefined}>
               {modeLabel || MODE_LABELS[mode]}
             </span>
           )}
@@ -91,13 +119,13 @@ export function HudPanel({ look, page, mode, modeLabel, stealth, unlocked, pause
 }
 
 // Off plan, the last two minutes, over time, or held: worth a glance even when the clock is otherwise hidden.
-function paceNeedsLook(p: PaceHud) {
+export function paceNeedsLook(p: Pick<PaceHud, 'phase' | 'segment' | 'remainingSec' | 'level'>) {
   if (p.phase === 'ready') return false;
   return p.phase === 'paused' || p.remainingSec <= 120 || (p.segment === 'talk' && p.level !== 'ok');
 }
 
 // The time left, in whole minutes until the last two. The dot says early, late or "time to cut".
-function PaceClock({ pace, inQa, shortcuts }: { pace: PaceHud; inQa: boolean; shortcuts?: ShortcutBindings }) {
+function PaceClock({ pace, inQa, shortcuts, interactive = true }: { pace: PaceHud; inQa: boolean; shortcuts?: ShortcutBindings; interactive?: boolean }) {
   const ready = pace.phase === 'ready';
   const over = pace.remainingSec < 0;
   const text = ready ? `${Math.round(pace.totalSec / 60)} 分钟` : hudClock(pace.remainingSec);
@@ -111,7 +139,7 @@ function PaceClock({ pace, inQa, shortcuts }: { pace: PaceHud; inQa: boolean; sh
       ? `${kToggle} 暂停 / 继续`
       : undefined;
   return (
-    <span className={className} title={title}>
+    <span className={className} title={interactive ? title : undefined}>
       {pace.phase === 'paused' && <em>暂停</em>}
       {pace.segment === 'qa' && !inQa && <em>答辩</em>}
       {text}

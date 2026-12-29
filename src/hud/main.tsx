@@ -8,7 +8,6 @@ import type {
   ScriptLayout,
 } from '../../electron/types';
 import { deckTitle } from '../../electron/deck-match';
-import { getPlaybookGuidanceLabels } from '../../electron/studio-playbooks/policies';
 import { api } from '../api';
 import { CardView } from '../shared/CardView';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
@@ -108,8 +107,7 @@ function Hud() {
   const { ppt } = status;
   const unlocked = !status.clickThrough;
   const paceHint = status.pace?.hint ?? null;
-  const guidanceLabels = getPlaybookGuidanceLabels(status.playbookId, status.deliveryMode);
-  const modeLabel = status.mode === 'verbatim' ? guidanceLabels.verbatimModeLabel : undefined;
+  const scriptLayout: ScriptLayout = status.prompter?.scriptLayout ?? status.appearance.scriptLayout ?? 'beats';
 
   return (
     <HudPanel
@@ -147,9 +145,9 @@ function Hud() {
       look={status.appearance}
       page={ppt.kind === 'show' || ppt.kind === 'edit' ? { slide: ppt.slide, total: ppt.total } : null}
       mode={status.mode}
-      modeLabel={modeLabel}
       stealth={status.stealth}
       unlocked={unlocked}
+      clickThrough={status.clickThrough}
       paused={status.mirrorFused}
       externalScreen={status.screen.internal ? null : status.screen.name}
       pace={status.pace ? { hud: status.pace, showClock: status.paceSettings.showClock } : null}
@@ -161,7 +159,7 @@ function Hud() {
         mode={status.mode}
         playbookId={status.playbookId}
         deliveryMode={status.deliveryMode}
-        scriptLayout={status.appearance.scriptLayout}
+        scriptLayout={scriptLayout}
       />
       {paceHint && <PaceStrip hint={paceHint} />}
     </HudPanel>
@@ -207,7 +205,7 @@ const Body = memo(function Body({
 });
 
 createRoot(document.getElementById('root')!).render(
-  <ErrorBoundary compact label="提词浮窗">
+  <ErrorBoundary compact label="顶部浮窗">
     <Hud />
   </ErrorBoundary>,
 );

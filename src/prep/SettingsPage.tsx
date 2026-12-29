@@ -20,6 +20,7 @@ import {
   RiRobot2Line,
   RiSearchLine,
   RiShieldCheckLine,
+  RiSlideshowLine,
   RiSparkling2Line,
   RiSunLine,
   RiTimerLine,
@@ -28,7 +29,8 @@ import {
   RiVolumeUpLine,
 } from '@remixicon/react';
 import { App, AutoComplete, Button, Checkbox, Dropdown, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Slider, Switch, Tag, Tooltip } from 'antd';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { normalizeScriptText, splitScriptBeats } from '../../electron/pace';
 import {
   DEFAULT_BANNED_WORDS,
   resolveActiveCustomStyle,
@@ -47,7 +49,6 @@ import {
   isShortcutCustomized,
   SHORTCUT_ACTION_IDS,
   SHORTCUT_DEFAULTS,
-  SHORTCUT_GROUPS,
   SHORTCUT_META,
   SHORTCUT_META_MAP,
 } from '../../electron/shortcuts';
@@ -57,6 +58,8 @@ import type {
   CoachSettings,
   CoachSettingsView,
   CodexEffortLevel,
+  ConsoleSettings,
+  ConsoleTheme,
   CustomSpeakingStyle,
   HudAppearance,
   HudDock,
@@ -70,7 +73,9 @@ import type {
   LlmSettings,
   LlmThinkingEffort,
   ModelOption,
+  PaceHud,
   PaceSettings,
+  PrompterSettings,
   ScriptLayout,
   ScriptStyleSettings,
   SettingsPatch,
@@ -194,14 +199,42 @@ interface ShortcutEntry {
   detail?: string;
 }
 
-const WORKBENCH_SHORTCUTS: ShortcutEntry[] = [
-  { keys: ['⌘,'], title: '打开 / 关闭系统设置' },
-  { keys: ['↑', '↓'], title: '备战台上下翻页（或 ← / →）' },
-  { keys: ['1', '2'], title: '切换指导卡 / 口播稿' },
-  { keys: ['E'], title: '原位编辑当前页提词卡' },
-  { keys: ['⌘↩'], title: '保存修改（非编辑态从当前页放映）' },
-  { keys: ['⇧⌘↩'], title: '从第 1 页开始放映' },
+const GLOBAL_SHORTCUT_ORDER: readonly ShortcutActionId[] = [
+  'hud.toggle',
+  'hud.modeGuidance',
+  'hud.modeVerbatim',
+  'hud.scrollUp',
+  'hud.scrollDown',
+  'hud.dragToggle',
+  'pace.toggle',
+  'qa.toggle',
 ];
+
+const STAGE_CONSOLE_SHORTCUTS: ShortcutEntry[] = [
+  { keys: ['←', '→', 'Space'], title: '翻页（上一页 / 下一页）', detail: '全屏放映画面与双屏演讲工作台通用' },
+  { keys: ['B', '.'], title: '黑屏暂停 / 恢复画面', detail: '临时隐藏观众屏画面，再按恢复' },
+  { keys: ['1', '2'], title: '切换指导卡 / 口播稿', detail: '同步更新单双屏提词模式并记住偏好' },
+  { keys: ['+', '-'], title: '放大 / 缩小演讲工作台字号', detail: '在 16px–30px 范围内调整并自动保存' },
+  { keys: ['Esc'], title: '结束放映', detail: '若演讲工作台「显示」弹层已打开，先关闭弹层' },
+];
+
+const WORKBENCH_SHORTCUTS: ShortcutEntry[] = [
+  { keys: ['⌘K'], title: '打开全局搜索' },
+  { keys: ['⌘,'], title: '打开 / 关闭系统设置' },
+  { keys: ['↑', '↓'], title: '文稿工作台切换页面（或 ← / →）' },
+  { keys: ['⌘↩'], title: '从当前页放映', detail: '文稿工作台与 PPT 创作坊均可使用（编辑讲稿时为保存）' },
+  { keys: ['⇧⌘↩'], title: '从第 1 页开始放映', detail: '文稿工作台与 PPT 创作坊均可使用' },
+];
+
+const PREVIEW_PACE_HUD: PaceHud = {
+  phase: 'talk',
+  segment: 'talk',
+  remainingSec: 522,
+  totalSec: 900,
+  level: 'ok',
+  plannedPos: 3.4,
+  hint: null,
+};
 
 // Shown in the preview until a slide with cards is open.
 const SAMPLE: SlideCards = {
@@ -216,12 +249,13 @@ const SAMPLE: SlideCards = {
   },
 };
 
-export type SettingsTab = 'hud' | 'pace' | 'keys' | 'ai' | 'agent' | 'image' | 'asr' | 'tts' | 'voice' | 'data';
+export type SettingsTab = 'appearance' | 'hud' | 'pace' | 'keys' | 'ai' | 'agent' | 'image' | 'asr' | 'tts' | 'voice' | 'data';
 
 export const SETTINGS_HEADS: Record<SettingsTab, [string, string]> = {
-  hud: ['外观', '提词浮窗与应用界面的视觉风格，改动立刻生效。'],
+  appearance: ['外观', '应用界面的明暗模式、色板与对比度，改动立刻生效。'],
+  hud: ['提词与放映', '统一管理通用提词偏好、单屏顶部浮窗与双屏演讲工作台。'],
   pace: ['讲稿与时间', '口播稿怎么写、放映时怎么计时。每份演示讲多久，在演示文稿右上角设。'],
-  keys: ['快捷键', '放映时在任何应用里都能用，不会打断 PowerPoint 翻页。'],
+  keys: ['快捷键', '全局提词与录音快捷键在任何应用里都能用，不会打断 PowerPoint 翻页。'],
   ai: ['模型服务', '配置生成提词卡、会议纪要与项目知识库（LLM Wiki）的大语言模型和 API Key。'],
   agent: ['创作坊引擎', '选择 PPT 创作坊的 Agent 执行引擎（内置 / 本机 CLI），CLI 引擎也可用于项目知识库问答与编译。'],
   image: ['AI 配图', '配置 PPT 创作坊的 AI 插画生图通道与专用密钥。'],
@@ -244,7 +278,8 @@ interface NavGroupSpec {
 const NAV_GROUPS: NavGroupSpec[] = [
   {
     items: [
-      { id: 'hud', label: '外观', icon: <RiPaletteLine size={15} /> },
+      { id: 'appearance', label: '外观', icon: <RiPaletteLine size={15} /> },
+      { id: 'hud', label: '提词与放映', icon: <RiSlideshowLine size={15} /> },
       { id: 'pace', label: '讲稿与时间', icon: <RiTimerLine size={15} /> },
       { id: 'keys', label: '快捷键', icon: <RiKeyboardLine size={15} /> },
     ],
@@ -281,17 +316,22 @@ interface SearchEntry {
 }
 
 const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
-  // hud
-  { id: 'hud-style', tab: 'hud', group: '提词浮窗外观', label: '样式', hint: '玻璃、浅色纸面、高对比或字幕风格', keywords: '浮窗 隐身 hud glass light contrast caption' },
-  { id: 'hud-fontSize', tab: 'hud', group: '提词浮窗外观', label: '文字大小', hint: '离屏幕远就调大', keywords: '字号 font size' },
-  { id: 'hud-width', tab: 'hud', group: '提词浮窗外观', label: '宽度', hint: '越宽一行字越多，视线移动也越大', keywords: 'width 窄 宽' },
-  { id: 'hud-opacity', tab: 'hud', group: '提词浮窗外观', label: '背景深浅', hint: '淡一些能透出后面的内容', keywords: '透明度 opacity' },
-  { id: 'hud-scriptLayout', tab: 'hud', group: '提词浮窗外观', label: '口播稿排版', hint: '阶梯气口拆成短句或传统整段', keywords: 'beats paragraph 气口' },
-  { id: 'hud-dock', tab: 'hud', group: '提词浮窗位置', label: '停在哪条边', hint: '顶部、底部、左侧、右侧', keywords: 'dock 吸附 位置' },
-  { id: 'hud-screen', tab: 'hud', group: '提词浮窗位置', label: '在哪块屏幕', hint: '笔记本屏幕或外接屏', keywords: 'display 屏幕 投影' },
-  { id: 'app-appearance', tab: 'hud', group: '应用界面外观', label: '显示模式', hint: '跟随系统、浅色或低眩光纯黑深色画布', keywords: 'system auto dark light 跟随系统 自动 暗色 深色 浅色 夜间' },
-  { id: 'app-palette', tab: 'hud', group: '应用界面外观', label: '界面色板', hint: '默认、绯纸、林雾、深蓝、琥珀、鸢尾', keywords: '主题 配色 theme palette color' },
-  { id: 'app-contrast', tab: 'hud', group: '应用界面外观', label: '界面对比度', hint: '微调文字与边框清晰度，默认 100%', keywords: 'contrast 清晰度' },
+  // appearance
+  { id: 'app-appearance', tab: 'appearance', group: '应用界面外观', label: '显示模式', hint: '跟随系统、浅色或低眩光纯黑深色画布', keywords: 'system auto dark light 跟随系统 自动 暗色 深色 浅色 夜间 外观' },
+  { id: 'app-palette', tab: 'appearance', group: '应用界面外观', label: '界面色板', hint: '默认、绯纸、林雾、深蓝、琥珀、鸢尾', keywords: '主题 配色 theme palette color 外观' },
+  { id: 'app-contrast', tab: 'appearance', group: '应用界面外观', label: '界面对比度', hint: '微调文字与边框清晰度，默认 100%', keywords: 'contrast 清晰度 外观' },
+  // hud (提词与放映)
+  { id: 'prompter-autoShowOnPresent', tab: 'hud', group: '通用提词偏好', label: '放映时自动开启提词', hint: '开始放映自动呈现顶部浮窗或演讲工作台，结束自动收起', keywords: '自动 开启 提词 放映 prompter autoShow' },
+  { id: 'prompter-mode', tab: 'hud', group: '通用提词偏好', label: '默认内容模式', hint: '指导卡或口播稿，顶部浮窗与演讲工作台共享', keywords: '指导卡 口播稿 逐字稿 模式 mode guidance verbatim' },
+  { id: 'prompter-scriptLayout', tab: 'hud', group: '通用提词偏好', label: '口播稿排版', hint: '分句排版拆成短句或整段排版连续展示', keywords: '分句排版 整段排版 阶梯气口 beats paragraph 气口' },
+  { id: 'hud-style', tab: 'hud', group: '单屏顶部浮窗', label: '样式', hint: '深色、浅色、高对比或字幕条风格', keywords: '顶部浮窗 浮窗 隐身 hud glass light contrast caption' },
+  { id: 'hud-fontSize', tab: 'hud', group: '单屏顶部浮窗', label: '文字大小', hint: '离屏幕远就调大', keywords: '字号 font size 顶部浮窗' },
+  { id: 'hud-width', tab: 'hud', group: '单屏顶部浮窗', label: '宽度', hint: '越宽一行字越多，视线移动也越大', keywords: 'width 窄 宽 顶部浮窗' },
+  { id: 'hud-opacity', tab: 'hud', group: '单屏顶部浮窗', label: '背景深浅', hint: '淡一些能透出后面的内容', keywords: '透明度 opacity 顶部浮窗' },
+  { id: 'hud-dock', tab: 'hud', group: '单屏顶部浮窗', label: '停在哪条边', hint: '顶部、底部、左侧、右侧', keywords: 'dock 吸附 位置 顶部浮窗' },
+  { id: 'hud-screen', tab: 'hud', group: '单屏顶部浮窗', label: '在哪块屏幕', hint: '笔记本屏幕或外接屏', keywords: 'display 屏幕 投影 顶部浮窗' },
+  { id: 'console-theme', tab: 'hud', group: '双屏演讲工作台', label: '工作台主题', hint: '双屏扩展放映时演讲者屏幕的深色或浅色主题', keywords: '演讲工作台 演讲台 双屏 console theme dark light 深色 浅色' },
+  { id: 'console-fontSize', tab: 'hud', group: '双屏演讲工作台', label: '正文字号', hint: '调整演讲工作台正文阅读字号（16–30px）', keywords: '演讲工作台 演讲台 双屏 字号 字体 大小 console font size' },
   // pace
   { id: 'pace-tone', tab: 'pace', group: '口播稿', label: '说话风格', hint: '带看演示、自然交流、高管汇报、路演宣讲、极简半脱稿及自定义风格', keywords: 'tone 语气 口吻 带看 演示 自定义 风格' },
   { id: 'pace-traits', tab: 'pace', group: '口播稿', label: '表达技巧组合', hint: '预判顾虑、极端场景补刀、打比方、先痛点后解法等可自由勾选', keywords: '技巧 语感 顾虑 补刀 类比' },
@@ -300,9 +340,9 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   { id: 'pace-speakerNotes', tab: 'pace', group: '口播稿', label: '我的说话习惯', hint: '口头禅、称呼、偏好，或录 8 秒说话样本', keywords: '习惯 样本 录音' },
   { id: 'pace-speechRate', tab: 'pace', group: '口播稿', label: '语速', hint: '200 / 240 / 280 字每分钟', keywords: '字数 速度 rate' },
   { id: 'pace-autoStart', tab: 'pace', group: '计时', label: '进入放映自动开始', hint: '关掉的话需手动开始计时', keywords: '自动计时' },
-  { id: 'pace-showClock', tab: 'pace', group: '计时', label: '一直显示剩余时间', hint: '关掉的话只在慢了、快了和最后 2 分钟出现', keywords: '倒计时 时钟 clock' },
+  { id: 'pace-showClock', tab: 'pace', group: '计时', label: '一直显示剩余时间', hint: '在顶部浮窗与演讲工作台同步显示；关闭后仅在偏慢、偏快和最后 2 分钟出现', keywords: '倒计时 时钟 clock 顶部浮窗 演讲工作台' },
   { id: 'pace-aheadHints', tab: 'pace', group: '计时', label: '快了也提示', hint: '比计划快时提示这页可以多讲一点', keywords: '配速 提前' },
-  { id: 'pace-milestones', tab: 'pace', group: '计时', label: '时间节点提醒', hint: '剩 10/5/3/2/1 分钟时浮窗提醒还剩几页', keywords: '里程碑 提醒' },
+  { id: 'pace-milestones', tab: 'pace', group: '计时', label: '时间节点提醒', hint: '剩 10/5/3/2/1 分钟时提词视图提醒还剩几页', keywords: '里程碑 提醒' },
   // ai
   { id: 'ai-provider', tab: 'ai', group: '服务与认证', label: '服务商', hint: 'Gemini 或 OpenAI 兼容（阿里云百炼 / DeepSeek / 硅基流动 / Ollama）', keywords: 'llm api key openai gemini deepseek qwen ollama 视觉 多模态 vision' },
   { id: 'ai-key', tab: 'ai', group: '服务与认证', label: 'API Key', hint: isWindowsChrome() ? '使用系统凭据加密保存' : '使用 macOS 系统钥匙串加密保存', keywords: '密钥 token key 钥匙串 凭据' },
@@ -497,26 +537,37 @@ export function SettingsModal({ open, settings, tab, hasKey, onTab, onClose, onD
     const globalShortcutHits: SearchEntry[] = SHORTCUT_META.filter((m) => {
       const bound = formatShortcutLabel(formatAcceleratorMac(settings.shortcuts[m.id])) || '未绑定';
       const raw = settings.shortcuts[m.id] ?? '';
-      return `${bound} ${raw} ${m.title} ${m.detail ?? ''} 快捷键`.toLowerCase().includes(trimmedQuery);
+      return `${bound} ${raw} ${m.title} ${m.detail ?? ''} 快捷键 全局 提词 录音`.toLowerCase().includes(trimmedQuery);
     }).map((m) => ({
       id: `key-${m.id}`,
       tab: 'keys',
-      group: '全局快捷键',
+      group: '全局提词与录音',
       label: `${formatShortcutLabel(formatAcceleratorMac(settings.shortcuts[m.id])) || '未绑定'} · ${m.title}`,
       hint: m.detail ?? '可点击自定义全局快捷键',
     }));
-    const workbenchShortcutHits: SearchEntry[] = WORKBENCH_SHORTCUTS.filter((s) =>
-      `${s.keys.map((k) => formatShortcutLabel(k)).join(' ')} ${s.keys.join(' ')} ${s.title} ${s.detail ?? ''}`
+    const stageShortcutHits: SearchEntry[] = STAGE_CONSOLE_SHORTCUTS.filter((s) =>
+      `${s.keys.map((k) => formatShortcutLabel(k)).join(' ')} ${s.keys.join(' ')} ${s.title} ${s.detail ?? ''} 放映 演讲工作台 黑屏 翻页 快捷键`
         .toLowerCase()
         .includes(trimmedQuery),
     ).map((s) => ({
-      id: `key-${s.keys.join('-')}`,
+      id: `key-stage-${s.keys.join('-')}`,
       tab: 'keys',
-      group: '应用内快捷键',
+      group: '放映与演讲工作台快捷键',
       label: `${s.keys.map((k) => formatShortcutLabel(k)).join(' / ')} · ${s.title}`,
-      hint: s.detail ?? '快捷键说明',
+      hint: s.detail ?? '放映态快捷键',
     }));
-    return [...hits, ...globalShortcutHits, ...workbenchShortcutHits];
+    const workbenchShortcutHits: SearchEntry[] = WORKBENCH_SHORTCUTS.filter((s) =>
+      `${s.keys.map((k) => formatShortcutLabel(k)).join(' ')} ${s.keys.join(' ')} ${s.title} ${s.detail ?? ''} 备战台 快捷键`
+        .toLowerCase()
+        .includes(trimmedQuery),
+    ).map((s) => ({
+      id: `key-wb-${s.keys.join('-')}`,
+      tab: 'keys',
+      group: '备战台快捷键',
+      label: `${s.keys.map((k) => formatShortcutLabel(k)).join(' / ')} · ${s.title}`,
+      hint: s.detail ?? '备战台快捷键',
+    }));
+    return [...hits, ...globalShortcutHits, ...stageShortcutHits, ...workbenchShortcutHits];
   }, [
     trimmedQuery,
     settings.shortcuts,
@@ -546,7 +597,7 @@ export function SettingsModal({ open, settings, tab, hasKey, onTab, onClose, onD
   const handleResetDefaults = useCallback(() => {
     modal.confirm({
       title: '恢复本机默认设置？',
-      content: '将把外观、提词浮窗样式与位置、讲稿配速和全局快捷键等偏好恢复为默认值。已保存的 API Key 与模型接口地址会保留。',
+      content: '将把应用外观、提词与放映（通用偏好、顶部浮窗与演讲工作台）、讲稿配速和全局快捷键等偏好恢复为默认值。已保存的 API Key 与模型接口地址会保留。',
       okText: '恢复默认',
       cancelText: '取消',
       onOk: async () => {
@@ -562,6 +613,15 @@ export function SettingsModal({ open, settings, tab, hasKey, onTab, onClose, onD
               traits: [...(TONE_DEFAULT_TRAITS.natural ?? [])],
             },
             concurrency: 4,
+            prompter: {
+              autoShowOnPresent: true,
+              mode: 'verbatim',
+              scriptLayout: 'beats',
+            },
+            console: {
+              theme: 'dark',
+              fontSize: 20,
+            },
             hud: {
               style: 'glass',
               fontSize: 15,
@@ -769,7 +829,20 @@ export function SettingsModal({ open, settings, tab, hasKey, onTab, onClose, onD
               <SearchResults query={query.trim()} hits={searchHits} onSelect={jumpToSetting} />
             ) : (
               <>
-                {tab === 'hud' && <HudSettings hud={settings.hud} shortcuts={settings.shortcuts} screen={hudScreen} sample={sample ?? SAMPLE} mode={mode} flashId={flashRowId} />}
+                {tab === 'appearance' && <AppearanceSettings flashId={flashRowId} />}
+                {tab === 'hud' && (
+                  <PrompterSettingsTab
+                    prompter={settings.prompter}
+                    consoleSettings={settings.console}
+                    hud={settings.hud}
+                    pace={settings.pace}
+                    shortcuts={settings.shortcuts}
+                    screen={hudScreen}
+                    sample={sample ?? SAMPLE}
+                    fallbackMode={mode}
+                    flashId={flashRowId}
+                  />
+                )}
                 {tab === 'pace' && <PaceSettingsForm settings={settings} flashId={flashRowId} />}
                 {tab === 'keys' && <Shortcuts settings={settings} flashId={flashRowId} onRecordingChange={setRecordingShortcut} />}
                 {tab === 'ai' && <AiLlmSettings settings={settings} hasKey={hasKey} onTab={onTab} flashId={flashRowId} />}
@@ -821,34 +894,10 @@ function SearchResults({ query, hits, onSelect }: { query: string; hits: SearchE
   );
 }
 
-// ── Appearance & Floating Window ────────────────────────────────────────────
+// ── App UI Appearance ───────────────────────────────────────────────────────
 
-function HudSettings({
-  hud,
-  shortcuts,
-  screen,
-  sample,
-  mode,
-  flashId,
-}: {
-  hud: HudAppearance;
-  shortcuts: ShortcutBindings;
-  screen: HudScreen;
-  sample: SlideCards;
-  mode: CardMode;
-  flashId: string | null;
-}) {
-  const { message } = App.useApp();
-  const [opacity, setOpacity] = useState(hud.opacity);
-  useEffect(() => setOpacity(hud.opacity), [hud.opacity]);
-  const set = (patch: Partial<HudAppearance>) =>
-    void enqueueSettingsUpdate({ hud: patch }).catch((err) => message.error(cleanError(err)));
+function AppearanceSettings({ flashId }: { flashId: string | null }) {
   const studioTheme = useStudioTheme();
-  const dragKey = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.dragToggle'));
-  const activeHudStyleIdx = Math.max(
-    0,
-    HUD_STYLES.findIndex((s) => s.value === hud.style),
-  );
   const activeThemeIdx = Math.max(
     0,
     STUDIO_THEMES.findIndex((t) => t.id === studioTheme.themeId),
@@ -856,114 +905,6 @@ function HudSettings({
 
   return (
     <div className="settings-canvas">
-      <HudPreview hud={{ ...hud, opacity }} cards={sample} mode={mode} shortcuts={shortcuts} />
-
-      <Group title="提词浮窗外观">
-        <Field id="hud-style" flashId={flashId} label="样式" hint="按放映环境和自己的习惯挑一种">
-          <div
-            className="style-picker"
-            role="radiogroup"
-            aria-label="浮窗样式"
-            onKeyDown={(e) => handleRadioGroupKeyDown(e, HUD_STYLES, activeHudStyleIdx, (s) => set({ style: s.value }))}
-          >
-            {HUD_STYLES.map((s, idx) => (
-              <button
-                key={s.value}
-                type="button"
-                role="radio"
-                tabIndex={idx === activeHudStyleIdx ? 0 : -1}
-                aria-checked={hud.style === s.value}
-                className={`style-option ${hud.style === s.value ? 'is-active' : ''}`}
-                onClick={() => set({ style: s.value })}
-              >
-                <span className={`style-option__swatch hud-panel hud-panel--${s.value}`} aria-hidden="true">
-                  <b />
-                  <i />
-                  <i />
-                  <i />
-                </span>
-                <span className="style-option__head">
-                  <strong>{s.label}</strong>
-                  {hud.style === s.value && <span className="style-option__dot" aria-hidden="true" />}
-                </span>
-                <span className="style-option__desc">{s.hint}</span>
-              </button>
-            ))}
-          </div>
-        </Field>
-        <Row id="hud-fontSize" flashId={flashId} label="文字大小" hint="离屏幕远就调大">
-          <Segmented options={FONT_SIZES} value={nearest(FONT_SIZES, hud.fontSize)} onChange={(fontSize) => set({ fontSize })} />
-        </Row>
-        <Row id="hud-width" flashId={flashId} label="宽度" hint="越宽一行字越多，视线移动也越大">
-          <Segmented options={WIDTHS} value={nearest(WIDTHS, hud.width)} onChange={(width) => set({ width })} />
-        </Row>
-        <Row id="hud-opacity" flashId={flashId} label="背景深浅" hint="淡一些能透出后面的内容">
-          <div className="studio-contrast-ctrl">
-            <Slider
-              min={60}
-              max={100}
-              step={5}
-              value={Math.round(opacity * 100)}
-              onChange={(v) => setOpacity(v / 100)}
-              onChangeComplete={(v) => set({ opacity: v / 100 })}
-              tooltip={{ formatter: (v) => `${v}%` }}
-              style={{ width: 170 }}
-            />
-            <span className="settings-value studio-contrast-val">{Math.round(opacity * 100)}%</span>
-          </div>
-        </Row>
-        <Row
-          id="hud-scriptLayout"
-          flashId={flashId}
-          label="口播稿排版"
-          hint="阶梯气口把稿子拆成 ① ② ③ 短句分段展示，传统整段为连续段落"
-        >
-          <Segmented
-            options={[
-              { label: '阶梯气口', value: 'beats' },
-              { label: '传统整段', value: 'paragraph' },
-            ]}
-            value={hud.scriptLayout ?? 'beats'}
-            onChange={(scriptLayout) => set({ scriptLayout: scriptLayout as ScriptLayout })}
-          />
-        </Row>
-      </Group>
-
-      <Group title="提词浮窗位置">
-        <Row
-          id="hud-dock"
-          flashId={flashId}
-          label="停在哪条边"
-          hint={
-            dragKey
-              ? `都在那条边的中间，按 ${dragKey} 解锁后也能直接拖`
-              : '都在那条边的中间，解锁拖动后也能直接拖'
-          }
-        >
-          <Segmented options={DOCKS} value={hud.dock} onChange={(dock) => set({ dock })} />
-        </Row>
-        <Row
-          id="hud-screen"
-          flashId={flashId}
-          label="在哪块屏幕"
-          hint={dragKey ? `按 ${dragKey} 解锁后可直接将浮窗拖到其他屏幕顶部` : '解锁浮窗拖动后可直接拖到其他屏幕顶部'}
-          below={
-            !screen.internal && (
-              <p className="settings-warning">
-                已开启防录屏保护，但部分应用整屏共享仍可能拍到浮窗（共享屏幕时请只共享放映窗口），且看得到这块屏幕的人也能直接看到。别把它放在投影或观众面前的屏幕上；拔掉这块屏后，浮窗会自动回到笔记本屏幕。
-              </p>
-            )
-          }
-        >
-          <span className="settings-value">{screen.internal ? '笔记本屏幕' : `「${screen.name}」`}</span>
-          {!screen.internal && (
-            <Button size="small" onClick={() => set({ dock: 'top', displayId: null })}>
-              回到笔记本屏幕
-            </Button>
-          )}
-        </Row>
-      </Group>
-
       <Group title="应用界面外观">
         <Row
           id="app-appearance"
@@ -1011,7 +952,7 @@ function HudSettings({
         </Row>
         <Field id="app-palette" flashId={flashId} label="界面色板" hint="调整整个应用的画布质感与行动强调色，不影响生成的幻灯片风格">
           <div
-            className="style-picker"
+            className="style-picker style-picker--3col"
             role="radiogroup"
             aria-label="界面色板"
             onKeyDown={(e) => handleRadioGroupKeyDown(e, STUDIO_THEMES, activeThemeIdx, (item) => studioTheme.setThemeId(item.id))}
@@ -1083,8 +1024,360 @@ function HudSettings({
   );
 }
 
+// ── Teleprompter & Presentation (Shared + Floating HUD + Presenter Console) ─
+
+type PreviewSurface = 'hud' | 'console';
+
+function PrompterSettingsTab({
+  prompter,
+  consoleSettings,
+  hud,
+  pace,
+  shortcuts,
+  screen,
+  sample,
+  fallbackMode,
+  flashId,
+}: {
+  prompter: PrompterSettings;
+  consoleSettings: ConsoleSettings;
+  hud: HudAppearance;
+  pace: PaceSettings;
+  shortcuts: ShortcutBindings;
+  screen: HudScreen;
+  sample: SlideCards;
+  fallbackMode: CardMode;
+  flashId: string | null;
+}) {
+  const { message } = App.useApp();
+  const effectivePrompter: PrompterSettings = {
+    autoShowOnPresent: prompter?.autoShowOnPresent ?? true,
+    mode: prompter?.mode ?? fallbackMode ?? 'verbatim',
+    scriptLayout: prompter?.scriptLayout ?? hud.scriptLayout ?? 'beats',
+  };
+  const effectiveConsole: ConsoleSettings = {
+    theme: consoleSettings?.theme ?? (hud.style === 'light' ? 'light' : 'dark'),
+    fontSize: consoleSettings?.fontSize ?? 20,
+  };
+
+  const [previewSurface, setPreviewSurface] = useState<PreviewSurface>('hud');
+  const [previewMode, setPreviewMode] = useState<CardMode>(effectivePrompter.mode);
+  const [opacity, setOpacity] = useState(hud.opacity);
+  const [consoleFontSize, setConsoleFontSize] = useState(effectiveConsole.fontSize);
+
+  useEffect(() => setOpacity(hud.opacity), [hud.opacity]);
+  useEffect(() => setConsoleFontSize(effectiveConsole.fontSize), [effectiveConsole.fontSize]);
+  useEffect(() => setPreviewMode(effectivePrompter.mode), [effectivePrompter.mode]);
+  useEffect(() => {
+    if (flashId?.startsWith('console-')) setPreviewSurface('console');
+    else if (flashId?.startsWith('hud-')) setPreviewSurface('hud');
+  }, [flashId]);
+
+  const setPrompter = (patch: Partial<PrompterSettings>) =>
+    void enqueueSettingsUpdate({ prompter: patch }).catch((err) => message.error(cleanError(err)));
+  const setHud = (patch: Partial<HudAppearance>) => {
+    setPreviewSurface('hud');
+    void enqueueSettingsUpdate({ hud: patch }).catch((err) => message.error(cleanError(err)));
+  };
+  const setConsole = (patch: Partial<ConsoleSettings>) => {
+    setPreviewSurface('console');
+    void enqueueSettingsUpdate({ console: patch }).catch((err) => message.error(cleanError(err)));
+  };
+
+  const stepConsoleFont = (delta: number) => {
+    const next = Math.max(16, Math.min(30, consoleFontSize + delta));
+    setConsoleFontSize(next);
+    setConsole({ fontSize: next });
+  };
+
+  const dragKey = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.dragToggle'));
+  const activeHudStyleIdx = Math.max(
+    0,
+    HUD_STYLES.findIndex((s) => s.value === hud.style),
+  );
+
+  return (
+    <div className="settings-canvas">
+      <div className="prompter-preview-card">
+        <div className="prompter-preview-bar">
+          <Segmented
+            size="small"
+            options={[
+              { label: '单屏顶部浮窗', value: 'hud' },
+              { label: '双屏演讲工作台', value: 'console' },
+            ]}
+            value={previewSurface}
+            onChange={(v) => setPreviewSurface(v as PreviewSurface)}
+          />
+          <Segmented
+            size="small"
+            options={[
+              { label: '指导卡', value: 'guidance' },
+              { label: '口播稿', value: 'verbatim' },
+            ]}
+            value={previewMode}
+            onChange={(v) => setPreviewMode(v as CardMode)}
+          />
+        </div>
+
+        {previewSurface === 'hud' ? (
+          <HudPreview
+            hud={{ ...hud, opacity }}
+            scriptLayout={effectivePrompter.scriptLayout}
+            showClock={pace.showClock}
+            cards={sample}
+            mode={previewMode}
+            shortcuts={shortcuts}
+          />
+        ) : (
+          <ConsoleMiniPreview
+            theme={effectiveConsole.theme}
+            fontSize={consoleFontSize}
+            scriptLayout={effectivePrompter.scriptLayout}
+            showClock={pace.showClock}
+            cards={sample}
+            mode={previewMode}
+            onModeChange={setPreviewMode}
+          />
+        )}
+      </div>
+
+      <Group title="通用提词偏好">
+        <Row
+          id="prompter-autoShowOnPresent"
+          flashId={flashId}
+          label="放映时自动开启提词"
+          hint="单屏显示顶部浮窗，双屏扩展显示演讲工作台；结束放映后自动收起"
+        >
+          <Switch
+            checked={effectivePrompter.autoShowOnPresent}
+            onChange={(autoShowOnPresent) => setPrompter({ autoShowOnPresent })}
+          />
+        </Row>
+        <Row
+          id="prompter-mode"
+          flashId={flashId}
+          label="默认内容模式"
+          hint="单屏顶部浮窗与双屏演讲工作台共享此模式；放映中切换也会自动记住"
+        >
+          <Segmented
+            options={[
+              { label: '指导卡', value: 'guidance' },
+              { label: '口播稿', value: 'verbatim' },
+            ]}
+            value={effectivePrompter.mode}
+            onChange={(nextMode) => {
+              const m = nextMode as CardMode;
+              setPreviewMode(m);
+              setPrompter({ mode: m });
+            }}
+          />
+        </Row>
+        <Row
+          id="prompter-scriptLayout"
+          flashId={flashId}
+          label="口播稿排版"
+          hint="分句排版按气口拆成 01 / 02 短句，整段排版为连续段落；单双屏同步生效"
+        >
+          <Segmented
+            options={[
+              { label: '分句排版', value: 'beats' },
+              { label: '整段排版', value: 'paragraph' },
+            ]}
+            value={effectivePrompter.scriptLayout}
+            onChange={(scriptLayout) => {
+              setPreviewMode('verbatim');
+              setPrompter({ scriptLayout: scriptLayout as ScriptLayout });
+            }}
+          />
+        </Row>
+      </Group>
+
+      <Group title="单屏顶部浮窗">
+        <Field id="hud-style" flashId={flashId} label="样式" hint="按放映环境和自己的习惯挑一种">
+          <div
+            className="style-picker"
+            role="radiogroup"
+            aria-label="顶部浮窗样式"
+            onKeyDown={(e) => handleRadioGroupKeyDown(e, HUD_STYLES, activeHudStyleIdx, (s) => setHud({ style: s.value }))}
+          >
+            {HUD_STYLES.map((s, idx) => (
+              <button
+                key={s.value}
+                type="button"
+                role="radio"
+                tabIndex={idx === activeHudStyleIdx ? 0 : -1}
+                aria-checked={hud.style === s.value}
+                className={`style-option ${hud.style === s.value ? 'is-active' : ''}`}
+                onClick={() => setHud({ style: s.value })}
+              >
+                <span className={`style-option__swatch hud-panel hud-panel--${s.value}`} aria-hidden="true">
+                  <b />
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span className="style-option__head">
+                  <strong>{s.label}</strong>
+                  {hud.style === s.value && <span className="style-option__dot" aria-hidden="true" />}
+                </span>
+                <span className="style-option__desc">{s.hint}</span>
+              </button>
+            ))}
+          </div>
+        </Field>
+        <Row id="hud-fontSize" flashId={flashId} label="文字大小" hint="离屏幕远就调大">
+          <Segmented options={FONT_SIZES} value={nearest(FONT_SIZES, hud.fontSize)} onChange={(fontSize) => setHud({ fontSize })} />
+        </Row>
+        <Row id="hud-width" flashId={flashId} label="宽度" hint="越宽一行字越多，视线移动也越大">
+          <Segmented options={WIDTHS} value={nearest(WIDTHS, hud.width)} onChange={(width) => setHud({ width })} />
+        </Row>
+        <Row id="hud-opacity" flashId={flashId} label="背景深浅" hint="淡一些能透出后面的内容">
+          <div className="studio-contrast-ctrl">
+            <Slider
+              min={60}
+              max={100}
+              step={5}
+              value={Math.round(opacity * 100)}
+              onChange={(v) => {
+                setPreviewSurface('hud');
+                setOpacity(v / 100);
+              }}
+              onChangeComplete={(v) => setHud({ opacity: v / 100 })}
+              tooltip={{ formatter: (v) => `${v}%` }}
+              style={{ width: 170 }}
+            />
+            <span className="settings-value studio-contrast-val">{Math.round(opacity * 100)}%</span>
+          </div>
+        </Row>
+        <Row
+          id="hud-dock"
+          flashId={flashId}
+          label="停在哪条边"
+          hint={
+            dragKey
+              ? `都在那条边的中间，按 ${dragKey} 解锁后也能直接拖`
+              : '都在那条边的中间，解锁拖动后也能直接拖'
+          }
+        >
+          <Segmented options={DOCKS} value={hud.dock} onChange={(dock) => setHud({ dock })} />
+        </Row>
+        <Row
+          id="hud-screen"
+          flashId={flashId}
+          label="在哪块屏幕"
+          hint={dragKey ? `按 ${dragKey} 解锁后可直接将顶部浮窗拖到其他屏幕顶部` : '解锁拖动后可直接拖到其他屏幕顶部'}
+          below={
+            !screen.internal && (
+              <p className="settings-warning">
+                已开启防录屏保护，但部分应用整屏共享仍可能拍到浮窗（共享屏幕时请只共享放映窗口），且看得到这块屏幕的人也能直接看到。别把它放在投影或观众面前的屏幕上；拔掉这块屏后，浮窗会自动回到笔记本屏幕。
+              </p>
+            )
+          }
+        >
+          <span className="settings-value">{screen.internal ? '笔记本屏幕' : `「${screen.name}」`}</span>
+          {!screen.internal && (
+            <Button size="small" onClick={() => setHud({ dock: 'top', displayId: null })}>
+              回到笔记本屏幕
+            </Button>
+          )}
+        </Row>
+      </Group>
+
+      <Group title="双屏演讲工作台">
+        <Row
+          id="console-theme"
+          flashId={flashId}
+          label="工作台主题"
+          hint="双屏扩展放映时演讲者屏幕的配色，独立于单屏顶部浮窗"
+        >
+          <Segmented
+            options={[
+              {
+                label: (
+                  <span className="settings-seg-opt">
+                    <RiMoonClearLine size={14} />
+                    深色
+                  </span>
+                ),
+                value: 'dark',
+              },
+              {
+                label: (
+                  <span className="settings-seg-opt">
+                    <RiSunLine size={14} />
+                    浅色
+                  </span>
+                ),
+                value: 'light',
+              },
+            ]}
+            value={effectiveConsole.theme}
+            onChange={(theme) => setConsole({ theme: theme as ConsoleTheme })}
+          />
+        </Row>
+        <Row
+          id="console-fontSize"
+          flashId={flashId}
+          label="正文字号"
+          hint="控制演讲工作台指导卡与口播稿阅读字号（放映中也可按 + / - 调节）"
+        >
+          <div className="console-font-ctrl">
+            <button
+              type="button"
+              className="console-font-step"
+              disabled={consoleFontSize <= 16}
+              aria-label="减小工作台字号"
+              onClick={() => stepConsoleFont(-1)}
+            >
+              A-
+            </button>
+            <Slider
+              min={16}
+              max={30}
+              step={1}
+              value={consoleFontSize}
+              onChange={(v) => {
+                setPreviewSurface('console');
+                setConsoleFontSize(v);
+              }}
+              onChangeComplete={(v) => setConsole({ fontSize: v })}
+              tooltip={{ formatter: (v) => `${v}px` }}
+              style={{ width: 136 }}
+            />
+            <button
+              type="button"
+              className="console-font-step"
+              disabled={consoleFontSize >= 30}
+              aria-label="增大工作台字号"
+              onClick={() => stepConsoleFont(1)}
+            >
+              A+
+            </button>
+            <span className="settings-value studio-contrast-val">{consoleFontSize}px</span>
+          </div>
+        </Row>
+      </Group>
+    </div>
+  );
+}
+
 // The floating window at its real proportions, centred at the top of a slide-like backdrop like it is on screen.
-function HudPreview({ hud, cards, mode, shortcuts }: { hud: HudAppearance; cards: SlideCards; mode: CardMode; shortcuts: ShortcutBindings }) {
+function HudPreview({
+  hud,
+  scriptLayout,
+  showClock,
+  cards,
+  mode,
+  shortcuts,
+}: {
+  hud: HudAppearance;
+  scriptLayout: ScriptLayout;
+  showClock: boolean;
+  cards: SlideCards;
+  mode: CardMode;
+  shortcuts: ShortcutBindings;
+}) {
   const outer = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
   const hudWidthRef = useRef(hud.width);
@@ -1111,7 +1404,7 @@ function HudPreview({ hud, cards, mode, shortcuts }: { hud: HudAppearance; cards
 
   useLayoutEffect(() => {
     measure();
-  }, [hud.width, hud.fontSize, hud.style, hud.scriptLayout, measure]);
+  }, [hud.width, hud.fontSize, hud.style, scriptLayout, mode, showClock, measure]);
 
   return (
     <div className="hud-mock-frame" ref={outer}>
@@ -1121,19 +1414,215 @@ function HudPreview({ hud, cards, mode, shortcuts }: { hud: HudAppearance; cards
           look={hud}
           page={{ slide: 3, total: 12 }}
           mode={mode}
+          modeLabel={mode === 'guidance' ? '指导卡' : '口播稿'}
           stealth
+          pace={{ hud: PREVIEW_PACE_HUD, showClock }}
           shortcuts={shortcuts}
           style={{ width: hud.width, transform: `scale(${scale})`, transformOrigin: 'top left' }}
         >
           <CardView
             cards={cards}
             mode={mode}
-            layout={hud.scriptLayout}
+            layout={scriptLayout}
           />
         </HudPanel>
       </div>
     </div>
   );
+}
+
+// Monochrome miniature matching src/presenter/presenter.css (dark #111214 / light #f6f6f5).
+function ConsoleMiniPreview({
+  theme,
+  fontSize,
+  scriptLayout,
+  showClock,
+  cards,
+  mode,
+  onModeChange,
+}: {
+  theme: ConsoleTheme;
+  fontSize: number;
+  scriptLayout: ScriptLayout;
+  showClock: boolean;
+  cards: SlideCards;
+  mode: CardMode;
+  onModeChange(mode: CardMode): void;
+}) {
+  const cleanScript = useMemo(() => normalizeScriptText(cards.verbatim.script), [cards.verbatim.script]);
+  const beats = useMemo(
+    () => (scriptLayout === 'paragraph' ? [] : splitScriptBeats(cleanScript)),
+    [scriptLayout, cleanScript],
+  );
+  const scaledBodyPx = Math.round(fontSize * 0.56 * 10) / 10;
+  const scaledHeadPx = Math.round((fontSize + 4) * 0.56 * 10) / 10;
+
+  return (
+    <div className="hud-mock-frame hud-mock-frame--console">
+      <div className="pr-mini" data-theme={theme} aria-label="双屏演讲工作台预览">
+        <div className="pr-mini__topbar">
+          <div className="pr-mini__left">
+            <span className="pr-mini__dots" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+            <span className="pr-mini__counter">
+              <strong>3</strong> / 12
+            </span>
+            {showClock && (
+              <>
+                <span className="pr-mini__vsep" aria-hidden="true" />
+                <span className="pr-mini__clock">
+                  <i className="pr-mini__clock-dot" aria-hidden="true" />
+                  08:42
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="pr-mini__seg" role="tablist" aria-label="工作台预览模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'guidance'}
+              onClick={() => onModeChange('guidance')}
+            >
+              指导卡
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'verbatim'}
+              onClick={() => onModeChange('verbatim')}
+            >
+              口播稿
+            </button>
+          </div>
+
+          <div className="pr-mini__right" aria-hidden="true">
+            <span>黑屏</span>
+            <span>显示 ▾</span>
+            <span>结束</span>
+          </div>
+        </div>
+
+        <div className="pr-mini__main">
+          <div className="pr-mini__rail" aria-hidden="true">
+            <div className="pr-mini__slide-group">
+              <div className="pr-mini__slide-meta">
+                <span>大屏正在放映 · P3</span>
+                <span>01:12 / 01:30</span>
+              </div>
+              <div className="pr-mini__slide-card">
+                <span className="pr-mini__wire-kicker" />
+                <span className="pr-mini__wire-title" />
+                <div className="pr-mini__wire-cols">
+                  <span />
+                  <span />
+                  <span />
+                </div>
+              </div>
+            </div>
+
+            <div className="pr-mini__slide-group is-next">
+              <div className="pr-mini__slide-meta">
+                <span>下一页 · P4</span>
+                <span>01:15</span>
+              </div>
+              <div className="pr-mini__slide-card">
+                <span className="pr-mini__wire-kicker" />
+                <span className="pr-mini__wire-title is-short" />
+                <div className="pr-mini__wire-lines">
+                  <span />
+                  <span />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="pr-mini__stage">
+            <div className="pr-mini__kicker">03 · 核心方案与数据验证</div>
+            {mode === 'guidance' ? (
+              <div className="pr-mini__guidance">
+                <div className="pr-mini__headline" style={{ fontSize: scaledHeadPx }}>
+                  {cards.guidance.headline}
+                </div>
+                {cards.guidance.flow.length > 0 && (
+                  <ol className="pr-mini__list" style={{ fontSize: scaledBodyPx }}>
+                    {cards.guidance.flow.map((step, i) => (
+                      <li key={i}>
+                        <span className="pr-mini__idx">{String(i + 1).padStart(2, '0')}</span>
+                        <span>{step}</span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {(cards.guidance.keyFacts.length > 0 || cards.guidance.transition) && (
+                  <div className="pr-mini__sub">
+                    {cards.guidance.keyFacts.length > 0 && (
+                      <div className="pr-mini__facts">
+                        {cards.guidance.keyFacts.map((fact, i) => (
+                          <span key={i}>{fact}</span>
+                        ))}
+                      </div>
+                    )}
+                    {cards.guidance.transition && (
+                      <div className="pr-mini__transition">↳ {cards.guidance.transition}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : scriptLayout === 'paragraph' || beats.length <= 1 ? (
+              <p className="pr-mini__paragraph" style={{ fontSize: scaledBodyPx }}>
+                {renderConsoleMiniInline(cleanScript)}
+              </p>
+            ) : (
+              <ol className="pr-mini__list pr-mini__list--beats" style={{ fontSize: scaledBodyPx }}>
+                {beats.map((beat, i) => (
+                  <li key={i}>
+                    <span className="pr-mini__idx">{String(i + 1).padStart(2, '0')}</span>
+                    <span>{renderConsoleMiniInline(beat)}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        </div>
+
+        <div className="pr-mini__footer" aria-hidden="true">
+          <div className="pr-mini__segbar">
+            <span className="pr-mini__seg-item is-done" style={{ flex: 0.7 }} />
+            <span className="pr-mini__seg-item is-done" style={{ flex: 1.0 }} />
+            <span className="pr-mini__seg-item is-cur" style={{ flex: 1.3 }}>
+              <i style={{ width: '62%' }} />
+            </span>
+            <span className="pr-mini__seg-item" style={{ flex: 1.1 }} />
+            <span className="pr-mini__seg-item" style={{ flex: 1.2 }} />
+            <span className="pr-mini__seg-item" style={{ flex: 0.9 }} />
+            <span className="pr-mini__seg-item" style={{ flex: 0.8 }} />
+            <span className="pr-mini__needle" style={{ left: '36%' }} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Mirrors src/presenter/main.tsx renderCalmTokens: strips **stress** markers to uniform weight
+// and turns "/" into subtle hairline pause ticks (zero bold/colored stress emphasis).
+function renderConsoleMiniInline(text: string): ReactNode {
+  const clean = text.replace(/\*\*([^*\n]+)\*\*/g, '$1');
+  const pieces = clean.split(/((?<![A-Za-z0-9:/])\/(?![A-Za-z0-9/]))/).filter(Boolean);
+  return pieces.map((piece, i) => {
+    if (piece === '/') {
+      return <span key={i} className="pr-mini__pause" aria-hidden="true" />;
+    }
+    let out = piece;
+    if (i === 0 || pieces[i - 1] === '/') out = out.replace(/^[ \t]+/, '');
+    if (i === pieces.length - 1 || pieces[i + 1] === '/') out = out.replace(/[ \t]+$/, '');
+    return out ? <Fragment key={i}>{out}</Fragment> : null;
+  });
 }
 
 // ── AI Generation & Models ──────────────────────────────────────────────────
@@ -5424,13 +5913,18 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
         >
           <Switch checked={pace.autoStart} onChange={(autoStart) => set({ autoStart })} />
         </Row>
-        <Row id="pace-showClock" flashId={flashId} label="一直显示剩余时间" hint="关掉的话，只在慢了、快了和最后 2 分钟时出现">
+        <Row
+          id="pace-showClock"
+          flashId={flashId}
+          label="一直显示剩余时间"
+          hint="在顶部浮窗与演讲工作台顶栏持续显示；关闭后仅在偏慢、偏快和最后 2 分钟时出现"
+        >
           <Switch checked={pace.showClock} onChange={(showClock) => set({ showClock })} />
         </Row>
         <Row id="pace-aheadHints" flashId={flashId} label="快了也提示" hint="比计划快时提示这页可以多讲一点">
           <Switch checked={pace.aheadHints} onChange={(aheadHints) => set({ aheadHints })} />
         </Row>
-        <Field id="pace-milestones" flashId={flashId} label="时间节点提醒" hint="剩下这么多时间时，浮窗提示还剩几页">
+        <Field id="pace-milestones" flashId={flashId} label="时间节点提醒" hint="剩下这么多时间时，提词视图提示还剩几页">
           <Checkbox.Group options={MILESTONE_OPTIONS} value={pace.milestones} onChange={(milestones) => set({ milestones: milestones as number[] })} />
         </Field>
       </Group>
@@ -5628,108 +6122,125 @@ function Shortcuts({
         </div>
       )}
 
-      {SHORTCUT_GROUPS.map((grp) => {
-        const items = SHORTCUT_META.filter((m) => m.group === grp.id);
-        return (
-          <Group key={grp.id} title={grp.label}>
-            {items.map((meta) => {
-              const rowId = `key-${meta.id}`;
-              const acc = bindings[meta.id];
-              const status = statusMap[meta.id];
-              const isRecording = recordingId === meta.id;
-              const customized = isShortcutCustomized(bindings, meta.id);
-              const display = formatShortcutLabel(formatAcceleratorMac(acc));
-              const errText = rowError?.id === meta.id ? rowError.text : null;
+      <Group title="全局提词与录音">
+        {GLOBAL_SHORTCUT_ORDER.map((actionId) => {
+          const meta = SHORTCUT_META_MAP[actionId];
+          const rowId = `key-${meta.id}`;
+          const acc = bindings[meta.id];
+          const status = statusMap[meta.id];
+          const isRecording = recordingId === meta.id;
+          const customized = isShortcutCustomized(bindings, meta.id);
+          const display = formatShortcutLabel(formatAcceleratorMac(acc));
+          const errText = rowError?.id === meta.id ? rowError.text : null;
 
-              return (
-                <div
-                  key={meta.id}
-                  data-setting-id={rowId}
-                  className={`settings-shortcut-row ${flashId === rowId ? 'is-flash' : ''} ${isRecording ? 'is-recording' : ''} ${status === 'conflict' ? 'is-conflict' : ''}`}
-                >
-                  <div className="settings-shortcut-row__desc">
-                    <span className="settings-shortcut-row__title">{meta.title}</span>
-                    {meta.detail && <span className="settings-shortcut-row__sub">{meta.detail}</span>}
-                    {errText ? (
-                      <span className="settings-shortcut-row__msg is-error" role="alert">
-                        <RiErrorWarningLine size={13} />
-                        {errText}
-                      </span>
-                    ) : status === 'conflict' ? (
-                      <span className="settings-shortcut-row__msg is-conflict" role="alert">
-                        <RiErrorWarningLine size={13} />
-                        已被系统或其他应用占用，当前未生效
-                      </span>
-                    ) : null}
-                  </div>
+          return (
+            <div
+              key={meta.id}
+              data-setting-id={rowId}
+              className={`settings-shortcut-row ${flashId === rowId ? 'is-flash' : ''} ${isRecording ? 'is-recording' : ''} ${status === 'conflict' ? 'is-conflict' : ''}`}
+            >
+              <div className="settings-shortcut-row__desc">
+                <span className="settings-shortcut-row__title">{meta.title}</span>
+                {meta.detail && <span className="settings-shortcut-row__sub">{meta.detail}</span>}
+                {errText ? (
+                  <span className="settings-shortcut-row__msg is-error" role="alert">
+                    <RiErrorWarningLine size={13} />
+                    {errText}
+                  </span>
+                ) : status === 'conflict' ? (
+                  <span className="settings-shortcut-row__msg is-conflict" role="alert">
+                    <RiErrorWarningLine size={13} />
+                    已被系统或其他应用占用，当前未生效
+                  </span>
+                ) : null}
+              </div>
 
-                  <div className="settings-shortcut-row__controls">
-                    {isRecording && (
-                      <span className="settings-shortcut-row__rec-hint">
-                        Esc 取消 · {isWin ? 'Backspace' : '⌫'} 禁用
-                      </span>
-                    )}
+              <div className="settings-shortcut-row__controls">
+                {isRecording && (
+                  <span className="settings-shortcut-row__rec-hint">
+                    Esc 取消 · {isWin ? 'Backspace' : '⌫'} 禁用
+                  </span>
+                )}
 
-                    {!isRecording && customized && (
-                      <Tooltip title={`恢复默认（${formatShortcutLabel(formatAcceleratorMac(meta.defaultAccelerator))}）`}>
-                        <button
-                          type="button"
-                          className="settings-shortcut-row__action"
-                          aria-label={`恢复「${meta.title}」默认快捷键`}
-                          onClick={() => handleResetOne(meta.id)}
-                        >
-                          <RiRestartLine size={13} />
-                        </button>
-                      </Tooltip>
-                    )}
-
-                    {!isRecording && acc !== null && (
-                      <Tooltip title="取消绑定（禁用）">
-                        <button
-                          type="button"
-                          className="settings-shortcut-row__action settings-shortcut-row__action--clear"
-                          aria-label={`禁用「${meta.title}」快捷键`}
-                          onClick={() => handleClearOne(meta.id)}
-                        >
-                          <RiCloseLine size={14} />
-                        </button>
-                      </Tooltip>
-                    )}
-
+                {!isRecording && customized && (
+                  <Tooltip title={`恢复默认（${formatShortcutLabel(formatAcceleratorMac(meta.defaultAccelerator))}）`}>
                     <button
-                      ref={isRecording ? activeBtnRef : undefined}
                       type="button"
-                      className={`settings-kbd-recorder ${isRecording ? 'is-recording' : ''} ${!display ? 'is-unbound' : ''} ${status === 'conflict' && !isRecording ? 'is-conflict' : ''}`}
-                      aria-label={isRecording ? `正在录制「${meta.title}」快捷键` : `修改「${meta.title}」快捷键，当前为 ${display || '未绑定'}`}
-                      onClick={() => {
-                        setRowError(null);
-                        if (isRecording) {
-                          stopRecording();
-                        } else {
-                          setModPreview('');
-                          setRecordingId(meta.id);
-                        }
-                      }}
+                      className="settings-shortcut-row__action"
+                      aria-label={`恢复「${meta.title}」默认快捷键`}
+                      onClick={() => handleResetOne(meta.id)}
                     >
-                      {isRecording ? (
-                        <span className="settings-kbd-recorder__prompt">{modPreview ? `${modPreview}…` : '按下快捷键…'}</span>
-                      ) : display ? (
-                        <kbd className="settings-kbd-cap">{display}</kbd>
-                      ) : (
-                        <span className="settings-kbd-unbound">未绑定</span>
-                      )}
+                      <RiRestartLine size={13} />
                     </button>
-                  </div>
-                </div>
-              );
-            })}
-          </Group>
-        );
-      })}
+                  </Tooltip>
+                )}
 
-      <Group title="应用内快捷键（仅主窗口前置时生效）">
+                {!isRecording && acc !== null && (
+                  <Tooltip title="取消绑定（禁用）">
+                    <button
+                      type="button"
+                      className="settings-shortcut-row__action settings-shortcut-row__action--clear"
+                      aria-label={`禁用「${meta.title}」快捷键`}
+                      onClick={() => handleClearOne(meta.id)}
+                    >
+                      <RiCloseLine size={14} />
+                    </button>
+                  </Tooltip>
+                )}
+
+                <button
+                  ref={isRecording ? activeBtnRef : undefined}
+                  type="button"
+                  className={`settings-kbd-recorder ${isRecording ? 'is-recording' : ''} ${!display ? 'is-unbound' : ''} ${status === 'conflict' && !isRecording ? 'is-conflict' : ''}`}
+                  aria-label={isRecording ? `正在录制「${meta.title}」快捷键` : `修改「${meta.title}」快捷键，当前为 ${display || '未绑定'}`}
+                  onClick={() => {
+                    setRowError(null);
+                    if (isRecording) {
+                      stopRecording();
+                    } else {
+                      setModPreview('');
+                      setRecordingId(meta.id);
+                    }
+                  }}
+                >
+                  {isRecording ? (
+                    <span className="settings-kbd-recorder__prompt">{modPreview ? `${modPreview}…` : '按下快捷键…'}</span>
+                  ) : display ? (
+                    <kbd className="settings-kbd-cap">{display}</kbd>
+                  ) : (
+                    <span className="settings-kbd-unbound">未绑定</span>
+                  )}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </Group>
+
+      <Group title="放映与演讲工作台快捷键">
+        {STAGE_CONSOLE_SHORTCUTS.map((entry) => {
+          const id = `key-stage-${entry.keys.join('-')}`;
+          return (
+            <div key={id} data-setting-id={id} className={`settings-shortcut-row ${flashId === id ? 'is-flash' : ''}`}>
+              <div className="settings-shortcut-row__desc">
+                <span className="settings-shortcut-row__title">{entry.title}</span>
+                {entry.detail && <span className="settings-shortcut-row__sub">{entry.detail}</span>}
+              </div>
+              <div className="settings-shortcut-row__keys">
+                {entry.keys.map((k) => (
+                  <kbd key={k} className="settings-kbd-cap">
+                    {formatShortcutLabel(k)}
+                  </kbd>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </Group>
+
+      <Group title="备战台快捷键">
         {WORKBENCH_SHORTCUTS.map((entry) => {
-          const id = `key-${entry.keys.join('-')}`;
+          const id = `key-wb-${entry.keys.join('-')}`;
           return (
             <div key={id} data-setting-id={id} className={`settings-shortcut-row ${flashId === id ? 'is-flash' : ''}`}>
               <div className="settings-shortcut-row__desc">

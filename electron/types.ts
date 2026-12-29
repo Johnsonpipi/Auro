@@ -372,9 +372,32 @@ export interface HudAppearance {
   width: number;
   opacity: number; // of the background, 0.6–1
   dock: HudDock; // which edge of its screen it sits against
-  qaDock: HudDock; // the answer window's edge during 答辩, on the same screen as the cards
+  qaDock?: HudDock; // deprecated legacy field; ignored on read and omitted on write
   displayId: number | null; // the screen it was dragged to; null is the laptop's own screen
-  scriptLayout: ScriptLayout; // 'beats' = stepped breath lines with visual anchors; 'paragraph' = continuous block
+  scriptLayout: ScriptLayout; // mirrored from prompter.scriptLayout for renderer compatibility
+}
+
+// Shared prompter content & auto-show preferences (single source of truth in settings.json).
+export interface PrompterSettings {
+  autoShowOnPresent: boolean; // automatically show prompter when starting a slideshow (default true)
+  mode: CardMode; // shared guidance / verbatim preference across floating HUD and Presenter Console
+  scriptLayout: ScriptLayout; // 'beats' = stepped breath lines; 'paragraph' = continuous block
+}
+
+export type ConsoleTheme = 'dark' | 'light';
+
+// Dual-screen Presenter Console ("演讲工作台") preferences persisted in settings.json.
+export interface ConsoleSettings {
+  theme: ConsoleTheme;
+  fontSize: number; // px, clamped 16..30
+}
+
+// Narrow whitelisted patch accepted by `presenter:update-prefs`.
+export interface PresenterPrefsPatch {
+  console?: Partial<ConsoleSettings>;
+  prompter?: {
+    scriptLayout?: ScriptLayout;
+  };
 }
 
 // What the renderer may see of the settings: never the key itself.
@@ -394,6 +417,9 @@ export interface SettingsView {
   imageGen: ImageGenSettingsView;
   studioAgent?: StudioAgentSettingsView;
   wikiCompilerModel?: WikiCompilerModelSelection | null;
+  prompter: PrompterSettings;
+  console: ConsoleSettings;
+  hasStoredConsolePrefs: boolean;
   hud: HudAppearance;
   coach: CoachSettingsView;
   tts?: TtsSettingsView;
@@ -418,6 +444,8 @@ export interface SettingsPatch {
   imageGen?: Partial<ImageGenSettings> & { apiKey?: string | null };
   studioAgent?: Partial<StudioAgentSettings>;
   wikiCompilerModel?: WikiCompilerModelSelection | null;
+  prompter?: Partial<PrompterSettings>;
+  console?: Partial<ConsoleSettings>;
   hud?: Partial<HudAppearance>;
   pace?: Partial<PaceSettings>;
   coach?: Partial<CoachSettings> & { openaiApiKey?: string | null; qwenApiKey?: string | null };
@@ -439,12 +467,23 @@ export interface ModelOption {
 export interface LiveState {
   ppt: PptState;
   mode: CardMode;
-  mini?: boolean; // true while collapsed into the mini control window
+  mini?: boolean; // true while the mini control window is shown
   stageActive?: boolean; // true while the built-in fullscreen StagePlayer is active
+  stageBlackout?: boolean; // true while StagePlayer blackout veil is active
+  presenterAvailable?: boolean; // true when dual extended displays support Presenter Console
+  presenterOpen?: boolean; // true while the dual-screen Presenter Console is active
+  prompterActive?: boolean; // true when either floating HUD or Presenter Console is actively shown
+  activePrompterSurface?: 'none' | 'console' | 'hud';
+  sessionDualSurface?: 'console' | 'hud' | null;
+  displayTopology?: 'single' | 'dual-extended' | 'mirrored' | 'probing';
+  statusCode?: 'mirror-fused' | 'no-stealth' | 'console-live' | 'hud-live' | 'ready';
+  miniTheme?: 'dark' | 'light';
+  hudClickThrough?: boolean;
+  hasStoredConsolePrefs?: boolean;
   hud: {
     stealth: boolean;
-    hidden: boolean; // cardsHidden || mirrorFused
-    userHidden: boolean; // cardsHidden (prompt HUD user toggle: true = closed, false = open)
+    hidden: boolean; // !prompterActive (userHidden || mirrorFused || probing)
+    userHidden: boolean; // scoped prompter toggle (idleHudOpen when idle, sessionPrompterVisible when presenting)
     recording?: boolean; // true while MeetingService is actively recording
     mirrorFused: boolean;
     screen: HudScreen;
@@ -474,6 +513,7 @@ export interface HudStatus {
   clickThrough: boolean;
   mirrorFused: boolean;
   appearance: HudAppearance;
+  prompter?: PrompterSettings;
   ppt: PptState;
   mode: CardMode;
   following: boolean; // the microphone is on for the script highlight
@@ -640,6 +680,42 @@ export interface StageState {
   total: number;
   pdfVersion: number;
   hiddenSlides?: number[];
+  blackout?: boolean;
+}
+
+// Per-slide summary for the Dual-Screen Presenter Console proportional timeline.
+export interface PresenterSlideSummary {
+  index: number; // 1-based slide number
+  title: string;
+  budgetSec: number; // 0 when the deck has no timing plan
+  spentSec: number;
+  priority?: SlidePriority;
+}
+
+// Full snapshot pushed to the Dual-Screen Presenter Console window.
+export interface PresenterState {
+  active: boolean;
+  stage: StageState | null;
+  blackout: boolean;
+  swapped: boolean;
+  stealth: boolean;
+  mirrorFused: boolean;
+  appearance: HudAppearance;
+  prompter?: PrompterSettings;
+  console?: ConsoleSettings;
+  hasStoredConsolePrefs?: boolean;
+  mode: CardMode;
+  deckName: string | null;
+  playbookId?: DeckPlaybookId;
+  deliveryMode?: DeckDeliveryMode;
+  slide: DeckSlide | null;
+  nextSlideIndex: number | null;
+  nextSlideTitle: string | null;
+  nextSlideBudgetSec: number;
+  slides: PresenterSlideSummary[];
+  pace: PaceState | null;
+  paceSettings: PaceSettings;
+  shortcuts: ShortcutBindings;
 }
 
 // ── PPT 创作坊 (HTML Deck Studio: /solution-ppt methodology × Claude Design canvas) ──

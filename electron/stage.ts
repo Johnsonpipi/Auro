@@ -9,7 +9,7 @@ import { findInternalDisplay, isAnyDisplayMirrored } from './displays';
 import { loadPage } from './pages';
 import { readPdfSlides } from './pdf-slides';
 import { resolveVisibleStageSlide, stepStageSlide } from './slide-pages';
-import type { Deck, PptState, StageState } from './types';
+import type { CardMode, Deck, PptState, StageState } from './types';
 
 export function cachedDeckPdfPath(deck: Deck | null): string | null {
   if (!deck?.id || !isSafeDeckId(deck.id)) return null;
@@ -38,6 +38,10 @@ export function canPresentInStage(sourcePath: string, deck: Deck | null): boolea
 export interface StageOptions {
   preload: string;
   getReferenceWindow?: () => BrowserWindow | null;
+  getPreferredDisplay?: () => Electron.Display | null;
+  getMirrorFused?: () => boolean;
+  shouldYieldFocus?: () => boolean;
+  onModeShortcut?: (mode: CardMode) => void;
 }
 
 // Built-in fullscreen presentation stage for PDF decks and Studio HTML decks.
@@ -340,15 +344,24 @@ export class StagePlayer extends EventEmitter {
     win.webContents.on('before-input-event', (event, input) => {
       if (this.win !== win || win.isDestroyed()) return;
       if (
-        input.type === 'keyDown' &&
-        !input.meta &&
-        !input.control &&
-        !input.alt &&
-        !input.isComposing &&
-        input.key === 'Escape'
+        input.type !== 'keyDown' ||
+        input.meta ||
+        input.control ||
+        input.alt ||
+        input.isComposing
       ) {
+        return;
+      }
+      if (input.key === 'Escape') {
         event.preventDefault();
         this.close();
+        return;
+      }
+      // Intercept 1 / 2 before the embedded studio:// HTML deck iframe sees them (deck-stage.js
+      // maps digits to slide jump, which would leak slide 1 or 2 to the audience mid-talk).
+      if (!input.shift && (input.key === '1' || input.key === '2')) {
+        event.preventDefault();
+        this.opts.onModeShortcut?.(input.key === '1' ? 'guidance' : 'verbatim');
       }
     });
     win.once('ready-to-show', () => {
@@ -406,8 +419,8 @@ export class StagePlayer extends EventEmitter {
     const rounded = Math.round(slide);
     const direction: 1 | -1 = rounded < this.current.slide ? -1 : 1;
     const next = resolveVisibleStageSlide(rounded, this.current.total, this.current.hiddenSlides, direction);
-    if (next === this.current.slide) return;
-    this.current = { ...this.current, slide: next };
+    if (next === this.current.slide && !this.current.blackout) return;
+    this.current = { ...this.current, slide: next, blackout: false };
     this.pushToRenderer();
     this.emitState();
   }
@@ -417,6 +430,53 @@ export class StagePlayer extends EventEmitter {
     if (typeof delta !== 'number' || !Number.isFinite(delta)) return;
     const next = stepStageSlide(this.current.slide, delta, this.current.total, this.current.hiddenSlides);
     this.goTo(next);
+  }
+
+  setBlackout(next: boolean) {
+    if (!this.active || !this.current) return;
+    const flag = Boolean(next);
+    if (Boolean(this.current.blackout) === flag) return;
+    this.current = { ...this.current, blackout: flag };
+    this.pushToRenderer();
+    this.emitState();
+  }
+
+  toggleBlackout() {
+    if (!this.active || !this.current) return;
+    this.setBlackout(!this.current.blackout);
+  }
+
+  async relocateDisplay(): Promise<void> {
+    const win = this.win;
+    if (!this.active || !win || win.isDestroyed()) return;
+    const nextTarget = await this.pickTargetDisplay();
+    if (this.win !== win || win.isDestroyed()) return;
+    const displayChanged = this.targetDisplayId !== nextTarget.id;
+    this.targetDisplayId = nextTarget.id;
+    if (process.platform === 'darwin') {
+      if (displayChanged && typeof win.isSimpleFullScreen === 'function' && win.isSimpleFullScreen()) {
+        win.setSimpleFullScreen(false);
+        win.setBounds(nextTarget.bounds);
+        win.setSimpleFullScreen(true);
+      } else {
+        win.setBounds(nextTarget.bounds);
+      }
+      if (typeof win.setAlwaysOnTop === 'function') {
+        win.setAlwaysOnTop(true, 'pop-up-menu');
+      }
+    } else if (
+      displayChanged &&
+      typeof win.isFullScreen === 'function' &&
+      typeof win.setFullScreen === 'function' &&
+      win.isFullScreen()
+    ) {
+      win.setFullScreen(false);
+      win.setBounds(nextTarget.bounds);
+      win.setFullScreen(true);
+    } else {
+      win.setBounds(nextTarget.bounds);
+    }
+    this.emit('shown');
   }
 
   async readPdf(): Promise<Uint8Array | null> {
@@ -462,6 +522,10 @@ export class StagePlayer extends EventEmitter {
   refocusIfActive(): void {
     const win = this.win;
     if (!this.active || !win || win.isDestroyed()) return;
+    if (this.opts.shouldYieldFocus?.()) {
+      this.emit('shown');
+      return;
+    }
     if (process.platform === 'darwin' && typeof win.setAlwaysOnTop === 'function') {
       win.setAlwaysOnTop(true, 'pop-up-menu');
     }
@@ -503,29 +567,39 @@ export class StagePlayer extends EventEmitter {
     }
     win.setBounds(bounds);
     if (typeof win.moveTop === 'function') win.moveTop();
-    win.focus();
-    if (typeof win.webContents?.focus === 'function') win.webContents.focus();
-
-    // Confirm focus once after the macOS display/fullscreen transition settles,
-    // without stealing focus if the user switched to another application.
-    const timer = setTimeout(() => {
-      if (this.focusConfirmTimer === timer) this.focusConfirmTimer = null;
-      if (this.win !== win || win.isDestroyed()) return;
-      if (typeof win.isFocused === 'function' && win.isFocused()) return;
-      const focused = typeof BrowserWindow.getFocusedWindow === 'function' ? BrowserWindow.getFocusedWindow() : null;
-      if (!focused) return;
+    if (!this.opts.shouldYieldFocus?.()) {
       win.focus();
       if (typeof win.webContents?.focus === 'function') win.webContents.focus();
-    }, 80);
-    timer.unref?.();
-    this.focusConfirmTimer = timer;
+
+      // Confirm focus once after the macOS display/fullscreen transition settles,
+      // without stealing focus if the user switched to another application or Presenter Console owns focus.
+      const timer = setTimeout(() => {
+        if (this.focusConfirmTimer === timer) this.focusConfirmTimer = null;
+        if (this.win !== win || win.isDestroyed()) return;
+        if (this.opts.shouldYieldFocus?.()) return;
+        if (typeof win.isFocused === 'function' && win.isFocused()) return;
+        const focused = typeof BrowserWindow.getFocusedWindow === 'function' ? BrowserWindow.getFocusedWindow() : null;
+        if (!focused) return;
+        win.focus();
+        if (typeof win.webContents?.focus === 'function') win.webContents.focus();
+      }, 80);
+      timer.unref?.();
+      this.focusConfirmTimer = timer;
+    }
   }
 
   private async pickTargetDisplay() {
     const all = screen.getAllDisplays();
     if (all.length > 1) {
-      const mirrored = await isAnyDisplayMirrored().catch(() => false);
+      const mirrored = this.opts.getMirrorFused
+        ? this.opts.getMirrorFused()
+        : await isAnyDisplayMirrored().catch(() => false);
       if (!mirrored) {
+        const preferred = this.opts.getPreferredDisplay?.();
+        if (preferred) {
+          const latest = screen.getAllDisplays().find((d) => d.id === preferred.id);
+          if (latest) return latest;
+        }
         const latestAll = screen.getAllDisplays();
         const latestInternal = findInternalDisplay();
         if (latestAll.length > 1) {

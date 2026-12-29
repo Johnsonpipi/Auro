@@ -17,7 +17,6 @@ import {
   RiLoader4Line,
   RiLoopLeftLine,
   RiMoreFill,
-  RiPictureInPicture2Line,
   RiPlayFill,
   RiSlideshowLine,
   RiSparkling2Line,
@@ -96,6 +95,7 @@ import { SlideImage, useSlidesPdf } from './pdf';
 import { ProjectIcon } from './projects/ProjectIcon';
 import { RehearsalButton } from './Rehearsals';
 import { SidebarIcon } from './SidebarIcon';
+import { TopbarMiniButton } from './TopbarMiniButton';
 import {
   getSession,
   isBoolean,
@@ -1532,16 +1532,6 @@ export const DeckWorkbenchPage = memo(
 
     const overflowMenuItems = useMemo<MenuProps['items']>(
       () => [
-        ...(!inShow && onCollapseMini
-          ? [
-              {
-                key: 'mini',
-                icon: <RiPictureInPicture2Line size={14} />,
-                label: '收起为放映小窗',
-              },
-              { type: 'divider' as const },
-            ]
-          : []),
         {
           key: 'brief',
           icon: <RiBookOpenLine size={14} />,
@@ -1603,8 +1593,6 @@ export const DeckWorkbenchPage = memo(
         },
       ],
       [
-        inShow,
-        onCollapseMini,
         deckHasBrief,
         deck.brief,
         deck.timing,
@@ -1618,9 +1606,6 @@ export const DeckWorkbenchPage = memo(
 
     const handleOverflowMenuClick: MenuProps['onClick'] = ({ key }) => {
       switch (key) {
-        case 'mini':
-          onCollapseMini?.();
-          break;
         case 'brief':
           setBriefOpen(true);
           break;
@@ -1793,21 +1778,8 @@ export const DeckWorkbenchPage = memo(
           </nav>
 
           <div className="studio-topbar__actions studio-no-drag">
-            {sidebarCollapsed && inShow && onCollapseMini && (
-              <Tooltip title="正在放映 · 收起备战台回到放映小窗">
-                <button
-                  type="button"
-                  className="topbar-mini-btn is-live"
-                  onClick={onCollapseMini}
-                  aria-label="收起为放映小窗"
-                >
-                  <RiPictureInPicture2Line size={16} />
-                </button>
-              </Tooltip>
-            )}
-
             <Space.Compact size="small">
-              <Tooltip title={`从第 1 页开始应用内全屏放映 · ${formatShortcutLabel('⇧⌘↩')}`}>
+              <Tooltip title={`从第 1 页开始放映 · ${formatShortcutLabel('⇧⌘↩')}`}>
                 <Button
                   type="primary"
                   icon={<RiPlayFill size={14} />}
@@ -1825,10 +1797,10 @@ export const DeckWorkbenchPage = memo(
                 placement="bottomRight"
                 menu={{
                   items: [
-                    { key: 'start', label: '从第 1 页应用内放映', extra: formatShortcutLabel('⇧⌘↩') },
+                    { key: 'start', label: '从第 1 页放映', extra: formatShortcutLabel('⇧⌘↩') },
                     {
                       key: 'current',
-                      label: `从当前页（P${selected.index}）应用内放映`,
+                      label: `从当前页（P${selected.index}）放映`,
                       extra: formatShortcutLabel('⌘↩'),
                     },
                     ...(!isPdf
@@ -1894,6 +1866,12 @@ export const DeckWorkbenchPage = memo(
                 <SidebarIcon size={16} side="right" />
               </button>
             </Tooltip>
+
+            <TopbarMiniButton
+              sidebarCollapsed={sidebarCollapsed}
+              inShow={inShow}
+              onCollapseMini={onCollapseMini}
+            />
           </div>
         </header>
 
@@ -1929,6 +1907,7 @@ export const DeckWorkbenchPage = memo(
                   studioTheme={studioTheme}
                   scriptRevisions={scriptState?.scriptRevisions}
                   sourceKind="deck"
+                  hideTargetDuration
                   filterSessionPrefix={SESSION_KEYS.deckWorkbenchUiPrefix}
                   driftBanner={noticesNode}
                   liveSlideIndex={liveSlideIdx}

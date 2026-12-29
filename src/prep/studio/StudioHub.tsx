@@ -9,7 +9,6 @@ import {
   RiGlobalLine,
   RiLoader4Line,
   RiPaletteLine,
-  RiPictureInPicture2Line,
   RiSearchLine,
 } from '@remixicon/react';
 import { App as AntApp, Tooltip } from 'antd';
@@ -36,6 +35,7 @@ import { ProjectIcon } from '../projects/ProjectIcon';
 import { ApiKeyChip, describeMissingEngine } from '../shared/ApiKeyNotice';
 import { SegmentedTabs } from '../shared/OverviewControls';
 import { TopbarPageIcon } from '../shared/TopbarPageIcon';
+import { TopbarMiniButton } from '../TopbarMiniButton';
 import {
   deleteSession,
   isBoolean,
@@ -228,6 +228,7 @@ export interface StudioHubProps {
   activeLlmProfileId?: string;
   studioAgent?: StudioAgentSettingsView;
   inShow?: boolean;
+  sidebarCollapsed?: boolean;
   running: boolean;
   runningTitle?: string;
   studioTheme: StudioThemeState;
@@ -253,6 +254,7 @@ export function StudioHub({
   activeLlmProfileId,
   studioAgent,
   inShow,
+  sidebarCollapsed = false,
   running,
   runningTitle,
   studioTheme,
@@ -750,18 +752,11 @@ export function StudioHub({
             </button>
           )}
           {!hasKey && <ApiKeyChip onClick={onOpenSettings} />}
-          {onCollapseMini && (
-            <Tooltip title={inShow ? '正在放映 · 收起备战台回到放映小窗' : '收起备战台，切换为悬浮放映小窗'}>
-              <button
-                type="button"
-                className={`topbar-mini-btn ${inShow ? 'is-live' : ''}`}
-                onClick={onCollapseMini}
-                aria-label="收起为放映小窗"
-              >
-                <RiPictureInPicture2Line size={16} />
-              </button>
-            </Tooltip>
-          )}
+          <TopbarMiniButton
+            sidebarCollapsed={sidebarCollapsed}
+            inShow={inShow}
+            onCollapseMini={onCollapseMini}
+          />
         </div>
       </header>
 

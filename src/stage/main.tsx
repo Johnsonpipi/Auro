@@ -117,6 +117,7 @@ function Stage() {
         if (!disposed && !receivedPush && initial) {
           htmlOriginRef.current = resolveStageOrigin(initial.htmlUrl);
           setState(initial);
+          setBlackout(Boolean(initial.blackout));
         }
       })
       .catch(() => {});
@@ -125,7 +126,7 @@ function Stage() {
       const nextOrigin = resolveStageOrigin(next.htmlUrl);
       htmlOriginRef.current = nextOrigin;
       setState(next);
-      setBlackout(false);
+      setBlackout(Boolean(next.blackout));
       if (next.kind === 'html' && next.slide !== lastIframeSlideRef.current) {
         lastIframeSlideRef.current = next.slide;
         postToHtmlStage({ __studioCmd: 'goto', index: next.slide - 1 }, nextOrigin);
@@ -159,7 +160,11 @@ function Stage() {
       } else if (d.type === 'present-exit') {
         api.closeStage();
       } else if (d.type === 'present-blackout') {
-        setBlackout((b) => !b);
+        setBlackout((b) => {
+          const next = !b;
+          api.stageSetBlackout?.(next);
+          return next;
+        });
       }
     };
     window.addEventListener('message', onMessage);
@@ -382,23 +387,38 @@ function Stage() {
     [isHtmlMode, postToHtmlStage],
   );
 
+  const applyBlackout = useCallback((next: boolean) => {
+    setBlackout(next);
+    api.stageSetBlackout?.(next);
+  }, []);
+
   // Keyboard & hardware presentation clicker bindings when outer stage window holds focus.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === 'Escape' || e.key === 'q' || e.key === 'Q') {
+      if (e.key === 'Escape') {
         e.preventDefault();
         api.closeStage();
         return;
       }
       if (e.key === 'b' || e.key === 'B' || e.key === '.') {
         e.preventDefault();
-        setBlackout((b) => !b);
+        applyBlackout(!blackout);
+        return;
+      }
+      if (e.key === '1') {
+        e.preventDefault();
+        void api.setMode('guidance').catch(() => {});
+        return;
+      }
+      if (e.key === '2') {
+        e.preventDefault();
+        void api.setMode('verbatim').catch(() => {});
         return;
       }
       if (blackout) {
         e.preventDefault();
-        setBlackout(false);
+        applyBlackout(false);
         return;
       }
       switch (e.key) {
@@ -437,7 +457,7 @@ function Stage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [blackout, goTo, step, state?.total]);
+  }, [applyBlackout, blackout, goTo, step, state?.total]);
 
   // Keep keyboard focus synchronized across blackout transitions in HTML stage mode:
   // entering blackout moves focus out of the studio:// iframe so any key press exits blackout
@@ -491,13 +511,13 @@ function Stage() {
       className={`stage ${cursorVisible ? 'stage--cursor' : ''}`}
       onMouseMove={onMouseMove}
       onClick={() => {
-        if (blackout) setBlackout(false);
+        if (blackout) applyBlackout(false);
         else if (!isHtmlMode) step(1);
       }}
       onContextMenu={(e) => {
         if (isHtmlMode) return;
         e.preventDefault();
-        if (blackout) setBlackout(false);
+        if (blackout) applyBlackout(false);
         else step(-1);
       }}
     >
@@ -536,7 +556,7 @@ function Stage() {
           className="stage__blackout"
           onClick={(e) => {
             e.stopPropagation();
-            setBlackout(false);
+            applyBlackout(false);
             iframeRef.current?.focus();
           }}
         />

@@ -57,6 +57,7 @@ export default defineConfig({
         stage: resolve(import.meta.dirname, 'src/stage.html'),
         pdfRender: resolve(import.meta.dirname, 'src/pdf-render.html'),
         mini: resolve(import.meta.dirname, 'src/mini.html'),
+        presenter: resolve(import.meta.dirname, 'src/presenter.html'),
       },
       output: {
         manualChunks(id) {

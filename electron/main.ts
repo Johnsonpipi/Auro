@@ -1,5 +1,6 @@
+import { randomUUID } from 'crypto';
 import { app, BrowserWindow, clipboard, Display, dialog, globalShortcut, ipcMain, Menu, Notification, protocol, screen, session, shell } from 'electron';
-import { existsSync, readFileSync, realpathSync, rmSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { BRIEF_EXTENSIONS } from './brief-reader';
@@ -28,7 +29,19 @@ import { Pacer } from './pacer';
 import { DeckScriptService } from './deck-script-service';
 import { PrepService } from './prep-service';
 import { listRehearsals, removeRehearsal } from './rehearsal-store';
-import { coachSettings, flushSettingsWrites, hudAppearance, loadSettings, paceSettings, setShortcutStatus, shortcutBindings, updateSettings } from './settings';
+import {
+  coachSettings,
+  consoleSettings,
+  flushSettingsWrites,
+  hasStoredConsolePrefs,
+  hudAppearance,
+  loadSettings,
+  paceSettings,
+  prompterSettings,
+  setShortcutStatus,
+  shortcutBindings,
+  updateSettings,
+} from './settings';
 import { createDefaultShortcutStatus, SHORTCUT_ACTION_IDS, toPlatformAccelerator } from './shortcuts';
 import { canPresentInStage, StagePlayer } from './stage';
 import { testImageGenChannel } from './studio-image';
@@ -48,14 +61,7 @@ import { encodeWav, transcribe } from './transcriber';
 import { listTtsVoices, synthesizeScriptSpeech, testTtsChannel } from './tts-service';
 import { clearStorageCategory, getStorageOverview, openAppDataDirectory, type DataManagerOptions } from './data-manager';
 import {
-  applyManualCollapse,
-  applyManualExpand,
-  applyPanicToggleHuds,
-  applyPptKindTransition,
-  applySetCardsHidden,
   clampMiniHeight,
-  computeHudVisibility,
-  createMiniControllerState,
   dragMiniBounds,
   MINI_DEFAULT_HEIGHT,
   MINI_WIDTH,
@@ -63,11 +69,36 @@ import {
   resolveMiniBounds,
 } from './mini-controller';
 import { loadPage, resolveTrustedDevUrl } from './pages';
+import {
+  buildPresenterSlides,
+  resolveNextVisibleSlide,
+} from './presenter-state';
+import { PresenterConsoleWindow } from './presenter-window';
+import {
+  applyClosePresenterConsole,
+  applyCollapseToMini,
+  applyExpandFromMini,
+  applyMirrorFusedRecovery,
+  applyPresentationTransition,
+  applySetDualSurface,
+  applySetPrompterVisible,
+  applySwapDisplays,
+  applyToggleClickThrough,
+  applyTogglePrompter,
+  createRuntimeControlState,
+  deriveDisplayContext,
+  type DerivedContext,
+  type PresentationPlayer,
+  type ResolvedVisibility,
+  resolveSafeOverlayDisplay,
+  resolveWindowVisibility,
+} from './window-visibility';
 import { prepWindowBounds, rememberPrepWindow } from './window-state';
 import { WikiService } from './wiki-service';
 import {
   AudioClip,
   CardMode,
+  ConsoleSettings,
   Deck,
   DeckBrief,
   DeckPrepareOptions,
@@ -84,6 +115,7 @@ import {
   PptState,
   PptStyleId,
   PrepState,
+  PresenterState,
   SettingsPatch,
   ShortcutActionId,
   ShortcutStatusMap,
@@ -329,14 +361,16 @@ const HUD_MAX_HEIGHT = 380; // at the default 15px text; grows with the text siz
 let stealth = !process.argv.includes('--no-stealth');
 // Testing only: keep the HUD visible in mirror mode (it WILL show on the projector).
 const mirrorFuseEnabled = !process.argv.includes('--no-mirror-fuse');
-let clickThrough = true;
-let miniCtrl = createMiniControllerState(); // cardsHidden starts true (closed) on launch
+let runtimeState = createRuntimeControlState();
+let presentationActive = false;
+let presentationPlayer: PresentationPlayer = 'none';
 let mirrorFused = false;
-let mode: CardMode = 'verbatim'; // default to verbatim script cues; ⌥⌘1 switches to concise guidance cards
+let mode: CardMode = 'verbatim'; // initialized from settings.prompter.mode on startup
 let bridgePpt: PptState = { kind: 'none' };
 let pdfSlide = 1;
 let lastPrepDeckId: string | null = null;
 let lastStageActive = false;
+let lastBridgePptKind: PptState['kind'] = 'none';
 let ppt: PptState = { kind: 'none' };
 let cardsHud: BrowserWindow | null = null;
 let hudHeight = 170;
@@ -371,8 +405,72 @@ const wiki = new WikiService();
 const prep = new PrepService();
 const deckScript = new DeckScriptService(prep);
 const studio = new StudioService();
+function currentVisibility(): { ctx: DerivedContext; resolved: ResolvedVisibility } {
+  const displays = screen.getAllDisplays().map((d) => ({ id: d.id, internal: d.internal }));
+  const effectiveActive =
+    stage.active || (presentationActive && presentationPlayer === 'powerpoint');
+  const effectivePlayer: PresentationPlayer = stage.active
+    ? 'stage'
+    : effectiveActive
+      ? 'powerpoint'
+      : 'none';
+  const display = deriveDisplayContext({
+    displays,
+    mirrorFused,
+    optimisticHideActive,
+    swapped: runtimeState.swapped,
+    player: effectivePlayer,
+  });
+  const ctx: DerivedContext = {
+    presentation: {
+      active: effectiveActive,
+      player: effectivePlayer,
+    },
+    display,
+    stealth,
+  };
+  return { ctx, resolved: resolveWindowVisibility(ctx, runtimeState) };
+}
+
 const preload = path.join(__dirname, 'preload.js');
-const stage = new StagePlayer({ preload, getReferenceWindow: () => prepWindow });
+const stage = new StagePlayer({
+  preload,
+  getReferenceWindow: () => prepWindow,
+  getPreferredDisplay: () => {
+    const displays = screen.getAllDisplays();
+    const effectivePlayer: PresentationPlayer = stage.active
+      ? 'stage'
+      : presentationPlayer;
+    const display = deriveDisplayContext({
+      displays: displays.map((d) => ({ id: d.id, internal: d.internal })),
+      mirrorFused,
+      optimisticHideActive: false,
+      swapped: runtimeState.swapped,
+      player: effectivePlayer,
+    });
+    const targetId = display.stageDisplayId;
+    if (targetId === null) return null;
+    return displays.find((d) => d.id === targetId) ?? null;
+  },
+  getMirrorFused: () => mirrorFused,
+  shouldYieldFocus: () => currentVisibility().resolved.showPresenterConsole,
+  onModeShortcut: (nextMode) => setMode(nextMode),
+});
+const presenterWin = new PresenterConsoleWindow({
+  preload,
+  getIconPath: resolveWindowsWindowIconPath,
+  getInitialState: () => presenterState(),
+  onUserClosed: () => {
+    if (!quitting && stage.active) {
+      runtimeState = applyClosePresenterConsole(runtimeState);
+      placeHuds();
+      if (!miniDrag) placeMiniWindow();
+      applyVisibility(true);
+      pushHudStatus();
+      pushLiveState();
+    }
+  },
+});
 const pacer = new Pacer(() => ({ ppt, deck: currentDeck() }));
 const meeting = new MeetingService({ preload, page: 'listen' }, wiki);
 const follower = new Follower({ preload, page: 'listen' });
@@ -383,6 +481,7 @@ function isKnownAppWebContents(contents: Electron.WebContents): boolean {
     (prepWindow && !prepWindow.isDestroyed() && prepWindow.webContents === contents) ||
       (cardsHud && !cardsHud.isDestroyed() && cardsHud.webContents === contents) ||
       (miniWindow && !miniWindow.isDestroyed() && miniWindow.webContents === contents) ||
+      presenterWin.isSender(contents) ||
       stage.isStageSender(contents) ||
       follower.isListener(contents) ||
       meeting.isListener(contents),
@@ -434,10 +533,17 @@ const DOCK_NAMES: Record<HudDock, string> = { top: '顶部', bottom: '底部', l
 
 // The screen it was put on while that is connected; otherwise back to the laptop's top centre,
 // right under the camera, which keeps the gaze close to the lens.
+// During dual-extended shows, `safeOverlayDisplayId` overrides any saved display that maps onto `stageDisplayId`.
 function hudPlacement(): { display: Display; dock: HudDock } {
   const { displayId, dock } = hudAppearance();
-  const saved = displayId === null ? findInternalDisplay() : screen.getAllDisplays().find((d) => d.id === displayId);
-  return saved ? { display: saved, dock } : { display: findInternalDisplay(), dock: 'top' };
+  const displays = screen.getAllDisplays();
+  const internal = findInternalDisplay();
+  const saved = displayId === null ? internal : displays.find((d) => d.id === displayId);
+  const { ctx, resolved } = currentVisibility();
+  const baseDisplay = saved ?? internal;
+  const baseDock: HudDock = saved ? dock : 'top';
+  const safeDisplay = resolveSafeOverlayDisplay(baseDisplay, displays, internal, ctx, resolved);
+  return { display: safeDisplay, dock: baseDock };
 }
 
 function hudBounds() {
@@ -468,7 +574,11 @@ function placeHuds(animate = false) {
 }
 
 function dragLanding(): { display: Display; dock: HudDock } {
-  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const displays = screen.getAllDisplays();
+  const internal = findInternalDisplay();
+  const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const { ctx, resolved } = currentVisibility();
+  const display = resolveSafeOverlayDisplay(cursorDisplay, displays, internal, ctx, resolved);
   const elsewhere = display.id !== drag?.screenId;
   return { display, dock: landingDock(cardsHud!.getBounds(), display.workArea, elsewhere) };
 }
@@ -575,7 +685,7 @@ function createHud() {
   });
   cardsHud = win;
   configureOverlayWindow(win);
-  win.setIgnoreMouseEvents(clickThrough);
+  win.setIgnoreMouseEvents(runtimeState.hudClickThrough);
   void loadPage(win, 'hud', {}).catch((err) => {
     if (!win.isDestroyed()) console.warn('[hud] loadPage failed:', err);
   });
@@ -601,12 +711,12 @@ function createHud() {
       );
       return;
     }
-    if (!quitting && computeHudVisibility(miniCtrl, { mirrorFused }).cardsVisible) {
+    if (!quitting && currentVisibility().resolved.showFloatingHud) {
       clearHudRecreateTimer();
       const delayMs = 150 * 2 ** (hudCrashTimestamps.length - 1);
       hudRecreateTimer = setTimeout(() => {
         hudRecreateTimer = undefined;
-        if (!quitting && !cardsHud && computeHudVisibility(miniCtrl, { mirrorFused }).cardsVisible) {
+        if (!quitting && !cardsHud && currentVisibility().resolved.showFloatingHud) {
           createHud();
         }
       }, delayMs);
@@ -626,21 +736,98 @@ function isCardsHudSender(sender: Electron.WebContents): boolean {
   return cardsHud !== null && !cardsHud.isDestroyed() && cardsHud.webContents === sender;
 }
 
-function miniWorkArea(): Electron.Rectangle {
-  if (miniCustomPos) {
-    return screen.getDisplayMatching({
-      x: miniCustomPos.x,
-      y: miniCustomPos.y,
-      width: MINI_WIDTH,
-      height: miniHeight,
-    }).workArea;
+const MINI_POS_STATE_VERSION = 1;
+const miniPosFile = () => path.join(app.getPath('userData'), 'mini-window-state.json');
+let miniPosSaveTimer: NodeJS.Timeout | undefined;
+
+function clearMiniPosSaveTimer() {
+  if (miniPosSaveTimer) {
+    clearTimeout(miniPosSaveTimer);
+    miniPosSaveTimer = undefined;
   }
-  return hudPlacement().display.workArea;
+}
+
+function loadSavedMiniCustomPos(): MiniPoint | null {
+  try {
+    const raw = JSON.parse(readFileSync(miniPosFile(), 'utf8')) as unknown;
+    const saved =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as { version?: unknown; x?: unknown; y?: unknown })
+        : null;
+    if (
+      saved &&
+      saved.version === MINI_POS_STATE_VERSION &&
+      typeof saved.x === 'number' &&
+      Number.isFinite(saved.x) &&
+      typeof saved.y === 'number' &&
+      Number.isFinite(saved.y)
+    ) {
+      return { x: Math.round(saved.x), y: Math.round(saved.y) };
+    }
+  } catch {
+    // First launch or unreadable file
+  }
+  return null;
+}
+
+function persistMiniCustomPosNow(pos: MiniPoint | null): void {
+  if (!pos) return;
+  const target = miniPosFile();
+  const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(
+      tmp,
+      JSON.stringify({ version: MINI_POS_STATE_VERSION, x: Math.round(pos.x), y: Math.round(pos.y) }),
+    );
+    renameSync(tmp, target);
+  } catch {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+function scheduleSaveMiniCustomPos(pos: MiniPoint | null): void {
+  clearMiniPosSaveTimer();
+  if (!pos) return;
+  const snapshot = { x: Math.round(pos.x), y: Math.round(pos.y) };
+  miniPosSaveTimer = setTimeout(() => {
+    miniPosSaveTimer = undefined;
+    persistMiniCustomPosNow(snapshot);
+  }, 350);
+  miniPosSaveTimer.unref?.();
+}
+
+function miniWorkAreaInfo(): { workArea: Electron.Rectangle; redirected: boolean } {
+  const displays = screen.getAllDisplays();
+  const internal = findInternalDisplay();
+  const { ctx, resolved } = currentVisibility();
+  const candidate = miniCustomPos
+    ? screen.getDisplayMatching({
+        x: miniCustomPos.x,
+        y: miniCustomPos.y,
+        width: MINI_WIDTH,
+        height: miniHeight,
+      })
+    : hudPlacement().display;
+  const safeDisplay = resolveSafeOverlayDisplay(candidate, displays, internal, ctx, resolved);
+  return {
+    workArea: safeDisplay.workArea,
+    redirected: Boolean(miniCustomPos && candidate && safeDisplay.id !== candidate.id),
+  };
+}
+
+function miniWorkArea(): Electron.Rectangle {
+  return miniWorkAreaInfo().workArea;
 }
 
 function miniBounds() {
-  const bounds = resolveMiniBounds(miniCustomPos, miniHeight, miniWorkArea());
-  if (miniCustomPos) {
+  const { workArea, redirected } = miniWorkAreaInfo();
+  const bounds = resolveMiniBounds(redirected ? null : miniCustomPos, miniHeight, workArea);
+  if (miniCustomPos && !redirected) {
     miniCustomPos = { x: bounds.x, y: bounds.y };
   }
   return bounds;
@@ -736,12 +923,12 @@ function createMiniWindow() {
       if (!quitting) expandFromMini();
       return;
     }
-    if (!quitting && computeHudVisibility(miniCtrl, { mirrorFused }).miniVisible) {
+    if (!quitting && currentVisibility().resolved.showMiniController) {
       clearMiniRecreateTimer();
       const delayMs = 150 * 2 ** (miniCrashTimestamps.length - 1);
       miniRecreateTimer = setTimeout(() => {
         miniRecreateTimer = undefined;
-        if (!quitting && !miniWindow && computeHudVisibility(miniCtrl, { mirrorFused }).miniVisible) {
+        if (!quitting && !miniWindow && currentVisibility().resolved.showMiniController) {
           createMiniWindow();
         }
       }, delayMs);
@@ -908,12 +1095,12 @@ function showPrepWindow() {
       );
       return;
     }
-    if (wasVisible || !miniCtrl.miniOpen) {
+    if (wasVisible || runtimeState.prepCollapsed === 'none') {
       clearPrepRecreateTimer();
       const delayMs = 150 * 2 ** (prepCrashTimestamps.length - 1);
       prepRecreateTimer = setTimeout(() => {
         prepRecreateTimer = undefined;
-        if (!quitting && !prepWindow && (wasVisible || !miniCtrl.miniOpen)) {
+        if (!quitting && !prepWindow && (wasVisible || runtimeState.prepCollapsed === 'none')) {
           showPrepWindow();
         }
       }, delayMs);
@@ -934,11 +1121,24 @@ function showPrepWindow() {
   });
 }
 
-// Independent visibility for Prompt HUD (`cardsHud`) and Mini Controller (`miniWindow`).
+// Unified visibility application driven strictly by `resolveWindowVisibility()`
+// for Prompt HUD (`cardsHud`), Mini Controller (`miniWindow`), and Dual-Screen Presenter Console (`presenterWin`).
 function applyVisibility(forceOrderFront = false) {
-  const vis = computeHudVisibility(miniCtrl, { mirrorFused: mirrorFused || optimisticHideActive });
+  const { ctx, resolved } = currentVisibility();
+
+  if (resolved.showPresenterConsole && ctx.display.speakerDisplayId !== null && !quitting) {
+    const targetDisplay = screen.getAllDisplays().find((d) => d.id === ctx.display.speakerDisplayId);
+    if (targetDisplay) {
+      presenterWin.showOnDisplay(targetDisplay, stealth, forceOrderFront);
+    } else {
+      presenterWin.hide();
+    }
+  } else {
+    presenterWin.hide();
+  }
+
   if (
-    vis.cardsVisible &&
+    resolved.showFloatingHud &&
     (!cardsHud || cardsHud.isDestroyed()) &&
     !quitting &&
     !hudRecreateTimer &&
@@ -947,8 +1147,9 @@ function applyVisibility(forceOrderFront = false) {
     createHud();
   }
   if (cardsHud && !cardsHud.isDestroyed()) {
-    if (vis.cardsVisible) {
+    if (resolved.showFloatingHud) {
       if (forceOrderFront || !cardsHud.isVisible()) {
+        if (!drag) placeHuds();
         cardsHud.showInactive();
         if (process.platform !== 'darwin') {
           cardsHud.setAlwaysOnTop(true, 'screen-saver');
@@ -962,7 +1163,7 @@ function applyVisibility(forceOrderFront = false) {
     }
   }
   if (
-    vis.miniVisible &&
+    resolved.showMiniController &&
     (!miniWindow || miniWindow.isDestroyed()) &&
     !quitting &&
     !miniRecreateTimer &&
@@ -971,7 +1172,7 @@ function applyVisibility(forceOrderFront = false) {
     createMiniWindow();
   }
   if (miniWindow && !miniWindow.isDestroyed()) {
-    if (vis.miniVisible) {
+    if (resolved.showMiniController) {
       if (forceOrderFront || !miniWindow.isVisible()) {
         if (!miniDrag) placeMiniWindow();
         miniWindow.showInactive();
@@ -1002,6 +1203,9 @@ function raiseHuds() {
 function computeEffectivePpt(): PptState {
   if (stage.active) return stage.pptState();
   if (bridgePpt.kind === 'show') return bridgePpt;
+  if (presentationActive && presentationPlayer === 'powerpoint' && bridgePpt.kind === 'error') {
+    return bridgePpt;
+  }
   if (prep.deck && isPdfPath(prep.deck.sourcePath) && prep.deck.slides.length > 0) {
     const total = prep.deck.slides.length;
     const slide = Math.max(1, Math.min(total, pdfSlide));
@@ -1024,23 +1228,48 @@ function syncEffectivePpt() {
   if (quitting) return;
   const next = computeEffectivePpt();
   const stageActiveChanged = stage.active !== lastStageActive;
+  const bridgeKindChanged = bridgePpt.kind !== lastBridgePptKind;
   lastStageActive = stage.active;
-  if (samePptState(ppt, next)) {
-    if (stageActiveChanged) pushLiveState();
-    return;
-  }
-  const prevKind = ppt.kind;
+  lastBridgePptKind = bridgePpt.kind;
+  if (samePptState(ppt, next) && !stageActiveChanged && !bridgeKindChanged) return;
   ppt = next;
   const prepVisible = Boolean(prepWindow && !prepWindow.isDestroyed() && prepWindow.isVisible());
-  const transition = applyPptKindTransition(miniCtrl, prevKind, next.kind, prepVisible, mirrorFused);
-  miniCtrl = transition.state;
-  if (transition.action === 'collapse') {
+  const transition = applyPresentationTransition(runtimeState, {
+    wasPresenting: presentationActive,
+    prevPlayer: presentationPlayer,
+    nextPptKind: stage.active ? 'show' : bridgePpt.kind,
+    nextStageActive: stage.active,
+    prepVisible,
+    mirrorFused,
+    autoShowOnPresent: prompterSettings().autoShowOnPresent,
+  });
+  runtimeState = transition.state;
+  presentationActive = transition.presentationActive;
+  presentationPlayer = transition.player;
+
+  let prepAction = transition.prepAction;
+  if (mirrorFused && !presentationActive) {
+    const recovery = applyMirrorFusedRecovery(runtimeState, presentationActive, mirrorFused);
+    runtimeState = recovery.state;
+    if (recovery.restorePrep) {
+      prepAction = 'restore';
+    }
+  }
+
+  if (prepAction === 'collapse') {
     hidePrepWindowSafely();
-    if (!miniWindow || miniWindow.isDestroyed()) createMiniWindow();
+    placeHuds();
+    if (!miniDrag) placeMiniWindow();
     applyVisibility(true);
-  } else if (transition.action === 'restore') {
+  } else if (prepAction === 'restore') {
+    placeHuds();
+    if (!miniDrag) placeMiniWindow();
     applyVisibility();
     showPrepWindow();
+  } else {
+    placeHuds();
+    if (!miniDrag) placeMiniWindow();
+    applyVisibility(presentationActive);
   }
   syncMeetingContext();
   pacer.sync();
@@ -1102,11 +1331,9 @@ async function runStageWithLiveDeck(
   const prevLiveDeck = liveDeck;
   const prevLiveDeckIsStudioPreview = liveDeckIsStudioPreview;
   const prevBridgeLookupPath = bridgeDeckLookupPath;
-  const prevMode = mode;
   const rollback = () => {
     if (seq === deckLookupSeq) {
       setLiveDeck(prevLiveDeck, prevLiveDeckIsStudioPreview, prevBridgeLookupPath);
-      mode = prevMode;
       syncLiveDeckWithBridge();
     }
     syncEffectivePpt();
@@ -1117,7 +1344,6 @@ async function runStageWithLiveDeck(
   };
   if (seq === deckLookupSeq) {
     setLiveDeck(nextDeck, isStudioPreview);
-    mode = 'verbatim';
   }
   try {
     await startFn();
@@ -1165,9 +1391,10 @@ function hudStatus(): HudStatus {
     stealth,
     screen: hudScreen(),
     dragTarget: drag ? dragTarget : null,
-    clickThrough,
+    clickThrough: runtimeState.hudClickThrough,
     mirrorFused,
     appearance: hudAppearance(),
+    prompter: prompterSettings(),
     ppt,
     mode,
     following: follower.active,
@@ -1192,12 +1419,52 @@ function followTarget(): FollowTarget | null {
   return null;
 }
 
+function presenterState(): PresenterState {
+  const stageSt = stage.stageState();
+  const current = ppt.kind === 'show' || ppt.kind === 'edit' ? ppt : null;
+  const candidateDeck = currentDeck();
+  const deck = current && showsDeck(ppt, candidateDeck) ? candidateDeck : null;
+  const slideIndex = stageSt?.slide ?? current?.slide ?? 1;
+  const slide = deck?.slides.find((s) => s.index === slideIndex) ?? null;
+  const paceSt = pacer.state();
+  const slides = buildPresenterSlides(stageSt, deck, paceSt.phase === 'off' ? null : paceSt);
+  const nextIndex = resolveNextVisibleSlide(stageSt);
+  const nextSummary = nextIndex !== null ? slides.find((s) => s.index === nextIndex) ?? null : null;
+  return {
+    active: stage.active,
+    stage: stageSt,
+    blackout: Boolean(stageSt?.blackout),
+    swapped: runtimeState.swapped,
+    stealth,
+    mirrorFused,
+    appearance: hudAppearance(),
+    prompter: prompterSettings(),
+    console: consoleSettings(),
+    hasStoredConsolePrefs: hasStoredConsolePrefs(),
+    mode,
+    deckName: deck?.name ?? stageSt?.name ?? null,
+    ...(deck?.playbookId ? { playbookId: deck.playbookId } : {}),
+    ...(deck?.deliveryMode ? { deliveryMode: deck.deliveryMode } : {}),
+    slide,
+    nextSlideIndex: nextIndex,
+    nextSlideTitle: nextSummary?.title ?? null,
+    nextSlideBudgetSec: nextSummary?.budgetSec ?? 0,
+    slides,
+    pace: paceSt.phase === 'off' ? null : paceSt,
+    paceSettings: paceSettings(),
+    shortcuts: shortcutBindings(),
+  };
+}
+
 let hudStatusQueued = false;
 function pushHudStatusNow() {
   hudStatusQueued = false;
   if (quitting) return;
   follower.sync(followTarget());
   sendTo(cardsHud, 'hud-status', hudStatus());
+  if (stage.active || presenterWin.visible) {
+    presenterWin.sendState(presenterState());
+  }
 }
 
 function pushHudStatus() {
@@ -1214,15 +1481,32 @@ function pushLiveState() {
 }
 
 function liveState(): LiveState {
+  const { ctx, resolved } = currentVisibility();
+  const effectiveUserHidden = ctx.presentation.active
+    ? !(runtimeState.sessionPrompterVisible ?? false)
+    : !runtimeState.idleHudOpen;
+  const miniTheme = hudAppearance().style === 'light' ? 'light' : 'dark';
   return {
     ppt,
     mode,
-    mini: miniCtrl.miniOpen,
+    mini: resolved.showMiniController,
     stageActive: stage.active,
+    stageBlackout: Boolean(stage.stageState()?.blackout),
+    presenterAvailable:
+      stage.active && ctx.display.topology === 'dual-extended' && !ctx.display.mirrorFused,
+    presenterOpen: resolved.showPresenterConsole,
+    prompterActive: resolved.prompterActive,
+    activePrompterSurface: resolved.activePrompterSurface,
+    sessionDualSurface: runtimeState.sessionDualSurface,
+    displayTopology: ctx.display.topology,
+    statusCode: resolved.statusCode,
+    miniTheme,
+    hudClickThrough: runtimeState.hudClickThrough,
+    hasStoredConsolePrefs: hasStoredConsolePrefs(),
     hud: {
       stealth,
-      hidden: miniCtrl.cardsHidden || mirrorFused,
-      userHidden: miniCtrl.cardsHidden,
+      hidden: !resolved.prompterActive,
+      userHidden: effectiveUserHidden,
       recording: meeting.isRecording,
       mirrorFused,
       screen: hudScreen(),
@@ -1230,16 +1514,54 @@ function liveState(): LiveState {
   };
 }
 
-function setCardsHidden(hidden: boolean) {
-  const prevCardsHidden = miniCtrl.cardsHidden;
-  miniCtrl = applySetCardsHidden(miniCtrl, hidden);
-  if (!miniCtrl.cardsHidden) {
+function setPresenterPreferHud(preferHud: boolean) {
+  runtimeState = applySetDualSurface(runtimeState, preferHud ? 'hud' : 'console');
+  if (preferHud) {
     resetHudCrashBreaker();
   }
-  if (prevCardsHidden !== miniCtrl.cardsHidden) {
-    placeHuds();
+  placeHuds();
+  if (!miniDrag) placeMiniWindow();
+  applyVisibility(true);
+  pushHudStatus();
+  pushLiveState();
+}
+
+async function swapPresenterDisplays() {
+  const { ctx } = currentVisibility();
+  if (!stage.active || ctx.display.topology !== 'dual-extended') return;
+  runtimeState = applySwapDisplays(runtimeState);
+  await stage.relocateDisplay();
+  placeHuds();
+  if (!miniDrag) placeMiniWindow();
+  applyVisibility(true);
+  pushHudStatus();
+  pushLiveState();
+}
+
+function togglePrompter() {
+  const { ctx } = currentVisibility();
+  runtimeState = applyTogglePrompter(runtimeState, ctx.presentation.active);
+  const { resolved } = currentVisibility();
+  if (resolved.showFloatingHud) {
+    resetHudCrashBreaker();
   }
-  applyVisibility();
+  placeHuds();
+  if (!miniDrag) placeMiniWindow();
+  applyVisibility(true);
+  pushHudStatus();
+  pushLiveState();
+}
+
+function setCardsHidden(hidden: boolean) {
+  const { ctx } = currentVisibility();
+  runtimeState = applySetPrompterVisible(runtimeState, !hidden, ctx.presentation.active);
+  const { resolved } = currentVisibility();
+  if (resolved.showFloatingHud) {
+    resetHudCrashBreaker();
+  }
+  placeHuds();
+  if (!miniDrag) placeMiniWindow();
+  applyVisibility(true);
   pushHudStatus();
   pushLiveState();
 }
@@ -1251,7 +1573,7 @@ function collapseToMini() {
     return;
   }
   resetMiniCrashBreaker();
-  miniCtrl = applyManualCollapse(miniCtrl, ppt.kind);
+  runtimeState = applyCollapseToMini(runtimeState, currentVisibility().ctx.presentation.active);
   hidePrepWindowSafely();
   if (!miniWindow || miniWindow.isDestroyed()) createMiniWindow();
   applyVisibility(true);
@@ -1262,7 +1584,7 @@ function expandFromMini() {
   if (quitting) return;
   resetMiniCrashBreaker();
   resetPrepCrashBreaker();
-  miniCtrl = applyManualExpand(miniCtrl);
+  runtimeState = applyExpandFromMini(runtimeState);
   applyVisibility();
   showPrepWindow();
   prepWindow?.focus();
@@ -1271,16 +1593,26 @@ function expandFromMini() {
 
 function setMode(next: CardMode) {
   if (next !== 'guidance' && next !== 'verbatim') return;
+  const changed = mode !== next;
   mode = next;
   hudHeight = Math.min(hudHeight, hudMaxHeight());
   placeHuds();
   pushHudStatus();
   pushLiveState();
+  if (changed || prompterSettings().mode !== next) {
+    void updateSettings({ prompter: { mode: next } })
+      .then(() => prep.settingsChanged())
+      .catch((err) => {
+        console.warn('[prompter] failed to persist mode:', err);
+      });
+  }
 }
 
 let displayCheckTimer: NodeJS.Timeout | undefined;
 let displayCheckSeq = 0;
-let optimisticHideActive = false;
+// Start in probing state when mirror fuse is enabled so overlays never flash onto a mirrored
+// projector if PowerPoint is already presenting before the initial async mirror probe completes.
+let optimisticHideActive = mirrorFuseEnabled;
 let pendingDisplayChange: { kind: DisplayChangeKind; changedMetrics?: readonly string[] } = { kind: 'startup' };
 
 function handleDisplayAdded() {
@@ -1303,7 +1635,8 @@ function onDisplaysChanged() {
   const change = pendingDisplayChange;
   pendingDisplayChange = { kind: 'display-added' };
   const action = classifyDisplayChange(change.kind, change.changedMetrics);
-  const shouldOptimisticHide = mirrorFuseEnabled && !mirrorFused && action.optimisticHide;
+  const shouldOptimisticHide =
+    mirrorFuseEnabled && !mirrorFused && (action.optimisticHide || change.kind === 'startup');
   const effectiveDebounceMs = shouldOptimisticHide || optimisticHideActive ? 0 : action.debounceMs;
 
   clearTimeout(displayCheckTimer);
@@ -1317,6 +1650,7 @@ function onDisplaysChanged() {
     drag = null;
     dragTarget = null;
     miniDrag = null;
+    presenterWin.hide();
     if (cardsHud && !cardsHud.isDestroyed() && cardsHud.isVisible()) cardsHud.hide();
     if (miniWindow && !miniWindow.isDestroyed() && miniWindow.isVisible()) miniWindow.hide();
   }
@@ -1335,16 +1669,35 @@ function onDisplaysChanged() {
         if (quitting || seq !== displayCheckSeq) return;
         const prevMirrorFused = mirrorFused;
         mirrorFused = resolveMirrorFuseState(mirrorFuseEnabled, mirrorFused, probe, suspectMirrored);
+        // Relocate active Stage first while optimisticHideActive still guards overlays from flashing
+        // via stage's `shown` event, preserving the user's swapped display choice.
+        if (stage.active && typeof stage.relocateDisplay === 'function') {
+          await stage.relocateDisplay().catch((err) => {
+            console.warn('[display] stage.relocateDisplay failed:', err);
+          });
+          if (quitting || seq !== displayCheckSeq) return;
+        }
         optimisticHideActive = false;
+        const recovery = applyMirrorFusedRecovery(
+          runtimeState,
+          currentVisibility().ctx.presentation.active,
+          mirrorFused,
+        );
+        runtimeState = recovery.state;
+        placeHuds();
+        if (!miniDrag) placeMiniWindow();
         console.log(`[display] ${Date.now()} probe=${probe} mirrorFused=${mirrorFused} bounds=${JSON.stringify(hudBounds())}`);
         applyVisibility();
+        if (recovery.restorePrep) {
+          showPrepWindow();
+        }
         if (!prevMirrorFused && mirrorFused) {
-          prep.pushNotice('warning', '检测到屏幕镜像，已自动隐藏提词浮窗与放映小窗以防投屏泄露');
+          prep.pushNotice('warning', '检测到屏幕镜像，已自动隐藏提词窗口与放映小窗以防投屏泄露');
           try {
             if (typeof Notification?.isSupported === 'function' && Notification.isSupported()) {
               new Notification({
                 title: 'Auro 已启用镜像防泄露保护',
-                body: '检测到屏幕镜像，已自动隐藏提词浮窗与放映小窗',
+                body: '检测到屏幕镜像，已自动隐藏提词窗口与放映小窗',
                 silent: true,
               }).show();
             }
@@ -1381,30 +1734,34 @@ function shortcutHandlers(): Record<ShortcutActionId, () => void | Promise<void>
     'hud.modeGuidance': () => setMode('guidance'),
     'hud.modeVerbatim': () => setMode('verbatim'),
     'hud.scrollUp': () => {
-      if (cardsHud && !cardsHud.isDestroyed()) sendTo(cardsHud, 'hud-scroll', -160);
+      const { resolved } = currentVisibility();
+      if (resolved.activePrompterSurface === 'console') {
+        presenterWin.sendScroll(-160);
+      } else if (cardsHud && !cardsHud.isDestroyed()) {
+        sendTo(cardsHud, 'hud-scroll', -160);
+      }
     },
     'hud.scrollDown': () => {
-      if (cardsHud && !cardsHud.isDestroyed()) sendTo(cardsHud, 'hud-scroll', 160);
+      const { resolved } = currentVisibility();
+      if (resolved.activePrompterSurface === 'console') {
+        presenterWin.sendScroll(160);
+      } else if (cardsHud && !cardsHud.isDestroyed()) {
+        sendTo(cardsHud, 'hud-scroll', 160);
+      }
     },
     'qa.toggle': async () => {
       await meeting.toggleRecording();
       pushLiveState();
     },
     'hud.toggle': () => {
-      miniCtrl = applyPanicToggleHuds(miniCtrl);
-      if (!miniCtrl.cardsHidden) {
-        resetHudCrashBreaker();
-      }
-      placeHuds();
-      applyVisibility();
-      pushHudStatus();
-      pushLiveState();
+      togglePrompter();
     },
     'hud.dragToggle': () => {
       if (drag) onHudDrag('end'); // locked mid-drag: land where it is heading
-      clickThrough = !clickThrough;
-      if (cardsHud && !cardsHud.isDestroyed()) cardsHud.setIgnoreMouseEvents(clickThrough);
+      runtimeState = applyToggleClickThrough(runtimeState);
+      if (cardsHud && !cardsHud.isDestroyed()) cardsHud.setIgnoreMouseEvents(runtimeState.hudClickThrough);
       pushHudStatus();
+      pushLiveState();
     },
     'pace.toggle': () => pacer.toggle(),
   };
@@ -1475,7 +1832,7 @@ let dragTarget: string | null = null;
 // The pointer is read here rather than from the page, whose screen coordinates lag behind the moving window.
 function onHudDrag(phase: 'start' | 'move' | 'end') {
   const win = cardsHud;
-  if (!win || win.isDestroyed() || clickThrough) return;
+  if (!win || win.isDestroyed() || runtimeState.hudClickThrough) return;
   const { x, y } = screen.getCursorScreenPoint();
   if (phase === 'start') {
     if (drag) return;
@@ -1485,7 +1842,22 @@ function onHudDrag(phase: 'start' | 'move' | 'end') {
   }
   if (!drag) return;
   if (phase === 'move') {
-    win.setPosition(Math.round(drag.window.x + x - drag.pointer.x), Math.round(drag.window.y + y - drag.pointer.y));
+    let nextX = Math.round(drag.window.x + x - drag.pointer.x);
+    let nextY = Math.round(drag.window.y + y - drag.pointer.y);
+    const { ctx, resolved } = currentVisibility();
+    if (resolved.safeOverlayDisplayId !== null) {
+      const displays = screen.getAllDisplays();
+      const internal = findInternalDisplay();
+      const cursorDisplay = screen.getDisplayNearestPoint({ x, y });
+      const safeDisplay = resolveSafeOverlayDisplay(cursorDisplay, displays, internal, ctx, resolved);
+      const area = safeDisplay.workArea;
+      const winBounds = win.getBounds();
+      const maxX = Math.max(area.x, area.x + area.width - winBounds.width);
+      const maxY = Math.max(area.y, area.y + area.height - winBounds.height);
+      nextX = Math.max(area.x, Math.min(maxX, nextX));
+      nextY = Math.max(area.y, Math.min(maxY, nextY));
+    }
+    win.setPosition(nextX, nextY);
     const { display, dock } = dragLanding();
     const target = `${screenName(display)}${DOCK_NAMES[dock]}`;
     if (target !== dragTarget) {
@@ -1509,16 +1881,34 @@ function onMiniDrag(phase: 'start' | 'move' | 'end') {
     return;
   }
   if (!miniDrag) return;
-  const workArea = screen.getDisplayNearestPoint(cursor).workArea;
-  const bounds = dragMiniBounds(miniDrag, cursor, miniHeight, workArea);
+  const displays = screen.getAllDisplays();
+  const internal = findInternalDisplay();
+  const { ctx, resolved } = currentVisibility();
+  const cursorDisplay = screen.getDisplayNearestPoint(cursor);
+  const safeDisplay = resolveSafeOverlayDisplay(cursorDisplay, displays, internal, ctx, resolved);
+  const bounds = dragMiniBounds(miniDrag, cursor, miniHeight, safeDisplay.workArea);
   miniCustomPos = { x: bounds.x, y: bounds.y };
   miniWindow.setBounds(bounds);
   if (phase === 'end') {
     miniDrag = null;
+    clearMiniPosSaveTimer();
+    persistMiniCustomPosNow(miniCustomPos);
+  } else {
+    scheduleSaveMiniCustomPos(miniCustomPos);
   }
 }
 
-type IpcSenderPolicy = 'prep' | 'prep-or-mini' | 'stage' | 'any-app';
+type IpcSenderPolicy =
+  | 'prep'
+  | 'prep-or-mini'
+  | 'prep-or-presenter'
+  | 'mini-or-presenter'
+  | 'prep-mini-presenter'
+  | 'prep-mini-presenter-stage'
+  | 'stage'
+  | 'stage-or-presenter'
+  | 'presenter'
+  | 'any-app';
 
 function isPrepSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
   return Boolean(prepWindow && !prepWindow.isDestroyed() && event.sender === prepWindow.webContents && isTrustedAppFrame(event.senderFrame));
@@ -1526,6 +1916,10 @@ function isPrepSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent
 
 function isMiniSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
   return Boolean(miniWindow && !miniWindow.isDestroyed() && event.sender === miniWindow.webContents && isTrustedAppFrame(event.senderFrame));
+}
+
+function isPresenterSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
+  return presenterWin.isSender(event.sender) && isTrustedAppFrame(event.senderFrame);
 }
 
 function isCardsHudEvent(event: Electron.IpcMainEvent): boolean {
@@ -1536,8 +1930,16 @@ function isStageEvent(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent
   return stage.isStageSender(event.sender) && isTrustedAppFrame(event.senderFrame);
 }
 
+function isStageControlEvent(event: Electron.IpcMainEvent): boolean {
+  return isStageEvent(event) || isPresenterSender(event);
+}
+
+function isStageBlackoutEvent(event: Electron.IpcMainEvent): boolean {
+  return isStageControlEvent(event) || isMiniSender(event);
+}
+
 function isStageCloseEvent(event: Electron.IpcMainEvent): boolean {
-  return isStageEvent(event) || isPrepSender(event) || isMiniSender(event);
+  return isStageEvent(event) || isPresenterSender(event) || isPrepSender(event) || isMiniSender(event);
 }
 
 function isFollowerEvent(event: Electron.IpcMainEvent): boolean {
@@ -1558,9 +1960,21 @@ function assertIpcSender(event: Electron.IpcMainInvokeEvent, policy: IpcSenderPo
       ? isPrepSender(event)
       : policy === 'prep-or-mini'
         ? isPrepSender(event) || isMiniSender(event)
-        : policy === 'stage'
-          ? isStageEvent(event)
-          : isKnownAppWebContents(event.sender);
+        : policy === 'prep-or-presenter'
+          ? isPrepSender(event) || isPresenterSender(event)
+          : policy === 'mini-or-presenter'
+            ? isMiniSender(event) || isPresenterSender(event)
+            : policy === 'prep-mini-presenter'
+              ? isPrepSender(event) || isMiniSender(event) || isPresenterSender(event)
+              : policy === 'prep-mini-presenter-stage'
+                ? isPrepSender(event) || isMiniSender(event) || isPresenterSender(event) || isStageEvent(event)
+                : policy === 'stage'
+              ? isStageEvent(event)
+              : policy === 'stage-or-presenter'
+                ? isStageEvent(event) || isPresenterSender(event)
+                : policy === 'presenter'
+                  ? isPresenterSender(event)
+                  : isKnownAppWebContents(event.sender);
   if (!allowed) {
     console.warn(`[security] blocked IPC ${channel} from unauthorized window`);
     throw new Error(`Unauthorized IPC sender for ${channel}`);
@@ -1596,8 +2010,12 @@ function registerIpc() {
     miniHeight = next;
     if (miniDrag) {
       const cursor = screen.getCursorScreenPoint();
-      const workArea = screen.getDisplayNearestPoint(cursor).workArea;
-      const bounds = dragMiniBounds(miniDrag, cursor, miniHeight, workArea);
+      const displays = screen.getAllDisplays();
+      const internal = findInternalDisplay();
+      const { ctx, resolved } = currentVisibility();
+      const cursorDisplay = screen.getDisplayNearestPoint(cursor);
+      const safeDisplay = resolveSafeOverlayDisplay(cursorDisplay, displays, internal, ctx, resolved);
+      const bounds = dragMiniBounds(miniDrag, cursor, miniHeight, safeDisplay.workArea);
       miniCustomPos = { x: bounds.x, y: bounds.y };
       miniWindow!.setBounds(bounds);
     } else {
@@ -1650,7 +2068,8 @@ function registerIpc() {
         }
       }
       stage.close();
-      await startSlideShow(sourcePath, slide, screen.getAllDisplays().length > 1);
+      const useDualExtended = !mirrorFused && !optimisticHideActive && screen.getAllDisplays().length > 1;
+      await startSlideShow(sourcePath, slide, useDualExtended);
       await prep.refreshPresentations();
     },
   );
@@ -1735,13 +2154,14 @@ function registerIpc() {
   });
 
   handleIpc('prep-or-mini', 'pace:get', () => pacer.state());
-  handleIpc('prep', 'pace:toggle', () => pacer.toggle());
+  handleIpc('prep-mini-presenter', 'pace:toggle', () => pacer.toggle());
   handleIpc('prep-or-mini', 'pace:advance', () => pacer.advance());
   handleIpc('prep', 'pace:reset', () => pacer.reset());
 
   handleIpc('prep-or-mini', 'live:get', () => liveState());
-  handleIpc('prep-or-mini', 'live:set-mode', (_event, next: CardMode) => setMode(next));
+  handleIpc('prep-mini-presenter-stage', 'live:set-mode', (_event, next: CardMode) => setMode(next));
   handleIpc('prep-or-mini', 'live:set-hud-hidden', (_event, hidden: boolean) => setCardsHidden(Boolean(hidden)));
+  handleIpc('prep-mini-presenter', 'prompter:toggle', () => togglePrompter());
   handleIpc('prep', 'live:collapse-mini', () => collapseToMini());
   handleIpc('prep-or-mini', 'live:expand-mini', () => expandFromMini());
   handleIpc('prep-or-mini', 'clipboard:write-text', (_event, text: string) => {
@@ -1863,14 +2283,22 @@ function registerIpc() {
   });
 
   handleIpc('prep', 'settings:update', async (_event, patch: SettingsPatch) => {
+    const prevMode = mode;
     await updateSettings(patch);
     if (patch.shortcuts) {
       shortcutsSuspended = false;
       registerShortcuts();
     }
+    const nextPrompter = prompterSettings();
+    if (patch.prompter?.mode !== undefined && nextPrompter.mode !== prevMode) {
+      mode = nextPrompter.mode;
+      hudHeight = Math.min(hudHeight, hudMaxHeight());
+    }
     prep.settingsChanged();
-    if (patch.coach || patch.pace || patch.llm || patch.shortcuts) pushHudStatus();
-    if (patch.hud) {
+    if (patch.coach || patch.pace || patch.llm || patch.shortcuts || patch.console || patch.prompter) {
+      pushHudStatus();
+    }
+    if (patch.hud || patch.prompter || patch.console) {
       placeHuds();
       if (!miniDrag) placeMiniWindow();
       pushHudStatus();
@@ -1881,22 +2309,22 @@ function registerIpc() {
     const win = BrowserWindow.fromWebContents(event.sender);
     return win && !win.isDestroyed() ? win.isFullScreen() : false;
   });
-  handleIpc('prep', 'window:is-maximized', (event) => {
+  handleIpc('prep-or-presenter', 'window:is-maximized', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     return win && !win.isDestroyed() ? win.isMaximized() : false;
   });
-  handleIpc('prep', 'window:minimize', (event) => {
+  handleIpc('prep-or-presenter', 'window:minimize', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win && !win.isDestroyed()) win.minimize();
   });
-  handleIpc('prep', 'window:toggle-maximize', (event) => {
+  handleIpc('prep-or-presenter', 'window:toggle-maximize', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return false;
     if (win.isMaximized()) win.unmaximize();
     else win.maximize();
     return win.isMaximized();
   });
-  handleIpc('prep', 'window:close', (event) => {
+  handleIpc('prep-or-presenter', 'window:close', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win && !win.isDestroyed()) win.close();
   });
@@ -2081,12 +2509,50 @@ function registerIpc() {
     ) => listStudioAgentModels(opts),
   );
 
-  // Built-in fullscreen stage player IPC.
+  // Built-in fullscreen stage player & Dual-Screen Presenter Console IPC.
   handleIpc('stage', 'stage:get-state', () => stage.stageState());
-  handleIpc('stage', 'stage:read-pdf', () => stage.readPdf());
-  ipcMain.on('stage:goto', (event, slide: number) => isStageEvent(event) && stage.goTo(slide));
-  ipcMain.on('stage:step', (event, delta: number) => isStageEvent(event) && stage.step(delta));
+  handleIpc('stage-or-presenter', 'stage:read-pdf', () => stage.readPdf());
+  ipcMain.on('stage:goto', (event, slide: number) => isStageControlEvent(event) && stage.goTo(slide));
+  ipcMain.on('stage:step', (event, delta: number) => isStageControlEvent(event) && stage.step(delta));
+  ipcMain.on('stage:set-blackout', (event, blackout: boolean) => {
+    if (!isStageBlackoutEvent(event)) return;
+    stage.setBlackout(Boolean(blackout));
+    pushLiveState();
+  });
   ipcMain.on('stage:close', (event) => isStageCloseEvent(event) && stage.close());
+
+  handleIpc('presenter', 'presenter:get-state', () => presenterState());
+  handleIpc('prep-mini-presenter', 'presenter:set-prefer-hud', (_event, prefer: boolean) => setPresenterPreferHud(Boolean(prefer)));
+  handleIpc('mini-or-presenter', 'presenter:swap-displays', () => swapPresenterDisplays());
+  handleIpc('presenter', 'presenter:update-prefs', async (_event, rawPatch: unknown) => {
+    if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) return;
+    const obj = rawPatch as Record<string, unknown>;
+    const safePatch: SettingsPatch = {};
+    if (obj.console && typeof obj.console === 'object' && !Array.isArray(obj.console)) {
+      const c = obj.console as Record<string, unknown>;
+      const safeConsole: Partial<ConsoleSettings> = {};
+      if (c.theme === 'dark' || c.theme === 'light') {
+        safeConsole.theme = c.theme;
+      }
+      if (typeof c.fontSize === 'number' && Number.isFinite(c.fontSize)) {
+        safeConsole.fontSize = Math.max(16, Math.min(30, Math.round(c.fontSize)));
+      }
+      if (Object.keys(safeConsole).length > 0) {
+        safePatch.console = safeConsole;
+      }
+    }
+    if (obj.prompter && typeof obj.prompter === 'object' && !Array.isArray(obj.prompter)) {
+      const p = obj.prompter as Record<string, unknown>;
+      if (p.scriptLayout === 'beats' || p.scriptLayout === 'paragraph') {
+        safePatch.prompter = { scriptLayout: p.scriptLayout };
+      }
+    }
+    if (!safePatch.console && !safePatch.prompter) return;
+    await updateSettings(safePatch);
+    prep.settingsChanged();
+    pushHudStatus();
+    pushLiveState();
+  });
 
   // PPT 创作坊 (HTML Deck Studio) IPC.
   handleIpc('prep', 'studio:get-state', () => studio.state());
@@ -2983,6 +3449,8 @@ app.whenReady().then(async () => {
   installMeetingMediaProtocolHandler();
   await loadSettings();
   if (quitting) return;
+  mode = prompterSettings().mode;
+  miniCustomPos = loadSavedMiniCustomPos();
   registerIpc();
   studio.on('changed', (state) => {
     sendTo(prepWindow, 'studio-state', state);
@@ -3040,6 +3508,7 @@ app.whenReady().then(async () => {
   });
   stage.on('shown', raiseHuds);
   stage.on('closed', ({ path: closedPath, slide }: { path: string; slide: number }) => {
+    presenterWin.close();
     if (prep.deck && samePresentation(prep.deck.sourcePath, closedPath)) {
       pdfSlide = slide;
     }
@@ -3051,7 +3520,11 @@ app.whenReady().then(async () => {
     pacer.sync();
     pushHudStatus();
   });
-  stage.on('state', () => syncEffectivePpt());
+  stage.on('state', () => {
+    syncEffectivePpt();
+    pushHudStatus();
+    pushLiveState();
+  });
   follower.on('beat', (beat: number) => sendTo(cardsHud, 'hud-beat-at', beat));
   follower.on('changed', () => sendTo(cardsHud, 'hud-status', hudStatus()));
   meeting.on('changed', (state) => {
@@ -3160,6 +3633,8 @@ app.on('before-quit', (event) => {
   try {
     clearHudRecreateTimer();
     clearMiniRecreateTimer();
+    clearMiniPosSaveTimer();
+    persistMiniCustomPosNow(miniCustomPos);
     clearPrepRecreateTimer();
     if (displayCheckTimer) clearTimeout(displayCheckTimer);
     displayCheckTimer = undefined;
@@ -3179,6 +3654,7 @@ app.on('before-quit', (event) => {
     }
     bridge.stop();
     stage.close();
+    presenterWin.close();
     follower.sync(null);
     prep.stop();
     teardown = Promise.allSettled([
@@ -3215,6 +3691,7 @@ app.on('before-quit', (event) => {
 app.on('will-quit', () => {
   clearHudRecreateTimer();
   clearMiniRecreateTimer();
+  clearMiniPosSaveTimer();
   clearPrepRecreateTimer();
   if (displayCheckTimer) clearTimeout(displayCheckTimer);
   displayCheckTimer = undefined;

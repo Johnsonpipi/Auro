@@ -90,6 +90,7 @@ contextBridge.exposeInMainWorld('api', {
   setTitleBarOverlay: invoke('window:set-titlebar-overlay'),
   setMode: invoke('live:set-mode'),
   setHudHidden: invoke('live:set-hud-hidden'),
+  togglePrompter: invoke('prompter:toggle'),
   collapseToMini: invoke('live:collapse-mini'),
   expandFromMini: invoke('live:expand-mini'),
   writeClipboardText: invoke('clipboard:write-text'),
@@ -151,7 +152,16 @@ contextBridge.exposeInMainWorld('api', {
   readStagePdf: invoke('stage:read-pdf'),
   stageGoTo: (slide: number) => ipcRenderer.send('stage:goto', slide),
   stageStep: (delta: number) => ipcRenderer.send('stage:step', delta),
+  stageSetBlackout: (blackout: boolean) => ipcRenderer.send('stage:set-blackout', blackout),
   closeStage: () => ipcRenderer.send('stage:close'),
+
+  // Dual-screen Presenter Console window ("演讲工作台").
+  getPresenterState: invoke('presenter:get-state'),
+  onPresenterState: (callback: (state: unknown) => void) => subscribe('presenter-state', callback),
+  onPresenterScroll: (callback: (deltaPx: unknown) => void) => subscribe('presenter-scroll', callback),
+  presenterSetPreferHud: invoke('presenter:set-prefer-hud'),
+  presenterSwapDisplays: invoke('presenter:swap-displays'),
+  presenterUpdatePrefs: invoke('presenter:update-prefs'),
 
   // PPT 创作坊 (HTML Deck Studio)
   onStudioState: (callback: (state: unknown) => void) => subscribe('studio-state', callback),

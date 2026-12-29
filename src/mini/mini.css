@@ -1,25 +1,93 @@
 /* ── 放映小窗 (Presentation Mini Controller Window · 280px NSPanel) ──
-   Quiet obsidian control card harmonized with the Option A floating HUD. */
+   Quiet obsidian & crisp light-paper control card harmonized with Auro. */
 
 :root {
   --mini-bg: rgba(18, 19, 23, 0.94);
   --mini-border: rgba(255, 255, 255, 0.09);
   --mini-divider: rgba(255, 255, 255, 0.07);
+  --mini-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 2px 8px rgba(0, 0, 0, 0.3);
 
   --mini-text: #f3f5f8;
+  --mini-strong: #ffffff;
+  --mini-stage: rgba(255, 255, 255, 0.72);
   --mini-muted: rgba(255, 255, 255, 0.46);
   --mini-subtle: rgba(255, 255, 255, 0.34);
 
+  --mini-btn-ink: rgba(255, 255, 255, 0.62);
+  --mini-btn-hover-bg: rgba(255, 255, 255, 0.08);
+  --mini-btn-hover-ink: #ffffff;
+
+  --mini-seg-bg: rgba(255, 255, 255, 0.06);
+  --mini-seg-hover: rgba(255, 255, 255, 0.82);
+  --mini-seg-on-bg: rgba(255, 255, 255, 0.14);
+  --mini-seg-on-ink: #ffffff;
+  --mini-seg-on-shadow: none;
+
+  --mini-switch-bg: rgba(255, 255, 255, 0.15);
+  --mini-switch-hover: rgba(255, 255, 255, 0.22);
+
+  --mini-stop-bg: rgba(239, 68, 68, 0.14);
+  --mini-stop-border: rgba(239, 68, 68, 0.34);
+  --mini-stop-hover-bg: rgba(239, 68, 68, 0.26);
+  --mini-stop-hover-border: rgba(248, 113, 113, 0.56);
+  --mini-stop-hover-ink: #ffffff;
+
   --mini-accent: #4c8dff;
+  --mini-accent-hover: #5c98ff;
   --mini-accent-icon: #8ab4ff;
   --mini-rec: #ef4444;
+  --mini-rec-hover: #f25555;
   --mini-rec-text: #fca5a5;
   --mini-warn: #fbbf24;
   --mini-warn-bg: rgba(245, 158, 11, 0.14);
+  --mini-warn-border: rgba(245, 158, 11, 0.28);
   --mini-error: #f87171;
 
   --mini-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
   --mini-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mini-card[data-theme='light'] {
+  --mini-bg: rgba(255, 255, 255, 0.96);
+  --mini-border: #e4e4e7;
+  --mini-divider: #efeff3;
+  --mini-shadow: 0 4px 16px rgba(24, 24, 27, 0.1), 0 1px 3px rgba(24, 24, 27, 0.06);
+
+  --mini-text: #18181b;
+  --mini-strong: #111113;
+  --mini-stage: rgba(24, 24, 27, 0.72);
+  --mini-muted: #71717a;
+  --mini-subtle: #a1a1aa;
+
+  --mini-btn-ink: #52525b;
+  --mini-btn-hover-bg: rgba(0, 0, 0, 0.045);
+  --mini-btn-hover-ink: #18181b;
+
+  --mini-seg-bg: #f2f2f5;
+  --mini-seg-hover: #18181b;
+  --mini-seg-on-bg: #ffffff;
+  --mini-seg-on-ink: #18181b;
+  --mini-seg-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.04);
+
+  --mini-switch-bg: #dcdce2;
+  --mini-switch-hover: #c4c4ce;
+
+  --mini-stop-bg: rgba(220, 38, 38, 0.08);
+  --mini-stop-border: rgba(220, 38, 38, 0.24);
+  --mini-stop-hover-bg: rgba(220, 38, 38, 0.15);
+  --mini-stop-hover-border: rgba(220, 38, 38, 0.42);
+  --mini-stop-hover-ink: #b91c1c;
+
+  --mini-accent: #2563eb;
+  --mini-accent-hover: #1d4ed8;
+  --mini-accent-icon: #2563eb;
+  --mini-rec: #dc2626;
+  --mini-rec-hover: #b91c1c;
+  --mini-rec-text: #dc2626;
+  --mini-warn: #b45309;
+  --mini-warn-bg: rgba(180, 83, 9, 0.1);
+  --mini-warn-border: rgba(180, 83, 9, 0.24);
+  --mini-error: #dc2626;
 }
 
 *,
@@ -52,13 +120,11 @@ body {
   flex-direction: column;
   gap: 4px;
   width: 100%;
-  padding: 10px 13px 10px;
+  padding: 10px 12px 10px;
   border-radius: 14px;
   background: var(--mini-bg);
   border: 1px solid var(--mini-border);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 2px 8px rgba(0, 0, 0, 0.3);
+  box-shadow: var(--mini-shadow);
   color: var(--mini-text);
 }
 
@@ -101,12 +167,12 @@ body {
   font-size: 11.5px;
   font-weight: 500;
   line-height: 16px;
-  color: rgba(255, 255, 255, 0.72);
+  color: var(--mini-stage);
   font-variant-numeric: tabular-nums;
 }
 
 .mini-stage b {
-  color: #ffffff;
+  color: var(--mini-strong);
   font-weight: 700;
 }
 
@@ -138,8 +204,73 @@ body {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   margin-right: -4px;
+}
+
+.mini-head--dense .mini-head__actions {
+  gap: 2px;
+}
+
+.mini-head--dense .mini-stage {
+  font-size: 11px;
+  gap: 3px;
+}
+
+.mini-head-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mini-btn-ink);
+  font: 500 10.5px/1 var(--mini-font);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 140ms var(--mini-ease),
+    color 140ms var(--mini-ease),
+    transform 100ms var(--mini-ease);
+}
+
+.mini-head--dense .mini-head-btn {
+  padding: 0 4.5px;
+}
+
+.mini-head-btn--icon,
+.mini-head--dense .mini-head-btn--icon {
+  width: 22px;
+  padding: 0;
+}
+
+.mini-head-btn:hover {
+  background: var(--mini-btn-hover-bg);
+  color: var(--mini-btn-hover-ink);
+}
+
+.mini-head-btn:active {
+  transform: scale(0.97);
+}
+
+.mini-head-btn.is-warn {
+  background: var(--mini-warn-bg);
+  color: var(--mini-warn);
+  font-weight: 600;
+}
+
+.mini-head-btn.is-warn:hover {
+  background: var(--mini-warn-bg);
+  color: var(--mini-warn);
+}
+
+.mini-head-btn:focus-visible {
+  outline: 1.5px solid var(--mini-accent);
+  outline-offset: 1px;
 }
 
 .mini-stop-stage {
@@ -148,10 +279,10 @@ body {
   align-items: center;
   gap: 3px;
   height: 22px;
-  padding: 0 7px;
-  border: 1px solid rgba(239, 68, 68, 0.34);
+  padding: 0 6px;
+  border: 1px solid var(--mini-stop-border);
   border-radius: 999px;
-  background: rgba(239, 68, 68, 0.14);
+  background: var(--mini-stop-bg);
   color: var(--mini-rec-text);
   font: 600 10.5px/1 var(--mini-font);
   cursor: pointer;
@@ -163,10 +294,15 @@ body {
     transform 100ms var(--mini-ease);
 }
 
+.mini-head--dense .mini-stop-stage {
+  padding: 0 5px;
+  gap: 2px;
+}
+
 .mini-stop-stage:hover {
-  background: rgba(239, 68, 68, 0.26);
-  border-color: rgba(248, 113, 113, 0.56);
-  color: #ffffff;
+  background: var(--mini-stop-hover-bg);
+  border-color: var(--mini-stop-hover-border);
+  color: var(--mini-stop-hover-ink);
 }
 
 .mini-stop-stage:active {
@@ -182,14 +318,14 @@ body {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   height: 22px;
-  padding: 0 7px;
+  padding: 0 6px;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: rgba(255, 255, 255, 0.56);
-  font: 500 11px/1 var(--mini-font);
+  color: var(--mini-btn-ink);
+  font: 500 10.5px/1 var(--mini-font);
   cursor: pointer;
   white-space: nowrap;
   transition:
@@ -197,9 +333,14 @@ body {
     color 140ms var(--mini-ease);
 }
 
+.mini-head--dense .mini-expand {
+  padding: 0 4.5px;
+  gap: 2px;
+}
+
 .mini-expand:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
+  background: var(--mini-btn-hover-bg);
+  color: var(--mini-btn-hover-ink);
 }
 
 .mini-expand:active {
@@ -221,7 +362,7 @@ body {
   padding: 6px 8px;
   border-radius: 8px;
   background: var(--mini-warn-bg);
-  border: 1px solid rgba(245, 158, 11, 0.25);
+  border: 1px solid var(--mini-warn-border);
   color: var(--mini-warn);
   font-size: 11px;
   font-weight: 500;
@@ -309,7 +450,7 @@ body {
   gap: 8px;
 }
 
-/* ── Compact Inline Segmented Pill (口播|指导 / 线上|线下) ── */
+/* ── Compact Inline Segmented Pill (指导卡|口播稿 / 线上|线下) ── */
 
 .mini-seg {
   display: inline-flex;
@@ -317,12 +458,12 @@ body {
   padding: 1.5px;
   gap: 1px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--mini-seg-bg);
 }
 
 .mini-seg button {
   height: 19px;
-  padding: 0 7px;
+  padding: 0 6px;
   border: 0;
   border-radius: 4.5px;
   background: transparent;
@@ -336,13 +477,14 @@ body {
 }
 
 .mini-seg button:hover:not(.is-on) {
-  color: rgba(255, 255, 255, 0.8);
+  color: var(--mini-seg-hover);
 }
 
 .mini-seg button.is-on {
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  background: var(--mini-seg-on-bg);
+  color: var(--mini-seg-on-ink);
   font-weight: 600;
+  box-shadow: var(--mini-seg-on-shadow);
 }
 
 .mini-seg button:focus-visible {
@@ -430,7 +572,7 @@ body {
   padding: 2px;
   border: 0;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.15);
+  background: var(--mini-switch-bg);
   cursor: pointer;
   transition:
     background 160ms var(--mini-ease),
@@ -438,7 +580,7 @@ body {
 }
 
 .mini-switch:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.22);
+  background: var(--mini-switch-hover);
 }
 
 .mini-switch.is-on {
@@ -446,7 +588,7 @@ body {
 }
 
 .mini-switch.is-on:hover:not(:disabled) {
-  background: #5c98ff;
+  background: var(--mini-accent-hover);
 }
 
 .mini-switch--rec.is-on {
@@ -454,7 +596,7 @@ body {
 }
 
 .mini-switch--rec.is-on:hover:not(:disabled) {
-  background: #f25555;
+  background: var(--mini-rec-hover);
 }
 
 .mini-switch:disabled {

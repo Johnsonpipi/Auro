@@ -35,25 +35,25 @@ export interface ShortcutMeta {
 export const SHORTCUT_GROUPS: { id: ShortcutGroupId; label: string }[] = [
   { id: 'hud', label: '提词控制' },
   { id: 'qa', label: '会议助手' },
-  { id: 'window', label: '浮窗控制' },
+  { id: 'window', label: '提词窗口' },
   { id: 'pace', label: '演讲计时' },
 ];
 
 export const SHORTCUT_META: ShortcutMeta[] = [
-  { id: 'hud.modeGuidance', group: 'hud', title: '浮窗显示指导卡', defaultAccelerator: 'Alt+Command+1' },
-  { id: 'hud.modeVerbatim', group: 'hud', title: '浮窗显示口播稿', defaultAccelerator: 'Alt+Command+2' },
+  { id: 'hud.modeGuidance', group: 'hud', title: '提词显示指导卡', defaultAccelerator: 'Alt+Command+1' },
+  { id: 'hud.modeVerbatim', group: 'hud', title: '提词显示口播稿', defaultAccelerator: 'Alt+Command+2' },
   {
     id: 'hud.scrollUp',
     group: 'hud',
-    title: '浮窗向上滚动',
-    detail: '鼠标穿透模式下也能直接翻看超长口播稿',
+    title: '提词向上滚动',
+    detail: '鼠标穿透或双屏演讲工作台下均可直接翻看超长口播稿',
     defaultAccelerator: 'Alt+Command+Up',
   },
   {
     id: 'hud.scrollDown',
     group: 'hud',
-    title: '浮窗向下滚动',
-    detail: '鼠标穿透模式下也能直接翻看超长口播稿',
+    title: '提词向下滚动',
+    detail: '鼠标穿透或双屏演讲工作台下均可直接翻看超长口播稿',
     defaultAccelerator: 'Alt+Command+Down',
   },
   {
@@ -63,11 +63,17 @@ export const SHORTCUT_META: ShortcutMeta[] = [
     detail: '放映或日常开会时一键静默开启/结束录音，结束后自动提炼纪要与项目 Memory',
     defaultAccelerator: 'Alt+Command+L',
   },
-  { id: 'hud.toggle', group: 'window', title: '隐藏 / 显示浮窗', defaultAccelerator: 'Alt+Command+H' },
+  {
+    id: 'hud.toggle',
+    group: 'window',
+    title: '显示 / 隐藏提词',
+    detail: '放映态控制顶部浮窗或演讲工作台显隐，备课态控制顶部浮窗',
+    defaultAccelerator: 'Alt+Command+H',
+  },
   {
     id: 'hud.dragToggle',
     group: 'window',
-    title: '解锁 / 锁定浮窗拖动',
+    title: '解锁 / 锁定顶部浮窗拖动',
     detail: '拖到靠近哪条边就停在哪边；跨屏拖放停在顶部',
     defaultAccelerator: 'Alt+Command+M',
   },

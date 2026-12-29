@@ -13,8 +13,8 @@ import {
 import './mini.css';
 
 const MINI_MODE_LABELS: Record<CardMode, string> = {
-  guidance: '指导',
-  verbatim: '口播',
+  guidance: '指导卡',
+  verbatim: '口播稿',
 };
 
 export function sameMiniRecording(
@@ -76,8 +76,17 @@ function sameMiniLive(a: LiveState, b: LiveState): boolean {
   if (a === b) return true;
   if (a.mode !== b.mode) return false;
   if (Boolean(a.stageActive) !== Boolean(b.stageActive)) return false;
+  if (Boolean(a.stageBlackout) !== Boolean(b.stageBlackout)) return false;
+  if (Boolean(a.presenterAvailable) !== Boolean(b.presenterAvailable)) return false;
+  if (Boolean(a.presenterOpen) !== Boolean(b.presenterOpen)) return false;
+  if (a.prompterActive !== b.prompterActive) return false;
+  if (a.activePrompterSurface !== b.activePrompterSurface) return false;
+  if (a.sessionDualSurface !== b.sessionDualSurface) return false;
+  if (a.displayTopology !== b.displayTopology) return false;
+  if (a.miniTheme !== b.miniTheme) return false;
   if (
     a.hud.stealth !== b.hud.stealth ||
+    a.hud.hidden !== b.hud.hidden ||
     a.hud.userHidden !== b.hud.userHidden ||
     a.hud.mirrorFused !== b.hud.mirrorFused ||
     a.hud.recording !== b.hud.recording
@@ -117,11 +126,38 @@ function HudCardIcon() {
   );
 }
 
+function SwapDisplaysIcon() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M16 3l4 4-4 4" />
+      <path d="M20 7H4" />
+      <path d="M8 21l-4-4 4-4" />
+      <path d="M4 17h16" />
+    </svg>
+  );
+}
+
 const INITIAL_LIVE: LiveState = {
   ppt: { kind: 'none' },
   mode: 'verbatim',
   mini: true,
   stageActive: false,
+  stageBlackout: false,
+  prompterActive: false,
+  activePrompterSurface: 'none',
+  sessionDualSurface: null,
+  displayTopology: 'single',
+  miniTheme: 'dark',
   hud: {
     stealth: true,
     hidden: true,
@@ -256,15 +292,24 @@ function MiniController() {
 
   const { ppt, hud } = live;
   const mirrorFused = Boolean(hud.mirrorFused);
-  const cardsOn = !hud.userHidden && !mirrorFused;
+  const isDualExtended = live.displayTopology === 'dual-extended';
+  const stageActive = Boolean(live.stageActive);
+  const stageBlackout = Boolean(live.stageBlackout);
+  const showDualHudControls = isDualExtended && stageActive && live.sessionDualSurface === 'hud';
+  const isDualConsoleTarget = isDualExtended && stageActive && live.sessionDualSurface === 'console';
+  const prompterLabel = isDualConsoleTarget ? '演讲工作台' : '顶部浮窗';
+  const prompterOn = !mirrorFused && (live.prompterActive ?? !hud.userHidden);
+  const miniTheme: 'dark' | 'light' = live.miniTheme === 'light' ? 'light' : 'dark';
 
   const toggleCards = () => {
     if (mirrorFused) return;
     const prevUserHidden = hud.userHidden;
-    const nextHidden = cardsOn;
+    const prevPrompterActive = live.prompterActive;
+    const nextHidden = prompterOn;
     setActionError(null);
     setLive((prev) => ({
       ...prev,
+      prompterActive: !nextHidden,
       hud: {
         ...prev.hud,
         userHidden: nextHidden,
@@ -274,6 +319,7 @@ function MiniController() {
     void api.setHudHidden(nextHidden).catch((err) => {
       setLive((prev) => ({
         ...prev,
+        prompterActive: prevPrompterActive,
         hud: {
           ...prev.hud,
           userHidden: prevUserHidden,
@@ -282,6 +328,13 @@ function MiniController() {
       }));
       reportError(err);
     });
+  };
+
+  const toggleBlackout = () => {
+    const next = !stageBlackout;
+    setActionError(null);
+    setLive((prev) => ({ ...prev, stageBlackout: next }));
+    api.stageSetBlackout?.(next);
   };
 
   const switchMode = (nextMode: CardMode) => {
@@ -318,11 +371,12 @@ function MiniController() {
   return (
     <div
       ref={cardRef}
+      data-theme={miniTheme}
       className={`mini-card ${!hud.stealth ? 'mini-card--exposed' : ''}`}
     >
       {/* Minimal Draggable Header */}
       <header
-        className="mini-head"
+        className={`mini-head ${showDualHudControls ? 'mini-head--dense' : ''}`}
         title="按住拖动小窗位置"
         onPointerDown={(e) => {
           if (e.button !== 0) return;
@@ -359,7 +413,7 @@ function MiniController() {
               <span className="mini-stage__total">/ {ppt.total}</span>
             </span>
           ) : (
-            <span className="mini-stage mini-stage--idle">小窗控制</span>
+            <span className="mini-stage mini-stage--idle">放映小窗</span>
           )}
           {!hud.stealth && (
             <span className="mini-exposed" title="当前未隐身，录屏与共享屏幕会拍到">
@@ -372,13 +426,49 @@ function MiniController() {
           {live.stageActive && (
             <button
               type="button"
+              className={`mini-head-btn ${stageBlackout ? 'is-warn' : ''}`}
+              aria-pressed={stageBlackout}
+              title={stageBlackout ? '恢复观众大屏 (B)' : '观众大屏黑屏 (B)'}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={toggleBlackout}
+            >
+              <span>黑屏</span>
+            </button>
+          )}
+          {showDualHudControls && (
+            <>
+              <button
+                type="button"
+                className="mini-head-btn mini-head-btn--icon"
+                title="互换主副屏"
+                aria-label="换屏"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => void api.presenterSwapDisplays().catch(reportError)}
+              >
+                <SwapDisplaysIcon />
+              </button>
+              <button
+                type="button"
+                className="mini-head-btn"
+                title="切换回双屏演讲工作台"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => void api.presenterSetPreferHud(false).catch(reportError)}
+              >
+                <span>工作台</span>
+              </button>
+            </>
+          )}
+          {live.stageActive && (
+            <button
+              type="button"
               className="mini-stop-stage"
-              title="结束全屏放映 (Esc)"
+              title="结束放映 (Esc)"
               onPointerDown={(e) => e.stopPropagation()}
               onClick={() => api.closeStage()}
+              aria-label="结束放映"
             >
-              <RiStopFill size={10} />
-              <span>结束放映</span>
+              <RiStopFill size={9} />
+              <span>结束</span>
             </button>
           )}
           <button
@@ -388,7 +478,7 @@ function MiniController() {
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => void api.expandFromMini().catch(reportError)}
           >
-            <RiExpandDiagonalLine size={12} />
+            <RiExpandDiagonalLine size={11} />
             <span>展开</span>
           </button>
         </div>
@@ -397,23 +487,23 @@ function MiniController() {
       {mirrorFused && (
         <div className="mini-banner" role="status">
           <RiErrorWarningLine size={13} />
-          <span>屏幕镜像中，为防泄露已暂停浮窗</span>
+          <span>屏幕镜像中，为防泄露已暂停提词</span>
         </div>
       )}
 
       {/* Clean Divider-Separated Control Rows */}
       <div className="mini-list">
-        {/* Row 1: 提词浮窗 */}
-        <section className={`mini-row ${cardsOn ? 'is-on' : ''}`} aria-label="提词浮窗控制">
+        {/* Row 1: 顶部浮窗 / 演讲工作台 */}
+        <section className={`mini-row ${prompterOn ? 'is-on' : ''}`} aria-label={`${prompterLabel}控制`}>
           <div className="mini-row__left">
             <span className="mini-row__icon" aria-hidden="true">
               <HudCardIcon />
             </span>
-            <span className="mini-row__title">提词浮窗</span>
+            <span className="mini-row__title">{prompterLabel}</span>
           </div>
 
           <div className="mini-row__right">
-            {cardsOn && (
+            {prompterOn && (
               <div className="mini-seg" role="group" aria-label="切换卡片模式">
                 {MODES.map((m) => (
                   <button
@@ -431,10 +521,10 @@ function MiniController() {
             <button
               type="button"
               role="switch"
-              aria-checked={cardsOn}
-              aria-label="提词浮窗"
+              aria-checked={prompterOn}
+              aria-label={prompterLabel}
               disabled={mirrorFused}
-              className={`mini-switch ${cardsOn ? 'is-on' : ''}`}
+              className={`mini-switch ${prompterOn ? 'is-on' : ''}`}
               onClick={toggleCards}
             >
               <span className="mini-switch__thumb" />

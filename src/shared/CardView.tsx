@@ -12,7 +12,7 @@ import { RiCheckLine, RiCornerDownRightLine, RiEditLine } from './icons';
 import './cards.css';
 
 export const MODE_LABELS: Record<CardMode, string> = {
-  guidance: '指导',
+  guidance: '指导卡',
   verbatim: '口播稿',
 };
 

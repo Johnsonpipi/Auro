@@ -2,7 +2,7 @@ import { app, BrowserWindow } from 'electron';
 import { existsSync } from 'fs';
 import * as path from 'path';
 
-export type PageName = 'hud' | 'prep' | 'listen' | 'stage' | 'mini' | 'pdf-render';
+export type PageName = 'hud' | 'prep' | 'listen' | 'stage' | 'mini' | 'pdf-render' | 'presenter';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 

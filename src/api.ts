@@ -23,6 +23,8 @@ import type {
   PcmChunkPayload,
   PptStyleId,
   PrepState,
+  PresenterPrefsPatch,
+  PresenterState,
   RehearsalRecord,
   SettingsPatch,
   SlideCards,
@@ -164,6 +166,7 @@ interface Api {
   }): Promise<boolean>;
   setMode(mode: CardMode): Promise<void>;
   setHudHidden(hidden: boolean): Promise<void>;
+  togglePrompter(): Promise<void>;
   collapseToMini(): Promise<void>;
   expandFromMini(): Promise<void>;
   writeClipboardText?(text: string): Promise<void>;
@@ -263,7 +266,15 @@ interface Api {
   readStagePdf(): Promise<Uint8Array | null>;
   stageGoTo(slide: number): void;
   stageStep(delta: number): void;
+  stageSetBlackout?(blackout: boolean): void;
   closeStage(): void;
+
+  getPresenterState(): Promise<PresenterState>;
+  onPresenterState(callback: (state: PresenterState) => void): () => void;
+  onPresenterScroll(callback: (deltaPx: number) => void): () => void;
+  presenterSetPreferHud(preferHud: boolean): Promise<void>;
+  presenterSwapDisplays(): Promise<void>;
+  presenterUpdatePrefs(patch: PresenterPrefsPatch): Promise<void>;
 
   onStudioState(callback: (state: StudioState) => void): () => void;
   onStudioProgress(callback: (payload: StudioProgressState) => void): () => void;

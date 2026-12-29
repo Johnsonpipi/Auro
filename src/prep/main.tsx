@@ -2,7 +2,7 @@
 import './prep.css';
 import './studio/studio-tokens.css';
 
-import { RiLoader4Line, RiPictureInPicture2Line } from '@remixicon/react';
+import { RiLoader4Line } from '@remixicon/react';
 import { App as AntApp, Button, ConfigProvider, Tooltip } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
@@ -31,6 +31,7 @@ import type { SettingsTab } from './SettingsPage';
 import { describeMissingEngine } from './shared/ApiKeyNotice';
 import { Sidebar, type Page, type SideProjectNode, type SideProposal, type StatusSummary } from './Sidebar';
 import { SidebarIcon } from './SidebarIcon';
+import { TopbarMiniButton } from './TopbarMiniButton';
 import { WindowControls } from './WindowControls';
 import {
   clearDeckPersistence,
@@ -152,6 +153,7 @@ function LivePageContainer({
   settings,
   hasKey,
   inShow,
+  sidebarCollapsed,
   onOpenWiki,
   onOpenSettings,
   onCollapseMini,
@@ -161,6 +163,7 @@ function LivePageContainer({
   settings: SettingsView;
   hasKey: boolean;
   inShow?: boolean;
+  sidebarCollapsed: boolean;
   onOpenWiki(wikiId?: string): void;
   onOpenSettings(tab?: SettingsTab): void;
   onCollapseMini?(): void;
@@ -232,6 +235,7 @@ function LivePageContainer({
       settings={settings}
       hasKey={hasKey}
       inShow={inShow}
+      sidebarCollapsed={sidebarCollapsed}
       onOpenWiki={onOpenWiki}
       onOpenSettings={onOpenSettings}
       onCollapseMini={onCollapseMini}
@@ -239,7 +243,7 @@ function LivePageContainer({
   );
 }
 
-const SETTINGS_TABS = ['hud', 'pace', 'keys', 'ai', 'agent', 'image', 'asr', 'tts', 'voice', 'data'] as const satisfies readonly SettingsTab[];
+const SETTINGS_TABS = ['appearance', 'hud', 'pace', 'keys', 'ai', 'agent', 'image', 'asr', 'tts', 'voice', 'data'] as const satisfies readonly SettingsTab[];
 const isSettingsTab = oneOf(SETTINGS_TABS);
 
 function isIntNumber(v: unknown): v is number {
@@ -305,7 +309,7 @@ function Prep() {
   }, []);
   const [lengthAsk, setLengthAsk] = useState<LengthAsk | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = usePersistedState<SettingsTab>(PERSIST_KEYS.settingsLastTab, 'hud', {
+  const [settingsTab, setSettingsTab] = usePersistedState<SettingsTab>(PERSIST_KEYS.settingsLastTab, 'appearance', {
     validate: isSettingsTab,
   }); // the gear reopens the tab seen last across sessions and restarts
   const [selected, setSelected] = useState<number | null>(null);
@@ -609,10 +613,6 @@ function Prep() {
       }
     }
     setDeckEditing(false);
-    if (deck?.id && livePptRef.current.kind !== 'show') {
-      setLive((l) => ({ ...l, mode: 'guidance' }));
-      void api.setMode('guidance').catch(() => {});
-    }
   }, [deck?.id]);
 
   // Leaving a deck flushes any inline script edit before executing navigation;
@@ -682,8 +682,34 @@ function Prep() {
 
   const toggleHud = useCallback(
     (visible: boolean) => {
-      setLive((l) => ({ ...l, hud: { ...l.hud, userHidden: !visible, hidden: !visible || l.hud.mirrorFused } }));
-      void api.setHudHidden(!visible).catch((err) => message.error(cleanPrepError(err)));
+      setLive((l) => {
+        const nextActive = visible && !l.hud.mirrorFused;
+        const nextSurface: LiveState['activePrompterSurface'] = !nextActive
+          ? 'none'
+          : l.stageActive && l.displayTopology === 'dual-extended' && l.sessionDualSurface !== 'hud'
+            ? 'console'
+            : 'hud';
+        const nextStatusCode: LiveState['statusCode'] = l.hud.mirrorFused
+          ? 'mirror-fused'
+          : !l.hud.stealth
+            ? 'no-stealth'
+            : nextSurface === 'console'
+              ? 'console-live'
+              : nextSurface === 'hud'
+                ? 'hud-live'
+                : 'ready';
+        return {
+          ...l,
+          prompterActive: nextActive,
+          activePrompterSurface: nextSurface,
+          statusCode: nextStatusCode,
+          hud: { ...l.hud, userHidden: !visible, hidden: !nextActive },
+        };
+      });
+      void api.setHudHidden(!visible).catch((err) => {
+        message.error(cleanPrepError(err));
+        void api.getLiveState().then((fresh) => setLive(fresh)).catch(() => {});
+      });
     },
     [message],
   );
@@ -720,8 +746,8 @@ function Prep() {
         player === 'powerpoint'
           ? '正在打开 PowerPoint 放映…'
           : from > 1
-            ? `正在从第 ${from} 页开始全屏放映…`
-            : '正在进入应用内全屏放映…';
+            ? `正在从第 ${from} 页开始放映…`
+            : '正在进入应用内放映…';
       message.open({ key, type: 'loading', content: loadingText, duration: 0 });
       api
         .startSlideShow(sourcePath, from, { player })
@@ -1413,17 +1439,15 @@ function Prep() {
 
   const handleOpenTemplates = useCallback(() => navigate('templates'), [navigate]);
 
-  // The bottom of the sidebar: active generation or a problem with the floating window comes first, then the deck's state.
+  // The bottom of the sidebar: calm truthful prompter & topology status (spinner only while generating).
   const status = useMemo<StatusSummary>(() => {
-    if (!settings) return { tone: 'ok', text: '', detail: '', title: '' };
-    const hud = hudStatus(live.hud, settings.shortcuts);
+    if (!settings) return { tone: 'ok', code: 'ready', detail: '', title: '' };
+    const hud = hudStatus(live, settings.shortcuts, settings.prompter?.autoShowOnPresent !== false);
     const deckLine = deckStatus(deckReady ? deck : null, progress, preparing, openInfo);
     return deckLine?.tone === 'busy'
-      ? { ...deckLine, title: hud.title }
-      : hud.tone !== 'ok' || !deckLine
-        ? hud
-        : { ...deckLine, title: hud.title };
-  }, [live.hud, settings, deckReady, deck, progress, preparing, openInfo]);
+      ? { ...hud, tone: 'busy', detail: deckLine.detail }
+      : hud;
+  }, [live, settings, deckReady, deck, progress, preparing, openInfo]);
 
   if (!state || !settings) {
     if (loadError) {
@@ -1475,7 +1499,8 @@ function Prep() {
           studioAgent={settings?.studioAgent}
           running={studioRunning}
           inShow={ppt.kind === 'show'}
-          onCollapseMini={collapsed ? collapseToMini : undefined}
+          sidebarCollapsed={collapsed}
+          onCollapseMini={collapseToMini}
           onOpenSettings={openEngineSettings}
           onUseStyleForNewPpt={(styleId) => {
             writeLocal(PERSIST_KEYS.studioPreferredStyle, styleId);
@@ -1520,6 +1545,7 @@ function Prep() {
         imageGen={settings.imageGen}
         shortcuts={settings.shortcuts}
         inShow={ppt.kind === 'show'}
+        sidebarCollapsed={collapsed}
         hubTrigger={studioHubTrigger}
         openInWorkbench={studioOpenInWorkbench}
         openWorkbenchTrigger={studioWorkbenchTrigger}
@@ -1538,7 +1564,7 @@ function Prep() {
             : undefined
         }
         onViewChange={setStudioOpenInWorkbench}
-        onCollapseMini={collapsed ? collapseToMini : undefined}
+        onCollapseMini={collapseToMini}
         onOpenSettings={openAiSettings}
         onOpenEngineSettings={openEngineSettings}
         onOpenTtsSettings={openTtsSettings}
@@ -1609,12 +1635,13 @@ function Prep() {
         settings={settings}
         hasKey={hasKey}
         inShow={ppt.kind === 'show'}
+        sidebarCollapsed={collapsed}
         onOpenWiki={(wikiId) => {
           if (wikiId) openProjectSpace(wikiId);
           else navigate('wiki');
         }}
         onOpenSettings={(tab) => openSettings(tab ?? 'voice')}
-        onCollapseMini={collapsed ? collapseToMini : undefined}
+        onCollapseMini={collapseToMini}
       />
     );
   } else {
@@ -1639,6 +1666,7 @@ function Prep() {
         studioHasKey={studioHasKey}
         prepRunning={running}
         inShow={ppt.kind === 'show'}
+        sidebarCollapsed={collapsed}
         newPptRequest={wikiNewPptRequest}
         onConsumeNewPptRequest={consumeWikiNewPptRequest}
         onGoLive={() => navigate('live')}
@@ -1661,7 +1689,7 @@ function Prep() {
         onImportDeckInProject={(projectId) => void chooseFile(projectId)}
         onDeleteDeck={deleteDeck}
         onRefreshLists={refreshAllLists}
-        onCollapseMini={collapsed ? collapseToMini : undefined}
+        onCollapseMini={collapseToMini}
         onEditDirtyChange={(dirty) => {
           wikiEditDirtyRef.current = dirty;
         }}
@@ -1678,18 +1706,11 @@ function Prep() {
           {head.meta && <span className="topbar__meta">{head.meta}</span>}
           <span className="topbar__spacer" />
           {/* Sidebar footer already hosts the persistent 小窗 button; only show topbar fallback when sidebar is collapsed. */}
-          {collapsed && (
-            <Tooltip title={ppt.kind === 'show' ? '正在放映 · 收起备战台回到放映小窗' : '收起备战台，切换为悬浮放映小窗'}>
-              <button
-                type="button"
-                className={`topbar-mini-btn ${ppt.kind === 'show' ? 'is-live' : ''}`}
-                onClick={collapseToMini}
-                aria-label="收起为放映小窗"
-              >
-                <RiPictureInPicture2Line size={16} />
-              </button>
-            </Tooltip>
-          )}
+          <TopbarMiniButton
+            sidebarCollapsed={collapsed}
+            inShow={ppt.kind === 'show'}
+            onCollapseMini={collapseToMini}
+          />
         </header>
         </ErrorBoundary>
       )}
@@ -1754,8 +1775,6 @@ function Prep() {
         listening={coachListening}
         studioRunning={studioRunning}
         wikiBusy={Boolean(wikiState.busy)}
-        hudVisible={!live.hud.userHidden && !live.hud.mirrorFused}
-        mirrorFused={live.hud.mirrorFused}
         inShow={ppt.kind === 'show'}
         status={status}
         statusOpen={statusOpen}
@@ -1764,40 +1783,27 @@ function Prep() {
         onToggleHud={toggleHud}
         onCollapseMini={collapseToMini}
         statusPanel={
-          statusOpen ? (
-            <StatusPanel
-              hud={live.hud}
-              settings={settings}
-              deck={deckReady ? deck : null}
-              progress={progress}
-              preparing={preparing}
-              stopping={stopping}
-              running={running}
-              open={openInfo}
-              onToggleHud={toggleHud}
-              onAdjustHud={() => {
-                setStatusOpen(false);
-                openSettings('hud');
-              }}
-              onStop={stop}
-              onJumpTo={(index) => {
-                setStatusOpen(false);
-                confirmLeave(() => {
-                  setPage('deck');
-                  setSelectedAndPersist(index);
-                });
-              }}
-              onStartShow={() => {
-                setStatusOpen(false);
-                if (deck) startShow(deck.sourcePath, 1);
-              }}
-              onOpenInPowerPoint={() => {
-                setStatusOpen(false);
-                if (deck) api.openInPowerPoint(deck.sourcePath).catch((err) => message.error(String(err.message ?? err)));
-              }}
-              onGenerateAll={generateAll}
-            />
-          ) : null
+          <StatusPanel
+            live={live}
+            settings={settings}
+            deck={deckReady ? deck : null}
+            progress={progress}
+            preparing={preparing}
+            stopping={stopping}
+            onToggleHud={toggleHud}
+            onAdjustHud={() => {
+              setStatusOpen(false);
+              openSettings('hud');
+            }}
+            onStop={stop}
+            onJumpTo={(index) => {
+              setStatusOpen(false);
+              confirmLeave(() => {
+                setPage('deck');
+                setSelectedAndPersist(index);
+              });
+            }}
+          />
         }
         onNavigate={navigate}
         onOpenProject={openProjectSpace}

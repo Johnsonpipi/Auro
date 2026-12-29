@@ -223,6 +223,44 @@ test('StagePlayer before-input-event closes on plain Escape and ignores composin
   }
 });
 
+test('StagePlayer before-input-event intercepts plain 1 / 2 mode shortcuts before HTML iframe sees them', async () => {
+  const harness = loadIsolatedStagePlayer();
+  try {
+    const modeCalls: string[] = [];
+    const stage = new harness.StagePlayer({
+      preload: '/tmp/preload.js',
+      onModeShortcut: (nextMode) => modeCalls.push(nextMode),
+    });
+    await stage.startStudioHtml({
+      studioId: 'st-mode-1',
+      htmlPath: '/tmp/deck.html',
+      name: 'Mode Shortcut Test',
+      total: 20,
+      fromSlide: 20,
+    });
+    const win = harness.createdWindows[0];
+    assert.equal(stage.stageState()?.slide, 20);
+
+    // Ignored: Shift+1 / Cmd+1 / Ctrl+2 / Alt+1 / composing / keyUp
+    assert.equal(fireBeforeInput(win, { key: '1', shift: true }).prevented, false);
+    assert.equal(fireBeforeInput(win, { key: '1', meta: true }).prevented, false);
+    assert.equal(fireBeforeInput(win, { key: '2', control: true }).prevented, false);
+    assert.equal(fireBeforeInput(win, { key: '1', alt: true }).prevented, false);
+    assert.equal(fireBeforeInput(win, { key: '1', isComposing: true }).prevented, false);
+    assert.equal(fireBeforeInput(win, { type: 'keyUp', key: '1' }).prevented, false);
+    assert.deepEqual(modeCalls, []);
+
+    // Plain 1 / 2 are prevented before deck-stage.js iframe can jump slides and invoke onModeShortcut
+    assert.equal(fireBeforeInput(win, { type: 'keyDown', key: '1' }).prevented, true);
+    assert.equal(fireBeforeInput(win, { type: 'keyDown', key: '2' }).prevented, true);
+    assert.deepEqual(modeCalls, ['guidance', 'verbatim']);
+    assert.equal(stage.stageState()?.slide, 20, '1 / 2 must not jump away from slide 20');
+    stage.close();
+  } finally {
+    harness.cleanup();
+  }
+});
+
 test('enterStageFullscreen orders setBounds -> show -> fullscreen/alwaysOnTop -> setBounds -> moveTop/focus/webContents.focus', async () => {
   const harness = loadIsolatedStagePlayer();
   try {
@@ -366,17 +404,21 @@ test('main.ts, types.ts, prep/main.tsx, and mini controller wire stageActive, st
   assert.match(mainSrc, /function liveState\(\):\s*LiveState\s*\{[\s\S]*?stageActive:\s*stage\.active,/);
   assert.match(
     mainSrc,
-    /function syncEffectivePpt\(\)\s*\{[\s\S]*?stageActiveChanged\s*=\s*stage\.active\s*!==\s*lastStageActive[\s\S]*?if\s*\(samePptState\(ppt,\s*next\)\)\s*\{\s*if\s*\(stageActiveChanged\)\s*pushLiveState\(\);\s*return;\s*\}/,
+    /function syncEffectivePpt\(\)\s*\{[\s\S]*?stageActiveChanged\s*=\s*stage\.active\s*!==\s*lastStageActive[\s\S]*?bridgeKindChanged\s*=\s*bridgePpt\.kind\s*!==\s*lastBridgePptKind[\s\S]*?if\s*\(samePptState\(ppt,\s*next\)\s*&&\s*!stageActiveChanged\s*&&\s*!bridgeKindChanged\)\s*return;[\s\S]*?pushLiveState\(\);/,
   );
 
-  // 2. stage:close accepts trusted main frames from stage.win, prepWindow, or miniWindow,
-  //    while stage:goto and stage:step remain restricted to isStageEvent
+  // 2. stage:close accepts trusted main frames from stage.win, presenterWin, prepWindow, or miniWindow,
+  //    while stage:goto and stage:step remain restricted to isStageControlEvent (stage.win or presenterWin)
   assert.match(
     mainSrc,
-    /function isStageCloseEvent\(event:\s*Electron\.IpcMainEvent\):\s*boolean\s*\{\s*return isStageEvent\(event\)\s*\|\|\s*isPrepSender\(event\)\s*\|\|\s*isMiniSender\(event\);\s*\}/,
+    /function isStageControlEvent\(event:\s*Electron\.IpcMainEvent\):\s*boolean\s*\{\s*return isStageEvent\(event\)\s*\|\|\s*isPresenterSender\(event\);\s*\}/,
   );
-  assert.match(mainSrc, /ipcMain\.on\('stage:goto',\s*\(event,\s*slide:\s*number\)\s*=>\s*isStageEvent\(event\)\s*&&\s*stage\.goTo\(slide\)\);/);
-  assert.match(mainSrc, /ipcMain\.on\('stage:step',\s*\(event,\s*delta:\s*number\)\s*=>\s*isStageEvent\(event\)\s*&&\s*stage\.step\(delta\)\);/);
+  assert.match(
+    mainSrc,
+    /function isStageCloseEvent\(event:\s*Electron\.IpcMainEvent\):\s*boolean\s*\{\s*return isStageEvent\(event\)\s*\|\|\s*isPresenterSender\(event\)\s*\|\|\s*isPrepSender\(event\)\s*\|\|\s*isMiniSender\(event\);\s*\}/,
+  );
+  assert.match(mainSrc, /ipcMain\.on\('stage:goto',\s*\(event,\s*slide:\s*number\)\s*=>\s*isStageControlEvent\(event\)\s*&&\s*stage\.goTo\(slide\)\);/);
+  assert.match(mainSrc, /ipcMain\.on\('stage:step',\s*\(event,\s*delta:\s*number\)\s*=>\s*isStageControlEvent\(event\)\s*&&\s*stage\.step\(delta\)\);/);
   assert.match(mainSrc, /ipcMain\.on\('stage:close',\s*\(event\)\s*=>\s*isStageCloseEvent\(event\)\s*&&\s*stage\.close\(\)\);/);
 
   // 3. prepWindow Escape handler exits active Stage outside inputs and Ant Design overlays

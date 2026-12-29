@@ -18,6 +18,7 @@ import {
   RiRobot2Line,
   RiSearchLine,
   RiSettings3Line,
+  RiSlideshowLine,
   RiSparkling2Line,
   RiTimerLine,
   RiVoiceprintLine,
@@ -92,11 +93,18 @@ interface SettingsEntrySpec {
 
 const SETTINGS_ITEMS: ReadonlyArray<SettingsEntrySpec> = [
   {
-    tab: 'hud',
+    tab: 'appearance',
     title: '外观',
-    desc: '提词浮窗与应用界面的视觉风格',
-    keywords: '主题 配色 色板 深色 浅色 暗色 对比度 浮窗 提词 透明 hud theme dark light',
+    desc: '应用界面的显示模式、色板与对比度',
+    keywords: '主题 配色 色板 深色 浅色 暗色 对比度 跟随系统 theme palette contrast dark light',
     icon: <RiPaletteLine size={15.5} aria-hidden="true" />,
+  },
+  {
+    tab: 'hud',
+    title: '提词与放映',
+    desc: '通用提词偏好、单屏顶部浮窗与双屏演讲工作台',
+    keywords: '浮窗 顶部浮窗 演讲工作台 双屏 提词 放映 自动开启 指导卡 口播稿 分句排版 阶梯气口 透明 hud prompter console',
+    icon: <RiSlideshowLine size={15.5} aria-hidden="true" />,
   },
   {
     tab: 'pace',

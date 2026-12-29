@@ -148,28 +148,33 @@
   font-size: 12px;
 }
 
-.workspace-theme-scope .topbar-mini-btn {
+.workspace-theme-scope .topbar-mini-btn,
+.studio-theme-scope .studio-topbar .topbar-mini-btn {
   width: 28px;
   height: 28px;
   padding: 0;
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: var(--ws-muted);
+  color: var(--ws-muted, var(--contrast-muted-foreground, #71717b));
   box-shadow: none;
 }
 
-.workspace-theme-scope .topbar-mini-btn:hover {
-  background: var(--ws-hover);
-  color: var(--ws-ink);
+.workspace-theme-scope .topbar-mini-btn:hover,
+.studio-theme-scope .studio-topbar .topbar-mini-btn:hover {
+  background: var(--ws-hover, color-mix(in srgb, var(--contrast-foreground, #18181b) 5%, transparent));
+  color: var(--ws-ink, var(--contrast-foreground, #18181b));
+  box-shadow: none;
 }
 
-.workspace-theme-scope .topbar-mini-btn.is-live {
+.workspace-theme-scope .topbar-mini-btn.is-live,
+.studio-theme-scope .studio-topbar .topbar-mini-btn.is-live {
   background: color-mix(in srgb, var(--primary) 12%, transparent);
   color: var(--primary);
 }
 
-.workspace-theme-scope .topbar-mini-btn.is-live:hover {
+.workspace-theme-scope .topbar-mini-btn.is-live:hover,
+.studio-theme-scope .studio-topbar .topbar-mini-btn.is-live:hover {
   background: color-mix(in srgb, var(--primary) 18%, transparent);
   color: var(--primary);
 }
@@ -804,6 +809,20 @@
 
 :root[data-appearance="dark"] .status-panel__title {
   color: #f4f4f5;
+}
+
+:root[data-appearance="dark"] .status-panel__manual-row {
+  background: rgb(255 255 255 / 5%);
+}
+
+:root[data-appearance="dark"] .status-panel__manual-label {
+  color: #f4f4f5;
+}
+
+:root[data-appearance="dark"] .status-panel__kbd {
+  border-color: rgb(255 255 255 / 12%);
+  background: rgb(255 255 255 / 8%);
+  color: #a1a1aa;
 }
 
 :root[data-appearance="dark"] .status-panel__text,

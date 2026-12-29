@@ -22,7 +22,6 @@ import {
   RiLoader4Line,
   RiMicLine,
   RiMoreFill,
-  RiPictureInPicture2Line,
   RiPushpin2Line,
   RiRobot2Line,
   RiSearchLine,
@@ -37,6 +36,7 @@ import { App as AntApp, Button, Dropdown, Input, Modal, Tooltip } from 'antd';
 import { ApiKeyChip } from './shared/ApiKeyNotice';
 import { OverviewSearch, SegmentedTabs, ViewToggle } from './shared/OverviewControls';
 import { TopbarPageIcon } from './shared/TopbarPageIcon';
+import { TopbarMiniButton } from './TopbarMiniButton';
 import {
   memo,
   useCallback,
@@ -194,6 +194,7 @@ interface Props {
   studioHasKey: boolean;
   prepRunning: boolean;
   inShow?: boolean;
+  sidebarCollapsed?: boolean;
   createTrigger?: number;
   newPptRequest?: { projectId: string; seq: number } | null;
   onConsumeNewPptRequest?(seq: number): void;
@@ -257,6 +258,7 @@ export function WikiPage({
   studioHasKey,
   prepRunning,
   inShow,
+  sidebarCollapsed = false,
   createTrigger = 0,
   newPptRequest = null,
   onConsumeNewPptRequest,
@@ -1818,18 +1820,11 @@ export function WikiPage({
                 <RiAddLine size={14} className="wk-topbar-create-btn__ico" aria-hidden="true" />
                 <span>新建项目空间</span>
               </button>
-              {onCollapseMini && (
-                <Tooltip title={inShow ? '正在放映 · 收起回到放映小窗' : '收起主窗口，切换为悬浮放映小窗'}>
-                  <button
-                    type="button"
-                    className={`topbar-mini-btn ${inShow ? 'is-live' : ''}`}
-                    onClick={onCollapseMini}
-                    aria-label="收起为放映小窗"
-                  >
-                    <RiPictureInPicture2Line size={16} />
-                  </button>
-                </Tooltip>
-              )}
+              <TopbarMiniButton
+                sidebarCollapsed={sidebarCollapsed}
+                inShow={inShow}
+                onCollapseMini={onCollapseMini}
+              />
             </div>
           </header>
 
@@ -2978,18 +2973,11 @@ export function WikiPage({
                 </button>
               </Dropdown>
 
-              {onCollapseMini && (
-                <Tooltip title={inShow ? '正在放映 · 收起回到放映小窗' : '收起主窗口，切换为悬浮放映小窗'}>
-                  <button
-                    type="button"
-                    className={`topbar-mini-btn ${inShow ? 'is-live' : ''}`}
-                    onClick={onCollapseMini}
-                    aria-label="收起为放映小窗"
-                  >
-                    <RiPictureInPicture2Line size={16} />
-                  </button>
-                </Tooltip>
-              )}
+              <TopbarMiniButton
+                sidebarCollapsed={sidebarCollapsed}
+                inShow={inShow}
+                onCollapseMini={onCollapseMini}
+              />
             </div>
           </header>
 

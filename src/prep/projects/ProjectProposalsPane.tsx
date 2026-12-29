@@ -1030,7 +1030,7 @@ export function ProposalCard({
           </div>
           <div className="wk-prop-card__overlay">
             {canPlay ? (
-              <Tooltip title="全屏放映">
+              <Tooltip title="放映">
                 <button
                   type="button"
                   className="wk-prop-card__play"

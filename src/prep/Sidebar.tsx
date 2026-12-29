@@ -4,6 +4,7 @@ import {
   RiAddLine,
   RiArchiveLine,
   RiArrowDownSLine,
+  RiArrowRightSLine,
   RiCloseLine,
   RiCollapseVerticalLine,
   RiDeleteBinLine,
@@ -27,7 +28,7 @@ import {
   RiSparkling2Line,
   RiVoiceprintLine,
 } from '@remixicon/react';
-import { Dropdown, Popover, Switch, Tooltip } from 'antd';
+import { Dropdown, Popover, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { formatShortcutHint } from '../../electron/shortcuts';
@@ -68,10 +69,12 @@ export interface SideProjectNode {
   proposals: SideProposal[];
 }
 
-// The bottom pod: is the floating window safe, and is the open deck ready to present.
+// The bottom pod: calm truthful prompter & display-topology status.
 export interface StatusSummary {
   tone: 'ok' | 'warn' | 'error' | 'busy' | 'idle';
+  code?: 'mirror-fused' | 'no-stealth' | 'console-live' | 'hud-live' | 'ready';
   title: string;
+  suffix?: string;
   detail: string;
 }
 
@@ -95,8 +98,6 @@ interface Props {
   listening: boolean;
   studioRunning?: boolean;
   wikiBusy?: boolean;
-  hudVisible: boolean;
-  mirrorFused: boolean;
   inShow?: boolean;
   status: StatusSummary;
   statusPanel: ReactNode;
@@ -182,8 +183,6 @@ export const Sidebar = memo(function Sidebar({
   listening,
   studioRunning = false,
   wikiBusy = false,
-  hudVisible,
-  mirrorFused,
   inShow,
   status,
   statusPanel,
@@ -458,7 +457,7 @@ export const Sidebar = memo(function Sidebar({
             {
               key: 'play',
               icon: <RiPlayFill size={14} />,
-              label: '全屏放映',
+              label: '放映',
               onClick: () => onPlayProposal(item),
             },
           ]
@@ -1062,38 +1061,87 @@ export const Sidebar = memo(function Sidebar({
         </section>
       </div>
 
-      {/* Whisper-quiet Compact Footer: Slim Stealth Bar + Settings / Mini */}
+      {/* Whisper-quiet Compact Footer: Calm Status Pill + Settings / Mini */}
       <footer className="sb-foot">
-        <div className={`sb-stealth sb-stealth--${status.tone} ${statusOpen ? 'is-open' : ''}`}>
-          <Popover open={statusOpen} onOpenChange={onStatusOpenChange} trigger="click" placement="rightBottom" content={statusPanel} arrow={false}>
-            <Tooltip title={status.detail} placement="topLeft" open={statusOpen ? false : undefined}>
-              <button type="button" className="sb-stealth__trigger" aria-label={`${status.title}，${status.detail}`}>
-                {status.tone === 'busy' ? (
-                  <RiLoader4Line size={12} className="spin sb-stealth__spin" />
-                ) : (
-                  <span className={`sb-stealth__dot sb-stealth__dot--${status.tone}`} aria-hidden="true" />
-                )}
-                <span className="sb-stealth__label">{status.title}</span>
-              </button>
-            </Tooltip>
-          </Popover>
-          <Tooltip
-            title={
-              mirrorFused
-                ? '屏幕镜像中，为防投影泄露已暂停浮窗'
-                : (() => {
-                    const k = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.toggle'));
-                    const base = hudVisible ? '关闭提示浮窗' : '开启提示浮窗';
-                    return k ? `${base} · ${k}` : base;
-                  })()
-            }
-            placement="top"
-          >
-            <span className="sb-stealth__switch">
-              <Switch size="small" checked={hudVisible} disabled={mirrorFused} onChange={onToggleHud} aria-label={hudVisible ? '关闭浮窗' : '开启浮窗'} />
-            </span>
-          </Tooltip>
-        </div>
+        {(() => {
+          const kToggle = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.toggle'));
+          const isHudLive = status.code === 'hud-live';
+          const isConsoleLive = status.code === 'console-live';
+          return (
+            <div className={`sb-stealth sb-stealth--${status.tone} ${statusOpen ? 'is-open' : ''}`}>
+              <Popover
+                open={statusOpen}
+                onOpenChange={onStatusOpenChange}
+                trigger="click"
+                destroyOnHidden
+                placement="rightBottom"
+                content={statusPanel}
+                arrow={false}
+              >
+                <span className="sb-stealth__pop-anchor">
+                  <Tooltip title={statusOpen ? null : status.detail} placement="topLeft" open={statusOpen ? false : undefined}>
+                    <button
+                      type="button"
+                      className="sb-stealth__trigger"
+                      aria-haspopup="dialog"
+                      aria-expanded={statusOpen}
+                      aria-label={`${status.title}${status.suffix ? ` · ${status.suffix}` : ''}，${status.detail}`}
+                    >
+                      {status.tone === 'busy' ? (
+                        <RiLoader4Line size={12} className="spin sb-stealth__spin" />
+                      ) : (
+                        <span className={`sb-stealth__dot sb-stealth__dot--${status.tone}`} aria-hidden="true" />
+                      )}
+                      <span className="sb-stealth__label">
+                        <span>{status.title}</span>
+                        {status.suffix && <span className="sb-stealth__suffix"> · {status.suffix}</span>}
+                      </span>
+                      {!isHudLive && !isConsoleLive && (
+                        <RiArrowRightSLine size={14} className="sb-stealth__chev" aria-hidden="true" />
+                      )}
+                    </button>
+                  </Tooltip>
+                </span>
+              </Popover>
+              {isHudLive && (
+                <Tooltip
+                  title={kToggle ? `隐藏顶部浮窗 · ${kToggle}` : '隐藏顶部浮窗'}
+                  placement="top"
+                >
+                  <button
+                    type="button"
+                    className="sb-stealth__action"
+                    aria-label="隐藏顶部浮窗"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleHud(false);
+                    }}
+                  >
+                    <RiCloseLine size={13} />
+                  </button>
+                </Tooltip>
+              )}
+              {isConsoleLive && (
+                <Tooltip
+                  title={kToggle ? `收起主窗口，切回演讲工作台（${kToggle} 隐藏）` : '收起主窗口，切回演讲工作台'}
+                  placement="top"
+                >
+                  <button
+                    type="button"
+                    className="sb-stealth__action sb-stealth__action--text"
+                    aria-label="切回演讲工作台"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCollapseMini();
+                    }}
+                  >
+                    切回
+                  </button>
+                </Tooltip>
+              )}
+            </div>
+          );
+        })()}
 
         <div className="sb-foot-bar">
           <Tooltip title={hasKey ? `设置 · ${formatShortcutLabel('⌘,')}` : '设置 · 尚未配置模型 API Key'} placement="top">
@@ -1110,10 +1158,7 @@ export const Sidebar = memo(function Sidebar({
             </button>
           </Tooltip>
 
-          <Tooltip
-            title={inShow ? '正在放映 · 收起为放映小窗' : '收起主窗口为桌面隐身小窗'}
-            placement="top"
-          >
+          <Tooltip title="收起为放映小窗，适配外部软件与会议" placement="top">
             <button
               type="button"
               className={`sb-foot-link sb-foot-link--mini ${inShow ? 'is-showing' : ''}`}

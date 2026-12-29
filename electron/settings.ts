@@ -19,8 +19,11 @@ import {
   validateShortcutAccelerator,
 } from './shortcuts';
 import {
+  CardMode,
   CoachSettings,
   CoachSettingsView,
+  ConsoleSettings,
+  ConsoleTheme,
   CustomSpeakingStyle,
   HudAppearance,
   HudDock,
@@ -37,6 +40,8 @@ import {
   LlmThinkingEffort,
   ModelSettings,
   PaceSettings,
+  PrompterSettings,
+  ScriptLayout,
   ScriptStyleSettings,
   SettingsPatch,
   SettingsView,
@@ -107,6 +112,8 @@ interface StoredSettings {
   tone?: SpeakingTone;
   speakerNotes?: string;
   scriptStyle?: ScriptStyleSettings;
+  prompter?: Partial<PrompterSettings>;
+  console?: Partial<ConsoleSettings>;
   hud?: Partial<HudAppearance>;
   pace?: Partial<PaceSettings>;
   shortcuts?: ShortcutPatch;
@@ -175,7 +182,18 @@ function inferOpenAiProfileName(baseUrl: string): string {
   return 'OpenAI 兼容';
 }
 
-export const HUD_DEFAULTS: HudAppearance = { style: 'glass', fontSize: 15, width: 680, opacity: 0.9, dock: 'top', qaDock: 'bottom', displayId: null, scriptLayout: 'beats' };
+export const PROMPTER_DEFAULTS: PrompterSettings = {
+  autoShowOnPresent: true,
+  mode: 'verbatim',
+  scriptLayout: 'beats',
+};
+
+export const CONSOLE_DEFAULTS: ConsoleSettings = {
+  theme: 'dark',
+  fontSize: 20,
+};
+
+export const HUD_DEFAULTS: HudAppearance = { style: 'glass', fontSize: 15, width: 680, opacity: 0.9, dock: 'top', displayId: null, scriptLayout: 'beats' };
 
 // Flash-Lite without thinking transcribes a 5-second clip in about 2 seconds; Flash writes the hints.
 export const COACH_DEFAULTS: CoachSettings = {
@@ -1566,6 +1584,9 @@ export function settingsView(): SettingsView {
     tts: ttsSettingsView(),
     studioAgent: studioAgentSettingsView(),
     wikiCompilerModel: wikiCompilerModelSettings(),
+    prompter: prompterSettings(),
+    console: consoleSettings(),
+    hasStoredConsolePrefs: hasStoredConsolePrefs(),
     hud: hudAppearance(),
     coach: coachSettingsView(),
     pace: paceSettings(),
@@ -1691,8 +1712,49 @@ async function encrypt(value: string, staging?: KeyStaging): Promise<StoredKey> 
   return { encrypted: true, value: encrypted };
 }
 
-export function hudAppearance(): HudAppearance {
-  const h = { ...HUD_DEFAULTS, ...stored.hud };
+export function prompterSettings(src: StoredSettings = stored): PrompterSettings {
+  const raw = src.prompter;
+  const rawLayout = raw?.scriptLayout ?? src.hud?.scriptLayout;
+  const mode: CardMode =
+    raw?.mode === 'guidance' || raw?.mode === 'verbatim' ? raw.mode : PROMPTER_DEFAULTS.mode;
+  const scriptLayout: ScriptLayout = rawLayout === 'paragraph' ? 'paragraph' : 'beats';
+  return {
+    autoShowOnPresent: raw?.autoShowOnPresent === false ? false : true,
+    mode,
+    scriptLayout,
+  };
+}
+
+export function hasStoredConsolePrefs(src: StoredSettings = stored): boolean {
+  const raw = src.console;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  return (
+    raw.theme === 'dark' ||
+    raw.theme === 'light' ||
+    (typeof raw.fontSize === 'number' && Number.isFinite(raw.fontSize))
+  );
+}
+
+export function consoleSettings(src: StoredSettings = stored): ConsoleSettings {
+  const raw = src.console;
+  const hudStyle =
+    src.hud?.style && HUD_STYLES.includes(src.hud.style) ? src.hud.style : HUD_DEFAULTS.style;
+  const theme: ConsoleTheme =
+    raw?.theme === 'dark' || raw?.theme === 'light'
+      ? raw.theme
+      : hudStyle === 'light'
+        ? 'light'
+        : 'dark';
+  const rawFontSize = raw?.fontSize;
+  const fontSize =
+    typeof rawFontSize === 'number' && Number.isFinite(rawFontSize)
+      ? Math.max(16, Math.min(30, Math.round(rawFontSize)))
+      : CONSOLE_DEFAULTS.fontSize;
+  return { theme, fontSize };
+}
+
+export function hudAppearance(src: StoredSettings = stored): HudAppearance {
+  const h = { ...HUD_DEFAULTS, ...src.hud };
   const clamp = (v: number, min: number, max: number, fallback: number) => (Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback);
   return {
     style: HUD_STYLES.includes(h.style) ? h.style : HUD_DEFAULTS.style,
@@ -1700,9 +1762,8 @@ export function hudAppearance(): HudAppearance {
     width: clamp(h.width, 480, 1000, HUD_DEFAULTS.width),
     opacity: clamp(h.opacity, 0.6, 1, HUD_DEFAULTS.opacity),
     dock: HUD_DOCKS.includes(h.dock) ? h.dock : HUD_DEFAULTS.dock,
-    qaDock: HUD_DOCKS.includes(h.qaDock) ? h.qaDock : HUD_DEFAULTS.qaDock,
     displayId: Number.isFinite(h.displayId) ? h.displayId : null,
-    scriptLayout: h.scriptLayout === 'paragraph' ? 'paragraph' : 'beats',
+    scriptLayout: prompterSettings(src).scriptLayout,
   };
 }
 
@@ -2048,7 +2109,10 @@ async function applySettingsUpdate(patch: SettingsPatch) {
       delete draft.qwenApiKey;
     }
 
-    draft.coach = { ...draft.coach, ...coach };
+    const { followScript: _droppedFollowScript, ...cleanCoach } = coach;
+    const nextCoach: Partial<CoachSettings> = { ...draft.coach, ...cleanCoach };
+    delete (nextCoach as Record<string, unknown>).followScript;
+    draft.coach = nextCoach;
   }
   if (typeof patch.concurrency === 'number' && Number.isFinite(patch.concurrency)) {
     draft.concurrency = Math.max(1, Math.min(MAX_CONCURRENCY, Math.round(patch.concurrency)));
@@ -2091,7 +2155,52 @@ async function applySettingsUpdate(patch: SettingsPatch) {
       delete draft.wikiCompilerModel;
     }
   }
-  if (patch.hud) draft.hud = { ...draft.hud, ...patch.hud };
+  if (patch.prompter && typeof patch.prompter === 'object') {
+    const nextPrompter: Partial<PrompterSettings> = { ...draft.prompter };
+    if (typeof patch.prompter.autoShowOnPresent === 'boolean') {
+      nextPrompter.autoShowOnPresent = patch.prompter.autoShowOnPresent;
+    }
+    if (patch.prompter.mode === 'guidance' || patch.prompter.mode === 'verbatim') {
+      nextPrompter.mode = patch.prompter.mode;
+    }
+    if (patch.prompter.scriptLayout === 'beats' || patch.prompter.scriptLayout === 'paragraph') {
+      nextPrompter.scriptLayout = patch.prompter.scriptLayout;
+      if (draft.hud && 'scriptLayout' in draft.hud) {
+        const nextHud = { ...draft.hud };
+        delete nextHud.scriptLayout;
+        draft.hud = nextHud;
+      }
+    }
+    draft.prompter = nextPrompter;
+  }
+  if (patch.console && typeof patch.console === 'object') {
+    const nextConsole: Partial<ConsoleSettings> = { ...draft.console };
+    if (patch.console.theme === 'dark' || patch.console.theme === 'light') {
+      nextConsole.theme = patch.console.theme;
+    }
+    if (typeof patch.console.fontSize === 'number' && Number.isFinite(patch.console.fontSize)) {
+      nextConsole.fontSize = Math.max(16, Math.min(30, Math.round(patch.console.fontSize)));
+    }
+    draft.console = nextConsole;
+  }
+  if (patch.hud) {
+    const { qaDock: _droppedQaDock, scriptLayout: legacyScriptLayout, ...cleanHud } = patch.hud;
+    const existingLegacyLayout =
+      draft.hud?.scriptLayout === 'beats' || draft.hud?.scriptLayout === 'paragraph'
+        ? draft.hud.scriptLayout
+        : undefined;
+    if (patch.prompter?.scriptLayout === undefined) {
+      if (legacyScriptLayout === 'beats' || legacyScriptLayout === 'paragraph') {
+        draft.prompter = { ...draft.prompter, scriptLayout: legacyScriptLayout };
+      } else if (draft.prompter?.scriptLayout === undefined && existingLegacyLayout) {
+        draft.prompter = { ...draft.prompter, scriptLayout: existingLegacyLayout };
+      }
+    }
+    const mergedHud: Partial<HudAppearance> = { ...draft.hud, ...cleanHud };
+    delete mergedHud.qaDock;
+    delete mergedHud.scriptLayout;
+    draft.hud = mergedHud;
+  }
   if (patch.pace) draft.pace = { ...draft.pace, ...patch.pace };
   if (patch.shortcuts) {
     // Validate and block in-app conflicts against the next binding map before persisting.

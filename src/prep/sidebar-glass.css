@@ -1050,8 +1050,17 @@ body,
   background: color-mix(in srgb, #ef4444 14%, transparent);
 }
 
+.sidebar.sidebar--glass .sb-stealth__pop-anchor {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+}
+
 .sidebar.sidebar--glass .sb-stealth__trigger {
   flex: 1;
+  width: 100%;
   min-width: 0;
   display: inline-flex;
   align-items: center;
@@ -1094,16 +1103,65 @@ body,
 }
 
 .sidebar.sidebar--glass .sb-stealth__label {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.sidebar.sidebar--glass .sb-stealth__switch {
+.sidebar.sidebar--glass .sb-stealth__suffix {
+  font-weight: 400;
+  color: var(--contrast-muted-foreground, #71717b);
+}
+
+.sidebar.sidebar--glass .sb-stealth__chev {
+  flex: none;
+  color: var(--contrast-muted-foreground, #71717b);
+  opacity: 0.72;
+  transition: transform 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.sidebar.sidebar--glass .sb-stealth:hover .sb-stealth__chev {
+  color: var(--contrast-foreground, #18181b);
+  opacity: 1;
+}
+
+.sidebar.sidebar--glass[data-appearance="dark"] .sb-stealth:hover .sb-stealth__chev {
+  color: var(--contrast-foreground, #f4f4f5);
+}
+
+.sidebar.sidebar--glass .sb-stealth__action {
   flex: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--contrast-muted-foreground, #71717b);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.sidebar.sidebar--glass .sb-stealth__action--text {
+  padding: 0 6px;
+}
+
+.sidebar.sidebar--glass .sb-stealth__action:hover {
+  background: color-mix(in srgb, var(--contrast-foreground, #18181b) 7%, transparent);
+  color: var(--contrast-foreground, #18181b);
+}
+
+.sidebar.sidebar--glass[data-appearance="dark"] .sb-stealth__action:hover {
+  background: rgb(255 255 255 / 10%);
+  color: var(--contrast-foreground, #f4f4f5);
 }
 
 /* Bottom Row: 设置 + 小窗 */

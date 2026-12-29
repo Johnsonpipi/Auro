@@ -809,6 +809,52 @@ kbd {
 .status-panel__title + .status-panel__text {
   margin-top: -8px;
 }
+.status-panel__manual-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-container-low);
+}
+.status-panel__manual-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text-primary);
+}
+.status-panel__kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-default);
+  background: var(--surface);
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+.status-panel__readiness {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.status-panel__readiness-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.status-panel__foot {
+  padding-top: 2px;
+}
 .status-panel__facts {
   display: grid;
   grid-template-columns: auto 1fr;
