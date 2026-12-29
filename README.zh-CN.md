@@ -37,7 +37,7 @@ Auro 把会议记录、项目资料、PPT 创作、排练和放映集中在一�
 
 ## 快速开始
 
-**1 · 安装 Auro 0.2.1**。下载 [macOS 磁盘映像（Apple 芯片）](https://github.com/Johnsonpipi/Auro/releases/download/v0.2.1/Auro-0.2.1-arm64.dmg) 或 [Windows 安装包（x64）](https://github.com/Johnsonpipi/Auro/releases/download/v0.2.1/Auro-0.2.1-Setup-x64.exe)。macOS 版使用临时签名，未经 Apple 公证。Windows 安装包未签名。安装前请查看[发布说明和 SHA-256 校验值](https://github.com/Johnsonpipi/Auro/releases/tag/v0.2.1)。
+**1 · 安装 Auro 0.3.0**。下载 [macOS 磁盘映像（Apple 芯片）](https://github.com/Johnsonpipi/Auro/releases/download/v0.3.0/Auro-0.3.0-arm64.dmg) 或 [Windows 安装包（x64）](https://github.com/Johnsonpipi/Auro/releases/download/v0.3.0/Auro-0.3.0-Setup-x64.exe)。macOS 版使用临时签名，未经 Apple 公证。Windows 安装包未签名。安装前请查看[发布说明和 SHA-256 校验值](https://github.com/Johnsonpipi/Auro/releases/tag/v0.3.0)。
 
 从源码启动时，先安装 Node.js 22.12.0 或更新版本，在项目根目录依次运行 `npm ci` 和 `npm start`。首次启动可能需要下载 Electron。详见[构建步骤](#从源码构建)。
 

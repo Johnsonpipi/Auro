@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.0](https://github.com/Johnsonpipi/Auro/releases/tag/v0.3.0) · 2026-12-29
+
+### Added
+
+- Dual-screen Presenter Console (`src/presenter/`) for extended displays during live talks: shows the active slide preview, next-slide preview, synchronized cue cards or verbatim script, elapsed/budget pacing clock, blackout toggle, screen swap, and theme swatches (Dark / Light / High Contrast).
+- Spoken term aliases (`spokenAliases`) in **Settings → Script & Timing** so code identifiers, abbreviations, and long terms follow consistent spoken wording across generated scripts.
+- Gemini 3.8 TTS upgrade (`gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts`) using the Interactions API (`/v1beta/interactions`), automatic Mandarin (`cmn-CN`) language locking for Chinese-dominant scripts, consistent baseline delivery metadata, native RIFF WAV passthrough, and paginated Gemini Voices API (`/v1beta/voices`) integration for native Chinese and custom `voice_...` profiles.
+
+### Changed
+
+- Unified presentation controls across single-screen HUD, dual-screen Presenter Console, mini controller, and fullscreen stage, with hardened window-visibility and capture-protection state handling.
+- Scoped **Settings → Prompter & Show** controls to the active preview tab (Single-screen Floating Bar vs Dual-screen Presenter Console) so switching themes or layout options stays on the selected surface.
+- Upgraded oral script generation prompts and 0 ms deterministic speakability checks (catching semicolon run-ons, breathless clauses, meta back-references, raw math symbols, timestamp dumps, and cross-slide dangling answer openers), trimmed the default banned-word list to 3 items with a one-click clear action, and replaced storyboard "Smooth all" with full "Regenerate" (with overwrite confirmation when manually edited slides exist).
+
+### Fixed
+
+- Unified `spokenAliases` resolution between Settings UI and prompt generation so edits and explicit clears take effect even when a custom speaking style is active.
+- Scoped Gemini voice loading to model capability (preventing legacy 2.5/3.1 models from selecting incompatible custom voices), isolated per-category voice caching against partial API failures, and prevented English talks containing occasional Chinese place names from locking `cmn-CN`.
+- Passed real preceding-slide context to cross-slide dangling-answer checks (supporting partial ranges and 2-slide decks) and attached read-only reference slides to external PPT cross-slide deduplication polish.
+
 ## [0.2.1](https://github.com/Johnsonpipi/Auro/releases/tag/v0.2.1) · 2026-12-28
 
 ### Fixed
