@@ -9577,6 +9577,15 @@ async function executeStudioTool(
 
           const outlineSpecForSlide =
             project.outline?.slides.find((os) => os.id === slide.id) ?? project.outline?.slides[num - 1];
+          let prevVisibleScript = '';
+          if (target !== 'slide') {
+            for (let k = num - 2; k >= 0; k -= 1) {
+              if (!project.slides[k]?.skip) {
+                prevVisibleScript = project.slides[k]?.cards?.verbatim?.script?.trim() ?? '';
+                break;
+              }
+            }
+          }
           auditedSlides.push(num);
           inputs.push({
             slideNumber: num,
@@ -9586,6 +9595,7 @@ async function executeStudioTool(
             ...(target !== 'slide'
               ? {
                   script: slide.cards?.verbatim?.script ?? '',
+                  ...(prevVisibleScript ? { prevScript: prevVisibleScript } : {}),
                   guidance: slide.cards?.guidance ?? null,
                 }
               : {}),

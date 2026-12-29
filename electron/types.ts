@@ -260,6 +260,13 @@ export type SpeakingTrait =
   | 'flowing_cadence'       // 舒展长短句娓娓道来，不切碎成电报体
   | 'conclusion_first';     // 结论先行、直奔硬数据
 
+export interface SpokenTermAlias {
+  /** Original slide/written term, code identifier, or symbol (e.g. "emp_id", "多源目录检索引擎"). */
+  term: string;
+  /** How the speaker naturally pronounces or frames it aloud (e.g. "emp_id 这类表信息", "目录引擎"). */
+  spoken: string;
+}
+
 export interface CustomSpeakingStyle {
   id: string;
   name: string;
@@ -269,17 +276,20 @@ export interface CustomSpeakingStyle {
   audienceGreeting?: string;
   traits?: SpeakingTrait[];
   bannedWords?: string[];
+  spokenAliases?: SpokenTermAlias[];
 }
 
 export interface ScriptStyleSettings {
   /** Selected user custom style id; empty/undefined uses built-in `tone`. */
   activeCustomStyleId?: string;
-  /** Default audience greeting, e.g. "各位领导" / "各位老师"; empty = auto-match audience. */
+  /** Default audience greeting, e.g. "大家好" / "各位领导" / "各位老师"; empty = default "大家好" + auto-match audience. */
   audienceGreeting?: string;
   /** Composable delivery traits toggled by the user. */
   traits?: SpeakingTrait[];
   /** Words/phrases the model must avoid. */
   bannedWords?: string[];
+  /** Custom spoken pronunciations / shorthand aliases for slide terms & code identifiers. */
+  spokenAliases?: SpokenTermAlias[];
   /** Reference dialogue/speech excerpt whose tone & cadence should be mimicked (never copied). */
   referenceSample?: string;
   /** User-created reusable speaking style presets. */

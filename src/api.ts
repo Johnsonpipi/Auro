@@ -239,7 +239,7 @@ interface Api {
     voice?: string;
     apiKey?: string;
   }): Promise<TtsTestResult>;
-  ttsListVoices(provider?: TtsProvider): Promise<TtsVoiceOption[]>;
+  ttsListVoices(provider?: TtsProvider, model?: string): Promise<TtsVoiceOption[]>;
   ttsSynthesize(req: TtsSynthesizeRequest): Promise<TtsSynthesizeResult>;
   getStorageOverview(): Promise<StorageOverview>;
   clearStorageCategory(category: StorageCleanupCategory | 'allCaches'): Promise<StorageCleanupResult>;

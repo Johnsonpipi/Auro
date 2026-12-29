@@ -19,7 +19,8 @@ import { carrySlides, carryTiming, driftOf, ensureDeckSlideIds, matchSlides, ren
 import { clearDeckDeleted, deckDir, decksRoot, exportStagingDir, isDeckDeleted, isSafeDeckId, listDecks, loadDeck, markDeckDeleted, removeDeck, resolveDeckIdFor, saveDeck } from './deck-store';
 import { uploadFile } from './gemini';
 import { usesCloudPdfUpload } from './llm';
-import { clock, makeTiming, normalizeScriptText, scriptStale, scriptTarget, withBudget, withLearned } from './pace';
+import { clock, isLight, makeTiming, normalizeScriptText, scriptLength, scriptStale, scriptTarget, withBudget, withLearned } from './pace';
+import { DEFAULT_BANNED_WORDS, resolveActiveCustomStyle } from './script-style';
 import { readPdfSlides } from './pdf-slides';
 import { learnedFrom, reviewOf } from './rehearsal';
 import { loadRehearsal } from './rehearsal-store';
@@ -921,6 +922,12 @@ export class PrepService extends EventEmitter {
       return { generated: 0, skippedEdited, completedSlideNumbers: [] };
     }
 
+    const styleConfig = currentSettings().scriptStyle;
+    const effectiveBannedWords =
+      styleConfig?.bannedWords !== undefined
+        ? styleConfig.bannedWords
+        : resolveActiveCustomStyle(styleConfig)?.bannedWords ?? DEFAULT_BANNED_WORDS;
+
     const instructionParts = [opts.narrativeArc ? `【全篇叙事主线】${opts.narrativeArc}` : '', opts.customInstruction?.trim() || ''].filter(Boolean);
     await this.generate(
       deck,
@@ -934,7 +941,7 @@ export class PrepService extends EventEmitter {
       entryEditVersions,
     );
 
-    // 0ms deterministic AI-tone audit + surgical polish for external imported PPTX/PDF decks (non-fatal).
+    // 0ms deterministic AI-tone, bannedWords, speakability & cross-slide repetition audit + surgical polish (non-fatal).
     if (!this.isStopped() && !signal.aborted && targets.length >= 2) {
       const doneTargets = targets.filter(
         (s) =>
@@ -944,36 +951,113 @@ export class PrepService extends EventEmitter {
           Boolean(s.cards?.verbatim.script?.trim()),
       );
       if (doneTargets.length >= 2) {
+        const visibleSlides = deck.slides.filter((s) => !s.hidden);
+        const visiblePosByIndex = new Map<number, number>();
+        visibleSlides.forEach((s, pos) => visiblePosByIndex.set(s.index, pos));
+        const cjkNGrams = (text: string, n: number): Set<string> => {
+          const han = text.replace(/[^\u3400-\u9fff]/g, '');
+          const set = new Set<string>();
+          for (let i = 0; i <= han.length - n; i += 1) set.add(han.slice(i, i + n));
+          return set;
+        };
+
         const deckPatterns = auditDeckSpokenPatterns(
-          deck.slides
-            .filter((s) => !s.hidden && s.cards?.verbatim.script?.trim())
-            .map((s) => ({ slideNumber: s.index, script: s.cards!.verbatim.script })),
+          visibleSlides
+            .map((s, pos) => {
+              const script = s.cards?.verbatim.script?.trim() ?? '';
+              if (!script) return null;
+              const prevScript = pos > 0 ? visibleSlides[pos - 1]?.cards?.verbatim.script?.trim() ?? '' : '';
+              return {
+                slideNumber: s.index,
+                script,
+                ...(prevScript ? { prevScript } : {}),
+              };
+            })
+            .filter((e): e is { slideNumber: number; script: string; prevScript?: string } => Boolean(e)),
         );
         const flagged: Array<{ slide: DeckSlide; reasons: string[] }> = [];
+        const refSlideIndices = new Set<number>();
         for (const s of doneTargets) {
           const reasons: string[] = [];
-          const scAudit = auditScriptText(s.cards!.verbatim.script, s.index);
+          const script = s.cards!.verbatim.script;
+          const scAudit = auditScriptText(script, s.index, effectiveBannedWords);
           if (scAudit.needsFix) {
-            for (const h of scAudit.issues.slice(0, 3)) reasons.push(`AI 腔·${h.ruleName}「${h.excerpt}」`);
+            for (const h of scAudit.issues.slice(0, 3)) {
+              reasons.push(h.ruleId === 'banned_word' ? h.suggestion : `顺口/AI 腔·${h.ruleName}「${h.excerpt}」`);
+            }
           }
-          const gAudit = auditGuidanceCard(s.cards!.guidance, s.index);
+          const gAudit = auditGuidanceCard(s.cards!.guidance, s.index, effectiveBannedWords);
           if (gAudit.needsFix) {
-            for (const h of gAudit.issues.slice(0, 2)) reasons.push(`指导卡·${h.ruleName}「${h.excerpt}」`);
+            for (const h of gAudit.issues.slice(0, 2)) {
+              reasons.push(h.ruleId === 'banned_word' ? `指导卡·${h.suggestion}` : `指导卡·${h.ruleName}「${h.excerpt}」`);
+            }
           }
+          const pos = visiblePosByIndex.get(s.index) ?? 0;
           const cross = deckPatterns.get(s.index);
           if (cross) {
-            for (const h of cross.slice(0, 2)) reasons.push(`AI 腔·${h.ruleName}「${h.excerpt}」`);
+            for (const h of cross.slice(0, 2)) {
+              reasons.push(`顺口/AI 腔·${h.ruleName}「${h.excerpt}」`);
+              if (h.ruleId === 'dangling_answer_opener' && pos > 0) {
+                const prevSlide = visibleSlides[pos - 1];
+                if (prevSlide) refSlideIndices.add(prevSlide.index);
+              }
+            }
+          }
+          const isLightSlide = pos === 0 || (visibleSlides.length > 1 && pos === visibleSlides.length - 1) || isLight(s);
+          const netChars = scriptLength(script);
+          if (isLightSlide && netChars > 175) {
+            reasons.push(`轻页偏长（${netChars} 字，建议精简）`);
+          }
+          if (pos > 0) {
+            const prevSlide = visibleSlides[pos - 1];
+            const prevScript = prevSlide?.cards?.verbatim.script?.trim() ?? '';
+            if (prevScript) {
+              const a = cjkNGrams(prevScript, 4);
+              const b = cjkNGrams(script, 4);
+              if (a.size >= 20 && b.size >= 20) {
+                let shared = 0;
+                for (const g of b) if (a.has(g)) shared += 1;
+                if (shared / Math.min(a.size, b.size) >= 0.24) {
+                  reasons.push(`与上一页 P${String(prevSlide.index).padStart(2, '0')} 存在较高内容复述`);
+                  refSlideIndices.add(prevSlide.index);
+                }
+              }
+            }
+            if (!isLightSlide) {
+              const cur6 = cjkNGrams(script, 6);
+              if (cur6.size >= 30) {
+                for (let prevPos = pos - 2; prevPos >= Math.max(0, pos - 5); prevPos -= 1) {
+                  const older = visibleSlides[prevPos];
+                  if (prevPos === 0 || isLight(older)) continue;
+                  const olderScript = older?.cards?.verbatim.script?.trim() ?? '';
+                  if (!olderScript) continue;
+                  const old6 = cjkNGrams(olderScript, 6);
+                  if (old6.size < 30) continue;
+                  let shared6 = 0;
+                  for (const g of cur6) if (old6.has(g)) shared6 += 1;
+                  if (shared6 >= 8 && shared6 / Math.min(old6.size, cur6.size) >= 0.16) {
+                    reasons.push(`与前文 P${String(older.index).padStart(2, '0')} 存在隔页机制复述`);
+                    refSlideIndices.add(older.index);
+                    break;
+                  }
+                }
+              }
+            }
           }
           if (reasons.length > 0) flagged.push({ slide: s, reasons });
         }
         if (flagged.length > 0) {
+          const flaggedIndexSet = new Set(flagged.map((f) => f.slide.index));
+          const referenceSlides = visibleSlides.filter(
+            (s) => refSlideIndices.has(s.index) && !flaggedIndexSet.has(s.index) && Boolean(s.cards?.verbatim.script?.trim()),
+          );
           const prePolishVersions = new Map(flagged.map(({ slide }) => [slide.index, editVersionOf(slide.index)]));
           const isUnedited = (slide: DeckSlide) => {
             const snap = prePolishVersions.get(slide.index);
             return snap !== undefined && !slide.edited && editVersionOf(slide.index) === snap;
           };
           try {
-            const polished = await polishExternalDeckCards({ deck, flagged, model: activeCardModel(), signal });
+            const polished = await polishExternalDeckCards({ deck, flagged, referenceSlides, model: activeCardModel(), signal });
             if (polished.size > 0 && !this.isStopped() && !signal.aborted) {
               const applied: Array<[DeckSlide, SlideCards]> = [];
               for (const [slideNum, nextCards] of polished.entries()) {

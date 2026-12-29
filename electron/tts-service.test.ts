@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  clearGeminiVoicesCache,
   concatAudioSegments,
   concatWavBuffers,
+  detectGeminiTtsLanguage,
+  isGeminiCustomVoiceId,
+  isGeminiInteractionsTtsModel,
+  listTtsVoicesAsync,
   pcm16ToWav,
   prepareScriptForTts,
   splitTextForTts,
@@ -226,4 +231,300 @@ test('TTS stitching, safety guards, env key scoping, and in-flight deduplication
   ]);
   assert.equal(concurrentCalls, 1, 'concurrent identical TTS requests must share one in-flight call');
   assert.equal(r1.audioDataUrl, r2.audioDataUrl);
+});
+
+test('Gemini 3.8 TTS uses Interactions API with cmn-CN lock, baseline style, native WAV passthrough, and custom voice_... handling', async () => {
+  assert.equal(isGeminiInteractionsTtsModel('gemini-3.8-flash-tts'), true);
+  assert.equal(isGeminiInteractionsTtsModel('gemini-3.8-flash-lite-tts'), true);
+  assert.equal(isGeminiInteractionsTtsModel('gemini-2.5-flash-preview-tts'), false);
+  assert.equal(isGeminiInteractionsTtsModel('gemini-3.1-flash-tts-preview'), false);
+
+  assert.equal(detectGeminiTtsLanguage('PaperLab 之所以跑得稳，是因为它拆分了三个平面。'), 'cmn-CN');
+  assert.equal(detectGeminiTtsLanguage('Welcome to our Q4 architecture walkthrough.'), undefined);
+  assert.equal(
+    detectGeminiTtsLanguage('Welcome everyone to our annual engineering summit in 上海, where we will review Q4 metrics.'),
+    undefined,
+    'English talk with occasional Chinese place name must NOT lock cmn-CN',
+  );
+  assert.equal(detectGeminiTtsLanguage('Go to 上海'), undefined, '50/50 short mixed phrase stays auto-detect');
+  assert.equal(detectGeminiTtsLanguage('これは業務本体の紹介です。'), undefined);
+  assert.equal(detectGeminiTtsLanguage('안녕하세요 업무 본체입니다.'), undefined);
+  assert.equal(isGeminiCustomVoiceId('voice_abc123'), true);
+  assert.equal(isGeminiCustomVoiceId('voicekey_xyz'), true);
+  assert.equal(isGeminiCustomVoiceId('Orus'), false);
+
+  // 1. Prebuilt voice on gemini-3.8-flash-tts: sends Interactions payload, locks cmn-CN, keeps WAV intact without double-wrapping
+  const nativeWav = pcm16ToWav(Buffer.alloc(2400, 5), 24_000, 1);
+  let calls = 0;
+  const mock38Fetch = (async (input: string | URL, init?: RequestInit) => {
+    calls += 1;
+    assert.match(String(input), /\/v1beta\/interactions$/);
+    const headers = init?.headers as Record<string, string>;
+    assert.equal(headers['x-goog-api-key'], 'test-38-key');
+    assert.equal(headers['Api-Revision'], '2026-05-20');
+    const body = JSON.parse(String(init?.body || '{}'));
+    assert.equal(body.model, 'gemini-3.8-flash-tts');
+    assert.equal(body.store, false);
+    assert.deepEqual(body.response_format, { type: 'audio' });
+    assert.deepEqual(body.generation_config.speech_config, [{ voice: 'Orus', language: 'cmn-CN' }]);
+    assert.equal(body.input[0].type, 'user_input');
+    assert.equal(body.input[0].content[0].text, 'PaperLab 之所以跑得稳，是因为三个平面解耦。');
+    assert.equal(body.input[0].content[0].annotations[0].type, 'speech_metadata');
+    assert.equal(typeof body.input[0].content[0].annotations[0].style, 'string');
+    return new Response(
+      JSON.stringify({
+        steps: [
+          {
+            type: 'model_output',
+            content: [{ type: 'audio', mime_type: 'audio/wav', data: nativeWav.toString('base64') }],
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  const first = await synthesizeScriptSpeech(
+    {
+      text: 'PaperLab 之所以跑得稳，是因为三个平面解耦。',
+      provider: 'gemini',
+      model: 'gemini-3.8-flash-tts',
+      voice: 'Orus',
+      apiKey: 'test-38-key',
+    },
+    { fetchImpl: mock38Fetch },
+  );
+  assert.equal(first.cached, false);
+  assert.equal(first.mimeType, 'audio/wav');
+  const decoded = Buffer.from(first.audioDataUrl.replace('data:audio/wav;base64,', ''), 'base64');
+  assert.equal(decoded.length, nativeWav.length, 'must pass through native RIFF WAV directly without double-wrapping');
+  assert.equal(calls, 1);
+
+  const second = await synthesizeScriptSpeech(
+    {
+      text: 'PaperLab 之所以跑得稳，是因为三个平面解耦。',
+      provider: 'gemini',
+      model: 'gemini-3.8-flash-tts',
+      voice: 'Orus',
+      apiKey: 'test-38-key',
+    },
+    { fetchImpl: mock38Fetch },
+  );
+  assert.equal(second.cached, true);
+  assert.equal(calls, 1);
+
+  // 2. Custom Voice Design ID (voice_...) omits style annotation and retries cleanly if language tag gets 400
+  let customAttempt = 0;
+  const customFetch = (async (_input: string | URL, init?: RequestInit) => {
+    customAttempt += 1;
+    const body = JSON.parse(String(init?.body || '{}'));
+    assert.equal(body.input[0].content[0].annotations, undefined, 'custom voice_... must omit style annotation');
+    assert.equal(body.generation_config.speech_config[0].voice, 'voice_cn_host_01');
+    if (customAttempt === 1) {
+      assert.equal(body.generation_config.speech_config[0].language, 'cmn-CN');
+      return new Response(JSON.stringify({ error: { message: 'Unsupported language cmn-CN in speech_config' } }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    assert.equal(body.generation_config.speech_config[0].language, undefined, 'retry drops language after 400');
+    return new Response(
+      JSON.stringify({
+        steps: [
+          {
+            type: 'model_output',
+            content: [{ type: 'audio', mime_type: 'audio/l16', sample_rate: 24000, data: Buffer.alloc(1600, 2).toString('base64') }],
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  const customRes = await synthesizeScriptSpeech(
+    {
+      text: '测试自定义音色与语言降级重试。',
+      provider: 'gemini',
+      model: 'gemini-3.8-flash-lite-tts',
+      voice: 'voice_cn_host_01',
+      apiKey: 'test-38-key',
+    },
+    { fetchImpl: customFetch, skipCache: true },
+  );
+  assert.equal(customAttempt, 2);
+  assert.equal(customRes.mimeType, 'audio/wav');
+  const customBuf = Buffer.from(customRes.audioDataUrl.replace('data:audio/wav;base64,', ''), 'base64');
+  assert.equal(customBuf.toString('ascii', 0, 4), 'RIFF');
+
+  // 3. Legacy 2.5 model explicitly rejects incompatible voice_... custom voice IDs
+  await assert.rejects(
+    () =>
+      synthesizeScriptSpeech(
+        {
+          text: '旧模型不支持自定义音色。',
+          provider: 'gemini',
+          model: 'gemini-2.5-flash-preview-tts',
+          voice: 'voice_cn_host_01',
+          apiKey: 'test-25-key',
+        },
+        { fetchImpl: mock38Fetch, skipCache: true },
+      ),
+    /不支持自定义音色/,
+  );
+});
+
+test('listTtsVoicesAsync supports pagination, isolates partial-failure cache, and filters out custom/extended voices on legacy Gemini models', async () => {
+  clearGeminiVoicesCache();
+  let calls = 0;
+  const mockVoicesFetch = (async (input: string | URL) => {
+    calls += 1;
+    const url = String(input);
+    if (url.includes('type=prompted')) {
+      return new Response(
+        JSON.stringify({
+          voices: [
+            {
+              id: 'voice_my_presenter',
+              display_name: '我的汇报男声',
+              type: 'prompted',
+              language_code: 'cmn-CN',
+              gender: 'male',
+              persona: 'Calm Presenter',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (!url.includes('page_token=')) {
+      return new Response(
+        JSON.stringify({
+          voices: [
+            {
+              id: 'zh_male_anchor',
+              display_name: 'Chen',
+              type: 'prebuilt',
+              language_code: 'cmn-CN',
+              accent: 'Mandarin',
+              gender: 'male',
+              persona: 'Clear, Informative',
+            },
+            {
+              id: 'Orus',
+              display_name: 'Orus',
+              type: 'prebuilt',
+              language_code: 'cmn-CN',
+              gender: 'male',
+            },
+          ],
+          next_page_token: 'page-2-token',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    assert.match(url, /page_token=page-2-token/);
+    return new Response(
+      JSON.stringify({
+        voices: [
+          {
+            id: 'zh_female_page2',
+            display_name: 'Lin',
+            type: 'prebuilt',
+            language_code: 'cmn-CN',
+            gender: 'female',
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  // Legacy 2.5 model skips Voices API completely and returns only curated studio voices
+  const legacyList = await listTtsVoicesAsync('gemini', {
+    model: 'gemini-2.5-flash-preview-tts',
+    apiKey: 'voices-test-key',
+    fetchImpl: mockVoicesFetch,
+  });
+  assert.equal(calls, 0, 'legacy model must not fetch Gemini 3.8 custom/extended voices');
+  assert.ok(!legacyList.some((v) => v.id.startsWith('voice_')));
+
+  // Gemini 3.8 model fetches both categories + follows next_page_token
+  const merged = await listTtsVoicesAsync('gemini', {
+    model: 'gemini-3.8-flash-tts',
+    apiKey: 'voices-test-key',
+    fetchImpl: mockVoicesFetch,
+  });
+  assert.equal(calls, 3, '1 custom page + 2 paginated zh pages');
+  assert.equal(merged[0].id, 'voice_my_presenter');
+  assert.match(merged[0].label, /自定义男声/);
+  assert.equal(merged[1].id, 'zh_male_anchor');
+  assert.match(merged[1].label, /原生中文男声/);
+  assert.ok(merged.some((v) => v.id === 'zh_female_page2'), 'page 2 voices must be included');
+  assert.equal(merged.filter((v) => v.id === 'Orus').length, 1, 'duplicate voice IDs must be deduplicated');
+  assert.ok(merged.some((v) => v.id === 'Kore'), 'curated studio voices remain available');
+
+  // Cached hit avoids refetching
+  const cached = await listTtsVoicesAsync('gemini', {
+    model: 'gemini-3.8-flash-tts',
+    apiKey: 'voices-test-key',
+    fetchImpl: mockVoicesFetch,
+  });
+  assert.equal(calls, 3);
+  assert.equal(cached.length, merged.length);
+
+  // Partial failure isolation: custom fails 500 while zh succeeds -> zh is cached, custom is NOT cached and recovers on next call
+  clearGeminiVoicesCache();
+  let customCalls = 0;
+  let zhCalls = 0;
+  const flakyFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('type=prompted')) {
+      customCalls += 1;
+      if (customCalls === 1) return new Response('transient 500', { status: 500 });
+      return new Response(
+        JSON.stringify({
+          voices: [{ id: 'voice_recovered', display_name: '恢复音色', type: 'prompted', gender: 'male' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    zhCalls += 1;
+    return new Response(
+      JSON.stringify({
+        voices: [{ id: 'zh_stable', display_name: 'StableZh', type: 'prebuilt', language_code: 'cmn-CN' }],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  const partial = await listTtsVoicesAsync('gemini', {
+    model: 'gemini-3.8-flash-tts',
+    apiKey: 'voices-partial-key',
+    fetchImpl: flakyFetch,
+  });
+  assert.ok(partial.some((v) => v.id === 'zh_stable'));
+  assert.ok(!partial.some((v) => v.id === 'voice_recovered'));
+  assert.equal(customCalls, 1);
+  assert.equal(zhCalls, 1);
+
+  const recovered = await listTtsVoicesAsync('gemini', {
+    model: 'gemini-3.8-flash-tts',
+    apiKey: 'voices-partial-key',
+    fetchImpl: flakyFetch,
+  });
+  assert.equal(customCalls, 2, 'failed custom category must retry immediately instead of reading stale partial cache');
+  assert.equal(zhCalls, 1, 'healthy zh category stays served from cache');
+  assert.ok(recovered.some((v) => v.id === 'voice_recovered'));
+  assert.ok(recovered.some((v) => v.id === 'zh_stable'));
+
+  // Full network error falls back silently to curated defaults
+  clearGeminiVoicesCache();
+  const failFetch = (async () => new Response('boom', { status: 500 })) as typeof fetch;
+  const fallback = await listTtsVoicesAsync('gemini', {
+    model: 'gemini-3.8-flash-tts',
+    apiKey: 'voices-fail-key',
+    fetchImpl: failFetch,
+  });
+  assert.ok(fallback.some((v) => v.id === 'Kore'));
+  assert.ok(fallback.some((v) => v.id === 'Orus'));
 });

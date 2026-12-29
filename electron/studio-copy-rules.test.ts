@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { WHOLE_DECK_CARDS_SCHEMA } from './card-generator';
-import { SCRIPT_STYLE, TONE_PROMPTS } from './script-style';
+import { buildExternalPolishPrompt, WHOLE_DECK_CARDS_SCHEMA } from './card-generator';
+import { resolveEffectiveSpokenAliases, SCRIPT_STYLE, speakerStylePrompt, TONE_PROMPTS } from './script-style';
 import { DECK_SCRIPTS_SCHEMA, detectScriptQualityIssues } from './studio-ai';
 import { buildAgentSystemPrompt } from './studio-agent';
 import {
@@ -809,4 +809,198 @@ test('countTitleDisplayChars and auditOutlineCopy enforce playbook titleMaxChars
     copyPolicy: { requireConclusion: false, allowActionStepList: false, allowBreadcrumbArrows: false, titleMaxChars: 16 },
   });
   assert.equal(bpRes.issues.filter((i) => i.ruleId === 'title_too_long').length, 1);
+});
+
+test('spoken speakability audit catches unanchored semicolons, breathless clauses, 『』, ×, timestamp dumps, and meta backrefs while honoring anchored 第一/第二/第三', () => {
+  // Real AI sample with unanchored semicolon run-on
+  const aiUnanchored =
+    '画面里这三处就是典型卡点。AI 看到 emp_id 或 batch_no，只能临时猜含义；不同 Agent 各自解释“客户”和“订单”，口径很快就会漂移，答案对不上；就算答对了现状，它也不知道下一步该怎么走。';
+  const aiRes = auditScriptText(aiUnanchored, 2);
+  assert.ok(aiRes.issues.some((i) => i.ruleId === 'semicolon_runon'), 'should catch unanchored semicolon run-on');
+
+  // Real user-edited sample using anchored 第一/第二/第三 with semicolons -> 0 issues!
+  const userAnchored =
+    '现阶段，很多企业已经有很完善的数字化基建，但是却发现 AI 还是很难直接上岗。真正的原因是企业底层并不缺数据，缺的是一套体系把企业的业务语言统一起来。\n\n' +
+    '画面里这三处就是 AI 直接读企业数据库存在的典型卡点。第一，AI 看到 emp_id 或 batch_no 这类表信息，只能临时猜含义；第二，不同 Agent 各自解释“客户”和“订单”，口径很快就会漂移，答案对不上，产生幻觉；第三，就算答对了现状，它也不知道下一步该怎么走。\n\n' +
+    '数据库表都可以做成工具开放给 AI 读取，但是 **AI 只会回答，没法按照企业的业务规矩去干活**。';
+  const userRes = auditScriptText(userAnchored, 2);
+  assert.equal(userRes.totalIssues, 0, `user anchored script should pass cleanly, got: ${JSON.stringify(userRes.issues)}`);
+
+  // Breathless >34-unit clause, 『』 overuse, raw × symbol, meta backref, and 5+ timestamp dump
+  const rough = [
+    '这一点前面已经交代过，这里就不展开说了。',
+    '我们把原有系统里分散在各个业务部门并且长期没有统一口径的历史数据全部一次性梳理清楚再接入模型。',
+    '核心是『对象』和『动作』，覆盖 23 × 9 职级。',
+    '14 点整发布，14 点 07 分异常，14 点 12 分上升，14 点 15 分告警，14 点 28 分耗尽，14 点 50 分恢复。',
+  ].join('\n');
+  const roughRes = auditScriptText(rough, 4);
+  const roughIds = new Set(roughRes.issues.map((i) => i.ruleId));
+  assert.equal(roughRes.needsFix, true);
+  assert.ok(roughIds.has('meta_backref'));
+  assert.ok(roughIds.has('breathless_clause'));
+  assert.ok(roughIds.has('corner_bracket_overuse'));
+  assert.ok(roughIds.has('raw_math_symbol'));
+  assert.ok(roughIds.has('timestamp_dump'));
+
+  // Deck-level frequent "前面讲过/提过" callbacks flagged from 3rd slide onward
+  const deckBackrefs = auditDeckSpokenPatterns([
+    { slideNumber: 3, script: '前面搭好了业务地图，接下来看怎么执行。' },
+    { slideNumber: 4, script: '前面讲过的三道门槛全过完才执行。' },
+    { slideNumber: 5, script: '前面提过权限控制，这里再补两条细则。' },
+  ]);
+  assert.equal(deckBackrefs.get(3), undefined);
+  assert.equal(deckBackrefs.get(4), undefined);
+  assert.ok((deckBackrefs.get(5) ?? []).some((i) => i.ruleId === 'prev_mention_overuse'));
+
+  // Phantom transition answer ("答案是完全不需要推倒重来。" when previous slide script did NOT ask a question)
+  const phantomSeam = auditDeckSpokenPatterns([
+    { slideNumber: 4, script: '大模型天生懂通用语言，语义层则是让大模型读懂我们自己的业务。' },
+    { slideNumber: 5, script: '答案是完全不需要推倒重来。新平台在现有系统之上叠加语义层。' },
+  ]);
+  const p5SeamHits = phantomSeam.get(5) ?? [];
+  assert.ok(
+    p5SeamHits.some((i) => i.level === 'A' && i.ruleId === 'dangling_answer_opener'),
+    `should flag dangling answer opener when prev slide did not ask a question, got: ${JSON.stringify(p5SeamHits)}`,
+  );
+
+  // Real Q->A handoff where previous slide script DOES end with a question should NOT be flagged
+  const realQaSeam = auditDeckSpokenPatterns([
+    { slideNumber: 4, script: '语义层这么关键，那企业落地是不是要把老系统推倒重来？' },
+    { slideNumber: 5, script: '答案是完全不需要推倒重来。新平台在现有系统之上叠加语义层。' },
+  ]);
+  assert.equal(
+    (realQaSeam.get(5) ?? []).some((i) => i.ruleId === 'dangling_answer_opener'),
+    false,
+    'real Q->A seam should pass cleanly',
+  );
+});
+
+test('speakerStylePrompt includes default 大家好 greeting and spokenAliases', () => {
+  const prompt = speakerStylePrompt('natural', '', {
+    spokenAliases: [
+      { term: 'emp_id', spoken: 'emp_id 这类表信息' },
+      { term: '多源目录检索引擎', spoken: '目录引擎' },
+    ],
+  });
+  assert.match(prompt, /默认自然使用「大家好」/);
+  assert.match(prompt, /「emp_id」→「emp_id 这类表信息」/);
+  assert.match(prompt, /「多源目录检索引擎」→「目录引擎」/);
+
+  // Custom style alias override & explicit clear ([]): styleConfig.spokenAliases must take precedence cleanly
+  const customStyle = {
+    id: 'custom-sales',
+    name: '方案汇报',
+    description: '偏务实的汇报口吻',
+    instruction: '简洁务实',
+    spokenAliases: [{ term: 'CRM', spoken: '旧称客户库' }],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const baseWithCustom = {
+    activeCustomStyleId: 'custom-sales',
+    customStyles: [customStyle],
+  };
+  assert.deepEqual(resolveEffectiveSpokenAliases(baseWithCustom), [{ term: 'CRM', spoken: '旧称客户库' }]);
+
+  const overridden = { ...baseWithCustom, spokenAliases: [{ term: 'CRM', spoken: '新称客户系统' }] };
+  assert.deepEqual(resolveEffectiveSpokenAliases(overridden), [{ term: 'CRM', spoken: '新称客户系统' }]);
+  const overriddenPrompt = speakerStylePrompt('natural', '', overridden);
+  assert.match(overriddenPrompt, /「CRM」→「新称客户系统」/);
+  assert.doesNotMatch(overriddenPrompt, /旧称客户库/);
+
+  const cleared = { ...baseWithCustom, spokenAliases: [] };
+  assert.deepEqual(resolveEffectiveSpokenAliases(cleared), []);
+  const clearedPrompt = speakerStylePrompt('natural', '', cleared);
+  assert.doesNotMatch(clearedPrompt, /旧称客户库/);
+});
+
+test('dangling_answer_opener respects real slide adjacency across partial subsets, non-contiguous selections, and 2-slide audits', () => {
+  // 1. Partial subset starting at P3 with explicit prevScript ending in '?' -> no false positive
+  const partialWithRealQuestion = auditSlideCopy(
+    [
+      {
+        slideNumber: 3,
+        prevScript: '大家最关心的是，落地要不要推倒重来？',
+        script: '答案是完全不需要推倒重来。我们在现有系统上叠加语义层。',
+      },
+      { slideNumber: 4, script: '接下来看看具体四步怎么落地。' },
+    ],
+    { target: 'script' },
+  );
+  assert.equal(
+    partialWithRealQuestion.issues.some((i) => i.ruleId === 'dangling_answer_opener'),
+    false,
+    'partial audit starting at P3 must honor P2 question context',
+  );
+
+  // 2. Partial subset starting at P3 WITHOUT prevScript -> does not false-positive when P2 is unknown
+  const partialWithoutPrev = auditDeckSpokenPatterns([
+    { slideNumber: 3, script: '答案是完全不需要推倒重来。我们在现有系统上叠加语义层。' },
+    { slideNumber: 4, script: '接下来看看具体四步怎么落地。' },
+  ]);
+  assert.equal(
+    (partialWithoutPrev.get(3) ?? []).some((i) => i.ruleId === 'dangling_answer_opener'),
+    false,
+    'unknown P2 context must not false-positive on P3',
+  );
+
+  // 3. Non-contiguous [P2, P5] without prevScript -> P5 must NOT inherit P2 tail
+  const nonContiguous = auditDeckSpokenPatterns([
+    { slideNumber: 2, script: '前面介绍了背景和目标。' },
+    { slideNumber: 5, script: '答案是完全不需要推倒重来。' },
+  ]);
+  assert.equal(
+    (nonContiguous.get(5) ?? []).some((i) => i.ruleId === 'dangling_answer_opener'),
+    false,
+    'non-contiguous P5 must not treat P2 as its immediate predecessor',
+  );
+
+  // 4. 2-slide deck via auditSlideCopy -> catches dangling answer opener on P2
+  const twoSlideAudit = auditSlideCopy(
+    [
+      { slideNumber: 1, script: '大家好，今天介绍这套目录平台的整体架构。' },
+      { slideNumber: 2, script: '答案是完全不需要推倒重来。我们在现有库上叠加语义层。' },
+    ],
+    { target: 'script' },
+  );
+  assert.ok(
+    twoSlideAudit.issues.some((i) => i.slideNumber === 2 && i.ruleId === 'dangling_answer_opener'),
+    '2-slide audit must detect dangling_answer_opener on P2',
+  );
+});
+
+test('buildExternalPolishPrompt includes read-only referenceSlides for cross-slide deduplication without duplicating flagged slides', () => {
+  const makeCard = (script: string): SlideCards => ({
+    guidance: { headline: '标题', flow: ['要点'], keyFacts: [], transition: '过渡' },
+    verbatim: { script, forChars: script.length },
+  });
+  const p3 = {
+    index: 3,
+    title: '三层解耦架构',
+    text: '',
+    notes: '',
+    hidden: false,
+    status: 'done' as const,
+    cards: makeCard('第三页已经讲清楚数据面、规则面和执行面的分工。'),
+  };
+  const p6 = {
+    index: 6,
+    title: '落地价值',
+    text: '',
+    notes: '',
+    hidden: false,
+    status: 'done' as const,
+    cards: makeCard('第六页又重复讲了一遍数据面、规则面和执行面的分工。'),
+  };
+
+  const prompt = buildExternalPolishPrompt({
+    deckName: '目录平台方案',
+    stylePrompt: '风格要求',
+    flagged: [{ slide: p6, reasons: ['与前文 P03 存在隔页机制复述'] }],
+    referenceSlides: [p3, p6],
+  });
+  assert.match(prompt, /关联前文参考（仅作去重与衔接对照，只读，绝不要在 edits 中输出这些页）/);
+  assert.match(prompt, /### P03（只读参考，勿修改）· 三层解耦架构/);
+  assert.match(prompt, /第三页已经讲清楚数据面、规则面和执行面的分工。/);
+  assert.doesNotMatch(prompt, /### P06（只读参考，勿修改）/);
 });

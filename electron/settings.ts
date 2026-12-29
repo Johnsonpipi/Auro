@@ -8,6 +8,7 @@ import {
 } from './cli-runtime';
 import { isLocalEndpoint } from './llm-json';
 import { SPEECH_RATES } from './pace';
+import { DEFAULT_BANNED_WORDS, LEGACY_DEFAULT_BANNED_WORDS } from './script-style';
 import {
   createDefaultShortcutStatus,
   findShortcutConflict,
@@ -50,6 +51,7 @@ import {
   ShortcutStatusMap,
   SpeakingTone,
   SpeakingTrait,
+  SpokenTermAlias,
   StudioAgentEngine,
   StudioAgentSettings,
   StudioAgentSettingsView,
@@ -129,7 +131,7 @@ export const IMAGE_GEN_DEFAULTS: ImageGenSettings = {
 
 export const TTS_DEFAULTS: TtsSettings = {
   provider: 'gemini',
-  geminiModel: 'gemini-2.5-flash-preview-tts',
+  geminiModel: 'gemini-3.8-flash-tts',
   geminiVoice: 'Kore',
   qwenBaseUrl: 'https://dashscope.aliyuncs.com',
   qwenModel: 'qwen3-tts-flash',
@@ -241,6 +243,11 @@ function sanitizeTraits(raw: unknown): SpeakingTrait[] | undefined {
   return out;
 }
 
+function isExactLegacyDefaultBannedWords(words: string[]): boolean {
+  if (words.length !== LEGACY_DEFAULT_BANNED_WORDS.length) return false;
+  return words.every((w, i) => w === LEGACY_DEFAULT_BANNED_WORDS[i]);
+}
+
 function sanitizeBannedWords(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: string[] = [];
@@ -248,6 +255,28 @@ function sanitizeBannedWords(raw: unknown): string[] | undefined {
     if (typeof item !== 'string') continue;
     const clean = item.trim().slice(0, 24);
     if (clean && !out.includes(clean)) out.push(clean);
+    if (out.length >= 40) break;
+  }
+  if (isExactLegacyDefaultBannedWords(out)) {
+    return [...DEFAULT_BANNED_WORDS];
+  }
+  return out;
+}
+
+function sanitizeSpokenAliases(raw: unknown): SpokenTermAlias[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: SpokenTermAlias[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<SpokenTermAlias>;
+    const term = typeof rec.term === 'string' ? rec.term.trim().slice(0, 48) : '';
+    const spoken = typeof rec.spoken === 'string' ? rec.spoken.trim().slice(0, 80) : '';
+    if (!term || !spoken) continue;
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ term, spoken });
     if (out.length >= 40) break;
   }
   return out;
@@ -267,6 +296,7 @@ function sanitizeCustomStyles(raw: unknown): CustomSpeakingStyle[] {
     seen.add(id);
     const traits = sanitizeTraits(rec.traits);
     const bannedWords = sanitizeBannedWords(rec.bannedWords);
+    const spokenAliases = sanitizeSpokenAliases(rec.spokenAliases);
     out.push({
       id,
       name,
@@ -280,6 +310,7 @@ function sanitizeCustomStyles(raw: unknown): CustomSpeakingStyle[] {
         : {}),
       ...(traits ? { traits } : {}),
       ...(bannedWords ? { bannedWords } : {}),
+      ...(spokenAliases && spokenAliases.length > 0 ? { spokenAliases } : {}),
     });
     if (out.length >= 20) break;
   }
@@ -296,6 +327,7 @@ export function scriptStyleSettings(src: StoredSettings = stored): ScriptStyleSe
       : '';
   const traits = sanitizeTraits(raw.traits);
   const bannedWords = sanitizeBannedWords(raw.bannedWords);
+  const spokenAliases = sanitizeSpokenAliases(raw.spokenAliases);
   return {
     ...(activeCustomStyleId ? { activeCustomStyleId } : {}),
     ...(typeof raw.audienceGreeting === 'string' && raw.audienceGreeting.trim()
@@ -303,6 +335,7 @@ export function scriptStyleSettings(src: StoredSettings = stored): ScriptStyleSe
       : {}),
     ...(traits !== undefined ? { traits } : {}),
     ...(bannedWords !== undefined ? { bannedWords } : {}),
+    ...(spokenAliases !== undefined ? { spokenAliases } : {}),
     ...(typeof raw.referenceSample === 'string' && raw.referenceSample.trim()
       ? { referenceSample: raw.referenceSample.trim().slice(0, 3000) }
       : {}),
@@ -2134,6 +2167,10 @@ async function applySettingsUpdate(patch: SettingsPatch) {
       patch.scriptStyle.traits !== undefined ? sanitizeTraits(patch.scriptStyle.traits) : prev.traits;
     const bannedWords =
       patch.scriptStyle.bannedWords !== undefined ? sanitizeBannedWords(patch.scriptStyle.bannedWords) : prev.bannedWords;
+    const spokenAliases =
+      patch.scriptStyle.spokenAliases !== undefined
+        ? sanitizeSpokenAliases(patch.scriptStyle.spokenAliases)
+        : prev.spokenAliases;
     const audienceGreeting =
       typeof merged.audienceGreeting === 'string' ? merged.audienceGreeting.trim().slice(0, 40) : '';
     const referenceSample =
@@ -2143,6 +2180,7 @@ async function applySettingsUpdate(patch: SettingsPatch) {
       ...(audienceGreeting ? { audienceGreeting } : {}),
       ...(traits !== undefined ? { traits } : {}),
       ...(bannedWords !== undefined ? { bannedWords } : {}),
+      ...(spokenAliases !== undefined ? { spokenAliases } : {}),
       ...(referenceSample ? { referenceSample } : {}),
       ...(customStyles.length > 0 ? { customStyles } : {}),
     };

@@ -58,7 +58,7 @@ import {
 import { loadStudioProject, studioDeckHtmlPath } from './studio-store';
 import { Follower, type FollowTarget } from './follower';
 import { encodeWav, transcribe } from './transcriber';
-import { listTtsVoices, synthesizeScriptSpeech, testTtsChannel } from './tts-service';
+import { listTtsVoicesAsync, synthesizeScriptSpeech, testTtsChannel } from './tts-service';
 import { clearStorageCategory, getStorageOverview, openAppDataDirectory, type DataManagerOptions } from './data-manager';
 import {
   clampMiniHeight,
@@ -2398,7 +2398,12 @@ function registerIpc() {
       },
     ) => testTtsChannel(opts),
   );
-  handleIpc('prep', 'tts:list-voices', (_event, provider?: import('./types').TtsProvider) => listTtsVoices(provider));
+  handleIpc(
+    'prep',
+    'tts:list-voices',
+    (_event, provider?: import('./types').TtsProvider, model?: string) =>
+      listTtsVoicesAsync(provider, model ? { model } : undefined),
+  );
   handleIpc('prep', 'tts:synthesize', (_event, req: import('./types').TtsSynthesizeRequest) =>
     synthesizeScriptSpeech(req),
   );

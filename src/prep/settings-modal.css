@@ -2434,6 +2434,49 @@
   background: var(--sm-track-bg);
 }
 
+.style-alias-chip__term {
+  font-weight: 500;
+  color: var(--sm-ink);
+}
+
+.style-alias-chip__arrow,
+.style-alias-foot__arrow {
+  color: var(--sm-muted);
+  font-size: 11px;
+  flex: none;
+  user-select: none;
+}
+
+.style-alias-foot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.style-alias-input {
+  flex: 1 1 130px;
+  min-width: 110px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--sm-control-border);
+  border-radius: 7px;
+  background: var(--sm-control-bg);
+  color: var(--sm-ink);
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.style-alias-input--wide {
+  flex: 1.6 1 180px;
+}
+
+.style-alias-input:focus {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 16%, transparent);
+}
+
 .style-banned-tags {
   display: flex;
   flex-wrap: wrap;

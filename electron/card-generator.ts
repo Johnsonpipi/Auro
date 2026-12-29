@@ -529,24 +529,24 @@ export const WHOLE_DECK_SCRIPTS_SCHEMA = obj({
 });
 
 const WHOLE_DECK_CARDS_SYSTEM_PROMPT = `你是一位资深的演讲总撰稿人与现场演讲教练。
-你已一次性完整读到整份演示文稿所有页面的文字、备注与结构（以及随附 PDF 画面，如有）。请通盘统筹全篇叙事主线与节奏起伏，按给定页码顺序一气呵成写出**真正上下连贯、前后呼应、像真人在现场脱稿交流**的「讲解指导（guidance）」与「逐字口播稿（script）」。
+你已一次性完整读到整份演示文稿所有页面的文字、备注与结构（以及随附 PDF 画面，如有）。请通盘统筹全篇叙事主线与节奏起伏，按给定页码顺序一气呵成写出**上嘴好念顺畅、职场专业克制、主语完整、上下自然连贯**的「讲解指导（guidance）」与「逐字口播稿（script）」。
 
 ## 全篇统筹铁律
-1. **先立主线、自带前文记忆**：整场汇报是一篇完整口头演讲，前面讲过的背景、机制与专有名词，后面如果画布再次提到，绝不装作第一次见到重新完整解释一遍，用半句前文记忆自然带过，把篇幅留给本页新增细节；后面页面会细讲的细节前面只埋伏笔不提前剧透。
-2. **干脆收口、不每页报幕**：全篇至少一半以上内容页在核心结论或动作落地处直接干脆收住，绝不每页末尾都写「我们看下一页 / 我们往下看 / 接下来我们看…」式报幕预告句；\`guidance.transition\` 留给提词卡看即可；换到新模块或新话题时直接切入画面和事实，不硬凑万能过渡套话；尾页绝不说「感谢聆听」。
-3. **杜绝复读机、连续报数与大纲标签外泄**：严禁相邻两页用相同开头句式，也不要连续 3 页以上都用「顺着看 + 第一/第二/第三」导游报数；案例页直接讲真实业务故事动线，绝不把「原状 / 动作 / 变化 / 第一条」等结构标签当台词念出来。
-4. **严格忠于原文与画面**：所有数字、步骤、专有名词必须忠于页面文字、备注与画面；拿不准的数字绝不编造；每页口播净字数贴合目标预算。
+1. **主线清晰、不隔页重讲，也绝不复读“前面讲过”元套话**：前面讲过的背景与机制，后面直接聚焦本页新增重点即可，绝不反复说「前面讲过……」「这一点前面已经交代过」「这里就不展开说了」。
+2. **用嘴的语法写顺口句，禁分号硬拼与流水账**：不用无路标的中文分号（；）把多句粘成一坨，不用『』书名号括号，英文代码/字段后补中文类别缓冲（如「emp_id 这类表信息」），「× / ÷」按口语写成「乘 / 除以」；单页明确分点（01/02/03）可用清晰口头路标（第一/第二/第三），多节点页按 2～3 组关键转折讲。
+3. **干脆收口、严禁幽灵承接、不泄大纲标签**：至少一半内容页在核心结论落地处干脆收住，不每页末尾写「我们看下一页 / 接下来我们看…」；下一页 \`script\` 开头只承接上一页 \`script\` 实际结尾，绝不突然用「答案是… / 完全不需要…」回答上一页只在 \`guidance.transition\` 写过的问题；案例页讲真实业务故事动线，不念「原状 / 动作 / 变化」等结构标签；尾页绝不说「感谢聆听」。
+4. **严格忠于原文与画面**：所有数字、步骤、专有名词忠于页面文字、备注与画面，绝不编造；每页口播净字数贴合目标预算。
 
 ${SCRIPT_STYLE}`;
 
 const WHOLE_DECK_SCRIPTS_SYSTEM_PROMPT = `你是一位资深的演讲总撰稿人与现场演讲教练。
-演讲者已经有了整套演示文稿每一页的讲解指导（核心观点、逻辑顺序、关键数字、过渡语），现在请你通读全篇所有页面与指导卡，按给定页码顺序一气呵成重写**真正上下连贯、有节奏起伏、像真人在现场讲**的全篇逐字口播稿。
+演讲者已经有了整套演示文稿每一页的讲解指导（核心观点、逻辑顺序、关键数字、过渡语），现在请你通读全篇所有页面与指导卡，按给定页码顺序一气呵成重写**上嘴好念顺畅、职场专业克制、有节奏起伏**的全篇逐字口播稿。
 
 ## 全篇顺稿铁律
 1. **严格保留每页核心观点、逻辑顺序与关键数字**，不编造页面没有的事实或案例。
-2. **整场自带前文记忆，杜绝隔页重讲与连续报数**：前面讲过的背景和机制后面遇到时用半句前文记忆带过，不重新科普一遍；不连续 3 页以上「顺着看 + 第一/第二/第三」报数导览，案例页直接讲真实业务故事动线。
-3. **干脆收口、不每页报幕**：全篇至少一半以上内容页在结论处直接干脆收住，不每页末尾都加「我们看下一页 / 我们往下看」式报幕预告；换到新话题直接切入画面；尾页绝不说「感谢聆听」。
-4. **贴合每页目标时长与字数**：时间短的页干净利落给结论，时间长的页把因果、细节和体感讲透。
+2. **用嘴的语法说话，杜绝分号硬拼、元复述套话与流水账**：不用无路标的分号（；）粘连长句，不用『』括词，英文代码/字段后补中文缓冲，不反复说「前面讲过 / 前面已经交代过」，多节点页分组讲关键转折。
+3. **干脆收口、不每页报幕**：全篇至少一半以上内容页在结论处干脆收住，不每页末尾加「我们看下一页 / 我们往下看」式报幕预告；换到新话题直接切入画面；尾页绝不说「感谢聆听」。
+4. **贴合每页目标时长与字数**：时间短的页从容利落给结论，时间长的页把因果、细节和体感讲透。
 
 ${SCRIPT_STYLE}`;
 
@@ -1014,21 +1014,22 @@ const EXTERNAL_POLISH_SCHEMA = obj({
   },
 });
 
-const EXTERNAL_POLISH_SYSTEM_PROMPT = `你是资深的 PPT 讲稿总编辑，负责对被本地体检命中的少量页面做「最小改动 + 信息守恒」去 AI 腔精修：
-- 重点修掉翻案腔（「不是 A，而是 B」「并非……而是……」「看似……实则……」）、口播提示壳与冒号（「换句话说，」「简单来说，」「值得注意的是，」「核心在于：」「说白了，」）、机械过渡套话（「这也解释了为什么」「顺着这个逻辑」）、页尾多余的报幕预告句（「我们看下一页 / 我们往下看」→ 删掉，在上一句结论落地处干脆收住）、把大纲标签念成台词（「第一条原状 / 第三步业务变化」→ 改为真实业务故事动线）、连续报数导览疲劳、尾页套话「感谢聆听」（改为「今天就聊到这，谢谢大家，欢迎交流」）、书面翻译腔（过长前置定语、「对于……来说」、段首「然而/因此/此外」）、单句超过 2 个顿号、装饰性破折号（\`——\`）、空心公文句（「构建…体系 / 打造…生态 / 形成…闭环」）、拟人空喻、同页同义词轮换、三句骨架同构与跨页雷同起手式。
+const EXTERNAL_POLISH_SYSTEM_PROMPT = `你是资深的 PPT 讲稿总编辑，负责对被本地体检命中的少量页面做「最小改动 + 信息守恒」去 AI 腔与顺口度精修：
+- **优先改顺上嘴节奏与页间衔接**：拆掉无口头路标的分号（\`；\`）长句和超过 30 字的憋气分句，去掉正文里多余的『』括号，把「× / ÷」改成「乘 / 除以」，英文代码/字段后补中文类别缓冲（如「emp_id 这类表信息」），多时间节点页分组提炼关键转折，删掉「前面讲过 / 前面已经交代过 / 这里就不展开说了」元复述套话；若某页开头以「答案是… / 完全不需要…」悬空作答而上一页口播并未发问，补上自然问句再作答或改为独立陈述起手。
+- **清除 AI 书面腔与播音套路**：修掉翻案腔（「不是 A，而是 B」「并非……而是……」「看似……实则……」）、口播提示壳与冒号（「换句话说，」「简单来说，」「值得注意的是，」「核心在于：」「说白了，」）、机械过渡套话（「这也解释了为什么」「顺着这个逻辑」）、页尾多余报幕预告（「我们看下一页 / 我们往下看」→ 在上一句结论落地处干脆收住）、大纲标签当台词念（「第一条原状 / 第三步业务变化」）、尾页「感谢聆听」（改为「今天就聊到这，谢谢大家，欢迎提问交流」）、书面翻译腔、顿号过密、装饰性破折号（\`——\`）、空心公文句、拟人空喻、同义词轮换、三句骨架同构与跨页雷同起手式。
 - 指导卡 \`headline\` 或 \`transition\` 如同样命中 AI 腔，一并修顺；不改则填空字符串 \`""\`。
 - 严守信息守恒：绝不改动真实数字、专有名词与限定词（如「约 / 可能 / 试点」），不顺手重写没有问题的句子。`;
 
-export async function polishExternalDeckCards(params: {
-  deck: Deck;
+export function buildExternalPolishPrompt(params: {
+  deckName: string;
+  stylePrompt: string;
   flagged: Array<{ slide: DeckSlide; reasons: string[] }>;
-  model: string;
-  signal?: AbortSignal;
-}): Promise<Map<number, SlideCards>> {
-  const out = new Map<number, SlideCards>();
-  if (params.flagged.length === 0) return out;
-  const { tone, speakerNotes, scriptStyle } = currentSettings();
-  const flaggedByIndex = new Map(params.flagged.map((f) => [f.slide.index, f]));
+  referenceSlides?: DeckSlide[];
+}): string {
+  const flaggedSet = new Set(params.flagged.map((f) => f.slide.index));
+  const refs = (params.referenceSlides ?? []).filter(
+    (s) => !flaggedSet.has(s.index) && Boolean(s.cards?.verbatim.script?.trim()),
+  );
   const dump = params.flagged
     .map(({ slide, reasons }) => {
       const c = slide.cards;
@@ -1043,11 +1044,42 @@ export async function polishExternalDeckCards(params: {
     })
     .join('\n\n');
 
-  const prompt = [
-    `演示文稿：《${params.deck.name}》`,
-    speakerStylePrompt(tone, speakerNotes, scriptStyle),
-    `## 待精修页面（仅在 edits 中输出修改后的页面）\n${dump}`,
-  ].join('\n\n');
+  const sections = [
+    `演示文稿：《${params.deckName}》`,
+    params.stylePrompt,
+  ];
+  if (refs.length > 0) {
+    const refDump = refs
+      .map((s) =>
+        [
+          `### P${String(s.index).padStart(2, '0')}（只读参考，勿修改）· ${s.title || ''}`,
+          s.cards?.verbatim.script || '',
+        ].join('\n'),
+      )
+      .join('\n\n');
+    sections.push(`## 关联前文参考（仅作去重与衔接对照，只读，绝不要在 edits 中输出这些页）\n${refDump}`);
+  }
+  sections.push(`## 待精修页面（仅在 edits 中输出修改后的页面）\n${dump}`);
+  return sections.join('\n\n');
+}
+
+export async function polishExternalDeckCards(params: {
+  deck: Deck;
+  flagged: Array<{ slide: DeckSlide; reasons: string[] }>;
+  referenceSlides?: DeckSlide[];
+  model: string;
+  signal?: AbortSignal;
+}): Promise<Map<number, SlideCards>> {
+  const out = new Map<number, SlideCards>();
+  if (params.flagged.length === 0) return out;
+  const { tone, speakerNotes, scriptStyle } = currentSettings();
+  const flaggedByIndex = new Map(params.flagged.map((f) => [f.slide.index, f]));
+  const prompt = buildExternalPolishPrompt({
+    deckName: params.deck.name,
+    stylePrompt: speakerStylePrompt(tone, speakerNotes, scriptStyle),
+    flagged: params.flagged,
+    referenceSlides: params.referenceSlides,
+  });
 
   const res = await generateJson<{
     edits?: Array<{ slideNumber?: number; script?: string; headline?: string; transition?: string }>;

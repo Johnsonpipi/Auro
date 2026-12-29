@@ -82,6 +82,14 @@ export type OutlineCopyRuleId =
   | 'cliche_closing'
   | 'trailer_overuse'
   | 'list_tour_overuse'
+  | 'meta_backref'
+  | 'semicolon_runon'
+  | 'breathless_clause'
+  | 'corner_bracket_overuse'
+  | 'raw_math_symbol'
+  | 'timestamp_dump'
+  | 'prev_mention_overuse'
+  | 'dangling_answer_opener'
   | 'banned_word';
 
 export interface OutlineCopyIssue {
@@ -705,7 +713,31 @@ const SPOKEN_EXTRA_RULES: RegexRuleDef[] = [
     pattern: /(?:感谢|谢谢)(?:各位|大家|诸位|领导|专家)?聆听/g,
     suggestion: '「聆听」是听众对长辈/专家的谦敬词，汇报人自用不合语体，改为「今天就聊到这，谢谢大家，欢迎提问交流」',
   },
+  {
+    level: 'A',
+    ruleId: 'meta_backref',
+    ruleName: '前文元复述套话',
+    pattern:
+      /(?:这一点前面已经交代过|前面已经交代过|这里就不(?:再)?(?:重复)?展开(?:说了)?|这里不再赘述|前面(?:已经)?说过的这里不再重复)/g,
+    suggestion: '删掉「前面交代过 / 这里不展开」这类自我提醒套话，直接顺着讲本页新增重点',
+  },
 ];
+
+const UNANCHORED_SEMI_SIGNPOST_RE =
+  /^\s*(?:第[一二三四五六七八九十\d]+[，,、：:\s]|首先|其次|再次|最后|另外|再[看说来]|一是|二是|三是|四是)/;
+const CLOCK_TIMESTAMP_RE = /(?:\d{1,2}\s*点(?:\s*\d{1,2}\s*分|整|半)?|\b\d{1,2}:\d{2}\b)/g;
+const RAW_MATH_SYMBOL_RE = /(?:\d+|[A-Za-z\u4e00-\u9fff])\s*[×÷]\s*(?:\d+|[A-Za-z\u4e00-\u9fff])/;
+const CORNER_BRACKET_RE = /『[^』\n]{1,20}』/g;
+const PREV_MENTION_RE = /(?:前面(?:讲过|提过|说过|搭好|定下|提到)|刚才(?:讲过|提过|说过)|还是前面说的)/;
+const DANGLING_ANSWER_OPENER_RE =
+  /^(?:答案(?:是|很明确|很简单|其实)|回答是|其实完全不(?:需要|用|必)|完全不需要|完全不用|其实并不(?:需要|会|是)|没错[，,。]|对[，,]?(?:确实|没错)|正是如此|确实如此)/;
+
+function spokenClauseWeight(clause: string): number {
+  const withoutUrls = clause.replace(URL_RE, '');
+  const cjk = withoutUrls.match(/[\u3400-\u9fff]/g)?.length ?? 0;
+  const words = withoutUrls.match(/[A-Za-z0-9][A-Za-z0-9._%'-]*/g)?.length ?? 0;
+  return cjk + Math.round(words * 1.5);
+}
 
 // In spoken scripts, bare conversational nouns ("一个问题：上线要停机多久？") are natural;
 // only flag explicit declarative announcement shells with a colon.
@@ -880,6 +912,100 @@ export function auditScriptText(
     });
   }
 
+  // Speakability checks: unanchored semicolon run-ons, breathless clauses (>34 spoken units without pause),
+  // noisy 『』 corner brackets, raw ×/÷ symbols, and 5+ timestamp dumps.
+  const sentencesWithSemi = plain.split(/[。！？!?\n]+/).map((s) => s.trim()).filter((s) => s.includes('；'));
+  let unanchoredSemiCount = 0;
+  let unanchoredSemiSample = '';
+  for (const sent of sentencesWithSemi) {
+    const parts = sent.split('；');
+    let sentUnanchored = 0;
+    for (let i = 1; i < parts.length; i += 1) {
+      if (!UNANCHORED_SEMI_SIGNPOST_RE.test(parts[i])) {
+        sentUnanchored += 1;
+        unanchoredSemiCount += 1;
+        if (!unanchoredSemiSample) {
+          unanchoredSemiSample = `${parts[i - 1].slice(-12)}；${parts[i].slice(0, 14)}`;
+        }
+      }
+    }
+    if (sentUnanchored >= 1 && spokenClauseWeight(sent) >= 52 && unanchoredSemiCount < 2) {
+      unanchoredSemiCount = 2;
+    }
+  }
+  if (unanchoredSemiCount >= 2) {
+    issues.push({
+      level: 'B',
+      ruleId: 'semicolon_runon',
+      ruleName: '分号硬拼长句',
+      slideNumber,
+      field: 'slide',
+      excerpt: cleanSnippet(unanchoredSemiSample, 34),
+      suggestion: '耳朵听不到分号，拆成独立句号短句，或加上「第一/第二/第三」等清晰口头路标',
+    });
+  }
+
+  // Split on natural pause punctuation AND explicit '/' breath marks so authored breath pauses stay clean.
+  const rawWithoutBold = (script || '').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/\\r\\n|\\n/g, '\n');
+  const pauseClauses = rawWithoutBold
+    .split(/[，,。！？!?；;：:\n]+|(?<![A-Za-z0-9:/])\s*\/\s*(?![A-Za-z0-9/])/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  for (const clause of pauseClauses) {
+    const weight = spokenClauseWeight(clause);
+    if (weight > 34) {
+      issues.push({
+        level: 'B',
+        ruleId: 'breathless_clause',
+        ruleName: '单分句偏长难换气',
+        slideNumber,
+        field: 'slide',
+        excerpt: cleanSnippet(clause, 36),
+        suggestion: `连续约 ${weight} 字无停顿一口气念完容易卡壳，中间拆成两句短话或补逗号换气`,
+      });
+      break;
+    }
+  }
+
+  const cornerMatches = plain.match(CORNER_BRACKET_RE) ?? [];
+  if (cornerMatches.length >= 2) {
+    issues.push({
+      level: 'B',
+      ruleId: 'corner_bracket_overuse',
+      ruleName: '正文夹杂『』括号',
+      slideNumber,
+      field: 'slide',
+      excerpt: cornerMatches.slice(0, 3).join(' '),
+      suggestion: '提词器已有加粗标重读，去掉正文里的『』括号上台扫读更顺眼',
+    });
+  }
+
+  const mathMatch = plain.match(RAW_MATH_SYMBOL_RE);
+  if (mathMatch) {
+    issues.push({
+      level: 'B',
+      ruleId: 'raw_math_symbol',
+      ruleName: '算术符号未转口语',
+      slideNumber,
+      field: 'slide',
+      excerpt: cleanSnippet(mathMatch[0], 20),
+      suggestion: '口播正文把「× / ÷」改成「乘 / 除以」，避免上嘴临时换算卡顿',
+    });
+  }
+
+  const tsMatches = plain.match(CLOCK_TIMESTAMP_RE) ?? [];
+  if (tsMatches.length >= 5) {
+    issues.push({
+      level: 'B',
+      ruleId: 'timestamp_dump',
+      ruleName: '时间节点流水账',
+      slideNumber,
+      field: 'slide',
+      excerpt: `本页连报 ${tsMatches.length} 个时刻（${tsMatches.slice(0, 3).join('、')}…）`,
+      suggestion: '单页连念 5 个以上时刻点听众记不住，按「触发 → 峰值 → 恢复」分组挑关键转折讲',
+    });
+  }
+
   const seen = new Set<string>();
   const deduped: OutlineCopyIssue[] = [];
   for (const item of issues) {
@@ -976,13 +1102,24 @@ export function auditGuidanceCard(
   };
 }
 
+function lastRawSentence(text: string): string {
+  const plain = stripScriptMarkup(text || '');
+  if (!plain) return '';
+  const rawSents = plain
+    .split(/(?<=[。！？!?])\s*|\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return rawSents[rawSents.length - 1] || '';
+}
+
 /**
  * Cross-slide deck-level spoken pattern auditor:
+ * - Dangling answer opener across genuinely adjacent slides (or slide 1)
  * - Self-Q&A broadcaster overuse (>=3 slides using rhetorical self-questions)
  * - Repeated identical opening starter across >=4 slides (or 3 consecutive slides)
  */
 export function auditDeckSpokenPatterns(
-  entries: Array<{ slideNumber: number; script: string }>,
+  entries: Array<{ slideNumber: number; script: string; prevScript?: string }>,
 ): Map<number, OutlineCopyIssue[]> {
   const bySlide = new Map<number, OutlineCopyIssue[]>();
   const push = (slideNumber: number, issue: OutlineCopyIssue) => {
@@ -996,10 +1133,51 @@ export function auditDeckSpokenPatterns(
   const slideOpenerSeq: Array<{ slideNumber: number; key: string; label: string }> = [];
   const trailerMatches: Array<{ slideNumber: number; excerpt: string }> = [];
   const listTourSlides: number[] = [];
+  const prevMentionMatches: Array<{ slideNumber: number; excerpt: string }> = [];
+  let prevSlideNumber: number | null = null;
+  let prevSlideTail = '';
 
   for (const entry of entries) {
     const plain = stripScriptMarkup(entry.script || '');
-    if (!plain) continue;
+    if (!plain) {
+      prevSlideNumber = null;
+      prevSlideTail = '';
+      continue;
+    }
+
+    const firstSent =
+      plain
+        .split(/(?<=[。！？!?])\s*|\n+/)
+        .map((s) => s.trim())
+        .filter(Boolean)[0] || '';
+    const explicitPrev = typeof entry.prevScript === 'string' && entry.prevScript.trim() ? entry.prevScript : '';
+    const hasPrevContext =
+      Boolean(explicitPrev) ||
+      entry.slideNumber === 1 ||
+      (prevSlideNumber !== null && entry.slideNumber === prevSlideNumber + 1);
+    const effectivePrevTail = explicitPrev
+      ? lastRawSentence(explicitPrev)
+      : entry.slideNumber === 1
+        ? ''
+        : prevSlideTail;
+
+    if (
+      hasPrevContext &&
+      firstSent &&
+      DANGLING_ANSWER_OPENER_RE.test(firstSent) &&
+      !/[？?]\s*$/.test(effectivePrevTail)
+    ) {
+      push(entry.slideNumber, {
+        level: 'A',
+        ruleId: 'dangling_answer_opener',
+        ruleName: '悬空作答断层',
+        slideNumber: entry.slideNumber,
+        field: 'slide',
+        excerpt: cleanSnippet(firstSent, 28),
+        suggestion:
+          '上一页口播正文末尾并未发问，本页却以作答式开头导致页间断层（勿把上一页 guidance.transition 当成已说出口的话）；请在本页开头先自然带出问题再作答，或改为独立陈述起手',
+      });
+    }
 
     const qa = plain.match(RHETORICAL_QA_RE);
     if (qa) {
@@ -1015,6 +1193,11 @@ export function auditDeckSpokenPatterns(
       listTourSlides.push(entry.slideNumber);
     }
 
+    const prevM = plain.match(PREV_MENTION_RE);
+    if (prevM) {
+      prevMentionMatches.push({ slideNumber: entry.slideNumber, excerpt: cleanSnippet(prevM[0], 18) });
+    }
+
     const firstLine = plain.split('\n')[0]?.trim() || '';
     for (const pat of OPENER_BUCKET_PATTERNS) {
       if (pat.re.test(firstLine)) {
@@ -1025,6 +1208,14 @@ export function auditDeckSpokenPatterns(
         break;
       }
     }
+
+    // Keep raw trailing punctuation (especially ？/?) so the next contiguous slide can verify whether a question was actually spoken.
+    const rawSents = plain
+      .split(/(?<=[。！？!?])\s*|\n+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    prevSlideNumber = entry.slideNumber;
+    prevSlideTail = rawSents[rawSents.length - 1] || '';
   }
 
   // Flag from the 3rd rhetorical self-Q&A slide onward (1-2 uses across a deck can be natural).
@@ -1127,6 +1318,21 @@ export function auditDeckSpokenPatterns(
         field: 'slide',
         excerpt: `P${String(a).padStart(2, '0')}～P${String(c).padStart(2, '0')} 连续用「第一/第二/第三」报数`,
         suggestion: '打破连续三页报数节奏，这一页改为因果递进或故事动线直讲',
+      });
+    }
+  }
+
+  // Flag excessive "前面讲过 / 前面提过" meta-callbacks across the deck (1–2 is natural; >=3 becomes a stiff template).
+  if (prevMentionMatches.length >= 3) {
+    for (const item of prevMentionMatches.slice(2)) {
+      push(item.slideNumber, {
+        level: 'B',
+        ruleId: 'prev_mention_overuse',
+        ruleName: '高频「前面讲过」套话',
+        slideNumber: item.slideNumber,
+        field: 'slide',
+        excerpt: `全篇已有 ${prevMentionMatches.length} 页提及「${item.excerpt}」`,
+        suggestion: '去掉自我提醒式前文复述，直接切入本页新增重点更顺滑',
       });
     }
   }
@@ -1500,6 +1706,8 @@ export interface SlideCopyAuditInput {
   sectionHtml?: string;
   text?: string;
   script?: string;
+  /** Optional immediately preceding visible slide's script, used for accurate cross-slide seam checks on partial audits. */
+  prevScript?: string;
   guidance?: {
     headline?: string;
     items?: string[];
@@ -1674,7 +1882,7 @@ export function auditSlideCopy(
   let totalSlideDashes = 0;
   let auditedSlideCount = 0;
   const archBuzzwordsFound = new Set<string>();
-  const scriptEntriesForDeck: Array<{ slideNumber: number; script: string }> = [];
+  const scriptEntriesForDeck: Array<{ slideNumber: number; script: string; prevScript?: string }> = [];
 
   for (const slide of slides ?? []) {
     const slideNumber = slide.slideNumber;
@@ -1742,7 +1950,11 @@ export function auditSlideCopy(
         }
         const plainScript = stripScriptMarkup(slide.script);
         scanBannedWords(plainScript, slideNumber, 'script', bannedWords, issues);
-        scriptEntriesForDeck.push({ slideNumber, script: slide.script });
+        scriptEntriesForDeck.push({
+          slideNumber,
+          script: slide.script,
+          ...(slide.prevScript !== undefined ? { prevScript: slide.prevScript } : {}),
+        });
       }
 
       if (slide.guidance) {
@@ -1813,8 +2025,13 @@ export function auditSlideCopy(
     }
   }
 
-  // Cross-slide spoken patterns when auditing scripts across multiple slides.
-  if (auditScript && scriptEntriesForDeck.length >= 3) {
+  // Cross-slide spoken patterns when auditing scripts across >=2 slides (or single slide with explicit prev context / slide 1).
+  if (
+    auditScript &&
+    (scriptEntriesForDeck.length >= 2 ||
+      (scriptEntriesForDeck.length === 1 &&
+        (scriptEntriesForDeck[0].slideNumber === 1 || Boolean(scriptEntriesForDeck[0].prevScript?.trim()))))
+  ) {
     const deckSpoken = auditDeckSpokenPatterns(scriptEntriesForDeck);
     for (const list of deckSpoken.values()) {
       for (const item of list) {

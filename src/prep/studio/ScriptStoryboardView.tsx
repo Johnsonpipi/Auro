@@ -523,7 +523,7 @@ export const ScriptStoryboardView = memo(
     },
     ref,
   ) {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const isExternalDeck = sourceKind === 'deck';
   const guidanceLabels = useMemo(
     () => getPlaybookGuidanceLabels(playbookId, deliveryMode),
@@ -1178,6 +1178,23 @@ export const ScriptStoryboardView = memo(
     [running, flushEditingDraft, talkMinDirty, talkMinDraft, onGenerateDeckScripts],
   );
 
+  const handleRegenerateAllScripts = useCallback(() => {
+    if (running) return;
+    if (totals.editedCount > 0) {
+      modal.confirm({
+        title: '重新生成全部口播稿？',
+        content: `当前有 ${totals.editedCount} 页已手改，全部重新生成会覆盖这些修改（旧稿仍保留在单页历史版本中）。`,
+        okText: '全部重新生成',
+        okButtonProps: { danger: true },
+        cancelText: '取消',
+        centered: true,
+        onOk: () => void runDeckGenerate({ mode: 'all', preserveEdited: false }),
+      });
+      return;
+    }
+    void runDeckGenerate({ mode: 'all', preserveEdited: false });
+  }, [modal, runDeckGenerate, running, totals.editedCount]);
+
   const runSlideRewrite = useCallback(
     async (idx: number, action: StudioScriptRewriteAction, instruction?: string) => {
       if (running) return;
@@ -1478,7 +1495,7 @@ export const ScriptStoryboardView = memo(
                 arrow={false}
                 content={stylePickerContent}
               >
-                <Tooltip title="切换口播说话风格（切换后点右侧顺稿按钮生效）">
+                <Tooltip title="切换口播说话风格（切换后点右侧「重新生成」生效）">
                   <button
                     type="button"
                     className={`studio-sb-ghost-btn ${stylePopOpen ? 'is-active' : ''}`}
@@ -1504,17 +1521,19 @@ export const ScriptStoryboardView = memo(
               )}
 
               {totals.ready > 0 && (
-                <Button
-                  type="primary"
-                  size="small"
-                  className="studio-sb-toolbar-cta"
-                  icon={<RiSparkling2Line size={13} />}
-                  loading={isGeneratingScripts}
-                  disabled={running && !isGeneratingScripts}
-                  onClick={() => void runDeckGenerate({ mode: 'all', preserveEdited: true })}
-                >
-                  全篇顺稿
-                </Button>
+                <Tooltip title="按最新画布与当前风格全篇重新生成口播稿（旧稿保留在单页历史版本中）">
+                  <Button
+                    type="primary"
+                    size="small"
+                    className="studio-sb-toolbar-cta"
+                    icon={<RiSparkling2Line size={13} />}
+                    loading={isGeneratingScripts}
+                    disabled={running && !isGeneratingScripts}
+                    onClick={handleRegenerateAllScripts}
+                  >
+                    重新生成
+                  </Button>
+                </Tooltip>
               )}
             </div>
           </div>

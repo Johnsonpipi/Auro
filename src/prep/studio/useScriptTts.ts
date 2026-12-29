@@ -310,11 +310,14 @@ export function useScriptTts({
     setVoiceOverride(null);
   }, [provider, configuredVoice]);
 
+  const ttsKeySource = ttsSettings?.keySource ?? 'none';
+  const ttsKeyHint = ttsSettings?.keyHint ?? '';
+  const ttsGeminiModel = ttsSettings?.geminiModel ?? '';
   useEffect(() => {
     let cancelled = false;
     setVoices(FALLBACK_VOICES[provider]);
     api
-      .ttsListVoices(provider)
+      .ttsListVoices(provider, provider === 'gemini' && ttsGeminiModel ? ttsGeminiModel : undefined)
       .then((list) => {
         if (!cancelled && Array.isArray(list) && list.length > 0) setVoices(list);
       })
@@ -322,7 +325,7 @@ export function useScriptTts({
     return () => {
       cancelled = true;
     };
-  }, [provider]);
+  }, [provider, ttsKeySource, ttsKeyHint, ttsGeminiModel]);
 
   const teardownAudio = useCallback(() => {
     resumingAudioRef.current = null;

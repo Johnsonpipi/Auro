@@ -34,6 +34,7 @@ import { normalizeScriptText, splitScriptBeats } from '../../electron/pace';
 import {
   DEFAULT_BANNED_WORDS,
   resolveActiveCustomStyle,
+  resolveEffectiveSpokenAliases,
   SPEAKING_TRAIT_META,
   speakerStylePrompt,
   TONE_DEFAULT_TRAITS,
@@ -85,6 +86,7 @@ import type {
   SlideCards,
   SpeakingTone,
   SpeakingTrait,
+  SpokenTermAlias,
   StorageCategoryStat,
   StorageCleanupCategory,
   StorageOverview,
@@ -92,6 +94,7 @@ import type {
   TtsProvider,
   TtsSettings,
   TtsSettingsView,
+  TtsVoiceOption,
   WikiChatEffortLevel,
   WikiCompilerModelSelection,
 } from '../../electron/types';
@@ -336,6 +339,7 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   { id: 'pace-tone', tab: 'pace', group: '口播稿', label: '说话风格', hint: '带看演示、自然交流、高管汇报、路演宣讲、极简半脱稿及自定义风格', keywords: 'tone 语气 口吻 带看 演示 自定义 风格' },
   { id: 'pace-traits', tab: 'pace', group: '口播稿', label: '表达技巧组合', hint: '预判顾虑、极端场景补刀、打比方、先痛点后解法等可自由勾选', keywords: '技巧 语感 顾虑 补刀 类比' },
   { id: 'pace-bannedWords', tab: 'pace', group: '口播稿', label: '禁用词与称呼', hint: '自定义听众称呼与禁止出现的公文套话', keywords: '禁用词 避雷 称呼 赋能 抓手 闭环' },
+  { id: 'pace-spokenAliases', tab: 'pace', group: '口播稿', label: '术语口头叫法', hint: '指定英文代码、缩写或长专有名词的口播读法，避免每页反复改词', keywords: '术语 口头 叫法 读法 别名 英文 缓冲 alias' },
   { id: 'pace-referenceSample', tab: 'pace', group: '口播稿', label: '参考话术范例', hint: '粘贴或导入 .html/.md/.txt 话术稿，AI 只学语感不抄内容', keywords: '参考 范例 导入 话术 语感' },
   { id: 'pace-speakerNotes', tab: 'pace', group: '口播稿', label: '我的说话习惯', hint: '口头禅、称呼、偏好，或录 8 秒说话样本', keywords: '习惯 样本 录音' },
   { id: 'pace-speechRate', tab: 'pace', group: '口播稿', label: '语速', hint: '200 / 240 / 280 字每分钟', keywords: '字数 速度 rate' },
@@ -3895,7 +3899,7 @@ function ImageGenTab({ settings, flashId }: { settings: SettingsView; flashId: s
 
 const DEFAULT_TTS_VIEW: TtsSettingsView = {
   provider: 'gemini',
-  geminiModel: 'gemini-2.5-flash-preview-tts',
+  geminiModel: 'gemini-3.8-flash-tts',
   geminiVoice: 'Kore',
   qwenBaseUrl: 'https://dashscope.aliyuncs.com',
   qwenModel: 'qwen3-tts-flash',
@@ -3990,10 +3994,8 @@ const TTS_SPEED_OPTIONS = [
 ];
 
 const TTS_GEMINI_MODEL_PRESETS: Array<{ value: string; label: string }> = [
-  { value: 'gemini-3.8-flash-tts', label: 'gemini-3.8-flash-tts — 最新 · 自然流畅' },
-  { value: 'gemini-3.8-flash-lite-tts', label: 'gemini-3.8-flash-lite-tts — 更快 · 低延迟' },
-  { value: 'gemini-2.5-flash-preview-tts', label: 'gemini-2.5-flash-preview-tts — 经典稳定 · Flash' },
-  { value: 'gemini-2.5-pro-preview-tts', label: 'gemini-2.5-pro-preview-tts — 高保真 · Pro' },
+  { value: 'gemini-3.8-flash-tts', label: 'gemini-3.8-flash-tts — 推荐 · 音质与稳定性最佳' },
+  { value: 'gemini-3.8-flash-lite-tts', label: 'gemini-3.8-flash-lite-tts — 更快 · 低延迟高性价比' },
 ];
 
 const TTS_QWEN_MODEL_PRESETS: Array<{ value: string; label: string }> = [
@@ -4109,6 +4111,45 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
   const tts = settings.tts ?? DEFAULT_TTS_VIEW;
   const hasGeminiKey = settings.geminiKeySource !== 'none' || (tts.provider === 'gemini' && tts.keySource !== 'none');
   const { models: liveGeminiModels } = useGeminiModelList(hasGeminiKey && tts.provider === 'gemini', settings.geminiKeyHint);
+  const isLegacyGeminiTtsModel = (model: string) =>
+    /^gemini-(?:2\.|3\.[01]\b)/i.test(model.replace(/^models\//, '').trim());
+  const isLegacyIncompatibleGeminiVoice = (voice: string) => {
+    const trimmed = voice.trim();
+    return Boolean(trimmed) && !/^[A-Za-z]+$/.test(trimmed);
+  };
+  const [liveGeminiVoices, setLiveGeminiVoices] = useState<TtsVoiceOption[]>([]);
+  useEffect(() => {
+    if (tts.provider !== 'gemini' || !hasGeminiKey || isLegacyGeminiTtsModel(tts.geminiModel)) {
+      setLiveGeminiVoices([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .ttsListVoices('gemini', tts.geminiModel)
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) setLiveGeminiVoices(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [tts.provider, tts.geminiModel, hasGeminiKey, settings.geminiKeyHint, tts.keyHint]);
+  const geminiVoiceOptions = useMemo(() => {
+    const legacy = isLegacyGeminiTtsModel(tts.geminiModel);
+    const map = new Map<string, { value: string; label: string }>();
+    if (!legacy) {
+      for (const v of liveGeminiVoices) {
+        map.set(v.id, { value: v.id, label: v.hint ? `${v.label} — ${v.hint}` : v.label });
+      }
+    }
+    for (const p of TTS_VOICE_PRESETS.gemini) {
+      if (!map.has(p.value)) map.set(p.value, p);
+    }
+    if (tts.geminiVoice && !map.has(tts.geminiVoice) && (!legacy || !isLegacyIncompatibleGeminiVoice(tts.geminiVoice))) {
+      map.set(tts.geminiVoice, { value: tts.geminiVoice, label: tts.geminiVoice });
+    }
+    return [...map.values()];
+  }, [liveGeminiVoices, tts.geminiModel, tts.geminiVoice]);
   const geminiTtsModelOptions = useMemo(() => {
     const map = new Map<string, { value: string; label: string }>();
     for (const p of TTS_GEMINI_MODEL_PRESETS) map.set(p.value, p);
@@ -4235,17 +4276,27 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
                 <DraftAutoComplete
                   value={tts.geminiModel}
                   options={geminiTtsModelOptions}
-                  placeholder="gemini-3.8-flash-tts / gemini-2.5-flash-preview-tts"
-                  onSave={(geminiModel) => void setTts({ geminiModel }).catch(() => {})}
+                  placeholder="gemini-3.8-flash-tts / gemini-3.8-flash-lite-tts"
+                  onSave={(geminiModel) => {
+                    if (isLegacyGeminiTtsModel(geminiModel) && isLegacyIncompatibleGeminiVoice(tts.geminiVoice)) {
+                      message.info('旧版模型不支持该新版/自定义音色，已自动切回预置音色 Kore');
+                      void setTts({ geminiModel, geminiVoice: 'Kore' }).catch(() => {});
+                      return;
+                    }
+                    void setTts({ geminiModel }).catch(() => {});
+                  }}
                 />
               </div>
             </Row>
-            <Row label="默认音色" hint="可下拉切换或手填自定义音色名；播放条里也可随时切换">
+            <Row
+              label="默认音色"
+              hint="优先推荐原生中文音色或 AI Studio 自定义 voice_... ID，跨页音色更稳；播放条里也可随时切换"
+            >
               <div className="settings-input">
                 <DraftAutoComplete
                   value={tts.geminiVoice}
-                  options={TTS_VOICE_PRESETS.gemini}
-                  placeholder="Kore"
+                  options={geminiVoiceOptions}
+                  placeholder="Kore / Orus / voice_..."
                   onSave={(geminiVoice) => void setTts({ geminiVoice }).catch(() => {})}
                 />
               </div>
@@ -5376,6 +5427,8 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
   const activeCustom = resolveActiveCustomStyle(scriptStyle);
 
   const [bannedInput, setBannedInput] = useState('');
+  const [aliasTermInput, setAliasTermInput] = useState('');
+  const [aliasSpokenInput, setAliasSpokenInput] = useState('');
   const [styleModalOpen, setStyleModalOpen] = useState(false);
   const [editingStyleId, setEditingStyleId] = useState<string | null>(null);
   const [styleDraft, setStyleDraft] = useState<{
@@ -5415,6 +5468,8 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
       : activeCustom?.bannedWords !== undefined
         ? activeCustom.bannedWords
         : DEFAULT_BANNED_WORDS;
+
+  const effectiveAliases: SpokenTermAlias[] = resolveEffectiveSpokenAliases(scriptStyle, activeCustom);
 
   const activeStyleHint = activeCustom
     ? activeCustom.description || activeCustom.instruction.slice(0, 80) || '自定义说话风格'
@@ -5466,6 +5521,24 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
 
   const removeBannedWord = (word: string) => {
     setStyle({ bannedWords: effectiveBanned.filter((w) => w !== word) });
+  };
+
+  const addSpokenAlias = () => {
+    const term = aliasTermInput.trim();
+    const spoken = aliasSpokenInput.trim();
+    if (!term || !spoken) return;
+    const key = term.toLowerCase();
+    const next = effectiveAliases.filter((a) => a.term.toLowerCase() !== key);
+    if (next.length >= 40) return;
+    next.push({ term, spoken });
+    setAliasTermInput('');
+    setAliasSpokenInput('');
+    setStyle({ spokenAliases: next });
+  };
+
+  const removeSpokenAlias = (term: string) => {
+    const key = term.toLowerCase();
+    setStyle({ spokenAliases: effectiveAliases.filter((a) => a.term.toLowerCase() !== key) });
   };
 
   const openCreateStyleModal = () => {
@@ -5664,13 +5737,13 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
           id="pace-greeting"
           flashId={flashId}
           label="默认听众称呼"
-          hint="如“各位主任/领导”、“各位老师”、“各位评委”；留空则按大纲听众自动匹配"
+          hint="如“大家好”、“各位主任/领导”、“各位老师”；留空默认用「大家好」并按听众自动贴合"
         >
           <div style={{ width: 220 }}>
             <DraftInput
               value={scriptStyle.audienceGreeting ?? ''}
               maxLength={40}
-              placeholder="自动匹配听众"
+              placeholder="默认「大家好」"
               onSave={(audienceGreeting) => setStyle({ audienceGreeting })}
             />
           </div>
@@ -5729,16 +5802,94 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
               </div>
               <div className="style-banned-foot__meta">
                 {effectiveBanned.length > 0 && (
-                  <span className="style-banned-count">{effectiveBanned.length} 个</span>
+                  <>
+                    <span className="style-banned-count">{effectiveBanned.length} 个</span>
+                    <button
+                      type="button"
+                      className="style-banned-reset-btn"
+                      onClick={() => setStyle({ bannedWords: [] })}
+                    >
+                      清空
+                    </button>
+                  </>
                 )}
-                <button
-                  type="button"
-                  className="style-banned-reset-btn"
-                  onClick={() => setStyle({ bannedWords: [...DEFAULT_BANNED_WORDS] })}
-                >
-                  恢复默认
-                </button>
+                {(effectiveBanned.length !== DEFAULT_BANNED_WORDS.length ||
+                  effectiveBanned.some((w, i) => w !== DEFAULT_BANNED_WORDS[i])) && (
+                  <button
+                    type="button"
+                    className="style-banned-reset-btn"
+                    onClick={() => setStyle({ bannedWords: [...DEFAULT_BANNED_WORDS] })}
+                  >
+                    恢复默认
+                  </button>
+                )}
               </div>
+            </div>
+          </div>
+        </Field>
+
+        <Field
+          id="pace-spokenAliases"
+          flashId={flashId}
+          label="术语口头叫法 / 读法"
+          hint="指定英文代码、缩写或长专有名词上台怎么念（如 emp_id → emp_id 这类表信息），全篇自动遵循，免得逐页手改"
+        >
+          <div className="style-banned-box">
+            <div className="style-banned-tags">
+              {effectiveAliases.map((item) => (
+                <span key={item.term} className="style-banned-chip style-alias-chip">
+                  <span className="style-alias-chip__term">{item.term}</span>
+                  <span className="style-alias-chip__arrow" aria-hidden="true">→</span>
+                  <span className="style-banned-chip__text">{item.spoken}</span>
+                  <button
+                    type="button"
+                    className="style-banned-chip__rm"
+                    aria-label={`移除术语叫法「${item.term}」`}
+                    onClick={() => removeSpokenAlias(item.term)}
+                  >
+                    <RiCloseLine size={11} />
+                  </button>
+                </span>
+              ))}
+              {effectiveAliases.length === 0 && (
+                <span className="style-banned-empty">暂未添加；例如可设置「emp_id → emp_id 这类表信息」或「多源目录检索引擎 → 目录引擎」</span>
+              )}
+            </div>
+            <div className="style-alias-foot">
+              <input
+                type="text"
+                className="style-banned-input__field style-alias-input"
+                value={aliasTermInput}
+                maxLength={48}
+                placeholder="原词（如 emp_id）"
+                aria-label="原术语或代码"
+                onChange={(e) => setAliasTermInput(e.target.value)}
+              />
+              <span className="style-alias-foot__arrow" aria-hidden="true">→</span>
+              <input
+                type="text"
+                className="style-banned-input__field style-alias-input style-alias-input--wide"
+                value={aliasSpokenInput}
+                maxLength={80}
+                placeholder="口头怎么念（如 emp_id 这类表信息）"
+                aria-label="口头叫法"
+                onChange={(e) => setAliasSpokenInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addSpokenAlias();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="style-banned-add-btn"
+                disabled={!aliasTermInput.trim() || !aliasSpokenInput.trim()}
+                onClick={addSpokenAlias}
+              >
+                添加
+              </button>
             </div>
           </div>
         </Field>

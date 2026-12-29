@@ -24,6 +24,12 @@ const CACHE_MAX_BYTES = 60 * 1024 * 1024; // 60 MB disk LRU cap
 const MEMORY_CACHE_MAX_BYTES = 24 * 1024 * 1024; // 24 MB in-memory cap
 const MEMORY_CACHE_MAX_ITEMS = 10;
 const TTS_FETCH_TIMEOUT_MS = 45_000;
+const GEMINI_VOICES_FETCH_TIMEOUT_MS = 6_000;
+const GEMINI_VOICES_CACHE_TTL_MS = 10 * 60_000;
+const GEMINI_VOICES_MAX_PAGES = 5;
+const GEMINI_INTERACTIONS_API_REVISION = '2026-05-20';
+const GEMINI_TTS_DEFAULT_MODEL = 'gemini-3.8-flash-tts';
+const GEMINI_TTS_BASELINE_STYLE = 'calm, clear, natural';
 const TTS_TIMEOUT_ERROR_MESSAGE = '语音合成请求超时，请检查网络或切换引擎';
 const MAX_TTS_DOWNLOAD_BYTES = 32 * 1024 * 1024; // 32 MB download cap for remote audio URLs
 const QWEN_MAX_SEGMENT_CHARS = 450;
@@ -161,6 +167,242 @@ export function listTtsVoices(provider?: TtsProvider, platform: NodeJS.Platform 
     return WINDOWS_SYSTEM_TTS_VOICES;
   }
   return TTS_VOICES_BY_PROVIDER[p] ?? TTS_VOICES_BY_PROVIDER.gemini;
+}
+
+interface GeminiVoiceApiItem {
+  id?: string;
+  display_name?: string;
+  type?: string;
+  language_code?: string;
+  region_code?: string;
+  accent?: string;
+  gender?: string;
+  pitch?: string;
+  persona?: string;
+  context?: string;
+  description?: string;
+}
+
+interface GeminiVoicesCacheEntry {
+  expiresAt: number;
+  voices: TtsVoiceOption[];
+}
+
+const geminiVoicesCategoryCache = new Map<string, GeminiVoicesCacheEntry>();
+const geminiVoicesCategoryInflight = new Map<string, Promise<TtsVoiceOption[]>>();
+
+export function clearGeminiVoicesCache(): void {
+  geminiVoicesCategoryCache.clear();
+  geminiVoicesCategoryInflight.clear();
+}
+
+function formatGeminiGenderZh(gender?: string): string {
+  const g = (gender || '').trim().toLowerCase();
+  if (g === 'male') return '男声';
+  if (g === 'female') return '女声';
+  if (g === 'neutral') return '中性';
+  return '';
+}
+
+function compactVoiceHint(parts: Array<string | undefined>, fallback: string): string {
+  const unique: string[] = [];
+  for (const raw of parts) {
+    const clean = (raw || '').replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+    if (unique.some((u) => u.toLowerCase() === clean.toLowerCase())) continue;
+    unique.push(clean);
+  }
+  const joined = unique.join(' · ');
+  if (!joined) return fallback;
+  return joined.length > 34 ? `${joined.slice(0, 33).trimEnd()}…` : joined;
+}
+
+function mapGeminiVoiceItem(item: GeminiVoiceApiItem, kind: 'custom' | 'zh'): TtsVoiceOption | null {
+  const id = (item.id || '').trim();
+  if (!id) return null;
+  const displayName = (item.display_name || id).trim();
+  const genderZh = formatGeminiGenderZh(item.gender);
+  if (kind === 'custom') {
+    const tag = genderZh ? `自定义${genderZh}` : '自定义音色';
+    return {
+      id,
+      label: `${displayName}（${tag}）`,
+      hint: compactVoiceHint([item.language_code, item.accent, item.persona || item.description], 'AI Studio 自定义音色'),
+    };
+  }
+  const tag = genderZh ? `原生中文${genderZh}` : '原生中文';
+  return {
+    id,
+    label: `${displayName}（${tag}）`,
+    hint: compactVoiceHint([item.accent || item.language_code, item.persona || item.description], '官方中文音色库'),
+  };
+}
+
+async function fetchGeminiVoicesCategory(params: {
+  apiKey: string;
+  keyHash: string;
+  kind: 'custom' | 'zh';
+  baseQuery: string;
+  fetchImpl: typeof fetch;
+  timeoutMs: number;
+}): Promise<TtsVoiceOption[]> {
+  const cacheKey = `${params.keyHash}:${params.kind}`;
+  const now = Date.now();
+  const cached = geminiVoicesCategoryCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.voices;
+  }
+  const inflight = geminiVoicesCategoryInflight.get(cacheKey);
+  if (inflight) return inflight;
+
+  const task = (async (): Promise<TtsVoiceOption[]> => {
+    const items: GeminiVoiceApiItem[] = [];
+    const seenTokens = new Set<string>();
+    let pageToken = '';
+
+    for (let page = 0; page < GEMINI_VOICES_MAX_PAGES; page += 1) {
+      const qs = pageToken
+        ? `${params.baseQuery}&page_token=${encodeURIComponent(pageToken)}`
+        : params.baseQuery;
+      const url = `${GEMINI_API_BASE}/v1beta/voices?${qs}`;
+      const json = await withFetchTimeout(
+        params.fetchImpl,
+        url,
+        {
+          method: 'GET',
+          headers: { 'x-goog-api-key': params.apiKey },
+        },
+        async (res, signal) => {
+          if (!res.ok) {
+            throw new Error(`Voices API ${res.status}: ${await parseErrorMessage(res, signal)}`);
+          }
+          return (await res.json()) as { voices?: GeminiVoiceApiItem[]; next_page_token?: string };
+        },
+        params.timeoutMs,
+      );
+      if (Array.isArray(json.voices)) {
+        items.push(...json.voices);
+      }
+      const nextToken = typeof json.next_page_token === 'string' ? json.next_page_token.trim() : '';
+      if (!nextToken || seenTokens.has(nextToken)) break;
+      seenTokens.add(nextToken);
+      pageToken = nextToken;
+    }
+
+    const seen = new Set<string>();
+    const mappedList: TtsVoiceOption[] = [];
+    for (const item of items) {
+      const mapped = mapGeminiVoiceItem(item, params.kind);
+      if (!mapped || seen.has(mapped.id)) continue;
+      seen.add(mapped.id);
+      mappedList.push(mapped);
+    }
+
+    geminiVoicesCategoryCache.set(cacheKey, {
+      expiresAt: Date.now() + GEMINI_VOICES_CACHE_TTL_MS,
+      voices: mappedList,
+    });
+    return mappedList;
+  })();
+
+  geminiVoicesCategoryInflight.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    if (geminiVoicesCategoryInflight.get(cacheKey) === task) {
+      geminiVoicesCategoryInflight.delete(cacheKey);
+    }
+  }
+}
+
+export async function fetchGeminiVoices(
+  apiKey: string,
+  options?: { fetchImpl?: typeof fetch; timeoutMs?: number },
+): Promise<TtsVoiceOption[]> {
+  const key = apiKey.trim();
+  if (!key) return [];
+  const keyHash = createHash('sha256').update(key).digest('hex').slice(0, 16);
+  const fetchImpl = options?.fetchImpl ?? getFetcher();
+  const timeoutMs = options?.timeoutMs ?? GEMINI_VOICES_FETCH_TIMEOUT_MS;
+
+  const [customRes, zhRes] = await Promise.allSettled([
+    fetchGeminiVoicesCategory({
+      apiKey: key,
+      keyHash,
+      kind: 'custom',
+      baseQuery: 'type=prompted&type=replicated&page_size=50',
+      fetchImpl,
+      timeoutMs,
+    }),
+    fetchGeminiVoicesCategory({
+      apiKey: key,
+      keyHash,
+      kind: 'zh',
+      baseQuery:
+        'type=prebuilt&language_code=cmn-CN&language_code=zh-CN&language_code=zh-Hans&language_code=zh-TW&language_code=zh&page_size=50',
+      fetchImpl,
+      timeoutMs,
+    }),
+  ]);
+
+  const seen = new Set<string>();
+  const result: TtsVoiceOption[] = [];
+  for (const res of [customRes, zhRes]) {
+    if (res.status !== 'fulfilled') continue;
+    for (const v of res.value) {
+      if (seen.has(v.id)) continue;
+      seen.add(v.id);
+      result.push(v);
+    }
+  }
+  return result;
+}
+
+export async function listTtsVoicesAsync(
+  provider?: TtsProvider,
+  options?: {
+    platform?: NodeJS.Platform;
+    model?: string;
+    apiKey?: string;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+  },
+): Promise<TtsVoiceOption[]> {
+  const saved = ttsSettings();
+  const p = provider ?? saved.provider;
+  const baseVoices = listTtsVoices(p, options?.platform ?? process.platform);
+  if (p !== 'gemini') return baseVoices;
+
+  const effectiveModel = (options?.model ?? saved.geminiModel).trim() || GEMINI_TTS_DEFAULT_MODEL;
+  if (!isGeminiInteractionsTtsModel(effectiveModel)) {
+    return baseVoices;
+  }
+
+  const key = options?.apiKey?.trim() || ttsKeyInfo({ ...saved, provider: 'gemini' }).key;
+  if (!key) return baseVoices;
+
+  try {
+    const remote = await fetchGeminiVoices(key, {
+      fetchImpl: options?.fetchImpl,
+      timeoutMs: options?.timeoutMs,
+    });
+    if (remote.length === 0) return baseVoices;
+    const merged: TtsVoiceOption[] = [];
+    const seen = new Set<string>();
+    for (const v of remote) {
+      if (seen.has(v.id)) continue;
+      seen.add(v.id);
+      merged.push(v);
+    }
+    for (const v of baseVoices) {
+      if (seen.has(v.id)) continue;
+      seen.add(v.id);
+      merged.push(v);
+    }
+    return merged;
+  } catch {
+    return baseVoices;
+  }
 }
 
 export function activeVoiceForSettings(cfg: TtsSettings): string {
@@ -573,33 +815,224 @@ async function parseErrorMessage(res: Response, signal?: AbortSignal): Promise<s
   return fallback;
 }
 
-async function synthesizeViaGemini(params: {
+export function isGeminiInteractionsTtsModel(modelId: string): boolean {
+  const id = modelId.replace(/^models\//, '').trim().toLowerCase();
+  if (!id) return true;
+  // Legacy Gemini 2.x / 3.0 / 3.1 TTS models stay on :generateContent;
+  // Gemini 3.8+ TTS models use the Interactions API (/v1beta/interactions).
+  return !/^gemini-(?:2\.|3\.[01]\b)/.test(id);
+}
+
+export function isGeminiCustomVoiceId(voice: string): boolean {
+  return /^(?:voice_|voicekey_)/i.test(voice.trim());
+}
+
+/**
+ * Detect whether a script is Mandarin-Chinese-dominant so Gemini TTS can lock
+ * `cmn-CN` instead of resampling cross-lingual accents across slides.
+ * Keeps English talks with occasional Chinese proper nouns (e.g. "上海"), Japanese,
+ * Korean, and non-Chinese scripts unset for automatic language detection.
+ */
+export function detectGeminiTtsLanguage(text: string): string | undefined {
+  if (/[\u3040-\u30ff\uac00-\ud7af]/.test(text)) {
+    return undefined;
+  }
+  const hanCount = (text.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  if (hanCount < 2) return undefined;
+  const latinWordCount = (text.match(/[A-Za-z]+(?:['’-][A-Za-z]+)*/g) ?? []).length;
+  if (hanCount > latinWordCount) return 'cmn-CN';
+  return undefined;
+}
+
+function decodeGeminiAudioPayload(
+  rawB64: string,
+  rawMime = 'audio/wav',
+  sampleRateHint?: number,
+  channelsHint?: number,
+): { buffer: Buffer; mimeType: string } {
+  const rawBuf = Buffer.from(rawB64, 'base64');
+  // Gemini 3.8 unary TTS returns complete RIFF WAVE (`audio/wav`) by default — never double-wrap it.
+  if (rawBuf.length >= 12 && rawBuf.toString('ascii', 0, 4) === 'RIFF' && rawBuf.toString('ascii', 8, 12) === 'WAVE') {
+    return { buffer: rawBuf, mimeType: 'audio/wav' };
+  }
+  // Legacy Gemini TTS or explicit audio/l16 returns headerless 16-bit signed LE PCM.
+  if (/audio\/(?:l16|pcm)/i.test(rawMime)) {
+    const rateMatch = rawMime.match(/rate=(\d+)/i);
+    const parsedRate = rateMatch ? Number(rateMatch[1]) : sampleRateHint;
+    const sampleRate = parsedRate && Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 24_000;
+    const channels = channelsHint && Number.isFinite(channelsHint) && channelsHint > 0 ? channelsHint : 1;
+    return { buffer: pcm16ToWav(rawBuf, sampleRate, channels), mimeType: 'audio/wav' };
+  }
+  return { buffer: rawBuf, mimeType: sniffAudioMimeType(rawBuf, rawMime, 'audio/wav') };
+}
+
+interface GeminiInteractionsAudioBlock {
+  type?: string;
+  data?: string;
+  mime_type?: string;
+  mimeType?: string;
+  sample_rate?: number;
+  sampleRate?: number;
+  channels?: number;
+}
+
+interface GeminiInteractionsResponse {
+  steps?: Array<{
+    type?: string;
+    content?: GeminiInteractionsAudioBlock[];
+    error?: { message?: string };
+  }>;
+  outputs?: GeminiInteractionsAudioBlock[];
+  error?: { message?: string };
+}
+
+async function synthesizeViaGeminiInteractions(params: {
   text: string;
-  model: string;
-  voice: string;
+  modelId: string;
+  voiceId: string;
+  language?: string;
   apiKey: string;
   fetchImpl: typeof fetch;
   timeoutMs?: number;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
-  if (!params.apiKey) {
-    throw new Error('还没有配置 Gemini API Key，请先到「设置 → 语音试听」或「模型服务」填写');
+  const url = `${GEMINI_API_BASE}/v1beta/interactions`;
+  const customVoice = isGeminiCustomVoiceId(params.voiceId);
+
+  const postOnce = async (language?: string): Promise<GeminiInteractionsResponse> => {
+    const speechEntry: Record<string, string> = { voice: params.voiceId };
+    if (language) speechEntry.language = language;
+
+    const textBlock: Record<string, unknown> = {
+      type: 'text',
+      text: params.text,
+    };
+    if (!customVoice) {
+      textBlock.annotations = [
+        {
+          type: 'speech_metadata',
+          style: GEMINI_TTS_BASELINE_STYLE,
+        },
+      ];
+    }
+
+    const body = {
+      model: params.modelId,
+      store: false,
+      input: [
+        {
+          type: 'user_input',
+          content: [textBlock],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [speechEntry],
+      },
+    };
+
+    return await withFetchTimeout(
+      params.fetchImpl,
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': params.apiKey,
+          'Api-Revision': GEMINI_INTERACTIONS_API_REVISION,
+        },
+        body: JSON.stringify(body),
+      },
+      async (res, signal) => {
+        if (!res.ok) {
+          const detail = await parseErrorMessage(res, signal);
+          const err = new Error(`Gemini TTS 请求失败：${detail}`) as Error & { httpStatus?: number; rawDetail?: string };
+          err.httpStatus = res.status;
+          err.rawDetail = detail;
+          throw err;
+        }
+        return (await res.json()) as GeminiInteractionsResponse;
+      },
+      params.timeoutMs,
+    );
+  };
+
+  let json: GeminiInteractionsResponse;
+  try {
+    json = await postOnce(params.language);
+  } catch (err) {
+    const e = err as Error & { httpStatus?: number; rawDetail?: string };
+    // Defensive retry without `language` if an endpoint rejects the BCP-47 tag with HTTP 400
+    if (params.language && e.httpStatus === 400 && /language|cmn-cn|speech_config/i.test(e.rawDetail || e.message)) {
+      json = await postOnce(undefined);
+    } else {
+      throw err;
+    }
   }
-  const modelId = params.model.replace(/^models\//, '').trim() || 'gemini-2.5-flash-preview-tts';
-  const url = `${GEMINI_API_BASE}/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
+
+  if (json.error?.message) {
+    throw new Error(`Gemini TTS 请求失败：${json.error.message}`);
+  }
+  const steps = Array.isArray(json.steps) ? json.steps : [];
+  const stepError = steps.find((s) => s.error?.message)?.error?.message;
+  if (stepError) {
+    throw new Error(`Gemini TTS 请求失败：${stepError}`);
+  }
+
+  let audioBlock: GeminiInteractionsAudioBlock | undefined;
+  for (const step of steps) {
+    if (step.type && step.type !== 'model_output') continue;
+    for (const item of step.content ?? []) {
+      if (item.type === 'audio' && item.data) {
+        audioBlock = item;
+      }
+    }
+  }
+  if (!audioBlock && Array.isArray(json.outputs)) {
+    for (const item of json.outputs) {
+      if (item.type === 'audio' && item.data) {
+        audioBlock = item;
+      }
+    }
+  }
+  if (!audioBlock?.data) {
+    throw new Error(`Gemini TTS 未返回音频数据，请确认所选模型支持语音合成（如 ${GEMINI_TTS_DEFAULT_MODEL}）`);
+  }
+
+  const rawMime = audioBlock.mime_type ?? audioBlock.mimeType ?? 'audio/wav';
+  const sampleRate = audioBlock.sample_rate ?? audioBlock.sampleRate;
+  return decodeGeminiAudioPayload(audioBlock.data, rawMime, sampleRate, audioBlock.channels);
+}
+
+async function synthesizeViaGeminiGenerateContent(params: {
+  text: string;
+  modelId: string;
+  voiceId: string;
+  language?: string;
+  apiKey: string;
+  fetchImpl: typeof fetch;
+  timeoutMs?: number;
+}): Promise<{ buffer: Buffer; mimeType: string }> {
+  if (isGeminiCustomVoiceId(params.voiceId)) {
+    throw new Error(
+      `旧版模型 ${params.modelId} 不支持自定义音色（${params.voiceId}），请切换到 ${GEMINI_TTS_DEFAULT_MODEL} 或改选预置音色`,
+    );
+  }
+  const url = `${GEMINI_API_BASE}/v1beta/models/${encodeURIComponent(params.modelId)}:generateContent`;
 
   // Pass ONLY the verbatim cleaned script text — Gemini TTS models read the user text literally,
   // so prepending style instructions inside `parts[].text` causes the model to speak the prompt aloud.
+  const voiceConfig = { prebuiltVoiceConfig: { voiceName: params.voiceId } };
+
+  const speechConfig: Record<string, unknown> = { voiceConfig };
+  if (params.language) {
+    speechConfig.languageCode = params.language;
+  }
+
   const body = {
     contents: [{ role: 'user', parts: [{ text: params.text }] }],
     generationConfig: {
       responseModalities: ['AUDIO'],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: {
-            voiceName: params.voice || 'Kore',
-          },
-        },
-      },
+      speechConfig,
     },
   };
 
@@ -636,23 +1069,51 @@ async function synthesizeViaGemini(params: {
   const inline = audioPart?.inlineData ?? audioPart?.inline_data;
   const rawB64 = inline?.data;
   if (!rawB64) {
-    throw new Error('Gemini TTS 未返回音频数据，请确认所选模型支持语音合成（如 gemini-2.5-flash-preview-tts）');
+    throw new Error(`Gemini TTS 未返回音频数据，请确认所选模型支持语音合成（如 ${GEMINI_TTS_DEFAULT_MODEL}）`);
   }
 
   const rawMime =
     ('mimeType' in inline! ? inline.mimeType : undefined) ??
     ('mime_type' in inline! ? inline.mime_type : undefined) ??
     'audio/L16;codec=pcm;rate=24000';
-  const rawBuf = Buffer.from(rawB64, 'base64');
+  return decodeGeminiAudioPayload(rawB64, rawMime);
+}
 
-  // Gemini TTS typically returns raw 16-bit signed LE PCM ("audio/L16;codec=pcm;rate=24000")
-  if (/audio\/(?:l16|pcm)/i.test(rawMime)) {
-    const rateMatch = rawMime.match(/rate=(\d+)/i);
-    const sampleRate = rateMatch ? Number(rateMatch[1]) : 24_000;
-    return { buffer: pcm16ToWav(rawBuf, Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 24_000, 1), mimeType: 'audio/wav' };
+async function synthesizeViaGemini(params: {
+  text: string;
+  model: string;
+  voice: string;
+  apiKey: string;
+  fetchImpl: typeof fetch;
+  timeoutMs?: number;
+}): Promise<{ buffer: Buffer; mimeType: string }> {
+  if (!params.apiKey) {
+    throw new Error('还没有配置 Gemini API Key，请先到「设置 → 语音试听」或「模型服务」填写');
   }
+  const modelId = params.model.replace(/^models\//, '').trim() || GEMINI_TTS_DEFAULT_MODEL;
+  const voiceId = params.voice.trim() || 'Kore';
+  const language = detectGeminiTtsLanguage(params.text);
 
-  return { buffer: rawBuf, mimeType: rawMime.split(';')[0].trim() || 'audio/wav' };
+  if (isGeminiInteractionsTtsModel(modelId)) {
+    return synthesizeViaGeminiInteractions({
+      text: params.text,
+      modelId,
+      voiceId,
+      language,
+      apiKey: params.apiKey,
+      fetchImpl: params.fetchImpl,
+      timeoutMs: params.timeoutMs,
+    });
+  }
+  return synthesizeViaGeminiGenerateContent({
+    text: params.text,
+    modelId,
+    voiceId,
+    language,
+    apiKey: params.apiKey,
+    fetchImpl: params.fetchImpl,
+    timeoutMs: params.timeoutMs,
+  });
 }
 
 function normalizeQwenTtsEndpoint(baseUrl: string): string {
@@ -1076,8 +1537,9 @@ export async function synthesizeScriptSpeech(
             ? 'win-sapi'
             : 'macos-say';
 
+  const cacheVersion = provider === 'gemini' ? 'v3' : 'v2';
   const hashKey = createHash('sha256')
-    .update(`v2|${provider}|${endpointId}|${voice}|${cleanedText}`)
+    .update(`${cacheVersion}|${provider}|${endpointId}|${voice}|${cleanedText}`)
     .digest('hex')
     .slice(0, 32);
 
