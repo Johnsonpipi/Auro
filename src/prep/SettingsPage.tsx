@@ -330,7 +330,7 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   { id: 'hud-opacity', tab: 'hud', group: '单屏顶部浮窗', label: '背景深浅', hint: '淡一些能透出后面的内容', keywords: '透明度 opacity 顶部浮窗' },
   { id: 'hud-dock', tab: 'hud', group: '单屏顶部浮窗', label: '停在哪条边', hint: '顶部、底部、左侧、右侧', keywords: 'dock 吸附 位置 顶部浮窗' },
   { id: 'hud-screen', tab: 'hud', group: '单屏顶部浮窗', label: '在哪块屏幕', hint: '笔记本屏幕或外接屏', keywords: 'display 屏幕 投影 顶部浮窗' },
-  { id: 'console-theme', tab: 'hud', group: '双屏演讲工作台', label: '工作台主题', hint: '双屏扩展放映时演讲者屏幕的深色或浅色主题', keywords: '演讲工作台 演讲台 双屏 console theme dark light 深色 浅色' },
+  { id: 'console-theme', tab: 'hud', group: '双屏演讲工作台', label: '工作台主题', hint: '双屏扩展放映时演讲者屏幕的深色或浅色主题', keywords: '演讲工作台 演讲台 双屏 样式 风格 console theme dark light 深色 浅色' },
   { id: 'console-fontSize', tab: 'hud', group: '双屏演讲工作台', label: '正文字号', hint: '调整演讲工作台正文阅读字号（16–30px）', keywords: '演讲工作台 演讲台 双屏 字号 字体 大小 console font size' },
   // pace
   { id: 'pace-tone', tab: 'pace', group: '口播稿', label: '说话风格', hint: '带看演示、自然交流、高管汇报、路演宣讲、极简半脱稿及自定义风格', keywords: 'tone 语气 口吻 带看 演示 自定义 风格' },
@@ -384,9 +384,22 @@ export interface SettingsModalProps {
   sample: SlideCards | null; // the open deck's selected slide, for the preview
   mode: CardMode;
   hudScreen: HudScreen;
+  defaultPrompterSurface?: PreviewSurface;
 }
 
-export function SettingsModal({ open, settings, tab, hasKey, onTab, onClose, onDataChanged, sample, mode, hudScreen }: SettingsModalProps) {
+export function SettingsModal({
+  open,
+  settings,
+  tab,
+  hasKey,
+  onTab,
+  onClose,
+  onDataChanged,
+  sample,
+  mode,
+  hudScreen,
+  defaultPrompterSurface = 'hud',
+}: SettingsModalProps) {
   const { message, modal } = App.useApp();
   const studioTheme = useStudioTheme();
   const [query, setQuery] = useState('');
@@ -840,6 +853,7 @@ export function SettingsModal({ open, settings, tab, hasKey, onTab, onClose, onD
                     screen={hudScreen}
                     sample={sample ?? SAMPLE}
                     fallbackMode={mode}
+                    defaultSurface={defaultPrompterSurface}
                     flashId={flashRowId}
                   />
                 )}
@@ -1026,7 +1040,12 @@ function AppearanceSettings({ flashId }: { flashId: string | null }) {
 
 // ── Teleprompter & Presentation (Shared + Floating HUD + Presenter Console) ─
 
-type PreviewSurface = 'hud' | 'console';
+export type PreviewSurface = 'hud' | 'console';
+
+const CONSOLE_THEMES: { value: ConsoleTheme; label: string; hint: string }[] = [
+  { value: 'dark', label: '深色', hint: '低眩光暗底，暗场演讲更护眼' },
+  { value: 'light', label: '浅色', hint: '白底黑字，明亮会议室阅读更清晰' },
+];
 
 function PrompterSettingsTab({
   prompter,
@@ -1037,6 +1056,7 @@ function PrompterSettingsTab({
   screen,
   sample,
   fallbackMode,
+  defaultSurface,
   flashId,
 }: {
   prompter: PrompterSettings;
@@ -1047,6 +1067,7 @@ function PrompterSettingsTab({
   screen: HudScreen;
   sample: SlideCards;
   fallbackMode: CardMode;
+  defaultSurface: PreviewSurface;
   flashId: string | null;
 }) {
   const { message } = App.useApp();
@@ -1060,7 +1081,11 @@ function PrompterSettingsTab({
     fontSize: consoleSettings?.fontSize ?? 20,
   };
 
-  const [previewSurface, setPreviewSurface] = useState<PreviewSurface>('hud');
+  const [activeSurface, setActiveSurface] = useState<PreviewSurface>(() => {
+    if (flashId?.startsWith('console-')) return 'console';
+    if (flashId?.startsWith('hud-')) return 'hud';
+    return defaultSurface;
+  });
   const [previewMode, setPreviewMode] = useState<CardMode>(effectivePrompter.mode);
   const [opacity, setOpacity] = useState(hud.opacity);
   const [consoleFontSize, setConsoleFontSize] = useState(effectiveConsole.fontSize);
@@ -1068,21 +1093,17 @@ function PrompterSettingsTab({
   useEffect(() => setOpacity(hud.opacity), [hud.opacity]);
   useEffect(() => setConsoleFontSize(effectiveConsole.fontSize), [effectiveConsole.fontSize]);
   useEffect(() => setPreviewMode(effectivePrompter.mode), [effectivePrompter.mode]);
-  useEffect(() => {
-    if (flashId?.startsWith('console-')) setPreviewSurface('console');
-    else if (flashId?.startsWith('hud-')) setPreviewSurface('hud');
+  useLayoutEffect(() => {
+    if (flashId?.startsWith('console-')) setActiveSurface('console');
+    else if (flashId?.startsWith('hud-')) setActiveSurface('hud');
   }, [flashId]);
 
   const setPrompter = (patch: Partial<PrompterSettings>) =>
     void enqueueSettingsUpdate({ prompter: patch }).catch((err) => message.error(cleanError(err)));
-  const setHud = (patch: Partial<HudAppearance>) => {
-    setPreviewSurface('hud');
+  const setHud = (patch: Partial<HudAppearance>) =>
     void enqueueSettingsUpdate({ hud: patch }).catch((err) => message.error(cleanError(err)));
-  };
-  const setConsole = (patch: Partial<ConsoleSettings>) => {
-    setPreviewSurface('console');
+  const setConsole = (patch: Partial<ConsoleSettings>) =>
     void enqueueSettingsUpdate({ console: patch }).catch((err) => message.error(cleanError(err)));
-  };
 
   const stepConsoleFont = (delta: number) => {
     const next = Math.max(16, Math.min(30, consoleFontSize + delta));
@@ -1095,32 +1116,41 @@ function PrompterSettingsTab({
     0,
     HUD_STYLES.findIndex((s) => s.value === hud.style),
   );
+  const activeConsoleThemeIdx = Math.max(
+    0,
+    CONSOLE_THEMES.findIndex((t) => t.value === effectiveConsole.theme),
+  );
 
   return (
     <div className="settings-canvas">
-      <div className="prompter-preview-card">
+      <section className="prompter-surface" aria-label="提词视图配置">
         <div className="prompter-preview-bar">
           <Segmented
-            size="small"
+            className="prompter-surface-tabs"
+            aria-label="选择要配置的提词视图"
             options={[
               { label: '单屏顶部浮窗', value: 'hud' },
               { label: '双屏演讲工作台', value: 'console' },
             ]}
-            value={previewSurface}
-            onChange={(v) => setPreviewSurface(v as PreviewSurface)}
+            value={activeSurface}
+            onChange={(v) => setActiveSurface(v as PreviewSurface)}
           />
-          <Segmented
-            size="small"
-            options={[
-              { label: '指导卡', value: 'guidance' },
-              { label: '口播稿', value: 'verbatim' },
-            ]}
-            value={previewMode}
-            onChange={(v) => setPreviewMode(v as CardMode)}
-          />
+          <div className="prompter-preview-mode">
+            <span className="prompter-preview-mode__label">预览</span>
+            <Segmented
+              size="small"
+              aria-label="切换预览内容模式"
+              options={[
+                { label: '指导卡', value: 'guidance' },
+                { label: '口播稿', value: 'verbatim' },
+              ]}
+              value={previewMode}
+              onChange={(v) => setPreviewMode(v as CardMode)}
+            />
+          </div>
         </div>
 
-        {previewSurface === 'hud' ? (
+        {activeSurface === 'hud' ? (
           <HudPreview
             hud={{ ...hud, opacity }}
             scriptLayout={effectivePrompter.scriptLayout}
@@ -1140,7 +1170,191 @@ function PrompterSettingsTab({
             onModeChange={setPreviewMode}
           />
         )}
-      </div>
+
+        <div
+          className="settings-group__body prompter-surface__panel"
+          role="tabpanel"
+          aria-label={activeSurface === 'hud' ? '单屏顶部浮窗设置' : '双屏演讲工作台设置'}
+        >
+          {activeSurface === 'hud' ? (
+            <>
+              <Field id="hud-style" flashId={flashId} label="样式" hint="按放映环境和自己的习惯挑一种">
+                <div
+                  className="style-picker"
+                  role="radiogroup"
+                  aria-label="顶部浮窗样式"
+                  onKeyDown={(e) => handleRadioGroupKeyDown(e, HUD_STYLES, activeHudStyleIdx, (s) => setHud({ style: s.value }))}
+                >
+                  {HUD_STYLES.map((s, idx) => (
+                    <button
+                      key={s.value}
+                      type="button"
+                      role="radio"
+                      tabIndex={idx === activeHudStyleIdx ? 0 : -1}
+                      aria-checked={hud.style === s.value}
+                      className={`style-option ${hud.style === s.value ? 'is-active' : ''}`}
+                      onClick={() => setHud({ style: s.value })}
+                    >
+                      <span className={`style-option__swatch hud-panel hud-panel--${s.value}`} aria-hidden="true">
+                        <b />
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                      <span className="style-option__head">
+                        <strong>{s.label}</strong>
+                        {hud.style === s.value && <span className="style-option__dot" aria-hidden="true" />}
+                      </span>
+                      <span className="style-option__desc">{s.hint}</span>
+                    </button>
+                  ))}
+                </div>
+              </Field>
+              <Row id="hud-fontSize" flashId={flashId} label="文字大小" hint="离屏幕远就调大">
+                <Segmented options={FONT_SIZES} value={nearest(FONT_SIZES, hud.fontSize)} onChange={(fontSize) => setHud({ fontSize })} />
+              </Row>
+              <Row id="hud-width" flashId={flashId} label="宽度" hint="越宽一行字越多，视线移动也越大">
+                <Segmented options={WIDTHS} value={nearest(WIDTHS, hud.width)} onChange={(width) => setHud({ width })} />
+              </Row>
+              <Row id="hud-opacity" flashId={flashId} label="背景深浅" hint="淡一些能透出后面的内容">
+                <div className="studio-contrast-ctrl">
+                  <Slider
+                    min={60}
+                    max={100}
+                    step={5}
+                    value={Math.round(opacity * 100)}
+                    onChange={(v) => setOpacity(v / 100)}
+                    onChangeComplete={(v) => setHud({ opacity: v / 100 })}
+                    tooltip={{ formatter: (v) => `${v}%` }}
+                    style={{ width: 170 }}
+                  />
+                  <span className="settings-value studio-contrast-val">{Math.round(opacity * 100)}%</span>
+                </div>
+              </Row>
+              <Row
+                id="hud-dock"
+                flashId={flashId}
+                label="停在哪条边"
+                hint={
+                  dragKey
+                    ? `都在那条边的中间，按 ${dragKey} 解锁后也能直接拖`
+                    : '都在那条边的中间，解锁拖动后也能直接拖'
+                }
+              >
+                <Segmented options={DOCKS} value={hud.dock} onChange={(dock) => setHud({ dock })} />
+              </Row>
+              <Row
+                id="hud-screen"
+                flashId={flashId}
+                label="在哪块屏幕"
+                hint={dragKey ? `按 ${dragKey} 解锁后可直接将顶部浮窗拖到其他屏幕顶部` : '解锁拖动后可直接拖到其他屏幕顶部'}
+                below={
+                  !screen.internal && (
+                    <p className="settings-warning">
+                      已开启防录屏保护，但部分应用整屏共享仍可能拍到浮窗（共享屏幕时请只共享放映窗口），且看得到这块屏幕的人也能直接看到。别把它放在投影或观众面前的屏幕上；拔掉这块屏后，浮窗会自动回到笔记本屏幕。
+                    </p>
+                  )
+                }
+              >
+                <span className="settings-value">{screen.internal ? '笔记本屏幕' : `「${screen.name}」`}</span>
+                {!screen.internal && (
+                  <Button size="small" onClick={() => setHud({ dock: 'top', displayId: null })}>
+                    回到笔记本屏幕
+                  </Button>
+                )}
+              </Row>
+            </>
+          ) : (
+            <>
+              <Field
+                id="console-theme"
+                flashId={flashId}
+                label="工作台主题"
+                hint="双屏扩展放映时演讲者屏幕的配色，独立于单屏顶部浮窗"
+              >
+                <div
+                  className="style-picker style-picker--2col"
+                  role="radiogroup"
+                  aria-label="双屏演讲工作台主题"
+                  onKeyDown={(e) =>
+                    handleRadioGroupKeyDown(e, CONSOLE_THEMES, activeConsoleThemeIdx, (t) => setConsole({ theme: t.value }))
+                  }
+                >
+                  {CONSOLE_THEMES.map((t, idx) => {
+                    const active = effectiveConsole.theme === t.value;
+                    return (
+                      <button
+                        key={t.value}
+                        type="button"
+                        role="radio"
+                        tabIndex={idx === activeConsoleThemeIdx ? 0 : -1}
+                        aria-checked={active}
+                        className={`style-option ${active ? 'is-active' : ''}`}
+                        onClick={() => setConsole({ theme: t.value })}
+                      >
+                        <span className="console-theme-swatch" data-theme={t.value} aria-hidden="true">
+                          <span className="console-theme-swatch__rail">
+                            <i />
+                            <i />
+                          </span>
+                          <span className="console-theme-swatch__stage">
+                            <i />
+                            <i />
+                            <i />
+                          </span>
+                        </span>
+                        <span className="style-option__head">
+                          <strong>{t.label}</strong>
+                          {active && <span className="style-option__dot" aria-hidden="true" />}
+                        </span>
+                        <span className="style-option__desc">{t.hint}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </Field>
+              <Row
+                id="console-fontSize"
+                flashId={flashId}
+                label="正文字号"
+                hint="控制演讲工作台指导卡与口播稿阅读字号（放映中也可按 + / - 调节）"
+              >
+                <div className="console-font-ctrl">
+                  <button
+                    type="button"
+                    className="console-font-step"
+                    disabled={consoleFontSize <= 16}
+                    aria-label="减小工作台字号"
+                    onClick={() => stepConsoleFont(-1)}
+                  >
+                    A-
+                  </button>
+                  <Slider
+                    min={16}
+                    max={30}
+                    step={1}
+                    value={consoleFontSize}
+                    onChange={(v) => setConsoleFontSize(v)}
+                    onChangeComplete={(v) => setConsole({ fontSize: v })}
+                    tooltip={{ formatter: (v) => `${v}px` }}
+                    style={{ width: 136 }}
+                  />
+                  <button
+                    type="button"
+                    className="console-font-step"
+                    disabled={consoleFontSize >= 30}
+                    aria-label="增大工作台字号"
+                    onClick={() => stepConsoleFont(1)}
+                  >
+                    A+
+                  </button>
+                  <span className="settings-value studio-contrast-val">{consoleFontSize}px</span>
+                </div>
+              </Row>
+            </>
+          )}
+        </div>
+      </section>
 
       <Group title="通用提词偏好">
         <Row
@@ -1190,172 +1404,6 @@ function PrompterSettingsTab({
               setPrompter({ scriptLayout: scriptLayout as ScriptLayout });
             }}
           />
-        </Row>
-      </Group>
-
-      <Group title="单屏顶部浮窗">
-        <Field id="hud-style" flashId={flashId} label="样式" hint="按放映环境和自己的习惯挑一种">
-          <div
-            className="style-picker"
-            role="radiogroup"
-            aria-label="顶部浮窗样式"
-            onKeyDown={(e) => handleRadioGroupKeyDown(e, HUD_STYLES, activeHudStyleIdx, (s) => setHud({ style: s.value }))}
-          >
-            {HUD_STYLES.map((s, idx) => (
-              <button
-                key={s.value}
-                type="button"
-                role="radio"
-                tabIndex={idx === activeHudStyleIdx ? 0 : -1}
-                aria-checked={hud.style === s.value}
-                className={`style-option ${hud.style === s.value ? 'is-active' : ''}`}
-                onClick={() => setHud({ style: s.value })}
-              >
-                <span className={`style-option__swatch hud-panel hud-panel--${s.value}`} aria-hidden="true">
-                  <b />
-                  <i />
-                  <i />
-                  <i />
-                </span>
-                <span className="style-option__head">
-                  <strong>{s.label}</strong>
-                  {hud.style === s.value && <span className="style-option__dot" aria-hidden="true" />}
-                </span>
-                <span className="style-option__desc">{s.hint}</span>
-              </button>
-            ))}
-          </div>
-        </Field>
-        <Row id="hud-fontSize" flashId={flashId} label="文字大小" hint="离屏幕远就调大">
-          <Segmented options={FONT_SIZES} value={nearest(FONT_SIZES, hud.fontSize)} onChange={(fontSize) => setHud({ fontSize })} />
-        </Row>
-        <Row id="hud-width" flashId={flashId} label="宽度" hint="越宽一行字越多，视线移动也越大">
-          <Segmented options={WIDTHS} value={nearest(WIDTHS, hud.width)} onChange={(width) => setHud({ width })} />
-        </Row>
-        <Row id="hud-opacity" flashId={flashId} label="背景深浅" hint="淡一些能透出后面的内容">
-          <div className="studio-contrast-ctrl">
-            <Slider
-              min={60}
-              max={100}
-              step={5}
-              value={Math.round(opacity * 100)}
-              onChange={(v) => {
-                setPreviewSurface('hud');
-                setOpacity(v / 100);
-              }}
-              onChangeComplete={(v) => setHud({ opacity: v / 100 })}
-              tooltip={{ formatter: (v) => `${v}%` }}
-              style={{ width: 170 }}
-            />
-            <span className="settings-value studio-contrast-val">{Math.round(opacity * 100)}%</span>
-          </div>
-        </Row>
-        <Row
-          id="hud-dock"
-          flashId={flashId}
-          label="停在哪条边"
-          hint={
-            dragKey
-              ? `都在那条边的中间，按 ${dragKey} 解锁后也能直接拖`
-              : '都在那条边的中间，解锁拖动后也能直接拖'
-          }
-        >
-          <Segmented options={DOCKS} value={hud.dock} onChange={(dock) => setHud({ dock })} />
-        </Row>
-        <Row
-          id="hud-screen"
-          flashId={flashId}
-          label="在哪块屏幕"
-          hint={dragKey ? `按 ${dragKey} 解锁后可直接将顶部浮窗拖到其他屏幕顶部` : '解锁拖动后可直接拖到其他屏幕顶部'}
-          below={
-            !screen.internal && (
-              <p className="settings-warning">
-                已开启防录屏保护，但部分应用整屏共享仍可能拍到浮窗（共享屏幕时请只共享放映窗口），且看得到这块屏幕的人也能直接看到。别把它放在投影或观众面前的屏幕上；拔掉这块屏后，浮窗会自动回到笔记本屏幕。
-              </p>
-            )
-          }
-        >
-          <span className="settings-value">{screen.internal ? '笔记本屏幕' : `「${screen.name}」`}</span>
-          {!screen.internal && (
-            <Button size="small" onClick={() => setHud({ dock: 'top', displayId: null })}>
-              回到笔记本屏幕
-            </Button>
-          )}
-        </Row>
-      </Group>
-
-      <Group title="双屏演讲工作台">
-        <Row
-          id="console-theme"
-          flashId={flashId}
-          label="工作台主题"
-          hint="双屏扩展放映时演讲者屏幕的配色，独立于单屏顶部浮窗"
-        >
-          <Segmented
-            options={[
-              {
-                label: (
-                  <span className="settings-seg-opt">
-                    <RiMoonClearLine size={14} />
-                    深色
-                  </span>
-                ),
-                value: 'dark',
-              },
-              {
-                label: (
-                  <span className="settings-seg-opt">
-                    <RiSunLine size={14} />
-                    浅色
-                  </span>
-                ),
-                value: 'light',
-              },
-            ]}
-            value={effectiveConsole.theme}
-            onChange={(theme) => setConsole({ theme: theme as ConsoleTheme })}
-          />
-        </Row>
-        <Row
-          id="console-fontSize"
-          flashId={flashId}
-          label="正文字号"
-          hint="控制演讲工作台指导卡与口播稿阅读字号（放映中也可按 + / - 调节）"
-        >
-          <div className="console-font-ctrl">
-            <button
-              type="button"
-              className="console-font-step"
-              disabled={consoleFontSize <= 16}
-              aria-label="减小工作台字号"
-              onClick={() => stepConsoleFont(-1)}
-            >
-              A-
-            </button>
-            <Slider
-              min={16}
-              max={30}
-              step={1}
-              value={consoleFontSize}
-              onChange={(v) => {
-                setPreviewSurface('console');
-                setConsoleFontSize(v);
-              }}
-              onChangeComplete={(v) => setConsole({ fontSize: v })}
-              tooltip={{ formatter: (v) => `${v}px` }}
-              style={{ width: 136 }}
-            />
-            <button
-              type="button"
-              className="console-font-step"
-              disabled={consoleFontSize >= 30}
-              aria-label="增大工作台字号"
-              onClick={() => stepConsoleFont(1)}
-            >
-              A+
-            </button>
-            <span className="settings-value studio-contrast-val">{consoleFontSize}px</span>
-          </div>
         </Row>
       </Group>
     </div>

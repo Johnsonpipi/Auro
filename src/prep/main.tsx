@@ -1859,6 +1859,9 @@ function Prep() {
                 }
               }}
               hudScreen={live.hud.screen}
+              defaultPrompterSurface={
+                live.presenterOpen || live.displayTopology === 'dual-extended' ? 'console' : 'hud'
+              }
               sample={slide?.cards ?? null}
               mode={live.mode}
             />
