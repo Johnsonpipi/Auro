@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Stealth Teleprompter &amp; Time Budgeted Rehearsal Guide for macOS &amp; Windows · Auro</title>
+  <meta name="description" content="How to use Auro capture protected teleprompter safely in Zoom, Teams, and Google Meet, avoid ScreenCaptureKit leaks, trigger the mirroring kill switch, sync with PowerPoint, and rehearse to a time budget.">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+
+  <link rel="canonical" href="https://johnsonpipi.github.io/Auro/guides/stealth-teleprompter/">
+  <link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/guides/stealth-teleprompter/">
+  <link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/">
+  <link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/">
+  <link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/guides/stealth-teleprompter/">
+
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Auro">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:title" content="Stealth Teleprompter &amp; Time Budgeted Rehearsal Guide">
+  <meta property="og:description" content="Screen sharing checklist for Zoom, Teams, and Google Meet plus PowerPoint slide sync and per slide pacing.">
+  <meta property="og:url" content="https://johnsonpipi.github.io/Auro/guides/stealth-teleprompter/">
+  <meta property="og:image" content="https://johnsonpipi.github.io/Auro/assets/screenshots/studio.png">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="icon" type="image/png" href="../../assets/icon/auro-tab.png" sizes="64x64">
+  <link rel="apple-touch-icon" href="../../assets/icon/auro-touch.png" sizes="180x180">
+  <link rel="preload" as="font" href="../../assets/fonts/gilda-display.woff2" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../../styles/main.css?v=47bcdfa8">
+  <script>(function(){try{var t=localStorage.getItem('auro-site-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "Auro Home", "item": "https://johnsonpipi.github.io/Auro/" },
+          { "@type": "ListItem", "position": 2, "name": "Stealth Teleprompter Guide", "item": "https://johnsonpipi.github.io/Auro/guides/stealth-teleprompter/" }
+        ]
+      },
+      {
+        "@type": "TechArticle",
+        "headline": "Stealth Teleprompter and Time Budgeted Rehearsal Guide for macOS and Windows",
+        "inLanguage": "en",
+        "author": { "@type": "Person", "name": "Johnsonpipi" },
+        "mainEntityOfPage": "https://johnsonpipi.github.io/Auro/guides/stealth-teleprompter/"
+      }
+    ]
+  }
+  </script>
+</head>
+<body class="article-page">
+  <a class="skip" href="#main">Skip to content</a>
+  <svg class="symbols" aria-hidden="true" width="0" height="0" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="arrow" viewBox="0 0 20 20"><g stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="8.4"/><path d="M6.7 10h6.6M10.4 7l3 3-3 3"/></g></symbol>
+    <symbol id="close" viewBox="0 0 20 20"><path d="m4 4 12 12M16 4 4 16" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  </svg>
+  <header class="site-header">
+    <nav class="rail" aria-label="Main navigation">
+      <a href="../../" class="brand"><img class="brand-mark" src="../../assets/icon/auro-plush.webp" width="38" height="38" alt=""><span>Auro</span></a>
+      <button type="button" class="menu-toggle" aria-controls="menu" aria-expanded="false" aria-label="Open menu"><span></span></button>
+      <div class="menu" id="menu">
+        <a href="../../#features">Features</a>
+        <a href="../../#present">Teleprompter</a>
+        <a href="../../#compare">Compare</a>
+        <div class="nav-group">
+          <a href="../../#guides">Guides<svg class="glyph glyph-down" width="15" height="15" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#down"/></svg></a>
+          <div class="dropdown">
+            <a href="../cli-to-pptx/"><svg class="glyph glyph-slides" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#slides"/></svg>Slides with a CLI</a>
+            <a href="./"><svg class="glyph glyph-mic" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#mic"/></svg>Rehearsal &amp; delivery</a>
+            <a href="../../privacy/"><svg class="glyph glyph-shield" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#shield"/></svg>Privacy &amp; data</a>
+          </div>
+        </div>
+        <div class="nav-group">
+          <button type="button" aria-expanded="false" aria-controls="dev-links">Developers<svg class="glyph glyph-down" width="15" height="15" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#down"/></svg></button>
+          <div class="dropdown" id="dev-links">
+            <a href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer"><svg class="glyph glyph-github" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>GitHub<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            <a href="https://github.com/Johnsonpipi/Auro/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer"><svg class="glyph glyph-history" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#history"/></svg>Changelog<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" data-install="source"><svg class="glyph glyph-terminal" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#terminal"/></svg>Run from source</a>
+          </div>
+        </div>
+        <a class="repo-shortcut" href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer" title="Auro on GitHub" aria-label="Auro on GitHub"><svg class="glyph glyph-github" width="21" height="21" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#github"/></svg></a>
+        <a class="language-switch" href="../../zh/guides/stealth-teleprompter/" lang="zh-CN" hreflang="zh-CN" aria-label="切换到中文"><svg class="glyph glyph-language" width="23" height="23" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#language"/></svg></a>
+        <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill" data-install><svg class="glyph glyph-download" width="18" height="18" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#download"/></svg>Download Auro</a>
+      </div>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="page-hero">
+      <div class="container">
+        <div class="page-hero-inner">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="../../">Auro Home</a>
+            <span aria-hidden="true">/</span>
+            <span>Stealth Teleprompter Guide</span>
+          </nav>
+          <h1 class="section-title">Stealth teleprompter and time budgeted rehearsal for macOS &amp; Windows</h1>
+          <p class="section-lead">
+            Whether a deck came from PPT Studio or an existing PowerPoint or PDF file, Auro assigns per slide seconds, builds cue cards and full scripts, and keeps your notes private during live calls and stage talks.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-tight">
+      <div class="container article-stack">
+        <article class="article-section">
+          <h2>1. Screen sharing safety checklist</h2>
+          <p>Both the teleprompter overlay and mini controller enable OS level capture protection on macOS and Windows. Auro also monitors display configuration via macOS <code class="inline-code">system_profiler</code> and Windows Win32 <code class="inline-code">QueryDisplayConfig</code>, hiding the prompter automatically if screen mirroring turns on.</p>
+          <div class="callout-box">
+            <p class="callout-title">Important note on macOS ScreenCaptureKit and video call clients</p>
+            <p class="text-base" style="color: var(--text-secondary);">
+              Newer macOS releases using <code>ScreenCaptureKit</code> and certain meeting clients can still capture protected windows when you share your entire screen. In Zoom, Microsoft Teams, Google Meet, or Feishu, follow three habits:
+            </p>
+            <ul style="padding-left: var(--sp-300); display: flex; flex-direction: column; gap: var(--sp-75); color: var(--text-secondary);">
+              <li>Share <strong>only the presentation window</strong> (Auro Stage or Microsoft PowerPoint) rather than the full desktop.</li>
+              <li>On an external projector or monitor, run in extended display mode so the audience screen shows clean slides only.</li>
+              <li>Verify the audience view before starting any high stakes talk.</li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="article-section">
+          <h2>2. Time budgeted cue cards, script editing, and pacing review</h2>
+          <ul>
+            <li><strong>Per slide time allocation</strong>: enter your presentation and Q&amp;A length, and Auro distributes seconds across slides based on content density (240 characters per minute by default). Each cue card lists one framing sentence, three talking points, critical numbers and names, and a transition line.</li>
+            <li><strong>Full script overlay without erratic jumping</strong>: displays the complete oral script for the current slide in either stepped breath beats or continuous paragraphs across glass, paper, high contrast, and subtitle styles.</li>
+            <li><strong>Dedicated script editor</strong>: press <kbd class="kbd">⌘B</kbd> / <kbd class="kbd">Ctrl+B</kbd> to mark vocal stress and type <kbd class="kbd">/</kbd> to add a breath pause, with undo history and live duration estimates.</li>
+            <li><strong>Live pacing and rebalancing</strong>: mark slides as required, normal, or skippable so Auro highlights what to cut when you fall behind. Any rehearsal longer than 30 seconds records planned vs actual timing and lets you rebalance budgets in one click.</li>
+            <li><strong>Incremental source sync</strong>: when an external <code class="inline-code">.pptx</code> or <code class="inline-code">.pdf</code> updates, Auro rewrites only changed slides while preserving your manual edits and rehearsal history.</li>
+          </ul>
+        </article>
+
+        <article class="article-section">
+          <h2>3. Native full screen stage &amp; PowerPoint sync</h2>
+          <div class="card-grid-2">
+            <div class="card">
+              <h3 class="card-title">Native full screen stage</h3>
+              <p class="card-desc">Present PDFs, Studio HTML decks with embedded video, and prepared external PPTX files natively. Preparing an external PPTX for the first time uses desktop PowerPoint to render pages; without PowerPoint, export your slides to PDF and import that PDF.</p>
+            </div>
+            <div class="card">
+              <h3 class="card-title">Microsoft PowerPoint slide sync</h3>
+              <p class="card-desc">Keep presenting directly in Microsoft PowerPoint while Auro tracks slide turns automatically via AppleScript on macOS or PowerPoint COM on Windows.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="article-section">
+          <h2>4. Keyboard shortcuts reference</h2>
+          <p>Global search runs inside the main Auro window. System wide shortcuts can be customized in Settings → Shortcuts with automatic conflict warnings.</p>
+          <div class="table-wrap">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">macOS</th>
+                  <th scope="col">Windows</th>
+                  <th scope="col">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><kbd class="kbd">⌘K</kbd></td><td><kbd class="kbd">Ctrl+K</kbd></td><td>Open global search in the main Auro window</td></tr>
+                <tr><td><kbd class="kbd">⌥⌘1</kbd> / <kbd class="kbd">⌥⌘2</kbd></td><td><kbd class="kbd">Ctrl+Alt+1</kbd> / <kbd class="kbd">Ctrl+Alt+2</kbd></td><td>Switch prompter view: cue card or full script</td></tr>
+                <tr><td><kbd class="kbd">⌥⌘H</kbd></td><td><kbd class="kbd">Ctrl+Alt+H</kbd></td><td>Hide or show the teleprompter overlay</td></tr>
+                <tr><td><kbd class="kbd">⌥⌘M</kbd></td><td><kbd class="kbd">Ctrl+Alt+M</kbd></td><td>Unlock or lock prompter dragging (snaps to nearest screen edge)</td></tr>
+                <tr><td><kbd class="kbd">⌥⌘T</kbd></td><td><kbd class="kbd">Ctrl+Alt+T</kbd></td><td>Start or pause the rehearsal timer</td></tr>
+                <tr><td><kbd class="kbd">⌥⌘L</kbd></td><td><kbd class="kbd">Ctrl+Alt+L</kbd></td><td>Start or stop meeting recording (obtain participant consent first)</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <div class="cta-panel">
+          <h2 class="cta-title">Import an existing deck and run a timed rehearsal</h2>
+          <p class="cta-sub">Free and open source for macOS 13+ and 64 bit Windows 10 and 11.</p>
+          <div class="notfound-actions">
+            <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill" data-install><svg class="glyph glyph-download" width="18" height="18" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#download"/></svg>Download Auro</a>
+            <a class="pill light" href="../../privacy/">Read privacy &amp; data flows</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="article-footer">
+  <div class="colophon rail">
+    <a href="../../" class="brand"><img class="brand-mark" src="../../assets/icon/auro-plush.webp" width="38" height="38" alt=""><span>Auro</span></a>
+    <div><small>© 2026 Auro</small>
+      <a href="../../privacy/">Privacy</a>
+      <a href="https://github.com/Johnsonpipi/Auro/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+      <a href="https://github.com/Johnsonpipi/Auro/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">Notices</a>
+    </div>
+    <div class="utilities">
+      <button type="button" data-theme-toggle aria-pressed="false" aria-label="Toggle dark mode">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+          <path class="moon" d="M20.6 14.3A9 9 0 0 1 9.7 3.4a9 9 0 1 0 10.9 10.9Z"/>
+          <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/></g>
+        </svg>
+      </button>
+      <a href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer" class="repo-link"><svg class="glyph glyph-github" width="19" height="19" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>GitHub<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+    </div>
+  </div>
+</footer>
+
+<dialog class="install" aria-labelledby="install-heading">
+  <form method="dialog"><button aria-label="Close"><svg class="icon " width="20" height="20" aria-hidden="true"><use href="#close"/></svg></button></form>
+  <h2 id="install-heading">Install Auro</h2>
+  <p>macOS 13+ · Windows 10 / 11 (64-bit)</p>
+  <p>Choose the .dmg for Apple silicon or the .exe for Windows x64. Checksums are listed with each release.</p>
+  <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill"><svg class="glyph glyph-github" width="19" height="19" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>Open GitHub Releases<svg class="glyph glyph-external" width="15" height="15" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+  <details>
+    <summary>Run from source</summary>
+    <p>Install Node.js 22.12.0 or later, then run these commands in your terminal.</p>
+    <pre><code>git clone https://github.com/Johnsonpipi/Auro.git
+cd Auro
+npm ci
+npm start</code></pre>
+    <button type="button" data-copy><svg class="glyph glyph-copy" width="16" height="16" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#copy"/></svg>Copy commands</button>
+    <span role="status"></span>
+  </details>
+</dialog>
+  <script src="../../scripts/main.js?v=66f183e4" defer></script>
+  <script src="../../scripts/motion.js?v=d74c85df" defer></script>
+</body>
+</html>

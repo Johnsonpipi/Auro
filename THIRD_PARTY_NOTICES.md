@@ -36,3 +36,11 @@ The offline bundled icon subset in [remix-subset.json](resources/ppt-studio/buil
 The presentation runtime includes starter components identified in the source headers of [deck-stage.js](resources/ppt-studio/runtime/deck-stage.js) and [image-slot.js](resources/ppt-studio/runtime/image-slot.js). HTML export embeds these components. The editable PPTX and template conversion code also records its upstream sources. These components, bundled layouts, images and logos require separate provenance and redistribution checks before wider distribution. No additional permissions for them are implied here.
 
 CLI integrations use separately installed programs. Their service terms apply when you connect an account. Vendor names and logos identify the supported providers and do not imply endorsement.
+
+
+## Auro website
+
+- [GSAP and ScrollTrigger](site/scripts/vendor/) are distributed with the [GreenSock standard license](https://gsap.com/standard-license/) notices in the source files.
+- [DM Sans](site/assets/fonts/dm-sans-LICENSE.txt), [Gilda Display](site/assets/fonts/gilda-display-LICENSE.txt) and the Auro Serif subset of [Source Han Serif](site/assets/fonts/source-han-serif-LICENSE.txt) include their SIL Open Font License texts.
+- The GitHub mark in [ui.svg](site/assets/icon/ui.svg) comes from Ant Design Icons. The file includes its MIT notice.
+- The globe reflection uses [Alps Field by Andreas Mischok](https://polyhaven.com/a/alps_field) from [Poly Haven](https://polyhaven.com/license) under CC0.

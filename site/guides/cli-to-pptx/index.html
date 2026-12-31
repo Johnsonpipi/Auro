@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Build Editable PowerPoint Decks with Claude Code, Codex &amp; Antigravity CLI · Auro</title>
+  <meta name="description" content="Step by step guide to using your local Claude Code CLI, Codex CLI, or Antigravity CLI (agy acp) in Auro to build 16:9 editable PPTX decks with native charts, showcase blocks, asvg:svgBlip vector icons, and speaker notes.">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+
+  <link rel="canonical" href="https://johnsonpipi.github.io/Auro/guides/cli-to-pptx/">
+  <link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/guides/cli-to-pptx/">
+  <link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/">
+  <link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/">
+  <link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/guides/cli-to-pptx/">
+
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Auro">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:title" content="Build Editable PPTX Decks with Claude Code, Codex, and Antigravity CLI">
+  <meta property="og:description" content="Reuse your signed in coding CLI inside Auro to generate 1920x1080 editable PowerPoint decks without a separate AI slide subscription.">
+  <meta property="og:url" content="https://johnsonpipi.github.io/Auro/guides/cli-to-pptx/">
+  <meta property="og:image" content="https://johnsonpipi.github.io/Auro/assets/screenshots/studio.png">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="icon" type="image/png" href="../../assets/icon/auro-tab.png" sizes="64x64">
+  <link rel="apple-touch-icon" href="../../assets/icon/auro-touch.png" sizes="180x180">
+  <link rel="preload" as="font" href="../../assets/fonts/gilda-display.woff2" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../../styles/main.css?v=47bcdfa8">
+  <script>(function(){try{var t=localStorage.getItem('auro-site-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "Auro Home", "item": "https://johnsonpipi.github.io/Auro/" },
+          { "@type": "ListItem", "position": 2, "name": "CLI to PPTX Guide", "item": "https://johnsonpipi.github.io/Auro/guides/cli-to-pptx/" }
+        ]
+      },
+      {
+        "@type": "TechArticle",
+        "headline": "Build Editable PowerPoint Decks with Claude Code, Codex CLI, and Antigravity CLI",
+        "inLanguage": "en",
+        "author": { "@type": "Person", "name": "Johnsonpipi" },
+        "mainEntityOfPage": "https://johnsonpipi.github.io/Auro/guides/cli-to-pptx/"
+      }
+    ]
+  }
+  </script>
+</head>
+<body class="article-page">
+  <a class="skip" href="#main">Skip to content</a>
+  <svg class="symbols" aria-hidden="true" width="0" height="0" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="arrow" viewBox="0 0 20 20"><g stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="8.4"/><path d="M6.7 10h6.6M10.4 7l3 3-3 3"/></g></symbol>
+    <symbol id="close" viewBox="0 0 20 20"><path d="m4 4 12 12M16 4 4 16" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  </svg>
+  <header class="site-header">
+    <nav class="rail" aria-label="Main navigation">
+      <a href="../../" class="brand"><img class="brand-mark" src="../../assets/icon/auro-plush.webp" width="38" height="38" alt=""><span>Auro</span></a>
+      <button type="button" class="menu-toggle" aria-controls="menu" aria-expanded="false" aria-label="Open menu"><span></span></button>
+      <div class="menu" id="menu">
+        <a href="../../#features">Features</a>
+        <a href="../../#present">Teleprompter</a>
+        <a href="../../#compare">Compare</a>
+        <div class="nav-group">
+          <a href="../../#guides">Guides<svg class="glyph glyph-down" width="15" height="15" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#down"/></svg></a>
+          <div class="dropdown">
+            <a href="./"><svg class="glyph glyph-slides" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#slides"/></svg>Slides with a CLI</a>
+            <a href="../stealth-teleprompter/"><svg class="glyph glyph-mic" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#mic"/></svg>Rehearsal &amp; delivery</a>
+            <a href="../../privacy/"><svg class="glyph glyph-shield" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#shield"/></svg>Privacy &amp; data</a>
+          </div>
+        </div>
+        <div class="nav-group">
+          <button type="button" aria-expanded="false" aria-controls="dev-links">Developers<svg class="glyph glyph-down" width="15" height="15" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#down"/></svg></button>
+          <div class="dropdown" id="dev-links">
+            <a href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer"><svg class="glyph glyph-github" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>GitHub<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            <a href="https://github.com/Johnsonpipi/Auro/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer"><svg class="glyph glyph-history" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#history"/></svg>Changelog<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" data-install="source"><svg class="glyph glyph-terminal" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#terminal"/></svg>Run from source</a>
+          </div>
+        </div>
+        <a class="repo-shortcut" href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer" title="Auro on GitHub" aria-label="Auro on GitHub"><svg class="glyph glyph-github" width="21" height="21" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#github"/></svg></a>
+        <a class="language-switch" href="../../zh/guides/cli-to-pptx/" lang="zh-CN" hreflang="zh-CN" aria-label="切换到中文"><svg class="glyph glyph-language" width="23" height="23" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#language"/></svg></a>
+        <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill" data-install><svg class="glyph glyph-download" width="18" height="18" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#download"/></svg>Download Auro</a>
+      </div>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="page-hero">
+      <div class="container">
+        <div class="page-hero-inner">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="../../">Auro Home</a>
+            <span aria-hidden="true">/</span>
+            <span>CLI to PPTX Guide</span>
+          </nav>
+          <h1 class="section-title">Build editable PowerPoint decks with Claude Code, Codex, and Antigravity CLI</h1>
+          <p class="section-lead">
+            If you already use Claude Code CLI, Codex CLI, or Antigravity CLI on your workstation, Auro connects over their official protocols, reuses sessions, and turns docs, screenshots, or old PPTX files into editable 1920×1080 PowerPoint decks.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-tight">
+      <div class="container article-stack">
+        <figure class="media-frame">
+          <img
+            class="media-frame-img"
+            src="../../assets/screenshots/engines.png"
+            data-zoom-src="../../assets/screenshots/engines.png"
+            width="1220"
+            height="762"
+            alt="Auro Studio Engine settings detecting Codex CLI, Claude Code CLI, and Antigravity CLI with connection verification"
+          >
+          <figcaption class="media-caption">Settings → Studio Engine: auto detects local CLI binaries and tests connectivity in one click</figcaption>
+        </figure>
+
+        <article class="article-section">
+          <h2>1. Connect your signed in coding CLI</h2>
+          <ol>
+            <li><strong>Verify CLI login in your terminal</strong>: confirm <code class="inline-code">claude</code>, <code class="inline-code">codex</code>, or <code class="inline-code">agy</code> is installed and authenticated.</li>
+            <li><strong>Enable the engine in Auro</strong>: open Settings → Studio Engine, click Check All to auto detect binary paths, toggle your preferred CLI as default, and optionally assign a separate model for the Script channel so slide building and talk tracks never override each other.</li>
+            <li><strong>Attach references and build</strong>: drop in PDFs (up to 50 MB each), DOCX, Markdown, CSV, JSON, HTML, images, short recordings (MP4, MOV, WebM), or an existing <code class="inline-code">.pptx</code>. Paste screenshots with <kbd class="kbd">⌘V</kbd> / <kbd class="kbd">Ctrl+V</kbd> or <code class="inline-code">@</code> mention reusable logos and assets from the Asset Library.</li>
+          </ol>
+        </article>
+
+        <article class="article-section">
+          <h2>2. Structure every deck with eight built in playbooks</h2>
+          <p>Type <code class="inline-code">/</code> in Studio Hub, the chat bar, or PPTX import to pin a playbook (<code class="inline-code">/auto</code> restores auto detection). Delivery adapts across <code class="inline-code">live-talk</code>, <code class="inline-code">training</code>, and reading focused <code class="inline-code">handout</code> modes.</p>
+
+          <div class="table-wrap">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Playbook</th>
+                  <th scope="col">Slash trigger</th>
+                  <th scope="col">Intended scenario &amp; output behavior</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td>Solution Pitch</td><td><code>/解决方案</code></td><td>Presales architecture proposals, RFPs, and enterprise pitches</td></tr>
+                <tr><td>Product Showcase</td><td><code>/产品介绍</code></td><td>Feature launches, product walkthroughs, and customer demos</td></tr>
+                <tr><td>User Manual &amp; Training</td><td><code>/操作手册</code></td><td>Pairs video keyframes and screenshot callouts for onboarding</td></tr>
+                <tr><td>Business Plan &amp; Pitch</td><td><code>/商业计划书</code></td><td>Fundraising decks, market sizing, and financial summaries</td></tr>
+                <tr><td>Work Review &amp; Ops Retro</td><td><code>/工作汇报</code></td><td>Quarterly reviews, OKR readouts, and operational retrospectives</td></tr>
+                <tr><td>Industry Research</td><td><code>/行业研究</code></td><td>Defaults to handout mode with dense, self contained insights</td></tr>
+                <tr><td>Keynote Speech</td><td><code>/主题演讲</code></td><td>Visual narrative decks tuned for live stage pacing</td></tr>
+                <tr><td>Technical Review</td><td><code>/技术方案</code></td><td>Architecture trade offs, benchmarks, and engineering reviews</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="article-section">
+          <h2>3. Native PowerPoint fidelity &amp; Point and Edit</h2>
+          <p>Instead of flattening every slide into a static image, Auro translates structured slide components into native PowerPoint objects:</p>
+          <ul>
+            <li><strong>Editable ECharts figures</strong>: click a bar or chart element in Studio to adjust a value and synchronize related KPIs on the slide. Supported charts export as editable labels and native shapes.</li>
+            <li><strong>Structured showcase blocks</strong>: <code class="inline-code">window-frame</code>, <code class="inline-code">ui-callout</code> (with <code class="inline-code">autoFocus</code> numbered callouts and detail panels), <code class="inline-code">step-rail</code>, and <code class="inline-code">bento-showcase</code> export as editable groups with <code class="inline-code">&lt;a:srcRect&gt;</code> cropped images.</li>
+            <li><strong>Dual track vector icons</strong>: 293 bundled offline icons and sanitized SVG logos embed as <code class="inline-code">asvg:svgBlip</code> vectors alongside 3x PNG fallbacks so icons stay crisp on large projectors.</li>
+            <li><strong>Outline control &amp; slide history</strong>: drag slide handles or reorder by keyboard (Space to pick up, arrow keys to move, Space to drop), and restore earlier versions of any individual slide.</li>
+          </ul>
+        </article>
+
+        <article class="article-section">
+          <h2>4. Studio slash commands reference</h2>
+          <pre class="code-block"><code>/new        Start a new presentation
+/template   Switch or inspect a design system template
+/publish    Sync the deck to the prep desk for rehearsal
+/check      Run layout and copy validation checks
+/source     Inspect slide source markup
+/auto       Restore automatic playbook detection
+@asset      Insert a reusable logo, icon, or screenshot from the Asset Library</code></pre>
+        </article>
+
+        <div class="callout-box">
+          <p class="callout-title">Note on remote requests from local CLIs</p>
+          <p class="text-base" style="color: var(--text-secondary);">
+            Installed coding CLIs execute locally but typically call remote model APIs under your CLI account. For strictly local generation, point Settings → Model Services to a local Ollama endpoint and review the <a href="../../privacy/" style="color: var(--accent); font-weight: 600;">privacy &amp; data flows guide</a>.
+          </p>
+        </div>
+
+        <div class="cta-panel">
+          <h2 class="cta-title">Turn your notes into an editable PPTX with your CLI</h2>
+          <p class="cta-sub">Export editable PPTX with speaker notes, PDF, or standalone HTML, then rehearse directly in Auro.</p>
+          <div class="notfound-actions">
+            <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill" data-install><svg class="glyph glyph-download" width="18" height="18" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#download"/></svg>Download Auro</a>
+            <a class="pill light" href="../stealth-teleprompter/">Next: Stealth teleprompter guide</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="article-footer">
+  <div class="colophon rail">
+    <a href="../../" class="brand"><img class="brand-mark" src="../../assets/icon/auro-plush.webp" width="38" height="38" alt=""><span>Auro</span></a>
+    <div><small>© 2026 Auro</small>
+      <a href="../../privacy/">Privacy</a>
+      <a href="https://github.com/Johnsonpipi/Auro/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+      <a href="https://github.com/Johnsonpipi/Auro/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">Notices</a>
+    </div>
+    <div class="utilities">
+      <button type="button" data-theme-toggle aria-pressed="false" aria-label="Toggle dark mode">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+          <path class="moon" d="M20.6 14.3A9 9 0 0 1 9.7 3.4a9 9 0 1 0 10.9 10.9Z"/>
+          <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/></g>
+        </svg>
+      </button>
+      <a href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer" class="repo-link"><svg class="glyph glyph-github" width="19" height="19" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>GitHub<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+    </div>
+  </div>
+</footer>
+
+<dialog class="install" aria-labelledby="install-heading">
+  <form method="dialog"><button aria-label="Close"><svg class="icon " width="20" height="20" aria-hidden="true"><use href="#close"/></svg></button></form>
+  <h2 id="install-heading">Install Auro</h2>
+  <p>macOS 13+ · Windows 10 / 11 (64-bit)</p>
+  <p>Choose the .dmg for Apple silicon or the .exe for Windows x64. Checksums are listed with each release.</p>
+  <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill"><svg class="glyph glyph-github" width="19" height="19" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>Open GitHub Releases<svg class="glyph glyph-external" width="15" height="15" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+  <details>
+    <summary>Run from source</summary>
+    <p>Install Node.js 22.12.0 or later, then run these commands in your terminal.</p>
+    <pre><code>git clone https://github.com/Johnsonpipi/Auro.git
+cd Auro
+npm ci
+npm start</code></pre>
+    <button type="button" data-copy><svg class="glyph glyph-copy" width="16" height="16" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#copy"/></svg>Copy commands</button>
+    <span role="status"></span>
+  </details>
+</dialog>
+  <script src="../../scripts/main.js?v=66f183e4" defer></script>
+  <script src="../../scripts/motion.js?v=d74c85df" defer></script>
+</body>
+</html>

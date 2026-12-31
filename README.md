@@ -12,7 +12,7 @@ Projects are stored locally. Cloud features send relevant content to the service
 
 ![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Electron](https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white) ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB) [![Licenses](https://img.shields.io/badge/licenses-see_notices-111111)](THIRD_PARTY_NOTICES.md)
 
-**[Quick start](#quick-start)** &nbsp;·&nbsp; **[Features](#what-it-does)** &nbsp;·&nbsp; **[Compare](#how-auro-compares)** &nbsp;·&nbsp; **[FAQ](#faq)** &nbsp;·&nbsp; [Windows FAQ](#windows-faq) &nbsp;·&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
+**[Website](https://johnsonpipi.github.io/Auro/)** &nbsp;·&nbsp; **[Quick start](#quick-start)** &nbsp;·&nbsp; **[Features](#what-it-does)** &nbsp;·&nbsp; **[Compare](#how-auro-compares)** &nbsp;·&nbsp; **[FAQ](#faq)** &nbsp;·&nbsp; [Windows FAQ](#windows-faq) &nbsp;·&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
 
 <br>
 
@@ -51,7 +51,7 @@ Most tools handle only one half of presenting: either generating slides or scrol
 
 ## Quick start
 
-**1 · Install Auro 0.3.1**. Download the [macOS DMG (Apple Silicon)](https://github.com/Johnsonpipi/Auro/releases/download/v0.3.1/Auro-0.3.1-arm64.dmg) or the [Windows installer (x64)](https://github.com/Johnsonpipi/Auro/releases/download/v0.3.1/Auro-0.3.1-Setup-x64.exe). The Mac app is ad hoc signed and has not been notarized. The Windows installer is unsigned. See the [release notes and SHA-256 checksums](https://github.com/Johnsonpipi/Auro/releases/tag/v0.3.1) before installing.
+**1 · Install Auro**. Get the [latest release](https://github.com/Johnsonpipi/Auro/releases/latest). Choose the arm64 DMG for Apple silicon or the x64 EXE for Windows. The Mac app is ad hoc signed and has not been notarized. The Windows installer is unsigned. Check the release notes and SHA-256 checksums before installing.
 
 To run from source, install Node.js 22.12.0 or later. In the project root, run `npm ci` and then `npm start`. Electron may download its runtime on the first launch. See [Build from source](#build-from-source).
 

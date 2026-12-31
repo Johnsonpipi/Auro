@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Page not found · Auro</title>
+  <meta name="robots" content="noindex, follow">
+  <script>
+    if (location.pathname.startsWith('/Auro/')) {
+      const base = document.createElement('base');
+      base.href = '/Auro/';
+      document.head.append(base);
+    }
+    try { if (localStorage.getItem('auro-site-theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch {}
+  </script>
+  <link rel="icon" type="image/png" href="./assets/icon/auro-tab.png" sizes="64x64">
+  <link rel="stylesheet" href="./styles/main.css?v=47bcdfa8">
+</head>
+<body>
+  <main class="notfound-wrap">
+    <span class="notfound-code">404</span>
+    <h1>Page not found</h1>
+    <p class="section-lead" lang="zh-CN">找不到这个页面</p>
+    <div class="notfound-actions">
+      <a class="pill" href="./">Back to Auro</a>
+      <a class="language-switch" href="./zh/" lang="zh-CN" hreflang="zh-CN" aria-label="返回中文首页"><svg class="glyph glyph-language" width="23" height="23" aria-hidden="true"><use href="./assets/icon/ui.svg?v=44eb5a50#language"/></svg></a>
+    </div>
+  </main>
+</body>
+</html>

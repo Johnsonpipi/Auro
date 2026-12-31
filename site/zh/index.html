@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Auro · 开源 AI PPT 制作与防录屏演讲提词助手 (macOS 与 Windows)</title>
+  <meta name="description" content="Auro 是一款免费开源、本地优先的桌面应用，支持内置 Agent 与本机 Claude Code、Codex、Antigravity CLI 生成原生可编辑 PPTX，按目标时长排练配速，并在放映时提供防录屏提词浮窗。">
+  <meta name="keywords" content="Auro, 开源 AI PPT, 本地 AI PPT 工具, Gamma 开源替代, Claude Code 做 PPT, Codex CLI PPTX, Antigravity CLI, 防录屏提词器, 演讲提词助手, 可编辑 PPTX 生成, macOS, Windows">
+  <meta name="author" content="Johnsonpipi">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+
+  <link rel="canonical" href="https://johnsonpipi.github.io/Auro/zh/">
+  <link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/">
+  <link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/">
+  <link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/">
+  <link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Auro">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:title" content="Auro · 开源 AI PPT 制作与防录屏演讲提词助手">
+  <meta property="og:description" content="用内置 Agent 或本机 Claude Code、Codex、Antigravity CLI 生成原生可编辑 PPTX，按目标时长排练，放映时使用防录屏提词浮窗。支持 macOS 与 Windows。">
+  <meta property="og:url" content="https://johnsonpipi.github.io/Auro/zh/">
+  <meta property="og:image" content="https://johnsonpipi.github.io/Auro/assets/screenshots/studio.png">
+  <meta property="og:image:width" content="1220">
+  <meta property="og:image:height" content="762">
+  <meta property="og:image:alt" content="Auro 开源 AI PPT 制作与防录屏演讲提词助手界面预览">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Auro · 开源 AI PPT 制作与防录屏演讲提词助手">
+  <meta name="twitter:description" content="本地优先的开源桌面应用：会议知识沉淀、AI 生成原生可编辑 PPTX、按时长排练配速与防录屏提词。">
+  <meta name="twitter:image" content="https://johnsonpipi.github.io/Auro/assets/screenshots/studio.png">
+
+  <link rel="icon" type="image/png" href="../assets/icon/auro-tab.png" sizes="64x64">
+  <link rel="apple-touch-icon" href="../assets/icon/auro-touch.png" sizes="180x180">
+  <link rel="preload" as="font" href="../assets/fonts/gilda-display.woff2" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../styles/main.css?v=47bcdfa8">
+  <link rel="preload" as="image" href="../assets/art/machine.webp" fetchpriority="high">
+  <link rel="stylesheet" href="../styles/illustrated.css?v=25caf2f7">
+  <link rel="stylesheet" href="../styles/home.css?v=c1f79509">
+  <link rel="stylesheet" href="../styles/rehearsal.css?v=3d603473">
+  <script>(function(){try{var t=localStorage.getItem('auro-site-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://johnsonpipi.github.io/Auro/zh/#website",
+        "url": "https://johnsonpipi.github.io/Auro/zh/",
+        "name": "Auro",
+        "inLanguage": "zh-CN",
+        "description": "开源 AI PPT 制作与防录屏演讲提词助手，支持 macOS 与 Windows。"
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://johnsonpipi.github.io/Auro/zh/#software",
+        "name": "Auro",
+        "alternateName": ["Auro AI Presentation Studio", "Auro 演讲提词助手"],
+        "applicationCategory": "BusinessApplication",
+        "applicationSubCategory": "Presentation Software & Teleprompter",
+        "operatingSystem": "macOS 13+, Windows 10 (64-bit), Windows 11 (64-bit)",
+        "softwareVersion": "0.3.1",
+        "url": "https://johnsonpipi.github.io/Auro/zh/",
+        "codeRepository": "https://github.com/Johnsonpipi/Auro",
+        "license": "https://github.com/Johnsonpipi/Auro/blob/main/LICENSE",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "screenshot": [
+          "https://johnsonpipi.github.io/Auro/assets/screenshots/studio.png",
+          "https://johnsonpipi.github.io/Auro/assets/screenshots/engines.png",
+          "https://johnsonpipi.github.io/Auro/assets/screenshots/template-library.png",
+          "https://johnsonpipi.github.io/Auro/assets/screenshots/template-detail.png"
+        ],
+        "featureList": [
+          "内置 Agent 与本机 Claude Code、Codex、Antigravity CLI 生成 16:9 原生可编辑 PPTX",
+          "导出可编辑文字、ECharts 图表、展示原语、asvg:svgBlip 矢量图标与演讲者备注",
+          "八套内置设计体系与八套叙事体裁，支持从 PDF 或 HTML 提取自定义模板",
+          "内置 293 枚离线矢量图标与全局及项目双作用域资源库",
+          "会议录音转写、放映锚点与人工确认入库的四维项目知识库",
+          "按总时长分配每页秒数，生成指导卡、口播稿与超时略过建议",
+          "系统级防录屏提词浮窗、屏幕镜像自动隐藏与 Microsoft PowerPoint 翻页联动"
+        ],
+        "sameAs": [
+          "https://github.com/Johnsonpipi/Auro"
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body class="landing">
+  <a class="skip" href="#main">跳至正文</a>
+  <svg class="symbols" aria-hidden="true" width="0" height="0" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="arrow" viewBox="0 0 20 20"><g stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="8.4"/><path d="M6.7 10h6.6M10.4 7l3 3-3 3"/></g></symbol>
+    <symbol id="close" viewBox="0 0 20 20"><path d="m4 4 12 12M16 4 4 16" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  </svg>
+  <header class="site-header">
+    <nav class="rail" aria-label="主导航">
+      <a href="./" class="brand"><img class="brand-mark" src="../assets/icon/auro-plush.webp" width="38" height="38" alt=""><span>Auro</span></a>
+      <button type="button" class="menu-toggle" aria-controls="menu" aria-expanded="false" aria-label="打开菜单"><span></span></button>
+      <div class="menu" id="menu">
+        <a href="#features">功能概览</a>
+        <a href="#present">演讲提词</a>
+        <a href="#compare">工具对比</a>
+        <div class="nav-group">
+          <a href="#guides">使用指南<svg class="glyph glyph-down" width="15" height="15" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#down"/></svg></a>
+          <div class="dropdown">
+            <a href="./guides/cli-to-pptx/"><svg class="glyph glyph-slides" width="17" height="17" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#slides"/></svg>用 CLI 制作 PPT</a>
+            <a href="./guides/stealth-teleprompter/"><svg class="glyph glyph-mic" width="17" height="17" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#mic"/></svg>排练与放映</a>
+            <a href="./privacy/"><svg class="glyph glyph-shield" width="17" height="17" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#shield"/></svg>隐私与数据流向</a>
+          </div>
+        </div>
+        <div class="nav-group">
+          <button type="button" aria-expanded="false" aria-controls="dev-links">开发者<svg class="glyph glyph-down" width="15" height="15" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#down"/></svg></button>
+          <div class="dropdown" id="dev-links">
+            <a href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer"><svg class="glyph glyph-github" width="17" height="17" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#github"/></svg>GitHub<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            <a href="https://github.com/Johnsonpipi/Auro/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer"><svg class="glyph glyph-history" width="17" height="17" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#history"/></svg>更新日志<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" data-install="source"><svg class="glyph glyph-terminal" width="17" height="17" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#terminal"/></svg>从源码运行</a>
+          </div>
+        </div>
+        <a class="repo-shortcut" href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer" title="Auro 的 GitHub 仓库" aria-label="Auro 的 GitHub 仓库"><svg class="glyph glyph-github" width="21" height="21" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#github"/></svg></a>
+        <a class="language-switch" href="../" lang="en" hreflang="en" aria-label="Switch to English"><svg class="glyph glyph-language" width="23" height="23" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#language"/></svg></a>
+        <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill" data-install><svg class="glyph glyph-download" width="18" height="18" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#download"/></svg>下载 Auro</a>
+      </div>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="hero" aria-labelledby="headline">
+      <div class="hero-window rail">
+        <div class="hero-frame">
+          <div class="hero-copy">
+            <h1 id="headline">Auro<br><span>AI 演示与提词助手</span></h1>
+            <p>把文档和旧 PPT 变成可编辑的幻灯片。<br>排练时逐页计时，开讲时提词浮窗跟着翻页。</p>
+          </div>
+          <div class="projector-stage">
+            <button class="machine" type="button" aria-label="试讲一分钟，体验 Auro 提词浮窗" aria-controls="viewer" aria-expanded="false" disabled>
+              <img width="1536" height="1024" src="../assets/art/machine.webp" alt="" fetchpriority="high">
+              <canvas class="mechanics" width="1536" height="1024" aria-hidden="true"></canvas>
+              <canvas class="orb" width="480" height="480" aria-hidden="true"></canvas>
+              <span class="explore-label">点击试讲</span>
+            </button>
+          </div>
+          <div id="viewer" class="viewer" role="region" aria-label="一分钟试讲" tabindex="-1" hidden>
+            <div class="deck">
+              <div class="frames"></div>
+              <div class="slide-copy" aria-live="polite" aria-atomic="true">
+                <h2></h2>
+                <p></p>
+              </div>
+            </div>
+            <div class="player-tools">
+              <button type="button" data-exit class="glass" aria-label="退出试讲" title="Esc"><svg class="i-close" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l14 14M5 19 19 5"/></svg><span>退出</span></button>
+              <div class="perspective glass" role="group" aria-label="切换视角">
+                <button type="button" data-view="speaker" aria-pressed="true"><svg class="i-person" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.8"/><path d="M4.5 20c.2-4 3.1-6 7.5-6s7.3 2 7.5 6"/></svg>演讲者</button>
+                <button type="button" data-view="audience" aria-pressed="false"><svg class="i-screen" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></svg>观众</button>
+              </div>
+              <a class="glass sample-file" href="../assets/demo/auro-ocean-zh.pptx" download aria-label="下载带讲稿的示例 PPTX" title="下载带讲稿的示例 PPTX"><svg class="i-download" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg><span>示例 PPTX</span></a>
+            </div>
+            <aside class="speaker-note" aria-label="提词浮窗示例">
+              <div class="note-toolbar">
+                <button type="button" class="grip" aria-label="移动浮窗，按方向键移动或双击复位" title="拖动浮窗，双击复位"><svg class="i-grip" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="4" r=".7" fill="currentColor"/><circle cx="8" cy="12" r=".7" fill="currentColor"/><circle cx="8" cy="20" r=".7" fill="currentColor"/><circle cx="16" cy="4" r=".7" fill="currentColor"/><circle cx="16" cy="12" r=".7" fill="currentColor"/><circle cx="16" cy="20" r=".7" fill="currentColor"/></svg></button>
+                <button type="button" class="note-clock">
+                  <svg class="i-pause" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 5v14m7-14v14" stroke-width="3.5"/></svg><svg class="i-play" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4 19 12 6 20Z" fill="currentColor"/></svg>
+                  <span class="used">00:00</span><span class="limit"></span>
+                </button>
+                <div class="note-modes" role="group" aria-label="提词模式">
+                  <button type="button" data-mode="script" aria-pressed="true">口播稿</button>
+                  <button type="button" data-mode="guide" aria-pressed="false">指导卡</button>
+                </div>
+              </div>
+              <div class="note-lines"></div>
+              <div class="pace-track" aria-hidden="true"><i></i></div>
+            </aside>
+            <div class="page-turn glass">
+              <button type="button" data-back><svg class="i-left" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12H4m7-7-7 7 7 7"/></svg><span>上一页</span></button>
+              <span class="folio"></span>
+              <button type="button" data-forward><span>下一页</span><svg class="i-right" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+            </div>
+            <div class="recap" hidden>
+              <h2 tabindex="-1">排练结束</h2>
+              <p class="total-time"></p>
+              <table>
+                <thead><tr><th>幻灯片</th><th>计划</th><th>用时</th></tr></thead>
+                <tbody></tbody>
+              </table>
+              <button type="button" class="pill light" data-restart><svg class="i-repeat" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg>再练一次</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="features rail" id="features" aria-labelledby="feature-title">
+      <div class="intro">
+        <h2 id="feature-title">从初稿到开讲</h2>
+        <p>在同一个桌面应用里做幻灯片、写讲稿、练习演讲。项目保存在你的电脑上。</p>
+      </div>
+      <div class="showcase">
+        <ul class="feature-list">
+          <li class="selected">
+            <div class="feature-heading">
+              <h3><button id="tab-studio" aria-expanded="true" aria-controls="info-studio">PPT 创作坊</button></h3>
+              <a href="./guides/cli-to-pptx/" aria-label="PPT 创作坊 · 查看指南">查看指南<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            </div>
+            <div class="details" id="info-studio">
+              <div><p>拖入参考资料，确认大纲后逐页生成。导出到 PowerPoint，还能修改文字和图表。</p></div>
+            </div>
+            <button type="button" class="demo studio" data-zoom-src="../assets/screenshots/studio.png" aria-label="放大查看 PPT 创作坊界面">
+              <img loading="lazy" width="1220" height="762" src="../assets/screenshots/studio.png" alt="PPT 创作坊界面"><span class="typing" aria-hidden="true"><span>用这份调研报告，做一场十分钟的汇报。</span></span>
+            </button>
+          </li>
+          <li>
+            <div class="feature-heading">
+              <h3><button id="tab-templates" aria-expanded="false" aria-controls="info-templates">模板库</button></h3>
+              <a href="./guides/cli-to-pptx/" aria-label="模板库 · 查看指南">查看指南<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            </div>
+            <div class="details" id="info-templates">
+              <div><p>从八套内置模板中挑选，也可以从自己的 PDF 或网页中提取配色和版式。</p></div>
+            </div>
+            <button type="button" class="demo templates" data-zoom-src="../assets/screenshots/template-library.png" aria-label="放大查看 模板库与单页预览">
+              <img loading="lazy" width="1220" height="762" src="../assets/screenshots/template-library.png" alt="模板库与单页预览"><img loading="lazy" width="1220" height="762" class="sample" src="../assets/screenshots/template-detail.png" alt="">
+            </button>
+          </li>
+          <li>
+            <div class="feature-heading">
+              <h3><button id="tab-engines" aria-expanded="false" aria-controls="info-engines">模型接入</button></h3>
+              <a href="./guides/cli-to-pptx/" aria-label="模型接入 · 查看指南">查看指南<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            </div>
+            <div class="details" id="info-engines">
+              <div><p>接入本机 Ollama、自选 API，或使用已登录的 Claude Code、Codex 和 Antigravity CLI。</p></div>
+            </div>
+            <button type="button" class="demo engines" data-zoom-src="../assets/screenshots/engines.png" aria-label="放大查看 创作坊引擎设置">
+              <img loading="lazy" width="1220" height="762" src="../assets/screenshots/engines.png" alt="创作坊引擎设置"><span class="engine-highlight"></span>
+            </button>
+          </li>
+          <li>
+            <div class="feature-heading">
+              <h3><button id="tab-rehearse" aria-expanded="false" aria-controls="info-rehearse">计时排练</button></h3>
+              <a href="./guides/stealth-teleprompter/" aria-label="计时排练 · 查看指南">查看指南<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            </div>
+            <div class="details" id="info-rehearse">
+              <div><p>输入演讲时长，Auro 会把时间分到每一页。排练后，还能按你的实际语速重新分配。</p></div>
+            </div>
+            <div class="demo rehearsal"><button type="button" class="start-talk" aria-controls="viewer" disabled><span><svg class="i-play" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4 19 12 6 20Z" fill="currentColor"/></svg>开始试讲</span></button>
+              <div class="timing">
+                <div><span>排练计时</span><span>01 / 03</span></div>
+                <strong>00:08</strong><span> / 01:00</span>
+                <div class="progress"></div>
+                <div><span>本页用时</span><span><span data-slide-clock>00:08</span> / 00:15</span></div>
+              </div>
+            </div>
+          </li>
+          <li>
+            <div class="feature-heading">
+              <h3><button id="tab-speak" aria-expanded="false" aria-controls="info-speak">放映提词</button></h3>
+              <a href="./guides/stealth-teleprompter/" aria-label="放映提词 · 查看指南">查看指南<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            </div>
+            <div class="details" id="info-speak">
+              <div><p>导入 PPTX 或 PDF，生成讲稿。放映时，独立浮窗显示当前页的提示和用时。</p></div>
+            </div>
+            <div class="demo speaking"><button type="button" class="start-talk" aria-controls="viewer" disabled><span><svg class="i-play" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4 19 12 6 20Z" fill="currentColor"/></svg>开始试讲</span></button>
+              <div class="talk-slide">
+                <span>山巅的海洋</span>
+              </div>
+              <div class="cue">
+                <div><span>提词浮窗</span><span>01 / 03</span></div>
+                仔细看石头上这一圈圈的纹路。
+              </div>
+            </div>
+          </li>
+        </ul>
+        <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill" data-install>开始使用 Auro<svg class="icon" width="20" height="20" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+    </section>
+
+    <section class="present rail" id="present" aria-labelledby="present-title">
+      <figure class="preview-stage">
+        <img loading="lazy" src="../assets/art/vantage.webp" width="1080" height="1620" alt="">
+        <div class="preview-switch" role="group" aria-label="切换放映画面" hidden>
+          <button type="button" aria-controls="preview-note" aria-pressed="true" data-perspective="audience"><svg class="i-screen" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></svg>观众视角</button>
+          <button type="button" aria-controls="preview-note" aria-pressed="false" data-perspective="speaker"><svg class="i-person" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.8"/><path d="M4.5 20c.2-4 3.1-6 7.5-6s7.3 2 7.5 6"/></svg>演讲者视角</button>
+        </div>
+        <button class="preview-note" id="preview-note" type="button" title="拖动浮窗，或点按切换位置" hidden>
+          <span class="preview-bar">
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="3" r="1.25"/><circle cx="11" cy="3" r="1.25"/><circle cx="5" cy="8" r="1.25"/><circle cx="11" cy="8" r="1.25"/><circle cx="5" cy="13" r="1.25"/><circle cx="11" cy="13" r="1.25"/></svg>
+            拖动提词浮窗
+          </span>
+          <span>山顶的岩石里，<br>为什么会有海洋化石？</span>
+        </button>
+      </figure>
+      <div>
+        <h2 id="present-title">观众看幻灯片，<br>你看讲稿。</h2>
+        <p>Auro 跟随 PowerPoint 翻页，提词浮窗默认开启防录屏保护。部分会议软件仍可能录到浮窗，请只共享放映窗口，并提前核对观众看到的画面。</p>
+        <a href="./guides/stealth-teleprompter/" class="pill">了解防录屏提词<svg class="icon" width="20" height="20" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+    </section>
+
+    <section class="spread comparison rail" id="compare" aria-labelledby="compare-title">
+      <div class="spread-copy">
+        <h2 id="compare-title">工具对比</h2>
+        <div class="choices">
+          <details name="comparison" open>
+            <summary>
+              <span class="tool">Auro</span>
+              <span class="task">限时汇报与答辩</span>
+            </summary>
+            <div class="decision">
+              <p>设好总时长，Auro 会为每页分配时间，放映时讲稿跟着翻页。</p>
+              <p>项目默认保存在本机，导出的 PPTX 可以继续编辑。</p>
+            </div>
+          </details>
+          <details name="comparison">
+            <summary>
+              <span class="tool">Gamma</span>
+              <span class="task">和同事在线改稿</span>
+            </summary>
+            <div class="decision">
+              <p>用 <a href="https://help.gamma.app/en/articles/11047226-how-do-collaboration-and-sharing-settings-work-in-gamma" target="_blank" rel="noopener noreferrer">Gamma</a> 分享链接，邀请同事在线评论或一起改稿。</p>
+              <p>需要交付文件时，Gamma 和 Auro 都能导出 PPTX。</p>
+            </div>
+          </details>
+          <details name="comparison">
+            <summary>
+              <span class="tool">Presenton</span>
+              <span class="task">批量生成报告</span>
+            </summary>
+            <div class="decision">
+              <p>用 <a href="https://docs.presenton.ai/api-guides/presentation-generation-flows" target="_blank" rel="noopener noreferrer">Presenton</a> 的 API 按同一套模板为各部门生成周报。</p>
+              <p>只做一份汇报，可以把资料拖进 Auro 生成初稿。</p>
+            </div>
+          </details>
+          <details name="comparison">
+            <summary>
+              <span class="tool">Slidev / Marp</span>
+              <span class="task">用 Markdown 写幻灯片</span>
+            </summary>
+            <div class="decision">
+              <p>用 <a href="https://sli.dev/guide/why" target="_blank" rel="noopener noreferrer">Slidev</a> 在幻灯片里嵌入可交互的代码示例。</p>
+              <p>用 <a href="https://marp.app/" target="_blank" rel="noopener noreferrer">Marp</a> 把 Markdown 直接转成 PDF 或 PPTX。</p>
+            </div>
+          </details>
+          <details name="comparison">
+            <summary>
+              <span class="tool">QPrompt</span>
+              <span class="task">对着镜头读稿</span>
+            </summary>
+            <div class="decision">
+              <p>录视频时，用 <a href="https://qprompt.app/" target="_blank" rel="noopener noreferrer">QPrompt</a> 把提词区调到镜头附近。</p>
+              <p>配合 PowerPoint 演讲时，Auro 能随翻页切换讲稿。</p>
+            </div>
+          </details>
+        </div>
+        <button type="button" class="pill" data-try-talk aria-controls="viewer" disabled><svg class="glyph glyph-play" width="20" height="20" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#play"/></svg>试讲 1 分钟</button>
+      </div>
+      <div class="spread-art">
+        <img loading="lazy" src="../assets/art/optics.webp" width="840" height="840" alt="">
+      </div>
+    </section>
+
+    <section class="guides" id="guides" aria-labelledby="guide-title">
+      <div class="rail">
+        <h2 id="guide-title">使用指南</h2>
+        <div class="resources">
+          <a class="resource" href="./guides/cli-to-pptx/">
+            <img loading="lazy" width="840" height="840" src="../assets/art/sketch.webp" alt="">
+            <h3>用 CLI 做 PPT</h3>
+            <div>
+              <span>Claude Code · Codex</span>
+              <p>用本机工具生成可编辑的幻灯片。</p>
+              <u>阅读 →</u>
+            </div>
+          </a>
+          <a class="resource" href="./guides/stealth-teleprompter/">
+            <img loading="lazy" width="840" height="840" src="../assets/art/rehearsal.webp" alt="">
+            <h3>排练与放映</h3>
+            <div>
+              <span>PowerPoint · PDF</span>
+              <p>分配每页时长，设置提词浮窗，检查共享画面。</p>
+              <u>阅读 →</u>
+            </div>
+          </a>
+          <a class="resource" href="./privacy/">
+            <img loading="lazy" width="1024" height="1024" src="../assets/art/archive.webp" alt="">
+            <h3>隐私与数据</h3>
+            <div>
+              <span>本机存储 · 云端服务</span>
+              <p>哪些资料留在本机，哪些会发给服务商？</p>
+              <u>阅读 →</u>
+            </div>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <section class="finale rail">
+      <img loading="lazy" src="../assets/art/horizon.webp" width="1536" height="1024" alt="">
+      <h2>下一场演讲，<br>用 Auro 准备。</h2>
+      <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill" data-install><svg class="glyph glyph-download" width="18" height="18" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#download"/></svg>下载 Auro</a>
+      <nav aria-label="页脚导航">
+        <a href="#features">功能概览</a>
+        <a href="./guides/cli-to-pptx/">PPT 创作</a>
+        <a href="./guides/stealth-teleprompter/">排练与提词</a>
+        <a href="#compare">工具对比</a>
+        <a href="./privacy/">隐私说明</a>
+        <a href="https://github.com/Johnsonpipi/Auro/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">更新日志</a>
+        <a href="https://github.com/Johnsonpipi/Auro/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">安全报告</a>
+      </nav>
+    </section>
+  <div class="colophon rail">
+    <a href="./" class="brand"><img class="brand-mark" src="../assets/icon/auro-plush.webp" width="38" height="38" alt=""><span>Auro</span></a>
+    <div><small>© 2026 Auro</small>
+      <a href="./privacy/">隐私说明</a>
+      <a href="https://github.com/Johnsonpipi/Auro/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT 许可</a>
+      <a href="https://github.com/Johnsonpipi/Auro/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">第三方声明</a>
+    </div>
+    <div class="utilities">
+      <button type="button" data-theme-toggle aria-pressed="false" aria-label="切换深色主题">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+          <path class="moon" d="M20.6 14.3A9 9 0 0 1 9.7 3.4a9 9 0 1 0 10.9 10.9Z"/>
+          <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/></g>
+        </svg>
+      </button>
+      <a href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer" class="repo-link"><svg class="glyph glyph-github" width="19" height="19" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#github"/></svg>GitHub<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+    </div>
+  </div>
+</footer>
+
+<dialog class="install" aria-labelledby="install-heading">
+  <form method="dialog"><button aria-label="关闭"><svg class="icon" width="20" height="20" aria-hidden="true"><use href="#close"/></svg></button></form>
+  <h2 id="install-heading">安装 Auro</h2>
+  <p>macOS 13+ · Windows 10 / 11 (64-bit)</p>
+  <p>Apple 芯片的 Mac 请选择 .dmg，Windows x64 请选择 .exe。发布页提供文件校验值。</p>
+  <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill"><svg class="glyph glyph-github" width="19" height="19" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#github"/></svg>前往 GitHub Releases<svg class="glyph glyph-external" width="15" height="15" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+  <details>
+    <summary>从源码运行</summary>
+    <p>安装 Node.js 22.12.0 或更高版本后，在终端执行以下命令。</p>
+    <pre><code>git clone https://github.com/Johnsonpipi/Auro.git
+cd Auro
+npm ci
+npm start</code></pre>
+    <button type="button" data-copy><svg class="glyph glyph-copy" width="16" height="16" aria-hidden="true"><use href="../assets/icon/ui.svg?v=44eb5a50#copy"/></svg>复制命令</button>
+    <span role="status"></span>
+  </details>
+</dialog>
+  <script src="../scripts/main.js?v=66f183e4" defer></script>
+  <script src="../scripts/motion.js?v=d74c85df" defer></script>
+  <script src="../scripts/illustrated.js?v=41ccd071" defer></script>
+  <script src="../scripts/vendor/gsap.min.js" defer></script>
+  <script src="../scripts/vendor/ScrollTrigger.min.js" defer></script>
+  <script src="../scripts/home.js?v=bd76f167" defer></script>
+  <script src="../scripts/projector.js?v=9ac5b8c6" type="module"></script>
+</body>
+</html>

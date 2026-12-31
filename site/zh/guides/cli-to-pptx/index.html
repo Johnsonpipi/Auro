@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>用 Claude Code、Codex 与 Antigravity CLI 生成原生可编辑 PPTX 指南 · Auro</title>
+  <meta name="description" content="详细指南：在 Auro 中接入本机已登录的 Claude Code CLI、Codex CLI 与 Antigravity CLI (agy acp)，使用八套叙事体裁、点选修改图表并导出含矢量图标与演讲者备注的可编辑 PPTX。">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+
+  <link rel="canonical" href="https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/">
+  <link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/">
+  <link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/">
+  <link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/guides/cli-to-pptx/">
+  <link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/guides/cli-to-pptx/">
+
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Auro">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:title" content="用 Claude Code、Codex 与 Antigravity CLI 生成原生可编辑 PPTX">
+  <meta property="og:description" content="无需额外 AI PPT 会员：复用本机编程 CLI，通过八套叙事体裁与点选修改导出可编辑 PowerPoint 文件。">
+  <meta property="og:url" content="https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/">
+  <meta property="og:image" content="https://johnsonpipi.github.io/Auro/assets/screenshots/studio.png">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="icon" type="image/png" href="../../../assets/icon/auro-tab.png" sizes="64x64">
+  <link rel="apple-touch-icon" href="../../../assets/icon/auro-touch.png" sizes="180x180">
+  <link rel="preload" as="font" href="../../../assets/fonts/gilda-display.woff2" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../../../styles/main.css?v=47bcdfa8">
+  <script>(function(){try{var t=localStorage.getItem('auro-site-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "Auro 首页", "item": "https://johnsonpipi.github.io/Auro/zh/" },
+          { "@type": "ListItem", "position": 2, "name": "CLI 生成可编辑 PPTX 指南", "item": "https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/" }
+        ]
+      },
+      {
+        "@type": "TechArticle",
+        "headline": "用 Claude Code、Codex 与 Antigravity CLI 生成原生可编辑 PPTX 完整指南",
+        "inLanguage": "zh-CN",
+        "author": { "@type": "Person", "name": "Johnsonpipi" },
+        "mainEntityOfPage": "https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/"
+      }
+    ]
+  }
+  </script>
+</head>
+<body class="article-page">
+  <a class="skip" href="#main">跳至正文</a>
+  <svg class="symbols" aria-hidden="true" width="0" height="0" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="arrow" viewBox="0 0 20 20"><g stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="8.4"/><path d="M6.7 10h6.6M10.4 7l3 3-3 3"/></g></symbol>
+    <symbol id="close" viewBox="0 0 20 20"><path d="m4 4 12 12M16 4 4 16" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  </svg>
+  <header class="site-header">
+    <nav class="rail" aria-label="主导航">
+      <a href="../../" class="brand"><img class="brand-mark" src="../../../assets/icon/auro-plush.webp" width="38" height="38" alt=""><span>Auro</span></a>
+      <button type="button" class="menu-toggle" aria-controls="menu" aria-expanded="false" aria-label="打开菜单"><span></span></button>
+      <div class="menu" id="menu">
+        <a href="../../#features">功能概览</a>
+        <a href="../../#present">演讲提词</a>
+        <a href="../../#compare">工具对比</a>
+        <div class="nav-group">
+          <a href="../../#guides">使用指南<svg class="glyph glyph-down" width="15" height="15" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#down"/></svg></a>
+          <div class="dropdown">
+            <a href="./"><svg class="glyph glyph-slides" width="17" height="17" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#slides"/></svg>用 CLI 制作 PPT</a>
+            <a href="../stealth-teleprompter/"><svg class="glyph glyph-mic" width="17" height="17" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#mic"/></svg>排练与放映</a>
+            <a href="../../privacy/"><svg class="glyph glyph-shield" width="17" height="17" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#shield"/></svg>隐私与数据流向</a>
+          </div>
+        </div>
+        <div class="nav-group">
+          <button type="button" aria-expanded="false" aria-controls="dev-links">开发者<svg class="glyph glyph-down" width="15" height="15" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#down"/></svg></button>
+          <div class="dropdown" id="dev-links">
+            <a href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer"><svg class="glyph glyph-github" width="17" height="17" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>GitHub<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            <a href="https://github.com/Johnsonpipi/Auro/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer"><svg class="glyph glyph-history" width="17" height="17" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#history"/></svg>更新日志<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" data-install="source"><svg class="glyph glyph-terminal" width="17" height="17" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#terminal"/></svg>从源码运行</a>
+          </div>
+        </div>
+        <a class="repo-shortcut" href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer" title="Auro 的 GitHub 仓库" aria-label="Auro 的 GitHub 仓库"><svg class="glyph glyph-github" width="21" height="21" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#github"/></svg></a>
+        <a class="language-switch" href="../../../guides/cli-to-pptx/" lang="en" hreflang="en" aria-label="Switch to English"><svg class="glyph glyph-language" width="23" height="23" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#language"/></svg></a>
+        <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill" data-install><svg class="glyph glyph-download" width="18" height="18" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#download"/></svg>下载 Auro</a>
+      </div>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="page-hero">
+      <div class="container">
+        <div class="page-hero-inner">
+          <nav class="breadcrumb" aria-label="面包屑">
+            <a href="../../">Auro 首页</a>
+            <span aria-hidden="true">/</span>
+            <span>CLI 生成可编辑 PPTX 指南</span>
+          </nav>
+          <h1 class="section-title">用 Claude Code、Codex 与 Antigravity CLI 生成原生可编辑 PPTX</h1>
+          <p class="section-lead">
+            如果你本机已经登录了 Claude Code CLI、Codex CLI 或 Antigravity CLI，Auro 会通过官方协议直接调用它们并复用会话，将文档、截图或旧 PPTX 转化为 1920×1080 原生可编辑 PowerPoint 文稿。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-tight">
+      <div class="container article-stack">
+        <figure class="media-frame">
+          <img
+            class="media-frame-img"
+            src="../../../assets/screenshots/engines.png"
+            data-zoom-src="../../../assets/screenshots/engines.png"
+            width="1220"
+            height="762"
+            alt="Auro 设置中的创作坊引擎界面：自动检测本机 Codex CLI、Claude Code CLI 与 Antigravity CLI 并测试连接"
+          >
+          <figcaption class="media-caption">设置 → 创作坊引擎：自动检测已安装 CLI 路径，支持一键检查连接</figcaption>
+        </figure>
+
+        <article class="article-section">
+          <h2>一、接入本机编程 CLI 的三个步骤</h2>
+          <ol>
+            <li><strong>确保本机 CLI 已完成登录</strong>：在终端确认 <code class="inline-code">claude</code>、<code class="inline-code">codex</code> 或 <code class="inline-code">agy</code> 可正常运行。</li>
+            <li><strong>在 Auro 中启用对应引擎</strong>：打开「设置 → 创作坊引擎」，点击「检查全部」自动探测可执行文件路径，点击开关设为默认执行引擎，并可按需单独指定<strong>讲稿通道模型</strong>，实现制图与口播稿模型分离记忆。</li>
+            <li><strong>拖入资料开始生成</strong>：回到 PPT 创作坊，支持拖入 PDF（单文件上限 50 MB）、DOCX、Markdown、CSV、JSON、HTML、图片、短录屏（MP4 / MOV / WebM）或旧 <code class="inline-code">.pptx</code>，也可以用 <kbd class="kbd">⌘V</kbd> / <kbd class="kbd">Ctrl+V</kbd> 粘贴截图或用 <code class="inline-code">@</code> 提及资源库素材。</li>
+          </ol>
+        </article>
+
+        <article class="article-section">
+          <h2>二、用八套内置叙事体裁约束内容结构</h2>
+          <p>在创作坊首页、对话栏或 PPTX 导入处输入 <code class="inline-code">/</code> 即可锁定体裁（输入 <code class="inline-code">/自动</code> 恢复自动识别），并可按汇报场景切换 <code class="inline-code">live-talk</code>（现场汇报）、<code class="inline-code">training</code>（实操培训）或 <code class="inline-code">handout</code>（外发独立阅读）交付模式。</p>
+
+          <div class="table-wrap">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">斜杠命令</th>
+                  <th scope="col">内置叙事体裁</th>
+                  <th scope="col">默认交付倾向与典型用途</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>/解决方案</code></td><td>商业与政企解决方案</td><td>售前方案汇报、政企招投标与项目立项</td></tr>
+                <tr><td><code>/产品介绍</code></td><td>产品介绍与特性发布</td><td>新品发布、核心功能演示与客户宣讲</td></tr>
+                <tr><td><code>/操作手册</code></td><td>操作手册与实操培训</td><td>结合截图抽帧与 UI 标注，用于上手培训与 SOP</td></tr>
+                <tr><td><code>/商业计划书</code></td><td>商业计划书与融资路演</td><td>投资人路演、市场规模与财务测算</td></tr>
+                <tr><td><code>/工作汇报</code></td><td>工作汇报与经营复盘</td><td>季度复盘、OKR 总结与年终述职</td></tr>
+                <tr><td><code>/行业研究</code></td><td>行业研究与调研报告</td><td>默认外发独立阅读模式，信息密度高</td></tr>
+                <tr><td><code>/主题演讲</code></td><td>主题演讲与大会 Keynote</td><td>强观点视觉排版，配合口播稿现场讲演</td></tr>
+                <tr><td><code>/技术方案</code></td><td>技术方案与架构评审</td><td>系统架构图、性能指标与工程选型评审</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="article-section">
+          <h2>三、点选修改与原生 PPTX 导出规格</h2>
+          <p>Auro 不是把网页截成整张图片塞进幻灯片，而是把受支持的视觉组件直接映射为 PowerPoint 原生对象：</p>
+          <ul>
+            <li><strong>可编辑 ECharts 图表</strong>：在支持点选的柱状图等图表上点击单个数据柱（例如 Q4），输入指令「把 Q4 改为 192 万元，并同步本页关联指标」，Agent 会同步修正图表与关联卡片，导出 PPTX 后标签和图形均可继续编辑。</li>
+            <li><strong>可编辑展示原语</strong>：内置 <code class="inline-code">window-frame</code>、带 <code class="inline-code">autoFocus</code> 编号标框与细节放大面板的 <code class="inline-code">ui-callout</code>、<code class="inline-code">step-rail</code> 与 <code class="inline-code">bento-showcase</code>，导出为 PowerPoint 原生分组与 <code class="inline-code">&lt;a:srcRect&gt;</code> 裁切原图。</li>
+            <li><strong>双轨矢量 SVG 图标与品牌 Logo</strong>：内置 293 枚离线图标及资源库中的净化 SVG，导出时以 <code class="inline-code">asvg:svgBlip</code> 矢量叠加 3 倍 PNG 回退双轨写入，在高分屏和大投影仪上放大不发虚。</li>
+            <li><strong>完整大纲控制与单页回滚</strong>：确认大纲前可拖拽或用键盘（聚焦手柄按空格拿起、方向键移动、空格放下）调整页序，生成后可对任意单页恢复历史版本。</li>
+          </ul>
+        </article>
+
+        <article class="article-section">
+          <h2>四、常用斜杠命令速查</h2>
+          <pre class="code-block"><code>/new        新建演示文稿
+/template   切换或预览设计体系模板
+/publish    将文稿同步到讲稿备战台开始排练
+/check      运行版式与文案核验
+/source     查看当前页面源码
+/自动       恢复叙事体裁自动识别
+@素材名     从全局或项目资源库插入 Logo、图标或产品截图</code></pre>
+        </article>
+
+        <div class="callout-box">
+          <p class="callout-title">提示：关于本机 CLI 的数据流向</p>
+          <p class="text-base" style="color: var(--text-secondary);">
+            即使 CLI 运行在你的本机终端，Claude Code、Codex 与 Antigravity CLI 仍会将请求发送给各自的远端模型服务商。如需严格本地化处理，请在模型服务中切换为本机 Ollama 端点并查阅<a href="../../privacy/" style="color: var(--accent); font-weight: 600;">隐私与数据流向说明</a>。
+          </p>
+        </div>
+
+        <div class="cta-panel">
+          <h2 class="cta-title">用你手头的 CLI 跑通第一份可编辑 PPTX</h2>
+          <p class="cta-sub">支持 PDF、PPTX、单文件 HTML 三种导出格式，也可以直接同步到防录屏提词台。</p>
+          <div class="notfound-actions">
+            <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill" data-install><svg class="glyph glyph-download" width="18" height="18" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#download"/></svg>下载 Auro</a>
+            <a class="pill light" href="../stealth-teleprompter/">下一步：防录屏提词指南</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="article-footer">
+  <div class="colophon rail">
+    <a href="../../" class="brand"><img class="brand-mark" src="../../../assets/icon/auro-plush.webp" width="38" height="38" alt=""><span>Auro</span></a>
+    <div><small>© 2026 Auro</small>
+      <a href="../../privacy/">隐私说明</a>
+      <a href="https://github.com/Johnsonpipi/Auro/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT 许可</a>
+      <a href="https://github.com/Johnsonpipi/Auro/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">第三方声明</a>
+    </div>
+    <div class="utilities">
+      <button type="button" data-theme-toggle aria-pressed="false" aria-label="切换深色主题">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+          <path class="moon" d="M20.6 14.3A9 9 0 0 1 9.7 3.4a9 9 0 1 0 10.9 10.9Z"/>
+          <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/></g>
+        </svg>
+      </button>
+      <a href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer" class="repo-link"><svg class="glyph glyph-github" width="19" height="19" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>GitHub<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+    </div>
+  </div>
+</footer>
+
+<dialog class="install" aria-labelledby="install-heading">
+  <form method="dialog"><button aria-label="关闭"><svg class="icon " width="20" height="20" aria-hidden="true"><use href="#close"/></svg></button></form>
+  <h2 id="install-heading">安装 Auro</h2>
+  <p>macOS 13+ · Windows 10 / 11 (64-bit)</p>
+  <p>Apple 芯片的 Mac 请选择 .dmg，Windows x64 请选择 .exe。发布页提供文件校验值。</p>
+  <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill"><svg class="glyph glyph-github" width="19" height="19" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>前往 GitHub Releases<svg class="glyph glyph-external" width="15" height="15" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+  <details>
+    <summary>从源码运行</summary>
+    <p>安装 Node.js 22.12.0 或更高版本后，在终端执行以下命令。</p>
+    <pre><code>git clone https://github.com/Johnsonpipi/Auro.git
+cd Auro
+npm ci
+npm start</code></pre>
+    <button type="button" data-copy><svg class="glyph glyph-copy" width="16" height="16" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#copy"/></svg>复制命令</button>
+    <span role="status"></span>
+  </details>
+</dialog>
+  <script src="../../../scripts/main.js?v=66f183e4" defer></script>
+  <script src="../../../scripts/motion.js?v=d74c85df" defer></script>
+</body>
+</html>

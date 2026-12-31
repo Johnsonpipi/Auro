@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>工具对比 · Auro、Gamma、Presenton、Slidev、Marp 和 QPrompt</title>
+  <meta name="description" content="限时答辩、多人改稿、批量生成 PPT、用 Markdown 做演示或录制口播，看看每种场景适合哪款工具。">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+
+  <link rel="canonical" href="https://johnsonpipi.github.io/Auro/zh/compare/">
+  <link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/compare/">
+  <link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/compare/">
+  <link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/compare/">
+  <link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/compare/">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Auro">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:title" content="工具对比 · Auro、Gamma、Presenton、Slidev、Marp 和 QPrompt">
+  <meta property="og:description" content="限时答辩、多人改稿、批量生成 PPT、用 Markdown 做演示或录制口播，看看每种场景适合哪款工具。">
+  <meta property="og:url" content="https://johnsonpipi.github.io/Auro/zh/compare/">
+  <meta property="og:image" content="https://johnsonpipi.github.io/Auro/assets/screenshots/studio.png">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="icon" type="image/png" href="../../assets/icon/auro-tab.png" sizes="64x64">
+  <link rel="apple-touch-icon" href="../../assets/icon/auro-touch.png" sizes="180x180">
+  <link rel="preload" as="font" href="../../assets/fonts/gilda-display.woff2" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../../styles/main.css?v=47bcdfa8">
+  <link rel="stylesheet" href="../../styles/illustrated.css?v=25caf2f7">
+  <script>(function(){try{var t=localStorage.getItem('auro-site-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "Auro 首页", "item": "https://johnsonpipi.github.io/Auro/zh/" },
+          { "@type": "ListItem", "position": 2, "name": "工具对比", "item": "https://johnsonpipi.github.io/Auro/zh/compare/" }
+        ]
+      },
+      {
+        "@type": "WebPage",
+        "name": "工具对比 · Auro、Gamma、Presenton、Slidev、Marp 和 QPrompt",
+        "description": "限时答辩、多人改稿、批量生成 PPT、用 Markdown 做演示或录制口播，看看每种场景适合哪款工具。",
+        "inLanguage": "zh-CN",
+        "url": "https://johnsonpipi.github.io/Auro/zh/compare/",
+        "about": [
+          { "@type": "SoftwareApplication", "name": "Auro" },
+          { "@type": "SoftwareApplication", "name": "Gamma" },
+          { "@type": "SoftwareApplication", "name": "Presenton" },
+          { "@type": "SoftwareApplication", "name": "Slidev" },
+          { "@type": "SoftwareApplication", "name": "Marp" },
+          { "@type": "SoftwareApplication", "name": "QPrompt" }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body class="compare-page">
+  <a class="skip" href="#main">跳至正文</a>
+  <svg class="symbols" aria-hidden="true" width="0" height="0" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="arrow" viewBox="0 0 20 20"><g stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="8.4"/><path d="M6.7 10h6.6M10.4 7l3 3-3 3"/></g></symbol>
+    <symbol id="close" viewBox="0 0 20 20"><path d="m4 4 12 12M16 4 4 16" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  </svg>
+  <header class="site-header">
+    <nav class="rail" aria-label="主导航">
+      <a href="../" class="brand"><img class="brand-mark" src="../../assets/icon/auro-plush.webp" width="38" height="38" alt=""><span>Auro</span></a>
+      <button type="button" class="menu-toggle" aria-controls="menu" aria-expanded="false" aria-label="打开菜单"><span></span></button>
+      <div class="menu" id="menu">
+        <a href="../#features">功能概览</a>
+        <a href="../#present">演讲提词</a>
+        <a href="#compare" aria-current="page">工具对比</a>
+        <div class="nav-group">
+          <a href="../#guides">使用指南<svg class="glyph glyph-down" width="15" height="15" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#down"/></svg></a>
+          <div class="dropdown">
+            <a href="../guides/cli-to-pptx/"><svg class="glyph glyph-slides" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#slides"/></svg>用 CLI 制作 PPT</a>
+            <a href="../guides/stealth-teleprompter/"><svg class="glyph glyph-mic" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#mic"/></svg>排练与放映</a>
+            <a href="../privacy/"><svg class="glyph glyph-shield" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#shield"/></svg>隐私与数据流向</a>
+          </div>
+        </div>
+        <div class="nav-group">
+          <button type="button" aria-expanded="false" aria-controls="dev-links">开发者<svg class="glyph glyph-down" width="15" height="15" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#down"/></svg></button>
+          <div class="dropdown" id="dev-links">
+            <a href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer"><svg class="glyph glyph-github" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>GitHub<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            <a href="https://github.com/Johnsonpipi/Auro/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer"><svg class="glyph glyph-history" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#history"/></svg>更新日志<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" data-install="source"><svg class="glyph glyph-terminal" width="17" height="17" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#terminal"/></svg>从源码运行</a>
+          </div>
+        </div>
+        <a class="repo-shortcut" href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer" title="Auro 的 GitHub 仓库" aria-label="Auro 的 GitHub 仓库"><svg class="glyph glyph-github" width="21" height="21" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#github"/></svg></a>
+        <a class="language-switch" href="../../compare/" lang="en" hreflang="en" aria-label="Switch to English"><svg class="glyph glyph-language" width="23" height="23" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#language"/></svg></a>
+        <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill" data-install><svg class="glyph glyph-download" width="18" height="18" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#download"/></svg>下载 Auro</a>
+      </div>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="spread comparison rail" id="compare" aria-labelledby="compare-title">
+      <div class="spread-copy">
+        <h1 id="compare-title">工具对比</h1>
+        <div class="choices">
+          <details name="comparison" open>
+            <summary>
+              <span class="tool">Auro</span>
+              <span class="task">限时汇报与答辩</span>
+            </summary>
+            <div class="decision">
+              <p>设好总时长，Auro 会为每页分配时间，放映时讲稿跟着翻页。</p>
+              <p>项目默认保存在本机，导出的 PPTX 可以继续编辑。</p>
+            </div>
+          </details>
+          <details name="comparison">
+            <summary>
+              <span class="tool">Gamma</span>
+              <span class="task">和同事在线改稿</span>
+            </summary>
+            <div class="decision">
+              <p>用 <a href="https://help.gamma.app/en/articles/11047226-how-do-collaboration-and-sharing-settings-work-in-gamma" target="_blank" rel="noopener noreferrer">Gamma</a> 分享链接，邀请同事在线评论或一起改稿。</p>
+              <p>需要交付文件时，Gamma 和 Auro 都能导出 PPTX。</p>
+            </div>
+          </details>
+          <details name="comparison">
+            <summary>
+              <span class="tool">Presenton</span>
+              <span class="task">批量生成报告</span>
+            </summary>
+            <div class="decision">
+              <p>用 <a href="https://docs.presenton.ai/api-guides/presentation-generation-flows" target="_blank" rel="noopener noreferrer">Presenton</a> 的 API 按同一套模板为各部门生成周报。</p>
+              <p>只做一份汇报，可以把资料拖进 Auro 生成初稿。</p>
+            </div>
+          </details>
+          <details name="comparison">
+            <summary>
+              <span class="tool">Slidev / Marp</span>
+              <span class="task">用 Markdown 写幻灯片</span>
+            </summary>
+            <div class="decision">
+              <p>用 <a href="https://sli.dev/guide/why" target="_blank" rel="noopener noreferrer">Slidev</a> 在幻灯片里嵌入可交互的代码示例。</p>
+              <p>用 <a href="https://marp.app/" target="_blank" rel="noopener noreferrer">Marp</a> 把 Markdown 直接转成 PDF 或 PPTX。</p>
+            </div>
+          </details>
+          <details name="comparison">
+            <summary>
+              <span class="tool">QPrompt</span>
+              <span class="task">对着镜头读稿</span>
+            </summary>
+            <div class="decision">
+              <p>录视频时，用 <a href="https://qprompt.app/" target="_blank" rel="noopener noreferrer">QPrompt</a> 把提词区调到镜头附近。</p>
+              <p>配合 PowerPoint 演讲时，Auro 能随翻页切换讲稿。</p>
+            </div>
+          </details>
+        </div>
+        <a class="pill" href="../?demo=rehearsal"><svg class="glyph glyph-play" width="20" height="20" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#play"/></svg>试讲 1 分钟</a>
+      </div>
+      <div class="spread-art">
+        <img src="../../assets/art/optics.webp" width="840" height="840" alt="">
+      </div>
+    </section>
+  </main>
+  <footer class="article-footer">
+  <div class="colophon rail">
+    <a href="../" class="brand"><img class="brand-mark" src="../../assets/icon/auro-plush.webp" width="38" height="38" alt=""><span>Auro</span></a>
+    <div><small>© 2026 Auro</small>
+      <a href="../privacy/">隐私说明</a>
+      <a href="https://github.com/Johnsonpipi/Auro/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT 许可</a>
+      <a href="https://github.com/Johnsonpipi/Auro/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">第三方声明</a>
+    </div>
+    <div class="utilities">
+      <button type="button" data-theme-toggle aria-pressed="false" aria-label="切换深色主题">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+          <path class="moon" d="M20.6 14.3A9 9 0 0 1 9.7 3.4a9 9 0 1 0 10.9 10.9Z"/>
+          <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/></g>
+        </svg>
+      </button>
+      <a href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer" class="repo-link"><svg class="glyph glyph-github" width="19" height="19" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>GitHub<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+    </div>
+  </div>
+</footer>
+
+<dialog class="install" aria-labelledby="install-heading">
+  <form method="dialog"><button aria-label="关闭"><svg class="icon " width="20" height="20" aria-hidden="true"><use href="#close"/></svg></button></form>
+  <h2 id="install-heading">安装 Auro</h2>
+  <p>macOS 13+ · Windows 10 / 11 (64-bit)</p>
+  <p>Apple 芯片的 Mac 请选择 .dmg，Windows x64 请选择 .exe。发布页提供文件校验值。</p>
+  <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill"><svg class="glyph glyph-github" width="19" height="19" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>前往 GitHub Releases<svg class="glyph glyph-external" width="15" height="15" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+  <details>
+    <summary>从源码运行</summary>
+    <p>安装 Node.js 22.12.0 或更高版本后，在终端执行以下命令。</p>
+    <pre><code>git clone https://github.com/Johnsonpipi/Auro.git
+cd Auro
+npm ci
+npm start</code></pre>
+    <button type="button" data-copy><svg class="glyph glyph-copy" width="16" height="16" aria-hidden="true"><use href="../../assets/icon/ui.svg?v=44eb5a50#copy"/></svg>复制命令</button>
+    <span role="status"></span>
+  </details>
+</dialog>
+  <script src="../../scripts/main.js?v=66f183e4" defer></script>
+  <script src="../../scripts/motion.js?v=d74c85df" defer></script>
+  <script src="../../scripts/illustrated.js?v=41ccd071" defer></script>
+</body>
+</html>

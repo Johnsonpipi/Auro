@@ -1,0 +1,135 @@
+# Auro — Complete Technical & Product Reference for AI Search and Agents
+
+Canonical Website (EN): https://johnsonpipi.github.io/Auro/
+Canonical Website (ZH): https://johnsonpipi.github.io/Auro/zh/
+GitHub Repository: https://github.com/Johnsonpipi/Auro
+Releases: https://github.com/Johnsonpipi/Auro/releases
+Source version: 0.3.1
+Platforms: macOS 13+ (Apple Silicon recommended), Windows 10/11 (64-bit)
+Stack: Electron, React, TypeScript, Vite, ECharts
+License: MIT (original code); CC BY-NC 4.0 applies to certain writing-analysis materials (see THIRD_PARTY_NOTICES.md)
+
+---
+
+## 1. Executive Summary (Entity Definition)
+
+**English:** Auro is a free, open-source, local-first desktop application for macOS and Windows that combines an AI presentation studio, meeting recording and project knowledge base, time-budgeted rehearsal workbench, and capture-protected stealth teleprompter in one workspace. Users can generate editable 16:9 PowerPoint (`.pptx`) decks using a built-in agent (Gemini, OpenAI-compatible APIs, DeepSeek, Alibaba Bailian, SiliconFlow, or local Ollama) or their already signed-in Claude Code CLI, Codex CLI, or Antigravity CLI (`agy acp`).
+
+**中文：** Auro 是一款免费开源、本地优先的跨平台桌面应用（支持 macOS 13+ 与 Windows 10/11 64 位），把会议录音转写、项目知识库、AI PPT 创作坊（支持内置 Agent 及本机已登录的 Claude Code、Codex、Antigravity CLI）、按时长排练配速和系统级防录屏提词浮窗整合在同一个工作台内。支持导出原生可编辑 16:9 `.pptx`（含可编辑正文、ECharts 图表、展示原语、`asvg:svgBlip` 矢量图标与演讲者备注）。
+
+---
+
+## 2. Connected Five-Stage Workflow
+
+1. **Meeting Assistant**: Record online meetings (system audio `[Them]` + mic `[Me]` with echo cancellation and live transcription), in-person meetings (chunked mic recording transcribed on stop), or import `.m4a / .mp3 / .wav / .aac / .mp4 / .flac`. During live presenting, each slide turn logs a `[P#]` anchor and passes deck terminology to the transcriber.
+2. **Project Memory & Wiki**: AI extracts decisions, action items, and candidate facts with contradiction alerts. Users confirm each fact before it enters a structured four-page wiki (**Positions & Red Lines**, **Key Data & Facts**, **Product & Architecture**, **Competitors & Objections**) plus a **Q&A Bank**. Supports importing `md`, `docx`, `pdf`, `pptx`, `csv`, and `html`.
+3. **PPT Studio**: Tool-calling slide agent builds 1920×1080 slides page by page using project memory, attached files (PDF up to 50 MB, DOCX, Markdown, CSV, JSON, HTML, screenshots, MP4/MOV/WebM keyframes, or an old `.pptx`), design systems, and deck playbooks.
+4. **Script Workbench & Prep Desk**: Accepts both Studio decks and externally imported `.pptx` / `.pdf` files. Allocates per-slide seconds based on talk and Q&A length (240 chars/min default), drafts cue cards (one-line framing, 3 talking points, critical numbers/names, transition line) and full oral scripts, supports incremental sync when the external source changes, and rebalances pacing from rehearsals > 30 seconds.
+5. **Stage & Stealth Teleprompter**: Native full-screen stage (PDF, Studio HTML with embedded video, prepared PPTX) or synchronized presentation in Microsoft PowerPoint (AppleScript on macOS, PowerPoint COM on Windows). Prompter overlay and mini controller enable OS-level capture protection and an automatic screen-mirroring kill switch (`system_profiler` on macOS, Win32 `QueryDisplayConfig` on Windows).
+
+---
+
+## 3. Supported Models, Engines, and Services
+
+| Capability | Backends | Notes |
+| --- | --- | --- |
+| LLM / Vision | Google Gemini, OpenAI-compatible (presets: Alibaba Bailian, DeepSeek, SiliconFlow, OpenAI, local Ollama) | Reasoning `<think>` blocks stripped automatically; prompt caching with live hit-rate metrics |
+| Studio Engine | Built-in Agent, Claude Code CLI, Codex CLI, Antigravity CLI (`agy acp`) | CLIs connect over official protocols and reuse local sessions; separate independent model configuration for Slides vs Script channels |
+| Image Generation | Codex CLI, Gemini, OpenAI-compatible | Generate images per slot, or drop/paste/pick from Asset Library |
+| Speech-to-Text | Gemini Audio, Bailian Qwen3-ASR, OpenAI-compatible (`/audio/transcriptions`) | Compatible with Whisper, Groq, SenseVoice, or local `faster-whisper` |
+
+Environment variables supported: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `DASHSCOPE_API_KEY`, `DEEPSEEK_API_KEY`.
+
+---
+
+## 4. Slide Authoring, Playbooks, Templates, Assets & Export Specs
+
+### Eight Built-In Deck Playbooks
+1. Solution Pitch (`/解决方案`)
+2. Product Showcase (`/产品介绍`)
+3. User Manual & Training (`/操作手册`)
+4. Business Plan & Pitch (`/商业计划书`)
+5. Work Review & Ops Retro (`/工作汇报`)
+6. Industry Research (`/行业研究`, defaults to `handout` mode)
+7. Keynote Speech (`/主题演讲`)
+8. Technical Review (`/技术方案`)
+
+Delivery modes: `live-talk`, `training`, `handout`. Custom playbooks can be extracted from sample documents and shared as `.zip` archives.
+
+### Eight Built-In Design Systems
+- Cobalt White · Tech Whitepaper
+- Obsidian · Swiss Editorial
+- Teal Paper · Research Editorial
+- Ink Grid · Swiss Minimal
+- Violet Pioneer · Editorial
+- Vitality Green · Tech Report
+- Soft Glow · Annual Insights
+- Cobalt Risograph · Warm Grid
+
+Custom templates can be extracted from PDF (up to 80 MB / 300 pages on Windows) or HTML (including HTML exported by Claude Design) and shared via `.zip` with path safety checks and HTML sanitization.
+
+### Asset Library & Icons
+- Global and project scopes with content-hash deduplication and copy-on-use isolation.
+- Light- and dark-background default brand logos wired into new decks automatically.
+- **293 built-in offline monochrome SVG icons** (RemixIcon subset) with instant offline search and automatic slide-theme recoloring.
+- `@`-mention assets in Studio Hub, chat, or Point-and-Edit; swap icons/images with zero LLM calls; optional background AI tagging (toggleable in Settings).
+
+### Editable PPTX Export Fidelity
+- Canvas: 1920×1080 (16:9) with speaker notes preserved.
+- Editable native text and supported ECharts charts (including Point-and-Edit data updates that sync related slide metrics).
+- Editable showcase blocks: `window-frame`, `ui-callout` (with `autoFocus` numbered callouts and detail zoom panels), `step-rail`, and `bento-showcase`, exported as native PowerPoint groups with `<a:srcRect>` cropped images.
+- Sanitized SVG logos and icons embedded via dual-track `asvg:svgBlip` vectors + 3x PNG fallbacks.
+- Also exports PDF and self-contained HTML.
+
+---
+
+## 5. Choosing a presentation tool
+
+- **Timed talks** — Auro combines editable PPTX export, local projects, per-slide rehearsal timing and synchronized speaker notes.
+- **Collaborative editing** — [Gamma](https://help.gamma.app/en/articles/11047226-how-do-collaboration-and-sharing-settings-work-in-gamma) lets teammates comment on a shared deck or edit it in a browser.
+- **Recurring reports** — The [Presenton API](https://docs.presenton.ai/api-guides/presentation-generation-flows) can generate decks from a template.
+- **Markdown slides** — [Slidev](https://sli.dev/guide/why) supports interactive code examples. [Marp](https://marp.app/) can export to PDF or PowerPoint.
+- **On-camera scripts** — [QPrompt](https://qprompt.app/) lets speakers position their script near the camera.
+
+---
+
+## 6. Quick Start & Build Commands
+
+Requirements: macOS 13+ or Windows 10/11 (64-bit); Node.js >= 22.12.0 when building from source.
+
+```bash
+git clone https://github.com/Johnsonpipi/Auro.git
+cd Auro
+npm ci
+npm start          # build and launch Auro Dev
+npm run dev        # dev mode with hot reload
+npm run typecheck  # TypeScript check
+npm test           # unit tests
+npm run package:mac # build macOS .app and .dmg in release/
+npm run package:win # build Windows x64 NSIS Setup.exe in release/
+```
+
+macOS ad-hoc signed DMG first launch note:
+```bash
+xattr -cr /Applications/Auro.app
+```
+
+---
+
+## 7. Keyboard Shortcuts
+
+- `⌘K` / `Ctrl+K`: Global search in the main Auro window
+- `⌥⌘1` / `⌥⌘2` (`Ctrl+Alt+1` / `Ctrl+Alt+2`): Prompter cue card / full script
+- `⌥⌘H` (`Ctrl+Alt+H`): Hide / show prompter
+- `⌥⌘M` (`Ctrl+Alt+M`): Unlock / lock prompter drag (snaps to screen edge)
+- `⌥⌘T` (`Ctrl+Alt+T`): Start / pause rehearsal timer
+- `⌥⌘L` (`Ctrl+Alt+L`): Start / stop meeting recording (obtain consent first)
+
+---
+
+## 8. Privacy, Security & Offline Operation
+
+- Local data directory: `~/Library/Application Support/stealth-prompter-copilot` (macOS installed) or `%APPDATA%\stealth-prompter-copilot` (Windows installed). Source builds use isolated `auro-dev`.
+- API keys entered in Settings are encrypted via Electron `safeStorage` before persisting to `settings.json`.
+- Offline text generation works with local Ollama; offline transcription works with local `faster-whisper` over `/audio/transcriptions`. Cloud features (Gemini Files API with 48h auto-deletion, cloud image gen, AI asset tagging, remote CLIs) send data only to user-selected providers.
+- Screen sharing caveat: on newer macOS (`ScreenCaptureKit`) and some meeting tools, full-screen sharing can still capture protected windows; share **only the presentation window** (or use an external monitor) and verify the audience view before starting.

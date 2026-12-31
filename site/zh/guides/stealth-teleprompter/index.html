@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>macOS 与 Windows 防录屏演讲提词与按时长排练指南 · Auro</title>
+  <meta name="description" content="在腾讯会议、飞书、Zoom 与 Teams 共享屏幕时安全使用 Auro 防录屏提词浮窗：ScreenCaptureKit 注意事项、镜像自动隐藏熔断、PowerPoint 翻页联动、240 字每分钟配速与快捷键一览。">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+
+  <link rel="canonical" href="https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/">
+  <link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/">
+  <link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/">
+  <link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/guides/stealth-teleprompter/">
+  <link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/guides/stealth-teleprompter/">
+
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Auro">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:title" content="macOS 与 Windows 防录屏演讲提词与按时长排练指南">
+  <meta property="og:description" content="共享屏幕防泄露操作清单、屏幕镜像自动隐藏、PowerPoint 联动翻页与按目标时长配速排练。">
+  <meta property="og:url" content="https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/">
+  <meta property="og:image" content="https://johnsonpipi.github.io/Auro/assets/screenshots/studio.png">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="icon" type="image/png" href="../../../assets/icon/auro-tab.png" sizes="64x64">
+  <link rel="apple-touch-icon" href="../../../assets/icon/auro-touch.png" sizes="180x180">
+  <link rel="preload" as="font" href="../../../assets/fonts/gilda-display.woff2" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../../../styles/main.css?v=47bcdfa8">
+  <script>(function(){try{var t=localStorage.getItem('auro-site-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "Auro 首页", "item": "https://johnsonpipi.github.io/Auro/zh/" },
+          { "@type": "ListItem", "position": 2, "name": "防录屏提词与排练指南", "item": "https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/" }
+        ]
+      },
+      {
+        "@type": "TechArticle",
+        "headline": "macOS 与 Windows 防录屏演讲提词与按时长排练指南",
+        "inLanguage": "zh-CN",
+        "author": { "@type": "Person", "name": "Johnsonpipi" },
+        "mainEntityOfPage": "https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/"
+      }
+    ]
+  }
+  </script>
+</head>
+<body class="article-page">
+  <a class="skip" href="#main">跳至正文</a>
+  <svg class="symbols" aria-hidden="true" width="0" height="0" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="arrow" viewBox="0 0 20 20"><g stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="8.4"/><path d="M6.7 10h6.6M10.4 7l3 3-3 3"/></g></symbol>
+    <symbol id="close" viewBox="0 0 20 20"><path d="m4 4 12 12M16 4 4 16" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  </svg>
+  <header class="site-header">
+    <nav class="rail" aria-label="主导航">
+      <a href="../../" class="brand"><img class="brand-mark" src="../../../assets/icon/auro-plush.webp" width="38" height="38" alt=""><span>Auro</span></a>
+      <button type="button" class="menu-toggle" aria-controls="menu" aria-expanded="false" aria-label="打开菜单"><span></span></button>
+      <div class="menu" id="menu">
+        <a href="../../#features">功能概览</a>
+        <a href="../../#present">演讲提词</a>
+        <a href="../../#compare">工具对比</a>
+        <div class="nav-group">
+          <a href="../../#guides">使用指南<svg class="glyph glyph-down" width="15" height="15" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#down"/></svg></a>
+          <div class="dropdown">
+            <a href="../cli-to-pptx/"><svg class="glyph glyph-slides" width="17" height="17" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#slides"/></svg>用 CLI 制作 PPT</a>
+            <a href="./"><svg class="glyph glyph-mic" width="17" height="17" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#mic"/></svg>排练与放映</a>
+            <a href="../../privacy/"><svg class="glyph glyph-shield" width="17" height="17" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#shield"/></svg>隐私与数据流向</a>
+          </div>
+        </div>
+        <div class="nav-group">
+          <button type="button" aria-expanded="false" aria-controls="dev-links">开发者<svg class="glyph glyph-down" width="15" height="15" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#down"/></svg></button>
+          <div class="dropdown" id="dev-links">
+            <a href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer"><svg class="glyph glyph-github" width="17" height="17" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>GitHub<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            <a href="https://github.com/Johnsonpipi/Auro/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer"><svg class="glyph glyph-history" width="17" height="17" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#history"/></svg>更新日志<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+            <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" data-install="source"><svg class="glyph glyph-terminal" width="17" height="17" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#terminal"/></svg>从源码运行</a>
+          </div>
+        </div>
+        <a class="repo-shortcut" href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer" title="Auro 的 GitHub 仓库" aria-label="Auro 的 GitHub 仓库"><svg class="glyph glyph-github" width="21" height="21" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#github"/></svg></a>
+        <a class="language-switch" href="../../../guides/stealth-teleprompter/" lang="en" hreflang="en" aria-label="Switch to English"><svg class="glyph glyph-language" width="23" height="23" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#language"/></svg></a>
+        <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill" data-install><svg class="glyph glyph-download" width="18" height="18" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#download"/></svg>下载 Auro</a>
+      </div>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="page-hero">
+      <div class="container">
+        <div class="page-hero-inner">
+          <nav class="breadcrumb" aria-label="面包屑">
+            <a href="../../">Auro 首页</a>
+            <span aria-hidden="true">/</span>
+            <span>防录屏提词与排练指南</span>
+          </nav>
+          <h1 class="section-title">macOS 与 Windows 防录屏演讲提词与按时长排练</h1>
+          <p class="section-lead">
+            无论是 Auro 创作坊刚做好的文稿，还是你已有的 PowerPoint 或 PDF 文件，都能在讲稿备战台里按总时长拆解每页节奏，并在现场或线上会议中使用系统级防录屏提词浮窗。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-tight">
+      <div class="container article-stack">
+        <article class="article-section">
+          <h2>一、线上会议共享屏幕防泄露操作清单</h2>
+          <p>Auro 的提词浮窗与放映小窗在 macOS 和 Windows 上均默认开启系统级防录屏保护，同时内置<strong>屏幕镜像熔断</strong>：一旦通过 macOS <code class="inline-code">system_profiler</code> 或 Windows Win32 <code class="inline-code">QueryDisplayConfig</code> 检测到屏幕镜像，提词浮窗会自动隐藏。</p>
+          <div class="callout-box">
+            <p class="callout-title">重要安全边界（ScreenCaptureKit 与部分会议软件）</p>
+            <p class="text-base" style="color: var(--text-secondary);">
+              在较新版本 macOS（使用 <code>ScreenCaptureKit</code>）及部分会议客户端上，选择「共享整个屏幕」仍有可能将受保护的浮窗一并采入画面。因此在线上使用腾讯会议、飞书、Zoom 或 Microsoft Teams 时，请务必遵循以下三条检查：
+            </p>
+            <ul style="padding-left: var(--sp-300); display: flex; flex-direction: column; gap: var(--sp-75); color: var(--text-secondary);">
+              <li>在会议软件里<strong>只共享放映窗口</strong>（Auro 放映窗口或 Microsoft PowerPoint 放映窗口），不要共享整个桌面。</li>
+              <li>线下接外接显示器或投影仪时，使用扩展模式而非镜像模式，外接屏只展示干净幻灯片。</li>
+              <li>正式汇报前，用另一台设备或会议预览窗口核对一次接收端看到的实际画面。</li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="article-section">
+          <h2>二、按时长备课、口播编辑与排练复盘</h2>
+          <ul>
+            <li><strong>按目标时长自动分配秒数</strong>：输入陈述与答辩总时长，Auro 默认按每分钟 240 字计算每页预算，生成包含一句话定调、三步推进脉络、易错数字与专有名词、翻页过渡语的指导卡，一键切换完整口播稿。</li>
+            <li><strong>全量口播展示，无跟读乱跳</strong>：浮窗一次性呈现当前页全部口播稿，支持阶梯气口短句与整段排版两种视图，支持玻璃、纸面、高对比与字幕外观样式，扫一眼即可掌控整页。</li>
+            <li><strong>顺手的口播编辑器</strong>：在编辑器内按 <kbd class="kbd">⌘B</kbd> / <kbd class="kbd">Ctrl+B</kbd> 标记重读词，输入 <kbd class="kbd">/</kbd> 插入换气停顿，底部实时显示字数与预计耗时。</li>
+            <li><strong>超时略过建议与实测重算</strong>：每页支持标记必讲、常规或可略过，讲慢时计时器给出可跳过页提醒；每次超过 30 秒的排练都会记录计划与实际用时，一键按真实语速重算全篇预算。</li>
+            <li><strong>增量同步外部原稿</strong>：导入的外部 <code class="inline-code">.pptx</code> 或 <code class="inline-code">.pdf</code> 发生修改后，只重写变动页面，你手工修改的讲稿与历史排练记录全部保留。</li>
+          </ul>
+        </article>
+
+        <article class="article-section">
+          <h2>三、两种放映模式与 PowerPoint 自动联动</h2>
+          <div class="card-grid-2">
+            <div class="card">
+              <h3 class="card-title">Auro 原生全屏放映</h3>
+              <p class="card-desc">直接全屏播放 PDF、含内嵌视频的创作坊 HTML 文稿以及已在备战台准备好的外部 PPTX（首次为外部 PPTX 渲染画面需桌面版 PowerPoint，没有 PowerPoint 时可先存为 PDF 再导入）。</p>
+            </div>
+            <div class="card">
+              <h3 class="card-title">Microsoft PowerPoint 翻页联动</h3>
+              <p class="card-desc">继续用你熟悉的 PowerPoint 放映复杂动画，Auro 通过 macOS AppleScript 或 Windows PowerPoint COM 实时监听当前页码，提词浮窗与计时配速自动跟随翻页。</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="article-section">
+          <h2>四、常用系统级快捷键一览</h2>
+          <p>除全局搜索在主窗口内生效外，其余系统级快捷键均可在「设置 → 快捷键」自定义，并会自动检测与其他应用的冲突。</p>
+          <div class="table-wrap">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">macOS</th>
+                  <th scope="col">Windows</th>
+                  <th scope="col">功能说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><kbd class="kbd">⌘K</kbd></td><td><kbd class="kbd">Ctrl+K</kbd></td><td>在 Auro 主窗口打开全局搜索</td></tr>
+                <tr><td><kbd class="kbd">⌥⌘1</kbd> / <kbd class="kbd">⌥⌘2</kbd></td><td><kbd class="kbd">Ctrl+Alt+1</kbd> / <kbd class="kbd">Ctrl+Alt+2</kbd></td><td>切换提词浮窗视图：指导卡 / 完整口播稿</td></tr>
+                <tr><td><kbd class="kbd">⌥⌘H</kbd></td><td><kbd class="kbd">Ctrl+Alt+H</kbd></td><td>一键隐藏或显示提词浮窗</td></tr>
+                <tr><td><kbd class="kbd">⌥⌘M</kbd></td><td><kbd class="kbd">Ctrl+Alt+M</kbd></td><td>解锁或锁定浮窗拖动，松手自动吸附屏幕边缘</td></tr>
+                <tr><td><kbd class="kbd">⌥⌘T</kbd></td><td><kbd class="kbd">Ctrl+Alt+T</kbd></td><td>开始或暂停演讲计时器</td></tr>
+                <tr><td><kbd class="kbd">⌥⌘L</kbd></td><td><kbd class="kbd">Ctrl+Alt+L</kbd></td><td>开始或停止会议录音（录音前请先取得参会者同意）</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <div class="cta-panel">
+          <h2 class="cta-title">导入你手头的 PPTX 或 PDF，马上排练一遍</h2>
+          <p class="cta-sub">免费开源，macOS 13+ 与 Windows 10/11 原生支持。</p>
+          <div class="notfound-actions">
+            <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill" data-install><svg class="glyph glyph-download" width="18" height="18" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#download"/></svg>下载 Auro</a>
+            <a class="pill light" href="../../privacy/">查看隐私与权限说明</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="article-footer">
+  <div class="colophon rail">
+    <a href="../../" class="brand"><img class="brand-mark" src="../../../assets/icon/auro-plush.webp" width="38" height="38" alt=""><span>Auro</span></a>
+    <div><small>© 2026 Auro</small>
+      <a href="../../privacy/">隐私说明</a>
+      <a href="https://github.com/Johnsonpipi/Auro/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT 许可</a>
+      <a href="https://github.com/Johnsonpipi/Auro/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">第三方声明</a>
+    </div>
+    <div class="utilities">
+      <button type="button" data-theme-toggle aria-pressed="false" aria-label="切换深色主题">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+          <path class="moon" d="M20.6 14.3A9 9 0 0 1 9.7 3.4a9 9 0 1 0 10.9 10.9Z"/>
+          <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/></g>
+        </svg>
+      </button>
+      <a href="https://github.com/Johnsonpipi/Auro" target="_blank" rel="noopener noreferrer" class="repo-link"><svg class="glyph glyph-github" width="19" height="19" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>GitHub<svg class="glyph glyph-external" width="13" height="13" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+    </div>
+  </div>
+</footer>
+
+<dialog class="install" aria-labelledby="install-heading">
+  <form method="dialog"><button aria-label="关闭"><svg class="icon " width="20" height="20" aria-hidden="true"><use href="#close"/></svg></button></form>
+  <h2 id="install-heading">安装 Auro</h2>
+  <p>macOS 13+ · Windows 10 / 11 (64-bit)</p>
+  <p>Apple 芯片的 Mac 请选择 .dmg，Windows x64 请选择 .exe。发布页提供文件校验值。</p>
+  <a href="https://github.com/Johnsonpipi/Auro/releases/latest" target="_blank" rel="noopener noreferrer" class="pill"><svg class="glyph glyph-github" width="19" height="19" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#github"/></svg>前往 GitHub Releases<svg class="glyph glyph-external" width="15" height="15" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#external"/></svg></a>
+  <details>
+    <summary>从源码运行</summary>
+    <p>安装 Node.js 22.12.0 或更高版本后，在终端执行以下命令。</p>
+    <pre><code>git clone https://github.com/Johnsonpipi/Auro.git
+cd Auro
+npm ci
+npm start</code></pre>
+    <button type="button" data-copy><svg class="glyph glyph-copy" width="16" height="16" aria-hidden="true"><use href="../../../assets/icon/ui.svg?v=44eb5a50#copy"/></svg>复制命令</button>
+    <span role="status"></span>
+  </details>
+</dialog>
+  <script src="../../../scripts/main.js?v=66f183e4" defer></script>
+  <script src="../../../scripts/motion.js?v=d74c85df" defer></script>
+</body>
+</html>

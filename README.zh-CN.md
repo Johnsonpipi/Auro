@@ -12,7 +12,7 @@ Auro 是一款本地优先的开源桌面应用，把会议记录、项目知识
 
 ![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Electron](https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white) ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB) [![Licenses](https://img.shields.io/badge/licenses-see_notices-111111)](THIRD_PARTY_NOTICES.md)
 
-**[快速开始](#快速开始)** &nbsp;·&nbsp; **[功能](#功能一览)** &nbsp;·&nbsp; **[对比](#与常见工具的差异)** &nbsp;·&nbsp; **[常见问题](#常见问题)** &nbsp;·&nbsp; [Windows 常见问题](#windows-常见问题) &nbsp;·&nbsp; [参与贡献](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; [English](README.md) · **简体中文**
+**[项目主页](https://johnsonpipi.github.io/Auro/zh/)** &nbsp;·&nbsp; **[快速开始](#快速开始)** &nbsp;·&nbsp; **[功能](#功能一览)** &nbsp;·&nbsp; **[对比](#与常见工具的差异)** &nbsp;·&nbsp; **[常见问题](#常见问题)** &nbsp;·&nbsp; [Windows 常见问题](#windows-常见问题) &nbsp;·&nbsp; [参与贡献](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; [English](README.md) · **简体中文**
 
 <br>
 
@@ -51,7 +51,7 @@ Auro 是一款本地优先的开源桌面应用，把会议记录、项目知识
 
 ## 快速开始
 
-**1 · 安装 Auro 0.3.1**。下载 [macOS 磁盘映像（Apple 芯片）](https://github.com/Johnsonpipi/Auro/releases/download/v0.3.1/Auro-0.3.1-arm64.dmg) 或 [Windows 安装包（x64）](https://github.com/Johnsonpipi/Auro/releases/download/v0.3.1/Auro-0.3.1-Setup-x64.exe)。macOS 版使用临时签名，未经 Apple 公证。Windows 安装包未签名。安装前请查看[发布说明和 SHA-256 校验值](https://github.com/Johnsonpipi/Auro/releases/tag/v0.3.1)。
+**1 · 安装 Auro**。在[最新发布页](https://github.com/Johnsonpipi/Auro/releases/latest)下载适用于 Apple 芯片的 arm64 DMG 或 Windows x64 EXE。macOS 版使用临时签名，未经 Apple 公证。Windows 安装包未签名。安装前请查看发布说明和 SHA-256 校验值。
 
 从源码启动时，先安装 Node.js 22.12.0 或更新版本，在项目根目录依次运行 `npm ci` 和 `npm start`。首次启动可能需要下载 Electron。详见[构建步骤](#从源码构建)。
 

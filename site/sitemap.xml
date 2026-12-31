@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://johnsonpipi.github.io/Auro/</loc>
+    <lastmod>2026-12-31</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/" />
+    <xhtml:link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/" />
+  </url>
+  <url>
+    <loc>https://johnsonpipi.github.io/Auro/zh/</loc>
+    <lastmod>2026-12-31</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/" />
+    <xhtml:link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/" />
+  </url>
+  <url>
+    <loc>https://johnsonpipi.github.io/Auro/compare/</loc>
+    <lastmod>2026-12-31</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/compare/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/compare/" />
+    <xhtml:link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/compare/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/compare/" />
+  </url>
+  <url>
+    <loc>https://johnsonpipi.github.io/Auro/zh/compare/</loc>
+    <lastmod>2026-12-31</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/compare/" />
+    <xhtml:link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/compare/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/compare/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/compare/" />
+  </url>
+  <url>
+    <loc>https://johnsonpipi.github.io/Auro/guides/cli-to-pptx/</loc>
+    <lastmod>2026-12-31</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/guides/cli-to-pptx/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/" />
+    <xhtml:link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/guides/cli-to-pptx/" />
+  </url>
+  <url>
+    <loc>https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/</loc>
+    <lastmod>2026-12-31</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/" />
+    <xhtml:link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/guides/cli-to-pptx/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/guides/cli-to-pptx/" />
+  </url>
+  <url>
+    <loc>https://johnsonpipi.github.io/Auro/guides/stealth-teleprompter/</loc>
+    <lastmod>2026-12-31</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/guides/stealth-teleprompter/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/" />
+    <xhtml:link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/guides/stealth-teleprompter/" />
+  </url>
+  <url>
+    <loc>https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/</loc>
+    <lastmod>2026-12-31</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/" />
+    <xhtml:link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/guides/stealth-teleprompter/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/guides/stealth-teleprompter/" />
+  </url>
+  <url>
+    <loc>https://johnsonpipi.github.io/Auro/privacy/</loc>
+    <lastmod>2026-12-31</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/privacy/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/privacy/" />
+    <xhtml:link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/privacy/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/privacy/" />
+  </url>
+  <url>
+    <loc>https://johnsonpipi.github.io/Auro/zh/privacy/</loc>
+    <lastmod>2026-12-31</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://johnsonpipi.github.io/Auro/zh/privacy/" />
+    <xhtml:link rel="alternate" hreflang="zh" href="https://johnsonpipi.github.io/Auro/zh/privacy/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://johnsonpipi.github.io/Auro/privacy/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://johnsonpipi.github.io/Auro/privacy/" />
+  </url>
+</urlset>
