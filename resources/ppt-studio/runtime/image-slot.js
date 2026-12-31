@@ -386,6 +386,8 @@
     '  width:100%;height:100%;aspect-ratio:3/2}' +
     '.empty .cap,.empty .sub{opacity:.75}' +
     '.frame{position:absolute;inset:0;overflow:hidden;background:rgba(127,127,127,.08)}' +
+    ':host([transparent]) .frame{background:transparent}' +
+    ':host([transparent="false"]) .frame,:host([transparent="0"]) .frame{background:rgba(127,127,127,.08)}' +
     // .frame img (clipped) and .spill (unclipped ghost + handles) share the
     // same left/top/width/height in frame-%, computed by _applyView(), so the
     // inside-mask crop and the outside-mask spill stay pixel-aligned.

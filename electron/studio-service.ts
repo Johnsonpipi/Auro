@@ -3,15 +3,50 @@ import { migrateChartPages } from './studio-charts/migrate';
 import { planSlideRoute } from './studio-charts/route';
 import { renderChanges, mutationKey, planChartEdit, pointEditArgs, chartPage, reflowEdits } from './studio-charts/edit';
 import { compareChartBodies, protectBody, restoreComposition, revisionFields, semanticSection, sourceChanged, slideView, stale, validatePoint } from './studio-charts/snapshot';
+import { compileShowcasePage } from './studio-showcase/compile';
 import {
+  buildShowcasePageForSlide,
+  extractShowcaseShellHtml,
   planShowcaseEdit,
   pointShowcaseEditArgs,
   reflowShowcaseEdits,
   rethemeShowcaseSlides,
 } from './studio-showcase/edit';
-import { mergeShowcaseShellEdit } from './studio-showcase/snapshot';
+import { isVideoAsset } from './studio-showcase/focus';
+import {
+  mergeShowcaseShellEdit,
+  resyncShowcaseDomKeys,
+  showcaseDigest,
+  showcaseEditKey,
+  validateShowcaseComposition,
+} from './studio-showcase/snapshot';
+import type { ShowcaseSpec, StudioShowcaseComposition } from './studio-showcase/types';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
+import { parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
+import type { AssetLibraryService } from './asset-service';
+import {
+  inspectLibraryAssets,
+  replaceSlideIconInHtml,
+  resolveAndMaterializeSlideAssets,
+  type ResolveSlideAssetsResult,
+} from './asset-materialize';
+import {
+  formatDynamicAssetLibrarySummary,
+  searchAssetLibrary,
+} from './asset-search';
+import {
+  assetBlobAbsPath,
+  buildNormalizedInlineSvg,
+  computeSvgTintable,
+  getAssetRecordById,
+  isAssetVisibleForWiki,
+  isSafeAssetId,
+  listVisibleAssetRecordsForWiki,
+  logoVariantSlot,
+  writeAssetAiCacheVisionSummary,
+} from './asset-store';
+import { getBuiltinIconById, isBuiltinIconId } from './builtin-icons';
 import type { WikiService } from './wiki-service';
 import { constants as fsConstants, createReadStream, existsSync } from 'fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
@@ -43,8 +78,10 @@ import {
   getStyleCatalog,
   getStyleDocs,
   getTagAttr,
+  getXmlLocalName,
   hasLayout,
   hasTagAttr,
+  invertMonochromeSvgToWhite,
   isAutoLayout,
   isValidStyleId,
   listStyleCatalogs,
@@ -53,16 +90,27 @@ import {
   renameCustomStylePackage,
   replaceInTextNodes,
   resolveValidStyleId,
+  sanitizeSectionHtml,
   sanitizeSvgContent,
   saveCustomStylePackage,
   slugifyStyleId,
   styleDir,
   updateSlotInSectionHtml,
 } from './ppt-styles';
-import { formatCachedMediaVisionContext, readImageDimensionsFromBuffer } from './studio-media-inspect';
+import {
+  formatCachedMediaVisionContext,
+  readImageDimensionsFromBuffer,
+  type VisionAnalyzerFn,
+} from './studio-media-inspect';
 import { previousSlide, slideOutlineSpecHash, suspendSlideJob } from './studio-slide-jobs';
 import { resolveStudioRefTarget } from './studio-ref-target';
-import { activeCardModel, imageGenSettings, paceSettings, studioAgentSettings, studioBatchConcurrency } from './settings';
+import {
+  activeCardModel,
+  imageGenSettings,
+  paceSettings,
+  resolveStudioAgentForChannel,
+  studioBatchConcurrency,
+} from './settings';
 import {
   clearRedactedHtmlCache,
   createStudioInterjectionInbox,
@@ -86,7 +134,7 @@ import {
   shortenSlideOverflowText,
 } from './studio-ai';
 import { exportStudioDeckHtml } from './studio-html-export';
-import { copyLocalImageToAsset, generateSlotImage } from './studio-image';
+import { copyLocalImageToAsset, generateSlotImage, resolveValidReferenceBitmaps } from './studio-image';
 import { safeResolveInside } from './studio-protocol';
 import {
   clearStudioProjectDeleted,
@@ -157,6 +205,14 @@ import {
   readHtmlDesignSourcePage,
 } from './template-source';
 import {
+  AssetInlineSvgResult,
+  AssetInspectParams,
+  AssetInspectResult,
+  AssetKind,
+  AssetScope,
+  AssetSearchParams,
+  AssetSearchResponse,
+  AssetSummary,
   BriefFile,
   Deck,
   DeckBrief,
@@ -165,6 +221,9 @@ import {
   DeckPlaybookId,
   DeckSlide,
   DeckTiming,
+  IconColorMode,
+  LibraryAssetRecord,
+  LogoVariant,
   PlaybookExportResult,
   PlaybookImportResult,
   PptStyleId,
@@ -175,9 +234,11 @@ import {
   SlideScriptRevisionMeta,
   SlideScriptRevisionSource,
   StudioActiveStep,
+  StudioAgentEngine,
   StudioAgentStep,
   StudioAgentTodo,
   StudioAgentTurnPayload,
+  StudioAssetRef,
   StudioChatChannel,
   StudioChatMessage,
   StudioChatSession,
@@ -188,6 +249,7 @@ import {
   StudioMessageAttachment,
   StudioOutline,
   StudioOutlineSlide,
+  StudioOutdatedAssetRef,
   StudioGenerateScriptsOptions,
   StudioGenerateScriptsResult,
   StudioProgress,
@@ -196,6 +258,7 @@ import {
   StudioProjectSummary,
   StudioProjectView,
   StudioRefTarget,
+  StudioReplaceSlideIconTarget,
   StudioRunStatus,
   StudioScriptRewriteAction,
   StudioImportPptxOptions,
@@ -203,6 +266,7 @@ import {
   StudioSlide,
   StudioStartFromHubParams,
   StudioState,
+  StudioSyncAssetsResult,
   StudioSyncPreview,
   StudioTemplateDraft,
   StudioTokenUsage,
@@ -354,6 +418,7 @@ export interface StudioServiceOptions {
   scaffoldEnsurer?: typeof ensureDeckScaffold;
   deckSaver?: typeof saveDeck;
   projectSaver?: typeof saveStudioProject;
+  assets?: AssetLibraryService;
 }
 
 const STUDIO_VIDEO_EXTS = new Set(['.mp4', '.m4v', '.webm', '.mov']);
@@ -578,6 +643,7 @@ export class StudioService extends EventEmitter {
   private readonly deckSaver: typeof saveDeck;
   private readonly projectSaver: typeof saveStudioProject;
   private wiki: WikiService | null = null;
+  private assets: AssetLibraryService | null = null;
 
   constructor(opts?: StudioServiceOptions) {
     super();
@@ -589,10 +655,15 @@ export class StudioService extends EventEmitter {
     this.scaffoldEnsurer = opts?.scaffoldEnsurer ?? ensureDeckScaffold;
     this.deckSaver = opts?.deckSaver ?? saveDeck;
     this.projectSaver = opts?.projectSaver ?? saveStudioProject;
+    this.assets = opts?.assets ?? null;
   }
 
   setWikiService(wiki: WikiService) {
     this.wiki = wiki;
+  }
+
+  setAssetLibraryService(assets: AssetLibraryService) {
+    this.assets = assets;
   }
 
   get isBusy(): boolean {
@@ -1128,7 +1199,14 @@ export class StudioService extends EventEmitter {
     }
   }
 
-  private createAgentHost(project: StudioProject): StudioAgentHost {
+  private createAgentHost(
+    project: StudioProject,
+    preloadedVisibleRecords?: LibraryAssetRecord[],
+  ): StudioAgentHost {
+    const materializeForSlide = async (assetId: string) => {
+      const mat = await this.materializeLibraryAssetToProject(project, assetId, { enforceScope: true });
+      return mat ? { assetRelPath: mat.assetRelPath, asset: mat.asset } : null;
+    };
     return {
       project,
       saveProject: () => saveStudioProject(project),
@@ -1213,24 +1291,40 @@ export class StudioService extends EventEmitter {
           route = planSlideRoute(project, p.slideSpec, target && previousSlide(project, target), '', wikiCtx.recalledBlock);
         }
         const mediaVisionBlock = formatCachedMediaVisionContext(project);
+        const visibleLibraryRecords =
+          p.visibleLibraryRecords ?? (await this.resolveVisibleLibraryRecords(project));
         return generateStudioSlide({
-          ...p, projectId: project.id, route,
+          ...p,
+          projectId: project.id,
+          project,
+          route,
           uploadedImages: p.uploadedImages ?? project.uploadedImages,
+          visibleLibraryRecords,
+          activeWikiId: project.wikiId ?? null,
+          materializeAsset: materializeForSlide,
+          resolveSlideAssets: (html, mode) => this.resolveAndMaterializeSlideHtml(project, html, mode),
           ...(wikiCtx?.stanceBlock ? { wikiStanceBlock: wikiCtx.stanceBlock } : {}),
           ...(wikiCtx?.recalledBlock ? { wikiRecalledBlock: wikiCtx.recalledBlock } : {}),
           ...(mediaVisionBlock ? { mediaVisionBlock } : {}),
         });
       },
-      ...(studioAgentSettings().engine === 'antigravity-cli'
+      ...(resolveStudioAgentForChannel('deck').engine === 'antigravity-cli'
         ? {
             generateSlidesBatchFromSpecs: async (p: Omit<Parameters<typeof generateStudioSlidesMicroBatch>[0], 'projectId'>) => {
               const query = p.items.map((it) => `${it.slideSpec.title} ${it.slideSpec.conclusion}`).join(' ');
               const wikiCtx =
                 project.wikiId && this.wiki ? await this.wiki.getCardContext(project.wikiId, query) : undefined;
               const mediaVisionBlock = formatCachedMediaVisionContext(project);
+              const visibleLibraryRecords =
+                p.visibleLibraryRecords ?? (await this.resolveVisibleLibraryRecords(project));
               return generateStudioSlidesMicroBatch({
-                ...p, projectId: project.id,
+                ...p,
+                projectId: project.id,
                 uploadedImages: p.uploadedImages ?? project.uploadedImages,
+                visibleLibraryRecords,
+                activeWikiId: project.wikiId ?? null,
+                materializeAsset: materializeForSlide,
+                resolveSlideAssets: (html, mode) => this.resolveAndMaterializeSlideHtml(project, html, mode),
                 ...(wikiCtx?.stanceBlock ? { wikiStanceBlock: wikiCtx.stanceBlock } : {}),
                 ...(wikiCtx?.recalledBlock ? { wikiRecalledBlock: wikiCtx.recalledBlock } : {}),
                 ...(mediaVisionBlock ? { mediaVisionBlock } : {}),
@@ -1257,17 +1351,38 @@ export class StudioService extends EventEmitter {
                     )
                   : p.chunks;
               const mediaVisionBlock = formatCachedMediaVisionContext(project);
+              const visibleLibraryRecords =
+                p.visibleLibraryRecords ?? (await this.resolveVisibleLibraryRecords(project));
               return runStudioSlidesMicroBatchSession({
                 ...p,
                 projectId: project.id,
                 chunks: chunksWithWiki,
                 uploadedImages: p.uploadedImages ?? project.uploadedImages,
+                visibleLibraryRecords,
+                activeWikiId: project.wikiId ?? null,
+                materializeAsset: materializeForSlide,
+                resolveSlideAssets: (html, mode) => this.resolveAndMaterializeSlideHtml(project, html, mode),
                 ...(wikiStanceBlock ? { wikiStanceBlock } : {}),
                 ...(mediaVisionBlock ? { mediaVisionBlock } : {}),
               });
             },
           }
         : {}),
+      getVisibleLibraryRecords: () => this.resolveVisibleLibraryRecords(project),
+      getVisibleLibraryRecordsSync: () =>
+        this.assets
+          ? this.assets.getVisibleRecordsForWiki(project.wikiId ?? null)
+          : (preloadedVisibleRecords ?? []),
+      searchAssetLibrary: (searchParams) => this.searchVisibleAssets(searchParams, project),
+      inspectLibraryAssets: (inspectParams) =>
+        this.inspectVisibleAssets(inspectParams, {
+          project,
+          engine: inspectParams.engine,
+          signal: inspectParams.signal,
+        }),
+      resolveAndMaterializeSlideHtml: (html, mode) =>
+        this.resolveAndMaterializeSlideHtml(project, html, mode),
+      materializeLibraryAsset: materializeForSlide,
       getWikiPrefixSync: () => {
         if (!project.wikiId || !this.wiki) return '';
         return this.wiki.getStudioPrefixSync(project.wikiId);
@@ -1650,7 +1765,7 @@ export class StudioService extends EventEmitter {
       return;
     }
     const pendingJob = loaded.slideJob?.phase === 'generating' || loaded.slideJob?.phase === 'checking';
-    const resume = pendingJob && studioAgentSettings().engine === 'antigravity-cli';
+    const resume = pendingJob && resolveStudioAgentForChannel('deck').engine === 'antigravity-cli';
     await this.prepareOpenedProject(loaded, resume);
     if (seq !== this.openProjectSeq) return;
     this.redoStacks.clear();
@@ -1788,14 +1903,16 @@ export class StudioService extends EventEmitter {
     let isTemplate = false;
     let cleanedPrompt = (params.prompt || '').trim();
     let initialMessageAttachments: StudioMessageAttachment[] = [];
+    let hubResolvedAssetRefs: StudioAssetRef[] | undefined;
     try {
       const attachments = Array.isArray(params.attachments) ? params.attachments : [];
+      const explicitAssetRefs = Array.isArray(params.assetRefs) ? params.assetRefs : [];
       const slash = parseTemplateSlashCommand(cleanedPrompt);
       isTemplate = params.kind === 'template' || slash.isTemplate;
       if (slash.isTemplate) {
         cleanedPrompt = slash.body;
       }
-      if (!cleanedPrompt && !attachments.length) return null;
+      if (!cleanedPrompt && !attachments.length && !explicitAssetRefs.length) return null;
       const styleId: PptStyleId = resolveValidStyleId(params.styleId) ?? 'cobalt-white';
       const title = isTemplate
         ? deriveHubProjectTitle(cleanedPrompt, attachments).replace(/PPT模板|模板/g, '').trim() || '新建自定义模板'
@@ -1855,9 +1972,91 @@ export class StudioService extends EventEmitter {
 
       await ensureDeckScaffold(id, styleId, { skipStyleAssets: isTemplate });
 
-      initialMessageAttachments = await this.ingestAttachmentsIntoProject(project, attachments);
+      const allHubAssetNames = this.collectTurnAssetNames({
+        assetRefs: explicitAssetRefs,
+        attachments,
+      });
+      const resolvedExplicitRefs: StudioAssetRef[] = explicitAssetRefs.map((r) => ({
+        ...r,
+        roleHint:
+          r.roleHint ??
+          this.inferRoleHintForAssetRef(cleanedPrompt, r.assetId, r.name, allHubAssetNames),
+      }));
+      const explicitRoleByAssetId = new Map<string, 'mandatory' | 'reference'>();
+      for (const ref of resolvedExplicitRefs) {
+        if (ref?.assetId && ref.roleHint) {
+          explicitRoleByAssetId.set(ref.assetId, ref.roleHint);
+        }
+      }
+
+      initialMessageAttachments = await this.ingestAttachmentsIntoProject(project, attachments, {
+        promptText: cleanedPrompt,
+        explicitRoleByAssetId,
+        allAssetNames: allHubAssetNames,
+      });
+      const alreadyMaterializedAssetIds = new Set<string>();
+      for (const att of initialMessageAttachments) {
+        if (!att.assetId) continue;
+        alreadyMaterializedAssetIds.add(att.assetId);
+        const role =
+          explicitRoleByAssetId.get(att.assetId) ??
+          this.inferRoleHintForAssetRef(cleanedPrompt, att.assetId, att.name, allHubAssetNames);
+        explicitRoleByAssetId.set(att.assetId, role);
+        if (role === 'reference') {
+          this.recordProjectReferenceAsset(project, att.assetId, att.assetRelPath);
+        }
+      }
+      for (const ref of resolvedExplicitRefs) {
+        if (!ref?.assetId || alreadyMaterializedAssetIds.has(ref.assetId)) continue;
+        const mat = await this.materializeLibraryAssetToProject(project, ref.assetId, {
+          roleHint: ref.roleHint,
+        });
+        if (!mat) continue;
+        alreadyMaterializedAssetIds.add(mat.asset.id);
+        if (ref.roleHint === 'reference') {
+          this.recordProjectReferenceAsset(project, mat.asset.id, mat.assetRelPath);
+        } else if (mat.asset.kind === 'logo' && project.outline) {
+          this.bindLogoAssetToOutlineIfEmpty(project.outline, mat.asset.logoVariant, mat.assetRelPath);
+        }
+        initialMessageAttachments.push({
+          id: mat.uploadedImage.id,
+          kind: 'image',
+          name: mat.asset.name,
+          sizeBytes: mat.asset.sizeBytes,
+          assetRelPath: mat.assetRelPath,
+          assetId: mat.asset.id,
+          assetKind: mat.asset.kind,
+          assetScope: mat.asset.scope,
+        });
+      }
+      const resolvedHubRefsList: StudioAssetRef[] = [];
+      const seenHubRefIds = new Set<string>();
+      for (const ref of resolvedExplicitRefs) {
+        if (!ref?.assetId || seenHubRefIds.has(ref.assetId)) continue;
+        seenHubRefIds.add(ref.assetId);
+        resolvedHubRefsList.push(ref);
+      }
+      for (const att of initialMessageAttachments) {
+        if (!att.assetId || seenHubRefIds.has(att.assetId)) continue;
+        seenHubRefIds.add(att.assetId);
+        resolvedHubRefsList.push({
+          assetId: att.assetId,
+          name: att.name,
+          kind: att.assetKind ?? 'product',
+          scope: att.assetScope ?? 'global',
+          roleHint:
+            explicitRoleByAssetId.get(att.assetId) ??
+            this.inferRoleHintForAssetRef(cleanedPrompt, att.assetId, att.name, allHubAssetNames),
+        });
+      }
+      if (resolvedHubRefsList.length > 0) {
+        hubResolvedAssetRefs = resolvedHubRefsList;
+      }
+      if (!isTemplate && params.useBrandDefaults) {
+        await this.applyBrandDefaultsToProject(project);
+      }
       // The Hub clears its draft as soon as it receives a project ID.
-      if (attachments.length && !initialMessageAttachments.length) {
+      if (attachments.length && !initialMessageAttachments.length && !explicitAssetRefs.length) {
         await discardStudioDraft(id);
         return null;
       }
@@ -1882,6 +2081,8 @@ export class StudioService extends EventEmitter {
       prompt: effectivePrompt,
       preferredStyleId: project.outline?.styleId,
       ...(initialMessageAttachments.length > 0 ? { messageAttachments: initialMessageAttachments } : {}),
+      ...(hubResolvedAssetRefs && hubResolvedAssetRefs.length > 0 ? { assetRefs: hubResolvedAssetRefs } : {}),
+      ...(params.useBrandDefaults ? { useBrandDefaults: true } : {}),
       ...(params.webSearch ? { webSearch: true } : {}),
     })
       .catch((err) => {
@@ -2923,6 +3124,9 @@ export class StudioService extends EventEmitter {
         const nextLogo = project.uploadedImages.find((u) => u.isLogo);
         project.outline.logoAsset = nextLogo?.assetRelPath;
       }
+      if (project.outline?.logoAssetDark === target.assetRelPath) {
+        project.outline.logoAssetDark = undefined;
+      }
       if (project.outline?.slides.length) {
         for (const slide of project.outline.slides) {
           if (slide.screenshot?.asset === target.assetRelPath) {
@@ -3596,6 +3800,11 @@ export class StudioService extends EventEmitter {
   private async ingestAttachmentsIntoProject(
     project: StudioProject,
     attachments: StudioHubAttachment[],
+    opts?: {
+      promptText?: string;
+      explicitRoleByAssetId?: ReadonlyMap<string, 'mandatory' | 'reference'>;
+      allAssetNames?: ReadonlyArray<string>;
+    },
   ): Promise<StudioMessageAttachment[]> {
     if (!attachments || attachments.length === 0) return [];
     const isTemplate = project.kind === 'template';
@@ -3604,6 +3813,11 @@ export class StudioService extends EventEmitter {
     const uploadedImages: StudioUploadedImage[] = [...(project.uploadedImages ?? [])];
     const uploadedVideos: StudioUploadedVideo[] = [...(project.uploadedVideos ?? [])];
     const messageAttachments: StudioMessageAttachment[] = [];
+    const promptText = (opts?.promptText || '').trim();
+    const effectiveAllNames = this.collectTurnAssetNames({
+      attachments,
+      extraNames: opts?.allAssetNames,
+    });
 
     for (let idx = 0; idx < attachments.length; idx++) {
       const att = attachments[idx];
@@ -3633,6 +3847,13 @@ export class StudioService extends EventEmitter {
             const extracted = await readPptxForStudio(att.filePath);
             if (extracted.slides.length > 0) {
               const rawName = deckTitle(path.basename(att.filePath)) || '导入演示文稿';
+              const pptxRoleHint: 'mandatory' | 'reference' = promptText
+                ? inferAssetRoleHintForAsset(
+                    promptText,
+                    (att.name || path.basename(att.filePath)).trim(),
+                    effectiveAllNames,
+                  )
+                : 'mandatory';
               const mediaBySlide = new Map<number, string[]>();
               for (let mi = 0; mi < extracted.media.length; mi++) {
                 const m = extracted.media[mi];
@@ -3647,14 +3868,15 @@ export class StudioService extends EventEmitter {
                 await writeFile(path.join(studioAssetsDir(project.id), filename), m.data);
                 const assetRelPath = `assets/${filename}`;
                 const dims = readImageDimensionsFromBuffer(m.data);
+                const bindAsBrandLogo = repeated && pptxRoleHint !== 'reference';
                 uploadedImages.push({
                   id: `pptx-img-${idx}-${mi + 1}`,
                   name: displayName,
                   assetRelPath,
-                  isLogo: repeated,
+                  isLogo: bindAsBrandLogo,
                   ...(dims ? { width: dims.width, height: dims.height } : {}),
                 });
-                if (repeated && project.outline && !project.outline.logoAsset) {
+                if (bindAsBrandLogo && project.outline && !project.outline.logoAsset) {
                   project.outline.logoAsset = assetRelPath;
                 }
                 for (const sn of m.slideNumbers) {
@@ -3662,6 +3884,9 @@ export class StudioService extends EventEmitter {
                   list.push(displayName);
                   mediaBySlide.set(sn, list);
                 }
+              }
+              if (uploadedImages.length > 0) {
+                project.uploadedImages = [...uploadedImages];
               }
               const visibleSlides = extracted.slides.filter((s) => !s.hidden);
               const mdLines: string[] = [
@@ -3723,10 +3948,61 @@ export class StudioService extends EventEmitter {
         continue;
       }
 
+      if (att.assetId && isSafeAssetId(att.assetId)) {
+        try {
+          // Keep project.uploadedImages in sync BEFORE materialization so prior local/PPTX images
+          // pushed into the local `uploadedImages` array are never clobbered by the splice below.
+          if (uploadedImages.length > 0) {
+            project.uploadedImages = [...uploadedImages];
+          }
+          const libRecord =
+            this.assets?.getRecord(att.assetId) ?? (await getAssetRecordById(att.assetId));
+          const roleHint: 'mandatory' | 'reference' =
+            opts?.explicitRoleByAssetId?.get(att.assetId) ??
+            (promptText
+              ? inferAssetRoleHintForAssetNames(
+                  promptText,
+                  [att.name, libRecord?.name],
+                  effectiveAllNames,
+                )
+              : 'mandatory');
+          const mat = await this.materializeLibraryAssetToProject(project, att.assetId, {
+            roleHint,
+          });
+          if (mat) {
+            // Sync local uploadedImages view with project.uploadedImages mutated by materialization
+            uploadedImages.splice(0, uploadedImages.length, ...(project.uploadedImages ?? []));
+            if (roleHint === 'reference') {
+              this.recordProjectReferenceAsset(project, mat.asset.id, mat.assetRelPath);
+            } else if (mat.asset.kind === 'logo' && project.outline) {
+              this.bindLogoAssetToOutlineIfEmpty(project.outline, mat.asset.logoVariant, mat.assetRelPath);
+            }
+            messageAttachments.push({
+              id: mat.uploadedImage.id,
+              kind: 'image',
+              name: mat.asset.name,
+              sizeBytes: mat.asset.sizeBytes,
+              assetRelPath: mat.assetRelPath,
+              assetId: mat.asset.id,
+              assetKind: mat.asset.kind,
+              assetScope: mat.asset.scope,
+            });
+          }
+        } catch (err) {
+          console.warn('[studio] failed to materialize library asset attachment:', att.assetId, err);
+          this.notify('error', errorMessage(err));
+        }
+        continue;
+      }
+
       if (att.kind === 'image') {
         try {
           const imgName = (att.name || `image-${idx + 1}.png`).trim();
-          const isLogo = /logo|院徽|台标|标识|商标/i.test(imgName);
+          const localRoleHint: 'mandatory' | 'reference' = promptText
+            ? inferAssetRoleHintForAsset(promptText, imgName, effectiveAllNames)
+            : 'mandatory';
+          const isLogo =
+            /logo|院徽|台标|标识|商标/i.test(imgName) && localRoleHint !== 'reference';
           const slug = sanitizeImageSlug(imgName, isLogo ? 'logo' : 'img');
           let assetRelPath = '';
           let imgSha256: string | undefined;
@@ -3817,11 +4093,21 @@ export class StudioService extends EventEmitter {
                 ...(imgSha256 ? { sha256: imgSha256 } : {}),
                 ...(parsedDims ? { width: parsedDims.width, height: parsedDims.height } : {}),
               });
-            } else if (parsedDims && (!reusedExisting.width || !reusedExisting.height)) {
-              reusedExisting.width = parsedDims.width;
-              reusedExisting.height = parsedDims.height;
+            } else {
+              if (isLogo && !reusedExisting.isLogo) {
+                reusedExisting.isLogo = true;
+              }
+              if (parsedDims && (!reusedExisting.width || !reusedExisting.height)) {
+                reusedExisting.width = parsedDims.width;
+                reusedExisting.height = parsedDims.height;
+              }
             }
-            if (isLogo && project.outline && !project.outline.logoAsset) {
+            if (uploadedImages.length > 0) {
+              project.uploadedImages = [...uploadedImages];
+            }
+            if (localRoleHint === 'reference') {
+              this.recordProjectReferenceAsset(project, '', assetRelPath);
+            } else if (isLogo && project.outline && !project.outline.logoAsset) {
               project.outline.logoAsset = assetRelPath;
             }
             messageAttachments.push({
@@ -3941,13 +4227,18 @@ export class StudioService extends EventEmitter {
       const slide = project.slides[params.refTarget.slideIndex];
       if (slide?.showcase && !slide.composition) {
         const sArgs = pointShowcaseEditArgs(slide, params.refTarget, rawPrompt, project);
-        if (sArgs) planShowcaseEdit(slide, sArgs, project, params.refTarget);
+        if (sArgs) {
+          planShowcaseEdit(slide, sArgs, project, params.refTarget, {
+            libraryRecords: this.assets?.getVisibleRecordsForWiki(project.wikiId ?? null),
+          });
+        }
       } else {
         const args = pointEditArgs(slide, params.refTarget, rawPrompt);
         if (args) planChartEdit(slide, args, rawPrompt, params.refTarget);
       }
     }
     const incomingAttachments = params.attachments ?? [];
+    const incomingAssetRefs = Array.isArray(params.assetRefs) ? params.assetRefs : [];
     const baseText =
       rawPrompt ||
       (params.answerAsk
@@ -3955,7 +4246,14 @@ export class StudioService extends EventEmitter {
           ? '请跳过该问题，由你自行判断并继续推进。'
           : (params.answerAsk.answer || '').trim()
         : '');
-    if (!baseText && incomingAttachments.length === 0) return;
+    if (
+      !baseText &&
+      incomingAttachments.length === 0 &&
+      incomingAssetRefs.length === 0 &&
+      !(params.messageAttachments && params.messageAttachments.length > 0)
+    ) {
+      return;
+    }
 
     const channel = resolveChatChannel(project, params.channel, params.activeStep);
     if (params.playbookId !== undefined && (channel !== 'deck' || project.kind === 'template' || !project.outline)) {
@@ -3979,18 +4277,108 @@ export class StudioService extends EventEmitter {
             : project.activeSessionId;
         this.activeTurnSessionId = channelSessionId;
 
+        const allTurnAssetNames = this.collectTurnAssetNames({
+          assetRefs: incomingAssetRefs,
+          attachments: incomingAttachments,
+          messageAttachments: params.messageAttachments,
+        });
+        const explicitRoleByAssetId = new Map<string, 'mandatory' | 'reference'>();
+        for (const ref of incomingAssetRefs) {
+          if (ref?.assetId && ref.roleHint) {
+            explicitRoleByAssetId.set(ref.assetId, ref.roleHint);
+          }
+        }
+
         const ingestedAttachments =
           incomingAttachments.length > 0
-            ? await this.ingestAttachmentsIntoProject(project, incomingAttachments)
+            ? await this.ingestAttachmentsIntoProject(project, incomingAttachments, {
+                promptText: baseText,
+                explicitRoleByAssetId,
+                allAssetNames: allTurnAssetNames,
+              })
             : [];
-        if (ingestedAttachments.length > 0) {
-          invalidateStudioAgentSession(project.id);
-        }
 
         const displayAttachments: StudioMessageAttachment[] = [
           ...(params.messageAttachments ?? []),
           ...ingestedAttachments,
         ];
+
+        // Materialize explicit `assetRefs` (Copy-on-Use) and collect structured context for this turn
+        const materializedRefEntries: Array<{
+          ref: StudioAssetRef;
+          asset: LibraryAssetRecord;
+          assetRelPath: string;
+        }> = [];
+        const seenDisplayAssetIds = new Set(
+          displayAttachments.map((a) => a.assetId).filter((id): id is string => Boolean(id)),
+        );
+        const seenContextAssetIds = new Set<string>();
+        const newlyMaterializedRefs: StudioMessageAttachment[] = [];
+
+        const combinedRefs: StudioAssetRef[] = incomingAssetRefs.map((r) => ({
+          ...r,
+          roleHint:
+            r.roleHint ??
+            this.inferRoleHintForAssetRef(baseText, r.assetId, r.name, allTurnAssetNames),
+        }));
+        for (const att of displayAttachments) {
+          if (att.assetId && !combinedRefs.some((r) => r.assetId === att.assetId)) {
+            combinedRefs.push({
+              assetId: att.assetId,
+              name: att.name,
+              kind: att.assetKind ?? 'product',
+              scope: att.assetScope ?? 'global',
+              roleHint: this.inferRoleHintForAssetRef(baseText, att.assetId, att.name, allTurnAssetNames),
+            });
+          }
+        }
+
+        for (const ref of combinedRefs) {
+          if (!ref?.assetId || !isSafeAssetId(ref.assetId) || seenContextAssetIds.has(ref.assetId)) continue;
+          const mat = await this.materializeLibraryAssetToProject(project, ref.assetId, {
+            roleHint: ref.roleHint,
+          });
+          if (!mat) continue;
+          seenContextAssetIds.add(mat.asset.id);
+          if (ref.roleHint === 'reference') {
+            this.recordProjectReferenceAsset(project, mat.asset.id, mat.assetRelPath);
+          } else if (mat.asset.kind === 'logo' && project.outline) {
+            this.bindLogoAssetToOutlineIfEmpty(project.outline, mat.asset.logoVariant, mat.assetRelPath);
+          }
+          materializedRefEntries.push({ ref, asset: mat.asset, assetRelPath: mat.assetRelPath });
+          if (!seenDisplayAssetIds.has(mat.asset.id)) {
+            seenDisplayAssetIds.add(mat.asset.id);
+            const msgAtt: StudioMessageAttachment = {
+              id: mat.uploadedImage.id,
+              kind: 'image',
+              name: mat.asset.name,
+              sizeBytes: mat.asset.sizeBytes,
+              assetRelPath: mat.assetRelPath,
+              assetId: mat.asset.id,
+              assetKind: mat.asset.kind,
+              assetScope: mat.asset.scope,
+            };
+            displayAttachments.push(msgAtt);
+            newlyMaterializedRefs.push(msgAtt);
+          }
+        }
+
+        let brandDefaultsNote = '';
+        let brandDefaultsMutated = false;
+        if (params.useBrandDefaults && project.outline && project.kind !== 'template') {
+          const applied = await this.applyBrandDefaultsToProject(project);
+          brandDefaultsMutated = applied.mutated;
+          const parts: string[] = [];
+          if (applied.light) parts.push(`浅底默认 Logo「${applied.light.asset.name}」(${applied.light.relPath})`);
+          if (applied.dark) parts.push(`深底默认 Logo「${applied.dark.asset.name}」(${applied.dark.relPath})`);
+          if (parts.length > 0) {
+            brandDefaultsNote = `[已自动注入品牌默认资产：${parts.join('；')}]`;
+          }
+        }
+
+        if (ingestedAttachments.length > 0 || newlyMaterializedRefs.length > 0 || brandDefaultsMutated) {
+          invalidateStudioAgentSession(project.id);
+        }
 
         const text =
           baseText ||
@@ -4013,7 +4401,17 @@ export class StudioService extends EventEmitter {
           '.webp': 'image/webp',
           '.gif': 'image/gif',
         };
-        for (const att of ingestedAttachments) {
+        const imageCandidatesForTurn = [
+          ...ingestedAttachments,
+          ...newlyMaterializedRefs,
+          ...displayAttachments.filter(
+            (a) =>
+              a.assetId &&
+              !ingestedAttachments.some((x) => x.assetRelPath === a.assetRelPath) &&
+              !newlyMaterializedRefs.some((x) => x.assetRelPath === a.assetRelPath),
+          ),
+        ];
+        for (const att of imageCandidatesForTurn) {
           if (att.kind !== 'image' || !att.assetRelPath || turnUserImages.length >= 4) continue;
           const ext = path.extname(att.assetRelPath).toLowerCase();
           const mimeType = RASTER_MIMES[ext];
@@ -4036,21 +4434,63 @@ export class StudioService extends EventEmitter {
           }
         }
 
+        const promptAddenda: string[] = [];
+        const nonAssetIngested = ingestedAttachments.filter((a) => !a.assetId);
+        if (nonAssetIngested.length > 0) {
+          promptAddenda.push(
+            `[本轮用户直接附加了 ${nonAssetIngested.length} 个文件：${nonAssetIngested
+              .map((a) => {
+                const kindLabel = a.kind === 'image' ? '图片' : a.kind === 'video' ? '视频' : '文件';
+                const visualNote =
+                  a.kind === 'image' && turnUserImages.some((img) => img.name === a.name)
+                    ? '，已附带真实画面供直接观察'
+                    : '';
+                const localRefNote =
+                  a.kind === 'image' &&
+                  baseText &&
+                  inferAssetRoleHintForAsset(baseText, a.name, allTurnAssetNames) === 'reference'
+                    ? '，仅作视觉参考，勿作为本稿品牌 Logo'
+                    : '';
+                return a.assetRelPath
+                  ? `${kindLabel}「${a.name}」(${a.assetRelPath}${visualNote}${localRefNote})`
+                  : `${kindLabel}「${a.name}」`;
+              })
+              .join('、')}]`,
+          );
+        }
+        if (materializedRefEntries.length > 0) {
+          const hasMandatory = materializedRefEntries.some(({ ref }) => ref.roleHint !== 'reference');
+          const hasReference = materializedRefEntries.some(({ ref }) => ref.roleHint === 'reference');
+          const refLines = materializedRefEntries.map(({ ref, asset, assetRelPath }) => {
+            const isReference = ref.roleHint === 'reference';
+            const roleLabel = isReference
+              ? '视觉参考'
+              : asset.kind === 'logo'
+                ? '必用素材（品牌 Logo）'
+                : '必用素材';
+            const refConstraint =
+              isReference && asset.kind === 'logo' ? '；仅作视觉参考，勿作为本稿品牌 Logo 使用' : '';
+            const dimsLabel = asset.width && asset.height ? `${asset.width}×${asset.height}` : asset.ext.toUpperCase();
+            const alphaLabel = asset.hasAlpha ? '透明底' : '不透明';
+            const desc = (asset.description || asset.aiDescription || '').trim();
+            const tagStr = asset.tags.length > 0 ? `；标签：${asset.tags.join('/')}` : '';
+            const descStr = desc ? `；用途：${desc}` : '';
+            return `- ${roleLabel}「${asset.name}」(kind=${asset.kind}, path=${assetRelPath}, id=${asset.id}, ${dimsLabel}, ${alphaLabel}${tagStr}${descStr}${refConstraint})`;
+          });
+          const headerNote =
+            hasMandatory && hasReference
+              ? '已物化至本稿相对路径；必用素材请在对应页面直接使用，视觉参考仅作风格/构图借鉴，勿当作本稿品牌 Logo'
+              : hasReference
+                ? '已物化至本稿相对路径，仅作视觉/风格参考，勿直接贴入页面或当作本稿品牌 Logo'
+                : '已物化至本稿相对路径，请在对应页面直接使用';
+          promptAddenda.push(`[本轮引用的资源库素材（${headerNote}）：\n${refLines.join('\n')}]`);
+        }
+        if (brandDefaultsNote) {
+          promptAddenda.push(brandDefaultsNote);
+        }
+
         const agentUserPrompt =
-          ingestedAttachments.length > 0
-            ? `${text}\n\n[本轮用户直接附加了 ${ingestedAttachments.length} 个文件：${ingestedAttachments
-                .map((a) => {
-                  const kindLabel = a.kind === 'image' ? '图片' : a.kind === 'video' ? '视频' : '文件';
-                  const visualNote =
-                    a.kind === 'image' && turnUserImages.some((img) => img.name === a.name)
-                      ? '，已附带真实画面供直接观察'
-                      : '';
-                  return a.assetRelPath
-                    ? `${kindLabel}「${a.name}」(${a.assetRelPath}${visualNote})`
-                    : `${kindLabel}「${a.name}」`;
-                })
-                .join('、')}]`
-            : text;
+          promptAddenda.length > 0 ? `${text}\n\n${promptAddenda.join('\n\n')}` : text;
 
         let resolvedAskContext:
           | {
@@ -4172,8 +4612,9 @@ export class StudioService extends EventEmitter {
 
         let reply: StudioChatMessage | null = null;
         try {
+          const visibleLibraryRecords = await this.resolveVisibleLibraryRecords(project);
           reply = await this.agentRunner({
-            host: this.createAgentHost(project),
+            host: this.createAgentHost(project, visibleLibraryRecords),
             mode: 'chat',
             userPrompt: agentUserPrompt,
             refTarget: params.refTarget,
@@ -4185,6 +4626,8 @@ export class StudioService extends EventEmitter {
             chatSessionId: channelSessionId,
             chatMessages: getChannelMessages(project, channel),
             askContext: resolvedAskContext,
+            ...(combinedRefs.length > 0 ? { assetRefs: combinedRefs } : {}),
+            ...(visibleLibraryRecords.length > 0 ? { visibleLibraryRecords } : {}),
             ...(turnUserImages.length > 0 ? { userImages: turnUserImages } : {}),
             ...(params.webSearch ? { webSearch: true } : {}),
             signal,
@@ -4421,11 +4864,13 @@ export class StudioService extends EventEmitter {
           const defaultPrompt = incrementalSlideNumbers
             ? `请仅按当前确认的大纲生成 ${pageLabels}（共 ${incrementalSlideNumbers.length} 页）幻灯片与隐身提词卡，保持其余页面不变，并对本次生成的 ${incrementalSlideNumbers.length} 页完成 1920×1080 版面质检与自动收口。`
             : '请按当前确认的大纲生成全套幻灯片与隐身提词卡，并完成 1920×1080 版面质检与自动收口。';
+          const visibleLibraryRecords = await this.resolveVisibleLibraryRecords(project);
           reply = await this.agentRunner({
-            host: this.createAgentHost(project),
+            host: this.createAgentHost(project, visibleLibraryRecords),
             mode: recoveredMode,
             recoverSlideJob,
             ...(incrementalSlideNumbers ? { incrementalSlideNumbers } : {}),
+            ...(visibleLibraryRecords.length > 0 ? { visibleLibraryRecords } : {}),
             ...(recoverSlideJob && typeof project.slideJob?.activeSlideIndex === 'number'
               ? { activeSlideIndex: project.slideJob.activeSlideIndex }
               : {}),
@@ -5371,7 +5816,7 @@ export class StudioService extends EventEmitter {
         total,
       });
 
-      const concurrency = studioBatchConcurrency(4);
+      const concurrency = studioBatchConcurrency(4, 'script');
       const cardsCacheKey = `aside-cards:${project.id}`;
       const runOneCardRewrite = async (idx: number) => {
         if (signal.aborted) return;
@@ -6338,7 +6783,7 @@ export class StudioService extends EventEmitter {
           total,
         });
 
-        const concurrency = studioBatchConcurrency(4);
+        const concurrency = studioBatchConcurrency(4, 'deck');
         const failed: number[] = [];
         const managed = project.slides.flatMap((s, idx) => s.composition ? [idx] : []);
         const compiled = await renderChanges(project, managed.map(idx => ({
@@ -6451,6 +6896,7 @@ export class StudioService extends EventEmitter {
       const rel = `assets/brand-logo-${Date.now().toString(36).slice(-4)}${ext}`;
       await copyLocalImageToAsset(srcFilePath, path.join(studioDeckDir(project.id), rel));
       project.outline.logoAsset = rel;
+      project.outline.logoAssetDark = undefined;
       if (project.slides.length > 0) {
         await writeDeckHtmlFromProject(project);
         this.emitCanvasSync(project);
@@ -6460,6 +6906,1385 @@ export class StudioService extends EventEmitter {
       await gcUnreferencedProjectAssets(project);
       this.notify('success', '品牌 Logo 已替换');
       await this.emitChanged();
+    });
+  }
+
+  // ── Asset Library Copy-on-Use Materialization & Session Bridges ─────────────
+
+  async resolveVisibleLibraryRecords(project?: StudioProject | null): Promise<LibraryAssetRecord[]> {
+    const target = project ?? this.project;
+    const activeWikiId = target?.wikiId ?? null;
+    if (this.assets) {
+      return this.assets.getVisibleRecordsForWiki(activeWikiId);
+    }
+    return listVisibleAssetRecordsForWiki(activeWikiId);
+  }
+
+  async searchVisibleAssets(
+    params: AssetSearchParams = {},
+    project?: StudioProject | null,
+  ): Promise<AssetSearchResponse> {
+    const target = project ?? this.project;
+    const activeWikiId = target?.wikiId ?? null;
+    const records = await this.resolveVisibleLibraryRecords(target);
+    return searchAssetLibrary(records, params, activeWikiId);
+  }
+
+  async inspectVisibleAssets(
+    params: AssetInspectParams,
+    opts?: {
+      project?: StudioProject | null;
+      engine?: StudioAgentEngine;
+      visionEnabled?: boolean;
+      hasBuiltinApiKey?: boolean;
+      visionAnalyzer?: VisionAnalyzerFn;
+      signal?: AbortSignal;
+    },
+  ): Promise<AssetInspectResult> {
+    const target = opts?.project ?? this.project;
+    const activeWikiId = target?.wikiId ?? null;
+    const visibleRecords = await this.resolveVisibleLibraryRecords(target);
+    return inspectLibraryAssets(params, {
+      visibleRecords,
+      activeWikiId,
+      engine: opts?.engine,
+      visionEnabled: opts?.visionEnabled,
+      hasBuiltinApiKey: opts?.hasBuiltinApiKey,
+      visionAnalyzer: opts?.visionAnalyzer,
+      signal: opts?.signal,
+      cacheVisionSummary: async (sha256, summary) => {
+        if (this.assets) {
+          await this.assets.cacheVisionSummaryBySha256(sha256, summary);
+        } else {
+          await writeAssetAiCacheVisionSummary(sha256, summary);
+        }
+      },
+    });
+  }
+
+  async getVisibleDynamicAssetSummary(project?: StudioProject | null): Promise<string> {
+    const target = project ?? this.project;
+    const activeWikiId = target?.wikiId ?? null;
+    const visibleRecords = await this.resolveVisibleLibraryRecords(target);
+    return formatDynamicAssetLibrarySummary(visibleRecords, activeWikiId);
+  }
+
+  private async loadInlineSvgForLibraryRecord(
+    assetId: string,
+    opts?: { colorMode?: IconColorMode; stripDimensions?: boolean },
+  ): Promise<AssetInlineSvgResult | null> {
+    if (this.assets) {
+      return this.assets.getInlineSvg(assetId, opts);
+    }
+    const rec = await getAssetRecordById(assetId);
+    if (!rec || rec.ext !== 'svg') return null;
+    const blobPath = assetBlobAbsPath(rec.sha256, 'svg');
+    if (!existsSync(blobPath)) return null;
+    const rawSvg = await readFile(blobPath, 'utf8');
+    const colorMode = opts?.colorMode ?? rec.iconColorMode;
+    const built = buildNormalizedInlineSvg(rawSvg, {
+      colorMode,
+      stripDimensions: opts?.stripDimensions,
+    });
+    return {
+      svg: built.svg,
+      viewBox: built.viewBox ?? rec.svgMeta?.viewBox,
+      isMonochrome: built.svgMeta.isMonochrome,
+      isSimpleVector: built.svgMeta.isSimpleVector,
+      svgTintable: computeSvgTintable({
+        ext: 'svg',
+        iconColorMode: colorMode,
+        svgMeta: built.svgMeta,
+      }),
+    };
+  }
+
+  async resolveAndMaterializeSlideHtml(
+    project: StudioProject,
+    html: string,
+    mode: 'strict' | 'lenient',
+  ): Promise<ResolveSlideAssetsResult> {
+    const visibleRecords = await this.resolveVisibleLibraryRecords(project);
+    const result = await resolveAndMaterializeSlideAssets(html, {
+      visibleRecords,
+      activeWikiId: project.wikiId ?? null,
+      mode,
+      materializeAsset: (id) =>
+        this.materializeLibraryAssetToProject(project, id, { enforceScope: true }),
+      getInlineSvg: (id, opts) => this.loadInlineSvgForLibraryRecord(id, opts),
+    });
+    const customInlinedIds = result.inlinedIconIds.filter(isSafeAssetId);
+    if (customInlinedIds.length > 0) {
+      await this.assets?.recordUsage(customInlinedIds).catch(() => {});
+    }
+    return result;
+  }
+
+  private bindLogoAssetToOutlineIfEmpty(
+    outline: StudioOutline,
+    logoVariant: LogoVariant | undefined,
+    assetRelPath: string,
+  ): void {
+    if (logoVariantSlot(logoVariant) === 'dark') {
+      if (!outline.logoAssetDark) outline.logoAssetDark = assetRelPath;
+    } else if (!outline.logoAsset) {
+      outline.logoAsset = assetRelPath;
+    }
+  }
+
+  private collectTurnAssetNames(sources: {
+    assetRefs?: ReadonlyArray<Pick<StudioAssetRef, 'assetId' | 'name'>>;
+    attachments?: ReadonlyArray<Pick<StudioHubAttachment, 'kind' | 'name' | 'assetId'>>;
+    messageAttachments?: ReadonlyArray<Pick<StudioMessageAttachment, 'kind' | 'name' | 'assetId'>>;
+    extraNames?: ReadonlyArray<string>;
+  }): string[] {
+    const names = new Set<string>();
+    const addName = (value?: string): void => {
+      const trimmed = (value || '').trim();
+      if (trimmed) names.add(trimmed);
+    };
+    for (const extra of sources.extraNames ?? []) addName(extra);
+    for (const ref of sources.assetRefs ?? []) {
+      addName(ref?.name);
+      if (ref?.assetId && isSafeAssetId(ref.assetId)) {
+        addName(this.assets?.getRecord(ref.assetId)?.name);
+      }
+    }
+    for (const att of sources.attachments ?? []) {
+      if (!att) continue;
+      if (att.assetId || att.kind === 'image') {
+        addName(att.name);
+        if (att.assetId && isSafeAssetId(att.assetId)) {
+          addName(this.assets?.getRecord(att.assetId)?.name);
+        }
+      }
+    }
+    for (const att of sources.messageAttachments ?? []) {
+      if (!att) continue;
+      if (att.assetId || att.kind === 'image') {
+        addName(att.name);
+        if (att.assetId && isSafeAssetId(att.assetId)) {
+          addName(this.assets?.getRecord(att.assetId)?.name);
+        }
+      }
+    }
+    return [...names];
+  }
+
+  private inferRoleHintForAssetRef(
+    promptText: string,
+    assetId: string | undefined,
+    fallbackName: string | undefined,
+    allAssetNames: ReadonlyArray<string>,
+  ): 'mandatory' | 'reference' {
+    const libName = assetId && isSafeAssetId(assetId) ? this.assets?.getRecord(assetId)?.name : undefined;
+    return inferAssetRoleHintForAssetNames(promptText, [fallbackName, libName], allAssetNames);
+  }
+
+  async materializeLibraryAssetToProject(
+    project: StudioProject,
+    assetId: string,
+    opts?: { countUsage?: boolean; enforceScope?: boolean; roleHint?: 'mandatory' | 'reference' },
+  ): Promise<{ uploadedImage: StudioUploadedImage; asset: LibraryAssetRecord; assetRelPath: string; newlyAdded: boolean } | null> {
+    if (!isSafeAssetId(assetId)) return null;
+    const record = this.assets?.getRecord(assetId) ?? (await getAssetRecordById(assetId));
+    if (!record) return null;
+    if (opts?.enforceScope && !isAssetVisibleForWiki(record, project.wikiId ?? null)) {
+      return null;
+    }
+
+    const blobPath = assetBlobAbsPath(record.sha256, record.ext);
+    if (!existsSync(blobPath)) return null;
+
+    const assetsDir = studioAssetsDir(project.id);
+    await mkdir(assetsDir, { recursive: true });
+    const fileName = `lib-${record.id.slice(4)}-${record.sha256.slice(0, 8)}.${record.ext}`;
+    const destPath = path.join(assetsDir, fileName);
+    const assetRelPath = `assets/${fileName}`;
+
+    const existingDestStat = await stat(destPath).catch(() => null);
+    if (!existingDestStat || !existingDestStat.isFile() || existingDestStat.size !== record.sizeBytes) {
+      await cloneOrCopyFile(blobPath, destPath);
+    }
+
+    const uploadedImages = [...(project.uploadedImages ?? [])];
+    let entry = uploadedImages.find(
+      (u) =>
+        (u.sourceAssetId === record.id && u.sourceAssetSha256 === record.sha256) ||
+        u.assetRelPath === assetRelPath,
+    );
+    const newlyAdded = !entry;
+    const isBrandLogo = record.kind === 'logo' && opts?.roleHint !== 'reference';
+    if (!entry) {
+      entry = {
+        id: `img-lib-${record.id.slice(4)}-${record.sha256.slice(0, 6)}`,
+        name: record.name,
+        assetRelPath,
+        isLogo: isBrandLogo,
+        sha256: record.sha256,
+        ...(record.width !== undefined ? { width: record.width } : {}),
+        ...(record.height !== undefined ? { height: record.height } : {}),
+        ...(record.visionSummary ? { visionSummary: record.visionSummary } : {}),
+        origin: 'library',
+        sourceAssetId: record.id,
+        sourceAssetSha256: record.sha256,
+        assetKind: record.kind,
+      };
+      uploadedImages.push(entry);
+      project.uploadedImages = uploadedImages;
+    } else {
+      entry.origin = 'library';
+      entry.sourceAssetId = record.id;
+      entry.sourceAssetSha256 = record.sha256;
+      entry.assetKind = record.kind;
+      if (isBrandLogo) entry.isLogo = true;
+      if (record.width !== undefined && !entry.width) entry.width = record.width;
+      if (record.height !== undefined && !entry.height) entry.height = record.height;
+      if (record.visionSummary && !entry.visionSummary) entry.visionSummary = record.visionSummary;
+    }
+
+    if (newlyAdded && opts?.countUsage !== false) {
+      await this.assets?.recordUsage([record.id]).catch(() => {});
+    }
+    return { uploadedImage: entry, asset: record, assetRelPath, newlyAdded };
+  }
+
+  private async materializeInvertedDarkSvgLogo(
+    project: StudioProject,
+    record: LibraryAssetRecord,
+  ): Promise<string | null> {
+    if (record.ext !== 'svg' || record.iconColorMode !== 'monochrome' || !record.svgMeta?.isSimpleVector) {
+      return null;
+    }
+    const blobPath = assetBlobAbsPath(record.sha256, 'svg');
+    if (!existsSync(blobPath)) return null;
+    try {
+      const rawSvg = await readFile(blobPath, 'utf8');
+      const whiteSvg = invertMonochromeSvgToWhite(rawSvg, '#FFFFFF');
+      const fileName = `lib-${record.id.slice(4)}-${record.sha256.slice(0, 8)}-dark.svg`;
+      const destPath = path.join(studioAssetsDir(project.id), fileName);
+      await mkdir(path.dirname(destPath), { recursive: true });
+      const tmp = `${destPath}.${process.pid}-${randomUUID().slice(0, 8)}.tmp`;
+      try {
+        await writeFile(tmp, whiteSvg, 'utf8');
+        await rename(tmp, destPath);
+      } catch (err) {
+        await rm(tmp, { force: true }).catch(() => {});
+        throw err;
+      }
+      return `assets/${fileName}`;
+    } catch {
+      return null;
+    }
+  }
+
+  private async applyBrandDefaultsToProject(
+    project: StudioProject,
+  ): Promise<{
+    light?: { asset: LibraryAssetRecord; relPath: string };
+    dark?: { asset: LibraryAssetRecord; relPath: string };
+    mutated: boolean;
+  }> {
+    if (!this.assets || !project.outline || project.kind === 'template') return { mutated: false };
+    const defaults = this.assets.getBrandDefaults(project.wikiId);
+    const applied: {
+      light?: { asset: LibraryAssetRecord; relPath: string };
+      dark?: { asset: LibraryAssetRecord; relPath: string };
+      mutated: boolean;
+    } = { mutated: false };
+
+    if (defaults.light) {
+      const lightPrefix = `assets/lib-${defaults.light.id.slice(4)}-`;
+      if (!project.outline.logoAsset) {
+        const mat = await this.materializeLibraryAssetToProject(project, defaults.light.id);
+        if (mat) {
+          project.outline.logoAsset = mat.assetRelPath;
+          applied.light = { asset: mat.asset, relPath: mat.assetRelPath };
+          applied.mutated = true;
+        }
+      } else if (project.outline.logoAsset.startsWith(lightPrefix)) {
+        applied.light = { asset: defaults.light, relPath: project.outline.logoAsset };
+      }
+    }
+
+    if (defaults.dark) {
+      const darkPrefix = `assets/lib-${defaults.dark.id.slice(4)}-`;
+      if (!project.outline.logoAssetDark) {
+        const mat = await this.materializeLibraryAssetToProject(project, defaults.dark.id);
+        if (mat) {
+          project.outline.logoAssetDark = mat.assetRelPath;
+          applied.dark = { asset: mat.asset, relPath: mat.assetRelPath };
+          applied.mutated = true;
+        }
+      } else if (project.outline.logoAssetDark.startsWith(darkPrefix)) {
+        applied.dark = { asset: defaults.dark, relPath: project.outline.logoAssetDark };
+      }
+    } else if (defaults.light && !project.outline.logoAssetDark) {
+      const inverted = await this.materializeInvertedDarkSvgLogo(project, defaults.light);
+      if (inverted) {
+        project.outline.logoAssetDark = inverted;
+        applied.mutated = true;
+      }
+    }
+    return applied;
+  }
+
+  async saveUploadedImageToAssets(
+    imageId: string,
+    opts: {
+      scope: AssetScope;
+      wikiId?: string | null;
+      kind?: AssetKind;
+      name?: string;
+      tags?: string[];
+      description?: string;
+      logoVariant?: LogoVariant;
+      iconColorMode?: IconColorMode;
+    },
+    expectedStudioId?: string,
+  ): Promise<{ asset: AssetSummary; duplicated: boolean }> {
+    if (!this.assets) {
+      throw new Error('资源库服务尚未初始化');
+    }
+    const project = this.project;
+    if (!project || (expectedStudioId !== undefined && project.id !== expectedStudioId)) {
+      throw new Error('当前方案已切换，操作已取消');
+    }
+    const targetImg = (project.uploadedImages ?? []).find((u) => u.id === imageId);
+    if (!targetImg) {
+      throw new Error('找不到指定的已上传图片');
+    }
+    const relSegs = normalizeSyncedMediaRelPath(targetImg.assetRelPath)?.split('/');
+    const diskPath = relSegs ? safeResolveInside(studioDeckDir(project.id), relSegs) : null;
+    if (!diskPath || !existsSync(diskPath)) {
+      throw new Error('图片原文件不存在或无法读取');
+    }
+    const bytes = await readFile(diskPath);
+    const result = await this.assets.ingestBytes(
+      {
+        name: (opts.name || targetImg.name || path.basename(diskPath)).trim(),
+        bytes,
+        scope: opts.scope,
+        wikiId: opts.scope === 'project' ? (opts.wikiId ?? project.wikiId ?? null) : null,
+        kind: opts.kind ?? (targetImg.isLogo ? 'logo' : undefined),
+        tags: opts.tags,
+        description: opts.description,
+        logoVariant: opts.logoVariant,
+        iconColorMode: opts.iconColorMode,
+      },
+      targetImg.visionSummary ? { visionSummary: targetImg.visionSummary } : undefined,
+    );
+
+    await this.serializeProjectAssets(project.id, async () => {
+      if (this.deletedProjectIds.has(project.id)) return;
+      const live = this.project?.id === project.id ? this.project : project;
+      const liveImg = (live.uploadedImages ?? []).find((u) => u.id === imageId);
+      if (liveImg) {
+        liveImg.origin = 'library';
+        liveImg.sourceAssetId = result.asset.id;
+        liveImg.sourceAssetSha256 = result.asset.sha256;
+        liveImg.assetKind = result.asset.kind;
+        await saveStudioProject(live);
+      }
+    });
+
+    this.notify(
+      result.duplicated ? 'info' : 'success',
+      result.duplicated
+        ? `资源库中已存在相同素材「${result.asset.name}」`
+        : `已沉淀到资源库：「${result.asset.name}」`,
+    );
+    await this.emitChanged();
+    return result;
+  }
+
+  async attachLibraryAssets(
+    assetIds: string[],
+    expectedStudioId?: string,
+  ): Promise<StudioUploadedImage[]> {
+    if (this.refuseWhileRunning()) return [];
+    const cleanIds = [...new Set((Array.isArray(assetIds) ? assetIds : []).filter(isSafeAssetId))];
+    if (cleanIds.length === 0) return [];
+    if (expectedStudioId !== undefined && (!this.project || this.project.id !== expectedStudioId)) {
+      throw new Error('当前方案已切换，操作已取消');
+    }
+    const targetProject = expectedStudioId !== undefined ? this.project! : await this.ensureProjectForAsset();
+
+    return this.serializeProjectAssets(targetProject.id, async () => {
+      if (this.refuseWhileRunning() || this.deletedProjectIds.has(targetProject.id)) return [];
+      const project = this.project?.id === targetProject.id ? this.project : targetProject;
+      const added: StudioUploadedImage[] = [];
+      for (const assetId of cleanIds) {
+        const mat = await this.materializeLibraryAssetToProject(project, assetId);
+        if (mat) added.push(mat.uploadedImage);
+      }
+      if (added.length > 0) {
+        invalidateStudioAgentSession(project.id);
+        await saveStudioProject(project);
+        this.notify('success', `已从资源库挂载 ${added.length} 项素材到当前方案`);
+        await this.emitChanged();
+      }
+      return added;
+    });
+  }
+
+  async applyAssetToSlot(
+    slotId: string,
+    assetId: string,
+    expectedStudioId?: string,
+  ): Promise<void> {
+    if (!isSafeAssetId(assetId)) throw new Error('无效的资源库素材 ID');
+    const initial = this.project;
+    if (!initial || !initial.slides.length || this.refuseWhileRunning()) return;
+    if (expectedStudioId !== undefined && initial.id !== expectedStudioId) {
+      throw new Error('当前方案已切换，操作已取消');
+    }
+    const targetProjectId = initial.id;
+
+    await this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return;
+      const project = this.project;
+      if (!project || project.id !== targetProjectId || !project.slides.length || this.refuseWhileRunning()) return;
+
+      const slots = await readSlotsWithSidecar(project);
+      const slot = slots.find((s) => s.slotId === slotId);
+      if (!slot) return;
+
+      const mat = await this.materializeLibraryAssetToProject(project, assetId);
+      if (!mat) throw new Error('资源库素材不存在或文件已丢失');
+
+      const slide = project.slides[slot.slideIndex];
+      if (!slide) return;
+
+      const slotSidecar = await readSidecarSlotEntries(project.id, [slotId]);
+      this.pushRevision(project, slide, `选用资源库素材：${mat.asset.name}`, { slotSidecar });
+      slide.sectionHtml = updateSlotInSectionHtml(slide.sectionHtml, slotId, {
+        src: mat.assetRelPath,
+        media: null,
+        poster: null,
+        autoplay: null,
+        loop: null,
+        muted: null,
+        durationSec: null,
+        userSource: true,
+        transparent: Boolean(mat.asset.hasAlpha),
+        assetId: mat.asset.id,
+      });
+      await clearSidecarSlotDataUrl(project.id, slotId);
+      pruneResolvedSlotWarnings(project, [slotId]);
+      await writeDeckHtmlFromProject(project);
+      await gcUnreferencedProjectAssets(project);
+      this.emit('section-updated', {
+        studioId: project.id,
+        slideIndex: slot.slideIndex,
+        sectionHtml: project.slides[slot.slideIndex].sectionHtml,
+      });
+      this.notify('success', `已将「${mat.asset.name}」置入画布`);
+      await this.emitChanged();
+    });
+  }
+
+  async replaceSlideIcon(
+    slideIndex: number,
+    target: StudioReplaceSlideIconTarget,
+    newAssetId: string,
+    expectedStudioId?: string,
+  ): Promise<void> {
+    const isBuiltin = isBuiltinIconId(newAssetId);
+    if (!isBuiltin && !isSafeAssetId(newAssetId)) throw new Error('无效的资源库素材 ID');
+    const initial = this.project;
+    if (!initial || !initial.slides.length || this.refuseWhileRunning()) return;
+    if (expectedStudioId !== undefined && initial.id !== expectedStudioId) {
+      throw new Error('当前方案已切换，操作已取消');
+    }
+    if (!Number.isInteger(slideIndex) || slideIndex < 0 || slideIndex >= initial.slides.length) {
+      throw new Error('无效的幻灯片页码');
+    }
+    const targetProjectId = initial.id;
+
+    await this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return;
+      const project = this.project;
+      if (!project || project.id !== targetProjectId || !project.slides.length || this.refuseWhileRunning()) return;
+
+      const slide = project.slides[slideIndex];
+      if (!slide) throw new Error('目标幻灯片不存在');
+
+      let replacedRaw: string;
+      let targetName: string;
+
+      if (isBuiltin) {
+        const builtinEntry = getBuiltinIconById(newAssetId);
+        if (!builtinEntry) {
+          throw new Error('内置图标不存在');
+        }
+        targetName = builtinEntry.name;
+        replacedRaw = await replaceSlideIconInHtml(slide.sectionHtml, target, builtinEntry);
+      } else {
+        const visible = await this.resolveVisibleLibraryRecords(project);
+        const targetAsset = visible.find((r) => r.id === newAssetId);
+        if (!targetAsset) {
+          throw new Error('资源库素材不存在或超出当前项目可见范围');
+        }
+        targetName = targetAsset.name;
+        replacedRaw = await replaceSlideIconInHtml(slide.sectionHtml, target, targetAsset, {
+          materializeAsset: (id) =>
+            this.materializeLibraryAssetToProject(project, id, { enforceScope: true }),
+          getInlineSvg: (id, opts) => this.loadInlineSvgForLibraryRecord(id, opts),
+        });
+
+        if (computeSvgTintable(targetAsset)) {
+          await this.assets?.recordUsage([targetAsset.id]).catch(() => {});
+        }
+      }
+
+      const sanitizedHtml = sanitizeSectionHtml(replacedRaw);
+
+      this.pushRevision(project, slide, `替换图标：${targetName}`);
+      slide.sectionHtml = sanitizedHtml;
+      await writeDeckHtmlFromProject(project);
+      await gcUnreferencedProjectAssets(project);
+      this.emit('section-updated', {
+        studioId: project.id,
+        slideIndex,
+        sectionHtml: project.slides[slideIndex].sectionHtml,
+      });
+      this.notify('success', `已替换为图标「${targetName}」`);
+      await this.emitChanged();
+    });
+  }
+
+  async applyAssetAsLogo(assetId: string, expectedStudioId?: string): Promise<void> {
+    if (!isSafeAssetId(assetId)) throw new Error('无效的资源库素材 ID');
+    const initial = this.project;
+    if (!initial?.outline || this.refuseWhileRunning()) return;
+    if (expectedStudioId !== undefined && initial.id !== expectedStudioId) {
+      throw new Error('当前方案已切换，操作已取消');
+    }
+    const targetProjectId = initial.id;
+
+    await this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) return;
+      const project = this.project;
+      if (!project?.outline || project.id !== targetProjectId || this.refuseWhileRunning()) return;
+
+      const mat = await this.materializeLibraryAssetToProject(project, assetId);
+      if (!mat) throw new Error('资源库素材不存在或文件已丢失');
+
+      const slot = logoVariantSlot(mat.asset.logoVariant);
+      if (slot === 'dark') {
+        project.outline.logoAssetDark = mat.assetRelPath;
+        if (!project.outline.logoAsset) {
+          const pairedLight = this.assets?.getPairedBrandLogo(mat.asset);
+          if (pairedLight) {
+            const pairedMat = await this.materializeLibraryAssetToProject(project, pairedLight.id);
+            if (pairedMat) project.outline.logoAsset = pairedMat.assetRelPath;
+          }
+        }
+      } else {
+        project.outline.logoAsset = mat.assetRelPath;
+        const pairedDark = this.assets?.getPairedBrandLogo(mat.asset);
+        if (pairedDark) {
+          const pairedMat = await this.materializeLibraryAssetToProject(project, pairedDark.id);
+          project.outline.logoAssetDark = pairedMat ? pairedMat.assetRelPath : undefined;
+        } else {
+          const inverted = await this.materializeInvertedDarkSvgLogo(project, mat.asset);
+          project.outline.logoAssetDark = inverted ?? undefined;
+        }
+      }
+
+      if (project.slides.length > 0) {
+        await writeDeckHtmlFromProject(project);
+        this.emitCanvasSync(project);
+      } else {
+        await saveStudioProject(project);
+      }
+      await gcUnreferencedProjectAssets(project);
+      this.notify(
+        'success',
+        slot === 'dark'
+          ? `已设置深底反白 Logo：「${mat.asset.name}」`
+          : `已设置品牌 Logo：「${mat.asset.name}」`,
+      );
+      await this.emitChanged();
+    });
+  }
+
+  private recordProjectReferenceAsset(project: StudioProject, assetId: string, assetRelPath?: string): void {
+    const ids = [...(project.referenceAssetIds ?? [])];
+    if (isSafeAssetId(assetId)) {
+      const nextIds = [assetId, ...ids.filter((id) => id !== assetId)].slice(0, 6);
+      project.referenceAssetIds = nextIds;
+    }
+    if (assetRelPath) {
+      const norm = normalizeSyncedMediaRelPath(assetRelPath);
+      if (norm) {
+        const rels = [...(project.referenceAssetRelPaths ?? [])];
+        project.referenceAssetRelPaths = [norm, ...rels.filter((r) => r !== norm)].slice(0, 6);
+      }
+    }
+  }
+
+  resolveProjectReferenceAssetPaths(project?: StudioProject | null): string[] {
+    const target = project ?? this.project;
+    if (!target) return [];
+    const candidates: string[] = [];
+    const resolvedAssetIds = new Set<string>();
+    const deckRoot = studioDeckDir(target.id);
+
+    for (const rel of target.referenceAssetRelPaths ?? []) {
+      const norm = normalizeSyncedMediaRelPath(rel);
+      if (!norm) continue;
+      const abs = safeResolveInside(deckRoot, norm.split('/'));
+      if (abs && existsSync(abs)) {
+        candidates.push(abs);
+        const parsed = parseLibAssetRelPath(norm);
+        if (parsed) resolvedAssetIds.add(parsed.assetId);
+        const uploaded = (target.uploadedImages ?? []).find(
+          (u) => normalizeSyncedMediaRelPath(u.assetRelPath) === norm,
+        );
+        if (uploaded?.sourceAssetId) resolvedAssetIds.add(uploaded.sourceAssetId);
+      }
+    }
+
+    for (const assetId of target.referenceAssetIds ?? []) {
+      if (!isSafeAssetId(assetId) || resolvedAssetIds.has(assetId)) continue;
+      const uploaded = (target.uploadedImages ?? []).find((u) => u.sourceAssetId === assetId);
+      if (uploaded) {
+        const norm = normalizeSyncedMediaRelPath(uploaded.assetRelPath);
+        const abs = norm ? safeResolveInside(deckRoot, norm.split('/')) : null;
+        if (abs && existsSync(abs)) {
+          candidates.push(abs);
+          resolvedAssetIds.add(assetId);
+          continue;
+        }
+      }
+      const rec = this.assets?.getRecord(assetId);
+      if (rec) {
+        const blob = assetBlobAbsPath(rec.sha256, rec.ext);
+        if (existsSync(blob)) {
+          candidates.push(blob);
+          resolvedAssetIds.add(assetId);
+        }
+      }
+    }
+
+    return resolveValidReferenceBitmaps(candidates, 2);
+  }
+
+  // ── Outdated Library Asset Detection & One-Click Sync ───────────────────────
+
+  private async lookupLibraryRecordForSync(assetId: string): Promise<LibraryAssetRecord | null> {
+    if (!isSafeAssetId(assetId)) return null;
+    return this.assets?.getRecord(assetId) ?? (await getAssetRecordById(assetId));
+  }
+
+  private async computeOutdatedAssetsForProject(project: StudioProject): Promise<StudioOutdatedAssetRef[]> {
+    interface TrackedAssetRefs {
+      assetId: string;
+      uploadedShas: Set<string>;
+      logoShas: Set<string>;
+      slideMediaShas: Map<number, Set<string>>;
+      slideInlineSvgMarkers: Map<number, Array<{ stampedSha?: string; geometryFp?: string }>>;
+      isLogo: boolean;
+      isIcon: boolean;
+    }
+
+    const tracked = new Map<string, TrackedAssetRefs>();
+    const ensureTracked = (assetId: string): TrackedAssetRefs => {
+      let entry = tracked.get(assetId);
+      if (!entry) {
+        entry = {
+          assetId,
+          uploadedShas: new Set<string>(),
+          logoShas: new Set<string>(),
+          slideMediaShas: new Map<number, Set<string>>(),
+          slideInlineSvgMarkers: new Map<number, Array<{ stampedSha?: string; geometryFp?: string }>>(),
+          isLogo: false,
+          isIcon: false,
+        };
+        tracked.set(assetId, entry);
+      }
+      return entry;
+    };
+    const addSlideMediaSha = (entry: TrackedAssetRefs, slideNum: number, sha: string): void => {
+      let set = entry.slideMediaShas.get(slideNum);
+      if (!set) {
+        set = new Set<string>();
+        entry.slideMediaShas.set(slideNum, set);
+      }
+      set.add(sha);
+    };
+    const addSlideInlineSvgMarker = (
+      entry: TrackedAssetRefs,
+      slideNum: number,
+      marker: { stampedSha?: string; geometryFp?: string },
+    ): void => {
+      let list = entry.slideInlineSvgMarkers.get(slideNum);
+      if (!list) {
+        list = [];
+        entry.slideInlineSvgMarkers.set(slideNum, list);
+      }
+      list.push(marker);
+    };
+
+    const uploadedByRel = new Map<string, StudioUploadedImage>();
+    for (const img of project.uploadedImages ?? []) {
+      const normRel = normalizeSyncedMediaRelPath(img.assetRelPath);
+      if (normRel) uploadedByRel.set(normRel, img);
+      if (img.sourceAssetId && isSafeAssetId(img.sourceAssetId)) {
+        const ref = ensureTracked(img.sourceAssetId);
+        const parsed = normRel ? parseLibAssetRelPath(normRel) : null;
+        ref.uploadedShas.add(img.sourceAssetSha256 || img.sha256 || parsed?.sha8 || '');
+        if (img.isLogo) ref.isLogo = true;
+      }
+    }
+
+    // Check deck chrome logos (light + dark)
+    for (const logoPath of [project.outline?.logoAsset, project.outline?.logoAssetDark]) {
+      const norm = normalizeSyncedMediaRelPath(logoPath ?? '');
+      if (!norm) continue;
+      const fromUpload = uploadedByRel.get(norm);
+      const parsed = parseLibAssetRelPath(norm);
+      if (fromUpload?.sourceAssetId && isSafeAssetId(fromUpload.sourceAssetId)) {
+        const ref = ensureTracked(fromUpload.sourceAssetId);
+        ref.isLogo = true;
+        ref.logoShas.add(fromUpload.sourceAssetSha256 || fromUpload.sha256 || parsed?.sha8 || '');
+      } else if (parsed) {
+        const ref = ensureTracked(parsed.assetId);
+        ref.isLogo = true;
+        ref.logoShas.add(parsed.sha8);
+      }
+    }
+
+    // Cache canonical inline SVG fingerprints per library asset to avoid recomputing across slides
+    const currentIconSvgFingerprints = new Map<string, string | null>();
+    const getCurrentIconFingerprint = async (rec: LibraryAssetRecord): Promise<string | null> => {
+      if (currentIconSvgFingerprints.has(rec.id)) {
+        return currentIconSvgFingerprints.get(rec.id) ?? null;
+      }
+      if (!computeSvgTintable(rec)) {
+        currentIconSvgFingerprints.set(rec.id, null);
+        return null;
+      }
+      const inline = await this.loadInlineSvgForLibraryRecord(rec.id, {
+        colorMode: 'monochrome',
+        stripDimensions: true,
+      });
+      const fp = inline?.svg ? canonicalSvgGeometryFingerprintFromHtml(inline.svg) : null;
+      currentIconSvgFingerprints.set(rec.id, fp);
+      return fp;
+    };
+
+    for (let idx = 0; idx < (project.slides ?? []).length; idx += 1) {
+      const slide = project.slides[idx];
+      const slideNum = idx + 1;
+
+      const html = slide?.sectionHtml || '';
+      if (html) {
+        const frag = parseFragment(html);
+        const walk = (parent: DefaultTreeAdapterTypes.ParentNode): void => {
+          for (const child of parent.childNodes ?? []) {
+            if (!('tagName' in child)) continue;
+            const el = child as DefaultTreeAdapterTypes.Element;
+            const tag = getXmlLocalName(el.tagName.toLowerCase());
+            const srcAttr = getAstAttr(el, 'src')?.trim() || '';
+
+            // Defense against dirty legacy video slots carrying stale data-asset-id (#4)
+            if (tag === 'video' || (tag === 'image-slot' && isVideoImageSlotElement(el, srcAttr))) {
+              continue;
+            }
+
+            const iconAttr = getAstAttr(el, 'data-studio-icon')?.trim() || '';
+            const assetIdAttr = getAstAttr(el, 'data-asset-id')?.trim() || '';
+
+            if (iconAttr && isSafeAssetId(iconAttr)) {
+              if (tag === 'svg') {
+                const ref = ensureTracked(iconAttr);
+                ref.isIcon = true;
+                const stampedSha = getAstAttr(el, 'data-asset-sha')?.trim() || '';
+                addSlideInlineSvgMarker(
+                  ref,
+                  slideNum,
+                  stampedSha ? { stampedSha } : { geometryFp: canonicalSvgGeometryFingerprint(el) },
+                );
+                continue; // don't descend into svg geometry
+              }
+              if (tag === 'img') {
+                const normSrc = normalizeSyncedMediaRelPath(srcAttr);
+                const parsed = normSrc ? parseLibAssetRelPath(normSrc) : null;
+                const fromUpload = normSrc ? uploadedByRel.get(normSrc) : undefined;
+                const sha =
+                  fromUpload?.sourceAssetSha256 ||
+                  fromUpload?.sha256 ||
+                  (parsed && parsed.assetId === iconAttr ? parsed.sha8 : '') ||
+                  '';
+                const ref = ensureTracked(iconAttr);
+                ref.isIcon = true;
+                addSlideMediaSha(ref, slideNum, sha);
+                continue;
+              }
+            }
+
+            const normSrc = normalizeSyncedMediaRelPath(srcAttr);
+            const fromUpload = normSrc ? uploadedByRel.get(normSrc) : undefined;
+            const parsedFromSrc = normSrc ? parseLibAssetRelPath(normSrc) : null;
+            const resolvedAssetId =
+              (assetIdAttr && isSafeAssetId(assetIdAttr) ? assetIdAttr : null) ||
+              (fromUpload?.sourceAssetId && isSafeAssetId(fromUpload.sourceAssetId) ? fromUpload.sourceAssetId : null) ||
+              parsedFromSrc?.assetId ||
+              null;
+
+            if (resolvedAssetId) {
+              const stampedSha = getAstAttr(el, 'data-asset-sha')?.trim() || '';
+              const projSha =
+                fromUpload?.sourceAssetSha256 ||
+                fromUpload?.sha256 ||
+                (parsedFromSrc && parsedFromSrc.assetId === resolvedAssetId ? parsedFromSrc.sha8 : '') ||
+                stampedSha ||
+                '';
+              const ref = ensureTracked(resolvedAssetId);
+              addSlideMediaSha(ref, slideNum, projSha);
+            }
+
+            walk(el);
+          }
+        };
+        walk(frag);
+      }
+
+      // Also inspect structured Showcase blocks so undone or showcase-referenced old lib paths are never missed (#8)
+      if (slide?.showcase?.spec) {
+        for (const rel of collectShowcaseImageRelPaths(slide.showcase.spec)) {
+          const fromUpload = uploadedByRel.get(rel);
+          const parsed = parseLibAssetRelPath(rel);
+          const resolvedAssetId =
+            (fromUpload?.sourceAssetId && isSafeAssetId(fromUpload.sourceAssetId) ? fromUpload.sourceAssetId : null) ||
+            parsed?.assetId ||
+            null;
+          if (!resolvedAssetId) continue;
+          const projSha =
+            fromUpload?.sourceAssetSha256 ||
+            fromUpload?.sha256 ||
+            (parsed && parsed.assetId === resolvedAssetId ? parsed.sha8 : '') ||
+            '';
+          const ref = ensureTracked(resolvedAssetId);
+          addSlideMediaSha(ref, slideNum, projSha);
+        }
+      }
+    }
+
+    const outdated: StudioOutdatedAssetRef[] = [];
+    for (const entry of tracked.values()) {
+      const rec = await this.lookupLibraryRecordForSync(entry.assetId);
+      if (!rec) continue; // deleted library asset -> Copy-on-Use keeps historical deck untouched
+
+      const staleSlides = new Set<number>();
+      let firstStaleSha = '';
+
+      for (const [slideNum, shas] of entry.slideMediaShas.entries()) {
+        for (const sha of shas) {
+          if (!isLibraryShaUpToDate(sha, rec.sha256)) {
+            staleSlides.add(slideNum);
+            if (!firstStaleSha && sha) firstStaleSha = sha;
+          }
+        }
+      }
+
+      if (entry.slideInlineSvgMarkers.size > 0) {
+        let currentFp: string | null | undefined;
+        for (const [slideNum, markers] of entry.slideInlineSvgMarkers.entries()) {
+          for (const marker of markers) {
+            if (marker.stampedSha) {
+              if (!isLibraryShaUpToDate(marker.stampedSha, rec.sha256)) {
+                staleSlides.add(slideNum);
+                if (!firstStaleSha) firstStaleSha = marker.stampedSha;
+              }
+            } else {
+              if (currentFp === undefined) {
+                currentFp = await getCurrentIconFingerprint(rec);
+              }
+              if (!currentFp || marker.geometryFp !== currentFp) {
+                staleSlides.add(slideNum);
+                if (!firstStaleSha) firstStaleSha = marker.geometryFp || 'inline-svg-outdated';
+              }
+            }
+          }
+        }
+      }
+
+      let logoOutdated = false;
+      for (const sha of entry.logoShas) {
+        if (!isLibraryShaUpToDate(sha, rec.sha256)) {
+          logoOutdated = true;
+          if (!firstStaleSha && sha) firstStaleSha = sha;
+        }
+      }
+
+      let uploadedOutdated = false;
+      for (const sha of entry.uploadedShas) {
+        if (!isLibraryShaUpToDate(sha, rec.sha256)) {
+          uploadedOutdated = true;
+          if (!firstStaleSha && sha) firstStaleSha = sha;
+        }
+      }
+
+      if (staleSlides.size === 0 && !logoOutdated && !uploadedOutdated) continue;
+
+      outdated.push({
+        assetId: rec.id,
+        assetName: rec.name,
+        kind: rec.kind,
+        currentSha256: rec.sha256,
+        projectSha256: firstStaleSha || 'unknown',
+        slideNumbers: [...staleSlides].sort((a, b) => a - b),
+        isLogo: entry.isLogo || rec.kind === 'logo',
+        isIcon: entry.isIcon || rec.kind === 'icon',
+      });
+    }
+
+    return outdated.sort((a, b) => {
+      if (a.isLogo !== b.isLogo) return a.isLogo ? -1 : 1;
+      const aFirst = a.slideNumbers[0] ?? Number.MAX_SAFE_INTEGER;
+      const bFirst = b.slideNumbers[0] ?? Number.MAX_SAFE_INTEGER;
+      if (aFirst !== bFirst) return aFirst - bFirst;
+      return a.assetName.localeCompare(b.assetName);
+    });
+  }
+
+  async checkOutdatedLibraryAssets(expectedStudioId?: string): Promise<StudioOutdatedAssetRef[]> {
+    const project = this.project;
+    if (expectedStudioId !== undefined && (!project || project.id !== expectedStudioId)) {
+      throw new Error('当前方案已切换，操作已取消');
+    }
+    if (!project) return [];
+    return this.computeOutdatedAssetsForProject(project);
+  }
+
+  async syncOutdatedLibraryAssets(
+    assetIds?: string[],
+    expectedStudioId?: string,
+  ): Promise<StudioSyncAssetsResult> {
+    const initial = this.project;
+    if (!initial || this.refuseWhileRunning()) {
+      return { syncedAssetIds: [], updatedSlides: [], updatedLogos: false };
+    }
+    if (expectedStudioId !== undefined && initial.id !== expectedStudioId) {
+      throw new Error('当前方案已切换，操作已取消');
+    }
+    const targetProjectId = initial.id;
+
+    return this.serializeProjectAssets(targetProjectId, async () => {
+      if (this.deletedProjectIds.has(targetProjectId)) {
+        return { syncedAssetIds: [], updatedSlides: [], updatedLogos: false };
+      }
+      const project = this.project;
+      if (!project || project.id !== targetProjectId || this.refuseWhileRunning()) {
+        return { syncedAssetIds: [], updatedSlides: [], updatedLogos: false };
+      }
+
+      const outdated = await this.computeOutdatedAssetsForProject(project);
+      const filterSet =
+        Array.isArray(assetIds) && assetIds.length > 0
+          ? new Set(assetIds.filter(isSafeAssetId))
+          : null;
+      const targets = filterSet
+        ? outdated.filter((o) => filterSet.has(o.assetId))
+        : outdated;
+
+      if (targets.length === 0) {
+        return { syncedAssetIds: [], updatedSlides: [], updatedLogos: false };
+      }
+
+      // Scan all slides' HTML & Showcase specs for historical `assets/lib-*` paths so undone slides
+      // whose old paths are no longer in `project.uploadedImages` still map cleanly during re-sync (#8).
+      const slideRelPathsByAssetId = new Map<string, Set<string>>();
+      const addSlideRelPath = (assetId: string, relPath: string): void => {
+        let set = slideRelPathsByAssetId.get(assetId);
+        if (!set) {
+          set = new Set<string>();
+          slideRelPathsByAssetId.set(assetId, set);
+        }
+        set.add(relPath);
+      };
+      for (const slide of project.slides ?? []) {
+        if (slide?.sectionHtml) {
+          const frag = parseFragment(slide.sectionHtml);
+          const scan = (parent: DefaultTreeAdapterTypes.ParentNode): void => {
+            for (const child of parent.childNodes ?? []) {
+              if (!('tagName' in child)) continue;
+              const el = child as DefaultTreeAdapterTypes.Element;
+              const tag = getXmlLocalName(el.tagName.toLowerCase());
+              const rawSrc = getAstAttr(el, 'src')?.trim() || '';
+              if (tag === 'video' || (tag === 'image-slot' && isVideoImageSlotElement(el, rawSrc))) {
+                continue;
+              }
+              const normSrc = normalizeSyncedMediaRelPath(rawSrc);
+              if (normSrc && !isVideoAssetSrc(normSrc)) {
+                const parsed = parseLibAssetRelPath(normSrc);
+                if (parsed) addSlideRelPath(parsed.assetId, normSrc);
+                const assetIdAttr = getAstAttr(el, 'data-asset-id')?.trim() || '';
+                if (assetIdAttr && isSafeAssetId(assetIdAttr)) {
+                  addSlideRelPath(assetIdAttr, normSrc);
+                }
+              }
+              scan(el);
+            }
+          };
+          scan(frag);
+        }
+        if (slide?.showcase?.spec) {
+          for (const rel of collectShowcaseImageRelPaths(slide.showcase.spec)) {
+            const parsed = parseLibAssetRelPath(rel);
+            if (parsed) addSlideRelPath(parsed.assetId, rel);
+          }
+        }
+      }
+
+      interface SyncTargetPlan {
+        ref: StudioOutdatedAssetRef;
+        record: LibraryAssetRecord;
+        oldRelPaths: Set<string>;
+        newRelPath?: string;
+        inlineSvg?: AssetInlineSvgResult | null;
+      }
+
+      const plans = new Map<string, SyncTargetPlan>();
+      const skippedAssetIds: string[] = [];
+      let updatedLogos = false;
+
+      for (const ref of targets) {
+        const rec = await this.lookupLibraryRecordForSync(ref.assetId);
+        if (!rec) {
+          skippedAssetIds.push(ref.assetId);
+          continue;
+        }
+
+        const oldRelPaths = new Set<string>();
+        for (const img of project.uploadedImages ?? []) {
+          if (img.sourceAssetId === rec.id) {
+            const norm = normalizeSyncedMediaRelPath(img.assetRelPath);
+            if (norm) oldRelPaths.add(norm);
+          }
+        }
+        for (const rel of slideRelPathsByAssetId.get(rec.id) ?? []) {
+          oldRelPaths.add(rel);
+        }
+        const logoNorm = normalizeSyncedMediaRelPath(project.outline?.logoAsset ?? '');
+        const logoDarkNorm = normalizeSyncedMediaRelPath(project.outline?.logoAssetDark ?? '');
+        const logoParsed = logoNorm ? parseLibAssetRelPath(logoNorm) : null;
+        const logoDarkParsed = logoDarkNorm ? parseLibAssetRelPath(logoDarkNorm) : null;
+        if (logoNorm && (oldRelPaths.has(logoNorm) || logoParsed?.assetId === rec.id)) {
+          oldRelPaths.add(logoNorm);
+        }
+        if (logoDarkNorm && (oldRelPaths.has(logoDarkNorm) || logoDarkParsed?.assetId === rec.id)) {
+          oldRelPaths.add(logoDarkNorm);
+        }
+
+        const isTintableSvg = computeSvgTintable(rec);
+        const needsFileMaterialize =
+          oldRelPaths.size > 0 ||
+          ref.isLogo ||
+          !ref.isIcon ||
+          !isTintableSvg;
+
+        let newRelPath: string | undefined;
+        if (needsFileMaterialize) {
+          const isBoundOutlineLogo =
+            Boolean(logoNorm && (oldRelPaths.has(logoNorm) || logoParsed?.assetId === rec.id)) ||
+            Boolean(logoDarkNorm && (oldRelPaths.has(logoDarkNorm) || logoDarkParsed?.assetId === rec.id));
+          const existingMarkedAsLogo = (project.uploadedImages ?? []).some(
+            (u) => u.sourceAssetId === rec.id && u.isLogo,
+          );
+          const isReferenceOnlyLogo =
+            rec.kind === 'logo' &&
+            !isBoundOutlineLogo &&
+            !existingMarkedAsLogo &&
+            Boolean(project.referenceAssetIds?.includes(rec.id));
+          const mat = await this.materializeLibraryAssetToProject(project, rec.id, {
+            countUsage: false,
+            ...(isReferenceOnlyLogo ? { roleHint: 'reference' as const } : {}),
+          });
+          if (!mat) {
+            skippedAssetIds.push(rec.id);
+            continue;
+          }
+          newRelPath = mat.assetRelPath;
+          // Remove superseded uploadedImages entries for the same sourceAssetId
+          project.uploadedImages = (project.uploadedImages ?? []).filter(
+            (u) => !(u.sourceAssetId === rec.id && u.sourceAssetSha256 !== rec.sha256),
+          );
+        }
+
+        // Update deck chrome logos only when a logo path actually changes
+        if (project.outline && newRelPath) {
+          if (logoNorm && (oldRelPaths.has(logoNorm) || logoParsed?.assetId === rec.id)) {
+            if (logoNorm !== newRelPath) {
+              project.outline.logoAsset = newRelPath;
+              updatedLogos = true;
+            }
+            if (logoDarkNorm && logoDarkParsed?.assetId === rec.id && logoDarkParsed.isInvertedDark) {
+              const expectedDarkRel = `assets/lib-${rec.id.slice(4)}-${rec.sha256.slice(0, 8)}-dark.svg`;
+              if (logoDarkNorm !== expectedDarkRel) {
+                const inverted = await this.materializeInvertedDarkSvgLogo(project, rec);
+                project.outline.logoAssetDark = inverted ?? undefined;
+                updatedLogos = true;
+              }
+            }
+          }
+          if (
+            logoDarkNorm &&
+            logoDarkNorm !== newRelPath &&
+            (oldRelPaths.has(logoDarkNorm) || logoDarkParsed?.assetId === rec.id) &&
+            !logoDarkParsed?.isInvertedDark
+          ) {
+            project.outline.logoAssetDark = newRelPath;
+            updatedLogos = true;
+          }
+        }
+
+        // Update persisted referenceAssetRelPaths if this asset was also a style reference
+        if (newRelPath && project.referenceAssetRelPaths?.length) {
+          project.referenceAssetRelPaths = project.referenceAssetRelPaths.map((r) =>
+            oldRelPaths.has(r) ? newRelPath! : r,
+          );
+        }
+
+        const inlineSvg = isTintableSvg
+          ? await this.loadInlineSvgForLibraryRecord(rec.id, {
+              colorMode: 'monochrome',
+              stripDimensions: true,
+            })
+          : null;
+
+        plans.set(rec.id, {
+          ref,
+          record: rec,
+          oldRelPaths,
+          newRelPath,
+          inlineSvg,
+        });
+      }
+
+      if (plans.size === 0) {
+        return {
+          syncedAssetIds: [],
+          updatedSlides: [],
+          updatedLogos: false,
+          ...(skippedAssetIds.length > 0 ? { skippedAssetIds } : {}),
+        };
+      }
+
+      const oldPathToPlan = new Map<string, SyncTargetPlan>();
+      for (const plan of plans.values()) {
+        for (const oldRel of plan.oldRelPaths) {
+          if (oldRel !== plan.newRelPath) {
+            oldPathToPlan.set(oldRel, plan);
+          }
+        }
+      }
+
+      const matchPlanForShowcaseMedia = (
+        rawPath: string | undefined,
+        mediaType?: 'image' | 'video',
+      ): SyncTargetPlan | undefined => {
+        if (!rawPath) return undefined;
+        if (mediaType === 'video' || isVideoAsset(rawPath, mediaType) || isVideoAssetSrc(rawPath)) {
+          return undefined;
+        }
+        const norm = normalizeSyncedMediaRelPath(rawPath);
+        if (!norm) return undefined;
+        const byOld = oldPathToPlan.get(norm);
+        if (byOld) return byOld;
+        const parsed = parseLibAssetRelPath(norm);
+        return parsed ? plans.get(parsed.assetId) : undefined;
+      };
+
+      const updatedSlides: number[] = [];
+      const syncedNames = [...plans.values()].map((p) => p.record.name).slice(0, 3);
+      const revReason = `同步资源库更新：${syncedNames.join('、')}${plans.size > 3 ? ` 等 ${plans.size} 项` : ''}`;
+
+      for (let idx = 0; idx < (project.slides ?? []).length; idx += 1) {
+        const slide = project.slides[idx];
+        if (!slide?.sectionHtml) continue;
+
+        const wasShowcaseReady =
+          Boolean(slide.showcase) &&
+          validateShowcaseComposition(slide, project)?.status === 'ready';
+
+        const frag = parseFragment(slide.sectionHtml);
+        let slideMutated = false;
+
+        const transform = (parent: DefaultTreeAdapterTypes.ParentNode): void => {
+          for (let i = 0; i < (parent.childNodes?.length ?? 0); i += 1) {
+            const child = parent.childNodes[i];
+            if (!('tagName' in child)) continue;
+            const el = child as DefaultTreeAdapterTypes.Element;
+            const tag = getXmlLocalName(el.tagName.toLowerCase());
+            const rawSrc = getAstAttr(el, 'src')?.trim() || '';
+
+            // Never overwrite video slots even if legacy dirty HTML kept a stale data-asset-id (#4)
+            if (tag === 'video' || (tag === 'image-slot' && isVideoImageSlotElement(el, rawSrc))) {
+              continue;
+            }
+
+            const iconAttr = getAstAttr(el, 'data-studio-icon')?.trim() || '';
+
+            // 1. Inline icon (<svg data-studio-icon="..."> or <img data-studio-icon="...">)
+            if (iconAttr && plans.has(iconAttr)) {
+              const plan = plans.get(iconAttr)!;
+              const stampedSha = getAstAttr(el, 'data-asset-sha')?.trim() || '';
+              const alreadyUpToDate =
+                (tag === 'svg' &&
+                  Boolean(plan.inlineSvg?.svgTintable) &&
+                  isLibraryShaUpToDate(stampedSha, plan.record.sha256)) ||
+                (tag === 'img' &&
+                  !plan.inlineSvg?.svgTintable &&
+                  Boolean(plan.newRelPath) &&
+                  rawSrc === plan.newRelPath);
+              if (alreadyUpToDate) {
+                continue;
+              }
+              const replacement = buildSyncedIconReplacementNode(el, plan.record, plan.inlineSvg, plan.newRelPath);
+              if (replacement) {
+                replacement.parentNode = parent;
+                parent.childNodes.splice(i, 1, replacement);
+                slideMutated = true;
+                continue;
+              }
+            }
+
+            // 2. Materialized image / image-slot referencing old path or data-asset-id
+            const assetIdAttr = getAstAttr(el, 'data-asset-id')?.trim() || '';
+            const normSrc = normalizeSyncedMediaRelPath(rawSrc);
+            const parsedSrc = normSrc ? parseLibAssetRelPath(normSrc) : null;
+            const matchedPlan =
+              (assetIdAttr && plans.get(assetIdAttr)) ||
+              (normSrc && oldPathToPlan.get(normSrc)) ||
+              (parsedSrc && plans.get(parsedSrc.assetId)) ||
+              undefined;
+
+            if (matchedPlan && matchedPlan.newRelPath && (tag === 'img' || tag === 'image-slot')) {
+              if (rawSrc !== matchedPlan.newRelPath) {
+                setAstAttr(el, 'src', matchedPlan.newRelPath);
+                setAstAttr(el, 'data-asset-id', matchedPlan.record.id);
+                if (tag === 'image-slot') {
+                  if (matchedPlan.record.hasAlpha || matchedPlan.record.ext === 'svg') {
+                    setAstAttr(el, 'transparent', '');
+                  } else {
+                    removeAstAttr(el, 'transparent');
+                  }
+                }
+                slideMutated = true;
+              }
+            }
+
+            transform(el);
+          }
+        };
+
+        transform(frag);
+
+        // Prepare updated Showcase spec WITHOUT mutating slide.showcase before pushRevision (#3)
+        const showcaseSync = slide.showcase
+          ? syncShowcaseSpecWithPlans(slide.showcase.spec, matchPlanForShowcaseMedia)
+          : null;
+        const showcaseSpecMutated = Boolean(showcaseSync?.mutated);
+
+        if (slideMutated || showcaseSpecMutated) {
+          // Record undo snapshot BEFORE mutating slide.showcase or slide.sectionHtml (#3)
+          this.pushRevision(project, slide, revReason);
+
+          const transformedHtml = slideMutated
+            ? sanitizeSectionHtml(serialize(frag))
+            : slide.sectionHtml;
+
+          if (slide.showcase && showcaseSync && showcaseSpecMutated) {
+            if (wasShowcaseReady) {
+              let compiled: { sectionHtml: string; showcase: StudioShowcaseComposition } | null = null;
+              try {
+                const shellHtml = extractShowcaseShellHtml(transformedHtml);
+                const page = buildShowcasePageForSlide(project, slide, idx, {
+                  spec: showcaseSync.nextSpec,
+                  title: slide.title,
+                  conclusion: slide.conclusion,
+                  shellHtml,
+                });
+                compiled = compileShowcasePage(page);
+              } catch (err) {
+                console.warn(
+                  '[studio] showcase recompile during asset sync fell back to DOM key resync:',
+                  errorMessage(err),
+                );
+              }
+
+              if (compiled) {
+                slide.sectionHtml = compiled.sectionHtml;
+                slide.showcase = compiled.showcase;
+              } else {
+                const nextSpecKey = showcaseDigest(showcaseSync.nextSpec);
+                const nextRevision = slide.showcase.revision;
+                const nextEditKey = showcaseEditKey(nextRevision, nextSpecKey, slide.showcase.themeKey);
+                updateShowcaseRootTransientAttrs(frag, nextRevision, nextEditKey);
+                const fallbackHtml = sanitizeSectionHtml(serialize(frag));
+                slide.sectionHtml = fallbackHtml;
+                slide.showcase = resyncShowcaseDomKeys(
+                  {
+                    ...slide.showcase,
+                    revision: nextRevision,
+                    specKey: nextSpecKey,
+                    spec: showcaseSync.nextSpec,
+                  },
+                  fallbackHtml,
+                );
+              }
+            } else {
+              slide.sectionHtml = transformedHtml;
+              slide.showcase = {
+                ...structuredClone(slide.showcase),
+                spec: showcaseSync.nextSpec,
+              };
+            }
+          } else {
+            slide.sectionHtml = transformedHtml;
+          }
+
+          updatedSlides.push(idx + 1);
+        }
+      }
+
+      if (project.slides.length > 0) {
+        await writeDeckHtmlFromProject(project);
+        if (updatedLogos) {
+          this.emitCanvasSync(project);
+        } else {
+          for (const slideNum of updatedSlides) {
+            const sIdx = slideNum - 1;
+            this.emit('section-updated', {
+              studioId: project.id,
+              slideIndex: sIdx,
+              sectionHtml: project.slides[sIdx].sectionHtml,
+            });
+          }
+        }
+      } else {
+        await saveStudioProject(project);
+      }
+
+      await gcUnreferencedProjectAssets(project);
+      const syncedAssetIds = [...plans.keys()];
+      this.notify(
+        'success',
+        `已同步 ${syncedAssetIds.length} 项更新后的资源库素材${updatedSlides.length > 0 ? `（涉及第 ${updatedSlides.join('、')} 页）` : ''}`,
+      );
+      await this.emitChanged();
+
+      return {
+        syncedAssetIds,
+        updatedSlides,
+        updatedLogos,
+        ...(skippedAssetIds.length > 0 ? { skippedAssetIds } : {}),
+      };
     });
   }
 
@@ -6522,6 +8347,8 @@ export class StudioService extends EventEmitter {
       return next;
     };
 
+    const referenceAssetPaths = this.resolveProjectReferenceAssetPaths(project);
+
     await runPool(
       targets,
       poolConcurrency,
@@ -6539,6 +8366,7 @@ export class StudioService extends EventEmitter {
             styleId: project.outline?.styleId,
             outPath,
             cropRatio: ratio,
+            ...(referenceAssetPaths.length > 0 ? { referenceAssetPaths } : {}),
             signal,
           });
         } catch (err) {
@@ -6561,6 +8389,8 @@ export class StudioService extends EventEmitter {
               loop: null,
               muted: null,
               durationSec: null,
+              transparent: null,
+              assetId: null,
             });
             await this.serializeProjectAssets(project.id, () => clearSidecarSlotDataUrl(project.id, slot.slotId));
             pruneResolvedSlotWarnings(project, [slot.slotId]);
@@ -6653,6 +8483,8 @@ export class StudioService extends EventEmitter {
           loop: null,
           muted: null,
           durationSec: null,
+          transparent: null,
+          assetId: null,
         });
         await clearSidecarSlotDataUrl(project.id, slotId);
         pruneResolvedSlotWarnings(project, [slotId]);
@@ -6803,6 +8635,8 @@ export class StudioService extends EventEmitter {
         fit: 'contain',
         poster: relPoster,
         durationSec: typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0 ? durationSec : null,
+        transparent: null,
+        assetId: null,
       });
       await clearSidecarSlotDataUrl(project.id, slotId);
       await writeDeckHtmlFromProject(project);
@@ -7232,7 +9066,7 @@ export class StudioService extends EventEmitter {
           liveDeckDir,
           expectedDeckHtml,
           liveSidecarRaw,
-          [project.outline?.logoAsset],
+          [project.outline?.logoAsset, project.outline?.logoAssetDark],
         );
         if (!(await hasAllSyncedStageMedia(syncedStageDir, referencedMedia))) {
           needsSnapshot = true;
@@ -7273,7 +9107,7 @@ export class StudioService extends EventEmitter {
               liveDeckDir,
               expectedDeckHtml,
               liveSidecarRaw,
-              [project.outline?.logoAsset],
+              [project.outline?.logoAsset, project.outline?.logoAssetDark],
             ));
           await snapshotSyncedStage({
             deckRoot: liveDeckDir,
@@ -7880,6 +9714,8 @@ export async function gcUnreferencedProjectAssets(project: StudioProject): Promi
   };
 
   addRef(project.outline?.logoAsset);
+  addRef(project.outline?.logoAssetDark);
+  for (const rel of project.referenceAssetRelPaths ?? []) addRef(rel);
   for (const img of project.uploadedImages ?? []) addRef(img.assetRelPath);
   for (const vid of project.uploadedVideos ?? []) {
     addRef(vid.assetRelPath);
@@ -7989,4 +9825,622 @@ export function pruneResolvedSlotWarnings(project: StudioProject, filledSlotIds:
     project.checkReport = { ...project.checkReport, warnings: next };
   }
   return pruned;
+}
+
+// ── M3 Outdated Library Asset AST & Fingerprint Helpers ──────────────────────
+
+const LIB_ASSET_REL_RE = /^assets\/lib-([a-f0-9]{12})-([a-f0-9]{8})(-dark)?\.[a-z0-9]+$/i;
+
+function parseLibAssetRelPath(
+  relPath: string,
+): { assetId: string; sha8: string; isInvertedDark: boolean } | null {
+  const m = LIB_ASSET_REL_RE.exec(String(relPath || '').trim());
+  if (!m) return null;
+  const assetId = `ast_${m[1].toLowerCase()}`;
+  if (!isSafeAssetId(assetId)) return null;
+  return {
+    assetId,
+    sha8: m[2].toLowerCase(),
+    isInvertedDark: Boolean(m[3]),
+  };
+}
+
+function getAstAttr(el: DefaultTreeAdapterTypes.Element, name: string): string | undefined {
+  const target = name.toLowerCase();
+  return el.attrs?.find((a) => a.name.toLowerCase() === target)?.value;
+}
+
+function setAstAttr(el: DefaultTreeAdapterTypes.Element, name: string, value: string): void {
+  const target = name.toLowerCase();
+  const existing = el.attrs?.find((a) => a.name.toLowerCase() === target);
+  if (existing) existing.value = value;
+  else el.attrs = [...(el.attrs ?? []), { name, value }];
+}
+
+function removeAstAttr(el: DefaultTreeAdapterTypes.Element, name: string): void {
+  const target = name.toLowerCase();
+  el.attrs = (el.attrs ?? []).filter((a) => a.name.toLowerCase() !== target);
+}
+
+const SVG_ROOT_IGNORE_ATTRS = new Set([
+  'style',
+  'class',
+  'id',
+  'width',
+  'height',
+  'aria-hidden',
+  'aria-label',
+  'xmlns',
+  'role',
+]);
+
+const SVG_METADATA_TAGS = new Set(['title', 'desc', 'metadata']);
+
+function serializeCanonicalSvgNode(
+  node: DefaultTreeAdapterTypes.Node,
+  isRootSvg: boolean,
+): string {
+  if ('value' in node && typeof node.value === 'string') {
+    const t = node.value.replace(/\s+/g, ' ').trim();
+    return t ? `#t:${t}` : '';
+  }
+  if (!('tagName' in node)) return '';
+  const el = node as DefaultTreeAdapterTypes.Element;
+  const tag = getXmlLocalName(el.tagName.toLowerCase());
+  if (!isRootSvg && SVG_METADATA_TAGS.has(tag)) return '';
+  const attrs = (el.attrs ?? [])
+    .filter((a) => {
+      const k = a.name.toLowerCase();
+      if (isRootSvg) {
+        if (SVG_ROOT_IGNORE_ATTRS.has(k) || k.startsWith('data-')) return false;
+      }
+      return true;
+    })
+    .map((a) => `${a.name.toLowerCase()}=${a.value.replace(/\s+/g, ' ').trim()}`)
+    .sort()
+    .join(';');
+  const kids = (el.childNodes ?? [])
+    .map((c) => serializeCanonicalSvgNode(c, false))
+    .filter(Boolean)
+    .join('|');
+  return `<${tag}[${attrs}](${kids})>`;
+}
+
+function canonicalSvgGeometryFingerprint(svgEl: DefaultTreeAdapterTypes.Element): string {
+  const canonical = serializeCanonicalSvgNode(svgEl, true);
+  return createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+function canonicalSvgGeometryFingerprintFromHtml(svgHtml: string): string | null {
+  const frag = parseFragment(svgHtml);
+  const svgEl = frag.childNodes.find(
+    (n): n is DefaultTreeAdapterTypes.Element =>
+      'tagName' in n && getXmlLocalName(n.tagName.toLowerCase()) === 'svg',
+  );
+  return svgEl ? canonicalSvgGeometryFingerprint(svgEl) : null;
+}
+
+function buildSyncedIconReplacementNode(
+  oldEl: DefaultTreeAdapterTypes.Element,
+  record: LibraryAssetRecord,
+  inlineSvg: AssetInlineSvgResult | null | undefined,
+  materializedRelPath: string | undefined,
+): DefaultTreeAdapterTypes.Element | null {
+  const preservedStyle = (getAstAttr(oldEl, 'style') || '').trim();
+  const preservedWidth = getAstAttr(oldEl, 'width');
+  const preservedHeight = getAstAttr(oldEl, 'height');
+  const preservedClass = getAstAttr(oldEl, 'class');
+  const preservedId = getAstAttr(oldEl, 'id');
+  const preservedLabel = getAstAttr(oldEl, 'data-label');
+  const preservedRole = getAstAttr(oldEl, 'data-role');
+
+  if (inlineSvg && inlineSvg.svgTintable) {
+    const frag = parseFragment(inlineSvg.svg);
+    const svgEl = frag.childNodes.find(
+      (n): n is DefaultTreeAdapterTypes.Element =>
+        'tagName' in n && getXmlLocalName(n.tagName.toLowerCase()) === 'svg',
+    );
+    if (!svgEl) return null;
+    const vb = getAstAttr(svgEl, 'viewBox') || inlineSvg.viewBox || record.svgMeta?.viewBox || '0 0 24 24';
+    setAstAttr(svgEl, 'viewBox', vb);
+    setAstAttr(svgEl, 'data-studio-icon', record.id);
+    setAstAttr(svgEl, 'data-studio-icon-applied', record.id);
+    setAstAttr(svgEl, 'data-asset-id', record.id);
+    setAstAttr(svgEl, 'data-asset-sha', record.sha256.slice(0, 8));
+    setAstAttr(svgEl, 'aria-hidden', 'true');
+    if (preservedStyle) setAstAttr(svgEl, 'style', preservedStyle);
+    else removeAstAttr(svgEl, 'style');
+    const hasWInStyle = /(?:^|;)\s*width\s*:/i.test(preservedStyle);
+    const hasHInStyle = /(?:^|;)\s*height\s*:/i.test(preservedStyle);
+    if (preservedWidth && !hasWInStyle) setAstAttr(svgEl, 'width', preservedWidth);
+    else removeAstAttr(svgEl, 'width');
+    if (preservedHeight && !hasHInStyle) setAstAttr(svgEl, 'height', preservedHeight);
+    else removeAstAttr(svgEl, 'height');
+    if (preservedClass) setAstAttr(svgEl, 'class', preservedClass);
+    if (preservedId) setAstAttr(svgEl, 'id', preservedId);
+    if (preservedLabel) setAstAttr(svgEl, 'data-label', preservedLabel);
+    if (preservedRole) setAstAttr(svgEl, 'data-role', preservedRole);
+    return svgEl;
+  }
+
+  if (!materializedRelPath) return null;
+  const imgFrag = parseFragment('<img>');
+  const imgEl = imgFrag.childNodes.find(
+    (n): n is DefaultTreeAdapterTypes.Element => 'tagName' in n,
+  );
+  if (!imgEl) return null;
+  let style = preservedStyle;
+  if (preservedWidth && !/(?:^|;)\s*width\s*:/i.test(style)) {
+    const w = /^\d+(?:\.\d+)?$/.test(preservedWidth.trim()) ? `${preservedWidth.trim()}px` : preservedWidth.trim();
+    style = style ? `${style.replace(/;$/, '')};width:${w};` : `width:${w};`;
+  }
+  if (preservedHeight && !/(?:^|;)\s*height\s*:/i.test(style)) {
+    const h = /^\d+(?:\.\d+)?$/.test(preservedHeight.trim()) ? `${preservedHeight.trim()}px` : preservedHeight.trim();
+    style = style ? `${style.replace(/;$/, '')};height:${h};` : `height:${h};`;
+  }
+  if (!/(?:^|;)\s*object-fit\s*:/i.test(style)) {
+    style = style ? `${style.replace(/;$/, '')};object-fit:contain;` : 'object-fit:contain;';
+  }
+  setAstAttr(imgEl, 'data-studio-icon', record.id);
+  setAstAttr(imgEl, 'data-studio-icon-applied', record.id);
+  setAstAttr(imgEl, 'data-asset-id', record.id);
+  setAstAttr(imgEl, 'src', materializedRelPath);
+  if (style) setAstAttr(imgEl, 'style', style);
+  setAstAttr(imgEl, 'alt', '');
+  if (preservedClass) setAstAttr(imgEl, 'class', preservedClass);
+  if (preservedId) setAstAttr(imgEl, 'id', preservedId);
+  if (preservedLabel) setAstAttr(imgEl, 'data-label', preservedLabel);
+  if (preservedRole) setAstAttr(imgEl, 'data-role', preservedRole);
+  return imgEl;
+}
+
+const EXCLUSIVE_REFERENCE_ASSET_INTENT_RE =
+  /(?:仅|只|单纯|纯粹)(?:作|做|用于|用来|供|当作)(?:风格|视觉|配色|构图|氛围|画风|版式|样式|设计|排版)?参考|(?:作为|当作)(?:风格|视觉|配色|构图|氛围|画风|版式|样式)?参考(?:即可|就行|而已)|(?:不必|不要|不用|无需|别)(?:原图|直接)?(?:贴入|放入|放进|插入|嵌入|放(?:到|进|入|在)\s*(?:第\s*[0-9一二三四五六七八九十两百]+\s*页|P\s*\d+|页面|PPT|幻灯片|封面|首页|尾页))|\b(?:style|visual)\s+reference(?:\s+only)?\b|\b(?:for\s+)?reference\s+only\b/i;
+
+const MANDATORY_ASSET_INTENT_RE =
+  /原样(?:放|使用|展示|保留|呈现|嵌入|贴|置入|插入)|(?<!不(?:要|用|必)?|别|勿|无需|非)直接(?:使用|放|插入|嵌入|嵌|贴|置入|展示|复用)|(?<!不(?:要|用|必)?|别|勿|无需|非)(?:放|插|贴|置|加|嵌|排)(?:入|进)?(?:到|进|入|在)\s*(?:第\s*[0-9一二三四五六七八九十两百]+\s*页|P\s*\d+|封面|首页|封底|尾页|末页|目录页|过渡页|页眉|页脚|左上角|右上角|左下角|右下角|正中|右侧|左侧|主图位?|配图位?)|(?<!不(?:要|用|必)?|别|勿|无需|非)(?:使用|采用|启用|用|贴|放|展示|呈现)这(?:几张|张|幅|个|份)?(?:图(?:片)?|素材|架构图|产品图|截图|照片|图标|logo|标识)|(?<!不(?:要|用|必)?|别|勿|无需|非)(?:作为|当作|用作|设为)(?:本稿|本次|当前|整套|第\s*[0-9一二三四五六七八九十两百]+\s*页|P\s*\d+)?(?:封面(?:图)?|配图|主图|背景图|插图|产品图|架构图|品牌\s*logo|默认\s*logo|页眉\s*logo|封面\s*logo|logo)|(?:必须|务必|一定(?:要)?)(?:使用|放|插入|嵌入|保留|展示|加上|带上|用上)|\b(?:must\s+use|use\s+directly|(?:put|place|insert|embed)\b[^，,。；;！？!?\n\r]{0,32}\b(?:on|in|into)\s+(?:slide|page|cover)\b|as\s+(?:the\s+)?(?:cover|brand\s+logo|main\s+image))\b/i;
+
+const REFERENCE_ASSET_INTENT_RE =
+  /(?:仅|只|单纯|纯粹)(?:作|做|用于|用来|供|当作)(?:风格|视觉|配色|构图|氛围|画风|版式|样式|设计|排版)?参考|(?:作为|当作)(?:风格|视觉|配色|构图|氛围|画风|版式|样式)参考|(?:作为|当作)参考(?=$|[\s，,。；;！!？?、：:）)】」』]|即可|就行|而已|用(?:途)?)|(?:不必|不要|不用|无需|别)(?:原图|直接)?(?:贴入|放入|放进|插入|嵌入|放(?:到|进|入|在)\s*(?:第\s*[0-9一二三四五六七八九十两百]+\s*页|P\s*\d+|页面|PPT|幻灯片|封面|首页|尾页))|参考(?:一下)?(?:这|该|此)?(?:几张|张|幅|份|组|个)?(?:图(?:片)?|素材|视觉稿|截图|封面|logo|标识)?(?:的)?(?:风格|配色|构图|画风|视觉|调性|氛围|版式|样式)|参考(?:这|该|此)(?:几张|张|幅|个)(?:图(?:片)?|素材|视觉稿|截图|logo|标识)?|(?:风格|视觉|画风|配色|构图|版式)参考|(?:风格|画风|视觉|调性|配色)(?:类似|相近|接近|一致|对齐)|按(?:照)?(?:这|该|此)(?:几张|张|幅|个)?(?:图(?:片)?|素材|视觉稿|截图|logo|标识)?(?:的)?(?:风格|画风|配色|视觉|调性|版式)|(?:这(?:几张|张|幅|个)?)?(?:图(?:片)?|素材|配图|截图|logo|标识)(?:仅作|只作|仅做|只做|作为|留作|用作|当作)?备选|备选(?:图(?:片)?|素材|配图|封面|视觉)|酌情(?:使用|选用|采用)|\b(?:style|visual)\s+reference(?:\s+only)?\b|\b(?:for\s+)?reference\s+only\b/i;
+
+const ASSET_NAME_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg|avif|bmp|ico|pdf|pptx?)$/i;
+const SIMPLE_ASSET_LIST_CONNECTOR_RE = /^\s*(?:[和与及跟、&/]|以及|还有|and)\s*$/i;
+const LEADING_SPLIT_CONNECTOR_RE =
+  /(?:同时|另外|此外|而|但是|但|不过|并且|并将|并把|再把|再将|并|把|将|对|至于)\s*$/;
+const CLAUSE_SPLIT_RE = /([，,。；;！？!?\n\r]+)/;
+const MAJOR_CLAUSE_SEP_RE = /[。；;！？!?\n\r]/;
+const GENERIC_AT_MENTION_RE =
+  /(?:^|[^A-Za-z0-9._%+@-])(@[^\s@\uFFFC，,。；;！？!?:：、()（）【】「」『』<>《》"']+)/g;
+
+function classifyAssetRoleInText(snippet: string): 'mandatory' | 'reference' | null {
+  const clean = String(snippet || '').trim();
+  if (!clean) return null;
+  if (EXCLUSIVE_REFERENCE_ASSET_INTENT_RE.test(clean)) return 'reference';
+  if (MANDATORY_ASSET_INTENT_RE.test(clean)) return 'mandatory';
+  if (REFERENCE_ASSET_INTENT_RE.test(clean)) return 'reference';
+  return null;
+}
+
+function classifyAssetRoleInClauses(clauses: ReadonlyArray<{ text: string }>): 'mandatory' | 'reference' | null {
+  if (clauses.length === 0) return null;
+  let hasMandatory = false;
+  let hasReference = false;
+  for (const clause of clauses) {
+    const t = clause.text.trim();
+    if (!t) continue;
+    if (EXCLUSIVE_REFERENCE_ASSET_INTENT_RE.test(t)) return 'reference';
+    if (MANDATORY_ASSET_INTENT_RE.test(t)) hasMandatory = true;
+    else if (REFERENCE_ASSET_INTENT_RE.test(t)) hasReference = true;
+  }
+  if (hasMandatory) return 'mandatory';
+  if (hasReference) return 'reference';
+  return null;
+}
+
+function stripKnownAssetExt(name: string): string {
+  const trimmed = name.trim();
+  const stem = trimmed.replace(ASSET_NAME_EXT_RE, '').trim();
+  return stem || trimmed;
+}
+
+function normalizeAssetMatchKey(name: string): string {
+  return stripKnownAssetExt(name).replace(/\s+/g, '').toLowerCase();
+}
+
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildAssetCandidateRegex(candidate: string): RegExp {
+  const chars = Array.from(candidate);
+  let pattern = '';
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    if (/\s/.test(ch)) {
+      const spaceStart = i;
+      while (i + 1 < chars.length && /\s/.test(chars[i + 1])) i += 1;
+      const prev = spaceStart > 0 ? chars[spaceStart - 1] : '';
+      const next = i + 1 < chars.length ? chars[i + 1] : '';
+      const bothAsciiWord = /[A-Za-z0-9_]/.test(prev) && /[A-Za-z0-9_]/.test(next);
+      pattern += bothAsciiWord ? '\\s+' : '\\s*';
+      continue;
+    }
+    if (i > 0 && !/\s/.test(chars[i - 1])) {
+      const prev = chars[i - 1];
+      const cjkAsciiBoundary =
+        (/[\u4E00-\u9FFF]/.test(prev) && /[A-Za-z0-9]/.test(ch)) ||
+        (/[A-Za-z0-9]/.test(prev) && /[\u4E00-\u9FFF]/.test(ch));
+      if (cjkAsciiBoundary) {
+        pattern += '\\s*';
+      }
+    }
+    pattern += escapeRegExpLiteral(ch);
+  }
+  const pureAsciiShort = /^[A-Za-z0-9_]$/.test(candidate);
+  const startsAscii = /^[A-Za-z0-9_-]/.test(candidate);
+  const endsAscii = /[A-Za-z0-9_-]$/.test(candidate);
+  const leading = pureAsciiShort ? '@' : startsAscii ? '(?:@|(?<![A-Za-z0-9_-]))' : '@?';
+  const trailing = endsAscii ? '(?![A-Za-z0-9_-])' : '';
+  return new RegExp(`${leading}${pattern}${trailing}`, 'gi');
+}
+
+function expandAssetNameCandidates(rawName: string): string[] {
+  const trimmed = rawName.trim();
+  if (!trimmed) return [];
+  const out = new Set<string>([trimmed]);
+  const stem = stripKnownAssetExt(trimmed);
+  if (stem) out.add(stem);
+  return [...out];
+}
+
+function inferAssetRoleHintForAssetNames(
+  text: string,
+  targetNames: ReadonlyArray<string | undefined>,
+  allAssetNames?: ReadonlyArray<string>,
+): 'mandatory' | 'reference' {
+  const clean = String(text || '').trim();
+  if (!clean) return 'mandatory';
+
+  const cleanTargetNames = [...new Set(targetNames.map((n) => (n || '').trim()).filter(Boolean))];
+  if (cleanTargetNames.length === 0) {
+    return inferAssetRoleHintFromPrompt(clean);
+  }
+
+  const targetKeys = new Set(cleanTargetNames.map(normalizeAssetMatchKey));
+  const candidateEntries: Array<{ text: string; assetKey: number }> = [];
+  const seenCandidatePairs = new Set<string>();
+  const addCandidates = (rawName: string, assetKey: number): void => {
+    for (const cand of expandAssetNameCandidates(rawName)) {
+      const pairKey = `${assetKey}:${cand.toLowerCase()}`;
+      if (seenCandidatePairs.has(pairKey)) continue;
+      seenCandidatePairs.add(pairKey);
+      candidateEntries.push({ text: cand, assetKey });
+    }
+  };
+
+  for (const name of cleanTargetNames) {
+    addCandidates(name, 0);
+  }
+
+  const otherKeyByNorm = new Map<string, number>();
+  let nextOtherKey = 1;
+  for (const rawOther of allAssetNames ?? []) {
+    const other = (rawOther || '').trim();
+    if (!other) continue;
+    const norm = normalizeAssetMatchKey(other);
+    if (!norm || targetKeys.has(norm)) continue;
+    let key = otherKeyByNorm.get(norm);
+    if (key === undefined) {
+      key = nextOtherKey++;
+      otherKeyByNorm.set(norm, key);
+    }
+    addCandidates(other, key);
+  }
+
+  // Longer candidate names match first so e.g. "竞品Logo" claims its span before "Logo".
+  candidateEntries.sort((a, b) => b.text.length - a.text.length || a.assetKey - b.assetKey);
+
+  interface AssetMentionSpan {
+    start: number;
+    end: number;
+    assetKey: number;
+  }
+
+  const mentions: AssetMentionSpan[] = [];
+  const overlapsExisting = (start: number, end: number): boolean =>
+    mentions.some((m) => start < m.end && end > m.start);
+
+  for (const entry of candidateEntries) {
+    const re = buildAssetCandidateRegex(entry.text);
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(clean)) !== null) {
+      const start = m.index;
+      const end = m.index + m[0].length;
+      if (end > start && !overlapsExisting(start, end)) {
+        mentions.push({ start, end, assetKey: entry.assetKey });
+      }
+      if (m[0].length === 0) re.lastIndex += 1;
+    }
+  }
+
+  // Also capture any other explicit `@mention` tokens even when `allAssetNames` was not provided.
+  let syntheticOtherKey = -1;
+  const genericRe = new RegExp(GENERIC_AT_MENTION_RE.source, GENERIC_AT_MENTION_RE.flags);
+  let gm: RegExpExecArray | null;
+  while ((gm = genericRe.exec(clean)) !== null) {
+    const token = gm[1];
+    const tokenStart = gm.index + gm[0].length - token.length;
+    const tokenEnd = tokenStart + token.length;
+    if (!overlapsExisting(tokenStart, tokenEnd)) {
+      mentions.push({ start: tokenStart, end: tokenEnd, assetKey: syntheticOtherKey-- });
+    }
+  }
+
+  if (mentions.length === 0) {
+    return inferAssetRoleHintFromPrompt(clean);
+  }
+
+  mentions.sort((a, b) => a.start - b.start || a.end - b.end);
+
+  interface PromptClause {
+    start: number;
+    end: number;
+    text: string;
+    assetKeys: Set<number>;
+    role: 'mandatory' | 'reference' | null;
+    precededByMajorSep: boolean;
+    mentionsOnly: boolean;
+  }
+
+  // Split by punctuation while tracking exact character offsets and separator strength.
+  const rawClauses: Array<{ start: number; end: number; text: string; precededByMajorSep: boolean }> = [];
+  const parts = clean.split(CLAUSE_SPLIT_RE);
+  let offset = 0;
+  let pendingMajorSep = false;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    const partStart = offset;
+    const partEnd = offset + part.length;
+    offset = partEnd;
+    if (i % 2 === 1) {
+      if (MAJOR_CLAUSE_SEP_RE.test(part)) pendingMajorSep = true;
+      continue;
+    }
+    if (!part.trim()) continue;
+    rawClauses.push({
+      start: partStart,
+      end: partEnd,
+      text: part,
+      precededByMajorSep: pendingMajorSep,
+    });
+    pendingMajorSep = false;
+  }
+
+  // Refine clauses that contain multiple distinct assets with separate predicates (without commas).
+  const clauses: PromptClause[] = [];
+  const pushClause = (start: number, end: number, precededByMajorSep: boolean): void => {
+    const textSlice = clean.slice(start, end);
+    if (!textSlice.trim()) return;
+    const clauseMentions = mentions.filter((m) => m.start >= start && m.end <= end);
+    const assetKeys = new Set(clauseMentions.map((m) => m.assetKey));
+    let remainder = textSlice;
+    for (let i = clauseMentions.length - 1; i >= 0; i -= 1) {
+      const m = clauseMentions[i];
+      remainder = remainder.slice(0, m.start - start) + remainder.slice(m.end - start);
+    }
+    const mentionsOnly =
+      clauseMentions.length > 0 &&
+      remainder.replace(/[\s，,、：:()（）【】「」『』《》"']/g, '').length === 0;
+    clauses.push({
+      start,
+      end,
+      text: textSlice,
+      assetKeys,
+      role: classifyAssetRoleInText(textSlice),
+      precededByMajorSep,
+      mentionsOnly,
+    });
+  };
+
+  for (const rc of rawClauses) {
+    const inside = mentions.filter((m) => m.start >= rc.start && m.end <= rc.end);
+    if (inside.length <= 1) {
+      pushClause(rc.start, rc.end, rc.precededByMajorSep);
+      continue;
+    }
+    let segStart = rc.start;
+    let firstSeg = true;
+    for (let i = 1; i < inside.length; i += 1) {
+      const prev = inside[i - 1];
+      const curr = inside[i];
+      if (prev.assetKey === curr.assetKey) continue;
+      const between = clean.slice(prev.end, curr.start);
+      if (SIMPLE_ASSET_LIST_CONNECTOR_RE.test(between)) continue;
+      const leadMatch = LEADING_SPLIT_CONNECTOR_RE.exec(between);
+      const splitAt = leadMatch ? prev.end + leadMatch.index : curr.start;
+      if (splitAt > segStart) {
+        pushClause(segStart, splitAt, firstSeg ? rc.precededByMajorSep : false);
+        segStart = splitAt;
+        firstSeg = false;
+      }
+    }
+    pushClause(segStart, rc.end, firstSeg ? rc.precededByMajorSep : false);
+  }
+
+  // Assign trailing unowned clauses to their preceding asset-owning clause within the same sentence,
+  // while keeping leading unowned clauses before the first mention as global modifiers.
+  const firstOwnedIdx = clauses.findIndex((c) => c.assetKeys.size > 0);
+  const leadingGlobalClauses = firstOwnedIdx > 0 ? clauses.slice(0, firstOwnedIdx) : [];
+  const attachedOwners = new Map<number, Set<number>>();
+  let lastOwnedClause: PromptClause | null = null;
+  for (let i = 0; i < clauses.length; i += 1) {
+    const c = clauses[i];
+    if (c.assetKeys.size > 0) {
+      lastOwnedClause = c;
+      continue;
+    }
+    if (i < firstOwnedIdx || !lastOwnedClause) continue;
+    const hasConflictingRole =
+      lastOwnedClause.role !== null && c.role !== null && c.role !== lastOwnedClause.role;
+    const shouldAttach =
+      !hasConflictingRole &&
+      (!c.precededByMajorSep || (lastOwnedClause.mentionsOnly && lastOwnedClause.role === null));
+    if (shouldAttach) {
+      attachedOwners.set(i, lastOwnedClause.assetKeys);
+    } else {
+      lastOwnedClause = null;
+    }
+  }
+
+  const directTargetClauses = clauses.filter((c) => c.assetKeys.has(0));
+  if (directTargetClauses.length > 0) {
+    const directRole = classifyAssetRoleInClauses(directTargetClauses);
+    if (directRole) return directRole;
+
+    const attachedTargetClauses = clauses.filter((_, idx) => attachedOwners.get(idx)?.has(0));
+    const attachedRole = classifyAssetRoleInClauses(attachedTargetClauses);
+    if (attachedRole) return attachedRole;
+
+    const leadingRole = classifyAssetRoleInClauses(leadingGlobalClauses);
+    if (leadingRole) return leadingRole;
+
+    return 'mandatory';
+  }
+
+  // Target asset was not explicitly named in the prompt, while other assets were.
+  // Infer only from truly global/unowned clauses so another asset's local modifier does not leak.
+  const unownedGlobalClauses = clauses.filter(
+    (c, idx) => c.assetKeys.size === 0 && !attachedOwners.has(idx),
+  );
+  return classifyAssetRoleInClauses(unownedGlobalClauses) ?? 'mandatory';
+}
+
+export function inferAssetRoleHintForAsset(
+  text: string,
+  assetName?: string,
+  allAssetNames?: ReadonlyArray<string>,
+): 'mandatory' | 'reference' {
+  return inferAssetRoleHintForAssetNames(text, [assetName], allAssetNames);
+}
+
+export function inferAssetRoleHintFromPrompt(text: string): 'mandatory' | 'reference' {
+  const clean = String(text || '').trim();
+  if (!clean) return 'mandatory';
+  return classifyAssetRoleInText(clean) ?? 'mandatory';
+}
+
+function isVideoAssetSrc(rawSrc: string): boolean {
+  const clean = String(rawSrc || '').trim().split(/[?#]/)[0];
+  if (!clean) return false;
+  return STUDIO_VIDEO_EXTS.has(path.extname(clean).toLowerCase());
+}
+
+function isVideoImageSlotElement(el: DefaultTreeAdapterTypes.Element, rawSrc?: string): boolean {
+  const media = (getAstAttr(el, 'media') || '').trim().toLowerCase();
+  if (media === 'video') return true;
+  const src = rawSrc !== undefined ? rawSrc : (getAstAttr(el, 'src') || '').trim();
+  return isVideoAssetSrc(src);
+}
+
+function isLibraryShaUpToDate(projSha: string | undefined, currentSha: string): boolean {
+  const s = (projSha || '').trim().toLowerCase();
+  if (!s) return false;
+  const cur = currentSha.trim().toLowerCase();
+  return s === cur || (s.length === 8 && cur.startsWith(s));
+}
+
+function collectShowcaseImageRelPaths(spec: ShowcaseSpec): string[] {
+  const paths: string[] = [];
+  const pushIfImage = (raw: string | undefined, mediaType?: 'image' | 'video'): void => {
+    if (!raw || mediaType === 'video' || isVideoAsset(raw, mediaType) || isVideoAssetSrc(raw)) return;
+    const norm = normalizeSyncedMediaRelPath(raw);
+    if (norm) paths.push(norm);
+  };
+  for (const block of spec.blocks ?? []) {
+    if (block.kind === 'window-frame' || block.kind === 'ui-callout') {
+      pushIfImage(block.asset, block.mediaType);
+      pushIfImage(block.poster, 'image');
+    } else if (block.kind === 'bento-showcase') {
+      for (const cell of block.cells ?? []) {
+        pushIfImage(cell.asset, cell.mediaType);
+        pushIfImage(cell.poster, 'image');
+      }
+    }
+  }
+  return paths;
+}
+
+function syncShowcaseSpecWithPlans(
+  spec: ShowcaseSpec,
+  matchPlan: (
+    rawPath: string | undefined,
+    mediaType?: 'image' | 'video',
+  ) => { newRelPath?: string; record: LibraryAssetRecord } | undefined,
+): { nextSpec: ShowcaseSpec; mutated: boolean } {
+  const nextSpec = structuredClone(spec);
+  let mutated = false;
+
+  const applyPlanToMediaRef = (target: {
+    asset?: string;
+    mediaType?: 'image' | 'video';
+    poster?: string;
+    assetWidth?: number;
+    assetHeight?: number;
+  }): void => {
+    if (target.asset) {
+      const plan = matchPlan(target.asset, target.mediaType);
+      if (plan?.newRelPath) {
+        const nextWidth = plan.record.width ?? plan.record.visionSummary?.width;
+        const nextHeight = plan.record.height ?? plan.record.visionSummary?.height;
+        if (target.asset !== plan.newRelPath) {
+          target.asset = plan.newRelPath;
+          mutated = true;
+        }
+        if (nextWidth !== undefined && target.assetWidth !== nextWidth) {
+          target.assetWidth = nextWidth;
+          mutated = true;
+        }
+        if (nextHeight !== undefined && target.assetHeight !== nextHeight) {
+          target.assetHeight = nextHeight;
+          mutated = true;
+        }
+      }
+    }
+    if (target.poster) {
+      const posterPlan = matchPlan(target.poster, 'image');
+      if (posterPlan?.newRelPath && target.poster !== posterPlan.newRelPath) {
+        target.poster = posterPlan.newRelPath;
+        mutated = true;
+      }
+    }
+  };
+
+  for (const block of nextSpec.blocks ?? []) {
+    if (block.kind === 'window-frame' || block.kind === 'ui-callout') {
+      applyPlanToMediaRef(block);
+    } else if (block.kind === 'bento-showcase') {
+      for (const cell of block.cells ?? []) {
+        applyPlanToMediaRef(cell);
+      }
+    }
+  }
+
+  return { nextSpec, mutated };
+}
+
+function updateShowcaseRootTransientAttrs(
+  parent: DefaultTreeAdapterTypes.ParentNode,
+  revision: number,
+  editKey: string,
+): void {
+  for (const child of parent.childNodes ?? []) {
+    if (!('tagName' in child)) continue;
+    const el = child as DefaultTreeAdapterTypes.Element;
+    if (getAstAttr(el, 'data-primitive-root') === 'showcase') {
+      setAstAttr(el, 'data-primitive-revision', String(revision));
+      setAstAttr(el, 'data-primitive-key', editKey);
+      return;
+    }
+    updateShowcaseRootTransientAttrs(el, revision, editKey);
+  }
 }

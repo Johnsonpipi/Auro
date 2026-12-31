@@ -203,6 +203,7 @@ interface Props {
   onOpenStudio(): void;
   onOpenStudioForProject?(projectId: string, initialPrompt?: string): void;
   onOpenStudioProject(studioId: string, fromProjectId: string | null): void;
+  onOpenAssetLibrary?(wikiId?: string | null, assetId?: string): void;
   onStartedStudioFromProject(projectId: string, studioId: string): void;
   onDropFile(filePath: string, targetProjectId?: string | null): void;
   onRedesignPptx(sourcePath: string): void;
@@ -267,6 +268,7 @@ export function WikiPage({
   onOpenStudio,
   onOpenStudioForProject,
   onOpenStudioProject,
+  onOpenAssetLibrary,
   onStartedStudioFromProject,
   onDropFile,
   onRedesignPptx,
@@ -3068,6 +3070,9 @@ export function WikiPage({
                   onOpenNoteModal={() => setNoteModalOpen(true)}
                   onStartMeeting={(mode) => void handleStartProjectMeeting(mode)}
                   onDropFiles={handleDropFilesOnDetail}
+                  onOpenGlobalAssets={
+                    onOpenAssetLibrary ? (wikiId) => onOpenAssetLibrary(wikiId) : undefined
+                  }
                 />
               </ErrorBoundary>
             )}
@@ -3080,6 +3085,7 @@ export function WikiPage({
           >
             <ProjectEditorialSheet
               project={activeWiki}
+              allWikis={wikis}
               target={sheetTarget}
               meetings={activeProjectMeetings}
               recordingActive={Boolean(meetingState?.recording)}
@@ -3126,6 +3132,10 @@ export function WikiPage({
               onStartRecording={(mode) => void handleStartProjectMeeting(mode)}
               onImportAudio={() => void handleImportProjectMeetingAudio()}
               onOpenMeeting={(mid) => void handleOpenProjectMeeting(mid)}
+              onOpenStudioProject={(sid, wid) => onOpenStudioProject(sid, wid ?? activeWiki.id)}
+              onOpenGlobalAssets={
+                onOpenAssetLibrary ? (wid) => onOpenAssetLibrary(wid ?? activeWiki.id) : undefined
+              }
               onGoLive={onGoLive}
               onCopyWikiPath={(t, key) => void handleCopyWikiPath(activeWiki.id, t, key)}
               onCopyAgentGuide={(key) => void handleCopyAgentGuide(activeWiki.id, key)}

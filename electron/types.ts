@@ -74,7 +74,7 @@ export interface Deck {
   model: string;
   updatedAt: string;
   stateRevision?: number; // monotonically incremented on persisted deck mutations
-  pdf?: { fileUri: string; uploadedAt: number };
+  pdf?: { fileUri: string; uploadedAt: number; keyFingerprint?: string };
   pdfExportedAt?: number; // bumps whenever slides.pdf is rewritten, so the prep window reloads its previews
   slides: DeckSlide[];
   timing?: DeckTiming; // the time plan, once a length has been set
@@ -436,6 +436,8 @@ export interface SettingsView {
   pace: PaceSettings;
   shortcuts: ShortcutBindings;
   shortcutStatus: ShortcutStatusMap;
+  assetAutoTag?: boolean;
+  extractPlaybookWithTemplate?: boolean;
   keychainEncrypted?: boolean;
   hasSessionOnlyKeys?: boolean;
 }
@@ -461,6 +463,8 @@ export interface SettingsPatch {
   coach?: Partial<CoachSettings> & { openaiApiKey?: string | null; qwenApiKey?: string | null };
   tts?: Partial<TtsSettings> & { apiKey?: string | null };
   shortcuts?: ShortcutPatch;
+  assetAutoTag?: boolean;
+  extractPlaybookWithTemplate?: boolean;
 }
 
 export interface ModelOption {
@@ -637,7 +641,8 @@ export type StorageCleanupCategory =
   | 'decks'
   | 'studio'
   | 'wikis'
-  | 'customStyles';
+  | 'customStyles'
+  | 'assetLibrary';
 
 export interface StorageCategoryStat {
   id: StorageCleanupCategory;
@@ -944,6 +949,21 @@ export interface PlaybookExportResult {
   name: string;
 }
 
+export type StudioOutlineAssetRole =
+  | 'hero'
+  | 'screenshot'
+  | 'logo'
+  | 'icon'
+  | 'diagram'
+  | 'background';
+
+export interface StudioOutlineSlideAssetRef {
+  assetId: string;
+  role: StudioOutlineAssetRole;
+  required?: boolean;
+  note?: string;
+}
+
 export interface StudioOutlineSlide {
   id: string;
   chapter: string; // 所属章节名（kicker）
@@ -954,6 +974,8 @@ export interface StudioOutlineSlide {
   visualBrief: string; // 建议图示或生图提示
   /** Controls observed directly in an uploaded screenshot during manual outline planning. */
   screenshot?: { asset: string; regions: StudioMediaCandidateRegion[] };
+  /** Explicit Asset Library references assigned to this slide during Stage 1 outline planning. */
+  assetRefs?: StudioOutlineSlideAssetRef[];
   speakerIntent: string; // 台面放不下、转入台下口播稿的补充论据与数字口径
   budgetSec: number; // 预计讲演秒数
   archetype?: SlideArchetype; // 单页叙事与版面原型（允许同套文稿跨体裁混排）
@@ -975,6 +997,7 @@ export interface StudioOutline {
   themeOverrides?: Record<string, string>;
   brandName: string;
   logoAsset?: string; // relative path inside deck/assets/
+  logoAssetDark?: string; // relative path inside deck/assets/ for dark-background slides
   talkSec: number;
   qaSec: number;
   slides: StudioOutlineSlide[];
@@ -1008,12 +1031,20 @@ export interface StudioRefTarget extends Partial<StudioChartRef> {
   snippet: string;
   /** Optional rich DOM metadata captured from canvas selection so Agent can pinpoint exact HTML nodes. */
   slotId?: string;
+  assetId?: string;
+  iconId?: string;
   tagName?: string;
   domPath?: string;
   elementPath?: number[];
   inlineStyle?: string;
   outerHtmlSnippet?: string;
   boxMetrics?: StudioPointBoxMetrics;
+}
+
+export interface StudioReplaceSlideIconTarget {
+  elementPath?: number[] | string;
+  iconId?: string;
+  assetId?: string;
 }
 
 export type StudioAgentEngine = 'builtin' | 'claude-cli' | 'codex-cli' | 'antigravity-cli';
@@ -1032,6 +1063,8 @@ export interface StudioFavoriteModels {
   antigravity?: string[];
 }
 
+export type StudioScriptModelSelection = WikiChatModelSelection;
+
 export interface StudioAgentSettings {
   engine: StudioAgentEngine;
   cliBin: string;
@@ -1043,6 +1076,8 @@ export interface StudioAgentSettings {
   agyModel?: string;
   agyEffort?: AgyEffortLevel;
   favoriteModels?: StudioFavoriteModels;
+  /** Independent model selection for the 'script' channel (null/undefined follows the PPT deck model). */
+  scriptModel?: StudioScriptModelSelection | null;
 }
 
 export interface StudioAgentSettingsView extends StudioAgentSettings {
@@ -1145,6 +1180,9 @@ export interface StudioMessageAttachment {
   name: string;
   sizeBytes?: number;
   assetRelPath?: string;
+  assetId?: string;
+  assetKind?: AssetKind;
+  assetScope?: AssetScope;
 }
 
 export type StudioEditScope = 'active-slide' | 'all-slides';
@@ -1220,6 +1258,10 @@ export interface StudioSendChatParams {
   answerAsk?: StudioAnswerAskPayload;
   /** Opt-in native web search for CLI engines and supported API providers (strictly read-only host isolation preserved). */
   webSearch?: boolean;
+  /** Explicit Asset Library references attached via `@` mention or picker for Copy-on-Use materialization. */
+  assetRefs?: StudioAssetRef[];
+  /** When true, inject project/global brand default light/dark logos if not yet set. */
+  useBrandDefaults?: boolean;
 }
 
 export interface StudioAgentTurnPayload {
@@ -1409,6 +1451,10 @@ export interface StudioUploadedImage {
   width?: number;
   height?: number;
   visionSummary?: StudioMediaVisionSummary;
+  origin?: 'session' | 'library';
+  sourceAssetId?: string;
+  sourceAssetSha256?: string;
+  assetKind?: AssetKind;
 }
 
 export interface StudioUploadedVideo {
@@ -1438,6 +1484,9 @@ export interface StudioHubAttachment {
   filePath?: string;
   sizeBytes?: number;
   dataUrl?: string; // base64 preview/payload for images (both picked local images and ⌘V pasted images)
+  assetId?: string;
+  assetKind?: AssetKind;
+  assetScope?: AssetScope;
 }
 
 export interface StudioStartFromHubParams {
@@ -1449,6 +1498,8 @@ export interface StudioStartFromHubParams {
   kind?: StudioProjectKind;
   webSearch?: boolean;
   extractPlaybook?: boolean;
+  assetRefs?: StudioAssetRef[];
+  useBrandDefaults?: boolean;
 }
 
 export interface StudioImportPptxOptions {
@@ -1510,6 +1561,10 @@ export interface StudioProject {
   wikiId?: string;
   uploadedImages?: StudioUploadedImage[];
   uploadedVideos?: StudioUploadedVideo[];
+  /** Library asset IDs attached as `reference` style cues for AI slot image generation. */
+  referenceAssetIds?: string[];
+  /** Materialized deck-relative `assets/...` paths for `reference` style cues. */
+  referenceAssetRelPaths?: string[];
   designSources?: StudioDesignSource[];
   templateDraft?: StudioTemplateDraft;
   outline?: StudioOutline;
@@ -1608,6 +1663,10 @@ export interface DeckScriptSendChatParams {
   answerAsk?: StudioAnswerAskPayload;
   /** Opt-in native web search for CLI engines and supported API providers (strictly read-only host isolation preserved). */
   webSearch?: boolean;
+  /** Explicit Asset Library references attached via `@` mention or picker for Copy-on-Use materialization. */
+  assetRefs?: StudioAssetRef[];
+  /** When true, inject project/global brand default light/dark logos if not yet set. */
+  useBrandDefaults?: boolean;
 }
 
 export interface DeckScriptInterjectParams {
@@ -2201,4 +2260,356 @@ export interface PcmChunkPayload {
   sampleRate: number;
   channel: 'mic' | 'remote';
   startedAt: number;
+}
+
+// ── PPT Asset Library (Global & Project Visual Assets) ────────────────────────
+
+export type AssetKind = 'logo' | 'icon' | 'product' | 'photo' | 'illustration';
+
+export type AssetScope = 'global' | 'project';
+
+export type LogoVariant = 'default' | 'light-bg' | 'dark-bg' | 'mark';
+
+export type IconColorMode = 'monochrome' | 'multicolor';
+
+export type AssetAiStatus = 'idle' | 'pending' | 'done' | 'failed';
+
+export type AssetLockedField =
+  | 'name'
+  | 'kind'
+  | 'description'
+  | 'tags'
+  | 'logoVariant'
+  | 'iconColorMode';
+
+export type AssetAiSource = 'vision' | 'svg-text' | 'filename-text' | 'heuristic';
+
+export interface AssetAiSemanticMeta {
+  schemaVersion: 1;
+  contentHash: string;
+  analyzedAt: string;
+  source: AssetAiSource;
+  summaryZh: string;
+  summaryEn: string;
+  suggestedKind: AssetKind;
+  isUiScreenshot: boolean;
+  suggestedLogoVariant?: LogoVariant;
+  suggestedTags: string[];
+  hasEmbeddedText: boolean;
+  recommendedBg: 'light' | 'dark' | 'any';
+}
+
+export interface AssetBatchUpdatePatch {
+  addTags?: string[];
+  removeTags?: string[];
+  kind?: AssetKind;
+  scope?: AssetScope;
+  wikiId?: string | null;
+}
+
+export interface AssetReplaceFileSource {
+  filePath?: string;
+  bytes?: Uint8Array;
+  dataUrl?: string;
+  svgText?: string;
+  name?: string;
+}
+
+export interface AssetZipExportResult {
+  ok: boolean;
+  filePath: string;
+  exportedCount: number;
+  skippedCount?: number;
+  sizeBytes: number;
+}
+
+export interface AssetZipImportResult {
+  added: AssetSummary[];
+  duplicates: AssetSummary[];
+  skipped: AssetImportSkippedItem[];
+  totalEntries: number;
+}
+
+export interface StudioOutdatedAssetRef {
+  assetId: string;
+  assetName: string;
+  kind: AssetKind;
+  currentSha256: string;
+  projectSha256: string;
+  slideNumbers: number[];
+  isLogo: boolean;
+  isIcon: boolean;
+}
+
+export interface StudioSyncAssetsResult {
+  syncedAssetIds: string[];
+  updatedSlides: number[];
+  updatedLogos: boolean;
+  skippedAssetIds?: string[];
+}
+
+export interface BuiltinIconSummary {
+  id: string;
+  name: string;
+  nameEn: string;
+  category: string;
+  tags: string[];
+  viewBox: string;
+  d: string;
+  svg?: string;
+}
+
+export type AssetExt = 'png' | 'jpg' | 'webp' | 'gif' | 'avif' | 'svg';
+
+export interface AssetSvgMeta {
+  viewBox?: string;
+  isSimpleVector: boolean;
+  isMonochrome: boolean;
+  hasComplexFeatures: boolean;
+  hasText?: boolean;
+  hasEvenOddMultiPath?: boolean;
+  detectedColors?: string[];
+}
+
+export interface AssetPixelMeta {
+  orientation: 'landscape' | 'portrait' | 'square';
+  hasAlpha: boolean;
+  backgroundType: 'transparent' | 'light' | 'dark' | 'mixed';
+  recommendedBg: 'light' | 'dark' | 'any';
+}
+
+/** Persistent record stored in `<userData>/assets/manifest.json` (`aiMeta` cached in `ai-cache/<sha2>/<sha256>.json`). */
+export interface LibraryAssetRecord {
+  id: string; // /^ast_[a-f0-9]{12}$/
+  name: string; // 1..80 chars
+  originalFileName: string;
+  kind: AssetKind;
+  scope: AssetScope;
+  wikiId?: string | null; // scope === 'project' 时关联项目空间 ID (isSafeWikiId)
+  tags: string[]; // normalized & deduped, max 20 tags, each <= 32 chars
+  description: string; // user description, max 500 chars
+  aiDescription?: string;
+  aiMeta?: AssetAiSemanticMeta;
+  aiStatus?: AssetAiStatus;
+  lockedFields?: AssetLockedField[];
+  logoVariant?: LogoVariant;
+  iconColorMode?: IconColorMode;
+  isBrandDefault?: boolean;
+
+  sha256: string; // 64-char lowercase hex (for SVG: hash of sanitized bytes)
+  ext: AssetExt;
+  mime: string; // sniffed allowlisted MIME
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+  aspectRatio?: number;
+  hasAlpha?: boolean;
+  thumbRelPath?: string; // e.g. "thumbs/ab/<sha256>.png"
+  svgMeta?: AssetSvgMeta;
+  pixelMeta?: AssetPixelMeta;
+  visionSummary?: StudioMediaVisionSummary;
+
+  usageCount: number;
+  lastUsedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Lightweight renderer DTO derived by main process (never exposes physical paths or heavy visionSummary). */
+export interface AssetSummary {
+  id: string;
+  name: string;
+  originalFileName: string;
+  kind: AssetKind;
+  scope: AssetScope;
+  wikiId?: string | null;
+  tags: string[];
+  aiTags?: string[];
+  description: string;
+  aiDescription?: string;
+  aiStatus?: AssetAiStatus;
+  aiSource?: AssetAiSemanticMeta['source'];
+  lockedFields?: AssetLockedField[];
+  mime: string;
+  ext: AssetExt;
+  width?: number;
+  height?: number;
+  aspectRatio?: number;
+  sizeBytes: number;
+  sha256: string;
+  hasAlpha?: boolean;
+  logoVariant?: LogoVariant;
+  iconColorMode?: IconColorMode;
+  isBrandDefault?: boolean;
+  svgMeta?: AssetSvgMeta;
+  pixelMeta?: AssetPixelMeta;
+  svgTintable: boolean;
+  recommendedBg?: AssetPixelMeta['recommendedBg'];
+  thumbUrl: string; // studio://assets/<id>/thumb?v=<sha8>
+  rawUrl: string; // studio://assets/<id>/file?v=<sha8>
+  usageCount: number;
+  lastUsedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AssetUsageRef {
+  studioId: string;
+  studioTitle: string;
+  wikiId?: string | null;
+  slideNumbers: number[];
+  asLogo?: boolean;
+  asLogoDark?: boolean;
+  updatedAt: string;
+}
+
+export interface AssetImportSkippedItem {
+  name: string;
+  reason: string;
+}
+
+export interface AssetImportResult {
+  added: AssetSummary[];
+  duplicates: AssetSummary[];
+  skipped: AssetImportSkippedItem[];
+}
+
+export interface AssetLibraryState {
+  assets: AssetSummary[];
+  busy?: { importing: number; analyzing: number } | null;
+}
+
+export interface StudioAssetRef {
+  assetId: string;
+  name: string;
+  kind: AssetKind;
+  scope: AssetScope;
+  wikiId?: string | null;
+  roleHint?: 'mandatory' | 'reference';
+}
+
+export interface AssetIngestBytesPayload {
+  name: string;
+  bytes?: Uint8Array;
+  dataUrl?: string;
+  svgText?: string;
+  scope?: AssetScope;
+  wikiId?: string | null;
+  kind?: AssetKind;
+  tags?: string[];
+  description?: string;
+  logoVariant?: LogoVariant;
+  iconColorMode?: IconColorMode;
+  isBrandDefault?: boolean;
+}
+
+export type AssetUpdateMetaPatch = Partial<
+  Pick<
+    LibraryAssetRecord,
+    'name' | 'kind' | 'scope' | 'wikiId' | 'tags' | 'description' | 'logoVariant' | 'iconColorMode'
+  >
+>;
+
+export interface AssetInlineSvgResult {
+  svg: string;
+  viewBox?: string;
+  isMonochrome: boolean;
+  isSimpleVector: boolean;
+  svgTintable: boolean;
+}
+
+export interface AssetDeleteResult {
+  deleted: string[];
+  freedBytes: number;
+}
+
+export interface AssetSearchParams {
+  query?: string;
+  kind?: AssetKind | 'all';
+  scope?: 'auto' | 'project' | 'global';
+  orientation?: 'any' | 'landscape' | 'portrait' | 'square';
+  recommendedBg?: 'any' | 'light' | 'dark';
+  includeBuiltinIcons?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface AssetSearchHit {
+  assetId: string;
+  name: string;
+  kind: AssetKind;
+  scope: AssetScope | 'builtin';
+  size?: string;
+  ratio?: number;
+  bg?: AssetPixelMeta['backgroundType'];
+  recommendedBg?: AssetPixelMeta['recommendedBg'];
+  svgTintable?: boolean;
+  tags?: string[];
+  summary?: string;
+  hasUiRegions?: boolean;
+}
+
+export interface AssetSearchResponse {
+  ok: boolean;
+  query: string;
+  mode: 'search' | 'browse';
+  totalMatched: number;
+  returned: number;
+  offset: number;
+  hasMore: boolean;
+  hits: AssetSearchHit[];
+  truncated?: boolean;
+}
+
+export interface AssetInspectParams {
+  assetIds: string[];
+  focus?: string;
+  extractUiRegions?: boolean;
+  includeRawImages?: boolean;
+  refresh?: boolean;
+}
+
+export interface AssetInspectSvgSpec {
+  viewBox?: string;
+  isSimpleVector: boolean;
+  isMonochrome: boolean;
+  hasComplexFeatures: boolean;
+  hasText?: boolean;
+  hasEvenOddMultiPath?: boolean;
+  detectedColors?: string[];
+}
+
+export interface AssetInspectItem {
+  assetId: string;
+  name: string;
+  kind: AssetKind;
+  scope: AssetScope;
+  ext: AssetExt;
+  mime: string;
+  size?: string;
+  ratio?: number;
+  bg?: AssetPixelMeta['backgroundType'];
+  recommendedBg?: AssetPixelMeta['recommendedBg'];
+  svgTintable: boolean;
+  tags: string[];
+  description: string;
+  delivery: 'vision-summary' | 'inline-image' | 'svg-spec' | 'metadata-only';
+  cached?: boolean;
+  visionSummary?: StudioMediaVisionSummary;
+  svgSpec?: AssetInspectSvgSpec;
+  note?: string;
+}
+
+export interface AssetInspectResult {
+  ok: boolean;
+  items: AssetInspectItem[];
+  missingIds?: string[];
+  inlineImages: Array<{
+    mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
+    data: string;
+  }>;
+  visionUnavailable?: boolean;
+  visionUnavailableReason?: string;
+  guidance?: string;
+  error?: string;
 }

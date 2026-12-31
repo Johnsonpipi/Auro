@@ -5,6 +5,7 @@ import {
   RiCloseLine,
   RiEditLine,
   RiGlobalLine,
+  RiImage2Line,
   RiLoader4Line,
   RiStopFill,
 } from '@remixicon/react';
@@ -22,18 +23,30 @@ import {
 } from 'react';
 import { FileDropHint } from '../shared/FileDropHint';
 import type {
+  AssetSummary,
   DeckPlaybookCatalogItem,
   DeckPlaybookId,
   LlmProfileView,
   LlmSettingsView,
   StudioActiveStep,
   StudioAgentSettingsView,
+  StudioAssetRef,
   StudioChatChannel,
   StudioEditScope,
   StudioHubAttachment,
   StudioRefTarget,
+  StudioScriptModelSelection,
+  WikiChatEffortLevel,
+  WikiSummary,
 } from '../../../electron/types';
 import { api } from '../../api';
+import {
+  AssetPickerModal,
+  assetToHubAttachment,
+  assetToStudioRef,
+  useAssetMention,
+  useOptionalAssetLibraryContext,
+} from '../assets';
 import { deleteSession, SESSION_KEYS, useSessionState } from '../statePersist';
 import {
   InlineAttachmentEditor,
@@ -41,7 +54,8 @@ import {
 } from './InlineAttachmentEditor';
 import type { SlashCommandItem } from './SlashCommandMenu';
 import { useDeckSlash } from './useDeckSlash';
-import { StudioModelPicker } from './StudioModelPicker';
+import { resolveEffectiveChannelModel } from './channelModel';
+import { StudioModelPicker, type ControlledModelValue } from './StudioModelPicker';
 
 const MAX_PASTED_IMAGE_BYTES = 10 * 1024 * 1024;
 
@@ -61,6 +75,10 @@ export interface StudioComposerHandle {
 
 export interface StudioComposerProps {
   projectId?: string | null;
+  activeWikiId?: string | null;
+  wikis?: WikiSummary[];
+  /** Enable Asset Library picker button & `@` mention autocomplete (defaults to `!isScriptStep`). */
+  enableAssetLibrary?: boolean;
   draftScopePrefix?: string;
   playbooks?: DeckPlaybookCatalogItem[];
   pinnedPlaybookId?: DeckPlaybookId;
@@ -94,7 +112,12 @@ export interface StudioComposerProps {
   onDismissRefTarget(): void;
   onClickRefTarget?(slideIndex: number): void;
   onRequestStop(): void;
-  onSend(text: string, attachments?: StudioHubAttachment[], playbookId?: DeckPlaybookId | null): Promise<boolean>;
+  onSend(
+    text: string,
+    attachments?: StudioHubAttachment[],
+    playbookId?: DeckPlaybookId | null,
+    assetRefs?: StudioAssetRef[],
+  ): Promise<boolean>;
   onInterject(text: string): Promise<boolean>;
   onSlashCommand?(commandId: string, argsText: string): Promise<boolean> | boolean;
   dragCount: number;
@@ -104,6 +127,9 @@ export const StudioComposer = memo(
   forwardRef<StudioComposerHandle, StudioComposerProps>(function StudioComposer(
     {
       projectId = null,
+      activeWikiId = null,
+      wikis,
+      enableAssetLibrary,
       draftScopePrefix,
       playbooks,
       pinnedPlaybookId,
@@ -148,6 +174,9 @@ export const StudioComposer = memo(
     const resolvedChannel: StudioChatChannel =
       chatChannel ?? (!isTemplateProject && activeStep === 'script' ? 'script' : 'deck');
     const isScriptStep = resolvedChannel === 'script';
+    const canUseAssetLibrary = enableAssetLibrary ?? !isScriptStep;
+    const assetLib = useOptionalAssetLibraryContext();
+    const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const otherChannelRunning = Boolean(
       running && runningInOtherChannel && runningInOtherChannel !== resolvedChannel,
     );
@@ -187,6 +216,46 @@ export const StudioComposer = memo(
 
     const isUltrathink = /\bultrathink\b/i.test(chatInput);
     const hasContent = chatInput.trim().length > 0 || attachments.length > 0;
+
+    // Independent model memory for the `script` channel: reads `studioAgent.scriptModel`
+    // (smoothly deriving from the PPT deck model when unset) and persists changes ONLY to
+    // `studioAgent.scriptModel` without ever mutating global PPT deck model settings.
+    const scriptControlledValue = useMemo<ControlledModelValue | undefined>(() => {
+      if (!isScriptStep) return undefined;
+      const eff = resolveEffectiveChannelModel('script', {
+        studioAgent,
+        llmSettings,
+        llmModel,
+        llmProfiles,
+        activeLlmProfileId,
+      });
+      return {
+        engine: eff.engine,
+        ...(eff.engine === 'builtin' && eff.profileId ? { profileId: eff.profileId } : {}),
+        model: eff.model ?? '',
+        thinkingEffort: eff.thinkingEffort ?? '',
+      };
+    }, [isScriptStep, studioAgent, llmSettings, llmModel, llmProfiles, activeLlmProfileId]);
+
+    const handleScriptModelChange = useCallback(
+      async (next: ControlledModelValue) => {
+        const selection: StudioScriptModelSelection = {
+          engine: next.engine,
+          ...(next.engine === 'builtin' && next.profileId ? { profileId: next.profileId } : {}),
+          ...(next.model?.trim() ? { model: next.model.trim() } : {}),
+          ...(next.thinkingEffort
+            ? { thinkingEffort: next.thinkingEffort as WikiChatEffortLevel }
+            : {}),
+        };
+        try {
+          await api.updateSettings({ studioAgent: { scriptModel: selection } });
+          message.success('已切换讲稿模型（与 PPT 页面模型分开记忆）');
+        } catch (err) {
+          message.error(err instanceof Error ? err.message : String(err));
+        }
+      },
+      [message],
+    );
 
     useEffect(() => {
       mountedRef.current = true;
@@ -257,7 +326,13 @@ export const StudioComposer = memo(
       setAttachments((prev) => {
         const next = [...prev];
         for (const item of incoming) {
-          if (item.filePath) {
+          if (item.assetId) {
+            const existingIdx = next.findIndex((x) => x.assetId === item.assetId);
+            if (existingIdx >= 0) {
+              next[existingIdx] = item;
+              continue;
+            }
+          } else if (item.filePath) {
             const existingIdx = next.findIndex((x) => x.filePath === item.filePath);
             if (existingIdx >= 0) {
               next[existingIdx] = item;
@@ -268,7 +343,36 @@ export const StudioComposer = memo(
         }
         return next;
       });
-    }, []);
+    }, [setAttachments]);
+
+    const attachedAssetIds = useMemo(
+      () => attachments.map((a) => a.assetId).filter((id): id is string => Boolean(id)),
+      [attachments],
+    );
+
+    const handleSelectAssetsFromPicker = useCallback(
+      (picked: AssetSummary[]) => {
+        setAttachments((prev) => {
+          const pickedMap = new Map(picked.map((a) => [a.id, assetToHubAttachment(a)]));
+          const next: StudioHubAttachment[] = [];
+          const seenAssetIds = new Set<string>();
+          for (const item of prev) {
+            if (!item.assetId) {
+              next.push(item);
+            } else if (pickedMap.has(item.assetId)) {
+              next.push(pickedMap.get(item.assetId)!);
+              seenAssetIds.add(item.assetId);
+            }
+          }
+          for (const [id, att] of pickedMap) {
+            if (!seenAssetIds.has(id)) next.push(att);
+          }
+          return next;
+        });
+        focusComposer();
+      },
+      [setAttachments, focusComposer],
+    );
 
     const removeAttachments = useCallback((ids: string[]) => {
       if (ids.length === 0) return;
@@ -406,6 +510,24 @@ export const StudioComposer = memo(
       },
     });
 
+    const mention = useAssetMention({
+      editorRef,
+      text: chatInput,
+      disabled: !canUseAssetLibrary || running || submitting || Boolean(slash.menu),
+      activeWikiId,
+      wikis,
+      placement: 'top',
+      onSelectAsset(_asset, nextText, attachment) {
+        setDraft((cur) => {
+          const exists = cur.attachments.some((a) => a.assetId === attachment.assetId);
+          const nextAttachments = exists
+            ? cur.attachments.map((a) => (a.assetId === attachment.assetId ? attachment : a))
+            : [...cur.attachments, attachment];
+          return { ...cur, text: nextText, attachments: nextAttachments };
+        });
+      },
+    });
+
     const handleSubmitSend = async () => {
       const trimmed = chatInput.trim();
       const currentAttachments = attachments;
@@ -413,7 +535,7 @@ export const StudioComposer = memo(
         return;
       }
 
-      if (slash.selectActive()) return;
+      if (slash.selectActive() || mention.selectActive()) return;
 
       // Dispatch explicit slash commands when no attachments are queued
       if (onSlashCommand && currentAttachments.length === 0 && trimmed.startsWith('/')) {
@@ -449,12 +571,31 @@ export const StudioComposer = memo(
           : draft.playbookId === pinnedPlaybookId
             ? undefined
             : draft.playbookId;
+      const outboundAssetRefs: StudioAssetRef[] = [];
+      const seenAssetRefIds = new Set<string>();
+      for (const att of currentAttachments) {
+        if (!att.assetId || seenAssetRefIds.has(att.assetId)) continue;
+        seenAssetRefIds.add(att.assetId);
+        const liveAsset = assetLib?.assetById.get(att.assetId);
+        if (liveAsset) {
+          outboundAssetRefs.push(assetToStudioRef(liveAsset));
+        } else {
+          outboundAssetRefs.push({
+            assetId: att.assetId,
+            name: att.name,
+            kind: att.assetKind ?? 'product',
+            scope: att.assetScope ?? 'global',
+            wikiId: att.assetScope === 'project' ? activeWikiId : null,
+          });
+        }
+      }
       clearDraft();
       try {
         const ok = await onSend(
           trimmed,
           currentAttachments.length > 0 ? currentAttachments : undefined,
           outboundPlaybookId,
+          outboundAssetRefs.length > 0 ? outboundAssetRefs : undefined,
         );
         if (!ok) restoreDraft();
       } catch {
@@ -591,6 +732,7 @@ export const StudioComposer = memo(
         >
           <FileDropHint count={dragCount} label="松开添加到对话" />
           {slash.menu}
+          {mention.menu}
 
           <div
             className="studio-composer-card__editor-wrap"
@@ -608,12 +750,14 @@ export const StudioComposer = memo(
               prefixToken={running || submitting ? null : slash.prefixToken}
               onRemovePrefixToken={slash.onRemovePrefixToken}
               onChange={(val, meta) => {
+                if (canUseAssetLibrary) mention.onChange(val, meta);
                 if (!slash.onChange(val, meta)) setChatInput(val);
               }}
               onRemoveAttachments={removeAttachments}
               onPaste={handlePaste}
               onKeyDown={(e) => {
                 if (slash.onKeyDown(e)) return;
+                if (canUseAssetLibrary && mention.onKeyDown(e)) return;
                 if (e.key === 'Escape') {
                   if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (running) {
@@ -680,12 +824,31 @@ export const StudioComposer = memo(
                 </button>
               </Tooltip>
 
+              {canUseAssetLibrary && (
+                <Tooltip title="从资源库选择素材（也可键入 @ 快捷提及）">
+                  <button
+                    type="button"
+                    className={`studio-composer-tool studio-composer-tool--icon ${
+                      attachedAssetIds.length > 0 ? 'is-has-assets' : ''
+                    }`}
+                    disabled={running || submitting}
+                    aria-label="从资源库选择素材"
+                    onClick={() => setAssetPickerOpen(true)}
+                  >
+                    <RiImage2Line size={15} />
+                  </button>
+                </Tooltip>
+              )}
+
               <StudioModelPicker
                 studioAgent={studioAgent}
                 llmSettings={llmSettings}
                 llmModel={llmModel}
                 llmProfiles={llmProfiles}
                 activeLlmProfileId={activeLlmProfileId}
+                controlledValue={scriptControlledValue}
+                onControlledChange={isScriptStep ? handleScriptModelChange : undefined}
+                scopeLabel={isScriptStep ? '讲稿模型' : 'PPT 页面模型'}
                 confirmCacheInvalidation={hasMessages}
                 disabled={running}
                 isUltrathink={isUltrathink}
@@ -808,6 +971,20 @@ export const StudioComposer = memo(
             )}
           </div>
         </div>
+
+        {canUseAssetLibrary && (
+          <AssetPickerModal
+            open={assetPickerOpen}
+            mode="multi"
+            title="从资源库选择素材"
+            subtitle="选中的素材将以 @ 芯片带入本轮对话"
+            wikis={wikis}
+            activeWikiId={activeWikiId}
+            initialSelectedIds={attachedAssetIds}
+            onSelect={handleSelectAssetsFromPicker}
+            onClose={() => setAssetPickerOpen(false)}
+          />
+        )}
       </div>
     );
   }),

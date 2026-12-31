@@ -1,3 +1,9 @@
+import {
+  resolveAndMaterializeSlideAssets,
+  type ResolveSlideAssetsResult,
+} from './asset-materialize';
+import { preRecallCandidateIconsForSlide } from './asset-search';
+import { computeSvgTintable, isAssetVisibleForWiki } from './asset-store';
 import { businessSystem, generateBusinessPage, columnSchema, columnSystem, generateColumnPage, type GeneratedSlideResult } from './studio-charts/generate';
 import type { SlideRoute } from './studio-charts/route';
 import {
@@ -30,6 +36,7 @@ import {
   listStyleCatalogs,
   listStyleIds,
   resolveValidStyleId,
+  sanitizeSectionHtml,
   updateSlotInSectionHtml,
 } from './ppt-styles';
 import { cleanGeneratedScript, normalizeScriptText, scriptLength, scriptTarget } from './pace';
@@ -47,16 +54,27 @@ import {
   resolveEffectivePlaybookProfile,
   resolveSlideChromeMode,
 } from './studio-playbooks';
-import { activeCardModel, currentSettings, paceSettings, studioAgentSettings } from './settings';
+import {
+  activeCardModel,
+  activeLlmProvider,
+  currentSettings,
+  paceSettings,
+  resolveLlmProfileAuth,
+  resolveStudioAgentForChannel,
+  studioAgentSettings,
+} from './settings';
 import {
   AgyEffortLevel,
   DeckBrief,
   DeckCheckIssue,
   DeckPlaybookId,
+  LibraryAssetRecord,
   PptStyleId,
   SlideCards,
+  StudioChatChannel,
   StudioOutline,
   StudioOutlineSlide,
+  StudioProject,
   StudioScriptRewriteAction,
   StudioSlide,
   StudioTemplateDraft,
@@ -139,6 +157,7 @@ async function generateStudioJson<T>(
   userContent: string | { staticPrefix: string; dynamicSuffix: string },
   schema: Record<string, unknown>,
   opts?: {
+    channel?: StudioChatChannel;
     signal?: AbortSignal;
     cacheKey?: string;
     minChars?: number;
@@ -154,12 +173,13 @@ async function generateStudioJson<T>(
     typeof userContent === 'string'
       ? userContent
       : [userContent.staticPrefix, userContent.dynamicSuffix].filter(Boolean).join('\n\n');
-  const agent = studioAgentSettings();
-  if (agent.engine === 'codex-cli') {
+  const resolved = resolveStudioAgentForChannel(opts?.channel ?? 'deck');
+  if (resolved.engine === 'codex-cli') {
     return withCliRetry(
       () =>
         generateJsonViaCodexCli<T>(systemPrompt, joinedText, schema, {
-          model: agent.codexModel || undefined,
+          model: resolved.codexModel,
+          effort: resolved.codexEffort,
           timeoutMs: opts?.timeoutMs,
           signal: opts?.signal,
           onUsage: opts?.onUsage,
@@ -167,12 +187,12 @@ async function generateStudioJson<T>(
       opts?.signal,
     );
   }
-  if (agent.engine === 'antigravity-cli') {
+  if (resolved.engine === 'antigravity-cli') {
     return withCliRetry(
       () =>
         generateJsonViaAgyCli<T>(systemPrompt, joinedText, schema, {
-          model: agent.agyModel || undefined,
-          effort: opts?.effortOverride ?? (agent.agyEffort || undefined),
+          model: resolved.agyModel,
+          effort: opts?.effortOverride ?? resolved.agyEffort,
           timeoutMs: opts?.timeoutMs,
           signal: opts?.signal,
           onText: opts?.onText,
@@ -181,7 +201,7 @@ async function generateStudioJson<T>(
       opts?.signal,
     );
   }
-  if (agent.engine === 'claude-cli') {
+  if (resolved.engine === 'claude-cli') {
     // Claude Code CLI caches `--system-prompt` automatically across single-turn `-p` calls.
     // Folding `staticPrefix` (style.md + outline + shared brief) into `--system-prompt` while keeping
     // only per-slide `dynamicSuffix` on stdin lets all N slides in a batch share one warm system cache!
@@ -196,7 +216,7 @@ async function generateStudioJson<T>(
     return withCliRetry(
       () =>
         generateJsonViaClaudeCli<T>(effectiveSystem, effectiveUser, schema, {
-          model: agent.claudeModel || undefined,
+          model: resolved.claudeModel,
           timeoutMs: opts?.timeoutMs,
           signal: opts?.signal,
           onUsage: opts?.onUsage,
@@ -211,6 +231,26 @@ async function generateStudioJson<T>(
           ...(userContent.staticPrefix ? [{ text: userContent.staticPrefix }] : []),
           ...(userContent.dynamicSuffix ? [{ text: userContent.dynamicSuffix }] : []),
         ];
+  if (resolved.isScriptOverride) {
+    const profileAuth = resolved.builtinProfileId
+      ? resolveLlmProfileAuth(resolved.builtinProfileId)
+      : null;
+    const effectiveProvider = profileAuth?.profile.provider ?? activeLlmProvider();
+    const effectiveModel = resolved.builtinModel || profileAuth?.profile.model || model;
+    return withRetry(
+      () =>
+        generateJson<T>(effectiveModel, systemPrompt, parts, schema, {
+          ...opts,
+          provider: effectiveProvider,
+          ...(effectiveProvider === 'openai' && profileAuth?.profile.baseUrl
+            ? { baseUrl: profileAuth.profile.baseUrl }
+            : {}),
+          ...(profileAuth ? { apiKey: profileAuth.key } : {}),
+          thinkingEffort: resolved.builtinThinkingEffort,
+        }),
+      opts?.signal,
+    );
+  }
   return withRetry(() => generateJson<T>(model, systemPrompt, parts, schema, opts), opts?.signal);
 }
 
@@ -285,6 +325,137 @@ export function isKeynoteMinimalChapter(
   return pointLines.length <= 1;
 }
 
+function formatBoundOutlineAssetsForPrefix(
+  outline: StudioOutline,
+  visibleLibraryRecords?: ReadonlyArray<LibraryAssetRecord>,
+  activeWikiId?: string | null,
+): string {
+  const seenIds = new Set<string>();
+  const orderedIds: string[] = [];
+  for (const slide of outline.slides) {
+    for (const ref of slide.assetRefs ?? []) {
+      const id = String(ref?.assetId || '').trim();
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      orderedIds.push(id);
+    }
+  }
+  if (orderedIds.length === 0) return '';
+
+  const visibleById = new Map<string, LibraryAssetRecord>();
+  for (const rec of visibleLibraryRecords ?? []) {
+    if (activeWikiId === undefined || isAssetVisibleForWiki(rec, activeWikiId)) {
+      visibleById.set(rec.id, rec);
+    }
+  }
+
+  const lines: string[] = [];
+  for (const id of orderedIds) {
+    const rec = visibleById.get(id);
+    if (visibleLibraryRecords && !rec) continue;
+    if (rec) {
+      const dims = rec.width && rec.height ? `${rec.width}x${rec.height}` : rec.ext.toUpperCase();
+      const ratio = rec.aspectRatio ? `ratio=${Number(rec.aspectRatio.toFixed(2))}` : '';
+      const bg = rec.pixelMeta?.backgroundType ? `bg=${rec.pixelMeta.backgroundType}` : '';
+      const recBg = rec.pixelMeta?.recommendedBg ? `推荐底色=${rec.pixelMeta.recommendedBg}` : '';
+      const tint = computeSvgTintable(rec) ? '单色矢量(data-studio-icon)' : '';
+      const meta = [rec.kind, dims, ratio, bg, recBg, tint].filter(Boolean).join('｜');
+      const desc = (rec.description || rec.aiDescription || rec.visionSummary?.screenTitle || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 48);
+      lines.push(`- \`${rec.id}\` 《${rec.name}》[${meta}]${desc ? `：${desc}` : ''}`);
+    } else {
+      lines.push(`- \`${id}\`（已绑定资源库素材）`);
+    }
+  }
+
+  if (lines.length === 0) return '';
+  return [
+    '## 本大纲已绑定的资源库资产清单（全篇共用，引用位图/产品图/复杂图用 `src="asset://<assetId>"`，单色图标用 `<span data-studio-icon="<assetId>" style="..."></span>`，严禁编造清单外 ID）',
+    ...lines,
+  ].join('\n');
+}
+
+function formatAssignedSlideAssetsBlock(
+  slideSpec: StudioOutlineSlide,
+  slideIndex: number,
+  visibleLibraryRecords?: ReadonlyArray<LibraryAssetRecord>,
+  activeWikiId?: string | null,
+): string {
+  const refs = slideSpec.assetRefs ?? [];
+  if (refs.length === 0) return '';
+
+  const visibleById = new Map<string, LibraryAssetRecord>();
+  for (const rec of visibleLibraryRecords ?? []) {
+    if (activeWikiId === undefined || isAssetVisibleForWiki(rec, activeWikiId)) {
+      visibleById.set(rec.id, rec);
+    }
+  }
+
+  const padNum = String(slideIndex + 1).padStart(2, '0');
+  const lines: string[] = [];
+  for (const ref of refs) {
+    const id = String(ref?.assetId || '').trim();
+    if (!id) continue;
+    const rec = visibleById.get(id);
+    if (visibleLibraryRecords && !rec) continue;
+
+    const isIcon = ref.role === 'icon' || (rec ? rec.kind === 'icon' || computeSvgTintable(rec) : false);
+    const syntax = isIcon
+      ? `<span data-studio-icon="${id}" style="display:inline-flex;width:28px;height:28px;color:var(--accent);"></span>`
+      : `<image-slot id="p${padNum}-${ref.role}" src="asset://${id}" data-source="user" fit="contain"> 或 <img src="asset://${id}" data-asset-id="${id}">`;
+    const reqTag = ref.required === false ? '可选' : '必用';
+
+    const metaParts: string[] = [`role=${ref.role}`, reqTag];
+    if (rec?.width && rec?.height) {
+      const orient = rec.pixelMeta?.orientation ? `/${rec.pixelMeta.orientation}` : '';
+      metaParts.push(`${rec.width}×${rec.height}${orient}`);
+    }
+    if (rec?.pixelMeta?.backgroundType) {
+      metaParts.push(`bg=${rec.pixelMeta.backgroundType}`);
+    }
+    if (rec?.pixelMeta?.recommendedBg && rec.pixelMeta.recommendedBg !== 'any') {
+      metaParts.push(`推荐底色=${rec.pixelMeta.recommendedBg}`);
+    }
+
+    const hints: string[] = [];
+    if (rec?.pixelMeta?.backgroundType === 'light') {
+      hints.push('浅白底素材：若置于深色页或彩色底面，请外包白色圆角容器（background:#FFFFFF; padding:12px）');
+    } else if (rec?.pixelMeta?.backgroundType === 'dark') {
+      hints.push('深色底素材：适合深底页或独立卡片容器承载');
+    } else if (rec?.pixelMeta?.backgroundType === 'transparent' && rec.pixelMeta.recommendedBg === 'dark') {
+      hints.push('浅色透明素材：适合深色背景承载');
+    } else if (rec?.pixelMeta?.backgroundType === 'transparent') {
+      hints.push('透明底素材：无需额外灰底遮挡');
+    }
+    if (rec?.visionSummary) {
+      const vs = rec.visionSummary;
+      const uiParts: string[] = [];
+      if (vs.screenTitle) uiParts.push(`界面=${vs.screenTitle}`);
+      if (vs.visibleControls?.length) uiParts.push(`可见控件=${vs.visibleControls.slice(0, 8).join('、')}`);
+      if (vs.suggestedStepHint) uiParts.push(`操作提示=${vs.suggestedStepHint}`);
+      if (uiParts.length > 0) hints.push(`uiDetail：${uiParts.join('；')}`);
+    }
+    if (ref.note?.trim()) {
+      hints.push(`用途说明：${ref.note.trim()}`);
+    }
+
+    const name = rec?.name || id;
+    lines.push(
+      `- \`${id}\`《${name}》[${metaParts.join('｜')}] → 引用语法：\`${syntax}\`${
+        hints.length > 0 ? `\n  ${hints.join('；')}` : ''
+      }`,
+    );
+  }
+
+  if (lines.length === 0) return '';
+  return [
+    '## 本页分配的资源库素材（assignedAssets，严禁改用 AI 生图伪造）',
+    ...lines,
+  ].join('\n');
+}
+
 export function buildSlidePromptParts(params: {
   outline: StudioOutline;
   slideIndex: number;
@@ -295,6 +466,8 @@ export function buildSlidePromptParts(params: {
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
   mediaVisionBlock?: string;
+  visibleLibraryRecords?: LibraryAssetRecord[];
+  activeWikiId?: string | null;
   tone?: string;
   speakerNotes?: string;
   speechRate?: number;
@@ -424,6 +597,34 @@ ${structuralOrRefHtml}
   const wikiStance = params.wikiStanceBlock?.trim() || '';
   const wikiRecalled = params.wikiRecalledBlock?.trim() || '';
   const mediaVision = params.mediaVisionBlock?.trim() || '';
+  const boundOutlineAssetsBlock = formatBoundOutlineAssetsForPrefix(
+    params.outline,
+    params.visibleLibraryRecords,
+    params.activeWikiId,
+  );
+  const assignedAssetsBlock = formatAssignedSlideAssetsBlock(
+    params.slideSpec,
+    params.slideIndex,
+    params.visibleLibraryRecords,
+    params.activeWikiId,
+  );
+  const candidateIconsRaw =
+    params.visibleLibraryRecords && params.visibleLibraryRecords.length > 0
+      ? preRecallCandidateIconsForSlide(
+          params.slideSpec.title,
+          params.slideSpec.pointsMarkdown,
+          params.visibleLibraryRecords,
+          6,
+          params.activeWikiId,
+        )
+      : '';
+  const candidateIconsBlock = candidateIconsRaw
+    ? [
+        '## 本页预召回候选图标（自定义图标库 Top 6，0ms 本地匹配）',
+        candidateIconsRaw,
+        '- 使用规范：引用上述图标请直接写 `<span data-studio-icon="<assetId>" style="display:inline-flex;width:28px;height:28px;color:var(--accent);"></span>`（单色矢量自动跟随主题色并无损导出 PPTX 矢量）；同一组并列卡片请保持图标风格、尺寸与配色一致，勿混用彩色位图与单色线性图标。',
+      ].join('\n')
+    : '';
 
   // Static prefix: 100% byte-identical across ALL slides of the deck!
   const staticPrefix = `## 全局文稿信息
@@ -445,7 +646,7 @@ ${sharedShellHtml}
 \`\`\`
 
 ## 全篇目录脉络（共 ${params.outline.slides.length} 页）
-${outlineOverview}${wikiStance ? `\n\n${wikiStance}` : ''}${sharedBriefBlock ? `\n\n${sharedBriefBlock}` : ''}${mediaVision ? `\n\n${mediaVision}` : ''}`;
+${outlineOverview}${boundOutlineAssetsBlock ? `\n\n${boundOutlineAssetsBlock}` : ''}${wikiStance ? `\n\n${wikiStance}` : ''}${sharedBriefBlock ? `\n\n${sharedBriefBlock}` : ''}${mediaVision ? `\n\n${mediaVision}` : ''}`;
 
   const chartFallbackDirective = params.chartFallbackNote?.trim()
     ? `\n\n## 数据可视化降级说明（请忠实呈现原始口径，严禁虚构缺失数字）\n本页数据格式未命中受管 ECharts 模板（${params.chartFallbackNote.trim()}）。请直接使用标准 HTML 指标卡、对照表或简洁内联 SVG 图表清晰呈现大纲中已有的真实数据，缺失或标注「待补充」的项原样保留，绝不自行补造中间数据。`
@@ -458,7 +659,7 @@ ${outlineOverview}${wikiStance ? `\n\n${wikiStance}` : ''}${sharedBriefBlock ? `
   const nextRhythm = nextSlide?.visualBrief?.trim() ? `（视觉构图：${nextSlide.visualBrief.trim().slice(0, 32)}）` : '';
 
   // Dynamic per-slide tail: never busts the shared deck prefix above.
-  const dynamicSuffix = `${wikiRecalled ? `${wikiRecalled}\n\n` : ''}${perSlideBriefBlock ? `${perSlideBriefBlock}\n\n` : ''}## 当前要生成的页面：第 ${params.slideIndex + 1} / ${params.outline.slides.length} 页
+  const dynamicSuffix = `${wikiRecalled ? `${wikiRecalled}\n\n` : ''}${perSlideBriefBlock ? `${perSlideBriefBlock}\n\n` : ''}${assignedAssetsBlock ? `${assignedAssetsBlock}\n\n` : ''}${candidateIconsBlock ? `${candidateIconsBlock}\n\n` : ''}## 当前要生成的页面：第 ${params.slideIndex + 1} / ${params.outline.slides.length} 页
 - 章节：${params.slideSpec.chapter}
 - 页面标题：${params.slideSpec.title}
 - 版面模式：${layoutModeDesc}
@@ -499,6 +700,7 @@ const SLIDE_FILL_SYSTEM_PROMPT = `你是一位精通 1920×1080 企业与产品�
    - **零模板残留**：彻底清除一切“品牌名称”“BRAND NAME”“智能运营平台”等示例占位词。
 4. **配图槽位 \`<image-slot>\` 规则**：
    - 若结构模板或本页视觉需求确需 AI 配图位，保留或使用 \`<image-slot id="p页码-短id" shape="16:9" fit="contain" placeholder="中文生图提示词" data-prompt="中文生图提示词">\`，**不要写 \`src\` 属性**，提示词控制在 120～220 字以内、延续本风格材质与底色并注明“无文字、无 Logo”；主题演讲（\`keynote-speech\`）全幅或视觉主图 \`<image-slot>\` 默认使用 \`fit="cover"\`；纯架构/多卡/表格/流程页优先用纯粹 HTML 组件排布，无需强塞配图位。
+   - **资源库真实素材与自定义图标优先复用**：若输入包含「本页分配的资源库素材」或「本页预召回候选图标」，**必须优先直接引用真实资源库 ID**——位图/产品截图/多色 Logo 使用 \`src="asset://<assetId>"\`（搭配 \`data-source="user"\`），单色自定义图标使用 \`<span data-studio-icon="<assetId>" style="display:inline-flex;width:28px;height:28px;color:var(--accent);"></span>\`，**严禁编造未提供的 \`assetId\`，严禁用 AI 生图 \`data-prompt\` 伪造产品界面或 Logo**。
    - 未上传真实产品截图时，概念插图/示意图严禁打 \`data-source="user"\`（不要把 \`data-source="user"\` 与 AI \`data-prompt\` 混写在同一槽位）；原框架中非 \`<image-slot>\` 的装饰 \`<img src="assets/...">\` 保持原路径不动。
 ${SLIDE_COPY_FIDELITY_RULE}`;
 
@@ -550,8 +752,40 @@ export function slideTargetsUploadedImage(params: {
   slideSpec: StudioOutlineSlide;
   brief: DeckBrief;
   uploadedImages?: ReadonlyArray<Pick<StudioUploadedImage, 'name' | 'assetRelPath' | 'isLogo'>>;
+  visibleLibraryRecords?: ReadonlyArray<LibraryAssetRecord>;
 }): boolean {
   const { layout, slideSpec, brief } = params;
+
+  // Stage 1 Asset Library refs (`assetRefs`): any non-logo asset disables text-only fixed frames
+  // so structural cover/chapter/closing slides render through the full image-aware generator.
+  if (Array.isArray(slideSpec.assetRefs) && slideSpec.assetRefs.length > 0) {
+    const libById = new Map((params.visibleLibraryRecords ?? []).map((r) => [r.id, r] as const));
+    const hasNonLogoAssetRef = slideSpec.assetRefs.some((ref) => {
+      const id = String(ref?.assetId || '').trim();
+      if (!id) return false;
+      if (ref.role === 'logo') return false;
+      const libRec = libById.get(id);
+      if (libRec && libRec.kind === 'logo') return false;
+      return true;
+    });
+    if (hasNonLogoAssetRef) return true;
+  }
+
+  // Also check explicit `asset://...` non-logo references written directly in `visualBrief`
+  const logicalUriMatches = (slideSpec.visualBrief || '').match(/asset:\/\/(ast_[a-f0-9]{12})/gi) ?? [];
+  if (logicalUriMatches.length > 0) {
+    const libById = new Map((params.visibleLibraryRecords ?? []).map((r) => [r.id, r] as const));
+    if (
+      logicalUriMatches.some((raw) => {
+        const id = raw.slice(8).toLowerCase();
+        const rec = libById.get(id);
+        return !rec || rec.kind !== 'logo';
+      })
+    ) {
+      return true;
+    }
+  }
+
   const parsedFromNotes = parseUploadedImageRefsFromNotes(brief.notes || '');
   const allRefs: UploadedImageRef[] =
     params.uploadedImages !== undefined
@@ -622,6 +856,7 @@ export function canUseFixedFrameForSlide(params: {
   brief: DeckBrief;
   playbookId?: DeckPlaybookId;
   uploadedImages?: ReadonlyArray<Pick<StudioUploadedImage, 'name' | 'assetRelPath' | 'isLogo'>>;
+  visibleLibraryRecords?: ReadonlyArray<LibraryAssetRecord>;
   extraInstruction?: string;
 }): boolean {
   const layout = (params.slideSpec.layoutId || '').trim();
@@ -635,6 +870,7 @@ export function canUseFixedFrameForSlide(params: {
       slideSpec: params.slideSpec,
       brief: params.brief,
       uploadedImages: params.uploadedImages,
+      visibleLibraryRecords: params.visibleLibraryRecords,
     })
   ) {
     return false;
@@ -642,8 +878,46 @@ export function canUseFixedFrameForSlide(params: {
   return true;
 }
 
+interface SlideAssetFinalizationOptions {
+  visibleLibraryRecords?: LibraryAssetRecord[];
+  activeWikiId?: string | null;
+  materializeAsset?: (assetId: string) => Promise<{
+    assetRelPath: string;
+    asset: LibraryAssetRecord;
+  } | null>;
+  resolveSlideAssets?: (
+    html: string,
+    mode: 'strict' | 'lenient',
+  ) => Promise<ResolveSlideAssetsResult>;
+}
+
+async function finalizeGeneratedSlideHtml(
+  rawSectionHtml: string,
+  opts: SlideAssetFinalizationOptions,
+): Promise<string> {
+  let html = rawSectionHtml;
+  if (html && (/asset:\/\//i.test(html) || /data-studio-icon/i.test(html))) {
+    const resolved = opts.resolveSlideAssets
+      ? await opts.resolveSlideAssets(html, 'lenient')
+      : await resolveAndMaterializeSlideAssets(html, {
+          visibleRecords: opts.visibleLibraryRecords ?? [],
+          activeWikiId: opts.activeWikiId,
+          mode: 'lenient',
+          materializeAsset: opts.materializeAsset ?? (async () => null),
+        });
+    if (resolved.warnings.length > 0) {
+      console.warn('[studio-ai] lenient slide asset resolution warnings:', resolved.warnings.join('; '));
+    }
+    html = resolved.html;
+  }
+  const sanitized = sanitizeSectionHtml(html).trim();
+  const secMatch = sanitized.match(/<section\b[\s\S]*<\/section>/i);
+  return secMatch ? secMatch[0] : sanitized;
+}
+
 export async function generateStudioSlide(params: {
   projectId: string;
+  project?: StudioProject;
   route?: SlideRoute;
   showcaseRoute?: ShowcaseRoute;
   outline: StudioOutline;
@@ -651,6 +925,16 @@ export async function generateStudioSlide(params: {
   slideSpec: StudioOutlineSlide;
   brief: DeckBrief;
   uploadedImages?: StudioUploadedImage[];
+  visibleLibraryRecords?: LibraryAssetRecord[];
+  activeWikiId?: string | null;
+  materializeAsset?: (assetId: string) => Promise<{
+    assetRelPath: string;
+    asset: LibraryAssetRecord;
+  } | null>;
+  resolveSlideAssets?: (
+    html: string,
+    mode: 'strict' | 'lenient',
+  ) => Promise<ResolveSlideAssetsResult>;
   allowChartMissingFallback?: boolean;
   extraInstruction?: string;
   wikiStanceBlock?: string;
@@ -725,6 +1009,9 @@ export async function generateStudioSlide(params: {
       brief: params.brief,
       extraInstruction: params.extraInstruction,
       wikiStanceBlock: params.wikiStanceBlock,
+      project: params.project,
+      visibleRecords: params.visibleLibraryRecords,
+      materializeAsset: params.materializeAsset,
       askJson: (staticPrefix, dynamicSuffix, schema) => {
         signal?.throwIfAborted();
         return invokeSlideJson<Record<string, unknown>>(
@@ -751,6 +1038,7 @@ export async function generateStudioSlide(params: {
     brief: params.brief,
     playbookId: playbook.id,
     uploadedImages: params.uploadedImages,
+    visibleLibraryRecords: params.visibleLibraryRecords,
     extraInstruction: params.extraInstruction,
   });
   let frame: ReturnType<typeof editableFrame> = null;
@@ -847,7 +1135,7 @@ export async function generateStudioSlide(params: {
     sectionHtml = cleaned;
   }
 
-  return { sectionHtml };
+  return { sectionHtml: await finalizeGeneratedSlideHtml(sectionHtml, params) };
 }
 
 const SLIDES_MICRO_BATCH_SCHEMA = obj(
@@ -892,6 +1180,8 @@ function buildMicroBatchPayload(params: {
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
   mediaVisionBlock?: string;
+  visibleLibraryRecords?: LibraryAssetRecord[];
+  activeWikiId?: string | null;
 }): { builtItems: BuiltMicroBatchItem[]; staticPrefix: string; dynamicSuffix: string } {
   const builtItems: BuiltMicroBatchItem[] = params.items.map((it) => ({
     slideIndex: it.slideIndex,
@@ -906,6 +1196,8 @@ function buildMicroBatchPayload(params: {
       wikiStanceBlock: params.wikiStanceBlock,
       wikiRecalledBlock: params.wikiRecalledBlock,
       mediaVisionBlock: params.mediaVisionBlock,
+      visibleLibraryRecords: params.visibleLibraryRecords,
+      activeWikiId: params.activeWikiId,
     }),
   }));
   const staticPrefix = builtItems[0].parts.staticPrefix;
@@ -988,12 +1280,34 @@ export interface SlidesMicroBatchChunkInput {
  * On any non-abort session disconnect/error, releases the session cleanly, falls back to cold
  * `generateStudioSlidesMicroBatch` for the failed chunk, and resumes remaining chunks safely.
  */
+async function finalizeMicroBatchSlidesResult(
+  parsed: Map<number, GeneratedSlideResult>,
+  opts: SlideAssetFinalizationOptions,
+): Promise<Map<number, GeneratedSlideResult>> {
+  const out = new Map<number, GeneratedSlideResult>();
+  for (const [slideIndex, item] of parsed.entries()) {
+    const finalizedHtml = await finalizeGeneratedSlideHtml(item.sectionHtml, opts);
+    out.set(slideIndex, { ...item, sectionHtml: finalizedHtml });
+  }
+  return out;
+}
+
 export async function runStudioSlidesMicroBatchSession(params: {
   projectId: string;
   outline: StudioOutline;
   chunks: SlidesMicroBatchChunkInput[];
   brief: DeckBrief;
   uploadedImages?: StudioUploadedImage[];
+  visibleLibraryRecords?: LibraryAssetRecord[];
+  activeWikiId?: string | null;
+  materializeAsset?: (assetId: string) => Promise<{
+    assetRelPath: string;
+    asset: LibraryAssetRecord;
+  } | null>;
+  resolveSlideAssets?: (
+    html: string,
+    mode: 'strict' | 'lenient',
+  ) => Promise<ResolveSlideAssetsResult>;
   wikiStanceBlock?: string;
   mediaVisionBlock?: string;
   cacheKey?: string;
@@ -1020,6 +1334,10 @@ export async function runStudioSlidesMicroBatchSession(params: {
         items: chunk.items,
         brief: params.brief,
         uploadedImages: params.uploadedImages,
+        visibleLibraryRecords: params.visibleLibraryRecords,
+        activeWikiId: params.activeWikiId,
+        materializeAsset: params.materializeAsset,
+        resolveSlideAssets: params.resolveSlideAssets,
         ...(extraInstruction ? { extraInstruction } : {}),
         wikiStanceBlock: params.wikiStanceBlock,
         wikiRecalledBlock: chunk.wikiRecalledBlock,
@@ -1088,6 +1406,8 @@ export async function runStudioSlidesMicroBatchSession(params: {
               wikiStanceBlock: params.wikiStanceBlock,
               wikiRecalledBlock: chunk.wikiRecalledBlock,
               mediaVisionBlock: params.mediaVisionBlock,
+              visibleLibraryRecords: params.visibleLibraryRecords,
+              activeWikiId: params.activeWikiId,
             });
             const prompt =
               sessionTurnCount === 0
@@ -1110,7 +1430,10 @@ export async function runStudioSlidesMicroBatchSession(params: {
             }
             sessionTurnCount += 1;
             cursor += 1;
-            const parsed = parseMicroBatchSlidesResult(params.outline, builtItems, res);
+            const parsed = await finalizeMicroBatchSlidesResult(
+              parseMicroBatchSlidesResult(params.outline, builtItems, res),
+              params,
+            );
             try {
               await params.onChunkComplete?.(idx, parsed);
             } catch (err) {
@@ -1173,6 +1496,16 @@ export async function generateStudioSlidesMicroBatch(params: {
   items: { slideIndex: number; slideSpec: StudioOutlineSlide; chartFallbackNote?: string }[];
   brief: DeckBrief;
   uploadedImages?: StudioUploadedImage[];
+  visibleLibraryRecords?: LibraryAssetRecord[];
+  activeWikiId?: string | null;
+  materializeAsset?: (assetId: string) => Promise<{
+    assetRelPath: string;
+    asset: LibraryAssetRecord;
+  } | null>;
+  resolveSlideAssets?: (
+    html: string,
+    mode: 'strict' | 'lenient',
+  ) => Promise<ResolveSlideAssetsResult>;
   extraInstruction?: string;
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
@@ -1192,6 +1525,10 @@ export async function generateStudioSlidesMicroBatch(params: {
       slideSpec: only.slideSpec,
       brief: params.brief,
       uploadedImages: params.uploadedImages,
+      visibleLibraryRecords: params.visibleLibraryRecords,
+      activeWikiId: params.activeWikiId,
+      materializeAsset: params.materializeAsset,
+      resolveSlideAssets: params.resolveSlideAssets,
       extraInstruction: params.extraInstruction,
       wikiStanceBlock: params.wikiStanceBlock,
       wikiRecalledBlock: params.wikiRecalledBlock,
@@ -1213,6 +1550,8 @@ export async function generateStudioSlidesMicroBatch(params: {
     wikiStanceBlock: params.wikiStanceBlock,
     wikiRecalledBlock: params.wikiRecalledBlock,
     mediaVisionBlock: params.mediaVisionBlock,
+    visibleLibraryRecords: params.visibleLibraryRecords,
+    activeWikiId: params.activeWikiId,
   });
 
   const playbook = getDeckPlaybook(params.outline.playbookId);
@@ -1230,7 +1569,7 @@ export async function generateStudioSlidesMicroBatch(params: {
     },
   );
 
-  return parseMicroBatchSlidesResult(params.outline, builtItems, res);
+  return finalizeMicroBatchSlidesResult(parseMicroBatchSlidesResult(params.outline, builtItems, res), params);
 }
 
 // ── Auto DOM Self-Healing Pass ─────────────────────────────────────────────────
@@ -1761,10 +2100,10 @@ export async function rewriteStudioSlideCards(params: {
   onUsage?: (usage: StudioTokenUsage) => void;
   signal?: AbortSignal;
 }): Promise<SlideCards> {
-  const model = activeCardModel();
+  const scriptAgent = resolveStudioAgentForChannel('script');
+  const model = scriptAgent.builtinModel || activeCardModel();
   const { staticPrefix, dynamicSuffix, safeSec, targetChars, fallbackTitle } = buildSlideCardsRewritePromptParts(params);
 
-  const agentCfg = studioAgentSettings();
   const coachTag =
     params.outline.playbookId || params.outline.deliveryMode
       ? `:${params.outline.playbookId || 'solution-pitch'}:${params.outline.deliveryMode || 'auto'}`
@@ -1773,11 +2112,12 @@ export async function rewriteStudioSlideCards(params: {
     guidance: SlideCards['guidance'];
     script: string;
   }>(model, SLIDE_CARDS_REWRITE_SYSTEM_PROMPT, { staticPrefix, dynamicSuffix }, SLIDE_CARDS_REWRITE_SCHEMA, {
+    channel: 'script',
     signal: params.signal,
     cacheKey: params.cacheKey ?? `aside-cards:${params.outline.projectName}${coachTag}`,
     minChars: BATCH_GEMINI_EXPLICIT_CACHE_MIN_CHARS,
     temperature: 0.65,
-    effortOverride: resolveScriptAgyEffort(agentCfg.agyEffort),
+    effortOverride: resolveScriptAgyEffort(scriptAgent.agyEffort),
     onUsage: params.onUsage,
   });
 
@@ -2331,8 +2671,8 @@ export async function planStudioDeckScriptDirector(params: {
   signal?: AbortSignal;
 }): Promise<DeckScriptDirectorPlan | null> {
   if (params.targetIndices.length === 0) return null;
-  const model = activeCardModel();
-  const agentCfg = studioAgentSettings();
+  const scriptAgent = resolveStudioAgentForChannel('script');
+  const model = scriptAgent.builtinModel || activeCardModel();
   const { staticPrefix } = buildDeckScriptsPromptParts({
     outline: params.outline,
     slides: params.slides,
@@ -2361,12 +2701,13 @@ export async function planStudioDeckScriptDirector(params: {
     { staticPrefix, dynamicSuffix },
     DECK_SCRIPT_DIRECTOR_SCHEMA,
     {
+      channel: 'script',
       signal: params.signal,
       cacheKey: params.cacheKey ? `${params.cacheKey}:director` : `aside-deck-director:${params.outline.projectName}`,
       minChars: BATCH_GEMINI_EXPLICIT_CACHE_MIN_CHARS,
       temperature: 0.45,
       timeoutMs: 120_000,
-      effortOverride: resolveScriptAgyEffort(agentCfg.agyEffort),
+      effortOverride: resolveScriptAgyEffort(scriptAgent.agyEffort),
       onUsage: params.onUsage,
     },
   );
@@ -2629,8 +2970,8 @@ export async function polishStudioDeckScripts(params: {
   signal?: AbortSignal;
 }): Promise<DeckScriptPolishEdit[]> {
   if (params.generatedIndices.length < 2) return [];
-  const model = activeCardModel();
-  const agentCfg = studioAgentSettings();
+  const scriptAgent = resolveStudioAgentForChannel('script');
+  const model = scriptAgent.builtinModel || activeCardModel();
   const { tone, speakerNotes, scriptStyle } = currentSettings();
   const visibleIndices = params.slides
     .map((s, idx) => (s.skip ? -1 : idx))
@@ -2698,10 +3039,11 @@ export async function polishStudioDeckScripts(params: {
     prompt,
     DECK_SCRIPT_POLISH_SCHEMA,
     {
+      channel: 'script',
       signal: params.signal,
       temperature: 0.35,
       timeoutMs: 60_000,
-      effortOverride: resolveScriptAgyEffort(agentCfg.agyEffort),
+      effortOverride: resolveScriptAgyEffort(scriptAgent.agyEffort),
       onUsage: params.onUsage,
     },
   );
@@ -2783,7 +3125,8 @@ export async function generateStudioDeckScripts(params: {
     return { narrativeArc: params.narrativeArc?.trim() || '', cardsByIndex, remainingIndices: [] };
   }
 
-  const model = activeCardModel();
+  const scriptAgent = resolveStudioAgentForChannel('script');
+  const model = scriptAgent.builtinModel || activeCardModel();
   const speechRate = paceSettings().speechRate;
   const budgetMs = typeof params.batchBudgetMs === 'number' && params.batchBudgetMs > 0 ? params.batchBudgetMs : 0;
   // Output in 3–6 slide batches for speed, incremental persistence, and resilience against long-stream EOFs,
@@ -2824,8 +3167,7 @@ export async function generateStudioDeckScripts(params: {
   const deferredSingleFallbacks: number[] = [];
   const singleFallback = params.singleSlideFallback ?? rewriteStudioSlideCards;
 
-  const agentCfg = studioAgentSettings();
-  const scriptAgyEffort = resolveScriptAgyEffort(agentCfg.agyEffort);
+  const scriptAgyEffort = resolveScriptAgyEffort(scriptAgent.agyEffort);
   const isRealRuntime = !params.jsonGenerator && !params.jsonSessionRunner;
   // Separate Stage 1 Director spawns an extra cold CLI process & resends the whole deck;
   // by default we run inline `slidePlan` inside Turn 1 of the writer session (zero cold overhead).
@@ -2838,12 +3180,19 @@ export async function generateStudioDeckScripts(params: {
     params.editorialPolisher !== undefined || (isRealRuntime && params.enablePolish !== false);
 
   const usePersistentSession = Boolean(
-    params.jsonSessionRunner || (!params.jsonGenerator && agentCfg.engine === 'antigravity-cli'),
+    params.jsonSessionRunner || (!params.jsonGenerator && scriptAgent.engine === 'antigravity-cli'),
   );
   const sessionRunner: DeckScriptsJsonSessionRunner = params.jsonSessionRunner ?? withAgyJsonSession;
   const invokeJson =
     params.jsonGenerator ??
-    ((a) => generateStudioJson<{ narrativeArc?: string; slidePlan?: string[]; slides?: DeckScriptEntry[] }>(a.model, a.systemPrompt, a.userContent, a.schema, a.opts));
+    ((a) =>
+      generateStudioJson<{ narrativeArc?: string; slidePlan?: string[]; slides?: DeckScriptEntry[] }>(
+        a.model,
+        a.systemPrompt,
+        a.userContent,
+        a.schema,
+        { ...a.opts, channel: 'script' },
+      ));
 
   // Optional separate Stage 1 Director Pass (only when explicitly enabled)
   let directorPlan: DeckScriptDirectorPlan | undefined;
@@ -3164,8 +3513,8 @@ export async function generateStudioDeckScripts(params: {
       await sessionRunner(
         DECK_SCRIPTS_SCHEMA,
         {
-          model: agentCfg.agyModel || undefined,
-          effort: scriptAgyEffort,
+          model: scriptAgent.agyModel,
+          effort: (scriptAgyEffort ?? '') as AgyEffortLevel,
           signal: params.signal,
           timeoutMs: WHOLE_DECK_SCRIPT_TIMEOUT_MS,
         },

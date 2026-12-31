@@ -86,6 +86,7 @@ import type {
   WikiSummary,
 } from '../../electron/types';
 import { ApiKeyBanner, describeMissingEngine } from './shared/ApiKeyNotice';
+import { isChannelModelReady } from './studio/channelModel';
 import { api } from '../api';
 import { copyTextToClipboard } from '../shared/clipboard';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
@@ -429,7 +430,7 @@ export interface DeckWorkbenchPageProps {
   onDeleteDeck(deck: { id: string; name: string }): void;
   onRedesignPptx?(sourcePath: string): void;
   onOpenSettings(): void;
-  onOpenEngineSettings(): void;
+  onOpenEngineSettings(preferredTab?: 'agent' | 'ai'): void;
   onOpenStyleSettings(): void;
   onOpenTtsSettings?(): void;
   onOpenInStudio?(studioId: string): void;
@@ -975,19 +976,39 @@ export const DeckWorkbenchPage = memo(
     );
 
     // ── Guard Helpers ──
-    const guardBuiltinKey = useCallback(() => {
-      if (hasKey) return true;
-      message.warning('先在「模型服务」里配置 API Key');
-      onOpenSettings();
-      return false;
-    }, [hasKey, message, onOpenSettings]);
+    const scriptHasKey = useMemo(
+      () =>
+        isChannelModelReady('script', {
+          studioAgent,
+          llmSettings,
+          llmModel,
+          llmProfiles,
+          activeLlmProfileId,
+          fallbackHasKey: studioHasKey,
+        }),
+      [studioAgent, llmSettings, llmModel, llmProfiles, activeLlmProfileId, studioHasKey],
+    );
 
-    const guardChatKey = useCallback(() => {
-      if (studioHasKey) return true;
-      message.warning(describeMissingEngine(studioAgent).toastText);
-      onOpenEngineSettings();
+    const openScriptChannelSettings = useCallback(() => {
+      const missing = describeMissingEngine(studioAgent, {
+        channel: 'script',
+        llmProfiles,
+        activeLlmProfileId,
+      });
+      onOpenEngineSettings(missing.isCli ? 'agent' : 'ai');
+    }, [studioAgent, llmProfiles, activeLlmProfileId, onOpenEngineSettings]);
+
+    const guardScriptKey = useCallback(() => {
+      if (scriptHasKey) return true;
+      const missing = describeMissingEngine(studioAgent, {
+        channel: 'script',
+        llmProfiles,
+        activeLlmProfileId,
+      });
+      message.warning(missing.toastText);
+      onOpenEngineSettings(missing.isCli ? 'agent' : 'ai');
       return false;
-    }, [studioHasKey, message, studioAgent, onOpenEngineSettings]);
+    }, [scriptHasKey, message, studioAgent, llmProfiles, activeLlmProfileId, onOpenEngineSettings]);
 
     // ── Storyboard Callbacks ──
     const handleSelectSlideByZeroBased = useCallback(
@@ -1057,7 +1078,7 @@ export const DeckWorkbenchPage = memo(
 
     const handleRewriteSlideCards = useCallback(
       async (zeroIdx: number, action: StudioScriptRewriteAction, instruction?: string): Promise<boolean> => {
-        if (!guardBuiltinKey()) return false;
+        if (!guardScriptKey()) return false;
         setRightTab('chat');
         try {
           await flushDirtyScripts();
@@ -1067,7 +1088,7 @@ export const DeckWorkbenchPage = memo(
           return false;
         }
       },
-      [guardBuiltinKey, flushDirtyScripts, message],
+      [guardScriptKey, flushDirtyScripts, message],
     );
 
     const handleRetrySlide = useCallback(
@@ -1103,7 +1124,7 @@ export const DeckWorkbenchPage = memo(
 
     const handleRebalanceScripts = useCallback(
       async (nextTalkSec: number, rewriteStale: boolean) => {
-        if (rewriteStale && !guardBuiltinKey()) return;
+        if (rewriteStale && !guardScriptKey()) return;
         try {
           await flushDirtyScripts();
           await api.setTiming(nextTalkSec, deck.timing?.qaSec ?? 0);
@@ -1114,12 +1135,12 @@ export const DeckWorkbenchPage = memo(
           message.error(cleanRpcError(err));
         }
       },
-      [deck.timing?.qaSec, guardBuiltinKey, flushDirtyScripts, message],
+      [deck.timing?.qaSec, guardScriptKey, flushDirtyScripts, message],
     );
 
     const handleGenerateDeckScripts = useCallback(
       async (opts?: StudioGenerateScriptsOptions): Promise<StudioGenerateScriptsResult> => {
-        if (!guardBuiltinKey()) return { generated: 0, skippedEdited: 0 };
+        if (!guardScriptKey()) return { generated: 0, skippedEdited: 0 };
         setRightTab('chat');
         try {
           await flushDirtyScripts();
@@ -1129,7 +1150,7 @@ export const DeckWorkbenchPage = memo(
           return { generated: 0, skippedEdited: 0 };
         }
       },
-      [guardBuiltinKey, flushDirtyScripts, message],
+      [guardScriptKey, flushDirtyScripts, message],
     );
 
     const handleChangeSpeakingStyle = useCallback(
@@ -1210,7 +1231,7 @@ export const DeckWorkbenchPage = memo(
         const attachments = extra?.attachments ?? [];
         const hasAttachments = attachments.length > 0;
         if ((!text && !hasAttachments) || effectiveRunning || sendingChatRef.current) return false;
-        if (!guardChatKey()) return false;
+        if (!guardScriptKey()) return false;
 
         sendingChatRef.current = true;
         const usingComposer = Boolean(extra?.fromComposer);
@@ -1265,7 +1286,7 @@ export const DeckWorkbenchPage = memo(
           sendingChatRef.current = false;
         }
       },
-      [effectiveRunning, guardChatKey, flushDirtyScripts, setWorkbenchCollapsed, scrollChatToBottom, message],
+      [effectiveRunning, guardScriptKey, flushDirtyScripts, setWorkbenchCollapsed, scrollChatToBottom, message],
     );
 
     const handleComposerSend = useCallback(
@@ -1475,18 +1496,24 @@ export const DeckWorkbenchPage = memo(
       addAttachments: (items) => composerHandleRef.current?.addAttachments(items),
     });
 
-    // ── Notices Banner (External Drift / Unsaved PPT / Missing API Key) ──
+    // ── Notices Banner (External Drift / Unsaved PPT / Missing Script Channel Engine) ──
     const noticesNode = useMemo<ReactNode>(() => {
       const items: ReactNode[] = [];
-      if (!hasKey) {
+      if (!scriptHasKey) {
+        const missing = describeMissingEngine(studioAgent, {
+          channel: 'script',
+          llmProfiles,
+          activeLlmProfileId,
+        });
         items.push(
           <ApiKeyBanner
             key="key"
             layout="inline"
-            title="尚未配置模型 API Key"
-            description="填写后即可一键生成或同步重算讲稿"
-            actionLabel="去配置"
-            onAction={onOpenSettings}
+            iconKind={missing.isCli ? 'cli' : 'key'}
+            title={missing.title}
+            description={missing.description}
+            actionLabel={missing.actionLabel}
+            onAction={() => onOpenEngineSettings(missing.isCli ? 'agent' : 'ai')}
           />,
         );
       }
@@ -1519,7 +1546,18 @@ export const DeckWorkbenchPage = memo(
       }
       if (items.length === 0) return null;
       return <div className="desk__notices">{items}</div>;
-    }, [hasKey, onOpenSettings, drift, effectiveRunning, flushDirtyScripts, open, deck.slides.length]);
+    }, [
+      scriptHasKey,
+      studioAgent,
+      llmProfiles,
+      activeLlmProfileId,
+      onOpenEngineSettings,
+      drift,
+      effectiveRunning,
+      flushDirtyScripts,
+      open,
+      deck.slides.length,
+    ]);
 
     // ── Topbar Overflow Menu ──
     const activeWikis = useMemo(() => wikis.filter((w) => !w.archived), [wikis]);
@@ -1610,7 +1648,7 @@ export const DeckWorkbenchPage = memo(
           setBriefOpen(true);
           break;
         case 'trims':
-          if (guardBuiltinKey()) {
+          if (guardScriptKey()) {
             void flushDirtyScripts().finally(() => {
               void api.generateTrims().catch((err) => message.error(cleanRpcError(err)));
             });
@@ -2200,8 +2238,12 @@ export const DeckWorkbenchPage = memo(
               label={rightTab === 'chat' ? '讲稿助手' : '讲稿历史'}
               resetKey={`${deck.id}:${rightTab}:${activeSessionId ?? ''}:${currentSlideId ?? ''}`}
             >
-              {!studioHasKey && (() => {
-                const missing = describeMissingEngine(studioAgent);
+              {!scriptHasKey && (() => {
+                const missing = describeMissingEngine(studioAgent, {
+                  channel: 'script',
+                  llmProfiles,
+                  activeLlmProfileId,
+                });
                 return (
                   <div className="studio-workbench__alert">
                     <ApiKeyBanner
@@ -2210,7 +2252,7 @@ export const DeckWorkbenchPage = memo(
                       title={missing.title}
                       description={missing.description}
                       actionLabel={missing.actionLabel}
-                      onAction={onOpenEngineSettings}
+                      onAction={() => onOpenEngineSettings(missing.isCli ? 'agent' : 'ai')}
                     />
                   </div>
                 );
@@ -2428,7 +2470,7 @@ export const DeckWorkbenchPage = memo(
                   llmProfiles={llmProfiles}
                   activeLlmProfileId={activeLlmProfileId}
                   studioAgent={studioAgent}
-                  onOpenSettings={onOpenEngineSettings}
+                  onOpenSettings={openScriptChannelSettings}
                   onDismissEditing={handleDismissEditing}
                   onDismissRefTarget={handleDismissRefTarget}
                   onClickRefTarget={handleSelectSlideByZeroBased}
@@ -2467,7 +2509,7 @@ export const DeckWorkbenchPage = memo(
           open={syncOpen && !effectiveRunning}
           onClose={() => setSyncOpen(false)}
           onStart={(pictures) => {
-            if (guardBuiltinKey()) {
+            if (guardScriptKey()) {
               void api.syncDeck(pictures).catch((err) => message.error(cleanRpcError(err)));
             }
           }}

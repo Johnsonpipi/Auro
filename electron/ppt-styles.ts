@@ -6,6 +6,7 @@ import { createHash, randomBytes } from 'crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { parse as parseHtml, parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
 import * as path from 'path';
+import { isBuiltinIconId } from './builtin-icons';
 import {
   isDangerousInlineCssStyle,
   sanitizeStyleSheetCss,
@@ -636,6 +637,47 @@ export function buildLayoutsMarkdown(
   return lines.join('\n');
 }
 
+const EXTERNAL_ASSET_ATTRS_RE = /\bdata-(?:asset-(?:id|sha)|studio-icon(?:-applied)?)\b/i;
+const ALWAYS_STRIP_ASSET_ATTR_NAMES = new Set(['data-asset-id', 'data-asset-sha']);
+const STUDIO_ICON_ATTR_NAMES = new Set(['data-studio-icon', 'data-studio-icon-applied']);
+
+/**
+ * Strips machine-local Asset Library reference attributes (`data-asset-id`, `data-asset-sha`, and
+ * private user `ast_*` values on `data-studio-icon` / `data-studio-icon-applied`) before publishing
+ * or exporting a custom style template, while preserving inline `<svg>` geometry, packaged `assets/*`
+ * image references, and public offline built-in icon IDs (`builtin:ri-*`).
+ */
+export function stripExternalAssetAttributes(html: string): string {
+  if (!html || !EXTERNAL_ASSET_ATTRS_RE.test(html)) return html;
+  const frag = parseFragment(html);
+  let mutated = false;
+  const walk = (container: DefaultTreeAdapterTypes.DocumentFragment | DefaultTreeAdapterTypes.Element): void => {
+    for (const child of container.childNodes ?? []) {
+      if (!isAstElement(child)) continue;
+      if (child.attrs && child.attrs.length > 0) {
+        const filtered = child.attrs.filter((a) => {
+          const lower = a.name.toLowerCase();
+          if (ALWAYS_STRIP_ASSET_ATTR_NAMES.has(lower)) return false;
+          if (STUDIO_ICON_ATTR_NAMES.has(lower)) {
+            return isBuiltinIconId((a.value || '').trim());
+          }
+          return true;
+        });
+        if (filtered.length !== child.attrs.length) {
+          child.attrs = filtered;
+          mutated = true;
+        }
+      }
+      walk(child);
+      if ('content' in child && child.content) {
+        walk(child.content);
+      }
+    }
+  };
+  walk(frag);
+  return mutated ? serializeAstSafely(frag) : html;
+}
+
 export function buildCustomLayoutsHtml(params: {
   styleId: string;
   name: string;
@@ -674,7 +716,7 @@ export function buildCustomLayoutsHtml(params: {
     const usage = cleanCommentField(item.meta.usage) || '通用内容版式';
     const capacity = cleanCommentField(item.meta.capacity) || '按版式容器容量控制文字不溢出';
     const images = cleanCommentField(item.meta.images) || '无';
-    let sec = sanitizeSectionHtml(item.sectionHtml).trim();
+    let sec = stripExternalAssetAttributes(sanitizeSectionHtml(item.sectionHtml)).trim();
     sec = normalizeTemplateImageSlotIds(sec, id, usedSlotIds);
     sec = setTagAttr(sec, 'section', 'data-layout', id);
     sec = setTagAttr(sec, 'section', 'data-label', `L${pad} ${name}`);
@@ -839,7 +881,11 @@ export function saveCustomStylePackage(input: SaveCustomStyleInput): StyleCatalo
     writeFileSync(path.join(stagingDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
     writeFileSync(path.join(stagingDir, 'style.md'), (input.styleMd || '').trim() + '\n', 'utf8');
     if (input.shellHtml && input.shellHtml.trim()) {
-      writeFileSync(path.join(stagingDir, 'shell.html'), sanitizeSectionHtml(input.shellHtml).trim() + '\n', 'utf8');
+      writeFileSync(
+        path.join(stagingDir, 'shell.html'),
+        stripExternalAssetAttributes(sanitizeSectionHtml(input.shellHtml)).trim() + '\n',
+        'utf8',
+      );
     }
     writeFileSync(path.join(stagingDir, 'layouts.html'), layoutsHtml, 'utf8');
     writeFileSync(path.join(stagingDir, 'layouts.md'), layoutsMd, 'utf8');
@@ -1322,6 +1368,9 @@ export interface ReconcileChromeOptions {
   brandName?: string;
   projectName?: string;
   logoAsset?: string; // e.g. "assets/brand-logo.png"
+  logoAssetDark?: string; // e.g. "assets/brand-logo-dark.png" (for dark-background slides)
+  monochromeLogoSvg?: string; // optional monochrome SVG markup inverted to #FFFFFF on dark slides when logoAssetDark is absent
+  themeOverrides?: Record<string, string>;
   slideTitles?: (string | undefined)[];
 }
 
@@ -1333,6 +1382,8 @@ export function reconcileDeckChrome(
   const brandName = (opts.brandName || '').trim();
   const projectName = (opts.projectName || '').trim();
   const logoAsset = (opts.logoAsset || '').trim();
+  const logoAssetDark = (opts.logoAssetDark || '').trim();
+  const monochromeLogoSvg = (opts.monochromeLogoSvg || '').trim();
 
   const isSkipped = (sec: string) => getOptionalTagAttr(sec, 'section', 'data-deck-skip') !== undefined;
   const layoutOf = (sec: string) => getTagAttr(sec, 'section', 'data-layout').trim();
@@ -1407,9 +1458,14 @@ export function reconcileDeckChrome(
       sec = sec.replace(/智能运营平台/g, escapeHtml(projectName));
     }
 
-    // 4. Swap or update brand logo mark if logoAsset is configured
-    if (logoAsset) {
-      sec = applyLogoAsset(sec, logoAsset);
+    // 4. Swap or update brand logo mark if logoAsset or logoAssetDark is configured
+    if (logoAsset || logoAssetDark) {
+      const darkSlide = isSectionDarkBackground(sec, styleId, opts.themeOverrides);
+      sec = applyLogoAsset(sec, logoAsset, {
+        isDarkSlide: darkSlide,
+        logoAssetDark: logoAssetDark || undefined,
+        monochromeLogoSvg: monochromeLogoSvg || undefined,
+      });
     }
 
     // 4b. Universal semantic role reconciliation (for custom templates & role-tagged sections)
@@ -1604,27 +1660,181 @@ function reconcilePageFraction(sec: string, padNum: string, padTotal: string): s
   return out;
 }
 
-function applyLogoAsset(sec: string, logoAsset: string): string {
-  const safeSrc = escapeAttr(logoAsset);
-  if (/data-studio-logo=/i.test(sec)) {
-    return sec.replace(/(<img\b[^>]*data-studio-logo=["']1["'][^>]*\bsrc=)(?:"[^"]*"|'[^']*')/gi, `$1"${safeSrc}"`);
+export interface ApplyLogoAssetOptions {
+  isDarkSlide?: boolean;
+  logoAssetDark?: string;
+  monochromeLogoSvg?: string;
+}
+
+function extractColorFromCssDecl(value: string, styleId: PptStyleId, themeOverrides?: Record<string, string>): string | null {
+  let resolved = (value || '').trim();
+  if (!resolved) return null;
+  if (/var\(/i.test(resolved)) {
+    const preset = getStylePreset(styleId);
+    resolved = resolved.replace(/var\(\s*(--[a-z0-9-]+)(?:\s*,\s*([^)]+))?\s*\)/gi, (_m, varName: string, fallback?: string) => {
+      const key = varName.trim().toLowerCase();
+      const overrideVal = themeOverrides?.[key];
+      if (overrideVal) return overrideVal;
+      if (key === '--bg' || key === '--page-bg') return preset.pageBg || '#FFFFFF';
+      if (key === '--accent') return preset.accentColor || '#1A56C2';
+      return (fallback || '').trim();
+    });
   }
+  const hexMatch = resolved.match(/#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{4}|[0-9a-f]{3})\b/i);
+  if (hexMatch) return hexMatch[0];
+  const rgbMatch = resolved.match(/rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*[,/]\s*[0-9.%]+)?\s*\)/i);
+  if (rgbMatch) return rgbMatch[0];
+  if (/\bblack\b/i.test(resolved)) return '#000000';
+  if (/\bwhite\b/i.test(resolved)) return '#FFFFFF';
+  return null;
+}
+
+export function isSectionDarkBackground(
+  sec: string,
+  styleId: PptStyleId,
+  themeOverrides?: Record<string, string>,
+): boolean {
+  const sectionStyle = getTagAttr(sec, 'section', 'style');
+  if (sectionStyle) {
+    const bgDecl =
+      sectionStyle.match(/(?:^|;)\s*background-color\s*:\s*([^;]+)/i)?.[1] ??
+      sectionStyle.match(/(?:^|;)\s*background\s*:\s*([^;]+)/i)?.[1];
+    if (bgDecl) {
+      const color = extractColorFromCssDecl(bgDecl, styleId, themeOverrides);
+      if (color) return isDarkHexColor(color);
+    }
+  }
+  const fallbackBg = themeOverrides?.['--bg'] || getStylePreset(styleId).pageBg || '#FFFFFF';
+  return isDarkHexColor(fallbackBg);
+}
+
+/**
+ * Recolors a sanitized monochrome SVG to a target solid hex color (default `#FFFFFF`)
+ * without using CSS filters (preserving native vector / alpha export quality).
+ */
+export function invertMonochromeSvgToWhite(rawSvg: string, targetHex = '#FFFFFF'): string {
+  const safeHex = /^#[0-9a-f]{6}$/i.test(targetHex.trim()) ? targetHex.trim().toUpperCase() : '#FFFFFF';
+  const cleaned = sanitizeSvgContent(rawSvg);
+  const frag = parseFragment(cleaned);
+  const svgEl = frag.childNodes.find(
+    (n): n is DefaultTreeAdapterTypes.Element => 'tagName' in n && getXmlLocalName(n.tagName.toLowerCase()) === 'svg',
+  );
+  if (!svgEl) return cleaned;
+
+  const isVisiblePaint = (val: string): boolean => {
+    const v = val.trim().toLowerCase();
+    return Boolean(v) && v !== 'none' && v !== 'transparent' && !v.startsWith('url(');
+  };
+
+  let paintedAny = false;
+  const walk = (el: DefaultTreeAdapterTypes.Element): void => {
+    const localTag = getXmlLocalName(el.tagName.toLowerCase());
+    if (localTag !== 'defs') {
+      for (const attr of el.attrs ?? []) {
+        const attrName = attr.name.toLowerCase();
+        if (attrName === 'fill' || attrName === 'stroke' || attrName === 'color') {
+          if (isVisiblePaint(attr.value)) {
+            attr.value = safeHex;
+            paintedAny = true;
+          }
+        } else if (attrName === 'style' && attr.value) {
+          attr.value = attr.value.replace(
+            /\b(fill|stroke|color)\s*:\s*([^;]+)/gi,
+            (m, prop: string, val: string) => {
+              if (!isVisiblePaint(val)) return m;
+              paintedAny = true;
+              return `${prop}:${safeHex}`;
+            },
+          );
+        }
+      }
+    }
+    for (const child of el.childNodes ?? []) {
+      if ('tagName' in child) walk(child);
+    }
+  };
+
+  walk(svgEl);
+  if (!paintedAny || !svgEl.attrs?.some((a) => a.name.toLowerCase() === 'fill')) {
+    setAstAttr(svgEl, 'fill', safeHex);
+  }
+  setAstAttr(svgEl, 'color', safeHex);
+  return serialize({ nodeName: '#document-fragment', childNodes: [svgEl] } as DefaultTreeAdapterTypes.DocumentFragment);
+}
+
+function decorateInlineLogoSvg(svgMarkup: string, size: string): string {
+  const frag = parseFragment(svgMarkup);
+  const svgEl = frag.childNodes.find(
+    (n): n is DefaultTreeAdapterTypes.Element => 'tagName' in n && getXmlLocalName(n.tagName.toLowerCase()) === 'svg',
+  );
+  if (!svgEl) return svgMarkup;
+  setAstAttr(svgEl, 'data-studio-logo', '1');
+  setAstAttr(svgEl, 'data-studio-role', 'brand-logo');
+  setAstAttr(svgEl, 'width', size);
+  setAstAttr(svgEl, 'height', size);
+  setAstAttr(svgEl, 'style', `width:${size}px;height:${size}px;object-fit:contain;flex-shrink:0;color:#FFFFFF;`);
+  return serialize({ nodeName: '#document-fragment', childNodes: [svgEl] } as DefaultTreeAdapterTypes.DocumentFragment);
+}
+
+function extractLogoSizePx(openTag: string, fallback = '32'): string {
+  const sizeMatch =
+    openTag.match(/\bwidth\s*:\s*(\d{2,3})px/i) || openTag.match(/\bwidth=["'](\d{2,3})(?:px)?["']/i);
+  return sizeMatch ? sizeMatch[1] : fallback;
+}
+
+export function applyLogoAsset(sec: string, logoAsset: string, opts?: ApplyLogoAssetOptions): string {
+  const lightSrc = (logoAsset || '').trim();
+  const darkSrc = (opts?.logoAssetDark || '').trim();
+  const monoSvg = (opts?.monochromeLogoSvg || '').trim();
+  const isDark = Boolean(opts?.isDarkSlide);
+
+  const useInlineDarkSvg = isDark && !darkSrc && Boolean(monoSvg);
+  const effectiveSrc = isDark ? (darkSrc || lightSrc) : (lightSrc || darkSrc);
+  const invertedSvg = useInlineDarkSvg ? invertMonochromeSvgToWhite(monoSvg, '#FFFFFF') : '';
+
+  if (!useInlineDarkSvg && !effectiveSrc) return sec;
+  const safeSrc = escapeAttr(effectiveSrc);
+  const buildReplacement = (size: string, includeRole = true): string => {
+    if (useInlineDarkSvg) {
+      return decorateInlineLogoSvg(invertedSvg, size);
+    }
+    const roleAttr = includeRole ? ' data-studio-role="brand-logo"' : '';
+    return `<img data-studio-logo="1"${roleAttr} src="${safeSrc}" alt="" style="width:${size}px;height:${size}px;object-fit:contain;flex-shrink:0;">`;
+  };
+
+  if (/data-studio-logo=/i.test(sec)) {
+    let updated = sec;
+    if (useInlineDarkSvg) {
+      updated = updated.replace(/<img\b[^>]*data-studio-logo=["']1["'][^>]*>/gi, (m) =>
+        buildReplacement(extractLogoSizePx(m), true),
+      );
+      updated = updated.replace(/<svg\b[^>]*data-studio-logo=["']1["'][^>]*>[\s\S]*?<\/svg>/gi, (m) =>
+        buildReplacement(extractLogoSizePx(m), true),
+      );
+      return updated;
+    }
+    updated = updated.replace(
+      /(<img\b[^>]*data-studio-logo=["']1["'][^>]*\bsrc=)(?:"[^"]*"|'[^']*')/gi,
+      `$1"${safeSrc}"`,
+    );
+    updated = updated.replace(/<svg\b[^>]*data-studio-logo=["']1["'][^>]*>[\s\S]*?<\/svg>/gi, (m) =>
+      buildReplacement(extractLogoSizePx(m), true),
+    );
+    return updated;
+  }
+
   // Support semantic brand-logo containers (div/span/svg, empty or with children) used by built-in & custom templates
   let next = sec;
   const logoRanges = findRoleElementRanges(next, 'brand-logo');
   for (let i = logoRanges.length - 1; i >= 0; i -= 1) {
     const r = logoRanges[i];
-    const sizeMatch =
-      r.openTag.match(/\bwidth\s*:\s*(\d{2,3})px/i) || r.openTag.match(/\bwidth=["'](\d{2,3})(?:px)?["']/i);
-    const size = sizeMatch ? sizeMatch[1] : '32';
-    const imgTag = `<img data-studio-logo="1" data-studio-role="brand-logo" src="${safeSrc}" alt="" style="width:${size}px;height:${size}px;object-fit:contain;flex-shrink:0;">`;
-    next = next.slice(0, r.openStart) + imgTag + next.slice(r.closeEnd);
+    const size = extractLogoSizePx(r.openTag);
+    next = next.slice(0, r.openStart) + buildReplacement(size, true) + next.slice(r.closeEnd);
   }
   // Replace solid brand square right before a brand text div (28px, 42px, 44px, 52px, 56px, 72px)
   next = next.replace(
     /<div\s+style="([^"]*?\bwidth\s*:\s*(\d{2})px\s*;\s*height\s*:\s*\2px\s*;\s*background\s*:\s*(?:#1A56C2|#1c3766|#fff|#1E3D8F)[^"]*?)"><\/div>(\s*<div\b[^>]*font-weight\s*:\s*[79]00)/gi,
-    (_m, _style: string, size: string, after: string) =>
-      `<img data-studio-logo="1" src="${safeSrc}" alt="" style="width:${size}px;height:${size}px;object-fit:contain;flex-shrink:0;">${after}`,
+    (_m, _style: string, size: string, after: string) => `${buildReplacement(size, false)}${after}`,
   );
   return next;
 }
@@ -2630,6 +2840,8 @@ export interface SlotHtmlPatch {
   fit?: 'contain' | 'cover' | null;
   durationSec?: number | null;
   userSource?: boolean | null;
+  transparent?: boolean | null;
+  assetId?: string | null;
 }
 
 export function updateSlotInSectionHtml(
@@ -2699,6 +2911,14 @@ export function updateSlotInSectionHtml(
     if (patch.userSource !== undefined) {
       if (patch.userSource) setAstAttr(el, 'data-source', 'user');
       else removeAstAttr(el, 'data-source');
+    }
+    if (patch.transparent !== undefined) {
+      if (patch.transparent) setAstAttr(el, 'transparent', '');
+      else removeAstAttr(el, 'transparent');
+    }
+    if (patch.assetId !== undefined) {
+      if (patch.assetId) setAstAttr(el, 'data-asset-id', patch.assetId);
+      else removeAstAttr(el, 'data-asset-id');
     }
   });
 }
@@ -3771,7 +3991,7 @@ export function isDangerousUrlValue(raw: string): boolean {
   // that browsers ignore inside URL schemes (e.g. tabs, newlines, NULs, spaces).
   const normalized = decodeEntities(raw).replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
   if (!normalized) return false;
-  if (/^(?:javascript|vbscript|file|studio):/i.test(normalized)) return true;
+  if (/^(?:javascript|vbscript|file|studio|asset):/i.test(normalized)) return true;
   if (normalized.startsWith('//') || normalized.startsWith('/') || normalized.startsWith('\\')) {
     return true;
   }
@@ -3854,10 +4074,12 @@ function sanitizeAstContainer(
   for (const child of container.childNodes) {
     if ('tagName' in child) {
       const tag = child.tagName.toLowerCase();
+      const localTag = getXmlLocalName(tag);
       // Strip dangerous active/embedded/SMIL elements, plus <style> inside foreign SVG/MathML namespaces (mXSS vector)
       if (
         DANGEROUS_ELEMENTS.has(tag) ||
-        (tag === 'style' && (stripAllStyleElements || child.namespaceURI !== XHTML_NS))
+        DANGEROUS_ELEMENTS.has(localTag) ||
+        ((tag === 'style' || localTag === 'style') && (stripAllStyleElements || child.namespaceURI !== XHTML_NS))
       ) {
         mutated = true;
         continue;
@@ -3890,16 +4112,23 @@ function sanitizeAstContainer(
         let attrsChanged = false;
         for (const attr of child.attrs) {
           const nameLower = attr.name.toLowerCase();
+          const localAttr = getXmlLocalName(nameLower);
           const fullNameLower = (attr.prefix ? `${attr.prefix}:${attr.name}` : attr.name).toLowerCase();
 
           // Strip all inline event handlers (on*) and iframe srcdoc
-          if (/^on[a-z]/i.test(nameLower) || nameLower === 'srcdoc') {
+          if (
+            /^on[a-z]/i.test(nameLower) ||
+            /^on[a-z]/i.test(localAttr) ||
+            nameLower === 'srcdoc' ||
+            localAttr === 'srcdoc' ||
+            fullNameLower.startsWith('ev:')
+          ) {
             mutated = true;
             attrsChanged = true;
             continue;
           }
 
-          if (URL_ATTRS.has(fullNameLower) || URL_ATTRS.has(nameLower)) {
+          if (URL_ATTRS.has(fullNameLower) || URL_ATTRS.has(nameLower) || URL_ATTRS.has(localAttr)) {
             if (isDangerousUrlValue(attr.value)) {
               mutated = true;
               attrsChanged = true;
@@ -4050,6 +4279,24 @@ export function sanitizeSectionHtml(html: string): string {
   return out;
 }
 
+export const MAX_SVG_CONTENT_BYTES = 2 * 1024 * 1024;
+export const MAX_SVG_NODES = 4000;
+export const MAX_SVG_DEPTH = 32;
+
+export interface SanitizeSvgOptions {
+  maxBytes?: number;
+  maxNodes?: number;
+  maxDepth?: number;
+  /** When true, throws on any `<!ENTITY` declaration instead of stripping DOCTYPE/ENTITY blocks. */
+  rejectEntity?: boolean;
+}
+
+export function getXmlLocalName(name: string): string {
+  const lower = String(name ?? '').toLowerCase();
+  const colonIdx = lower.lastIndexOf(':');
+  return colonIdx >= 0 ? lower.slice(colonIdx + 1) : lower;
+}
+
 const SVG_EXTRA_FORBIDDEN_ELEMENTS = new Set([
   'audio',
   'video',
@@ -4076,24 +4323,44 @@ function isSafeSvgUrlValue(raw: string): boolean {
 
 function sanitizeSvgContainer(
   container: DefaultTreeAdapterTypes.DocumentFragment | DefaultTreeAdapterTypes.Element,
+  limits: { nodeCount: number; maxNodes: number; maxDepth: number },
+  depth: number,
 ): boolean {
+  if (depth > limits.maxDepth) {
+    throw new Error(`SVG 嵌套深度超过安全上限（${limits.maxDepth} 层）`);
+  }
   let mutated = false;
   const kept: DefaultTreeAdapterTypes.ChildNode[] = [];
 
   for (const child of container.childNodes) {
     if ('tagName' in child) {
+      limits.nodeCount += 1;
+      if (limits.nodeCount > limits.maxNodes) {
+        throw new Error(`SVG 节点数量超过安全上限（${limits.maxNodes} 个）`);
+      }
       const tag = child.tagName.toLowerCase();
-      if (DANGEROUS_ELEMENTS.has(tag) || SVG_EXTRA_FORBIDDEN_ELEMENTS.has(tag)) {
+      const localTag = getXmlLocalName(tag);
+      // Strictly forbid dangerous elements (including `<use>` and namespace-prefixed `<svg:script>` / `<svg:use>`)
+      if (
+        DANGEROUS_ELEMENTS.has(tag) ||
+        DANGEROUS_ELEMENTS.has(localTag) ||
+        SVG_EXTRA_FORBIDDEN_ELEMENTS.has(tag) ||
+        SVG_EXTRA_FORBIDDEN_ELEMENTS.has(localTag)
+      ) {
         mutated = true;
         continue;
       }
 
-      if (tag === 'style') {
+      if (tag === 'style' || localTag === 'style') {
         const rawCss = child.childNodes
           .map((n) => ('value' in n && typeof n.value === 'string' ? n.value : ''))
           .join('');
         const safeCss = sanitizeSvgStyleText(rawCss);
-        if (safeCss !== rawCss || child.childNodes.some((n) => !('value' in n))) {
+        if (STYLE_CLOSE_IN_TEXT_RE.test(safeCss)) {
+          mutated = true;
+          continue;
+        }
+        if (safeCss !== rawCss || child.attrs.length > 0 || child.childNodes.some((n) => !('value' in n))) {
           mutated = true;
         }
         child.attrs = [];
@@ -4109,20 +4376,28 @@ function sanitizeSvgContainer(
         let attrsChanged = false;
         for (const attr of child.attrs) {
           const nameLower = attr.name.toLowerCase();
+          const localAttr = getXmlLocalName(nameLower);
           const fullNameLower = (attr.prefix ? `${attr.prefix}:${attr.name}` : attr.name).toLowerCase();
-          if (/^on[a-z]/i.test(nameLower) || nameLower === 'srcdoc') {
+          if (
+            /^on[a-z]/i.test(nameLower) ||
+            /^on[a-z]/i.test(localAttr) ||
+            nameLower === 'srcdoc' ||
+            localAttr === 'srcdoc' ||
+            fullNameLower.startsWith('ev:') ||
+            fullNameLower === 'xml:base'
+          ) {
             mutated = true;
             attrsChanged = true;
             continue;
           }
-          if (URL_ATTRS.has(fullNameLower) || URL_ATTRS.has(nameLower)) {
+          if (URL_ATTRS.has(fullNameLower) || URL_ATTRS.has(nameLower) || URL_ATTRS.has(localAttr)) {
             if (!isSafeSvgUrlValue(attr.value)) {
               mutated = true;
               attrsChanged = true;
               continue;
             }
           }
-          if (nameLower === 'style') {
+          if (nameLower === 'style' || localAttr === 'style') {
             if (isDangerousInlineCssStyle(attr.value, SVG_CSS_SANITIZE_OPTIONS)) {
               mutated = true;
               attrsChanged = true;
@@ -4141,7 +4416,7 @@ function sanitizeSvgContainer(
         }
       }
 
-      if (sanitizeSvgContainer(child)) {
+      if (sanitizeSvgContainer(child, limits, depth + 1)) {
         mutated = true;
       }
     }
@@ -4155,21 +4430,39 @@ function sanitizeSvgContainer(
 }
 
 // Sanitizes a standalone uploaded/imported `.svg` file so it can be safely stored as a local asset
-// and rendered via `<img>` without scripts, event handlers, foreignObject, SMIL, external URLs, or XXE.
-export function sanitizeSvgContent(rawSvg: string): string {
-  const cleaned = String(rawSvg ?? '')
+// and rendered via `<img>` without scripts, event handlers, foreignObject, SMIL, <use>, external URLs, or XXE.
+export function sanitizeSvgContent(rawSvg: string, opts?: SanitizeSvgOptions): string {
+  const rawStr = String(rawSvg ?? '');
+  const maxBytes = opts?.maxBytes ?? MAX_SVG_CONTENT_BYTES;
+  const maxNodes = opts?.maxNodes ?? MAX_SVG_NODES;
+  const maxDepth = opts?.maxDepth ?? MAX_SVG_DEPTH;
+
+  if (Buffer.byteLength(rawStr, 'utf8') > maxBytes) {
+    throw new Error(`SVG 文件体积超过 ${Math.round(maxBytes / 1048576)} MB 安全上限`);
+  }
+  if (opts?.rejectEntity && /<!\s*ENTITY\b/i.test(rawStr)) {
+    throw new Error('SVG 包含被禁止的 XML 实体声明（<!ENTITY>）');
+  }
+
+  const cleaned = rawStr
     .replace(/^\uFEFF/, '')
     .replace(/<\?[\s\S]*?\?>/g, '')
     .replace(/<!DOCTYPE[\s\S]*?(?:\[[\s\S]*?\]\s*)?>/gi, '')
+    .replace(/<!(?:ENTITY|ELEMENT|ATTLIST)\b[\s\S]*?>/gi, '')
     .trim();
 
   const extractAndSanitize = (input: string): DefaultTreeAdapterTypes.Element | null => {
     const frag = parseFragment(input);
-    sanitizeSvgContainer(frag);
+    sanitizeSvgContainer(frag, { nodeCount: 0, maxNodes, maxDepth }, 0);
     const svgEl = frag.childNodes.find(
-      (n): n is DefaultTreeAdapterTypes.Element => 'tagName' in n && n.tagName.toLowerCase() === 'svg',
+      (n): n is DefaultTreeAdapterTypes.Element =>
+        'tagName' in n && getXmlLocalName(n.tagName.toLowerCase()) === 'svg',
     );
     if (!svgEl) return null;
+    if (svgEl.tagName.toLowerCase() !== 'svg') {
+      svgEl.tagName = 'svg';
+      svgEl.nodeName = 'svg';
+    }
     const hasXmlns = svgEl.attrs.some((a) => !a.prefix && a.name.toLowerCase() === 'xmlns');
     if (!hasXmlns) {
       svgEl.attrs.unshift({ name: 'xmlns', value: 'http://www.w3.org/2000/svg' });

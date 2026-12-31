@@ -778,6 +778,8 @@ ${sections.join('\n\n')}
     brandName: project.outline?.brandName,
     projectName: project.outline?.projectName || project.title,
     logoAsset: project.outline?.logoAsset,
+    logoAssetDark: project.outline?.logoAssetDark,
+    themeOverrides: project.outline?.themeOverrides,
     slideTitles: project.slides.map((s) => s.title),
   });
 

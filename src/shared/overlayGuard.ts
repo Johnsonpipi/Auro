@@ -4,6 +4,7 @@ export const BLOCKING_MODAL_OVERLAY_SELECTOR = [
   '.global-search[open]',
   '.settings-modal-backdrop',
   '.tpl-modal-backdrop',
+  '.ast-modal-backdrop',
   '.wk-ed-sheet-backdrop',
   '.ant-modal-wrap:not([style*="display: none"])',
   '.ant-modal-root .ant-modal',
@@ -14,6 +15,7 @@ export const BLOCKING_POPUP_OVERLAY_SELECTOR = [
   '.ant-popover:not(.ant-popover-hidden)',
   '.ant-dropdown:not(.ant-dropdown-hidden)',
   '.ant-select-dropdown:not(.ant-select-dropdown-hidden)',
+  '.ast-select-menu',
   '[role="listbox"]',
 ].join(', ');
 

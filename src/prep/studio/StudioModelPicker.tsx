@@ -48,9 +48,11 @@ export interface StudioModelPickerProps {
   llmProfiles?: LlmProfileView[];
   activeLlmProfileId?: string;
   hasKey?: boolean;
-  /** Controlled override (used by Wiki Chat so switching models never clobbers global Studio/Live settings). */
+  /** Controlled override (used by Wiki Chat, Script Channel & Settings so switching never clobbers global PPT deck settings). */
   controlledValue?: ControlledModelValue;
-  onControlledChange?: (next: ControlledModelValue) => void;
+  onControlledChange?: (next: ControlledModelValue) => void | Promise<void>;
+  /** Optional channel scope label shown in the trigger tooltip (e.g. 'PPT 页面模型' / '讲稿模型'). */
+  scopeLabel?: string;
   /** Optional subset of engines to expose (defaults to all 4 engines). */
   allowedEngines?: StudioAgentEngine[];
   /** Slightly tighter trigger button padding for narrow sidebars. */
@@ -126,6 +128,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
   hasKey,
   controlledValue,
   onControlledChange,
+  scopeLabel,
   allowedEngines,
   compact = false,
   confirmCacheInvalidation = false,
@@ -553,13 +556,19 @@ export const StudioModelPicker = memo(function StudioModelPicker({
   }, [activeProfile, agyLive.models, codexLive.models, effectiveProfiles, inspectedItem, railTab]);
 
   const activeAgyEffort: AgyEffortLevel = isControlled
-    ? ((controlledValue?.thinkingEffort ?? '') as AgyEffortLevel)
+    ? activeEngine === 'antigravity-cli'
+      ? ((controlledValue?.thinkingEffort ?? '') as AgyEffortLevel)
+      : ''
     : (studioAgent?.agyEffort ?? '');
   const activeCodexEffort: CodexEffortLevel = isControlled
-    ? ((controlledValue?.thinkingEffort ?? '') as CodexEffortLevel)
+    ? activeEngine === 'codex-cli'
+      ? ((controlledValue?.thinkingEffort ?? '') as CodexEffortLevel)
+      : ''
     : (studioAgent?.codexEffort ?? '');
   const activeApiEffort: LlmThinkingEffort = isControlled
-    ? ((controlledValue?.thinkingEffort ?? '') as LlmThinkingEffort)
+    ? activeEngine === 'builtin'
+      ? ((controlledValue?.thinkingEffort ?? '') as LlmThinkingEffort)
+      : ''
     : (activeProfile?.thinkingEffort ?? llmSettings?.thinkingEffort ?? '');
   const activeAgyEffortMeta = useMemo(
     () => (activeEngine === 'antigravity-cli' ? resolveAgyEffortOptions(agyLive.models, activeModelId) : null),
@@ -645,30 +654,101 @@ export const StudioModelPicker = memo(function StudioModelPicker({
 
       // Controlled mode: notify parent directly without touching global Studio / Live Coach settings
       if (isControlled && onControlledChange) {
+        if (sameModel && nextEffort === undefined) {
+          setOpen(false);
+          return;
+        }
+
+        const targetProfile =
+          target.engine === 'builtin'
+            ? (effectiveProfiles.find((p) => p.id === target.profileId) ?? activeProfile)
+            : undefined;
+
         let resolvedEffort = nextEffort;
         if (resolvedEffort === undefined) {
           if (target.engine === 'antigravity-cli') {
             const nextMeta = resolveAgyEffortOptions(agyLive.models, target.id);
-            resolvedEffort = activeAgyEffort && !nextMeta.isValid(activeAgyEffort) ? '' : activeAgyEffort;
+            const candidate = sameEngine ? activeAgyEffort : '';
+            resolvedEffort = candidate && !nextMeta.isValid(candidate) ? '' : candidate;
           } else if (target.engine === 'codex-cli') {
             const nextMeta = resolveCodexEffortOptions(codexLive.models, target.id);
-            resolvedEffort = activeCodexEffort && !nextMeta.isValid(activeCodexEffort) ? '' : activeCodexEffort;
+            const candidate = sameEngine ? activeCodexEffort : '';
+            resolvedEffort = candidate && !nextMeta.isValid(candidate) ? '' : candidate;
           } else if (target.engine === 'builtin') {
             const targetEfforts = target.option?.efforts;
+            const rawCandidate = sameEngine ? activeApiEffort : (targetProfile?.thinkingEffort ?? '');
+            const candidate =
+              rawCandidate === 'low' || rawCandidate === 'medium' || rawCandidate === 'high'
+                ? rawCandidate
+                : '';
             resolvedEffort =
-              activeApiEffort && Array.isArray(targetEfforts) && !targetEfforts.includes(activeApiEffort)
+              candidate && Array.isArray(targetEfforts) && !targetEfforts.includes(candidate)
                 ? ''
-                : activeApiEffort;
+                : candidate;
           } else {
             resolvedEffort = '';
           }
         }
-        setOpen(false);
-        onControlledChange({
+
+        const nextSelection: ControlledModelValue = {
           engine: target.engine,
           profileId: target.engine === 'builtin' ? (target.profileId ?? activeProfile?.id) : undefined,
           model: target.id,
           thinkingEffort: resolvedEffort ?? '',
+        };
+
+        // Effort-only change on the already-active model: apply immediately with zero cache warning
+        if (sameModel && nextEffort !== undefined) {
+          const currentEffort =
+            target.engine === 'antigravity-cli'
+              ? activeAgyEffort
+              : target.engine === 'codex-cli'
+                ? activeCodexEffort
+                : target.engine === 'builtin'
+                  ? activeApiEffort
+                  : '';
+          setOpen(false);
+          if ((resolvedEffort ?? '') === currentEffort) return;
+          void Promise.resolve(onControlledChange(nextSelection)).catch((err) =>
+            message.error(err instanceof Error ? err.message : String(err)),
+          );
+          return;
+        }
+
+        setOpen(false);
+
+        if (!confirmCacheInvalidation) {
+          void Promise.resolve(onControlledChange(nextSelection)).catch((err) =>
+            message.error(err instanceof Error ? err.message : String(err)),
+          );
+          return;
+        }
+
+        const effSuffix =
+          resolvedEffort && resolvedEffort !== ''
+            ? ` · ${
+                target.engine === 'antigravity-cli'
+                  ? agyEffortShortLabel(resolvedEffort as AgyEffortLevel)
+                  : target.engine === 'codex-cli'
+                    ? codexEffortShortLabel(resolvedEffort as CodexEffortLevel)
+                    : llmEffortShortLabel(resolvedEffort as LlmThinkingEffort)
+              }`
+            : '';
+        const displayTarget = `${target.label}${effSuffix}`;
+
+        modal.confirm({
+          centered: true,
+          title: '切换模型将使当前会话缓存失效',
+          content: `切换为「${displayTarget}」后，当前对话已建立的 Prompt 缓存（KV Cache）将失效，下一轮对话会重新发送完整上下文并增加冷启动耗时与 Token 消耗。是否继续切换？`,
+          okText: '确认切换',
+          cancelText: '取消',
+          onOk: async () => {
+            try {
+              await onControlledChange(nextSelection);
+            } catch (err) {
+              message.error(err instanceof Error ? err.message : String(err));
+            }
+          },
         });
         return;
       }
@@ -1201,6 +1281,28 @@ export const StudioModelPicker = memo(function StudioModelPicker({
           isUltrathink ? 'ultrathink-chroma' : ''
         }`;
 
+  const triggerTooltip = useMemo(() => {
+    if (open) return undefined;
+    if (scopeLabel === '讲稿模型') {
+      return confirmCacheInvalidation
+        ? `讲稿模型：${triggerLabel}（与 PPT 页面模型分开记忆；切换模型将使当前会话缓存失效）`
+        : `讲稿模型：${triggerLabel}（与 PPT 页面模型分开记忆）`;
+    }
+    if (scopeLabel === 'PPT 页面模型') {
+      return confirmCacheInvalidation
+        ? `PPT 页面模型：${triggerLabel}（与讲稿模型分开记忆；切换模型将使当前会话缓存失效）`
+        : `PPT 页面模型：${triggerLabel}（与讲稿模型分开记忆）`;
+    }
+    if (scopeLabel) {
+      return confirmCacheInvalidation
+        ? `${scopeLabel}：${triggerLabel}（切换模型将使当前会话缓存失效）`
+        : `${scopeLabel}：${triggerLabel}`;
+    }
+    return confirmCacheInvalidation
+      ? '切换模型与思考强度（切换模型将使当前会话缓存失效）'
+      : '切换模型与思考强度';
+  }, [confirmCacheInvalidation, open, scopeLabel, triggerLabel]);
+
   return (
     <Popover
       open={open}
@@ -1211,15 +1313,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
       classNames={{ root: 'studio-mp-overlay' }}
       content={popoverContent}
     >
-      <Tooltip
-        title={
-          open
-            ? undefined
-            : confirmCacheInvalidation
-              ? '切换模型与思考强度（切换模型将使当前会话缓存失效）'
-              : '切换模型与思考强度'
-        }
-      >
+      <Tooltip title={triggerTooltip}>
         <button
           ref={triggerBtnRef}
           type="button"
@@ -1227,7 +1321,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
           disabled={disabled}
           aria-haspopup="dialog"
           aria-expanded={open}
-          aria-label="选择执行引擎与模型"
+          aria-label={scopeLabel ? `选择${scopeLabel}` : '选择执行引擎与模型'}
         >
           {variant === 'hub' ? (
             <span className="studio-hub-engine-btn__icon" aria-hidden="true">

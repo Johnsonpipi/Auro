@@ -15,9 +15,15 @@ import {
   RiSlideshowLine,
   RiSparkling2Line,
 } from '@remixicon/react';
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { resolveStudioRefTarget } from '../../../electron/studio-ref-target';
-import type { DeckDeliveryMode, StudioChatMessage, StudioTurnUndoMeta } from '../../../electron/types';
+import type {
+  DeckDeliveryMode,
+  StudioChatMessage,
+  StudioMessageAttachment,
+  StudioTurnUndoMeta,
+} from '../../../electron/types';
+import { ASSET_KIND_META, resolveSafeAssetUrl } from '../assets';
 import { formatMessageTimeDivider, shouldShowTimeDivider } from './agentTimeline';
 import { AgentTurnView } from './AgentTurnView';
 import './templates.css';
@@ -303,6 +309,115 @@ export function resolveDeckDeliveryPlan({
     pendingTotal: 0,
   };
 }
+
+export function resolveMessageAttachmentThumbUrls(
+  att: Pick<StudioMessageAttachment, 'kind' | 'assetRelPath' | 'assetId'>,
+  projectId?: string,
+): { primarySrc: string | null; fallbackSrc: string | null } {
+  const fallbackSrc = att.assetId
+    ? resolveSafeAssetUrl(`studio://assets/${att.assetId}/thumb`) || null
+    : null;
+
+  let projectSrc: string | null = null;
+  if (att.kind === 'image' && att.assetRelPath && projectId) {
+    const cleaned = att.assetRelPath.trim().replace(/^\/+/, '');
+    const segments: string[] = [];
+    let safe = cleaned.length > 0 && !/[\u0000-\u001f\u007f]/.test(cleaned);
+    if (safe) {
+      for (const seg of cleaned.split('/')) {
+        if (!seg || seg === '.') continue;
+        if (seg === '..' || seg.includes('\\')) {
+          safe = false;
+          break;
+        }
+        segments.push(encodeURIComponent(seg));
+      }
+    }
+    if (safe && segments.length > 0) {
+      projectSrc = `studio://project/${encodeURIComponent(projectId)}/deck/${segments.join('/')}`;
+    }
+  }
+
+  if (projectSrc) {
+    return {
+      primarySrc: projectSrc,
+      fallbackSrc: fallbackSrc && fallbackSrc !== projectSrc ? fallbackSrc : null,
+    };
+  }
+  return { primarySrc: fallbackSrc, fallbackSrc: null };
+}
+
+const ChatAttachmentChip = memo(function ChatAttachmentChip({
+  att,
+  projectId,
+}: {
+  att: StudioMessageAttachment;
+  projectId?: string;
+}) {
+  const isAsset = Boolean(att.assetId);
+  const assetKindLabel = att.assetKind ? ASSET_KIND_META[att.assetKind]?.shortLabel : undefined;
+  const { primarySrc, fallbackSrc } = useMemo(
+    () => resolveMessageAttachmentThumbUrls(att, projectId),
+    [att, projectId],
+  );
+  const [srcStage, setSrcStage] = useState<'primary' | 'fallback' | 'icon'>(() =>
+    primarySrc ? 'primary' : 'icon',
+  );
+
+  useEffect(() => {
+    setSrcStage(primarySrc ? 'primary' : 'icon');
+  }, [primarySrc, fallbackSrc]);
+
+  const activeImgSrc =
+    srcStage === 'primary'
+      ? primarySrc
+      : srcStage === 'fallback'
+        ? fallbackSrc
+        : null;
+
+  return (
+    <span
+      className={`studio-user-att-chip studio-user-att-chip--${att.kind}${
+        isAsset ? ' studio-user-att-chip--asset' : ''
+      }`}
+      data-chip-kind={isAsset ? 'asset' : undefined}
+      title={
+        isAsset
+          ? [att.name, assetKindLabel ? `资源库 · ${assetKindLabel}` : '资源库素材']
+              .filter(Boolean)
+              .join(' · ')
+          : att.name
+      }
+    >
+      {activeImgSrc ? (
+        <img
+          src={activeImgSrc}
+          alt={att.name}
+          className={`studio-user-att-chip__thumb${
+            isAsset ? ' studio-user-att-chip__thumb--asset' : ''
+          }`}
+          draggable={false}
+          onError={() => {
+            setSrcStage((cur) => (cur === 'primary' && fallbackSrc ? 'fallback' : 'icon'));
+          }}
+        />
+      ) : att.kind === 'image' ? (
+        <RiImage2Line size={13} className="studio-user-att-chip__icon" />
+      ) : att.kind === 'video' ? (
+        <RiFilmLine size={13} className="studio-user-att-chip__icon" />
+      ) : (
+        <RiFileTextLine size={13} className="studio-user-att-chip__icon" />
+      )}
+      <span className="studio-user-att-chip__name">
+        {isAsset && <span className="studio-user-att-chip__at">@</span>}
+        {att.name}
+      </span>
+      {isAsset && assetKindLabel && (
+        <span className="studio-user-att-chip__kind">{assetKindLabel}</span>
+      )}
+    </span>
+  );
+});
 
 export interface ChatMessageRowProps {
   projectId?: string;
@@ -890,35 +1005,9 @@ export const ChatMessageRow = memo(function ChatMessageRow({
               )}
               {m.attachments && m.attachments.length > 0 && (
                 <div className="studio-user-bubble__attachments">
-                  {m.attachments.map((att) => {
-                    const imgSrc =
-                      att.kind === 'image' && att.assetRelPath && projectId
-                        ? `studio://project/${encodeURIComponent(projectId)}/deck/${att.assetRelPath}`
-                        : null;
-                    return (
-                      <span
-                        key={att.id}
-                        className={`studio-user-att-chip studio-user-att-chip--${att.kind}`}
-                        title={att.name}
-                      >
-                        {imgSrc ? (
-                          <img
-                            src={imgSrc}
-                            alt={att.name}
-                            className="studio-user-att-chip__thumb"
-                            draggable={false}
-                          />
-                        ) : att.kind === 'image' ? (
-                          <RiImage2Line size={13} className="studio-user-att-chip__icon" />
-                        ) : att.kind === 'video' ? (
-                          <RiFilmLine size={13} className="studio-user-att-chip__icon" />
-                        ) : (
-                          <RiFileTextLine size={13} className="studio-user-att-chip__icon" />
-                        )}
-                        <span className="studio-user-att-chip__name">{att.name}</span>
-                      </span>
-                    );
-                  })}
+                  {m.attachments.map((att) => (
+                    <ChatAttachmentChip key={att.id} att={att} projectId={projectId} />
+                  ))}
                 </div>
               )}
               <div className="studio-user-bubble__text">{m.text}</div>

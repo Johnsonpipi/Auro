@@ -1,6 +1,10 @@
 import { RiArrowRightSLine, RiKey2Line, RiTerminalBoxLine } from '@remixicon/react';
 import type { ReactNode } from 'react';
-import type { StudioAgentSettingsView } from '../../../electron/types';
+import type {
+  LlmProfileView,
+  StudioAgentSettingsView,
+  StudioChatChannel,
+} from '../../../electron/types';
 import './api-key-notice.css';
 
 export interface MissingEngineDescriptor {
@@ -13,11 +17,20 @@ export interface MissingEngineDescriptor {
 
 /**
  * Single source of truth for missing model / CLI credentials messaging across Studio and Deck.
+ * Supports optional channel scoping so `script` channel reports readiness for its independent
+ * `scriptModel` without false alerts from the `deck` engine (and vice versa).
  */
 export function describeMissingEngine(
   studioAgent?: StudioAgentSettingsView,
+  opts?: {
+    channel?: StudioChatChannel;
+    llmProfiles?: LlmProfileView[];
+    activeLlmProfileId?: string;
+  },
 ): MissingEngineDescriptor {
-  const engine = studioAgent?.engine;
+  const isScript = opts?.channel === 'script';
+  const scriptModel = isScript ? (studioAgent?.scriptModel ?? null) : null;
+  const engine = scriptModel ? scriptModel.engine : studioAgent?.engine;
   if (engine === 'codex-cli') {
     return {
       isCli: true,
@@ -44,6 +57,18 @@ export function describeMissingEngine(
       actionLabel: '去配置',
       toastText: '未检测到本机 Antigravity CLI，请在「创作坊引擎」中检查路径或切回内置 Agent',
     };
+  }
+  if (scriptModel && scriptModel.engine === 'builtin' && scriptModel.profileId && opts?.llmProfiles?.length) {
+    const matched = opts.llmProfiles.find((p) => p.id === scriptModel.profileId);
+    if (matched) {
+      return {
+        isCli: false,
+        title: `尚未配置「${matched.name}」的 API Key`,
+        description: '在「模型服务」填写或切换其他讲稿模型',
+        actionLabel: '去配置',
+        toastText: `讲稿模型所选配置「${matched.name}」尚未配置 API Key，请先在「模型服务」中填写或切换模型`,
+      };
+    }
   }
   return {
     isCli: false,
@@ -73,7 +98,7 @@ export function ApiKeyChip({
     <button
       type="button"
       className={`ak-chip ${className}`.trim()}
-      onClick={onClick}
+      onClick={() => onClick()}
       title={title}
     >
       <span className="ak-beacon" aria-hidden="true" />
@@ -116,7 +141,7 @@ export function ApiKeyBanner({
         <strong className="ak-banner__title">{title}</strong>
         {description && <span className="ak-banner__desc">{description}</span>}
       </div>
-      <button type="button" className="ak-banner__btn" onClick={onAction}>
+      <button type="button" className="ak-banner__btn" onClick={() => onAction()}>
         <span>{actionLabel}</span>
         <RiArrowRightSLine size={13} className="ak-banner__chev" aria-hidden="true" />
       </button>

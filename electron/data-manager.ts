@@ -24,6 +24,8 @@ export interface StorageRoots {
   meetings: string;
   wikis: string;
   customStyles: string;
+  assets: string;
+  assetThumbs: string;
 }
 
 export interface StorageBusyGuards {
@@ -31,6 +33,7 @@ export interface StorageBusyGuards {
   decksBusy?: () => boolean;
   studioBusy?: () => boolean;
   wikisBusy?: () => boolean;
+  assetsBusy?: () => boolean;
 }
 
 export interface StorageReloadHooks {
@@ -39,6 +42,7 @@ export interface StorageReloadHooks {
   onStudioChanged?: () => Promise<void> | void;
   onWikisChanged?: () => Promise<void> | void;
   onCustomStylesChanged?: () => Promise<void> | void;
+  onAssetsChanged?: () => Promise<void> | void;
 }
 
 export interface DataManagerOptions {
@@ -58,6 +62,8 @@ export function resolveStorageRoots(override?: Partial<StorageRoots>): StorageRo
   } catch {
     base = override?.userData || process.cwd();
   }
+  const assets = override?.assets || process.env.ASSET_LIB_TEST_ROOT || path.join(base, 'assets');
+  const assetThumbs = override?.assetThumbs || path.join(assets, 'thumbs');
   return {
     userData: base,
     ttsCache: override?.ttsCache || path.join(base, 'tts-cache'),
@@ -67,7 +73,29 @@ export function resolveStorageRoots(override?: Partial<StorageRoots>): StorageRo
     meetings: override?.meetings || process.env.MEETING_TEST_ROOT || path.join(base, 'meetings'),
     wikis: override?.wikis || process.env.WIKI_TEST_ROOT || path.join(base, 'wikis'),
     customStyles: override?.customStyles || customStylesRoot() || path.join(base, 'ppt-styles'),
+    assets,
+    assetThumbs,
   };
+}
+
+async function countAssetLibraryItems(assetsRoot: string): Promise<number> {
+  if (!existsSync(assetsRoot)) return 0;
+  try {
+    const raw = await readFile(path.join(assetsRoot, 'manifest.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { items?: unknown };
+    if (Array.isArray(parsed?.items)) return parsed.items.length;
+  } catch {
+    // Fallback to counting blob files if manifest is missing/unreadable
+  }
+  const blobsDir = path.join(assetsRoot, 'blobs');
+  if (!existsSync(blobsDir)) return 0;
+  const buckets = await listChildDirs(blobsDir);
+  let count = 0;
+  for (const b of buckets) {
+    const files = await listRegularFiles(b);
+    count += files.filter((f) => !f.full.endsWith('.tmp')).length;
+  }
+  return count;
 }
 
 async function calcPathBytes(target: string): Promise<number> {
@@ -222,6 +250,9 @@ export async function getStorageOverview(options?: DataManagerOptions): Promise<
     ttsFiles,
     exportBytes,
     httpCacheBytes,
+    assetThumbsBytes,
+    assetsRawBytes,
+    assetItemCount,
     rehearsalFiles,
     meetingDirs,
     meetingAudios,
@@ -233,6 +264,9 @@ export async function getStorageOverview(options?: DataManagerOptions): Promise<
     listRegularFiles(roots.ttsCache),
     calcPathBytes(roots.exportDir),
     getHttpCacheSize(),
+    calcPathBytes(roots.assetThumbs),
+    calcPathBytes(roots.assets),
+    countAssetLibraryItems(roots.assets),
     scanRehearsalFiles(roots.decks),
     listChildDirs(roots.meetings),
     scanMeetingAudioFiles(roots.meetings),
@@ -250,14 +284,25 @@ export async function getStorageOverview(options?: DataManagerOptions): Promise<
     Promise.all(styleDirs.map(calcPathBytes)).then((arr) => arr.reduce((a, b) => a + b, 0)),
   ]);
 
+  const thumbsInsideAssets =
+    path.resolve(roots.assetThumbs).startsWith(path.resolve(roots.assets) + path.sep);
+  const assetLibraryBytes = thumbsInsideAssets
+    ? Math.max(0, assetsRawBytes - assetThumbsBytes)
+    : assetsRawBytes;
+
   const ttsBytes = ttsFiles.reduce((sum, f) => sum + f.size, 0);
-  const appCacheBytes = exportBytes + httpCacheBytes;
+  const appCacheBytes = exportBytes + httpCacheBytes + assetThumbsBytes;
   const rehearsalsBytes = rehearsalFiles.reduce((sum, f) => sum + f.size, 0);
   const meetingAudioBytes = meetingAudios.reduce((sum, f) => sum + f.size, 0);
 
   const meetingsBlocked = guards.meetingsBusy?.() ? '会议正在录制或处理中，请先停止后再清理' : undefined;
   const decksBlocked = guards.decksBusy?.() ? '提词卡正在生成中，请先停止后再清理' : undefined;
-  const appCacheBlocked = guards.decksBusy?.() ? '文稿导出或提词卡正在运行中，请先停止后再清理导出缓存' : undefined;
+  const assetsBlocked = guards.assetsBusy?.() ? '资源库正在导入或处理素材，请稍后再清理' : undefined;
+  const appCacheBlocked = guards.decksBusy?.()
+    ? '文稿导出或提词卡正在运行中，请先停止后再清理导出缓存'
+    : guards.assetsBusy?.()
+      ? '资源库正在导入素材，请稍后再清理缩略图缓存'
+      : undefined;
   const studioBlocked = guards.studioBusy?.() ? 'PPT 创作坊任务运行中，请先停止后再清理' : undefined;
   const wikisBlocked = guards.wikisBusy?.() ? '项目空间正在整理或对话中，请稍后再清理' : undefined;
 
@@ -276,7 +321,7 @@ export async function getStorageOverview(options?: DataManagerOptions): Promise<
       id: 'appCache',
       group: 'cache',
       label: '应用与导出缓存',
-      description: '浏览器页面渲染缓存与 PPT 导出暂存目录，随时可安全清空',
+      description: '浏览器页面渲染缓存、PPT 导出暂存目录与资源库缩略图缓存，随时可安全清空',
       bytes: appCacheBytes,
       itemCount: appCacheBytes > 0 ? 1 : 0,
       itemUnit: '项缓存',
@@ -359,10 +404,30 @@ export async function getStorageOverview(options?: DataManagerOptions): Promise<
       usesTrash: true,
       ...(studioBlocked ? { blockedReason: studioBlocked } : {}),
     },
+    {
+      id: 'assetLibrary',
+      group: 'data',
+      label: 'PPT 资源库素材',
+      description: '全局与各项目空间保存的品牌 Logo、图标、产品截图等可复用素材（移至废纸篓，不影响已有历史 PPT）',
+      bytes: assetLibraryBytes,
+      itemCount: assetItemCount,
+      itemUnit: '项素材',
+      usesTrash: true,
+      ...(assetsBlocked ? { blockedReason: assetsBlocked } : {}),
+    },
   ];
 
-  // Avoid double-counting nested sub-buckets: rehearsals live under decks/, meetingAudio lives under meetings/.
-  const totalBytes = ttsBytes + appCacheBytes + meetingsBytes + decksBytes + studioBytes + wikisBytes + stylesBytes;
+  // Avoid double-counting nested sub-buckets: rehearsals live under decks/, meetingAudio lives under meetings/,
+  // and assetThumbs live under assets/ (already accounted inside appCacheBytes and excluded from assetLibraryBytes).
+  const totalBytes =
+    ttsBytes +
+    appCacheBytes +
+    meetingsBytes +
+    decksBytes +
+    studioBytes +
+    wikisBytes +
+    stylesBytes +
+    assetLibraryBytes;
   const cacheBytes = ttsBytes + appCacheBytes + rehearsalsBytes;
   const dataBytes = Math.max(0, totalBytes - cacheBytes);
 
@@ -401,7 +466,7 @@ async function runSingleCleanup(
   category: StorageCleanupCategory,
   roots: StorageRoots,
   options?: DataManagerOptions,
-  internal?: { skipExportDirWhenBusy?: boolean },
+  internal?: { skipExportDirWhenBusy?: boolean; skipAssetThumbsWhenBusy?: boolean },
 ): Promise<{ freedBytes: number; removedCount: number; detail: string }> {
   const guards = options?.guards ?? {};
   const hooks = options?.hooks ?? {};
@@ -432,8 +497,12 @@ async function runSingleCleanup(
 
   if (category === 'appCache') {
     const decksBusy = Boolean(guards.decksBusy?.());
+    const assetsBusy = Boolean(guards.assetsBusy?.());
     if (decksBusy && !internal?.skipExportDirWhenBusy) {
       throw new Error('文稿导出或提词卡正在运行中，请先停止后再清理导出缓存');
+    }
+    if (assetsBusy && !internal?.skipAssetThumbsWhenBusy) {
+      throw new Error('资源库正在导入素材，请稍后再清理缩略图缓存');
     }
     const httpBytes = await getHttpCacheSize();
     await clearHttpCache();
@@ -445,11 +514,19 @@ async function runSingleCleanup(
         await rm(path.join(roots.exportDir, name), { recursive: true, force: true }).catch(() => {});
       }
     }
-    const freed = httpBytes + exportBytes;
+    let thumbBytes = 0;
+    if (!assetsBusy && existsSync(roots.assetThumbs)) {
+      thumbBytes = await calcPathBytes(roots.assetThumbs);
+      const entries = await readdir(roots.assetThumbs).catch(() => []);
+      for (const name of entries) {
+        await rm(path.join(roots.assetThumbs, name), { recursive: true, force: true }).catch(() => {});
+      }
+    }
+    const freed = httpBytes + exportBytes + thumbBytes;
     return {
       freedBytes: freed,
       removedCount: freed > 0 ? 1 : 0,
-      detail: freed > 0 ? `已清理应用与导出缓存，释放 ${formatBytesCompact(freed)}` : '应用与导出缓存已是空的',
+      detail: freed > 0 ? `已清理应用、导出与缩略图缓存，释放 ${formatBytesCompact(freed)}` : '应用与导出缓存已是空的',
     };
   }
 
@@ -628,6 +705,43 @@ async function runSingleCleanup(
     };
   }
 
+  if (category === 'assetLibrary') {
+    if (guards.assetsBusy?.()) {
+      throw new Error('资源库正在导入或处理素材，请稍后再清理');
+    }
+    const prevCount = await countAssetLibraryItems(roots.assets);
+    const resolvedThumbs = path.resolve(roots.assetThumbs);
+    let freed = 0;
+    let movedEntries = 0;
+    try {
+      if (existsSync(roots.assets)) {
+        const names = await readdir(roots.assets).catch(() => []);
+        for (const name of names) {
+          if (name.startsWith('.')) continue;
+          const full = path.join(roots.assets, name);
+          if (path.resolve(full) === resolvedThumbs) continue;
+          const sz = await calcPathBytes(full);
+          await trash(full);
+          freed += sz;
+          movedEntries += 1;
+        }
+      }
+    } finally {
+      if (movedEntries > 0) await hooks.onAssetsChanged?.();
+    }
+    const removedCount = prevCount;
+    return {
+      freedBytes: freed,
+      removedCount,
+      detail:
+        removedCount > 0
+          ? `已将 ${removedCount} 项 PPT 资源库素材移至废纸篓（不影响已有历史 PPT），释放 ${formatBytesCompact(freed)}`
+          : freed > 0
+            ? `已清理空的资源库索引文件，释放 ${formatBytesCompact(freed)}`
+            : '暂无资源库素材',
+    };
+  }
+
   throw new Error(`未知的数据清理分类：${String(category)}`);
 }
 
@@ -642,7 +756,10 @@ export async function clearStorageCategory(
 
   if (category === 'allCaches') {
     const r1 = await runSingleCleanup('ttsCache', roots, options);
-    const r2 = await runSingleCleanup('appCache', roots, options, { skipExportDirWhenBusy: true });
+    const r2 = await runSingleCleanup('appCache', roots, options, {
+      skipExportDirWhenBusy: true,
+      skipAssetThumbsWhenBusy: true,
+    });
     const r3 = await runSingleCleanup('rehearsals', roots, options);
     freedBytes = r1.freedBytes + r2.freedBytes + r3.freedBytes;
     removedCount = r1.removedCount + r2.removedCount + r3.removedCount;

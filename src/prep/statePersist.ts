@@ -37,6 +37,10 @@ export const PERSIST_KEYS = {
   wikiKnowledgeTab: 'wiki.knowledgeTab',
   templatesFilterTab: 'templates.filterTab',
   templatesViewMode: 'templates.viewMode',
+  assetsFilterKind: 'assets.filterKind',
+  assetsScopeFilter: 'assets.scopeFilter',
+  assetsViewMode: 'assets.viewMode',
+  assetsPreviewBg: 'assets.previewBg',
   liveLaunchProjectId: 'live.launchProjectId',
   liveAudioSpeedIdx: 'live.audioSpeedIdx',
   deskLastSlideByDeck: 'desk.lastSlideByDeck',
@@ -57,6 +61,7 @@ export const SESSION_KEYS = {
   wikiDrawerFiltersPrefix: 'wiki.drawerFilters',
   wikiPptComposerDraftPrefix: 'wiki.pptComposerDraft',
   templatesUi: 'templates.ui',
+  assetsUi: 'assets.ui',
   liveNav: 'live.nav',
   liveOverview: 'live.overview',
   liveDetailPrefix: 'live.detail',
@@ -698,6 +703,9 @@ export function clearWikiPersistence(wikiId: string): void {
   if (readLocal<string | null>(PERSIST_KEYS.liveLaunchProjectId, null, isNullableString) === wikiId) {
     writeLocal<string | null>(PERSIST_KEYS.liveLaunchProjectId, null);
   }
+  if (readLocal<string>(PERSIST_KEYS.assetsScopeFilter, 'all', isNonEmptyString) === `wiki:${wikiId}`) {
+    writeLocal<string>(PERSIST_KEYS.assetsScopeFilter, 'all');
+  }
 }
 
 export function clearDeckPersistence(deckId: string): void {
@@ -780,6 +788,10 @@ export function clearAllWikisPersistence(): void {
     }
   }
   deleteSession(SESSION_KEYS.wikiOverviewFilters);
+  const assetScope = readLocal<string>(PERSIST_KEYS.assetsScopeFilter, 'all', isNonEmptyString);
+  if (assetScope.startsWith('wiki:')) {
+    writeLocal<string>(PERSIST_KEYS.assetsScopeFilter, 'all');
+  }
 }
 
 export function clearAllMeetingsPersistence(): void {
@@ -808,6 +820,14 @@ export function clearAllCustomStylesPersistence(): void {
   }
 }
 
+export function clearAllAssetsPersistence(): void {
+  deleteSession(SESSION_KEYS.assetsUi);
+  const curScope = readLocal<string>(PERSIST_KEYS.assetsScopeFilter, 'all', isNonEmptyString);
+  if (curScope.startsWith('wiki:')) {
+    writeLocal<string>(PERSIST_KEYS.assetsScopeFilter, 'all');
+  }
+}
+
 export function clearPersistenceForStorageCategory(
   category: StorageCleanupCategory | 'allCaches',
 ): void {
@@ -826,6 +846,9 @@ export function clearPersistenceForStorageCategory(
       break;
     case 'customStyles':
       clearAllCustomStylesPersistence();
+      break;
+    case 'assetLibrary':
+      clearAllAssetsPersistence();
       break;
     default:
       break;

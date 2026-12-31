@@ -3,7 +3,10 @@
  * for Studio Showcase visual primitives.
  */
 
-import type { StudioProject, StudioRefTarget, StudioSlide } from '../types';
+import { parseAssetUri } from '../asset-materialize';
+import { findClosestAssetIds } from '../asset-search';
+import { isAssetVisibleForWiki } from '../asset-store';
+import type { LibraryAssetRecord, StudioProject, StudioRefTarget, StudioSlide } from '../types';
 import { compileShowcasePage, validateShowcaseSpec } from './compile';
 import { controlText, matchStepMarkers } from './annotations';
 import { isVideoAsset, usableTarget } from './focus';
@@ -68,27 +71,62 @@ export function extractShowcaseShellHtml(sectionHtml: string): string {
   );
 }
 
-function resolveProjectMediaMeta(
+export function resolveProjectMediaMeta(
   project: StudioProject | undefined,
   assetPath: string,
+  libraryRecords?: LibraryAssetRecord[],
 ): {
   asset: string;
   mediaType: 'image' | 'video';
+  assetId?: string;
   poster?: string;
   assetWidth?: number;
   assetHeight?: number;
 } {
-  const clean = assetPath.trim().replace(/^\/+/, '');
-  const img = project?.uploadedImages?.find((u) => u.assetRelPath === clean);
+  const clean = assetPath.trim();
+  const uriAssetId = parseAssetUri(clean);
+  if (uriAssetId) {
+    const materialized = project?.uploadedImages?.find((u) => u.sourceAssetId === uriAssetId);
+    if (materialized) {
+      return {
+        asset: materialized.assetRelPath,
+        mediaType: 'image',
+        assetId: uriAssetId,
+        assetWidth: materialized.width ?? materialized.visionSummary?.width,
+        assetHeight: materialized.height ?? materialized.visionSummary?.height,
+      };
+    }
+    const libRec = libraryRecords?.find(
+      (r) => r.id === uriAssetId && isAssetVisibleForWiki(r, project?.wikiId),
+    );
+    if (libRec) {
+      return {
+        asset: `asset://${libRec.id}`,
+        mediaType: 'image',
+        assetId: libRec.id,
+        assetWidth: libRec.width ?? libRec.visionSummary?.width,
+        assetHeight: libRec.height ?? libRec.visionSummary?.height,
+      };
+    }
+    return {
+      asset: `asset://${uriAssetId}`,
+      mediaType: 'image',
+      assetId: uriAssetId,
+    };
+  }
+
+  const normalizedRel = clean.replace(/^\/+/, '');
+  const img = project?.uploadedImages?.find((u) => u.assetRelPath === normalizedRel);
   if (img) {
     return {
       asset: img.assetRelPath,
       mediaType: 'image',
+      ...(img.sourceAssetId ? { assetId: img.sourceAssetId } : {}),
       assetWidth: img.width ?? img.visionSummary?.width,
       assetHeight: img.height ?? img.visionSummary?.height,
     };
   }
-  const vid = project?.uploadedVideos?.find((v) => v.assetRelPath === clean);
+  const vid = project?.uploadedVideos?.find((v) => v.assetRelPath === normalizedRel);
   if (vid) {
     return {
       asset: vid.assetRelPath,
@@ -98,10 +136,95 @@ function resolveProjectMediaMeta(
       ...(vid.height ? { assetHeight: vid.height } : {}),
     };
   }
-  const isVideo = /\.(mp4|webm|mov)(\?|$)/i.test(clean);
+  const isVideo = /\.(mp4|webm|mov)(\?|$)/i.test(normalizedRel);
   return {
-    asset: clean,
+    asset: normalizedRel,
     mediaType: isVideo ? 'video' : 'image',
+  };
+}
+
+/**
+ * Materializes any `asset://<assetId>` logical URIs inside a `ShowcaseSpec` into project-local
+ * `assets/lib-...` relative paths before `compileShowcasePage()` runs `sanitizeSectionHtml()`.
+ */
+export async function materializeShowcaseSpecAssets(
+  spec: ShowcaseSpec,
+  ctx: {
+    project?: StudioProject;
+    visibleRecords?: LibraryAssetRecord[];
+    materializeAsset: (assetId: string) => Promise<{
+      assetRelPath: string;
+      asset: LibraryAssetRecord;
+    } | null>;
+  },
+): Promise<{ spec: ShowcaseSpec; materializedAssetIds: string[] }> {
+  const cloned = structuredClone(spec);
+  const visibleRecords = ctx.visibleRecords
+    ? ctx.visibleRecords.filter((r) =>
+        ctx.project ? isAssetVisibleForWiki(r, ctx.project.wikiId) : true,
+      )
+    : undefined;
+  const visibleById = visibleRecords
+    ? new Map(visibleRecords.map((r) => [r.id, r] as const))
+    : undefined;
+
+  const cache = new Map<
+    string,
+    Promise<{ assetRelPath: string; asset: LibraryAssetRecord } | null>
+  >();
+  const materializedAssetIds: string[] = [];
+
+  const resolveUri = async (rawAsset: string) => {
+    if (!/^asset:\/\//i.test(rawAsset.trim())) return null;
+    const assetId = parseAssetUri(rawAsset);
+    if (!assetId) {
+      throw new ShowcaseError('SPEC', `无效的资源库引用格式 "${rawAsset}"（期望 asset://ast_...）。`);
+    }
+    if (visibleById && !visibleById.has(assetId)) {
+      const suggestions = visibleRecords ? findClosestAssetIds(assetId, visibleRecords, 3) : [];
+      const hint = suggestions.length > 0 ? `相近可用资产：${suggestions.join('、')}` : '请先调用 search_asset_library 核对可用 assetId';
+      throw new ShowcaseError('SPEC', `资源库素材 "${assetId}" 不存在或超出当前项目可见范围（${hint}）。`);
+    }
+    let pending = cache.get(assetId);
+    if (!pending) {
+      pending = ctx.materializeAsset(assetId);
+      cache.set(assetId, pending);
+    }
+    const mat = await pending;
+    if (!mat) {
+      throw new ShowcaseError('SPEC', `资源库素材 "${assetId}" 物化失败或原文件缺失。`);
+    }
+    materializedAssetIds.push(assetId);
+    return mat;
+  };
+
+  for (const block of cloned.blocks) {
+    if (block.kind === 'window-frame' || block.kind === 'ui-callout') {
+      const mat = await resolveUri(block.asset);
+      if (mat) {
+        block.asset = mat.assetRelPath;
+        block.mediaType = 'image';
+        block.assetWidth = mat.asset.width ?? mat.asset.visionSummary?.width ?? block.assetWidth;
+        block.assetHeight = mat.asset.height ?? mat.asset.visionSummary?.height ?? block.assetHeight;
+      }
+    } else if (block.kind === 'bento-showcase') {
+      for (const cell of block.cells) {
+        if (!cell.asset) continue;
+        const mat = await resolveUri(cell.asset);
+        if (mat) {
+          cell.asset = mat.assetRelPath;
+          cell.mediaType = 'image';
+          cell.assetWidth = mat.asset.width ?? mat.asset.visionSummary?.width ?? cell.assetWidth;
+          cell.assetHeight = mat.asset.height ?? mat.asset.visionSummary?.height ?? cell.assetHeight;
+        }
+      }
+    }
+  }
+
+  validateShowcaseSpec(cloned);
+  return {
+    spec: cloned,
+    materializedAssetIds: [...new Set(materializedAssetIds)],
   };
 }
 
@@ -150,6 +273,7 @@ export function planShowcaseEdit(
   args: Record<string, unknown>,
   project?: StudioProject,
   ref?: StudioRefTarget,
+  opts?: { libraryRecords?: LibraryAssetRecord[] },
 ): ShowcaseEditChange {
   const sc = slide.showcase;
   if (!sc) throw showcaseStaleError();
@@ -211,12 +335,22 @@ export function planShowcaseEdit(
       }
       const nextAsset = String(opObj.asset || '').trim();
       if (!nextAsset) throw new ShowcaseError('SPEC', 'setAsset 需要非空 asset 路径。');
-      const resolved = resolveProjectMediaMeta(project, nextAsset);
+      const resolved = resolveProjectMediaMeta(project, nextAsset, opts?.libraryRecords);
       if (resolved.asset !== block.asset && (project?.outline?.playbookId === 'user-manual' ||
           (block.kind === 'ui-callout' && block.autoFocus))) {
         // Never transfer coordinates between two different screenshots.
-        const regions = project?.uploadedImages?.find(i => !i.isLogo && i.assetRelPath === resolved.asset)
-          ?.visionSummary?.candidateRegions ?? [];
+        const uploadedMatch = project?.uploadedImages?.find(
+          (i) => !i.isLogo && (i.assetRelPath === resolved.asset || (resolved.assetId && i.sourceAssetId === resolved.assetId)),
+        );
+        const libMatch = resolved.assetId
+          ? opts?.libraryRecords?.find(
+              (r) => r.id === resolved.assetId && isAssetVisibleForWiki(r, project?.wikiId),
+            )
+          : undefined;
+        const regions =
+          uploadedMatch?.visionSummary?.candidateRegions ??
+          libMatch?.visionSummary?.candidateRegions ??
+          [];
         const rail = spec.blocks.find(b => b.kind === 'step-rail');
         const markers = matchStepMarkers(rail?.steps ?? [], regions);
         if (block.kind === 'ui-callout' || markers.length) {
@@ -443,7 +577,7 @@ export function planShowcaseEdit(
           delete cell.assetWidth;
           delete cell.assetHeight;
         } else {
-          const resolved = resolveProjectMediaMeta(project, trimmed);
+          const resolved = resolveProjectMediaMeta(project, trimmed, opts?.libraryRecords);
           cell.asset = resolved.asset;
           cell.mediaType = resolved.mediaType;
           cell.poster = resolved.poster;
@@ -519,7 +653,7 @@ export function pointShowcaseEditArgs(
   if (!block) return undefined;
 
   const text = rawPrompt.trim();
-  if (!text || text.length > 48) return undefined;
+  if (!text || text.length > 80) return undefined;
   const key = showcaseEditKey(sc.revision, sc.specKey, sc.themeKey);
   const base = {
     slideNumber: ref.slideIndex + 1,
@@ -528,6 +662,27 @@ export function pointShowcaseEditArgs(
     revision: sc.revision,
     key,
   };
+
+  // 0. Direct zero-LLM asset:// replacement on window-frame / ui-callout or bento cell
+  const assetSwapMatch = text.match(
+    /^(?:请|帮我)?(?:把(?:这(?:张|幅|个)?(?:图|截图|图片|画面|素材)?|这里|此图))?\s*(?:换成|改成|替换为|切换为|使用|用)?\s*(asset:\/\/ast_[a-f0-9]{12})(?:\s*(?:这张?图|素材))?[吧。！!]?$/i,
+  );
+  if (assetSwapMatch) {
+    const assetUri = `asset://${assetSwapMatch[1].slice(8).toLowerCase()}`;
+    if (
+      (block.kind === 'window-frame' || block.kind === 'ui-callout') &&
+      (!ref.partId || ref.partId === 'window-chrome' || ref.partId === 'media')
+    ) {
+      return { ...base, operations: [{ op: 'setAsset', asset: assetUri }] };
+    }
+    if (block.kind === 'bento-showcase') {
+      const cellMatch = ref.partId?.match(/^cell-(\d+)$/);
+      const cellIndex = cellMatch ? Number(cellMatch[1]) : 1;
+      if (cellIndex >= 1 && cellIndex <= block.cells.length) {
+        return { ...base, operations: [{ op: 'updateCell', cellIndex, asset: assetUri }] };
+      }
+    }
+  }
 
   // 1. Delete clicked callout marker (`marker-2` + "删掉这个标框 / 把这个红框删掉 / 删除此标注")
   const markerNoun = '(?:这个|该|此)?(?:红?框|高?亮框|标注|序号|锚点|标框)?';

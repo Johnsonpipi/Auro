@@ -1,6 +1,7 @@
 import {
   RiAddLine,
   RiBookMarkedLine,
+  RiBookmarkLine,
   RiErrorWarningLine,
   RiArrowDownLine,
   RiArrowDownSLine,
@@ -29,6 +30,7 @@ import {
   RiMoreFill,
   RiPauseFill,
   RiPlayFill,
+  RiRefreshLine,
   RiSettings3Line,
   RiShieldCheckLine,
   RiSlideshowLine,
@@ -61,9 +63,13 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { ApiKeyBanner, describeMissingEngine } from './shared/ApiKeyNotice';
+import { isChannelModelReady } from './studio/channelModel';
 import { cleanRpcError } from './shared/cleanRpcError';
 import { useStudioFileDrop } from './studio/useStudioFileDrop';
 import type {
+  AssetKind,
+  AssetScope,
+  AssetSummary,
   ImageGenSettingsView,
   LlmProfileView,
   LlmSettingsView,
@@ -76,6 +82,7 @@ import type {
   SpeakingTone,
   StudioAgentSettingsView,
   StudioAnswerAskPayload,
+  StudioAssetRef,
   StudioChatChannel,
   StudioChatMessage,
   StudioEditScope,
@@ -86,6 +93,7 @@ import type {
   StudioScriptRewriteAction,
   StyleCatalog,
   StudioOutline,
+  StudioOutdatedAssetRef,
   ShortcutBindings,
   StudioRefTarget,
   StudioSlide,
@@ -95,6 +103,17 @@ import type {
   WikiSummary,
 } from '../../electron/types';
 import { api } from '../api';
+import {
+  ASSET_KIND_META,
+  ASSET_KIND_ORDER,
+  AssetPickerModal,
+  AssetSelect,
+  assetToHubAttachment,
+  deriveDisplayNameFromFilename,
+  inferAssetKindFromFileName,
+  useOptionalAssetLibraryContext,
+  type AssetSelectOption,
+} from './assets';
 import { copyTextToClipboard } from '../shared/clipboard';
 import { formatShortcutLabel } from '../shared/platform';
 import { ProjectIcon } from './projects/ProjectIcon';
@@ -121,7 +140,11 @@ import { ClarifyHotkeyContext } from './studio/AgentTurnView';
 import { ChatMessageRow } from './studio/ChatMessageRow';
 import { CheckPopover } from './studio/CheckPopover';
 import { ElapsedClock } from './studio/ElapsedClock';
-import { ImageCenterDrawerBody, type ImageCenterDrawerHandle } from './studio/ImageCenter';
+import {
+  ImageCenterDrawerBody,
+  resolveSlotDefaultKind,
+  type ImageCenterDrawerHandle,
+} from './studio/ImageCenter';
 import { LayoutSwitcherPopover } from './studio/LayoutSwitcher';
 import { LivePrepAuraStage } from './studio/LivePrepAuraStage';
 import { OutlineEditor } from './studio/OutlineEditor';
@@ -280,7 +303,7 @@ interface Props {
   onViewChange?(inWorkbench: boolean): void;
   onCollapseMini?(): void;
   onOpenSettings(): void;
-  onOpenEngineSettings(): void;
+  onOpenEngineSettings(preferredTab?: 'agent' | 'ai'): void;
   onOpenTtsSettings?(): void;
   onSyncedToPrep(deckId: string): void;
 }
@@ -520,6 +543,16 @@ function StudioWorkspace({
   const { message, modal } = AntApp.useApp();
   const { project, catalogs, running, canInterject, progress, activeTurn, activeTurnChannel, deckUrl, slots } = studio;
   const isTemplateProject = project?.kind === 'template';
+  const assetLib = useOptionalAssetLibraryContext();
+  const assetLibraryVersionKey = useMemo(() => {
+    const list = assetLib?.assets;
+    if (!list || list.length === 0) return '';
+    return list.map((a) => `${a.id}:${a.updatedAt}`).join('|');
+  }, [assetLib?.assets]);
+  const [outdatedAssets, setOutdatedAssets] = useState<StudioOutdatedAssetRef[]>([]);
+  const [syncingOutdatedAssets, setSyncingOutdatedAssets] = useState(false);
+  const [draggingLibraryAsset, setDraggingLibraryAsset] = useState(false);
+  const outdatedCheckSeqRef = useRef(0);
 
   const initialSavedProjectState = useMemo(
     () =>
@@ -897,6 +930,21 @@ function StudioWorkspace({
   const [checkingLayout, setCheckingLayout] = useState(false);
   const checkingLayoutRef = useRef(false);
   const [imagesOpen, setImagesOpen] = useState(false);
+  const [slotPickerTarget, setSlotPickerTarget] = useState<{
+    slotId: string;
+    userSource: boolean;
+    label: string;
+    slideLabel?: string;
+  } | null>(null);
+  const [pendingMentionAssets, setPendingMentionAssets] = useState<StudioHubAttachment[]>([]);
+  const [briefPopOpen, setBriefPopOpen] = useState(false);
+  const [saveImgDraft, setSaveImgDraft] = useState<{
+    imageId: string;
+    scope: AssetScope;
+    wikiId: string | null;
+    kind: AssetKind;
+  } | null>(null);
+  const [savingImageId, setSavingImageId] = useState<string | null>(null);
 
   const [syncPreview, setSyncPreview] = useState<StudioSyncPreview | null>(null);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
@@ -960,6 +1008,34 @@ function StudioWorkspace({
       : rightTab === 'inspector'
         ? 'inspector'
         : 'chat';
+
+  useEffect(() => {
+    if (pendingMentionAssets.length === 0 || effectiveRightTab !== 'chat' || chatChannel !== 'deck') return;
+    if (!composerHandleRef.current) return;
+    composerHandleRef.current.addAttachments(pendingMentionAssets);
+    setPendingMentionAssets([]);
+  }, [pendingMentionAssets, effectiveRightTab, chatChannel]);
+
+  const handleMentionAssetInComposer = useCallback(
+    (asset: AssetSummary) => {
+      const att = assetToHubAttachment(asset);
+      setWorkbenchCollapsed(false);
+      if (stepRef.current === 'script') {
+        setStep('slides');
+      }
+      setRightTab('chat');
+      if (effectiveRightTab === 'chat' && chatChannelRef.current === 'deck' && composerHandleRef.current) {
+        composerHandleRef.current.addAttachments([att]);
+      } else {
+        setPendingMentionAssets((prev) => {
+          const exists = prev.some((x) => x.assetId === att.assetId);
+          return exists ? prev.map((x) => (x.assetId === att.assetId ? att : x)) : [...prev, att];
+        });
+      }
+      message.success(`已将「${asset.name}」带入对话`);
+    },
+    [setWorkbenchCollapsed, effectiveRightTab, message],
+  );
 
   // While a task runs or pure preview is enabled, hold the guest canvas in read-only preview mode.
   const guestMode: 'edit' | 'preview' = running || purePreview ? 'preview' : 'edit';
@@ -1815,6 +1891,15 @@ function StudioWorkspace({
           }
           break;
         }
+        case 'slot-asset-drop': {
+          const targetProjectId = projectIdRef.current;
+          if (!targetProjectId || runningRef.current) break;
+          setDraggingLibraryAsset(false);
+          void api
+            .studioApplyAssetToSlot(d.slotId, d.assetId, targetProjectId)
+            .catch((err) => message.error(cleanRpcError(err)));
+          break;
+        }
         case 'write-sidecar': {
           if (typeof d.file === 'string' && typeof d.content === 'string') {
             void api
@@ -1885,12 +1970,66 @@ function StudioWorkspace({
     [postToCanvas],
   );
 
-  const guardKey = useCallback(() => {
-    if (hasKey) return true;
-    message.warning(describeMissingEngine(studioAgent).toastText);
-    onOpenEngineSettings();
-    return false;
-  }, [hasKey, message, studioAgent, onOpenEngineSettings]);
+  const deckHasKey = useMemo(
+    () =>
+      isChannelModelReady('deck', {
+        studioAgent,
+        llmSettings,
+        llmModel,
+        llmProfiles,
+        activeLlmProfileId,
+        fallbackHasKey: hasKey,
+      }),
+    [studioAgent, llmSettings, llmModel, llmProfiles, activeLlmProfileId, hasKey],
+  );
+
+  const scriptHasKey = useMemo(
+    () =>
+      isChannelModelReady('script', {
+        studioAgent,
+        llmSettings,
+        llmModel,
+        llmProfiles,
+        activeLlmProfileId,
+        fallbackHasKey: hasKey,
+      }),
+    [studioAgent, llmSettings, llmModel, llmProfiles, activeLlmProfileId, hasKey],
+  );
+
+  const activeChannelHasKey = chatChannel === 'script' ? scriptHasKey : deckHasKey;
+
+  const guardKey = useCallback(
+    (channel: StudioChatChannel = 'deck') => {
+      const ready = channel === 'script' ? scriptHasKey : deckHasKey;
+      if (ready) return true;
+      const missing = describeMissingEngine(studioAgent, {
+        channel,
+        llmProfiles,
+        activeLlmProfileId,
+      });
+      message.warning(missing.toastText);
+      onOpenEngineSettings(missing.isCli ? 'agent' : 'ai');
+      return false;
+    },
+    [
+      deckHasKey,
+      scriptHasKey,
+      message,
+      studioAgent,
+      llmProfiles,
+      activeLlmProfileId,
+      onOpenEngineSettings,
+    ],
+  );
+
+  const openActiveChannelSettings = useCallback(() => {
+    const missing = describeMissingEngine(studioAgent, {
+      channel: chatChannelRef.current,
+      llmProfiles,
+      activeLlmProfileId,
+    });
+    onOpenEngineSettings(missing.isCli ? 'agent' : 'ai');
+  }, [studioAgent, llmProfiles, activeLlmProfileId, onOpenEngineSettings]);
 
   const handleSendChat = useCallback(
     async (
@@ -1901,6 +2040,7 @@ function StudioWorkspace({
         playbookId?: DeckPlaybookId | null;
         refTarget?: StudioRefTarget;
         attachments?: StudioHubAttachment[];
+        assetRefs?: StudioAssetRef[];
         messageAttachments?: StudioMessageAttachment[];
         editScope?: StudioEditScope;
         overrideSlideIndex?: number;
@@ -1911,11 +2051,29 @@ function StudioWorkspace({
       const text = promptText.trim();
       const attachments = extra?.attachments;
       const hasAttachments = Boolean(attachments && attachments.length > 0);
-      if ((!text && !hasAttachments) || running || stopPhaseRef.current === 'landed' || sendingChatRef.current) {
+      const resolvedAssetRefs: StudioAssetRef[] = [];
+      const seenAssetRefIds = new Set<string>();
+      for (const refItem of extra?.assetRefs ?? []) {
+        if (!refItem?.assetId || seenAssetRefIds.has(refItem.assetId)) continue;
+        seenAssetRefIds.add(refItem.assetId);
+        resolvedAssetRefs.push(refItem);
+      }
+      for (const att of attachments ?? []) {
+        if (!att.assetId || seenAssetRefIds.has(att.assetId)) continue;
+        seenAssetRefIds.add(att.assetId);
+        resolvedAssetRefs.push({
+          assetId: att.assetId,
+          name: att.name,
+          kind: att.assetKind ?? 'product',
+          scope: att.assetScope ?? 'global',
+          wikiId: att.assetScope === 'project' ? (project?.wikiId ?? null) : null,
+        });
+      }
+      if ((!text && !hasAttachments && resolvedAssetRefs.length === 0) || running || stopPhaseRef.current === 'landed' || sendingChatRef.current) {
         return false;
       }
       const target = extra?.fromComposer ? refTargetRef.current : extra?.refTarget;
-      if (!(target?.blockId && !hasAttachments && pointCommand(text, target)) && !guardKey()) return false;
+      if (!(target?.blockId && !hasAttachments && pointCommand(text, target)) && !guardKey(chatChannelRef.current)) return false;
       sendingChatRef.current = true;
       const sendStep = stepRef.current;
       const sendChannel = chatChannelRef.current;
@@ -1960,6 +2118,7 @@ function StudioWorkspace({
           ...(expectedProjectId ? { expectedProjectId } : {}),
           refTarget: ref,
           ...(hasAttachments ? { attachments } : {}),
+          ...(resolvedAssetRefs.length > 0 ? { assetRefs: resolvedAssetRefs } : {}),
           ...(carriedMessageAttachments?.length ? { messageAttachments: carriedMessageAttachments } : {}),
           ...(scopeToUse ? { editScope: scopeToUse } : {}),
           activeStep: sendStep,
@@ -1998,16 +2157,18 @@ function StudioWorkspace({
       setRefTarget,
       setEditScope,
       webSearch,
+      project?.wikiId,
       message,
     ],
   );
 
   const handleSubmitPointPatch = useCallback(
-    async (instruction: string) => {
+    async (instruction: string, assetRefs?: StudioAssetRef[]) => {
       const pick = pointPickRef.current;
       if (!pick || sendingChatRef.current) return;
       const trimmed = instruction.trim();
-      if (!trimmed) return;
+      const hasAssetRefs = Boolean(assetRefs && assetRefs.length > 0);
+      if (!trimmed && !hasAssetRefs) return;
 
       const slideIndex = latestSlidesRef.current?.findIndex((slide) => slide.id === pick.slideId) ?? -1;
       if (slideIndex < 0) {
@@ -2023,6 +2184,8 @@ function StudioWorkspace({
         label: `${codePrefix}${pad} · ${pick.role}`,
         snippet: snippet.slice(0, 180),
         ...(pick.slotId ? { slotId: pick.slotId } : {}),
+        ...(pick.assetId ? { assetId: pick.assetId } : {}),
+        ...(pick.iconId ? { iconId: pick.iconId } : {}),
         ...(pick.tagName ? { tagName: pick.tagName } : {}),
         ...(pick.domPath ? { domPath: pick.domPath } : {}),
         elementPath: pick.elementPath,
@@ -2035,8 +2198,9 @@ function StudioWorkspace({
 
       // Keep the draft mounted through validation, saves and IPC. The running effect closes it
       // when the turn starts. A preflight rejection must leave the same selection editable.
-      const sent = await handleSendChat(trimmed, undefined, {
+      const sent = await handleSendChat(trimmed || '替换为该素材', undefined, {
         refTarget,
+        ...(hasAssetRefs ? { assetRefs } : {}),
         editScope: 'active-slide',
         overrideSlideIndex: slideIndex,
       });
@@ -2048,9 +2212,166 @@ function StudioWorkspace({
     [isTemplateProject, handleSendChat, message],
   );
 
+  const handleQuickApplySlotAsset = useCallback(
+    async (slotId: string, asset: AssetSummary): Promise<boolean> => {
+      const targetProjectId = projectIdRef.current;
+      if (!slotId || !asset?.id || !targetProjectId || running || sendingChatRef.current) return false;
+      const anchorId = pointPickRef.current?.anchorId;
+      try {
+        await api.studioApplyAssetToSlot(slotId, asset.id, targetProjectId);
+        if (mountedRef.current && anchorId !== undefined && pointPickRef.current?.anchorId === anchorId) {
+          handleClosePointPick();
+        }
+        return true;
+      } catch (err) {
+        message.error(cleanRpcError(err));
+        return false;
+      }
+    },
+    [running, handleClosePointPick, message],
+  );
+
+  const handleQuickReplaceIcon = useCallback(
+    async (pick: PointPickState, asset: Pick<AssetSummary, 'id' | 'name'>): Promise<boolean> => {
+      const targetProjectId = projectIdRef.current;
+      if (!pick || !asset?.id || !targetProjectId || running || sendingChatRef.current) return false;
+      const slideIndex = latestSlidesRef.current?.findIndex((slide) => slide.id === pick.slideId) ?? -1;
+      if (slideIndex < 0) {
+        message.warning('选中的页面已不存在，请重新选择要修改的元素');
+        return false;
+      }
+      const anchorId = pick.anchorId;
+      try {
+        await api.studioReplaceSlideIcon(
+          slideIndex,
+          {
+            elementPath: pick.elementPath,
+            ...(pick.iconId ? { iconId: pick.iconId } : {}),
+            ...(pick.assetId ? { assetId: pick.assetId } : {}),
+          },
+          asset.id,
+          targetProjectId,
+        );
+        if (mountedRef.current && pointPickRef.current?.anchorId === anchorId) {
+          handleClosePointPick();
+        }
+        return true;
+      } catch (err) {
+        message.error(cleanRpcError(err));
+        return false;
+      }
+    },
+    [running, handleClosePointPick, message],
+  );
+
+  // Silently check for outdated library assets whenever project or AssetLibrary updatedAt changes
+  const refreshOutdatedAssets = useCallback(
+    async (expectedProjectId?: string) => {
+      const targetId = expectedProjectId ?? projectIdRef.current;
+      if (
+        !targetId ||
+        isTemplateProject ||
+        typeof api.studioCheckOutdatedAssets !== 'function'
+      ) {
+        setOutdatedAssets([]);
+        return;
+      }
+      const seq = ++outdatedCheckSeqRef.current;
+      try {
+        const refs = await api.studioCheckOutdatedAssets(targetId);
+        if (
+          !mountedRef.current ||
+          outdatedCheckSeqRef.current !== seq ||
+          projectIdRef.current !== targetId
+        ) {
+          return;
+        }
+        setOutdatedAssets(Array.isArray(refs) ? refs : []);
+      } catch {
+        if (
+          mountedRef.current &&
+          outdatedCheckSeqRef.current === seq &&
+          projectIdRef.current === targetId
+        ) {
+          setOutdatedAssets([]);
+        }
+      }
+    },
+    [isTemplateProject],
+  );
+
+  useEffect(() => {
+    if (!project?.id || isTemplateProject) {
+      setOutdatedAssets([]);
+      return;
+    }
+    if (running) return;
+    void refreshOutdatedAssets(project.id);
+  }, [project?.id, project?.updatedAt, assetLibraryVersionKey, isTemplateProject, running, refreshOutdatedAssets]);
+
+  const handleSyncOutdatedAssets = useCallback(async () => {
+    const targetId = projectIdRef.current;
+    if (!targetId || running || syncingOutdatedAssets) return;
+    setSyncingOutdatedAssets(true);
+    try {
+      const res = await api.studioSyncOutdatedAssets(undefined, targetId);
+      if (!mountedRef.current || projectIdRef.current !== targetId) return;
+      if (res && res.syncedAssetIds.length > 0) {
+        const updatedSlideCount = Array.isArray(res.updatedSlides) ? res.updatedSlides.length : 0;
+        const undoKey = formatShortcutLabel('⌘Z');
+        if (updatedSlideCount > 0 && res.updatedLogos) {
+          message.success(
+            `已同步 ${updatedSlideCount} 页素材与最新品牌 Logo（页面改动可按 ${undoKey} 撤回）`,
+          );
+        } else if (updatedSlideCount > 0) {
+          message.success(`已同步 ${updatedSlideCount} 页最新素材，可按 ${undoKey} 撤回`);
+        } else if (res.updatedLogos) {
+          message.success('已同步最新品牌 Logo');
+        } else {
+          message.success('已同步最新素材');
+        }
+      } else {
+        message.info('当前素材已是最新版本');
+      }
+      await refreshOutdatedAssets(targetId);
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    } finally {
+      if (mountedRef.current) setSyncingOutdatedAssets(false);
+    }
+  }, [running, syncingOutdatedAssets, refreshOutdatedAssets, message]);
+
+  const handleLibraryAssetDragStateChange = useCallback((dragging: boolean) => {
+    if (dragging) {
+      requestAnimationFrame(() => {
+        if (mountedRef.current) setDraggingLibraryAsset(true);
+      });
+    } else {
+      setDraggingLibraryAsset(false);
+    }
+  }, []);
+
+  // Ensure ImageCenter Drawer mask always restores if drag finishes outside the card
+  useEffect(() => {
+    if (!draggingLibraryAsset) return;
+    const clear = () => setDraggingLibraryAsset(false);
+    window.addEventListener('dragend', clear, true);
+    window.addEventListener('drop', clear, true);
+    window.addEventListener('blur', clear);
+    return () => {
+      window.removeEventListener('dragend', clear, true);
+      window.removeEventListener('drop', clear, true);
+      window.removeEventListener('blur', clear);
+    };
+  }, [draggingLibraryAsset]);
+
   const handleComposerSend = useCallback(
-    (text: string, attachments?: StudioHubAttachment[], playbookId?: DeckPlaybookId | null) =>
-      handleSendChat(text, undefined, { fromComposer: true, attachments, playbookId }),
+    (
+      text: string,
+      attachments?: StudioHubAttachment[],
+      playbookId?: DeckPlaybookId | null,
+      assetRefs?: StudioAssetRef[],
+    ) => handleSendChat(text, undefined, { fromComposer: true, attachments, playbookId, assetRefs }),
     [handleSendChat],
   );
 
@@ -2554,7 +2875,7 @@ function StudioWorkspace({
               onClick={async () => {
                 instance.destroy();
                 if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
-                if (!guardKey()) return;
+                if (!guardKey('script')) return;
                 try {
                   const res = await api.studioGenerateDeckScripts({ mode: 'missing', preserveEdited: true });
                   if (
@@ -2644,6 +2965,18 @@ function StudioWorkspace({
     }
   }, [flushOutlineSave, message]);
 
+  const handleOutlineChooseLibraryLogo = useCallback(
+    async (assetId: string) => {
+      await flushOutlineSave();
+      try {
+        await api.studioApplyAssetAsLogo(assetId, projectIdRef.current ?? undefined);
+      } catch (err) {
+        message.error(cleanRpcError(err));
+      }
+    },
+    [flushOutlineSave, message],
+  );
+
   const handleOutlineExport = useCallback(async () => {
     await flushOutlineSave();
     try {
@@ -2686,7 +3019,7 @@ function StudioWorkspace({
 
   const handleRewriteSlideCards = useCallback(
     async (idx: number, action: StudioScriptRewriteAction, instruction?: string) => {
-      if (!guardKey()) return false;
+      if (!guardKey('script')) return false;
       setRightTab('chat');
       return api.studioRewriteSlideCards(idx, action, instruction);
     },
@@ -2695,7 +3028,7 @@ function StudioWorkspace({
 
   const handleRebalanceScripts = useCallback(
     async (talkSec: number, rewriteStale: boolean) => {
-      if (rewriteStale && !guardKey()) return;
+      if (rewriteStale && !guardKey('script')) return;
       await api.studioRebalanceScripts(talkSec, rewriteStale);
     },
     [guardKey],
@@ -2703,7 +3036,7 @@ function StudioWorkspace({
 
   const handleGenerateDeckScripts = useCallback(
     async (opts?: StudioGenerateScriptsOptions) => {
-      if (!guardKey()) return { generated: 0, skippedEdited: 0 };
+      if (!guardKey('script')) return { generated: 0, skippedEdited: 0 };
       setRightTab('chat');
       return api.studioGenerateDeckScripts(opts);
     },
@@ -3196,8 +3529,76 @@ function StudioWorkspace({
   );
   const activeDeliveryMode = outlineDraft?.deliveryMode ?? project?.outline?.deliveryMode;
 
+  const activeWikis = useMemo(() => wikis.filter((w) => !w.archived), [wikis]);
   const assignedWiki = wikis.find((wiki) => wiki.id === project?.wikiId);
   const displayTitle = project?.title || (isTemplateProject ? '未命名模板' : '未命名演示方案');
+
+  const libraryUploadedImages = useMemo(
+    () => uploadedImages.filter((img) => img.origin === 'library'),
+    [uploadedImages],
+  );
+  const sessionUploadedImages = useMemo(
+    () => uploadedImages.filter((img) => img.origin !== 'library'),
+    [uploadedImages],
+  );
+
+  // Close materials popover and inline save form when switching Studio projects
+  useEffect(() => {
+    setBriefPopOpen(false);
+    setSaveImgDraft(null);
+  }, [project?.id]);
+
+  // Close inline save form if target image was removed or already promoted to library
+  useEffect(() => {
+    if (!saveImgDraft) return;
+    const stillSession = sessionUploadedImages.some((img) => img.id === saveImgDraft.imageId);
+    if (!stillSession) setSaveImgDraft(null);
+  }, [saveImgDraft, sessionUploadedImages]);
+
+  const handleOpenSaveImageDraft = useCallback(
+    (img: (typeof uploadedImages)[number]) => {
+      setSaveImgDraft((cur) => {
+        if (cur?.imageId === img.id) return null;
+        const defaultScope: AssetScope = assignedWiki ? 'project' : 'global';
+        return {
+          imageId: img.id,
+          scope: defaultScope,
+          wikiId: defaultScope === 'project' ? assignedWiki?.id ?? null : null,
+          kind: img.isLogo ? 'logo' : inferAssetKindFromFileName(img.name),
+        };
+      });
+    },
+    [assignedWiki],
+  );
+
+  const handleConfirmSaveImageToAssets = useCallback(async () => {
+    if (!saveImgDraft || savingImageId) return;
+    const img = sessionUploadedImages.find((u) => u.id === saveImgDraft.imageId);
+    if (!img) {
+      setSaveImgDraft(null);
+      return;
+    }
+    const targetScope: AssetScope =
+      saveImgDraft.scope === 'project' && saveImgDraft.wikiId ? 'project' : 'global';
+    setSavingImageId(img.id);
+    try {
+      await api.studioSaveUploadedImageToAssets(
+        img.id,
+        {
+          scope: targetScope,
+          wikiId: targetScope === 'project' ? saveImgDraft.wikiId : null,
+          kind: saveImgDraft.kind,
+          name: deriveDisplayNameFromFilename(img.name),
+        },
+        project?.id,
+      );
+      if (mountedRef.current) setSaveImgDraft(null);
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    } finally {
+      if (mountedRef.current) setSavingImageId(null);
+    }
+  }, [saveImgDraft, savingImageId, sessionUploadedImages, project?.id, message]);
 
   const handlePublishTemplateClick = useCallback(() => {
     void handlePublishTemplate();
@@ -3205,7 +3606,7 @@ function StudioWorkspace({
 
   const handleGenerateScriptsFromChat = useCallback(
     (slideNumbers?: number[]) => {
-      if (running || !guardKey()) return;
+      if (running || !guardKey('script')) return;
       selectStep('script');
       if (slideNumbers && slideNumbers.length > 0) {
         void handleGenerateDeckScripts({ mode: 'missing', slideNumbers });
@@ -3268,6 +3669,16 @@ function StudioWorkspace({
     [guardKey, handleNewChatSession, handlePublishTemplate, message, setStep],
   );
 
+  const saveImgWikiOptions = useMemo<AssetSelectOption<string>[]>(
+    () => activeWikis.map((w) => ({ value: w.id, label: w.name })),
+    [activeWikis],
+  );
+
+  const saveImgKindOptions = useMemo<AssetSelectOption<AssetKind>[]>(
+    () => ASSET_KIND_ORDER.map((k) => ({ value: k, label: ASSET_KIND_META[k].label })),
+    [],
+  );
+
   const briefPopoverContent = useMemo(
     () => (
       <div
@@ -3276,6 +3687,30 @@ function StudioWorkspace({
         data-theme-id={studioTheme.themeId}
         style={studioTheme.contrastStyle}
       >
+        {outdatedAssets.length > 0 && (
+          <div className="studio-brief-pop__outdated" role="status">
+            <span className="studio-brief-pop__outdated-dot" aria-hidden="true" />
+            <span
+              className="studio-brief-pop__outdated-text"
+              title={outdatedAssets.map((a) => a.assetName).join('、')}
+            >
+              <strong>{outdatedAssets.length}</strong> 项资源库素材有新版本
+            </span>
+            <button
+              type="button"
+              className="studio-brief-pop__outdated-btn"
+              disabled={running || syncingOutdatedAssets}
+              onClick={() => void handleSyncOutdatedAssets()}
+            >
+              {syncingOutdatedAssets ? (
+                <RiLoader4Line size={12} className="studio-spin" aria-hidden="true" />
+              ) : (
+                <RiRefreshLine size={12} aria-hidden="true" />
+              )}
+              <span>同步最新</span>
+            </button>
+          </div>
+        )}
         <div className="studio-brief-pop__section">
           <div className="studio-brief-pop__head">
             <strong>已添加的文件与图片</strong>
@@ -3292,7 +3727,7 @@ function StudioWorkspace({
 
           {briefFiles.length === 0 && uploadedImagesCount === 0 && uploadedVideosCount === 0 ? (
             <p className="studio-brief-pop__empty">
-              暂无已添加的参考文件或图片，可直接在下方聊天栏点击回形针、拖入或粘贴图片。
+              暂无已添加的参考文件或图片，可直接在下方聊天栏点击回形针、从资源库选图、拖入或粘贴图片。
             </p>
           ) : (
             <div className="studio-brief-pop__files">
@@ -3315,25 +3750,218 @@ function StudioWorkspace({
                   )}
                 </div>
               ))}
-              {uploadedImages.map((img) => (
-                <div key={img.id} className="studio-brief-pop__file" title={`${img.name} (${img.assetRelPath})`}>
-                  <RiImage2Line size={13} className="studio-brief-pop__file-icon" />
-                  <span className="studio-brief-pop__file-name">{img.name}</span>
-                  <span className="studio-brief-pop__file-chars">
-                    {img.isLogo ? 'Logo' : '图片'}
-                  </span>
-                  {!running && (
-                    <button
-                      type="button"
-                      className="studio-brief-pop__file-rm"
-                      onClick={() => void api.studioRemoveUploadedImage(img.id).catch((err) => message.error(cleanRpcError(err)))}
-                      aria-label={`移除 ${img.name}`}
-                    >
-                      <RiCloseLine size={13} />
-                    </button>
-                  )}
+
+              {libraryUploadedImages.length > 0 && (
+                <div className="studio-brief-pop__group">
+                  <div className="studio-brief-pop__group-head">
+                    <span>来自资源库</span>
+                    <span className="studio-brief-pop__group-cnt">{libraryUploadedImages.length}</span>
+                  </div>
+                  {libraryUploadedImages.map((img) => {
+                    const kindShort = img.assetKind
+                      ? ASSET_KIND_META[img.assetKind]?.shortLabel
+                      : img.isLogo
+                        ? 'Logo'
+                        : undefined;
+                    return (
+                      <div key={img.id} className="studio-brief-pop__file" title={`${img.name} (${img.assetRelPath})`}>
+                        <RiImage2Line size={13} className="studio-brief-pop__file-icon" />
+                        <span className="studio-brief-pop__file-name">{img.name}</span>
+                        <span className="studio-brief-pop__badge studio-brief-pop__badge--lib">资源库</span>
+                        {kindShort && (
+                          <span className="studio-brief-pop__file-chars">{kindShort}</span>
+                        )}
+                        {!running && (
+                          <button
+                            type="button"
+                            className="studio-brief-pop__file-rm"
+                            onClick={() =>
+                              void api.studioRemoveUploadedImage(img.id).catch((err) => message.error(cleanRpcError(err)))
+                            }
+                            aria-label={`移除 ${img.name}`}
+                          >
+                            <RiCloseLine size={13} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
+              )}
+
+              {sessionUploadedImages.length > 0 && (
+                <div className="studio-brief-pop__group">
+                  {libraryUploadedImages.length > 0 && (
+                    <div className="studio-brief-pop__group-head">
+                      <span>本次临时图片</span>
+                      <span className="studio-brief-pop__group-cnt">{sessionUploadedImages.length}</span>
+                    </div>
+                  )}
+                  {sessionUploadedImages.map((img) => {
+                    const isSavingThis = savingImageId === img.id;
+                    const isDraftOpen = saveImgDraft?.imageId === img.id;
+                    return (
+                      <div key={img.id} className="studio-brief-pop__item-wrap">
+                        <div className="studio-brief-pop__file" title={`${img.name} (${img.assetRelPath})`}>
+                          <RiImage2Line size={13} className="studio-brief-pop__file-icon" />
+                          <span className="studio-brief-pop__file-name">{img.name}</span>
+                          <span className="studio-brief-pop__file-chars">
+                            {img.isLogo ? 'Logo' : '图片'}
+                          </span>
+                          <button
+                            type="button"
+                            className={`studio-brief-pop__save-btn ${isDraftOpen ? 'is-active' : ''}`}
+                            disabled={running || savingImageId !== null}
+                            title="将该临时图片沉淀保存到资源库，后续 PPT 可随时复用"
+                            onClick={() => handleOpenSaveImageDraft(img)}
+                          >
+                            <RiBookmarkLine size={11} aria-hidden="true" />
+                            <span>存到资源库</span>
+                          </button>
+                          {!running && (
+                            <button
+                              type="button"
+                              className="studio-brief-pop__file-rm"
+                              onClick={() =>
+                                void api.studioRemoveUploadedImage(img.id).catch((err) => message.error(cleanRpcError(err)))
+                              }
+                              aria-label={`移除 ${img.name}`}
+                            >
+                              <RiCloseLine size={13} />
+                            </button>
+                          )}
+                        </div>
+
+                        {isDraftOpen && saveImgDraft && (
+                          <div className="studio-brief-pop__save-box">
+                            <div className="studio-brief-pop__save-row">
+                              <span className="studio-brief-pop__save-k">归属</span>
+                              <div className="studio-brief-pop__save-scopes" role="group" aria-label="归属作用域">
+                                {assignedWiki && (
+                                  <button
+                                    type="button"
+                                    className={`studio-brief-pop__scope-btn ${
+                                      saveImgDraft.scope === 'project' ? 'is-active' : ''
+                                    }`}
+                                    aria-pressed={saveImgDraft.scope === 'project'}
+                                    disabled={isSavingThis}
+                                    onClick={() =>
+                                      setSaveImgDraft((cur) =>
+                                        cur ? { ...cur, scope: 'project', wikiId: assignedWiki.id } : null,
+                                      )
+                                    }
+                                  >
+                                    当前项目
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className={`studio-brief-pop__scope-btn ${
+                                    saveImgDraft.scope === 'global' ? 'is-active' : ''
+                                  }`}
+                                  aria-pressed={saveImgDraft.scope === 'global'}
+                                  disabled={isSavingThis}
+                                  onClick={() =>
+                                    setSaveImgDraft((cur) =>
+                                      cur ? { ...cur, scope: 'global', wikiId: null } : null,
+                                    )
+                                  }
+                                >
+                                  全局
+                                </button>
+                                {!assignedWiki && activeWikis.length > 0 && (
+                                  <button
+                                    type="button"
+                                    className={`studio-brief-pop__scope-btn ${
+                                      saveImgDraft.scope === 'project' ? 'is-active' : ''
+                                    }`}
+                                    aria-pressed={saveImgDraft.scope === 'project'}
+                                    disabled={isSavingThis}
+                                    onClick={() =>
+                                      setSaveImgDraft((cur) =>
+                                        cur
+                                          ? {
+                                              ...cur,
+                                              scope: 'project',
+                                              wikiId: cur.wikiId ?? activeWikis[0]?.id ?? null,
+                                            }
+                                          : null,
+                                      )
+                                    }
+                                  >
+                                    指定项目
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {!assignedWiki && saveImgDraft.scope === 'project' && activeWikis.length > 0 && (
+                              <div className="studio-brief-pop__save-row">
+                                <span className="studio-brief-pop__save-k">项目</span>
+                                <AssetSelect
+                                  size="sm"
+                                  className="studio-brief-pop__save-select"
+                                  ariaLabel="选择归属项目"
+                                  value={saveImgDraft.wikiId ?? activeWikis[0]?.id ?? ''}
+                                  options={saveImgWikiOptions}
+                                  disabled={isSavingThis}
+                                  onChange={(val) =>
+                                    setSaveImgDraft((cur) =>
+                                      cur ? { ...cur, wikiId: val || null } : null,
+                                    )
+                                  }
+                                />
+                              </div>
+                            )}
+
+                            <div className="studio-brief-pop__save-row">
+                              <span className="studio-brief-pop__save-k">分类</span>
+                              <AssetSelect<AssetKind>
+                                size="sm"
+                                className="studio-brief-pop__save-select"
+                                ariaLabel="选择素材分类"
+                                value={saveImgDraft.kind}
+                                options={saveImgKindOptions}
+                                disabled={isSavingThis}
+                                onChange={(val) =>
+                                  setSaveImgDraft((cur) =>
+                                    cur ? { ...cur, kind: val } : null,
+                                  )
+                                }
+                              />
+                            </div>
+
+                            <div className="studio-brief-pop__save-acts">
+                              <button
+                                type="button"
+                                className="studio-brief-pop__save-cancel"
+                                disabled={isSavingThis}
+                                onClick={() => setSaveImgDraft(null)}
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                className="studio-brief-pop__save-ok"
+                                disabled={isSavingThis}
+                                onClick={() => void handleConfirmSaveImageToAssets()}
+                              >
+                                {isSavingThis ? (
+                                  <RiLoader4Line size={12} className="studio-spin" aria-hidden="true" />
+                                ) : (
+                                  <RiCheckLine size={12} aria-hidden="true" />
+                                )}
+                                <span>{isSavingThis ? '保存中…' : '确认存入'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               {uploadedVideos.map((vid) => (
                 <div key={vid.id} className="studio-brief-pop__file" title={`${vid.name} (${vid.assetRelPath})`}>
                   <RiFilmLine size={13} className="studio-brief-pop__file-icon" />
@@ -3377,12 +4005,24 @@ function StudioWorkspace({
       studioTheme.appearance,
       studioTheme.themeId,
       studioTheme.contrastStyle,
+      outdatedAssets,
+      syncingOutdatedAssets,
+      handleSyncOutdatedAssets,
       running,
       briefFiles,
       uploadedImagesCount,
       uploadedVideosCount,
-      uploadedImages,
+      libraryUploadedImages,
+      sessionUploadedImages,
       uploadedVideos,
+      assignedWiki,
+      activeWikis,
+      saveImgWikiOptions,
+      saveImgKindOptions,
+      saveImgDraft,
+      savingImageId,
+      handleOpenSaveImageDraft,
+      handleConfirmSaveImageToAssets,
       bgDraft,
       flushBgDraft,
       message,
@@ -4347,6 +4987,25 @@ function StudioWorkspace({
                         <RiUpload2Line size={13} />
                         上传本地图
                       </button>
+                      <button
+                        type="button"
+                        className="studio-float-btn"
+                        disabled={running}
+                        onClick={() => {
+                          if (selectedBlock.slotId) {
+                            const matchedSlot = slots.find((s) => s.slotId === selectedBlock.slotId);
+                            setSlotPickerTarget({
+                              slotId: selectedBlock.slotId,
+                              userSource: Boolean(selectedBlock.userSource || matchedSlot?.userSource),
+                              label: matchedSlot?.placeholder || selectedBlock.label,
+                              slideLabel: matchedSlot?.slideLabel,
+                            });
+                          }
+                        }}
+                      >
+                        <RiImage2Line size={13} />
+                        资源库选图
+                      </button>
                       {!isTemplateProject && (
                         <button
                           type="button"
@@ -4431,7 +5090,12 @@ function StudioWorkspace({
                   key={pointPick.anchorId}
                   pick={pointPick}
                   wrapRef={iframeWrapRef}
-                  onSubmit={(instruction) => void handleSubmitPointPatch(instruction)}
+                  wikis={wikis}
+                  activeWikiId={project?.wikiId ?? null}
+                  slotMeta={pointPick.slotId ? slots.find((s) => s.slotId === pointPick.slotId) : undefined}
+                  onSubmit={(instruction, assetRefs) => void handleSubmitPointPatch(instruction, assetRefs)}
+                  onQuickApplySlotAsset={handleQuickApplySlotAsset}
+                  onQuickReplaceIcon={handleQuickReplaceIcon}
                   onClose={handleClosePointPick}
                   onExpandParent={handleExpandPointParent}
                 />
@@ -4453,9 +5117,12 @@ function StudioWorkspace({
               />
             ) : (
               <OutlineEditor
+                projectId={project?.id}
                 outline={outlineDraft}
                 catalogs={catalogs}
                 activeCatalog={activeCatalog}
+                wikis={wikis}
+                activeWikiId={project?.wikiId ?? null}
                 hasSlides={hasSlides}
                 pendingSlideIds={pendingOutlineIds}
                 expandedId={expandedOutlineId}
@@ -4465,6 +5132,7 @@ function StudioWorkspace({
                 onCreateBlank={handleCreateBlankOutline}
                 onPickStyle={handleOutlinePickStyle}
                 onChooseLogo={handleOutlineChooseLogo}
+                onChooseLibraryLogo={handleOutlineChooseLibraryLogo}
                 onExportOutline={handleOutlineExport}
                 onGenerateDeck={handleGenerateDeck}
                 onGeneratePendingSlides={handleGeneratePendingSlides}
@@ -4701,9 +5369,15 @@ function StudioWorkspace({
                   trigger="click"
                   placement="bottomRight"
                   arrow={false}
+                  open={briefPopOpen}
                   content={briefPopoverContent}
                   onOpenChange={(open) => {
-                    if (!open) flushBgDraft();
+                    if (!open && document.querySelector('.ast-select-menu')) return;
+                    setBriefPopOpen(open);
+                    if (!open) {
+                      flushBgDraft();
+                      setSaveImgDraft(null);
+                    }
                   }}
                 >
                   <Tooltip
@@ -4713,6 +5387,7 @@ function StudioWorkspace({
                         briefFilesCount > 0 ? `${briefFilesCount} 份文档` : '',
                         uploadedImagesCount > 0 ? `${uploadedImagesCount} 张图` : '',
                         uploadedVideosCount > 0 ? `${uploadedVideosCount} 个视频` : '',
+                        outdatedAssets.length > 0 ? `${outdatedAssets.length} 项素材有新版本` : '',
                       ].filter(Boolean);
                       if (parts.length > 0) return `背景与资料（${parts.join(' · ')}）`;
                       return bgDraft.trim() ? '查看背景口径与已添加文件' : '补充背景口径与管理文件';
@@ -4720,8 +5395,12 @@ function StudioWorkspace({
                   >
                     <button
                       type="button"
-                      className="studio-chat-bar__btn studio-wb-head-btn"
-                      aria-label="背景与资料"
+                      className={`studio-chat-bar__btn studio-wb-head-btn${outdatedAssets.length > 0 ? ' has-outdated-assets' : ''}`}
+                      aria-label={
+                        outdatedAssets.length > 0
+                          ? `背景与资料（${outdatedAssets.length} 项素材有新版本）`
+                          : '背景与资料'
+                      }
                     >
                       <RiFileTextLine size={14} aria-hidden="true" />
                       <span className="studio-wb-head-btn__label">资料</span>
@@ -4732,6 +5411,9 @@ function StudioWorkspace({
                       ) : bgDraft.trim() ? (
                         <span className="studio-chat-bar__dot" aria-hidden="true" />
                       ) : null}
+                      {outdatedAssets.length > 0 && (
+                        <span className="studio-wb-head-btn__update-dot" aria-hidden="true" />
+                      )}
                     </button>
                   </Tooltip>
                 </Popover>
@@ -4894,8 +5576,12 @@ function StudioWorkspace({
             )}
           </div>
 
-          {!hasKey && (() => {
-            const missing = describeMissingEngine(studioAgent);
+          {!activeChannelHasKey && (() => {
+            const missing = describeMissingEngine(studioAgent, {
+              channel: chatChannel,
+              llmProfiles,
+              activeLlmProfileId,
+            });
             return (
               <div className="studio-workbench__alert">
                 <ApiKeyBanner
@@ -4904,7 +5590,7 @@ function StudioWorkspace({
                   title={missing.title}
                   description={missing.description}
                   actionLabel={missing.actionLabel}
-                  onAction={onOpenEngineSettings}
+                  onAction={() => onOpenEngineSettings(missing.isCli ? 'agent' : 'ai')}
                 />
               </div>
             );
@@ -5208,6 +5894,8 @@ function StudioWorkspace({
                 key={chatChannel}
                 ref={composerHandleRef}
                 projectId={project?.id ?? null}
+                activeWikiId={project?.wikiId ?? null}
+                wikis={wikis}
                 playbooks={studio.playbooks}
                 pinnedPlaybookId={project?.outline?.playbookPinned ? project.outline.playbookId : undefined}
                 chatChannel={chatChannel}
@@ -5235,7 +5923,7 @@ function StudioWorkspace({
                 llmProfiles={llmProfiles}
                 activeLlmProfileId={activeLlmProfileId}
                 studioAgent={studioAgent}
-                onOpenSettings={onOpenEngineSettings}
+                onOpenSettings={openActiveChannelSettings}
                 onDismissEditing={handleDismissEditing}
                 onDismissRefTarget={handleDismissRefTarget}
                 onClickRefTarget={!composerTarget ? undefined : chatChannel === 'script' ? jumpToSlideStayInStep : jumpToSlideOpenCanvas}
@@ -5289,7 +5977,10 @@ function StudioWorkspace({
       {/* ── Global Style & Brand Tweaks Modal ──────────────────── */}
       <Modal
         open={tweaksOpen && Boolean(project?.outline)}
-        onCancel={() => setTweaksOpen(false)}
+        onCancel={() => {
+          if (document.querySelector('.ast-modal-backdrop, .ast-select-menu')) return;
+          setTweaksOpen(false);
+        }}
         footer={null}
         width={420}
         destroyOnHidden
@@ -5302,11 +5993,15 @@ function StudioWorkspace({
             style={studioTheme.contrastStyle}
           >
             <TweaksPanel
+              projectId={project?.id}
               outline={project.outline}
               catalogs={catalogs}
+              wikis={wikis}
+              activeWikiId={project?.wikiId ?? null}
               hasSlides={hasSlides}
               hasKey={hasKey}
               busy={running}
+              pickerZIndex={1005}
               onGuardKey={guardKey}
               onOpenSettings={onOpenSettings}
               onBeforeApply={flushOutlineSave}
@@ -5366,6 +6061,7 @@ function StudioWorkspace({
 
       {/* ── Image Center Drawer ─────────────────────────────────── */}
       <Drawer
+        rootClassName={draggingLibraryAsset ? 'studio-img-drawer--dragging' : undefined}
         title={
           <span
             className="studio-img-drawer-title studio-theme-scope studio-theme-portal"
@@ -5378,7 +6074,10 @@ function StudioWorkspace({
           </span>
         }
         open={imagesOpen}
-        onClose={() => setImagesOpen(false)}
+        onClose={() => {
+          if (document.querySelector('.ast-modal-backdrop, .ast-select-menu')) return;
+          setImagesOpen(false);
+        }}
         width={480}
         extra={(() => {
           const aiSlots = slots.filter((s) => s.media !== 'video' && !s.userSource);
@@ -5437,6 +6136,10 @@ function StudioWorkspace({
             running={running}
             progress={progress}
             isTemplateProject={isTemplateProject}
+            wikis={wikis}
+            activeWikiId={project?.wikiId ?? null}
+            selectedSlotId={selectedBlock?.kind === 'image-slot' ? selectedBlock.slotId ?? null : null}
+            pickerZIndex={1005}
             onStop={() => void api.studioStop()}
             onOpenSettings={() => {
               setImagesOpen(false);
@@ -5455,9 +6158,28 @@ function StudioWorkspace({
                 postToCanvas({ __studioCmd: 'enter-reframe', slotId: slot.slotId });
               }, 120);
             }}
+            onMentionAssetInComposer={handleMentionAssetInComposer}
+            onAssetDragStateChange={handleLibraryAssetDragStateChange}
           />
         </div>
       </Drawer>
+
+      {/* ── Canvas <image-slot> Asset Library Picker Modal ─────────── */}
+      <CanvasSlotAssetPickerModal
+        target={slotPickerTarget}
+        wikis={wikis}
+        activeWikiId={project?.wikiId ?? null}
+        onSelect={(asset) => {
+          const target = slotPickerTarget;
+          setSlotPickerTarget(null);
+          if (target && asset) {
+            void api
+              .studioApplyAssetToSlot(target.slotId, asset.id, project?.id)
+              .catch((err) => message.error(cleanRpcError(err)));
+          }
+        }}
+        onClose={() => setSlotPickerTarget(null)}
+      />
 
       {/* ── Sync to Project Protected Edits Modal ─────────────────── */}
       <Modal
@@ -5499,5 +6221,52 @@ function StudioWorkspace({
         </div>
       </Modal>
     </div>
+  );
+}
+
+const EMPTY_LIBRARY_ASSETS: readonly AssetSummary[] = [];
+
+function CanvasSlotAssetPickerModal({
+  target,
+  wikis,
+  activeWikiId,
+  onSelect,
+  onClose,
+}: {
+  target: { slotId: string; userSource: boolean; label: string; slideLabel?: string } | null;
+  wikis: WikiSummary[];
+  activeWikiId: string | null;
+  onSelect: (asset: AssetSummary) => void;
+  onClose: () => void;
+}) {
+  const assetLib = useOptionalAssetLibraryContext();
+  const defaultKind = useMemo(
+    () =>
+      target
+        ? resolveSlotDefaultKind(
+            {
+              placeholder: target.label,
+              slideLabel: target.slideLabel,
+              userSource: target.userSource,
+            },
+            assetLib?.assets ?? EMPTY_LIBRARY_ASSETS,
+          )
+        : 'all',
+    [target, assetLib?.assets],
+  );
+  return (
+    <AssetPickerModal
+      open={Boolean(target)}
+      mode="single"
+      title="从资源库替换配图"
+      subtitle={target?.label ? `目标槽位：${target.label}` : undefined}
+      wikis={wikis}
+      activeWikiId={activeWikiId}
+      defaultKind={defaultKind}
+      onSelect={(picked) => {
+        if (picked[0]) onSelect(picked[0]);
+      }}
+      onClose={onClose}
+    />
   );
 }

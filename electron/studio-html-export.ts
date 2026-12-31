@@ -932,8 +932,11 @@ export async function buildStandaloneDeckHtml(
     }
   }
 
-  // c) Discover all relative local asset paths from HTML, sidecar, and outline logoAsset
-  const candidates = extractRelativeLocalMediaPaths(preRewriteHtml, sidecarRaw, [project.outline?.logoAsset]);
+  // c) Discover all relative local asset paths from HTML, sidecar, and outline logo assets
+  const candidates = extractRelativeLocalMediaPaths(preRewriteHtml, sidecarRaw, [
+    project.outline?.logoAsset,
+    project.outline?.logoAssetDark,
+  ]);
 
   // d) Pre-flight total asset byte budget before loading/base64-encoding so oversized videos
   // never exceed V8's string limit or OOM the main process.

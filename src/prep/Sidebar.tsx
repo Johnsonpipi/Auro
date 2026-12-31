@@ -16,6 +16,7 @@ import {
   RiFolderAddLine,
   RiFolderOpenLine,
   RiFolderTransferLine,
+  RiImage2Line,
   RiLayoutGridLine,
   RiLoader4Line,
   RiMoreFill,
@@ -41,7 +42,7 @@ import type { StudioAppearance, StudioThemeId } from './studio/studioTheme';
 import './studio/studio-tokens.css';
 import './sidebar-glass.css';
 
-export type Page = 'wiki' | 'deck' | 'studio' | 'templates' | 'live';
+export type Page = 'wiki' | 'deck' | 'studio' | 'templates' | 'assets' | 'live';
 
 export interface SideProposal {
   key: string;
@@ -733,6 +734,16 @@ export const Sidebar = memo(function Sidebar({
         >
           <RiPaletteLine size={15.5} className="sb-nav-icon" />
           <span className="sidebar__label">模板库</span>
+        </button>
+
+        <button
+          type="button"
+          className={`sb-nav-row ${page === 'assets' ? 'is-active' : ''}`}
+          aria-current={page === 'assets' ? 'page' : undefined}
+          onClick={() => onNavigate('assets')}
+        >
+          <RiImage2Line size={15.5} className="sb-nav-icon" />
+          <span className="sidebar__label">资源库</span>
         </button>
 
         <button

@@ -21,7 +21,7 @@ import {
   RiSearchLine,
   RiSparkling2Line,
 } from '@remixicon/react';
-import { App as AntApp, Button, Dropdown, Input, Modal, Switch, Tag, Tooltip } from 'antd';
+import { App as AntApp, Button, Dropdown, Input, Modal, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFileDrop } from '../shared/useFileDrop';
@@ -33,8 +33,6 @@ import { OverviewSearch, SegmentedTabs, ViewToggle } from '../shared/OverviewCon
 import { TopbarPageIcon } from '../shared/TopbarPageIcon';
 import { TopbarMiniButton } from '../TopbarMiniButton';
 import type {
-  DeckPlaybookCatalogItem,
-  DeckPlaybookId,
   PlaybookImportResult,
   PptStyleId,
   StudioAgentSettingsView,
@@ -98,15 +96,16 @@ function getFocusableElements(root: HTMLElement): HTMLElement[] {
 
 interface TemplatesPageProps {
   catalogs: StyleCatalog[];
-  playbooks?: DeckPlaybookCatalogItem[];
   projects: StudioProjectSummary[];
   hasKey: boolean;
   studioAgent?: StudioAgentSettingsView;
+  extractPlaybookWithTemplate?: boolean;
   running: boolean;
   inShow?: boolean;
   sidebarCollapsed?: boolean;
   onCollapseMini?(): void;
   onOpenSettings(): void;
+  onPlaybooksChanged?(): void;
   onUseStyleForNewPpt(styleId: PptStyleId): void;
   onOpenTemplateWorkbench(projectId: string, autoStarted?: boolean): void;
 }
@@ -138,15 +137,16 @@ function resolveStudioOrigin(url?: string, fallback = DEFAULT_STYLE_ORIGIN): str
 
 export const TemplatesPage = memo(function TemplatesPage({
   catalogs,
-  playbooks: playbooksProp,
   projects,
   hasKey,
   studioAgent,
+  extractPlaybookWithTemplate = false,
   running,
   inShow,
   sidebarCollapsed = false,
   onCollapseMini,
   onOpenSettings,
+  onPlaybooksChanged,
   onUseStyleForNewPpt,
   onOpenTemplateWorkbench,
 }: TemplatesPageProps) {
@@ -203,39 +203,9 @@ export const TemplatesPage = memo(function TemplatesPage({
     [setUiSession],
   );
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
-  const [extractPlaybookWithTemplate, setExtractPlaybookWithTemplate] = useState(false);
-  const [playbookModalOpen, setPlaybookModalOpen] = useState(false);
-  const [localPlaybooks, setLocalPlaybooks] = useState<DeckPlaybookCatalogItem[]>([]);
-  const [expandedPlaybookId, setExpandedPlaybookId] = useState<DeckPlaybookId | null>(null);
   const [playbookConflict, setPlaybookConflict] = useState<
     Extract<PlaybookImportResult, { status: 'conflict' }> | null
   >(null);
-  const [playbookRenameTarget, setPlaybookRenameTarget] = useState<{
-    id: DeckPlaybookId;
-    name: string;
-  } | null>(null);
-  const [playbookRenameValue, setPlaybookRenameValue] = useState('');
-
-  const playbooks = playbooksProp && playbooksProp.length > 0 ? playbooksProp : localPlaybooks;
-  const customPlaybooksCount = useMemo(
-    () => playbooks.filter((p) => p.source === 'custom').length,
-    [playbooks],
-  );
-
-  const refreshLocalPlaybooks = useCallback(async () => {
-    try {
-      const list = await api.studioListPlaybooks();
-      setLocalPlaybooks(list);
-    } catch {
-      /* ignore */
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!playbooksProp || playbooksProp.length === 0) {
-      void refreshLocalPlaybooks();
-    }
-  }, [playbooksProp, refreshLocalPlaybooks]);
 
   // Restore page scrollTop on remount and flush latest scrollTop on unmount without per-scroll re-renders
   useLayoutEffect(() => {
@@ -608,41 +578,37 @@ export const TemplatesPage = memo(function TemplatesPage({
     [message],
   );
 
-  const handleImportDesignDoc = useCallback(
-    async (forceExtractPlaybook?: boolean) => {
-      if (busy || running) return;
-      if (!hasKey) {
-        message.warning(describeMissingEngine(studioAgent).toastText);
-        onOpenSettings();
-        return;
+  const handleImportDesignDoc = useCallback(async () => {
+    if (busy || running) return;
+    if (!hasKey) {
+      message.warning(describeMissingEngine(studioAgent).toastText);
+      onOpenSettings();
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.studioChooseTemplateSources({
+        autoRunAgent: true,
+        extractPlaybook: extractPlaybookWithTemplate,
+      });
+      if (res?.projectId) {
+        onOpenTemplateWorkbench(res.projectId, true);
       }
-      setBusy(true);
-      try {
-        const res = await api.studioChooseTemplateSources({
-          autoRunAgent: true,
-          extractPlaybook: forceExtractPlaybook ?? extractPlaybookWithTemplate,
-        });
-        if (res?.projectId) {
-          setPlaybookModalOpen(false);
-          onOpenTemplateWorkbench(res.projectId, true);
-        }
-      } catch (err) {
-        message.error(cleanRpcError(err));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [
-      busy,
-      running,
-      hasKey,
-      studioAgent,
-      extractPlaybookWithTemplate,
-      message,
-      onOpenSettings,
-      onOpenTemplateWorkbench,
-    ],
-  );
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [
+    busy,
+    running,
+    hasKey,
+    studioAgent,
+    extractPlaybookWithTemplate,
+    message,
+    onOpenSettings,
+    onOpenTemplateWorkbench,
+  ]);
 
   const handlePlaybookImportResult = useCallback(
     (res: PlaybookImportResult | null) => {
@@ -652,23 +618,10 @@ export const TemplatesPage = memo(function TemplatesPage({
         return;
       }
       setPlaybookConflict(null);
-      void refreshLocalPlaybooks();
+      onPlaybooksChanged?.();
     },
-    [refreshLocalPlaybooks],
+    [onPlaybooksChanged],
   );
-
-  const handleChooseImportPlaybookZip = useCallback(async () => {
-    if (busy || running) return;
-    setBusy(true);
-    try {
-      const res = await api.studioChooseImportCustomPlaybook();
-      handlePlaybookImportResult(res);
-    } catch (err) {
-      message.error(cleanRpcError(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [busy, running, handlePlaybookImportResult, message]);
 
   const handleImportPlaybookZipPath = useCallback(
     async (filePath: string, strategy: StyleImportConflictStrategy = 'ask') => {
@@ -685,55 +638,6 @@ export const TemplatesPage = memo(function TemplatesPage({
     },
     [busy, running, handlePlaybookImportResult, message],
   );
-
-  const handleExportCustomPlaybook = useCallback(
-    async (playbookId: DeckPlaybookId) => {
-      if (busy) return;
-      setBusy(true);
-      try {
-        await api.studioExportCustomPlaybook(playbookId);
-      } catch (err) {
-        message.error(cleanRpcError(err));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [busy, message],
-  );
-
-  const handleDeleteCustomPlaybook = useCallback(
-    (pb: DeckPlaybookCatalogItem) => {
-      modal.confirm({
-        title: `删除自定义体裁包「${pb.name}」？`,
-        content: '删除后新建 PPT 将不再提供此体裁，已有历史项目的页面内容不受影响。',
-        okText: '删除',
-        okButtonProps: { danger: true },
-        cancelText: '取消',
-        centered: true,
-        onOk: async () => {
-          await api.studioDeleteCustomPlaybook(pb.id);
-          await refreshLocalPlaybooks();
-        },
-      });
-    },
-    [modal, refreshLocalPlaybooks],
-  );
-
-  const handleConfirmPlaybookRename = useCallback(async () => {
-    if (!playbookRenameTarget) return;
-    const trimmed = playbookRenameValue.trim();
-    if (!trimmed) return;
-    setBusy(true);
-    try {
-      await api.studioRenameCustomPlaybook(playbookRenameTarget.id, trimmed);
-      setPlaybookRenameTarget(null);
-      await refreshLocalPlaybooks();
-    } catch (err) {
-      message.error(cleanRpcError(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [playbookRenameTarget, playbookRenameValue, refreshLocalPlaybooks, message]);
 
   const handleImportArchiveResult = useCallback(
     (res: StyleImportResult | null) => {
@@ -1368,20 +1272,6 @@ export const TemplatesPage = memo(function TemplatesPage({
         <span className="topbar__spacer" />
         <div className="tpl-topbar__actions no-drag">
           {!hasKey && <ApiKeyChip onClick={onOpenSettings} />}
-          <Tooltip title="管理叙事体裁技能包（内置解决方案 / 产品介绍 / 操作手册 + 自定义样稿自举体裁包，支持 .zip 导入导出与双提联动）">
-            <button
-              type="button"
-              className="tpl-topbar-btn tpl-topbar-btn--ghost"
-              disabled={busy}
-              onClick={() => {
-                void refreshLocalPlaybooks();
-                setPlaybookModalOpen(true);
-              }}
-            >
-              <RiSparkling2Line size={14} />
-              <span>体裁库{customPlaybooksCount > 0 ? ` (${playbooks.length})` : ''}</span>
-            </button>
-          </Tooltip>
           <Tooltip title="直接导入本应用导出的 .zip 模板包（离线秒装，若含配套体裁包将自动同步载入）">
             <button
               type="button"
@@ -1396,8 +1286,8 @@ export const TemplatesPage = memo(function TemplatesPage({
           <Tooltip
             title={
               extractPlaybookWithTemplate
-                ? '双提模式已开启：导入 PDF / HTML / PPTX 样稿时将同步提取「视觉模板 + 配套叙事体裁 Playbook」'
-                : '上传 PDF / HTML / PPTX 由 AI 提取为模板（可在「体裁库」开启视觉+体裁双提）'
+                ? '双提模式已开启：导入 PDF / HTML / PPTX 样稿时将同步提取「视觉模板 + 配套叙事体裁」（可在「设置 → 叙事体裁」调整）'
+                : '上传 PDF / HTML / PPTX 由 AI 提取为模板（可在「设置 → 叙事体裁」开启视觉+体裁双提）'
             }
           >
             <button
@@ -1451,7 +1341,7 @@ export const TemplatesPage = memo(function TemplatesPage({
                 placeholder="搜索模板名、风格或版式…"
                 value={searchQuery}
                 onChange={setSearchQuery}
-                shortcut={!detailStyleId && !renameTarget && !importConflict}
+                shortcut={!detailStyleId && !renameTarget && !importConflict && !playbookConflict}
               />
               <ViewToggle value={viewMode} onChange={setViewMode} />
             </div>
@@ -2098,173 +1988,7 @@ export const TemplatesPage = memo(function TemplatesPage({
         </div>
       </Modal>
 
-      {/* Playbook Library & Dual-Extraction Modal */}
-      <Modal
-        title="叙事体裁技能包（Playbook 库）"
-        open={playbookModalOpen}
-        centered
-        onCancel={() => setPlaybookModalOpen(false)}
-        footer={null}
-        width={720}
-        getContainer={() => pageRef.current || document.body}
-        destroyOnHidden
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 6 }}>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-              padding: '10px 14px',
-              borderRadius: 10,
-              background: 'rgba(37, 99, 235, 0.06)',
-              border: '1px solid rgba(37, 99, 235, 0.16)',
-            }}
-          >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <strong style={{ fontSize: 13 }}>导入样稿时同步双提「视觉模板 + 配套叙事体裁」</strong>
-              <span style={{ fontSize: 12, opacity: 0.78 }}>
-                开启后，拖入或选择 PDF / HTML / PPTX 样稿时，Agent 将同时归纳章节推进骨架、标题字数与句法规范并自动与新模板配对。
-              </span>
-            </div>
-            <Switch
-              checked={extractPlaybookWithTemplate}
-              onChange={setExtractPlaybookWithTemplate}
-            />
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span style={{ fontSize: 12, opacity: 0.72 }}>
-              共 {playbooks.length} 套体裁包（内置 {playbooks.filter((p) => p.source === 'builtin').length} 套 · 自定义{' '}
-              {customPlaybooksCount} 套）
-            </span>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <Button
-                size="small"
-                icon={<RiFolderZipLine size={14} />}
-                disabled={busy || running}
-                onClick={() => void handleChooseImportPlaybookZip()}
-              >
-                导入体裁包 (.zip)
-              </Button>
-              <Button
-                size="small"
-                type="primary"
-                icon={<RiFileUploadLine size={14} />}
-                disabled={busy || running}
-                onClick={() => void handleImportDesignDoc(true)}
-              >
-                从样稿双提新体裁
-              </Button>
-            </div>
-          </div>
-
-          <div style={{ maxHeight: 420, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {playbooks.map((pb) => {
-              const expanded = expandedPlaybookId === pb.id;
-              const pairedStyle = pb.pairedStyleId
-                ? catalogs.find((c) => c.id === pb.pairedStyleId)
-                : undefined;
-              return (
-                <div
-                  key={pb.id}
-                  style={{
-                    padding: '12px 14px',
-                    borderRadius: 10,
-                    border: '1px solid rgba(148, 163, 184, 0.25)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 6,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <strong style={{ fontSize: 14 }}>{pb.name}</strong>
-                      <Tag color={pb.source === 'custom' ? 'blue' : 'default'} style={{ margin: 0 }}>
-                        {pb.source === 'custom' ? '自定义' : '内置'}
-                      </Tag>
-                      <Tag style={{ margin: 0 }}>交付：{pb.defaultDeliveryMode}</Tag>
-                      <Tag style={{ margin: 0 }}>页框：{pb.defaultChromeMode}</Tag>
-                      {pairedStyle && (
-                        <Tag color="geekblue" style={{ margin: 0 }}>
-                          配对模板：{pairedStyle.name}
-                        </Tag>
-                      )}
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <Button
-                        size="small"
-                        type="text"
-                        onClick={() => setExpandedPlaybookId(expanded ? null : pb.id)}
-                      >
-                        {expanded ? '收起规范' : '查看规范'}
-                      </Button>
-                      {pb.source === 'custom' && (
-                        <>
-                          <Tooltip title="导出 .playbook.zip">
-                            <Button
-                              size="small"
-                              type="text"
-                              icon={<RiDownload2Line size={14} />}
-                              onClick={() => void handleExportCustomPlaybook(pb.id)}
-                            />
-                          </Tooltip>
-                          <Tooltip title="重命名">
-                            <Button
-                              size="small"
-                              type="text"
-                              icon={<RiEditLine size={14} />}
-                              onClick={() => {
-                                setPlaybookRenameTarget({ id: pb.id, name: pb.name });
-                                setPlaybookRenameValue(pb.name);
-                              }}
-                            />
-                          </Tooltip>
-                          <Tooltip title="删除自定义体裁">
-                            <Button
-                              size="small"
-                              type="text"
-                              danger
-                              icon={<RiDeleteBinLine size={14} />}
-                              onClick={() => handleDeleteCustomPlaybook(pb)}
-                            />
-                          </Tooltip>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <div style={{ fontSize: 12.5, opacity: 0.82, lineHeight: 1.5 }}>{pb.summary}</div>
-                  {pb.triggerKeywords && pb.triggerKeywords.length > 0 && (
-                    <div style={{ fontSize: 12, opacity: 0.68 }}>
-                      自动路由触发词：{pb.triggerKeywords.join(' / ')}
-                    </div>
-                  )}
-                  {expanded && (
-                    <pre
-                      style={{
-                        margin: '6px 0 0',
-                        padding: 10,
-                        borderRadius: 8,
-                        background: 'rgba(15, 23, 42, 0.05)',
-                        fontSize: 12,
-                        lineHeight: 1.55,
-                        whiteSpace: 'pre-wrap',
-                        maxHeight: 220,
-                        overflowY: 'auto',
-                      }}
-                    >
-                      {pb.playbookMd}
-                    </pre>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </Modal>
-
-      {/* Playbook Import Conflict Modal */}
+      {/* Playbook Import Conflict Modal (for drag-and-drop .playbook.zip) */}
       <Modal
         title="本机已存在相同体裁包"
         open={Boolean(playbookConflict)}
@@ -2303,34 +2027,6 @@ export const TemplatesPage = memo(function TemplatesPage({
             <strong>{playbookConflict.incomingName}</strong>」，请选择处理方式：
           </p>
         )}
-      </Modal>
-
-      {/* Playbook Rename Modal */}
-      <Modal
-        title="重命名自定义体裁包"
-        open={Boolean(playbookRenameTarget)}
-        centered
-        onCancel={() => !busy && setPlaybookRenameTarget(null)}
-        onOk={() => void handleConfirmPlaybookRename()}
-        okText="保存"
-        cancelText="取消"
-        confirmLoading={busy}
-        width={400}
-        getContainer={() => pageRef.current || document.body}
-        destroyOnHidden
-      >
-        <div style={{ paddingTop: 8 }}>
-          <Input
-            value={playbookRenameValue}
-            onChange={(e) => setPlaybookRenameValue(e.target.value)}
-            onPressEnter={(e) => {
-              if (!e.nativeEvent.isComposing) void handleConfirmPlaybookRename();
-            }}
-            placeholder="请输入体裁包名称"
-            maxLength={40}
-            autoFocus
-          />
-        </div>
       </Modal>
     </div>
   );

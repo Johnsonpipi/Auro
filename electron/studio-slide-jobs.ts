@@ -35,6 +35,9 @@ export function slideOutlineSpecHash(styleId: string, spec: StudioOutlineSlide, 
   if (spec.chromeMode && spec.chromeMode !== 'standard') {
     payload.chromeMode = spec.chromeMode;
   }
+  if (spec.assetRefs && spec.assetRefs.length > 0) {
+    payload.assetRefs = spec.assetRefs;
+  }
   return createHash('sha256')
     .update(JSON.stringify(payload))
     .digest('hex')

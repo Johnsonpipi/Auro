@@ -1,3 +1,25 @@
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir } from 'node:fs/promises';
+import * as path from 'node:path';
+import {
+  inspectLibraryAssets,
+  MAX_INSPECT_LIBRARY_ASSETS,
+  resolveAndMaterializeSlideAssets,
+  type InvalidAssetRefInfo,
+  type ResolveSlideAssetsResult,
+} from './asset-materialize';
+import {
+  findClosestAssetIds,
+  formatDynamicAssetLibrarySummary,
+  searchAssetLibrary,
+} from './asset-search';
+import {
+  assetBlobAbsPath,
+  isAssetVisibleForWiki,
+  isSafeAssetId,
+  listVisibleAssetRecordsForWiki,
+} from './asset-store';
+import { getBuiltinIconById, isBuiltinIconId } from './builtin-icons';
 import { captionSlots, replaceCaption } from './studio-charts/captions';
 import { blockNames } from './studio-charts/business';
 import { planSlideRoute, type SlideRoute } from './studio-charts/route';
@@ -7,6 +29,7 @@ import { digest, protectBody, semanticSection, stale } from './studio-charts/sna
 import { compileShowcasePage } from './studio-showcase/compile';
 import {
   buildShowcasePageForSlide,
+  materializeShowcaseSpecAssets,
   planShowcaseEdit,
   pointShowcaseEditArgs,
   reflowShowcaseEdits,
@@ -90,8 +113,11 @@ import {
   currentSettings,
   llmSettings,
   paceSettings,
+  resolveLlmProfileAuth,
+  resolveStudioAgentForChannel,
   studioAgentSettings,
   studioBatchConcurrency,
+  type ResolvedStudioAgentChannel,
 } from './settings';
 import {
   formatCachedMediaVisionContext,
@@ -123,13 +149,23 @@ import {
   getChannelMessages,
   readSlotsWithSidecar,
   stampSlideCardsAligned,
+  studioAssetsDir,
   updateSlideHtmlAndCheckStale,
 } from './studio-store';
 import {
   AgyEffortLevel,
+  AssetInspectParams,
+  AssetInspectResult,
+  AssetKind,
+  AssetSearchParams,
+  AssetSearchResponse,
+  CodexEffortLevel,
   DeckBrief,
   DeckCheckIssue,
   DeckCheckReport,
+  LibraryAssetRecord,
+  LlmProvider,
+  LlmThinkingEffort,
   PptStyleId,
   SlideCards,
   SlidePriority,
@@ -139,13 +175,16 @@ import {
   StudioAgentEngine,
   StudioAgentStep,
   StudioAgentTodo,
+  StudioAssetRef,
   StudioChatChannel,
   StudioChatMessage,
   StudioEditScope,
   StudioGenerateScriptsOptions,
   StudioGenerateScriptsResult,
   StudioOutline,
+  StudioOutlineAssetRole,
   StudioOutlineSlide,
+  StudioOutlineSlideAssetRef,
   StudioProgress,
   StudioProject,
   StudioRefTarget,
@@ -264,6 +303,7 @@ export interface StudioAgentHost {
     slideSpec: StudioOutlineSlide;
     brief: DeckBrief;
     uploadedImages?: StudioUploadedImage[];
+    visibleLibraryRecords?: LibraryAssetRecord[];
     extraInstruction?: string;
     cacheKey?: string;
     onUsage?: (usage: AgentTokenUsage) => void;
@@ -274,6 +314,7 @@ export interface StudioAgentHost {
     items: { slideIndex: number; slideSpec: StudioOutlineSlide; chartFallbackNote?: string }[];
     brief: DeckBrief;
     uploadedImages?: StudioUploadedImage[];
+    visibleLibraryRecords?: LibraryAssetRecord[];
     extraInstruction?: string;
     cacheKey?: string;
     onUsage?: (usage: AgentTokenUsage) => void;
@@ -284,6 +325,7 @@ export interface StudioAgentHost {
     chunks: SlidesMicroBatchChunkInput[];
     brief: DeckBrief;
     uploadedImages?: StudioUploadedImage[];
+    visibleLibraryRecords?: LibraryAssetRecord[];
     cacheKey?: string;
     onChunkStart?: (chunkIndex: number) => void;
     onChunkComplete?: (chunkIndex: number, results: Map<number, GeneratedSlideResult> | null) => Promise<void>;
@@ -291,6 +333,22 @@ export interface StudioAgentHost {
     onUsage?: (usage: AgentTokenUsage) => void;
     signal?: AbortSignal;
   }): Promise<void>;
+  /** Asset Library bridge methods (populated by StudioService.createAgentHost). */
+  getVisibleLibraryRecords?(): Promise<LibraryAssetRecord[]>;
+  /** Synchronous snapshot of visible Asset Library records for `dynamicSuffix` prompt construction. */
+  getVisibleLibraryRecordsSync?(): LibraryAssetRecord[];
+  searchAssetLibrary?(params: AssetSearchParams): Promise<AssetSearchResponse>;
+  inspectLibraryAssets?(
+    params: AssetInspectParams & { engine: StudioAgentEngine; signal?: AbortSignal },
+  ): Promise<AssetInspectResult>;
+  resolveAndMaterializeSlideHtml?(
+    html: string,
+    mode: 'strict' | 'lenient',
+  ): Promise<ResolveSlideAssetsResult>;
+  materializeLibraryAsset?(assetId: string): Promise<{
+    assetRelPath: string;
+    asset: LibraryAssetRecord;
+  } | null>;
   getWikiPrefixSync?(): string;
   readWikiPage?(slug: string): Promise<string>;
   searchWiki?(query: string): Promise<string>;
@@ -439,6 +497,10 @@ export interface StudioAgentRunParams {
   askContext?: StudioAskContext;
   /** Optional raster images directly attached/pasted in this user turn so vision-capable engines can inspect them immediately. */
   userImages?: Array<{ mimeType: string; data: string; name?: string; assetRelPath?: string }>;
+  /** Explicit Asset Library references attached/@-mentioned in this user turn (`mandatory` vs `reference`). */
+  assetRefs?: StudioAssetRef[];
+  /** Optional synchronous visible Asset Library records snapshot (never injected into `staticPrefix`). */
+  visibleLibraryRecords?: LibraryAssetRecord[];
   signal: AbortSignal;
   onTurnUpdate: (turn: StudioChatMessage | null) => void;
   interjections?: StudioInterjectionInbox;
@@ -1258,7 +1320,7 @@ const REDACTED_HTML_CACHE_MAX_PER_PROJECT = 512;
 const REDACTED_HTML_MAX_PROJECTS = 16;
 const DEFAULT_REDACTED_SCOPE = '__global__';
 const redactedHtmlStoresByProject = new Map<string, Map<string, string>>();
-const REDACTED_TOKEN_RE = /<!--__STUDIO_REDACTED_SVG_[0-9a-f]{8}__-->|__STUDIO_REDACTED_DATA_URI_[0-9a-f]{8}__/g;
+const REDACTED_TOKEN_RE = /<!--__STUDIO_REDACTED_(?:SVG|ICON)_[0-9a-f]{8}__-->|__STUDIO_REDACTED_DATA_URI_[0-9a-f]{8}__/g;
 
 function getRedactedStore(projectId?: string, create = false): Map<string, string> | undefined {
   const scope = projectId?.trim() || DEFAULT_REDACTED_SCOPE;
@@ -1385,6 +1447,23 @@ function findOutermostSvgSpans(html: string): Array<{ start: number; end: number
   return spans;
 }
 
+function findOpeningTagEnd(markup: string): { gtIndex: number; selfClosing: boolean } | null {
+  let quote: string | null = null;
+  for (let i = 0; i < markup.length; i += 1) {
+    const ch = markup[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      let k = i - 1;
+      while (k > 0 && /\s/.test(markup[k])) k -= 1;
+      return { gtIndex: i, selfClosing: markup[k] === '/' };
+    }
+  }
+  return null;
+}
+
 export function redactBulkySlideHtml(html: string, projectId?: string): { html: string; redactedCount: number } {
   let redactedCount = 0;
   let out = html.replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]{512,}/gi, (match) => {
@@ -1402,6 +1481,34 @@ export function redactBulkySlideHtml(html: string, projectId?: string): { html: 
     for (const span of svgSpans) {
       rebuilt += out.slice(cursor, span.start);
       const match = out.slice(span.start, span.end);
+
+      // Priority 1 (before generic >3000B SVG folding): match ANY `<svg>` carrying `data-studio-icon`
+      // regardless of byte size, folding ONLY its innerHTML while preserving the opening tag & style attrs.
+      const openInfo = findOpeningTagEnd(match);
+      const openTag = openInfo ? match.slice(0, openInfo.gtIndex + 1) : '';
+      const hasStudioIconAttr = Boolean(
+        openInfo && !openInfo.selfClosing && /\bdata-studio-icon\s*=\s*(?:"[^"]+"|'[^']+'|[^\s>]+)/i.test(openTag),
+      );
+      if (hasStudioIconAttr && openInfo) {
+        const closeMatch = match.match(/<\/svg\s*>$/i);
+        if (closeMatch) {
+          const closeTag = closeMatch[0];
+          const inner = match.slice(openInfo.gtIndex + 1, match.length - closeTag.length);
+          if (inner.length > 0 && !/^\s*<!--__STUDIO_REDACTED_ICON_[0-9a-f]{8}__-->\s*$/i.test(inner)) {
+            const hash = crypto.createHash('sha256').update(inner).digest('hex').slice(0, 8);
+            const token = `<!--__STUDIO_REDACTED_ICON_${hash}__-->`;
+            rememberRedactedPayload(token, inner, projectId);
+            redactedCount += 1;
+            rebuilt += `${openTag}${token}${closeTag}`;
+          } else {
+            rebuilt += match;
+          }
+          cursor = span.end;
+          continue;
+        }
+      }
+
+      // Priority 2: generic bulky inline `<svg>` (>3000 bytes) without `data-studio-icon`
       if (match.length > 3000) {
         const hash = crypto.createHash('sha256').update(match).digest('hex').slice(0, 8);
         const token = `<!--__STUDIO_REDACTED_SVG_${hash}__-->`;
@@ -1439,6 +1546,7 @@ export function applySurgicalSectionEdits(
   sectionHtml: string,
   edits: { oldString: string; newString: string; replaceAll?: boolean }[],
   projectId?: string,
+  opts?: { skipSanitize?: boolean },
 ): { ok: true; html: string; applied: number } | { ok: false; error: string } {
   let current = sectionHtml;
   let applied = 0;
@@ -1530,12 +1638,26 @@ export function applySurgicalSectionEdits(
   if (!/<section\b[\s\S]*<\/section>/i.test(current)) {
     return { ok: false, error: '编辑后破坏了顶层 <section>...</section> 闭合标签，本次修改已拒绝。' };
   }
+  if (opts?.skipSanitize) {
+    const rawMatch = current.trim().match(/<section\b[\s\S]*<\/section>/i);
+    if (!rawMatch) {
+      return { ok: false, error: '编辑后破坏了顶层 <section>...</section> 闭合标签，本次修改已拒绝。' };
+    }
+    return { ok: true, html: rawMatch[0], applied };
+  }
   const cleaned = sanitizeSectionHtml(current).trim();
   const secMatch = cleaned.match(/<section\b[\s\S]*<\/section>/i);
   if (!secMatch) {
     return { ok: false, error: '编辑后破坏了顶层 <section>...</section> 闭合标签，本次修改已拒绝。' };
   }
   return { ok: true, html: secMatch[0], applied };
+}
+
+function extractRawSectionOnly(rawHtml: string): string {
+  let s = (rawHtml || '').trim();
+  s = s.replace(/^```(?:html)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  const m = s.match(/<section\b[\s\S]*<\/section>/i);
+  return m ? m[0].trim() : '';
 }
 
 function visibleToActualSlideNumber(slides: StudioSlide[], visibleOneBased: number): number {
@@ -1621,6 +1743,35 @@ function buildCardsFromInput(
 }
 
 // ── Tool Definitions ───────────────────────────────────────────────────────────
+
+const VALID_OUTLINE_ASSET_ROLES: StudioOutlineAssetRole[] = [
+  'hero',
+  'screenshot',
+  'logo',
+  'icon',
+  'diagram',
+  'background',
+];
+
+const OUTLINE_SLIDE_ASSET_REFS_SCHEMA: AgentToolSpec['parameters'] = {
+  type: 'array',
+  description:
+    '可选：本页绑定的资源库真实素材列表（必须先经 search_asset_library 或工作区上下文核实 assetId，严禁编造）。核心产品截图、主视觉、架构图与用户强制指定素材应在大纲阶段直接分配到对应页。',
+  items: {
+    type: 'object',
+    properties: {
+      assetId: { type: 'string', description: '资源库真实 assetId（如 ast_...）' },
+      role: {
+        type: 'string',
+        enum: [...VALID_OUTLINE_ASSET_ROLES],
+        description: '素材在本页的用途角色（hero / screenshot / logo / icon / diagram / background）',
+      },
+      required: { type: 'boolean', description: '是否本页必用（默认 true）' },
+      note: { type: 'string', description: '可选：简短使用或构图说明（≤40 字）' },
+    },
+    required: ['assetId', 'role'],
+  },
+};
 
 const MANUAL_SCREENSHOT_SCHEMA: AgentToolSpec['parameters'] = {
   type: 'object',
@@ -1843,6 +1994,7 @@ const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
               },
               visualBrief: { type: 'string', description: '推荐版面组织形式（如“应用窗口截图+右侧三步操作轨”“Bento三格特性拼图”“四层架构图”）或配图画面主体。数据页写明图表类型，跨柱增长箭头写明指标列和起止类别。' },
               screenshot: MANUAL_SCREENSHOT_SCHEMA,
+              assetRefs: OUTLINE_SLIDE_ASSET_REFS_SCHEMA,
               speakerIntent: { type: 'string', description: '下沉到隐身提词器的补充论据、实机 Demo 衔接或培训带教防坑提示（≤80 字）' },
               budgetSec: { type: 'integer', description: '本页讲演秒数（20～120）' },
             },
@@ -1898,6 +2050,7 @@ const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
                   pointsMarkdown: { type: 'string' },
                   visualBrief: { type: 'string' },
                   screenshot: MANUAL_SCREENSHOT_SCHEMA,
+                  assetRefs: OUTLINE_SLIDE_ASSET_REFS_SCHEMA,
                   speakerIntent: { type: 'string' },
                   budgetSec: { type: 'integer' },
                   skip: { type: 'boolean' },
@@ -2337,6 +2490,84 @@ const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
           description: '检查目标：slide=仅检查幻灯片画布文案（默认）；script=仅检查口播讲稿与提词卡；both=同时检查画布文案与讲稿',
         },
       },
+    },
+  },
+  {
+    name: 'search_asset_library',
+    description:
+      '纯本地毫秒级检索「PPT 资源库」（全局资产库 + 当前项目专属资产；搜 icon 时默认自动合入离线内置 ~293 个 RemixIcon 单色矢量子集 builtin:ri-*，用户自定义图标优先；0 LLM 消耗，单次返回严格精简 <2.8KB）。规划大纲（write_outline）或单页编辑/换图/换图标前，凡涉及品牌 Logo、产品界面截图、产品实拍、架构图或自定义/内置矢量图标，必须优先调用本工具检索复用真实资产，严禁编造 assetId 或用 AI 生图伪造产品界面/Logo。支持留空 query 按 kind 分页浏览。',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: '可选：中英文检索词（按名称、标签、描述、AI 语义标签、文件名与界面控件匹配）；留空则进入浏览模式按项目优先与复用度列出',
+        },
+        kind: {
+          type: 'string',
+          enum: ['all', 'logo', 'product', 'icon', 'photo', 'illustration'],
+          description: '可选：按资产类别过滤（默认 all；传 icon 时默认包含内置 ~293 个 RemixIcon 矢量子集，用户自定义图标优先）',
+        },
+        scope: {
+          type: 'string',
+          enum: ['auto', 'project', 'global'],
+          description: '可选：auto=项目专属优先+全局库（默认）；project=仅当前项目专属；global=仅全局库',
+        },
+        orientation: {
+          type: 'string',
+          enum: ['any', 'landscape', 'portrait', 'square'],
+          description: '可选：偏好画幅方向软加权',
+        },
+        recommendedBg: {
+          type: 'string',
+          enum: ['any', 'light', 'dark'],
+          description: '可选：偏好适用底色（浅底页传 light，深底页传 dark）',
+        },
+        includeBuiltinIcons: {
+          type: 'boolean',
+          description: '可选：是否包含离线内置 ~293 个 RemixIcon 单色矢量子集（builtin:ri-*，自定义图标优先）；kind="icon" 时默认 true，其他分类默认 false',
+        },
+        limit: {
+          type: 'integer',
+          description: '可选：单次返回条数（默认 8，上限 14）',
+        },
+        offset: {
+          type: 'integer',
+          description: '可选：分页偏移量（默认 0）',
+        },
+      },
+    },
+  },
+  {
+    name: 'inspect_library_assets',
+    description:
+      '按需细看 1～4 项资源库资产的详细元数据、SVG 矢量规格、缓存的界面控件坐标（uiDetail）或安全位图采样（绝不传出 image/svg+xml）。当需要看清产品截图中的真实界面控件、构图细节或提取操作手册 UI 区域（extractUiRegions: true）时调用。',
+    parameters: {
+      type: 'object',
+      properties: {
+        assetIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要查看的资源库 assetId 列表（1～4 项，来自 search_asset_library 或工作区上下文）',
+        },
+        focus: {
+          type: 'string',
+          description: '可选：本次看图重点（如“识别界面标题、按钮原文与操作流转顺序”）',
+        },
+        extractUiRegions: {
+          type: 'boolean',
+          description: '可选：是否对产品截图执行 UI 控件区域提取并回写全局缓存（默认 false）',
+        },
+        includeRawImages: {
+          type: 'boolean',
+          description: '可选：命中缓存时是否仍附带安全位图采样进入多模态上下文（默认 false）',
+        },
+        refresh: {
+          type: 'boolean',
+          description: '可选：强制刷新视觉解析（默认 false）',
+        },
+      },
+      required: ['assetIds'],
     },
   },
   {
@@ -3013,6 +3244,14 @@ export function buildAgentSystemPrompt(_params?: StudioAgentRunParams): string {
    - **成对增删步骤与箭头**：含 \`→\` / \`↓\` 箭头的步骤链，严格保证 \`N\` 个步骤块配 \`N-1\` 个独立箭头格并同步对齐 \`grid-template-columns\`；正文句子中间避免写 \`→\`，改写为“由 A 升级为 B”或“从 A 走向 B”。
    - **零模板残留**：绝不残留“品牌名称”“BRAND NAME”“智能运营平台”等模板示例词。
    - **配图槽位 \`<image-slot>\`**：如需配图槽位，保留或设置 \`id\`/\`shape\`/\`fit\`，写清贴合当前风格材质的中文 \`placeholder\` 和 \`data-prompt\`（注明“无文字、无 Logo”），不写示例 \`src\`。
+   - **PPT 资源库复用与选型优先级阶梯（P0 > P1 > P2 > P3，必须严格遵守）**：
+     - **P0（最高优先）**：用户本轮 \`@\` 或显式指定为 \`mandatory\`（强制使用）的资源库素材，规划大纲时必须分配到对应页的 \`assetRefs\`（或 \`logoAsset\`/\`logoAssetDark\`），生成或编辑页面时必须真实落地；标记为 \`reference\`（候选参考）的素材可按相关性贴原图或仅作构图/配色参考。
+     - **P1（真实产品图/Logo/自定义图标必须先查库复用，严禁伪造）**：凡涉及品牌 Logo、产品界面截图、产品实拍、架构图或自定义业务图标，**必须先调用 \`search_asset_library\` 按需查库复用**（需看清截图细节或提取控件坐标时再调 \`inspect_library_assets\`），**严禁用 \`<image-slot data-prompt="...">\` 走 AI 生图伪造产品界面或 Logo**。
+     - **P2（概念氛围图才走 AI 生图）**：仅当查库无合适真实素材、且该页确需抽象概念图或氛围背景时，才创建带 \`data-prompt\` 的 AI 配图槽位（\`<image-slot>\`）。
+     - **P3（图标库优先于手写 SVG）**：优先复用用户自定义图标库（\`ast_*\`），其次复用离线内置 RemixIcon 矢量子集（\`builtin:ri-*\`，通过 \`search_asset_library(kind="icon")\` 检索），最后才手写极简单色线性 \`<svg>\`，全程严禁 Emoji。
+   - **作者态资源库引用语法（严禁输出本机绝对路径或抄写冗长原始 SVG）**：
+     - 位图 / 产品图 / 照片 / 多色 Logo / 复杂 SVG：统一使用逻辑 URI **\`src="asset://<assetId>"\`**（如 \`<image-slot id="p03-main" src="asset://ast_..." data-source="user" fit="contain">\`、\`<img src="asset://ast_..." alt="...">\`，或在 \`edit_showcase_block\` 的 \`asset\` 字段直接写 \`asset://<assetId>\`），提交时系统会自动校验并快照物化为相对路径 \`assets/lib-...\`。
+     - 矢量图标（自定义 \`ast_*\` 或离线内置 \`builtin:ri-*\`）：使用占位短标签 **\`<span data-studio-icon="<assetId>" style="display:inline-flex;width:28px;height:28px;color:var(--accent);"></span>\`**（亦支持 \`data-studio-icon="builtin:ri-..."\`）；在 \`edit_slide\` 中更换页面已有受管图标时，**只需将 \`data-studio-icon\` 属性改为新 \`<assetId>\`**（勿改动 \`data-studio-icon-applied\` 或其他未涉及图标），或直接替换为上述 \`<span data-studio-icon="<newId>" ...></span>\`，系统会自动展开新几何并完整保留原样式与同页其他旧图标。
    - **优先复用用户已上传图片**：若工作区上下文包含已存入 \`deck/assets/\` 的用户图片，规划大纲时在对应页 \`visualBrief\` 中注明引用 \`assets/...\`，生成或编辑页面时直接在 \`<image-slot src="assets/..." data-source="user">\` 或 \`<img src="assets/..." data-slot-user="1">\`（Logo 用 \`logoAsset\`）中引用该路径。
 4. **台面克制，口播后置解耦**：PPT 台面只放清晰判断与结构骨架，避免堆砌长段口语解释；口播逐字稿与提词卡已从生页阶段解耦，默认等全部页面定稿后在「讲稿」页签或通过 \`generate_deck_scripts\` 一次性连贯生成全篇。
 5. **严禁杜撰事实**：不编造客户名、案例或具体百分比数字；资料未给数字时用定性对比或标注“【待补充口径】”。
@@ -3150,6 +3389,11 @@ ${activePlaybook.playbookMd}`;
             .map((m) => `\`${m.assetRelPath}\``)
             .join('、')}${uninspectedMedia.length > 6 ? ' 等' : ''}）。在调用 \`write_outline\` 之前，**必须先调用 \`inspect_uploaded_media\`**（单次最多传 ${MAX_INSPECT_MEDIA_BATCH} 个 \`assets\`，超出可并行调用）看清真实界面名称、操作流转顺序与可见按钮原文！若工具返回 \`visionUnavailable: true\` 且仅靠文件名无法确认顺序，请调用 \`ask_user\` 向用户确认，**严禁不看图盲排步骤或凭空编造软件里不存在的按钮名**。`
         : '';
+    const visibleLibRecs = resolveSyncVisibleLibraryRecords(params);
+    const assetLibraryStage1Rule =
+      visibleLibRecs.length > 0
+        ? `\n    - **大纲前先查资源库复用真实素材（P1 铁律）**：当前资源库已有可用素材（见下方「PPT 资源库动态摘要」）。在调用 \`write_outline\` 之前，请先用 1～2 次并行 \`search_asset_library\`（如 \`kind: "product"\` / \`kind: "logo"\` / \`kind: "photo"\`）盘点真实产品截图、架构图与品牌素材，并将命中的真实 \`assetId\` 绑定到对应大纲页的 \`assetRefs\`（严禁编造 \`assetId\`，严禁用 AI 生图伪造产品界面）。`
+        : '';
     return `## 本轮任务模式：先规划结构化大纲，待用户确认后再生成页面（当前${hasOutline ? '已有大纲草稿、尚未生成幻灯片' : '尚未创建大纲与幻灯片'}）
 - **当前生效/推荐体裁（Playbook）**：\`${activePlaybook.id}\`（${activePlaybook.name}，建议交付形态 \`${playbookRoute.deliveryMode}\` — ${playbookRoute.reason}）
 - **当前体裁单页标题上限**：≤ ${activePlaybook.copyPolicy.titleMaxChars} 字（正文页标题请精炼直给，严格控制在上限以内，避免换行折断）
@@ -3162,8 +3406,8 @@ ${activePlaybook.playbookMd}
 严格遵循「先确认大纲 → 再生成幻灯片」的两阶段闭环：
 - **阶段 A — 规划或修订大纲（默认主路径）**：
   - 只要当前尚无大纲（\`!hasOutline\`），或本轮用户要求整理、调整、增删、修改大纲：
-    1. 调用 \`update_todos\` 仅规划大纲阶段步骤（例如：读取资料${uninspectedMedia.length > 0 ? '与上传截图/视频画面' : ''}与风格规范 → 规划并写入结构化大纲 → 输出大纲概览待用户审阅确认）；
-    2. 仅当参考文档较大未在工作区快照全文内联时，调用 \`read_brief\` 读取全文；若需核对 \`${preferredStyle}\` 规范可调用 \`read_style_spec\`；${mediaInspectRule}
+    1. 调用 \`update_todos\` 仅规划大纲阶段步骤（例如：读取资料${uninspectedMedia.length > 0 ? '与上传截图/视频画面' : ''}${visibleLibRecs.length > 0 ? '并检索资源库素材' : ''}与风格规范 → 规划并写入结构化大纲 → 输出大纲概览待用户审阅确认）；
+    2. 仅当参考文档较大未在工作区快照全文内联时，调用 \`read_brief\` 读取全文；若需核对 \`${preferredStyle}\` 规范可调用 \`read_style_spec\`；${mediaInspectRule}${assetLibraryStage1Rule}
     3. 调用 \`write_outline\`（若已有大纲仅局部微调可调用 \`patch_outline\`）写入结构化页面大纲（显式填入契合的 \`playbookId\`、\`deliveryMode\`、单页 \`archetype\` 与 \`chromeMode\`；**铁律：若用户上传的是既有分页大纲如 P1..P20 或指定了页数，必须 100% 严格保留完整页数与 1:1 页序，绝不合并删减！正文内容页优先用 \`layoutId: "auto"\` 随内容自适应编排**；文案严格遵守当前体裁规范与「大纲文案与脱稿结构铁律」）；
     4. 若 \`write_outline\` 或 \`patch_outline\` 返回了 \`copyAudit\`，在全部页面落盘后立即用 **1 次** \`patch_outline\` 按「最小改动 + 信息守恒」把命中处修顺（最多修 1 轮，勿反复重改）；
     5. **大纲写完（及必要的 1 轮文案修顺）后必须立即停下**，用清晰简明的中文总结当前采用的体裁模式、每页标题与核心逻辑，邀请用户在左侧大纲视图审阅、直接修改或提出调整意见（若用户意图含糊可顺带提示支持随时切换为其他体裁），确认后再点击「确认大纲并生成幻灯片」或在对话中告知开始生成。**严禁在用户尚未审阅确认大纲前，同一轮擅自调用 \`generate_slides_batch\`！**
@@ -3219,6 +3463,97 @@ ${SCRIPT_STYLE}`;
 - **生图与口播按需（批量改口播严禁逐页 edit_slide 硬刷）**：仅当用户明确要求生成/重绘配图时调用 \`generate_slot_images\`；当用户只要求修改 1～6 页口播稿/提词卡而不改 PPT 画面时，优先调用 \`read_slide_scripts\` + \`edit_slide_scripts\`（不改 HTML、自动记入讲稿历史修订记录、无需版面质检）；当用户要求生成、补齐、按长稿重写或全篇重顺 ≥6 页口播稿时，**必须调用 \`generate_deck_scripts\`**（传入 \`customInstruction\` / \`talkSec\` / \`slideNumbers\`）连贯生成并逐段落盘——若工具返回 \`remainingSlideNumbers\`，直接带上 \`slideNumbers\` 与 \`narrativeArc\` 续调 \`generate_deck_scripts\`，**严禁退化成连续并发十几个 \`edit_slide\` 撑爆上下文**。
 
 ${activePlaybook.playbookMd}`;
+}
+
+function resolveSyncVisibleLibraryRecords(params: StudioAgentRunParams): LibraryAssetRecord[] {
+  if (params.host.getVisibleLibraryRecordsSync) {
+    return params.host.getVisibleLibraryRecordsSync();
+  }
+  if (params.visibleLibraryRecords) {
+    return params.visibleLibraryRecords;
+  }
+  return [];
+}
+
+function formatExplicitTurnAssetRefsBlock(
+  assetRefs: ReadonlyArray<StudioAssetRef> | undefined,
+  visibleRecords: ReadonlyArray<LibraryAssetRecord>,
+): string {
+  if (!assetRefs || assetRefs.length === 0) return '';
+  const byId = new Map(visibleRecords.map((r) => [r.id, r] as const));
+  const mandatory: StudioAssetRef[] = [];
+  const reference: StudioAssetRef[] = [];
+  const seen = new Set<string>();
+  for (const ref of assetRefs) {
+    const id = String(ref?.assetId || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    if (ref.roleHint === 'reference') {
+      reference.push(ref);
+    } else {
+      mandatory.push(ref);
+    }
+  }
+  if (mandatory.length === 0 && reference.length === 0) return '';
+
+  const formatLine = (ref: StudioAssetRef): string => {
+    if (isBuiltinIconId(ref.assetId)) {
+      const entry = getBuiltinIconById(ref.assetId);
+      const label = entry?.name || ref.name;
+      return `- \`<span data-studio-icon="${ref.assetId}"></span>\`（\`${ref.assetId}\`｜《${label}》｜icon｜内置单色矢量 currentColor）`;
+    }
+    const rec = byId.get(ref.assetId);
+    const kind = rec?.kind ?? ref.kind;
+    const scope = rec?.scope ?? ref.scope;
+    const dims = rec?.width && rec?.height ? `${rec.width}×${rec.height}` : '';
+    const bg = rec?.pixelMeta?.backgroundType ? `bg=${rec.pixelMeta.backgroundType}` : '';
+    const recBg =
+      rec?.pixelMeta?.recommendedBg && rec.pixelMeta.recommendedBg !== 'any'
+        ? `推荐底色=${rec.pixelMeta.recommendedBg}`
+        : '';
+    const desc = (rec?.description || rec?.aiMeta?.summaryZh || rec?.aiDescription || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+    const meta = [kind, scope === 'project' ? '项目专属' : '全局', dims, bg, recBg].filter(Boolean).join('｜');
+    return `- \`asset://${ref.assetId}\`（\`${ref.assetId}\`｜《${rec?.name || ref.name}》｜${meta}${desc ? `｜${desc}` : ''}）`;
+  };
+
+  const blocks: string[] = [];
+  if (mandatory.length > 0) {
+    blocks.push(
+      [
+        '## 本轮用户显式指定素材 — 强制必用（mandatory，P0 最高优先级）',
+        ...mandatory.map(formatLine),
+        '- 硬性要求：规划大纲（`write_outline` / `patch_outline`）时，必须将以上每一项 `mandatory` 素材分配到至少一页的 `assetRefs`（Logo 可绑定至 `logoAsset` / `logoAssetDark`）；单页生成或编辑时必须在页面中实际落位使用。',
+      ].join('\n'),
+    );
+  }
+  if (reference.length > 0) {
+    blocks.push(
+      [
+        '## 本轮用户显式指定素材 — 候选参考（reference，柔性使用）',
+        ...reference.map(formatLine),
+        '- 柔性指引：可按页面相关性决定直接贴原图（`asset://<assetId>`），或仅借鉴其构图、色彩与信息层次，无需强行塞入不相关的页面。',
+      ].join('\n'),
+    );
+  }
+  return blocks.join('\n\n');
+}
+
+function formatDynamicAssetLibraryContextBlock(params: StudioAgentRunParams): string {
+  const project = params.host.project;
+  if (project.kind === 'template' || isScriptOnlyAgentRun(project, params.chatChannel, params.scriptOnlyMode)) {
+    return '';
+  }
+  const visibleRecords = resolveSyncVisibleLibraryRecords(params);
+  const blocks: string[] = [];
+  const summary = formatDynamicAssetLibrarySummary(visibleRecords, project.wikiId);
+  if (summary) {
+    blocks.push(`## PPT 资源库动态摘要\n${summary}`);
+  }
+  const explicitBlock = formatExplicitTurnAssetRefsBlock(params.assetRefs, visibleRecords);
+  if (explicitBlock) {
+    blocks.push(explicitBlock);
+  }
+  return blocks.join('\n\n');
 }
 
 function formatUploadedImagesSummary(uploadedImages?: StudioUploadedImage[]): string {
@@ -3419,6 +3754,10 @@ ${filesSummary}`);
     if (cachedMediaVision) {
       dynamicSections.push(cachedMediaVision);
     }
+    const dynamicAssetLibraryBlock = formatDynamicAssetLibraryContextBlock(params);
+    if (dynamicAssetLibraryBlock) {
+      dynamicSections.push(dynamicAssetLibraryBlock);
+    }
   }
 
   // Current outline / slides overview
@@ -3560,6 +3899,12 @@ export function formatRefTargetContextBlock(
       return `- 仅通过 ${toolName} 更新选中组件 ${refTarget.blockId}${partHint}。请先 read_slide 获取当前 revision 和 key，禁止直接改 DOM。`;
     })()] : []),
     ...(refTarget.slotId ? [`- 媒体槽位 ID：\`${refTarget.slotId}\``] : []),
+    ...(refTarget.assetId ? [`- 绑定资源库资产 ID：\`${refTarget.assetId}\``] : []),
+    ...(refTarget.iconId
+      ? [
+          `- 受管矢量图标 ID：\`${refTarget.iconId}\`（如需更换图标，请先调用 \`search_asset_library(kind="icon")\` 查找真实 ID，再用 \`edit_slide\` 仅修改 \`data-studio-icon\` 属性为新 ID 或替换为 \`<span data-studio-icon="<newId>" style="..."></span>\`，勿改动其他未涉及图标）`,
+        ]
+      : []),
     ...(refTarget.tagName || refTarget.domPath
       ? [`- DOM 定位：\`${refTarget.domPath || refTarget.tagName}\``]
       : []),
@@ -4786,6 +5131,157 @@ async function executeStudioTool(
     detail: initialMeta.detail,
     slideIndex: initialMeta.slideIndex,
   });
+
+  const resolveVisibleRecords = async (): Promise<LibraryAssetRecord[]> => {
+    if (host.getVisibleLibraryRecords) {
+      return host.getVisibleLibraryRecords();
+    }
+    if (host.getVisibleLibraryRecordsSync) {
+      return host.getVisibleLibraryRecordsSync();
+    }
+    if (params.visibleLibraryRecords) {
+      return params.visibleLibraryRecords;
+    }
+    return listVisibleAssetRecordsForWiki(project.wikiId ?? null);
+  };
+
+  const materializeLibraryAssetForAgent = async (
+    assetId: string,
+  ): Promise<{ assetRelPath: string; asset: LibraryAssetRecord } | null> => {
+    if (host.materializeLibraryAsset) {
+      return host.materializeLibraryAsset(assetId);
+    }
+    if (!isSafeAssetId(assetId)) return null;
+    const records = await resolveVisibleRecords();
+    const rec = records.find((r) => r.id === assetId && isAssetVisibleForWiki(r, project.wikiId ?? null));
+    if (!rec) return null;
+    const blobPath = assetBlobAbsPath(rec.sha256, rec.ext);
+    if (!existsSync(blobPath)) return null;
+    const assetsDir = studioAssetsDir(project.id);
+    await mkdir(assetsDir, { recursive: true });
+    const fileName = `lib-${rec.id.slice(4, 12)}-${rec.sha256.slice(0, 8)}.${rec.ext}`;
+    const destAbs = path.join(assetsDir, fileName);
+    if (!existsSync(destAbs)) {
+      await copyFile(blobPath, destAbs);
+    }
+    return { assetRelPath: `assets/${fileName}`, asset: rec };
+  };
+
+  const resolveSlideHtmlAssetsStrict = async (html: string): Promise<ResolveSlideAssetsResult> => {
+    if (!html || (!/asset:\/\//i.test(html) && !/data-studio-icon/i.test(html))) {
+      return {
+        html,
+        materializedAssetIds: [],
+        inlinedIconIds: [],
+        preservedIconIds: [],
+        invalidAssetIds: [],
+        warnings: [],
+        changed: false,
+      };
+    }
+    if (host.resolveAndMaterializeSlideHtml) {
+      return host.resolveAndMaterializeSlideHtml(html, 'strict');
+    }
+    const visibleRecords = await resolveVisibleRecords();
+    return resolveAndMaterializeSlideAssets(html, {
+      visibleRecords,
+      activeWikiId: project.wikiId ?? null,
+      mode: 'strict',
+      materializeAsset: materializeLibraryAssetForAgent,
+    });
+  };
+
+  const formatInvalidAssetRefsError = (invalids: InvalidAssetRefInfo[]): string => {
+    const details = invalids.map((item) => {
+      const reasonText =
+        item.reason === 'out-of-scope'
+          ? '超出当前项目可见范围'
+          : item.reason === 'invalid-format'
+            ? item.usage === 'studio-icon'
+              ? '格式无效（应为 ast_ 或 builtin:ri- 开头的合法 ID）'
+              : '格式无效（应为 ast_ 开头的合法 ID）'
+            : item.reason === 'materialize-failed'
+              ? '物化失败或原文件缺失'
+              : item.assetId.toLowerCase().startsWith('builtin:')
+                ? '在内置图标集中不存在'
+                : '在资源库中不存在';
+      const sug =
+        item.suggestions.length > 0
+          ? `；相近可用 ID：${item.suggestions.join('、')}`
+          : '；请先调用 search_asset_library 查询真实 assetId';
+      return `${item.usage === 'studio-icon' ? `data-studio-icon="${item.assetId}"` : `asset://${item.assetId}`}（${reasonText}${sug}）`;
+    });
+    return `【资源库引用校验失败，已拦截写入】检测到无效或越界的资源库引用：${details.join('；')}。请改用 search_asset_library 核实后的真实 assetId 重试。`;
+  };
+
+  const normalizeOutlineSlideAssetRefs = (
+    rawAssetRefs: unknown,
+    visibleRecords: LibraryAssetRecord[],
+    slideLabel: string,
+    warningsOut: string[],
+  ): StudioOutlineSlideAssetRef[] | undefined => {
+    if (rawAssetRefs === undefined || rawAssetRefs === null) return undefined;
+    const coerced = coerceJsonArg<unknown[]>(rawAssetRefs, 'array');
+    if (!coerced) {
+      warningsOut.push(`${slideLabel}: assetRefs 格式无效（需为对象数组）`);
+      return undefined;
+    }
+    const visibleById = new Map<string, LibraryAssetRecord>();
+    for (const rec of visibleRecords) {
+      if (isAssetVisibleForWiki(rec, project.wikiId ?? null)) {
+        visibleById.set(rec.id, rec);
+      }
+    }
+    const roleSet = new Set<string>(VALID_OUTLINE_ASSET_ROLES);
+    const out: StudioOutlineSlideAssetRef[] = [];
+    const seen = new Set<string>();
+    for (const entry of coerced) {
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as Record<string, unknown>;
+      const rawId = String(obj.assetId || '')
+        .trim()
+        .replace(/^asset:\/\//i, '')
+        .split(/[?#]/)[0]
+        .toLowerCase();
+      if (!rawId || seen.has(rawId)) continue;
+      if (!isSafeAssetId(rawId)) {
+        const sug = findClosestAssetIds(rawId, [...visibleById.values()], 3);
+        warningsOut.push(
+          `${slideLabel}: assetId "${rawId}" 格式无效${sug.length ? `（相近真实 ID：${sug.join('、')}）` : ''}`,
+        );
+        continue;
+      }
+      const rec = visibleById.get(rawId);
+      if (!rec) {
+        const sug = findClosestAssetIds(rawId, [...visibleById.values()], 3);
+        warningsOut.push(
+          `${slideLabel}: assetId "${rawId}" 不存在或超出当前项目可见范围${sug.length ? `（相近真实 ID：${sug.join('、')}）` : ''}`,
+        );
+        continue;
+      }
+      seen.add(rawId);
+      const rawRole = String(obj.role || '').trim();
+      const defaultRole: StudioOutlineAssetRole =
+        rec.kind === 'logo'
+          ? 'logo'
+          : rec.kind === 'icon'
+            ? 'icon'
+            : rec.kind === 'product'
+              ? 'screenshot'
+              : 'hero';
+      const role: StudioOutlineAssetRole = roleSet.has(rawRole)
+        ? (rawRole as StudioOutlineAssetRole)
+        : defaultRole;
+      const note = typeof obj.note === 'string' && obj.note.trim() ? obj.note.trim().slice(0, 60) : undefined;
+      out.push({
+        assetId: rawId,
+        role,
+        ...(typeof obj.required === 'boolean' ? { required: obj.required } : {}),
+        ...(note ? { note } : {}),
+      });
+    }
+    return out.length > 0 ? out : undefined;
+  };
 
   try {
     switch (call.name) {
@@ -6300,8 +6796,10 @@ async function executeStudioTool(
             : activePlaybook.defaultDeliveryMode,
         );
 
+        const visibleRecordsForOutline = await resolveVisibleRecords();
         const adjustedLayouts: string[] = [];
         const rejectedScreenshots: string[] = [];
+        const assetRefWarnings: string[] = [];
         const normalizedSlides: StudioOutlineSlide[] = rawSlides.map((s, idx) => {
           const requestedLid = String(s.layoutId || '').trim();
           let lid: string;
@@ -6328,6 +6826,12 @@ async function executeStudioTool(
               `P${pad2(idx + 1)}${rawAsset ? ` (${rawAsset})` : ''}: screenshot 未生效（需先在当前会话中通过 inspect_uploaded_media 查看对应原图，且 regions 坐标须为 0..1 合法包围盒）`,
             );
           }
+          const assetRefs = normalizeOutlineSlideAssetRefs(
+            s.assetRefs,
+            visibleRecordsForOutline,
+            `P${pad2(idx + 1)}`,
+            assetRefWarnings,
+          );
           return {
             id: project.outline?.slides[idx]?.id || `s-${Date.now().toString(36)}-${idx + 1}`,
             chapter: String(s.chapter || '').trim() || activePlaybook.defaultChapterFallback,
@@ -6337,6 +6841,7 @@ async function executeStudioTool(
             pointsMarkdown: normalizeEscapedMarkdownNewlines(String(s.pointsMarkdown || '')),
             visualBrief: String(s.visualBrief || '').trim(),
             ...(screenshot ? { screenshot } : {}),
+            ...(assetRefs ? { assetRefs } : {}),
             speakerIntent: String(s.speakerIntent || '').trim(),
             budgetSec: Math.max(15, Math.min(300, Math.round(Number(s.budgetSec) || 60))),
             ...(archetype ? { archetype } : {}),
@@ -6373,6 +6878,7 @@ async function executeStudioTool(
           logoAsset: project.outline
             ? project.outline.logoAsset
             : project.uploadedImages?.find((img) => img.isLogo)?.assetRelPath,
+          ...(project.outline?.logoAssetDark ? { logoAssetDark: project.outline.logoAssetDark } : {}),
           audience: String(args.audience || '').trim(),
           positioning: String(args.positioning || '').trim(),
           coreBase: String(args.coreBase || '').trim(),
@@ -6419,6 +6925,59 @@ async function executeStudioTool(
           tracker.outlineCopyAuditShown = true;
         }
 
+        // Verify all mandatory turn assetRefs are assigned to at least one slide's assetRefs or outline logoAsset/logoAssetDark
+        const assignedSlideAssetIds = new Set<string>();
+        for (const s of outline.slides) {
+          for (const ref of s.assetRefs ?? []) {
+            if (ref?.assetId) assignedSlideAssetIds.add(ref.assetId);
+          }
+        }
+        const logoAssignedAssetIds = new Set<string>();
+        for (const logoPath of [outline.logoAsset, outline.logoAssetDark]) {
+          if (!logoPath) continue;
+          const directMatch = /^asset:\/\/(ast_[a-f0-9]{12})/i.exec(logoPath.trim());
+          if (directMatch) logoAssignedAssetIds.add(directMatch[1].toLowerCase());
+          const uploadedMatch = (project.uploadedImages ?? []).find((u) => u.assetRelPath === logoPath);
+          if (uploadedMatch?.sourceAssetId) logoAssignedAssetIds.add(uploadedMatch.sourceAssetId);
+        }
+        const mandatoryTurnRefs = (params.assetRefs ?? []).filter(
+          (r) => r && r.assetId && r.roleHint !== 'reference' && !isBuiltinIconId(r.assetId),
+        );
+        const missingMandatoryAssets = mandatoryTurnRefs
+          .filter((r) => !assignedSlideAssetIds.has(r.assetId) && !logoAssignedAssetIds.has(r.assetId))
+          .map((r) => ({
+            assetId: r.assetId,
+            name: r.name,
+            kind: r.kind,
+            hint: `本轮强制必用素材「${r.name}」(${r.assetId}) 尚未分配到任何大纲页的 assetRefs${r.kind === 'logo' ? '（或 logoAsset / logoAssetDark）' : ''}，请立即调用 patch_outline 为相关页面补齐。`,
+          }));
+
+        // Gentle assetReuseHint when product library assets exist but a slide asks AI image-gen to fake product UI
+        const visibleProductAssets = visibleRecordsForOutline.filter(
+          (r) => r.kind === 'product' && isAssetVisibleForWiki(r, project.wikiId ?? null),
+        );
+        let assetReuseHint: string | undefined;
+        if (visibleProductAssets.length > 0) {
+          const FAKE_UI_AI_RE =
+            /(?:AI\s*(?:生图|生成|绘制)|概念图|配图槽位|image-slot).{0,18}(?:产品界面|系统界面|软件界面|界面截图|产品截图|工作台|控制台|仪表盘|dashboard|UI\s*界面)|(?:AI|自动)?(?:生成|绘制).{0,10}(?:产品界面|界面截图|软件截图|产品截图|后台界面|工作台界面)/i;
+          const flaggedPages: string[] = [];
+          outline.slides.forEach((s, i) => {
+            if ((s.assetRefs && s.assetRefs.length > 0) || s.screenshot || /assets\//i.test(s.visualBrief)) {
+              return;
+            }
+            if (FAKE_UI_AI_RE.test(s.visualBrief || '')) {
+              flaggedPages.push(`P${pad2(i + 1)}《${s.title}》`);
+            }
+          });
+          if (flaggedPages.length > 0) {
+            const sampleNames = visibleProductAssets
+              .slice(0, 3)
+              .map((r) => `${r.id}(${r.name})`)
+              .join('、');
+            assetReuseHint = `检测到资源库已有 ${visibleProductAssets.length} 项真实产品素材（如 ${sampleNames}），但 ${flaggedPages.join('、')} 的 visualBrief 要求 AI 生图生成产品界面且未绑定 assetRefs。建议调用 search_asset_library(kind="product") 复核并用 patch_outline 优先绑定真实产品截图。`;
+          }
+        }
+
         return {
           callId: call.id,
           name: call.name,
@@ -6430,6 +6989,9 @@ async function executeStudioTool(
             deliveryMode: resolvedDeliveryMode,
             ...(adjustedLayouts.length > 0 ? { autoCorrectedLayouts: adjustedLayouts } : {}),
             ...(rejectedScreenshots.length > 0 ? { screenshotWarnings: rejectedScreenshots } : {}),
+            ...(assetRefWarnings.length > 0 ? { assetRefWarnings } : {}),
+            ...(missingMandatoryAssets.length > 0 ? { missingMandatoryAssets } : {}),
+            ...(assetReuseHint ? { assetReuseHint } : {}),
             ...(includeCopyAudit ? { copyAudit: formatOutlineCopyAuditForAgent(copyAuditResult) } : {}),
           },
         };
@@ -6525,8 +7087,10 @@ async function executeStudioTool(
           outline.qaSec = Math.max(0, Math.round(Number(meta.qaSec)));
         }
 
+        const visibleRecordsForPatch = await resolveVisibleRecords();
         let appliedOps = 0;
         const rejectedScreenshots: string[] = [];
+        const assetRefWarnings: string[] = [];
         const insertedIdsInCall: string[] = [];
         const deletedOutlineIds = new Set<string>();
         const updatedOutlineIds = new Set<string>();
@@ -6566,6 +7130,19 @@ async function executeStudioTool(
               target.pointsMarkdown = normalizeEscapedMarkdownNewlines(patch.pointsMarkdown);
             }
             if (typeof patch.visualBrief === 'string') target.visualBrief = patch.visualBrief.trim();
+            if ('assetRefs' in patch) {
+              const nextRefs = normalizeOutlineSlideAssetRefs(
+                patch.assetRefs,
+                visibleRecordsForPatch,
+                `P${pad2(slideNum)}`,
+                assetRefWarnings,
+              );
+              if (nextRefs && nextRefs.length > 0) {
+                target.assetRefs = nextRefs;
+              } else {
+                delete target.assetRefs;
+              }
+            }
             if (screenshot) target.screenshot = screenshot;
             else {
               if (outline.playbookId === 'user-manual' && patch.screenshot !== undefined && patch.screenshot !== null) {
@@ -6614,6 +7191,12 @@ async function executeStudioTool(
                 `P${pad2(idx + 1)}${rawAsset ? ` (${rawAsset})` : ''}: screenshot 未生效（需先在当前会话中通过 inspect_uploaded_media 查看对应原图，且 regions 坐标须为 0..1 合法包围盒）`,
               );
             }
+            const insertAssetRefs = normalizeOutlineSlideAssetRefs(
+              patch.assetRefs,
+              visibleRecordsForPatch,
+              `P${pad2(idx + 1)}`,
+              assetRefWarnings,
+            );
             outline.slides.splice(idx, 0, {
               id: newId,
               chapter: String(patch.chapter || activePb.defaultChapterFallback).trim(),
@@ -6623,6 +7206,7 @@ async function executeStudioTool(
               pointsMarkdown: normalizeEscapedMarkdownNewlines(String(patch.pointsMarkdown || '')),
               visualBrief: String(patch.visualBrief || '').trim(),
               ...(screenshot ? { screenshot } : {}),
+              ...(insertAssetRefs ? { assetRefs: insertAssetRefs } : {}),
               speakerIntent: String(patch.speakerIntent || '').trim(),
               budgetSec: Math.max(15, Math.round(Number(patch.budgetSec) || 60)),
               ...(insertArchetype ? { archetype: insertArchetype } : {}),
@@ -6781,6 +7365,7 @@ async function executeStudioTool(
               title: s.title,
             })),
             ...(rejectedScreenshots.length > 0 ? { screenshotWarnings: rejectedScreenshots } : {}),
+            ...(assetRefWarnings.length > 0 ? { assetRefWarnings } : {}),
             ...(includePatchCopyAudit && patchCopyAudit
               ? { copyAudit: formatOutlineCopyAuditForAgent(patchCopyAudit) }
               : {}),
@@ -6890,6 +7475,7 @@ async function executeStudioTool(
         const routes = new Map<string, SlideRoute>();
         const chartFallbackNotes = new Map<string, string>();
         const showcaseRoutes = new Map<string, ShowcaseRoute>();
+        const visibleRecordsForBatch = await resolveVisibleRecords();
         const prompt = params.mode === 'chat' ? params.userPrompt : project.messages.filter(m => m.role === 'user').at(-1)?.text;
         const allowMissingChartFallback = effectiveTargetIds.length > 1;
         for (const id of effectiveTargetIds) {
@@ -6906,7 +7492,9 @@ async function executeStudioTool(
             routes.set(id, chartRoute);
           }
           if (!chartRoute) {
-            const scRoute = planShowcaseRoute(project, specIdx, spec);
+            const scRoute = planShowcaseRoute(project, specIdx, spec, {
+              libraryRecords: visibleRecordsForBatch,
+            });
             if (scRoute) showcaseRoutes.set(id, scRoute);
           }
         }
@@ -6946,7 +7534,12 @@ async function executeStudioTool(
             if (result.visionUnavailable) break;
           }
           for (const [id] of targets) {
-            const route = planShowcaseRoute(project, outline.slides.findIndex(s => s.id === id));
+            const route = planShowcaseRoute(
+              project,
+              outline.slides.findIndex(s => s.id === id),
+              undefined,
+              { libraryRecords: visibleRecordsForBatch },
+            );
             if (route) showcaseRoutes.set(id, route);
           }
         }
@@ -7274,6 +7867,7 @@ async function executeStudioTool(
               slideSpec: spec,
               brief: slideBrief,
               ...(project.uploadedImages?.length ? { uploadedImages: project.uploadedImages } : {}),
+              ...(visibleRecordsForBatch.length > 0 ? { visibleLibraryRecords: visibleRecordsForBatch } : {}),
               ...(extraInstruction ? { extraInstruction } : {}),
               cacheKey: batchCacheKey,
               onUsage: recordSlideUsage,
@@ -7421,6 +8015,7 @@ async function executeStudioTool(
                 }),
                 brief: slideBrief,
                 ...(project.uploadedImages?.length ? { uploadedImages: project.uploadedImages } : {}),
+                ...(visibleRecordsForBatch.length > 0 ? { visibleLibraryRecords: visibleRecordsForBatch } : {}),
                 ...(extraInstruction ? { extraInstruction } : {}),
                 cacheKey: batchCacheKey,
                 onUsage: recordSlideUsage,
@@ -7538,6 +8133,7 @@ async function executeStudioTool(
                 chunks: sessionChunks,
                 brief: slideBrief,
                 ...(project.uploadedImages?.length ? { uploadedImages: project.uploadedImages } : {}),
+                ...(visibleRecordsForBatch.length > 0 ? { visibleLibraryRecords: visibleRecordsForBatch } : {}),
                 cacheKey: batchCacheKey,
                 shouldStop: () => {
                   if (signal.aborted || pausedForInterjection || budgetCutOff) return true;
@@ -7879,7 +8475,8 @@ async function executeStudioTool(
             ...(redacted.redactedCount > 0
               ? {
                   redactedPayloads: redacted.redactedCount,
-                  redactionNote: '大体积 base64/SVG 已用占位符折叠；edit_slide / write_slide 保留原占位符即可自动还原原始数据。',
+                  redactionNote:
+                    '大体积 base64/SVG 与受管图标内部几何已用占位符折叠；edit_slide / write_slide 保留原占位符即可自动还原。更换受管图标时只需修改 data-studio-icon="<新assetId>"（勿修改 data-studio-icon-applied）或替换为 <span data-studio-icon="<新assetId>" style="..."></span>。',
                 }
               : {}),
           },
@@ -7924,7 +8521,16 @@ async function executeStudioTool(
         if (scopeErr) throw new Error(scopeErr);
         signal.throwIfAborted();
         const expected = showcaseMutationKey(project, slide);
-        const change = planShowcaseEdit(slide, args, project, params.refTarget);
+        const visibleRecordsForShowcase = await resolveVisibleRecords();
+        const rawChange = planShowcaseEdit(slide, args, project, params.refTarget, {
+          libraryRecords: visibleRecordsForShowcase,
+        });
+        const materializedShowcase = await materializeShowcaseSpecAssets(rawChange.spec, {
+          project,
+          visibleRecords: visibleRecordsForShowcase,
+          materializeAsset: materializeLibraryAssetForAgent,
+        });
+        const change = { ...rawChange, spec: materializedShowcase.spec };
         if (
           showcaseDigest(change.spec) === slide.showcase.specKey &&
           change.title === slide.title &&
@@ -8029,7 +8635,11 @@ async function executeStudioTool(
         let revisionPushed = false;
         const beforeVisibleCopy = rawEdits.length > 0 ? extractSlideCopyText(slide.sectionHtml) : '';
         if (rawEdits.length > 0) {
-          const patched = applySurgicalSectionEdits(slide.sectionHtml, rawEdits, project.id);
+          // Strict 3-step commit pipeline:
+          // (1) restoreRedactedSlideHtml + surgical edit (without premature sanitizeSectionHtml)
+          const patched = applySurgicalSectionEdits(slide.sectionHtml, rawEdits, project.id, {
+            skipSanitize: true,
+          });
           if (!patched.ok) {
             recorder.updateTool(
               stepId,
@@ -8047,15 +8657,62 @@ async function executeStudioTool(
               output: { ok: false, error: patched.error },
             };
           }
+          // (2) resolveAndMaterializeSlideAssets(..., mode: 'strict')
+          const resolvedAssets = await resolveSlideHtmlAssetsStrict(patched.html);
+          if (resolvedAssets.invalidAssetIds.length > 0) {
+            const errMsg = formatInvalidAssetRefsError(resolvedAssets.invalidAssetIds);
+            recorder.updateTool(
+              stepId,
+              {
+                status: 'error',
+                title: `精准编辑 ${prefix}${pad2(slideNum)}《${slide.title}》`,
+                detail: '资源库资产引用校验失败',
+                slideIndex: idx,
+              },
+              true,
+            );
+            return {
+              callId: call.id,
+              name: call.name,
+              output: {
+                ok: false,
+                error: errMsg,
+                invalidAssetIds: resolvedAssets.invalidAssetIds,
+              },
+            };
+          }
+          // (3) sanitizeSectionHtml()
+          const sanitizedEdited = sanitizeSectionHtml(resolvedAssets.html).trim();
+          const secMatch = sanitizedEdited.match(/<section\b[\s\S]*<\/section>/i);
+          if (!secMatch) {
+            const errMsg = '编辑后破坏了顶层 <section>...</section> 闭合标签，本次修改已拒绝。';
+            recorder.updateTool(
+              stepId,
+              {
+                status: 'error',
+                title: `精准编辑 ${prefix}${pad2(slideNum)}《${slide.title}》`,
+                detail: errMsg,
+                slideIndex: idx,
+              },
+              true,
+            );
+            return { callId: call.id, name: call.name, output: { ok: false, error: errMsg } };
+          }
+          const finalEditedHtml = secMatch[0];
+
           const reflow = slide.composition
-            ? (await reflowEdits(project, [{ idx, nextHtml: patched.html }], signal)).get(idx) : undefined;
+            ? (await reflowEdits(project, [{ idx, nextHtml: finalEditedHtml }], signal)).get(idx) : undefined;
           const showcaseReflow = !reflow && slide.showcase
-            ? reflowShowcaseEdits(project, [{ idx, nextHtml: patched.html }]).get(idx) : undefined;
+            ? reflowShowcaseEdits(project, [{ idx, nextHtml: finalEditedHtml }]).get(idx) : undefined;
           host.pushRevision(slide, String(args.reason || 'Agent 局部编辑').trim().slice(0, 32));
           revisionPushed = true;
           if (reflow) slide.composition = reflow.composition;
           if (showcaseReflow) slide.showcase = showcaseReflow.showcase;
-          updateSlideHtmlAndCheckStale(slide, reflow?.sectionHtml ?? showcaseReflow?.sectionHtml ?? patched.html, Boolean(cardsPatch));
+          updateSlideHtmlAndCheckStale(
+            slide,
+            reflow?.sectionHtml ?? showcaseReflow?.sectionHtml ?? finalEditedHtml,
+            Boolean(cardsPatch),
+          );
           diff = buildCompactEditDiff(rawEdits);
         }
 
@@ -8401,10 +9058,51 @@ async function executeStudioTool(
           };
         }
 
+        // Strict 3-step pipeline for batch_edit_slides:
+        // Step (1) restoreRedactedSlideHtml + replacements finished above in `staged`.
+        // Step (2) resolveAndMaterializeSlideAssets(..., mode: 'strict') atomically across all staged slides.
+        // Step (3) sanitizeSectionHtml() before committing any slide mutation.
+        const finalizedStaged: { idx: number; slideNum: number; nextHtml: string; count: number }[] = [];
+        for (const item of staged) {
+          const resolvedAssets = await resolveSlideHtmlAssetsStrict(item.nextHtml);
+          if (resolvedAssets.invalidAssetIds.length > 0) {
+            const errMsg = `第 ${item.slideNum} 页${formatInvalidAssetRefsError(resolvedAssets.invalidAssetIds)}`;
+            recorder.updateTool(
+              stepId,
+              { status: 'error', detail: `第 ${item.slideNum} 页资源库引用校验失败，已原子取消` },
+              true,
+            );
+            return {
+              callId: call.id,
+              name: call.name,
+              output: {
+                ok: false,
+                error: errMsg,
+                invalidAssetIds: resolvedAssets.invalidAssetIds,
+              },
+            };
+          }
+          const sanitized = sanitizeSectionHtml(resolvedAssets.html).trim();
+          const secMatch = sanitized.match(/<section\b[\s\S]*<\/section>/i);
+          if (!secMatch) {
+            recorder.updateTool(
+              stepId,
+              { status: 'error', detail: `第 ${item.slideNum} 页净化后结构损坏，已整批取消` },
+              true,
+            );
+            return {
+              callId: call.id,
+              name: call.name,
+              output: { ok: false, error: `替换会破坏第 ${item.slideNum} 页的 <section> 闭合结构，已原子中止本次批量修改` },
+            };
+          }
+          finalizedStaged.push({ ...item, nextHtml: secMatch[0] });
+        }
+
         const reason = String(args.reason || 'Agent 批量样式替换').trim().slice(0, 32);
         const copyChangedInputs: SlideCopyAuditInput[] = [];
-        const reflowed = await reflowEdits(project, staged, signal);
-        for (const item of staged) {
+        const reflowed = await reflowEdits(project, finalizedStaged, signal);
+        for (const item of finalizedStaged) {
           const slide = project.slides[item.idx];
           const beforeText = extractSlideCopyText(slide.sectionHtml);
           host.pushRevision(slide, reason);
@@ -8700,7 +9398,8 @@ async function executeStudioTool(
           return { callId: call.id, name: call.name, output: { ok: false, error: writeScopeErr } };
         }
 
-        // Validate sectionHtml BEFORE mutating slide metadata so invalid calls never leave half-updated state!
+        // Strict 3-step commit pipeline for write_slide:
+        // (1) restoreRedactedSlideHtml + extract raw <section> (without premature sanitizeSectionHtml)
         const rawSectionInput =
           typeof args.sectionHtml === 'string' && args.sectionHtml.trim()
             ? args.sectionHtml
@@ -8722,7 +9421,34 @@ async function executeStudioTool(
             },
           };
         }
-        const cleaned = extractCleanSectionOnly(rawHtml, '');
+        const rawSection = extractRawSectionOnly(rawHtml);
+        if (!rawSection) {
+          recorder.updateTool(stepId, { status: 'error', detail: 'sectionHtml 缺少有效 <section> 标签' }, true);
+          return {
+            callId: call.id,
+            name: call.name,
+            output: { ok: false, error: 'sectionHtml 必须包含完整的 <section ...>...</section> 结构' },
+          };
+        }
+        // (2) resolveAndMaterializeSlideAssets(..., mode: 'strict') BEFORE mutating slide metadata
+        const resolvedWriteAssets = await resolveSlideHtmlAssetsStrict(rawSection);
+        if (resolvedWriteAssets.invalidAssetIds.length > 0) {
+          const errMsg = formatInvalidAssetRefsError(resolvedWriteAssets.invalidAssetIds);
+          recorder.updateTool(stepId, { status: 'error', detail: '资源库资产引用校验失败' }, true);
+          return {
+            callId: call.id,
+            name: call.name,
+            output: {
+              ok: false,
+              error: errMsg,
+              invalidAssetIds: resolvedWriteAssets.invalidAssetIds,
+            },
+          };
+        }
+        // (3) sanitizeSectionHtml()
+        const sanitizedWrite = sanitizeSectionHtml(resolvedWriteAssets.html).trim();
+        const cleanedMatch = sanitizedWrite.match(/<section\b[\s\S]*<\/section>/i);
+        const cleaned = cleanedMatch ? cleanedMatch[0] : '';
         if (!cleaned) {
           recorder.updateTool(stepId, { status: 'error', detail: 'sectionHtml 缺少有效 <section> 标签' }, true);
           return {
@@ -9695,6 +10421,160 @@ async function executeStudioTool(
         };
       }
 
+      case 'search_asset_library': {
+        const VALID_KINDS = new Set<string>(['all', 'logo', 'product', 'icon', 'photo', 'illustration']);
+        const VALID_SCOPES = new Set<string>(['auto', 'project', 'global']);
+        const VALID_ORIENTS = new Set<string>(['any', 'landscape', 'portrait', 'square']);
+        const VALID_BGS = new Set<string>(['any', 'light', 'dark']);
+        const searchParams: AssetSearchParams = {
+          ...(typeof args.query === 'string' ? { query: args.query.trim() } : {}),
+          ...(typeof args.kind === 'string' && VALID_KINDS.has(args.kind)
+            ? { kind: args.kind as AssetKind | 'all' }
+            : {}),
+          ...(typeof args.scope === 'string' && VALID_SCOPES.has(args.scope)
+            ? { scope: args.scope as 'auto' | 'project' | 'global' }
+            : {}),
+          ...(typeof args.orientation === 'string' && VALID_ORIENTS.has(args.orientation)
+            ? { orientation: args.orientation as AssetSearchParams['orientation'] }
+            : {}),
+          ...(typeof args.recommendedBg === 'string' && VALID_BGS.has(args.recommendedBg)
+            ? { recommendedBg: args.recommendedBg as AssetSearchParams['recommendedBg'] }
+            : {}),
+          ...(typeof args.includeBuiltinIcons === 'boolean'
+            ? { includeBuiltinIcons: args.includeBuiltinIcons }
+            : {}),
+          ...(typeof args.limit === 'number' && Number.isFinite(args.limit) ? { limit: args.limit } : {}),
+          ...(typeof args.offset === 'number' && Number.isFinite(args.offset) ? { offset: args.offset } : {}),
+        };
+
+        const res = host.searchAssetLibrary
+          ? await host.searchAssetLibrary(searchParams)
+          : searchAssetLibrary(await resolveVisibleRecords(), searchParams, project.wikiId ?? null);
+
+        recorder.updateTool(
+          stepId,
+          {
+            status: 'done',
+            title: searchParams.query
+              ? `检索资源库「${searchParams.query.slice(0, 18)}」`
+              : `浏览资源库${searchParams.kind && searchParams.kind !== 'all' ? `（${searchParams.kind}）` : ''}`,
+            detail: `命中 ${res.totalMatched} 项 · 返回 ${res.returned} 项${res.hasMore ? '（可翻页）' : ''}`,
+            ...(res.hits.length > 0
+              ? {
+                  items: res.hits
+                    .slice(0, 6)
+                    .map((h) => `${h.assetId} · ${h.name} [${h.kind}/${h.scope}]`),
+                }
+              : {}),
+          },
+          true,
+        );
+
+        return {
+          callId: call.id,
+          name: call.name,
+          output: res as unknown as Record<string, unknown>,
+        };
+      }
+
+      case 'inspect_library_assets': {
+        const coercedIds = coerceJsonArg<unknown[]>(args.assetIds, 'array') ?? [];
+        const assetIds = coercedIds
+          .map((id) => String(id || '').trim().replace(/^asset:\/\//i, ''))
+          .filter(Boolean)
+          .slice(0, MAX_INSPECT_LIBRARY_ASSETS);
+        const inspectParams: AssetInspectParams = {
+          assetIds,
+          ...(typeof args.focus === 'string' && args.focus.trim() ? { focus: args.focus.trim() } : {}),
+          extractUiRegions: Boolean(args.extractUiRegions),
+          includeRawImages: Boolean(args.includeRawImages),
+          refresh: Boolean(args.refresh),
+        };
+
+        const inspected = host.inspectLibraryAssets
+          ? await host.inspectLibraryAssets({ ...inspectParams, engine: recorder.engine, signal })
+          : await inspectLibraryAssets(inspectParams, {
+              visibleRecords: await resolveVisibleRecords(),
+              activeWikiId: project.wikiId ?? null,
+              engine: recorder.engine,
+              signal,
+            });
+
+        if (!inspected.ok) {
+          recorder.updateTool(
+            stepId,
+            {
+              status: 'error',
+              title: '细看资源库素材失败',
+              detail: inspected.error || '未找到可访问的资源库素材',
+            },
+            true,
+          );
+          return {
+            callId: call.id,
+            name: call.name,
+            output: {
+              ok: false,
+              error: inspected.error || '未找到可访问的资源库素材',
+              ...(inspected.missingIds ? { missingIds: inspected.missingIds } : {}),
+            },
+          };
+        }
+
+        // Defense-in-depth: NEVER forward image/svg+xml through multimodal image/extraImages channels
+        const SAFE_INLINE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+        const safeInlineImages = (inspected.inlineImages ?? []).filter(
+          (img) => Boolean(img?.data) && SAFE_INLINE_MIMES.has(img.mimeType),
+        );
+        const [firstImage, ...restImages] = safeInlineImages;
+
+        recorder.updateTool(
+          stepId,
+          {
+            status: 'done',
+            title:
+              inspected.items.length === 1
+                ? `查看资源库素材《${inspected.items[0].name}》`
+                : `查看资源库素材（共 ${inspected.items.length} 项）`,
+            detail: inspected.visionUnavailable
+              ? '当前模型未开启视觉读图 · 已触发防幻觉保护'
+              : `已返回 ${inspected.items.length} 项详情${safeInlineImages.length > 0 ? ` · 附 ${safeInlineImages.length} 张安全位图采样` : ''}`,
+            ...(inspected.items.length > 0
+              ? {
+                  items: inspected.items.slice(0, 4).map((it) =>
+                    it.visionSummary
+                      ? `${it.assetId} · ${it.name} → ${it.visionSummary.screenTitle}`
+                      : `${it.assetId} · ${it.name}（${it.delivery}）`,
+                  ),
+                }
+              : {}),
+          },
+          true,
+        );
+
+        return {
+          callId: call.id,
+          name: call.name,
+          output: {
+            ok: true,
+            count: inspected.items.length,
+            items: inspected.items,
+            ...(inspected.missingIds && inspected.missingIds.length > 0
+              ? { missingIds: inspected.missingIds }
+              : {}),
+            ...(inspected.visionUnavailable
+              ? {
+                  visionUnavailable: true,
+                  visionUnavailableReason: inspected.visionUnavailableReason,
+                }
+              : {}),
+            ...(inspected.guidance ? { guidance: inspected.guidance } : {}),
+          },
+          ...(firstImage ? { image: firstImage } : {}),
+          ...(restImages.length > 0 ? { extraImages: restImages } : {}),
+        };
+      }
+
       case 'inspect_uploaded_media': {
         const rawAssets = Array.isArray(args.assets)
           ? (args.assets as unknown[]).map((a) => String(a || '').trim()).filter(Boolean)
@@ -10520,6 +11400,16 @@ function describeToolStart(
         title: nums.length > 1 ? `正在检查 ${nums.length} 页文案…` : '正在检查文案…',
       };
     }
+    case 'search_asset_library': {
+      const q = typeof args.query === 'string' ? args.query.trim() : '';
+      return { title: q ? `检索资源库「${q.slice(0, 18)}」…` : '浏览 PPT 资源库…' };
+    }
+    case 'inspect_library_assets': {
+      const count = Array.isArray(args.assetIds) ? args.assetIds.length : 0;
+      return {
+        title: count > 0 ? `查看 ${Math.min(MAX_INSPECT_LIBRARY_ASSETS, count)} 项资源库素材…` : '查看资源库素材详情…',
+      };
+    }
     case 'inspect_uploaded_media': {
       const count = Array.isArray(args.assets) ? args.assets.length : 0;
       return {
@@ -10841,6 +11731,7 @@ interface BuiltinAgentSession extends SessionStateSnapshot {
   provider: string;
   baseUrl: string;
   model: string;
+  thinkingEffort?: LlmThinkingEffort;
   systemPrompt: string;
   staticPrefixHash: string;
   messages: AgentMessage[];
@@ -10853,6 +11744,7 @@ interface CliAgentSession extends SessionStateSnapshot {
   engine: Exclude<StudioAgentEngine, 'builtin'>;
   projectId: string;
   model: string;
+  effort?: string;
   sessionId: string;
   systemPromptHash: string;
   staticPrefixHash: string;
@@ -10863,26 +11755,37 @@ interface CliAgentSession extends SessionStateSnapshot {
 const builtinSessions = new Map<string, BuiltinAgentSession>();
 const cliSessions = new Map<string, CliAgentSession>();
 
+function resolveEffectiveAgentForRun(
+  params: Pick<StudioAgentRunParams, 'host' | 'chatChannel' | 'scriptOnlyMode'>,
+): ResolvedStudioAgentChannel {
+  const scriptOnly = isScriptOnlyAgentRun(
+    params.host.project,
+    params.chatChannel,
+    params.scriptOnlyMode,
+  );
+  return resolveStudioAgentForChannel(scriptOnly ? 'script' : 'deck', scriptOnly);
+}
+
 function resolveAgentSessionId(
-  params: Pick<StudioAgentRunParams, 'host' | 'chatChannel' | 'chatSessionId'>,
+  params: Pick<StudioAgentRunParams, 'host' | 'chatChannel' | 'chatSessionId' | 'scriptOnlyMode'>,
 ): string {
   if (params.chatSessionId) return params.chatSessionId;
   const project = params.host.project;
-  if (params.chatChannel === 'script') {
+  if (params.chatChannel === 'script' || params.scriptOnlyMode) {
     return project.activeScriptSessionId || 'script-default';
   }
   return project.activeSessionId || 'default';
 }
 
 function builtinSessionKey(
-  params: Pick<StudioAgentRunParams, 'host' | 'chatChannel' | 'chatSessionId'>,
+  params: Pick<StudioAgentRunParams, 'host' | 'chatChannel' | 'chatSessionId' | 'scriptOnlyMode'>,
 ): string {
   return `${params.host.project.id}:${resolveAgentSessionId(params)}`;
 }
 
 function cliSessionCacheKey(
   engine: Exclude<StudioAgentEngine, 'builtin'>,
-  params: Pick<StudioAgentRunParams, 'host' | 'chatChannel' | 'chatSessionId'>,
+  params: Pick<StudioAgentRunParams, 'host' | 'chatChannel' | 'chatSessionId' | 'scriptOnlyMode'>,
 ): string {
   return `${engine}:${params.host.project.id}:${resolveAgentSessionId(params)}`;
 }
@@ -11571,6 +12474,10 @@ ${slideLines}`);
 ${pendingLines}
 - 说明：若用户继续调整大纲请调用 \`patch_outline\`；若用户明确确认开始生成这些新增页，请仅传入这些页码调用 \`generate_slides_batch({ slideNumbers: ${JSON.stringify(pendingOutline.map((p) => p.slideNumber))} })\`，严禁覆盖已有页面。`);
     }
+    const dynamicAssetLibraryBlock = formatDynamicAssetLibraryContextBlock(params);
+    if (dynamicAssetLibraryBlock) {
+      sections.push(dynamicAssetLibraryBlock);
+    }
   }
 
   if (project.slides.some(s => s.composition) && project.kind !== 'template' && params.chatChannel !== 'script') {
@@ -11606,12 +12513,35 @@ const builtinAgentDriver: StudioAgentDriver = {
     const resolvedSessionId = resolveAgentSessionId(params);
     const sessionKey = builtinSessionKey(params);
     const cacheKey =
-      resolvedSessionId === 'default' && !project.activeSessionId && params.chatChannel !== 'script'
+      resolvedSessionId === 'default' &&
+      !project.activeSessionId &&
+      params.chatChannel !== 'script' &&
+      !params.scriptOnlyMode
         ? `aside-studio:${project.id}`
         : `aside-studio:${project.id}:${resolvedSessionId}`;
-    const provider = activeLlmProvider();
-    const model = activeCardModel();
-    const baseUrl = llmSettings().baseUrl;
+    const resolvedChannelAgent = resolveEffectiveAgentForRun(params);
+    const isExplicitBuiltinOverride =
+      resolvedChannelAgent.isScriptOverride && resolvedChannelAgent.engine === 'builtin';
+    const overrideProfileAuth =
+      isExplicitBuiltinOverride && resolvedChannelAgent.builtinProfileId
+        ? resolveLlmProfileAuth(resolvedChannelAgent.builtinProfileId)
+        : null;
+    const provider: LlmProvider = overrideProfileAuth
+      ? overrideProfileAuth.profile.provider
+      : activeLlmProvider();
+    const model = isExplicitBuiltinOverride
+      ? resolvedChannelAgent.builtinModel || overrideProfileAuth?.profile.model || activeCardModel()
+      : activeCardModel();
+    const baseUrl = overrideProfileAuth
+      ? provider === 'openai'
+        ? overrideProfileAuth.profile.baseUrl
+        : ''
+      : llmSettings().baseUrl;
+    const thinkingEffort: LlmThinkingEffort = isExplicitBuiltinOverride
+      ? resolvedChannelAgent.builtinThinkingEffort
+      : (llmSettings().thinkingEffort ?? '');
+    const apiKeyOverride = overrideProfileAuth ? overrideProfileAuth.key : undefined;
+    const visionOverride = overrideProfileAuth ? overrideProfileAuth.profile.vision !== false : undefined;
     const sessionBaseUrl = provider === 'gemini' ? '' : (baseUrl || '').trim().replace(/\/+$/, '');
     const sessionTtlMs = resolveBuiltinSessionTtlMs(provider, baseUrl, model);
     const resolvedBudgets = resolveBuiltinContextBudgets(provider, baseUrl, model);
@@ -11630,6 +12560,7 @@ const builtinAgentDriver: StudioAgentDriver = {
       prevSession!.provider === provider &&
       prevSession!.baseUrl === sessionBaseUrl &&
       prevSession!.model === model &&
+      (prevSession!.thinkingEffort ?? '') === thinkingEffort &&
       prevSession!.systemPrompt === systemPrompt &&
       prevSession!.staticPrefixHash === staticPrefixHash &&
       prevSession!.messages.length >= 2 &&
@@ -11758,6 +12689,16 @@ const builtinAgentDriver: StudioAgentDriver = {
         const activeTools = getActiveStudioAgentTools(project, params.chatChannel, params.scriptOnlyMode);
         const turn = await runTurn(systemPrompt, messages, activeTools, {
           cacheKey,
+          ...(isExplicitBuiltinOverride
+            ? {
+                provider,
+                model,
+                ...(provider === 'openai' && sessionBaseUrl ? { baseUrl: sessionBaseUrl } : {}),
+                ...(apiKeyOverride !== undefined ? { apiKey: apiKeyOverride } : {}),
+                ...(visionOverride !== undefined ? { vision: visionOverride } : {}),
+                thinkingEffort,
+              }
+            : {}),
           ...(params.webSearch ? { webSearch: true } : {}),
           signal: params.signal,
           onThinkingDelta: (d) => recorder.appendThinking(d),
@@ -11937,6 +12878,7 @@ const builtinAgentDriver: StudioAgentDriver = {
         provider,
         baseUrl: sessionBaseUrl,
         model,
+        thinkingEffort,
         systemPrompt,
         staticPrefixHash,
         lastMode: params.mode,
@@ -11978,7 +12920,7 @@ export function buildCliSystemPrompt(
   const mediaToolSegment = hasUploadedMedia ? '`inspect_uploaded_media`、' : '';
   const toolList = isTemplate
     ? `\`update_todos\`、\`list_design_sources\`、\`inspect_design_source\`、${mediaToolSegment}\`extract_deck_playbook\`、\`save_deck_playbook\`、\`read_template_spec\`、\`save_template_spec\`、\`save_template_layout\`、\`generate_template_layouts_batch\`、\`publish_template\`、\`inspect_deck_styles\`、\`update_theme_tokens\`、\`batch_edit_slides\`、\`read_slide\`、\`edit_slide\`、\`write_slide\`、\`manage_slides\`、\`check_deck_layout\`、\`view_slide_screenshot\`、\`generate_slot_images\`、\`ask_user\``
-    : (params.host.project.slides.some(s => s.composition) ? '`edit_chart`、' : '') + (params.host.project.slides.some(s => s.showcase) ? '`edit_showcase_block`、' : '') + `\`update_todos\`、\`read_brief\`、${mediaToolSegment}\`extract_deck_playbook\`、\`save_deck_playbook\`、\`read_style_spec\`、\`get_layout_template\`、\`get_deck_status\`、\`write_outline\`、\`patch_outline\`、\`generate_slides_batch\`、\`inspect_deck_styles\`、\`update_theme_tokens\`、\`batch_edit_slides\`、\`read_slide\`、\`edit_slide\`、\`write_slide\`、\`manage_slides\`、\`check_deck_layout\`、\`audit_deck_copy\`、\`view_slide_screenshot\`、\`generate_slot_images\`、\`generate_deck_scripts\`、\`ask_user\``;
+    : (params.host.project.slides.some(s => s.composition) ? '`edit_chart`、' : '') + (params.host.project.slides.some(s => s.showcase) ? '`edit_showcase_block`、' : '') + `\`update_todos\`、\`read_brief\`、\`search_asset_library\`、\`inspect_library_assets\`、${mediaToolSegment}\`extract_deck_playbook\`、\`save_deck_playbook\`、\`read_style_spec\`、\`get_layout_template\`、\`get_deck_status\`、\`write_outline\`、\`patch_outline\`、\`generate_slides_batch\`、\`inspect_deck_styles\`、\`update_theme_tokens\`、\`batch_edit_slides\`、\`read_slide\`、\`edit_slide\`、\`write_slide\`、\`manage_slides\`、\`check_deck_layout\`、\`audit_deck_copy\`、\`view_slide_screenshot\`、\`generate_slot_images\`、\`generate_deck_scripts\`、\`ask_user\``;
   const isAgy = isAgyCli || /antigravity/i.test(cliLabel);
   const agyOutlineCompactRule = !isAgy
     ? ''
@@ -12001,6 +12943,8 @@ export interface McpCliTurnArgs {
   mcpUrl: string;
   toolNames: string[];
   workspaceKey: string;
+  model?: string;
+  effort?: string;
   resumeSessionId?: string;
   persistSession?: boolean;
   webSearch?: boolean;
@@ -12027,7 +12971,8 @@ export function createMcpCliAgentDriver(spec: {
   cliLabel: string;
   progressPrefix: string;
   sessionTtlMs: number;
-  getModel: () => string;
+  getModel: (params: StudioAgentRunParams) => string;
+  getEffort?: (params: StudioAgentRunParams) => string;
   execTurn: (args: McpCliTurnArgs) => Promise<McpCliTurnOutcome>;
   openSession?: (
     args: Omit<McpCliTurnArgs, 'userPrompt' | 'images' | 'registerActivityTouch' | 'recorder'>,
@@ -12191,6 +13136,7 @@ export function createMcpCliAgentDriver(spec: {
       let activeSessionId: string | undefined;
       let retryEffortOverride: AgyEffortLevel | undefined;
       let model = '';
+      let effort = '';
       let systemPromptHash = '';
       let staticPrefixHash = '';
 
@@ -12200,12 +13146,20 @@ export function createMcpCliAgentDriver(spec: {
         systemPromptHash = sha256Text(systemPrompt);
         staticPrefixHash = sha256Text(ctxParts.staticPrefix);
         const baseUserContext = [ctxParts.staticPrefix, ctxParts.dynamicSuffix].filter(Boolean).join('\n\n');
-        model = spec.getModel();
+        model = spec.getModel(params);
+        effort = spec.getEffort
+          ? spec.getEffort(params)
+          : spec.id === 'antigravity-cli'
+            ? resolveEffectiveAgentForRun(params).agyEffort
+            : spec.id === 'codex-cli'
+              ? resolveEffectiveAgentForRun(params).codexEffort
+              : '';
         const prevCliSession = allowReuse ? cliSessions.get(cliSessionKey) : undefined;
         const canResumePrev =
           Boolean(prevCliSession) &&
           Date.now() - prevCliSession!.updatedAt <= spec.sessionTtlMs &&
           prevCliSession!.model === model &&
+          (prevCliSession!.effort ?? '') === effort &&
           prevCliSession!.systemPromptHash === systemPromptHash &&
           prevCliSession!.staticPrefixHash === staticPrefixHash;
 
@@ -12304,6 +13258,8 @@ export function createMcpCliAgentDriver(spec: {
               mcpUrl: mcp.url,
               toolNames: roundArgs.toolNames,
               workspaceKey: roundArgs.workspaceKey,
+              model: roundArgs.model,
+              effort: roundArgs.effort,
               ...(roundArgs.resumeSessionId ? { resumeSessionId: roundArgs.resumeSessionId } : {}),
               persistSession: roundArgs.persistSession,
               ...(roundArgs.webSearch ? { webSearch: true } : {}),
@@ -12382,6 +13338,8 @@ export function createMcpCliAgentDriver(spec: {
               mcpUrl: mcp.url,
               toolNames: activeTools.map((t) => t.name),
               workspaceKey: project.id,
+              model,
+              effort,
               ...(activeSessionId ? { resumeSessionId: activeSessionId } : {}),
               persistSession: persistThisRound,
               ...(params.webSearch ? { webSearch: true } : {}),
@@ -12431,6 +13389,8 @@ export function createMcpCliAgentDriver(spec: {
                   mcpUrl: mcp.url,
                   toolNames: activeTools.map((t) => t.name),
                   workspaceKey: project.id,
+                  model,
+                  effort,
                   persistSession: persistThisRound,
                   ...(params.webSearch ? { webSearch: true } : {}),
                   ...(retryEffortOverride ? { effortOverride: retryEffortOverride } : {}),
@@ -12504,7 +13464,7 @@ export function createMcpCliAgentDriver(spec: {
               isUpstreamRetryRound = true;
               retryEffortOverride =
                 spec.id === 'antigravity-cli'
-                  ? resolveAgyUpstreamRetryEffort(studioAgentSettings().agyEffort, is400InvalidArg)
+                  ? resolveAgyUpstreamRetryEffort((effort || '') as AgyEffortLevel, is400InvalidArg)
                   : undefined;
               params.host.setProgress({
                 stage: scriptOnlyRun
@@ -12706,6 +13666,7 @@ export function createMcpCliAgentDriver(spec: {
           engine: spec.id,
           projectId: project.id,
           model,
+          effort,
           sessionId: activeSessionId,
           systemPromptHash,
           staticPrefixHash,
@@ -12733,15 +13694,15 @@ const codexCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
   cliLabel: 'Codex CLI',
   progressPrefix: 'Codex Agent',
   sessionTtlMs: EXTENDED_SESSION_TTL_MS,
-  getModel: () => studioAgentSettings().codexModel || '',
-  execTurn: async ({ systemPrompt, userPrompt, images, mcpUrl, resumeSessionId, persistSession, webSearch, registerActivityTouch, signal, recorder }) => {
-    const sa = studioAgentSettings();
+  getModel: (params) => resolveEffectiveAgentForRun(params).codexModel || '',
+  getEffort: (params) => resolveEffectiveAgentForRun(params).codexEffort || '',
+  execTurn: async ({ systemPrompt, userPrompt, images, mcpUrl, model, effort, resumeSessionId, persistSession, webSearch, registerActivityTouch, signal, recorder }) => {
     const res = await runCodexExecTurn({
       prompt: resumeSessionId ? userPrompt : `${systemPrompt}\n\n---\n\n${userPrompt}`,
       ...(images ? { images } : {}),
       mcpUrl,
-      model: sa.codexModel || undefined,
-      effort: sa.codexEffort || undefined,
+      model: model ?? '',
+      effort: (effort ?? '') as CodexEffortLevel,
       resumeThreadId: resumeSessionId,
       persistSession,
       ...(webSearch ? { webSearch: true } : {}),
@@ -12765,16 +13726,15 @@ const claudeCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
   cliLabel: 'Claude Code CLI',
   progressPrefix: 'Claude Agent',
   sessionTtlMs: ANTHROPIC_SESSION_TTL_MS,
-  getModel: () => studioAgentSettings().claudeModel || '',
-  execTurn: async ({ systemPrompt, userPrompt, images, mcpUrl, toolNames, resumeSessionId, persistSession, webSearch, registerActivityTouch, signal, recorder }) => {
-    const claudeModel = studioAgentSettings().claudeModel || undefined;
+  getModel: (params) => resolveEffectiveAgentForRun(params).claudeModel || '',
+  execTurn: async ({ systemPrompt, userPrompt, images, mcpUrl, toolNames, model, resumeSessionId, persistSession, webSearch, registerActivityTouch, signal, recorder }) => {
     const res = await runClaudeExecTurn({
       systemPrompt,
       prompt: userPrompt,
       ...(images ? { images } : {}),
       mcpUrl,
       toolNames,
-      model: claudeModel,
+      model: model ?? '',
       resumeSessionId,
       persistSession,
       ...(webSearch ? { webSearch: true } : {}),
@@ -12795,26 +13755,28 @@ const agyCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
   cliLabel: 'Antigravity CLI',
   progressPrefix: 'Antigravity Agent',
   sessionTtlMs: EXTENDED_SESSION_TTL_MS,
-  getModel: () => studioAgentSettings().agyModel || '',
+  getModel: (params) => resolveEffectiveAgentForRun(params).agyModel || '',
+  getEffort: (params) => resolveEffectiveAgentForRun(params).agyEffort || '',
   openSession: async ({
     systemPrompt,
     mcpUrl,
     toolNames,
     workspaceKey,
+    model,
+    effort,
     resumeSessionId,
     persistSession,
     webSearch,
     effortOverride,
     signal,
   }) => {
-    const sa = studioAgentSettings();
     return openAgyAcpSession({
       systemPrompt,
       mcpUrl,
       toolNames,
       workspaceKey,
-      model: sa.agyModel || undefined,
-      effort: effortOverride ?? (sa.agyEffort || undefined),
+      model: model ?? '',
+      effort: (effortOverride ?? (effort ?? '')) as AgyEffortLevel,
       resumeSessionId,
       persistSession,
       ...(webSearch ? { webSearch: true } : {}),
@@ -12828,6 +13790,8 @@ const agyCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
     mcpUrl,
     toolNames,
     workspaceKey,
+    model,
+    effort,
     resumeSessionId,
     persistSession,
     webSearch,
@@ -12836,7 +13800,6 @@ const agyCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
     signal,
     recorder,
   }) => {
-    const sa = studioAgentSettings();
     const res = await runAgyAcpTurn({
       systemPrompt,
       prompt: userPrompt,
@@ -12844,8 +13807,8 @@ const agyCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
       mcpUrl,
       toolNames,
       workspaceKey,
-      model: sa.agyModel || undefined,
-      effort: effortOverride ?? (sa.agyEffort || undefined),
+      model: model ?? '',
+      effort: (effortOverride ?? (effort ?? '')) as AgyEffortLevel,
       resumeSessionId,
       persistSession,
       ...(webSearch ? { webSearch: true } : {}),
@@ -12872,8 +13835,13 @@ const AGENT_DRIVERS: Record<StudioAgentEngine, StudioAgentDriver> = {
   'antigravity-cli': agyCliAgentDriver,
 };
 
-export function getStudioAgentDriver(engine?: StudioAgentEngine): StudioAgentDriver {
-  const chosen = engine ?? studioAgentSettings().engine;
+export function getStudioAgentDriver(
+  engine?: StudioAgentEngine,
+  opts?: { chatChannel?: StudioChatChannel; scriptOnlyMode?: boolean },
+): StudioAgentDriver {
+  const chosen =
+    engine ??
+    resolveStudioAgentForChannel(opts?.chatChannel, opts?.scriptOnlyMode).engine;
   return AGENT_DRIVERS[chosen] ?? builtinAgentDriver;
 }
 
@@ -12932,7 +13900,7 @@ export async function runStudioAgent(
       return settleFinalMessage(params, recorder, tracker);
     }
   }
-  const configured = params.engine ?? studioAgentSettings().engine;
+  const configured = params.engine ?? resolveEffectiveAgentForRun(params).engine;
   const driver = AGENT_DRIVERS[configured] ?? builtinAgentDriver;
   return driver.run(params);
 }

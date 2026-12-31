@@ -1,17 +1,40 @@
+import { createHash } from 'crypto';
+import { generateJsonViaAgyCli } from './agy-cli';
 import { formatBriefContext } from './brief-reader';
-import { generateJson, LlmError, Part, usesCloudPdfUpload } from './llm';
-import { extractCompletedArrayObjects, isLikelyTruncatedJsonError } from './llm-json';
+import { generateJsonViaClaudeCli } from './claude-cli';
+import { generateJsonViaCodexCli } from './codex-cli';
+import { generateJson, GenerateOptions, LlmError, Part, usesCloudPdfUpload } from './llm';
+import { extractCompletedArrayObjects, isLikelyTruncatedJsonError, isLocalEndpoint } from './llm-json';
 import { cleanGeneratedScript, scriptLength } from './pace';
 import { renderPdfPageJpeg } from './pdf-image';
 import { roleText, SCRIPT_STYLE, speakerStylePrompt } from './script-style';
-import { currentSettings, llmSettings } from './settings';
+import {
+  activeCardModel,
+  activeLlmProvider,
+  currentSettings,
+  llmSettings,
+  ResolvedStudioAgentChannel,
+  resolveLlmProfileAuth,
+  resolveStudioAgentForChannel,
+} from './settings';
 import { pdfPageFor } from './slide-pages';
 import {
   buildPlaybookScriptCoachDirective,
   buildPlaybookTrimHint,
   getPlaybookGuidanceLabels,
 } from './studio-playbooks/policies';
-import { Deck, DeckSlide, SlideCards, SlidePriority, SlideTrim } from './types';
+import {
+  AgyEffortLevel,
+  CodexEffortLevel,
+  Deck,
+  DeckSlide,
+  LlmProvider,
+  LlmThinkingEffort,
+  SlideCards,
+  SlidePriority,
+  SlideTrim,
+  StudioAgentEngine,
+} from './types';
 
 const str = (description: string) => ({ type: 'STRING', description });
 const list = (description: string) => ({ type: 'ARRAY', items: { type: 'STRING' }, description });
@@ -21,6 +44,280 @@ const obj = (properties: Record<string, object>) => ({ type: 'OBJECT', propertie
 export interface ScriptTarget {
   sec: number;
   chars: number;
+}
+
+export interface CardLlmDeps {
+  generateJson?: typeof generateJson;
+  generateJsonViaCodexCli?: typeof generateJsonViaCodexCli;
+  generateJsonViaClaudeCli?: typeof generateJsonViaClaudeCli;
+  generateJsonViaAgyCli?: typeof generateJsonViaAgyCli;
+}
+
+export interface CardLlmConfig {
+  engine: StudioAgentEngine;
+  /** Effective model name (builtin model or CLI model label for deck.model recording). */
+  model: string;
+  /** Builtin API overrides (active when engine === 'builtin' && isScriptOverride). */
+  provider?: LlmProvider;
+  baseUrl?: string;
+  apiKey?: string;
+  thinkingEffort?: LlmThinkingEffort;
+  /** Whether Gemini Files API cloud PDF upload applies to this script-channel execution. */
+  useCloudPdfUpload: boolean;
+  /** Short SHA-256 fingerprint of the Gemini API key used for cloud PDF uploads. */
+  cloudPdfKeyFingerprint?: string;
+  /** Whether per-slide JPEG vision extraction applies (OpenAI-compatible builtin profiles with vision=true). */
+  vision: boolean;
+  /** CLI model / effort overrides (active when engine !== 'builtin'). */
+  codexModel?: string;
+  codexEffort?: CodexEffortLevel;
+  claudeModel?: string;
+  agyModel?: string;
+  agyEffort?: AgyEffortLevel;
+  /** True when scriptModel explicitly overrides the global default API configuration. */
+  isScriptOverride: boolean;
+  /** Populated when an explicit builtin script profile lacks required credentials. */
+  missingKeyError?: string;
+  /** Optional dependency hooks for unit testing without spawning real CLIs or network requests. */
+  deps?: CardLlmDeps;
+}
+
+function hashKeyFingerprint(key: string): string {
+  return createHash('sha256').update(key).digest('hex').slice(0, 12);
+}
+
+/**
+ * Pure builder translating a resolved `script`-channel StudioAgent snapshot + current LLM settings
+ * into a self-contained `CardLlmConfig` for external deck script generation / rewrites / polish / trims.
+ */
+export function buildExternalScriptLlmConfig(params: {
+  resolved: ResolvedStudioAgentChannel;
+  profileAuth: ReturnType<typeof resolveLlmProfileAuth>;
+  activeProvider: LlmProvider;
+  activeModel: string;
+  globalLlm: ReturnType<typeof llmSettings>;
+  globalGeminiApiKey: string;
+  defaultUseCloudPdfUpload: boolean;
+  deps?: CardLlmDeps;
+}): CardLlmConfig {
+  const { resolved, profileAuth, activeProvider, activeModel, globalLlm, globalGeminiApiKey, defaultUseCloudPdfUpload, deps } = params;
+
+  if (resolved.engine === 'codex-cli') {
+    return {
+      engine: 'codex-cli',
+      model: resolved.codexModel || 'codex-cli',
+      useCloudPdfUpload: false,
+      vision: false,
+      codexModel: resolved.codexModel,
+      codexEffort: resolved.codexEffort,
+      isScriptOverride: resolved.isScriptOverride,
+      ...(deps ? { deps } : {}),
+    };
+  }
+  if (resolved.engine === 'claude-cli') {
+    return {
+      engine: 'claude-cli',
+      model: resolved.claudeModel || 'claude-cli',
+      useCloudPdfUpload: false,
+      vision: false,
+      claudeModel: resolved.claudeModel,
+      isScriptOverride: resolved.isScriptOverride,
+      ...(deps ? { deps } : {}),
+    };
+  }
+  if (resolved.engine === 'antigravity-cli') {
+    return {
+      engine: 'antigravity-cli',
+      model: resolved.agyModel || 'antigravity-cli',
+      useCloudPdfUpload: false,
+      vision: false,
+      agyModel: resolved.agyModel,
+      agyEffort: resolved.agyEffort,
+      isScriptOverride: resolved.isScriptOverride,
+      ...(deps ? { deps } : {}),
+    };
+  }
+
+  if (resolved.isScriptOverride) {
+    const provider: LlmProvider = profileAuth?.profile.provider ?? activeProvider;
+    const baseUrl =
+      provider === 'openai' ? (profileAuth?.profile.baseUrl || globalLlm.baseUrl) : undefined;
+    const apiKey = profileAuth ? profileAuth.key : undefined;
+    const model = (resolved.builtinModel || profileAuth?.profile.model || activeModel).trim();
+    const thinkingEffort = resolved.builtinThinkingEffort;
+    const vision =
+      provider === 'gemini'
+        ? true
+        : profileAuth
+          ? profileAuth.profile.vision !== false
+          : globalLlm.vision;
+
+    const missingKeyError =
+      profileAuth &&
+      profileAuth.keySource === 'none' &&
+      !(provider === 'openai' && baseUrl && isLocalEndpoint(baseUrl))
+        ? `讲稿模型所选配置「${profileAuth.profile.name}」尚未配置 API Key，请先在「模型服务」中填写或切换模型`
+        : undefined;
+
+    const effectiveGeminiKey =
+      provider === 'gemini' ? (apiKey !== undefined ? apiKey : globalGeminiApiKey) : '';
+
+    return {
+      engine: 'builtin',
+      model,
+      provider,
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(apiKey !== undefined ? { apiKey } : {}),
+      thinkingEffort,
+      useCloudPdfUpload: provider === 'gemini',
+      ...(provider === 'gemini' && effectiveGeminiKey
+        ? { cloudPdfKeyFingerprint: hashKeyFingerprint(effectiveGeminiKey) }
+        : {}),
+      vision,
+      isScriptOverride: true,
+      ...(missingKeyError ? { missingKeyError } : {}),
+      ...(deps ? { deps } : {}),
+    };
+  }
+
+  return {
+    engine: 'builtin',
+    model: activeModel,
+    useCloudPdfUpload: defaultUseCloudPdfUpload,
+    ...(defaultUseCloudPdfUpload && globalGeminiApiKey
+      ? { cloudPdfKeyFingerprint: hashKeyFingerprint(globalGeminiApiKey) }
+      : {}),
+    vision: globalLlm.vision,
+    isScriptOverride: false,
+    ...(deps ? { deps } : {}),
+  };
+}
+
+export function resolveExternalScriptLlmConfig(deps?: CardLlmDeps): CardLlmConfig {
+  const resolved = resolveStudioAgentForChannel('script', true);
+  const profileAuth =
+    resolved.engine === 'builtin' && resolved.isScriptOverride && resolved.builtinProfileId
+      ? resolveLlmProfileAuth(resolved.builtinProfileId)
+      : null;
+  return buildExternalScriptLlmConfig({
+    resolved,
+    profileAuth,
+    activeProvider: activeLlmProvider(),
+    activeModel: activeCardModel(),
+    globalLlm: llmSettings(),
+    globalGeminiApiKey: currentSettings().apiKey,
+    defaultUseCloudPdfUpload: usesCloudPdfUpload(),
+    deps,
+  });
+}
+
+const CLI_RETRYABLE_RE =
+  /\b(?:429|500|502|503|504|529)\b|rate[\s_-]*limit|too many requests|overloaded|temporarily unavailable|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|超时|timed out/i;
+
+async function withCliRetry<T>(call: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await call();
+    } catch (err) {
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/未授权|登录失效|unauthorized|not logged in|authentication required/i.test(msg)) throw err;
+      if (!CLI_RETRYABLE_RE.test(msg) || attempt >= 2) throw err;
+      const jitter = Math.round(Math.random() * 600);
+      await sleepAbortable(2000 * 2 ** attempt + jitter, signal);
+    }
+  }
+}
+
+function flattenTextParts(parts: Part[]): string {
+  return parts
+    .filter((p): p is { text: string } => 'text' in p && typeof p.text === 'string')
+    .map((p) => p.text)
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+async function callCardJson<T>(
+  model: string,
+  systemPrompt: string,
+  parts: Part[],
+  schema: Record<string, unknown>,
+  opts: {
+    llmConfig?: CardLlmConfig;
+    cacheKey?: string;
+    stream?: boolean;
+    temperature?: number;
+    onText?: (text: string) => void;
+    signal?: AbortSignal;
+    retryMode?: 'standard' | 'cohesive' | 'none';
+  } = {},
+): Promise<T> {
+  const cfg = opts.llmConfig;
+  const retryMode = opts.retryMode ?? 'standard';
+
+  if (cfg && cfg.engine !== 'builtin') {
+    const userPrompt = flattenTextParts(parts);
+    const runCli = (): Promise<T> => {
+      if (cfg.engine === 'codex-cli') {
+        const genCodex = cfg.deps?.generateJsonViaCodexCli ?? generateJsonViaCodexCli;
+        return genCodex<T>(systemPrompt, userPrompt, schema, {
+          model: cfg.codexModel,
+          effort: cfg.codexEffort,
+          signal: opts.signal,
+        });
+      }
+      if (cfg.engine === 'antigravity-cli') {
+        const genAgy = cfg.deps?.generateJsonViaAgyCli ?? generateJsonViaAgyCli;
+        return genAgy<T>(systemPrompt, userPrompt, schema, {
+          model: cfg.agyModel,
+          effort: cfg.agyEffort,
+          onText: opts.onText,
+          signal: opts.signal,
+        });
+      }
+      // Claude Code CLI caches `--system-prompt` across turns; fold static prefix when present.
+      const hasStaticPrefix = parts.length >= 2 && 'text' in parts[0] && Boolean(parts[0].text.trim());
+      const effectiveSystem = hasStaticPrefix
+        ? `${systemPrompt.trim()}\n\n${(parts[0] as { text: string }).text.trim()}`
+        : systemPrompt;
+      const effectiveUser = hasStaticPrefix
+        ? flattenTextParts(parts.slice(1)) || userPrompt
+        : userPrompt;
+      const genClaude = cfg.deps?.generateJsonViaClaudeCli ?? generateJsonViaClaudeCli;
+      return genClaude<T>(effectiveSystem, effectiveUser, schema, {
+        model: cfg.claudeModel,
+        signal: opts.signal,
+      });
+    };
+    return retryMode === 'none' ? runCli() : withCliRetry(runCli, opts.signal);
+  }
+
+  if (cfg?.missingKeyError) {
+    throw new LlmError(cfg.missingKeyError, 0);
+  }
+
+  const genJson = cfg?.deps?.generateJson ?? generateJson;
+  const effectiveModel = cfg?.isScriptOverride ? cfg.model : model;
+  const genOpts: GenerateOptions = {
+    ...(opts.cacheKey ? { cacheKey: opts.cacheKey } : {}),
+    ...(opts.stream ? { stream: true } : {}),
+    ...(typeof opts.temperature === 'number' ? { temperature: opts.temperature } : {}),
+    ...(opts.onText ? { onText: opts.onText } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
+    ...(cfg?.isScriptOverride
+      ? {
+          ...(cfg.provider ? { provider: cfg.provider } : {}),
+          ...(cfg.provider === 'openai' && cfg.baseUrl ? { baseUrl: cfg.baseUrl } : {}),
+          ...(cfg.apiKey !== undefined ? { apiKey: cfg.apiKey } : {}),
+          thinkingEffort: cfg.thinkingEffort,
+        }
+      : {}),
+  };
+
+  const runApi = () => genJson<T>(effectiveModel, systemPrompt, parts, schema, genOpts);
+  if (retryMode === 'none') return runApi();
+  if (retryMode === 'cohesive') return withCohesiveRetry(runApi, opts.signal);
+  return withRetry(runApi, opts.signal);
 }
 
 const DEFAULT_SCRIPT = '130～200 字';
@@ -164,7 +461,12 @@ export function normalizeScriptResponse(raw: unknown, maxBoldMarks = 3): string 
 
 // One request over the whole deck: a slide can only be judged against the others. Works from the finished cards, so
 // no PDF is needed and a deck prepared before this existed can get its judgements without regenerating anything.
-export async function generateTrims(deck: Deck, model: string, signal?: AbortSignal): Promise<Map<number, SlideTrim>> {
+export async function generateTrims(
+  deck: Deck,
+  model: string,
+  signal?: AbortSignal,
+  llmConfig?: CardLlmConfig,
+): Promise<Map<number, SlideTrim>> {
   const pages = deck.slides
     .filter((s) => s.cards && !s.hidden)
     .map((s) => {
@@ -174,12 +476,12 @@ export async function generateTrims(deck: Deck, model: string, signal?: AbortSig
     });
   const trimHint = buildPlaybookTrimHint(deck.playbookId, deck.deliveryMode);
   const found = await withRetry(async () => {
-    const raw = await generateJson<{ pages?: unknown }>(
+    const raw = await callCardJson<{ pages?: unknown }>(
       model,
       TRIM_PROMPT,
       [{ text: `演示文稿《${deck.name}》共 ${pages.length} 页：\n${pages.join('\n')}${trimHint}` }],
       TRIM_SCHEMA,
-      { signal },
+      { signal, llmConfig, retryMode: 'none' },
     );
     if (!raw || typeof raw !== 'object' || !Array.isArray(raw.pages)) {
       throw new Error('模型返回的取舍建议缺少 pages 列表');
@@ -276,13 +578,23 @@ ${labels.keyFactsLabel}：${keyFacts.length ? keyFacts.join('；') : '（无）'
 ${labels.transitionLabel}：${g.transition}`;
 }
 
-async function resolveSlideVisual(deck: Deck, slide: DeckSlide, pdfPath?: string): Promise<{ part: Part | null; kind: 'pdf' | 'image' | 'none' }> {
+async function resolveSlideVisual(
+  deck: Deck,
+  slide: DeckSlide,
+  pdfPath?: string,
+  llmConfig?: CardLlmConfig,
+): Promise<{ part: Part | null; kind: 'pdf' | 'image' | 'none' }> {
   const page = pdfPageFor(deck.slides, slide);
   if (!page) return { part: null, kind: 'none' };
-  if (usesCloudPdfUpload()) {
+  if (llmConfig && llmConfig.engine !== 'builtin') {
+    return { part: null, kind: 'none' };
+  }
+  const useCloudPdf = llmConfig ? llmConfig.useCloudPdfUpload : usesCloudPdfUpload();
+  if (useCloudPdf) {
     return deck.pdf ? { part: { fileData: { mimeType: 'application/pdf', fileUri: deck.pdf.fileUri } }, kind: 'pdf' } : { part: null, kind: 'none' };
   }
-  if (!llmSettings().vision || !pdfPath) return { part: null, kind: 'none' };
+  const visionEnabled = llmConfig ? llmConfig.vision : llmSettings().vision;
+  if (!visionEnabled || !pdfPath) return { part: null, kind: 'none' };
   const jpeg = await renderPdfPageJpeg(pdfPath, page);
   return jpeg ? { part: { inlineData: { mimeType: 'image/jpeg', data: jpeg } }, kind: 'image' } : { part: null, kind: 'none' };
 }
@@ -301,8 +613,9 @@ export async function generateSlideCards(
   pdfPath?: string,
   wikiContext?: { stanceBlock: string; recalledBlock: string },
   signal?: AbortSignal,
+  llmConfig?: CardLlmConfig,
 ): Promise<SlideCards> {
-  const visual = await resolveSlideVisual(deck, slide, pdfPath);
+  const visual = await resolveSlideVisual(deck, slide, pdfPath, llmConfig);
   const { staticPrefix, dynamicSuffix } = buildCardPromptParts(deck, slide, instruction, target, visual.kind, wikiContext);
   // Keep staticPrefix as parts[0] so OpenAI/DashScope/Anthropic `cache_control` and Gemini Explicit Cache pin it!
   const parts: Part[] = [{ text: staticPrefix }, ...(visual.part ? [visual.part] : []), { text: dynamicSuffix }];
@@ -310,14 +623,20 @@ export async function generateSlideCards(
     deck.playbookId || deck.deliveryMode ? `:${deck.playbookId || 'solution-pitch'}:${deck.deliveryMode || 'auto'}` : '';
   const cacheKey = `aside-cards:${deck.id}${pbCacheTag}`;
   const maxBold = target && target.chars < 100 ? 2 : 3;
-  const cards = await withRetry(
-    async () =>
-      normalizeSlideCardsResponse(
-        await generateJson<unknown>(model, SYSTEM_PROMPT, parts, STATIC_CARDS_SCHEMA, { cacheKey, signal }),
-        maxBold,
-      ),
-    signal,
-  );
+  const invokeCards = async () =>
+    normalizeSlideCardsResponse(
+      await callCardJson<unknown>(model, SYSTEM_PROMPT, parts, STATIC_CARDS_SCHEMA, {
+        cacheKey,
+        signal,
+        llmConfig,
+        retryMode: 'none',
+      }),
+      maxBold,
+    );
+  const cards =
+    llmConfig && llmConfig.engine !== 'builtin'
+      ? await withCliRetry(invokeCards, signal)
+      : await withRetry(invokeCards, signal);
   if (target && deck.deliveryMode !== 'handout') {
     cards.verbatim.script = cleanGeneratedScript(
       await fitLength(
@@ -328,6 +647,7 @@ export async function generateSlideCards(
         guidanceText(cards, deck),
         slide.title,
         signal,
+        llmConfig,
       ),
       maxBold,
     );
@@ -347,8 +667,9 @@ export async function generateScript(
   pdfPath?: string,
   wikiContext?: { stanceBlock: string; recalledBlock: string },
   signal?: AbortSignal,
+  llmConfig?: CardLlmConfig,
 ): Promise<SlideCards['verbatim']> {
-  const visual = await resolveSlideVisual(deck, slide, pdfPath);
+  const visual = await resolveSlideVisual(deck, slide, pdfPath, llmConfig);
   const { staticPrefix, dynamicSuffix } = buildCardPromptParts(deck, slide, '', target, visual.kind, wikiContext);
   const parts: Part[] = [
     { text: staticPrefix },
@@ -359,18 +680,24 @@ export async function generateScript(
     deck.playbookId || deck.deliveryMode ? `:${deck.playbookId || 'solution-pitch'}:${deck.deliveryMode || 'auto'}` : '';
   const cacheKey = `aside-script:${deck.id}${pbCacheTag}`;
   const maxBold = target.chars < 100 ? 2 : 3;
-  const script = await withRetry(
-    async () =>
-      normalizeScriptResponse(
-        await generateJson<unknown>(model, SCRIPT_PROMPT, parts, STATIC_SCRIPT_SCHEMA, { cacheKey, signal }),
-        maxBold,
-      ),
-    signal,
-  );
+  const invokeScript = async () =>
+    normalizeScriptResponse(
+      await callCardJson<unknown>(model, SCRIPT_PROMPT, parts, STATIC_SCRIPT_SCHEMA, {
+        cacheKey,
+        signal,
+        llmConfig,
+        retryMode: 'none',
+      }),
+      maxBold,
+    );
+  const script =
+    llmConfig && llmConfig.engine !== 'builtin'
+      ? await withCliRetry(invokeScript, signal)
+      : await withRetry(invokeScript, signal);
   const fittedScript =
     deck.deliveryMode === 'handout'
       ? script
-      : await fitLength(script, target, model, SCRIPT_PROMPT, guidanceText(cards, deck), slide.title, signal);
+      : await fitLength(script, target, model, SCRIPT_PROMPT, guidanceText(cards, deck), slide.title, signal, llmConfig);
   return {
     script: cleanGeneratedScript(fittedScript, maxBold),
     forSec: target.sec,
@@ -388,6 +715,7 @@ async function fitLength(
   guidanceBlock: string,
   slideTitle: string,
   signal?: AbortSignal,
+  llmConfig?: CardLlmConfig,
 ): Promise<string> {
   const got = scriptLength(script);
   if (Math.abs(got - target.chars) <= target.chars * LENGTH_SLACK) return script;
@@ -401,13 +729,18 @@ async function fitLength(
     `## 上一版口播稿\n${script}\n\n上一版约 ${got} 字，${got > target.chars ? '太长' : '太短'}了，这一页只有 ${spokenTime(target.sec)}。请改写成约 ${target.chars} 字，保留核心观点和关键数字，不要编造新事实。`,
   ].join('\n\n');
   try {
-    const again = await withRetry(
-      async () =>
-        normalizeScriptResponse(
-          await generateJson<unknown>(model, system, [{ text: compactPrompt }], STATIC_SCRIPT_SCHEMA, { signal }),
-        ),
-      signal,
-    );
+    const invokeFit = async () =>
+      normalizeScriptResponse(
+        await callCardJson<unknown>(model, system, [{ text: compactPrompt }], STATIC_SCRIPT_SCHEMA, {
+          signal,
+          llmConfig,
+          retryMode: 'none',
+        }),
+      );
+    const again =
+      llmConfig && llmConfig.engine !== 'builtin'
+        ? await withCliRetry(invokeFit, signal)
+        : await withRetry(invokeFit, signal);
     const againLen = scriptLength(again);
     if (againLen === 0) return script;
     // Keep whichever came closer.
@@ -758,6 +1091,7 @@ export async function generateDeckCardsCohesive(params: {
   wikiContext?: { stanceBlock: string; recalledBlock: string };
   maxSingleShot?: number;
   windowSize?: number;
+  llmConfig?: CardLlmConfig;
   /** Internal / test hook overriding the underlying JSON call. */
   jsonGenerator?: (args: {
     model: string;
@@ -782,7 +1116,8 @@ export async function generateDeckCardsCohesive(params: {
     return { narrativeArc: '', cardsBySlideNumber, missingSlides: [] };
   }
 
-  const hasCloudPdf = Boolean(usesCloudPdfUpload() && deck.pdf?.fileUri);
+  const useCloudPdf = params.llmConfig ? params.llmConfig.useCloudPdfUpload : usesCloudPdfUpload();
+  const hasCloudPdf = Boolean(useCloudPdf && deck.pdf?.fileUri);
   const cloudPdfPart: Part | null = hasCloudPdf
     ? { fileData: { mimeType: 'application/pdf', fileUri: deck.pdf!.fileUri } }
     : null;
@@ -811,22 +1146,20 @@ export async function generateDeckCardsCohesive(params: {
   const invokeJson =
     params.jsonGenerator ??
     ((a) =>
-      withCohesiveRetry(
-        () =>
-          generateJson<{ narrativeArc?: string; slides?: CohesiveDeckSlideEntry[] }>(
-            a.model,
-            a.systemPrompt,
-            a.parts,
-            a.schema,
-            {
-              cacheKey: a.cacheKey,
-              stream: true,
-              temperature: 0.68,
-              onText: a.onText,
-              signal: a.signal,
-            },
-          ),
-        a.signal,
+      callCardJson<{ narrativeArc?: string; slides?: CohesiveDeckSlideEntry[] }>(
+        a.model,
+        a.systemPrompt,
+        a.parts,
+        a.schema as Record<string, unknown>,
+        {
+          cacheKey: a.cacheKey,
+          stream: true,
+          temperature: 0.68,
+          onText: a.onText,
+          signal: a.signal,
+          llmConfig: params.llmConfig,
+          retryMode: 'cohesive',
+        },
       ));
 
   let narrativeArc = '';
@@ -1069,6 +1402,7 @@ export async function polishExternalDeckCards(params: {
   referenceSlides?: DeckSlide[];
   model: string;
   signal?: AbortSignal;
+  llmConfig?: CardLlmConfig;
 }): Promise<Map<number, SlideCards>> {
   const out = new Map<number, SlideCards>();
   if (params.flagged.length === 0) return out;
@@ -1081,11 +1415,13 @@ export async function polishExternalDeckCards(params: {
     referenceSlides: params.referenceSlides,
   });
 
-  const res = await generateJson<{
+  const res = await callCardJson<{
     edits?: Array<{ slideNumber?: number; script?: string; headline?: string; transition?: string }>;
   }>(params.model, EXTERNAL_POLISH_SYSTEM_PROMPT, [{ text: prompt }], EXTERNAL_POLISH_SCHEMA, {
     signal: params.signal,
     temperature: 0.35,
+    llmConfig: params.llmConfig,
+    retryMode: 'none',
   });
   for (const ed of res?.edits ?? []) {
     const numKey = Math.round(Number(ed?.slideNumber) || 0);

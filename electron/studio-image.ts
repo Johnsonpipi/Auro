@@ -2,7 +2,7 @@ import { execFile, spawn } from 'child_process';
 import { randomBytes } from 'crypto';
 import { lookup as dnsLookup } from 'dns/promises';
 import { nativeImage, net } from 'electron';
-import { existsSync } from 'fs';
+import { existsSync, statSync } from 'fs';
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'fs/promises';
 import { isIP } from 'net';
 import * as os from 'os';
@@ -16,7 +16,7 @@ import {
   imageGenSettings,
   isDashScopeUrl,
 } from './settings';
-import { ImageGenProvider, PptStyleId } from './types';
+import { ImageGenProvider, ImageGenSettings, PptStyleId } from './types';
 
 export const MAX_REMOTE_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_IMAGE_REDIRECTS = 5;
@@ -606,29 +606,192 @@ export async function copyLocalImageToAsset(
   }
 }
 
+export const MAX_REFERENCE_STYLE_IMAGES = 2;
+const REFERENCE_BITMAP_MIMES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+
+/**
+ * Filters candidate reference image paths to at most `maxCount` (default 2) existing local raster bitmaps.
+ * Explicitly skips missing files, directories, and `.svg` files (which image-gen APIs reject or mishandle).
+ */
+export function resolveValidReferenceBitmaps(
+  paths?: string[],
+  maxCount = MAX_REFERENCE_STYLE_IMAGES,
+): string[] {
+  if (!Array.isArray(paths) || paths.length === 0 || maxCount <= 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of paths) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const ext = path.extname(trimmed).toLowerCase();
+    if (!REFERENCE_BITMAP_MIMES[ext]) continue; // skips .svg and non-bitmap formats
+    const abs = path.resolve(trimmed);
+    if (seen.has(abs)) continue;
+    try {
+      const st = statSync(abs);
+      if (!st.isFile() || st.size <= 0 || st.size > MAX_REMOTE_IMAGE_BYTES) continue;
+    } catch {
+      continue;
+    }
+    seen.add(abs);
+    out.push(abs);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
+export function buildReferenceStylePromptAddendum(refCount: number): string {
+  if (refCount <= 0) return '';
+  return `\n视觉参考约束：已附加 ${refCount} 张品牌/素材参考图，请仅参考其视觉风格、品牌色调与构图氛围，不要直接生硬拼贴或照搬原图物体。`;
+}
+
+export function buildCodexSlotImageArgs(
+  prompt: string,
+  styleId: PptStyleId | undefined,
+  cropRatio?: number,
+  referenceAssetPaths?: string[],
+): string[] {
+  const styleRef = defaultStyleRefImage(styleId);
+  const validRefs = resolveValidReferenceBitmaps(referenceAssetPaths, MAX_REFERENCE_STYLE_IMAGES);
+  const allRefs: string[] = [];
+  const seen = new Set<string>();
+  for (const p of [...(styleRef ? [styleRef] : []), ...validRefs]) {
+    const abs = path.resolve(p);
+    if (seen.has(abs)) continue;
+    seen.add(abs);
+    allRefs.push(abs);
+  }
+
+  const refGuidance =
+    validRefs.length > 0
+      ? ' Reference images are attached solely as visual style, brand palette, and mood inspiration—do NOT collage or copy literal objects/text from them.'
+      : '';
+  const instruction =
+    'Use the built-in `image_gen` tool immediately to generate ONE image for the following prompt. ' +
+    'Do NOT run any shell commands, do NOT read or search any files, and do NOT modify the prompt\'s color palette or style requirements.' +
+    refGuidance +
+    ' After `image_gen` succeeds, reply only with the generated image path.\n\n' +
+    `Prompt:\n${prompt}${aspectHintForRatio(cropRatio)}`;
+
+  const args = [
+    'exec',
+    '--skip-git-repo-check',
+    '--ephemeral',
+    '--enable',
+    'image_generation',
+    '-s',
+    'read-only',
+    '--json',
+  ];
+  for (const refImg of allRefs) {
+    args.push('-i', refImg);
+  }
+  args.push('--', instruction);
+  return args;
+}
+
+export async function buildGeminiSlotImageParts(
+  fullPrompt: string,
+  styleId?: PptStyleId,
+  referenceAssetPaths?: string[],
+): Promise<Record<string, unknown>[]> {
+  const parts: Record<string, unknown>[] = [];
+  const styleRef = defaultStyleRefImage(styleId);
+  const validRefs = resolveValidReferenceBitmaps(referenceAssetPaths, MAX_REFERENCE_STYLE_IMAGES);
+
+  if (styleRef) {
+    const refBuf = await readFile(styleRef).catch(() => null);
+    if (refBuf && refBuf.length > 0) {
+      parts.push({
+        text: '请参考这张同系列配图的材质、色调与留白风格（只借鉴视觉画风，不要照搬其中物体）：',
+      });
+      parts.push({
+        inlineData: { mimeType: 'image/jpeg', data: refBuf.toString('base64') },
+      });
+    }
+  }
+
+  const loadedBrandRefs: Array<{ mimeType: string; data: string }> = [];
+  for (const refPath of validRefs) {
+    if (styleRef && path.resolve(refPath) === path.resolve(styleRef)) continue;
+    const ext = path.extname(refPath).toLowerCase();
+    const mimeType = REFERENCE_BITMAP_MIMES[ext];
+    if (!mimeType) continue;
+    const buf = await readFile(refPath).catch(() => null);
+    if (!buf || buf.length === 0 || buf.length > 8 * 1024 * 1024) continue;
+    loadedBrandRefs.push({ mimeType, data: buf.toString('base64') });
+  }
+
+  if (loadedBrandRefs.length > 0) {
+    parts.push({
+      text: '请参考以下品牌/素材参考图的视觉风格、品牌色调与构图氛围（仅作风格借鉴，不要直接生硬拼贴或照搬原图主体）：',
+    });
+    for (const ref of loadedBrandRefs) {
+      parts.push({ inlineData: ref });
+    }
+  }
+
+  parts.push({ text: fullPrompt });
+  return parts;
+}
+
 export interface GenerateSlotImageParams {
   prompt: string;
   styleId?: PptStyleId;
   outPath: string;
   cropRatio?: number;
+  referenceAssetPaths?: string[];
   signal?: AbortSignal;
+  /** Optional fetch override for deterministic unit testing. */
+  fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
+  /** Optional provider/key override for deterministic unit testing without Electron userData. */
+  imageGenOverride?: Partial<ImageGenSettings> & { apiKey?: string };
 }
 
 export async function generateSlotImage(params: GenerateSlotImageParams): Promise<void> {
-  const cfg = imageGenSettings();
+  const baseCfg = imageGenSettings();
+  const cfg: ImageGenSettings = params.imageGenOverride
+    ? { ...baseCfg, ...params.imageGenOverride }
+    : baseCfg;
   if (cfg.provider === 'off') {
     throw new Error('当前已在设置中关闭 AI 生图通道，请上传本地图片或前往「设置 → 模型与服务」开启配图通道');
   }
-  const cleanPrompt = `${params.prompt.trim()}\n硬性要求：画面中严禁出现任何中英文文字、字母、数字水印或 Logo。`;
+  const validRefs = resolveValidReferenceBitmaps(params.referenceAssetPaths, MAX_REFERENCE_STYLE_IMAGES);
+  const cleanPrompt =
+    `${params.prompt.trim()}\n硬性要求：画面中严禁出现任何中英文文字、字母、数字水印或 Logo。` +
+    buildReferenceStylePromptAddendum(validRefs.length);
   if (cfg.provider === 'codex') {
-    await generateViaCodexCli(cleanPrompt, params.styleId, params.outPath, params.cropRatio, params.signal);
+    await generateViaCodexCli(cleanPrompt, params.styleId, params.outPath, params.cropRatio, validRefs, params.signal);
     return;
   }
   if (cfg.provider === 'gemini') {
-    await generateViaGemini(cleanPrompt, params.styleId, params.outPath, params.cropRatio, params.signal);
+    await generateViaGemini(
+      cleanPrompt,
+      params.styleId,
+      params.outPath,
+      params.cropRatio,
+      validRefs,
+      params.signal,
+      params.fetchImpl,
+      params.imageGenOverride,
+    );
     return;
   }
-  await generateViaOpenAiOrDashScope(cleanPrompt, params.outPath, params.cropRatio, params.signal);
+  await generateViaOpenAiOrDashScope(
+    cleanPrompt,
+    params.outPath,
+    params.cropRatio,
+    params.signal,
+    params.fetchImpl,
+    params.imageGenOverride,
+  );
 }
 
 // ── Channel 1: Local Codex CLI (GPT-image-2.6) ─────────────────────────────────
@@ -719,6 +882,7 @@ async function generateViaCodexCli(
   styleId: PptStyleId | undefined,
   outPath: string,
   cropRatio?: number,
+  referenceAssetPaths?: string[],
   signal?: AbortSignal,
 ): Promise<void> {
   if (signal?.aborted) {
@@ -736,28 +900,7 @@ async function generateViaCodexCli(
       throw new Error('已停止生图');
     }
     const startedAt = Date.now();
-    const refImg = defaultStyleRefImage(styleId);
-
-    const instruction =
-      'Use the built-in `image_gen` tool immediately to generate ONE image for the following prompt. ' +
-      'Do NOT run any shell commands, do NOT read or search any files, and do NOT modify the prompt\'s color palette or style requirements. ' +
-      'After `image_gen` succeeds, reply only with the generated image path.\n\n' +
-      `Prompt:\n${prompt}${aspectHintForRatio(cropRatio)}`;
-
-    const args = [
-      'exec',
-      '--skip-git-repo-check',
-      '--ephemeral',
-      '--enable',
-      'image_generation',
-      '-s',
-      'read-only',
-      '--json',
-    ];
-    if (refImg) {
-      args.push('-i', refImg);
-    }
-    args.push('--', instruction);
+    const args = buildCodexSlotImageArgs(prompt, styleId, cropRatio, referenceAssetPaths);
 
     const { stdout, stderr, code } = await new Promise<{ stdout: string; stderr: string; code: number | null }>(
       (resolve, reject) => {
@@ -887,15 +1030,20 @@ async function generateViaGemini(
   styleId: PptStyleId | undefined,
   outPath: string,
   cropRatio?: number,
+  referenceAssetPaths?: string[],
   signal?: AbortSignal,
+  fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>,
+  override?: Partial<ImageGenSettings> & { apiKey?: string },
 ): Promise<void> {
-  const cfg = imageGenSettings();
-  const key = imageGenApiKey(cfg);
+  const cfg = { ...imageGenSettings(), ...override };
+  const key = override?.apiKey?.trim() || imageGenApiKey(cfg);
   if (!key) {
     throw new Error('尚未配置 Gemini API Key，请前往「设置 → 模型与服务」填写');
   }
   const model = cfg.geminiModel.trim() || 'gemini-2.5-flash-image';
   const fullPrompt = `${prompt}${aspectHintForRatio(cropRatio)}`;
+  const doFetch: (input: string, init?: RequestInit) => Promise<Response> =
+    fetchImpl ?? ((input, init) => net.fetch(input, init as Parameters<typeof net.fetch>[1]));
 
   let imgBytes: Buffer | null = null;
 
@@ -904,7 +1052,7 @@ async function generateViaGemini(
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:predict`;
     const res = await fetchWithTransientRetry(
       () =>
-        net.fetch(url, {
+        doFetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
           body: JSON.stringify({
@@ -920,25 +1068,13 @@ async function generateViaGemini(
     const b64 = json.predictions?.[0]?.bytesBase64Encoded;
     if (b64) imgBytes = decodeBoundedBase64Image(b64);
   } else {
-    const refPath = defaultStyleRefImage(styleId);
-    const parts: Record<string, unknown>[] = [{ text: fullPrompt }];
-    if (refPath) {
-      const refBuf = await readFile(refPath).catch(() => null);
-      if (refBuf) {
-        parts.unshift({
-          text: '请参考这张同系列配图的材质、色调与留白风格（只借鉴视觉画风，不要照搬其中物体）：',
-        });
-        parts.splice(1, 0, {
-          inlineData: { mimeType: 'image/jpeg', data: refBuf.toString('base64') },
-        });
-      }
-    }
+    const parts = await buildGeminiSlotImageParts(fullPrompt, styleId, referenceAssetPaths);
 
     const callOnce = async (reqParts: Record<string, unknown>[]) => {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
       return fetchWithTransientRetry(
         () =>
-          net.fetch(url, {
+          doFetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
             body: JSON.stringify({
@@ -986,11 +1122,15 @@ async function generateViaOpenAiOrDashScope(
   outPath: string,
   cropRatio?: number,
   signal?: AbortSignal,
+  fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>,
+  override?: Partial<ImageGenSettings> & { apiKey?: string },
 ): Promise<void> {
-  const cfg = imageGenSettings();
+  const cfg = { ...imageGenSettings(), ...override };
   const baseUrl = validateImageGenBaseUrl(cfg.openaiBaseUrl).toString().replace(/\/+$/, '');
-  const key = imageGenApiKey(cfg);
+  const key = override?.apiKey?.trim() || imageGenApiKey(cfg);
   const model = cfg.openaiModel.trim();
+  const doFetch: (input: string, init?: RequestInit) => Promise<Response> =
+    fetchImpl ?? ((input, init) => net.fetch(input, init as Parameters<typeof net.fetch>[1]));
 
   if (!key) {
     throw new Error('尚未配置配图服务 API Key，请前往「设置 → 模型与服务」填写');
@@ -1007,7 +1147,7 @@ async function generateViaOpenAiOrDashScope(
       const requestOpenAi = (reqSize: string) =>
         fetchWithTransientRetry(
           () =>
-            net.fetch(`${baseUrl}/images/generations`, {
+            doFetch(`${baseUrl}/images/generations`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',

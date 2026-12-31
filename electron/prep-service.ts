@@ -5,6 +5,9 @@ import { copyFile, mkdir, readFile, rename, rm, rmdir, stat } from 'fs/promises'
 import * as path from 'path';
 import { formatBriefContext, hasBriefContent, readBriefFile } from './brief-reader';
 import {
+  buildExternalScriptLlmConfig,
+  CardLlmConfig,
+  CardLlmDeps,
   generateDeckCardsCohesive,
   generateScript,
   generateSlideCards,
@@ -18,7 +21,7 @@ import { deckTitle, isLegacyPptPath, isPdfPath, samePresentation } from './deck-
 import { carrySlides, carryTiming, driftOf, ensureDeckSlideIds, matchSlides, renumbers, slidesToRedo, syncedText } from './deck-sync';
 import { clearDeckDeleted, deckDir, decksRoot, exportStagingDir, isDeckDeleted, isSafeDeckId, listDecks, loadDeck, markDeckDeleted, removeDeck, resolveDeckIdFor, saveDeck } from './deck-store';
 import { uploadFile } from './gemini';
-import { usesCloudPdfUpload } from './llm';
+import { LlmError, usesCloudPdfUpload } from './llm';
 import { clock, isLight, makeTiming, normalizeScriptText, scriptLength, scriptStale, scriptTarget, withBudget, withLearned } from './pace';
 import { DEFAULT_BANNED_WORDS, resolveActiveCustomStyle } from './script-style';
 import { readPdfSlides } from './pdf-slides';
@@ -26,7 +29,16 @@ import { learnedFrom, reviewOf } from './rehearsal';
 import { loadRehearsal } from './rehearsal-store';
 import { exportPresentationPdf, findPresentation, listPresentations, openInPowerPoint, samePath } from './ppt-export';
 import { readSlides } from './pptx-text';
-import { activeCardModel, currentSettings, llmSettings, paceSettings, settingsView } from './settings';
+import {
+  activeCardModel,
+  activeLlmProvider,
+  currentSettings,
+  llmSettings,
+  paceSettings,
+  resolveLlmProfileAuth,
+  resolveStudioAgentForChannel,
+  settingsView,
+} from './settings';
 import {
   BriefFile,
   Deck,
@@ -72,6 +84,7 @@ export class PrepService extends EventEmitter {
   private wiki: WikiService | null = null;
   private studioWriteback: ((studioId: string, patch: PrepToStudioPatch) => Promise<unknown>) | null = null;
   private readonly slideCardsGenerator: typeof generateSlideCards;
+  private readonly cardLlmDeps?: CardLlmDeps;
   private scriptRevisionRecorder:
     | ((
         deckId: string,
@@ -83,9 +96,45 @@ export class PrepService extends EventEmitter {
       ) => Promise<void> | void)
     | null = null;
 
-  constructor(opts?: { slideCardsGenerator?: typeof generateSlideCards }) {
+  constructor(opts?: { slideCardsGenerator?: typeof generateSlideCards; cardLlmDeps?: CardLlmDeps }) {
     super();
     this.slideCardsGenerator = opts?.slideCardsGenerator ?? generateSlideCards;
+    this.cardLlmDeps = opts?.cardLlmDeps;
+  }
+
+  private resolveScriptLlmConfig(): CardLlmConfig {
+    const resolved = resolveStudioAgentForChannel('script', true);
+    const profileAuth =
+      resolved.engine === 'builtin' && resolved.isScriptOverride && resolved.builtinProfileId
+        ? resolveLlmProfileAuth(resolved.builtinProfileId)
+        : null;
+    return buildExternalScriptLlmConfig({
+      resolved,
+      profileAuth,
+      activeProvider: activeLlmProvider(),
+      activeModel: activeCardModel(),
+      globalLlm: llmSettings(),
+      globalGeminiApiKey: currentSettings().apiKey,
+      defaultUseCloudPdfUpload: usesCloudPdfUpload(),
+      deps: this.cardLlmDeps,
+    });
+  }
+
+  private needsCloudPdfUpload(deck: Deck, llmConfig: CardLlmConfig): boolean {
+    if (!llmConfig.useCloudPdfUpload) return false;
+    if (!deck.pdf) return true;
+    if (Date.now() - deck.pdf.uploadedAt > UPLOAD_TTL_MS) return true;
+    if (
+      llmConfig.cloudPdfKeyFingerprint &&
+      deck.pdf.keyFingerprint &&
+      deck.pdf.keyFingerprint !== llmConfig.cloudPdfKeyFingerprint
+    ) {
+      return true;
+    }
+    if (llmConfig.isScriptOverride && llmConfig.cloudPdfKeyFingerprint && !deck.pdf.keyFingerprint) {
+      return true;
+    }
+    return false;
   }
 
   setWikiService(wiki: WikiService) {
@@ -466,11 +515,12 @@ export class PrepService extends EventEmitter {
         status: skipGenerate && s.cards ? 'done' : 'pending',
       }));
       ensureDeckSlideIds(carriedSlides);
+      const initialLlmConfig = this.resolveScriptLlmConfig();
       const deck: Deck = {
         id,
         name: resolvedName,
         sourcePath: resolvedPath,
-        model: activeCardModel(),
+        model: initialLlmConfig.model,
         updatedAt: '',
         ...(previous?.stateRevision ? { stateRevision: previous.stateRevision } : {}),
         // Keep the old cards around until each slide's new ones arrive.
@@ -537,7 +587,8 @@ export class PrepService extends EventEmitter {
         this.notify('success', `已导入「${deckTitle(resolvedName)}」（${deck.slides.length} 页），可随时在工作台生成讲稿`);
         return;
       }
-      if (usesCloudPdfUpload()) await this.upload(deck, 'deck');
+      const genLlmConfig = this.resolveScriptLlmConfig();
+      if (this.needsCloudPdfUpload(deck, genLlmConfig)) await this.upload(deck, 'deck', genLlmConfig);
       if (this.isStopped()) {
         for (const s of deck.slides) if (s.status === 'pending' && s.cards) s.status = 'done';
         await this.save(deck);
@@ -604,11 +655,21 @@ export class PrepService extends EventEmitter {
           this.notify('info', '已停止同步');
           return;
         }
-        if (usesCloudPdfUpload()) {
+        const syncLlmConfig = this.resolveScriptLlmConfig();
+        if (syncLlmConfig.useCloudPdfUpload) {
+          if (syncLlmConfig.missingKeyError) throw new LlmError(syncLlmConfig.missingKeyError, 0);
           this.setProgress({ scope: 'deck', deckId: before.id, name: before.name, stage: 'uploading', done: 0, total: file.length });
           uploadedPdf = {
-            fileUri: await uploadFile(stagedPdf, 'application/pdf', before.name, { signal: this.abortController?.signal }),
+            fileUri: await uploadFile(stagedPdf, 'application/pdf', before.name, {
+              signal: this.abortController?.signal,
+              ...(syncLlmConfig.isScriptOverride && syncLlmConfig.apiKey !== undefined
+                ? { apiKey: syncLlmConfig.apiKey }
+                : {}),
+            }),
             uploadedAt: Date.now(),
+            ...(syncLlmConfig.cloudPdfKeyFingerprint
+              ? { keyFingerprint: syncLlmConfig.cloudPdfKeyFingerprint }
+              : {}),
           };
           if (this.isStopped()) {
             await rm(stagedPdf, { force: true }).catch(() => {});
@@ -690,8 +751,9 @@ export class PrepService extends EventEmitter {
       const slide = deck?.slides.find((s) => s.index === index);
       if (!deck || !slide) return;
       const reread = await this.reread(deck, slide);
+      const llmConfig = this.resolveScriptLlmConfig();
       // Reuses the PDF from the last full run: exporting a new one freezes PowerPoint for up to a minute.
-      if (usesCloudPdfUpload() && (!deck.pdf || Date.now() - deck.pdf.uploadedAt > UPLOAD_TTL_MS)) await this.upload(deck, 'slide');
+      if (this.needsCloudPdfUpload(deck, llmConfig)) await this.upload(deck, 'slide', llmConfig);
       await this.generate(deck, [slide], 'slide', reread.staleImage ? `${instruction}\n这一页的画面是修改前导出的，和上面的文字或备注不一致时，以文字和备注为准。`.trim() : instruction);
       if (slide.status === 'done' && slide.trim && !slide.trim.edited) await this.planTrims(deck, new Set([index])); // its one sentence may have changed
       if (reread.notice && slide.status === 'done') this.notify(reread.warn ? 'warning' : 'info', `P${index} 已重新生成。${reread.notice}`);
@@ -734,8 +796,9 @@ export class PrepService extends EventEmitter {
         }
       }
 
-      if (usesCloudPdfUpload() && (!deck.pdf || Date.now() - deck.pdf.uploadedAt > UPLOAD_TTL_MS)) {
-        await this.upload(deck, 'slide');
+      const llmConfig = this.resolveScriptLlmConfig();
+      if (this.needsCloudPdfUpload(deck, llmConfig)) {
+        await this.upload(deck, 'slide', llmConfig);
       }
       if (this.isStopped() || signal.aborted) return false;
 
@@ -764,7 +827,8 @@ export class PrepService extends EventEmitter {
         total: 1,
       });
 
-      const model = activeCardModel();
+      const model = llmConfig.model;
+      deck.model = model;
       const pdfPath = this.pdfPath(deck);
       const target = this.target(deck, slide);
       const wikiCtx = deck.wikiId
@@ -790,6 +854,7 @@ export class PrepService extends EventEmitter {
           pdfPath,
           wikiCtx,
           signal,
+          llmConfig,
         );
       } catch (err) {
         if (wasConcurrentlyEdited()) {
@@ -915,8 +980,9 @@ export class PrepService extends EventEmitter {
     const editVersionOf = (slideIndex: number) => this.slideEditVersions.get(`${deck.id}:${slideIndex}`) ?? 0;
     const entryEditVersions = new Map(targets.map((s) => [s.index, editVersionOf(s.index)]));
 
-    if (usesCloudPdfUpload() && (!deck.pdf || Date.now() - deck.pdf.uploadedAt > UPLOAD_TTL_MS)) {
-      await this.upload(deck, targets.length === 1 ? 'slide' : 'deck');
+    const llmConfig = this.resolveScriptLlmConfig();
+    if (this.needsCloudPdfUpload(deck, llmConfig)) {
+      await this.upload(deck, targets.length === 1 ? 'slide' : 'deck', llmConfig);
     }
     if (this.isStopped() || signal.aborted) {
       return { generated: 0, skippedEdited, completedSlideNumbers: [] };
@@ -1057,7 +1123,8 @@ export class PrepService extends EventEmitter {
             return snap !== undefined && !slide.edited && editVersionOf(slide.index) === snap;
           };
           try {
-            const polished = await polishExternalDeckCards({ deck, flagged, referenceSlides, model: activeCardModel(), signal });
+            const llmConfig = this.resolveScriptLlmConfig();
+            const polished = await polishExternalDeckCards({ deck, flagged, referenceSlides, model: llmConfig.model, signal, llmConfig });
             if (polished.size > 0 && !this.isStopped() && !signal.aborted) {
               const applied: Array<[DeckSlide, SlideCards]> = [];
               for (const [slideNum, nextCards] of polished.entries()) {
@@ -1175,7 +1242,8 @@ export class PrepService extends EventEmitter {
     if (!deck.slides.some((s) => s.cards)) return false;
     const signal = this.abortController?.signal;
     try {
-      const trims = await generateTrims(deck, activeCardModel(), signal);
+      const llmConfig = this.resolveScriptLlmConfig();
+      const trims = await generateTrims(deck, llmConfig.model, signal, llmConfig);
       if (this.stopRequested || signal?.aborted) return false;
       for (const slide of deck.slides) {
         const trim = trims.get(slide.index);
@@ -1295,8 +1363,9 @@ export class PrepService extends EventEmitter {
         indices ? indices.includes(s.index) && !s.hidden && s.cards && deck.timing!.slides[s.index] : scriptStale(s, deck.timing!.slides[s.index], rate),
       );
       if (!slides.length) return;
-      if (usesCloudPdfUpload() && (!deck.pdf || Date.now() - deck.pdf.uploadedAt > UPLOAD_TTL_MS)) {
-        await this.upload(deck, slides.length === 1 ? 'slide' : 'deck');
+      const llmConfig = this.resolveScriptLlmConfig();
+      if (this.needsCloudPdfUpload(deck, llmConfig)) {
+        await this.upload(deck, slides.length === 1 ? 'slide' : 'deck', llmConfig);
       }
       await this.generate(deck, slides, slides.length === 1 ? 'slide' : 'deck', '', 'script');
     });
@@ -1465,7 +1534,9 @@ export class PrepService extends EventEmitter {
     initialEditVersions?: Map<number, number>,
   ) {
     const { concurrency } = currentSettings();
-    const model = activeCardModel();
+    const llmConfig = this.resolveScriptLlmConfig();
+    const effectiveConcurrency = llmConfig.engine === 'antigravity-cli' ? 1 : concurrency;
+    const model = llmConfig.model;
     const pdfPath = this.pdfPath(deck);
     deck.model = model;
     const progress: PrepProgress = { scope, deckId: deck.id, name: deck.name, stage: 'generating', done: 0, total: slides.length };
@@ -1495,7 +1566,7 @@ export class PrepService extends EventEmitter {
           ? await this.wiki?.getCardContext(deck.wikiId, `${slide.title} ${slide.text}`)
           : undefined;
         if (part === 'script' && slide.cards && target) {
-          const nextVerbatim = await generateScript(deck, slide, slide.cards, model, target, pdfPath, wikiCtx, signal);
+          const nextVerbatim = await generateScript(deck, slide, slide.cards, model, target, pdfPath, wikiCtx, signal, llmConfig);
           if (!wasConcurrentlyEdited(slide.index)) {
             await this.recordScriptRevision(deck, slide, revisionReason, 'ai');
             slide.cards = {
@@ -1504,7 +1575,7 @@ export class PrepService extends EventEmitter {
             };
           }
         } else {
-          const nextCards = await this.slideCardsGenerator(deck, slide, model, instruction, target, pdfPath, wikiCtx, signal);
+          const nextCards = await this.slideCardsGenerator(deck, slide, model, instruction, target, pdfPath, wikiCtx, signal, llmConfig);
           if (!wasConcurrentlyEdited(slide.index)) {
             await this.recordScriptRevision(deck, slide, revisionReason, 'ai');
             slide.cards = nextCards;
@@ -1556,6 +1627,7 @@ export class PrepService extends EventEmitter {
         instruction,
         pdfPath,
         wikiContext: wikiCtx,
+        llmConfig,
         onProgress: (done) => {
           const delta =
             progressSpan !== undefined
@@ -1588,8 +1660,8 @@ export class PrepService extends EventEmitter {
     if (slides.length > 1) {
       const needsPerSlideVision =
         part === 'cards' &&
-        !usesCloudPdfUpload() &&
-        Boolean(llmSettings().vision && pdfPath);
+        !llmConfig.useCloudPdfUpload &&
+        Boolean(llmConfig.vision && pdfPath);
       const imageOnlySlides = needsPerSlideVision
         ? slides.filter(
             (s) =>
@@ -1605,7 +1677,7 @@ export class PrepService extends EventEmitter {
           progress.done = Math.max(progress.done, slides.length - missing.length);
           this.changed();
           if (missing.length > 0 && !this.stopRequested && !signal?.aborted) {
-            await runPool(missing, concurrency, (s) => runOneSlide(s, true), () => this.stopRequested || Boolean(signal?.aborted));
+            await runPool(missing, effectiveConcurrency, (s) => runOneSlide(s, true), () => this.stopRequested || Boolean(signal?.aborted));
           }
         } else {
           // OpenAI-compatible vision deck with image-only/scanned pages or PPTX visual slides:
@@ -1616,7 +1688,7 @@ export class PrepService extends EventEmitter {
           this.changed();
           await runPool(
             imageOnlySlides,
-            concurrency,
+            effectiveConcurrency,
             (s) => runOneSlide(s, true),
             () => this.stopRequested || Boolean(signal?.aborted),
           );
@@ -1627,7 +1699,7 @@ export class PrepService extends EventEmitter {
             progress.done = Math.max(progress.done, slides.length - missingText.length);
             this.changed();
             if (missingText.length > 0 && !this.stopRequested && !signal?.aborted) {
-              await runPool(missingText, concurrency, (s) => runOneSlide(s, true), () => this.stopRequested || Boolean(signal?.aborted));
+              await runPool(missingText, effectiveConcurrency, (s) => runOneSlide(s, true), () => this.stopRequested || Boolean(signal?.aborted));
             }
           }
           const readyForCohesivePolish = slides.filter((s) => s.status === 'done' && s.cards);
@@ -1666,18 +1738,18 @@ export class PrepService extends EventEmitter {
           const remaining = slides.filter((s) => s.status !== 'done');
           progress.done = Math.max(progress.done, Math.max(0, progress.total - remaining.length));
           this.changed();
-          if (remaining.length > 1 && concurrency > 1) {
+          if (remaining.length > 1 && effectiveConcurrency > 1) {
             await runOneSlide(remaining[0], true);
             if (!this.stopRequested && !signal?.aborted) {
-              await runPool(remaining.slice(1), concurrency, (s) => runOneSlide(s, true), () => this.stopRequested || Boolean(signal?.aborted));
+              await runPool(remaining.slice(1), effectiveConcurrency, (s) => runOneSlide(s, true), () => this.stopRequested || Boolean(signal?.aborted));
             }
           } else {
-            await runPool(remaining, concurrency, (s) => runOneSlide(s, true), () => this.stopRequested || Boolean(signal?.aborted));
+            await runPool(remaining, effectiveConcurrency, (s) => runOneSlide(s, true), () => this.stopRequested || Boolean(signal?.aborted));
           }
         }
       }
     } else {
-      await runPool(slides, concurrency, (s) => runOneSlide(s, true), () => this.stopRequested || Boolean(signal?.aborted));
+      await runPool(slides, effectiveConcurrency, (s) => runOneSlide(s, true), () => this.stopRequested || Boolean(signal?.aborted));
     }
 
     const failed = slides.filter((s) => s.status === 'error').length;
@@ -1706,11 +1778,16 @@ export class PrepService extends EventEmitter {
     }
   }
 
-  private async upload(deck: Deck, scope: PrepProgress['scope']) {
+  private async upload(deck: Deck, scope: PrepProgress['scope'], llmConfig?: CardLlmConfig) {
+    if (llmConfig?.missingKeyError) throw new LlmError(llmConfig.missingKeyError, 0);
     this.setProgress({ scope, deckId: deck.id, name: deck.name, stage: 'uploading', done: 0, total: deck.slides.length });
     deck.pdf = {
-      fileUri: await uploadFile(this.pdfPath(deck), 'application/pdf', deck.name, { signal: this.abortController?.signal }),
+      fileUri: await uploadFile(this.pdfPath(deck), 'application/pdf', deck.name, {
+        signal: this.abortController?.signal,
+        ...(llmConfig?.isScriptOverride && llmConfig.apiKey !== undefined ? { apiKey: llmConfig.apiKey } : {}),
+      }),
       uploadedAt: Date.now(),
+      ...(llmConfig?.cloudPdfKeyFingerprint ? { keyFingerprint: llmConfig.cloudPdfKeyFingerprint } : {}),
     };
     await this.save(deck, { bumpRevision: false });
   }

@@ -11,6 +11,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import type { StudioHubAttachment } from '../../../electron/types';
+import { ASSET_KIND_META, resolveSafeAssetUrl } from '../assets';
 import { classifyAttachmentChipKind } from './studioTheme';
 import './inline-attachment-editor.css';
 
@@ -102,34 +103,103 @@ const CLOSE_SVG =
 const VIDEO_SVG =
   '<svg class="inline-att-chip__icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm1 2v14h14V5H5zm5 3.5 6 3.5-6 3.5v-7z"/></svg>';
 
+const IMAGE_SVG =
+  '<svg class="inline-att-chip__icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 5v14h14V5H5zM4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm4.5 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm9.5 7H6l3.5-4.5 2.5 3 2.5-3.5L18 17z"/></svg>';
+
+function createImageFallbackIconWrap(): HTMLSpanElement {
+  const iconWrap = document.createElement('span');
+  iconWrap.className = 'inline-att-chip__icon-wrap';
+  iconWrap.innerHTML = IMAGE_SVG;
+  return iconWrap;
+}
+
+function removeChipWithTrailingSpace(root: HTMLElement, chipEl: HTMLElement): void {
+  const next = chipEl.nextSibling;
+  chipEl.remove();
+  if (next && next.nodeType === Node.TEXT_NODE) {
+    const raw = next.nodeValue || '';
+    if (raw === ' ' || raw === '\u00A0') {
+      next.parentNode?.removeChild(next);
+    } else if (raw.startsWith(' ') || raw.startsWith('\u00A0')) {
+      next.nodeValue = raw.slice(1);
+    }
+  }
+  if (
+    !root.querySelector('[data-att-id],[data-prefix-token]') &&
+    extractEditorText(root).length === 0 &&
+    root.innerHTML !== ''
+  ) {
+    root.innerHTML = '';
+  }
+}
+
 function createChipElement(att: StudioHubAttachment): HTMLSpanElement {
+  const isAsset = Boolean(att.assetId);
   const chip = document.createElement('span');
-  chip.className =
-    att.kind === 'image'
+  chip.className = isAsset
+    ? 'inline-att-chip inline-att-chip--asset'
+    : att.kind === 'image'
       ? 'inline-att-chip inline-att-chip--image'
       : att.kind === 'video'
         ? 'inline-att-chip inline-att-chip--video'
         : 'inline-att-chip';
   chip.contentEditable = 'false';
   chip.dataset.attId = att.id;
-  chip.dataset.chipKind =
-    att.kind === 'image' ? 'image' : att.kind === 'video' ? 'video' : classifyAttachmentChipKind(att.name);
+  if (att.assetId) {
+    chip.dataset.assetId = att.assetId;
+  }
+  chip.dataset.chipKind = isAsset
+    ? 'asset'
+    : att.kind === 'image'
+      ? 'image'
+      : att.kind === 'video'
+        ? 'video'
+        : classifyAttachmentChipKind(att.name);
   const sizeLabel = formatAttachmentSize(att.sizeBytes);
-  chip.title = sizeLabel ? `${att.name} · ${sizeLabel}` : att.name;
+  const assetKindLabel = att.assetKind ? ASSET_KIND_META[att.assetKind]?.shortLabel : '';
+  chip.title = isAsset
+    ? [att.name, assetKindLabel ? `资源库 · ${assetKindLabel}` : '资源库素材', sizeLabel]
+        .filter(Boolean)
+        .join(' · ')
+    : sizeLabel
+      ? `${att.name} · ${sizeLabel}`
+      : att.name;
 
-  if (att.kind === 'image' && att.dataUrl) {
+  if (isAsset) {
+    const rawAssetThumb =
+      (att as StudioHubAttachment & { thumbUrl?: string }).thumbUrl ||
+      att.dataUrl ||
+      (att.assetId ? `studio://assets/${att.assetId}/thumb` : '');
+    const safeAssetThumb = resolveSafeAssetUrl(rawAssetThumb);
+    if (safeAssetThumb) {
+      const thumb = document.createElement('img');
+      thumb.className = 'inline-att-chip__thumb inline-att-chip__thumb--asset';
+      thumb.src = safeAssetThumb;
+      thumb.alt = att.name;
+      thumb.draggable = false;
+      thumb.onerror = () => {
+        if (thumb.isConnected) thumb.replaceWith(createImageFallbackIconWrap());
+      };
+      chip.appendChild(thumb);
+    } else {
+      chip.appendChild(createImageFallbackIconWrap());
+    }
+  } else if (att.kind === 'image' && att.dataUrl) {
     const thumb = document.createElement('img');
     thumb.className = 'inline-att-chip__thumb';
     thumb.src = att.dataUrl;
     thumb.alt = att.name;
     thumb.draggable = false;
+    thumb.onerror = () => {
+      if (thumb.isConnected) thumb.replaceWith(createImageFallbackIconWrap());
+    };
     chip.appendChild(thumb);
   } else {
     const iconWrap = document.createElement('span');
     iconWrap.className = 'inline-att-chip__icon-wrap';
     iconWrap.innerHTML =
       att.kind === 'image'
-        ? '<svg class="inline-att-chip__icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 5v14h14V5H5zM4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm4.5 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm9.5 7H6l3.5-4.5 2.5 3 2.5-3.5L18 17z"/></svg>'
+        ? IMAGE_SVG
         : att.kind === 'video'
           ? VIDEO_SVG
           : docIconSvgMarkup(att.name);
@@ -138,10 +208,18 @@ function createChipElement(att: StudioHubAttachment): HTMLSpanElement {
 
   const nameEl = document.createElement('span');
   nameEl.className = 'inline-att-chip__name';
-  nameEl.textContent = att.name;
+  if (isAsset) {
+    const atEl = document.createElement('span');
+    atEl.className = 'inline-att-chip__at';
+    atEl.textContent = '@';
+    nameEl.appendChild(atEl);
+    nameEl.appendChild(document.createTextNode(att.name));
+  } else {
+    nameEl.textContent = att.name;
+  }
   chip.appendChild(nameEl);
 
-  if (sizeLabel) {
+  if (sizeLabel && !isAsset) {
     const sizeEl = document.createElement('span');
     sizeEl.className = 'inline-att-chip__size';
     sizeEl.textContent = sizeLabel;
@@ -486,7 +564,7 @@ export const InlineAttachmentEditor = memo(forwardRef<
     for (const id of domIds) {
       if (!propIds.has(id)) {
         const chipEl = el.querySelector<HTMLElement>(`[data-att-id="${CSS.escape(id)}"]`);
-        chipEl?.remove();
+        if (chipEl) removeChipWithTrailingSpace(el, chipEl);
       }
     }
 
@@ -646,10 +724,11 @@ export const InlineAttachmentEditor = memo(forwardRef<
         e.preventDefault();
         e.stopPropagation();
         const id = rmBtn.dataset.attRm;
-        const chipEl = editorRef.current?.querySelector<HTMLElement>(
+        const root = editorRef.current;
+        const chipEl = root?.querySelector<HTMLElement>(
           `[data-att-id="${CSS.escape(id)}"]`,
         );
-        chipEl?.remove();
+        if (root && chipEl) removeChipWithTrailingSpace(root, chipEl);
         onRemoveAttachments([id]);
         updateEmptyAttr();
         editorRef.current?.focus();

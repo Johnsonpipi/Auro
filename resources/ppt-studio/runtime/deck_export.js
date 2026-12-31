@@ -255,6 +255,11 @@ async (opts) => {
           const paint = (val, alpha) => { if (!val || val === 'none') return null; const col = parseColor(val); if (!col) throw new Error('paint'); const al = parseFloat(alpha); const a = col.a * (Number.isFinite(al) ? al : 1) * op2 * opacity; return a > 0.004 ? { c: col.c, a } : null; };
           const stroke = paint(cs.stroke, cs.strokeOpacity), sw = parseFloat(cs.strokeWidth) || 0; let line = null;
           const fill = t === 'line' ? null : paint(cs.fill, cs.fillOpacity); // a <line> has no inside; SVG's default black fill paints nothing
+          if (fill && t === 'path' && (cs.fillRule || c.getAttribute('fill-rule') || '').toLowerCase() === 'evenodd') {
+            const rawD = c.getAttribute('d') || '';
+            const subpaths = Math.max((rawD.match(/[Mm]/g) || []).length, cmds.filter(k => k[0] === 'M').length);
+            if (subpaths >= 2) throw new Error('evenodd');
+          }
           if (stroke && sw > 0) {
             const fixed = cs.vectorEffect === 'non-scaling-stroke';
             if (!fixed && Math.abs(Math.hypot(m.a, m.b) - Math.hypot(m.c, m.d)) > 0.02 * sc) throw new Error('uneven scale');
@@ -465,10 +470,13 @@ async (opts) => {
         const sr = el.shadowRoot; const imgs = sr ? [...sr.querySelectorAll('img')].filter(i => i.naturalWidth > 0 && CS(i).display !== 'none') : [];
         const img = imgs.find(i => i.getAttribute('part') === 'image') || imgs[0];
         if (!img) return whole('empty image slot → placeholder picture');
-        const mark = sink.length; const frame = sr.querySelector('.frame'); const frameBg = frame && parseColor(CS(frame).backgroundColor);
+        const mark = sink.length;
+        const transparentAttr = el.hasAttribute('transparent') && !/^(?:0|false|no|off)$/i.test((el.getAttribute('transparent') || '').trim());
+        const frame = sr.querySelector('.frame');
+        const frameBg = !transparentAttr && frame ? parseColor(CS(frame).backgroundColor) : null;
         if (!emitImg(img, box, el, st, opacity * (parseFloat(CS(img).opacity) || 1), sink, 'image ' + nameOf(el))) return whole('image slot in an unsupported format → picture');
         const p = sink[mark]; const fr = inter(box, st.clip); // letterbox tint of a contain-fit slot
-        if (p && fr && frameBg && frameBg.a > 0 && (p.w < box.w - 1 || p.h < box.h - 1)) sink.splice(mark, 0, { t: 'rect', geom: 'rect', ...fr, fill: { c: frameBg.c, a: frameBg.a * opacity }, name: 'image frame ' + nameOf(el) });
+        if (p && fr && !transparentAttr && frameBg && frameBg.a > 0 && (p.w < box.w - 1 || p.h < box.h - 1)) sink.splice(mark, 0, { t: 'rect', geom: 'rect', ...fr, fill: { c: frameBg.c, a: frameBg.a * opacity }, name: 'image frame ' + nameOf(el) });
         return null;
       }
       if (tag === 'IMG') {

@@ -338,7 +338,7 @@ function makeChatContext() {
     setWorkbenchCollapsed: noop, setRightTab: noop, scrollChatToBottom: noop, setRefTarget: noop, setEditScope: noop,
     webSearch: false, webSearchRef: ref(false), message: { error: noop, warning: noop }, cleanRpcError: String,
     latestSlidesRef: ref([{ id: 's-1' }, { id: 's-3' }, { id: 's-2' }]), isTemplateProject: false,
-    pointPickRef, mountedRef: ref(true), projectIdRef, setPointMode: noop,
+    pointPickRef, mountedRef: ref(true), projectIdRef, project: null, setPointMode: noop,
     setPointPick: (value: typeof pick | null) => { pointPickRef.current = value; },
     pointCommand, pointProgress: createPointProgress(value => suppression.push(value)),
     api: { studioSendChat: async (params: StudioSendChatParams) => {

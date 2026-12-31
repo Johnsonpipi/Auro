@@ -428,6 +428,16 @@
   transition: color 90ms ease;
 }
 
+.global-search .gs-ico-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  object-fit: contain;
+  display: block;
+  border: 1px solid var(--gs-divider);
+  background: var(--gs-tag-bg);
+}
+
 /* Match Sidebar source-icon semantic tints (PDF crimson / PPT amber / Live emerald) */
 .global-search .gs-ico--pdf {
   color: #dc2626;

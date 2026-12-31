@@ -1,15 +1,22 @@
 import {
   RiAddLine,
   RiArrowRightSLine,
+  RiArrowRightUpLine,
   RiErrorWarningLine,
   RiFileTextLine,
+  RiImage2Line,
+  RiImageAddLine,
   RiMicLine,
   RiStickyNoteAddLine,
   RiUploadCloud2Line,
   RiVoiceprintLine,
 } from '@remixicon/react';
-import { Dropdown } from 'antd';
-import { memo, useMemo } from 'react';
+import { App as AntApp, Dropdown, Tooltip } from 'antd';
+import { memo, useCallback, useMemo } from 'react';
+import { api } from '../../api';
+import { useOptionalAssetLibraryContext } from '../assets/AssetLibraryContext';
+import { cleanAssetRpcError, resolveSafeAssetUrl } from '../assets/assetUrl';
+import { rankAssetsForWiki } from '../assets/useAssetLibrary';
 import { useFileDrop } from '../shared/useFileDrop';
 import { FileDropHint } from '../shared/FileDropHint';
 import type {
@@ -24,7 +31,8 @@ export type EditorialSheetTarget =
   | { section: 'triage' }
   | { section: 'qa'; qaId?: string }
   | { section: 'raw'; sourceId?: string }
-  | { section: 'meetings'; meetingId?: string };
+  | { section: 'meetings'; meetingId?: string }
+  | { section: 'assets'; assetId?: string };
 
 export const EDITORIAL_PAGE_META: Record<
   WikiPageSlug,
@@ -77,6 +85,7 @@ export interface ProjectMemoryRailProps {
   onOpenNoteModal(): void;
   onStartMeeting(mode: 'online' | 'offline'): void;
   onDropFiles(paths: string[]): Promise<void>;
+  onOpenGlobalAssets?(wikiId: string): void;
 }
 
 export const ProjectMemoryRail = memo(function ProjectMemoryRail({
@@ -89,13 +98,76 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
   onOpenNoteModal,
   onStartMeeting,
   onDropFiles,
+  onOpenGlobalAssets,
 }: ProjectMemoryRailProps) {
+  const { message } = AntApp.useApp();
+  const assetCtx = useOptionalAssetLibraryContext();
+
   const { dragCount, dropProps } = useFileDrop({
     target: 'documents',
     disabled: isBusyHere,
     disabledHint: '当前有资料正在编译，请等待本批完成后再拖入',
     onFiles: ({ paths }) => onDropFiles(paths),
   });
+
+  const handleUploadProjectAssets = useCallback(async () => {
+    try {
+      const res = await api.assetChooseFiles({ scope: 'project', wikiId: project.id });
+      if (res.added.length > 0) {
+        message.success(`已将 ${res.added.length} 项素材归入「${project.name}」`);
+      } else if (res.duplicates.length > 0) {
+        message.info(`项目中已存在相同素材（${res.duplicates.map((d) => d.name).join('、')}）`);
+      } else if (res.skipped.length > 0) {
+        message.warning(`已跳过 ${res.skipped.length} 个文件：${res.skipped[0].reason}`);
+      }
+    } catch (err) {
+      message.error(cleanAssetRpcError(err));
+    }
+  }, [project.id, project.name, message]);
+
+  const { dragCount: assetDragCount, dropProps: assetDropProps } = useFileDrop({
+    target: 'asset',
+    onFiles: async ({ paths, images }) => {
+      let addedCount = 0;
+      let dupCount = 0;
+      let skippedCount = 0;
+      if (paths.length > 0) {
+        const res = await api.assetIngestPaths(paths, { scope: 'project', wikiId: project.id });
+        addedCount += res.added.length;
+        dupCount += res.duplicates.length;
+        skippedCount += res.skipped.length;
+      }
+      for (const file of images) {
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const res = await api.assetIngestBytes({
+            name: file.name || 'project-image.png',
+            bytes,
+            scope: 'project',
+            wikiId: project.id,
+          });
+          if (res.duplicated) dupCount += 1;
+          else addedCount += 1;
+        } catch {
+          skippedCount += 1;
+        }
+      }
+      if (addedCount > 0) {
+        message.success(`已将 ${addedCount} 项素材归入「${project.name}」`);
+      } else if (dupCount > 0) {
+        message.info(`项目中已存在 ${dupCount} 项相同素材`);
+      } else if (skippedCount > 0) {
+        message.warning(`有 ${skippedCount} 个素材未能入库`);
+      }
+    },
+  });
+
+  const projectAssets = useMemo(() => {
+    const raw = (assetCtx?.assets ?? []).filter(
+      (a) => a.scope === 'project' && a.wikiId === project.id,
+    );
+    return rankAssetsForWiki(raw, project.id);
+  }, [assetCtx?.assets, project.id]);
 
   const compiledCount = useMemo(
     () => project.pages.filter((p) => !isWikiPagePlaceholder(p.markdown)).length,
@@ -182,6 +254,12 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
                 label: '粘贴口述笔记 / 背景…',
                 disabled: isBusyHere,
                 onClick: onOpenNoteModal,
+              },
+              {
+                key: 'asset',
+                icon: <RiImageAddLine size={14} />,
+                label: '上传项目素材（Logo / 截图 / 图标）',
+                onClick: () => void handleUploadProjectAssets(),
               },
               { type: 'divider' },
               {
@@ -369,6 +447,78 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
                 </button>
               )}
             </div>
+          )}
+        </div>
+
+        {/* 4. Project Visual Assets Section (drag-drop image/SVG straight into project space) */}
+        <div
+          className={`wk-ed-rail__sec wk-ed-rail__assets-zone ${assetDragCount ? 'is-asset-drag' : ''}`}
+          {...assetDropProps}
+        >
+          <FileDropHint count={assetDragCount} label="松开归入本项目素材" />
+          <div className="wk-ed-rail__sec-head">
+            <span>项目素材</span>
+            <div className="wk-ed-rail__sec-acts">
+              <button
+                type="button"
+                className="wk-ed-rail__link"
+                onClick={() => onOpenSheet({ section: 'assets' })}
+              >
+                {projectAssets.length > 0 ? `全部 ${projectAssets.length}` : '管理'}
+              </button>
+              {onOpenGlobalAssets && (
+                <Tooltip title="在全局资源库中查看与管理">
+                  <button
+                    type="button"
+                    className="wk-ed-rail__link-ico"
+                    aria-label="在全局资源库中打开"
+                    onClick={() => onOpenGlobalAssets(project.id)}
+                  >
+                    <RiArrowRightUpLine size={13} />
+                  </button>
+                </Tooltip>
+              )}
+            </div>
+          </div>
+
+          {projectAssets.length === 0 ? (
+            <button
+              type="button"
+              className="wk-ed-rail__empty"
+              onClick={() => void handleUploadProjectAssets()}
+            >
+              拖入图片 / SVG 或点击上传项目 Logo、截图与图标
+            </button>
+          ) : (
+            <>
+              <div className="wk-ed-rail__assets-grid">
+                {projectAssets.slice(0, 6).map((asset) => {
+                  const safeSrc = resolveSafeAssetUrl(asset.thumbUrl || asset.rawUrl);
+                  return (
+                    <button
+                      key={asset.id}
+                      type="button"
+                      className="wk-ed-rail__asset-tile"
+                      title={asset.name}
+                      onClick={() => onOpenSheet({ section: 'assets', assetId: asset.id })}
+                    >
+                      {safeSrc ? (
+                        <img src={safeSrc} alt={asset.name} loading="lazy" decoding="async" />
+                      ) : (
+                        <RiImage2Line size={15} aria-hidden="true" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                className="wk-ed-rail__more"
+                onClick={() => onOpenSheet({ section: 'assets' })}
+              >
+                管理 {projectAssets.length} 项项目素材…
+              </button>
+            </>
           )}
         </div>
       </div>

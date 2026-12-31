@@ -80,6 +80,7 @@ export type GuestMessage =
       userSource?: boolean;
     }
   | { type: 'drop-slot-video'; slotId: string; file?: File }
+  | { type: 'slot-asset-drop'; slotId: string; assetId: string }
   | { type: 'write-sidecar'; file: string; content: string }
   | { type: 'undo-slide'; slideIndex: number }
   | { type: 'redo-slide'; slideIndex: number }
@@ -98,6 +99,8 @@ export type GuestMessage =
       role: string;
       text: string;
       slotId?: string;
+      assetId?: string;
+      iconId?: string;
       outerHtmlSnippet?: string;
       boxMetrics?: StudioPointBoxMetrics;
     } & PointGeometry & Partial<StudioChartRef>)
@@ -131,6 +134,7 @@ const GUEST_TYPES = new Set<GuestMessage['type']>([
   'deck-mutated',
   'pick-slot',
   'drop-slot-video',
+  'slot-asset-drop',
   'write-sidecar',
   'undo-slide',
   'redo-slide',
@@ -146,6 +150,21 @@ const GUEST_TYPES = new Set<GuestMessage['type']>([
 
 function isFiniteInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value);
+}
+
+const SAFE_GUEST_ASSET_ID_RE = /^ast_[a-zA-Z0-9_-]{1,60}$/;
+const SAFE_GUEST_ICON_ID_RE = /^(?:ast_[a-zA-Z0-9_-]{1,60}|builtin:[a-z0-9][a-z0-9_-]{0,63})$/;
+
+function readSafeGuestAssetId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return SAFE_GUEST_ASSET_ID_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function readSafeGuestIconId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return SAFE_GUEST_ICON_ID_RE.test(trimmed) ? trimmed : undefined;
 }
 
 export function readGuestMessage(data: unknown): GuestMessage | null {
@@ -229,6 +248,14 @@ export function readGuestMessage(data: unknown): GuestMessage | null {
         slotId: d.slotId,
         ...(typeof File !== 'undefined' && d.file instanceof File ? { file: d.file } : {}),
       };
+    case 'slot-asset-drop': {
+      const slotId = typeof d.slotId === 'string' ? d.slotId.trim() : '';
+      const assetId = readSafeGuestAssetId(d.assetId);
+      if (!slotId || slotId.length > 120 || /[\s\u0000-\u001f\u007f]/.test(slotId) || !assetId) {
+        return null;
+      }
+      return { type: 'slot-asset-drop', slotId, assetId };
+    }
     case 'write-sidecar':
       if (typeof d.file !== 'string' || !d.file.trim() || typeof d.content !== 'string') return null;
       return { type: 'write-sidecar', file: d.file, content: d.content };
@@ -278,6 +305,8 @@ export function readGuestMessage(data: unknown): GuestMessage | null {
         Array.isArray(d.parentPath) && d.parentPath.every((n) => isFiniteInt(n) && n >= 0) && d.parentPath.length > 0
           ? (d.parentPath as number[])
           : undefined;
+      const assetId = readSafeGuestAssetId(d.assetId);
+      const iconId = readSafeGuestIconId(d.iconId);
       return {
         type: 'point-pick',
         ...geometry,
@@ -293,6 +322,8 @@ export function readGuestMessage(data: unknown): GuestMessage | null {
         role: typeof d.role === 'string' && d.role.trim() ? d.role : '页面元素',
         text: typeof d.text === 'string' ? d.text : '',
         ...(typeof d.slotId === 'string' && d.slotId.trim() ? { slotId: d.slotId } : {}),
+        ...(assetId ? { assetId } : {}),
+        ...(iconId ? { iconId } : {}),
         ...(typeof d.outerHtmlSnippet === 'string' ? { outerHtmlSnippet: d.outerHtmlSnippet } : {}),
         ...(d.boxMetrics && typeof d.boxMetrics === 'object' ? { boxMetrics: d.boxMetrics as StudioPointBoxMetrics } : {}),
       };

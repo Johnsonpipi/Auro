@@ -512,6 +512,97 @@
   color: var(--sh-ink);
 }
 
+.studio-theme-scope .studio-hub-icon-btn.is-has-assets {
+  background: var(--sel-bg);
+  color: var(--sel-icon);
+}
+
+.studio-theme-scope .studio-hub-icon-btn.is-has-assets:hover:not(:disabled) {
+  background: var(--sel-bg-hover);
+  color: var(--sel-fg);
+}
+
+/* Default Brand Logo Micro-Pill */
+.studio-theme-scope .studio-hub-brand-pill {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 120px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--sh-muted);
+  font: 500 var(--type-xs, 12px)/1 var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 130ms ease, color 130ms ease;
+}
+
+.studio-theme-scope .studio-hub-brand-pill:hover:not(:disabled) {
+  background: var(--sh-hover);
+  color: var(--sh-ink);
+}
+
+.studio-theme-scope .studio-hub-brand-pill.is-active {
+  background: var(--sel-bg);
+  color: var(--sel-fg);
+}
+
+.studio-theme-scope .studio-hub-brand-pill.is-active:hover:not(:disabled) {
+  background: var(--sel-bg-hover);
+  color: var(--sel-fg);
+}
+
+.studio-theme-scope .studio-hub-brand-pill__ico {
+  flex: none;
+  color: var(--sh-muted);
+}
+
+.studio-theme-scope .studio-hub-brand-pill.is-active .studio-hub-brand-pill__ico {
+  color: var(--sel-icon);
+}
+
+.studio-theme-scope .studio-hub-brand-pill__thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid var(--sh-card-border);
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px;
+  box-sizing: border-box;
+  flex: none;
+}
+
+.studio-theme-scope .studio-hub-brand-pill__thumb.is-light-stage {
+  background: #ffffff;
+}
+
+.studio-theme-scope .studio-hub-brand-pill__thumb.is-dark-stage {
+  background: #111114;
+}
+
+.studio-theme-scope .studio-hub-brand-pill__thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.studio-theme-scope .studio-hub-brand-pill__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .studio-theme-scope .studio-hub-engine-btn {
   display: inline-flex;
   align-items: center;
@@ -576,7 +667,7 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  flex: 0 1 auto;
+  flex: 0 0.15 auto;
   min-width: 0;
 }
 
@@ -644,7 +735,7 @@
 
 .studio-theme-scope .studio-hub-proj-pill__label {
   min-width: 0;
-  max-width: 128px;
+  max-width: 152px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -893,9 +984,9 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 226px;
+  flex: 0 3 auto;
+  min-width: 64px;
+  max-width: 214px;
 }
 
 .studio-theme-scope .studio-hub-style-btn {
@@ -1085,11 +1176,11 @@
   }
 
   .studio-theme-scope .studio-hub-menu-wrap {
-    max-width: 180px;
+    max-width: 172px;
   }
 
   .studio-theme-scope .studio-hub-proj-pill__label {
-    max-width: 108px;
+    max-width: 124px;
   }
 
   .studio-theme-scope .studio-hub-foot .studio-hub-engine-btn__label {
@@ -3994,4 +4085,643 @@
   color: var(--contrast-muted-foreground);
   background: var(--sw-track);
   border-color: var(--sw-border);
+}
+
+/* ==========================================================================
+   Asset Library In-Session Integration Styles (M1)
+   Strictly aligned with Auro Paper & Obsidian real-time visual contract (#14):
+   4-state surface variables, monochrome --sel-*, --type-* integer scale,
+   400/500/600 weights only, dark charcoal surface tokens, full focus-visible & reduced-motion.
+   ========================================================================== */
+
+/* ── ImageCenter Two-Tab Fused Drawer ───────────────────────────────────── */
+.studio-theme-scope .studio-img-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.studio-theme-scope .studio-img-drawer-tabs {
+  display: flex;
+  align-items: center;
+}
+
+.studio-theme-scope .studio-img-drawer-tabs .overview-segments {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.studio-theme-scope .studio-img-empty {
+  padding: 6px 2px;
+}
+
+.studio-theme-scope .studio-slot-card.is-target-slot {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--contrast-border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
+.studio-theme-scope .studio-img-lib-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.studio-theme-scope .studio-img-lib-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--contrast-border);
+  background: var(--card);
+}
+
+.studio-theme-scope .studio-img-lib-bar__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.studio-theme-scope .studio-img-lib-bar__label {
+  flex: none;
+  font-size: var(--type-xs, 12px);
+  line-height: var(--type-xs-lh, 18px);
+  font-weight: 500;
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-img-lib-bar__select {
+  flex: 1;
+  min-width: 0;
+}
+
+.studio-theme-scope .studio-img-lib-bar__hint {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--type-micro, 11px);
+  line-height: var(--type-micro-lh, 16px);
+  color: var(--contrast-muted-foreground);
+}
+
+/* ── Dual Brand Logo Entry Points (TweaksPanel & OutlineEditor) ─────────── */
+.studio-theme-scope .studio-logo-field-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.studio-theme-scope .studio-logo-dual-acts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ── Workbench Materials Popover: Grouped Library vs Session + Quick Save ─ */
+.studio-theme-scope .studio-brief-pop {
+  width: 320px;
+}
+
+.studio-theme-scope .studio-wb-head-btn.has-outdated-assets {
+  position: relative;
+}
+
+.studio-theme-scope .studio-wb-head-btn__update-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--studio-warning, #d97706);
+  box-shadow: 0 0 0 1.5px var(--sw-bg, var(--background));
+  pointer-events: none;
+}
+
+.studio-theme-scope .studio-brief-pop__outdated {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--studio-warning, #d97706) 28%, var(--contrast-border));
+  background: var(--studio-warning-surface);
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-brief-pop__outdated-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--studio-warning, #d97706);
+}
+
+.studio-theme-scope .studio-brief-pop__outdated-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--type-xs, 12px);
+  line-height: var(--type-xs-lh, 18px);
+  font-weight: 500;
+  color: var(--studio-warning-foreground);
+}
+
+.studio-theme-scope .studio-brief-pop__outdated-text strong {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.studio-theme-scope .studio-brief-pop__outdated-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--studio-warning, #d97706) 36%, var(--contrast-border));
+  background: var(--card);
+  color: var(--contrast-foreground);
+  font: 500 var(--type-micro, 11px)/1 var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.studio-theme-scope .studio-brief-pop__outdated-btn:hover:not(:disabled) {
+  background: var(--studio-hover-surface);
+  border-color: color-mix(in srgb, var(--studio-warning, #d97706) 56%, var(--contrast-border));
+}
+
+.studio-theme-scope .studio-brief-pop__outdated-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* Allow dragging AssetCards from ImageCenter Drawer directly onto the underlying canvas iframe */
+.studio-img-drawer--dragging.ant-drawer {
+  pointer-events: none;
+}
+
+.studio-img-drawer--dragging .ant-drawer-mask {
+  pointer-events: none !important;
+  opacity: 0.12 !important;
+  transition: opacity 140ms ease;
+}
+
+.studio-img-drawer--dragging .ant-drawer-content-wrapper {
+  pointer-events: auto;
+}
+
+.studio-theme-scope .studio-brief-pop__files {
+  max-height: 260px;
+}
+
+.studio-theme-scope .studio-brief-pop__group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.studio-theme-scope .studio-brief-pop__group + .studio-brief-pop__group {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--contrast-border) 60%, transparent);
+}
+
+.studio-theme-scope .studio-brief-pop__group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+  font-size: var(--type-micro, 11px);
+  line-height: var(--type-micro-lh, 16px);
+  font-weight: 500;
+  color: var(--contrast-muted-foreground);
+}
+
+.studio-theme-scope .studio-brief-pop__group-cnt {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-theme-scope .studio-brief-pop__item-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.studio-theme-scope .studio-brief-pop__badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: var(--type-micro, 11px);
+  line-height: 18px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.studio-theme-scope .studio-brief-pop__badge--lib {
+  background: color-mix(in srgb, var(--context-chip-mention, #0891b2) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--context-chip-mention, #0891b2) 26%, transparent);
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-brief-pop__save-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--contrast-border);
+  background: var(--card);
+  color: var(--contrast-foreground);
+  font: 500 var(--type-micro, 11px)/1 var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.studio-theme-scope .studio-brief-pop__save-btn:hover:not(:disabled) {
+  background: var(--studio-hover-surface);
+  border-color: color-mix(in srgb, var(--contrast-foreground) 24%, var(--contrast-border));
+}
+
+.studio-theme-scope .studio-brief-pop__save-btn.is-active {
+  background: var(--sel-bg);
+  border-color: transparent;
+  color: var(--sel-fg);
+}
+
+.studio-theme-scope .studio-brief-pop__save-btn.is-active svg {
+  color: var(--sel-icon);
+}
+
+.studio-theme-scope .studio-brief-pop__save-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--contrast-border);
+  background: var(--card);
+}
+
+.studio-theme-scope .studio-brief-pop__save-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.studio-theme-scope .studio-brief-pop__save-k {
+  flex: none;
+  width: 28px;
+  font-size: var(--type-micro, 11px);
+  line-height: var(--type-micro-lh, 16px);
+  font-weight: 500;
+  color: var(--contrast-muted-foreground);
+}
+
+.studio-theme-scope .studio-brief-pop__save-scopes {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.studio-theme-scope .studio-brief-pop__scope-btn {
+  flex: 1;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--contrast-border);
+  background: transparent;
+  color: var(--contrast-muted-foreground);
+  font: 500 var(--type-micro, 11px)/1 var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.studio-theme-scope .studio-brief-pop__scope-btn:hover:not(:disabled) {
+  background: var(--studio-hover-surface);
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-brief-pop__scope-btn.is-active {
+  background: var(--sel-bg);
+  border-color: transparent;
+  color: var(--sel-fg);
+}
+
+.studio-theme-scope .studio-brief-pop__save-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.studio-theme-scope .studio-brief-pop__save-acts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.studio-theme-scope .studio-brief-pop__save-cancel,
+.studio-theme-scope .studio-brief-pop__save-ok {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font: 500 var(--type-micro, 11px)/1 var(--font-sans);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.studio-theme-scope .studio-brief-pop__save-cancel {
+  border: 1px solid var(--contrast-border);
+  background: transparent;
+  color: var(--contrast-muted-foreground);
+}
+
+.studio-theme-scope .studio-brief-pop__save-cancel:hover:not(:disabled) {
+  background: var(--studio-hover-surface);
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-brief-pop__save-ok {
+  border: 0;
+  background: var(--primary);
+  color: var(--primary-foreground, #ffffff);
+}
+
+.studio-theme-scope .studio-brief-pop__save-ok:hover:not(:disabled) {
+  background: var(--message-action-hover);
+}
+
+/* ── Point-and-Edit Single-Row Capsule: Asset Picker, @ Mention & Zero-LLM Fast Path ── */
+.studio-theme-scope .studio-point-capsule {
+  overflow: visible;
+  width: 286px;
+  max-width: calc(100% - 24px);
+  padding: 5px 6px 5px 10px;
+  border-radius: 13px;
+  background: var(--sw-card, var(--popover));
+  border: 1px solid var(--sw-border, var(--contrast-border));
+  box-shadow: 0 12px 32px rgb(0 0 0 / 18%), 0 2px 6px rgb(0 0 0 / 8%);
+  transition:
+    width 160ms var(--ease-spring),
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.studio-theme-scope[data-appearance="dark"] .studio-point-capsule {
+  background: var(--sw-card, var(--popover));
+  border-color: var(--sw-border, var(--contrast-border));
+  box-shadow: 0 14px 36px rgb(0 0 0 / 48%), 0 2px 8px rgb(0 0 0 / 28%);
+}
+
+.studio-theme-scope .studio-point-capsule.has-asset-btn {
+  width: 304px;
+  padding-left: 6px;
+}
+
+.studio-theme-scope .studio-point-capsule.has-asset-chip {
+  width: 348px;
+  padding-left: 6px;
+}
+
+.studio-theme-scope .studio-point-capsule:focus-within {
+  border-color: var(--contrast-input, var(--sw-border, var(--contrast-border)));
+  box-shadow:
+    0 14px 36px rgb(0 0 0 / 22%),
+    0 0 0 1px color-mix(in srgb, var(--ring) 26%, transparent);
+}
+
+.studio-theme-scope[data-appearance="dark"] .studio-point-capsule:focus-within {
+  box-shadow:
+    0 16px 40px rgb(0 0 0 / 54%),
+    0 0 0 1px color-mix(in srgb, var(--ring) 34%, transparent);
+}
+
+.studio-theme-scope .studio-point-capsule__row {
+  gap: 6px;
+}
+
+.studio-theme-scope .studio-point-capsule__asset-btn {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--contrast-muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.studio-theme-scope .studio-point-capsule__asset-btn:hover:not(:disabled) {
+  background: var(--studio-hover-surface);
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-point-capsule__asset-btn.is-active {
+  background: var(--sel-bg);
+  color: var(--sel-icon);
+}
+
+.studio-theme-scope .studio-point-capsule__asset-btn:focus-visible,
+.studio-theme-scope .studio-point-capsule__chip-main:focus-visible,
+.studio-theme-scope .studio-point-capsule__chip-rm:focus-visible,
+.studio-theme-scope .studio-point-capsule__send:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+.studio-theme-scope .studio-point-capsule__chip {
+  flex: none;
+  min-width: 0;
+  max-width: 124px;
+  height: 22px;
+  padding: 0 2px 0 3px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--context-chip-mention) 28%, var(--contrast-border));
+  background: color-mix(in srgb, var(--context-chip-mention) 11%, var(--sw-card, var(--card)));
+  color: var(--contrast-foreground);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.studio-theme-scope .studio-point-capsule__chip-main {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 2px 0 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.studio-theme-scope .studio-point-capsule__chip-thumb {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--sw-track, var(--muted));
+  color: var(--contrast-muted-foreground);
+}
+
+.studio-theme-scope .studio-point-capsule__chip-thumb.is-dark-logo {
+  background: #18181b;
+}
+
+.studio-theme-scope .studio-point-capsule__chip-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.studio-theme-scope .studio-point-capsule__chip-thumb svg {
+  display: block;
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-point-capsule__chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-sans);
+  font-size: var(--type-micro, 11px);
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-point-capsule__chip-rm {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--contrast-muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.studio-theme-scope .studio-point-capsule__chip-rm:hover:not(:disabled) {
+  background: var(--studio-hover-surface);
+  color: var(--contrast-foreground);
+}
+
+.studio-theme-scope .studio-point-capsule__input {
+  min-width: 56px;
+  color: var(--contrast-foreground);
+  font-size: var(--type-sm, 13px);
+  line-height: var(--type-sm-lh, 20px);
+  font-weight: 400;
+}
+
+.studio-theme-scope .studio-point-capsule__input::placeholder {
+  color: var(--contrast-muted-foreground);
+}
+
+.studio-theme-scope .studio-point-capsule__send {
+  background: var(--contrast-foreground);
+  color: var(--sw-card, var(--card));
+}
+
+.studio-theme-scope .studio-point-capsule__send.is-quick {
+  width: auto;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 9px;
+  gap: 3px;
+  background: var(--primary);
+  color: var(--primary-foreground, #ffffff);
+  font-family: var(--font-sans);
+  font-size: var(--type-micro, 11px);
+  line-height: 1;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.studio-theme-scope .studio-point-capsule__send.is-quick:hover:not(:disabled) {
+  opacity: 1;
+  background: var(--message-action-hover);
+}
+
+.studio-theme-scope .studio-point-capsule .ast-mention-menu {
+  min-width: 286px;
+}
+
+.studio-theme-scope .studio-point-capsule .ast-mention-item__meta {
+  max-width: 96px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-theme-scope .studio-hub-brand-pill,
+  .studio-theme-scope .studio-brief-pop__outdated-btn,
+  .studio-theme-scope .studio-brief-pop__save-btn,
+  .studio-theme-scope .studio-brief-pop__scope-btn,
+  .studio-theme-scope .studio-brief-pop__save-cancel,
+  .studio-theme-scope .studio-brief-pop__save-ok,
+  .studio-theme-scope .studio-point-capsule,
+  .studio-theme-scope .studio-point-capsule__asset-btn,
+  .studio-theme-scope .studio-point-capsule__chip-rm,
+  .studio-theme-scope .studio-point-capsule__send,
+  .studio-img-drawer--dragging .ant-drawer-mask {
+    transition: none;
+  }
+
+  .studio-theme-scope .studio-point-pin,
+  .studio-theme-scope .studio-point-capsule {
+    animation: none;
+  }
 }

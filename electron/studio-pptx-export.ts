@@ -14,8 +14,10 @@ import * as crypto from 'crypto';
 import { nativeImage } from 'electron';
 import * as fs from 'fs';
 import { rename, rm, writeFile } from 'fs/promises';
+import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import * as path from 'path';
 import * as zlib from 'zlib';
+import { getXmlLocalName, MAX_SVG_CONTENT_BYTES, sanitizeSvgContent } from './ppt-styles';
 import { getPlaybookGuidanceLabels, resolveEffectivePlaybookProfile } from './studio-playbooks/policies';
 import type {
   DeckDeliveryMode,
@@ -245,6 +247,9 @@ export interface PptxPicItem {
   data?: Buffer;
   key?: string;
   ext?: string;
+  // Optional sanitized SVG vector payload for OOXML dual-track embedding (`asvg:svgBlip`) alongside the primary raster PNG.
+  svgData?: Buffer;
+  svgKey?: string;
 }
 
 export interface PptxPatchItem {
@@ -518,6 +523,13 @@ const esc = (s: unknown): string =>
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+
+const escXmlText = (s: unknown): string =>
+  stripLoneSurrogates(String(s))
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 
 /** Clamp OOXML ST_TextSpacingPoint (`a:spcPts val`) to valid schema bounds [0, 158400]. */
 const clampSpcPts = (px: number | undefined, fallbackPx = 0): number => {
@@ -902,16 +914,237 @@ function groupXml(it: PptxGroupItem, id: number, inner: string): string {
   );
 }
 
-function picXml(it: PptxPicItem, id: number, rid: string): string {
+export const SVG_BLIP_EXT_URI = '{96DAC541-7B7A-43D3-8B79-37D633B846F1}';
+export const SVG_BLIP_NS = 'http://schemas.microsoft.com/office/drawing/2016/SVG/main';
+
+const SVG_GRAPHICS_ELEMENTS = new Set([
+  'path',
+  'circle',
+  'rect',
+  'ellipse',
+  'line',
+  'polyline',
+  'polygon',
+  'text',
+  'image',
+]);
+
+const SVG_NON_RENDERED_CONTAINERS = new Set([
+  'defs',
+  'clippath',
+  'mask',
+  'pattern',
+  'symbol',
+  'marker',
+  'filter',
+  'metadata',
+]);
+
+const SVG_PAINT_URL_ATTRS = new Set([
+  'fill',
+  'stroke',
+  'filter',
+  'clip-path',
+  'mask',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+  'cursor',
+]);
+
+const XML_NAME_RE = /^[A-Za-z_][A-Za-z0-9._:-]*$/;
+const SVG_URL_FUNC_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)/gi;
+
+function isSvgExt(ext?: string): boolean {
+  const norm = (ext || '').trim().toLowerCase();
+  return norm === 'svg' || norm === 'svg+xml';
+}
+
+function hasExternalUrlFunc(value: string): boolean {
+  if (!/url\s*\(/i.test(value)) return false;
+  SVG_URL_FUNC_RE.lastIndex = 0;
+  let sawAny = false;
+  let match: RegExpExecArray | null;
+  while ((match = SVG_URL_FUNC_RE.exec(value)) !== null) {
+    sawAny = true;
+    const target = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+    if (!target.startsWith('#')) return true;
+  }
+  return !sawAny;
+}
+
+function decodeSvgDataUrl(url: string): string | null {
+  const m = /^data:image\/svg\+xml([^,]*),(.*)$/is.exec(url);
+  if (!m) return null;
+  const params = m[1] || '';
+  const payload = m[2] || '';
+  if (!payload) return null;
+  const isBase64 = /(?:^|;)\s*base64\s*(?:;|$)/i.test(params);
+  try {
+    if (isBase64) {
+      const normalized = /%[0-9a-f]{2}/i.test(payload) ? decodeURIComponent(payload) : payload;
+      const compact = normalized.replace(/\s+/g, '');
+      if (compact.length > Math.ceil((MAX_SVG_CONTENT_BYTES * 4) / 3) + 16) return null;
+      return Buffer.from(compact, 'base64').toString('utf8');
+    }
+    if (Buffer.byteLength(payload, 'utf8') > MAX_SVG_CONTENT_BYTES * 3) return null;
+    try {
+      return decodeURIComponent(payload);
+    } catch {
+      // Unencoded `data:image/svg+xml;utf8,<svg ...>` payloads frequently contain literal `%` (e.g. offset="100%").
+      return payload.includes('<') ? payload : null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+// Sanitizes a raw SVG string or Buffer via `sanitizeSvgContent` and serializes it to strict XML 1.0
+// suitable for OOXML `ppt/media/imageN.svg` embedding. Returns `null` if invalid, unsafe, or empty
+// (so callers gracefully fall back to the 3x raster PNG without interrupting PPTX export).
+export function prepareSafeSvgBlipBuffer(rawSvg: string | Buffer): Buffer | null {
+  try {
+    if (Buffer.isBuffer(rawSvg)) {
+      if (rawSvg.length === 0 || rawSvg.length > MAX_SVG_CONTENT_BYTES) return null;
+    }
+    const rawStr = Buffer.isBuffer(rawSvg) ? rawSvg.toString('utf8') : String(rawSvg ?? '');
+    if (!rawStr.trim() || Buffer.byteLength(rawStr, 'utf8') > MAX_SVG_CONTENT_BYTES) return null;
+
+    const sanitized = sanitizeSvgContent(rawStr, { rejectEntity: true });
+    const frag = parseFragment(sanitized);
+    const svgEl = frag.childNodes.find(
+      (n): n is DefaultTreeAdapterTypes.Element =>
+        'tagName' in n && getXmlLocalName(n.tagName.toLowerCase()) === 'svg',
+    );
+    if (!svgEl) return null;
+
+    let usesXlink = false;
+    const inspectXlink = (el: DefaultTreeAdapterTypes.Element): void => {
+      for (const attr of el.attrs || []) {
+        if (attr.prefix === 'xlink' || attr.name.toLowerCase().startsWith('xlink:')) {
+          usesXlink = true;
+          return;
+        }
+      }
+      for (const child of el.childNodes || []) {
+        if ('tagName' in child) {
+          inspectXlink(child);
+          if (usesXlink) return;
+        }
+      }
+    };
+    inspectXlink(svgEl);
+
+    let emittedDrawable = false;
+    const serializeXmlNode = (
+      el: DefaultTreeAdapterTypes.Element,
+      inheritedPrefixes: ReadonlySet<string>,
+      isRoot: boolean,
+      inNonRenderedContainer: boolean,
+    ): string => {
+      const tagName = isRoot ? 'svg' : el.tagName;
+      if (!XML_NAME_RE.test(tagName)) return '';
+
+      const prefixes = new Set(inheritedPrefixes);
+      const rawAttrs = el.attrs || [];
+      for (const attr of rawAttrs) {
+        const fullName = attr.prefix ? `${attr.prefix}:${attr.name}` : attr.name;
+        if (fullName.startsWith('xmlns:') && fullName.length > 6) {
+          prefixes.add(fullName.slice(6));
+        }
+      }
+
+      const tagColonIdx = tagName.indexOf(':');
+      if (tagColonIdx > 0) {
+        const tagPrefix = tagName.slice(0, tagColonIdx);
+        if (!prefixes.has(tagPrefix)) return '';
+      }
+
+      const localTag = getXmlLocalName(tagName);
+      const nextNonRendered = inNonRenderedContainer || SVG_NON_RENDERED_CONTAINERS.has(localTag);
+      if (!nextNonRendered && SVG_GRAPHICS_ELEMENTS.has(localTag)) {
+        emittedDrawable = true;
+      }
+
+      const attrsOut: string[] = [];
+      const seenAttrs = new Set<string>();
+      const pushAttr = (name: string, value: string) => {
+        if (seenAttrs.has(name)) return;
+        seenAttrs.add(name);
+        attrsOut.push(`${name}="${esc(value)}"`);
+      };
+
+      if (isRoot) {
+        pushAttr('xmlns', 'http://www.w3.org/2000/svg');
+        if (usesXlink && !prefixes.has('xlink')) {
+          prefixes.add('xlink');
+          pushAttr('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+        }
+      }
+
+      for (const attr of rawAttrs) {
+        const fullName = attr.prefix ? `${attr.prefix}:${attr.name}` : attr.name;
+        if (!XML_NAME_RE.test(fullName)) continue;
+        if (isRoot && fullName === 'xmlns') continue;
+        const colonIdx = fullName.indexOf(':');
+        if (colonIdx > 0) {
+          const attrPrefix = fullName.slice(0, colonIdx);
+          if (!prefixes.has(attrPrefix)) continue;
+        }
+        const localAttr = getXmlLocalName(fullName);
+        if (SVG_PAINT_URL_ATTRS.has(localAttr) && hasExternalUrlFunc(attr.value)) {
+          continue;
+        }
+        pushAttr(fullName, attr.value);
+      }
+
+      const attrStr = attrsOut.length ? ` ${attrsOut.join(' ')}` : '';
+      let childrenXml = '';
+      for (const child of el.childNodes || []) {
+        if ('tagName' in child) {
+          childrenXml += serializeXmlNode(child, prefixes, false, nextNonRendered);
+        } else if (child.nodeName === '#text' && 'value' in child && typeof child.value === 'string') {
+          childrenXml += escXmlText(child.value);
+        }
+      }
+      return childrenXml ? `<${tagName}${attrStr}>${childrenXml}</${tagName}>` : `<${tagName}${attrStr}/>`;
+    };
+
+    const xml = serializeXmlNode(svgEl, new Set(['xml', 'xmlns']), true, false);
+    if (!emittedDrawable || !xml || !xml.startsWith('<svg')) return null;
+    const outBuf = Buffer.from(xml, 'utf8');
+    if (outBuf.length === 0 || outBuf.length > MAX_SVG_CONTENT_BYTES) return null;
+    return outBuf;
+  } catch {
+    return null;
+  }
+}
+
+function readSafeSvgFromFile(filePath: string): Buffer | null {
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_SVG_CONTENT_BYTES) return null;
+    const raw = fs.readFileSync(filePath);
+    return prepareSafeSvgBlipBuffer(raw);
+  } catch {
+    return null;
+  }
+}
+
+function picXml(it: PptxPicItem, id: number, rid: string, svgRid?: string): string {
   const c = it.crop || {};
   const src =
     c.l || c.t || c.r || c.b
       ? `<a:srcRect l="${pct(c.l || 0)}" t="${pct(c.t || 0)}" r="${pct(c.r || 0)}" b="${pct(c.b || 0)}"/>`
       : '';
   const alpha = it.alpha != null && it.alpha < 0.999 ? `<a:alphaModFix amt="${pct(it.alpha)}"/>` : '';
+  // Per ECMA-376 CT_Blip, `<a:extLst>` MUST appear after all blip effect children (e.g. `<a:alphaModFix>`).
+  const svgExt = svgRid
+    ? `<a:extLst><a:ext uri="${SVG_BLIP_EXT_URI}"><asvg:svgBlip xmlns:asvg="${SVG_BLIP_NS}" r:embed="${svgRid}"/></a:ext></a:extLst>`
+    : '';
   return (
     `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${esc(it.name || `Picture ${id}`)}"${it.descr ? ` descr="${esc(it.descr)}"` : ''}/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
-    `<p:blipFill><a:blip r:embed="${rid}">${alpha}</a:blip>${src}<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
+    `<p:blipFill><a:blip r:embed="${rid}">${alpha}${svgExt}</a:blip>${src}<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
     `<p:spPr>${xfrmXml(it.x, it.y, it.w, it.h, it.rot)}${geomXml(it.geom, it.adj)}${shadowXml(it.shadow)}</p:spPr></p:pic>`
   );
 }
@@ -1043,6 +1276,11 @@ const MIME: Record<string, string> = {
   gif: 'image/gif',
 };
 
+const CONTENT_TYPE_MIME: Record<string, string> = {
+  ...MIME,
+  svg: 'image/svg+xml',
+};
+
 function tryTranscodeToPngSync(input: { filePath?: string; dataUrl?: string }): Buffer | null {
   try {
     if (input.filePath && typeof nativeImage?.createFromPath === 'function') {
@@ -1070,7 +1308,11 @@ export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
   const add = (name: string, data: string | Buffer, store = false) =>
     files.push({ name, data: Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8'), store });
 
+  let nextMediaIndex = 0;
   const media = new Map<string, { name: string; ext: string }>();
+  const svgMedia = new Map<string, { name: string; ext: 'svg' }>();
+  const svgSanitizeCache = new Map<string, Buffer | null>();
+
   const mediaFor = (it: PptxPicItem) => {
     let data = it.data || (it.src ? fs.readFileSync(it.src) : Buffer.alloc(0));
     const key =
@@ -1089,9 +1331,28 @@ export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
         throw new Error(`Unsupported PPTX image extension "${normExt}" without PNG transcode`);
       }
     }
-    const m = { name: `image${media.size + 1}.${normExt}`, ext: normExt };
+    const m = { name: `image${++nextMediaIndex}.${normExt}`, ext: normExt };
     media.set(key, m);
     add(`ppt/media/${m.name}`, data, true);
+    return m;
+  };
+
+  const svgMediaFor = (rawSvg: Buffer): { name: string; ext: 'svg' } | null => {
+    const rawHash = crypto.createHash('sha256').update(rawSvg).digest('hex');
+    let safeSvg: Buffer | null;
+    if (svgSanitizeCache.has(rawHash)) {
+      safeSvg = svgSanitizeCache.get(rawHash) ?? null;
+    } else {
+      safeSvg = prepareSafeSvgBlipBuffer(rawSvg);
+      svgSanitizeCache.set(rawHash, safeSvg);
+    }
+    if (!safeSvg) return null;
+    const contentHash = crypto.createHash('sha256').update(safeSvg).digest('hex');
+    const existing = svgMedia.get(contentHash);
+    if (existing) return existing;
+    const m: { name: string; ext: 'svg' } = { name: `image${++nextMediaIndex}.svg`, ext: 'svg' };
+    svgMedia.set(contentHash, m);
+    add(`ppt/media/${m.name}`, safeSvg, false);
     return m;
   };
 
@@ -1104,6 +1365,14 @@ export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
       { id: 'rId1', type: 'slideLayout', target: '../slideLayouts/slideLayout1.xml' },
     ];
     const ridOf = new Map<string, string>();
+    const ensureImageRid = (mediaName: string): string => {
+      const existing = ridOf.get(mediaName);
+      if (existing) return existing;
+      const rid = `rId${relList.length + 1}`;
+      ridOf.set(mediaName, rid);
+      relList.push({ id: rid, type: 'image', target: `../media/${mediaName}` });
+      return rid;
+    };
     const one = (it: PptxDisplayItem): string => {
       const my = ++id;
       if (it.t === 'group') return groupXml(it, my, it.items.map(one).join(''));
@@ -1113,12 +1382,19 @@ export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
       if (it.t === 'text') return textXml(it, my, weightFaces);
       if (it.t === 'pic') {
         const m = mediaFor(it);
-        if (!ridOf.has(m.name)) {
-          const rid = `rId${relList.length + 1}`;
-          ridOf.set(m.name, rid);
-          relList.push({ id: rid, type: 'image', target: `../media/${m.name}` });
+        const pngRid = ensureImageRid(m.name);
+        let svgRid: string | undefined;
+        let rawSvgCandidate: Buffer | null = it.svgData ?? null;
+        if (!rawSvgCandidate && it.src && isSvgExt(it.ext || path.extname(it.src).slice(1))) {
+          rawSvgCandidate = readSafeSvgFromFile(it.src);
         }
-        return picXml(it, my, ridOf.get(m.name)!);
+        if (rawSvgCandidate) {
+          const sm = svgMediaFor(rawSvgCandidate);
+          if (sm) {
+            svgRid = ensureImageRid(sm.name);
+          }
+        }
+        return picXml(it, my, pngRid, svgRid);
       }
       return '';
     };
@@ -1230,11 +1506,12 @@ export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
   );
 
   const exts = new Set([...media.values()].map((m) => m.name.split('.').pop() || 'png'));
+  if (svgMedia.size > 0) exts.add('svg');
   add(
     '[Content_Types].xml',
     `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
       [...exts]
-        .map((e) => `<Default Extension="${e}" ContentType="${MIME[e] || 'application/octet-stream'}"/>`)
+        .map((e) => `<Default Extension="${e}" ContentType="${CONTENT_TYPE_MIME[e] || 'application/octet-stream'}"/>`)
         .join('') +
       '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>' +
       '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>' +
@@ -1313,6 +1590,25 @@ export function assembleDeckForPptx(
     if (!o.skip) visibleOutline.push(o);
   }
   const hasPlaybookNotesOpts = Boolean(opts.playbookId || opts.deliveryMode || opts.outlineSlides?.length);
+  const svgFileCache = new Map<string, Buffer | null>();
+  const svgDataUrlCache = new Map<string, Buffer | null>();
+  const getSafeSvgFromFileCached = (filePath: string): Buffer | null => {
+    if (svgFileCache.has(filePath)) return svgFileCache.get(filePath) ?? null;
+    const safe = readSafeSvgFromFile(filePath);
+    svgFileCache.set(filePath, safe);
+    return safe;
+  };
+  const getSafeSvgFromDataUrlCached = (dataUrl: string): Buffer | null => {
+    if (svgDataUrlCache.has(dataUrl)) return svgDataUrlCache.get(dataUrl) ?? null;
+    const decoded = decodeSvgDataUrl(dataUrl);
+    const safe = decoded ? prepareSafeSvgBlipBuffer(decoded) : null;
+    svgDataUrlCache.set(dataUrl, safe);
+    return safe;
+  };
+  const svgFieldsFor = (svgBuf: Buffer | null): { svgData?: Buffer; svgKey?: string } =>
+    svgBuf
+      ? { svgData: svgBuf, svgKey: `svg-${crypto.createHash('sha256').update(svgBuf).digest('hex')}` }
+      : { svgData: undefined, svgKey: undefined };
 
   const slides: PptxBuildSlide[] = (data.slides || []).map((s, si) => {
     const meta = (s.slideId && metaById.get(s.slideId)) || visibleMeta[si];
@@ -1374,18 +1670,29 @@ export function assembleDeckForPptx(
         counts.pic += 1;
         if (it.data || it.src) {
           const inlineExt = (it.ext || path.extname(it.src || '').slice(1) || 'png').toLowerCase();
-          const normInline = inlineExt === 'jpeg' ? 'jpg' : inlineExt;
+          const normInline = inlineExt === 'jpeg' ? 'jpg' : inlineExt === 'svg+xml' ? 'svg' : inlineExt;
           if (!MIME[normInline]) {
             const transcoded =
               opts.transcodeImageToPng?.({ filePath: it.src, ext: normInline, widthPx: it.w, heightPx: it.h }) ??
               (it.src ? tryTranscodeToPngSync({ filePath: it.src }) : null);
             if (transcoded) {
+              let safeSvg: Buffer | null = null;
+              if (normInline === 'svg') {
+                if (it.svgData) {
+                  safeSvg = prepareSafeSvgBlipBuffer(it.svgData);
+                } else if (it.src) {
+                  safeSvg = getSafeSvgFromFileCached(it.src);
+                } else if (it.data) {
+                  safeSvg = prepareSafeSvgBlipBuffer(it.data);
+                }
+              }
               items.push({
                 ...it,
                 src: undefined,
                 data: transcoded,
                 key: `transcoded-${crypto.createHash('sha1').update(transcoded).digest('hex')}`,
                 ext: 'png',
+                ...svgFieldsFor(safeSvg),
               });
             } else {
               warnings.push({
@@ -1395,6 +1702,11 @@ export function assembleDeckForPptx(
                 text: (it.src || it.name || '').slice(0, 80),
               });
             }
+            return;
+          }
+          if (it.svgData) {
+            const safeSvg = prepareSafeSvgBlipBuffer(it.svgData);
+            items.push({ ...it, ...svgFieldsFor(safeSvg) });
             return;
           }
           items.push(it);
@@ -1420,11 +1732,13 @@ export function assembleDeckForPptx(
             opts.transcodeImageToPng?.({ dataUrl: url, ext: dataExt, widthPx: it.w, heightPx: it.h }) ??
             tryTranscodeToPngSync({ dataUrl: url });
           if (transcoded) {
+            const safeSvg = isSvgExt(dataExt) ? getSafeSvgFromDataUrlCached(url) : null;
             items.push({
               ...rest,
               data: transcoded,
-              key: `data-png-${crypto.createHash('sha1').update(transcoded).digest('hex')}`,
+              key: `transcoded-${crypto.createHash('sha1').update(transcoded).digest('hex')}`,
               ext: 'png',
+              ...svgFieldsFor(safeSvg),
             });
           } else {
             warnings.push({
@@ -1458,17 +1772,19 @@ export function assembleDeckForPptx(
           return;
         }
         const fileExt = path.extname(file).slice(1).toLowerCase();
-        const normFileExt = fileExt === 'jpeg' ? 'jpg' : fileExt;
+        const normFileExt = fileExt === 'jpeg' ? 'jpg' : fileExt === 'svg+xml' ? 'svg' : fileExt;
         if (!MIME[normFileExt]) {
           const transcoded =
             opts.transcodeImageToPng?.({ filePath: file, ext: normFileExt, widthPx: it.w, heightPx: it.h }) ??
             tryTranscodeToPngSync({ filePath: file });
           if (transcoded) {
+            const safeSvg = isSvgExt(normFileExt) ? getSafeSvgFromFileCached(file) : null;
             items.push({
               ...rest,
               data: transcoded,
               key: `transcoded-${crypto.createHash('sha1').update(transcoded).digest('hex')}`,
               ext: 'png',
+              ...svgFieldsFor(safeSvg),
             });
           } else {
             warnings.push({
@@ -1514,6 +1830,72 @@ export function assembleDeckForPptx(
   };
 }
 
+export interface PptxTranscodeTarget {
+  key: string;
+  url: string;
+  filePath?: string;
+  ext: string;
+  widthPx: number;
+  heightPx: number;
+}
+
+export function collectMaxTranscodeTargets(
+  data: DeckExportData,
+  resolveUrlToFile?: (url: string) => string | null,
+): PptxTranscodeTarget[] {
+  const targets = new Map<string, PptxTranscodeTarget>();
+  const record = (
+    key: string,
+    url: string,
+    ext: string,
+    w: number,
+    h: number,
+    filePath?: string,
+  ) => {
+    const safeW = Number.isFinite(w) && w > 0 ? w : 0;
+    const safeH = Number.isFinite(h) && h > 0 ? h : 0;
+    const prev = targets.get(key);
+    if (prev) {
+      prev.widthPx = Math.max(prev.widthPx, safeW);
+      prev.heightPx = Math.max(prev.heightPx, safeH);
+      if (url && (!prev.url || prev.url === prev.filePath)) prev.url = url;
+      if (!prev.ext && ext) prev.ext = ext;
+    } else {
+      targets.set(key, {
+        key,
+        url: url || filePath || '',
+        ...(filePath ? { filePath } : {}),
+        ext,
+        widthPx: safeW,
+        heightPx: safeH,
+      });
+    }
+  };
+
+  for (const slide of data.slides || []) {
+    for (const it of pptxLeaves(slide.items || [])) {
+      if (it.t !== 'pic' || it.data) continue;
+      const url = it.url || '';
+      if (/^data:image\/(png|jpeg|jpg|gif);base64,/i.test(url)) continue;
+      const otherDataMatch = /^data:image\/([a-z0-9.+-]+)[;,]/i.exec(url);
+      if (otherDataMatch) {
+        const rawExt = otherDataMatch[1].toLowerCase();
+        const dataExt = rawExt === 'svg+xml' ? 'svg' : rawExt;
+        record(url, url, dataExt, it.w, it.h);
+        continue;
+      }
+      const resolvedFile = it.src || (resolveUrlToFile ? resolveUrlToFile(url) : null);
+      if (!resolvedFile) continue;
+      const fileExt = (it.ext || path.extname(resolvedFile).slice(1)).toLowerCase();
+      const normExt = fileExt === 'jpeg' ? 'jpg' : fileExt === 'svg+xml' ? 'svg' : fileExt;
+      if (!MIME[normExt]) {
+        record(resolvedFile, url, normExt, it.w, it.h, resolvedFile);
+      }
+    }
+  }
+  return [...targets.values()];
+}
+
 export async function writeDeckPptxFile(
   data: DeckExportData,
   shots: Map<number, PatchShot>,
@@ -1523,49 +1905,24 @@ export async function writeDeckPptxFile(
   if (opts.signal?.aborted) throw new Error('操作已取消');
 
   // If an async transcoder is provided (e.g. Chromium canvas inside exportStudioDeckPptx),
-  // pre-transcode any unsupported local image (.webp/.svg/.avif) or non-PNG/JPG/GIF data URI
-  // into an in-memory cache so synchronous assembleDeckForPptx stays pure and fast.
+  // pre-scan the whole deck for the maximum rendered box of each non-native image (by resolvedFile / URL)
+  // and transcode once at that peak size so reused SVGs/assets stay crisp everywhere while deduplicating PPTX media.
   let effectiveOpts = opts;
   if (opts.transcodeImageToPngAsync) {
     const cache = new Map<string, Buffer | null>();
-    for (const slide of data.slides || []) {
-      for (const it of pptxLeaves(slide.items || [])) {
-        if (opts.signal?.aborted) throw new Error('操作已取消');
-        if (it.t !== 'pic' || it.data) continue;
-        const url = it.url || '';
-        if (/^data:image\/(png|jpeg|jpg|gif);base64,/i.test(url)) continue;
-        const otherDataMatch = /^data:image\/([a-z0-9.+-]+)[;,]/i.exec(url);
-        if (otherDataMatch) {
-          if (!cache.has(url)) {
-            cache.set(
-              url,
-              await opts.transcodeImageToPngAsync({
-                url,
-                ext: otherDataMatch[1].toLowerCase(),
-                widthPx: it.w,
-                heightPx: it.h,
-              }),
-            );
-          }
-          continue;
-        }
-        const resolvedFile = it.src || (opts.resolveUrlToFile ? opts.resolveUrlToFile(url) : null);
-        if (!resolvedFile) continue;
-        const fileExt = path.extname(resolvedFile).slice(1).toLowerCase();
-        const normExt = fileExt === 'jpeg' ? 'jpg' : fileExt;
-        if (!MIME[normExt] && !cache.has(resolvedFile)) {
-          cache.set(
-            resolvedFile,
-            await opts.transcodeImageToPngAsync({
-              url: url || resolvedFile,
-              filePath: resolvedFile,
-              ext: normExt,
-              widthPx: it.w,
-              heightPx: it.h,
-            }),
-          );
-        }
-      }
+    const targets = collectMaxTranscodeTargets(data, opts.resolveUrlToFile);
+    for (const target of targets) {
+      if (opts.signal?.aborted) throw new Error('操作已取消');
+      cache.set(
+        target.key,
+        await opts.transcodeImageToPngAsync({
+          url: target.url,
+          ...(target.filePath ? { filePath: target.filePath } : {}),
+          ext: target.ext,
+          widthPx: target.widthPx,
+          heightPx: target.heightPx,
+        }),
+      );
     }
     effectiveOpts = {
       ...opts,

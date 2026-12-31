@@ -3,6 +3,9 @@ import { app, BrowserWindow, clipboard, Display, dialog, globalShortcut, ipcMain
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
+import { AssetLibraryService } from './asset-service';
+import { resolveDefaultVisionRuntimeConfig } from './asset-vision';
+import { listBuiltinIconSummaries } from './builtin-icons';
 import { BRIEF_EXTENSIONS } from './brief-reader';
 import { listStudioAgentModels, reapActiveCliProcesses, testStudioAgentChannel } from './codex-cli';
 import { isPdfPath, samePresentation, showsDeck } from './deck-match';
@@ -30,6 +33,7 @@ import { DeckScriptService } from './deck-script-service';
 import { PrepService } from './prep-service';
 import { listRehearsals, removeRehearsal } from './rehearsal-store';
 import {
+  assetAutoTagEnabled,
   coachSettings,
   consoleSettings,
   flushSettingsWrites,
@@ -96,7 +100,14 @@ import {
 import { prepWindowBounds, rememberPrepWindow } from './window-state';
 import { WikiService } from './wiki-service';
 import {
+  AssetBatchUpdatePatch,
+  AssetIngestBytesPayload,
+  AssetKind,
+  AssetReplaceFileSource,
+  AssetScope,
+  AssetUpdateMetaPatch,
   AudioClip,
+  BuiltinIconSummary,
   CardMode,
   ConsoleSettings,
   Deck,
@@ -107,9 +118,11 @@ import {
   HudDock,
   HudScreen,
   HudStatus,
+  IconColorMode,
   ImageGenProvider,
   LiveState,
   LlmCheckOptions,
+  LogoVariant,
   MemoryCandidate,
   PcmChunkPayload,
   PptState,
@@ -126,6 +139,7 @@ import {
   StudioInterjectParams,
   StudioOutline,
   StudioProject,
+  StudioReplaceSlideIconTarget,
   StudioGenerateScriptsOptions,
   StudioScriptRewriteAction,
   StudioImportPptxOptions,
@@ -402,9 +416,24 @@ function isStudioLivePreviewDeck(deck: Deck | null): boolean {
 
 const bridge = new PowerPointBridge();
 const wiki = new WikiService();
+let wikiInitSucceeded = false;
+const assets = new AssetLibraryService({
+  listValidWikiIds: async () => (wikiInitSucceeded ? new Set(wiki.state().wikis.map((w) => w.id)) : null),
+  resolveWikiName: (wikiId) => {
+    if (!wikiId) return undefined;
+    return wiki.state().wikis.find((w) => w.id === wikiId)?.name;
+  },
+});
+
+function syncAssetVisionConfig(): void {
+  assets.configureVision({
+    autoTag: assetAutoTagEnabled(),
+    configProvider: resolveDefaultVisionRuntimeConfig,
+  });
+}
 const prep = new PrepService();
 const deckScript = new DeckScriptService(prep);
-const studio = new StudioService();
+const studio = new StudioService({ assets });
 function currentVisibility(): { ctx: DerivedContext; resolved: ResolvedVisibility } {
   const displays = screen.getAllDisplays().map((d) => ({ id: d.id, internal: d.internal }));
   const effectiveActive =
@@ -527,6 +556,8 @@ app.on('web-contents-created', (_event, contents) => {
 prep.setWikiService(wiki);
 prep.setStudioWriteback((studioId, patch) => studio.applyPrepWriteback(studioId, patch));
 studio.setWikiService(wiki);
+studio.setAssetLibraryService(assets);
+wiki.onWikiDeleted((wikiId, wikiName) => assets.handleWikiDeleted(wikiId, wikiName));
 
 const EDGE_GAP = 4;
 const DOCK_NAMES: Record<HudDock, string> = { top: '顶部', bottom: '底部', left: '左侧', right: '右侧' };
@@ -2295,6 +2326,17 @@ function registerIpc() {
       hudHeight = Math.min(hudHeight, hudMaxHeight());
     }
     prep.settingsChanged();
+    if (
+      patch.llm ||
+      patch.apiKey !== undefined ||
+      patch.model !== undefined ||
+      patch.activeLlmProfileId !== undefined ||
+      patch.upsertLlmProfile !== undefined ||
+      patch.deleteLlmProfileId !== undefined ||
+      patch.assetAutoTag !== undefined
+    ) {
+      syncAssetVisionConfig();
+    }
     if (patch.coach || patch.pace || patch.llm || patch.shortcuts || patch.console || patch.prompter) {
       pushHudStatus();
     }
@@ -2413,6 +2455,7 @@ function registerIpc() {
       decksBusy: () => prep.isRunning || deckScript.isBusy,
       studioBusy: () => studio.isBusy,
       wikisBusy: () => wiki.isBusy,
+      assetsBusy: () => assets.isBusy(),
     },
     hooks: {
       onMeetingsChanged: () => meeting.reloadAfterStorageCleanup(),
@@ -2476,6 +2519,7 @@ function registerIpc() {
         invalidateStyleCache();
         await studio.reloadAfterStorageCleanup();
       },
+      onAssetsChanged: () => assets.reloadFromDisk().then(() => undefined),
     },
   });
   handleIpc('prep', 'data:get-storage', () => getStorageOverview(dataManagerOpts()));
@@ -3038,6 +3082,68 @@ function registerIpc() {
       await studio.uploadBrandLogo(result.filePaths[0]);
     }
   });
+  handleIpc(
+    'prep',
+    'studio:save-uploaded-image-to-assets',
+    (
+      _event,
+      imageId: string,
+      opts: {
+        scope: AssetScope;
+        wikiId?: string | null;
+        kind?: AssetKind;
+        name?: string;
+        tags?: string[];
+        description?: string;
+        logoVariant?: LogoVariant;
+        iconColorMode?: IconColorMode;
+      },
+      expectedStudioId?: string,
+    ) => studio.saveUploadedImageToAssets(imageId, opts, expectedStudioId),
+  );
+  handleIpc(
+    'prep',
+    'studio:attach-library-assets',
+    (_event, assetIds: string[], expectedStudioId?: string) =>
+      studio.attachLibraryAssets(assetIds, expectedStudioId),
+  );
+  handleIpc(
+    'prep',
+    'studio:apply-asset-to-slot',
+    (_event, slotId: string, assetId: string, expectedStudioId?: string) =>
+      studio.applyAssetToSlot(slotId, assetId, expectedStudioId),
+  );
+  handleIpc(
+    'prep',
+    'studio:apply-asset-as-logo',
+    (_event, assetId: string, expectedStudioId?: string) =>
+      studio.applyAssetAsLogo(assetId, expectedStudioId),
+  );
+  handleIpc(
+    'prep',
+    'studio:replace-slide-icon',
+    (
+      _event,
+      slideIndex: number,
+      target: StudioReplaceSlideIconTarget,
+      assetId: string,
+      expectedStudioId?: string,
+    ) => studio.replaceSlideIcon(slideIndex, target, assetId, expectedStudioId),
+  );
+  handleIpc(
+    'prep',
+    'studio:check-outdated-assets',
+    (_event, expectedStudioId?: string) => studio.checkOutdatedLibraryAssets(expectedStudioId),
+  );
+  handleIpc(
+    'prep',
+    'studio:sync-outdated-assets',
+    (_event, assetIds?: string[], expectedStudioId?: string) =>
+      studio.syncOutdatedLibraryAssets(
+        Array.isArray(assetIds) ? assetIds.filter((i): i is string => typeof i === 'string') : undefined,
+        expectedStudioId,
+      ),
+  );
   handleIpc('prep', 'studio:generate-images', (_event, slotIds?: string[], force?: boolean) =>
     studio.generateImages(slotIds, Boolean(force)),
   );
@@ -3350,6 +3456,151 @@ function registerIpc() {
       proposals: Array<{ key: string; title: string; sourceKind: 'studio' | 'ppt' | 'pdf'; slideCount: number }>,
     ) => wiki.suggestClusters(proposals),
   );
+
+  // PPT Asset Library (Global & Project Visual Assets)
+  const ASSET_PICK_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'svg'];
+  handleIpc('prep', 'assets:get-state', () => assets.getAssetsState());
+  handleIpc(
+    'prep',
+    'assets:pick-files',
+    async (
+      _event,
+      opts?: { scope?: AssetScope; wikiId?: string | null; defaultKind?: AssetKind; tags?: string[] },
+    ) => {
+      const options: Electron.OpenDialogOptions = {
+        title: '上传 PPT 资源库素材（支持 PNG / JPG / WebP / GIF / AVIF / SVG）',
+        buttonLabel: '导入资源库',
+        properties: ['openFile', 'multiSelections'],
+        filters: [
+          {
+            name: '图片与矢量素材 (.png, .jpg, .webp, .gif, .avif, .svg)',
+            extensions: ASSET_PICK_EXTENSIONS,
+          },
+        ],
+      };
+      const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+      if (result.canceled || result.filePaths.length === 0) {
+        return { added: [], duplicates: [], skipped: [] };
+      }
+      return assets.pickFiles(result.filePaths, opts);
+    },
+  );
+  handleIpc(
+    'prep',
+    'assets:ingest-paths',
+    (
+      _event,
+      filePaths: string[],
+      opts?: {
+        scope?: AssetScope;
+        wikiId?: string | null;
+        kind?: AssetKind;
+        tags?: string[];
+        description?: string;
+        logoVariant?: LogoVariant;
+        iconColorMode?: IconColorMode;
+      },
+    ) => assets.ingestPaths(Array.isArray(filePaths) ? filePaths.filter((p): p is string => typeof p === 'string') : [], opts),
+  );
+  handleIpc('prep', 'assets:ingest-bytes', (_event, payload: AssetIngestBytesPayload) => assets.ingestBytes(payload));
+  handleIpc('prep', 'assets:update-meta', (_event, id: string, patch: AssetUpdateMetaPatch) =>
+    assets.updateMeta(id, patch),
+  );
+  handleIpc('prep', 'assets:set-brand-default', (_event, id: string, enabled: boolean) =>
+    assets.setBrandDefault(id, Boolean(enabled)),
+  );
+  handleIpc('prep', 'assets:get-usages', (_event, id: string) => assets.getUsages(id));
+  handleIpc(
+    'prep',
+    'assets:get-inline-svg',
+    (_event, id: string, opts?: { colorMode?: IconColorMode; stripDimensions?: boolean }) =>
+      assets.getInlineSvg(id, opts),
+  );
+  handleIpc('prep', 'assets:delete', (_event, ids: string[]) =>
+    assets.delete(Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string') : []),
+  );
+  handleIpc('prep', 'assets:open-in-finder', (_event, id?: string) => assets.openInFinder(id));
+  handleIpc(
+    'prep',
+    'assets:analyze',
+    (_event, ids: string[], opts?: { force?: boolean }) =>
+      assets.analyzeAssets(
+        Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string') : [],
+        opts,
+      ),
+  );
+  handleIpc(
+    'prep',
+    'assets:replace-file',
+    (_event, id: string, source: AssetReplaceFileSource) => assets.replaceAssetFile(id, source),
+  );
+  handleIpc(
+    'prep',
+    'assets:batch-update-meta',
+    (_event, ids: string[], patch: AssetBatchUpdatePatch) =>
+      assets.batchUpdateMeta(
+        Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string') : [],
+        patch,
+      ),
+  );
+  handleIpc(
+    'prep',
+    'assets:pick-import-zip',
+    async (
+      _event,
+      opts?: { scope?: AssetScope; wikiId?: string | null; kind?: AssetKind; tags?: string[] },
+    ) => {
+      const options: Electron.OpenDialogOptions = {
+        title: '导入素材包 / 图标包 (.zip)',
+        buttonLabel: '导入资源库',
+        properties: ['openFile'],
+        filters: [{ name: '素材压缩包 (.zip)', extensions: ['zip'] }],
+      };
+      const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
+      if (result.canceled || result.filePaths.length === 0) return null;
+      return assets.importAssetZip(result.filePaths[0], opts);
+    },
+  );
+  handleIpc(
+    'prep',
+    'assets:import-zip-path',
+    (
+      _event,
+      zipPath: string,
+      opts?: { scope?: AssetScope; wikiId?: string | null; kind?: AssetKind; tags?: string[] },
+    ) => assets.importAssetZip(String(zipPath || ''), opts),
+  );
+  handleIpc('prep', 'assets:export-zip', async (_event, ids?: string[]) => {
+    const cleanIds = Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string') : undefined;
+    const defaultTitle =
+      cleanIds && cleanIds.length === 1
+        ? sanitizeDialogFilename(assets.getRecord(cleanIds[0])?.name, 'auro-assets-pack')
+        : 'auro-assets-pack';
+    const options: Electron.SaveDialogOptions = {
+      title: '导出 PPT 资源库素材包 (.zip)',
+      defaultPath: `${defaultTitle}.zip`,
+      filters: [{ name: 'Auro 素材包 (.zip)', extensions: ['zip'] }],
+    };
+    const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return null;
+    const outPath = result.filePath.toLowerCase().endsWith('.zip') ? result.filePath : `${result.filePath}.zip`;
+    return assets.exportAssetZip(outPath, cleanIds);
+  });
+  handleIpc(
+    'prep',
+    'assets:list-builtin-icons',
+    (_event, opts?: { category?: string; query?: string; limit?: number }): BuiltinIconSummary[] => {
+      const cleanOpts =
+        opts && typeof opts === 'object'
+          ? {
+              ...(typeof opts.category === 'string' ? { category: opts.category } : {}),
+              ...(typeof opts.query === 'string' ? { query: opts.query } : {}),
+              ...(typeof opts.limit === 'number' && Number.isFinite(opts.limit) ? { limit: opts.limit } : {}),
+            }
+          : undefined;
+      return listBuiltinIconSummaries(cleanOpts);
+    },
+  );
 }
 
 function isMediaPermittedWebContents(contents: Electron.WebContents | null | undefined): boolean {
@@ -3487,6 +3738,12 @@ app.whenReady().then(async () => {
   wiki.on('notice', ({ kind, text }: { kind: 'success' | 'info' | 'warning' | 'error'; text: string }) => {
     prep.pushNotice(kind, text);
   });
+  assets.on('changed', (state) => {
+    sendTo(prepWindow, 'assets-state', state);
+  });
+  assets.on('notice', ({ kind, text }: { kind: 'success' | 'info' | 'warning' | 'error'; text: string }) => {
+    prep.pushNotice(kind, text);
+  });
   prep.on('changed', (state) => {
     if ((prep.deck?.id ?? null) !== lastPrepDeckId) {
       lastPrepDeckId = prep.deck?.id ?? null;
@@ -3558,13 +3815,20 @@ app.whenReady().then(async () => {
   await studio.init();
   if (quitting) return;
   await Promise.all([
-    wiki.init().catch((err) => {
+    wiki.init().then(() => {
+      wikiInitSucceeded = true;
+    }).catch((err) => {
       console.error('[wiki] init failed:', err);
     }),
     meeting.init().catch((err) => {
       console.error('[meeting] init failed:', err);
     }),
   ]);
+  if (quitting) return;
+  syncAssetVisionConfig();
+  await assets.init().catch((err) => {
+    console.error('[assets] init failed:', err);
+  });
   if (quitting) return;
 
   createHud();
@@ -3662,6 +3926,7 @@ app.on('before-quit', (event) => {
     presenterWin.close();
     follower.sync(null);
     prep.stop();
+    assets.shutdown();
     teardown = Promise.allSettled([
       meeting.stopRecording({ skipFinalize: true }),
       pacer.close(),

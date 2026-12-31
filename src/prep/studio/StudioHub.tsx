@@ -7,9 +7,12 @@ import {
   RiCloseLine,
   RiFolder3Line,
   RiGlobalLine,
+  RiImage2Line,
   RiLoader4Line,
   RiPaletteLine,
   RiSearchLine,
+  RiStarFill,
+  RiStarLine,
 } from '@remixicon/react';
 import { App as AntApp, Tooltip } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -17,12 +20,14 @@ import { FileDropHint } from '../shared/FileDropHint';
 import { useStudioFileDrop } from './useStudioFileDrop';
 import { useDeckSlash } from './useDeckSlash';
 import type {
+  AssetSummary,
   DeckPlaybookCatalogItem,
   DeckPlaybookId,
   LlmProfileView,
   LlmSettingsView,
   PptStyleId,
   StudioAgentSettingsView,
+  StudioAssetRef,
   StudioHubAttachment,
   StudioProjectSummary,
   StudioStartFromHubParams,
@@ -31,6 +36,15 @@ import type {
 } from '../../../electron/types';
 export type { StudioHubAttachment, StudioStartFromHubParams };
 import { api } from '../../api';
+import {
+  AssetPickerModal,
+  assetToHubAttachment,
+  assetToStudioRef,
+  resolveBrandDefaultsForWiki,
+  resolveSafeAssetUrl,
+  useAssetMention,
+  useOptionalAssetLibraryContext,
+} from '../assets';
 import { ProjectIcon } from '../projects/ProjectIcon';
 import { ApiKeyChip, describeMissingEngine } from '../shared/ApiKeyNotice';
 import { SegmentedTabs } from '../shared/OverviewControls';
@@ -311,6 +325,8 @@ export function StudioHub({
   );
   const justCreatedWikiIdRef = useRef<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+  const [brandDefaultsEnabled, setBrandDefaultsEnabled] = useState(true);
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const [styleActiveIdx, setStyleActiveIdx] = useState(0);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
@@ -378,6 +394,24 @@ export function StudioHub({
     [wikis, selectedWikiId],
   );
 
+  const assetLib = useOptionalAssetLibraryContext();
+  const libraryAssets = assetLib?.assets;
+  const brandDefaults = useMemo(
+    () => resolveBrandDefaultsForWiki(libraryAssets ?? [], selectedWikiId),
+    [libraryAssets, selectedWikiId],
+  );
+  const hasBrandDefaults = Boolean(brandDefaults.light || brandDefaults.dark);
+
+  // Reset per-session brand default toggle to enabled whenever user switches projects
+  useEffect(() => {
+    setBrandDefaultsEnabled(true);
+  }, [selectedWikiId]);
+
+  const attachedAssetIds = useMemo(
+    () => attachments.map((a) => a.assetId).filter((id): id is string => Boolean(id)),
+    [attachments],
+  );
+
   // Heal stale/deleted/archived saved wikiId ONLY after authoritative wiki list has hydrated
   useEffect(() => {
     if (!wikisLoaded || !selectedWikiId) return;
@@ -403,6 +437,26 @@ export function StudioHub({
     selectedId: hubDraft.playbookId, disabled: submitting,
     onSelect(id, body) {
       setHubDraft(cur => ({ ...cur, playbookId: id ?? undefined, prompt: body }));
+      setProjectMenuOpen(false);
+      setStyleMenuOpen(false);
+    },
+  });
+
+  const mention = useAssetMention({
+    editorRef,
+    text: prompt,
+    disabled: submitting || Boolean(slash.menu),
+    activeWikiId: selectedWikiId,
+    wikis,
+    placement: 'bottom',
+    onSelectAsset(_asset, nextText, attachment) {
+      setHubDraft((cur) => {
+        const exists = cur.attachments.some((a) => a.assetId === attachment.assetId);
+        const nextAttachments = exists
+          ? cur.attachments.map((a) => (a.assetId === attachment.assetId ? attachment : a))
+          : [...cur.attachments, attachment];
+        return { ...cur, prompt: nextText, attachments: nextAttachments };
+      });
       setProjectMenuOpen(false);
       setStyleMenuOpen(false);
     },
@@ -484,7 +538,13 @@ export function StudioHub({
     setAttachments((prev) => {
       const next = [...prev];
       for (const item of incoming) {
-        if (item.filePath) {
+        if (item.assetId) {
+          const existingIdx = next.findIndex((x) => x.assetId === item.assetId);
+          if (existingIdx >= 0) {
+            next[existingIdx] = item;
+            continue;
+          }
+        } else if (item.filePath) {
           const existingIdx = next.findIndex((x) => x.filePath === item.filePath);
           if (existingIdx >= 0) {
             next[existingIdx] = item;
@@ -495,7 +555,31 @@ export function StudioHub({
       }
       return next;
     });
-  }, []);
+  }, [setAttachments]);
+
+  const handleSelectAssetsFromPicker = useCallback(
+    (picked: AssetSummary[]) => {
+      setAttachments((prev) => {
+        const pickedMap = new Map(picked.map((a) => [a.id, assetToHubAttachment(a)]));
+        const next: StudioHubAttachment[] = [];
+        const seenAssetIds = new Set<string>();
+        for (const item of prev) {
+          if (!item.assetId) {
+            next.push(item);
+          } else if (pickedMap.has(item.assetId)) {
+            next.push(pickedMap.get(item.assetId)!);
+            seenAssetIds.add(item.assetId);
+          }
+        }
+        for (const [id, att] of pickedMap) {
+          if (!seenAssetIds.has(id)) next.push(att);
+        }
+        return next;
+      });
+      requestAnimationFrame(() => editorRef.current?.focus());
+    },
+    [setAttachments],
+  );
 
   const readImageFileToAttachments = useCallback(
     (file: File) => {
@@ -648,7 +732,7 @@ export function StudioHub({
 
   const handleSubmit = async () => {
     if (!canSend) return;
-    if (slash.selectActive()) return;
+    if (slash.selectActive() || mention.selectActive()) return;
     const rawTrimmed = prompt.trim();
 
     if (!hasKey) {
@@ -690,6 +774,26 @@ export function StudioHub({
       return;
     }
 
+    const assetRefs: StudioAssetRef[] = [];
+    const seenAssetRefIds = new Set<string>();
+    for (const att of attachments) {
+      if (!att.assetId || seenAssetRefIds.has(att.assetId)) continue;
+      seenAssetRefIds.add(att.assetId);
+      const liveAsset = assetLib?.assetById.get(att.assetId);
+      if (liveAsset) {
+        assetRefs.push(assetToStudioRef(liveAsset));
+      } else {
+        assetRefs.push({
+          assetId: att.assetId,
+          name: att.name,
+          kind: att.assetKind ?? 'product',
+          scope: att.assetScope ?? 'global',
+          wikiId: att.assetScope === 'project' ? selectedWikiId : null,
+        });
+      }
+    }
+    const shouldUseBrandDefaults = !isTplCommand && hasBrandDefaults && brandDefaultsEnabled;
+
     setSubmitting(true);
     try {
       const res = await api.studioStartFromHub({
@@ -697,6 +801,8 @@ export function StudioHub({
         styleId: preferredStyle,
         ...(!isTplCommand && hubDraft.playbookId ? { playbookId: hubDraft.playbookId } : {}),
         attachments,
+        ...(assetRefs.length > 0 ? { assetRefs } : {}),
+        ...(shouldUseBrandDefaults ? { useBrandDefaults: true } : {}),
         ...(isTplCommand ? { kind: 'template' as const } : {}),
         ...(!isTplCommand && selectedWikiId ? { wikiId: selectedWikiId } : {}),
         ...(webSearch ? { webSearch: true } : {}),
@@ -793,6 +899,7 @@ export function StudioHub({
                     ? '单独拖入 PPTX 可直接导入翻新' : '支持文档、图片和视频'}
                 />
                 {slash.menu}
+                {mention.menu}
                 <div
                   className="studio-hub-input-row"
                   onClick={(e) => {
@@ -809,6 +916,7 @@ export function StudioHub({
                     disabled={submitting}
                     ariaLabel={effectiveTemplateMode ? '输入模板风格要求或参考说明' : '输入汇报主题与要求'}
                     onChange={(val, meta) => {
+                      mention.onChange(val, meta);
                       if (slash.onChange(val, meta)) return;
                       if (!meta?.isComposing && hubMode !== 'template') {
                         const snap = val.match(/^\s*\/(?:template|tpl|模板)\s+([\s\S]*)$/i);
@@ -827,6 +935,7 @@ export function StudioHub({
                     onPaste={handlePaste}
                     onKeyDown={(e) => {
                       if (slash.onKeyDown(e)) return;
+                      if (mention.onKeyDown(e)) return;
                       if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                         e.preventDefault();
                         void handleSubmit();
@@ -836,8 +945,8 @@ export function StudioHub({
                       effectiveTemplateMode
                         ? '拖入参考 PDF / HTML / 设计稿，或描述想要的色彩、字体与版式风格…'
                         : slash.prefixToken
-                          ? '描述主题、听众与时长，或拖入参考资料…'
-                          : '输入 / 选择体裁，或直接描述汇报主题、听众与时长…'
+                          ? '描述主题、听众与时长，可键入 @ 提及素材或拖入参考资料…'
+                          : '输入 / 选择体裁、@ 提及素材，或直接描述汇报主题、听众与时长…'
                     }
                   />
                 </div>
@@ -859,6 +968,22 @@ export function StudioHub({
                         onClick={() => void handlePickFiles('any')}
                       >
                         <RiAttachment2 size={15} />
+                      </button>
+                    </Tooltip>
+
+                    <Tooltip title="从资源库选择素材（也可在输入框键入 @ 快捷提及）">
+                      <button
+                        type="button"
+                        className={`studio-hub-icon-btn ${attachedAssetIds.length > 0 ? 'is-has-assets' : ''}`}
+                        disabled={submitting}
+                        aria-label="从资源库选择素材"
+                        onClick={() => {
+                          setProjectMenuOpen(false);
+                          setStyleMenuOpen(false);
+                          setAssetPickerOpen(true);
+                        }}
+                      >
+                        <RiImage2Line size={15} />
                       </button>
                     </Tooltip>
 
@@ -1122,6 +1247,51 @@ export function StudioHub({
                           )}
                         </div>
 
+                        {/* Default Brand Logo Micro-Pill */}
+                        {hasBrandDefaults && (() => {
+                          const previewLogo = brandDefaults.light ?? brandDefaults.dark;
+                          const previewLogoUrl = previewLogo
+                            ? resolveSafeAssetUrl(previewLogo.thumbUrl || previewLogo.rawUrl)
+                            : '';
+                          const isDarkOnlyLogo = Boolean(!brandDefaults.light && brandDefaults.dark);
+                          const logoNames = [
+                            brandDefaults.light ? `浅底：${brandDefaults.light.name}` : '',
+                            brandDefaults.dark ? `深底：${brandDefaults.dark.name}` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ');
+                          const pillTooltip = `${brandDefaultsEnabled ? '已启用' : '已关闭'}自动带入默认品牌 Logo（${logoNames}）。点击${
+                            brandDefaultsEnabled ? '关闭' : '重新开启'
+                          }本次自动带入`;
+                          return (
+                            <Tooltip title={pillTooltip}>
+                              <button
+                                type="button"
+                                className={`studio-hub-brand-pill ${brandDefaultsEnabled ? 'is-active' : ''}`}
+                                disabled={submitting}
+                                aria-pressed={brandDefaultsEnabled}
+                                onClick={() => setBrandDefaultsEnabled((prev) => !prev)}
+                              >
+                                {brandDefaultsEnabled && previewLogoUrl ? (
+                                  <span
+                                    className={`studio-hub-brand-pill__thumb ${
+                                      isDarkOnlyLogo ? 'is-dark-stage' : 'is-light-stage'
+                                    }`}
+                                    aria-hidden="true"
+                                  >
+                                    <img src={previewLogoUrl} alt="" draggable={false} />
+                                  </span>
+                                ) : brandDefaultsEnabled ? (
+                                  <RiStarFill size={12} className="studio-hub-brand-pill__ico" aria-hidden="true" />
+                                ) : (
+                                  <RiStarLine size={12} className="studio-hub-brand-pill__ico" aria-hidden="true" />
+                                )}
+                                <span className="studio-hub-brand-pill__label">默认 Logo</span>
+                              </button>
+                            </Tooltip>
+                          );
+                        })()}
+
                         {/* Clean Style Selector (3-stripe swatch + truncated name + chevron) + Upward Popover */}
                         <div ref={styleMenuWrapRef} className="studio-hub-menu-wrap">
                           <button
@@ -1344,6 +1514,18 @@ export function StudioHub({
           </section>
         </div>
       </div>
+
+      <AssetPickerModal
+        open={assetPickerOpen}
+        mode="multi"
+        title="从资源库选择素材"
+        subtitle="选中的素材将以 @ 芯片添加到本次对话指令中"
+        wikis={wikis}
+        activeWikiId={selectedWikiId}
+        initialSelectedIds={attachedAssetIds}
+        onSelect={handleSelectAssetsFromPicker}
+        onClose={() => setAssetPickerOpen(false)}
+      />
     </div>
   );
 }

@@ -1,6 +1,21 @@
 import type {
+  AssetBatchUpdatePatch,
+  AssetDeleteResult,
+  AssetImportResult,
+  AssetIngestBytesPayload,
+  AssetInlineSvgResult,
+  AssetKind,
+  AssetLibraryState,
+  AssetReplaceFileSource,
+  AssetScope,
+  AssetSummary,
+  AssetUpdateMetaPatch,
+  AssetUsageRef,
+  AssetZipExportResult,
+  AssetZipImportResult,
   AudioClip,
   BriefFile,
+  BuiltinIconSummary,
   CardMode,
   DeckBrief,
   DeckCheckReport,
@@ -12,9 +27,11 @@ import type {
   DeckScriptWorkspaceView,
   DeckSummary,
   HudStatus,
+  IconColorMode,
   ImageGenProvider,
   LiveState,
   LlmCheckOptions,
+  LogoVariant,
   MeetingSession,
   MeetingState,
   MemoryCandidate,
@@ -39,9 +56,11 @@ import type {
   StudioHubAttachment,
   StudioInterjectParams,
   StudioOutline,
+  StudioOutdatedAssetRef,
   StudioProgressState,
   StudioProject,
   StudioRefTarget,
+  StudioReplaceSlideIconTarget,
   StudioGenerateScriptsOptions,
   StudioGenerateScriptsResult,
   StudioScriptRewriteAction,
@@ -49,6 +68,7 @@ import type {
   StudioSendChatParams,
   StudioStartFromHubParams,
   StudioState,
+  StudioSyncAssetsResult,
   StudioSyncPreview,
   StyleCatalog,
   StyleDetail,
@@ -419,6 +439,37 @@ interface Api {
     qaSec?: number;
   }): Promise<void>;
   studioChooseLogo(): Promise<void>;
+  studioSaveUploadedImageToAssets(
+    imageId: string,
+    opts: {
+      scope: AssetScope;
+      wikiId?: string | null;
+      kind?: AssetKind;
+      name?: string;
+      tags?: string[];
+      description?: string;
+      logoVariant?: LogoVariant;
+      iconColorMode?: IconColorMode;
+    },
+    expectedStudioId?: string,
+  ): Promise<{ asset: AssetSummary; duplicated: boolean }>;
+  studioAttachLibraryAssets(
+    assetIds: string[],
+    expectedStudioId?: string,
+  ): Promise<import('../electron/types').StudioUploadedImage[]>;
+  studioApplyAssetToSlot(slotId: string, assetId: string, expectedStudioId?: string): Promise<void>;
+  studioApplyAssetAsLogo(assetId: string, expectedStudioId?: string): Promise<void>;
+  studioReplaceSlideIcon(
+    slideIndex: number,
+    target: StudioReplaceSlideIconTarget,
+    assetId: string,
+    expectedStudioId?: string,
+  ): Promise<void>;
+  studioCheckOutdatedAssets(expectedStudioId?: string): Promise<StudioOutdatedAssetRef[]>;
+  studioSyncOutdatedAssets(
+    assetIds?: string[],
+    expectedStudioId?: string,
+  ): Promise<StudioSyncAssetsResult>;
   studioGenerateImages(slotIds?: string[], force?: boolean): Promise<void>;
   studioChooseSlotImage(slotId: string): Promise<void>;
   studioAttachSlotImage(slotId: string, filePath: string): Promise<void>;
@@ -523,6 +574,57 @@ interface Api {
   wikiPickChatFiles(kind?: 'any' | 'doc' | 'image'): Promise<WikiChatAttachment[]>;
   wikiInspectChatAttachments(filePaths: string[]): Promise<WikiChatAttachment[]>;
   wikiSuggestClusters(proposals: WikiClusterProposalInput[]): Promise<WikiClusterSuggestion[]>;
+
+  // PPT Asset Library (Global & Project Visual Assets)
+  onAssetsState(callback: (state: AssetLibraryState) => void): () => void;
+  getAssetsState(): Promise<AssetLibraryState>;
+  assetChooseFiles(opts?: {
+    scope?: AssetScope;
+    wikiId?: string | null;
+    defaultKind?: AssetKind;
+    tags?: string[];
+  }): Promise<AssetImportResult>;
+  assetIngestPaths(
+    filePaths: string[],
+    opts?: {
+      scope?: AssetScope;
+      wikiId?: string | null;
+      kind?: AssetKind;
+      tags?: string[];
+      description?: string;
+      logoVariant?: LogoVariant;
+      iconColorMode?: IconColorMode;
+    },
+  ): Promise<AssetImportResult>;
+  assetIngestBytes(payload: AssetIngestBytesPayload): Promise<{ asset: AssetSummary; duplicated: boolean }>;
+  assetUpdateMeta(id: string, patch: AssetUpdateMetaPatch): Promise<AssetSummary | null>;
+  assetSetBrandDefault(id: string, enabled: boolean): Promise<AssetSummary | null>;
+  assetGetUsages(id: string): Promise<AssetUsageRef[]>;
+  assetGetInlineSvg(
+    id: string,
+    opts?: { colorMode?: IconColorMode; stripDimensions?: boolean },
+  ): Promise<AssetInlineSvgResult | null>;
+  assetDelete(ids: string[]): Promise<AssetDeleteResult>;
+  assetOpenInFinder(id?: string): Promise<void>;
+  assetAnalyze(ids: string[], opts?: { force?: boolean }): Promise<AssetSummary[]>;
+  assetReplaceFile(id: string, source: AssetReplaceFileSource): Promise<AssetSummary | null>;
+  assetBatchUpdateMeta(ids: string[], patch: AssetBatchUpdatePatch): Promise<AssetSummary[]>;
+  assetChooseImportZip(opts?: {
+    scope?: AssetScope;
+    wikiId?: string | null;
+    kind?: AssetKind;
+    tags?: string[];
+  }): Promise<AssetZipImportResult | null>;
+  assetImportZipPath(
+    zipPath: string,
+    opts?: { scope?: AssetScope; wikiId?: string | null; kind?: AssetKind; tags?: string[] },
+  ): Promise<AssetZipImportResult>;
+  assetExportZip(ids?: string[]): Promise<AssetZipExportResult | null>;
+  assetListBuiltinIcons(opts?: {
+    category?: string;
+    query?: string;
+    limit?: number;
+  }): Promise<BuiltinIconSummary[]>;
 }
 
 export const api = (window as unknown as { api: Api }).api;

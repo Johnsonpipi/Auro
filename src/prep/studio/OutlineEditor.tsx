@@ -20,9 +20,17 @@ import {
 } from '@remixicon/react';
 import { App as AntApp, Button, ConfigProvider, Input, InputNumber, Popconfirm, Select, Tooltip } from 'antd';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react';
-import type { PptStyleId, StyleCatalog, StudioOutline, StudioOutlineSlide } from '../../../electron/types';
+import type {
+  AssetSummary,
+  PptStyleId,
+  StudioOutline,
+  StudioOutlineSlide,
+  StyleCatalog,
+  WikiSummary,
+} from '../../../electron/types';
 import { api } from '../../api';
 import { hasBlockingOverlayOpen } from '../../shared/overlayGuard';
+import { AssetPickerModal } from '../assets';
 import { layoutName, layoutSummary } from './layoutNames';
 
 function parseBoundaries(raw: string): string[] {
@@ -180,9 +188,12 @@ function SortableSlide({
 }
 
 export const OutlineEditor = memo(function OutlineEditor({
+  projectId,
   outline,
   catalogs,
   activeCatalog,
+  wikis = [],
+  activeWikiId = null,
   hasSlides,
   pendingSlideIds,
   expandedId,
@@ -192,15 +203,19 @@ export const OutlineEditor = memo(function OutlineEditor({
   onCreateBlank,
   onPickStyle,
   onChooseLogo,
+  onChooseLibraryLogo,
   onExportOutline,
   onGenerateDeck,
   onGeneratePendingSlides,
   onGoSlides,
   onJumpSlide,
 }: {
+  projectId?: string;
   outline: StudioOutline | null;
   catalogs: StyleCatalog[];
   activeCatalog?: StyleCatalog;
+  wikis?: WikiSummary[];
+  activeWikiId?: string | null;
   hasSlides: boolean;
   pendingSlideIds?: ReadonlySet<string>;
   expandedId: string | null;
@@ -210,6 +225,7 @@ export const OutlineEditor = memo(function OutlineEditor({
   onCreateBlank(): void;
   onPickStyle(styleId: PptStyleId): void;
   onChooseLogo?: () => void | Promise<void>;
+  onChooseLibraryLogo?: (assetId: string) => void | Promise<void>;
   onExportOutline(): void;
   onGenerateDeck(): void;
   onGeneratePendingSlides?: () => void;
@@ -218,6 +234,8 @@ export const OutlineEditor = memo(function OutlineEditor({
 }) {
   const { message } = AntApp.useApp();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [logoPickerOpen, setLogoPickerOpen] = useState(false);
+  const [applyingLibraryLogo, setApplyingLibraryLogo] = useState(false);
   // Document-first reading view by default: editingId starts null so all slides show full content at rest.
   const [editingId, setEditingId] = useState<string | null>(null);
   const slidesContainerRef = useRef<HTMLDivElement | null>(null);
@@ -225,6 +243,26 @@ export const OutlineEditor = memo(function OutlineEditor({
   const lastAutoScrolledPendingIdRef = useRef<string | null>(null);
   const [boundariesDraft, setBoundariesDraft] = useState<string>(() =>
     (outline?.boundaries ?? []).join('\n'),
+  );
+
+  const handlePickLibraryLogo = useCallback(
+    async (asset: AssetSummary) => {
+      if (disabled || applyingLibraryLogo) return;
+      setApplyingLibraryLogo(true);
+      try {
+        if (onChooseLibraryLogo) {
+          await onChooseLibraryLogo(asset.id);
+        } else {
+          await api.studioApplyAssetAsLogo(asset.id, projectId);
+        }
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
+        message.error(raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+      } finally {
+        setApplyingLibraryLogo(false);
+      }
+    },
+    [disabled, applyingLibraryLogo, onChooseLibraryLogo, projectId, message],
   );
 
   const exitEdit = useCallback(() => {
@@ -541,18 +579,26 @@ export const OutlineEditor = memo(function OutlineEditor({
               讲演 {talkMin}m{qaMin > 0 ? ` · 答辩 ${qaMin}m` : ''}
             </span>
 
-            {(brandLabel || outline.logoAsset) && (
+            {(brandLabel || outline.logoAsset || outline.logoAssetDark) && (
               <>
                 <span className="studio-ol-meta-dot" aria-hidden="true">·</span>
                 <span
                   className="studio-ol-meta-item"
-                  title={outline.logoAsset ? '已设置品牌页眉 Logo' : undefined}
+                  title={
+                    outline.logoAsset && outline.logoAssetDark
+                      ? '已设置浅/深双态品牌页眉 Logo'
+                      : outline.logoAsset || outline.logoAssetDark
+                        ? '已设置品牌页眉 Logo'
+                        : undefined
+                  }
                 >
                   {brandLabel && <span>{brandLabel}</span>}
-                  {outline.logoAsset && (
+                  {(outline.logoAsset || outline.logoAssetDark) && (
                     <span className="studio-ol-meta-logo" aria-label="已设置品牌 Logo">
                       <RiImage2Line size={12} aria-hidden="true" />
-                      {!brandLabel && <span>已设 Logo</span>}
+                      {!brandLabel && (
+                        <span>{outline.logoAsset && outline.logoAssetDark ? '浅/深 Logo' : '已设 Logo'}</span>
+                      )}
                     </span>
                   )}
                 </span>
@@ -625,33 +671,47 @@ export const OutlineEditor = memo(function OutlineEditor({
                   <div className="studio-field">
                     <label>
                       品牌署名
-                      {outline.logoAsset && (
-                        <span className="studio-ol-label-note"> · 已设 Logo</span>
+                      {(outline.logoAsset || outline.logoAssetDark) && (
+                        <span className="studio-ol-label-note">
+                          {' '}· {outline.logoAsset && outline.logoAssetDark ? '已设浅/深双态 Logo' : '已设 Logo'}
+                        </span>
                       )}
                     </label>
-                    <div className="studio-inline-row">
+                    <div className="studio-logo-field-stack">
                       <Input
                         size="small"
                         value={outline.brandName}
                         placeholder="页眉角标署名"
                         onChange={(e) => onChange({ ...outline, brandName: e.target.value })}
                       />
-                      <Button
-                        size="small"
-                        icon={<RiUpload2Line size={13} />}
-                        onClick={() => {
-                          if (onChooseLogo) {
-                            void onChooseLogo();
-                          } else {
-                            void api.studioChooseLogo().catch((err) => {
-                              const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
-                              message.error(raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
-                            });
-                          }
-                        }}
-                      >
-                        {outline.logoAsset ? '更换 Logo' : '上传 Logo'}
-                      </Button>
+                      <div className="studio-logo-dual-acts">
+                        <Button
+                          size="small"
+                          icon={<RiImage2Line size={13} />}
+                          loading={applyingLibraryLogo}
+                          disabled={disabled || applyingLibraryLogo}
+                          onClick={() => setLogoPickerOpen(true)}
+                        >
+                          从资源库选 Logo
+                        </Button>
+                        <Button
+                          size="small"
+                          icon={<RiUpload2Line size={13} />}
+                          disabled={disabled || applyingLibraryLogo}
+                          onClick={() => {
+                            if (onChooseLogo) {
+                              void onChooseLogo();
+                            } else {
+                              void api.studioChooseLogo().catch((err) => {
+                                const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
+                                message.error(raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+                              });
+                            }
+                          }}
+                        >
+                          上传本地文件
+                        </Button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1078,6 +1138,21 @@ export const OutlineEditor = memo(function OutlineEditor({
           </div>
         </ConfigProvider>
       </div>
+
+      <AssetPickerModal
+        open={logoPickerOpen}
+        mode="single"
+        title="从资源库选择品牌 Logo"
+        subtitle="支持浅底标准版与深底反白版自动配对，单色 SVG 将自动生成深底反白版本"
+        wikis={wikis}
+        activeWikiId={activeWikiId}
+        defaultKind="logo"
+        onSelect={(picked) => {
+          setLogoPickerOpen(false);
+          if (picked[0]) void handlePickLibraryLogo(picked[0]);
+        }}
+        onClose={() => setLogoPickerOpen(false)}
+      />
     </div>
   );
 });

@@ -8,6 +8,7 @@ import {
   RiFilePpt2Line,
   RiFileTextLine,
   RiHardDrive2Line,
+  RiImage2Line,
   RiImageAiLine,
   RiKeyboardLine,
   RiLayoutGridLine,
@@ -27,9 +28,10 @@ import {
 import { Command, useCommandState } from 'cmdk';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { highlightSegments, searchScore, searchTerms } from '../../electron/quick-search';
-import type { MeetingListItem, WikiSearchHit, WikiSummary } from '../../electron/types';
+import type { AssetSummary, MeetingListItem, WikiSearchHit, WikiSummary } from '../../electron/types';
 import { api } from '../api';
 import { formatShortcutLabel } from '../shared/platform';
+import { ASSET_KIND_META, formatAssetDimensions, resolveSafeAssetUrl } from './assets/assetUrl';
 import { ProjectIcon } from './projects/ProjectIcon';
 import type { Page, SideProposal } from './Sidebar';
 import type { SettingsTab } from './SettingsPage';
@@ -39,6 +41,7 @@ interface Props {
   wikis: WikiSummary[];
   proposals: SideProposal[];
   meetings: MeetingListItem[];
+  assets?: AssetSummary[];
   onClose(): void;
   onNavigate(page: Page): void;
   onSettings(tab?: SettingsTab): void;
@@ -47,10 +50,11 @@ interface Props {
   onProposal(proposal: SideProposal): void;
   onMeeting(id: string): void;
   onKnowledge(hit: WikiSearchHit): void;
+  onAsset?(asset: AssetSummary): void;
 }
 
-type SearchScope = 'all' | 'deck' | 'project' | 'meeting' | 'knowledge' | 'action';
-type ItemKind = 'deck' | 'project' | 'meeting' | 'knowledge' | 'action' | 'settings';
+type SearchScope = 'all' | 'deck' | 'project' | 'asset' | 'meeting' | 'knowledge' | 'action';
+type ItemKind = 'deck' | 'project' | 'asset' | 'meeting' | 'knowledge' | 'action' | 'settings';
 type IconTone = 'default' | 'ppt' | 'pdf' | 'live';
 
 interface Result {
@@ -78,6 +82,7 @@ const SCOPES: ReadonlyArray<{ id: SearchScope; label: string }> = [
   { id: 'all', label: '全部' },
   { id: 'deck', label: '文稿' },
   { id: 'project', label: '项目' },
+  { id: 'asset', label: '素材' },
   { id: 'meeting', label: '会议' },
   { id: 'knowledge', label: '知识库' },
   { id: 'action', label: '命令' },
@@ -140,6 +145,13 @@ const SETTINGS_ITEMS: ReadonlyArray<SettingsEntrySpec> = [
     desc: '配置 PPT 插画生图通道与专用密钥',
     keywords: '生图 图片 插画 绘图 image',
     icon: <RiImageAiLine size={15.5} aria-hidden="true" />,
+  },
+  {
+    tab: 'playbooks',
+    title: '叙事体裁',
+    desc: '管理 PPT 叙事体裁规范与样稿双提开关',
+    keywords: '体裁 playbook 双提 样稿 规范 解决方案 产品介绍 操作手册 商业计划书 汇报 研报 演讲 技术方案',
+    icon: <RiBookOpenLine size={15.5} aria-hidden="true" />,
   },
   {
     tab: 'asr',
@@ -362,6 +374,7 @@ export function GlobalSearch({
   wikis,
   proposals,
   meetings,
+  assets = [],
   onClose,
   onNavigate,
   onSettings,
@@ -370,6 +383,7 @@ export function GlobalSearch({
   onProposal,
   onMeeting,
   onKnowledge,
+  onAsset,
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -456,6 +470,16 @@ export function GlobalSearch({
         keywords: '版式 风格 template style',
         icon: <RiPaletteLine size={15.5} aria-hidden="true" />,
         run: () => onNavigate('templates'),
+      },
+      {
+        id: 'assets',
+        title: '资源库',
+        kind: 'action',
+        group: '快捷操作',
+        actionLabel: '前往资源库',
+        keywords: '素材 图片 图标 logo 品牌 asset library',
+        icon: <RiImage2Line size={15.5} aria-hidden="true" />,
+        run: () => onNavigate('assets'),
       },
       {
         id: 'live',
@@ -585,8 +609,50 @@ export function GlobalSearch({
         run: () => onMeeting(meeting.id),
       });
     }
+    for (const asset of assets) {
+      const project = asset.wikiId ? projects.get(asset.wikiId) : undefined;
+      const safeThumb = resolveSafeAssetUrl(asset.thumbUrl || asset.rawUrl);
+      const kindMeta = ASSET_KIND_META[asset.kind];
+      const dims = formatAssetDimensions(asset.width, asset.height);
+      const scopeLabel = asset.scope === 'project' ? (project?.name ?? '项目专属') : '全局';
+      rows.push({
+        id: 'asset:' + asset.id,
+        title: asset.name,
+        kind: 'asset',
+        group: '资源库素材',
+        actionLabel: '查看素材',
+        badge: kindMeta.shortLabel,
+        icon: safeThumb ? (
+          <img src={safeThumb} alt="" className="gs-ico-thumb" loading="lazy" decoding="async" />
+        ) : (
+          <RiImage2Line size={15.5} aria-hidden="true" />
+        ),
+        detail: [scopeLabel, dims || asset.ext.toUpperCase()].filter(Boolean).join(' · '),
+        snippet: asset.description?.trim() || asset.aiDescription?.trim() || (asset.tags.length ? asset.tags.map((t) => `#${t}`).join(' ') : undefined),
+        keywords: [
+          asset.originalFileName,
+          asset.description,
+          asset.aiDescription,
+          asset.tags.join(' '),
+          kindMeta.label,
+          kindMeta.shortLabel,
+          asset.ext,
+          scopeLabel,
+          asset.isBrandDefault ? '默认 logo brand' : '',
+          '素材 资源库 asset',
+        ]
+          .filter(Boolean)
+          .join(' '),
+        updated: asset.updatedAt,
+        archived: project?.archived,
+        run: () => {
+          if (onAsset) onAsset(asset);
+          else onNavigate('assets');
+        },
+      });
+    }
     return rows.sort((a, b) => (b.updated ?? '').localeCompare(a.updated ?? ''));
-  }, [wikis, projects, meetings, proposals, onProject, onProposal, onMeeting]);
+  }, [wikis, projects, meetings, proposals, assets, onProject, onProposal, onMeeting, onAsset, onNavigate]);
 
   const knowledgeResults = useMemo<Result[]>(() => {
     if (!query || knowledge?.query !== query || !knowledge.hits.length) return [];
@@ -638,6 +704,7 @@ export function GlobalSearch({
       all: 0,
       deck: 0,
       project: 0,
+      asset: 0,
       meeting: 0,
       knowledge: knowledgeResults.length,
       action: 0,
@@ -645,10 +712,11 @@ export function GlobalSearch({
     for (const { row } of scored) {
       if (row.kind === 'deck') counts.deck += 1;
       else if (row.kind === 'project') counts.project += 1;
+      else if (row.kind === 'asset') counts.asset += 1;
       else if (row.kind === 'meeting') counts.meeting += 1;
       else if (row.kind === 'action' || row.kind === 'settings') counts.action += 1;
     }
-    counts.all = counts.deck + counts.project + counts.meeting + counts.knowledge + counts.action;
+    counts.all = counts.deck + counts.project + counts.asset + counts.meeting + counts.knowledge + counts.action;
     return { scored, counts };
   }, [query, terms, entries, actions, settingsEntries, knowledgeResults]);
 
@@ -673,6 +741,9 @@ export function GlobalSearch({
             return (b.updated ?? '').localeCompare(a.updated ?? '');
           });
         if (projs.length) map.set('项目空间', projs);
+      } else if (scope === 'asset') {
+        const assetRows = entries.filter((row) => row.kind === 'asset');
+        if (assetRows.length) map.set('资源库素材', assetRows);
       } else if (scope === 'meeting') {
         const mtgs = entries.filter((row) => row.kind === 'meeting');
         if (mtgs.length) map.set('会议记录', mtgs);
@@ -761,7 +832,9 @@ export function GlobalSearch({
             placeholder={
               scope === 'knowledge'
                 ? '搜索项目知识页、问答库与原始资料…'
-                : '搜索项目、演示文稿、会议、知识库或命令…'
+                : scope === 'asset'
+                  ? '搜索素材名称、标签、备注或所属项目…'
+                  : '搜索项目、演示文稿、素材、会议、知识库或命令…'
             }
             maxLength={160}
           />
@@ -811,7 +884,8 @@ export function GlobalSearch({
 
         <Command.List label="搜索结果">
           {pages.map(({ heading, page, limit, total }) => {
-            const showRowBadge = heading === '最近更新' || heading === '演示文稿' || heading === '知识库';
+            const showRowBadge =
+              heading === '最近更新' || heading === '演示文稿' || heading === '知识库' || heading === '资源库素材';
             return (
               <Command.Group
                 key={heading}

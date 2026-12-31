@@ -329,7 +329,9 @@ async function checkControls() {
   await press('Tab');
   await press('Tab');
   await press('Tab');
-  check($('.gs-scope.is-active').textContent === '会议47', 'meeting total');
+  check($('.gs-scope.is-active')?.textContent.includes('素材'), 'asset scope');
+  await press('Tab');
+  check($('.gs-scope.is-active')?.textContent === '会议47', 'meeting total');
   await press('End');
   check(selected()?.classList.contains('gs-more'), 'more results keyboard access');
   await press('Enter');

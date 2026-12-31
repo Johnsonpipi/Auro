@@ -153,6 +153,7 @@ export class WikiService extends EventEmitter {
   private openSeq = 0;
   private pendingOpenId: string | null = null;
   private deletedIds = new Set<string>();
+  private wikiDeletedListeners = new Set<(wikiId: string, wikiName: string) => Promise<unknown> | unknown>();
 
   constructor(
     private readonly llmCaller?: WikiLlmCaller,
@@ -161,6 +162,13 @@ export class WikiService extends EventEmitter {
     private readonly cliTurnRunner?: WikiCliTurnRunner,
   ) {
     super();
+  }
+
+  onWikiDeleted(listener: (wikiId: string, wikiName: string) => Promise<unknown> | unknown): () => void {
+    this.wikiDeletedListeners.add(listener);
+    return () => {
+      this.wikiDeletedListeners.delete(listener);
+    };
   }
 
   async init(): Promise<void> {
@@ -338,6 +346,14 @@ export class WikiService extends EventEmitter {
         this.bundles.delete(id);
         if (this.activeWiki?.id === id) this.activeWiki = null;
         this.wikis = (await listWikis()).filter((w) => !this.deletedIds.has(w.id));
+        for (const listener of [...this.wikiDeletedListeners]) {
+          try {
+            await listener(id, existing.name);
+          } catch (cbErr) {
+            console.warn('[wiki] onWikiDeleted callback failed:', cbErr);
+          }
+        }
+        this.emit('wiki-deleted', { wikiId: id, wikiName: existing.name });
         this.notify('success', `已删除项目「${existing.name}」`);
         this.changed();
         return true;

@@ -68,10 +68,148 @@ const LOAD_URL_TIMEOUT_MS = 6_000;
 const GOOGLE_FONTS_OFFLINE_TTL_MS = 10 * 60_000;
 const INSPECTOR_PARTITION = 'studio-inspector';
 const INSPECTOR_MEDIA_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.ogv']);
+const ALLOWED_INSPECTOR_STUDIO_HOSTS = new Set(['project', 'styles', 'runtime']);
+export const TRANSCODE_MAX_WIDTH = 3840;
+export const TRANSCODE_MAX_HEIGHT = 2160;
+export const TRANSCODE_SVG_SCALE = 3;
 
 let googleFontsOfflineUntilMs = 0;
 let inspectorSessionInitialized = false;
 const inspectorStudioByWebContentsId = new Map<number, string>();
+
+export function isSvgTranscodeRequest(req: {
+  url?: string;
+  filePath?: string;
+  ext?: string;
+}): boolean {
+  const ext = (req.ext || '').trim().toLowerCase().replace(/^\./, '');
+  if (ext === 'svg' || ext === 'svg+xml') return true;
+  if (req.url) {
+    if (/^data:image\/svg(?:\+xml)?[;,]/i.test(req.url)) return true;
+    const cleanUrl = req.url.split(/[?#]/)[0];
+    if (/\.svg$/i.test(cleanUrl)) return true;
+  }
+  if (req.filePath && /\.svg$/i.test(req.filePath)) return true;
+  return false;
+}
+
+export function computeTranscodeTargetSize(params: {
+  naturalWidth?: number;
+  naturalHeight?: number;
+  widthPx?: number;
+  heightPx?: number;
+  isSvg: boolean;
+}): { width: number; height: number } {
+  const maxW = TRANSCODE_MAX_WIDTH;
+  const maxH = TRANSCODE_MAX_HEIGHT;
+  const rawNatW =
+    typeof params.naturalWidth === 'number' && Number.isFinite(params.naturalWidth) && params.naturalWidth > 0
+      ? params.naturalWidth
+      : 0;
+  const rawNatH =
+    typeof params.naturalHeight === 'number' && Number.isFinite(params.naturalHeight) && params.naturalHeight > 0
+      ? params.naturalHeight
+      : 0;
+  const reqW =
+    typeof params.widthPx === 'number' && Number.isFinite(params.widthPx) && params.widthPx > 0
+      ? params.widthPx
+      : 0;
+  const reqH =
+    typeof params.heightPx === 'number' && Number.isFinite(params.heightPx) && params.heightPx > 0
+      ? params.heightPx
+      : 0;
+
+  if (params.isSvg) {
+    const baseW = rawNatW || reqW || 128;
+    const baseH = rawNatH || reqH || baseW;
+    const targetW = reqW > 0 ? Math.max(baseW, Math.round(reqW * TRANSCODE_SVG_SCALE)) : 0;
+    const targetH = reqH > 0 ? Math.max(baseH, Math.round(reqH * TRANSCODE_SVG_SCALE)) : 0;
+    const desiredScale =
+      targetW > 0 || targetH > 0
+        ? Math.max(1, targetW > 0 ? targetW / baseW : 1, targetH > 0 ? targetH / baseH : 1)
+        : Math.max(1, Math.round(128 * TRANSCODE_SVG_SCALE) / baseW);
+    const maxScale = Math.min(maxW / baseW, maxH / baseH);
+    const scale = Math.min(desiredScale, maxScale);
+    return {
+      width: Math.max(1, Math.min(maxW, Math.round(baseW * scale))),
+      height: Math.max(1, Math.min(maxH, Math.round(baseH * scale))),
+    };
+  }
+
+  const wHint = Math.max(1, Math.min(maxW, Math.round((reqW || 960) * 2)));
+  const hHint = Math.max(1, Math.min(maxH, Math.round((reqH || 540) * 2)));
+  const natW = rawNatW || wHint;
+  const natH = rawNatH || hHint;
+  const scale = Math.min(1, maxW / Math.max(1, natW), maxH / Math.max(1, natH));
+  return {
+    width: Math.max(1, Math.round(natW * scale)),
+    height: Math.max(1, Math.round(natH * scale)),
+  };
+}
+
+export function buildTranscodeImageScript(req: {
+  url: string;
+  filePath?: string;
+  ext?: string;
+  widthPx?: number;
+  heightPx?: number;
+}): string {
+  const isSvg = isSvgTranscodeRequest(req);
+  const reqW =
+    typeof req.widthPx === 'number' && Number.isFinite(req.widthPx) && req.widthPx > 0 ? req.widthPx : 0;
+  const reqH =
+    typeof req.heightPx === 'number' && Number.isFinite(req.heightPx) && req.heightPx > 0 ? req.heightPx : 0;
+  return `(async () => {
+            try {
+              const img = new Image();
+              img.decoding = 'async';
+              const loaded = new Promise((resolve, reject) => {
+                img.onload = () => resolve(true);
+                img.onerror = () => reject(new Error('load failed'));
+              });
+              img.src = ${JSON.stringify(req.url)};
+              await Promise.race([loaded, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000))]);
+              const maxW = ${TRANSCODE_MAX_WIDTH};
+              const maxH = ${TRANSCODE_MAX_HEIGHT};
+              const reqW = ${reqW};
+              const reqH = ${reqH};
+              const rawNatW = img.naturalWidth > 0 ? img.naturalWidth : 0;
+              const rawNatH = img.naturalHeight > 0 ? img.naturalHeight : 0;
+              let cw, ch;
+              if (${isSvg ? 'true' : 'false'}) {
+                const baseW = rawNatW || reqW || 128;
+                const baseH = rawNatH || reqH || baseW;
+                const targetW = reqW > 0 ? Math.max(baseW, Math.round(reqW * ${TRANSCODE_SVG_SCALE})) : 0;
+                const targetH = reqH > 0 ? Math.max(baseH, Math.round(reqH * ${TRANSCODE_SVG_SCALE})) : 0;
+                const desiredScale = (targetW > 0 || targetH > 0)
+                  ? Math.max(1, targetW > 0 ? targetW / baseW : 1, targetH > 0 ? targetH / baseH : 1)
+                  : Math.max(1, Math.round(128 * ${TRANSCODE_SVG_SCALE}) / baseW);
+                const maxScale = Math.min(maxW / baseW, maxH / baseH);
+                const scale = Math.min(desiredScale, maxScale);
+                cw = Math.max(1, Math.min(maxW, Math.round(baseW * scale)));
+                ch = Math.max(1, Math.min(maxH, Math.round(baseH * scale)));
+              } else {
+                const wHint = Math.max(1, Math.min(maxW, Math.round((reqW || 960) * 2)));
+                const hHint = Math.max(1, Math.min(maxH, Math.round((reqH || 540) * 2)));
+                const natW = rawNatW || wHint;
+                const natH = rawNatH || hHint;
+                const scale = Math.min(1, maxW / Math.max(1, natW), maxH / Math.max(1, natH));
+                cw = Math.max(1, Math.round(natW * scale));
+                ch = Math.max(1, Math.round(natH * scale));
+              }
+              const canvas = document.createElement('canvas');
+              canvas.width = cw;
+              canvas.height = ch;
+              const ctx = canvas.getContext('2d');
+              if (!ctx) return '';
+              ctx.clearRect(0, 0, cw, ch);
+              ctx.drawImage(img, 0, 0, cw, ch);
+              return canvas.toDataURL('image/png');
+            } catch {
+              return '';
+            }
+          })()`;
+}
 
 export function isAllowedInspectorRequestUrl(
   rawUrl: string,
@@ -81,16 +219,21 @@ export function isAllowedInspectorRequestUrl(
   try {
     const u = new URL(rawUrl);
     if (u.protocol === `${STUDIO_SCHEME}:`) {
-      if (allowedStudioId && u.hostname.toLowerCase() === 'project') {
+      const host = u.hostname.toLowerCase();
+      if (!ALLOWED_INSPECTOR_STUDIO_HOSTS.has(host)) {
+        return false;
+      }
+      if (host === 'project') {
         const segs = u.pathname.split('/').filter(Boolean).map((seg) => {
           try {
-            return decodeURIComponent(seg);
+            return decodeURIComponent(seg.replace(/%(?![\da-f]{2})/gi, '%25'));
           } catch {
             return seg;
           }
         });
-        if (segs[0] !== allowedStudioId) return false;
-        if (segs[1] === 'synced') return false;
+        if (!segs[0]) return false;
+        if (allowedStudioId && segs[0] !== allowedStudioId) return false;
+        if (segs[1]?.toLowerCase() === 'synced') return false;
       }
       return true;
     }
@@ -133,6 +276,9 @@ function ensureInspectorSession(): void {
   sess.protocol.handle(STUDIO_SCHEME, async (request) => {
     try {
       const targetUrl = new URL(request.url);
+      if (!ALLOWED_INSPECTOR_STUDIO_HOSTS.has(targetUrl.hostname.toLowerCase())) {
+        return new Response('Forbidden', { status: 403 });
+      }
       const rawReferrer =
         (typeof request.referrer === 'string' && request.referrer.trim()) ||
         (request.headers.get('referer') || request.headers.get('referrer') || '').trim();
@@ -746,44 +892,17 @@ export async function exportStudioDeckPptx(
 
     // Transcode unsupported OOXML image formats (.webp, .svg, .avif, or non-PNG/JPG data URIs)
     // to PNG inside the active Chromium window so PPTX packages never embed application/octet-stream.
+    // SVGs are vector-upscaled at 3x rendered dimensions (capped at 3840x2160) with full alpha preserved.
     const transcodeImageToPngAsync = async (req: {
       url: string;
+      filePath?: string;
+      ext?: string;
       widthPx?: number;
       heightPx?: number;
     }): Promise<Buffer | null> => {
       if (effectiveSignal.aborted || win.isDestroyed()) return null;
-      const wHint = Math.max(1, Math.min(3840, Math.round((req.widthPx || 960) * 2)));
-      const hHint = Math.max(1, Math.min(2160, Math.round((req.heightPx || 540) * 2)));
       const dataUrl = (await win.webContents
-        .executeJavaScript(
-          `(async () => {
-            try {
-              const img = new Image();
-              img.decoding = 'async';
-              const loaded = new Promise((resolve, reject) => {
-                img.onload = () => resolve(true);
-                img.onerror = () => reject(new Error('load failed'));
-              });
-              img.src = ${JSON.stringify(req.url)};
-              await Promise.race([loaded, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000))]);
-              const natW = img.naturalWidth || ${wHint};
-              const natH = img.naturalHeight || ${hHint};
-              const scale = Math.min(1, 3840 / Math.max(1, natW), 2160 / Math.max(1, natH));
-              const cw = Math.max(1, Math.round(natW * scale));
-              const ch = Math.max(1, Math.round(natH * scale));
-              const canvas = document.createElement('canvas');
-              canvas.width = cw;
-              canvas.height = ch;
-              const ctx = canvas.getContext('2d');
-              if (!ctx) return '';
-              ctx.drawImage(img, 0, 0, cw, ch);
-              return canvas.toDataURL('image/png');
-            } catch {
-              return '';
-            }
-          })()`,
-          true,
-        )
+        .executeJavaScript(buildTranscodeImageScript(req), true)
         .catch(() => '')) as string;
       const match = typeof dataUrl === 'string' ? dataUrl.match(/^data:image\/png;base64,(.+)$/) : null;
       return match ? Buffer.from(match[1], 'base64') : null;

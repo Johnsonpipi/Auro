@@ -8,7 +8,7 @@ import {
 } from '../../../electron/file-formats';
 import { api } from '../../api';
 
-type DropTarget = 'studio' | 'chat' | 'documents' | 'deck' | 'template' | 'audio';
+type DropTarget = 'studio' | 'chat' | 'documents' | 'deck' | 'template' | 'audio' | 'asset';
 
 export interface DroppedFiles {
   paths: string[];
@@ -28,6 +28,10 @@ interface DropOptions {
 const filePaths = new WeakMap<File, string | null>();
 const chatTypes = new Set([...BRIEF_EXTENSIONS, ...WIKI_CHAT_IMAGE_EXTENSIONS]);
 const chatImages = new Set<string>(WIKI_CHAT_IMAGE_EXTENSIONS);
+const assetExtensions = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'svg', 'zip']);
+const MAX_ASSET_DROP_RASTER_BYTES = 20 * 1024 * 1024;
+const MAX_ASSET_DROP_SVG_BYTES = 2 * 1024 * 1024;
+const MAX_ASSET_DROP_ZIP_BYTES = 200 * 1024 * 1024;
 
 function hasFiles(data: DataTransfer | null) {
   return data && (data.types.includes('Files') || Array.from(data.items).some(item => item.kind === 'file'));
@@ -65,6 +69,18 @@ function rejection(file: File, target: DropTarget): string | undefined {
     if (!file.size) return '图片为空';
     return;
   }
+  if (target === 'asset') {
+    const isSvg = ext === 'svg' || file.type === 'image/svg+xml';
+    const isZip = ext === 'zip';
+    if (!assetExtensions.has(ext) && !(memoryImage && file.type.startsWith('image/'))) {
+      return '请拖入 PNG、JPG、WebP、GIF、AVIF、SVG 素材或 ZIP 素材包';
+    }
+    if (!file.size) return '素材文件为空';
+    if (isSvg && file.size > MAX_ASSET_DROP_SVG_BYTES) return 'SVG 文件需在 2 MB 以内';
+    if (isZip && file.size > MAX_ASSET_DROP_ZIP_BYTES) return '素材包 ZIP 文件需在 200 MB 以内';
+    if (!isSvg && !isZip && file.size > MAX_ASSET_DROP_RASTER_BYTES) return '图片文件需在 20 MB 以内';
+    if (memoryImage) return;
+  }
   switch (target) {
     case 'studio':
       if (!HUB_ALL_EXTENSIONS.includes(ext)) return '请添加支持的文档、图片或视频';
@@ -84,6 +100,9 @@ function rejection(file: File, target: DropTarget): string | undefined {
     case 'audio':
       if (!SUPPORTED_IMPORT_AUDIO_EXTS.has('.' + ext)) return '请拖入支持的会议录音';
       if (file.size > MAX_IMPORT_AUDIO_BYTES) return '录音超过 500 MB，请压缩或分段导入';
+      break;
+    case 'asset':
+      if (!assetExtensions.has(ext)) return '请拖入 PNG、JPG、WebP、GIF、AVIF、SVG 素材或 ZIP 素材包';
       break;
   }
   if (!path) return '无法读取本地路径，请先保存文件或使用文件选择器';

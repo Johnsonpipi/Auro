@@ -20,9 +20,11 @@ import {
   validateShortcutAccelerator,
 } from './shortcuts';
 import {
+  AgyEffortLevel,
   CardMode,
   CoachSettings,
   CoachSettingsView,
+  CodexEffortLevel,
   ConsoleSettings,
   ConsoleTheme,
   CustomSpeakingStyle,
@@ -55,10 +57,13 @@ import {
   StudioAgentEngine,
   StudioAgentSettings,
   StudioAgentSettingsView,
+  StudioChatChannel,
+  StudioScriptModelSelection,
   TtsProvider,
   TtsSettings,
   TtsSettingsView,
   WikiChatEffortLevel,
+  WikiChatModelSelection,
   WikiCompilerModelSelection,
 } from './types';
 
@@ -119,6 +124,8 @@ interface StoredSettings {
   hud?: Partial<HudAppearance>;
   pace?: Partial<PaceSettings>;
   shortcuts?: ShortcutPatch;
+  assetAutoTag?: boolean;
+  extractPlaybookWithTemplate?: boolean;
 }
 
 export const IMAGE_GEN_DEFAULTS: ImageGenSettings = {
@@ -154,6 +161,7 @@ export const STUDIO_AGENT_DEFAULTS: StudioAgentSettings = {
   agyModel: '',
   agyEffort: '',
   favoriteModels: {},
+  scriptModel: null,
 };
 
 export const LLM_DEFAULTS: LlmSettings = {
@@ -1179,9 +1187,19 @@ function sanitizeProfileFavorites(raw: unknown): Record<string, string[]> {
   return out;
 }
 
-const VALID_WIKI_EFFORTS = new Set<string>(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const VALID_MODEL_SELECTION_EFFORTS = new Set<string>([
+  '',
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+]);
 
-export function normalizeWikiCompilerModel(raw: unknown): WikiCompilerModelSelection | null {
+export function normalizeModelSelection(raw: unknown): WikiChatModelSelection | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const engine = typeof obj.engine === 'string' ? obj.engine.trim() : '';
@@ -1194,13 +1212,41 @@ export function normalizeWikiCompilerModel(raw: unknown): WikiCompilerModelSelec
     typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim().slice(0, 160) : undefined;
   const rawEffort = typeof obj.thinkingEffort === 'string' ? obj.thinkingEffort.trim().toLowerCase() : '';
   const thinkingEffort =
-    rawEffort && VALID_WIKI_EFFORTS.has(rawEffort) ? (rawEffort as WikiChatEffortLevel) : undefined;
+    rawEffort && VALID_MODEL_SELECTION_EFFORTS.has(rawEffort)
+      ? (rawEffort as WikiChatEffortLevel)
+      : undefined;
   return {
     engine: engine as StudioAgentEngine,
     ...(profileId ? { profileId } : {}),
     ...(model ? { model } : {}),
     ...(thinkingEffort ? { thinkingEffort } : {}),
   };
+}
+
+export function normalizeWikiCompilerModel(raw: unknown): WikiCompilerModelSelection | null {
+  return normalizeModelSelection(raw);
+}
+
+export function normalizeStudioScriptModel(raw: unknown): StudioScriptModelSelection | null {
+  return normalizeModelSelection(raw);
+}
+
+function clampAgyEffortForChannel(raw: unknown): AgyEffortLevel {
+  const e = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (e === 'ultra') return 'max';
+  return AGY_EFFORTS.has(e) ? (e as AgyEffortLevel) : '';
+}
+
+function clampCodexEffortForChannel(raw: unknown): CodexEffortLevel {
+  const e = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return CODEX_EFFORTS.has(e) ? (e as CodexEffortLevel) : '';
+}
+
+function clampBuiltinEffortForChannel(raw: unknown): LlmThinkingEffort {
+  const e = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (e === 'low' || e === 'medium' || e === 'high') return e;
+  if (e === 'xhigh' || e === 'max' || e === 'ultra') return 'high';
+  return '';
 }
 
 export function wikiCompilerModelSettings(): WikiCompilerModelSelection | null {
@@ -1233,16 +1279,108 @@ export function studioAgentSettings(): StudioAgentSettings {
       claude: sanitizeModelList(fav.claude),
       antigravity: sanitizeModelList(fav.antigravity),
     },
+    scriptModel: normalizeStudioScriptModel(sa.scriptModel),
+  };
+}
+
+export interface ResolvedStudioAgentChannel {
+  engine: StudioAgentEngine;
+  agyModel: string;
+  agyEffort: AgyEffortLevel;
+  codexModel: string;
+  codexEffort: CodexEffortLevel;
+  claudeModel: string;
+  builtinProfileId: string;
+  builtinModel: string;
+  builtinThinkingEffort: LlmThinkingEffort;
+  isScriptOverride: boolean;
+}
+
+/**
+ * Resolves the effective execution engine, model, thinking effort, and builtin API profile
+ * for a given Studio channel (`deck` vs `script`). When `scriptModel` is unset (`null`),
+ * the `script` channel transparently follows the PPT deck configuration.
+ */
+export function resolveStudioAgentForChannel(
+  channel?: StudioChatChannel,
+  scriptOnlyMode?: boolean,
+): ResolvedStudioAgentChannel {
+  const sa = studioAgentSettings();
+  const { profiles, active } = getEffectiveProfiles();
+  const defaultBuiltinModel = activeCardModel();
+  const defaultBuiltinEffort = normalizeLlmThinkingEffort(active.thinkingEffort);
+
+  const isScriptChannel = Boolean(scriptOnlyMode) || channel === 'script';
+  const sm = isScriptChannel ? (sa.scriptModel ?? null) : null;
+
+  if (!sm) {
+    return {
+      engine: sa.engine,
+      agyModel: sa.agyModel ?? '',
+      agyEffort: sa.agyEffort ?? '',
+      codexModel: sa.codexModel ?? '',
+      codexEffort: sa.codexEffort ?? '',
+      claudeModel: sa.claudeModel ?? '',
+      builtinProfileId: active.id,
+      builtinModel: defaultBuiltinModel,
+      builtinThinkingEffort: defaultBuiltinEffort,
+      isScriptOverride: false,
+    };
+  }
+
+  let builtinProfileId = active.id;
+  let builtinModel = defaultBuiltinModel;
+  let builtinThinkingEffort = defaultBuiltinEffort;
+  if (sm.engine === 'builtin') {
+    if (sm.profileId) {
+      const matched = profiles.find((p) => p.id === sm.profileId);
+      if (matched) {
+        builtinProfileId = matched.id;
+        const profileDefaultModel =
+          matched.model?.trim() || (matched.provider === 'gemini' ? DEFAULT_MODEL : LLM_DEFAULTS.model);
+        builtinModel = (sm.model || profileDefaultModel).trim();
+        builtinThinkingEffort = clampBuiltinEffortForChannel(sm.thinkingEffort);
+      } else {
+        // Dangling profileId (e.g. removed externally on disk): fall back cleanly to active profile
+        // without forwarding a stale cross-provider model name.
+        builtinProfileId = active.id;
+        builtinModel = defaultBuiltinModel;
+        builtinThinkingEffort = defaultBuiltinEffort;
+      }
+    } else {
+      builtinProfileId = active.id;
+      builtinModel = (sm.model || defaultBuiltinModel).trim();
+      builtinThinkingEffort = clampBuiltinEffortForChannel(sm.thinkingEffort);
+    }
+  }
+
+  return {
+    engine: sm.engine,
+    agyModel: sm.engine === 'antigravity-cli' ? (sm.model ?? '') : (sa.agyModel ?? ''),
+    agyEffort:
+      sm.engine === 'antigravity-cli'
+        ? clampAgyEffortForChannel(sm.thinkingEffort)
+        : (sa.agyEffort ?? ''),
+    codexModel: sm.engine === 'codex-cli' ? (sm.model ?? '') : (sa.codexModel ?? ''),
+    codexEffort:
+      sm.engine === 'codex-cli'
+        ? clampCodexEffortForChannel(sm.thinkingEffort)
+        : (sa.codexEffort ?? ''),
+    claudeModel: sm.engine === 'claude-cli' ? (sm.model ?? '') : (sa.claudeModel ?? ''),
+    builtinProfileId,
+    builtinModel,
+    builtinThinkingEffort,
+    isScriptOverride: true,
   };
 }
 
 /**
- * Effective batch concurrency for Studio multi-slide/layout generation.
+ * Effective batch concurrency for Studio multi-slide/layout/script generation.
  * Antigravity CLI is strictly capped to 1 (serial) so we never burst concurrent `agy` subprocesses
  * against a personal Antigravity subscription.
  */
-export function studioBatchConcurrency(max = 4): number {
-  if (studioAgentSettings().engine === 'antigravity-cli') return 1;
+export function studioBatchConcurrency(max = 4, channel?: StudioChatChannel): number {
+  if (resolveStudioAgentForChannel(channel).engine === 'antigravity-cli') return 1;
   return Math.max(1, Math.min(max, currentSettings().concurrency));
 }
 
@@ -1625,9 +1763,19 @@ export function settingsView(): SettingsView {
     pace: paceSettings(),
     shortcuts: shortcutBindings(),
     shortcutStatus: shortcutStatus(),
+    assetAutoTag: assetAutoTagEnabled(),
+    extractPlaybookWithTemplate: extractPlaybookWithTemplateEnabled(),
     keychainEncrypted: keychainAvailable !== false && !hasSessionOnlyKeys() && !hasFailedKeyDecrypts(),
     hasSessionOnlyKeys: hasSessionOnlyKeys(),
   };
+}
+
+export function assetAutoTagEnabled(s: StoredSettings = stored): boolean {
+  return s.assetAutoTag !== false;
+}
+
+export function extractPlaybookWithTemplateEnabled(s: StoredSettings = stored): boolean {
+  return s.extractPlaybookWithTemplate === true;
 }
 
 export function coachSettings(): CoachSettings {
@@ -1886,6 +2034,11 @@ async function applySettingsUpdate(patch: SettingsPatch) {
         if (draft.wikiCompilerModel?.profileId === patch.deleteLlmProfileId) {
           delete draft.wikiCompilerModel;
         }
+        if (draft.studioAgent?.scriptModel?.profileId === patch.deleteLlmProfileId) {
+          const nextStudioAgent = { ...draft.studioAgent };
+          delete nextStudioAgent.scriptModel;
+          draft.studioAgent = nextStudioAgent;
+        }
         if (draft.studioAgent?.favoriteModels?.profiles && patch.deleteLlmProfileId in draft.studioAgent.favoriteModels.profiles) {
           const restProfiles = { ...draft.studioAgent.favoriteModels.profiles };
           delete restProfiles[patch.deleteLlmProfileId];
@@ -2078,7 +2231,7 @@ async function applySettingsUpdate(patch: SettingsPatch) {
     draft.tts = { ...draft.tts, ...tts };
   }
   if (patch.studioAgent) {
-    const { favoriteModels: favPatch, ...restAgent } = patch.studioAgent;
+    const { favoriteModels: favPatch, scriptModel: scriptModelPatch, ...restAgent } = patch.studioAgent;
     const prevFav = draft.studioAgent?.favoriteModels ?? {};
     const nextProfiles =
       favPatch?.profiles !== undefined
@@ -2098,11 +2251,20 @@ async function applySettingsUpdate(patch: SettingsPatch) {
           ...(favPatch.antigravity !== undefined ? { antigravity: sanitizeModelList(favPatch.antigravity) } : {}),
         }
       : draft.studioAgent?.favoriteModels;
-    draft.studioAgent = {
+    const nextStudioAgent: Partial<StudioAgentSettings> = {
       ...draft.studioAgent,
       ...restAgent,
       ...(nextFav ? { favoriteModels: nextFav } : {}),
     };
+    if (scriptModelPatch !== undefined) {
+      const normalizedScriptModel = normalizeStudioScriptModel(scriptModelPatch);
+      if (normalizedScriptModel) {
+        nextStudioAgent.scriptModel = normalizedScriptModel;
+      } else {
+        delete nextStudioAgent.scriptModel;
+      }
+    }
+    draft.studioAgent = nextStudioAgent;
   }
   if (patch.coach) {
     const { openaiApiKey: key, qwenApiKey: qwen, ...coach } = patch.coach;
@@ -2240,6 +2402,12 @@ async function applySettingsUpdate(patch: SettingsPatch) {
     draft.hud = mergedHud;
   }
   if (patch.pace) draft.pace = { ...draft.pace, ...patch.pace };
+  if (typeof patch.assetAutoTag === 'boolean') {
+    draft.assetAutoTag = patch.assetAutoTag;
+  }
+  if (typeof patch.extractPlaybookWithTemplate === 'boolean') {
+    draft.extractPlaybookWithTemplate = patch.extractPlaybookWithTemplate;
+  }
   if (patch.shortcuts) {
     // Validate and block in-app conflicts against the next binding map before persisting.
     const current = resolveShortcutBindings(draft.shortcuts);

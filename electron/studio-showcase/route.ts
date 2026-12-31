@@ -3,10 +3,12 @@
  * `step-rail`, `bento-showcase`), binding real uploaded media dimensions and `visionSummary`.
  */
 
+import { isAssetVisibleForWiki, isSafeAssetId } from '../asset-store';
 import { isAutoLayout } from '../ppt-styles';
 import { getDeckPlaybook, resolveSlideChromeMode } from '../studio-playbooks';
 import type {
   DeckBrief,
+  LibraryAssetRecord,
   SlideChromeMode,
   StudioMediaVisionSummary,
   StudioMediaCandidateRegion,
@@ -15,6 +17,7 @@ import type {
   StudioProject,
 } from '../types';
 import { compileShowcasePage } from './compile';
+import { materializeShowcaseSpecAssets } from './edit';
 import { matchStepMarkers } from './annotations';
 import { usableTarget } from './focus';
 import { inspectAssetAspectRatio, isValidNormalizedBox } from './geometry';
@@ -38,6 +41,7 @@ export interface ShowcaseBoundMedia {
   asset: string;
   name: string;
   mediaType: 'image' | 'video';
+  assetId?: string;
   poster?: string;
   width?: number;
   height?: number;
@@ -71,21 +75,35 @@ export type ShowcaseRoute =
 
 const STRUCTURAL_LAYOUTS = new Set(['cover', 'toc', 'chapter', 'closing']);
 
-function collectProjectMedia(project: StudioProject): ShowcaseBoundMedia[] {
+export function collectProjectMedia(
+  project: StudioProject,
+  slideSpec?: StudioOutlineSlide,
+  libraryRecords?: LibraryAssetRecord[],
+): ShowcaseBoundMedia[] {
   const list: ShowcaseBoundMedia[] = [];
+  const bySourceAssetId = new Map<string, ShowcaseBoundMedia>();
+  const seenAssets = new Set<string>();
+  const isUserManual = project.outline?.playbookId === 'user-manual';
+
   for (const img of project.uploadedImages ?? []) {
-    if (img.isLogo && project.outline?.playbookId === 'user-manual') continue;
-    list.push({
+    if (img.isLogo && isUserManual) continue;
+    const item: ShowcaseBoundMedia = {
       asset: img.assetRelPath,
       name: img.name,
       mediaType: 'image',
+      ...(img.sourceAssetId ? { assetId: img.sourceAssetId } : {}),
       width: img.width ?? img.visionSummary?.width,
       height: img.height ?? img.visionSummary?.height,
       visionSummary: img.visionSummary,
-    });
+    };
+    list.push(item);
+    seenAssets.add(item.asset);
+    if (img.sourceAssetId) {
+      bySourceAssetId.set(img.sourceAssetId, item);
+    }
   }
   for (const vid of project.uploadedVideos ?? []) {
-    list.push({
+    const item: ShowcaseBoundMedia = {
       asset: vid.assetRelPath,
       name: vid.name,
       mediaType: 'video',
@@ -93,8 +111,67 @@ function collectProjectMedia(project: StudioProject): ShowcaseBoundMedia[] {
       width: vid.width,
       height: vid.height,
       visionSummary: vid.visionSummary,
-    });
+    };
+    list.push(item);
+    seenAssets.add(item.asset);
   }
+
+  // Merge outline slideSpec.assetRefs (reuse materialized uploadedImages when present; otherwise carry asset://<id>)
+  const visibleLibById = new Map<string, LibraryAssetRecord>();
+  for (const rec of libraryRecords ?? []) {
+    if (isAssetVisibleForWiki(rec, project.wikiId)) {
+      visibleLibById.set(rec.id, rec);
+    }
+  }
+
+  for (const ref of slideSpec?.assetRefs ?? []) {
+    if (!ref || !isSafeAssetId(ref.assetId)) continue;
+    if (ref.role === 'icon') continue;
+    if (ref.role === 'logo' && isUserManual) continue;
+
+    const libRec = visibleLibById.get(ref.assetId);
+    const existing = bySourceAssetId.get(ref.assetId);
+    if (existing) {
+      // Enrich already-materialized uploadedImage with any fresher library dimensions / visionSummary
+      if (libRec) {
+        if (!existing.width && (libRec.width ?? libRec.visionSummary?.width)) {
+          existing.width = libRec.width ?? libRec.visionSummary?.width;
+        }
+        if (!existing.height && (libRec.height ?? libRec.visionSummary?.height)) {
+          existing.height = libRec.height ?? libRec.visionSummary?.height;
+        }
+        if (!existing.visionSummary && libRec.visionSummary) {
+          existing.visionSummary = libRec.visionSummary;
+        }
+      }
+      continue;
+    }
+
+    if (libraryRecords && !libRec) {
+      // Library catalog was provided and this ref is missing or out-of-scope: skip cleanly
+      continue;
+    }
+    if (libRec && (libRec.kind === 'icon' || (libRec.kind === 'logo' && isUserManual))) {
+      continue;
+    }
+
+    const logicalUri = `asset://${ref.assetId}`;
+    if (seenAssets.has(logicalUri)) continue;
+    seenAssets.add(logicalUri);
+
+    const item: ShowcaseBoundMedia = {
+      asset: logicalUri,
+      assetId: ref.assetId,
+      name: libRec?.name || ref.note?.trim() || ref.assetId,
+      mediaType: 'image',
+      width: libRec?.width ?? libRec?.visionSummary?.width,
+      height: libRec?.height ?? libRec?.visionSummary?.height,
+      visionSummary: libRec?.visionSummary,
+    };
+    list.push(item);
+    bySourceAssetId.set(ref.assetId, item);
+  }
+
   return list;
 }
 
@@ -112,6 +189,26 @@ function matchBestMediaForSlide(
   slideIndex: number,
 ): ShowcaseBoundMedia | undefined {
   if (allMedia.length === 0) return undefined;
+
+  // 0. Explicit Stage 1 outline assetRefs take top priority (screenshot/hero > diagram/background, required first)
+  if (slideSpec.assetRefs && slideSpec.assetRefs.length > 0) {
+    const roleRank = (role: string) =>
+      role === 'screenshot' ? 3 : role === 'hero' ? 2 : role === 'diagram' || role === 'background' ? 1 : 0;
+    const prioritized = [...slideSpec.assetRefs]
+      .filter((r) => roleRank(r.role) > 0)
+      .sort((a, b) => {
+        const reqDiff = (b.required ? 1 : 0) - (a.required ? 1 : 0);
+        if (reqDiff !== 0) return reqDiff;
+        return roleRank(b.role) - roleRank(a.role);
+      });
+    for (const ref of prioritized) {
+      const hit = allMedia.find(
+        (m) => m.assetId === ref.assetId || m.asset === `asset://${ref.assetId}`,
+      );
+      if (hit) return hit;
+    }
+  }
+
   const corpus = [
     slideSpec.title,
     slideSpec.conclusion,
@@ -183,6 +280,7 @@ export function planShowcaseRoute(
   project: StudioProject,
   slideIndex: number,
   slideSpec?: StudioOutlineSlide,
+  opts?: { libraryRecords?: LibraryAssetRecord[] },
 ): ShowcaseRoute | undefined {
   const outline = project.outline;
   const spec = slideSpec ?? outline?.slides[slideIndex];
@@ -198,7 +296,7 @@ export function planShowcaseRoute(
   const playbook = getDeckPlaybook(outline.playbookId);
   const chromeMode = resolveSlideChromeMode(spec, playbook);
   const manual = playbook.id === 'user-manual';
-  const allMedia = collectProjectMedia(project);
+  const allMedia = collectProjectMedia(project, spec, opts?.libraryRecords);
   const intentCorpus = `${spec.title}\n${spec.visualBrief}\n${spec.pointsMarkdown}`;
 
   // 1. UI Walkthrough (`ui-walkthrough` + uploaded screenshot/video)
@@ -455,6 +553,12 @@ export async function generateShowcaseSlideFromRoute(params: {
   brief: DeckBrief;
   extraInstruction?: string;
   wikiStanceBlock?: string;
+  project?: StudioProject;
+  visibleRecords?: LibraryAssetRecord[];
+  materializeAsset?: (assetId: string) => Promise<{
+    assetRelPath: string;
+    asset: LibraryAssetRecord;
+  } | null>;
   askJson: (
     staticPrefix: string,
     dynamicSuffix: string,
@@ -707,6 +811,15 @@ export async function generateShowcaseSlideFromRoute(params: {
         },
       ],
     };
+  }
+
+  if (params.materializeAsset) {
+    const resolved = await materializeShowcaseSpecAssets(spec, {
+      project: params.project,
+      visibleRecords: params.visibleRecords,
+      materializeAsset: params.materializeAsset,
+    });
+    spec = resolved.spec;
   }
 
   return compileShowcasePage({

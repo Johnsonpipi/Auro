@@ -6,6 +6,7 @@ import { readFile, stat } from 'fs/promises';
 import * as path from 'path';
 import { Readable } from 'stream';
 import { deckDir, isSafeDeckId } from './deck-store';
+import { assetsRootDir, isSafeAssetId, resolveAssetProtocolFile } from './asset-store';
 import { parseByteRange } from './meeting-media';
 import { resolveTrustedDevUrl } from './pages';
 import {
@@ -160,6 +161,7 @@ async function readCoverSlotState(deckRoot: string): Promise<Record<string, unkn
 
 const LIVE_RUNTIME_SCRIPTS = new Set(['deck-stage.js', 'image-slot.js', 'studio-guest.js']);
 const SCRIPT_EXTS = new Set(['.js', '.mjs', '.cjs']);
+const ASSET_SERVABLE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.svg']);
 const SYNCED_ONLY_DECK_FILES = new Set(['index.html', '.image-slots.state.json']);
 
 function isExistingFile(filePath: string): boolean {
@@ -180,9 +182,13 @@ function isInsideDir(baseDir: string, targetFile: string): boolean {
   }
 }
 
-// Only serve JavaScript files from the trusted bundled runtime directory, never from project or style dirs.
+// Only serve JavaScript files from the trusted bundled runtime directory, never from project, style, or asset dirs.
+// Inside the Asset Library root, strictly restrict to allowlisted image/SVG extensions (never .js/.html/.json).
 export function isAllowedStudioFile(filePath: string): boolean {
   const ext = path.extname(filePath).toLowerCase();
+  if (isInsideDir(assetsRootDir(), filePath)) {
+    return ASSET_SERVABLE_EXTS.has(ext);
+  }
   if (SCRIPT_EXTS.has(ext)) {
     return isInsideDir(runtimeDir(), filePath);
   }
@@ -298,12 +304,17 @@ export function isAllowedStudioReferrer(
   try {
     refUrl = new URL(refStr);
   } catch {
-    return true;
+    return targetUrl.hostname.toLowerCase() !== 'assets';
   }
   if (refUrl.protocol !== `${STUDIO_SCHEME}:`) return true;
 
   const refHost = refUrl.hostname.toLowerCase();
   const targetHost = targetUrl.hostname.toLowerCase();
+
+  // Strictly block all studio:// documents (project slides, custom styles, etc.) from probing studio://assets/*.
+  if (targetHost === 'assets') {
+    return false;
+  }
 
   if (refHost === 'styles' && targetHost === 'project') {
     return false;
@@ -337,6 +348,8 @@ export function resolveStudioUrlToFilePath(urlString: string, scope?: StudioUrlS
     const url = new URL(urlString);
     if (url.protocol !== `${STUDIO_SCHEME}:`) return null;
     const host = url.hostname.toLowerCase();
+    // Never resolve global Asset Library URLs to local file paths for deck/export consumers.
+    if (host === 'assets') return null;
     const segs = url.pathname.split('/').filter(Boolean);
 
     const accept = (candidate: string | null): string | null =>
@@ -627,6 +640,53 @@ export async function handleStudioRequest(
           }
         }
       }
+    } else if (host === 'assets') {
+      if (segs.length !== 2) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const id = decodeStudioSeg(segs[0]);
+      const mode = decodeStudioSeg(segs[1]);
+      if (!isSafeAssetId(id) || (mode !== 'thumb' && mode !== 'file')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const resolved = await resolveAssetProtocolFile(id, mode);
+      if (!resolved) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const root = assetsRootDir();
+      let realRoot: string;
+      try {
+        realRoot = realpathSync(root);
+      } catch {
+        return new Response('Not Found', { status: 404 });
+      }
+      const relFromRealRoot = path.relative(realRoot, resolved.filePath);
+      if (!relFromRealRoot || relFromRealRoot.startsWith('..') || path.isAbsolute(relFromRealRoot)) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const relParts = relFromRealRoot.split(path.sep).filter(Boolean).map(encodeURIComponent);
+      const confined = safeResolveInside(root, relParts);
+      if (!confined || !existsSync(confined)) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const assetExt = path.extname(confined).toLowerCase();
+      if (!ASSET_SERVABLE_EXTS.has(assetExt) || !isAllowedStudioFile(confined)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const assetStat = await stat(confined).catch(() => null);
+      if (!assetStat || !assetStat.isFile()) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const bytes = await readFile(confined);
+      const versionParam = url.searchParams.get('v') || '';
+      const cacheControl =
+        versionParam && versionParam === resolved.sha256.slice(0, 8)
+          ? 'public, max-age=31536000, immutable'
+          : 'no-store, no-cache, must-revalidate';
+      return new Response(new Uint8Array(bytes), {
+        status: 200,
+        headers: studioResponseHeaders(assetExt, { cacheControl }),
+      });
     } else if (host === 'runtime' && segs.length >= 1) {
       filePath = safeResolveInside(runtimeDir(), segs);
     }

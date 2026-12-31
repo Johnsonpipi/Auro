@@ -8,6 +8,7 @@ import zhCN from 'antd/locale/zh_CN';
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type {
+  AssetSummary,
   DeckSummary,
   LiveState,
   MeetingState,
@@ -23,12 +24,15 @@ import { mergeProjectProposals } from '../../electron/project-proposals';
 import { api } from '../api';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { hasBlockingOverlayOpen } from '../shared/overlayGuard';
+import { AssetLibraryProvider, useAssetLibraryContext } from './assets/AssetLibraryContext';
+import type { AssetsFocusRequest } from './assets/AssetsPage';
 import { GlobalSearch } from './GlobalSearch';
 import { detectAppPlatform, formatShortcutLabel, isWindowsChrome } from '../shared/platform';
 import { deckTitle, isPdfPath, showsDeck } from '../../electron/deck-match';
 import type { DeckWorkbenchHandle } from './DeckWorkbenchPage';
 import type { SettingsTab } from './SettingsPage';
 import { describeMissingEngine } from './shared/ApiKeyNotice';
+import { isChannelModelReady, resolveEffectiveChannelModel } from './studio/channelModel';
 import { Sidebar, type Page, type SideProjectNode, type SideProposal, type StatusSummary } from './Sidebar';
 import { SidebarIcon } from './SidebarIcon';
 import { TopbarMiniButton } from './TopbarMiniButton';
@@ -57,6 +61,7 @@ import './shared/overview.css';
 
 const StudioPage = lazy(() => import('./StudioPage').then((m) => ({ default: m.StudioPage })));
 const TemplatesPage = lazy(() => import('./studio/TemplatesPage').then((m) => ({ default: m.TemplatesPage })));
+const AssetsPage = lazy(() => import('./assets/AssetsPage').then((m) => ({ default: m.AssetsPage })));
 const LivePage = lazy(() => import('./LivePage').then((m) => ({ default: m.LivePage })));
 const WikiPage = lazy(() => import('./WikiPage').then((m) => ({ default: m.WikiPage })));
 const DeckWorkbenchPage = lazy(() => import('./DeckWorkbenchPage').then((m) => ({ default: m.DeckWorkbenchPage })));
@@ -243,8 +248,10 @@ function LivePageContainer({
   );
 }
 
-const SETTINGS_TABS = ['appearance', 'hud', 'pace', 'keys', 'ai', 'agent', 'image', 'asr', 'tts', 'voice', 'data'] as const satisfies readonly SettingsTab[];
+const SETTINGS_TABS = ['appearance', 'hud', 'pace', 'keys', 'ai', 'agent', 'image', 'playbooks', 'asr', 'tts', 'voice', 'data'] as const satisfies readonly SettingsTab[];
 const isSettingsTab = oneOf(SETTINGS_TABS);
+const ENGINE_SETTINGS_TABS = ['agent', 'ai'] as const;
+const isEngineSettingsTab = oneOf(ENGINE_SETTINGS_TABS);
 
 function isIntNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isInteger(v);
@@ -302,6 +309,12 @@ function Prep() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [knowledgeTarget, setKnowledgeTarget] = useState<WikiSearchHit | null>(null);
   const [meetingOpenSeq, setMeetingOpenSeq] = useState(0);
+  const { assets: libraryAssets, refresh: refreshAssets } = useAssetLibraryContext();
+  const [assetFocusRequest, setAssetFocusRequest] = useState<AssetsFocusRequest | null>(null);
+  const assetFocusSeqRef = useRef(0);
+  const consumeAssetFocusRequest = useCallback((seq: number) => {
+    setAssetFocusRequest((cur) => (cur?.seq === seq ? null : cur));
+  }, []);
   const searchMeetings = useRef<MeetingState['meetings']>([]);
   const openSearch = useCallback(() => {
     if (hasBlockingOverlayOpen() || document.querySelector('.studio-slide-item[data-sorting]')) return;
@@ -406,7 +419,7 @@ function Prep() {
       }
       if (playbooks) {
         const pbSig = playbooks
-          .map((pb) => `${pb.id}|${pb.name}|${pb.source}|${pb.version}|${pb.updatedAt ?? ''}`)
+          .map((pb) => `${pb.id}|${pb.name}|${pb.source}|${pb.version}|${pb.pairedStyleId ?? ''}|${pb.updatedAt ?? ''}`)
           .join('\n');
         if (pbSig !== studioPlaybooksSigRef.current) {
           studioPlaybooksSigRef.current = pbSig;
@@ -416,6 +429,21 @@ function Prep() {
     },
     [],
   );
+
+  const refreshStudioPlaybooks = useCallback(() => {
+    void api
+      .studioListPlaybooks()
+      .then((list) => {
+        const pbSig = list
+          .map((pb) => `${pb.id}|${pb.name}|${pb.source}|${pb.version}|${pb.pairedStyleId ?? ''}|${pb.updatedAt ?? ''}`)
+          .join('\n');
+        if (pbSig !== studioPlaybooksSigRef.current) {
+          studioPlaybooksSigRef.current = pbSig;
+          setStudioPlaybooks(list);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -616,7 +644,7 @@ function Prep() {
   }, [deck?.id]);
 
   // Leaving a deck flushes any inline script edit before executing navigation;
-  // leaving a Wiki Markdown section with unsaved edits asks first.
+  // leaving a Wiki Markdown section (or an unflushed deck edit) with unsaved edits asks first.
   const confirmLeave = useCallback(
     (go: () => void, onCancel?: () => void) => {
       if (page === 'deck' && deckWorkbenchRef.current) {
@@ -628,6 +656,24 @@ function Prep() {
           });
         return;
       }
+      if (page === 'deck' && deckEditing) {
+        modal.confirm({
+          title: '放弃未保存的讲稿修改？',
+          content: '当前讲稿编辑尚未保存，离开后修改内容将会丢失。',
+          okText: '放弃并离开',
+          okButtonProps: { danger: true },
+          cancelText: '继续编辑',
+          centered: true,
+          onOk: () => {
+            setDeckEditing(false);
+            go();
+          },
+          onCancel: () => {
+            onCancel?.();
+          },
+        });
+        return;
+      }
       if (page === 'wiki' && wikiEditDirtyRef.current) {
         modal.confirm({
           title: '放弃未保存的知识库修改？',
@@ -635,6 +681,7 @@ function Prep() {
           okText: '放弃并离开',
           okButtonProps: { danger: true },
           cancelText: '继续编辑',
+          centered: true,
           onOk: () => {
             wikiEditDirtyRef.current = false;
             go();
@@ -647,7 +694,91 @@ function Prep() {
       }
       return go();
     },
-    [page, modal],
+    [page, deckEditing, modal],
+  );
+
+  // Async pre-flight leave confirmation for modal actions (e.g. Settings -> extract playbook from sample)
+  // that open a native file chooser before switching pages: cancels cleanly without clearing dirty flags
+  // until navigation actually commits.
+  const confirmLeaveAsync = useCallback(
+    (): Promise<boolean> =>
+      new Promise((resolve) => {
+        if (page === 'deck' && deckWorkbenchRef.current) {
+          void deckWorkbenchRef.current
+            .flushDirtyScripts()
+            .catch(() => {})
+            .finally(() => {
+              resolve(true);
+            });
+          return;
+        }
+        if (page === 'deck' && deckEditing) {
+          modal.confirm({
+            title: '放弃未保存的讲稿修改？',
+            content: '当前讲稿编辑尚未保存，离开后修改内容将会丢失。',
+            okText: '放弃并离开',
+            okButtonProps: { danger: true },
+            cancelText: '继续编辑',
+            centered: true,
+            className: 'settings-portal-scope',
+            onOk: () => resolve(true),
+            onCancel: () => resolve(false),
+          });
+          return;
+        }
+        if (page === 'wiki' && wikiEditDirtyRef.current) {
+          modal.confirm({
+            title: '放弃未保存的知识库修改？',
+            content: '当前正文编辑尚未保存，离开后修改内容将会丢失。',
+            okText: '放弃并离开',
+            okButtonProps: { danger: true },
+            cancelText: '继续编辑',
+            centered: true,
+            className: 'settings-portal-scope',
+            onOk: () => resolve(true),
+            onCancel: () => resolve(false),
+          });
+          return;
+        }
+        resolve(true);
+      }),
+    [page, deckEditing, modal],
+  );
+
+  const commitOpenTemplateWorkbench = useCallback((projectId: string, autoStarted?: boolean) => {
+    wikiEditDirtyRef.current = false;
+    setDeckEditing(false);
+    navReqSeqRef.current += 1;
+    setSettingsOpen(false);
+    setActiveStudioId(projectId);
+    setStudioReturnProjectId(null);
+    setStudioOpenInWorkbench(true);
+    if (autoStarted) {
+      const seq = ++studioLaunchSeqRef.current;
+      setStudioLaunchRequest({ projectId, seq });
+    } else {
+      setStudioLaunchRequest(null);
+      setStudioWorkbenchTrigger((n) => n + 1);
+    }
+    setPage('studio');
+  }, []);
+
+  const openTemplateWorkbench = useCallback(
+    (projectId: string, autoStarted?: boolean, opts?: { leaveConfirmed?: boolean }) => {
+      if (opts?.leaveConfirmed) {
+        if (page === 'deck' && deckWorkbenchRef.current) {
+          void deckWorkbenchRef.current
+            .flushDirtyScripts()
+            .catch(() => {})
+            .finally(() => commitOpenTemplateWorkbench(projectId, autoStarted));
+          return;
+        }
+        commitOpenTemplateWorkbench(projectId, autoStarted);
+        return;
+      }
+      confirmLeave(() => commitOpenTemplateWorkbench(projectId, autoStarted));
+    },
+    [page, confirmLeave, commitOpenTemplateWorkbench],
   );
 
   const select = useCallback(
@@ -805,7 +936,7 @@ function Prep() {
         e.key === 'Escape' &&
         !e.defaultPrevented &&
         !document.querySelector(
-          '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .tpl-modal-backdrop, .settings-modal-backdrop, .wk-ed-sheet-backdrop',
+          '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ast-select-menu, .tpl-modal-backdrop, .ast-modal-backdrop, .settings-modal-backdrop, .wk-ed-sheet-backdrop',
         )
       ) {
         e.preventDefault();
@@ -865,15 +996,24 @@ function Prep() {
 
   const openSettings = useCallback(
     (nextTab?: SettingsTab) => {
-      if (nextTab) setSettingsTab(nextTab);
+      if (isSettingsTab(nextTab)) setSettingsTab(nextTab);
       else if (!hasKey) setSettingsTab('ai');
       setSettingsOpen(true);
     },
-    [hasKey],
+    [hasKey, setSettingsTab],
+  );
+  const handleSettingsTab = useCallback(
+    (nextTab: SettingsTab) => {
+      if (isSettingsTab(nextTab)) setSettingsTab(nextTab);
+    },
+    [setSettingsTab],
   );
   const openAiSettings = useCallback(() => openSettings('ai'), [openSettings]);
-  const engineTab = describeMissingEngine(settings?.studioAgent).isCli ? 'agent' : 'ai';
-  const openEngineSettings = useCallback(() => openSettings(engineTab), [openSettings, engineTab]);
+  const engineTab: 'agent' | 'ai' = describeMissingEngine(settings?.studioAgent).isCli ? 'agent' : 'ai';
+  const openEngineSettings = useCallback(
+    (preferredTab?: 'agent' | 'ai') => openSettings(isEngineSettingsTab(preferredTab) ? preferredTab : engineTab),
+    [openSettings, engineTab],
+  );
   const openStyleSettings = useCallback(() => openSettings('pace'), [openSettings]);
   const openTtsSettings = useCallback(() => openSettings('tts'), [openSettings]);
   const openSidebarSettings = useCallback(
@@ -950,6 +1090,29 @@ function Prep() {
     });
   }, [confirmLeave, message]);
 
+  const openAssetLibrary = useCallback(
+    (wikiId?: string | null, assetId?: string) =>
+      confirmLeave(() => {
+        navReqSeqRef.current += 1;
+        setSettingsOpen(false);
+        const seq = ++assetFocusSeqRef.current;
+        setAssetFocusRequest({
+          ...(assetId ? { assetId } : {}),
+          ...(wikiId !== undefined ? { wikiId } : {}),
+          seq,
+        });
+        setPage('assets');
+      }),
+    [confirmLeave],
+  );
+
+  const openSearchAsset = useCallback(
+    (asset: AssetSummary) => {
+      openAssetLibrary(asset.scope === 'project' ? (asset.wikiId ?? null) : null, asset.id);
+    },
+    [openAssetLibrary],
+  );
+
   const createPptInProject = useCallback(
     (projectId: string, initialPrompt?: string) =>
       confirmLeave(() => {
@@ -997,12 +1160,62 @@ function Prep() {
     [confirmLeave, message],
   );
 
+  const scriptChannelReady = useMemo(
+    () =>
+      isChannelModelReady('script', {
+        studioAgent: settings?.studioAgent,
+        llmSettings: settings?.llm,
+        llmModel: settings?.model,
+        llmProfiles: settings?.llmProfiles,
+        activeLlmProfileId: settings?.activeLlmProfileId,
+        fallbackHasKey: studioHasKey,
+      }),
+    [
+      settings?.studioAgent,
+      settings?.llm,
+      settings?.model,
+      settings?.llmProfiles,
+      settings?.activeLlmProfileId,
+      studioHasKey,
+    ],
+  );
+
+  const scriptUsesUpload = useMemo(() => {
+    if (!settings) return false;
+    const eff = resolveEffectiveChannelModel('script', {
+      studioAgent: settings.studioAgent,
+      llmSettings: settings.llm,
+      llmModel: settings.model,
+      llmProfiles: settings.llmProfiles,
+      activeLlmProfileId: settings.activeLlmProfileId,
+    });
+    if (eff.engine !== 'builtin') return false;
+    const profiles = settings.llmProfiles ?? [];
+    const target =
+      (eff.profileId ? profiles.find((p) => p.id === eff.profileId) : undefined) ??
+      profiles.find((p) => p.id === settings.activeLlmProfileId) ??
+      profiles.find((p) => p.isActive);
+    return (target?.provider ?? settings.llm.provider) === 'gemini';
+  }, [settings]);
+
   const requireKey = useCallback(() => {
-    if (hasKey) return true;
-    message.warning('先在「模型服务」里配置 API Key');
-    openSettings('ai');
+    if (scriptChannelReady) return true;
+    const missing = describeMissingEngine(settings?.studioAgent, {
+      channel: 'script',
+      llmProfiles: settings?.llmProfiles,
+      activeLlmProfileId: settings?.activeLlmProfileId,
+    });
+    message.warning(missing.toastText);
+    openEngineSettings(missing.isCli ? 'agent' : 'ai');
     return false;
-  }, [hasKey, message, openSettings]);
+  }, [
+    scriptChannelReady,
+    settings?.studioAgent,
+    settings?.llmProfiles,
+    settings?.activeLlmProfileId,
+    message,
+    openEngineSettings,
+  ]);
 
   const speechRate = settings?.pace.speechRate ?? 240;
   const scripts = useMemo<ScriptOps>(
@@ -1222,7 +1435,7 @@ function Prep() {
       .getStudioState()
       .then((st) => {
         setStudioRunning(st.running);
-        syncStudioMeta(st.projects, st.catalogs);
+        syncStudioMeta(st.projects, st.catalogs, st.playbooks);
       })
       .catch(() => {});
   }, [fetchDecks, syncStudioMeta]);
@@ -1493,15 +1706,16 @@ function Prep() {
       >
         <TemplatesPage
           catalogs={studioCatalogs}
-          playbooks={studioPlaybooks}
           projects={studioProjects}
           hasKey={studioHasKey}
           studioAgent={settings?.studioAgent}
+          extractPlaybookWithTemplate={Boolean(settings?.extractPlaybookWithTemplate)}
           running={studioRunning}
           inShow={ppt.kind === 'show'}
           sidebarCollapsed={collapsed}
           onCollapseMini={collapseToMini}
           onOpenSettings={openEngineSettings}
+          onPlaybooksChanged={refreshStudioPlaybooks}
           onUseStyleForNewPpt={(styleId) => {
             writeLocal(PERSIST_KEYS.studioPreferredStyle, styleId);
             setStudioLaunchRequest(null);
@@ -1510,19 +1724,27 @@ function Prep() {
             setStudioHubTrigger((n) => n + 1);
             setPage('studio');
           }}
-          onOpenTemplateWorkbench={(projectId, autoStarted) => {
-            setActiveStudioId(projectId);
-            setStudioReturnProjectId(null);
-            setStudioOpenInWorkbench(true);
-            if (autoStarted) {
-              const seq = ++studioLaunchSeqRef.current;
-              setStudioLaunchRequest({ projectId, seq });
-            } else {
-              setStudioLaunchRequest(null);
-              setStudioWorkbenchTrigger((n) => n + 1);
-            }
-            setPage('studio');
-          }}
+          onOpenTemplateWorkbench={openTemplateWorkbench}
+        />
+      </div>
+    );
+  } else if (page === 'assets') {
+    pageScope = 'studio';
+    body = (
+      <div
+        className="studio-theme-scope"
+        data-appearance={studioTheme.appearance}
+        data-theme-id={studioTheme.themeId}
+        style={{ height: '100%', ...studioTheme.contrastStyle }}
+      >
+        <AssetsPage
+          wikis={wikiState.wikis}
+          inShow={ppt.kind === 'show'}
+          sidebarCollapsed={collapsed}
+          focusRequest={assetFocusRequest}
+          onConsumeFocusRequest={consumeAssetFocusRequest}
+          onCollapseMini={collapseToMini}
+          onOpenStudioProject={(studioId, wikiId) => void openStudioProposal(studioId, wikiId ?? null)}
         />
       </div>
     );
@@ -1577,7 +1799,7 @@ function Prep() {
   } else if (page === 'deck' && preparing && progress && !deckReady) {
     pageScope = 'workspace';
     head = { title: deckTitle(progress.name), meta: '正在准备' };
-    body = <PrepWait progress={progress} stopping={stopping} usesUpload={settings.llm.provider === 'gemini'} onStop={stop} />;
+    body = <PrepWait progress={progress} stopping={stopping} usesUpload={scriptUsesUpload} onStop={stop} />;
   } else if (page === 'deck' && deck && slide) {
     pageScope = 'studio';
     body = (
@@ -1640,7 +1862,7 @@ function Prep() {
           if (wikiId) openProjectSpace(wikiId);
           else navigate('wiki');
         }}
-        onOpenSettings={(tab) => openSettings(tab ?? 'voice')}
+        onOpenSettings={(tab) => openSettings(isSettingsTab(tab) ? tab : 'voice')}
         onCollapseMini={collapseToMini}
       />
     );
@@ -1674,6 +1896,7 @@ function Prep() {
         onOpenStudio={() => navigate('studio')}
         onOpenStudioForProject={createPptInProject}
         onOpenStudioProject={(studioId, fromProjectId) => void openStudioProposal(studioId, fromProjectId)}
+        onOpenAssetLibrary={openAssetLibrary}
         onStartedStudioFromProject={(projectId, studioId) => {
           setActiveStudioId(studioId);
           setStudioReturnProjectId(projectId);
@@ -1743,6 +1966,7 @@ function Prep() {
             wikis={wikiState.wikis}
             proposals={allProposals}
             meetings={searchMeetings.current}
+            assets={libraryAssets}
             onClose={() => setSearchOpen(false)}
             onNavigate={navigate}
             onSettings={openSettings}
@@ -1751,6 +1975,7 @@ function Prep() {
             onProposal={openSideProposal}
             onMeeting={openSearchMeeting}
             onKnowledge={openSearchKnowledge}
+            onAsset={openSearchAsset}
           />
         </ErrorBoundary>
       )}
@@ -1843,8 +2068,14 @@ function Prep() {
               settings={settings}
               tab={settingsTab}
               hasKey={hasKey}
-              onTab={setSettingsTab}
+              playbooks={studioPlaybooks}
+              catalogs={studioCatalogs}
+              studioRunning={studioRunning}
+              onTab={handleSettingsTab}
               onClose={() => setSettingsOpen(false)}
+              onConfirmLeave={confirmLeaveAsync}
+              onOpenTemplateWorkbench={openTemplateWorkbench}
+              onPlaybooksChanged={refreshStudioPlaybooks}
               onDataChanged={(cat) => {
                 clearPersistenceForStorageCategory(cat);
                 if (cat === 'decks' || cat === 'allCaches') {
@@ -1856,6 +2087,9 @@ function Prep() {
                 }
                 if (cat === 'decks' || cat === 'studio' || cat === 'wikis' || cat === 'customStyles' || cat === 'meetings') {
                   refreshAllLists();
+                }
+                if (cat === 'assetLibrary' || cat === 'wikis' || cat === 'allCaches') {
+                  void refreshAssets();
                 }
               }}
               hudScreen={live.hud.screen}
@@ -2000,7 +2234,9 @@ function RootContent() {
   return (
     <ConfigProvider theme={studioTheme.antdTheme} locale={zhCN} button={{ autoInsertSpace: false }}>
       <AntApp>
-        <Prep />
+        <AssetLibraryProvider>
+          <Prep />
+        </AssetLibraryProvider>
       </AntApp>
     </ConfigProvider>
   );

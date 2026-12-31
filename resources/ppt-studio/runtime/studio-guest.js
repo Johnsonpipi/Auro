@@ -70,6 +70,11 @@
     html[data-studio-mode="edit"] deck-stage > section image-slot[data-studio-hover] {
       cursor: pointer;
     }
+    html[data-studio-mode="edit"] deck-stage > section image-slot[data-over] {
+      outline: 2.5px solid #1A56C2 !important;
+      outline-offset: 3px !important;
+      box-shadow: 0 0 0 5px rgba(26, 86, 194, 0.16) !important;
+    }
     html[data-studio-mode="edit"] deck-stage > section [data-studio-selected] {
       outline: 2.5px solid #1A56C2 !important;
       outline-offset: 4px !important;
@@ -340,6 +345,58 @@
     return block?.parentElement?.getAttribute('data-primitive-root') === 'showcase' ? block : null;
   }
 
+  function readTrimmedAttr(el, name) {
+    if (!el || typeof el.getAttribute !== 'function') return '';
+    const value = el.getAttribute(name);
+    return typeof value === 'string' ? value.trim() : '';
+  }
+
+  function isManagedAssetEl(el) {
+    return Boolean(readTrimmedAttr(el, 'data-studio-icon') || readTrimmedAttr(el, 'data-asset-id'));
+  }
+
+  function findAncestorInSection(start, sec, predicate) {
+    let cur = start;
+    while (cur && cur !== sec) {
+      if (predicate(cur)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function resolveManagedAssetIds(el, sec) {
+    let assetId = readTrimmedAttr(el, 'data-asset-id');
+    let iconId = readTrimmedAttr(el, 'data-studio-icon');
+    if (!iconId) {
+      const iconHost = findAncestorInSection(el, sec, (node) => Boolean(readTrimmedAttr(node, 'data-studio-icon')));
+      if (iconHost) {
+        iconId = readTrimmedAttr(iconHost, 'data-studio-icon');
+        if (!assetId) assetId = readTrimmedAttr(iconHost, 'data-asset-id');
+      }
+    }
+    if (!assetId) {
+      const assetHost = findAncestorInSection(el, sec, (node) => {
+        if (!readTrimmedAttr(node, 'data-asset-id')) return false;
+        const tag = (node.tagName || '').toLowerCase();
+        return (
+          tag === 'svg' ||
+          tag === 'img' ||
+          tag === 'image-slot' ||
+          Boolean(readTrimmedAttr(node, 'data-studio-icon')) ||
+          Boolean(
+            typeof node.hasAttribute === 'function' &&
+              (node.hasAttribute('data-primitive-id') || node.hasAttribute('data-primitive-part')),
+          )
+        );
+      });
+      if (assetHost) assetId = readTrimmedAttr(assetHost, 'data-asset-id');
+    }
+    return {
+      ...(assetId ? { assetId } : {}),
+      ...(iconId ? { iconId } : {}),
+    };
+  }
+
   function inferElementRole(el) {
     if (!el) return '页面元素';
     const sBlock = showcaseBlock(el);
@@ -362,6 +419,8 @@
     }
     const tag = (el.tagName || '').toLowerCase();
     if (tag === 'image-slot') return '配图槽位';
+    if (readTrimmedAttr(el, 'data-studio-icon')) return '自定义图标';
+    if (tag === 'img' && readTrimmedAttr(el, 'data-asset-id')) return '资源库图片';
     if (tag === 'table') return '数据表格';
     if (tag === 'svg') return '矢量图示';
     if (tag === 'tr') return '表格行';
@@ -397,19 +456,53 @@
     if (sBlock) return hit.closest('[data-primitive-part]') || sBlock;
     const block = chartBlock(hit);
     if (block) return hit.closest('[data-chart-part]') || block;
-    const slot = hit.closest && hit.closest('image-slot');
-    if (slot && sec.contains(slot)) return slot;
-    const svg = hit.closest && hit.closest('svg');
-    if (svg && sec.contains(svg)) {
-      const svgRect = svg.getBoundingClientRect();
-      // Small decorative icons belong to their parent text/card; large SVGs (charts/diagrams) are directly selectable
-      if (svgRect.width >= 90 || svgRect.height >= 90) return svg;
+    const rawSlot = hit.closest && hit.closest('image-slot');
+    const slot =
+      (rawSlot && (rawSlot.tagName || '').toLowerCase() === 'image-slot' && sec.contains(rawSlot) ? rawSlot : null) ||
+      findAncestorInSection(hit, sec, (el) => (el.tagName || '').toLowerCase() === 'image-slot');
+    if (slot) return slot;
+    if ((hit.tagName || '').toLowerCase() === 'img' && isManagedAssetEl(hit)) {
+      return hit;
     }
-    const sem = findSemanticBlock(hit, sec);
+    const managedSvg = findAncestorInSection(
+      hit,
+      sec,
+      (el) => (el.tagName || '').toLowerCase() === 'svg' && isManagedAssetEl(el),
+    );
+    if (managedSvg) return managedSvg;
+    const rawSvg = hit.closest && hit.closest('svg');
+    const closestSvg = rawSvg && (rawSvg.tagName || '').toLowerCase() === 'svg' && sec.contains(rawSvg) ? rawSvg : null;
+    if (closestSvg && isManagedAssetEl(closestSvg)) return closestSvg;
+    const iconHost = findAncestorInSection(hit, sec, (el) => Boolean(readTrimmedAttr(el, 'data-studio-icon')));
+    if (iconHost) return iconHost;
+
+    let smallSvg = null;
+    let svgCur = hit;
+    while (svgCur && svgCur !== sec) {
+      if ((svgCur.tagName || '').toLowerCase() === 'svg') {
+        const svgRect = svgCur.getBoundingClientRect();
+        // Small decorative icons belong to their parent text/card; large SVGs (charts/diagrams) are directly selectable
+        if (svgRect.width >= 90 || svgRect.height >= 90) return svgCur;
+        smallSvg = svgCur;
+      }
+      svgCur = svgCur.parentElement;
+    }
+    if (!smallSvg && closestSvg) {
+      const svgRect = closestSvg.getBoundingClientRect();
+      if (svgRect.width >= 90 || svgRect.height >= 90) return closestSvg;
+      smallSvg = closestSvg;
+    }
+
+    const fallbackStart = smallSvg ? smallSvg.parentElement : hit;
+    if (!fallbackStart || fallbackStart === sec) return null;
+    const sem = findSemanticBlock(fallbackStart, sec);
     if (sem) return sem;
-    const table = hit.closest && hit.closest('table');
-    if (table && sec.contains(table)) return table;
-    let cur = hit;
+    const rawTable = fallbackStart.closest && fallbackStart.closest('table');
+    const table =
+      (rawTable && (rawTable.tagName || '').toLowerCase() === 'table' && sec.contains(rawTable) ? rawTable : null) ||
+      findAncestorInSection(fallbackStart, sec, (el) => (el.tagName || '').toLowerCase() === 'table');
+    if (table) return table;
+    let cur = fallbackStart;
     while (cur && cur !== sec) {
       const tag = (cur.tagName || '').toLowerCase();
       if (tag !== 'style' && tag !== 'script') {
@@ -530,9 +623,11 @@
             compositionKey: block.parentElement.getAttribute('data-chart-key'),
           }
         : {};
+    const assetRef = resolveManagedAssetIds(el, sec);
     post({
       type: 'point-pick',
       ...managedRef,
+      ...assetRef,
       slideIndex,
       slideId: sec.getAttribute('data-slide-id') || undefined,
       ...pointGeometry(),
@@ -1283,6 +1378,121 @@
     if (!slotId) return;
     post({ type: 'drop-slot-video', slotId, file: file || undefined });
   });
+
+  // Cross-frame drag & drop from host Asset Library cards directly onto <image-slot> (zero-LLM instant placement).
+  // Uses capture phase so we intercept before <image-slot>'s own bubble-phase file drop listener calls stopPropagation().
+  const AURO_ASSET_DRAG_MIME = 'application/x-auro-asset-id';
+  const AURO_ASSET_TEXT_PREFIX = 'auro-asset:';
+  const SAFE_DRAG_ASSET_ID_RE = /^ast_[a-zA-Z0-9_-]{1,60}$/;
+  let activeAssetDropSlot = null;
+
+  function clearActiveAssetDropSlot() {
+    if (activeAssetDropSlot) {
+      activeAssetDropSlot.removeAttribute('data-over');
+      activeAssetDropSlot = null;
+    }
+  }
+
+  function hasAssetDragMime(dt) {
+    if (!dt || !dt.types) return false;
+    try {
+      return Array.from(dt.types).some((t) => String(t).toLowerCase() === AURO_ASSET_DRAG_MIME);
+    } catch {
+      return false;
+    }
+  }
+
+  function readDraggedAssetId(dt) {
+    if (!dt || typeof dt.getData !== 'function') return '';
+    try {
+      const direct = String(dt.getData(AURO_ASSET_DRAG_MIME) || '').trim();
+      if (SAFE_DRAG_ASSET_ID_RE.test(direct)) return direct;
+      const plain = String(dt.getData('text/plain') || '').trim();
+      if (plain.startsWith(AURO_ASSET_TEXT_PREFIX)) {
+        const fallback = plain.slice(AURO_ASSET_TEXT_PREFIX.length).trim();
+        if (SAFE_DRAG_ASSET_ID_RE.test(fallback)) return fallback;
+      }
+    } catch {}
+    return '';
+  }
+
+  function findDroppableImageSlot(e) {
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
+    let slot = null;
+    for (let i = 0; i < path.length; i += 1) {
+      const node = path[i];
+      if (node && node.nodeType === 1 && (node.tagName || '').toLowerCase() === 'image-slot') {
+        slot = node;
+        break;
+      }
+    }
+    if (!slot && e.target && typeof e.target.closest === 'function') {
+      slot = e.target.closest('image-slot');
+    }
+    if (!slot || !slot.id || (typeof slot.hasAttribute === 'function' && slot.hasAttribute('data-showcase-crop'))) {
+      return null;
+    }
+    const sec = typeof slot.closest === 'function' ? slot.closest('section') : null;
+    if (sec && typeof sec.getAttribute === 'function' && sec.getAttribute('data-studio-generating') === '1') {
+      return null;
+    }
+    return slot;
+  }
+
+  function handleAssetDragEnterOrOver(e) {
+    if (!hasAssetDragMime(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const slot = currentMode === 'edit' ? findDroppableImageSlot(e) : null;
+    if (slot) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      if (activeAssetDropSlot && activeAssetDropSlot !== slot) {
+        activeAssetDropSlot.removeAttribute('data-over');
+      }
+      activeAssetDropSlot = slot;
+      slot.setAttribute('data-over', '');
+    } else {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+      clearActiveAssetDropSlot();
+    }
+  }
+
+  document.addEventListener('dragenter', handleAssetDragEnterOrOver, true);
+  document.addEventListener('dragover', handleAssetDragEnterOrOver, true);
+
+  document.addEventListener(
+    'dragleave',
+    (e) => {
+      if (!hasAssetDragMime(e.dataTransfer)) return;
+      e.stopPropagation();
+      if (!activeAssetDropSlot) return;
+      const rel = e.relatedTarget;
+      if (!rel || (typeof activeAssetDropSlot.contains === 'function' && !activeAssetDropSlot.contains(rel))) {
+        clearActiveAssetDropSlot();
+      }
+    },
+    true,
+  );
+
+  document.addEventListener(
+    'drop',
+    (e) => {
+      const hasMime = hasAssetDragMime(e.dataTransfer);
+      const assetId = readDraggedAssetId(e.dataTransfer);
+      if (!hasMime && !assetId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const slot = findDroppableImageSlot(e);
+      clearActiveAssetDropSlot();
+      if (currentMode === 'edit' && slot && assetId) {
+        slot.removeAttribute('data-over');
+        post({ type: 'slot-asset-drop', slotId: slot.id, assetId });
+      }
+    },
+    true,
+  );
+
+  window.addEventListener('dragend', clearActiveAssetDropSlot, true);
 
   // Forward <image-slot>'s Replace button ("image-slot:pick") to Studio's AI/Local Image or Video Picker.
   document.addEventListener('image-slot:pick', (e) => {

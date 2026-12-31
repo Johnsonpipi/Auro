@@ -1,5 +1,6 @@
 import {
   RiAddLine,
+  RiArrowRightUpLine,
   RiChat3Line,
   RiChatQuoteLine,
   RiCheckLine,
@@ -22,15 +23,24 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import { useFileDrop } from '../shared/useFileDrop';
 import { createPortal } from 'react-dom';
 import type {
+  AssetKind,
   MeetingListItem,
   WikiDetail,
   WikiPageSlug,
   WikiPathTarget,
   WikiQaItem,
+  WikiSummary,
   WikiTaskStatus,
 } from '../../../electron/types';
 import { ErrorBoundary } from '../../shared/ErrorBoundary';
 import { isOverlayElementVisible } from '../../shared/overlayGuard';
+import { AssetBrowser } from '../assets/AssetBrowser';
+import { useOptionalAssetLibraryContext } from '../assets/AssetLibraryContext';
+import {
+  AssetUploadModal,
+  buildStagedUploadItems,
+  type StagedUploadItem,
+} from '../assets/AssetUploadModal';
 import { ChatText } from '../studio/ChatText';
 import { isWindowsChrome } from '../../shared/platform';
 import { ProjectMeetingsPane } from './ProjectMeetingsPane';
@@ -44,6 +54,7 @@ import {
 const SHEET_BLOCKING_OVERLAY_SELECTOR = [
   '.settings-modal-backdrop',
   '.tpl-modal-backdrop',
+  '.ast-modal-backdrop',
   '.ant-modal-wrap:not([style*="display: none"])',
   '.ant-modal-root .ant-modal',
   '.ant-drawer-open',
@@ -61,6 +72,7 @@ function formatShortDate(iso: string): string {
 
 export interface ProjectEditorialSheetProps {
   project: WikiDetail;
+  allWikis?: WikiSummary[];
   target: EditorialSheetTarget | null;
   meetings: MeetingListItem[];
   recordingActive: boolean;
@@ -105,6 +117,8 @@ export interface ProjectEditorialSheetProps {
   onStartRecording(mode: 'online' | 'offline'): void;
   onImportAudio(): void;
   onOpenMeeting(meetingId: string): void;
+  onOpenStudioProject?(studioId: string, wikiId?: string | null): void;
+  onOpenGlobalAssets?(wikiId?: string | null): void;
   onGoLive(): void;
   onCopyWikiPath(target: WikiPathTarget, feedbackKey?: string): void;
   onCopyAgentGuide(feedbackKey?: string): void;
@@ -117,6 +131,7 @@ export interface ProjectEditorialSheetProps {
 
 export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
   project,
+  allWikis = [],
   target,
   meetings,
   recordingActive,
@@ -157,6 +172,8 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
   onStartRecording,
   onImportAudio,
   onOpenMeeting,
+  onOpenStudioProject,
+  onOpenGlobalAssets,
   onGoLive,
   onCopyWikiPath,
   onCopyAgentGuide,
@@ -250,15 +267,45 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
   );
   const triageTotal = project.conflicts.length + pendingMemoryCount;
 
-  const { dragCount, dropProps } = useFileDrop({
+  const assetCtx = useOptionalAssetLibraryContext();
+  const projectAssetCount = useMemo(
+    () => (assetCtx?.assets ?? []).filter((a) => a.scope === 'project' && a.wikiId === project.id).length,
+    [assetCtx?.assets, project.id],
+  );
+  const [assetUploadOpen, setAssetUploadOpen] = useState(false);
+  const [assetUploadDefaultKind, setAssetUploadDefaultKind] = useState<AssetKind | 'auto'>('auto');
+  const [stagedAssetItems, setStagedAssetItems] = useState<StagedUploadItem[]>([]);
+
+  const { dragCount: docDragCount, dropProps: docDropProps } = useFileDrop({
     target: 'documents',
-    disabled: isBusyHere,
+    disabled: isBusyHere || target?.section === 'assets',
     disabledHint: '当前有资料正在编译，请等待本批完成后再拖入',
     onFiles: ({ paths }) => onDropFiles(paths),
   });
 
+  const { dragCount: assetDragCount, dropProps: assetDropProps } = useFileDrop({
+    target: 'asset',
+    disabled: target?.section !== 'assets' || assetUploadOpen,
+    onFiles: ({ paths, images }) => {
+      const staged = buildStagedUploadItems(paths, images);
+      if (staged.length === 0) return;
+      setStagedAssetItems(staged);
+      setAssetUploadDefaultKind('auto');
+      setAssetUploadOpen(true);
+    },
+  });
+
+  const isAssetSection = target?.section === 'assets';
+  const dragCount = isAssetSection ? assetDragCount : docDragCount;
+  const dropProps = isAssetSection ? assetDropProps : docDropProps;
   const isDragOver = dragCount > 0;
-  const dropLabel = dragCount > 1 ? `松开导入 ${dragCount} 个文件并更新项目记忆` : '松开导入资料并更新项目记忆';
+  const dropLabel = isAssetSection
+    ? dragCount > 1
+      ? `松开添加 ${dragCount} 个项目素材`
+      : '松开添加项目素材'
+    : dragCount > 1
+      ? `松开导入 ${dragCount} 个文件并更新项目记忆`
+      : '松开导入资料并更新项目记忆';
   if (!target) return null;
 
   const activePage =
@@ -275,7 +322,9 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
           ? '答辩真题库'
           : target.section === 'raw'
             ? '原始资料'
-            : '关联会议';
+            : target.section === 'assets'
+              ? '项目素材'
+              : '关联会议';
 
   const sheetContent = (
     <div
@@ -347,6 +396,14 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
               <span className="wk-ed-sheet__nav-text">关联会议</span>
               <span className="wk-ed-sheet__nav-cnt">{meetings.length}</span>
             </button>
+            <button
+              type="button"
+              className={`wk-ed-sheet__nav-item ${target.section === 'assets' ? 'is-active' : ''}`}
+              onClick={() => onSelectTarget({ section: 'assets' })}
+            >
+              <span className="wk-ed-sheet__nav-text">项目素材</span>
+              <span className="wk-ed-sheet__nav-cnt">{projectAssetCount}</span>
+            </button>
           </div>
         </nav>
 
@@ -403,15 +460,44 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                   <span>{copiedPathKey === 'drawer:path' ? '已复制' : '地址'}</span>
                 </button>
               </Dropdown>
-              <button
-                type="button"
-                className="wk-drawer-act-btn"
-                disabled={isBusyHere}
-                onClick={onOpenNoteModal}
-              >
-                <RiAddLine size={13} />
-                <span>笔记</span>
-              </button>
+              {target.section === 'assets' ? (
+                <>
+                  {onOpenGlobalAssets && (
+                    <button
+                      type="button"
+                      className="wk-drawer-act-btn"
+                      onClick={() => {
+                        onClose();
+                        onOpenGlobalAssets(project.id);
+                      }}
+                    >
+                      <span>全局资源库</span>
+                      <RiArrowRightUpLine size={13} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="wk-drawer-act-btn"
+                    onClick={() => {
+                      setStagedAssetItems([]);
+                      setAssetUploadOpen(true);
+                    }}
+                  >
+                    <RiAddLine size={13} />
+                    <span>上传素材</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="wk-drawer-act-btn"
+                  disabled={isBusyHere}
+                  onClick={onOpenNoteModal}
+                >
+                  <RiAddLine size={13} />
+                  <span>笔记</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="wk-icon-btn wk-drawer-close-btn"
@@ -440,7 +526,11 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
               <div className="wk-ed-sheet__drop-veil-card">
                 <RiUploadCloud2Line size={22} />
                 <strong>{dropLabel}</strong>
-                <span>支持 PDF、Word、PPTX、Markdown、HTML 与纯文本</span>
+                <span>
+                  {isAssetSection
+                    ? '支持 PNG、JPG、WebP、GIF、AVIF 与单色 / 多色 SVG'
+                    : '支持 PDF、Word、PPTX、Markdown、HTML 与纯文本'}
+                </span>
               </div>
             </div>
           )}
@@ -1052,6 +1142,55 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                   onOpenMeeting={onOpenMeeting}
                   onGoLive={onGoLive}
                 />
+              )}
+
+              {/* ── Section 6: Project Visual Assets ── */}
+              {target.section === 'assets' && (
+                <div className="wk-ed-sheet__assets-pane">
+                  <AssetBrowser
+                    mode="manage"
+                    wikis={allWikis}
+                    activeWikiId={project.id}
+                    lockScope={{ scope: 'project', wikiId: project.id }}
+                    highlightedAssetId={target.assetId ?? null}
+                    searchShortcut={false}
+                    persistState={false}
+                    onUploadClick={(defaultKind) => {
+                      setStagedAssetItems([]);
+                      setAssetUploadDefaultKind(defaultKind ?? 'auto');
+                      setAssetUploadOpen(true);
+                    }}
+                    onOpenStudioProject={
+                      onOpenStudioProject
+                        ? (studioId, wikiId) => {
+                            onClose();
+                            onOpenStudioProject(studioId, wikiId);
+                          }
+                        : undefined
+                    }
+                    onOpenFullLibrary={
+                      onOpenGlobalAssets
+                        ? () => {
+                            onClose();
+                            onOpenGlobalAssets(project.id);
+                          }
+                        : undefined
+                    }
+                  />
+                  <AssetUploadModal
+                    open={assetUploadOpen}
+                    initialItems={stagedAssetItems}
+                    wikis={allWikis}
+                    defaultScope="project"
+                    defaultWikiId={project.id}
+                    defaultKind={assetUploadDefaultKind}
+                    lockScope={{ scope: 'project', wikiId: project.id }}
+                    onClose={() => {
+                      setAssetUploadOpen(false);
+                      setAssetUploadDefaultKind('auto');
+                    }}
+                  />
+                </div>
               )}
               </ErrorBoundary>
             </div>

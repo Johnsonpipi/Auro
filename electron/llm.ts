@@ -80,7 +80,8 @@ export async function generateJson<T>(
   responseSchema: object,
   options: GenerateOptions = {},
 ): Promise<T> {
-  if (activeLlmProvider() === 'gemini') {
+  const provider = options.provider ?? activeLlmProvider();
+  if (provider === 'gemini') {
     return generateGeminiJson<T>(model, systemPrompt, parts, responseSchema, options);
   }
   return generateOpenAiJson<T>(model, systemPrompt, parts, responseSchema as SchemaNode, options);

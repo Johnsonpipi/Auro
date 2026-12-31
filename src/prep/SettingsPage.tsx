@@ -1,6 +1,7 @@
 import {
   RiAddLine,
   RiArrowRightSLine,
+  RiBookOpenLine,
   RiCheckLine,
   RiCloseLine,
   RiComputerLine,
@@ -62,6 +63,7 @@ import type {
   ConsoleSettings,
   ConsoleTheme,
   CustomSpeakingStyle,
+  DeckPlaybookCatalogItem,
   HudAppearance,
   HudDock,
   HudScreen,
@@ -91,6 +93,8 @@ import type {
   StorageCleanupCategory,
   StorageOverview,
   StudioAgentEngine,
+  StudioScriptModelSelection,
+  StyleCatalog,
   TtsProvider,
   TtsSettings,
   TtsSettingsView,
@@ -104,6 +108,11 @@ import { formatShortcutLabel, isWindowsChrome } from '../shared/platform';
 import { CardView } from '../shared/CardView';
 import { HUD_STYLES, HudPanel } from '../shared/HudPanel';
 import { ModelLogo, type ModelBrand } from '../shared/ModelLogo';
+import { PlaybooksSettingsSection } from './settings/PlaybooksSettingsSection';
+import {
+  deriveDefaultDeckModelSelection,
+  formatDeckModelSummary,
+} from './studio/channelModel';
 import { StudioModelPicker, type ControlledModelValue } from './studio/StudioModelPicker';
 import { STUDIO_THEMES, useStudioTheme, type StudioAppearancePreference } from './studio/studioTheme';
 import {
@@ -252,7 +261,19 @@ const SAMPLE: SlideCards = {
   },
 };
 
-export type SettingsTab = 'appearance' | 'hud' | 'pace' | 'keys' | 'ai' | 'agent' | 'image' | 'asr' | 'tts' | 'voice' | 'data';
+export type SettingsTab =
+  | 'appearance'
+  | 'hud'
+  | 'pace'
+  | 'keys'
+  | 'ai'
+  | 'agent'
+  | 'image'
+  | 'playbooks'
+  | 'asr'
+  | 'tts'
+  | 'voice'
+  | 'data';
 
 export const SETTINGS_HEADS: Record<SettingsTab, [string, string]> = {
   appearance: ['外观', '应用界面的明暗模式、色板与对比度，改动立刻生效。'],
@@ -262,6 +283,7 @@ export const SETTINGS_HEADS: Record<SettingsTab, [string, string]> = {
   ai: ['模型服务', '配置生成提词卡、会议纪要与项目知识库（LLM Wiki）的大语言模型和 API Key。'],
   agent: ['创作坊引擎', '选择 PPT 创作坊的 Agent 执行引擎（内置 / 本机 CLI），CLI 引擎也可用于项目知识库问答与编译。'],
   image: ['AI 配图', '配置 PPT 创作坊的 AI 插画生图通道与专用密钥。'],
+  playbooks: ['叙事体裁', '管理 PPT 创作的叙事骨架与结构规范，在新建页或对话中键入 / 即可调用。'],
   asr: ['语音转写', '会议助手使用的语音转文字服务、语言与热词。'],
   tts: ['语音试听 (TTS)', '配置口播稿朗读试听的语音合成 API、音色与默认倍速。'],
   voice: ['录音与麦克风', '设置会议助手默认录制模式，选择并测试麦克风与语音转写链路。'],
@@ -293,6 +315,7 @@ const NAV_GROUPS: NavGroupSpec[] = [
       { id: 'ai', label: '模型服务', icon: <RiSparkling2Line size={15} /> },
       { id: 'agent', label: '创作坊引擎', icon: <RiRobot2Line size={15} /> },
       { id: 'image', label: 'AI 配图', icon: <RiImageAiLine size={15} /> },
+      { id: 'playbooks', label: '叙事体裁', icon: <RiBookOpenLine size={15} /> },
     ],
   },
   {
@@ -354,13 +377,32 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   { id: 'ai-vision', tab: 'ai', group: '高级选项', label: '发送页面画面', hint: '多模态模型看图写提词卡，纯文本模型可关闭', keywords: '视觉 图片 多模态 vision 截图' },
   { id: 'ai-concurrency', tab: 'ai', group: '高级选项', label: '生成并发数', hint: '同时生成页数，遇到 429 限流时调小', keywords: '并发 429 同时生成几页' },
   { id: 'ai-wiki-compiler', tab: 'ai', group: '项目知识库（LLM Wiki）编译', label: 'Wiki 编译模型', hint: '自定义资料投喂、笔记与真题入库使用的 API 或本机 CLI 模型', keywords: 'wiki 知识库 编译 投喂 memory cli codex claude antigravity agy 模型' },
+  { id: 'ai-asset-auto-tag', tab: 'ai', group: 'PPT 资源库', label: '资源库入库自动 AI 识别标签与描述', hint: '导入图片或 SVG 时在后台静默识别分类、标签与用途摘要，不覆盖手写字段', keywords: '资源库 素材 asset auto tag ai 识别 标签 描述 自动 打标' },
   // agent
   { id: 'agent-engine', tab: 'agent', group: 'Agent 执行引擎', label: '执行方式', hint: '内置 Agent、本机 Codex CLI、Claude Code CLI 或 Antigravity CLI', keywords: 'codex claude antigravity agy acp cli studio ppt 创作坊' },
   { id: 'agent-cli-path', tab: 'agent', group: 'Agent 执行引擎', label: 'CLI 路径与模型', hint: '手动指定 Codex / Claude Code / Antigravity (agy) 可执行文件路径或模型名', keywords: 'codex claude antigravity agy path bin 路径 模型 思考深度' },
+  { id: 'agent-script-model', tab: 'agent', group: '讲稿助手模型', label: '讲稿模型', hint: '为讲稿撰写与润色单独指定模型，与 PPT 页面模型分开记忆、切换标签页自动切回', keywords: '讲稿模型 scriptModel 讲稿助手 分开 独立模型 记忆 口播稿 逐字稿 codex claude antigravity agy' },
   // image
   { id: 'image-provider', tab: 'image', group: 'AI 配图生成', label: '生图通道', hint: '本机 Codex、Gemini 生图、百炼万相 / OpenAI 兼容或仅本地上传', keywords: '配图 画图 万相 qwen-image wanx gpt-image baseurl 接口 模型 key 密钥 创作坊' },
   { id: 'image-endpoint', tab: 'image', group: 'AI 配图生成', label: '生图接口与模型', hint: '配置万相 / 通义图像 / OpenAI 生图接口地址与模型名', keywords: '万相 qwen-image wanx baseurl 模型' },
   { id: 'image-key', tab: 'image', group: 'AI 配图生成', label: '专用配图 API Key', hint: '留空自动复用同服务商已保存的 Key', keywords: '配图 key 密钥' },
+  // playbooks
+  {
+    id: 'playbooks-dual-extract',
+    tab: 'playbooks',
+    group: '样稿联动',
+    label: '导入样稿时同步提取配套体裁',
+    hint: '导入 PDF、HTML 或 PPTX 样稿时，同步归纳章节推进骨架与标题规范并与新模板自动配对',
+    keywords: '体裁 playbook 双提 样稿 规范 解决方案 产品介绍 操作手册 商业计划书 汇报 研报 演讲 技术方案 模板',
+  },
+  {
+    id: 'playbooks-library',
+    tab: 'playbooks',
+    group: '体裁列表',
+    label: '叙事体裁规范库',
+    hint: '查看内置与自定义体裁规范，支持 .zip 导入导出及从样稿提取新体裁',
+    keywords: '体裁 playbook 双提 样稿 规范 解决方案 产品介绍 操作手册 商业计划书 汇报 研报 演讲 技术方案 导入 导出',
+  },
   // asr
   { id: 'asr-provider', tab: 'asr', group: '语音转写', label: '转写服务', hint: 'Gemini、阿里云百炼 Qwen3-ASR 或 OpenAI 兼容接口', keywords: 'asr stt whisper groq sensevoice 识别' },
   { id: 'asr-language', tab: 'asr', group: '语音转写', label: '语言', hint: '中文、英文或自动识别', keywords: '语种 zh en' },
@@ -382,9 +424,15 @@ export interface SettingsModalProps {
   settings: SettingsView;
   tab: SettingsTab;
   hasKey: boolean;
+  playbooks?: DeckPlaybookCatalogItem[];
+  catalogs?: StyleCatalog[];
+  studioRunning?: boolean;
   onTab(tab: SettingsTab): void;
   onClose(): void;
+  onConfirmLeave?(): Promise<boolean>;
   onDataChanged?(category: StorageCleanupCategory | 'allCaches'): void;
+  onOpenTemplateWorkbench?(projectId: string, autoStarted: boolean, opts?: { leaveConfirmed?: boolean }): void;
+  onPlaybooksChanged?(): void;
   sample: SlideCards | null; // the open deck's selected slide, for the preview
   mode: CardMode;
   hudScreen: HudScreen;
@@ -396,14 +444,22 @@ export function SettingsModal({
   settings,
   tab,
   hasKey,
+  playbooks,
+  catalogs,
+  studioRunning,
   onTab,
   onClose,
+  onConfirmLeave,
   onDataChanged,
+  onOpenTemplateWorkbench,
+  onPlaybooksChanged,
   sample,
   mode,
   hudScreen,
   defaultPrompterSurface = 'hud',
 }: SettingsModalProps) {
+  const safeTab: SettingsTab =
+    typeof tab === 'string' && Object.prototype.hasOwnProperty.call(SETTINGS_HEADS, tab) ? tab : 'appearance';
   const { message, modal } = App.useApp();
   const studioTheme = useStudioTheme();
   const [query, setQuery] = useState('');
@@ -515,7 +571,7 @@ export function SettingsModal({
   useEffect(() => {
     if (!open || flashRowId) return;
     bodyRef.current?.scrollTo({ top: 0 });
-  }, [tab, open, flashRowId]);
+  }, [safeTab, open, flashRowId]);
 
   // Scroll to and highlight the row jumped to from search.
   useEffect(() => {
@@ -533,7 +589,7 @@ export function SettingsModal({
       window.clearTimeout(timer);
       window.clearTimeout(clear);
     };
-  }, [flashRowId, tab, open]);
+  }, [flashRowId, safeTab, open]);
 
   const trimmedQuery = query.trim().toLowerCase();
 
@@ -748,7 +804,7 @@ export function SettingsModal({
                 {group.heading && <div className="settings-nav__heading">{group.heading}</div>}
                 <ul className="settings-nav__list">
                   {group.items.map((item) => {
-                    const active = !isSearching && item.id === tab;
+                    const active = !isSearching && item.id === safeTab;
                     const hitCount = isSearching ? hitCountByTab.get(item.id) ?? 0 : 0;
                     return (
                       <li key={item.id}>
@@ -825,7 +881,7 @@ export function SettingsModal({
                 /
               </span>
               <span className="settings-breadcrumb__current">
-                {isSearching ? `搜索 “${query.trim()}”` : SETTINGS_HEADS[tab][0]}
+                {isSearching ? `搜索 “${query.trim()}”` : SETTINGS_HEADS[safeTab][0]}
               </span>
               {isSearching && <span className="settings-breadcrumb__count">{searchHits.length} 项</span>}
             </div>
@@ -846,8 +902,8 @@ export function SettingsModal({
               <SearchResults query={query.trim()} hits={searchHits} onSelect={jumpToSetting} />
             ) : (
               <>
-                {tab === 'appearance' && <AppearanceSettings flashId={flashRowId} />}
-                {tab === 'hud' && (
+                {safeTab === 'appearance' && <AppearanceSettings flashId={flashRowId} />}
+                {safeTab === 'hud' && (
                   <PrompterSettingsTab
                     prompter={settings.prompter}
                     consoleSettings={settings.console}
@@ -861,15 +917,31 @@ export function SettingsModal({
                     flashId={flashRowId}
                   />
                 )}
-                {tab === 'pace' && <PaceSettingsForm settings={settings} flashId={flashRowId} />}
-                {tab === 'keys' && <Shortcuts settings={settings} flashId={flashRowId} onRecordingChange={setRecordingShortcut} />}
-                {tab === 'ai' && <AiLlmSettings settings={settings} hasKey={hasKey} onTab={onTab} flashId={flashRowId} />}
-                {tab === 'agent' && <StudioAgentTab settings={settings} hasKey={hasKey} onTab={onTab} flashId={flashRowId} />}
-                {tab === 'image' && <ImageGenTab settings={settings} flashId={flashRowId} />}
-                {tab === 'asr' && <AsrSettingsTab settings={settings} flashId={flashRowId} />}
-                {tab === 'tts' && <TtsSettingsTab settings={settings} flashId={flashRowId} />}
-                {tab === 'voice' && <VoiceSettings settings={settings} flashId={flashRowId} />}
-                {tab === 'data' && <DataManagementTab flashId={flashRowId} onDataChanged={onDataChanged} />}
+                {safeTab === 'pace' && <PaceSettingsForm settings={settings} flashId={flashRowId} />}
+                {safeTab === 'keys' && <Shortcuts settings={settings} flashId={flashRowId} onRecordingChange={setRecordingShortcut} />}
+                {safeTab === 'ai' && <AiLlmSettings settings={settings} hasKey={hasKey} onTab={onTab} flashId={flashRowId} />}
+                {safeTab === 'agent' && <StudioAgentTab settings={settings} hasKey={hasKey} onTab={onTab} flashId={flashRowId} />}
+                {safeTab === 'image' && <ImageGenTab settings={settings} flashId={flashRowId} />}
+                {safeTab === 'playbooks' && (
+                  <PlaybooksSettingsSection
+                    settings={settings}
+                    hasKey={hasKey}
+                    playbooks={playbooks}
+                    catalogs={catalogs}
+                    studioRunning={studioRunning}
+                    flashId={flashRowId}
+                    enqueueSettingsUpdate={enqueueSettingsUpdate}
+                    onTab={onTab}
+                    onClose={onClose}
+                    onConfirmLeave={onConfirmLeave}
+                    onOpenTemplateWorkbench={onOpenTemplateWorkbench}
+                    onPlaybooksChanged={onPlaybooksChanged}
+                  />
+                )}
+                {safeTab === 'asr' && <AsrSettingsTab settings={settings} flashId={flashRowId} />}
+                {safeTab === 'tts' && <TtsSettingsTab settings={settings} flashId={flashRowId} />}
+                {safeTab === 'voice' && <VoiceSettings settings={settings} flashId={flashRowId} />}
+                {safeTab === 'data' && <DataManagementTab flashId={flashRowId} onDataChanged={onDataChanged} />}
               </>
             )}
           </div>
@@ -2566,6 +2638,23 @@ function AiLlmSettings({
         onTab={onTab}
         flashId={flashId}
       />
+
+      {/* 4. Asset Library Auto-Tagging Switch */}
+      <Group title="PPT 资源库">
+        <Row
+          id="ai-asset-auto-tag"
+          flashId={flashId}
+          label="资源库入库自动 AI 识别标签与描述"
+          hint="导入图片或 SVG 时在后台静默识别分类、标签与用途摘要，不会覆盖你手动编辑过的字段"
+        >
+          <Switch
+            checked={settings.assetAutoTag !== false}
+            onChange={(checked) =>
+              void enqueueSettingsUpdate({ assetAutoTag: checked }).catch((err) => message.error(cleanError(err)))
+            }
+          />
+        </Row>
+      </Group>
     </div>
   );
 }
@@ -3666,6 +3755,179 @@ function StudioAgentTab({
           </div>
         </section>
       </div>
+
+      {/* 3. Independent Script Assistant Model (separated from PPT deck model) */}
+      <StudioScriptModelSection
+        settings={settings}
+        activeProfile={activeProfile}
+        hasKey={hasKey}
+        onTab={onTab}
+        flashId={flashId}
+      />
+    </div>
+  );
+}
+
+function StudioScriptModelSection({
+  settings,
+  activeProfile,
+  hasKey,
+  onTab,
+  flashId,
+}: {
+  settings: SettingsView;
+  activeProfile?: LlmProfileView;
+  hasKey: boolean;
+  onTab: (tab: SettingsTab) => void;
+  flashId: string | null;
+}) {
+  const { message } = App.useApp();
+  const agent = settings.studioAgent;
+  const custom = agent?.scriptModel ?? null;
+  const isCustom = Boolean(custom);
+
+  const channelCtx = useMemo(
+    () => ({
+      studioAgent: agent,
+      llmSettings: settings.llm,
+      llmModel: settings.model,
+      llmProfiles: settings.llmProfiles,
+      activeLlmProfileId: settings.activeLlmProfileId,
+      fallbackHasKey: hasKey,
+    }),
+    [agent, settings.llm, settings.model, settings.llmProfiles, settings.activeLlmProfileId, hasKey],
+  );
+
+  const deckSummary = useMemo(() => formatDeckModelSummary(channelCtx), [channelCtx]);
+
+  const saveScriptModel = async (next: StudioScriptModelSelection | null) => {
+    try {
+      await enqueueSettingsUpdate({ studioAgent: { scriptModel: next } });
+    } catch (err) {
+      message.error(cleanError(err));
+    }
+  };
+
+  const controlledValue: ControlledModelValue | undefined = custom
+    ? {
+        engine: custom.engine,
+        ...(custom.engine === 'builtin' && custom.profileId ? { profileId: custom.profileId } : {}),
+        ...(custom.model ? { model: custom.model } : {}),
+        ...(custom.thinkingEffort ? { thinkingEffort: custom.thinkingEffort } : {}),
+      }
+    : undefined;
+
+  const readyHint = useMemo(() => {
+    if (!custom) return null;
+    if (custom.engine === 'antigravity-cli') {
+      return {
+        ok: Boolean(agent?.agyDetected),
+        text: agent?.agyDetected
+          ? '已检测到本机 Antigravity CLI，讲稿助手与口播稿生成将使用该模型执行（不影响 PPT 页面模型）。'
+          : '未检测到本机 Antigravity CLI，请在上方检查 agy 路径或安装 Antigravity CLI。',
+      };
+    }
+    if (custom.engine === 'claude-cli') {
+      return {
+        ok: Boolean(agent?.claudeDetected),
+        text: agent?.claudeDetected
+          ? '已检测到本机 Claude Code CLI，讲稿助手与口播稿生成将使用该模型执行（不影响 PPT 页面模型）。'
+          : '未检测到本机 Claude Code CLI，请在上方检查 claude 路径或安装 Claude Code CLI。',
+      };
+    }
+    if (custom.engine === 'codex-cli') {
+      return {
+        ok: Boolean(agent?.codexDetected),
+        text: agent?.codexDetected
+          ? '已检测到本机 Codex CLI，讲稿助手与口播稿生成将使用该模型执行（不影响 PPT 页面模型）。'
+          : '未检测到本机 Codex CLI，请在上方检查 codex 路径或安装 Codex CLI。',
+      };
+    }
+    const targetProfile =
+      (custom.profileId ? settings.llmProfiles?.find((p) => p.id === custom.profileId) : null) ?? activeProfile;
+    const isLocal =
+      targetProfile?.provider === 'openai' &&
+      /^https?:\/\/(localhost|127\.|\[::1\])/i.test(targetProfile.baseUrl || '');
+    const keyReady = targetProfile ? targetProfile.keySource !== 'none' || isLocal : hasKey;
+    const profileName = targetProfile?.name || activeProviderLabel(settings);
+    return {
+      ok: keyReady,
+      text: keyReady
+        ? `使用「${profileName}」API 通道执行讲稿撰写与润色（不影响 PPT 页面模型与全局默认服务）。`
+        : `所选 API 配置「${profileName}」尚未填写 API Key，请前往「模型服务」补充或切换其他模型。`,
+    };
+  }, [custom, agent, settings, activeProfile, hasKey]);
+
+  return (
+    <div className="agent-detail">
+      <Group title="讲稿助手模型">
+        <Row
+          id="agent-script-model"
+          flashId={flashId}
+          label="讲稿模型来源"
+          hint={
+            isCustom
+              ? '用于 Studio「讲稿」标签页、口播稿批量/单页生成与文稿工作台「讲稿助手」，与 PPT 页面模型分开记忆。'
+              : `当前跟随 PPT 页面模型（${deckSummary}）；在「讲稿」标签页切换模型时会自动转为独立记忆。`
+          }
+        >
+          <Segmented
+            size="small"
+            value={isCustom ? 'custom' : 'default'}
+            onChange={(val) => {
+              if (val === 'default') {
+                void saveScriptModel(null);
+              } else {
+                void saveScriptModel(deriveDefaultDeckModelSelection(channelCtx));
+              }
+            }}
+            options={[
+              { label: '跟随 PPT 页面模型', value: 'default' },
+              { label: '单独指定模型', value: 'custom' },
+            ]}
+          />
+        </Row>
+
+        {isCustom && controlledValue && (
+          <Row
+            label="指定讲稿模型"
+            hint={readyHint?.text}
+            below={
+              readyHint && !readyHint.ok && custom?.engine === 'builtin' ? (
+                <div style={{ marginTop: 6 }}>
+                  <Button size="small" onClick={() => onTab('ai')}>
+                    前往配置模型服务 <RiArrowRightSLine size={14} />
+                  </Button>
+                </div>
+              ) : undefined
+            }
+          >
+            <StudioModelPicker
+              studioAgent={settings.studioAgent}
+              llmSettings={settings.llm}
+              llmModel={settings.model}
+              llmProfiles={settings.llmProfiles}
+              activeLlmProfileId={settings.activeLlmProfileId}
+              hasKey={hasKey}
+              controlledValue={controlledValue}
+              scopeLabel="讲稿模型"
+              onControlledChange={(next) => {
+                void saveScriptModel({
+                  engine: next.engine,
+                  ...(next.engine === 'builtin' && next.profileId ? { profileId: next.profileId } : {}),
+                  ...(next.model ? { model: next.model } : {}),
+                  ...(next.thinkingEffort
+                    ? { thinkingEffort: next.thinkingEffort as WikiChatEffortLevel }
+                    : {}),
+                });
+              }}
+              placement="bottomRight"
+              variant="hub"
+              onOpenSettings={() => onTab('ai')}
+            />
+          </Row>
+        )}
+      </Group>
     </div>
   );
 }
@@ -6622,13 +6884,16 @@ function DataManagementTab({
         return;
       }
       const isSlimAudio = item.id === 'meetingAudio';
+      const isAssetLibrary = item.id === 'assetLibrary';
       const osTrash = isWindowsChrome() ? 'Windows 回收站' : 'macOS 废纸篓';
       const shortTrash = isWindowsChrome() ? '回收站' : '废纸篓';
       modal.confirm({
         title: isSlimAudio ? '仅清理会议原录音文件？' : `清理「${item.label}」？`,
         content: isSlimAudio
           ? `将把 ${item.itemCount} 段已完成会议的原录音文件（共 ${formatStorageBytes(item.bytes)}）移至${osTrash}。所有转写文字、会议纪要与已沉淀到项目空间的记忆都会 100% 保留。`
-          : `将把 ${item.itemCount} ${item.itemUnit.replace(/^[^\u4e00-\u9fff]*/, '')}（共 ${formatStorageBytes(item.bytes)}）移至${osTrash}，误删可从${shortTrash}恢复。你的 API Key 与系统设置不受影响。`,
+          : isAssetLibrary
+            ? `将把资源库中的 ${item.itemCount} ${item.itemUnit.replace(/^[^\u4e00-\u9fff]*/, '')}（共 ${formatStorageBytes(item.bytes)}）移至${osTrash}，误删可从${shortTrash}恢复。已生成的历史 PPT 画面通过独立快照保留，不受影响。`
+            : `将把 ${item.itemCount} ${item.itemUnit.replace(/^[^\u4e00-\u9fff]*/, '')}（共 ${formatStorageBytes(item.bytes)}）移至${osTrash}，误删可从${shortTrash}恢复。你的 API Key 与系统设置不受影响。`,
         okText: isSlimAudio ? `移至${shortTrash}并保留纪要` : `移至${shortTrash}`,
         okButtonProps: { danger: !isSlimAudio },
         cancelText: '取消',
@@ -6648,12 +6913,14 @@ function DataManagementTab({
     const rehearsalsBytes = byId.get('rehearsals') ?? 0;
     const cacheTotal = (byId.get('ttsCache') ?? 0) + (byId.get('appCache') ?? 0) + rehearsalsBytes;
     const studioBytes = byId.get('studio') ?? 0;
+    const assetLibraryBytes = byId.get('assetLibrary') ?? 0;
     const meetingAudioBytes = byId.get('meetingAudio') ?? 0;
     const meetingOtherBytes = Math.max(0, (byId.get('meetings') ?? 0) - meetingAudioBytes);
     const decksNetBytes = Math.max(0, (byId.get('decks') ?? 0) - rehearsalsBytes);
     const otherBytes = (byId.get('wikis') ?? 0) + (byId.get('customStyles') ?? 0) + meetingOtherBytes;
     const raw = [
       { key: 'studio', label: 'PPT 创作坊', bytes: studioBytes, color: '#3b82f6' },
+      { key: 'assetLibrary', label: '资源库', bytes: assetLibraryBytes, color: '#06b6d4' },
       { key: 'meetingAudio', label: '会议原录音', bytes: meetingAudioBytes, color: '#f59e0b' },
       { key: 'decks', label: '导入文稿', bytes: decksNetBytes, color: '#8b5cf6' },
       { key: 'cache', label: '可清理缓存', bytes: cacheTotal, color: '#10b981' },
@@ -6814,6 +7081,15 @@ function DataManagementTab({
                     {item.itemCount} {item.itemUnit}
                   </small>
                 </span>
+                {item.id === 'assetLibrary' && (
+                  <Button
+                    size="small"
+                    icon={<RiFolderOpenLine size={13} />}
+                    onClick={() => void api.assetOpenInFinder().catch((err) => message.error(cleanError(err)))}
+                  >
+                    打开目录
+                  </Button>
+                )}
                 <Button
                   size="small"
                   danger={item.id !== 'meetingAudio'}

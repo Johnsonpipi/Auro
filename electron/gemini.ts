@@ -20,7 +20,7 @@ import {
 } from './llm-json';
 import { currentSettings, llmSettings } from './settings';
 import { SseReader } from './sse';
-import { GenerationStats, LlmThinkingEffort, ModelOption, StudioTokenUsage } from './types';
+import { GenerationStats, LlmProvider, LlmThinkingEffort, ModelOption, StudioTokenUsage } from './types';
 
 // Plain REST calls. net.fetch goes through Chromium's network stack, so it follows the macOS system
 // proxy (Node's fetch would ignore it).
@@ -374,6 +374,7 @@ export function buildGeminiToolJsonRequestBody(
 }
 
 export interface GenerateOptions {
+  provider?: LlmProvider;
   fast?: boolean;
   /** Enable SSE streaming without disabling reasoning (useful for long whole-deck JSON progress & truncation salvage). */
   stream?: boolean;
@@ -437,7 +438,8 @@ export function isThinkingConfigError(message: string): boolean {
 }
 
 export async function generateJson<T>(model: string, systemPrompt: string, parts: Part[], responseSchema: object, options: GenerateOptions = {}): Promise<T> {
-  const key = options.apiKey ?? apiKey();
+  const key = options.apiKey !== undefined ? options.apiKey.trim() : apiKey();
+  if (!key) throw new GeminiError('还没有配置 Gemini API Key，请先到「设置」里填写', 0);
   const baseUrl = (options.baseUrl ?? API).replace(/\/+$/, '');
   const doFetch: typeof fetch =
     options.fetchImpl ?? ((net?.fetch ? net.fetch.bind(net) : globalThis.fetch) as typeof fetch);

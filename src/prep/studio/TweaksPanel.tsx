@@ -1,11 +1,19 @@
 // Deck-wide tweaks: style, title, brand and timing.
 import {
+  RiImage2Line,
   RiUpload2Line,
 } from '@remixicon/react';
 import { App as AntApp, Button, Input, InputNumber } from 'antd';
 import { useEffect, useRef, useState } from 'react';
-import type { PptStyleId, StyleCatalog, StudioOutline } from '../../../electron/types';
+import type {
+  AssetSummary,
+  PptStyleId,
+  StudioOutline,
+  StyleCatalog,
+  WikiSummary,
+} from '../../../electron/types';
 import { api } from '../../api';
+import { AssetPickerModal } from '../assets';
 
 function cleanRpcError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
@@ -13,21 +21,29 @@ function cleanRpcError(err: unknown): string {
 }
 
 export function TweaksPanel({
+  projectId,
   outline,
   catalogs,
+  wikis = [],
+  activeWikiId = null,
   hasSlides,
   hasKey = true,
   busy,
+  pickerZIndex,
   onGuardKey,
   onOpenSettings,
   onBeforeApply,
   onClose,
 }: {
+  projectId?: string;
   outline: StudioOutline;
   catalogs: StyleCatalog[];
+  wikis?: WikiSummary[];
+  activeWikiId?: string | null;
   hasSlides: boolean;
   hasKey?: boolean;
   busy: boolean;
+  pickerZIndex?: number;
   onGuardKey?(): boolean;
   onOpenSettings?(): void;
   onBeforeApply?(): Promise<void>;
@@ -41,6 +57,8 @@ export function TweaksPanel({
   const [qaMin, setQaMin] = useState(Math.round(outline.qaSec / 60));
   const [saving, setSaving] = useState(false);
   const [choosingLogo, setChoosingLogo] = useState(false);
+  const [applyingLibraryLogo, setApplyingLibraryLogo] = useState(false);
+  const [logoPickerOpen, setLogoPickerOpen] = useState(false);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -52,14 +70,30 @@ export function TweaksPanel({
   // not reset by later state pushes, which would wipe what is being typed.
 
   const styleChanged = styleId !== outline.styleId;
+  const hasLogo = Boolean(outline.logoAsset || outline.logoAssetDark);
+  const hasDualLogo = Boolean(outline.logoAsset && outline.logoAssetDark);
+
+  const handleApplyLibraryLogo = async (asset: AssetSummary) => {
+    if (busy || saving || choosingLogo || applyingLibraryLogo) return;
+    setApplyingLibraryLogo(true);
+    try {
+      if (onBeforeApply) await onBeforeApply();
+      if (!mountedRef.current) return;
+      await api.studioApplyAssetAsLogo(asset.id, projectId);
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    } finally {
+      if (mountedRef.current) setApplyingLibraryLogo(false);
+    }
+  };
 
   return (
     <div className="studio-popover">
       <div className="studio-popover__head">
         <strong>全局视觉与品牌微调</strong>
-        {outline.logoAsset && (
+        {hasLogo && (
           <span className="studio-badge studio-badge--success">
-            已设 Logo
+            {hasDualLogo ? '已设浅/深双态 Logo' : '已设 Logo'}
           </span>
         )}
       </div>
@@ -98,31 +132,42 @@ export function TweaksPanel({
 
       <div className="studio-field">
         <label>品牌署名与页眉 Logo</label>
-        <div className="studio-inline-row">
+        <div className="studio-logo-field-stack">
           <Input
             size="small"
             value={brandName}
             placeholder="例如：华宇数智"
             onChange={(e) => setBrandName(e.target.value)}
           />
-          <Button
-            size="small"
-            icon={<RiUpload2Line size={13} />}
-            loading={choosingLogo}
-            disabled={busy || saving || choosingLogo}
-            onClick={() => {
-              if (busy || saving || choosingLogo) return;
-              setChoosingLogo(true);
-              void api
-                .studioChooseLogo()
-                .catch((err) => message.error(cleanRpcError(err)))
-                .finally(() => {
-                  if (mountedRef.current) setChoosingLogo(false);
-                });
-            }}
-          >
-            换 Logo
-          </Button>
+          <div className="studio-logo-dual-acts">
+            <Button
+              size="small"
+              icon={<RiImage2Line size={13} />}
+              loading={applyingLibraryLogo}
+              disabled={busy || saving || choosingLogo || applyingLibraryLogo}
+              onClick={() => setLogoPickerOpen(true)}
+            >
+              从资源库选 Logo
+            </Button>
+            <Button
+              size="small"
+              icon={<RiUpload2Line size={13} />}
+              loading={choosingLogo}
+              disabled={busy || saving || choosingLogo || applyingLibraryLogo}
+              onClick={() => {
+                if (busy || saving || choosingLogo || applyingLibraryLogo) return;
+                setChoosingLogo(true);
+                void api
+                  .studioChooseLogo()
+                  .catch((err) => message.error(cleanRpcError(err)))
+                  .finally(() => {
+                    if (mountedRef.current) setChoosingLogo(false);
+                  });
+              }}
+            >
+              上传本地文件
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -209,6 +254,22 @@ export function TweaksPanel({
           {styleChanged && hasSlides ? '应用并迁移整套风格' : '应用微调'}
         </Button>
       </div>
+
+      <AssetPickerModal
+        open={logoPickerOpen}
+        mode="single"
+        title="从资源库选择品牌 Logo"
+        subtitle="支持浅底标准版与深底反白版自动配对，单色 SVG 将自动生成深底反白版本"
+        wikis={wikis}
+        activeWikiId={activeWikiId}
+        defaultKind="logo"
+        zIndex={pickerZIndex}
+        onSelect={(picked) => {
+          setLogoPickerOpen(false);
+          if (picked[0]) void handleApplyLibraryLogo(picked[0]);
+        }}
+        onClose={() => setLogoPickerOpen(false)}
+      />
     </div>
   );
 }

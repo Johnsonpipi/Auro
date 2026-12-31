@@ -8562,6 +8562,88 @@
   color: var(--wk-ink);
 }
 
+.wk-ed-rail__sec-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wk-ed-rail__link-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--wk-muted);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.wk-ed-rail__link-ico:hover {
+  background: var(--wk-hover);
+  color: var(--wk-ink);
+}
+
+.wk-ed-rail__assets-zone {
+  position: relative;
+  border-radius: 10px;
+  transition: background 140ms ease, box-shadow 140ms ease;
+}
+
+.wk-ed-rail__assets-zone.is-asset-drag {
+  padding: 6px;
+  margin: -6px;
+  background: color-mix(in srgb, var(--primary) 6%, var(--wk-bg));
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--primary) 50%, transparent);
+}
+
+.wk-ed-rail__assets-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.wk-ed-rail__asset-tile {
+  aspect-ratio: 4 / 3;
+  padding: 5px;
+  border-radius: 8px;
+  border: 1px solid var(--wk-card-border);
+  background-color: var(--wk-card-solid);
+  background-image:
+    linear-gradient(45deg, var(--wk-track-bg) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--wk-track-bg) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--wk-track-bg) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--wk-track-bg) 75%);
+  background-size: 10px 10px;
+  background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: pointer;
+  color: var(--wk-muted);
+  transition: border-color 130ms ease;
+}
+
+.wk-ed-rail__asset-tile:hover {
+  border-color: var(--wk-control-border-hover);
+}
+
+.wk-ed-rail__asset-tile img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.wk-ed-sheet__assets-pane {
+  padding-top: 18px;
+}
+
 /* ── Level 2: Project Meetings Tab (ProjectMeetingsPane) ────────────────── */
 
 .wk-mtg-pane {
