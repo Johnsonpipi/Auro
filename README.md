@@ -4,15 +4,15 @@
 
 # Auro
 
-### Presentation studio and teleprompter for macOS & Windows
+### Open-source AI presentation studio and stealth teleprompter for macOS & Windows
 
-**Draft slides with AI, rehearse to a time budget and follow your notes in a separate window.**<br>
-Auro brings meeting notes, project files, slide creation, rehearsal and presenting into one desktop app.<br>
+**Generate editable PPTX decks with AI, rehearse to a time budget, and present with a capture-protected teleprompter.**<br>
+Auro is a local-first desktop app that brings meeting notes, project knowledge, AI slide creation (built-in agent or Claude Code, Codex & Antigravity CLI), rehearsal, and live presenting into one workspace.<br>
 Projects are stored locally. Cloud features send relevant content to the services you select. Read the [privacy guide](PRIVACY.md) before importing sensitive material.
 
 ![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Electron](https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white) ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB) [![Licenses](https://img.shields.io/badge/licenses-see_notices-111111)](THIRD_PARTY_NOTICES.md)
 
-**[Quick start](#quick-start)** &nbsp;·&nbsp; **[Features](#what-it-does)** &nbsp;·&nbsp; [Windows FAQ](#windows-faq) &nbsp;·&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
+**[Quick start](#quick-start)** &nbsp;·&nbsp; **[Features](#what-it-does)** &nbsp;·&nbsp; **[Compare](#how-auro-compares)** &nbsp;·&nbsp; **[FAQ](#faq)** &nbsp;·&nbsp; [Windows FAQ](#windows-faq) &nbsp;·&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
 
 <br>
 
@@ -34,6 +34,20 @@ A big presentation is usually spread across five tools: one to record the kickof
 It's for you if you give important talks, pitches or project reviews and want the prep and the delivery in one place. If you only need a plain teleprompter, it's probably more than you need.
 
 Requires **macOS 13 or later** (Apple Silicon recommended) or **Windows 10/11 (64-bit)**.
+
+## How Auro compares
+
+Most tools handle only one half of presenting: either generating slides or scrolling a script. Auro connects meeting memory, editable PPTX generation, time-budgeted rehearsal, and capture-protected delivery in one local desktop app.
+
+| Dimension | Auro | Cloud AI slide tools (e.g. Gamma) | Open-source slide generators (e.g. Presenton) | Standalone teleprompters (e.g. QPrompt) |
+| :-- | :-- | :-- | :-- | :-- |
+| **Deployment & storage** | Local-first desktop app (macOS & Windows), projects saved on disk | Cloud web app | Web / Docker / desktop | Local desktop app |
+| **Models & BYOK** | Built-in agent (Gemini, OpenAI-compatible, DeepSeek, Ollama) + local **Claude Code**, **Codex** & **Antigravity CLI** | Vendor-managed subscription | Cloud API keys & local Ollama | No slide generation |
+| **Editable PPTX export** | Native editable text, supported ECharts charts, showcase groups, `asvg:svgBlip` vector icons & speaker notes | PPTX export (layout fidelity varies) | Editable PPTX & PDF | None |
+| **Meeting memory & wiki** | Record/import meetings → confirmed project wiki & Q&A bank reused by the slide agent | None | None | None |
+| **Rehearsal & pacing** | Per-slide time budget, cue cards, live pacing alerts & skip suggestions | None | None | Manual or speed-based scrolling |
+| **Live delivery & stealth** | Capture-protected prompter window, screen-mirroring kill switch & PowerPoint slide sync | Browser presentation | Slide export / web view | Dedicated teleprompter without AI prep or PowerPoint sync |
+| **Best fit** | End-to-end prep and delivery for pitches, reviews, and live talks | Quick browser-hosted decks and online link sharing | API-driven or standalone prompt-to-deck generation | Video recording or reading a finished script |
 
 ## Quick start
 
@@ -163,7 +177,27 @@ Keys can also come from the environment: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `DA
 
 The search shortcut works in the main window. You can rebind the system-wide shortcuts in **Settings → Shortcuts**, which also warns you about conflicts with other apps.
 
-## Windows FAQ
+## FAQ
+
+**Is Auro an open-source alternative to Gamma or Beautiful.ai?**<br>
+Yes, for local-first desktop workflows where you want to bring your own API keys (Gemini, OpenAI-compatible, DeepSeek, local Ollama) or local coding CLIs, export editable `.pptx` files, and rehearse/present from the same app. If you mainly need quick browser-hosted decks and online link sharing, a cloud web tool like Gamma is simpler.
+
+**Can I build PowerPoint decks with Claude Code, Codex CLI, or Antigravity CLI?**<br>
+Yes. In **Settings → Model Services / Studio Engine**, Auro connects to your signed-in **Claude Code CLI**, **Codex CLI**, or **Antigravity CLI** (`agy acp`) through their official protocols and reuses sessions. You can drop in PDFs, DOCX, Markdown, screenshots, or an old `.pptx` and export an editable 16:9 `.pptx` with speaker notes—without a separate AI slide subscription.
+
+**Can Auro run offline or with local models like Ollama?**<br>
+Projects, templates, assets, recordings, and rehearsal logs are stored locally on disk. You can configure a local **Ollama** (or OpenAI-compatible) endpoint for text generation and a local `/audio/transcriptions` server such as `faster-whisper` for speech-to-text. Optional features—cloud image generation, Gemini PDF prep, AI asset tagging, or remote CLI providers—still send data to the services you choose. See [PRIVACY.md](PRIVACY.md).
+
+**Are exported PPTX files editable in Microsoft PowerPoint?**<br>
+Yes. Studio exports 16:9 `.pptx` decks with editable text and speaker notes. Supported ECharts charts and showcase blocks (`window-frame`, `ui-callout` with `<a:srcRect>` cropped screenshots, `step-rail`, `bento-showcase`) export as native editable PowerPoint elements, and sanitized SVG logos/icons embed as dual-track `asvg:svgBlip` vectors with 3× PNG fallbacks. Complex visual effects fall back to images.
+
+**How does the stealth teleprompter avoid showing up during screen sharing in Zoom, Teams, or Google Meet?**<br>
+The prompter and mini controller turn on OS-level capture protection on both macOS and Windows, and Auro automatically hides the prompter if screen mirroring is detected. Because newer macOS (`ScreenCaptureKit`) and some meeting clients can still capture protected windows during full-screen sharing, share **only the presentation window** (or present on an external display) and check the audience view before starting.
+
+**Can I use Auro with an existing PowerPoint or PDF deck?**<br>
+Yes. Import any `.pptx` or `.pdf` into the prep desk to generate time-budgeted cue cards and oral scripts, with incremental sync when the source deck changes. You can present in Auro's native full-screen stage or directly in Microsoft PowerPoint, where Auro tracks slide changes automatically via AppleScript (macOS) or PowerPoint COM (Windows).
+
+### Windows FAQ
 
 | Question | What to try |
 | :-- | :-- |

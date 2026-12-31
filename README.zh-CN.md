@@ -4,15 +4,15 @@
 
 # Auro
 
-### 支持 macOS 与 Windows 的演示与提词助手
+### 开源 AI PPT 制作与防录屏演讲提词助手（macOS & Windows）
 
-**用 AI 准备幻灯片，按目标时长排练，放映时在独立浮窗里查看讲稿。**<br>
-Auro 把会议记录、项目资料、PPT 创作、排练和放映集中在一个桌面应用里。<br>
+**用 AI 生成原生可编辑 PPTX，按目标时长排练，放映时在防录屏提词浮窗里查看讲稿。**<br>
+Auro 是一款本地优先的开源桌面应用，把会议记录、项目知识库、AI Agent 制图（内置 Agent 或本机 Claude Code / Codex / Antigravity CLI）、按时长排练和放映提词放进同一个工作台。<br>
 项目保存在本机。启用云端模型或转写服务时，相关内容会发送给服务商。请在导入敏感资料前阅读[隐私说明](PRIVACY.zh-CN.md)。
 
 ![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Electron](https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white) ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB) [![Licenses](https://img.shields.io/badge/licenses-see_notices-111111)](THIRD_PARTY_NOTICES.md)
 
-**[快速开始](#快速开始)** &nbsp;·&nbsp; **[功能](#功能一览)** &nbsp;·&nbsp; [Windows 常见问题](#windows-常见问题) &nbsp;·&nbsp; [参与贡献](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; [English](README.md) · **简体中文**
+**[快速开始](#快速开始)** &nbsp;·&nbsp; **[功能](#功能一览)** &nbsp;·&nbsp; **[对比](#与常见工具的差异)** &nbsp;·&nbsp; **[常见问题](#常见问题)** &nbsp;·&nbsp; [Windows 常见问题](#windows-常见问题) &nbsp;·&nbsp; [参与贡献](CONTRIBUTING.md) &nbsp;·&nbsp; [LINUX DO](https://linux.do/) &nbsp;·&nbsp; [English](README.md) · **简体中文**
 
 <br>
 
@@ -34,6 +34,20 @@ Auro 把会议记录、项目资料、PPT 创作、排练和放映集中在一�
 如果你经常要做汇报、售前方案讲解或项目答辩，希望准备和开讲都在一个地方完成，那它适合你。如果只需要一个简单的提词器，它可能功能太多了。
 
 支持 **macOS 13 或更新版本**（推荐 Apple Silicon）以及 **Windows 10/11（64 位）**。
+
+## 与常见工具的差异
+
+常见工具通常只覆盖汇报流程的一端：要么只做幻灯片生成，要么只做纯文本提词。Auro 把会议知识沉淀、原生可编辑 PPTX 制作、按时长排练和防录屏演讲提词放进同一个本地桌面应用里。
+
+| 维度 | Auro | 云端 AI PPT 工具（如 Gamma） | 开源 AI PPT 生成器（如 Presenton） | 独立演讲提词器（如 QPrompt） |
+| :-- | :-- | :-- | :-- | :-- |
+| **形态与数据** | 本地优先桌面应用（macOS & Windows），项目保存在本机 | 云端网页服务 | Web / Docker / 桌面端 | 本地桌面应用 |
+| **模型与 CLI 接入** | 内置 Agent（Gemini、OpenAI 兼容、DeepSeek、百炼、Ollama）+ 本机 **Claude Code** / **Codex** / **Antigravity CLI** | 平台内置订阅制模型 | 自带 API Key 或本机 Ollama | 不涉及 PPT 生成 |
+| **可编辑 PPTX 导出** | 原生可编辑文本、支持的 ECharts 图表、展示原语、`asvg:svgBlip` 矢量图标与演讲者备注 | 支持导出 PPTX（版式还原视模板而定） | 可编辑 PPTX / PDF | 无 |
+| **会议记忆与知识库** | 录会议或导入录音 → 人工确认入库项目 Wiki 与问答库，制图和对话直接检索 | 无 | 无 | 无 |
+| **排练与配速** | 按总时长分配每页秒数，生成指导卡与口播稿，超时提示可略过页 | 无 | 无 | 仅支持滚屏配速 |
+| **现场放映与隐身提词** | 防录屏提词浮窗、屏幕镜像自动隐藏（熔断）与 PowerPoint 翻页联动 | 浏览器演示 | 导出或网页查看 | 专注提词滚屏，不含 AI 备稿与 PPT 联动 |
+| **适合场景** | 重要汇报、售前方案、项目答辩的完整准备与现场开讲 | 快速做网页演示并在线分享链接 | 通过 API 或简单提示词批量生成幻灯片 | 录口播视频或照稿朗读 |
 
 ## 快速开始
 
@@ -163,7 +177,27 @@ API Key 也可以通过环境变量提供：`GEMINI_API_KEY`、`OPENAI_API_KEY`�
 
 搜索快捷键在主窗口内使用。其余系统级快捷键可在 **设置 → 快捷键** 中修改，和其他应用冲突时会提醒你。
 
-## Windows 常见问题
+## 常见问题
+
+**Auro 可以作为 Gamma 或其他云端 AI PPT 工具的开源替代吗？**<br>
+可以。如果你的核心诉求是本地保存资料、自带模型 Key（Gemini、DeepSeek、阿里云百炼、硅基流动、本机 Ollama）或复用已登录的编程 CLI、导出可编辑 `.pptx`，并且顺带完成讲稿排练和现场提词，Auro 很合适。如果只需要快速做网页演示并分享在线链接，Gamma 这类云端工具会更轻量。
+
+**可以直接用 Claude Code、Codex CLI 或 Antigravity CLI 来做 PPT 吗？**<br>
+可以。在 **设置 → 模型服务 / 创作坊引擎** 中，Auro 通过官方协议接入本机已登录的 **Claude Code CLI**、**Codex CLI** 或 **Antigravity CLI**（`agy acp`）并复用会话。拖入 PDF、Word、Markdown、截图或旧 `.pptx`，就能直接生成 16:9 幻灯片并导出含演讲者备注的可编辑 `.pptx`，不需要额外买一份 AI PPT 会员。
+
+**可以离线或接本机 Ollama 运行吗？**<br>
+文稿、模板、素材库、录音和排练记录默认都存在本机磁盘。大语言模型可以指向本机 **Ollama** 或兼容 OpenAI 接口的本地服务，语音转写可以通过 `/audio/transcriptions` 接入本机 `faster-whisper`。如果开启了云端配图、Gemini PDF 解析、资源库 AI 自动打标或云端 CLI，对应请求仍会发往所选服务商，详见[隐私说明](PRIVACY.zh-CN.md)。
+
+**导出的 PPTX 在 PowerPoint / WPS 里真的可编辑吗？**<br>
+是的。创作坊导出 16:9 `.pptx` 并保留演讲者备注：正文文字、支持的 ECharts 图表、展示原语（`window-frame`、带 `<a:srcRect>` 裁切原图的 `ui-callout`、`step-rail`、`bento-showcase`）都会导出为原生可编辑对象；SVG Logo 与图标以 `asvg:svgBlip` 矢量 + 3× PNG 双轨嵌入。仅部分复杂视觉效果会保留为图片。
+
+**线上开会（腾讯会议 / 飞书 / Zoom / Teams）共享屏幕时，防录屏提词浮窗怎么避免被对方看到？**<br>
+提词浮窗和放映小窗在 macOS 与 Windows 上均默认开启系统级防录屏保护，检测到屏幕镜像时会自动隐藏浮窗。由于较新 macOS（`ScreenCaptureKit`）及部分会议软件在「共享整个屏幕」时仍可能拍到受保护浮窗，线上会议请**只共享放映窗口**（或接外接屏放映），开讲前先确认一次接收端画面。
+
+**我已经做好了现成的 PPTX 或 PDF，还能用 Auro 做演讲提词和排练吗？**<br>
+可以。把现有 `.pptx` 或 `.pdf` 导入备战台即可按目标时长生成指导卡和口播稿；原稿改动后支持增量同步，保留你手改的内容和排练记录。放映时既可以用 Auro 原生全屏放映，也可以继续用 **Microsoft PowerPoint** 放映，Auro 会自动跟上翻页（macOS 通过 AppleScript，Windows 通过 PowerPoint COM）。
+
+### Windows 常见问题
 
 | 遇到的问题 | 可以怎么做 |
 | :-- | :-- |
