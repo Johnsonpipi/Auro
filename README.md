@@ -37,7 +37,7 @@ Requires **macOS 13 or later** (Apple Silicon recommended) or **Windows 10/11 (6
 
 ## Quick start
 
-**1 · Install Auro 0.3.0**. Download the [macOS DMG (Apple Silicon)](https://github.com/Johnsonpipi/Auro/releases/download/v0.3.0/Auro-0.3.0-arm64.dmg) or the [Windows installer (x64)](https://github.com/Johnsonpipi/Auro/releases/download/v0.3.0/Auro-0.3.0-Setup-x64.exe). The Mac app is ad hoc signed and has not been notarized. The Windows installer is unsigned. See the [release notes and SHA-256 checksums](https://github.com/Johnsonpipi/Auro/releases/tag/v0.3.0) before installing.
+**1 · Install Auro 0.3.1**. Download the [macOS DMG (Apple Silicon)](https://github.com/Johnsonpipi/Auro/releases/download/v0.3.1/Auro-0.3.1-arm64.dmg) or the [Windows installer (x64)](https://github.com/Johnsonpipi/Auro/releases/download/v0.3.1/Auro-0.3.1-Setup-x64.exe). The Mac app is ad hoc signed and has not been notarized. The Windows installer is unsigned. See the [release notes and SHA-256 checksums](https://github.com/Johnsonpipi/Auro/releases/tag/v0.3.1) before installing.
 
 To run from source, install Node.js 22.12.0 or later. In the project root, run `npm ci` and then `npm start`. Electron may download its runtime on the first launch. See [Build from source](#build-from-source).
 
@@ -64,16 +64,16 @@ Each step reads what the previous one produced. The studio agent already knows w
 
 A tool-calling agent that turns rough material into a finished 16:9 deck.
 
-- **Any engine, any model**: the built-in agent (Gemini or any OpenAI-compatible API), or your local **Codex CLI**, **Claude Code CLI** or **Antigravity CLI** (`agy acp`). Star your favorite models and switch between them from the chat bar.
-- **Eight built-in playbooks & delivery modes**: tailor deck structure, pacing and copy rules with *Solution Pitch* (`/解决方案`), *Product Showcase* (`/产品介绍`), *User Manual & Training* (`/操作手册`), *Business Plan & Pitch* (`/商业计划书`), *Work Review & Ops Retro* (`/工作汇报`), *Industry Research* (`/行业研究`, defaults to `handout`), *Keynote Speech* (`/主题演讲`) and *Technical Review* (`/技术方案`). Type `/` in Studio Hub, the composer or PPTX import to pin or switch a playbook (`/auto` / `/自动` restores auto-detection), or extract custom playbooks locally from existing PPTX, PDF or document files. Delivery adapts across `live-talk`, `training` and self-contained `handout` modes.
-- **Add references**. Drop in or pick PDFs, DOCX, Markdown, CSV, JSON, HTML, images and videos (MP4 / MOV / WebM). Paste screenshots with `⌘V` / `Ctrl+V`. Uploaded screenshots and short screen recordings support keyframe inspection so UI walkthroughs align with real visible controls. Drop in a single `.pptx` to redesign an existing deck using its images and speaker notes as references.
+- **Any engine, any model — with separate slide and script models**: use the built-in agent (Gemini or any OpenAI-compatible API) or your local **Codex CLI**, **Claude Code CLI** or **Antigravity CLI** (`agy acp`). Star favorite models to switch quickly from the chat bar, and keep an independent model for the **Script** channel (including external deck script generation and rewrites) so switching between **Slides** and **Script** automatically switches models without toggling back and forth.
+- **Eight built-in playbooks & delivery modes**: tailor deck structure, pacing and copy rules with *Solution Pitch* (`/解决方案`), *Product Showcase* (`/产品介绍`), *User Manual & Training* (`/操作手册`), *Business Plan & Pitch* (`/商业计划书`), *Work Review & Ops Retro* (`/工作汇报`), *Industry Research* (`/行业研究`, defaults to `handout`), *Keynote Speech* (`/主题演讲`) and *Technical Review* (`/技术方案`). Type `/` in Studio Hub, the composer or PPTX import to pin or switch a playbook (`/auto` / `/自动` restores auto-detection). Manage playbooks, import/export `.zip` packages, extract custom playbooks from sample files or toggle dual template + playbook extraction in **Settings → Deck Playbooks**. Delivery adapts across `live-talk`, `training` and self-contained `handout` modes.
+- **Add references & library assets**. Drop in or pick PDFs, DOCX, Markdown, CSV, JSON, HTML, images and videos (MP4 / MOV / WebM), paste screenshots with `⌘V` / `Ctrl+V`, or pick and `@`-mention reusable logos, icons and visuals from the **Asset library** (distinguishing mandatory assets from style references). Uploaded screenshots and short screen recordings support keyframe inspection so UI walkthroughs align with real visible controls. Drop in a single `.pptx` to redesign an existing deck using its images and speaker notes as references.
 - **Keep files with the same name**. Import two copies of `Report.pdf` from different folders and the second appears as `Report (2).pdf`. Reimporting from the same path updates that reference. When you start a new deck, Studio keeps your draft and skips generation if every attachment fails to import.
 - **Edit and reorder the outline**. Click to edit text or drag a slide by its handle. To use the keyboard, focus the handle, press Space to pick up the slide, move it with the arrow keys and press Space to drop it. Once you confirm the outline, you can give more instructions or insert slides as the deck takes shape.
 - **Editable showcase & screenshot auto-focus**: structured showcase blocks (`window-frame`, `ui-callout` with `autoFocus` numbered callouts and magnified detail panels, `step-rail` and `bento-showcase`) stay editable via Point-and-Edit and export as native PowerPoint groups with `<a:srcRect>` cropped images.
-- **Edit a selection**. Select an element on a slide and tell the agent what to change. For example, on a supported ECharts chart in units of ¥10,000, select the Q4 bar and enter `把 Q4 改为 192 万元，并同步本页关联指标` to set Q4 to ¥1.92 million and update the related figures on that slide. You can also restore an earlier version of a single slide.
+- **Edit a selection**. Select an element on a slide and tell the agent what to change, or swap an icon or image slot straight from the asset library without calling a model. For example, on a supported ECharts chart in units of ¥10,000, select the Q4 bar and enter `把 Q4 改为 192 万元，并同步本页关联指标` to set Q4 to ¥1.92 million and update the related figures on that slide. You can also restore an earlier version of a single slide.
 - **Guided image completion & delivery**: once a deck is built, a delivery card tracks remaining AI illustrations and user-uploaded screenshot slots, displays live generation progress, and switches to export-first actions (with optional reading notes) for `handout` decks.
-- **Slash commands**: `/new` · `/template` · `/publish` · `/check` · `/source` (plus `/` playbook pickers and `/auto` / `/自动`)
-- **Export** a PDF, editable PPTX with speaker notes or self-contained HTML file, or sync the deck to the prep desk. Supported charts and showcase blocks become editable text, vector shapes and natively cropped images in PowerPoint. Some complex effects are preserved as images.
+- **Slash commands**: `/new` · `/template` · `/publish` · `/check` · `/source` (plus `/` playbook pickers, `/auto` / `/自动`, and `@` asset mentions)
+- **Export** a PDF, editable PPTX with speaker notes or self-contained HTML file, or sync the deck to the prep desk. Supported charts and showcase blocks become editable text, vector shapes and natively cropped images in PowerPoint, and sanitized SVG logos and icons embed as dual-track `asvg:svgBlip` vectors alongside 3× PNG fallbacks. Some complex effects are preserved as images.
 - **Prompt caching everywhere** (Gemini, OpenAI, Anthropic and CLI session reuse), with live hit rate and usage stats.
 
 <img src="assets/screenshots/engines.png" width="760" alt="Choose between the built-in agent and installed CLIs in Studio settings">
@@ -83,7 +83,7 @@ A tool-calling agent that turns rough material into a finished 16:9 deck.
 - **Eight built-in design systems**: *Cobalt White · Tech Whitepaper*, *Obsidian · Swiss Editorial*, *Teal Paper · Research Editorial*, *Ink Grid · Swiss Minimal*, *Violet Pioneer · Editorial*, *Vitality Green · Tech Report*, *Soft Glow · Annual Insights* and *Cobalt Risograph · Warm Grid*. For each page, Auro picks the layout that fits the content.
 - **Extract a template from PDF or HTML**. Choose **Create template** and drop in a design file, including HTML exported by Claude Design. AI extracts the palette, type scale, header and footer rules, a `style.md` and a full set of 1920×1080 layouts.
 - **Inspect and refine**: browse one page at a time, see every page at once, or read the design spec. Tweak a template by chatting with the AI, or duplicate one as a starting point.
-- **Share as `.zip`**: export a custom style template or custom playbook archive and import it on another computer. Imports are checked for unsafe paths, and their HTML is cleaned before use.
+- **Share as `.zip`**: export a custom style template archive (or export/import custom playbooks from **Settings → Deck Playbooks**) and import it on another computer. Imports are checked for unsafe paths, and their HTML is cleaned before use.
 
 <table>
 <tr>
@@ -92,9 +92,18 @@ A tool-calling agent that turns rough material into a finished 16:9 deck.
 </tr>
 </table>
 
+### Asset library
+
+A local, reusable visual library for logos, icons, product screenshots, photos and illustrations shared across every PPT session.
+
+- **Global & project scopes**: organize assets in the global library or scope them to a specific project, with automatic content-hash deduplication and copy-on-use isolation so each deck stays self-contained. Set light- and dark-background brand default logos to wire into new decks automatically.
+- **293 built-in offline icons**: a bundled monochrome SVG icon set (RemixIcon subset) that searches offline, adapts automatically to slide theme colors and exports cleanly to PowerPoint.
+- **Seamless Studio reuse**: pick or `@`-mention assets in Studio Hub, chat or Point-and-Edit, drag library assets onto slide image slots, swap managed icons or images with zero LLM calls, or let the Studio agent search and materialize matching assets on its own.
+- **Optional AI tagging & archive management**: background AI tagging generates descriptions and search tags (with locked manual fields, cross-project cache isolation and a toggle in **Settings → Model Services**). Batch-manage assets, share collections as `.zip` packs, or replace an asset file in place and sync updates across decks with one-click undo.
+
 ### Projects & knowledge base
 
-- **Global search**. Click the search button in the sidebar or press `⌘K` / `Ctrl+K` in the main window to find projects, decks, meetings, wiki content, settings and commands.
+- **Global search**. Click the search button in the sidebar or press `⌘K` / `Ctrl+K` in the main window to find projects, decks, assets, meetings, wiki content, settings and commands.
 - **Multi-session project AI chat**: each project puts a wide AI chat front and center, paired with a collapsible session history rail and an on-demand knowledge drawer. Answers retrieve across project files and wiki pages with clickable inline citations, and useful takeaways can be promoted straight to the Q&A bank.
 - **Structured project wiki**: four dedicated pages—**positions & red lines**, **key data & facts**, **product & architecture**, and **competitors & objections**—plus a **Q&A bank**.
 - **Auto-filing & conflict alerts**: import `md`, `docx`, `pdf`, `pptx`, `csv`, `html` and more. AI files the content into the right pages and flags anything that contradicts existing facts. Both the studio and project chat look things up in milliseconds.
@@ -102,7 +111,7 @@ A tool-calling agent that turns rough material into a finished 16:9 deck.
 ### Script workbench & live pacing
 
 - **Track script generation**. The sidebar marks only the deck being processed, even when two projects contain decks with the same name.
-- **Unified script storyboard**: decks built in PPT Studio and imported `.pptx` / `.pdf` files share the same script storyboard workbench, with a dedicated script-chat channel for polishing talk tracks per slide or across the whole deck.
+- **Unified script storyboard & dedicated script model**: decks built in PPT Studio and imported `.pptx` / `.pdf` files share the same script storyboard workbench, with a dedicated script-chat channel and an independent script model configuration (also adjustable in **Settings → Studio Engine**) for generating, rewriting and polishing talk tracks without changing your slide-building model.
 - **Time-budgeted cue cards**: set your talk and Q&A length, and Auro gives each page its share of seconds based on its content (240 characters/min by default). Each card has a one-line framing, three talking points, the numbers and names you must get right, and a transition line. The full script is one keypress away.
 - **Script editor**: `⌘B` / `Ctrl+B` marks words to stress, `/` inserts a breath pause, and you get full undo, plus a running word count and time estimate.
 - **Incremental sync**: update the source `.pptx` or `.pdf`, and only the changed pages are rewritten. Your manual edits and rehearsal history are kept.
@@ -167,9 +176,9 @@ The search shortcut works in the main window. You can rebind the system-wide sho
 
 ## Privacy
 
-- Installed builds store presentations, templates, project knowledge, recordings and rehearsal history in `stealth-prompter-copilot` under `~/Library/Application Support/` (macOS) or `%APPDATA%` (Windows). Source builds (`npm run dev` and `npm start`) use a separate `auro-dev` folder in the same parent directory. The two profiles do not sync.
+- Installed builds store presentations, templates, assets, project knowledge, recordings and rehearsal history in `stealth-prompter-copilot` under `~/Library/Application Support/` (macOS) or `%APPDATA%` (Windows). Source builds (`npm run dev` and `npm start`) use a separate `auro-dev` folder in the same parent directory. The two profiles do not sync.
 - Auro uses Electron `safeStorage` to encrypt API keys entered in the app before writing them to its settings file. If encryption is unavailable, newly entered keys stay in memory for the current session.
-- Gemini preparation can upload the full PDF. Transcription, images, speech synthesis and CLIs can each use a different provider. A local text model alone does not make these services offline.
+- Gemini preparation can upload the full PDF. Optional AI asset tagging sends downsampled images or sanitized SVG markup to your configured model when enabled (can be turned off in Settings). Transcription, images, speech synthesis and CLIs can each use a different provider. A local text model alone does not make these services offline.
 - Review the [data flows, permissions and deletion guide](PRIVACY.md). Use fictional examples when sharing logs or screenshots.
 
 ## Responsible use
@@ -206,14 +215,14 @@ Local macOS builds use ad-hoc signing and are not notarized by Apple; local Wind
 <summary>Project layout</summary>
 
 ```text
-electron/      Main process: windows, stealth, stage, prep, meetings, LLM & CLI bridges, studio, wiki
+electron/      Main process: windows, stealth, stage, prep, meetings, LLM & CLI bridges, studio, assets, wiki
 src/
-├── prep/      Main window: projects, prep desk, card editor, PPT Studio & template library
+├── prep/      Main window: projects, prep desk, card editor, PPT Studio, template library & asset library
 ├── hud/       Hidden prompter overlay
 ├── mini/      Mini controller
 ├── stage/     Full-screen stage renderer
 └── listen/    System audio capture
-resources/     PPT Studio runtime, built-in design systems and deck playbooks
+resources/     PPT Studio runtime, built-in design systems, deck playbooks and offline icons
 ```
 
 </details>

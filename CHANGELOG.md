@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.3.1](https://github.com/Johnsonpipi/Auro/releases/tag/v0.3.1) · 2026-12-31
+
+### Added
+
+- **Cross-session PPT Asset Library** (`src/prep/assets/`, `electron/asset-*.ts`): local content-addressed storage (`assets/`) with global and project scopes, automatic hash deduplication, light/dark brand default logos, Copy-on-Use isolation per deck, `studio://assets` SVG hardening, and global search (`⌘K` / `Ctrl+K`) coverage for assets.
+- **293 built-in offline icons** (`resources/ppt-studio/builtin-icons/remix-subset.json`): monochrome SVG icon subset (RemixIcon) with offline BM25 search, automatic slide theme tinting, and dual-track OOXML `asvg:svgBlip` vector + 3× PNG fallback PPTX export.
+- **Studio asset reuse & AI workflows**: `@` mentions and asset picker across Studio Hub, Composer and Point-and-Edit, canvas drag-and-drop onto `<image-slot>`, zero-LLM quick icon/image swapping, read-only agent/MCP asset lookup tools (`search_asset_library`, `inspect_library_assets`), optional background AI tagging with manual field locks and cross-project cache isolation, batch operations, `.zip` pack import/export, and in-place file replacement with undoable outdated-asset sync.
+- **Separate Slide vs. Script model configuration**: independent model, engine and thinking-effort memory for the PPT Slides (`deck`) channel and the Script (`script`) channel across Studio chat, one-click script generation/polishing, external `.pptx`/`.pdf` deck script generation and rewrites, and **Settings → Studio Engine**.
+
+### Changed
+
+- Migrated **Deck Playbooks** management from the Templates modal into **Settings → Deck Playbooks**, persisting the dual template + playbook extraction toggle, localizing delivery/chrome labels, showing `/` slash commands inline, and adding an inline specification reader with one-click copy.
+- Refined the Asset Library gallery UI, empty states, picker footer layout, compact card selection checkboxes, and Studio Hub bottom toolbar spacing.
+
+### Fixed
+
+- Fixed a Settings modal crash triggered when clicking the topbar **Configure Model** chip (`ApiKeyChip` / `openEngineSettings` event argument guard).
+- Enforced unsaved-edit leave confirmation (`wikiEditDirty` and `deckEditing`) before launching sample-document playbook extraction from Settings.
+- Routed external deck script generation, single-slide rewrites, and timing rewrites through the dedicated `script` channel model and readiness checks instead of falling back to the global default model.
+- Hardened asset AI semantic caching (`schemaVersion: 2` cross-project isolation), per-record non-shareable `aiMeta` persistence across restarts, coalesced Vision queue replacement races, pending-status recovery on startup, Showcase sync signature recompilation, video-slot binding protection, mixed upload retention, 500-item ZIP archive limits, and per-asset mandatory vs. style-reference role inference (preventing reference logos from overriding brand defaults).
+
 ## [0.3.0](https://github.com/Johnsonpipi/Auro/releases/tag/v0.3.0) · 2026-12-29
 
 ### Added

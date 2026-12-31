@@ -31,6 +31,8 @@ Parts of the presentation text checks in [studio-copy-rules.ts](electron/studio-
 
 ## Studio resources
 
+The offline bundled icon subset in [remix-subset.json](resources/ppt-studio/builtin-icons/remix-subset.json) is derived from Remix Icon under the [Remix Icon License 1.0](licenses/RemixIcon.txt).
+
 The presentation runtime includes starter components identified in the source headers of [deck-stage.js](resources/ppt-studio/runtime/deck-stage.js) and [image-slot.js](resources/ppt-studio/runtime/image-slot.js). HTML export embeds these components. The editable PPTX and template conversion code also records its upstream sources. These components, bundled layouts, images and logos require separate provenance and redistribution checks before wider distribution. No additional permissions for them are implied here.
 
 CLI integrations use separately installed programs. Their service terms apply when you connect an account. Vendor names and logos identify the supported providers and do not imply endorsement.
