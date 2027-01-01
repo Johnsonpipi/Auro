@@ -412,6 +412,8 @@ export interface PresenterPrefsPatch {
 
 // What the renderer may see of the settings: never the key itself.
 export interface SettingsView {
+  uiLanguage?: import('./i18n').LanguagePreference;
+  defaultTranscriptionLanguage?: 'en' | 'zh';
   model: string;
   concurrency: number;
   tone: SpeakingTone;
@@ -443,6 +445,7 @@ export interface SettingsView {
 }
 
 export interface SettingsPatch {
+  uiLanguage?: import('./i18n').LanguagePreference;
   apiKey?: string | null; // null clears the saved Gemini key (falls back to the environment variable)
   model?: string;
   concurrency?: number;
@@ -800,6 +803,8 @@ export interface StyleCatalog {
 
 export interface StyleDetail extends StyleCatalog {
   styleMd: string;
+  /** Bundled translation, so an open template can switch without a second IPC request. */
+  styleMdEn?: string;
   layoutsMd: string;
   shellHtml?: string;
 }
@@ -1309,7 +1314,8 @@ export interface SlideScriptRevisionMeta {
   reason: string;
   source?: SlideScriptRevisionSource;
   scriptPreview: string;
-  scriptChars: number;
+  scriptChars: number; // Weighted length used for pacing
+  scriptTextChars?: number; // Display count when the script contains Han text
   headline?: string;
 }
 
@@ -2427,6 +2433,7 @@ export interface AssetSummary {
   aiTags?: string[];
   description: string;
   aiDescription?: string;
+  aiDescriptionEn?: string;
   aiStatus?: AssetAiStatus;
   aiSource?: AssetAiSemanticMeta['source'];
   lockedFields?: AssetLockedField[];

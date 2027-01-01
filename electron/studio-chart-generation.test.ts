@@ -1,4 +1,5 @@
 import { renderColumn } from './test-support/chart-render';
+import { setUiLocale } from './i18n';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { generateBusinessPage, generateColumnPage } from './studio-charts/generate';
@@ -7,6 +8,8 @@ import { isSlideUpToDateDone } from './studio-slide-jobs';
 import { planSlideRoute } from './studio-charts/route';
 import { preparePage } from './studio-charts/render';
 import { resolveComposition } from './studio-charts/model';
+import { businessLines, resolveBusiness } from './studio-charts/business';
+import { chartQuantity } from './studio-charts/units';
 import { planChartEdit } from './studio-charts/edit';
 import { sourceChanged, slideView, validateComposition } from './studio-charts/snapshot';
 import type { StudioOutlineSlide, StudioProject, StudioSlide } from './types';
@@ -30,6 +33,66 @@ function sample(pointsMarkdown = table) {
     generateColumnPage(column(), project.outline!, 0, slide, ask);
   return { slide, project, route, column, build };
 }
+
+test('chart labels follow the original deck language across edits and exports', async () => {
+  const { build, slide, project } = sample('Quarter,Revenue (USD)\nQ1,120\nQ2,150\nQ3,165\nQ4,180');
+  Object.assign(slide, { title: 'Quarterly revenue', chapter: 'Results', visualBrief: 'Column chart', conclusion: 'Revenue rose by 50%' });
+  Object.assign(project.outline!, { brandName: 'Auro', projectName: 'Review' });
+  setUiLocale('en');
+  try {
+    const page = await build(async () => ({ title: 'Revenue', headline: 'Growth', highlight: 'max' }));
+    const original = renderColumn(page);
+    assert.match(original.sectionHtml, /Q1 to Q4/);
+    assert.doesNotMatch(original.sectionHtml.replace(/<[^>]*>/g, ''), /\p{Script=Han}/u);
+    setUiLocale('zh-CN');
+    assert.equal(renderColumn(page).sectionHtml, original.sectionHtml);
+    const current: StudioSlide = { ...slide, ...original, status: 'done' };
+    const result = planChartEdit(current, {
+      slideId: slide.id, key: validateComposition(current).key, revision: 1, blockId: 'chart', syncLinked: true,
+      operations: [{ op: 'setValue', datasetId: 't1', columnId: 'value', rowId: 'r4', value: '192' }],
+    }, 'Set Q4 to 192 and sync linked metrics');
+    assert.equal(result.spec.layout, 'split-4-8');
+    assert.equal(resolveComposition(result.spec).metricLabel, 'Growth');
+    assert.equal(result.conclusion, 'Revenue rose by 60%');
+  } finally {
+    setUiLocale('zh-CN');
+  }
+});
+
+test('English units preserve scales, brackets and numeric values through import and rendering', async () => {
+  setUiLocale('en');
+  try {
+    for (const unit of ['USD million', 'USD M', 'USD in millions', 'millions USD', 'GBP', 'EUR billion', 'users']) {
+      for (const source of [`Quarter,Revenue (${unit})\nQ1,120\nQ2,150`,
+        `Units: ${unit}\nQuarter,Revenue\nQ1,120\nQ2,150`, `Q1: 120 ${unit}\nQ2: 150 ${unit}`]) {
+        const { dataset } = sample(source).column();
+        assert.equal(dataset.columns[1].unit, unit, source);
+        const cell = dataset.rows[0].cells.value;
+        assert.equal(cell.kind, 'number');
+        assert.equal(cell.value, '120');
+      }
+    }
+    assert.equal(sample('Quarter,Revenue (USD million)\nQ1,120 USD\nQ2,150 USD').route()?.kind, 'missing');
+    assert.equal(chartQuantity('−12', '$', 'en'), '−$12');
+    const { slide, project, route } = sample('Year,Revenue (USD),Margin (%)\n2025,120,25\n2026,150,30');
+    Object.assign(slide, { chapter: 'Sales', title: 'Annual results', visualBrief: 'Table with KPI cards', conclusion: 'Sales grew' });
+    Object.assign(project.outline!, { brandName: 'Auro', projectName: 'Review' });
+    const planned = route();
+    assert.ok(planned?.kind === 'business');
+    const page = await generateBusinessPage(planned, project.outline!, 0, slide, async () => ({ title: 'Results', highlight: 'none' }));
+    setUiLocale('zh-CN');
+    const html = preparePage(page).render({}).sectionHtml;
+    assert.match(html, /Revenue \(USD\)/);
+    assert.match(html, /Margin \(%\)/);
+    assert.doesNotMatch(html.replace(/<!--[\s\S]*?-->/g, ''), /[（）\p{Script=Han}]/u);
+    assert.ok(page.spec.layout !== 'split-4-8');
+    const lines = businessLines(resolveBusiness(page.spec)).join(' ');
+    assert.match(lines, /150 USD/);
+    assert.match(lines, /30%/);
+  } finally {
+    setUiLocale('zh-CN');
+  }
+});
 
 test('an approved table binds the original numbers and allows subsequent linked edits', async () => {
   const { build, slide, project } = sample();

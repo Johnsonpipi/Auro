@@ -1,3 +1,4 @@
+import { tr, subscribeUiLocale } from '../../electron/i18n';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 interface ErrorBoundaryProps {
@@ -17,9 +18,18 @@ interface ErrorBoundaryState {
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { error: null };
+  private unsubLocale?: () => void;
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return { error };
+  }
+
+  componentDidMount(): void {
+    this.unsubLocale = subscribeUiLocale(() => this.forceUpdate());
+  }
+
+  componentWillUnmount(): void {
+    this.unsubLocale?.();
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
@@ -65,7 +75,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           }}
         >
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {label ? `${label}遇到异常` : '界面渲染异常'}
+            {label ? tr('{0}遇到异常', label) : tr('界面渲染异常')}
           </span>
           <button
             type="button"
@@ -81,7 +91,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               fontSize: 12,
             }}
           >
-            恢复
+            {tr('恢复')}
           </button>
         </div>
       );
@@ -114,7 +124,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           }}
         >
           <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>
-            {label ? `「${label}」渲染遇到异常` : '页面渲染遇到异常'}
+            {label ? tr('「{0}」渲染遇到异常', label) : tr('页面渲染遇到异常')}
           </div>
           <div
             style={{
@@ -125,7 +135,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               lineHeight: 1.5,
             }}
           >
-            {error.message || '未知错误'}
+            {error.message || tr('未知错误')}
           </div>
           <div style={{ display: 'flex', justifyContent: 'center', gap: 8 }}>
             <button
@@ -142,7 +152,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 fontWeight: 500,
               }}
             >
-              重试当前视图
+              {tr('重试当前视图')}
             </button>
             <button
               type="button"
@@ -157,7 +167,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 fontSize: 13,
               }}
             >
-              刷新窗口
+              {tr('刷新窗口')}
             </button>
           </div>
         </div>

@@ -1,6 +1,8 @@
+import { tr } from '../../electron/i18n';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { useDeckLocale, useUiLocale } from '../shared/useUiLocale';
 import {
   resolveVisibleStageSlide,
   stagePdfPageForSlide,
@@ -8,7 +10,7 @@ import {
   visibleSlideNumbers,
 } from '../../electron/slide-pages';
 import type { StageState } from '../../electron/types';
-import { api } from '../api';
+import { api, initUiLocale } from '../api';
 import { loadPdfJs, openPdf } from '../shared/pdf-document';
 import { readGuestMessage } from '../prep/studio/protocol';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
@@ -52,6 +54,7 @@ function releaseFramePromise(job: Promise<CachedFrame | null>) {
 }
 
 function Stage() {
+  useUiLocale();
   const [state, setState] = useState<StageState | null>(null);
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +87,7 @@ function Stage() {
   const htmlOrigin = resolveStageOrigin(state?.htmlUrl);
   htmlOriginRef.current = htmlOrigin;
 
+  const syncDeckLocale = useDeckLocale(iframeRef, htmlOrigin);
   const clearFrameCache = useCallback(() => {
     for (const task of renderTasksRef.current) {
       try {
@@ -186,7 +190,7 @@ function Stage() {
     Promise.all([api.readStagePdf(), loadPdfJs()])
       .then(([data, pdfjs]) => {
         if (cancelled) return null;
-        if (!data) throw new Error('找不到 PDF 文件');
+        if (!data) throw new Error(tr('找不到 PDF 文件'));
         loadingTask = openPdf(pdfjs, data);
         return loadingTask.promise;
       })
@@ -197,7 +201,7 @@ function Stage() {
         else setDoc(d);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '加载 PDF 失败');
+        if (!cancelled) setError(err instanceof Error ? err.message : tr('加载 PDF 失败'));
       });
 
     return () => {
@@ -529,10 +533,13 @@ function Stage() {
           title={state!.name}
           allow="autoplay"
           sandbox="allow-scripts allow-same-origin"
-          onLoad={() => iframeRef.current?.focus()}
+          onLoad={() => {
+            syncDeckLocale();
+            iframeRef.current?.focus();
+          }}
         />
       ) : error ? (
-        <span className="stage__status">{error} · 按 Esc 退出</span>
+        <span className="stage__status">{tr('{0} · 按 Esc 退出', error)}</span>
       ) : (
         <canvas ref={canvasRef} className="stage__canvas" style={{ opacity: doc ? 1 : 0 }} />
       )}
@@ -576,26 +583,33 @@ function Stage() {
         onClick={(e) => e.stopPropagation()}
         onContextMenu={(e) => e.stopPropagation()}
       >
-        <button type="button" className="stage__btn" onClick={() => step(-1)} disabled={slide <= firstVisible} aria-label="上一页">
+        <button type="button" className="stage__btn" onClick={() => step(-1)} disabled={slide <= firstVisible} aria-label={tr('上一页')}>
           ‹
         </button>
         <span className="stage__page">
           {slide} / {total}
         </span>
-        <button type="button" className="stage__btn" onClick={() => step(1)} disabled={slide >= lastVisible} aria-label="下一页">
+        <button type="button" className="stage__btn" onClick={() => step(1)} disabled={slide >= lastVisible} aria-label={tr('下一页')}>
           ›
         </button>
         <span className="stage__sep" />
-        <button type="button" className="stage__btn" onClick={() => api.closeStage()} aria-label="退出全屏放映">
-          结束放映 Esc
+        <button type="button" className="stage__btn" onClick={() => api.closeStage()} aria-label={tr('退出全屏放映')}>
+          {tr('结束放映 Esc')}
         </button>
       </div>
     </div>
   );
 }
 
-createRoot(document.getElementById('root')!).render(
-  <ErrorBoundary label="全屏放映">
-    <Stage />
-  </ErrorBoundary>,
-);
+function StageRoot() {
+  useUiLocale();
+  return (
+    <ErrorBoundary label={tr('全屏放映')}>
+      <Stage />
+    </ErrorBoundary>
+  );
+}
+
+void initUiLocale().then(() => {
+  createRoot(document.getElementById('root')!).render(<StageRoot />);
+});

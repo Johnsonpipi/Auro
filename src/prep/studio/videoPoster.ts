@@ -1,3 +1,4 @@
+import { tr } from '../../../electron/i18n';
 // Zero-dependency offscreen video poster & metadata extractor using Chromium's native <video> + <canvas>.
 
 export type VideoPosterResult =
@@ -43,8 +44,8 @@ export async function verifyAndCommitStagedVideo(
     await hooks.discard(staged.projectId, staged.src, staged.copiedFresh).catch(() => {});
     hooks.onError(
       extracted.reason === 'codec-unsupported'
-        ? '该视频编码暂不被内置播放器支持（常见于 HEVC/H.265 .mov 或损坏文件），请转为 H.264 .mp4 后再置入'
-        : '无法读取或解析该视频文件（文件可能损坏或格式不受支持），未替换当前槽位',
+        ? tr('该视频编码暂不被内置播放器支持（常见于 HEVC/H.265 .mov 或损坏文件），请转为 H.264 .mp4 后再置入')
+        : tr('无法读取或解析该视频文件（文件可能损坏或格式不受支持），未替换当前槽位'),
     );
     return false;
   }

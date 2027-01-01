@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import { parseFragment, type DefaultTreeAdapterTypes as Tree } from 'parse5';
 import { businessFigures, type BusinessData } from './business';
 import type { Composition } from './model';
@@ -33,10 +34,10 @@ function caption(template: string, data: Data) {
     const values = new Map(businessFigures(data).map(c => [c.id, c]));
     return template.replace(/(\+?)\{cell:([\w-]+)\}/g, (token, plus, part, offset) => {
       const figure = values.get(part);
-      if (!figure) throw new Error('关联文案引用了不存在的图表数据项：' + part);
+      if (!figure) throw new Error(tr('关联文案引用了不存在的图表数据项：') + part);
       const suffix = normalized(template.slice(offset + token.length).trimStart());
       if (part.endsWith('_growth') && figure.unit && !suffix.startsWith(figure.unit)) {
-        throw new Error('基期变化后增幅和绝对变化的单位不同，请先核对关联文案。');
+        throw new Error(tr('基期变化后增幅和绝对变化的单位不同，请先核对关联文案。'));
       }
       return signed(plus, figure.display);
     });
@@ -45,7 +46,7 @@ function caption(template: string, data: Data) {
   const values = { ...data.captionValues, metric: data.metricValue, growth, rate: growth.replace(/%$/, '') };
   return template.replace(/(\+?)\{(from|to|delta|metric|growth|rate)\}/g, (_, plus, k: keyof typeof values) => {
     if ((k === 'growth' || k === 'metric' || k === 'rate') && !data.metricValue.endsWith('%')) {
-      throw new Error('基期不为正数，无法同步增幅，请先核对关联文案。');
+      throw new Error(tr('基期不为正数，无法同步增幅，请先核对关联文案。'));
     }
     return signed(plus, values[k]);
   });

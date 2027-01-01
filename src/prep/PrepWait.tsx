@@ -1,3 +1,4 @@
+import { tr } from '../../electron/i18n';
 import { RiCheckLine, RiCloseLine, RiLoader4Line } from '@remixicon/react';
 import { Button } from 'antd';
 import { useEffect, useState } from 'react';
@@ -9,19 +10,19 @@ import type { PrepProgress } from '../../electron/types';
 const STAGES: { stage: PrepProgress['stage']; label: string; hint: string }[] = [
   {
     stage: 'reading',
-    label: '打开并读取',
-    hint: '正在 PowerPoint 里打开，并读取每一页的文字和备注…',
+    get label() { return tr('打开并读取'); },
+    get hint() { return tr('正在 PowerPoint 里打开，并读取每一页的文字和备注…'); },
   },
   {
     stage: 'exporting',
-    label: '导出画面',
-    hint: '正在用 PowerPoint 导出每一页的画面。图片多的约 1 分钟，期间 PowerPoint 会暂时没有响应。',
+    get label() { return tr('导出画面'); },
+    get hint() { return tr('正在用 PowerPoint 导出每一页的画面。图片多的约 1 分钟，期间 PowerPoint 会暂时没有响应。'); },
   },
-  { stage: 'uploading', label: '上传', hint: '正在把页面画面发给模型服务…' },
+  { stage: 'uploading', get label() { return tr('上传'); }, get hint() { return tr('正在把页面画面发给模型服务…'); } },
   {
     stage: 'generating',
-    label: '逐页生成',
-    hint: 'AI 正在一页页写口播讲稿与提词卡。',
+    get label() { return tr('逐页生成'); },
+    get hint() { return tr('AI 正在一页页写口播讲稿与提词卡。'); },
   },
 ];
 
@@ -53,7 +54,7 @@ export function PrepWait({
     return true;
   }).map((s) =>
     isPdf && s.stage === 'reading'
-      ? { ...s, label: '读取页面', hint: '正在读取 PDF 每一页的文字与版面…' }
+      ? { ...s, label: tr('读取页面'), hint: tr('正在读取 PDF 每一页的文字与版面…') }
       : s,
   );
   const current = Math.max(
@@ -65,10 +66,10 @@ export function PrepWait({
       <section className="prep-wait__card">
         <span className="prep-wait__eyebrow">
           <RiLoader4Line size={14} className="spin" />
-          {stopping ? '正在停止' : '正在准备'}
+          {stopping ? tr('正在停止') : tr('正在准备')}
         </span>
         <h2>{deckTitle(progress.name)}</h2>
-        <p>{stopping ? '等手上的步骤做完就停。' : stages[current].hint}</p>
+        <p>{stopping ? tr('等手上的步骤做完就停。') : stages[current].hint}</p>
         <ol className="stage-steps">
           {stages.map((s, i) => (
             <li key={s.stage} className={i < current ? 'done' : i === current ? 'current' : ''}>
@@ -83,15 +84,15 @@ export function PrepWait({
             <i className="prep-wait__notice-dot" aria-hidden="true" />
             <span>
               {waitLong
-                ? '等待时间较长：请切换到 Microsoft PowerPoint，检查是否弹出了「授予文件访问权限」或文件夹授权确认框，点击允许后会自动继续。'
-                : '若 PowerPoint 弹出「授予文件访问权限」或文件夹授权提示，请切到 PowerPoint 点击允许后即可自动继续。'}
+                ? tr('等待时间较长：请切换到 Microsoft PowerPoint，检查是否弹出了「授予文件访问权限」或文件夹授权确认框，点击允许后会自动继续。')
+                : tr('若 PowerPoint 弹出「授予文件访问权限」或文件夹授权提示，请切到 PowerPoint 点击允许后即可自动继续。')}
             </span>
           </div>
         )}
         <div className="prep-wait__foot">
-          <span className="hint">读完页面后会直接进入讲稿工作台，写好一页显示一页。</span>
+          <span className="hint">{tr('读完页面后会直接进入讲稿工作台，写好一页显示一页。')}</span>
           <Button icon={<RiCloseLine size={15} />} onClick={onStop} disabled={stopping}>
-            停止
+            {tr('停止')}
           </Button>
         </div>
       </section>

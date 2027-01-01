@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { deckTitle, isPdfPath } from './deck-match';
 import type { DeckSummary, StudioProjectSummary, WikiSummary } from './types';
 
@@ -72,7 +73,7 @@ export function mergeProjectProposals(
 
     out.push({
       key: `studio:${sp.id}`,
-      title: sp.title.trim() || (linked ? deckTitle(linked.name) : '未命名演示方案'),
+      title: sp.title.trim() || (linked ? deckTitle(linked.name) : tr('未命名演示方案')),
       projectId,
       sourceKind: 'studio',
       stage,

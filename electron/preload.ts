@@ -16,6 +16,8 @@ const invoke =
 
 contextBridge.exposeInMainWorld('api', {
   platform: process.platform,
+  getUiLocale: invoke('ui:locale'),
+  onUiLocale: (callback: (locale: unknown) => void) => subscribe('ui:locale-changed', callback),
   isDevProfile: process.argv.includes('--auro-dev-profile'),
   onHudStatus: (callback: (status: unknown) => void) => subscribe('hud-status', callback),
   onHudScroll: (callback: (deltaPx: unknown) => void) => subscribe('hud-scroll', callback),

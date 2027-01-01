@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { stepStageSlide, visibleSlideNumbers } from './slide-pages';
 import type { Deck, PaceState, PresenterSlideSummary, StageState } from './types';
 
@@ -206,7 +207,7 @@ export function buildPresenterSlides(
     const spentSec = row?.spentSec ?? 0;
     return {
       index,
-      title: slide?.title?.trim() || `第 ${index} 页`,
+      title: slide?.title?.trim() || tr('第 {0} 页', index),
       budgetSec: Math.max(0, Math.round(budgetSec)),
       spentSec: Math.max(0, Math.round(spentSec)),
       ...(slide?.trim?.priority ? { priority: slide.trim.priority } : {}),

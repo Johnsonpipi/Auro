@@ -1,3 +1,4 @@
+import { matchesMessage, tr, uiLocale } from './i18n';
 import { randomBytes } from 'crypto';
 import { shell } from 'electron';
 import { EventEmitter } from 'events';
@@ -284,7 +285,7 @@ export class WikiService extends EventEmitter {
     }
     this.bundles.set(created.id, buildWikiRecallBundle(created));
     this.wikis = (await listWikis()).filter((w) => !this.deletedIds.has(w.id));
-    this.notify('success', `已创建项目「${created.name}」`);
+    this.notify('success', tr('已创建项目「{0}」', created.name));
     this.changed();
     return created;
   }
@@ -313,11 +314,11 @@ export class WikiService extends EventEmitter {
       }
       const saved = await this.commit(wiki);
       if (typeof patch.archived === 'boolean') {
-        this.notify('success', patch.archived ? `已归档项目「${saved.name}」` : `已恢复项目「${saved.name}」`);
+        this.notify('success', patch.archived ? tr('已归档项目「{0}」', saved.name) : tr('已恢复项目「{0}」', saved.name));
       } else if (typeof patch.pinned === 'boolean') {
-        this.notify('info', patch.pinned ? `已置顶项目「${saved.name}」` : `已取消置顶「${saved.name}」`);
+        this.notify('info', patch.pinned ? tr('已置顶项目「{0}」', saved.name) : tr('已取消置顶「{0}」', saved.name));
       } else {
-        this.notify('success', `已更新项目「${saved.name}」`);
+        this.notify('success', tr('已更新项目「{0}」', saved.name));
       }
       return saved;
     });
@@ -354,7 +355,7 @@ export class WikiService extends EventEmitter {
           }
         }
         this.emit('wiki-deleted', { wikiId: id, wikiName: existing.name });
-        this.notify('success', `已删除项目「${existing.name}」`);
+        this.notify('success', tr('已删除项目「{0}」', existing.name));
         this.changed();
         return true;
       } catch (err) {
@@ -375,9 +376,9 @@ export class WikiService extends EventEmitter {
       const page = wiki.pages.find((p) => p.slug === slug);
       if (!page) return null;
       page.markdown = markdown;
-      const saved = await this.commitWithLog(wiki, `手动修订页面《${page.title}》`);
+      const saved = await this.commitWithLog(wiki, tr('手动修订页面《{0}》', page.title));
       if (this.deletedIds.has(id)) return null;
-      this.notify('success', `已保存《${page.title}》`);
+      this.notify('success', tr('已保存《{0}》', page.title));
       return saved;
     });
   }
@@ -405,7 +406,7 @@ export class WikiService extends EventEmitter {
           this.setBusy({
             wikiId: id,
             kind: 'ingest',
-            label: `正在解析资料（${i + 1}/${filePaths.length}）：${baseName}`,
+            label: tr('正在解析资料（{0}/{1}）：{2}', i + 1, filePaths.length, baseName),
             startedAt: Date.now(),
             current: i + 1,
             total: filePaths.length,
@@ -417,7 +418,7 @@ export class WikiService extends EventEmitter {
             this.setBusy({
               wikiId: id,
               kind: 'ingest',
-              label: `正在编译资料（${i + 1}/${filePaths.length}）：${baseName}`,
+              label: tr('正在编译资料（{0}/{1}）：{2}', i + 1, filePaths.length, baseName),
               startedAt: Date.now(),
               current: i + 1,
               total: filePaths.length,
@@ -442,7 +443,7 @@ export class WikiService extends EventEmitter {
             wiki.rawSources.unshift(rawEntry);
             latestWiki = await this.commitWithLog(
               wiki,
-              `导入文档《${parsed.name}》（${parsed.chars} 字）：${result.summary}${result.newConflicts.length ? `，检出 ${result.newConflicts.length} 处口径冲突` : ''}`,
+              tr('导入文档《{0}》（{1} 字）：{2}{3}', parsed.name, parsed.chars, result.summary, result.newConflicts.length ? tr('，检出 {0} 处口径冲突', result.newConflicts.length) : ''),
             );
             compiledCount += 1;
             totalConflicts += result.newConflicts.length;
@@ -456,7 +457,7 @@ export class WikiService extends EventEmitter {
             if (taskCtrl.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
               break;
             }
-            this.notify('error', `编译《${baseName}》失败：${errorMessage(err)}`);
+            this.notify('error', tr('编译《{0}》失败：{1}', baseName, errorMessage(err)));
           }
         }
       } finally {
@@ -467,8 +468,8 @@ export class WikiService extends EventEmitter {
       }
 
       if (compiledCount > 0) {
-        const conflictHint = totalConflicts > 0 ? `，发现 ${totalConflicts} 处口径冲突待确认` : '';
-        this.notify('success', `已完成 ${compiledCount} 份资料编译入库${conflictHint}`);
+        const conflictHint = totalConflicts > 0 ? tr('，发现 {0} 处口径冲突待确认', totalConflicts) : '';
+        this.notify('success', tr('已完成 {0} 份资料编译入库{1}', compiledCount, conflictHint));
       }
       return latestWiki;
     });
@@ -477,7 +478,7 @@ export class WikiService extends EventEmitter {
   async ingestNote(id: string, title: string, text: string): Promise<WikiDetail | null> {
     const cleanText = text.trim();
     if (!cleanText) return this.activeWiki;
-    const noteTitle = title.trim() || `口述补充 ${new Date().toLocaleDateString('zh-CN')}`;
+    const noteTitle = title.trim() || tr('口述补充 {0}', new Date().toLocaleDateString(uiLocale()));
 
     return this.enqueue(id, async () => {
       const wiki = await loadWiki(id);
@@ -485,7 +486,7 @@ export class WikiService extends EventEmitter {
       this.setBusy({
         wikiId: id,
         kind: 'note',
-        label: `正在编译笔记「${noteTitle}」…`,
+        label: tr('正在编译笔记「{0}」…', noteTitle),
         startedAt: Date.now(),
         current: 1,
         total: 1,
@@ -513,13 +514,13 @@ export class WikiService extends EventEmitter {
         });
         const saved = await this.commitWithLog(
           wiki,
-          `录入笔记《${noteTitle}》：${result.summary}${result.newConflicts.length ? `，检出 ${result.newConflicts.length} 处冲突` : ''}`,
+          tr('录入笔记《{0}》：{1}{2}', noteTitle, result.summary, result.newConflicts.length ? tr('，检出 {0} 处冲突', result.newConflicts.length) : ''),
         );
         if (result.warnings?.length) {
           this.notify('warning', result.warnings[0]);
         }
         const conflictHint =
-          result.newConflicts.length > 0 ? `（检出 ${result.newConflicts.length} 处口径冲突）` : '';
+          result.newConflicts.length > 0 ? tr('（检出 {0} 处口径冲突）', result.newConflicts.length) : '';
         this.notify('success', `${result.summary}${conflictHint}`);
         return saved;
       } catch (err) {
@@ -527,7 +528,7 @@ export class WikiService extends EventEmitter {
           await removeWikiRawFile(id, writtenRawPath);
         }
         if (!(taskCtrl.signal.aborted || (err instanceof Error && err.name === 'AbortError'))) {
-          this.notify('error', `整理失败：${errorMessage(err)}`);
+          this.notify('error', tr('整理失败：{0}', errorMessage(err)));
         }
         throw err;
       } finally {
@@ -546,7 +547,7 @@ export class WikiService extends EventEmitter {
       const target = wiki.rawSources.find((r) => r.id === sourceId);
       if (!target) return wiki;
       wiki.rawSources = wiki.rawSources.filter((r) => r.id !== sourceId);
-      const saved = await this.commitWithLog(wiki, `移除原始资料记录《${target.name}》`);
+      const saved = await this.commitWithLog(wiki, tr('移除原始资料记录《{0}》', target.name));
       if (target.relPath) {
         await removeWikiRawFile(id, target.relPath);
       }
@@ -600,7 +601,7 @@ export class WikiService extends EventEmitter {
       this.setBusy({
         wikiId: id,
         kind: 'qa-capture',
-        label: `正在去重归档 ${drafts.length} 条答辩真题…`,
+        label: tr('正在去重归档 {0} 条答辩真题…', drafts.length),
         startedAt: Date.now(),
       });
       const taskCtrl = new AbortController();
@@ -615,32 +616,32 @@ export class WikiService extends EventEmitter {
           writtenRawPath = await writeWikiRawFile(
             id,
             'sessions',
-            sessionArchive.title || '答辩实录',
+            sessionArchive.title || tr('答辩实录'),
             sessionArchive.markdown,
           );
           wiki.rawSources.unshift({
             id: newItemId('raw'),
             kind: 'session',
-            name: sessionArchive.title || '现场答辩实录',
+            name: sessionArchive.title || tr('现场答辩实录'),
             relPath: writtenRawPath,
             chars: sessionArchive.markdown.length,
-            summary: `归档答辩实录 · 新增 ${res.created} 条、合并 ${res.merged} 条真题`,
+            summary: tr('归档答辩实录 · 新增 {0} 条、合并 {1} 条真题', res.created, res.merged),
             addedAt: now,
             compiledAt: now,
             qaCount: res.created + res.merged,
           });
         }
         const parts: string[] = [];
-        if (res.created > 0) parts.push(`新增 ${res.created} 条`);
-        if (res.merged > 0) parts.push(`合并相似问法 ${res.merged} 条`);
-        const saved = await this.commitWithLog(wiki, `沉淀答辩真题：${parts.join('，') || '无新增'}`);
+        if (res.created > 0) parts.push(tr('新增 {0} 条', res.created));
+        if (res.merged > 0) parts.push(tr('合并相似问法 {0} 条', res.merged));
+        const saved = await this.commitWithLog(wiki, tr('沉淀答辩真题：{0}', parts.join(tr('，')) || tr('无新增')));
         if (res.skippedCount > 0) {
           this.notify(
             'warning',
-            `已部分存入「${saved.name}」真题库（${parts.join('，') || '无新增'}），另有 ${res.skippedCount} 条未归档`,
+            tr('已部分存入「{0}」真题库（{1}），另有 {2} 条未归档', saved.name, parts.join(tr('，')) || tr('无新增'), res.skippedCount),
           );
         } else {
-          this.notify('success', `已存入「${saved.name}」真题库（${parts.join('，')}）`);
+          this.notify('success', tr('已存入「{0}」真题库（{1}）', saved.name, parts.join(tr('，'))));
         }
         return {
           created: res.created,
@@ -655,7 +656,7 @@ export class WikiService extends EventEmitter {
           await removeWikiRawFile(id, writtenRawPath);
         }
         if (!(taskCtrl.signal.aborted || (err instanceof Error && err.name === 'AbortError'))) {
-          this.notify('error', `答辩真题入库失败：${errorMessage(err)}`);
+          this.notify('error', tr('答辩真题入库失败：{0}', errorMessage(err)));
         }
         throw err;
       } finally {
@@ -717,12 +718,12 @@ export class WikiService extends EventEmitter {
         };
       }
 
-      const sourceLabel = `会议记录 ${input.meetingDate} ${input.meetingTitle}`.trim();
+      const sourceLabel = tr('会议记录 {0} {1}', input.meetingDate, input.meetingTitle).trim();
       const totalItems = input.facts.length + input.questions.length;
       this.setBusy({
         wikiId: id,
         kind: 'ingest',
-        label: `正在将 ${totalItems} 条会议记忆写入「${wiki.name}」…`,
+        label: tr('正在将 {0} 条会议记忆写入「{1}」…', totalItems, wiki.name),
         startedAt: Date.now(),
       });
 
@@ -756,7 +757,7 @@ export class WikiService extends EventEmitter {
         if (input.questions.length > 0) {
           const drafts: WikiQaCaptureDraft[] = input.questions.map((q) => ({
             sourceId: q.id,
-            badge: q.tag === 'gap' ? '待补方案' : q.badge || (q.tag === 'objection' ? '异议防守' : '高频追问'),
+            badge: q.tag === 'gap' ? tr('待补方案') : q.badge || (q.tag === 'objection' ? tr('异议防守') : tr('高频追问')),
             question: q.question,
             lead: q.lead,
             items: q.items,
@@ -789,7 +790,7 @@ export class WikiService extends EventEmitter {
           const appliedFacts = input.facts.filter((f) => appliedFactSet.has(f.id));
           const appliedQuestions = input.questions.filter((q) => appliedQaSet.has(q.id));
           if (appliedFacts.length > 0) {
-            batchLines.push('### 已确认事实要点');
+            batchLines.push(tr('### 已确认事实要点'));
             for (const f of appliedFacts) {
               const ts = typeof f.quoteStartMs === 'number' ? `（${formatMeetingTimestamp(f.quoteStartMs)}）` : '';
               batchLines.push(`- **${f.title}**${ts}：${f.content}`);
@@ -797,7 +798,7 @@ export class WikiService extends EventEmitter {
           }
           if (appliedQuestions.length > 0) {
             if (batchLines.length > 0) batchLines.push('');
-            batchLines.push('### 已确认追问与答辩要点');
+            batchLines.push(tr('### 已确认追问与答辩要点'));
             for (const q of appliedQuestions) {
               batchLines.push(`- **${q.question}**${q.lead ? `：${q.lead}` : ''}`);
               for (const item of q.items) {
@@ -812,14 +813,14 @@ export class WikiService extends EventEmitter {
               priorContent = await readWikiRawFile(id, wiki.rawSources[existingIdx].relPath);
             } catch (readErr) {
               throw new Error(
-                `读取已有会议归档文件失败（已中止本次入库以保护历史记录，请检查文件状态后重试）：${errorMessage(readErr)}`,
+                tr('读取已有会议归档文件失败（已中止本次入库以保护历史记录，请检查文件状态后重试）：{0}', errorMessage(readErr)),
               );
             }
           }
           if (priorContent.trim()) {
             archiveMarkdown = `${priorContent.trimEnd()}\n\n${batchBlock}\n`;
           } else {
-            archiveMarkdown = `# ${input.meetingTitle}\n\n- 会议日期：${input.meetingDate}\n- 归档范围：仅已勾选确认的会议记忆\n\n${batchBlock}\n`;
+            archiveMarkdown = (tr('# {0}\n\n- 会议日期：{1}\n- 归档范围：仅已勾选确认的会议记忆\n\n{2}', input.meetingTitle, input.meetingDate, batchBlock) + '\n');
           }
         }
 
@@ -827,15 +828,15 @@ export class WikiService extends EventEmitter {
           replacedRawPath = existingIdx >= 0 ? wiki.rawSources[existingIdx].relPath : null;
           writtenRawPath = await writeWikiRawFile(id, 'sessions', sourceLabel, archiveMarkdown);
           const summaryBits: string[] = [];
-          if (factCount > 0) summaryBits.push(`沉淀 ${factCount} 条事实`);
-          if (qaCreated + qaMerged > 0) summaryBits.push(`归档 ${qaCreated + qaMerged} 条问题`);
+          if (factCount > 0) summaryBits.push(tr('沉淀 {0} 条事实', factCount));
+          if (qaCreated + qaMerged > 0) summaryBits.push(tr('归档 {0} 条问题', qaCreated + qaMerged));
           const rawEntry: WikiRawSource = {
             id: archiveId,
             kind: 'session',
             name: sourceLabel,
             relPath: writtenRawPath,
             chars: archiveMarkdown.length,
-            summary: summaryBits.join(' · ') || '会议记忆归档',
+            summary: summaryBits.join(' · ') || tr('会议记忆归档'),
             addedAt: existingIdx >= 0 ? wiki.rawSources[existingIdx].addedAt : now,
             compiledAt: now,
             factCount: (existingIdx >= 0 ? wiki.rawSources[existingIdx].factCount ?? 0 : 0) + factCount,
@@ -848,25 +849,25 @@ export class WikiService extends EventEmitter {
         }
 
         const logParts: string[] = [];
-        if (factCount > 0) logParts.push(`入库 ${factCount} 条事实记忆`);
-        if (qaCreated > 0) logParts.push(`新增 ${qaCreated} 条问题`);
-        if (qaMerged > 0) logParts.push(`合并 ${qaMerged} 条相似问题`);
-        if (conflictCount > 0) logParts.push(`检出 ${conflictCount} 处口径冲突`);
-        if (skippedFactCount > 0) logParts.push(`${skippedFactCount} 条事实未写入`);
-        if (skippedQaCount > 0) logParts.push(`${skippedQaCount} 条问题未归档`);
+        if (factCount > 0) logParts.push(tr('入库 {0} 条事实记忆', factCount));
+        if (qaCreated > 0) logParts.push(tr('新增 {0} 条问题', qaCreated));
+        if (qaMerged > 0) logParts.push(tr('合并 {0} 条相似问题', qaMerged));
+        if (conflictCount > 0) logParts.push(tr('检出 {0} 处口径冲突', conflictCount));
+        if (skippedFactCount > 0) logParts.push(tr('{0} 条事实未写入', skippedFactCount));
+        if (skippedQaCount > 0) logParts.push(tr('{0} 条问题未归档', skippedQaCount));
 
         let saved: WikiDetail = wiki;
         if (totalApplied > 0 || Boolean(writtenRawPath)) {
           saved = await this.commitWithLog(
             wiki,
-            `会议记忆入库《${input.meetingTitle}》：${logParts.join('，') || '已归档'}`,
+            tr('会议记忆入库《{0}》：{1}', input.meetingTitle, logParts.join(tr('，')) || tr('已归档')),
           );
           if (replacedRawPath && replacedRawPath !== writtenRawPath) {
             await removeWikiRawFile(id, replacedRawPath);
           }
         }
         if (skippedFactCount === 0 && skippedQaCount === 0 && totalApplied > 0) {
-          this.notify('success', `已存入「${saved.name}」知识库（${logParts.join('，')}）`);
+          this.notify('success', tr('已存入「{0}」知识库（{1}）', saved.name, logParts.join(tr('，'))));
         }
         return {
           factCount,
@@ -885,7 +886,7 @@ export class WikiService extends EventEmitter {
           await removeWikiRawFile(id, writtenRawPath);
         }
         if (!(taskCtrl.signal.aborted || (err instanceof Error && err.name === 'AbortError'))) {
-          this.notify('error', `会议记忆入库失败：${errorMessage(err)}`);
+          this.notify('error', tr('会议记忆入库失败：{0}', errorMessage(err)));
         }
         throw err;
       } finally {
@@ -922,7 +923,7 @@ export class WikiService extends EventEmitter {
       let logEntry = '';
       const existing = payload.id ? wiki.qaItems.find((q) => q.id === payload.id) : undefined;
       if (existing) {
-        existing.badge = (payload.badge ?? existing.badge).trim().slice(0, 10) || '答辩真题';
+        existing.badge = (payload.badge ?? existing.badge).trim().slice(0, 28) || tr('答辩真题');
         existing.question = cleanQuestion;
         if (payload.variants) {
           existing.variants = payload.variants.map((v) => v.trim()).filter(Boolean).slice(0, 6);
@@ -931,11 +932,11 @@ export class WikiService extends EventEmitter {
         existing.items = cleanItems;
         existing.note = payload.note?.trim() || undefined;
         existing.updatedAt = now;
-        logEntry = `编辑真题《${cleanQuestion.slice(0, 24)}》`;
+        logEntry = tr('编辑真题《{0}》', cleanQuestion.slice(0, 24));
       } else {
         const created: WikiQaItem = {
           id: newItemId('qa'),
-          badge: (payload.badge || '答辩真题').trim().slice(0, 10),
+          badge: (payload.badge || tr('答辩真题')).trim().slice(0, 28),
           question: cleanQuestion,
           variants: (payload.variants ?? []).map((v) => v.trim()).filter(Boolean).slice(0, 6),
           lead: cleanLead,
@@ -947,10 +948,10 @@ export class WikiService extends EventEmitter {
           updatedAt: now,
         };
         wiki.qaItems.unshift(created);
-        logEntry = `手动录入真题《${cleanQuestion.slice(0, 24)}》`;
+        logEntry = tr('手动录入真题《{0}》', cleanQuestion.slice(0, 24));
       }
       const saved = await this.commitWithLog(wiki, logEntry);
-      this.notify('success', existing ? '已更新真题' : '已添加到真题库');
+      this.notify('success', existing ? tr('已更新真题') : tr('已添加到真题库'));
       return saved;
     });
   }
@@ -962,7 +963,7 @@ export class WikiService extends EventEmitter {
       const target = wiki.qaItems.find((q) => q.id === qaId);
       if (!target) return wiki;
       wiki.qaItems = wiki.qaItems.filter((q) => q.id !== qaId);
-      return this.commitWithLog(wiki, `删除真题《${target.question.slice(0, 24)}》`);
+      return this.commitWithLog(wiki, tr('删除真题《{0}》', target.question.slice(0, 24)));
     });
   }
 
@@ -977,7 +978,7 @@ export class WikiService extends EventEmitter {
       this.setBusy({
         wikiId: id,
         kind: 'conflict',
-        label: choice === 'adopt' ? '正在按新口径更新知识页…' : '正在保留原口径…',
+        label: choice === 'adopt' ? tr('正在按新口径更新知识页…') : tr('正在保留原口径…'),
         startedAt: Date.now(),
       });
       const taskCtrl = new AbortController();
@@ -990,12 +991,12 @@ export class WikiService extends EventEmitter {
         const saved = await this.commitWithLog(
           wiki,
           choice === 'adopt'
-            ? `口径冲突「${resolved.topic}」已采纳新值（${resolved.incomingSource}）`
-            : `口径冲突「${resolved.topic}」保留原口径（${resolved.existingSource}）`,
+            ? tr('口径冲突「{0}」已采纳新值（{1}）', resolved.topic, resolved.incomingSource)
+            : tr('口径冲突「{0}」保留原口径（{1}）', resolved.topic, resolved.existingSource),
         );
         this.notify(
           'success',
-          choice === 'adopt' ? `已按新文档更新「${resolved.topic}」` : `已保留「${resolved.topic}」原口径`,
+          choice === 'adopt' ? tr('已按新文档更新「{0}」', resolved.topic) : tr('已保留「{0}」原口径', resolved.topic),
         );
         return saved;
       } finally {
@@ -1139,7 +1140,7 @@ export class WikiService extends EventEmitter {
     const cleanPrompt = typeof params?.prompt === 'string' ? params.prompt.trim() : '';
     const attachments = Array.isArray(params?.attachments) ? params.attachments : [];
     if (attachments.filter(a => a.kind === 'image').length > MAX_WIKI_CHAT_IMAGES) {
-      throw new Error(`每轮最多发送 ${MAX_WIKI_CHAT_IMAGES} 张图片，请移除多余图片后重试`);
+      throw new Error(tr('每轮最多发送 {0} 张图片，请移除多余图片后重试', MAX_WIKI_CHAT_IMAGES));
     }
     if ((!cleanPrompt && attachments.length === 0) || !isSafeWikiId(id) || this.deletedIds.has(id)) {
       return this.activeWiki;
@@ -1148,8 +1149,8 @@ export class WikiService extends EventEmitter {
     const effectivePrompt =
       cleanPrompt ||
       (attachments.every((a) => a.kind === 'image')
-        ? '请结合我附加的图片与本项目资料进行分析。'
-        : '请结合我附加的文件与本项目资料进行分析。');
+        ? tr('请结合我附加的图片与本项目资料进行分析。')
+        : tr('请结合我附加的文件与本项目资料进行分析。'));
     const scope: WikiChatScope = params.scope && typeof params.scope === 'object' ? params.scope : {};
     const strictGrounding = params.strictGrounding !== false;
     const webSearch = Boolean(params.webSearch) && !strictGrounding;
@@ -1192,7 +1193,7 @@ export class WikiService extends EventEmitter {
           ? chatStore.sessions.find((s) => s.id === explicitSessionId)
           : chatStore.sessions.find((s) => s.id === chatStore.activeSessionId) ?? chatStore.sessions[0];
         if (!targetSession) {
-          throw new Error('目标对话会话不存在或已被删除');
+          throw new Error(tr('目标对话会话不存在或已被删除'));
         }
         chatStore.activeSessionId = targetSession.id;
         turn.sessionId = targetSession.id;
@@ -1263,7 +1264,7 @@ export class WikiService extends EventEmitter {
         targetSession.scope = scope;
         targetSession.strictGrounding = strictGrounding;
         if (normalizedModelSelection) targetSession.modelSelection = normalizedModelSelection;
-        if (targetSession.title === '新对话' && workingMessages.length > 0) {
+        if (matchesMessage(targetSession.title, '新对话') && workingMessages.length > 0) {
           targetSession.title = deriveChatSessionTitle(workingMessages);
         }
 
@@ -1586,7 +1587,7 @@ export class WikiService extends EventEmitter {
   async inspectChatAttachments(filePaths: string[]): Promise<WikiChatAttachment[]> {
     const items = await inspectWikiChatAttachments(filePaths);
     if (items.length < filePaths.length) {
-      this.notify('warning', `部分附件未添加。每次最多读取 ${MAX_WIKI_CHAT_PICK_FILES} 个本地文件，请确认文件可读且图片不超过 4 MB`);
+      this.notify('warning', tr('部分附件未添加。每次最多读取 {0} 个本地文件，请确认文件可读且图片不超过 4 MB', MAX_WIKI_CHAT_PICK_FILES));
     }
     return items;
   }
@@ -1628,7 +1629,7 @@ export class WikiService extends EventEmitter {
       const active = store.sessions.find((s) => s.id === store.activeSessionId) ?? store.sessions[0];
       if (active) {
         active.messages = [];
-        active.title = '新对话';
+        active.title = tr('新对话');
         active.updatedAt = new Date().toISOString();
         delete active.cliSession;
       }
@@ -1721,7 +1722,7 @@ export class WikiService extends EventEmitter {
         .slice(0, 12)
         .map(
           (q) =>
-            `- [${q.badge}] ${q.question}（${q.hits > 0 ? `实战 ${q.hits} 次` : '待实战'}）｜开口：${q.lead}｜要点：${q.items.join('；')}${q.note ? `｜提醒：${q.note}` : ''}`,
+            `- [${q.badge}] ${q.question}（${q.hits > 0 ? tr('实战 {0} 次', q.hits) : tr('待实战')}）｜开口：${q.lead}｜要点：${q.items.join(tr('；'))}${q.note ? `｜提醒：${q.note}` : ''}`,
         )
         .join('\n');
       parts.push(`### 历次现场答辩沉淀真题（请优先吸收并结合当前 PPT 页码映射）\n${qaSummary}`);
@@ -1748,9 +1749,9 @@ export class WikiService extends EventEmitter {
 
   /** Tool handler for StudioAgent `read_wiki_page(slug)`. */
   async readPageForAgent(wikiId: string | undefined, slug: string): Promise<string> {
-    if (!wikiId || !isSafeWikiId(wikiId)) return '当前项目尚未关联知识库。';
+    if (!wikiId || !isSafeWikiId(wikiId)) return tr('当前项目尚未关联知识库。');
     const detail = await loadWiki(wikiId);
-    if (!detail) return '找不到关联的项目知识库。';
+    if (!detail) return tr('找不到关联的项目知识库。');
     const key = slug.trim().toLowerCase();
     if (key === 'index') {
       const bundle = this.bundles.get(wikiId) ?? buildWikiRecallBundle(detail);
@@ -1761,7 +1762,7 @@ export class WikiService extends EventEmitter {
     }
     const page = detail.pages.find((p) => p.slug === key);
     if (!page) {
-      return `未知页面 "${slug}"。可用页面：stance-and-redlines, facts-and-metrics, product-and-tech, objections-and-comp, qa-bank, index。`;
+      return tr('未知页面 "{0}"。可用页面：stance-and-redlines, facts-and-metrics, product-and-tech, objections-and-comp, qa-bank, index。', slug);
     }
     return page.markdown;
   }
@@ -1803,13 +1804,13 @@ export class WikiService extends EventEmitter {
   /** Tool handler for StudioAgent `search_wiki(query)`. */
   async searchForAgent(wikiId: string | undefined, query: string): Promise<string> {
     const bundle = await this.ensureBundle(wikiId);
-    if (!bundle) return '当前项目尚未关联知识库。';
+    if (!bundle) return tr('当前项目尚未关联知识库。');
     const { recalledBlock } = recallFromWikiBundle(bundle, query, {
       maxQa: 4,
       maxPages: 6,
       maxChars: 8000,
     });
-    return recalledBlock || `在知识库中未检索到与「${query}」直接相关的条目。`;
+    return recalledBlock || tr('在知识库中未检索到与「{0}」直接相关的条目。', query);
   }
 
   // ── Internal Queue & Broadcast ─────────────────────────────

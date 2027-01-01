@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { createHash } from 'crypto';
 import { existsSync } from 'fs';
 import { copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from 'fs/promises';
@@ -5,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { sanitizeStyleSheetCss } from './css-sanitize';
 import { MAX_CROSS_PLATFORM_PDF_BYTES } from './file-formats';
-import { extractSlidePlainText, parseDeckSections, parseSrcsetCandidates, sanitizeSvgContent } from './ppt-styles';
+import { deckTextLanguage, extractSlidePlainText, parseDeckSections, parseSrcsetCandidates, sanitizeSvgContent } from './ppt-styles';
 import { readPdfSlides } from './pdf-slides';
 import { readPptxForStudio } from './pptx-text';
 import { safeResolveInside } from './studio-protocol';
@@ -46,8 +47,8 @@ export function publishableTemplateSlides(slides: StudioSlide[]): StudioSlide[] 
     }
     return true;
   });
-  if (unfinished.length) throw new Error(`第 ${unfinished.join('、')} 个版式尚未完成，请重新生成或隐藏后再发布`);
-  if (!visible.length) throw new Error('请先生成至少 1 个模板版式再发布');
+  if (unfinished.length) throw new Error(tr('第 {0} 个版式尚未完成，请重新生成或隐藏后再发布', unfinished.join(tr('、'))));
+  if (!visible.length) throw new Error(tr('请先生成至少 1 个模板版式再发布'));
   return visible;
 }
 
@@ -124,7 +125,7 @@ export function convertClaudeDesignHtml(src: string): string {
   const height = hMatch ? hMatch[1] : '1080';
 
   return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${deckTextLanguage(extractSlidePlainText(body).text)}">
 <head>
 ${head}
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -328,14 +329,14 @@ export async function importHtmlResources(
   const skippedBroadDirList = [...skippedBroadDirAssets];
   const warnings: string[] = [];
   if (broadRoot && skippedBroadDirList.length > 0) {
-    const sample = skippedBroadDirList.slice(0, 3).join('、');
-    const more = skippedBroadDirList.length > 3 ? ` 等 ${skippedBroadDirList.length} 个资源` : '';
+    const sample = skippedBroadDirList.slice(0, 3).join(tr('、'));
+    const more = skippedBroadDirList.length > 3 ? (' ' + tr('等 {0} 个资源', skippedBroadDirList.length)) : '';
     const stem = limits?.htmlFileName ? path.basename(limits.htmlFileName).replace(/\.[^.]+$/, '') : '';
     const folderHint = stem
-      ? `请将 HTML 与配套资源移入独立子文件夹（或放入「${stem}_files」目录）后重新导入。`
-      : '请将 HTML 与配套资源移入独立子文件夹后重新导入。';
+      ? tr('请将 HTML 与配套资源移入独立子文件夹（或放入「{0}_files」目录）后重新导入。', stem)
+      : tr('请将 HTML 与配套资源移入独立子文件夹后重新导入。');
     warnings.push(
-      `检测到 HTML 位于系统共享目录（如桌面/下载/文稿），为防止扫描无关文件已跳过同级相对资源：${sample}${more}。${folderHint}`,
+      tr('检测到 HTML 位于系统共享目录（如桌面/下载/文稿），为防止扫描无关文件已跳过同级相对资源：{0}{1}。{2}', sample, more, folderHint),
     );
   }
   return {
@@ -354,7 +355,7 @@ function summarizeHtmlSections(html: string): StudioDesignSourcePageSummary[] {
       const { title, text } = extractSlidePlainText(sec);
       return {
         page: idx + 1,
-        title: title.slice(0, 48) || `第 ${idx + 1} 页`,
+        title: title.slice(0, 48) || tr('第 {0} 页', idx + 1),
         snippet: text.replace(/\s+/g, ' ').slice(0, 140),
       };
     });
@@ -364,7 +365,7 @@ function summarizeHtmlSections(html: string): StudioDesignSourcePageSummary[] {
   return [
     {
       page: 1,
-      title: (titleMatch?.[1] || title || 'HTML 设计文档').replace(/\s+/g, ' ').trim().slice(0, 48),
+      title: (titleMatch?.[1] || title || tr('HTML 设计文档')).replace(/\s+/g, ' ').trim().slice(0, 48),
       snippet: text.replace(/\s+/g, ' ').slice(0, 180),
     },
   ];
@@ -372,7 +373,7 @@ function summarizeHtmlSections(html: string): StudioDesignSourcePageSummary[] {
 
 export function checkDesignPdfSize(name: string, size: number, platform = process.platform): void {
   if (platform !== 'darwin' && size > MAX_CROSS_PLATFORM_PDF_BYTES) {
-    throw new Error(`「${name}」超过模板 PDF 的 ${MAX_CROSS_PLATFORM_PDF_BYTES / 1048576} MB 上限，请压缩或拆分后重新导入`);
+    throw new Error(tr('「{0}」超过模板 PDF 的 {1} MB 上限，请压缩或拆分后重新导入', name, MAX_CROSS_PLATFORM_PDF_BYTES / 1048576));
   }
 }
 
@@ -384,7 +385,7 @@ export async function ingestDesignSource(
   const name = path.basename(filePath);
   const ext = path.extname(filePath).toLowerCase();
   if (ext !== '.pdf' && ext !== '.html' && ext !== '.htm' && ext !== '.pptx') {
-    throw new Error(`设计源与体裁样稿导入支持 PDF、HTML 与 PPTX 文件，暂不支持「${name}」`);
+    throw new Error(tr('设计源与体裁样稿导入支持 PDF、HTML 与 PPTX 文件，暂不支持「{0}」', name));
   }
 
   const designDir = path.join(projectDir, 'design-sources');
@@ -415,7 +416,7 @@ export async function ingestDesignSource(
     }
     const pagesSummary: StudioDesignSourcePageSummary[] = parsed.slides.map((s) => ({
       page: s.index,
-      title: (s.title || `第 ${s.index} 页`).slice(0, 48),
+      title: (s.title || tr('第 {0} 页', s.index)).slice(0, 48),
       snippet: (s.text || '').replace(/\s+/g, ' ').slice(0, 220),
       ...(s.notes?.trim() ? { notesSnippet: s.notes.replace(/\s+/g, ' ').trim().slice(0, 180) } : {}),
     }));
@@ -442,7 +443,7 @@ export async function ingestDesignSource(
     });
     const pagesSummary: StudioDesignSourcePageSummary[] = slides.map((s) => ({
       page: s.index,
-      title: (s.title || `第 ${s.index} 页`).slice(0, 48),
+      title: (s.title || tr('第 {0} 页', s.index)).slice(0, 48),
       snippet: (s.text || '').replace(/\s+/g, ' ').slice(0, 140),
     }));
     return {
@@ -504,7 +505,7 @@ export async function readHtmlDesignSourcePage(
 }> {
   const renderPath = safeResolveInside(projectDir, source.relPath.split(/[\\/]+/));
   if (!renderPath) {
-    throw new Error('设计源文件路径非法');
+    throw new Error(tr('设计源文件路径非法'));
   }
   const cleanSourcePath = renderPath.replace(/\.html$/i, '.source.html');
   const html = await readFile(existsSync(cleanSourcePath) ? cleanSourcePath : renderPath, 'utf8');

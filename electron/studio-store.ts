@@ -1,3 +1,4 @@
+import { matchesMessage, tr } from './i18n';
 import { validateComposition, stale } from './studio-charts/snapshot';
 import { mutationKey } from './studio-charts/edit';
 import { showcaseMutationKey } from './studio-showcase/edit';
@@ -11,6 +12,7 @@ import { normalizeScriptText } from './pace';
 import {
   assembleDeckHtml,
   buildDeckThemeStyleTag,
+  deckTextLanguage,
   extractSlidePlainText,
   extractSlotsFromSections,
   hasTagAttr,
@@ -305,7 +307,7 @@ function parseAndHydrateStudioProject(raw: string, forEditing = false): StudioPr
   // The editor restores preceding revisions and refreshes deck.html before displaying a project.
   if (!forEditing && hydrated.phase === 'generating' && !['generating', 'checking'].includes(hydrated.slideJob?.phase ?? '')) {
     hydrated.slides = hydrated.slides.map((s) =>
-      s.status === 'generating' ? { ...s, status: 'error', error: '上次生成没有完成，可按大纲重新生成' } : s,
+      s.status === 'generating' ? { ...s, status: 'error', error: tr('上次生成没有完成，可按大纲重新生成') } : s,
     );
     hydrated.phase = hydrated.slides.length > 0 ? 'ready' : 'outline';
   }
@@ -392,7 +394,7 @@ export function getChannelMessages(project: StudioProject, channel: StudioChatCh
   return project.messages;
 }
 
-export function deriveChatSessionTitle(messages: StudioChatMessage[], fallback = '新对话'): string {
+export function deriveChatSessionTitle(messages: StudioChatMessage[], fallback = tr('新对话')): string {
   const firstUser = messages.find((m) => m.role === 'user' && m.text.trim());
   if (!firstUser) return fallback;
   const compact = firstUser.text.replace(/\s+/g, ' ').trim();
@@ -420,8 +422,8 @@ export function syncActiveChatSession(project: StudioProject): void {
       if (lastDeckMsgAt && (!activeDeck.updatedAt || lastDeckMsgAt > activeDeck.updatedAt)) {
         activeDeck.updatedAt = lastDeckMsgAt;
       }
-      if (!activeDeck.title.trim() || activeDeck.title === '新对话') {
-        activeDeck.title = deriveChatSessionTitle(project.messages, '新对话');
+      if (!activeDeck.title.trim() || matchesMessage(activeDeck.title, '新对话')) {
+        activeDeck.title = deriveChatSessionTitle(project.messages, tr('新对话'));
       }
     }
   }
@@ -441,8 +443,8 @@ export function syncActiveChatSession(project: StudioProject): void {
       if (lastScriptMsgAt && (!activeScript.updatedAt || lastScriptMsgAt > activeScript.updatedAt)) {
         activeScript.updatedAt = lastScriptMsgAt;
       }
-      if (!activeScript.title.trim() || activeScript.title === '新对话' || activeScript.title === '讲稿对话') {
-        activeScript.title = deriveChatSessionTitle(activeScript.messages, '新对话');
+      if (!activeScript.title.trim() || matchesMessage(activeScript.title, '新对话') || matchesMessage(activeScript.title, '讲稿对话')) {
+        activeScript.title = deriveChatSessionTitle(activeScript.messages, tr('新对话'));
       }
     }
   } else if (project.activeScriptSessionId) {
@@ -710,6 +712,7 @@ export function renderDeckHtmlFromProject(project: StudioProject): { fullHtml: s
 
   const isTemplate = project.kind === 'template';
   const styleId: PptStyleId = project.outline?.styleId ?? 'cobalt-white';
+  const language = deckTextLanguage(project.slides.map(s => s.title).join(' ').trim() || project.title);
   const sanitizedSections = project.slides.map((s) => sanitizeSectionHtml(s.sectionHtml));
 
   if (isTemplate) {
@@ -732,10 +735,10 @@ export function renderDeckHtmlFromProject(project: StudioProject): { fullHtml: s
     );
     const tplOverrides = extractTemplateThemeOverrides(project.templateDraft);
     const bg = sanitizeCssColorOrBackground(tplOverrides['--bg'] || project.templateDraft?.pageBg, '#FFFFFF');
-    const title = project.templateDraft?.name || project.title || '自定义模板预览';
+    const title = project.templateDraft?.name || project.title || tr('自定义模板预览');
     const tplThemeTag = buildDeckThemeStyleTag(styleId, tplOverrides);
     const fullHtml = `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${language}">
 <head>
 <meta charset="utf-8">
 <title>${title.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</title>
@@ -775,6 +778,7 @@ ${sections.join('\n\n')}
   });
 
   const reconciled = reconcileDeckChrome(rawSections, styleId, {
+    language,
     brandName: project.outline?.brandName,
     projectName: project.outline?.projectName || project.title,
     logoAsset: project.outline?.logoAsset,
@@ -794,6 +798,7 @@ ${sections.join('\n\n')}
     styleId,
     {
       title: deckTitle,
+      language,
       brandName: project.outline?.brandName,
       projectName: project.outline?.projectName,
       themeOverrides: project.outline?.themeOverrides,
@@ -1091,18 +1096,18 @@ export function extractRelativeLocalMediaPaths(
 
 export function formatOutlineMarkdown(outline: StudioOutline): string {
   const lines: string[] = [];
-  lines.push(`# 《${outline.projectName || 'PPT 解决方案大纲'}》（版式就绪优化版）`);
+  lines.push(tr('# 《{0}》（版式就绪优化版）', outline.projectName || tr('PPT 解决方案大纲')));
   lines.push('');
-  lines.push('## 一、全局策略与边界');
-  lines.push(`- **汇报对象**：${outline.audience || '业务与技术决策层'}`);
-  lines.push(`- **一句话定位**：${outline.positioning || '—'}`);
-  lines.push(`- **核心底座**：${outline.coreBase || '—'}`);
-  lines.push(`- **视觉风格**：\`${outline.styleId}\` ｜ **品牌署名**：${outline.brandName || '（未填）'}`);
+  lines.push(tr('## 一、全局策略与边界'));
+  lines.push(tr('- **汇报对象**：{0}', outline.audience || tr('业务与技术决策层')));
+  lines.push(tr('- **一句话定位**：{0}', outline.positioning || '—'));
+  lines.push(tr('- **核心底座**：{0}', outline.coreBase || '—'));
+  lines.push(tr('- **视觉风格**：`{0}` ｜ **品牌署名**：{1}', outline.styleId, outline.brandName || tr('（未填）')));
   lines.push(
-    `- **时间预算**：主讲 ${Math.round((outline.talkSec || 1200) / 60)} 分钟 + 答辩 ${Math.round((outline.qaSec || 600) / 60)} 分钟（共 ${outline.slides.length} 页）`,
+    tr('- **时间预算**：主讲 {0} 分钟 + 答辩 {1} 分钟（共 {2} 页）', Math.round((outline.talkSec || 1200) / 60), Math.round((outline.qaSec || 600) / 60), outline.slides.length),
   );
   if (outline.boundaries.length > 0) {
-    lines.push(`- **安全与责任边界**：`);
+    lines.push(tr('- **安全与责任边界**：'));
     for (const b of outline.boundaries) {
       lines.push(`  - ${b}`);
     }
@@ -1110,23 +1115,23 @@ export function formatOutlineMarkdown(outline: StudioOutline): string {
   lines.push('');
   lines.push('---');
   lines.push('');
-  lines.push('## 二、逐页大纲（可直接映射版式填充）');
+  lines.push(tr('## 二、逐页大纲（可直接映射版式填充）'));
   lines.push('');
 
   outline.slides.forEach((s, idx) => {
     const pNum = String(idx + 1).padStart(2, '0');
-    const skipMark = s.skip ? '（跳过）' : '';
+    const skipMark = s.skip ? tr('（跳过）') : '';
     lines.push(`### P${pNum}${skipMark}｜${s.title} \`@layout ${s.layoutId}\``);
-    lines.push(`- **章节**：${s.chapter || '—'} ｜ **建议时长**：${s.budgetSec || 60} 秒`);
-    if (s.conclusion) lines.push(`- **页面核心结论**：${s.conclusion}`);
+    lines.push(tr('- **章节**：{0} ｜ **建议时长**：{1} 秒', s.chapter || '—', s.budgetSec || 60));
+    if (s.conclusion) lines.push(tr('- **页面核心结论**：{0}', s.conclusion));
     if (s.pointsMarkdown.trim()) {
-      lines.push('- **版面结构化要点**：');
+      lines.push(tr('- **版面结构化要点**：'));
       for (const ln of s.pointsMarkdown.trim().split('\n')) {
         lines.push(`  ${ln}`);
       }
     }
-    if (s.visualBrief.trim()) lines.push(`- **配图/视觉建议**：${s.visualBrief.trim()}`);
-    if (s.speakerIntent.trim()) lines.push(`- **转入提词器口播要点**：${s.speakerIntent.trim()}`);
+    if (s.visualBrief.trim()) lines.push(tr('- **配图/视觉建议**：{0}', s.visualBrief.trim()));
+    if (s.speakerIntent.trim()) lines.push(tr('- **转入提词器口播要点**：{0}', s.speakerIntent.trim()));
     lines.push('');
   });
 

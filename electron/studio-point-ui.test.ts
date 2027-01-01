@@ -1,3 +1,5 @@
+import { displayElementRole } from './studio-locale';
+import { rendererRequire } from './test-support/renderer-locale';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -224,13 +226,13 @@ test('history chips follow slide IDs, renumber template layouts and never jump t
   };
   const mod = {
     exports: {} as { ChatMessageRow: (props: object) => void },
-    require(name: string) {
+    require: rendererRequire((name: string) => {
       if (name === 'react') return { memo: (fn: unknown) => fn, useCallback: (fn: unknown) => fn, useMemo: (fn: () => unknown) => fn() };
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
       if (name.endsWith('/studio-ref-target')) return { resolveStudioRefTarget };
       if (name === './agentTimeline') return { shouldShowTimeDivider: () => false };
       return {};
-    },
+    }),
   };
   vm.runInNewContext(compile(read('src/prep/studio/ChatMessageRow.tsx')), mod);
   const refTarget = { slideIndex: 1, slideId: 'picked', label: 'P02 · 卡片', snippet: '原文', elementPath: [1] };
@@ -267,7 +269,7 @@ test('the capsule keeps the draft when moving or expanding and ignores IME Enter
   const jsx = (tag: unknown, props: unknown) => { if (tag === 'textarea') input = props; };
   const mod = {
     exports: {} as { PointEditCapsule: (props: object) => void },
-    require: (name: string) => name === 'react' ? hooks : { jsx, jsxs: jsx },
+    require: rendererRequire((name: string) => name === 'react' ? hooks : { jsx, jsxs: jsx }),
   };
   vm.runInNewContext(compile(read('src/prep/studio/PointEditCapsule.tsx')), mod);
   const actions: string[] = [];
@@ -340,7 +342,7 @@ function makeChatContext() {
     latestSlidesRef: ref([{ id: 's-1' }, { id: 's-3' }, { id: 's-2' }]), isTemplateProject: false,
     pointPickRef, mountedRef: ref(true), projectIdRef, project: null, setPointMode: noop,
     setPointPick: (value: typeof pick | null) => { pointPickRef.current = value; },
-    pointCommand, pointProgress: createPointProgress(value => suppression.push(value)),
+    displayElementRole, pointCommand, pointProgress: createPointProgress(value => suppression.push(value)),
     api: { studioSendChat: async (params: StudioSendChatParams) => {
       calls.push(params);
       if (calls.length === 1) throw new Error('IPC rejected');

@@ -2,6 +2,7 @@
 // added, removed, moved or reworded, so cards, times and rehearsals follow their slide instead of its old number.
 // Pure functions with no Electron imports, so the prep window uses them too.
 
+import { tr } from './i18n';
 import { pageRuns } from './pace';
 import type { DeckDrift, DeckSlide, DeckTiming, SlideSource } from './types';
 
@@ -115,26 +116,26 @@ export function driftOf(plan: SyncPlan, before: (SlideSource & { edited?: boolea
 // What changed, in a line: 「改了 P3、P7，新增 P12，删了 1 页，5 页换了页码」.
 export function driftText(drift: DeckDrift): string {
   const parts = [
-    drift.changed.length ? `改了 ${pageRuns(drift.changed)}` : '',
-    drift.pictures.length ? `${pageRuns(drift.pictures)} 换了图` : '',
-    drift.added.length ? `新增 ${pageRuns(drift.added)}` : '',
-    drift.removed.length ? `删了 ${drift.removed.length} 页` : '',
-    drift.moved ? `${drift.moved} 页换了页码` : '',
-    drift.hidden.length ? `${pageRuns(drift.hidden)} 隐藏或取消了隐藏` : '',
-    drift.byHand.length && !drift.changed.length && !drift.pictures.length ? `改了 ${pageRuns(drift.byHand)}` : '',
+    drift.changed.length ? tr('改了 {0}', pageRuns(drift.changed)) : '',
+    drift.pictures.length ? tr('{0} 换了图', pageRuns(drift.pictures)) : '',
+    drift.added.length ? tr('新增 {0}', pageRuns(drift.added)) : '',
+    drift.removed.length ? tr('删了 {0} 页', drift.removed.length) : '',
+    drift.moved ? tr('{0} 页换了页码', drift.moved) : '',
+    drift.hidden.length ? tr('{0} 隐藏或取消了隐藏', pageRuns(drift.hidden)) : '',
+    drift.byHand.length && !drift.changed.length && !drift.pictures.length ? tr('改了 {0}', pageRuns(drift.byHand)) : '',
   ];
-  return parts.filter(Boolean).join('，');
+  return parts.filter(Boolean).join(tr('，'));
 }
 
 // What a sync did, once it is done.
 export function syncedText(drift: DeckDrift, written: number): string {
   const parts = [
-    written ? `重新生成了 ${written} 页` : '',
-    drift.removed.length ? `删掉 ${drift.removed.length} 页的提词卡` : '',
-    drift.moved ? `${drift.moved} 页的提词卡、时间和排练记录跟着换了页码` : '',
-    drift.byHand.length ? `${pageRuns(drift.byHand)} 的提词卡是手改的，没有动` : '',
+    written ? tr('重新生成了 {0} 页', written) : '',
+    drift.removed.length ? tr('删掉 {0} 页的提词卡', drift.removed.length) : '',
+    drift.moved ? tr('{0} 页的提词卡、时间和排练记录跟着换了页码', drift.moved) : '',
+    drift.byHand.length ? tr('{0} 的提词卡是手改的，没有动', pageRuns(drift.byHand)) : '',
   ];
-  return `已同步：${parts.filter(Boolean).join('，') || '提词卡不用改'}`;
+  return tr('已同步：{0}', parts.filter(Boolean).join(tr('，')) || tr('提词卡不用改'));
 }
 
 // The slides that get new cards: new ones, and changed ones whose cards weren't edited by hand.

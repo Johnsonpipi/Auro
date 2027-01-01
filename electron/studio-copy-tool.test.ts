@@ -1,3 +1,5 @@
+import { rendererRequire } from './test-support/renderer-locale';
+import { setUiLocale, tr } from './i18n';
 import { renderColumn } from './test-support/chart-render';
 import { planChartEdit } from './studio-charts/edit';
 import { validateComposition } from './studio-charts/snapshot';
@@ -36,7 +38,7 @@ async function loadAgentTimeline(): Promise<{
   const exportsObj: Record<string, unknown> = {};
   const modObj = { exports: exportsObj };
   const fn = new Function('exports', 'require', 'module', compiled);
-  fn(exportsObj, () => ({}), modObj);
+  fn(exportsObj, rendererRequire(() => ({})), modObj);
   return modObj.exports as {
     toolPhrase: (step: Extract<StudioAgentStep, { kind: 'tool' }>) => { icon: string; running: string; done: string };
     summarizeTurnActions: (steps: StudioAgentStep[]) => string;
@@ -384,6 +386,30 @@ test('audit_deck_copy catches AI clichés & custom user bannedWords, passes clea
   }
   const summary = summarizeTurnActions(finalMsg.steps ?? []);
   assert.match(summary, /3 项质检/);
+});
+
+test('timeline reads slide numbers, edit actions and issue counts from both languages', async () => {
+  const { toolPhrase } = await loadAgentTimeline();
+  const phrase = (toolName: string, title: string, detail?: string) => toolPhrase({
+    kind: 'tool', id: 'test', status: 'done', toolName, title, detail,
+  });
+  setUiLocale('en');
+  try {
+    for (const [title, detail] of [
+      ['文案去 AI 味检查（第 3 页）', '检出 2 处文案问题'],
+      [tr('文案去 AI 味检查（第 {0} 页）', 3), tr('检出 {0} 处文案问题{1}{2}', 2, '', '')],
+    ]) {
+      const result = phrase('audit_deck_copy', title, detail);
+      assert.equal(result.running, 'Checking slide 3 text…');
+      assert.equal(result.done, 'Text · 2 issues');
+    }
+    assert.equal(phrase('manage_slides', 'Delete slide P04').done, 'Deleted P04');
+    assert.equal(phrase('generate_slides_batch', 'Created 3 slides').done, 'Built 3 slides');
+    assert.equal(phrase('check_deck_layout', 'Check layout', 'Found 1 issue').done, 'Layout · 1 issue');
+  } finally {
+    setUiLocale('zh-CN');
+  }
+  assert.match(phrase('check_deck_layout', 'Check layout', 'Found 2 issues').done, /发现 2 处/);
 });
 
 test('turn summary separates completed edits from blocked and still-running tools', async () => {

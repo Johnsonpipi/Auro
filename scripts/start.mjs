@@ -7,6 +7,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { permissionStringsUpdate } from './mac-permissions.mjs';
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -122,6 +123,7 @@ export function prepareMacDevBundle(root) {
     CFBundleIdentifier: 'local.prompter.app.dev',
     CFBundleName: 'Auro Dev',
     CFBundleDisplayName: 'Auro Dev',
+    CFBundleDevelopmentRegion: 'en',
     CFBundleIconFile: iconName,
     NSMicrophoneUsageDescription: '听取你的讲解语音以驱动提词跟随与会议转写',
     NSAudioCaptureUsageDescription: '在你启动线上会议录音后采集系统音频，用于录音和转写',
@@ -181,11 +183,13 @@ export function prepareMacDevBundle(root) {
   const iconChanged =
     hasSourceIcon && (!existsSync(bundleIcon) || !readFileSync(bundleIcon).equals(readFileSync(sourceIcon)));
 
-  if (stale.length || iconChanged) {
+  const updatePermissions = permissionStringsUpdate(root, dirname(bundleIcon));
+  if (stale.length || iconChanged || updatePermissions) {
     if (isAppRunning()) {
       throw new Error('[start] 请退出正在运行的开发版，再更新 Auro Dev 的应用标识或签名。');
     }
     if (iconChanged) copyFileSync(sourceIcon, bundleIcon);
+    updatePermissions?.();
     for (const [key, value] of stale) execFileSync('plutil', ['-replace', key, '-string', value, plist]);
     // Only when something changed: macOS ties granted permissions to the signature.
     execFileSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: ['ignore', 'ignore', 'inherit'] });

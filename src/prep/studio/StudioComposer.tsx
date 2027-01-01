@@ -1,3 +1,6 @@
+import { formatShortcutLabel } from '../../shared/platform';
+import { countNoun, tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiArrowUpLine,
   RiAttachment2,
@@ -170,6 +173,7 @@ export const StudioComposer = memo(
     },
     ref,
   ) {
+    useUiLocale();
     const { message } = AntApp.useApp();
     const resolvedChannel: StudioChatChannel =
       chatChannel ?? (!isTemplateProject && activeStep === 'script' ? 'script' : 'deck');
@@ -249,7 +253,7 @@ export const StudioComposer = memo(
         };
         try {
           await api.updateSettings({ studioAgent: { scriptModel: selection } });
-          message.success('已切换讲稿模型（与 PPT 页面模型分开记忆）');
+          message.success(tr('已切换讲稿模型（与 PPT 页面模型分开记忆）'));
         } catch (err) {
           message.error(err instanceof Error ? err.message : String(err));
         }
@@ -271,8 +275,8 @@ export const StudioComposer = memo(
         command: '/new',
         aliases: ['/新对话', '/新会话', '/clear'],
         description: isScriptStep
-          ? '开启新的讲稿对话会话，清空上下文节省 Token'
-          : '开启新对话会话，清空上下文节省 Token',
+          ? tr('开启新的讲稿对话会话，清空上下文节省 Token')
+          : tr('开启新对话会话，清空上下文节省 Token'),
       };
       if (isScriptStep) {
         return [newSessionCmd];
@@ -284,19 +288,19 @@ export const StudioComposer = memo(
             id: 'publish',
             command: '/publish',
             aliases: ['/发布'],
-            description: '发布或更新到模板库',
+            description: tr('发布或更新到模板库'),
           },
           {
             id: 'check',
             command: '/check',
             aliases: ['/自检'],
-            description: '1920×1080 版面自检',
+            description: tr('1920×1080 版面自检'),
           },
           {
             id: 'source',
             command: '/source',
             aliases: ['/追加文档'],
-            description: '追加 PDF / HTML 设计文档',
+            description: tr('追加 PDF / HTML 设计文档'),
           },
         ];
       }
@@ -306,10 +310,10 @@ export const StudioComposer = memo(
           id: 'template',
           command: '/template',
           aliases: ['/模板', '/tpl'],
-          description: '提取 PDF / HTML 为 PPT 模板',
+          description: tr('提取 PDF / HTML 为 PPT 模板'),
         },
       ];
-    }, [isTemplateProject, isScriptStep]);
+    }, [uiLocale(), isTemplateProject, isScriptStep]);
 
     const focusComposer = useCallback((selectEllipsisIn?: string) => {
       if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
@@ -383,7 +387,7 @@ export const StudioComposer = memo(
     const readImageFileToAttachments = useCallback(
       (file: File) => {
         if (file.size > MAX_PASTED_IMAGE_BYTES) {
-          message.warning(`图片「${file.name || '粘贴图片'}」超过 10MB 限制，请压缩后再添加`);
+          message.warning(tr('图片「{0}」超过 10MB 限制，请压缩后再添加', file.name || tr('粘贴图片')));
           return;
         }
         const reader = new FileReader();
@@ -396,7 +400,7 @@ export const StudioComposer = memo(
           const att: StudioHubAttachment = {
             id: `paste-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
             kind: 'image',
-            name: file.name || `粘贴图片.${ext}`,
+            name: file.name || tr('粘贴图片.{0}', ext),
             sizeBytes: file.size || undefined,
             dataUrl: reader.result,
           };
@@ -404,7 +408,7 @@ export const StudioComposer = memo(
         };
         reader.onerror = () => {
           if (!mountedRef.current) return;
-          message.error(`读取图片「${file.name || '粘贴图片'}」失败`);
+          message.error(tr('读取图片「{0}」失败', file.name || tr('粘贴图片')));
         };
         reader.readAsDataURL(file);
       },
@@ -627,10 +631,10 @@ export const StudioComposer = memo(
     }, [chatInput, running, effectiveCanInterject, onInterject, setChatInput]);
 
     const slidePrefix = isTemplateProject ? 'L' : 'P';
-    const slideUnit = isTemplateProject ? '版式' : '页';
+    const slideUnit = countNoun(isTemplateProject ? '版式' : '页', slidesCount);
     const activeSlideCode = `${slidePrefix}${String(activeSlideIndex + 1).padStart(2, '0')}`;
     const isGlobalScope = editScope === 'all-slides' && !refTarget;
-    const pageScopeLabel = isScriptStep ? `仅 ${activeSlideCode} 讲稿` : `仅 ${activeSlideCode}`;
+    const pageScopeLabel = isScriptStep ? tr('仅 {0} 讲稿', activeSlideCode) : tr('仅 {0}', activeSlideCode);
 
     return (
       <div className="studio-composer">
@@ -646,8 +650,8 @@ export const StudioComposer = memo(
                   <RiLoader4Line size={12} className="studio-spin" />
                   <span>
                     {stopPhase === 'timedOut'
-                      ? '停止请求超时，可再次点击停止或等待当前步骤收尾'
-                      : '正在安全中止当前生成任务…'}
+                      ? tr('停止请求超时，可再次点击停止或等待当前步骤收尾')
+                      : tr('正在安全中止当前生成任务…')}
                   </span>
                 </span>
               </div>
@@ -662,7 +666,7 @@ export const StudioComposer = memo(
                 <span className="studio-composer-banner__label">
                   <RiLoader4Line size={12} className="studio-spin" />
                   <span>
-                    {runningInOtherChannel === 'deck' ? 'PPT 助手正在执行任务' : '讲稿助手正在执行任务'}
+                    {runningInOtherChannel === 'deck' ? tr('PPT 助手正在执行任务') : tr('讲稿助手正在执行任务')}
                     {otherChannelStatus ? ` · ${otherChannelStatus}` : '…'}
                   </span>
                 </span>
@@ -672,7 +676,7 @@ export const StudioComposer = memo(
                     className="studio-composer-banner__action"
                     onClick={onJumpToRunningChannel}
                   >
-                    切回查看
+                    {tr('切回查看')}
                   </button>
                 )}
               </div>
@@ -682,13 +686,13 @@ export const StudioComposer = memo(
               <div className="studio-composer-banner" data-tone="attention">
                 <span className="studio-composer-banner__label">
                   <RiEditLine size={12} />
-                  <span>正在修改历史消息 · 发送后将从此处重新生成</span>
+                  <span>{tr('正在修改历史消息 · 发送后将从此处重新生成')}</span>
                 </span>
                 <button
                   type="button"
                   className="studio-composer-banner__dismiss"
                   onClick={onDismissEditing}
-                  aria-label="取消修改历史消息"
+                  aria-label={tr('取消修改历史消息')}
                 >
                   <RiCloseLine size={13} />
                 </button>
@@ -715,7 +719,7 @@ export const StudioComposer = memo(
                   type="button"
                   className="studio-composer-banner__dismiss"
                   onClick={onDismissRefTarget}
-                  aria-label="取消局部引用"
+                  aria-label={tr('取消局部引用')}
                 >
                   <RiCloseLine size={13} />
                 </button>
@@ -730,7 +734,7 @@ export const StudioComposer = memo(
             dragCount ? 'is-dragging' : ''
           } ${isUltrathink ? 'ultrathink-frame' : ''}`}
         >
-          <FileDropHint count={dragCount} label="松开添加到对话" />
+          <FileDropHint count={dragCount} label={tr('松开添加到对话')} />
           {slash.menu}
           {mention.menu}
 
@@ -746,7 +750,7 @@ export const StudioComposer = memo(
               value={chatInput}
               attachments={attachments}
               disabled={running ? interjecting : submitting}
-              ariaLabel="AI 对话输入框"
+              ariaLabel={tr('AI 对话输入框')}
               prefixToken={running || submitting ? null : slash.prefixToken}
               onRemovePrefixToken={slash.onRemovePrefixToken}
               onChange={(val, meta) => {
@@ -784,40 +788,42 @@ export const StudioComposer = memo(
                 running
                   ? otherChannelRunning
                     ? runningInOtherChannel === 'deck'
-                      ? 'PPT 助手正在执行任务，可先草拟讲稿要求或点上方切回查看…'
-                      : '讲稿助手正在执行任务，可先草拟 PPT 要求或点上方切回查看…'
+                      ? tr('PPT 助手正在执行任务，可先草拟讲稿要求或点上方切回查看…')
+                      : tr('讲稿助手正在执行任务，可先草拟 PPT 要求或点上方切回查看…')
                     : effectiveCanInterject
-                      ? '输入补充要求，回车直接插话…'
+                      ? tr('输入补充要求，回车直接插话…')
                       : isScriptStep
-                        ? '当前正在执行讲稿任务，完成后可继续对话…'
-                        : '当前正在执行画布任务，完成后可继续对话…'
+                        ? tr('当前正在执行讲稿任务，完成后可继续对话…')
+                        : tr('当前正在执行画布任务，完成后可继续对话…')
                   : hasPendingAsk
-                    ? '可直接在此回复上方的确认问题，或点击卡片选项…'
+                    ? tr('可直接在此回复上方的确认问题，或点击卡片选项…')
                     : refTarget
-                      ? `告诉 AI 如何修改「${refTarget.label}」…`
+                      ? tr('告诉 AI 如何修改「{0}」…', refTarget.label)
                       : hasSlides
                         ? isScriptStep
                           ? isGlobalScope
-                            ? `告诉 AI 如何修改全篇 ${slidesCount || ''} 页讲稿（如：统一口吻、压缩到 10 分钟）…`
-                            : `输入讲稿修改要求，点「${pageScopeLabel}」可切至全篇…`
+                            ? tr('告诉 AI 如何修改全篇 {0} 页讲稿（如：统一口吻、压缩到 10 分钟）…', slidesCount || '').replace(/ {2,}/g, ' ')
+                            : tr('输入讲稿修改要求，点「{0}」可切至全篇…', pageScopeLabel)
                           : isGlobalScope
-                            ? `正在对整套全部 ${slidesCount || ''} ${slideUnit}下达指令…`
-                            : `输入修改要求，点「${pageScopeLabel}」可切至整套…`
+                            ? tr('正在对整套全部 {0} {1}下达指令…', slidesCount || '', slideUnit).replace(/ {2,}/g, ' ')
+                            : isTemplateProject
+                              ? tr('输入修改要求，点「{0}」可切至全部版式…', pageScopeLabel)
+                              : tr('输入修改要求，点「{0}」可切至整套…', pageScopeLabel)
                         : isTemplateProject
-                          ? '输入微调意见，或直接粘贴/拖入参考图片与文档…'
-                          : slash.prefixToken ? '输入汇报主题、听众与时长…' : '输入 / 选择体裁，或描述汇报要求…'
+                          ? tr('输入微调意见，或直接粘贴/拖入参考图片与文档…')
+                          : slash.prefixToken ? tr('输入汇报主题、听众与时长…') : tr('输入 / 选择体裁，或描述汇报要求…')
               }
             />
           </div>
 
           <div className="studio-composer-card__foot">
             <div className="studio-composer-card__tools">
-              <Tooltip title="添加图片或文件（支持拖入或 ⌘V 粘贴图片）">
+              <Tooltip title={tr('添加图片或文件（支持拖入或 {0} 粘贴图片）', formatShortcutLabel('⌘V'))}>
                 <button
                   type="button"
                   className="studio-composer-tool studio-composer-tool--icon"
                   disabled={running || submitting}
-                  aria-label="添加图片或文件"
+                  aria-label={tr('添加图片或文件')}
                   onClick={() => void handlePickFiles()}
                 >
                   <RiAttachment2 size={15} />
@@ -825,14 +831,14 @@ export const StudioComposer = memo(
               </Tooltip>
 
               {canUseAssetLibrary && (
-                <Tooltip title="从资源库选择素材（也可键入 @ 快捷提及）">
+                <Tooltip title={tr('从资源库选择素材（也可键入 @ 快捷提及）')}>
                   <button
                     type="button"
                     className={`studio-composer-tool studio-composer-tool--icon ${
                       attachedAssetIds.length > 0 ? 'is-has-assets' : ''
                     }`}
                     disabled={running || submitting}
-                    aria-label="从资源库选择素材"
+                    aria-label={tr('从资源库选择素材')}
                     onClick={() => setAssetPickerOpen(true)}
                   >
                     <RiImage2Line size={15} />
@@ -848,7 +854,7 @@ export const StudioComposer = memo(
                 activeLlmProfileId={activeLlmProfileId}
                 controlledValue={scriptControlledValue}
                 onControlledChange={isScriptStep ? handleScriptModelChange : undefined}
-                scopeLabel={isScriptStep ? '讲稿模型' : 'PPT 页面模型'}
+                scopeLabel={isScriptStep ? tr('讲稿模型') : tr('PPT 页面模型')}
                 confirmCacheInvalidation={hasMessages}
                 disabled={running}
                 isUltrathink={isUltrathink}
@@ -861,8 +867,8 @@ export const StudioComposer = memo(
                 <Tooltip
                   title={
                     webSearch
-                      ? '已开启联网搜索（CLI 原生联网 / 支持的 API 原生联网；点击关闭）'
-                      : '开启后允许 CLI 或支持的 API 使用自带联网搜索核查最新公网数据'
+                      ? tr('已开启联网搜索（CLI 原生联网 / 支持的 API 原生联网；点击关闭）')
+                      : tr('开启后允许 CLI 或支持的 API 使用自带联网搜索核查最新公网数据')
                   }
                 >
                   <button
@@ -872,7 +878,7 @@ export const StudioComposer = memo(
                     onClick={onToggleWebSearch}
                   >
                     <RiGlobalLine size={12} aria-hidden="true" />
-                    <span>联网</span>
+                    <span>{tr('联网')}</span>
                   </button>
                 </Tooltip>
               )}
@@ -882,11 +888,11 @@ export const StudioComposer = memo(
                   title={
                     isScriptStep
                       ? isGlobalScope
-                        ? `当前作用域：全篇全部 ${slidesCount} 页讲稿（点击切回仅改当前 ${activeSlideCode} 讲稿）`
-                        : `当前作用域：仅改当前 ${activeSlideCode} 讲稿（点击切至全篇全部 ${slidesCount} 页讲稿）`
+                        ? tr('当前作用域：全篇全部 {0} 页讲稿（点击切回仅改当前 {1} 讲稿）', slidesCount, activeSlideCode)
+                        : tr('当前作用域：仅改当前 {0} 讲稿（点击切至全篇全部 {1} 页讲稿）', activeSlideCode, slidesCount)
                       : isGlobalScope
-                        ? `当前作用域：整套全部 ${slidesCount} ${slideUnit}（点击切回仅改当前 ${activeSlideCode}）`
-                        : `当前作用域：仅改当前 ${activeSlideCode}（点击切至整套全部 ${slidesCount} ${slideUnit}）`
+                        ? tr('当前作用域：整套全部 {0} {1}（点击切回仅改当前 {2}）', slidesCount, slideUnit, activeSlideCode)
+                        : tr('当前作用域：仅改当前 {0}（点击切至整套全部 {1} {2}）', activeSlideCode, slidesCount, slideUnit)
                   }
                 >
                   <button
@@ -897,8 +903,8 @@ export const StudioComposer = memo(
                   >
                     {isGlobalScope
                       ? isScriptStep
-                        ? `全篇 ${slidesCount} 页讲稿`
-                        : `整套 ${slidesCount} ${slideUnit}`
+                        ? tr('全篇 {0} 页讲稿', slidesCount)
+                        : tr('整套 {0} {1}', slidesCount, slideUnit)
                       : pageScopeLabel}
                   </button>
                 </Tooltip>
@@ -912,11 +918,11 @@ export const StudioComposer = memo(
                     type="button"
                     className="studio-interject-pill"
                     disabled={interjecting}
-                    title="回车发送补充指令，不中断当前任务"
+                    title={tr('回车发送补充指令，不中断当前任务')}
                     onClick={() => void handleSubmitInterject()}
                   >
                     <RiArrowUpLine size={13} />
-                    <span>插话</span>
+                    <span>{tr('插话')}</span>
                   </button>
                 )}
                 {/* Stop button stays pinned at the right edge to prevent target jumping */}
@@ -924,18 +930,18 @@ export const StudioComposer = memo(
                   type="button"
                   className={`studio-stop-pill ${stopPhase === 'pending' ? 'is-pending' : ''}`}
                   disabled={stopPhase === 'pending'}
-                  title={stopPhase === 'timedOut' ? '点击重试停止生成' : '按 Esc 停止生成'}
+                  title={stopPhase === 'timedOut' ? tr('点击重试停止生成') : tr('按 Esc 停止生成')}
                   onClick={onRequestStop}
                 >
                   {stopPhase === 'pending' ? (
                     <>
                       <RiLoader4Line size={11} className="studio-spin" />
-                      <span>停止中…</span>
+                      <span>{tr('停止中…')}</span>
                     </>
                   ) : (
                     <>
                       <RiStopFill size={10} />
-                      <span>{stopPhase === 'timedOut' ? '重试停止' : '停止'}</span>
+                      <span>{stopPhase === 'timedOut' ? tr('重试停止') : tr('停止')}</span>
                       {chatInput.trim().length === 0 && (
                         <kbd className="studio-kbd studio-stop-pill__kbd">Esc</kbd>
                       )}
@@ -948,10 +954,10 @@ export const StudioComposer = memo(
                 type="button"
                 className="studio-send-btn is-landed"
                 disabled
-                aria-label="已停止"
+                aria-label={tr('已停止')}
               >
                 <RiCheckLine size={12} />
-                <span>已停止</span>
+                <span>{tr('已停止')}</span>
               </button>
             ) : (
               <button
@@ -959,8 +965,8 @@ export const StudioComposer = memo(
                 className={`studio-send-btn ${hasContent ? 'is-ready' : ''}`}
                 disabled={!hasContent || submitting}
                 onClick={() => void handleSubmitSend()}
-                aria-label="发送"
-                title={hasContent ? '发送（Enter 发送，Shift+Enter 换行）' : undefined}
+                aria-label={tr('发送')}
+                title={hasContent ? tr('发送（Enter 发送，Shift+Enter 换行）') : undefined}
               >
                 {submitting ? (
                   <RiLoader4Line size={14} className="studio-spin" />
@@ -976,8 +982,8 @@ export const StudioComposer = memo(
           <AssetPickerModal
             open={assetPickerOpen}
             mode="multi"
-            title="从资源库选择素材"
-            subtitle="选中的素材将以 @ 芯片带入本轮对话"
+            title={tr('从资源库选择素材')}
+            subtitle={tr('选中的素材将以 @ 芯片带入本轮对话')}
             wikis={wikis}
             activeWikiId={activeWikiId}
             initialSelectedIds={attachedAssetIds}

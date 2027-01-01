@@ -1,3 +1,4 @@
+import { tr, uiLocale } from './i18n';
 import { randomBytes } from 'crypto';
 import { app, session, shell } from 'electron';
 import { existsSync } from 'fs';
@@ -295,127 +296,133 @@ export async function getStorageOverview(options?: DataManagerOptions): Promise<
   const rehearsalsBytes = rehearsalFiles.reduce((sum, f) => sum + f.size, 0);
   const meetingAudioBytes = meetingAudios.reduce((sum, f) => sum + f.size, 0);
 
-  const meetingsBlocked = guards.meetingsBusy?.() ? '会议正在录制或处理中，请先停止后再清理' : undefined;
-  const decksBlocked = guards.decksBusy?.() ? '提词卡正在生成中，请先停止后再清理' : undefined;
-  const assetsBlocked = guards.assetsBusy?.() ? '资源库正在导入或处理素材，请稍后再清理' : undefined;
+  const meetingsBlocked = guards.meetingsBusy?.() ? tr('会议正在录制或处理中，请先停止后再清理') : undefined;
+  const decksBlocked = guards.decksBusy?.() ? tr('提词卡正在生成中，请先停止后再清理') : undefined;
+  const assetsBlocked = guards.assetsBusy?.() ? tr('资源库正在导入或处理素材，请稍后再清理') : undefined;
   const appCacheBlocked = guards.decksBusy?.()
-    ? '文稿导出或提词卡正在运行中，请先停止后再清理导出缓存'
+    ? tr('文稿导出或提词卡正在运行中，请先停止后再清理导出缓存')
     : guards.assetsBusy?.()
-      ? '资源库正在导入素材，请稍后再清理缩略图缓存'
+      ? tr('资源库正在导入素材，请稍后再清理缩略图缓存')
       : undefined;
-  const studioBlocked = guards.studioBusy?.() ? 'PPT 创作坊任务运行中，请先停止后再清理' : undefined;
-  const wikisBlocked = guards.wikisBusy?.() ? '项目空间正在整理或对话中，请稍后再清理' : undefined;
+  const studioBlocked = guards.studioBusy?.() ? tr('PPT 创作坊任务运行中，请先停止后再清理') : undefined;
+  const wikisBlocked = guards.wikisBusy?.() ? tr('项目空间正在整理或对话中，请稍后再清理') : undefined;
 
   const categories: StorageCategoryStat[] = [
     {
       id: 'ttsCache',
       group: 'cache',
-      label: '语音试听缓存',
-      description: '口播稿 TTS 试听生成的本地音频文件；清理后重听时会自动重新合成',
+      label: tr('语音试听缓存'),
+      description: tr('口播稿 TTS 试听生成的本地音频文件；清理后重听时会自动重新合成'),
       bytes: ttsBytes,
       itemCount: ttsFiles.length,
-      itemUnit: '条音频',
+      itemUnit: tr('条音频'),
       usesTrash: false,
     },
     {
       id: 'appCache',
       group: 'cache',
-      label: '应用与导出缓存',
-      description: '浏览器页面渲染缓存、PPT 导出暂存目录与资源库缩略图缓存，随时可安全清空',
+      label: tr('应用与导出缓存'),
+      description: tr('浏览器页面渲染缓存、PPT 导出暂存目录与资源库缩略图缓存，随时可安全清空'),
       bytes: appCacheBytes,
       itemCount: appCacheBytes > 0 ? 1 : 0,
-      itemUnit: '项缓存',
+      itemUnit: tr('项缓存'),
       usesTrash: false,
       ...(appCacheBlocked ? { blockedReason: appCacheBlocked } : {}),
     },
     {
       id: 'rehearsals',
       group: 'cache',
-      label: '演练计时记录',
-      description: '历次排练计时数据，清理后不影响演示文稿、讲稿和提词卡',
+      label: tr('演练计时记录'),
+      description: tr('历次排练计时数据，清理后不影响演示文稿、讲稿和提词卡'),
       bytes: rehearsalsBytes,
       itemCount: rehearsalFiles.length,
-      itemUnit: '次记录',
+      itemUnit: tr('次记录'),
       usesTrash: false,
     },
     {
       id: 'meetingAudio',
       group: 'data',
-      label: '会议原录音文件（瘦身）',
-      description: '仅移走已完成会议的录音文件，100% 保留转写文字、会议纪要与已沉淀记忆',
+      label: tr('会议原录音文件（瘦身）'),
+      description: tr('仅移走已完成会议的录音文件，100% 保留转写文字、会议纪要与已沉淀记忆'),
       bytes: meetingAudioBytes,
       itemCount: meetingAudios.length,
-      itemUnit: '段录音',
+      itemUnit: tr('段录音'),
       usesTrash: true,
       ...(meetingsBlocked ? { blockedReason: meetingsBlocked } : {}),
     },
     {
       id: 'meetings',
       group: 'data',
-      label: '全部会议记录',
-      description: '包含所有会议的录音、逐字转写与会议纪要（移至废纸篓，可恢复）',
+      label: tr('全部会议记录'),
+      description: tr('包含所有会议的录音、逐字转写与会议纪要（移至废纸篓，可恢复）'),
       bytes: meetingsBytes,
       itemCount: meetingDirs.length,
-      itemUnit: '场会议',
+      itemUnit: tr('场会议'),
       usesTrash: true,
       ...(meetingsBlocked ? { blockedReason: meetingsBlocked } : {}),
     },
     {
       id: 'decks',
       group: 'data',
-      label: '导入的 PPT / PDF 与提词卡',
-      description: '已导入的演示文稿副本、PDF 渲染页与生成的提词卡（移至废纸篓）',
+      label: tr('导入的 PPT / PDF 与提词卡'),
+      description: tr('已导入的演示文稿副本、PDF 渲染页与生成的提词卡（移至废纸篓）'),
       bytes: decksBytes,
       itemCount: deckDirs.length,
-      itemUnit: '份文稿',
+      itemUnit: tr('份文稿'),
       usesTrash: true,
       ...(decksBlocked ? { blockedReason: decksBlocked } : {}),
     },
     {
       id: 'studio',
       group: 'data',
-      label: 'PPT 创作坊项目',
-      description: '创作坊中生成的大纲、幻灯片 HTML、讲稿及配图/视频素材（移至废纸篓）',
+      label: tr('PPT 创作坊项目'),
+      description: tr('创作坊中生成的大纲、幻灯片 HTML、讲稿及配图/视频素材（移至废纸篓）'),
       bytes: studioBytes,
       itemCount: studioDirs.length,
-      itemUnit: '个项目',
+      itemUnit: tr('个项目'),
       usesTrash: true,
       ...(studioBlocked ? { blockedReason: studioBlocked } : {}),
     },
     {
       id: 'wikis',
       group: 'data',
-      label: '项目空间知识库',
-      description: '各项目空间里的参考文档、整理好的知识页与问答库（移至废纸篓）',
+      label: tr('项目空间知识库'),
+      description: tr('各项目空间里的参考文档、整理好的知识页与问答库（移至废纸篓）'),
       bytes: wikisBytes,
       itemCount: wikiDirs.length,
-      itemUnit: '个空间',
+      itemUnit: tr('个空间'),
       usesTrash: true,
       ...(wikisBlocked ? { blockedReason: wikisBlocked } : {}),
     },
     {
       id: 'customStyles',
       group: 'data',
-      label: '自定义 PPT 模板库',
-      description: '你导入或提取保存的自定义 PPT 模板与样式资产（移至废纸篓）',
+      label: tr('自定义 PPT 模板库'),
+      description: tr('你导入或提取保存的自定义 PPT 模板与样式资产（移至废纸篓）'),
       bytes: stylesBytes,
       itemCount: styleDirs.length,
-      itemUnit: '套模板',
+      itemUnit: tr('套模板'),
       usesTrash: true,
       ...(studioBlocked ? { blockedReason: studioBlocked } : {}),
     },
     {
       id: 'assetLibrary',
       group: 'data',
-      label: 'PPT 资源库素材',
-      description: '全局与各项目空间保存的品牌 Logo、图标、产品截图等可复用素材（移至废纸篓，不影响已有历史 PPT）',
+      label: tr('PPT 资源库素材'),
+      description: tr('全局与各项目空间保存的品牌 Logo、图标、产品截图等可复用素材（移至废纸篓，不影响已有历史 PPT）'),
       bytes: assetLibraryBytes,
       itemCount: assetItemCount,
-      itemUnit: '项素材',
+      itemUnit: tr('项素材'),
       usesTrash: true,
       ...(assetsBlocked ? { blockedReason: assetsBlocked } : {}),
     },
   ];
+
+  if (uiLocale() === 'en') {
+    for (const item of categories) {
+      if (item.itemCount !== 1) item.itemUnit += 's';
+    }
+  }
 
   // Avoid double-counting nested sub-buckets: rehearsals live under decks/, meetingAudio lives under meetings/,
   // and assetThumbs live under assets/ (already accounted inside appCacheBytes and excluded from assetLibraryBytes).
@@ -491,7 +498,7 @@ async function runSingleCleanup(
     return {
       freedBytes: freed,
       removedCount: removed,
-      detail: removed > 0 ? `已清理 ${removed} 条语音试听缓存，释放 ${formatBytesCompact(freed)}` : '语音试听缓存已是空的',
+      detail: removed > 0 ? tr('已清理 {0} 条语音试听缓存，释放 {1}', removed, formatBytesCompact(freed)) : tr('语音试听缓存已是空的'),
     };
   }
 
@@ -499,10 +506,10 @@ async function runSingleCleanup(
     const decksBusy = Boolean(guards.decksBusy?.());
     const assetsBusy = Boolean(guards.assetsBusy?.());
     if (decksBusy && !internal?.skipExportDirWhenBusy) {
-      throw new Error('文稿导出或提词卡正在运行中，请先停止后再清理导出缓存');
+      throw new Error(tr('文稿导出或提词卡正在运行中，请先停止后再清理导出缓存'));
     }
     if (assetsBusy && !internal?.skipAssetThumbsWhenBusy) {
-      throw new Error('资源库正在导入素材，请稍后再清理缩略图缓存');
+      throw new Error(tr('资源库正在导入素材，请稍后再清理缩略图缓存'));
     }
     const httpBytes = await getHttpCacheSize();
     await clearHttpCache();
@@ -526,7 +533,7 @@ async function runSingleCleanup(
     return {
       freedBytes: freed,
       removedCount: freed > 0 ? 1 : 0,
-      detail: freed > 0 ? `已清理应用、导出与缩略图缓存，释放 ${formatBytesCompact(freed)}` : '应用与导出缓存已是空的',
+      detail: freed > 0 ? tr('已清理应用、导出与缩略图缓存，释放 {0}', formatBytesCompact(freed)) : tr('应用与导出缓存已是空的'),
     };
   }
 
@@ -546,13 +553,13 @@ async function runSingleCleanup(
     return {
       freedBytes: freed,
       removedCount: removed,
-      detail: removed > 0 ? `已清理 ${removed} 条演练计时记录，释放 ${formatBytesCompact(freed)}` : '暂无演练计时记录',
+      detail: removed > 0 ? tr('已清理 {0} 条演练计时记录，释放 {1}', removed, formatBytesCompact(freed)) : tr('暂无演练计时记录'),
     };
   }
 
   if (category === 'meetingAudio') {
     if (guards.meetingsBusy?.()) {
-      throw new Error('当前有会议正在录制或处理中，请先停止后再清理录音文件');
+      throw new Error(tr('当前有会议正在录制或处理中，请先停止后再清理录音文件'));
     }
     const audios = await scanMeetingAudioFiles(roots.meetings);
     const byDir = new Map<string, typeof audios>();
@@ -580,14 +587,14 @@ async function runSingleCleanup(
       removedCount: removed,
       detail:
         removed > 0
-          ? `已将 ${removed} 段会议原录音移至废纸篓（保留转写与纪要），释放 ${formatBytesCompact(freed)}`
-          : '暂无可清理的会议录音文件',
+          ? tr('已将 {0} 段会议原录音移至废纸篓（保留转写与纪要），释放 {1}', removed, formatBytesCompact(freed))
+          : tr('暂无可清理的会议录音文件'),
     };
   }
 
   if (category === 'meetings') {
     if (guards.meetingsBusy?.()) {
-      throw new Error('当前有会议正在录制或处理中，请先停止后再清理');
+      throw new Error(tr('当前有会议正在录制或处理中，请先停止后再清理'));
     }
     const dirs = await listChildDirs(roots.meetings);
     let freed = 0;
@@ -605,13 +612,13 @@ async function runSingleCleanup(
     return {
       freedBytes: freed,
       removedCount: removed,
-      detail: removed > 0 ? `已将 ${removed} 场会议记录移至废纸篓，释放 ${formatBytesCompact(freed)}` : '暂无会议记录',
+      detail: removed > 0 ? tr('已将 {0} 场会议记录移至废纸篓，释放 {1}', removed, formatBytesCompact(freed)) : tr('暂无会议记录'),
     };
   }
 
   if (category === 'decks') {
     if (guards.decksBusy?.()) {
-      throw new Error('提词卡正在生成中，请先停止后再清理');
+      throw new Error(tr('提词卡正在生成中，请先停止后再清理'));
     }
     const dirs = await listChildDirs(roots.decks);
     let freed = 0;
@@ -629,13 +636,13 @@ async function runSingleCleanup(
     return {
       freedBytes: freed,
       removedCount: removed,
-      detail: removed > 0 ? `已将 ${removed} 份导入文稿与提词卡移至废纸篓，释放 ${formatBytesCompact(freed)}` : '暂无导入文稿数据',
+      detail: removed > 0 ? tr('已将 {0} 份导入文稿与提词卡移至废纸篓，释放 {1}', removed, formatBytesCompact(freed)) : tr('暂无导入文稿数据'),
     };
   }
 
   if (category === 'studio') {
     if (guards.studioBusy?.()) {
-      throw new Error('PPT 创作坊任务正在运行中，请先停止后再清理');
+      throw new Error(tr('PPT 创作坊任务正在运行中，请先停止后再清理'));
     }
     const dirs = await listChildDirs(roots.studio);
     let freed = 0;
@@ -653,13 +660,13 @@ async function runSingleCleanup(
     return {
       freedBytes: freed,
       removedCount: removed,
-      detail: removed > 0 ? `已将 ${removed} 个 PPT 创作坊项目移至废纸篓，释放 ${formatBytesCompact(freed)}` : '暂无创作坊项目数据',
+      detail: removed > 0 ? tr('已将 {0} 个 PPT 创作坊项目移至废纸篓，释放 {1}', removed, formatBytesCompact(freed)) : tr('暂无创作坊项目数据'),
     };
   }
 
   if (category === 'wikis') {
     if (guards.wikisBusy?.()) {
-      throw new Error('项目空间正在整理或对话中，请稍后再清理');
+      throw new Error(tr('项目空间正在整理或对话中，请稍后再清理'));
     }
     const dirs = await listChildDirs(roots.wikis);
     let freed = 0;
@@ -677,13 +684,13 @@ async function runSingleCleanup(
     return {
       freedBytes: freed,
       removedCount: removed,
-      detail: removed > 0 ? `已将 ${removed} 个项目空间移至废纸篓，释放 ${formatBytesCompact(freed)}` : '暂无项目空间数据',
+      detail: removed > 0 ? tr('已将 {0} 个项目空间移至废纸篓，释放 {1}', removed, formatBytesCompact(freed)) : tr('暂无项目空间数据'),
     };
   }
 
   if (category === 'customStyles') {
     if (guards.studioBusy?.()) {
-      throw new Error('PPT 创作坊任务正在运行中，请先停止后再清理自定义模板');
+      throw new Error(tr('PPT 创作坊任务正在运行中，请先停止后再清理自定义模板'));
     }
     const dirs = await listChildDirs(roots.customStyles);
     let freed = 0;
@@ -701,13 +708,13 @@ async function runSingleCleanup(
     return {
       freedBytes: freed,
       removedCount: removed,
-      detail: removed > 0 ? `已将 ${removed} 套自定义模板移至废纸篓，释放 ${formatBytesCompact(freed)}` : '暂无自定义模板',
+      detail: removed > 0 ? tr('已将 {0} 套自定义模板移至废纸篓，释放 {1}', removed, formatBytesCompact(freed)) : tr('暂无自定义模板'),
     };
   }
 
   if (category === 'assetLibrary') {
     if (guards.assetsBusy?.()) {
-      throw new Error('资源库正在导入或处理素材，请稍后再清理');
+      throw new Error(tr('资源库正在导入或处理素材，请稍后再清理'));
     }
     const prevCount = await countAssetLibraryItems(roots.assets);
     const resolvedThumbs = path.resolve(roots.assetThumbs);
@@ -735,14 +742,14 @@ async function runSingleCleanup(
       removedCount,
       detail:
         removedCount > 0
-          ? `已将 ${removedCount} 项 PPT 资源库素材移至废纸篓（不影响已有历史 PPT），释放 ${formatBytesCompact(freed)}`
+          ? tr('已将 {0} 项 PPT 资源库素材移至废纸篓（不影响已有历史 PPT），释放 {1}', removedCount, formatBytesCompact(freed))
           : freed > 0
-            ? `已清理空的资源库索引文件，释放 ${formatBytesCompact(freed)}`
-            : '暂无资源库素材',
+            ? tr('已清理空的资源库索引文件，释放 {0}', formatBytesCompact(freed))
+            : tr('暂无资源库素材'),
     };
   }
 
-  throw new Error(`未知的数据清理分类：${String(category)}`);
+  throw new Error(tr('未知的数据清理分类：{0}', String(category)));
 }
 
 export async function clearStorageCategory(
@@ -765,8 +772,8 @@ export async function clearStorageCategory(
     removedCount = r1.removedCount + r2.removedCount + r3.removedCount;
     detail =
       freedBytes > 0 || removedCount > 0
-        ? `已一键清空全部缓存，共释放 ${formatBytesCompact(freedBytes)}`
-        : '所有缓存已处于干净状态';
+        ? tr('已一键清空全部缓存，共释放 {0}', formatBytesCompact(freedBytes))
+        : tr('所有缓存已处于干净状态');
   } else {
     const res = await runSingleCleanup(category, roots, options);
     freedBytes = res.freedBytes;
@@ -788,7 +795,7 @@ export async function openAppDataDirectory(options?: DataManagerOptions): Promis
   const roots = resolveStorageRoots(options?.roots);
   if (shell && typeof shell.openPath === 'function') {
     const err = await shell.openPath(roots.userData);
-    if (err) throw new Error(`打开数据目录失败：${err}`);
+    if (err) throw new Error(tr('打开数据目录失败：{0}', err));
   }
   return roots.userData;
 }

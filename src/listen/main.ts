@@ -1,4 +1,5 @@
-import { api } from '../api';
+import { tr } from '../../electron/i18n';
+import { api, initUiLocale } from '../api';
 import {
   FOLLOW_CUTS,
   meterLevel,
@@ -6,7 +7,7 @@ import {
   openSystemAudio,
   SAMPLE_RATE,
   Segmenter,
-  SYSTEM_AUDIO_DENIED,
+  systemAudioDenied,
   toPcm16,
   type Mic,
 } from '../shared/mic';
@@ -179,12 +180,12 @@ window.addEventListener('beforeunload', teardown);
 function formatMicError(err: unknown): string {
   const name = err instanceof DOMException ? err.name : '';
   if (name === 'NotAllowedError') {
-    return '没有麦克风权限：到「系统设置 → 隐私与安全性 → 麦克风」里允许，然后重启';
+    return tr('没有麦克风权限：到「系统设置 → 隐私与安全性 → 麦克风」里允许，然后重启');
   }
   if (name === 'NotFoundError') {
-    return '找不到麦克风';
+    return tr('找不到麦克风');
   }
-  return `打开麦克风失败：${err instanceof Error ? err.message : String(err)}`;
+  return tr('打开麦克风失败：{0}', err instanceof Error ? err.message : String(err));
 }
 
 async function startMicTrack(): Promise<boolean> {
@@ -230,8 +231,8 @@ async function startMicTrack(): Promise<boolean> {
         activeMic = null;
         api.listenError(
           mode === 'online' && activeSys
-            ? '麦克风采集已中断（已继续录制系统声音），请检查麦克风连接或权限'
-            : '麦克风采集已中断，请检查设备连接或系统权限',
+            ? tr('麦克风采集已中断（已继续录制系统声音），请检查麦克风连接或权限')
+            : tr('麦克风采集已中断，请检查设备连接或系统权限'),
         );
       },
     );
@@ -259,7 +260,7 @@ async function startMicTrack(): Promise<boolean> {
 async function startSystemTrack(): Promise<boolean> {
   let lost = false;
   slowTimer = setTimeout(() => {
-    if (!disposed) api.listenSystemAudio(SYSTEM_AUDIO_DENIED);
+    if (!disposed) api.listenSystemAudio(systemAudioDenied());
   }, 10_000);
   try {
     const sys = await openSystemAudio(
@@ -282,7 +283,7 @@ async function startSystemTrack(): Promise<boolean> {
         api.listenLevel(meterLevel(Math.max(micRms, sysRms)));
         activeSys?.close();
         activeSys = null;
-        api.listenSystemAudio('电脑系统音频采集已中断（已继续使用麦克风录音）');
+        api.listenSystemAudio(tr('电脑系统音频采集已中断（已继续使用麦克风录音）'));
       },
     );
     if (disposed || lost) {
@@ -321,12 +322,12 @@ async function boot() {
   if (sysOk || micOk) {
     signalReadyOnce();
     if (sysOk && !micOk && !disposed) {
-      api.listenSystemAudio('麦克风未接入，当前仅录制系统声音（[对方]）');
+      api.listenSystemAudio(tr('麦克风未接入，当前仅录制系统声音（[对方]）'));
     }
   } else if (!disposed) {
-    api.listenError('未能接入系统声音或麦克风，请检查 macOS 麦克风与系统录音权限');
+    api.listenError(tr('未能接入系统声音或麦克风，请检查 macOS 麦克风与系统录音权限'));
     teardown();
   }
 }
 
-void boot();
+void initUiLocale().then(boot);

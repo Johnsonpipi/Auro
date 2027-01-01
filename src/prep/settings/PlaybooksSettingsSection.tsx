@@ -1,3 +1,5 @@
+import { tr, uiLocale } from '../../../electron/i18n';
+import { displayPlaybook } from '../../../electron/studio-locale';
 import {
   RiArrowDownSLine,
   RiBookOpenLine,
@@ -33,23 +35,23 @@ type SourceFilter = 'all' | 'builtin' | 'custom';
 const SOURCE_FILTERS: readonly SourceFilter[] = ['all', 'builtin', 'custom'];
 
 export const DELIVERY_MODE_LABELS: Record<DeckDeliveryMode, string> = {
-  'live-talk': '现场主讲',
-  training: '实操带教',
-  handout: '外发传阅',
+  get 'live-talk'() { return tr('现场主讲'); },
+  get training() { return tr('实操带教'); },
+  get handout() { return tr('外发传阅'); },
 };
 
 export const CHROME_MODE_LABELS: Record<SlideChromeMode, string> = {
-  standard: '标准结论栏',
-  'no-conclusion': '全高无结论栏',
-  compact: '紧凑大图',
+  get standard() { return tr('标准结论栏'); },
+  get 'no-conclusion'() { return tr('全高无结论栏'); },
+  get compact() { return tr('紧凑大图'); },
 };
 
 export function formatDeliveryModeLabel(mode: DeckDeliveryMode): string {
-  return DELIVERY_MODE_LABELS[mode] ?? '现场主讲';
+  return DELIVERY_MODE_LABELS[mode] ?? tr('现场主讲');
 }
 
 export function formatChromeModeLabel(mode: SlideChromeMode): string {
-  return CHROME_MODE_LABELS[mode] ?? '标准结论栏';
+  return CHROME_MODE_LABELS[mode] ?? tr('标准结论栏');
 }
 
 // ── Lightweight Pure-React Markdown Renderer (Pure JSX, zero raw HTML injection) ──
@@ -277,7 +279,7 @@ function PlaybookMarkdown({ markdown }: { markdown: string }) {
   const blocks = useMemo(() => parsePlaybookMarkdown(markdown), [markdown]);
 
   if (blocks.length === 0) {
-    return <p className="sm-pb-md__empty">暂无详细规范正文。</p>;
+    return <p className="sm-pb-md__empty">{tr('暂无详细规范正文。')}</p>;
   }
 
   return (
@@ -435,7 +437,11 @@ export function PlaybooksSettingsSection({
     }
   }, [playbooksProp]);
 
-  const playbooks = playbooksProp && playbooksProp.length > 0 ? playbooksProp : localPlaybooks;
+  const language = uiLocale();
+  const playbooks = useMemo(
+    () => playbooksProp?.length ? playbooksProp : localPlaybooks.map(item => displayPlaybook(item, language)),
+    [playbooksProp, localPlaybooks, language],
+  );
 
   const builtinCount = useMemo(() => playbooks.filter((p) => p.source !== 'custom').length, [playbooks]);
   const customCount = useMemo(() => playbooks.filter((p) => p.source === 'custom').length, [playbooks]);
@@ -581,11 +587,11 @@ export function PlaybooksSettingsSection({
   const handleDelete = useCallback(
     (pb: DeckPlaybookCatalogItem) => {
       modal.confirm({
-        title: `删除自定义体裁「${pb.name}」？`,
-        content: '删除后新建 PPT 将不再提供此体裁，已有历史项目的页面内容不受影响。',
-        okText: '删除',
+        title: tr('删除自定义体裁「{0}」？', pb.name),
+        content: tr('删除后新建 PPT 将不再提供此体裁，已有历史项目的页面内容不受影响。'),
+        okText: tr('删除'),
         okButtonProps: { danger: true },
-        cancelText: '取消',
+        cancelText: tr('取消'),
         centered: true,
         className: 'settings-portal-scope',
         onOk: async () => {
@@ -606,7 +612,7 @@ export function PlaybooksSettingsSection({
     if (!renameTarget || busy) return;
     const trimmed = renameValue.trim();
     if (!trimmed) {
-      message.warning('请输入体裁名称');
+      message.warning(tr('请输入体裁名称'));
       return;
     }
     if (trimmed === renameTarget.name) {
@@ -639,7 +645,7 @@ export function PlaybooksSettingsSection({
           }, 1500);
         })
         .catch(() => {
-          message.error('复制失败，请检查剪贴板权限');
+          message.error(tr('复制失败，请检查剪贴板权限'));
         });
     },
     [message],
@@ -671,7 +677,7 @@ export function PlaybooksSettingsSection({
     <div className="settings-canvas">
       {/* 分组一：样稿联动 */}
       <section className="settings-group">
-        <h2>样稿联动</h2>
+        <h2>{tr('样稿联动')}</h2>
         <div className="settings-group__body">
           <div
             id="setting-playbooks-dual-extract"
@@ -679,14 +685,14 @@ export function PlaybooksSettingsSection({
             className={`settings-row ${dualFlash ? 'is-flash' : ''}`}
           >
             <div className="settings-row__text">
-              <h3>导入样稿时同步提取配套体裁</h3>
+              <h3>{tr('导入样稿时同步提取配套体裁')}</h3>
               <p>
-                开启后，在模板库导入 PDF、HTML 或 PPTX 样稿时，将同步归纳章节推进骨架与标题规范，并与新模板自动配对。
+                {tr('开启后，在模板库导入 PDF、HTML 或 PPTX 样稿时，将同步归纳章节推进骨架与标题规范，并与新模板自动配对。')}
               </p>
             </div>
             <div className="settings-row__control">
               <Switch
-                aria-label="导入样稿时同步提取配套体裁"
+                aria-label={tr('导入样稿时同步提取配套体裁')}
                 checked={Boolean(settings.extractPlaybookWithTemplate)}
                 onChange={handleToggleDualExtract}
               />
@@ -703,18 +709,18 @@ export function PlaybooksSettingsSection({
       >
         <div className="sm-pb-head">
           <div className="sm-pb-head__left">
-            <h2>体裁列表</h2>
+            <h2>{tr('体裁列表')}</h2>
             <div
               className="sm-pb-filter"
               role="tablist"
-              aria-label="按来源筛选叙事体裁"
+              aria-label={tr('按来源筛选叙事体裁')}
               onKeyDown={handleFilterKeyDown}
             >
               {(
                 [
-                  { id: 'all', label: '全部', count: playbooks.length },
-                  { id: 'builtin', label: '内置', count: builtinCount },
-                  { id: 'custom', label: '自定义', count: customCount },
+                  { id: 'all', label: tr('全部'), count: playbooks.length },
+                  { id: 'builtin', label: tr('内置'), count: builtinCount },
+                  { id: 'custom', label: tr('自定义'), count: customCount },
                 ] as const
               ).map((item) => {
                 const active = filter === item.id;
@@ -744,7 +750,7 @@ export function PlaybooksSettingsSection({
               onClick={() => void handleChooseImportZip()}
             >
               {busy ? <RiLoader4Line size={13.5} className="spin" /> : <RiFolderZipLine size={13.5} />}
-              <span>导入 .zip</span>
+              <span>{tr('导入 .zip')}</span>
             </button>
             <button
               type="button"
@@ -753,7 +759,7 @@ export function PlaybooksSettingsSection({
               onClick={() => void handleExtractFromSample()}
             >
               {busy ? <RiLoader4Line size={13.5} className="spin" /> : <RiFileUploadLine size={13.5} />}
-              <span>从样稿提取</span>
+              <span>{tr('从样稿提取')}</span>
             </button>
           </div>
         </div>
@@ -764,8 +770,8 @@ export function PlaybooksSettingsSection({
               <RiBookOpenLine size={20} className="sm-pb-empty__ico" aria-hidden="true" />
               <p className="sm-pb-empty__text">
                 {filter === 'custom'
-                  ? '还没有自定义体裁，可以从现成样稿自动归纳，或直接导入 .playbook.zip 共享包。'
-                  : '暂无可用体裁规范。'}
+                  ? tr('还没有自定义体裁，可以从现成样稿自动归纳，或直接导入 .playbook.zip 共享包。')
+                  : tr('暂无可用体裁规范。')}
               </p>
               {filter === 'custom' && (
                 <div className="sm-pb-empty__actions">
@@ -776,7 +782,7 @@ export function PlaybooksSettingsSection({
                     onClick={() => void handleExtractFromSample()}
                   >
                     <RiFileUploadLine size={13.5} />
-                    <span>从样稿提取</span>
+                    <span>{tr('从样稿提取')}</span>
                   </button>
                   <button
                     type="button"
@@ -785,7 +791,7 @@ export function PlaybooksSettingsSection({
                     onClick={() => void handleChooseImportZip()}
                   >
                     <RiFolderZipLine size={13.5} />
-                    <span>导入 .zip</span>
+                    <span>{tr('导入 .zip')}</span>
                   </button>
                 </div>
               )}
@@ -807,28 +813,28 @@ export function PlaybooksSettingsSection({
                     <div className="sm-pb-row__ident">
                       <h3 className="sm-pb-row__name">{pb.name}</h3>
                       {slashCmd && <code className="sm-pb-cmd">{slashCmd}</code>}
-                      {isCustom && <span className="sm-pb-badge">自定义</span>}
+                      {isCustom && <span className="sm-pb-badge">{tr('自定义')}</span>}
                     </div>
 
                     <div className="sm-pb-row__actions">
                       {isCustom && (
                         <>
-                          <Tooltip title="导出 .playbook.zip">
+                          <Tooltip title={tr('导出 .playbook.zip')}>
                             <button
                               type="button"
                               className="sm-pb-icon-btn"
-                              aria-label={`导出体裁「${pb.name}」`}
+                              aria-label={tr('导出体裁「{0}」', pb.name)}
                               disabled={busy}
                               onClick={() => void handleExport(pb.id)}
                             >
                               <RiDownload2Line size={14} />
                             </button>
                           </Tooltip>
-                          <Tooltip title="重命名">
+                          <Tooltip title={tr('重命名')}>
                             <button
                               type="button"
                               className="sm-pb-icon-btn"
-                              aria-label={`重命名体裁「${pb.name}」`}
+                              aria-label={tr('重命名体裁「{0}」', pb.name)}
                               disabled={busy || studioRunning}
                               onClick={() => {
                                 setRenameTarget({ id: pb.id, name: pb.name });
@@ -838,11 +844,11 @@ export function PlaybooksSettingsSection({
                               <RiEditLine size={14} />
                             </button>
                           </Tooltip>
-                          <Tooltip title="删除">
+                          <Tooltip title={tr('删除')}>
                             <button
                               type="button"
                               className="sm-pb-icon-btn sm-pb-icon-btn--danger"
-                              aria-label={`删除体裁「${pb.name}」`}
+                              aria-label={tr('删除体裁「{0}」', pb.name)}
                               disabled={busy || studioRunning}
                               onClick={() => handleDelete(pb)}
                             >
@@ -860,7 +866,7 @@ export function PlaybooksSettingsSection({
                         aria-controls={specPanelId}
                         onClick={() => setExpandedId(expanded ? null : pb.id)}
                       >
-                        <span>{expanded ? '收起' : '查看规范'}</span>
+                        <span>{expanded ? tr('收起') : tr('查看规范')}</span>
                         <RiArrowDownSLine
                           size={14}
                           className={`sm-pb-toggle__chev ${expanded ? 'is-open' : ''}`}
@@ -883,7 +889,7 @@ export function PlaybooksSettingsSection({
                         <span className="sm-pb-meta-sep" aria-hidden="true">
                           ·
                         </span>
-                        <span>配对模板：{pairedStyle.name}</span>
+                        <span>{tr('配对模板：{0}', pairedStyle.name)}</span>
                       </>
                     )}
                   </div>
@@ -893,20 +899,20 @@ export function PlaybooksSettingsSection({
                       <div className="sm-pb-spec__bar">
                         <dl className="sm-pb-spec__params">
                           <div className="sm-pb-spec__param">
-                            <dt>交付方式</dt>
+                            <dt>{tr('交付方式')}</dt>
                             <dd>{deliveryLabel}</dd>
                           </div>
                           <div className="sm-pb-spec__param">
-                            <dt>页框版式</dt>
+                            <dt>{tr('页框版式')}</dt>
                             <dd>{chromeLabel}</dd>
                           </div>
                           <div className="sm-pb-spec__param">
-                            <dt>标题上限</dt>
-                            <dd className="sm-pb-num">≤ {pb.titleMaxChars} 字</dd>
+                            <dt>{tr('标题上限')}</dt>
+                            <dd className="sm-pb-num">{tr('≤ {0} 字', pb.titleMaxChars)}</dd>
                           </div>
                           <div className="sm-pb-spec__param">
-                            <dt>底部结论条</dt>
-                            <dd>{pb.requireConclusion ? '必填' : '按需'}</dd>
+                            <dt>{tr('底部结论条')}</dt>
+                            <dd>{pb.requireConclusion ? tr('必填') : tr('按需')}</dd>
                           </div>
                         </dl>
 
@@ -916,13 +922,13 @@ export function PlaybooksSettingsSection({
                           onClick={() => handleCopySpec(pb)}
                         >
                           {isCopied ? <RiCheckLine size={12.5} /> : <RiFileCopyLine size={12.5} />}
-                          <span>{isCopied ? '已复制' : '复制规范'}</span>
+                          <span>{isCopied ? tr('已复制') : tr('复制规范')}</span>
                         </button>
                       </div>
 
                       {pb.triggerKeywords && pb.triggerKeywords.length > 0 && (
                         <div className="sm-pb-spec__triggers">
-                          <span className="sm-pb-spec__triggers-label">自动路由词</span>
+                          <span className="sm-pb-spec__triggers-label">{tr('自动路由词')}</span>
                           <div className="sm-pb-spec__triggers-chips">
                             {pb.triggerKeywords.map((kw) => (
                               <span key={kw} className="sm-pb-kw-chip">
@@ -948,7 +954,7 @@ export function PlaybooksSettingsSection({
       {/* 导入冲突弹窗 */}
       <Modal
         rootClassName="settings-portal-scope"
-        title="本机已存在相同体裁包"
+        title={tr('本机已存在相同体裁包')}
         open={Boolean(conflict)}
         centered
         keyboard={!busy}
@@ -961,21 +967,21 @@ export function PlaybooksSettingsSection({
           conflict ? (
             <div className="sm-pb-modal-footer">
               <Button disabled={busy} onClick={() => setConflict(null)}>
-                取消
+                {tr('取消')}
               </Button>
               <Button
                 danger
                 loading={busy}
                 onClick={() => void handleResolveConflict('overwrite')}
               >
-                覆盖原体裁包
+                {tr('覆盖原体裁包')}
               </Button>
               <Button
                 type="primary"
                 loading={busy}
                 onClick={() => void handleResolveConflict('copy')}
               >
-                保留两者（新建副本）
+                {tr('保留两者（新建副本）')}
               </Button>
             </div>
           ) : null
@@ -983,8 +989,8 @@ export function PlaybooksSettingsSection({
       >
         {conflict && (
           <p className="sm-pb-modal-desc">
-            本地已有相同标识的自定义体裁包「<strong>{conflict.existingName}</strong>」。即将导入「
-            <strong>{conflict.incomingName}</strong>」，请选择处理方式：
+            {tr('本地已有相同标识的自定义体裁包「')}<strong>{conflict.existingName}</strong>{tr('」。即将导入「')}
+            <strong>{conflict.incomingName}</strong>{tr('」，请选择处理方式：')}
           </p>
         )}
       </Modal>
@@ -992,7 +998,7 @@ export function PlaybooksSettingsSection({
       {/* 重命名弹窗 */}
       <Modal
         rootClassName="settings-portal-scope"
-        title="重命名自定义体裁"
+        title={tr('重命名自定义体裁')}
         open={Boolean(renameTarget)}
         centered
         keyboard={!busy}
@@ -1000,8 +1006,8 @@ export function PlaybooksSettingsSection({
         closable={!busy}
         onCancel={() => !busy && setRenameTarget(null)}
         onOk={() => void handleConfirmRename()}
-        okText="保存"
-        cancelText="取消"
+        okText={tr('保存')}
+        cancelText={tr('取消')}
         confirmLoading={busy}
         okButtonProps={{
           disabled: !renameValue.trim() || renameValue.trim() === renameTarget?.name,
@@ -1011,7 +1017,7 @@ export function PlaybooksSettingsSection({
       >
         <div className="sm-pb-modal-field">
           <Input
-            aria-label="体裁名称"
+            aria-label={tr('体裁名称')}
             value={renameValue}
             onChange={(e) => setRenameValue(e.target.value)}
             onPressEnter={(e) => {
@@ -1019,7 +1025,7 @@ export function PlaybooksSettingsSection({
                 void handleConfirmRename();
               }
             }}
-            placeholder="请输入体裁名称"
+            placeholder={tr('请输入体裁名称')}
             maxLength={40}
             autoFocus
           />

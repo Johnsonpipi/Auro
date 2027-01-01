@@ -1,3 +1,4 @@
+import { tr } from '../../electron/i18n';
 import { api } from '../api';
 
 export interface WindowControlsProps {
@@ -17,13 +18,13 @@ export function WindowControls({ appearance, maximized }: WindowControlsProps) {
       className="win-controls no-drag"
       data-appearance={appearance}
       role="group"
-      aria-label="窗口控制"
+      aria-label={tr('窗口控制')}
     >
       <button
         type="button"
         className="win-controls__btn"
-        aria-label="最小化"
-        title="最小化"
+        aria-label={tr('最小化')}
+        title={tr('最小化')}
         onClick={() => void api.minimizeWindow?.()}
       >
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
@@ -34,8 +35,8 @@ export function WindowControls({ appearance, maximized }: WindowControlsProps) {
       <button
         type="button"
         className="win-controls__btn"
-        aria-label={maximized ? '还原窗口' : '最大化'}
-        title={maximized ? '还原' : '最大化'}
+        aria-label={maximized ? tr('还原窗口') : tr('最大化')}
+        title={maximized ? tr('还原') : tr('最大化')}
         onClick={() => void api.toggleMaximizeWindow?.()}
       >
         {maximized ? (
@@ -58,8 +59,8 @@ export function WindowControls({ appearance, maximized }: WindowControlsProps) {
       <button
         type="button"
         className="win-controls__btn win-controls__btn--close"
-        aria-label="关闭窗口"
-        title="关闭"
+        aria-label={tr('关闭窗口')}
+        title={tr('关闭')}
         onClick={() => void api.closeWindow?.()}
       >
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">

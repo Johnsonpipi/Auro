@@ -256,6 +256,24 @@ test('Playbook registry loads sanitized custom playbooks and blocks built-in ID 
   }
 });
 
+test('English requests recognize all built-in playbooks and delivery modes', () => {
+  for (const [userPrompt, id, mode] of [
+    ['Create a user guide for hands-on training', 'user-manual', 'training'],
+    ['Draft a product introduction for a live presentation', 'product-showcase', 'live-talk'],
+    ['Write a sales proposal for a live pitch', 'solution-pitch', 'live-talk'],
+    ['Create an investor pitch for offline reading', 'business-plan', 'handout'],
+    ['Prepare the quarterly review as a handout', 'work-review', 'handout'],
+    ['Give a live presentation on market research', 'industry-research', 'live-talk'],
+    ['Create a keynote for the conference', 'keynote-speech', 'live-talk'],
+    ['Prepare a technical review for a training session', 'tech-review', 'training'],
+  ]) {
+    const route = recommendDeckPlaybook({ userPrompt });
+    assert.equal(route.confidence, 'explicit', userPrompt);
+    assert.equal(route.playbookId, id, userPrompt);
+    assert.equal(route.deliveryMode, mode, userPrompt);
+  }
+});
+
 test('recommendDeckPlaybook routes solution, product showcase, and user manual intents deterministically', () => {
   // 1. Explicit user prompt routing
   const manualRoute = recommendDeckPlaybook({

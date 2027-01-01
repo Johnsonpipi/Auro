@@ -11,6 +11,7 @@
  * - Inherits active template dark/light palette and sharp (`0px`) vs rounded corner tokens
  */
 
+import { tr, translateFor, type UiLocale } from '../i18n';
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import {
   applySlideChromeModeToHtml,
@@ -59,6 +60,7 @@ const esc = (s: string) =>
     .replace(/"/g, '&quot;');
 
 interface ShowcaseThemePalette {
+  locale: UiLocale;
   isDark: boolean;
   bg: string;
   surface: string;
@@ -98,7 +100,7 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-function buildThemePalette(page: Pick<ShowcasePage, 'styleId' | 'themeOverrides'>): ShowcaseThemePalette {
+function buildThemePalette(page: ShowcasePage): ShowcaseThemePalette {
   const tokens = resolveDeckThemeTokens(page.styleId, page.themeOverrides);
   const isDark = isDarkHexColor(tokens['--bg']);
   const rawRadius = parseInt(String(tokens['--radius-card'] ?? '12'), 10);
@@ -109,6 +111,7 @@ function buildThemePalette(page: Pick<ShowcasePage, 'styleId' | 'themeOverrides'
   const accent = tokens['--accent'] || '#2563EB';
 
   return {
+    locale: page.spec.locale ?? 'zh-CN',
     isDark,
     bg: tokens['--bg'],
     surface: tokens['--surface'],
@@ -146,7 +149,7 @@ function locateContentSlot(shellHtml: string): { startOffset: number; endOffset:
   function walk(node: DefaultTreeAdapterTypes.Node) {
     if ('tagName' in node && ['svg', 'template', 'style', 'script'].includes(node.tagName)) return;
     if ('attrs' in node && node.attrs.some((a) => a.name.startsWith('data-primitive-'))) {
-      throw new ShowcaseError('SHELL', '页框模板中不能预置保留属性 data-primitive-*。');
+      throw new ShowcaseError('SHELL', tr('页框模板中不能预置保留属性 data-primitive-*。'));
     }
     if ('data' in node && node.data.trim() === 'CONTENT_AREA' && node.sourceCodeLocation) {
       locations.push(node.sourceCodeLocation);
@@ -154,11 +157,11 @@ function locateContentSlot(shellHtml: string): { startOffset: number; endOffset:
     if ('childNodes' in node) node.childNodes.forEach(walk);
   }
   if (elements.length !== 1 || elements[0].tagName !== 'section') {
-    throw new ShowcaseError('SHELL', '无效的页框 <section> 结构。');
+    throw new ShowcaseError('SHELL', tr('无效的页框 <section> 结构。'));
   }
   walk(elements[0]);
   if (locations.length !== 1) {
-    throw new ShowcaseError('SHELL', '页框缺少唯一的 <!-- CONTENT_AREA --> 槽位。');
+    throw new ShowcaseError('SHELL', tr('页框缺少唯一的 <!-- CONTENT_AREA --> 槽位。'));
   }
   return locations[0];
 }
@@ -175,56 +178,56 @@ function assertNotExtremeTallAsset(params: {
   if (check.isTall && check.ratio !== null) {
     throw new ShowcaseError(
       'TALL_ASSET',
-      `${params.where}引用的截图（${params.asset}，${params.assetWidth}×${params.assetHeight}，高宽比 ${check.ratio} > ${TALL_ASSET_MAX_ASPECT}）属于超长纵向截图。整张塞入单页会缩成不可读细条，请拆分为 2～3 页按上下功能区域分段展示，或裁切局部区域后再放入窗口框。`,
+      tr('{0}引用的截图（{1}，{2}×{3}，高宽比 {4} > {5}）属于超长纵向截图。整张塞入单页会缩成不可读细条，请拆分为 2～3 页按上下功能区域分段展示，或裁切局部区域后再放入窗口框。', params.where, params.asset, params.assetWidth, params.assetHeight, check.ratio, TALL_ASSET_MAX_ASPECT),
     );
   }
 }
 
 export function validateShowcaseSpec(spec: ShowcaseSpec): void {
   if (!spec || spec.version !== SHOWCASE_RENDERER_VERSION) {
-    throw new ShowcaseError('SPEC', `无效的展示原语版本（期望 ${SHOWCASE_RENDERER_VERSION}）。`);
+    throw new ShowcaseError('SPEC', tr('无效的展示原语版本（期望 {0}）。', SHOWCASE_RENDERER_VERSION));
   }
   if (!['full', 'split-7-5', 'split-8-4', 'split-6-6'].includes(spec.layout)) {
-    throw new ShowcaseError('SPEC', `不支持的展示原语布局：${String(spec.layout)}。`);
+    throw new ShowcaseError('SPEC', tr('不支持的展示原语布局：{0}。', String(spec.layout)));
   }
   if (!Array.isArray(spec.blocks) || spec.blocks.length === 0 || spec.blocks.length > 2) {
-    throw new ShowcaseError('SPEC', '展示原语每页须包含 1～2 个顶层组件区块。');
+    throw new ShowcaseError('SPEC', tr('展示原语每页须包含 1～2 个顶层组件区块。'));
   }
   if (spec.layout === 'full' && spec.blocks.length !== 1) {
-    throw new ShowcaseError('SPEC', 'full 单栏布局仅允许包含 1 个顶层组件区块。');
+    throw new ShowcaseError('SPEC', tr('full 单栏布局仅允许包含 1 个顶层组件区块。'));
   }
   if (spec.layout !== 'full' && spec.blocks.length !== 2) {
-    throw new ShowcaseError('SPEC', `${spec.layout} 双栏布局需要包含 2 个并列组件区块（如左侧窗口/打点 + 右侧步骤轨）。`);
+    throw new ShowcaseError('SPEC', tr('{0} 双栏布局需要包含 2 个并列组件区块（如左侧窗口/打点 + 右侧步骤轨）。', spec.layout));
   }
 
   const seenIds = new Set<string>();
   for (const block of spec.blocks) {
     if (!block?.id || !/^[a-zA-Z][\w-]{0,31}$/.test(block.id)) {
-      throw new ShowcaseError('SPEC', `组件 blockId "${String(block?.id)}" 格式无效。`);
+      throw new ShowcaseError('SPEC', tr('组件 blockId "{0}" 格式无效。', String(block?.id)));
     }
     if (seenIds.has(block.id)) {
-      throw new ShowcaseError('SPEC', `组件 blockId "${block.id}" 重复。`);
+      throw new ShowcaseError('SPEC', tr('组件 blockId "{0}" 重复。', block.id));
     }
     seenIds.add(block.id);
 
     if (block.kind === 'window-frame' || block.kind === 'ui-callout') {
       if (!block.asset || typeof block.asset !== 'string' || !block.asset.trim()) {
-        throw new ShowcaseError('SPEC', `${block.id}（${block.kind}）缺少有效 asset 路径。`);
+        throw new ShowcaseError('SPEC', tr('{0}（{1}）缺少有效 asset 路径。', block.id, block.kind));
       }
       if (!['macos', 'windows', 'browser', 'clean'].includes(block.chrome)) {
-        throw new ShowcaseError('SPEC', `${block.id} 的窗口外壳类型 "${String(block.chrome)}" 不受支持。`);
+        throw new ShowcaseError('SPEC', tr('{0} 的窗口外壳类型 "{1}" 不受支持。', block.id, String(block.chrome)));
       }
       if (block.kind === 'ui-callout') {
         if (!Array.isArray(block.markers) || block.markers.length > 8) {
-          throw new ShowcaseError('SPEC', `${block.id}（ui-callout）序号锚点数量须在 0～8 之间。`);
+          throw new ShowcaseError('SPEC', tr('{0}（ui-callout）序号锚点数量须在 0～8 之间。', block.id));
         }
         const nums = new Set<number>();
         for (const m of block.markers) {
           if (!Number.isInteger(m.num) || m.num < 1 || m.num > 12) {
-            throw new ShowcaseError('SPEC', `ui-callout 序号 num=${String(m.num)} 须为 1..12 的整数。`);
+            throw new ShowcaseError('SPEC', tr('ui-callout 序号 num={0} 须为 1..12 的整数。', String(m.num)));
           }
           if (nums.has(m.num)) {
-            throw new ShowcaseError('SPEC', `ui-callout 存在重复序号 #${m.num}。`);
+            throw new ShowcaseError('SPEC', tr('ui-callout 存在重复序号 #{0}。', m.num));
           }
           nums.add(m.num);
         }
@@ -240,27 +243,27 @@ export function validateShowcaseSpec(spec: ShowcaseSpec): void {
         assetWidth: block.assetWidth,
         assetHeight: block.assetHeight,
         allowTallAsset: block.allowTallAsset || fitsSlice,
-        where: `组件 ${block.id}`,
+        where: tr('组件 {0}', block.id),
       });
     } else if (block.kind === 'step-rail') {
       if (!Array.isArray(block.steps) || block.steps.length === 0 || block.steps.length > 6) {
-        throw new ShowcaseError('SPEC', `${block.id}（step-rail）单页步骤条数须控制在 1～6 步以内，超出请拆页。`);
+        throw new ShowcaseError('SPEC', tr('{0}（step-rail）单页步骤条数须控制在 1～6 步以内，超出请拆页。', block.id));
       }
       for (const s of block.steps) {
         if (!Number.isInteger(s.num) || s.num < 1 || !String(s.action || '').trim()) {
-          throw new ShowcaseError('SPEC', `${block.id} 存在缺少有效编号或操作描述的步骤项。`);
+          throw new ShowcaseError('SPEC', tr('{0} 存在缺少有效编号或操作描述的步骤项。', block.id));
         }
       }
     } else if (block.kind === 'bento-showcase') {
       if (!['hero-left-3', 'top-2-bottom-3', 'mosaic-4'].includes(block.preset)) {
-        throw new ShowcaseError('SPEC', `不支持的 Bento 预设 "${String(block.preset)}"。`);
+        throw new ShowcaseError('SPEC', tr('不支持的 Bento 预设 "{0}"。', String(block.preset)));
       }
       if (!Array.isArray(block.cells) || block.cells.length < 2 || block.cells.length > 6) {
-        throw new ShowcaseError('SPEC', 'bento-showcase 单元格数量须在 2～6 之间。');
+        throw new ShowcaseError('SPEC', tr('bento-showcase 单元格数量须在 2～6 之间。'));
       }
       block.cells.forEach((cell, idx) => {
         if (!String(cell.title || '').trim()) {
-          throw new ShowcaseError('SPEC', `bento-showcase 第 ${idx + 1} 格缺少标题。`);
+          throw new ShowcaseError('SPEC', tr('bento-showcase 第 {0} 格缺少标题。', idx + 1));
         }
         if (cell.asset) {
           assertNotExtremeTallAsset({
@@ -268,12 +271,12 @@ export function validateShowcaseSpec(spec: ShowcaseSpec): void {
             assetWidth: cell.assetWidth,
             assetHeight: cell.assetHeight,
             allowTallAsset: cell.allowTallAsset,
-            where: `Bento 第 ${idx + 1} 格`,
+            where: tr('Bento 第 {0} 格', idx + 1),
           });
         }
       });
     } else {
-      throw new ShowcaseError('SPEC', `未知的展示原语类型。`);
+      throw new ShowcaseError('SPEC', tr('未知的展示原语类型。'));
     }
   }
 }
@@ -301,7 +304,7 @@ function renderWindowChromeHeader(params: {
     const address = (urlText || windowTitle || 'app.workspace.local').trim();
     const pillBg = palette.isDark ? '#0F172A' : '#FFFFFF';
     return (
-      `<div data-primitive-part="window-chrome" data-label="浏览器窗口顶栏" style="${barBase}gap:16px;">` +
+      `<div data-primitive-part="window-chrome" data-label="${translateFor(palette.locale, '浏览器窗口顶栏')}" style="${barBase}gap:16px;">` +
       dotsMac +
       `<div style="flex:1;max-width:560px;height:28px;padding:0 14px;display:flex;align-items:center;justify-content:center;background:${pillBg};border:1px solid ${palette.line};border-radius:${palette.radiusSm}px;box-sizing:border-box;overflow:hidden;">` +
       `<div data-showcase-text style="font:500 14px/1.2 ${palette.fontBody};color:${palette.muted};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(address)}</div>` +
@@ -314,7 +317,7 @@ function renderWindowChromeHeader(params: {
   if (chrome === 'windows') {
     const title = (windowTitle || '').trim();
     return (
-      `<div data-primitive-part="window-chrome" data-label="Windows 窗口顶栏" style="${barBase}">` +
+      `<div data-primitive-part="window-chrome" data-label="${translateFor(palette.locale, 'Windows 窗口顶栏')}" style="${barBase}">` +
       `<div data-showcase-text style="font:600 15px/1.2 ${palette.fontBody};color:${palette.muted};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(title || 'Application')}</div>` +
       `<div style="display:flex;align-items:center;gap:14px;flex-shrink:0;">` +
       `<div style="width:12px;height:2px;background:${palette.muted};"></div>` +
@@ -328,7 +331,7 @@ function renderWindowChromeHeader(params: {
   // macOS default
   const title = (windowTitle || '').trim();
   return (
-    `<div data-primitive-part="window-chrome" data-label="macOS 窗口顶栏" style="${barBase}">` +
+    `<div data-primitive-part="window-chrome" data-label="${translateFor(palette.locale, 'macOS 窗口顶栏')}" style="${barBase}">` +
     dotsMac +
     (title
       ? `<div data-showcase-text style="font:600 15px/1.2 ${palette.fontBody};color:${palette.muted};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(title)}</div>`
@@ -368,17 +371,17 @@ function renderFocusDetails(
     const { crop } = view;
     const image = renderMediaSlotHtml({
       slotId: `${slotId}-zoom-${marker.num}`, asset: block.asset, stageW: view.w, stageH: view.h, crop,
-      altLabel: `局部放大 · ${marker.label}`,
+      altLabel: translateFor(palette.locale, '局部放大 · {0}', marker.label),
     });
     const rect = projectNormalizedBox(marker.box,
       computeContainRect(block.assetWidth! * crop[2], block.assetHeight! * crop[3], view.w, view.h));
     const label = esc(marker.label);
     return (
-      `<div data-primitive-part="marker-${marker.num}" data-label="局部放大 #${marker.num} · ${label}" style="position:absolute;left:${x}px;top:${y - DETAIL_HEADER}px;width:${w}px;height:${h + DETAIL_HEADER}px;background:${palette.surface};">` +
+      `<div data-primitive-part="marker-${marker.num}" data-label="${translateFor(palette.locale, '局部放大')} #${marker.num} · ${label}" style="position:absolute;left:${x}px;top:${y - DETAIL_HEADER}px;width:${w}px;height:${h + DETAIL_HEADER}px;background:${palette.surface};">` +
       `<div style="height:${DETAIL_HEADER}px;display:flex;align-items:center;gap:10px;padding:0 12px;background:${palette.surface};">` +
       `<div data-showcase-text style="width:28px;height:28px;flex:none;border-radius:999px;background:${palette.accent};color:#FFFFFF;text-align:center;font:700 17px/28px ${palette.fontHeading};">${marker.num}</div>` +
       `<div data-showcase-text style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:${palette.ink};font:700 20px/1.25 ${palette.fontHeading};">${label}</div>` +
-      `<div data-showcase-text style="flex:none;white-space:nowrap;font:600 17px/1.25 ${palette.fontBody};color:${palette.body};">局部放大 ${magnification.toFixed(1)}×</div></div>` +
+      `<div data-showcase-text style="flex:none;white-space:nowrap;font:600 17px/1.25 ${palette.fontBody};color:${palette.body};">${translateFor(palette.locale, '局部放大')} ${magnification.toFixed(1)}×</div></div>` +
       `<div style="position:absolute;left:${view.x}px;top:${DETAIL_HEADER + view.y}px;">` + image +
       `<div style="position:absolute;left:${rect.x}px;top:${rect.y}px;width:${rect.w}px;height:${rect.h}px;border:3px solid ${palette.accent};box-sizing:border-box;border-radius:${palette.radiusSm ? 6 : 0}px;"></div></div></div>`
     );
@@ -418,7 +421,7 @@ function renderWindowOrCalloutBlock(params: {
 
   if (placement.boxless.length > 0) {
     warnings.push(
-      `组件 ${block.id} 中序号 ${placement.boxless.map((m) => `#${m.num}`).join('、')} 缺少可靠归一化坐标或原图尺寸，已安全降级为无框纯净截图模式。`,
+      tr('组件 {0} 中序号 {1} 缺少可靠归一化坐标或原图尺寸，已安全降级为无框纯净截图模式。', block.id, placement.boxless.map((m) => `#${m.num}`).join(tr('、'))),
     );
   }
 
@@ -448,7 +451,7 @@ function renderWindowOrCalloutBlock(params: {
     stageW: mediaW,
     stageH: mediaH,
     crop: focus?.overview.crop,
-    altLabel: block.windowTitle || block.caption || SHOWCASE_BLOCK_NAMES[block.kind],
+    altLabel: block.windowTitle || block.caption || translateFor(palette.locale, SHOWCASE_BLOCK_NAMES[block.kind]),
   });
 
   // Render dual-stroke high-contrast highlight boxes + circular numbered badges
@@ -458,7 +461,7 @@ function renderWindowOrCalloutBlock(params: {
 
   const overlaysHtml = placement.placed
     .map((m) => {
-      const partAttr = `data-primitive-part="marker-${m.num}" data-label="${esc(`序号标注 #${m.num} · ${m.label}`)}"`;
+      const partAttr = `data-primitive-part="marker-${m.num}" data-label="${esc(translateFor(palette.locale, '序号标注 #{0} · {1}', m.num, m.label))}"`;
       const outerBox =
         `<div ${partAttr} style="position:absolute;left:${m.highlight.x - 2}px;top:${m.highlight.y - 2}px;` +
         `width:${m.highlight.w + 4}px;height:${m.highlight.h + 4}px;border:2px solid #FFFFFF;` +
@@ -493,7 +496,7 @@ function renderWindowOrCalloutBlock(params: {
         .slice(0, 4)
         .map(
           (m) =>
-            `<div data-primitive-part="marker-${m.num}" data-label="${esc(`序号标注 #${m.num} · ${m.label}`)}" style="display:flex;align-items:center;gap:6px;flex-shrink:0;">` +
+            `<div data-primitive-part="marker-${m.num}" data-label="${esc(translateFor(palette.locale, '序号标注 #{0} · {1}', m.num, m.label))}" style="display:flex;align-items:center;gap:6px;flex-shrink:0;">` +
             `<div style="width:22px;height:22px;border-radius:999px;background:${palette.accent};display:flex;align-items:center;justify-content:center;">` +
             `<div data-showcase-text style="font:700 13px/1 ${palette.fontHeading};color:#FFFFFF;">${m.num}</div>` +
             `</div>` +
@@ -511,7 +514,7 @@ function renderWindowOrCalloutBlock(params: {
     : '';
 
   return (
-    `<div data-primitive-id="${esc(block.id)}" data-primitive-kind="${block.kind}" data-label="${esc(SHOWCASE_BLOCK_NAMES[block.kind])}" style="${outerStyle}">` +
+    `<div data-primitive-id="${esc(block.id)}" data-primitive-kind="${block.kind}" data-label="${esc(translateFor(palette.locale, SHOWCASE_BLOCK_NAMES[block.kind]))}" style="${outerStyle}">` +
     headerHtml +
     stageWrapHtml +
     legendHtml +
@@ -604,11 +607,11 @@ function renderStepRailBlock(params: {
         : '';
 
       const expectedHtml = step.expected?.trim()
-        ? `<div data-showcase-text style="font:400 ${roomy ? 21 : 15}px/1.35 ${palette.fontBody};color:${roomy ? palette.body : palette.muted};margin-top:${roomy ? 12 : 6}px;">预期结果：${esc(step.expected.trim())}</div>`
+        ? `<div data-showcase-text style="font:400 ${roomy ? 21 : 15}px/1.35 ${palette.fontBody};color:${roomy ? palette.body : palette.muted};margin-top:${roomy ? 12 : 6}px;">${esc(translateFor(palette.locale, '预期结果：{0}', step.expected.trim()))}</div>`
         : '';
 
       return (
-        `<div data-primitive-part="step-${step.num}" data-label="${esc(`步骤 ${step.num}`)}" style="padding:${cardPad};background:${palette.surface};border:1px solid ${palette.line};border-radius:${palette.radiusCard}px;display:flex;align-items:flex-start;gap:14px;box-sizing:border-box;">` +
+        `<div data-primitive-part="step-${step.num}" data-label="${esc(translateFor(palette.locale, '步骤 {0}', step.num))}" style="padding:${cardPad};background:${palette.surface};border:1px solid ${palette.line};border-radius:${palette.radiusCard}px;display:flex;align-items:flex-start;gap:14px;box-sizing:border-box;">` +
         `<div style="width:${badgeSize}px;height:${badgeSize}px;border-radius:999px;background:${palette.accent};display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:2px;">` +
         `<div data-showcase-text style="font:700 ${roomy ? 21 : 15}px/1 ${palette.fontHeading};color:#FFFFFF;">${step.num}</div>` +
         `</div>` +
@@ -629,12 +632,12 @@ function renderStepRailBlock(params: {
         const stripColor = isWarn ? palette.warnAccent : palette.tipAccent;
         const bgColor = isWarn ? palette.warnBg : palette.tipBg;
         const borderColor = isWarn ? palette.warnBorder : palette.tipBorder;
-        const prefix = isWarn ? '注意：' : '提示：';
+        const notice = translateFor(palette.locale, isWarn ? '注意：{0}' : '提示：{0}', block.notice!.text.trim());
         return (
-          `<div data-primitive-part="notice" data-label="${isWarn ? '防坑警告条' : '操作提示条'}" style="margin-top:${roomy ? '10px' : 'auto'};background:${bgColor};border:1px solid ${borderColor};border-radius:${palette.radiusSm}px;display:flex;align-items:stretch;overflow:hidden;box-sizing:border-box;">` +
+          `<div data-primitive-part="notice" data-label="${isWarn ? translateFor(palette.locale, '防坑警告条') : translateFor(palette.locale, '操作提示条')}" style="margin-top:${roomy ? '10px' : 'auto'};background:${bgColor};border:1px solid ${borderColor};border-radius:${palette.radiusSm}px;display:flex;align-items:stretch;overflow:hidden;box-sizing:border-box;">` +
           `<div style="width:6px;background:${stripColor};border-radius:0;flex-shrink:0;"></div>` +
           `<div style="padding:12px 16px;flex:1;min-width:0;">` +
-          `<div data-showcase-text style="font:600 ${roomy ? 19 : 15}px/1.4 ${palette.fontBody};color:${palette.ink};">${esc(prefix + block.notice!.text.trim())}</div>` +
+          `<div data-showcase-text style="font:600 ${roomy ? 19 : 15}px/1.4 ${palette.fontBody};color:${palette.ink};">${esc(notice)}</div>` +
           `</div>` +
           `</div>`
         );
@@ -642,7 +645,7 @@ function renderStepRailBlock(params: {
     : '';
 
   return (
-    `<div data-primitive-id="${esc(block.id)}" data-primitive-kind="step-rail" data-label="${esc(SHOWCASE_BLOCK_NAMES['step-rail'])}" style="width:${slotWidth}px;height:${slotHeight}px;display:flex;flex-direction:column;${roomy ? 'justify-content:safe center;' : ''}gap:${stepGap}px;min-width:0;min-height:0;box-sizing:border-box;">` +
+    `<div data-primitive-id="${esc(block.id)}" data-primitive-kind="step-rail" data-label="${esc(translateFor(palette.locale, SHOWCASE_BLOCK_NAMES['step-rail']))}" style="width:${slotWidth}px;height:${slotHeight}px;display:flex;flex-direction:column;${roomy ? 'justify-content:safe center;' : ''}gap:${stepGap}px;min-width:0;min-height:0;box-sizing:border-box;">` +
     titleHtml +
     stepsHtml +
     noticeHtml +
@@ -741,7 +744,7 @@ function renderBentoCell(params: {
   palette: ShowcaseThemePalette;
 }): string {
   const { cell, cellIndex, box, blockId, slideIndex, palette } = params;
-  const partAttr = `data-primitive-part="cell-${cellIndex + 1}" data-label="${esc(`特性卡片 ${cellIndex + 1} · ${cell.title}`)}"`;
+  const partAttr = `data-primitive-part="cell-${cellIndex + 1}" data-label="${esc(translateFor(palette.locale, '特性卡片 {0} · {1}', cellIndex + 1, cell.title))}"`;
   const hasMedia = Boolean(cell.asset && cell.asset.trim());
   const pad = hasMedia ? 20 : 26;
 
@@ -835,7 +838,7 @@ function renderBentoShowcaseBlock(params: {
       : `repeat(${rightRows}, minmax(0, 1fr))`;
 
   return (
-    `<div data-primitive-id="${esc(block.id)}" data-primitive-kind="bento-showcase" data-label="${esc(SHOWCASE_BLOCK_NAMES['bento-showcase'])}" style="width:${slotWidth}px;height:${slotHeight}px;display:grid;grid-template-columns:repeat(12, minmax(0, 1fr));grid-template-rows:${rowTemplate};gap:24px;min-width:0;min-height:0;box-sizing:border-box;">` +
+    `<div data-primitive-id="${esc(block.id)}" data-primitive-kind="bento-showcase" data-label="${esc(translateFor(palette.locale, SHOWCASE_BLOCK_NAMES['bento-showcase']))}" style="width:${slotWidth}px;height:${slotHeight}px;display:grid;grid-template-columns:repeat(12, minmax(0, 1fr));grid-template-rows:${rowTemplate};gap:24px;min-width:0;min-height:0;box-sizing:border-box;">` +
     block.cells
       .map((cell, idx) =>
         renderBentoCell({
@@ -862,7 +865,7 @@ export function compileShowcasePage(page: ShowcasePage): {
   showcase: StudioShowcaseComposition;
 } {
   if (!isValidStyleId(page.styleId)) {
-    throw new ShowcaseError('SHELL', `无效的模板风格 ID：${page.styleId}`);
+    throw new ShowcaseError('SHELL', tr('无效的模板风格 ID：{0}', page.styleId));
   }
   validateShowcaseSpec(page.spec);
 
@@ -927,6 +930,7 @@ export function compileShowcasePage(page: ShowcasePage): {
       brandName: page.brandName,
       projectName: page.projectName,
       chromeMode: effectiveChromeMode,
+      language: palette.locale,
     });
   const shell = applySlideChromeModeToHtml(rawShell, {
     chromeMode: effectiveChromeMode,

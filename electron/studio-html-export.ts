@@ -5,6 +5,7 @@
 // - `deck-stage.js` and `image-slot.js` inlined directly (no external script deps, no `studio-guest.js`)
 // - Zero speaker notes / slide scripts (`#speaker-notes` and `data-speaker-notes` stripped)
 
+import { uiLocale, tr } from './i18n';
 import { randomBytes } from 'crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
 import {
@@ -294,7 +295,7 @@ function isSafeStandaloneCssUrlTarget(rawTarget: string): boolean {
 function assertValidStandaloneCss(cssText: string): void {
   if (!cssText) return;
   if (STYLE_CLOSE_RE.test(cssText)) {
-    throw new Error('独立 HTML 安全校验失败：检测到危险的样式闭合序列');
+    throw new Error(tr('独立 HTML 安全校验失败：检测到危险的样式闭合序列'));
   }
   let normalized = cssText;
   let converged = false;
@@ -307,17 +308,17 @@ function assertValidStandaloneCss(cssText: string): void {
     normalized = next;
   }
   if (!converged || STYLE_CLOSE_RE.test(normalized)) {
-    throw new Error('独立 HTML 安全校验失败：检测到未收敛或危险的样式内容');
+    throw new Error(tr('独立 HTML 安全校验失败：检测到未收敛或危险的样式内容'));
   }
   const compactOutside = stripCssStringLiterals(normalized)
     .replace(/[\u0000-\u0020\u007f]+/g, '')
     .toLowerCase();
   if (DANGEROUS_CSS_COMPACT_RE.test(compactOutside)) {
-    throw new Error('独立 HTML 安全校验失败：检测到禁止的 CSS 活跃指令');
+    throw new Error(tr('独立 HTML 安全校验失败：检测到禁止的 CSS 活跃指令'));
   }
   for (const target of extractCssUrlTargets(normalized)) {
     if (!isSafeStandaloneCssUrlTarget(target)) {
-      throw new Error('独立 HTML 安全校验失败：检测到危险的 CSS URL 引用');
+      throw new Error(tr('独立 HTML 安全校验失败：检测到危险的 CSS URL 引用'));
     }
   }
 }
@@ -440,6 +441,8 @@ function prepareStandaloneDeckAst(
 
     if (tag === 'deck-stage') {
       if (!child.attrs) child.attrs = [];
+      child.attrs = child.attrs.filter((a) => a.name.toLowerCase() !== 'data-auro-language');
+      child.attrs.push({ name: 'data-auro-language', value: uiLocale() });
       if (!child.attrs.some((a) => a.name.toLowerCase() === 'data-standalone-present')) {
         child.attrs.push({ name: 'data-standalone-present', value: '' });
       }
@@ -479,23 +482,23 @@ export function assertValidStandaloneScripts(html: string): void {
           const nameLower = attr.name.toLowerCase();
           const fullNameLower = (attr.prefix ? `${attr.prefix}:${attr.name}` : attr.name).toLowerCase();
           if (/^on/i.test(nameLower)) {
-            throw new Error(`独立 HTML 安全校验失败：检测到未授权的事件处理器属性 ${attr.name}`);
+            throw new Error(tr('独立 HTML 安全校验失败：检测到未授权的事件处理器属性 {0}', attr.name));
           }
           if (nameLower === 'srcdoc') {
-            throw new Error('独立 HTML 安全校验失败：检测到禁止的 srcdoc 属性');
+            throw new Error(tr('独立 HTML 安全校验失败：检测到禁止的 srcdoc 属性'));
           }
           if (
             tag !== 'script' &&
             (STANDALONE_URL_ATTRS.has(fullNameLower) || STANDALONE_URL_ATTRS.has(nameLower))
           ) {
             if (isDangerousStandaloneUrl(attr.value, tag, fullNameLower)) {
-              throw new Error(`独立 HTML 安全校验失败：检测到危险 URL 属性 ${attr.name}`);
+              throw new Error(tr('独立 HTML 安全校验失败：检测到危险 URL 属性 {0}', attr.name));
             }
           }
           if (SRCSET_ATTRS.has(nameLower)) {
             for (const cand of parseSrcsetCandidates(attr.value)) {
               if (isDangerousStandaloneUrl(cand.url, tag, nameLower)) {
-                throw new Error(`独立 HTML 安全校验失败：检测到危险 URL 属性 ${attr.name}`);
+                throw new Error(tr('独立 HTML 安全校验失败：检测到危险 URL 属性 {0}', attr.name));
               }
             }
           }
@@ -518,7 +521,7 @@ export function assertValidStandaloneScripts(html: string): void {
           insideTemplate ||
           src !== undefined
         ) {
-          throw new Error('独立 HTML 安全校验失败：检测到未授权的 <script> 节点');
+          throw new Error(tr('独立 HTML 安全校验失败：检测到未授权的 <script> 节点'));
         }
         let slotKey: string | null = null;
         if (id === 'studio-image-slots-state' && type === 'application/json') {
@@ -529,7 +532,7 @@ export function assertValidStandaloneScripts(html: string): void {
           slotKey = 'image-slot';
         }
         if (!slotKey || seenAllowed.has(slotKey)) {
-          throw new Error('独立 HTML 安全校验失败：检测到未授权的 <script> 节点');
+          throw new Error(tr('独立 HTML 安全校验失败：检测到未授权的 <script> 节点'));
         }
         seenAllowed.add(slotKey);
         continue;
@@ -544,14 +547,14 @@ export function assertValidStandaloneScripts(html: string): void {
           insideTemplate ||
           hasElementAttr(child, 'http-equiv')
         ) {
-          throw new Error('独立 HTML 安全校验失败：检测到禁止的 <meta> 元素或 http-equiv 指令');
+          throw new Error(tr('独立 HTML 安全校验失败：检测到禁止的 <meta> 元素或 http-equiv 指令'));
         }
         continue;
       }
 
       if (tag === 'style' || getXmlLocalName(tag) === 'style') {
         if (tag !== 'style' || child.namespaceURI !== XHTML_NS) {
-          throw new Error('独立 HTML 安全校验失败：检测到非法的外部命名空间 <style> 元素');
+          throw new Error(tr('独立 HTML 安全校验失败：检测到非法的外部命名空间 <style> 元素'));
         }
         const cssText = child.childNodes
           .map((n) => ('value' in n && typeof n.value === 'string' ? n.value : ''))
@@ -561,7 +564,7 @@ export function assertValidStandaloneScripts(html: string): void {
       }
 
       if (DANGEROUS_ELEMENTS.has(tag) || DANGEROUS_ELEMENTS.has(getXmlLocalName(tag))) {
-        throw new Error(`独立 HTML 安全校验失败：检测到禁止的危险元素 <${tag}>`);
+        throw new Error(tr('独立 HTML 安全校验失败：检测到禁止的危险元素 <{0}>', tag));
       }
 
       walk(child, nextInsideHead, nextInsideDeckStage, insideTemplate);
@@ -900,13 +903,13 @@ export async function buildStandaloneDeckHtml(
   opts?: BuildStandaloneDeckHtmlOptions,
 ): Promise<BuildStandaloneDeckHtmlResult> {
   if (!project.slides || project.slides.length === 0) {
-    throw new Error('当前项目尚未生成幻灯片');
+    throw new Error(tr('当前项目尚未生成幻灯片'));
   }
 
   // a) Assemble fresh HTML directly from project (never embeds speaker notes or slide cards)
   const { fullHtml } = renderDeckHtmlFromProject(project);
   if (!fullHtml) {
-    throw new Error('当前项目尚未生成幻灯片');
+    throw new Error(tr('当前项目尚未生成幻灯片'));
   }
 
   const doc = parseHtml(fullHtml);
@@ -945,7 +948,7 @@ export async function buildStandaloneDeckHtml(
   let totalRawBytes = 0;
 
   for (const rel of candidates) {
-    if (opts?.signal?.aborted) throw new Error('操作已取消');
+    if (opts?.signal?.aborted) throw new Error(tr('操作已取消'));
     const ext = path.extname(rel).toLowerCase();
     const mime = INLINE_MIME_TYPES[ext];
     if (!mime) continue;
@@ -960,7 +963,7 @@ export async function buildStandaloneDeckHtml(
       const totalMb = (totalRawBytes / 1048576).toFixed(1);
       const limitMb = Math.max(1, Math.round(maxInlineBytes / 1048576));
       throw new Error(
-        `独立 HTML 导出体积超限（内嵌媒体共 ${totalMb} MB，单文件上限 ${limitMb} MB）。包含大体积视频的演示方案建议改用 PDF / PPTX 导出，或压缩视频后重试。`,
+        tr('独立 HTML 导出体积超限（内嵌媒体共 {0} MB，单文件上限 {1} MB）。包含大体积视频的演示方案建议改用 PDF / PPTX 导出，或压缩视频后重试。', totalMb, limitMb),
       );
     }
     resolvedAssets.push({ rel, resolved, mime, size: st.size });
@@ -968,7 +971,7 @@ export async function buildStandaloneDeckHtml(
 
   const assetMap = new Map<string, InlinedAssetEntry>();
   for (const item of resolvedAssets) {
-    if (opts?.signal?.aborted) throw new Error('操作已取消');
+    if (opts?.signal?.aborted) throw new Error(tr('操作已取消'));
     const buf = await readFile(item.resolved);
     assetMap.set(item.rel, {
       dataUri: `data:${item.mime};base64,${buf.toString('base64')}`,
@@ -1028,18 +1031,18 @@ export async function exportStudioDeckHtml(
   outHtmlPath: string,
   opts?: { signal?: AbortSignal; maxInlineBytes?: number },
 ): Promise<StudioHtmlExportResult> {
-  if (opts?.signal?.aborted) throw new Error('操作已取消');
+  if (opts?.signal?.aborted) throw new Error(tr('操作已取消'));
   const { html, slides, inlinedAssets, inlinedVideos } = await buildStandaloneDeckHtml(project, {
     signal: opts?.signal,
     maxInlineBytes: opts?.maxInlineBytes,
   });
-  if (opts?.signal?.aborted) throw new Error('操作已取消');
+  if (opts?.signal?.aborted) throw new Error(tr('操作已取消'));
 
   await mkdir(path.dirname(outHtmlPath), { recursive: true });
   const tmp = `${outHtmlPath}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`;
   try {
     await writeFile(tmp, html, 'utf8');
-    if (opts?.signal?.aborted) throw new Error('操作已取消');
+    if (opts?.signal?.aborted) throw new Error(tr('操作已取消'));
     await rename(tmp, outHtmlPath);
   } catch (err) {
     await rm(tmp, { force: true }).catch(() => {});

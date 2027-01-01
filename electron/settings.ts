@@ -7,6 +7,7 @@ import {
   buildCliCandidatePaths, expandCliExecutableNames, readEnvPathValue, readRegisteredWindowsPath, windowsAgyCandidates,
 } from './cli-runtime';
 import { isLocalEndpoint } from './llm-json';
+import { languagePreference, resolveUiLocale, setUiLocale, tr, type LanguagePreference } from './i18n';
 import { SPEECH_RATES } from './pace';
 import { DEFAULT_BANNED_WORDS, LEGACY_DEFAULT_BANNED_WORDS } from './script-style';
 import {
@@ -98,6 +99,7 @@ interface StoredTtsApiKeyScope {
 }
 
 interface StoredSettings {
+  uiLanguage?: LanguagePreference;
   apiKey?: StoredKey;
   llmApiKey?: StoredKey; // for the OpenAI-compatible card & Q&A LLM endpoint
   imageApiKey?: StoredKey; // for the Studio image generation API endpoint
@@ -182,14 +184,14 @@ function normalizeLlmThinkingEffort(v: unknown): LlmThinkingEffort {
 }
 
 function inferOpenAiProfileName(baseUrl: string): string {
-  if (isDashScopeUrl(baseUrl)) return '阿里云百炼';
+  if (isDashScopeUrl(baseUrl)) return tr('阿里云百炼');
   const host = parseHostname(baseUrl);
   if (isHostOrSubdomain(host, 'deepseek.com')) return 'DeepSeek';
-  if (isHostOrSubdomain(host, 'siliconflow.cn')) return '硅基流动';
+  if (isHostOrSubdomain(host, 'siliconflow.cn')) return tr('硅基流动');
   if (isHostOrSubdomain(host, 'openrouter.ai')) return 'OpenRouter';
   if (host === 'api.openai.com') return 'OpenAI';
-  if (isLocalEndpoint(baseUrl)) return '本机 Ollama';
-  return 'OpenAI 兼容';
+  if (isLocalEndpoint(baseUrl)) return tr('本机 Ollama');
+  return tr('OpenAI 兼容');
 }
 
 export const PROMPTER_DEFAULTS: PrompterSettings = {
@@ -500,6 +502,18 @@ async function probeKeychainAvailability(): Promise<boolean> {
   return keychainAvailable;
 }
 
+function systemLanguage() {
+  return app?.getPreferredSystemLanguages?.()?.[0] ?? app?.getLocale?.();
+}
+
+function applyUiLanguage() {
+  setUiLocale(resolveUiLocale(languagePreference(stored.uiLanguage), systemLanguage()));
+}
+
+function defaultTranscriptionLanguage() {
+  return resolveUiLocale('system', systemLanguage()) === 'en' ? 'en' : 'zh';
+}
+
 export async function loadSettings() {
   opened.clear();
   failedDecrypts.clear();
@@ -514,7 +528,9 @@ export async function loadSettings() {
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT') {
-      stored = {};
+      // Seed new English installations once. Never infer a speaker's language
+      // from a UI switch or rewrite the defaults of an existing profile.
+      stored = defaultTranscriptionLanguage() === 'en' ? { coach: { language: 'en' } } : {};
     } else {
       const backup = await backupCorruptSettingsFile(settingsPath, null);
       console.warn(
@@ -546,6 +562,7 @@ export async function loadSettings() {
     }
   }
 
+  applyUiLanguage();
   // Defer macOS Keychain / safeStorage probing on cold start when there are no persisted keys
   // to decrypt or migrate, avoiding blocking OS Keychain prompts before any window opens.
   if (!hasStoredKeysNeedingSafeStorage(stored)) {
@@ -1739,6 +1756,8 @@ export function settingsView(): SettingsView {
   const geminiKeyHint = geminiProfileView?.keyHint || (apiKey ? apiKey.slice(-4) : '');
   const llm = llmSettingsView();
   return {
+    uiLanguage: languagePreference(stored.uiLanguage),
+    defaultTranscriptionLanguage: defaultTranscriptionLanguage(),
     model: active.provider === 'gemini' ? (active.model || model) : model,
     concurrency,
     tone,
@@ -1956,6 +1975,9 @@ async function applySettingsUpdate(patch: SettingsPatch) {
   // Transactional update: mutate an isolated deep clone and stage newly encrypted keys,
   // committing to module state ONLY after encryption and atomic rename succeed.
   const draft: StoredSettings = structuredClone(stored);
+  if (patch.uiLanguage !== undefined && languagePreference(patch.uiLanguage) === patch.uiLanguage) {
+    draft.uiLanguage = patch.uiLanguage;
+  }
   const staging: KeyStaging = { opened: new Map(), session: new Map() };
   let touchedProfiles = false;
 
@@ -2471,6 +2493,7 @@ async function applySettingsUpdate(patch: SettingsPatch) {
   }
   for (const [k, v] of staging.session) sessionOnlyKeys.set(k, v);
   stored = draft;
+  if (patch.uiLanguage !== undefined) applyUiLanguage();
   pruneKeyCaches(stored);
   if (
     patch.studioAgent &&

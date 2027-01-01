@@ -1,3 +1,5 @@
+import { tr } from '../../electron/i18n';
+import { useUiLocale } from '../shared/useUiLocale';
 import auroIcon from '../assets/auro.png';
 import {
   RiAddCircleLine,
@@ -207,6 +209,7 @@ export const Sidebar = memo(function Sidebar({
   onOpenFile,
   onOpenSearch,
 }: Props) {
+  useUiLocale();
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(readCollapsedProjects);
   const [uncatCollapsed, setUncatCollapsed] = useState<boolean>(readUncatCollapsed);
   const [uncatExpandedAll, setUncatExpandedAll] = useState(false);
@@ -425,7 +428,7 @@ export const Sidebar = memo(function Sidebar({
             ...(moveTargets.length > 0 ? [{ type: 'divider' as const }] : []),
             {
               key: 'move:__none__',
-              label: '移至未归类文稿',
+              label: tr('移至未归类文稿'),
               onClick: () => onMoveProposal(item, null),
             },
           ]
@@ -438,7 +441,7 @@ export const Sidebar = memo(function Sidebar({
             {
               key: 'open-studio',
               icon: <RiSparkling2Line size={14} />,
-              label: '在 PPT 创作坊打开',
+              label: tr('在 PPT 创作坊打开'),
               onClick: () => onOpenProposal(item, 'studio'),
             },
           ]
@@ -448,7 +451,7 @@ export const Sidebar = memo(function Sidebar({
             {
               key: 'open-deck',
               icon: <RiFileTextLine size={14} />,
-              label: '打开提词演练页',
+              label: tr('打开提词演练页'),
               onClick: () => onOpenProposal(item, 'deck'),
             },
           ]
@@ -458,7 +461,7 @@ export const Sidebar = memo(function Sidebar({
             {
               key: 'play',
               icon: <RiPlayFill size={14} />,
-              label: '放映',
+              label: tr('放映'),
               onClick: () => onPlayProposal(item),
             },
           ]
@@ -469,7 +472,7 @@ export const Sidebar = memo(function Sidebar({
             {
               key: 'move',
               icon: <RiFolderTransferLine size={14} />,
-              label: item.projectId ? '移动到其他项目' : '归入项目',
+              label: item.projectId ? tr('移动到其他项目') : tr('归入项目'),
               children: moveChildren,
             },
           ]
@@ -481,7 +484,7 @@ export const Sidebar = memo(function Sidebar({
               key: 'delete',
               danger: true,
               icon: <RiDeleteBinLine size={14} />,
-              label: item.studioId ? '删除方案…' : '删除提词卡…',
+              label: item.studioId ? tr('删除方案…') : tr('删除提词卡…'),
               onClick: () => onDeleteProposal(item),
             },
           ]
@@ -502,32 +505,32 @@ export const Sidebar = memo(function Sidebar({
       {
         key: 'open',
         icon: <RiFolderOpenLine size={14} />,
-        label: '打开项目空间',
+        label: tr('打开项目空间'),
         onClick: () => onOpenProject(project.id),
       },
       {
         key: 'new-ppt',
         icon: <RiAddLine size={14} />,
-        label: '在本项目新建 PPT',
+        label: tr('在本项目新建 PPT'),
         onClick: () => onCreatePptInProject(project.id),
       },
       {
         key: 'import',
         icon: <ImportTrayIcon size={14} />,
-        label: '导入文稿到本项目…',
+        label: tr('导入文稿到本项目…'),
         onClick: () => onImportInProject(project.id),
       },
       { type: 'divider' },
       {
         key: 'pin',
         icon: <RiPushpin2Line size={14} />,
-        label: project.pinned ? '取消置顶' : '置顶项目',
+        label: project.pinned ? tr('取消置顶') : tr('置顶项目'),
         onClick: () => onTogglePinProject(project.id, !project.pinned),
       },
       {
         key: 'archive',
         icon: <RiArchiveLine size={14} />,
-        label: '归档项目',
+        label: tr('归档项目'),
         onClick: () => onArchiveProject(project.id),
       },
     ],
@@ -561,7 +564,7 @@ export const Sidebar = memo(function Sidebar({
             type="button"
             className="sb-ppt-main"
             aria-current={active ? 'page' : undefined}
-            title={item.canMove ? `${item.title}（可拖拽归类，右键查看更多）` : item.title}
+            title={item.canMove ? tr('{0}（可拖拽归类，右键查看更多）', item.title) : item.title}
             onClick={() => onOpenProposal(item)}
           >
             <ProposalSourceIcon kind={item.sourceKind} />
@@ -571,9 +574,9 @@ export const Sidebar = memo(function Sidebar({
           <span className="sb-ppt-tail">
             <span className="sb-ppt-meta" aria-hidden="true">
               {item.state === 'running' ? (
-                <span className="sb-pill sb-pill--busy">处理中</span>
+                <span className="sb-pill sb-pill--busy">{tr('处理中')}</span>
               ) : item.slideCount > 0 ? (
-                <span className="sb-pages">{item.slideCount} 页</span>
+                <span className="sb-pages">{tr('{0} 页', item.slideCount)}</span>
               ) : null}
             </span>
             {hasMenu && (
@@ -587,7 +590,7 @@ export const Sidebar = memo(function Sidebar({
                 <button
                   type="button"
                   className="sb-icon-btn sb-ppt-more"
-                  aria-label={`「${item.title}」更多操作`}
+                  aria-label={tr('「{0}」更多操作', item.title)}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <RiMoreFill size={13} />
@@ -610,7 +613,7 @@ export const Sidebar = memo(function Sidebar({
       data-appearance={appearance}
       data-theme-id={themeId}
       style={contrastStyle}
-      aria-label="主导航"
+      aria-label={tr('主导航')}
       aria-hidden={collapsed || undefined}
     >
       {/* Unified single-row Titlebar Header: macOS leaves left inset for traffic lights + floating toggle;
@@ -619,36 +622,36 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           className="sb-brand-btn no-drag"
-          title={api.isDevProfile ? 'Auro Dev · 回到首页' : '回到首页'}
+          title={api.isDevProfile ? tr('Auro Dev · 回到首页') : tr('回到首页')}
           onClick={() => onNavigate('studio')}
         >
           <img className="sb-logo" src={auroIcon} alt="" />
           <span className="sb-brand-name">{api.isDevProfile ? 'Dev' : 'Auro'}</span>
         </button>
         <div className="sb-header-actions no-drag">
-          <Tooltip title={`全局搜索 · ${formatShortcutLabel('⌘K')}`} placement="bottom">
+          <Tooltip title={tr('全局搜索 · {0}', formatShortcutLabel('⌘K'))} placement="bottom">
             <button
               type="button"
               className="sb-icon-btn sb-header-action"
-              aria-label="全局搜索"
+              aria-label={tr('全局搜索')}
               aria-haspopup="dialog"
               onClick={onOpenSearch}
             >
               <RiSearchLine size={14.5} />
             </button>
           </Tooltip>
-          <Tooltip title="导入本地演示文稿（.pptx / .pdf）" placement="bottom">
-            <button type="button" className="sb-icon-btn sb-header-action sb-header-import" onClick={onOpenFile} aria-label="导入演示文稿">
+          <Tooltip title={tr('导入本地演示文稿（.pptx / .pdf）')} placement="bottom">
+            <button type="button" className="sb-icon-btn sb-header-action sb-header-import" onClick={onOpenFile} aria-label={tr('导入演示文稿')}>
               <ImportTrayIcon size={14.5} />
             </button>
           </Tooltip>
           {showInlineCollapseToggle && onToggleSidebar && (
-            <Tooltip title="收起侧边栏" placement="bottom" mouseEnterDelay={0.35}>
+            <Tooltip title={tr('收起侧边栏')} placement="bottom" mouseEnterDelay={0.35}>
               <button
                 type="button"
                 className="sb-icon-btn sb-header-action sb-header-collapse"
                 onClick={onToggleSidebar}
-                aria-label="收起侧边栏"
+                aria-label={tr('收起侧边栏')}
                 aria-expanded={!collapsed}
               >
                 <SidebarIcon size={15.5} />
@@ -667,8 +670,8 @@ export const Sidebar = memo(function Sidebar({
               ref={searchInputRef}
               type="text"
               className="sb-search-input"
-              placeholder="过滤项目或 PPT…"
-              aria-label="过滤项目或 PPT"
+              placeholder={tr('过滤项目或 PPT…')}
+              aria-label={tr('过滤项目或 PPT')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -691,7 +694,7 @@ export const Sidebar = memo(function Sidebar({
               <button
                 type="button"
                 className="sb-search-clear"
-                aria-label="清除搜索"
+                aria-label={tr('清除搜索')}
                 onClick={() => {
                   setQuery('');
                   searchInputRef.current?.focus();
@@ -710,9 +713,9 @@ export const Sidebar = memo(function Sidebar({
           onClick={() => onNavigate('studio')}
         >
           <RiAddCircleLine size={15.5} className="sb-nav-icon" />
-          <span className="sidebar__label">新建 PPT</span>
+          <span className="sidebar__label">{tr('新建 PPT')}</span>
           {studioRunning && !activeStudioId && (
-            <RiLoader4Line size={13} className="spin deck-dot--running" aria-label="创作坊生成中" />
+            <RiLoader4Line size={13} className="spin deck-dot--running" aria-label={tr('创作坊生成中')} />
           )}
         </button>
 
@@ -723,7 +726,7 @@ export const Sidebar = memo(function Sidebar({
           onClick={() => onNavigate('wiki')}
         >
           <RiLayoutGridLine size={15.5} className="sb-nav-icon" />
-          <span className="sidebar__label">项目空间</span>
+          <span className="sidebar__label">{tr('项目空间')}</span>
         </button>
 
         <button
@@ -733,7 +736,7 @@ export const Sidebar = memo(function Sidebar({
           onClick={() => onNavigate('templates')}
         >
           <RiPaletteLine size={15.5} className="sb-nav-icon" />
-          <span className="sidebar__label">模板库</span>
+          <span className="sidebar__label">{tr('模板库')}</span>
         </button>
 
         <button
@@ -743,7 +746,7 @@ export const Sidebar = memo(function Sidebar({
           onClick={() => onNavigate('assets')}
         >
           <RiImage2Line size={15.5} className="sb-nav-icon" />
-          <span className="sidebar__label">资源库</span>
+          <span className="sidebar__label">{tr('资源库')}</span>
         </button>
 
         <button
@@ -753,11 +756,11 @@ export const Sidebar = memo(function Sidebar({
           onClick={() => onNavigate('live')}
         >
           <RiVoiceprintLine size={15.5} className="sb-nav-icon" />
-          <span className="sidebar__label">会议助手</span>
+          <span className="sidebar__label">{tr('会议助手')}</span>
           {listening && (
-            <span className="sidebar__live-pill" aria-label="会议录音进行中">
+            <span className="sidebar__live-pill" aria-label={tr('会议录音进行中')}>
               <i />
-              录音
+              {tr('录音')}
             </span>
           )}
         </button>
@@ -771,22 +774,22 @@ export const Sidebar = memo(function Sidebar({
             <button
               type="button"
               className="sb-sec-title-btn"
-              title="查看全部方案与项目空间"
+              title={tr('查看全部方案与项目空间')}
               onClick={() => onNavigate('wiki')}
             >
-              <span>项目</span>
+              <span>{tr('项目')}</span>
               {wikiBusy ? (
-                <RiLoader4Line size={11} className="spin deck-dot--running" aria-label="项目资料编译中" />
+                <RiLoader4Line size={11} className="spin deck-dot--running" aria-label={tr('项目资料编译中')} />
               ) : projects.length > 0 ? (
                 <span className="sb-sec-count">{projects.length}</span>
               ) : null}
             </button>
             <div className="sb-sec-tools">
-              <Tooltip title="筛选侧栏项目和文稿" placement="top">
+              <Tooltip title={tr('筛选侧栏项目和文稿')} placement="top">
                 <button
                   type="button"
                   className={`sb-icon-btn ${searchOpen ? 'is-on' : ''}`}
-                  aria-label="筛选侧栏项目和文稿"
+                  aria-label={tr('筛选侧栏项目和文稿')}
                   aria-pressed={searchOpen}
                   onClick={() => openSearch()}
                 >
@@ -794,22 +797,22 @@ export const Sidebar = memo(function Sidebar({
                 </button>
               </Tooltip>
               {projects.length > 0 && (
-                <Tooltip title={anyProjectCollapsed ? '展开全部项目' : '折叠全部项目'} placement="top">
+                <Tooltip title={anyProjectCollapsed ? tr('展开全部项目') : tr('折叠全部项目')} placement="top">
                   <button
                     type="button"
                     className="sb-icon-btn"
-                    aria-label={anyProjectCollapsed ? '展开全部项目' : '折叠全部项目'}
+                    aria-label={anyProjectCollapsed ? tr('展开全部项目') : tr('折叠全部项目')}
                     onClick={toggleAllExpanded}
                   >
                     {anyProjectCollapsed ? <RiExpandVerticalLine size={13} /> : <RiCollapseVerticalLine size={13} />}
                   </button>
                 </Tooltip>
               )}
-              <Tooltip title="新建项目" placement="right">
+              <Tooltip title={tr('新建项目')} placement="right">
                 <button
                   type="button"
                   className="sb-icon-btn"
-                  aria-label="新建项目"
+                  aria-label={tr('新建项目')}
                   onClick={() => openQuickCreate()}
                 >
                   <RiFolderAddLine size={14} />
@@ -824,8 +827,8 @@ export const Sidebar = memo(function Sidebar({
                 ref={newProjInputRef}
                 type="text"
                 className="sb-quick-proj__input"
-                placeholder="输入项目名称，回车创建…"
-                aria-label="新项目名称"
+                placeholder={tr('输入项目名称，回车创建…')}
+                aria-label={tr('新项目名称')}
                 value={newProjName}
                 disabled={submittingProj}
                 maxLength={60}
@@ -847,7 +850,7 @@ export const Sidebar = memo(function Sidebar({
                 disabled={!newProjName.trim() || submittingProj}
                 onClick={() => void submitQuickCreate()}
               >
-                创建
+                {tr('创建')}
               </button>
             </div>
           )}
@@ -895,21 +898,21 @@ export const Sidebar = memo(function Sidebar({
                       type="button"
                       className="sb-proj-main"
                       aria-current={isProjActive ? 'page' : undefined}
-                      title={`${project.name}（点击进入项目空间，可将 PPT 拖到此处归类）`}
+                      title={tr('{0}（点击进入项目空间，可将 PPT 拖到此处归类）', project.name)}
                       onClick={() => onOpenProject(project.id)}
                     >
                       <ProjectIcon icon={project.icon} size={14.5} className="sb-proj-icon" />
                       <span className="sb-proj-name">{project.name}</span>
                       {project.pinned && (
-                        <RiPushpin2Line size={11} className="sb-proj-pin" aria-label="已置顶" />
+                        <RiPushpin2Line size={11} className="sb-proj-pin" aria-label={tr('已置顶')} />
                       )}
-                      {hasRunningChild && <span className="sb-proj-live-dot" aria-label="处理中" />}
+                      {hasRunningChild && <span className="sb-proj-live-dot" aria-label={tr('处理中')} />}
                     </button>
-                    <Tooltip title={`在「${project.name}」内新建 PPT`} placement="top">
+                    <Tooltip title={tr('在「{0}」内新建 PPT', project.name)} placement="top">
                       <button
                         type="button"
                         className="sb-icon-btn sb-proj-add"
-                        aria-label={`在「${project.name}」内新建 PPT`}
+                        aria-label={tr('在「{0}」内新建 PPT', project.name)}
                         onClick={(e) => {
                           e.stopPropagation();
                           onCreatePptInProject(project.id);
@@ -928,7 +931,7 @@ export const Sidebar = memo(function Sidebar({
                       <button
                         type="button"
                         className="sb-icon-btn sb-proj-more"
-                        aria-label={`「${project.name}」更多操作`}
+                        aria-label={tr('「{0}」更多操作', project.name)}
                         onClick={(e) => e.stopPropagation()}
                       >
                         <RiMoreFill size={13} />
@@ -937,7 +940,7 @@ export const Sidebar = memo(function Sidebar({
                     <button
                       type="button"
                       className={`sb-icon-btn sb-proj-chev ${isExpanded ? 'is-open' : ''}`}
-                      aria-label={isExpanded ? `折叠「${project.name}」` : `展开「${project.name}」`}
+                      aria-label={isExpanded ? tr('折叠「{0}」', project.name) : tr('展开「{0}」', project.name)}
                       aria-expanded={isExpanded}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -959,7 +962,7 @@ export const Sidebar = memo(function Sidebar({
                             className="sb-proj-empty"
                             onClick={() => onCreatePptInProject(project.id)}
                           >
-                            暂无 PPT · 点击新建
+                            {tr('暂无 PPT · 点击新建')}
                           </button>
                         </li>
                       )}
@@ -976,12 +979,12 @@ export const Sidebar = memo(function Sidebar({
                 onClick={() => openQuickCreate(true)}
               >
                 <RiAddLine size={14} className="sb-nav-icon" />
-                <span className="sidebar__label">新建首个项目…</span>
+                <span className="sidebar__label">{tr('新建首个项目…')}</span>
               </button>
             )}
 
             {q && visibleProjects.length === 0 && (
-              <div className="sb-empty-line">无匹配的项目</div>
+              <div className="sb-empty-line">{tr('无匹配的项目')}</div>
             )}
           </div>
         </section>
@@ -1015,10 +1018,10 @@ export const Sidebar = memo(function Sidebar({
               type="button"
               className="sb-sec-title-btn"
               aria-expanded={q ? true : !uncatCollapsed}
-              title={uncatCollapsed ? '展开未归类文稿' : '折叠未归类文稿'}
+              title={uncatCollapsed ? tr('展开未归类文稿') : tr('折叠未归类文稿')}
               onClick={toggleUncatCollapsed}
             >
-              <span>未归类文稿</span>
+              <span>{tr('未归类文稿')}</span>
               {uncategorizedProposals.length > 0 && (
                 <span className="sb-sec-count">{uncategorizedProposals.length}</span>
               )}
@@ -1028,11 +1031,11 @@ export const Sidebar = memo(function Sidebar({
                 aria-hidden="true"
               />
             </button>
-            <Tooltip title="导入未归类文稿（.pptx / .pdf）" placement="right">
+            <Tooltip title={tr('导入未归类文稿（.pptx / .pdf）')} placement="right">
               <button
                 type="button"
                 className="sb-icon-btn"
-                aria-label="导入未归类文稿"
+                aria-label={tr('导入未归类文稿')}
                 onClick={onOpenFile}
               >
                 <RiAddLine size={14} />
@@ -1053,18 +1056,18 @@ export const Sidebar = memo(function Sidebar({
                     onClick={() => setUncatExpandedAll((v) => !v)}
                   >
                     {uncatExpandedAll
-                      ? '收起部分未归类文稿'
-                      : `展开显示其余 ${visibleUncat.length - UNCAT_PREVIEW_LIMIT} 份`}
+                      ? tr('收起部分未归类文稿')
+                      : tr('展开显示其余 {0} 份', visibleUncat.length - UNCAT_PREVIEW_LIMIT)}
                   </button>
                 </li>
               )}
               {visibleUncat.length === 0 && (
                 <li className="sb-empty-line">
                   {dragOverUncat
-                    ? '松手移至未归类文稿'
+                    ? tr('松手移至未归类文稿')
                     : q
-                      ? '无匹配的未归类文稿'
-                      : '暂无未归类文稿'}
+                      ? tr('无匹配的未归类文稿')
+                      : tr('暂无未归类文稿')}
                 </li>
               )}
             </ul>
@@ -1096,7 +1099,7 @@ export const Sidebar = memo(function Sidebar({
                       className="sb-stealth__trigger"
                       aria-haspopup="dialog"
                       aria-expanded={statusOpen}
-                      aria-label={`${status.title}${status.suffix ? ` · ${status.suffix}` : ''}，${status.detail}`}
+                      aria-label={`${status.title}${status.suffix ? ` · ${status.suffix}` : ''}${tr('，')}${status.detail}`}
                     >
                       {status.tone === 'busy' ? (
                         <RiLoader4Line size={12} className="spin sb-stealth__spin" />
@@ -1116,13 +1119,13 @@ export const Sidebar = memo(function Sidebar({
               </Popover>
               {isHudLive && (
                 <Tooltip
-                  title={kToggle ? `隐藏顶部浮窗 · ${kToggle}` : '隐藏顶部浮窗'}
+                  title={kToggle ? tr('隐藏顶部浮窗 · {0}', kToggle) : tr('隐藏顶部浮窗')}
                   placement="top"
                 >
                   <button
                     type="button"
                     className="sb-stealth__action"
-                    aria-label="隐藏顶部浮窗"
+                    aria-label={tr('隐藏顶部浮窗')}
                     onClick={(e) => {
                       e.stopPropagation();
                       onToggleHud(false);
@@ -1134,19 +1137,19 @@ export const Sidebar = memo(function Sidebar({
               )}
               {isConsoleLive && (
                 <Tooltip
-                  title={kToggle ? `收起主窗口，切回演讲工作台（${kToggle} 隐藏）` : '收起主窗口，切回演讲工作台'}
+                  title={kToggle ? tr('收起主窗口，切回演讲工作台（{0} 隐藏）', kToggle) : tr('收起主窗口，切回演讲工作台')}
                   placement="top"
                 >
                   <button
                     type="button"
                     className="sb-stealth__action sb-stealth__action--text"
-                    aria-label="切回演讲工作台"
+                    aria-label={tr('切回演讲工作台')}
                     onClick={(e) => {
                       e.stopPropagation();
                       onCollapseMini();
                     }}
                   >
-                    切回
+                    {tr('切回')}
                   </button>
                 </Tooltip>
               )}
@@ -1155,29 +1158,29 @@ export const Sidebar = memo(function Sidebar({
         })()}
 
         <div className="sb-foot-bar">
-          <Tooltip title={hasKey ? `设置 · ${formatShortcutLabel('⌘,')}` : '设置 · 尚未配置模型 API Key'} placement="top">
+          <Tooltip title={hasKey ? tr('设置 · {0}', formatShortcutLabel('⌘,')) : tr('设置 · 尚未配置模型 API Key')} placement="top">
             <button
               type="button"
               className={`sb-foot-link ${settingsOpen ? 'is-on' : ''}`}
-              aria-label="设置"
+              aria-label={tr('设置')}
               aria-pressed={settingsOpen || undefined}
               onClick={onOpenSettings}
             >
               <RiSettings3Line size={14} />
-              <span>设置</span>
-              {!hasKey && <span className="sidebar__todo" aria-label="尚未配置 API Key" />}
+              <span>{tr('设置')}</span>
+              {!hasKey && <span className="sidebar__todo" aria-label={tr('尚未配置 API Key')} />}
             </button>
           </Tooltip>
 
-          <Tooltip title="收起为放映小窗，适配外部软件与会议" placement="top">
+          <Tooltip title={tr('收起为放映小窗，适配外部软件与会议')} placement="top">
             <button
               type="button"
               className={`sb-foot-link sb-foot-link--mini ${inShow ? 'is-showing' : ''}`}
-              aria-label="放映小窗"
+              aria-label={tr('放映小窗')}
               onClick={onCollapseMini}
             >
               <RiPictureInPicture2Line size={14} />
-              <span>小窗</span>
+              <span>{tr('小窗')}</span>
             </button>
           </Tooltip>
         </div>

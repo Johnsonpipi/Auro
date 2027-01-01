@@ -1,3 +1,6 @@
+import { displayQaBadge } from '../../../electron/wiki-locale';
+import { tr } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiAddLine,
   RiArrowRightUpLine,
@@ -67,7 +70,7 @@ const SHEET_BLOCKING_OVERLAY_SELECTOR = [
 function formatShortDate(iso: string): string {
   const d = new Date(iso);
   if (!Number.isFinite(d.getTime())) return '';
-  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+  return tr('{0} 月 {1} 日', d.getMonth() + 1, d.getDate());
 }
 
 export interface ProjectEditorialSheetProps {
@@ -183,6 +186,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
   onClose,
   quickIngestSlot,
 }: ProjectEditorialSheetProps) {
+  useUiLocale();
   const [highlightedRawId, setHighlightedRawId] = useState<string | null>(null);
   const rawHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rawQueryRef = useRef(rawQuery);
@@ -279,7 +283,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
   const { dragCount: docDragCount, dropProps: docDropProps } = useFileDrop({
     target: 'documents',
     disabled: isBusyHere || target?.section === 'assets',
-    disabledHint: '当前有资料正在编译，请等待本批完成后再拖入',
+    disabledHint: tr('当前有资料正在编译，请等待本批完成后再拖入'),
     onFiles: ({ paths }) => onDropFiles(paths),
   });
 
@@ -301,11 +305,11 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
   const isDragOver = dragCount > 0;
   const dropLabel = isAssetSection
     ? dragCount > 1
-      ? `松开添加 ${dragCount} 个项目素材`
-      : '松开添加项目素材'
+      ? tr('松开添加 {0} 个项目素材', dragCount)
+      : tr('松开添加项目素材')
     : dragCount > 1
-      ? `松开导入 ${dragCount} 个文件并更新项目记忆`
-      : '松开导入资料并更新项目记忆';
+      ? tr('松开导入 {0} 个文件并更新项目记忆', dragCount)
+      : tr('松开导入资料并更新项目记忆');
   if (!target) return null;
 
   const activePage =
@@ -317,14 +321,14 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
     target.section === 'wiki' && activePage
       ? `${EDITORIAL_PAGE_META[activePage.slug].num} ${EDITORIAL_PAGE_META[activePage.slug].title}`
       : target.section === 'triage'
-        ? '待确认动态'
+        ? tr('待确认动态')
         : target.section === 'qa'
-          ? '答辩真题库'
+          ? tr('答辩真题库')
           : target.section === 'raw'
-            ? '原始资料'
+            ? tr('原始资料')
             : target.section === 'assets'
-              ? '项目素材'
-              : '关联会议';
+              ? tr('项目素材')
+              : tr('关联会议');
 
   const sheetContent = (
     <div
@@ -338,9 +342,9 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
     >
       <div className="wk-ed-sheet">
         {/* Left Clean Navigation Rail (template-detail.png parity) */}
-        <nav className="wk-ed-sheet__nav" aria-label="项目知识目录">
+        <nav className="wk-ed-sheet__nav" aria-label={tr('项目知识目录')}>
           <div className="wk-ed-sheet__nav-group">
-            <div className="wk-ed-sheet__nav-label">知识脉络</div>
+            <div className="wk-ed-sheet__nav-label">{tr('知识脉络')}</div>
             {project.pages.map((p) => {
               const meta = EDITORIAL_PAGE_META[p.slug];
               const isSelected = target.section === 'wiki' && target.slug === p.slug;
@@ -361,13 +365,13 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
           </div>
 
           <div className="wk-ed-sheet__nav-group">
-            <div className="wk-ed-sheet__nav-label">项目资产</div>
+            <div className="wk-ed-sheet__nav-label">{tr('项目资产')}</div>
             <button
               type="button"
               className={`wk-ed-sheet__nav-item ${target.section === 'triage' ? 'is-active' : ''}`}
               onClick={() => onSelectTarget({ section: 'triage' })}
             >
-              <span className="wk-ed-sheet__nav-text">待确认动态</span>
+              <span className="wk-ed-sheet__nav-text">{tr('待确认动态')}</span>
               {triageTotal > 0 && (
                 <span className="wk-ed-rail__warn-count">{triageTotal}</span>
               )}
@@ -377,7 +381,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
               className={`wk-ed-sheet__nav-item ${target.section === 'qa' ? 'is-active' : ''}`}
               onClick={() => onSelectTarget({ section: 'qa' })}
             >
-              <span className="wk-ed-sheet__nav-text">答辩真题库</span>
+              <span className="wk-ed-sheet__nav-text">{tr('答辩真题库')}</span>
               <span className="wk-ed-sheet__nav-cnt">{project.qaItems.length}</span>
             </button>
             <button
@@ -385,7 +389,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
               className={`wk-ed-sheet__nav-item ${target.section === 'raw' ? 'is-active' : ''}`}
               onClick={() => onSelectTarget({ section: 'raw' })}
             >
-              <span className="wk-ed-sheet__nav-text">原始资料</span>
+              <span className="wk-ed-sheet__nav-text">{tr('原始资料')}</span>
               <span className="wk-ed-sheet__nav-cnt">{project.rawSources.length}</span>
             </button>
             <button
@@ -393,7 +397,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
               className={`wk-ed-sheet__nav-item ${target.section === 'meetings' ? 'is-active' : ''}`}
               onClick={() => onSelectTarget({ section: 'meetings' })}
             >
-              <span className="wk-ed-sheet__nav-text">关联会议</span>
+              <span className="wk-ed-sheet__nav-text">{tr('关联会议')}</span>
               <span className="wk-ed-sheet__nav-cnt">{meetings.length}</span>
             </button>
             <button
@@ -401,7 +405,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
               className={`wk-ed-sheet__nav-item ${target.section === 'assets' ? 'is-active' : ''}`}
               onClick={() => onSelectTarget({ section: 'assets' })}
             >
-              <span className="wk-ed-sheet__nav-text">项目素材</span>
+              <span className="wk-ed-sheet__nav-text">{tr('项目素材')}</span>
               <span className="wk-ed-sheet__nav-cnt">{projectAssetCount}</span>
             </button>
           </div>
@@ -427,26 +431,26 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                     {
                       key: 'copy-dir',
                       icon: <RiFileCopyLine size={14} />,
-                      label: '复制知识库目录地址',
+                      label: tr('复制知识库目录地址'),
                       onClick: () => onCopyWikiPath({ kind: 'dir' }, 'drawer:path'),
                     },
                     {
                       key: 'copy-index',
                       icon: <RiFileTextLine size={14} />,
-                      label: '复制目录索引地址 (index.md)',
+                      label: tr('复制目录索引地址 (index.md)'),
                       onClick: () => onCopyWikiPath({ kind: 'index' }, 'drawer:path'),
                     },
                     {
                       key: 'copy-agent',
                       icon: <RiRobot2Line size={14} />,
-                      label: '复制给外部 Agent 的读取指引',
+                      label: tr('复制给外部 Agent 的读取指引'),
                       onClick: () => onCopyAgentGuide('drawer:path'),
                     },
                     { type: 'divider' },
                     {
                       key: 'finder',
                       icon: <RiFolderOpenLine size={14} />,
-                      label: isWindowsChrome() ? '在资源管理器中打开目录' : '在 Finder 中打开目录',
+                      label: isWindowsChrome() ? tr('在资源管理器中打开目录') : tr('在 Finder 中打开目录'),
                       onClick: onOpenFinder,
                     },
                   ],
@@ -457,7 +461,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                   className={`wk-drawer-act-btn ${copiedPathKey === 'drawer:path' ? 'is-copied' : ''}`}
                 >
                   {copiedPathKey === 'drawer:path' ? <RiCheckLine size={13} /> : <RiFileCopyLine size={13} />}
-                  <span>{copiedPathKey === 'drawer:path' ? '已复制' : '地址'}</span>
+                  <span>{copiedPathKey === 'drawer:path' ? tr('已复制') : tr('地址')}</span>
                 </button>
               </Dropdown>
               {target.section === 'assets' ? (
@@ -471,7 +475,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                         onOpenGlobalAssets(project.id);
                       }}
                     >
-                      <span>全局资源库</span>
+                      <span>{tr('全局资源库')}</span>
                       <RiArrowRightUpLine size={13} />
                     </button>
                   )}
@@ -484,7 +488,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                     }}
                   >
                     <RiAddLine size={13} />
-                    <span>上传素材</span>
+                    <span>{tr('上传素材')}</span>
                   </button>
                 </>
               ) : (
@@ -495,13 +499,13 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                   onClick={onOpenNoteModal}
                 >
                   <RiAddLine size={13} />
-                  <span>笔记</span>
+                  <span>{tr('笔记')}</span>
                 </button>
               )}
               <button
                 type="button"
                 className="wk-icon-btn wk-drawer-close-btn"
-                aria-label="关闭精读弹层"
+                aria-label={tr('关闭精读弹层')}
                 onClick={onClose}
               >
                 <RiCloseLine size={16} />
@@ -528,8 +532,8 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                 <strong>{dropLabel}</strong>
                 <span>
                   {isAssetSection
-                    ? '支持 PNG、JPG、WebP、GIF、AVIF 与单色 / 多色 SVG'
-                    : '支持 PDF、Word、PPTX、Markdown、HTML 与纯文本'}
+                    ? tr('支持 PNG、JPG、WebP、GIF、AVIF 与单色 / 多色 SVG')
+                    : tr('支持 PDF、Word、PPTX、Markdown、HTML 与纯文本')}
                 </span>
               </div>
             </div>
@@ -538,7 +542,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
           <div className="wk-ed-sheet__body">
             <div className="wk-ed-sheet__col">
               <ErrorBoundary
-                label="精读内容区"
+                label={tr('精读内容区')}
                 resetKey={`${project.id}:${target.section}:${target.section === 'wiki' ? target.slug : ''}`}
               >
               {/* ── Section 1: Wide Wiki Page Reader / Inline Editor ── */}
@@ -554,9 +558,9 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                     <div className="wk-ed-doc__head">
                       <div>
                         <div className="wk-ed-doc__eyebrow">
-                          <span>脉络 {info.num}</span>
+                          <span>{tr('脉络 {0}', info.num)}</span>
                           {activePage.slug === 'stance-and-redlines' && (
-                            <span>· 常驻缓存 {stanceChars.toLocaleString()} / 2,500 字</span>
+                            <span>{tr('· 常驻缓存 {0} / 2,500 字', stanceChars.toLocaleString())}</span>
                           )}
                         </div>
                         <h2 className="wk-ed-doc__title">{info.title}</h2>
@@ -572,7 +576,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                               disabled={savingEdit}
                               onClick={onCancelEditPage}
                             >
-                              取消
+                              {tr('取消')}
                             </button>
                             <button
                               type="button"
@@ -580,7 +584,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                               disabled={savingEdit}
                               onClick={() => onSaveEditPage(activePage.slug, hasExternalUpdate)}
                             >
-                              保存
+                              {tr('保存')}
                             </button>
                           </>
                         ) : (
@@ -597,7 +601,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                               ) : (
                                 <RiFileCopyLine size={13} />
                               )}
-                              <span>{copiedPathKey === `page:${activePage.slug}` ? '已复制' : '地址'}</span>
+                              <span>{copiedPathKey === `page:${activePage.slug}` ? tr('已复制') : tr('地址')}</span>
                             </button>
                             {!empty && (
                               <button
@@ -605,12 +609,12 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                                 className="wk-ghost-btn wk-ghost-btn--primary"
                                 onClick={() =>
                                   onAskInChat(
-                                    `结合「${info.title}」的内容，帮我提炼成一段 30 秒口播要点`,
+                                    tr('结合「{0}」的内容，帮我提炼成一段 30 秒口播要点', info.title),
                                   )
                                 }
                               >
                                 <RiChat3Line size={13} />
-                                <span>去对话追问</span>
+                                <span>{tr('去对话追问')}</span>
                               </button>
                             )}
                             <button
@@ -621,7 +625,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                               }
                             >
                               <RiEditLine size={13} />
-                              <span>编辑</span>
+                              <span>{tr('编辑')}</span>
                             </button>
                           </>
                         )}
@@ -633,13 +637,13 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                         {hasExternalUpdate && (
                           <div className="wk-editor-conflict" role="alert">
                             <RiErrorWarningLine size={14} />
-                            <span>后台 AI 编译已更新此板块；直接保存将以你的草稿为准。</span>
+                            <span>{tr('后台 AI 编译已更新此板块；直接保存将以你的草稿为准。')}</span>
                             <button
                               type="button"
                               className="wk-btn wk-btn--sm"
                               onClick={() => onReloadExternalMarkdown(activePage.markdown)}
                             >
-                              载入新版
+                              {tr('载入新版')}
                             </button>
                           </div>
                         )}
@@ -652,7 +656,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                       </div>
                     ) : empty ? (
                       <div className="wk-ed-doc__empty">
-                        <p>尚未沉淀内容。可点击右上角「笔记」补充口述背景，或拖入项目文档自动编译填充。</p>
+                        <p>{tr('尚未沉淀内容。可点击右上角「笔记」补充口述背景，或拖入项目文档自动编译填充。')}</p>
                         <button
                           type="button"
                           className="wk-btn wk-btn--sm"
@@ -660,7 +664,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                           onClick={onChooseFiles}
                         >
                           <RiUploadCloud2Line size={13.5} />
-                          <span>选择文档投喂</span>
+                          <span>{tr('选择文档投喂')}</span>
                         </button>
                       </div>
                     ) : (
@@ -681,14 +685,14 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
               {target.section === 'triage' && (
                 <div className="wk-ed-triage">
                   <div className="wk-ed-triage__head">
-                    <h2>待确认动态与口径裁决</h2>
-                    <p>确认后的新口径与会议记忆会自动写入对应知识脉络或答辩真题库。</p>
+                    <h2>{tr('待确认动态与口径裁决')}</h2>
+                    <p>{tr('确认后的新口径与会议记忆会自动写入对应知识脉络或答辩真题库。')}</p>
                   </div>
 
                   {triageTotal === 0 ? (
                     <div className="wk-empty-box wk-empty-box--inset">
                       <RiCheckLine size={18} />
-                      <div>当前没有待裁决的口径冲突或待入库会议记忆，项目知识已全部对齐。</div>
+                      <div>{tr('当前没有待裁决的口径冲突或待入库会议记忆，项目知识已全部对齐。')}</div>
                     </div>
                   ) : (
                     <>
@@ -703,7 +707,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                           <div className="wk-conflict__head">
                             <span className="wk-conflict__title">
                               <RiErrorWarningLine size={14} />
-                              <span>口径冲突：{cf.topic}</span>
+                              <span>{tr('口径冲突：{0}', cf.topic)}</span>
                             </span>
                             <div className="wk-conflict__acts">
                               <button
@@ -712,7 +716,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                                 disabled={isBusyHere}
                                 onClick={() => onResolveConflict(cf.id, 'keep')}
                               >
-                                保留旧口径
+                                {tr('保留旧口径')}
                               </button>
                               <button
                                 type="button"
@@ -720,20 +724,20 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                                 disabled={isBusyHere}
                                 onClick={() => onResolveConflict(cf.id, 'adopt')}
                               >
-                                采纳新文档
+                                {tr('采纳新文档')}
                               </button>
                             </div>
                           </div>
                           <div className="wk-conflict__vs">
                             <div className="wk-conflict__box">
-                              <strong>原口径：</strong>
+                              <strong>{tr('原口径：')}</strong>
                               {cf.existingClaim}
-                              <small>来源：{cf.existingSource}</small>
+                              <small>{tr('来源：{0}', cf.existingSource)}</small>
                             </div>
                             <div className="wk-conflict__box">
-                              <strong>新导入口径：</strong>
+                              <strong>{tr('新导入口径：')}</strong>
                               {cf.incomingClaim}
-                              <small>来源：{cf.incomingSource}</small>
+                              <small>{tr('来源：{0}', cf.incomingSource)}</small>
                             </div>
                           </div>
                         </div>
@@ -764,23 +768,23 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                       <input
                         type="text"
                         className="wk-drawer-search__input"
-                        aria-label="搜索真题"
+                        aria-label={tr('搜索真题')}
                         value={qaQuery}
                         onChange={(e) => onQaQueryChange(e.target.value)}
-                        placeholder="搜索真题或关键词…"
+                        placeholder={tr('搜索真题或关键词…')}
                       />
                       {qaQuery && (
                         <button
                           type="button"
                           className="wk-drawer-search__clear"
-                          aria-label="清除搜索"
+                          aria-label={tr('清除搜索')}
                           onClick={() => onQaQueryChange('')}
                         >
                           <RiCloseLine size={13} />
                         </button>
                       )}
                     </div>
-                    <Tooltip title="复制答辩真题库文件地址 (pages/qa-bank.md)">
+                    <Tooltip title={tr('复制答辩真题库文件地址 (pages/qa-bank.md)')}>
                       <button
                         type="button"
                         className={`wk-qa-path-btn ${copiedPathKey === 'qa:file' ? 'is-copied' : ''}`}
@@ -795,7 +799,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                       onClick={() => onOpenQaModal()}
                     >
                       <RiAddLine size={13} />
-                      <span>新增真题</span>
+                      <span>{tr('新增真题')}</span>
                     </button>
                   </div>
 
@@ -806,7 +810,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                         className={`wk-subtab ${qaBadgeFilter === 'all' ? 'is-active' : ''}`}
                         onClick={() => onQaBadgeFilterChange('all')}
                       >
-                        全部 {project.qaItems.length}
+                        {tr('全部 {0}', project.qaItems.length)}
                       </button>
                       {qaBadges.map(([badge, count]) => (
                         <button
@@ -815,7 +819,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                           className={`wk-subtab ${qaBadgeFilter === badge ? 'is-active' : ''}`}
                           onClick={() => onQaBadgeFilterChange(badge)}
                         >
-                          {badge} {count}
+                          {displayQaBadge(badge)} {count}
                         </button>
                       ))}
                     </div>
@@ -826,8 +830,8 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                       <RiChatQuoteLine size={18} />
                       <div>
                         {project.qaItems.length === 0
-                          ? '还没有沉淀的答辩真题，可在对话后一键转存或手动录入。'
-                          : '没有匹配的问题记录。'}
+                          ? tr('还没有沉淀的答辩真题，可在对话后一键转存或手动录入。')
+                          : tr('没有匹配的问题记录。')}
                       </div>
                     </div>
                   ) : (
@@ -845,10 +849,10 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                         >
                           <div className="wk-qa-row__head">
                             <div className="wk-qa-row__meta">
-                              <span className="wk-qa-badge">{item.badge}</span>
+                              <span className="wk-qa-badge">{displayQaBadge(item.badge)}</span>
                               <span className="wk-qa-hits">
-                                {item.hits > 0 ? `实战 ${item.hits} 次` : '待实战'}
-                                {item.variants.length > 0 ? ` · ${item.variants.length + 1} 种问法` : ''}
+                                {item.hits > 0 ? tr('实战 {0} 次', item.hits) : tr('待实战')}
+                                {item.variants.length > 0 ? (' ' + tr('· {0} 种问法', item.variants.length + 1)) : ''}
                               </span>
                             </div>
                             <div className="wk-qa-row__ops">
@@ -857,12 +861,12 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                                 className="wk-ghost-btn wk-ghost-btn--primary wk-qa-row__op"
                                 onClick={() =>
                                   onAskInChat(
-                                    `针对答辩真题「${item.question}」，请扮演严厉的客户或评委做一次二轮追问，并给出拆招话术。`,
+                                    tr('针对答辩真题「{0}」，请扮演严厉的客户或评委做一次二轮追问，并给出拆招话术。', item.question),
                                   )
                                 }
                               >
                                 <RiChat3Line size={12} />
-                                <span>追问演练</span>
+                                <span>{tr('追问演练')}</span>
                               </button>
                               <button
                                 type="button"
@@ -870,19 +874,19 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                                 onClick={() => onOpenQaModal(item)}
                               >
                                 <RiEditLine size={12} />
-                                <span>编辑</span>
+                                <span>{tr('编辑')}</span>
                               </button>
                               <Popconfirm
-                                title="删除这条答辩真题？"
-                                okText="删除"
-                                cancelText="取消"
+                                title={tr('删除这条答辩真题？')}
+                                okText={tr('删除')}
+                                cancelText={tr('取消')}
                                 okButtonProps={{ danger: true }}
                                 onConfirm={() => onDeleteQa(item.id)}
                               >
                                 <button
                                   type="button"
                                   className="wk-ghost-btn wk-qa-row__op wk-qa-row__op--danger"
-                                  aria-label="删除真题"
+                                  aria-label={tr('删除真题')}
                                 >
                                   <RiDeleteBinLine size={12} />
                                 </button>
@@ -902,12 +906,12 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                             <div className="wk-qa-foot">
                               <span>
                                 {item.variants.length > 0
-                                  ? `相似问法：${item.variants.join(' / ')}`
+                                  ? tr('相似问法：{0}', item.variants.join(' / '))
                                   : item.deckName
-                                    ? `来源：《${item.deckName}》`
+                                    ? tr('来源：《{0}》', item.deckName)
                                     : ''}
                               </span>
-                              {item.note && <span>提醒：{item.note}</span>}
+                              {item.note && <span>{tr('提醒：{0}', item.note)}</span>}
                             </div>
                           )}
                         </article>
@@ -935,7 +939,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                             ? dropLabel
                             : isBusyHere && busy
                               ? busy.label
-                              : '拖入 PDF / Word / PPTX / Markdown 留档并增量编译'}
+                              : tr('拖入 PDF / Word / PPTX / Markdown 留档并增量编译')}
                         </span>
                       </div>
                       <div className="wk-drop-strip__acts">
@@ -951,7 +955,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                               disabled={isBusyHere}
                               onClick={onOpenNoteModal}
                             >
-                              粘贴笔记
+                              {tr('粘贴笔记')}
                             </button>
                             <button
                               type="button"
@@ -959,14 +963,14 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                               disabled={isBusyHere}
                               onClick={onChooseFiles}
                             >
-                              选择文件
+                              {tr('选择文件')}
                             </button>
                           </>
                         )}
                       </div>
                     </div>
                     {isBusyHere && (
-                      <div className="wk-drop-strip__track" role="progressbar" aria-label="资料编译进度">
+                      <div className="wk-drop-strip__track" role="progressbar" aria-label={tr('资料编译进度')}>
                         <div
                           className="wk-drop-strip__bar"
                           style={
@@ -990,16 +994,16 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                       <input
                         type="text"
                         className="wk-drawer-search__input"
-                        aria-label="搜索原始资料"
+                        aria-label={tr('搜索原始资料')}
                         value={rawQuery}
                         onChange={(e) => onRawQueryChange(e.target.value)}
-                        placeholder="筛选资料名称或摘要…"
+                        placeholder={tr('筛选资料名称或摘要…')}
                       />
                       {rawQuery && (
                         <button
                           type="button"
                           className="wk-drawer-search__clear"
-                          aria-label="清除搜索"
+                          aria-label={tr('清除搜索')}
                           onClick={() => onRawQueryChange('')}
                         >
                           <RiCloseLine size={13} />
@@ -1013,8 +1017,8 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                       <RiFileTextLine size={18} />
                       <div>
                         {project.rawSources.length === 0
-                          ? '暂未导入任何原始资料，可直接拖入文件或点击上方「选择文件」。'
-                          : `未找到与「${rawQuery.trim()}」匹配的资料`}
+                          ? tr('暂未导入任何原始资料，可直接拖入文件或点击上方「选择文件」。')
+                          : tr('未找到与「{0}」匹配的资料', rawQuery.trim())}
                       </div>
                     </div>
                   ) : (
@@ -1030,7 +1034,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                           <button
                             type="button"
                             className="wk-raw-row__hit"
-                            aria-label={`预览 ${src.name}`}
+                            aria-label={tr('预览 {0}', src.name)}
                             disabled={loadingRawId === src.id}
                             onClick={() => onOpenRawPreview(src.id)}
                           />
@@ -1047,7 +1051,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                             <div className="wk-raw-row__line1">
                               <strong title={src.name}>{src.name}</strong>
                               <div className="wk-raw-row__ops">
-                                <Tooltip title="复制该资料本地 Markdown 地址">
+                                <Tooltip title={tr('复制该资料本地 Markdown 地址')}>
                                   <button
                                     type="button"
                                     className="wk-ghost-btn wk-raw-row__op"
@@ -1077,19 +1081,19 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                                   ) : (
                                     <RiEyeLine size={12} />
                                   )}
-                                  <span>预览</span>
+                                  <span>{tr('预览')}</span>
                                 </button>
                                 <Popconfirm
-                                  title="移除这条原始资料记录？"
-                                  description="已编译进知识脉络的内容会保留。"
-                                  okText="移除"
-                                  cancelText="取消"
+                                  title={tr('移除这条原始资料记录？')}
+                                  description={tr('已编译进知识脉络的内容会保留。')}
+                                  okText={tr('移除')}
+                                  cancelText={tr('取消')}
                                   onConfirm={() => onDeleteRaw(src.id)}
                                 >
                                   <button
                                     type="button"
                                     className="wk-ghost-btn wk-raw-row__op wk-raw-row__op--danger"
-                                    aria-label="移除记录"
+                                    aria-label={tr('移除记录')}
                                     onClick={(e) => e.stopPropagation()}
                                   >
                                     <RiDeleteBinLine size={12} />
@@ -1100,7 +1104,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                             <div className="wk-raw-row__line2">
                               {src.summary && <span className="wk-raw-row__summary">{src.summary}</span>}
                               <span className="wk-raw-row__meta">
-                                {src.chars.toLocaleString()} 字 · {formatShortDate(src.addedAt)}
+                                {tr('{0} 字 · {1}', src.chars.toLocaleString(), formatShortDate(src.addedAt))}
                               </span>
                             </div>
                           </div>
@@ -1112,7 +1116,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                   {project.logTail && (
                     <section className="wk-log-sec">
                       <div className="wk-log-sec__head">
-                        <span className="wk-log-sec__title">最近演进日志</span>
+                        <span className="wk-log-sec__title">{tr('最近演进日志')}</span>
                         <div className="wk-log-sec__acts">
                           <button
                             type="button"
@@ -1120,7 +1124,7 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                             onClick={onOpenFinder}
                           >
                             <RiFolderOpenLine size={12} />
-                            <span>本地目录</span>
+                            <span>{tr('本地目录')}</span>
                           </button>
                         </div>
                       </div>

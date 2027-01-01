@@ -1,3 +1,6 @@
+import { canonicalQaBadge, isWikiPagePlaceholder as isPlaceholder } from '../../electron/wiki-locale';
+import { tr, uiLocale } from '../../electron/i18n';
+import { useUiLocale } from '../shared/useUiLocale';
 import {
   RiAddLine,
   RiArchiveLine,
@@ -216,11 +219,6 @@ interface Props {
   onEditDirtyChange?(dirty: boolean): void;
 }
 
-function isPlaceholder(md: string): boolean {
-  const t = md.trim();
-  return !t || t.includes('（尚未导入资料，拖入项目文档或补充口述背景后将自动编译生成。）');
-}
-
 const RAW_PREVIEW_LIMIT = 40_000;
 const EMPTY_PROJECT_PROPOSALS: ProjectProposal[] = [];
 
@@ -399,9 +397,15 @@ export function WikiPage({
         DEFAULT_WIKI_DRAWER_FILTERS,
       )
     : DEFAULT_WIKI_DRAWER_FILTERS;
-  const [qaBadgeFilter, setQaBadgeFilterRaw] = useState<string>(initialDrawerFilters.qaBadgeFilter);
+  const normalizeBadgeFilter = (value: string) => (value === 'all' ? 'all' : canonicalQaBadge(value));
+  const [qaBadgeFilter, setQaBadgeFilterRaw] = useState<string>(() =>
+    normalizeBadgeFilter(initialDrawerFilters.qaBadgeFilter),
+  );
   const [qaQuery, setQaQueryRaw] = useState(initialDrawerFilters.qaQuery);
-  const drawerFiltersRef = useRef<WikiDrawerFilters>(initialDrawerFilters);
+  const drawerFiltersRef = useRef<WikiDrawerFilters>({
+    ...initialDrawerFilters,
+    qaBadgeFilter: normalizeBadgeFilter(initialDrawerFilters.qaBadgeFilter),
+  });
   drawerFiltersRef.current = { pageFilter: 'all', qaBadgeFilter, qaQuery };
 
   const persistDrawerFilters = useCallback((next: WikiDrawerFilters, forWikiId?: string) => {
@@ -413,8 +417,9 @@ export function WikiPage({
 
   const setQaBadgeFilter = useCallback(
     (next: string) => {
-      setQaBadgeFilterRaw(next);
-      const updated: WikiDrawerFilters = { ...drawerFiltersRef.current, qaBadgeFilter: next };
+      const normalized = next === 'all' ? 'all' : canonicalQaBadge(next);
+      setQaBadgeFilterRaw(normalized);
+      const updated: WikiDrawerFilters = { ...drawerFiltersRef.current, qaBadgeFilter: normalized };
       drawerFiltersRef.current = updated;
       persistDrawerFilters(updated);
     },
@@ -451,11 +456,11 @@ export function WikiPage({
         return;
       }
       modal.confirm({
-        title: '放弃未保存的知识库修改？',
-        content: '当前正文编辑尚未保存，离开后修改内容将会丢失。',
-        okText: '放弃并离开',
+        title: tr('放弃未保存的知识库修改？'),
+        content: tr('当前正文编辑尚未保存，离开后修改内容将会丢失。'),
+        okText: tr('放弃并离开'),
         okButtonProps: { danger: true },
-        cancelText: '继续编辑',
+        cancelText: tr('继续编辑'),
         onOk: () => {
           setEditingSlug(null);
           setEditBaseMarkdown(null);
@@ -473,7 +478,7 @@ export function WikiPage({
   const [qaModalOpen, setQaModalOpen] = useState(false);
   const [qaTargetProjectId, setQaTargetProjectId] = useState<string | null>(null);
   const [qaEditId, setQaEditId] = useState<string | undefined>(undefined);
-  const [qaBadge, setQaBadge] = useState('答辩真题');
+  const [qaBadge, setQaBadge] = useState(tr('答辩真题'));
   const [qaQuestion, setQaQuestion] = useState('');
   const [qaLead, setQaLead] = useState('');
   const [qaItemsText, setQaItemsText] = useState('');
@@ -547,14 +552,14 @@ export function WikiPage({
       try {
         const resolved = await api.wikiGetPath(wikiId, target);
         if (!resolved?.path) {
-          message.warning('未找到对应的本地知识库文件路径');
+          message.warning(tr('未找到对应的本地知识库文件路径'));
           return;
         }
         await copyTextToClipboard(resolved.path);
         flashCopiedPathKey(feedbackKey);
         const displayPath =
           resolved.path.length > 64 ? `…${resolved.path.slice(-60)}` : resolved.path;
-        message.success(`已复制${resolved.label}地址：${displayPath}`);
+        message.success(tr('已复制{0}地址：{1}', resolved.label, displayPath));
       } catch (err) {
         message.error(cleanWikiError(err));
       }
@@ -567,12 +572,12 @@ export function WikiPage({
       try {
         const info = await api.wikiGetAgentAccess(wikiId);
         if (!info?.agentPrompt) {
-          message.warning('未找到对应的知识库目录');
+          message.warning(tr('未找到对应的知识库目录'));
           return;
         }
         await copyTextToClipboard(info.agentPrompt);
         flashCopiedPathKey(feedbackKey);
-        message.success('已复制外部 Agent 读取指引（含目录与全部 Markdown 文件路径）');
+        message.success(tr('已复制外部 Agent 读取指引（含目录与全部 Markdown 文件路径）'));
       } catch (err) {
         message.error(cleanWikiError(err));
       }
@@ -593,7 +598,7 @@ export function WikiPage({
 
   const allProposals = useMemo(
     () => mergeProjectProposals(studioProjects, decks ?? [], wikis),
-    [studioProjects, decks, wikis],
+    [uiLocale(), studioProjects, decks, wikis],
   );
   const proposalByKey = useMemo(() => new Map(allProposals.map((p) => [p.key, p])), [allProposals]);
   const proposalsByProject = useMemo(() => {
@@ -757,11 +762,11 @@ export function WikiPage({
         }
         onRefreshLists();
         if (!ok) {
-          message.warning(`「${proposal.title}」正在生成中或已不存在，暂无法更改项目归属`);
+          message.warning(tr('「{0}」正在生成中或已不存在，暂无法更改项目归属', proposal.title));
           return;
         }
         const targetName = projectById.get(targetProjectId)?.name;
-        message.success(targetName ? `已将「${proposal.title}」归入项目「${targetName}」` : '已更新项目归属');
+        message.success(targetName ? tr('已将「{0}」归入项目「{1}」', proposal.title, targetName) : tr('已更新项目归属'));
       } catch (err) {
         message.error(cleanWikiError(err));
       }
@@ -774,10 +779,10 @@ export function WikiPage({
       if (promotingKey) return;
       setPromotingKey(proposal.key);
       try {
-        const projectName = proposal.title.trim().slice(0, 22) || '新项目空间';
+        const projectName = proposal.title.trim().slice(0, 22) || tr('新项目空间');
         const created = await api.wikiCreate({
           name: projectName,
-          description: `由文稿「${proposal.title}」升格创建的项目空间。`,
+          description: tr('由文稿「{0}」升格创建的项目空间。', proposal.title),
           open: false,
         });
         let ok = false;
@@ -789,9 +794,9 @@ export function WikiPage({
         onRefreshLists();
         setOverviewTab('spaces');
         if (ok) {
-          message.success(`已创建项目空间「${created.name}」并归入文稿`);
+          message.success(tr('已创建项目空间「{0}」并归入文稿', created.name));
         } else {
-          message.warning(`已创建项目空间「${created.name}」，但「${proposal.title}」正在生成中，暂未能归入`);
+          message.warning(tr('已创建项目空间「{0}」，但「{1}」正在生成中，暂未能归入', created.name, proposal.title));
         }
       } catch (err) {
         message.error(cleanWikiError(err));
@@ -814,7 +819,7 @@ export function WikiPage({
       }));
       const suggestions = await api.wikiSuggestClusters(payload);
       if (suggestions.length === 0) {
-        message.info('当前未归类文稿主题较分散，建议直接点击单张卡片手动归入或转为新项目');
+        message.info(tr('当前未归类文稿主题较分散，建议直接点击单张卡片手动归入或转为新项目'));
         setClusterSuggestions(null);
       } else {
         setClusterSuggestions(suggestions);
@@ -882,20 +887,20 @@ export function WikiPage({
       if (skippedCount > 0 && assignedCount === 0) {
         message.warning(
           createdCount > 0
-            ? `已新建 ${createdCount} 个项目空间，但 ${skippedCount} 份文稿正在生成中，未能归档`
-            : `${skippedCount} 份文稿正在生成中，未能完成归档`,
+            ? tr('已新建 {0} 个项目空间，但 {1} 份文稿正在生成中，未能归档', createdCount, skippedCount)
+            : tr('{0} 份文稿正在生成中，未能完成归档', skippedCount),
         );
       } else if (skippedCount > 0) {
         message.warning(
           createdCount > 0
-            ? `智能整理部分完成：新建 ${createdCount} 个项目空间、归档 ${assignedCount} 份文稿，另有 ${skippedCount} 份正在生成中已跳过`
-            : `智能整理部分完成：归档 ${assignedCount} 份文稿，另有 ${skippedCount} 份正在生成中已跳过`,
+            ? tr('智能整理部分完成：新建 {0} 个项目空间、归档 {1} 份文稿，另有 {2} 份正在生成中已跳过', createdCount, assignedCount, skippedCount)
+            : tr('智能整理部分完成：归档 {0} 份文稿，另有 {1} 份正在生成中已跳过', assignedCount, skippedCount),
         );
       } else {
         message.success(
           createdCount > 0
-            ? `已完成智能整理：新建 ${createdCount} 个项目空间并归档 ${assignedCount} 份文稿`
-            : `已完成智能整理：归档 ${assignedCount} 份文稿`,
+            ? tr('已完成智能整理：新建 {0} 个项目空间并归档 {1} 份文稿', createdCount, assignedCount)
+            : tr('已完成智能整理：归档 {0} 份文稿', assignedCount),
         );
       }
     } catch (err) {
@@ -909,7 +914,7 @@ export function WikiPage({
     target: 'deck',
     disabled: prepRunning || Boolean(activeWiki),
     onFiles({ paths }) {
-      if (paths.length > 1) message.info('每次导入一份演示文稿，已选择第一份');
+      if (paths.length > 1) message.info(tr('每次导入一份演示文稿，已选择第一份'));
       onDropFile(paths[0], null);
     },
   });
@@ -944,8 +949,10 @@ export function WikiPage({
         `${SESSION_KEYS.wikiDrawerFiltersPrefix}:${nextId}`,
         DEFAULT_WIKI_DRAWER_FILTERS,
       );
-      drawerFiltersRef.current = restoredFilters;
-      setQaBadgeFilterRaw(restoredFilters.qaBadgeFilter);
+      const normalizedBadge =
+        restoredFilters.qaBadgeFilter === 'all' ? 'all' : canonicalQaBadge(restoredFilters.qaBadgeFilter);
+      drawerFiltersRef.current = { ...restoredFilters, qaBadgeFilter: normalizedBadge };
+      setQaBadgeFilterRaw(normalizedBadge);
       setQaQueryRaw(restoredFilters.qaQuery);
       setRawQuery('');
 
@@ -987,7 +994,7 @@ export function WikiPage({
     if (savingMetaRef.current) return;
     const name = metaName.trim();
     if (!name) {
-      message.warning('请输入项目名称');
+      message.warning(tr('请输入项目名称'));
       return;
     }
     savingMetaRef.current = true;
@@ -1085,8 +1092,10 @@ export function WikiPage({
               `${SESSION_KEYS.wikiDrawerFiltersPrefix}:${opened.id}`,
               DEFAULT_WIKI_DRAWER_FILTERS,
             );
-            drawerFiltersRef.current = restoredFilters;
-            setQaBadgeFilterRaw(restoredFilters.qaBadgeFilter);
+            const normalizedBadge =
+              restoredFilters.qaBadgeFilter === 'all' ? 'all' : canonicalQaBadge(restoredFilters.qaBadgeFilter);
+            drawerFiltersRef.current = { ...restoredFilters, qaBadgeFilter: normalizedBadge };
+            setQaBadgeFilterRaw(normalizedBadge);
             setQaQueryRaw(restoredFilters.qaQuery);
             if (switchingAway) {
               setRawQuery('');
@@ -1190,7 +1199,7 @@ export function WikiPage({
       if (matched) {
         void openRawPreview(matched.id);
       } else {
-        message.info(`来源文档：${sourceLabel}（当前原始资料库中未找到对应留档）`);
+        message.info(tr('来源文档：{0}（当前原始资料库中未找到对应留档）', sourceLabel));
       }
     },
     [activeWiki, openRawPreview, message],
@@ -1210,7 +1219,7 @@ export function WikiPage({
     async (text: string): Promise<boolean> => {
       if (!activeWiki) return false;
       try {
-        await api.wikiIngestNote(activeWiki.id, `口述补充 · ${text.slice(0, 14)}`, text);
+        await api.wikiIngestNote(activeWiki.id, tr('口述补充 · {0}', text.slice(0, 14)), text);
         return true;
       } catch (err) {
         message.error(cleanWikiError(err));
@@ -1223,7 +1232,7 @@ export function WikiPage({
   const handleNoteModalSubmit = async () => {
     if (!activeWiki || savingNoteRef.current) return;
     if (!noteBody.trim()) {
-      message.warning('请粘贴或输入背景资料内容');
+      message.warning(tr('请粘贴或输入背景资料内容'));
       return;
     }
     savingNoteRef.current = true;
@@ -1247,7 +1256,7 @@ export function WikiPage({
     setQaSimilarMatches([]);
     if (item) {
       setQaEditId(item.id);
-      setQaBadge(item.badge || '答辩真题');
+      setQaBadge(item.badge || tr('答辩真题'));
       setQaQuestion(item.question);
       setQaLead(item.lead);
       setQaItemsText(item.items.join('\n'));
@@ -1255,7 +1264,7 @@ export function WikiPage({
       setQaVariantsText(item.variants.join('\n'));
     } else {
       setQaEditId(undefined);
-      setQaBadge('高频真题');
+      setQaBadge(tr('高频真题'));
       setQaQuestion('');
       setQaLead('');
       setQaItemsText('');
@@ -1279,7 +1288,7 @@ export function WikiPage({
         (() => {
           const idx = messages.findIndex((m) => m.id === msg.id);
           const prevUser = idx > 0 ? messages[idx - 1] : null;
-          return prevUser?.role === 'user' ? prevUser.text.trim().slice(0, 48) : `${activeWiki.name}口径要点`;
+          return prevUser?.role === 'user' ? prevUser.text.trim().slice(0, 48) : tr('{0}口径要点', activeWiki.name);
         })();
       const fallbackLead =
         draft?.lead?.trim() ||
@@ -1290,7 +1299,7 @@ export function WikiPage({
           .map((l) => l.trim())
           .find(Boolean)
           ?.slice(0, 80) ||
-        '项目核心口径摘要';
+        tr('项目核心口径摘要');
       const fallbackItems =
         draft?.items && draft.items.length > 0
           ? draft.items
@@ -1304,7 +1313,7 @@ export function WikiPage({
 
       setQaTargetProjectId(sourceProjectId);
       setQaEditId(undefined);
-      setQaBadge(draft?.badge?.trim() || sq?.badge || 'Chat 沉淀');
+      setQaBadge(draft?.badge?.trim() || sq?.badge || tr('Chat 沉淀'));
       setQaQuestion(fallbackQuestion);
       setQaLead(fallbackLead);
       setQaItemsText((fallbackItems.length > 0 ? fallbackItems : [fallbackLead]).join('\n'));
@@ -1327,7 +1336,7 @@ export function WikiPage({
     const targetProjectId = qaTargetProjectId ?? activeWiki?.id;
     if (!targetProjectId || savingQaRef.current) return;
     if (!qaQuestion.trim()) {
-      message.warning('请填写问题标题');
+      message.warning(tr('请填写问题标题'));
       return;
     }
     savingQaRef.current = true;
@@ -1335,7 +1344,7 @@ export function WikiPage({
     try {
       await api.wikiUpsertQa(targetProjectId, {
         id: qaEditId,
-        badge: qaBadge.trim() || '答辩真题',
+        badge: qaBadge.trim() || tr('答辩真题'),
         question: qaQuestion.trim(),
         lead: qaLead.trim(),
         items: qaItemsText
@@ -1350,7 +1359,7 @@ export function WikiPage({
       });
       if (qaSourceChatMsgId) {
         await api.wikiMarkChatSavedQa(targetProjectId, qaSourceChatMsgId);
-        message.success(qaEditId ? '已更新本项目「答辩真题」' : '已存入本项目「答辩真题」');
+        message.success(qaEditId ? tr('已更新本项目「答辩真题」') : tr('已存入本项目「答辩真题」'));
       }
       setQaTargetProjectId(null);
       setQaSourceChatMsgId(null);
@@ -1366,12 +1375,12 @@ export function WikiPage({
 
   const confirmDeleteProject = useCallback(
     (w: { id: string; name: string }) => {
-      const trashName = isWindowsChrome() ? '回收站' : '废纸篓';
+      const trashName = isWindowsChrome() ? tr('回收站') : tr('废纸篓');
       modal.confirm({
-        title: `删除项目「${w.name}」？`,
-        content: `该项目的知识库与原始资料目录将移入${trashName}；项目下的 PPT 方案与提词卡不会被删除，会自动转入「未归类文稿」。`,
-        okText: `移入${trashName}`,
-        cancelText: '取消',
+        title: tr('删除项目「{0}」？', w.name),
+        content: tr('该项目的知识库与原始资料目录将移入{0}；项目下的 PPT 方案与提词卡不会被删除，会自动转入「未归类文稿」。', trashName),
+        okText: tr('移入{0}', trashName),
+        cancelText: tr('取消'),
         okButtonProps: { danger: true },
         onOk: async () => {
           try {
@@ -1524,10 +1533,10 @@ export function WikiPage({
         if (overwriteConfirmOpenRef.current) return;
         overwriteConfirmOpenRef.current = true;
         modal.confirm({
-          title: '确认覆盖后台新编译内容？',
-          content: '编辑期间 AI 编译更新了该板块。继续保存将以你的草稿为准。',
-          okText: '以我的草稿保存',
-          cancelText: '返回检查',
+          title: tr('确认覆盖后台新编译内容？'),
+          content: tr('编辑期间 AI 编译更新了该板块。继续保存将以你的草稿为准。'),
+          okText: tr('以我的草稿保存'),
+          cancelText: tr('返回检查'),
           onOk: async () => {
             overwriteConfirmOpenRef.current = false;
             await commitPageSave();
@@ -1611,7 +1620,7 @@ export function WikiPage({
           runningTurn.message?.streaming ||
           runningTurn.message?.runStatus === 'running')
       ) {
-        message.info('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问');
+        message.info(tr('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问'));
         return false;
       }
       const targetWikiId = activeWiki.id;
@@ -1652,7 +1661,7 @@ export function WikiPage({
           setStageMode('chat');
           return;
         }
-        message.info('当前项目对话正在生成中，请先停止后再切换其他会话');
+        message.info(tr('当前项目对话正在生成中，请先停止后再切换其他会话'));
         return;
       }
       const seq = ++sessionOpenSeqRef.current;
@@ -1747,17 +1756,17 @@ export function WikiPage({
     if (!activeWiki) return [];
     const counts = new Map<string, number>();
     for (const q of activeWiki.qaItems) {
-      const b = q.badge || '答辩真题';
+      const b = canonicalQaBadge(q.badge);
       counts.set(b, (counts.get(b) ?? 0) + 1);
     }
     return [...counts.entries()];
-  }, [activeWiki]);
+  }, [uiLocale(), activeWiki]);
 
   const filteredQa = useMemo(() => {
     if (!activeWiki) return [];
     const q = debouncedQaQuery.trim().toLowerCase();
     return activeWiki.qaItems.filter((item) => {
-      if (qaBadgeFilter !== 'all' && (item.badge || '答辩真题') !== qaBadgeFilter) return false;
+      if (qaBadgeFilter !== 'all' && canonicalQaBadge(item.badge) !== qaBadgeFilter) return false;
       if (!q) return true;
       return (
         item.question.toLowerCase().includes(q) ||
@@ -1766,7 +1775,7 @@ export function WikiPage({
         item.variants.some((v) => v.toLowerCase().includes(q))
       );
     });
-  }, [activeWiki, qaBadgeFilter, debouncedQaQuery]);
+  }, [uiLocale(), activeWiki, qaBadgeFilter, debouncedQaQuery]);
 
   const filteredRawSources = useMemo(() => {
     if (!activeWiki) return [];
@@ -1802,12 +1811,12 @@ export function WikiPage({
               <span className="wk-topbar__badge" aria-hidden="true">
                 <TopbarPageIcon kind="projects" size={16} />
               </span>
-              <h1 className="wk-topbar__title">项目空间</h1>
+              <h1 className="wk-topbar__title">{tr('项目空间')}</h1>
             </div>
             <span className="wk-spacer" />
             <div className="wk-topbar__actions no-drag">
               {apiKeySource === 'none' && <ApiKeyChip onClick={onOpenSettings} />}
-              <Tooltip title="导入已有 .pptx / .pdf 准备提词卡">
+              <Tooltip title={tr('导入已有 .pptx / .pdf 准备提词卡')}>
                 <button
                   type="button"
                   className="wk-btn wk-btn--ghost wk-topbar-ghost-btn"
@@ -1815,12 +1824,12 @@ export function WikiPage({
                   onClick={() => onImportDeckInProject(null)}
                 >
                   <RiUploadCloud2Line size={14} />
-                  <span>导入文稿</span>
+                  <span>{tr('导入文稿')}</span>
                 </button>
               </Tooltip>
               <button type="button" className="wk-btn wk-topbar-create-btn" onClick={openCreateModal}>
                 <RiAddLine size={14} className="wk-topbar-create-btn__ico" aria-hidden="true" />
-                <span>新建项目空间</span>
+                <span>{tr('新建项目空间')}</span>
               </button>
               <TopbarMiniButton
                 sidebarCollapsed={sidebarCollapsed}
@@ -1838,9 +1847,9 @@ export function WikiPage({
               {/* First-time onboarding card when completely empty (preserve archived toggle if archived projects exist) */}
               {wikis.length === 0 && allProposals.length === 0 ? (
                 <section className="wk-onboard-hero">
-                  <h2 className="wk-onboard-hero__title">按项目沉淀资料与演示方案</h2>
+                  <h2 className="wk-onboard-hero__title">{tr('按项目沉淀资料与演示方案')}</h2>
                   <p className="wk-onboard-hero__sub">
-                    集中管理项目资料、四维知识脉络与答辩真题，生成 PPT 与现场答辩时自动调用。
+                    {tr('集中管理项目资料、四维知识脉络与答辩真题，生成 PPT 与现场答辩时自动调用。')}
                   </p>
                   <div className={`wk-group-card wk-onboard-card ${overviewDragging ? 'is-drag' : ''}`}>
                     <div
@@ -1860,11 +1869,11 @@ export function WikiPage({
                         <RiFolderAddLine size={17} />
                       </span>
                       <div className="wk-action-row__text">
-                        <h3>创建第一个项目空间</h3>
-                        <p>按客户或产品线集中沉淀原始资料、知识脉络与答辩真题，并开启项目专属 AI 对话。</p>
+                        <h3>{tr('创建第一个项目空间')}</h3>
+                        <p>{tr('按客户或产品线集中沉淀原始资料、知识脉络与答辩真题，并开启项目专属 AI 对话。')}</p>
                       </div>
                       <div className="wk-action-row__control">
-                        <span className="wk-btn wk-btn--primary">新建项目空间</span>
+                        <span className="wk-btn wk-btn--primary">{tr('新建项目空间')}</span>
                       </div>
                     </div>
                     <div
@@ -1885,8 +1894,8 @@ export function WikiPage({
                         <RiUploadCloud2Line size={17} />
                       </span>
                       <div className="wk-action-row__text">
-                        <h3>{overviewDragging ? '松手即可导入演示文稿' : '导入本地演示文稿'}</h3>
-                        <p>PDF 可在应用内直接全屏放映，PPTX 自动联动 PowerPoint 翻页。</p>
+                        <h3>{overviewDragging ? tr('松手即可导入演示文稿') : tr('导入本地演示文稿')}</h3>
+                        <p>{tr('PDF 可在应用内直接全屏放映，PPTX 自动联动 PowerPoint 翻页。')}</p>
                       </div>
                       <div className="wk-action-row__control">
                         <span className="wk-format-chips" aria-hidden="true">
@@ -1899,7 +1908,7 @@ export function WikiPage({
                             PDF
                           </span>
                         </span>
-                        <span className="wk-btn">导入文件</span>
+                        <span className="wk-btn">{tr('导入文件')}</span>
                       </div>
                     </div>
                   </div>
@@ -1910,26 +1919,26 @@ export function WikiPage({
                   <div className="overview-toolbar">
                     <div className="overview-toolbar__group">
                       <SegmentedTabs<OverviewTab>
-                        label="项目空间视图切换"
+                        label={tr('项目空间视图切换')}
                         idPrefix="wk"
                         value={overviewTab}
                         onChange={setOverviewTab}
                         items={[
-                          { value: 'spaces', label: '项目空间', count: activeProjects.length },
-                          { value: 'inbox', label: '未归类文稿', count: uncategorizedProposals.length },
-                          { value: 'all', label: '全部文稿', count: allProposals.length },
+                          { value: 'spaces', label: tr('项目空间'), count: activeProjects.length },
+                          { value: 'inbox', label: tr('未归类文稿'), count: uncategorizedProposals.length },
+                          { value: 'all', label: tr('全部文稿'), count: allProposals.length },
                         ]}
                       />
 
                       {overviewTab === 'spaces' && activeProjects.some((w) => w.pinned) && (
-                        <div className="wk-pills wk-pills--compact" role="group" aria-label="筛选项目空间">
+                        <div className="wk-pills wk-pills--compact" role="group" aria-label={tr('筛选项目空间')}>
                           <button
                             type="button"
                             aria-pressed={spaceFilter === 'all'}
                             className={`wk-pill ${spaceFilter === 'all' ? 'is-active' : ''}`}
                             onClick={() => setSpaceFilter('all')}
                           >
-                            全部
+                            {tr('全部')}
                           </button>
                           <button
                             type="button"
@@ -1937,17 +1946,17 @@ export function WikiPage({
                             className={`wk-pill ${spaceFilter === 'pinned' ? 'is-active' : ''}`}
                             onClick={() => setSpaceFilter('pinned')}
                           >
-                            已置顶
+                            {tr('已置顶')}
                           </button>
                         </div>
                       )}
 
                       {overviewTab === 'all' && activeSourceKinds.length > 1 && (
-                        <div className="wk-pills wk-pills--compact" role="group" aria-label="按来源筛选">
+                        <div className="wk-pills wk-pills--compact" role="group" aria-label={tr('按来源筛选')}>
                           {(
                             [
-                              ['all', '全部来源'],
-                              ...(sourceCounts.studio > 0 ? [['studio', '创作坊'] as const] : []),
+                              ['all', tr('全部来源')],
+                              ...(sourceCounts.studio > 0 ? [['studio', tr('创作坊')] as const] : []),
                               ...(sourceCounts.ppt > 0 ? [['ppt', 'PPTX'] as const] : []),
                               ...(sourceCounts.pdf > 0 ? [['pdf', 'PDF'] as const] : []),
                             ] as Array<[ProposalSourceFilter, string]>
@@ -1974,7 +1983,7 @@ export function WikiPage({
                           onClick={() => setShowArchived((v) => !v)}
                         >
                           <RiArchiveLine size={13} />
-                          <span>{showArchived ? '收起已归档' : `已归档 ${archivedProjects.length}`}</span>
+                          <span>{showArchived ? tr('收起已归档') : tr('已归档 {0}', archivedProjects.length)}</span>
                         </button>
                       )}
 
@@ -1986,10 +1995,10 @@ export function WikiPage({
                         const isFiltered = propProjectFilter !== 'all';
                         const triggerLabel =
                           propProjectFilter === '__uncategorized__'
-                            ? '未归类'
+                            ? tr('未归类')
                             : selectedFilterProject
                               ? selectedFilterProject.name
-                              : '全部项目';
+                              : tr('全部项目');
                         return (
                           <div className="wk-proj-filter-wrap">
                             <Dropdown
@@ -2001,7 +2010,7 @@ export function WikiPage({
                                 <div
                                   className="wk-proj-filter-menu wiki-portal-scope"
                                   role="listbox"
-                                  aria-label="按项目筛选"
+                                  aria-label={tr('按项目筛选')}
                                 >
                                   <button
                                     type="button"
@@ -2016,7 +2025,7 @@ export function WikiPage({
                                     <span className="wk-proj-filter-item__ico" aria-hidden="true">
                                       <RiFolder3Line size={14} />
                                     </span>
-                                    <span className="wk-proj-filter-item__name">全部项目</span>
+                                    <span className="wk-proj-filter-item__name">{tr('全部项目')}</span>
                                     <span className="wk-proj-filter-item__meta">{allProposals.length}</span>
                                     {propProjectFilter === 'all' && (
                                       <RiCheckLine size={13} className="wk-proj-filter-item__check" />
@@ -2068,7 +2077,7 @@ export function WikiPage({
                                         <span className="wk-proj-filter-item__ico" aria-hidden="true">
                                           <RiInboxLine size={14} />
                                         </span>
-                                        <span className="wk-proj-filter-item__name">未归类</span>
+                                        <span className="wk-proj-filter-item__name">{tr('未归类')}</span>
                                         <span className="wk-proj-filter-item__meta">
                                           {uncategorizedProposals.length}
                                         </span>
@@ -2114,8 +2123,8 @@ export function WikiPage({
                                   <button
                                     type="button"
                                     className="wk-proj-filter-pill__clear"
-                                    aria-label="重置项目筛选"
-                                    title="查看全部项目"
+                                    aria-label={tr('重置项目筛选')}
+                                    title={tr('查看全部项目')}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setPropProjectFilter('all');
@@ -2132,13 +2141,13 @@ export function WikiPage({
                       })()}
 
                       <OverviewSearch
-                        label="搜索项目空间或文稿"
+                        label={tr('搜索项目空间或文稿')}
                         placeholder={
                           overviewTab === 'spaces'
-                            ? '搜索项目空间…'
+                            ? tr('搜索项目空间…')
                             : overviewTab === 'inbox'
-                              ? '搜索未归类文稿…'
-                              : '搜索全部文稿…'
+                              ? tr('搜索未归类文稿…')
+                              : tr('搜索全部文稿…')
                         }
                         value={propQuery}
                         onChange={setPropQuery}
@@ -2148,7 +2157,7 @@ export function WikiPage({
                   </div>
 
                   <ErrorBoundary
-                    label="项目空间列表"
+                    label={tr('项目空间列表')}
                     resetKey={`${overviewTab}:${spaceFilter}:${showArchived}:${overviewViewMode}`}
                   >
                   {/* ── Tab 1: Pure Project Spaces Gallery FIRST + Quiet Collapsible Uncategorized Inbox Strip Below ── */}
@@ -2162,10 +2171,10 @@ export function WikiPage({
                       {debouncedPropQuery.trim() && filteredProjects.length === 0 ? (
                         <div className="wk-empty-box">
                           <RiSearchLine size={18} />
-                          <div>未找到与「{debouncedPropQuery.trim()}」匹配的项目空间</div>
+                          <div>{tr('未找到与「{0}」匹配的项目空间', debouncedPropQuery.trim())}</div>
                           <div style={{ display: 'flex', gap: 8 }}>
                             <button type="button" className="wk-btn" onClick={() => setPropQuery('')}>
-                              清除搜索
+                              {tr('清除搜索')}
                             </button>
                             {filteredUncategorized.length > 0 && (
                               <button
@@ -2173,7 +2182,7 @@ export function WikiPage({
                                 className="wk-btn wk-btn--ghost"
                                 onClick={() => setOverviewTab('inbox')}
                               >
-                                查看 {filteredUncategorized.length} 份匹配的未归类文稿
+                                {tr('查看 {0} 份匹配的未归类文稿', filteredUncategorized.length)}
                               </button>
                             )}
                           </div>
@@ -2225,7 +2234,7 @@ export function WikiPage({
                                 <span className="wk-space-new-card__ico" aria-hidden="true">
                                   <RiAddLine size={18} />
                                 </span>
-                                <strong>新建项目空间</strong>
+                                <strong>{tr('新建项目空间')}</strong>
                               </span>
                             </button>
                           )}
@@ -2250,14 +2259,14 @@ export function WikiPage({
                                   className="wk-inbox-shelf__chev"
                                   aria-hidden="true"
                                 />
-                                <strong>未归类文稿</strong>
+                                <strong>{tr('未归类文稿')}</strong>
                                 <span className="wk-inbox-shelf__count">{shelfProposals.length}</span>
                                 <span className="wk-inbox-shelf__hint">
                                   {draggingProposalKey
-                                    ? '拖放到上方任意项目卡片即可归类'
+                                    ? tr('拖放到上方任意项目卡片即可归类')
                                     : debouncedPropQuery.trim()
-                                      ? `匹配到 ${shelfProposals.length} 份暂存文稿`
-                                      : '拖入上方项目归类，或由 AI 自动分组'}
+                                      ? tr('匹配到 {0} 份暂存文稿', shelfProposals.length)
+                                      : tr('拖入上方项目归类，或由 AI 自动分组')}
                                 </span>
                               </button>
 
@@ -2276,14 +2285,14 @@ export function WikiPage({
                                   ) : (
                                     <RiSparkling2Line size={13} className="wk-inbox-ai-pill__ico" />
                                   )}
-                                  <span>{clusterLoading ? '分析中…' : 'AI 智能分组'}</span>
+                                  <span>{clusterLoading ? tr('分析中…') : tr('AI 智能分组')}</span>
                                 </button>
                                 <button
                                   type="button"
                                   className="wk-ghost-btn"
                                   onClick={() => setOverviewTab('inbox')}
                                 >
-                                  <span>查看未归类文稿</span>
+                                  <span>{tr('查看未归类文稿')}</span>
                                   <RiArrowRightLine size={12} />
                                 </button>
                               </div>
@@ -2295,9 +2304,9 @@ export function WikiPage({
                                   <div className="wk-cluster-panel wk-cluster-panel--inline">
                                     <div className="wk-cluster-panel__head">
                                       <div className="wk-cluster-panel__title">
-                                        <span className="wk-cluster-badge">AI 整理方案</span>
+                                        <span className="wk-cluster-badge">{tr('AI 整理方案')}</span>
                                         <strong>
-                                          已识别 {visibleClusterSuggestions.length} 组主题（覆盖 {clusterCoveredCount} 份文稿）
+                                          {tr('已识别 {0} 组主题（覆盖 {1} 份文稿）', visibleClusterSuggestions.length, clusterCoveredCount)}
                                         </strong>
                                       </div>
                                       <div className="wk-cluster-panel__actions">
@@ -2307,7 +2316,7 @@ export function WikiPage({
                                           disabled={clusterApplying}
                                           onClick={() => setClusterSuggestions(null)}
                                         >
-                                          先不整理
+                                          {tr('先不整理')}
                                         </button>
                                         <button
                                           type="button"
@@ -2320,7 +2329,7 @@ export function WikiPage({
                                           ) : (
                                             <RiCheckLine size={13} />
                                           )}
-                                          <span>{clusterApplying ? '归档中…' : '一键采纳'}</span>
+                                          <span>{clusterApplying ? tr('归档中…') : tr('一键采纳')}</span>
                                         </button>
                                       </div>
                                     </div>
@@ -2336,14 +2345,14 @@ export function WikiPage({
                                                   : 'wk-cluster-tag--create'
                                               }`}
                                             >
-                                              {cl.action === 'assign' ? '归入已有' : '新建项目'}
+                                              {cl.action === 'assign' ? tr('归入已有') : tr('新建项目')}
                                             </span>
                                           </div>
                                           <p className="wk-cluster-card__reason">{cl.reason}</p>
                                           <ul className="wk-cluster-card__list">
                                             {cl.proposalKeys.map((k) => {
                                               const p = proposalByKey.get(k);
-                                              return <li key={k}>{p ? `${p.title}（${p.slideCount} 页）` : k}</li>;
+                                              return <li key={k}>{p ? tr('{0}（{1} 页）', p.title, p.slideCount) : k}</li>;
                                             })}
                                           </ul>
                                         </div>
@@ -2387,11 +2396,11 @@ export function WikiPage({
                                         </button>
                                         <div className="wk-inbox-mini__meta">
                                           {prop.sourceKind === 'studio'
-                                            ? '创作坊'
+                                            ? tr('创作坊')
                                             : prop.sourceKind === 'ppt'
                                               ? 'PPTX'
                                               : 'PDF'}
-                                          {prop.slideCount > 0 ? ` · ${prop.slideCount} 页` : ''}
+                                          {prop.slideCount > 0 ? (' ' + tr('· {0} 页', prop.slideCount)) : ''}
                                         </div>
                                       </div>
                                       {activeProjects.length > 0 && (
@@ -2408,7 +2417,7 @@ export function WikiPage({
                                           }}
                                         >
                                           <button type="button" className="wk-inbox-mini__assign">
-                                            <span>归入</span>
+                                            <span>{tr('归入')}</span>
                                             <RiArrowDownSLine size={12} />
                                           </button>
                                         </Dropdown>
@@ -2424,7 +2433,7 @@ export function WikiPage({
                                       className="wk-inbox-shelf__more"
                                       onClick={() => setOverviewTab('inbox')}
                                     >
-                                      <span>查看其余 {shelfProposals.length - 6} 份未归类文稿</span>
+                                      <span>{tr('查看其余 {0} 份未归类文稿', shelfProposals.length - 6)}</span>
                                       <RiArrowRightLine size={13} />
                                     </button>
                                   </div>
@@ -2443,7 +2452,7 @@ export function WikiPage({
                               <div className="wk-row-copy">
                                 <strong>{w.name}</strong>
                                 <span>
-                                  {proposalCounts.byProject.get(w.id) ?? 0} 份 PPT · {w.rawCount} 份资料 · {w.qaCount} 条真题
+                                  {tr('{0} 份 PPT · {1} 份资料 · {2} 条真题', proposalCounts.byProject.get(w.id) ?? 0, w.rawCount, w.qaCount)}
                                 </span>
                               </div>
                               <button
@@ -2451,7 +2460,7 @@ export function WikiPage({
                                 className="wk-btn wk-btn--ghost"
                                 onClick={() => void openProjectDetail(w.id)}
                               >
-                                查看
+                                {tr('查看')}
                               </button>
                               <button
                                 type="button"
@@ -2459,7 +2468,7 @@ export function WikiPage({
                                 onClick={() => void runWikiAction(() => api.wikiUpdateMeta(w.id, { archived: false }))}
                               >
                                 <RiInboxUnarchiveLine size={13} />
-                                <span>恢复</span>
+                                <span>{tr('恢复')}</span>
                               </button>
                             </div>
                           ))}
@@ -2478,7 +2487,7 @@ export function WikiPage({
                     >
                       <div className="wk-inbox-bar">
                         <span className="wk-inbox-bar__hint">
-                          首页随手新建或导入的文稿暂存于此，可单份归入项目、转为新项目，或由 AI 按主题自动分组
+                          {tr('首页随手新建或导入的文稿暂存于此，可单份归入项目、转为新项目，或由 AI 按主题自动分组')}
                         </span>
                         <button
                           type="button"
@@ -2491,7 +2500,7 @@ export function WikiPage({
                           ) : (
                             <RiSparkling2Line size={13} className="wk-inbox-ai-pill__ico" />
                           )}
-                          <span>{clusterLoading ? '正在分析主题…' : 'AI 智能分组'}</span>
+                          <span>{clusterLoading ? tr('正在分析主题…') : tr('AI 智能分组')}</span>
                         </button>
                       </div>
 
@@ -2499,9 +2508,9 @@ export function WikiPage({
                         <div className="wk-cluster-panel">
                           <div className="wk-cluster-panel__head">
                             <div className="wk-cluster-panel__title">
-                              <span className="wk-cluster-badge">AI 整理方案</span>
+                              <span className="wk-cluster-badge">{tr('AI 整理方案')}</span>
                               <strong>
-                                已识别 {visibleClusterSuggestions.length} 组高相关主题（覆盖 {clusterCoveredCount} 份文稿）
+                                {tr('已识别 {0} 组高相关主题（覆盖 {1} 份文稿）', visibleClusterSuggestions.length, clusterCoveredCount)}
                               </strong>
                             </div>
                             <div className="wk-cluster-panel__actions">
@@ -2511,7 +2520,7 @@ export function WikiPage({
                                 disabled={clusterApplying}
                                 onClick={() => setClusterSuggestions(null)}
                               >
-                                先不整理
+                                {tr('先不整理')}
                               </button>
                               <button
                                 type="button"
@@ -2524,7 +2533,7 @@ export function WikiPage({
                                 ) : (
                                   <RiCheckLine size={14} />
                                 )}
-                                <span>{clusterApplying ? '正在归档…' : '一键采纳全部建议'}</span>
+                                <span>{clusterApplying ? tr('正在归档…') : tr('一键采纳全部建议')}</span>
                               </button>
                             </div>
                           </div>
@@ -2539,14 +2548,14 @@ export function WikiPage({
                                       cl.action === 'assign' ? 'wk-cluster-tag--assign' : 'wk-cluster-tag--create'
                                     }`}
                                   >
-                                    {cl.action === 'assign' ? '归入已有' : '新建项目'}
+                                    {cl.action === 'assign' ? tr('归入已有') : tr('新建项目')}
                                   </span>
                                 </div>
                                 <p className="wk-cluster-card__reason">{cl.reason}</p>
                                 <ul className="wk-cluster-card__list">
                                   {cl.proposalKeys.map((k) => {
                                     const p = proposalByKey.get(k);
-                                    return <li key={k}>{p ? `${p.title}（${p.slideCount} 页）` : k}</li>;
+                                    return <li key={k}>{p ? tr('{0}（{1} 页）', p.title, p.slideCount) : k}</li>;
                                   })}
                                 </ul>
                               </div>
@@ -2558,17 +2567,17 @@ export function WikiPage({
                       {uncategorizedProposals.length === 0 ? (
                         <div className="wk-empty-box">
                           <RiCheckLine size={20} />
-                          <div>暂无未归类文稿，所有文稿都已归入项目空间。</div>
+                          <div>{tr('暂无未归类文稿，所有文稿都已归入项目空间。')}</div>
                           <button type="button" className="wk-btn" onClick={() => setOverviewTab('spaces')}>
-                            返回项目空间
+                            {tr('返回项目空间')}
                           </button>
                         </div>
                       ) : filteredUncategorized.length === 0 ? (
                         <div className="wk-empty-box">
                           <RiSearchLine size={18} />
-                          <div>未找到与「{propQuery}」匹配的未归类文稿</div>
+                          <div>{tr('未找到与「{0}」匹配的未归类文稿', propQuery)}</div>
                           <button type="button" className="wk-btn" onClick={() => setPropQuery('')}>
-                            清除搜索
+                            {tr('清除搜索')}
                           </button>
                         </div>
                       ) : (
@@ -2590,7 +2599,7 @@ export function WikiPage({
                                   >
                                     <button type="button" className="wk-inbox-act-btn">
                                       <RiFolderTransferLine size={12} />
-                                      <span>归入项目</span>
+                                      <span>{tr('归入项目')}</span>
                                       <RiArrowDownSLine size={12} />
                                     </button>
                                   </Dropdown>
@@ -2606,7 +2615,7 @@ export function WikiPage({
                                   ) : (
                                     <RiFolderAddLine size={12} />
                                   )}
-                                  <span>转为新项目</span>
+                                  <span>{tr('转为新项目')}</span>
                                 </button>
                               </div>
                             );
@@ -2648,7 +2657,7 @@ export function WikiPage({
                       {allProposals.length === 0 ? (
                         <div className="wk-empty-box">
                           <p style={{ margin: 0 }}>
-                            还没有任何文稿。你可以拖入本地 PPTX / PDF，或在 PPT 创作坊从零生成。
+                            {tr('还没有任何文稿。你可以拖入本地 PPTX / PDF，或在 PPT 创作坊从零生成。')}
                           </p>
                           <div style={{ display: 'flex', gap: 8 }}>
                             <button
@@ -2658,11 +2667,11 @@ export function WikiPage({
                               onClick={() => onImportDeckInProject(null)}
                             >
                               <RiUploadCloud2Line size={14} />
-                              <span>导入文稿</span>
+                              <span>{tr('导入文稿')}</span>
                             </button>
                             <button type="button" className="wk-btn wk-btn--primary" onClick={onOpenStudio}>
                               <RiSparkling2Line size={14} />
-                              <span>去 PPT 创作坊</span>
+                              <span>{tr('去 PPT 创作坊')}</span>
                             </button>
                           </div>
                         </div>
@@ -2671,8 +2680,8 @@ export function WikiPage({
                           <RiSearchLine size={18} />
                           <p style={{ margin: 0 }}>
                             {propQuery.trim()
-                              ? `未找到与「${propQuery.trim()}」匹配的文稿`
-                              : '当前筛选条件下暂无文稿'}
+                              ? tr('未找到与「{0}」匹配的文稿', propQuery.trim())
+                              : tr('当前筛选条件下暂无文稿')}
                           </p>
                           <button
                             type="button"
@@ -2683,7 +2692,7 @@ export function WikiPage({
                               setPropProjectFilter('all');
                             }}
                           >
-                            重置筛选
+                            {tr('重置筛选')}
                           </button>
                         </div>
                       ) : (
@@ -2728,12 +2737,12 @@ export function WikiPage({
                 onClick={() => setStageMode('home')}
               >
                 <RiArrowLeftLine size={13} />
-                <span>返回项目主页</span>
+                <span>{tr('返回项目主页')}</span>
               </button>
             ) : (
               <button type="button" className="wk-crumb-btn no-drag" onClick={() => void backToOverview()}>
                 <RiArrowLeftLine size={13} />
-                <span>项目空间</span>
+                <span>{tr('项目空间')}</span>
               </button>
             )}
             <span className="wk-crumb-sep" aria-hidden="true">
@@ -2757,13 +2766,13 @@ export function WikiPage({
                   {
                     key: '__new__',
                     icon: <RiAddLine size={14} />,
-                    label: '新建项目空间…',
+                    label: tr('新建项目空间…'),
                     onClick: openCreateModal,
                   },
                 ],
               }}
             >
-              <button type="button" className="wk-wiki-switch no-drag" aria-label="切换项目空间">
+              <button type="button" className="wk-wiki-switch no-drag" aria-label={tr('切换项目空间')}>
                 <ProjectIcon icon={activeWiki.icon} size={14} className="wk-proj-icon" />
                 <span className="wk-wiki-switch__name">{activeWiki.name}</span>
                 <RiArrowDownSLine size={14} />
@@ -2775,7 +2784,7 @@ export function WikiPage({
                 <span className="wk-crumb-sep" aria-hidden="true">
                   /
                 </span>
-                <span className="wk-ed-crumb-cur no-drag">对话研判</span>
+                <span className="wk-ed-crumb-cur no-drag">{tr('对话研判')}</span>
               </>
             )}
 
@@ -2788,12 +2797,12 @@ export function WikiPage({
                 <RiLoader4Line size={11} className="spin" />
                 <span>
                   {busy.total && busy.total > 1
-                    ? `编译中 ${busy.current ?? 1}/${busy.total}`
+                    ? tr('编译中 {0}/{1}', busy.current ?? 1, busy.total)
                     : busy.kind === 'ingest'
-                      ? '编译资料中'
+                      ? tr('编译资料中')
                       : busy.kind === 'note'
-                        ? '编译笔记中'
-                        : '处理中'}
+                        ? tr('编译笔记中')
+                        : tr('处理中')}
                 </span>
               </span>
             ) : activeWiki.conflicts.length > 0 ? (
@@ -2803,7 +2812,7 @@ export function WikiPage({
                 onClick={() => handleSelectSheetTarget({ section: 'triage' })}
               >
                 <RiErrorWarningLine size={11} />
-                <span>{activeWiki.conflicts.length} 处冲突</span>
+                <span>{tr('{0} 处冲突', activeWiki.conflicts.length)}</span>
               </button>
             ) : activeProjectPendingMemories > 0 ? (
               <button
@@ -2812,15 +2821,15 @@ export function WikiPage({
                 onClick={() => handleSelectSheetTarget({ section: 'triage' })}
               >
                 <RiVoiceprintLine size={11} />
-                <span>{activeProjectPendingMemories} 条待入库</span>
+                <span>{tr('{0} 条待入库', activeProjectPendingMemories)}</span>
               </button>
             ) : activePagesCount > 0 ? (
               <span className="wk-space-status wk-space-status--ok no-drag">
                 <i aria-hidden="true" />
-                <span>已编译</span>
+                <span>{tr('已编译')}</span>
               </span>
             ) : (
-              <span className="wk-space-status wk-space-status--idle no-drag">待投喂资料</span>
+              <span className="wk-space-status wk-space-status--idle no-drag">{tr('待投喂资料')}</span>
             )}
 
             <span className="wk-spacer" />
@@ -2832,7 +2841,7 @@ export function WikiPage({
                 onClick={() => jumpToStudioNewPpt(activeWiki.id)}
               >
                 <RiSlideshow2Line size={14} />
-                <span>制作 PPT</span>
+                <span>{tr('制作 PPT')}</span>
               </button>
 
               <Dropdown
@@ -2843,21 +2852,21 @@ export function WikiPage({
                     {
                       key: 'rec-online',
                       icon: <RiVoiceprintLine size={14} />,
-                      label: '发起线上双路录音',
+                      label: tr('发起线上双路录音'),
                       disabled: Boolean(meetingState?.recording),
                       onClick: () => void handleStartProjectMeeting('online'),
                     },
                     {
                       key: 'rec-offline',
                       icon: <RiMicLine size={14} />,
-                      label: '发起线下静默录音',
+                      label: tr('发起线下静默录音'),
                       disabled: Boolean(meetingState?.recording),
                       onClick: () => void handleStartProjectMeeting('offline'),
                     },
                     {
                       key: 'import-audio',
                       icon: <RiUploadCloud2Line size={14} />,
-                      label: '导入历史会议录音…',
+                      label: tr('导入历史会议录音…'),
                       onClick: () => void handleImportProjectMeetingAudio(),
                     },
                   ],
@@ -2865,15 +2874,15 @@ export function WikiPage({
               >
                 <button type="button" className="wk-btn wk-btn--ghost wk-topbar-ghost-btn">
                   <RiVoiceprintLine size={14} />
-                  <span>录新会议</span>
+                  <span>{tr('录新会议')}</span>
                 </button>
               </Dropdown>
 
               <Tooltip
                 title={
                   memoryRailOpen
-                    ? `收起右侧项目记忆索引栏 (${formatShortcutLabel('⌘J')})`
-                    : `展开右侧项目记忆索引栏 (${formatShortcutLabel('⌘J')})`
+                    ? tr('收起右侧项目记忆索引栏 ({0})', formatShortcutLabel('⌘J'))
+                    : tr('展开右侧项目记忆索引栏 ({0})', formatShortcutLabel('⌘J'))
                 }
                 placement="bottomRight"
               >
@@ -2884,7 +2893,7 @@ export function WikiPage({
                   onClick={toggleMemoryRail}
                 >
                   <RiSideBarLine size={14} />
-                  <span>项目记忆</span>
+                  <span>{tr('项目记忆')}</span>
                   {(activeWiki.conflicts.length > 0 || activeProjectPendingMemories > 0) && (
                     <span className="wk-kb-toggle-btn__dot" aria-hidden="true" />
                   )}
@@ -2900,27 +2909,27 @@ export function WikiPage({
                     {
                       key: 'choose-files',
                       icon: <RiUploadCloud2Line size={14} />,
-                      label: '上传项目资料…',
+                      label: tr('上传项目资料…'),
                       disabled: isBusyHere,
                       onClick: () => void runWikiAction(() => api.wikiChooseFiles(activeWiki.id)),
                     },
                     {
                       key: 'note',
                       icon: <RiStickyNoteAddLine size={14} />,
-                      label: '粘贴口述笔记 / 背景…',
+                      label: tr('粘贴口述笔记 / 背景…'),
                       onClick: () => setNoteModalOpen(true),
                     },
                     {
                       key: 'import-deck',
                       icon: <RiFilePpt2Line size={14} />,
-                      label: '导入 PPTX / PDF 到本项目…',
+                      label: tr('导入 PPTX / PDF 到本项目…'),
                       onClick: () => onImportDeckInProject(activeWiki.id),
                     },
                     { type: 'divider' },
                     {
                       key: 'meta',
                       icon: <RiEditLine size={14} />,
-                      label: '编辑项目名称与简介…',
+                      label: tr('编辑项目名称与简介…'),
                       onClick: () => openEditMetaModal(activeWiki),
                     },
                     ...(!activeWiki.archived
@@ -2928,7 +2937,7 @@ export function WikiPage({
                           {
                             key: 'pin',
                             icon: <RiPushpin2Line size={14} />,
-                            label: activeWiki.pinned ? '取消置顶' : '置顶项目',
+                            label: activeWiki.pinned ? tr('取消置顶') : tr('置顶项目'),
                             onClick: () =>
                               void runWikiAction(() => api.wikiUpdateMeta(activeWiki.id, { pinned: !activeWiki.pinned })),
                           },
@@ -2937,26 +2946,26 @@ export function WikiPage({
                     {
                       key: 'archive',
                       icon: activeWiki.archived ? <RiInboxUnarchiveLine size={14} /> : <RiArchiveLine size={14} />,
-                      label: activeWiki.archived ? '从归档恢复' : '归档项目',
+                      label: activeWiki.archived ? tr('从归档恢复') : tr('归档项目'),
                       onClick: () =>
                         void runWikiAction(() => api.wikiUpdateMeta(activeWiki.id, { archived: !activeWiki.archived })),
                     },
                     {
                       key: 'copy-dir-path',
                       icon: <RiFileCopyLine size={14} />,
-                      label: '复制知识库目录地址',
+                      label: tr('复制知识库目录地址'),
                       onClick: () => void handleCopyWikiPath(activeWiki.id, { kind: 'dir' }, 'drawer:path'),
                     },
                     {
                       key: 'copy-agent-guide',
                       icon: <RiRobot2Line size={14} />,
-                      label: '复制给外部 Agent 的读取指引',
+                      label: tr('复制给外部 Agent 的读取指引'),
                       onClick: () => void handleCopyAgentGuide(activeWiki.id, 'drawer:path'),
                     },
                     {
                       key: 'finder',
                       icon: <RiFolderOpenLine size={14} />,
-                      label: isWindowsChrome() ? '在资源管理器中打开资料目录' : '在 Finder 中打开资料目录',
+                      label: isWindowsChrome() ? tr('在资源管理器中打开资料目录') : tr('在 Finder 中打开资料目录'),
                       onClick: () => void runWikiAction(() => api.wikiOpenInFinder(activeWiki.id)),
                     },
                     { type: 'divider' },
@@ -2964,13 +2973,13 @@ export function WikiPage({
                       key: 'delete',
                       danger: true,
                       icon: <RiDeleteBinLine size={14} />,
-                      label: '删除项目…',
+                      label: tr('删除项目…'),
                       onClick: () => confirmDeleteProject(activeWiki),
                     },
                   ],
                 }}
               >
-                <button type="button" className="wk-icon-btn" aria-label="更多项目操作">
+                <button type="button" className="wk-icon-btn" aria-label={tr('更多项目操作')}>
                   <RiMoreFill size={16} />
                 </button>
               </Dropdown>
@@ -2985,7 +2994,7 @@ export function WikiPage({
 
           <div className={`wk-workspace wk-workspace--editorial ${memoryRailOpen ? 'has-rail' : ''}`}>
             {/* Center Primary Editorial Stage: Home ⇄ Focused Conversation */}
-            <section className="wk-ed-stage" aria-label="项目空间主画布">
+            <section className="wk-ed-stage" aria-label={tr('项目空间主画布')}>
               {isBusyHere && busy && (
                 <div className="wk-ed-busy-bar" role="status">
                   <RiLoader4Line size={13} className="spin" />
@@ -2994,7 +3003,7 @@ export function WikiPage({
               )}
 
               {stageMode === 'home' ? (
-                <ErrorBoundary label="项目主页" resetKey={`${activeWiki.id}:home`}>
+                <ErrorBoundary label={tr('项目主页')} resetKey={`${activeWiki.id}:home`}>
                   <ProjectEditorialHome
                     project={activeWiki}
                     allProjects={wikis}
@@ -3029,7 +3038,7 @@ export function WikiPage({
                 </ErrorBoundary>
               ) : (
                 <ErrorBoundary
-                  label="项目研判对话"
+                  label={tr('项目研判对话')}
                   resetKey={`${activeWiki.id}:chat:${activeWiki.activeChatSessionId ?? ''}`}
                 >
                   <ProjectChatPane
@@ -3059,7 +3068,7 @@ export function WikiPage({
 
             {/* Right Quiet Project Memory Index Rail (288px, toggleable via ⌘J) */}
             {memoryRailOpen && (
-              <ErrorBoundary label="项目记忆索引" compact resetKey={`${activeWiki.id}:rail`}>
+              <ErrorBoundary label={tr('项目记忆索引')} compact resetKey={`${activeWiki.id}:rail`}>
                 <ProjectMemoryRail
                   project={activeWiki}
                   meetings={activeProjectMeetings}
@@ -3080,7 +3089,7 @@ export function WikiPage({
 
           {/* Frosted-Backdrop Full-Width Editorial Reader & Triage Sheet */}
           <ErrorBoundary
-            label="项目精读面板"
+            label={tr('项目精读面板')}
             resetKey={`${activeWiki.id}:${sheetTarget?.section ?? 'closed'}:${sheetTarget?.section === 'wiki' ? sheetTarget.slug : ''}`}
           >
             <ProjectEditorialSheet
@@ -3155,7 +3164,7 @@ export function WikiPage({
       <Modal
         rootClassName="wiki-portal-scope"
         open={metaModalOpen}
-        title={metaEditId ? '编辑项目空间信息' : '新建项目空间'}
+        title={metaEditId ? tr('编辑项目空间信息') : tr('新建项目空间')}
         onCancel={() => !savingMeta && setMetaModalOpen(false)}
         closable={!savingMeta}
         maskClosable={!savingMeta}
@@ -3163,16 +3172,16 @@ export function WikiPage({
         width={460}
         footer={[
           <Button key="cancel" onClick={() => setMetaModalOpen(false)} disabled={savingMeta}>
-            取消
+            {tr('取消')}
           </Button>,
           <Button key="ok" type="primary" loading={savingMeta} onClick={() => void submitMeta()}>
-            {metaEditId ? '保存' : '创建项目空间'}
+            {metaEditId ? tr('保存') : tr('创建项目空间')}
           </Button>,
         ]}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 6 }}>
           <label className="field">
-            <span className="field__label">项目名称</span>
+            <span className="field__label">{tr('项目名称')}</span>
             <Input
               value={metaName}
               onChange={(e) => setMetaName(e.target.value)}
@@ -3180,22 +3189,22 @@ export function WikiPage({
                 if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                 void submitMeta();
               }}
-              placeholder="例如：校园阅读计划、社区花园改造、产品发布会"
+              placeholder={tr('例如：校园阅读计划、社区花园改造、产品发布会')}
               autoFocus
             />
           </label>
           <label className="field">
-            <span className="field__label">项目简介 / 客户背景（可选）</span>
+            <span className="field__label">{tr('项目简介 / 客户背景（可选）')}</span>
             <Input.TextArea
               value={metaDesc}
               onChange={(e) => setMetaDesc(e.target.value)}
-              placeholder="说明这个项目的客户对象、核心目标或交付范围…"
+              placeholder={tr('说明这个项目的客户对象、核心目标或交付范围…')}
               autoSize={{ minRows: 2, maxRows: 4 }}
             />
           </label>
           <div className="field">
-            <span className="field__label">项目图标</span>
-            <div className="wk-icon-grid" role="radiogroup" aria-label="选择项目图标">
+            <span className="field__label">{tr('项目图标')}</span>
+            <div className="wk-icon-grid" role="radiogroup" aria-label={tr('选择项目图标')}>
               {PROJECT_ICON_OPTIONS.map(({ id, label, Icon }) => (
                 <Tooltip key={id} title={label}>
                   <button
@@ -3219,7 +3228,7 @@ export function WikiPage({
       <Modal
         rootClassName="wiki-portal-scope"
         open={noteModalOpen}
-        title="粘贴背景资料或口述纪要"
+        title={tr('粘贴背景资料或口述纪要')}
         onCancel={() => !savingNote && setNoteModalOpen(false)}
         closable={!savingNote}
         maskClosable={!savingNote}
@@ -3227,28 +3236,28 @@ export function WikiPage({
         width={540}
         footer={[
           <Button key="cancel" onClick={() => setNoteModalOpen(false)} disabled={savingNote}>
-            取消
+            {tr('取消')}
           </Button>,
           <Button key="ok" type="primary" loading={savingNote} onClick={() => void handleNoteModalSubmit()}>
-            提交并编译入库
+            {tr('提交并编译入库')}
           </Button>,
         ]}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 6 }}>
           <label className="field">
-            <span className="field__label">资料标题（可选）</span>
+            <span className="field__label">{tr('资料标题（可选）')}</span>
             <Input
               value={noteTitle}
               onChange={(e) => setNoteTitle(e.target.value)}
-              placeholder="例如：2026 Q4 商务底线对齐纪要"
+              placeholder={tr('例如：2026 Q4 商务底线对齐纪要')}
             />
           </label>
           <label className="field">
-            <span className="field__label">正文内容</span>
+            <span className="field__label">{tr('正文内容')}</span>
             <Input.TextArea
               value={noteBody}
               onChange={(e) => setNoteBody(e.target.value)}
-              placeholder="直接粘贴产品数据、客户案例、安全红线或会议纪要，AI 将自动提炼并供本项目 Chat、PPT 创作与答辩使用…"
+              placeholder={tr('直接粘贴产品数据、客户案例、安全红线或会议纪要，AI 将自动提炼并供本项目 Chat、PPT 创作与答辩使用…')}
               autoSize={{ minRows: 6, maxRows: 14 }}
             />
           </label>
@@ -3259,7 +3268,7 @@ export function WikiPage({
       <Modal
         rootClassName="wiki-portal-scope"
         open={qaModalOpen}
-        title={qaEditId ? '编辑答辩真题' : '手动录入答辩真题'}
+        title={qaEditId ? tr('编辑答辩真题') : tr('手动录入答辩真题')}
         onCancel={() => {
           if (savingQa) return;
           setQaTargetProjectId(null);
@@ -3278,10 +3287,10 @@ export function WikiPage({
             }}
             disabled={savingQa}
           >
-            取消
+            {tr('取消')}
           </Button>,
           <Button key="ok" type="primary" loading={savingQa} onClick={() => void submitQaModal()}>
-            保存真题
+            {tr('保存真题')}
           </Button>,
         ]}
       >
@@ -3290,8 +3299,8 @@ export function WikiPage({
             <div className="wk-qa-similar-warn" role="status">
               <RiErrorWarningLine size={15} />
               <div className="wk-qa-similar-warn__copy">
-                <strong>检测到已有相似真题：</strong>
-                <span>「{qaSimilarMatches[0].matchedQuestion}」</span>
+                <strong>{tr('检测到已有相似真题：')}</strong>
+                <span>{tr('「{0}」', qaSimilarMatches[0].matchedQuestion)}</span>
               </div>
               {qaSimilarMatches[0].matchedId && (
                 <button
@@ -3314,57 +3323,57 @@ export function WikiPage({
                         ]),
                       );
                       setQaVariantsText(mergedVariants.join('\n'));
-                      message.info('已切换为更新该已有真题，确认后将合并保存');
+                      message.info(tr('已切换为更新该已有真题，确认后将合并保存'));
                     }
                   }}
                 >
-                  改为更新该真题
+                  {tr('改为更新该真题')}
                 </button>
               )}
             </div>
           )}
           <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', gap: 10 }}>
             <label className="field">
-              <span className="field__label">分类标签</span>
-              <Input value={qaBadge} onChange={(e) => setQaBadge(e.target.value)} placeholder="如 数据安全" />
+              <span className="field__label">{tr('分类标签')}</span>
+              <Input value={qaBadge} onChange={(e) => setQaBadge(e.target.value)} placeholder={tr('如 数据安全')} />
             </label>
             <label className="field">
-              <span className="field__label">标准提问</span>
+              <span className="field__label">{tr('标准提问')}</span>
               <Input
                 value={qaQuestion}
                 onChange={(e) => setQaQuestion(e.target.value)}
-                placeholder="评委或客户最常见的问法"
+                placeholder={tr('评委或客户最常见的问法')}
               />
             </label>
           </div>
           <label className="field">
-            <span className="field__label">开口定调首句</span>
+            <span className="field__label">{tr('开口定调首句')}</span>
             <Input.TextArea
               value={qaLead}
               onChange={(e) => setQaLead(e.target.value)}
-              placeholder="台上第一句就能脱口而出的稳场定调话术…"
+              placeholder={tr('台上第一句就能脱口而出的稳场定调话术…')}
               autoSize={{ minRows: 2, maxRows: 4 }}
             />
           </label>
           <label className="field">
-            <span className="field__label">核心支撑要点（每行一条，建议 2～3 条）</span>
+            <span className="field__label">{tr('核心支撑要点（每行一条，建议 2～3 条）')}</span>
             <Input.TextArea
               value={qaItemsText}
               onChange={(e) => setQaItemsText(e.target.value)}
-              placeholder={'馆藏目录可在校内网络使用\n支持分馆管理和借阅记录查询'}
+              placeholder={tr('馆藏目录可在校内网络使用\n支持分馆管理和借阅记录查询')}
               autoSize={{ minRows: 3, maxRows: 6 }}
             />
           </label>
           <label className="field">
-            <span className="field__label">配合翻页或红线提醒（可选）</span>
-            <Input value={qaNote} onChange={(e) => setQaNote(e.target.value)} placeholder="例如：可翻到架构页展示隔离边界" />
+            <span className="field__label">{tr('配合翻页或红线提醒（可选）')}</span>
+            <Input value={qaNote} onChange={(e) => setQaNote(e.target.value)} placeholder={tr('例如：可翻到架构页展示隔离边界')} />
           </label>
           <label className="field">
-            <span className="field__label">相似问法变体（可选，每行一条）</span>
+            <span className="field__label">{tr('相似问法变体（可选，每行一条）')}</span>
             <Input.TextArea
               value={qaVariantsText}
               onChange={(e) => setQaVariantsText(e.target.value)}
-              placeholder={'支持本地私有化部署吗\n大模型会不会调外部 API'}
+              placeholder={tr('支持本地私有化部署吗\n大模型会不会调外部 API')}
               autoSize={{ minRows: 2, maxRows: 4 }}
             />
           </label>
@@ -3375,7 +3384,7 @@ export function WikiPage({
       <Modal
         rootClassName="wiki-portal-scope"
         open={Boolean(rawPreview)}
-        title={rawPreview?.name ?? '原文预览'}
+        title={rawPreview?.name ?? tr('原文预览')}
         onCancel={() => {
           rawReqSeqRef.current += 1;
           setRawPreview(null);
@@ -3401,12 +3410,12 @@ export function WikiPage({
                 )
               }
             >
-              {copiedPathKey === `raw-modal:${rawPreview.sourceId}` ? '已复制地址' : '复制文件地址'}
+              {copiedPathKey === `raw-modal:${rawPreview.sourceId}` ? tr('已复制地址') : tr('复制文件地址')}
             </Button>
           ) : null,
           rawPreview && rawPreview.content.length > RAW_PREVIEW_LIMIT && !rawPreviewExpanded ? (
             <Button key="expand" onClick={() => setRawPreviewExpanded(true)}>
-              展开全部（{rawPreview.content.length.toLocaleString()} 字）
+              {tr('展开全部（{0} 字）', rawPreview.content.length.toLocaleString())}
             </Button>
           ) : null,
           <Button
@@ -3418,16 +3427,16 @@ export function WikiPage({
               setRawPreviewExpanded(false);
             }}
           >
-            关闭
+            {tr('关闭')}
           </Button>,
         ]}
       >
         <pre className="wk-raw-preview-pre">
           {!rawPreview?.content
-            ? '（空）'
+            ? tr('（空）')
             : rawPreviewExpanded || rawPreview.content.length <= RAW_PREVIEW_LIMIT
               ? rawPreview.content
-              : `${rawPreview.content.slice(0, RAW_PREVIEW_LIMIT)}\n\n……（已截断，共 ${rawPreview.content.length.toLocaleString()} 字，点击下方「展开全部」查看完整原文）`}
+              : tr('{0}\n\n……（已截断，共 {1} 字，点击下方「展开全部」查看完整原文）', rawPreview.content.slice(0, RAW_PREVIEW_LIMIT), rawPreview.content.length.toLocaleString())}
         </pre>
       </Modal>
     </div>
@@ -3441,6 +3450,7 @@ const WikiQuickIngestDock = memo(function WikiQuickIngestDock({
   disabled: boolean;
   onSubmitText: (text: string) => Promise<boolean>;
 }) {
+  useUiLocale();
   const [expanded, setExpanded] = useState(false);
   const [input, setInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -3470,7 +3480,7 @@ const WikiQuickIngestDock = memo(function WikiQuickIngestDock({
           disabled={disabled}
           onClick={() => setExpanded(true)}
         >
-          <span>+ 补充一段最新背景、底线口径或客户案例，自动编译进知识脉络…</span>
+          <span>{tr('+ 补充一段最新背景、底线口径或客户案例，自动编译进知识脉络…')}</span>
         </button>
       </div>
     );
@@ -3497,10 +3507,10 @@ const WikiQuickIngestDock = memo(function WikiQuickIngestDock({
               setExpanded(false);
             }
           }}
-          placeholder="口述或粘贴一段最新背景、底线口径或客户案例，提交后由 AI 自动增量编译进对应脉络…"
+          placeholder={tr('口述或粘贴一段最新背景、底线口径或客户案例，提交后由 AI 自动增量编译进对应脉络…')}
         />
         <div className="wk-ingest-inline__foot">
-          <span>自动归类至 01–04 板块并同步给项目 AI 对话 · {formatShortcutLabel('⌘↩')} 提交</span>
+          <span>{tr('自动归类至 01–04 板块并同步给项目 AI 对话 · {0} 提交', formatShortcutLabel('⌘↩'))}</span>
           <div className="wk-ingest-inline__acts">
             <button
               type="button"
@@ -3508,7 +3518,7 @@ const WikiQuickIngestDock = memo(function WikiQuickIngestDock({
               disabled={submitting}
               onClick={() => setExpanded(false)}
             >
-              收起
+              {tr('收起')}
             </button>
             <button
               type="submit"
@@ -3516,7 +3526,7 @@ const WikiQuickIngestDock = memo(function WikiQuickIngestDock({
               disabled={!input.trim() || submitting || disabled}
             >
               {submitting ? <RiLoader4Line size={13} className="spin" /> : null}
-              <span>编译入库</span>
+              <span>{tr('编译入库')}</span>
             </button>
           </div>
         </div>

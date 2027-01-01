@@ -1,3 +1,5 @@
+import { tr } from './i18n';
+import { withOutputLanguage } from './output-language';
 import { createHash } from 'crypto';
 import { generateJsonViaAgyCli } from './agy-cli';
 import { formatBriefContext } from './brief-reader';
@@ -156,7 +158,7 @@ export function buildExternalScriptLlmConfig(params: {
       profileAuth &&
       profileAuth.keySource === 'none' &&
       !(provider === 'openai' && baseUrl && isLocalEndpoint(baseUrl))
-        ? `讲稿模型所选配置「${profileAuth.profile.name}」尚未配置 API Key，请先在「模型服务」中填写或切换模型`
+        ? tr('讲稿模型所选配置「{0}」尚未配置 API Key，请先在「模型服务」中填写或切换模型', profileAuth.profile.name)
         : undefined;
 
     const effectiveGeminiKey =
@@ -412,7 +414,7 @@ function asTrimmedStringArray(value: unknown): string[] {
 
 export function normalizeSlideCardsResponse(raw: unknown, maxBoldMarks = 3): SlideCards {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('模型返回的提词卡不是有效对象');
+    throw new Error(tr('模型返回的提词卡不是有效对象'));
   }
   const obj = raw as Record<string, unknown>;
   const rawGuidance =
@@ -429,7 +431,7 @@ export function normalizeSlideCardsResponse(raw: unknown, maxBoldMarks = 3): Sli
   const keyFacts = asTrimmedStringArray(rawGuidance?.keyFacts);
   const transition = asTrimmedString(rawGuidance?.transition);
   if (!rawGuidance || (!headline && flow.length === 0) || !script) {
-    throw new Error('模型返回的提词卡缺少必要字段');
+    throw new Error(tr('模型返回的提词卡缺少必要字段'));
   }
   return {
     guidance: { headline, flow, keyFacts, transition },
@@ -439,7 +441,7 @@ export function normalizeSlideCardsResponse(raw: unknown, maxBoldMarks = 3): Sli
 
 export function normalizeScriptResponse(raw: unknown, maxBoldMarks = 3): string {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('模型返回的口播稿不是有效对象');
+    throw new Error(tr('模型返回的口播稿不是有效对象'));
   }
   const obj = raw as Record<string, unknown>;
   const nestedVerbatim =
@@ -454,7 +456,7 @@ export function normalizeScriptResponse(raw: unknown, maxBoldMarks = 3): string 
         : '';
   const cleaned = cleanGeneratedScript(rawScript, maxBoldMarks);
   if (!cleaned) {
-    throw new Error('模型返回的口播稿为空');
+    throw new Error(tr('模型返回的口播稿为空'));
   }
   return cleaned;
 }
@@ -478,13 +480,13 @@ export async function generateTrims(
   const found = await withRetry(async () => {
     const raw = await callCardJson<{ pages?: unknown }>(
       model,
-      TRIM_PROMPT,
+      withOutputLanguage(TRIM_PROMPT),
       [{ text: `演示文稿《${deck.name}》共 ${pages.length} 页：\n${pages.join('\n')}${trimHint}` }],
       TRIM_SCHEMA,
       { signal, llmConfig, retryMode: 'none' },
     );
     if (!raw || typeof raw !== 'object' || !Array.isArray(raw.pages)) {
-      throw new Error('模型返回的取舍建议缺少 pages 列表');
+      throw new Error(tr('模型返回的取舍建议缺少 pages 列表'));
     }
     return raw.pages;
   }, signal);
@@ -625,7 +627,7 @@ export async function generateSlideCards(
   const maxBold = target && target.chars < 100 ? 2 : 3;
   const invokeCards = async () =>
     normalizeSlideCardsResponse(
-      await callCardJson<unknown>(model, SYSTEM_PROMPT, parts, STATIC_CARDS_SCHEMA, {
+      await callCardJson<unknown>(model, withOutputLanguage(SYSTEM_PROMPT), parts, STATIC_CARDS_SCHEMA, {
         cacheKey,
         signal,
         llmConfig,
@@ -643,7 +645,7 @@ export async function generateSlideCards(
         cards.verbatim.script,
         target,
         model,
-        SCRIPT_PROMPT,
+        withOutputLanguage(SCRIPT_PROMPT),
         guidanceText(cards, deck),
         slide.title,
         signal,
@@ -682,7 +684,7 @@ export async function generateScript(
   const maxBold = target.chars < 100 ? 2 : 3;
   const invokeScript = async () =>
     normalizeScriptResponse(
-      await callCardJson<unknown>(model, SCRIPT_PROMPT, parts, STATIC_SCRIPT_SCHEMA, {
+      await callCardJson<unknown>(model, withOutputLanguage(SCRIPT_PROMPT), parts, STATIC_SCRIPT_SCHEMA, {
         cacheKey,
         signal,
         llmConfig,
@@ -697,7 +699,7 @@ export async function generateScript(
   const fittedScript =
     deck.deliveryMode === 'handout'
       ? script
-      : await fitLength(script, target, model, SCRIPT_PROMPT, guidanceText(cards, deck), slide.title, signal, llmConfig);
+      : await fitLength(script, target, model, withOutputLanguage(SCRIPT_PROMPT), guidanceText(cards, deck), slide.title, signal, llmConfig);
   return {
     script: cleanGeneratedScript(fittedScript, maxBold),
     forSec: target.sec,
@@ -1140,7 +1142,9 @@ export async function generateDeckCardsCohesive(params: {
   const pbCacheTag =
     deck.playbookId || deck.deliveryMode ? `:${deck.playbookId || 'solution-pitch'}:${deck.deliveryMode || 'auto'}` : '';
   const cacheKey = `aside-deck-cohesive-${part}:${deck.id}${pbCacheTag}`;
-  const systemPrompt = part === 'script' ? WHOLE_DECK_SCRIPTS_SYSTEM_PROMPT : WHOLE_DECK_CARDS_SYSTEM_PROMPT;
+  const systemPrompt = withOutputLanguage(
+    part === 'script' ? WHOLE_DECK_SCRIPTS_SYSTEM_PROMPT : WHOLE_DECK_CARDS_SYSTEM_PROMPT,
+  );
   const schema = part === 'script' ? WHOLE_DECK_SCRIPTS_SCHEMA : WHOLE_DECK_CARDS_SCHEMA;
 
   const invokeJson =
@@ -1417,7 +1421,7 @@ export async function polishExternalDeckCards(params: {
 
   const res = await callCardJson<{
     edits?: Array<{ slideNumber?: number; script?: string; headline?: string; transition?: string }>;
-  }>(params.model, EXTERNAL_POLISH_SYSTEM_PROMPT, [{ text: prompt }], EXTERNAL_POLISH_SCHEMA, {
+  }>(params.model, withOutputLanguage(EXTERNAL_POLISH_SYSTEM_PROMPT), [{ text: prompt }], EXTERNAL_POLISH_SCHEMA, {
     signal: params.signal,
     temperature: 0.35,
     llmConfig: params.llmConfig,

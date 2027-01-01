@@ -1188,6 +1188,11 @@
   color: var(--wk-ink);
 }
 
+html:lang(en) .wk-conflict__box strong {
+  display: block;
+  margin-bottom: 2px;
+}
+
 .wk-conflict__box small {
   display: block;
   margin-top: 4px;
@@ -7562,6 +7567,9 @@
 
 .wk-workspace--editorial {
   display: flex;
+  /* The editorial rail has its own compact width and scroll area. Stacking
+     the legacy workspace columns here would hide the project composer. */
+  flex-direction: row;
   flex: 1;
   min-height: 0;
   padding-top: 52px;

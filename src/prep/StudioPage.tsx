@@ -1,3 +1,6 @@
+import { useDeckLocale } from '../shared/useUiLocale';
+import { displayElementRole } from '../../electron/studio-locale';
+import { tr, uiLocale } from '../../electron/i18n';
 import {
   RiAddLine,
   RiBookMarkedLine,
@@ -312,16 +315,16 @@ interface Props {
 // the first "…" so the user types straight over it.
 const COMPOSER_STARTERS: Array<{ label: string; text: string }> = [
   {
-    label: '主题 · 听众 · 时长',
-    text: '帮我规划一份《…》汇报 PPT，听众是…，讲演约 15 分钟、答辩 10 分钟。',
+    get label() { return tr('主题 · 听众 · 时长'); },
+    get text() { return tr('帮我规划一份《…》汇报 PPT，听众是…，讲演约 15 分钟、答辩 10 分钟。'); },
   },
   {
-    label: '按已导入的资料出大纲',
-    text: '根据我导入的参考资料，梳理一份约 12 页的方案汇报大纲，重点突出…。',
+    get label() { return tr('按已导入的资料出大纲'); },
+    get text() { return tr('根据我导入的参考资料，梳理一份约 12 页的方案汇报大纲，重点突出…。'); },
   },
   {
-    label: '强调指标与落地路线',
-    text: '汇报主题是…，请重点讲清业务痛点、量化收益指标和分阶段落地路线，约 12 页。',
+    get label() { return tr('强调指标与落地路线'); },
+    get text() { return tr('汇报主题是…，请重点讲清业务痛点、量化收益指标和分阶段落地路线，约 12 页。'); },
   },
 ];
 
@@ -338,9 +341,9 @@ function visibleNumberToSlideIndex(slides: StudioSlide[], visibleOneBased: numbe
 }
 
 function formatBriefChars(chars: number): string {
-  if (chars >= 10000) return `${(chars / 10000).toFixed(1)} 万字`;
-  if (chars >= 1000) return `${(chars / 1000).toFixed(1)}k 字`;
-  return `${chars} 字`;
+  if (chars >= 10000) return tr('{0} 万字', (chars / 10000).toFixed(1));
+  if (chars >= 1000) return tr('{0}k 字', (chars / 1000).toFixed(1));
+  return tr('{0} 字', chars);
 }
 
 export function StudioPage(props: Props) {
@@ -348,14 +351,14 @@ export function StudioPage(props: Props) {
   if (error && !studio) {
     return (
       <div className="studio-loading">
-        <span>打开 PPT 创作坊失败：{error}</span>
+        <span>{tr('打开 PPT 创作坊失败：{0}', error)}</span>
         <Button size="small" type="primary" onClick={retry} style={{ marginLeft: 12 }}>
-          重试
+          {tr('重试')}
         </Button>
       </div>
     );
   }
-  if (!studio) return <div className="studio-loading">正在打开 PPT 创作坊…</div>;
+  if (!studio) return <div className="studio-loading">{tr('正在打开 PPT 创作坊…')}</div>;
   return <StudioPageInner studio={studio} {...props} />;
 }
 
@@ -966,6 +969,7 @@ function StudioWorkspace({
   const [reloadSeq, setReloadSeq] = useState(0);
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const syncDeckLocale = useDeckLocale(iframeRef, STUDIO_CANVAS_ORIGIN);
   const iframeWrapRef = useRef<HTMLDivElement>(null);
   const streamRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -1032,7 +1036,7 @@ function StudioWorkspace({
           return exists ? prev.map((x) => (x.assetId === att.assetId ? att : x)) : [...prev, att];
         });
       }
-      message.success(`已将「${asset.name}」带入对话`);
+      message.success(tr('已将「{0}」带入对话', asset.name));
     },
     [setWorkbenchCollapsed, effectiveRightTab, message],
   );
@@ -1323,7 +1327,7 @@ function StudioWorkspace({
   // Unified human-friendly active status phrase (1s live clock rendered via leaf <ElapsedClock />)
   const activeShortStatus = useMemo(
     () => deriveActiveRunHeadline(activeTurn, progress),
-    [activeTurn, progress],
+    [uiLocale(), activeTurn, progress],
   );
   const runFallbackStartRef = useRef<number>(Date.now());
   const wasRunningTimerRef = useRef<boolean>(running);
@@ -1635,7 +1639,7 @@ function StudioWorkspace({
     async (slotId: string) => {
       if (!slotId) return;
       if (isTemplateProject) {
-        message.warning('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频');
+        message.warning(tr('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频'));
         return;
       }
       try {
@@ -1657,7 +1661,7 @@ function StudioWorkspace({
     async (slotId: string, file?: File) => {
       if (!slotId) return;
       if (isTemplateProject) {
-        message.warning('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频');
+        message.warning(tr('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频'));
         return;
       }
       try {
@@ -1668,7 +1672,7 @@ function StudioWorkspace({
             const bytes = new Uint8Array(await file.arrayBuffer());
             staged = await api.studioStageSlotVideoBytes(slotId, file.name || 'video.mp4', bytes);
           } else {
-            message.info('大体积拖拽文件需通过文件选择器读取，已为你打开选择器');
+            message.info(tr('大体积拖拽文件需通过文件选择器读取，已为你打开选择器'));
             await handleChooseSlotVideo(slotId);
             return;
           }
@@ -1717,7 +1721,7 @@ function StudioWorkspace({
           break;
         }
         case 'chart-hint':
-          message.info('请开启「指哪改哪」，再点击要调整的图表、窗口标注或步骤组件。');
+          message.info(tr('请开启「指哪改哪」，再点击要调整的图表、窗口标注或步骤组件。'));
           break;
         case 'point-geometry':
         case 'point-pick': {
@@ -1783,7 +1787,7 @@ function StudioWorkspace({
           setSelectedBlock({
             kind: d.kind === 'image-slot' ? 'image-slot' : 'element',
             slideIndex: clampSlideIndex(d.slideIndex, activeSlideIndexRef.current, total),
-            label: typeof d.label === 'string' && d.label.trim() ? d.label : '页面元素',
+            label: typeof d.label === 'string' && d.label.trim() ? d.label : tr('页面元素'),
             text: typeof d.text === 'string' ? d.text : '',
             slotId: typeof d.slotId === 'string' && d.slotId ? d.slotId : undefined,
             tagName: typeof d.tagName === 'string' && d.tagName ? d.tagName : undefined,
@@ -1827,7 +1831,7 @@ function StudioWorkspace({
             typeof d.sectionHtml === 'string'
           ) {
             setLiveSlideIssues(issuesOf(d.issues));
-            const reason = typeof d.reason === 'string' && d.reason.trim() ? d.reason : '画布内联改字';
+            const reason = typeof d.reason === 'string' && d.reason.trim() ? displayElementRole(d.reason) : tr('画布内联改字');
             void api
               .studioUpdateSection(
                 d.slideIndex,
@@ -2172,16 +2176,16 @@ function StudioWorkspace({
 
       const slideIndex = latestSlidesRef.current?.findIndex((slide) => slide.id === pick.slideId) ?? -1;
       if (slideIndex < 0) {
-        message.warning('选中的页面已不存在，请重新选择要修改的元素');
+        message.warning(tr('选中的页面已不存在，请重新选择要修改的元素'));
         return;
       }
       const pad = String(slideIndex + 1).padStart(2, '0');
       const codePrefix = isTemplateProject ? 'L' : 'P';
-      const snippet = pick.text.trim() || pick.role;
+      const snippet = pick.text.trim() || displayElementRole(pick.role);
       const refTarget: StudioRefTarget = {
         slideIndex,
         slideId: pick.slideId,
-        label: `${codePrefix}${pad} · ${pick.role}`,
+        label: `${codePrefix}${pad} · ${displayElementRole(pick.role)}`,
         snippet: snippet.slice(0, 180),
         ...(pick.slotId ? { slotId: pick.slotId } : {}),
         ...(pick.assetId ? { assetId: pick.assetId } : {}),
@@ -2198,7 +2202,7 @@ function StudioWorkspace({
 
       // Keep the draft mounted through validation, saves and IPC. The running effect closes it
       // when the turn starts. A preflight rejection must leave the same selection editable.
-      const sent = await handleSendChat(trimmed || '替换为该素材', undefined, {
+      const sent = await handleSendChat(trimmed || tr('替换为该素材'), undefined, {
         refTarget,
         ...(hasAssetRefs ? { assetRefs } : {}),
         editScope: 'active-slide',
@@ -2237,7 +2241,7 @@ function StudioWorkspace({
       if (!pick || !asset?.id || !targetProjectId || running || sendingChatRef.current) return false;
       const slideIndex = latestSlidesRef.current?.findIndex((slide) => slide.id === pick.slideId) ?? -1;
       if (slideIndex < 0) {
-        message.warning('选中的页面已不存在，请重新选择要修改的元素');
+        message.warning(tr('选中的页面已不存在，请重新选择要修改的元素'));
         return false;
       }
       const anchorId = pick.anchorId;
@@ -2321,17 +2325,17 @@ function StudioWorkspace({
         const undoKey = formatShortcutLabel('⌘Z');
         if (updatedSlideCount > 0 && res.updatedLogos) {
           message.success(
-            `已同步 ${updatedSlideCount} 页素材与最新品牌 Logo（页面改动可按 ${undoKey} 撤回）`,
+            tr('已同步 {0} 页素材与最新品牌 Logo（页面改动可按 {1} 撤回）', updatedSlideCount, undoKey),
           );
         } else if (updatedSlideCount > 0) {
-          message.success(`已同步 ${updatedSlideCount} 页最新素材，可按 ${undoKey} 撤回`);
+          message.success(tr('已同步 {0} 页最新素材，可按 {1} 撤回', updatedSlideCount, undoKey));
         } else if (res.updatedLogos) {
-          message.success('已同步最新品牌 Logo');
+          message.success(tr('已同步最新品牌 Logo'));
         } else {
-          message.success('已同步最新素材');
+          message.success(tr('已同步最新素材'));
         }
       } else {
-        message.info('当前素材已是最新版本');
+        message.info(tr('当前素材已是最新版本'));
       }
       await refreshOutdatedAssets(targetId);
     } catch (err) {
@@ -2483,7 +2487,7 @@ function StudioWorkspace({
         {
           slideIndex: idx,
           slideId: slide.id,
-          label: `P${pad} 讲稿 · ${slide.title || `第 ${idx + 1} 页`}`,
+          label: tr('P{0} 讲稿 · {1}', pad, slide.title || tr('第 {0} 页', idx + 1)),
           snippet,
         },
         'script',
@@ -2512,7 +2516,7 @@ function StudioWorkspace({
           }, 1800);
         })
         .catch(() => {
-          message.error('复制失败，请手动选中复制');
+          message.error(tr('复制失败，请手动选中复制'));
         });
     },
     [message],
@@ -2561,10 +2565,10 @@ function StudioWorkspace({
         }
         if (hasSlides) {
           modal.confirm({
-            title: '按大纲重新生成整套幻灯片？',
-            content: `将根据当前大纲重新生成全部 ${outlineDraft?.slides.length ?? project?.slides.length ?? 0} 页画面（各页历史版本仍会保留在回退列表里；口播稿可在定稿后统一生成）。`,
-            okText: '重新生成',
-            cancelText: '取消',
+            title: tr('按大纲重新生成整套幻灯片？'),
+            content: tr('将根据当前大纲重新生成全部 {0} 页画面（各页历史版本仍会保留在回退列表里；口播稿可在定稿后统一生成）。', outlineDraft?.slides.length ?? project?.slides.length ?? 0),
+            okText: tr('重新生成'),
+            cancelText: tr('取消'),
             onOk: async () => {
               if (running || sendingChatRef.current) return;
               sendingChatRef.current = true;
@@ -2665,9 +2669,9 @@ function StudioWorkspace({
   const handleCreateBlankOutline = useCallback(() => {
     const firstId = `s-${Date.now().toString(36)}-1`;
     const blank: StudioOutline = {
-      projectName: project?.title || '新建演示方案',
-      audience: '业务与信息化评审团队',
-      positioning: '一句话概括本方案的核心价值主张与交付目标',
+      projectName: project?.title || tr('新建演示方案'),
+      audience: tr('业务与信息化评审团队'),
+      positioning: tr('一句话概括本方案的核心价值主张与交付目标'),
       coreBase: '',
       boundaries: [],
       styleId: activeStyleId,
@@ -2677,10 +2681,10 @@ function StudioWorkspace({
       slides: [
         {
           id: firstId,
-          chapter: '开场',
-          title: project?.title || '新建演示方案',
+          chapter: tr('开场'),
+          title: project?.title || tr('新建演示方案'),
           layoutId: 'cover',
-          conclusion: '副标题或汇报单位署名',
+          conclusion: tr('副标题或汇报单位署名'),
           pointsMarkdown: '',
           visualBrief: '',
           speakerIntent: '',
@@ -2688,21 +2692,21 @@ function StudioWorkspace({
         },
         {
           id: `s-${Date.now().toString(36)}-2`,
-          chapter: '核心方案',
-          title: '在这里填写结论式页面主标题',
+          chapter: tr('核心方案'),
+          title: tr('在这里填写结论式页面主标题'),
           layoutId: 'auto',
-          conclusion: '一句话点明本页要传达的核心判断',
-          pointsMarkdown: '关键举措一：核心做法与量化成效\n关键举措二：架构支撑与运行机制\n关键举措三：落地周期与安全保障',
+          conclusion: tr('一句话点明本页要传达的核心判断'),
+          pointsMarkdown: tr('关键举措一：核心做法与量化成效\n关键举措二：架构支撑与运行机制\n关键举措三：落地周期与安全保障'),
           visualBrief: '',
           speakerIntent: '',
           budgetSec: 90,
         },
         {
           id: `s-${Date.now().toString(36)}-3`,
-          chapter: '总结',
-          title: '总结与下一步合作建议',
+          chapter: tr('总结'),
+          title: tr('总结与下一步合作建议'),
           layoutId: 'closing',
-          conclusion: '携手推进分阶段落地，确保业务成效可衡量',
+          conclusion: tr('携手推进分阶段落地，确保业务成效可衡量'),
           pointsMarkdown: '',
           visualBrief: '',
           speakerIntent: '',
@@ -2737,10 +2741,10 @@ function StudioWorkspace({
       const local = project?.slides.every(s => s.componentInfo?.status === 'ready');
       if (!local && !guardKey()) return;
       modal.confirm({
-        title: '切换整套视觉风格？',
-        content: local ? '将按新风格重新排版组件，保留现有数据和高亮。' : `将用 AI 把已生成的 ${latestSlidesRef.current?.length ?? 0} 页逐页迁移到新风格（各页旧版本仍可回退）。`,
-        okText: '迁移整套风格',
-        cancelText: '取消',
+        title: tr('切换整套视觉风格？'),
+        content: local ? tr('将按新风格重新排版组件，保留现有数据和高亮。') : tr('将用 AI 把已生成的 {0} 页逐页迁移到新风格（各页旧版本仍可回退）。', latestSlidesRef.current?.length ?? 0),
+        okText: tr('迁移整套风格'),
+        cancelText: tr('取消'),
         onOk: () => {
           void api
             .studioApplyTweaks({ styleId })
@@ -2802,10 +2806,10 @@ function StudioWorkspace({
     };
     if (project && project.slides.length > 0) {
       modal.confirm({
-        title: '按大纲重新生成整套幻灯片？',
-        content: `将根据当前大纲重新生成全部 ${outlineDraft?.slides.length ?? project.slides.length} 页画面（各页历史版本仍会保留在回退列表里；口播稿可在定稿后统一生成）。`,
-        okText: '重新生成',
-        cancelText: '取消',
+        title: tr('按大纲重新生成整套幻灯片？'),
+        content: tr('将根据当前大纲重新生成全部 {0} 页画面（各页历史版本仍会保留在回退列表里；口播稿可在定稿后统一生成）。', outlineDraft?.slides.length ?? project.slides.length),
+        okText: tr('重新生成'),
+        cancelText: tr('取消'),
         onOk: runGenerate,
       });
       return;
@@ -2856,11 +2860,11 @@ function StudioWorkspace({
     ).length;
     if (missingCount > 0) {
       const instance = modal.confirm({
-        title: `还有 ${missingCount} 页未生成口播稿`,
-        content: '建议先通读最终画布一次性生成全篇连贯口播稿，再转入提词器；也可以先直接同步当前画布。',
+        title: tr('还有 {0} 页未生成口播稿', missingCount),
+        content: tr('建议先通读最终画布一次性生成全篇连贯口播稿，再转入提词器；也可以先直接同步当前画布。'),
         footer: (
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-            <Button onClick={() => instance.destroy()}>取消</Button>
+            <Button onClick={() => instance.destroy()}>{tr('取消')}</Button>
             <Button
               onClick={() => {
                 instance.destroy();
@@ -2868,7 +2872,7 @@ function StudioWorkspace({
                 void executeSyncToPrep(targetProjectId);
               }}
             >
-              直接同步
+              {tr('直接同步')}
             </Button>
             <Button
               type="primary"
@@ -2896,7 +2900,7 @@ function StudioWorkspace({
                 }
               }}
             >
-              生成口播稿并转入
+              {tr('生成口播稿并转入')}
             </Button>
           </div>
         ),
@@ -3131,7 +3135,7 @@ function StudioWorkspace({
       const targetProjectId = projectIdRef.current ?? undefined;
       try {
         const saved = await api.studioUpdateCards(idx, cards, targetProjectId);
-        if (saved && !opts?.silent) message.success(`P${idx + 1} 讲稿与提词卡已保存`);
+        if (saved && !opts?.silent) message.success(tr('P{0} 讲稿与提词卡已保存', idx + 1));
         return saved;
       } catch (err) {
         message.error(cleanRpcError(err));
@@ -3220,15 +3224,15 @@ function StudioWorkspace({
               key: 'images',
               icon: <RiImage2Line size={14} />,
               label:
-                pendingSlotsTotal > 0 ? `配图中心（${pendingSlotsTotal} 处待补齐）` : '配图中心',
+                pendingSlotsTotal > 0 ? tr('配图中心（{0} 处待补齐）', pendingSlotsTotal) : tr('配图中心'),
             },
             {
               key: 'check',
               icon: <RiShieldCheckLine size={14} />,
               label:
                 totalCheckIssues > 0
-                  ? `全篇版面检查（${totalCheckIssues} 处待处理）`
-                  : '全篇版面检查',
+                  ? tr('全篇版面检查（{0} 处待处理）', totalCheckIssues)
+                  : tr('全篇版面检查'),
             },
           ]
         : []),
@@ -3237,7 +3241,7 @@ function StudioWorkspace({
             {
               key: 'tweaks',
               icon: <RiEqualizerLine size={14} />,
-              label: '全局风格与品牌微调',
+              label: tr('全局风格与品牌微调'),
             },
           ]
         : []),
@@ -3247,17 +3251,17 @@ function StudioWorkspace({
             {
               key: 'export-pptx',
               icon: <RiSlideshowLine size={14} />,
-              label: '导出可编辑 PPTX（含演讲者备注）',
+              label: tr('导出可编辑 PPTX（含演讲者备注）'),
             },
             {
               key: 'export-pdf',
               icon: <RiDownload2Line size={14} />,
-              label: '导出矢量 PDF',
+              label: tr('导出矢量 PDF'),
             },
             {
               key: 'export-html',
               icon: <RiHtml5Line size={14} />,
-              label: '导出独立演示 HTML (.html)',
+              label: tr('导出独立演示 HTML (.html)'),
             },
           ]
         : []),
@@ -3266,7 +3270,7 @@ function StudioWorkspace({
             {
               key: 'export-md',
               icon: <RiFileTextLine size={14} />,
-              label: '导出大纲文档 (.md)',
+              label: tr('导出大纲文档 (.md)'),
             },
           ]
         : []),
@@ -3277,12 +3281,12 @@ function StudioWorkspace({
               key: 'delete-project',
               danger: true,
               icon: <RiDeleteBinLine size={14} />,
-              label: '删除当前方案',
+              label: tr('删除当前方案'),
             },
           ]
         : []),
     ],
-    [hasSlides, pendingSlotsTotal, totalCheckIssues, hasOutlineObj, hasOutline, hasProjectObj],
+    [uiLocale(), hasSlides, pendingSlotsTotal, totalCheckIssues, hasOutlineObj, hasOutline, hasProjectObj],
   );
 
   const handleOverflowMenuClick: MenuProps['onClick'] = async ({ key }) => {
@@ -3337,12 +3341,12 @@ function StudioWorkspace({
       case 'delete-project':
         if (!project) break;
         modal.confirm({
-          title: `删除创作坊方案「${project.title}」？`,
+          title: tr('删除创作坊方案「{0}」？', project.title),
           content:
-            '该方案的大纲与 HTML 画布文件将移入废纸篓；如果之前已同步到项目，项目里的提词卡不受影响。',
-          okText: '删除方案',
+            tr('该方案的大纲与 HTML 画布文件将移入废纸篓；如果之前已同步到项目，项目里的提词卡不受影响。'),
+          okText: tr('删除方案'),
           okButtonProps: { danger: true },
-          cancelText: '取消',
+          cancelText: tr('取消'),
           onOk: async () => {
             discardPendingOutline();
             try {
@@ -3397,8 +3401,8 @@ function StudioWorkspace({
             if (mountedRef.current && activeProjectIdRef.current === pid) {
               message.warning(
                 extracted.reason === 'codec-unsupported'
-                  ? `视频「${vid.name}」编码暂不被内置播放器支持（常见于 HEVC/H.265 .mov），建议转为 H.264 .mp4 后再使用`
-                  : `无法读取视频「${vid.name}」的首帧，请确认文件未损坏`,
+                  ? tr('视频「{0}」编码暂不被内置播放器支持（常见于 HEVC/H.265 .mov），建议转为 H.264 .mp4 后再使用', vid.name)
+                  : tr('无法读取视频「{0}」的首帧，请确认文件未损坏', vid.name),
                 6,
               );
             }
@@ -3466,8 +3470,8 @@ function StudioWorkspace({
     genEtaSec == null
       ? null
       : genEtaSec >= 60
-        ? `约剩 ${Math.round(genEtaSec / 60)} 分钟`
-        : `约剩 ${genEtaSec} 秒`;
+        ? tr('约剩 {0} 分钟', Math.round(genEtaSec / 60))
+        : tr('约剩 {0} 秒', genEtaSec);
 
   const outlineDone = hasOutline || hasSlides;
   const slidesDone = hasSlides;
@@ -3502,22 +3506,22 @@ function StudioWorkspace({
         {
           key: 'outline',
           num: '1',
-          label: '设计规范',
+          label: tr('设计规范'),
           count: project?.designSources?.length ?? 0,
           done: Boolean(project?.templateDraft?.styleMd?.trim()),
         },
         {
           key: 'slides',
           num: '2',
-          label: '版式画布',
+          label: tr('版式画布'),
           count: slidesCount,
           done: slidesDone,
         },
       ]
     : [
-        { key: 'outline', num: '1', label: '大纲', count: outlineCount, done: outlineDone },
-        { key: 'slides', num: '2', label: '页面', count: slidesCount, done: slidesDone },
-        { key: 'script', num: '3', label: '讲稿', count: scriptReadyCount, done: scriptsDone },
+        { key: 'outline', num: '1', label: tr('大纲'), count: outlineCount, done: outlineDone },
+        { key: 'slides', num: '2', label: tr('页面'), count: slidesCount, done: slidesDone },
+        { key: 'script', num: '3', label: tr('讲稿'), count: scriptReadyCount, done: scriptsDone },
       ];
 
   const activeImagingProgress = useMemo(
@@ -3531,7 +3535,7 @@ function StudioWorkspace({
 
   const activeWikis = useMemo(() => wikis.filter((w) => !w.archived), [wikis]);
   const assignedWiki = wikis.find((wiki) => wiki.id === project?.wikiId);
-  const displayTitle = project?.title || (isTemplateProject ? '未命名模板' : '未命名演示方案');
+  const displayTitle = project?.title || (isTemplateProject ? tr('未命名模板') : tr('未命名演示方案'));
 
   const libraryUploadedImages = useMemo(
     () => uploadedImages.filter((img) => img.origin === 'library'),
@@ -3676,7 +3680,7 @@ function StudioWorkspace({
 
   const saveImgKindOptions = useMemo<AssetSelectOption<AssetKind>[]>(
     () => ASSET_KIND_ORDER.map((k) => ({ value: k, label: ASSET_KIND_META[k].label })),
-    [],
+    [uiLocale()],
   );
 
   const briefPopoverContent = useMemo(
@@ -3692,9 +3696,9 @@ function StudioWorkspace({
             <span className="studio-brief-pop__outdated-dot" aria-hidden="true" />
             <span
               className="studio-brief-pop__outdated-text"
-              title={outdatedAssets.map((a) => a.assetName).join('、')}
+              title={outdatedAssets.map((a) => a.assetName).join(tr('、'))}
             >
-              <strong>{outdatedAssets.length}</strong> 项资源库素材有新版本
+              <strong>{outdatedAssets.length}</strong> {tr('项资源库素材有新版本')}
             </span>
             <button
               type="button"
@@ -3707,13 +3711,13 @@ function StudioWorkspace({
               ) : (
                 <RiRefreshLine size={12} aria-hidden="true" />
               )}
-              <span>同步最新</span>
+              <span>{tr('同步最新')}</span>
             </button>
           </div>
         )}
         <div className="studio-brief-pop__section">
           <div className="studio-brief-pop__head">
-            <strong>已添加的文件与图片</strong>
+            <strong>{tr('已添加的文件与图片')}</strong>
             <button
               type="button"
               className="studio-brief-pop__add"
@@ -3721,13 +3725,13 @@ function StudioWorkspace({
               onClick={() => void api.studioChooseBriefFiles().catch((err) => message.error(cleanRpcError(err)))}
             >
               <RiAddLine size={13} />
-              <span>添加文件</span>
+              <span>{tr('添加文件')}</span>
             </button>
           </div>
 
           {briefFiles.length === 0 && uploadedImagesCount === 0 && uploadedVideosCount === 0 ? (
             <p className="studio-brief-pop__empty">
-              暂无已添加的参考文件或图片，可直接在下方聊天栏点击回形针、从资源库选图、拖入或粘贴图片。
+              {tr('暂无已添加的参考文件或图片，可直接在下方聊天栏点击回形针、从资源库选图、拖入或粘贴图片。')}
             </p>
           ) : (
             <div className="studio-brief-pop__files">
@@ -3736,14 +3740,14 @@ function StudioWorkspace({
                   <RiFileTextLine size={13} className="studio-brief-pop__file-icon" />
                   <span className="studio-brief-pop__file-name">{f.name}</span>
                   <span className="studio-brief-pop__file-chars">
-                    {f.chars > 0 ? formatBriefChars(f.chars) : '0 字'}
+                    {f.chars > 0 ? formatBriefChars(f.chars) : tr('0 字')}
                   </span>
                   {!running && (
                     <button
                       type="button"
                       className="studio-brief-pop__file-rm"
                       onClick={() => void api.studioRemoveBriefFile(idx).catch((err) => message.error(cleanRpcError(err)))}
-                      aria-label={`移除 ${f.name}`}
+                      aria-label={tr('移除 {0}', f.name)}
                     >
                       <RiCloseLine size={13} />
                     </button>
@@ -3754,7 +3758,7 @@ function StudioWorkspace({
               {libraryUploadedImages.length > 0 && (
                 <div className="studio-brief-pop__group">
                   <div className="studio-brief-pop__group-head">
-                    <span>来自资源库</span>
+                    <span>{tr('来自资源库')}</span>
                     <span className="studio-brief-pop__group-cnt">{libraryUploadedImages.length}</span>
                   </div>
                   {libraryUploadedImages.map((img) => {
@@ -3767,7 +3771,7 @@ function StudioWorkspace({
                       <div key={img.id} className="studio-brief-pop__file" title={`${img.name} (${img.assetRelPath})`}>
                         <RiImage2Line size={13} className="studio-brief-pop__file-icon" />
                         <span className="studio-brief-pop__file-name">{img.name}</span>
-                        <span className="studio-brief-pop__badge studio-brief-pop__badge--lib">资源库</span>
+                        <span className="studio-brief-pop__badge studio-brief-pop__badge--lib">{tr('资源库')}</span>
                         {kindShort && (
                           <span className="studio-brief-pop__file-chars">{kindShort}</span>
                         )}
@@ -3778,7 +3782,7 @@ function StudioWorkspace({
                             onClick={() =>
                               void api.studioRemoveUploadedImage(img.id).catch((err) => message.error(cleanRpcError(err)))
                             }
-                            aria-label={`移除 ${img.name}`}
+                            aria-label={tr('移除 {0}', img.name)}
                           >
                             <RiCloseLine size={13} />
                           </button>
@@ -3793,7 +3797,7 @@ function StudioWorkspace({
                 <div className="studio-brief-pop__group">
                   {libraryUploadedImages.length > 0 && (
                     <div className="studio-brief-pop__group-head">
-                      <span>本次临时图片</span>
+                      <span>{tr('本次临时图片')}</span>
                       <span className="studio-brief-pop__group-cnt">{sessionUploadedImages.length}</span>
                     </div>
                   )}
@@ -3806,17 +3810,17 @@ function StudioWorkspace({
                           <RiImage2Line size={13} className="studio-brief-pop__file-icon" />
                           <span className="studio-brief-pop__file-name">{img.name}</span>
                           <span className="studio-brief-pop__file-chars">
-                            {img.isLogo ? 'Logo' : '图片'}
+                            {img.isLogo ? 'Logo' : tr('图片')}
                           </span>
                           <button
                             type="button"
                             className={`studio-brief-pop__save-btn ${isDraftOpen ? 'is-active' : ''}`}
                             disabled={running || savingImageId !== null}
-                            title="将该临时图片沉淀保存到资源库，后续 PPT 可随时复用"
+                            title={tr('将该临时图片沉淀保存到资源库，后续 PPT 可随时复用')}
                             onClick={() => handleOpenSaveImageDraft(img)}
                           >
                             <RiBookmarkLine size={11} aria-hidden="true" />
-                            <span>存到资源库</span>
+                            <span>{tr('存到资源库')}</span>
                           </button>
                           {!running && (
                             <button
@@ -3825,7 +3829,7 @@ function StudioWorkspace({
                               onClick={() =>
                                 void api.studioRemoveUploadedImage(img.id).catch((err) => message.error(cleanRpcError(err)))
                               }
-                              aria-label={`移除 ${img.name}`}
+                              aria-label={tr('移除 {0}', img.name)}
                             >
                               <RiCloseLine size={13} />
                             </button>
@@ -3835,8 +3839,8 @@ function StudioWorkspace({
                         {isDraftOpen && saveImgDraft && (
                           <div className="studio-brief-pop__save-box">
                             <div className="studio-brief-pop__save-row">
-                              <span className="studio-brief-pop__save-k">归属</span>
-                              <div className="studio-brief-pop__save-scopes" role="group" aria-label="归属作用域">
+                              <span className="studio-brief-pop__save-k">{tr('归属')}</span>
+                              <div className="studio-brief-pop__save-scopes" role="group" aria-label={tr('归属作用域')}>
                                 {assignedWiki && (
                                   <button
                                     type="button"
@@ -3851,7 +3855,7 @@ function StudioWorkspace({
                                       )
                                     }
                                   >
-                                    当前项目
+                                    {tr('当前项目')}
                                   </button>
                                 )}
                                 <button
@@ -3867,7 +3871,7 @@ function StudioWorkspace({
                                     )
                                   }
                                 >
-                                  全局
+                                  {tr('全局')}
                                 </button>
                                 {!assignedWiki && activeWikis.length > 0 && (
                                   <button
@@ -3889,7 +3893,7 @@ function StudioWorkspace({
                                       )
                                     }
                                   >
-                                    指定项目
+                                    {tr('指定项目')}
                                   </button>
                                 )}
                               </div>
@@ -3897,11 +3901,11 @@ function StudioWorkspace({
 
                             {!assignedWiki && saveImgDraft.scope === 'project' && activeWikis.length > 0 && (
                               <div className="studio-brief-pop__save-row">
-                                <span className="studio-brief-pop__save-k">项目</span>
+                                <span className="studio-brief-pop__save-k">{tr('项目')}</span>
                                 <AssetSelect
                                   size="sm"
                                   className="studio-brief-pop__save-select"
-                                  ariaLabel="选择归属项目"
+                                  ariaLabel={tr('选择归属项目')}
                                   value={saveImgDraft.wikiId ?? activeWikis[0]?.id ?? ''}
                                   options={saveImgWikiOptions}
                                   disabled={isSavingThis}
@@ -3915,11 +3919,11 @@ function StudioWorkspace({
                             )}
 
                             <div className="studio-brief-pop__save-row">
-                              <span className="studio-brief-pop__save-k">分类</span>
+                              <span className="studio-brief-pop__save-k">{tr('分类')}</span>
                               <AssetSelect<AssetKind>
                                 size="sm"
                                 className="studio-brief-pop__save-select"
-                                ariaLabel="选择素材分类"
+                                ariaLabel={tr('选择素材分类')}
                                 value={saveImgDraft.kind}
                                 options={saveImgKindOptions}
                                 disabled={isSavingThis}
@@ -3938,7 +3942,7 @@ function StudioWorkspace({
                                 disabled={isSavingThis}
                                 onClick={() => setSaveImgDraft(null)}
                               >
-                                取消
+                                {tr('取消')}
                               </button>
                               <button
                                 type="button"
@@ -3951,7 +3955,7 @@ function StudioWorkspace({
                                 ) : (
                                   <RiCheckLine size={12} aria-hidden="true" />
                                 )}
-                                <span>{isSavingThis ? '保存中…' : '确认存入'}</span>
+                                <span>{isSavingThis ? tr('保存中…') : tr('确认存入')}</span>
                               </button>
                             </div>
                           </div>
@@ -3967,14 +3971,14 @@ function StudioWorkspace({
                   <RiFilmLine size={13} className="studio-brief-pop__file-icon" />
                   <span className="studio-brief-pop__file-name">{vid.name}</span>
                   <span className="studio-brief-pop__file-chars">
-                    {vid.durationSec ? formatVideoDuration(vid.durationSec) : '视频'}
+                    {vid.durationSec ? formatVideoDuration(vid.durationSec) : tr('视频')}
                   </span>
                   {!running && (
                     <button
                       type="button"
                       className="studio-brief-pop__file-rm"
                       onClick={() => void api.studioRemoveUploadedVideo(vid.id).catch((err) => message.error(cleanRpcError(err)))}
-                      aria-label={`移除 ${vid.name}`}
+                      aria-label={tr('移除 {0}', vid.name)}
                     >
                       <RiCloseLine size={13} />
                     </button>
@@ -3986,7 +3990,7 @@ function StudioWorkspace({
         </div>
 
         <div className="studio-brief-pop__section">
-          <label className="studio-brief-pop__label">听众与补充口径</label>
+          <label className="studio-brief-pop__label">{tr('听众与补充口径')}</label>
           <Input.TextArea
             rows={2}
             disabled={running}
@@ -3996,12 +4000,12 @@ function StudioWorkspace({
               setBgDraft(e.target.value);
             }}
             onBlur={() => flushBgDraft()}
-            placeholder="例如：面向评审专家，突出量化收益，不现场承诺报价…"
+            placeholder={tr('例如：面向评审专家，突出量化收益，不现场承诺报价…')}
           />
         </div>
       </div>
     ),
-    [
+    [uiLocale(),
       studioTheme.appearance,
       studioTheme.themeId,
       studioTheme.contrastStyle,
@@ -4037,7 +4041,7 @@ function StudioWorkspace({
       style={studioTheme.contrastStyle}
     >
       {/* ── Top Bar: Minimalist Back Breadcrumb · Centered 3-Step Flow · Primary Action ── */}
-      <header className="topbar drag studio-topbar">
+      <header className={`topbar drag studio-topbar${isTemplateProject ? ' studio-topbar--template' : ''}`}>
         <div className="studio-topbar__crumb studio-editor-crumb studio-no-drag">
           <button
             type="button"
@@ -4048,21 +4052,21 @@ function StudioWorkspace({
             }}
             aria-label={
               isTemplateProject
-                ? '返回模板库'
+                ? tr('返回模板库')
                 : returnProject
-                  ? `返回项目「${returnProject.name}」`
-                  : '返回创作坊首页'
+                  ? tr('返回项目「{0}」', returnProject.name)
+                  : tr('返回创作坊首页')
             }
             title={
               isTemplateProject
-                ? '返回模板库'
+                ? tr('返回模板库')
                 : returnProject
-                  ? `返回项目「${returnProject.name}」`
-                  : '返回创作坊首页'
+                  ? tr('返回项目「{0}」', returnProject.name)
+                  : tr('返回创作坊首页')
             }
           >
             <RiArrowLeftLine size={14} />
-            <span>{isTemplateProject ? '模板库' : '返回'}</span>
+            <span>{isTemplateProject ? tr('模板库') : tr('返回')}</span>
           </button>
           <span className="studio-topbar__sep" aria-hidden="true">
             /
@@ -4078,9 +4082,9 @@ function StudioWorkspace({
             >
               {project?.templateDraft?.publishedAt
                 ? project.templateDraft.dirtySincePublish
-                  ? '模板 · 有改动'
-                  : `已发布 v${project.templateDraft.publishedVersion ?? 1}`
-                : '模板设计'}
+                  ? tr('模板 · 有改动')
+                  : tr('已发布 v{0}', project.templateDraft.publishedVersion ?? 1)
+                : tr('模板设计')}
             </Tag>
           )}
           {!isTemplateProject && wikis.filter((w) => !w.archived).length > 0 && project && (
@@ -4099,7 +4103,7 @@ function StudioWorkspace({
                         <span className="auro-menu-row">
                           <span className="auro-menu-row__label">{w.name}</span>
                           <span className="auro-menu-row__meta">
-                            {w.rawCount} 资料 · {w.qaCount} 题
+                            {tr('{0} 资料 · {1} 题', w.rawCount, w.qaCount)}
                           </span>
                           {project.wikiId === w.id && (
                             <RiCheckLine size={13} className="auro-menu-row__check" aria-hidden="true" />
@@ -4113,7 +4117,7 @@ function StudioWorkspace({
                         { type: 'divider' as const },
                         {
                           key: '__none__',
-                          label: '移至未归类文稿',
+                          label: tr('移至未归类文稿'),
                           onClick: () => void api.studioAssignProjectWiki(project.id, null),
                         },
                       ]
@@ -4124,18 +4128,18 @@ function StudioWorkspace({
               <button
                 type="button"
                 className="studio-pill-btn studio-project-picker"
-                aria-label={assignedWiki ? `归属项目：${assignedWiki.name}，点击更改` : '设置归属项目'}
-                title={assignedWiki ? `归属项目：${assignedWiki.name}` : '设置当前方案所属项目（自动读取该项目资料与真题）'}
+                aria-label={assignedWiki ? tr('归属项目：{0}，点击更改', assignedWiki.name) : tr('设置归属项目')}
+                title={assignedWiki ? tr('归属项目：{0}', assignedWiki.name) : tr('设置当前方案所属项目（自动读取该项目资料与真题）')}
               >
                 {assignedWiki ? <ProjectIcon icon={assignedWiki.icon} size={13} /> : <RiBookMarkedLine size={13} />}
-                <span>{assignedWiki?.name ?? '归属项目'}</span>
+                <span>{assignedWiki?.name ?? tr('归属项目')}</span>
                 <RiArrowDownSLine size={12} />
               </button>
             </Dropdown>
           )}
         </div>
 
-        <nav className="studio-steps overview-segments studio-no-drag" aria-label="创作流程步骤">
+        <nav className="studio-steps overview-segments studio-no-drag" aria-label={tr('创作流程步骤')}>
           {stepItems.map((s) => {
             const isActive = step === s.key;
             const showLiveDot =
@@ -4153,7 +4157,7 @@ function StudioWorkspace({
                 key={s.key}
                 type="button"
                 className={`studio-step-btn ${isActive ? 'on' : ''} ${s.done ? 'is-done' : 'is-pending'}`}
-                title={s.count > 0 ? `${s.label}（${s.count}）` : s.label}
+                title={s.count > 0 ? tr('{0}（{1}）', s.label, s.count) : s.label}
                 aria-current={isActive ? 'step' : undefined}
                 onClick={() => selectStep(s.key)}
               >
@@ -4167,8 +4171,8 @@ function StudioWorkspace({
                 {showLiveDot && (
                   <span
                     className="studio-step-live-dot"
-                    title={runningTurnChannel === 'script' ? '讲稿助手正在执行任务' : 'PPT 助手正在执行任务'}
-                    aria-label={runningTurnChannel === 'script' ? '讲稿助手运行中' : 'PPT 助手运行中'}
+                    title={runningTurnChannel === 'script' ? tr('讲稿助手正在执行任务') : tr('PPT 助手正在执行任务')}
+                    aria-label={runningTurnChannel === 'script' ? tr('讲稿助手运行中') : tr('PPT 助手运行中')}
                   />
                 )}
               </button>
@@ -4178,15 +4182,15 @@ function StudioWorkspace({
 
         <div className="studio-topbar__actions studio-no-drag">
           {hasSlides && project?.checkReport && totalCheckIssues > 0 && (
-            <Tooltip title={`全篇版面检查：${totalCheckIssues} 处待处理`}>
+            <Tooltip title={tr('全篇版面检查：{0} 处待处理', totalCheckIssues)}>
               <button
                 type="button"
                 className="studio-pill-btn studio-pill-btn--warn"
                 onClick={() => setCheckOpen(true)}
-                aria-label={`全篇版面检查：${totalCheckIssues} 处待处理`}
+                aria-label={tr('全篇版面检查：{0} 处待处理', totalCheckIssues)}
               >
                 <RiErrorWarningLine size={14} />
-                <span className="studio-compact-hide">待收口</span>
+                <span className="studio-compact-hide">{tr('待收口')}</span>
                 <span className="studio-pill-count">{totalCheckIssues}</span>
               </button>
             </Tooltip>
@@ -4196,7 +4200,7 @@ function StudioWorkspace({
             <>
               {onOpenTemplates && (
                 <Button size="small" disabled={running} onClick={onOpenTemplates}>
-                  查看模板库
+                  {tr('查看模板库')}
                 </Button>
               )}
               <Button
@@ -4207,20 +4211,20 @@ function StudioWorkspace({
                 disabled={running || !hasSlides}
                 onClick={() => void handlePublishTemplate()}
               >
-                {project?.templateDraft?.publishedAt ? '更新到模板库' : '发布到模板库'}
+                {project?.templateDraft?.publishedAt ? tr('更新到模板库') : tr('发布到模板库')}
               </Button>
             </>
           ) : hasSlides ? (
             <>
               <Space.Compact size="small">
-                <Tooltip title={`从第 1 页开始放映 · ${formatShortcutLabel('⇧⌘↩')}`}>
+                <Tooltip title={tr('从第 1 页开始放映 · {0}', formatShortcutLabel('⇧⌘↩'))}>
                   <Button
                     icon={<RiPlayFill size={14} />}
-                    aria-label="放映"
+                    aria-label={tr('放映')}
                     disabled={running}
                     onClick={() => handleStartPreviewShow(1)}
                   >
-                    <span className="studio-action-label">放映</span>
+                    <span className="studio-action-label">{tr('放映')}</span>
                   </Button>
                 </Tooltip>
                 <Dropdown
@@ -4229,16 +4233,16 @@ function StudioWorkspace({
                   placement="bottomRight"
                   menu={{
                     items: [
-                      { key: 'start', label: '从第 1 页放映', extra: formatShortcutLabel('⇧⌘↩') },
+                      { key: 'start', label: tr('从第 1 页放映'), extra: formatShortcutLabel('⇧⌘↩') },
                       {
                         key: 'current',
-                        label: `从当前页（P${activeSlideIndex + 1}）放映`,
+                        label: tr('从当前页（P{0}）放映', activeSlideIndex + 1),
                         extra: formatShortcutLabel('⌘↩'),
                       },
                       { type: 'divider' },
                       {
                         key: 'pure',
-                        label: purePreview ? '退出画布内纯享预览' : '画布内纯享预览（收起缩略图）',
+                        label: purePreview ? tr('退出画布内纯享预览') : tr('画布内纯享预览（收起缩略图）'),
                       },
                     ],
                     onClick: ({ key }) => {
@@ -4251,12 +4255,12 @@ function StudioWorkspace({
                     },
                   }}
                 >
-                  <Button icon={<RiArrowDownSLine size={14} />} aria-label="放映选项" />
+                  <Button icon={<RiArrowDownSLine size={14} />} aria-label={tr('放映选项')} />
                 </Dropdown>
               </Space.Compact>
 
               {pendingOutlineCount > 0 && step !== 'outline' && (
-                <Tooltip title={`仅生成新增、出错或资料有变的 ${pendingOutlineCount} 页幻灯片与提词卡，保留其他页`}>
+                <Tooltip title={tr('仅生成新增、出错或资料有变的 {0} 页幻灯片与提词卡，保留其他页', pendingOutlineCount)}>
                   <Button
                     size="small"
                     type="primary"
@@ -4264,7 +4268,7 @@ function StudioWorkspace({
                     disabled={running}
                     onClick={() => void handleGeneratePendingSlides()}
                   >
-                    仅生成这 {pendingOutlineCount} 页
+                    {tr('仅生成这 {0} 页', pendingOutlineCount)}
                   </Button>
                 </Tooltip>
               )}
@@ -4272,20 +4276,21 @@ function StudioWorkspace({
               <Tooltip
                 title={
                   project?.wikiId
-                    ? '导出 PDF 与提词卡同步到所属项目，并进入提词演练页'
-                    : '导出 PDF 与提词卡同步到项目方案库，并进入提词演练页'
+                    ? tr('导出 PDF 与提词卡同步到所属项目，并进入提词演练页')
+                    : tr('导出 PDF 与提词卡同步到项目方案库，并进入提词演练页')
                 }
               >
                 <Button
                   size="small"
                   type={pendingOutlineCount > 0 || step === 'outline' ? 'default' : 'primary'}
                   icon={<RiCheckDoubleLine size={14} />}
-                  aria-label="同步到项目"
+                  aria-label={tr('同步到项目')}
                   disabled={running}
                   onClick={handleClickSyncToPrep}
                 >
                   <span className="studio-action-label">
-                    同步<span className="studio-compact-hide">到项目</span>
+                    <span className="studio-compact-hide">{tr('同步到项目')}</span>
+                    <span className="studio-compact-only">{tr('同步')}</span>
                   </span>
                 </Button>
               </Tooltip>
@@ -4300,7 +4305,7 @@ function StudioWorkspace({
                 disabled={running}
                 onClick={handleGenerateDeck}
               >
-                生成幻灯片
+                {tr('生成幻灯片')}
               </Button>
             )
           )}
@@ -4316,8 +4321,8 @@ function StudioWorkspace({
                 type="button"
                 className="icon-button studio-more-btn"
                 disabled={running}
-                aria-label="更多操作"
-                title="配图中心、版面检查、导出与方案管理"
+                aria-label={tr('更多操作')}
+                title={tr('配图中心、版面检查、导出与方案管理')}
               >
                 <RiMoreFill size={17} />
                 {pendingSlotsTotal > 0 && <i className="studio-more-btn__dot" />}
@@ -4326,14 +4331,14 @@ function StudioWorkspace({
           )}
 
           <Tooltip
-            title={workbenchCollapsed ? '展开右侧工作台' : '收起右侧工作台以放大画面'}
+            title={workbenchCollapsed ? tr('展开右侧工作台') : tr('收起右侧工作台以放大画面')}
             placement="bottomRight"
           >
             <button
               type="button"
               className={`icon-button studio-wb-toggle-btn ${!workbenchCollapsed ? 'is-active' : ''}`}
               onClick={() => setWorkbenchCollapsed((v) => !v)}
-              aria-label={workbenchCollapsed ? '展开右侧工作台' : '收起右侧工作台'}
+              aria-label={workbenchCollapsed ? tr('展开右侧工作台') : tr('收起右侧工作台')}
               aria-pressed={!workbenchCollapsed}
             >
               <SidebarIcon size={16} side="right" />
@@ -4354,7 +4359,7 @@ function StudioWorkspace({
         className={`studio-body ${resizingWorkbench ? 'is-resizing-wb' : ''}`}
       >
         {/* Main Canvas / Stage */}
-        <main className="studio-stage" aria-label="PPT 主舞台">
+        <main className="studio-stage" aria-label={tr('PPT 主舞台')}>
           {/* Keep live deck iframe mounted once slides exist so switching steps never reloads */}
           {hasSlides && (
             <div
@@ -4365,10 +4370,11 @@ function StudioWorkspace({
                 <iframe
                   key={mountedDeckUrl}
                   ref={iframeRef}
+                  onLoad={syncDeckLocale}
                   src={mountedDeckUrl}
                   className="studio-iframe"
                   sandbox="allow-scripts allow-same-origin"
-                  title="PPT 创作坊画布"
+                  title={tr('PPT 创作坊画布')}
                 />
               )}
 
@@ -4391,8 +4397,8 @@ function StudioWorkspace({
                         <button
                           type="button"
                           className="studio-live-gen-ring"
-                          title={`已完成 ${doneSlidesCount} / ${slidesCount} 页 · 点击查看正在生成的 ${genTag}`}
-                          aria-label={`已完成 ${doneSlidesCount} / ${slidesCount} 页，正在生成第 ${genNo} 页，点击跳转`}
+                          title={tr('已完成 {0} / {1} 页 · 点击查看正在生成的 {2}', doneSlidesCount, slidesCount, genTag)}
+                          aria-label={tr('已完成 {0} / {1} 页，正在生成第 {2} 页，点击跳转', doneSlidesCount, slidesCount, genNo)}
                           onClick={() => jumpToSlide(generatingSlideIndex, false)}
                         >
                           <span className="studio-live-gen-ring__dial" aria-hidden="true">
@@ -4413,7 +4419,7 @@ function StudioWorkspace({
                           </span>
                           <span className="studio-live-gen-ring__text">
                             <span className="studio-live-gen-ring__meta">
-                              正在生成第 <FlowNumber value={genNo} /> / {slidesCount} 页
+                              {tr('正在生成第')} <FlowNumber value={genNo} /> {tr('/ {0} 页', slidesCount)}
                               {genEtaLabel ? ` · ${genEtaLabel}` : ''}
                             </span>
                             <span
@@ -4439,7 +4445,7 @@ function StudioWorkspace({
                         )}
                         {allSlidesDone && (
                           <strong className="studio-live-gen-bar__done-label">
-                            {slidesCount} 页已生成 ·
+                            {tr('{0} 页已生成 ·', slidesCount)}
                           </strong>
                         )}
                         <span
@@ -4468,15 +4474,15 @@ function StudioWorkspace({
                   <Tooltip
                     title={
                       pointMode
-                        ? '正在「指哪改哪」模式：点画布任意处直接输入指令（Esc 退出）'
-                        : '进入「指哪改哪」模式：点击页面任意位置，直接在鼠标旁输入局部修改指令'
+                        ? tr('正在「指哪改哪」模式：点画布任意处直接输入指令（Esc 退出）')
+                        : tr('进入「指哪改哪」模式：点击页面任意位置，直接在鼠标旁输入局部修改指令')
                     }
                     placement="bottom"
                   >
                     <button
                       type="button"
                       className={`studio-point-btn ${pointMode ? 'is-active' : ''}`}
-                      aria-label={pointMode ? '退出指哪改哪模式' : '指哪改哪'}
+                      aria-label={pointMode ? tr('退出指哪改哪模式') : tr('指哪改哪')}
                       aria-pressed={pointMode}
                       onClick={() => setPointMode((v) => !v)}
                     >
@@ -4503,24 +4509,24 @@ function StudioWorkspace({
                 )}
 
                 {!running && !purePreview && (currentRevisions.length > 0 || currentRedoDepth > 0) && (
-                  <div className="studio-undo-group" role="group" aria-label="单页撤销与重做">
-                    <Tooltip title={`撤销本页上一步修改（${formatShortcutLabel('⌘Z')}）`} placement="bottom">
+                  <div className="studio-undo-group" role="group" aria-label={tr('单页撤销与重做')}>
+                    <Tooltip title={tr('撤销本页上一步修改（{0}）', formatShortcutLabel('⌘Z'))} placement="bottom">
                       <button
                         type="button"
                         className="studio-undo-btn"
                         disabled={currentRevisions.length === 0}
-                        aria-label="撤销本页上一步修改"
+                        aria-label={tr('撤销本页上一步修改')}
                         onClick={() => void handleUndoSlide(activeSlideIndex)}
                       >
                         <RiArrowGoBackLine size={13} />
                       </button>
                     </Tooltip>
-                    <Tooltip title={`重做本页修改（${formatShortcutLabel('⇧⌘Z')}）`} placement="bottom">
+                    <Tooltip title={tr('重做本页修改（{0}）', formatShortcutLabel('⇧⌘Z'))} placement="bottom">
                       <button
                         type="button"
                         className="studio-undo-btn"
                         disabled={currentRedoDepth === 0}
-                        aria-label="重做本页修改"
+                        aria-label={tr('重做本页修改')}
                         onClick={() => void handleRedoSlide(activeSlideIndex)}
                       >
                         <RiArrowGoForwardLine size={13} />
@@ -4541,15 +4547,15 @@ function StudioWorkspace({
                     }}
                   >
                     <RiErrorWarningLine size={13} />
-                    <span>本页有 {liveSlideIssues.length} 处文字超限 · AI 收口</span>
+                    <span>{tr('本页有 {0} 处文字超限 · AI 收口', liveSlideIssues.length)}</span>
                   </button>
                 )}
 
                 {purePreview && !running && (
                   <div className="studio-canvas-banner">
-                    <span>纯享预览中</span>
+                    <span>{tr('纯享预览中')}</span>
                     <button type="button" onClick={() => setPurePreview(false)}>
-                      退出预览
+                      {tr('退出预览')}
                     </button>
                   </div>
                 )}
@@ -4564,14 +4570,14 @@ function StudioWorkspace({
                   placement="top-start"
                   gap={8}
                 >
-                  <span className="studio-float-bar__label" title={selectedBlock.label}>
-                    {selectedBlock.label}
+                  <span className="studio-float-bar__label" title={displayElementRole(selectedBlock.label)}>
+                    {displayElementRole(selectedBlock.label)}
                   </span>
 
                   {selectedBlock.hasOverflow && (
                     <span className="studio-float-bar__warn">
                       <RiErrorWarningLine size={12} />
-                      溢出/孤字
+                      {tr('溢出/孤字')}
                     </span>
                   )}
 
@@ -4587,7 +4593,7 @@ function StudioWorkspace({
                             {
                               slideIndex: selectedBlock.slideIndex,
                               slideId: selectedSlide?.id ?? `s-${selectedBlock.slideIndex}`,
-                              label: `${codePrefix}${pad} · ${selectedBlock.label}`,
+                              label: `${codePrefix}${pad} · ${displayElementRole(selectedBlock.label)}`,
                               snippet: selectedBlock.text,
                               ...(selectedBlock.slotId ? { slotId: selectedBlock.slotId } : {}),
                               ...(selectedBlock.tagName ? { tagName: selectedBlock.tagName } : {}),
@@ -4603,7 +4609,7 @@ function StudioWorkspace({
                           composerHandleRef.current?.focus();
                         }}
                       >
-                        @带入对话
+                        {tr('@带入对话')}
                       </button>
 
                       <button
@@ -4624,7 +4630,7 @@ function StudioWorkspace({
                         }}
                       >
                         <RiMagicLine size={13} />
-                        AI 缩句
+                        {tr('AI 缩句')}
                       </button>
 
                       {selectedBlock.canStepGroup && (
@@ -4639,7 +4645,7 @@ function StudioWorkspace({
                                 .catch((err) => message.error(cleanRpcError(err)))
                             }
                           >
-                            -1 步
+                            {tr('-1 步')}
                           </button>
                           <button
                             type="button"
@@ -4651,28 +4657,28 @@ function StudioWorkspace({
                                 .catch((err) => message.error(cleanRpcError(err)))
                             }
                           >
-                            +1 步
+                            {tr('+1 步')}
                           </button>
                         </>
                       )}
 
-                      <Tooltip title={selectedBlock.fontSize ? `调小字号（当前 ${selectedBlock.fontSize}px）` : '调小字号 -2px'}>
+                      <Tooltip title={selectedBlock.fontSize ? tr('调小字号（当前 {0}px）', selectedBlock.fontSize) : tr('调小字号 -2px')}>
                         <button
                           type="button"
                           className="studio-float-btn studio-float-btn--mono"
                           disabled={running}
-                          aria-label="调小字号"
+                          aria-label={tr('调小字号')}
                           onClick={() => postToCanvas({ __studioCmd: 'adjust-font-size', deltaPx: -2 })}
                         >
                           A-
                         </button>
                       </Tooltip>
-                      <Tooltip title={selectedBlock.fontSize ? `调大字号（当前 ${selectedBlock.fontSize}px）` : '调大字号 +2px'}>
+                      <Tooltip title={selectedBlock.fontSize ? tr('调大字号（当前 {0}px）', selectedBlock.fontSize) : tr('调大字号 +2px')}>
                         <button
                           type="button"
                           className="studio-float-btn studio-float-btn--mono"
                           disabled={running}
-                          aria-label="调大字号"
+                          aria-label={tr('调大字号')}
                           onClick={() => postToCanvas({ __studioCmd: 'adjust-font-size', deltaPx: 2 })}
                         >
                           A+
@@ -4709,17 +4715,17 @@ function StudioWorkspace({
                       >
                         <button type="button" className="studio-float-btn" disabled={running}>
                           <RiLayoutMasonryLine size={13} />
-                          换版式
+                          {tr('换版式')}
                         </button>
                       </Popover>
 
                       {selectedBlock.canDelete !== false && (
-                        <Tooltip title="删除所选元素（⌘Z 可撤销）">
+                        <Tooltip title={tr('删除所选元素（{0} 可撤销）', formatShortcutLabel('⌘Z'))}>
                           <button
                             type="button"
                             className="studio-float-btn studio-float-btn--danger"
                             disabled={running}
-                            aria-label="删除所选元素"
+                            aria-label={tr('删除所选元素')}
                             onClick={() => postToCanvas({ __studioCmd: 'delete-selected' })}
                           >
                             <RiDeleteBinLine size={13} />
@@ -4744,7 +4750,7 @@ function StudioWorkspace({
                         }
                       >
                         {selectedBlock.playing ? <RiPauseFill size={13} /> : <RiPlayFill size={13} />}
-                        {selectedBlock.playing ? '暂停' : '试播'}
+                        {selectedBlock.playing ? tr('暂停') : tr('试播')}
                       </button>
                       <button
                         type="button"
@@ -4756,7 +4762,7 @@ function StudioWorkspace({
                             {
                               slideIndex: selectedBlock.slideIndex,
                               slideId: selectedSlide?.id ?? `s-${selectedBlock.slideIndex}`,
-                              label: `${codePrefix}${pad} · ${selectedBlock.label}`,
+                              label: `${codePrefix}${pad} · ${displayElementRole(selectedBlock.label)}`,
                               snippet: selectedBlock.text,
                               ...(selectedBlock.slotId ? { slotId: selectedBlock.slotId } : {}),
                               ...(selectedBlock.tagName ? { tagName: selectedBlock.tagName } : {}),
@@ -4772,7 +4778,7 @@ function StudioWorkspace({
                           composerHandleRef.current?.focus();
                         }}
                       >
-                        @带入对话
+                        {tr('@带入对话')}
                       </button>
                       <button
                         type="button"
@@ -4781,7 +4787,7 @@ function StudioWorkspace({
                         onClick={() => selectedBlock.slotId && void handleChooseSlotVideo(selectedBlock.slotId)}
                       >
                         <RiFilmLine size={13} />
-                        替换视频
+                        {tr('替换视频')}
                       </button>
                       <Popover
                         trigger="click"
@@ -4794,7 +4800,7 @@ function StudioWorkspace({
                             style={studioTheme.contrastStyle}
                           >
                             <div className="studio-video-pop__row">
-                              <span>翻页自动播放</span>
+                              <span>{tr('翻页自动播放')}</span>
                               <Switch
                                 size="small"
                                 checked={selectedBlock.autoplay !== false}
@@ -4815,7 +4821,7 @@ function StudioWorkspace({
                               />
                             </div>
                             <div className="studio-video-pop__row">
-                              <span>静音播放</span>
+                              <span>{tr('静音播放')}</span>
                               <Switch
                                 size="small"
                                 checked={Boolean(selectedBlock.muted)}
@@ -4836,7 +4842,7 @@ function StudioWorkspace({
                               />
                             </div>
                             <div className="studio-video-pop__row">
-                              <span>循环播放</span>
+                              <span>{tr('循环播放')}</span>
                               <Switch
                                 size="small"
                                 checked={Boolean(selectedBlock.loop)}
@@ -4857,7 +4863,7 @@ function StudioWorkspace({
                               />
                             </div>
                             <div className="studio-video-pop__row">
-                              <span>画面填充</span>
+                              <span>{tr('画面填充')}</span>
                               <div className="studio-video-pop__seg">
                                 <button
                                   type="button"
@@ -4877,7 +4883,7 @@ function StudioWorkspace({
                                       });
                                   }}
                                 >
-                                  完整
+                                  {tr('完整')}
                                 </button>
                                 <button
                                   type="button"
@@ -4897,7 +4903,7 @@ function StudioWorkspace({
                                       });
                                   }}
                                 >
-                                  铺满
+                                  {tr('铺满')}
                                 </button>
                               </div>
                             </div>
@@ -4913,7 +4919,7 @@ function StudioWorkspace({
                                     .catch((err) => message.error(cleanRpcError(err)))
                                 }
                               >
-                                改回本地图片
+                                {tr('改回本地图片')}
                               </Button>
                             </div>
                           </div>
@@ -4921,16 +4927,16 @@ function StudioWorkspace({
                       >
                         <button type="button" className="studio-float-btn" disabled={running}>
                           <RiSettings3Line size={13} />
-                          播放设置
+                          {tr('播放设置')}
                         </button>
                       </Popover>
                       {selectedBlock.canDelete !== false && (
-                        <Tooltip title="删除此视频槽位（⌘Z 可撤销）">
+                        <Tooltip title={tr('删除此视频槽位（{0} 可撤销）', formatShortcutLabel('⌘Z'))}>
                           <button
                             type="button"
                             className="studio-float-btn studio-float-btn--danger"
                             disabled={running}
-                            aria-label="删除视频槽位"
+                            aria-label={tr('删除视频槽位')}
                             onClick={() => postToCanvas({ __studioCmd: 'delete-selected' })}
                           >
                             <RiDeleteBinLine size={13} />
@@ -4942,7 +4948,7 @@ function StudioWorkspace({
                     /* Selected <image-slot> toolbar */
                     <>
                       {selectedBlock.userSource && (
-                        <span className="studio-float-bar__warn">真实截图槽位</span>
+                        <span className="studio-float-bar__warn">{tr('真实截图槽位')}</span>
                       )}
                       <button
                         type="button"
@@ -4954,7 +4960,7 @@ function StudioWorkspace({
                             {
                               slideIndex: selectedBlock.slideIndex,
                               slideId: selectedSlide?.id ?? `s-${selectedBlock.slideIndex}`,
-                              label: `${codePrefix}${pad} · ${selectedBlock.label}`,
+                              label: `${codePrefix}${pad} · ${displayElementRole(selectedBlock.label)}`,
                               snippet: selectedBlock.text,
                               ...(selectedBlock.slotId ? { slotId: selectedBlock.slotId } : {}),
                               ...(selectedBlock.tagName ? { tagName: selectedBlock.tagName } : {}),
@@ -4970,7 +4976,7 @@ function StudioWorkspace({
                           composerHandleRef.current?.focus();
                         }}
                       >
-                        @带入对话
+                        {tr('@带入对话')}
                       </button>
                       <button
                         type="button"
@@ -4985,7 +4991,7 @@ function StudioWorkspace({
                         }}
                       >
                         <RiUpload2Line size={13} />
-                        上传本地图
+                        {tr('上传本地图')}
                       </button>
                       <button
                         type="button"
@@ -4997,14 +5003,14 @@ function StudioWorkspace({
                             setSlotPickerTarget({
                               slotId: selectedBlock.slotId,
                               userSource: Boolean(selectedBlock.userSource || matchedSlot?.userSource),
-                              label: matchedSlot?.placeholder || selectedBlock.label,
+                              label: matchedSlot?.placeholder || displayElementRole(selectedBlock.label),
                               slideLabel: matchedSlot?.slideLabel,
                             });
                           }
                         }}
                       >
                         <RiImage2Line size={13} />
-                        资源库选图
+                        {tr('资源库选图')}
                       </button>
                       {!isTemplateProject && (
                         <button
@@ -5018,7 +5024,7 @@ function StudioWorkspace({
                           }}
                         >
                           <RiFilmLine size={13} />
-                          插入视频
+                          {tr('插入视频')}
                         </button>
                       )}
                       <button
@@ -5029,7 +5035,7 @@ function StudioWorkspace({
                           if (!selectedBlock.slotId) return;
                           if (imageGen.provider === 'off') {
                             message.info(
-                              '当前配图通道设为「仅本地上传」，可在「设置 → 模型与服务」开启 AI 生图',
+                              tr('当前配图通道设为「仅本地上传」，可在「设置 → 模型与服务」开启 AI 生图'),
                             );
                             return;
                           }
@@ -5039,7 +5045,7 @@ function StudioWorkspace({
                         }}
                       >
                         <RiSparkling2Line size={13} />
-                        AI 生成此图
+                        {tr('AI 生成此图')}
                       </button>
                       {selectedBlock.src && selectedBlock.slotId && (
                         <button
@@ -5051,16 +5057,16 @@ function StudioWorkspace({
                           }
                         >
                           <RiCropLine size={13} />
-                          拖拽裁剪
+                          {tr('拖拽裁剪')}
                         </button>
                       )}
                       {selectedBlock.canDelete !== false && (
-                        <Tooltip title="删除此配图槽位（⌘Z 可撤销）">
+                        <Tooltip title={tr('删除此配图槽位（{0} 可撤销）', formatShortcutLabel('⌘Z'))}>
                           <button
                             type="button"
                             className="studio-float-btn studio-float-btn--danger"
                             disabled={running}
-                            aria-label="删除配图槽位"
+                            aria-label={tr('删除配图槽位')}
                             onClick={() => postToCanvas({ __studioCmd: 'delete-selected' })}
                           >
                             <RiDeleteBinLine size={13} />
@@ -5077,7 +5083,7 @@ function StudioWorkspace({
                       setSelectedBlock(null);
                       postToCanvas({ __studioCmd: 'clear-selection' });
                     }}
-                    aria-label="关闭工具条"
+                    aria-label={tr('关闭工具条')}
                   >
                     <RiCloseLine size={13} />
                   </button>
@@ -5173,8 +5179,7 @@ function StudioWorkspace({
                       )}
                       <h3>{outlineDraft.projectName || displayTitle}</h3>
                       <p>
-                        {outlineCount} 页结构化大纲已就绪 · 讲演约{' '}
-                        {Math.round(outlineDraft.talkSec / 60)} 分钟
+                        {tr('{0} 页结构化大纲已就绪 · 讲演约 {1} 分钟', outlineCount, Math.round(outlineDraft.talkSec / 60))}
                       </p>
                       <div className="studio-canvas-empty__actions">
                         <Button
@@ -5182,16 +5187,16 @@ function StudioWorkspace({
                           icon={<RiSparkling2Line size={15} />}
                           onClick={handleGenerateDeck}
                         >
-                          开始逐页生成幻灯片
+                          {tr('开始逐页生成幻灯片')}
                         </Button>
-                        <Button onClick={() => selectStep('outline')}>查看/微调大纲</Button>
+                        <Button onClick={() => selectStep('outline')}>{tr('查看/微调大纲')}</Button>
                       </div>
                     </>
                   ) : (
                     <>
-                      <h3>尚未生成幻灯片画面</h3>
+                      <h3>{tr('尚未生成幻灯片画面')}</h3>
                       <p>
-                        在右侧「AI 助手」描述汇报主题、听众与时长即可开始生成，或返回创作坊首页发起新方案。
+                        {tr('在右侧「AI 助手」描述汇报主题、听众与时长即可开始生成，或返回创作坊首页发起新方案。')}
                       </p>
                       <div className="studio-canvas-empty__actions">
                         <Button
@@ -5200,7 +5205,7 @@ function StudioWorkspace({
                             void Promise.all([flushOutlineSave(), flushDirtyScripts()]).finally(() => onBackToHub());
                           }}
                         >
-                          返回创作坊首页
+                          {tr('返回创作坊首页')}
                         </Button>
                       </div>
                     </>
@@ -5252,9 +5257,9 @@ function StudioWorkspace({
             <div className="studio-stage-scroll">
               <div className="studio-stage-page">
                 <div className="studio-empty-state">
-                  <h3>请先生成幻灯片画面</h3>
+                  <h3>{tr('请先生成幻灯片画面')}</h3>
                   <p>
-                    生页阶段已与口播稿解耦：请先在「页面」生成并确认全部 1920×1080 画面，随后在此页对照每页缩略图一键生成上下连贯的全篇口播稿。
+                    {tr('生页阶段已与口播稿解耦：请先在「页面」生成并确认全部 1920×1080 画面，随后在此页对照每页缩略图一键生成上下连贯的全篇口播稿。')}
                   </p>
                   {hasOutline ? (
                     <Button
@@ -5263,10 +5268,10 @@ function StudioWorkspace({
                       disabled={running}
                       onClick={handleGenerateDeck}
                     >
-                      生成 {outlineCount} 页幻灯片
+                      {tr('生成 {0} 页幻灯片', outlineCount)}
                     </Button>
                   ) : (
-                    <Button onClick={() => selectStep('outline')}>先去规划演示大纲</Button>
+                    <Button onClick={() => selectStep('outline')}>{tr('先去规划演示大纲')}</Button>
                   )}
                 </div>
               </div>
@@ -5280,11 +5285,11 @@ function StudioWorkspace({
             className={`studio-wb-resizer ${resizingWorkbench ? 'is-dragging' : ''}`}
             role="separator"
             aria-orientation="vertical"
-            aria-label="拖拽调整右侧对话栏宽度（双击恢复默认）"
+            aria-label={tr('拖拽调整右侧对话栏宽度（双击恢复默认）')}
             aria-valuemin={WORKBENCH_MIN_WIDTH}
             aria-valuemax={WORKBENCH_MAX_WIDTH}
             aria-valuenow={workbenchWidth}
-            title="拖拽调整宽度（双击恢复默认）"
+            title={tr('拖拽调整宽度（双击恢复默认）')}
             onPointerDown={handleWorkbenchResizePointerDown}
             onPointerMove={handleWorkbenchResizePointerMove}
             onPointerUp={finishWorkbenchResize}
@@ -5304,13 +5309,13 @@ function StudioWorkspace({
           ]
             .filter(Boolean)
             .join(' ')}
-          aria-label="创作工作台"
+          aria-label={tr('创作工作台')}
           aria-hidden={workbenchCollapsed || undefined}
           {...dropProps}
         >
           <div className="studio-workbench__head">
             {step === 'slides' || (!isTemplateProject && step === 'script') ? (
-              <div className="studio-subtabs" role="tablist" aria-label="工作台面板">
+              <div className="studio-subtabs" role="tablist" aria-label={tr('工作台面板')}>
                 <button
                   type="button"
                   role="tab"
@@ -5318,19 +5323,19 @@ function StudioWorkspace({
                   className={effectiveRightTab === 'chat' ? 'is-on' : ''}
                   onClick={() => selectRightTab('chat')}
                 >
-                  {chatChannel === 'script' ? '讲稿助手' : 'AI 助手'}
+                  {chatChannel === 'script' ? tr('讲稿助手') : tr('AI 助手')}
                 </button>
                 {step === 'slides' && (
                   <button
                     type="button"
                     role="tab"
                     disabled={!hasSlides}
-                    title={!hasSlides ? '生成幻灯片后可切换版式与恢复历史版本' : undefined}
+                    title={!hasSlides ? tr('生成幻灯片后可切换版式与恢复历史版本') : undefined}
                     aria-selected={effectiveRightTab === 'inspector'}
                     className={effectiveRightTab === 'inspector' ? 'is-on' : ''}
                     onClick={() => selectRightTab('inspector')}
                   >
-                    <span>版式·历史</span>
+                    <span>{tr('版式·历史')}</span>
                     {currentRevisions.length > 0 && (
                       <span className="studio-subtab-badge studio-subtab-badge--neutral">
                         {currentRevisions.length}
@@ -5343,12 +5348,12 @@ function StudioWorkspace({
                     type="button"
                     role="tab"
                     disabled={!hasSlides}
-                    title={!hasSlides ? '生成幻灯片后可查看本页讲稿修订历史' : '查看并恢复当前选中页的讲稿修订记录'}
+                    title={!hasSlides ? tr('生成幻灯片后可查看本页讲稿修订历史') : tr('查看并恢复当前选中页的讲稿修订记录')}
                     aria-selected={effectiveRightTab === 'script-history'}
                     className={effectiveRightTab === 'script-history' ? 'is-on' : ''}
                     onClick={() => selectRightTab('script-history')}
                   >
-                    <span>讲稿历史</span>
+                    <span>{tr('讲稿历史')}</span>
                     {currentScriptRevisions.length > 0 && (
                       <span className="studio-subtab-badge studio-subtab-badge--neutral">
                         {currentScriptRevisions.length}
@@ -5359,7 +5364,7 @@ function StudioWorkspace({
               </div>
             ) : (
               <span className="studio-wb-title">
-                {chatChannel === 'script' ? '讲稿助手' : 'AI 助手'}
+                {chatChannel === 'script' ? tr('讲稿助手') : tr('AI 助手')}
               </span>
             )}
 
@@ -5384,13 +5389,13 @@ function StudioWorkspace({
                     placement="bottomRight"
                     title={(() => {
                       const parts = [
-                        briefFilesCount > 0 ? `${briefFilesCount} 份文档` : '',
-                        uploadedImagesCount > 0 ? `${uploadedImagesCount} 张图` : '',
-                        uploadedVideosCount > 0 ? `${uploadedVideosCount} 个视频` : '',
-                        outdatedAssets.length > 0 ? `${outdatedAssets.length} 项素材有新版本` : '',
+                        briefFilesCount > 0 ? tr('{0} 份文档', briefFilesCount) : '',
+                        uploadedImagesCount > 0 ? tr('{0} 张图', uploadedImagesCount) : '',
+                        uploadedVideosCount > 0 ? tr('{0} 个视频', uploadedVideosCount) : '',
+                        outdatedAssets.length > 0 ? tr('{0} 项素材有新版本', outdatedAssets.length) : '',
                       ].filter(Boolean);
-                      if (parts.length > 0) return `背景与资料（${parts.join(' · ')}）`;
-                      return bgDraft.trim() ? '查看背景口径与已添加文件' : '补充背景口径与管理文件';
+                      if (parts.length > 0) return tr('背景与资料（{0}）', parts.join(' · '));
+                      return bgDraft.trim() ? tr('查看背景口径与已添加文件') : tr('补充背景口径与管理文件');
                     })()}
                   >
                     <button
@@ -5398,12 +5403,12 @@ function StudioWorkspace({
                       className={`studio-chat-bar__btn studio-wb-head-btn${outdatedAssets.length > 0 ? ' has-outdated-assets' : ''}`}
                       aria-label={
                         outdatedAssets.length > 0
-                          ? `背景与资料（${outdatedAssets.length} 项素材有新版本）`
-                          : '背景与资料'
+                          ? tr('背景与资料（{0} 项素材有新版本）', outdatedAssets.length)
+                          : tr('背景与资料')
                       }
                     >
                       <RiFileTextLine size={14} aria-hidden="true" />
-                      <span className="studio-wb-head-btn__label">资料</span>
+                      <span className="studio-wb-head-btn__label">{tr('资料')}</span>
                       {briefFilesCount + uploadedImagesCount + uploadedVideosCount > 0 ? (
                         <span className="studio-chat-bar__count">
                           {briefFilesCount + uploadedImagesCount + uploadedVideosCount}
@@ -5433,13 +5438,13 @@ function StudioWorkspace({
                         style={studioTheme.contrastStyle}
                       >
                         <div className="studio-session-pop__head">
-                          <span>{chatChannel === 'script' ? '讲稿历史会话' : '历史会话'}</span>
-                          <span>{channelSessions.length} 个</span>
+                          <span>{chatChannel === 'script' ? tr('讲稿历史会话') : tr('历史会话')}</span>
+                          <span>{tr('{0} 个', channelSessions.length)}</span>
                         </div>
                         <div
                           className="studio-session-pop__list"
                           role="listbox"
-                          aria-label={chatChannel === 'script' ? '切换讲稿对话会话' : '切换对话会话'}
+                          aria-label={chatChannel === 'script' ? tr('切换讲稿对话会话') : tr('切换对话会话')}
                         >
                           {channelSessions.map((sess) => {
                             const isCurrent = sess.id === activeChannelSessionId;
@@ -5465,7 +5470,7 @@ function StudioWorkspace({
                                     {sess.title}
                                   </span>
                                   <span className="studio-session-pop__meta">
-                                    {sess.messageCount} 条{tokenLabel ? ` · ${tokenLabel}` : ''}
+                                    {tr('{0} 条', sess.messageCount)}{tokenLabel ? ` · ${tokenLabel}` : ''}
                                   </span>
                                 </button>
                                 {isCurrent && (
@@ -5474,14 +5479,14 @@ function StudioWorkspace({
                                 {channelSessions.length > 1 &&
                                   (sess.messageCount > 0 ? (
                                     <Popconfirm
-                                      title={`删除会话「${sess.title}」？`}
+                                      title={tr('删除会话「{0}」？', sess.title)}
                                       description={
                                         chatChannel === 'script'
-                                          ? '当前各页讲稿内容与修订历史会保留，仅删除该对话记录。'
-                                          : '当前 PPT 页面与资料会保留，仅删除该对话记录。'
+                                          ? tr('当前各页讲稿内容与修订历史会保留，仅删除该对话记录。')
+                                          : tr('当前 PPT 页面与资料会保留，仅删除该对话记录。')
                                       }
-                                      okText="删除"
-                                      cancelText="取消"
+                                      okText={tr('删除')}
+                                      cancelText={tr('取消')}
                                       okButtonProps={{ danger: true }}
                                       onConfirm={() => void handleDeleteChatSession(sess.id)}
                                     >
@@ -5489,8 +5494,8 @@ function StudioWorkspace({
                                         type="button"
                                         className="studio-session-pop__del"
                                         disabled={running}
-                                        aria-label={`删除会话「${sess.title}」`}
-                                        title="删除此会话记录"
+                                        aria-label={tr('删除会话「{0}」', sess.title)}
+                                        title={tr('删除此会话记录')}
                                         onClick={(e) => e.stopPropagation()}
                                       >
                                         <RiCloseLine size={12} />
@@ -5501,8 +5506,8 @@ function StudioWorkspace({
                                       type="button"
                                       className="studio-session-pop__del"
                                       disabled={running}
-                                      aria-label={`删除会话「${sess.title}」`}
-                                      title="删除此会话记录"
+                                      aria-label={tr('删除会话「{0}」', sess.title)}
+                                      title={tr('删除此会话记录')}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         void handleDeleteChatSession(sess.id);
@@ -5523,7 +5528,7 @@ function StudioWorkspace({
                             onClick={() => void handleNewChatSession()}
                           >
                             <RiChatNewLine size={13} />
-                            <span>{chatChannel === 'script' ? '新建讲稿对话' : '新建对话会话'}</span>
+                            <span>{chatChannel === 'script' ? tr('新建讲稿对话') : tr('新建对话会话')}</span>
                           </button>
                         </div>
                       </div>
@@ -5532,8 +5537,8 @@ function StudioWorkspace({
                     <Tooltip
                       title={
                         chatChannel === 'script'
-                          ? `切换讲稿历史会话（共 ${channelSessions.length} 个）`
-                          : `切换历史会话（共 ${channelSessions.length} 个）`
+                          ? tr('切换讲稿历史会话（共 {0} 个）', channelSessions.length)
+                          : tr('切换历史会话（共 {0} 个）', channelSessions.length)
                       }
                       placement="bottomRight"
                     >
@@ -5541,10 +5546,10 @@ function StudioWorkspace({
                         type="button"
                         className="studio-chat-bar__btn studio-wb-head-btn"
                         disabled={running}
-                        aria-label={chatChannel === 'script' ? '切换讲稿历史会话' : '切换历史会话'}
+                        aria-label={chatChannel === 'script' ? tr('切换讲稿历史会话') : tr('切换历史会话')}
                       >
                         <RiHistoryLine size={14} aria-hidden="true" />
-                        <span className="studio-wb-head-btn__label">历史</span>
+                        <span className="studio-wb-head-btn__label">{tr('历史')}</span>
                         <span className="studio-chat-bar__count">{channelSessions.length}</span>
                       </button>
                     </Tooltip>
@@ -5555,10 +5560,10 @@ function StudioWorkspace({
                   placement="bottomRight"
                   title={
                     channelMessages.length === 0 && !visibleActiveTurn
-                      ? '当前已是全新空白会话'
+                      ? tr('当前已是全新空白会话')
                       : chatChannel === 'script'
-                        ? '新建讲稿对话会话（清空上下文降低 Token 消耗，已生成的讲稿内容完整保留）'
-                        : '新建对话会话（清空上下文降低 Token 消耗，当前 PPT 与资料保留）'
+                        ? tr('新建讲稿对话会话（清空上下文降低 Token 消耗，已生成的讲稿内容完整保留）')
+                        : tr('新建对话会话（清空上下文降低 Token 消耗，当前 PPT 与资料保留）')
                   }
                 >
                   <button
@@ -5566,10 +5571,10 @@ function StudioWorkspace({
                     className="studio-chat-bar__btn studio-wb-head-btn"
                     disabled={running || (channelMessages.length === 0 && !visibleActiveTurn)}
                     onClick={() => void handleNewChatSession()}
-                    aria-label={chatChannel === 'script' ? '新建讲稿对话会话' : '新建对话会话'}
+                    aria-label={chatChannel === 'script' ? tr('新建讲稿对话会话') : tr('新建对话会话')}
                   >
                     <RiChatNewLine size={14} aria-hidden="true" />
-                    <span className="studio-wb-head-btn__label">新对话</span>
+                    <span className="studio-wb-head-btn__label">{tr('新对话')}</span>
                   </button>
                 </Tooltip>
               </div>
@@ -5642,46 +5647,46 @@ function StudioWorkspace({
                             {channelSessions.length > 1 ? <RiChatNewLine size={16} /> : <RiSparkling2Line size={16} />}
                           </span>
                           <strong>
-                            {channelSessions.length > 1 ? '新的讲稿对话' : '和 AI 一起打磨讲稿'}
+                            {channelSessions.length > 1 ? tr('新的讲稿对话') : tr('和 AI 一起打磨讲稿')}
                           </strong>
                           <p>
-                            独立讲稿对话，默认不改动幻灯片画面，可逐页或全篇润色口播稿。
+                            {tr('独立讲稿对话，默认不改动幻灯片画面，可逐页或全篇润色口播稿。')}
                           </p>
                           <div className="studio-chat-welcome__chips">
                             {(scriptReadyCount === 0
                               ? [
                                   {
-                                    label: '全篇生成连贯口播稿',
-                                    text: '请结合全部页面画面与参考资料，生成一套上下连贯的全篇口播稿与提词卡。',
+                                    label: tr('全篇生成连贯口播稿'),
+                                    text: tr('请结合全部页面画面与参考资料，生成一套上下连贯的全篇口播稿与提词卡。'),
                                     scope: 'all-slides' as StudioEditScope,
                                   },
                                   {
-                                    label: '按目标时长规划讲稿',
-                                    text: `请按 ${Math.round((project?.outline?.talkSec ?? 900) / 60)} 分钟总时长，为全篇生成节奏紧凑的口播稿，封面和目录页简洁带过。`,
+                                    label: tr('按目标时长规划讲稿'),
+                                    text: tr('请按 {0} 分钟总时长，为全篇生成节奏紧凑的口播稿，封面和目录页简洁带过。', Math.round((project?.outline?.talkSec ?? 900) / 60)),
                                     scope: 'all-slides' as StudioEditScope,
                                   },
                                   {
-                                    label: '高管汇报风格出稿',
-                                    text: '请用高管汇报口吻（结论先行、突出业务价值与关键数据），为全篇生成口播稿。',
+                                    label: tr('高管汇报风格出稿'),
+                                    text: tr('请用高管汇报口吻（结论先行、突出业务价值与关键数据），为全篇生成口播稿。'),
                                     scope: 'all-slides' as StudioEditScope,
                                   },
                                 ]
                               : [
                                   {
-                                    label: '打磨当前页口播稿',
-                                    text: '请结合当前页画面与上下页衔接，把这一页的口播稿改得更自然、有重点。',
+                                    label: tr('打磨当前页口播稿'),
+                                    text: tr('请结合当前页画面与上下页衔接，把这一页的口播稿改得更自然、有重点。'),
                                   },
                                   {
-                                    label: '精简当前页并提炼金句',
-                                    text: '请精简当前页口播稿字数，保留核心数据与 1 句好记的总结金句。',
+                                    label: tr('精简当前页并提炼金句'),
+                                    text: tr('请精简当前页口播稿字数，保留核心数据与 1 句好记的总结金句。'),
                                   },
                                   {
-                                    label: '顺畅当前页翻页过渡语',
-                                    text: '请优化当前页到下一页的翻页过渡语，承上启下、避免生硬报幕。',
+                                    label: tr('顺畅当前页翻页过渡语'),
+                                    text: tr('请优化当前页到下一页的翻页过渡语，承上启下、避免生硬报幕。'),
                                   },
                                   {
-                                    label: '统一全篇口吻与节奏',
-                                    text: '请通读全篇口播稿，统一口吻并消除重复车轱辘话，让节奏更紧凑。',
+                                    label: tr('统一全篇口吻与节奏'),
+                                    text: tr('请通读全篇口播稿，统一口吻并消除重复车轱辘话，让节奏更紧凑。'),
                                     scope: 'all-slides' as StudioEditScope,
                                   },
                                 ]
@@ -5706,9 +5711,9 @@ function StudioWorkspace({
                           <span className="studio-chat-welcome__icon" aria-hidden="true">
                             <RiFileTextLine size={16} />
                           </span>
-                          <strong>生成幻灯片后即可打磨讲稿</strong>
+                          <strong>{tr('生成幻灯片后即可打磨讲稿')}</strong>
                           <p>
-                            讲稿对话与排版互不干扰，完成幻灯片画面后即可逐页或全篇润色口播稿。
+                            {tr('讲稿对话与排版互不干扰，完成幻灯片画面后即可逐页或全篇润色口播稿。')}
                           </p>
                           <div className="studio-chat-welcome__chips">
                             <button
@@ -5716,7 +5721,7 @@ function StudioWorkspace({
                               className="studio-chat-chip"
                               onClick={() => selectStep(hasOutline ? 'slides' : 'outline')}
                             >
-                              前往「{hasOutline ? '页面' : '大纲'}」
+                              {tr('前往「{0}」', hasOutline ? tr('页面') : tr('大纲'))}
                             </button>
                           </div>
                         </div>
@@ -5726,27 +5731,22 @@ function StudioWorkspace({
                         <span className="studio-chat-welcome__icon" aria-hidden="true">
                           <RiChatNewLine size={16} />
                         </span>
-                        <strong>已开启新对话</strong>
+                        <strong>{tr('已开启新对话')}</strong>
                         <p>
-                          上下文已清空，当前
-                          {isTemplateProject
-                            ? '模板版式'
-                            : hasSlides
-                              ? '幻灯片'
-                              : '大纲'}
-                          与资料完整保留，直接说修改方向即可。
+                          {tr('上下文已清空，当前{0}与资料完整保留，直接说修改方向即可。',
+                                (isTemplateProject ? tr('模板版式') : hasSlides ? tr('幻灯片') : tr('大纲')).toLowerCase())}
                         </p>
                         <div className="studio-chat-welcome__chips">
                           {(isTemplateProject
                             ? [
-                                { label: '执行版面自检', text: '请对整套模板执行一次 1920×1080 版面自检，并修复发现的问题。' },
-                                { label: '优化当前版式', text: '请优化当前版式的视觉层次与留白节奏，保持色板和网格规范一致。' },
-                                { label: '补充新内容版式', text: '请基于当前设计规范，再补充 1 页适合对比/架构展示的新版式。' },
+                                { label: tr('执行版面自检'), text: tr('请对整套模板执行一次 1920×1080 版面自检，并修复发现的问题。') },
+                                { label: tr('优化当前版式'), text: tr('请优化当前版式的视觉层次与留白节奏，保持色板和网格规范一致。') },
+                                { label: tr('补充新内容版式'), text: tr('请基于当前设计规范，再补充 1 页适合对比/架构展示的新版式。') },
                               ]
                             : [
-                                { label: '全套版面自检', text: '请检查整套 PPT 的版面排版与文字溢出问题，并直接修复。' },
-                                { label: '优化当前页排版', text: '请优化当前页的视觉层次与信息结构，让重点更突出。' },
-                                { label: '精简当前页文字', text: '请精简当前页的文字密度，更适合现场口头汇报展示。' },
+                                { label: tr('全套版面自检'), text: tr('请检查整套 PPT 的版面排版与文字溢出问题，并直接修复。') },
+                                { label: tr('优化当前页排版'), text: tr('请优化当前页的视觉层次与信息结构，让重点更突出。') },
+                                { label: tr('精简当前页文字'), text: tr('请精简当前页的文字密度，更适合现场口头汇报展示。') },
                               ]
                           ).map((starter) => (
                             <button
@@ -5768,8 +5768,8 @@ function StudioWorkspace({
                         <span className="studio-chat-welcome__icon" aria-hidden="true">
                           <RiSparkling2Line size={16} />
                         </span>
-                        <strong>和 AI 一起打磨汇报方案</strong>
-                        <p>说清主题、听众和时长，AI 会先梳理出逐页大纲。</p>
+                        <strong>{tr('和 AI 一起打磨汇报方案')}</strong>
+                        <p>{tr('说清主题、听众和时长，AI 会先梳理出逐页大纲。')}</p>
                         <div className="studio-chat-welcome__chips">
                           {COMPOSER_STARTERS.map((starter) => (
                             <button
@@ -5877,13 +5877,13 @@ function StudioWorkspace({
                         </span>
                         <span className="studio-scroll-pill__cta">
                           <RiArrowDownLine size={12} />
-                          回到底部
+                          {tr('回到底部')}
                         </span>
                       </>
                     ) : (
                       <span className="studio-scroll-pill__cta">
                         <RiArrowDownLine size={13} />
-                        回到底部
+                        {tr('回到底部')}
                       </span>
                     )}
                   </button>
@@ -5906,7 +5906,7 @@ function StudioWorkspace({
                 canInterject={Boolean(canInterject && !isRunningInOtherChannel)}
                 stopPhase={stopPhase}
                 editingMessageId={editingMessageId}
-                refTarget={composerTarget ?? (refTarget && { ...refTarget, label: '页面已删除' })}
+                refTarget={composerTarget ?? (refTarget && { ...refTarget, label: tr('页面已删除') })}
                 hasSlides={hasSlides}
                 slidesCount={slidesCount}
                 isTemplateProject={isTemplateProject}
@@ -6069,8 +6069,8 @@ function StudioWorkspace({
             data-theme-id={studioTheme.themeId}
             style={studioTheme.contrastStyle}
           >
-            <span>配图中心</span>
-            {slots.length > 0 && <span className="studio-img-drawer-title__meta">{slots.length} 处槽位</span>}
+            <span>{tr('配图中心')}</span>
+            {slots.length > 0 && <span className="studio-img-drawer-title__meta">{tr('{0} 处槽位', slots.length)}</span>}
           </span>
         }
         open={imagesOpen}
@@ -6093,7 +6093,7 @@ function StudioWorkspace({
                 <span className="studio-img-header-status">
                   <span className="studio-img-header-status__dot" aria-hidden="true" />
                   <span>
-                    生成中{progress.total > 0 ? ` ${progress.done}/${progress.total}` : '…'}
+                    {tr('生成中')}{progress.total > 0 ? ` ${progress.done}/${progress.total}` : '…'}
                   </span>
                 </span>
               ) : (
@@ -6103,7 +6103,7 @@ function StudioWorkspace({
                   disabled={running || aiSlots.length === 0}
                   onClick={async () => {
                     if (imageGen.provider === 'off') {
-                      message.warning('请先在「设置 → 模型与服务」开启生图通道');
+                      message.warning(tr('请先在「设置 → 模型与服务」开启生图通道'));
                       return;
                     }
                     try {
@@ -6115,7 +6115,7 @@ function StudioWorkspace({
                   }}
                 >
                   <RiSparkling2Line size={13} aria-hidden="true" />
-                  <span>{pendingAiCount > 0 ? `一键补齐 ${pendingAiCount} 张` : '一键生成待补齐插画'}</span>
+                  <span>{pendingAiCount > 0 ? tr('一键补齐 {0} 张', pendingAiCount) : tr('一键生成待补齐插画')}</span>
                 </button>
               )}
             </span>
@@ -6183,7 +6183,7 @@ function StudioWorkspace({
 
       {/* ── Sync to Project Protected Edits Modal ─────────────────── */}
       <Modal
-        title="同步到项目"
+        title={tr('同步到项目')}
         centered
         open={syncModalOpen}
         onCancel={() => setSyncModalOpen(false)}
@@ -6196,8 +6196,8 @@ function StudioWorkspace({
           style={studioTheme.contrastStyle}
         >
           <p className="studio-flush">
-            检测到你在项目提词演练中手改过以下 <strong>{syncPreview?.protectedSlides.length ?? 0} 页</strong>
-            的提词卡：
+            {tr('检测到你在项目提词演练中手改过以下')} <strong>{tr('{0} 页', syncPreview?.protectedSlides.length ?? 0)}</strong>
+            {uiLocale() === 'en' && ' '}{tr('的提词卡：')}
           </p>
           <div className="studio-chip-row">
             {(syncPreview?.protectedSlides ?? []).map((p) => (
@@ -6207,15 +6207,15 @@ function StudioWorkspace({
             ))}
           </div>
           <p className="hint">
-            建议保留已精心打磨过的手改口播词，仅更新最新幻灯片画面与其他未手改页讲稿。
+            {tr('建议保留已精心打磨过的手改口播词，仅更新最新幻灯片画面与其他未手改页讲稿。')}
           </p>
           <div className="studio-actions-end studio-actions-end--spaced">
-            <Button onClick={() => setSyncModalOpen(false)}>取消</Button>
+            <Button onClick={() => setSyncModalOpen(false)}>{tr('取消')}</Button>
             <Button danger onClick={() => confirmSyncWithChoice(false)}>
-              用创作坊讲稿全部覆盖
+              {tr('用创作坊讲稿全部覆盖')}
             </Button>
             <Button type="primary" onClick={() => confirmSyncWithChoice(true)}>
-              保留手改讲稿并同步
+              {tr('保留手改讲稿并同步')}
             </Button>
           </div>
         </div>
@@ -6258,8 +6258,8 @@ function CanvasSlotAssetPickerModal({
     <AssetPickerModal
       open={Boolean(target)}
       mode="single"
-      title="从资源库替换配图"
-      subtitle={target?.label ? `目标槽位：${target.label}` : undefined}
+      title={tr('从资源库替换配图')}
+      subtitle={target?.label ? tr('目标槽位：{0}', target.label) : undefined}
       wikis={wikis}
       activeWikiId={activeWikiId}
       defaultKind={defaultKind}

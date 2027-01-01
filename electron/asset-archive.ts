@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -159,16 +160,16 @@ function isZipSymlinkEntry(entry: JSZip.JSZipObject): boolean {
 
 export function normalizeAndValidateAssetZipPath(rawName: string): string {
   if (rawName.includes('\0')) {
-    throw new Error(`资源包包含非法路径（空字节）：${rawName}`);
+    throw new Error(tr('资源包包含非法路径（空字节）：{0}', rawName));
   }
   const normalized = rawName.replace(/\\/g, '/').replace(/\/+$/, '');
   if (!normalized) return '';
   if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
-    throw new Error(`资源包包含不安全的绝对路径：${rawName}`);
+    throw new Error(tr('资源包包含不安全的绝对路径：{0}', rawName));
   }
   const segments = normalized.split('/');
   if (segments.some((seg) => seg === '..' || seg === '.')) {
-    throw new Error(`资源包包含不安全的路径穿越条目（Zip Slip）：${rawName}`);
+    throw new Error(tr('资源包包含不安全的路径穿越条目（Zip Slip）：{0}', rawName));
   }
   return normalized;
 }
@@ -215,7 +216,7 @@ export async function exportAssetsToZip(
   opts?: ExportAssetsToZipOptions,
 ): Promise<AssetZipExportResult> {
   if (!outPath || !outPath.trim()) {
-    throw new Error('导出目标路径不能为空');
+    throw new Error(tr('导出目标路径不能为空'));
   }
   const list = Array.isArray(records) ? records : [];
   const zip = new JSZip();
@@ -242,12 +243,12 @@ export async function exportAssetsToZip(
 
     if (manifestItems.length >= MAX_ASSET_ZIP_ENTRIES) {
       throw new Error(
-        `单次导出素材数量超过上限（最多 ${MAX_ASSET_ZIP_ENTRIES} 项），请分批勾选后导出`,
+        tr('单次导出素材数量超过上限（最多 {0} 项），请分批勾选后导出', MAX_ASSET_ZIP_ENTRIES),
       );
     }
     if (totalRawBytes + st.size > MAX_ASSET_ZIP_TOTAL_BYTES) {
       throw new Error(
-        `导出素材总大小超过 ${Math.round(MAX_ASSET_ZIP_TOTAL_BYTES / 1048576)} MB 上限，请分批勾选后导出`,
+        tr('导出素材总大小超过 {0} MB 上限，请分批勾选后导出', Math.round(MAX_ASSET_ZIP_TOTAL_BYTES / 1048576)),
       );
     }
 
@@ -264,7 +265,7 @@ export async function exportAssetsToZip(
     }
     if (totalRawBytes + bytes.length > MAX_ASSET_ZIP_TOTAL_BYTES) {
       throw new Error(
-        `导出素材总大小超过 ${Math.round(MAX_ASSET_ZIP_TOTAL_BYTES / 1048576)} MB 上限，请分批勾选后导出`,
+        tr('导出素材总大小超过 {0} MB 上限，请分批勾选后导出', Math.round(MAX_ASSET_ZIP_TOTAL_BYTES / 1048576)),
       );
     }
     totalRawBytes += bytes.length;
@@ -294,7 +295,7 @@ export async function exportAssetsToZip(
   }
 
   if (manifestItems.length === 0) {
-    throw new Error('没有可导出的有效素材文件');
+    throw new Error(tr('没有可导出的有效素材文件'));
   }
 
   const manifest: AssetZipManifest = {
@@ -307,7 +308,7 @@ export async function exportAssetsToZip(
   const manifestJson = `${JSON.stringify(manifest, null, 2)}\n`;
   if (Buffer.byteLength(manifestJson, 'utf8') > MAX_ASSET_ZIP_MANIFEST_BYTES) {
     throw new Error(
-      `导出资源包清单体积超过 ${Math.round(MAX_ASSET_ZIP_MANIFEST_BYTES / 1048576)} MB 上限，请分批勾选后导出`,
+      tr('导出资源包清单体积超过 {0} MB 上限，请分批勾选后导出', Math.round(MAX_ASSET_ZIP_MANIFEST_BYTES / 1048576)),
     );
   }
   zip.file(ASSET_ZIP_MANIFEST_FILE, manifestJson);
@@ -320,7 +321,7 @@ export async function exportAssetsToZip(
 
   if (buffer.length > MAX_ASSET_ZIP_ARCHIVE_BYTES) {
     throw new Error(
-      `导出的压缩包体积超过 ${Math.round(MAX_ASSET_ZIP_ARCHIVE_BYTES / 1048576)} MB 上限，请分批勾选后导出`,
+      tr('导出的压缩包体积超过 {0} MB 上限，请分批勾选后导出', Math.round(MAX_ASSET_ZIP_ARCHIVE_BYTES / 1048576)),
     );
   }
 
@@ -342,13 +343,13 @@ export async function importAssetsFromZip(
 ): Promise<AssetZipImportResult> {
   const st = await stat(zipPath).catch(() => null);
   if (!st || !st.isFile()) {
-    throw new Error('找不到指定的 .zip 资源包文件');
+    throw new Error(tr('找不到指定的 .zip 资源包文件'));
   }
   if (st.size === 0) {
-    throw new Error('所选 .zip 文件为空');
+    throw new Error(tr('所选 .zip 文件为空'));
   }
   if (st.size > MAX_ASSET_ZIP_ARCHIVE_BYTES) {
-    throw new Error(`压缩包体积超过 ${Math.round(MAX_ASSET_ZIP_ARCHIVE_BYTES / 1048576)} MB 上限`);
+    throw new Error(tr('压缩包体积超过 {0} MB 上限', Math.round(MAX_ASSET_ZIP_ARCHIVE_BYTES / 1048576)));
   }
 
   const zipBuf = await readFile(zipPath);
@@ -361,17 +362,17 @@ export async function importAssetsFromZipBuffer(
   opts?: ImportAssetsFromZipOptions,
 ): Promise<AssetZipImportResult> {
   if (!zipBuffer || zipBuffer.length === 0) {
-    throw new Error('所选 .zip 文件为空');
+    throw new Error(tr('所选 .zip 文件为空'));
   }
   if (zipBuffer.length > MAX_ASSET_ZIP_ARCHIVE_BYTES) {
-    throw new Error(`压缩包体积超过 ${Math.round(MAX_ASSET_ZIP_ARCHIVE_BYTES / 1048576)} MB 上限`);
+    throw new Error(tr('压缩包体积超过 {0} MB 上限', Math.round(MAX_ASSET_ZIP_ARCHIVE_BYTES / 1048576)));
   }
 
   let zip: JSZip;
   try {
     zip = await JSZip.loadAsync(zipBuffer);
   } catch {
-    throw new Error('无法解析 ZIP 文件，请确认是有效的 .zip 压缩包');
+    throw new Error(tr('无法解析 ZIP 文件，请确认是有效的 .zip 压缩包'));
   }
 
   // Pass 1: strict security validation (Zip Slip, absolute path, symlinks, entry cap)
@@ -384,7 +385,7 @@ export async function importAssetsFromZipBuffer(
     const normalized = normalizeAndValidateAssetZipPath(rawName);
     if (!normalized || isIgnoredZipEntry(normalized)) continue;
     if (isZipSymlinkEntry(entry)) {
-      throw new Error(`资源包包含不安全的符号链接条目：${normalized}`);
+      throw new Error(tr('资源包包含不安全的符号链接条目：{0}', normalized));
     }
     if (entry.dir) continue;
     files.push({ path: normalized, entry });
@@ -395,7 +396,7 @@ export async function importAssetsFromZipBuffer(
   }
   // Coarse anti-DoS cap allowing at most MAX_ASSET_ZIP_ENTRIES asset files + 1 assets-manifest.json
   if (files.length > MAX_ASSET_ZIP_ENTRIES + 1) {
-    throw new Error(`资源包内文件数量过多（${files.length} 个，安全上限 ${MAX_ASSET_ZIP_ENTRIES} 个）`);
+    throw new Error(tr('资源包内文件数量过多（{0} 个，安全上限 {1} 个）', files.length, MAX_ASSET_ZIP_ENTRIES));
   }
 
   // Detect optional single wrapper directory containing assets-manifest.json BEFORE checking asset entry cap
@@ -415,7 +416,7 @@ export async function importAssetsFromZipBuffer(
 
   const assetEntryCount = manifestFileEntry ? files.length - 1 : files.length;
   if (assetEntryCount > MAX_ASSET_ZIP_ENTRIES) {
-    throw new Error(`资源包内文件数量过多（${assetEntryCount} 个，安全上限 ${MAX_ASSET_ZIP_ENTRIES} 个）`);
+    throw new Error(tr('资源包内文件数量过多（{0} 个，安全上限 {1} 个）', assetEntryCount, MAX_ASSET_ZIP_ENTRIES));
   }
 
   const byRelPath = new Map<string, JSZip.JSZipObject>();
@@ -437,13 +438,13 @@ export async function importAssetsFromZipBuffer(
       return await readBoundedZipEntryBuffer(entry, {
         maxEntryBytes,
         budget,
-        label: '资源包',
+        label: tr('资源包'),
       });
     } catch (err) {
       if (err instanceof ZipLimitError) {
         throw err;
       }
-      throw new Error(`解压条目失败（${relPath}）：${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(tr('解压条目失败（{0}）：{1}', relPath, err instanceof Error ? err.message : String(err)));
     }
   };
 
@@ -454,29 +455,29 @@ export async function importAssetsFromZipBuffer(
     const manifestBuf = await readBoundedZipEntryBuffer(manifestFileEntry.entry, {
       maxEntryBytes: MAX_ASSET_ZIP_MANIFEST_BYTES,
       budget: manifestBudget,
-      label: '资源包清单',
+      label: tr('资源包清单'),
     });
     let parsed: unknown;
     try {
       parsed = JSON.parse(manifestBuf.toString('utf8'));
     } catch {
-      throw new Error('资源包中的 assets-manifest.json 格式损坏，无法解析');
+      throw new Error(tr('资源包中的 assets-manifest.json 格式损坏，无法解析'));
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('资源包中的 assets-manifest.json 结构无效');
+      throw new Error(tr('资源包中的 assets-manifest.json 结构无效'));
     }
     const mf = parsed as Record<string, unknown>;
     if (mf.version !== 1 || !Array.isArray(mf.items)) {
-      throw new Error('不支持的资源包清单版本或缺少 items 列表');
+      throw new Error(tr('不支持的资源包清单版本或缺少 items 列表'));
     }
     if (mf.items.length > MAX_ASSET_ZIP_ENTRIES) {
-      throw new Error(`资源包清单条目数超过上限（${MAX_ASSET_ZIP_ENTRIES} 个）`);
+      throw new Error(tr('资源包清单条目数超过上限（{0} 个）', MAX_ASSET_ZIP_ENTRIES));
     }
 
     const totalEntries = mf.items.length;
     for (const rawItem of mf.items) {
       if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
-        skipped.push({ name: '(无效清单条目)', reason: '清单条目格式无效' });
+        skipped.push({ name: tr('(无效清单条目)'), reason: tr('清单条目格式无效') });
         continue;
       }
       const item = rawItem as Record<string, unknown>;
@@ -489,15 +490,15 @@ export async function importAssetsFromZipBuffer(
       }
       const itemName = normalizeAssetName(
         typeof item.name === 'string' ? item.name : path.posix.basename(safeRel),
-        '未命名素材',
+        tr('未命名素材'),
       );
       if (!safeRel) {
-        skipped.push({ name: itemName, reason: '清单缺少 relativeFilePath' });
+        skipped.push({ name: itemName, reason: tr('清单缺少 relativeFilePath') });
         continue;
       }
       const entry = byRelPath.get(safeRel);
       if (!entry) {
-        skipped.push({ name: itemName, reason: `压缩包中缺少文件：${safeRel}` });
+        skipped.push({ name: itemName, reason: tr('压缩包中缺少文件：{0}', safeRel) });
         continue;
       }
 

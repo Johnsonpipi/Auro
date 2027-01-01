@@ -3,6 +3,7 @@
  * for Studio Showcase visual primitives (`data-primitive-root="showcase"`).
  */
 
+import { tr } from '../i18n';
 import * as crypto from 'node:crypto';
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import { isValidStyleId, resolveDeckThemeTokens } from '../ppt-styles';
@@ -95,7 +96,7 @@ export function parseShowcaseSection(html: string): {
   const fragment = parseFragment(html, { sourceCodeLocationInfo: true });
   const top = fragment.childNodes.filter(isElement);
   if (top.length !== 1 || top[0].tagName !== 'section') {
-    throw new ShowcaseError('SHELL', '展示原语页面必须包含唯一的顶层 <section>。');
+    throw new ShowcaseError('SHELL', tr('展示原语页面必须包含唯一的顶层 <section>。'));
   }
   const roots: Element[] = [];
   const blocks: Record<string, string> = {};
@@ -106,13 +107,13 @@ export function parseShowcaseSection(html: string): {
   };
   walk(top[0]);
   if (roots.length !== 1) {
-    throw new ShowcaseError('PROTECTED', '受保护的展示原语根节点缺失或重复，请使用 edit_showcase_block 修改。');
+    throw new ShowcaseError('PROTECTED', tr('受保护的展示原语根节点缺失或重复，请使用 edit_showcase_block 修改。'));
   }
   const root = roots[0];
   for (const child of root.childNodes.filter(isElement)) {
     const id = attr(child, 'data-primitive-id');
     if (!id || blocks[id]) {
-      throw new ShowcaseError('PROTECTED', '展示原语区块标识异常，禁止直接手改组件 DOM。');
+      throw new ShowcaseError('PROTECTED', tr('展示原语区块标识异常，禁止直接手改组件 DOM。'));
     }
     blocks[id] = showcaseDigest(normalizeDom(child));
   }
@@ -193,7 +194,7 @@ function summarizeBlockForAgent(block: ShowcaseBlock): Record<string, unknown> {
     return {
       id: block.id,
       kind: block.kind,
-      label: SHOWCASE_BLOCK_NAMES[block.kind],
+      label: tr(SHOWCASE_BLOCK_NAMES[block.kind]),
       asset: block.asset,
       mediaType: block.mediaType ?? 'image',
       chrome: block.chrome,
@@ -207,13 +208,13 @@ function summarizeBlockForAgent(block: ShowcaseBlock): Record<string, unknown> {
     return {
       id: block.id,
       kind: block.kind,
-      label: SHOWCASE_BLOCK_NAMES[block.kind],
+      label: tr(SHOWCASE_BLOCK_NAMES[block.kind]),
       asset: block.asset,
       mediaType: block.mediaType ?? 'image',
       chrome: block.chrome,
       ...(block.windowTitle ? { windowTitle: block.windowTitle } : {}),
       ...(block.urlText ? { urlText: block.urlText } : {}),
-      ...(block.autoFocus ? { autoFocus: true, coordinates: '原图归一化坐标。移动、增删标注后自动重新裁切和放大。' } : {}),
+      ...(block.autoFocus ? { autoFocus: true, coordinates: tr('原图归一化坐标。移动、增删标注后自动重新裁切和放大。') } : {}),
       markers: block.markers.map((m) => ({
         partId: `marker-${m.num}`,
         num: m.num,
@@ -227,7 +228,7 @@ function summarizeBlockForAgent(block: ShowcaseBlock): Record<string, unknown> {
     return {
       id: block.id,
       kind: block.kind,
-      label: SHOWCASE_BLOCK_NAMES[block.kind],
+      label: tr(SHOWCASE_BLOCK_NAMES[block.kind]),
       ...(block.title ? { title: block.title } : {}),
       steps: block.steps.map((s) => ({
         partId: `step-${s.num}`,
@@ -243,7 +244,7 @@ function summarizeBlockForAgent(block: ShowcaseBlock): Record<string, unknown> {
   return {
     id: block.id,
     kind: block.kind,
-    label: SHOWCASE_BLOCK_NAMES[block.kind],
+    label: tr(SHOWCASE_BLOCK_NAMES[block.kind]),
     preset: block.preset,
     cells: block.cells.map((c, idx) => ({
       partId: `cell-${idx + 1}`,
@@ -279,7 +280,7 @@ export function describeShowcaseSlide(
         domain: 'showcase',
         status: 'stale',
         revision: sc.revision,
-        note: '展示原语 DOM 已偏离快照；如需恢复结构化编辑，请调用 generate_slides_batch 或 write_slide 重建本页。',
+        note: tr('展示原语 DOM 已偏离快照；如需恢复结构化编辑，请调用 generate_slides_batch 或 write_slide 重建本页。'),
       },
     };
   }
@@ -325,13 +326,13 @@ export function assertShowcaseSubtreeIntact(previousHtml: string, nextHtml: stri
   } catch {
     throw new ShowcaseError(
       'PROTECTED',
-      '受保护的产品/手册展示组件不可直接通过 HTML 篡改，请改用 edit_showcase_block 工具。',
+      tr('受保护的产品/手册展示组件不可直接通过 HTML 篡改，请改用 edit_showcase_block 工具。'),
     );
   }
   if (prev.bodyKey !== next.bodyKey) {
     throw new ShowcaseError(
       'PROTECTED',
-      '受保护的产品/手册展示组件不可直接通过 edit_slide 修改，请改用 edit_showcase_block 工具。',
+      tr('受保护的产品/手册展示组件不可直接通过 edit_slide 修改，请改用 edit_showcase_block 工具。'),
     );
   }
   return { previousRoot: prev.root, nextRoot: next.root };
@@ -343,7 +344,7 @@ export function mergeShowcaseShellEdit(previousHtml: string, nextHtml: string): 
   const { previousRoot, nextRoot } = assertShowcaseSubtreeIntact(previousHtml, nextHtml);
   const before = previousRoot.sourceCodeLocation;
   const after = nextRoot.sourceCodeLocation;
-  if (!before || !after) throw new ShowcaseError('SHELL', '无法定位展示原语根节点源码范围。');
+  if (!before || !after) throw new ShowcaseError('SHELL', tr('无法定位展示原语根节点源码范围。'));
   return nextHtml.slice(0, after.startOffset) +
     previousHtml.slice(before.startOffset, before.endOffset) +
     nextHtml.slice(after.endOffset);
@@ -357,11 +358,11 @@ export function validateShowcasePoint(
   if (!ref.blockId && !slide.showcase) return;
   const sc = slide.showcase;
   if (!sc || ref.slideId !== slide.id || !ref.elementPath?.length) {
-    throw new ShowcaseError('STALE', '组件已变化或版本过期，请重新在画布上点选要修改的元素。');
+    throw new ShowcaseError('STALE', tr('组件已变化或版本过期，请重新在画布上点选要修改的元素。'));
   }
   const check = validateShowcaseComposition(slide, project);
   if (check?.status !== 'ready') {
-    throw new ShowcaseError('STALE', '组件快照已过期，请重新选择或重建本页。');
+    throw new ShowcaseError('STALE', tr('组件快照已过期，请重新选择或重建本页。'));
   }
   const { section, root } = parseShowcaseSection(slide.sectionHtml);
   const expectedKey = showcaseEditKey(sc.revision, sc.specKey, sc.themeKey);
@@ -374,7 +375,7 @@ export function validateShowcasePoint(
       .filter((e) => e.tagName !== 'style' && e.tagName !== 'script');
     cur = Number.isInteger(index) && index >= 0 ? kids[index] : undefined;
     if (!cur) {
-      throw new ShowcaseError('STALE', '选中的元素位置已变化，请重新点选。');
+      throw new ShowcaseError('STALE', tr('选中的元素位置已变化，请重新点选。'));
     }
     if (cur.parentNode === root) {
       blockId = attr(cur, 'data-primitive-id') ?? blockId;
@@ -386,6 +387,6 @@ export function validateShowcasePoint(
     partId !== ref.partId ||
     (blockId && (ref.compositionRevision !== sc.revision || ref.compositionKey !== expectedKey))
   ) {
-    throw new ShowcaseError('STALE', '选中的组件版本已过期，请重新点选。');
+    throw new ShowcaseError('STALE', tr('选中的组件版本已过期，请重新点选。'));
   }
 }

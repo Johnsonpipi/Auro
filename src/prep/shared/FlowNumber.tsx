@@ -1,11 +1,11 @@
 import NumberFlow, { NumberFlowGroup } from '@number-flow/react';
 import { Fragment, memo } from 'react';
+import { useUiLocale } from '../../shared/useUiLocale';
 import { clock } from '../../../electron/pace';
 
 // Short transitions for prep metrics only. Presentation timers stay plain text.
 const timing = { duration: 260, easing: 'cubic-bezier(0.22, 0.7, 0.3, 1)' };
 const motion = {
-  locales: 'zh-CN',
   transformTiming: timing,
   spinTiming: timing,
   opacityTiming: { duration: 130 },
@@ -19,9 +19,10 @@ export const FlowNumber = memo(function FlowNumber({
   grouped?: boolean;
   decimals?: number;
 }) {
+  const locales = useUiLocale();
   return (
     <NumberFlow
-      {...motion}
+      {...motion} locales={locales}
       value={value}
       format={{ useGrouping: grouped, minimumFractionDigits: decimals, maximumFractionDigits: decimals }}
     />
@@ -29,13 +30,14 @@ export const FlowNumber = memo(function FlowNumber({
 });
 
 export const FlowClock = memo(function FlowClock({ seconds }: { seconds: number }) {
+  const locales = useUiLocale();
   const total = Math.round(Math.abs(seconds));
   return (
     <span role="img" aria-label={clock(seconds)} style={{ whiteSpace: 'nowrap' }}>
       <NumberFlowGroup>
-        <NumberFlow {...motion} value={Math.floor(total / 60)} format={{ useGrouping: false }} />
+        <NumberFlow {...motion} locales={locales} value={Math.floor(total / 60)} format={{ useGrouping: false }} />
         <NumberFlow
-          {...motion}
+          {...motion} locales={locales}
           value={total % 60}
           prefix=":"
           digits={{ 1: { max: 5 } }}

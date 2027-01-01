@@ -1,3 +1,5 @@
+import { EMPTY_WIKI_PAGE, isWikiPagePlaceholder, isFollowUp } from './wiki-locale';
+import { matchesMessage, tr, uiLocale } from './i18n';
 import { createHash, randomBytes } from 'crypto';
 import { app, shell } from 'electron';
 import { existsSync, lstatSync, realpathSync } from 'fs';
@@ -34,24 +36,24 @@ export const WIKI_PAGE_SPECS: ReadonlyArray<{
 }> = [
   {
     slug: 'stance-and-redlines',
-    title: '立场与底线红线',
-    subtitle: '核心定位主张、差异化价值与绝不可现场松口的商务/合规红线（常驻答辩缓存，≤ 2500 字）',
+    get title() { return tr('立场与底线红线'); },
+    get subtitle() { return tr('核心定位主张、差异化价值与绝不可现场松口的商务/合规红线（常驻答辩缓存，≤ 2500 字）'); },
     maxChars: 2500,
   },
   {
     slug: 'facts-and-metrics',
-    title: '核心数据与事实',
-    subtitle: '已验证的业务指标、性能与使用数据、标杆客户案例与统计口径',
+    get title() { return tr('核心数据与事实'); },
+    get subtitle() { return tr('已验证的业务指标、性能与使用数据、标杆客户案例与统计口径'); },
   },
   {
     slug: 'product-and-tech',
-    title: '产品与技术架构',
-    subtitle: '产品模块边界、技术架构、私有化/部署形态、系统集成与交付周期',
+    get title() { return tr('产品与技术架构'); },
+    get subtitle() { return tr('产品模块边界、技术架构、私有化/部署形态、系统集成与交付周期'); },
   },
   {
     slug: 'objections-and-comp',
-    title: '竞品与异议拆解',
-    subtitle: '竞品差异化对比口径、常见质疑的拆解框架与防守话术',
+    get title() { return tr('竞品与异议拆解'); },
+    get subtitle() { return tr('竞品差异化对比口径、常见质疑的拆解框架与防守话术'); },
   },
 ];
 
@@ -137,7 +139,7 @@ function isValidChatMessage(m: unknown): m is WikiChatMessage {
   );
 }
 
-export function deriveChatSessionTitle(messages: WikiChatMessage[], fallback = '新对话'): string {
+export function deriveChatSessionTitle(messages: WikiChatMessage[], fallback = tr('新对话')): string {
   const firstUser = messages.find((m) => m.role === 'user' && m.text.trim());
   if (!firstUser) return fallback;
   const cleaned = firstUser.text.replace(/\s+/g, ' ').trim();
@@ -156,11 +158,11 @@ export function summarizeWikiChatSession(session: WikiChatSession): WikiChatSess
   };
 }
 
-export function createEmptyChatSession(title = '新对话'): WikiChatSession {
+export function createEmptyChatSession(title = tr('新对话')): WikiChatSession {
   const now = new Date().toISOString();
   return {
     id: newItemId('cs'),
-    title: title.trim() || '新对话',
+    title: title.trim() || tr('新对话'),
     createdAt: now,
     updatedAt: now,
     messageCount: 0,
@@ -301,7 +303,7 @@ async function loadWikiChatStoreInternal(
   const now = new Date().toISOString();
   const initialSession: WikiChatSession = {
     id: newItemId('cs'),
-    title: legacyMessages.length > 0 ? deriveChatSessionTitle(legacyMessages, '历史对话') : '新对话',
+    title: legacyMessages.length > 0 ? deriveChatSessionTitle(legacyMessages, tr('历史对话')) : tr('新对话'),
     createdAt: legacyMessages[0]?.createdAt || now,
     updatedAt: legacyMessages[legacyMessages.length - 1]?.createdAt || now,
     messageCount: legacyMessages.length,
@@ -393,7 +395,7 @@ export async function saveWikiChat(id: string, messages: WikiChatMessage[]): Pro
     active.messages = trimmed;
     active.messageCount = trimmed.length;
     active.updatedAt = new Date().toISOString();
-    if (active.title === '新对话' && trimmed.length > 0) {
+    if (matchesMessage(active.title, '新对话') && trimmed.length > 0) {
       active.title = deriveChatSessionTitle(trimmed);
     }
     await saveWikiChatStoreUnlocked(id, store);
@@ -414,6 +416,24 @@ async function writeAtomic(target: string, content: string): Promise<void> {
 }
 
 export function defaultSchemaMarkdown(name: string): string {
+  if (uiLocale() === 'en') {
+    return `# ${name} · Project knowledge guide
+
+Auro maintains this folder. You can open and edit the Markdown in any text editor.
+
+## Files
+- \`raw/\` contains the original sources, voice notes and Q&A snapshots. AI treats it as read-only.
+- \`pages/\` contains the editable knowledge pages and Q&A.
+- \`index.md\` helps Studio find relevant pages.
+- \`log.md\` records imports, merged questions and decisions on conflicting claims.
+
+## Editing rules
+1. Keep a \`[Source: file name]\` citation with every figure, customer example and technical commitment.
+2. Keep \`pages/stance-and-redlines.md\` within 2,500 characters. Live Q&A uses it for positioning and firm limits.
+3. Flag conflicting facts for review before replacing existing values.
+4. Merge similar questions, preserve alternative wording, keep the best opening and count each occurrence.
+`;
+  }
   return `# ${name} · LLM Wiki 维护规约
 
 本目录由 Auro 项目知识库自动维护，兼容任意本地 Markdown 工具（Finder / Obsidian / VS Code）直接阅读与编辑。
@@ -434,49 +454,46 @@ export function defaultSchemaMarkdown(name: string): string {
 
 export function defaultPageMarkdown(slug: WikiPageSlug): string {
   const spec = WIKI_PAGE_SPECS.find((p) => p.slug === slug);
-  return `# ${spec?.title ?? slug}\n\n（尚未导入资料，拖入项目文档或补充口述背景后将自动编译生成。）\n`;
+  return `# ${spec?.title ?? slug}\n\n${tr(EMPTY_WIKI_PAGE)}\n`;
 }
 
-export function isPlaceholderPage(markdown: string): boolean {
-  const trimmed = markdown.trim();
-  return !trimmed || trimmed.includes('（尚未导入资料，拖入项目文档或补充口述背景后将自动编译生成。）');
-}
+export const isPlaceholderPage = isWikiPagePlaceholder;
 
 export function summarizePageMarkdown(markdown: string): string {
-  if (isPlaceholderPage(markdown)) return '暂无内容';
+  if (isPlaceholderPage(markdown)) return tr('暂无内容');
   const lines = markdown
     .split('\n')
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith('#') && !l.startsWith('---'));
   const first = (lines[0] ?? '').replace(/^[-*•]\s*/, '').replace(/\*\*/g, '').trim();
-  return first.slice(0, 72) || '已编译';
+  return first.slice(0, 72) || tr('已编译');
 }
 
 export function renderQaBankMarkdown(name: string, qaItems: WikiQaItem[]): string {
-  const header = `# ${name} · 答辩真题库（共 ${qaItems.length} 条）\n\n`;
+  const header = (tr('# {0} · 答辩真题库（共 {1} 条）', name, qaItems.length) + '\n\n');
   if (qaItems.length === 0) {
-    return `${header}（尚未沉淀答辩真题。在现场答辩页点击「收入真题库」或场后归档即可自动去重入库。）\n`;
+    return (tr('{0}（尚未沉淀答辩真题。在现场答辩页点击「收入真题库」或场后归档即可自动去重入库。）', header) + '\n');
   }
   const sorted = [...qaItems].sort((a, b) => b.hits - a.hits || b.updatedAt.localeCompare(a.updatedAt));
   const blocks = sorted.map((item, idx) => {
     const lines: string[] = [
-      `## ${idx + 1}. [${item.badge || '高频真题'}] ${item.question}`,
-      `- **实战频次**：${item.hits > 0 ? `${item.hits} 次` : '待实战'}${item.deckName ? ` · 来源：《${item.deckName}》` : ''}`,
+      `## ${idx + 1}. [${item.badge || tr('高频真题')}] ${item.question}`,
+      tr('- **实战频次**：{0}{1}', item.hits > 0 ? tr('{0} 次', item.hits) : tr('待实战'), item.deckName ? (' ' + tr('· 来源：《{0}》', item.deckName)) : ''),
     ];
     if (item.variants.length > 0) {
-      lines.push(`- **相似问法**：${item.variants.join(' / ')}`);
+      lines.push(tr('- **相似问法**：{0}', item.variants.join(' / ')));
     }
     if (item.lead.trim()) {
-      lines.push(`- **开口定调**：${item.lead.trim()}`);
+      lines.push(tr('- **开口定调**：{0}', item.lead.trim()));
     }
     if (item.items.length > 0) {
-      lines.push(`- **核心支撑**：`);
+      lines.push(tr('- **核心支撑**：'));
       for (const bullet of item.items) {
         lines.push(`  - ${bullet}`);
       }
     }
     if (item.note?.trim()) {
-      lines.push(`- **配合/底线提醒**：${item.note.trim()}`);
+      lines.push(tr('- **配合/底线提醒**：{0}', item.note.trim()));
     }
     return lines.join('\n');
   });
@@ -486,22 +503,13 @@ export function renderQaBankMarkdown(name: string, qaItems: WikiQaItem[]): strin
 export function renderWikiIndexMarkdown(meta: WikiMeta, pages: WikiPageContent[]): string {
   const pageRows = pages.map((p) => {
     const chars = isPlaceholderPage(p.markdown) ? 0 : p.markdown.trim().length;
-    return `- \`${p.slug}\` **${p.title}**（${chars} 字）：${p.summary}`;
+    return tr('- `{0}` **{1}**（{2} 字）：{3}', p.slug, p.title, chars, p.summary);
   });
   const topQa = [...meta.qaItems]
     .sort((a, b) => b.hits - a.hits)
     .slice(0, 8)
-    .map((q) => `- [${q.badge}] ${q.question}（${q.hits > 0 ? `实战 ${q.hits} 次` : '待实战'}）`);
-  return `# ${meta.name} · 知识库目录索引
-
-${meta.description ? `> ${meta.description}\n\n` : ''}最后更新：${meta.updatedAt} ｜ 原始资料：${meta.rawSources.length} 份 ｜ 答辩真题：${meta.qaItems.length} 条 ｜ 待裁决冲突：${meta.conflicts.length} 处
-
-## 结构化页面
-${pageRows.join('\n')}
-
-## 高频答辩真题（Top ${topQa.length}）
-${topQa.length > 0 ? topQa.join('\n') : '（暂无沉淀真题）'}
-`;
+    .map((q) => `- [${q.badge}] ${q.question}${tr('（{0}）', q.hits > 0 ? tr('实战 {0} 次', q.hits) : tr('待实战'))}`);
+  return (tr('# {0} · 知识库目录索引\n\n{1}最后更新：{2} ｜ 原始资料：{3} 份 ｜ 答辩真题：{4} 条 ｜ 待裁决冲突：{5} 处\n\n## 结构化页面\n{6}\n\n## 高频答辩真题（Top {7}）\n{8}', meta.name, meta.description ? `> ${meta.description}\n\n` : '', meta.updatedAt, meta.rawSources.length, meta.qaItems.length, meta.conflicts.length, pageRows.join('\n'), topQa.length, topQa.length > 0 ? topQa.join('\n') : tr('（暂无沉淀真题）')) + '\n');
 }
 
 export function summarizeWiki(detail: WikiDetail): WikiSummary {
@@ -533,7 +541,7 @@ export async function createWiki(input: {
 }): Promise<WikiDetail> {
   const id = newWikiId();
   const now = new Date().toISOString();
-  const name = input.name.trim() || '未命名项目';
+  const name = input.name.trim() || tr('未命名项目');
   const existingCount = (await readdir(wikiRootDir()).catch(() => [] as string[])).filter(isSafeWikiId).length;
   const accentColor =
     input.accentColor || WIKI_ACCENT_COLORS[existingCount % WIKI_ACCENT_COLORS.length];
@@ -575,7 +583,7 @@ export async function createWiki(input: {
   }
   await writeAtomic(wikiQaMarkdownPath(id), renderQaBankMarkdown(name, []));
   await writeAtomic(wikiIndexPath(id), renderWikiIndexMarkdown(meta, pages));
-  await writeAtomic(wikiLogPath(id), `# ${name} · 演进日志\n\n- ${now.slice(0, 16).replace('T', ' ')} 创建项目知识库\n`);
+  await writeAtomic(wikiLogPath(id), (tr('# {0} · 演进日志\n\n- {1} 创建项目知识库', name, now.slice(0, 16).replace('T', ' ')) + '\n'));
   await writeAtomic(path.join(dir, 'wiki.json'), JSON.stringify(meta, null, 2));
 
   const initialSession = createEmptyChatSession();
@@ -594,7 +602,7 @@ export async function createWiki(input: {
   return {
     ...meta,
     pages,
-    logTail: `- ${now.slice(0, 16).replace('T', ' ')} 创建项目知识库`,
+    logTail: tr('- {0} 创建项目知识库', now.slice(0, 16).replace('T', ' ')),
     chatMessages: [],
     chatSessions: [summarizeWikiChatSession(initialSession)],
     activeChatSessionId: initialSession.id,
@@ -719,7 +727,7 @@ export async function saveWikiDetail(detail: WikiDetail): Promise<WikiDetail> {
     const pages = detail.pages.map((p) => {
       let md = p.markdown;
       if (p.slug === 'stance-and-redlines' && md.length > STANCE_MAX_CHARS) {
-        md = `${md.slice(0, STANCE_MAX_CHARS - 24).trimEnd()}\n\n…（已按常驻缓存上限精简）`;
+        md = tr('{0}\n\n…（已按常驻缓存上限精简）', md.slice(0, STANCE_MAX_CHARS - 24).trimEnd());
       }
       return {
         ...p,
@@ -786,7 +794,7 @@ export async function appendWikiLog(id: string, entry: string): Promise<void> {
   return serializeWikiWrite(id, async () => {
     if (!existsSync(path.join(wikiDir(id), 'wiki.json'))) return;
     const p = wikiLogPath(id);
-    const prevContent = await readFile(p, 'utf8').catch(() => `# 演进日志\n\n`);
+    const prevContent = await readFile(p, 'utf8').catch(() => (tr('# 演进日志') + '\n\n'));
     const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
     const line = `- ${stamp} ${entry.trim()}`;
     const nextContent = `${prevContent.trimEnd()}\n${line}\n`;
@@ -893,23 +901,23 @@ export function resolveWikiTargetPath(detail: WikiDetail, target: WikiPathTarget
   switch (target.kind) {
     case 'dir': {
       const p = path.resolve(wikiDir(detail.id));
-      return { path: p, label: `${detail.name} 知识库目录`, exists: existsSync(p) };
+      return { path: p, label: tr('{0} 知识库目录', detail.name), exists: existsSync(p) };
     }
     case 'index': {
       const p = path.resolve(wikiIndexPath(detail.id));
-      return { path: p, label: `${detail.name} · 目录索引 (index.md)`, exists: existsSync(p) };
+      return { path: p, label: tr('{0} · 目录索引 (index.md)', detail.name), exists: existsSync(p) };
     }
     case 'schema': {
       const p = path.resolve(wikiSchemaPath(detail.id));
-      return { path: p, label: `${detail.name} · 结构说明 (SCHEMA.md)`, exists: existsSync(p) };
+      return { path: p, label: tr('{0} · 结构说明 (SCHEMA.md)', detail.name), exists: existsSync(p) };
     }
     case 'log': {
       const p = path.resolve(wikiLogPath(detail.id));
-      return { path: p, label: `${detail.name} · 演进日志 (log.md)`, exists: existsSync(p) };
+      return { path: p, label: tr('{0} · 演进日志 (log.md)', detail.name), exists: existsSync(p) };
     }
     case 'qa': {
       const p = path.resolve(wikiQaMarkdownPath(detail.id));
-      return { path: p, label: `${detail.name} · 答辩真题库 (qa-bank.md)`, exists: existsSync(p) };
+      return { path: p, label: tr('{0} · 答辩真题库 (qa-bank.md)', detail.name), exists: existsSync(p) };
     }
     case 'page': {
       if (!isValidWikiPageSlug(target.slug)) return null;
@@ -960,21 +968,21 @@ export function buildWikiAgentAccessInfo(detail: WikiDetail): WikiAgentAccessInf
     .filter((item): item is { id: string; name: string; kind: WikiRawSource['kind']; path: string } => item !== null);
 
   const pageLines = pages.map(
-    (p) => `- ${p.title}${p.hasContent ? '' : '（待补充）'}：\`${p.path}\``,
+    (p) => tr('- {0}{1}：`{2}`', p.title, p.hasContent ? '' : tr('（待补充）'), p.path),
   );
 
   const lines: string[] = [
-    `请先读取项目知识库「${detail.name}」的本地 Markdown 文件（只读参考，勿直接改写 \`raw/\` 目录）：`,
-    `- 知识库根目录：\`${rootDir}\``,
-    `- 全局索引（建议首读）：\`${indexPath}\``,
-    `- 目录结构说明：\`${schemaPath}\``,
-    `- 知识脉络页面：`,
+    tr('请先读取项目知识库「{0}」的本地 Markdown 文件（只读参考，勿直接改写 `raw/` 目录）：', detail.name),
+    tr('- 知识库根目录：`{0}`', rootDir),
+    tr('- 全局索引（建议首读）：`{0}`', indexPath),
+    tr('- 目录结构说明：`{0}`', schemaPath),
+    tr('- 知识脉络页面：'),
     ...pageLines.map((l) => `  ${l}`),
-    `- 答辩真题库（${detail.qaItems.length} 条）：\`${qaPath}\``,
-    `- 原始资料只读归档目录（${rawSources.length} 份）：\`${rawDir}\``,
+    tr('- 答辩真题库（{0} 条）：`{1}`', detail.qaItems.length, qaPath),
+    tr('- 原始资料只读归档目录（{0} 份）：`{1}`', rawSources.length, rawDir),
   ];
   if (detail.description?.trim()) {
-    lines.splice(1, 0, `- 项目简介：${detail.description.trim()}`);
+    lines.splice(1, 0, tr('- 项目简介：{0}', detail.description.trim()));
   }
 
   return {
@@ -1071,7 +1079,7 @@ export function buildStudioPrefixFromDetail(detail: WikiDetail, indexMarkdown: s
   if (stanceText) {
     blocks.push(`## 项目知识库 · 定位与红线（写作全程遵守）\n${stanceText}`);
   }
-  const gapItems = detail.qaItems.filter((q) => q.badge.includes('待补') || q.badge.includes('异议')).slice(0, 6);
+  const gapItems = detail.qaItems.filter((q) => isFollowUp(q.badge) || /异议|objection/i.test(q.badge)).slice(0, 6);
   if (gapItems.length > 0) {
     const lines = gapItems.map((q) => `- [${q.badge}] ${q.question}${q.note ? `（${q.note}）` : ''}`);
     blocks.push(
@@ -1135,9 +1143,9 @@ export function buildWikiRecallBundle(detail: WikiDetail, prevBundle?: WikiRecal
     qaById.set(item.id, item);
     const body = [
       `[${item.badge}] ${item.question}`,
-      item.variants.length > 0 ? `相似问法：${item.variants.join('；')}` : '',
-      item.lead ? `开口定调：${item.lead}` : '',
-      item.items.length > 0 ? `要点：${item.items.join('；')}` : '',
+      item.variants.length > 0 ? tr('相似问法：{0}', item.variants.join(tr('；'))) : '',
+      item.lead ? tr('开口定调：{0}', item.lead) : '',
+      item.items.length > 0 ? tr('要点：{0}', item.items.join(tr('；'))) : '',
       item.note ? `提醒：${item.note}` : '',
     ]
       .filter(Boolean)
@@ -1156,7 +1164,7 @@ export function buildWikiRecallBundle(detail: WikiDetail, prevBundle?: WikiRecal
     conflictById.set(c.id, c);
     conflictPassages.push({
       source: c.id,
-      text: `${c.topic}\n原口径（${c.existingSource}）：${c.existingClaim}\n新口径（${c.incomingSource}）：${c.incomingClaim}`,
+      text: tr('{0}\n原口径（{1}）：{2}\n新口径（{3}）：{4}', c.topic, c.existingSource, c.existingClaim, c.incomingSource, c.incomingClaim),
     });
   }
 
@@ -1356,19 +1364,19 @@ export function searchWikiForChat(
         kind: 'qa',
         id: item.id,
         label: item.question,
-        snippet: compactSnippet(item.lead || item.items.join('；')),
+        snippet: compactSnippet(item.lead || item.items.join(tr('；'))),
         score: m.score,
       });
     }
     // Always surface top high-frequency / gap QAs if BM25 found none and query asks broadly about QA/gaps.
-    if (qaExcerpts.length === 0 && /真题|问题|质疑|异议|待补|追问|答辩|演练/i.test(q)) {
+    if (qaExcerpts.length === 0 && /真题|问题|质疑|异议|待补|追问|答辩|演练|question|objection|Q&A|follow[- ]?up|rehears/i.test(q)) {
       for (const item of detail.qaItems.slice(0, Math.min(3, maxQa))) {
         qaExcerpts.push(item);
         hits.push({
           kind: 'qa',
           id: item.id,
           label: item.question,
-          snippet: compactSnippet(item.lead || item.items.join('；')),
+          snippet: compactSnippet(item.lead || item.items.join(tr('；'))),
         });
       }
     }
@@ -1391,7 +1399,7 @@ export function searchWikiForChat(
       });
     }
     // If there are unresolved conflicts and none matched directly, still expose up to 2 most recent when asked about conflicts/redlines or when small count.
-    if (conflictExcerpts.length === 0 && (detail.conflicts.length <= 3 || /冲突|口径|矛盾|红线|核查|风险/i.test(q))) {
+    if (conflictExcerpts.length === 0 && (detail.conflicts.length <= 3 || /冲突|口径|矛盾|红线|核查|风险|conflict|claim|risk|limit/i.test(q))) {
       for (const item of detail.conflicts.slice(0, Math.min(2, maxConflicts))) {
         conflictExcerpts.push(item);
         hits.push({
@@ -1454,9 +1462,9 @@ export function recallFromWikiBundle(
   if (matchedQa.length > 0) {
     const qaLines = matchedQa.map((item) => {
       const parts = [
-        `### 真题命中 [${item.badge}] ${item.question}（${item.hits > 0 ? `历史实战 ${item.hits} 次` : '待实战'}）`,
-        item.lead ? `开口定调：${item.lead}` : '',
-        item.items.length > 0 ? `核心论据：${item.items.join('；')}` : '',
+        `### 真题命中 [${item.badge}] ${item.question}（${item.hits > 0 ? `历史实战 ${item.hits} 次` : tr('待实战')}）`,
+        item.lead ? tr('开口定调：{0}', item.lead) : '',
+        item.items.length > 0 ? `核心论据：${item.items.join(tr('；'))}` : '',
         item.note ? `底线/配合提醒：${item.note}` : '',
       ].filter(Boolean);
       return parts.join('\n');

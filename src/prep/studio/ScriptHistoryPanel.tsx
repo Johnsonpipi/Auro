@@ -1,4 +1,6 @@
 // Unified ScriptRevisionList + Right workbench "讲稿历史" panel (powered by shared RevisionTimeline).
+import { countNoun, tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import { RiLoader4Line } from '@remixicon/react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -7,16 +9,16 @@ import type {
   SlideScriptRevisionSource,
   StudioSlide,
 } from '../../../electron/types';
-import { clock, normalizeScriptText, scriptLength } from '../../../electron/pace';
+import { clock, scriptCounts, scriptSize, normalizeScriptText } from '../../../electron/pace';
 import { api } from '../../api';
 import { RevisionTimeline, type RevisionTimelineItem } from './RevisionTimeline';
 import { diffText } from './textDiff';
 
 const SCRIPT_SOURCE_LABELS: Record<SlideScriptRevisionSource, string> = {
-  manual: '手动',
+  get manual() { return tr('手动'); },
   ai: 'AI',
   agent: 'AI',
-  restore: '快照',
+  get restore() { return tr('快照'); },
 };
 
 export type ScriptRevisionDetailLoader = (
@@ -37,6 +39,7 @@ const ScriptRevisionDetail = memo(function ScriptRevisionDetail({
   currentScript: string;
   loadRevisionDetail?: ScriptRevisionDetailLoader;
 }) {
+  useUiLocale();
   const [detail, setDetail] = useState<SlideScriptRevision | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -62,7 +65,7 @@ const ScriptRevisionDetail = memo(function ScriptRevisionDetail({
       })
       .catch((err) => {
         if (active) {
-          const raw = err instanceof Error ? err.message : String(err ?? '加载失败');
+          const raw = err instanceof Error ? err.message : String(err ?? tr('加载失败'));
           setLoadError(raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
         }
       })
@@ -86,7 +89,7 @@ const ScriptRevisionDetail = memo(function ScriptRevisionDetail({
       <div className="studio-rev-detail-box">
         <span className="studio-rev-loading">
           <RiLoader4Line size={12} className="studio-spin" />
-          正在加载完整内容…
+          {tr('正在加载完整内容…')}
         </span>
       </div>
     );
@@ -95,7 +98,7 @@ const ScriptRevisionDetail = memo(function ScriptRevisionDetail({
   return (
     <div className="studio-rev-script-detail">
       {normalizedCurrent && fullScript && (
-        <div className="studio-rev-mode-switch" role="tablist" aria-label="讲稿查看方式">
+        <div className="studio-rev-mode-switch" role="tablist" aria-label={tr('讲稿查看方式')}>
           <button
             type="button"
             role="tab"
@@ -103,7 +106,7 @@ const ScriptRevisionDetail = memo(function ScriptRevisionDetail({
             className={mode === 'full' ? 'is-on' : ''}
             onClick={() => setMode('full')}
           >
-            完整原文
+            {tr('完整原文')}
           </button>
           <button
             type="button"
@@ -112,7 +115,7 @@ const ScriptRevisionDetail = memo(function ScriptRevisionDetail({
             className={mode === 'diff' ? 'is-on' : ''}
             onClick={() => setMode('diff')}
           >
-            对比当前
+            {tr('对比当前')}
           </button>
         </div>
       )}
@@ -120,11 +123,11 @@ const ScriptRevisionDetail = memo(function ScriptRevisionDetail({
       <div className="studio-rev-detail-box">
         {mode === 'diff' && normalizedCurrent && fullScript ? (
           fullScript === normalizedCurrent ? (
-            <div className="studio-rev-diff-note">与当前生效讲稿内容一致。</div>
+            <div className="studio-rev-diff-note">{tr('与当前生效讲稿内容一致。')}</div>
           ) : (
             <>
               <div className="studio-rev-diff-note">
-                红字删除线为该历史版内容，绿字为当前生效版新增：
+                {tr('红字删除线为该历史版内容，绿字为当前生效版新增：')}
               </div>
               <div className="studio-rev-detail-body studio-rev-diff-body">
                 {diffSegments.map((seg, i) =>
@@ -147,21 +150,21 @@ const ScriptRevisionDetail = memo(function ScriptRevisionDetail({
           <>
             {detail?.cards.guidance?.headline && (
               <div className="studio-rev-detail-meta">
-                <span>定调：</span>
+                <span>{tr('定调：')}</span>
                 <strong>{detail.cards.guidance.headline}</strong>
               </div>
             )}
             {loadError && (
               <div className="studio-rev-diff-note" role="alert">
-                完整内容加载失败：{loadError}
+                {tr('完整内容加载失败：{0}', loadError)}
               </div>
             )}
             <div className="studio-rev-detail-body">
-              {fullScript || fallbackPreview || '（空白讲稿）'}
+              {fullScript || fallbackPreview || tr('（空白讲稿）')}
             </div>
             {detail?.cards.guidance?.transition && (
               <div className="studio-rev-detail-transition">
-                <span>翻页过渡：</span>
+                <span>{tr('翻页过渡：')}</span>
                 {detail.cards.guidance.transition}
               </div>
             )}
@@ -193,27 +196,31 @@ export const ScriptRevisionList = memo(function ScriptRevisionList({
   loadRevisionDetail?: ScriptRevisionDetailLoader;
   onRestore(revId: string): Promise<boolean> | void;
 }) {
+  useUiLocale();
   void speechRate;
-  const currentChars = useMemo(() => scriptLength(currentScript), [currentScript]);
+  const current = useMemo(() => scriptSize(scriptCounts(currentScript)), [currentScript, uiLocale()]);
 
   const items = useMemo<RevisionTimelineItem[]>(() => {
     return [...revisions].reverse().map((rev) => {
-      const delta = currentChars > 0 ? rev.scriptChars - currentChars : 0;
-      const deltaText = delta !== 0 ? `${delta > 0 ? '+' : ''}${delta} 字` : undefined;
+      const size = scriptSize(rev);
+      const delta = current.count > 0 && size.characters === current.characters ? size.count - current.count : 0;
+      const deltaText = delta !== 0
+        ? (delta > 0 ? '+' : '') + delta + ' ' + countNoun(size.characters ? '字符' : '字', delta)
+        : undefined;
       return {
         id: rev.revId,
         reason: rev.reason,
         source: rev.source ?? 'manual',
         sourceLabel: SCRIPT_SOURCE_LABELS[rev.source ?? 'manual'],
         createdAt: rev.createdAt,
-        metaText: `${rev.scriptChars} 字`,
+        metaText: size.label,
         deltaText,
         previewText: rev.scriptPreview,
-        expandLabel: '查看原文 / 对比',
-        collapseLabel: '收起',
+        expandLabel: tr('查看原文 / 对比'),
+        collapseLabel: tr('收起'),
       };
     });
-  }, [revisions, currentChars]);
+  }, [uiLocale(), revisions, current]);
 
   const revById = useMemo(
     () => new Map(revisions.map((r) => [r.revId, r] as const)),
@@ -239,10 +246,10 @@ export const ScriptRevisionList = memo(function ScriptRevisionList({
   return (
     <RevisionTimeline
       resetKey={`script:${slideId}`}
-      currentMeta={currentChars > 0 ? `${currentChars} 字` : '暂无讲稿'}
+      currentMeta={current.count > 0 ? current.label : tr('暂无讲稿')}
       items={items}
-      emptyTitle="暂无讲稿修改历史"
-      emptyHint="手动修改、AI 改稿或让助手调整讲稿后，旧版本会自动保留在此，点击条目可展开对比并恢复。"
+      emptyTitle={tr('暂无讲稿修改历史')}
+      emptyHint={tr('手动修改、AI 改稿或让助手调整讲稿后，旧版本会自动保留在此，点击条目可展开对比并恢复。')}
       scopeFooter={scopeFooter}
       compact={compact}
       running={running}
@@ -273,22 +280,24 @@ export const ScriptHistoryPanel = memo(function ScriptHistoryPanel({
   loadRevisionDetail?: ScriptRevisionDetailLoader;
   onRestoreScriptRevision(revId: string): Promise<boolean> | void;
 }) {
+  useUiLocale();
   if (!slide) {
     return (
       <div className="studio-workbench-empty">
-        <p className="hint">生成幻灯片后，可在这里查看并恢复每页讲稿的修改历史。</p>
+        <p className="hint">{tr('生成幻灯片后，可在这里查看并恢复每页讲稿的修改历史。')}</p>
       </div>
     );
   }
 
   const rawScript = slide.cards?.verbatim?.script ?? '';
-  const chars = scriptLength(rawScript);
+  const counts = scriptCounts(rawScript);
+  const chars = counts.scriptChars;
   const safeRate = Math.max(100, speechRate || 220);
   const estSec = chars > 0 ? Math.round((chars / safeRate) * 60) : 0;
   const budgetSec = slide.budgetSec || 60;
   const isOverBudget = hasTiming && chars > 0 && estSec > budgetSec;
   const pageCode = `P${String(slideIndex + 1).padStart(2, '0')}`;
-  const slideTitle = slide.title || '未命名页面';
+  const slideTitle = slide.title || tr('未命名页面');
 
   return (
     <div className="studio-inspector">
@@ -297,7 +306,7 @@ export const ScriptHistoryPanel = memo(function ScriptHistoryPanel({
         <div className="studio-insp-ctx">
           <div
             className="studio-insp-ctx__main"
-            title={`第 ${slideIndex + 1} / ${totalSlides} 页 · ${slideTitle}`}
+            title={tr('第 {0} / {1} 页 · {2}', slideIndex + 1, totalSlides, slideTitle)}
           >
             <span className="studio-insp-ctx__num">{pageCode}</span>
             <span className="studio-insp-ctx__sep" aria-hidden="true">
@@ -309,28 +318,28 @@ export const ScriptHistoryPanel = memo(function ScriptHistoryPanel({
             {slide.cardsStale ? (
               <span
                 className="studio-insp-ctx__status is-warn"
-                title="PPT 画布已修改，讲稿可能与画面不同步"
+                title={tr('PPT 画布已修改，讲稿可能与画面不同步')}
               >
                 <span className="studio-insp-ctx__dot" aria-hidden="true" />
-                画布已改
+                {tr('画布已改')}
               </span>
             ) : isOverBudget ? (
               <span
                 className="studio-insp-ctx__status is-warn"
-                title={`预估 ${clock(estSec)}，超出本页预算 ${clock(budgetSec)}`}
+                title={tr('预估 {0}，超出本页预算 {1}', clock(estSec), clock(budgetSec))}
               >
                 <span className="studio-insp-ctx__dot" aria-hidden="true" />
-                超时
+                {tr('超时')}
               </span>
             ) : chars === 0 ? (
-              <span className="studio-insp-ctx__status is-muted">待生成</span>
+              <span className="studio-insp-ctx__status is-muted">{tr('待生成')}</span>
             ) : null}
             {chars > 0 && (
               <span
                 className="studio-insp-ctx__stat"
-                title={hasTiming ? `本页预算 ${clock(budgetSec)}` : `约 ${clock(estSec)}`}
+                title={hasTiming ? tr('本页预算 {0}', clock(budgetSec)) : tr('约 {0}', clock(estSec))}
               >
-                {chars} 字 · {clock(estSec)}
+                {`${scriptSize(counts).label} · ${clock(estSec)}`}
               </span>
             )}
           </div>
@@ -338,9 +347,9 @@ export const ScriptHistoryPanel = memo(function ScriptHistoryPanel({
       </div>
 
       {/* Flat Revision History Section */}
-      <section className="studio-insp-section" aria-label="修改历史">
+      <section className="studio-insp-section" aria-label={tr('修改历史')}>
         <div className="studio-insp-section__head">
-          <span className="studio-insp-section__title">修改历史</span>
+          <span className="studio-insp-section__title">{tr('修改历史')}</span>
           {revisions.length > 0 && (
             <span className="studio-insp-section__meta">{revisions.length}</span>
           )}
@@ -351,7 +360,7 @@ export const ScriptHistoryPanel = memo(function ScriptHistoryPanel({
           currentScript={rawScript}
           speechRate={safeRate}
           running={running}
-          scopeFooter="仅恢复本页讲稿，恢复前自动备份快照"
+          scopeFooter={tr('仅恢复本页讲稿，恢复前自动备份快照')}
           loadRevisionDetail={loadRevisionDetail}
           onRestore={onRestoreScriptRevision}
         />

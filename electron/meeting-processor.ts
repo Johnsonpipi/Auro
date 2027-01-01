@@ -1,3 +1,5 @@
+import { tr } from './i18n';
+import { withOutputLanguage } from './output-language';
 import { sleepAbortable } from './cli-runtime';
 import { generateJson, LlmError, type Part } from './llm';
 import { formatMeetingTimestamp, newMeetingItemId } from './meeting-store';
@@ -284,7 +286,7 @@ export function normalizeProcessorOutput(
       : undefined;
   const rawActionItems = Array.isArray(rawSummary?.actionItems) ? rawSummary.actionItems : [];
   const summary: MeetingSummary = {
-    headline: asTrimmedString(rawSummary?.headline) || '已完成本场会议记录整理',
+    headline: asTrimmedString(rawSummary?.headline) || tr('已完成本场会议记录整理'),
     keyPoints: asStringArray(rawSummary?.keyPoints).slice(0, 8),
     decisions: asStringArray(rawSummary?.decisions).slice(0, 8),
     actionItems: rawActionItems
@@ -320,8 +322,8 @@ export function normalizeProcessorOutput(
       ...(conflictExisting || conflictReason
         ? {
             conflictWarning: {
-              existingClaim: conflictExisting || '现有项目知识库记录',
-              reason: conflictReason || '与现有项目口径存在差异，建议核对',
+              existingClaim: conflictExisting || tr('现有项目知识库记录'),
+              reason: conflictReason || tr('与现有项目口径存在差异，建议核对'),
             },
           }
         : {}),
@@ -337,7 +339,7 @@ export function normalizeProcessorOutput(
     const tag: MemoryQuestionTag = VALID_TAGS.has(rawTag) ? rawTag : 'frequent';
     const badge =
       asTrimmedString(q.badge) ||
-      (tag === 'gap' ? '待补方案' : tag === 'objection' ? '异议防守' : '高频追问');
+      (tag === 'gap' ? tr('待补方案') : tag === 'objection' ? tr('异议防守') : tr('高频追问'));
     candidates.push({
       id: newMeetingItemId('mem'),
       kind: 'question',
@@ -345,7 +347,7 @@ export function normalizeProcessorOutput(
       badge,
       tag,
       question,
-      lead: asTrimmedString(q.lead) || '建议结合项目数据与方案重点回应。',
+      lead: asTrimmedString(q.lead) || tr('建议结合项目数据与方案重点回应。'),
       items: asStringArray(q.items).slice(0, 4),
       note: asTrimmedString(q.note) || undefined,
       quoteStartMs: clampQuoteMs(q.quoteSeconds, durationMs),
@@ -374,14 +376,14 @@ export async function processMeetingTranscript(
   const bookmarksBlock =
     session.bookmarks.length > 0
       ? session.bookmarks
-          .map((b) => `- [${formatMeetingTimestamp(b.atMs)}]${b.slideIndex ? ` [P${b.slideIndex}]` : ''} ⭐ ${b.note || '重点时刻'}`)
+          .map((b) => `- [${formatMeetingTimestamp(b.atMs)}]${b.slideIndex ? ` [P${b.slideIndex}]` : ''} ⭐ ${b.note || tr('重点时刻')}`)
           .join('\n')
       : '（无手动重点标记）';
 
   if (!fullTranscript) {
     return {
       summary: {
-        headline: '本场会议未识别到有效语音文本',
+        headline: tr('本场会议未识别到有效语音文本'),
         keyPoints: [],
         decisions: [],
         actionItems: [],
@@ -399,13 +401,13 @@ export async function processMeetingTranscript(
       kind: 'fact',
       status: 'pending',
       targetSlug: 'facts-and-metrics',
-      title: b.note || `重点时刻 ${formatMeetingTimestamp(b.atMs)}`,
-      content: b.note || `场中标记的重点时刻（${formatMeetingTimestamp(b.atMs)}），请配置模型 API Key 后点击「重新提炼」。`,
+      title: b.note || tr('重点时刻 {0}', formatMeetingTimestamp(b.atMs)),
+      content: b.note || tr('场中标记的重点时刻（{0}），请配置模型 API Key 后点击「重新提炼」。', formatMeetingTimestamp(b.atMs)),
       quoteStartMs: b.atMs,
     }));
     return {
       summary: {
-        headline: '尚未配置大模型 API Key，已完成原始转写（配置后可点击「重新提炼」生成智能纪要与 Memory）',
+        headline: tr('尚未配置大模型 API Key，已完成原始转写（配置后可点击「重新提炼」生成智能纪要与 Memory）'),
         keyPoints: fallbackPoints,
         decisions: [],
         actionItems: [],
@@ -424,7 +426,7 @@ export async function processMeetingTranscript(
     for (let i = 0; i < chunks.length; i++) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const res = await llm<{ digest?: string }>(
-        CHUNK_DIGEST_PROMPT,
+        withOutputLanguage(CHUNK_DIGEST_PROMPT),
         [{ text: `## 第 ${i + 1}/${chunks.length} 段会议转写\n${chunks[i]}` }],
         CHUNK_DIGEST_SCHEMA,
         { signal },
@@ -438,7 +440,7 @@ export async function processMeetingTranscript(
     }
   }
 
-  const modeLabel = session.mode === 'online' ? '线上会议' : session.mode === 'offline' ? '线下会议' : '外部导入录音';
+  const modeLabel = session.mode === 'online' ? tr('线上会议') : session.mode === 'offline' ? tr('线下会议') : tr('外部导入录音');
   const userPrompt = [
     `## 会议基本信息`,
     `- 标题：${session.title}`,
@@ -459,6 +461,6 @@ export async function processMeetingTranscript(
     .join('\n');
 
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  const raw = await llm<RawProcessorOutput>(PROCESS_SYSTEM_PROMPT, [{ text: userPrompt }], PROCESS_SCHEMA, { signal });
+  const raw = await llm<RawProcessorOutput>(withOutputLanguage(PROCESS_SYSTEM_PROMPT), [{ text: userPrompt }], PROCESS_SCHEMA, { signal });
   return normalizeProcessorOutput(raw ?? {}, session.durationMs);
 }

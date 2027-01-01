@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setUiLocale } from './i18n';
 import {
   clearGeminiVoicesCache,
   concatAudioSegments,
@@ -373,6 +374,45 @@ test('Gemini 3.8 TTS uses Interactions API with cmn-CN lock, baseline style, nat
   );
 });
 
+test('voice choices reflect the current language and reuse the original custom voice metadata', async () => {
+  clearGeminiVoicesCache();
+  const calls: string[] = [];
+  const fetchImpl = (async (input: URL | string) => {
+    const url = String(input);
+    calls.push(url);
+    const custom = url.includes('type=prompted');
+    const id = custom ? 'voice_demo' : url.includes('language_code=en-US') ? 'en_demo' : 'zh_demo';
+    return Response.json({ voices: [{ id, display_name: custom ? 'My speaker' : 'Demo', gender: 'female' }] });
+  }) as typeof fetch;
+  const remote = () => listTtsVoicesAsync('gemini', {
+    apiKey: 'localized-voices-key', model: 'gemini-3.8-flash-tts', fetchImpl,
+  });
+  try {
+    const zh = await remote();
+    assert.match(zh[0].label, /自定义女声/);
+    setUiLocale('en');
+    const en = await remote();
+    assert.equal(en[0].label, 'My speaker (Custom · female)');
+    assert.equal(en[1].id, 'en_demo');
+    assert.equal(en[1].label, 'Demo (English · female)');
+    assert.ok(!en.some(v => v.id === 'zh_demo'));
+    assert.equal(calls.length, 3);
+    for (const platform of ['win32', 'darwin'] as const) {
+      const voices = await listTtsVoicesAsync('system', { platform });
+      assert.equal(voices[0].id, '');
+      assert.match(voices[1].label, /English/);
+      assert.ok(voices.some(v => v.label.includes('Mandarin')));
+      assert.doesNotMatch(JSON.stringify(voices), /[\p{Script=Han}（）]/u);
+    }
+    setUiLocale('zh-CN');
+    assert.equal((await remote())[0].label, zh[0].label);
+    assert.equal(calls.length, 3);
+  } finally {
+    clearGeminiVoicesCache();
+    setUiLocale('zh-CN');
+  }
+});
+
 test('listTtsVoicesAsync supports pagination, isolates partial-failure cache, and filters out custom/extended voices on legacy Gemini models', async () => {
   clearGeminiVoicesCache();
   let calls = 0;
@@ -527,4 +567,41 @@ test('listTtsVoicesAsync supports pagination, isolates partial-failure cache, an
   });
   assert.ok(fallback.some((v) => v.id === 'Kore'));
   assert.ok(fallback.some((v) => v.id === 'Orus'));
+});
+
+test('English previews keep words, spaces, punctuation, decimals and URLs intact', () => {
+  const spoken = prepareScriptForTts('**Welcome** / let’s start with 3.14 and https://example.org/a/b at 9/10.');
+  assert.equal(spoken, 'Welcome, let’s start with 3.14 and https://example.org/a/b at 9/10.');
+  assert.equal(prepareScriptForTts('/ One. / Two! / Three? /'), 'One. Two! Three?');
+  assert.equal(prepareScriptForTts('First / **second** / third.'), 'First, second, third.');
+  assert.equal(prepareScriptForTts('10% / 20% / 30%'), '10%, 20%, 30%');
+  const technical = 'Run CI/CD and HIS / EMR at 24/7. See https://example.org/a/b?q=3.5.';
+  assert.equal(prepareScriptForTts(technical + ' / Thanks.'), technical + ' Thanks.');
+  assert.equal(prepareScriptForTts('Revenue grew by 3.5%. / We earned $1,200.'), 'Revenue grew by 3.5%. We earned $1,200.');
+  const long = 'Hello! How are you? Sales grew 3.5%. We added a long sentence with several small but important words.';
+  const chunks = splitTextForTts(long, 30);
+  assert.ok(chunks.length > 1);
+  assert.ok(chunks.every(chunk => chunk.length <= 30));
+  assert.equal(chunks.join(' '), long);
+});
+
+test('Qwen voice previews use the script language independently of the interface', async () => {
+  const sample = pcm16ToWav(Buffer.alloc(400), 24_000, 1).toString('base64');
+  for (const [text, language] of [
+    ['Welcome to the review.', 'English'],
+    ['欢迎大家。', 'Chinese'],
+    ['Welcome to 上海.', 'Auto'],
+    ['スライドです。', 'Auto'],
+  ]) {
+    const fetchImpl: typeof fetch = async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.input.language_type, language);
+      assert.equal(body.input.text, text);
+      return Response.json({ output: { audio: { data: sample } } });
+    };
+    await synthesizeScriptSpeech(
+      { text, provider: 'qwen', apiKey: 'test-qwen', model: 'qwen3-tts-flash', voice: 'Cherry' },
+      { fetchImpl, skipCache: true },
+    );
+  }
 });

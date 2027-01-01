@@ -1,3 +1,4 @@
+import { tr, uiLocale } from './i18n';
 import { app } from 'electron';
 import { EventEmitter } from 'events';
 import { showsDeck } from './deck-match';
@@ -331,7 +332,7 @@ export class Pacer extends EventEmitter {
     const trim = this.deck?.slides.find((s) => s.index === slide)?.trim;
     const late = this.level === 'critical' || this.level === 'behind';
     if (late && trim?.brief && trim.priority !== 'must' && (this.cuts.has(slide) || trim.priority === 'optional')) {
-      this.say('brief', `这页一句带过：${trim.brief}`, HINT_MS, true);
+      this.say('brief', tr('这页一句带过：{0}', trim.brief), HINT_MS, true);
     } else if (this.level === 'critical') {
       const need = m.projectedOverSec;
       const plan = planTrim(this.deck?.slides ?? [], this.timing, slide, need);
@@ -339,9 +340,9 @@ export class Pacer extends EventEmitter {
       this.say('trim', trimText(need, plan, m.slidesLeft + 1), TRIM_MS, true);
     } else if (this.level === 'behind') {
       const target = Math.max(STEP_SEC * 3, Math.round((b - Math.min(m.driftSec, b / 2)) / STEP_SEC) * STEP_SEC);
-      this.say('pace', `慢了 ${spoken(m.driftSec)} · 这页 ${spoken(target)}讲完`, HINT_MS);
+      this.say('pace', tr('慢了 {0} · 这页 {1}讲完', spoken(m.driftSec), spoken(target)), HINT_MS);
     } else if (this.level === 'ahead' && paceSettings().aheadHints) {
-      this.say('pace', `快了 ${spoken(-m.driftSec)} · 这页可以多讲一点`, HINT_MS);
+      this.say('pace', tr('快了 {0} · 这页可以多讲一点', spoken(-m.driftSec)), HINT_MS);
     } else if (this.hint?.kind === 'pace' || this.hint?.kind === 'trim' || this.hint?.kind === 'brief' || this.hint?.kind === 'overrun') {
       this.hint = null; // back on track: the last slide's warning no longer applies
     }
@@ -378,7 +379,7 @@ export class Pacer extends EventEmitter {
     const visit = this.visits.length - 1;
     if (b > 0 && m.current === m.furthest && visit !== this.warnedVisit && m.slideSpentSec > b + Math.max(30, b * 0.5) && !this.standing) {
       this.warnedVisit = visit;
-      this.say('overrun', `这页超了 ${spoken(m.slideSpentSec - b)}，可以往下走了`, HINT_MS);
+      this.say('overrun', tr('这页超了 {0}，可以往下走了', spoken(m.slideSpentSec - b)), HINT_MS);
     }
 
     const left = talkSec - m.elapsedSec;
@@ -386,7 +387,7 @@ export class Pacer extends EventEmitter {
     if (left < 0) {
       if (!this.said.has('talk-over')) {
         this.said.add('talk-over');
-        this.standing = this.make('wrap', `超时了 · 直接收尾${closing ? `：${closing}` : ''}`, null, true);
+        this.standing = this.make('wrap', tr('超时了 · 直接收尾{0}', closing ? (uiLocale() === 'en' ? ' · ' : '：') + closing : ''), null, true);
         this.hint = null;
       }
       return;
@@ -401,10 +402,10 @@ export class Pacer extends EventEmitter {
     }
     if (mark === null) return;
     if (mark === 1 && m.slidesLeft >= 2) {
-      this.standing = this.make('wrap', `剩 1 分钟 · 后面还有 ${m.slidesLeft} 页，准备收尾${closing ? `：${closing}` : ''}`, null, true);
+      this.standing = this.make('wrap', tr('剩 1 分钟 · 后面还有 {0} 页，准备收尾{1}', m.slidesLeft, closing ? (uiLocale() === 'en' ? ' · ' : '：') + closing : ''), null, true);
       this.hint = null;
     } else if (!this.standing) {
-      this.say('milestone', `还剩 ${mark} 分钟 · ${m.slidesLeft ? `后面还有 ${m.slidesLeft} 页` : '已经到最后一页'}`, SHORT_MS);
+      this.say('milestone', tr('还剩 {0} 分钟 · {1}', mark, m.slidesLeft ? tr('后面还有 {0} 页', m.slidesLeft) : tr('已经到最后一页')), SHORT_MS);
     }
   }
 
@@ -414,7 +415,7 @@ export class Pacer extends EventEmitter {
     if (left < 0) {
       if (!this.said.has('qa-over')) {
         this.said.add('qa-over');
-        this.say('wrap', '答辩时间到了', HINT_MS * 1.25, true);
+        this.say('wrap', tr('答辩时间到了'), HINT_MS * 1.25, true);
       }
       return;
     }
@@ -422,7 +423,7 @@ export class Pacer extends EventEmitter {
       const key = `qa-${min}`;
       if (this.said.has(key) || this.timing.qaSec <= min * 60 + 30 || left > min * 60) continue;
       this.said.add(key);
-      this.say('milestone', `答辩还剩 ${min} 分钟`, SHORT_MS);
+      this.say('milestone', tr('答辩还剩 {0} 分钟', min), SHORT_MS);
     }
   }
 

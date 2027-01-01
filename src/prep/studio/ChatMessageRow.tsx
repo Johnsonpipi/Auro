@@ -1,3 +1,5 @@
+import { countNoun, tr } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiArrowGoBackLine,
   RiArrowRightSLine,
@@ -109,13 +111,13 @@ export function resolveDeckDeliveryPlan({
     const trimmedLabel = imagingProgress.label?.trim();
     return {
       nextAction: {
-        label: total > 0 ? `正在生成配图 ${done} / ${total}` : '正在生成配图…',
+        label: total > 0 ? tr('正在生成配图 {0} / {1}', done, total) : tr('正在生成配图…'),
         kind: 'accent',
         icon: 'loader',
         onClick: onOpenImageCenter ?? onGeneratePendingImages,
       },
       secondaryAction: null,
-      metaSubline: trimmedLabel || (total > 0 ? `已完成 ${done} / ${total} 张` : '正在生成插画并自动裁切…'),
+      metaSubline: trimmedLabel || (total > 0 ? tr('已完成 {0} / {1} 张', done, total) : tr('正在生成插画并自动裁切…')),
       pendingTotal: Math.max(pendingTotal, total > 0 ? Math.max(1, total - done) : 1),
     };
   }
@@ -124,16 +126,16 @@ export function resolveDeckDeliveryPlan({
   if (isIncrementalDelivery) {
     if (scriptReadyCount > 0 && incrementalMissingNums.length > 0) {
       scriptAction = {
-        label: `补这 ${incrementalMissingNums.length} 页讲稿`,
-        skipLabel: `跳过，补这 ${incrementalMissingNums.length} 页讲稿`,
+        label: tr('补这 {0} 页讲稿', incrementalMissingNums.length),
+        skipLabel: tr('跳过，补这 {0} 页讲稿', incrementalMissingNums.length),
         kind: 'accent',
         icon: 'sparkle',
         onClick: () => onGenerateScripts([...incrementalMissingNums]),
       };
     } else if (scriptReadyCount === 0 && slidesCount > 0) {
       scriptAction = {
-        label: '生成全篇讲稿',
-        skipLabel: '跳过，生成全篇讲稿',
+        label: tr('生成全篇讲稿'),
+        skipLabel: tr('跳过，生成全篇讲稿'),
         kind: 'accent',
         icon: 'sparkle',
         onClick: () => onGenerateScripts(),
@@ -141,24 +143,24 @@ export function resolveDeckDeliveryPlan({
     }
   } else if (scriptReadyCount === 0 && slidesCount > 0) {
     scriptAction = {
-      label: '生成全篇讲稿',
-      skipLabel: '跳过，生成全篇讲稿',
+      label: tr('生成全篇讲稿'),
+      skipLabel: tr('跳过，生成全篇讲稿'),
       kind: 'accent',
       icon: 'sparkle',
       onClick: () => onGenerateScripts(),
     };
   } else if (totalMissingCount > 0) {
     scriptAction = {
-      label: `补齐 ${totalMissingCount} 页讲稿`,
-      skipLabel: `跳过，补齐 ${totalMissingCount} 页讲稿`,
+      label: tr('补齐 {0} 页讲稿', totalMissingCount),
+      skipLabel: tr('跳过，补齐 {0} 页讲稿', totalMissingCount),
       kind: 'accent',
       icon: 'sparkle',
       onClick: () => onGenerateScripts(),
     };
   } else {
     scriptAction = {
-      label: '审阅讲稿',
-      skipLabel: '审阅讲稿',
+      label: tr('审阅讲稿'),
+      skipLabel: tr('审阅讲稿'),
       kind: 'subtle',
       icon: 'arrow',
       onClick: () => onSelectStep('script'),
@@ -167,8 +169,8 @@ export function resolveDeckDeliveryPlan({
 
   const exportAction: (DeckDeliveryAction & { skipLabel: string }) | null = onExportPptx
     ? {
-        label: '导出 PPTX',
-        skipLabel: '跳过，导出 PPTX',
+        label: tr('导出 PPTX'),
+        skipLabel: tr('跳过，导出 PPTX'),
         kind: 'accent',
         icon: 'export',
         onClick: () => void onExportPptx(),
@@ -180,28 +182,28 @@ export function resolveDeckDeliveryPlan({
     if (isIncrementalDelivery) {
       if (scriptReadyCount > 0 && incrementalMissingNums.length > 0) {
         handoutNotesAction = {
-          label: `补这 ${incrementalMissingNums.length} 页批注`,
+          label: tr('补这 {0} 页批注', incrementalMissingNums.length),
           onClick: () => onGenerateScripts([...incrementalMissingNums]),
         };
       } else if (scriptReadyCount === 0 && slidesCount > 0) {
         handoutNotesAction = {
-          label: '生成阅读批注',
+          label: tr('生成阅读批注'),
           onClick: () => onGenerateScripts(),
         };
       }
     } else if (scriptReadyCount === 0 && slidesCount > 0) {
       handoutNotesAction = {
-        label: '生成阅读批注',
+        label: tr('生成阅读批注'),
         onClick: () => onGenerateScripts(),
       };
     } else if (totalMissingCount > 0) {
       handoutNotesAction = {
-        label: `补齐 ${totalMissingCount} 页批注`,
+        label: tr('补齐 {0} 页批注', totalMissingCount),
         onClick: () => onGenerateScripts(),
       };
     } else {
       handoutNotesAction = {
-        label: '审阅批注',
+        label: tr('审阅批注'),
         onClick: () => onSelectStep('script'),
       };
     }
@@ -210,15 +212,15 @@ export function resolveDeckDeliveryPlan({
   if (safeAi > 0) {
     const metaSubline =
       pendingOther === 0
-        ? `${safeAi} 张配图待补`
+        ? tr('{0} 张配图待补', safeAi)
         : safeUser > 0 && pendingPromptlessAi === 0
-          ? `${safeAi} 张 AI 配图、${safeUser} 张实拍/截图待补`
+          ? tr('{0} 张 AI 配图、{1} 张实拍/截图待补', safeAi, safeUser)
           : safeUser > 0
-            ? `${pendingTotal} 张配图待补（含 ${safeUser} 张实拍/截图）`
-            : `${pendingTotal} 张配图待补（其中 ${safeAi} 张可一键生成）`;
+            ? tr('{0} 张配图待补（含 {1} 张实拍/截图）', pendingTotal, safeUser)
+            : tr('{0} 张配图待补（其中 {1} 张可一键生成）', pendingTotal, safeAi);
     const secondaryAction: DeckDeliverySecondaryAction | null =
       pendingOther > 0 && onOpenImageCenter
-        ? { label: '配图中心', onClick: onOpenImageCenter }
+        ? { label: tr('配图中心'), onClick: onOpenImageCenter }
         : isHandout
           ? exportAction
             ? { label: exportAction.skipLabel, onClick: exportAction.onClick }
@@ -228,7 +230,7 @@ export function resolveDeckDeliveryPlan({
             : null;
     return {
       nextAction: {
-        label: `补齐 ${safeAi} 张配图`,
+        label: tr('补齐 {0} 张配图', safeAi),
         kind: 'accent',
         icon: 'image',
         onClick: onGeneratePendingImages,
@@ -242,10 +244,10 @@ export function resolveDeckDeliveryPlan({
   if (pendingTotal > 0) {
     const metaSubline =
       safeUser === pendingTotal
-        ? `${safeUser} 张实拍/截图待补`
+        ? tr('{0} 张实拍/截图待补', safeUser)
         : safeUser > 0
-          ? `${pendingTotal} 张配图待补（含 ${safeUser} 张实拍/截图）`
-          : `${pendingTotal} 张配图待补`;
+          ? tr('{0} 张配图待补（含 {1} 张实拍/截图）', pendingTotal, safeUser)
+          : tr('{0} 张配图待补', pendingTotal);
     const secondaryAction: DeckDeliverySecondaryAction | null = isHandout
       ? exportAction
         ? { label: exportAction.skipLabel, onClick: exportAction.onClick }
@@ -255,7 +257,7 @@ export function resolveDeckDeliveryPlan({
         : null;
     return {
       nextAction: {
-        label: '去配图中心补齐',
+        label: tr('去配图中心补齐'),
         kind: 'accent',
         icon: 'image',
         onClick: onOpenImageCenter ?? onGeneratePendingImages,
@@ -354,6 +356,7 @@ const ChatAttachmentChip = memo(function ChatAttachmentChip({
   att: StudioMessageAttachment;
   projectId?: string;
 }) {
+  useUiLocale();
   const isAsset = Boolean(att.assetId);
   const assetKindLabel = att.assetKind ? ASSET_KIND_META[att.assetKind]?.shortLabel : undefined;
   const { primarySrc, fallbackSrc } = useMemo(
@@ -383,7 +386,7 @@ const ChatAttachmentChip = memo(function ChatAttachmentChip({
       data-chip-kind={isAsset ? 'asset' : undefined}
       title={
         isAsset
-          ? [att.name, assetKindLabel ? `资源库 · ${assetKindLabel}` : '资源库素材']
+          ? [att.name, assetKindLabel ? tr('资源库 · {0}', assetKindLabel) : tr('资源库素材')]
               .filter(Boolean)
               .join(' · ')
           : att.name
@@ -516,6 +519,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onOpenImageCenter,
   onExportPptx,
 }: ChatMessageRowProps) {
+  useUiLocale();
   const target = useMemo(
     () => m.refTarget && resolveStudioRefTarget(m.refTarget, slideIds, isTemplateProject),
     [m.refTarget, slideIds, isTemplateProject],
@@ -554,7 +558,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   return (
     <div data-msg-id={m.id} className="studio-msg-group">
       {timeLabel && (
-        <div className="studio-time-divider" aria-label={`时间 ${timeLabel}`}>
+        <div className="studio-time-divider" aria-label={tr('时间 {0}', timeLabel)}>
           <span>{timeLabel}</span>
         </div>
       )}
@@ -598,13 +602,13 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                           {outlineProjectName || displayTitle}
                         </strong>
                         <span className="studio-milestone-card__badge">
-                          {isIncrementalOutline ? `待生成 ${pendingOutlineCount} 页` : `${outlineSlidesCount} 页`}
+                          {isIncrementalOutline ? tr('待生成 {0} 页', pendingOutlineCount) : tr('{0} 页', outlineSlidesCount)}
                         </span>
                       </span>
                       <span className="studio-milestone-card__meta">
                         {isIncrementalOutline
-                          ? `共 ${outlineSlidesCount} 页 · 原有 ${slidesCount} 页不变 · ${outlineStyleName}`
-                          : `${outlineStyleName} · 讲演约 ${Math.round(outlineTalkSec / 60)} 分钟`}
+                          ? tr('共 {0} 页 · 原有 {1} 页不变 · {2}', outlineSlidesCount, slidesCount, outlineStyleName)
+                          : tr('{0} · 讲演约 {1} 分钟', outlineStyleName, Math.round(outlineTalkSec / 60))}
                       </span>
                     </span>
                     <RiArrowRightSLine
@@ -620,7 +624,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                       className="studio-milestone-btn"
                       onClick={() => onSelectStep('outline')}
                     >
-                      审阅大纲
+                      {tr('审阅大纲')}
                     </button>
                     <button
                       type="button"
@@ -630,7 +634,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                     >
                       <RiSparkling2Line size={13} />
                       <span>
-                        {isIncrementalOutline ? `仅生成这 ${pendingOutlineCount} 页` : '生成幻灯片'}
+                        {isIncrementalOutline ? tr('仅生成这 {0} 页', pendingOutlineCount) : tr('生成幻灯片')}
                       </span>
                     </button>
                   </div>
@@ -646,10 +650,10 @@ export const ChatMessageRow = memo(function ChatMessageRow({
               >
                 <span className="studio-delivery-strip__dot" aria-hidden="true" />
                 <span className="studio-milestone-card__settled-label">
-                  大纲已就绪 · {outlineSlidesCount || slidesCount} 页
+                  {tr('大纲已就绪 · {0} 页', outlineSlidesCount || slidesCount)}
                 </span>
                 <span className="studio-milestone-card__settled-cta">
-                  审阅大纲
+                  {tr('审阅大纲')}
                   <RiArrowRightSLine size={14} />
                 </span>
               </button>
@@ -692,11 +696,11 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                       <span className="studio-delivery-strip__text">
                         {isIncrementalDelivery
                           ? visibleChips.length > 0
-                            ? `本轮更新 ${validSlideNums.length} 套版式`
-                            : `本轮已更新版式 · 共 ${totalCount} 套`
+                            ? tr('本轮更新 {0} 套版式', validSlideNums.length)
+                            : tr('本轮已更新版式 · 共 {0} 套', totalCount)
                           : isLatestDeckReady
-                            ? `已生成 ${slidesCount} 套版式`
-                            : `已完成该版 ${totalCount} 套版式生成`}
+                            ? tr('已生成 {0} 套版式', slidesCount)
+                            : tr('已完成该版 {0} 套版式生成', totalCount)}
                       </span>
                       {!isIncrementalDelivery && isLatestDeckReady && templateVibe?.trim() && (
                         <span className="studio-delivery-strip__meta">· {templateVibe.trim()}</span>
@@ -708,7 +712,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                               key={num}
                               type="button"
                               className="studio-delivery-chip"
-                              title={`定位到 P${String(num).padStart(2, '0')}`}
+                              title={tr('定位到 P{0}', String(num).padStart(2, '0'))}
                               onClick={() => onJumpSlide(num - 1)}
                             >
                               P{String(num).padStart(2, '0')}
@@ -726,7 +730,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                         className="studio-delivery-cta is-subtle"
                         onClick={() => onSelectStep('outline')}
                       >
-                        <span>设计规范</span>
+                        <span>{tr('设计规范')}</span>
                         <RiArrowRightSLine size={13} />
                       </button>
                     )}
@@ -776,8 +780,8 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                           <span className="studio-delivery-card__title-row">
                             <span className="studio-delivery-strip__text">
                               {visibleChips.length > 0
-                                ? `本轮生成 ${validSlideNums.length} 页`
-                                : `本轮已更新幻灯片 · 共 ${totalCount} 页`}
+                                ? tr('本轮生成 {0} 页', validSlideNums.length)
+                                : tr('本轮已更新幻灯片 · 共 {0} 页', totalCount)}
                             </span>
                             <span className="studio-delivery-strip__dot" aria-hidden="true" />
                           </span>
@@ -791,7 +795,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                                   key={num}
                                   type="button"
                                   className="studio-delivery-chip"
-                                  title={`定位到 P${String(num).padStart(2, '0')}`}
+                                  title={tr('定位到 P{0}', String(num).padStart(2, '0'))}
                                   onClick={() => onJumpSlide(num - 1)}
                                 >
                                   P{String(num).padStart(2, '0')}
@@ -812,7 +816,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                           <span className="studio-delivery-card__info">
                             <span className="studio-delivery-card__title-row">
                               <span className="studio-delivery-strip__text">
-                                已生成全套 {slidesCount} 页
+                                {tr('已生成全套 {0} 页', slidesCount)}
                               </span>
                               <span className="studio-delivery-strip__dot" aria-hidden="true" />
                             </span>
@@ -882,8 +886,8 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                       <>
                         <span className="studio-delivery-strip__text">
                           {visibleChips.length > 0
-                            ? `本轮生成 ${validSlideNums.length} 页`
-                            : `本轮已更新幻灯片 · 共 ${totalCount} 页`}
+                            ? tr('本轮生成 {0} 页', validSlideNums.length)
+                            : tr('本轮已更新幻灯片 · 共 {0} 页', totalCount)}
                         </span>
                         {visibleChips.length > 0 && (
                           <span className="studio-delivery-strip__chips">
@@ -892,7 +896,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                                 key={num}
                                 type="button"
                                 className="studio-delivery-chip"
-                                title={`定位到 P${String(num).padStart(2, '0')}`}
+                                title={tr('定位到 P{0}', String(num).padStart(2, '0'))}
                                 onClick={() => onJumpSlide(num - 1)}
                               >
                                 P{String(num).padStart(2, '0')}
@@ -912,8 +916,8 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                       >
                         <span className="studio-delivery-strip__text">
                           {isLatestDeckReady
-                            ? `已生成全套 ${slidesCount} 页`
-                            : `已完成该版全套 ${totalCount} 页生成`}
+                            ? tr('已生成全套 {0} 页', slidesCount)
+                            : tr('已完成该版全套 {0} 页生成', totalCount)}
                         </span>
                         {metaSubline && (
                           <span className="studio-delivery-strip__meta">· {metaSubline}</span>
@@ -945,7 +949,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                     onClick={() => onCopy(m.id, assistantCopyText)}
                   >
                     {isCopied ? <RiCheckLine size={12} /> : <RiFileCopyLine size={12} />}
-                    <span>{isCopied ? '已复制' : '复制'}</span>
+                    <span>{isCopied ? tr('已复制') : tr('复制')}</span>
                   </button>
                 )}
                 <button
@@ -954,16 +958,16 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                   onClick={handleRegen}
                 >
                   <RiRefreshLine size={12} />
-                  <span>重新生成</span>
+                  <span>{tr('重新生成')}</span>
                 </button>
                 {undoTurnMeta && onUndoTurn && (
                   undoTurnMeta.reverted ? (
                     <span
                       className="studio-msg-action-btn is-reverted"
-                      title="已撤回本轮 Agent 对页面所做的修改"
+                      title={tr('已撤回本轮 Agent 对页面所做的修改')}
                     >
                       <RiCheckLine size={12} />
-                      <span>已撤回</span>
+                      <span>{tr('已撤回')}</span>
                     </span>
                   ) : (
                     <button
@@ -972,15 +976,15 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                       onClick={handleUndoTurn}
                       title={
                         undoTurnMeta.changedSlides > 0
-                          ? `一键撤回本轮 Agent 对 ${undoTurnMeta.changedSlides} ${isTemplateProject ? '个版式' : '页'}所做的改动`
-                          : '一键撤回本轮 Agent 所做的改动'
+                          ? tr('一键撤回本轮 Agent 对 {0} {1}所做的改动', undoTurnMeta.changedSlides, countNoun(isTemplateProject ? '个版式' : '页', undoTurnMeta.changedSlides))
+                          : tr('一键撤回本轮 Agent 所做的改动')
                       }
                     >
                       <RiArrowGoBackLine size={12} />
                       <span>
-                        撤回修改
+                        {tr('撤回修改')}
                         {undoTurnMeta.changedSlides > 1
-                          ? ` · ${undoTurnMeta.changedSlides}${isTemplateProject ? '版' : '页'}`
+                          ? ` · ${tr(isTemplateProject ? '{0} 版式' : '{0} 页', undoTurnMeta.changedSlides)}`
                           : ''}
                       </span>
                     </button>
@@ -997,10 +1001,10 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                   type="button"
                   className="studio-user-bubble__ref"
                   disabled={!target}
-                  title={target ? `${target.snippet || target.label}（点击跳转画布）` : '引用的页面已删除'}
+                  title={target ? tr('{0}（点击跳转画布）', target.snippet || target.label) : tr('引用的页面已删除')}
                   onClick={() => target && onJumpSlide(target.slideIndex)}
                 >
-                  @{target?.label ?? '页面已删除'}
+                  @{target?.label ?? tr('页面已删除')}
                 </button>
               )}
               {m.attachments && m.attachments.length > 0 && (
@@ -1021,7 +1025,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                   onClick={() => onCopy(m.id, m.text)}
                 >
                   {isCopied ? <RiCheckLine size={12} /> : <RiFileCopyLine size={12} />}
-                  <span>{isCopied ? '已复制' : '复制'}</span>
+                  <span>{isCopied ? tr('已复制') : tr('复制')}</span>
                 </button>
                 <button
                   type="button"
@@ -1029,7 +1033,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
                   onClick={() => onEditUserMessage(m)}
                 >
                   <RiEditLine size={12} />
-                  <span>修改</span>
+                  <span>{tr('修改')}</span>
                 </button>
               </div>
             )}

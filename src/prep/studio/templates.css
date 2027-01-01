@@ -1738,6 +1738,11 @@ body:has(.app--win:not(.app--fullscreen)) .tpl-modal {
   color: var(--tm-muted);
 }
 
+:lang(en) .tpl-stage-meta__desc {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .tpl-stage-meta__desc {
   font-size: 12px;
   line-height: 18px;
@@ -2183,6 +2188,16 @@ body:has(.app--win:not(.app--fullscreen)) .tpl-modal {
   font-size: 12px;
   line-height: 1.55;
   color: var(--contrast-muted-foreground);
+}
+
+html:lang(en) .tpl-spec-card__sub strong,
+html:lang(en) .tpl-dna-callout strong {
+  display: block;
+  margin-bottom: 2px;
+}
+
+html:lang(en) .tpl-spec-card__sub strong + strong {
+  margin-top: 6px;
 }
 
 .tpl-source-list {

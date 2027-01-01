@@ -1,3 +1,5 @@
+import { systemVoices } from '../../../electron/system-voices';
+import { tr, uiLocale } from '../../../electron/i18n';
 import { App } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TtsProvider, TtsSettingsView, TtsVoiceOption } from '../../../electron/types';
@@ -16,28 +18,25 @@ export const SCRIPT_TTS_SPEEDS = [0.9, 1.0, 1.15, 1.3, 1.5] as const;
 
 const FALLBACK_VOICES: Record<TtsProvider, TtsVoiceOption[]> = {
   gemini: [
-    { id: 'Kore', label: 'Kore（干练女声）', hint: '冷静专业' },
-    { id: 'Orus', label: 'Orus（沉稳男声）', hint: '稳重大气' },
-    { id: 'Leda', label: 'Leda（温润女声）', hint: '自然柔和' },
-    { id: 'Puck', label: 'Puck（轻快男声）', hint: '对话感强' },
-    { id: 'Zephyr', label: 'Zephyr（明亮女声）', hint: '清晰流畅' },
+    { id: 'Kore', get label() { return tr('Kore（干练女声）'); }, get hint() { return tr('冷静专业'); } },
+    { id: 'Orus', get label() { return tr('Orus（沉稳男声）'); }, get hint() { return tr('稳重大气'); } },
+    { id: 'Leda', get label() { return tr('Leda（温润女声）'); }, get hint() { return tr('自然柔和'); } },
+    { id: 'Puck', get label() { return tr('Puck（轻快男声）'); }, get hint() { return tr('对话感强'); } },
+    { id: 'Zephyr', get label() { return tr('Zephyr（明亮女声）'); }, get hint() { return tr('清晰流畅'); } },
   ],
   qwen: [
-    { id: 'Cherry', label: 'Cherry · 芊悦', hint: '清晰自然女声' },
-    { id: 'Ethan', label: 'Ethan · 晨煦', hint: '沉稳阳光男声' },
-    { id: 'Serena', label: 'Serena · 苏瑶', hint: '温和知性女声' },
-    { id: 'Chelsie', label: 'Chelsie · 千雪', hint: '轻快灵动女声' },
+    { id: 'Cherry', get label() { return tr('Cherry · 芊悦'); }, get hint() { return tr('清晰自然女声'); } },
+    { id: 'Ethan', get label() { return tr('Ethan · 晨煦'); }, get hint() { return tr('沉稳阳光男声'); } },
+    { id: 'Serena', get label() { return tr('Serena · 苏瑶'); }, get hint() { return tr('温和知性女声'); } },
+    { id: 'Chelsie', get label() { return tr('Chelsie · 千雪'); }, get hint() { return tr('轻快灵动女声'); } },
   ],
   openai: [
-    { id: 'coral', label: 'coral（温暖自然）', hint: '推荐' },
-    { id: 'sage', label: 'sage（冷静知性）', hint: '沉稳克制' },
-    { id: 'alloy', label: 'alloy（中性平衡）', hint: '清晰百搭' },
-    { id: 'onyx', label: 'onyx（沉稳男声）', hint: '低沉有力' },
+    { id: 'coral', get label() { return tr('coral（温暖自然）'); }, get hint() { return tr('推荐'); } },
+    { id: 'sage', get label() { return tr('sage（冷静知性）'); }, get hint() { return tr('沉稳克制'); } },
+    { id: 'alloy', get label() { return tr('alloy（中性平衡）'); }, get hint() { return tr('清晰百搭'); } },
+    { id: 'onyx', get label() { return tr('onyx（沉稳男声）'); }, get hint() { return tr('低沉有力'); } },
   ],
-  system: [
-    { id: '', label: '系统默认中文', hint: '离线零延迟' },
-    { id: 'Tingting', label: 'Tingting（普通话）', hint: 'macOS 内置' },
-  ],
+  get system() { return systemVoices(api.platform === 'win32'); },
 };
 
 function defaultVoiceFor(tts?: TtsSettingsView): string {
@@ -160,17 +159,17 @@ export function ttsProviderShortName(provider: TtsProvider): string {
     case 'gemini':
       return 'Gemini TTS';
     case 'qwen':
-      return '阿里云百炼';
+      return tr('阿里云百炼');
     case 'openai':
-      return 'OpenAI 兼容';
+      return tr('OpenAI 兼容');
     case 'system':
-      return '系统语音';
+      return tr('系统语音');
   }
 }
 
 function cleanTtsError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '');
-  return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim() || '语音合成失败';
+  return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim() || tr('语音合成失败');
 }
 
 function isFocusedTextEditor(): boolean {
@@ -325,7 +324,7 @@ export function useScriptTts({
     return () => {
       cancelled = true;
     };
-  }, [provider, ttsKeySource, ttsKeyHint, ttsGeminiModel]);
+  }, [uiLocale(), provider, ttsKeySource, ttsKeyHint, ttsGeminiModel]);
 
   const teardownAudio = useCallback(() => {
     resumingAudioRef.current = null;
@@ -474,7 +473,7 @@ export function useScriptTts({
     async (slideIndex: number, explicitVoice?: string) => {
       const target = slidesRef.current.find((s) => s.index === slideIndex);
       if (!target || !target.script.trim()) {
-        message.info('当前页暂无可试听的口播稿');
+        message.info(tr('当前页暂无可试听的口播稿'));
         return;
       }
 
@@ -499,10 +498,10 @@ export function useScriptTts({
         setActiveSlideId(null);
         setActiveSlideIndex(null);
         const errText = cleanTtsError(err);
-        const needsSetup = /Key|配置|401|403|未授权/i.test(errText);
+        const needsSetup = /Key|配置|401|403|未授权|unauthorized|not configured/i.test(errText);
         if (needsSetup && onOpenTtsSettings) {
           message.error({
-            content: `${errText}（已打开语音试听设置，可配置 API Key 或切换为离线系统语音）`,
+            content: tr('{0}（已打开语音试听设置，可配置 API Key 或切换为离线系统语音）', errText),
             duration: 5,
           });
           onOpenTtsSettings();
@@ -539,7 +538,7 @@ export function useScriptTts({
       audio.onerror = () => {
         if (!mountedRef.current || audioRef.current !== audio) return;
         setStatus('idle');
-        message.error('音频播放失败，请重试或切换音色');
+        message.error(tr('音频播放失败，请重试或切换音色'));
       };
 
       audio.onended = () => {
@@ -577,7 +576,7 @@ export function useScriptTts({
       } catch (err) {
         if (!mountedRef.current || seq !== reqSeqRef.current || audioRef.current !== audio) return;
         setStatus('paused');
-        message.error(`播放受阻：${cleanTtsError(err)}`);
+        message.error(tr('播放受阻：{0}', cleanTtsError(err)));
       }
     },
     [
@@ -632,7 +631,7 @@ export function useScriptTts({
           }
           if (!mountedRef.current || reqSeqRef.current !== seq || audioRef.current !== audio) return;
           setStatus('paused');
-          message.error(`播放受阻：${cleanTtsError(err)}`);
+          message.error(tr('播放受阻：{0}', cleanTtsError(err)));
         });
     },
     [message, updatePlaybackTime],
@@ -749,8 +748,8 @@ export function useScriptTts({
 
   const activeTitle = useMemo(() => {
     if (activeSlideIndex === null) return '';
-    return slides.find((s) => s.index === activeSlideIndex)?.title || `第 ${activeSlideIndex + 1} 页`;
-  }, [activeSlideIndex, slides]);
+    return slides.find((s) => s.index === activeSlideIndex)?.title || tr('第 {0} 页', activeSlideIndex + 1);
+  }, [uiLocale(), activeSlideIndex, slides]);
 
   const hasNextSlide = activeSlideIndex !== null && findNextPlayableIndex(activeSlideIndex, 1) !== null;
   const hasPrevSlide = activeSlideIndex !== null && findNextPlayableIndex(activeSlideIndex, -1) !== null;

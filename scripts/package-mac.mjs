@@ -16,6 +16,7 @@ import {
 import { builtinModules } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { permissionStringsUpdate } from './mac-permissions.mjs';
 
 // Main-process runtime npm dependencies (renderer deps are bundled into build/renderer by Vite).
 export const MAIN_RUNTIME_DEPS = ['parse5', 'jszip', 'echarts'];
@@ -314,6 +315,7 @@ function main() {
 
   // Update icon & main Info.plist
   const appResourcesDir = join(appPath, 'Contents', 'Resources');
+  permissionStringsUpdate(root, appResourcesDir)?.();
   if (existsSync(sourceIcon)) {
     copyFileSync(sourceIcon, join(appResourcesDir, iconName));
   }
@@ -341,6 +343,7 @@ function main() {
     CFBundleIdentifier: bundleId,
     CFBundleName: productName,
     CFBundleDisplayName: productName,
+    CFBundleDevelopmentRegion: 'en',
     CFBundleExecutable: productName,
     CFBundleIconFile: iconName,
     CFBundleVersion: version,

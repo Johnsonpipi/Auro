@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { net } from 'electron';
 import { generateJson } from './gemini';
 import { isLocalEndpoint } from './llm-json';
@@ -73,7 +74,7 @@ export async function transcribe(
           : await viaGemini(wav, hints, settings, effectiveSignal, opts.fetchImpl);
   } catch (err) {
     if (timeoutSignal.aborted && !opts.signal?.aborted) {
-      throw new TranscribeError('转写请求超时', 408);
+      throw new TranscribeError(tr('转写请求超时'), 408);
     }
     throw err;
   }
@@ -129,7 +130,7 @@ async function viaOpenAi(
 ): Promise<string> {
   const key = openaiApiKey();
   const local = isLocalEndpoint(settings.openaiBaseUrl);
-  if (!key && !local) throw new TranscribeError('还没有填转写服务的 API Key，到「语音与陪讲」里填写', 0);
+  if (!key && !local) throw new TranscribeError(tr('还没有填转写服务的 API Key，到「语音与陪讲」里填写'), 0);
 
   // Whisper-style models take a short prompt of expected words and the text so far.
   const prompt = [hints.terms.slice(0, 30).join('、'), hints.previous.slice(-100)].filter(Boolean).join('。').slice(0, 400);
@@ -175,7 +176,7 @@ async function viaQwen(
   fetchImpl?: typeof fetch,
 ): Promise<string> {
   const key = qwenApiKey();
-  if (!key) throw new TranscribeError('还没有填阿里云百炼的 API Key，到「语音与陪讲」里填写', 0);
+  if (!key) throw new TranscribeError(tr('还没有填阿里云百炼的 API Key，到「语音与陪讲」里填写'), 0);
 
   const messages: object[] = [];
   // The context must be a content array; a plain string is refused with "task `asr` … does not support this input".
@@ -201,14 +202,14 @@ async function viaQwen(
     } catch {
       if (raw.trim()) message = `${message}：${raw.trim().slice(0, 160)}`;
     }
-    if (res.status === 401) message = 'API Key 不对，或者和所选地域不匹配（北京和新加坡的 Key 不通用）';
+    if (res.status === 401) message = tr('API Key 不对，或者和所选地域不匹配（北京和新加坡的 Key 不通用）');
     throw new TranscribeError(String(message), res.status);
   }
   let parsed: { choices?: Array<{ message?: { content?: unknown } }> };
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new TranscribeError(`百炼转写返回了无效的响应内容：${raw.trim().slice(0, 120)}`, 502);
+    throw new TranscribeError(tr('百炼转写返回了无效的响应内容：{0}', raw.trim().slice(0, 120)), 502);
   }
   const content = parsed.choices?.[0]?.message?.content;
   // Usually a string; tolerate the [{ text }] form the native API uses.

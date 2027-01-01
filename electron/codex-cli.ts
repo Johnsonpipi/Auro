@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import * as crypto from 'crypto';
 import { mkdir, readFile, unlink, writeFile } from 'fs/promises';
 import * as os from 'os';
@@ -54,7 +55,7 @@ export async function testStudioAgentChannel(opts?: {
   const cfg = studioAgentSettings();
   const engine = opts?.engine ?? cfg.engine;
   if (engine === 'builtin') {
-    return { ok: true, detail: '当前使用内置 Agent Runtime' };
+    return { ok: true, detail: tr('当前使用内置 Agent Runtime') };
   }
   if (engine === 'claude-cli') {
     return testClaudeAgentChannel({
@@ -77,7 +78,7 @@ export async function testStudioAgentChannel(opts?: {
 
   const bin = resolveStudioCodexBin(opts?.cliBin);
   if (!bin) {
-    throw new Error('未找到本机 codex 可执行文件，请先安装 Codex CLI 或手动填写路径');
+    throw new Error(tr('未找到本机 codex 可执行文件，请先安装 Codex CLI 或手动填写路径'));
   }
 
   const verRes = await execCliSimple(bin, ['--version'], 8000);
@@ -90,7 +91,7 @@ export async function testStudioAgentChannel(opts?: {
   } catch (err) {
     if (!process.env.OPENAI_API_KEY?.trim()) {
       const detail = err instanceof Error ? err.message : String(err);
-      throw new Error(`Codex CLI 尚未登录授权，请在终端运行 codex login（${detail}）`);
+      throw new Error(tr('Codex CLI 尚未登录授权，请在终端运行 codex login（{0}）', detail));
     }
     loginLine = 'OPENAI_API_KEY';
   }
@@ -98,14 +99,14 @@ export async function testStudioAgentChannel(opts?: {
   const extras = [
     version,
     loginLine,
-    modelSuffix ? `模型 ${modelSuffix}` : '',
-    effortSuffix ? `思考 ${effortSuffix}` : '',
+    modelSuffix ? tr('模型 {0}', modelSuffix) : '',
+    effortSuffix ? tr('思考 {0}', effortSuffix) : '',
   ]
     .filter(Boolean)
     .join(' · ');
   return {
     ok: true,
-    detail: `已就绪：${bin}（${extras}）`,
+    detail: tr('已就绪：{0}（{1}）', bin, extras),
   };
 }
 
@@ -295,7 +296,7 @@ export async function generateJsonViaCodexCli<T>(
 
   const bin = resolveStudioCodexBin(options?.cliBin);
   if (!bin) {
-    throw new Error('未检测到本机 codex CLI，请确认已安装 codex 或在「设置 → 模型与服务」填写路径');
+    throw new Error(tr('未检测到本机 codex CLI，请确认已安装 codex 或在「设置 → 模型与服务」填写路径'));
   }
 
   const cfg = studioAgentSettings();
@@ -353,7 +354,7 @@ export async function generateJsonViaCodexCli<T>(
 
         const timer = setTimeout(() => {
           terminateChildProcess(child);
-          finish(new Error(`Codex CLI 响应超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`));
+          finish(new Error(tr('Codex CLI 响应超时（超过 {0} 秒）', Math.round(timeoutMs / 1000))));
         }, timeoutMs);
 
         const onAbort = () => {
@@ -415,7 +416,7 @@ export async function generateJsonViaCodexCli<T>(
           const ok = stdoutLines.push(String(chunk), processLine, () => !settled);
           if (!ok) {
             terminateChildProcess(child);
-            finish(new Error('Codex CLI 输出单行超过安全上限'));
+            finish(new Error(tr('Codex CLI 输出单行超过安全上限')));
           }
         });
 
@@ -446,11 +447,11 @@ export async function generateJsonViaCodexCli<T>(
     }
 
     if (result.code !== 0 || result.errorMsg) {
-      const detail = result.errorMsg || result.stderr || `进程退出码 ${result.code ?? 'null'}`;
+      const detail = result.errorMsg || result.stderr || tr('进程退出码 {0}', result.code ?? 'null');
       if (/not logged in|unauthorized|authentication|login/i.test(detail)) {
-        throw new Error(`Codex CLI 未授权或登录失效，请在终端执行 codex login（${detail.slice(0, 300)}）`);
+        throw new Error(tr('Codex CLI 未授权或登录失效，请在终端执行 codex login（{0}）', detail.slice(0, 300)));
       }
-      throw new Error(`Codex CLI 执行失败：${detail.slice(0, 300)}`);
+      throw new Error(tr('Codex CLI 执行失败：{0}', detail.slice(0, 300)));
     }
 
     let rawJson = '';
@@ -464,11 +465,11 @@ export async function generateJsonViaCodexCli<T>(
     }
 
     if (!rawJson.trim()) {
-      const detail = result.stderr || `进程退出码 ${result.code ?? 'null'}`;
+      const detail = result.stderr || tr('进程退出码 {0}', result.code ?? 'null');
       if (/not logged in|unauthorized|authentication|login/i.test(detail)) {
-        throw new Error(`Codex CLI 未授权或登录失效，请在终端执行 codex login（${detail.slice(0, 300)}）`);
+        throw new Error(tr('Codex CLI 未授权或登录失效，请在终端执行 codex login（{0}）', detail.slice(0, 300)));
       }
-      throw new Error(`Codex CLI 未返回有效结果：${detail.slice(0, 300)}`);
+      throw new Error(tr('Codex CLI 未返回有效结果：{0}', detail.slice(0, 300)));
     }
 
     return parseModelJson<T>(rawJson);
@@ -562,7 +563,7 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
 
   const bin = resolveStudioCodexBin(params.cliBin);
   if (!bin) {
-    throw new Error('未找到本机 codex 可执行文件，请在「设置 → 模型与服务」填写路径或安装 Codex CLI');
+    throw new Error(tr('未找到本机 codex 可执行文件，请在「设置 → 模型与服务」填写路径或安装 Codex CLI'));
   }
 
   const cfg = studioAgentSettings();
@@ -642,7 +643,7 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
 
     const idleWatchdog = new IdleActivityWatchdog(idleTimeoutMs, () => {
       terminateChildProcess(child);
-      finishErr(new Error(`Codex CLI 长时间无响应超时（超过 ${Math.round(idleTimeoutMs / 1000)} 秒）`));
+      finishErr(new Error(tr('Codex CLI 长时间无响应超时（超过 {0} 秒）', Math.round(idleTimeoutMs / 1000))));
     });
     const touchActivity = () => {
       if (!settled) idleWatchdog.touch();
@@ -651,7 +652,7 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
 
     const wallTimer = setTimeout(() => {
       terminateChildProcess(child);
-      finishErr(new Error(`Codex CLI 超过最大运行时长上限（${Math.round(wallTimeoutMs / 60_000)} 分钟）`));
+      finishErr(new Error(tr('Codex CLI 超过最大运行时长上限（{0} 分钟）', Math.round(wallTimeoutMs / 60_000))));
     }, wallTimeoutMs);
 
     const onAbort = () => {
@@ -747,7 +748,7 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
         if (itemType === 'mcp_tool_call' && evType === 'item.completed' && item.status === 'failed') {
           const toolName = String(item.tool || 'unknown');
           const errObj = item.error as { message?: string } | undefined;
-          const msg = String(errObj?.message || 'MCP 工具调用失败').trim();
+          const msg = String(errObj?.message || tr('MCP 工具调用失败')).trim();
           params.onMcpToolCallFailed?.(toolName, msg);
           return;
         }
@@ -765,7 +766,7 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
       const ok = stdoutLines.push(String(chunk), handleEventLine, () => !settled);
       if (!ok) {
         terminateChildProcess(child);
-        finishErr(new Error('Codex CLI 输出单行超过安全上限'));
+        finishErr(new Error(tr('Codex CLI 输出单行超过安全上限')));
       }
     });
 
@@ -790,12 +791,12 @@ export async function runCodexExecTurn(params: CodexExecTurnParams): Promise<Cod
       }
 
       if (code !== 0 || turnFailed) {
-        const detail = lastErrorMsg || stderrBuf.trim() || `Codex CLI 退出码 ${code ?? 'null'}`;
+        const detail = lastErrorMsg || stderrBuf.trim() || tr('Codex CLI 退出码 {0}', code ?? 'null');
         if (/not logged in|unauthorized|login/i.test(detail)) {
-          reject(new Error(`Codex CLI 未授权或登录失效，请在终端执行 codex login（${detail}）`));
+          reject(new Error(tr('Codex CLI 未授权或登录失效，请在终端执行 codex login（{0}）', detail)));
           return;
         }
-        const err = new Error(`Codex CLI 执行失败：${detail.slice(0, 400)}`) as Error & { isResumeError?: boolean };
+        const err = new Error(tr('Codex CLI 执行失败：{0}', detail.slice(0, 400))) as Error & { isResumeError?: boolean };
         if (resumeId && /thread.*not found|session.*not found|cannot resume|invalid thread|no such thread|unknown thread/i.test(detail)) {
           err.isResumeError = true;
         }

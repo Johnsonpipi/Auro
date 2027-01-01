@@ -1,4 +1,5 @@
 import { renderColumn } from './test-support/chart-render';
+import { setUiLocale, tr } from './i18n';
 import { makeTiming } from './pace';
 import { loadDeck } from './deck-store';
 import assert from 'node:assert/strict';
@@ -146,6 +147,36 @@ test('bar and label resolve to one row, even after a move. Fabricated and stale 
   assert.equal(resolveStudioRefTarget(a, ['other']), undefined);
   assert.throws(() => pointEditArgs(slide, a, '只强调第四季度'), /不一致/);
   assert.equal(pointCommand('检查这个数有没有问题', a), undefined);
+});
+
+test('English point editing matches the on-screen example and requires explicit sync permission', () => {
+  const { slide } = deck();
+  const ref = pick(slide, 'q4', 'text');
+  setUiLocale('en');
+  try {
+    const example = tr('例如：改为 120，并同步关联指标').replace(/^e\.g\. /, '');
+    assert.equal(pointEditArgs(slide, ref, example)?.syncLinked, true);
+    const request = 'Please set Q4 to 192 and update related figures.';
+    const args = pointEditArgs(slide, ref, request)!;
+    assert.equal(args.syncLinked, true);
+    const edit = planChartEdit(slide, args, request, ref);
+    assert.equal(edit.spec.layout, 'split-4-8');
+    assert.equal(resolveComposition(edit.spec).metricValue, '+60%');
+    assert.equal(pointCommand('Highlight Q4', ref)?.op, 'setHighlight');
+    assert.equal(pointCommand('Set status to In review', ref, 'text')?.value, 'In review');
+    assert.equal(pointCommand('Change title to Team growth', { ...ref, partId: undefined })?.text, 'Team growth');
+    assert.throws(() => pointEditArgs(slide, ref, 'Highlight Q3'), /quarter/);
+    assert.throws(() => pointEditArgs(slide, ref, 'Set to 192 USD'), /unit/);
+    for (const text of [
+      'Set Q4 to 192', 'Please do not update related figures', 'Set to 192 and update related figures?',
+      'Set to 192 but do not sync linked metrics', 'Do not set Q4 to 192 and update related figures',
+      '“Set Q4 to 192 and update related figures”', 'Set to 1 92 and update related figures',
+    ]) {
+      assert.throws(() => planChartEdit(slide, args, text, ref), /update related figures/, text);
+    }
+  } finally {
+    setUiLocale('zh-CN');
+  }
 });
 
 test('shared values require an explicit user request as well as tool authorization. A highlight is local', () => {

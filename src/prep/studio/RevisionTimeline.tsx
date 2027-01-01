@@ -2,6 +2,8 @@
 // 1. "页面 · 版式·历史" (SlideInspectorPanel)
 // 2. "讲稿 · 讲稿历史" (ScriptHistoryPanel)
 // 3. "讲稿卡片 · 历史弹窗" (ScriptStoryboardView)
+import { tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import { RiLoader4Line } from '@remixicon/react';
 import { memo, useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { SlideRevisionSource } from '../../../electron/types';
@@ -20,10 +22,10 @@ export interface RevisionTimelineItem {
 }
 
 const DEFAULT_SOURCE_LABELS: Record<SlideRevisionSource, string> = {
-  manual: '手动',
+  get manual() { return tr('手动'); },
   ai: 'AI',
   agent: 'AI',
-  restore: '快照',
+  get restore() { return tr('快照'); },
 };
 
 export function formatRevisionTime(iso: string): string {
@@ -35,9 +37,9 @@ export function formatRevisionTime(iso: string): string {
     dt.getMonth() === now.getMonth() &&
     dt.getDate() === now.getDate();
   if (sameDay) {
-    return dt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    return dt.toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' });
   }
-  return dt.toLocaleString('zh-CN', {
+  return dt.toLocaleString(uiLocale(), {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -69,6 +71,7 @@ export const RevisionTimeline = memo(function RevisionTimeline({
   onRestore(id: string): Promise<boolean | void> | void;
   renderExpanded?: (item: RevisionTimelineItem) => ReactNode;
 }) {
+  useUiLocale();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
 
@@ -108,7 +111,7 @@ export const RevisionTimeline = memo(function RevisionTimeline({
         {/* Quiet Current Active Indicator */}
         <div className="studio-rev-current">
           <span className="studio-rev-current__dot" aria-hidden="true" />
-          <span className="studio-rev-current__label">当前生效</span>
+          <span className="studio-rev-current__label">{tr('当前生效')}</span>
           {currentMeta && (
             <>
               <span className="studio-rev-current__sep" aria-hidden="true">
@@ -129,8 +132,8 @@ export const RevisionTimeline = memo(function RevisionTimeline({
             const timeLabel = formatRevisionTime(item.createdAt);
             const rowTitle = renderExpanded
               ? isExpanded
-                ? `${item.reason} · 点击${item.collapseLabel ?? '收起'}`
-                : `${item.reason} · 点击${item.expandLabel ?? '查看详情'}`
+                ? tr('{0} · 点击{1}', item.reason, item.collapseLabel ?? tr('收起'))
+                : tr('{0} · 点击{1}', item.reason, item.expandLabel ?? tr('查看详情'))
               : item.reason;
 
             return (
@@ -159,7 +162,7 @@ export const RevisionTimeline = memo(function RevisionTimeline({
                     <button
                       type="button"
                       className="studio-rev-row__restore"
-                      aria-label={`恢复「${item.reason}」`}
+                      aria-label={tr('恢复「{0}」', item.reason)}
                       disabled={running || isRestoring}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -169,7 +172,7 @@ export const RevisionTimeline = memo(function RevisionTimeline({
                       {isRestoring && (
                         <RiLoader4Line size={11} className="studio-spin" aria-hidden="true" />
                       )}
-                      <span>恢复</span>
+                      <span>{tr('恢复')}</span>
                     </button>
                   </div>
                   <div className="studio-rev-row__line2">

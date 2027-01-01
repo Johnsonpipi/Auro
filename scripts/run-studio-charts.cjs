@@ -11,14 +11,16 @@ const suites = {
   finance: ['test-studio-business.cjs', '--finance'],
   edit: ['test-studio-chart-edit.cjs'],
   showcase: ['test-studio-showcase.cjs'],
+  templates: ['test-template-previews.cjs'],
 };
+const defaultSuites = ['column', 'business', 'finance', 'edit', 'showcase'];
 
 if (selection === 'edit' && args.includes('--desktop')) {
   // Keep the original desktop command usable while directing it to the dedicated entry point.
   execFileSync(process.execPath, [process.env.npm_execpath, 'run', 'dev:charts', '--', ...args.filter(a => a !== '--desktop')], { stdio: 'inherit' });
 } else {
   execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.build.json'], { stdio: 'inherit' });
-  for (const name of selection === 'all' ? Object.keys(suites) : [selection]) {
+  for (const name of selection === 'all' ? defaultSuites : [selection]) {
     const [script, ...flags] = suites[name];
     console.log('Running chart suite:', name);
     execFileSync(electron, ['--use-mock-keychain', path.join(__dirname, script), ...flags, ...args], { stdio: 'inherit' });

@@ -1,3 +1,5 @@
+import { tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiAddLine,
   RiCheckboxMultipleLine,
@@ -57,6 +59,7 @@ export const AssetsPage = memo(function AssetsPage({
   onCollapseMini,
   onOpenStudioProject,
 }: AssetsPageProps) {
+  useUiLocale();
   const { message } = AntApp.useApp();
   const studioTheme = useStudioTheme();
   const { assets, busy, assetById } = useAssetLibraryContext();
@@ -130,18 +133,18 @@ export const AssetsPage = memo(function AssetsPage({
   const reportZipImportSummary = useCallback(
     (counts: { added: number; duplicates: number; skipped: number; failed?: number }) => {
       const parts: string[] = [];
-      if (counts.added > 0) parts.push(`新增 ${counts.added} 项`);
-      if (counts.duplicates > 0) parts.push(`去重 ${counts.duplicates} 项`);
-      if (counts.skipped > 0) parts.push(`跳过 ${counts.skipped} 项`);
-      if (counts.failed && counts.failed > 0) parts.push(`${counts.failed} 个压缩包导入失败`);
+      if (counts.added > 0) parts.push(tr('新增 {0} 项', counts.added));
+      if (counts.duplicates > 0) parts.push(tr('去重 {0} 项', counts.duplicates));
+      if (counts.skipped > 0) parts.push(tr('跳过 {0} 项', counts.skipped));
+      if (counts.failed && counts.failed > 0) parts.push(tr('{0} 个压缩包导入失败', counts.failed));
       if (parts.length === 0) {
-        message.info('素材包中未发现可导入的新素材');
+        message.info(tr('素材包中未发现可导入的新素材'));
       } else if (counts.added > 0) {
-        message.success(`素材包导入完成：${parts.join('，')}`);
+        message.success(tr('素材包导入完成：{0}', parts.join(tr('，'))));
       } else if (counts.failed && counts.failed > 0) {
-        message.warning(`素材包导入结束：${parts.join('，')}`);
+        message.warning(tr('素材包导入结束：{0}', parts.join(tr('，'))));
       } else {
-        message.info(`素材包导入完成：${parts.join('，')}`);
+        message.info(tr('素材包导入完成：{0}', parts.join(tr('，'))));
       }
     },
     [message],
@@ -288,7 +291,7 @@ export const AssetsPage = memo(function AssetsPage({
       if (!res) return;
       if (res.ok) {
         message.success(
-          `已导出 ${res.exportedCount} 项素材（${formatAssetBytes(res.sizeBytes)}）`,
+          tr('已导出 {0} 项素材（{1}）', res.exportedCount, formatAssetBytes(res.sizeBytes)),
         );
       }
     } catch (err) {
@@ -303,14 +306,14 @@ export const AssetsPage = memo(function AssetsPage({
       {
         key: 'import-zip',
         icon: <RiFolderZipLine size={14} />,
-        label: '导入素材包 (.zip)',
+        label: tr('导入素材包 (.zip)'),
         disabled: zipBusy,
         onClick: () => void handleChooseImportZip(),
       },
       {
         key: 'export-zip',
         icon: <RiDownload2Line size={14} />,
-        label: '导出全部为素材包 (.zip)',
+        label: tr('导出全部为素材包 (.zip)'),
         disabled: zipBusy || assets.length === 0,
         onClick: () => void handleExportAllZip(),
       },
@@ -318,12 +321,12 @@ export const AssetsPage = memo(function AssetsPage({
       {
         key: 'batch-mode',
         icon: <RiCheckboxMultipleLine size={14} />,
-        label: batchMode ? '退出批量管理' : '批量管理',
+        label: batchMode ? tr('退出批量管理') : tr('批量管理'),
         disabled: !batchMode && assets.length === 0,
         onClick: () => setBatchMode((cur) => !cur),
       },
     ],
-    [zipBusy, assets.length, batchMode, handleChooseImportZip, handleExportAllZip],
+    [uiLocale(), zipBusy, assets.length, batchMode, handleChooseImportZip, handleExportAllZip],
   );
 
   const detailAsset = useMemo(
@@ -350,11 +353,11 @@ export const AssetsPage = memo(function AssetsPage({
           <span className="ast-topbar__badge" aria-hidden="true">
             <TopbarPageIcon kind="assets" size={16} />
           </span>
-          <h1 className="ast-topbar__title">资源库</h1>
+          <h1 className="ast-topbar__title">{tr('资源库')}</h1>
           {busy && (busy.importing > 0 || busy.analyzing > 0) && (
             <span className="ast-topbar__busy" role="status">
               <RiLoader4Line size={12} className="spin" aria-hidden="true" />
-              <span>{busy.importing > 0 ? `正在导入 ${busy.importing} 项` : '分析中'}</span>
+              <span>{busy.importing > 0 ? tr('正在导入 {0} 项', busy.importing) : tr('分析中')}</span>
             </span>
           )}
         </div>
@@ -365,11 +368,11 @@ export const AssetsPage = memo(function AssetsPage({
             placement="bottomRight"
             menu={{ items: moreMenuItems }}
           >
-            <Tooltip title="导入导出素材包 (.zip) 与批量管理">
+            <Tooltip title={tr('导入导出素材包 (.zip) 与批量管理')}>
               <button
                 type="button"
                 className={`ast-topbar-btn ast-topbar-btn--icon${batchMode ? ' is-active' : ''}`}
-                aria-label="更多操作"
+                aria-label={tr('更多操作')}
                 aria-haspopup="menu"
               >
                 {zipBusy ? (
@@ -380,18 +383,18 @@ export const AssetsPage = memo(function AssetsPage({
               </button>
             </Tooltip>
           </Dropdown>
-          <Tooltip title={isWindowsChrome() ? '在资源管理器中打开资源库目录' : '在访达中打开资源库目录'}>
+          <Tooltip title={isWindowsChrome() ? tr('在资源管理器中打开资源库目录') : tr('在访达中打开资源库目录')}>
             <button
               type="button"
               className="ast-topbar-btn ast-topbar-btn--ghost"
               onClick={handleOpenLibraryFolder}
             >
               <RiFolderOpenLine size={14} aria-hidden="true" />
-              <span>打开目录</span>
+              <span>{tr('打开目录')}</span>
             </button>
           </Tooltip>
           <Tooltip
-            title={`上传图片或 SVG 矢量图标（也可直接拖入页面或按 ${isWindowsChrome() ? 'Ctrl+V' : '⌘V'} 粘贴）`}
+            title={tr('上传图片或 SVG 矢量图标（也可直接拖入页面或按 {0} 粘贴）', isWindowsChrome() ? 'Ctrl+V' : '⌘V')}
           >
             <button
               type="button"
@@ -399,7 +402,7 @@ export const AssetsPage = memo(function AssetsPage({
               onClick={() => handleOpenUpload()}
             >
               <RiAddLine size={14} className="ast-topbar-btn__ico" aria-hidden="true" />
-              <span>上传素材</span>
+              <span>{tr('上传素材')}</span>
             </button>
           </Tooltip>
           <TopbarMiniButton
@@ -444,9 +447,9 @@ export const AssetsPage = memo(function AssetsPage({
               <RiUploadCloud2Line size={24} />
             </span>
             <strong>
-              {dragCount > 1 ? `松开添加 ${dragCount} 个素材到资源库` : '松开添加素材到资源库'}
+              {dragCount > 1 ? tr('松开添加 {0} 个素材到资源库', dragCount) : tr('松开添加素材到资源库')}
             </strong>
-            <span>支持 PNG、JPG、WebP、GIF、AVIF、SVG 与 .zip 素材包</span>
+            <span>{tr('支持 PNG、JPG、WebP、GIF、AVIF、SVG 与 .zip 素材包')}</span>
           </div>
         </div>
       )}

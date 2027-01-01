@@ -1,3 +1,4 @@
+import { tr, uiLocale } from '../../electron/i18n';
 import { RiAddLine, RiDeleteBinLine, RiFileTextLine } from '@remixicon/react';
 import { App, Button, Input, Modal, Popconfirm, Select } from 'antd';
 import { useEffect, useRef, useState } from 'react';
@@ -12,11 +13,11 @@ export function hasBrief(brief?: DeckBrief): boolean {
 }
 
 export function briefSummaryText(brief?: DeckBrief): string {
-  if (!hasBrief(brief) || !brief) return '汇报资料';
+  if (!hasBrief(brief) || !brief) return tr('汇报资料');
   const parts: string[] = [];
-  if (brief.background.trim() || brief.notes.trim()) parts.push('背景');
-  if (brief.files.length > 0) parts.push(`${brief.files.length} 份文档`);
-  return `已备${parts.join(' + ')}`;
+  if (brief.background.trim() || brief.notes.trim()) parts.push(tr('背景'));
+  if (brief.files.length > 0) parts.push(tr('{0} 份文档', brief.files.length));
+  return tr('已备{0}', parts.join(' + '));
 }
 
 // The window for a deck's Q&A background and documents.
@@ -68,7 +69,7 @@ export function BriefDialog({
           for (const file of added) upsertBriefFile(next, file);
           return next;
         });
-        message.success(`已导入 ${added.length} 份资料`);
+        message.success(tr('已导入 {0} 份资料', added.length));
       }
     } catch (err) {
       message.error(cleanError(err));
@@ -94,8 +95,8 @@ export function BriefDialog({
       }
       await api.setBrief(next);
       onClose();
-      if (hasBrief(next) || wikiId) message.success('汇报资料与所属项目已保存');
-      else if (active) message.success('已清空汇报资料');
+      if (hasBrief(next) || wikiId) message.success(tr('汇报资料与所属项目已保存'));
+      else if (active) message.success(tr('已清空汇报资料'));
     } catch (err) {
       message.error(cleanError(err));
     } finally {
@@ -108,7 +109,7 @@ export function BriefDialog({
     try {
       await api.setBrief({ background: '', notes: '', files: [] });
       onClose();
-      message.success('已清空答辩资料');
+      message.success(tr('已清空答辩资料'));
     } catch (err) {
       message.error(cleanError(err));
     } finally {
@@ -120,7 +121,7 @@ export function BriefDialog({
     <>
       <Modal
         open={open}
-        title={`「${deckTitle(deck.name)}」答辩背景与项目资料`}
+        title={tr('「{0}」答辩背景与项目资料', deckTitle(deck.name))}
         onCancel={() => onClose()}
         width={560}
         destroyOnHidden
@@ -128,42 +129,42 @@ export function BriefDialog({
         footer={
           <div className="regen-pop__actions">
             {active && (
-              <Popconfirm title="清空这份演示文稿的答辩资料？" description="背景、说明和导入的文档都会删除，文档要重新导入。" okText="清空" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={clearAll}>
+              <Popconfirm title={tr('清空这份演示文稿的答辩资料？')} description={tr('背景、说明和导入的文档都会删除，文档要重新导入。')} okText={tr('清空')} cancelText={tr('取消')} okButtonProps={{ danger: true }} onConfirm={clearAll}>
                 <Button size="small" danger type="text" className="brief-modal__clear" disabled={saving}>
-                  清空资料
+                  {tr('清空资料')}
                 </Button>
               </Popconfirm>
             )}
             <Button onClick={() => onClose()} disabled={saving}>
-              取消
+              {tr('取消')}
             </Button>
             <Button type="primary" onClick={save} loading={saving}>
-              保存
+              {tr('保存')}
             </Button>
           </div>
         }
       >
         <div className="brief-modal">
           <p className="hint">
-            生成每页指导卡、口播稿与翻页过渡时，AI 会结合所属项目资料与本场背景，确保<strong>术语口径、核心数据与受众语气</strong>全程一致。
+            {tr('生成每页指导卡、口播稿与翻页过渡时，AI 会结合所属项目资料与本场背景，确保')}{uiLocale() === 'en' && ' '}<strong>{tr('术语口径、核心数据与受众语气')}</strong>{uiLocale() === 'en' && ' '}{tr('全程一致。')}
           </p>
 
           {wikis.length > 0 && (
             <div className="field">
               <span className="field__label">
-                所属项目（跨方案共享资料、口径与答辩真题）
-                <span className="field__hint">与下方本场专属说明叠加生效</span>
+                {tr('所属项目（跨方案共享资料、口径与答辩真题）')}
+                <span className="field__hint">{tr('与下方本场专属说明叠加生效')}</span>
               </span>
               <Select
                 allowClear
                 value={wikiId ?? undefined}
-                placeholder="未归类（点击选择所属项目）"
+                placeholder={tr('未归类（点击选择所属项目）')}
                 onChange={(val) => setWikiId(val ?? null)}
                 options={wikis
                   .filter((w) => !w.archived || w.id === wikiId)
                   .map((w) => ({
                     value: w.id,
-                    label: `${w.name}${w.archived ? '（已归档）' : ''}（${w.rawCount} 份资料 · ${w.qaCount} 条真题）`,
+                    label: tr('{0}{1}（{2} 份资料 · {3} 条真题）', w.name, w.archived ? tr('（已归档）') : '', w.rawCount, w.qaCount),
                   }))}
               />
             </div>
@@ -171,26 +172,26 @@ export function BriefDialog({
 
           <label className="field">
             <span className="field__label">
-              汇报背景与我方立场
-              <span className="field__hint">听众身份、关注重点、哪些底线不能口头承诺</span>
+              {tr('汇报背景与我方立场')}
+              <span className="field__hint">{tr('听众身份、关注重点、哪些底线不能口头承诺')}</span>
             </span>
             <Input.TextArea
               value={background}
               onChange={(e) => setBackground(e.target.value)}
-              placeholder="例如：向学校介绍阅读计划。重点讲清楚开放时间、借阅流程和志愿者安排。经费和场地安排以最终通知为准。"
+              placeholder={tr('例如：向学校介绍阅读计划。重点讲清楚开放时间、借阅流程和志愿者安排。经费和场地安排以最终通知为准。')}
               autoSize={{ minRows: 2, maxRows: 4 }}
             />
           </label>
 
           <label className="field">
             <span className="field__label">
-              补充说明与核心数据
-              <span className="field__hint">PPT 里没展开的细节、测算口径、FAQ、竞品对比</span>
+              {tr('补充说明与核心数据')}
+              <span className="field__hint">{tr('PPT 里没展开的细节、测算口径、FAQ、竞品对比')}</span>
             </span>
             <Input.TextArea
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="可以直接粘贴项目背景、技术指标、测试数据或常见问答…"
+              placeholder={tr('可以直接粘贴项目背景、技术指标、测试数据或常见问答…')}
               autoSize={{ minRows: 4, maxRows: 8 }}
             />
           </label>
@@ -198,11 +199,11 @@ export function BriefDialog({
           <div className="field">
             <div className="brief-files__head">
               <span className="field__label">
-                项目资料文档
-                <span className="field__hint">支持 Word (.docx/.doc)、PDF、Markdown、TXT、PPTX</span>
+                {tr('项目资料文档')}
+                <span className="field__hint">{tr('支持 Word (.docx/.doc)、PDF、Markdown、TXT、PPTX')}</span>
               </span>
               <Button size="small" icon={<RiAddLine size={14} />} onClick={addFiles} loading={importing}>
-                导入文档
+                {tr('导入文档')}
               </Button>
             </div>
             {files.length > 0 ? (
@@ -214,16 +215,16 @@ export function BriefDialog({
                       {f.name}
                     </span>
                     <span className="brief-files__meta">
-                      约 {f.chars.toLocaleString()} 字{f.text.length < f.chars && `，只读入了前 ${f.text.length.toLocaleString()} 字，重新添加可读全文`}
+                      {tr('约 {0} 字', f.chars.toLocaleString())}{f.text.length < f.chars && tr('，只读入了前 {0} 字，重新添加可读全文', f.text.length.toLocaleString())}
                     </span>
-                    <button type="button" className="icon-button icon-button--small" aria-label={`移除 ${f.name}`} onClick={() => removeFile(f.name)}>
+                    <button type="button" className="icon-button icon-button--small" aria-label={tr('移除 {0}', f.name)} onClick={() => removeFile(f.name)}>
                       <RiDeleteBinLine size={14} />
                     </button>
                   </li>
                 ))}
               </ul>
             ) : (
-              <p className="brief-files__empty">还没有导入文档。可以导入立项方案、PRD、FAQ 或技术白皮书。</p>
+              <p className="brief-files__empty">{tr('还没有导入文档。可以导入立项方案、PRD、FAQ 或技术白皮书。')}</p>
             )}
           </div>
         </div>

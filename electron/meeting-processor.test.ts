@@ -1,3 +1,4 @@
+import { setUiLocale } from './i18n';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import * as os from 'node:os';
@@ -316,4 +317,29 @@ test('calibrateSessionTimestamps aligns segments, bookmarks, and slide marks to 
   assert.equal(session.segments[1].endMs, 2000);
   assert.equal(session.bookmarks[0].atMs, 3500);
   assert.equal(slideMarks[0].atMs, 1000);
+});
+
+
+test('English meeting notes preserve original speech and project data', async () => {
+  setUiLocale('en');
+  try {
+    const session = makeSession();
+    const res = await processMeetingTranscript(session, null, async (system, parts) => {
+      assert.match(system, /idiomatic English/);
+      assert.match(JSON.stringify(parts), /日均 图书 借书量 1200 例/);
+      return {
+        summary: { headline: 'Delivery review', keyPoints: ['Two weeks'], decisions: [], actionItems: [] },
+        facts: [], questions: [],
+      } as never;
+    });
+    const md = renderMeetingMarkdown({ ...session, summary: res.summary });
+    assert.match(md, /## Meeting notes/);
+    assert.match(md, /Delivery review/);
+    assert.match(md, /## Transcript/);
+    assert.match(md, /\[Them\]/);
+    assert.ok(md.includes(session.segments[0].text));
+    assert.ok(md.includes(session.title));
+  } finally {
+    setUiLocale('zh-CN');
+  }
 });

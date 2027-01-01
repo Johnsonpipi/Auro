@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -590,7 +591,7 @@ export async function resolveAndMaterializeSlideAssets(
         if (getAttr(op.el, 'data-asset-id') === rawId) {
           removeAttr(op.el, 'data-asset-id');
         }
-        warnings.push(`已移除无效或无权访问的资源引用 asset://${rawId}（已降级为空占位槽）`);
+        warnings.push(tr('已移除无效或无权访问的资源引用 asset://{0}（已降级为空占位槽）', rawId));
         changed = true;
         continue;
       }
@@ -600,7 +601,7 @@ export async function resolveAndMaterializeSlideAssets(
         recordInvalid(record.id, 'asset-uri', 'materialize-failed');
         if (ctx.mode === 'lenient') {
           removeAttr(op.el, 'src');
-          warnings.push(`资源 ${record.id}（${record.name}）物化失败，已降级为空占位槽`);
+          warnings.push(tr('资源 {0}（{1}）物化失败，已降级为空占位槽', record.id, record.name));
           changed = true;
         }
         continue;
@@ -625,7 +626,7 @@ export async function resolveAndMaterializeSlideAssets(
         recordInvalid(builtin.id, 'studio-icon', 'materialize-failed');
         if (ctx.mode === 'lenient') {
           replaceChildNode(op.parent, op.el, null);
-          warnings.push(`内置图标 ${builtin.id}（${builtin.name}）展开失败，已移除空占位`);
+          warnings.push(tr('内置图标 {0}（{1}）展开失败，已移除空占位', builtin.id, builtin.name));
           changed = true;
         }
         continue;
@@ -641,8 +642,8 @@ export async function resolveAndMaterializeSlideAssets(
       replaceChildNode(op.parent, op.el, null);
       warnings.push(
         rawId.toLowerCase().startsWith('builtin:')
-          ? `已移除不存在或无效的内置图标引用 data-studio-icon="${rawId}"`
-          : `已移除无效或无权访问的图标引用 data-studio-icon="${rawId}"`,
+          ? tr('已移除不存在或无效的内置图标引用 data-studio-icon="{0}"', rawId)
+          : tr('已移除无效或无权访问的图标引用 data-studio-icon="{0}"', rawId),
       );
       changed = true;
       continue;
@@ -657,7 +658,7 @@ export async function resolveAndMaterializeSlideAssets(
       recordInvalid(record.id, 'studio-icon', 'materialize-failed');
       if (ctx.mode === 'lenient') {
         replaceChildNode(op.parent, op.el, null);
-        warnings.push(`图标 ${record.id}（${record.name}）展开失败，已移除空占位`);
+        warnings.push(tr('图标 {0}（{1}）展开失败，已移除空占位', record.id, record.name));
         changed = true;
       }
       continue;
@@ -785,11 +786,11 @@ export async function replaceSlideIconInHtml(
   ctx?: ReplaceSlideIconContext,
 ): Promise<string> {
   if (!sectionHtml || !sectionHtml.trim()) {
-    throw new Error('页面内容为空，无法替换图标');
+    throw new Error(tr('页面内容为空，无法替换图标'));
   }
   const isBuiltinTarget = isBuiltinIconEntry(targetAsset);
   if (!isBuiltinTarget && (!targetAsset || !isSafeAssetId(targetAsset.id))) {
-    throw new Error('无效的目标资源库图标');
+    throw new Error(tr('无效的目标资源库图标'));
   }
 
   let elementPath: number[] | null = null;
@@ -826,20 +827,20 @@ export async function replaceSlideIconInHtml(
 
   if (elementPath && elementPath.length > 0) {
     if (!sectionEl) {
-      throw new Error('页面缺少有效 <section> 根节点，无法按元素路径定位图标');
+      throw new Error(tr('页面缺少有效 <section> 根节点，无法按元素路径定位图标'));
     }
     const located = locateElementByIndexPath(sectionEl, elementPath);
     if (!located) {
-      throw new Error('选中的图标元素位置已变化，请重新在画布上点选');
+      throw new Error(tr('选中的图标元素位置已变化，请重新在画布上点选'));
     }
     targetEl = findEnclosingIconElement(located);
     if (!targetEl) {
-      throw new Error('选中的元素不是可替换的图标节点');
+      throw new Error(tr('选中的元素不是可替换的图标节点'));
     }
     if (iconId) {
       const existingIconId = getAttr(targetEl, 'data-studio-icon')?.trim();
       if (existingIconId && existingIconId !== iconId) {
-        throw new Error('选中的图标已发生变化，请重新在画布上点选');
+        throw new Error(tr('选中的图标已发生变化，请重新在画布上点选'));
       }
     }
   } else if (iconId) {
@@ -867,25 +868,25 @@ export async function replaceSlideIconInHtml(
   }
 
   if (!targetEl || !targetEl.parentNode) {
-    throw new Error('未在当前页找到可替换的目标图标节点');
+    throw new Error(tr('未在当前页找到可替换的目标图标节点'));
   }
 
   const author = extractPreservedIconAuthorAttrs(targetEl);
   if (isBuiltinTarget) {
     const svgNode = buildExpandedBuiltinIconSvgNode(targetAsset, author);
     if (!svgNode) {
-      throw new Error(`无法加载内置图标「${targetAsset.name}」的渲染数据`);
+      throw new Error(tr('无法加载内置图标「{0}」的渲染数据', targetAsset.name));
     }
     replaceChildNode(targetEl.parentNode, targetEl, svgNode);
     return serialize(frag);
   }
 
   if (!ctx) {
-    throw new Error('缺少资源库图标物化上下文');
+    throw new Error(tr('缺少资源库图标物化上下文'));
   }
   const expanded = await expandIconReplacementNode(targetAsset, author, ctx);
   if (!expanded) {
-    throw new Error(`无法加载目标图标「${targetAsset.name}」的渲染数据`);
+    throw new Error(tr('无法加载目标图标「{0}」的渲染数据', targetAsset.name));
   }
 
   replaceChildNode(targetEl.parentNode, targetEl, expanded.node);
@@ -991,7 +992,7 @@ export async function inspectLibraryAssets(
       ok: false,
       items: [],
       inlineImages: [],
-      error: `请提供 1～${MAX_INSPECT_LIBRARY_ASSETS} 个有效的资源库 assetId。`,
+      error: tr('请提供 1～{0} 个有效的资源库 assetId。', MAX_INSPECT_LIBRARY_ASSETS),
     };
   }
 
@@ -1019,7 +1020,7 @@ export async function inspectLibraryAssets(
       items: [],
       missingIds,
       inlineImages: [],
-      error: `未找到可访问的资源库素材：${missingIds.join('、')}。请先调用 search_asset_library 核对可用 assetId。`,
+      error: tr('未找到可访问的资源库素材：{0}。请先调用 search_asset_library 核对可用 assetId。', missingIds.join('、')),
     };
   }
 
@@ -1111,7 +1112,7 @@ export async function inspectLibraryAssets(
       items.push({
         ...baseItem,
         delivery: 'metadata-only',
-        note: '资源库原文件不存在或无法读取。',
+        note: tr('资源库原文件不存在或无法读取。'),
       });
       continue;
     }
@@ -1233,7 +1234,7 @@ export async function inspectLibraryAssets(
       if (outcome.visionUnavailable) {
         visionUnavailable = true;
         visionUnavailableReason =
-          outcome.visionUnavailableReason || '当前配置的模型服务不支持多模态视觉解析';
+          outcome.visionUnavailableReason || tr('当前配置的模型服务不支持多模态视觉解析');
       }
     }
 
@@ -1263,8 +1264,8 @@ export async function inspectLibraryAssets(
       visionUnavailable = true;
       if (!visionUnavailableReason) {
         visionUnavailableReason = !visionFlag
-          ? '当前模型在「设置 → 模型服务」中未开启视觉（Vision）支持'
-          : '当前未配置可用的多模态视觉模型密钥';
+          ? tr('当前模型在「设置 → 模型服务」中未开启视觉（Vision）支持')
+          : tr('当前未配置可用的多模态视觉模型密钥');
       }
     }
 
@@ -1276,7 +1277,7 @@ export async function inspectLibraryAssets(
       note:
         visionUnavailableReason ||
         (rec.ext === 'avif'
-          ? '当前环境无法将 AVIF 转为 JPEG/PNG 多模态采样，仅返回元数据摘要。'
+          ? tr('当前环境无法将 AVIF 转为 JPEG/PNG 多模态采样，仅返回元数据摘要。')
           : '仅返回资产元数据摘要，严禁凭空编造未见的 UI 按钮名。'),
     });
   }

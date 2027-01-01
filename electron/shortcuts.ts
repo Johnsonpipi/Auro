@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 // Shared global shortcut definitions, validation, KeyboardEvent recording, and macOS display formatting.
 // Imported by both the Electron main process and the React renderer windows.
 
@@ -33,55 +34,55 @@ export interface ShortcutMeta {
 }
 
 export const SHORTCUT_GROUPS: { id: ShortcutGroupId; label: string }[] = [
-  { id: 'hud', label: '提词控制' },
-  { id: 'qa', label: '会议助手' },
-  { id: 'window', label: '提词窗口' },
-  { id: 'pace', label: '演讲计时' },
+  { id: 'hud', get label() { return tr('提词控制'); } },
+  { id: 'qa', get label() { return tr('会议助手'); } },
+  { id: 'window', get label() { return tr('提词窗口'); } },
+  { id: 'pace', get label() { return tr('演讲计时'); } },
 ];
 
 export const SHORTCUT_META: ShortcutMeta[] = [
-  { id: 'hud.modeGuidance', group: 'hud', title: '提词显示指导卡', defaultAccelerator: 'Alt+Command+1' },
-  { id: 'hud.modeVerbatim', group: 'hud', title: '提词显示口播稿', defaultAccelerator: 'Alt+Command+2' },
+  { id: 'hud.modeGuidance', group: 'hud', get title() { return tr('提词显示指导卡'); }, defaultAccelerator: 'Alt+Command+1' },
+  { id: 'hud.modeVerbatim', group: 'hud', get title() { return tr('提词显示口播稿'); }, defaultAccelerator: 'Alt+Command+2' },
   {
     id: 'hud.scrollUp',
     group: 'hud',
-    title: '提词向上滚动',
-    detail: '鼠标穿透或双屏演讲工作台下均可直接翻看超长口播稿',
+    get title() { return tr('提词向上滚动'); },
+    get detail() { return tr('鼠标穿透或双屏演讲工作台下均可直接翻看超长口播稿'); },
     defaultAccelerator: 'Alt+Command+Up',
   },
   {
     id: 'hud.scrollDown',
     group: 'hud',
-    title: '提词向下滚动',
-    detail: '鼠标穿透或双屏演讲工作台下均可直接翻看超长口播稿',
+    get title() { return tr('提词向下滚动'); },
+    get detail() { return tr('鼠标穿透或双屏演讲工作台下均可直接翻看超长口播稿'); },
     defaultAccelerator: 'Alt+Command+Down',
   },
   {
     id: 'qa.toggle',
     group: 'qa',
-    title: '开始 / 停止会议录音',
-    detail: '放映或日常开会时一键静默开启/结束录音，结束后自动提炼纪要与项目 Memory',
+    get title() { return tr('开始 / 停止会议录音'); },
+    get detail() { return tr('放映或日常开会时一键静默开启/结束录音，结束后自动提炼纪要与项目 Memory'); },
     defaultAccelerator: 'Alt+Command+L',
   },
   {
     id: 'hud.toggle',
     group: 'window',
-    title: '显示 / 隐藏提词',
-    detail: '放映态控制顶部浮窗或演讲工作台显隐，备课态控制顶部浮窗',
+    get title() { return tr('显示 / 隐藏提词'); },
+    get detail() { return tr('放映态控制顶部浮窗或演讲工作台显隐，备课态控制顶部浮窗'); },
     defaultAccelerator: 'Alt+Command+H',
   },
   {
     id: 'hud.dragToggle',
     group: 'window',
-    title: '解锁 / 锁定顶部浮窗拖动',
-    detail: '拖到靠近哪条边就停在哪边；跨屏拖放停在顶部',
+    get title() { return tr('解锁 / 锁定顶部浮窗拖动'); },
+    get detail() { return tr('拖到靠近哪条边就停在哪边；跨屏拖放停在顶部'); },
     defaultAccelerator: 'Alt+Command+M',
   },
   {
     id: 'pace.toggle',
     group: 'pace',
-    title: '开始 / 暂停计时',
-    detail: '进入放映时会自动开始',
+    get title() { return tr('开始 / 暂停计时'); },
+    get detail() { return tr('进入放映时会自动开始'); },
     defaultAccelerator: 'Alt+Command+T',
   },
 ];
@@ -239,36 +240,36 @@ export function detectShortcutPlatform(): ShortcutPlatform {
 
 // macOS system & ubiquitous app shortcuts that must never be hijacked globally.
 const RESERVED_ACCELERATORS_DARWIN: Record<string, string> = {
-  'Command+Tab': '系统切换应用快捷键',
-  'Command+Space': '系统聚焦搜索快捷键',
-  'Command+Q': '系统退出应用快捷键',
-  'Command+W': '系统关闭窗口快捷键',
-  'Command+H': '系统隐藏窗口快捷键',
-  'Command+M': '系统最小化窗口快捷键',
-  'Command+C': '系统复制快捷键',
-  'Command+V': '系统粘贴快捷键',
-  'Command+X': '系统剪切快捷键',
-  'Command+A': '系统全选快捷键',
-  'Command+Z': '系统撤销快捷键',
-  'Shift+Command+Z': '系统重做快捷键',
-  'Command+,': 'Auro 系统设置快捷键',
+  get 'Command+Tab'() { return tr('系统切换应用快捷键'); },
+  get 'Command+Space'() { return tr('系统聚焦搜索快捷键'); },
+  get 'Command+Q'() { return tr('系统退出应用快捷键'); },
+  get 'Command+W'() { return tr('系统关闭窗口快捷键'); },
+  get 'Command+H'() { return tr('系统隐藏窗口快捷键'); },
+  get 'Command+M'() { return tr('系统最小化窗口快捷键'); },
+  get 'Command+C'() { return tr('系统复制快捷键'); },
+  get 'Command+V'() { return tr('系统粘贴快捷键'); },
+  get 'Command+X'() { return tr('系统剪切快捷键'); },
+  get 'Command+A'() { return tr('系统全选快捷键'); },
+  get 'Command+Z'() { return tr('系统撤销快捷键'); },
+  get 'Shift+Command+Z'() { return tr('系统重做快捷键'); },
+  get 'Command+,'() { return tr('Auro 系统设置快捷键'); },
 };
 
 // Windows / Linux system & ubiquitous app shortcuts that must never be hijacked globally.
 // Keys follow canonical MODIFIER_ORDER: Control -> Alt -> Shift -> Command.
 const RESERVED_ACCELERATORS_NON_DARWIN: Record<string, string> = {
-  'Alt+Tab': '系统切换应用快捷键',
-  'Alt+F4': '系统关闭窗口快捷键',
-  'Control+Q': '系统退出应用快捷键',
-  'Control+W': '系统关闭窗口快捷键',
-  'Control+C': '系统复制快捷键',
-  'Control+V': '系统粘贴快捷键',
-  'Control+X': '系统剪切快捷键',
-  'Control+A': '系统全选快捷键',
-  'Control+Z': '系统撤销快捷键',
-  'Control+Y': '系统重做快捷键',
-  'Control+Shift+Z': '系统重做快捷键',
-  'Control+,': 'Auro 系统设置快捷键',
+  get 'Alt+Tab'() { return tr('系统切换应用快捷键'); },
+  get 'Alt+F4'() { return tr('系统关闭窗口快捷键'); },
+  get 'Control+Q'() { return tr('系统退出应用快捷键'); },
+  get 'Control+W'() { return tr('系统关闭窗口快捷键'); },
+  get 'Control+C'() { return tr('系统复制快捷键'); },
+  get 'Control+V'() { return tr('系统粘贴快捷键'); },
+  get 'Control+X'() { return tr('系统剪切快捷键'); },
+  get 'Control+A'() { return tr('系统全选快捷键'); },
+  get 'Control+Z'() { return tr('系统撤销快捷键'); },
+  get 'Control+Y'() { return tr('系统重做快捷键'); },
+  get 'Control+Shift+Z'() { return tr('系统重做快捷键'); },
+  get 'Control+,'() { return tr('Auro 系统设置快捷键'); },
 };
 
 function canonicalizeKeyToken(raw: string): string | null {
@@ -366,7 +367,7 @@ export function validateShortcutAccelerator(
   const normalized = normalizeAccelerator(input);
   const platformNormalized = normalizePlatformAccelerator(input, platform);
   if (!normalized || !platformNormalized) {
-    return { ok: false, reason: '不支持该按键组合，请使用字母、数字、方向键或 F1–F12' };
+    return { ok: false, reason: tr('不支持该按键组合，请使用字母、数字、方向键或 F1–F12') };
   }
   const parts = platformNormalized.split('+');
   const mainKey = parts[parts.length - 1];
@@ -380,8 +381,8 @@ export function validateShortcutAccelerator(
         ok: false,
         reason:
           platform === 'darwin'
-            ? '请搭配 ⌘、⌥ 或 ⌃ 修饰键（功能键 F1–F12 可单独使用）'
-            : '请搭配 Ctrl 或 Alt 修饰键（功能键 F1–F12 可单独使用）',
+            ? tr('请搭配 ⌘、⌥ 或 ⌃ 修饰键（功能键 F1–F12 可单独使用）')
+            : tr('请搭配 Ctrl 或 Alt 修饰键（功能键 F1–F12 可单独使用）'),
       };
     }
   }
@@ -391,7 +392,7 @@ export function validateShortcutAccelerator(
   if (reservedReason) {
     return {
       ok: false,
-      reason: `${formatAcceleratorForPlatform(platformNormalized, platform)} 为${reservedReason}，不可占用`,
+      reason: tr('{0} 为{1}，不可占用', formatAcceleratorForPlatform(platformNormalized, platform), reservedReason),
     };
   }
 
@@ -461,7 +462,7 @@ export function eventToAccelerator(
   // Always prefer physical e.code so macOS Option-key dead/extended chars (¡, ß, ¬…) never break recording.
   const mainKey = keyTokenFromCode(e.code) ?? canonicalizeKeyToken(e.key);
   if (!mainKey) {
-    return { kind: 'invalid', reason: '不支持该按键，请改用字母、数字、方向键或 F1–F12' };
+    return { kind: 'invalid', reason: tr('不支持该按键，请改用字母、数字、方向键或 F1–F12') };
   }
 
   const raw = [...mods, mainKey].join('+');

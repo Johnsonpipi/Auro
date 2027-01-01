@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import * as crypto from 'crypto';
 import { once } from 'events';
 import * as http from 'http';
@@ -35,7 +36,7 @@ export interface StudioMcpServerHandle {
 
 export class StudioMcpConnectionError extends Error {
   constructor(detail: string) {
-    super(`studio MCP 连接失败（${detail}）。请检查 agy 版本及本机代理是否允许访问 127.0.0.1，然后在创作坊引擎中重新检查连接。`);
+    super(tr('studio MCP 连接失败（{0}）。请检查 agy 版本及本机代理是否允许访问 127.0.0.1，然后在创作坊引擎中重新检查连接。', detail));
   }
 }
 
@@ -326,7 +327,7 @@ export async function startStudioMcpServer(
   const addr = server.address();
   if (!addr || typeof addr === 'string') {
     server.close();
-    throw new Error('无法监听本地 MCP 回环端口');
+    throw new Error(tr('无法监听本地 MCP 回环端口'));
   }
 
   return {
@@ -343,7 +344,7 @@ export async function startStudioMcpServer(
       } catch (err) {
         if (signal?.aborted) throw makeAbortError(signal);
         if (!deadline.aborted) throw err;
-        throw new StudioMcpConnectionError(initialized ? '未完成 tools/list 工具发现' : '未收到 initialize 握手');
+        throw new StudioMcpConnectionError(initialized ? tr('未完成 tools/list 工具发现') : tr('未收到 initialize 握手'));
       }
     },
     close: () =>

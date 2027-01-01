@@ -1,3 +1,5 @@
+import { tr } from '../../electron/i18n';
+import { useUiLocale } from './useUiLocale';
 import { Fragment, memo, useMemo } from 'react';
 import { normalizeScriptText, splitScriptBeats } from '../../electron/pace';
 import { getPlaybookGuidanceLabels } from '../../electron/studio-playbooks/policies';
@@ -12,8 +14,8 @@ import { RiCheckLine, RiCornerDownRightLine, RiEditLine } from './icons';
 import './cards.css';
 
 export const MODE_LABELS: Record<CardMode, string> = {
-  guidance: '指导卡',
-  verbatim: '口播稿',
+  get guidance() { return tr('指导卡'); },
+  get verbatim() { return tr('口播稿'); },
 };
 
 export const MODES: CardMode[] = ['guidance', 'verbatim'];
@@ -55,6 +57,7 @@ export const CardView = memo(function CardView({
   onSelectBeat,
   onRequestEdit,
 }: CardViewProps) {
+  useUiLocale();
   return (
     <div className={`card card--${theme} ${onRequestEdit ? 'is-editable' : ''}`}>
       {mode === 'verbatim' ? (
@@ -100,7 +103,7 @@ function Guidance({
       <div
         className="card__headline"
         onDoubleClick={onRequestEdit ? () => onRequestEdit({ kind: 'headline' }) : undefined}
-        title={onRequestEdit ? `双击修改${labels.headlineLabel}` : undefined}
+        title={onRequestEdit ? tr('双击修改{0}', labels.headlineLabel) : undefined}
       >
         {card.headline}
       </div>
@@ -113,7 +116,7 @@ function Guidance({
                 key={i}
                 className={done ? 'is-done' : undefined}
                 onDoubleClick={onRequestEdit ? () => onRequestEdit({ kind: 'flow', index: i }) : undefined}
-                title={onRequestEdit ? `双击修改${labels.flowLabel}` : undefined}
+                title={onRequestEdit ? tr('双击修改{0}', labels.flowLabel) : undefined}
               >
                 <i>{done && !zeroPad ? <RiCheckLine size="1em" /> : formatStepIndex(i, zeroPad)}</i>
                 {step}
@@ -134,7 +137,7 @@ function Guidance({
                   key={i}
                   className={/\d/.test(fact) ? 'has-num' : undefined}
                   onDoubleClick={onRequestEdit ? () => onRequestEdit({ kind: 'facts', index: i }) : undefined}
-                  title={onRequestEdit ? `双击修改${labels.keyFactsLabel}` : undefined}
+                  title={onRequestEdit ? tr('双击修改{0}', labels.keyFactsLabel) : undefined}
                 >
                   {fact}
                 </span>
@@ -145,7 +148,7 @@ function Guidance({
             <div
               className="card__transition"
               onDoubleClick={onRequestEdit ? () => onRequestEdit({ kind: 'transition' }) : undefined}
-              title={onRequestEdit ? `双击修改${labels.transitionLabel}` : undefined}
+              title={onRequestEdit ? tr('双击修改{0}', labels.transitionLabel) : undefined}
             >
               <RiCornerDownRightLine size="1em" />
               <span>{card.transition}</span>
@@ -185,7 +188,7 @@ function Script({
       <p
         className="card__script"
         onDoubleClick={onRequestEdit ? () => onRequestEdit({ kind: 'beat', index: 0 }) : undefined}
-        title={onRequestEdit ? '双击直接编辑' : undefined}
+        title={onRequestEdit ? tr('双击直接编辑') : undefined}
       >
         {renderTokens(paragraphTokens ?? [])}
       </p>
@@ -209,11 +212,11 @@ function Script({
           .filter(Boolean)
           .join(' ');
         const tip = onRequestEdit
-          ? `${select ? (isFocus ? '单击取消聚焦' : '单击聚焦这一段') + ' · ' : ''}双击直接修改`
+          ? tr('{0}双击直接修改', select ? (isFocus ? tr('单击取消聚焦') : tr('单击聚焦这一段')) + ' · ' : '')
           : select
             ? isFocus
-              ? '点击取消聚焦'
-              : '点击聚焦这一段'
+              ? tr('点击取消聚焦')
+              : tr('点击聚焦这一段')
             : undefined;
         const handleDoubleClick = onRequestEdit
           ? (e: React.MouseEvent) => {
@@ -250,8 +253,8 @@ function Script({
               <button
                 type="button"
                 className="card__beat-edit"
-                aria-label={`修改第 ${i + 1} 段`}
-                title="修改这一段（双击也可）"
+                aria-label={tr('修改第 {0} 段', i + 1)}
+                title={tr('修改这一段（双击也可）')}
                 onClick={(e) => {
                   e.stopPropagation();
                   onRequestEdit({ kind: 'beat', index: i });
@@ -291,7 +294,7 @@ function parseInline(text: string): InlineToken[] {
 function renderTokens(tokens: InlineToken[]) {
   return tokens.map((token, i) =>
     token.kind === 'pause' ? (
-      <span key={i} className="card__pause" aria-label="停顿" />
+      <span key={i} className="card__pause" aria-label={tr('停顿')} />
     ) : token.kind === 'strong' ? (
       <strong key={i}>{token.text}</strong>
     ) : (

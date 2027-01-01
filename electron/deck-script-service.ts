@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { randomBytes } from 'crypto';
 import { EventEmitter } from 'events';
 import { existsSync } from 'fs';
@@ -20,7 +21,7 @@ import { ensureDeckSlideIds } from './deck-sync';
 import { renderPdfPageJpeg } from './pdf-image';
 import type { PrepService } from './prep-service';
 import { pdfPageFor } from './slide-pages';
-import { scriptLength } from './pace';
+import { scriptCounts, scriptSize } from './pace';
 import { paceSettings } from './settings';
 import {
   createStudioInterjectionInbox,
@@ -104,7 +105,7 @@ function undoBucketKey(deckId: string, sessionId?: string): string {
   return `${deckId}:${sessionId || 'script-default'}`;
 }
 
-function deriveSessionTitle(messages: StudioChatMessage[], fallback = '讲稿对话'): string {
+function deriveSessionTitle(messages: StudioChatMessage[], fallback = tr('讲稿对话')): string {
   const firstUser = messages.find((m) => m.role === 'user' && m.text.trim());
   if (!firstUser) return fallback;
   const cleaned = firstUser.text.replace(/\s+/g, ' ').trim();
@@ -301,7 +302,7 @@ export class DeckScriptService extends EventEmitter {
     const session: StudioChatSession = {
       id: newId('dss'),
       channel: 'script',
-      title: '讲稿对话',
+      title: tr('讲稿对话'),
       createdAt: now,
       updatedAt: now,
       messages: [],
@@ -429,7 +430,7 @@ export class DeckScriptService extends EventEmitter {
     const slides: StudioSlide[] = deck.slides.map((ds) => ({
       id: ds.id!,
       chapter: '',
-      title: ds.title || `第 ${ds.index} 页`,
+      title: ds.title || tr('第 {0} 页', ds.index),
       conclusion: '',
       layoutId: 'external',
       budgetSec: deck.timing?.slides[ds.index]?.budgetSec ?? 60,
@@ -620,16 +621,16 @@ export class DeckScriptService extends EventEmitter {
         this.emitChanged();
       },
       inspectDeck: async () => {
-        throw new Error('外部导入演示文稿为只读原稿，不支持 HTML 版面质检。');
+        throw new Error(tr('外部导入演示文稿为只读原稿，不支持 HTML 版面质检。'));
       },
       captureSlideScreenshot: async (slideIndex) => {
         const ds = deck.slides[slideIndex];
         if (!ds) {
-          throw new Error(`页码 P${slideIndex + 1} 不存在`);
+          throw new Error(tr('页码 P{0} 不存在', slideIndex + 1));
         }
         const pageNum = pdfPageFor(deck.slides, ds);
         if (pageNum === null) {
-          throw new Error(`P${slideIndex + 1} 是隐藏页，没有对应的渲染页面图像`);
+          throw new Error(tr('P{0} 是隐藏页，没有对应的渲染页面图像', slideIndex + 1));
         }
         const pdfPath = this.resolvePdfPathForDeck(deck);
         const base64Jpeg = await this.pdfPageRenderer(pdfPath, pageNum, {
@@ -637,7 +638,7 @@ export class DeckScriptService extends EventEmitter {
           quality: 0.8,
         });
         if (!base64Jpeg) {
-          throw new Error(`无法渲染 P${slideIndex + 1} 的页面截图（请确认已导出伴生 PDF）`);
+          throw new Error(tr('无法渲染 P{0} 的页面截图（请确认已导出伴生 PDF）', slideIndex + 1));
         }
         return {
           slideIndex,
@@ -649,7 +650,7 @@ export class DeckScriptService extends EventEmitter {
         };
       },
       generateSlotImages: async () => {
-        throw new Error('外部导入演示文稿不支持画布 AI 配图生成。');
+        throw new Error(tr('外部导入演示文稿不支持画布 AI 配图生成。'));
       },
       generateDeckScripts: async (opts, signal) => {
         const effectiveSignal = signal ?? new AbortController().signal;
@@ -668,16 +669,16 @@ export class DeckScriptService extends EventEmitter {
         return res;
       },
       generateSingleSlideFromSpec: async () => {
-        throw new Error('外部导入演示文稿不支持生成新幻灯片页面。');
+        throw new Error(tr('外部导入演示文稿不支持生成新幻灯片页面。'));
       },
       getWikiPrefixSync: () => {
         if (!deck.wikiId || !wiki) return '';
         return wiki.getStudioPrefixSync(deck.wikiId);
       },
       readWikiPage: async (slug) =>
-        wiki ? wiki.readPageForAgent(deck.wikiId, slug) : '当前文稿尚未关联项目知识库。',
+        wiki ? wiki.readPageForAgent(deck.wikiId, slug) : tr('当前文稿尚未关联项目知识库。'),
       searchWiki: async (query) =>
-        wiki ? wiki.searchForAgent(deck.wikiId, query) : '当前文稿尚未关联项目知识库。',
+        wiki ? wiki.searchForAgent(deck.wikiId, query) : tr('当前文稿尚未关联项目知识库。'),
     };
   }
 
@@ -685,7 +686,7 @@ export class DeckScriptService extends EventEmitter {
     const deck = this.prep.deck;
     if (!deck) return;
     if (this.prep.isRunning || this.chatRunning) {
-      this.prep.pushNotice('info', '当前正在执行任务，请等待完成或先点击停止');
+      this.prep.pushNotice('info', tr('当前正在执行任务，请等待完成或先点击停止'));
       return;
     }
 
@@ -723,21 +724,21 @@ export class DeckScriptService extends EventEmitter {
               if (!parsed && att.filePath) {
                 const mime = imageMimeFromExt(att.filePath);
                 if (!mime) {
-                  failReason = '不支持的图片格式';
+                  failReason = tr('不支持的图片格式');
                 } else {
                   const st = await stat(att.filePath).catch(() => null);
                   if (!st || !st.isFile() || st.size <= 0) {
-                    failReason = '文件不存在或为空';
+                    failReason = tr('文件不存在或为空');
                   } else if (st.size > MAX_INLINE_IMAGE_BYTES) {
-                    failReason = '图片超过 4MB 上限';
+                    failReason = tr('图片超过 4MB 上限');
                   } else {
                     const buf = await readFile(att.filePath).catch(() => null);
                     if (buf) parsed = { mimeType: mime, data: buf.toString('base64') };
-                    else failReason = '读取图片失败';
+                    else failReason = tr('读取图片失败');
                   }
                 }
               } else if (!parsed) {
-                failReason = '图片数据无效或超过大小限制';
+                failReason = tr('图片数据无效或超过大小限制');
               }
               if (parsed) {
                 turnUserImages.push({ mimeType: parsed.mimeType, data: parsed.data, name: att.name });
@@ -748,7 +749,7 @@ export class DeckScriptService extends EventEmitter {
                   ...(att.sizeBytes ? { sizeBytes: att.sizeBytes } : {}),
                 });
               } else {
-                failedAttachments.push(`${att.name || '图片'}（${failReason || '无法读取'}）`);
+                failedAttachments.push(`${att.name || tr('图片')}（${failReason || tr('无法读取')}）`);
               }
             } else if (att.kind === 'doc') {
               const briefFile = att.filePath ? await readBriefFile(att.filePath).catch(() => null) : null;
@@ -765,7 +766,7 @@ export class DeckScriptService extends EventEmitter {
                   ...(att.sizeBytes ? { sizeBytes: att.sizeBytes } : {}),
                 });
               } else {
-                failedAttachments.push(`${att.name || '文档'}（读取或解析失败）`);
+                failedAttachments.push(tr('{0}（读取或解析失败）', att.name || tr('文档')));
               }
             }
           }
@@ -773,7 +774,7 @@ export class DeckScriptService extends EventEmitter {
             displayAttachments.push(...params.messageAttachments);
           }
           if (failedAttachments.length > 0) {
-            this.prep.pushNotice('warning', `以下附件未能附带：${failedAttachments.join('；')}`);
+            this.prep.pushNotice('warning', tr('以下附件未能附带：{0}', failedAttachments.join('；')));
           }
           if (briefChanged) {
             await this.prep.saveDeckNow(deck);
@@ -874,8 +875,8 @@ export class DeckScriptService extends EventEmitter {
           const userMsgText =
             text ||
             (displayAttachments.length > 0
-              ? `已附上 ${displayAttachments.map((a) => a.name).join('、')}`
-              : '已附上图片');
+              ? tr('已附上 {0}', displayAttachments.map((a) => a.name).join('、'))
+              : tr('已附上图片'));
           const msgExtra: Partial<Pick<StudioChatMessage, 'refTarget' | 'attachments'>> = {};
           if (params.refTarget) msgExtra.refTarget = params.refTarget;
           if (displayAttachments.length > 0) msgExtra.attachments = displayAttachments;
@@ -925,11 +926,11 @@ export class DeckScriptService extends EventEmitter {
                 id: newId('dsm'),
                 role: 'assistant',
                 kind: 'chat',
-                text: '已按指示停止当前讲稿助手执行。已完成的部分已保留在工作区中。',
+                text: tr('已按指示停止当前讲稿助手执行。已完成的部分已保留在工作区中。'),
                 createdAt: new Date().toISOString(),
               };
             } else {
-              reply = newErrorMessage(`执行失败：${errorMessage(err)}`);
+              reply = newErrorMessage(tr('执行失败：{0}', errorMessage(err)));
             }
           } finally {
             inbox.close();
@@ -1037,7 +1038,7 @@ export class DeckScriptService extends EventEmitter {
     const next: StudioChatSession = {
       id: newId('dss'),
       channel: 'script',
-      title: title?.trim() || '新对话',
+      title: title?.trim() || tr('新对话'),
       createdAt: now,
       updatedAt: now,
       messages: [],
@@ -1046,7 +1047,7 @@ export class DeckScriptService extends EventEmitter {
     this.workspace.activeSessionId = next.id;
     invalidateStudioAgentSession(deck.id, next.id);
     await saveDeckScriptWorkspace(deck.id, this.workspace, { requireDeckDir: true });
-    this.prep.pushNotice('success', '已开启新讲稿对话，当前各页讲稿与修订记录保持不变');
+    this.prep.pushNotice('success', tr('已开启新讲稿对话，当前各页讲稿与修订记录保持不变'));
     this.emitChanged();
     return { sessionId: next.id };
   }
@@ -1098,7 +1099,7 @@ export class DeckScriptService extends EventEmitter {
     const map = this.turnUndoSnapshots.get(undoBucketKey(deck.id, activeSession?.id));
     const snap = map?.get(messageId);
     if (!snap || snap.reverted) {
-      this.prep.pushNotice('info', '本轮修改暂无可撤回的快照');
+      this.prep.pushNotice('info', tr('本轮修改暂无可撤回的快照'));
       return false;
     }
 
@@ -1123,7 +1124,7 @@ export class DeckScriptService extends EventEmitter {
         pushDeckScriptRevision(this.workspace, ds.id, {
           revId: newId('dsr'),
           createdAt: new Date().toISOString(),
-          reason: '撤回本轮改动前快照',
+          reason: tr('撤回本轮改动前快照'),
           source: 'restore',
           cards: cloneJson(ds.cards),
           ...(ds.edited ? { cardsEdited: true } : {}),
@@ -1178,10 +1179,10 @@ export class DeckScriptService extends EventEmitter {
     this.prep.pushNotice(
       'success',
       restoredCount > 0
-        ? `已撤回本轮修改（恢复 ${restoredCount} 页讲稿${diverged ? '，保留后续其他页的手动修改' : ''}）`
+        ? tr('已撤回本轮修改（恢复 {0} 页讲稿{1}）', restoredCount, diverged ? tr('，保留后续其他页的手动修改') : '')
         : timingRestored
-          ? '已撤回本轮配速调整'
-          : '后续已手动调整过配速，已保留当前时长设置',
+          ? tr('已撤回本轮配速调整')
+          : tr('后续已手动调整过配速，已保留当前时长设置'),
     );
     this.prep.emitChanged();
     this.emitChanged();
@@ -1214,7 +1215,7 @@ export class DeckScriptService extends EventEmitter {
       pushDeckScriptRevision(this.workspace, slideId, {
         revId: newId('dsr'),
         createdAt: new Date().toISOString(),
-        reason: '回退前快照',
+        reason: tr('回退前快照'),
         source: 'restore',
         cards: cloneJson(slide.cards),
         ...(slide.edited ? { cardsEdited: true } : {}),
@@ -1239,7 +1240,7 @@ export class DeckScriptService extends EventEmitter {
       });
     }
 
-    this.prep.pushNotice('success', `已恢复 P${String(slidePos + 1).padStart(2, '0')} 讲稿历史版本`);
+    this.prep.pushNotice('success', tr('已恢复 P{0} 讲稿历史版本', String(slidePos + 1).padStart(2, '0')));
     this.prep.emitChanged();
     this.emitChanged();
     return true;
@@ -1253,7 +1254,7 @@ export class DeckScriptService extends EventEmitter {
     const deck = this.prep.deck;
     if (!deck) return false;
     if (this.prep.isRunning || this.chatRunning) {
-      this.prep.pushNotice('info', '当前正在执行任务，请等待完成或先点击停止');
+      this.prep.pushNotice('info', tr('当前正在执行任务，请等待完成或先点击停止'));
       return false;
     }
     const deckId = deck.id;
@@ -1261,12 +1262,12 @@ export class DeckScriptService extends EventEmitter {
     if (!targetSlide) return false;
 
     const actionLabels: Record<StudioScriptRewriteAction, string> = {
-      align: '对齐画布重写讲稿',
-      shorten: '精简口播讲稿',
-      expand: '充实口播论据',
-      punchy: '打磨高管结论口吻',
-      transition: '重写翻页过渡语',
-      custom: '按指令改写讲稿',
+      align: tr('对齐画布重写讲稿'),
+      shorten: tr('精简口播讲稿'),
+      expand: tr('充实口播论据'),
+      punchy: tr('打磨高管结论口吻'),
+      transition: tr('重写翻页过渡语'),
+      custom: tr('按指令改写讲稿'),
     };
 
     await this.ensureWorkspaceLoaded(deckId);
@@ -1308,7 +1309,7 @@ export class DeckScriptService extends EventEmitter {
       kind: 'chat',
       trigger: 'system',
       runStatus: 'running',
-      steps: [makeStep('running', `正在对照 P${pad}《${targetSlide.title || `第 ${slideIndex + 1} 页`}》内容重写…`)],
+      steps: [makeStep('running', tr('正在对照 P{0}《{1}》内容重写…', pad, targetSlide.title || tr('第 {0} 页', slideIndex + 1)))],
     });
 
     try {
@@ -1318,26 +1319,27 @@ export class DeckScriptService extends EventEmitter {
         if (ok) {
           const updatedSlide = this.prep.deck.slides[slideIndex];
           const afterScript = updatedSlide?.cards?.verbatim.script ?? '';
-          const chars = scriptLength(afterScript);
+          const counts = scriptCounts(afterScript);
+          const chars = counts.scriptChars;
           const speechRate = Math.max(100, paceSettings().speechRate || 240);
           const estSec = chars > 0 ? Math.round((chars / speechRate) * 60) : 0;
           const finishedAt = Date.now();
           const diff =
             beforeScript !== afterScript
-              ? { before: beforeScript.slice(0, 180) || '（原为空白）', after: afterScript.slice(0, 180) }
+              ? { before: beforeScript.slice(0, 180) || tr('（原为空白）'), after: afterScript.slice(0, 180) }
               : undefined;
           const activeSession = this.ensureActiveSession(this.workspace);
           activeSession.messages.push({
             id: turnId,
             role: 'assistant',
-            text: `已完成 P${pad}《${updatedSlide?.title || `第 ${slideIndex + 1} 页`}》${actionLabels[action]}（${chars} 字，约 ${estSec} 秒）。`,
+            text: tr('已完成 P{0}《{1}》{2}（{3}，约 {4} 秒）。', pad, updatedSlide?.title || tr('第 {0} 页', slideIndex + 1), actionLabels[action], scriptSize(counts).label, estSec),
             createdAt: new Date(startedAt).toISOString(),
             startedAt,
             finishedAt,
             kind: 'chat',
             trigger: 'system',
             runStatus: 'done',
-            steps: [makeStep('done', `${chars} 字（约 ${estSec}s）`, diff, finishedAt)],
+            steps: [makeStep('done', tr('{0}（约 {1}s）', scriptSize(counts).label, estSec), diff, finishedAt)],
           });
           activeSession.updatedAt = new Date(finishedAt).toISOString();
           await saveDeckScriptWorkspace(deckId, this.workspace, { requireDeckDir: true }).catch(() => {});
@@ -1359,7 +1361,7 @@ export class DeckScriptService extends EventEmitter {
     const deck = this.prep.deck;
     if (!deck) return { generated: 0, skippedEdited: 0, completedSlideNumbers: [] };
     if (this.prep.isRunning || this.chatRunning) {
-      this.prep.pushNotice('info', '当前正在执行任务，请等待完成或先点击停止');
+      this.prep.pushNotice('info', tr('当前正在执行任务，请等待完成或先点击停止'));
       return { generated: 0, skippedEdited: 0, completedSlideNumbers: [] };
     }
     const deckId = deck.id;
@@ -1385,9 +1387,9 @@ export class DeckScriptService extends EventEmitter {
       toolName: 'generate_deck_scripts',
       title:
         singleIdx !== undefined
-          ? `生成 P${pad2(singleIdx + 1)} 口播稿`
-          : `生成全篇连贯口播稿（0 / ${initialTotal}）`,
-      detail: `正在读取演示文稿并生成 ${initialTotal} 页口播稿…`,
+          ? tr('生成 P{0} 口播稿', pad2(singleIdx + 1))
+          : tr('生成全篇连贯口播稿（0 / {0}）', initialTotal),
+      detail: tr('正在读取演示文稿并生成 {0} 页口播稿…', initialTotal),
       status: 'running',
       ...(singleIdx !== undefined ? { slideIndex: singleIdx } : {}),
       progressDone: 0,
@@ -1420,22 +1422,22 @@ export class DeckScriptService extends EventEmitter {
       genStep.progressDone = done;
       genStep.progressTotal = total;
       if (singleIdx === undefined) {
-        genStep.title = `生成全篇连贯口播稿（${done} / ${total}）`;
+        genStep.title = tr('生成全篇连贯口播稿（{0} / {1}）', done, total);
       }
       genStep.detail =
         p.stage === 'uploading'
-          ? '正在上传演示文稿供多模态解析…'
+          ? tr('正在上传演示文稿供多模态解析…')
           : p.stage === 'reading'
-            ? '正在读取幻灯片内容与备注…'
+            ? tr('正在读取幻灯片内容与备注…')
             : p.stage === 'exporting'
-              ? '正在导出幻灯片画面…'
-              : `正在生成口播稿（${done} / ${total} 页）…`;
+              ? tr('正在导出幻灯片画面…')
+              : tr('正在生成口播稿（{0} / {1} 页）…', done, total);
       const curDeck = this.prep.deck;
       if (curDeck && curDeck.id === deckId) {
         const completed: Array<{ slideIndex: number; label: string }> = [];
         curDeck.slides.forEach((s, idx) => {
           if (!s.hidden && s.status === 'done' && s.cards?.verbatim.script?.trim()) {
-            completed.push({ slideIndex: idx, label: `P${pad2(idx + 1)} · ${s.title || `第 ${idx + 1} 页`}` });
+            completed.push({ slideIndex: idx, label: `P${pad2(idx + 1)} · ${s.title || tr('第 {0} 页', idx + 1)}` });
           }
         });
         if (completed.length > 0) {
@@ -1457,27 +1459,25 @@ export class DeckScriptService extends EventEmitter {
           genStep.progressDone = res.generated;
           genStep.progressTotal = Math.max(res.generated, genStep.progressTotal ?? res.generated);
           genStep.finishedAt = finishedAt;
-          genStep.detail = `已完成 ${res.generated} 页口播稿`;
+          genStep.detail = tr('已完成 {0} 页口播稿', res.generated);
           if (singleIdx === undefined) {
-            genStep.title = `生成全篇连贯口播稿（${res.generated} / ${genStep.progressTotal}）`;
+            genStep.title = tr('生成全篇连贯口播稿（{0} / {1}）', res.generated, genStep.progressTotal);
           }
           const completedNums = res.completedSlideNumbers ?? [];
-          let totalChars = 0;
-          for (const num of completedNums) {
-            totalChars += scriptLength(this.prep.deck.slides[num - 1]?.cards?.verbatim.script ?? '');
-          }
+          const totals = scriptCounts(completedNums.map(num => this.prep.deck!.slides[num - 1]?.cards?.verbatim.script ?? '').join('\n'));
+          const totalChars = totals.scriptChars;
           const speechRate = Math.max(100, paceSettings().speechRate || 240);
           const estSec = totalChars > 0 ? Math.round((totalChars / speechRate) * 60) : 0;
-          const estLabel = estSec >= 60 ? `${Math.floor(estSec / 60)} 分 ${estSec % 60} 秒` : `${estSec} 秒`;
+          const estLabel = estSec >= 60 ? tr('{0} 分 {1} 秒', Math.floor(estSec / 60), estSec % 60) : tr('{0} 秒', estSec);
           const activeSession = this.ensureActiveSession(this.workspace);
           activeSession.messages.push({
             id: turnId,
             role: 'assistant',
             text: [
               singleIdx !== undefined
-                ? `已生成 P${pad2(singleIdx + 1)}《${this.prep.deck.slides[singleIdx]?.title || ''}》口播稿（${totalChars} 字，约 ${estLabel}）。`
-                : `已生成 ${res.generated} 页口播稿（共 ${totalChars} 字，约 ${estLabel}${res.skippedEdited > 0 ? `，保留 ${res.skippedEdited} 页手改稿` : ''}）。`,
-              '你可以在左侧直接逐页微调，也可以告诉我需要调整哪一页的语气、时长或具体说法。',
+                ? tr('已生成 P{0}《{1}》口播稿（{2}，约 {3}）。', pad2(singleIdx + 1), this.prep.deck.slides[singleIdx]?.title || '', scriptSize(totals).label, estLabel)
+                : tr('已生成 {0} 页口播稿（共 {1}，约 {2}{3}）。', res.generated, scriptSize(totals).label, estLabel, res.skippedEdited > 0 ? tr('，保留 {0} 页手改稿', res.skippedEdited) : ''),
+              tr('你可以在左侧直接逐页微调，也可以告诉我需要调整哪一页的语气、时长或具体说法。'),
             ].join('\n\n'),
             createdAt: new Date(startedAt).toISOString(),
             startedAt,

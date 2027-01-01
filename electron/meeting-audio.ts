@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { execFile } from 'child_process';
 import { randomBytes } from 'crypto';
 import { existsSync } from 'fs';
@@ -16,8 +17,9 @@ const AFCONVERT_BIN = '/usr/bin/afconvert';
 const STREAM_CHUNK_SAMPLES = 512 * 1024; // 1 MB per PCM16 chunk (~32s at 16 kHz)
 const MAX_TRACK_ALIGN_PAD_MS = 4 * 60 * 60 * 1000; // cap track-offset padding at 4 hours
 
-export const MISSING_FFMPEG_ERROR =
-  '当前系统未检测到 FFmpeg 音频转码工具，暂无法解码非 WAV 格式音频。请安装 FFmpeg 并将其加入系统 PATH（或设置 FFMPEG_PATH 环境变量），或先将音频转换为 .wav 格式后重试。';
+export function missingFfmpegError(): string {
+  return tr('当前系统未检测到 FFmpeg 音频转码工具，暂无法解码非 WAV 格式音频。请安装 FFmpeg 并将其加入系统 PATH（或设置 FFMPEG_PATH 环境变量），或先将音频转换为 .wav 格式后重试。');
+}
 
 export type AudioTranscoder =
   | { kind: 'afconvert'; bin: string }
@@ -184,7 +186,7 @@ export function mixPcm16Tracks(a: Int16Array, b: Int16Array): Int16Array {
  */
 export function parseWavPcmData(wav: Buffer): { data: Buffer; sampleRate: number } {
   if (wav.length < 44 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') {
-    throw new Error('无效的 WAV 音频头');
+    throw new Error(tr('无效的 WAV 音频头'));
   }
   let offset = 12;
   let sampleRate = MEETING_SAMPLE_RATE;
@@ -204,7 +206,7 @@ export function parseWavPcmData(wav: Buffer): { data: Buffer; sampleRate: number
     // Chunks are 2-byte aligned in RIFF
     offset = bodyStart + chunkSize + (chunkSize % 2);
   }
-  throw new Error('WAV 文件中未找到音频数据块');
+  throw new Error(tr('WAV 文件中未找到音频数据块'));
 }
 
 function frameRms(pcm: Int16Array, startSample: number, endSample: number): number {
@@ -226,14 +228,14 @@ export async function inspectWavFile(wavPath: string): Promise<WavFileInfo> {
   const resolved = path.resolve(wavPath);
   const st = await stat(resolved);
   if (st.size < 44) {
-    throw new Error('无效的 WAV 音频头');
+    throw new Error(tr('无效的 WAV 音频头'));
   }
   const fh = await open(resolved, 'r');
   try {
     const riffHdr = Buffer.alloc(12);
     const { bytesRead: riffRead } = await fh.read(riffHdr, 0, 12, 0);
     if (riffRead < 12 || riffHdr.toString('ascii', 0, 4) !== 'RIFF' || riffHdr.toString('ascii', 8, 12) !== 'WAVE') {
-      throw new Error('无效的 WAV 音频头');
+      throw new Error(tr('无效的 WAV 音频头'));
     }
     let offset = 12;
     let sampleRate = MEETING_SAMPLE_RATE;
@@ -274,7 +276,7 @@ export async function inspectWavFile(wavPath: string): Promise<WavFileInfo> {
       }
       offset = bodyStart + chunkSize + (chunkSize % 2);
     }
-    throw new Error('WAV 文件中未找到音频数据块');
+    throw new Error(tr('WAV 文件中未找到音频数据块'));
   } finally {
     await fh.close();
   }
@@ -510,7 +512,7 @@ async function writeFullBuffer(fh: FileHandle, buf: Buffer): Promise<void> {
   let offset = 0;
   while (offset < buf.length) {
     const { bytesWritten } = await fh.write(buf, offset, buf.length - offset);
-    if (bytesWritten <= 0) throw new Error('写入临时音频文件失败');
+    if (bytesWritten <= 0) throw new Error(tr('写入临时音频文件失败'));
     offset += bytesWritten;
   }
 }
@@ -700,7 +702,7 @@ export async function runAfconvert(args: string[], opts?: AfconvertOptions): Pro
     throw makeAbortError(opts.signal);
   }
   if (!existsSync(AFCONVERT_BIN)) {
-    throw new Error('系统缺少 /usr/bin/afconvert 音频转码工具（仅支持 macOS）');
+    throw new Error(tr('系统缺少 /usr/bin/afconvert 音频转码工具（仅支持 macOS）'));
   }
   await execFileAsync(AFCONVERT_BIN, args, {
     maxBuffer: 4 * 1024 * 1024,
@@ -749,15 +751,15 @@ function resolveWavSubFormat(fmtBuf: Buffer, chunkSize: number): number {
 
 function validateSupportedWavFormat(audioFormat: number, channels: number, sampleRate: number, bitsPerSample: number): void {
   if (channels <= 0 || channels > 32) {
-    throw new Error(`不支持的 WAV 声道数：${channels}`);
+    throw new Error(tr('不支持的 WAV 声道数：{0}', channels));
   }
   if (sampleRate <= 0 || sampleRate > 384_000) {
-    throw new Error(`不支持的 WAV 采样率：${sampleRate}`);
+    throw new Error(tr('不支持的 WAV 采样率：{0}', sampleRate));
   }
   const supportedPcm = audioFormat === 1 && (bitsPerSample === 8 || bitsPerSample === 16 || bitsPerSample === 24 || bitsPerSample === 32);
   const supportedFloat = audioFormat === 3 && bitsPerSample === 32;
   if (!supportedPcm && !supportedFloat) {
-    throw new Error(`暂不支持该 WAV 编码格式（format=${audioFormat}, bits=${bitsPerSample}），请使用标准 16-bit PCM WAV 或安装 FFmpeg`);
+    throw new Error(tr('暂不支持该 WAV 编码格式（format={0}, bits={1}），请使用标准 16-bit PCM WAV 或安装 FFmpeg', audioFormat, bitsPerSample));
   }
 }
 
@@ -767,7 +769,7 @@ function validateSupportedWavFormat(audioFormat: number, channels: number, sampl
  */
 export function parseWavBuffer(wav: Buffer): ParsedWavBuffer {
   if (wav.length < 44 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') {
-    throw new Error('无效的 WAV 音频头');
+    throw new Error(tr('无效的 WAV 音频头'));
   }
   let offset = 12;
   let fmtFound = false;
@@ -791,7 +793,7 @@ export function parseWavBuffer(wav: Buffer): ParsedWavBuffer {
       fmtFound = true;
     } else if (chunkId === 'data') {
       if (!fmtFound) {
-        throw new Error('WAV 文件缺少 fmt 格式描述块');
+        throw new Error(tr('WAV 文件缺少 fmt 格式描述块'));
       }
       validateSupportedWavFormat(audioFormat, channels, sampleRate, bitsPerSample);
       const available = Math.max(0, wav.length - bodyStart);
@@ -809,21 +811,21 @@ export function parseWavBuffer(wav: Buffer): ParsedWavBuffer {
 
     offset = bodyStart + chunkSize + (chunkSize % 2);
   }
-  throw new Error('WAV 文件中未找到音频数据块');
+  throw new Error(tr('WAV 文件中未找到音频数据块'));
 }
 
 async function inspectWavHeaderFull(wavPath: string): Promise<ParsedWavHeader> {
   const resolved = path.resolve(wavPath);
   const st = await stat(resolved);
   if (st.size < 44) {
-    throw new Error('无效的 WAV 音频头');
+    throw new Error(tr('无效的 WAV 音频头'));
   }
   const fh = await open(resolved, 'r');
   try {
     const riffHdr = Buffer.alloc(12);
     const { bytesRead: riffRead } = await fh.read(riffHdr, 0, 12, 0);
     if (riffRead < 12 || riffHdr.toString('ascii', 0, 4) !== 'RIFF' || riffHdr.toString('ascii', 8, 12) !== 'WAVE') {
-      throw new Error('无效的 WAV 音频头');
+      throw new Error(tr('无效的 WAV 音频头'));
     }
     let offset = 12;
     let fmtFound = false;
@@ -853,7 +855,7 @@ async function inspectWavHeaderFull(wavPath: string): Promise<ParsedWavHeader> {
         }
       } else if (chunkId === 'data') {
         if (!fmtFound) {
-          throw new Error('WAV 文件缺少 fmt 格式描述块');
+          throw new Error(tr('WAV 文件缺少 fmt 格式描述块'));
         }
         validateSupportedWavFormat(audioFormat, channels, sampleRate, bitsPerSample);
         const available = Math.max(0, st.size - bodyStart);
@@ -871,7 +873,7 @@ async function inspectWavHeaderFull(wavPath: string): Promise<ParsedWavHeader> {
       }
       offset = bodyStart + chunkSize + (chunkSize % 2);
     }
-    throw new Error('WAV 文件中未找到音频数据块');
+    throw new Error(tr('WAV 文件中未找到音频数据块'));
   } finally {
     await fh.close();
   }
@@ -1442,7 +1444,7 @@ export async function encodePcm16ToM4a(
   }
   const transcoder = opts?.transcoder !== undefined ? opts.transcoder : resolveAudioTranscoder();
   if (!transcoder) {
-    throw new Error(MISSING_FFMPEG_ERROR);
+    throw new Error(missingFfmpegError());
   }
   const safeRate = sampleRate > 0 ? sampleRate : MEETING_SAMPLE_RATE;
   const resolvedOut = path.resolve(outM4aPath);
@@ -1519,7 +1521,7 @@ export async function decodeAudioFileToWavFile(
         signal: opts?.signal,
       });
     }
-    throw new Error(MISSING_FFMPEG_ERROR);
+    throw new Error(missingFfmpegError());
   }
 
   await mkdir(path.dirname(tmpWav), { recursive: true });
@@ -1581,7 +1583,7 @@ export async function decodeAudioFileToPcm16(
         durationMs: decoded.durationMs,
       };
     }
-    throw new Error(MISSING_FFMPEG_ERROR);
+    throw new Error(missingFfmpegError());
   }
 
   const tmpWav = path.resolve(os.tmpdir(), `aside-dec-${process.pid}-${randomBytes(4).toString('hex')}.wav`);
@@ -1642,7 +1644,7 @@ export async function archiveImportedAudio(
 
   if (!transcoder) {
     if (ext !== '.wav' && !(await isWavFilePathOrHeader(resolvedInput))) {
-      throw new Error(MISSING_FFMPEG_ERROR);
+      throw new Error(missingFfmpegError());
     }
     const outWav =
       path.extname(resolvedOut).toLowerCase() === '.wav'

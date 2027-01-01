@@ -1,3 +1,4 @@
+import { tr } from '../../../electron/i18n';
 import { RiCloseLine, RiLayoutGridLine, RiListUnordered, RiSearchLine } from '@remixicon/react';
 import { Tooltip } from 'antd';
 import { useEffect, useRef, type ReactNode } from 'react';
@@ -58,14 +59,14 @@ type ViewMode = 'grid' | 'list';
 
 export function ViewToggle({ value, onChange }: { value: ViewMode; onChange: (mode: ViewMode) => void }) {
   return (
-    <div className="overview-segments overview-view" role="group" aria-label="视图切换">
-      <Tooltip title="卡片视图">
-        <button type="button" aria-label="卡片视图" aria-pressed={value === 'grid'} onClick={() => onChange('grid')}>
+    <div className="overview-segments overview-view" role="group" aria-label={tr('视图切换')}>
+      <Tooltip title={tr('卡片视图')}>
+        <button type="button" aria-label={tr('卡片视图')} aria-pressed={value === 'grid'} onClick={() => onChange('grid')}>
           <RiLayoutGridLine size={14} />
         </button>
       </Tooltip>
-      <Tooltip title="列表视图">
-        <button type="button" aria-label="列表视图" aria-pressed={value === 'list'} onClick={() => onChange('list')}>
+      <Tooltip title={tr('列表视图')}>
+        <button type="button" aria-label={tr('列表视图')} aria-pressed={value === 'list'} onClick={() => onChange('list')}>
           <RiListUnordered size={14} />
         </button>
       </Tooltip>
@@ -117,7 +118,7 @@ export function OverviewSearch({ label, placeholder, value, onChange, shortcut =
       {value ? (
         <button
           type="button"
-          aria-label="清空搜索"
+          aria-label={tr('清空搜索')}
           onClick={() => {
             onChange('');
             inputRef.current?.focus();

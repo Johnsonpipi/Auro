@@ -1,3 +1,5 @@
+import { setUiLocale } from './i18n';
+import { rendererRequire } from './test-support/renderer-locale';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import * as path from 'node:path';
@@ -48,7 +50,7 @@ async function transpileAndLoad<T>(
   const exportsObj: Record<string, unknown> = {};
   const modObj = { exports: exportsObj };
   const fn = new Function('exports', 'require', 'module', compiled);
-  fn(exportsObj, stubRequire, modObj);
+  fn(exportsObj, rendererRequire(stubRequire), modObj);
   return modObj.exports as T;
 }
 
@@ -464,4 +466,33 @@ test('P2-7, P2-9, P2-10, P2-12: ProjectChatPane stop FSM, InlineAttachmentEditor
   assert.match(liveSrc, /const openMeetingSeqRef = useRef\(0\);/);
   assert.match(liveSrc, /const handleOpenMeeting = async \(id: string\) => \{\s*const seq = \+\+openMeetingSeqRef\.current;/);
   assert.match(liveSrc, /const handleBackToOverview = \(\) => \{\s*openMeetingSeqRef\.current \+= 1;/);
+});
+
+test('English and Chinese source chips both open the original filename', async () => {
+  const chips: Array<{ onClick: (event: { stopPropagation(): void }) => void; title: string }> = [];
+  const jsx = (type: unknown, props: any) => {
+    if (typeof type === 'function') return type(props);
+    if (props?.className === 'studio-md__source-chip') chips.push(props);
+    return props;
+  };
+  const { ChatText } = await transpileAndLoad<{
+    ChatText(props: { text: string; onClickSourceChip(name: string): void }): void;
+  }>('src/prep/studio/ChatText.tsx', id => {
+    if (id === 'react') return REACT_STUB;
+    if (id === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
+    if (id === '../../api' || id.endsWith('.css')) return {};
+    return require(id);
+  }, true);
+  setUiLocale('en');
+  try {
+    const clicked: string[] = [];
+    ChatText({ text: 'See [来源: 资料.pdf] and [Source: Q4 review.md]', onClickSourceChip: name => clicked.push(name) });
+    for (const chip of chips) {
+      assert.doesNotMatch(chip.title, /点击预览/);
+      chip.onClick({ stopPropagation() {} });
+    }
+    assert.deepEqual(clicked, ['资料.pdf', 'Q4 review.md']);
+  } finally {
+    setUiLocale('zh-CN');
+  }
 });

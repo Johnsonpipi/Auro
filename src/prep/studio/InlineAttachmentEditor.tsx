@@ -1,3 +1,5 @@
+import { tr } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   forwardRef,
   memo,
@@ -158,7 +160,7 @@ function createChipElement(att: StudioHubAttachment): HTMLSpanElement {
   const sizeLabel = formatAttachmentSize(att.sizeBytes);
   const assetKindLabel = att.assetKind ? ASSET_KIND_META[att.assetKind]?.shortLabel : '';
   chip.title = isAsset
-    ? [att.name, assetKindLabel ? `资源库 · ${assetKindLabel}` : '资源库素材', sizeLabel]
+    ? [att.name, assetKindLabel ? tr('资源库 · {0}', assetKindLabel) : tr('资源库素材'), sizeLabel]
         .filter(Boolean)
         .join(' · ')
     : sizeLabel
@@ -230,7 +232,7 @@ function createChipElement(att: StudioHubAttachment): HTMLSpanElement {
   rmBtn.type = 'button';
   rmBtn.className = 'inline-att-chip__rm';
   rmBtn.dataset.attRm = att.id;
-  rmBtn.setAttribute('aria-label', `移除 ${att.name}`);
+  rmBtn.setAttribute('aria-label', tr('移除 {0}', att.name));
   rmBtn.innerHTML = CLOSE_SVG;
   chip.appendChild(rmBtn);
 
@@ -257,7 +259,7 @@ function createPrefixElement(token: InlinePrefixToken): HTMLSpanElement {
   rm.type = 'button';
   rm.className = 'studio-slash-token__rm inline-att-prefix__rm';
   rm.dataset.prefixRm = '1';
-  rm.setAttribute('aria-label', `移除 ${token.label}`);
+  rm.setAttribute('aria-label', tr('移除 {0}', token.label));
   rm.innerHTML = CLOSE_SVG;
   el.appendChild(rm);
 
@@ -381,6 +383,7 @@ export const InlineAttachmentEditor = memo(forwardRef<
   },
   ref,
 ) {
+  const locale = useUiLocale();
   const editorRef = useRef<HTMLDivElement>(null);
   const lastEmittedRef = useRef<string>('');
   const valueRef = useRef<string>(value);
@@ -641,6 +644,33 @@ export const InlineAttachmentEditor = memo(forwardRef<
 
     updateEmptyAttr();
   }, [attachments, updateEmptyAttr]);
+
+  // Refresh imperative DOM chip tooltips & aria-labels when UI language switches.
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const byId = new Map(attachments.map((a) => [a.id, a]));
+    for (const chip of Array.from(el.querySelectorAll<HTMLElement>('[data-att-id]'))) {
+      const att = chip.dataset.attId ? byId.get(chip.dataset.attId) : undefined;
+      if (!att) continue;
+      const isAsset = Boolean(att.assetId);
+      const sizeLabel = formatAttachmentSize(att.sizeBytes);
+      const assetKindLabel = att.assetKind ? ASSET_KIND_META[att.assetKind]?.shortLabel : '';
+      chip.title = isAsset
+        ? [att.name, assetKindLabel ? tr('资源库 · {0}', assetKindLabel) : tr('资源库素材'), sizeLabel]
+            .filter(Boolean)
+            .join(' · ')
+        : sizeLabel
+          ? `${att.name} · ${sizeLabel}`
+          : att.name;
+      const rmBtn = chip.querySelector('[data-att-rm]');
+      if (rmBtn) rmBtn.setAttribute('aria-label', tr('移除 {0}', att.name));
+    }
+    const prefixRm = el.querySelector('[data-prefix-rm]');
+    if (prefixRm && prefixToken) {
+      prefixRm.setAttribute('aria-label', tr('移除 {0}', prefixToken.label));
+    }
+  }, [locale, attachments, prefixToken]);
 
   const emitInput = useCallback(
     (isComposing: boolean) => {

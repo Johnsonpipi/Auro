@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { sourceChanged } from './studio-charts/snapshot';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentToolCall, AgentToolResultItem } from './llm-agent';
@@ -122,7 +123,7 @@ export async function syncInPlaceGeneratingSlides(
     }
     if (prev && prev.status === 'done' && prev.sectionHtml.trim()) {
       if (typeof host.pushRevision === 'function') {
-        host.pushRevision(prev, '重生成前自动快照');
+        host.pushRevision(prev, tr('重生成前自动快照'));
       }
     }
     const preservedCardsHtmlHash =
@@ -223,12 +224,12 @@ export class StudioSlideJobs {
     const { project } = host;
     const outline = project.outline;
     const respond = (output: Record<string, unknown>) => ({ callId: call.id, name: call.name, output });
-    if (!outline?.slides.length) return respond({ ok: false, error: '请先确认大纲' });
+    if (!outline?.slides.length) return respond({ ok: false, error: tr('请先确认大纲') });
 
     const raw = call.args.slideNumbers;
     if (raw !== undefined && (!Array.isArray(raw) || raw.some(
       n => !Number.isInteger(n) || n < 1 || n > outline.slides.length,
-    ))) return respond({ ok: false, error: '页码超出大纲范围' });
+    ))) return respond({ ok: false, error: tr('页码超出大纲范围') });
 
     const selected: number[] = Array.isArray(raw) ? raw : [];
     const confirmFullRebuild = Boolean(call.args.confirmFullRebuild);
@@ -359,10 +360,10 @@ export class StudioSlideJobs {
     }
     const outline = host.project.outline;
     signal.throwIfAborted();
-    if (!outline) throw new Error('大纲已更改，请重新选择生成范围');
+    if (!outline) throw new Error(tr('大纲已更改，请重新选择生成范围'));
     if (job.pendingIds.length) {
       const missingPending = job.pendingIds.some((id) => !outline.slides.some((s) => s.id === id));
-      if (missingPending) throw new Error('大纲已更改，请重新选择生成范围');
+      if (missingPending) throw new Error(tr('大纲已更改，请重新选择生成范围'));
     }
     if (job.pendingIds.length) {
       const slideNumbers = job.pendingIds.map(id => outline.slides.findIndex(s => s.id === id) + 1);
@@ -376,7 +377,7 @@ export class StudioSlideJobs {
             const displayPageNum = actualSlideIdx >= 0 ? actualSlideIdx + 1 : input.slideIndex + 1;
             const progress = () => host.setProgress({
               stage: 'slides', done: job.targetIds.length - job.pendingIds.length, total: job.targetIds.length,
-              label: `正在${attempt > 1 ? '重试' : '生成'} P${String(displayPageNum).padStart(2, '0')} · ${Math.floor((Date.now() - start) / 1000)} 秒`,
+              label: tr('正在{0} P{1} · {2} 秒', attempt > 1 ? tr('重试') : tr('生成'), String(displayPageNum).padStart(2, '0'), Math.floor((Date.now() - start) / 1000)),
             });
             progress();
             const timer = setInterval(progress, 1000);
@@ -406,7 +407,7 @@ export class StudioSlideJobs {
                     stage: 'slides',
                     done: job.targetIds.length - job.pendingIds.length,
                     total: job.targetIds.length,
-                    label: `正在${attempt > 1 ? '重试' : '生成'} ${pageLabel} · ${Math.floor((Date.now() - start) / 1000)} 秒`,
+                    label: tr('正在{0} {1} · {2} 秒', attempt > 1 ? tr('重试') : tr('生成'), pageLabel, Math.floor((Date.now() - start) / 1000)),
                   });
                 progress();
                 const timer = setInterval(progress, 1000);
@@ -444,7 +445,7 @@ export class StudioSlideJobs {
             }
             if (slide) {
               slide.status = 'error';
-              slide.error = `页面保存失败：${message(err)}`;
+              slide.error = tr('页面保存失败：{0}', message(err));
             }
             throw err;
           }
@@ -460,7 +461,7 @@ export class StudioSlideJobs {
       });
       if (result.output.pausedForInterjection) job.phase = 'stopped';
       else if (result.output.error) throw new Error(String(result.output.error));
-      else if (unattemptedPending.length) throw new Error('生成中断，部分页面尚未保存');
+      else if (unattemptedPending.length) throw new Error(tr('生成中断，部分页面尚未保存'));
     }
     if (job.phase !== 'stopped') job.phase = 'checking';
     await host.saveProject();
@@ -482,7 +483,7 @@ export class StudioSlideJobs {
       // Only missing/errored pages or an execution error fail the job. Residual layout warnings/problems
       // after all slides & cards are generated remain visible in project.checkReport without throwing away
       // the completed deck and final assistant summary.
-      job.error = err || (missing.length ? `以下页面未完成：${missing.join('、')}` : undefined);
+      job.error = err || (missing.length ? tr('以下页面未完成：{0}', missing.join(tr('、'))) : undefined);
       job.phase = job.error ? 'failed' : 'done';
     }
     await this.params.host.saveProject();
@@ -497,7 +498,7 @@ export class StudioSlideJobs {
       const slide = projectIndex >= 0 ? project.slides[projectIndex] : undefined;
       if (outlineIndex >= 0 && slide?.status === 'done' && !slide.error && slide.sectionHtml.trim()) return [];
       const displayIndex = projectIndex >= 0 ? projectIndex : outlineIndex;
-      const reason = slide?.error || (slide?.status === 'done' ? '缺少页面内容' : '未完成');
+      const reason = slide?.error || (slide?.status === 'done' ? tr('缺少页面内容') : tr('未完成'));
       return [`${displayIndex >= 0 ? 'P' + (displayIndex + 1) : id} ${reason}`];
     });
   }

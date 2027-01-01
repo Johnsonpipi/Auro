@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import * as crypto from 'crypto';
 import { existsSync } from 'fs';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'fs/promises';
@@ -74,8 +75,8 @@ export function makeAgyResumeError(message: string): Error {
 function makeAcpTimeoutError(method: string, timeoutMs: number): Error & { isTimeout: true } {
   const isSessionOpen = method === 'session/new' || method === 'session/resume' || method === 'session/load';
   const msg = isSessionOpen
-    ? `Antigravity ACP 请求 ${method} 超时（${Math.max(1, Math.round(timeoutMs / 1000))}s），通常因本机代理或网络访问 Google 服务 TLS 握手超时导致，请检查网络或切换代理节点后重试`
-    : `Antigravity ACP 请求 ${method} 超时`;
+    ? tr('Antigravity ACP 请求 {0} 超时（{1}s），通常因本机代理或网络访问 Google 服务 TLS 握手超时导致，请检查网络或切换代理节点后重试', method, Math.max(1, Math.round(timeoutMs / 1000)))
+    : tr('Antigravity ACP 请求 {0} 超时', method);
   return Object.assign(new Error(msg), { isTimeout: true as const });
 }
 
@@ -450,9 +451,9 @@ function isAgyAccessError(detail: string): boolean {
 function formatAgyAuthError(detail: string): string {
   // Never echo Google's account-specific verification URL or command output into the UI.
   if (AGY_ELIGIBILITY_RE.test(detail)) {
-    return 'Google 未授予此账号 Antigravity 使用资格。请在终端运行 agy models，按 Google 提示验证账号或切换有权限的账号，然后重新检查连接。';
+    return tr('Google 未授予此账号 Antigravity 使用资格。请在终端运行 agy models，按 Google 提示验证账号或切换有权限的账号，然后重新检查连接。');
   }
-  return 'Antigravity CLI 未授权或登录失效，请在终端运行 agy acp --login 完成登录。';
+  return tr('Antigravity CLI 未授权或登录失效，请在终端运行 agy acp --login 完成登录。');
 }
 
 const ANSI_ESCAPE_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g;
@@ -891,9 +892,9 @@ export async function testAgyAgentChannel(opts?: {
   const bin = resolveStudioAgyBin(override);
   if (!bin) {
     if (process.platform === 'win32' && (override || cfg.agyBin || process.env.AGY_BIN)) {
-      throw new Error('指定位置未找到 agy.exe，请核对安装目录或可执行文件路径。清空自定义路径可恢复自动查找。');
+      throw new Error(tr('指定位置未找到 agy.exe，请核对安装目录或可执行文件路径。清空自定义路径可恢复自动查找。'));
     }
-    throw new Error('未找到本机 agy 可执行文件，请先安装官方 Antigravity CLI 或手动填写路径');
+    throw new Error(tr('未找到本机 agy 可执行文件，请先安装官方 Antigravity CLI 或手动填写路径'));
   }
 
   const env = buildAgyEnv(bin);
@@ -913,7 +914,7 @@ export async function testAgyAgentChannel(opts?: {
   if (acpHelpSettled.status === 'rejected') {
     const err = acpHelpSettled.reason;
     const detail = err instanceof Error ? err.message : String(err);
-    throw new Error(`当前 agy 版本不支持 ACP 服务（agy acp --help 失败：${detail.slice(0, 180)}），请升级 Antigravity CLI`);
+    throw new Error(tr('当前 agy 版本不支持 ACP 服务（agy acp --help 失败：{0}），请升级 Antigravity CLI', detail.slice(0, 180)));
   }
 
   const output = modelsSettled.status === 'fulfilled'
@@ -923,15 +924,15 @@ export async function testAgyAgentChannel(opts?: {
     throw new Error(formatAgyAuthError(output));
   }
   if (modelsSettled.status === 'rejected') {
-    throw new Error('无法获取 Antigravity 模型列表，请在终端运行 agy models 检查网络和账号状态。');
+    throw new Error(tr('无法获取 Antigravity 模型列表，请在终端运行 agy models 检查网络和账号状态。'));
   }
   const models = parseAgyModelsOutput(modelsSettled.value.stdout);
-  if (!models.length) throw new Error('Antigravity 未返回可用模型，请运行 agy models 核对账号权限。');
+  if (!models.length) throw new Error(tr('Antigravity 未返回可用模型，请运行 agy models 核对账号权限。'));
 
   // Open a real, isolated ACP session without sending a model prompt or exposing a project.
   for (let attempt = 0; ; attempt++) {
     const mcp = await startStudioMcpServer(
-      [{ name: 'get_deck_status', description: '检查创作坊连接', parameters: { type: 'object', properties: {} } }],
+      [{ name: 'get_deck_status', description: tr('检查创作坊连接'), parameters: { type: 'object', properties: {} } }],
       async call => ({ callId: call.id, name: call.name, output: { ok: true } }),
     );
     let session: AgyAcpSessionHandle | undefined;
@@ -950,19 +951,19 @@ export async function testAgyAgentChannel(opts?: {
       await mcp.close();
     }
   }
-  const authInfo = `已登录 · ${models.length} 个可用模型 · studio MCP 工具发现成功`;
+  const authInfo = tr('已登录 · {0} 个可用模型 · studio MCP 工具发现成功', models.length);
   const extras = [
     version,
     authInfo,
-    modelSuffix ? `模型 ${modelSuffix}` : '',
-    effortSuffix ? `思考 ${effortSuffix}` : '',
+    modelSuffix ? tr('模型 {0}', modelSuffix) : '',
+    effortSuffix ? tr('思考 {0}', effortSuffix) : '',
   ]
     .filter(Boolean)
     .join(' · ');
 
   return {
     ok: true,
-    detail: `已就绪：${bin}（${extras}）`,
+    detail: tr('已就绪：{0}（{1}）', bin, extras),
   };
 }
 
@@ -1109,11 +1110,11 @@ function parseAgyResultEnvelope<T>(params: {
   const trimmedFallback = params.rawFallback.trim();
 
   if (!envelope && !trimmedFallback) {
-    const detail = stderr || `进程退出码 ${code ?? 'null'}`;
+    const detail = stderr || tr('进程退出码 {0}', code ?? 'null');
     if (isAgyAccessError(detail)) {
       throw new Error(formatAgyAuthError(detail));
     }
-    throw new Error(`Antigravity CLI 未返回有效结果：${detail.slice(0, 300)}`);
+    throw new Error(tr('Antigravity CLI 未返回有效结果：{0}', detail.slice(0, 300)));
   }
 
   if (envelope) {
@@ -1135,20 +1136,20 @@ function parseAgyResultEnvelope<T>(params: {
           ? String((rawErr as { message: string }).message).trim()
           : '';
     if ((status && status !== 'SUCCESS' && status !== 'OK') || errText) {
-      const detail = errText || stderr || `状态 ${status || 'ERROR'}`;
+      const detail = errText || stderr || tr('状态 {0}', status || 'ERROR');
       if (isAgyAccessError(detail)) {
         throw new Error(formatAgyAuthError(detail));
       }
-      throw new Error(`Antigravity CLI 执行失败：${detail.slice(0, 300)}`);
+      throw new Error(tr('Antigravity CLI 执行失败：{0}', detail.slice(0, 300)));
     }
     // Reject non-zero exits unless an explicit `result` event confirmed SUCCESS/OK.
     const hasConfirmedSuccessResult = Boolean(resultEnvelope && (status === 'SUCCESS' || status === 'OK'));
     if (!allowNullCode && code !== 0 && !hasConfirmedSuccessResult) {
-      const detail = stderr || trimmedFallback || `进程退出码 ${code ?? 'null'}`;
+      const detail = stderr || trimmedFallback || tr('进程退出码 {0}', code ?? 'null');
       if (isAgyAccessError(detail)) {
         throw new Error(formatAgyAuthError(detail));
       }
-      throw new Error(`Antigravity CLI 执行失败：${detail.slice(0, 300)}`);
+      throw new Error(tr('Antigravity CLI 执行失败：{0}', detail.slice(0, 300)));
     }
     const structured = resultObj.structured_output ?? envelope.structured_output;
     if (structured !== undefined && structured !== null) {
@@ -1186,7 +1187,7 @@ function parseAgyResultEnvelope<T>(params: {
       'response' in envelope ||
       ('status' in envelope && 'result' in envelope);
     if (isRecognizedEnvelope) {
-      throw new Error('Antigravity CLI 返回了空的结构化结果，请重试');
+      throw new Error(tr('Antigravity CLI 返回了空的结构化结果，请重试'));
     }
     if (allowNullCode || code === 0) {
       return envelope as T;
@@ -1194,11 +1195,11 @@ function parseAgyResultEnvelope<T>(params: {
   }
 
   if (!allowNullCode && code !== 0) {
-    const detail = stderr || trimmedFallback || `进程退出码 ${code ?? 'null'}`;
+    const detail = stderr || trimmedFallback || tr('进程退出码 {0}', code ?? 'null');
     if (isAgyAccessError(detail)) {
       throw new Error(formatAgyAuthError(detail));
     }
-    throw new Error(`Antigravity CLI 执行失败：${detail.slice(0, 300)}`);
+    throw new Error(tr('Antigravity CLI 执行失败：{0}', detail.slice(0, 300)));
   }
 
   try {
@@ -1254,7 +1255,7 @@ async function executeJsonViaAgyCli<T>(
 
   const bin = resolveStudioAgyBin(options?.agyBin);
   if (!bin) {
-    throw new Error('未检测到本机 agy 可执行文件，请在「设置 → 创作坊引擎」填写路径或安装 Antigravity CLI');
+    throw new Error(tr('未检测到本机 agy 可执行文件，请在「设置 → 创作坊引擎」填写路径或安装 Antigravity CLI'));
   }
 
   const cfg = studioAgentSettings();
@@ -1341,7 +1342,7 @@ async function executeJsonViaAgyCli<T>(
 
       const timer = setTimeout(() => {
         terminateChildProcess(child);
-        const timeoutErr = new Error(`Antigravity CLI JSON 响应超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`);
+        const timeoutErr = new Error(tr('Antigravity CLI JSON 响应超时（超过 {0} 秒）', Math.round(timeoutMs / 1000)));
         if (streamedText) {
           (timeoutErr as { partialText?: string }).partialText = streamedText;
         }
@@ -1389,7 +1390,7 @@ async function executeJsonViaAgyCli<T>(
           if (rawFallback.length > MAX_FALLBACK_BYTES) {
             rawFallback = '';
             terminateChildProcess(child);
-            finishErr(new Error('Antigravity CLI JSON 输出超过安全上限'));
+            finishErr(new Error(tr('Antigravity CLI JSON 输出超过安全上限')));
           }
         }
       };
@@ -1399,7 +1400,7 @@ async function executeJsonViaAgyCli<T>(
         const ok = stdoutLines.push(String(chunk), processLine, () => !settled);
         if (!ok) {
           terminateChildProcess(child);
-          finishErr(new Error('Antigravity CLI JSON 输出单行超过安全上限'));
+          finishErr(new Error(tr('Antigravity CLI JSON 输出单行超过安全上限')));
         }
       });
       child.stderr?.on('data', (chunk) => {
@@ -1518,7 +1519,7 @@ async function executeAgyJsonSession<T>(
 
   const bin = resolveStudioAgyBin(options?.agyBin);
   if (!bin) {
-    throw new Error('未检测到本机 agy 可执行文件，请在「设置 → 创作坊引擎」填写路径或安装 Antigravity CLI');
+    throw new Error(tr('未检测到本机 agy 可执行文件，请在「设置 → 创作坊引擎」填写路径或安装 Antigravity CLI'));
   }
 
   const cfg = studioAgentSettings();
@@ -1597,10 +1598,10 @@ async function executeAgyJsonSession<T>(
       exitCode = code;
       sessionLines.flush(processLine);
       if (activeTurn) {
-        const detail = stderrBuf.trim() || `进程退出码 ${code ?? 'null'}`;
+        const detail = stderrBuf.trim() || tr('进程退出码 {0}', code ?? 'null');
         const err = isAgyAccessError(detail)
           ? new Error(formatAgyAuthError(detail))
-          : new Error(`Antigravity CLI 会话意外退出：${detail.slice(0, 300)}`);
+          : new Error(tr('Antigravity CLI 会话意外退出：{0}', detail.slice(0, 300)));
         if (activeTurn.streamedText) {
           (err as { partialText?: string }).partialText = activeTurn.streamedText;
         }
@@ -1680,7 +1681,7 @@ async function executeAgyJsonSession<T>(
     if (!ok) {
       terminated = true;
       terminateChildProcess(child);
-      rejectActiveTurn(new Error('Antigravity CLI JSON 输出单行超过安全上限'));
+      rejectActiveTurn(new Error(tr('Antigravity CLI JSON 输出单行超过安全上限')));
     }
   });
   child.stderr?.on('data', (chunk) => {
@@ -1735,10 +1736,10 @@ async function executeAgyJsonSession<T>(
         return Promise.reject(makeAbortError());
       }
       if (closed || closeRequested || terminated) {
-        return Promise.reject(new Error('Antigravity CLI 会话已关闭，无法继续发送下一批请求'));
+        return Promise.reject(new Error(tr('Antigravity CLI 会话已关闭，无法继续发送下一批请求')));
       }
       if (activeTurn) {
-        return Promise.reject(new Error('Antigravity CLI 会话上一轮尚未结束，不能并发发送'));
+        return Promise.reject(new Error(tr('Antigravity CLI 会话上一轮尚未结束，不能并发发送')));
       }
       const turnTimeoutMs = turnOpts?.timeoutMs ?? defaultTimeoutMs;
       return new Promise<R>((resolve, reject) => {
@@ -1751,7 +1752,7 @@ async function executeAgyJsonSession<T>(
           const partial = activeTurn?.streamedText || '';
           terminated = true;
           terminateChildProcess(child);
-          const timeoutErr = new Error(`Antigravity CLI JSON 响应超时（超过 ${Math.round(turnTimeoutMs / 1000)} 秒）`);
+          const timeoutErr = new Error(tr('Antigravity CLI JSON 响应超时（超过 {0} 秒）', Math.round(turnTimeoutMs / 1000)));
           if (partial) {
             (timeoutErr as { partialText?: string }).partialText = partial;
           }
@@ -1879,7 +1880,7 @@ export async function openAgyAcpSession(
 
   const bin = resolveStudioAgyBin(params.agyBin);
   if (!bin) {
-    throw new Error('未检测到本机 agy 可执行文件，请在「设置 → 创作坊引擎」填写路径或安装 Antigravity CLI');
+    throw new Error(tr('未检测到本机 agy 可执行文件，请在「设置 → 创作坊引擎」填写路径或安装 Antigravity CLI'));
   }
 
   const cfg = studioAgentSettings();
@@ -1987,7 +1988,7 @@ export async function openAgyAcpSession(
   ): Promise<R> => {
     return new Promise<R>((resolve, reject) => {
       if (closed) {
-        reject(new Error('Antigravity ACP 进程已退出'));
+        reject(new Error(tr('Antigravity ACP 进程已退出')));
         return;
       }
       const id = ++rpcId;
@@ -2015,7 +2016,7 @@ export async function openAgyAcpSession(
               return;
             }
             failTimeout(
-              Object.assign(new Error(`Antigravity ACP 请求 ${method} 长时间无进展超时`), { isTimeout: true as const }),
+              Object.assign(new Error(tr('Antigravity ACP 请求 {0} 长时间无进展超时', method)), { isTimeout: true as const }),
             );
           }, delayMs);
         };
@@ -2025,7 +2026,7 @@ export async function openAgyAcpSession(
         armIdleTimer(reqTimeoutMs);
         const wallCap = Math.max(reqTimeoutMs, opts.maxWallMs ?? MAX_TURN_WALL_TIMEOUT_MS);
         entry.wallTimer = setTimeout(
-          () => failTimeout(Object.assign(new Error(`Antigravity ACP 请求 ${method} 超过最大运行时长上限`), { isTimeout: true as const })),
+          () => failTimeout(Object.assign(new Error(tr('Antigravity ACP 请求 {0} 超过最大运行时长上限', method)), { isTimeout: true as const })),
           wallCap,
         );
       } else {
@@ -2221,7 +2222,7 @@ export async function openAgyAcpSession(
     if (!ok) {
       closed = true;
       terminateChildProcess(child);
-      rejectAllPending(new Error('Antigravity ACP 输出单行超过安全上限'));
+      rejectAllPending(new Error(tr('Antigravity ACP 输出单行超过安全上限')));
     }
   });
 
@@ -2253,7 +2254,7 @@ export async function openAgyAcpSession(
       abortKillTimer = null;
     }
     if (pending.size > 0) {
-      const detail = stderrBuf.trim() || `Antigravity ACP 进程意外退出（退出码 ${code ?? 'null'}）`;
+      const detail = stderrBuf.trim() || tr('Antigravity ACP 进程意外退出（退出码 {0}）', code ?? 'null');
       rejectAllPending(new Error(detail));
     }
   });
@@ -2346,9 +2347,9 @@ export async function openAgyAcpSession(
       return new Error(formatAgyAuthError(msg));
     }
     if (/\bmcp\b/i.test(msg) && /ECONNREFUSED|ECONNRESET|failed to (?:connect|initialize)|connection refused|connection reset/i.test(msg)) {
-      return new StudioMcpConnectionError('Antigravity 无法连接本地工具服务');
+      return new StudioMcpConnectionError(tr('Antigravity 无法连接本地工具服务'));
     }
-    const wrapped = new Error(`Antigravity CLI (ACP) 执行失败：${msg.slice(0, 400)}`) as Error & {
+    const wrapped = new Error(tr('Antigravity CLI (ACP) 执行失败：{0}', msg.slice(0, 400))) as Error & {
       isResumeError?: boolean;
     };
     if (rpcErr.isResumeError) wrapped.isResumeError = true;
@@ -2390,7 +2391,7 @@ export async function openAgyAcpSession(
 
     const caps = initRes?.agentCapabilities ?? {};
     if (caps.mcpCapabilities && caps.mcpCapabilities.http === false) {
-      throw new Error('当前 Antigravity CLI 不支持 HTTP MCP 挂载，请升级最新版 agy CLI');
+      throw new Error(tr('当前 Antigravity CLI 不支持 HTTP MCP 挂载，请升级最新版 agy CLI'));
     }
     canCloseSession = Boolean(caps.sessionCapabilities?.close);
     supportsPromptImages = Boolean(caps.promptCapabilities?.image);
@@ -2495,7 +2496,7 @@ export async function openAgyAcpSession(
         } else if (caps.loadSession) {
           await tryLoadSession();
         } else {
-          throw makeAgyResumeError('Antigravity ACP 当前不支持恢复旧会话，正在以完整上下文重建会话');
+          throw makeAgyResumeError(tr('Antigravity ACP 当前不支持恢复旧会话，正在以完整上下文重建会话'));
         }
       } catch (err) {
         if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
@@ -2525,7 +2526,7 @@ export async function openAgyAcpSession(
         sessionOpenTimeoutMs,
       );
       if (!newRes?.sessionId) {
-        throw new Error('Antigravity ACP 未返回有效 sessionId');
+        throw new Error(tr('Antigravity ACP 未返回有效 sessionId'));
       }
       activeSessionId = newRes.sessionId;
       if (Array.isArray(newRes.configOptions)) {
@@ -2544,7 +2545,7 @@ export async function openAgyAcpSession(
         const defaultChoice = modeChoices.find((ch) => ch.value === 'default');
         if (modeChoices.length > 0 && !defaultChoice) {
           throw new Error(
-            `Antigravity ACP 当前审批模式为 "${modeOpt.currentValue ?? 'unknown'}" 且不支持切换至安全模式 "default"，已拒绝启动会话`,
+            tr('Antigravity ACP 当前审批模式为 "{0}" 且不支持切换至安全模式 "default"，已拒绝启动会话', modeOpt.currentValue ?? 'unknown'),
           );
         }
         const setRes = await sendRequest<{ configOptions?: AcpConfigOption[] }>('session/set_config_option', {
@@ -2557,7 +2558,7 @@ export async function openAgyAcpSession(
           const updatedModeOpt = latestConfigOptions.find((c) => c.category === 'mode' || c.id === 'mode');
           if (!updatedModeOpt || updatedModeOpt.currentValue !== 'default') {
             throw new Error(
-              `Antigravity ACP 切换审批模式至 "default" 后返回状态为 "${updatedModeOpt?.currentValue ?? 'missing'}"，已拒绝启动会话`,
+              tr('Antigravity ACP 切换审批模式至 "default" 后返回状态为 "{0}"，已拒绝启动会话', updatedModeOpt?.currentValue ?? 'missing'),
             );
           }
         }
@@ -2570,7 +2571,7 @@ export async function openAgyAcpSession(
       const matched = matchAgyConfigOption(latestConfigOptions, 'model', model);
       if (!matched) {
         if (modelOpt && flattenConfigChoices(modelOpt).length > 0) {
-          throw new Error(`所选 Antigravity 模型「${model}」当前不可用，请在模型选择器或设置中重新选择`);
+          throw new Error(tr('所选 Antigravity 模型「{0}」当前不可用，请在模型选择器或设置中重新选择', model));
         }
       } else if (modelOpt?.currentValue !== matched.value) {
         const setRes = await sendRequest<{ configOptions?: AcpConfigOption[] }>('session/set_config_option', {
@@ -2644,7 +2645,7 @@ export async function openAgyAcpSession(
       throw makeAbortError();
     }
     if (closed || disposed || !activeSessionId) {
-      throw new Error('Antigravity ACP 会话已关闭');
+      throw new Error(tr('Antigravity ACP 会话已关闭'));
     }
 
     thinkingOpen = false;

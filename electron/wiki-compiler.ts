@@ -1,3 +1,6 @@
+import { tr, uiLocale } from './i18n';
+import { english } from './locales/en';
+import { withOutputLanguage } from './output-language';
 import { runAgyAcpTurn } from './agy-cli';
 import { runClaudeExecTurn } from './claude-cli';
 import { sleepAbortable } from './cli-runtime';
@@ -188,7 +191,7 @@ export async function runWikiCompilerJson<T>(
 
     if (profileAuth && profileAuth.keySource === 'none' && !(baseUrl && isLocalEndpoint(baseUrl))) {
       throw new LlmError(
-        `所选的 Wiki 编译 API 配置「${profileAuth.profile.name}」尚未填写 API Key，请前往「设置 → 模型服务」补充或切换其他模型`,
+        tr('所选的 Wiki 编译 API 配置「{0}」尚未填写 API Key，请前往「设置 → 模型服务」补充或切换其他模型', profileAuth.profile.name),
         0,
       );
     }
@@ -261,7 +264,7 @@ export async function runWikiCompilerJson<T>(
         signal: options?.signal,
       });
       if (!res.text?.trim()) {
-        throw new Error('Claude Code CLI 未返回有效的知识库编译结果');
+        throw new Error(tr('Claude Code CLI 未返回有效的知识库编译结果'));
       }
       return parseModelJson<T>(res.text);
     }
@@ -283,7 +286,7 @@ export async function runWikiCompilerJson<T>(
       signal: options?.signal,
     });
     if (!res.text?.trim()) {
-      throw new Error('Antigravity CLI 未返回有效的知识库编译结果');
+      throw new Error(tr('Antigravity CLI 未返回有效的知识库编译结果'));
     }
     return parseModelJson<T>(res.text);
   } finally {
@@ -449,7 +452,7 @@ function currentPagesSnapshot(wiki: WikiDetail): string {
 function clampStance(slug: WikiPageSlug, markdown: string): string {
   const trimmed = markdown.trim();
   if (slug !== 'stance-and-redlines' || trimmed.length <= STANCE_MAX_CHARS) return trimmed;
-  return `${trimmed.slice(0, STANCE_MAX_CHARS - 24).trimEnd()}\n\n…（已按常驻缓存上限精简）`;
+  return tr('{0}\n\n…（已按常驻缓存上限精简）', trimmed.slice(0, STANCE_MAX_CHARS - 24).trimEnd());
 }
 
 export interface IngestCompileResult {
@@ -479,7 +482,7 @@ function assertSafeWikiPageOverwrite(
     nextTrim.length < Math.floor(prevTrim.length * SHRINKAGE_MIN_RETENTION_RATIO)
   ) {
     throw new Error(
-      `编译结果疑似误删已有内容（页面「${existingPage.title}」从 ${prevTrim.length} 字骤降至 ${nextTrim.length} 字），已拒绝覆盖以保护现有知识库`,
+      tr('编译结果疑似误删已有内容（页面「{0}」从 {1} 字骤降至 {2} 字），已拒绝覆盖以保护现有知识库', existingPage.title, prevTrim.length, nextTrim.length),
     );
   }
   const nearStanceCap =
@@ -498,7 +501,7 @@ function assertSafeWikiPageOverwrite(
       const lostCitations = [...prevCitations].filter((c) => !ignored.has(c) && !nextCitations.has(c));
       if (lostCitations.length > 0) {
         throw new Error(
-          `编译结果遗漏了页面「${existingPage.title}」已有来源标注（${lostCitations.slice(0, 3).join('、')}），已拒绝覆盖以保护现有知识库`,
+          tr('编译结果遗漏了页面「{0}」已有来源标注（{1}），已拒绝覆盖以保护现有知识库', existingPage.title, lostCitations.slice(0, 3).join('、')),
         );
       }
     }
@@ -516,7 +519,7 @@ function normalizeSourceCitationToken(raw: string): string {
 
 export function extractSourceCitations(markdown: string): Set<string> {
   const out = new Set<string>();
-  const re = /\[来源[:：]\s*([^\]]+?)\s*\]/g;
+  const re = /\[(?:来源|Source)[:：]\s*([^\]]+?)\s*\]/gi;
   let match: RegExpExecArray | null;
   while ((match = re.exec(markdown)) !== null) {
     const body = match[1];
@@ -538,7 +541,7 @@ export async function compileSourceIntoWiki(
 ): Promise<IngestCompileResult> {
   const trimmedText = rawText.trim();
   if (!trimmedText) {
-    return { summary: '资料为空，未产生更新', factCount: 0, updatedSlugs: [], newConflicts: [] };
+    return { summary: tr('资料为空，未产生更新'), factCount: 0, updatedSlugs: [], newConflicts: [] };
   }
 
   const canCallLlm = canRunWikiCompilerLlm(callLlm);
@@ -551,10 +554,10 @@ export async function compileSourceIntoWiki(
       }
       const base = isPlaceholderPage(page.markdown) ? `# ${page.title}\n` : page.markdown.trimEnd();
       const excerpt = trimmedText.slice(0, 1200);
-      page.markdown = `${base}\n\n## ${sourceName}\n${excerpt}\n\n[来源: ${sourceName}]\n`;
+      page.markdown = (tr('{0}\n\n## {1}\n{2}\n\n[来源: {3}]', base, sourceName, excerpt, sourceName) + '\n');
     }
     return {
-      summary: `未配置模型 Key，已将《${sourceName}》原文摘录归档至核心数据页`,
+      summary: tr('未配置模型 Key，已将《{0}》原文摘录归档至核心数据页', sourceName),
       factCount: 1,
       updatedSlugs: ['facts-and-metrics'],
       newConflicts: [],
@@ -568,11 +571,11 @@ export async function compileSourceIntoWiki(
   if (truncated) {
     const omitted = Math.max(0, trimmedText.length - 27_000);
     warnings.push(
-      `《${sourceName}》共 ${trimmedText.length} 字，超过单次编译上限（${MAX_INGEST_SOURCE_CHARS} 字），已保留首尾核心内容并省略中间约 ${omitted} 字`,
+      tr('《{0}》共 {1} 字，超过单次编译上限（{2} 字），已保留首尾核心内容并省略中间约 {3} 字', sourceName, trimmedText.length, MAX_INGEST_SOURCE_CHARS, omitted),
     );
   }
   const docBody = truncated
-    ? `${trimmedText.slice(0, 20_000)}\n\n…（中间过长内容已省略）…\n\n${trimmedText.slice(-7_000)}`
+    ? tr('{0}\n\n…（中间过长内容已省略）…\n\n{1}', trimmedText.slice(0, 20_000), trimmedText.slice(-7_000))
     : trimmedText;
 
   const userPrompt = `## 当前项目知识库：${wiki.name}
@@ -584,7 +587,7 @@ ${currentPagesSnapshot(wiki)}
 ${docBody}`;
 
   const out = await llm<IngestLlmOutput>(
-    INGEST_SYSTEM_PROMPT,
+    withOutputLanguage(INGEST_SYSTEM_PROMPT, { wiki: true }),
     [{ text: userPrompt }],
     INGEST_SCHEMA,
     { signal: options?.signal },
@@ -630,7 +633,7 @@ ${docBody}`;
       pageSlug,
       topic: topic.slice(0, 32),
       existingClaim: asTrimmedStr(c.existingClaim).slice(0, 120),
-      existingSource: (asTrimmedStr(c.existingSource) || '原知识库').slice(0, 48),
+      existingSource: (asTrimmedStr(c.existingSource) || tr('原知识库')).slice(0, 48),
       incomingClaim: incomingClaim.slice(0, 120),
       incomingSource: sourceName.slice(0, 48),
       createdAt: now,
@@ -656,10 +659,10 @@ ${docBody}`;
   const baseSummary =
     summaryStr ||
     (updatedSlugs.length > 0
-      ? `已将《${sourceName}》编译进 ${updatedSlugs.length} 张知识页`
-      : `已审阅《${sourceName}》，无新增事实需更新`);
+      ? tr('已将《{0}》编译进 {1} 张知识页', sourceName, updatedSlugs.length)
+      : tr('已审阅《{0}》，无新增事实需更新', sourceName));
   return {
-    summary: truncated ? `${baseSummary}（原文超 ${MAX_INGEST_SOURCE_CHARS} 字，已截取首尾编译）` : baseSummary,
+    summary: truncated ? tr('{0}（原文超 {1} 字，已截取首尾编译）', baseSummary, MAX_INGEST_SOURCE_CHARS) : baseSummary,
     factCount: Number.isFinite(rawFactCount) && rawFactCount > 0 ? Math.round(rawFactCount) : updatedSlugs.length,
     updatedSlugs,
     newConflicts: stagedConflicts,
@@ -689,7 +692,7 @@ function formatFactTimestamp(ms: number | undefined): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
-  return `（原话时间 ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}）`;
+  return tr('（原话时间 {0}:{1}）', String(mins).padStart(2, '0'), String(secs).padStart(2, '0'));
 }
 
 export async function commitMeetingFactsIntoWiki(
@@ -703,7 +706,7 @@ export async function commitMeetingFactsIntoWiki(
     .map((f) => ({
       ...f,
       targetSlug: VALID_SLUGS.has(f.targetSlug) ? f.targetSlug : ('facts-and-metrics' as WikiPageSlug),
-      title: f.title.trim() || '会议要点',
+      title: f.title.trim() || tr('会议要点'),
       content: f.content.trim(),
     }))
     .filter((f) => f.content.length > 0);
@@ -732,7 +735,7 @@ export async function commitMeetingFactsIntoWiki(
       if (!page) continue;
 
       const ts = formatFactTimestamp(f.quoteStartMs);
-      const bullet = `- **${f.title}**${ts}：${f.content} [来源: ${sourceName}]`;
+      const bullet = tr('- **{0}**{1}：{2} [来源: {3}]', f.title, ts, f.content, sourceName);
       const base = isPlaceholderPage(page.markdown) ? `# ${page.title}` : page.markdown.trimEnd();
       const prefix = appendedSectionHeader.has(page.slug) ? '\n' : `\n\n## ${sourceName}\n`;
       const candidateMarkdown = `${base}${prefix}${bullet}\n`;
@@ -763,10 +766,10 @@ export async function commitMeetingFactsIntoWiki(
   }
 
   const slugTitleMap: Record<WikiPageSlug, string> = {
-    'stance-and-redlines': '立场与底线红线',
-    'facts-and-metrics': '核心数据与事实',
-    'product-and-tech': '产品与技术架构',
-    'objections-and-comp': '竞品与异议拆解',
+    'stance-and-redlines': tr('立场与底线红线'),
+    'facts-and-metrics': tr('核心数据与事实'),
+    'product-and-tech': tr('产品与技术架构'),
+    'objections-and-comp': tr('竞品与异议拆解'),
   };
   const factsText = validFacts
     .map((f) => {
@@ -835,7 +838,7 @@ const FACT_STOP_BIGRAMS = new Set([
 function normalizeEvidenceText(raw: string): string {
   return raw
     .toLowerCase()
-    .replace(/\[来源[:：][^\]]*\]/g, ' ')
+    .replace(/\[(?:来源|Source)[:：][^\]]*\]/g, ' ')
     .replace(/[*_`#>~]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -894,6 +897,7 @@ function isFactEvidencedInText(
   if (
     compactTitle.length >= 2 &&
     normTitle !== '会议要点' &&
+    normTitle !== english['会议要点'].toLowerCase() &&
     !duplicateTitles.has(normTitle) &&
     compactEvidence.includes(compactTitle)
   ) {
@@ -1061,7 +1065,7 @@ export async function captureQaDraftsIntoWiki(
         sourceId,
         question,
         normQuestion: normalizeQaQuestionKey(question),
-        lead: !lead && items.length === 0 ? note || '待补充标准回应方案' : lead,
+        lead: !lead && items.length === 0 ? note || tr('待补充标准回应方案') : lead,
         items,
         note,
         badge,
@@ -1114,7 +1118,7 @@ export async function captureQaDraftsIntoWiki(
         .join('\n\n');
 
       const out = await llm<QaCaptureLlmOutput>(
-        QA_CAPTURE_SYSTEM_PROMPT,
+        withOutputLanguage(QA_CAPTURE_SYSTEM_PROMPT),
         [
           {
             text: `## 项目知识库：${wiki.name}\n\n## 现有真题库（共 ${wiki.qaItems.length} 条）\n${existingList || '（暂无已有真题）'}\n\n## 本次待入库问答（共 ${validDrafts.length} 条）\n${incomingList}`,
@@ -1222,7 +1226,7 @@ export async function captureQaDraftsIntoWiki(
             if (opLead) target.lead = opLead;
             if (cleanBullets.length > 0) target.items = cleanBullets;
             if (opNote) target.note = opNote;
-            if (opBadge) target.badge = opBadge.slice(0, 10);
+            if (opBadge) target.badge = opBadge.slice(0, 28);
             target.hits += 1;
             target.updatedAt = now;
             merged += 1;
@@ -1240,10 +1244,10 @@ export async function captureQaDraftsIntoWiki(
             }
             const createdItem: WikiQaItem = {
               id: newItemId('qa'),
-              badge: (opBadge || srcDraft?.badge || '答辩真题').slice(0, 10),
+              badge: (opBadge || srcDraft?.badge || tr('答辩真题')).slice(0, 28),
               question: qText,
               variants: extraVariants,
-              lead: opLead || srcDraft?.lead || noteVal || '待补充标准回应方案',
+              lead: opLead || srcDraft?.lead || noteVal || tr('待补充标准回应方案'),
               items: cleanBullets.length > 0 ? cleanBullets : (srcDraft?.items ?? []),
               ...(noteVal ? { note: noteVal } : {}),
               ...(srcDraft?.deckName ? { deckName: srcDraft.deckName } : {}),
@@ -1298,7 +1302,7 @@ export async function captureQaDraftsIntoWiki(
     } else {
       const item: WikiQaItem = {
         id: newItemId('qa'),
-        badge: (draft.badge || '答辩真题').slice(0, 10),
+        badge: (draft.badge || tr('答辩真题')).slice(0, 28),
         question: draft.question,
         variants: [],
         lead: draft.lead,
@@ -1323,7 +1327,7 @@ export async function captureQaDraftsIntoWiki(
   };
 }
 
-const STANCE_CONFLICT_OVERFLOW_ERROR = `「立场与底线红线」页面已接近 ${STANCE_MAX_CHARS} 字常驻上限，直接采纳新口径会被截断；已保留该冲突与原页面内容，请先精简「立场与底线红线」后再采纳`;
+const stanceOverflowMessage = () => tr('「立场与底线红线」页面已接近 {0} 字常驻上限，直接采纳新口径会被截断；已保留该冲突与原页面内容，请先精简「立场与底线红线」后再采纳', STANCE_MAX_CHARS);
 
 function adoptedClaimSurvivedStanceClamp(
   conflict: Pick<WikiConflictItem, 'topic' | 'incomingClaim'>,
@@ -1373,11 +1377,12 @@ export async function applyConflictResolution(
   if (canCallLlm) {
     try {
       const llm = callLlm ?? defaultLlmCaller;
+      const citePrefix = uiLocale() === 'en' ? 'Source' : '来源';
       const out = await llm<{ markdown?: string }>(
-        CONFLICT_RESOLVE_PROMPT,
+        withOutputLanguage(CONFLICT_RESOLVE_PROMPT, { wiki: true }),
         [
           {
-            text: `## 目标页面（${page.title}）\n${page.markdown}\n\n## 口径裁决\n- 主题：${conflict.topic}\n- 原口径：${conflict.existingClaim}（${conflict.existingSource}）\n- 采纳新口径：${conflict.incomingClaim}（[来源: ${conflict.incomingSource}]）`,
+            text: `## 目标页面（${page.title}）\n${page.markdown}\n\n## 口径裁决\n- 主题：${conflict.topic}\n- 原口径：${conflict.existingClaim}（${conflict.existingSource}）\n- 采纳新口径：${conflict.incomingClaim}（[${citePrefix}: ${conflict.incomingSource}]）`,
           },
         ],
         CONFLICT_RESOLVE_SCHEMA,
@@ -1390,7 +1395,7 @@ export async function applyConflictResolution(
           page.slug === 'stance-and-redlines' &&
           !adoptedClaimSurvivedStanceClamp(conflict, rawMarkdown, clampedMarkdown)
         ) {
-          throw new Error(STANCE_CONFLICT_OVERFLOW_ERROR);
+          throw new Error(stanceOverflowMessage());
         }
         assertSafeWikiPageOverwrite(page, rawMarkdown, clampedMarkdown, {
           ignoredCitations: conflict.existingSource ? [conflict.existingSource] : undefined,
@@ -1406,7 +1411,7 @@ export async function applyConflictResolution(
       if (options?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
         throw err;
       }
-      if (err instanceof Error && err.message === STANCE_CONFLICT_OVERFLOW_ERROR) {
+      if (err instanceof Error && err.message === stanceOverflowMessage()) {
         throw err;
       }
       console.warn('[wiki] LLM conflict apply failed, using deterministic append:', err);
@@ -1415,9 +1420,9 @@ export async function applyConflictResolution(
 
   // Deterministic fallback when offline or when LLM output was rejected
   const base = isPlaceholderPage(page.markdown) ? `# ${page.title}\n` : page.markdown.trimEnd();
-  const candidateMarkdown = `${base}\n\n- **${conflict.topic}（最新确认口径）**：${conflict.incomingClaim} [来源: ${conflict.incomingSource}]\n`;
+  const candidateMarkdown = (tr('{0}\n\n- **{1}（最新确认口径）**：{2} [来源: {3}]', base, conflict.topic, conflict.incomingClaim, conflict.incomingSource) + '\n');
   if (page.slug === 'stance-and-redlines' && candidateMarkdown.trim().length > STANCE_MAX_CHARS) {
-    throw new Error(STANCE_CONFLICT_OVERFLOW_ERROR);
+    throw new Error(stanceOverflowMessage());
   }
   if (isSafeWikiId(wiki.id) && !isPlaceholderPage(page.markdown)) {
     await saveWikiPageHistorySnapshot(wiki.id, page.slug, page.markdown).catch(() => {});
@@ -1509,7 +1514,7 @@ export async function answerProjectChat(
 ): Promise<ProjectChatResult> {
   const canCallLlm = canRunWikiCompilerLlm(callLlm);
   if (!canCallLlm) {
-    throw new Error('请先在「设置 → 模型服务」中配置可用的 API Key 后再使用项目 AI 对话');
+    throw new Error(tr('请先在「设置 → 模型服务」中配置可用的 API Key 后再使用项目 AI 对话'));
   }
 
   const useWiki = scope.wiki !== false;
@@ -1576,14 +1581,14 @@ export async function answerProjectChat(
 
   const llm = callLlm ?? defaultLlmCaller;
   const out = await llm<ProjectChatLlmOutput>(
-    PROJECT_CHAT_SYSTEM_PROMPT,
+    withOutputLanguage(PROJECT_CHAT_SYSTEM_PROMPT),
     [{ text: sections.join('\n\n---\n\n') }],
     PROJECT_CHAT_SCHEMA,
     { signal: options?.signal },
   );
   const safeOut = out && typeof out === 'object' && !Array.isArray(out) ? out : {};
 
-  const answer = asTrimmedStr(safeOut.answer) || '当前未能生成有效回复，请换一种问法重试。';
+  const answer = asTrimmedStr(safeOut.answer) || tr('当前未能生成有效回复，请换一种问法重试。');
 
   // Verify and deduplicate citations against actual project assets
   const pageTitleBySlug = new Map(wiki.pages.map((p) => [p.slug, p.title]));
@@ -1626,7 +1631,7 @@ export async function answerProjectChat(
       seen.add(key);
       citations.push({
         kind: 'qa',
-        label: label || '答辩真题库',
+        label: label || tr('答辩真题库'),
       });
     }
   }
@@ -1642,7 +1647,7 @@ export async function answerProjectChat(
     const items = asStrList(sq.items).slice(0, 4);
     const sqNote = asTrimmedStr(sq.note);
     suggestedQa = {
-      badge: asTrimmedStr(sq.badge) || '项目口径',
+      badge: asTrimmedStr(sq.badge) || tr('项目口径'),
       question: sqQuestion,
       lead: sqLead,
       items: items.length > 0 ? items : [sqLead],
@@ -1743,7 +1748,7 @@ function heuristicClusters(
         projectName: proj.name,
         description: proj.description,
         proposalKeys: matched.map((m) => m.key),
-        reason: `标题包含「${core}」，与已有项目高度匹配`,
+        reason: tr('标题包含「{0}」，与已有项目高度匹配', core),
       });
     }
   }
@@ -1783,10 +1788,10 @@ function heuristicClusters(
     out.push({
       id: newItemId('cl'),
       action: 'create',
-      projectName: `${label}项目空间`,
-      description: `围绕「${label}」主题整理的演示方案与知识资料空间。`,
+      projectName: tr('{0}项目空间', label),
+      description: tr('围绕「{0}」主题整理的演示方案与知识资料空间。', label),
       proposalKeys: groupProps.map((g) => g.key),
-      reason: `${groupProps.length} 份文稿共享「${label}」核心主题`,
+      reason: tr('{0} 份文稿共享「{1}」核心主题', groupProps.length, label),
     });
   }
 
@@ -1819,7 +1824,7 @@ export async function suggestProposalClusters(
         .join('\n');
 
       const out = await llm<ClusterLlmOutput>(
-        CLUSTER_SYSTEM_PROMPT,
+        withOutputLanguage(CLUSTER_SYSTEM_PROMPT),
         [{ text: `## 已有项目空间\n${projText}\n\n## 未归类文稿列表\n${propText}` }],
         CLUSTER_SCHEMA,
         { signal: options?.signal },
@@ -1853,7 +1858,7 @@ export async function suggestProposalClusters(
             projectName: target.name,
             description: target.description,
             proposalKeys: keys,
-            reason: reason || '主题与已有项目高度一致',
+            reason: reason || tr('主题与已有项目高度一致'),
           });
         } else if (action === 'create' && keys.length >= 2 && projectName) {
           keys.forEach((k) => usedKeys.add(k));
@@ -1861,9 +1866,9 @@ export async function suggestProposalClusters(
             id: newItemId('cl'),
             action: 'create',
             projectName: projectName.slice(0, 24),
-            description: description || `围绕「${projectName}」整理的方案与项目知识空间。`,
+            description: description || tr('围绕「{0}」整理的方案与项目知识空间。', projectName),
             proposalKeys: keys,
-            reason: reason || `${keys.length} 份文稿属于同一主题`,
+            reason: reason || tr('{0} 份文稿属于同一主题', keys.length),
           });
         }
       }

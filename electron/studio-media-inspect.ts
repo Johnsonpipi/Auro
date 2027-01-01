@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -423,7 +424,7 @@ async function extractVideoKeyframesWithFfmpeg(
           width: dims?.width,
           height: dims?.height,
           timestampSec: ts,
-          label: `关键帧 ${i + 1} (${ts}s)`,
+          label: tr('关键帧 {0} ({1}s)', i + 1, ts),
         });
       } catch (err) {
         if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
@@ -685,8 +686,8 @@ export async function inspectUploadedMediaBatch(
       inlineImages: [],
       guidance:
         totalMedia === 0
-          ? '当前项目尚未上传任何图片或视频素材。'
-          : '全部上传图片与视频均已解析完毕，可直接参考上下文中的视觉摘要规划大纲。',
+          ? tr('当前项目尚未上传任何图片或视频素材。')
+          : tr('全部上传图片与视频均已解析完毕，可直接参考上下文中的视觉摘要规划大纲。'),
     };
   }
 
@@ -711,7 +712,7 @@ export async function inspectUploadedMediaBatch(
       items: [],
       unmatchedAssets,
       inlineImages: [],
-      error: `未找到匹配的上传素材（${unmatchedAssets.join('、')}），请传入工作区已列出的 assets/... 相对路径。`,
+      error: tr('未找到匹配的上传素材（{0}），请传入工作区已列出的 assets/... 相对路径。', unmatchedAssets.join(tr('、'))),
     };
   }
 
@@ -745,7 +746,7 @@ export async function inspectUploadedMediaBatch(
         frameCount: 0,
         frameSource: 'none',
         delivery: 'metadata-only',
-        note: '素材文件不存在或路径越界，已跳过',
+        note: tr('素材文件不存在或路径越界，已跳过'),
       });
       continue;
     }
@@ -792,7 +793,7 @@ export async function inspectUploadedMediaBatch(
           frameCount: 0,
           frameSource: 'none',
           delivery: 'metadata-only',
-          note: '图片体积超出内联读取上限，请参考文件名或用户文字说明',
+          note: tr('图片体积超出内联读取上限，请参考文件名或用户文字说明'),
         });
         continue;
       }
@@ -852,10 +853,10 @@ export async function inspectUploadedMediaBatch(
           if (opts.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
           if (isVisionUnsupportedError(err)) {
             visionUnavailable = true;
-            visionUnavailableReason = '当前配置的模型服务拒绝了图像输入（不支持多模态读图）';
+            visionUnavailableReason = tr('当前配置的模型服务拒绝了图像输入（不支持多模态读图）');
           } else {
             visionUnavailable = true;
-            visionUnavailableReason = `视觉模型解析失败：${(err instanceof Error ? err.message : String(err)).slice(0, 100)}`;
+            visionUnavailableReason = tr('视觉模型解析失败：{0}', (err instanceof Error ? err.message : String(err)).slice(0, 100));
           }
         }
       }
@@ -877,14 +878,14 @@ export async function inspectUploadedMediaBatch(
           frameSource: 'image',
           delivery: included ? 'inline-image' : 'metadata-only',
           note: included ? '请对照原图识别真实按钮与步骤。操作手册页在大纲 screenshot 中记录可见控件原文和归一化坐标，位置不清时省略。'
-            : '本次图片数量已达上限，请单独查看该图。',
+            : tr('本次图片数量已达上限，请单独查看该图。'),
         });
       } else {
         visionUnavailable = true;
         if (!visionUnavailableReason) {
           visionUnavailableReason = !visionFlag
             ? '当前模型在「设置 → 模型服务」中未开启视觉（Vision）支持'
-            : '当前未配置可用的多模态视觉模型密钥';
+            : tr('当前未配置可用的多模态视觉模型密钥');
         }
         items.push({
           assetRelPath: img.assetRelPath,
@@ -946,7 +947,7 @@ export async function inspectUploadedMediaBatch(
         const posterBuf = await readFile(posterPath);
         const sampledPoster = sampleImageBufferForVision(posterBuf, vid.posterRelPath, 1280);
         if (sampledPoster.frame) {
-          frames = [{ ...sampledPoster.frame, timestampSec: 0, label: '视频首帧 (poster)' }];
+          frames = [{ ...sampledPoster.frame, timestampSec: 0, label: tr('视频首帧 (poster)') }];
           frameSource = 'poster-fallback';
         }
       }
@@ -968,7 +969,7 @@ export async function inspectUploadedMediaBatch(
         frameCount: 0,
         frameSource: 'none',
         delivery: 'metadata-only',
-        note: '本机未检测到 ffmpeg 且该视频尚无首帧缩略图，无法抽取视频画面，请依据文件名与文字资料或调用 ask_user 询问视频演示流程',
+        note: tr('本机未检测到 ffmpeg 且该视频尚无首帧缩略图，无法抽取视频画面，请依据文件名与文字资料或调用 ask_user 询问视频演示流程'),
       });
       continue;
     }
@@ -1030,10 +1031,10 @@ export async function inspectUploadedMediaBatch(
         if (opts.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
         if (isVisionUnsupportedError(err)) {
           visionUnavailable = true;
-          visionUnavailableReason = '当前配置的模型服务不支持多模态图像输入';
+          visionUnavailableReason = tr('当前配置的模型服务不支持多模态图像输入');
         } else {
           visionUnavailable = true;
-          visionUnavailableReason = `视频关键帧视觉解析失败：${(err instanceof Error ? err.message : String(err)).slice(0, 100)}`;
+          visionUnavailableReason = tr('视频关键帧视觉解析失败：{0}', (err instanceof Error ? err.message : String(err)).slice(0, 100));
         }
       }
     }
@@ -1059,15 +1060,15 @@ export async function inspectUploadedMediaBatch(
         delivery: pushed > 0 ? 'inline-image' : 'metadata-only',
         note:
           pushed > 0
-            ? `已抽取 ${pushed} 张视频关键帧载入视觉上下文，请对照前后帧变化梳理真实操作步骤`
-            : '本次图片数量已达上限，请单独查看该视频。',
+            ? tr('已抽取 {0} 张视频关键帧载入视觉上下文，请对照前后帧变化梳理真实操作步骤', pushed)
+            : tr('本次图片数量已达上限，请单独查看该视频。'),
       });
     } else {
       visionUnavailable = true;
       if (!visionUnavailableReason) {
         visionUnavailableReason = !visionFlag
-          ? '当前模型未开启视觉（Vision）支持'
-          : '当前未配置可用的多模态视觉模型密钥';
+          ? tr('当前模型未开启视觉（Vision）支持')
+          : tr('当前未配置可用的多模态视觉模型密钥');
       }
       items.push({
         assetRelPath: vid.assetRelPath,

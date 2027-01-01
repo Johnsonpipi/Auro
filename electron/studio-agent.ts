@@ -1,3 +1,6 @@
+import { countNoun, matchesMessage, tr, uiLocale } from './i18n';
+import { displayPlaybookName, displayStyleName } from './studio-locale';
+import { withOutputLanguage } from './output-language';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir } from 'node:fs/promises';
 import * as path from 'node:path';
@@ -44,8 +47,8 @@ import { SHOWCASE_BLOCK_NAMES } from './studio-showcase/types';
 import * as crypto from 'crypto';
 import { resolveStudioRefTarget } from './studio-ref-target';
 import { isSlideUpToDateDone, previousSlide, slideOutlineSpecHash, StudioSlideJobs, syncInPlaceGeneratingSlides } from './studio-slide-jobs';
-import { cleanGeneratedScript, normalizeScriptText, scriptLength } from './pace';
-import { DEFAULT_BANNED_WORDS, resolveActiveCustomStyle, SCRIPT_STYLE, speakerStylePrompt } from './script-style';
+import { cleanGeneratedScript, normalizeScriptText, scriptCounts, scriptLength, scriptSize } from './pace';
+import { defaultBannedWords, resolveActiveCustomStyle, SCRIPT_STYLE, speakerStylePrompt } from './script-style';
 import {
   auditGuidanceCard,
   auditOutlineCopy,
@@ -1095,7 +1098,7 @@ export class TurnRecorder {
     for (const s of this.msg.steps ?? []) {
       if (s.kind === 'tool' && s.status === 'running') {
         s.status = params.aborted || params.errorText ? 'error' : 'done';
-        if (params.aborted && !s.detail) s.detail = '已停止';
+        if (params.aborted && !s.detail) s.detail = tr('已停止');
         if (params.errorText && !s.detail) s.detail = params.errorText.slice(0, 80);
         s.finishedAt = s.finishedAt ?? now;
       }
@@ -3211,7 +3214,11 @@ const STUDIO_WEB_SEARCH_PROMPT_ADDENDUM = `
 
 // 100% static system prompt (independent of mode, slide count, outline state, activeSlideIndex,
 // or uploaded images) so provider KV-caches stay warm across every user turn and phase transition.
-export function buildAgentSystemPrompt(_params?: StudioAgentRunParams): string {
+export function buildAgentSystemPrompt(params?: StudioAgentRunParams): string {
+  return withOutputLanguage(agentInstructions(params));
+}
+
+function agentInstructions(_params?: StudioAgentRunParams): string {
   const webAddendum = _params?.webSearch ? STUDIO_WEB_SEARCH_PROMPT_ADDENDUM : '';
   const isScriptOnly = _params?.host?.project
     ? isScriptOnlyAgentRun(_params.host.project, _params.chatChannel, _params.scriptOnlyMode)
@@ -3774,7 +3781,7 @@ ${filesSummary}`);
               : '';
         const notesTag = ctx?.notes?.trim() ? ' [含备注]' : '';
         const scriptTag = chars > 0 ? `${chars}字` : '未生成';
-        return `- P${pad2(i + 1)}${s.skip ? ' [已隐藏]' : ''}${trimTag}${notesTag} ${s.title || `第 ${i + 1} 页`}（预算 ${s.budgetSec || 60}s｜讲稿：${scriptTag}）`;
+        return `- P${pad2(i + 1)}${s.skip ? ' [已隐藏]' : ''}${trimTag}${notesTag} ${s.title || tr('第 {0} 页', i + 1)}（预算 ${s.budgetSec || 60}s｜讲稿：${scriptTag}）`;
       })
       .join('\n');
     dynamicSections.push(`## 当前幻灯片目录（共 ${project.slides.length} 页）
@@ -3821,7 +3828,14 @@ ${JSON.stringify(project.outline, null, 2)}
   const trailingIsCurrentUser =
     channelMsgs.length > 0 && channelMsgs[channelMsgs.length - 1]?.role === 'user';
   const history = (trailingIsCurrentUser ? channelMsgs.slice(0, -1) : channelMsgs)
-    .filter((m) => !(m.role === 'assistant' && m.text.startsWith('欢迎来到 **PPT 创作坊**')))
+    .filter((m) => !(
+      m.role === 'assistant' && (
+        m.text.startsWith('欢迎来到 **PPT 创作坊**') ||
+        m.text.startsWith('Welcome to **Studio**') ||
+        m.text.startsWith('欢迎来到 **模板创作坊**') ||
+        m.text.startsWith('Welcome to **Template Studio**')
+      )
+    ))
     .slice(-10);
   if (history.length > 0) {
     const histLines = history.map((m) => {
@@ -3971,7 +3985,7 @@ export function parseTemplateBatchLayoutsInput(
         return {
           ok: false,
           error:
-            'layoutsJson 必须是合法的 JSON 数组字符串（如 \'[{"id":"cover","name":"封面","usage":"...","capacity":"...","structureNotes":"..."}]\'），或直接用 save_template_layout 逐页保存。',
+            tr('layoutsJson 必须是合法的 JSON 数组字符串（如 \'[{"id":"cover","name":"封面","usage":"...","capacity":"...","structureNotes":"..."}]\'），或直接用 save_template_layout 逐页保存。'),
         };
       }
       rawList = parsed;
@@ -3979,7 +3993,7 @@ export function parseTemplateBatchLayoutsInput(
       const msg = err instanceof Error ? err.message : String(err);
       return {
         ok: false,
-        error: `layoutsJson JSON 解析失败（${msg.slice(0, 80)}）。请修正 JSON 格式后重试，或直接用 save_template_layout 逐页保存。`,
+        error: tr('layoutsJson JSON 解析失败（{0}）。请修正 JSON 格式后重试，或直接用 save_template_layout 逐页保存。', msg.slice(0, 80)),
       };
     }
   } else if (typeof args.layouts === 'string' && args.layouts.trim()) {
@@ -3988,7 +4002,7 @@ export function parseTemplateBatchLayoutsInput(
       if (!Array.isArray(parsed)) {
         return {
           ok: false,
-          error: 'layouts 字符串必须是合法的 JSON 数组；请改传 layoutsJson JSON 字符串，或直接用 save_template_layout 逐页保存。',
+          error: tr('layouts 字符串必须是合法的 JSON 数组；请改传 layoutsJson JSON 字符串，或直接用 save_template_layout 逐页保存。'),
         };
       }
       rawList = parsed;
@@ -3996,7 +4010,7 @@ export function parseTemplateBatchLayoutsInput(
       const msg = err instanceof Error ? err.message : String(err);
       return {
         ok: false,
-        error: `layouts 字符串 JSON 解析失败（${msg.slice(0, 80)}）。请改传 layoutsJson JSON 字符串，或直接用 save_template_layout 逐页保存。`,
+        error: tr('layouts 字符串 JSON 解析失败（{0}）。请改传 layoutsJson JSON 字符串，或直接用 save_template_layout 逐页保存。', msg.slice(0, 80)),
       };
     }
   } else if (Array.isArray(args.layouts)) {
@@ -4006,7 +4020,7 @@ export function parseTemplateBatchLayoutsInput(
   if (!rawList || rawList.length === 0) {
     return {
       ok: false,
-      error: 'layouts / layoutsJson 列表不能为空，建议规划 10～14 个版式（CLI/MCP 环境下推荐改传扁平字符串参数 layoutsJson）。',
+      error: tr('layouts / layoutsJson 列表不能为空，建议规划 10～14 个版式（CLI/MCP 环境下推荐改传扁平字符串参数 layoutsJson）。'),
     };
   }
 
@@ -4040,7 +4054,7 @@ export function parseTemplateBatchLayoutsInput(
       ok: false,
       nullCount: invalidCount,
       totalCount: sliced.length,
-      error: `检测到 layouts 数组中有 ${invalidCount}/${sliced.length} 个元素为 null 或非对象（常见于 CLI/MCP 嵌套对象数组参数序列化丢失）。请改传 layoutsJson JSON 字符串（如 layoutsJson: '[{"id":"cover","name":"封面","usage":"...","capacity":"...","structureNotes":"..."}]'），或直接用 save_template_layout 逐页保存。`,
+      error: tr('检测到 layouts 数组中有 {0}/{1} 个元素为 null 或非对象（常见于 CLI/MCP 嵌套对象数组参数序列化丢失）。请改传 layoutsJson JSON 字符串（如 layoutsJson: \'[{"id":"cover","name":"封面","usage":"...","capacity":"...","structureNotes":"..."}]\'），或直接用 save_template_layout 逐页保存。', invalidCount, sliced.length),
     };
   }
 
@@ -4054,9 +4068,9 @@ export function parseTemplateBatchLayoutsInput(
     return {
       id,
       name: String(item.name || id).trim(),
-      usage: String(item.usage || '通用内容版式').trim(),
-      capacity: String(item.capacity || '控制文案不溢出 1920×1080 容器').trim(),
-      images: String(item.images || '无').trim(),
+      usage: String(item.usage || tr('通用内容版式')).trim(),
+      capacity: String(item.capacity || tr('控制文案不溢出 1920×1080 容器')).trim(),
+      images: String(item.images || tr('无')).trim(),
       structureNotes: String(item.structureNotes || item.usage || '').trim(),
       referenceExcerpt: typeof item.referenceExcerpt === 'string' ? item.referenceExcerpt.trim() : undefined,
     };
@@ -4071,7 +4085,7 @@ export function parseTemplateBatchLayoutsInput(
   if (dupIds.length > 0) {
     return {
       ok: false,
-      error: `同一批次的版式 ID 必须唯一（发现重复 ID：${[...new Set(dupIds)].join(', ')}），请去重后重试。`,
+      error: tr('同一批次的版式 ID 必须唯一（发现重复 ID：{0}），请去重后重试。', [...new Set(dupIds)].join(', ')),
     };
   }
 
@@ -4142,17 +4156,18 @@ export type ChatMutationScope =
   | { mode: 'single-any'; maxDistinctSlides: 1 };
 
 const COPY_INSPECTION_CUE_RE =
-  /(?:检查|体检|审计|排查|扫描|看看|评估|核查)[^。！？\n]{0,18}(?:文案|文字|表述|用词|口播|讲稿|AI\s*味|禁用词|套话)|(?:文案|文字|表述|口播|讲稿)[^。！？\n]{0,12}(?:检查|体检|审计|排查|扫描|有没有\s*AI\s*味|有没有问题|有哪些问题)|\b(?:audit|inspect|check)\b[^.\n]{0,24}\b(?:copy|text|wording|script|ai\s*tone)\b/i;
+  /(?:检查|体检|审计|排查|扫描|看看|评估|核查)[^。！？\n]{0,18}(?:文案|文字|表述|用词|口播|讲稿|AI\s*味|禁用词|套话)|(?:文案|文字|表述|口播|讲稿)[^。！？\n]{0,12}(?:检查|体检|审计|排查|扫描|有没有\s*AI\s*味|有没有问题|有哪些问题)|\b(?:audit|inspect|check|review|proofread)\b[^.!?\n]{0,44}\b(?:copy|text|wording|scripts?|speaker notes|grammar|typos?|ai\s*tone)\b/i;
 
 const EXPLICIT_NO_EDIT_RE =
-  /(?:只|仅|先)(?:检查|审计|排查|看看|列出|汇报)[^。！？\n]{0,12}(?:不(?:要)?改|别改|不修改|别修改|不改动)|(?:不(?:要)?|先别|暂不)(?:直接)?(?:修改|改动|改写|编辑|动手改|改)/i;
+  /(?:只|仅|先)(?:检查|审计|排查|看看|列出|汇报)[^。！？\n]{0,12}(?:不(?:要)?改|别改|不修改|别修改|不改动)|(?:不(?:要)?|先别|暂不)(?:直接)?(?:修改|改动|改写|编辑|动手改|改)|\b(?:don['’]t|do not|never)\s+(?:make (?:any )?changes|edit|modify|rewrite|change|fix|touch|update|alter)\b|\b(?:no (?:edits|changes|rewrites)|without (?:making (?:any )?changes|editing|rewriting|changing)|read[- ]only)\b/i;
 
 const COPY_MUTATION_INTENT_RE =
-  /优化|润色|修改|改写|重写|精修|改一下|改掉|改一改|改顺|改得|改成|改好|帮我改|直接改|顺手改|修复|修顺|消除|去掉|去除|删掉|删除|替换|调整|精简|压缩|扩写|升级|重构|生成|补齐|重做|\b(?:fix|rewrite|polish|edit|update|optimize|refine|remove|replace|apply|change)\b/i;
+  /优化|润色|修改|改写|重写|精修|改一下|改掉|改一改|改顺|改得|改成|改好|帮我改|直接改|顺手改|修复|修顺|消除|去掉|去除|删掉|删除|替换|调整|精简|压缩|扩写|升级|重构|生成|补齐|重做|\b(?:fix|rewrite|polish|edit|update|optimi[sz]e|refine|remove|replace|apply|change|improve|shorten|revise|correct|trim|simplify|rephrase)\b/i;
 
 export function isPureCopyInspectionPrompt(text: string): boolean {
   const clean = (text || '').trim();
   if (!clean) return false;
+  if (EXPLICIT_NO_EDIT_RE.test(clean) && /\b(?:audit|inspect|review|check|proofread)\b/i.test(clean)) return true;
   if (!COPY_INSPECTION_CUE_RE.test(clean)) return false;
   if (EXPLICIT_NO_EDIT_RE.test(clean)) return true;
   return !COPY_MUTATION_INTENT_RE.test(clean);
@@ -4161,31 +4176,46 @@ export function isPureCopyInspectionPrompt(text: string): boolean {
 const SINGLE_SLIDE_ONLY_RE =
   /(?:仅|只|仅仅|单单|仅限|只要)(?:修改|调整|改动|微调|针对|保留|限|改|调|动|换)?(?:当前页|本页|这一页|这页|该页|此页|当前版式|本版式|这一版|[PL]0?\d+|第\s*(?:\d+|[一二三四五六七八九十两]+)\s*页)/i;
 
+// Use the matched target(s) in isolation. In "only edit this slide, leave slide 4
+// alone" the second reference must not be interpreted as a second target, while
+// "only edit slide 2 and slide 3" retains both targets and "don't just edit this
+// slide" does not trigger single-slide locking.
+const EN_SINGLE_TARGET_UNIT = String.raw`(?:(?:this|current|active) (?:slide|page|layout)|(?:slide|page|layout)s? #?\d+|[PL]\d+)`;
+const EN_TARGET_CHAIN = String.raw`${EN_SINGLE_TARGET_UNIT}(?:\s*(?:,|,?\s*and\b|&|[-–—]|to\b|through\b)\s*(?:(?:slide|page|layout) #?\d+|[PL]\d+|#?\d+(?![%％]|\s*(?:px|pt|em|rem|usd|eur|gbp|rmb|cny|k|m|b)\b)))*`;
+const EN_ONLY_TARGET_RE = new RegExp(
+  String.raw`(?<!\b(?:don['’]t|do not|not)\s+)\b(?:only|just) (?:(?:edit|change|update|rewrite|revise|modify|shorten|fix|adjust|improve|on|for) )?(?:the )?${EN_TARGET_CHAIN}\b|\b${EN_TARGET_CHAIN} only\b`,
+  'i',
+);
+
+function hasSingleSlideRestriction(text: string): boolean {
+  return SINGLE_SLIDE_ONLY_RE.test(text) || EN_ONLY_TARGET_RE.test(text);
+}
+
 const SINGLE_PAGE_ANCHOR_RE =
-  /(?:当前页|本页|这一页|这页|该页|此页|当前版式|本版式|这一版|第\s*(?:\d+|[一二三四五六七八九十两]+)\s*(?:页|版|张)|(?:^|[^\w])P0?\d{1,2}(?!\w))/i;
+  /(?:当前页|本页|这一页|这页|该页|此页|当前版式|本版式|这一版|第\s*(?:\d+|[一二三四五六七八九十两]+)\s*(?:页|版|张)|(?:^|[^\w])P0?\d{1,2}(?!\w))|\b(?:(?:this|current|active) (?:slide|page|layout)|(?:slide|page|layout) #?\d+)\b/i;
 
 const GLOBAL_DECK_SCOPE_RE =
-  /全套|全篇|整套|整份|整篇|通篇|全量|每一页|每页|每张|所有\s*\d*\s*(?:页|页面|幻灯片|个?版式|张|套|页?讲稿|口播稿?)|全部\s*\d*\s*(?:页|页面|幻灯片|个?版式|张|套|页?讲稿|口播稿?)|全部同步|全套同步|整套同步|全局(?:调|改|换|调整|修改|配色|色板|字体|样式|风格|同步|统一)?|整份\s*PPT|整个\s*(?:PPT|演示|方案|模板|文稿|画布|配色|色调|主题|风格|讲稿)|整体(?:调|改|换|调整|修改|优化|配色|色调|风格|样式|字号|字体|视觉|讲稿|口吻|节奏)|批量(?:修改|调整|改|换|重做|生成)|同步(?:应用)?(?:到|至)?(?:全|各|所有|整套|其余|其他|剩余)\s*\d*\s*(?:页|个?版式|套)?|应用到(?:全|所有|整套|其他|其余|剩余)\s*\d*\s*(?:页|个?版式|套)?|(?:其他|其余|剩下的?|剩余)(?:所有)?(?:页|版式)(?:也|都)|切换(?:整套|全局|全套|全部)风格|换(?:一套|个)?(?:整套|全局|全套)风格|重做(?:整套|全部|所有|整份|模板|版式|幻灯片|PPT)|重新生成(?:全部|整套|所有|全套|\s*\d+\s*[页套个]|版式|模板|幻灯片|PPT)|重生成(?:全部|整套|所有|全套|版式|模板|幻灯片|PPT)|推倒重(?:来|做)|\b(?:all slides?|every slide|entire deck|whole deck|full deck|all layouts?|all pages?|all scripts?|globally|across (?:all|the) (?:deck|slides?|layouts?|scripts?)|regenerate all|rebuild (?:all|deck|template))\b/i;
+  /全套|全篇|整套|整份|整篇|通篇|全量|每一页|每页|每张|所有\s*\d*\s*(?:页|页面|幻灯片|个?版式|张|套|页?讲稿|口播稿?)|全部\s*\d*\s*(?:页|页面|幻灯片|个?版式|张|套|页?讲稿|口播稿?)|全部同步|全套同步|整套同步|全局(?:调|改|换|调整|修改|配色|色板|字体|样式|风格|同步|统一)?|整份\s*PPT|整个\s*(?:PPT|演示|方案|模板|文稿|画布|配色|色调|主题|风格|讲稿)|整体(?:调|改|换|调整|修改|优化|配色|色调|风格|样式|字号|字体|视觉|讲稿|口吻|节奏)|批量(?:修改|调整|改|换|重做|生成)|同步(?:应用)?(?:到|至)?(?:全|各|所有|整套|其余|其他|剩余)\s*\d*\s*(?:页|个?版式|套)?|应用到(?:全|所有|整套|其他|其余|剩余)\s*\d*\s*(?:页|个?版式|套)?|(?:其他|其余|剩下的?|剩余)(?:所有)?(?:页|版式)(?:也|都)|切换(?:整套|全局|全套|全部)风格|换(?:一套|个)?(?:整套|全局|全套)风格|重做(?:整套|全部|所有|整份|模板|版式|幻灯片|PPT)|重新生成(?:全部|整套|所有|全套|\s*\d+\s*[页套个]|版式|模板|幻灯片|PPT)|重生成(?:全部|整套|所有|全套|版式|模板|幻灯片|PPT)|推倒重(?:来|做)|\b(?:all (?:\d+ )?(?:slides|layouts|pages|scripts)|every (?:slide|layout|page|script)|(?:entire|whole|full) (?:deck|presentation|script)|globally|across (?:all|the) (?:deck|slides?|layouts?|scripts?)|regenerate all|rebuild (?:all|deck|template))\b/i;
 
 // Secondary global cues that ONLY count as deck-wide when NOT anchored to a single page
 // (prevents "把这一页的所有卡片都改成浅蓝" from falsely unlocking the whole deck).
 const CONTEXTUAL_GLOBAL_SCOPE_RE =
   /所有(?:标题|副标题|卡片|正文|页眉|页脚|章节|章节页|背景|文字|字体)|全部(?:标题|副标题|卡片|正文|页眉|页脚|章节|章节页|背景|文字|字体)|统一(?:修改|调整|更换|替换|风格|配色|色板|字体|字号|版式|改|调|换)|都改(?:一下|了吧|成|掉)?|全改(?:一下|了吧|成|掉)?/i;
 
-const SCOPE_QUESTION_RE = /当前页|当前版式|整套|全部|所有页|所有版式|仅(?:改|调|调整)|同步应用|作用范围|修改范围/;
+const SCOPE_QUESTION_RE = /当前页|当前版式|整套|全部|所有页|所有版式|仅(?:改|调|调整)|同步应用|作用范围|修改范围|\b(?:this slide|current (?:slide|layout)|all (?:slides|layouts)|whole deck|entire deck|edit scope)\b/i;
 
 const AFFIRMATIVE_REPLY_RE = /^(?:好|好的|行|可以|是的|确定|同意|嗯|ok|yes|对|就这么办|改吧|同步吧|全改|全部)[！!。.\s]*$/i;
 
 const FULL_QA_INTENT_RE =
   /检查版面|全篇质检|整套质检|全部质检|全篇检查|检查全部|检查所有|全局检查|通篇检查|全量检查|\b(?:check (?:all|deck|entire)|full (?:qa|check|audit))\b/i;
 
-const REWRITE_OUTLINE_INTENT_RE = /(?:重写|重做|重新规划|重新整理|重新生成|更新整份)大纲/i;
+const REWRITE_OUTLINE_INTENT_RE = /(?:重写|重做|重新规划|重新整理|重新生成|更新整份)大纲|\b(?:rewrite|rebuild|regenerate|redo|replan) (?:the )?(?:(?:entire|whole) )?outline\b/i;
 
 const RESUME_MISSING_INTENT_RE =
-  /补齐|补全|继续生成|恢复生成|剩余页面|完成剩余|未完成|生成新增|确认生成|开始生成|生成大纲|把大纲生成/;
+  /补齐|补全|继续生成|恢复生成|剩余页面|完成剩余|未完成|生成新增|确认生成|开始生成|生成大纲|把大纲生成|\b(?:fill in|fill|generate|finish|complete) (?:the )?(?:missing|remaining|unfinished) (?:slides|scripts|layouts)\b|\b(?:resume|continue) (?:generating|building) (?:the )?(?:slides|scripts|deck|layouts)\b/i;
 
 const OUTLINE_ONLY_INTENT_RE =
-  /(?:只|仅|先)(?:修改|调整|更新|规划|补充|编辑|整理|改动|新增|增加|改|调|加|写|看)(?:一下)?大纲|先别(?:直接)?(?:生成|做|画|出)|先不(?:要)?(?:直接)?(?:生成|做|画|出)|暂不(?:直接)?(?:生成|做|画|出)|不(?:要|用)(?:直接)?(?:生成|做|画|出)(?:幻灯片|页面|画面)?|等(?:我|用户)?确认(?:后|完)?再(?:生成|做|画|出|开始)|确认(?:后|完)再(?:生成|做|画|出|开始)(?:幻灯片|页面|画面)?|先确认大纲|先看看大纲/i;
+  /(?:只|仅|先)(?:修改|调整|更新|规划|补充|编辑|整理|改动|新增|增加|改|调|加|写|看)(?:一下)?大纲|先别(?:直接)?(?:生成|做|画|出)|先不(?:要)?(?:直接)?(?:生成|做|画|出)|暂不(?:直接)?(?:生成|做|画|出)|不(?:要|用)(?:直接)?(?:生成|做|画|出)(?:幻灯片|页面|画面)?|等(?:我|用户)?确认(?:后|完)?再(?:生成|做|画|出|开始)|确认(?:后|完)再(?:生成|做|画|出|开始)(?:幻灯片|页面|画面)?|先确认大纲|先看看大纲|\b(?:outline (?:only|first)|(?:only|just) (?:(?:edit|revise|update|change|review|write) )?(?:the )?outline|(?:don['’]t|do not) (?:generate|create|build) (?:any |the )?slides|wait for (?:my )?(?:approval|confirmation))\b/i;
 
 function buildTurnScopeAnchorBlock(
   project: StudioProject,
@@ -4232,13 +4262,13 @@ function resolveOptionSelectionFromText(text: string, options: string[]): string
   if (!trimmed) return undefined;
   const exact = options.find((opt) => opt.trim() === trimmed);
   if (exact) return exact;
-  const numMatch = trimmed.match(/^(?:选|选择|第)?\s*([1-9]|[一二三四五])\s*(?:个|项)?$/);
+  const numMatch = trimmed.match(/^(?:选|选择|第|option|choice)?\s*([1-9]|[一二三四五])\s*(?:个|项)?$/i);
   if (numMatch) {
     const raw = numMatch[1];
     const idx = /^\d$/.test(raw) ? Number(raw) - 1 : (parseSimpleChineseNum(raw) ?? 0) - 1;
     if (idx >= 0 && idx < options.length) return options[idx];
   }
-  const letterMatch = trimmed.match(/^(?:选|选择|方案|选项)?\s*([A-Ea-e])$/);
+  const letterMatch = trimmed.match(/^(?:选|选择|方案|选项|option|choice)?\s*([A-E])$/i);
   if (letterMatch) {
     const idx = letterMatch[1].toUpperCase().charCodeAt(0) - 65;
     if (idx >= 0 && idx < options.length) return options[idx];
@@ -4274,7 +4304,7 @@ function inferAskContextFromHistory(msgs: StudioChatMessage[]): StudioAskContext
 
 function textExpressesGlobalScope(text: string): boolean {
   if (!text) return false;
-  if (SINGLE_SLIDE_ONLY_RE.test(text)) return false;
+  if (hasSingleSlideRestriction(text)) return false;
   if (GLOBAL_DECK_SCOPE_RE.test(text)) return true;
   if (CONTEXTUAL_GLOBAL_SCOPE_RE.test(text) && !SINGLE_PAGE_ANCHOR_RE.test(text)) return true;
   return false;
@@ -4456,7 +4486,7 @@ export function resolveChatMutationScope(
       SCOPE_QUESTION_RE.test(askCtx.question) &&
       AFFIRMATIVE_REPLY_RE.test(userReply) &&
       cleanOptions.some((opt) => textExpressesGlobalScope(opt)) &&
-      !/当前页|仅改|只改/.test(askCtx.question.split(/[？?]/)[0] ?? '')
+      !/当前页|仅改|只改|\b(?:this|current|active) (?:slide|page|layout)\b|\bor\b/i.test(askCtx.question.split(/[？?]/)[0] ?? '')
     ) {
       effectiveSegments[0] = `${userReply}\n同步应用到全部页面`;
     } else if (!SCOPE_QUESTION_RE.test(askCtx.question) && askCtx.priorUserPrompt) {
@@ -4475,10 +4505,10 @@ export function resolveChatMutationScope(
     params.editScope === 'all-slides' ? 'global' : 'neutral';
   if (inheritedPriorPrompt && scopePolarity === 'neutral') {
     if (textExpressesGlobalScope(inheritedPriorPrompt)) scopePolarity = 'global';
-    else if (SINGLE_SLIDE_ONLY_RE.test(inheritedPriorPrompt)) scopePolarity = 'single';
+    else if (hasSingleSlideRestriction(inheritedPriorPrompt)) scopePolarity = 'single';
   }
   for (const seg of effectiveSegments) {
-    if (SINGLE_SLIDE_ONLY_RE.test(seg)) {
+    if (hasSingleSlideRestriction(seg)) {
       scopePolarity = 'single';
     } else if (textExpressesGlobalScope(seg)) {
       scopePolarity = 'global';
@@ -4491,7 +4521,8 @@ export function resolveChatMutationScope(
     };
   }
 
-  const combinedPrompt = [inheritedPriorPrompt, ...effectiveSegments].filter(Boolean).join('\n');
+  const onlyTarget = scopePolarity === 'single' ? latestSeg.match(EN_ONLY_TARGET_RE)?.[0] : undefined;
+  const combinedPrompt = onlyTarget ?? [inheritedPriorPrompt, ...effectiveSegments].filter(Boolean).join('\n');
   const maxSlides = Math.max(project.slides.length, project.outline?.slides.length ?? 0);
   const addNum = (set: Set<number>, n: number) => {
     if (Number.isInteger(n) && n >= 1 && n <= maxSlides) set.add(n);
@@ -4563,8 +4594,32 @@ export function resolveChatMutationScope(
     if (parsed !== null) addNum(explicitNums, parsed);
   }
 
+  // "Slide 3", "slides 1, 3 and 5", "layouts 2–4". Require the noun
+  // before the number so a length like "make it 12 slides" isn't a target.
+  for (const first of combinedPrompt.matchAll(/\b(slides?|layouts?|pages?)\s+#?(\d{1,3})\b/gi)) {
+    let previous = Number(first[2]);
+    addNum(explicitNums, previous);
+    if (!/s$/i.test(first[1])) continue;
+    // Continue only an explicit plural list, never "set slides 2 and 3 to 5%".
+    const next = /\s*(,|,?\s*and\b|&|[-–—]|to\b|through\b)\s*#?(\d{1,3})\b(?![%％]|\s*(?:px|pt|em|rem|usd|eur|gbp|rmb|cny)\b)/iy;
+    next.lastIndex = first.index + first[0].length;
+    let part: RegExpExecArray | null;
+    let sawListSep = false;
+    while ((part = next.exec(combinedPrompt))) {
+      const isRange = /^(?:[-–—]|to|through)$/i.test(part[1]);
+      if (isRange && sawListSep && /^to$/i.test(part[1])) break;
+      const current = Number(part[2]);
+      if (isRange) addRange(explicitNums, previous, current);
+      else {
+        sawListSep = true;
+        addNum(explicitNums, current);
+      }
+      previous = current;
+    }
+  }
+
   // 3. Semantic page landmarks
-  if (/封面|开场白|开场页/.test(combinedPrompt)) {
+  if (/封面|开场白|开场页|\b(?:cover|opening|first|title) slide\b/i.test(combinedPrompt)) {
     let matched = false;
     project.slides.forEach((s, i) => {
       if (s.layoutId === 'cover' || s.templateMeta?.id === 'cover') {
@@ -4574,9 +4629,9 @@ export function resolveChatMutationScope(
     });
     if (!matched) addNum(explicitNums, 1);
   }
-  if (/目录页|目录/.test(combinedPrompt)) {
+  if (/目录页|目录|\b(?:agenda|contents|toc) slide\b/i.test(combinedPrompt)) {
     project.slides.forEach((s, i) => {
-      if (s.layoutId === 'toc' || s.templateMeta?.id === 'toc' || s.title.includes('目录')) {
+      if (s.layoutId === 'toc' || s.templateMeta?.id === 'toc' || /目录|\b(?:agenda|contents|toc)\b/i.test(s.title)) {
         addNum(explicitNums, i + 1);
       }
     });
@@ -4588,13 +4643,13 @@ export function resolveChatMutationScope(
       }
     });
   }
-  if (/尾页|封底|最后一页|结尾页|结束页|结束语|收尾页/.test(combinedPrompt)) {
+  if (/尾页|封底|最后一页|结尾页|结束页|结束语|收尾页|\b(?:closing|last|final) slide\b/i.test(combinedPrompt)) {
     addNum(explicitNums, project.slides.length);
   }
   if (activeSlideNum) {
     if (/上一页/.test(combinedPrompt)) addNum(explicitNums, activeSlideNum - 1);
     if (/下一页/.test(combinedPrompt)) addNum(explicitNums, activeSlideNum + 1);
-    if (/当前页|本页|这一页|这页|该页|此页|当前版式|本版式|这一版/.test(combinedPrompt)) {
+    if (/当前页|本页|这一页|这页|该页|此页|当前版式|本版式|这一版|\b(?:this|current|active) (?:slide|page|layout)\b/i.test(combinedPrompt)) {
       addNum(explicitNums, activeSlideNum);
     }
   }
@@ -4750,8 +4805,8 @@ function checkBatchGenerationGuard(
     const hasShowcaseTarget = targetSlideNumbers.some(n =>
       project.slides.find(sl => sl.id === project.outline?.slides[n - 1]?.id)?.showcase);
     return hasShowcaseTarget
-      ? '生成会覆盖已有展示原语组件。请用 edit_showcase_block，或明确要求整页重做。'
-      : '生成会覆盖已有组件。请用 edit_chart，或明确要求整页重做。';
+      ? tr('生成会覆盖已有展示原语组件。请用 edit_showcase_block，或明确要求整页重做。')
+      : tr('生成会覆盖已有组件。请用 edit_chart，或明确要求整页重做。');
   }
   if (OUTLINE_ONLY_INTENT_RE.test(combinedPrompt)) {
     const count = tracker.insertedOutlineSlideIds.size;
@@ -4865,7 +4920,7 @@ function checkDeckScriptsScopeGuard(
   }
 
   const combinedPrompt = [params.userPrompt, ...tracker.extraUserPrompts].join('\n');
-  const anchoredToSingle = SINGLE_SLIDE_ONLY_RE.test(combinedPrompt) || SINGLE_PAGE_ANCHOR_RE.test(combinedPrompt);
+  const anchoredToSingle = hasSingleSlideRestriction(combinedPrompt) || SINGLE_PAGE_ANCHOR_RE.test(combinedPrompt);
   const wantsFillMissing =
     opts.mode === 'missing' && !anchoredToSingle && RESUME_MISSING_INTENT_RE.test(combinedPrompt);
 
@@ -4897,8 +4952,14 @@ function checkDeckScriptsScopeGuard(
 }
 
 function explicitRebuild(prompt: string): boolean {
-  return !/(不要|无需|禁止|别).{0,6}(重做|重写|重新生成|重建|换版式)/.test(prompt) &&
+  const cnNegative = /(不要|无需|禁止|别).{0,6}(重做|重写|重新生成|重建|换版式)/.test(prompt);
+  const enNegative = /\b(?:don['’]t|do not|never|avoid|without|not)\s+(?:do\s+a\s+)?(?:full\s+)?(?:rebuild|regenerate|redo|rewrite|replace\s+layout)\b/i.test(prompt);
+  if (cnNegative || enNegative) return false;
+  const cnPositive =
     /(重做|重写|重新生成|重建|换版式|更换版式).{0,10}(页|整套|全部|全篇)|(整页|本页|这页|整套|全部|全篇).{0,8}(重做|重写|重新生成|重建|换版式|更换版式)/.test(prompt);
+  const enPositive =
+    /\b(?:rebuild|regenerate|redo|rewrite)\s+(?:the\s+|this\s+)?(?:(?:whole|entire|full)\s+)?(?:slide|page|deck|presentation|layout)(?:\s+#?\d+)?\b|\b(?:rebuild|regenerate|redo|rewrite)\s+(?:slide|page|layout)\s+#?\d+\b|\bfull\s+(?:slide|page|deck)\s+(?:rewrite|rebuild|regeneration)\b|\b(?:change|switch|replace)\s+(?:the\s+)?layout\s+(?:of|for|on)\s+(?:this\s+|the\s+)?(?:slide|page)\b/i.test(prompt);
+  return cnPositive || enPositive;
 }
 
 function recordMutatedSlide(tracker: RuntimeTracker, slide?: StudioSlide): void {
@@ -4982,7 +5043,7 @@ function resolveEffectiveBannedWords(): string[] {
   if (customStyle?.bannedWords !== undefined) {
     return customStyle.bannedWords;
   }
-  return DEFAULT_BANNED_WORDS;
+  return defaultBannedWords();
 }
 
 function runPassiveSlideCopyGuardrail(
@@ -5048,7 +5109,7 @@ async function executeStudioTool(
       name: call.name,
       output: {
         ok: false,
-        error: `当前处于「讲稿助手」专用模式，禁止调用版面/大纲工具 \`${call.name}\`。请仅使用讲稿相关工具（${[...SCRIPT_ONLY_TOOL_NAMES].join('、')}）。`,
+        error: `当前处于「讲稿助手」专用模式，禁止调用版面/大纲工具 \`${call.name}\`。请仅使用讲稿相关工具（${[...SCRIPT_ONLY_TOOL_NAMES].join(tr('、'))}）。`,
       },
     };
   }
@@ -5066,7 +5127,7 @@ async function executeStudioTool(
 
   // 2. ask_user records interactive options step and signals loop stop
   if (call.name === 'ask_user') {
-    const question = String(args.question || '').trim() || '请确认您的偏好：';
+    const question = String(args.question || '').trim() || tr('请确认您的偏好：');
     const detail = typeof args.detail === 'string' && args.detail.trim() ? args.detail.trim() : undefined;
     const options = Array.isArray(args.options)
       ? args.options
@@ -5094,7 +5155,7 @@ async function executeStudioTool(
       return {
         callId: call.id,
         name: call.name,
-        output: { ok: false, error: '【防扩散保护】指哪改哪仅允许修改选中页面的内容，请使用 edit_slide。' },
+        output: { ok: false, error: tr('【防扩散保护】指哪改哪仅允许修改选中页面的内容，请使用 edit_slide。') },
       };
     }
     if (params.refTarget?.blockId) {
@@ -5104,13 +5165,13 @@ async function executeStudioTool(
         return {
           callId: call.id,
           name: call.name,
-          output: { ok: false, error: `选中了受管组件，仅可通过 ${expectedBlockTool} 修改。` },
+          output: { ok: false, error: tr('选中了受管组件，仅可通过 {0} 修改。', expectedBlockTool) },
         };
       }
     }
     if (entryScope.mode === 'read-only') {
       if (entryScope.reason === 'missing-point-target') {
-        return { callId: call.id, name: call.name, output: { ok: false, error: '选中的页面已不存在，请重新选择。' } };
+        return { callId: call.id, name: call.name, output: { ok: false, error: tr('选中的页面已不存在，请重新选择。') } };
       }
       const scriptOnly = isScriptOnlyAgentRun(project, params.chatChannel, params.scriptOnlyMode);
       return {
@@ -5195,20 +5256,20 @@ async function executeStudioTool(
     const details = invalids.map((item) => {
       const reasonText =
         item.reason === 'out-of-scope'
-          ? '超出当前项目可见范围'
+          ? tr('超出当前项目可见范围')
           : item.reason === 'invalid-format'
             ? item.usage === 'studio-icon'
-              ? '格式无效（应为 ast_ 或 builtin:ri- 开头的合法 ID）'
-              : '格式无效（应为 ast_ 开头的合法 ID）'
+              ? tr('格式无效（应为 ast_ 或 builtin:ri- 开头的合法 ID）')
+              : tr('格式无效（应为 ast_ 开头的合法 ID）')
             : item.reason === 'materialize-failed'
-              ? '物化失败或原文件缺失'
+              ? tr('物化失败或原文件缺失')
               : item.assetId.toLowerCase().startsWith('builtin:')
-                ? '在内置图标集中不存在'
-                : '在资源库中不存在';
+                ? tr('在内置图标集中不存在')
+                : tr('在资源库中不存在');
       const sug =
         item.suggestions.length > 0
-          ? `；相近可用 ID：${item.suggestions.join('、')}`
-          : '；请先调用 search_asset_library 查询真实 assetId';
+          ? tr('；相近可用 ID：{0}', item.suggestions.join(tr('、')))
+          : tr('；请先调用 search_asset_library 查询真实 assetId');
       return `${item.usage === 'studio-icon' ? `data-studio-icon="${item.assetId}"` : `asset://${item.assetId}`}（${reasonText}${sug}）`;
     });
     return `【资源库引用校验失败，已拦截写入】检测到无效或越界的资源库引用：${details.join('；')}。请改用 search_asset_library 核实后的真实 assetId 重试。`;
@@ -5223,7 +5284,7 @@ async function executeStudioTool(
     if (rawAssetRefs === undefined || rawAssetRefs === null) return undefined;
     const coerced = coerceJsonArg<unknown[]>(rawAssetRefs, 'array');
     if (!coerced) {
-      warningsOut.push(`${slideLabel}: assetRefs 格式无效（需为对象数组）`);
+      warningsOut.push(tr('{0}: assetRefs 格式无效（需为对象数组）', slideLabel));
       return undefined;
     }
     const visibleById = new Map<string, LibraryAssetRecord>();
@@ -5247,7 +5308,7 @@ async function executeStudioTool(
       if (!isSafeAssetId(rawId)) {
         const sug = findClosestAssetIds(rawId, [...visibleById.values()], 3);
         warningsOut.push(
-          `${slideLabel}: assetId "${rawId}" 格式无效${sug.length ? `（相近真实 ID：${sug.join('、')}）` : ''}`,
+          tr('{0}: assetId "{1}" 格式无效{2}', slideLabel, rawId, sug.length ? tr('（相近真实 ID：{0}）', sug.join(tr('、'))) : ''),
         );
         continue;
       }
@@ -5255,7 +5316,7 @@ async function executeStudioTool(
       if (!rec) {
         const sug = findClosestAssetIds(rawId, [...visibleById.values()], 3);
         warningsOut.push(
-          `${slideLabel}: assetId "${rawId}" 不存在或超出当前项目可见范围${sug.length ? `（相近真实 ID：${sug.join('、')}）` : ''}`,
+          tr('{0}: assetId "{1}" 不存在或超出当前项目可见范围{2}', slideLabel, rawId, sug.length ? tr('（相近真实 ID：{0}）', sug.join(tr('、'))) : ''),
         );
         continue;
       }
@@ -5360,8 +5421,8 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: '读取设计源文档目录',
-            detail: sources.length > 0 ? `共 ${sources.length} 份设计源` : '暂未导入 PDF/HTML 设计文档',
+            title: tr('读取设计源文档目录'),
+            detail: sources.length > 0 ? tr('共 {0} 份设计源', sources.length) : tr('暂未导入 PDF/HTML 设计文档'),
           },
           true,
         );
@@ -5377,8 +5438,8 @@ async function executeStudioTool(
         const pageNumber = Math.max(1, Math.round(Number(args.pageNumber) || 1));
         const includeScreenshot = args.includeScreenshot !== false;
         if (!host.inspectDesignSource) {
-          recorder.updateTool(stepId, { status: 'error', detail: '当前环境不支持设计源读取' }, true);
-          return { callId: call.id, name: call.name, output: { ok: false, error: '当前运行环境不支持 inspect_design_source' } };
+          recorder.updateTool(stepId, { status: 'error', detail: tr('当前环境不支持设计源读取') }, true);
+          return { callId: call.id, name: call.name, output: { ok: false, error: tr('当前运行环境不支持 inspect_design_source') } };
         }
         const inspected = await host.inspectDesignSource(sourceId, pageNumber, includeScreenshot);
         const ok = inspected.output.ok !== false;
@@ -5386,10 +5447,10 @@ async function executeStudioTool(
           stepId,
           {
             status: ok ? 'done' : 'error',
-            title: `分析设计源第 ${pageNumber} 页`,
+            title: tr('分析设计源第 {0} 页', pageNumber),
             detail: ok
-              ? `${String(inspected.output.sourceName || sourceId)}${inspected.image ? ' · 已附视觉截图' : ''}`
-              : String(inspected.output.error || '读取失败'),
+              ? `${String(inspected.output.sourceName || sourceId)}${inspected.image ? (' ' + tr('· 已附视觉截图')) : ''}`
+              : String(inspected.output.error || tr('读取失败')),
           },
           true,
         );
@@ -5418,7 +5479,7 @@ async function executeStudioTool(
           name: s.templateMeta?.name || s.title,
           usage: s.templateMeta?.usage || '',
           capacity: s.templateMeta?.capacity || '',
-          images: s.templateMeta?.images || '无',
+          images: s.templateMeta?.images || tr('无'),
         }));
 
         const styleMdFull = draft?.styleMd ?? '';
@@ -5558,8 +5619,8 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: '读取当前模板设计规范',
-            detail: draft ? `${draft.name} · ${project.slides.length} 个版式` : '尚未保存设计规范',
+            title: tr('读取当前模板设计规范'),
+            detail: draft ? tr('{0} · {1} 个版式', draft.name, project.slides.length) : tr('尚未保存设计规范'),
           },
           true,
         );
@@ -5576,16 +5637,16 @@ async function executeStudioTool(
           if (scope.mode !== 'unrestricted') {
             const primary =
               scope.mode === 'single-active' || scope.mode === 'scoped' ? scope.primarySlideNumber : undefined;
-            const focusLabel = primary ? `L${pad2(primary)}` : '当前版式';
+            const focusLabel = primary ? `L${pad2(primary)}` : tr('当前版式');
             const errMsg = `【防扩散保护已拦截】当前模板已有 ${project.slides.length} 个版式，修改全局色板/规范属于全套视觉变更，但用户未明确说明要改动整套模板。请先调用 ask_user 让用户确认是「仅调整当前版式 ${focusLabel}」还是「更新整套模板规范并同步全部 ${project.slides.length} 个版式」。`;
-            recorder.updateTool(stepId, { status: 'error', detail: '已拦截未经确认的全局模板规范修改' }, true);
+            recorder.updateTool(stepId, { status: 'error', detail: tr('已拦截未经确认的全局模板规范修改') }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error: errMsg } };
           }
         }
         const prev = project.templateDraft;
-        const name = String(args.name || prev?.name || project.title || '自定义模板').trim();
-        const vibe = String(args.vibe || prev?.vibe || '自定义提取设计系统').trim();
-        const suitableFor = String(args.suitableFor || prev?.suitableFor || '通用汇报与方案展示').trim();
+        const name = String(args.name || prev?.name || project.title || tr('自定义模板')).trim();
+        const vibe = String(args.vibe || prev?.vibe || tr('自定义提取设计系统')).trim();
+        const suitableFor = String(args.suitableFor || prev?.suitableFor || tr('通用汇报与方案展示')).trim();
         const accentColor = String(args.accentColor || prev?.accentColor || '#1A56C2').trim();
         const pageBg = String(args.pageBg || prev?.pageBg || '#FFFFFF').trim();
         const palette = Array.isArray(args.palette)
@@ -5598,13 +5659,13 @@ async function executeStudioTool(
         const rawShell = restoreRedactedSlideHtml(String(args.shellHtml || prev?.shellHtml || '').trim(), project.id);
         const unresolvedShellTokens = findUnresolvedRedactedTokens(rawShell);
         if (unresolvedShellTokens.length > 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: 'shellHtml 存在未还原的折叠资源占位符' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('shellHtml 存在未还原的折叠资源占位符') }, true);
           return {
             callId: call.id,
             name: call.name,
             output: {
               ok: false,
-              error: `shellHtml 包含无法还原的折叠占位符（${unresolvedShellTokens.slice(0, 3).join(', ')}），请重新读取后再保存。`,
+              error: tr('shellHtml 包含无法还原的折叠占位符（{0}），请重新读取后再保存。', unresolvedShellTokens.slice(0, 3).join(', ')),
             },
           };
         }
@@ -5657,8 +5718,8 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: `写入模板设计规范《${name}》`,
-            detail: `主色 ${accentColor} · 底色 ${pageBg} · style.md ${styleMd.length} 字`,
+            title: tr('写入模板设计规范《{0}》', name),
+            detail: tr('主色 {0} · 底色 {1} · style.md {2} 字', accentColor, pageBg, styleMd.length),
           },
           true,
         );
@@ -5680,26 +5741,26 @@ async function executeStudioTool(
       case 'save_template_layout': {
         const layoutId = String(args.layoutId || '').trim() || `layout-${pad2(project.slides.length + 1)}`;
         const layoutName = String(args.layoutName || layoutId).trim();
-        const usage = String(args.usage || '通用内容版式').trim();
-        const capacity = String(args.capacity || '按卡片容量控制字数').trim();
-        const images = String(args.images || '无').trim();
+        const usage = String(args.usage || tr('通用内容版式')).trim();
+        const capacity = String(args.capacity || tr('按卡片容量控制字数')).trim();
+        const images = String(args.images || tr('无')).trim();
         const rawHtml = restoreRedactedSlideHtml(String(args.sectionHtml || '').trim(), project.id);
         const unresolvedTokens = findUnresolvedRedactedTokens(rawHtml);
         if (unresolvedTokens.length > 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '存在未还原的折叠资源占位符' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('存在未还原的折叠资源占位符') }, true);
           return {
             callId: call.id,
             name: call.name,
             output: {
               ok: false,
-              error: `sectionHtml 包含无法还原的折叠占位符（${unresolvedTokens.slice(0, 3).join(', ')}），请重新调用 read_slide 或改用 edit_slide 局部编辑，避免覆盖原图/SVG。`,
+              error: tr('sectionHtml 包含无法还原的折叠占位符（{0}），请重新调用 read_slide 或改用 edit_slide 局部编辑，避免覆盖原图/SVG。', unresolvedTokens.slice(0, 3).join(', ')),
             },
           };
         }
         const sanitizedSectionHtml = sanitizeSectionHtml(extractCleanSectionOnly(rawHtml, ''));
         if (!sanitizedSectionHtml) {
-          recorder.updateTool(stepId, { status: 'error', detail: '缺少合法的 <section> HTML' }, true);
-          return { callId: call.id, name: call.name, output: { ok: false, error: 'sectionHtml 必须包含完整的 <section>...</section>' } };
+          recorder.updateTool(stepId, { status: 'error', detail: tr('缺少合法的 <section> HTML') }, true);
+          return { callId: call.id, name: call.name, output: { ok: false, error: tr('sectionHtml 必须包含完整的 <section>...</section>') } };
         }
 
         const requestedSlideNum = Math.round(Number(args.slideNumber) || 0);
@@ -5727,13 +5788,13 @@ async function executeStudioTool(
               ? null
               : checkSlideMutationGuard(project, params, tracker, targetIdx + 1, existing);
           if (scopeErr) {
-            recorder.updateTool(stepId, { status: 'error', detail: `防扩散保护拦截 L${pad2(targetIdx + 1)}` }, true);
+            recorder.updateTool(stepId, { status: 'error', detail: tr('防扩散保护拦截 L{0}', pad2(targetIdx + 1)) }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error: scopeErr } };
           }
-          host.pushRevision(existing, `Agent 更新版式 ${layoutId}`);
+          host.pushRevision(existing, tr('Agent 更新版式 {0}', layoutId));
           existing.layoutId = layoutId;
           existing.title = layoutName;
-          existing.chapter = '模板版式';
+          existing.chapter = tr('模板版式');
           existing.conclusion = usage;
           existing.status = 'done';
           existing.error = undefined;
@@ -5745,7 +5806,7 @@ async function executeStudioTool(
           const created: StudioSlide = {
             id: `tpl-${Date.now().toString(36)}-${targetIdx + 1}`,
             layoutId,
-            chapter: '模板版式',
+            chapter: tr('模板版式'),
             title: layoutName,
             conclusion: usage,
             status: 'done',
@@ -5768,7 +5829,7 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: `${isUpdate ? '更新' : '新增'}模板版式 L${pad2(targetIdx + 1)}（${layoutName}）`,
+            title: tr('{0}模板版式 L{1}（{2}）', isUpdate ? tr('更新') : tr('新增'), pad2(targetIdx + 1), layoutName),
             detail: `@layout ${layoutId}`,
             slideIndex: targetIdx,
           },
@@ -5789,16 +5850,16 @@ async function executeStudioTool(
       case 'generate_template_layouts_batch': {
         const draft = project.templateDraft;
         if (!draft || !draft.styleMd.trim()) {
-          recorder.updateTool(stepId, { status: 'error', detail: '请先调用 save_template_spec 保存设计规范' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('请先调用 save_template_spec 保存设计规范') }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: '请先调用 save_template_spec 写入模板色板、styleMd 与 shellHtml，再批量生成版式。' },
+            output: { ok: false, error: tr('请先调用 save_template_spec 写入模板色板、styleMd 与 shellHtml，再批量生成版式。') },
           };
         }
         if (!host.generateTemplateLayout) {
-          recorder.updateTool(stepId, { status: 'error', detail: '当前环境不支持批量生成模板版式' }, true);
-          return { callId: call.id, name: call.name, output: { ok: false, error: '当前运行环境不支持 generate_template_layouts_batch' } };
+          recorder.updateTool(stepId, { status: 'error', detail: tr('当前环境不支持批量生成模板版式') }, true);
+          return { callId: call.id, name: call.name, output: { ok: false, error: tr('当前运行环境不支持 generate_template_layouts_batch') } };
         }
 
         const parsedBatch = parseTemplateBatchLayoutsInput(args);
@@ -5808,8 +5869,8 @@ async function executeStudioTool(
             {
               status: 'error',
               detail: parsedBatch.nullCount
-                ? `layouts 参数含 ${parsedBatch.nullCount}/${parsedBatch.totalCount} 个空项，需改传 layoutsJson`
-                : '版式清单参数校验失败',
+                ? tr('layouts 参数含 {0}/{1} 个空项，需改传 layoutsJson', parsedBatch.nullCount, parsedBatch.totalCount)
+                : tr('版式清单参数校验失败'),
             },
             true,
           );
@@ -5846,9 +5907,9 @@ async function executeStudioTool(
               incomingById.get(id) ?? {
                 id,
                 name: s.templateMeta?.name || s.title || id,
-                usage: s.templateMeta?.usage || s.conclusion || '通用内容版式',
-                capacity: s.templateMeta?.capacity || '控制文案不溢出 1920×1080 容器',
-                images: s.templateMeta?.images || '无',
+                usage: s.templateMeta?.usage || s.conclusion || tr('通用内容版式'),
+                capacity: s.templateMeta?.capacity || tr('控制文案不溢出 1920×1080 容器'),
+                images: s.templateMeta?.images || tr('无'),
                 structureNotes: s.templateMeta?.usage || s.conclusion || '',
               }
             );
@@ -5875,7 +5936,7 @@ async function executeStudioTool(
           const scope = resolveChatMutationScope(project, params, tracker);
           if (scope.mode !== 'unrestricted') {
             const errMsg = `【防全量重做保护已拦截】当前模板已有 ${project.slides.length} 个版式，且用户未明确要求重做整套模板，禁止调用 generate_template_layouts_batch 批量替换！局部修改请对目标版式调用 read_slide + edit_slide 或 save_template_layout；若需重做全部版式请先调用 ask_user 向用户确认。`;
-            recorder.updateTool(stepId, { status: 'error', detail: '防全量重做保护已拦截' }, true);
+            recorder.updateTool(stepId, { status: 'error', detail: tr('防全量重做保护已拦截') }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error: errMsg } };
           }
         }
@@ -5894,7 +5955,7 @@ async function executeStudioTool(
             ...prev,
             id: prev?.id ?? `tpl-${crypto.randomUUID()}`,
             layoutId: l.id,
-            chapter: '模板版式',
+            chapter: tr('模板版式'),
             title: l.name,
             conclusion: l.usage,
             status: 'generating' as const,
@@ -5971,16 +6032,16 @@ async function executeStudioTool(
             .map((i) => ({ slideIndex: i, label: `L${pad2(i + 1)} ${planned[i].name}` }));
           const detail =
             activeSlides.length === 1
-              ? `正在制作 ${activeSlides[0].label}`
+              ? tr('正在制作 {0}', activeSlides[0].label)
               : activeSlides.length > 1
-                ? `正在并发制作 ${activeSlides.map((s) => s.label.split(/\s+/)[0]).join('、')}`
+                ? tr('正在并发制作 {0}', activeSlides.map((s) => s.label.split(/\s+/)[0]).join(tr('、')))
                 : latestLabel
-                  ? `最新更新 ${latestLabel}`
+                  ? tr('最新更新 {0}', latestLabel)
                   : undefined;
           recorder.updateTool(
             stepId,
             {
-              title: `批量制作模板版式（${doneCount}/${total}）`,
+              title: tr('批量制作模板版式（{0}/{1}）', doneCount, total),
               ...(detail ? { detail } : {}),
               progressDone: doneCount,
               progressTotal: total,
@@ -6065,11 +6126,11 @@ async function executeStudioTool(
             attemptedInCall += 1;
             host.setProgress({
               stage: 'slides',
-              label: `正在制作模板版式（${doneCount}/${total}）`,
+              label: tr('正在制作模板版式（{0}/{1}）', doneCount, total),
               done: doneCount,
               total,
             });
-            syncLiveTemplateStep(layoutSucceeded ? `L${pad2(idx + 1)}《${spec.name}》` : `L${pad2(idx + 1)} 生成失败`);
+            syncLiveTemplateStep(layoutSucceeded ? `L${pad2(idx + 1)}${tr('《{0}》', spec.name)}` : tr('L{0} 生成失败', pad2(idx + 1)));
             persistChain = persistChain
               .catch(() => {})
               .then(async () => {
@@ -6120,11 +6181,11 @@ async function executeStudioTool(
         const formatBatchTokens = (n: number) =>
           n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n);
         const cacheDetail = hasCacheTotals && batchUsage.inputTokens > 0
-          ? `缓存 ${Math.round((batchUsage.cachedInputTokens / batchUsage.inputTokens) * 100)}%`
-          : '缓存数据不完整';
+          ? tr('缓存 {0}%', Math.round((batchUsage.cachedInputTokens / batchUsage.inputTokens) * 100))
+          : tr('缓存数据不完整');
         const batchUsageSuffix = batchUsageSummary
-          ? ` · 已记录 ${formatBatchTokens(batchUsageSummary.totalTokens)} tokens（${cacheDetail}）`
-          : ' · 用量未报告';
+          ? (' ' + tr('· 已记录 {0} tokens（{1}）', formatBatchTokens(batchUsageSummary.totalTokens), cacheDetail))
+          : (' ' + tr('· 用量未报告'));
         const usageOutput = batchUsageSummary ? { subcallUsage: batchUsageSummary } : {};
 
         if (remainingLayoutIds.length > 0) {
@@ -6132,11 +6193,11 @@ async function executeStudioTool(
             if (failedLayouts.length > 0) {
               tracker.partialTemplateReplacement = undefined;
               tracker.plannedTemplateLayouts = undefined;
-              recorder.updateTool(stepId, { status: 'error', detail: `原有版式已保留，批量更新未生效${batchUsageSuffix}` }, true);
+              recorder.updateTool(stepId, { status: 'error', detail: tr('原有版式已保留，批量更新未生效{0}', batchUsageSuffix) }, true);
               return {
                 callId: call.id,
                 name: call.name,
-                output: { ok: false, failed: failedLayouts, failedLayoutIds, error: '批量更新失败，已保留原稿。', ...usageOutput },
+                output: { ok: false, failed: failedLayouts, failedLayoutIds, error: tr('批量更新失败，已保留原稿。'), ...usageOutput },
               };
             }
             tracker.partialTemplateReplacement = new Map(
@@ -6155,8 +6216,8 @@ async function executeStudioTool(
             stepId,
             {
               status: 'done',
-              title: `批量制作模板版式（分段已完成 ${doneCount}/${total} 个）`,
-              detail: `本批成功 ${succeededInCall} 个${failedLayoutIds.length > 0 ? `，失败 ${failedLayoutIds.length} 个` : ''}，剩余 ${remainingLayoutIds.length} 个自动续批生成${batchUsageSuffix}`,
+              title: tr('批量制作模板版式（分段已完成 {0}/{1} 个）', doneCount, total),
+              detail: tr('本批成功 {0} 个{1}，剩余 {2} 个自动续批生成{3}', succeededInCall, failedLayoutIds.length > 0 ? tr('，失败 {0} 个', failedLayoutIds.length) : '', remainingLayoutIds.length, batchUsageSuffix),
               progressDone: doneCount,
               progressTotal: total,
               completedSlides: [...completedLayouts].sort((a, b) => a.slideIndex - b.slideIndex),
@@ -6187,15 +6248,15 @@ async function executeStudioTool(
         tracker.partialTemplateReplacement = undefined;
         tracker.plannedTemplateLayouts = undefined;
         if (replacingDraft && failedLayouts.length > 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: `原有版式已保留，批量更新未生效${batchUsageSuffix}` }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('原有版式已保留，批量更新未生效{0}', batchUsageSuffix) }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, failed: failedLayouts, failedLayoutIds, error: '批量更新失败，已保留原稿。', ...usageOutput },
+            output: { ok: false, failed: failedLayouts, failedLayoutIds, error: tr('批量更新失败，已保留原稿。'), ...usageOutput },
           };
         }
         if (replacingDraft) {
-          for (const slide of project.slides) host.pushRevision(slide, '重新生成模板版式');
+          for (const slide of project.slides) host.pushRevision(slide, tr('重新生成模板版式'));
           project.slides = batchSlides;
           for (const s of batchSlides) {
             if (s.id) tracker.createdSlideIds.add(s.id);
@@ -6215,11 +6276,11 @@ async function executeStudioTool(
           stepId,
           {
             status: doneCount === 0 ? 'error' : 'done',
-            title: `模板版式制作完成（${doneCount}/${total} 个）`,
+            title: tr('模板版式制作完成（{0}/{1} 个）', doneCount, total),
             detail: `${
               failedLayoutIds.length > 0
-                ? `${failedLayoutIds.length} 个版式生成失败（${failedLayoutIds.join(', ')}），可单独补生成`
-                : '全部版式已上画布，下一步执行 1920×1080 真实版面质检'
+                ? tr('{0} 个版式生成失败（{1}），可单独补生成', failedLayoutIds.length, failedLayoutIds.join(', '))
+                : tr('全部版式已上画布，下一步执行 1920×1080 真实版面质检')
             }${batchUsageSuffix}`,
             progressDone: doneCount,
             progressTotal: total,
@@ -6250,16 +6311,16 @@ async function executeStudioTool(
 
       case 'publish_template': {
         if (!host.publishTemplate) {
-          recorder.updateTool(stepId, { status: 'error', detail: '当前环境不支持发布模板' }, true);
-          return { callId: call.id, name: call.name, output: { ok: false, error: '当前运行环境不支持 publish_template' } };
+          recorder.updateTool(stepId, { status: 'error', detail: tr('当前环境不支持发布模板') }, true);
+          return { callId: call.id, name: call.name, output: { ok: false, error: tr('当前运行环境不支持 publish_template') } };
         }
         const published = await host.publishTemplate();
         recorder.updateTool(
           stepId,
           {
             status: 'done',
-            title: `已发布模板《${published.name}》到模板库`,
-            detail: `ID: ${published.id} · ${published.layouts.length} 个版式`,
+            title: tr('已发布模板《{0}》到模板库', published.name),
+            detail: tr('ID: {0} · {1} 个版式', published.id, published.layouts.length),
           },
           true,
         );
@@ -6287,8 +6348,8 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: '分析样稿叙事体裁骨架',
-            detail: `共 ${analysis.sourceSummary.totalPages} 页 · 标题均长 ${analysis.titleStats.avgChars} 字 · 建议默认 ${analysis.inferredDefaults.defaultChromeMode}`,
+            title: tr('分析样稿叙事体裁骨架'),
+            detail: tr('共 {0} 页 · 标题均长 {1} 字 · 建议默认 {2}', analysis.sourceSummary.totalPages, analysis.titleStats.avgChars, analysis.inferredDefaults.defaultChromeMode),
           },
           true,
         );
@@ -6356,10 +6417,8 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: `已保存自定义体裁包《${saved.name}》`,
-            detail: `ID: ${saved.id} · 默认 ${saved.defaultDeliveryMode} / ${saved.defaultChromeMode}${
-              boundTarget === 'template-draft' ? ' · 已配对当前模板' : ''
-            }`,
+            title: tr('已保存自定义体裁包《{0}》', saved.name),
+            detail: tr('ID: {0} · 默认 {1} / {2}{3}', saved.id, saved.defaultDeliveryMode, saved.defaultChromeMode, boundTarget === 'template-draft' ? (' ' + tr('· 已配对当前模板')) : ''),
           },
           true,
         );
@@ -6383,7 +6442,7 @@ async function executeStudioTool(
 
       case 'read_wiki_page': {
         const slug = String(args.slug || 'index').trim();
-        const fullContent = host.readWikiPage ? await host.readWikiPage(slug) : '当前方案尚未关联项目知识库。';
+        const fullContent = host.readWikiPage ? await host.readWikiPage(slug) : tr('当前方案尚未关联项目知识库。');
         const cap = params.mcpToolMaxChars ?? 32_000;
         const defaultMax = params.mcpToolMaxChars ?? 16_000;
         const rawMax = Number(args.maxChars);
@@ -6399,8 +6458,8 @@ async function executeStudioTool(
         const nextOffset = hasMore ? offset + slice.length : null;
         const detail =
           hasMore || offset > 0
-            ? `读取知识页 ${slug}（${slice.length}/${fullContent.length} 字）`
-            : `读取知识页 ${slug}（${fullContent.length} 字）`;
+            ? tr('读取知识页 {0}（{1}/{2} 字）', slug, slice.length, fullContent.length)
+            : tr('读取知识页 {0}（{1} 字）', slug, fullContent.length);
         recorder.updateTool(stepId, { status: 'done', detail }, true);
         return {
           callId: call.id,
@@ -6426,7 +6485,7 @@ async function executeStudioTool(
         const rawContent =
           host.searchWiki && query
             ? await host.searchWiki(query)
-            : '当前方案尚未关联项目知识库或缺少检索词。';
+            : tr('当前方案尚未关联项目知识库或缺少检索词。');
         let content = rawContent;
         let truncated = false;
         if (params.mcpToolMaxChars && params.mcpToolMaxChars > 0) {
@@ -6439,7 +6498,7 @@ async function executeStudioTool(
             truncated = true;
           }
         }
-        recorder.updateTool(stepId, { status: 'done', detail: `检索「${query.slice(0, 18)}」完成` }, true);
+        recorder.updateTool(stepId, { status: 'done', detail: tr('检索「{0}」完成', query.slice(0, 18)) }, true);
         return {
           callId: call.id,
           name: call.name,
@@ -6460,8 +6519,8 @@ async function executeStudioTool(
         if (action === 'search') {
           const query = String(args.query || '').trim();
           if (!query) {
-            recorder.updateTool(stepId, { status: 'error', detail: '缺少检索词 query' }, true);
-            return { callId: call.id, name: call.name, output: { ok: false, error: '请传入检索词 query' } };
+            recorder.updateTool(stepId, { status: 'error', detail: tr('缺少检索词 query') }, true);
+            return { callId: call.id, name: call.name, output: { ok: false, error: tr('请传入检索词 query') } };
           }
           const indexes = files.map((f) =>
             indexPassages(splitPassages(f.text).map((text) => ({ source: f.name, text }))),
@@ -6471,7 +6530,7 @@ async function executeStudioTool(
             stepId,
             {
               status: 'done',
-              detail: hits.length > 0 ? `命中 ${hits.length} 段相关资料` : '未命中精确词，已返回背景说明',
+              detail: hits.length > 0 ? tr('命中 {0} 段相关资料', hits.length) : tr('未命中精确词，已返回背景说明'),
             },
             true,
           );
@@ -6493,11 +6552,11 @@ async function executeStudioTool(
           const fileIndex = Math.max(0, Number(args.fileIndex) || 0);
           const file = files[fileIndex];
           if (!file) {
-            recorder.updateTool(stepId, { status: 'error', detail: `文件序号 ${fileIndex} 不存在` }, true);
+            recorder.updateTool(stepId, { status: 'error', detail: tr('文件序号 {0} 不存在', fileIndex) }, true);
             return {
               callId: call.id,
               name: call.name,
-              output: { ok: false, error: `无效的 fileIndex=${fileIndex}，当前共有 ${files.length} 份文件` },
+              output: { ok: false, error: tr('无效的 fileIndex={0}，当前共有 {1} 份文件', fileIndex, files.length) },
             };
           }
           const offset = Math.max(0, Number(args.offset) || 0);
@@ -6511,7 +6570,7 @@ async function executeStudioTool(
             stepId,
             {
               status: 'done',
-              detail: `《${file.name}》字符 ${offset}～${offset + slice.length} / ${file.chars}`,
+              detail: tr('《{0}》字符 {1}～{2} / {3}', file.name, offset, offset + slice.length, file.chars),
             },
             true,
           );
@@ -6534,8 +6593,8 @@ async function executeStudioTool(
         const includeFull = totalChars <= (params.mcpToolMaxChars ?? 36_000);
         const previewLimit = params.mcpToolMaxChars ? 600 : 1200;
         const mediaParts = [
-          uploadedImages ? `${uploadedImages.length} 张上传图片` : '',
-          uploadedVideos ? `${uploadedVideos.length} 个上传视频` : '',
+          uploadedImages ? tr('{0} 张上传图片', uploadedImages.length) : '',
+          uploadedVideos ? tr('{0} 个上传视频', uploadedVideos.length) : '',
         ].filter(Boolean);
         recorder.updateTool(
           stepId,
@@ -6543,12 +6602,12 @@ async function executeStudioTool(
             status: 'done',
             detail:
               files.length > 0
-                ? `共 ${files.length} 份文档（${totalChars.toLocaleString()} 字）${mediaParts.length ? ` · ${mediaParts.join(' · ')}` : ''}`
+                ? tr('共 {0} 份文档（{1} 字）{2}', files.length, totalChars.toLocaleString(), mediaParts.length ? ` · ${mediaParts.join(' · ')}` : '')
                 : mediaParts.length > 0
-                  ? `共 ${mediaParts.join(' · ')}`
+                  ? tr('共 {0}', mediaParts.join(' · '))
                   : project.brief.background.trim()
-                    ? '已读取汇报背景与口径说明'
-                    : '当前暂无外部文档',
+                    ? tr('已读取汇报背景与口径说明')
+                    : tr('当前暂无外部文档'),
           },
           true,
         );
@@ -6591,8 +6650,8 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: `查阅风格与设计规范（${targetCat.name}）`,
-            detail: `支持 auto 自适应排版 + ${targetCat.layouts.length} 种参考版式${includeFullStyleMd ? '（含完整 CSS 规范）' : ''}`,
+            title: tr('查阅风格与设计规范（{0}）', displayStyleName(targetCat)),
+            detail: tr('支持 auto 自适应排版 + {0} 种参考版式{1}', targetCat.layouts.length, includeFullStyleMd ? tr('（含完整 CSS 规范）') : ''),
           },
           true,
         );
@@ -6610,7 +6669,7 @@ async function executeStudioTool(
               ...(includeFullStyleMd && docs ? { styleRulesExcerpt: docs.styleMd } : {}),
               autoLayout: {
                 id: AUTO_LAYOUT_ID,
-                name: '随内容自适应',
+                name: tr('随内容自适应'),
                 usage: '推荐用于正文内容页：保留本套风格标准页眉/页脚/色板，按每页真实条目、层级、表格或流程步数自由编排，绝不压缩或硬凑页数',
               },
               layoutsSummary: compactLayouts,
@@ -6635,8 +6694,8 @@ async function executeStudioTool(
           ? args.layoutIds.map((x) => String(x).trim()).filter(Boolean).slice(0, 4)
           : [];
         if (requested.length === 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '未指定 layoutIds' }, true);
-          return { callId: call.id, name: call.name, output: { ok: false, error: '请至少指定 1 个 layoutId' } };
+          recorder.updateTool(stepId, { status: 'error', detail: tr('未指定 layoutIds') }, true);
+          return { callId: call.id, name: call.name, output: { ok: false, error: tr('请至少指定 1 个 layoutId') } };
         }
         const cat = getStyleCatalog(styleId) ?? listStyleCatalogs()[0];
         const templates: Record<string, { valid: boolean; capacity?: string; usage?: string; sectionHtml?: string }> =
@@ -6667,7 +6726,7 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            detail: `已提取 ${requested.join(', ')} 页框/模板`,
+            detail: tr('已提取 {0} 页框/模板', requested.join(', ')),
           },
           true,
         );
@@ -6687,9 +6746,7 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            detail: `${project.slides.length} 页幻灯片 · 大纲 ${project.outline?.slides.length ?? 0} 页${
-              pendingOutline.length > 0 ? `（含 ${pendingOutline.length} 页待生成）` : ''
-            }`,
+            detail: tr('{0} 页幻灯片 · 大纲 {1} 页{2}', project.slides.length, project.outline?.slides.length ?? 0, pendingOutline.length > 0 ? tr('（含 {0} 页待生成）', pendingOutline.length) : ''),
           },
           true,
         );
@@ -6758,7 +6815,7 @@ async function executeStudioTool(
           const combinedPrompt = [params.userPrompt, ...tracker.extraUserPrompts].join('\n');
           if (scope.mode !== 'unrestricted' && !REWRITE_OUTLINE_INTENT_RE.test(combinedPrompt)) {
             const errMsg = `【防全量重做保护已拦截】当前已生成 ${project.slides.length} 页幻灯片，且用户未要求重写整份大纲或重做全套。局部修改请直接对目标页调用 read_slide + edit_slide（不要重写整份大纲）；若确实需要大幅重构整套大纲，请先调用 ask_user 向用户确认。`;
-            recorder.updateTool(stepId, { status: 'error', detail: '已拦截成稿后整份重写大纲' }, true);
+            recorder.updateTool(stepId, { status: 'error', detail: tr('已拦截成稿后整份重写大纲') }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error: errMsg } };
           }
         }
@@ -6770,8 +6827,8 @@ async function executeStudioTool(
 
         const rawSlides = coerceJsonArg<Record<string, unknown>[]>(args.slides, 'array') ?? [];
         if (rawSlides.length === 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '大纲页列表为空' }, true);
-          return { callId: call.id, name: call.name, output: { ok: false, error: 'slides 不能为空' } };
+          recorder.updateTool(stepId, { status: 'error', detail: tr('大纲页列表为空') }, true);
+          return { callId: call.id, name: call.name, output: { ok: false, error: tr('slides 不能为空') } };
         }
 
         const combinedWritePrompt = [params.userPrompt, ...tracker.extraUserPrompts].join('\n');
@@ -6805,7 +6862,7 @@ async function executeStudioTool(
           let lid: string;
           if (!requestedLid) {
             lid = idx === 0 ? 'cover' : AUTO_LAYOUT_ID;
-            adjustedLayouts.push(`P${pad2(idx + 1)}: (空) -> ${lid}`);
+            adjustedLayouts.push(tr('P{0}: (空) -> {1}', pad2(idx + 1), lid));
           } else if (isAutoLayout(requestedLid)) {
             lid = AUTO_LAYOUT_ID;
           } else if (hasLayout(chosenStyle, requestedLid)) {
@@ -6835,7 +6892,7 @@ async function executeStudioTool(
           return {
             id: project.outline?.slides[idx]?.id || `s-${Date.now().toString(36)}-${idx + 1}`,
             chapter: String(s.chapter || '').trim() || activePlaybook.defaultChapterFallback,
-            title: String(s.title || '').trim() || `第 ${idx + 1} 页`,
+            title: String(s.title || '').trim() || tr('第 {0} 页', idx + 1),
             layoutId: lid,
             conclusion: String(s.conclusion || '').trim(),
             pointsMarkdown: normalizeEscapedMarkdownNewlines(String(s.pointsMarkdown || '')),
@@ -6862,7 +6919,7 @@ async function executeStudioTool(
         const brandName =
           String(args.brandName || '')
             .replace(/品牌名称|BRAND NAME/gi, '')
-            .trim() || '方案组';
+            .trim() || tr('方案组');
 
         const defaultQaSec = getDefaultPlaybookQaSec(activePlaybook.id);
         const outline: StudioOutline = {
@@ -6907,8 +6964,8 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: `写入${activePlaybook.id === 'solution-pitch' ? '方案' : activePlaybook.name}大纲《${outline.projectName}》（${outline.slides.length} 页）`,
-            detail: `体裁：${activePlaybook.name} · 风格：${getStylePreset(outline.styleId).name} · 预计讲演 ${Math.round(outline.talkSec / 60)} 分钟`,
+            title: tr('写入{0}大纲《{1}》（{2} 页）', activePlaybook.id === 'solution-pitch' ? tr('方案') : displayPlaybookName(activePlaybook), outline.projectName, outline.slides.length),
+            detail: tr('体裁：{0} · 风格：{1} · 预计讲演 {2} 分钟', displayPlaybookName(activePlaybook), displayStyleName(getStylePreset(outline.styleId)), Math.round(outline.talkSec / 60)),
             items: outline.slides
               .slice(0, 12)
               .map((s, i) => `P${pad2(i + 1)} [${s.layoutId}] ${s.title}`),
@@ -6973,8 +7030,8 @@ async function executeStudioTool(
             const sampleNames = visibleProductAssets
               .slice(0, 3)
               .map((r) => `${r.id}(${r.name})`)
-              .join('、');
-            assetReuseHint = `检测到资源库已有 ${visibleProductAssets.length} 项真实产品素材（如 ${sampleNames}），但 ${flaggedPages.join('、')} 的 visualBrief 要求 AI 生图生成产品界面且未绑定 assetRefs。建议调用 search_asset_library(kind="product") 复核并用 patch_outline 优先绑定真实产品截图。`;
+              .join(tr('、'));
+            assetReuseHint = `检测到资源库已有 ${visibleProductAssets.length} 项真实产品素材（如 ${sampleNames}），但 ${flaggedPages.join(tr('、'))} 的 visualBrief 要求 AI 生图生成产品界面且未绑定 assetRefs。建议调用 search_asset_library(kind="product") 复核并用 patch_outline 优先绑定真实产品截图。`;
           }
         }
 
@@ -6999,18 +7056,18 @@ async function executeStudioTool(
 
       case 'patch_outline': {
         if (!project.outline) {
-          recorder.updateTool(stepId, { status: 'error', detail: '当前尚无大纲可修订' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('当前尚无大纲可修订') }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: '当前项目还没有大纲，请先调用 write_outline 创建完整大纲' },
+            output: { ok: false, error: tr('当前项目还没有大纲，请先调用 write_outline 创建完整大纲') },
           };
         }
         const outline = project.outline;
         const meta = coerceJsonArg<Record<string, unknown>>(args.meta, 'object') ?? {};
         const ops = coerceJsonArg<Record<string, unknown>[]>(args.ops, 'array') ?? [];
         if (Object.keys(meta).length === 0 && ops.length === 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '未收到有效的 meta 或 ops 参数' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('未收到有效的 meta 或 ops 参数') }, true);
           return {
             callId: call.id,
             name: call.name,
@@ -7030,13 +7087,13 @@ async function executeStudioTool(
             const currentPlaybookId = getDeckPlaybook(outline.playbookId).id;
             if (!pinnedId && requestedMetaPlaybook && requestedMetaPlaybook !== currentPlaybookId) {
               const errMsg = `【防扩散保护已拦截】切换整套文稿体裁（${currentPlaybookId} → ${requestedMetaPlaybook}）会影响全局叙事与页框策略，但用户未明确要求全局切换体裁。若只需在局部新增/修改单页类型（如插入操作步骤页），请在对应页设置 slide.archetype 与 slide.chromeMode；若不确定范围，请先调用 ask_user 向用户确认。`;
-              recorder.updateTool(stepId, { status: 'error', detail: '已拦截未经确认的全局体裁切换' }, true);
+              recorder.updateTool(stepId, { status: 'error', detail: tr('已拦截未经确认的全局体裁切换') }, true);
               return { callId: call.id, name: call.name, output: { ok: false, error: errMsg } };
             }
             const requestedMetaStyle = resolveValidStyleId(meta.styleId);
             if (requestedMetaStyle && requestedMetaStyle !== outline.styleId) {
               const errMsg = `【防扩散保护已拦截】切换大纲视觉风格（${outline.styleId} → ${requestedMetaStyle}）会影响整套全部 ${project.slides.length} 页，但用户未明确要求切换整套风格。若只是想局部调色，请用 read_slide + edit_slide 调整当前页；若不确定范围，请先调用 ask_user 向用户确认。`;
-              recorder.updateTool(stepId, { status: 'error', detail: '已拦截未经确认的全局风格切换' }, true);
+              recorder.updateTool(stepId, { status: 'error', detail: tr('已拦截未经确认的全局风格切换') }, true);
               return { callId: call.id, name: call.name, output: { ok: false, error: errMsg } };
             }
             for (const item of ops) {
@@ -7049,7 +7106,7 @@ async function executeStudioTool(
                   : project.slides[sn - 1];
                 const scopeErr = checkSlideMutationGuard(project, params, tracker, sn, targetExistingSlide);
                 if (scopeErr) {
-                  recorder.updateTool(stepId, { status: 'error', detail: `防扩散保护拦截大纲 P${pad2(sn)}` }, true);
+                  recorder.updateTool(stepId, { status: 'error', detail: tr('防扩散保护拦截大纲 P{0}', pad2(sn)) }, true);
                   return { callId: call.id, name: call.name, output: { ok: false, error: scopeErr } };
                 }
               }
@@ -7200,7 +7257,7 @@ async function executeStudioTool(
             outline.slides.splice(idx, 0, {
               id: newId,
               chapter: String(patch.chapter || activePb.defaultChapterFallback).trim(),
-              title: String(patch.title || '新增页面').trim(),
+              title: String(patch.title || tr('新增页面')).trim(),
               layoutId: lid,
               conclusion: String(patch.conclusion || '').trim(),
               pointsMarkdown: normalizeEscapedMarkdownNewlines(String(patch.pointsMarkdown || '')),
@@ -7316,7 +7373,7 @@ async function executeStudioTool(
         // Only slides newly inserted in THIS turn are eligible for immediate in-place generation;
         // never auto-sweep unrelated historical pending outline slides when user only edited an existing title/outline.
         const directTargetNums = insertedSlideNumbers;
-        const directTargetLabels = directTargetNums.map((n) => `P${pad2(n)}`).join('、');
+        const directTargetLabels = directTargetNums.map((n) => `P${pad2(n)}`).join(tr('、'));
 
         recorder.updateTool(
           stepId,
@@ -7325,9 +7382,9 @@ async function executeStudioTool(
             detail:
               insertedSlideNumbers.length > 0 && project.slides.length > 0
                 ? userAskedOutlineOnly
-                  ? `已将新增 ${insertedSlideNumbers.length} 页写入大纲（共 ${outline.slides.length} 页 · 待确认生成）`
-                  : `已在 ${directTargetLabels} 插入 ${insertedSlideNumbers.length} 页大纲（共 ${outline.slides.length} 页），即将原位生成`
-                : `已应用 ${appliedOps} 项大纲变更（当前共 ${outline.slides.length} 页）`,
+                  ? tr('已将新增 {0} 页写入大纲（共 {1} 页 · 待确认生成）', insertedSlideNumbers.length, outline.slides.length)
+                  : tr('已在 {0} 插入 {1} 页大纲（共 {2} 页），即将原位生成', directTargetLabels, insertedSlideNumbers.length, outline.slides.length)
+                : tr('已应用 {0} 项大纲变更（当前共 {1} 页）', appliedOps, outline.slides.length),
           },
           true,
         );
@@ -7382,11 +7439,11 @@ async function executeStudioTool(
 
       case 'generate_slides_batch': {
         if (!project.outline || project.outline.slides.length === 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '尚未创建方案大纲' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('尚未创建方案大纲') }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: '当前没有大纲，请先调用 write_outline 生成大纲' },
+            output: { ok: false, error: tr('当前没有大纲，请先调用 write_outline 生成大纲') },
           };
         }
 
@@ -7461,7 +7518,7 @@ async function executeStudioTool(
           hasMissingOrStale,
         });
         if (batchScopeErr) {
-          recorder.updateTool(stepId, { status: 'error', detail: '防全量重做保护已拦截' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('防全量重做保护已拦截') }, true);
           return { callId: call.id, name: call.name, output: { ok: false, error: batchScopeErr } };
         }
 
@@ -7518,7 +7575,7 @@ async function executeStudioTool(
             const focus = outline.slides.filter(s => assets.includes(targets.get(s.id) ?? ''))
               .map(s => s.pointsMarkdown).join('\n').slice(0, 1200);
             const request = { engine: recorder.engine, assets, focus, signal };
-            recorder.updateTool(stepId, { detail: '正在识别操作截图中的控件位置' }, true);
+            recorder.updateTool(stepId, { detail: tr('正在识别操作截图中的控件位置') }, true);
             let result: InspectUploadedMediaBatchResult;
             try {
               result = host.inspectUploadedMedia
@@ -7526,7 +7583,7 @@ async function executeStudioTool(
                 : await inspectUploadedMediaBatch({ project, ...request });
             } catch (error) {
               if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
-              recorder.updateTool(stepId, { detail: '未能识别截图位置，将保留原图和步骤说明' }, true);
+              recorder.updateTool(stepId, { detail: tr('未能识别截图位置，将保留原图和步骤说明') }, true);
               break;
             }
             if (result.usage) recorder.addUsage(result.usage);
@@ -7575,15 +7632,15 @@ async function executeStudioTool(
 
         host.setProgress({
           stage: 'slides',
-          label: `正在逐页生成幻灯片（0 / ${total}）…`,
+          label: tr('正在逐页生成幻灯片（0 / {0}）…', total),
           done: 0,
           total,
         });
         recorder.updateTool(
           stepId,
           {
-            title: `逐页生成页面与提词卡（0 / ${total}）`,
-            detail: `正在根据每页内容编排 ${total} 页 1920×1080 画面与提词卡…`,
+            title: tr('逐页生成页面与提词卡（0 / {0}）', total),
+            detail: tr('正在根据每页内容编排 {0} 页 1920×1080 画面与提词卡…', total),
             progressDone: 0,
             progressTotal: total,
             completedSlides: [],
@@ -7684,7 +7741,7 @@ async function executeStudioTool(
                   if (!preExistingDoneIds.has(targetSlide.id)) {
                     tracker.createdSlideIds.add(targetSlide.id);
                   }
-                  host.pushRevision(targetSlide, 'Agent 子代理生成');
+                  host.pushRevision(targetSlide, tr('Agent 子代理生成'));
                   completedItems.push(`✓ P${pad2(displaySlideNum)} [${spec.layoutId}] ${spec.title}`);
                   completedSlides.push({
                     slideIndex: slideIdx,
@@ -7706,7 +7763,7 @@ async function executeStudioTool(
                   }
                   host.setProgress({
                     stage: 'slides',
-                    label: `正在逐页生成幻灯片（${done} / ${total}）· P${pad2(displaySlideNum)}《${spec.title}》`,
+                    label: tr('正在逐页生成幻灯片（{0} / {1}）· P{2}《{3}》', done, total, pad2(displaySlideNum), spec.title),
                     done,
                     total,
                   });
@@ -7716,7 +7773,7 @@ async function executeStudioTool(
                   console.warn(`[studio-agent] slide P${pad2(displaySlideNum)} commit flush failed:`, err);
                   const errMsg = err instanceof Error ? err.message : String(err);
                   if (outcome.ok) {
-                    const error = '页面保存失败：' + errMsg;
+                    const error = tr('页面保存失败：') + errMsg;
                     restoreFailedSlide(targetSlide, error);
                     const genIdx = generatedSlideIds.lastIndexOf(targetSlide.id);
                     if (genIdx >= 0) generatedSlideIds.splice(genIdx, 1);
@@ -7777,16 +7834,16 @@ async function executeStudioTool(
             });
           const detail =
             activeSlides.length === 1
-              ? `正在生成 ${activeSlides[0].label}`
+              ? tr('正在生成 {0}', activeSlides[0].label)
               : activeSlides.length > 1
-                ? `正在并发生成 ${activeSlides.map((s) => s.label.split(' · ')[0]).join('、')}`
+                ? tr('正在并发生成 {0}', activeSlides.map((s) => s.label.split(' · ')[0]).join(tr('、')))
                 : latestCompleted
-                  ? `最新完成：${latestCompleted}`
-                  : `正在编排 ${total} 页 1920×1080 画面与提词卡…`;
+                  ? tr('最新完成：{0}', latestCompleted)
+                  : tr('正在编排 {0} 页 1920×1080 画面与提词卡…', total);
           recorder.updateTool(
             stepId,
             {
-              title: `逐页生成页面与提词卡（${done} / ${total}）`,
+              title: tr('逐页生成页面与提词卡（{0} / {1}）', done, total),
               detail,
               items: [...completedItems],
               progressDone: done,
@@ -7846,13 +7903,13 @@ async function executeStudioTool(
           syncLiveSlideStep(undefined, true);
           host.setProgress({
             stage: 'slides',
-            label: `正在生成 P${pad2(displaySlideIdx + 1)}《${spec.title}》（${done}/${total}）`,
+            label: tr('正在生成 P{0}《{1}》（{2}/{3}）', pad2(displaySlideIdx + 1), spec.title, done, total),
             done,
             total,
           });
           try {
             if (!fullDeckBuild && targetSlide.sectionHtml && targetSlide.status !== 'generating') {
-              host.pushRevision(targetSlide, '按大纲重新生成前快照');
+              host.pushRevision(targetSlide, tr('按大纲重新生成前快照'));
               targetSlide.status = 'generating';
             }
             const missingFallbackNote = chartFallbackNotes.get(spec.id);
@@ -7982,7 +8039,7 @@ async function executeStudioTool(
               const slide = project.slides[actualIdx]!;
               const displayIdx = actualIdx >= 0 ? actualIdx : e.idx;
               if (!fullDeckBuild && slide.sectionHtml && slide.status !== 'generating') {
-                host.pushRevision(slide, '按大纲重新生成前快照');
+                host.pushRevision(slide, tr('按大纲重新生成前快照'));
                 slide.status = 'generating';
               }
               batchLabels.push(`P${pad2(displayIdx + 1)}`);
@@ -7995,7 +8052,7 @@ async function executeStudioTool(
             syncLiveSlideStep(undefined, true);
             host.setProgress({
               stage: 'slides',
-              label: `正在微批生成 ${batchLabels.join('、')}（${done}/${total}）`,
+              label: tr('正在微批生成 {0}（{1}/{2}）', batchLabels.join(tr('、')), done, total),
               done,
               total,
             });
@@ -8161,7 +8218,7 @@ async function executeStudioTool(
                     const slide = project.slides[actualIdx];
                     const displayIdx = actualIdx >= 0 ? actualIdx : e.idx;
                     if (slide && !fullDeckBuild && slide.sectionHtml && slide.status !== 'generating') {
-                      host.pushRevision(slide, '按大纲重新生成前快照');
+                      host.pushRevision(slide, tr('按大纲重新生成前快照'));
                       slide.status = 'generating';
                     }
                     batchLabels.push(`P${pad2(displayIdx + 1)}`);
@@ -8174,7 +8231,7 @@ async function executeStudioTool(
                   syncLiveSlideStep(undefined, true);
                   host.setProgress({
                     stage: 'slides',
-                    label: `正在微批生成 ${batchLabels.join('、')}（${done}/${total}）`,
+                    label: tr('正在微批生成 {0}（{1}/{2}）', batchLabels.join(tr('、')), done, total),
                     done,
                     total,
                   });
@@ -8267,7 +8324,7 @@ async function executeStudioTool(
         }
         await commitChain;
         signal.throwIfAborted();
-        if (host.project.id !== projectId) throw new Error('已切换项目，本次页面生成已停止。');
+        if (host.project.id !== projectId) throw new Error(tr('已切换项目，本次页面生成已停止。'));
 
         const remainingSlideNumbers = targetIndices
           .filter((idx) => !attemptedIndices.has(idx))
@@ -8354,31 +8411,29 @@ async function executeStudioTool(
         const batchCacheDetail =
           batchUsageSummary && batchUsageSummary.inputTokens > 0
             ? hasCacheTotals
-              ? `缓存 ${Math.min(100, Math.round((batchUsage.cachedInputTokens / batchUsageSummary.inputTokens) * 100))}%`
-              : '缓存数据不完整'
+              ? tr('缓存 {0}%', Math.min(100, Math.round((batchUsage.cachedInputTokens / batchUsageSummary.inputTokens) * 100)))
+              : tr('缓存数据不完整')
             : '';
         const batchUsageSuffix = batchUsageSummary
-          ? ` · 生页 ${formatBatchTokens(batchUsageSummary.totalTokens)} tokens${
-              batchCacheDetail ? `（${batchCacheDetail}）` : ''
-            }`
+          ? (' ' + tr('· 生页 {0} tokens{1}', formatBatchTokens(batchUsageSummary.totalTokens), batchCacheDetail ? tr('（{0}）', batchCacheDetail) : ''))
           : '';
         recorder.updateTool(
           stepId,
           {
             status: !isPartialBudgetChunk && total > 0 && failedSlides.length === total ? 'error' : 'done',
             title: pausedForInterjection
-              ? `逐页生成页面与提词卡（已暂停于 ${successCount} / ${total}）`
+              ? tr('逐页生成页面与提词卡（已暂停于 {0} / {1}）', successCount, total)
               : isPartialBudgetChunk
-                ? `逐页生成页面与提词卡（分段进度 ${totalCompletedInDeck} / ${outline.slides.length}）`
-                : `逐页生成页面与提词卡（${successCount} / ${total}）`,
+                ? tr('逐页生成页面与提词卡（分段进度 {0} / {1}）', totalCompletedInDeck, outline.slides.length)
+                : tr('逐页生成页面与提词卡（{0} / {1}）', successCount, total),
             detail: `${
               pausedForInterjection
-                ? `收到运行中补充要求，已完成 ${successCount} 页并暂停剩余页面生成`
+                ? tr('收到运行中补充要求，已完成 {0} 页并暂停剩余页面生成', successCount)
                 : isPartialBudgetChunk
-                  ? `全篇进度 ${totalCompletedInDeck}/${outline.slides.length} · 剩余 ${remainingSlideNumbers.length} 页自动续批`
+                  ? tr('全篇进度 {0}/{1} · 剩余 {2} 页自动续批', totalCompletedInDeck, outline.slides.length, remainingSlideNumbers.length)
                   : failedSlides.length > 0
-                    ? `成功 ${successCount} 页，失败 ${failedSlides.length} 页`
-                    : `已生成 ${total} 页画面`
+                    ? tr('成功 {0} 页，失败 {1} 页', successCount, failedSlides.length)
+                    : tr('已生成 {0} 页画面', total)
             }${batchUsageSuffix}`,
             items: completedItems,
             progressDone: successCount,
@@ -8428,11 +8483,11 @@ async function executeStudioTool(
         const slideNum = Math.round(Number(args.slideNumber) || 0);
         const slide = project.slides[slideNum - 1];
         if (!slide) {
-          recorder.updateTool(stepId, { status: 'error', detail: `P${pad2(slideNum)} 不存在` }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('P{0} 不存在', pad2(slideNum)) }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: `页码 ${slideNum} 超出范围（当前共 ${project.slides.length} 页）` },
+            output: { ok: false, error: tr('页码 {0} 超出范围（当前共 {1} 页）', slideNum, project.slides.length) },
           };
         }
         const includeCards = args.includeCards !== false;
@@ -8448,10 +8503,8 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: `读取 ${slideScopePrefix(project)}${pad2(slideNum)}《${slide.title}》`,
-            detail: `版式 ${slide.layoutId} · ${redacted.html.length.toLocaleString()} chars${
-              redacted.redactedCount > 0 ? `（已折叠 ${redacted.redactedCount} 处大体积内联图/SVG，edit_slide 时自动还原）` : ''
-            }`,
+            title: tr('读取 {0}{1}《{2}》', slideScopePrefix(project), pad2(slideNum), slide.title),
+            detail: tr('版式 {0} · {1} chars{2}', slide.layoutId, redacted.html.length.toLocaleString(), redacted.redactedCount > 0 ? tr('（已折叠 {0} 处大体积内联图/SVG，edit_slide 时自动还原）', redacted.redactedCount) : ''),
             slideIndex: slideNum - 1,
           },
           true,
@@ -8495,12 +8548,12 @@ async function executeStudioTool(
         const expected = mutationKey(project, slide);
         const change = planChartEdit(slide, args, params.userPrompt, params.refTarget);
         if (digest(change.spec) === slide.composition.specKey) {
-          recorder.updateTool(stepId, { status: 'done', detail: '组件已符合要求，未重复写入' }, true);
+          recorder.updateTool(stepId, { status: 'done', detail: tr('组件已符合要求，未重复写入') }, true);
           return { callId: call.id, name: call.name, output: { ok: true, unchanged: true } };
         }
         const [rendered] = await renderChanges(project, [chartPage(project, slide, idx, change)], signal);
         const kind = change.spec.blocks.find(b => b.id === args.blockId)!.kind;
-        const reason = '更新' + blockNames[kind];
+        const reason = tr('更新{0}', tr(blockNames[kind]));
         await host.commitChart(idx, expected, { ...rendered, title: change.title, conclusion: change.conclusion }, reason, signal);
         const current = project.slides[idx];
         recordMutatedSlide(tracker, current);
@@ -8536,13 +8589,13 @@ async function executeStudioTool(
           change.title === slide.title &&
           change.conclusion === slide.conclusion
         ) {
-          recorder.updateTool(stepId, { status: 'done', detail: '展示原语已符合要求，未重复写入' }, true);
+          recorder.updateTool(stepId, { status: 'done', detail: tr('展示原语已符合要求，未重复写入') }, true);
           return { callId: call.id, name: call.name, output: { ok: true, unchanged: true } };
         }
         const page = buildShowcasePageForSlide(project, slide, idx, change);
         const rendered = compileShowcasePage(page);
         const block = change.spec.blocks.find((b) => b.id === args.blockId);
-        const reason = `更新${block ? SHOWCASE_BLOCK_NAMES[block.kind] : '展示组件'}`;
+        const reason = tr('更新{0}', block ? tr(SHOWCASE_BLOCK_NAMES[block.kind]) : tr('展示组件'));
         if (host.commitShowcase) {
           await host.commitShowcase(
             idx,
@@ -8582,11 +8635,11 @@ async function executeStudioTool(
         const slide = project.slides[idx];
         const prefix = slideScopePrefix(project);
         if (!slide) {
-          recorder.updateTool(stepId, { status: 'error', detail: `${prefix}${pad2(slideNum)} 不存在` }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('{0}{1} 不存在', prefix, pad2(slideNum)) }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: `页码 ${slideNum} 超出范围（当前共 ${project.slides.length} 页）` },
+            output: { ok: false, error: tr('页码 {0} 超出范围（当前共 {1} 页）', slideNum, project.slides.length) },
           };
         }
 
@@ -8596,8 +8649,8 @@ async function executeStudioTool(
             stepId,
             {
               status: 'error',
-              title: `精准编辑 ${prefix}${pad2(slideNum)}《${slide.title}》`,
-              detail: '防扩散保护已拦截非目标页修改',
+              title: tr('精准编辑 {0}{1}《{2}》', prefix, pad2(slideNum), slide.title),
+              detail: tr('防扩散保护已拦截非目标页修改'),
               slideIndex: idx,
             },
             true,
@@ -8615,8 +8668,8 @@ async function executeStudioTool(
             stepId,
             {
               status: 'error',
-              title: `精准编辑 ${prefix}${pad2(slideNum)}《${slide.title}》`,
-              detail: '未提供 edits / title / conclusion / cardsPatch',
+              title: tr('精准编辑 {0}{1}《{2}》', prefix, pad2(slideNum), slide.title),
+              detail: tr('未提供 edits / title / conclusion / cardsPatch'),
               slideIndex: idx,
             },
             true,
@@ -8626,7 +8679,7 @@ async function executeStudioTool(
             name: call.name,
             output: {
               ok: false,
-              error: '未提供任何可应用的修改：请至少传入 edits、title、conclusion 或 cardsPatch 之一。',
+              error: tr('未提供任何可应用的修改：请至少传入 edits、title、conclusion 或 cardsPatch 之一。'),
             },
           };
         }
@@ -8645,7 +8698,7 @@ async function executeStudioTool(
               stepId,
               {
                 status: 'error',
-                title: `精准编辑 ${prefix}${pad2(slideNum)}《${slide.title}》`,
+                title: tr('精准编辑 {0}{1}《{2}》', prefix, pad2(slideNum), slide.title),
                 detail: patched.error.slice(0, 80),
                 slideIndex: idx,
               },
@@ -8665,8 +8718,8 @@ async function executeStudioTool(
               stepId,
               {
                 status: 'error',
-                title: `精准编辑 ${prefix}${pad2(slideNum)}《${slide.title}》`,
-                detail: '资源库资产引用校验失败',
+                title: tr('精准编辑 {0}{1}《{2}》', prefix, pad2(slideNum), slide.title),
+                detail: tr('资源库资产引用校验失败'),
                 slideIndex: idx,
               },
               true,
@@ -8690,7 +8743,7 @@ async function executeStudioTool(
               stepId,
               {
                 status: 'error',
-                title: `精准编辑 ${prefix}${pad2(slideNum)}《${slide.title}》`,
+                title: tr('精准编辑 {0}{1}《{2}》', prefix, pad2(slideNum), slide.title),
                 detail: errMsg,
                 slideIndex: idx,
               },
@@ -8704,7 +8757,7 @@ async function executeStudioTool(
             ? (await reflowEdits(project, [{ idx, nextHtml: finalEditedHtml }], signal)).get(idx) : undefined;
           const showcaseReflow = !reflow && slide.showcase
             ? reflowShowcaseEdits(project, [{ idx, nextHtml: finalEditedHtml }]).get(idx) : undefined;
-          host.pushRevision(slide, String(args.reason || 'Agent 局部编辑').trim().slice(0, 32));
+          host.pushRevision(slide, String(args.reason || tr('Agent 局部编辑')).trim().slice(0, 32));
           revisionPushed = true;
           if (reflow) slide.composition = reflow.composition;
           if (showcaseReflow) slide.showcase = showcaseReflow.showcase;
@@ -8719,7 +8772,7 @@ async function executeStudioTool(
         if (!revisionPushed) {
           host.pushRevision(
             slide,
-            String(args.reason || (cardsPatch ? 'Agent 更新提词卡' : 'Agent 更新页面元信息')).trim().slice(0, 32),
+            String(args.reason || (cardsPatch ? tr('Agent 更新提词卡') : tr('Agent 更新页面元信息'))).trim().slice(0, 32),
           );
         }
 
@@ -8737,7 +8790,7 @@ async function executeStudioTool(
         if (cardsPatch) {
           host.pushScriptRevision?.(
             slide,
-            String(args.reason || 'Agent 更新讲稿与提词卡').trim().slice(0, 32),
+            String(args.reason || tr('Agent 更新讲稿与提词卡')).trim().slice(0, 32),
             'agent',
           );
           slide.cards = buildCardsFromInput(cardsPatch, slide.title, slide.budgetSec, slide.cards);
@@ -8758,9 +8811,9 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: `精准编辑 ${prefix}${pad2(slideNum)}《${slide.title}》`,
-            detail: `${rawEdits.length > 0 ? `${rawEdits.length} 处版面替换` : ''}${
-              cardsPatch ? `${rawEdits.length > 0 ? ' · ' : ''}已同步提词卡` : ''
+            title: tr('精准编辑 {0}{1}《{2}》', prefix, pad2(slideNum), slide.title),
+            detail: `${rawEdits.length > 0 ? tr('{0} 处版面替换', rawEdits.length) : ''}${
+              cardsPatch ? tr('{0}已同步提词卡', rawEdits.length > 0 ? ' · ' : '') : ''
             }`,
             slideIndex: idx,
             ...(diff ? { diff } : {}),
@@ -8793,7 +8846,7 @@ async function executeStudioTool(
 
       case 'inspect_deck_styles': {
         if (project.slides.length === 0) {
-          recorder.updateTool(stepId, { status: 'done', detail: '当前尚无已生成页面' }, true);
+          recorder.updateTool(stepId, { status: 'done', detail: tr('当前尚无已生成页面') }, true);
           return {
             callId: call.id,
             name: call.name,
@@ -8885,9 +8938,7 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            detail: `已盘点 ${targetNums.length} 页 · ${topColors.length} 种色值${
-              query ? ` · 命中「${query.slice(0, 16)}」${queryTotal} 处` : ''
-            }`,
+            detail: tr('已盘点 {0} 页 · {1} 种色值{2}', targetNums.length, topColors.length, query ? (' ' + tr('· 命中「{0}」{1} 处', query.slice(0, 16), queryTotal)) : ''),
           },
           true,
         );
@@ -8913,8 +8964,8 @@ async function executeStudioTool(
 
       case 'batch_edit_slides': {
         if (project.slides.length === 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '当前尚无已生成页面' }, true);
-          return { callId: call.id, name: call.name, output: { ok: false, error: '当前尚无已生成页面可编辑' } };
+          recorder.updateTool(stepId, { status: 'error', detail: tr('当前尚无已生成页面') }, true);
+          return { callId: call.id, name: call.name, output: { ok: false, error: tr('当前尚无已生成页面可编辑') } };
         }
         const rawReplacements =
           coerceJsonArg<{ oldString?: string; newString?: string; caseInsensitive?: boolean }[]>(
@@ -8925,11 +8976,11 @@ async function executeStudioTool(
           .filter((r) => r && typeof r.oldString === 'string' && typeof r.newString === 'string' && r.oldString.length > 0)
           .slice(0, 20) as { oldString: string; newString: string; caseInsensitive?: boolean }[];
         if (replacements.length === 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: 'replacements 不能为空' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('replacements 不能为空') }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: 'replacements 至少需包含 1 条非空 oldString -> newString 替换规则' },
+            output: { ok: false, error: tr('replacements 至少需包含 1 条非空 oldString -> newString 替换规则') },
           };
         }
 
@@ -8938,11 +8989,11 @@ async function executeStudioTool(
           ? (args.slideNumbers as unknown[]).map((n) => Math.round(Number(n)))
           : [];
         if (rawNums.some((n) => !Number.isInteger(n) || n < 1 || n > project.slides.length)) {
-          recorder.updateTool(stepId, { status: 'error', detail: '页码超出范围' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('页码超出范围') }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: `slideNumbers 存在越界页码（有效范围 1..${project.slides.length}）` },
+            output: { ok: false, error: tr('slideNumbers 存在越界页码（有效范围 1..{0}）', project.slides.length) },
           };
         }
         const targetNums =
@@ -8956,7 +9007,7 @@ async function executeStudioTool(
             if (scopeErr) {
               recorder.updateTool(
                 stepId,
-                { status: 'error', detail: '防扩散保护已拦截跨页批量修改' },
+                { status: 'error', detail: tr('防扩散保护已拦截跨页批量修改') },
                 true,
               );
               return { callId: call.id, name: call.name, output: { ok: false, error: scopeErr } };
@@ -8981,13 +9032,13 @@ async function executeStudioTool(
               ...findUnresolvedRedactedTokens(newStr),
             ];
             if (unresolvedRuleTokens.length > 0) {
-              recorder.updateTool(stepId, { status: 'error', detail: '批量替换存在未还原的折叠资源占位符' }, true);
+              recorder.updateTool(stepId, { status: 'error', detail: tr('批量替换存在未还原的折叠资源占位符') }, true);
               return {
                 callId: call.id,
                 name: call.name,
                 output: {
                   ok: false,
-                  error: `replacements 包含无法还原的折叠占位符（${unresolvedRuleTokens.slice(0, 3).join(', ')}），请重新调用 read_slide 后再编辑。`,
+                  error: tr('replacements 包含无法还原的折叠占位符（{0}），请重新调用 read_slide 后再编辑。', unresolvedRuleTokens.slice(0, 3).join(', ')),
                 },
               };
             }
@@ -9008,11 +9059,11 @@ async function executeStudioTool(
           }
           if (count > 0) {
             if (!/<section\b[\s\S]*<\/section>/i.test(html)) {
-              recorder.updateTool(stepId, { status: 'error', detail: `第 ${num} 页替换后结构损坏，已整批取消` }, true);
+              recorder.updateTool(stepId, { status: 'error', detail: tr('第 {0} 页替换后结构损坏，已整批取消', num) }, true);
               return {
                 callId: call.id,
                 name: call.name,
-                output: { ok: false, error: `替换会破坏第 ${num} 页的 <section> 闭合结构，已原子中止本次批量修改` },
+                output: { ok: false, error: tr('替换会破坏第 {0} 页的 <section> 闭合结构，已原子中止本次批量修改', num) },
               };
             }
             staged.push({ idx, slideNum: num, nextHtml: html, count });
@@ -9026,7 +9077,7 @@ async function executeStudioTool(
             stepId,
             {
               status: 'done',
-              detail: `预演命中 ${perSlideReport.length}/${targetNums.length} 页 · 共 ${totalReplacements} 处`,
+              detail: tr('预演命中 {0}/{1} 页 · 共 {2} 处', perSlideReport.length, targetNums.length, totalReplacements),
             },
             true,
           );
@@ -9045,7 +9096,7 @@ async function executeStudioTool(
         }
 
         if (staged.length === 0) {
-          recorder.updateTool(stepId, { status: 'done', detail: `扫描 ${targetNums.length} 页 · 未命中匹配项` }, true);
+          recorder.updateTool(stepId, { status: 'done', detail: tr('扫描 {0} 页 · 未命中匹配项', targetNums.length) }, true);
           return {
             callId: call.id,
             name: call.name,
@@ -9066,10 +9117,10 @@ async function executeStudioTool(
         for (const item of staged) {
           const resolvedAssets = await resolveSlideHtmlAssetsStrict(item.nextHtml);
           if (resolvedAssets.invalidAssetIds.length > 0) {
-            const errMsg = `第 ${item.slideNum} 页${formatInvalidAssetRefsError(resolvedAssets.invalidAssetIds)}`;
+            const errMsg = tr('第 {0} 页{1}', item.slideNum, formatInvalidAssetRefsError(resolvedAssets.invalidAssetIds));
             recorder.updateTool(
               stepId,
-              { status: 'error', detail: `第 ${item.slideNum} 页资源库引用校验失败，已原子取消` },
+              { status: 'error', detail: tr('第 {0} 页资源库引用校验失败，已原子取消', item.slideNum) },
               true,
             );
             return {
@@ -9087,19 +9138,19 @@ async function executeStudioTool(
           if (!secMatch) {
             recorder.updateTool(
               stepId,
-              { status: 'error', detail: `第 ${item.slideNum} 页净化后结构损坏，已整批取消` },
+              { status: 'error', detail: tr('第 {0} 页净化后结构损坏，已整批取消', item.slideNum) },
               true,
             );
             return {
               callId: call.id,
               name: call.name,
-              output: { ok: false, error: `替换会破坏第 ${item.slideNum} 页的 <section> 闭合结构，已原子中止本次批量修改` },
+              output: { ok: false, error: tr('替换会破坏第 {0} 页的 <section> 闭合结构，已原子中止本次批量修改', item.slideNum) },
             };
           }
           finalizedStaged.push({ ...item, nextHtml: secMatch[0] });
         }
 
-        const reason = String(args.reason || 'Agent 批量样式替换').trim().slice(0, 32);
+        const reason = String(args.reason || tr('Agent 批量样式替换')).trim().slice(0, 32);
         const copyChangedInputs: SlideCopyAuditInput[] = [];
         const reflowed = await reflowEdits(project, finalizedStaged, signal);
         for (const item of finalizedStaged) {
@@ -9134,7 +9185,7 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            detail: `已批量更新 ${staged.length} 页 · 共 ${totalReplacements} 处替换`,
+            detail: tr('已批量更新 {0} 页 · 共 {1} 处替换', staged.length, totalReplacements),
             ...(diff ? { diff } : {}),
           },
           true,
@@ -9163,7 +9214,7 @@ async function executeStudioTool(
         if (scope.mode === 'read-only') {
           const err =
             '【只读检查保护已拦截】本轮用户仅要求检查/体检文案，未授权修改主题或页面！请仅通过 audit_deck_copy 返回问题清单与建议。';
-          recorder.updateTool(stepId, { status: 'error', detail: '只读检查保护已拦截主题修改' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('只读检查保护已拦截主题修改') }, true);
           return { callId: call.id, name: call.name, output: { ok: false, error: err } };
         }
         if (project.slides.length > 1 && scope.mode !== 'unrestricted') {
@@ -9176,7 +9227,7 @@ async function executeStudioTool(
           const err =
             `【防扩散保护】update_theme_tokens 会修改整套 ${project.slides.length} ${unit}的全局主题变量，但当前用户未明确要求全局修改（当前仅限 ${pfx}${pad2(curNum)}）。` +
             `请先调用 ask_user 让用户二选一（「仅调整当前 ${pfx}${pad2(curNum)}」vs「同步应用到整套全部 ${project.slides.length} ${unit}」），若仅改单页请改用 edit_slide。`;
-          recorder.updateTool(stepId, { status: 'error', detail: '防扩散保护已拦截未确认的全局主题修改' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('防扩散保护已拦截未确认的全局主题修改') }, true);
           return { callId: call.id, name: call.name, output: { ok: false, error: err } };
         }
 
@@ -9211,13 +9262,13 @@ async function executeStudioTool(
         }
 
         if (!reset && Object.keys(appliedTokens).length === 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '未提供有效的主题变量' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('未提供有效的主题变量') }, true);
           return {
             callId: call.id,
             name: call.name,
             output: {
               ok: false,
-              error: `未提供有效主题变量（支持的键：${STUDIO_THEME_TOKEN_KEYS.join(', ')}）`,
+              error: tr('未提供有效主题变量（支持的键：{0}）', STUDIO_THEME_TOKEN_KEYS.join(', ')),
               rejectedKeys,
             },
           };
@@ -9293,7 +9344,7 @@ async function executeStudioTool(
 
         managed.forEach((idx, i) => {
           const slide = project.slides[idx];
-          host.pushRevision(slide, '组件更新主题前');
+          host.pushRevision(slide, tr('组件更新主题前'));
           slide.composition = candidates[i].composition;
           updateSlideHtmlAndCheckStale(slide, candidates[i].sectionHtml);
           recordMutatedSlide(tracker, slide);
@@ -9302,7 +9353,7 @@ async function executeStudioTool(
           const cand = showcaseCandidates.get(idx);
           if (!cand) return;
           const slide = project.slides[idx];
-          host.pushRevision(slide, '展示原语更新主题前');
+          host.pushRevision(slide, tr('展示原语更新主题前'));
           slide.showcase = cand.showcase;
           updateSlideHtmlAndCheckStale(slide, cand.sectionHtml);
           recordMutatedSlide(tracker, slide);
@@ -9319,7 +9370,7 @@ async function executeStudioTool(
             }
           }
           if (hexPairs.length > 0) {
-            const reason = String(args.reason || '更新全局主题配色').trim().slice(0, 32);
+            const reason = String(args.reason || tr('更新全局主题配色')).trim().slice(0, 32);
             project.slides.forEach((slide) => {
               if (slide.composition || slide.showcase) return;
               const { html, count } = replaceHexColorsSinglePass(slide.sectionHtml || '', hexPairs);
@@ -9344,8 +9395,8 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            detail: `${reset ? '已重置主题变量' : `已更新 ${Object.keys(appliedTokens).length} 项主题变量`}${
-              inlineSyncedSlides > 0 ? ` · 同步 ${inlineSyncedSlides} 页内联色值（${inlineReplacements} 处）` : ''
+            detail: `${reset ? tr('已重置主题变量') : tr('已更新 {0} 项主题变量', Object.keys(appliedTokens).length)}${
+              inlineSyncedSlides > 0 ? (' ' + tr('· 同步 {0} 页内联色值（{1} 处）', inlineSyncedSlides, inlineReplacements)) : ''
             }`,
             ...(diff ? { diff } : {}),
           },
@@ -9372,13 +9423,13 @@ async function executeStudioTool(
         const idx = slideNum - 1;
         const slide = project.slides[idx];
         if (!slide) {
-          recorder.updateTool(stepId, { status: 'error', detail: `P${pad2(slideNum)} 不存在` }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('P{0} 不存在', pad2(slideNum)) }, true);
           return {
             callId: call.id,
             name: call.name,
             output: {
               ok: false,
-              error: `页码 ${slideNum} 不存在（共 ${project.slides.length} 页）。如需新增页请先调用 manage_slides(action="insert")。`,
+              error: tr('页码 {0} 不存在（共 {1} 页）。如需新增页请先调用 manage_slides(action="insert")。', slideNum, project.slides.length),
             },
           };
         }
@@ -9389,8 +9440,8 @@ async function executeStudioTool(
             stepId,
             {
               status: 'error',
-              title: `写入 ${slideScopePrefix(project)}${pad2(slideNum)}《${slide.title}》`,
-              detail: '防扩散保护已拦截非目标页重写',
+              title: tr('写入 {0}{1}《{2}》', slideScopePrefix(project), pad2(slideNum), slide.title),
+              detail: tr('防扩散保护已拦截非目标页重写'),
               slideIndex: idx,
             },
             true,
@@ -9411,30 +9462,30 @@ async function executeStudioTool(
         const rawHtml = restoreRedactedSlideHtml(rawSectionInput, project.id);
         const unresolvedTokens = findUnresolvedRedactedTokens(rawHtml);
         if (unresolvedTokens.length > 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '存在未还原的折叠资源占位符' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('存在未还原的折叠资源占位符') }, true);
           return {
             callId: call.id,
             name: call.name,
             output: {
               ok: false,
-              error: `sectionHtml 包含无法还原的折叠占位符（${unresolvedTokens.slice(0, 3).join(', ')}），请重新调用 read_slide 或改用 edit_slide 局部编辑，避免覆盖原图/SVG。`,
+              error: tr('sectionHtml 包含无法还原的折叠占位符（{0}），请重新调用 read_slide 或改用 edit_slide 局部编辑，避免覆盖原图/SVG。', unresolvedTokens.slice(0, 3).join(', ')),
             },
           };
         }
         const rawSection = extractRawSectionOnly(rawHtml);
         if (!rawSection) {
-          recorder.updateTool(stepId, { status: 'error', detail: 'sectionHtml 缺少有效 <section> 标签' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('sectionHtml 缺少有效 <section> 标签') }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: 'sectionHtml 必须包含完整的 <section ...>...</section> 结构' },
+            output: { ok: false, error: tr('sectionHtml 必须包含完整的 <section ...>...</section> 结构') },
           };
         }
         // (2) resolveAndMaterializeSlideAssets(..., mode: 'strict') BEFORE mutating slide metadata
         const resolvedWriteAssets = await resolveSlideHtmlAssetsStrict(rawSection);
         if (resolvedWriteAssets.invalidAssetIds.length > 0) {
           const errMsg = formatInvalidAssetRefsError(resolvedWriteAssets.invalidAssetIds);
-          recorder.updateTool(stepId, { status: 'error', detail: '资源库资产引用校验失败' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('资源库资产引用校验失败') }, true);
           return {
             callId: call.id,
             name: call.name,
@@ -9450,11 +9501,11 @@ async function executeStudioTool(
         const cleanedMatch = sanitizedWrite.match(/<section\b[\s\S]*<\/section>/i);
         const cleaned = cleanedMatch ? cleanedMatch[0] : '';
         if (!cleaned) {
-          recorder.updateTool(stepId, { status: 'error', detail: 'sectionHtml 缺少有效 <section> 标签' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('sectionHtml 缺少有效 <section> 标签') }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: 'sectionHtml 必须包含完整的 <section ...>...</section> 结构' },
+            output: { ok: false, error: tr('sectionHtml 必须包含完整的 <section ...>...</section> 结构') },
           };
         }
 
@@ -9462,11 +9513,11 @@ async function executeStudioTool(
         if ((slide.composition || slide.showcase) && (params.refTarget?.elementPath?.length || !explicitRebuild(params.userPrompt))) {
           throw new Error(
             slide.showcase
-              ? '请使用 edit_showcase_block。仅在明确要求整页重做时可解除展示组件绑定。'
-              : '请使用 edit_chart。仅在明确要求整页重做时可解除组件绑定。',
+              ? tr('请使用 edit_showcase_block。仅在明确要求整页重做时可解除展示组件绑定。')
+              : tr('请使用 edit_chart。仅在明确要求整页重做时可解除组件绑定。'),
           );
         }
-        host.pushRevision(slide, String(args.reason || 'Agent 重写本页').trim().slice(0, 32));
+        host.pushRevision(slide, String(args.reason || tr('Agent 重写本页')).trim().slice(0, 32));
         const styleId = project.outline?.styleId ?? 'cobalt-white';
         const outlineSlide = project.outline?.slides.find((os) => os.id === slide.id);
         if (typeof args.layoutId === 'string' && args.layoutId.trim()) {
@@ -9504,7 +9555,7 @@ async function executeStudioTool(
         if (hasNewCards && coercedCards) {
           host.pushScriptRevision?.(
             slide,
-            String(args.reason || 'Agent 重写页面与讲稿').trim().slice(0, 32),
+            String(args.reason || tr('Agent 重写页面与讲稿')).trim().slice(0, 32),
             'agent',
           );
           slide.cards = buildCardsFromInput(
@@ -9532,8 +9583,8 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: `写入 P${pad2(slideNum)}《${slide.title}》`,
-            detail: `版式 ${slide.layoutId}${hasNewCards ? ' · 已配套提词卡' : ''}`,
+            title: tr('写入 P{0}《{1}》', pad2(slideNum), slide.title),
+            detail: tr('版式 {0}{1}', slide.layoutId, hasNewCards ? (' ' + tr('· 已配套提词卡')) : ''),
             slideIndex: idx,
           },
           true,
@@ -9600,17 +9651,23 @@ async function executeStudioTool(
         const slideNum = Math.round(Number(args.slideNumber) || 1);
         const styleId = project.outline?.styleId ?? 'cobalt-white';
         const prefix = slideScopePrefix(project);
+        const itemName = project.kind === 'template'
+          ? countNoun('版式', 1)
+          : uiLocale() === 'en' ? countNoun('页', 1) : '幻灯片';
+        const totalUnit = () => uiLocale() === 'en'
+          ? countNoun(project.kind === 'template' ? '版式' : '页', project.slides.length)
+          : project.kind === 'template' ? '个' : '页';
 
         if (action === 'step_delta') {
           const idx = slideNum - 1;
           const slide = project.slides[idx];
           if (!slide) {
-            recorder.updateTool(stepId, { status: 'error', detail: `${prefix}${pad2(slideNum)} 不存在` }, true);
-            return { callId: call.id, name: call.name, output: { ok: false, error: `页码 ${slideNum} 不存在` } };
+            recorder.updateTool(stepId, { status: 'error', detail: tr('{0}{1} 不存在', prefix, pad2(slideNum)) }, true);
+            return { callId: call.id, name: call.name, output: { ok: false, error: tr('页码 {0} 不存在', slideNum) } };
           }
           const stepScopeErr = checkSlideMutationGuard(project, params, tracker, slideNum, slide);
           if (stepScopeErr) {
-            recorder.updateTool(stepId, { status: 'error', detail: '防扩散保护已拦截非目标页修改', slideIndex: idx }, true);
+            recorder.updateTool(stepId, { status: 'error', detail: tr('防扩散保护已拦截非目标页修改'), slideIndex: idx }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error: stepScopeErr } };
           }
           const delta: 1 | -1 = Number(args.delta) < 0 ? -1 : 1;
@@ -9624,7 +9681,7 @@ async function executeStudioTool(
             return { callId: call.id, name: call.name, output: { ok: false, error: res.message } };
           }
           protectBody(slide, res.html);
-          host.pushRevision(slide, delta > 0 ? '成组增加 1 步' : '成组减少 1 步');
+          host.pushRevision(slide, delta > 0 ? tr('成组增加 1 步') : tr('成组减少 1 步'));
           updateSlideHtmlAndCheckStale(slide, res.html, false);
           markTemplateDirtyIfPublished(project);
           await host.writeDeckAndSyncCanvas('single', idx);
@@ -9636,7 +9693,7 @@ async function executeStudioTool(
             stepId,
             {
               status: 'done',
-              title: `调整步骤组 ${prefix}${pad2(slideNum)}《${slide.title}》`,
+              title: tr('调整步骤组 {0}{1}《{2}》', prefix, pad2(slideNum), slide.title),
               detail: res.message,
               slideIndex: idx,
             },
@@ -9658,15 +9715,15 @@ async function executeStudioTool(
           if (params.mode === 'chat' && OUTLINE_ONLY_INTENT_RE.test(insertPrompt)) {
             const errMsg =
               '【大纲优先保护已拦截】用户本轮要求先调整/确认大纲而不直接插入或生成幻灯片页面。请改用 patch_outline 更新大纲后立即结束本轮，等待用户确认。';
-            recorder.updateTool(stepId, { status: 'error', detail: '大纲优先保护已拦截插页' }, true);
+            recorder.updateTool(stepId, { status: 'error', detail: tr('大纲优先保护已拦截插页') }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error: errMsg } };
           }
           if (tracker.insertedOutlineSlideIds.size > 0) {
             const pendingNums = (project.outline?.slides ?? [])
               .map((s, i) => (tracker.insertedOutlineSlideIds.has(s.id) ? i + 1 : -1))
               .filter((n) => n > 0);
-            const errMsg = `【防重复插页保护】本轮已通过 patch_outline 在目标位置写入新增大纲（${pendingNums.map((n) => `P${pad2(n)}`).join('、')}），禁止再调用 manage_slides(insert) 重复插入空白页。请直接调用 generate_slides_batch({ slideNumbers: ${JSON.stringify(pendingNums)} }) 在插入位置原位生成。`;
-            recorder.updateTool(stepId, { status: 'error', detail: '已拦截同轮重复插页' }, true);
+            const errMsg = `【防重复插页保护】本轮已通过 patch_outline 在目标位置写入新增大纲（${pendingNums.map((n) => `P${pad2(n)}`).join(tr('、'))}），禁止再调用 manage_slides(insert) 重复插入空白页。请直接调用 generate_slides_batch({ slideNumbers: ${JSON.stringify(pendingNums)} }) 在插入位置原位生成。`;
+            recorder.updateTool(stepId, { status: 'error', detail: tr('已拦截同轮重复插页') }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error: errMsg } };
           }
           const insertIdx = Math.max(0, Math.min(project.slides.length, slideNum - 1));
@@ -9676,8 +9733,8 @@ async function executeStudioTool(
             : hasLayout(styleId, rawLid)
               ? rawLid
               : AUTO_LAYOUT_ID;
-          const title = String(args.title || '新增页面').trim();
-          const chapter = String(args.chapter || '核心方案').trim();
+          const title = String(args.title || tr('新增页面')).trim();
+          const chapter = String(args.chapter || tr('核心方案')).trim();
           const conclusion = String(args.conclusion || '').trim();
           const budgetSec = Math.max(15, Math.round(Number(args.budgetSec) || 60));
           const newId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -9754,8 +9811,8 @@ async function executeStudioTool(
             stepId,
             {
               status: 'done',
-              title: `插入新${project.kind === 'template' ? '版式' : '幻灯片'} ${prefix}${pad2(insertIdx + 1)}《${title}》`,
-              detail: `版式 ${lid} · 全篇现共 ${project.slides.length} ${project.kind === 'template' ? '个' : '页'}`,
+              title: tr('插入新{0} {1}{2}《{3}》', itemName, prefix, pad2(insertIdx + 1), title),
+              detail: tr('版式 {0} · 全篇现共 {1} {2}', lid, project.slides.length, totalUnit()),
               slideIndex: insertIdx,
             },
             true,
@@ -9776,16 +9833,16 @@ async function executeStudioTool(
         if (action === 'delete') {
           const idx = slideNum - 1;
           if (!project.slides[idx] || project.slides.length <= 1) {
-            recorder.updateTool(stepId, { status: 'error', detail: '无法删除（页码无效或仅剩 1 页）' }, true);
+            recorder.updateTool(stepId, { status: 'error', detail: tr('无法删除（页码无效或仅剩 1 页）') }, true);
             return {
               callId: call.id,
               name: call.name,
-              output: { ok: false, error: '页码不存在或当前仅剩最后 1 页，无法删除' },
+              output: { ok: false, error: tr('页码不存在或当前仅剩最后 1 页，无法删除') },
             };
           }
           const delScopeErr = checkSlideMutationGuard(project, params, tracker, slideNum, project.slides[idx]);
           if (delScopeErr) {
-            recorder.updateTool(stepId, { status: 'error', detail: '防扩散保护已拦截非目标页删除', slideIndex: idx }, true);
+            recorder.updateTool(stepId, { status: 'error', detail: tr('防扩散保护已拦截非目标页删除'), slideIndex: idx }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error: delScopeErr } };
           }
           const [removed] = project.slides.splice(idx, 1);
@@ -9804,8 +9861,8 @@ async function executeStudioTool(
             stepId,
             {
               status: 'done',
-              title: `删除${project.kind === 'template' ? '版式' : '幻灯片'} ${prefix}${pad2(slideNum)}《${removed.title}》`,
-              detail: `已重排编号 · 现共 ${project.slides.length} ${project.kind === 'template' ? '个' : '页'}`,
+              title: tr('删除{0} {1}{2}《{3}》', itemName, prefix, pad2(slideNum), removed.title),
+              detail: tr('已重排编号 · 现共 {0} {1}', project.slides.length, totalUnit()),
             },
             true,
           );
@@ -9820,12 +9877,12 @@ async function executeStudioTool(
           const fromIdx = slideNum - 1;
           const toIdx = Math.max(0, Math.min(project.slides.length - 1, (Number(args.toSlideNumber) || 1) - 1));
           if (!project.slides[fromIdx]) {
-            recorder.updateTool(stepId, { status: 'error', detail: `P${pad2(slideNum)} 不存在` }, true);
-            return { callId: call.id, name: call.name, output: { ok: false, error: `页码 ${slideNum} 不存在` } };
+            recorder.updateTool(stepId, { status: 'error', detail: tr('P{0} 不存在', pad2(slideNum)) }, true);
+            return { callId: call.id, name: call.name, output: { ok: false, error: tr('页码 {0} 不存在', slideNum) } };
           }
           const moveScopeErr = checkSlideMutationGuard(project, params, tracker, slideNum, project.slides[fromIdx]);
           if (moveScopeErr) {
-            recorder.updateTool(stepId, { status: 'error', detail: '防扩散保护已拦截非目标页移动', slideIndex: fromIdx }, true);
+            recorder.updateTool(stepId, { status: 'error', detail: tr('防扩散保护已拦截非目标页移动'), slideIndex: fromIdx }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error: moveScopeErr } };
           }
           const [moved] = project.slides.splice(fromIdx, 1);
@@ -9862,8 +9919,8 @@ async function executeStudioTool(
             stepId,
             {
               status: 'done',
-              title: `移动${project.kind === 'template' ? '版式' : '幻灯片'} ${prefix}${pad2(fromIdx + 1)} → ${prefix}${pad2(toIdx + 1)}`,
-              detail: `《${moved.title}》序号已自动重算`,
+              title: tr('移动{0} {1}{2} → {3}{4}', itemName, prefix, pad2(fromIdx + 1), prefix, pad2(toIdx + 1)),
+              detail: tr('《{0}》序号已自动重算', moved.title),
               slideIndex: toIdx,
             },
             true,
@@ -9879,12 +9936,12 @@ async function executeStudioTool(
           const idx = slideNum - 1;
           const src = project.slides[idx];
           if (!src) {
-            recorder.updateTool(stepId, { status: 'error', detail: `P${pad2(slideNum)} 不存在` }, true);
-            return { callId: call.id, name: call.name, output: { ok: false, error: `页码 ${slideNum} 不存在` } };
+            recorder.updateTool(stepId, { status: 'error', detail: tr('P{0} 不存在', pad2(slideNum)) }, true);
+            return { callId: call.id, name: call.name, output: { ok: false, error: tr('页码 {0} 不存在', slideNum) } };
           }
           const dupScopeErr = checkSlideMutationGuard(project, params, tracker, slideNum, src);
           if (dupScopeErr) {
-            recorder.updateTool(stepId, { status: 'error', detail: '防扩散保护已拦截非目标页复制', slideIndex: idx }, true);
+            recorder.updateTool(stepId, { status: 'error', detail: tr('防扩散保护已拦截非目标页复制'), slideIndex: idx }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error: dupScopeErr } };
           }
           const newId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -9897,7 +9954,7 @@ async function executeStudioTool(
           const copy: StudioSlide = {
             ...JSON.parse(JSON.stringify(src)),
             id: newId,
-            title: String(args.title || (src.composition || src.showcase ? src.title : `${src.title}（续）`)).trim(),
+            title: String(args.title || (src.composition || src.showcase ? src.title : tr('{0}（续）', src.title))).trim(),
             sectionHtml: dedupedDupHtml,
             ...(src.showcase ? { showcase: resyncShowcaseDomKeys(src.showcase, dedupedDupHtml) } : {}),
           };
@@ -9935,8 +9992,8 @@ async function executeStudioTool(
             stepId,
             {
               status: 'done',
-              title: `复制${project.kind === 'template' ? '版式' : '幻灯片'} ${prefix}${pad2(slideNum)} → ${prefix}${pad2(idx + 2)}`,
-              detail: `新增《${copy.title}》`,
+              title: tr('复制{0} {1}{2} → {3}{4}', itemName, prefix, pad2(slideNum), prefix, pad2(idx + 2)),
+              detail: tr('新增《{0}》', copy.title),
               slideIndex: idx + 1,
             },
             true,
@@ -9952,12 +10009,12 @@ async function executeStudioTool(
           const idx = slideNum - 1;
           const slide = project.slides[idx];
           if (!slide) {
-            recorder.updateTool(stepId, { status: 'error', detail: `P${pad2(slideNum)} 不存在` }, true);
-            return { callId: call.id, name: call.name, output: { ok: false, error: `页码 ${slideNum} 不存在` } };
+            recorder.updateTool(stepId, { status: 'error', detail: tr('P{0} 不存在', pad2(slideNum)) }, true);
+            return { callId: call.id, name: call.name, output: { ok: false, error: tr('页码 {0} 不存在', slideNum) } };
           }
           const skipScopeErr = checkSlideMutationGuard(project, params, tracker, slideNum, slide);
           if (skipScopeErr) {
-            recorder.updateTool(stepId, { status: 'error', detail: '防扩散保护已拦截非目标页修改', slideIndex: idx }, true);
+            recorder.updateTool(stepId, { status: 'error', detail: tr('防扩散保护已拦截非目标页修改'), slideIndex: idx }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error: skipScopeErr } };
           }
           slide.skip = !slide.skip;
@@ -9972,8 +10029,8 @@ async function executeStudioTool(
             stepId,
             {
               status: 'done',
-              title: `${slide.skip ? '设为跳过放映' : '恢复正常放映'} ${prefix}${pad2(slideNum)}`,
-              detail: `《${slide.title}》`,
+              title: `${slide.skip ? tr('设为跳过放映') : tr('恢复正常放映')} ${prefix}${pad2(slideNum)}`,
+              detail: tr('《{0}》', slide.title),
               slideIndex: idx,
             },
             true,
@@ -9985,18 +10042,18 @@ async function executeStudioTool(
           };
         }
 
-        recorder.updateTool(stepId, { status: 'error', detail: `未知 action: ${action}` }, true);
-        return { callId: call.id, name: call.name, output: { ok: false, error: `不支持的 action: ${action}` } };
+        recorder.updateTool(stepId, { status: 'error', detail: tr('未知 action: {0}', action) }, true);
+        return { callId: call.id, name: call.name, output: { ok: false, error: tr('不支持的 action: {0}', action) } };
       }
 
       case 'check_deck_layout': {
         if (project.slides.length === 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '尚未生成任何幻灯片' }, true);
-          return { callId: call.id, name: call.name, output: { ok: false, error: '当前没有可检查的幻灯片' } };
+          recorder.updateTool(stepId, { status: 'error', detail: tr('尚未生成任何幻灯片') }, true);
+          return { callId: call.id, name: call.name, output: { ok: false, error: tr('当前没有可检查的幻灯片') } };
         }
         host.setProgress({
           stage: 'checking',
-          label: '正在运行 1920×1080 真实浏览器版面质检…',
+          label: tr('正在运行 1920×1080 真实浏览器版面质检…'),
           done: 0,
           total: 1,
         });
@@ -10057,7 +10114,10 @@ async function executeStudioTool(
           ? {
               ...rawReport,
               residue: [],
-              warnings: rawReport.warnings.filter((w) => !w.why.includes('模板示例一致')),
+              warnings: rawReport.warnings.filter((w) =>
+                !matchesMessage(w.why, '短标签与模板示例一致（若符合本方案可忽略）') &&
+                !w.why.includes('模板示例一致'),
+              ),
               ok: rawReport.problems.length === 0,
             }
           : rawReport;
@@ -10162,18 +10222,18 @@ async function executeStudioTool(
         tracker.lastCheckIssueCount = fatalAll.length;
 
         const scopeLabel = filterSet
-          ? filterNums.map((n) => `${slideScopePrefix(project)}${pad2(n)}`).join('、')
+          ? filterNums.map((n) => `${slideScopePrefix(project)}${pad2(n)}`).join(tr('、'))
           : '';
         recorder.updateTool(
           stepId,
           {
             status: 'done',
-            title: filterSet ? `1920×1080 局部版面质检（${scopeLabel}）` : '1920×1080 真实版面质检',
+            title: filterSet ? tr('1920×1080 局部版面质检（{0}）', scopeLabel) : tr('1920×1080 真实版面质检'),
             detail: scopedClean
               ? filterSet
-                ? `改动页全部通过 · ${scopeLabel} 零溢出、零孤字`
-                : `全部通过 · ${report.total} 页零溢出、零孤字、零残留`
-              : `检出 ${fatalAll.length} 处待收口问题`,
+                ? tr('改动页全部通过 · {0} 零溢出、零孤字', scopeLabel)
+                : tr('全部通过 · {0} 页零溢出、零孤字、零残留', report.total)
+              : tr('检出 {0} 处待收口问题', fatalAll.length),
             ...(fatalAll.length > 0
               ? {
                   items: fatalAll
@@ -10218,16 +10278,16 @@ async function executeStudioTool(
 
       case 'audit_deck_copy': {
         if (project.kind === 'template') {
-          recorder.updateTool(stepId, { status: 'error', detail: '模板模式不支持文案体检' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('模板模式不支持文案体检') }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: '模板制作模式不支持调用 audit_deck_copy' },
+            output: { ok: false, error: tr('模板制作模式不支持调用 audit_deck_copy') },
           };
         }
         if (project.slides.length === 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '尚未生成任何幻灯片' }, true);
-          return { callId: call.id, name: call.name, output: { ok: false, error: '当前没有可检查的幻灯片' } };
+          recorder.updateTool(stepId, { status: 'error', detail: tr('尚未生成任何幻灯片') }, true);
+          return { callId: call.id, name: call.name, output: { ok: false, error: tr('当前没有可检查的幻灯片') } };
         }
 
         const scriptOnlyRun = isScriptOnlyAgentRun(project, params.chatChannel, params.scriptOnlyMode);
@@ -10253,11 +10313,11 @@ async function executeStudioTool(
             ].sort((a, b) => a - b)
           : [];
         if (rawSlideNumbers && rawSlideNumbers.length > 0 && filteredNums.length === 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '指定页码超出范围' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('指定页码超出范围') }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: `slideNumbers 超出有效范围（当前共 ${project.slides.length} 页）` },
+            output: { ok: false, error: tr('slideNumbers 超出有效范围（当前共 {0} 页）', project.slides.length) },
           };
         }
         const targetNums = filteredNums.length > 0 ? filteredNums : project.slides.map((_, i) => i + 1);
@@ -10331,20 +10391,20 @@ async function executeStudioTool(
         if (auditedSlides.length === 0) {
           const emptyDetail =
             target === 'script'
-              ? `所选 ${targetNums.length} 页暂无口播稿，跳过检查`
-              : `所选 ${targetNums.length} 页暂无可检查文案，跳过检查`;
+              ? tr('所选 {0} 页暂无口播稿，跳过检查', targetNums.length)
+              : tr('所选 {0} 页暂无可检查文案，跳过检查', targetNums.length);
           const emptyInstruction =
             target === 'script'
-              ? `所选 ${targetNums.length} 页均尚未生成口播稿或提词卡，无法执行讲稿检查；请告知用户先生成口播稿后再检查。`
-              : `所选 ${targetNums.length} 页暂无可检查的可见文案内容。`;
+              ? tr('所选 {0} 页均尚未生成口播稿或提词卡，无法执行讲稿检查；请告知用户先生成口播稿后再检查。', targetNums.length)
+              : tr('所选 {0} 页暂无可检查的可见文案内容。', targetNums.length);
           recorder.updateTool(
             stepId,
             {
               status: 'done',
               title:
                 targetNums.length === 1
-                  ? `文案去 AI 味检查（第 ${targetNums[0]} 页）`
-                  : `文案去 AI 味检查（共 ${targetNums.length} 页）`,
+                  ? tr('文案去 AI 味检查（第 {0} 页）', targetNums[0])
+                  : tr('文案去 AI 味检查（共 {0} 页）', targetNums.length),
               detail: emptyDetail,
               ...(targetNums.length === 1 ? { slideIndex: targetNums[0] - 1 } : {}),
             },
@@ -10380,16 +10440,16 @@ async function executeStudioTool(
         const formatted = formatSlideCopyAuditForAgent(audit);
         const partialNote =
           missingScriptSlides.length > 0
-            ? `（另有 ${missingScriptSlides.length} 页暂无讲稿未纳入检查）`
+            ? tr('（另有 {0} 页暂无讲稿未纳入检查）', missingScriptSlides.length)
             : skippedSlides.length > 0
-              ? `（另有 ${skippedSlides.length} 页无内容跳过）`
+              ? tr('（另有 {0} 页无内容跳过）', skippedSlides.length)
               : '';
         const detail =
           audit.totalIssues > 0
-            ? `检出 ${audit.totalIssues} 处文案问题${audit.highSignalCount > 0 ? `（含 ${audit.highSignalCount} 处高信号）` : ''}${partialNote}`
+            ? tr('检出 {0} 处文案问题{1}{2}', audit.totalIssues, audit.highSignalCount > 0 ? tr('（含 {0} 处高信号）', audit.highSignalCount) : '', partialNote)
             : partialNote
-              ? `已检查 ${auditedSlides.length} 页通过${partialNote}`
-              : '文案检查通过';
+              ? tr('已检查 {0} 页通过{1}', auditedSlides.length, partialNote)
+              : tr('文案检查通过');
 
         recorder.updateTool(
           stepId,
@@ -10397,8 +10457,8 @@ async function executeStudioTool(
             status: 'done',
             title:
               targetNums.length === 1
-                ? `文案去 AI 味检查（第 ${targetNums[0]} 页）`
-                : `文案去 AI 味检查（共 ${targetNums.length} 页）`,
+                ? tr('文案去 AI 味检查（第 {0} 页）', targetNums[0])
+                : tr('文案去 AI 味检查（共 {0} 页）', targetNums.length),
             detail,
             ...(targetNums.length === 1 ? { slideIndex: targetNums[0] - 1 } : {}),
           },
@@ -10456,9 +10516,9 @@ async function executeStudioTool(
           {
             status: 'done',
             title: searchParams.query
-              ? `检索资源库「${searchParams.query.slice(0, 18)}」`
-              : `浏览资源库${searchParams.kind && searchParams.kind !== 'all' ? `（${searchParams.kind}）` : ''}`,
-            detail: `命中 ${res.totalMatched} 项 · 返回 ${res.returned} 项${res.hasMore ? '（可翻页）' : ''}`,
+              ? tr('检索资源库「{0}」', searchParams.query.slice(0, 18))
+              : tr('浏览资源库{0}', searchParams.kind && searchParams.kind !== 'all' ? tr('（{0}）', searchParams.kind) : ''),
+            detail: tr('命中 {0} 项 · 返回 {1} 项{2}', res.totalMatched, res.returned, res.hasMore ? tr('（可翻页）') : ''),
             ...(res.hits.length > 0
               ? {
                   items: res.hits
@@ -10505,8 +10565,8 @@ async function executeStudioTool(
             stepId,
             {
               status: 'error',
-              title: '细看资源库素材失败',
-              detail: inspected.error || '未找到可访问的资源库素材',
+              title: tr('细看资源库素材失败'),
+              detail: inspected.error || tr('未找到可访问的资源库素材'),
             },
             true,
           );
@@ -10515,7 +10575,7 @@ async function executeStudioTool(
             name: call.name,
             output: {
               ok: false,
-              error: inspected.error || '未找到可访问的资源库素材',
+              error: inspected.error || tr('未找到可访问的资源库素材'),
               ...(inspected.missingIds ? { missingIds: inspected.missingIds } : {}),
             },
           };
@@ -10534,17 +10594,17 @@ async function executeStudioTool(
             status: 'done',
             title:
               inspected.items.length === 1
-                ? `查看资源库素材《${inspected.items[0].name}》`
-                : `查看资源库素材（共 ${inspected.items.length} 项）`,
+                ? tr('查看资源库素材《{0}》', inspected.items[0].name)
+                : tr('查看资源库素材（共 {0} 项）', inspected.items.length),
             detail: inspected.visionUnavailable
-              ? '当前模型未开启视觉读图 · 已触发防幻觉保护'
-              : `已返回 ${inspected.items.length} 项详情${safeInlineImages.length > 0 ? ` · 附 ${safeInlineImages.length} 张安全位图采样` : ''}`,
+              ? tr('当前模型未开启视觉读图 · 已触发防幻觉保护')
+              : tr('已返回 {0} 项详情{1}', inspected.items.length, safeInlineImages.length > 0 ? (' ' + tr('· 附 {0} 张安全位图采样', safeInlineImages.length)) : ''),
             ...(inspected.items.length > 0
               ? {
                   items: inspected.items.slice(0, 4).map((it) =>
                     it.visionSummary
                       ? `${it.assetId} · ${it.name} → ${it.visionSummary.screenTitle}`
-                      : `${it.assetId} · ${it.name}（${it.delivery}）`,
+                      : `${it.assetId} · ${tr('{0}（{1}）', it.name, it.delivery)}`,
                   ),
                 }
               : {}),
@@ -10601,8 +10661,8 @@ async function executeStudioTool(
             stepId,
             {
               status: 'error',
-              title: '读取上传图片与视频画面失败',
-              detail: inspected.error || '未找到匹配素材',
+              title: tr('读取上传图片与视频画面失败'),
+              detail: inspected.error || tr('未找到匹配素材'),
             },
             true,
           );
@@ -10611,7 +10671,7 @@ async function executeStudioTool(
             name: call.name,
             output: {
               ok: false,
-              error: inspected.error || '未找到匹配的上传素材',
+              error: inspected.error || tr('未找到匹配的上传素材'),
               ...(inspected.unmatchedAssets ? { unmatchedAssets: inspected.unmatchedAssets } : {}),
             },
           };
@@ -10625,15 +10685,15 @@ async function executeStudioTool(
         const cachedCount = inspected.items.filter((it) => it.cached).length;
         const titleText =
           inspected.items.length === 1
-            ? `解析上传素材《${inspected.items[0].name}》`
-            : `解析上传截图与视频画面（共 ${inspected.items.length} 项）`;
+            ? tr('解析上传素材《{0}》', inspected.items[0].name)
+            : tr('解析上传截图与视频画面（共 {0} 项）', inspected.items.length);
         const detailText = inspected.visionUnavailable
-          ? `当前模型未开启视觉读图 · 已触发防幻觉保护`
+          ? tr('当前模型未开启视觉读图 · 已触发防幻觉保护')
           : inspected.items.length === 0
-            ? inspected.guidance || '无需解析'
+            ? inspected.guidance || tr('无需解析')
             : cachedCount === inspected.items.length
-              ? `命中本地视觉缓存（${cachedCount} 项，零重复消耗）`
-              : `已识别界面标题与真实可见控件${cachedCount > 0 ? `（含缓存 ${cachedCount} 项）` : ''}`;
+              ? tr('命中本地视觉缓存（{0} 项，零重复消耗）', cachedCount)
+              : tr('已识别界面标题与真实可见控件{0}', cachedCount > 0 ? tr('（含缓存 {0} 项）', cachedCount) : '');
 
         recorder.updateTool(
           stepId,
@@ -10647,10 +10707,10 @@ async function executeStudioTool(
                     it.visionSummary
                       ? `${it.name} → ${it.visionSummary.screenTitle}${
                           it.visionSummary.visibleControls.length > 0
-                            ? `（${it.visionSummary.visibleControls.slice(0, 4).join(' / ')}）`
+                            ? tr('（{0}）', it.visionSummary.visibleControls.slice(0, 4).join(' / '))
                             : ''
                         }`
-                      : `${it.name}（${it.delivery === 'inline-image' ? '已载入原图画面' : it.note || '仅元数据'}）`,
+                      : tr('{0}（{1}）', it.name, it.delivery === 'inline-image' ? tr('已载入原图画面') : it.note || tr('仅元数据')),
                   ),
                 }
               : {}),
@@ -10693,8 +10753,8 @@ async function executeStudioTool(
         const validNums = targetNums.filter((n) => Boolean(project.slides[n - 1]));
         if (validNums.length === 0) {
           const badNum = targetNums[0] || 1;
-          recorder.updateTool(stepId, { status: 'error', detail: `${slideScopePrefix(project)}${pad2(badNum)} 不存在` }, true);
-          return { callId: call.id, name: call.name, output: { ok: false, error: `页码 ${badNum} 不存在` } };
+          recorder.updateTool(stepId, { status: 'error', detail: tr('{0}{1} 不存在', slideScopePrefix(project), pad2(badNum)) }, true);
+          return { callId: call.id, name: call.name, output: { ok: false, error: tr('页码 {0} 不存在', badNum) } };
         }
         const deckVersion = project.deckVersion;
         const indices = validNums.map((n) => n - 1);
@@ -10707,14 +10767,14 @@ async function executeStudioTool(
         const pfx = slideScopePrefix(project);
         const labelText =
           validNums.length === 1
-            ? `截取查看 ${pfx}${pad2(validNums[0])}《${firstSlide.title}》渲染画面`
-            : `批截查看 ${validNums.map((n) => `${pfx}${pad2(n)}`).join('、')}（共 ${validNums.length} 页）`;
+            ? tr('截取查看 {0}{1}《{2}》渲染画面', pfx, pad2(validNums[0]), firstSlide.title)
+            : tr('批截查看 {0}（共 {1} 页）', validNums.map((n) => `${pfx}${pad2(n)}`).join(tr('、')), validNums.length);
         recorder.updateTool(
           stepId,
           {
             status: 'done',
             title: labelText,
-            detail: `${shots[0].width}×${shots[0].height} 实测画面已载入视觉上下文`,
+            detail: tr('{0}×{1} 实测画面已载入视觉上下文', shots[0].width, shots[0].height),
             slideIndex: firstIdx,
           },
           true,
@@ -10769,7 +10829,7 @@ async function executeStudioTool(
             for (const id of collectImageSlotIds(slide.sectionHtml)) ids.add(id);
           }
           if (!slotIds?.length || slotIds.some((id) => !local.has(id) || other.has(id))) {
-            const error = '指哪改哪必须显式指定仅属于选中页面的配图槽位 slotIds。';
+            const error = tr('指哪改哪必须显式指定仅属于选中页面的配图槽位 slotIds。');
             recorder.updateTool(stepId, { status: 'error', detail: error }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error } };
           }
@@ -10786,13 +10846,13 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: '生成画布 AI 配图',
+            title: tr('生成画布 AI 配图'),
             detail:
               res.generated > 0
-                ? `已完成 ${res.generated} 张配图生成与裁切`
+                ? tr('已完成 {0} 张配图生成与裁切', res.generated)
                 : res.skippedUser > 0
-                  ? `无待生成 AI 插画（另有 ${res.skippedUser} 处真实截图槽位留给用户上传）`
-                  : '所有 AI 配图槽位均已就绪',
+                  ? tr('无待生成 AI 插画（另有 {0} 处真实截图槽位留给用户上传）', res.skippedUser)
+                  : tr('所有 AI 配图槽位均已就绪'),
           },
           true,
         );
@@ -10808,7 +10868,7 @@ async function executeStudioTool(
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: '当前环境暂未挂载全篇口播稿生成服务' },
+            output: { ok: false, error: tr('当前环境暂未挂载全篇口播稿生成服务') },
           };
         }
         const mode = args.mode === 'missing' ? 'missing' : 'all';
@@ -10828,11 +10888,11 @@ async function executeStudioTool(
             ].sort((a, b) => a - b)
           : undefined;
         if (rawSlideNumbers && rawSlideNumbers.length > 0 && (!parsedSlideNumbers || parsedSlideNumbers.length === 0)) {
-          recorder.updateTool(stepId, { status: 'error', detail: '指定页码超出范围' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('指定页码超出范围') }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: `slideNumbers 超出有效范围（当前共 ${project.slides.length} 页）` },
+            output: { ok: false, error: tr('slideNumbers 超出有效范围（当前共 {0} 页）', project.slides.length) },
           };
         }
         const slideNumbers = parsedSlideNumbers && parsedSlideNumbers.length > 0 ? parsedSlideNumbers : undefined;
@@ -10842,7 +10902,7 @@ async function executeStudioTool(
           preserveEdited,
         });
         if (scriptScopeErr) {
-          recorder.updateTool(stepId, { status: 'error', detail: '作用域保护已拦截批量生成讲稿' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('作用域保护已拦截批量生成讲稿') }, true);
           return {
             callId: call.id,
             name: call.name,
@@ -10877,14 +10937,14 @@ async function executeStudioTool(
           stepId,
           {
             status: 'done',
-            title: isPartial ? '分段生成连贯口播稿' : '生成全篇连贯口播稿',
+            title: isPartial ? tr('分段生成连贯口播稿') : tr('生成全篇连贯口播稿'),
             detail: isPartial
-              ? `本批已连贯生成并落盘 ${res.generated} 页，剩余 ${remaining.length} 页（P${String(remaining[0]).padStart(2, '0')}～P${String(remaining[remaining.length - 1]).padStart(2, '0')}）待续跑`
+              ? tr('本批已连贯生成并落盘 {0} 页，剩余 {1} 页（P{2}～P{3}）待续跑', res.generated, remaining.length, String(remaining[0]).padStart(2, '0'), String(remaining[remaining.length - 1]).padStart(2, '0'))
               : res.generated > 0
-                ? `已连贯生成 ${res.generated} 页口播稿${res.skippedEdited > 0 ? `（保留 ${res.skippedEdited} 页手改稿）` : ''}`
+                ? tr('已连贯生成 {0} 页口播稿{1}', res.generated, res.skippedEdited > 0 ? tr('（保留 {0} 页手改稿）', res.skippedEdited) : '')
                 : res.skippedEdited > 0
-                  ? `全部 ${res.skippedEdited} 页均为手改讲稿，未覆盖`
-                  : '当前全部可见页口播稿已就绪',
+                  ? tr('全部 {0} 页均为手改讲稿，未覆盖', res.skippedEdited)
+                  : tr('当前全部可见页口播稿已就绪'),
           },
           true,
         );
@@ -10905,11 +10965,11 @@ async function executeStudioTool(
 
       case 'read_slide_scripts': {
         if (project.slides.length === 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '当前尚未生成幻灯片' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('当前尚未生成幻灯片') }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: '当前项目尚未生成任何幻灯片，无法读取讲稿。' },
+            output: { ok: false, error: tr('当前项目尚未生成任何幻灯片，无法读取讲稿。') },
           };
         }
         const rawNums = Array.isArray(args.slideNumbers)
@@ -10920,11 +10980,11 @@ async function executeStudioTool(
           ? rawNums.filter((n) => n >= 1 && n <= project.slides.length)
           : project.slides.map((_, i) => i + 1);
         if (targetNums.length === 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '指定页码超出范围' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('指定页码超出范围') }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: `页码超出范围（当前共 ${project.slides.length} 页）` },
+            output: { ok: false, error: tr('页码超出范围（当前共 {0} 页）', project.slides.length) },
           };
         }
         const speechRate = Math.max(100, paceSettings().speechRate || 220);
@@ -10990,16 +11050,16 @@ async function executeStudioTool(
 
         const label =
           targetNums.length === 1
-            ? `读取 P${pad2(targetNums[0])} 讲稿`
+            ? tr('读取 P{0} 讲稿', pad2(targetNums[0]))
             : targetNums.length === project.slides.length
-              ? `读取全篇 ${targetNums.length} 页讲稿`
-              : `读取 ${targetNums.map((n) => `P${pad2(n)}`).slice(0, 4).join('、')}${targetNums.length > 4 ? ` 等 ${targetNums.length} 页` : ''}讲稿`;
+              ? tr('读取全篇 {0} 页讲稿', targetNums.length)
+              : tr('读取 {0}{1}讲稿', targetNums.map((n) => `P${pad2(n)}`).slice(0, 4).join(tr('、')), targetNums.length > 4 ? (' ' + tr('等 {0} 页', targetNums.length)) : '');
         recorder.updateTool(
           stepId,
           {
             status: 'done',
             title: label,
-            detail: `${items.filter((it) => it.scriptChars > 0).length}/${items.length} 页已有讲稿`,
+            detail: tr('{0}/{1} 页已有讲稿', items.filter((it) => it.scriptChars > 0).length, items.length),
             ...(targetNums.length === 1 ? { slideIndex: targetNums[0] - 1 } : {}),
           },
           true,
@@ -11023,15 +11083,15 @@ async function executeStudioTool(
       case 'edit_slide_scripts': {
         const rawUpdates = Array.isArray(args.updates) ? (args.updates as Array<Record<string, unknown>>) : [];
         if (rawUpdates.length === 0) {
-          recorder.updateTool(stepId, { status: 'error', detail: '未提供 updates 修改列表' }, true);
+          recorder.updateTool(stepId, { status: 'error', detail: tr('未提供 updates 修改列表') }, true);
           return {
             callId: call.id,
             name: call.name,
-            output: { ok: false, error: '请至少传入 1 条 updates 记录（包含 slideNumber 及要修改的讲稿字段）。' },
+            output: { ok: false, error: tr('请至少传入 1 条 updates 记录（包含 slideNumber 及要修改的讲稿字段）。') },
           };
         }
 
-        const reason = String(args.reason || 'Agent 修改讲稿').trim().slice(0, 32) || 'Agent 修改讲稿';
+        const reason = String(args.reason || tr('Agent 修改讲稿')).trim().slice(0, 32) || tr('Agent 修改讲稿');
         const prepared: Array<{
           slideNum: number;
           idx: number;
@@ -11048,7 +11108,7 @@ async function executeStudioTool(
           const idx = slideNum - 1;
           const slide = project.slides[idx];
           if (!slide) {
-            const err = `页码 ${slideNum} 超出范围（当前共 ${project.slides.length} 页）`;
+            const err = tr('页码 {0} 超出范围（当前共 {1} 页）', slideNum, project.slides.length);
             recorder.updateTool(stepId, { status: 'error', detail: err }, true);
             return { callId: call.id, name: call.name, output: { ok: false, error: err } };
           }
@@ -11059,8 +11119,8 @@ async function executeStudioTool(
               stepId,
               {
                 status: 'error',
-                title: `修改 P${pad2(slideNum)} 讲稿`,
-                detail: '防扩散保护已拦截非目标页修改',
+                title: tr('修改 P{0} 讲稿', pad2(slideNum)),
+                detail: tr('防扩散保护已拦截非目标页修改'),
                 slideIndex: idx,
               },
               true,
@@ -11108,13 +11168,13 @@ async function executeStudioTool(
               const oldStr = typeof ed?.oldString === 'string' ? ed.oldString : '';
               const newStr = typeof ed?.newString === 'string' ? ed.newString : '';
               if (!oldStr) {
-                const err = `P${pad2(slideNum)} 的 edits 中存在空的 oldString`;
+                const err = tr('P{0} 的 edits 中存在空的 oldString', pad2(slideNum));
                 recorder.updateTool(stepId, { status: 'error', detail: err, slideIndex: idx }, true);
                 return { callId: call.id, name: call.name, output: { ok: false, error: err } };
               }
               const firstIdx = working.indexOf(oldStr);
               if (firstIdx < 0) {
-                const err = `P${pad2(slideNum)} 当前讲稿中未找到待替换片段：「${oldStr.slice(0, 40)}」，请先调用 read_slide_scripts 核对原文`;
+                const err = tr('P{0} 当前讲稿中未找到待替换片段：「{1}」，请先调用 read_slide_scripts 核对原文', pad2(slideNum), oldStr.slice(0, 40));
                 recorder.updateTool(stepId, { status: 'error', detail: err.slice(0, 80), slideIndex: idx }, true);
                 return { callId: call.id, name: call.name, output: { ok: false, error: err } };
               }
@@ -11123,7 +11183,7 @@ async function executeStudioTool(
               } else {
                 const secondIdx = working.indexOf(oldStr, firstIdx + oldStr.length);
                 if (secondIdx >= 0) {
-                  const err = `P${pad2(slideNum)} 当前讲稿中匹配到多处「${oldStr.slice(0, 40)}」，请提供更长上下文或传 replaceAll: true`;
+                  const err = tr('P{0} 当前讲稿中匹配到多处「{1}」，请提供更长上下文或传 replaceAll: true', pad2(slideNum), oldStr.slice(0, 40));
                   recorder.updateTool(stepId, { status: 'error', detail: err.slice(0, 80), slideIndex: idx }, true);
                   return { callId: call.id, name: call.name, output: { ok: false, error: err } };
                 }
@@ -11211,21 +11271,21 @@ async function executeStudioTool(
         const firstDiffEntry = prepared.find((p) => p.beforeScript !== p.afterScript);
         const diff = firstDiffEntry
           ? {
-              before: firstDiffEntry.beforeScript.slice(0, 180) || '（原为空白）',
+              before: firstDiffEntry.beforeScript.slice(0, 180) || tr('（原为空白）'),
               after: firstDiffEntry.afterScript.slice(0, 180),
             }
           : undefined;
         const pageTag =
           prepared.length === 1
-            ? `P${pad2(prepared[0].slideNum)}《${prepared[0].slide.title}》`
-            : `${prepared.map((p) => `P${pad2(p.slideNum)}`).slice(0, 4).join('、')}${prepared.length > 4 ? ` 等 ${prepared.length} 页` : ''}`;
+            ? `P${pad2(prepared[0].slideNum)}${tr('《{0}》', prepared[0].slide.title)}`
+            : `${prepared.map((p) => `P${pad2(p.slideNum)}`).slice(0, 4).join(tr('、'))}${prepared.length > 4 ? (' ' + tr('等 {0} 页', prepared.length)) : ''}`;
 
         recorder.updateTool(
           stepId,
           {
             status: 'done',
-            title: `修改 ${pageTag} 讲稿`,
-            detail: `${reason}${prepared.length === 1 ? ` · ${applied[0].scriptChars} 字（约 ${applied[0].estimatedSec}s）` : ` · 共 ${prepared.length} 页`}`,
+            title: tr('修改 {0} 讲稿', pageTag),
+            detail: `${reason}${prepared.length === 1 ? ' · ' + tr('{0}（约 {1}s）', scriptSize(scriptCounts(prepared[0].afterScript)).label, applied[0].estimatedSec) : (' ' + tr('· 共 {0} 页', prepared.length))}`,
             slideIndex: focusIdx,
             ...(diff ? { diff } : {}),
           },
@@ -11269,17 +11329,17 @@ async function executeStudioTool(
       }
 
       default: {
-        recorder.updateTool(stepId, { status: 'error', detail: `未知工具 ${call.name}` }, true);
+        recorder.updateTool(stepId, { status: 'error', detail: tr('未知工具 {0}', call.name) }, true);
         return {
           callId: call.id,
           name: call.name,
-          output: { ok: false, error: `未知工具名称：${call.name}` },
+          output: { ok: false, error: tr('未知工具名称：{0}', call.name) },
         };
       }
     }
   } catch (err) {
     if (signal.aborted) {
-      recorder.updateTool(stepId, { status: 'error', detail: '工具调用已中断' }, true);
+      recorder.updateTool(stepId, { status: 'error', detail: tr('工具调用已中断') }, true);
       throw err;
     }
     const msg = err instanceof Error ? err.message : String(err);
@@ -11303,83 +11363,83 @@ function describeToolStart(
 
   switch (call.name) {
     case 'list_design_sources':
-      return { title: '读取设计源文档清单' };
+      return { title: tr('读取设计源文档清单') };
     case 'inspect_design_source':
-      return { title: `查看设计源第 ${Math.max(1, Math.round(Number(args.pageNumber) || 1))} 页` };
+      return { title: tr('查看设计源第 {0} 页', Math.max(1, Math.round(Number(args.pageNumber) || 1))) };
     case 'read_template_spec':
-      return { title: '读取当前模板设计规范' };
+      return { title: tr('读取当前模板设计规范') };
     case 'save_template_spec':
-      return { title: `保存模板设计规范${args.name ? `《${String(args.name).slice(0, 18)}》` : ''}` };
+      return { title: tr('保存模板设计规范{0}', args.name ? tr('《{0}》', String(args.name).slice(0, 18)) : '') };
     case 'save_template_layout':
-      return { title: `写入模板版式${args.layoutName ? `《${String(args.layoutName).slice(0, 18)}》` : ''}` };
+      return { title: tr('写入模板版式{0}', args.layoutName ? tr('《{0}》', String(args.layoutName).slice(0, 18)) : '') };
     case 'generate_template_layouts_batch':
-      return { title: '批量制作模板版式库…' };
+      return { title: tr('批量制作模板版式库…') };
     case 'publish_template':
-      return { title: '发布模板到模板库…' };
+      return { title: tr('发布模板到模板库…') };
     case 'extract_deck_playbook':
-      return { title: '归纳样稿叙事体裁特征…' };
+      return { title: tr('归纳样稿叙事体裁特征…') };
     case 'save_deck_playbook':
-      return { title: `保存自定义体裁包${args.name ? `《${String(args.name).slice(0, 18)}》` : ''}…` };
+      return { title: tr('保存自定义体裁包{0}…', args.name ? tr('《{0}》', String(args.name).slice(0, 18)) : '') };
     case 'read_wiki_page':
-      return { title: `查阅项目知识库（${String(args.slug || 'index')}）` };
+      return { title: tr('查阅项目知识库（{0}）', String(args.slug || 'index')) };
     case 'search_wiki':
-      return { title: `检索项目知识库「${String(args.query || '').slice(0, 18)}」` };
+      return { title: tr('检索项目知识库「{0}」', String(args.query || '').slice(0, 18)) };
     case 'read_brief': {
       const act = String(args.action || 'overview');
-      if (act === 'search') return { title: `检索参考资料「${String(args.query || '').slice(0, 18)}」` };
-      if (act === 'chunk') return { title: `精读参考文档片段 #${(Number(args.fileIndex) || 0) + 1}` };
-      return { title: '概览参考资料与汇报背景' };
+      if (act === 'search') return { title: tr('检索参考资料「{0}」', String(args.query || '').slice(0, 18)) };
+      if (act === 'chunk') return { title: tr('精读参考文档片段 #{0}', (Number(args.fileIndex) || 0) + 1) };
+      return { title: tr('概览参考资料与汇报背景') };
     }
     case 'read_style_spec':
-      return { title: '查阅风格与受控版式规范' };
+      return { title: tr('查阅风格与受控版式规范') };
     case 'get_layout_template': {
       const ids = Array.isArray(args.layoutIds) ? args.layoutIds.join(', ') : '';
-      return { title: `提取版式 HTML 模板${ids ? `（${ids}）` : ''}` };
+      return { title: tr('提取版式 HTML 模板{0}', ids ? tr('（{0}）', ids) : '') };
     }
     case 'get_deck_status':
-      return { title: '读取当前方案与画布状态' };
+      return { title: tr('读取当前方案与画布状态') };
     case 'write_outline':
-      return { title: '写入结构化方案大纲…' };
+      return { title: tr('写入结构化方案大纲…') };
     case 'patch_outline':
-      return { title: '局部修订方案大纲…' };
+      return { title: tr('局部修订方案大纲…') };
     case 'generate_slides_batch':
-      return { title: '逐页生成 1920×1080 幻灯片…' };
+      return { title: tr('逐页生成 1920×1080 幻灯片…') };
     case 'read_slide':
       return {
-        title: `读取 P${pad2(slideNum)}${slide ? `《${slide.title}》` : ''}`,
+        title: tr('读取 P{0}{1}', pad2(slideNum), slide ? tr('《{0}》', slide.title) : ''),
         slideIndex: slideIdx,
       };
     case 'edit_chart':
-      return { title: `更新 P${pad2(slideNum)} 组件`, slideIndex: slideIdx };
+      return { title: tr('更新 P{0} 组件', pad2(slideNum)), slideIndex: slideIdx };
     case 'edit_showcase_block':
-      return { title: `调整 P${pad2(slideNum)} 展示原语`, slideIndex: slideIdx };
+      return { title: tr('调整 P{0} 展示原语', pad2(slideNum)), slideIndex: slideIdx };
     case 'edit_slide':
       return {
-        title: `精准编辑 P${pad2(slideNum)}${slide ? `《${slide.title}》` : ''}`,
+        title: tr('精准编辑 P{0}{1}', pad2(slideNum), slide ? tr('《{0}》', slide.title) : ''),
         slideIndex: slideIdx,
       };
     case 'inspect_deck_styles':
-      return { title: '盘点全套配色、字体与主题变量' };
+      return { title: tr('盘点全套配色、字体与主题变量') };
     case 'batch_edit_slides':
-      return { title: Boolean(args.dryRun) ? '预演跨页批量替换…' : '跨页原子批量样式替换…' };
+      return { title: Boolean(args.dryRun) ? tr('预演跨页批量替换…') : tr('跨页原子批量样式替换…') };
     case 'update_theme_tokens':
-      return { title: Boolean(args.reset) ? '重置全套主题变量…' : '更新全套 CSS 主题变量…' };
+      return { title: Boolean(args.reset) ? tr('重置全套主题变量…') : tr('更新全套 CSS 主题变量…') };
     case 'write_slide':
       return {
-        title: `写入 P${pad2(slideNum)}${slide ? `《${slide.title}》` : ''}`,
+        title: tr('写入 P{0}{1}', pad2(slideNum), slide ? tr('《{0}》', slide.title) : ''),
         slideIndex: slideIdx,
       };
     case 'manage_slides': {
       const act = String(args.action || '');
-      if (act === 'insert') return { title: `插入新幻灯片 P${pad2(slideNum)}` };
-      if (act === 'delete') return { title: `删除幻灯片 P${pad2(slideNum)}` };
-      if (act === 'move') return { title: `移动幻灯片 P${pad2(slideNum)} → P${pad2(Number(args.toSlideNumber) || 1)}` };
-      if (act === 'duplicate') return { title: `复制幻灯片 P${pad2(slideNum)}` };
-      if (act === 'step_delta') return { title: `调整步骤组 P${pad2(slideNum)}`, slideIndex: slideIdx };
-      return { title: `管理幻灯片 P${pad2(slideNum)}`, slideIndex: slideIdx };
+      if (act === 'insert') return { title: tr('插入新幻灯片 P{0}', pad2(slideNum)) };
+      if (act === 'delete') return { title: tr('删除幻灯片 P{0}', pad2(slideNum)) };
+      if (act === 'move') return { title: tr('移动幻灯片 P{0} → P{1}', pad2(slideNum), pad2(Number(args.toSlideNumber) || 1)) };
+      if (act === 'duplicate') return { title: tr('复制幻灯片 P{0}', pad2(slideNum)) };
+      if (act === 'step_delta') return { title: tr('调整步骤组 P{0}', pad2(slideNum)), slideIndex: slideIdx };
+      return { title: tr('管理幻灯片 P{0}', pad2(slideNum)), slideIndex: slideIdx };
     }
     case 'check_deck_layout':
-      return { title: '1920×1080 真实版面质检…' };
+      return { title: tr('1920×1080 真实版面质检…') };
     case 'audit_deck_copy': {
       const nums = Array.isArray(args.slideNumbers)
         ? [
@@ -11392,48 +11452,48 @@ function describeToolStart(
         : [];
       if (nums.length === 1) {
         return {
-          title: `正在检查文案（第 ${nums[0]} 页）…`,
+          title: tr('正在检查文案（第 {0} 页）…', nums[0]),
           slideIndex: nums[0] - 1,
         };
       }
       return {
-        title: nums.length > 1 ? `正在检查 ${nums.length} 页文案…` : '正在检查文案…',
+        title: nums.length > 1 ? tr('正在检查 {0} 页文案…', nums.length) : tr('正在检查文案…'),
       };
     }
     case 'search_asset_library': {
       const q = typeof args.query === 'string' ? args.query.trim() : '';
-      return { title: q ? `检索资源库「${q.slice(0, 18)}」…` : '浏览 PPT 资源库…' };
+      return { title: q ? tr('检索资源库「{0}」…', q.slice(0, 18)) : tr('浏览 PPT 资源库…') };
     }
     case 'inspect_library_assets': {
       const count = Array.isArray(args.assetIds) ? args.assetIds.length : 0;
       return {
-        title: count > 0 ? `查看 ${Math.min(MAX_INSPECT_LIBRARY_ASSETS, count)} 项资源库素材…` : '查看资源库素材详情…',
+        title: count > 0 ? tr('查看 {0} 项资源库素材…', Math.min(MAX_INSPECT_LIBRARY_ASSETS, count)) : tr('查看资源库素材详情…'),
       };
     }
     case 'inspect_uploaded_media': {
       const count = Array.isArray(args.assets) ? args.assets.length : 0;
       return {
-        title: count > 0 ? `正在解析 ${Math.min(MAX_INSPECT_MEDIA_BATCH, count)} 项上传素材画面…` : '正在解析上传截图与视频画面…',
+        title: count > 0 ? tr('正在解析 {0} 项上传素材画面…', Math.min(MAX_INSPECT_MEDIA_BATCH, count)) : tr('正在解析上传截图与视频画面…'),
       };
     }
     case 'view_slide_screenshot':
       return {
-        title: `截取查看 P${pad2(slideNum)} 渲染画面…`,
+        title: tr('截取查看 P{0} 渲染画面…', pad2(slideNum)),
         slideIndex: slideIdx,
       };
     case 'generate_slot_images':
-      return { title: '生成画布 AI 配图…' };
+      return { title: tr('生成画布 AI 配图…') };
     case 'generate_deck_scripts':
-      return { title: '通读全篇并生成连贯口播稿…' };
+      return { title: tr('通读全篇并生成连贯口播稿…') };
     case 'read_slide_scripts': {
       const nums = Array.isArray(args.slideNumbers) ? args.slideNumbers.map((n) => Math.round(Number(n))).filter((n) => n >= 1) : [];
       if (nums.length === 1) {
         return {
-          title: `读取 P${pad2(nums[0])} 讲稿`,
+          title: tr('读取 P{0} 讲稿', pad2(nums[0])),
           slideIndex: project.slides[nums[0] - 1] ? nums[0] - 1 : undefined,
         };
       }
-      return { title: nums.length > 1 ? `读取 ${nums.length} 页讲稿…` : '读取全篇讲稿概览…' };
+      return { title: nums.length > 1 ? tr('读取 {0} 页讲稿…', nums.length) : tr('读取全篇讲稿概览…') };
     }
     case 'edit_slide_scripts': {
       const updates = Array.isArray(args.updates) ? (args.updates as Array<Record<string, unknown>>) : [];
@@ -11441,14 +11501,14 @@ function describeToolStart(
         const n = Math.round(Number(updates[0]?.slideNumber) || 0);
         const s = n >= 1 ? project.slides[n - 1] : undefined;
         return {
-          title: `修改 P${pad2(n)}${s ? `《${s.title}》` : ''} 讲稿…`,
+          title: tr('修改 P{0}{1} 讲稿…', pad2(n), s ? tr('《{0}》', s.title) : ''),
           slideIndex: s ? n - 1 : undefined,
         };
       }
-      return { title: updates.length > 1 ? `修改 ${updates.length} 页讲稿…` : '修改讲稿…' };
+      return { title: updates.length > 1 ? tr('修改 {0} 页讲稿…', updates.length) : tr('修改讲稿…') };
     }
     default:
-      return { title: `调用工具 ${call.name}` };
+      return { title: tr('调用工具 {0}', call.name) };
   }
 }
 
@@ -11635,15 +11695,15 @@ function settleFinalMessage(
   const fallbackText =
     kind === 'outline-ready'
       ? isIncrementalOutlineReady
-        ? `已将新增的 **${pendingOutline.length} 页**写入大纲（全篇共 ${project.outline?.slides.length ?? 0} 页，原有 ${project.slides.length} 页不变），请在左侧大纲视图审阅确认后点击「仅生成这 ${pendingOutline.length} 页」。`
-        : `已整理完成《${project.outline?.projectName || project.title}》共 ${project.outline?.slides.length ?? 0} 页结构化大纲，请审阅后确认生成幻灯片。`
+        ? tr('已将新增的 **{0} 页**写入大纲（全篇共 {1} 页，原有 {2} 页不变），请在左侧大纲视图审阅确认后点击「仅生成这 {3} 页」。', pendingOutline.length, project.outline?.slides.length ?? 0, project.slides.length, pendingOutline.length)
+        : tr('已整理完成《{0}》共 {1} 页结构化大纲，请审阅后确认生成幻灯片。', project.outline?.projectName || project.title, project.outline?.slides.length ?? 0)
       : kind === 'deck-ready'
         ? isIncrementalDeck && incrementalCount > 0
-          ? `已完成新增 **${incrementalCount} 页幻灯片**（当前全篇共 ${project.slides.length} 页）${project.checkReport?.ok ? '，1920×1080 版面质检全部通过' : ''}。`
-          : `已完成全部 **${project.slides.length} 页幻灯片**生成${project.checkReport?.ok ? '，1920×1080 版面质检全部通过' : ''}。`
+          ? tr('已完成新增 **{0} 页幻灯片**（当前全篇共 {1} 页）{2}。', incrementalCount, project.slides.length, project.checkReport?.ok ? tr('，1920×1080 版面质检全部通过') : '')
+          : tr('已完成全部 **{0} 页幻灯片**生成{1}。', project.slides.length, project.checkReport?.ok ? tr('，1920×1080 版面质检全部通过') : '')
         : kind === 'slide-updated'
-          ? '已完成页面更新。'
-          : '已完成处理。';
+          ? tr('已完成页面更新。')
+          : tr('已完成处理。');
 
   return recorder.finalize({
     kind,
@@ -12681,7 +12741,7 @@ const builtinAgentDriver: StudioAgentDriver = {
               : params.host.project.slides.length > 0
                 ? 'slides'
                 : 'outline',
-          label: iter === 0 ? 'Agent 正在分析与规划…' : `Agent 正在执行第 ${iter + 1} 步推理…`,
+          label: iter === 0 ? tr('Agent 正在分析与规划…') : tr('Agent 正在执行第 {0} 步推理…', iter + 1),
           done: 0,
           total: 0,
         });
@@ -12827,8 +12887,8 @@ const builtinAgentDriver: StudioAgentDriver = {
             .reverse()
             .find((s): s is Extract<StudioAgentStep, { kind: 'ask' }> => s.kind === 'ask');
           const closingText = latestAsk
-            ? `${latestAsk.question}${latestAsk.options?.length ? `（选项：${latestAsk.options.join(' / ')}）` : ''}`
-            : '请确认上述问题后继续。';
+            ? `${latestAsk.question}${latestAsk.options?.length ? tr('（选项：{0}）', latestAsk.options.join(' / ')) : ''}`
+            : tr('请确认上述问题后继续。');
           messages.push({
             role: 'assistant',
             text: closingText,
@@ -12840,7 +12900,7 @@ const builtinAgentDriver: StudioAgentDriver = {
       }
       if (!completedNormally && !params.signal.aborted && !tracker.askedUser) {
         recorder.appendText(
-          `\n\n> 已达到本轮最大执行步数上限（${maxIterations} 步），已完成的修改已自动保存到工作区。如需继续收尾，直接发送「继续」即可。`,
+          ('\n\n' + tr('> 已达到本轮最大执行步数上限（{0} 步），已完成的修改已自动保存到工作区。如需继续收尾，直接发送「继续」即可。', maxIterations)),
         );
         recorder.closeOpenText();
       }
@@ -12849,7 +12909,7 @@ const builtinAgentDriver: StudioAgentDriver = {
       if (params.signal.aborted || isAbortError(err)) {
         return recorder.finalize({
           kind: 'chat',
-          fallbackText: '已按指示停止当前 Agent 执行。已完成的部分已保留在工作区中。',
+          fallbackText: tr('已按指示停止当前 Agent 执行。已完成的部分已保留在工作区中。'),
           aborted: true,
         });
       }
@@ -12863,7 +12923,7 @@ const builtinAgentDriver: StudioAgentDriver = {
       builtinSessions.delete(sessionKey);
       return recorder.finalize({
         kind: 'chat',
-        fallbackText: '已按指示停止当前 Agent 执行。已完成的部分已保留在工作区中。',
+        fallbackText: tr('已按指示停止当前 Agent 执行。已完成的部分已保留在工作区中。'),
         aborted: true,
       });
     }
@@ -13028,7 +13088,7 @@ export function createMcpCliAgentDriver(spec: {
       const startBridge = () => startStudioMcpServer(activeTools, async (call, callSignal) => {
         touchTurnActivity?.();
         if (params.signal.aborted || callSignal.aborted) {
-          return { callId: call.id, name: call.name, output: { ok: false, error: '已停止执行' } };
+          return { callId: call.id, name: call.name, output: { ok: false, error: tr('已停止执行') } };
         }
         if (tracker.askedUser) {
           return {
@@ -13281,7 +13341,7 @@ export function createMcpCliAgentDriver(spec: {
           });
           if (iter === 0 && !mcp.callCount && !res.deniedTools?.length &&
               res.stopReason !== 'cancelled' && res.stopReason !== 'refusal' && reportsMissingStudioMcp(res.text)) {
-            throw new StudioMcpConnectionError('工具已列出，但模型未能调用');
+            throw new StudioMcpConnectionError(tr('工具已列出，但模型未能调用'));
           }
           return {
             sessionId: res.sessionId ?? persistentSession.sessionId,
@@ -13299,13 +13359,13 @@ export function createMcpCliAgentDriver(spec: {
           recorder.setRound(iter);
 
           const retryProgressLabel = retryEffortOverride
-            ? '上游模型返回请求异常，正在轻量新会话中自动重试（已临时调低思考强度并改用分批写入）…'
-            : '上游模型返回请求异常，正在轻量新会话中自动重试…';
+            ? tr('上游模型返回请求异常，正在轻量新会话中自动重试（已临时调低思考强度并改用分批写入）…')
+            : tr('上游模型返回请求异常，正在轻量新会话中自动重试…');
           const progressLabel = isUpstreamRetryRound
             ? retryProgressLabel
             : iter === 0
-              ? `${spec.progressPrefix} 正在分析与规划…`
-              : `${spec.progressPrefix} 正在执行第 ${iter + 1} 步校准…`;
+              ? tr('{0} 正在分析与规划…', spec.progressPrefix)
+              : tr('{0} 正在执行第 {1} 步校准…', spec.progressPrefix, iter + 1);
           isUpstreamRetryRound = false;
           params.host.setProgress({
             stage: scriptOnlyRun
@@ -13376,7 +13436,7 @@ export function createMcpCliAgentDriver(spec: {
                 recorder.stripUpstreamWarning(/^[\s\S]+/);
                 params.host.setProgress({
                   stage: scriptOnlyRun ? 'scripts' : project.slides.length ? 'slides' : 'outline',
-                  label: '正在重连 studio MCP 工具并新建会话（1/1）…',
+                  label: tr('正在重连 studio MCP 工具并新建会话（1/1）…'),
                   done: 0,
                   total: 0,
                 });
@@ -13473,8 +13533,8 @@ export function createMcpCliAgentDriver(spec: {
                     ? 'slides'
                     : 'outline',
                 label: retryEffortOverride
-                  ? '上游模型返回请求异常，正在轻量新会话中自动重试（已临时调低思考强度并改用分批写入）…'
-                  : '上游模型返回请求异常，正在轻量新会话中自动重试…',
+                  ? tr('上游模型返回请求异常，正在轻量新会话中自动重试（已临时调低思考强度并改用分批写入）…')
+                  : tr('上游模型返回请求异常，正在轻量新会话中自动重试…'),
                 done: 0,
                 total: 0,
               });
@@ -13568,7 +13628,7 @@ export function createMcpCliAgentDriver(spec: {
         }
         if (!cliCompletedNormally && !params.signal.aborted && !tracker.askedUser) {
           recorder.appendText(
-            '\n\n> 已达到本轮最大多轮校准步数上限（14 轮），已完成的修改已自动保存到工作区。如需继续收尾，直接发送「继续」即可。',
+            ('\n\n' + tr('> 已达到本轮最大多轮校准步数上限（14 轮），已完成的修改已自动保存到工作区。如需继续收尾，直接发送「继续」即可。')),
           );
           recorder.closeOpenText();
         }
@@ -13585,9 +13645,9 @@ export function createMcpCliAgentDriver(spec: {
         ) {
           const reason =
             lastDeniedTools.length > 0
-              ? `引擎尝试调用非工作区工具（${[...new Set(lastDeniedTools)].slice(0, 3).join('、')}）被安全守卫拦截`
-              : `引擎提前结束回合（stopReason: ${lastStopReason}）`;
-          recorder.appendText(`本轮未能执行任何页面修改（${reason}），请重新发送指令或指明具体页码再试。`);
+              ? tr('引擎尝试调用非工作区工具（{0}）被安全守卫拦截', [...new Set(lastDeniedTools)].slice(0, 3).join(tr('、')))
+              : tr('引擎提前结束回合（stopReason: {0}）', lastStopReason);
+          recorder.appendText(tr('本轮未能执行任何页面修改（{0}），请重新发送指令或指明具体页码再试。', reason));
           recorder.closeOpenText();
         }
         let checkError: string | undefined;
@@ -13617,14 +13677,14 @@ export function createMcpCliAgentDriver(spec: {
         }
         if (jobs?.job && tracker.askedUser) jobs.job.phase = 'stopped';
         await jobs?.finish(tracker.lastCheckOk === true && !tracker.dirtySinceLastCheck, checkError);
-        if (jobs?.job?.phase === 'failed') throw new Error(jobs.job.error || '后台任务未完成');
+        if (jobs?.job?.phase === 'failed') throw new Error(jobs.job.error || tr('后台任务未完成'));
       } catch (err) {
         await jobs?.finish(false, err instanceof Error ? err.message : String(err));
         cliSessions.delete(cliSessionKey);
         if (params.signal.aborted || isAbortError(err)) {
           return recorder.finalize({
             kind: 'chat',
-            fallbackText: '已按指示停止当前 Agent 执行。已完成的部分已保留在工作区中。',
+            fallbackText: tr('已按指示停止当前 Agent 执行。已完成的部分已保留在工作区中。'),
             aborted: true,
           });
         }
@@ -13640,7 +13700,7 @@ export function createMcpCliAgentDriver(spec: {
         cliSessions.delete(cliSessionKey);
         return recorder.finalize({
           kind: 'chat',
-          fallbackText: '已按指示停止当前 Agent 执行。已完成的部分已保留在工作区中。',
+          fallbackText: tr('已按指示停止当前 Agent 执行。已完成的部分已保留在工作区中。'),
           aborted: true,
         });
       }
@@ -13652,12 +13712,12 @@ export function createMcpCliAgentDriver(spec: {
         const warningMatch = recorder.msg.text.match(
           /⚠\s*(?:INVALID_ARGUMENT|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|INTERNAL|UNAVAILABLE|code\s*(?:400|429|500|503))[^\n]*/i,
         );
-        inlineUpstreamErrorText = (warningMatch?.[0] || '上游模型返回请求异常').trim().slice(0, 180);
+        inlineUpstreamErrorText = (warningMatch?.[0] || tr('上游模型返回请求异常')).trim().slice(0, 180);
         const is400InvalidArg = UPSTREAM_INVALID_ARG_RE.test(recorder.msg.text);
         recorder.appendText(
           is400InvalidArg && spec.id === 'antigravity-cli'
-            ? '\n\n> 上游模型返回 400 参数异常（通常由单次长思考叠加较大工具写入载荷触发，并非本地文件或权限问题）。本轮前面已完成的修改均已自动落盘，底层会话也已重置；直接发送「继续」即可在轻量新会话中续完剩余部分，或临时将右侧模型切至 Medium 思考强度 / Gemini 4 Carbon 后再试。'
-            : '\n\n> 上游模型返回请求异常（通常因瞬时限流、服务端波动或单轮请求载荷过大触发）。本轮前面已完成的修改均已自动落盘，底层会话也已重置；直接发送「继续」即可在轻量新会话中续完剩余部分。',
+            ? ('\n\n' + tr('> 上游模型返回 400 参数异常（通常由单次长思考叠加较大工具写入载荷触发，并非本地文件或权限问题）。本轮前面已完成的修改均已自动落盘，底层会话也已重置；直接发送「继续」即可在轻量新会话中续完剩余部分，或临时将右侧模型切至 Medium 思考强度 / Gemini 4 Carbon 后再试。'))
+            : ('\n\n' + tr('> 上游模型返回请求异常（通常因瞬时限流、服务端波动或单轮请求载荷过大触发）。本轮前面已完成的修改均已自动落盘，底层会话也已重置；直接发送「继续」即可在轻量新会话中续完剩余部分。')),
         );
         recorder.closeOpenText();
       } else if (allowReuse && activeSessionId && !retryEffortOverride) {
@@ -13714,7 +13774,7 @@ const codexCliAgentDriver: StudioAgentDriver = createMcpCliAgentDriver({
       onTextDone: () => recorder.closeOpenText(true),
       onUsage: (u) => recorder.addUsage(u),
       onMcpToolCallFailed: (tool, msg) => {
-        recorder.appendText(`\n> 工具 \`${tool}\` 调用异常：${msg}\n`);
+        recorder.appendText(('\n' + tr('> 工具 `{0}` 调用异常：{1}', tool, msg) + '\n'));
       },
     });
     return { sessionId: res.threadId };
@@ -13863,18 +13923,18 @@ export async function runStudioAgent(
           executeStudioTool({ id: crypto.randomUUID(), name, args: input }, params, recorder, tracker);
         const { output } = await run('edit_showcase_block', sArgs as unknown as Record<string, unknown>);
         if (!output.ok) return settleFinalMessage(params, recorder, tracker, { errorText: String(output.error) });
-        if (output.unchanged) recorder.appendText('展示组件已符合要求，无需修改。');
+        if (output.unchanged) recorder.appendText(tr('展示组件已符合要求，无需修改。'));
         else {
           const check = await run('check_deck_layout', { slideNumbers: [sArgs.slideNumber] });
           const op = sArgs.operations[0];
           recorder.appendText(
             op.op === 'removeMarker'
-              ? `已移除序号标注 #${op.num}。`
+              ? tr('已移除序号标注 #{0}。', op.num)
               : op.op === 'setChrome'
-                ? `已将窗口外壳切换为 ${op.chrome} 样式。`
-                : '已更新选中的展示原语组件。',
+                ? tr('已将窗口外壳切换为 {0} 样式。', op.chrome)
+                : tr('已更新选中的展示原语组件。'),
           );
-          if (check.output.error || check.output.ok === false) recorder.appendText('请查看版面检查提示。');
+          if (check.output.error || check.output.ok === false) recorder.appendText(tr('请查看版面检查提示。'));
         }
         return settleFinalMessage(params, recorder, tracker);
       }
@@ -13888,14 +13948,14 @@ export async function runStudioAgent(
         { id: crypto.randomUUID(), name, args: input }, params, recorder, tracker);
       const { output } = await run('edit_chart', args);
       if (!output.ok) return settleFinalMessage(params, recorder, tracker, { errorText: String(output.error) });
-      if (output.unchanged) recorder.appendText('组件已符合要求，无需修改。');
+      if (output.unchanged) recorder.appendText(tr('组件已符合要求，无需修改。'));
       else {
         const check = await run('check_deck_layout', { slideNumbers: [args.slideNumber] });
         const op = args.operations[0];
-        recorder.appendText(op.op === 'setHighlight' ? '已更新所选项的高亮，数据保持不变。' :
-          op.op === 'setLabel' ? '已更新图表标题。' :
-            args.syncLinked ? `已将选中项改为 ${op.value}，并重新计算本页关联指标。` : `已将选中项改为 ${op.value}。`);
-        if (check.output.error || check.output.ok === false) recorder.appendText('请查看版面检查提示。');
+        recorder.appendText(op.op === 'setHighlight' ? tr('已更新所选项的高亮，数据保持不变。') :
+          op.op === 'setLabel' ? tr('已更新图表标题。') :
+            args.syncLinked ? tr('已将选中项改为 {0}，并重新计算本页关联指标。', op.value) : tr('已将选中项改为 {0}。', op.value));
+        if (check.output.error || check.output.ok === false) recorder.appendText(tr('请查看版面检查提示。'));
       }
       return settleFinalMessage(params, recorder, tracker);
     }

@@ -1,3 +1,5 @@
+import { countNoun, tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiAddLine,
   RiCheckLine,
@@ -180,19 +182,19 @@ const NEXT_PREVIEW_BG: Record<AssetPreviewBg, AssetPreviewBg> = {
 };
 
 const PREVIEW_BG_META: Record<AssetPreviewBg, { label: string; nextLabel: string }> = {
-  checker: { label: '棋盘底', nextLabel: '亮面底' },
-  light: { label: '亮面底', nextLabel: '暗面底' },
-  dark: { label: '暗面底', nextLabel: '棋盘底' },
+  checker: { get label() { return tr('棋盘底'); }, get nextLabel() { return tr('亮面底'); } },
+  light: { get label() { return tr('亮面底'); }, get nextLabel() { return tr('暗面底'); } },
+  dark: { get label() { return tr('暗面底'); }, get nextLabel() { return tr('棋盘底'); } },
 };
 
 const EMPTY_CATEGORY_META: Record<
   Exclude<AssetKindTab, 'all'>,
   { emptyTitle: string; uploadLabel: string; uploadKind: AssetKind }
 > = {
-  logo: { emptyTitle: '暂无 Logo', uploadLabel: '上传 Logo', uploadKind: 'logo' },
-  icon: { emptyTitle: '暂无图标', uploadLabel: '上传图标', uploadKind: 'icon' },
-  product: { emptyTitle: '暂无产品', uploadLabel: '上传产品', uploadKind: 'product' },
-  media: { emptyTitle: '暂无配图', uploadLabel: '上传配图', uploadKind: 'photo' },
+  logo: { get emptyTitle() { return tr('暂无 Logo'); }, get uploadLabel() { return tr('上传 Logo'); }, uploadKind: 'logo' },
+  icon: { get emptyTitle() { return tr('暂无图标'); }, get uploadLabel() { return tr('上传图标'); }, uploadKind: 'icon' },
+  product: { get emptyTitle() { return tr('暂无产品'); }, get uploadLabel() { return tr('上传产品'); }, uploadKind: 'product' },
+  media: { get emptyTitle() { return tr('暂无配图'); }, get uploadLabel() { return tr('上传配图'); }, uploadKind: 'photo' },
 };
 
 function renderEmptyCategoryIcon(tab: Exclude<AssetKindTab, 'all'>, size = 24) {
@@ -280,6 +282,7 @@ export const AssetBrowser = memo(function AssetBrowser({
   onOpenStudioProject,
   onOpenFullLibrary,
 }: AssetBrowserProps) {
+  useUiLocale();
   const { message, modal } = AntApp.useApp();
 
   // Persisted state (for AssetsPage) vs local state (for compact drawers, pickers, project sheets)
@@ -608,7 +611,7 @@ export const AssetBrowser = memo(function AssetBrowser({
           ...(patch.removeTags.length > 0 ? { removeTags: patch.removeTags } : {}),
         });
         setBatchTagModalOpen(false);
-        message.success(`已更新 ${updated.length || batchSelectedIds.length} 项素材标签`);
+        message.success(tr('已更新 {0} 项素材标签', updated.length || batchSelectedIds.length));
       } catch (err) {
         message.error(cleanAssetRpcError(err));
       } finally {
@@ -630,9 +633,9 @@ export const AssetBrowser = memo(function AssetBrowser({
         setBatchMoveModalOpen(false);
         const destLabel =
           dest.scope === 'project' && dest.wikiId
-            ? wikiNameMap.get(dest.wikiId) ?? '目标项目'
-            : '全局通用';
-        message.success(`已将 ${updated.length || batchSelectedIds.length} 项素材移至「${destLabel}」`);
+            ? wikiNameMap.get(dest.wikiId) ?? tr('目标项目')
+            : tr('全局通用');
+        message.success(tr('已将 {0} 项素材移至「{1}」', updated.length || batchSelectedIds.length, destLabel));
       } catch (err) {
         message.error(cleanAssetRpcError(err));
       } finally {
@@ -649,9 +652,9 @@ export const AssetBrowser = memo(function AssetBrowser({
       const updated = await api.assetAnalyze(batchSelectedIds, { force: true });
       const failedCount = updated.filter((a) => a.aiStatus === 'failed').length;
       if (failedCount > 0 && failedCount === updated.length) {
-        message.warning('AI 识别未完成，请检查模型服务配置');
+        message.warning(tr('AI 识别未完成，请检查模型服务配置'));
       } else {
-        message.success(`已完成 ${updated.length} 项素材 AI 语义识别`);
+        message.success(tr('已完成 {0} 项素材 AI 语义识别', updated.length));
       }
     } catch (err) {
       message.error(cleanAssetRpcError(err));
@@ -666,7 +669,7 @@ export const AssetBrowser = memo(function AssetBrowser({
     try {
       const res = await api.assetExportZip(batchSelectedIds);
       if (res?.ok) {
-        message.success(`已导出 ${res.exportedCount} 项素材（${formatAssetBytes(res.sizeBytes)}）`);
+        message.success(tr('已导出 {0} 项素材（{1}）', res.exportedCount, formatAssetBytes(res.sizeBytes)));
       }
     } catch (err) {
       message.error(cleanAssetRpcError(err));
@@ -678,22 +681,22 @@ export const AssetBrowser = memo(function AssetBrowser({
   const handleBatchDelete = useCallback(() => {
     if (batchSelectedIds.length === 0 || batchBusy) return;
     const targetIds = [...batchSelectedIds];
-    const osTrash = isWindowsChrome() ? 'Windows 回收站' : 'macOS 废纸篓';
-    const shortTrash = isWindowsChrome() ? '回收站' : '废纸篓';
+    const osTrash = isWindowsChrome() ? tr('Windows 回收站') : tr('macOS 废纸篓');
+    const shortTrash = isWindowsChrome() ? tr('回收站') : tr('废纸篓');
     const hasBrandDefault = batchSelectedAssets.some((a) => a.isBrandDefault);
     modal.confirm({
       ...(modalZIndex !== undefined ? { zIndex: modalZIndex + 20 } : {}),
-      title: `将已选 ${targetIds.length} 项素材移至${shortTrash}？`,
-      content: `${hasBrandDefault ? '所选素材包含默认品牌 Logo，删除后将同时取消默认绑定。 ' : ''}仅从资源库移除，已生成的历史 PPT 画面通过快照保留不受影响（原文件将移至${osTrash}，误删可恢复）。`,
-      okText: `移至${shortTrash}`,
+      title: tr('将已选 {0} 项素材移至{1}？', targetIds.length, shortTrash),
+      content: tr('{0}仅从资源库移除，已生成的历史 PPT 画面通过快照保留不受影响（原文件将移至{1}，误删可恢复）。', hasBrandDefault ? (tr('所选素材包含默认品牌 Logo，删除后将同时取消默认绑定。') + ' ') : '', osTrash),
+      okText: tr('移至{0}', shortTrash),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: tr('取消'),
       onOk: async () => {
         setBatchBusy('delete');
         try {
           const res = await api.assetDelete(targetIds);
           if (res.deleted.length > 0) {
-            message.success(`已将 ${res.deleted.length} 项素材移至${shortTrash}`);
+            message.success(tr('已将 {0} 项素材移至{1}', res.deleted.length, shortTrash));
             const deletedSet = new Set(res.deleted);
             setBatchSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)));
             if (deletedSet.size >= targetIds.length) {
@@ -715,11 +718,11 @@ export const AssetBrowser = memo(function AssetBrowser({
         const nextEnabled = !asset.isBrandDefault;
         const updated = await api.assetSetBrandDefault(asset.id, nextEnabled);
         if (updated) {
-          const slotLabel = isLogoDarkSlot(updated.logoVariant) ? '深底默认 Logo' : '浅底默认 Logo';
+          const slotLabel = isLogoDarkSlot(updated.logoVariant) ? tr('深底默认 Logo') : tr('浅底默认 Logo');
           message.success(
             nextEnabled
-              ? `已设为${updated.scope === 'project' ? '当前项目' : '全局'}${slotLabel}`
-              : '已取消默认品牌 Logo',
+              ? tr('已设为{0}{1}', updated.scope === 'project' ? tr('当前项目') : tr('全局'), slotLabel)
+              : tr('已取消默认品牌 Logo'),
           );
         }
       } catch (err) {
@@ -738,22 +741,22 @@ export const AssetBrowser = memo(function AssetBrowser({
 
   const handleDeleteAsset = useCallback(
     (asset: AssetSummary) => {
-      const osTrash = isWindowsChrome() ? 'Windows 回收站' : 'macOS 废纸篓';
-      const shortTrash = isWindowsChrome() ? '回收站' : '废纸篓';
+      const osTrash = isWindowsChrome() ? tr('Windows 回收站') : tr('macOS 废纸篓');
+      const shortTrash = isWindowsChrome() ? tr('回收站') : tr('废纸篓');
       const brandNote = asset.isBrandDefault
-        ? '该素材当前为默认品牌 Logo，删除后将同时取消默认绑定。'
+        ? tr('该素材当前为默认品牌 Logo，删除后将同时取消默认绑定。')
         : '';
       modal.confirm({
-        title: `将「${asset.name}」移至${shortTrash}？`,
-        content: `${brandNote}${brandNote ? ' ' : ''}仅从资源库移除，已生成的历史 PPT 画面通过快照保留不受影响（原文件将移至${osTrash}，误删可恢复）。`,
-        okText: `移至${shortTrash}`,
+        title: tr('将「{0}」移至{1}？', asset.name, shortTrash),
+        content: tr('{0}{1}仅从资源库移除，已生成的历史 PPT 画面通过快照保留不受影响（原文件将移至{2}，误删可恢复）。', brandNote, brandNote ? ' ' : '', osTrash),
+        okText: tr('移至{0}', shortTrash),
         okButtonProps: { danger: true },
-        cancelText: '取消',
+        cancelText: tr('取消'),
         onOk: async () => {
           try {
             const res = await api.assetDelete([asset.id]);
             if (res.deleted.length > 0) {
-              message.success(`已移至${shortTrash}`);
+              message.success(tr('已移至{0}', shortTrash));
               setInternalDetailId((cur) => (cur === asset.id ? null : cur));
             }
           } catch (err) {
@@ -766,33 +769,33 @@ export const AssetBrowser = memo(function AssetBrowser({
   );
 
   const scopeOptions = useMemo<AssetSelectOption<AssetScopeFilter>[]>(() => {
-    const list: AssetSelectOption<AssetScopeFilter>[] = [{ value: 'all', label: '全部范围' }];
+    const list: AssetSelectOption<AssetScopeFilter>[] = [{ value: 'all', label: tr('全部范围') }];
     if (activeWikiId) {
-      list.push({ value: 'context', label: '当前项目 + 全局' });
+      list.push({ value: 'context', label: tr('当前项目 + 全局') });
     }
-    list.push({ value: 'global', label: '全局通用' });
+    list.push({ value: 'global', label: tr('全局通用') });
     if (activeWikis.length > 0) {
-      list.push({ value: 'project', label: '全部项目素材' });
+      list.push({ value: 'project', label: tr('全部项目素材') });
       for (const w of activeWikis) {
         list.push({
           value: `wiki:${w.id}`,
           label: w.name,
-          group: '项目空间',
+          group: tr('项目空间'),
         });
       }
     }
     return list;
-  }, [activeWikiId, activeWikis]);
+  }, [uiLocale(), activeWikiId, activeWikis]);
 
   const kindTabItems = useMemo(
     () => [
-      { value: 'all' as const, label: '全部', count: tabCounts.all > 0 ? tabCounts.all : undefined },
+      { value: 'all' as const, label: tr('全部'), count: tabCounts.all > 0 ? tabCounts.all : undefined },
       { value: 'logo' as const, label: 'Logo', count: tabCounts.logo > 0 ? tabCounts.logo : undefined },
-      { value: 'icon' as const, label: '图标', count: tabCounts.icon > 0 ? tabCounts.icon : undefined },
-      { value: 'product' as const, label: '产品', count: tabCounts.product > 0 ? tabCounts.product : undefined },
-      { value: 'media' as const, label: '配图', count: tabCounts.media > 0 ? tabCounts.media : undefined },
+      { value: 'icon' as const, label: tr('图标'), count: tabCounts.icon > 0 ? tabCounts.icon : undefined },
+      { value: 'product' as const, label: tr('产品'), count: tabCounts.product > 0 ? tabCounts.product : undefined },
+      { value: 'media' as const, label: tr('配图'), count: tabCounts.media > 0 ? tabCounts.media : undefined },
     ],
-    [tabCounts],
+    [uiLocale(), tabCounts],
   );
 
   const pickedAssets = useMemo(
@@ -864,7 +867,7 @@ export const AssetBrowser = memo(function AssetBrowser({
     if (emptyScenario === 'loading') {
       return renderMinimal({
         icon: <TopbarPageIcon kind="assets" size={compact ? 22 : 28} />,
-        title: '正在加载…',
+        title: tr('正在加载…'),
         isStatus: true,
       });
     }
@@ -872,11 +875,11 @@ export const AssetBrowser = memo(function AssetBrowser({
     if (emptyScenario === 'compact-filtered') {
       return renderMinimal({
         icon: <RiSearchLine size={22} />,
-        title: '无匹配素材',
-        desc: '试试其他关键词，或清空筛选',
+        title: tr('无匹配素材'),
+        desc: tr('试试其他关键词，或清空筛选'),
         actions: (
           <button type="button" className="ast-action-btn" onClick={handleResetFilters}>
-            <span>重置筛选</span>
+            <span>{tr('重置筛选')}</span>
           </button>
         ),
       });
@@ -888,8 +891,8 @@ export const AssetBrowser = memo(function AssetBrowser({
 
       return renderMinimal({
         icon: <TopbarPageIcon kind="assets" size={22} />,
-        title: lockScope?.scope === 'project' ? '暂无项目素材' : '暂无素材',
-        desc: '上传后即可在此直接选用',
+        title: lockScope?.scope === 'project' ? tr('暂无项目素材') : tr('暂无素材'),
+        desc: tr('上传后即可在此直接选用'),
         actions:
           onUploadClick || onOpenFullLibrary ? (
             <>
@@ -900,7 +903,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                   onClick={() => onUploadClick(compactUploadKind)}
                 >
                   <RiAddLine size={13} aria-hidden="true" />
-                  <span>上传素材</span>
+                  <span>{tr('上传素材')}</span>
                 </button>
               )}
               {onOpenFullLibrary && (
@@ -909,7 +912,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                   className="ast-empty-minimal__link"
                   onClick={onOpenFullLibrary}
                 >
-                  查看全局素材
+                  {tr('查看全局素材')}
                 </button>
               )}
             </>
@@ -920,12 +923,12 @@ export const AssetBrowser = memo(function AssetBrowser({
     if (emptyScenario === 'first-run') {
       return renderMinimal({
         icon: <TopbarPageIcon kind="assets" size={28} />,
-        title: '暂无素材',
-        desc: `拖入图片或 SVG，或按 ${pasteShortcut} 粘贴`,
+        title: tr('暂无素材'),
+        desc: tr('拖入图片或 SVG，或按 {0} 粘贴', pasteShortcut),
         actions: onUploadClick ? (
           <button type="button" className="ast-action-btn" onClick={() => onUploadClick()}>
             <RiAddLine size={13} aria-hidden="true" />
-            <span>上传素材</span>
+            <span>{tr('上传素材')}</span>
           </button>
         ) : null,
       });
@@ -934,15 +937,15 @@ export const AssetBrowser = memo(function AssetBrowser({
     if (emptyScenario === 'project-empty') {
       return renderMinimal({
         icon: <TopbarPageIcon kind="assets" size={28} />,
-        title: '暂无项目素材',
-        desc: '拖入图片或 SVG，当前项目优先调用',
+        title: tr('暂无项目素材'),
+        desc: tr('拖入图片或 SVG，当前项目优先调用'),
         actions:
           onUploadClick || onOpenFullLibrary ? (
             <>
               {onUploadClick && (
                 <button type="button" className="ast-action-btn" onClick={() => onUploadClick()}>
                   <RiAddLine size={13} aria-hidden="true" />
-                  <span>上传素材</span>
+                  <span>{tr('上传素材')}</span>
                 </button>
               )}
               {onOpenFullLibrary && (
@@ -951,7 +954,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                   className="ast-empty-minimal__link"
                   onClick={onOpenFullLibrary}
                 >
-                  查看全局素材
+                  {tr('查看全局素材')}
                 </button>
               )}
             </>
@@ -964,7 +967,7 @@ export const AssetBrowser = memo(function AssetBrowser({
       return renderMinimal({
         icon: renderEmptyCategoryIcon(kindTab, 24),
         title: meta.emptyTitle,
-        desc: onUploadClick ? '拖入文件，或点击下方直接上传' : '当前分类下暂无素材',
+        desc: onUploadClick ? tr('拖入文件，或点击下方直接上传') : tr('当前分类下暂无素材'),
         actions: (
           <>
             {onUploadClick && (
@@ -982,7 +985,7 @@ export const AssetBrowser = memo(function AssetBrowser({
               className={onUploadClick ? 'ast-empty-minimal__link' : 'ast-action-btn'}
               onClick={handleViewAllCategories}
             >
-              查看全部
+              {tr('查看全部')}
             </button>
           </>
         ),
@@ -992,11 +995,11 @@ export const AssetBrowser = memo(function AssetBrowser({
     if (emptyScenario === 'filter-empty') {
       return renderMinimal({
         icon: <RiSearchLine size={24} />,
-        title: '无匹配素材',
-        desc: '试试其他关键词，或清空筛选',
+        title: tr('无匹配素材'),
+        desc: tr('试试其他关键词，或清空筛选'),
         actions: (
           <button type="button" className="ast-action-btn" onClick={handleResetFilters}>
-            <span>重置筛选</span>
+            <span>{tr('重置筛选')}</span>
           </button>
         ),
       });
@@ -1004,18 +1007,18 @@ export const AssetBrowser = memo(function AssetBrowser({
 
     return renderMinimal({
       icon: <TopbarPageIcon kind="assets" size={28} />,
-      title: '暂无素材',
+      title: tr('暂无素材'),
       desc:
         mode === 'manage'
-          ? `拖入图片或 SVG，或按 ${pasteShortcut} 粘贴`
-          : '上传后即可在此直接选用',
+          ? tr('拖入图片或 SVG，或按 {0} 粘贴', pasteShortcut)
+          : tr('上传后即可在此直接选用'),
       actions:
         onUploadClick || onOpenFullLibrary ? (
           <>
             {onUploadClick && (
               <button type="button" className="ast-action-btn" onClick={() => onUploadClick()}>
                 <RiAddLine size={13} aria-hidden="true" />
-                <span>上传素材</span>
+                <span>{tr('上传素材')}</span>
               </button>
             )}
             {onOpenFullLibrary && (
@@ -1024,7 +1027,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                 className="ast-empty-minimal__link"
                 onClick={onOpenFullLibrary}
               >
-                查看全局素材
+                {tr('查看全局素材')}
               </button>
             )}
           </>
@@ -1039,7 +1042,7 @@ export const AssetBrowser = memo(function AssetBrowser({
         <div className="overview-toolbar">
           <div className="overview-toolbar__group">
             <SegmentedTabs
-              label="素材分类筛选"
+              label={tr('素材分类筛选')}
               items={kindTabItems}
               value={kindTab}
               onChange={(next) => {
@@ -1055,7 +1058,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                 size="sm"
                 variant="toolbar"
                 className="ast-scope-select"
-                ariaLabel="作用域筛选"
+                ariaLabel={tr('作用域筛选')}
                 leadingIcon={<RiFolder3Line size={13} />}
                 active={hasScopeFilterActive}
                 menuMinWidth={184}
@@ -1066,19 +1069,19 @@ export const AssetBrowser = memo(function AssetBrowser({
             )}
 
             <OverviewSearch
-              label="搜索素材"
-              placeholder={compact ? '搜索素材…' : '搜索素材或标签…'}
+              label={tr('搜索素材')}
+              placeholder={compact ? tr('搜索素材…') : tr('搜索素材或标签…')}
               value={searchQuery}
               onChange={setSearchQuery}
               shortcut={searchShortcut && !internalDetailAsset && !batchTagModalOpen && !batchMoveModalOpen}
             />
 
             {!compact && (
-              <Tooltip title={`缩略图底色：当前为${bgMeta.label}（点击切换为${bgMeta.nextLabel}）`}>
+              <Tooltip title={tr('缩略图底色：当前为{0}（点击切换为{1}）', bgMeta.label, bgMeta.nextLabel)}>
                 <button
                   type="button"
                   className={`ast-bg-cycle-btn${previewBg !== 'checker' ? ' is-active' : ''}`}
-                  aria-label={`切换缩略图底色，当前为${bgMeta.label}`}
+                  aria-label={tr('切换缩略图底色，当前为{0}', bgMeta.label)}
                   onClick={handleCyclePreviewBg}
                 >
                   {previewBg === 'light' ? (
@@ -1098,14 +1101,14 @@ export const AssetBrowser = memo(function AssetBrowser({
 
         {/* High-frequency tag filter strip */}
         {topTags.length > 0 && (
-          <div className="ast-tag-bar" role="group" aria-label="按标签筛选">
+          <div className="ast-tag-bar" role="group" aria-label={tr('按标签筛选')}>
             {selectedTag && (
               <button
                 type="button"
                 className="ast-tag-pill is-active"
                 onClick={() => setSelectedTag(null)}
               >
-                <span>全部标签</span>
+                <span>{tr('全部标签')}</span>
               </button>
             )}
             {topTags.map(({ tag, count }) => {
@@ -1133,8 +1136,8 @@ export const AssetBrowser = memo(function AssetBrowser({
               <RiStarFill size={12} style={{ color: 'var(--primary)' }} aria-hidden="true" />
               <span>
                 {effectiveActiveWikiId
-                  ? `${wikiNameMap.get(effectiveActiveWikiId) ?? '当前项目'}生效默认 Logo`
-                  : '全局默认品牌 Logo'}
+                  ? tr('{0}生效默认 Logo', wikiNameMap.get(effectiveActiveWikiId) ?? tr('当前项目'))
+                  : tr('全局默认品牌 Logo')}
               </span>
             </span>
             {brandDefaults.light && (
@@ -1151,7 +1154,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                     />
                   )}
                 </span>
-                <span>浅底 · {brandDefaults.light.name}</span>
+                <span>{tr('浅底 · {0}', brandDefaults.light.name)}</span>
               </button>
             )}
             {brandDefaults.dark && (
@@ -1168,7 +1171,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                     />
                   )}
                 </span>
-                <span>深底 · {brandDefaults.dark.name}</span>
+                <span>{tr('深底 · {0}', brandDefaults.dark.name)}</span>
               </button>
             )}
           </div>
@@ -1180,7 +1183,7 @@ export const AssetBrowser = memo(function AssetBrowser({
       {filteredAssets.length > 0 ? (
         <div
           className={`ast-grid ${viewMode === 'list' ? 'is-list' : ''} ${isIconWall ? 'is-icon-wall' : ''}`}
-          aria-label="素材列表"
+          aria-label={tr('素材列表')}
         >
           {filteredAssets.map((asset) => (
             <AssetCard
@@ -1219,10 +1222,10 @@ export const AssetBrowser = memo(function AssetBrowser({
 
       {/* Manage Mode Floating Single-Row Batch Action Bar */}
       {mode === 'manage' && (batchSelectedIds.length > 0 || isBatchModeActive) && (
-        <div className="ast-batchbar" role="region" aria-label="批量管理操作栏">
+        <div className="ast-batchbar" role="region" aria-label={tr('批量管理操作栏')}>
           <div className="ast-batchbar__left">
             <span className="ast-batchbar__count">
-              已选 <strong>{batchSelectedIds.length}</strong> 项
+              {tr('已选')} <strong>{batchSelectedIds.length}</strong> {countNoun('项', batchSelectedIds.length)}
             </span>
             <button
               type="button"
@@ -1230,7 +1233,7 @@ export const AssetBrowser = memo(function AssetBrowser({
               disabled={filteredAssets.length === 0 || batchBusy !== null}
               onClick={handleToggleSelectAllVisible}
             >
-              {allFilteredSelected ? '取消全选' : '全选当前'}
+              {allFilteredSelected ? tr('取消全选') : tr('全选当前')}
             </button>
           </div>
           <div className="ast-batchbar__acts">
@@ -1245,7 +1248,7 @@ export const AssetBrowser = memo(function AssetBrowser({
               ) : (
                 <RiPriceTag3Line size={13} aria-hidden="true" />
               )}
-              <span>批量打标</span>
+              <span>{tr('批量打标')}</span>
             </button>
             <button
               type="button"
@@ -1258,7 +1261,7 @@ export const AssetBrowser = memo(function AssetBrowser({
               ) : (
                 <RiFolderTransferLine size={13} aria-hidden="true" />
               )}
-              <span>移动归属</span>
+              <span>{tr('移动归属')}</span>
             </button>
             <button
               type="button"
@@ -1271,7 +1274,7 @@ export const AssetBrowser = memo(function AssetBrowser({
               ) : (
                 <RiSparkling2Line size={13} aria-hidden="true" />
               )}
-              <span>AI 识别</span>
+              <span>{tr('AI 识别')}</span>
             </button>
             <button
               type="button"
@@ -1284,7 +1287,7 @@ export const AssetBrowser = memo(function AssetBrowser({
               ) : (
                 <RiDownload2Line size={13} aria-hidden="true" />
               )}
-              <span>导出 .zip</span>
+              <span>{tr('导出 .zip')}</span>
             </button>
             <button
               type="button"
@@ -1297,7 +1300,7 @@ export const AssetBrowser = memo(function AssetBrowser({
               ) : (
                 <RiDeleteBinLine size={13} aria-hidden="true" />
               )}
-              <span>移至{isWindowsChrome() ? '回收站' : '废纸篓'}</span>
+              <span>{tr('移至{0}', isWindowsChrome() ? tr('回收站') : tr('废纸篓'))}</span>
             </button>
             <span className="ast-batchbar__sep" aria-hidden="true" />
             <button
@@ -1306,7 +1309,7 @@ export const AssetBrowser = memo(function AssetBrowser({
               disabled={batchBusy !== null}
               onClick={handleExitBatchMode}
             >
-              退出
+              {tr('退出')}
             </button>
           </div>
         </div>
@@ -1340,7 +1343,7 @@ export const AssetBrowser = memo(function AssetBrowser({
       {mode === 'pick-multi' && !hidePickBar && (
         <div className="ast-pickbar">
           <span className="ast-pickbar__info" aria-live="polite">
-            已选择 <strong>{pickedAssets.length}</strong> 项素材
+            {tr('已选择')} <strong>{pickedAssets.length}</strong> {countNoun('项素材', pickedAssets.length)}
           </span>
           <div className="ast-pickbar__acts">
             {pickedAssets.length > 0 && (
@@ -1349,7 +1352,7 @@ export const AssetBrowser = memo(function AssetBrowser({
                 className="ast-action-btn"
                 onClick={() => updatePickedIds(() => [])}
               >
-                清空选择
+                {tr('清空选择')}
               </button>
             )}
             <button
@@ -1359,7 +1362,7 @@ export const AssetBrowser = memo(function AssetBrowser({
               onClick={() => onPickMulti?.(pickedAssets)}
             >
               <RiCheckLine size={14} aria-hidden="true" />
-              <span>确认选用{pickedAssets.length > 0 ? ` (${pickedAssets.length})` : ''}</span>
+              <span>{tr('确认选用')}{pickedAssets.length > 0 ? ` (${pickedAssets.length})` : ''}</span>
             </button>
           </div>
         </div>
@@ -1393,6 +1396,7 @@ const AssetBatchTagModal = memo(function AssetBatchTagModal({
   onSubmit(patch: { addTags: string[]; removeTags: string[] }): void;
   onClose(): void;
 }) {
+  useUiLocale();
   const studioTheme = useStudioTheme();
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -1487,18 +1491,18 @@ const AssetBatchTagModal = memo(function AssetBatchTagModal({
         style={studioTheme.contrastStyle}
         role="dialog"
         aria-modal="true"
-        aria-label="批量打标"
+        aria-label={tr('批量打标')}
         tabIndex={-1}
       >
         <header className="ast-modal__head">
           <div className="ast-modal__title-wrap">
-            <h2 className="ast-modal__title">批量打标</h2>
-            <span className="ast-modal__sub">已选 {selectedAssets.length} 项素材</span>
+            <h2 className="ast-modal__title">{tr('批量打标')}</h2>
+            <span className="ast-modal__sub">{tr('已选 {0} 项素材', selectedAssets.length)}</span>
           </div>
           <button
             type="button"
             className="ast-modal__close"
-            aria-label="关闭批量打标"
+            aria-label={tr('关闭批量打标')}
             disabled={busy}
             onClick={onClose}
           >
@@ -1509,8 +1513,8 @@ const AssetBatchTagModal = memo(function AssetBatchTagModal({
         <div className="ast-batch-modal-body">
           <div className="ast-field">
             <label className="ast-field__label" htmlFor="ast-batch-add-tags">
-              <span>追加标签</span>
-              <span className="ast-field__hint">回车或逗号分隔</span>
+              <span>{tr('追加标签')}</span>
+              <span className="ast-field__hint">{tr('回车或逗号分隔')}</span>
             </label>
             <div className="ast-tags-editor">
               {addTags.map((tag) => (
@@ -1518,7 +1522,7 @@ const AssetBatchTagModal = memo(function AssetBatchTagModal({
                   <span>#{tag}</span>
                   <button
                     type="button"
-                    aria-label={`取消追加标签 ${tag}`}
+                    aria-label={tr('取消追加标签 {0}', tag)}
                     onClick={() => setAddTags((prev) => prev.filter((t) => t !== tag))}
                   >
                     <RiCloseLine size={11} />
@@ -1530,7 +1534,7 @@ const AssetBatchTagModal = memo(function AssetBatchTagModal({
                 id="ast-batch-add-tags"
                 type="text"
                 value={tagDraft}
-                placeholder="输入要批量添加的标签…"
+                placeholder={tr('输入要批量添加的标签…')}
                 onChange={(e) => setTagDraft(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -1548,9 +1552,9 @@ const AssetBatchTagModal = memo(function AssetBatchTagModal({
           {existingTags.length > 0 && (
             <div className="ast-field">
               <div className="ast-field__label">
-                <span>已有标签（点击标记移除）</span>
+                <span>{tr('已有标签（点击标记移除）')}</span>
                 {removeTags.length > 0 && (
-                  <span className="ast-field__hint">将移除 {removeTags.length} 个</span>
+                  <span className="ast-field__hint">{tr('将移除 {0} 个', removeTags.length)}</span>
                 )}
               </div>
               <div className="ast-tag-bar">
@@ -1579,10 +1583,10 @@ const AssetBatchTagModal = memo(function AssetBatchTagModal({
         </div>
 
         <footer className="ast-modal__foot">
-          <span className="ast-field__hint">手动设置的标签将被锁定，AI 识别不会覆盖</span>
+          <span className="ast-field__hint">{tr('手动设置的标签将被锁定，AI 识别不会覆盖')}</span>
           <div className="ast-modal__foot-group">
             <button type="button" className="ast-modal-btn" disabled={busy} onClick={onClose}>
-              取消
+              {tr('取消')}
             </button>
             <button
               type="button"
@@ -1595,7 +1599,7 @@ const AssetBatchTagModal = memo(function AssetBatchTagModal({
               ) : (
                 <RiCheckLine size={14} aria-hidden="true" />
               )}
-              <span>应用标签</span>
+              <span>{tr('应用标签')}</span>
             </button>
           </div>
         </footer>
@@ -1625,6 +1629,7 @@ const AssetBatchMoveModal = memo(function AssetBatchMoveModal({
   onSubmit(dest: { scope: AssetScope; wikiId: string | null }): void;
   onClose(): void;
 }) {
+  useUiLocale();
   const studioTheme = useStudioTheme();
   const dialogRef = useRef<HTMLDivElement>(null);
   const [targetValue, setTargetValue] = useState<string>(() =>
@@ -1632,12 +1637,12 @@ const AssetBatchMoveModal = memo(function AssetBatchMoveModal({
   );
 
   const targetOptions = useMemo<AssetSelectOption<string>[]>(() => {
-    const list: AssetSelectOption<string>[] = [{ value: 'global', label: '全局通用（所有 PPT 可用）' }];
+    const list: AssetSelectOption<string>[] = [{ value: 'global', label: tr('全局通用（所有 PPT 可用）') }];
     for (const w of wikis) {
-      list.push({ value: `wiki:${w.id}`, label: w.name, group: '项目空间' });
+      list.push({ value: `wiki:${w.id}`, label: w.name, group: tr('项目空间') });
     }
     return list;
-  }, [wikis]);
+  }, [uiLocale(), wikis]);
 
   useEffect(() => {
     requestAnimationFrame(() => dialogRef.current?.focus());
@@ -1684,18 +1689,18 @@ const AssetBatchMoveModal = memo(function AssetBatchMoveModal({
         style={studioTheme.contrastStyle}
         role="dialog"
         aria-modal="true"
-        aria-label="移动素材归属"
+        aria-label={tr('移动素材归属')}
         tabIndex={-1}
       >
         <header className="ast-modal__head">
           <div className="ast-modal__title-wrap">
-            <h2 className="ast-modal__title">移动归属</h2>
-            <span className="ast-modal__sub">已选 {selectedCount} 项素材</span>
+            <h2 className="ast-modal__title">{tr('移动归属')}</h2>
+            <span className="ast-modal__sub">{tr('已选 {0} 项素材', selectedCount)}</span>
           </div>
           <button
             type="button"
             className="ast-modal__close"
-            aria-label="关闭移动归属"
+            aria-label={tr('关闭移动归属')}
             disabled={busy}
             onClick={onClose}
           >
@@ -1706,19 +1711,19 @@ const AssetBatchMoveModal = memo(function AssetBatchMoveModal({
         <div className="ast-batch-modal-body">
           <div className="ast-field">
             <label className="ast-field__label" htmlFor="ast-batch-move-scope">
-              目标可见范围
+              {tr('目标可见范围')}
             </label>
             <AssetSelect
               id="ast-batch-move-scope"
               size="md"
-              ariaLabel="目标可见范围"
+              ariaLabel={tr('目标可见范围')}
               value={targetValue}
               options={targetOptions}
               disabled={busy}
               onChange={setTargetValue}
             />
             <span className="ast-field__hint">
-              设为项目空间后，该素材仅在对应项目及所属 PPT 中优先展示与调用。
+              {tr('设为项目空间后，该素材仅在对应项目及所属 PPT 中优先展示与调用。')}
             </span>
           </div>
         </div>
@@ -1727,7 +1732,7 @@ const AssetBatchMoveModal = memo(function AssetBatchMoveModal({
           <span />
           <div className="ast-modal__foot-group">
             <button type="button" className="ast-modal-btn" disabled={busy} onClick={onClose}>
-              取消
+              {tr('取消')}
             </button>
             <button
               type="button"
@@ -1740,7 +1745,7 @@ const AssetBatchMoveModal = memo(function AssetBatchMoveModal({
               ) : (
                 <RiCheckLine size={14} aria-hidden="true" />
               )}
-              <span>确认移动</span>
+              <span>{tr('确认移动')}</span>
             </button>
           </div>
         </footer>

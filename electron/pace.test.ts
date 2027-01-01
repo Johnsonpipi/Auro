@@ -572,3 +572,24 @@ test('#09: switching from deckA to deckB while remaining in Slide Show auto-star
     mock.timers.reset();
   }
 });
+
+test('English prompter beats respect sentence breaks, stress marks and slashes in URLs and ratios', () => {
+  assert.equal(cleanGeneratedScript('First. / Next! / Last? /'), 'First. Next! Last?');
+  assert.deepEqual(splitScriptBeats('/usr/local/bin/'), ['/usr/local/bin/']);
+  const link = 'https://example.org/products/software?user=example&v=1.2';
+  assert.deepEqual(splitScriptBeats(link), [link]);
+  const title = 'A new report from Dr. Kim on the U.S. economy and its outlook.';
+  assert.deepEqual(splitScriptBeats(title), [title]);
+  assert.deepEqual(splitScriptBeats('One. Two? Three!'), ['One. Two? Three!']);
+  const sentences = [
+    'Our **first target** is 3.5% annual growth.',
+    'Our second target is higher customer retention.',
+    'We can reach both in the next quarter.',
+  ];
+  const beats = splitScriptBeats(sentences.join(' '));
+  assert.ok(beats.length > 1);
+  assert.equal(beats.join(' '), sentences.join(' '));
+  assert.deepEqual(splitScriptBeats('Visit https://example.org/documentation/notes for the 24/7 support plan.'), [
+    'Visit https://example.org/documentation/notes for the 24/7 support plan.',
+  ]);
+});

@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
 import { runPool } from './card-generator';
+import { translateFor } from './i18n';
 import type { AgentMessage, AgentTurnOptions, AgentTurnResult } from './llm-agent';
 import { extractLayoutSection } from './ppt-styles';
 import {
@@ -635,6 +636,41 @@ test('manage_slides (insert, move, delete) and ask_user early pause work accurat
   const askStep = (reply.steps ?? []).find((s) => s.kind === 'ask');
   assert.ok(askStep && askStep.kind === 'ask');
   assert.deepEqual(askStep.options, ['补充信创硬件参数表', '保持当前定性描述即可']);
+});
+
+test('English starter actions and slide references keep the requested editing scope', () => {
+  const project = createBaseProject('scope-en');
+  project.phase = 'ready';
+  project.slides = Array.from({ length: 5 }, (_, i) => ({
+    id: 's' + i, layoutId: 'auto', chapter: '', title: 'Topic ' + (i + 1),
+    conclusion: '', status: 'done', sectionHtml: '<section/>', budgetSec: 60,
+  }));
+  const scope = (userPrompt: string, all = false) => resolveChatMutationScope(project, {
+    mode: 'chat', userPrompt, activeSlideIndex: 1, ...(all ? { editScope: 'all-slides' as const } : {}),
+  });
+  for (const key of [
+    '请检查整套 PPT 的版面排版与文字溢出问题，并直接修复。',
+    '请对整套模板执行一次 1920×1080 版面自检，并修复发现的问题。',
+    '请通读全篇口播稿，统一口吻并消除重复车轱辘话，让节奏更紧凑。',
+  ] as const) assert.equal(scope(translateFor('en', key)).mode, 'unrestricted', key);
+  for (const [prompt, expected] of [
+    [translateFor('en', '请优化当前页到下一页的翻页过渡语，承上启下、避免生硬报幕。'), [2]],
+    [translateFor('en', '请精简当前页的文字密度，更适合现场口头汇报展示。'), [2]],
+    ['Only edit this slide, leave slide 4 alone.', [2]],
+    ['Only update slide 5. Keep slide 2 unchanged.', [5]],
+    ['Change the label on slide 4 to 5%.', [4]],
+    ['Revise slides 1, 3, and 5', [1, 3, 5]],
+    ['Revise slides 1–3 and 5', [1, 2, 3, 5]],
+    ['Update the final slide', [5]],
+  ] as const) {
+    const result = scope(prompt, prompt.startsWith('Only'));
+    assert.ok(result.mode === 'scoped' || result.mode === 'single-active', prompt);
+    assert.deepEqual([...result.allowedSlideNumbers], expected, prompt);
+  }
+  assert.equal(scope('Plan a 5 slide talk').mode, 'single-active');
+  assert.equal(scope('Check all slides. Do not change anything.', true).mode, 'read-only');
+  assert.equal(scope('Review the speaker notes without editing.', true).mode, 'read-only');
+  assert.equal(scope('Check the wording and fix typos.').mode, 'single-active');
 });
 
 test('resolveChatMutationScope defaults ambiguous tweaks like 调个色 to active slide and recognizes explicit single/multi/global scopes', () => {
@@ -2714,4 +2750,55 @@ test('Review regressions (P1-1, P1-2, P1-3): regen preserves edited script & sna
   });
   assert.equal(patchToolOutput?.nextStepHint, undefined, 'title-only outline update must NOT emit nextStepHint for historical pending P03');
   assert.equal(histGenBlocked, true, 'must block auto-generating unrelated historical pending P03');
+});
+
+test('resolveChatMutationScope handles English multi-slide only targets, negated only-clauses, and non-range "to N%" phrases', () => {
+  const proj = createBaseProject('scope-en-reg');
+  proj.slides = Array.from({ length: 6 }, (_, i) => ({
+    id: `s${i + 1}`,
+    layoutId: 'auto',
+    chapter: 'Main',
+    title: `Slide ${i + 1}`,
+    conclusion: '',
+    status: 'done',
+    sectionHtml: `<section><h1>Slide ${i + 1}</h1></section>`,
+    budgetSec: 60,
+  }));
+
+  const multiOnly = resolveChatMutationScope(proj, {
+    mode: 'chat',
+    userPrompt: 'Only edit slide 2 and slide 3',
+    activeSlideIndex: 0,
+  });
+  assert.equal(multiOnly.mode, 'scoped');
+  if (multiOnly.mode === 'scoped') {
+    assert.deepEqual([...multiOnly.allowedSlideNumbers].sort((a, b) => a - b), [2, 3]);
+  }
+
+  const leaveAlone = resolveChatMutationScope(proj, {
+    mode: 'chat',
+    userPrompt: 'Only edit this slide, leave slide 4 alone',
+    activeSlideIndex: 0,
+  });
+  assert.equal(leaveAlone.mode, 'scoped');
+  if (leaveAlone.mode === 'scoped') {
+    assert.deepEqual([...leaveAlone.allowedSlideNumbers], [1]);
+  }
+
+  const negatedOnly = resolveChatMutationScope(proj, {
+    mode: 'chat',
+    userPrompt: "Don't just edit this slide, update all slides",
+    activeSlideIndex: 0,
+  });
+  assert.equal(negatedOnly.mode, 'unrestricted');
+
+  const pctNotRange = resolveChatMutationScope(proj, {
+    mode: 'chat',
+    userPrompt: 'Set slides 2 and 3 to 5%',
+    activeSlideIndex: 0,
+  });
+  assert.equal(pctNotRange.mode, 'scoped');
+  if (pctNotRange.mode === 'scoped') {
+    assert.deepEqual([...pctNotRange.allowedSlideNumbers].sort((a, b) => a - b), [2, 3]);
+  }
 });

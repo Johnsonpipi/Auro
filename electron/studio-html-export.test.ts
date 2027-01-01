@@ -690,7 +690,12 @@ test('deck-stage.js standalone present button, F/Esc shortcuts, and fullscreench
     contains(target: any) {
       return target === this || this.children.includes(target);
     }
+    private readonly controls = new Map<string, FakeNode>();
     querySelector(sel: string): FakeNode | null {
+      if (sel === '.reset .label' || sel.startsWith('[data-act=')) {
+        if (!this.controls.has(sel)) this.controls.set(sel, new FakeNode());
+        return this.controls.get(sel)!;
+      }
       for (const ch of this.children) {
         if (sel.startsWith('.') && ch.className.split(/\s+/).includes(sel.slice(1))) return ch;
         const nested = ch.querySelector(sel);
@@ -831,6 +836,20 @@ test('deck-stage.js standalone present button, F/Esc shortcuts, and fullscreench
   const internalStage = new DeckStageCtor();
   internalStage.connectedCallback();
   assert.equal(internalStage._presentBtn, null);
+  const reset = internalStage._overlay.querySelector('.reset .label');
+  assert.equal(reset.textContent, '首页');
+  const switchLanguage = (language: string) => internalStage._onMessage({
+    source: sandbox.window.parent,
+    data: { type: '__studio_ui_language', language },
+  });
+  switchLanguage('en');
+  assert.equal(reset.textContent, 'First');
+  assert.equal(internalStage._overlay.querySelector('.prev').getAttribute('aria-label'), 'Previous slide');
+  assert.equal(internalStage._menu.querySelector('[data-act="delete"]').textContent, 'Delete slide');
+  switchLanguage('unsupported');
+  assert.equal(reset.textContent, 'First');
+  switchLanguage('zh-CN');
+  assert.equal(reset.textContent, '首页');
   let fPrevented = false;
   internalStage._onKey({
     key: 'f',
@@ -845,6 +864,14 @@ test('deck-stage.js standalone present button, F/Esc shortcuts, and fullscreench
   assert.equal(internalStage._presenting, false);
   assert.equal(fPrevented, false);
   internalStage.disconnectedCallback();
+
+  const englishStage = new DeckStageCtor();
+  englishStage.setAttribute('data-standalone-present', '');
+  englishStage.setAttribute('data-auro-language', 'en');
+  englishStage.connectedCallback();
+  assert.equal(englishStage._presentBtn.getAttribute('title'), 'Present (F)');
+  assert.equal(englishStage._confirm.querySelector('.danger').textContent, 'Delete');
+  englishStage.disconnectedCallback();
 
   // 2. With data-standalone-present: Present button exists with idle UI, toggles presenting & fullscreen
   const stage = new DeckStageCtor();

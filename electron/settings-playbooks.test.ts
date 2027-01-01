@@ -1,3 +1,4 @@
+import { rendererRequire } from './test-support/renderer-locale';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import Module from 'node:module';
@@ -142,7 +143,7 @@ async function loadPlaybooksSectionModule(): Promise<PlaybooksSectionModule> {
     return require(id);
   };
   const fn = new Function('exports', 'require', 'module', compiled);
-  fn(exportsObj, stubRequire, modObj);
+  fn(exportsObj, rendererRequire(stubRequire), modObj);
   return modObj.exports as unknown as PlaybooksSectionModule;
 }
 
@@ -298,11 +299,11 @@ test('Playbooks settings integration, design guardrails, GlobalSearch SCOPES imm
   assert.match(settingsSrc, /'playbooks'/);
   assert.match(
     settingsSrc,
-    /\{\s*id:\s*'image',\s*label:\s*'AI 配图'[\s\S]*?\},\s*\{\s*id:\s*'playbooks',\s*label:\s*'叙事体裁',\s*icon:\s*<RiBookOpenLine size=\{15\} \/>\s*\}/,
+    /\{\s*id:\s*'image',\s*get label\(\) \{ return tr\('AI 配图'\); \}[\s\S]*?\},\s*\{\s*id:\s*'playbooks',\s*get label\(\) \{ return tr\('叙事体裁'\); \},\s*icon:\s*<RiBookOpenLine size=\{15\} \/>\s*\}/,
   );
   assert.match(
     settingsSrc,
-    /playbooks:\s*\[\s*'叙事体裁',\s*'管理 PPT 创作的叙事骨架与结构规范，在新建页或对话中键入 \/ 即可调用。'\s*\]/,
+    /get playbooks\(\): \[string, string\] \{ return \[tr\('叙事体裁'\),\s*tr\('管理 PPT 创作的叙事骨架与结构规范，在新建页或对话中键入 \/ 即可调用。'\)\s*\]/,
   );
   assert.match(settingsSrc, /id:\s*'playbooks-dual-extract'/);
   assert.match(settingsSrc, /id:\s*'playbooks-library'/);
@@ -319,7 +320,7 @@ test('Playbooks settings integration, design guardrails, GlobalSearch SCOPES imm
   assert.match(mainSrc, /extractPlaybookWithTemplate=\{Boolean\(settings\?\.extractPlaybookWithTemplate\)\}/);
 
   // 3d. GlobalSearch includes playbooks in SETTINGS_ITEMS while keeping SCOPES order & length intact
-  assert.match(globalSearchSrc, /tab:\s*'playbooks'[\s\S]*?title:\s*'叙事体裁'/);
+  assert.match(globalSearchSrc, /tab:\s*'playbooks'[\s\S]*?get title\(\) \{ return tr\('叙事体裁'\)/);
   const scopesMatch = globalSearchSrc.match(/const SCOPES[\s\S]*?=\s*\[([\s\S]*?)\];/);
   assert.ok(scopesMatch, 'SCOPES array must exist in GlobalSearch.tsx');
   const scopeIds = Array.from(scopesMatch[1].matchAll(/id:\s*'([^']+)'/g), (m) => m[1]);
@@ -335,7 +336,7 @@ test('Playbooks settings integration, design guardrails, GlobalSearch SCOPES imm
   assert.match(templatesSrc, /设置 → 叙事体裁/);
   assert.match(templatesSrc, /studioDetectZipArchiveKind/);
   assert.match(templatesSrc, /handleImportPlaybookZipPath/);
-  assert.match(templatesSrc, /title="本机已存在相同体裁包"/);
+  assert.match(templatesSrc, /title=\{tr\('本机已存在相同体裁包'\)\}/);
 });
 
 // ── 4. P1 #1 Regression: ApiKeyChip / ApiKeyBanner suppress SyntheticEvent & settings tab whitelist ──
@@ -387,11 +388,11 @@ test('P1 #1: ApiKeyChip/ApiKeyBanner never forward click SyntheticEvent and main
   const noticeMod = { exports: noticeExports };
   new Function('exports', 'require', 'module', compiledNotice)(
     noticeExports,
-    (id: string) => {
+    rendererRequire((id: string) => {
       if (id === 'react/jsx-runtime') return jsxStub;
       if (id === '@remixicon/react') return new Proxy({}, { get: () => () => null });
       throw new Error(`Unexpected require: ${id}`);
-    },
+    }),
     noticeMod,
   );
   const { ApiKeyChip, ApiKeyBanner } = noticeMod.exports as {
@@ -492,7 +493,7 @@ test('P1 #2: PlaybooksSettingsSection gates sample extraction with onConfirmLeav
   const modObj = { exports: exportsObj };
   new Function('exports', 'require', 'module', compiled)(
     exportsObj,
-    (id: string) => {
+    rendererRequire((id: string) => {
       if (id === 'react') {
         return {
           Fragment: 'fragment',
@@ -531,7 +532,7 @@ test('P1 #2: PlaybooksSettingsSection gates sample extraction with onConfirmLeav
       if (id === '../shared/cleanRpcError') return { cleanRpcError: (e: unknown) => String(e) };
       if (id === '../studio/playbookCommands') return { playbookCommands: () => [] };
       return require(id);
-    },
+    }),
     modObj,
   );
 

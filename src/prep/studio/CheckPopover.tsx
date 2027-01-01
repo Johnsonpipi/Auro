@@ -1,4 +1,6 @@
+import { displayLayoutIssue } from '../../../electron/studio-locale';
 // The 1920×1080 layout check report, with jump and AI-fix per issue.
+import { tr } from '../../../electron/i18n';
 import {
   RiCheckLine,
   RiRefreshLine,
@@ -29,7 +31,7 @@ export function CheckPopover({
   return (
     <div className="studio-popover studio-popover--wide">
       <div className="studio-popover__head">
-        <strong>1920×1080 真实版面质检</strong>
+        <strong>{tr('1920×1080 真实版面质检')}</strong>
         <Button
           size="small"
           icon={<RiRefreshLine size={13} />}
@@ -37,18 +39,18 @@ export function CheckPopover({
           disabled={busy}
           onClick={onRunCheck}
         >
-          重新质检
+          {tr('重新质检')}
         </Button>
       </div>
 
       {!report ? (
-        <p className="hint">点击「重新质检」在隐藏的 1920×1080 浏览器中实测文字溢出、单字孤行与样本文案残留。</p>
+        <p className="hint">{tr('点击「重新质检」在隐藏的 1920×1080 浏览器中实测文字溢出、单字孤行与样本文案残留。')}</p>
       ) : allIssues.length === 0 ? (
         <Alert
           type="success"
           showIcon
           icon={<RiCheckLine size={15} />}
-          title="全篇版面无溢出、无短标题单字孤行、无样本文案残留！"
+          title={tr('全篇版面无溢出、无短标题单字孤行、无样本文案残留！')}
         />
       ) : (
         <div className="studio-check-list">
@@ -59,12 +61,12 @@ export function CheckPopover({
             >
               <div className="studio-check-item__top">
                 <span>
-                  {item.slide > 0 ? `第 ${item.slide} 页` : '全局'} · {item.label}
+                  {item.slide > 0 ? tr('第 {0} 页', item.slide) : tr('全局')} · {item.label}
                 </span>
                 {item.slide > 0 && (
                   <Space size={4}>
                     <Button size="small" type="link" onClick={() => onJump(item.slide)}>
-                      定位
+                      {tr('定位')}
                     </Button>
                     {kind === 'problem' && (
                       <Button
@@ -74,13 +76,13 @@ export function CheckPopover({
                         disabled={busy}
                         onClick={() => onFixSlide(item.slide, item)}
                       >
-                        AI 收口修复
+                        {tr('AI 收口修复')}
                       </Button>
                     )}
                   </Space>
                 )}
               </div>
-              <span className="studio-check-item__why">{item.why}</span>
+              <span className="studio-check-item__why">{displayLayoutIssue(item.why)}</span>
               {item.text && <span className="studio-check-item__text">“{item.text}”</span>}
             </div>
           ))}

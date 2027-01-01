@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { net } from 'electron';
 import {
   generateJson as generateGeminiJson,
@@ -102,7 +103,7 @@ export async function generateOpenAiJson<T>(
     baseUrl.toLowerCase() !== normalizedCfgBaseUrl.toLowerCase();
   const key = options.apiKey ?? llmApiKey(baseUrl);
   if (!key && !isLocalEndpoint(baseUrl)) {
-    throw new LlmError('还没有配置模型服务的 API Key，请先到「设置 → 模型与服务」里填写', 0);
+    throw new LlmError(tr('还没有配置模型服务的 API Key，请先到「设置 → 模型与服务」里填写'), 0);
   }
 
   const caps = getCaps(baseUrl, model);
@@ -250,7 +251,7 @@ export async function generateOpenAiJson<T>(
       throw err;
     }
   }
-  throw lastError ?? new LlmError('模型请求参数不兼容', 400);
+  throw lastError ?? new LlmError(tr('模型请求参数不兼容'), 400);
 }
 
 export function buildOpenAiJsonBody(
@@ -433,7 +434,7 @@ function throwNonSseOpenAiError(sample: string): never {
   } catch (err) {
     if (err instanceof LlmError) throw err;
   }
-  throw new LlmError(`模型流式接口返回了非 SSE 响应：${sample.slice(0, 180)}`, 502);
+  throw new LlmError(tr('模型流式接口返回了非 SSE 响应：{0}', sample.slice(0, 180)), 502);
 }
 
 async function streamOpenAiOnce<T>(
@@ -480,7 +481,7 @@ async function streamOpenAiOnce<T>(
     try {
       json = JSON.parse(rawJson) as OpenAiReply;
     } catch {
-      throw new LlmError(`模型返回了无效 JSON 响应：${rawJson.slice(0, 180)}`, 502);
+      throw new LlmError(tr('模型返回了无效 JSON 响应：{0}', rawJson.slice(0, 180)), 502);
     }
     const errEnv = extractJsonErrorEnvelope(json);
     if (errEnv) {
@@ -503,12 +504,12 @@ async function streamOpenAiOnce<T>(
       cachedInputTokens: cachedTokens,
       thoughtTokens: usage?.completion_tokens_details?.reasoning_tokens ?? (hadThought ? 1 : usage ? 0 : null),
       outputTokens: usage?.completion_tokens ?? null,
-      thinking: caps.disableThinking ? 'enable_thinking false' : '模型默认',
+      thinking: caps.disableThinking ? 'enable_thinking false' : tr('模型默认'),
     });
     return parseModelJson<T>(content);
   }
 
-  if (!res.body) throw new LlmError('模型没有返回内容（空响应）', 0);
+  if (!res.body) throw new LlmError(tr('模型没有返回内容（空响应）'), 0);
 
   let raw = '';
   let reasoningChars = 0;
@@ -528,7 +529,7 @@ async function streamOpenAiOnce<T>(
       }
       if (chunk.error) {
         throw new LlmError(
-          chunk.error.message ?? '模型流式输出中断',
+          chunk.error.message ?? tr('模型流式输出中断'),
           classifySseErrorStatus(chunk.error.code, chunk.error.type, chunk.error.message),
         );
       }
@@ -589,7 +590,7 @@ async function streamOpenAiOnce<T>(
     cachedInputTokens: cachedTokens,
     thoughtTokens: reasoningTokens,
     outputTokens: usage?.completion_tokens ?? null,
-    thinking: caps.disableThinking ? 'enable_thinking false' : '模型默认',
+    thinking: caps.disableThinking ? 'enable_thinking false' : tr('模型默认'),
   });
   return parseModelJson<T>(raw);
 }
@@ -666,7 +667,7 @@ export async function listModels(check?: LlmCheckOptions): Promise<ModelOption[]
   const baseUrl = (check?.baseUrl?.trim() || profileAuth?.profile.baseUrl || cfg.baseUrl).replace(/\/+$/, '');
   const key = resolveOpenAiCheckKey(check, profileAuth, baseUrl);
   if (!key && !isLocalEndpoint(baseUrl)) {
-    throw new LlmError('还没有配置 API Key', 0);
+    throw new LlmError(tr('还没有配置 API Key'), 0);
   }
   const doFetch: typeof fetch = (net?.fetch ? net.fetch.bind(net) : globalThis.fetch) as typeof fetch;
   const res = await doFetch(`${baseUrl}/models`, {
@@ -721,7 +722,7 @@ export async function pingModel(model: string, check?: LlmCheckOptions): Promise
   const baseUrl = (check?.baseUrl?.trim() || profileAuth?.profile.baseUrl || cfg.baseUrl).replace(/\/+$/, '');
   const key = resolveOpenAiCheckKey(check, profileAuth, baseUrl);
   if (!key && !isLocalEndpoint(baseUrl)) {
-    throw new LlmError('还没有配置 API Key', 0);
+    throw new LlmError(tr('还没有配置 API Key'), 0);
   }
   return pingOpenAiModel(model, baseUrl, key);
 }

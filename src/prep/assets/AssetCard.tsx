@@ -1,3 +1,5 @@
+import { tr } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiAtLine,
   RiCheckLine,
@@ -79,6 +81,7 @@ export const AssetCard = memo(function AssetCard({
   onAssetDragStart,
   onAssetDragEnd,
 }: AssetCardProps) {
+  useUiLocale();
   const [imgError, setImgError] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -122,12 +125,12 @@ export const AssetCard = memo(function AssetCard({
   const dims = formatAssetDimensions(asset.width, asset.height);
   const sizeText = formatAssetBytes(asset.sizeBytes);
   const relTime = formatAssetRelativeTime(asset.updatedAt);
-  const scopeLabel = asset.scope === 'project' ? (wikiName || '项目专属') : '全局通用';
+  const scopeLabel = asset.scope === 'project' ? (wikiName || tr('项目专属')) : tr('全局通用');
   const extLabel = asset.ext.toUpperCase();
   const brandSlotLabel = asset.isBrandDefault
     ? isLogoDarkSlot(asset.logoVariant)
-      ? '深底默认'
-      : '浅底默认'
+      ? tr('深底默认')
+      : tr('浅底默认')
     : null;
 
   const hasAlpha = Boolean(asset.hasAlpha || asset.ext === 'svg');
@@ -151,7 +154,7 @@ export const AssetCard = memo(function AssetCard({
           {
             key: 'detail',
             icon: <RiEyeLine size={14} />,
-            label: '查看详情与编辑',
+            label: tr('查看详情与编辑'),
             onClick: () => onOpenDetail(asset),
           },
         ]
@@ -161,7 +164,7 @@ export const AssetCard = memo(function AssetCard({
           {
             key: 'mention',
             icon: <RiAtLine size={14} />,
-            label: '带入当前对话 (@)',
+            label: tr('带入当前对话 (@)'),
             onClick: () => onMentionInChat(asset),
           },
         ]
@@ -171,7 +174,7 @@ export const AssetCard = memo(function AssetCard({
           {
             key: 'brand-default',
             icon: asset.isBrandDefault ? <RiStarFill size={14} /> : <RiStarLine size={14} />,
-            label: asset.isBrandDefault ? '取消默认品牌 Logo' : '设为默认品牌 Logo',
+            label: asset.isBrandDefault ? tr('取消默认品牌 Logo') : tr('设为默认品牌 Logo'),
             onClick: () => onToggleBrandDefault(asset),
           },
         ]
@@ -181,7 +184,7 @@ export const AssetCard = memo(function AssetCard({
           {
             key: 'finder',
             icon: <RiFolderOpenLine size={14} />,
-            label: isWindowsChrome() ? '在资源管理器中显示' : '在访达中显示',
+            label: isWindowsChrome() ? tr('在资源管理器中显示') : tr('在访达中显示'),
             onClick: () => onOpenInFinder(asset),
           },
         ]
@@ -193,7 +196,7 @@ export const AssetCard = memo(function AssetCard({
             key: 'delete',
             danger: true,
             icon: <RiDeleteBinLine size={14} />,
-            label: '移至废纸篓…',
+            label: tr('移至废纸篓…'),
             onClick: () => onDelete(asset),
           },
         ]
@@ -213,7 +216,7 @@ export const AssetCard = memo(function AssetCard({
       <button
         type="button"
         className="overview-more"
-        aria-label={`「${asset.name}」更多操作`}
+        aria-label={tr('「{0}」更多操作', asset.name)}
         onClick={(e) => e.stopPropagation()}
       >
         <RiMoreFill size={15} />
@@ -238,7 +241,7 @@ export const AssetCard = memo(function AssetCard({
         <button
           type="button"
           className={`ast-card__list-check ${selected ? 'is-checked' : ''}`}
-          aria-label={selected ? `取消选中素材「${asset.name}」` : `选中素材「${asset.name}」`}
+          aria-label={selected ? tr('取消选中素材「{0}」', asset.name) : tr('选中素材「{0}」', asset.name)}
           aria-pressed={selected}
           onClick={(e) => {
             e.stopPropagation();
@@ -255,10 +258,10 @@ export const AssetCard = memo(function AssetCard({
           className="ast-card__thumb-btn"
           aria-label={
             mode === 'pick-single'
-              ? `选用素材「${asset.name}」`
+              ? tr('选用素材「{0}」', asset.name)
               : mode === 'pick-multi' || isManageSelecting
-                ? `${selected ? '取消选中' : '选中'}素材「${asset.name}」`
-                : `查看素材「${asset.name}」详情`
+                ? tr('{0}素材「{1}」', selected ? tr('取消选中') : tr('选中'), asset.name)
+                : tr('查看素材「{0}」详情', asset.name)
           }
           aria-pressed={mode === 'pick-multi' || isManageSelecting ? selected : undefined}
           onClick={() => onPrimaryClick(asset)}
@@ -292,11 +295,11 @@ export const AssetCard = memo(function AssetCard({
         )}
 
         {isIconWall && asset.svgTintable && (
-          <Tooltip title="单色矢量 SVG，支持随模板主题色自适应">
+          <Tooltip title={tr('单色矢量 SVG，支持随模板主题色自适应')}>
             <span
               className={`ast-card__tint-dot${mode === 'pick-multi' || showManageCheckbox ? ' is-left' : ''}`}
               role="img"
-              aria-label="支持主题变色"
+              aria-label={tr('支持主题变色')}
             />
           </Tooltip>
         )}
@@ -311,7 +314,7 @@ export const AssetCard = memo(function AssetCard({
           <button
             type="button"
             className={`ast-card__select-box ${selected ? 'is-checked' : ''}`}
-            aria-label={selected ? `取消选中素材「${asset.name}」` : `选中素材「${asset.name}」`}
+            aria-label={selected ? tr('取消选中素材「{0}」', asset.name) : tr('选中素材「{0}」', asset.name)}
             aria-pressed={selected}
             onClick={(e) => {
               e.stopPropagation();
@@ -331,14 +334,14 @@ export const AssetCard = memo(function AssetCard({
                   className="ast-card__qbtn"
                   onClick={() => openDetailAction(asset)}
                 >
-                  详情
+                  {tr('详情')}
                 </button>
                 <button
                   type="button"
                   className={`ast-card__qbtn ${selected ? '' : 'ast-card__qbtn--ink'}`}
                   onClick={() => onToggleSelect?.(asset)}
                 >
-                  {selected ? '取消选中' : '选中'}
+                  {selected ? tr('取消选中') : tr('选中')}
                 </button>
               </>
             ) : mode === 'manage' ? (
@@ -348,7 +351,7 @@ export const AssetCard = memo(function AssetCard({
                   className="ast-card__qbtn"
                   onClick={() => openDetailAction(asset)}
                 >
-                  详情
+                  {tr('详情')}
                 </button>
                 {onMentionInChat ? (
                   <button
@@ -356,7 +359,7 @@ export const AssetCard = memo(function AssetCard({
                     className="ast-card__qbtn ast-card__qbtn--ink"
                     onClick={() => onMentionInChat(asset)}
                   >
-                    @ 引用
+                    {tr('@ 引用')}
                   </button>
                 ) : (
                   asset.kind === 'logo' &&
@@ -366,7 +369,7 @@ export const AssetCard = memo(function AssetCard({
                       className="ast-card__qbtn"
                       onClick={() => onToggleBrandDefault(asset)}
                     >
-                      {asset.isBrandDefault ? '取消默认' : '设为默认'}
+                      {asset.isBrandDefault ? tr('取消默认') : tr('设为默认')}
                     </button>
                   )
                 )}
@@ -381,7 +384,7 @@ export const AssetCard = memo(function AssetCard({
                     className="ast-card__qbtn"
                     onClick={() => onOpenDetail(asset)}
                   >
-                    详情
+                    {tr('详情')}
                   </button>
                 )}
                 {onMentionInChat && (
@@ -390,7 +393,7 @@ export const AssetCard = memo(function AssetCard({
                     className="ast-card__qbtn"
                     onClick={() => onMentionInChat(asset)}
                   >
-                    @ 引用
+                    {tr('@ 引用')}
                   </button>
                 )}
                 <button
@@ -398,7 +401,7 @@ export const AssetCard = memo(function AssetCard({
                   className="ast-card__qbtn ast-card__qbtn--ink"
                   onClick={() => onPrimaryClick(asset)}
                 >
-                  选用
+                  {tr('选用')}
                 </button>
               </>
             )}
@@ -411,7 +414,7 @@ export const AssetCard = memo(function AssetCard({
                     className="ast-card__qbtn"
                     onClick={() => onOpenDetail(asset)}
                   >
-                    详情
+                    {tr('详情')}
                   </button>
                 )}
                 <button
@@ -419,7 +422,7 @@ export const AssetCard = memo(function AssetCard({
                   className={`ast-card__qbtn ${selected ? '' : 'ast-card__qbtn--ink'}`}
                   onClick={() => onPrimaryClick(asset)}
                 >
-                  {selected ? '取消选中' : '选中'}
+                  {selected ? tr('取消选中') : tr('选中')}
                 </button>
               </>
             )}
@@ -457,9 +460,9 @@ export const AssetCard = memo(function AssetCard({
             {asset.aiStatus === 'pending' && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="ast-card__ai-pending" role="status" title="正在后台 AI 识别标签与描述">
+                <span className="ast-card__ai-pending" role="status" title={tr('正在后台 AI 识别标签与描述')}>
                   <RiLoader4Line size={11} className="spin" aria-hidden="true" />
-                  <span>识别中</span>
+                  <span>{tr('识别中')}</span>
                 </span>
               </>
             )}
@@ -491,9 +494,9 @@ export const AssetCard = memo(function AssetCard({
             {asset.aiStatus === 'pending' && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="ast-card__ai-pending" role="status" title="正在后台 AI 识别标签与描述">
+                <span className="ast-card__ai-pending" role="status" title={tr('正在后台 AI 识别标签与描述')}>
                   <RiLoader4Line size={11} className="spin" aria-hidden="true" />
-                  <span>识别中</span>
+                  <span>{tr('识别中')}</span>
                 </span>
               </>
             )}
@@ -502,7 +505,7 @@ export const AssetCard = memo(function AssetCard({
       </div>
 
       {isList && asset.tags.length > 0 && !compact && (
-        <div className="ast-card__list-tags" aria-label="标签">
+        <div className="ast-card__list-tags" aria-label={tr('标签')}>
           {asset.tags.slice(0, 3).map((tag) => (
             <span key={tag} className="ast-card__mini-tag">
               #{tag}
@@ -520,7 +523,7 @@ export const AssetCard = memo(function AssetCard({
               className="ast-action-btn ast-action-btn--ink"
               onClick={() => onPrimaryClick(asset)}
             >
-              选用
+              {tr('选用')}
             </button>
           )}
           {mode === 'pick-multi' && (
@@ -530,7 +533,7 @@ export const AssetCard = memo(function AssetCard({
               aria-pressed={selected}
               onClick={() => onPrimaryClick(asset)}
             >
-              {selected ? '已选' : '选择'}
+              {selected ? tr('已选') : tr('选择')}
             </button>
           )}
           {onMentionInChat && mode === 'manage' && (
@@ -540,7 +543,7 @@ export const AssetCard = memo(function AssetCard({
               onClick={() => onMentionInChat(asset)}
             >
               <RiAtLine size={13} aria-hidden="true" />
-              <span>@ 引用</span>
+              <span>{tr('@ 引用')}</span>
             </button>
           )}
           {moreButton}

@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { randomUUID } from 'crypto';
 import { existsSync, readdirSync } from 'fs';
 import { mkdir, readFile, rm, writeFile } from 'fs/promises';
@@ -81,7 +82,7 @@ function sanitizeExportFileName(name: string): string {
     .replace(/^-+|-+$/g, '')
     .trim()
     .slice(0, 64);
-  return cleaned || '自定义模板';
+  return cleaned || tr('自定义模板');
 }
 
 function isSafeAssetFileName(name: string): boolean {
@@ -103,16 +104,16 @@ function isIgnoredArchiveEntry(normalized: string): boolean {
 
 function normalizeAndValidateZipPath(rawName: string): string {
   if (rawName.includes('\0')) {
-    throw new Error(`模板包包含非法路径：${rawName}`);
+    throw new Error(tr('模板包包含非法路径：{0}', rawName));
   }
   const normalized = rawName.replace(/\\/g, '/').replace(/\/+$/, '');
   if (!normalized) return '';
   if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
-    throw new Error(`模板包包含不安全的绝对路径：${rawName}`);
+    throw new Error(tr('模板包包含不安全的绝对路径：{0}', rawName));
   }
   const segments = normalized.split('/');
   if (segments.some((seg) => seg === '..' || seg === '.')) {
-    throw new Error(`模板包包含不安全的路径穿越条目：${rawName}`);
+    throw new Error(tr('模板包包含不安全的路径穿越条目：{0}', rawName));
   }
   return normalized;
 }
@@ -129,23 +130,23 @@ function allocateUniqueStyleId(name: string): string {
 
 function allocateUniqueDisplayName(baseName: string, existingNames: Set<string>): string {
   if (!existingNames.has(baseName)) return baseName;
-  const first = `${baseName}（导入）`;
+  const first = tr('{0}（导入）', baseName);
   if (!existingNames.has(first)) return first;
   let n = 2;
-  while (existingNames.has(`${baseName}（导入 ${n}）`)) n += 1;
-  return `${baseName}（导入 ${n}）`;
+  while (existingNames.has(tr('{0}（导入 {1}）', baseName, n))) n += 1;
+  return tr('{0}（导入 {1}）', baseName, n);
 }
 
 export async function exportCustomStyleToZipBuffer(
   styleId: PptStyleId,
 ): Promise<{ buffer: Buffer; defaultFileName: string; name: string }> {
   if (isBuiltinStyleId(normalizeStyleId(styleId))) {
-    throw new Error('暂仅支持导出自定义模板');
+    throw new Error(tr('暂仅支持导出自定义模板'));
   }
   const resolved = resolveStyleDir(styleId);
   const manifest = readCustomStyleManifest(styleId);
   if (!resolved || resolved.source !== 'custom' || !manifest) {
-    throw new Error('未找到指定的自定义模板');
+    throw new Error(tr('未找到指定的自定义模板'));
   }
 
   const zip = new JSZip();
@@ -213,14 +214,14 @@ export async function importCustomStyleFromZipBuffer(
 ): Promise<StyleImportResult> {
   const cRoot = customStylesRoot();
   if (!cRoot) {
-    throw new Error('自定义模板目录尚未初始化');
+    throw new Error(tr('自定义模板目录尚未初始化'));
   }
 
   let zip: JSZip;
   try {
     zip = await JSZip.loadAsync(zipBuffer);
   } catch {
-    throw new Error('无法解析 ZIP 文件，请确认选择的是有效的 Auro 模板包');
+    throw new Error(tr('无法解析 ZIP 文件，请确认选择的是有效的 Auro 模板包'));
   }
 
   // First pass: validate paths & detect optional single wrapper folder (e.g. re-zipped on macOS)
@@ -235,10 +236,10 @@ export async function importCustomStyleFromZipBuffer(
   }
 
   if (rawFiles.length === 0) {
-    throw new Error('模板包为空，未找到任何模板文件');
+    throw new Error(tr('模板包为空，未找到任何模板文件'));
   }
   if (rawFiles.length > MAX_ARCHIVE_ENTRIES) {
-    throw new Error(`模板包内文件数量过多（上限 ${MAX_ARCHIVE_ENTRIES} 个）`);
+    throw new Error(tr('模板包内文件数量过多（上限 {0} 个）', MAX_ARCHIVE_ENTRIES));
   }
 
   // Strip a common single wrapper directory when manifest.json sits one level down
@@ -266,7 +267,7 @@ export async function importCustomStyleFromZipBuffer(
     const isBundledPlaybookFile = rel === 'playbook/manifest.json' || rel === 'playbook/playbook.md';
 
     if (!isRootFile && !isAssetFile && !isBundledPlaybookFile) {
-      throw new Error(`模板包包含不支持或不安全的文件：${rel}`);
+      throw new Error(tr('模板包包含不支持或不安全的文件：{0}', rel));
     }
 
     let buf: Buffer;
@@ -274,14 +275,14 @@ export async function importCustomStyleFromZipBuffer(
       buf = await readBoundedZipEntryBuffer(entry, {
         maxEntryBytes: MAX_ARCHIVE_SINGLE_FILE_BYTES,
         budget,
-        label: '模板包',
+        label: tr('模板包'),
       });
     } catch (err) {
       if (err instanceof ZipLimitError) {
-        if (err.message.includes('总大小')) {
-          throw new Error('模板包解压后体积超过 50 MB 上限');
+        if (err.totalLimit) {
+          throw new Error(tr('模板包解压后体积超过 50 MB 上限'));
         }
-        throw new Error(`模板包内单个文件过大：${rel}（上限 15 MB）`);
+        throw new Error(tr('模板包内单个文件过大：{0}（上限 15 MB）', rel));
       }
       throw err;
     }
@@ -299,7 +300,7 @@ export async function importCustomStyleFromZipBuffer(
     playbookBuffers.size > 0 &&
     (!playbookBuffers.has('manifest.json') || !playbookBuffers.has('playbook.md'))
   ) {
-    throw new Error('模板包内嵌的 playbook/ 目录不完整：缺少 manifest.json 或 playbook.md');
+    throw new Error(tr('模板包内嵌的 playbook/ 目录不完整：缺少 manifest.json 或 playbook.md'));
   }
 
   const hasBundledPlaybook = playbookBuffers.has('manifest.json') && playbookBuffers.has('playbook.md');
@@ -307,13 +308,13 @@ export async function importCustomStyleFromZipBuffer(
     validateSerializedPlaybookManifest(playbookBuffers.get('manifest.json')!.toString('utf8'));
     const pbMdText = sanitizePlaybookMarkdown(playbookBuffers.get('playbook.md')!.toString('utf8'));
     if (pbMdText.length < 40) {
-      throw new Error('模板包内嵌的 playbook.md 内容过短或已损坏');
+      throw new Error(tr('模板包内嵌的 playbook.md 内容过短或已损坏'));
     }
   }
   const manifestBuf = rootBuffers.get('manifest.json');
   const layoutsBuf = rootBuffers.get('layouts.html');
   if (!manifestBuf || !layoutsBuf) {
-    throw new Error('不是有效的 Auro 模板包：缺少 manifest.json 或 layouts.html');
+    throw new Error(tr('不是有效的 Auro 模板包：缺少 manifest.json 或 layouts.html'));
   }
 
   let parsedManifest: Record<string, unknown>;
@@ -324,25 +325,25 @@ export async function importCustomStyleFromZipBuffer(
     }
     parsedManifest = raw as Record<string, unknown>;
   } catch {
-    throw new Error('模板包中的 manifest.json 格式损坏，无法解析');
+    throw new Error(tr('模板包中的 manifest.json 格式损坏，无法解析'));
   }
 
   if (
     parsedManifest.formatVersion !== undefined &&
     (typeof parsedManifest.formatVersion !== 'number' || parsedManifest.formatVersion > STYLE_ARCHIVE_FORMAT_VERSION)
   ) {
-    throw new Error(`不支持的模板包版本（v${String(parsedManifest.formatVersion)}），请更新应用后重试`);
+    throw new Error(tr('不支持的模板包版本（v{0}），请更新应用后重试', String(parsedManifest.formatVersion)));
   }
 
   const incomingName = String(parsedManifest.name ?? '').trim();
   if (!incomingName) {
-    throw new Error('模板包缺少模板名称（manifest.name）');
+    throw new Error(tr('模板包缺少模板名称（manifest.name）'));
   }
 
   const rawLayoutsHtml = layoutsBuf.toString('utf8');
   const { entries: parsedEntries } = parseLayoutsFromHtml(rawLayoutsHtml);
   if (parsedEntries.length === 0) {
-    throw new Error('模板包的 layouts.html 中未解析到有效版式（缺少 @layout 标注或 <section>）');
+    throw new Error(tr('模板包的 layouts.html 中未解析到有效版式（缺少 @layout 标注或 <section>）'));
   }
 
   const rawId = typeof parsedManifest.id === 'string' ? parsedManifest.id.trim() : '';
@@ -419,8 +420,8 @@ export async function importCustomStyleFromZipBuffer(
   const finalManifest: CustomStyleManifest = {
     id: targetStyleId,
     name: finalName,
-    vibe: String(parsedManifest.vibe ?? '自定义设计系统').trim() || '自定义设计系统',
-    suitableFor: String(parsedManifest.suitableFor ?? '通用汇报与方案展示').trim() || '通用汇报与方案展示',
+    vibe: String(parsedManifest.vibe ?? '').trim() || tr('自定义设计系统'),
+    suitableFor: String(parsedManifest.suitableFor ?? tr('通用汇报与方案展示')).trim() || tr('通用汇报与方案展示'),
     accentColor,
     pageBg,
     palette,
@@ -485,7 +486,7 @@ export async function importCustomStyleFromZipBuffer(
         conflictStrategy: strategy === 'overwrite' ? 'overwrite' : 'copy',
         pairedStyleIdOverride: targetStyleId,
       });
-      if ('status' in input) throw new Error('模板内嵌体裁包 ID 冲突');
+      if ('status' in input) throw new Error(tr('模板内嵌体裁包 ID 冲突'));
       const playbook = await stageCustomDeckPlaybook(input);
       staged.push(playbook);
       finalManifest.defaultPlaybookId = playbook.id;
@@ -516,7 +517,7 @@ export async function importCustomStyleFromZipBuffer(
       invalidateStyleCache(targetStyleId);
       const installed = getStyleCatalog(targetStyleId);
       if (!installed || (hasBundledPlaybook && installed.defaultPlaybookId !== finalManifest.defaultPlaybookId)) {
-        throw new Error(`导入模板 ${targetStyleId} 后读取失败`);
+        throw new Error(tr('导入模板 {0} 后读取失败', targetStyleId));
       }
       return installed;
     });

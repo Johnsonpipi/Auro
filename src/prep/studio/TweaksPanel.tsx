@@ -1,4 +1,5 @@
 // Deck-wide tweaks: style, title, brand and timing.
+import { tr } from '../../../electron/i18n';
 import {
   RiImage2Line,
   RiUpload2Line,
@@ -16,7 +17,7 @@ import { api } from '../../api';
 import { AssetPickerModal } from '../assets';
 
 function cleanRpcError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
+  const raw = err instanceof Error ? err.message : String(err ?? tr('操作失败'));
   return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
@@ -90,16 +91,16 @@ export function TweaksPanel({
   return (
     <div className="studio-popover">
       <div className="studio-popover__head">
-        <strong>全局视觉与品牌微调</strong>
+        <strong>{tr('全局视觉与品牌微调')}</strong>
         {hasLogo && (
           <span className="studio-badge studio-badge--success">
-            {hasDualLogo ? '已设浅/深双态 Logo' : '已设 Logo'}
+            {hasDualLogo ? tr('已设浅/深双态 Logo') : tr('已设 Logo')}
           </span>
         )}
       </div>
 
       <div className="studio-field">
-        <label>整套视觉风格{styleChanged && hasSlides ? '（保存后将自动无损迁移全部页面）' : ''}</label>
+        <label>{tr('整套视觉风格')}{styleChanged && hasSlides ? tr('（保存后将自动无损迁移全部页面）') : ''}</label>
         <div className="studio-style-pills">
           {catalogs.map((c) => {
             const swatches = (
@@ -118,7 +119,7 @@ export function TweaksPanel({
                   ))}
                 </span>
                 <strong>{c.name}</strong>
-                <span>{c.layouts.length} 版式</span>
+                <span>{tr('{0} 版式', c.layouts.length)}</span>
               </button>
             );
           })}
@@ -126,17 +127,17 @@ export function TweaksPanel({
       </div>
 
       <div className="studio-field">
-        <label>方案主标题</label>
+        <label>{tr('方案主标题')}</label>
         <Input size="small" value={projectName} onChange={(e) => setProjectName(e.target.value)} />
       </div>
 
       <div className="studio-field">
-        <label>品牌署名与页眉 Logo</label>
+        <label>{tr('品牌署名与页眉 Logo')}</label>
         <div className="studio-logo-field-stack">
           <Input
             size="small"
             value={brandName}
-            placeholder="例如：华宇数智"
+            placeholder={tr('例如：华宇数智')}
             onChange={(e) => setBrandName(e.target.value)}
           />
           <div className="studio-logo-dual-acts">
@@ -147,7 +148,7 @@ export function TweaksPanel({
               disabled={busy || saving || choosingLogo || applyingLibraryLogo}
               onClick={() => setLogoPickerOpen(true)}
             >
-              从资源库选 Logo
+              {tr('从资源库选 Logo')}
             </Button>
             <Button
               size="small"
@@ -165,7 +166,7 @@ export function TweaksPanel({
                   });
               }}
             >
-              上传本地文件
+              {tr('上传本地文件')}
             </Button>
           </div>
         </div>
@@ -173,7 +174,7 @@ export function TweaksPanel({
 
       <div className="studio-field-grid">
         <div className="studio-field">
-          <label>讲演时长（分钟）</label>
+          <label>{tr('讲演时长（分钟）')}</label>
           <InputNumber
             size="small"
             min={1}
@@ -184,7 +185,7 @@ export function TweaksPanel({
           />
         </div>
         <div className="studio-field">
-          <label>答辩时长（分钟）</label>
+          <label>{tr('答辩时长（分钟）')}</label>
           <InputNumber
             size="small"
             min={0}
@@ -198,7 +199,7 @@ export function TweaksPanel({
 
       <div className="studio-actions-end">
         <Button size="small" disabled={saving} onClick={onClose}>
-          关闭
+          {tr('关闭')}
         </Button>
         <Button
           size="small"
@@ -213,7 +214,7 @@ export function TweaksPanel({
                 if (onGuardKey) {
                   onGuardKey();
                 } else {
-                  message.warning('请先在「模型服务」中配置可用的 API Key');
+                  message.warning(tr('请先在「模型服务」中配置可用的 API Key'));
                   onOpenSettings?.();
                 }
                 return;
@@ -251,15 +252,15 @@ export function TweaksPanel({
             }
           }}
         >
-          {styleChanged && hasSlides ? '应用并迁移整套风格' : '应用微调'}
+          {styleChanged && hasSlides ? tr('应用并迁移整套风格') : tr('应用微调')}
         </Button>
       </div>
 
       <AssetPickerModal
         open={logoPickerOpen}
         mode="single"
-        title="从资源库选择品牌 Logo"
-        subtitle="支持浅底标准版与深底反白版自动配对，单色 SVG 将自动生成深底反白版本"
+        title={tr('从资源库选择品牌 Logo')}
+        subtitle={tr('支持浅底标准版与深底反白版自动配对，单色 SVG 将自动生成深底反白版本')}
         wikis={wikis}
         activeWikiId={activeWikiId}
         defaultKind="logo"

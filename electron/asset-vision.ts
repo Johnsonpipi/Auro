@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import * as path from 'node:path';
@@ -153,7 +154,7 @@ function defaultLlmRunner(input: Parameters<AssetVisionLlmRunner>[0]): Promise<R
   // Hard invariant: never send image/svg+xml inlineData to any Vision endpoint.
   for (const part of input.parts) {
     if ('inlineData' in part && part.inlineData.mimeType.toLowerCase().includes('svg')) {
-      throw new Error('安全防线拦截：禁止向 Vision API 发送 image/svg+xml 载荷');
+      throw new Error(tr('安全防线拦截：禁止向 Vision API 发送 image/svg+xml 载荷'));
     }
   }
   const opts: GenerateOptions = {
@@ -559,7 +560,7 @@ export async function analyzeAssetSemantics(
 
   const blobPath = opts.blobPath ?? assetBlobAbsPath(record.sha256, record.ext);
   if (!existsSync(blobPath)) {
-    return { status: 'failed', meta: null, cached: false, shareable: true, reason: '素材原始文件缺失' };
+    return { status: 'failed', meta: null, cached: false, shareable: true, reason: tr('素材原始文件缺失') };
   }
 
   const cfg = opts.config ?? resolveDefaultVisionRuntimeConfig();
@@ -649,7 +650,7 @@ export async function analyzeAssetSemantics(
       meta: null,
       cached: false,
       shareable: false,
-      reason: '无可用文本模型且缺少语义文件名线索',
+      reason: tr('无可用文本模型且缺少语义文件名线索'),
     };
   }
 
@@ -709,7 +710,7 @@ export async function analyzeAssetSemantics(
           meta: null,
           cached: false,
           shareable: false,
-          reason: '视觉标注异常，已回退基础元数据',
+          reason: tr('视觉标注异常，已回退基础元数据'),
         };
       }
     }
@@ -754,7 +755,7 @@ export async function analyzeAssetSemantics(
     meta: null,
     cached: false,
     shareable: false,
-    reason: '未开启视觉模型且文件名无语义线索，保留 Tier 0 元数据',
+    reason: tr('未开启视觉模型且文件名无语义线索，保留 Tier 0 元数据'),
   };
 }
 

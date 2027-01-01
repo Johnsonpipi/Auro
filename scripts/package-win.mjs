@@ -135,7 +135,7 @@ export function patchWindowsExeFuses(exePath, overrides = RELEASE_FUSE_OVERRIDES
 
 export async function patchWindowsExeMetadata(
   exePath,
-  { iconPath, productName = 'Auro', version = '0.1.0', description = 'Auro', companyName = 'Auro' } = {},
+  { iconPath, productName = 'Auro', version = '0.1.0', description = 'Auro', chineseDescription, companyName = 'Auro' } = {},
 ) {
   if (!existsSync(exePath)) {
     throw new Error(`Windows Electron executable not found at ${exePath}`);
@@ -164,10 +164,11 @@ export async function patchWindowsExeMetadata(
   const versionTupleStr = `${major}.${minor}.${patch}.${build}`;
   const viList = Resource.VersionInfo.fromEntries(res.entries);
   const vi = viList[0] ?? Resource.VersionInfo.createEmpty();
-  const langEntry = vi.getAllLanguagesForStringValues()[0] ?? { lang: 1033, codepage: 1200 };
+  // Explorer and Task Manager read PE version strings before Auro starts.
+  const langEntry = vi.getAllLanguagesForStringValues().find(entry => entry.lang === 1033) ?? { lang: 1033, codepage: 1200 };
   vi.setFileVersion(major, minor, patch, build, langEntry.lang);
   vi.setProductVersion(major, minor, patch, build, langEntry.lang);
-  vi.setStringValues(langEntry, {
+  const metadata = {
     CompanyName: companyName,
     FileDescription: description,
     FileVersion: versionTupleStr,
@@ -176,7 +177,11 @@ export async function patchWindowsExeMetadata(
     OriginalFilename: `${productName}.exe`,
     ProductName: productName,
     ProductVersion: version,
-  });
+  };
+  vi.setStringValues(langEntry, metadata);
+  if (chineseDescription) {
+    vi.setStringValues({ lang: 2052, codepage: 1200 }, { ...metadata, FileDescription: chineseDescription });
+  }
   vi.outputToResourceEntries(res.entries);
 
   res.outputResource(exe);
@@ -348,17 +353,10 @@ ShowUnInstDetails show
 
 VIProductVersion "${viVersion}"
 VIFileVersion "${viVersion}"
-VIAddVersionKey "ProductName" "\${APP_NAME}"
-VIAddVersionKey "FileDescription" "\${APP_NAME} 安装程序"
-VIAddVersionKey "CompanyName" "\${APP_PUBLISHER}"
-VIAddVersionKey "FileVersion" "${viVersion}"
-VIAddVersionKey "ProductVersion" "\${APP_VERSION}"
-VIAddVersionKey "LegalCopyright" "Copyright (C) ${new Date().getFullYear()} \${APP_PUBLISHER}"
 
 ${iconDefines}
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\\\${APP_EXE}"
-!define MUI_FINISHPAGE_RUN_TEXT "立即启动 \${APP_NAME}"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -372,7 +370,28 @@ ${iconDefines}
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "English"
 
-Section "\${APP_NAME} 主程序（必需）" SecMain
+VIAddVersionKey /LANG=\${LANG_SIMPCHINESE} "ProductName" "\${APP_NAME}"
+VIAddVersionKey /LANG=\${LANG_SIMPCHINESE} "FileDescription" "\${APP_NAME} 安装程序"
+VIAddVersionKey /LANG=\${LANG_SIMPCHINESE} "CompanyName" "\${APP_PUBLISHER}"
+VIAddVersionKey /LANG=\${LANG_SIMPCHINESE} "FileVersion" "${viVersion}"
+VIAddVersionKey /LANG=\${LANG_SIMPCHINESE} "ProductVersion" "\${APP_VERSION}"
+VIAddVersionKey /LANG=\${LANG_SIMPCHINESE} "LegalCopyright" "Copyright (C) ${new Date().getFullYear()} \${APP_PUBLISHER}"
+
+VIAddVersionKey /LANG=\${LANG_ENGLISH} "ProductName" "\${APP_NAME}"
+VIAddVersionKey /LANG=\${LANG_ENGLISH} "FileDescription" "\${APP_NAME} Setup"
+VIAddVersionKey /LANG=\${LANG_ENGLISH} "CompanyName" "\${APP_PUBLISHER}"
+VIAddVersionKey /LANG=\${LANG_ENGLISH} "FileVersion" "${viVersion}"
+VIAddVersionKey /LANG=\${LANG_ENGLISH} "ProductVersion" "\${APP_VERSION}"
+VIAddVersionKey /LANG=\${LANG_ENGLISH} "LegalCopyright" "Copyright (C) ${new Date().getFullYear()} \${APP_PUBLISHER}"
+
+LangString AuroCore \${LANG_SIMPCHINESE} "\${APP_NAME} 主程序（必需）"
+LangString AuroCore \${LANG_ENGLISH} "\${APP_NAME} (required)"
+LangString AuroShortcut \${LANG_SIMPCHINESE} "创建桌面快捷方式"
+LangString AuroShortcut \${LANG_ENGLISH} "Create a desktop shortcut"
+LangString AuroUninstall \${LANG_SIMPCHINESE} "卸载 \${APP_NAME}"
+LangString AuroUninstall \${LANG_ENGLISH} "Uninstall \${APP_NAME}"
+
+Section "$(AuroCore)" SecMain
   SectionIn RO
   SetShellVarContext current
 
@@ -389,10 +408,12 @@ Section "\${APP_NAME} 主程序（必需）" SecMain
   SetOutPath "$INSTDIR"
   File /r "${escapeNsisStr(toNsisHostPath(sourceDir))}/*"
 
-  ; Start Menu shortcuts
+  ; Start Menu shortcuts (remove prior locale's uninstall shortcut on cross-language upgrade)
   CreateDirectory "$SMPROGRAMS\\\${APP_NAME}"
+  Delete "$SMPROGRAMS\\\${APP_NAME}\\卸载 \${APP_NAME}.lnk"
+  Delete "$SMPROGRAMS\\\${APP_NAME}\\Uninstall \${APP_NAME}.lnk"
   CreateShortCut "$SMPROGRAMS\\\${APP_NAME}\\\${APP_NAME}.lnk" "$INSTDIR\\\${APP_EXE}" "" "$INSTDIR\\\${APP_EXE}" 0
-  CreateShortCut "$SMPROGRAMS\\\${APP_NAME}\\卸载 \${APP_NAME}.lnk" "$INSTDIR\\\${UNINSTALLER_EXE}" "" "$INSTDIR\\\${UNINSTALLER_EXE}" 0
+  CreateShortCut "$SMPROGRAMS\\\${APP_NAME}\\$(AuroUninstall).lnk" "$INSTDIR\\\${UNINSTALLER_EXE}" "" "$INSTDIR\\\${UNINSTALLER_EXE}" 0
 
   ; Write uninstaller and Windows Apps & Features metadata
   WriteUninstaller "$INSTDIR\\\${UNINSTALLER_EXE}"
@@ -408,7 +429,7 @@ Section "\${APP_NAME} 主程序（必需）" SecMain
   WriteRegDWORD HKCU "\${UNINSTALL_REG_KEY}" "EstimatedSize" ${Math.max(1, Math.round(estimatedSizeKb))}
 SectionEnd
 
-Section "创建桌面快捷方式" SecDesktop
+Section "$(AuroShortcut)" SecDesktop
   SetShellVarContext current
   CreateShortCut "$DESKTOP\\\${APP_NAME}.lnk" "$INSTDIR\\\${APP_EXE}" "" "$INSTDIR\\\${APP_EXE}" 0
 SectionEnd
@@ -435,6 +456,7 @@ Section "Uninstall"
   Delete "$DESKTOP\\\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\\\${APP_NAME}\\\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\\\${APP_NAME}\\卸载 \${APP_NAME}.lnk"
+  Delete "$SMPROGRAMS\\\${APP_NAME}\\Uninstall \${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\\\${APP_NAME}"
 
   ; Remove only installed application directories and files (keeps user data in %APPDATA% safe)
@@ -593,7 +615,8 @@ async function main() {
     iconPath: existsSync(icoSrcPath) ? icoSrcPath : undefined,
     productName,
     version,
-    description,
+    description: `${productName} — Presentation assistant`,
+    chineseDescription: description,
     companyName: productName,
   });
   console.log(

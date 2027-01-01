@@ -63,8 +63,9 @@ async function testLegacy() {
   }
   // Auto-resume must migrate before starting the interrupted job. Keep this test offline.
   const settings = require('../build/settings');
-  const getAgent = settings.studioAgentSettings;
-  settings.studioAgentSettings = () => ({ ...getAgent(), engine: 'antigravity-cli' });
+  // Use the isolated test profile so the channel resolver sees the override too.
+  const { engine } = settings.studioAgentSettings();
+  await settings.updateSettings({ studioAgent: { engine: 'antigravity-cli' } });
   project.slideJob = { phase: 'generating' };
   project.phase = 'generating';
   await writeDeckHtmlFromProject(project);
@@ -74,7 +75,7 @@ async function testLegacy() {
   try {
     await service.openProject(id);
   } finally {
-    settings.studioAgentSettings = getAgent;
+    await settings.updateSettings({ studioAgent: { engine } });
   }
   assert.equal(resumed, true);
   assert.equal(service.project.phase, 'generating');

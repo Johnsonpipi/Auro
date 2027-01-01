@@ -1,0 +1,4 @@
+"NSMicrophoneUsageDescription" = "Auro uses the microphone to follow your speech and transcribe meetings.";
+"NSAudioCaptureUsageDescription" = "Auro records the other speakers in online meetings so you can review questions and prepare answers.";
+"NSScreenCaptureUsageDescription" = "Auro uses screen recording access to capture system audio during online meetings.";
+"NSAppleEventsUsageDescription" = "Auro reads the current PowerPoint slide and controls the slide show.";

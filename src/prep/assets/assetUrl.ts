@@ -1,3 +1,4 @@
+import { tr } from '../../../electron/i18n';
 import type {
   AssetKind,
   AssetScope,
@@ -23,29 +24,29 @@ export const ASSET_KIND_META: Record<
   { label: string; shortLabel: string; hint: string }
 > = {
   logo: {
-    label: '品牌 Logo',
+    get label() { return tr('品牌 Logo'); },
     shortLabel: 'Logo',
-    hint: '公司/项目标准徽标，支持浅底标准版与深底反白版自动匹配',
+    get hint() { return tr('公司/项目标准徽标，支持浅底标准版与深底反白版自动匹配'); },
   },
   icon: {
-    label: '自定义图标',
-    shortLabel: '图标',
-    hint: '单色 SVG 图标可随模板主题色自动换色',
+    get label() { return tr('自定义图标'); },
+    get shortLabel() { return tr('图标'); },
+    get hint() { return tr('单色 SVG 图标可随模板主题色自动换色'); },
   },
   product: {
-    label: '产品素材',
-    shortLabel: '产品',
-    hint: '产品 UI 截图、系统界面、方案架构图',
+    get label() { return tr('产品素材'); },
+    get shortLabel() { return tr('产品'); },
+    get hint() { return tr('产品 UI 截图、系统界面、方案架构图'); },
   },
   photo: {
-    label: '照片实拍',
-    shortLabel: '照片',
-    hint: '团队、场景、客户案例与现场实拍图',
+    get label() { return tr('照片实拍'); },
+    get shortLabel() { return tr('照片'); },
+    get hint() { return tr('团队、场景、客户案例与现场实拍图'); },
   },
   illustration: {
-    label: '插画装饰',
-    shortLabel: '插画',
-    hint: '品牌插画、主视觉与封面配图',
+    get label() { return tr('插画装饰'); },
+    get shortLabel() { return tr('插画'); },
+    get hint() { return tr('品牌插画、主视觉与封面配图'); },
   },
 };
 
@@ -58,15 +59,15 @@ export const ASSET_KIND_ORDER: readonly AssetKind[] = [
 ];
 
 export const LOGO_VARIANT_LABELS: Record<LogoVariant, { label: string; slotHint: string }> = {
-  default: { label: '标准版', slotHint: '浅底默认槽' },
-  'light-bg': { label: '浅底深色版', slotHint: '浅底默认槽' },
-  'dark-bg': { label: '深底反白版', slotHint: '深底默认槽' },
-  mark: { label: '徽标简标', slotHint: '浅底默认槽' },
+  default: { get label() { return tr('标准版'); }, get slotHint() { return tr('浅底默认槽'); } },
+  'light-bg': { get label() { return tr('浅底深色版'); }, get slotHint() { return tr('浅底默认槽'); } },
+  'dark-bg': { get label() { return tr('深底反白版'); }, get slotHint() { return tr('深底默认槽'); } },
+  mark: { get label() { return tr('徽标简标'); }, get slotHint() { return tr('浅底默认槽'); } },
 };
 
 export const ICON_COLOR_MODE_LABELS: Record<IconColorMode, { label: string; hint: string }> = {
-  monochrome: { label: '单色自适应', hint: '随模板主色/文字色自动变色' },
-  multicolor: { label: '多色原样', hint: '保留原始配色不自动染色' },
+  monochrome: { get label() { return tr('单色自适应'); }, get hint() { return tr('随模板主色/文字色自动变色'); } },
+  multicolor: { get label() { return tr('多色原样'); }, get hint() { return tr('保留原始配色不自动染色'); } },
 };
 
 const SAFE_STUDIO_ASSET_URL_RE =
@@ -213,10 +214,10 @@ export function formatAssetRelativeTime(iso?: string): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return '';
   const diffMs = Date.now() - ts;
-  if (diffMs < 0) return '刚刚';
+  if (diffMs < 0) return tr('刚刚');
   const mins = Math.floor(diffMs / 60_000);
-  if (mins < 1) return '刚刚';
-  if (mins < 60) return `${mins} 分钟前`;
+  if (mins < 1) return tr('刚刚');
+  if (mins < 60) return tr('{0} 分钟前', mins);
   const hours = Math.floor(mins / 60);
   const d = new Date(ts);
   const today = new Date();
@@ -225,7 +226,7 @@ export function formatAssetRelativeTime(iso?: string): string {
     d.getMonth() === today.getMonth() &&
     d.getDate() === today.getDate()
   ) {
-    return `${hours} 小时前`;
+    return tr('{0} 小时前', hours);
   }
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
   if (
@@ -233,10 +234,10 @@ export function formatAssetRelativeTime(iso?: string): string {
     d.getMonth() === yesterday.getMonth() &&
     d.getDate() === yesterday.getDate()
   ) {
-    return '昨天';
+    return tr('昨天');
   }
   const days = Math.floor(diffMs / 86_400_000);
-  if (days < 7) return `${days} 天前`;
+  if (days < 7) return tr('{0} 天前', days);
   const m = d.getMonth() + 1;
   const day = d.getDate();
   if (d.getFullYear() === today.getFullYear()) return `${m}/${day}`;
@@ -268,7 +269,7 @@ export function assetKindToTab(kind?: AssetKind | 'all' | 'media'): AssetKindTab
 export function deriveDisplayNameFromFilename(fileName: string): string {
   const base = fileName.replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '');
   const cleaned = base.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return (cleaned || '未命名素材').slice(0, 80);
+  return (cleaned || tr('未命名素材')).slice(0, 80);
 }
 
 export function isLogoDarkSlot(variant?: LogoVariant): boolean {
@@ -280,12 +281,12 @@ export function describeAssetScope(
   wikiNameMap?: ReadonlyMap<string, string>,
 ): string {
   if (asset.scope === 'project' && asset.wikiId) {
-    return wikiNameMap?.get(asset.wikiId) ?? '项目专属';
+    return wikiNameMap?.get(asset.wikiId) ?? tr('项目专属');
   }
-  return '全局';
+  return tr('全局');
 }
 
 export function cleanAssetRpcError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
+  const raw = err instanceof Error ? err.message : String(err ?? tr('操作失败'));
   return raw.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '');
 }

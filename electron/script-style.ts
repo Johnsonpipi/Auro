@@ -2,6 +2,7 @@
 // content, case, close), the voice is spoken and audience-first, and users can freely compose built-in
 // tones, custom style presets, delivery traits, banned words, and reference speech samples.
 
+import { tr, uiLocale } from './i18n';
 import { isLight } from './pace';
 import { SCRIPT_ANTI_AI_RULES } from './studio-copy-rules';
 import type { CustomSpeakingStyle, DeckSlide, ScriptStyleSettings, SpeakingTone, SpeakingTrait, SpokenTermAlias } from './types';
@@ -35,33 +36,38 @@ const ROLE_GUIDE: Record<SlideRole, string> = {
 };
 
 export const ROLE_NAMES: Record<SlideRole, string> = {
-  opening: '开场白',
-  agenda: '大纲页',
-  section: '过渡页',
-  content: '内容页',
-  case: '案例页',
-  closing: '结束语',
+  get opening() { return tr('开场白'); },
+  get agenda() { return tr('大纲页'); },
+  get section() { return tr('过渡页'); },
+  get content() { return tr('内容页'); },
+  get case() { return tr('案例页'); },
+  get closing() { return tr('结束语'); },
 };
 
 export const TONE_LABELS: Record<SpeakingTone, string> = {
-  demo: '带看演示',
-  natural: '自然交流',
-  executive: '高管汇报',
-  keynote: '路演宣讲',
-  concise: '极简半脱稿',
+  get demo() { return tr('带看演示'); },
+  get natural() { return tr('自然交流'); },
+  get executive() { return tr('高管汇报'); },
+  get keynote() { return tr('路演宣讲'); },
+  get concise() { return tr('极简半脱稿'); },
 };
 
 export const TONE_DESCRIPTIONS: Record<SpeakingTone, string> = {
-  demo: '资深方案负责人现场讲 PPT 的语感：冷静克制、顺着页面结构把机制讲透，按需点缀客户顾虑预判与边界兜底，绝不念稿也不喊麦。',
-  natural: '像在会议室和业务方、同事面对面聊方案，松弛真诚、有对话感，把书面长句化开成大白话。',
-  executive: '面向决策层或评审专家：第一句直接给结论，接着摆核心数据和结果，干脆利落，不寒暄不铺垫。',
-  keynote: '节奏起伏鲜明、有画面感和感染力，善用场景对比与适度设问抓听众注意力，适合讲标或公开演讲。',
-  concise: '每段只保留定调核心句和关键数据对比，字数比常规更精炼，把展开空间留给现场自由发挥。',
+  get demo() { return tr('资深方案负责人现场讲 PPT 的语感：冷静克制、顺着页面结构把机制讲透，按需点缀客户顾虑预判与边界兜底，绝不念稿也不喊麦。'); },
+  get natural() { return tr('像在会议室和业务方、同事面对面聊方案，松弛真诚、有对话感，把书面长句化开成大白话。'); },
+  get executive() { return tr('面向决策层或评审专家：第一句直接给结论，接着摆核心数据和结果，干脆利落，不寒暄不铺垫。'); },
+  get keynote() { return tr('节奏起伏鲜明、有画面感和感染力，善用场景对比与适度设问抓听众注意力，适合讲标或公开演讲。'); },
+  get concise() { return tr('每段只保留定调核心句和关键数据对比，字数比常规更精炼，把展开空间留给现场自由发挥。'); },
 };
 
 // Keep user-facing default banned words minimal & clean; meta-hype/AI clichés are already
 // enforced silently by built-in prompt & audit rules without cluttering the Settings UI.
 export const DEFAULT_BANNED_WORDS: string[] = ['赋能', '抓手', '闭环'];
+const ENGLISH_BANNED_WORDS = ['leverage', 'synergy', 'paradigm shift'];
+
+export function defaultBannedWords(): string[] {
+  return uiLocale() === 'en' ? ENGLISH_BANNED_WORDS : DEFAULT_BANNED_WORDS;
+}
 
 /** Legacy 17-word default list persisted by earlier builds (auto-slimmed if untouched by user). */
 export const LEGACY_DEFAULT_BANNED_WORDS: readonly string[] = [
@@ -92,45 +98,39 @@ export const SPEAKING_TRAIT_META: Array<{
 }> = [
   {
     id: 'anticipate_objections',
-    label: '预判客户顾虑',
-    desc: '先替听众说出心里怀疑，再反手讲清兜底机制',
-    promptRule:
-      '主动替听众说出心里的真实怀疑（例如“很多领导/团队会担心……”“大家看到这肯定会问……”），紧接着用具体机制打消顾虑，制造面对面对话感。',
+    get label() { return tr('预判客户顾虑'); },
+    get desc() { return tr('先替听众说出心里怀疑，再反手讲清兜底机制'); },
+    get promptRule() { return tr('主动替听众说出心里的真实怀疑（例如“很多领导/团队会担心……”“大家看到这肯定会问……”），紧接着用具体机制打消顾虑，制造面对面对话感。'); },
   },
   {
     id: 'edge_case_proof',
-    label: '极端场景补刀',
-    desc: '用“如果 / 哪怕 / 甚至”讲透容错与真实边界',
-    promptRule:
-      '不只讲顺风顺水的理想流程；只要画布或资料中涉及容错、零侵入、安全边界、异常处理或人工兜底，就落到一个具体突发瞬间（用“如果…… / 哪怕…… / 甚至……”）顺嘴补一句，建立极强的懂行信任感。',
+    get label() { return tr('极端场景补刀'); },
+    get desc() { return tr('用“如果 / 哪怕 / 甚至”讲透容错与真实边界'); },
+    get promptRule() { return tr('不只讲顺风顺水的理想流程；只要画布或资料中涉及容错、零侵入、安全边界、异常处理或人工兜底，就落到一个具体突发瞬间（用“如果…… / 哪怕…… / 甚至……”）顺嘴补一句，建立极强的懂行信任感。'); },
   },
   {
     id: 'human_analogy',
-    label: '打比方讲人话',
-    desc: '把晦涩技术名词翻译成身边角色和日常动作',
-    promptRule:
-      '把技术架构和专业能力翻译成一线角色的具体动作或日常比喻（如“绝不会背着人直接改掉底账”“先过一遍筛子再放行”），坚决不用宣传册口号，也不用“像一位永不疲倦的助手/导师”这类拟人空喻。',
+    get label() { return tr('打比方讲人话'); },
+    get desc() { return tr('把晦涩技术名词翻译成身边角色和日常动作'); },
+    get promptRule() { return tr('把技术架构和专业能力翻译成一线角色的具体动作或日常比喻（如“绝不会背着人直接改掉底账”“先过一遍筛子再放行”），坚决不用宣传册口号，也不用“像一位永不疲倦的助手/导师”这类拟人空喻。'); },
   },
   {
     id: 'pain_before_solution',
-    label: '先痛点后解法',
-    desc: '先共情以前怎么干的麻烦，再引出新做法',
-    promptRule:
-      '讲核心能力前，先用一句接地气的场景共情旧做法的痛点（如“以前要么……要么……”“最头疼的是……”），再顺势亮出新方案省掉了哪一步。',
+    get label() { return tr('先痛点后解法'); },
+    get desc() { return tr('先共情以前怎么干的麻烦，再引出新做法'); },
+    get promptRule() { return tr('讲核心能力前，先用一句接地气的场景共情旧做法的痛点（如“以前要么……要么……”“最头疼的是……”），再顺势亮出新方案省掉了哪一步。'); },
   },
   {
     id: 'flowing_cadence',
-    label: '长短句自然呼吸',
-    desc: '娓娓道来、舒展顺口，不切碎成电报体',
-    promptRule:
-      '允许在讲完整业务动线或因果链时写出舒展顺口的复合口语长句，再配一句干净利落的短句收口，像真人在屏幕旁娓娓道来，不要把每句话机械切碎成“金句卡片”。',
+    get label() { return tr('长短句自然呼吸'); },
+    get desc() { return tr('娓娓道来、舒展顺口，不切碎成电报体'); },
+    get promptRule() { return tr('允许在讲完整业务动线或因果链时写出舒展顺口的复合口语长句，再配一句干净利落的短句收口，像真人在屏幕旁娓娓道来，不要把每句话机械切碎成“金句卡片”。'); },
   },
   {
     id: 'conclusion_first',
-    label: '结论先行直奔数据',
-    desc: '减少铺垫，开门见山先给判断和硬结果',
-    promptRule:
-      '每页开门见山先亮核心判断，紧接着摆最硬的 1～2 组真实数字或结果对比，减少客套铺垫。',
+    get label() { return tr('结论先行直奔数据'); },
+    get desc() { return tr('减少铺垫，开门见山先给判断和硬结果'); },
+    get promptRule() { return tr('每页开门见山先亮核心判断，紧接着摆最硬的 1～2 组真实数字或结果对比，减少客套铺垫。'); },
   },
 ];
 
@@ -229,22 +229,25 @@ export function speakerStylePrompt(
   styleConfig?: ScriptStyleSettings,
 ): string {
   const customStyle = resolveActiveCustomStyle(styleConfig);
-  const lines: string[] = ['## 口播语气与表达风格要求'];
+  const lines: string[] = [tr('## 口播语气与表达风格要求')];
 
   if (customStyle) {
-    lines.push(`- 当前采用自定义风格「${customStyle.name}」${customStyle.description ? `（${customStyle.description}）` : ''}：`);
+    lines.push(tr('- 当前采用自定义风格「{0}」{1}：', customStyle.name, customStyle.description ? tr('（{0}）', customStyle.description) : ''));
     if (customStyle.instruction.trim()) {
       lines.push(customStyle.instruction.trim());
     }
   } else {
-    lines.push(`- 预设风格：${TONE_PROMPTS[tone] ?? TONE_PROMPTS.natural}`);
+    const preset = uiLocale() === 'en'
+      ? `${TONE_LABELS[tone]} · ${TONE_DESCRIPTIONS[tone]}`
+      : TONE_PROMPTS[tone] ?? TONE_PROMPTS.natural;
+    lines.push(tr('- 预设风格：{0}', preset));
   }
 
   const greeting = (customStyle?.audienceGreeting || styleConfig?.audienceGreeting || '').trim();
   if (greeting) {
-    lines.push(`- 听众称呼与开场问候：统一称呼为「${greeting}」（自然穿插在开场和关键互动处，不必每页都喊）。`);
+    lines.push(tr('- 听众称呼与开场问候：统一称呼为「{0}」（自然穿插在开场和关键互动处，不必每页都喊）。', greeting));
   } else {
-    lines.push('- 开场问候习惯：开场默认自然使用「大家好」（避免生硬的「各位好」），并贴合当前听众角色。');
+    lines.push(tr('- 开场问候习惯：开场默认自然使用「大家好」（避免生硬的「各位好」），并贴合当前听众角色。'));
   }
 
   const effectiveTraits =
@@ -254,10 +257,10 @@ export function speakerStylePrompt(
         ? customStyle.traits
         : TONE_DEFAULT_TRAITS[tone] ?? [];
   if (effectiveTraits.length > 0) {
-    lines.push('- 可按需点缀的口播技巧（**克制使用：全篇按页面契合度分散穿插，严禁每页把所有技巧硬塞一遍**）：');
+    lines.push(tr('- 可按需点缀的口播技巧（**克制使用：全篇按页面契合度分散穿插，严禁每页把所有技巧硬塞一遍**）：'));
     for (const tid of effectiveTraits) {
       const meta = TRAIT_MAP.get(tid);
-      if (meta) lines.push(`  - **${meta.label}**：${meta.promptRule}`);
+      if (meta) lines.push(`  - **${meta.label}**${tr('：')}${meta.promptRule}`);
     }
   }
 
@@ -266,30 +269,30 @@ export function speakerStylePrompt(
       ? styleConfig.bannedWords
       : customStyle?.bannedWords !== undefined
         ? customStyle.bannedWords
-        : DEFAULT_BANNED_WORDS;
+        : defaultBannedWords();
   if (effectiveBanned.length > 0) {
-    lines.push(`- 禁用词 / 避雷词（严禁出现）：${effectiveBanned.join('、')}。`);
+    lines.push(tr('- 禁用词 / 避雷词（严禁出现）：{0}。', effectiveBanned.join(tr('、'))));
   }
 
   const effectiveAliases = resolveEffectiveSpokenAliases(styleConfig, customStyle);
   if (effectiveAliases.length > 0) {
     lines.push(
-      `- 口头叫法 / 术语读法对照（凡涉及下列术语或英文标识，口播正文请按右侧口语习惯表达）：\n${effectiveAliases
-        .map((a) => `  - 「${a.term}」→「${a.spoken}」`)
-        .join('\n')}`,
+      tr('- 口头叫法 / 术语读法对照（凡涉及下列术语或英文标识，口播正文请按右侧口语习惯表达）：\n{0}', effectiveAliases
+        .map((a) => `  - ${tr('「{0}」', a.term)}→${tr('「{0}」', a.spoken)}`)
+        .join('\n')),
     );
   }
 
   const refSample = (customStyle?.referenceSample || styleConfig?.referenceSample || '').trim();
   if (refSample) {
     lines.push(
-      `- 风格参考范例（**只模仿这段话的语气、口吻、句式节奏与推进方式，严禁照抄其中的行业名词、产品名或案例事实**）：\n"""\n${refSample}\n"""`,
+      tr('- 风格参考范例（**只模仿这段话的语气、口吻、句式节奏与推进方式，严禁照抄其中的行业名词、产品名或案例事实**）：\n"""\n{0}\n"""', refSample),
     );
   }
 
   const customNotes = speakerNotes.trim();
   if (customNotes) {
-    lines.push(`- 演讲者个人说话习惯 / 原话样本（请贴合这种口吻和用词习惯）：\n${customNotes}`);
+    lines.push(tr('- 演讲者个人说话习惯 / 原话样本（请贴合这种口吻和用词习惯）：\n{0}', customNotes));
   }
 
   return lines.join('\n');

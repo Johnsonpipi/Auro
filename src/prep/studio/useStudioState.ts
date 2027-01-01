@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { tr } from '../../../electron/i18n';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { displayPlaybook, displayStyle } from '../../../electron/studio-locale';
+import { useUiLocale } from '../../shared/useUiLocale';
 import type {
   StudioChatChannel,
   StudioChatMessage,
@@ -131,7 +134,7 @@ export function useStudioState(): StudioStateResult {
       })
       .catch((err) => {
         if (cancelled || fetchSeqRef.current !== seq) return;
-        const msg = err instanceof Error ? err.message : String(err ?? '加载 PPT 创作坊失败');
+        const msg = err instanceof Error ? err.message : String(err ?? tr('加载 PPT 创作坊失败'));
         setError(msg.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
       });
 
@@ -144,5 +147,18 @@ export function useStudioState(): StudioStateResult {
     };
   }, [retrySeq]);
 
-  return { studio: state, error, retry };
+  const language = useUiLocale();
+  const catalogs = useMemo(
+    () => state?.catalogs.map(item => displayStyle(item, language)),
+    [state?.catalogs, language],
+  );
+  const playbooks = useMemo(
+    () => state?.playbooks?.map(item => displayPlaybook(item, language)),
+    [state?.playbooks, language],
+  );
+  const studio = useMemo(
+    () => state && catalogs ? { ...state, catalogs, playbooks: playbooks ?? state.playbooks } : state,
+    [state, catalogs, playbooks],
+  );
+  return { studio, error, retry };
 }

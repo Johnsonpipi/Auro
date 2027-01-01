@@ -1,3 +1,5 @@
+import { tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiArrowDownSLine,
   RiArrowRightSLine,
@@ -107,11 +109,11 @@ export function extractReadableThoughtPreview(text: string, preferLatest: boolea
 function formatEffortTag(effort?: string): string {
   const e = (effort || '').trim().toLowerCase();
   if (!e) return '';
-  if (e === 'minimal') return '极简';
-  if (e === 'low') return '低';
-  if (e === 'medium') return '中';
-  if (e === 'high') return '高';
-  if (e === 'xhigh' || e === 'max') return '极高';
+  if (e === 'minimal') return tr('极简');
+  if (e === 'low') return tr('低');
+  if (e === 'medium') return tr('中');
+  if (e === 'high') return tr('高');
+  if (e === 'xhigh' || e === 'max') return tr('极高');
   return effort || '';
 }
 
@@ -160,18 +162,18 @@ function formatHitCounts(hits: WikiRetrievalHit[]): string {
     else if (h.kind === 'conflict') conflicts += 1;
   }
   const parts: string[] = [];
-  if (pages > 0) parts.push(`${pages} 页脉络`);
-  if (raws > 0) parts.push(`${raws} 份资料`);
-  if (qas > 0) parts.push(`${qas} 条真题`);
-  if (conflicts > 0) parts.push(`${conflicts} 处冲突`);
+  if (pages > 0) parts.push(tr('{0} 页脉络', pages));
+  if (raws > 0) parts.push(tr('{0} 份资料', raws));
+  if (qas > 0) parts.push(tr('{0} 条真题', qas));
+  if (conflicts > 0) parts.push(tr('{0} 处冲突', conflicts));
   return parts.join(' · ');
 }
 
 function hitKindBadge(kind: WikiRetrievalHit['kind']): string {
-  if (kind === 'page') return '脉络';
-  if (kind === 'raw') return '资料';
-  if (kind === 'qa') return '真题';
-  return '冲突';
+  if (kind === 'page') return tr('脉络');
+  if (kind === 'raw') return tr('资料');
+  if (kind === 'qa') return tr('真题');
+  return tr('冲突');
 }
 
 function parseToolStepLabel(step: Extract<WikiChatStep, { kind: 'tool' }>): {
@@ -179,22 +181,22 @@ function parseToolStepLabel(step: Extract<WikiChatStep, { kind: 'tool' }>): {
   target: string;
 } {
   const raw = step.label.trim();
-  const sepIdx = raw.indexOf('：') >= 0 ? raw.indexOf('：') : raw.indexOf(':');
+  const sepIdx = raw.search(/[：:·]/);
   if (sepIdx > 0) {
     const rawVerb = raw.slice(0, sepIdx).trim();
     const target = raw.slice(sepIdx + 1).trim();
     const compactVerb =
-      rawVerb === '检索知识库'
-        ? '检索'
-        : rawVerb === '查阅原始资料'
-          ? '查阅资料'
-          : rawVerb === '精读知识页'
-            ? '精读脉络'
+      rawVerb === '检索知识库' || rawVerb === 'Search knowledge'
+        ? tr('检索')
+        : rawVerb === '查阅原始资料' || rawVerb === 'Read source'
+          ? tr('查阅资料')
+          : rawVerb === '精读知识页' || rawVerb === 'Read page'
+            ? tr('精读脉络')
             : rawVerb;
     return { verb: compactVerb, target };
   }
   return {
-    verb: step.name === 'search_wiki' ? '检索' : step.name === 'read_raw_source' ? '查阅资料' : '精读脉络',
+    verb: step.name === 'search_wiki' ? tr('检索') : step.name === 'read_raw_source' ? tr('查阅资料') : tr('精读脉络'),
     target: raw,
   };
 }
@@ -209,7 +211,7 @@ function resolveToolCitation(
   if (!target || step.name === 'search_wiki') return null;
 
   if (step.name === 'read_wiki_page') {
-    if (target === 'qa-bank' || target === 'qa' || target.includes('真题')) {
+    if (target === 'qa-bank' || target === 'qa' || target.includes('真题') || target === 'Q&A') {
       return { kind: 'qa', label: target };
     }
     if (PAGE_SLUG_SET.has(target)) {
@@ -245,8 +247,8 @@ function resolveToolCitation(
 
 function joinChineseParts(parts: string[]): string {
   if (parts.length <= 1) return parts[0] || '';
-  if (parts.length === 2) return `${parts[0]} 和 ${parts[1]}`;
-  return `${parts.slice(0, -1).join('、')} 和 ${parts[parts.length - 1]}`;
+  if (parts.length === 2) return tr('{0} 和 {1}', parts[0], parts[1]);
+  return tr('{0} 和 {1}', parts.slice(0, -1).join(tr('、')), parts[parts.length - 1]);
 }
 
 const TraceRetrievalRow = memo(function TraceRetrievalRow({
@@ -256,8 +258,9 @@ const TraceRetrievalRow = memo(function TraceRetrievalRow({
   hits: WikiRetrievalHit[];
   onNavigateCitation: (citation: WikiChatCitation) => void;
 }) {
+  useUiLocale();
   const [showAll, setShowAll] = useState(false);
-  const breakdown = useMemo(() => formatHitCounts(hits), [hits]);
+  const breakdown = useMemo(() => formatHitCounts(hits), [uiLocale(), hits]);
   const hasOverflow = hits.length > MAX_COLLAPSED_HITS;
   const visibleHits = showAll || !hasOverflow ? hits : hits.slice(0, MAX_COLLAPSED_HITS);
   const hiddenCount = hits.length - visibleHits.length;
@@ -269,7 +272,7 @@ const TraceRetrievalRow = memo(function TraceRetrievalRow({
           <RiSearchLine size={13} />
         </span>
         <span className="studio-rt-row__text">
-          {hits.length > 0 ? `已检索 ${hits.length} 处来源` : '已完成项目检索（未命中特定片段）'}
+          {hits.length > 0 ? tr('已检索 {0} 处来源', hits.length) : tr('已完成项目检索（未命中特定片段）')}
           {breakdown && <span className="studio-rt-row__sub"> · {breakdown}</span>}
         </span>
       </div>
@@ -281,7 +284,7 @@ const TraceRetrievalRow = memo(function TraceRetrievalRow({
               key={`${hit.kind}-${hit.id}-${idx}`}
               type="button"
               className={`wk-rt-chip wk-rt-chip--${hit.kind}`}
-              title={hit.snippet ? `${hit.label}\n${hit.snippet}` : `点击查看：${hit.label}`}
+              title={hit.snippet ? `${hit.label}\n${hit.snippet}` : tr('点击查看：{0}', hit.label)}
               onClick={() => onNavigateCitation(hitToCitation(hit))}
             >
               <span className="wk-rt-chip__tag">{hitKindBadge(hit.kind)}</span>
@@ -295,7 +298,7 @@ const TraceRetrievalRow = memo(function TraceRetrievalRow({
               className="wk-rt-chip wk-rt-chip--more"
               onClick={() => setShowAll((v) => !v)}
             >
-              {showAll ? '收起' : `+${hiddenCount} 展开`}
+              {showAll ? tr('收起') : tr('+{0} 展开', hiddenCount)}
             </button>
           )}
         </div>
@@ -317,9 +320,10 @@ const TraceToolRow = memo(function TraceToolRow({
   projectRawSources?: WikiRawSource[];
   onNavigateCitation: (citation: WikiChatCitation) => void;
 }) {
+  useUiLocale();
   const isRunning = step.status === 'running';
   const isError = step.status === 'error';
-  const { verb, target } = useMemo(() => parseToolStepLabel(step), [step]);
+  const { verb, target } = useMemo(() => parseToolStepLabel(step), [uiLocale(), step]);
   const citation = useMemo(
     () => resolveToolCitation(step, target, allHits, projectPages, projectRawSources),
     [step, target, allHits, projectPages, projectRawSources],
@@ -389,7 +393,7 @@ const TraceToolRow = memo(function TraceToolRow({
         <button
           type="button"
           className="studio-rt-row is-interactive"
-          title={`点击跳转到「${citation.label}」${step.detail ? `（${step.detail}）` : ''}`}
+          title={tr('点击跳转到「{0}」{1}', citation.label, step.detail ? tr('（{0}）', step.detail) : '')}
           onClick={() => onNavigateCitation(citation)}
         >
           {content}
@@ -419,6 +423,7 @@ const TraceThinkingRow = memo(function TraceThinkingRow({
   finishedAt?: number;
   liveTurn: boolean;
 }) {
+  useUiLocale();
   const isLive = Boolean(liveTurn && !done);
   const [open, setOpen] = useState(false);
   const hasText = useMemo(() => /\S/.test(text), [text]);
@@ -454,7 +459,7 @@ const TraceThinkingRow = memo(function TraceThinkingRow({
         </span>
 
         <span className={`studio-rt-row__text is-thought ${isLive ? 'studio-run-shimmer' : ''}`}>
-          {preview || (isLive ? '正在思考…' : '思考过程')}
+          {preview || (isLive ? tr('正在思考…') : tr('思考过程'))}
         </span>
 
         {hasLiveStart && (
@@ -475,7 +480,7 @@ const TraceThinkingRow = memo(function TraceThinkingRow({
       </button>
 
       {open && (
-        <div className="studio-rt-drawer studio-rt-drawer--thought" role="region" aria-label="深度思考内容">
+        <div className="studio-rt-drawer studio-rt-drawer--thought" role="region" aria-label={tr('深度思考内容')}>
           {trimmedDrawerText}
         </div>
       )}
@@ -502,6 +507,7 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
   onRetry,
   onRegenerate,
 }: ProjectChatTurnCardProps) {
+  useUiLocale();
   const live = Boolean(message.streaming || message.runStatus === 'running');
   const isError = !live && message.runStatus === 'error';
   const isStopped = !live && message.runStatus === 'stopped';
@@ -671,61 +677,61 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
       if (s.kind === 'tool' && s.status === 'running') {
         const { target } = parseToolStepLabel(s);
         if (s.name === 'search_wiki') {
-          return target ? `正在检索「${target}」…` : '正在检索项目知识库…';
+          return target ? tr('正在检索「{0}」…', target) : tr('正在检索项目知识库…');
         }
         if (s.name === 'read_raw_source') {
-          return target ? `正在查阅《${target}》…` : '正在查阅原始资料…';
+          return target ? tr('正在查阅《{0}》…', target) : tr('正在查阅原始资料…');
         }
-        return target ? `正在精读《${target}》…` : '正在精读项目脉络…';
+        return target ? tr('正在精读《{0}》…', target) : tr('正在精读项目脉络…');
       }
     }
     for (let i = normalizedSteps.length - 1; i >= 0; i -= 1) {
       const s = normalizedSteps[i];
       if (s.kind === 'thinking' && !s.done) {
-        return '正在深度思考…';
+        return tr('正在深度思考…');
       }
     }
     if (hasText) {
-      return '正在组织回答…';
+      return tr('正在组织回答…');
     }
     if (toolStepsCount > 0) {
-      return `已精读 ${toolStepsCount} 处资料 · 推演中…`;
+      return tr('已精读 {0} 处资料 · 推演中…', toolStepsCount);
     }
     if (allHits.length > 0) {
-      return `已查阅 ${allHits.length} 处来源 · 思考中…`;
+      return tr('已查阅 {0} 处来源 · 思考中…', allHits.length);
     }
-    return '正在查阅项目资料…';
-  }, [allHits.length, hasText, normalizedSteps, toolStepsCount]);
+    return tr('正在查阅项目资料…');
+  }, [uiLocale(), allHits.length, hasText, normalizedSteps, toolStepsCount]);
 
   // T3-style clean header prefix (1:1 with Studio AgentTurnView)
   const headerPrefix = useMemo(() => {
     if (live) return liveHeadline;
     if (isError) {
       return totalDurationMs !== null
-        ? `执行中断 · ${formatDurationSpaced(totalDurationMs)}`
-        : '执行中断';
+        ? tr('执行中断 · {0}', formatDurationSpaced(totalDurationMs))
+        : tr('执行中断');
     }
     if (isStopped) {
       return totalDurationMs !== null
-        ? `已停止 · ${formatDurationSpaced(totalDurationMs)}`
-        : '已停止执行';
+        ? tr('已停止 · {0}', formatDurationSpaced(totalDurationMs))
+        : tr('已停止执行');
     }
     return totalDurationMs !== null
-      ? `工作了 ${formatDurationSpaced(totalDurationMs)}`
-      : '已完成工作';
-  }, [isError, isStopped, live, liveHeadline, totalDurationMs]);
+      ? tr('工作了 {0}', formatDurationSpaced(totalDurationMs))
+      : tr('已完成工作');
+  }, [uiLocale(), isError, isStopped, live, liveHeadline, totalDurationMs]);
 
   // Level-1 concise action summary ("已查阅 9 处来源、深读 8 次资料 和 完成 1 段思考")
   const actionSummary = useMemo(() => {
     const sourceCount = Math.max(allHits.length, message.citations?.length ?? 0);
     const parts: string[] = [];
-    if (sourceCount > 0) parts.push(`已查阅 ${sourceCount} 处来源`);
-    if (toolStepsCount > 0) parts.push(`已精读 ${toolStepsCount} 次资料`);
+    if (sourceCount > 0) parts.push(tr('已查阅 {0} 处来源', sourceCount));
+    if (toolStepsCount > 0) parts.push(tr('已精读 {0} 次资料', toolStepsCount));
     if (thinkingStepsCount > 0) {
-      parts.push(thinkingStepsCount > 1 ? `已完成 ${thinkingStepsCount} 段深度推演` : '已完成深度推演');
+      parts.push(thinkingStepsCount > 1 ? tr('已完成 {0} 段深度推演', thinkingStepsCount) : tr('已完成深度推演'));
     }
-    return parts.length > 0 ? joinChineseParts(parts) : '查看查阅与推演过程';
-  }, [allHits.length, message.citations?.length, thinkingStepsCount, toolStepsCount]);
+    return parts.length > 0 ? joinChineseParts(parts) : tr('查看查阅与推演过程');
+  }, [uiLocale(), allHits.length, message.citations?.length, thinkingStepsCount, toolStepsCount]);
 
   const wallClockLabel = useMemo(
     () => formatShortClockTime(message.finishedAt ?? message.startedAt ?? message.createdAt),
@@ -780,7 +786,7 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
   if (live && !hasProcessTrace && !hasText) {
     return (
       <div className="studio-run-boot" role="status" aria-live="polite">
-        <span className="studio-run-shimmer">正在查阅项目资料…</span>
+        <span className="studio-run-shimmer">{tr('正在查阅项目资料…')}</span>
       </div>
     );
   }
@@ -839,17 +845,17 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
             </span>
 
             {message.engine === 'codex-cli' && (
-              <span className="studio-rt__engine" title="由本机 Codex CLI 引擎执行">
+              <span className="studio-rt__engine" title={tr('由本机 Codex CLI 引擎执行')}>
                 Codex
               </span>
             )}
             {message.engine === 'claude-cli' && (
-              <span className="studio-rt__engine" title="由本机 Claude Code CLI 引擎执行">
+              <span className="studio-rt__engine" title={tr('由本机 Claude Code CLI 引擎执行')}>
                 Claude
               </span>
             )}
             {message.engine === 'antigravity-cli' && (
-              <span className="studio-rt__engine" title="由本机 Antigravity CLI (ACP) 引擎执行">
+              <span className="studio-rt__engine" title={tr('由本机 Antigravity CLI (ACP) 引擎执行')}>
                 Antigravity
               </span>
             )}
@@ -955,7 +961,7 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
                           <RiBrainLine size={13} />
                         </span>
                         <span className="studio-rt-row__text studio-run-shimmer">
-                          正在整理要点与出处…
+                          {tr('正在整理要点与出处…')}
                         </span>
                       </div>
                     )}
@@ -978,7 +984,7 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
                         onClick={onRetry}
                       >
                         <RiRefreshLine size={12} />
-                        <span>重试</span>
+                        <span>{tr('重试')}</span>
                       </button>
                     </div>
                   )}
@@ -993,13 +999,13 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
         <div className="studio-run-failure" role="alert">
           <div className="studio-run-failure__msg">
             <RiErrorWarningLine size={13} />
-            <span>{errorBannerText || '对话执行遇到异常'}</span>
+            <span>{errorBannerText || tr('对话执行遇到异常')}</span>
           </div>
           {onRetry && !running && (
             <div className="studio-run-failure__actions">
               <button type="button" className="studio-run-failure__btn" onClick={onRetry}>
                 <RiRefreshLine size={12} />
-                <span>重试</span>
+                <span>{tr('重试')}</span>
               </button>
             </div>
           )}
@@ -1022,7 +1028,7 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
       {isStopped && (
         <div className="studio-run-stopped">
           <RiStopCircleLine size={13} />
-          <span>已停止生成</span>
+          <span>{tr('已停止生成')}</span>
           {onRegenerate && !running && (
             <>
               <span aria-hidden="true">·</span>
@@ -1031,7 +1037,7 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
                 className="studio-run-stopped__regen"
                 onClick={onRegenerate}
               >
-                重新生成
+                {tr('重新生成')}
               </button>
             </>
           )}

@@ -1,3 +1,4 @@
+import { rendererRequire } from './test-support/renderer-locale';
 import assert from 'node:assert/strict';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -50,7 +51,7 @@ async function loadPlatformModule(mockPlatform?: 'darwin' | 'win32' | 'linux'): 
     return require(id);
   };
   const fn = new Function('exports', 'require', 'module', compiled);
-  fn(exportsObj, stubRequire, modObj);
+  fn(exportsObj, rendererRequire(stubRequire), modObj);
   return modObj.exports as unknown as PlatformModule;
 }
 
@@ -271,6 +272,12 @@ test('win-platform-shell: scripts/package-win.mjs resolves Windows runtime clean
   assert.match(nsi, /SetCompressor \/SOLID lzma/);
   assert.match(nsi, /RequestExecutionLevel user/);
   assert.match(nsi, /MUI_PAGE_DIRECTORY/);
+  for (const name of ['AuroCore', 'AuroShortcut', 'AuroUninstall']) {
+    assert.ok(nsi.includes('LangString ' + name + ' ${LANG_ENGLISH}'));
+    assert.ok(nsi.includes('LangString ' + name + ' ${LANG_SIMPCHINESE}'));
+    assert.ok(nsi.includes('$(' + name + ')'));
+  }
+  assert.doesNotMatch(nsi, /!define MUI_FINISHPAGE_RUN_TEXT/, 'use the local language provided by NSIS');
   assert.match(nsi, /MUI_FINISHPAGE_RUN "\$INSTDIR\\\$\{APP_EXE\}"/);
   assert.match(nsi, /Uninstall\\Auro/);
   assert.match(nsi, /RMDir \/r "\$INSTDIR\\resources"/);
@@ -346,8 +353,8 @@ test('win-platform-shell: main.ts, stage.ts, dev.mjs, start.mjs and UI files gua
   assert.match(startSrc, /if \(process\.platform !== 'darwin'\)[\s\S]*?runDirectElectron/);
 
   // WikiPage & ProjectEditorialSheet gate Finder copy behind isWindowsChrome()
-  assert.match(wikiSrc, /isWindowsChrome\(\)\s*\?\s*'在资源管理器中打开资料目录'\s*:\s*'在 Finder 中打开资料目录'/);
-  assert.match(sheetSrc, /isWindowsChrome\(\)\s*\?\s*'在资源管理器中打开目录'\s*:\s*'在 Finder 中打开目录'/);
+  assert.match(wikiSrc, /isWindowsChrome\(\)\s*\?\s*tr\('在资源管理器中打开资料目录'\)\s*:\s*tr\('在 Finder 中打开资料目录'\)/);
+  assert.match(sheetSrc, /isWindowsChrome\(\)\s*\?\s*tr\('在资源管理器中打开目录'\)\s*:\s*tr\('在 Finder 中打开目录'\)/);
 });
 
 // ── 4. P1 #1: Windows Display Mirror Probe (QueryDisplayConfig via PowerShell) ──

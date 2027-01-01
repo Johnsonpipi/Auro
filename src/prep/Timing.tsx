@@ -1,8 +1,9 @@
+import { tr } from '../../electron/i18n';
 import { RiTimerLine } from '@remixicon/react';
 import { App, Button, Checkbox, InputNumber, Modal, Popover, Tooltip } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { deckTitle } from '../../electron/deck-match';
-import { clock, plannedTotal, scriptLength, scriptStale, scriptTarget, spoken, STEP_SEC } from '../../electron/pace';
+import { clock, displaySpeechUnits, plannedTotal, scriptLength, scriptStale, scriptTarget, spoken, STEP_SEC } from '../../electron/pace';
 import { formatShortcutHint } from '../../electron/shortcuts';
 import type { Deck, DeckPrepareOptions, DeckSlide, ShortcutBindings, SlidePlan } from '../../electron/types';
 import { api } from '../api';
@@ -60,30 +61,30 @@ export function LengthDialog({ ask, rate, onClose }: { ask: LengthAsk | null; ra
   return (
     <Modal
       open={ask !== null}
-      title={ask ? `「${deckTitle(ask.name)}」讲多久？` : ''}
+      title={ask ? tr('「{0}」讲多久？', deckTitle(ask.name)) : ''}
       onCancel={onClose}
       width={showSkipOption ? 480 : 400}
       destroyOnHidden
       footer={
         <div className="length-dialog__footer">
-          <Button onClick={onClose}>取消</Button>
+          <Button onClick={onClose}>{tr('取消')}</Button>
           {showSkipOption && (
-            <Button onClick={() => start(true)}>仅导入页面，稍后手动出稿</Button>
+            <Button onClick={() => start(true)}>{tr('仅导入页面，稍后手动出稿')}</Button>
           )}
           <Button type="primary" disabled={!talk} danger={ask?.danger} onClick={() => start(false)}>
-            开始生成全篇讲稿
+            {tr('开始生成全篇讲稿')}
           </Button>
         </div>
       }
     >
       <div className="timing-pop timing-pop--dialog">
         <p className="timing-pop__desc">
-          AI 会结合每页画面和备注生成口播讲稿与提词卡{ask?.slideCount ? `（共 ${ask.slideCount} 页）` : ''}，并按内容量分配每页时长。
+          {tr('AI 会结合每页画面和备注生成口播讲稿与提词卡{0}，并按内容量分配每页时长。', ask?.slideCount ? tr('（共 {0} 页）', ask.slideCount) : '')}
         </p>
 
         <div className="timing-pop__fields">
           <label className="timing-pop__field">
-            <span className="timing-pop__label">陈述时长</span>
+            <span className="timing-pop__label">{tr('陈述时长')}</span>
             <InputNumber
               min={1}
               max={180}
@@ -91,7 +92,7 @@ export function LengthDialog({ ask, rate, onClose }: { ask: LengthAsk | null; ra
               precision={1}
               value={talk}
               onChange={setTalk}
-              suffix="分钟"
+              suffix={tr('分钟')}
               style={{ width: '100%' }}
               autoFocus
               onPressEnter={() => start(false)}
@@ -99,7 +100,7 @@ export function LengthDialog({ ask, rate, onClose }: { ask: LengthAsk | null; ra
           </label>
           <label className="timing-pop__field">
             <span className="timing-pop__label">
-              答辩时长<em>0 为不计</em>
+              {tr('答辩时长')}<em>{tr('0 为不计')}</em>
             </span>
             <InputNumber
               min={0}
@@ -108,14 +109,14 @@ export function LengthDialog({ ask, rate, onClose }: { ask: LengthAsk | null; ra
               precision={1}
               value={qa}
               onChange={setQa}
-              suffix="分钟"
+              suffix={tr('分钟')}
               style={{ width: '100%' }}
               onPressEnter={() => start(false)}
             />
           </label>
         </div>
 
-        <div className="timing-pop__presets" role="group" aria-label="常用陈述时长">
+        <div className="timing-pop__presets" role="group" aria-label={tr('常用陈述时长')}>
           {TALK_PRESETS.map((m) => (
             <button
               key={m}
@@ -123,14 +124,14 @@ export function LengthDialog({ ask, rate, onClose }: { ask: LengthAsk | null; ra
               className={`timing-pop__preset ${talk === m ? 'is-on' : ''}`}
               onClick={() => setTalk(m)}
             >
-              {m} 分钟
+              {tr('{0} 分钟', m)}
             </button>
           ))}
         </div>
 
         {talk ? (
           <div className="timing-pop__sum">
-            口播稿约 <FlowNumber value={chars} /> 字（{rate} 字/分）{perSlide ? ` · 平均每页 ${spoken(perSlide)}` : ''}
+            {tr('口播稿约')} <FlowNumber value={displaySpeechUnits(chars)} /> {tr('字（{0} 字/分）', displaySpeechUnits(rate))}{perSlide ? (' ' + tr('· 平均每页 {0}', spoken(perSlide))) : ''}
           </div>
         ) : null}
         {ask?.note && <p className="timing-pop__stale">{ask.note}</p>}
@@ -198,13 +199,13 @@ export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts
       content={
         <div className="timing-pop">
           <div className="timing-pop__head">
-            <strong>演讲时长</strong>
-            <span>{deck.slides.filter((s) => !s.hidden).length} 页</span>
+            <strong>{tr('演讲时长')}</strong>
+            <span>{tr('{0} 页', deck.slides.filter((s) => !s.hidden).length)}</span>
           </div>
 
           <div className="timing-pop__fields">
             <label className="timing-pop__field">
-              <span className="timing-pop__label">陈述</span>
+              <span className="timing-pop__label">{tr('陈述')}</span>
               <InputNumber
                 min={1}
                 max={180}
@@ -212,7 +213,7 @@ export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts
                 precision={1}
                 value={talk}
                 onChange={setTalk}
-                suffix="分钟"
+                suffix={tr('分钟')}
                 style={{ width: '100%' }}
                 autoFocus
                 onPressEnter={() => apply()}
@@ -220,7 +221,7 @@ export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts
             </label>
             <label className="timing-pop__field">
               <span className="timing-pop__label">
-                答辩<em>0 为不计</em>
+                {tr('答辩')}<em>{tr('0 为不计')}</em>
               </span>
               <InputNumber
                 min={0}
@@ -229,14 +230,14 @@ export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts
                 precision={1}
                 value={qa}
                 onChange={setQa}
-                suffix="分钟"
+                suffix={tr('分钟')}
                 style={{ width: '100%' }}
                 onPressEnter={() => apply()}
               />
             </label>
           </div>
 
-          <div className="timing-pop__presets" role="group" aria-label="常用陈述时长">
+          <div className="timing-pop__presets" role="group" aria-label={tr('常用陈述时长')}>
             {TALK_PRESETS.map((m) => (
               <button
                 key={m}
@@ -251,8 +252,8 @@ export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts
 
           {t && (
             <div className={`timing-pop__sum ${over > 0 ? 'is-over' : ''}`}>
-              已分配 <FlowClock seconds={total} /> / <FlowClock seconds={t.talkSec} />
-              {over > 0 ? ` · 超出 ${spoken(over)}` : ` · 留 ${spoken(t.reserveSec)} 余量`}
+              {tr('已分配')} <FlowClock seconds={total} /> / <FlowClock seconds={t.talkSec} />
+              {over > 0 ? (' ' + tr('· 超出 {0}', spoken(over))) : (' ' + tr('· 留 {0} 余量', spoken(t.reserveSec)))}
             </div>
           )}
 
@@ -260,15 +261,15 @@ export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts
             <label className="timing-pop__check">
               <Checkbox checked={rewrite} disabled={scripts.busy} onChange={(e) => setRewrite(e.target.checked)} />
               <span>
-                <strong>按新时长重写口播稿</strong>
-                <em>按 {scripts.rate} 字/分 · 指导卡与手改页保留不变</em>
+                <strong>{tr('按新时长重写口播稿')}</strong>
+                <em>{tr('按 {0} 字/分 · 指导卡与手改页保留不变', displaySpeechUnits(scripts.rate))}</em>
               </span>
             </label>
           )}
 
           {t && stale > 0 && (
             <div className="timing-pop__notice">
-              <span>{stale} 页口播稿与当前时长不匹配</span>
+              <span>{tr('{0} 页口播稿与当前时长不匹配', stale)}</span>
               <button
                 type="button"
                 className="timing-pop__inline-btn"
@@ -278,14 +279,14 @@ export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts
                   setOpen(false);
                 }}
               >
-                仅重写这 {stale} 页
+                {tr('仅重写这 {0} 页', stale)}
               </button>
             </div>
           )}
 
           {t?.learned && (
             <div className="timing-pop__meta-row">
-              <span>按 {dayLabel(t.learned.at)} 排练节奏分配</span>
+              <span>{tr('按 {0} 排练节奏分配', dayLabel(t.learned.at))}</span>
               <button
                 type="button"
                 className="timing-pop__inline-btn"
@@ -294,22 +295,22 @@ export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts
                   setOpen(false);
                 }}
               >
-                恢复按内容量
+                {tr('恢复按内容量')}
               </button>
             </div>
           )}
 
           {locked > 0 && (
             <div className="timing-pop__meta-row">
-              <span>{locked} 页已手调时长</span>
+              <span>{tr('{0} 页已手调时长', locked)}</span>
               <button type="button" className="timing-pop__inline-btn" onClick={() => apply(true)}>
-                全部重新分配
+                {tr('全部重新分配')}
               </button>
             </div>
           )}
 
           <p className="timing-pop__foot-hint">
-            放映自动计时{kToggle ? <> · 开关 <kbd>{kToggle}</kbd></> : null}
+            {tr('放映自动计时')}{kToggle ? <> {tr('· 开关')} <kbd>{kToggle}</kbd></> : null}
           </p>
 
           <div className="timing-pop__actions">
@@ -324,14 +325,14 @@ export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts
                   setOpen(false);
                 }}
               >
-                不计时
+                {tr('不计时')}
               </Button>
             )}
             <Button size="small" onClick={() => setOpen(false)}>
-              取消
+              {tr('取消')}
             </Button>
             <Button size="small" type="primary" disabled={!talk} onClick={() => apply()}>
-              确定
+              {tr('确定')}
             </Button>
           </div>
         </div>
@@ -342,11 +343,11 @@ export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts
           open
             ? ''
             : t
-              ? `规划 ${minutes(t.talkSec)} 分钟${t.qaSec ? ` + 答辩 ${minutes(t.qaSec)} 分钟` : ''}${writtenCount > 0 ? ` · 口播约 ${clock(scriptSec)}` : ''}${stale ? ` · ${stale} 页口播稿和时长对不上` : ''}`
-              : '设定讲多久，口播稿按每页的时间写，放映时浮窗提示快慢'
+              ? tr('规划 {0} 分钟{1}{2}{3}', minutes(t.talkSec), t.qaSec ? (' ' + tr('+ 答辩 {0} 分钟', minutes(t.qaSec))) : '', writtenCount > 0 ? (' ' + tr('· 口播约 {0}', clock(scriptSec))) : '', stale ? (' ' + tr('· {0} 页口播稿和时长对不上', stale)) : '')
+              : tr('设定讲多久，口播稿按每页的时间写，放映时浮窗提示快慢')
         }
       >
-        <button type="button" className={`topbar-chip ${t ? 'is-on' : ''} ${stale ? 'has-stale' : ''} ${scriptOver ? 'is-over' : ''}`} aria-label="时长">
+        <button type="button" className={`topbar-chip ${t ? 'is-on' : ''} ${stale ? 'has-stale' : ''} ${scriptOver ? 'is-over' : ''}`} aria-label={tr('时长')}>
           <RiTimerLine size={15} />
           {t ? (
             <>
@@ -354,7 +355,7 @@ export function TimingButton({ deck, scripts, shortcuts }: { deck: Deck; scripts
               <span>{minutes(t.talkSec)}m</span>
             </>
           ) : (
-            '设时长'
+            tr('设时长')
           )}
         </button>
       </Tooltip>
@@ -368,7 +369,7 @@ const minutes = (sec: number) => String(Math.round((sec / 60) * 10) / 10);
 export function dayLabel(at: number): string {
   const d = new Date(at);
   const time = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
-  return d.toDateString() === new Date().toDateString() ? `今天 ${time}` : `${d.getMonth() + 1}月${d.getDate()}日 ${time}`;
+  return d.toDateString() === new Date().toDateString() ? tr('今天 {0}', time) : tr('{0}月{1}日 {2}', d.getMonth() + 1, d.getDate(), time);
 }
 
 // ── One slide's time (bar above the slide) ───────────────────
@@ -415,7 +416,7 @@ export function BudgetControl({
     }
   }, [deckId, slide.index, plan?.budgetSec]);
 
-  if (slide.hidden) return <em className="budget budget--off">隐藏页不计时</em>;
+  if (slide.hidden) return <em className="budget budget--off">{tr('隐藏页不计时')}</em>;
   if (!plan) return null;
 
   const displaySec = pendingSec ?? plan.budgetSec;
@@ -456,27 +457,27 @@ export function BudgetControl({
     <>
     <span className={`budget ${plan.locked || pendingSec !== null ? 'is-locked' : ''}`}>
       <RiTimerLine size={14} />
-      <button type="button" aria-label={`少 ${NUDGE_SEC} 秒`} title={`少 ${NUDGE_SEC} 秒`} disabled={displaySec <= STEP_SEC} onClick={() => nudge(-NUDGE_SEC)}>
+      <button type="button" aria-label={tr('少 {0} 秒', NUDGE_SEC)} title={tr('少 {0} 秒', NUDGE_SEC)} disabled={displaySec <= STEP_SEC} onClick={() => nudge(-NUDGE_SEC)}>
         −
       </button>
-      <Tooltip title={plan.locked ? '这一页是手调的，其他页跟着让出时间' : learned ? '按排练的节奏分配；点 − + 手调' : '按内容量自动分配；点 − + 手调'}>
+      <Tooltip title={plan.locked ? tr('这一页是手调的，其他页跟着让出时间') : learned ? tr('按排练的节奏分配；点 − + 手调') : tr('按内容量自动分配；点 − + 手调')}>
         <span className="budget__value">{clock(displaySec)}</span>
       </Tooltip>
-      <button type="button" aria-label={`多 ${NUDGE_SEC} 秒`} title={`多 ${NUDGE_SEC} 秒`} onClick={() => nudge(NUDGE_SEC)}>
+      <button type="button" aria-label={tr('多 {0} 秒', NUDGE_SEC)} title={tr('多 {0} 秒', NUDGE_SEC)} onClick={() => nudge(NUDGE_SEC)}>
         +
       </button>
       {plan.locked && (
-        <Tooltip title="交回自动分配">
+        <Tooltip title={tr('交回自动分配')}>
           <button type="button" className="budget__auto" onClick={resetAuto}>
-            手调
+            {tr('手调')}
           </button>
         </Tooltip>
       )}
     </span>
     {stale && (
-      <Tooltip title={`按 ${clock(plan.budgetSec)}、约 ${scriptTarget(plan.budgetSec, scripts.rate)} 字重写这一页的口播稿；指导卡不变`}>
+      <Tooltip title={tr('按 {0}、约 {1} 字重写这一页的口播稿；指导卡不变', clock(plan.budgetSec), displaySpeechUnits(scriptTarget(plan.budgetSec, scripts.rate)))}>
         <button type="button" className="budget__stale" disabled={scripts.busy} onClick={() => scripts.rewrite([slide.index])}>
-          {was ? `口播稿按 ${clock(was)} 写的` : '口播稿没按时长写'} · 重写
+          {was ? tr('口播稿按 {0} 写的', clock(was)) : tr('口播稿没按时长写')} {tr('· 重写')}
         </button>
       </Tooltip>
     )}

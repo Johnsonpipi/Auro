@@ -1,11 +1,13 @@
+import { tr } from '../../electron/i18n';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { useDeckLocale, useUiLocale } from '../shared/useUiLocale';
 import { hudClock, normalizeScriptText, splitScriptBeats } from '../../electron/pace';
 import { computePlanNeedlePercent } from '../../electron/presenter-state';
 import { stagePdfPageForSlide } from '../../electron/slide-pages';
 import type { CardMode, ConsoleTheme, PresenterPrefsPatch, PresenterSlideSummary, PresenterState, ScriptLayout } from '../../electron/types';
-import { api } from '../api';
+import { api, initUiLocale } from '../api';
 import { readGuestMessage } from '../prep/studio/protocol';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { paceNeedsLook } from '../shared/HudPanel';
@@ -117,6 +119,7 @@ const SlidePreview = memo(function SlidePreview({
   slideIndexRef.current = slideIndex;
   const origin = useMemo(() => resolveStageOrigin(htmlUrl), [htmlUrl]);
 
+  const syncDeckLocale = useDeckLocale(iframeRef, origin);
   const syncIframeSlide = useCallback(
     (idx: number) => {
       try {
@@ -194,6 +197,7 @@ const SlidePreview = memo(function SlidePreview({
     return (
       <iframe
         ref={iframeRef}
+        onLoad={syncDeckLocale}
         className="pr-slide-iframe"
         src={htmlUrl}
         title={title}
@@ -206,6 +210,7 @@ const SlidePreview = memo(function SlidePreview({
 });
 
 function PresenterConsole() {
+  useUiLocale();
   const [state, setState] = useState<PresenterState | null>(null);
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [fontSize, setFontSize] = useState<number>(20);
@@ -533,7 +538,7 @@ function PresenterConsole() {
   const paceClockText = !pace
     ? null
     : pace.phase === 'ready'
-      ? `${Math.max(1, Math.round(pace.talkSec / 60))} 分钟`
+      ? tr('{0} 分钟', Math.max(1, Math.round(pace.talkSec / 60)))
       : hudClock(pace.remainingSec);
 
   const planNeedlePct = useMemo(() => computePlanNeedlePercent(slides, pace), [slides, pace]);
@@ -546,13 +551,13 @@ function PresenterConsole() {
     [cleanScript, scriptLayout],
   );
 
-  const curTitle = state?.slide?.title?.trim() || currentSummary?.title || `第 ${currentSlideNum} 页`;
+  const curTitle = state?.slide?.title?.trim() || currentSummary?.title || tr('第 {0} 页', currentSlideNum);
   const slideBudgetSec = currentSummary?.budgetSec ?? pace?.slideBudgetSec ?? 0;
   const slideSpentSec = currentSummary?.spentSec ?? pace?.slideSpentSec ?? 0;
 
   const captionSlide = hoveredSlide ?? currentSummary;
   const footerCaption = captionSlide
-    ? `P${captionSlide.index} · ${captionSlide.title}${captionSlide.budgetSec > 0 ? `（预算 ${formatMMSS(captionSlide.budgetSec)}${captionSlide.priority === 'optional' ? ' · 可略过' : ''}）` : ''}`
+    ? `P${captionSlide.index} · ${captionSlide.title}${captionSlide.budgetSec > 0 ? tr('（预算 {0}{1}）', formatMMSS(captionSlide.budgetSec), captionSlide.priority === 'optional' ? (' ' + tr('· 可略过')) : '') : ''}`
     : `P${currentSlideNum} · ${curTitle}`;
 
   const totalBudget = useMemo(() => slides.reduce((sum, s) => sum + s.budgetSec, 0), [slides]);
@@ -576,7 +581,7 @@ function PresenterConsole() {
               <button
                 type="button"
                 className={`pr-pace-btn pr-no-drag ${pace.phase === 'paused' ? 'is-paused' : ''} ${paceOver ? 'is-over' : ''}`}
-                title={pace.phase === 'paused' ? '继续计时' : pace.phase === 'ready' ? '开始计时' : '暂停计时'}
+                title={pace.phase === 'paused' ? tr('继续计时') : pace.phase === 'ready' ? tr('开始计时') : tr('暂停计时')}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   void api.togglePace().catch(() => {});
@@ -595,10 +600,10 @@ function PresenterConsole() {
                   aria-hidden="true"
                 />
                 <span>{paceClockText}</span>
-                {pace.phase === 'paused' && <span style={{ color: 'var(--p-muted)' }}>暂停</span>}
+                {pace.phase === 'paused' && <span style={{ color: 'var(--p-muted)' }}>{tr('暂停')}</span>}
                 {pace.phase === 'talk' && pace.driftSec >= 25 && (
                   <span className={`pr-pace-drift ${paceOver ? 'is-over' : ''}`}>
-                    落后 {Math.round(pace.driftSec)}s
+                    {tr('落后 {0}s', Math.round(pace.driftSec))}
                   </span>
                 )}
               </button>
@@ -607,7 +612,7 @@ function PresenterConsole() {
         </div>
 
         <div className="pr-topbar__center">
-          <div className="pr-seg pr-no-drag" role="tablist" aria-label="提词模式">
+          <div className="pr-seg pr-no-drag" role="tablist" aria-label={tr('提词模式')}>
             <button
               type="button"
               role="tab"
@@ -617,7 +622,7 @@ function PresenterConsole() {
                 setMode('guidance');
               }}
             >
-              指导卡
+              {tr('指导卡')}
             </button>
             <button
               type="button"
@@ -628,7 +633,7 @@ function PresenterConsole() {
                 setMode('verbatim');
               }}
             >
-              口播稿
+              {tr('口播稿')}
             </button>
           </div>
         </div>
@@ -638,13 +643,13 @@ function PresenterConsole() {
             type="button"
             className={`pr-ghost pr-blackout-btn ${state?.blackout ? 'is-active' : ''}`}
             aria-pressed={Boolean(state?.blackout)}
-            title="观众大屏黑屏 / 恢复 (B)"
+            title={tr('观众大屏黑屏 / 恢复 (B)')}
             onClick={(e) => {
               e.currentTarget.blur();
               toggleBlackout();
             }}
           >
-            {state?.blackout ? '已黑屏' : '黑屏'}
+            {state?.blackout ? tr('已黑屏') : tr('黑屏')}
           </button>
 
           <div className="pr-menu-anchor" ref={displayMenuRef}>
@@ -653,13 +658,13 @@ function PresenterConsole() {
               className={`pr-ghost pr-display-btn ${displayMenuOpen ? 'is-open' : ''}`}
               aria-haspopup="true"
               aria-expanded={displayMenuOpen}
-              title="字号、主题、排版与屏显设置"
+              title={tr('字号、主题、排版与屏显设置')}
               onClick={(e) => {
                 e.currentTarget.blur();
                 setDisplayMenuOpen((open) => !open);
               }}
             >
-              <span>显示</span>
+              <span>{tr('显示')}</span>
               <svg className="pr-chevron" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
                 <path
                   d="M2.2 3.6L5 6.6L7.8 3.6"
@@ -673,15 +678,15 @@ function PresenterConsole() {
             </button>
 
             {displayMenuOpen && (
-              <div className="pr-popover" role="dialog" aria-label="显示与屏显设置">
+              <div className="pr-popover" role="dialog" aria-label={tr('显示与屏显设置')}>
                 <div className="pr-popover__row">
-                  <span className="pr-popover__label">字号</span>
-                  <div className="pr-stepper" role="group" aria-label="正文字号">
+                  <span className="pr-popover__label">{tr('字号')}</span>
+                  <div className="pr-stepper" role="group" aria-label={tr('正文字号')}>
                     <button
                       type="button"
                       className="pr-stepper__btn"
                       disabled={fontSize <= 16}
-                      title="缩小字号 (-)"
+                      title={tr('缩小字号 (-)')}
                       onClick={(e) => {
                         e.currentTarget.blur();
                         adjustFont(-2);
@@ -694,7 +699,7 @@ function PresenterConsole() {
                       type="button"
                       className="pr-stepper__btn"
                       disabled={fontSize >= 30}
-                      title="放大字号 (+)"
+                      title={tr('放大字号 (+)')}
                       onClick={(e) => {
                         e.currentTarget.blur();
                         adjustFont(2);
@@ -706,8 +711,8 @@ function PresenterConsole() {
                 </div>
 
                 <div className="pr-popover__row">
-                  <span className="pr-popover__label">主题</span>
-                  <div className="pr-popover__seg" role="group" aria-label="工作台主题">
+                  <span className="pr-popover__label">{tr('主题')}</span>
+                  <div className="pr-popover__seg" role="group" aria-label={tr('工作台主题')}>
                     <button
                       type="button"
                       className={theme === 'dark' ? 'is-on' : ''}
@@ -717,7 +722,7 @@ function PresenterConsole() {
                         selectTheme('dark');
                       }}
                     >
-                      深色
+                      {tr('深色')}
                     </button>
                     <button
                       type="button"
@@ -728,14 +733,14 @@ function PresenterConsole() {
                         selectTheme('light');
                       }}
                     >
-                      浅色
+                      {tr('浅色')}
                     </button>
                   </div>
                 </div>
 
                 <div className="pr-popover__row">
-                  <span className="pr-popover__label">排版</span>
-                  <div className="pr-popover__seg" role="group" aria-label="口播稿排版">
+                  <span className="pr-popover__label">{tr('排版')}</span>
+                  <div className="pr-popover__seg" role="group" aria-label={tr('口播稿排版')}>
                     <button
                       type="button"
                       className={scriptLayout === 'beats' ? 'is-on' : ''}
@@ -745,7 +750,7 @@ function PresenterConsole() {
                         selectScriptLayout('beats');
                       }}
                     >
-                      分句排版
+                      {tr('分句排版')}
                     </button>
                     <button
                       type="button"
@@ -756,7 +761,7 @@ function PresenterConsole() {
                         selectScriptLayout('paragraph');
                       }}
                     >
-                      整段排版
+                      {tr('整段排版')}
                     </button>
                   </div>
                 </div>
@@ -772,7 +777,7 @@ function PresenterConsole() {
                     void api.presenterSwapDisplays().catch(() => {});
                   }}
                 >
-                  <span>互换主副屏</span>
+                  <span>{tr('互换主副屏')}</span>
                 </button>
 
                 <button
@@ -784,7 +789,7 @@ function PresenterConsole() {
                     void api.presenterSetPreferHud(true).catch(() => {});
                   }}
                 >
-                  <span>切换为顶部浮窗</span>
+                  <span>{tr('切换为顶部浮窗')}</span>
                 </button>
               </div>
             )}
@@ -795,13 +800,13 @@ function PresenterConsole() {
           <button
             type="button"
             className="pr-ghost pr-end-btn"
-            title="结束放映 (Esc)"
+            title={tr('结束放映 (Esc)')}
             onClick={(e) => {
               e.currentTarget.blur();
               api.closeStage();
             }}
           >
-            结束
+            {tr('结束')}
           </button>
 
           {isWin && (
@@ -809,7 +814,7 @@ function PresenterConsole() {
               <button
                 type="button"
                 className="pr-win-btn"
-                aria-label="最小化"
+                aria-label={tr('最小化')}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   void api.minimizeWindow?.();
@@ -822,7 +827,7 @@ function PresenterConsole() {
               <button
                 type="button"
                 className="pr-win-btn"
-                aria-label={maximized ? '还原' : '最大化'}
+                aria-label={maximized ? tr('还原') : tr('最大化')}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   void api.toggleMaximizeWindow?.();
@@ -835,7 +840,7 @@ function PresenterConsole() {
               <button
                 type="button"
                 className="pr-win-btn pr-win-btn--close"
-                aria-label="隐藏演讲工作台"
+                aria-label={tr('隐藏演讲工作台')}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   void api.closeWindow?.();
@@ -853,11 +858,11 @@ function PresenterConsole() {
 
       {/* ── Main Split Workspace: Left Monitor Rail · Right Calm Teleprompter ── */}
       <main className="pr-main">
-        <aside className="pr-rail" aria-label="大屏监看">
+        <aside className="pr-rail" aria-label={tr('大屏监看')}>
           {/* Current Audience Screen */}
           <div className="pr-preview-group">
             <div className="pr-preview-meta">
-              <span>{state?.blackout ? '大屏已黑屏' : `大屏正在放映 · P${currentSlideNum}`}</span>
+              <span>{state?.blackout ? tr('大屏已黑屏') : tr('大屏正在放映 · P{0}', currentSlideNum)}</span>
               {slideBudgetSec > 0 && (
                 <span>
                   {formatMMSS(slideSpentSec)} / {formatMMSS(slideBudgetSec)}
@@ -873,13 +878,13 @@ function PresenterConsole() {
                   slideIndex={currentSlideNum}
                   total={totalSlides}
                   hiddenSlides={state.stage.hiddenSlides}
-                  title={`当前大屏 P${currentSlideNum}`}
+                  title={tr('当前大屏 P{0}', currentSlideNum)}
                 />
               )}
               {state?.blackout && (
                 <div className="pr-slide-blackout">
-                  <span>大屏已黑屏</span>
-                  <small>按 B 恢复放映</small>
+                  <span>{tr('大屏已黑屏')}</span>
+                  <small>{tr('按 B 恢复放映')}</small>
                 </div>
               )}
             </div>
@@ -889,7 +894,7 @@ function PresenterConsole() {
           <div className="pr-preview-group">
             <div className="pr-preview-meta">
               <span>
-                {state?.nextSlideIndex ? `下一页 · P${state.nextSlideIndex}` : '已是末页'}
+                {state?.nextSlideIndex ? tr('下一页 · P{0}', state.nextSlideIndex) : tr('已是末页')}
               </span>
               {state?.nextSlideBudgetSec ? <span>{formatMMSS(state.nextSlideBudgetSec)}</span> : null}
             </div>
@@ -897,7 +902,7 @@ function PresenterConsole() {
               <button
                 type="button"
                 className="pr-next-btn"
-                title={`翻到下一页：P${state.nextSlideIndex}${state.nextSlideTitle ? ` · ${state.nextSlideTitle}` : ''}`}
+                title={tr('翻到下一页：P{0}{1}', state.nextSlideIndex, state.nextSlideTitle ? ` · ${state.nextSlideTitle}` : '')}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   api.stageGoTo(state.nextSlideIndex!);
@@ -911,20 +916,20 @@ function PresenterConsole() {
                     slideIndex={state.nextSlideIndex}
                     total={totalSlides}
                     hiddenSlides={state.stage.hiddenSlides}
-                    title={`下一页 P${state.nextSlideIndex}`}
+                    title={tr('下一页 P{0}', state.nextSlideIndex)}
                   />
                 </div>
               </button>
             ) : (
               <div className="pr-slide-frame">
-                <div className="pr-next-end">演示结束</div>
+                <div className="pr-next-end">{tr('演示结束')}</div>
               </div>
             )}
           </div>
         </aside>
 
         {/* Right Full-Page Calm Reading Stage */}
-        <section ref={stageRef} className="pr-stage" aria-label="提词内容">
+        <section ref={stageRef} className="pr-stage" aria-label={tr('提词内容')}>
           <div className="pr-reading">
             <div className="pr-kicker-row">
               <span className="pr-kicker">
@@ -934,17 +939,17 @@ function PresenterConsole() {
 
             {!state?.slide ? (
               <div className="pr-empty">
-                <strong>当前演示文稿尚未生成提词卡</strong>
-                <span>可在备战台生成指导卡与口播稿，放映时将自动同步到此处。</span>
+                <strong>{tr('当前演示文稿尚未生成提词卡')}</strong>
+                <span>{tr('可在备战台生成指导卡与口播稿，放映时将自动同步到此处。')}</span>
               </div>
             ) : !cards ? (
               <div className="pr-empty">
                 <strong>
                   {state.slide.status === 'error'
-                    ? '这一页提词卡生成失败'
+                    ? tr('这一页提词卡生成失败')
                     : state.slide.status === 'generating'
-                      ? '这一页的提词卡还在生成…'
-                      : '这一页暂无提词卡'}
+                      ? tr('这一页的提词卡还在生成…')
+                      : tr('这一页暂无提词卡')}
                 </strong>
                 {state.slide.error && <span>{state.slide.error}</span>}
                 {state.slide.notes?.trim() && (
@@ -1015,7 +1020,7 @@ function PresenterConsole() {
       </main>
 
       {/* ── Bottom Full-Width Proportional Segmented Timeline ─────────── */}
-      <footer className="pr-footer" aria-label="演示进度">
+      <footer className="pr-footer" aria-label={tr('演示进度')}>
         <div className="pr-footer__meta">
           <div className="pr-footer__left">
             <button
@@ -1023,7 +1028,7 @@ function PresenterConsole() {
               className="pr-ghost"
               style={{ height: 24, padding: '0 6px' }}
               disabled={currentSlideNum <= firstVisible}
-              aria-label="上一页"
+              aria-label={tr('上一页')}
               onClick={(e) => {
                 e.currentTarget.blur();
                 api.stageStep(-1);
@@ -1036,7 +1041,7 @@ function PresenterConsole() {
               className="pr-ghost"
               style={{ height: 24, padding: '0 6px' }}
               disabled={currentSlideNum >= lastVisible}
-              aria-label="下一页"
+              aria-label={tr('下一页')}
               onClick={(e) => {
                 e.currentTarget.blur();
                 api.stageStep(1);
@@ -1050,11 +1055,11 @@ function PresenterConsole() {
           <span className="pr-footer__time">
             {shouldShowClock && pace && totalBudget > 0
               ? `${formatMMSS(pace.talkElapsedSec)} / ${formatMMSS(totalBudget)}`
-              : `第 ${currentSlideNum} 页 · 共 ${totalSlides} 页`}
+              : tr('第 {0} 页 · 共 {1} 页', currentSlideNum, totalSlides)}
           </span>
         </div>
 
-        <div className="pr-seg-bar" role="navigation" aria-label="幻灯片比例进度条">
+        <div className="pr-seg-bar" role="navigation" aria-label={tr('幻灯片比例进度条')}>
           {slides.map((item) => {
             const isCur = item.index === currentSlideNum;
             const isDone = item.index < currentSlideNum;
@@ -1076,7 +1081,7 @@ function PresenterConsole() {
                 type="button"
                 className={cls}
                 style={{ flexGrow: item.budgetSec > 0 ? item.budgetSec : 1 }}
-                aria-label={`跳至第 ${item.index} 页：${item.title}`}
+                aria-label={tr('跳至第 {0} 页：{1}', item.index, item.title)}
                 aria-current={isCur ? 'page' : undefined}
                 onMouseEnter={() => setHoveredSlide(item)}
                 onMouseLeave={() => setHoveredSlide(null)}
@@ -1109,11 +1114,18 @@ function PresenterConsole() {
   );
 }
 
+function PresenterRoot() {
+  useUiLocale();
+  return (
+    <ErrorBoundary compact label={tr('演讲工作台')}>
+      <PresenterConsole />
+    </ErrorBoundary>
+  );
+}
+
 const rootEl = typeof document !== 'undefined' ? document.getElementById('root') : null;
 if (rootEl) {
-  createRoot(rootEl).render(
-    <ErrorBoundary compact label="演讲工作台">
-      <PresenterConsole />
-    </ErrorBoundary>,
-  );
+  void initUiLocale().then(() => {
+    createRoot(rootEl).render(<PresenterRoot />);
+  });
 }

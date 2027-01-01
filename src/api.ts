@@ -1,3 +1,4 @@
+import { setUiLocale, tr, type UiLocale } from '../electron/i18n';
 import type {
   AssetBatchUpdatePatch,
   AssetDeleteResult,
@@ -101,6 +102,8 @@ import type {
 
 // Typed view of what electron/preload.ts exposes on window.api.
 interface Api {
+  getUiLocale(): Promise<UiLocale>;
+  onUiLocale(callback: (locale: UiLocale) => void): () => void;
   platform?: 'darwin' | 'win32' | 'linux' | string;
   isDevProfile?: boolean;
   onHudStatus(callback: (status: HudStatus) => void): () => void;
@@ -628,3 +631,24 @@ interface Api {
 }
 
 export const api = (window as unknown as { api: Api }).api;
+
+// A window can open or reload long after the main process read settings.
+// Subscribe before the initial read so a newer preference always wins.
+export async function initUiLocale(): Promise<void> {
+  let received = false;
+  function apply(locale: UiLocale) {
+    document.documentElement.lang = locale;
+    setUiLocale(locale);
+    switch (location.pathname.split('/').pop()) {
+      case 'mini.html': document.title = tr('放映小窗'); break;
+      case 'stage.html': document.title = tr('全屏放映'); break;
+      case 'presenter.html': document.title = tr('演讲工作台'); break;
+    }
+  }
+  api.onUiLocale((locale) => {
+    received = true;
+    apply(locale);
+  });
+  const initial = await api.getUiLocale().catch(() => 'zh-CN' as const);
+  if (!received) apply(initial);
+}

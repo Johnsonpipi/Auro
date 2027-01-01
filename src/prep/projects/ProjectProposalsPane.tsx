@@ -1,3 +1,4 @@
+import { tr, uiLocale } from '../../../electron/i18n';
 import {
   RiArrowDownSLine,
   RiArrowUpLine,
@@ -67,14 +68,14 @@ interface ProjectPptDraft {
 const EMPTY_PROJECT_PPT_DRAFT: ProjectPptDraft = { prompt: '', attachments: [] };
 
 const FALLBACK_STYLES: Array<{ id: PptStyleId; name: string; dotColor: string }> = [
-  { id: 'cobalt-white', name: '钴蓝极白 · 科技白皮书', dotColor: '#1B1AB4' },
-  { id: 'obsidian-editorial', name: '曜石黑 · 瑞士编辑极简', dotColor: '#0A0A0A' },
-  { id: 'teal-paper', name: '青黛纸白 · 智研编辑', dotColor: '#20808D' },
-  { id: 'ink-grid', name: '墨黑极简 · 瑞士网格', dotColor: '#141517' },
-  { id: 'violet-pioneer', name: '电光紫 · 黑白先锋咨询', dotColor: '#A100FF' },
-  { id: 'vitality-green', name: '锐黑生机绿 · 科技趋势报告', dotColor: '#76BC21' },
-  { id: 'soft-glow-editorial', name: '柔光编辑 · 年度趋势洞察', dotColor: '#19A1B1' },
-  { id: 'cobalt-risograph', name: '电光蓝 · 暖米纸编辑网格', dotColor: '#0E3BFA' },
+  { id: 'cobalt-white', get name() { return tr('钴蓝极白 · 科技白皮书'); }, dotColor: '#1B1AB4' },
+  { id: 'obsidian-editorial', get name() { return tr('曜石黑 · 瑞士编辑极简'); }, dotColor: '#0A0A0A' },
+  { id: 'teal-paper', get name() { return tr('青黛纸白 · 智研编辑'); }, dotColor: '#20808D' },
+  { id: 'ink-grid', get name() { return tr('墨黑极简 · 瑞士网格'); }, dotColor: '#141517' },
+  { id: 'violet-pioneer', get name() { return tr('电光紫 · 黑白先锋咨询'); }, dotColor: '#A100FF' },
+  { id: 'vitality-green', get name() { return tr('锐黑生机绿 · 科技趋势报告'); }, dotColor: '#76BC21' },
+  { id: 'soft-glow-editorial', get name() { return tr('柔光编辑 · 年度趋势洞察'); }, dotColor: '#19A1B1' },
+  { id: 'cobalt-risograph', get name() { return tr('电光蓝 · 暖米纸编辑网格'); }, dotColor: '#0E3BFA' },
 ];
 
 const STYLE_SWATCH_DOT: Record<string, string> = {
@@ -91,7 +92,7 @@ const STYLE_SWATCH_DOT: Record<string, string> = {
 const DRAFT_SKELETON_WIDTHS = ['68%', '54%', '62%', '46%'];
 
 function cleanRpcError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
+  const raw = err instanceof Error ? err.message : String(err ?? tr('操作失败'));
   return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
@@ -237,7 +238,7 @@ export function ProjectPptComposer({
       dotColor: STYLE_SWATCH_DOT[c.id] ?? ('accentColor' in c ? c.accentColor : '#1A56C2'),
       isCustom: 'source' in c && c.source === 'custom',
     }));
-  }, [catalogs]);
+  }, [uiLocale(), catalogs]);
 
   const currentStyle = styleOptions.find((s) => s.id === styleId) ?? styleOptions[0];
 
@@ -262,7 +263,7 @@ export function ProjectPptComposer({
   const readImageFile = useCallback(
     (file: File) => {
       if (file.size > MAX_PASTE_IMAGE_BYTES) {
-        message.warning(`图片「${file.name || '粘贴图片'}」超过 10 MB，请压缩后再添加`);
+        message.warning(tr('图片「{0}」超过 10 MB，请压缩后再添加', file.name || tr('粘贴图片')));
         return;
       }
       const targetProjectId = projectIdRef.current;
@@ -275,7 +276,7 @@ export function ProjectPptComposer({
           {
             id: `paste-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
             kind: 'image',
-            name: file.name || '粘贴图片.png',
+            name: file.name || tr('粘贴图片.png'),
             sizeBytes: file.size || undefined,
             dataUrl: reader.result as string,
           },
@@ -283,7 +284,7 @@ export function ProjectPptComposer({
       };
       reader.onerror = () => {
         if (!mountedRef.current) return;
-        message.error(`读取图片「${file.name || '粘贴图片'}」失败`);
+        message.error(tr('读取图片「{0}」失败', file.name || tr('粘贴图片')));
       };
       reader.readAsDataURL(file);
     },
@@ -331,7 +332,7 @@ export function ProjectPptComposer({
   const handleSubmit = async () => {
     if ((!prompt.trim() && attachments.length === 0) || submitting || running) return;
     if (!hasKey) {
-      message.warning('请先在「模型服务」中配置可用的 API Key 或 CLI 通道');
+      message.warning(tr('请先在「模型服务」中配置可用的 API Key 或 CLI 通道'));
       onOpenSettings();
       return;
     }
@@ -382,7 +383,7 @@ export function ProjectPptComposer({
       className={`wk-composer wk-composer--collapsible is-expanded ${dragCount ? 'is-dragging' : ''}`}
       {...dropProps}
     >
-      <FileDropHint count={dragCount} label="松开添加参考资料" />
+      <FileDropHint count={dragCount} label={tr('松开添加参考资料')} />
       <div className="wk-composer__main">
         <InlineAttachmentEditor
           ref={editorRef}
@@ -390,8 +391,8 @@ export function ProjectPptComposer({
           value={prompt}
           attachments={attachments}
           disabled={submitting || running}
-          ariaLabel="输入本场汇报主题与要求"
-          placeholder={`基于「${project.name}」的资料与口径，描述本场汇报主题、听众与时长…（⌘↩ 发送，或拖入旧 .pptx 翻新）`}
+          ariaLabel={tr('输入本场汇报主题与要求')}
+          placeholder={tr('基于「{0}」的资料与口径，描述本场汇报主题、听众与时长…（{1} 发送，或拖入旧 .pptx 翻新）', project.name, formatShortcutLabel('⌘↩'))}
           onChange={setPrompt}
           onRemoveAttachments={removeAttachments}
           onPaste={(e) => {
@@ -415,11 +416,11 @@ export function ProjectPptComposer({
 
       <div className="wk-composer__foot">
         <div className="wk-composer__tools">
-          <Tooltip title="添加文件（文档 / 图片 / 视频 / 旧 PPTX，支持拖入或 ⌘V 粘贴图片）">
+          <Tooltip title={tr('添加文件（文档 / 图片 / 视频 / 旧 PPTX，支持拖入或 {0} 粘贴图片）', formatShortcutLabel('⌘V'))}>
             <button
               type="button"
               className="wk-composer__tool-btn"
-              aria-label="添加文件"
+              aria-label={tr('添加文件')}
               disabled={submitting || running}
               onClick={() => void handlePickFiles('any')}
             >
@@ -428,7 +429,7 @@ export function ProjectPptComposer({
           </Tooltip>
           {!hasContext && (
             <button type="button" className="wk-composer__ctx-hint" onClick={onGoRawTab}>
-              暂未投喂资料 · 去投喂 →
+              {tr('暂未投喂资料 · 去投喂 →')}
             </button>
           )}
         </div>
@@ -448,7 +449,7 @@ export function ProjectPptComposer({
                       {opt.name}
                       {opt.isCustom && (
                         <em style={{ fontStyle: 'normal', fontSize: 10.5, opacity: 0.65, marginLeft: 5 }}>
-                          自定义
+                          {tr('自定义')}
                         </em>
                       )}
                     </span>
@@ -459,7 +460,7 @@ export function ProjectPptComposer({
               })),
             }}
           >
-            <button type="button" className="wk-composer__style-btn" title="选择 PPT 视觉模板风格">
+            <button type="button" className="wk-composer__style-btn" title={tr('选择 PPT 视觉模板风格')}>
               <RiPaletteLine size={13} />
               <i className="wk-color-dot" style={{ background: currentStyle?.dotColor }} />
               <span>{currentStyle?.name}</span>
@@ -471,8 +472,8 @@ export function ProjectPptComposer({
             type="button"
             className="wk-composer__send"
             disabled={!canSend}
-            aria-label="在项目内生成 PPT"
-            title={canSend ? '开始创作（⌘↩）' : '请输入本场汇报主题'}
+            aria-label={tr('在项目内生成 PPT')}
+            title={canSend ? tr('开始创作（{0}）', formatShortcutLabel('⌘↩')) : tr('请输入本场汇报主题')}
             onClick={() => void handleSubmit()}
           >
             {submitting ? <RiLoader4Line size={14} className="spin" /> : <RiArrowUpLine size={15} />}
@@ -757,7 +758,7 @@ export function ProposalCard({
     if (!deck || busy || redesigning) return;
     setRedesigning(true);
     const key = `proj-redesign-pptx-${deck.id}`;
-    message.open({ key, type: 'loading', content: '正在提取 PPT 内容与图片…', duration: 0 });
+    message.open({ key, type: 'loading', content: tr('正在提取 PPT 内容与图片…'), duration: 0 });
     try {
       const res = await api.studioImportPptx(deck.sourcePath, {
         ...(currentProjectId ? { wikiId: currentProjectId } : deck.wikiId ? { wikiId: deck.wikiId } : {}),
@@ -786,11 +787,11 @@ export function ProposalCard({
       }
       onRefresh();
       if (!ok) {
-        message.warning('该文稿正在生成中或已不存在，暂无法更改项目归属');
+        message.warning(tr('该文稿正在生成中或已不存在，暂无法更改项目归属'));
         return;
       }
       const targetName = targetProjectId ? projects.find((p) => p.id === targetProjectId)?.name : null;
-      message.success(targetName ? `已移入项目「${targetName}」` : '已移至未归类文稿');
+      message.success(targetName ? tr('已移入项目「{0}」', targetName) : tr('已移至未归类文稿'));
     } catch (err) {
       message.error(cleanRpcError(err));
     }
@@ -800,7 +801,7 @@ export function ProposalCard({
     if (!studio || renaming) return;
     const trimmed = renameValue.trim();
     if (!trimmed) {
-      message.warning('请输入方案名称');
+      message.warning(tr('请输入方案名称'));
       return;
     }
     setRenaming(true);
@@ -834,7 +835,7 @@ export function ProposalCard({
           ...(activeProjects.length > 0 ? [{ type: 'divider' as const }] : []),
           {
             key: 'move:__none__',
-            label: '移至未归类文稿',
+            label: tr('移至未归类文稿'),
             onClick: () => void handleMoveToProject(null),
           },
         ]
@@ -847,7 +848,7 @@ export function ProposalCard({
           {
             key: 'edit-studio',
             icon: <RiSparkling2Line size={14} />,
-            label: '在创作坊编辑 PPT',
+            label: tr('在创作坊编辑 PPT'),
           },
         ]
       : []),
@@ -856,7 +857,7 @@ export function ProposalCard({
           {
             key: 'open-deck',
             icon: <RiFileTextLine size={14} />,
-            label: '打开备战台讲稿',
+            label: tr('打开备战台讲稿'),
           },
         ]
       : []),
@@ -865,7 +866,7 @@ export function ProposalCard({
           {
             key: 'redesign',
             icon: <RiMagicLine size={14} />,
-            label: '导入创作坊翻新排版',
+            label: tr('导入创作坊翻新排版'),
           },
         ]
       : []),
@@ -875,17 +876,17 @@ export function ProposalCard({
           {
             key: 'export-pptx',
             icon: <RiSlideshowLine size={14} />,
-            label: '导出可编辑 PPTX',
+            label: tr('导出可编辑 PPTX'),
           },
           {
             key: 'export-pdf',
             icon: <RiDownload2Line size={14} />,
-            label: '导出 PDF',
+            label: tr('导出 PDF'),
           },
           {
             key: 'export-html',
             icon: <RiHtml5Line size={14} />,
-            label: '导出独立演示 HTML',
+            label: tr('导出独立演示 HTML'),
           },
         ]
       : []),
@@ -894,7 +895,7 @@ export function ProposalCard({
           {
             key: 'rename',
             icon: <RiEditLine size={14} />,
-            label: '重命名…',
+            label: tr('重命名…'),
           },
         ]
       : []),
@@ -904,7 +905,7 @@ export function ProposalCard({
           {
             key: 'move',
             icon: <RiFolderTransferLine size={14} />,
-            label: proposal.projectId ? '移动到其他项目' : '归入项目',
+            label: proposal.projectId ? tr('移动到其他项目') : tr('归入项目'),
             children: moveChildren,
           },
         ]
@@ -914,24 +915,24 @@ export function ProposalCard({
       key: 'delete',
       danger: true,
       icon: <RiDeleteBinLine size={14} />,
-      label: studio ? '删除创作坊方案' : '删除提词卡',
+      label: studio ? tr('删除创作坊方案') : tr('删除提词卡'),
     },
   ];
 
   const stageTag =
     proposal.sourceKind === 'studio'
       ? proposal.stage === 'synced'
-        ? '创作坊 · 含提词卡'
+        ? tr('创作坊 · 含提词卡')
         : proposal.stage === 'slides'
-          ? '创作坊'
-          : '大纲草稿'
+          ? tr('创作坊')
+          : tr('大纲草稿')
       : proposal.sourceKind === 'pdf'
         ? 'PDF'
         : 'PPTX';
 
   const metaParts: string[] = [];
-  if (proposal.slideCount > 0) metaParts.push(`${proposal.slideCount} 页`);
-  if (deck?.timing) metaParts.push(`${Math.round(deck.timing.talkSec / 60)} 分钟`);
+  if (proposal.slideCount > 0) metaParts.push(tr('{0} 页', proposal.slideCount));
+  if (deck?.timing) metaParts.push(tr('{0} 分钟', Math.round(deck.timing.talkSec / 60)));
   metaParts.push(formatRelativeTime(proposal.updatedAt));
 
   const canDragCard = Boolean(draggableForProject && (studio || deck) && !busy);
@@ -962,11 +963,11 @@ export function ProposalCard({
           } else if (key === 'delete') {
             if (studio) {
               modal.confirm({
-                title: `删除方案「${proposal.title}」？`,
-                content: '该方案的大纲与 HTML 画布文件将移入废纸篓；如已同步备战台，备战台提词卡可独立保留或另行删除。',
-                okText: '删除方案',
+                title: tr('删除方案「{0}」？', proposal.title),
+                content: tr('该方案的大纲与 HTML 画布文件将移入废纸篓；如已同步备战台，备战台提词卡可独立保留或另行删除。'),
+                okText: tr('删除方案'),
                 okButtonProps: { danger: true },
-                cancelText: '取消',
+                cancelText: tr('取消'),
                 onOk: async () => {
                   try {
                     await api.studioDeleteProject(studio.id);
@@ -987,7 +988,7 @@ export function ProposalCard({
       <button
         type="button"
         className="overview-more"
-        aria-label={`「${proposal.title}」更多操作`}
+        aria-label={tr('「{0}」更多操作', proposal.title)}
         onClick={(e) => e.stopPropagation()}
       >
         <RiMoreFill size={14} />
@@ -1001,7 +1002,7 @@ export function ProposalCard({
         ref={cardRef}
         role="button"
         tabIndex={0}
-        aria-label={`打开「${proposal.title}」`}
+        aria-label={tr('打开「{0}」', proposal.title)}
         draggable={canDragCard}
         className={`wk-prop-card ${viewMode === 'list' ? 'is-list' : ''} ${menuOpen ? 'is-menu-open' : ''} ${draggingCard ? 'is-dragging' : ''}`}
         onClick={handlePrimaryClick}
@@ -1030,7 +1031,7 @@ export function ProposalCard({
           </div>
           <div className="wk-prop-card__overlay">
             {canPlay ? (
-              <Tooltip title="放映">
+              <Tooltip title={tr('放映')}>
                 <button
                   type="button"
                   className="wk-prop-card__play"
@@ -1038,7 +1039,7 @@ export function ProposalCard({
                   onClick={(e) => void handlePlay(e)}
                 >
                   <RiPlayFill size={13} />
-                  <span>放映</span>
+                  <span>{tr('放映')}</span>
                 </button>
               </Tooltip>
             ) : (
@@ -1047,7 +1048,7 @@ export function ProposalCard({
 
             <div className="wk-prop-card__quick">
               {studio && deck && (
-                <Tooltip title="打开备战台讲稿与排练">
+                <Tooltip title={tr('打开备战台讲稿与排练')}>
                   <button
                     type="button"
                     className="wk-prop-card__pill"
@@ -1058,12 +1059,12 @@ export function ProposalCard({
                     }}
                   >
                     <RiFileTextLine size={12} />
-                    <span>讲稿</span>
+                    <span>{tr('讲稿')}</span>
                   </button>
                 </Tooltip>
               )}
               {canRedesignExternal && (
-                <Tooltip title="导入创作坊翻新排版与讲稿">
+                <Tooltip title={tr('导入创作坊翻新排版与讲稿')}>
                   <button
                     type="button"
                     className="wk-prop-card__pill"
@@ -1071,7 +1072,7 @@ export function ProposalCard({
                     onClick={(e) => void handleRedesign(e)}
                   >
                     <RiMagicLine size={12} />
-                    <span>翻新</span>
+                    <span>{tr('翻新')}</span>
                   </button>
                 </Tooltip>
               )}
@@ -1110,7 +1111,7 @@ export function ProposalCard({
               <button
                 type="button"
                 className="wk-proj-pill"
-                title={`进入项目「${projectBadge.name}」`}
+                title={tr('进入项目「{0}」', projectBadge.name)}
                 onClick={(e) => {
                   e.stopPropagation();
                   onOpenProject?.(projectBadge.id);
@@ -1136,12 +1137,12 @@ export function ProposalCard({
       </article>
 
       <Modal
-        title="重命名方案"
+        title={tr('重命名方案')}
         open={renameOpen}
         onCancel={() => !renaming && setRenameOpen(false)}
         onOk={() => void handleConfirmRename()}
-        okText="保存"
-        cancelText="取消"
+        okText={tr('保存')}
+        cancelText={tr('取消')}
         confirmLoading={renaming}
         width={400}
         destroyOnHidden
@@ -1153,7 +1154,7 @@ export function ProposalCard({
             onPressEnter={(e) => {
               if (!e.nativeEvent.isComposing) void handleConfirmRename();
             }}
-            placeholder="请输入方案名称"
+            placeholder={tr('请输入方案名称')}
             maxLength={80}
             autoFocus
           />
@@ -1220,7 +1221,7 @@ export function OpenPresentationRow({
         ) : (
           <span className="wk-open-row__blank">
             <RiFilePpt2Line size={22} />
-            <span>{deck ? '' : '准备后显示封面'}</span>
+            <span>{deck ? '' : tr('准备后显示封面')}</span>
           </span>
         )}
       </div>
@@ -1232,7 +1233,7 @@ export function OpenPresentationRow({
               <button
                 type="button"
                 className="wk-proj-pill"
-                title={`进入项目「${project.name}」`}
+                title={tr('进入项目「{0}」', project.name)}
                 onClick={() => onOpenProject?.(project.id)}
               >
                 <ProjectIcon icon={project.icon} size={11} className="wk-proj-icon" />
@@ -1241,53 +1242,53 @@ export function OpenPresentationRow({
             )}
             {deck &&
               (ready ? (
-                <em className="wk-open-tag wk-open-tag--ok">已就绪</em>
+                <em className="wk-open-tag wk-open-tag--ok">{tr('已就绪')}</em>
               ) : (
-                <em className="wk-open-tag">还差 {deck.slideCount - deck.readyCount} 页</em>
+                <em className="wk-open-tag">{tr('还差 {0} 页', deck.slideCount - deck.readyCount)}</em>
               ))}
-            {!info.saved && !neverSaved && <em className="wk-open-tag wk-open-tag--warn">有未保存修改</em>}
-            {neverSaved && <em className="wk-open-tag wk-open-tag--warn">未保存</em>}
+            {!info.saved && !neverSaved && <em className="wk-open-tag wk-open-tag--warn">{tr('有未保存修改')}</em>}
+            {neverSaved && <em className="wk-open-tag wk-open-tag--warn">{tr('未保存')}</em>}
           </span>
         </div>
         <span className="wk-open-row__meta">
-          {info.slideCount} 页{!neverSaved && folderOf(info.path) ? ` · ${folderOf(info.path)}` : ''}
+          {tr('{0} 页', info.slideCount)}{!neverSaved && folderOf(info.path) ? ` · ${folderOf(info.path)}` : ''}
         </span>
         <div className="wk-open-row__actions">
           {neverSaved ? (
-            <Tooltip title={`在 PowerPoint 里按 ${formatShortcutLabel('⌘S')} 保存后就能准备`}>
+            <Tooltip title={tr('在 PowerPoint 里按 {0} 保存后就能准备', formatShortcutLabel('⌘S'))}>
               <Button size="small" icon={<RiSave3Line size={14} />} disabled>
-                请先保存
+                {tr('请先保存')}
               </Button>
             </Tooltip>
           ) : deck && deck.slideCount > 0 ? (
             <>
               <Button size="small" type="primary" icon={<RiPlayFill size={14} />} onClick={onStartShow} disabled={busy}>
-                放映
+                {tr('放映')}
               </Button>
               <Button size="small" icon={<RiFileTextLine size={14} />} onClick={() => onOpenDeck(deck.id)} disabled={busy}>
-                {deck.readyCount > 0 ? '打开讲稿' : '进入工作台'}
+                {deck.readyCount > 0 ? tr('打开讲稿') : tr('进入工作台')}
               </Button>
             </>
           ) : (
             <Button size="small" type="primary" icon={<RiSparkling2Line size={14} />} onClick={onPrepare} disabled={busy}>
-              开始准备
+              {tr('开始准备')}
             </Button>
           )}
           {canRedesign && (
-            <Tooltip title="导入 PPT 创作坊重新排版并优化讲稿">
+            <Tooltip title={tr('导入 PPT 创作坊重新排版并优化讲稿')}>
               <Button size="small" icon={<RiMagicLine size={14} />} onClick={onRedesign} disabled={busy}>
-                翻新
+                {tr('翻新')}
               </Button>
             </Tooltip>
           )}
           {deck && (
-            <Tooltip title="删除这份演示文稿的提词卡和记录，原文件不会动">
+            <Tooltip title={tr('删除这份演示文稿的提词卡和记录，原文件不会动')}>
               <button
                 type="button"
                 className="wk-icon-btn wk-icon-btn--danger"
                 onClick={() => onDeleteDeck(deck)}
                 disabled={busy}
-                aria-label="删除提词卡"
+                aria-label={tr('删除提词卡')}
               >
                 <RiDeleteBinLine size={15} />
               </button>

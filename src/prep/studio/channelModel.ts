@@ -1,3 +1,4 @@
+import { tr } from '../../../electron/i18n';
 import type {
   LlmProfileView,
   LlmSettingsView,
@@ -143,21 +144,21 @@ export function isChannelModelReady(
 export function formatDeckModelSummary(ctx: StudioChannelModelContext): string {
   const eff = deriveDefaultDeckModelSelection(ctx);
   if (eff.engine === 'antigravity-cli') {
-    const suffix = [eff.model || '默认模型', eff.thinkingEffort ? eff.thinkingEffort.toUpperCase() : '']
+    const suffix = [eff.model || tr('默认模型'), eff.thinkingEffort ? eff.thinkingEffort.toUpperCase() : '']
       .filter(Boolean)
       .join(' · ');
     return `Antigravity · ${suffix}`;
   }
   if (eff.engine === 'codex-cli') {
-    const suffix = [eff.model || '默认模型', eff.thinkingEffort ? eff.thinkingEffort.toUpperCase() : '']
+    const suffix = [eff.model || tr('默认模型'), eff.thinkingEffort ? eff.thinkingEffort.toUpperCase() : '']
       .filter(Boolean)
       .join(' · ');
     return `Codex · ${suffix}`;
   }
   if (eff.engine === 'claude-cli') {
-    return `Claude · ${eff.model || '默认模型'}`;
+    return `Claude · ${eff.model || tr('默认模型')}`;
   }
   const activeProfile = findActiveProfile(ctx);
-  const name = activeProfile?.name || (ctx.llmSettings?.provider === 'openai' ? 'OpenAI 兼容' : 'Google Gemini');
-  return `${name} · ${eff.model || '未指定'}`;
+  const name = activeProfile?.name || (ctx.llmSettings?.provider === 'openai' ? tr('OpenAI 兼容') : 'Google Gemini');
+  return `${name} · ${eff.model || tr('未指定')}`;
 }

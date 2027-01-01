@@ -1,3 +1,4 @@
+import { rendererRequire } from './test-support/renderer-locale';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import Module from 'node:module';
@@ -856,10 +857,10 @@ function loadTranspiledFrontendModule<T>(relPath: string): T {
   vm.runInNewContext(code, {
     module: mod,
     exports: mod.exports,
-    require: (id: string) => {
+    require: rendererRequire((id: string) => {
       if (id === 'react/jsx-runtime') return { jsx: () => null, jsxs: () => null };
       throw new Error(`Unexpected require in unit harness: ${id}`);
-    },
+    }),
   });
   return mod.exports;
 }
@@ -1040,8 +1041,8 @@ test('Frontend regressions: StudioModelPicker controlled mode, StudioComposer ch
   assert.ok(controlledBranch.includes('onControlledChange(nextSelection)'), 'controlled mode must commit via onControlledChange');
   assert.ok(pickerSrc.includes('scopeLabel?: string;'), 'StudioModelPicker must accept optional scopeLabel');
   assert.ok(
-    pickerSrc.includes('讲稿模型：${triggerLabel}（与 PPT 页面模型分开记忆') &&
-      pickerSrc.includes('PPT 页面模型：${triggerLabel}（与讲稿模型分开记忆'),
+    pickerSrc.includes('讲稿模型：{0}（与 PPT 页面模型分开记忆') &&
+      pickerSrc.includes('PPT 页面模型：{0}（与讲稿模型分开记忆'),
     'StudioModelPicker tooltip must clearly distinguish deck vs script channel memory',
   );
 
@@ -1052,7 +1053,7 @@ test('Frontend regressions: StudioModelPicker controlled mode, StudioComposer ch
     'StudioComposer script model switch must ONLY update studioAgent.scriptModel',
   );
   assert.ok(
-    composerSrc.includes("scopeLabel={isScriptStep ? '讲稿模型' : 'PPT 页面模型'}"),
+    composerSrc.includes("scopeLabel={isScriptStep ? tr('讲稿模型') : tr('PPT 页面模型')}"),
     'StudioComposer must pass channel scopeLabel to StudioModelPicker',
   );
   assert.ok(
@@ -1069,9 +1070,9 @@ test('Frontend regressions: StudioModelPicker controlled mode, StudioComposer ch
 
   // 4. SettingsPage: dedicated 讲稿助手模型 group + Segmented + StudioModelPicker + search index entries
   assert.ok(settingsPageSrc.includes('function StudioScriptModelSection'), 'SettingsPage must define StudioScriptModelSection');
-  assert.ok(settingsPageSrc.includes('<Group title="讲稿助手模型">'), 'SettingsPage must render 讲稿助手模型 Group');
+  assert.ok(settingsPageSrc.includes("<Group title={tr('讲稿助手模型')}>"), 'SettingsPage must render 讲稿助手模型 Group');
   assert.ok(
-    settingsPageSrc.includes("label: '跟随 PPT 页面模型'") && settingsPageSrc.includes("label: '单独指定模型'"),
+    settingsPageSrc.includes("label: tr('跟随 PPT 页面模型')") && settingsPageSrc.includes("label: tr('单独指定模型')"),
     'SettingsPage must expose Segmented toggle between following PPT deck model and custom script model',
   );
   assert.ok(

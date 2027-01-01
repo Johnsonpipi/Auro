@@ -401,6 +401,7 @@
     '  font:600 12px/1 system-ui,-apple-system,sans-serif;letter-spacing:.01em;' +
     '  font-variant-numeric:tabular-nums;pointer-events:none;backdrop-filter:blur(8px)}' +
     '.vbadge svg{flex:none}' +
+    '.vbadge span:empty::after{content:var(--deck-video-label,"视频")}' +
     '.vpause{position:absolute;inset:0;z-index:2;display:none;align-items:center;justify-content:center;' +
     '  background:rgba(0,0,0,.18);pointer-events:none}' +
     '.vpause__orb{width:54px;height:54px;border-radius:50%;background:rgba(16,17,21,.76);' +
@@ -1195,7 +1196,7 @@
         const attrDur = parseFloat(this.getAttribute('data-duration') || '');
         const vidDur = this._video && Number.isFinite(this._video.duration) ? this._video.duration : NaN;
         const durStr = formatVideoDur(Number.isFinite(attrDur) && attrDur > 0 ? attrDur : vidDur);
-        this._vbadge.innerHTML = playBadgeSvg + '<span>' + (durStr || '视频') + '</span>';
+        this._vbadge.innerHTML = playBadgeSvg + '<span>' + (durStr || '') + '</span>';
         this._vbadge.style.display = playing || presenting ? 'none' : 'inline-flex';
       }
     }

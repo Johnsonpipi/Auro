@@ -1,3 +1,5 @@
+import { countNoun, tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import { RiAddLine, RiCheckLine, RiCloseLine, RiSearchLine, RiShapesLine } from '@remixicon/react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -20,17 +22,17 @@ import type { AssetKindTab } from './assetUrl';
 type PickerSourceTab = 'library' | 'builtin';
 
 const BUILTIN_ICON_CATEGORY_TABS: ReadonlyArray<{ id: string; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'business', label: '商业' },
-  { id: 'tech', label: '科技' },
-  { id: 'security', label: '安全' },
-  { id: 'data', label: '数据' },
-  { id: 'product', label: '产品' },
-  { id: 'workflow', label: '流程' },
-  { id: 'communication', label: '沟通' },
-  { id: 'people', label: '团队' },
-  { id: 'media', label: '媒体' },
-  { id: 'general', label: '通用' },
+  { id: 'all', get label() { return tr('全部'); } },
+  { id: 'business', get label() { return tr('商业'); } },
+  { id: 'tech', get label() { return tr('科技'); } },
+  { id: 'security', get label() { return tr('安全'); } },
+  { id: 'data', get label() { return tr('数据'); } },
+  { id: 'product', get label() { return tr('产品'); } },
+  { id: 'workflow', get label() { return tr('流程'); } },
+  { id: 'communication', get label() { return tr('沟通'); } },
+  { id: 'people', get label() { return tr('团队'); } },
+  { id: 'media', get label() { return tr('媒体'); } },
+  { id: 'general', get label() { return tr('通用'); } },
 ];
 
 const PICKER_TOP_OVERLAY_SELECTOR = [
@@ -94,6 +96,7 @@ export const AssetPickerModal = memo(function AssetPickerModal({
   onSelect,
   onClose,
 }: AssetPickerModalProps) {
+  useUiLocale();
   const studioTheme = useStudioTheme();
   const assetLib = useOptionalAssetLibraryContext();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -249,10 +252,10 @@ export const AssetPickerModal = memo(function AssetPickerModal({
 
   const sourceTabItems = useMemo(
     () => [
-      { value: 'library' as const, label: '我的资源库' },
-      { value: 'builtin' as const, label: '内置图标' },
+      { value: 'library' as const, label: tr('我的资源库') },
+      { value: 'builtin' as const, label: tr('内置图标') },
     ],
-    [],
+    [uiLocale()],
   );
 
   const handlePickSingle = useCallback(
@@ -287,7 +290,7 @@ export const AssetPickerModal = memo(function AssetPickerModal({
 
   const baseZ = zIndex ?? 58;
   const resolvedTitle =
-    title ?? (mode === 'multi' ? '从资源库选择素材' : '从资源库选用图片');
+    title ?? (mode === 'multi' ? tr('从资源库选择素材') : tr('从资源库选用图片'));
   const resolvedDefaultKind: AssetKindTab | AssetKind = defaultKind;
 
   const content = (
@@ -327,13 +330,13 @@ export const AssetPickerModal = memo(function AssetPickerModal({
               {allowUpload && (!showBuiltinSwitch || sourceTab === 'library') && (
                 <button type="button" className="ast-modal-btn" onClick={() => openUpload()}>
                   <RiAddLine size={14} aria-hidden="true" />
-                  <span>上传新素材</span>
+                  <span>{tr('上传新素材')}</span>
                 </button>
               )}
               <button
                 type="button"
                 className="ast-modal__close"
-                aria-label="关闭选图弹窗"
+                aria-label={tr('关闭选图弹窗')}
                 onClick={onClose}
               >
                 <RiCloseLine size={17} />
@@ -344,7 +347,7 @@ export const AssetPickerModal = memo(function AssetPickerModal({
           {showBuiltinSwitch && (
             <div className="ast-picker-source-bar">
               <SegmentedTabs<PickerSourceTab>
-                label="选择素材来源"
+                label={tr('选择素材来源')}
                 items={sourceTabItems}
                 value={sourceTab}
                 onChange={setSourceTab}
@@ -357,13 +360,13 @@ export const AssetPickerModal = memo(function AssetPickerModal({
               <div className="ast-builtin-pane">
                 <div className="ast-builtin-toolbar">
                   <OverviewSearch
-                    label="搜索内置图标"
-                    placeholder="搜索内置图标（如：安全、增长、rocket）…"
+                    label={tr('搜索内置图标')}
+                    placeholder={tr('搜索内置图标（如：安全、增长、rocket）…')}
                     value={builtinQuery}
                     onChange={setBuiltinQuery}
                     shortcut={false}
                   />
-                  <div className="ast-builtin-cats" role="group" aria-label="按图标分类筛选">
+                  <div className="ast-builtin-cats" role="group" aria-label={tr('按图标分类筛选')}>
                     {BUILTIN_ICON_CATEGORY_TABS.map((cat) => {
                       const active = builtinCategory === cat.id;
                       return (
@@ -386,17 +389,17 @@ export const AssetPickerModal = memo(function AssetPickerModal({
                     <span className="ast-empty-minimal__ico" aria-hidden="true">
                       <RiShapesLine size={22} />
                     </span>
-                    <h3 className="ast-empty-minimal__title">正在加载内置图标…</h3>
+                    <h3 className="ast-empty-minimal__title">{tr('正在加载内置图标…')}</h3>
                   </div>
                 ) : builtinIcons.length > 0 ? (
-                  <div className="ast-builtin-grid" role="list" aria-label="内置图标列表">
+                  <div className="ast-builtin-grid" role="list" aria-label={tr('内置图标列表')}>
                     {builtinIcons.map((icon) => (
                       <button
                         key={icon.id}
                         type="button"
                         role="listitem"
                         className="ast-builtin-card"
-                        title={`${icon.name} (${icon.nameEn})`}
+                        title={uiLocale() === 'en' ? icon.nameEn : `${icon.name} (${icon.nameEn})`}
                         onClick={() => handlePickBuiltinIcon(icon)}
                       >
                         <span className="ast-builtin-card__ico" aria-hidden="true">
@@ -409,7 +412,7 @@ export const AssetPickerModal = memo(function AssetPickerModal({
                             <path d={icon.d} />
                           </svg>
                         </span>
-                        <span className="ast-builtin-card__name">{icon.name}</span>
+                        <span className="ast-builtin-card__name">{uiLocale() === 'en' ? icon.nameEn : icon.name}</span>
                       </button>
                     ))}
                   </div>
@@ -424,13 +427,13 @@ export const AssetPickerModal = memo(function AssetPickerModal({
                     </span>
                     <h3 className="ast-empty-minimal__title">
                       {builtinQuery.trim() || builtinCategory !== 'all'
-                        ? '无匹配内置图标'
-                        : '暂无内置图标'}
+                        ? tr('无匹配内置图标')
+                        : tr('暂无内置图标')}
                     </h3>
                     <p className="ast-empty-minimal__desc">
                       {builtinQuery.trim() || builtinCategory !== 'all'
-                        ? '试试其他中英文关键词，或切换分类'
-                        : '离线图标库暂未就绪，可切回「我的资源库」选用自定义图标'}
+                        ? tr('试试其他中英文关键词，或切换分类')
+                        : tr('离线图标库暂未就绪，可切回「我的资源库」选用自定义图标')}
                     </p>
                     {(builtinQuery.trim() || builtinCategory !== 'all') && (
                       <div className="ast-empty-minimal__acts">
@@ -442,7 +445,7 @@ export const AssetPickerModal = memo(function AssetPickerModal({
                             setBuiltinCategory('all');
                           }}
                         >
-                          <span>重置筛选</span>
+                          <span>{tr('重置筛选')}</span>
                         </button>
                       </div>
                     )}
@@ -477,7 +480,7 @@ export const AssetPickerModal = memo(function AssetPickerModal({
                 className={`ast-picker-foot__info${selectedAssets.length > 0 ? ' has-selection' : ''}`}
                 aria-live="polite"
               >
-                已选择 <strong>{selectedAssets.length}</strong> 项素材
+                {tr('已选择')} <strong>{selectedAssets.length}</strong> {countNoun('项素材', selectedAssets.length)}
               </span>
               <div className="ast-modal__foot-group">
                 {selectedAssets.length > 0 && (
@@ -486,11 +489,11 @@ export const AssetPickerModal = memo(function AssetPickerModal({
                     className="ast-modal-btn ast-modal-btn--ghost"
                     onClick={() => setSelectedIds([])}
                   >
-                    清空选择
+                    {tr('清空选择')}
                   </button>
                 )}
                 <button type="button" className="ast-modal-btn" onClick={onClose}>
-                  取消
+                  {tr('取消')}
                 </button>
                 <button
                   type="button"
@@ -501,8 +504,8 @@ export const AssetPickerModal = memo(function AssetPickerModal({
                   <RiCheckLine size={14} aria-hidden="true" />
                   <span>
                     {selectedAssets.length === 0 && hadInitialSelection
-                      ? '清空已选素材'
-                      : `确认选用${selectedAssets.length > 0 ? ` (${selectedAssets.length})` : ''}`}
+                      ? tr('清空已选素材')
+                      : tr('确认选用{0}', selectedAssets.length > 0 ? ` (${selectedAssets.length})` : '')}
                   </span>
                 </button>
               </div>

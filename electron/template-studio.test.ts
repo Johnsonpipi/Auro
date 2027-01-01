@@ -3,9 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
+import { setUiLocale, uiLocale } from './i18n';
 import {
   buildGeneratingSlideSection,
   buildStandardPageShell,
+  checkSampleResidue,
   deleteCustomStylePackage,
   extractLayoutSection,
   isValidStyleId,
@@ -30,6 +32,7 @@ import {
 } from './template-source';
 import { StudioProject } from './types';
 import { StudioService } from './studio-service';
+import { loadStudioProject, studioDeckHtmlPath } from './studio-store';
 
 function withTempCustomStylesRoot<T>(fn: (root: string) => Promise<T> | T): Promise<T> | T {
   const dir = mkdtempSync(path.join(tmpdir(), 'aside-custom-styles-'));
@@ -107,6 +110,9 @@ test('convertClaudeDesignHtml & ingestDesignSource normalize .dc.html and extrac
 
     assert.equal(isClaudeDesignHtml(dcHtml), true);
     const plain = convertClaudeDesignHtml(dcHtml);
+    assert.match(plain, /<html lang="zh-CN">/);
+    const english = convertClaudeDesignHtml(dcHtml.replace('源方案封面标题', 'Annual report').replace('系统三层架构', 'System architecture'));
+    assert.match(english, /<html lang="en">/);
     assert.ok(plain.includes('<deck-stage width="1920" height="1080">'));
     assert.ok(plain.includes('<image-slot id="hero"></image-slot>'));
     assert.equal(plain.includes('<sc-if'), false);
@@ -503,6 +509,51 @@ test('published layouts must be complete; a skipped failed page does not block r
   assert.throws(() => publishableTemplateSlides([{ ...done, sectionHtml: '' }]), /第 1/);
   assert.deepEqual(publishableTemplateSlides([done, { ...waiting, skip: true }]), [done]);
 });
+
+test('English copies keep their language and do not flag common labels in unrelated decks', () =>
+  withTempCustomStylesRoot(async root => {
+    const previous = process.env.STUDIO_TEST_ROOT;
+    const locale = uiLocale();
+    process.env.STUDIO_TEST_ROOT = path.join(root, 'studio');
+    try {
+      setUiLocale('en');
+      const service = new StudioService();
+      for (const id of BUILTIN_STYLE_IDS) {
+        const copy = await service.forkStyleToTemplate(id);
+        assert.ok(copy);
+        const project = await loadStudioProject(copy.projectId);
+        assert.ok(project?.templateDraft);
+        assert.match(project.title, /^Copy of /);
+        const frame = project.templateDraft.shellHtml.replace(/<!--[\s\S]*?-->/g, '');
+        assert.doesNotMatch(frame, /\p{Script=Han}/u, id);
+        assert.match(frame, /\{\{TITLE\}\}/, id);
+        const html = readFileSync(studioDeckHtmlPath(project.id), 'utf8');
+        assert.match(html, /<html lang="en"/);
+        assert.doesNotMatch(html.replace(/<!--[\s\S]*?-->/g, ''), /\p{Script=Han}/u, id);
+        assert.doesNotMatch(JSON.stringify(project.slides.map(s => s.templateMeta)), /\p{Script=Han}/u);
+        saveCustomStylePackage({
+          ...project.templateDraft,
+          styleId: 'copy-' + id,
+          layouts: project.slides.map(s => ({ meta: s.templateMeta!, sectionHtml: s.sectionHtml })),
+        });
+      }
+      setUiLocale('zh-CN');
+      assert.match(readStyleDetail('copy-cobalt-white')!.styleMd, /^# Cobalt White/);
+      const check = (texts: string[]) => checkSampleResidue(
+        [{ slide: 1, label: 'Overview', texts }], 'Brand guidelines', '',
+      );
+      assert.deepEqual(check([
+        'Brand strategy', 'Customer support', 'Data integration', 'Applications', 'Autonomous AI',
+        'Smart operations', 'Strategy team', 'Tech brief',
+      ]), { fatal: [], minor: [] });
+      assert.equal(check(['BRAND NAME', 'contact@example.com', 'Stellar Consulting',
+        'How CloudLink grew from a pilot to a platform for everyday operations.']).fatal.length, 4);
+    } finally {
+      setUiLocale(locale);
+      if (previous === undefined) delete process.env.STUDIO_TEST_ROOT;
+      else process.env.STUDIO_TEST_ROOT = previous;
+    }
+  }));
 
 test('forked built-in page frames stay dynamic and publish only to their owning project', () =>
   withTempCustomStylesRoot(() => {

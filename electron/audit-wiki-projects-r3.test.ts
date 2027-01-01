@@ -420,12 +420,12 @@ test('P2-29 & P2-30: WikiPage & ProjectEditorialSheet wrap core sub-panels in Er
 
   // P2-29: Local ErrorBoundary around WikiPage panels & EditorialSheet body
   assert.match(wikiSrc, /import \{ ErrorBoundary \} from '\.\.\/shared\/ErrorBoundary';/);
-  assert.match(wikiSrc, /<ErrorBoundary\s+label="项目空间列表"/);
-  assert.match(wikiSrc, /<ErrorBoundary label="项目主页" resetKey=\{`\$\{activeWiki\.id\}:home`\}>/);
-  assert.match(wikiSrc, /<ErrorBoundary\s+label="项目研判对话"/);
-  assert.match(wikiSrc, /<ErrorBoundary label="项目记忆索引" compact resetKey=\{`\$\{activeWiki\.id\}:rail`\}>/);
-  assert.match(wikiSrc, /<ErrorBoundary\s+label="项目精读面板"/);
-  assert.match(sheetSrc, /<ErrorBoundary\s+label="精读内容区"/);
+  assert.match(wikiSrc, /<ErrorBoundary\s+label=\{tr\('项目空间列表'\)\}/);
+  assert.match(wikiSrc, /<ErrorBoundary label=\{tr\('项目主页'\)\} resetKey=\{`\$\{activeWiki\.id\}:home`\}>/);
+  assert.match(wikiSrc, /<ErrorBoundary\s+label=\{tr\('项目研判对话'\)\}/);
+  assert.match(wikiSrc, /<ErrorBoundary label=\{tr\('项目记忆索引'\)\} compact resetKey=\{`\$\{activeWiki\.id\}:rail`\}>/);
+  assert.match(wikiSrc, /<ErrorBoundary\s+label=\{tr\('项目精读面板'\)\}/);
+  assert.match(sheetSrc, /<ErrorBoundary\s+label=\{tr\('精读内容区'\)\}/);
 
   // P2-30: Both targets use the shared window fallback and remove its listeners.
   const dropSrc = await readSrc('src/prep/shared/useFileDrop.ts');

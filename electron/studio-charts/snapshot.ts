@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import { businessLines, resolveBusiness } from './business';
 import { createHash } from 'node:crypto';
 import { parseFragment, type DefaultTreeAdapterTypes as Tree } from 'parse5';
@@ -15,7 +16,7 @@ export const digest = (value: unknown) => createHash('sha256').update(JSON.strin
 export const themeKey = (p: Pick<ChartPage, 'styleId' | 'themeOverrides'>) =>
   digest([p.styleId, resolveDeckThemeTokens(p.styleId, p.themeOverrides)]);
 export const editKey = (revision: number, specKey: string, theme: string) => digest([revision, specKey, theme]);
-export const stale = () => new Error('组件已变化或版本不兼容，请重新选择。若仍不可编辑，请明确重建该页。');
+export const stale = () => new Error(tr('组件已变化或版本不兼容，请重新选择。若仍不可编辑，请明确重建该页。'));
 const transient = new Set(['data-studio-hover', 'data-studio-selected', 'data-studio-overflow',
   'data-studio-point-hover', 'data-studio-point-target', 'contenteditable', 'spellcheck']);
 const elements = (el: Tree.ParentNode) => el.childNodes.filter((n): n is Tree.Element => 'tagName' in n);
@@ -167,7 +168,7 @@ export function compareChartBodies(before: string | ReturnType<typeof tree>, aft
   const previous = typeof before === 'string' ? tree(before) : before;
   const next = tree(after);
   if (next.bodyKey !== previous.bodyKey) {
-    throw new Error('组件内容受保护，请通过「指哪改哪」或 edit_chart 修改。');
+    throw new Error(tr('组件内容受保护，请通过「指哪改哪」或 edit_chart 修改。'));
   }
   return { previous: previous.section, next: next.section };
 }

@@ -1,3 +1,5 @@
+import { tr } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiAddLine,
   RiArrowDownSLine,
@@ -123,6 +125,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
   onStartedStudio,
   onRefreshLists,
 }: ProjectEditorialHomeProps) {
+  useUiLocale();
   const { message } = AntApp.useApp();
   const [chatDraft, setChatDraft] = useState('');
   const [startingChat, setStartingChat] = useState(false);
@@ -306,7 +309,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
     async (prompt: string): Promise<boolean> => {
       if (submittingRef.current) return false;
       if (chatRunningRef.current) {
-        message.info('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问');
+        message.info(tr('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问'));
         return false;
       }
       const submittedProjectId = projectIdRef.current;
@@ -320,7 +323,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
           return false;
         }
         if (chatRunningRef.current) {
-          message.info('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问');
+          message.info(tr('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问'));
           return false;
         }
         return await onStartChatWithPrompt(prompt);
@@ -361,7 +364,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
       e?.preventDefault();
       if (submittingRef.current) return;
       if (chatRunningRef.current) {
-        message.info('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问');
+        message.info(tr('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问'));
         return;
       }
       const trimmed = chatDraft.trim();
@@ -378,7 +381,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
           return;
         }
         if (chatRunningRef.current) {
-          message.info('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问');
+          message.info(tr('当前项目有正在进行的研判对话，请先查看或停止后再发起新提问'));
           return;
         }
         const ok = await onStartChatWithPrompt(trimmed);
@@ -414,8 +417,8 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
             <button
               type="button"
               className="wk-ed-hero__edit"
-              title="编辑项目名称与简介"
-              aria-label="编辑项目名称与简介"
+              title={tr('编辑项目名称与简介')}
+              aria-label={tr('编辑项目名称与简介')}
               onClick={onEditMeta}
             >
               <RiEditLine size={13} />
@@ -429,20 +432,20 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
               className="wk-ed-hero__desc-add"
               onClick={onEditMeta}
             >
-              添加一句项目简介或汇报对象背景…
+              {tr('添加一句项目简介或汇报对象背景…')}
             </button>
           )}
         </header>
 
         {/* Centered Single-Purpose Project Inquiry Composer */}
-        <section className="wk-ed-omni" aria-label="项目研判对话输入框">
+        <section className="wk-ed-omni" aria-label={tr('项目研判对话输入框')}>
           {chatRunning && (
             <div className="wk-ed-running-hint" role="status">
               <RiLoader4Line size={13.5} className="spin" aria-hidden="true" />
               <span className="wk-ed-running-hint__text">
                 {runningSessionTitle
-                  ? `「${runningSessionTitle}」正在生成中，发起新提问前请先查看或停止`
-                  : '当前项目有一轮研判对话正在生成中，发起新提问前请先查看或停止'}
+                  ? tr('「{0}」正在生成中，发起新提问前请先查看或停止', runningSessionTitle)
+                  : tr('当前项目有一轮研判对话正在生成中，发起新提问前请先查看或停止')}
               </span>
               <div className="wk-ed-running-hint__acts">
                 <button
@@ -456,7 +459,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                     }
                   }}
                 >
-                  查看对话
+                  {tr('查看对话')}
                 </button>
                 <button
                   type="button"
@@ -465,7 +468,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                   onClick={() => void handleStopRunningChat()}
                 >
                   <RiStopFill size={10} aria-hidden="true" />
-                  <span>{stoppingChat ? '停止中…' : '停止'}</span>
+                  <span>{stoppingChat ? tr('停止中…') : tr('停止')}</span>
                 </button>
               </div>
             </div>
@@ -474,9 +477,9 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
           {!hasSelectedEngineCreds && (
             <ApiKeyBanner
               layout="inline"
-              title="当前模型未配置 API Key"
-              description="前往配置或在右下角切换已就绪引擎即可对话"
-              actionLabel="去配置"
+              title={tr('当前模型未配置 API Key')}
+              description={tr('前往配置或在右下角切换已就绪引擎即可对话')}
+              actionLabel={tr('去配置')}
               onAction={onOpenSettings}
             />
           )}
@@ -487,7 +490,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
               rows={2}
               className="wk-ed-composer__input"
               value={chatDraft}
-              placeholder={`基于「${project.name}」的脉络、资料与真题提问，打磨开场口播或模拟评委追问…`}
+              placeholder={tr('基于「{0}」的脉络、资料与真题提问，打磨开场口播或模拟评委追问…', project.name)}
               onChange={(e) => setChatDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -502,20 +505,20 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                 <button
                   type="button"
                   className="wk-ed-composer__ctx"
-                  title="查看当前挂载的项目知识脉络"
+                  title={tr('查看当前挂载的项目知识脉络')}
                   onClick={() => onOpenSheet({ section: 'wiki', slug: 'stance-and-redlines' })}
                 >
                   <ProjectIcon icon={project.icon} size={12.5} />
                   <span>{project.name}</span>
                   <i>
-                    {activePagesCount}/4 脉络 · {project.rawSources.length} 资料
+                    {tr('{0}/4 脉络 · {1} 资料', activePagesCount, project.rawSources.length)}
                   </i>
                 </button>
                 <Tooltip
                   title={
                     webSearch
-                      ? '已开启联网搜索（CLI 原生联网 / 支持的 API 原生联网；仍优先项目资料，点击关闭）'
-                      : '开启后允许 CLI 或支持的 API 使用自带联网搜索核查最新公网动态与竞品信息'
+                      ? tr('已开启联网搜索（CLI 原生联网 / 支持的 API 原生联网；仍优先项目资料，点击关闭）')
+                      : tr('开启后允许 CLI 或支持的 API 使用自带联网搜索核查最新公网动态与竞品信息')
                   }
                 >
                   <button
@@ -526,7 +529,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                     onClick={handleToggleWebSearch}
                   >
                     <RiGlobalLine size={12.5} aria-hidden="true" />
-                    <span>联网</span>
+                    <span>{tr('联网')}</span>
                   </button>
                 </Tooltip>
               </div>
@@ -552,8 +555,8 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                   type="submit"
                   className="wk-ed-send"
                   disabled={!canSendChat}
-                  aria-label="发送提问"
-                  title="Enter 发送，Shift+Enter 换行"
+                  aria-label={tr('发送提问')}
+                  title={tr('Enter 发送，Shift+Enter 换行')}
                 >
                   <RiArrowUpLine size={15} />
                 </button>
@@ -570,7 +573,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                 onClick={() => onOpenSheet({ section: 'triage' })}
               >
                 <RiErrorWarningLine size={12.5} aria-hidden="true" />
-                <span>裁决 {project.conflicts.length} 处口径冲突</span>
+                <span>{tr('裁决 {0} 处口径冲突', project.conflicts.length)}</span>
               </button>
             )}
             {pendingMemoryCount > 0 && (
@@ -580,7 +583,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                 onClick={() => onOpenSheet({ section: 'triage' })}
               >
                 <RiVoiceprintLine size={12.5} aria-hidden="true" />
-                <span>确认 {pendingMemoryCount} 条会议记忆</span>
+                <span>{tr('确认 {0} 条会议记忆', pendingMemoryCount)}</span>
               </button>
             )}
             <button
@@ -589,12 +592,12 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
               disabled={startingChat || chatRunning}
               onClick={() =>
                 void startChatWithLatestModel(
-                  `结合「${project.name}」的立场与核心数据，帮我提炼一段 30 秒开场定调口播。`,
+                  tr('结合「{0}」的立场与核心数据，帮我提炼一段 30 秒开场定调口播。', project.name),
                 )
               }
             >
               <RiMicLine size={12.5} aria-hidden="true" />
-              <span>提炼 30 秒定调口播</span>
+              <span>{tr('提炼 30 秒定调口播')}</span>
             </button>
             <button
               type="button"
@@ -602,12 +605,12 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
               disabled={startingChat || chatRunning}
               onClick={() =>
                 void startChatWithLatestModel(
-                  `请扮演挑剔的客户或评委，针对「${project.name}」最容易被挑战的薄弱点提出 2 个尖锐追问，并给出稳妥拆招话术。`,
+                  tr('请扮演挑剔的客户或评委，针对「{0}」最容易被挑战的薄弱点提出 2 个尖锐追问，并给出稳妥拆招话术。', project.name),
                 )
               }
             >
               <RiQuestionAnswerLine size={12.5} aria-hidden="true" />
-              <span>模拟评委尖锐追问</span>
+              <span>{tr('模拟评委尖锐追问')}</span>
             </button>
             <button
               type="button"
@@ -615,7 +618,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
               onClick={() => onCreatePpt()}
             >
               <RiSlideshow2Line size={12.5} aria-hidden="true" />
-              <span>前往制作 PPT</span>
+              <span>{tr('前往制作 PPT')}</span>
             </button>
           </div>
         </section>
@@ -624,7 +627,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
         <section className="wk-ed-sec">
           <div className="wk-ed-sec__head">
             <div className="wk-ed-sec__title">
-              <h2>演示方案</h2>
+              <h2>{tr('演示方案')}</h2>
               <span>{proposals.length}</span>
             </div>
             <div className="wk-ed-sec__acts">
@@ -635,7 +638,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                 onClick={onImportDeck}
               >
                 <RiUploadCloud2Line size={13} />
-                <span>导入 .pptx / .pdf</span>
+                <span>{tr('导入 .pptx / .pdf')}</span>
               </button>
               <button
                 type="button"
@@ -643,14 +646,14 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                 onClick={() => onCreatePpt()}
               >
                 <RiAddLine size={13.5} />
-                <span>新建 PPT</span>
+                <span>{tr('新建 PPT')}</span>
               </button>
             </div>
           </div>
 
           {proposals.length === 0 ? (
             <div className="wk-ed-empty-decks">
-              <span>当前项目暂无演示文稿，点击右上角「新建 PPT」直接基于本项目资料生成，或导入本地文稿。</span>
+              <span>{tr('当前项目暂无演示文稿，点击右上角「新建 PPT」直接基于本项目资料生成，或导入本地文稿。')}</span>
             </div>
           ) : (
             <>
@@ -682,12 +685,12 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                   {showAllProposals ? (
                     <>
                       <RiArrowUpSLine size={14} />
-                      <span>收起部分方案</span>
+                      <span>{tr('收起部分方案')}</span>
                     </>
                   ) : (
                     <>
                       <RiArrowDownSLine size={14} />
-                      <span>展开全部 {proposals.length} 份方案</span>
+                      <span>{tr('展开全部 {0} 份方案', proposals.length)}</span>
                     </>
                   )}
                 </button>
@@ -700,14 +703,14 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
         <section className="wk-ed-sec">
           <div className="wk-ed-sec__head">
             <div className="wk-ed-sec__title">
-              <h2>近期研判对话</h2>
+              <h2>{tr('近期研判对话')}</h2>
               <span>{sessions.length}</span>
             </div>
           </div>
 
           {sessions.length === 0 ? (
             <div className="wk-ed-empty-decks">
-              <span>在上方输入框提问，即可开启围绕本项目的上下文研判对话。</span>
+              <span>{tr('在上方输入框提问，即可开启围绕本项目的上下文研判对话。')}</span>
             </div>
           ) : (
             <div className="wk-ed-threads">
@@ -733,11 +736,11 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                         <RiChat3Line size={13.5} />
                       )}
                     </span>
-                    <span className="wk-ed-thread-row__title">{sess.title || '未命名对话'}</span>
+                    <span className="wk-ed-thread-row__title">{sess.title || tr('未命名对话')}</span>
                     <span className="wk-ed-thread-row__meta">
                       {isRunningHere
-                        ? '生成中… · 点击查看'
-                        : `${sess.messageCount} 条消息 · ${formatRelativeTime(sess.updatedAt)}`}
+                        ? tr('生成中… · 点击查看')
+                        : tr('{0} 条消息 · {1}', sess.messageCount, formatRelativeTime(sess.updatedAt))}
                     </span>
                   </button>
                 );

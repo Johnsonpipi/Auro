@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { BrowserWindow, screen } from 'electron';
 import { EventEmitter } from 'events';
 import { existsSync } from 'fs';
@@ -141,7 +142,7 @@ export class StagePlayer extends EventEmitter {
 
     const pdfFile = cachedDeckPdfPath(deck) ?? (isPdfPath(resolved) ? resolved : null);
     if (!pdfFile) {
-      throw new Error('找不到可用于应用内放映的画面缓存，请先同步文稿或在「放映 ▾」菜单中改用 PowerPoint 放映');
+      throw new Error(tr('找不到可用于应用内放映的画面缓存，请先同步文稿或在「放映 ▾」菜单中改用 PowerPoint 放映'));
     }
 
     const pending = { deckId: deck?.id, studioId: deck?.studio?.studioId };
@@ -245,7 +246,7 @@ export class StagePlayer extends EventEmitter {
     this.current = nextState;
 
     if (this.win && !this.win.isDestroyed()) {
-      this.win.setTitle(`放映 · ${deckTitle(nextState.name)}`);
+      this.win.setTitle(tr('放映 · {0}', deckTitle(nextState.name)));
       const target = await this.pickTargetDisplay();
       if (seq !== this.openSeq || closeGen !== this.closeSeq || !this.win || this.win.isDestroyed()) return;
       this.targetDisplayId = target.id;
@@ -270,7 +271,7 @@ export class StagePlayer extends EventEmitter {
       y: target.bounds.y,
       width: target.bounds.width,
       height: target.bounds.height,
-      title: `放映 · ${deckTitle(nextState.name)}`,
+      title: tr('放映 · {0}', deckTitle(nextState.name)),
       frame: false,
       backgroundColor: '#000000',
       autoHideMenuBar: true,
@@ -612,6 +613,12 @@ export class StagePlayer extends EventEmitter {
       return screen.getDisplayMatching(ref.getBounds());
     }
     return findInternalDisplay();
+  }
+
+  refreshTitle(): void {
+    if (this.win && !this.win.isDestroyed() && this.current) {
+      this.win.setTitle(tr('放映 · {0}', deckTitle(this.current.name)));
+    }
   }
 
   private pushToRenderer() {

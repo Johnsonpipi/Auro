@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { existsSync, renameSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 
@@ -34,7 +35,7 @@ export async function commitStagedDirectories<T>(entries: StagedDirectory[], ver
       }
     }
     // Never delete a backup that failed to restore.
-    if (failures.length) throw new AggregateError([error, ...failures], '目录回滚失败，已保留未恢复的备份', { cause: error });
+    if (failures.length) throw new AggregateError([error, ...failures], tr('目录回滚失败，已保留未恢复的备份'), { cause: error });
     throw error;
   }
   await Promise.all(backups.map(dir => rm(dir, { recursive: true, force: true }).catch(() => {})));

@@ -1,3 +1,5 @@
+import { tr } from './i18n';
+import { withOutputLanguage } from './output-language';
 import { readFile, stat } from 'fs/promises';
 import * as path from 'path';
 import { runAgyAcpTurn } from './agy-cli';
@@ -487,7 +489,7 @@ export function buildScopedIndexMarkdown(wiki: WikiDetail, scope: WikiChatScope 
   if (useWiki) {
     const pageRows = wiki.pages.map((p) => {
       const chars = isPlaceholderPage(p.markdown) ? 0 : p.markdown.trim().length;
-      return `- \`${p.slug}\` **${p.title}**（${chars} 字）：${p.summary}`;
+      return tr('- `{0}` **{1}**（{2} 字）：{3}', p.slug, p.title, chars, p.summary);
     });
     sections.push(`## 结构化页面\n${pageRows.join('\n')}`);
   }
@@ -496,8 +498,8 @@ export function buildScopedIndexMarkdown(wiki: WikiDetail, scope: WikiChatScope 
     const topQa = [...wiki.qaItems]
       .sort((a, b) => b.hits - a.hits)
       .slice(0, 8)
-      .map((q) => `- [${q.badge}] ${q.question}（${q.hits > 0 ? `实战 ${q.hits} 次` : '待实战'}）`);
-    sections.push(`## 高频答辩真题（Top ${topQa.length}）\n${topQa.length > 0 ? topQa.join('\n') : '（暂无沉淀真题）'}`);
+      .map((q) => `- [${q.badge}] ${q.question}（${q.hits > 0 ? tr('实战 {0} 次', q.hits) : tr('待实战')}）`);
+    sections.push(`## 高频答辩真题（Top ${topQa.length}）\n${topQa.length > 0 ? topQa.join('\n') : tr('（暂无沉淀真题）')}`);
   }
 
   return `${sections.join('\n\n')}\n`;
@@ -584,7 +586,7 @@ export async function resolveAttachmentTextBlock(
   if (imageNames.length > 0) {
     const supportsImages = options?.supportsImages !== false;
     if (!supportsImages) {
-      const engineName = options?.engineLabel || '当前 CLI 引擎';
+      const engineName = options?.engineLabel || tr('当前 CLI 引擎');
       sections.push(
         `## 本轮用户临时附加图片（当前引擎不支持传图）\n用户附加了图片：${imageNames.join('、')}，但 ${engineName} 未向模型传入图片二进制内容，你看不到图片画面。严禁猜测或编造图片内容；请如实说明无法查看图片，并建议切换至内置模型或 Antigravity CLI，或以文字描述图片关键信息。`,
       );
@@ -777,7 +779,7 @@ export function parseAndValidateWikiCitations(
           const bankSnippet = hitSnippetByKey?.get('qa:qa-bank');
           pushUnique({
             kind: 'qa',
-            label: '答辩真题库',
+            label: tr('答辩真题库'),
             ...(bankSnippet ? { snippet: bankSnippet } : {}),
           });
           continue;
@@ -851,7 +853,7 @@ export function parseAndValidateWikiCitations(
         } else if (hit.id === 'qa-bank') {
           pushUnique({
             kind: 'qa',
-            label: hit.label || '答辩真题库',
+            label: hit.label || tr('答辩真题库'),
             ...(hit.snippet ? { snippet: hit.snippet } : {}),
           });
         }
@@ -1003,7 +1005,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
       ? runtime.keySource !== 'none'
       : Boolean(runtime.apiKey) || runtime.keySource !== 'none';
     if (!hasConfiguredKey && !isLocal) {
-      throw new Error('请先在「设置 → 模型服务」中配置可用的 API Key，或切换至已就绪的 CLI 引擎后再使用项目 AI 对话');
+      throw new Error(tr('请先在「设置 → 模型服务」中配置可用的 API Key，或切换至已就绪的 CLI 引擎后再使用项目 AI 对话'));
     }
   }
 
@@ -1134,7 +1136,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
   const useQa = scope.qa !== false;
   const scopeKey = buildWikiChatScopeKey(scope);
   const scopedTools = buildScopedWikiTools(scope);
-  const systemPrompt = buildSystemPrompt(strictGrounding, scope, effectiveWebSearch);
+  const systemPrompt = withOutputLanguage(buildSystemPrompt(strictGrounding, scope, effectiveWebSearch));
   const staticPrefix = buildStaticPrefix(wiki, bundle, scope);
 
   const supportsImages = runtime.engine === 'builtin' || runtime.engine === 'antigravity-cli';
@@ -1190,7 +1192,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
         name: call.name,
         output: {
           ok: false,
-          error: `未知只读工具「${call.name}」；仅支持 search_wiki、read_wiki_page 与 read_raw_source`,
+          error: tr('未知只读工具「{0}」；仅支持 search_wiki、read_wiki_page 与 read_raw_source', call.name),
         },
       };
     }
@@ -1216,7 +1218,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
         id: stepId,
         kind: 'tool',
         name: 'search_wiki',
-        label: searchQuery ? `检索知识库：${searchQuery}` : '检索知识库',
+        label: searchQuery ? tr('检索知识库：{0}', searchQuery) : tr('检索知识库'),
         status: 'running',
         startedAt: toolStartedAt,
       };
@@ -1225,10 +1227,10 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
 
       try {
         if (!searchQuery) {
-          throw new Error('请提供非空的检索关键词 query');
+          throw new Error(tr('请提供非空的检索关键词 query'));
         }
         if (!effScope.wiki && !effScope.raw && !effScope.qa) {
-          throw new Error('当前对话已关闭所请求的知识库检索范围');
+          throw new Error(tr('当前对话已关闭所请求的知识库检索范围'));
         }
         if (effScope.raw && wiki.rawSources.length > 0) {
           await hydrateWikiRecallRawIndex(bundle, wiki);
@@ -1279,7 +1281,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
         }));
 
         const hitCount = pageItems.length + rawItems.length + qaItems.length + conflictItems.length;
-        toolStep.detail = hitCount > 0 ? `命中 ${hitCount} 处` : '未命中相关片段';
+        toolStep.detail = hitCount > 0 ? tr('命中 {0} 处', hitCount) : tr('未命中相关片段');
         toolStep.status = 'done';
         toolStep.finishedAt = Date.now();
         emitSnapshot();
@@ -1296,7 +1298,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
             qaItems,
             conflicts: conflictItems,
             ...(hitCount === 0
-              ? { note: '当前关键词未直接命中，可尝试同义词，或按目录直接调用 read_wiki_page / read_raw_source 查阅。' }
+              ? { note: tr('当前关键词未直接命中，可尝试同义词，或按目录直接调用 read_wiki_page / read_raw_source 查阅。') }
               : {}),
           },
         };
@@ -1319,9 +1321,9 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
       kind: 'tool',
       name: isPageTool ? 'read_wiki_page' : 'read_raw_source',
       label: isPageTool
-        ? `精读知识页：${wiki.pages.find((p) => p.slug === argSlug)?.title || argSlug || '目录'}`
-        : `查阅原始资料：${wiki.rawSources.find((r) => r.id === argSourceId)?.name || argSourceId}`,
-      ...(argQuery ? { detail: `检索「${argQuery}」` } : {}),
+        ? tr('精读知识页：{0}', wiki.pages.find((p) => p.slug === argSlug)?.title || argSlug || tr('目录'))
+        : tr('查阅原始资料：{0}', wiki.rawSources.find((r) => r.id === argSourceId)?.name || argSourceId),
+      ...(argQuery ? { detail: tr('检索「{0}」', argQuery) } : {}),
       status: 'running',
       startedAt: toolStartedAt,
     };
@@ -1338,47 +1340,47 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
       if (isPageTool) {
         if (argSlug === 'index') {
           if (!useWiki && !useQa) {
-            throw new Error('当前对话已关闭知识脉络与答辩真题检索范围，无法读取目录索引');
+            throw new Error(tr('当前对话已关闭知识脉络与答辩真题检索范围，无法读取目录索引'));
           }
           fullText = useWiki && useRaw && useQa ? bundle.indexMarkdown : buildScopedIndexMarkdown(wiki, scope);
         } else if (argSlug === 'qa-bank' || argSlug === 'qa') {
           if (!useQa) {
-            throw new Error('当前对话已关闭「答辩真题」检索范围，无法读取答辩真题库');
+            throw new Error(tr('当前对话已关闭「答辩真题」检索范围，无法读取答辩真题库'));
           }
           fullText = renderQaBankMarkdown(wiki.name, wiki.qaItems);
           mergeRetrievalHits([
             {
               kind: 'qa',
               id: 'qa-bank',
-              label: '答辩真题库',
-              snippet: wiki.qaItems.length > 0 ? `共 ${wiki.qaItems.length} 条答辩真题` : '暂无沉淀真题',
+              label: tr('答辩真题库'),
+              snippet: wiki.qaItems.length > 0 ? tr('共 {0} 条答辩真题', wiki.qaItems.length) : tr('暂无沉淀真题'),
             },
           ]);
         } else {
           if (!useWiki) {
-            throw new Error('当前对话已关闭「知识脉络」检索范围，无法读取结构化知识页');
+            throw new Error(tr('当前对话已关闭「知识脉络」检索范围，无法读取结构化知识页'));
           }
           const page = wiki.pages.find((p) => p.slug === argSlug);
           if (!page) {
-            throw new Error(`未找到页面 ${argSlug}`);
+            throw new Error(tr('未找到页面 {0}', argSlug));
           }
-          fullText = isPlaceholderPage(page.markdown) ? '（该页面暂未编译内容）' : page.markdown;
+          fullText = isPlaceholderPage(page.markdown) ? tr('（该页面暂未编译内容）') : page.markdown;
           mergeRetrievalHits([{ kind: 'page', id: page.slug, label: page.title, snippet: page.summary }]);
         }
       } else {
         if (!useRaw) {
-          throw new Error('当前对话已关闭「原始资料」检索范围，无法读取原始资料');
+          throw new Error(tr('当前对话已关闭「原始资料」检索范围，无法读取原始资料'));
         }
         maxChars = isAgyCli ? AGY_WIKI_TOOL_MAX_CHARS : DEFAULT_RAW_SOURCE_MAX_CHARS;
         const src = wiki.rawSources.find((r) => r.id === argSourceId);
         if (!src) {
-          throw new Error(`未找到原始资料 ${argSourceId}`);
+          throw new Error(tr('未找到原始资料 {0}', argSourceId));
         }
         rawSourceMeta = { id: src.id, name: src.name };
         const rawText = (await readWikiRawFile(wiki.id, src.relPath).catch(() => '')).trim();
         const queryThreshold = isAgyCli ? AGY_WIKI_TOOL_MAX_CHARS : 4_000;
         if (!rawText) {
-          fullText = '（原始资料内容为空或无法读取）';
+          fullText = tr('（原始资料内容为空或无法读取）');
         } else if (argQuery && rawText.length > queryThreshold) {
           const idx = indexPassages(splitPassages(rawText, 600).map((t) => ({ source: src.id, text: t })));
           const matched = topPassages(idx, argQuery, 6);
@@ -1403,8 +1405,8 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
       const nextOffset = hasMore ? offset + returnedChars : null;
       const content = untrustedAttrs ? wrapUntrustedDocument(untrustedAttrs, rawSlice) : rawSlice;
       if (hasMore || offset > 0) {
-        const rangeLabel = `${returnedChars}/${totalChars} 字`;
-        toolStep.detail = toolStep.detail ? `${toolStep.detail}（${rangeLabel}）` : rangeLabel;
+        const rangeLabel = tr('{0}/{1} 字', returnedChars, totalChars);
+        toolStep.detail = toolStep.detail ? `${toolStep.detail}${tr('（{0}）', rangeLabel)}` : rangeLabel;
       }
       toolStep.status = 'done';
       toolStep.finishedAt = Date.now();
@@ -1423,8 +1425,8 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
           ...(hasMore
             ? {
                 note: isPageTool
-                  ? '内容较长已分页返回，如需后续内容可传 offset 续读。'
-                  : '内容较长已分页返回，如需后续内容可传 offset 续读，或传 query 按关键词精准检索。',
+                  ? tr('内容较长已分页返回，如需后续内容可传 offset 续读。')
+                  : tr('内容较长已分页返回，如需后续内容可传 offset 续读，或传 query 按关键词精准检索。'),
               }
             : {}),
         },
@@ -1560,7 +1562,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
               name: tc.name,
               output: {
                 ok: false,
-                error: `单轮工具调用次数已达上限（${MAX_TOOLS_PER_ROUND} 次），请基于已有资料直接作答`,
+                error: tr('单轮工具调用次数已达上限（{0} 次），请基于已有资料直接作答', MAX_TOOLS_PER_ROUND),
               },
             });
             continue;
@@ -1571,7 +1573,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
               name: tc.name,
               output: {
                 ok: false,
-                error: '单轮工具返回内容总量已达安全上限，请基于已有资料直接作答',
+                error: tr('单轮工具返回内容总量已达安全上限，请基于已有资料直接作答'),
               },
             });
             continue;
@@ -1764,7 +1766,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
     cancelPendingEmit();
     closeThinking(false);
     if (!text.trim()) {
-      setFullText('当前未能生成有效回复，请换一种问法重试。');
+      setFullText(tr('当前未能生成有效回复，请换一种问法重试。'));
     }
     return snapshot(false, 'done');
   } catch (err) {
@@ -1773,13 +1775,13 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
     closeThinking(false);
     if (signal?.aborted || isAbortError(err)) {
       if (!text.trim()) {
-        setFullText('已停止生成。');
+        setFullText(tr('已停止生成。'));
       }
       return snapshot(false, 'stopped');
     }
     const errMsg = err instanceof Error ? err.message : String(err);
     if (!text.trim()) {
-      setFullText(`回复生成失败：${errMsg}`);
+      setFullText(tr('回复生成失败：{0}', errMsg));
     }
     return snapshot(false, 'error', errMsg);
   } finally {
@@ -1820,7 +1822,7 @@ interface QaExtractLlmOutput {
 }
 
 function deterministicQaFallback(question: string, answer: string): WikiQaDraft {
-  const cleanQ = question.replace(/\s+/g, ' ').trim().slice(0, 60) || '项目高频问题';
+  const cleanQ = question.replace(/\s+/g, ' ').trim().slice(0, 60) || tr('项目高频问题');
   const stripped = stripWikiCitationTokens(answer)
     .replace(/^#+\s*/gm, '')
     .replace(/\*\*/g, '')
@@ -1832,9 +1834,9 @@ function deterministicQaFallback(question: string, answer: string): WikiQaDraft 
   const lead = (lines[0] || stripped).slice(0, 60);
   const items = lines.slice(1, 4).map((l) => l.slice(0, 60));
   return {
-    badge: '项目口径',
+    badge: tr('项目口径'),
     question: cleanQ,
-    lead: lead || '结合项目实证口径直接回应。',
+    lead: lead || tr('结合项目实证口径直接回应。'),
     items: items.length > 0 ? items : [lead || stripped.slice(0, 60)],
   };
 }
@@ -1849,7 +1851,7 @@ export async function extractQaDraftFromAnswer(
 
   if (message.suggestedQa?.question?.trim() && message.suggestedQa.lead?.trim()) {
     draft = {
-      badge: message.suggestedQa.badge || '项目口径',
+      badge: message.suggestedQa.badge || tr('项目口径'),
       question: message.suggestedQa.question,
       lead: message.suggestedQa.lead,
       items: message.suggestedQa.items.length > 0 ? message.suggestedQa.items : [message.suggestedQa.lead],
@@ -1865,10 +1867,10 @@ export async function extractQaDraftFromAnswer(
             runWikiCompilerJson<T>(sys, parts, schema, opts));
         const cleanAnswer = message.text.replace(/\[(脉络|资料|真题|冲突):[^\]]+\]/g, '').slice(0, 4000);
         const out = await caller<QaExtractLlmOutput>(
-          QA_EXTRACT_SYSTEM_PROMPT,
+          withOutputLanguage(QA_EXTRACT_SYSTEM_PROMPT),
           [
             {
-              text: `## 项目名称\n${wiki.name}\n\n## 用户提问\n${precedingQuestion || '（无前置提问）'}\n\n## 助手回答\n${cleanAnswer}`,
+              text: `## 项目名称\n${wiki.name}\n\n## 用户提问\n${precedingQuestion || tr('（无前置提问）')}\n\n## 助手回答\n${cleanAnswer}`,
             },
           ],
           QA_EXTRACT_SCHEMA,
@@ -1880,7 +1882,7 @@ export async function extractQaDraftFromAnswer(
           : [];
         if (q && lead) {
           draft = {
-            badge: (typeof out?.badge === 'string' ? out.badge.trim() : '') || '项目口径',
+            badge: (typeof out?.badge === 'string' ? out.badge.trim() : '') || tr('项目口径'),
             question: q,
             lead,
             items: items.length > 0 ? items : [lead],

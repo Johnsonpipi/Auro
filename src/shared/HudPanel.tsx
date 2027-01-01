@@ -1,3 +1,4 @@
+import { tr } from '../../electron/i18n';
 import type { CSSProperties, PointerEventHandler, ReactNode, Ref } from 'react';
 import { hudClock } from '../../electron/pace';
 import { formatShortcutHint } from '../../electron/shortcuts';
@@ -8,10 +9,10 @@ import { formatShortcutLabel } from './platform';
 import './hud-panel.css';
 
 export const HUD_STYLES: { value: HudStyle; label: string; hint: string }[] = [
-  { value: 'glass', label: '深色', hint: '半透明深底，最不挡画面' },
-  { value: 'light', label: '浅色', hint: '白底黑字，配浅色 PPT 更顺眼' },
-  { value: 'contrast', label: '高对比', hint: '纯黑底、粗字、黄色重点，离得远也清楚' },
-  { value: 'caption', label: '字幕条', hint: '只留文字，像字幕一样不打扰' },
+  { value: 'glass', get label() { return tr('深色'); }, get hint() { return tr('半透明深底，最不挡画面'); } },
+  { value: 'light', get label() { return tr('浅色'); }, get hint() { return tr('白底黑字，配浅色 PPT 更顺眼'); } },
+  { value: 'contrast', get label() { return tr('高对比'); }, get hint() { return tr('纯黑底、粗字、黄色重点，离得远也清楚'); } },
+  { value: 'caption', get label() { return tr('字幕条'); }, get hint() { return tr('只留文字，像字幕一样不打扰'); } },
 ];
 
 interface Props {
@@ -68,11 +69,11 @@ export function HudPanel({
   const kDrag = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.dragToggle'));
   const dragLockKey = kDrag || '⌥⌘M';
   const dragBarText = dragTarget
-    ? `松手停在${dragTarget} · 按 ${dragLockKey} 锁定`
-    : `拖动调整位置或换屏 · 按 ${dragLockKey} 锁定`;
+    ? tr('松手停在{0} · 按 {1} 锁定', dragTarget, dragLockKey)
+    : tr('拖动调整位置或换屏 · 按 {0} 锁定', dragLockKey);
   const modesTitle = [
-    [kGuidance, kVerbatim].filter(Boolean).length ? `${[kGuidance, kVerbatim].filter(Boolean).join(' / ')} 切换` : '',
-    kRecord ? `${kRecord} 会议录音` : '',
+    [kGuidance, kVerbatim].filter(Boolean).length ? tr('{0} 切换', [kGuidance, kVerbatim].filter(Boolean).join(' / ')) : '',
+    kRecord ? tr('{0} 会议录音', kRecord) : '',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -93,10 +94,10 @@ export function HudPanel({
             </span>
           )}
           {showTime && <PaceClock pace={pace.hud} inQa={false} shortcuts={shortcuts} interactive={interactive} />}
-          {paused && <span className="hud-top__flag">屏幕镜像中，已暂停显示</span>}
-          {externalScreen && <span className="hud-top__flag">在「{externalScreen}」上 · 别让观众看到这块屏</span>}
+          {paused && <span className="hud-top__flag">{tr('屏幕镜像中，已暂停显示')}</span>}
+          {externalScreen && <span className="hud-top__flag">{tr('在「{0}」上 · 别让观众看到这块屏', externalScreen)}</span>}
           <span className="hud-top__spacer" />
-          {!stealth && <span className="hud-top__exposed">未隐身 · 会被录屏</span>}
+          {!stealth && <span className="hud-top__exposed">{tr('未隐身 · 会被录屏')}</span>}
           {look.style !== 'caption' && (
             <span className="hud-top__mode" title={interactive ? modesTitle || undefined : undefined}>
               {modeLabel || MODE_LABELS[mode]}
@@ -128,20 +129,20 @@ export function paceNeedsLook(p: Pick<PaceHud, 'phase' | 'segment' | 'remainingS
 function PaceClock({ pace, inQa, shortcuts, interactive = true }: { pace: PaceHud; inQa: boolean; shortcuts?: ShortcutBindings; interactive?: boolean }) {
   const ready = pace.phase === 'ready';
   const over = pace.remainingSec < 0;
-  const text = ready ? `${Math.round(pace.totalSec / 60)} 分钟` : hudClock(pace.remainingSec);
+  const text = ready ? tr('{0} 分钟', Math.round(pace.totalSec / 60)) : hudClock(pace.remainingSec);
   const className = ['hud-top__pace', `hud-top__pace--${over ? 'over' : pace.level}`, ready && 'is-ready', pace.phase === 'paused' && 'is-paused'].filter(Boolean).join(' ');
   const kToggle = formatShortcutLabel(formatShortcutHint(shortcuts, 'pace.toggle'));
   const title = ready
     ? kToggle
-      ? `${kToggle} 开始计时；进入放映会自动开始`
-      : '进入放映会自动开始计时'
+      ? tr('{0} 开始计时；进入放映会自动开始', kToggle)
+      : tr('进入放映会自动开始计时')
     : kToggle
-      ? `${kToggle} 暂停 / 继续`
+      ? tr('{0} 暂停 / 继续', kToggle)
       : undefined;
   return (
     <span className={className} title={interactive ? title : undefined}>
-      {pace.phase === 'paused' && <em>暂停</em>}
-      {pace.segment === 'qa' && !inQa && <em>答辩</em>}
+      {pace.phase === 'paused' && <em>{tr('暂停')}</em>}
+      {pace.segment === 'qa' && !inQa && <em>{tr('答辩')}</em>}
       {text}
     </span>
   );

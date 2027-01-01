@@ -103,6 +103,19 @@
   min-width: min(6em, 40%);
 }
 
+/* Leave room for both lines of a long template name beside the status tag. */
+html:lang(en) .studio-topbar--template .studio-topbar__title {
+  max-width: 280px;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-height: 1.2;
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
 .studio-project-picker {
   min-width: 0;
   max-width: min(152px, 40%);
@@ -121,6 +134,17 @@
   .studio-back-btn span,
   .studio-topbar__sep {
     display: none;
+  }
+}
+
+@container editor-crumb (max-width: 350px) {
+  html:lang(en) .studio-back-btn span,
+  html:lang(en) .studio-topbar__sep {
+    display: none;
+  }
+
+  html:lang(en) .studio-project-picker {
+    max-width: 50%;
   }
 }
 
@@ -6311,6 +6335,15 @@ button.studio-status-line:hover,
   text-overflow: ellipsis;
 }
 
+html:lang(en) .studio-sb-thumb__title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
 /* Right Column: Whisper Meta Bar + Progressive Actions + Direct Prose */
 .studio-sb-body-col {
   min-width: 0;
@@ -6528,6 +6561,26 @@ button.studio-status-line:hover,
   flex: none;
   opacity: 0;
   transition: opacity 130ms ease;
+}
+
+/* Keep word count, estimate and budget together. Move the whole action group
+   to the next line when an open budget editor or status badges need room. */
+html:lang(en) .studio-sb-meta-bar {
+  flex-wrap: wrap;
+  gap: 3px 6px;
+}
+
+html:lang(en) .studio-sb-meta-bar__left {
+  gap: 4px;
+}
+
+html:lang(en) .studio-sb-row-actions,
+html:lang(en) .studio-sb-edit-tools {
+  margin-inline-start: auto;
+}
+
+html:lang(en) .studio-sb-row-actions .studio-sb-ghost-btn:not(.studio-sb-ghost-btn--icon) {
+  padding-inline: 4px;
 }
 
 .studio-sb-row:hover .studio-sb-row-actions,
@@ -8217,6 +8270,11 @@ button.studio-status-line:hover,
     align-items: flex-start;
     gap: 12px;
     margin: 14px 16px 16px;
+  }
+  html:lang(en) .studio-sb-missing-bar {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
   }
   .studio-sb-missing-bar {
     flex-direction: column;
@@ -10145,8 +10203,16 @@ button.studio-status-line:hover,
   }
 }
 
+.studio-compact-only {
+  display: none;
+}
+
 /* Measure usable space after the sidebar and native window controls. */
 @container studio-header (max-width: 1000px) {
+  .studio-compact-only {
+    display: inline;
+  }
+
   .studio-compact-hide,
   .studio-step-count {
     display: none;

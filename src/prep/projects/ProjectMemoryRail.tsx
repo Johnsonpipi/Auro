@@ -1,3 +1,6 @@
+import { displayQaBadge, isWikiPagePlaceholder } from '../../../electron/wiki-locale';
+import { tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiAddLine,
   RiArrowRightSLine,
@@ -40,37 +43,34 @@ export const EDITORIAL_PAGE_META: Record<
 > = {
   'stance-and-redlines': {
     num: '01',
-    short: '立场与红线',
-    title: '立场与底线红线',
-    hint: '常驻答辩缓存 · 定位主张与绝不松口的商务/安全底线',
+    get short() { return tr('立场与红线'); },
+    get title() { return tr('立场与底线红线'); },
+    get hint() { return tr('常驻答辩缓存 · 定位主张与绝不松口的商务/安全底线'); },
   },
   'facts-and-metrics': {
     num: '02',
-    short: '核心数据',
-    title: '核心数据与事实',
-    hint: '已验证的指标、客户案例与数字口径',
+    get short() { return tr('核心数据'); },
+    get title() { return tr('核心数据与事实'); },
+    get hint() { return tr('已验证的指标、客户案例与数字口径'); },
   },
   'product-and-tech': {
     num: '03',
-    short: '产品与架构',
-    title: '产品与技术架构',
-    hint: '功能边界、私有化部署形态、集成方式与交付周期',
+    get short() { return tr('产品与架构'); },
+    get title() { return tr('产品与技术架构'); },
+    get hint() { return tr('功能边界、私有化部署形态、集成方式与交付周期'); },
   },
   'objections-and-comp': {
     num: '04',
-    short: '竞品与异议',
-    title: '竞品与异议拆解',
-    hint: '竞品差异化口径与常见质疑防守框架',
+    get short() { return tr('竞品与异议'); },
+    get title() { return tr('竞品与异议拆解'); },
+    get hint() { return tr('竞品差异化口径与常见质疑防守框架'); },
   },
 };
 
-export function isWikiPagePlaceholder(md: string): boolean {
-  const t = md.trim();
-  return !t || t.includes('（尚未导入资料，拖入项目文档或补充口述背景后将自动编译生成。）');
-}
+export { isWikiPagePlaceholder };
 
 function formatCompactChars(count: number): string {
-  if (count <= 0) return '空';
+  if (count <= 0) return tr('空');
   if (count >= 1000) return `${(count / 1000).toFixed(1)}k`;
   return String(count);
 }
@@ -100,13 +100,14 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
   onDropFiles,
   onOpenGlobalAssets,
 }: ProjectMemoryRailProps) {
+  useUiLocale();
   const { message } = AntApp.useApp();
   const assetCtx = useOptionalAssetLibraryContext();
 
   const { dragCount, dropProps } = useFileDrop({
     target: 'documents',
     disabled: isBusyHere,
-    disabledHint: '当前有资料正在编译，请等待本批完成后再拖入',
+    disabledHint: tr('当前有资料正在编译，请等待本批完成后再拖入'),
     onFiles: ({ paths }) => onDropFiles(paths),
   });
 
@@ -114,11 +115,11 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
     try {
       const res = await api.assetChooseFiles({ scope: 'project', wikiId: project.id });
       if (res.added.length > 0) {
-        message.success(`已将 ${res.added.length} 项素材归入「${project.name}」`);
+        message.success(tr('已将 {0} 项素材归入「{1}」', res.added.length, project.name));
       } else if (res.duplicates.length > 0) {
-        message.info(`项目中已存在相同素材（${res.duplicates.map((d) => d.name).join('、')}）`);
+        message.info(tr('项目中已存在相同素材（{0}）', res.duplicates.map((d) => d.name).join(tr('、'))));
       } else if (res.skipped.length > 0) {
-        message.warning(`已跳过 ${res.skipped.length} 个文件：${res.skipped[0].reason}`);
+        message.warning(tr('已跳过 {0} 个文件：{1}', res.skipped.length, res.skipped[0].reason));
       }
     } catch (err) {
       message.error(cleanAssetRpcError(err));
@@ -153,11 +154,11 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
         }
       }
       if (addedCount > 0) {
-        message.success(`已将 ${addedCount} 项素材归入「${project.name}」`);
+        message.success(tr('已将 {0} 项素材归入「{1}」', addedCount, project.name));
       } else if (dupCount > 0) {
-        message.info(`项目中已存在 ${dupCount} 项相同素材`);
+        message.info(tr('项目中已存在 {0} 项相同素材', dupCount));
       } else if (skippedCount > 0) {
-        message.warning(`有 ${skippedCount} 个素材未能入库`);
+        message.warning(tr('有 {0} 个素材未能入库', skippedCount));
       }
     },
   });
@@ -195,10 +196,10 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
 
     for (const m of meetings) {
       const ts = new Date(m.updatedAt).getTime() || m.startedAt || 0;
-      const modeText = m.mode === 'online' ? '线上双路' : m.mode === 'offline' ? '线下静默' : '导入音频';
+      const modeText = m.mode === 'online' ? tr('线上双路') : m.mode === 'offline' ? tr('线下静默') : tr('导入音频');
       const metaParts = [modeText];
-      if (m.pendingMemoryCount > 0) metaParts.push(`${m.pendingMemoryCount} 待入库`);
-      else if (m.committedMemoryCount > 0) metaParts.push(`已入库 ${m.committedMemoryCount}`);
+      if (m.pendingMemoryCount > 0) metaParts.push(tr('{0} 待入库', m.pendingMemoryCount));
+      else if (m.committedMemoryCount > 0) metaParts.push(tr('已入库 {0}', m.committedMemoryCount));
       metaParts.push(formatRelativeTime(m.updatedAt));
       items.push({
         key: `m:${m.id}`,
@@ -218,24 +219,24 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
         kind: 'raw',
         id: src.id,
         name: src.name,
-        meta: `${src.chars.toLocaleString()} 字 · ${formatRelativeTime(src.addedAt)}`,
+        meta: tr('{0} 字 · {1}', src.chars.toLocaleString(), formatRelativeTime(src.addedAt)),
         ts,
       });
     }
 
     items.sort((a, b) => b.ts - a.ts);
     return items;
-  }, [meetings, project.rawSources]);
+  }, [uiLocale(), meetings, project.rawSources]);
 
   return (
     <aside
       className={`wk-ed-rail ${dragCount ? 'is-drag' : ''}`}
-      aria-label="项目记忆索引栏"
+      aria-label={tr('项目记忆索引栏')}
       {...dropProps}
     >
-      <FileDropHint count={dragCount} label="松开导入项目资料" />
+      <FileDropHint count={dragCount} label={tr('松开导入项目资料')} />
       <div className="wk-ed-rail__head">
-        <span className="wk-ed-rail__title">项目记忆</span>
+        <span className="wk-ed-rail__title">{tr('项目记忆')}</span>
         <Dropdown
           trigger={['click']}
           placement="bottomRight"
@@ -244,35 +245,35 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
               {
                 key: 'files',
                 icon: <RiUploadCloud2Line size={14} />,
-                label: '上传文档（PDF / Word / PPTX / MD）',
+                label: tr('上传文档（PDF / Word / PPTX / MD）'),
                 disabled: isBusyHere,
                 onClick: onChooseFiles,
               },
               {
                 key: 'note',
                 icon: <RiStickyNoteAddLine size={14} />,
-                label: '粘贴口述笔记 / 背景…',
+                label: tr('粘贴口述笔记 / 背景…'),
                 disabled: isBusyHere,
                 onClick: onOpenNoteModal,
               },
               {
                 key: 'asset',
                 icon: <RiImageAddLine size={14} />,
-                label: '上传项目素材（Logo / 截图 / 图标）',
+                label: tr('上传项目素材（Logo / 截图 / 图标）'),
                 onClick: () => void handleUploadProjectAssets(),
               },
               { type: 'divider' },
               {
                 key: 'rec-online',
                 icon: <RiVoiceprintLine size={14} />,
-                label: '发起线上双路录音',
+                label: tr('发起线上双路录音'),
                 disabled: recordingActive,
                 onClick: () => onStartMeeting('online'),
               },
               {
                 key: 'rec-offline',
                 icon: <RiMicLine size={14} />,
-                label: '发起线下静默录音',
+                label: tr('发起线下静默录音'),
                 disabled: recordingActive,
                 onClick: () => onStartMeeting('offline'),
               },
@@ -285,7 +286,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
             disabled={isBusyHere}
           >
             <RiAddLine size={13} aria-hidden="true" />
-            <span>投喂 / 录音</span>
+            <span>{tr('投喂 / 录音')}</span>
           </button>
         </Dropdown>
       </div>
@@ -295,7 +296,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
         {triageTotal > 0 && (
           <div className="wk-ed-rail__sec">
             <div className="wk-ed-rail__sec-head">
-              <span>待确认</span>
+              <span>{tr('待确认')}</span>
               <span className="wk-ed-rail__warn-count">{triageTotal}</span>
             </div>
             <button
@@ -308,8 +309,8 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
                   <RiErrorWarningLine size={13.5} aria-hidden="true" />
                   <span>
                     {[
-                      project.conflicts.length > 0 ? `${project.conflicts.length} 冲突` : '',
-                      pendingMemoryCount > 0 ? `${pendingMemoryCount} 会议记忆` : '',
+                      project.conflicts.length > 0 ? tr('{0} 冲突', project.conflicts.length) : '',
+                      pendingMemoryCount > 0 ? tr('{0} 会议记忆', pendingMemoryCount) : '',
                     ]
                       .filter(Boolean)
                       .join(' · ')}
@@ -317,7 +318,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
                 </span>
                 <RiArrowRightSLine size={14} className="wk-ed-rail__chev" aria-hidden="true" />
               </div>
-              <span className="wk-ed-rail__triage-sub">展开宽屏对照裁决与一键入库</span>
+              <span className="wk-ed-rail__triage-sub">{tr('展开宽屏对照裁决与一键入库')}</span>
             </button>
           </div>
         )}
@@ -325,7 +326,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
         {/* 1. Four-Dimension Wiki Index */}
         <div className="wk-ed-rail__sec">
           <div className="wk-ed-rail__sec-head">
-            <span>知识脉络</span>
+            <span>{tr('知识脉络')}</span>
             <span className="wk-ed-rail__num">{compiledCount}/4</span>
           </div>
           <div className="wk-ed-rail__group">
@@ -338,7 +339,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
                   key={p.slug}
                   type="button"
                   className="wk-ed-rail__wiki-row"
-                  title={`点击宽屏精读「${meta.title}」`}
+                  title={tr('点击宽屏精读「{0}」', meta.title)}
                   onClick={() => onOpenSheet({ section: 'wiki', slug: p.slug })}
                 >
                   <span className="wk-ed-rail__wiki-num">{meta.num}</span>
@@ -357,13 +358,13 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
         {/* 2. Q&A Defense Bank Index */}
         <div className="wk-ed-rail__sec">
           <div className="wk-ed-rail__sec-head">
-            <span>答辩真题</span>
+            <span>{tr('答辩真题')}</span>
             <button
               type="button"
               className="wk-ed-rail__link"
               onClick={() => onOpenSheet({ section: 'qa' })}
             >
-              {project.qaItems.length > 0 ? `全部 ${project.qaItems.length}` : '去录入'}
+              {project.qaItems.length > 0 ? tr('全部 {0}', project.qaItems.length) : tr('去录入')}
             </button>
           </div>
           {project.qaItems.length === 0 ? (
@@ -372,7 +373,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
               className="wk-ed-rail__empty"
               onClick={() => onOpenSheet({ section: 'qa' })}
             >
-              暂无沉淀真题，可在对话后一键转存
+              {tr('暂无沉淀真题，可在对话后一键转存')}
             </button>
           ) : (
             <div className="wk-ed-rail__list">
@@ -385,7 +386,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
                 >
                   <strong>{q.question}</strong>
                   <span>
-                    {q.badge || '答辩真题'} · {q.hits > 0 ? `实战 ${q.hits} 次` : '待实战'}
+                    {displayQaBadge(q.badge) || tr('答辩真题')} · {q.hits > 0 ? tr('实战 {0} 次', q.hits) : tr('待实战')}
                   </span>
                 </button>
               ))}
@@ -396,7 +397,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
         {/* 3. Unified Files & Meetings Index */}
         <div className="wk-ed-rail__sec">
           <div className="wk-ed-rail__sec-head">
-            <span>资料与会议</span>
+            <span>{tr('资料与会议')}</span>
             <span className="wk-ed-rail__num">{unifiedFeed.length}</span>
           </div>
           {unifiedFeed.length === 0 ? (
@@ -406,7 +407,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
               disabled={isBusyHere}
               onClick={onChooseFiles}
             >
-              拖入文档或点击上方「投喂 / 录音」
+              {tr('拖入文档或点击上方「投喂 / 录音」')}
             </button>
           ) : (
             <div className="wk-ed-rail__list">
@@ -433,7 +434,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
                     <span>{item.meta}</span>
                   </div>
                   {item.hasPending && (
-                    <span className="wk-ed-rail__pending-dot" aria-label="有待入库记忆" />
+                    <span className="wk-ed-rail__pending-dot" aria-label={tr('有待入库记忆')} />
                   )}
                 </button>
               ))}
@@ -443,7 +444,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
                   className="wk-ed-rail__more"
                   onClick={() => onOpenSheet({ section: 'raw' })}
                 >
-                  查看全部 {unifiedFeed.length} 条资料与会议
+                  {tr('查看全部 {0} 条资料与会议', unifiedFeed.length)}
                 </button>
               )}
             </div>
@@ -455,23 +456,23 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
           className={`wk-ed-rail__sec wk-ed-rail__assets-zone ${assetDragCount ? 'is-asset-drag' : ''}`}
           {...assetDropProps}
         >
-          <FileDropHint count={assetDragCount} label="松开归入本项目素材" />
+          <FileDropHint count={assetDragCount} label={tr('松开归入本项目素材')} />
           <div className="wk-ed-rail__sec-head">
-            <span>项目素材</span>
+            <span>{tr('项目素材')}</span>
             <div className="wk-ed-rail__sec-acts">
               <button
                 type="button"
                 className="wk-ed-rail__link"
                 onClick={() => onOpenSheet({ section: 'assets' })}
               >
-                {projectAssets.length > 0 ? `全部 ${projectAssets.length}` : '管理'}
+                {projectAssets.length > 0 ? tr('全部 {0}', projectAssets.length) : tr('管理')}
               </button>
               {onOpenGlobalAssets && (
-                <Tooltip title="在全局资源库中查看与管理">
+                <Tooltip title={tr('在全局资源库中查看与管理')}>
                   <button
                     type="button"
                     className="wk-ed-rail__link-ico"
-                    aria-label="在全局资源库中打开"
+                    aria-label={tr('在全局资源库中打开')}
                     onClick={() => onOpenGlobalAssets(project.id)}
                   >
                     <RiArrowRightUpLine size={13} />
@@ -487,7 +488,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
               className="wk-ed-rail__empty"
               onClick={() => void handleUploadProjectAssets()}
             >
-              拖入图片 / SVG 或点击上传项目 Logo、截图与图标
+              {tr('拖入图片 / SVG 或点击上传项目 Logo、截图与图标')}
             </button>
           ) : (
             <>
@@ -516,7 +517,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
                 className="wk-ed-rail__more"
                 onClick={() => onOpenSheet({ section: 'assets' })}
               >
-                管理 {projectAssets.length} 项项目素材…
+                {tr('管理 {0} 项项目素材…', projectAssets.length)}
               </button>
             </>
           )}

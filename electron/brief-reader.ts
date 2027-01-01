@@ -1,3 +1,4 @@
+import { tr, uiLocale } from './i18n';
 import { execFile } from 'child_process';
 import { createHash } from 'crypto';
 import { readFile, stat } from 'fs/promises';
@@ -44,14 +45,14 @@ export async function readBriefFile(
   const name = path.basename(resolvedPath);
   const ext = path.extname(resolvedPath).slice(1).toLowerCase();
   if (!ext || !BRIEF_EXTENSIONS_SET.has(ext)) {
-    throw new Error(`「${name}」暂不支持作为文档资料读取`);
+    throw new Error(tr('「{0}」暂不支持作为文档资料读取', name));
   }
   const st = await stat(resolvedPath);
   if (!st.isFile()) {
-    throw new Error(`「${name}」不是有效的普通文件`);
+    throw new Error(tr('「{0}」不是有效的普通文件', name));
   }
   if (st.size > MAX_PLAIN_BRIEF_BYTES) {
-    throw new Error(`「${name}」文件过大（上限 ${Math.round(MAX_PLAIN_BRIEF_BYTES / 1048576)} MB）`);
+    throw new Error(tr('「{0}」文件过大（上限 {1} MB）', name, Math.round(MAX_PLAIN_BRIEF_BYTES / 1048576)));
   }
   let raw = '';
 
@@ -59,7 +60,8 @@ export async function readBriefFile(
     try {
       raw = platform === 'darwin' ? await readPdfText(resolvedPath) : await readPdfTextWithPdfJs(resolvedPath);
     } catch (err) {
-      throw new Error(`「${name}」${err instanceof Error ? err.message : '无法读取 PDF'}`, { cause: err });
+      const reason = err instanceof Error ? err.message : tr('无法读取 PDF');
+      throw new Error(`${tr('「{0}」', name)}${uiLocale() === 'en' ? ' ' : ''}${reason}`, { cause: err });
     }
   } else if (ext === 'docx') {
     raw = await readDocxText(resolvedPath).catch((err) => {
@@ -67,13 +69,13 @@ export async function readBriefFile(
       if (platform === 'darwin') {
         return exec('/usr/bin/textutil', ['-convert', 'txt', '-stdout', resolvedPath]);
       }
-      throw new Error(`无法解析「${name}」（DOCX 文件可能已损坏或受密码保护）`);
+      throw new Error(tr('无法解析「{0}」（DOCX 文件可能已损坏或受密码保护）', name));
     });
   } else if (ext === 'doc') {
     if (platform === 'darwin') {
       raw = await exec('/usr/bin/textutil', ['-convert', 'txt', '-stdout', resolvedPath]);
     } else {
-      throw new Error(`「${name}」为旧版 .doc 格式，Windows 暂不支持直接读取，请先另存为 .docx 或 .pdf 后再导入`);
+      throw new Error(tr('「{0}」为旧版 .doc 格式，Windows 暂不支持直接读取，请先另存为 .docx 或 .pdf 后再导入', name));
     }
   } else if (ext === 'rtf') {
     if (platform === 'darwin') {
@@ -89,14 +91,14 @@ export async function readBriefFile(
     }
   } else if (ext === 'pptx') {
     const slides = await readSlides(resolvedPath);
-    raw = slides.map((s) => `[P${s.index}] ${s.title}\n${s.text}${s.notes ? `\n备注：${s.notes}` : ''}`).join('\n\n');
+    raw = slides.map((s) => `[P${s.index}] ${s.title}\n${s.text}${s.notes ? ('\n' + tr('备注：{0}', s.notes)) : ''}`).join('\n\n');
   } else {
     raw = await readFile(resolvedPath, 'utf8');
   }
 
   const cleaned = cleanText(raw);
   if (!cleaned) {
-    throw new Error(`「${name}」没有读出文字内容（如果是扫描版图片 PDF，建议复制文字粘贴到补充说明里）`);
+    throw new Error(tr('「{0}」没有读出文字内容（如果是扫描版图片 PDF，建议复制文字粘贴到补充说明里）', name));
   }
   const text = cleaned.slice(0, MAX_FILE_CHARS);
   return { name, sourceId: briefSourceId(resolvedPath), chars: cleaned.length, text };
@@ -407,8 +409,8 @@ async function readPdfText(filePath: string): Promise<string> {
     ObjC.import('Quartz');
     var url = $.NSURL.fileURLWithPath(argv[0]);
     var doc = $.PDFDocument.alloc.initWithURL(url);
-    if (!doc || doc.isNil()) throw new Error('无法打开这份 PDF 文件，请检查文件是否损坏');
-    if (doc.isLocked) throw new Error('这份 PDF 设了密码保护，请先解除密码后再导入');
+    if (!doc || doc.isNil()) throw new Error(${JSON.stringify(tr('无法打开这份 PDF 文件，请检查文件是否损坏'))});
+    if (doc.isLocked) throw new Error(${JSON.stringify(tr('这份 PDF 设了密码保护，请先解除密码后再导入'))});
     var s = doc.string;
     return s && !s.isNil() ? s.js : '';
   }`;

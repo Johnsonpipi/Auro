@@ -1,3 +1,5 @@
+import { tr, translateFor, type UiLocale } from '../i18n';
+import { chartQuantity } from './units';
 import type { PptStyleId } from '../types';
 
 interface Metric {
@@ -44,6 +46,7 @@ export interface Dataset {
 }
 
 export interface SplitSpec {
+  locale?: UiLocale;
   version: 1;
   layout: 'split-4-8';
   datasets: [Dataset];
@@ -66,6 +69,7 @@ export type BusinessBlock =
   | { id: string; title: string; kind: 'kpi'; row: string; column: string; compare?: string };
 
 export interface BusinessSpec {
+  locale?: UiLocale;
   version: 1;
   layout: BusinessGrid;
   datasets: [Dataset];
@@ -142,7 +146,7 @@ export function growthLabel(from: bigint, to: bigint): string {
 export function storedValue(text: string, unit: string) {
   const value = decimal(text, 'value');
   if (unit !== '%') return text;
-  if (value % 100n) throw new ChartError('SOURCE', '百分比最多支持四位小数');
+  if (value % 100n) throw new ChartError('SOURCE', tr('百分比最多支持四位小数'));
   return formatDecimal(value / 100n).replace('−', '-');
 }
 
@@ -185,7 +189,7 @@ export function resolveComposition(spec: SplitSpec) {
   if (!column || !categoryColumn) {
     throw new ChartError('SOURCE', 'columns');
   }
-  const unit = column.unit ? checkedText(column.unit, 'unit', 16) : '';
+  const unit = column.unit ? checkedText(column.unit, 'unit', 24) : '';
   const percent = unit === '%';
   const data = table.rows.map(({ id, cells }) => {
     const label = cells?.[chart.category];
@@ -206,11 +210,13 @@ export function resolveComposition(spec: SplitSpec) {
   const explicitSpan = metric.from !== data[0].id || metric.to !== data.at(-1)!.id;
   const ordered = explicitSpan || isOrderedCategorySeries(categoryColumn.label, data.map(d => d.label));
 
-  let period = `${first.label} 至 ${last.label}`;
+  const locale = spec.locale ?? 'zh-CN';
+  const fmtDisplay = (value: bigint) => chartQuantity(formatDecimal(value), unit, locale, true);
+  let period = translateFor(locale, '{0} 至 {1}', first.label, last.label);
   let endpoints = (first === last ? [first] : [first, last]).map(p => ({
-    label: p.label, display: formatDecimal(p.value) + (unit ? ' ' + unit : ''),
+    label: p.label, display: fmtDisplay(p.value),
   }));
-  let metricLabel = percent ? '变化（百分点）' : first.value > 0n ? '区间增幅' : '区间变化' + (unit ? `（${unit}）` : '');
+  let metricLabel = percent ? translateFor(locale, '变化（百分点）') : first.value > 0n ? translateFor(locale, '区间增幅') : translateFor(locale, '区间变化') + (unit ? translateFor(locale, '（{0}）', unit) : '');
   let metricValue = !percent && first.value > 0n ? growthLabel(first.value, last.value) : formatDecimal(last.value - first.value);
 
   if (!ordered) {
@@ -220,30 +226,29 @@ export function resolveComposition(spec: SplitSpec) {
     const sum = data.reduce((acc, p) => acc + p.value, 0n);
     const allNonNeg = data.every(p => p.value >= 0n);
     const isShareComposition = percent && allNonNeg && sum >= 95n * SCALE && sum <= 105n * SCALE;
-    const fmtDisplay = (val: bigint) => formatDecimal(val) + (unit ? ' ' + unit : '');
     period = leader.label;
     if (isShareComposition) {
-      metricLabel = '最高占比';
+      metricLabel = translateFor(locale, '最高占比');
       metricValue = formatDecimal(leader.value) + '%';
       endpoints = (runnerUp ? [leader, runnerUp] : [leader]).map(p => ({
         label: p.label, display: fmtDisplay(p.value),
       }));
     } else if (percent) {
-      metricLabel = '最高项';
+      metricLabel = translateFor(locale, '最高项');
       metricValue = formatDecimal(leader.value) + '%';
       endpoints = (runnerUp ? [leader, runnerUp] : [leader]).map(p => ({
         label: p.label, display: fmtDisplay(p.value),
       }));
     } else if (allNonNeg && sum > 0n && data.length > 1) {
       const tenths = (leader.value * 1000n + sum / 2n) / sum;
-      metricLabel = '最高项占比';
+      metricLabel = translateFor(locale, '最高项占比');
       metricValue = String(tenths / 10n) + (tenths % 10n ? '.' + String(tenths % 10n) : '') + '%';
       endpoints = [
         { label: leader.label, display: fmtDisplay(leader.value) },
-        { label: '合计', display: fmtDisplay(sum) },
+        { label: translateFor(locale, '合计'), display: fmtDisplay(sum) },
       ];
     } else {
-      metricLabel = '最高项' + (unit ? `（${unit}）` : '');
+      metricLabel = translateFor(locale, '最高项') + (unit ? translateFor(locale, '（{0}）', unit) : '');
       metricValue = formatDecimal(leader.value);
       endpoints = (runnerUp ? [leader, runnerUp] : [leader]).map(p => ({
         label: p.label, display: fmtDisplay(p.value),

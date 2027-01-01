@@ -1,3 +1,5 @@
+import { tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiArrowDownSLine,
   RiCheckLine,
@@ -82,8 +84,8 @@ interface PickerModelItem {
 }
 
 const FALLBACK_MODELS: Record<FavBucket, Array<{ id: string; label: string }>> = {
-  antigravity: [{ id: '', label: 'Antigravity 默认模型' }],
-  codex: [{ id: '', label: 'Codex 默认模型' }],
+  antigravity: [{ id: '', get label() { return tr('Antigravity 默认模型'); } }],
+  codex: [{ id: '', get label() { return tr('Codex 默认模型'); } }],
   claude: [
     { id: 'sonnet', label: 'Claude Sonnet' },
     { id: 'opus', label: 'Claude Opus' },
@@ -112,11 +114,19 @@ function compactModelLabel(label: string): string {
     .trim();
 }
 
+// The adjacent logo identifies the provider. Keep the full ID in the tooltip
+// and in the picker, even when only the tier fits in the composer.
+function composerModelLabel(label: string): string {
+  return label
+    .replace(/^gemini-pro-latest(?=\s|$)/i, 'Pro')
+    .replace(/^gemini-flash-latest(?=\s|$)/i, 'Flash');
+}
+
 function engineTitle(engine: StudioAgentEngine, agent?: StudioAgentSettingsView): string {
-  if (engine === 'builtin') return '内置 Agent（API 模型）';
-  if (engine === 'codex-cli') return agent?.codexDetected ? 'Codex（本机）' : 'Codex CLI';
-  if (engine === 'claude-cli') return agent?.claudeDetected ? 'Claude Code（本机）' : 'Claude Code';
-  return agent?.agyDetected ? 'Antigravity（本机）' : 'Antigravity';
+  if (engine === 'builtin') return tr('内置 Agent（API 模型）');
+  if (engine === 'codex-cli') return agent?.codexDetected ? tr('Codex（本机）') : 'Codex CLI';
+  if (engine === 'claude-cli') return agent?.claudeDetected ? tr('Claude Code（本机）') : 'Claude Code';
+  return agent?.agyDetected ? tr('Antigravity（本机）') : 'Antigravity';
 }
 
 export const StudioModelPicker = memo(function StudioModelPicker({
@@ -138,6 +148,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
   variant = 'composer',
   onOpenSettings,
 }: StudioModelPickerProps) {
+  useUiLocale();
   const { message, modal } = AntApp.useApp();
   const isControlled = Boolean(controlledValue && onControlledChange);
   const allowedEngineList = useMemo<StudioAgentEngine[]>(
@@ -174,7 +185,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
     return [
       {
         id: activeLlmProfileId || 'default-api',
-        name: activeProvider === 'gemini' ? 'Google Gemini' : 'OpenAI 兼容',
+        name: activeProvider === 'gemini' ? 'Google Gemini' : tr('OpenAI 兼容'),
         provider: activeProvider,
         baseUrl: llmSettings?.baseUrl ?? '',
         model: activeBuiltinModel,
@@ -187,7 +198,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
         isActive: true,
       },
     ];
-  }, [activeBuiltinModel, activeLlmProfileId, activeProvider, hasKey, llmProfiles, llmSettings]);
+  }, [uiLocale(), activeBuiltinModel, activeLlmProfileId, activeProvider, hasKey, llmProfiles, llmSettings]);
 
   const activeProfile = useMemo(() => {
     if (isControlled && controlledValue?.profileId) {
@@ -553,7 +564,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
       };
     }
     return null;
-  }, [activeProfile, agyLive.models, codexLive.models, effectiveProfiles, inspectedItem, railTab]);
+  }, [uiLocale(), activeProfile, agyLive.models, codexLive.models, effectiveProfiles, inspectedItem, railTab]);
 
   const activeAgyEffort: AgyEffortLevel = isControlled
     ? activeEngine === 'antigravity-cli'
@@ -572,11 +583,11 @@ export const StudioModelPicker = memo(function StudioModelPicker({
     : (activeProfile?.thinkingEffort ?? llmSettings?.thinkingEffort ?? '');
   const activeAgyEffortMeta = useMemo(
     () => (activeEngine === 'antigravity-cli' ? resolveAgyEffortOptions(agyLive.models, activeModelId) : null),
-    [activeEngine, activeModelId, agyLive.models],
+    [uiLocale(), activeEngine, activeModelId, agyLive.models],
   );
   const activeCodexEffortMeta = useMemo(
     () => (activeEngine === 'codex-cli' ? resolveCodexEffortOptions(codexLive.models, activeModelId) : null),
-    [activeEngine, activeModelId, codexLive.models],
+    [uiLocale(), activeEngine, activeModelId, codexLive.models],
   );
 
   // Trigger pill label
@@ -595,7 +606,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
             ? activeAgyEffort
             : ((activeAgyEffortMeta.defaultEffort as AgyEffortLevel | undefined) ?? '');
         const effShort = effVal ? agyEffortShortLabel(effVal) : '';
-        return effShort && effShort !== '默认' ? `${baseName} ${effShort}` : baseName;
+        return effShort && effShort !== tr('默认') ? `${baseName} ${effShort}` : baseName;
       }
       return baseName;
     }
@@ -609,7 +620,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
             ? activeCodexEffort
             : ((activeCodexEffortMeta.defaultEffort as CodexEffortLevel | undefined) ?? '');
         const effShort = effVal ? codexEffortShortLabel(effVal) : '';
-        return effShort && effShort !== '默认' ? `${baseName} ${effShort}` : baseName;
+        return effShort && effShort !== tr('默认') ? `${baseName} ${effShort}` : baseName;
       }
       return baseName;
     }
@@ -620,13 +631,13 @@ export const StudioModelPicker = memo(function StudioModelPicker({
     const activeOpt = activeModelId
       ? labelLookup.get(`builtin:${activeProfile?.id}:${activeModelId}`)
       : undefined;
-    const baseName = activeOpt?.displayName || activeModelId || (variant === 'hub' ? '内置 Agent' : '内置');
+    const baseName = activeOpt?.displayName || activeModelId || (variant === 'hub' ? tr('内置 Agent') : tr('内置'));
     const optEfforts = activeOpt?.efforts;
     const effortSupported =
       !Array.isArray(optEfforts) || (optEfforts.length > 0 && (!activeApiEffort || optEfforts.includes(activeApiEffort)));
     const effShort = activeApiEffort && effortSupported ? llmEffortShortLabel(activeApiEffort) : '';
-    return effShort && effShort !== '默认' ? `${baseName} ${effShort}` : baseName;
-  }, [
+    return effShort && effShort !== tr('默认') ? `${baseName} ${effShort}` : baseName;
+  }, [uiLocale(),
     activeAgyEffort,
     activeAgyEffortMeta,
     activeApiEffort,
@@ -738,10 +749,10 @@ export const StudioModelPicker = memo(function StudioModelPicker({
 
         modal.confirm({
           centered: true,
-          title: '切换模型将使当前会话缓存失效',
-          content: `切换为「${displayTarget}」后，当前对话已建立的 Prompt 缓存（KV Cache）将失效，下一轮对话会重新发送完整上下文并增加冷启动耗时与 Token 消耗。是否继续切换？`,
-          okText: '确认切换',
-          cancelText: '取消',
+          title: tr('切换模型将使当前会话缓存失效'),
+          content: tr('切换为「{0}」后，当前对话已建立的 Prompt 缓存（KV Cache）将失效，下一轮对话会重新发送完整上下文并增加冷启动耗时与 Token 消耗。是否继续切换？', displayTarget),
+          okText: tr('确认切换'),
+          cancelText: tr('取消'),
           onOk: async () => {
             try {
               await onControlledChange(nextSelection);
@@ -761,14 +772,14 @@ export const StudioModelPicker = memo(function StudioModelPicker({
           if (val === activeAgyEffort) return;
           void api
             .updateSettings({ studioAgent: { agyEffort: val } })
-            .then(() => message.success(`思考强度已切换为 ${agyEffortShortLabel(val)}`))
+            .then(() => message.success(tr('思考强度已切换为 {0}', agyEffortShortLabel(val))))
             .catch((err) => message.error(err instanceof Error ? err.message : String(err)));
         } else if (target.engine === 'codex-cli') {
           const val = nextEffort as CodexEffortLevel;
           if (val === activeCodexEffort) return;
           void api
             .updateSettings({ studioAgent: { codexEffort: val } })
-            .then(() => message.success(`思考强度已切换为 ${codexEffortShortLabel(val)}`))
+            .then(() => message.success(tr('思考强度已切换为 {0}', codexEffortShortLabel(val))))
             .catch((err) => message.error(err instanceof Error ? err.message : String(err)));
         } else if (target.engine === 'builtin') {
           const val = nextEffort as LlmThinkingEffort;
@@ -778,7 +789,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
             : { llm: { thinkingEffort: val } };
           void api
             .updateSettings(patch)
-            .then(() => message.success(`思考强度已切换为 ${llmEffortShortLabel(val)}`))
+            .then(() => message.success(tr('思考强度已切换为 {0}', llmEffortShortLabel(val))))
             .catch((err) => message.error(err instanceof Error ? err.message : String(err)));
         }
         return;
@@ -883,21 +894,21 @@ export const StudioModelPicker = memo(function StudioModelPicker({
 
       if (!confirmCacheInvalidation) {
         void doSwitch()
-          .then(() => message.success(`已切换为 ${displayTarget}`))
+          .then(() => message.success(tr('已切换为 {0}', displayTarget)))
           .catch((err) => message.error(err instanceof Error ? err.message : String(err)));
         return;
       }
 
       modal.confirm({
         centered: true,
-        title: '切换模型将使当前会话缓存失效',
-        content: `切换为「${displayTarget}」后，当前对话已建立的 Prompt 缓存（KV Cache）将失效，下一轮对话会重新发送完整上下文并增加冷启动耗时与 Token 消耗。是否继续切换？`,
-        okText: '确认切换',
-        cancelText: '取消',
+        title: tr('切换模型将使当前会话缓存失效'),
+        content: tr('切换为「{0}」后，当前对话已建立的 Prompt 缓存（KV Cache）将失效，下一轮对话会重新发送完整上下文并增加冷启动耗时与 Token 消耗。是否继续切换？', displayTarget),
+        okText: tr('确认切换'),
+        cancelText: tr('取消'),
         onOk: async () => {
           try {
             await doSwitch();
-            message.warning(`已切换为 ${displayTarget}，当前会话缓存将从下一轮重新建立`);
+            message.warning(tr('已切换为 {0}，当前会话缓存将从下一轮重新建立', displayTarget));
           } catch (err) {
             message.error(err instanceof Error ? err.message : String(err));
           }
@@ -1053,12 +1064,12 @@ export const StudioModelPicker = memo(function StudioModelPicker({
     >
       <div className="studio-mp__main">
         {/* Column 1: Left Provider Rail */}
-        <nav className="studio-mp__rail" aria-label="引擎分类">
-          <Tooltip placement="left" title="已收藏模型">
+        <nav className="studio-mp__rail" aria-label={tr('引擎分类')}>
+          <Tooltip placement="left" title={tr('已收藏模型')}>
             <button
               type="button"
               className={`studio-mp__rail-btn ${railTab === 'favorites' ? 'is-active' : ''}`}
-              aria-label="已收藏模型"
+              aria-label={tr('已收藏模型')}
               onClick={() => {
                 setRailTab('favorites');
                 setHoveredKey(null);
@@ -1095,8 +1106,8 @@ export const StudioModelPicker = memo(function StudioModelPicker({
               ref={searchInputRef}
               type="text"
               className="studio-mp__search-input"
-              placeholder="搜索模型..."
-              aria-label="搜索模型"
+              placeholder={tr('搜索模型...')}
+              aria-label={tr('搜索模型')}
               aria-controls="studio-mp-listbox"
               aria-activedescendant={
                 activeIndex >= 0 && filteredItems[activeIndex] ? `studio-mp-opt-${activeIndex}` : undefined
@@ -1107,16 +1118,16 @@ export const StudioModelPicker = memo(function StudioModelPicker({
             />
           </div>
 
-          <div ref={listRef} id="studio-mp-listbox" className="studio-mp__list" role="listbox" aria-label="模型列表">
+          <div ref={listRef} id="studio-mp-listbox" className="studio-mp__list" role="listbox" aria-label={tr('模型列表')}>
             {filteredItems.length === 0 ? (
               <div className="studio-mp__empty">
                 {isLoadingTab
-                  ? '正在读取可用模型…'
+                  ? tr('正在读取可用模型…')
                   : railTab === 'favorites'
-                    ? '点击任意模型右侧星标即可收藏'
+                    ? tr('点击任意模型右侧星标即可收藏')
                     : query.trim()
-                      ? '未找到匹配的模型'
-                      : '暂无可用模型'}
+                      ? tr('未找到匹配的模型')
+                      : tr('暂无可用模型')}
               </div>
             ) : (
               filteredItems.map((item, idx) => {
@@ -1182,8 +1193,8 @@ export const StudioModelPicker = memo(function StudioModelPicker({
                         <button
                           type="button"
                           className={`studio-mp__star ${starred ? 'is-starred' : ''}`}
-                          aria-label={starred ? '取消收藏' : '收藏模型'}
-                          title={starred ? '取消收藏' : '收藏模型'}
+                          aria-label={starred ? tr('取消收藏') : tr('收藏模型')}
+                          title={starred ? tr('取消收藏') : tr('收藏模型')}
                           onClick={(e) => {
                             e.stopPropagation();
                             toggleStar(item);
@@ -1204,17 +1215,17 @@ export const StudioModelPicker = memo(function StudioModelPicker({
         {rightEffortMeta && (
           <div className="studio-mp__right">
             <div className="studio-mp__right-head">
-              <span className="studio-mp__right-title">思考强度</span>
+              <span className="studio-mp__right-title">{tr('思考强度')}</span>
               <span className="studio-mp__right-model" title={rightEffortMeta.model.label}>
                 {rightEffortMeta.shortName}
               </span>
             </div>
-            <div className="studio-mp__right-list" role="listbox" aria-label="思考强度">
+            <div className="studio-mp__right-list" role="listbox" aria-label={tr('思考强度')}>
               {!rightEffortMeta.supported ? (
                 <div className="studio-mp__effort-empty">
                   {rightEffortMeta.mode === 'antigravity'
-                    ? '该模型自动控制思考深度'
-                    : '该模型不支持手动调节思考强度'}
+                    ? tr('该模型自动控制思考深度')
+                    : tr('该模型不支持手动调节思考强度')}
                 </div>
               ) : (
                 rightEffortMeta.levels.map((lvl) => {
@@ -1267,7 +1278,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
             }}
           >
             <RiSettings3Line size={13} />
-            <span>管理引擎与 API…</span>
+            <span>{tr('管理引擎与 API…')}</span>
           </button>
         </div>
       )}
@@ -1283,25 +1294,25 @@ export const StudioModelPicker = memo(function StudioModelPicker({
 
   const triggerTooltip = useMemo(() => {
     if (open) return undefined;
-    if (scopeLabel === '讲稿模型') {
+    if (scopeLabel === tr('讲稿模型')) {
       return confirmCacheInvalidation
-        ? `讲稿模型：${triggerLabel}（与 PPT 页面模型分开记忆；切换模型将使当前会话缓存失效）`
-        : `讲稿模型：${triggerLabel}（与 PPT 页面模型分开记忆）`;
+        ? tr('讲稿模型：{0}（与 PPT 页面模型分开记忆；切换模型将使当前会话缓存失效）', triggerLabel)
+        : tr('讲稿模型：{0}（与 PPT 页面模型分开记忆）', triggerLabel);
     }
-    if (scopeLabel === 'PPT 页面模型') {
+    if (scopeLabel === tr('PPT 页面模型')) {
       return confirmCacheInvalidation
-        ? `PPT 页面模型：${triggerLabel}（与讲稿模型分开记忆；切换模型将使当前会话缓存失效）`
-        : `PPT 页面模型：${triggerLabel}（与讲稿模型分开记忆）`;
+        ? tr('PPT 页面模型：{0}（与讲稿模型分开记忆；切换模型将使当前会话缓存失效）', triggerLabel)
+        : tr('PPT 页面模型：{0}（与讲稿模型分开记忆）', triggerLabel);
     }
     if (scopeLabel) {
       return confirmCacheInvalidation
-        ? `${scopeLabel}：${triggerLabel}（切换模型将使当前会话缓存失效）`
-        : `${scopeLabel}：${triggerLabel}`;
+        ? tr('{0}：{1}（切换模型将使当前会话缓存失效）', scopeLabel, triggerLabel)
+        : tr('{0}：{1}', scopeLabel, triggerLabel);
     }
     return confirmCacheInvalidation
-      ? '切换模型与思考强度（切换模型将使当前会话缓存失效）'
-      : '切换模型与思考强度';
-  }, [confirmCacheInvalidation, open, scopeLabel, triggerLabel]);
+      ? tr('切换模型与思考强度（切换模型将使当前会话缓存失效）')
+      : tr('切换模型与思考强度');
+  }, [uiLocale(), confirmCacheInvalidation, open, scopeLabel, triggerLabel]);
 
   return (
     <Popover
@@ -1313,7 +1324,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
       classNames={{ root: 'studio-mp-overlay' }}
       content={popoverContent}
     >
-      <Tooltip title={triggerTooltip}>
+      <Tooltip title={!scopeLabel && !open && variant !== 'hub' ? `${triggerLabel} · ${triggerTooltip}` : triggerTooltip}>
         <button
           ref={triggerBtnRef}
           type="button"
@@ -1321,7 +1332,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
           disabled={disabled}
           aria-haspopup="dialog"
           aria-expanded={open}
-          aria-label={scopeLabel ? `选择${scopeLabel}` : '选择执行引擎与模型'}
+          aria-label={scopeLabel ? tr('选择{0}', scopeLabel) : tr('选择执行引擎与模型')}
         >
           {variant === 'hub' ? (
             <span className="studio-hub-engine-btn__icon" aria-hidden="true">
@@ -1343,7 +1354,7 @@ export const StudioModelPicker = memo(function StudioModelPicker({
             />
           )}
           <span className={variant === 'hub' ? 'studio-hub-engine-btn__label' : 'studio-composer-tool__model'}>
-            {triggerLabel}
+            {variant === 'hub' ? triggerLabel : composerModelLabel(triggerLabel)}
           </span>
           <RiArrowDownSLine
             size={variant === 'hub' ? 13 : 12}

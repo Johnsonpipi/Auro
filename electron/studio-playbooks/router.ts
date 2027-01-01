@@ -27,19 +27,19 @@ export interface PlaybookRouteRecommendation {
 }
 
 const EXPLICIT_MANUAL_RE =
-  /操作手册|使用手册|用户手册|上手手册|上手指南|操作指南|使用指南|实操手册|实操培训|培训手册|操作教程|使用教程|安装指南|配置手册|配置指南|运维手册|排错手册|故障排查手册|\b(?:user\s*manual|operation\s*manual|quick\s*start\s*guide|walkthrough|sop)\b/i;
+  /操作手册|使用手册|用户手册|上手手册|上手指南|操作指南|使用指南|实操手册|实操培训|培训手册|操作教程|使用教程|安装指南|配置手册|配置指南|运维手册|排错手册|故障排查手册|\b(?:user\s*(?:manual|guide)|training\s*manual|operations?\s*manual|installation\s*guide|getting\s*started\s*guide|quick\s*start\s*guide|walkthrough|sop)\b/i;
 
 const EXPLICIT_PRODUCT_RE =
-  /产品介绍|产品发布|新品发布|发布会|产品推介|产品宣讲|产品亮点|功能介绍|特性介绍|产品彩页|产品手册|功能路演|\b(?:product\s*intro|product\s*launch|product\s*showcase|feature\s*showcase|release\s*deck)\b/i;
+  /产品介绍|产品发布|新品发布|发布会|产品推介|产品宣讲|产品亮点|功能介绍|特性介绍|产品彩页|产品手册|功能路演|\b(?:product\s*(?:intro(?:duction)?|overview|demo|presentation)|product\s*launch|product\s*showcase|feature\s*showcase|release\s*deck)\b/i;
 
 const EXPLICIT_BP_RE =
   /商业计划书|融资路演|创投路演|投资人路演|融资计划书|创业计划书|(?:项目路演|融资|创业|路演|投资人|阅读版)\s*BP\b|(?:天使轮|种子轮|Pre-?A\s*轮?|A\s*轮|B\s*轮|C\s*轮)\s*(?:融资|路演|BP|计划书)|(?:撰写|制作|生成|整理|写|做|改)(?:一份|一套|个)?\s*BP\b|\bBP\s*(?:文稿|PPT|课件|大纲|路演)|\b(?:business\s*plan|investor\s*pitch|pitch\s*deck|investor\s*deck|fundraising\s*deck|vc\s*pitch)\b/i;
 
 const EXPLICIT_TECH_RE =
-  /技术方案|架构评审|技术评审|架构设计|系统架构设计|重构方案|性能优化方案|技术分享|故障复盘|事故复盘|线上故障|技术演进|容量规划|\b(?:rfc|tech\s*review|architecture\s*review|design\s*doc|postmortem|post-mortem|incident\s*review)\b/i;
+  /技术方案|架构评审|技术评审|架构设计|系统架构设计|重构方案|性能优化方案|技术分享|故障复盘|事故复盘|线上故障|技术演进|容量规划|\b(?:rfc|tech(?:nical)?\s*(?:review|proposal)|architecture\s*review|design\s*doc|postmortem|post-mortem|incident\s*review)\b/i;
 
 const EXPLICIT_WORK_REVIEW_RE =
-  /工作汇报|工作总结|经营复盘|业务复盘|季度复盘|月度复盘|年度复盘|项目复盘|季度汇报|月度汇报|年中总结|年终总结|年终汇报|述职汇报|周报|月报|季报|\bOKR\s*(?:复盘|汇报|总结|对账|回顾)|\b(?:qbr|mbr|wbr|quarterly\s*business\s*review|work\s*review|business\s*review|okr\s*review)\b/i;
+  /工作汇报|工作总结|经营复盘|业务复盘|季度复盘|月度复盘|年度复盘|项目复盘|季度汇报|月度汇报|年中总结|年终总结|年终汇报|述职汇报|周报|月报|季报|\bOKR\s*(?:复盘|汇报|总结|对账|回顾)|\b(?:qbr|mbr|wbr|(?:weekly|monthly|quarterly|annual)\s*(?:business\s*)?review|(?:weekly|monthly|quarterly|annual|status)\s*report|work\s*review|business\s*review|okr\s*review)\b/i;
 
 const EXPLICIT_RESEARCH_RE =
   /行业研究|行研|研报|调研报告|市场调研|行业调研|用户调研|竞品分析|竞品研究|竞品调研|行业报告|行业分析|市场分析报告|市场洞察|赛道分析|产业研究|咨询报告|\b(?:industry\s*research|market\s*research|research\s*report|competitive\s*analysis|competitor\s*analysis|market\s*analysis)\b/i;
@@ -48,15 +48,15 @@ const EXPLICIT_KEYNOTE_RE =
   /主题演讲|大会演讲|大会主旨|主旨演讲|峰会演讲|行业峰会|年度演讲|开幕演讲|\bTED\s*(?:演讲|风格)|大屏演讲|愿景宣讲|舞台演讲|\b(?:keynote|keynote\s*speech|conference\s*talk|ted\s*talk|plenary\s*talk)\b/i;
 
 const EXPLICIT_SOLUTION_RE =
-  /解决方案|售前方案|政企方案|投标方案|汇报方案|立项汇报|立项答辩|项目答辩|建设方案|实施方案|专项汇报/i;
+  /解决方案|售前方案|政企方案|投标方案|汇报方案|立项汇报|立项答辩|项目答辩|建设方案|实施方案|专项汇报|\b(?:solution (?:pitch|proposal|presentation)|sales proposal|implementation plan|project defense|project proposal|bid proposal)\b/i;
 
 const HANDOUT_MODE_RE =
-  /外发阅读|外发传阅|自学手册|自学阅读|静态阅读|静态手册|无需讲稿|不用讲演|不演讲|发给客户看|发给投资人看|外发给投资人|阅读版\s*BP|打印传阅|\bhandout\b/i;
+  /外发阅读|外发传阅|自学手册|自学阅读|静态阅读|静态手册|无需讲稿|不用讲演|不演讲|发给客户看|发给投资人看|外发给投资人|阅读版\s*BP|打印传阅|\b(?:handouts?|self[- ]study|for offline reading|printable guide)\b/i;
 
-const TRAINING_MODE_RE = /实操培训|现场带教|带教培训|新员工培训|上手培训|跟做演练/i;
+const TRAINING_MODE_RE = /实操培训|现场带教|带教培训|新员工培训|上手培训|跟做演练|\b(?:hands[- ]on training|new (?:hire|employee) training|training (?:session|workshop)|instructor[- ]led training)\b/i;
 
 const LIVE_TALK_MODE_RE =
-  /现场汇报|现场演讲|现场主讲|上台汇报|上台演讲|口头汇报|口播汇报|大会发言|路演演讲|用来现场讲|用于现场讲|\blive[\s-]*talk\b/i;
+  /现场汇报|现场演讲|现场主讲|上台汇报|上台演讲|口头汇报|口播汇报|大会发言|路演演讲|用来现场讲|用于现场讲|\blive[\s-]*(?:talk|presentation|pitch|speech)\b/i;
 
 const MANUAL_SIGNAL_RE =
   /步骤\s*[1一①]|第\s*[1一]\s*步|快捷键|常见报错|故障排查|点击【|菜单路径|前置条件|安装与配置/g;

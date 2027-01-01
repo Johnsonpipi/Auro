@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { createHash } from 'crypto';
 import { readFile, stat } from 'fs/promises';
 import JSZip from 'jszip';
@@ -23,7 +24,7 @@ export const MAX_PPTX_XML_ENTRY_BYTES = 10 * 1024 * 1024;
 export const MAX_PPTX_TOTAL_UNCOMPRESSED_BYTES = 80 * 1024 * 1024;
 
 export class ZipLimitError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly totalLimit = false) {
     super(message);
     this.name = 'ZipLimitError';
   }
@@ -41,13 +42,13 @@ export async function openBoundedZip(
   const st = await stat(filePath);
   if (st.size > limits.maxFileBytes) {
     throw new ZipLimitError(
-      `${limits.label}文件过大（${(st.size / 1048576).toFixed(1)} MB，上限 ${Math.round(limits.maxFileBytes / 1048576)} MB）`,
+      tr('{0}文件过大（{1} MB，上限 {2} MB）', limits.label, (st.size / 1048576).toFixed(1), Math.round(limits.maxFileBytes / 1048576)),
     );
   }
   const zip = await JSZip.loadAsync(await readFile(filePath));
   const entryCount = Object.keys(zip.files).length;
   if (entryCount > limits.maxEntries) {
-    throw new ZipLimitError(`${limits.label}压缩包条目数量过多（${entryCount} 个，上限 ${limits.maxEntries} 个）`);
+    throw new ZipLimitError(tr('{0}压缩包条目数量过多（{1} 个，上限 {2} 个）', limits.label, entryCount, limits.maxEntries));
   }
   return zip;
 }
@@ -59,7 +60,8 @@ export async function readBoundedZipEntryBuffer(
   const remainingBudget = opts.budget.maxTotalBytes - opts.budget.totalBytes;
   if (remainingBudget < 0) {
     throw new ZipLimitError(
-      `${opts.label}解压总大小超过上限（${Math.round(opts.budget.maxTotalBytes / 1048576)} MB）`,
+      tr('{0}解压总大小超过上限（{1} MB）', opts.label, Math.round(opts.budget.maxTotalBytes / 1048576)),
+      true,
     );
   }
 
@@ -77,12 +79,13 @@ export async function readBoundedZipEntryBuffer(
   if (typeof declared === 'number' && declared > 0) {
     if (declared > opts.maxEntryBytes) {
       throw new ZipLimitError(
-        `${opts.label}单个解压条目过大：${entry.name}（上限 ${Math.round(opts.maxEntryBytes / 1048576)} MB）`,
+        tr('{0}单个解压条目过大：{1}（上限 {2} MB）', opts.label, entry.name, Math.round(opts.maxEntryBytes / 1048576)),
       );
     }
     if (opts.budget.totalBytes + declared > opts.budget.maxTotalBytes) {
       throw new ZipLimitError(
-        `${opts.label}解压总大小超过上限（${Math.round(opts.budget.maxTotalBytes / 1048576)} MB）`,
+        tr('{0}解压总大小超过上限（{1} MB）', opts.label, Math.round(opts.budget.maxTotalBytes / 1048576)),
+        true,
       );
     }
   }
@@ -90,10 +93,11 @@ export async function readBoundedZipEntryBuffer(
   const makeLimitError = (exceededSingleEntry: boolean) =>
     exceededSingleEntry
       ? new ZipLimitError(
-          `${opts.label}单个解压条目过大：${entry.name}（上限 ${Math.round(opts.maxEntryBytes / 1048576)} MB）`,
+          tr('{0}单个解压条目过大：{1}（上限 {2} MB）', opts.label, entry.name, Math.round(opts.maxEntryBytes / 1048576)),
         )
       : new ZipLimitError(
-          `${opts.label}解压总大小超过上限（${Math.round(opts.budget.maxTotalBytes / 1048576)} MB）`,
+          tr('{0}解压总大小超过上限（{1} MB）', opts.label, Math.round(opts.budget.maxTotalBytes / 1048576)),
+          true,
         );
 
   // Hard-bounded native decompression: JSZip's pure-JS pako stream ignores destroy() on forged headers
@@ -311,11 +315,11 @@ async function parsePptx(pptxPath: string, extractMedia: boolean): Promise<PptxS
           data = await readBoundedZipEntryBuffer(entry, {
             maxEntryBytes: MAX_STUDIO_IMAGE_BYTES,
             budget: mediaBudget,
-            label: 'PPTX 图片',
+            label: tr('PPTX 图片'),
           });
         } catch (err) {
           if (err instanceof ZipLimitError) {
-            if (mediaBudget.totalBytes >= mediaBudget.maxTotalBytes || err.message.includes('总大小')) {
+            if (mediaBudget.totalBytes >= mediaBudget.maxTotalBytes || err.totalLimit) {
               mediaBudgetExhausted = true;
               continue;
             }
@@ -378,7 +382,7 @@ async function mediaPrint(
         const buf = await readBoundedZipEntryBuffer(entry, {
           maxEntryBytes: MAX_STUDIO_IMAGE_BYTES,
           budget,
-          label: 'PPTX 媒体',
+          label: tr('PPTX 媒体'),
         });
         prints.push(createHash('sha1').update(buf).digest('hex').slice(0, 8));
       } catch (err) {

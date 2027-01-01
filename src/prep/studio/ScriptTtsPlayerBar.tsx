@@ -1,3 +1,5 @@
+import { tr } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiCheckLine,
   RiCloseLine,
@@ -39,6 +41,7 @@ export const ScriptTtsPlayerBar = memo(function ScriptTtsPlayerBar({
   onJumpToActiveSlide,
   onOpenTtsSettings,
 }: ScriptTtsPlayerBarProps) {
+  useUiLocale();
   const [voiceOpen, setVoiceOpen] = useState(false);
   const { currentTime, duration } = useSyncExternalStore(
     tts.subscribePlayback,
@@ -50,7 +53,7 @@ export const ScriptTtsPlayerBar = memo(function ScriptTtsPlayerBar({
   const pageLabel = `P${String(tts.activeSlideIndex + 1).padStart(2, '0')}`;
   const pct = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
   const activeVoiceMeta = tts.voices.find((v) => v.id === tts.voice);
-  const voiceShortLabel = activeVoiceMeta?.label.split(/[（·—]/)[0].trim() || tts.voice || '默认音色';
+  const voiceShortLabel = activeVoiceMeta?.label.split(/[（(·—]/)[0].trim() || tts.voice || tr('默认音色');
 
   const voicePopover = (
     <div
@@ -60,7 +63,7 @@ export const ScriptTtsPlayerBar = memo(function ScriptTtsPlayerBar({
       style={studioTheme?.contrastStyle}
     >
       <div className="studio-tts-voice-pop__head">
-        <strong>切换试听音色</strong>
+        <strong>{tr('切换试听音色')}</strong>
         <span>{ttsProviderShortName(tts.provider)}</span>
       </div>
       <div className="studio-tts-voice-pop__list">
@@ -95,22 +98,22 @@ export const ScriptTtsPlayerBar = memo(function ScriptTtsPlayerBar({
           }}
         >
           <RiSettings3Line size={13} />
-          <span>配置 TTS API 与自定义音色…</span>
+          <span>{tr('配置 TTS API 与自定义音色…')}</span>
         </button>
       )}
     </div>
   );
 
   return (
-    <div className="studio-tts-bar-wrap" role="region" aria-label="口播稿试听播放器">
+    <div className="studio-tts-bar-wrap" role="region" aria-label={tr('口播稿试听播放器')}>
       <div className="studio-tts-bar">
         <div className="studio-tts-bar__transport">
-          <Tooltip title="上一页">
+          <Tooltip title={tr('上一页')}>
             <button
               type="button"
               className="studio-tts-bar__icon-btn"
               disabled={!tts.hasPrevSlide}
-              aria-label="试听上一页"
+              aria-label={tr('试听上一页')}
               onClick={tts.playPrev}
             >
               <RiSkipBackMiniFill size={15} />
@@ -120,7 +123,7 @@ export const ScriptTtsPlayerBar = memo(function ScriptTtsPlayerBar({
           <button
             type="button"
             className={`studio-tts-bar__play-btn ${tts.status === 'loading' ? 'is-loading' : ''}`}
-            aria-label={tts.status === 'playing' ? '暂停试听' : tts.status === 'loading' ? '取消合成' : '继续试听'}
+            aria-label={tts.status === 'playing' ? tr('暂停试听') : tts.status === 'loading' ? tr('取消合成') : tr('继续试听')}
             onClick={tts.togglePlayPause}
           >
             {tts.status === 'loading' ? (
@@ -132,12 +135,12 @@ export const ScriptTtsPlayerBar = memo(function ScriptTtsPlayerBar({
             )}
           </button>
 
-          <Tooltip title="下一页">
+          <Tooltip title={tr('下一页')}>
             <button
               type="button"
               className="studio-tts-bar__icon-btn"
               disabled={!tts.hasNextSlide}
-              aria-label="试听下一页"
+              aria-label={tr('试听下一页')}
               onClick={tts.playNext}
             >
               <RiSkipForwardMiniFill size={15} />
@@ -148,12 +151,12 @@ export const ScriptTtsPlayerBar = memo(function ScriptTtsPlayerBar({
         <button
           type="button"
           className="studio-tts-bar__meta"
-          title={`定位到 ${pageLabel} · ${tts.activeTitle}`}
+          title={tr('定位到 {0} · {1}', pageLabel, tts.activeTitle)}
           onClick={() => onJumpToActiveSlide?.(tts.activeSlideIndex!)}
         >
           <span className="studio-tts-bar__page">{pageLabel}</span>
           <span className="studio-tts-bar__title">
-            {tts.status === 'loading' ? `正在合成 ${tts.activeTitle}…` : tts.activeTitle}
+            {tts.status === 'loading' ? tr('正在合成 {0}…', tts.activeTitle) : tts.activeTitle}
           </span>
         </button>
 
@@ -167,7 +170,7 @@ export const ScriptTtsPlayerBar = memo(function ScriptTtsPlayerBar({
             step={0.1}
             value={Math.min(currentTime, duration > 0 ? duration : 1)}
             disabled={duration <= 0}
-            aria-label="播放进度"
+            aria-label={tr('播放进度')}
             style={{ '--tts-pct': `${pct}%` } as CSSProperties}
             onChange={(e) => tts.seek(Number(e.target.value))}
           />
@@ -175,7 +178,7 @@ export const ScriptTtsPlayerBar = memo(function ScriptTtsPlayerBar({
         </div>
 
         <div className="studio-tts-bar__controls">
-          <Tooltip title="切换试听倍速">
+          <Tooltip title={tr('切换试听倍速')}>
             <button type="button" className="studio-tts-bar__chip" onClick={tts.cycleSpeed}>
               {tts.speed.toFixed(tts.speed % 1 === 0 ? 1 : tts.speed * 100 % 10 === 0 ? 1 : 2)}×
             </button>
@@ -192,29 +195,29 @@ export const ScriptTtsPlayerBar = memo(function ScriptTtsPlayerBar({
             <button
               type="button"
               className={`studio-tts-bar__chip ${voiceOpen ? 'is-active' : ''}`}
-              title="切换音色或配置 TTS API"
+              title={tr('切换音色或配置 TTS API')}
             >
               <RiVolumeUpLine size={12} />
               <span>{voiceShortLabel}</span>
             </button>
           </Popover>
 
-          <Tooltip title={tts.autoNext ? '已开启连播：播完自动续播下一页并预合成' : '开启连播下一页，检验跨页衔接'}>
+          <Tooltip title={tts.autoNext ? tr('已开启连播：播完自动续播下一页并预合成') : tr('开启连播下一页，检验跨页衔接')}>
             <button
               type="button"
               className={`studio-tts-bar__chip ${tts.autoNext ? 'is-active' : ''}`}
               onClick={() => tts.setAutoNext(!tts.autoNext)}
             >
               <RiPlayList2Line size={12} />
-              <span>连播</span>
+              <span>{tr('连播')}</span>
             </button>
           </Tooltip>
 
-          <Tooltip title="停止并关闭试听">
+          <Tooltip title={tr('停止并关闭试听')}>
             <button
               type="button"
               className="studio-tts-bar__icon-btn"
-              aria-label="停止并关闭试听"
+              aria-label={tr('停止并关闭试听')}
               onClick={tts.stop}
             >
               <RiCloseLine size={15} />

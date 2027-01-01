@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { net } from 'electron';
 import {
   buildGeminiThinkingConfig,
@@ -630,7 +631,7 @@ export function createGeminiPartAccumulator(callbacks: AgentTurnCallbacks = {}) 
     }
     if (reply.error) {
       throw new LlmError(
-        reply.error.message ?? 'Gemini 流式调用中断',
+        reply.error.message ?? tr('Gemini 流式调用中断'),
         classifySseErrorStatus(reply.error.code, (reply.error as { status?: unknown }).status, reply.error.message),
       );
     }
@@ -718,10 +719,10 @@ export function createGeminiPartAccumulator(callbacks: AgentTurnCallbacks = {}) 
   const result = (): AgentTurnResult => {
     if (!text.trim() && toolCalls.length === 0) {
       if (blockReason) {
-        throw new LlmError(`Gemini 拦截了本次请求（blockReason: ${blockReason}）`, 400);
+        throw new LlmError(tr('Gemini 拦截了本次请求（blockReason: {0}）', blockReason), 400);
       }
       if (finishReason && !['STOP', 'MAX_TOKENS'].includes(finishReason)) {
-        throw new LlmError(`Gemini 异常终止生成（finishReason: ${finishReason}）`, 0);
+        throw new LlmError(tr('Gemini 异常终止生成（finishReason: {0}）', finishReason), 0);
       }
     }
     return {
@@ -774,7 +775,7 @@ async function runGeminiAgentTurn(
 ): Promise<AgentTurnResult> {
   const key = options.apiKey ?? currentSettings().apiKey;
   if (!key) {
-    throw new LlmError('还没有配置 Gemini API Key，请先到「设置 → 模型与服务」里填写', 0);
+    throw new LlmError(tr('还没有配置 Gemini API Key，请先到「设置 → 模型与服务」里填写'), 0);
   }
   const baseUrl = (options.baseUrl ?? GEMINI_API).replace(/\/+$/, '');
   const doFetch = options.fetchImpl ?? defaultFetch();
@@ -973,7 +974,7 @@ async function runGeminiAgentTurn(
       try {
         parsedBody = JSON.parse(rawJson);
       } catch {
-        throw new LlmError(`Gemini 返回了无效 JSON 响应：${rawJson.slice(0, 180)}`, 502);
+        throw new LlmError(tr('Gemini 返回了无效 JSON 响应：{0}', rawJson.slice(0, 180)), 502);
       }
       const items = Array.isArray(parsedBody) ? parsedBody : [parsedBody];
       for (const item of items) {
@@ -984,7 +985,7 @@ async function runGeminiAgentTurn(
       return resTurn;
     }
 
-    if (!res.body) throw new LlmError('Gemini 没有返回内容（空响应）', 0);
+    if (!res.body) throw new LlmError(tr('Gemini 没有返回内容（空响应）'), 0);
 
     const reader = res.body.getReader();
     const chunkReader = createStreamChunkReader(reader, SSE_CHUNK_IDLE_TIMEOUT_MS, options.signal);
@@ -1003,9 +1004,9 @@ async function runGeminiAgentTurn(
           } catch (err) {
             if (err instanceof LlmError) throw err;
           }
-          throw new LlmError(`Gemini 流式接口返回了非 SSE 响应：${sse.nonDataSample.slice(0, 180)}`, 502);
+          throw new LlmError(tr('Gemini 流式接口返回了非 SSE 响应：{0}', sse.nonDataSample.slice(0, 180)), 502);
         }
-        throw new LlmError('模型流式连接提前断开（未收到任何数据事件）', 502);
+        throw new LlmError(tr('模型流式连接提前断开（未收到任何数据事件）'), 502);
       }
       const resTurn = acc.result();
       persistGeminiCapabilities();
@@ -1016,7 +1017,7 @@ async function runGeminiAgentTurn(
     }
   }
 
-  throw lastError ?? new LlmError('Gemini 请求参数不兼容', 400);
+  throw lastError ?? new LlmError(tr('Gemini 请求参数不兼容'), 400);
 }
 
 // ── OpenAI-Compatible Tool-Calling (/chat/completions) ────────────────────────
@@ -1310,7 +1311,7 @@ export function createOpenAiStreamAccumulator(callbacks: AgentTurnCallbacks = {}
     }
     if (chunk.error) {
       throw new LlmError(
-        chunk.error.message ?? '模型流式输出中断',
+        chunk.error.message ?? tr('模型流式输出中断'),
         classifySseErrorStatus(chunk.error.code, chunk.error.type, chunk.error.message),
       );
     }
@@ -1409,7 +1410,7 @@ export function createOpenAiStreamAccumulator(callbacks: AgentTurnCallbacks = {}
       }));
 
     if (!text.trim() && toolCalls.length === 0 && finishReason === 'content_filter') {
-      throw new LlmError('模型内容安全过滤器拦截了本次响应（finish_reason: content_filter）', 400);
+      throw new LlmError(tr('模型内容安全过滤器拦截了本次响应（finish_reason: content_filter）'), 400);
     }
 
     return {
@@ -1455,7 +1456,7 @@ async function runOpenAiAgentTurn(
     baseUrl.toLowerCase() !== normalizedCfgBaseUrl.toLowerCase();
   const key = options.apiKey ?? llmApiKey(baseUrl);
   if (!key && !isLocalEndpoint(baseUrl)) {
-    throw new LlmError('还没有配置模型服务的 API Key，请先到「设置 → 模型与服务」里填写', 0);
+    throw new LlmError(tr('还没有配置模型服务的 API Key，请先到「设置 → 模型与服务」里填写'), 0);
   }
 
   const doFetch = options.fetchImpl ?? defaultFetch();
@@ -1567,7 +1568,7 @@ async function runOpenAiAgentTurn(
       }));
 
     if (!fullText.trim() && toolCalls.length === 0 && finishReason === 'content_filter') {
-      throw new LlmError('模型内容安全过滤器拦截了本次响应（finish_reason: content_filter）', 400);
+      throw new LlmError(tr('模型内容安全过滤器拦截了本次响应（finish_reason: content_filter）'), 400);
     }
     const usage = parseOpenAiUsage(json.usage);
 
@@ -1655,7 +1656,7 @@ async function runOpenAiAgentTurn(
           try {
             nonStreamJson = JSON.parse(rawText) as OpenAiNonStreamReply;
           } catch {
-            throw new LlmError(`模型返回了无效 JSON 响应：${rawText.slice(0, 180)}`, 502);
+            throw new LlmError(tr('模型返回了无效 JSON 响应：{0}', rawText.slice(0, 180)), 502);
           }
         } else if (isJsonContentType(res.headers?.get('content-type'))) {
           jsonFallbackRaw = await readResponseTextWithSignal(res, fetchTimeout.signal);
@@ -1700,14 +1701,14 @@ async function runOpenAiAgentTurn(
         try {
           parsedJson = JSON.parse(rawJson) as OpenAiNonStreamReply;
         } catch {
-          throw new LlmError(`模型返回了无效 JSON 响应：${rawJson.slice(0, 180)}`, 502);
+          throw new LlmError(tr('模型返回了无效 JSON 响应：{0}', rawJson.slice(0, 180)), 502);
         }
         const parsedReply = parseNonStreamReply(parsedJson);
         persistCapabilities();
         return parsedReply;
       }
 
-      if (!res.body) throw new LlmError('模型没有返回内容（空响应）', 0);
+      if (!res.body) throw new LlmError(tr('模型没有返回内容（空响应）'), 0);
       const acc = createOpenAiStreamAccumulator(options);
       const reader = res.body.getReader();
       const chunkReader = createStreamChunkReader(reader, SSE_CHUNK_IDLE_TIMEOUT_MS, options.signal);
@@ -1737,9 +1738,9 @@ async function runOpenAiAgentTurn(
           } catch (err) {
             if (err instanceof LlmError) throw err;
           }
-          throw new LlmError(`模型流式接口返回了非 SSE 响应：${sse.nonDataSample.slice(0, 180)}`, 502);
+          throw new LlmError(tr('模型流式接口返回了非 SSE 响应：{0}', sse.nonDataSample.slice(0, 180)), 502);
         }
-        throw new LlmError('模型流式连接提前断开（未收到任何数据事件）', 502);
+        throw new LlmError(tr('模型流式连接提前断开（未收到任何数据事件）'), 502);
       }
       persistCapabilities();
       return acc.finish();
@@ -1853,5 +1854,5 @@ async function runOpenAiAgentTurn(
     }
   }
 
-  throw lastError ?? new LlmError('模型工具调用请求参数不兼容', 400);
+  throw lastError ?? new LlmError(tr('模型工具调用请求参数不兼容'), 400);
 }

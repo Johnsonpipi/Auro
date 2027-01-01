@@ -1,6 +1,7 @@
 // Pacing arithmetic: splitting a set length over the slides, and how far the talk is from that plan.
 // Pure functions with no Electron imports, so the prep window can use them too and they are easy to test.
 
+import { countNoun, tr, uiLocale } from './i18n';
 import type { DeckSlide, DeckTiming, PaceLevel, SlidePlan, SlideSource } from './types';
 
 export const STEP_SEC = 5; // budgets move in 5-second steps
@@ -122,6 +123,45 @@ export function normalizeScriptText(text: string): string {
     .trim();
 }
 
+// A breath mark after punctuation already has a pause. Preserve one space
+// after English punctuation and the slash in a URL, file path or ratio.
+function stripRedundantPauses(text: string): string {
+  return text
+    .replace(/^[ \t]*\/(?:[ \t]+|$)|[ \t]+\/[ \t]*$/gm, '')
+    .replace(/([.!?,;:…][”"’)]?(?:\*\*)?)[ \t]+\/[ \t]+/g, '$1 ')
+    .replace(/[ \t]+\/[ \t]+(?=[.!?,;:])/g, '');
+}
+
+// Render the same pauses in speaker notes and the audio preview. Only a
+// space-padded slash is a pause in English. Keep labels like LMS / CMS.
+export function readableEnglishScript(text: string): string {
+  return stripRedundantPauses(text.replace(/\*\*([^*\n]+)\*\*/g, '$1'))
+    .replace(/[ \t]+\/[ \t]+/g, (mark, offset: number, input: string) => {
+      const left = input.slice(Math.max(0, offset - 14), offset);
+      const right = input.slice(offset + mark.length, offset + mark.length + 14);
+      if (/\b[A-Z]{2,10}$/.test(left) && /^[A-Z]{2,10}\b/.test(right)) return mark;
+      if (/\d$/.test(left) && /^\d/.test(right)) return mark;
+      return ', ';
+    })
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+// Keep leading whitespace on each sentence so adjacent sentences can be
+// rejoined without inserting spaces into Chinese or losing them in English.
+export function splitSpeechSentences(text: string): string[] {
+  const parts: string[] = [];
+  for (const part of text.split(/(?<=[。！？；])|(?<=[.!?;])(?=\s)|(?<=[!?;])(?=\p{Script=Han})/u)) {
+    const last = parts.at(-1);
+    if (last && /\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|e\.g|i\.e|(?:[a-z]\.)+[a-z])\.$/i.test(last)) {
+      parts[parts.length - 1] += part;
+    } else {
+      parts.push(part);
+    }
+  }
+  return parts;
+}
+
 // Strips objectively malformed AI-generated pause slashes ("/" adjacent to terminal punctuation or line edges)
 // while protecting real URLs (https://example.org/docs/), POSIX/Chinese file paths (/项目资料/演示稿/),
 // ratios (138/86), and paired labels (LMS / CMS).
@@ -164,7 +204,7 @@ function stripMalformedAiPauseSlashes(text: string): string {
 // Post-processor for LLM-generated scripts: strips malformed AI pause slashes and enforces calm,
 // readable emphasis by capping excessive `**bold**` spans (never touches user manual edits).
 export function cleanGeneratedScript(text: string, maxBoldMarks = 3): string {
-  const normalized = stripMalformedAiPauseSlashes(normalizeScriptText(text));
+  const normalized = stripMalformedAiPauseSlashes(stripRedundantPauses(normalizeScriptText(text)));
   if (!normalized || maxBoldMarks < 0) return normalized;
   const matches = [...normalized.matchAll(/\*\*([^*\n]+)\*\*/g)];
   if (matches.length <= maxBoldMarks) return normalized;
@@ -193,8 +233,32 @@ export function cleanGeneratedScript(text: string, maxBoldMarks = 3): string {
 export function scriptLength(script: string): number {
   const bare = normalizeScriptText(script).replace(/\*\*|\//g, ' ');
   const cjk = bare.match(/[\u3400-\u9fff]/g)?.length ?? 0;
-  const words = bare.match(/[A-Za-z0-9][A-Za-z0-9.%'-]*/g)?.length ?? 0;
+  // Count contractions, hyphenated words, accents and formatted figures once.
+  const words = bare.normalize('NFC').match(/[\p{Script=Latin}0-9]+(?:(?:[.’'‑-]|(?<=\d),(?=\d))[\p{Script=Latin}0-9]+)*/gu)?.length ?? 0;
   return cjk + words * 2;
+}
+
+// Persist timing in the original units. English rates and script estimates
+// are expressed in words, using the same weight as scriptLength above.
+export function displaySpeechUnits(units: number): number {
+  return uiLocale() === 'en' ? Math.round(units / 2) : units;
+}
+
+// Reading-time units are not text counts. A script that contains Han text
+// gets a character count in English, even when the surrounding UI uses wpm.
+export function scriptCounts(script: string) {
+  const scriptChars = scriptLength(script);
+  const scriptTextChars = /\p{Script=Han}/u.test(script)
+    ? normalizeScriptText(script).match(/[\p{L}\p{N}]/gu)?.length ?? 0
+    : undefined;
+  return { scriptChars, scriptTextChars };
+}
+
+export function scriptSize({ scriptChars, scriptTextChars }: { scriptChars: number; scriptTextChars?: number }) {
+  const characters = uiLocale() === 'en' && scriptTextChars !== undefined;
+  const count = characters ? scriptTextChars : displaySpeechUnits(scriptChars);
+  const unit = countNoun(characters ? '字符' : '字', count);
+  return { count, unit, label: count + ' ' + unit, characters };
 }
 
 // What a slide's script should come to for its time: a little under, since a live talk adds pauses and asides.
@@ -218,7 +282,7 @@ export function scriptStale(slide: { hidden: boolean; edited?: boolean; cards?: 
 export function splitScriptBeats(text: string): string[] {
   const raw = normalizeScriptText(text)
     .split(/\n+/)
-    .map((s) => s.trim().replace(/^\/\s*|\s*\/$/g, '').trim())
+    .map((s) => s.trim().replace(/^\/(?:\s+|$)|\s+\/$/g, '').trim())
     .filter(Boolean);
   if (raw.length === 0) return [];
   if (raw.length >= 2) {
@@ -235,15 +299,14 @@ export function splitScriptBeats(text: string): string[] {
 function splitParagraphIntoBeats(paragraph: string, targetChars: number): string[] {
   // Split after sentence-ending punctuation, keeping the punctuation attached.
   const sentences = keepBoldWhole(
-    paragraph
-      .split(/(?<=[。！？；!?])/)
-      .map((s) => s.trim().replace(/^\/\s*/, '').trim())
+    splitSpeechSentences(paragraph)
+      .map((s) => s.replace(/^\s*\/\s+/, ' '))
       .filter(Boolean),
   );
   if (sentences.length <= 1) {
     // If a single long sentence uses '/' pause marks, split along '/' instead.
     const clauses = paragraph
-      .split(/\s*\/\s*/)
+      .split(/\s+\/\s+|(?<=[\u3400-\u9fff])\/(?=[\u3400-\u9fff])/)
       .map((s) => s.trim())
       .filter(Boolean);
     if (clauses.length <= 1) return [paragraph];
@@ -418,18 +481,18 @@ export function pageRuns(slides: number[], maxRuns = MAX_RUNS): string {
     else runs.push([n]);
   }
   const named = runs.slice(0, maxRuns).map((r) => (r.length > 1 ? `P${r[0]}–P${r.at(-1)}` : `P${r[0]}`));
-  return `${named.join('、')}${runs.length > maxRuns ? ` 等 ${sorted.length} 页` : ''}`;
+  return `${named.join(uiLocale() === 'en' ? ', ' : '、')}${runs.length > maxRuns ? (' ' + tr('等 {0} 页', sorted.length)) : ''}`;
 }
 
 export function trimText(needSec: number, plan: TrimPlan, slidesLeft: number): string {
-  if (plan.cuts.length === 0) return `要省 ${spoken(needSec)} · 这页起每页少讲约 ${spoken(needSec / slidesLeft)}`;
+  if (plan.cuts.length === 0) return tr('要省 {0} · 这页起每页少讲约 {1}', spoken(needSec), spoken(needSec / slidesLeft));
   const pages = (action: TrimCut['action']) => plan.cuts.filter((c) => c.action === action).map((c) => c.slide);
   const skip = pages('skip');
   const brief = pages('brief');
-  const parts = [skip.length ? `${pageRuns(skip)} 可跳过` : '', brief.length ? `${pageRuns(brief)} 一句带过` : ''];
+  const parts = [skip.length ? tr('{0} 可跳过', pageRuns(skip)) : '', brief.length ? tr('{0} 一句带过', pageRuns(brief)) : ''];
   const squeeze = plan.shortSec / plan.otherSlides;
-  if (squeeze >= MIN_SQUEEZE_SEC) parts.push(`其余每页再少讲约 ${spoken(squeeze)}`);
-  return `要省 ${spoken(needSec)} · ${parts.filter(Boolean).join('，')}`;
+  if (squeeze >= MIN_SQUEEZE_SEC) parts.push(tr('其余每页再少讲约 {0}', spoken(squeeze)));
+  return tr('要省 {0} · {1}', spoken(needSec), parts.filter(Boolean).join(uiLocale() === 'en' ? ' · ' : '，'));
 }
 
 // ── Saying it ───────────────────────────────────────────────
@@ -437,11 +500,11 @@ export function trimText(needSec: number, plan: TrimPlan, slidesLeft: number): s
 // For a hint: "50 秒", "1 分 10 秒", "2 分钟". Rounded to 5 s under a minute, 10 s above.
 export function spoken(sec: number): string {
   const s = Math.abs(sec);
-  if (s < 57.5) return `${Math.max(STEP_SEC, Math.round(s / 5) * 5)} 秒`;
+  if (s < 57.5) return tr('{0} 秒', Math.max(STEP_SEC, Math.round(s / 5) * 5));
   const r = Math.round(s / 10) * 10;
   const m = Math.floor(r / 60);
   const rest = r % 60;
-  return rest ? `${m} 分 ${rest} 秒` : `${m} 分钟`;
+  return rest ? tr('{0} 分 {1} 秒', m, rest) : tr('{0} 分钟', m);
 }
 
 export function clock(sec: number): string {
@@ -451,7 +514,7 @@ export function clock(sec: number): string {
 
 // The top line of the floating window: whole minutes while there is time, seconds for the last two, then how far over.
 export function hudClock(remainingSec: number): string {
-  if (remainingSec > 120) return `剩 ${Math.ceil(remainingSec / 60)} 分`;
-  if (remainingSec >= 0) return `剩 ${clock(remainingSec)}`;
-  return `超 ${clock(-remainingSec)}`;
+  if (remainingSec > 120) return tr('剩 {0} 分', Math.ceil(remainingSec / 60));
+  if (remainingSec >= 0) return tr('剩 {0}', clock(remainingSec));
+  return tr('超 {0}', clock(-remainingSec));
 }

@@ -1,3 +1,5 @@
+import { tr } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import { autoUpdate, flip, offset, shift, size, useFloating } from '@floating-ui/react-dom';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 
@@ -28,7 +30,7 @@ function fisheyeScale(distance: number): number {
 function summarizeMessage(m: TimelineMinimapMessage): string {
   if (m.role === 'user') {
     const clean = m.text.replace(/\s+/g, ' ').trim();
-    return clean.length > 52 ? `${clean.slice(0, 52)}…` : clean || '用户指令';
+    return clean.length > 52 ? `${clean.slice(0, 52)}…` : clean || tr('用户指令');
   }
   const steps = m.steps ?? [];
   for (let i = steps.length - 1; i >= 0; i -= 1) {
@@ -40,13 +42,13 @@ function summarizeMessage(m: TimelineMinimapMessage): string {
   }
   const fallback = m.text.replace(/[#*`>\n]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (fallback) return fallback.length > 52 ? `${fallback.slice(0, 52)}…` : fallback;
-  if (m.kind === 'outline-ready') return '已生成结构化演示大纲';
+  if (m.kind === 'outline-ready') return tr('已生成结构化演示大纲');
   if (m.kind === 'deck-ready') {
     return m.delivery?.scope === 'incremental' && m.delivery.slideNumbers?.length
-      ? `本轮生成 ${m.delivery.slideNumbers.length} 页幻灯片`
-      : '已生成全部幻灯片';
+      ? tr('本轮生成 {0} 页幻灯片', m.delivery.slideNumbers.length)
+      : tr('已生成全部幻灯片');
   }
-  return 'AI 执行过程';
+  return tr('AI 执行过程');
 }
 
 interface MinimapEntry {
@@ -80,6 +82,7 @@ export const TimelineMinimap = memo(function TimelineMinimap({
   messages: ReadonlyArray<TimelineMinimapMessage>;
   streamRef: React.RefObject<HTMLDivElement | null>;
 }) {
+  useUiLocale();
   const [hoveredTickIdx, setHoveredTickIdx] = useState<number | null>(null);
   const hoveredTickIdxRef = useRef<number | null>(null);
   hoveredTickIdxRef.current = hoveredTickIdx;
@@ -154,7 +157,7 @@ export const TimelineMinimap = memo(function TimelineMinimap({
   return (
     <div
       className={`studio-minimap ${hoveredTickIdx !== null ? 'is-awake' : ''} ${passThrough ? 'is-passthrough' : ''}`}
-      aria-label="对话时间轴导览"
+      aria-label={tr('对话时间轴导览')}
       onPointerDown={() => {
         railPointerDownRef.current = true;
       }}
@@ -185,7 +188,7 @@ export const TimelineMinimap = memo(function TimelineMinimap({
               className={`studio-minimap__tick ${isUser ? 'is-user' : 'is-assistant'} ${isError ? 'is-error' : ''} ${
                 hoveredTickIdx === tickIdx ? 'is-hovered' : ''
               }`}
-              aria-label={`跳转到第 ${originalIdx + 1} 条消息`}
+              aria-label={tr('跳转到第 {0} 条消息', originalIdx + 1)}
               aria-describedby={hoveredTickIdx === tickIdx ? previewId : undefined}
               ref={hoveredTickIdx === tickIdx ? refs.setReference : undefined}
               onPointerEnter={(e) => {
@@ -215,7 +218,7 @@ export const TimelineMinimap = memo(function TimelineMinimap({
         >
           <div className="studio-minimap__preview-head">
             <span className={`studio-minimap__role ${hoveredEntry.msg.role === 'user' ? 'is-user' : ''}`}>
-              {hoveredEntry.msg.role === 'user' ? '你' : 'AI 助手'}
+              {hoveredEntry.msg.role === 'user' ? tr('你') : tr('AI 助手')}
             </span>
             <span className="studio-minimap__idx">
               #{hoveredEntry.originalIdx + 1} / {messages.length}

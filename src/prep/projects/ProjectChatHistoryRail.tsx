@@ -1,3 +1,5 @@
+import { tr } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiAddLine,
   RiCloseLine,
@@ -53,7 +55,7 @@ export function formatSessionRelativeTime(iso: string | undefined, now: Date = n
     return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   }
   if (ts >= startOfYesterday) {
-    return '昨天';
+    return tr('昨天');
   }
   if (d.getFullYear() === now.getFullYear()) {
     return `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`;
@@ -91,9 +93,9 @@ export function groupSessionsByRecency(
   }
 
   const groups: SessionRecencyGroup[] = [];
-  if (today.length > 0) groups.push({ key: 'today', label: '今天', items: today });
-  if (week.length > 0) groups.push({ key: 'week', label: '近 7 天', items: week });
-  if (earlier.length > 0) groups.push({ key: 'earlier', label: '更早', items: earlier });
+  if (today.length > 0) groups.push({ key: 'today', label: tr('今天'), items: today });
+  if (week.length > 0) groups.push({ key: 'week', label: tr('近 7 天'), items: week });
+  if (earlier.length > 0) groups.push({ key: 'earlier', label: tr('更早'), items: earlier });
   return groups;
 }
 
@@ -130,6 +132,7 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
   onRenameSession,
   onDeleteSession,
 }: ProjectChatHistoryRailProps) {
+  const locale = useUiLocale();
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -219,7 +222,7 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [confirmDeleteId, open]);
 
-  const groups = useMemo(() => groupSessionsByRecency(sessions), [sessions]);
+  const groups = useMemo(() => groupSessionsByRecency(sessions), [locale, sessions]);
   // Omit redundant group header when all sessions fall into a single recency bucket
   const showGroupHeaders = groups.length >= 2;
   const canDeleteAny = sessions.length > 1;
@@ -322,12 +325,12 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
           .filter(Boolean)
           .join(' ')}
         role="navigation"
-        aria-label="项目历史会话列表"
+        aria-label={tr('项目历史会话列表')}
         aria-hidden={!open || undefined}
       >
         <div className="wk-chat-rail__top">
           <div className="wk-chat-rail__heading">
-            <span className="wk-chat-rail__title">历史会话</span>
+            <span className="wk-chat-rail__title">{tr('历史会话')}</span>
             {sessions.length > 0 && (
               <span className="wk-chat-rail__count">{sessions.length}</span>
             )}
@@ -337,15 +340,15 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
               placement="bottom"
               title={
                 !canCreateNew && !running
-                  ? '当前已是全新空白会话'
-                  : '新建对话会话'
+                  ? tr('当前已是全新空白会话')
+                  : tr('新建对话会话')
               }
             >
               <button
                 type="button"
                 className="wk-chat-rail__icon-btn"
                 disabled={running || !canCreateNew}
-                aria-label="新建对话会话"
+                aria-label={tr('新建对话会话')}
                 tabIndex={open ? 0 : -1}
                 onClick={() => {
                   setConfirmDeleteId(null);
@@ -358,12 +361,12 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
             </Tooltip>
             <Tooltip
               placement="bottomRight"
-              title={isOverlay ? '收起历史会话抽屉 (Esc)' : '收起历史会话栏'}
+              title={isOverlay ? tr('收起历史会话抽屉 (Esc)') : tr('收起历史会话栏')}
             >
               <button
                 type="button"
                 className="wk-chat-rail__icon-btn"
-                aria-label={isOverlay ? '收起历史会话抽屉' : '收起历史会话栏'}
+                aria-label={isOverlay ? tr('收起历史会话抽屉') : tr('收起历史会话栏')}
                 aria-expanded={open}
                 tabIndex={open ? 0 : -1}
                 onClick={() => {
@@ -383,7 +386,7 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
 
         <div className="wk-chat-rail__list">
           {sessions.length === 0 ? (
-            <div className="wk-chat-rail__empty">暂无历史会话</div>
+            <div className="wk-chat-rail__empty">{tr('暂无历史会话')}</div>
           ) : (
             groups.map((group) => (
               <div key={group.key} className="wk-chat-rail__group">
@@ -403,7 +406,7 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
                           ? ` · ${compactTokens} tokens (${sess.totalTokens.toLocaleString()})`
                           : ` · ${sess.totalTokens} tokens`
                         : '';
-                    const tooltipText = `${sess.title}\n${sess.messageCount} 条消息${tokenTooltip}`;
+                    const tooltipText = tr('{0}\n{1} 条消息{2}', sess.title, sess.messageCount, tokenTooltip);
 
                     return (
                       <li
@@ -425,7 +428,7 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
                               className="wk-chat-rail-item__rename-input"
                               value={renameDraft}
                               maxLength={MAX_SESSION_TITLE_LEN}
-                              aria-label="编辑会话标题"
+                              aria-label={tr('编辑会话标题')}
                               onChange={(e) => setRenameDraft(e.target.value)}
                               onCompositionStart={() => {
                                 isComposingRef.current = true;
@@ -446,7 +449,7 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
                               {sess.title}
                             </span>
                             <div className="wk-chat-rail-item__confirm-bar">
-                              <span className="wk-chat-rail-item__confirm-copy">确认删除？</span>
+                              <span className="wk-chat-rail-item__confirm-copy">{tr('确认删除？')}</span>
                               <div className="wk-chat-rail-item__confirm-btns">
                                 <button
                                   type="button"
@@ -455,7 +458,7 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
                                   tabIndex={open ? 0 : -1}
                                   onClick={() => setConfirmDeleteId(null)}
                                 >
-                                  取消
+                                  {tr('取消')}
                                 </button>
                                 <button
                                   type="button"
@@ -464,7 +467,7 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
                                   tabIndex={open ? 0 : -1}
                                   onClick={() => void handleConfirmDelete(sess.id)}
                                 >
-                                  {deletingId === sess.id ? '删除中' : '删除'}
+                                  {deletingId === sess.id ? tr('删除中') : tr('删除')}
                                 </button>
                               </div>
                             </div>
@@ -495,7 +498,7 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
                                   </span>
                                 )}
                                 <span className="wk-chat-rail-item__msgs">
-                                  {sess.messageCount} 条
+                                  {tr('{0} 条', sess.messageCount)}
                                 </span>
                               </span>
                             </button>
@@ -506,8 +509,8 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
                                   <button
                                     type="button"
                                     className="wk-chat-rail-item__op-btn"
-                                    title="重命名会话"
-                                    aria-label={`重命名会话「${sess.title}」`}
+                                    title={tr('重命名会话')}
+                                    aria-label={tr('重命名会话「{0}」', sess.title)}
                                     tabIndex={open ? 0 : -1}
                                     onClick={(e) => {
                                       e.stopPropagation();
@@ -521,8 +524,8 @@ export const ProjectChatHistoryRail = memo(function ProjectChatHistoryRail({
                                   <button
                                     type="button"
                                     className="wk-chat-rail-item__op-btn is-danger"
-                                    title="删除会话"
-                                    aria-label={`删除会话「${sess.title}」`}
+                                    title={tr('删除会话')}
+                                    aria-label={tr('删除会话「{0}」', sess.title)}
                                     tabIndex={open ? 0 : -1}
                                     onClick={(e) => {
                                       e.stopPropagation();

@@ -1,3 +1,5 @@
+import { tr } from './i18n';
+import { withOutputLanguage } from './output-language';
 import {
   resolveAndMaterializeSlideAssets,
   type ResolveSlideAssetsResult,
@@ -23,6 +25,7 @@ import {
   applySlideChromeModeToHtml,
   AUTO_LAYOUT_ID,
   buildStandardPageShell,
+  deckTextLanguage,
   extractLayoutSection,
   extractSlidePlainText,
   extractSlideVisualOutline,
@@ -40,7 +43,7 @@ import {
   updateSlotInSectionHtml,
 } from './ppt-styles';
 import { cleanGeneratedScript, normalizeScriptText, scriptLength, scriptTarget } from './pace';
-import { DEFAULT_BANNED_WORDS, resolveActiveCustomStyle, SCRIPT_STYLE, speakerStylePrompt } from './script-style';
+import { defaultBannedWords, resolveActiveCustomStyle, SCRIPT_STYLE, speakerStylePrompt } from './script-style';
 import {
   auditDeckSpokenPatterns,
   auditGuidanceCard,
@@ -497,6 +500,7 @@ export function buildSlidePromptParts(params: {
   // Shared parameterized standard page shell: 100% byte-identical across ALL slides in the deck so it
   // lives inside `staticPrefix` (saving ~2.5k–3.5k dynamic chars on every single content slide!).
   const sharedShellHtml = buildStandardPageShell(styleId, 0, params.outline.slides.length, {
+    language: deckTextLanguage(params.outline.slides.map(slide => slide.title).join(' ') || params.outline.projectName),
     brandName: params.outline.brandName,
     projectName: params.outline.projectName,
     chapter: '{{CHAPTER}}',
@@ -983,9 +987,10 @@ export async function generateStudioSlide(params: {
   }
   if (effectiveRoute) {
     const activeRoute = effectiveRoute;
+    const chartLocale = deckTextLanguage([slideSpec.title, slideSpec.conclusion, outline.projectName, ...outline.slides.map(s => s.title)].filter(Boolean).join(' '));
     const ask = (suffix: string, schema: Record<string, unknown>) => {
       signal?.throwIfAborted();
-      return invokeSlideJson<Record<string, unknown>>(activeRoute.kind === 'column' ? columnSystem : businessSystem, {
+      return invokeSlideJson<Record<string, unknown>>(activeRoute.kind === 'column' ? columnSystem(chartLocale) : businessSystem(chartLocale), {
         staticPrefix: activeRoute.kind === 'column' ? 'ECharts · 左侧结论卡，右侧单系列柱状图。百分比按比例存储。' : '商业数据页 · 单位已统一，缺失值以破折号表示。',
         dynamicSuffix: [suffix, params.extraInstruction, params.wikiStanceBlock].filter(Boolean).join('\n'),
       }, schema, { ...opts, cacheKey: `aside-${activeRoute.kind}:v1:${projectId}:${outline.styleId}`, temperature: 0.2 });
@@ -1015,7 +1020,7 @@ export async function generateStudioSlide(params: {
       askJson: (staticPrefix, dynamicSuffix, schema) => {
         signal?.throwIfAborted();
         return invokeSlideJson<Record<string, unknown>>(
-          SHOWCASE_SYSTEM_PROMPT,
+          withOutputLanguage(SHOWCASE_SYSTEM_PROMPT),
           { staticPrefix, dynamicSuffix },
           schema,
           {
@@ -1096,7 +1101,7 @@ export async function generateStudioSlide(params: {
       ...(chartFallbackNote ? { chartFallbackNote } : {}),
     });
     let full = await invokeSlideJson<{ sectionHtml: string }>(
-      SLIDE_FILL_SYSTEM_PROMPT,
+      withOutputLanguage(SLIDE_FILL_SYSTEM_PROMPT),
       { staticPrefix, dynamicSuffix },
       SLIDE_HTML_SCHEMA,
       opts,
@@ -1111,7 +1116,7 @@ export async function generateStudioSlide(params: {
       const correctiveSuffix = `${dynamicSuffix}\n\n## 【结构校验重试提醒】\n你上一版输出存在以下必须修复的缺陷：${defects.join('；')}。请重新输出完整闭合的 \`<section ...>...</section>\`（替换全部 \`{{...}}\` 与 \`<!-- CONTENT_AREA -->\`）。`;
       try {
         const retried = await invokeSlideJson<{ sectionHtml: string }>(
-          SLIDE_FILL_SYSTEM_PROMPT,
+          withOutputLanguage(SLIDE_FILL_SYSTEM_PROMPT),
           { staticPrefix, dynamicSuffix: correctiveSuffix },
           SLIDE_HTML_SCHEMA,
           opts,
@@ -1411,7 +1416,7 @@ export async function runStudioSlidesMicroBatchSession(params: {
             });
             const prompt =
               sessionTurnCount === 0
-                ? `${SLIDES_MICRO_BATCH_SYSTEM_PROMPT}\n\n${staticPrefix}\n\n${dynamicSuffix}`
+                ? `${withOutputLanguage(SLIDES_MICRO_BATCH_SYSTEM_PROMPT)}\n\n${staticPrefix}\n\n${dynamicSuffix}`
                 : `${SLIDES_MICRO_BATCH_SESSION_CONTINUE_PREFIX}\n\n${dynamicSuffix}`;
             let res: { slides?: MicroBatchEntry[] };
             try {
@@ -1558,7 +1563,7 @@ export async function generateStudioSlidesMicroBatch(params: {
   const pbKeySuffix = playbook.id === 'solution-pitch' ? '' : `:${playbook.id}`;
   const res = await generateStudioJson<{ slides?: MicroBatchEntry[] }>(
     model,
-    SLIDES_MICRO_BATCH_SYSTEM_PROMPT,
+    withOutputLanguage(SLIDES_MICRO_BATCH_SYSTEM_PROMPT),
     { staticPrefix, dynamicSuffix },
     SLIDES_MICRO_BATCH_SCHEMA,
     {
@@ -1729,6 +1734,7 @@ export function buildAdaptSlidePromptParts(params: {
 
   // Shared parameterized page shell stays byte-identical across all slides in a full-deck style switch!
   const sharedShellHtml = buildStandardPageShell(params.targetStyleId, 0, totalSlides, {
+    language: deckTextLanguage(params.projectName || resolvedTitle),
     brandName: params.brandName,
     projectName: params.projectName,
     chapter: '{{CHAPTER}}',
@@ -1821,7 +1827,7 @@ export async function adaptSlideToLayout(params: {
 
   const res = await generateStudioJson<{ sectionHtml: string }>(
     model,
-    ADAPT_LAYOUT_SYSTEM_PROMPT,
+    withOutputLanguage(ADAPT_LAYOUT_SYSTEM_PROMPT),
     { staticPrefix, dynamicSuffix },
     ADAPT_LAYOUT_SCHEMA,
     {
@@ -1855,7 +1861,7 @@ export async function shortenSlideOverflowText(params: {
           {
             slide: 1,
             label: params.slideTitle,
-            why: '文字超出容器或产生孤字折行，请将该段文字精简压缩 25%～35%',
+            why: tr('文字超出容器或产生孤字折行，请将该段文字精简压缩 25%～35%'),
             text: params.targetSnippet || params.slideTitle,
           },
         ];
@@ -2111,7 +2117,7 @@ export async function rewriteStudioSlideCards(params: {
   const res = await generateStudioJson<{
     guidance: SlideCards['guidance'];
     script: string;
-  }>(model, SLIDE_CARDS_REWRITE_SYSTEM_PROMPT, { staticPrefix, dynamicSuffix }, SLIDE_CARDS_REWRITE_SCHEMA, {
+  }>(model, withOutputLanguage(SLIDE_CARDS_REWRITE_SYSTEM_PROMPT), { staticPrefix, dynamicSuffix }, SLIDE_CARDS_REWRITE_SCHEMA, {
     channel: 'script',
     signal: params.signal,
     cacheKey: params.cacheKey ?? `aside-cards:${params.outline.projectName}${coachTag}`,
@@ -2697,7 +2703,7 @@ export async function planStudioDeckScriptDirector(params: {
 
   const res = await generateStudioJson<Partial<DeckScriptDirectorPlan>>(
     model,
-    DECK_SCRIPT_DIRECTOR_SYSTEM_PROMPT,
+    withOutputLanguage(DECK_SCRIPT_DIRECTOR_SYSTEM_PROMPT),
     { staticPrefix, dynamicSuffix },
     DECK_SCRIPT_DIRECTOR_SCHEMA,
     {
@@ -2760,23 +2766,23 @@ export interface ScriptQualityIssue {
 }
 
 const META_HYPE_PATTERNS: Array<{ re: RegExp; label: string }> = [
-  { re: /不拽[^，。！？\n]{0,6}黑话/, label: '命中元话语「不拽黑话」' },
-  { re: /三个死穴|死穴/, label: '命中卖课腔「死穴」' },
-  { re: /揭开[^，。！？\n]{0,6}底牌/, label: '命中卖课腔「揭开底牌」' },
-  { re: /把天聊死/, label: '命中江湖腔「把天聊死」' },
-  { re: /话不多说/, label: '命中套话「话不多说」' },
-  { re: /听完就能[^，。！？\n]{0,10}话术/, label: '命中内训元话语「听完就能转话术」' },
-  { re: /赋能|抓手|全方位|多维度/, label: '命中公文空话' },
-  { re: /(?:感谢|谢谢)(?:各位|大家|诸位|领导|专家)?聆听/, label: '命中模板套话「感谢聆听」' },
+  { re: /不拽[^，。！？\n]{0,6}黑话/, get label() { return tr('命中元话语「不拽黑话」'); } },
+  { re: /三个死穴|死穴/, get label() { return tr('命中卖课腔「死穴」'); } },
+  { re: /揭开[^，。！？\n]{0,6}底牌/, get label() { return tr('命中卖课腔「揭开底牌」'); } },
+  { re: /把天聊死/, get label() { return tr('命中江湖腔「把天聊死」'); } },
+  { re: /话不多说/, get label() { return tr('命中套话「话不多说」'); } },
+  { re: /听完就能[^，。！？\n]{0,10}话术/, get label() { return tr('命中内训元话语「听完就能转话术」'); } },
+  { re: /赋能|抓手|全方位|多维度/, get label() { return tr('命中公文空话'); } },
+  { re: /(?:感谢|谢谢)(?:各位|大家|诸位|领导|专家)?聆听/, get label() { return tr('命中模板套话「感谢聆听」'); } },
 ];
 
 const STAGE_BRACKET_PATTERN: { re: RegExp; label: string } = {
   re: /[（(]\s*(?:指|切回|点击|停顿|等待)[^）)\n]{1,16}[）)]/,
-  label: '出现舞台/录屏动作括号',
+  get label() { return tr('出现舞台/录屏动作括号'); },
 };
 
 const FAKE_UI_PATTERNS: Array<{ re: RegExp; label: string }> = [
-  { re: /等待\s*\d+\s*秒|弹出抽屉|切回主窗口/, label: 'PPT 页出现软件录屏实操腔' },
+  { re: /等待\s*\d+\s*秒|弹出抽屉|切回主窗口/, get label() { return tr('PPT 页出现软件录屏实操腔'); } },
   STAGE_BRACKET_PATTERN,
 ];
 
@@ -2799,7 +2805,7 @@ function resolveEffectiveScriptBannedWords(override?: string[]): string[] {
   if (customStyle?.bannedWords !== undefined) {
     return customStyle.bannedWords;
   }
-  return DEFAULT_BANNED_WORDS;
+  return defaultBannedWords();
 }
 
 /**
@@ -2861,7 +2867,7 @@ export function detectScriptQualityIssues(
     if (copyAudit.needsFix) {
       for (const hit of copyAudit.issues.slice(0, 3)) {
         reasons.push(
-          hit.ruleId === 'banned_word' ? hit.suggestion : `AI 腔·${hit.ruleName}「${hit.excerpt}」`,
+          hit.ruleId === 'banned_word' ? hit.suggestion : tr('AI 腔·{0}「{1}」', hit.ruleName, hit.excerpt),
         );
       }
     }
@@ -2878,7 +2884,7 @@ export function detectScriptQualityIssues(
     const deckHits = crossSlideIssues.get(idx + 1);
     if (deckHits && deckHits.length > 0) {
       for (const hit of deckHits.slice(0, 2)) {
-        reasons.push(`AI 腔·${hit.ruleName}「${hit.excerpt}」`);
+        reasons.push(tr('AI 腔·{0}「{1}」', hit.ruleName, hit.excerpt));
       }
     }
 
@@ -2943,7 +2949,7 @@ export function detectScriptQualityIssues(
             for (const g of cur6) if (old6.has(g)) shared6 += 1;
             const overlap6 = shared6 / Math.min(old6.size, cur6.size);
             if (shared6 >= 8 && overlap6 >= 0.16) {
-              reasons.push(`与前文 P${String(olderIdx + 1).padStart(2, '0')} 存在隔页机制复述（建议用半句前文记忆带过）`);
+              reasons.push(tr('与前文 P{0} 存在隔页机制复述（建议用半句前文记忆带过）', String(olderIdx + 1).padStart(2, '0')));
               break;
             }
           }
@@ -3035,7 +3041,7 @@ export async function polishStudioDeckScripts(params: {
 
   const res = await generateStudioJson<{ edits?: Array<Partial<DeckScriptPolishEdit>> }>(
     model,
-    DECK_SCRIPT_POLISH_SYSTEM_PROMPT,
+    withOutputLanguage(DECK_SCRIPT_POLISH_SYSTEM_PROMPT),
     prompt,
     DECK_SCRIPT_POLISH_SCHEMA,
     {
@@ -3051,7 +3057,7 @@ export async function polishStudioDeckScripts(params: {
   return res.edits
     .map((e) => ({
       slideNumber: Math.round(Number(e?.slideNumber) || 0),
-      reason: String(e?.reason || '全篇去油审校').trim(),
+      reason: String(e?.reason || tr('全篇去油审校')).trim(),
       script: String(e?.script || '').trim(),
       ...(typeof e?.headline === 'string' && e.headline.trim() ? { headline: e.headline.trim() } : {}),
       ...(typeof e?.transition === 'string' && e.transition.trim() ? { transition: e.transition.trim() } : {}),
@@ -3198,7 +3204,7 @@ export async function generateStudioDeckScripts(params: {
   let directorPlan: DeckScriptDirectorPlan | undefined;
   if (shouldRunDirector) {
     params.signal?.throwIfAborted();
-    params.onProgress?.(0, totalTargets, `正在统筹全篇 ${totalTargets} 页编导分镜与事实分工…`);
+    params.onProgress?.(0, totalTargets, tr('正在统筹全篇 {0} 页编导分镜与事实分工…', totalTargets));
     try {
       const planner = params.directorPlanner ?? planStudioDeckScriptDirector;
       const planned = await planner({
@@ -3243,7 +3249,7 @@ export async function generateStudioDeckScripts(params: {
     params.onProgress?.(
       completedCount,
       totalTargets,
-      flagCount > 0 ? `正在对 ${flagCount} 页讲稿做定向去油与去重精修…` : `正在做全篇讲稿去油审校…`,
+      flagCount > 0 ? tr('正在对 {0} 页讲稿做定向去油与去重精修…', flagCount) : tr('正在做全篇讲稿去油审校…'),
     );
     let edits: DeckScriptPolishEdit[] = [];
     try {
@@ -3433,7 +3439,7 @@ export async function generateStudioDeckScripts(params: {
             params.onProgress?.(
               liveDone,
               totalTargets,
-              `正在连贯撰写口播稿（已完成 ${liveDone}/${totalTargets} 页 · 刚写完 P${String(lastSeenSlideNum).padStart(2, '0')}）…`,
+              tr('正在连贯撰写口播稿（已完成 {0}/{1} 页 · 刚写完 P{2}）…', liveDone, totalTargets, String(lastSeenSlideNum).padStart(2, '0')),
             );
           }
         }
@@ -3458,7 +3464,7 @@ export async function generateStudioDeckScripts(params: {
       const slide = params.slides[idx];
       const prevIdx = [...params.slides.keys()].slice(0, idx).reverse().find((i) => !params.slides[i].skip);
       const nextIdx = [...params.slides.keys()].slice(idx + 1).find((i) => !params.slides[i].skip);
-      params.onProgress?.(completedCount, totalTargets, `正在补齐 P${String(idx + 1).padStart(2, '0')} 口播稿…`);
+      params.onProgress?.(completedCount, totalTargets, tr('正在补齐 P{0} 口播稿…', String(idx + 1).padStart(2, '0')));
       const cards = await singleFallback({
         outline: params.outline,
         slideIndex: idx,
@@ -3539,10 +3545,10 @@ export async function generateStudioDeckScripts(params: {
             const lastLabel = `P${String(chunk[chunk.length - 1] + 1).padStart(2, '0')}`;
             const baseProgressLabel =
               passIndex === 1 && isWholeDeckSingleShot
-                ? `正在通读全篇并生成 ${totalTargets} 页连贯口播稿…`
+                ? tr('正在通读全篇并生成 {0} 页连贯口播稿…', totalTargets)
                 : passIndex === 1
-                  ? `正在通读全篇上下文并生成首批口播稿（${firstLabel}～${lastLabel}）…`
-                  : `正在同一全篇上下文中续写口播稿（${firstLabel}～${lastLabel}）…`;
+                  ? tr('正在通读全篇上下文并生成首批口播稿（{0}～{1}）…', firstLabel, lastLabel)
+                  : tr('正在同一全篇上下文中续写口播稿（{0}～{1}）…', firstLabel, lastLabel);
             params.onProgress?.(completedCount, totalTargets, baseProgressLabel);
 
             let promptText: string;
@@ -3562,7 +3568,7 @@ export async function generateStudioDeckScripts(params: {
                 wikiRecalledBlock: params.wikiRecalledBlock,
               });
               const userText = [staticPrefix, dynamicSuffix].filter(Boolean).join('\n\n');
-              promptText = `${DECK_SCRIPTS_SYSTEM_PROMPT.trim()}\n\n---\n\n${userText.trim()}`;
+              promptText = `${withOutputLanguage(DECK_SCRIPTS_SYSTEM_PROMPT).trim()}\n\n---\n\n${userText.trim()}`;
             } else {
               promptText = buildDeckScriptsSessionFollowUpPrompt({
                 slides: params.slides,
@@ -3625,14 +3631,14 @@ export async function generateStudioDeckScripts(params: {
                   params.onProgress?.(
                     completedCount,
                     totalTargets,
-                    `本批输出耗时偏长，已自动拆分为更小批次继续生成（保留全篇上下文）…`,
+                    tr('本批输出耗时偏长，已自动拆分为更小批次继续生成（保留全篇上下文）…'),
                   );
                 } else {
                   queue.unshift(chunk);
                   params.onProgress?.(
                     completedCount,
                     totalTargets,
-                    `连接中断，正在自动重连并续写 ${firstLabel}～${lastLabel}…`,
+                    tr('连接中断，正在自动重连并续写 {0}～{1}…', firstLabel, lastLabel),
                   );
                 }
                 reopenBackoffMs = 1_500 * retries;
@@ -3663,7 +3669,7 @@ export async function generateStudioDeckScripts(params: {
                 params.onProgress?.(
                   completedCount,
                   totalTargets,
-                  `已完成 ${completedCount}/${totalTargets} 页，正在同一上下文中补写剩余 ${missingInChunk.length} 页…`,
+                  tr('已完成 {0}/{1} 页，正在同一上下文中补写剩余 {2} 页…', completedCount, totalTargets, missingInChunk.length),
                 );
                 if (wasTruncated || !session.alive) {
                   reopenBackoffMs = 1_000;
@@ -3674,7 +3680,7 @@ export async function generateStudioDeckScripts(params: {
               deferredSingleFallbacks.push(...missingInChunk);
             }
 
-            params.onProgress?.(completedCount, totalTargets, `已完成 ${completedCount}/${totalTargets} 页口播稿`);
+            params.onProgress?.(completedCount, totalTargets, tr('已完成 {0}/{1} 页口播稿', completedCount, totalTargets));
             if (wasTruncated && !session.alive) {
               reopenBackoffMs = 1_000;
               break;
@@ -3690,7 +3696,7 @@ export async function generateStudioDeckScripts(params: {
 
     if (deferredSingleFallbacks.length > 0) {
       await runSingleSlideFallbacks(deferredSingleFallbacks);
-      params.onProgress?.(completedCount, totalTargets, `已完成 ${completedCount}/${totalTargets} 页口播稿`);
+      params.onProgress?.(completedCount, totalTargets, tr('已完成 {0}/{1} 页口播稿', completedCount, totalTargets));
     }
 
     await runEditorialPolish();
@@ -3712,10 +3718,10 @@ export async function generateStudioDeckScripts(params: {
     const lastLabel = `P${String(chunk[chunk.length - 1] + 1).padStart(2, '0')}`;
     const baseProgressLabel =
       passIndex === 1 && isWholeDeckSingleShot
-        ? `正在通读全篇并生成 ${totalTargets} 页连贯口播稿…`
+        ? tr('正在通读全篇并生成 {0} 页连贯口播稿…', totalTargets)
         : passIndex > 1 && completedCount > 0
-          ? `正在无缝续写口播稿（${firstLabel}～${lastLabel}）…`
-          : `正在通读全篇上下文并生成首批口播稿（${firstLabel}～${lastLabel}）…`;
+          ? tr('正在无缝续写口播稿（{0}～{1}）…', firstLabel, lastLabel)
+          : tr('正在通读全篇上下文并生成首批口播稿（{0}～{1}）…', firstLabel, lastLabel);
     params.onProgress?.(completedCount, totalTargets, baseProgressLabel);
 
     const prevWindowAnchors = buildPrevAnchors(chunk);
@@ -3741,7 +3747,7 @@ export async function generateStudioDeckScripts(params: {
     try {
       const res = await invokeJson({
         model,
-        systemPrompt: DECK_SCRIPTS_SYSTEM_PROMPT,
+        systemPrompt: withOutputLanguage(DECK_SCRIPTS_SYSTEM_PROMPT),
         userContent: { staticPrefix, dynamicSuffix },
         schema: DECK_SCRIPTS_SCHEMA,
         opts: {
@@ -3796,7 +3802,7 @@ export async function generateStudioDeckScripts(params: {
         params.onProgress?.(
           completedCount,
           totalTargets,
-          `单批输出触及上限，自动切分为两段连贯续写（保留全篇上下文）…`,
+          tr('单批输出触及上限，自动切分为两段连贯续写（保留全篇上下文）…'),
         );
         continue;
       } else {
@@ -3824,14 +3830,14 @@ export async function generateStudioDeckScripts(params: {
         params.onProgress?.(
           completedCount,
           totalTargets,
-          `已完成 ${completedCount}/${totalTargets} 页，正在无缝续写剩余 ${missingInChunk.length} 页…`,
+          tr('已完成 {0}/{1} 页，正在无缝续写剩余 {2} 页…', completedCount, totalTargets, missingInChunk.length),
         );
         continue;
       }
     }
 
     const budgetExceededInMissing = await runSingleSlideFallbacks(missingInChunk);
-    params.onProgress?.(completedCount, totalTargets, `已完成 ${completedCount}/${totalTargets} 页口播稿`);
+    params.onProgress?.(completedCount, totalTargets, tr('已完成 {0}/{1} 页口播稿', completedCount, totalTargets));
     if (budgetExceededInMissing) break;
   }
 
@@ -3929,7 +3935,7 @@ ${params.draft.shellHtml || '（按本风格色板与规范构造统一页眉、
   };
   let res = await generateStudioJson<{ sectionHtml: string }>(
     model,
-    TEMPLATE_LAYOUT_SYSTEM_PROMPT,
+    withOutputLanguage(TEMPLATE_LAYOUT_SYSTEM_PROMPT),
     { staticPrefix, dynamicSuffix },
     TEMPLATE_LAYOUT_SCHEMA,
     tplOpts,
@@ -3941,7 +3947,7 @@ ${params.draft.shellHtml || '（按本风格色板与规范构造统一页眉、
     try {
       res = await generateStudioJson<{ sectionHtml: string }>(
         model,
-        TEMPLATE_LAYOUT_SYSTEM_PROMPT,
+        withOutputLanguage(TEMPLATE_LAYOUT_SYSTEM_PROMPT),
         { staticPrefix, dynamicSuffix: correctiveSuffix },
         TEMPLATE_LAYOUT_SCHEMA,
         tplOpts,
@@ -3954,6 +3960,6 @@ ${params.draft.shellHtml || '（按本风格色板与规范构造统一页眉、
       }
     }
   }
-  if (!html) throw new Error('模型未返回有效的模板版式');
+  if (!html) throw new Error(tr('模型未返回有效的模板版式'));
   return html;
 }

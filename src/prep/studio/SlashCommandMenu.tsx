@@ -1,3 +1,5 @@
+import { tr } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import { autoUpdate, flip, offset, size, useFloating } from '@floating-ui/react-dom';
 import { RiFilePpt2Line } from '@remixicon/react';
 import { memo, useCallback, useLayoutEffect } from 'react';
@@ -52,6 +54,7 @@ export const SlashCommandMenu = memo(function SlashCommandMenu({
   onHover(index: number): void;
   onSelect(item: SlashCommandItem): void;
 }) {
+  useUiLocale();
   const { refs, floatingStyles, isPositioned } = useFloating({
     placement: placement === 'top' ? 'top-start' : 'bottom-start',
     transform: false,
@@ -95,7 +98,7 @@ export const SlashCommandMenu = memo(function SlashCommandMenu({
       className="studio-slash-menu"
       style={{ ...floatingStyles, visibility: isPositioned ? 'visible' : 'hidden' }}
       role="listbox"
-      aria-label="斜杠命令"
+      aria-label={tr('斜杠命令')}
     >
       {items.map((item, idx) => {
         const active = idx === activeIndex;

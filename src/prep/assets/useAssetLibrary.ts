@@ -1,3 +1,4 @@
+import { tr, uiLocale } from '../../../electron/i18n';
 import { useMemo } from 'react';
 import type { AssetKind, AssetScope, AssetSummary, WikiSummary } from '../../../electron/types';
 import { useAssetLibraryContext, type AssetLibraryContextValue } from './AssetLibraryContext';
@@ -91,7 +92,7 @@ export function rankAssetsForWiki(
     const bTime = a.lastUsedAt || a.updatedAt || '';
     if (aTime !== bTime) return aTime.localeCompare(bTime);
 
-    return a.name.localeCompare(b.name, 'zh-CN');
+    return a.name.localeCompare(b.name, uiLocale());
   });
 }
 
@@ -110,12 +111,13 @@ export function matchesAssetQuery(
   if (terms.length === 0) return true;
 
   const kindMeta = ASSET_KIND_META[asset.kind];
-  const projectName = asset.scope === 'project' && asset.wikiId ? wikiNameMap?.get(asset.wikiId) ?? '' : '全局';
+  const projectName = asset.scope === 'project' && asset.wikiId ? wikiNameMap?.get(asset.wikiId) ?? '' : tr('全局');
   const haystack = [
     asset.name,
     asset.originalFileName,
     asset.description,
     asset.aiDescription ?? '',
+    asset.aiDescriptionEn ?? '',
     asset.tags.join(' '),
     kindMeta?.label ?? '',
     kindMeta?.shortLabel ?? '',
@@ -264,10 +266,10 @@ export function useAssetLibrary(options?: UseAssetLibraryOptions): UseAssetLibra
       }
     }
     return [...counts.entries()]
-      .sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0].localeCompare(b[0], 'zh-CN')))
+      .sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0].localeCompare(b[0], uiLocale())))
       .slice(0, 14)
       .map(([t, count]) => ({ tag: t, count }));
-  }, [kindFilteredAssets]);
+  }, [kindFilteredAssets, uiLocale()]);
 
   const filteredAssets = useMemo(() => {
     let list = kindFilteredAssets;

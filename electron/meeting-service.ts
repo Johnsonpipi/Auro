@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { randomBytes } from 'crypto';
 import { BrowserWindow, systemPreferences } from 'electron';
 import { EventEmitter } from 'events';
@@ -177,6 +178,7 @@ interface OnlineQueuedClip {
 }
 
 interface ActiveRecordingRuntime {
+  transientAsrError?: string;
   session: PersistedMeetingSession;
   heardClips: TrackedHeardClip[];
   lastTranscriptText: string;
@@ -543,12 +545,12 @@ export interface MicrophonePermissionResult {
 
 export function formatMicrophonePermissionError(platform: NodeJS.Platform = process.platform): string {
   if (platform === 'darwin') {
-    return '没有麦克风权限：请到「系统设置 → 隐私与安全性 → 麦克风」允许 Auro 后重试';
+    return tr('没有麦克风权限：请到「系统设置 → 隐私与安全性 → 麦克风」允许 Auro 后重试');
   }
   if (platform === 'win32') {
-    return '没有麦克风权限：请到「Windows 设置 → 隐私和安全性 → 麦克风」允许 Auro 后重试';
+    return tr('没有麦克风权限：请到「Windows 设置 → 隐私和安全性 → 麦克风」允许 Auro 后重试');
   }
-  return '没有麦克风权限：请在系统隐私设置中允许 Auro 访问麦克风后重试';
+  return tr('没有麦克风权限：请在系统隐私设置中允许 Auro 访问麦克风后重试');
 }
 
 /**
@@ -982,7 +984,7 @@ export class MeetingService extends EventEmitter {
           device: coachSettings().deviceId,
           mode: opts.mode,
         }).catch((err) => {
-          const msg = `录音监听页加载失败：${errorMessage(err)}`;
+          const msg = tr('录音监听页加载失败：{0}', errorMessage(err));
           console.warn('[meeting]', msg);
           if (this.recording?.meetingId === session.id) {
             this.onListenerError(msg);
@@ -1245,12 +1247,12 @@ export class MeetingService extends EventEmitter {
           existing.recoveredPcm = hasRaw || undefined;
           existing.status = 'failed';
           existing.endedAt = existing.endedAt ?? Date.now();
-          existing.error = '丢弃录音失败，录音文件仍保留在本地';
+          existing.error = tr('丢弃录音失败，录音文件仍保留在本地');
           await saveMeeting(existing).catch(() => {});
         }
         await this.refreshList().catch(() => {});
         this.activeMeeting = existing ?? (await loadMeeting(targetId).catch(() => null));
-        this.notify('error', '丢弃录音失败，音频文件仍保留在本地，请重试');
+        this.notify('error', tr('丢弃录音失败，音频文件仍保留在本地，请重试'));
         this.changed();
         return false;
       };
@@ -1265,7 +1267,7 @@ export class MeetingService extends EventEmitter {
         if (this.activeMeeting?.id === targetId) {
           this.activeMeeting = this.meetings.length > 0 ? await loadMeeting(this.meetings[0].id) : null;
         }
-        this.notify('info', '已丢弃本次录音');
+        this.notify('info', tr('已丢弃本次录音'));
         this.changed();
         return true;
       } catch {
@@ -1338,7 +1340,7 @@ export class MeetingService extends EventEmitter {
           appendFailedRange(session, {
             startMs: dropped.startMs,
             endMs: dropped.endMs,
-            error: '实时转写队列拥堵，已跳过该片段',
+            error: tr('实时转写队列拥堵，已跳过该片段'),
             channel: dropped.channel,
           });
         }
@@ -1391,7 +1393,8 @@ export class MeetingService extends EventEmitter {
         if (this.recordingSession !== session || signal.aborted) return;
 
         // Clear any earlier transient live-ASR error banner once a subsequent clip succeeds
-        if (this.recording && this.recording.meetingId === session.id && this.recording.error?.startsWith('实时转写异常：')) {
+        if (this.recording && this.recording.meetingId === session.id && runtime.transientAsrError && this.recording.error === runtime.transientAsrError) {
+          runtime.transientAsrError = undefined;
           this.recording.error = null;
         }
         if (!text) {
@@ -1436,7 +1439,8 @@ export class MeetingService extends EventEmitter {
           };
         }
         if (this.recording && this.recording.meetingId === session.id) {
-          this.recording.error = `实时转写异常：${msg}`;
+          runtime.transientAsrError = tr('实时转写异常：{0}', msg);
+          this.recording.error = runtime.transientAsrError;
           this.changed();
         }
       }
@@ -1471,7 +1475,7 @@ export class MeetingService extends EventEmitter {
       session.bookmarks.push({
         id: newMeetingItemId('bm'),
         atMs,
-        note: note.trim() || '重点时刻',
+        note: note.trim() || tr('重点时刻'),
         slideIndex,
       });
       // Also star the most recent segment within 12s if in online mode
@@ -1575,8 +1579,8 @@ export class MeetingService extends EventEmitter {
         // so the user can re-transcribe them from audio.m4a or recovered raw PCM on next launch
         if (runtime) {
           const unfinishedReason = this.skipFinalizeRequested
-            ? '应用退出时实时转写尚未完成'
-            : '录音结束时实时转写尚未完成';
+            ? tr('应用退出时实时转写尚未完成')
+            : tr('录音结束时实时转写尚未完成');
           for (const meta of runtime.inFlightMeta.values()) {
             appendFailedRange(session, {
               startMs: meta.startMs,
@@ -1656,11 +1660,11 @@ export class MeetingService extends EventEmitter {
           session.status = hasRaw ? 'failed' : session.segments.length > 0 ? 'ready' : 'failed';
           session.error = hasRaw
             ? session.segments.length > 0 && session.failedRanges && session.failedRanges.length > 0
-              ? '上次录音在退出应用前已安全保存原始音频，可点击「补转失败时段」或「重新转写」完成整理'
-              : '上次录音在退出应用前已安全保存原始音频，可点击「重新转写」完成整理'
+              ? tr('上次录音在退出应用前已安全保存原始音频，可点击「补转失败时段」或「重新转写」完成整理')
+              : tr('上次录音在退出应用前已安全保存原始音频，可点击「重新转写」完成整理')
             : session.segments.length > 0
               ? null
-              : '录音未采集到有效音频';
+              : tr('录音未采集到有效音频');
           if (!this.deletedIds.has(session.id) && !isMeetingDeleted(session.id)) {
             await this.enqueue(session.id, () => this.commitSession(session));
           }
@@ -1701,14 +1705,14 @@ export class MeetingService extends EventEmitter {
     const resolvedPath = path.resolve(filePath);
     const ext = path.extname(resolvedPath).toLowerCase();
     if (!SUPPORTED_IMPORT_AUDIO_EXTS.has(ext)) {
-      throw new Error(`暂不支持该音频格式（${ext || '未知'}），支持 m4a / mp3 / wav / aac / mp4 / flac`);
+      throw new Error(tr('暂不支持该音频格式（{0}），支持 m4a / mp3 / wav / aac / mp4 / flac', ext || tr('未知')));
     }
     const st = await stat(resolvedPath);
     if (!st.isFile()) {
-      throw new Error('请选择有效的本地音频文件');
+      throw new Error(tr('请选择有效的本地音频文件'));
     }
     if (st.size > MAX_IMPORT_AUDIO_BYTES) {
-      throw new Error(`音频文件过大（上限 ${Math.round(MAX_IMPORT_AUDIO_BYTES / 1048576)} MB），建议先压缩或分段后再导入`);
+      throw new Error(tr('音频文件过大（上限 {0} MB），建议先压缩或分段后再导入', Math.round(MAX_IMPORT_AUDIO_BYTES / 1048576)));
     }
     const baseName = path.basename(resolvedPath, ext).trim();
     const session = await createMeeting({
@@ -1741,7 +1745,7 @@ export class MeetingService extends EventEmitter {
 
   async retranscribe(meetingId: string, options?: { onlyFailed?: boolean }): Promise<MeetingSession | null> {
     if (this.isActiveRecordingMeeting(meetingId)) {
-      this.notify('warning', '该会议正在录音中，请先结束录音后再重新转写');
+      this.notify('warning', tr('该会议正在录音中，请先结束录音后再重新转写'));
       return null;
     }
     return this.runAbortableJob(meetingId, async (signal) => {
@@ -1767,7 +1771,7 @@ export class MeetingService extends EventEmitter {
       try {
         try {
           if (existsSync(audioPath)) {
-            this.setProgress(session.id, { stage: 'encoding', done: 0, total: 1, label: '正在解码录音音频…' });
+            this.setProgress(session.id, { stage: 'encoding', done: 0, total: 1, label: tr('正在解码录音音频…') });
             wavInfo = await decodeAudioFileToWavFile(audioPath, tmpWav, {
               signal,
               preserveStereo: session.mode === 'online',
@@ -1780,7 +1784,7 @@ export class MeetingService extends EventEmitter {
               session.durationMs = wavInfo.durationMs;
             }
           } else if (existsSync(rawMic) || existsSync(rawRemote) || existsSync(rawMix)) {
-            this.setProgress(session.id, { stage: 'encoding', done: 0, total: 1, label: '正在恢复并封装残留录音…' });
+            this.setProgress(session.id, { stage: 'encoding', done: 0, total: 1, label: tr('正在恢复并封装残留录音…') });
             const trackStarts = resolveMixTrackStartMs(null, null, session.trackOffsets);
             wavInfo = await mixRawPcmFilesToWav({
               micPath: rawMic,
@@ -1851,7 +1855,7 @@ export class MeetingService extends EventEmitter {
           if (!session.hasAudio && hasRawPcmFilesSync(session.id)) {
             session.recoveredPcm = true;
           }
-          session.error = `音频解码或封装失败：${errorMessage(err)}`;
+          session.error = tr('音频解码或封装失败：{0}', errorMessage(err));
           await this.commitPipelineSession(session);
           this.notify('error', session.error);
           return session;
@@ -1864,7 +1868,7 @@ export class MeetingService extends EventEmitter {
 
         if (!wavInfo || wavInfo.totalSamples === 0) {
           session.status = 'failed';
-          session.error = '找不到可用的录音音频文件，无法重新转写';
+          session.error = tr('找不到可用的录音音频文件，无法重新转写');
           this.clearProgress(session.id);
           return this.commitPipelineSession(session);
         }
@@ -1888,7 +1892,7 @@ export class MeetingService extends EventEmitter {
 
   async reprocess(meetingId: string): Promise<MeetingSession | null> {
     if (this.isActiveRecordingMeeting(meetingId)) {
-      this.notify('warning', '该会议正在录音中，请先结束录音后再重新提炼');
+      this.notify('warning', tr('该会议正在录音中，请先结束录音后再重新提炼'));
       return null;
     }
     return this.runAbortableJob(meetingId, async (signal) => {
@@ -2010,7 +2014,7 @@ export class MeetingService extends EventEmitter {
         .map((c) => ({
           id: c.id,
           targetSlug: c.targetSlug ?? 'facts-and-metrics',
-          title: c.title?.trim() || '会议要点',
+          title: c.title?.trim() || tr('会议要点'),
           content: c.content?.trim() || c.title?.trim() || '',
           quoteStartMs: c.quoteStartMs,
         }))
@@ -2020,7 +2024,7 @@ export class MeetingService extends EventEmitter {
         .filter((c) => c.kind === 'question')
         .map((c) => ({
           id: c.id,
-          badge: c.badge?.trim() || '会议追问',
+          badge: c.badge?.trim() || tr('会议追问'),
           tag: c.tag,
           question: c.question?.trim() || '',
           lead: c.lead?.trim() || '',
@@ -2030,7 +2034,7 @@ export class MeetingService extends EventEmitter {
         .filter((q) => q.question.length > 0);
 
       if (facts.length === 0 && questions.length === 0) {
-        throw new Error('所选记忆卡片内容为空，未写入项目知识库');
+        throw new Error(tr('所选记忆卡片内容为空，未写入项目知识库'));
       }
 
       const res = await this.wikiService.commitMeetingMemories(payload.projectId, {
@@ -2045,7 +2049,7 @@ export class MeetingService extends EventEmitter {
       });
 
       if (!res.wiki) {
-        throw new Error('目标项目空间不存在或已被删除，请重新选择归属项目后再确认入库');
+        throw new Error(tr('目标项目空间不存在或已被删除，请重新选择归属项目后再确认入库'));
       }
 
       const appliedFactIds = new Set<string>(res.appliedFactIds);
@@ -2071,19 +2075,19 @@ export class MeetingService extends EventEmitter {
       const saved = await this.commitSession(session);
       if (skippedFactIds.length > 0 || skippedQuestionIds.length > 0) {
         const appliedSummaryParts: string[] = [];
-        if (res.factCount > 0) appliedSummaryParts.push(`入库 ${res.factCount} 条事实`);
-        if (res.qaCreated > 0) appliedSummaryParts.push(`新增 ${res.qaCreated} 条问题`);
-        if (res.qaMerged > 0) appliedSummaryParts.push(`合并 ${res.qaMerged} 条相似问题`);
+        if (res.factCount > 0) appliedSummaryParts.push(tr('入库 {0} 条事实', res.factCount));
+        if (res.qaCreated > 0) appliedSummaryParts.push(tr('新增 {0} 条问题', res.qaCreated));
+        if (res.qaMerged > 0) appliedSummaryParts.push(tr('合并 {0} 条相似问题', res.qaMerged));
         const skippedParts: string[] = [];
-        if (skippedFactIds.length > 0) skippedParts.push(`${skippedFactIds.length} 条事实`);
-        if (skippedQuestionIds.length > 0) skippedParts.push(`${skippedQuestionIds.length} 条问题`);
+        if (skippedFactIds.length > 0) skippedParts.push(tr('{0} 条事实', skippedFactIds.length));
+        if (skippedQuestionIds.length > 0) skippedParts.push(tr('{0} 条问题', skippedQuestionIds.length));
         const prefix =
           appliedSummaryParts.length > 0
-            ? `已部分存入「${res.wiki.name}」知识库（${appliedSummaryParts.join('，')}），`
+            ? tr('已部分存入「{0}」知识库（{1}），', res.wiki.name, appliedSummaryParts.join(tr('，')))
             : '';
         this.notify(
           'warning',
-          `${prefix}有 ${skippedParts.join('、')}未归档，已保留为待确认状态，可直接重试入库`,
+          tr('{0}有 {1}未归档，已保留为待确认状态，可直接重试入库', prefix, skippedParts.join(tr('、'))),
         );
       }
       return {
@@ -2137,7 +2141,7 @@ export class MeetingService extends EventEmitter {
         if (this.activeMeeting?.id === meetingId) {
           this.activeMeeting = this.meetings.length > 0 ? await loadMeeting(this.meetings[0].id) : null;
         }
-        this.notify('success', '已将会议记录移至废纸篓');
+        this.notify('success', tr('已将会议记录移至废纸篓'));
         this.changed();
         return true;
       } catch (err) {
@@ -2198,7 +2202,7 @@ export class MeetingService extends EventEmitter {
       const tmpWav = path.resolve(os.tmpdir(), `aside-fin-${process.pid}-${randomBytes(4).toString('hex')}.wav`);
 
       try {
-        this.setProgress(session.id, { stage: 'encoding', done: 0, total: 1, label: '正在封装归档录音音频…' });
+        this.setProgress(session.id, { stage: 'encoding', done: 0, total: 1, label: tr('正在封装归档录音音频…') });
         const trackStarts = resolveMixTrackStartMs(micWriter, remoteWriter, session.trackOffsets);
         const wavInfo = await mixRawPcmFilesToWav({
           micPath: rawMic,
@@ -2270,7 +2274,7 @@ export class MeetingService extends EventEmitter {
         if (mode === 'offline') {
           if (!wavInfo || wavInfo.totalSamples === 0) {
             session.status = 'failed';
-            session.error = '未采集到有效音频，请检查麦克风是否静音或未授权';
+            session.error = tr('未采集到有效音频，请检查麦克风是否静音或未授权');
             this.clearProgress(session.id);
             await this.commitPipelineSession(session);
             return;
@@ -2297,7 +2301,7 @@ export class MeetingService extends EventEmitter {
         if (!session.hasAudio && hasRawPcmFilesSync(session.id)) {
           session.recoveredPcm = true;
         }
-        session.error = `处理失败：${errorMessage(err)}`;
+        session.error = tr('处理失败：{0}', errorMessage(err));
         this.clearProgress(session.id);
         await this.commitPipelineSession(session);
       } finally {
@@ -2312,7 +2316,7 @@ export class MeetingService extends EventEmitter {
       if (!session || signal.aborted) return;
       const tmpWav = path.resolve(os.tmpdir(), `aside-imp-${process.pid}-${randomBytes(4).toString('hex')}.wav`);
       try {
-        this.setProgress(session.id, { stage: 'encoding', done: 0, total: 1, label: '正在解码导入的音频文件…' });
+        this.setProgress(session.id, { stage: 'encoding', done: 0, total: 1, label: tr('正在解码导入的音频文件…') });
         const outM4a = meetingAudioPath(session.id, 'audio.m4a');
         const archived = await archiveImportedAudio(filePath, outM4a, { signal, keepDecodedWavPath: tmpWav });
         if (signal.aborted) {
@@ -2340,7 +2344,7 @@ export class MeetingService extends EventEmitter {
           return;
         }
         session.status = 'failed';
-        session.error = `导入音频失败：${errorMessage(err)}`;
+        session.error = tr('导入音频失败：{0}', errorMessage(err));
         this.clearProgress(session.id);
         await this.commitPipelineSession(session);
       } finally {
@@ -2434,7 +2438,7 @@ export class MeetingService extends EventEmitter {
       session.status = 'ready';
       session.error = null;
       session.summary = {
-        headline: '录音中未检测到清晰人声',
+        headline: tr('录音中未检测到清晰人声'),
         keyPoints: [],
         decisions: [],
         actionItems: [],
@@ -2460,8 +2464,8 @@ export class MeetingService extends EventEmitter {
       done: 0,
       total: slices.length,
       label: retryOnlyFailed
-        ? `正在补转失败时段（0/${slices.length}）…`
-        : `正在切片转写（0/${slices.length}）…`,
+        ? tr('正在补转失败时段（0/{0}）…', slices.length)
+        : tr('正在切片转写（0/{0}）…', slices.length),
     });
 
     const persistedSession = session as PersistedMeetingSession;
@@ -2574,7 +2578,7 @@ export class MeetingService extends EventEmitter {
             failedRanges.push({
               startMs: slice.startMs,
               endMs: slice.endMs,
-              error: slice.originalError || '该时段未识别到清晰人声',
+              error: slice.originalError || tr('该时段未识别到清晰人声'),
               ...(slice.channel ? { channel: slice.channel } : {}),
             });
           }
@@ -2584,8 +2588,8 @@ export class MeetingService extends EventEmitter {
             done: completed,
             total: slices.length,
             label: retryOnlyFailed
-              ? `正在补转失败时段（${completed}/${slices.length}）…`
-              : `正在切片转写（${completed}/${slices.length}）…`,
+              ? tr('正在补转失败时段（{0}/{1}）…', completed, slices.length)
+              : tr('正在切片转写（{0}/{1}）…', completed, slices.length),
           });
 
           // Periodic incremental checkpointing so interrupting a long transcription preserves completed slices
@@ -2601,7 +2605,7 @@ export class MeetingService extends EventEmitter {
             const remainingRanges: MeetingFailedRange[] = slices.slice(nextIdx).map((s) => ({
               startMs: s.startMs,
               endMs: s.endMs,
-              error: retryOnlyFailed && s.originalError ? s.originalError : '上次转写意外中断',
+              error: retryOnlyFailed && s.originalError ? s.originalError : tr('上次转写意外中断'),
               ...(s.channel ? { channel: s.channel } : {}),
             }));
             const rawCheckpointSegments = mergeRetriedSegments(originalSegments, slices, results);
@@ -2658,7 +2662,7 @@ export class MeetingService extends EventEmitter {
         session.segments = previousSegments;
         session.failedRanges = previousFailedRanges;
         session.status = 'failed';
-        session.error = `重新转写失败，已保留原有转写记录：${failedRanges[0].error}`;
+        session.error = tr('重新转写失败，已保留原有转写记录：{0}', failedRanges[0].error);
       } else {
         const mergedPreserved =
           !retryOnlyFailed && segments.length > 0 && previousSegments.length > 0
@@ -2669,14 +2673,14 @@ export class MeetingService extends EventEmitter {
         session.failedRanges = failedRanges;
         session.status = 'failed';
         if (preservedSegments.length === 0) {
-          session.error = `语音转写失败：${failedRanges[0].error}`;
+          session.error = tr('语音转写失败：{0}', failedRanges[0].error);
         } else {
           const rangeLabels = failedRanges
             .slice(0, 3)
             .map((r) => `${formatMeetingTimestamp(r.startMs)}-${formatMeetingTimestamp(r.endMs)}`)
-            .join('、');
-          const more = failedRanges.length > 3 ? ` 等 ${failedRanges.length} 段` : '';
-          session.error = `部分语音转写失败（缺失 ${rangeLabels}${more}），已保留其余片段；可点击「补转失败时段」重试：${failedRanges[0].error}`;
+            .join(tr('、'));
+          const more = failedRanges.length > 3 ? (' ' + tr('等 {0} 段', failedRanges.length)) : '';
+          session.error = tr('部分语音转写失败（缺失 {0}{1}），已保留其余片段；可点击「补转失败时段」重试：{2}', rangeLabels, more, failedRanges[0].error);
         }
       }
       this.clearProgress(session.id);
@@ -2690,7 +2694,7 @@ export class MeetingService extends EventEmitter {
       session.segments = previousSegments;
       session.failedRanges = previousFailedRanges;
       session.status = 'failed';
-      session.error = '重新转写未识别到有效语音内容，已保留原有转写记录，请检查语音识别配置后重试';
+      session.error = tr('重新转写未识别到有效语音内容，已保留原有转写记录，请检查语音识别配置后重试');
       this.clearProgress(session.id);
       await this.commitPipelineSession(session);
       this.notify('warning', session.error);
@@ -2741,10 +2745,10 @@ export class MeetingService extends EventEmitter {
     }
     const partialWarning =
       session.failedRanges && session.failedRanges.length > 0
-        ? `当前纪要基于不完整转写生成（仍有 ${session.failedRanges.length} 段转写失败：${session.failedRanges
+        ? tr('当前纪要基于不完整转写生成（仍有 {0} 段转写失败：{1}），建议先补转失败时段后再重新提炼', session.failedRanges.length, session.failedRanges
             .slice(0, 3)
             .map((r) => `${formatMeetingTimestamp(r.startMs)}-${formatMeetingTimestamp(r.endMs)}`)
-            .join('、')}），建议先补转失败时段后再重新提炼`
+            .join(tr('、')))
         : null;
     session.status = 'processing';
     session.error = partialWarning;
@@ -2753,7 +2757,7 @@ export class MeetingService extends EventEmitter {
       stage: 'processing',
       done: 0,
       total: 1,
-      label: '正在结合项目知识库提炼会议纪要与 Memory…',
+      label: tr('正在结合项目知识库提炼会议纪要与 Memory…'),
     });
 
     try {
@@ -2778,8 +2782,8 @@ export class MeetingService extends EventEmitter {
       this.notify(
         'success',
         pendingCount > 0
-          ? `已完成《${session.title}》整理，提炼出 ${pendingCount} 条待确认项目 Memory`
-          : `已完成《${session.title}》会议纪要整理`,
+          ? tr('已完成《{0}》整理，提炼出 {1} 条待确认项目 Memory', session.title, pendingCount)
+          : tr('已完成《{0}》会议纪要整理', session.title),
       );
     } catch (err) {
       if (signal?.aborted) {
@@ -2787,7 +2791,7 @@ export class MeetingService extends EventEmitter {
         return;
       }
       session.status = 'failed';
-      session.error = `后处理提炼失败：${errorMessage(err)}`;
+      session.error = tr('后处理提炼失败：{0}', errorMessage(err));
       this.clearProgress(session.id);
       await this.commitPipelineSession(session);
     }
@@ -2868,7 +2872,7 @@ export class MeetingService extends EventEmitter {
       writer.errorMessage = err.message;
       console.warn(`[meeting] pcm write stream error (${channel}):`, err.message);
       if (this.recording && (this.micWriter === writer || this.remoteWriter === writer)) {
-        const msg = `录音写入磁盘失败（请检查磁盘空间）：${err.message}`;
+        const msg = tr('录音写入磁盘失败（请检查磁盘空间）：{0}', err.message);
         this.recording.error = msg;
         this.notify('error', msg);
         this.changed();

@@ -1,3 +1,4 @@
+import { tr, uiLocale } from '../../../electron/i18n';
 import { useEffect, useMemo, useState, type KeyboardEvent, type RefObject } from 'react';
 import type { DeckPlaybookCatalogItem, DeckPlaybookId } from '../../../electron/types';
 import type { InlineAttachmentEditorHandle } from './InlineAttachmentEditor';
@@ -21,7 +22,7 @@ export function useDeckSlash({
 }: DeckSlashOptions) {
   const [dismissed, setDismissed] = useState(false);
   const [index, setIndex] = useState(0);
-  const commands = useMemo(() => playbooks ? playbookCommands(playbooks, !!selectedId) : [], [playbooks, selectedId]);
+  const commands = useMemo(() => playbooks ? playbookCommands(playbooks, !!selectedId) : [], [uiLocale(), playbooks, selectedId]);
   const selected = selectedId && playbooks?.find(p => p.id === selectedId);
   const selectedCommand = selectedId && commands.find(c => c.playbookId === selectedId);
   const query = useMemo(() => playbookQuery(text), [text]);
@@ -107,8 +108,8 @@ export function useDeckSlash({
     prefixToken: selected && selectedCommand ? {
       icon: selectedCommand.icon,
       label: selected.source === 'custom' ? '/' + selected.name : selectedCommand.command,
-      title: selected.name + ' · 移除后恢复自动选择',
-    } : selectedId && playbooks ? { label: '体裁已失效', title: '请移除或重新选择文稿体裁' } : null,
+      title: selected.name + (' ' + tr('· 移除后恢复自动选择')),
+    } : selectedId && playbooks ? { label: tr('体裁已失效'), title: tr('请移除或重新选择文稿体裁') } : null,
     onRemovePrefixToken: (source?: 'button' | 'input') => {
       if (disabled) return;
       if (source === 'input') {

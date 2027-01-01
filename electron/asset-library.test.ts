@@ -1,3 +1,4 @@
+import { rendererRequire } from './test-support/renderer-locale';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -1313,7 +1314,7 @@ test('AssetSelect helpers skip disabled options, wrap cleanly, and compute safe 
   const fn = new Function('exports', 'require', 'module', compiled);
   fn(
     exportsObj,
-    (id: string) => {
+    rendererRequire((id: string) => {
       if (id === 'react') return { Fragment: 'fragment' };
       if (id === 'react/jsx-runtime') return { jsx: () => null, jsxs: () => null, Fragment: 'fragment' };
       if (id === 'react-dom') return { createPortal: (node: unknown) => node };
@@ -1322,7 +1323,7 @@ test('AssetSelect helpers skip disabled options, wrap cleanly, and compute safe 
       if (id === '../studio/studioTheme') return { useStudioTheme: () => ({ appearance: 'light', themeId: 'default', contrastStyle: {} }) };
       if (id === './assets.css') return {};
       return require(id);
-    },
+    }),
     modObj,
   );
 
@@ -1475,7 +1476,7 @@ test('AssetBrowser empty states distinguish all 5 scenarios, hide controls on fi
     }
     return {};
   };
-  new Function('exports', 'require', 'module', compiled)(stubMod.exports, stubRequire, stubMod);
+  new Function('exports', 'require', 'module', compiled)(stubMod.exports, rendererRequire(stubRequire), stubMod);
 
   const resolve = stubMod.exports.resolveAssetEmptyStateScenario as (params: {
     loaded: boolean;
@@ -1831,7 +1832,7 @@ test('StudioHub removes project-assets pill, ChatMessageRow resolves safe thumb 
   assert.equal(/项项目素材/.test(hubSrc), false, 'StudioHub must not render "N 项项目素材" pill');
   assert.equal(/项专属素材/.test(hubSrc), false, 'StudioHub must not mention project exclusive asset count in pill tooltip');
   assert.match(hubSrc, /\{hasBrandDefaults && \(\(\) => \{/);
-  assert.match(hubSrc, /<span className="studio-hub-brand-pill__label">默认 Logo<\/span>/);
+  assert.match(hubSrc, /<span className="studio-hub-brand-pill__label">\{tr\('默认 Logo'\)\}<\/span>/);
   assert.equal(/项项目素材/.test(composerSrc), false);
   assert.equal(/项项目素材/.test(proposalsSrc), false);
   assert.match(themeCss, /\.studio-theme-scope \.studio-hub-proj-wrap\s*\{[\s\S]*?flex:\s*0 0\.15 auto;/);
@@ -1851,7 +1852,7 @@ test('StudioHub removes project-assets pill, ChatMessageRow resolves safe thumb 
   const assetUrlMod = { exports: {} as { resolveSafeAssetUrl: (u?: string | null) => string } };
   new Function('exports', 'require', ts.transpileModule(assetUrlSrc, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText)(assetUrlMod.exports, () => ({}));
+  }).outputText)(assetUrlMod.exports, rendererRequire(() => ({})));
 
   const chatRowMod = {
     exports: {} as {
@@ -1863,12 +1864,12 @@ test('StudioHub removes project-assets pill, ChatMessageRow resolves safe thumb 
   };
   new Function('exports', 'require', ts.transpileModule(chatRowSrc, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
-  }).outputText)(chatRowMod.exports, (id: string) => {
+  }).outputText)(chatRowMod.exports, rendererRequire((id: string) => {
     if (id === 'react') return { memo: <T>(c: T) => c, useCallback: <T>(f: T) => f, useEffect: () => {}, useMemo: <T>(f: () => T) => f(), useState: <T>(v: T) => [v, () => {}] };
     if (id === 'react/jsx-runtime') return { jsx: () => null, jsxs: () => null, Fragment: 'fragment' };
     if (id === '../assets') return { ASSET_KIND_META: {}, resolveSafeAssetUrl: assetUrlMod.exports.resolveSafeAssetUrl };
     return {};
-  });
+  }));
 
   const resolveThumb = chatRowMod.exports.resolveMessageAttachmentThumbUrls;
   assert.deepEqual(

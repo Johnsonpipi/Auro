@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { randomBytes } from 'crypto';
 import { EventEmitter } from 'events';
 import { existsSync } from 'fs';
@@ -23,7 +24,7 @@ import { clearDeckDeleted, deckDir, decksRoot, exportStagingDir, isDeckDeleted, 
 import { uploadFile } from './gemini';
 import { LlmError, usesCloudPdfUpload } from './llm';
 import { clock, isLight, makeTiming, normalizeScriptText, scriptLength, scriptStale, scriptTarget, withBudget, withLearned } from './pace';
-import { DEFAULT_BANNED_WORDS, resolveActiveCustomStyle } from './script-style';
+import { defaultBannedWords, resolveActiveCustomStyle } from './script-style';
 import { readPdfSlides } from './pdf-slides';
 import { learnedFrom, reviewOf } from './rehearsal';
 import { loadRehearsal } from './rehearsal-store';
@@ -263,7 +264,7 @@ export class PrepService extends EventEmitter {
 
   private readSourceSlides(sourcePath: string) {
     if (isLegacyPptPath(sourcePath)) {
-      throw new Error('暂不支持旧版 .ppt 格式，请在 PowerPoint 中「文件 → 另存为 .pptx」后再导入');
+      throw new Error(tr('暂不支持旧版 .ppt 格式，请在 PowerPoint 中「文件 → 另存为 .pptx」后再导入'));
     }
     return isPdfPath(sourcePath) ? readPdfSlides(sourcePath) : readSlides(sourcePath);
   }
@@ -340,20 +341,20 @@ export class PrepService extends EventEmitter {
   }
 
   async openDeck(id: string) {
-    if (!isSafeDeckId(id)) return this.notify('error', '找不到这份提词卡，可能已经被删除');
+    if (!isSafeDeckId(id)) return this.notify('error', tr('找不到这份提词卡，可能已经被删除'));
     if (this.running) {
       if (this.deck?.id === id) {
         this.pendingReloadDeckId = id;
-        this.notify('info', '正在生成提词卡，完成后将自动刷新这份提词卡');
+        this.notify('info', tr('正在生成提词卡，完成后将自动刷新这份提词卡'));
       } else {
-        this.notify('info', '正在生成提词卡，请等当前任务完成或停止后再切换');
+        this.notify('info', tr('正在生成提词卡，请等当前任务完成或停止后再切换'));
       }
       return;
     }
     const seq = ++this.openSeq;
     const deck = await loadDeck(id);
     if (seq !== this.openSeq || this.running) return;
-    if (!deck) return this.notify('error', '找不到这份提词卡，可能已经被删除');
+    if (!deck) return this.notify('error', tr('找不到这份提词卡，可能已经被删除'));
     this.pendingReloadDeckId = null;
     this.deck = deck;
     this.drift = null;
@@ -418,7 +419,7 @@ export class PrepService extends EventEmitter {
       this.preparePreCommit = true;
       try {
       if (isLegacyPptPath(sourcePath)) {
-        throw new Error('暂不支持旧版 .ppt 格式，请在 PowerPoint 中「文件 → 另存为 .pptx」后再导入');
+        throw new Error(tr('暂不支持旧版 .ppt 格式，请在 PowerPoint 中「文件 → 另存为 .pptx」后再导入'));
       }
 
       // Guard: if `sourcePath` points to an existing Studio-linked deck (e.g. `<decksRoot>/<id>/slides.pdf`
@@ -438,7 +439,7 @@ export class PrepService extends EventEmitter {
           }
           if (existingStudio.wikiId) await this.wiki?.ensureBundle(existingStudio.wikiId);
           if (this.isStopped()) {
-            this.notify('info', '已停止准备');
+            this.notify('info', tr('已停止准备'));
             return;
           }
           this.deck = existingStudio;
@@ -454,7 +455,7 @@ export class PrepService extends EventEmitter {
           this.preparePreCommit = false;
           this.changed();
           if (skipGenerate) {
-            this.notify('success', `已更新「${deckTitle(existingStudio.name)}」的时长计划`);
+            this.notify('success', tr('已更新「{0}」的时长计划', deckTitle(existingStudio.name)));
             return;
           }
           const signal = this.abortController?.signal ?? new AbortController().signal;
@@ -474,14 +475,14 @@ export class PrepService extends EventEmitter {
       let resolvedPath = sourcePath;
       let resolvedName = name;
       if (pdf) {
-        if (!path.isAbsolute(sourcePath)) throw new Error('请选择已保存在本地的 PDF 文件');
+        if (!path.isAbsolute(sourcePath)) throw new Error(tr('请选择已保存在本地的 PDF 文件'));
         resolvedPath = path.resolve(sourcePath);
         resolvedName = path.basename(resolvedPath);
       } else {
         const info = (await findPresentation(sourcePath)) ?? (await openInPowerPoint(sourcePath));
         await this.refreshPresentations();
         // A never-saved deck reports just its name; its text has to be read from a file on disk.
-        if (!path.isAbsolute(info.path)) throw new Error('这份演示文稿还没有保存过，请先在 PowerPoint 里保存（⌘S）');
+        if (!path.isAbsolute(info.path)) throw new Error(tr('这份演示文稿还没有保存过，请先在 PowerPoint 里保存（⌘S）'));
         resolvedPath = info.path;
         resolvedName = info.name;
       }
@@ -494,7 +495,7 @@ export class PrepService extends EventEmitter {
       this.stagingDeckId = id;
       const slides = await this.readSourceSlides(resolvedPath);
       if (this.isStopped()) {
-        this.notify('info', '已停止准备');
+        this.notify('info', tr('已停止准备'));
         return;
       }
       const previous = this.deck?.id === id ? this.deck : await loadDeck(id);
@@ -503,7 +504,7 @@ export class PrepService extends EventEmitter {
       const effectiveWikiId = wikiId !== undefined ? (wikiId.trim() || undefined) : previous?.wikiId;
       if (effectiveWikiId) await this.wiki?.ensureBundle(effectiveWikiId);
       if (this.isStopped()) {
-        this.notify('info', '已停止准备');
+        this.notify('info', tr('已停止准备'));
         return;
       }
       const carriedSlides: DeckSlide[] = (
@@ -557,14 +558,14 @@ export class PrepService extends EventEmitter {
         }
         if (this.isStopped()) {
           await cleanupFailedStage();
-          this.notify('info', '已停止准备');
+          this.notify('info', tr('已停止准备'));
           return;
         }
         await rename(stagedPdf, this.pdfPath(deck));
       } catch (err) {
         await cleanupFailedStage();
         if (this.isStopped() || (err instanceof Error && err.name === 'AbortError')) {
-          this.notify('info', '已停止准备');
+          this.notify('info', tr('已停止准备'));
           return;
         }
         throw err;
@@ -578,13 +579,13 @@ export class PrepService extends EventEmitter {
       if (this.isStopped()) {
         for (const s of deck.slides) if (s.status === 'pending' && s.cards) s.status = 'done';
         await this.save(deck);
-        this.notify('info', '已停止准备');
+        this.notify('info', tr('已停止准备'));
         return;
       }
       if (skipGenerate) {
         for (const s of deck.slides) if (s.status === 'pending' && s.cards) s.status = 'done';
         await this.save(deck);
-        this.notify('success', `已导入「${deckTitle(resolvedName)}」（${deck.slides.length} 页），可随时在工作台生成讲稿`);
+        this.notify('success', tr('已导入「{0}」（{1} 页），可随时在工作台生成讲稿', deckTitle(resolvedName), deck.slides.length));
         return;
       }
       const genLlmConfig = this.resolveScriptLlmConfig();
@@ -592,7 +593,7 @@ export class PrepService extends EventEmitter {
       if (this.isStopped()) {
         for (const s of deck.slides) if (s.status === 'pending' && s.cards) s.status = 'done';
         await this.save(deck);
-        this.notify('info', '已停止准备');
+        this.notify('info', tr('已停止准备'));
         return;
       }
       await this.generate(deck, deck.slides, 'deck');
@@ -614,7 +615,7 @@ export class PrepService extends EventEmitter {
       const before = this.deck;
       if (!before) return;
       if (before.studio?.studioId) {
-        this.notify('info', '此文稿来自 PPT 创作坊，请在创作坊中修改并点击「同步到备稿台」');
+        this.notify('info', tr('此文稿来自 PPT 创作坊，请在创作坊中修改并点击「同步到备稿台」'));
         return;
       }
       const syncStartEditVersions = new Map(
@@ -625,17 +626,17 @@ export class PrepService extends EventEmitter {
       const info = pdf ? null : ((await findPresentation(before.sourcePath)) ?? (await openInPowerPoint(before.sourcePath)));
       if (!pdf) await this.refreshPresentations();
       if (this.isStopped()) {
-        this.notify('info', '已停止同步');
+        this.notify('info', tr('已停止同步'));
         return;
       }
       const file = await this.readSourceSlides(before.sourcePath);
       if (this.isStopped()) {
-        this.notify('info', '已停止同步');
+        this.notify('info', tr('已停止同步'));
         return;
       }
       const plan = matchSlides(before.slides, file);
       const drift = driftOf(plan, before.slides);
-      if (!drift) return this.notify('info', '提词卡和演示文稿已经一致，不用同步');
+      if (!drift) return this.notify('info', tr('提词卡和演示文稿已经一致，不用同步'));
 
       // Stage the new PDF first; only swap into slides.pdf after upload succeeds so a failed upload
       // never leaves slides.pdf misaligned with deck.json.
@@ -652,7 +653,7 @@ export class PrepService extends EventEmitter {
         }
         if (this.isStopped()) {
           await rm(stagedPdf, { force: true }).catch(() => {});
-          this.notify('info', '已停止同步');
+          this.notify('info', tr('已停止同步'));
           return;
         }
         const syncLlmConfig = this.resolveScriptLlmConfig();
@@ -673,7 +674,7 @@ export class PrepService extends EventEmitter {
           };
           if (this.isStopped()) {
             await rm(stagedPdf, { force: true }).catch(() => {});
-            this.notify('info', '已停止同步');
+            this.notify('info', tr('已停止同步'));
             return;
           }
         }
@@ -681,7 +682,7 @@ export class PrepService extends EventEmitter {
       } catch (err) {
         await rm(stagedPdf, { force: true }).catch(() => {});
         if (this.isStopped() || (err instanceof Error && err.name === 'AbortError')) {
-          this.notify('info', '已停止同步');
+          this.notify('info', tr('已停止同步'));
           return;
         }
         throw err;
@@ -710,7 +711,7 @@ export class PrepService extends EventEmitter {
       await this.save(deck);
 
       const slides = deck.slides.filter((s) => redo.has(s.index));
-      const unsaved = info && !info.saved ? '。PowerPoint 里还有没保存的修改，没算进来' : '';
+      const unsaved = info && !info.saved ? tr('。PowerPoint 里还有没保存的修改，没算进来') : '';
       if (slides.length) {
         await this.generate(
           deck,
@@ -756,7 +757,7 @@ export class PrepService extends EventEmitter {
       if (this.needsCloudPdfUpload(deck, llmConfig)) await this.upload(deck, 'slide', llmConfig);
       await this.generate(deck, [slide], 'slide', reread.staleImage ? `${instruction}\n这一页的画面是修改前导出的，和上面的文字或备注不一致时，以文字和备注为准。`.trim() : instruction);
       if (slide.status === 'done' && slide.trim && !slide.trim.edited) await this.planTrims(deck, new Set([index])); // its one sentence may have changed
-      if (reread.notice && slide.status === 'done') this.notify(reread.warn ? 'warning' : 'info', `P${index} 已重新生成。${reread.notice}`);
+      if (reread.notice && slide.status === 'done') this.notify(reread.warn ? 'warning' : 'info', tr('P{0} 已重新生成。{1}', index, reread.notice));
     });
   }
 
@@ -767,12 +768,12 @@ export class PrepService extends EventEmitter {
     customInstruction?: string,
   ): Promise<boolean> {
     const actionLabels: Record<StudioScriptRewriteAction, string> = {
-      align: '对齐原页重写讲稿',
-      shorten: '精简口播讲稿',
-      expand: '充实口播论据',
-      punchy: '打磨高管结论口吻',
-      transition: '重写翻页过渡语',
-      custom: '按指令改写讲稿',
+      align: tr('对齐原页重写讲稿'),
+      shorten: tr('精简口播讲稿'),
+      expand: tr('充实口播论据'),
+      punchy: tr('打磨高管结论口吻'),
+      transition: tr('重写翻页过渡语'),
+      custom: tr('按指令改写讲稿'),
     };
     const actionInstructions: Record<StudioScriptRewriteAction, string> = {
       align: '请严格对照当前幻灯片的最新正文、备注与页面画面，重新撰写自然流畅的口播逐字稿与提词指导卡。',
@@ -814,8 +815,8 @@ export class PrepService extends EventEmitter {
         action === 'custom' && customInstruction?.trim() ? '' : customInstruction?.trim() ? `补充要求：${customInstruction.trim()}` : '',
         staleImageNotice,
         action !== 'align' && existingScript ? `当前已有讲稿（请在此基础上打磨，保留准确口径）：\n${existingScript}` : '',
-        prevVisible ? `上一页（P${prevVisible.index}《${prevVisible.title || `第 ${prevVisible.index} 页`}》）结尾衔接参考：${prevTail || '（暂无讲稿）'}` : '',
-        nextVisible ? `下一页（P${nextVisible.index}《${nextVisible.title || `第 ${nextVisible.index} 页`}》）开场衔接参考：${nextHead || '（暂无讲稿）'}` : '',
+        prevVisible ? `上一页（P${prevVisible.index}《${prevVisible.title || tr('第 {0} 页', prevVisible.index)}》）结尾衔接参考：${prevTail || '（暂无讲稿）'}` : '',
+        nextVisible ? `下一页（P${nextVisible.index}《${nextVisible.title || tr('第 {0} 页', nextVisible.index)}》）开场衔接参考：${nextHead || '（暂无讲稿）'}` : '',
       ].filter(Boolean);
 
       this.setProgress({
@@ -866,7 +867,7 @@ export class PrepService extends EventEmitter {
         } else {
           slide.status = 'error';
           slide.error = errorMessage(err);
-          this.notify('error', `P${String(slideIndex + 1).padStart(2, '0')} ${actionLabels[action]}失败：${slide.error}`);
+          this.notify('error', tr('P{0} {1}失败：{2}', String(slideIndex + 1).padStart(2, '0'), actionLabels[action], slide.error));
         }
         await this.save(deck);
         this.changed();
@@ -908,7 +909,7 @@ export class PrepService extends EventEmitter {
       if (slide.trim && !slide.trim.edited) {
         await this.planTrims(deck, new Set([slide.index]));
       }
-      this.notify('success', `P${String(slideIndex + 1).padStart(2, '0')} ${actionLabels[action]}完成`);
+      this.notify('success', tr('P{0} {1}完成', String(slideIndex + 1).padStart(2, '0'), actionLabels[action]));
       this.changed();
       return true;
     });
@@ -969,9 +970,9 @@ export class PrepService extends EventEmitter {
     if (targets.length === 0) {
       if (!silentNotify) {
         if (skippedEdited > 0) {
-          this.notify('info', `全部 ${skippedEdited} 页均为手改讲稿，未覆盖`);
+          this.notify('info', tr('全部 {0} 页均为手改讲稿，未覆盖', skippedEdited));
         } else {
-          this.notify('info', '当前全部可见页的口播稿均已就绪');
+          this.notify('info', tr('当前全部可见页的口播稿均已就绪'));
         }
       }
       return { generated: 0, skippedEdited, completedSlideNumbers: [] };
@@ -992,7 +993,7 @@ export class PrepService extends EventEmitter {
     const effectiveBannedWords =
       styleConfig?.bannedWords !== undefined
         ? styleConfig.bannedWords
-        : resolveActiveCustomStyle(styleConfig)?.bannedWords ?? DEFAULT_BANNED_WORDS;
+        : resolveActiveCustomStyle(styleConfig)?.bannedWords ?? defaultBannedWords();
 
     const instructionParts = [opts.narrativeArc ? `【全篇叙事主线】${opts.narrativeArc}` : '', opts.customInstruction?.trim() || ''].filter(Boolean);
     await this.generate(
@@ -1049,20 +1050,20 @@ export class PrepService extends EventEmitter {
           const scAudit = auditScriptText(script, s.index, effectiveBannedWords);
           if (scAudit.needsFix) {
             for (const h of scAudit.issues.slice(0, 3)) {
-              reasons.push(h.ruleId === 'banned_word' ? h.suggestion : `顺口/AI 腔·${h.ruleName}「${h.excerpt}」`);
+              reasons.push(h.ruleId === 'banned_word' ? h.suggestion : tr('顺口/AI 腔·{0}「{1}」', h.ruleName, h.excerpt));
             }
           }
           const gAudit = auditGuidanceCard(s.cards!.guidance, s.index, effectiveBannedWords);
           if (gAudit.needsFix) {
             for (const h of gAudit.issues.slice(0, 2)) {
-              reasons.push(h.ruleId === 'banned_word' ? `指导卡·${h.suggestion}` : `指导卡·${h.ruleName}「${h.excerpt}」`);
+              reasons.push(h.ruleId === 'banned_word' ? tr('指导卡·{0}', h.suggestion) : tr('指导卡·{0}「{1}」', h.ruleName, h.excerpt));
             }
           }
           const pos = visiblePosByIndex.get(s.index) ?? 0;
           const cross = deckPatterns.get(s.index);
           if (cross) {
             for (const h of cross.slice(0, 2)) {
-              reasons.push(`顺口/AI 腔·${h.ruleName}「${h.excerpt}」`);
+              reasons.push(tr('顺口/AI 腔·{0}「{1}」', h.ruleName, h.excerpt));
               if (h.ruleId === 'dangling_answer_opener' && pos > 0) {
                 const prevSlide = visibleSlides[pos - 1];
                 if (prevSlide) refSlideIndices.add(prevSlide.index);
@@ -1072,7 +1073,7 @@ export class PrepService extends EventEmitter {
           const isLightSlide = pos === 0 || (visibleSlides.length > 1 && pos === visibleSlides.length - 1) || isLight(s);
           const netChars = scriptLength(script);
           if (isLightSlide && netChars > 175) {
-            reasons.push(`轻页偏长（${netChars} 字，建议精简）`);
+            reasons.push(tr('轻页偏长（{0} 字，建议精简）', netChars));
           }
           if (pos > 0) {
             const prevSlide = visibleSlides[pos - 1];
@@ -1084,7 +1085,7 @@ export class PrepService extends EventEmitter {
                 let shared = 0;
                 for (const g of b) if (a.has(g)) shared += 1;
                 if (shared / Math.min(a.size, b.size) >= 0.24) {
-                  reasons.push(`与上一页 P${String(prevSlide.index).padStart(2, '0')} 存在较高内容复述`);
+                  reasons.push(tr('与上一页 P{0} 存在较高内容复述', String(prevSlide.index).padStart(2, '0')));
                   refSlideIndices.add(prevSlide.index);
                 }
               }
@@ -1102,7 +1103,7 @@ export class PrepService extends EventEmitter {
                   let shared6 = 0;
                   for (const g of cur6) if (old6.has(g)) shared6 += 1;
                   if (shared6 >= 8 && shared6 / Math.min(old6.size, cur6.size) >= 0.16) {
-                    reasons.push(`与前文 P${String(older.index).padStart(2, '0')} 存在隔页机制复述`);
+                    reasons.push(tr('与前文 P{0} 存在隔页机制复述', String(older.index).padStart(2, '0')));
                     refSlideIndices.add(older.index);
                     break;
                   }
@@ -1130,7 +1131,7 @@ export class PrepService extends EventEmitter {
               for (const [slideNum, nextCards] of polished.entries()) {
                 const targetSlide = doneTargets.find((s) => s.index === slideNum);
                 if (!targetSlide || !isUnedited(targetSlide)) continue;
-                await this.recordScriptRevision(deck, targetSlide, 'AI 去 AI 腔精修', 'ai');
+                await this.recordScriptRevision(deck, targetSlide, tr('AI 去 AI 腔精修'), 'ai');
                 if (!isUnedited(targetSlide)) continue;
                 targetSlide.cards = nextCards;
                 targetSlide.edited = false;
@@ -1187,13 +1188,13 @@ export class PrepService extends EventEmitter {
     if (deck.studio?.studioId) return { staleImage: false };
     const pdf = isPdfPath(deck.sourcePath);
     const file = await this.readSourceSlides(deck.sourcePath).catch(() => null);
-    if (!file) return { staleImage: false, notice: '没找到原文件，这次用的是上次读到的文字', warn: true };
+    if (!file) return { staleImage: false, notice: tr('没找到原文件，这次用的是上次读到的文字'), warn: true };
     // Page numbers lead into the PDF of the last export, and hidden slides are left out of it: once slides were added,
     // removed, moved or hidden, this slide's page there is another slide's.
     const plan = matchSlides(deck.slides, file);
-    if (renumbers(plan) || plan.rows.some((r) => r.from === null || r.hid)) throw new Error('演示文稿的页面有增删、挪动或隐藏，页码对不上了，请先点「同步改动」');
+    if (renumbers(plan) || plan.rows.some((r) => r.from === null || r.hid)) throw new Error(tr('演示文稿的页面有增删、挪动或隐藏，页码对不上了，请先点「同步改动」'));
     const source = file.find((s) => s.index === slide.index);
-    if (!source) throw new Error(`演示文稿里没有第 ${slide.index} 页了，请先点「同步改动」`);
+    if (!source) throw new Error(tr('演示文稿里没有第 {0} 页了，请先点「同步改动」', slide.index));
     const { title, text, notes } = source;
     const changed = plan.rows.some((r) => r.index === slide.index && r.change === 'text');
     if (pdf) {
@@ -1217,14 +1218,14 @@ export class PrepService extends EventEmitter {
         deck.pdf = undefined;
         await this.save(deck);
         this.changed();
-        return { staleImage: false, notice: '已同步 PDF 最新文字与画面' };
+        return { staleImage: false, notice: tr('已同步 PDF 最新文字与画面') };
       }
       return { staleImage: false };
     }
     Object.assign(slide, { title, text, notes }); // not the picture's fingerprint: the page in the PDF is still the old one
     const open = await findPresentation(deck.sourcePath).catch(() => null);
-    if (open && !open.saved) return { staleImage: changed, notice: 'PowerPoint 里还有未保存的修改没读到，保存后再点一次', warn: true };
-    return { staleImage: changed, notice: changed ? '已用最新的文字和备注；画面还是上次导出的，改过图片的话点「同步改动」' : undefined };
+    if (open && !open.saved) return { staleImage: changed, notice: tr('PowerPoint 里还有未保存的修改没读到，保存后再点一次'), warn: true };
+    return { staleImage: changed, notice: changed ? tr('已用最新的文字和备注；画面还是上次导出的，改过图片的话点「同步改动」') : undefined };
   }
 
   // For a deck prepared before priorities existed, or to judge the slides again after changing them.
@@ -1233,7 +1234,7 @@ export class PrepService extends EventEmitter {
       const deck = this.deck;
       if (deck && (await this.planTrims(deck))) {
         const count = (priority: SlideTrim['priority']) => deck.slides.filter((s) => s.trim?.priority === priority).length;
-        this.notify('success', `取舍建议好了：${count('must')} 页必讲，${count('optional')} 页可略过`);
+        this.notify('success', tr('取舍建议好了：{0} 页必讲，{1} 页可略过', count('must'), count('optional')));
       }
     });
   }
@@ -1256,7 +1257,7 @@ export class PrepService extends EventEmitter {
       if (this.stopRequested || signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
         return false;
       }
-      this.notify('warning', `取舍建议没有生成：${errorMessage(err)}`); // the cards are fine; the hints fall back to a plain count
+      this.notify('warning', tr('取舍建议没有生成：{0}', errorMessage(err))); // the cards are fine; the hints fall back to a plain count
       return false;
     }
   }
@@ -1290,7 +1291,7 @@ export class PrepService extends EventEmitter {
     if (expectedDeckId && deck.id !== expectedDeckId) return;
     if (isDeckDeleted(deck.id)) return;
     if (this.preparePreCommit || (this.stagingDeckId && this.stagingDeckId === deck.id)) {
-      this.notify('info', '正在准备文稿，请完成后再保存修改');
+      this.notify('info', tr('正在准备文稿，请完成后再保存修改'));
       return;
     }
     const slidePos = deck.slides.findIndex((s) => s.index === index);
@@ -1314,7 +1315,7 @@ export class PrepService extends EventEmitter {
         : { script: normalizedScript },
     };
     if (snapshot.cards && JSON.stringify(snapshot.cards) !== JSON.stringify(nextCards)) {
-      await this.recordScriptRevision(deck, slide, '手动保存', 'manual');
+      await this.recordScriptRevision(deck, slide, tr('手动保存'), 'manual');
     }
     slide.cards = nextCards;
     slide.status = 'done';
@@ -1378,14 +1379,14 @@ export class PrepService extends EventEmitter {
     if (!deck?.timing || this.isRebuildingDeck() || isDeckDeleted(deck.id)) return;
     if (id === null) {
       deck.timing = withLearned(deck.timing, deck.slides, null);
-      this.notify('success', '每页时间改回按内容量分配');
+      this.notify('success', tr('每页时间改回按内容量分配'));
     } else {
       const record = await loadRehearsal(deck.id, id);
-      if (!record) return this.notify('error', '找不到这次排练的记录');
-      if (!reviewOf(record).complete) return this.notify('warning', '这次排练没讲到最后一页，不能按它分配时间');
+      if (!record) return this.notify('error', tr('找不到这次排练的记录'));
+      if (!reviewOf(record).complete) return this.notify('warning', tr('这次排练没讲到最后一页，不能按它分配时间'));
       deck.timing = withLearned(deck.timing, deck.slides, { at: record.startedAt, secs: learnedFrom(record, deck.timing) });
       const locked = Object.values(deck.timing.slides).filter((p) => p.locked).length;
-      this.notify('success', `已按这次排练的节奏重新分配每页时间，总时长还是 ${clock(deck.timing.talkSec)}${locked ? `；${locked} 页手调的没动` : ''}`);
+      this.notify('success', tr('已按这次排练的节奏重新分配每页时间，总时长还是 {0}{1}', clock(deck.timing.talkSec), locked ? tr('；{0} 页手调的没动', locked) : ''));
     }
     await this.save(deck);
     const patch = this.budgetsPatchOf(deck);
@@ -1463,7 +1464,7 @@ export class PrepService extends EventEmitter {
   async deleteDeck(id: string): Promise<boolean> {
     if (!isSafeDeckId(id)) return false;
     if (this.running) {
-      this.notify('info', '正在生成，等这份做完再删除');
+      this.notify('info', tr('正在生成，等这份做完再删除'));
       this.changed();
       return false;
     }
@@ -1491,11 +1492,11 @@ export class PrepService extends EventEmitter {
           this.driftKey = prevDriftKey;
         }
       }
-      this.notify('error', `删除失败：${errorMessage(err)}`);
+      this.notify('error', tr('删除失败：{0}', errorMessage(err)));
       this.changed();
       return false;
     }
-    this.notify('success', `已删除「${name}」的提词卡，需要的话可以在废纸篓里找回`);
+    this.notify('success', tr('已删除「{0}」的提词卡，需要的话可以在废纸篓里找回', name));
     this.changed();
     return true;
   }
@@ -1549,7 +1550,7 @@ export class PrepService extends EventEmitter {
     );
     const wasConcurrentlyEdited = (slideIndex: number) => editVersionOf(slideIndex) !== (startEditVersions.get(slideIndex) ?? 0);
     const revisionReason =
-      part === 'script' ? '按时长重写口播前' : scope === 'slide' ? 'AI 单页重写前' : 'AI 批量生成前';
+      part === 'script' ? tr('按时长重写口播前') : scope === 'slide' ? tr('AI 单页重写前') : tr('AI 批量生成前');
 
     const runOneSlide = async (slide: DeckSlide, countProgress = true) => {
       if (this.stopRequested || signal?.aborted) return;
@@ -1770,11 +1771,11 @@ export class PrepService extends EventEmitter {
       }
     }
     if (!silentNotify) {
-      if (skipped) this.notify('info', `已停止，${skipped} 页没有生成`);
-      else if (failed) this.notify('warning', `完成，其中 ${failed} 页失败，可以单独重新生成`);
+      if (skipped) this.notify('info', tr('已停止，{0} 页没有生成', skipped));
+      else if (failed) this.notify('warning', tr('完成，其中 {0} 页失败，可以单独重新生成', failed));
       else if (doneText) this.notify('success', doneText);
-      else if (part === 'script') this.notify('success', scope === 'slide' ? `P${slides[0].index} 的口播稿已按时长重写` : `${slides.length} 页口播稿已按时长重写`);
-      else this.notify('success', scope === 'slide' ? `P${slides[0].index} 已重新生成` : `${slides.length} 页提词卡全部生成好了`);
+      else if (part === 'script') this.notify('success', scope === 'slide' ? tr('P{0} 的口播稿已按时长重写', slides[0].index) : tr('{0} 页口播稿已按时长重写', slides.length));
+      else this.notify('success', scope === 'slide' ? tr('P{0} 已重新生成', slides[0].index) : tr('{0} 页提词卡全部生成好了', slides.length));
     }
   }
 

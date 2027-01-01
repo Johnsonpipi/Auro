@@ -1,3 +1,4 @@
+import { tr } from '../../../electron/i18n';
 import { RiArrowRightSLine, RiKey2Line, RiTerminalBoxLine } from '@remixicon/react';
 import type { ReactNode } from 'react';
 import type {
@@ -34,28 +35,28 @@ export function describeMissingEngine(
   if (engine === 'codex-cli') {
     return {
       isCli: true,
-      title: '未检测到本机 Codex CLI',
-      description: '检查路径或切回内置 Agent',
-      actionLabel: '去配置',
-      toastText: '未检测到本机 Codex CLI，请在「创作坊引擎」中检查路径或切回内置 Agent',
+      title: tr('未检测到本机 Codex CLI'),
+      description: tr('检查路径或切回内置 Agent'),
+      actionLabel: tr('去配置'),
+      toastText: tr('未检测到本机 Codex CLI，请在「创作坊引擎」中检查路径或切回内置 Agent'),
     };
   }
   if (engine === 'claude-cli') {
     return {
       isCli: true,
-      title: '未检测到本机 Claude Code CLI',
-      description: '检查路径或切回内置 Agent',
-      actionLabel: '去配置',
-      toastText: '未检测到本机 Claude Code CLI，请在「创作坊引擎」中检查路径或切回内置 Agent',
+      title: tr('未检测到本机 Claude Code CLI'),
+      description: tr('检查路径或切回内置 Agent'),
+      actionLabel: tr('去配置'),
+      toastText: tr('未检测到本机 Claude Code CLI，请在「创作坊引擎」中检查路径或切回内置 Agent'),
     };
   }
   if (engine === 'antigravity-cli') {
     return {
       isCli: true,
-      title: '未检测到本机 Antigravity CLI',
-      description: '检查路径或切回内置 Agent',
-      actionLabel: '去配置',
-      toastText: '未检测到本机 Antigravity CLI，请在「创作坊引擎」中检查路径或切回内置 Agent',
+      title: tr('未检测到本机 Antigravity CLI'),
+      description: tr('检查路径或切回内置 Agent'),
+      actionLabel: tr('去配置'),
+      toastText: tr('未检测到本机 Antigravity CLI，请在「创作坊引擎」中检查路径或切回内置 Agent'),
     };
   }
   if (scriptModel && scriptModel.engine === 'builtin' && scriptModel.profileId && opts?.llmProfiles?.length) {
@@ -63,19 +64,19 @@ export function describeMissingEngine(
     if (matched) {
       return {
         isCli: false,
-        title: `尚未配置「${matched.name}」的 API Key`,
-        description: '在「模型服务」填写或切换其他讲稿模型',
-        actionLabel: '去配置',
-        toastText: `讲稿模型所选配置「${matched.name}」尚未配置 API Key，请先在「模型服务」中填写或切换模型`,
+        title: tr('尚未配置「{0}」的 API Key', matched.name),
+        description: tr('在「模型服务」填写或切换其他讲稿模型'),
+        actionLabel: tr('去配置'),
+        toastText: tr('讲稿模型所选配置「{0}」尚未配置 API Key，请先在「模型服务」中填写或切换模型', matched.name),
       };
     }
   }
   return {
     isCli: false,
-    title: '尚未配置模型 API Key',
-    description: '在「模型服务」填写后即可开始创作',
-    actionLabel: '去配置',
-    toastText: '请先在「模型服务」中配置可用的 API Key',
+    title: tr('尚未配置模型 API Key'),
+    description: tr('在「模型服务」填写后即可开始创作'),
+    actionLabel: tr('去配置'),
+    toastText: tr('请先在「模型服务」中配置可用的 API Key'),
   };
 }
 
@@ -84,8 +85,8 @@ export function describeMissingEngine(
  * Follows Auro's calm surface grammar: neutral pill + restrained amber status beacon + crisp ink.
  */
 export function ApiKeyChip({
-  label = '配置模型',
-  title = '前往设置配置模型 API Key 或本地 CLI 通道',
+  label = tr('配置模型'),
+  title = tr('前往设置配置模型 API Key 或本地 CLI 通道'),
   onClick,
   className = '',
 }: {
@@ -115,7 +116,7 @@ export function ApiKeyChip({
 export function ApiKeyBanner({
   title,
   description,
-  actionLabel = '去配置',
+  actionLabel = tr('去配置'),
   onAction,
   layout = 'inline',
   iconKind = 'key',

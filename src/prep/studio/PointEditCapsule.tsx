@@ -1,4 +1,6 @@
 // Ultra-minimal single-row floating input capsule for Studio "Point & Edit" (指哪改哪) mode.
+import { tr, uiLocale } from '../../../electron/i18n';
+import { displayElementRole } from '../../../electron/studio-locale';
 import { RiCloseLine, RiImage2Line, RiLoader4Line } from '@remixicon/react';
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type {
@@ -250,6 +252,7 @@ export function PointEditCapsule({
   const isSlotFastPath = Boolean(isPointSlotQuickTarget(pick) && onQuickApplySlotAsset);
   const isIconTarget = isPointIconQuickTarget(pick);
   const isIconFastPath = Boolean(isIconTarget && onQuickReplaceIcon);
+  const selectedIconName = (uiLocale() === 'en' ? selectedBuiltinIcon?.nameEn : selectedBuiltinIcon?.name) ?? '';
   const hasStagedSelection = Boolean(selectedAsset || selectedBuiltinIcon);
   const trimmedValue = value.trim();
   const isQuickApplyMode = Boolean(
@@ -270,17 +273,17 @@ export function PointEditCapsule({
 
   const placeholderText = hasStagedSelection
     ? isQuickApplyMode
-      ? '补充说明，或回车直接替换'
-      : '补充调整说明，或回车替换'
+      ? tr('补充说明，或回车直接替换')
+      : tr('补充调整说明，或回车替换')
     : pick.partId
-      ? '例如：改为 120，并同步关联指标'
+      ? tr('例如：改为 120，并同步关联指标')
       : pick.blockId
-        ? '例如：标题改成…'
+        ? tr('例如：标题改成…')
         : isIconFastPath
-          ? '输入修改指令，或 @ 选图标'
+          ? tr('输入修改指令，或 @ 选图标')
           : showAssetButton
-            ? '怎么改这里，或 @ 选素材'
-            : '怎么改这里…';
+            ? tr('怎么改这里，或 @ 选素材')
+            : tr('怎么改这里…');
 
   const handleOpenPicker = () => {
     if (quickApplyingRef.current) return;
@@ -361,12 +364,12 @@ export function PointEditCapsule({
     if (selectedBuiltinIcon) {
       const refItem: StudioAssetRef = {
         assetId: selectedBuiltinIcon.id,
-        name: selectedBuiltinIcon.name,
+        name: selectedIconName,
         kind: 'icon',
         scope: 'global',
         wikiId: null,
       };
-      onSubmit(trimmed || `替换为内置图标「${selectedBuiltinIcon.name}」`, [refItem]);
+      onSubmit(trimmed || tr('替换为内置图标「{0}」', selectedIconName), [refItem]);
       return;
     }
 
@@ -381,7 +384,7 @@ export function PointEditCapsule({
               scope: selectedAsset.scope,
               wikiId: selectedAsset.wikiId ?? null,
             };
-      onSubmit(trimmed || '替换为该素材', [refItem]);
+      onSubmit(trimmed || tr('替换为该素材'), [refItem]);
       return;
     }
 
@@ -425,18 +428,18 @@ export function PointEditCapsule({
         padding={8}
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <span className="studio-point-corner__role">{pick.role}</span>
+        <span className="studio-point-corner__role">{displayElementRole(pick.role)}</span>
         {pick.parentPath && pick.parentPath.length > 0 && (
           <button
             type="button"
             className="studio-point-corner__expand"
-            title={`扩大到外层「${pick.parentRole || '容器'}」`}
+            title={tr('扩大到外层「{0}」', pick.parentRole ? displayElementRole(pick.parentRole) : tr('容器'))}
             onClick={(e) => {
               e.stopPropagation();
               onExpandParent();
             }}
           >
-            ↑ {pick.parentRole || '上层'}
+            ↑ {pick.parentRole ? displayElementRole(pick.parentRole) : tr('上层')}
           </button>
         )}
       </CanvasFloat>
@@ -466,8 +469,8 @@ export function PointEditCapsule({
               aria-haspopup="dialog"
               aria-expanded={pickerOpen}
               disabled={quickApplying}
-              title={isIconFastPath ? '从资源库或内置图标库选图标（或键入 @）' : '从资源库选素材（或键入 @）'}
-              aria-label={isIconFastPath ? '从资源库选图标' : '从资源库选素材'}
+              title={isIconFastPath ? tr('从资源库或内置图标库选图标（或键入 @）') : tr('从资源库选素材（或键入 @）')}
+              aria-label={isIconFastPath ? tr('从资源库选图标') : tr('从资源库选素材')}
               onClick={handleOpenPicker}
             >
               <RiImage2Line size={14} aria-hidden="true" />
@@ -475,13 +478,13 @@ export function PointEditCapsule({
           )}
 
           {selectedBuiltinIcon && (
-            <span className="studio-point-capsule__chip" title={`内置图标：${selectedBuiltinIcon.name}`}>
+            <span className="studio-point-capsule__chip" title={tr('内置图标：{0}', selectedIconName)}>
               <button
                 type="button"
                 className="studio-point-capsule__chip-main"
                 aria-haspopup="dialog"
                 disabled={quickApplying}
-                title={`已选内置图标：${selectedBuiltinIcon.name}（点击更换）`}
+                title={tr('已选内置图标：{0}（点击更换）', selectedIconName)}
                 onClick={handleOpenPicker}
               >
                 <span className="studio-point-capsule__chip-thumb" aria-hidden="true">
@@ -494,14 +497,14 @@ export function PointEditCapsule({
                     <path d={selectedBuiltinIcon.d} />
                   </svg>
                 </span>
-                <span className="studio-point-capsule__chip-name">{selectedBuiltinIcon.name}</span>
+                <span className="studio-point-capsule__chip-name">{selectedIconName}</span>
               </button>
               <button
                 type="button"
                 className="studio-point-capsule__chip-rm"
                 disabled={quickApplying}
-                title="移除已选图标"
-                aria-label={`移除图标 ${selectedBuiltinIcon.name}`}
+                title={tr('移除已选图标')}
+                aria-label={tr('移除图标 {0}', selectedIconName)}
                 onClick={(e) => {
                   e.stopPropagation();
                   setSelectedBuiltinIcon(null);
@@ -520,7 +523,7 @@ export function PointEditCapsule({
                 className="studio-point-capsule__chip-main"
                 aria-haspopup="dialog"
                 disabled={quickApplying}
-                title={`已选素材：${selectedAsset.name}（点击更换）`}
+                title={tr('已选素材：{0}（点击更换）', selectedAsset.name)}
                 onClick={handleOpenPicker}
               >
                 <span
@@ -543,8 +546,8 @@ export function PointEditCapsule({
                 type="button"
                 className="studio-point-capsule__chip-rm"
                 disabled={quickApplying}
-                title="移除已选素材"
-                aria-label={`移除素材 ${selectedAsset.name}`}
+                title={tr('移除已选素材')}
+                aria-label={tr('移除素材 {0}', selectedAsset.name)}
                 onClick={(e) => {
                   e.stopPropagation();
                   setSelectedAsset(null);
@@ -562,7 +565,7 @@ export function PointEditCapsule({
             value={value}
             disabled={quickApplying}
             placeholder={placeholderText}
-            aria-label="输入局部修改指令"
+            aria-label={tr('输入局部修改指令')}
             className="studio-point-capsule__input"
             onChange={(e) => {
               const nextVal = e.target.value;
@@ -669,17 +672,17 @@ export function PointEditCapsule({
             title={
               isQuickApplyMode
                 ? isSlotFastPath
-                  ? '直接替换槽位配图 (Enter)'
-                  : '直接替换图标，保留尺寸与主题色 (Enter)'
-                : '发送修改 (Enter)'
+                  ? tr('直接替换槽位配图 (Enter)')
+                  : tr('直接替换图标，保留尺寸与主题色 (Enter)')
+                : tr('发送修改 (Enter)')
             }
-            aria-label={isQuickApplyMode ? '直接替换' : '发送修改'}
+            aria-label={isQuickApplyMode ? tr('直接替换') : tr('发送修改')}
             onClick={() => void handleSubmit()}
           >
             {quickApplying ? (
               <RiLoader4Line size={13} className="studio-spin" aria-hidden="true" />
             ) : isQuickApplyMode ? (
-              <span>直接替换</span>
+              <span>{tr('直接替换')}</span>
             ) : (
               <svg
                 width="13"
@@ -708,14 +711,14 @@ export function PointEditCapsule({
           mode="single"
           title={
             isIconTarget
-              ? '选择图标'
+              ? tr('选择图标')
               : pick.slotId
-                ? '从资源库替换配图'
-                : '从资源库选择素材'
+                ? tr('从资源库替换配图')
+                : tr('从资源库选择素材')
           }
           subtitle={
             pick.role
-              ? `目标元素：${pick.role}${pick.text ? ` · ${pick.text.slice(0, 24)}` : ''}`
+              ? tr('目标元素：{0}{1}', displayElementRole(pick.role), pick.text ? ` · ${pick.text.slice(0, 24)}` : '')
               : undefined
           }
           wikis={wikis}

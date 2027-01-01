@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { BrowserWindow, systemPreferences } from 'electron';
 import { EventEmitter } from 'events';
 import { BeatTracker } from './beat-follow';
@@ -37,12 +38,12 @@ export interface FollowerMicPermissionResult {
 
 export function formatFollowerMicPermissionError(platform: NodeJS.Platform = process.platform): string {
   if (platform === 'darwin') {
-    return '没有麦克风权限：请到「系统设置 → 隐私与安全性 → 麦克风」允许 Auro 后重试';
+    return tr('没有麦克风权限：请到「系统设置 → 隐私与安全性 → 麦克风」允许 Auro 后重试');
   }
   if (platform === 'win32') {
-    return '没有麦克风权限：请到「Windows 设置 → 隐私和安全性 → 麦克风」允许 Auro 后重试';
+    return tr('没有麦克风权限：请到「Windows 设置 → 隐私和安全性 → 麦克风」允许 Auro 后重试');
   }
-  return '没有麦克风权限：请在系统隐私设置中允许 Auro 访问麦克风后重试';
+  return tr('没有麦克风权限：请在系统隐私设置中允许 Auro 访问麦克风后重试');
 }
 
 export async function checkFollowerMicrophonePermission(
@@ -151,7 +152,7 @@ export class Follower extends EventEmitter {
   }
 
   onListenerError(err: string): void {
-    const msg = typeof err === 'string' && err.trim() ? err.trim() : '麦克风采集异常';
+    const msg = typeof err === 'string' && err.trim() ? err.trim() : tr('麦克风采集异常');
     this.lastError = msg;
     console.warn(`[follow] listener error: ${msg}`);
     if (this.teardownCurrentListener) {

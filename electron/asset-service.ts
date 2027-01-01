@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { createHash } from 'crypto';
 import { shell } from 'electron';
 import { EventEmitter } from 'events';
@@ -150,7 +151,7 @@ function normalizeScopeAndWiki(
   }
   const rawWiki = typeof wikiIdInput === 'string' ? wikiIdInput.trim() : '';
   if (!rawWiki || !isSafeWikiId(rawWiki)) {
-    throw new Error('项目专属素材必须提供有效的项目空间 ID（wikiId）');
+    throw new Error(tr('项目专属素材必须提供有效的项目空间 ID（wikiId）'));
   }
   return { scope: 'project', wikiId: rawWiki };
 }
@@ -192,9 +193,9 @@ function decodeIngestBytesPayload(payload: AssetIngestBytesPayload): Buffer {
         : Buffer.isBuffer(raw)
           ? raw
           : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
-    if (buf.length === 0) throw new Error('素材内容为空');
+    if (buf.length === 0) throw new Error(tr('素材内容为空'));
     if (buf.length > MAX_ASSET_RASTER_BYTES) {
-      throw new Error(`素材体积超过 ${Math.round(MAX_ASSET_RASTER_BYTES / 1048576)} MB 上限`);
+      throw new Error(tr('素材体积超过 {0} MB 上限', Math.round(MAX_ASSET_RASTER_BYTES / 1048576)));
     }
     return buf;
   }
@@ -202,7 +203,7 @@ function decodeIngestBytesPayload(payload: AssetIngestBytesPayload): Buffer {
   if (typeof payload.svgText === 'string' && payload.svgText.trim()) {
     const svgStr = payload.svgText.trim();
     if (Buffer.byteLength(svgStr, 'utf8') > MAX_ASSET_SVG_BYTES) {
-      throw new Error(`SVG 文件体积超过 ${Math.round(MAX_ASSET_SVG_BYTES / 1048576)} MB 安全上限`);
+      throw new Error(tr('SVG 文件体积超过 {0} MB 安全上限', Math.round(MAX_ASSET_SVG_BYTES / 1048576)));
     }
     return Buffer.from(svgStr, 'utf8');
   }
@@ -214,12 +215,12 @@ function decodeIngestBytesPayload(payload: AssetIngestBytesPayload): Buffer {
       const clean = b64Match[2].replace(/\s+/g, '');
       const estimated = Math.ceil((clean.length * 3) / 4);
       if (estimated > MAX_ASSET_RASTER_BYTES + 3) {
-        throw new Error(`素材体积超过 ${Math.round(MAX_ASSET_RASTER_BYTES / 1048576)} MB 上限`);
+        throw new Error(tr('素材体积超过 {0} MB 上限', Math.round(MAX_ASSET_RASTER_BYTES / 1048576)));
       }
       const buf = Buffer.from(clean, 'base64');
-      if (buf.length === 0) throw new Error('无法解析空图片数据');
+      if (buf.length === 0) throw new Error(tr('无法解析空图片数据'));
       if (buf.length > MAX_ASSET_RASTER_BYTES) {
-        throw new Error(`素材体积超过 ${Math.round(MAX_ASSET_RASTER_BYTES / 1048576)} MB 上限`);
+        throw new Error(tr('素材体积超过 {0} MB 上限', Math.round(MAX_ASSET_RASTER_BYTES / 1048576)));
       }
       return buf;
     }
@@ -232,14 +233,14 @@ function decodeIngestBytesPayload(payload: AssetIngestBytesPayload): Buffer {
         decoded = svgUriMatch[1];
       }
       if (Buffer.byteLength(decoded, 'utf8') > MAX_ASSET_SVG_BYTES) {
-        throw new Error(`SVG 文件体积超过 ${Math.round(MAX_ASSET_SVG_BYTES / 1048576)} MB 安全上限`);
+        throw new Error(tr('SVG 文件体积超过 {0} MB 安全上限', Math.round(MAX_ASSET_SVG_BYTES / 1048576)));
       }
       return Buffer.from(decoded, 'utf8');
     }
-    throw new Error('不支持的 Data URL 格式');
+    throw new Error(tr('不支持的 Data URL 格式'));
   }
 
-  throw new Error('缺少素材内容（bytes / dataUrl / svgText）');
+  throw new Error(tr('缺少素材内容（bytes / dataUrl / svgText）'));
 }
 
 function escapeRegExp(s: string): string {
@@ -558,7 +559,7 @@ export class AssetLibraryService extends EventEmitter {
     summary: StudioMediaVisionSummary,
   ): Promise<number> {
     if (!isSafeSha256(sha256)) {
-      throw new Error('无效的资源哈希（sha256）');
+      throw new Error(tr('无效的资源哈希（sha256）'));
     }
     const normalizedSummary: StudioMediaVisionSummary = {
       ...summary,
@@ -709,7 +710,7 @@ export class AssetLibraryService extends EventEmitter {
 
     const sniffed = sniffAssetFormat(rawBytes);
     if (!sniffed) {
-      throw new Error('不支持的文件格式（仅允许真实 PNG / JPG / WebP / GIF / AVIF / SVG）');
+      throw new Error(tr('不支持的文件格式（仅允许真实 PNG / JPG / WebP / GIF / AVIF / SVG）'));
     }
 
     const ext = sniffed.ext;
@@ -725,7 +726,7 @@ export class AssetLibraryService extends EventEmitter {
 
     if (ext === 'svg') {
       if (rawBytes.length > MAX_ASSET_SVG_BYTES) {
-        throw new Error(`SVG 文件体积超过 ${Math.round(MAX_ASSET_SVG_BYTES / 1048576)} MB 安全上限`);
+        throw new Error(tr('SVG 文件体积超过 {0} MB 安全上限', Math.round(MAX_ASSET_SVG_BYTES / 1048576)));
       }
       const analyzed = analyzeAndNormalizeSvg(rawBytes.toString('utf8'));
       finalBytes = Buffer.from(analyzed.normalizedSvg, 'utf8');
@@ -737,11 +738,11 @@ export class AssetLibraryService extends EventEmitter {
       pixelMeta = analyzed.pixelMeta;
     } else {
       if (rawBytes.length > MAX_ASSET_RASTER_BYTES) {
-        throw new Error(`图片体积超过 ${Math.round(MAX_ASSET_RASTER_BYTES / 1048576)} MB 上限`);
+        throw new Error(tr('图片体积超过 {0} MB 上限', Math.round(MAX_ASSET_RASTER_BYTES / 1048576)));
       }
       const dims = readRasterDimensions(rawBytes, ext);
       if (!dims && ext !== 'avif') {
-        throw new Error('无法解析图片尺寸，文件可能已损坏或格式无效');
+        throw new Error(tr('无法解析图片尺寸，文件可能已损坏或格式无效'));
       }
       if (dims) {
         assertSafePixelDimensions(dims.width, dims.height);
@@ -904,17 +905,17 @@ export class AssetLibraryService extends EventEmitter {
         try {
           const st = await stat(fp).catch(() => null);
           if (!st || !st.isFile()) {
-            skipped.push({ name, reason: '找不到文件或不是普通文件' });
+            skipped.push({ name, reason: tr('找不到文件或不是普通文件') });
             continue;
           }
           if (st.size <= 0) {
-            skipped.push({ name, reason: '文件内容为空' });
+            skipped.push({ name, reason: tr('文件内容为空') });
             continue;
           }
           if (st.size > MAX_ASSET_RASTER_BYTES) {
             skipped.push({
               name,
-              reason: `文件超过 ${Math.round(MAX_ASSET_RASTER_BYTES / 1048576)} MB 上限`,
+              reason: tr('文件超过 {0} MB 上限', Math.round(MAX_ASSET_RASTER_BYTES / 1048576)),
             });
             continue;
           }
@@ -944,7 +945,7 @@ export class AssetLibraryService extends EventEmitter {
     extra?: { visionSummary?: StudioMediaVisionSummary },
   ): Promise<{ asset: AssetSummary; duplicated: boolean }> {
     if (!payload || typeof payload !== 'object') {
-      throw new Error('无效的素材导入参数');
+      throw new Error(tr('无效的素材导入参数'));
     }
     this.importingCount += 1;
     this.emitChanged();
@@ -1133,7 +1134,7 @@ export class AssetLibraryService extends EventEmitter {
   ): Promise<AssetSummary | null> {
     if (!isSafeAssetId(id)) return null;
     if (!source || typeof source !== 'object') {
-      throw new Error('缺少替换素材内容');
+      throw new Error(tr('缺少替换素材内容'));
     }
 
     let rawBytes: Buffer;
@@ -1141,10 +1142,10 @@ export class AssetLibraryService extends EventEmitter {
     if (typeof source.filePath === 'string' && source.filePath.trim()) {
       const fp = source.filePath.trim();
       const st = await stat(fp).catch(() => null);
-      if (!st || !st.isFile()) throw new Error('找不到指定的替换文件');
-      if (st.size <= 0) throw new Error('替换文件内容为空');
+      if (!st || !st.isFile()) throw new Error(tr('找不到指定的替换文件'));
+      if (st.size <= 0) throw new Error(tr('替换文件内容为空'));
       if (st.size > MAX_ASSET_RASTER_BYTES) {
-        throw new Error(`替换文件超过 ${Math.round(MAX_ASSET_RASTER_BYTES / 1048576)} MB 上限`);
+        throw new Error(tr('替换文件超过 {0} MB 上限', Math.round(MAX_ASSET_RASTER_BYTES / 1048576)));
       }
       rawBytes = await readFile(fp);
       if (!sourceFileName) sourceFileName = path.basename(fp);
@@ -1159,7 +1160,7 @@ export class AssetLibraryService extends EventEmitter {
 
     const sniffed = sniffAssetFormat(rawBytes);
     if (!sniffed) {
-      throw new Error('不支持的文件格式（仅允许真实 PNG / JPG / WebP / GIF / AVIF / SVG）');
+      throw new Error(tr('不支持的文件格式（仅允许真实 PNG / JPG / WebP / GIF / AVIF / SVG）'));
     }
     const ext = sniffed.ext;
     const mime = sniffed.mime;
@@ -1174,7 +1175,7 @@ export class AssetLibraryService extends EventEmitter {
 
     if (ext === 'svg') {
       if (rawBytes.length > MAX_ASSET_SVG_BYTES) {
-        throw new Error(`SVG 文件体积超过 ${Math.round(MAX_ASSET_SVG_BYTES / 1048576)} MB 安全上限`);
+        throw new Error(tr('SVG 文件体积超过 {0} MB 安全上限', Math.round(MAX_ASSET_SVG_BYTES / 1048576)));
       }
       const analyzed = analyzeAndNormalizeSvg(rawBytes.toString('utf8'));
       finalBytes = Buffer.from(analyzed.normalizedSvg, 'utf8');
@@ -1186,11 +1187,11 @@ export class AssetLibraryService extends EventEmitter {
       pixelMeta = analyzed.pixelMeta;
     } else {
       if (rawBytes.length > MAX_ASSET_RASTER_BYTES) {
-        throw new Error(`图片体积超过 ${Math.round(MAX_ASSET_RASTER_BYTES / 1048576)} MB 上限`);
+        throw new Error(tr('图片体积超过 {0} MB 上限', Math.round(MAX_ASSET_RASTER_BYTES / 1048576)));
       }
       const dims = readRasterDimensions(rawBytes, ext);
       if (!dims && ext !== 'avif') {
-        throw new Error('无法解析图片尺寸，文件可能已损坏或格式无效');
+        throw new Error(tr('无法解析图片尺寸，文件可能已损坏或格式无效'));
       }
       if (dims) {
         assertSafePixelDimensions(dims.width, dims.height);
@@ -1395,7 +1396,7 @@ export class AssetLibraryService extends EventEmitter {
 
       if (enabled) {
         if (rec.kind !== 'logo') {
-          throw new Error('仅品牌 Logo 类型素材可设为默认品牌 Logo');
+          throw new Error(tr('仅品牌 Logo 类型素材可设为默认品牌 Logo'));
         }
         if (!rec.logoVariant) {
           rec.logoVariant = inferDefaultLogoVariant(rec.originalFileName, rec.pixelMeta?.recommendedBg);
@@ -1496,7 +1497,7 @@ export class AssetLibraryService extends EventEmitter {
       if (slideNumbers.length > 0 || asLogo || asLogoDark || matchedRelPaths.size > 0) {
         results.push({
           studioId: proj.id,
-          studioTitle: proj.title || '未命名方案',
+          studioTitle: proj.title || tr('未命名方案'),
           wikiId: proj.wikiId ?? null,
           slideNumbers,
           ...(asLogo ? { asLogo: true } : {}),
@@ -1642,7 +1643,7 @@ export class AssetLibraryService extends EventEmitter {
     await mkdir(root, { recursive: true });
     if (shell && typeof shell.openPath === 'function') {
       const err = await shell.openPath(root);
-      if (err) throw new Error(`打开资源库目录失败：${err}`);
+      if (err) throw new Error(tr('打开资源库目录失败：{0}', err));
     }
   }
 
@@ -1685,7 +1686,7 @@ export class AssetLibraryService extends EventEmitter {
     if (migratedCount > 0) {
       this.notify(
         'info',
-        `项目空间已删除，${migratedCount} 项项目素材已自动转入全局资源库${wikiName ? `（已附加标签「${wikiName}」）` : ''}`,
+        tr('项目空间已删除，{0} 项项目素材已自动转入全局资源库{1}', migratedCount, wikiName ? tr('（已附加标签「{0}」）', wikiName) : ''),
       );
       this.emitChanged();
     }

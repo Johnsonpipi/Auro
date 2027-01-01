@@ -1,3 +1,5 @@
+import { tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import { RiCheckLine, RiFileTextLine } from '@remixicon/react';
 import { memo, useEffect, useMemo, useState } from 'react';
 import type {
@@ -75,6 +77,7 @@ export const LivePrepAuraStage = memo(function LivePrepAuraStage({
   uploadedImagesCount,
   uploadedVideosCount,
 }: LivePrepAuraStageProps) {
+  useUiLocale();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const runKey = effectiveRunStartMs ?? 0;
   const [peakState, setPeakState] = useState<{ key: number; pct: number }>({ key: runKey, pct: 6 });
@@ -114,16 +117,16 @@ export const LivePrepAuraStage = memo(function LivePrepAuraStage({
     () =>
       isTemplateProject
         ? [
-            { num: '01', title: '解析设计源' },
-            { num: '02', title: '提炼规范' },
-            { num: '03', title: '生成版式' },
+            { num: '01', title: tr('解析设计源') },
+            { num: '02', title: tr('提炼规范') },
+            { num: '03', title: tr('生成版式') },
           ]
         : [
-            { num: '01', title: '解析资料' },
-            { num: '02', title: '规划大纲' },
-            { num: '03', title: '渲染页面' },
+            { num: '01', title: tr('解析资料') },
+            { num: '02', title: tr('规划大纲') },
+            { num: '03', title: tr('渲染页面') },
           ],
-    [isTemplateProject],
+    [uiLocale(), isTemplateProject],
   );
 
   const todos = activeTurn?.todos ?? [];
@@ -148,33 +151,33 @@ export const LivePrepAuraStage = memo(function LivePrepAuraStage({
     });
   }, [runKey, rawPct]);
 
-  const stagePillLabel = `${isTemplateProject ? '模板提炼' : '正在创作'} · ${pipelineSteps[liveStepIdx]?.num ?? '01'}/${String(pipelineSteps.length).padStart(2, '0')}`;
+  const stagePillLabel = `${isTemplateProject ? tr('模板提炼') : tr('正在创作')} · ${pipelineSteps[liveStepIdx]?.num ?? '01'}/${String(pipelineSteps.length).padStart(2, '0')}`;
 
   const liveDetailCaption =
     progress?.label?.trim() ||
     (isTemplateProject
       ? hasTemplateSpec
-        ? '设计规范已落盘，正在构建全套可复用模板版式…'
-        : '正在识别设计源文档的色板、排版层级与视觉基因…'
+        ? tr('设计规范已落盘，正在构建全套可复用模板版式…')
+        : tr('正在识别设计源文档的色板、排版层级与视觉基因…')
       : isGeneratingSlides
-        ? `已确认 ${outlineDraft?.slides.length ?? 0} 页结构，正在逐页渲染 1920×1080 幻灯片与口播讲稿…`
+        ? tr('已确认 {0} 页结构，正在逐页渲染 1920×1080 幻灯片与口播讲稿…', outlineDraft?.slides.length ?? 0)
         : hasDraftOutline
-          ? `已梳理 ${outlineDraft!.slides.length} 页结构化大纲，正在完善细节后供你审阅…`
+          ? tr('已梳理 {0} 页结构化大纲，正在完善细节后供你审阅…', outlineDraft!.slides.length)
           : briefFilesCount > 0
-            ? `正在研读 ${briefFilesCount} 份参考文档，提炼核心论点与整套汇报骨架…`
-            : '正在结合你的汇报目标与听众场景，推敲核心主线与结构大纲…');
+            ? tr('正在研读 {0} 份参考文档，提炼核心论点与整套汇报骨架…', briefFilesCount)
+            : tr('正在结合你的汇报目标与听众场景，推敲核心主线与结构大纲…'));
 
   const attachedSummary = useMemo(() => {
     if (isTemplateProject) {
-      return designSourcesCount > 0 ? `已关联 ${designSourcesCount} 份设计源文档` : '基于对话描述提炼视觉规范';
+      return designSourcesCount > 0 ? tr('已关联 {0} 份设计源文档', designSourcesCount) : tr('基于对话描述提炼视觉规范');
     }
     const parts = [
-      briefFilesCount > 0 ? `${briefFilesCount} 份文档` : '',
-      uploadedImagesCount > 0 ? `${uploadedImagesCount} 张图` : '',
-      uploadedVideosCount > 0 ? `${uploadedVideosCount} 个视频` : '',
+      briefFilesCount > 0 ? tr('{0} 份文档', briefFilesCount) : '',
+      uploadedImagesCount > 0 ? tr('{0} 张图', uploadedImagesCount) : '',
+      uploadedVideosCount > 0 ? tr('{0} 个视频', uploadedVideosCount) : '',
     ].filter(Boolean);
-    return parts.length > 0 ? `已关联 ${parts.join(' · ')}` : '基于当前对话需求规划';
-  }, [isTemplateProject, designSourcesCount, briefFilesCount, uploadedImagesCount, uploadedVideosCount]);
+    return parts.length > 0 ? tr('已关联 {0}', parts.join(' · ')) : tr('基于当前对话需求规划');
+  }, [uiLocale(), isTemplateProject, designSourcesCount, briefFilesCount, uploadedImagesCount, uploadedVideosCount]);
 
   return (
     <div
@@ -222,7 +225,7 @@ export const LivePrepAuraStage = memo(function LivePrepAuraStage({
       {/* Center hero: big tabular percentage + dynamic headline + hairline fluid rail */}
       <div className="studio-aura-stage__center">
         <div className="studio-aura-hero">
-          <div className="studio-aura-pct" aria-label={`当前进度 ${displayPct}%`}>
+          <div className="studio-aura-pct" aria-label={tr('当前进度 {0}%', displayPct)}>
             <b><FlowNumber key={runKey} value={displayPct} /></b>
             <span>%</span>
           </div>
@@ -230,7 +233,7 @@ export const LivePrepAuraStage = memo(function LivePrepAuraStage({
           <h3 className="studio-aura-title">{activeShortStatus}</h3>
           <p className="studio-aura-sub">{liveDetailCaption}</p>
 
-          <div className="studio-aura-rail" aria-label="创作进度">
+          <div className="studio-aura-rail" aria-label={tr('创作进度')}>
             <div
               className="studio-aura-rail__track"
               role="progressbar"
@@ -259,16 +262,16 @@ export const LivePrepAuraStage = memo(function LivePrepAuraStage({
           </div>
 
           {hasDraftOutline && outlineDraft && (
-            <div className="studio-aura-outline-chips" aria-label="已规划页面概览">
+            <div className="studio-aura-outline-chips" aria-label={tr('已规划页面概览')}>
               {outlineDraft.slides.slice(0, 5).map((s, idx) => (
                 <span key={s.id || idx} className="studio-aura-outline-chip" title={s.title}>
                   <em>P{String(idx + 1).padStart(2, '0')}</em>
-                  <span>{s.title || '待命名页面'}</span>
+                  <span>{s.title || tr('待命名页面')}</span>
                 </span>
               ))}
               {outlineDraft.slides.length > 5 && (
                 <span className="studio-aura-outline-chip studio-aura-outline-chip--more">
-                  +{outlineDraft.slides.length - 5} 页
+                  {tr('+{0} 页', outlineDraft.slides.length - 5)}
                 </span>
               )}
             </div>
@@ -282,7 +285,7 @@ export const LivePrepAuraStage = memo(function LivePrepAuraStage({
           <RiFileTextLine size={12} aria-hidden="true" />
           <span>{attachedSummary}</span>
         </span>
-        <span className="studio-aura-foot-tip">可在右侧随时补充要求或直接插话</span>
+        <span className="studio-aura-foot-tip">{tr('可在右侧随时补充要求或直接插话')}</span>
       </div>
     </div>
   );

@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { createHash, randomBytes } from 'crypto';
 import { app, shell } from 'electron';
 import { existsSync } from 'fs';
@@ -6,7 +7,7 @@ import * as path from 'path';
 import { hasBriefContent } from './brief-reader';
 import { samePresentation } from './deck-match';
 import { ensureDeckSlideIds } from './deck-sync';
-import { normalizeScriptText, scriptLength } from './pace';
+import { normalizeScriptText, scriptCounts } from './pace';
 import {
   Deck,
   DeckSummary,
@@ -271,7 +272,7 @@ export async function loadDeckScriptWorkspace(deckId: string): Promise<DeckScrip
           .map((s) => ({
             ...s,
             channel: 'script',
-            title: typeof s.title === 'string' && s.title.trim() ? s.title : '讲稿对话',
+            title: typeof s.title === 'string' && s.title.trim() ? s.title : tr('讲稿对话'),
             createdAt: typeof s.createdAt === 'string' ? s.createdAt : new Date().toISOString(),
             updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : new Date().toISOString(),
             messages: Array.isArray(s.messages) ? s.messages : [],
@@ -364,7 +365,7 @@ export function pushDeckScriptRevision(
   const entry: SlideScriptRevision = {
     revId: rev.revId || `sr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
     createdAt: rev.createdAt || new Date().toISOString(),
-    reason: (rev.reason || '讲稿修订').trim().slice(0, 40) || '讲稿修订',
+    reason: (rev.reason || tr('讲稿修订')).trim().slice(0, 40) || tr('讲稿修订'),
     source: rev.source ?? 'manual',
     cards: JSON.parse(serialized) as SlideCards,
     ...(rev.cardsEdited !== undefined ? { cardsEdited: rev.cardsEdited } : {}),
@@ -389,7 +390,7 @@ export function summarizeDeckScriptRevisions(
       reason: rev.reason,
       ...(rev.source ? { source: rev.source } : {}),
       scriptPreview: buildDeckScriptPreview(rev.cards),
-      scriptChars: scriptLength(rev.cards.verbatim?.script || ''),
+      ...scriptCounts(rev.cards.verbatim?.script || ''),
       ...(rev.cards.guidance?.headline ? { headline: rev.cards.guidance.headline } : {}),
     }));
   }

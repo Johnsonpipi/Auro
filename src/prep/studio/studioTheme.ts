@@ -1,3 +1,4 @@
+import { tr } from '../../../electron/i18n';
 import { theme as antdThemeApi, type ThemeConfig } from 'antd';
 import {
   createContext,
@@ -42,8 +43,8 @@ export interface StudioThemeMeta {
 export const STUDIO_THEMES: readonly StudioThemeMeta[] = [
   {
     id: 'default',
-    name: '默认',
-    desc: '素纸 · 曜黑',
+    get name() { return tr('默认'); },
+    get desc() { return tr('素纸 · 曜黑'); },
     light: {
       bg: '#fcfcfc',
       card: '#ffffff',
@@ -63,8 +64,8 @@ export const STUDIO_THEMES: readonly StudioThemeMeta[] = [
   },
   {
     id: 'rose',
-    name: '绯纸',
-    desc: '暖粉纸面 · 梅紫夜',
+    get name() { return tr('绯纸'); },
+    get desc() { return tr('暖粉纸面 · 梅紫夜'); },
     light: {
       bg: '#fdf7fd',
       card: '#faf3fb',
@@ -84,8 +85,8 @@ export const STUDIO_THEMES: readonly StudioThemeMeta[] = [
   },
   {
     id: 'grove',
-    name: '林雾',
-    desc: '森林绘图纸 · 墨绿夜',
+    get name() { return tr('林雾'); },
+    get desc() { return tr('森林绘图纸 · 墨绿夜'); },
     light: {
       bg: '#f3f7f4',
       card: '#ecefed',
@@ -105,8 +106,8 @@ export const STUDIO_THEMES: readonly StudioThemeMeta[] = [
   },
   {
     id: 'ocean',
-    name: '深蓝',
-    desc: '海洋蓝晒 · 深海夜',
+    get name() { return tr('深蓝'); },
+    get desc() { return tr('海洋蓝晒 · 深海夜'); },
     light: {
       bg: '#f5f7f8',
       card: '#edeff1',
@@ -126,8 +127,8 @@ export const STUDIO_THEMES: readonly StudioThemeMeta[] = [
   },
   {
     id: 'ember',
-    name: '琥珀',
-    desc: '暖羊皮纸 · 焦糖铜',
+    get name() { return tr('琥珀'); },
+    get desc() { return tr('暖羊皮纸 · 焦糖铜'); },
     light: {
       bg: '#f9f7f5',
       card: '#f1efee',
@@ -147,8 +148,8 @@ export const STUDIO_THEMES: readonly StudioThemeMeta[] = [
   },
   {
     id: 'iris',
-    name: '鸢尾',
-    desc: '淡紫墨纸 · 靛紫夜',
+    get name() { return tr('鸢尾'); },
+    get desc() { return tr('淡紫墨纸 · 靛紫夜'); },
     light: {
       bg: '#f8f7f9',
       card: '#f0eff2',

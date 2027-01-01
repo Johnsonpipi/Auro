@@ -1,3 +1,5 @@
+import { countNoun, tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiArrowDownSLine,
   RiArrowGoBackLine,
@@ -188,13 +190,13 @@ function InlineDiffView({
     <div className="studio-diff-stacked">
       {before && (
         <div className="studio-diff-stacked__block is-del">
-          <span className="studio-diff-stacked__tag">原文</span>
+          <span className="studio-diff-stacked__tag">{tr('原文')}</span>
           <span className="studio-diff-stacked__text">{renderDiffTextWithSwatches(before)}</span>
         </div>
       )}
       {after && (
         <div className="studio-diff-stacked__block is-ins">
-          <span className="studio-diff-stacked__tag">改为</span>
+          <span className="studio-diff-stacked__tag">{tr('改为')}</span>
           <span className="studio-diff-stacked__text">{renderDiffTextWithSwatches(after)}</span>
         </div>
       )}
@@ -275,6 +277,7 @@ const ThinkingFeedRow = memo(function ThinkingFeedRow({
   step: StudioThinkingStep;
   liveTurn: boolean;
 }) {
+  useUiLocale();
   const isLive = Boolean(liveTurn && !step.done);
   const [open, setOpen] = useState(false);
   const hasText = useMemo(() => /\S/.test(step.text), [step.text]);
@@ -306,7 +309,7 @@ const ThinkingFeedRow = memo(function ThinkingFeedRow({
           <RiBrainLine size={13} />
         </span>
         <span className={`studio-rt-row__text is-thought ${isLive ? 'studio-run-shimmer' : ''}`}>
-          {preview || '正在思考…'}
+          {preview || tr('正在思考…')}
         </span>
         {hasLiveStart && (
           <ElapsedClock
@@ -338,18 +341,18 @@ function formatErrorToolHeadline(donePhrase: string, recovered: boolean): string
     .replace(/^(微调|编排|写入|读取|调整|生成|制作|修订|删除|插入|查阅|提取|检索|精读|审阅)了\s*/u, '$1 ')
     .replace(/\s+/g, ' ')
     .trim();
-  return recovered ? `${base}未命中` : `${base}失败`;
+  return recovered ? tr('{0}未命中', base) : tr('{0}失败', base);
 }
 
 function summarizeToolError(detail?: string, recovered = false): string {
-  if (recovered) return '已自动改用其他方式完成';
+  if (recovered) return tr('已自动改用其他方式完成');
   const raw = (detail || '').trim();
   if (!raw) return '';
   if (/未在当前页\s*HTML\s*中找到精确匹配的\s*oldString/i.test(raw)) {
-    return '局部代码未命中（点击查看详情）';
+    return tr('局部代码未命中（点击查看详情）');
   }
   if (/出现\s*\d+\s*次/.test(raw) && /oldString/i.test(raw)) {
-    return '局部片段匹配不唯一（点击查看详情）';
+    return tr('局部片段匹配不唯一（点击查看详情）');
   }
   // Strip noisy inline HTML tags from compact inline summary; full text stays inside expandable drawer.
   const cleaned = raw.replace(/<[^>]{1,120}>?/g, '').replace(/\s+/g, ' ').trim();
@@ -369,6 +372,7 @@ const ToolFeedRow = memo(function ToolFeedRow({
   onJumpSlide: (idx: number) => void;
   recovered?: boolean;
 }) {
+  useUiLocale();
   const phrase = toolPhrase(step);
   const isRunning = step.status === 'running';
   const isError = step.status === 'error';
@@ -471,7 +475,7 @@ const ToolFeedRow = memo(function ToolFeedRow({
     <button
       type="button"
       className="studio-slide-jump-pill"
-      title={`定位到画布 ${slidePrefix}${pad2(step.slideIndex! + 1)}`}
+      title={tr('定位到画布 {0}{1}', slidePrefix, pad2(step.slideIndex! + 1))}
       onClick={(e) => {
         e.stopPropagation();
         onJumpSlide(step.slideIndex!);
@@ -548,7 +552,7 @@ const ToolFeedRow = memo(function ToolFeedRow({
                   type="button"
                   className="studio-conveyor-row is-prev is-clickable"
                   disabled={!hasSlides}
-                  title={`跳转到 ${lastCompleted.fullLabel}`}
+                  title={tr('跳转到 {0}', lastCompleted.fullLabel)}
                   onClick={() => hasSlides && onJumpSlide(lastCompleted.slideIndex)}
                 >
                   <span className="studio-conveyor-row__left">
@@ -558,7 +562,7 @@ const ToolFeedRow = memo(function ToolFeedRow({
                   <span className="studio-conveyor-row__meta">
                     {typeof lastCompleted.durationMs === 'number' && lastCompleted.durationMs >= 1000
                       ? formatDuration(lastCompleted.durationMs)
-                      : '已完成'}
+                      : tr('已完成')}
                   </span>
                 </button>
               )}
@@ -569,7 +573,7 @@ const ToolFeedRow = memo(function ToolFeedRow({
                   type="button"
                   className="studio-conveyor-row is-now is-clickable"
                   disabled={!hasSlides}
-                  title={`正在生成 ${s.fullLabel}`}
+                  title={tr('正在生成 {0}', s.fullLabel)}
                   onClick={() => hasSlides && onJumpSlide(s.slideIndex)}
                 >
                   <span className="studio-conveyor-row__left">
@@ -591,13 +595,13 @@ const ToolFeedRow = memo(function ToolFeedRow({
                 <div
                   key={`next-${nextUpcoming.slideIndex}`}
                   className="studio-conveyor-row is-next"
-                  title={`待生成 ${nextUpcoming.fullLabel}`}
+                  title={tr('待生成 {0}', nextUpcoming.fullLabel)}
                 >
                   <span className="studio-conveyor-row__left">
                     <span className="studio-conveyor-row__dot" aria-hidden="true" />
                     <span className="studio-conveyor-row__txt">{nextUpcoming.fullLabel}</span>
                   </span>
-                  <span className="studio-conveyor-row__meta">下一张</span>
+                  <span className="studio-conveyor-row__meta">{tr('下一张')}</span>
                 </div>
               )}
             </div>
@@ -653,6 +657,7 @@ const InterjectionBubble = memo(function InterjectionBubble({
   step: StudioInterjectionStep;
   liveTurn: boolean;
 }) {
+  useUiLocale();
   const isQueued = liveTurn && step.status === 'queued';
   return (
     <div className="studio-interjection">
@@ -662,17 +667,18 @@ const InterjectionBubble = memo(function InterjectionBubble({
       <div className="studio-interjection__bubble">{step.text}</div>
       <div className="studio-interjection__receipt">
         <RiCheckLine size={11} className="studio-interjection__check" />
-        <span>{isQueued ? '已送达 · 当前步骤完成后处理' : '已纳入上下文'}</span>
+        <span>{isQueued ? tr('已送达 · 当前步骤完成后处理') : tr('已纳入上下文')}</span>
       </div>
     </div>
   );
 });
 
 const SettledAskRow = memo(function SettledAskRow({ step }: { step: StudioAskStep }) {
+  useUiLocale();
   const summary = step.skipped
-    ? '已跳过确认 · 由 AI 自行判断'
+    ? tr('已跳过确认 · 由 AI 自行判断')
     : step.answered
-      ? `已选「${step.answered}」`
+      ? tr('已选「{0}」', step.answered)
       : '';
   return (
     <div className="studio-rt-row is-settled-ask">
@@ -700,6 +706,7 @@ const ClarifyCard = memo(function ClarifyCard({
   active?: boolean;
   onAnswer: (answer: string, skipped?: boolean) => Promise<boolean> | boolean | void;
 }) {
+  useUiLocale();
   const contextActive = useContext(ClarifyHotkeyContext);
   const isHotkeyActive = active && contextActive;
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -771,7 +778,7 @@ const ClarifyCard = memo(function ClarifyCard({
       <div className="studio-clarify-card__head">
         <RiQuestionLine size={15} className="studio-clarify-card__icon" />
         <div className="studio-clarify-card__titles">
-          <span className="studio-clarify-card__eyebrow">AI 想先确认</span>
+          <span className="studio-clarify-card__eyebrow">{tr('AI 想先确认')}</span>
           <strong className="studio-clarify-card__question">{step.question}</strong>
           {step.detail && <p className="studio-clarify-card__detail">{step.detail}</p>}
         </div>
@@ -802,7 +809,7 @@ const ClarifyCard = memo(function ClarifyCard({
           value={draft}
           disabled={disabled || optimisticIdx !== null}
           maxLength={400}
-          placeholder="或输入你的自定义要求…"
+          placeholder={tr('或输入你的自定义要求…')}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -817,14 +824,14 @@ const ClarifyCard = memo(function ClarifyCard({
           disabled={disabled || optimisticIdx !== null || !draft.trim()}
           onClick={submitCustom}
         >
-          确定
+          {tr('确定')}
         </button>
       </div>
 
       <div className="studio-clarify-card__foot">
         {options.length > 0 && (
           <span className="studio-clarify-card__hint">
-            按 <kbd className="studio-kbd">1</kbd>–<kbd className="studio-kbd">{Math.min(9, options.length)}</kbd> 快速选择
+            {tr('按')} <kbd className="studio-kbd">1</kbd>–<kbd className="studio-kbd">{Math.min(9, options.length)}</kbd> {tr('快速选择')}
           </span>
         )}
         <button
@@ -832,10 +839,10 @@ const ClarifyCard = memo(function ClarifyCard({
           disabled={disabled || optimisticIdx !== null}
           className="studio-clarify-card__skip"
           onClick={() =>
-            onAnswer('请结合当前资料与场景自行做出最稳妥的判断并继续执行。', true)
+            onAnswer(tr('请结合当前资料与场景自行做出最稳妥的判断并继续执行。'), true)
           }
         >
-          跳过，让 AI 自行判断
+          {tr('跳过，让 AI 自行判断')}
         </button>
       </div>
     </div>
@@ -865,12 +872,12 @@ function RunFailure({
   const isReverted = Boolean(undoTurnMeta?.reverted);
   const undoCountLabel =
     undoTurnMeta && undoTurnMeta.changedSlides > 1
-      ? ` · ${undoTurnMeta.changedSlides}${isTemplateProject ? '版' : '页'}`
+      ? ` · ${tr(isTemplateProject ? '{0} 版式' : '{0} 页', undoTurnMeta.changedSlides)}`
       : '';
   const undoTitle =
     undoTurnMeta && undoTurnMeta.changedSlides > 0
-      ? `一键撤回本轮失败前对 ${undoTurnMeta.changedSlides} ${isTemplateProject ? '个版式' : '页'}所做的改动`
-      : '一键撤回本轮失败前所做的改动';
+      ? tr('一键撤回本轮失败前对 {0} {1}所做的改动', undoTurnMeta.changedSlides, countNoun(isTemplateProject ? '个版式' : '页', undoTurnMeta.changedSlides))
+      : tr('一键撤回本轮失败前所做的改动');
 
   return (
     <div className="studio-run-failure" role="alert">
@@ -884,7 +891,7 @@ function RunFailure({
               onClick={onRetry}
             >
               <RiRefreshLine size={12} />
-              <span>重试</span>
+              <span>{tr('重试')}</span>
             </button>
           )}
           {showRegen && (
@@ -893,7 +900,7 @@ function RunFailure({
               className="studio-run-failure__btn"
               onClick={onRegenerate}
             >
-              <span>重新生成</span>
+              <span>{tr('重新生成')}</span>
             </button>
           )}
           {canUndo && (
@@ -904,16 +911,16 @@ function RunFailure({
               title={undoTitle}
             >
               <RiArrowGoBackLine size={12} />
-              <span>撤回修改{undoCountLabel}</span>
+              <span>{tr('撤回修改')}{undoCountLabel}</span>
             </button>
           )}
           {isReverted && (
             <span
               className="studio-run-failure__reverted"
-              title="已撤回本轮 Agent 所做的改动"
+              title={tr('已撤回本轮 Agent 所做的改动')}
             >
               <RiCheckLine size={12} />
-              <span>已撤回修改</span>
+              <span>{tr('已撤回修改')}</span>
             </span>
           )}
         </div>
@@ -949,6 +956,7 @@ export const AgentTurnView = memo(function AgentTurnView({
   onRegenerate,
   onUndoTurn,
 }: AgentTurnViewProps) {
+  useUiLocale();
   const live = Boolean(message.streaming || message.runStatus === 'running');
   const isError = !live && (message.runStatus === 'error' || message.kind === 'error');
   const isStopped = !live && message.runStatus === 'stopped';
@@ -982,7 +990,7 @@ export const AgentTurnView = memo(function AgentTurnView({
 
   const actionSummary = useMemo(
     () => summarizeTurnActions(traceSteps, todos),
-    [traceSteps, todos],
+    [uiLocale(), traceSteps, todos],
   );
 
   const completedTodosCount = useMemo(
@@ -1105,18 +1113,18 @@ export const AgentTurnView = memo(function AgentTurnView({
     }
     if (isError) {
       return totalDurationMs !== null
-        ? `执行中断 · ${formatDurationSpaced(totalDurationMs)}`
-        : '执行中断';
+        ? tr('执行中断 · {0}', formatDurationSpaced(totalDurationMs))
+        : tr('执行中断');
     }
     if (isStopped) {
       return totalDurationMs !== null
-        ? `已停止 · ${formatDurationSpaced(totalDurationMs)}`
-        : '已停止执行';
+        ? tr('已停止 · {0}', formatDurationSpaced(totalDurationMs))
+        : tr('已停止执行');
     }
     return totalDurationMs !== null
-      ? `工作了 ${formatDurationSpaced(totalDurationMs)}`
-      : '已完成工作';
-  }, [live, message, isError, isStopped, totalDurationMs]);
+      ? tr('工作了 {0}', formatDurationSpaced(totalDurationMs))
+      : tr('已完成工作');
+  }, [uiLocale(), live, message, isError, isStopped, totalDurationMs]);
 
   // Right-aligned subtle timestamp + token/cache tooltip
   const wallClockLabel = useMemo(
@@ -1135,7 +1143,7 @@ export const AgentTurnView = memo(function AgentTurnView({
   ) {
     return (
       <div className="studio-run-boot" role="status" aria-live="polite">
-        <span className="studio-run-shimmer">正在思考…</span>
+        <span className="studio-run-shimmer">{tr('正在思考…')}</span>
       </div>
     );
   }
@@ -1195,17 +1203,17 @@ export const AgentTurnView = memo(function AgentTurnView({
             </span>
 
             {message.engine === 'codex-cli' && (
-              <span className="studio-rt__engine" title="由本机 Codex CLI 引擎执行">
+              <span className="studio-rt__engine" title={tr('由本机 Codex CLI 引擎执行')}>
                 Codex
               </span>
             )}
             {message.engine === 'claude-cli' && (
-              <span className="studio-rt__engine" title="由本机 Claude Code CLI 引擎执行">
+              <span className="studio-rt__engine" title={tr('由本机 Claude Code CLI 引擎执行')}>
                 Claude
               </span>
             )}
             {message.engine === 'antigravity-cli' && (
-              <span className="studio-rt__engine" title="由本机 Antigravity CLI (ACP) 引擎执行">
+              <span className="studio-rt__engine" title={tr('由本机 Antigravity CLI (ACP) 引擎执行')}>
                 Antigravity
               </span>
             )}
@@ -1250,9 +1258,9 @@ export const AgentTurnView = memo(function AgentTurnView({
               {disclosure === 'detail' && (
                 <>
                   {todos.length > 0 && (
-                    <div className="studio-rt-plan" aria-label="执行计划">
+                    <div className="studio-rt-plan" aria-label={tr('执行计划')}>
                       <div className="studio-rt-plan__head">
-                        <span>执行计划</span>
+                        <span>{tr('执行计划')}</span>
                         <span className="studio-rt-plan__count">
                           {completedTodosCount}/{todos.length}
                         </span>
@@ -1384,7 +1392,7 @@ export const AgentTurnView = memo(function AgentTurnView({
                           <span className="studio-rt-row__ico is-accent" aria-hidden="true">
                             <RiBrainLine size={13} />
                           </span>
-                          <span className="studio-rt-row__text studio-run-shimmer">正在思考…</span>
+                          <span className="studio-rt-row__text studio-run-shimmer">{tr('正在思考…')}</span>
                         </div>
                       )}
                     </div>
@@ -1410,7 +1418,7 @@ export const AgentTurnView = memo(function AgentTurnView({
 
       {!hasRunCardBody && isError && (
         <RunFailure
-          errorText={errorBannerText || '执行过程中遇到异常'}
+          errorText={errorBannerText || tr('执行过程中遇到异常')}
           isTemplateProject={isTemplateProject}
           running={running}
           undoTurnMeta={undoTurnMeta}
@@ -1445,7 +1453,7 @@ export const AgentTurnView = memo(function AgentTurnView({
       {isStopped && (
         <div className="studio-run-stopped">
           <RiStopCircleLine size={13} />
-          <span>已停止生成</span>
+          <span>{tr('已停止生成')}</span>
           {onRegenerate && !running && (
             <>
               <span aria-hidden="true">·</span>
@@ -1454,7 +1462,7 @@ export const AgentTurnView = memo(function AgentTurnView({
                 className="studio-run-stopped__regen"
                 onClick={onRegenerate}
               >
-                重新生成
+                {tr('重新生成')}
               </button>
             </>
           )}

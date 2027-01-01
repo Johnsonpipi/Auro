@@ -1,3 +1,6 @@
+import { matchesMessage, countNoun, uiLocale, tr } from './i18n';
+import { displayPlaybookName, displayStyleDetail, displayStyleName } from './studio-locale';
+import { englishTemplateHtml, englishTemplateTokens } from './template-preview';
 import { captionSlots } from './studio-charts/captions';
 import { migrateChartPages } from './studio-charts/migrate';
 import { planSlideRoute } from './studio-charts/route';
@@ -69,7 +72,7 @@ import {
 } from './html-deck-inspector';
 import { renderPdfPageJpeg } from './pdf-image';
 import { readPptxForStudio } from './pptx-text';
-import { makeTiming, normalizeScriptText, scriptLength, scriptTarget } from './pace';
+import { makeTiming, normalizeScriptText, scriptCounts, scriptLength, scriptSize, scriptTarget } from './pace';
 import {
   adjustSectionStepCount,
   AUTO_LAYOUT_ID,
@@ -83,6 +86,7 @@ import {
   hasTagAttr,
   invertMonochromeSvgToWhite,
   isAutoLayout,
+  isBuiltinStyleId,
   isValidStyleId,
   listStyleCatalogs,
   readStyleDetail,
@@ -340,7 +344,7 @@ export function deriveHubProjectTitle(
     if (base) return base.slice(0, 28).trim();
   }
 
-  return '新建演示方案';
+  return tr('新建演示方案');
 }
 
 function sanitizeImageSlug(name: string, fallback: string): string {
@@ -356,7 +360,7 @@ function sanitizeImageSlug(name: string, fallback: string): string {
 function selectedPlaybookFields(id?: DeckPlaybookId | null) {
   if (id == null) return undefined;
   const playbookId = resolveValidPlaybookId(id);
-  if (!playbookId) throw new Error('所选文稿体裁已不可用，请输入 / 重新选择');
+  if (!playbookId) throw new Error(tr('所选文稿体裁已不可用，请输入 / 重新选择'));
   return { playbookId, playbookPinned: true, deliveryMode: getDeckPlaybook(playbookId).defaultDeliveryMode };
 }
 
@@ -570,9 +574,9 @@ function countChangedSlidesBetween(before: StudioSlide[], after: StudioSlide[]):
 
 function inferSlideRevisionSource(reason: string): SlideRevisionSource {
   const r = reason || '';
-  if (/回退|撤回|恢复/.test(r)) return 'restore';
-  if (/Agent|助手/i.test(r)) return 'agent';
-  if (/AI|切换版式|切换整套风格|重配|生成/.test(r)) return 'ai';
+  if (/回退|撤回|恢复|undo|restore|revert/i.test(r)) return 'restore';
+  if (/Agent|助手|assistant|^AI (?:edit|slide rewrite|update)\b|^AI-generated$/i.test(r)) return 'agent';
+  if (/\bAI\b|切换版式|切换整套风格|重配|生成|^layout ·|^change deck style|^shorten text$|generat/i.test(r)) return 'ai';
   return 'manual';
 }
 
@@ -777,7 +781,7 @@ export class StudioService extends EventEmitter {
       const previous = previousSlide(project, slide);
       if (previous.status === 'done') restored = true;
       else previous.status = 'error';
-      previous.error = project.slideJob ? '上次页面生成中断，可点击继续生成或单页重试' : '上次页面生成未完成，请重新生成该页';
+      previous.error = project.slideJob ? tr('上次页面生成中断，可点击继续生成或单页重试') : tr('上次页面生成未完成，请重新生成该页');
       project.slides[i] = previous;
     }
     return restored;
@@ -833,7 +837,7 @@ export class StudioService extends EventEmitter {
                     reason: rev.reason,
                     ...(rev.source ? { source: rev.source } : {}),
                     scriptPreview: buildScriptPreview(rev.cards),
-                    scriptChars: scriptLength(rev.cards.verbatim?.script || ''),
+                    ...scriptCounts(rev.cards.verbatim?.script || ''),
                     ...(rev.cards.guidance?.headline ? { headline: rev.cards.guidance.headline } : {}),
                   })),
                 ]),
@@ -927,7 +931,7 @@ export class StudioService extends EventEmitter {
         return {
           ...s,
           status: 'error' as const,
-          detail: errorText ? errorText.slice(0, 80) : s.detail || (status === 'stopped' ? '已停止' : '已中断'),
+          detail: errorText ? errorText.slice(0, 80) : s.detail || (status === 'stopped' ? tr('已停止') : tr('已中断')),
           finishedAt: s.finishedAt ?? now,
         };
       }
@@ -1007,7 +1011,7 @@ export class StudioService extends EventEmitter {
 
   private refuseWhileRunning(resyncCanvas = false): boolean {
     if (!this.running && !this.startingFromHub) return false;
-    this.notify('warning', '正在执行生成任务，这次修改没有保存；请等任务完成或先点停止');
+    this.notify('warning', tr('正在执行生成任务，这次修改没有保存；请等任务完成或先点停止'));
     if (resyncCanvas && this.project) this.emit('rail-reconciled', { studioId: this.project.id });
     return true;
   }
@@ -1059,7 +1063,7 @@ export class StudioService extends EventEmitter {
     },
   ): Promise<T | undefined> {
     if (this.running) {
-      const busyMsg = '当前正在执行生成任务，可先点击停止后再试';
+      const busyMsg = tr('当前正在执行生成任务，可先点击停止后再试');
       this.notify('warning', busyMsg);
       if (opts?.rethrow) throw new Error(busyMsg);
       return undefined;
@@ -1098,7 +1102,7 @@ export class StudioService extends EventEmitter {
       const settled = this.lastSettledMessage as StudioChatMessage | null;
       const resolvedChannel = this.activeTurnChannel ?? turnChannel;
       if (ctrl.signal.aborted || isAbortError(err)) {
-        this.notify('info', '已停止当前任务');
+        this.notify('info', tr('已停止当前任务'));
         if (this.project && (opts?.agentTurn || snap)) {
           const channelMsgs = getChannelMessages(this.project, resolvedChannel);
           let targetMsg: StudioChatMessage;
@@ -1107,7 +1111,7 @@ export class StudioService extends EventEmitter {
             targetMsg = settled;
           } else {
             const partialText =
-              snap?.text?.trim() || '已按指示停止当前 Agent 执行。已完成的部分已保留在工作区中。';
+              snap?.text?.trim() || tr('已按指示停止当前 Agent 执行。已完成的部分已保留在工作区中。');
             const stoppedMsg = newMsg('assistant', partialText, {
               kind: 'chat',
               trigger: opts?.trigger ?? (opts?.agentTurn ? 'chat' : 'system'),
@@ -1138,7 +1142,7 @@ export class StudioService extends EventEmitter {
             this.applyTurnRuntimeMeta(settled, snap, 'error', runStartedAt, msg);
             targetMsg = settled;
           } else {
-            const errMsgObj = newMsg('assistant', `执行遇到问题：${msg}`, {
+            const errMsgObj = newMsg('assistant', tr('执行遇到问题：{0}', msg), {
               kind: 'error',
               trigger: opts?.trigger ?? (opts?.agentTurn ? 'chat' : 'system'),
             });
@@ -1388,9 +1392,9 @@ export class StudioService extends EventEmitter {
         return this.wiki.getStudioPrefixSync(project.wikiId);
       },
       readWikiPage: async (slug) =>
-        this.wiki ? this.wiki.readPageForAgent(project.wikiId, slug) : '当前项目尚未关联知识库。',
+        this.wiki ? this.wiki.readPageForAgent(project.wikiId, slug) : tr('当前项目尚未关联知识库。'),
       searchWiki: async (query) =>
-        this.wiki ? this.wiki.searchForAgent(project.wikiId, query) : '当前项目尚未关联知识库。',
+        this.wiki ? this.wiki.searchForAgent(project.wikiId, query) : tr('当前项目尚未关联知识库。'),
       inspectDesignSource: async (sourceId, pageNumber, includeScreenshot = true) => {
         const sources = project.designSources ?? [];
         const src =
@@ -1400,7 +1404,7 @@ export class StudioService extends EventEmitter {
           return {
             output: {
               ok: false,
-              error: `未找到设计源「${sourceId}」，请先调用 list_design_sources 核对可用 ID。`,
+              error: tr('未找到设计源「{0}」，请先调用 list_design_sources 核对可用 ID。', sourceId),
             },
           };
         }
@@ -1408,7 +1412,7 @@ export class StudioService extends EventEmitter {
         const projDir = studioProjectDir(project.id);
         const absPath = safeResolveInside(projDir, src.relPath.split(/[\\/]+/));
         if (!absPath || !existsSync(absPath)) {
-          return { output: { ok: false, error: `设计源文件已丢失或路径非法：${src.name}` } };
+          return { output: { ok: false, error: tr('设计源文件已丢失或路径非法：{0}', src.name) } };
         }
 
         if (src.kind === 'pptx') {
@@ -1422,7 +1426,7 @@ export class StudioService extends EventEmitter {
               kind: 'pptx',
               pageNumber: safePage,
               totalPages: Math.max(1, parsed.slides.length),
-              pageTitle: slide?.title || `第 ${safePage} 页`,
+              pageTitle: slide?.title || tr('第 {0} 页', safePage),
               textExcerpt: slide?.text || '',
               speakerNotes: slide?.notes || '',
               extractedAssets: src.extractedAssets ?? [],
@@ -1440,7 +1444,7 @@ export class StudioService extends EventEmitter {
             } catch (err) {
               return { output: { ok: false, error: errorMessage(err) } };
             }
-            return { output: { ok: false, error: `「${src.name}」第 ${safePage} 页没有可读文字，页面图像读取失败，请重试或重新导入` } };
+            return { output: { ok: false, error: tr('「{0}」第 {1} 页没有可读文字，页面图像读取失败，请重试或重新导入', src.name, safePage) } };
           }
           return {
             output: {
@@ -1450,7 +1454,7 @@ export class StudioService extends EventEmitter {
               kind: 'pdf',
               pageNumber: safePage,
               totalPages: src.pageCount,
-              pageTitle: summary?.title || `第 ${safePage} 页`,
+              pageTitle: summary?.title || tr('第 {0} 页', safePage),
               textExcerpt: summary?.snippet || '',
               hasVisualScreenshot: Boolean(base64Jpeg),
             },
@@ -1513,17 +1517,17 @@ export class StudioService extends EventEmitter {
           return prev;
         }
         missing += 1;
-        return { ...s, status: 'error', error: aborted ? '生成已停止，这一页还没有生成' : s.error || '生成中断' };
+        return { ...s, status: 'error', error: aborted ? tr('生成已停止，这一页还没有生成') : s.error || tr('生成中断') };
       });
       if (generated === 0 && restored === 0) project.slides = [];
       project.phase = project.slides.length > 0 ? 'ready' : 'outline';
 
-      const parts = [`${aborted ? '已停止生成' : '生成中断'}：完成 ${generated} / ${total} 页`];
-      if (restored > 0) parts.push(`${restored} 页保留了原来的内容`);
-      if (missing > 0 && project.slides.length > 0) parts.push(`${missing} 页还没有生成，可按大纲重新生成`);
-      if (generated === total) parts.push('版面自检没有跑完，可在顶部「版面自检」重新检查');
+      const parts = [tr('{0}：完成 {1} / {2} 页', aborted ? tr('已停止生成') : tr('生成中断'), generated, total)];
+      if (restored > 0) parts.push(tr('{0} 页保留了原来的内容', restored));
+      if (missing > 0 && project.slides.length > 0) parts.push(tr('{0} 页还没有生成，可按大纲重新生成', missing));
+      if (generated === total) parts.push(tr('版面自检没有跑完，可在顶部「版面自检」重新检查'));
       const now = Date.now();
-      const settled = newMsg('assistant', `${parts.join('，')}。`, {
+      const settled = newMsg('assistant', uiLocale() === 'en' ? parts.join(' · ') : `${parts.join('，')}。`, {
         startedAt: now,
         finishedAt: now,
         runStatus: aborted ? 'stopped' : 'error',
@@ -1653,9 +1657,9 @@ export class StudioService extends EventEmitter {
     }
     // Coalesce rapid inline typing snapshots within 10s
     if (
-      reason === '画布内联改字' &&
+      matchesMessage(reason, '画布内联改字') &&
       last &&
-      last.reason === '画布内联改字' &&
+      matchesMessage(last.reason, '画布内联改字') &&
       Date.now() - new Date(last.createdAt).getTime() < 10_000
     ) {
       return;
@@ -1693,7 +1697,7 @@ export class StudioService extends EventEmitter {
     const rev: SlideScriptRevision = {
       revId: `sr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
       createdAt: new Date().toISOString(),
-      reason: reason.trim().slice(0, 40) || '讲稿修订',
+      reason: reason.trim().slice(0, 40) || tr('讲稿修订'),
       source,
       cards: JSON.parse(serialized) as SlideCards,
       cardsEdited: slide.cardsEdited,
@@ -1707,9 +1711,9 @@ export class StudioService extends EventEmitter {
 
   // ── Project CRUD & Brief Materials ──────────────────────────────────────────
 
-  async createProject(title = '新建演示方案', styleId: PptStyleId = 'cobalt-white'): Promise<StudioProject> {
+  async createProject(title = tr('新建演示方案'), styleId: PptStyleId = 'cobalt-white'): Promise<StudioProject> {
     if (this.refuseWhileRunning()) {
-      throw new Error('正在执行生成任务，请等任务完成或先点停止');
+      throw new Error(tr('正在执行生成任务，请等任务完成或先点停止'));
     }
     this.openProjectSeq += 1;
     const id = newStudioId();
@@ -1718,14 +1722,14 @@ export class StudioService extends EventEmitter {
     const now = new Date().toISOString();
     const project: StudioProject = {
       id,
-      title: title.trim() || '新建演示方案',
+      title: title.trim() || tr('新建演示方案'),
       phase: 'intake',
       createdAt: now,
       updatedAt: now,
       deckVersion: 0,
       brief: { background: '', notes: '', files: [] },
       outline: {
-        projectName: title.trim() || '新建演示方案',
+        projectName: title.trim() || tr('新建演示方案'),
         audience: '',
         positioning: '',
         coreBase: '',
@@ -1740,7 +1744,7 @@ export class StudioService extends EventEmitter {
       messages: [
         newMsg(
           'assistant',
-          '欢迎来到 **PPT 创作坊**！你可以拖入业务文档（`.md` / `.docx` / `.pdf` / `.txt`），或者直接告诉我汇报主题、听众与时长，我会先为你梳理一份**版式就绪大纲**，确认后再一键生成 1920×1080 演示文稿与隐身提词卡。',
+          tr('欢迎来到 **PPT 创作坊**！你可以拖入业务文档（`.md` / `.docx` / `.pdf` / `.txt`），或者直接告诉我汇报主题、听众与时长，我会先为你梳理一份**版式就绪大纲**，确认后再一键生成 1920×1080 演示文稿与隐身提词卡。'),
         ),
       ],
       revisions: {},
@@ -1761,7 +1765,7 @@ export class StudioService extends EventEmitter {
     const loaded = await loadStudioProject(id, { forEditing: true });
     if (seq !== this.openProjectSeq || this.running || this.startingFromHub || this.deletedProjectIds.has(id)) return;
     if (!loaded) {
-      this.notify('error', '未找到该创作坊项目');
+      this.notify('error', tr('未找到该创作坊项目'));
       return;
     }
     const pendingJob = loaded.slideJob?.phase === 'generating' || loaded.slideJob?.phase === 'checking';
@@ -1771,7 +1775,7 @@ export class StudioService extends EventEmitter {
     this.redoStacks.clear();
     this.project = loaded;
     if (resume) void this.generateDeck(true).catch(err => this.notify('error', errorMessage(err)));
-    else if (pendingJob) this.notify('info', '此项目有未完成的 agy 任务，切回 Antigravity 后重新打开项目即可续跑。');
+    else if (pendingJob) this.notify('info', tr('此项目有未完成的 agy 任务，切回 Antigravity 后重新打开项目即可续跑。'));
     await this.refreshProjects();
     if (seq !== this.openProjectSeq) return;
     await this.emitChanged();
@@ -1786,7 +1790,7 @@ export class StudioService extends EventEmitter {
       const isCurrent = this.project?.id === id;
       const target = isCurrent ? this.project : await loadStudioProject(id);
       if (!target || this.deletedProjectIds.has(id)) {
-        if (!this.deletedProjectIds.has(id)) this.notify('error', '未找到该创作坊项目');
+        if (!this.deletedProjectIds.has(id)) this.notify('error', tr('未找到该创作坊项目'));
         return;
       }
       target.title = nextTitle;
@@ -1824,7 +1828,7 @@ export class StudioService extends EventEmitter {
           continue;
         }
         if (st.size > MAX_HUB_IMAGE_BYTES) {
-          this.notify('warning', `图片超过 20MB 已跳过：${name}`);
+          this.notify('warning', tr('图片超过 20MB 已跳过：{0}', name));
           continue;
         }
         try {
@@ -1840,7 +1844,7 @@ export class StudioService extends EventEmitter {
             dataUrl,
           });
         } catch (err) {
-          this.notify('warning', `读取图片失败已跳过（${name}）：${errorMessage(err)}`);
+          this.notify('warning', tr('读取图片失败已跳过（{0}）：{1}', name, errorMessage(err)));
         }
         continue;
       }
@@ -1852,11 +1856,11 @@ export class StudioService extends EventEmitter {
           continue;
         }
         if (st.size <= 0) {
-          this.notify('warning', `视频文件为空已跳过：${name}`);
+          this.notify('warning', tr('视频文件为空已跳过：{0}', name));
           continue;
         }
         if (st.size > MAX_STUDIO_VIDEO_BYTES) {
-          this.notify('warning', `视频超过 300MB 已跳过：${name}`);
+          this.notify('warning', tr('视频超过 300MB 已跳过：{0}', name));
           continue;
         }
         attachments.push({
@@ -1889,7 +1893,7 @@ export class StudioService extends EventEmitter {
     }
 
     if (unsupported.length > 0) {
-      this.notify('warning', `不支持的文件格式已跳过：${unsupported.join('、')}`);
+      this.notify('warning', tr('不支持的文件格式已跳过：{0}', unsupported.join(tr('、'))));
     }
     return attachments;
   }
@@ -1915,7 +1919,7 @@ export class StudioService extends EventEmitter {
       if (!cleanedPrompt && !attachments.length && !explicitAssetRefs.length) return null;
       const styleId: PptStyleId = resolveValidStyleId(params.styleId) ?? 'cobalt-white';
       const title = isTemplate
-        ? deriveHubProjectTitle(cleanedPrompt, attachments).replace(/PPT模板|模板/g, '').trim() || '新建自定义模板'
+        ? deriveHubProjectTitle(cleanedPrompt, attachments).replace(/PPT模板|模板/g, '').trim() || tr('新建自定义模板')
         : deriveHubProjectTitle(cleanedPrompt, attachments);
       const id = newStudioId();
       this.deletedProjectIds.delete(id);
@@ -1937,8 +1941,8 @@ export class StudioService extends EventEmitter {
               designSources: [],
               templateDraft: {
                 name: title,
-                vibe: '正在分析设计系统…',
-                suitableFor: '通用汇报与方案展示',
+                vibe: tr('正在分析设计系统…'),
+                suitableFor: tr('通用汇报与方案展示'),
                 accentColor: '#1A56C2',
                 pageBg: '#FFFFFF',
                 palette: ['#1A56C2', '#FFFFFF'],
@@ -2074,8 +2078,8 @@ export class StudioService extends EventEmitter {
     const effectivePrompt =
       cleanedPrompt ||
       (isTemplate
-        ? '请深入分析我导入的设计文档，提取完整设计系统（色板、字号、页框、组件与配图语言），制作一套包含 10～14 个完整版式的 PPT 模板并进行 1920×1080 版面质检。'
-        : '请根据我上传的参考资料，制作完整的演示文稿 PPT。');
+        ? tr('请深入分析我导入的设计文档，提取完整设计系统（色板、字号、页框、组件与配图语言），制作一套包含 10～14 个完整版式的 PPT 模板并进行 1920×1080 版面质检。')
+        : tr('请根据我上传的参考资料，制作完整的演示文稿 PPT。'));
     let hubTask!: Promise<void>;
     hubTask = this.sendChat({
       prompt: effectivePrompt,
@@ -2128,8 +2132,8 @@ export class StudioService extends EventEmitter {
         this.deletedProjectIds.delete(id);
         clearStudioProjectDeleted(id);
         const now = new Date().toISOString();
-        const firstBase = files[0] ? path.basename(files[0]).replace(/\.[^.]+$/, '') : '自定义模板';
-        const title = firstBase.slice(0, 24) || '自定义模板';
+        const firstBase = files[0] ? path.basename(files[0]).replace(/\.[^.]+$/, '') : tr('自定义模板');
+        const title = firstBase.slice(0, 24) || tr('自定义模板');
         const project: StudioProject = {
           id,
           kind: 'template',
@@ -2142,8 +2146,8 @@ export class StudioService extends EventEmitter {
           designSources: [],
           templateDraft: {
             name: title,
-            vibe: '等待提取设计系统',
-            suitableFor: '通用汇报与方案展示',
+            vibe: tr('等待提取设计系统'),
+            suitableFor: tr('通用汇报与方案展示'),
             accentColor: '#1A56C2',
             pageBg: '#FFFFFF',
             palette: ['#1A56C2', '#FFFFFF'],
@@ -2159,8 +2163,8 @@ export class StudioService extends EventEmitter {
             newMsg(
               'assistant',
               files.length > 0
-                ? `已导入设计源文档（${files.map((f) => `《${path.basename(f)}》`).join('、')}）。请在右侧输入提取要求，或直接发送“开始提取模板”让我为你制作完整的 10～14 版式模板库。`
-                : '欢迎来到 **PPT 模板设计工坊**！你可以拖入 PDF 或 HTML（含 Claude Design）设计文档，告诉我你希望保留或调整的设计要求，我会为你提取完整设计系统并制作 10～14 个标准版式。',
+                ? tr('已导入设计源文档（{0}）。请在右侧输入提取要求，或直接发送“开始提取模板”让我为你制作完整的 10～14 版式模板库。', files.map((f) => tr('「{0}」', path.basename(f))).join(tr('、')))
+                : tr('欢迎来到 **PPT 模板设计工坊**！你可以拖入 PDF 或 HTML（含 Claude Design）设计文档，告诉我你希望保留或调整的设计要求，我会为你提取完整设计系统并制作 10～14 个标准版式。'),
             ),
           ],
           revisions: {},
@@ -2191,8 +2195,8 @@ export class StudioService extends EventEmitter {
     }
 
     const defaultTplPrompt = extractPlaybook
-      ? '请提取我上传设计文档的完整视觉设计系统（制作包含 10～14 个完整版式的 PPT 模板），并同时提取这套文档的叙事体裁沉淀为配套自定义 Playbook（调用 extract_deck_playbook + save_deck_playbook）。'
-      : '请提取我上传设计文档的完整设计系统（色板、字体、页框、组件与配图画风），并制作一套包含 10～14 个完整版式的 PPT 模板。';
+      ? tr('请提取我上传设计文档的完整视觉设计系统（制作包含 10～14 个完整版式的 PPT 模板），并同时提取这套文档的叙事体裁沉淀为配套自定义 Playbook（调用 extract_deck_playbook + save_deck_playbook）。')
+      : tr('请提取我上传设计文档的完整设计系统（色板、字体、页框、组件与配图画风），并制作一套包含 10～14 个完整版式的 PPT 模板。');
 
     return this.startFromHub({
       kind: 'template',
@@ -2219,7 +2223,7 @@ export class StudioService extends EventEmitter {
     let added = 0;
     for (const fp of docPaths) {
       if (!isDesignSourceExtension(fp)) {
-        this.notify('warning', `已跳过不支持的文件：${path.basename(fp)}`);
+        this.notify('warning', tr('已跳过不支持的文件：{0}', path.basename(fp)));
         continue;
       }
       try {
@@ -2228,27 +2232,27 @@ export class StudioService extends EventEmitter {
         project.designSources = [...(project.designSources ?? []), src];
         added += 1;
       } catch (err) {
-        this.notify('error', `导入设计文档失败：${errorMessage(err)}`);
+        this.notify('error', tr('导入设计文档失败：{0}', errorMessage(err)));
       }
     }
     if (added > 0) {
       invalidateStudioAgentSession(project.id);
       await saveStudioProject(project);
-      this.notify('success', `已添加 ${added} 份设计源文档`);
+      this.notify('success', tr('已添加 {0} 份设计源文档', added));
       await this.emitChanged();
     }
   }
 
   private async publishTemplateInternal(project: StudioProject): Promise<StyleCatalog> {
     if (project.kind !== 'template') {
-      throw new Error('只有模板设计项目才能发布到模板库');
+      throw new Error(tr('只有模板设计项目才能发布到模板库'));
     }
     const visibleSlides = publishableTemplateSlides(project.slides);
 
     const draft: StudioTemplateDraft = project.templateDraft ?? {
-      name: project.title || '自定义模板',
-      vibe: '自定义提取设计系统',
-      suitableFor: '通用汇报与方案展示',
+      name: project.title || tr('自定义模板'),
+      vibe: tr('自定义提取设计系统'),
+      suitableFor: tr('通用汇报与方案展示'),
       accentColor: '#1A56C2',
       pageBg: '#FFFFFF',
       palette: ['#1A56C2', '#FFFFFF'],
@@ -2285,9 +2289,9 @@ export class StudioService extends EventEmitter {
         meta: {
           id: lid,
           name: (s.templateMeta?.name || s.title || lid).trim(),
-          usage: (s.templateMeta?.usage || s.conclusion || '通用内容版式').trim(),
-          capacity: (s.templateMeta?.capacity || '按容器容量控制字数不溢出').trim(),
-          images: (s.templateMeta?.images || (/<image-slot\b/i.test(s.sectionHtml) ? '含配图位' : '无')).trim(),
+          usage: (s.templateMeta?.usage || s.conclusion || tr('通用内容版式')).trim(),
+          capacity: (s.templateMeta?.capacity || tr('按容器容量控制字数不溢出')).trim(),
+          images: (s.templateMeta?.images || (/<image-slot\b/i.test(s.sectionHtml) ? tr('含配图位') : tr('无'))).trim(),
         },
         sectionHtml: s.sectionHtml,
       };
@@ -2295,7 +2299,7 @@ export class StudioService extends EventEmitter {
 
     const catalog = saveCustomStylePackage({
       styleId,
-      name: draft.name || project.title || '自定义模板',
+      name: draft.name || project.title || tr('自定义模板'),
       vibe: draft.vibe,
       suitableFor: draft.suitableFor,
       accentColor: draft.accentColor,
@@ -2354,7 +2358,7 @@ export class StudioService extends EventEmitter {
     if (this.refuseWhileRunning()) return null;
     const targetId = projectId || this.project?.id;
     if (!targetId) {
-      this.notify('error', '未找到可发布的模板项目');
+      this.notify('error', tr('未找到可发布的模板项目'));
       return null;
     }
     return this.serializeProjectAssets(targetId, async () => {
@@ -2364,11 +2368,11 @@ export class StudioService extends EventEmitter {
           ? this.project
           : await loadStudioProject(targetId);
       if (!target || target.kind !== 'template') {
-        this.notify('error', '未找到可发布的模板项目');
+        this.notify('error', tr('未找到可发布的模板项目'));
         return null;
       }
       const published = await this.publishTemplateInternal(target);
-      this.notify('success', `已发布模板「${published.name}」（共 ${published.layouts.length} 个版式），下次制作 PPT 立即可选`);
+      this.notify('success', tr('已发布模板「{0}」（共 {1} 个版式），下次制作 PPT 立即可选', published.name, published.layouts.length));
       return published;
     });
   }
@@ -2377,7 +2381,7 @@ export class StudioService extends EventEmitter {
     if (this.refuseWhileRunning()) return null;
     const detail = readStyleDetail(styleId);
     if (!detail) {
-      this.notify('error', '未找到该模板');
+      this.notify('error', tr('未找到该模板'));
       return null;
     }
     if (detail.source === 'custom' && detail.sourceProjectId) {
@@ -2396,7 +2400,7 @@ export class StudioService extends EventEmitter {
       }
     }
     // Hydrate an editing workspace directly from the published style package
-    return this.forkStyleToTemplate(styleId, detail.source === 'custom' ? detail.name : `${detail.name}（定制版）`, detail.source === 'custom' ? styleId : undefined);
+    return this.forkStyleToTemplate(styleId, detail.source === 'custom' ? detail.name : tr('{0}（定制版）', displayStyleName(detail)), detail.source === 'custom' ? styleId : undefined);
   }
 
   async forkStyleToTemplate(
@@ -2405,23 +2409,30 @@ export class StudioService extends EventEmitter {
     bindExistingStyleId?: string,
   ): Promise<{ projectId: string } | null> {
     if (this.refuseWhileRunning()) return null;
-    const detail = readStyleDetail(styleId);
-    if (!detail) {
-      this.notify('error', '未找到来源模板');
+    const original = readStyleDetail(styleId);
+    if (!original) {
+      this.notify('error', tr('未找到来源模板'));
       return null;
     }
+    const detail = displayStyleDetail(original, uiLocale());
+    const english = detail !== original && isBuiltinStyleId(styleId) ? styleId : undefined;
 
     const owner = bindExistingStyleId && detail.sourceProjectId;
     if (owner && (!isSafeStudioId(owner) || existsSync(studioProjectDir(owner)))) {
-      throw new Error('原模板项目无法读取，无法覆盖。请使用「复制定制」创建独立副本。');
+      throw new Error(tr('原模板项目无法读取，无法覆盖。请使用「复制定制」创建独立副本。'));
     }
     const id = owner || newStudioId();
     this.openProjectSeq += 1;
     this.deletedProjectIds.delete(id);
     clearStudioProjectDeleted(id);
     const now = new Date().toISOString();
-    const name = (customName || `${detail.name} · 定制版`).trim();
-    const entries = readStyleLayoutEntries(styleId);
+    const name = (customName || tr('{0} · 定制版', detail.name)).trim();
+    const layoutInfo = new Map(detail === original ? [] : detail.layouts.map(layout => [layout.id, layout]));
+    const entries = readStyleLayoutEntries(styleId).map(entry => ({
+      ...entry,
+      meta: layoutInfo.get(entry.meta.id) ?? entry.meta,
+      sectionHtml: english ? englishTemplateHtml(english, entry.sectionHtml) : entry.sectionHtml,
+    }));
     const docs = getStyleDocs(styleId);
 
     await ensureDeckScaffold(id, styleId, { skipStyleAssets: true });
@@ -2438,7 +2449,7 @@ export class StudioService extends EventEmitter {
     const slides: StudioSlide[] = entries.map((e, idx) => ({
       id: `tpl-${Date.now().toString(36)}-${idx + 1}`,
       layoutId: e.meta.id,
-      chapter: '模板版式',
+      chapter: tr('模板版式'),
       title: e.meta.name,
       conclusion: e.meta.usage,
       status: 'done',
@@ -2472,19 +2483,23 @@ export class StudioService extends EventEmitter {
         pageBg: detail.pageBg,
         palette: detail.palette ?? [detail.accentColor, detail.pageBg],
         dnaSummary: detail.dnaSummary ?? docs.preset.dnaSummary,
-        styleMd: docs.styleMd,
-        shellHtml: detail.shellHtml,
-        sampleTextTokens: detail.sampleTextTokens ?? ['品牌名称', 'BRAND NAME', '智能运营平台'],
+        styleMd: detail.styleMd,
+        shellHtml: english ? englishTemplateHtml(english, detail.shellHtml) : detail.shellHtml,
+        sampleTextTokens: english
+          ? englishTemplateTokens(detail.sampleTextTokens ?? [], 'sample')
+          : detail.sampleTextTokens ?? ['品牌名称', 'BRAND NAME', '智能运营平台'],
         ...(detail.defaultPlaybookId ? { defaultPlaybookId: detail.defaultPlaybookId } : {}),
-        keepTextTokens: detail.keepTextTokens ?? ['目录', 'CONTENTS', 'THANK YOU'],
+        keepTextTokens: english
+          ? englishTemplateTokens(detail.keepTextTokens ?? [], 'keep')
+          : detail.keepTextTokens ?? ['目录', 'CONTENTS', 'THANK YOU'],
       },
       slides,
       messages: [
         newMsg(
           'assistant',
           bindExistingStyleId
-            ? `已打开模板「**${name}**」（共 ${slides.length} 个版式）。你可以直接在左侧画布审阅、框选 \`@局部元素\`，或在右侧告诉我需要调整的配色、页眉页脚或增删版式，改完点右上角「更新到模板库」即可生效。`
-            : `已基于「**${detail.name}**」复制出可编辑副本（共 ${slides.length} 个版式）。请在右侧告诉我你想改造的方向（例如调整主辅色、修改页脚样式、替换圆角或增删版式），完成后点击「发布到模板库」。`,
+            ? tr('已打开模板「**{0}**」（共 {1} 个版式）。你可以直接在左侧画布审阅、框选 `@局部元素`，或在右侧告诉我需要调整的配色、页眉页脚或增删版式，改完点右上角「更新到模板库」即可生效。', name, slides.length)
+            : tr('已基于「**{0}**」复制出可编辑副本（共 {1} 个版式）。请在右侧告诉我你想改造的方向（例如调整主辅色、修改页脚样式、替换圆角或增删版式），完成后点击「发布到模板库」。', detail.name, slides.length),
         ),
       ],
       revisions: {},
@@ -2503,7 +2518,7 @@ export class StudioService extends EventEmitter {
     if (this.refuseWhileRunning()) return null;
     const updated = renameCustomStylePackage(styleId, nextName);
     if (!updated) {
-      this.notify('error', '重命名模板失败（仅支持重命名自定义模板）');
+      this.notify('error', tr('重命名模板失败（仅支持重命名自定义模板）'));
       return null;
     }
     if (updated.sourceProjectId) {
@@ -2523,7 +2538,7 @@ export class StudioService extends EventEmitter {
     }
     await this.refreshProjects();
     await this.emitChanged();
-    this.notify('success', `已将模板重命名为「${updated.name}」`);
+    this.notify('success', tr('已将模板重命名为「{0}」', updated.name));
     return updated;
   }
 
@@ -2532,7 +2547,7 @@ export class StudioService extends EventEmitter {
     const detail = readStyleDetail(styleId);
     const ok = deleteCustomStylePackage(styleId);
     if (!ok) {
-      this.notify('error', '删除模板失败（内置模板不可删除）');
+      this.notify('error', tr('删除模板失败（内置模板不可删除）'));
       return false;
     }
     if (detail?.sourceProjectId) {
@@ -2552,14 +2567,14 @@ export class StudioService extends EventEmitter {
     }
     await this.refreshProjects();
     await this.emitChanged();
-    this.notify('success', `已从模板库移除「${detail?.name || styleId}」`);
+    this.notify('success', tr('已从模板库移除「{0}」', detail?.name || styleId));
     return true;
   }
 
   async exportCustomStyle(styleId: PptStyleId, targetPath: string): Promise<StyleExportResult> {
     const { buffer, name } = await exportCustomStyleToZipBuffer(styleId);
     await writeFile(targetPath, buffer);
-    this.notify('success', `已导出模板「${name}」到 ${path.basename(targetPath)}`);
+    this.notify('success', tr('已导出模板「{0}」到 {1}', name, path.basename(targetPath)));
     return { filePath: targetPath, styleId, name };
   }
 
@@ -2569,14 +2584,14 @@ export class StudioService extends EventEmitter {
   ): Promise<StyleImportResult> {
     return this.serializeProjectAssets('__custom_styles__', async () => {
       if (this.refuseWhileRunning()) {
-        throw new Error('当前有正在执行的任务，请完成后再导入模板');
+        throw new Error(tr('当前有正在执行的任务，请完成后再导入模板'));
       }
       const st = await stat(filePath);
       if (!st.isFile()) {
-        throw new Error('模板包不是有效的普通文件');
+        throw new Error(tr('模板包不是有效的普通文件'));
       }
       if (st.size > 50 * 1024 * 1024) {
-        throw new Error('模板包文件过大（上限 50 MB）');
+        throw new Error(tr('模板包文件过大（上限 50 MB）'));
       }
       const zipBuffer = await readFile(filePath);
       const result = await importCustomStyleFromZipBuffer(zipBuffer, {
@@ -2586,11 +2601,11 @@ export class StudioService extends EventEmitter {
       if (result.status === 'imported') {
         await this.emitChanged();
         const pairedNote = result.catalog.defaultPlaybookId
-          ? `，并同步载入配套体裁「${getDeckPlaybook(result.catalog.defaultPlaybookId).name}」`
+          ? tr('，并同步载入配套体裁「{0}」', displayPlaybookName(getDeckPlaybook(result.catalog.defaultPlaybookId)))
           : '';
         this.notify(
           'success',
-          `已导入模板「${result.catalog.name}」（共 ${result.catalog.layouts.length} 个版式${pairedNote}）`,
+          tr('已导入模板「{0}」（共 {1} 个版式{2}）', result.catalog.name, result.catalog.layouts.length, pairedNote),
         );
       }
       return result;
@@ -2603,11 +2618,11 @@ export class StudioService extends EventEmitter {
 
   async renameCustomPlaybook(playbookId: DeckPlaybookId, name: string): Promise<DeckPlaybookCatalogItem> {
     if (this.refuseWhileRunning()) {
-      throw new Error('正在执行生成任务，请稍后再试');
+      throw new Error(tr('正在执行生成任务，请稍后再试'));
     }
     const updated = await renameCustomDeckPlaybook(playbookId, name);
     await this.emitChanged();
-    this.notify('success', `已将体裁包重命名为「${updated.name}」`);
+    this.notify('success', tr('已将体裁包重命名为「{0}」', updated.name));
     return listDeckPlaybookCatalogItems().find((p) => p.id === updated.id)!;
   }
 
@@ -2616,18 +2631,18 @@ export class StudioService extends EventEmitter {
     const existing = listDeckPlaybooks().find((p) => p.id === playbookId && p.source === 'custom');
     const ok = await deleteCustomDeckPlaybook(playbookId);
     if (!ok) {
-      this.notify('error', '删除体裁包失败（内置体裁不可删除）');
+      this.notify('error', tr('删除体裁包失败（内置体裁不可删除）'));
       return false;
     }
     await this.emitChanged();
-    this.notify('success', `已移除自定义体裁包「${existing?.name || playbookId}」`);
+    this.notify('success', tr('已移除自定义体裁包「{0}」', existing?.name || playbookId));
     return true;
   }
 
   async exportCustomPlaybook(playbookId: DeckPlaybookId, targetPath: string): Promise<PlaybookExportResult> {
     const { buffer, name } = await exportCustomPlaybookToZipBuffer(playbookId);
     await writeFile(targetPath, buffer);
-    this.notify('success', `已导出体裁包「${name}」到 ${path.basename(targetPath)}`);
+    this.notify('success', tr('已导出体裁包「{0}」到 {1}', name, path.basename(targetPath)));
     return { filePath: targetPath, playbookId, name };
   }
 
@@ -2637,14 +2652,14 @@ export class StudioService extends EventEmitter {
   ): Promise<PlaybookImportResult> {
     return this.serializeProjectAssets('__custom_playbooks__', async () => {
       if (this.refuseWhileRunning()) {
-        throw new Error('当前有正在执行的任务，请完成后再导入体裁包');
+        throw new Error(tr('当前有正在执行的任务，请完成后再导入体裁包'));
       }
       const st = await stat(filePath);
       if (!st.isFile()) {
-        throw new Error('体裁包不是有效的普通文件');
+        throw new Error(tr('体裁包不是有效的普通文件'));
       }
       if (st.size > 10 * 1024 * 1024) {
-        throw new Error('体裁包文件过大（上限 10 MB）');
+        throw new Error(tr('体裁包文件过大（上限 10 MB）'));
       }
       const zipBuffer = await readFile(filePath);
       const result = await importCustomPlaybookFromZipBuffer(zipBuffer, {
@@ -2653,7 +2668,7 @@ export class StudioService extends EventEmitter {
       });
       if (result.status === 'imported') {
         await this.emitChanged();
-        this.notify('success', `已导入叙事体裁包「${result.playbook.name}」`);
+        this.notify('success', tr('已导入叙事体裁包「{0}」', result.playbook.name));
       }
       return result;
     });
@@ -2679,15 +2694,15 @@ export class StudioService extends EventEmitter {
     const fp = (pptxPath || '').trim();
     if (!fp) return null;
     if (isLegacyPptPath(fp)) {
-      this.notify('warning', '暂不支持旧版 .ppt 格式，请在 PowerPoint 中另存为 .pptx 后再导入');
+      this.notify('warning', tr('暂不支持旧版 .ppt 格式，请在 PowerPoint 中另存为 .pptx 后再导入'));
       return null;
     }
     if (path.extname(fp).toLowerCase() !== '.pptx') {
-      this.notify('warning', '请选择 .pptx 格式的演示文稿');
+      this.notify('warning', tr('请选择 .pptx 格式的演示文稿'));
       return null;
     }
     if (!existsSync(fp)) {
-      this.notify('error', `未找到文件：${path.basename(fp)}`);
+      this.notify('error', tr('未找到文件：{0}', path.basename(fp)));
       return null;
     }
 
@@ -2701,12 +2716,12 @@ export class StudioService extends EventEmitter {
     try {
       const extracted = await readPptxForStudio(fp);
       if (extracted.slides.length === 0) {
-        this.notify('warning', '该 PPTX 文件中没有读取到有效页面');
+        this.notify('warning', tr('该 PPTX 文件中没有读取到有效页面'));
         return null;
       }
 
-      rawName = deckTitle(path.basename(fp)) || '导入演示文稿';
-      const title = `${rawName.slice(0, 24)} · 翻新`;
+      rawName = deckTitle(path.basename(fp)) || tr('导入演示文稿');
+      const title = tr('{0} · 翻新', rawName.slice(0, 24));
       const styleId: PptStyleId = resolveValidStyleId(opts?.styleId) ?? 'cobalt-white';
       const id = newStudioId();
       this.deletedProjectIds.delete(id);
@@ -2725,7 +2740,7 @@ export class StudioService extends EventEmitter {
           extracted.slides.length >= 4 &&
           m.slideNumbers.length >= Math.max(3, Math.ceil(extracted.slides.length * 0.6));
         const firstSlidePad = String(m.slideNumbers[0] ?? 1).padStart(2, '0');
-        const displayName = repeated ? `原PPT-品牌标识-${i + 1}.${m.ext}` : `原PPT-P${firstSlidePad}-图${i + 1}.${m.ext}`;
+        const displayName = repeated ? tr('原PPT-品牌标识-{0}.{1}', i + 1, m.ext) : tr('原PPT-P{0}-图{1}.{2}', firstSlidePad, i + 1, m.ext);
         const filename = `pptx-${Date.now()}-${i + 1}.${m.ext}`;
         await writeFile(path.join(studioAssetsDir(id), filename), m.data);
         const assetRelPath = `assets/${filename}`;
@@ -2753,31 +2768,31 @@ export class StudioService extends EventEmitter {
       mediaCount = uploadedImages.length;
 
       const mdLines: string[] = [
-        `# 原 PPT 提取内容：${rawName}`,
+        tr('# 原 PPT 提取内容：{0}', rawName),
         '',
-        `- 原文件：${path.basename(fp)}`,
-        `- 页数：共 ${extracted.slides.length} 页（可见 ${visibleSlides.length} 页）`,
-        `- 提取图片：${uploadedImages.length} 张（已自动挂载至当前方案图片素材库，可直接复用）`,
+        tr('- 原文件：{0}', path.basename(fp)),
+        tr('- 页数：共 {0} 页（可见 {1} 页）', extracted.slides.length, visibleSlides.length),
+        tr('- 提取图片：{0} 张（已自动挂载至当前方案图片素材库，可直接复用）', uploadedImages.length),
         '',
       ];
       for (const s of extracted.slides) {
         const pad = String(s.index).padStart(2, '0');
-        mdLines.push(`## P${pad} ${s.title || '无标题'}${s.hidden ? '（原隐藏页）' : ''}`);
+        mdLines.push(`## P${pad} ${s.title || tr('无标题')}${s.hidden ? tr('（原隐藏页）') : ''}`);
         const imgs = mediaBySlide.get(s.index);
         if (imgs && imgs.length > 0) {
-          mdLines.push(`> 本页包含原图：${imgs.join('、')}`);
+          mdLines.push(tr('> 本页包含原图：{0}', imgs.join(tr('、'))));
         }
         if (s.text.trim()) {
-          mdLines.push('', '### 页面正文', s.text.trim());
+          mdLines.push('', tr('### 页面正文'), s.text.trim());
         }
         if (s.notes.trim()) {
-          mdLines.push('', '### 原演讲者备注', s.notes.trim());
+          mdLines.push('', tr('### 原演讲者备注'), s.notes.trim());
         }
         mdLines.push('');
       }
       const briefText = mdLines.join('\n').trim();
       const briefFile: BriefFile = {
-        name: `原PPT提取-${rawName}.md`,
+        name: tr('原PPT提取-{0}.md', rawName),
         chars: briefText.length,
         text: briefText,
       };
@@ -2794,12 +2809,12 @@ export class StudioService extends EventEmitter {
         const slideImgs = mediaBySlide.get(s.index) ?? [];
         return {
           id: `s-${Date.now().toString(36)}-${idx + 1}`,
-          chapter: isFirst ? '开场' : isLast ? '总结' : '核心内容',
-          title: (s.title || `第 ${idx + 1} 页`).slice(0, 48),
+          chapter: isFirst ? tr('开场') : isLast ? tr('总结') : tr('核心内容'),
+          title: (s.title || tr('第 {0} 页', idx + 1)).slice(0, 48),
           layoutId: isFirst ? 'cover' : isLast ? 'closing' : AUTO_LAYOUT_ID,
           conclusion: conclusionLine,
           pointsMarkdown: s.text.trim().slice(0, 600),
-          visualBrief: slideImgs.length > 0 ? `可复用原PPT提取图：${slideImgs.join('、')}` : '',
+          visualBrief: slideImgs.length > 0 ? tr('可复用原PPT提取图：{0}', slideImgs.join(tr('、'))) : '',
           speakerIntent: s.notes.trim().slice(0, 400),
           budgetSec: isFirst || isLast ? 45 : 60,
         };
@@ -2813,7 +2828,7 @@ export class StudioService extends EventEmitter {
         updatedAt: now,
         deckVersion: 0,
         brief: {
-          background: `从已有演示文稿《${rawName}.pptx》导入翻新（共 ${slideCount} 页，提取 ${mediaCount} 张原图）。`,
+          background: tr('从已有演示文稿《{0}.pptx》导入翻新（共 {1} 页，提取 {2} 张原图）。', rawName, slideCount, mediaCount),
           notes: '',
           files: [briefFile],
         },
@@ -2839,7 +2854,7 @@ export class StudioService extends EventEmitter {
             ? [
                 newMsg(
                   'assistant',
-                  `已从 **${path.basename(fp)}** 提取 ${slideCount} 页文字/备注与 ${mediaCount} 张原图，并预填到左侧大纲中。你可以直接微调大纲后点击「生成幻灯片」，或在下方告诉我要如何翻新精简。`,
+                  tr('已从 **{0}** 提取 {1} 页文字/备注与 {2} 张原图，并预填到左侧大纲中。你可以直接微调大纲后点击「生成幻灯片」，或在下方告诉我要如何翻新精简。', path.basename(fp), slideCount, mediaCount),
                 ),
               ]
             : [],
@@ -2854,8 +2869,8 @@ export class StudioService extends EventEmitter {
       this.notify(
         'success',
         mediaCount > 0
-          ? `已提取「${rawName}」${slideCount} 页内容与 ${mediaCount} 张原图`
-          : `已提取「${rawName}」${slideCount} 页内容与备注`,
+          ? tr('已提取「{0}」{1} 页内容与 {2} 张原图', rawName, slideCount, mediaCount)
+          : tr('已提取「{0}」{1} 页内容与备注', rawName, slideCount),
       );
       await this.emitChanged();
     } finally {
@@ -2865,12 +2880,12 @@ export class StudioService extends EventEmitter {
     if (opts?.autoRunAgent !== false) {
       const extra = (opts?.prompt || '').trim();
       const redesignPrompt =
-        `我导入了已有 PPT《${rawName}》（共 ${slideCount} 页，已提取全部文字、原演讲者备注以及 ${mediaCount} 张原图到参考资料与已上传图片中，并在大纲中预填了原始页面结构）。\n` +
-        `请你作为资深演示设计顾问：\n` +
-        `1. 先快速诊断原稿中的核心问题（例如标题不聚焦、文字堆砌、页间重复或缺少核心结论）；\n` +
-        `2. 保留原稿的关键业务数据、核心观点与有价值的原图（在 visualBrief 中标明可直接复用的原图名称）；\n` +
-        `3. 调用工具把当前大纲升级为“直白判断式主标题 + 脱稿好讲的要点动线 + 清晰视觉版式 + 合理页数”的翻新大纲（去掉 AI 套话和翻案腔），等我确认后再生成新页面。` +
-        (extra ? `\n补充翻新要求：${extra}` : '');
+        (tr('我导入了已有 PPT《{0}》（共 {1} 页，已提取全部文字、原演讲者备注以及 {2} 张原图到参考资料与已上传图片中，并在大纲中预填了原始页面结构）。', rawName, slideCount, mediaCount) + '\n') +
+        (tr('请你作为资深演示设计顾问：') + '\n') +
+        (tr('1. 先快速诊断原稿中的核心问题（例如标题不聚焦、文字堆砌、页间重复或缺少核心结论）；') + '\n') +
+        (tr('2. 保留原稿的关键业务数据、核心观点与有价值的原图（在 visualBrief 中标明可直接复用的原图名称）；') + '\n') +
+        tr('3. 调用工具把当前大纲升级为“直白判断式主标题 + 脱稿好讲的要点动线 + 清晰视觉版式 + 合理页数”的翻新大纲（去掉 AI 套话和翻案腔），等我确认后再生成新页面。') +
+        (extra ? ('\n' + tr('补充翻新要求：{0}', extra)) : '');
 
       let hubTask!: Promise<void>;
       hubTask = this.sendChat({
@@ -3015,12 +3030,12 @@ export class StudioService extends EventEmitter {
           if (att.filePath && existsSync(att.filePath)) {
             const rawExt = path.extname(att.filePath).replace(/^\./, '').toLowerCase();
             if (!HUB_IMAGE_EXTENSIONS.includes(rawExt)) {
-              this.notify('warning', `暂不支持该图片格式：${rawName}`);
+              this.notify('warning', tr('暂不支持该图片格式：{0}', rawName));
               continue;
             }
             const st = await stat(att.filePath);
             if (!st.isFile() || st.size > MAX_HUB_IMAGE_BYTES) {
-              this.notify('warning', `图片「${rawName}」超过 ${Math.round(MAX_HUB_IMAGE_BYTES / 1048576)} MB 上限，已跳过`);
+              this.notify('warning', tr('图片「{0}」超过 {1} MB 上限，已跳过', rawName, Math.round(MAX_HUB_IMAGE_BYTES / 1048576)));
               continue;
             }
             ext = rawExt;
@@ -3028,18 +3043,18 @@ export class StudioService extends EventEmitter {
           } else if (att.dataUrl) {
             const m = att.dataUrl.match(/^data:image\/([a-z0-9+.-]+);base64,(.+)$/i);
             if (!m) {
-              this.notify('warning', `无法解析粘贴的图片数据：${rawName}`);
+              this.notify('warning', tr('无法解析粘贴的图片数据：{0}', rawName));
               continue;
             }
             const b64Clean = m[2].replace(/\s+/g, '');
             if (Math.ceil((b64Clean.length * 3) / 4) > MAX_HUB_IMAGE_BYTES + 3) {
-              this.notify('warning', `图片「${rawName}」超过 ${Math.round(MAX_HUB_IMAGE_BYTES / 1048576)} MB 上限，已跳过`);
+              this.notify('warning', tr('图片「{0}」超过 {1} MB 上限，已跳过', rawName, Math.round(MAX_HUB_IMAGE_BYTES / 1048576)));
               continue;
             }
             ext = imageExtFromDataUrlSub(m[1]);
             bytes = Buffer.from(b64Clean, 'base64');
             if (bytes.length > MAX_HUB_IMAGE_BYTES) {
-              this.notify('warning', `图片「${rawName}」超过 ${Math.round(MAX_HUB_IMAGE_BYTES / 1048576)} MB 上限，已跳过`);
+              this.notify('warning', tr('图片「{0}」超过 {1} MB 上限，已跳过', rawName, Math.round(MAX_HUB_IMAGE_BYTES / 1048576)));
               continue;
             }
           }
@@ -3084,7 +3099,7 @@ export class StudioService extends EventEmitter {
           }
         } catch (err) {
           console.warn('[studio] failed to attach uploaded image:', att.name || att.filePath, err);
-          this.notify('error', `添加图片失败：${errorMessage(err)}`);
+          this.notify('error', tr('添加图片失败：{0}', errorMessage(err)));
         }
       }
 
@@ -3098,11 +3113,11 @@ export class StudioService extends EventEmitter {
           this.notify(
             'success',
             one.isLogo
-              ? `已添加品牌 Logo：${one.name}（可直接让 AI 应用到页眉/封面）`
-              : `已添加图片素材：${one.name}（可直接让 AI 放到指定页面）`,
+              ? tr('已添加品牌 Logo：{0}（可直接让 AI 应用到页眉/封面）', one.name)
+              : tr('已添加图片素材：{0}（可直接让 AI 放到指定页面）', one.name),
           );
         } else {
-          this.notify('success', `已添加 ${added.length} 张图片 / Logo 素材`);
+          this.notify('success', tr('已添加 {0} 张图片 / Logo 素材', added.length));
         }
         await this.emitChanged();
       }
@@ -3150,7 +3165,7 @@ export class StudioService extends EventEmitter {
       if (this.refuseWhileRunning() || this.deletedProjectIds.has(targetProject.id)) return [];
       const project = this.project?.id === targetProject.id ? this.project : targetProject;
       if (project.kind === 'template') {
-        this.notify('warning', '模板设计项目暂不支持挂载视频，请在具体演示方案中使用视频');
+        this.notify('warning', tr('模板设计项目暂不支持挂载视频，请在具体演示方案中使用视频'));
         return [];
       }
       const assetsDir = studioAssetsDir(project.id);
@@ -3175,20 +3190,20 @@ export class StudioService extends EventEmitter {
         try {
           const ext = path.extname(cleanPath).toLowerCase();
           if (!STUDIO_VIDEO_EXTS.has(ext)) {
-            this.notify('warning', `暂不支持该视频格式：${rawName}（支持 MP4 / WebM / MOV / M4V）`);
+            this.notify('warning', tr('暂不支持该视频格式：{0}（支持 MP4 / WebM / MOV / M4V）', rawName));
             continue;
           }
           const info = await stat(cleanPath).catch(() => null);
           if (!info || !info.isFile()) {
-            this.notify('warning', `找不到视频文件：${rawName}`);
+            this.notify('warning', tr('找不到视频文件：{0}', rawName));
             continue;
           }
           if (info.size <= 0) {
-            this.notify('warning', `视频文件为空：${rawName}`);
+            this.notify('warning', tr('视频文件为空：{0}', rawName));
             continue;
           }
           if (info.size > MAX_STUDIO_VIDEO_BYTES) {
-            this.notify('warning', `视频「${rawName}」超过 300 MB，请压缩后再添加`);
+            this.notify('warning', tr('视频「{0}」超过 300 MB，请压缩后再添加', rawName));
             continue;
           }
 
@@ -3215,7 +3230,7 @@ export class StudioService extends EventEmitter {
           added.push(entry);
         } catch (err) {
           console.warn('[studio] failed to attach uploaded video:', cleanPath, err);
-          this.notify('error', `添加视频失败（${rawName}）：${errorMessage(err)}`);
+          this.notify('error', tr('添加视频失败（{0}）：{1}', rawName, errorMessage(err)));
         }
       }
 
@@ -3227,8 +3242,8 @@ export class StudioService extends EventEmitter {
         this.notify(
           'success',
           added.length === 1
-            ? `已添加演示视频：${added[0].name}（可直接让 AI 放到指定页面）`
-            : `已添加 ${added.length} 个演示视频素材`,
+            ? tr('已添加演示视频：{0}（可直接让 AI 放到指定页面）', added[0].name)
+            : tr('已添加 {0} 个演示视频素材', added.length),
         );
         await this.emitChanged();
       }
@@ -3437,7 +3452,7 @@ export class StudioService extends EventEmitter {
     if (added > 0 && !this.running && !this.startingFromHub && this.project?.id === project.id) {
       invalidateStudioAgentSession(project.id);
       await saveStudioProject(project);
-      this.notify('success', `已导入 ${added} 份参考资料`);
+      this.notify('success', tr('已导入 {0} 份参考资料', added));
       await this.emitChanged();
     }
   }
@@ -3480,8 +3495,8 @@ export class StudioService extends EventEmitter {
       this.notify(
         'warning',
         this.activeTurnChannel === 'deck'
-          ? 'PPT 助手正在执行任务，请切回「页面」查看或等待完成后再发讲稿消息'
-          : '讲稿助手正在执行任务，请切回「讲稿」查看或等待完成后再发 PPT 消息',
+          ? tr('PPT 助手正在执行任务，请切回「页面」查看或等待完成后再发讲稿消息')
+          : tr('讲稿助手正在执行任务，请切回「讲稿」查看或等待完成后再发 PPT 消息'),
       );
       return { queued: false };
     }
@@ -3536,7 +3551,7 @@ export class StudioService extends EventEmitter {
       const initialDeck: StudioChatSession = {
         id: initialDeckId,
         channel: 'deck',
-        title: deriveChatSessionTitle(project.messages, '初始对话'),
+        title: deriveChatSessionTitle(project.messages, tr('初始对话')),
         createdAt: project.createdAt || now,
         updatedAt: project.updatedAt || now,
         messages: [...project.messages],
@@ -3562,7 +3577,7 @@ export class StudioService extends EventEmitter {
         activeScript = {
           id: newStudioId(),
           channel: 'script',
-          title: '新对话',
+          title: tr('新对话'),
           createdAt: now,
           updatedAt: now,
           messages: [],
@@ -3591,8 +3606,8 @@ export class StudioService extends EventEmitter {
       const sess = this.ensureChannelSession(project, 'script');
       sess.messages.push(msg);
       sess.updatedAt = stampedAt;
-      if (!sess.title.trim() || sess.title === '新对话' || sess.title === '讲稿对话') {
-        sess.title = deriveChatSessionTitle(sess.messages, '新对话');
+      if (!sess.title.trim() || matchesMessage(sess.title, '新对话') || matchesMessage(sess.title, '讲稿对话')) {
+        sess.title = deriveChatSessionTitle(sess.messages, tr('新对话'));
       }
       return;
     }
@@ -3601,8 +3616,8 @@ export class StudioService extends EventEmitter {
     if (activeDeck) {
       activeDeck.messages = project.messages;
       activeDeck.updatedAt = stampedAt;
-      if (!activeDeck.title.trim() || activeDeck.title === '新对话') {
-        activeDeck.title = deriveChatSessionTitle(project.messages, '新对话');
+      if (!activeDeck.title.trim() || matchesMessage(activeDeck.title, '新对话')) {
+        activeDeck.title = deriveChatSessionTitle(project.messages, tr('新对话'));
       }
     }
   }
@@ -3654,7 +3669,7 @@ export class StudioService extends EventEmitter {
         const nextSession: StudioChatSession = {
           id: newStudioId(),
           channel: 'script',
-          title: title?.trim() || '新对话',
+          title: title?.trim() || tr('新对话'),
           createdAt: now,
           updatedAt: now,
           messages: [],
@@ -3665,7 +3680,7 @@ export class StudioService extends EventEmitter {
         this.lastTurnSnapshot = null;
         invalidateStudioAgentSession(project.id, nextSession.id);
         await saveStudioProject(project);
-        this.notify('success', '已开启新讲稿对话，当前各页讲稿与修订记录保持不变');
+        this.notify('success', tr('已开启新讲稿对话，当前各页讲稿与修订记录保持不变'));
         await this.emitChanged();
         return { sessionId: nextSession.id };
       }
@@ -3681,7 +3696,7 @@ export class StudioService extends EventEmitter {
       const nextSession: StudioChatSession = {
         id: newStudioId(),
         channel: 'deck',
-        title: title?.trim() || '新对话',
+        title: title?.trim() || tr('新对话'),
         createdAt: now,
         updatedAt: now,
         messages: [],
@@ -3693,7 +3708,7 @@ export class StudioService extends EventEmitter {
       this.lastTurnSnapshot = null;
       invalidateStudioAgentSession(project.id, nextSession.id);
       await saveStudioProject(project);
-      this.notify('success', '已开启新对话，当前 PPT 与参考资料保持不变');
+      this.notify('success', tr('已开启新对话，当前 PPT 与参考资料保持不变'));
       await this.emitChanged();
       return { sessionId: nextSession.id };
     });
@@ -3779,7 +3794,7 @@ export class StudioService extends EventEmitter {
           const fresh: StudioChatSession = {
             id: newStudioId(),
             channel: 'deck',
-            title: '新对话',
+            title: tr('新对话'),
             createdAt: now,
             updatedAt: now,
             messages: [],
@@ -3846,7 +3861,7 @@ export class StudioService extends EventEmitter {
           try {
             const extracted = await readPptxForStudio(att.filePath);
             if (extracted.slides.length > 0) {
-              const rawName = deckTitle(path.basename(att.filePath)) || '导入演示文稿';
+              const rawName = deckTitle(path.basename(att.filePath)) || tr('导入演示文稿');
               const pptxRoleHint: 'mandatory' | 'reference' = promptText
                 ? inferAssetRoleHintForAsset(
                     promptText,
@@ -3862,8 +3877,8 @@ export class StudioService extends EventEmitter {
                   m.slideNumbers.length >= Math.max(3, Math.ceil(extracted.slides.length * 0.6));
                 const firstSlidePad = String(m.slideNumbers[0] ?? 1).padStart(2, '0');
                 const displayName = repeated
-                  ? `原PPT-品牌标识-${mi + 1}.${m.ext}`
-                  : `原PPT-P${firstSlidePad}-图${mi + 1}.${m.ext}`;
+                  ? tr('原PPT-品牌标识-{0}.{1}', mi + 1, m.ext)
+                  : tr('原PPT-P{0}-图{1}.{2}', firstSlidePad, mi + 1, m.ext);
                 const filename = `pptx-${Date.now()}-${idx}-${mi + 1}.${m.ext}`;
                 await writeFile(path.join(studioAssetsDir(project.id), filename), m.data);
                 const assetRelPath = `assets/${filename}`;
@@ -3890,31 +3905,31 @@ export class StudioService extends EventEmitter {
               }
               const visibleSlides = extracted.slides.filter((s) => !s.hidden);
               const mdLines: string[] = [
-                `# 原 PPT 提取内容：${rawName}`,
+                tr('# 原 PPT 提取内容：{0}', rawName),
                 '',
-                `- 原文件：${path.basename(att.filePath)}`,
-                `- 页数：共 ${extracted.slides.length} 页（可见 ${visibleSlides.length} 页）`,
-                `- 提取图片：${extracted.media.length} 张（已自动存入当前方案图片素材库，可直接复用）`,
+                tr('- 原文件：{0}', path.basename(att.filePath)),
+                tr('- 页数：共 {0} 页（可见 {1} 页）', extracted.slides.length, visibleSlides.length),
+                tr('- 提取图片：{0} 张（已自动存入当前方案图片素材库，可直接复用）', extracted.media.length),
                 '',
               ];
               for (const s of extracted.slides) {
                 const pad = String(s.index).padStart(2, '0');
-                mdLines.push(`## P${pad} ${s.title || '无标题'}${s.hidden ? '（原隐藏页）' : ''}`);
+                mdLines.push(`## P${pad} ${s.title || tr('无标题')}${s.hidden ? tr('（原隐藏页）') : ''}`);
                 const imgs = mediaBySlide.get(s.index);
                 if (imgs && imgs.length > 0) {
-                  mdLines.push(`> 本页包含原图：${imgs.join('、')}`);
+                  mdLines.push(tr('> 本页包含原图：{0}', imgs.join(tr('、'))));
                 }
                 if (s.text.trim()) {
-                  mdLines.push('', '### 页面正文', s.text.trim());
+                  mdLines.push('', tr('### 页面正文'), s.text.trim());
                 }
                 if (s.notes.trim()) {
-                  mdLines.push('', '### 原演讲者备注', s.notes.trim());
+                  mdLines.push('', tr('### 原演讲者备注'), s.notes.trim());
                 }
                 mdLines.push('');
               }
               const briefText = mdLines.join('\n').trim();
               const bf: BriefFile = {
-                name: `原PPT提取-${rawName}.md`,
+                name: tr('原PPT提取-{0}.md', rawName),
                 sourceId: briefSourceId(att.filePath),
                 chars: briefText.length,
                 text: briefText,
@@ -4127,7 +4142,7 @@ export class StudioService extends EventEmitter {
 
       if (att.kind === 'video') {
         if (isTemplate) {
-          this.notify('warning', `模板设计项目暂不支持视频，已跳过：${att.name}`);
+          this.notify('warning', tr('模板设计项目暂不支持视频，已跳过：{0}', att.name));
           continue;
         }
         if (!att.filePath || !existsSync(att.filePath)) continue;
@@ -4187,7 +4202,7 @@ export class StudioService extends EventEmitter {
   private async ensureActiveProjectForChat(preferredStyleId?: PptStyleId): Promise<StudioProject> {
     if (this.project) return this.project;
     if (!this.pendingCreateProject) {
-      this.pendingCreateProject = this.createProject('新建演示方案', preferredStyleId).finally(() => {
+      this.pendingCreateProject = this.createProject(tr('新建演示方案'), preferredStyleId).finally(() => {
         this.pendingCreateProject = null;
       });
     }
@@ -4203,12 +4218,12 @@ export class StudioService extends EventEmitter {
     let project: StudioProject;
     if (point) {
       if (!this.project || this.project.id !== params.expectedProjectId || this.deletedProjectIds.has(this.project.id)) {
-        throw new Error('项目已切换，请回到原项目重新选择要修改的元素');
+        throw new Error(tr('项目已切换，请回到原项目重新选择要修改的元素'));
       }
-      if (this.running || this.startingFromHub) throw new Error('正在执行其他任务，请稍后重试');
+      if (this.running || this.startingFromHub) throw new Error(tr('正在执行其他任务，请稍后重试'));
       project = this.project;
       const refTarget = resolveStudioRefTarget(point, project.slides, project.kind === 'template');
-      if (!refTarget) throw new Error('选中的页面已不存在，请重新选择要修改的元素');
+      if (!refTarget) throw new Error(tr('选中的页面已不存在，请重新选择要修改的元素'));
       validatePoint(project.slides[refTarget.slideIndex], refTarget);
       params = { ...params, activeSlideIndex: refTarget.slideIndex, editScope: 'active-slide', refTarget };
     } else {
@@ -4217,7 +4232,7 @@ export class StudioService extends EventEmitter {
         params.playbookId !== undefined &&
         (this.project?.kind === 'template' || resolveChatChannel(this.project, params.channel, params.activeStep) !== 'deck')
       ) {
-        throw new Error('请在 PPT 大纲或页面对话中选择文稿体裁');
+        throw new Error(tr('请在 PPT 大纲或页面对话中选择文稿体裁'));
       }
       project = await this.ensureActiveProjectForChat(params.preferredStyleId);
       if (this.refuseWhileRunning()) return;
@@ -4243,7 +4258,7 @@ export class StudioService extends EventEmitter {
       rawPrompt ||
       (params.answerAsk
         ? params.answerAsk.skipped
-          ? '请跳过该问题，由你自行判断并继续推进。'
+          ? tr('请跳过该问题，由你自行判断并继续推进。')
           : (params.answerAsk.answer || '').trim()
         : '');
     if (
@@ -4257,7 +4272,7 @@ export class StudioService extends EventEmitter {
 
     const channel = resolveChatChannel(project, params.channel, params.activeStep);
     if (params.playbookId !== undefined && (channel !== 'deck' || project.kind === 'template' || !project.outline)) {
-      throw new Error('请在 PPT 大纲或页面对话中选择文稿体裁');
+      throw new Error(tr('请在 PPT 大纲或页面对话中选择文稿体裁'));
     }
     const effectiveActiveStep: StudioActiveStep | undefined =
       project.kind === 'template'
@@ -4372,7 +4387,7 @@ export class StudioService extends EventEmitter {
           if (applied.light) parts.push(`浅底默认 Logo「${applied.light.asset.name}」(${applied.light.relPath})`);
           if (applied.dark) parts.push(`深底默认 Logo「${applied.dark.asset.name}」(${applied.dark.relPath})`);
           if (parts.length > 0) {
-            brandDefaultsNote = `[已自动注入品牌默认资产：${parts.join('；')}]`;
+            brandDefaultsNote = `[已自动注入品牌默认资产：${parts.join(tr('；'))}]`;
           }
         }
 
@@ -4384,10 +4399,10 @@ export class StudioService extends EventEmitter {
           baseText ||
           (displayAttachments.length > 0
             ? displayAttachments.every((a) => a.kind === 'image')
-              ? '请结合我发送的图片进行处理。'
+              ? tr('请结合我发送的图片进行处理。')
               : project.kind === 'template'
-                ? '请结合我发送的设计参考文件进行分析与处理。'
-                : '请结合我发送的文件与资料进行处理。'
+                ? tr('请结合我发送的设计参考文件进行分析与处理。')
+                : tr('请结合我发送的文件与资料进行处理。')
             : '');
         if (!text) return;
 
@@ -4440,7 +4455,7 @@ export class StudioService extends EventEmitter {
           promptAddenda.push(
             `[本轮用户直接附加了 ${nonAssetIngested.length} 个文件：${nonAssetIngested
               .map((a) => {
-                const kindLabel = a.kind === 'image' ? '图片' : a.kind === 'video' ? '视频' : '文件';
+                const kindLabel = a.kind === 'image' ? tr('图片') : a.kind === 'video' ? tr('视频') : tr('文件');
                 const visualNote =
                   a.kind === 'image' && turnUserImages.some((img) => img.name === a.name)
                     ? '，已附带真实画面供直接观察'
@@ -4455,7 +4470,7 @@ export class StudioService extends EventEmitter {
                   ? `${kindLabel}「${a.name}」(${a.assetRelPath}${visualNote}${localRefNote})`
                   : `${kindLabel}「${a.name}」`;
               })
-              .join('、')}]`,
+              .join(tr('、'))}]`,
           );
         }
         if (materializedRefEntries.length > 0) {
@@ -4650,7 +4665,7 @@ export class StudioService extends EventEmitter {
           reply.streaming = false;
 
           if (signal.aborted) {
-            this.notify('info', '已停止当前任务');
+            this.notify('info', tr('已停止当前任务'));
           }
 
           if (project.slides.some((s) => s.status === 'generating')) {
@@ -4691,8 +4706,8 @@ export class StudioService extends EventEmitter {
             this.notify(
               'success',
               reply.delivery?.scope === 'incremental' && reply.delivery.slideNumbers?.length
-                ? `已完成 ${reply.delivery.slideNumbers.length} 页幻灯片生成`
-                : '幻灯片生成完成',
+                ? tr('已完成 {0} 页幻灯片生成', reply.delivery.slideNumbers.length)
+                : tr('幻灯片生成完成'),
             );
           }
         } finally {
@@ -4749,7 +4764,7 @@ export class StudioService extends EventEmitter {
     if (expectedProjectId !== undefined) {
       if (!this.project || this.project.id !== expectedProjectId) return;
     } else if (!this.project) {
-      await this.createProject(outline.projectName.trim() || '新建演示方案', outline.styleId);
+      await this.createProject(outline.projectName.trim() || tr('新建演示方案'), outline.styleId);
     }
     if (!this.project) return;
     const project = this.project;
@@ -4802,9 +4817,9 @@ export class StudioService extends EventEmitter {
   }
 
   async exportOutlineMd(outPath: string): Promise<void> {
-    if (!this.project?.outline) throw new Error('当前还没有可导出的大纲');
+    if (!this.project?.outline) throw new Error(tr('当前还没有可导出的大纲'));
     await writeFile(outPath, formatOutlineMarkdown(this.project.outline), 'utf8');
-    this.notify('success', `大纲已导出至 ${path.basename(outPath)}`);
+    this.notify('success', tr('大纲已导出至 {0}', path.basename(outPath)));
   }
 
   // ── Stage 2: Full Deck Generation + Co-Generated Cards + Auto DOM Check ─────
@@ -4812,7 +4827,7 @@ export class StudioService extends EventEmitter {
   async generateDeck(recoverSlideJob = false, opts?: { onlyPending?: boolean }): Promise<void> {
     const project = this.project;
     if (!project?.outline || project.outline.slides.length === 0) {
-      this.notify('warning', '请先生成或填写方案大纲');
+      this.notify('warning', tr('请先生成或填写方案大纲'));
       return;
     }
 
@@ -4834,7 +4849,7 @@ export class StudioService extends EventEmitter {
         })
         .filter((n) => n > 0);
       if (pendingNums.length === 0) {
-        this.notify('info', '大纲中的所有页面均已生成完成');
+        this.notify('info', tr('大纲中的所有页面均已生成完成'));
         return;
       }
       if (completedExistingCount > 0 && pendingNums.length < outlineForScope.slides.length) {
@@ -4859,11 +4874,11 @@ export class StudioService extends EventEmitter {
           if (project.wikiId) await this.wiki?.ensureBundle(project.wikiId);
           const recoveredMode = recoverSlideJob && project.slideJob?.mode ? project.slideJob.mode : 'build-deck';
           const pageLabels = incrementalSlideNumbers
-            ? incrementalSlideNumbers.map((n) => `P${String(n).padStart(2, '0')}`).join('、')
+            ? incrementalSlideNumbers.map((n) => `P${String(n).padStart(2, '0')}`).join(tr('、'))
             : '';
           const defaultPrompt = incrementalSlideNumbers
-            ? `请仅按当前确认的大纲生成 ${pageLabels}（共 ${incrementalSlideNumbers.length} 页）幻灯片与隐身提词卡，保持其余页面不变，并对本次生成的 ${incrementalSlideNumbers.length} 页完成 1920×1080 版面质检与自动收口。`
-            : '请按当前确认的大纲生成全套幻灯片与隐身提词卡，并完成 1920×1080 版面质检与自动收口。';
+            ? tr('请仅按当前确认的大纲生成 {0}（共 {1} 页）幻灯片与隐身提词卡，保持其余页面不变，并对本次生成的 {2} 页完成 1920×1080 版面质检与自动收口。', pageLabels, incrementalSlideNumbers.length, incrementalSlideNumbers.length)
+            : tr('请按当前确认的大纲生成全套幻灯片与隐身提词卡，并完成 1920×1080 版面质检与自动收口。');
           const visibleLibraryRecords = await this.resolveVisibleLibraryRecords(project);
           reply = await this.agentRunner({
             host: this.createAgentHost(project, visibleLibraryRecords),
@@ -4898,7 +4913,7 @@ export class StudioService extends EventEmitter {
           reply.streaming = false;
 
           if (signal.aborted) {
-            this.notify('info', '已停止当前任务');
+            this.notify('info', tr('已停止当前任务'));
           }
 
           if (project.slides.some((s) => s.status === 'generating')) {
@@ -4920,8 +4935,8 @@ export class StudioService extends EventEmitter {
             this.notify(
               'success',
               incrementalSlideNumbers
-                ? `本轮已生成 ${incrementalSlideNumbers.length} 页幻灯片`
-                : '幻灯片生成完成',
+                ? tr('本轮已生成 {0} 页幻灯片', incrementalSlideNumbers.length)
+                : tr('幻灯片生成完成'),
             );
           }
         } finally {
@@ -4968,7 +4983,7 @@ export class StudioService extends EventEmitter {
   async updateSectionHtml(
     slideIndex: number,
     sectionHtml: string,
-    reason = '画布内联改字',
+    reason = tr('画布内联改字'),
     expectedProjectId?: string,
   ): Promise<void> {
     const project = this.project;
@@ -5052,7 +5067,7 @@ export class StudioService extends EventEmitter {
         : { script: normalizedScript },
     };
     if (JSON.stringify(slide.cards ?? null) !== JSON.stringify(mergedCards)) {
-      this.pushScriptRevision(project, slide, '手动编辑讲稿', 'manual');
+      this.pushScriptRevision(project, slide, tr('手动编辑讲稿'), 'manual');
     }
     slide.cards = mergedCards;
     slide.cardsEdited = true;
@@ -5095,12 +5110,12 @@ export class StudioService extends EventEmitter {
     if (!project?.outline || !project.slides[slideIndex]) return false;
 
     const actionLabels: Record<StudioScriptRewriteAction, string> = {
-      align: '对齐画布重写讲稿',
-      shorten: '精简口播讲稿',
-      expand: '充实口播论据',
-      punchy: '打磨高管结论口吻',
-      transition: '重写翻页过渡语',
-      custom: '按指令改写讲稿',
+      align: tr('对齐画布重写讲稿'),
+      shorten: tr('精简口播讲稿'),
+      expand: tr('充实口播论据'),
+      punchy: tr('打磨高管结论口吻'),
+      transition: tr('重写翻页过渡语'),
+      custom: tr('按指令改写讲稿'),
     };
 
     const done = await this.exclusive(async (signal) => {
@@ -5147,11 +5162,11 @@ export class StudioService extends EventEmitter {
 
       this.setProgress({
         stage: 'scripts',
-        label: `正在为 P${pad} ${actionLabels[action]}…`,
+        label: tr('正在为 P{0} {1}…', pad, actionLabels[action]),
         done: 0,
         total: 1,
       });
-      emitLiveRewriteTurn(makeLiveStep('running', `正在对照 P${pad}《${slide.title}》画布与前后页衔接重写…`));
+      emitLiveRewriteTurn(makeLiveStep('running', tr('正在对照 P{0}《{1}》画布与前后页衔接重写…', pad, slide.title)));
 
       const plain = extractSlidePlainText(semanticSection(slide));
       const wikiRes =
@@ -5192,21 +5207,22 @@ export class StudioService extends EventEmitter {
 
       const finishedAt = Date.now();
       const afterScript = nextCards.verbatim.script ?? '';
-      const chars = scriptLength(afterScript);
+      const counts = scriptCounts(afterScript);
+      const chars = counts.scriptChars;
       const speechRate = Math.max(100, paceSettings().speechRate || 240);
       const estSec = chars > 0 ? Math.round((chars / speechRate) * 60) : 0;
       const diff =
         beforeScript !== afterScript
           ? {
-              before: beforeScript.slice(0, 180) || '（原为空白）',
+              before: beforeScript.slice(0, 180) || tr('（原为空白）'),
               after: afterScript.slice(0, 180),
             }
           : undefined;
-      const doneStep = makeLiveStep('done', `${chars} 字（约 ${estSec}s）`, diff, finishedAt);
+      const doneStep = makeLiveStep('done', tr('{0}（约 {1}s）', scriptSize(counts).label, estSec), diff, finishedAt);
       const settledMsg: StudioChatMessage = {
         id: turnId,
         role: 'assistant',
-        text: `已完成 P${pad}《${slide.title}》${actionLabels[action]}（${chars} 字，约 ${estSec} 秒）。`,
+        text: tr('已完成 P{0}《{1}》{2}（{3}，约 {4} 秒）。', pad, slide.title, actionLabels[action], scriptSize(counts).label, estSec),
         createdAt: new Date(startedAt).toISOString(),
         startedAt,
         finishedAt,
@@ -5218,7 +5234,7 @@ export class StudioService extends EventEmitter {
       this.appendMessageToChannel(project, 'script', settledMsg);
       this.lastSettledMessage = settledMsg;
       await saveStudioProject(project);
-      this.notify('success', `P${pad} ${actionLabels[action]}完成`);
+      this.notify('success', tr('P{0} {1}完成', pad, actionLabels[action]));
       return true;
     }, { chatChannel: 'script', recordChatError: false });
 
@@ -5239,7 +5255,7 @@ export class StudioService extends EventEmitter {
         generated: 0,
         skippedEdited: 0,
         failed: true,
-        error: '当前方案尚未生成幻灯片',
+        error: tr('当前方案尚未生成幻灯片'),
         ...(project?.id ? { projectId: project.id } : {}),
       };
     }
@@ -5248,7 +5264,7 @@ export class StudioService extends EventEmitter {
         generated: 0,
         skippedEdited: 0,
         failed: true,
-        error: '当前正在执行生成任务，可先点击停止后再试',
+        error: tr('当前正在执行生成任务，可先点击停止后再试'),
         projectId: project.id,
       };
     }
@@ -5267,14 +5283,13 @@ export class StudioService extends EventEmitter {
         if (result.generated > 0) {
           this.notify(
             'success',
-            `已连贯生成 ${result.generated} 页口播稿${
-              result.skippedEdited > 0 ? `（保留 ${result.skippedEdited} 页手改稿）` : ''
-            }`,
+            tr('已连贯生成 {0} 页口播稿{1}', result.generated,
+              result.skippedEdited > 0 ? tr('（保留 {0} 页手改稿）', result.skippedEdited) : ''),
           );
         } else if (result.skippedEdited > 0) {
-          this.notify('info', `全部 ${result.skippedEdited} 页均为手改讲稿，未覆盖`);
+          this.notify('info', tr('全部 {0} 页均为手改讲稿，未覆盖', result.skippedEdited));
         } else {
-          this.notify('info', '当前全部可见页的口播稿均已就绪且与画布一致');
+          this.notify('info', tr('当前全部可见页的口播稿均已就绪且与画布一致'));
         }
         return { ...result, projectId: project.id };
       } catch (err) {
@@ -5295,7 +5310,7 @@ export class StudioService extends EventEmitter {
       generated: 0,
       skippedEdited: 0,
       projectId: project.id,
-      ...(aborted ? { aborted: true } : { failed: true, error: errorText || '生成口播稿失败' }),
+      ...(aborted ? { aborted: true } : { failed: true, error: errorText || tr('生成口播稿失败') }),
     };
   }
 
@@ -5312,9 +5327,9 @@ export class StudioService extends EventEmitter {
     const outline: StudioOutline =
       project.outline ??
       {
-        projectName: project.title || '未命名演示方案',
+        projectName: project.title || tr('未命名演示方案'),
         brandName: '',
-        audience: '业务与评审团队',
+        audience: tr('业务与评审团队'),
         positioning: '',
         coreBase: '',
         boundaries: [],
@@ -5439,8 +5454,8 @@ export class StudioService extends EventEmitter {
     const todos: StudioAgentTodo[] =
       total >= 2
         ? [
-            { id: 'gen', content: `通读全篇并生成 ${total} 页连贯口播稿`, status: 'in_progress' },
-            { id: 'polish', content: '口播去 AI 腔体检与定向精修', status: 'pending' },
+            { id: 'gen', content: tr('通读全篇并生成 {0} 页连贯口播稿', total), status: 'in_progress' },
+            { id: 'polish', content: tr('口播去 AI 腔体检与定向精修'), status: 'pending' },
           ]
         : [];
     const genStep: Extract<StudioAgentStep, { kind: 'tool' }> = {
@@ -5449,9 +5464,9 @@ export class StudioService extends EventEmitter {
       toolName: 'generate_deck_scripts',
       title:
         singleSlideIdx !== undefined
-          ? `生成 P${pad2(singleSlideIdx + 1)} 口播稿`
-          : `生成全篇连贯口播稿（0 / ${total}）`,
-      detail: `正在通读全篇画布并生成 ${total} 页连贯口播稿…`,
+          ? tr('生成 P{0} 口播稿', pad2(singleSlideIdx + 1))
+          : tr('生成全篇连贯口播稿（0 / {0}）', total),
+      detail: tr('正在通读全篇画布并生成 {0} 页连贯口播稿…', total),
       status: 'running',
       ...(singleSlideIdx !== undefined ? { slideIndex: singleSlideIdx } : {}),
       progressDone: 0,
@@ -5487,7 +5502,7 @@ export class StudioService extends EventEmitter {
 
     this.setProgress({
       stage: 'scripts',
-      label: `正在通读全篇并生成 ${total} 页连贯口播稿…`,
+      label: tr('正在通读全篇并生成 {0} 页连贯口播稿…', total),
       done: 0,
       total,
     });
@@ -5510,7 +5525,7 @@ export class StudioService extends EventEmitter {
         const slide = project.slides[idx];
         if (isPolish && slide.cards?.verbatim.script === nextCards.verbatim.script) continue;
         if (!isPolish && slide.cards) {
-          this.pushScriptRevision(project, slide, '全篇连贯生成口播稿', 'ai');
+          this.pushScriptRevision(project, slide, tr('全篇连贯生成口播稿'), 'ai');
         }
         slide.cards = nextCards;
         slide.cardsEdited = false;
@@ -5526,7 +5541,7 @@ export class StudioService extends EventEmitter {
               id: polishStepId,
               kind: 'tool',
               toolName: 'polish_deck_scripts',
-              title: '口播去 AI 腔质检与精修',
+              title: tr('口播去 AI 腔质检与精修'),
               status: 'done',
               startedAt: Date.now(),
               finishedAt: Date.now(),
@@ -5535,19 +5550,19 @@ export class StudioService extends EventEmitter {
             polishBox.step.status = 'done';
             polishBox.step.finishedAt = Date.now();
           }
-          polishBox.step.detail = `已定向精修 ${touchedIndices.length} 页口播稿`;
+          polishBox.step.detail = tr('已定向精修 {0} 页口播稿', touchedIndices.length);
           polishBox.step.items = touchedIndices.map((idx) => `P${pad2(idx + 1)} · ${project.slides[idx]?.title || ''}`);
         } else {
           for (const idx of touchedIndices) {
             const s = project.slides[idx];
             completedSlideMap.set(idx, {
               slideIndex: idx,
-              label: `P${pad2(idx + 1)} · ${s?.title || `第 ${idx + 1} 页`}`,
+              label: `P${pad2(idx + 1)} · ${s?.title || tr('第 {0} 页', idx + 1)}`,
             });
           }
           genStep.progressDone = completedSlideMap.size;
           if (singleSlideIdx === undefined) {
-            genStep.title = `生成全篇连贯口播稿（${completedSlideMap.size} / ${total}）`;
+            genStep.title = tr('生成全篇连贯口播稿（{0} / {1}）', completedSlideMap.size, total);
           }
         }
         pushLiveScriptTurn();
@@ -5592,7 +5607,7 @@ export class StudioService extends EventEmitter {
       onProgress: (done, count, label) => {
         this.setProgress({ stage: 'scripts', label, done, total: count });
         if (emitScriptChatTurn) {
-          const isPolishLabel = /精修|审校/.test(label);
+          const isPolishLabel = /精修|审校|polish|refine|review/i.test(label);
           if (isPolishLabel) {
             if (genStep.status === 'running') {
               genStep.status = 'done';
@@ -5608,7 +5623,7 @@ export class StudioService extends EventEmitter {
                 id: polishStepId,
                 kind: 'tool',
                 toolName: 'polish_deck_scripts',
-                title: '口播去 AI 腔质检与精修',
+                title: tr('口播去 AI 腔质检与精修'),
                 detail: label,
                 status: 'running',
                 startedAt: Date.now(),
@@ -5621,7 +5636,7 @@ export class StudioService extends EventEmitter {
             genStep.progressTotal = count;
             genStep.detail = label;
             if (singleSlideIdx === undefined) {
-              genStep.title = `生成全篇连贯口播稿（${genStep.progressDone} / ${count}）`;
+              genStep.title = tr('生成全篇连贯口播稿（{0} / {1}）', genStep.progressDone, count);
             }
           }
           pushLiveScriptTurn();
@@ -5644,9 +5659,9 @@ export class StudioService extends EventEmitter {
       genStep.status = 'done';
       genStep.progressDone = persistedIndices.size;
       genStep.finishedAt = genStep.finishedAt ?? finishedAt;
-      genStep.detail = `已完成 ${persistedIndices.size} / ${total} 页口播稿`;
+      genStep.detail = tr('已完成 {0} / {1} 页口播稿', persistedIndices.size, total);
       if (singleSlideIdx === undefined) {
-        genStep.title = `生成全篇连贯口播稿（${persistedIndices.size} / ${total}）`;
+        genStep.title = tr('生成全篇连贯口播稿（{0} / {1}）', persistedIndices.size, total);
       }
       if (polishBox.step) {
         polishBox.step.status = 'done';
@@ -5656,8 +5671,8 @@ export class StudioService extends EventEmitter {
           id: polishStepId,
           kind: 'tool',
           toolName: 'polish_deck_scripts',
-          title: '口播去 AI 腔质检',
-          detail: '本地去 AI 腔体检通过，无需额外精修',
+          title: tr('口播去 AI 腔质检'),
+          detail: tr('本地去 AI 腔体检通过，无需额外精修'),
           status: 'done',
           startedAt: finishedAt,
           finishedAt,
@@ -5666,22 +5681,20 @@ export class StudioService extends EventEmitter {
       for (const td of todos) td.status = 'completed';
 
       const speechRate = Math.max(100, paceSettings().speechRate || 240);
-      let totalChars = 0;
-      for (const idx of persistedIndices) {
-        totalChars += scriptLength(project.slides[idx]?.cards?.verbatim.script ?? '');
-      }
+      const totals = scriptCounts([...persistedIndices].map(idx => project.slides[idx]?.cards?.verbatim.script ?? '').join('\n'));
+      const totalChars = totals.scriptChars;
       const estSec = totalChars > 0 ? Math.round((totalChars / speechRate) * 60) : 0;
       const estLabel =
         estSec >= 60
-          ? `${Math.floor(estSec / 60)} 分 ${estSec % 60} 秒`
-          : `${estSec} 秒`;
+          ? tr('{0} 分 {1} 秒', Math.floor(estSec / 60), estSec % 60)
+          : tr('{0} 秒', estSec);
 
       const summaryLines = [
         singleSlideIdx !== undefined
-          ? `已生成 P${pad2(singleSlideIdx + 1)}《${project.slides[singleSlideIdx]?.title || ''}》口播稿（${totalChars} 字，约 ${estLabel}）。`
-          : `已连贯生成 ${persistedIndices.size} 页口播稿（共 ${totalChars} 字，约 ${estLabel}${skippedEdited > 0 ? `，保留 ${skippedEdited} 页手改稿` : ''}）。`,
-        ...(narrativeArc ? [`**全篇主线**：${narrativeArc}`] : []),
-        '你可以在左侧直接逐页微调，也可以告诉我需要调整哪一页的语气、时长或具体说法。',
+          ? tr('已生成 P{0}《{1}》口播稿（{2}，约 {3}）。', pad2(singleSlideIdx + 1), project.slides[singleSlideIdx]?.title || '', scriptSize(totals).label, estLabel)
+          : tr('已连贯生成 {0} 页口播稿（共 {1}，约 {2}{3}）。', persistedIndices.size, scriptSize(totals).label, estLabel, skippedEdited > 0 ? tr('，保留 {0} 页手改稿', skippedEdited) : ''),
+        ...(narrativeArc ? [tr('**全篇主线**：{0}', narrativeArc)] : []),
+        tr('你可以在左侧直接逐页微调，也可以告诉我需要调整哪一页的语气、时长或具体说法。'),
       ];
       const settledSteps: StudioAgentStep[] = [
         { ...genStep, completedSlides: [...completedSlideMap.values()].sort((a, b) => a.slideIndex - b.slideIndex) },
@@ -5766,7 +5779,7 @@ export class StudioService extends EventEmitter {
 
     if (!rewriteStaleScripts) {
       await saveStudioProject(project);
-      this.notify('success', `已按总时长 ${Math.round(safeTalk / 60)} 分钟重新分配各页讲演预算`);
+      this.notify('success', tr('已按总时长 {0} 分钟重新分配各页讲演预算', Math.round(safeTalk / 60)));
       await this.emitChanged();
       return;
     }
@@ -5786,7 +5799,7 @@ export class StudioService extends EventEmitter {
 
     if (targetIndices.length === 0) {
       await saveStudioProject(project);
-      this.notify('success', `已重算总时长 ${Math.round(safeTalk / 60)} 分钟预算（各页讲稿字数均合适）`);
+      this.notify('success', tr('已重算总时长 {0} 分钟预算（各页讲稿字数均合适）', Math.round(safeTalk / 60)));
       await this.emitChanged();
       return;
     }
@@ -5802,7 +5815,7 @@ export class StudioService extends EventEmitter {
           signal,
         );
         if (!signal.aborted) {
-          this.notify('success', `已按 ${Math.round(safeTalk / 60)} 分钟更新预算并连贯重写 ${result.generated} 页口播稿`);
+          this.notify('success', tr('已按 {0} 分钟更新预算并连贯重写 {1} 页口播稿', Math.round(safeTalk / 60), result.generated));
         }
         return;
       }
@@ -5811,7 +5824,7 @@ export class StudioService extends EventEmitter {
       const total = targetIndices.length;
       this.setProgress({
         stage: 'scripts',
-        label: `正在按新时长重写口播稿（0 / ${total}）…`,
+        label: tr('正在按新时长重写口播稿（0 / {0}）…', total),
         done: 0,
         total,
       });
@@ -5859,7 +5872,7 @@ export class StudioService extends EventEmitter {
         });
         if (signal.aborted) return;
         if (JSON.stringify(slide.cards ?? null) !== JSON.stringify(nextCards)) {
-          this.pushScriptRevision(project, slide, `按 ${Math.round(safeTalk / 60)} 分钟重配讲稿`, 'ai');
+          this.pushScriptRevision(project, slide, tr('按 {0} 分钟重配讲稿', Math.round(safeTalk / 60)), 'ai');
         }
         slide.cards = nextCards;
         slide.cardsEdited = false;
@@ -5867,7 +5880,7 @@ export class StudioService extends EventEmitter {
         done += 1;
         this.setProgress({
           stage: 'scripts',
-          label: `正在按新时长重写口播稿（${done} / ${total}）…`,
+          label: tr('正在按新时长重写口播稿（{0} / {1}）…', done, total),
           done,
           total,
         });
@@ -5885,7 +5898,7 @@ export class StudioService extends EventEmitter {
 
       await saveStudioProject(project);
       if (!signal.aborted) {
-        this.notify('success', `已按 ${Math.round(safeTalk / 60)} 分钟更新预算并重写 ${done} 页口播稿`);
+        this.notify('success', tr('已按 {0} 分钟更新预算并重写 {1} 页口播稿', Math.round(safeTalk / 60), done));
       }
     }, { recordChatError: false });
   }
@@ -5906,7 +5919,7 @@ export class StudioService extends EventEmitter {
 
       const applySlideCards = (slide: StudioSlide, cards: SlideCards, edited?: boolean) => {
         if (JSON.stringify(slide.cards ?? null) !== JSON.stringify(cards)) {
-          this.pushScriptRevision(project, slide, '演练页手改回写', 'manual');
+          this.pushScriptRevision(project, slide, tr('演练页手改回写'), 'manual');
         }
         slide.cards = JSON.parse(JSON.stringify(cards)) as SlideCards;
         if (edited !== undefined) slide.cardsEdited = edited;
@@ -6048,7 +6061,7 @@ export class StudioService extends EventEmitter {
           ...(cloned ? structuredClone(cloned) : {}),
           id: `s-${Date.now().toString(36)}-${idx + 1}-${Math.random().toString(36).slice(2, 5)}`,
           layoutId,
-          chapter: donor?.chapter || '补充页',
+          chapter: donor?.chapter || tr('补充页'),
           title: cloned?.title ?? plain.title,
           conclusion: donor?.conclusion || '',
           skip: isSkip,
@@ -6129,16 +6142,16 @@ export class StudioService extends EventEmitter {
     const styleId = project.outline.styleId;
     const normalizedTarget = isAutoLayout(targetLayoutId) ? AUTO_LAYOUT_ID : targetLayoutId;
     if (!isAutoLayout(normalizedTarget) && !hasLayout(styleId, normalizedTarget)) {
-      this.notify('error', `当前风格中不存在版式 ${targetLayoutId}`);
+      this.notify('error', tr('当前风格中不存在版式 {0}', targetLayoutId));
       return;
     }
 
     await this.exclusive(async (signal) => {
       const slide = project.slides[slideIndex];
-      const layoutLabel = normalizedTarget === AUTO_LAYOUT_ID ? '随内容自适应' : normalizedTarget;
+      const layoutLabel = normalizedTarget === AUTO_LAYOUT_ID ? tr('随内容自适应') : normalizedTarget;
       this.setProgress({
         stage: 'slides',
-        label: `正在将第 ${slideIndex + 1} 页切换为版式「${layoutLabel}」…`,
+        label: tr('正在将第 {0} 页切换为版式「{1}」…', slideIndex + 1, layoutLabel),
         done: 0,
         total: 1,
       });
@@ -6157,11 +6170,11 @@ export class StudioService extends EventEmitter {
 
       if (signal.aborted) return;
       if (nextHtml === slide.sectionHtml && normalizedTarget === slide.layoutId) {
-        this.notify('info', '版式与画面未发生变化');
+        this.notify('info', tr('版式与画面未发生变化'));
         return;
       }
 
-      this.pushRevision(project, slide, `切换版式：${slide.layoutId} → ${normalizedTarget}`);
+      this.pushRevision(project, slide, tr('切换版式：{0} → {1}', slide.layoutId, normalizedTarget), { source: 'ai' });
       delete slide.composition;
       delete slide.showcase;
       slide.layoutId = normalizedTarget;
@@ -6177,7 +6190,7 @@ export class StudioService extends EventEmitter {
         slideIndex,
         sectionHtml: project.slides[slideIndex].sectionHtml,
       });
-      this.notify('success', `已切换为「${targetLayoutId}」版式`);
+      this.notify('success', tr('已切换为「{0}」版式', targetLayoutId));
     });
   }
 
@@ -6188,9 +6201,9 @@ export class StudioService extends EventEmitter {
   ): Promise<{ changed: boolean; message: string }> {
     const project = this.project;
     if (!project || !project.slides[slideIndex]) {
-      return { changed: false, message: '未选中有效页面' };
+      return { changed: false, message: tr('未选中有效页面') };
     }
-    if (this.refuseWhileRunning()) return { changed: false, message: '正在执行生成任务' };
+    if (this.refuseWhileRunning()) return { changed: false, message: tr('正在执行生成任务') };
     const slide = project.slides[slideIndex];
     const res = adjustSectionStepCount(slide.sectionHtml, delta, targetText);
     if (!res.changed) {
@@ -6198,7 +6211,7 @@ export class StudioService extends EventEmitter {
       return res;
     }
     protectBody(slide, res.html);
-    this.pushRevision(project, slide, delta > 0 ? '成组增加 1 步' : '成组减少 1 步');
+    this.pushRevision(project, slide, delta > 0 ? tr('成组增加 1 步') : tr('成组减少 1 步'));
     updateSlideHtmlAndCheckStale(slide, res.html, false);
     if (project.kind === 'template' && project.templateDraft?.publishedAt) {
       project.templateDraft.dirtySincePublish = true;
@@ -6227,7 +6240,7 @@ export class StudioService extends EventEmitter {
       const slide = project.slides[slideIndex];
       this.setProgress({
         stage: 'repairing',
-        label: '正在用 AI 精简压缩溢出文案…',
+        label: tr('正在用 AI 精简压缩溢出文案…'),
         done: 0,
         total: 1,
       });
@@ -6244,7 +6257,7 @@ export class StudioService extends EventEmitter {
       });
       if (signal.aborted) return;
       if (res.sectionHtml === prevHtml) {
-        this.notify('info', 'AI 未检测到可继续安全压缩的文本，原版面已保留');
+        this.notify('info', tr('AI 未检测到可继续安全压缩的文本，原版面已保留'));
         return;
       }
       const rendered = slide.composition
@@ -6253,7 +6266,7 @@ export class StudioService extends EventEmitter {
       const showcaseReflow = !rendered && slide.showcase
         ? reflowShowcaseEdits(project, [{ idx: slideIndex, nextHtml: res.sectionHtml }]).get(slideIndex)
         : undefined;
-      this.pushRevision(project, slide, 'AI 一键缩句收口');
+      this.pushRevision(project, slide, tr('AI 一键缩句收口'), { source: 'ai' });
       if (rendered) slide.composition = rendered.composition;
       if (showcaseReflow) slide.showcase = showcaseReflow.showcase;
       updateSlideHtmlAndCheckStale(slide, rendered?.sectionHtml ?? showcaseReflow?.sectionHtml ?? res.sectionHtml, false);
@@ -6289,7 +6302,7 @@ export class StudioService extends EventEmitter {
       const currentSidecar =
         sidecarKeys.length > 0 ? await readSidecarSlotEntries(project.id, sidecarKeys) : undefined;
       if (this.project?.id !== targetProjectId || this.running) return;
-      this.pushRevision(project, slide, '回退前快照', {
+      this.pushRevision(project, slide, tr('回退前快照'), {
         source: 'restore',
         ...(currentSidecar ? { slotSidecar: currentSidecar } : {}),
       });
@@ -6310,7 +6323,7 @@ export class StudioService extends EventEmitter {
         slideIndex: slideIdx,
         sectionHtml: project.slides[slideIdx].sectionHtml,
       });
-      this.notify('success', `已恢复 P${String(slideIdx + 1).padStart(2, '0')} 页面历史版本（${target.reason}）`);
+      this.notify('success', tr('已恢复 P{0} 页面历史版本（{1}）', String(slideIdx + 1).padStart(2, '0'), target.reason));
       await this.emitChanged();
     });
   }
@@ -6330,12 +6343,12 @@ export class StudioService extends EventEmitter {
       if (!target) return false;
 
       const slide = project.slides[slideIdx];
-      this.pushScriptRevision(project, slide, '回退前快照', 'restore');
+      this.pushScriptRevision(project, slide, tr('回退前快照'), 'restore');
       slide.cards = JSON.parse(JSON.stringify(target.cards)) as SlideCards;
       slide.cardsEdited = target.cardsEdited ?? true;
       stampSlideCardsAligned(slide);
       await saveStudioProject(project);
-      this.notify('success', `已恢复 P${String(slideIdx + 1).padStart(2, '0')} 讲稿历史版本（${target.reason}）`);
+      this.notify('success', tr('已恢复 P{0} 讲稿历史版本（{1}）', String(slideIdx + 1).padStart(2, '0'), target.reason));
       await this.emitChanged();
       return true;
     });
@@ -6359,7 +6372,7 @@ export class StudioService extends EventEmitter {
       const slide = project.slides[slideIndex];
       const revs = project.revisions[slide.id] ?? [];
       if (revs.length === 0) {
-        this.notify('info', '本页没有可撤销的操作');
+        this.notify('info', tr('本页没有可撤销的操作'));
         return false;
       }
 
@@ -6413,7 +6426,7 @@ export class StudioService extends EventEmitter {
         slideIndex,
         sectionHtml: project.slides[slideIndex].sectionHtml,
       });
-      this.notify('info', `已撤销：${target.reason}`);
+      this.notify('info', tr('已撤销：{0}', target.reason));
       await this.emitChanged();
       return true;
     });
@@ -6430,7 +6443,7 @@ export class StudioService extends EventEmitter {
       const slide = project.slides[slideIndex];
       const redoList = this.redoStacks.get(slide.id) ?? [];
       if (redoList.length === 0) {
-        this.notify('info', '本页没有可重做的操作');
+        this.notify('info', tr('本页没有可重做的操作'));
         return false;
       }
 
@@ -6484,7 +6497,7 @@ export class StudioService extends EventEmitter {
         slideIndex,
         sectionHtml: project.slides[slideIndex].sectionHtml,
       });
-      this.notify('info', `已重做：${next.reason}`);
+      this.notify('info', tr('已重做：{0}', next.reason));
       await this.emitChanged();
       return true;
     });
@@ -6523,7 +6536,7 @@ export class StudioService extends EventEmitter {
         }
       }
       if (!snap || snap.reverted) {
-        this.notify('info', '本轮修改暂无可撤回的快照');
+        this.notify('info', tr('本轮修改暂无可撤回的快照'));
         return false;
       }
 
@@ -6547,9 +6560,9 @@ export class StudioService extends EventEmitter {
           if (!mutatedSet.has(cur.id)) return cur;
           const prevSlide = snapById.get(cur.id);
           if (!prevSlide) return cur;
-          this.pushRevision(project, cur, '撤回本轮改动前快照');
+          this.pushRevision(project, cur, tr('撤回本轮改动前快照'));
           if (JSON.stringify(cur.cards ?? null) !== JSON.stringify(prevSlide.cards ?? null)) {
-            this.pushScriptRevision(project, cur, '撤回本轮改动前快照', 'restore');
+            this.pushScriptRevision(project, cur, tr('撤回本轮改动前快照'), 'restore');
           }
           restoredCount += 1;
           return JSON.parse(JSON.stringify(prevSlide)) as StudioSlide;
@@ -6571,7 +6584,7 @@ export class StudioService extends EventEmitter {
         this.emitCanvasSync(project);
         this.notify(
           'success',
-          `已精准撤回本轮修改（恢复 ${restoredCount} ${project.kind === 'template' ? '个版式' : '页'}，并保留后续其他页的手动修改）`,
+          tr('已精准撤回本轮修改（恢复 {0} {1}，并保留后续其他页的手动修改）', restoredCount, countNoun(project.kind === 'template' ? '个版式' : '页', restoredCount)),
         );
         await this.emitChanged();
         return true;
@@ -6583,9 +6596,9 @@ export class StudioService extends EventEmitter {
       for (const curSlide of project.slides) {
         const prevSlide = snap.slides.find((s) => s.id === curSlide.id);
         if (prevSlide) {
-          this.pushRevision(project, curSlide, '撤回整轮改动前快照');
+          this.pushRevision(project, curSlide, tr('撤回整轮改动前快照'));
           if (JSON.stringify(curSlide.cards ?? null) !== JSON.stringify(prevSlide.cards ?? null)) {
-            this.pushScriptRevision(project, curSlide, '撤回整轮改动前快照', 'restore');
+            this.pushScriptRevision(project, curSlide, tr('撤回整轮改动前快照'), 'restore');
           }
         }
       }
@@ -6630,8 +6643,8 @@ export class StudioService extends EventEmitter {
       }
       const label =
         snap.changedSlides > 0
-          ? `已撤回本轮修改（恢复 ${snap.changedSlides} ${project.kind === 'template' ? '个版式' : '页'}）`
-          : '已撤回本轮修改';
+          ? tr('已撤回本轮修改（恢复 {0} {1}）', snap.changedSlides, countNoun(project.kind === 'template' ? '个版式' : '页', snap.changedSlides))
+          : tr('已撤回本轮修改');
       this.notify('success', label);
       await this.emitChanged();
       return true;
@@ -6681,7 +6694,7 @@ export class StudioService extends EventEmitter {
     const addRename = (from: string, to: string) => {
       if (!from || !to || from === to) return;
       if (from.length < 2) {
-        this.notify('info', `原名称「${from}」只有一个字，已生成的页面里没有自动替换，请在画布上手动修改`);
+        this.notify('info', tr('原名称「{0}」只有一个字，已生成的页面里没有自动替换，请在画布上手动修改', from));
         return;
       }
       renames.push([from, to]);
@@ -6699,7 +6712,7 @@ export class StudioService extends EventEmitter {
           nextHtml = replaceInTextNodes(nextHtml, from, to);
         }
         if (nextHtml !== s.sectionHtml) {
-          this.pushRevision(project, s, '全局更新品牌/项目名称前');
+          this.pushRevision(project, s, tr('全局更新品牌/项目名称前'));
           updateSlideHtmlAndCheckStale(s, nextHtml, false);
         }
       }
@@ -6712,7 +6725,7 @@ export class StudioService extends EventEmitter {
       } else {
         await saveStudioProject(project);
       }
-      this.notify('success', '全局微调已生效');
+      this.notify('success', tr('全局微调已生效'));
       await this.emitChanged();
       return;
     }
@@ -6749,7 +6762,7 @@ export class StudioService extends EventEmitter {
         this.redoStacks = preStyleRedoStacks;
         throw err;
       }
-      this.notify('success', `已切换为「${nextStyle}」风格`);
+      this.notify('success', tr('已切换为「{0}」风格', nextStyle));
       await this.emitChanged();
       return;
     }
@@ -6778,7 +6791,7 @@ export class StudioService extends EventEmitter {
         let done = 0;
         this.setProgress({
           stage: 'slides',
-          label: `正在将 ${total} 页幻灯片无损迁移至新风格（0 / ${total}）…`,
+          label: tr('正在将 {0} 页幻灯片无损迁移至新风格（0 / {1}）…', total, total),
           done: 0,
           total,
         });
@@ -6817,7 +6830,7 @@ export class StudioService extends EventEmitter {
             });
             if (signal.aborted) return;
             if (migratedHtml !== slide.sectionHtml || nextLayout !== slide.layoutId) {
-              this.pushRevision(project, slide, `切换整套风格 → ${nextStyle}`);
+              this.pushRevision(project, slide, tr('切换整套风格 → {0}', nextStyle), { source: 'ai' });
             }
             slide.layoutId = nextLayout;
             slide.sectionHtml = migratedHtml;
@@ -6838,7 +6851,7 @@ export class StudioService extends EventEmitter {
           done += 1;
           this.setProgress({
             stage: 'slides',
-            label: `正在迁移风格（${done} / ${total}）…`,
+            label: tr('正在迁移风格（{0} / {1}）…', done, total),
             done,
             total,
           });
@@ -6870,10 +6883,10 @@ export class StudioService extends EventEmitter {
             failed.sort((a, b) => a - b);
             this.notify(
               'warning',
-              `风格已切换，但第 ${failed.join('、')} 页迁移失败，仍是旧版式；可在这些页用「换版式」重试`,
+              tr('风格已切换，但第 {0} 页迁移失败，仍是旧版式；可在这些页用「换版式」重试', failed.join(tr('、'))),
             );
           } else {
-            this.notify('success', '整套演示文稿风格切换完成');
+            this.notify('success', tr('整套演示文稿风格切换完成'));
           }
         }
       } catch (err) {
@@ -6904,7 +6917,7 @@ export class StudioService extends EventEmitter {
         await saveStudioProject(project);
       }
       await gcUnreferencedProjectAssets(project);
-      this.notify('success', '品牌 Logo 已替换');
+      this.notify('success', tr('品牌 Logo 已替换'));
       await this.emitChanged();
     });
   }
@@ -7244,20 +7257,20 @@ export class StudioService extends EventEmitter {
     expectedStudioId?: string,
   ): Promise<{ asset: AssetSummary; duplicated: boolean }> {
     if (!this.assets) {
-      throw new Error('资源库服务尚未初始化');
+      throw new Error(tr('资源库服务尚未初始化'));
     }
     const project = this.project;
     if (!project || (expectedStudioId !== undefined && project.id !== expectedStudioId)) {
-      throw new Error('当前方案已切换，操作已取消');
+      throw new Error(tr('当前方案已切换，操作已取消'));
     }
     const targetImg = (project.uploadedImages ?? []).find((u) => u.id === imageId);
     if (!targetImg) {
-      throw new Error('找不到指定的已上传图片');
+      throw new Error(tr('找不到指定的已上传图片'));
     }
     const relSegs = normalizeSyncedMediaRelPath(targetImg.assetRelPath)?.split('/');
     const diskPath = relSegs ? safeResolveInside(studioDeckDir(project.id), relSegs) : null;
     if (!diskPath || !existsSync(diskPath)) {
-      throw new Error('图片原文件不存在或无法读取');
+      throw new Error(tr('图片原文件不存在或无法读取'));
     }
     const bytes = await readFile(diskPath);
     const result = await this.assets.ingestBytes(
@@ -7291,8 +7304,8 @@ export class StudioService extends EventEmitter {
     this.notify(
       result.duplicated ? 'info' : 'success',
       result.duplicated
-        ? `资源库中已存在相同素材「${result.asset.name}」`
-        : `已沉淀到资源库：「${result.asset.name}」`,
+        ? tr('资源库中已存在相同素材「{0}」', result.asset.name)
+        : tr('已沉淀到资源库：「{0}」', result.asset.name),
     );
     await this.emitChanged();
     return result;
@@ -7306,7 +7319,7 @@ export class StudioService extends EventEmitter {
     const cleanIds = [...new Set((Array.isArray(assetIds) ? assetIds : []).filter(isSafeAssetId))];
     if (cleanIds.length === 0) return [];
     if (expectedStudioId !== undefined && (!this.project || this.project.id !== expectedStudioId)) {
-      throw new Error('当前方案已切换，操作已取消');
+      throw new Error(tr('当前方案已切换，操作已取消'));
     }
     const targetProject = expectedStudioId !== undefined ? this.project! : await this.ensureProjectForAsset();
 
@@ -7321,7 +7334,7 @@ export class StudioService extends EventEmitter {
       if (added.length > 0) {
         invalidateStudioAgentSession(project.id);
         await saveStudioProject(project);
-        this.notify('success', `已从资源库挂载 ${added.length} 项素材到当前方案`);
+        this.notify('success', tr('已从资源库挂载 {0} 项素材到当前方案', added.length));
         await this.emitChanged();
       }
       return added;
@@ -7333,11 +7346,11 @@ export class StudioService extends EventEmitter {
     assetId: string,
     expectedStudioId?: string,
   ): Promise<void> {
-    if (!isSafeAssetId(assetId)) throw new Error('无效的资源库素材 ID');
+    if (!isSafeAssetId(assetId)) throw new Error(tr('无效的资源库素材 ID'));
     const initial = this.project;
     if (!initial || !initial.slides.length || this.refuseWhileRunning()) return;
     if (expectedStudioId !== undefined && initial.id !== expectedStudioId) {
-      throw new Error('当前方案已切换，操作已取消');
+      throw new Error(tr('当前方案已切换，操作已取消'));
     }
     const targetProjectId = initial.id;
 
@@ -7351,13 +7364,13 @@ export class StudioService extends EventEmitter {
       if (!slot) return;
 
       const mat = await this.materializeLibraryAssetToProject(project, assetId);
-      if (!mat) throw new Error('资源库素材不存在或文件已丢失');
+      if (!mat) throw new Error(tr('资源库素材不存在或文件已丢失'));
 
       const slide = project.slides[slot.slideIndex];
       if (!slide) return;
 
       const slotSidecar = await readSidecarSlotEntries(project.id, [slotId]);
-      this.pushRevision(project, slide, `选用资源库素材：${mat.asset.name}`, { slotSidecar });
+      this.pushRevision(project, slide, tr('选用资源库素材：{0}', mat.asset.name), { slotSidecar });
       slide.sectionHtml = updateSlotInSectionHtml(slide.sectionHtml, slotId, {
         src: mat.assetRelPath,
         media: null,
@@ -7379,7 +7392,7 @@ export class StudioService extends EventEmitter {
         slideIndex: slot.slideIndex,
         sectionHtml: project.slides[slot.slideIndex].sectionHtml,
       });
-      this.notify('success', `已将「${mat.asset.name}」置入画布`);
+      this.notify('success', tr('已将「{0}」置入画布', mat.asset.name));
       await this.emitChanged();
     });
   }
@@ -7391,14 +7404,14 @@ export class StudioService extends EventEmitter {
     expectedStudioId?: string,
   ): Promise<void> {
     const isBuiltin = isBuiltinIconId(newAssetId);
-    if (!isBuiltin && !isSafeAssetId(newAssetId)) throw new Error('无效的资源库素材 ID');
+    if (!isBuiltin && !isSafeAssetId(newAssetId)) throw new Error(tr('无效的资源库素材 ID'));
     const initial = this.project;
     if (!initial || !initial.slides.length || this.refuseWhileRunning()) return;
     if (expectedStudioId !== undefined && initial.id !== expectedStudioId) {
-      throw new Error('当前方案已切换，操作已取消');
+      throw new Error(tr('当前方案已切换，操作已取消'));
     }
     if (!Number.isInteger(slideIndex) || slideIndex < 0 || slideIndex >= initial.slides.length) {
-      throw new Error('无效的幻灯片页码');
+      throw new Error(tr('无效的幻灯片页码'));
     }
     const targetProjectId = initial.id;
 
@@ -7408,7 +7421,7 @@ export class StudioService extends EventEmitter {
       if (!project || project.id !== targetProjectId || !project.slides.length || this.refuseWhileRunning()) return;
 
       const slide = project.slides[slideIndex];
-      if (!slide) throw new Error('目标幻灯片不存在');
+      if (!slide) throw new Error(tr('目标幻灯片不存在'));
 
       let replacedRaw: string;
       let targetName: string;
@@ -7416,15 +7429,15 @@ export class StudioService extends EventEmitter {
       if (isBuiltin) {
         const builtinEntry = getBuiltinIconById(newAssetId);
         if (!builtinEntry) {
-          throw new Error('内置图标不存在');
+          throw new Error(tr('内置图标不存在'));
         }
-        targetName = builtinEntry.name;
+        targetName = uiLocale() === 'en' ? builtinEntry.nameEn : builtinEntry.name;
         replacedRaw = await replaceSlideIconInHtml(slide.sectionHtml, target, builtinEntry);
       } else {
         const visible = await this.resolveVisibleLibraryRecords(project);
         const targetAsset = visible.find((r) => r.id === newAssetId);
         if (!targetAsset) {
-          throw new Error('资源库素材不存在或超出当前项目可见范围');
+          throw new Error(tr('资源库素材不存在或超出当前项目可见范围'));
         }
         targetName = targetAsset.name;
         replacedRaw = await replaceSlideIconInHtml(slide.sectionHtml, target, targetAsset, {
@@ -7440,7 +7453,7 @@ export class StudioService extends EventEmitter {
 
       const sanitizedHtml = sanitizeSectionHtml(replacedRaw);
 
-      this.pushRevision(project, slide, `替换图标：${targetName}`);
+      this.pushRevision(project, slide, tr('替换图标：{0}', targetName));
       slide.sectionHtml = sanitizedHtml;
       await writeDeckHtmlFromProject(project);
       await gcUnreferencedProjectAssets(project);
@@ -7449,17 +7462,17 @@ export class StudioService extends EventEmitter {
         slideIndex,
         sectionHtml: project.slides[slideIndex].sectionHtml,
       });
-      this.notify('success', `已替换为图标「${targetName}」`);
+      this.notify('success', tr('已替换为图标「{0}」', targetName));
       await this.emitChanged();
     });
   }
 
   async applyAssetAsLogo(assetId: string, expectedStudioId?: string): Promise<void> {
-    if (!isSafeAssetId(assetId)) throw new Error('无效的资源库素材 ID');
+    if (!isSafeAssetId(assetId)) throw new Error(tr('无效的资源库素材 ID'));
     const initial = this.project;
     if (!initial?.outline || this.refuseWhileRunning()) return;
     if (expectedStudioId !== undefined && initial.id !== expectedStudioId) {
-      throw new Error('当前方案已切换，操作已取消');
+      throw new Error(tr('当前方案已切换，操作已取消'));
     }
     const targetProjectId = initial.id;
 
@@ -7469,7 +7482,7 @@ export class StudioService extends EventEmitter {
       if (!project?.outline || project.id !== targetProjectId || this.refuseWhileRunning()) return;
 
       const mat = await this.materializeLibraryAssetToProject(project, assetId);
-      if (!mat) throw new Error('资源库素材不存在或文件已丢失');
+      if (!mat) throw new Error(tr('资源库素材不存在或文件已丢失'));
 
       const slot = logoVariantSlot(mat.asset.logoVariant);
       if (slot === 'dark') {
@@ -7503,8 +7516,8 @@ export class StudioService extends EventEmitter {
       this.notify(
         'success',
         slot === 'dark'
-          ? `已设置深底反白 Logo：「${mat.asset.name}」`
-          : `已设置品牌 Logo：「${mat.asset.name}」`,
+          ? tr('已设置深底反白 Logo：「{0}」', mat.asset.name)
+          : tr('已设置品牌 Logo：「{0}」', mat.asset.name),
       );
       await this.emitChanged();
     });
@@ -7855,7 +7868,7 @@ export class StudioService extends EventEmitter {
   async checkOutdatedLibraryAssets(expectedStudioId?: string): Promise<StudioOutdatedAssetRef[]> {
     const project = this.project;
     if (expectedStudioId !== undefined && (!project || project.id !== expectedStudioId)) {
-      throw new Error('当前方案已切换，操作已取消');
+      throw new Error(tr('当前方案已切换，操作已取消'));
     }
     if (!project) return [];
     return this.computeOutdatedAssetsForProject(project);
@@ -7870,7 +7883,7 @@ export class StudioService extends EventEmitter {
       return { syncedAssetIds: [], updatedSlides: [], updatedLogos: false };
     }
     if (expectedStudioId !== undefined && initial.id !== expectedStudioId) {
-      throw new Error('当前方案已切换，操作已取消');
+      throw new Error(tr('当前方案已切换，操作已取消'));
     }
     const targetProjectId = initial.id;
 
@@ -8102,7 +8115,7 @@ export class StudioService extends EventEmitter {
 
       const updatedSlides: number[] = [];
       const syncedNames = [...plans.values()].map((p) => p.record.name).slice(0, 3);
-      const revReason = `同步资源库更新：${syncedNames.join('、')}${plans.size > 3 ? ` 等 ${plans.size} 项` : ''}`;
+      const revReason = tr('同步资源库更新：{0}{1}', syncedNames.join(tr('、')), plans.size > 3 ? (' ' + tr('等 {0} 项', plans.size)) : '');
 
       for (let idx = 0; idx < (project.slides ?? []).length; idx += 1) {
         const slide = project.slides[idx];
@@ -8275,7 +8288,7 @@ export class StudioService extends EventEmitter {
       const syncedAssetIds = [...plans.keys()];
       this.notify(
         'success',
-        `已同步 ${syncedAssetIds.length} 项更新后的资源库素材${updatedSlides.length > 0 ? `（涉及第 ${updatedSlides.join('、')} 页）` : ''}`,
+        tr('已同步 {0} 项更新后的资源库素材{1}', syncedAssetIds.length, updatedSlides.length > 0 ? tr('（涉及第 {0} 页）', updatedSlides.join(tr('、'))) : ''),
       );
       await this.emitChanged();
 
@@ -8302,7 +8315,7 @@ export class StudioService extends EventEmitter {
 
     this.setProgress({
       stage: 'imaging',
-      label: '正在测量画布配图槽位尺寸…',
+      label: tr('正在测量画布配图槽位尺寸…'),
       done: 0,
       total: 1,
     });
@@ -8332,7 +8345,7 @@ export class StudioService extends EventEmitter {
     let firstError: unknown = null;
     this.setProgress({
       stage: 'imaging',
-      label: `正在生成配图并按槽位居中裁切（0 / ${targets.length}）…`,
+      label: tr('正在生成配图并按槽位居中裁切（0 / {0}）…', targets.length),
       done: 0,
       total: targets.length,
     });
@@ -8405,7 +8418,7 @@ export class StudioService extends EventEmitter {
           done += 1;
           this.setProgress({
             stage: 'imaging',
-            label: `正在生成配图（${done} / ${targets.length}）…`,
+            label: tr('正在生成配图（{0} / {1}）…', done, targets.length),
             done,
             total: targets.length,
           });
@@ -8420,7 +8433,7 @@ export class StudioService extends EventEmitter {
       throw firstError;
     }
     if (done > 0 && failed > 0 && !signal.aborted) {
-      this.notify('warning', `已完成 ${done} 张配图，另有 ${failed} 张生成失败，可针对失败槽位单独重试`);
+      this.notify('warning', tr('已完成 {0} 张配图，另有 {1} 张生成失败，可针对失败槽位单独重试', done, failed));
     }
 
     if (done > 0 && !signal.aborted) {
@@ -8441,11 +8454,11 @@ export class StudioService extends EventEmitter {
         this.notify(
           'info',
           skippedUser > 0
-            ? `没有待生成的 AI 插画槽位（另有 ${skippedUser} 处真实截图槽位需手动上传图片）`
-            : '所有配图槽位均已就绪',
+            ? tr('没有待生成的 AI 插画槽位（另有 {0} 处真实截图槽位需手动上传图片）', skippedUser)
+            : tr('所有配图槽位均已就绪'),
         );
       } else {
-        this.notify('success', `已完成 ${generated} 张配图生成与裁切`);
+        this.notify('success', tr('已完成 {0} 张配图生成与裁切', generated));
       }
     });
   }
@@ -8474,7 +8487,7 @@ export class StudioService extends EventEmitter {
       const slide = project.slides[slot.slideIndex];
       if (slide) {
         const slotSidecar = await readSidecarSlotEntries(project.id, [slotId]);
-        this.pushRevision(project, slide, `上传本地配图：${slot.placeholder}`, { slotSidecar });
+        this.pushRevision(project, slide, tr('上传本地配图：{0}', slot.placeholder), { slotSidecar });
         slide.sectionHtml = updateSlotInSectionHtml(slide.sectionHtml, slotId, {
           src: relSrc,
           media: null,
@@ -8495,7 +8508,7 @@ export class StudioService extends EventEmitter {
           slideIndex: slot.slideIndex,
           sectionHtml: project.slides[slot.slideIndex].sectionHtml,
         });
-        this.notify('success', '本地配图已置入，双击图片可拖拽调整构图');
+        this.notify('success', tr('本地配图已置入，双击图片可拖拽调整构图'));
         await this.emitChanged();
       }
     });
@@ -8508,7 +8521,7 @@ export class StudioService extends EventEmitter {
     const project = this.project;
     if (!project || !project.slides.length || this.refuseWhileRunning()) return null;
     if (project.kind === 'template') {
-      throw new Error('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频');
+      throw new Error(tr('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频'));
     }
     const slots = await readSlotsWithSidecar(project);
     const slot = slots.find((s) => s.slotId === slotId);
@@ -8516,17 +8529,17 @@ export class StudioService extends EventEmitter {
 
     const ext = path.extname(srcFilePath).toLowerCase();
     if (!STUDIO_VIDEO_EXTS.has(ext)) {
-      throw new Error('暂仅支持 .mp4 / .webm / .mov / .m4v 格式视频');
+      throw new Error(tr('暂仅支持 .mp4 / .webm / .mov / .m4v 格式视频'));
     }
     const info = await stat(srcFilePath).catch(() => null);
     if (!info || !info.isFile()) {
-      throw new Error('找不到所选视频文件');
+      throw new Error(tr('找不到所选视频文件'));
     }
     if (info.size <= 0) {
-      throw new Error('所选视频文件为空');
+      throw new Error(tr('所选视频文件为空'));
     }
     if (info.size > MAX_STUDIO_VIDEO_BYTES) {
-      throw new Error('单个视频不能超过 300 MB，请适当压缩后再置入');
+      throw new Error(tr('单个视频不能超过 300 MB，请适当压缩后再置入'));
     }
 
     const digest = (await hashFileSha256(srcFilePath)).slice(0, 16);
@@ -8549,7 +8562,7 @@ export class StudioService extends EventEmitter {
     const project = this.project;
     if (!project || !project.slides.length || this.refuseWhileRunning()) return null;
     if (project.kind === 'template') {
-      throw new Error('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频');
+      throw new Error(tr('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频'));
     }
     const slots = await readSlotsWithSidecar(project);
     const slot = slots.find((s) => s.slotId === slotId);
@@ -8557,14 +8570,14 @@ export class StudioService extends EventEmitter {
 
     const ext = path.extname(fileNameRaw || '').toLowerCase();
     if (!STUDIO_VIDEO_EXTS.has(ext)) {
-      throw new Error('暂仅支持 .mp4 / .webm / .mov / .m4v 格式视频');
+      throw new Error(tr('暂仅支持 .mp4 / .webm / .mov / .m4v 格式视频'));
     }
     const buf = Buffer.from(bytes);
     if (buf.length <= 0) {
-      throw new Error('所选视频文件为空');
+      throw new Error(tr('所选视频文件为空'));
     }
     if (buf.length > MAX_STUDIO_VIDEO_BYTES) {
-      throw new Error('单个视频不能超过 300 MB，请适当压缩后再置入');
+      throw new Error(tr('单个视频不能超过 300 MB，请适当压缩后再置入'));
     }
 
     const digest = createHash('sha256').update(buf).digest('hex').slice(0, 16);
@@ -8599,7 +8612,7 @@ export class StudioService extends EventEmitter {
       return false;
     }
     if (initial.kind === 'template') {
-      throw new Error('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频');
+      throw new Error(tr('模板设计项目暂不支持置入视频，请在具体演示方案中插入视频'));
     }
     if (!/^assets\/video-[a-f0-9]{16}\.(?:mp4|m4v|webm|mov)$/i.test(relSrc)) {
       return false;
@@ -8625,7 +8638,7 @@ export class StudioService extends EventEmitter {
         : null;
 
       const slotSidecar = await readSidecarSlotEntries(project.id, [slotId]);
-      this.pushRevision(project, slide, `置入演示视频：${slot.placeholder}`, { slotSidecar });
+      this.pushRevision(project, slide, tr('置入演示视频：{0}', slot.placeholder), { slotSidecar });
       slide.sectionHtml = updateSlotInSectionHtml(slide.sectionHtml, slotId, {
         src: relSrc,
         media: 'video',
@@ -8645,7 +8658,7 @@ export class StudioService extends EventEmitter {
         slideIndex: slot.slideIndex,
         sectionHtml: project.slides[slot.slideIndex].sectionHtml,
       });
-      this.notify('success', '演示视频已置入（放映翻入时自动有声播放）');
+      this.notify('success', tr('演示视频已置入（放映翻入时自动有声播放）'));
       await this.emitChanged();
       return true;
     });
@@ -8727,7 +8740,7 @@ export class StudioService extends EventEmitter {
       const slide = project.slides[slot.slideIndex];
       if (!slide) return;
 
-      this.pushRevision(project, slide, `调整视频播放设置：${slot.placeholder}`);
+      this.pushRevision(project, slide, tr('调整视频播放设置：{0}', slot.placeholder));
       slide.sectionHtml = updateSlotInSectionHtml(slide.sectionHtml, slotId, {
         ...(options.autoplay !== undefined ? { autoplay: Boolean(options.autoplay) } : {}),
         ...(options.loop !== undefined ? { loop: Boolean(options.loop) } : {}),
@@ -8803,7 +8816,7 @@ export class StudioService extends EventEmitter {
     return this.exclusive(async (signal) => {
       this.setProgress({
         stage: 'checking',
-        label: '正在运行 1920×1080 浏览器版面质检…',
+        label: tr('正在运行 1920×1080 浏览器版面质检…'),
         done: 0,
         total: 1,
       });
@@ -8814,8 +8827,8 @@ export class StudioService extends EventEmitter {
       this.notify(
         report.ok ? 'success' : 'warning',
         report.ok
-          ? '版面自检全部通过（无溢出、无孤字、页码连续）'
-          : `检出 ${report.problems.length + report.residue.length} 处待处理版面问题`,
+          ? tr('版面自检全部通过（无溢出、无孤字、页码连续）')
+          : tr('检出 {0} 处待处理版面问题', report.problems.length + report.residue.length),
       );
       return report;
     });
@@ -8824,32 +8837,32 @@ export class StudioService extends EventEmitter {
   private async resolveExportTarget(projectId?: string): Promise<StudioProject> {
     const targetId = projectId || this.project?.id;
     if (!targetId || this.deletedProjectIds.has(targetId)) {
-      throw new Error('当前项目尚未生成幻灯片');
+      throw new Error(tr('当前项目尚未生成幻灯片'));
     }
     const target =
       this.project?.id === targetId ? this.project : await loadStudioProject(targetId);
     if (!target || target.slides.length === 0) {
-      throw new Error('当前项目尚未生成幻灯片');
+      throw new Error(tr('当前项目尚未生成幻灯片'));
     }
     return target;
   }
 
   async exportPdf(outPdfPath: string, projectId?: string): Promise<void> {
     const targetId = projectId || this.project?.id;
-    if (!targetId || this.deletedProjectIds.has(targetId)) throw new Error('当前项目尚未生成幻灯片');
+    if (!targetId || this.deletedProjectIds.has(targetId)) throw new Error(tr('当前项目尚未生成幻灯片'));
     await this.exclusive(
       async (signal) => {
         await this.serializeProjectAssets(targetId, async () => {
           const target = await this.resolveExportTarget(targetId);
           this.setProgress({
             stage: 'exporting',
-            label: '正在导出 1920×1080 矢量 PDF…',
+            label: tr('正在导出 1920×1080 矢量 PDF…'),
             done: 0,
             total: 1,
           });
           await this.ensureLiveDeckHtmlSynced(target);
           await this.pdfExporter(target.id, outPdfPath, { signal, slideCount: target.slides.length });
-          this.notify('success', `PDF 已导出：${path.basename(outPdfPath)}`);
+          this.notify('success', tr('PDF 已导出：{0}', path.basename(outPdfPath)));
         });
       },
       { rethrow: true, recordChatError: false },
@@ -8858,35 +8871,35 @@ export class StudioService extends EventEmitter {
 
   async exportPptx(outPptxPath: string, projectId?: string): Promise<void> {
     const targetId = projectId || this.project?.id;
-    if (!targetId || this.deletedProjectIds.has(targetId)) throw new Error('当前项目尚未生成幻灯片');
+    if (!targetId || this.deletedProjectIds.has(targetId)) throw new Error(tr('当前项目尚未生成幻灯片'));
     await this.exclusive(
       async (signal) => {
         await this.serializeProjectAssets(targetId, async () => {
           const target = await this.resolveExportTarget(targetId);
           this.setProgress({
             stage: 'exporting',
-            label: '正在采样 1920×1080 版面并生成可编辑 PPTX（含演讲者备注）…',
+            label: tr('正在采样 1920×1080 版面并生成可编辑 PPTX（含演讲者备注）…'),
             done: 0,
             total: 1,
           });
           await this.ensureLiveDeckHtmlSynced(target);
           const result = await exportStudioDeckPptx(target.id, outPptxPath, {
             title: target.title,
-            author: target.outline?.brandName || 'Auro PPT 创作坊',
+            author: target.outline?.brandName || tr('Auro PPT 创作坊'),
             playbookId: target.outline?.playbookId,
             deliveryMode: target.outline?.deliveryMode,
             slidesMeta: target.slides,
             outlineSlides: target.outline?.slides,
             signal,
           });
-          const summary = `${result.slides} 页 · ${result.counts.text} 文本框 / ${result.counts.rect + result.counts.line + result.counts.path + result.counts.group} 矢量元素`;
+          const summary = tr('{0} 页 · {1} 文本框 / {2} 矢量元素', result.slides, result.counts.text, result.counts.rect + result.counts.line + result.counts.path + result.counts.group);
           const staleNotes = target.slides.filter(s => !s.skip && s.composition && s.cardsStale && s.cards).length;
-          const hint = staleNotes ? `其中 ${staleNotes} 页图表已修改，演讲者备注保留原稿，请核对数据。` : '';
+          const hint = staleNotes ? tr('其中 {0} 页图表已修改，演讲者备注保留原稿，请核对数据。', staleNotes) : '';
           const pages = [...new Set(result.warnings.map(w => w.slide).filter(page => page > 0))].sort((a, b) => a - b);
-          const affected = pages.length ? `第 ${pages.slice(0, 8).join('、')}${pages.length > 8 ? ' 等' : ''} 页` : '部分页面';
-          const warning = result.warnings.length ? `${affected}可能有内容缺失或转为图片，请核对导出文件。` : '';
-          const detail = warning + hint;
-          this.notify(detail ? 'warning' : 'success', `可编辑 PPTX 已导出：${path.basename(outPptxPath)}（${summary}）${detail ? '。' + detail : ''}`);
+          const affected = pages.length ? tr('第 {0}{1} 页', pages.slice(0, 8).join(tr('、')), pages.length > 8 ? tr(' 等') : '') : tr('部分页面');
+          const warning = result.warnings.length ? tr('{0}可能有内容缺失或转为图片，请核对导出文件。', affected) : '';
+          const detail = [warning, hint].filter(Boolean).join(uiLocale() === 'en' ? ' ' : '');
+          this.notify(detail ? 'warning' : 'success', tr('可编辑 PPTX 已导出：{0}（{1}）{2}', path.basename(outPptxPath), summary, detail ? tr('。') + detail : ''));
         });
       },
       { rethrow: true, recordChatError: false },
@@ -8895,23 +8908,23 @@ export class StudioService extends EventEmitter {
 
   async exportHtml(outHtmlPath: string, projectId?: string): Promise<void> {
     const targetId = projectId || this.project?.id;
-    if (!targetId || this.deletedProjectIds.has(targetId)) throw new Error('当前项目尚未生成幻灯片');
+    if (!targetId || this.deletedProjectIds.has(targetId)) throw new Error(tr('当前项目尚未生成幻灯片'));
     await this.exclusive(
       async (signal) => {
         await this.serializeProjectAssets(targetId, async () => {
           const target = await this.resolveExportTarget(targetId);
           this.setProgress({
             stage: 'exporting',
-            label: '正在打包独立演示 HTML（内嵌图片、字体与视频资源）…',
+            label: tr('正在打包独立演示 HTML（内嵌图片、字体与视频资源）…'),
             done: 0,
             total: 1,
           });
           await this.ensureLiveDeckHtmlSynced(target);
           const result = await exportStudioDeckHtml(target, outHtmlPath, { signal });
           const sizeStr = formatReadableBytes(result.bytes);
-          const parts = [`${result.slides} 页`, sizeStr];
-          if (result.inlinedVideos > 0) parts.push(`含 ${result.inlinedVideos} 个内嵌视频`);
-          this.notify('success', `独立 HTML 已导出：${path.basename(outHtmlPath)}（${parts.join(' · ')}）`);
+          const parts = [tr('{0} 页', result.slides), sizeStr];
+          if (result.inlinedVideos > 0) parts.push(tr('含 {0} 个内嵌视频', result.inlinedVideos));
+          this.notify('success', tr('独立 HTML 已导出：{0}（{1}）', path.basename(outHtmlPath), parts.join(' · ')));
         });
       },
       { rethrow: true, recordChatError: false },
@@ -8921,7 +8934,7 @@ export class StudioService extends EventEmitter {
   async previewSyncToPrep(expectedProjectId?: string): Promise<StudioSyncPreview> {
     const project = this.project;
     if (expectedProjectId !== undefined && (!project || project.id !== expectedProjectId)) {
-      throw new Error('当前方案已切换，已取消同步');
+      throw new Error(tr('当前方案已切换，已取消同步'));
     }
     if (!project || project.slides.length === 0) {
       return { alreadySynced: false, changedCount: 0, protectedSlides: [] };
@@ -8993,16 +9006,16 @@ export class StudioService extends EventEmitter {
   async syncToPrep(keepEditedCards = true, expectedProjectId?: string): Promise<string | undefined> {
     const project = this.project;
     if (expectedProjectId !== undefined && (!project || project.id !== expectedProjectId)) {
-      throw new Error('当前方案已切换，已取消同步');
+      throw new Error(tr('当前方案已切换，已取消同步'));
     }
     if (!project || project.slides.length === 0) {
-      this.notify('warning', '请先生成幻灯片后再同步到项目');
+      this.notify('warning', tr('请先生成幻灯片后再同步到项目'));
       return undefined;
     }
 
     return this.exclusive(async () => {
       if (expectedProjectId !== undefined && (!this.project || this.project.id !== expectedProjectId)) {
-        throw new Error('当前方案已切换，已取消同步');
+        throw new Error(tr('当前方案已切换，已取消同步'));
       }
       const htmlPath = studioDeckHtmlPath(project.id);
       const liveDeckDir = studioDeckDir(project.id);
@@ -9049,8 +9062,8 @@ export class StudioService extends EventEmitter {
       this.setProgress({
         stage: 'syncing',
         label: canReusePdf
-          ? '画布未改动，正在快速同步讲稿与计时…'
-          : '正在渲染备战台预览缩略图并同步提词卡…',
+          ? tr('画布未改动，正在快速同步讲稿与计时…')
+          : tr('正在渲染备战台预览缩略图并同步提词卡…'),
         done: 0,
         total: 1,
       });
@@ -9151,8 +9164,8 @@ export class StudioService extends EventEmitter {
           const outlineSpec =
             project.outline?.slides.find((os) => os.id === s.id) ?? project.outline?.slides[idx];
           const syncedNotes = [
-            s.conclusion ? `本页核心结论：${s.conclusion}` : '',
-            outlineSpec?.speakerIntent?.trim() ? `补充说明：${outlineSpec.speakerIntent.trim()}` : '',
+            s.conclusion ? tr('本页核心结论：{0}', s.conclusion) : '',
+            outlineSpec?.speakerIntent?.trim() ? tr('补充说明：{0}', outlineSpec.speakerIntent.trim()) : '',
           ]
             .filter(Boolean)
             .join('\n');
@@ -9176,7 +9189,7 @@ export class StudioService extends EventEmitter {
         // Merge Studio positioning & safety boundaries into DeckBrief so Live Q&A Coach enforces them automatically
         const boundaryNote =
           project.outline?.boundaries && project.outline.boundaries.length > 0
-            ? `【方案定位】${project.outline.positioning}\n【安全与责任边界】${project.outline.boundaries.join('；')}`
+            ? tr('【方案定位】{0}\n【安全与责任边界】{1}', project.outline.positioning, project.outline.boundaries.join(tr('；')))
             : project.outline?.positioning || '';
         const mergedBrief: DeckBrief = {
           background: [project.brief.background.trim(), boundaryNote].filter(Boolean).join('\n'),
@@ -9303,8 +9316,8 @@ export class StudioService extends EventEmitter {
       this.notify(
         'success',
         canReusePdf
-          ? '讲稿与计时已极速同步至项目（画布无变动，已跳过重渲染）'
-          : '已同步至项目！可直接演练计时或开启隐身提词全屏放映',
+          ? tr('讲稿与计时已极速同步至项目（画布无变动，已跳过重渲染）')
+          : tr('已同步至项目！可直接演练计时或开启隐身提词全屏放映'),
       );
       return deckId;
     });
@@ -9320,7 +9333,7 @@ export class StudioService extends EventEmitter {
         project.outline?.slides.find((os) => os.id === s.id) ?? project.outline?.slides[idx];
       const previewNotes = [
         s.conclusion || '',
-        outlineSpec?.speakerIntent?.trim() ? `补充说明：${outlineSpec.speakerIntent.trim()}` : '',
+        outlineSpec?.speakerIntent?.trim() ? tr('补充说明：{0}', outlineSpec.speakerIntent.trim()) : '',
       ]
         .filter(Boolean)
         .join('\n');
@@ -9336,7 +9349,7 @@ export class StudioService extends EventEmitter {
     });
     const timing = buildStudioTiming(project, slides);
     const boundariesNote = project.outline?.boundaries?.length
-      ? `【安全与责任边界】${project.outline.boundaries.join('；')}`
+      ? tr('【安全与责任边界】{0}', project.outline.boundaries.join(tr('；')))
       : '';
     const previewBrief: DeckBrief = boundariesNote && !project.brief.notes.includes(boundariesNote)
       ? {

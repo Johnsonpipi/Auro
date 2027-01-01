@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { ChildProcess, spawn } from 'child_process';
 import { EventEmitter } from 'events';
 import { hasPowerPoint } from './ppt-export';
@@ -255,8 +256,8 @@ const RESTART_DELAY_MS = 3000;
 const MAX_ERROR_BACKOFF_MS = 60_000;
 const KILL_ESCALATION_MS = 1000;
 const WATCHDOG_TIMEOUT_MS = 15_000;
-const AUTOMATION_DENIED_MESSAGE = '没有自动化权限：系统设置 → 隐私与安全性 → 自动化，允许控制 Microsoft PowerPoint';
-const APPLE_EVENT_TIMEOUT_MESSAGE = 'PowerPoint 响应超时（可能有弹窗阻塞），请检查 PowerPoint 窗口';
+const automationDeniedMessage = () => tr('没有自动化权限：系统设置 → 隐私与安全性 → 自动化，允许控制 Microsoft PowerPoint');
+const appleEventTimeoutMessage = () => tr('PowerPoint 响应超时（可能有弹窗阻塞），请检查 PowerPoint 窗口');
 
 export interface PowerPointBridgeDeps {
   hasPowerPoint?: () => Promise<boolean>;
@@ -274,10 +275,10 @@ export function parsePollLine(line: string): PptState {
     const [, errNum, ...rest] = clean.split('|');
     const detail = rest.join('|').trim();
     if (errNum === '-1743' || clean.includes('-1743')) {
-      return { kind: 'error', message: AUTOMATION_DENIED_MESSAGE };
+      return { kind: 'error', message: automationDeniedMessage() };
     }
     if (errNum === '-1712' || clean.includes('-1712')) {
-      return { kind: 'error', message: APPLE_EVENT_TIMEOUT_MESSAGE };
+      return { kind: 'error', message: appleEventTimeoutMessage() };
     }
     return { kind: 'error', message: detail || clean };
   }
@@ -504,9 +505,9 @@ export class PowerPointBridge extends EventEmitter {
     if (line.includes('execution error')) {
       // -1743: the user hasn't allowed this app to control PowerPoint (System Settings → Automation).
       const message = line.includes('-1743')
-        ? AUTOMATION_DENIED_MESSAGE
+        ? automationDeniedMessage()
         : line.includes('-1712')
-          ? APPLE_EVENT_TIMEOUT_MESSAGE
+          ? appleEventTimeoutMessage()
           : line;
       this.emitIfChanged(`ERR|${message}`, { kind: 'error', message });
       return;

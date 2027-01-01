@@ -29,7 +29,9 @@ function chartSuite(name) {
         console.error(error);
         process.exitCode = 1;
       }).finally(() => {
-        fs.rmSync(root, { recursive: true, force: true });
+        if (directory || !process.exitCode) {
+          fs.rmSync(root, { recursive: true, force: true });
+        }
         app.exit(process.exitCode || 0);
       });
     },

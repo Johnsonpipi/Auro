@@ -1,4 +1,6 @@
 // The media center drawer: fused two-tab drawer (`本稿槽位` | `资源库`) with instant zero-LLM asset slot placement.
+import { tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiArrowRightSLine,
   RiAtLine,
@@ -57,7 +59,7 @@ export interface ImageCenterDrawerHandle {
 }
 
 function cleanRpcError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
+  const raw = err instanceof Error ? err.message : String(err ?? tr('操作失败'));
   return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
@@ -216,6 +218,7 @@ export const ImageCenterDrawerBody = forwardRef<
   },
   ref,
 ) {
+  useUiLocale();
   const { message } = AntApp.useApp();
   const assetLib = useOptionalAssetLibraryContext();
   const libraryAssets = assetLib?.assets ?? EMPTY_ASSETS;
@@ -350,21 +353,21 @@ export const ImageCenterDrawerBody = forwardRef<
     imageGen.provider === 'codex'
       ? 'Codex CLI'
       : imageGen.provider === 'gemini'
-        ? 'Gemini 生图'
+        ? tr('Gemini 生图')
         : imageGen.provider === 'openai'
-          ? '云端生图'
-          : '已关闭（仅本地上传）';
+          ? tr('云端生图')
+          : tr('已关闭（仅本地上传）');
 
   const channelDetail =
     imageGen.provider === 'codex'
       ? imageGen.codexDetected
         ? imageGen.codexPath
-        : '未检测到本机 codex，请检查设置'
+        : tr('未检测到本机 codex，请检查设置')
       : imageGen.provider === 'gemini'
         ? imageGen.geminiModel
         : imageGen.provider === 'openai'
           ? imageGen.openaiModel
-          : '在「设置 → 模型与服务」中开启 AI 生图通道';
+          : tr('在「设置 → 模型与服务」中开启 AI 生图通道');
 
   const channelTone: 'ok' | 'warn' | 'off' =
     imageGen.provider === 'off'
@@ -377,36 +380,36 @@ export const ImageCenterDrawerBody = forwardRef<
   const imagingDone = progress?.done ?? 0;
   const imagingTotal = progress?.total ?? 0;
   const imagingPct = imagingTotal > 0 ? Math.min(100, Math.round((imagingDone / imagingTotal) * 100)) : 0;
-  const imagingLabel = (progress?.label || '正在批量生成插画与裁切')
+  const imagingLabel = (progress?.label || tr('正在批量生成插画与裁切'))
     .replace(/[（(]\s*\d+\s*\/\s*\d+\s*[）)]/g, '')
     .replace(/…+$/g, '')
     .trim();
 
   const drawerTabItems = useMemo(
     () => [
-      { value: 'slots' as const, label: '本稿槽位', count: slots.length },
-      { value: 'library' as const, label: '资源库', count: libraryAssets.length },
+      { value: 'slots' as const, label: tr('本稿槽位'), count: slots.length },
+      { value: 'library' as const, label: tr('资源库'), count: libraryAssets.length },
     ],
-    [slots.length, libraryAssets.length],
+    [uiLocale(), slots.length, libraryAssets.length],
   );
 
   const slotSelectOptions = useMemo<AssetSelectOption<string>[]>(
     () => [
-      { value: '', label: '不填入槽位（点击卡片带入对话 @）' },
+      { value: '', label: tr('不填入槽位（点击卡片带入对话 @）') },
       ...slots.map((s) => ({
         value: s.slotId,
         label: `P${String(s.slideIndex + 1).padStart(2, '0')} · ${s.placeholder}`,
-        group: '本稿配图槽位',
+        group: tr('本稿配图槽位'),
       })),
     ],
-    [slots],
+    [uiLocale(), slots],
   );
 
   return (
     <div className="studio-img-drawer-body">
       <div className="studio-img-drawer-tabs">
         <SegmentedTabs<ImageCenterTab>
-          label="配图中心视图"
+          label={tr('配图中心视图')}
           items={drawerTabItems}
           value={activeTab}
           onChange={(next) => setActiveTab(next)}
@@ -420,13 +423,13 @@ export const ImageCenterDrawerBody = forwardRef<
               <>
                 <div className="studio-img-lib-bar__row">
                   <label className="studio-img-lib-bar__label" htmlFor="studio-img-lib-target-slot">
-                    目标槽位
+                    {tr('目标槽位')}
                   </label>
                   <AssetSelect
                     id="studio-img-lib-target-slot"
                     size="sm"
                     className="studio-img-lib-bar__select"
-                    ariaLabel="目标槽位"
+                    ariaLabel={tr('目标槽位')}
                     value={effectiveTargetSlot?.slotId ?? ''}
                     options={slotSelectOptions}
                     disabled={running || busySlotId !== null}
@@ -436,15 +439,15 @@ export const ImageCenterDrawerBody = forwardRef<
                 <p className="studio-img-lib-bar__hint">
                   {effectiveTargetSlot
                     ? running
-                      ? '当前正在生成中，暂不支持槽位替换；可点击卡片 @ 按钮带入对话。'
-                      : `单击卡片填入 P${String(effectiveTargetSlot.slideIndex + 1).padStart(2, '0')} 槽位，或直接拖到画布配图槽位替换。`
-                    : '单击卡片带入对话 (@)，选上方目标槽位一键落位，或直接拖到画布配图槽位。'}
+                      ? tr('当前正在生成中，暂不支持槽位替换；可点击卡片 @ 按钮带入对话。')
+                      : tr('单击卡片填入 P{0} 槽位，或直接拖到画布配图槽位替换。', String(effectiveTargetSlot.slideIndex + 1).padStart(2, '0'))
+                    : tr('单击卡片带入对话 (@)，选上方目标槽位一键落位，或直接拖到画布配图槽位。')}
                 </p>
               </>
             ) : (
               <p className="studio-img-lib-bar__hint">
                 <RiAtLine size={12} aria-hidden="true" />
-                <span>单击素材卡片或 @ 按钮即可将其带入当前对话作为参考素材。</span>
+                <span>{tr('单击素材卡片或 @ 按钮即可将其带入当前对话作为参考素材。')}</span>
               </p>
             )}
           </div>
@@ -472,7 +475,7 @@ export const ImageCenterDrawerBody = forwardRef<
       ) : slots.length === 0 ? (
         <div className="studio-img-empty">
           <p className="hint">
-            当前演示文稿全部采用纯版式卡片与矢量图表，没有配图槽位。若某页需要大图呈现，可在右侧「版式·历史」切换为带配图的版式（如封面、目录、要点与配图等），或切至上方「资源库」直接将素材带入对话。
+            {tr('当前演示文稿全部采用纯版式卡片与矢量图表，没有配图槽位。若某页需要大图呈现，可在右侧「版式·历史」切换为带配图的版式（如封面、目录、要点与配图等），或切至上方「资源库」直接将素材带入对话。')}
           </p>
         </div>
       ) : (
@@ -480,16 +483,16 @@ export const ImageCenterDrawerBody = forwardRef<
           <div className="studio-img-head">
             <div className="studio-img-channel">
               <div className="studio-img-channel__meta" title={channelDetail}>
-                <span className="studio-img-channel__k">生图通道</span>
+                <span className="studio-img-channel__k">{tr('生图通道')}</span>
                 <span className="studio-img-channel__v">{channelLabel}</span>
                 <span
                   className={`studio-img-channel__dot studio-img-channel__dot--${channelTone}`}
                   aria-hidden="true"
                 />
-                {channelTone === 'warn' && <span className="studio-img-channel__warn">未检测到</span>}
+                {channelTone === 'warn' && <span className="studio-img-channel__warn">{tr('未检测到')}</span>}
               </div>
               <button type="button" className="studio-img-channel__switch" onClick={onOpenSettings}>
-                <span>切换</span>
+                <span>{tr('切换')}</span>
                 <RiArrowRightSLine size={14} aria-hidden="true" />
               </button>
             </div>
@@ -508,7 +511,7 @@ export const ImageCenterDrawerBody = forwardRef<
                   </div>
                   {onStop && (
                     <button type="button" className="studio-img-runbar__stop" onClick={onStop}>
-                      停止
+                      {tr('停止')}
                     </button>
                   )}
                 </div>
@@ -550,9 +553,9 @@ export const ImageCenterDrawerBody = forwardRef<
                     {imgUrl ? (
                       <img src={imgUrl} alt={slot.placeholder} />
                     ) : isVideo ? (
-                      <span>视频已置入</span>
+                      <span>{tr('视频已置入')}</span>
                     ) : (
-                      <span>待配图</span>
+                      <span>{tr('待配图')}</span>
                     )}
                   </div>
                   <div className="studio-slot-info">
@@ -561,24 +564,24 @@ export const ImageCenterDrawerBody = forwardRef<
                         type="button"
                         className="studio-slot-jump-btn"
                         onClick={() => onJumpToSlot(slot)}
-                        aria-label={`跳转到第 ${slot.slideIndex + 1} 页`}
+                        aria-label={tr('跳转到第 {0} 页', slot.slideIndex + 1)}
                       >
                         P{String(slot.slideIndex + 1).padStart(2, '0')}
                       </button>
                       {isVideo ? (
                         <span className="studio-badge studio-badge--accent">
-                          {durText ? `演示视频 · ${durText}` : '演示视频'}
+                          {durText ? tr('演示视频 · {0}', durText) : tr('演示视频')}
                         </span>
                       ) : slot.userSource ? (
                         <span className="studio-badge studio-badge--warning">
-                          需真实截图 / 实拍图
+                          {tr('需真实截图 / 实拍图')}
                         </span>
                       ) : (
-                        <span className="studio-slot-kind">AI 插画槽位</span>
+                        <span className="studio-slot-kind">{tr('AI 插画槽位')}</span>
                       )}
                       {slot.src && (
                         <span className="studio-badge studio-badge--success">
-                          已就绪
+                          {tr('已就绪')}
                         </span>
                       )}
                     </div>
@@ -590,7 +593,7 @@ export const ImageCenterDrawerBody = forwardRef<
                 {isVideo && (
                   <div className="studio-video-opts-inline">
                     <label className="studio-video-opt-toggle">
-                      <span>翻页自动播</span>
+                      <span>{tr('翻页自动播')}</span>
                       <Switch
                         size="small"
                         checked={slot.autoplay !== false}
@@ -603,7 +606,7 @@ export const ImageCenterDrawerBody = forwardRef<
                       />
                     </label>
                     <label className="studio-video-opt-toggle">
-                      <span>静音</span>
+                      <span>{tr('静音')}</span>
                       <Switch
                         size="small"
                         checked={Boolean(slot.muted)}
@@ -616,7 +619,7 @@ export const ImageCenterDrawerBody = forwardRef<
                       />
                     </label>
                     <label className="studio-video-opt-toggle">
-                      <span>循环</span>
+                      <span>{tr('循环')}</span>
                       <Switch
                         size="small"
                         checked={Boolean(slot.loop)}
@@ -633,7 +636,7 @@ export const ImageCenterDrawerBody = forwardRef<
 
                 {!isVideo && !slot.userSource && (
                   <div className="studio-field">
-                    <label>AI 英文生图提示词（失焦自动保存，批量生图时自动附带风格参考图并按槽位比例居中裁切）</label>
+                    <label>{tr('AI 英文生图提示词（失焦自动保存，批量生图时自动附带风格参考图并按槽位比例居中裁切）')}</label>
                     <SlotPromptInput
                       projectId={projectId}
                       slotId={slot.slotId}
@@ -662,7 +665,7 @@ export const ImageCenterDrawerBody = forwardRef<
                       setPickerSlot(slot);
                     }}
                   >
-                    从资源库选
+                    {tr('从资源库选')}
                   </Button>
                   <Button
                     size="small"
@@ -671,7 +674,7 @@ export const ImageCenterDrawerBody = forwardRef<
                     disabled={running || (busySlotId !== null && !slotBusy)}
                     onClick={() => void handleChooseImage(slot.slotId)}
                   >
-                    {isVideo ? '换为本地图' : '上传本地图'}
+                    {isVideo ? tr('换为本地图') : tr('上传本地图')}
                   </Button>
                   {!isTemplateProject && (
                     <Button
@@ -681,7 +684,7 @@ export const ImageCenterDrawerBody = forwardRef<
                       disabled={running || (busySlotId !== null && !slotBusy)}
                       onClick={() => void handleChooseVideo(slot.slotId)}
                     >
-                      {isVideo ? '替换视频' : '插入视频'}
+                      {isVideo ? tr('替换视频') : tr('插入视频')}
                     </Button>
                   )}
                   {!isVideo && !slot.userSource && (
@@ -693,16 +696,16 @@ export const ImageCenterDrawerBody = forwardRef<
                       disabled={running || imageGen.provider === 'off' || (busySlotId !== null && !slotBusy)}
                       onClick={() => void handleGenerateSlot(slot.slotId)}
                     >
-                      {slot.src ? '重新 AI 生成' : 'AI 生成此图'}
+                      {slot.src ? tr('重新 AI 生成') : tr('AI 生成此图')}
                     </Button>
                   )}
                   {!isVideo && slot.src && (
                     <Button size="small" icon={<RiCropLine size={13} />} onClick={() => onReframeSlot(slot)}>
-                      画布拖拽裁剪
+                      {tr('画布拖拽裁剪')}
                     </Button>
                   )}
                   <Button size="small" type="text" className="studio-slot-link-btn" icon={<RiEyeLine size={13} />} onClick={() => onJumpToSlot(slot)}>
-                    跳到此页
+                    {tr('跳到此页')}
                   </Button>
                 </div>
               </div>
@@ -714,10 +717,10 @@ export const ImageCenterDrawerBody = forwardRef<
       <AssetPickerModal
         open={Boolean(pickerSlot)}
         mode="single"
-        title="从资源库选用配图"
+        title={tr('从资源库选用配图')}
         subtitle={
           pickerSlot
-            ? `目标槽位：P${String(pickerSlot.slideIndex + 1).padStart(2, '0')} · ${pickerSlot.placeholder}`
+            ? tr('目标槽位：P{0} · {1}', String(pickerSlot.slideIndex + 1).padStart(2, '0'), pickerSlot.placeholder)
             : undefined
         }
         wikis={wikis}

@@ -1,12 +1,16 @@
 // Base stylesheet first, then shared design tokens, then component modules, and unified theme overrides last.
+import { tr, subscribeUiLocale } from '../../electron/i18n';
+import { displayStyle, displayPlaybook } from '../../electron/studio-locale';
 import './prep.css';
 import './studio/studio-tokens.css';
 
 import { RiLoader4Line } from '@remixicon/react';
 import { App as AntApp, Button, ConfigProvider, Tooltip } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
+import enUS from 'antd/locale/en_US';
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { useUiLocale } from '../shared/useUiLocale';
 import type {
   AssetSummary,
   DeckSummary,
@@ -21,7 +25,7 @@ import type {
   WikiState,
 } from '../../electron/types';
 import { mergeProjectProposals } from '../../electron/project-proposals';
-import { api } from '../api';
+import { api, initUiLocale } from '../api';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { hasBlockingOverlayOpen } from '../shared/overlayGuard';
 import { AssetLibraryProvider, useAssetLibraryContext } from './assets/AssetLibraryContext';
@@ -69,7 +73,7 @@ const PrepWait = lazy(() => import('./PrepWait').then((m) => ({ default: m.PrepW
 const SettingsModal = lazy(() => import('./SettingsPage').then((m) => ({ default: m.SettingsModal })));
 
 function cleanPrepError(err: unknown): string {
-  return String(err instanceof Error ? err.message : err ?? '操作失败').replace(
+  return String(err instanceof Error ? err.message : err ?? tr('操作失败')).replace(
     /^Error invoking remote method '[^']+': (\w*Error: )?/,
     '',
   );
@@ -80,9 +84,18 @@ class SettingsErrorBoundary extends Component<
   { error: Error | null }
 > {
   state: { error: Error | null } = { error: null };
+  private unsubLocale?: () => void;
 
   static getDerivedStateFromError(error: Error) {
     return { error };
+  }
+
+  componentDidMount() {
+    this.unsubLocale = subscribeUiLocale(() => this.forceUpdate());
+  }
+
+  componentWillUnmount() {
+    this.unsubLocale?.();
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
@@ -108,7 +121,7 @@ class SettingsErrorBoundary extends Component<
         <div
           role="alertdialog"
           aria-modal="true"
-          aria-label="设置面板渲染异常"
+          aria-label={tr('设置面板渲染异常')}
           style={{
             maxWidth: 420,
             padding: '20px 24px',
@@ -120,19 +133,19 @@ class SettingsErrorBoundary extends Component<
             textAlign: 'center',
           }}
         >
-          <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>「设置面板」渲染遇到异常</div>
+          <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>{tr('「设置面板」渲染遇到异常')}</div>
           <div style={{ fontSize: 12, opacity: 0.72, marginBottom: 16, wordBreak: 'break-word', lineHeight: 1.5 }}>
-            {error.message || '未知错误'}
+            {error.message || tr('未知错误')}
           </div>
           <div style={{ display: 'flex', justifyContent: 'center', gap: 8 }}>
             <Button type="primary" size="small" onClick={() => this.setState({ error: null })}>
-              重试
+              {tr('重试')}
             </Button>
             <Button size="small" onClick={this.props.onClose}>
-              关闭设置
+              {tr('关闭设置')}
             </Button>
             <Button size="small" onClick={() => window.location.reload()}>
-              刷新窗口
+              {tr('刷新窗口')}
             </Button>
           </div>
         </div>
@@ -143,7 +156,7 @@ class SettingsErrorBoundary extends Component<
 
 function PageFallback() {
   return (
-    <div className="page" aria-busy="true" aria-label="页面加载中">
+    <div className="page" aria-busy="true" aria-label={tr('页面加载中')}>
       <div className="page__inner" style={{ alignItems: 'center', justifyContent: 'center', minHeight: 240 }}>
         <RiLoader4Line size={18} className="spin" style={{ color: 'var(--text-tertiary)' }} />
       </div>
@@ -213,16 +226,16 @@ function LivePageContainer({
             className="page__inner"
             style={{ alignItems: 'center', justifyContent: 'center', minHeight: 280, textAlign: 'center', gap: 12 }}
           >
-            <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>会议助手状态加载失败</div>
+            <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>{tr('会议助手状态加载失败')}</div>
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', maxWidth: 420, wordBreak: 'break-word' }}>
               {loadError}
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
               <Button type="primary" size="small" onClick={() => setRetrySeq((n) => n + 1)}>
-                重试
+                {tr('重试')}
               </Button>
               <Button size="small" onClick={() => window.location.reload()}>
-                刷新窗口
+                {tr('刷新窗口')}
               </Button>
             </div>
           </div>
@@ -303,7 +316,7 @@ function Prep() {
     ppt: { kind: 'none' },
     mode: 'guidance',
     stageActive: false,
-    hud: { stealth: true, hidden: true, userHidden: true, mirrorFused: false, screen: { internal: true, name: '笔记本屏幕' } },
+    hud: { stealth: true, hidden: true, userHidden: true, mirrorFused: false, screen: { internal: true, name: tr('笔记本屏幕') } },
   });
   const [page, setPage] = useState<Page>('studio');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -343,8 +356,11 @@ function Prep() {
   const [studioRunning, setStudioRunning] = useState(false);
   const [activeStudioId, setActiveStudioId] = useState<string | null>(null);
   const [studioProjects, setStudioProjects] = useState<StudioProjectSummary[]>([]);
-  const [studioCatalogs, setStudioCatalogs] = useState<StyleCatalog[]>([]);
-  const [studioPlaybooks, setStudioPlaybooks] = useState<import('../../electron/types').DeckPlaybookCatalogItem[]>([]);
+  const language = useUiLocale();
+  const [rawCatalogs, setStudioCatalogs] = useState<StyleCatalog[]>([]);
+  const [rawPlaybooks, setStudioPlaybooks] = useState<import('../../electron/types').DeckPlaybookCatalogItem[]>([]);
+  const studioCatalogs = useMemo(() => rawCatalogs.map(item => displayStyle(item, language)), [rawCatalogs, language]);
+  const studioPlaybooks = useMemo(() => rawPlaybooks.map(item => displayPlaybook(item, language)), [rawPlaybooks, language]);
   const studioProjectsSigRef = useRef('');
   const studioCatalogsSigRef = useRef('');
   const studioPlaybooksSigRef = useRef('');
@@ -658,11 +674,11 @@ function Prep() {
       }
       if (page === 'deck' && deckEditing) {
         modal.confirm({
-          title: '放弃未保存的讲稿修改？',
-          content: '当前讲稿编辑尚未保存，离开后修改内容将会丢失。',
-          okText: '放弃并离开',
+          title: tr('放弃未保存的讲稿修改？'),
+          content: tr('当前讲稿编辑尚未保存，离开后修改内容将会丢失。'),
+          okText: tr('放弃并离开'),
           okButtonProps: { danger: true },
-          cancelText: '继续编辑',
+          cancelText: tr('继续编辑'),
           centered: true,
           onOk: () => {
             setDeckEditing(false);
@@ -676,11 +692,11 @@ function Prep() {
       }
       if (page === 'wiki' && wikiEditDirtyRef.current) {
         modal.confirm({
-          title: '放弃未保存的知识库修改？',
-          content: '当前正文编辑尚未保存，离开后修改内容将会丢失。',
-          okText: '放弃并离开',
+          title: tr('放弃未保存的知识库修改？'),
+          content: tr('当前正文编辑尚未保存，离开后修改内容将会丢失。'),
+          okText: tr('放弃并离开'),
           okButtonProps: { danger: true },
-          cancelText: '继续编辑',
+          cancelText: tr('继续编辑'),
           centered: true,
           onOk: () => {
             wikiEditDirtyRef.current = false;
@@ -714,11 +730,11 @@ function Prep() {
         }
         if (page === 'deck' && deckEditing) {
           modal.confirm({
-            title: '放弃未保存的讲稿修改？',
-            content: '当前讲稿编辑尚未保存，离开后修改内容将会丢失。',
-            okText: '放弃并离开',
+            title: tr('放弃未保存的讲稿修改？'),
+            content: tr('当前讲稿编辑尚未保存，离开后修改内容将会丢失。'),
+            okText: tr('放弃并离开'),
             okButtonProps: { danger: true },
-            cancelText: '继续编辑',
+            cancelText: tr('继续编辑'),
             centered: true,
             className: 'settings-portal-scope',
             onOk: () => resolve(true),
@@ -728,11 +744,11 @@ function Prep() {
         }
         if (page === 'wiki' && wikiEditDirtyRef.current) {
           modal.confirm({
-            title: '放弃未保存的知识库修改？',
-            content: '当前正文编辑尚未保存，离开后修改内容将会丢失。',
-            okText: '放弃并离开',
+            title: tr('放弃未保存的知识库修改？'),
+            content: tr('当前正文编辑尚未保存，离开后修改内容将会丢失。'),
+            okText: tr('放弃并离开'),
             okButtonProps: { danger: true },
-            cancelText: '继续编辑',
+            cancelText: tr('继续编辑'),
             centered: true,
             className: 'settings-portal-scope',
             onOk: () => resolve(true),
@@ -871,14 +887,14 @@ function Prep() {
   // PowerPoint remains available as an explicit fallback for decks relying on native PowerPoint animations/video.
   const startShow = useCallback(
     (sourcePath: string, from = 1, player: 'stage' | 'powerpoint' = 'stage') => {
-      if (running) return message.info('正在生成，等这份做完再放映');
+      if (running) return message.info(tr('正在生成，等这份做完再放映'));
       const key = 'slideshow';
       const loadingText =
         player === 'powerpoint'
-          ? '正在打开 PowerPoint 放映…'
+          ? tr('正在打开 PowerPoint 放映…')
           : from > 1
-            ? `正在从第 ${from} 页开始放映…`
-            : '正在进入应用内放映…';
+            ? tr('正在从第 {0} 页开始放映…', from)
+            : tr('正在进入应用内放映…');
       message.open({ key, type: 'loading', content: loadingText, duration: 0 });
       api
         .startSlideShow(sourcePath, from, { player })
@@ -1064,7 +1080,7 @@ function Prep() {
       try {
         const meeting = await api.openMeeting(id);
         if (seq !== navReqSeqRef.current) return;
-        if (meeting?.id !== id) return void message.warning('未找到该会议');
+        if (meeting?.id !== id) return void message.warning(tr('未找到该会议'));
         setSession(SESSION_KEYS.liveNav, { inDetail: true, meetingId: id });
         // Also restore detail when searching from the already mounted meeting list.
         setMeetingOpenSeq(seq);
@@ -1081,7 +1097,7 @@ function Prep() {
       try {
         const wiki = await api.wikiOpen(hit.wikiId);
         if (seq !== navReqSeqRef.current) return;
-        if (wiki?.id !== hit.wikiId) return void message.warning('未找到该项目');
+        if (wiki?.id !== hit.wikiId) return void message.warning(tr('未找到该项目'));
         setKnowledgeTarget(hit);
         setPage('wiki');
       } catch (err) {
@@ -1261,10 +1277,10 @@ function Prep() {
         });
       if (info && !info.saved) {
         modal.confirm({
-          title: 'PowerPoint 里有未保存的修改',
-          content: `页面文字和备注是从已保存的文件里读的，没保存的修改不会算进去。建议先在 PowerPoint 里按 ${formatShortcutLabel('⌘S')} 保存。`,
-          okText: '仍然开始',
-          cancelText: '先去保存',
+          title: tr('PowerPoint 里有未保存的修改'),
+          content: tr('页面文字和备注是从已保存的文件里读的，没保存的修改不会算进去。建议先在 PowerPoint 里按 {0} 保存。', formatShortcutLabel('⌘S')),
+          okText: tr('仍然开始'),
+          cancelText: tr('先去保存'),
           onOk: ask,
         });
         return;
@@ -1288,8 +1304,8 @@ function Prep() {
             talkSec: deck.timing?.talkSec,
             qaSec: deck.timing?.qaSec,
             note: edited
-              ? `有 ${edited} 页你手改过，重新生成会覆盖这些修改。`
-              : `会重新写全部 ${visibleCount} 页，大约需要几分钟。`,
+              ? tr('有 {0} 页你手改过，重新生成会覆盖这些修改。', edited)
+              : tr('会重新写全部 {0} 页，大约需要几分钟。', visibleCount),
             danger: edited > 0,
             allowSkipGenerate: false,
             start: (talkSec, qaSec) => {
@@ -1308,7 +1324,7 @@ function Prep() {
         }
         const edited = deck.slides.filter((s) => s.edited).length;
         prepare(deck.sourcePath, openInfo, {
-          note: edited ? `有 ${edited} 页你手改过，重新生成会覆盖这些修改。` : `会重新写全部 ${deck.slides.length} 页，大约需要几分钟。`,
+          note: edited ? tr('有 {0} 页你手改过，重新生成会覆盖这些修改。', edited) : tr('会重新写全部 {0} 页，大约需要几分钟。', deck.slides.length),
           danger: edited > 0,
           allowSkipGenerate: false,
         });
@@ -1319,14 +1335,14 @@ function Prep() {
   // Deletes the prepared cards and records (to the Trash); the presentation file is left alone.
   const deleteDeck = useCallback(
     (d: { id: string; name: string }) => {
-      if (running) return message.info('正在生成，等这份做完再删除');
+      if (running) return message.info(tr('正在生成，等这份做完再删除'));
       confirmLeave(() => {
         modal.confirm({
-          title: `删除「${deckTitle(d.name)}」的提词卡？`,
-          content: '会删掉这份演示文稿的提词卡、每页时间、排练和答辩记录，移到废纸篓，需要时可以找回。演示文稿原文件本身不会动，之后还能重新准备。',
-          okText: '删除',
+          title: tr('删除「{0}」的提词卡？', deckTitle(d.name)),
+          content: tr('会删掉这份演示文稿的提词卡、每页时间、排练和答辩记录，移到废纸篓，需要时可以找回。演示文稿原文件本身不会动，之后还能重新准备。'),
+          okText: tr('删除'),
           okButtonProps: { danger: true },
-          cancelText: '取消',
+          cancelText: tr('取消'),
           onOk: async () => {
             try {
               const ok = await api.deleteDeck(d.id);
@@ -1367,7 +1383,7 @@ function Prep() {
 
   const openFilePath = useCallback(
     async (file: string, targetProjectId?: string | null) => {
-      if (running) return message.info('正在生成，等这份做完再打开别的');
+      if (running) return message.info(tr('正在生成，等这份做完再打开别的'));
       const known = decks?.find((d) => d.sourcePath === file && d.slideCount > 0);
       if (known) {
         if (targetProjectId && known.wikiId !== targetProjectId) {
@@ -1388,7 +1404,7 @@ function Prep() {
 
   const chooseFile = useCallback(
     async (targetProjectId?: string | null) => {
-      if (running) return message.info('正在生成，等这份做完再打开别的');
+      if (running) return message.info(tr('正在生成，等这份做完再打开别的'));
       try {
         const file = await api.chooseFile();
         if (!file) return;
@@ -1442,10 +1458,10 @@ function Prep() {
 
   const redesignPptx = useCallback(
     async (sourcePath: string) => {
-      if (running || studioRunning) return message.info('当前有任务正在执行，请稍后再试');
+      if (running || studioRunning) return message.info(tr('当前有任务正在执行，请稍后再试'));
       const existingWikiId = decks?.find((d) => d.sourcePath === sourcePath)?.wikiId ?? null;
       const key = 'studio-import-pptx';
-      message.open({ key, type: 'loading', content: '正在提取 PPT 内容与图片…', duration: 0 });
+      message.open({ key, type: 'loading', content: tr('正在提取 PPT 内容与图片…'), duration: 0 });
       try {
         const res = await api.studioImportPptx(sourcePath, {
           autoRunAgent: studioHasKey,
@@ -1516,11 +1532,11 @@ function Prep() {
         return;
       }
       if (running) {
-        message.info('正在生成，等这份做完再切换');
+        message.info(tr('正在生成，等这份做完再切换'));
         return;
       }
       if (item.state === 'unsaved') {
-        message.info(`这份演示文稿还没保存过，先在 PowerPoint 里按 ${formatShortcutLabel('⌘S')} 保存`);
+        message.info(tr('这份演示文稿还没保存过，先在 PowerPoint 里按 {0} 保存', formatShortcutLabel('⌘S')));
         return;
       }
       if (item.deckId && item.slideCount > 0) {
@@ -1537,7 +1553,7 @@ function Prep() {
   const playSideProposal = useCallback(
     async (item: SideProposal) => {
       if (running || studioRunning) {
-        message.info('当前有任务正在执行，请稍后再试');
+        message.info(tr('当前有任务正在执行，请稍后再试'));
         return;
       }
       try {
@@ -1576,11 +1592,11 @@ function Prep() {
         }
         refreshAllLists();
         if (!ok) {
-          message.warning(`「${item.title}」正在生成中或已不存在，暂无法更改项目归属`);
+          message.warning(tr('「{0}」正在生成中或已不存在，暂无法更改项目归属', item.title));
           return;
         }
         const target = targetProjectId ? wikiState.wikis.find((w) => w.id === targetProjectId) : null;
-        message.success(target ? `已将「${item.title}」归入「${target.name}」` : `已将「${item.title}」移至未归类文稿`);
+        message.success(target ? tr('已将「{0}」归入「{1}」', item.title, target.name) : tr('已将「{0}」移至未归类文稿', item.title));
       } catch (err) {
         message.error(err instanceof Error ? err.message : String(err));
       }
@@ -1599,11 +1615,11 @@ function Prep() {
     (item: SideProposal) => {
       if (item.studioId) {
         modal.confirm({
-          title: `删除方案「${item.title}」？`,
-          content: '该方案的大纲与 HTML 画布文件将移入废纸篓；如已同步到项目，提词卡可独立保留或另行删除。',
-          okText: '删除方案',
+          title: tr('删除方案「{0}」？', item.title),
+          content: tr('该方案的大纲与 HTML 画布文件将移入废纸篓；如已同步到项目，提词卡可独立保留或另行删除。'),
+          okText: tr('删除方案'),
           okButtonProps: { danger: true },
-          cancelText: '取消',
+          cancelText: tr('取消'),
           onOk: async () => {
             try {
               await api.studioDeleteProject(item.studioId!);
@@ -1660,7 +1676,7 @@ function Prep() {
     return deckLine?.tone === 'busy'
       ? { ...hud, tone: 'busy', detail: deckLine.detail }
       : hud;
-  }, [live, settings, deckReady, deck, progress, preparing, openInfo]);
+  }, [language, live, settings, deckReady, deck, progress, preparing, openInfo]);
 
   if (!state || !settings) {
     if (loadError) {
@@ -1672,17 +1688,17 @@ function Prep() {
         >
           <div style={{ textAlign: 'center', maxWidth: 420, padding: '24px 28px' }}>
             <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 8, color: 'var(--text-primary)' }}>
-              应用状态加载失败
+              {tr('应用状态加载失败')}
             </div>
             <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 18, wordBreak: 'break-word', lineHeight: 1.55 }}>
               {loadError}
             </div>
             <div style={{ display: 'flex', justifyContent: 'center', gap: 8 }}>
               <Button type="primary" size="small" onClick={retryLoadPrep}>
-                重试
+                {tr('重试')}
               </Button>
               <Button size="small" onClick={() => window.location.reload()}>
-                刷新窗口
+                {tr('刷新窗口')}
               </Button>
             </div>
           </div>
@@ -1798,7 +1814,7 @@ function Prep() {
     );
   } else if (page === 'deck' && preparing && progress && !deckReady) {
     pageScope = 'workspace';
-    head = { title: deckTitle(progress.name), meta: '正在准备' };
+    head = { title: deckTitle(progress.name), meta: tr('正在准备') };
     body = <PrepWait progress={progress} stopping={stopping} usesUpload={scriptUsesUpload} onStop={stop} />;
   } else if (page === 'deck' && deck && slide) {
     pageScope = 'studio';
@@ -1848,7 +1864,7 @@ function Prep() {
     );
   } else if (page === 'live') {
     pageScope = 'live';
-    head = { title: '会议助手' };
+    head = { title: tr('会议助手') };
     body = (
       <LivePageContainer
         key={meetingOpenSeq}
@@ -1868,7 +1884,7 @@ function Prep() {
     );
   } else {
     pageScope = 'wiki';
-    head = { title: '项目空间' };
+    head = { title: tr('项目空间') };
     body = (
       <WikiPage
         wikiState={wikiState}
@@ -1923,7 +1939,7 @@ function Prep() {
   const mainInner = (
     <>
       {pageScope !== 'studio' && pageScope !== 'live' && pageScope !== 'wiki' && (
-        <ErrorBoundary label="顶部工具栏" compact resetKey={`${page}:${deck?.id ?? ''}`}>
+        <ErrorBoundary label={tr('顶部工具栏')} compact resetKey={`${page}:${deck?.id ?? ''}`}>
         <header className="topbar drag">
           <h1 title={head.tip ?? head.title}>{head.title}</h1>
           {head.meta && <span className="topbar__meta">{head.meta}</span>}
@@ -1937,7 +1953,7 @@ function Prep() {
         </header>
         </ErrorBoundary>
       )}
-      <ErrorBoundary label="当前工作区" resetKey={`${page}:${activeStudioId ?? ''}:${deck?.id ?? ''}:${wikiState.activeWiki?.id ?? ''}`}>
+      <ErrorBoundary label={tr('当前工作区')} resetKey={`${page}:${activeStudioId ?? ''}:${deck?.id ?? ''}:${wikiState.activeWiki?.id ?? ''}`}>
         <Suspense fallback={<PageFallback />}>{body}</Suspense>
       </ErrorBoundary>
     </>
@@ -1954,13 +1970,13 @@ function Prep() {
       data-platform={appPlatform}
       className={`app ${winChrome ? 'app--win' : ''} ${collapsed ? 'app--collapsed' : ''} ${isFullScreen ? 'app--fullscreen' : ''}`}
     >
-      <ErrorBoundary label="时长设置" compact resetKey={lengthAsk?.name ?? ''}>
+      <ErrorBoundary label={tr('时长设置')} compact resetKey={lengthAsk?.name ?? ''}>
         <LengthDialog ask={lengthAsk} rate={settings.pace.speechRate} onClose={() => setLengthAsk(null)} />
       </ErrorBoundary>
       {searchOpen && (
-        <ErrorBoundary label="全局搜索" compact onError={() => {
+        <ErrorBoundary label={tr('全局搜索')} compact onError={() => {
           setSearchOpen(false);
-          message.error('暂时无法打开全局搜索，请稍后重试');
+          message.error(tr('暂时无法打开全局搜索，请稍后重试'));
         }}>
           <GlobalSearch
             wikis={wikiState.wikis}
@@ -1979,7 +1995,7 @@ function Prep() {
           />
         </ErrorBoundary>
       )}
-      <ErrorBoundary label="侧边栏" compact resetKey={page}>
+      <ErrorBoundary label={tr('侧边栏')} compact resetKey={page}>
       <Sidebar
         collapsed={collapsed}
         showInlineCollapseToggle={winChrome}
@@ -2058,7 +2074,7 @@ function Prep() {
         <SettingsErrorBoundary resetKey={settingsTab} onClose={() => setSettingsOpen(false)}>
           <Suspense
             fallback={
-              <div className="settings-modal-backdrop" aria-busy="true" aria-label="正在加载设置">
+              <div className="settings-modal-backdrop" aria-busy="true" aria-label={tr('正在加载设置')}>
                 <RiLoader4Line size={20} className="spin" style={{ color: 'var(--text-tertiary)' }} />
               </div>
             }
@@ -2105,8 +2121,8 @@ function Prep() {
       {/* Pinned in the title bar: on macOS it sits right of the traffic lights in both states;
           on Windows (Plan A) the expanded collapse button lives inside the sidebar header so only show the floating toggle when collapsed. */}
       {(!winChrome || collapsed) && (
-        <Tooltip title={collapsed ? '展开侧边栏' : '收起侧边栏'} placement="bottom" mouseEnterDelay={0.35}>
-          <button type="button" className="icon-button app__toggle no-drag" aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'} aria-expanded={!collapsed} onClick={toggleSidebar}>
+        <Tooltip title={collapsed ? tr('展开侧边栏') : tr('收起侧边栏')} placement="bottom" mouseEnterDelay={0.35}>
+          <button type="button" className="icon-button app__toggle no-drag" aria-label={collapsed ? tr('展开侧边栏') : tr('收起侧边栏')} aria-expanded={!collapsed} onClick={toggleSidebar}>
             <SidebarIcon size={18} />
           </button>
         </Tooltip>
@@ -2214,6 +2230,7 @@ function buildSidebarTree({
 }
 
 function RootContent() {
+  const language = useUiLocale();
   const studioTheme = useStudioTheme();
   useEffect(() => {
     const root = document.documentElement;
@@ -2232,7 +2249,7 @@ function RootContent() {
   }, [studioTheme.appearance, studioTheme.themeId, studioTheme.contrastStyle]);
 
   return (
-    <ConfigProvider theme={studioTheme.antdTheme} locale={zhCN} button={{ autoInsertSpace: false }}>
+    <ConfigProvider theme={studioTheme.antdTheme} locale={language === 'en' ? enUS : zhCN} button={{ autoInsertSpace: false }}>
       <AntApp>
         <AssetLibraryProvider>
           <Prep />
@@ -2243,8 +2260,9 @@ function RootContent() {
 }
 
 function Root() {
+  useUiLocale();
   return (
-    <ErrorBoundary label="Auro 主窗口">
+    <ErrorBoundary label={tr('Auro 主窗口')}>
       <StudioThemeProvider>
         <RootContent />
       </StudioThemeProvider>
@@ -2252,4 +2270,6 @@ function Root() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<Root />);
+void initUiLocale().then(() => {
+  createRoot(document.getElementById('root')!).render(<Root />);
+});

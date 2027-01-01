@@ -1,15 +1,26 @@
+import { tr, translateFor, type UiLocale } from '../i18n';
 import {
   checkedText, decimal, formatDecimal, growthLabel, ChartError, SCALE, validateIds,
   type BusinessBlock, type BusinessSpec, type Dataset,
 } from './model';
 
 import { growthAnnotation, stepNames, waterfallSteps } from './finance';
+import { chartQuantity } from './units';
 
 export const blockNames = {
-  pie: '饼图', waterfall: '瀑布图', donut: '环形占比图',
-  insight: '结论卡', column: '柱状图', clustered: '簇状柱状图', stacked: '堆叠柱状图',
-  percentStacked: '百分比堆叠柱状图', line: '折线图', ranking: '排名条形图', table: '商业表格', kpi: '指标卡',
-};
+  pie: '饼图',
+  waterfall: '瀑布图',
+  donut: '环形占比图',
+  insight: '结论卡',
+  column: '柱状图',
+  clustered: '簇状柱状图',
+  stacked: '堆叠柱状图',
+  percentStacked: '百分比堆叠柱状图',
+  line: '折线图',
+  ranking: '排名条形图',
+  table: '商业表格',
+  kpi: '指标卡',
+} as const;
 
 type Row = Dataset['rows'][number];
 type Field = Dataset['columns'][number];
@@ -27,7 +38,7 @@ function read(row: Row, field: Field) {
 
 export function businessRows(dataset: Dataset) {
   const [category, ...fields] = dataset.columns;
-  if (category.type !== 'text' || !fields.length || !dataset.rows.length) throw new ChartError('SOURCE', '缺少类别或数据列');
+  if (category.type !== 'text' || !fields.length || !dataset.rows.length) throw new ChartError('SOURCE', tr('缺少类别或数据列'));
   validateIds(dataset.columns, 'columns');
   validateIds(dataset.rows, 'rows');
   const labels = new Set<string>();
@@ -35,7 +46,7 @@ export function businessRows(dataset: Dataset) {
   return dataset.rows.map((row, i) => {
     const step = steps?.[i];
     const label = read(row, category).display;
-    if (label === '—' || labels.has(label)) throw new ChartError('SOURCE', '类别缺失或重复：' + label);
+    if (label === '—' || labels.has(label)) throw new ChartError('SOURCE', tr('类别缺失或重复：') + label);
     labels.add(label);
     const cells = fields.map(field => ({
       ...(step ? { amount: step.amount, display: formatDecimal(step.amount) } : read(row, field)),
@@ -54,7 +65,7 @@ export const asNumber = (value: bigint) => Number(value) / Number(SCALE);
 // Ring legends have room for up to four decimals when tenths would hide small categories.
 function shares(values: bigint[], category: string, maxScale = 10n) {
   const total = values.reduce((sum, n) => sum + n, 0n);
-  if (values.some(n => n < 0n) || !total) throw new ChartError('SOURCE', category + ' 的占比要求非负数且合计大于零');
+  if (values.some(n => n < 0n) || !total) throw new ChartError('SOURCE', category + (' ' + tr('的占比要求非负数且合计大于零')));
   let scale = 10n;
   while (scale < maxScale && values.some(n => n > 0n && n * 100n * scale < total)) scale *= 10n;
   const target = 100n * scale;
@@ -67,13 +78,13 @@ function shares(values: bigint[], category: string, maxScale = 10n) {
   });
 }
 
-function resolveBlock(block: BusinessBlock, rows: BusinessRow[], dataset: Dataset) {
+function resolveBlock(block: BusinessBlock, rows: BusinessRow[], dataset: Dataset, locale: UiLocale) {
   const { id, kind } = block;
   const title = checkedText(block.title, id + '.title', 60);
   if (kind === 'kpi') {
     const get = (row: string) => {
       const cell = rows.find(r => r.id === row)?.cells.find(c => c.field.id === block.column);
-      if (cell?.amount == null) throw new ChartError('SOURCE', id + ' 缺少指标数值');
+      if (cell?.amount == null) throw new ChartError('SOURCE', id + (' ' + tr('缺少指标数值')));
       return { ...cell, amount: cell.amount };
     };
     const current = get(block.row);
@@ -82,9 +93,10 @@ function resolveBlock(block: BusinessBlock, rows: BusinessRow[], dataset: Datase
     let detail = rows.find(r => r.id === block.row)!.label;
     if (prior) {
       const diff = current.amount - prior.amount;
+      const delta = (diff > 0n ? '+' : '') + formatDecimal(diff);
       const change = unit !== '%' && prior.amount > 0n ? growthLabel(prior.amount, current.amount) :
-        (diff > 0n ? '+' : '') + formatDecimal(diff) + (unit === '%' ? ' 个百分点' : unit);
-      detail += ' 较 ' + rows.find(r => r.id === block.compare)!.label + '  ' + change;
+        unit === '%' ? delta + ' ' + translateFor(locale, '个百分点') : chartQuantity(delta, unit, locale);
+      detail += ' ' + translateFor(locale, '较') + ' ' + rows.find(r => r.id === block.compare)!.label + '  ' + change;
     } else if (title === detail) detail = current.field.label;
     return { id, kind, title, current, detail, unit };
   }
@@ -103,22 +115,22 @@ function resolveBlock(block: BusinessBlock, rows: BusinessRow[], dataset: Datase
     return { id, kind, title, rows: body, category: dataset.columns[0].label, fields };
   }
   const unit = fields[0].unit;
-  if (fields.some(f => f.type !== 'number' || f.unit !== unit) || !unit) throw new ChartError('SOURCE', '同轴系列必须使用相同的数值单位');
-  if (fields.length > 4) throw new ChartError('CAPACITY', '单图最多 4 个系列，请拆分本页');
-  if (kind === 'waterfall' && !body[0].step) throw new ChartError('SOURCE', '瀑布图缺少步骤类型');
-  if ((kind === 'donut' || kind === 'pie') && fields.length !== 1) throw new ChartError('SOURCE', '饼图或环形图需要一列同口径数值');
-  if (kind === 'ranking' && fields.length !== 1) throw new ChartError('SOURCE', '排名需要指定一个排序列');
+  if (fields.some(f => f.type !== 'number' || f.unit !== unit) || !unit) throw new ChartError('SOURCE', tr('同轴系列必须使用相同的数值单位'));
+  if (fields.length > 4) throw new ChartError('CAPACITY', tr('单图最多 4 个系列，请拆分本页'));
+  if (kind === 'waterfall' && !body[0].step) throw new ChartError('SOURCE', tr('瀑布图缺少步骤类型'));
+  if ((kind === 'donut' || kind === 'pie') && fields.length !== 1) throw new ChartError('SOURCE', tr('饼图或环形图需要一列同口径数值'));
+  if (kind === 'ranking' && fields.length !== 1) throw new ChartError('SOURCE', tr('排名需要指定一个排序列'));
   if (kind === 'stacked' || kind === 'percentStacked') {
-    if (fields.length < 2) throw new ChartError('SOURCE', '堆叠图至少需要两个系列');
+    if (fields.length < 2) throw new ChartError('SOURCE', tr('堆叠图至少需要两个系列'));
   }
   const points = body.map(row => {
-    if (kind !== 'line' && row.cells.some(c => c.amount === null)) throw new ChartError('SOURCE', row.label + ' 缺少数值');
+    if (kind !== 'line' && row.cells.some(c => c.amount === null)) throw new ChartError('SOURCE', row.label + (' ' + tr('缺少数值')));
     const ratios = kind === 'percentStacked' ? shares(row.cells.map(c => c.amount!), row.label) : undefined;
     return { ...row, cells: row.cells.map((c, i) => ({ ...c,
       value: c.amount === null ? null : asNumber(c.amount), ...(ratios && { sourceDisplay: c.display, ...ratios[i] }) })) };
   });
   if (kind === 'line' && fields.some((_, i) => points.every(p => p.cells[i].value === null))) {
-    throw new ChartError('SOURCE', '折线系列缺少有效数值');
+    throw new ChartError('SOURCE', tr('折线系列缺少有效数值'));
   }
   if (kind === 'ranking') {
     points.sort((a, b) => Number(b.cells[0].amount! - a.cells[0].amount!));
@@ -127,7 +139,7 @@ function resolveBlock(block: BusinessBlock, rows: BusinessRow[], dataset: Datase
       points.splice(block.top);
     }
   }
-  const growth = kind === 'clustered' && block.growth ? growthAnnotation(block.growth, points, fields) : undefined;
+  const growth = kind === 'clustered' && block.growth ? growthAnnotation(block.growth, points, fields, locale) : undefined;
   const values = (kind === 'donut' || kind === 'pie') ? points.map(r => r.cells[0].amount!) : undefined;
   const donut = values && { shares: shares(values, title, 10000n), total: formatDecimal(values.reduce((a, b) => a + b)) };
   return { id, kind, title, fields, rows: points, unit: kind === 'percentStacked' ? '%' : unit, top: block.top, growth, donut };
@@ -148,10 +160,11 @@ export function resolveBusiness(spec: BusinessSpec) {
   const dataset = spec.datasets[0];
   for (const field of dataset.columns) {
     checkedText(field.label, 'column.label');
-    if (field.unit) checkedText(field.unit, 'unit', 16);
+    if (field.unit) checkedText(field.unit, 'unit', 24);
   }
   const rows = businessRows(dataset);
-  return { layout, rows, blocks: blocks.map(b => resolveBlock(b, rows, dataset)) };
+  const locale = spec.locale ?? 'zh-CN';
+  return { locale, layout, rows, blocks: blocks.map(b => resolveBlock(b, rows, dataset, locale)) };
 }
 
 export type BusinessData = ReturnType<typeof resolveBusiness>;
@@ -178,17 +191,19 @@ export function businessFigures(data: BusinessData) {
 
 export function businessLines(data: BusinessData) {
   return data.blocks.flatMap(b => {
-    if (b.kind === 'kpi') return [b.title + ' ' + b.current.display + b.unit + ' ' + b.detail];
+    if (b.kind === 'kpi') return [b.title + ' ' + chartQuantity(b.current.display, b.unit, data.locale) + ' ' + b.detail];
     const chart = b.kind === 'table' ? undefined : b;
     const lines = [b.title];
     if (chart?.growth) lines.push(chart.growth.label);
-    if (chart?.donut) lines.push('合计 ' + chart.donut.total + chart.unit);
+    if (chart?.donut) lines.push(translateFor(data.locale, '合计') + ' ' + chartQuantity(chart.donut.total, chart.unit, data.locale));
     b.rows.forEach((r, i) => {
       const parts = [r.label];
-      if (r.step) parts.push(stepNames[r.step.role]);
-      for (const c of r.cells) parts.push(c.field.label + ' ' + c.display +
-        (b.kind === 'percentStacked' || c.display === '—' ? '' : c.field.unit ?? ''));
-      if (chart?.donut) parts.push('占比 ' + chart.donut.shares[i].display);
+      if (r.step) parts.push(translateFor(data.locale, stepNames[r.step.role]));
+      for (const c of r.cells) {
+        const unit = b.kind === 'percentStacked' || c.display === '—' ? '' : c.field.unit;
+        parts.push(c.field.label + ' ' + chartQuantity(c.display, unit, data.locale));
+      }
+      if (chart?.donut) parts.push(translateFor(data.locale, '占比') + ' ' + chart.donut.shares[i].display);
       lines.push(parts.join('  '));
     });
     return lines;

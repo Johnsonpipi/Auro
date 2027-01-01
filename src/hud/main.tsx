@@ -1,5 +1,7 @@
+import { tr } from '../../electron/i18n';
 import { memo, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { useUiLocale } from '../shared/useUiLocale';
 import type {
   CardMode,
   DeckDeliveryMode,
@@ -8,7 +10,7 @@ import type {
   ScriptLayout,
 } from '../../electron/types';
 import { deckTitle } from '../../electron/deck-match';
-import { api } from '../api';
+import { api, initUiLocale } from '../api';
 import { CardView } from '../shared/CardView';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { HudHint, HudPanel } from '../shared/HudPanel';
@@ -33,6 +35,7 @@ function sameHudSlide(a: HudStatus['slide'], b: HudStatus['slide']): boolean {
 }
 
 function Hud() {
+  useUiLocale();
   const [status, setStatus] = useState<HudStatus | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const lastStatusSigRef = useRef<string | null>(null);
@@ -181,18 +184,19 @@ const Body = memo(function Body({
   deliveryMode?: DeckDeliveryMode;
   scriptLayout: ScriptLayout;
 }) {
-  if (ppt.kind === 'error') return <HudHint tone="error" title="读不到 PowerPoint" detail={ppt.message} />;
-  if (ppt.kind === 'none') return <HudHint tone="wait" title="等待打开演示文稿" detail="放映 PDF 或在 PowerPoint 里打开后，浮窗会跟着翻页" />;
+  useUiLocale();
+  if (ppt.kind === 'error') return <HudHint tone="error" title={tr('读不到 PowerPoint')} detail={ppt.message} />;
+  if (ppt.kind === 'none') return <HudHint tone="wait" title={tr('等待打开演示文稿')} detail={tr('放映 PDF 或在 PowerPoint 里打开后，浮窗会跟着翻页')} />;
   if (!slide)
     return (
       <HudHint
         tone="wait"
-        title={`《${deckTitle(ppt.name)}》还没有提词卡`}
-        detail="打开 Auro 备战台准备"
+        title={tr('《{0}》还没有提词卡', deckTitle(ppt.name))}
+        detail={tr('打开 Auro 备战台准备')}
       />
     );
-  if (slide.status === 'error' && !slide.cards) return <HudHint tone="error" title="这一页生成失败" detail={slide.error} />;
-  if (!slide.cards) return <HudHint tone="busy" title="这一页的提词卡还在生成…" />;
+  if (slide.status === 'error' && !slide.cards) return <HudHint tone="error" title={tr('这一页生成失败')} detail={slide.error} />;
+  if (!slide.cards) return <HudHint tone="busy" title={tr('这一页的提词卡还在生成…')} />;
   return (
     <CardView
       cards={slide.cards}
@@ -204,8 +208,15 @@ const Body = memo(function Body({
   );
 });
 
-createRoot(document.getElementById('root')!).render(
-  <ErrorBoundary compact label="顶部浮窗">
-    <Hud />
-  </ErrorBoundary>,
-);
+function HudRoot() {
+  useUiLocale();
+  return (
+    <ErrorBoundary compact label={tr('顶部浮窗')}>
+      <Hud />
+    </ErrorBoundary>
+  );
+}
+
+void initUiLocale().then(() => {
+  createRoot(document.getElementById('root')!).render(<HudRoot />);
+});

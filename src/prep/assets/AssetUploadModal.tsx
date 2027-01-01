@@ -1,3 +1,5 @@
+import { tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiAddLine,
   RiCheckLine,
@@ -127,7 +129,7 @@ export function buildStagedUploadItems(
         source: 'file',
         file,
         originalName: file.name || 'clipboard-image.png',
-        name: deriveDisplayNameFromFilename(file.name || '剪贴板图片'),
+        name: deriveDisplayNameFromFilename(file.name || tr('剪贴板图片')),
         kind: 'auto',
         description: '',
         sizeBytes: file.size,
@@ -146,7 +148,7 @@ export function buildStagedUploadItems(
       source: 'svg-text',
       svgText: cleanSvg,
       originalName: entry.name || 'pasted-icon.svg',
-      name: deriveDisplayNameFromFilename(entry.name || '粘贴矢量图标'),
+      name: deriveDisplayNameFromFilename(entry.name || tr('粘贴矢量图标')),
       kind: 'auto',
       description: '',
       sizeBytes: new Blob([cleanSvg]).size,
@@ -183,6 +185,7 @@ export const AssetUploadModal = memo(function AssetUploadModal({
   onImported,
   onLocateAsset,
 }: AssetUploadModalProps) {
+  useUiLocale();
   const { message } = AntApp.useApp();
   const studioTheme = useStudioTheme();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -307,26 +310,26 @@ export const AssetUploadModal = memo(function AssetUploadModal({
 
   const scopeOptions = useMemo<AssetSelectOption<string>[]>(
     () => [
-      { value: 'global', label: '全局通用资源库' },
+      { value: 'global', label: tr('全局通用资源库') },
       ...activeWikis.map((w) => ({
         value: `wiki:${w.id}`,
         label: w.name,
-        group: '项目空间',
+        group: tr('项目空间'),
       })),
     ],
-    [activeWikis],
+    [uiLocale(), activeWikis],
   );
 
   const batchKindOptions = useMemo<AssetSelectOption<AssetKind | 'auto'>[]>(
     () => [
-      { value: 'auto', label: '自动识别分类' },
+      { value: 'auto', label: tr('自动识别分类') },
       ...ASSET_KIND_ORDER.map((k) => ({
         value: k,
         label: ASSET_KIND_META[k].label,
-        group: '指定分类',
+        group: tr('指定分类'),
       })),
     ],
-    [],
+    [uiLocale()],
   );
 
   const handleAddLocalFiles = useCallback((fileList: FileList | null) => {
@@ -355,7 +358,7 @@ export const AssetUploadModal = memo(function AssetUploadModal({
     const effectiveScope = lockScope?.scope ?? scope;
     const effectiveWiki = effectiveScope === 'project' ? (lockScope?.wikiId ?? wikiId) : null;
     if (effectiveScope === 'project' && !effectiveWiki) {
-      message.warning('请先选择归属项目空间');
+      message.warning(tr('请先选择归属项目空间'));
       return;
     }
     const parsedTags = tagsText
@@ -375,7 +378,7 @@ export const AssetUploadModal = memo(function AssetUploadModal({
       }
       onImported?.(res);
       if (res.duplicates.length === 0 && res.skipped.length === 0) {
-        message.success(`已入库 ${res.added.length} 项素材`);
+        message.success(tr('已入库 {0} 项素材', res.added.length));
         onClose();
       } else {
         setReport(res);
@@ -392,7 +395,7 @@ export const AssetUploadModal = memo(function AssetUploadModal({
     const effectiveScope = lockScope?.scope ?? scope;
     const effectiveWiki = effectiveScope === 'project' ? (lockScope?.wikiId ?? wikiId) : null;
     if (effectiveScope === 'project' && !effectiveWiki) {
-      message.warning('请选择归属的项目空间，或切换为全局通用');
+      message.warning(tr('请选择归属的项目空间，或切换为全局通用'));
       return;
     }
     const sharedTags = tagsText
@@ -473,7 +476,7 @@ export const AssetUploadModal = memo(function AssetUploadModal({
       onImported?.(result);
 
       if (duplicates.length === 0 && skipped.length === 0 && added.length > 0) {
-        message.success(`已入库 ${added.length} 项素材`);
+        message.success(tr('已入库 {0} 项素材', added.length));
         onClose();
       } else {
         setReport(result);
@@ -523,19 +526,19 @@ export const AssetUploadModal = memo(function AssetUploadModal({
         style={studioTheme.contrastStyle}
         role="dialog"
         aria-modal="true"
-        aria-label="上传素材入库"
+        aria-label={tr('上传素材入库')}
         tabIndex={-1}
       >
         <header className="ast-modal__head ast-modal__head--upload">
           <div className="ast-modal__title-stack">
             <div className="ast-modal__title-wrap">
-              <h2 className="ast-modal__title">上传素材入库</h2>
+              <h2 className="ast-modal__title">{tr('上传素材入库')}</h2>
               {items.length > 0 && (
-                <span className="ast-modal__sub ast-card__num">待确认 {items.length} 项</span>
+                <span className="ast-modal__sub ast-card__num">{tr('待确认 {0} 项', items.length)}</span>
               )}
             </div>
             {items.length === 0 && (
-              <p className="ast-modal__desc">所有 PPT 会话可复用，同作用域内自动去重</p>
+              <p className="ast-modal__desc">{tr('所有 PPT 会话可复用，同作用域内自动去重')}</p>
             )}
           </div>
           <div className="ast-modal__head-acts">
@@ -558,13 +561,13 @@ export const AssetUploadModal = memo(function AssetUploadModal({
                 onClick={() => fileInputRef.current?.click()}
               >
                 <RiAddLine size={14} aria-hidden="true" />
-                <span>继续添加</span>
+                <span>{tr('继续添加')}</span>
               </button>
             )}
             <button
               type="button"
               className="ast-modal__close"
-              aria-label="关闭上传弹窗"
+              aria-label={tr('关闭上传弹窗')}
               disabled={submitting}
               onClick={onClose}
             >
@@ -579,13 +582,13 @@ export const AssetUploadModal = memo(function AssetUploadModal({
             <div className="ast-upload-report" role="status">
               {report.added.length > 0 && (
                 <div className="ast-upload-report__ok">
-                  已成功入库 {report.added.length} 项新素材。
+                  {tr('已成功入库 {0} 项新素材。', report.added.length)}
                 </div>
               )}
               {report.duplicates.length > 0 && (
                 <>
                   <div className="ast-upload-report__warn">
-                    已跳过 {report.duplicates.length} 项重复素材（当前作用域已存在相同内容）：
+                    {tr('已跳过 {0} 项重复素材（当前作用域已存在相同内容）：', report.duplicates.length)}
                   </div>
                   {report.duplicates.map((dup) => (
                     <div key={dup.id} className="ast-upload-report__line">
@@ -599,7 +602,7 @@ export const AssetUploadModal = memo(function AssetUploadModal({
                             onClose();
                           }}
                         >
-                          定位查看
+                          {tr('定位查看')}
                         </button>
                       )}
                     </div>
@@ -609,12 +612,12 @@ export const AssetUploadModal = memo(function AssetUploadModal({
               {report.skipped.length > 0 && (
                 <>
                   <div className="ast-upload-report__err">
-                    有 {report.skipped.length} 个文件未能入库：
+                    {tr('有 {0} 个文件未能入库：', report.skipped.length)}
                   </div>
                   {report.skipped.map((sk, idx) => (
                     <div key={`${sk.name}-${idx}`} className="ast-upload-report__line">
                       <span>
-                        · {sk.name}：{sk.reason}
+                        · {tr('{0}：{1}', sk.name, sk.reason)}
                       </span>
                     </div>
                   ))}
@@ -649,10 +652,10 @@ export const AssetUploadModal = memo(function AssetUploadModal({
                 <div className="ast-upload-dropzone__copy">
                   <h3>
                     {report
-                      ? '本批处理完成，可继续拖入更多素材'
-                      : `拖入图片或 SVG 图标，或按 ${pasteShortcut} 直接粘贴`}
+                      ? tr('本批处理完成，可继续拖入更多素材')
+                      : tr('拖入图片或 SVG 图标，或按 {0} 直接粘贴', pasteShortcut)}
                   </h3>
-                  <p>支持 PNG · JPG · WebP · GIF · AVIF（≤ 20 MB）及 SVG 矢量（≤ 2 MB）</p>
+                  <p>{tr('支持 PNG · JPG · WebP · GIF · AVIF（≤ 20 MB）及 SVG 矢量（≤ 2 MB）')}</p>
                 </div>
                 <div className="ast-upload-dropzone__acts">
                   <button
@@ -661,7 +664,7 @@ export const AssetUploadModal = memo(function AssetUploadModal({
                     disabled={submitting}
                     onClick={() => fileInputRef.current?.click()}
                   >
-                    <span>选择文件并预览</span>
+                    <span>{tr('选择文件并预览')}</span>
                   </button>
                   <button
                     type="button"
@@ -669,20 +672,20 @@ export const AssetUploadModal = memo(function AssetUploadModal({
                     disabled={submitting}
                     onClick={() => void handleQuickNativePick()}
                   >
-                    <span>快速直接入库</span>
+                    <span>{tr('快速直接入库')}</span>
                   </button>
                 </div>
               </div>
 
-              <div className="ast-upload-defaults" aria-label="默认归属设置">
-                <span className="ast-upload-defaults__label">默认归属</span>
+              <div className="ast-upload-defaults" aria-label={tr('默认归属设置')}>
+                <span className="ast-upload-defaults__label">{tr('默认归属')}</span>
                 <AssetSelect
                   id="ast-up-scope"
                   size="sm"
                   variant="toolbar"
                   className="ast-upload-defaults__select"
                   menuMinWidth={200}
-                  ariaLabel="归属范围"
+                  ariaLabel={tr('归属范围')}
                   value={scopeSelectValue}
                   options={scopeOptions}
                   disabled={Boolean(lockScope) || submitting}
@@ -694,7 +697,7 @@ export const AssetUploadModal = memo(function AssetUploadModal({
                   variant="toolbar"
                   className="ast-upload-defaults__select"
                   menuMinWidth={184}
-                  ariaLabel="统一分类"
+                  ariaLabel={tr('统一分类')}
                   value={batchKind}
                   options={batchKindOptions}
                   disabled={submitting}
@@ -704,8 +707,8 @@ export const AssetUploadModal = memo(function AssetUploadModal({
                   id="ast-up-tags"
                   type="text"
                   className="ast-input ast-upload-defaults__tags"
-                  aria-label="公共标签"
-                  placeholder="添加标签（逗号分隔）"
+                  aria-label={tr('公共标签')}
+                  placeholder={tr('添加标签（逗号分隔）')}
                   value={tagsText}
                   disabled={submitting}
                   onChange={(e) => setTagsText(e.target.value)}
@@ -718,12 +721,12 @@ export const AssetUploadModal = memo(function AssetUploadModal({
               <div className="ast-upload-batch-bar">
                 <div className="ast-field">
                   <label className="ast-field__label" htmlFor="ast-up-scope">
-                    归属范围
+                    {tr('归属范围')}
                   </label>
                   <AssetSelect
                     id="ast-up-scope"
                     size="sm"
-                    ariaLabel="归属范围"
+                    ariaLabel={tr('归属范围')}
                     menuMinWidth={200}
                     value={scopeSelectValue}
                     options={scopeOptions}
@@ -734,12 +737,12 @@ export const AssetUploadModal = memo(function AssetUploadModal({
 
                 <div className="ast-field">
                   <label className="ast-field__label" htmlFor="ast-up-kind">
-                    统一分类
+                    {tr('统一分类')}
                   </label>
                   <AssetSelect<AssetKind | 'auto'>
                     id="ast-up-kind"
                     size="sm"
-                    ariaLabel="统一分类"
+                    ariaLabel={tr('统一分类')}
                     menuMinWidth={184}
                     value={batchKind}
                     options={batchKindOptions}
@@ -750,13 +753,13 @@ export const AssetUploadModal = memo(function AssetUploadModal({
 
                 <div className="ast-field">
                   <label className="ast-field__label" htmlFor="ast-up-tags">
-                    公共标签
+                    {tr('公共标签')}
                   </label>
                   <input
                     id="ast-up-tags"
                     type="text"
                     className="ast-input ast-input--sm"
-                    placeholder="逗号分隔，如：品牌, 封面"
+                    placeholder={tr('逗号分隔，如：品牌, 封面')}
                     value={tagsText}
                     disabled={submitting}
                     onChange={(e) => setTagsText(e.target.value)}
@@ -790,7 +793,7 @@ export const AssetUploadModal = memo(function AssetUploadModal({
                           <input
                             type="text"
                             className="ast-input"
-                            aria-label="素材名称"
+                            aria-label={tr('素材名称')}
                             value={item.name}
                             maxLength={80}
                             disabled={submitting}
@@ -803,13 +806,13 @@ export const AssetUploadModal = memo(function AssetUploadModal({
                           />
                           <AssetSelect<AssetKind | 'auto'>
                             size="md"
-                            ariaLabel="单条素材分类"
+                            ariaLabel={tr('单条素材分类')}
                             value={item.kind}
                             disabled={submitting}
                             options={[
                               {
                                 value: 'auto',
-                                label: `自动 (${ASSET_KIND_META[suggestedKind].shortLabel})`,
+                                label: tr('自动 ({0})', ASSET_KIND_META[suggestedKind].shortLabel),
                               },
                               ...ASSET_KIND_ORDER.map((k, idx) => ({
                                 value: k,
@@ -827,8 +830,8 @@ export const AssetUploadModal = memo(function AssetUploadModal({
                         <input
                           type="text"
                           className="ast-input"
-                          aria-label="用途备注"
-                          placeholder={`用途备注（可选）· ${item.originalName}${item.sizeBytes ? ` · ${formatAssetBytes(item.sizeBytes)}` : ''}`}
+                          aria-label={tr('用途备注')}
+                          placeholder={tr('用途备注（可选）· {0}{1}', item.originalName, item.sizeBytes ? ` · ${formatAssetBytes(item.sizeBytes)}` : '')}
                           value={item.description}
                           maxLength={500}
                           disabled={submitting}
@@ -843,7 +846,7 @@ export const AssetUploadModal = memo(function AssetUploadModal({
                       <button
                         type="button"
                         className="ast-modal__close"
-                        aria-label={`移除「${item.name}」`}
+                        aria-label={tr('移除「{0}」', item.name)}
                         disabled={submitting}
                         onClick={() => handleRemoveItem(item.id)}
                       >
@@ -860,12 +863,12 @@ export const AssetUploadModal = memo(function AssetUploadModal({
         <footer className="ast-modal__foot">
           <span className="ast-field__hint">
             {items.length > 0
-              ? `即将入库 ${items.length} 项素材，自动检测格式与安全清洗 SVG`
-              : `支持随时拖拽或 ${pasteShortcut} 粘贴截图批量入库`}
+              ? tr('即将入库 {0} 项素材，自动检测格式与安全清洗 SVG', items.length)
+              : tr('支持随时拖拽或 {0} 粘贴截图批量入库', pasteShortcut)}
           </span>
           <div className="ast-modal__foot-group">
             <button type="button" className="ast-modal-btn" disabled={submitting} onClick={onClose}>
-              {items.length === 0 ? (report ? '完成' : '关闭') : '取消'}
+              {items.length === 0 ? (report ? tr('完成') : tr('关闭')) : tr('取消')}
             </button>
             {items.length > 0 && (
               <button
@@ -879,7 +882,7 @@ export const AssetUploadModal = memo(function AssetUploadModal({
                 ) : (
                   <RiCheckLine size={14} aria-hidden="true" />
                 )}
-                <span>确认入库 ({items.length})</span>
+                <span>{tr('确认入库 ({0})', items.length)}</span>
               </button>
             )}
           </div>

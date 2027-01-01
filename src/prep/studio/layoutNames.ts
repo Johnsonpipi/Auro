@@ -1,56 +1,57 @@
 // Resolves internal layout IDs (e.g. "cover", "cards-5") to human-friendly Chinese names.
+import { tr } from '../../../electron/i18n';
 import type { LayoutMeta, StyleCatalog } from '../../../electron/types';
 
 const FALLBACK_LAYOUT_NAMES: Record<string, string> = {
-  auto: '随内容自适应',
-  custom: '随内容自适应',
-  cover: '封面',
-  toc: '目录',
-  chapter: '章节页',
-  closing: '尾页',
-  positioning: '定位叠加图',
-  'list-image': '要点与配图',
-  'why-how': '动因与三步走',
-  'cards-5': '五列卡片',
-  'day-timeline': '时间轴与场景卡',
-  architecture: '分层架构',
-  'cards-4x2': '八宫格能力卡',
-  'flow-3col': '流程条与三栏',
-  'flow-values': '闭环流程与价值',
-  'dual-track': '双栏对照',
-  'principles-redlines': '原则与红线清单',
-  'roadmap-4': '四阶段路线图',
-  table: '数据表格',
-  'actions-6': '六项行动卡',
-  'profile-6d-archive': '全景画像与档案',
-  'cockpit-5level-drill': '五级穿透驾驶舱',
-  'timeline-kpi-cards': '时间轴与三卡指标',
-  'profile-2x2': '画像与四宫格痛点',
-  'label-rows': '标签行映射',
-  'layered-arch': '总体分层架构',
-  'principles-compare': '论断与双路径对比',
-  'entities-graph': '实体网格与三卡',
-  'ui-feature-list': '功能清单与截图',
-  'spec-card-steps': '规则卡与六步分级',
-  'two-col-principles': '双态与三原则',
-  'pipeline-3col': '流水线与三栏',
-  'grid10-image-steps': '十宫格与五步',
-  'value-list-flow': '价值清单与闭环',
-  'timeline-milestones': '时间轴与里程碑',
-  'kpi-grid': '核心指标与演进',
-  'two-column-status': '双栏现状与配图',
-  'cards-2x2-highlight': '四宫格痛点卡',
-  'cards-3col-icons': '三栏图标卡',
-  'image-text-compare': '图文对比与标签',
-  'steps-chain': '四步防线与证据链',
-  'swimlane-flow': '泳道协同流程',
-  'graph-connections': '左图谱右三连接',
-  'product-ui-showcase': '产品界面与特性',
-  'roadmap-3phase': '三阶段落地路线',
-  'why-us-proof': '核心优势与实景',
-  'review-table': '三列价值对照表',
-  'compiler-risk-matrix': '规则编译与风控矩阵',
-  'pipeline-before-after': '治理流水线与对比',
+  get auto() { return tr('随内容自适应'); },
+  get custom() { return tr('随内容自适应'); },
+  get cover() { return tr('封面'); },
+  get toc() { return tr('目录'); },
+  get chapter() { return tr('章节页'); },
+  get closing() { return tr('尾页'); },
+  get positioning() { return tr('定位叠加图'); },
+  get 'list-image'() { return tr('要点与配图'); },
+  get 'why-how'() { return tr('动因与三步走'); },
+  get 'cards-5'() { return tr('五列卡片'); },
+  get 'day-timeline'() { return tr('时间轴与场景卡'); },
+  get architecture() { return tr('分层架构'); },
+  get 'cards-4x2'() { return tr('八宫格能力卡'); },
+  get 'flow-3col'() { return tr('流程条与三栏'); },
+  get 'flow-values'() { return tr('闭环流程与价值'); },
+  get 'dual-track'() { return tr('双栏对照'); },
+  get 'principles-redlines'() { return tr('原则与红线清单'); },
+  get 'roadmap-4'() { return tr('四阶段路线图'); },
+  get table() { return tr('数据表格'); },
+  get 'actions-6'() { return tr('六项行动卡'); },
+  get 'profile-6d-archive'() { return tr('全景画像与档案'); },
+  get 'cockpit-5level-drill'() { return tr('五级穿透驾驶舱'); },
+  get 'timeline-kpi-cards'() { return tr('时间轴与三卡指标'); },
+  get 'profile-2x2'() { return tr('画像与四宫格痛点'); },
+  get 'label-rows'() { return tr('标签行映射'); },
+  get 'layered-arch'() { return tr('总体分层架构'); },
+  get 'principles-compare'() { return tr('论断与双路径对比'); },
+  get 'entities-graph'() { return tr('实体网格与三卡'); },
+  get 'ui-feature-list'() { return tr('功能清单与截图'); },
+  get 'spec-card-steps'() { return tr('规则卡与六步分级'); },
+  get 'two-col-principles'() { return tr('双态与三原则'); },
+  get 'pipeline-3col'() { return tr('流水线与三栏'); },
+  get 'grid10-image-steps'() { return tr('十宫格与五步'); },
+  get 'value-list-flow'() { return tr('价值清单与闭环'); },
+  get 'timeline-milestones'() { return tr('时间轴与里程碑'); },
+  get 'kpi-grid'() { return tr('核心指标与演进'); },
+  get 'two-column-status'() { return tr('双栏现状与配图'); },
+  get 'cards-2x2-highlight'() { return tr('四宫格痛点卡'); },
+  get 'cards-3col-icons'() { return tr('三栏图标卡'); },
+  get 'image-text-compare'() { return tr('图文对比与标签'); },
+  get 'steps-chain'() { return tr('四步防线与证据链'); },
+  get 'swimlane-flow'() { return tr('泳道协同流程'); },
+  get 'graph-connections'() { return tr('左图谱右三连接'); },
+  get 'product-ui-showcase'() { return tr('产品界面与特性'); },
+  get 'roadmap-3phase'() { return tr('三阶段落地路线'); },
+  get 'why-us-proof'() { return tr('核心优势与实景'); },
+  get 'review-table'() { return tr('三列价值对照表'); },
+  get 'compiler-risk-matrix'() { return tr('规则编译与风控矩阵'); },
+  get 'pipeline-before-after'() { return tr('治理流水线与对比'); },
 };
 
 export function layoutName(
@@ -58,8 +59,8 @@ export function layoutName(
   activeCatalog?: StyleCatalog,
   catalogs?: StyleCatalog[],
 ): string {
-  if (!layoutId) return '标准版式';
-  if (layoutId === 'auto' || layoutId === 'custom') return '随内容自适应';
+  if (!layoutId) return tr('标准版式');
+  if (layoutId === 'auto' || layoutId === 'custom') return tr('随内容自适应');
   const fromActive = activeCatalog?.layouts.find((l) => l.id === layoutId)?.name;
   if (fromActive) return fromActive;
   if (catalogs) {
@@ -68,7 +69,7 @@ export function layoutName(
       if (found) return found;
     }
   }
-  return FALLBACK_LAYOUT_NAMES[layoutId] ?? '内容版式';
+  return FALLBACK_LAYOUT_NAMES[layoutId] ?? tr('内容版式');
 }
 
 export function layoutSummary(layout: Pick<LayoutMeta, 'usage' | 'capacity'>): string {

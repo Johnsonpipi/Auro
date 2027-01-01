@@ -1,3 +1,4 @@
+import { rendererRequire } from './test-support/renderer-locale';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -83,7 +84,7 @@ async function loadTranspiledFrontendModule<T>(relPath: string): Promise<T> {
   }).outputText;
   const mod = { exports: {} as T };
   const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', transpiled);
-  fn(mod.exports, require, mod, fullPath, path.dirname(fullPath));
+  fn(mod.exports, rendererRequire(require), mod, fullPath, path.dirname(fullPath));
   return mod.exports;
 }
 

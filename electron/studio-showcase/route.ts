@@ -3,8 +3,9 @@
  * `step-rail`, `bento-showcase`), binding real uploaded media dimensions and `visionSummary`.
  */
 
+import { tr, translateFor, type UiLocale } from '../i18n';
 import { isAssetVisibleForWiki, isSafeAssetId } from '../asset-store';
-import { isAutoLayout } from '../ppt-styles';
+import { deckTextLanguage, isAutoLayout } from '../ppt-styles';
 import { getDeckPlaybook, resolveSlideChromeMode } from '../studio-playbooks';
 import type {
   DeckBrief,
@@ -330,7 +331,7 @@ export function planShowcaseRoute(
         return {
           kind: 'tall-asset',
           asset: matched.asset,
-          error: `P${String(slideIndex + 1).padStart(2, '0')} 绑定的截图（${matched.asset}，${matched.width}×${matched.height}，高宽比 ${aspect.ratio} > ${TALL_ASSET_MAX_ASPECT}）为超长纵向滚动图。为避免缩成不可读细条，请先调用 patch_outline 将本页按上下功能区域拆分为 2～3 页，或改用局部截图。`,
+          error: tr('P{0} 绑定的截图（{1}，{2}×{3}，高宽比 {4} > {5}）为超长纵向滚动图。为避免缩成不可读细条，请先调用 patch_outline 将本页按上下功能区域拆分为 2～3 页，或改用局部截图。', String(slideIndex + 1).padStart(2, '0'), matched.asset, matched.width, matched.height, aspect.ratio, TALL_ASSET_MAX_ASPECT),
         };
       }
       return {
@@ -372,7 +373,7 @@ export function planShowcaseRoute(
         return {
           kind: 'tall-asset',
           asset: matched.asset,
-          error: `P${String(slideIndex + 1).padStart(2, '0')} 绑定的展示截图（${matched.asset}，${matched.width}×${matched.height}，高宽比 ${aspect.ratio} > ${TALL_ASSET_MAX_ASPECT}）为超长滚动截图，请拆页展示或更换横向界面截图。`,
+          error: tr('P{0} 绑定的展示截图（{1}，{2}×{3}，高宽比 {4} > {5}）为超长滚动截图，请拆页展示或更换横向界面截图。', String(slideIndex + 1).padStart(2, '0'), matched.asset, matched.width, matched.height, aspect.ratio, TALL_ASSET_MAX_ASPECT),
         };
       }
       return {
@@ -522,6 +523,7 @@ function referencedMarkers(
   stepCount: number,
   regions: StudioMediaCandidateRegion[],
   rawMarkers: Record<string, unknown>[],
+  locale: UiLocale,
 ): ShowcaseCalloutMarker[] {
   const usedNums = new Set<number>();
   const markers: ShowcaseCalloutMarker[] = [];
@@ -533,7 +535,7 @@ function referencedMarkers(
     const cand = Number.isInteger(rIdx) && rIdx >= 0 && rIdx < regions.length ? regions[rIdx] : undefined;
     const box: NormalizedBox | undefined =
       cand && isValidNormalizedBox(cand.box) ? cand.box : undefined;
-    const label = String(m.label || cand?.label || `步骤 ${num}`).trim();
+    const label = String(m.label || cand?.label || translateFor(locale, '步骤 {0}', num)).trim();
     const anchor: CalloutBadgeAnchor =
       m.anchor === 'top-right' || m.anchor === 'bottom-left' || m.anchor === 'bottom-right'
         ? m.anchor
@@ -566,6 +568,7 @@ export async function generateShowcaseSlideFromRoute(params: {
   ) => Promise<Record<string, unknown>>;
 }): Promise<{ sectionHtml: string; showcase: StudioShowcaseComposition }> {
   const { route, outline, slideIndex, slideSpec, brief } = params;
+  const locale = deckTextLanguage([slideSpec.title, slideSpec.pointsMarkdown, slideSpec.conclusion, outline.projectName].filter(Boolean).join(' '));
   const specPoints = extractPointsList(slideSpec);
   const briefExcerpt = [brief.background, brief.notes, ...brief.files.map((f) => f.text.slice(0, 1800))]
     .filter(Boolean)
@@ -598,7 +601,7 @@ export async function generateShowcaseSlideFromRoute(params: {
       .slice(0, 5)
       .map((s, idx) => {
         const num = idx + 1;
-        const action = String(s.action || specPoints[idx] || `执行步骤 ${num}`).trim();
+        const action = String(s.action || specPoints[idx] || translateFor(locale, '执行步骤 {0}', num)).trim();
         const menuPath = Array.isArray(s.menuPath)
           ? s.menuPath.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 4)
           : [];
@@ -622,11 +625,11 @@ export async function generateShowcaseSlideFromRoute(params: {
     const rawMarkers = Array.isArray(raw.markers) ? (raw.markers as Record<string, unknown>[]) : [];
     const markers = manualImage
       ? matchStepMarkers(steps, regions, rawMarkers)
-      : referencedMarkers(steps.length, regions, rawMarkers);
+      : referencedMarkers(steps.length, regions, rawMarkers, locale);
     if (manualImage && markers.length === 0 && inspectAssetAspectRatio(route.media.width, route.media.height).isTall) {
       throw new ShowcaseError(
         'TALL_ASSET',
-        `P${String(slideIndex + 1).padStart(2, '0')} 的超长纵向截图（${route.media.asset}）未能将步骤与已识别控件匹配，无法自动确定局部裁切区域；请在步骤中用【控件原文】准确引用可见控件，或调用 patch_outline 拆页/改用局部截图。`,
+        tr('P{0} 的超长纵向截图（{1}）未能将步骤与已识别控件匹配，无法自动确定局部裁切区域；请在步骤中用【控件原文】准确引用可见控件，或调用 patch_outline 拆页/改用局部截图。', String(slideIndex + 1).padStart(2, '0'), route.media.asset),
       );
     }
 
@@ -717,7 +720,7 @@ export async function generateShowcaseSlideFromRoute(params: {
               kind: 'step-rail',
               steps: rawHighlights.map((h, i) => ({
                 num: i + 1,
-                action: String(h.action || specPoints[i] || `亮点 ${i + 1}`).trim(),
+                action: String(h.action || specPoints[i] || translateFor(locale, '亮点 {0}', i + 1)).trim(),
                 ...(String(h.expected || '').trim() ? { expected: String(h.expected).trim() } : {}),
               })),
             },
@@ -772,7 +775,7 @@ export async function generateShowcaseSlideFromRoute(params: {
           ? c.chrome
           : 'macos';
       return {
-        title: String(c.title || specPoints[idx] || `特性 ${idx + 1}`).trim(),
+        title: String(c.title || specPoints[idx] || translateFor(locale, '特性 {0}', idx + 1)).trim(),
         ...(String(c.metric || '').trim() ? { metric: String(c.metric).trim() } : {}),
         ...(String(c.tag || '').trim() ? { tag: String(c.tag).trim() } : {}),
         caption: String(c.caption || '').trim(),
@@ -794,7 +797,7 @@ export async function generateShowcaseSlideFromRoute(params: {
 
     while (cells.length < 2) {
       cells.push({
-        title: specPoints[cells.length] || `核心能力 ${cells.length + 1}`,
+        title: specPoints[cells.length] || translateFor(locale, '核心能力 {0}', cells.length + 1),
         caption: slideSpec.conclusion || slideSpec.visualBrief,
       });
     }
@@ -822,6 +825,7 @@ export async function generateShowcaseSlideFromRoute(params: {
     spec = resolved.spec;
   }
 
+  if (locale === 'en') spec.locale = locale;
   return compileShowcasePage({
     styleId: outline.styleId,
     themeOverrides: outline.themeOverrides,

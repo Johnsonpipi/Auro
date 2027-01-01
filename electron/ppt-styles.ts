@@ -2,6 +2,11 @@
 // reconciling page numbers / chapter bars / branding, adjusting paired step+arrow groups,
 // and checking sample-text residue. Kept free of Electron imports so unit tests run directly.
 
+import { tr, translateFor, uiLocale, type UiLocale } from './i18n';
+import { englishLayoutsMarkdown } from './studio-locale';
+import { englishTemplateHtml, englishTemplateTokens } from './template-preview';
+import { sampleText } from './locales/samples-en';
+import { styles as builtinEnglishStyles } from './locales/studio-en';
 import { createHash, randomBytes } from 'crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { parse as parseHtml, parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
@@ -364,8 +369,8 @@ export function readCustomStyleManifest(styleId: string): CustomStyleManifest | 
     return {
       id: styleId,
       name: String(raw.name || styleId).trim() || styleId,
-      vibe: String(raw.vibe || '自定义设计系统').trim(),
-      suitableFor: String(raw.suitableFor || '通用汇报与方案展示').trim(),
+      vibe: String(raw.vibe || tr('自定义设计系统')).trim(),
+      suitableFor: String(raw.suitableFor || tr('通用汇报与方案展示')).trim(),
       accentColor,
       pageBg,
       palette: rawPalette.length > 0 ? rawPalette : [accentColor, pageBg],
@@ -601,9 +606,11 @@ export function readStyleDetail(styleId: PptStyleId): (StyleDetail & { shellHtml
   const cat = getStyleCatalog(styleId);
   if (!cat) return null;
   const docs = getStyleDocs(styleId);
+  const guide = cat.source === 'builtin' ? path.join(styleDir(cat.id), 'style.en.md') : undefined;
   return {
     ...cat,
     styleMd: docs.styleMd,
+    ...(guide && existsSync(guide) ? { styleMdEn: readFileSync(guide, 'utf8') } : {}),
     layoutsMd: docs.layoutsMd,
     shellHtml: docs.shellHtml || buildReusableShell(styleId),
   };
@@ -620,6 +627,9 @@ export function buildLayoutsMarkdown(
   styleName: string,
   layouts: Array<Pick<TemplateSlideLayoutMeta, 'id' | 'name' | 'usage' | 'capacity' | 'images'>>,
 ): string {
+  if (deckTextLanguage(layouts.map(l => l.name).join(' ') || styleName) === 'en') {
+    return englishLayoutsMarkdown(styleName, layouts);
+  }
   const lines: string[] = [];
   lines.push(`# ${styleName} 版式目录`);
   lines.push('');
@@ -713,9 +723,9 @@ export function buildCustomLayoutsHtml(params: {
     const pad = pad2(idx + 1);
     const id = cleanCommentField(item.meta.id) || `layout-${pad}`;
     const name = cleanCommentField(item.meta.name) || id;
-    const usage = cleanCommentField(item.meta.usage) || '通用内容版式';
-    const capacity = cleanCommentField(item.meta.capacity) || '按版式容器容量控制文字不溢出';
-    const images = cleanCommentField(item.meta.images) || '无';
+    const usage = cleanCommentField(item.meta.usage) || tr('通用内容版式');
+    const capacity = cleanCommentField(item.meta.capacity) || tr('按版式容器容量控制文字不溢出');
+    const images = cleanCommentField(item.meta.images) || tr('无');
     let sec = stripExternalAssetAttributes(sanitizeSectionHtml(item.sectionHtml)).trim();
     sec = normalizeTemplateImageSlotIds(sec, id, usedSlotIds);
     sec = setTagAttr(sec, 'section', 'data-layout', id);
@@ -726,10 +736,10 @@ export function buildCustomLayoutsHtml(params: {
 
   const bg = sanitizeCssColorOrBackground(params.pageBg, '#FFFFFF');
   return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${deckTextLanguage(params.layouts.map(item => item.meta.name).join(' ') || params.name)}">
 <head>
 <meta charset="utf-8">
-<title>${escapeHtml(params.name)} · 版式库</title>
+<title>${escapeHtml(params.name)} · ${tr('版式库')}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="deck-style" content="${escapeAttr(params.styleId)}">
 <!-- sample-text: ${sampleTokens.map((s) => sanitizeHtmlCommentText(s).replace(/\|/g, '／')).join(' | ')} -->
@@ -779,7 +789,7 @@ export interface SaveCustomStyleInput {
 export function saveCustomStylePackage(input: SaveCustomStyleInput): StyleCatalog {
   const cRoot = customStylesRoot();
   if (!cRoot) {
-    throw new Error('自定义模板目录尚未初始化');
+    throw new Error(tr('自定义模板目录尚未初始化'));
   }
   const styleId =
     input.styleId && isSafeStyleId(input.styleId) && !isBuiltinStyleId(normalizeStyleId(input.styleId))
@@ -790,7 +800,7 @@ export function saveCustomStylePackage(input: SaveCustomStyleInput): StyleCatalo
   const existing = readCustomStyleManifest(styleId);
   const now = new Date().toISOString();
   if (existing?.sourceProjectId && existing.sourceProjectId !== input.sourceProjectId) {
-    throw new Error('该模板属于另一个设计项目，无法覆盖');
+    throw new Error(tr('该模板属于另一个设计项目，无法覆盖'));
   }
   mkdirSync(cRoot, { recursive: true });
   const nextVersion = (existing?.version ?? 0) + 1;
@@ -809,9 +819,9 @@ export function saveCustomStylePackage(input: SaveCustomStyleInput): StyleCatalo
 
   const manifest: CustomStyleManifest = {
     id: styleId,
-    name: input.name.trim() || '自定义模板',
-    vibe: input.vibe.trim() || '自定义提取设计系统',
-    suitableFor: input.suitableFor.trim() || '通用汇报与方案展示',
+    name: input.name.trim() || tr('自定义模板'),
+    vibe: input.vibe.trim() || tr('自定义提取设计系统'),
+    suitableFor: input.suitableFor.trim() || tr('通用汇报与方案展示'),
     accentColor: safeAccentColor,
     pageBg: safePageBg,
     palette: safePalette.length > 0 ? safePalette : [safeAccentColor, safePageBg],
@@ -930,7 +940,7 @@ export function saveCustomStylePackage(input: SaveCustomStyleInput): StyleCatalo
 
   invalidateStyleCache(styleId);
   const catalog = getStyleCatalog(styleId);
-  if (!catalog) throw new Error(`保存模板 ${styleId} 后读取失败`);
+  if (!catalog) throw new Error(tr('保存模板 {0} 后读取失败', styleId));
   return catalog;
 }
 
@@ -1039,14 +1049,19 @@ export function buildStandardPageShell(
     layoutId?: string;
     chromeMode?: SlideChromeMode;
     reusable?: boolean;
+    language?: UiLocale;
   },
 ): string {
   const padNum = meta?.reusable ? '{{PAGE_NUM}}' : pad2(slideIndex + 1);
   const padTotal = meta?.reusable ? '{{PAGE_TOTAL}}' : pad2(Math.max(1, totalSlides));
-  const safeBrand = stripSamplePlaceholders(meta?.brandName, '方案团队');
-  const safeProject = stripSamplePlaceholders(meta?.projectName, '专项汇报方案');
-  const safeChapter = stripSamplePlaceholders(meta?.chapter, '核心内容');
-  const safeTitle = stripSamplePlaceholders(meta?.title, `第 ${slideIndex + 1} 页核心结论`);
+  // A reusable shell contains literal {{TITLE}} and {{CHAPTER}} placeholders.
+  // Its language comes from the caller's deck, not from those ASCII keys.
+  const language = meta?.language ?? (meta?.reusable ? 'zh-CN' :
+    deckTextLanguage(meta?.title || meta?.chapter || meta?.projectName || ''));
+  const safeBrand = stripSamplePlaceholders(meta?.brandName, translateFor(language, '方案团队'));
+  const safeProject = stripSamplePlaceholders(meta?.projectName, translateFor(language, '专项汇报方案'));
+  const safeChapter = stripSamplePlaceholders(meta?.chapter, translateFor(language, '核心内容'));
+  const safeTitle = stripSamplePlaceholders(meta?.title, translateFor(language, '第 {0} 页核心结论', slideIndex + 1));
   const safeConclusion = meta?.conclusion ? stripSamplePlaceholders(meta.conclusion, '') : '';
   const omitConclusionBar =
     !meta?.reusable &&
@@ -1068,14 +1083,16 @@ export function buildStandardPageShell(
         : '';
   const preset = getStylePreset(canonical);
   if (shellHtml && shellHtml.trim() && /<section\b/i.test(shellHtml)) {
-    let out = shellHtml
-      .replace(/\{\{CHAPTER\}\}/g, escapeHtml(safeChapter))
-      .replace(/\{\{TITLE\}\}/g, escapeHtml(safeTitle))
-      .replace(/\{\{CONCLUSION\}\}/g, escapeHtml(safeConclusion || safeTitle))
-      .replace(/\{\{BRAND\}\}/g, escapeHtml(safeBrand))
-      .replace(/\{\{PROJECT\}\}/g, escapeHtml(safeProject))
-      .replace(/\{\{PAGE_NUM\}\}/g, padNum)
-      .replace(/\{\{PAGE_TOTAL\}\}/g, padTotal);
+    // Fill only original slots. A title containing "$&" or "{{BRAND}}" is literal text.
+    const slots: Record<string, string> = {
+      CHAPTER: safeChapter, TITLE: safeTitle, CONCLUSION: safeConclusion || safeTitle,
+      BRAND: safeBrand, PROJECT: safeProject, PAGE_NUM: padNum, PAGE_TOTAL: padTotal,
+    };
+    const frame = language === 'en' && isBuiltinStyleId(canonical)
+      ? englishTemplateHtml(canonical, shellHtml) : shellHtml;
+    let out = frame.replace(/\{\{([A-Z_]+)\}\}/g, (match, key) =>
+      Object.hasOwn(slots, key) ? escapeHtml(slots[key]) : match,
+    );
     out = setTagAttr(out, 'section', 'data-label', dataLabel);
     out = setTagAttr(out, 'section', 'data-layout', dataLayout);
     if (omitConclusionBar) {
@@ -1164,7 +1181,7 @@ export function buildGeneratingSlideSection(
   _meta?: { brandName?: string; projectName?: string },
 ): string {
   const padNum = pad2(slideIndex + 1);
-  const safeTitle = stripSamplePlaceholders(spec.title, `第 ${slideIndex + 1} 页`);
+  const safeTitle = stripSamplePlaceholders(spec.title, tr('第 {0} 页', slideIndex + 1));
   const layoutAttr = (spec.layoutId || AUTO_LAYOUT_ID).trim() || AUTO_LAYOUT_ID;
   const dataLabel = `${padNum} ${safeTitle.slice(0, 24)}`;
 
@@ -1185,11 +1202,11 @@ export function extractLayoutSection(
   layoutId: string,
   opts: { stripSlotSrc?: boolean; label?: string; slotPrefix?: string } = {},
 ): string {
+  const labelStr = (opts.label || '').trim();
+  const strippedTitle = labelStr.replace(/^[LP]?\d{1,3}\s*/i, '').trim();
   if (isAutoLayout(layoutId)) {
-    const labelStr = (opts.label || '').trim();
     const numMatch = labelStr.match(/^[LP]?(\d{1,3})\b/i);
     const slideIdx = numMatch ? Math.max(0, parseInt(numMatch[1], 10) - 1) : 0;
-    const strippedTitle = labelStr.replace(/^[LP]?\d{1,3}\s*/i, '').trim();
     let shell = buildStandardPageShell(styleId, slideIdx, Math.max(1, slideIdx + 1), {
       title: strippedTitle || undefined,
       layoutId: layoutId || AUTO_LAYOUT_ID,
@@ -1207,7 +1224,9 @@ export function extractLayoutSection(
     entries[0];
   if (!found) throw new Error(`Style ${styleId} has no layouts`);
 
-  let html = found.sectionHtml;
+  const canonical = normalizeStyleId(styleId);
+  let html = isBuiltinStyleId(canonical) && deckTextLanguage(strippedTitle) === 'en'
+    ? englishTemplateHtml(canonical, found.sectionHtml) : found.sectionHtml;
   if (opts.label) {
     html = setTagAttr(html, 'section', 'data-label', opts.label);
   }
@@ -1365,6 +1384,7 @@ export function reconcileTemplateSections(
 }
 
 export interface ReconcileChromeOptions {
+  language?: UiLocale;
   brandName?: string;
   projectName?: string;
   logoAsset?: string; // e.g. "assets/brand-logo.png"
@@ -1381,6 +1401,7 @@ export function reconcileDeckChrome(
 ): string[] {
   const brandName = (opts.brandName || '').trim();
   const projectName = (opts.projectName || '').trim();
+  const language = opts.language ?? deckTextLanguage(opts.slideTitles?.join(' ').trim() || projectName);
   const logoAsset = (opts.logoAsset || '').trim();
   const logoAssetDark = (opts.logoAssetDark || '').trim();
   const monochromeLogoSvg = (opts.monochromeLogoSvg || '').trim();
@@ -1421,7 +1442,7 @@ export function reconcileDeckChrome(
     // 1. Update data-label="NN Title" cleanly
     const existingLabel = getTagAttr(sec, 'section', 'data-label') || '';
     const strippedLabel = existingLabel.replace(/^[LP]?\d{1,3}\s*/i, '').trim();
-    const titleHint = (opts.slideTitles?.[i] || strippedLabel || layoutId || '幻灯片').slice(0, 24);
+    const titleHint = (opts.slideTitles?.[i] || strippedLabel || layoutId || (language === 'en' ? 'Slide' : '幻灯片')).slice(0, 24);
     sec = setTagAttr(sec, 'section', 'data-label', `${padNum} ${titleHint}`);
 
     // 2. Ensure unique <image-slot id="..."> across the deck (via parse5 AST)
@@ -1447,15 +1468,11 @@ export function reconcileDeckChrome(
 
     // 3. Replace leftover sample brand/project placeholders when user supplied real ones
     if (brandName) {
-      sec = sec.replace(/品牌名称/g, escapeHtml(brandName));
-      // If brandName has ASCII letters, use uppercase for BRAND NAME; otherwise hide/replace cleanly with brandName
       const upperEn = /[A-Za-z]/.test(brandName) ? brandName.toUpperCase() : brandName;
-      sec = sec.replace(/BRAND NAME/g, escapeHtml(upperEn));
-      sec = sec.replace(/Brand Name/g, escapeHtml(brandName));
+      sec = sec.replace(/品牌名称|BRAND NAME|Brand Name/g, name => escapeHtml(name === 'BRAND NAME' ? upperEn : brandName));
     }
     if (projectName) {
-      sec = sec.replace(/智能运营平台解决方案/g, escapeHtml(projectName));
-      sec = sec.replace(/智能运营平台/g, escapeHtml(projectName));
+      sec = sec.replace(/智能运营平台(?:解决方案)?/g, () => escapeHtml(projectName));
     }
 
     // 4. Swap or update brand logo mark if logoAsset or logoAssetDark is configured
@@ -1483,9 +1500,7 @@ export function reconcileDeckChrome(
         const cNum = chapterRank.get(i) || 1;
         const cPad = pad2(cNum);
         sec = replaceRoleElementText(sec, 'chapter-num', cPad);
-        if (cNum < CN_NUMERALS.length) {
-          sec = replaceRoleElementText(sec, 'chapter-label', `第${CN_NUMERALS[cNum]}章`);
-        }
+        sec = replaceRoleElementText(sec, 'chapter-label', chapterLabel(cNum, language));
         if (chapterTotal >= 1 && /data-studio-role=["']chapter-bar["']/i.test(sec)) {
           const accent = sanitizeCssColorOrBackground(getStylePreset(styleId).accentColor, '#1A56C2');
           const bars = Array.from({ length: chapterTotal }, (_, idx) =>
@@ -1514,13 +1529,11 @@ export function reconcileDeckChrome(
             /(<div\b[^>]*font-size\s*:\s*340px[^>]*>)\s*\d{1,3}\s*(<\/div>)/i,
             `$1${cPad}$2`,
           );
-          // "第X章" label if present
-          if (cNum < CN_NUMERALS.length) {
-            sec = sec.replace(
-              /(<div\b[^>]*letter-spacing\s*:\s*6px[^>]*>)\s*第[一二三四五六七八九十\d]+章\s*(<\/div>)/i,
-              `$1第${CN_NUMERALS[cNum]}章$2`,
-            );
-          }
+          // Legacy chapter labels have no role marker.
+          sec = sec.replace(
+            /(<div\b[^>]*letter-spacing\s*:\s*6px[^>]*>)\s*(?:第[一二三四五六七八九十\d]+章|Chapter\s+\d+)\s*(<\/div>)/i,
+            `$1${chapterLabel(cNum, language)}$2`,
+          );
           // Bottom chapter progress bar at top:760px
           if (chapterTotal >= 1) {
             const bars = Array.from({ length: chapterTotal }, (_, idx) =>
@@ -1841,7 +1854,7 @@ export function applyLogoAsset(sec: string, logoAsset: string, opts?: ApplyLogoA
 
 function replaceRoleElementText(sec: string, role: string, escapedHtmlText: string): string {
   const re = new RegExp(`(<(?:div|span|p|em|strong)\\b[^>]*\\bdata-studio-role=["']${role}["'][^>]*>)[^<]*(</(?:div|span|p|em|strong)>)`, 'gi');
-  return sec.replace(re, `$1${escapedHtmlText}$2`);
+  return sec.replace(re, (_, open, close) => open + escapedHtmlText + close);
 }
 
 function parseColorLuminance(raw: string): number | null {
@@ -1915,8 +1928,22 @@ export function pickSurfaceColorForPageBg(
   return defaultSurface;
 }
 
+// A deck's text language is independent of its interactive controls.
+// Use the author's slide headings, never sample copy from the style library.
+export function deckTextLanguage(headings: string): UiLocale {
+  const chinese = headings.match(/\p{Script=Han}/gu)?.length ?? 0;
+  const latin = headings.match(/\p{Script=Latin}+/gu)?.length ?? 0;
+  if (!chinese && !latin) return uiLocale();
+  return chinese >= latin ? 'zh-CN' : 'en';
+}
+
+function chapterLabel(number: number, language: UiLocale): string {
+  return language === 'en' ? `Chapter ${number}` : `第${CN_NUMERALS[number] ?? number}章`;
+}
+
 export interface AssembleDeckOptions {
   title: string;
+  language?: UiLocale;
   brandName?: string;
   projectName?: string;
   extraKeepText?: string[];
@@ -2155,11 +2182,13 @@ export function assembleDeckHtml(
   sections: string[],
 ): string {
   const { headHtml } = parseStyleLibrary(styleId);
-  const safeTitle = escapeHtml(meta.title.trim() || '解决方案汇报');
+  const language = meta.language ?? deckTextLanguage(meta.title);
+  const safeTitle = escapeHtml(meta.title.trim() || tr('解决方案汇报'));
 
   let head = headHtml || `<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n<title>${safeTitle}</title>\n</head>\n<body>\n`;
+  head = head.replace(/(<html\b[^>]*\slang=["'])zh-CN(["'])/i, `$1${language}$2`);
   if (/<title>[\s\S]*?<\/title>/i.test(head)) {
-    head = head.replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`);
+    head = head.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${safeTitle}</title>`);
   }
 
   // Append intentional brand/project strings to <!-- keep-text: ... --> so residue check respects user's real naming
@@ -2418,7 +2447,7 @@ export function buildStudioSectionCoverHtml(
   const inlineSlotStateJson = buildInlineCoverSlotStateJson(firstSectionHtml, opts?.slotState);
 
   return `<!DOCTYPE html>
-<html lang="zh-CN" data-om-exporting>
+<html lang="${getTagAttr(deckHtml, 'html', 'lang') === 'en' ? 'en' : 'zh-CN'}" data-om-exporting>
 <head>
   <meta charset="UTF-8" />
   ${headInner}
@@ -2574,7 +2603,7 @@ export function adjustSectionStepCount(
   targetText?: string,
 ): { html: string; changed: boolean; message: string } {
   const root = parseElementTree(sectionHtml);
-  if (!root) return { html: sectionHtml, changed: false, message: '无法解析当前页结构' };
+  if (!root) return { html: sectionHtml, changed: false, message: tr('无法解析当前页结构') };
 
   const needle = (targetText || '').replace(/\s+/g, ' ').trim().slice(0, 24);
 
@@ -2629,17 +2658,17 @@ export function adjustSectionStepCount(
   candidates.sort((a, b) => b.score - a.score);
   const best = candidates[0];
   if (!best) {
-    return { html: sectionHtml, changed: false, message: '当前版式没有可增删的成组步骤或并列卡片' };
+    return { html: sectionHtml, changed: false, message: tr('当前版式没有可增删的成组步骤或并列卡片') };
   }
 
   const cont = best.node;
   const flowKids = cont.children.filter((c) => !/\bposition\s*:\s*(?:absolute|fixed)\b/i.test(c.style));
 
   if (delta === -1 && best.stepCount <= 2) {
-    return { html: sectionHtml, changed: false, message: '至少保留 2 个步骤/卡片，不能再减少' };
+    return { html: sectionHtml, changed: false, message: tr('至少保留 2 个步骤/卡片，不能再减少') };
   }
   if (delta === 1 && best.stepCount >= 7) {
-    return { html: sectionHtml, changed: false, message: '单行步骤已达上限（7 项），建议拆分页面或换版式' };
+    return { html: sectionHtml, changed: false, message: tr('单行步骤已达上限（7 项），建议拆分页面或换版式') };
   }
 
   let updatedInner = sectionHtml.slice(cont.innerStart, cont.innerEnd);
@@ -2713,7 +2742,9 @@ export function adjustSectionStepCount(
   return {
     html: nextHtml,
     changed: true,
-    message: best.pairedArrows ? `已同步调整步骤与连接箭头（当前 ${nextCount} 步）` : `已调整并列卡片数量（当前 ${nextCount} 项）`,
+    message: best.pairedArrows
+      ? tr('已同步调整步骤与连接箭头（当前 {0} 步）', nextCount)
+      : tr('已调整并列卡片数量（当前 {0} 项）', nextCount),
   };
 }
 
@@ -2934,7 +2965,7 @@ export function extractSlidePlainText(sectionHtml: string): { title: string; tex
     .filter((s) => s && !/^\d{1,3}(?:\s*\/\s*\d{1,3})?$/.test(s));
 
   const fallbackTitle = label.replace(/^[LP]?\d{1,3}\s*/i, '').trim();
-  const title = fallbackTitle || chunks.find((c) => c.length >= 3 && c.length <= 36) || '未命名页面';
+  const title = fallbackTitle || chunks.find((c) => c.length >= 3 && c.length <= 36) || tr('未命名页面');
   return {
     title,
     text: chunks.join('\n'),
@@ -3284,7 +3315,9 @@ let cachedCorpus: LibraryCorpus | null = null;
 
 function getLibraryCorpus(): LibraryCorpus {
   if (cachedCorpus) return cachedCorpus;
-  const libText = new Set<string>();
+  // Both languages can supply fixed frames even before the user saves a
+  // custom copy. Detect unchanged English examples after a UI switch too.
+  const libText = new Set(Object.values(sampleText).map(normSpace));
   const libTitles = new Set<string>();
   const sampleTokens = new Set<string>();
   const keep = new Set<string>();
@@ -3310,10 +3343,17 @@ function getLibraryCorpus(): LibraryCorpus {
       const f = path.join(stylesRoot, id, 'layouts.html');
       if (!existsSync(f)) continue;
       const html = readFileSync(f, 'utf8');
-      listHtmlComment(html, 'sample-text').forEach((t) => sampleTokens.add(t));
+      const samples = listHtmlComment(html, 'sample-text');
+      samples.forEach((t) => sampleTokens.add(t));
+      if (isBuiltinStyleId(id)) {
+        englishTemplateTokens(samples, 'sample').forEach(t => sampleTokens.add(t));
+      }
       listHtmlComment(html, 'keep-text').forEach((t) => keep.add(t));
       const titleMatch = html.match(/<title>([\s\S]*?)<\/title>/i);
       if (titleMatch) libTitles.add(normSpace(decodeEntities(titleMatch[1])));
+      if (isBuiltinStyleId(id)) {
+        libTitles.add(normSpace(builtinEnglishStyles[id].name + ' · Layouts'));
+      }
       const a = html.indexOf('<deck-stage');
       const b = html.lastIndexOf('</deck-stage>');
       if (a >= 0 && b > a) {
@@ -3363,15 +3403,14 @@ export function checkSampleResidue(
     /^[\x20-\x7e]+$/.test(tok)
       ? new RegExp(`(^|[^A-Za-z0-9])${tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^A-Za-z0-9])`).test(text)
       : text.includes(tok);
-  const sigCount = (t: string) => (t.match(/[\u4e00-\u9fffA-Za-z0-9]/g) || []).length;
 
   const normTitle = normSpace(pageTitle || '');
   if (normTitle && base.libTitles.has(normTitle)) {
-    fatal.push({ slide: 0, label: '<title>', why: '页面 <title> 仍是模板示例标题', text: normTitle });
+    fatal.push({ slide: 0, label: '<title>', why: tr('页面 <title> 仍是模板示例标题'), text: normTitle });
   } else if (normTitle) {
     for (const tok of base.sampleTokens) {
       if (!keep.has(tok) && hasToken(normTitle, tok)) {
-        fatal.push({ slide: 0, label: '<title>', why: `页面 <title> 残留示例占位词「${tok}」`, text: normTitle });
+        fatal.push({ slide: 0, label: '<title>', why: tr('页面 <title> 残留示例占位词「{0}」', tok), text: normTitle });
       }
     }
   }
@@ -3385,20 +3424,24 @@ export function checkSampleResidue(
       seen.add(t);
       const tok = [...base.sampleTokens].find((k) => !keep.has(k) && hasToken(t, k));
       if (tok) {
-        fatal.push({ slide: s.slide, label: s.label, why: `残留模板占位词「${tok}」`, text: t.slice(0, 60) });
-      } else if (isExemptTemplateBoilerplate(t)) {
-        continue;
-      } else if (base.libText.has(t) && sigCount(t) >= 8) {
-        fatal.push({ slide: s.slide, label: s.label, why: '残留未改写的模板示例长句', text: t.slice(0, 60) });
-      } else if (base.libText.has(t) && sigCount(t) >= 4) {
-        minorTexts.push(t);
+        fatal.push({ slide: s.slide, label: s.label, why: tr('残留模板占位词「{0}」', tok), text: t.slice(0, 60) });
+      } else if (base.libText.has(t) && !isExemptTemplateBoilerplate(t)) {
+        // Count English words, not letters. Common labels like “Applications”
+        // or “Customer support” also occur in published template copies.
+        const han = /\p{Script=Han}/u.test(t);
+        const length = han ? (t.match(/[\p{Script=Han}A-Za-z0-9]/gu) || []).length : t.split(/\s+/).length;
+        if (length >= (han ? 8 : 5)) {
+          fatal.push({ slide: s.slide, label: s.label, why: tr('残留未改写的模板示例长句'), text: t.slice(0, 60) });
+        } else if (length >= (han ? 4 : 3)) {
+          minorTexts.push(t);
+        }
       }
     }
     if (minorTexts.length > 0) {
       minor.push({
         slide: s.slide,
         label: s.label,
-        why: '短标签与模板示例一致（若符合本方案可忽略）',
+        why: tr('短标签与模板示例一致（若符合本方案可忽略）'),
         text: minorTexts.slice(0, 5).join(' · '),
       });
     }
@@ -3408,28 +3451,28 @@ export function checkSampleResidue(
 }
 
 export function translateCheckWhy(why: string): string {
-  if (why === 'outside slide') return '文字超出 1920×1080 画布边界';
-  if (why === 'clipped horizontally') return '文字横向超出容器被裁切';
-  if (why === 'clipped vertically') return '文字纵向超出容器被裁切';
-  if (why === 'cut off by container') return '文字溢出外层卡片被遮挡';
+  if (why === 'outside slide') return tr('文字超出 1920×1080 画布边界');
+  if (why === 'clipped horizontally') return tr('文字横向超出容器被裁切');
+  if (why === 'clipped vertically') return tr('文字纵向超出容器被裁切');
+  if (why === 'cut off by container') return tr('文字溢出外层卡片被遮挡');
   const overflowMatch = why.match(/^text overflows its box by (\d+)px$/);
-  if (overflowMatch) return `文字超出所在卡片/色块 ${overflowMatch[1]}px`;
+  if (overflowMatch) return tr('文字超出所在卡片/色块 {0}px', overflowMatch[1]);
   const orphanMatch = why.match(/^orphan 1-char wrap \('(.+)'\)$/);
-  if (orphanMatch) return `短标题末行掉出单字「${orphanMatch[1]}」`;
-  if (why.includes('two arrows side by side')) return '连续出现两个箭头（漏删了多余箭头或漏了中间步骤）';
-  if (why.includes('dangling arrow')) return '步骤行首或行尾残留悬空箭头';
-  if (why.includes('arrow separated from its steps')) return '步骤与箭头发生换行错位（同行放不下）';
-  if (why.includes('starts with arrow') || why.includes('ends with arrow')) return '正文折行导致行首或行尾孤立箭头';
-  if (why === 'overlapping text blocks') return '文字块发生重叠遮挡';
-  if (why === 'image failed to load') return '配图加载失败（文件缺失或路径错误）';
+  if (orphanMatch) return tr('短标题末行掉出单字「{0}」', orphanMatch[1]);
+  if (why.includes('two arrows side by side')) return tr('连续出现两个箭头（漏删了多余箭头或漏了中间步骤）');
+  if (why.includes('dangling arrow')) return tr('步骤行首或行尾残留悬空箭头');
+  if (why.includes('arrow separated from its steps')) return tr('步骤与箭头发生换行错位（同行放不下）');
+  if (why.includes('starts with arrow') || why.includes('ends with arrow')) return tr('正文折行导致行首或行尾孤立箭头');
+  if (why === 'overlapping text blocks') return tr('文字块发生重叠遮挡');
+  if (why === 'image failed to load') return tr('配图加载失败（文件缺失或路径错误）');
   const pageMatch = why.match(/^page number shows (\d+) but this is slide (\d+)$/);
-  if (pageMatch) return `页码显示为 ${pageMatch[1]}，实际应为第 ${pageMatch[2]} 页`;
+  if (pageMatch) return tr('页码显示为 {0}，实际应为第 {1} 页', pageMatch[1], pageMatch[2]);
   const totalMatch = why.match(/^page total shows (\d+) but the deck has (\d+) slides$/);
-  if (totalMatch) return `总页数显示为 ${totalMatch[1]}，实际共 ${totalMatch[2]} 页`;
+  if (totalMatch) return tr('总页数显示为 {0}，实际共 {1} 页', totalMatch[1], totalMatch[2]);
   if (why.startsWith('image slot is empty')) {
     return why.includes('real screenshot')
-      ? '配图槽位为空（需上传真实产品截图或现场照片）'
-      : '配图槽位尚未生成图片（可在配图中心一键生图）';
+      ? tr('配图槽位为空（需上传真实产品截图或现场照片）')
+      : tr('配图槽位尚未生成图片（可在配图中心一键生图）');
   }
   return why;
 }
@@ -4192,13 +4235,13 @@ function assertNoUnsafeStyleTextInAst(
     const tag = child.tagName.toLowerCase();
     if (tag === 'style') {
       if (child.namespaceURI !== XHTML_NS) {
-        throw new Error('HTML 安全净化校验失败：检测到非 XHTML 命名空间 <style> 元素');
+        throw new Error(tr('HTML 安全净化校验失败：检测到非 XHTML 命名空间 <style> 元素'));
       }
       const text = child.childNodes
         .map((n) => ('value' in n && typeof n.value === 'string' ? n.value : ''))
         .join('');
       if (STYLE_CLOSE_IN_TEXT_RE.test(text)) {
-        throw new Error('HTML 安全净化校验失败：<style> 文本节点残留非法闭合标记');
+        throw new Error(tr('HTML 安全净化校验失败：<style> 文本节点残留非法闭合标记'));
       }
     }
     assertNoUnsafeStyleTextInAst(child);
@@ -4261,7 +4304,7 @@ export function sanitizeSectionHtml(html: string): string {
       out = next;
     }
     if (!strippedConverged) {
-      throw new Error('HTML 安全净化校验失败：内容未能在最大轮次内收敛');
+      throw new Error(tr('HTML 安全净化校验失败：内容未能在最大轮次内收敛'));
     }
   }
 
@@ -4327,7 +4370,7 @@ function sanitizeSvgContainer(
   depth: number,
 ): boolean {
   if (depth > limits.maxDepth) {
-    throw new Error(`SVG 嵌套深度超过安全上限（${limits.maxDepth} 层）`);
+    throw new Error(tr('SVG 嵌套深度超过安全上限（{0} 层）', limits.maxDepth));
   }
   let mutated = false;
   const kept: DefaultTreeAdapterTypes.ChildNode[] = [];
@@ -4336,7 +4379,7 @@ function sanitizeSvgContainer(
     if ('tagName' in child) {
       limits.nodeCount += 1;
       if (limits.nodeCount > limits.maxNodes) {
-        throw new Error(`SVG 节点数量超过安全上限（${limits.maxNodes} 个）`);
+        throw new Error(tr('SVG 节点数量超过安全上限（{0} 个）', limits.maxNodes));
       }
       const tag = child.tagName.toLowerCase();
       const localTag = getXmlLocalName(tag);
@@ -4438,10 +4481,10 @@ export function sanitizeSvgContent(rawSvg: string, opts?: SanitizeSvgOptions): s
   const maxDepth = opts?.maxDepth ?? MAX_SVG_DEPTH;
 
   if (Buffer.byteLength(rawStr, 'utf8') > maxBytes) {
-    throw new Error(`SVG 文件体积超过 ${Math.round(maxBytes / 1048576)} MB 安全上限`);
+    throw new Error(tr('SVG 文件体积超过 {0} MB 安全上限', Math.round(maxBytes / 1048576)));
   }
   if (opts?.rejectEntity && /<!\s*ENTITY\b/i.test(rawStr)) {
-    throw new Error('SVG 包含被禁止的 XML 实体声明（<!ENTITY>）');
+    throw new Error(tr('SVG 包含被禁止的 XML 实体声明（<!ENTITY>）'));
   }
 
   const cleaned = rawStr

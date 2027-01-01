@@ -989,6 +989,9 @@ test('Agent & Point-and-Edit integration: read_slide, edit_showcase_block, subtr
   // Fast-path point edit executes deterministically with zero LLM call!
   const fastArgs = pointShowcaseEditArgs(slide, refMarker2, '删掉这个标框', project);
   assert.ok(fastArgs);
+  assert.deepEqual(pointShowcaseEditArgs(slide, refMarker2, 'Remove this callout', project), fastArgs);
+  assert.equal(pointShowcaseEditArgs(slide, refMarker2, 'Do not remove this callout', project), undefined);
+  assert.equal(pointShowcaseEditArgs(slide, refMarker2, 'Remove callout 1', project), undefined);
   const fastReply = await runStudioAgent({
     host,
     mode: 'chat',
@@ -1353,6 +1356,20 @@ test('screenshot crops and details stay aligned at every image edge and through 
   assert.match(compileShowcasePage(makeSamplePage({ spec })).sectionHtml, /data-showcase-crop/);
   block.markers.push({ num: 2, label: '顶部', box: [0.12, 0.01, 0.05, 0.02] });
   assert.throws(() => compileShowcasePage(makeSamplePage({ spec })), /超长纵向截图/);
+});
+
+test('English walkthroughs retain their step labels, captions and notes in a Chinese UI', () => {
+  const spec = makeWalkthroughSpec();
+  spec.locale = 'en';
+  const right = spec.blocks[1];
+  assert.equal(right.kind, 'step-rail');
+  right.steps = [{ num: 1, action: 'Click Sync', expected: 'Ready' }];
+  right.notice = { tone: 'tip', text: 'Keep this window open.' };
+  const { sectionHtml } = compileShowcasePage(makeSamplePage({ spec, chromeMode: 'compact' }));
+  assert.match(sectionHtml, /data-label="Step 1"/);
+  assert.match(sectionHtml, /Result · Ready/);
+  assert.match(sectionHtml, /Tip · Keep this window open\./);
+  assert.doesNotMatch(sectionHtml, /预期结果|提示：|操作提示条|窗口顶栏/);
 });
 
 test('showcase regression: step-rail notice CSS, roomy overflow guard, and detail magnification nowrap', () => {

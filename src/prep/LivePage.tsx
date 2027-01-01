@@ -1,3 +1,5 @@
+import { tr, uiLocale } from '../../electron/i18n';
+import { useUiLocale } from '../shared/useUiLocale';
 import {
   RiAddLine,
   RiArrowDownLine,
@@ -128,23 +130,23 @@ function isValidSpeedIdx(v: unknown): v is number {
 }
 
 const SLUG_OPTIONS: { value: WikiPageSlug; label: string; short: string }[] = [
-  { value: 'stance-and-redlines', label: '立场与底线红线', short: '立场红线' },
-  { value: 'facts-and-metrics', label: '核心数据与事实', short: '数据事实' },
-  { value: 'product-and-tech', label: '产品与技术架构', short: '产品技术' },
-  { value: 'objections-and-comp', label: '竞品与异议拆解', short: '竞品异议' },
+  { value: 'stance-and-redlines', get label() { return tr('立场与底线红线'); }, get short() { return tr('立场红线'); } },
+  { value: 'facts-and-metrics', get label() { return tr('核心数据与事实'); }, get short() { return tr('数据事实'); } },
+  { value: 'product-and-tech', get label() { return tr('产品与技术架构'); }, get short() { return tr('产品技术'); } },
+  { value: 'objections-and-comp', get label() { return tr('竞品与异议拆解'); }, get short() { return tr('竞品异议'); } },
 ];
 
 const SLUG_LABEL_MAP: Record<WikiPageSlug, string> = {
-  'stance-and-redlines': '立场红线',
-  'facts-and-metrics': '数据事实',
-  'product-and-tech': '产品技术',
-  'objections-and-comp': '竞品异议',
+  get 'stance-and-redlines'() { return tr('立场红线'); },
+  get 'facts-and-metrics'() { return tr('数据事实'); },
+  get 'product-and-tech'() { return tr('产品技术'); },
+  get 'objections-and-comp'() { return tr('竞品异议'); },
 };
 
 const TAG_META: Record<MemoryQuestionTag, { label: string; cls: string }> = {
-  gap: { label: '待补方案', cls: 'is-gap' },
-  frequent: { label: '高频追问', cls: 'is-frequent' },
-  objection: { label: '异议防守', cls: 'is-objection' },
+  gap: { get label() { return tr('待补方案'); }, cls: 'is-gap' },
+  frequent: { get label() { return tr('高频追问'); }, cls: 'is-frequent' },
+  objection: { get label() { return tr('异议防守'); }, cls: 'is-objection' },
 };
 
 const SPEED_STEPS = [1, 1.25, 1.5, 2] as const;
@@ -181,9 +183,9 @@ function formatDateFull(epochMs: number): string {
   const hh = String(d.getHours()).padStart(2, '0');
   const min = String(d.getMinutes()).padStart(2, '0');
   if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
-    return `今天 ${hh}:${min}`;
+    return tr('今天 {0}:{1}', hh, min);
   }
-  return `${mm}月${dd}日 ${hh}:${min}`;
+  return tr('{0}月{1}日 {2}:{3}', mm, dd, hh, min);
 }
 
 function getTimeGroup(epochMs: number): '今天' | '本周' | '更早' {
@@ -211,18 +213,18 @@ export function resolveAsrKeyStatus(settings: SettingsView): { ready: boolean; p
   if (provider === 'qwen') {
     return {
       ready: Boolean(settings.coach.qwenKeySet),
-      providerLabel: '阿里云百炼（Qwen3-ASR）',
+      providerLabel: tr('阿里云百炼（Qwen3-ASR）'),
     };
   }
   if (provider === 'openai') {
     return {
       ready: Boolean(settings.coach.openaiKeySet) || isLocalAsrEndpoint(settings.coach.openaiBaseUrl),
-      providerLabel: 'OpenAI 兼容语音转写',
+      providerLabel: tr('OpenAI 兼容语音转写'),
     };
   }
   return {
     ready: settings.geminiKeySource !== 'none',
-    providerLabel: 'Gemini 语音转写',
+    providerLabel: tr('Gemini 语音转写'),
   };
 }
 
@@ -238,11 +240,11 @@ export function computeRecordingElapsedMs(
 }
 
 function modeText(mode: MeetingMode): string {
-  return mode === 'online' ? '线上双路' : mode === 'offline' ? '线下静默' : '导入音频';
+  return mode === 'online' ? tr('线上双路') : mode === 'offline' ? tr('线下静默') : tr('导入音频');
 }
 
 function cleanMeetingError(err: unknown): string {
-  return String(err instanceof Error ? err.message : err ?? '操作失败').replace(
+  return String(err instanceof Error ? err.message : err ?? tr('操作失败')).replace(
     /^Error invoking remote method '[^']+': (\w*Error: )?/,
     '',
   );
@@ -276,7 +278,7 @@ export function LivePage({
 }: Props) {
   const { message, modal } = App.useApp();
   const { meetings, activeMeeting, recording, progress } = meetingState;
-  const asrKeyStatus = useMemo(() => resolveAsrKeyStatus(settings), [settings]);
+  const asrKeyStatus = useMemo(() => resolveAsrKeyStatus(settings), [uiLocale(), settings]);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -584,7 +586,7 @@ export function LivePage({
         .filter((w) => !w.archived || w.id === boundId)
         .map((w) => ({
           value: w.id,
-          label: `${w.name}${w.archived ? '（已归档）' : ''}`,
+          label: `${w.name}${w.archived ? tr('（已归档）') : ''}`,
         })),
     [wikis],
   );
@@ -941,7 +943,7 @@ export function LivePage({
   const { dragCount, dropProps } = useFileDrop({
     target: 'audio',
     disabled: Boolean(recording),
-    disabledHint: '当前正在录音，请先结束或丢弃本次录音后再导入音频文件',
+    disabledHint: tr('当前正在录音，请先结束或丢弃本次录音后再导入音频文件'),
     async onFiles({ paths }) {
       if (!asrKeyStatus.ready) {
         setAsrConfirmMode('drop');
@@ -966,9 +968,9 @@ export function LivePage({
   const handleAddBookmark = async () => {
     const note = bookmarkInput.trim();
     try {
-      await api.addMeetingBookmark(note || '重点时刻');
+      await api.addMeetingBookmark(note || tr('重点时刻'));
       setBookmarkInput('');
-      message.success('已标记重点时刻');
+      message.success(tr('已标记重点时刻'));
     } catch (err) {
       message.error(cleanMeetingError(err));
     }
@@ -1022,13 +1024,13 @@ export function LivePage({
   };
 
   const confirmDeleteMeeting = (meeting: Pick<MeetingSession, 'id' | 'title'>) => {
-    const trashName = isWindowsChrome() ? '回收站' : '废纸篓';
+    const trashName = isWindowsChrome() ? tr('回收站') : tr('废纸篓');
     modal.confirm({
-      title: '删除这条会议记录？',
-      content: `「${meeting.title}」的录音与记录将移至系统${trashName}，已入库到项目知识库的内容不受影响。`,
-      okText: `移至${trashName}`,
+      title: tr('删除这条会议记录？'),
+      content: tr('「{0}」的录音与记录将移至系统{1}，已入库到项目知识库的内容不受影响。', meeting.title, trashName),
+      okText: tr('移至{0}', trashName),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: tr('取消'),
       onOk: async () => {
         try {
           await api.deleteMeeting(meeting.id);
@@ -1053,14 +1055,14 @@ export function LivePage({
     const targetWikiId =
       validMeetingProjectId || (commitProjectId && wikiMap.has(commitProjectId) ? commitProjectId : null);
     if (!targetWikiId) {
-      message.warning('请先在顶栏选择或新建一个归属项目，再确认入库');
+      message.warning(tr('请先在顶栏选择或新建一个归属项目，再确认入库'));
       return;
     }
     const ids = [...selectedIds].filter((id) =>
       activeMeeting.candidates.some((c) => c.id === id && c.status === 'pending'),
     );
     if (ids.length === 0) {
-      message.info('请先勾选至少一条待确认 Memory 卡片');
+      message.info(tr('请先勾选至少一条待确认 Memory 卡片'));
       return;
     }
     committingRef.current = true;
@@ -1098,16 +1100,16 @@ export function LivePage({
       }
       if (mountedRef.current) {
         const parts: string[] = [];
-        if (res.factCount > 0) parts.push(`${res.factCount} 条事实脉络`);
-        if (res.qaCreated + res.qaMerged > 0) parts.push(`${res.qaCreated + res.qaMerged} 条答辩真题`);
-        if (res.conflictCount > 0) parts.push(`发现 ${res.conflictCount} 处口径冲突`);
+        if (res.factCount > 0) parts.push(tr('{0} 条事实脉络', res.factCount));
+        if (res.qaCreated + res.qaMerged > 0) parts.push(tr('{0} 条答辩真题', res.qaCreated + res.qaMerged));
+        if (res.conflictCount > 0) parts.push(tr('发现 {0} 处口径冲突', res.conflictCount));
         if (totalSkipped > 0) {
-          const prefix = parts.length > 0 ? `已部分入库（${parts.join('、')}），` : '';
-          message.warning(`${prefix}有 ${totalSkipped} 条记忆未写入知识库，已保留勾选态可直接重试`);
+          const prefix = parts.length > 0 ? tr('已部分入库（{0}），', parts.join(tr('、'))) : '';
+          message.warning(tr('{0}有 {1} 条记忆未写入知识库，已保留勾选态可直接重试', prefix, totalSkipped));
         } else if (parts.length > 0) {
-          message.success(`已确认入库：${parts.join('、')}`);
+          message.success(tr('已确认入库：{0}', parts.join(tr('、'))));
         } else {
-          message.warning('未产生知识库更新，所选记忆已保留勾选态');
+          message.warning(tr('未产生知识库更新，所选记忆已保留勾选态'));
         }
       }
     } catch (err) {
@@ -1128,7 +1130,7 @@ export function LivePage({
       const md = await api.exportMeetingMarkdown(activeMeeting.id);
       if (!md) return;
       await copyTextToClipboard(md);
-      message.success('已复制完整会议纪要与转写 Markdown');
+      message.success(tr('已复制完整会议纪要与转写 Markdown'));
     } catch (err) {
       message.error(cleanMeetingError(err));
     }
@@ -1232,7 +1234,7 @@ export function LivePage({
         items.push({
           key: 'reprocess',
           icon: <RiSparkling2Line size={14} />,
-          label: '结合最新知识库重新提炼',
+          label: tr('结合最新知识库重新提炼'),
           onClick: () => void handleRunReprocess(activeMeeting.id),
         });
       }
@@ -1240,14 +1242,14 @@ export function LivePage({
         items.push({
           key: 'retranscribe',
           icon: <RiRefreshLine size={14} />,
-          label: '重新切片转写原声',
+          label: tr('重新切片转写原声'),
           onClick: () => void handleRunRetranscribe(activeMeeting.id),
         });
       }
       items.push({
         key: 'copy',
         icon: <RiFileCopyLine size={14} />,
-        label: '复制完整 Markdown',
+        label: tr('复制完整 Markdown'),
         onClick: () => void handleCopyMarkdown(),
       });
     }
@@ -1261,17 +1263,17 @@ export function LivePage({
       disabled: deleteBlocked,
       icon: <RiDeleteBinLine size={14} />,
       label: isViewingActiveRecording
-        ? '录音中不可删除'
+        ? tr('录音中不可删除')
         : isBusyDetail
-          ? '处理中不可删除'
-          : '删除这条会议记录…',
+          ? tr('处理中不可删除')
+          : tr('删除这条会议记录…'),
       onClick: () => {
         if (deleteBlocked) return;
         confirmDeleteMeeting(activeMeeting);
       },
     });
     return items;
-  }, [activeMeeting, isViewingActiveRecording, isBusyDetail]);
+  }, [uiLocale(), activeMeeting, isViewingActiveRecording, isBusyDetail]);
 
   const renderProjectPicker = useCallback(
     ({
@@ -1303,9 +1305,9 @@ export function LivePage({
               if (!disabled) onOpenChange(next);
             }}
             popupRender={() => (
-              <div className="mtg-proj-menu mtg-portal-scope" role="listbox" aria-label="选择归属项目">
+              <div className="mtg-proj-menu mtg-portal-scope" role="listbox" aria-label={tr('选择归属项目')}>
                 {selectableWikis.length === 0 ? (
-                  <div className="mtg-proj-menu__empty">暂无项目空间，点下方新建一个</div>
+                  <div className="mtg-proj-menu__empty">{tr('暂无项目空间，点下方新建一个')}</div>
                 ) : (
                   selectableWikis.map((w) => {
                     const isSel = w.id === value;
@@ -1326,7 +1328,7 @@ export function LivePage({
                         </span>
                         <span className="mtg-proj-menu__name">
                           {w.name}
-                          {w.archived ? '（已归档）' : ''}
+                          {w.archived ? tr('（已归档）') : ''}
                         </span>
                         {isSel && <RiCheckLine size={13} className="mtg-proj-menu__check" />}
                       </button>
@@ -1342,7 +1344,7 @@ export function LivePage({
                   <span className="mtg-proj-menu__ico" aria-hidden="true">
                     <RiAddLine size={14} />
                   </span>
-                  <span className="mtg-proj-menu__name">新建项目</span>
+                  <span className="mtg-proj-menu__name">{tr('新建项目')}</span>
                 </button>
               </div>
             )}
@@ -1364,7 +1366,7 @@ export function LivePage({
                 </span>
                 <span className="mtg-proj-pill__label">
                   {selectedProj
-                    ? `${selectedProj.name}${selectedProj.archived ? '（已归档）' : ''}`
+                    ? `${selectedProj.name}${selectedProj.archived ? tr('（已归档）') : ''}`
                     : placeholder}
                 </span>
                 {!selectedProj && (
@@ -1375,8 +1377,8 @@ export function LivePage({
                 <button
                   type="button"
                   className="mtg-proj-pill__clear"
-                  aria-label="取消关联项目"
-                  title="取消关联项目"
+                  aria-label={tr('取消关联项目')}
+                  title={tr('取消关联项目')}
                   onClick={(e) => {
                     e.stopPropagation();
                     onChange(null);
@@ -1409,39 +1411,39 @@ export function LivePage({
               <span className="mtg-topbar__badge" aria-hidden="true">
                 <TopbarPageIcon kind="live" size={16} />
               </span>
-              <h1 className="mtg-topbar__title">会议助手</h1>
+              <h1 className="mtg-topbar__title">{tr('会议助手')}</h1>
             </div>
             <span className="mtg-spacer" />
             <div className="mtg-topbar__actions no-drag">
               {!asrKeyStatus.ready && recording ? (
                 <ApiKeyChip
-                  label="配置语音转写"
-                  title={`当前转写通道（${asrKeyStatus.providerLabel}）未配置 API Key，点击前往配置`}
+                  label={tr('配置语音转写')}
+                  title={tr('当前转写通道（{0}）未配置 API Key，点击前往配置', asrKeyStatus.providerLabel)}
                   onClick={() => onOpenSettings('asr')}
                 />
               ) : asrKeyStatus.ready && !hasKey ? (
                 <ApiKeyChip
-                  label="配置模型"
-                  title="前往设置配置模型 API Key 或本地 CLI 通道"
+                  label={tr('配置模型')}
+                  title={tr('前往设置配置模型 API Key 或本地 CLI 通道')}
                   onClick={() => onOpenSettings('ai')}
                 />
               ) : null}
-              <Tooltip title="导入手机或录音笔音频（也支持直接拖入页面）">
+              <Tooltip title={tr('导入手机或录音笔音频（也支持直接拖入页面）')}>
                 <button
                   type="button"
                   className="mtg-btn mtg-btn--ghost mtg-topbar-ghost-btn"
                   onClick={() => void handleImportChoose()}
                 >
                   <RiUpload2Line size={14} />
-                  <span>导入音频</span>
+                  <span>{tr('导入音频')}</span>
                 </button>
               </Tooltip>
-              <Tooltip title="录音与转写设置">
+              <Tooltip title={tr('录音与转写设置')}>
                 <button
                   type="button"
                   className="mtg-icon-btn"
                   onClick={() => onOpenSettings('voice')}
-                  aria-label="录音与转写设置"
+                  aria-label={tr('录音与转写设置')}
                 >
                   <RiSettings3Line size={15} />
                 </button>
@@ -1461,7 +1463,7 @@ export function LivePage({
                 <div className={`mtg-live-banner ${recording.paused ? 'is-paused' : ''}`}>
                   <div className="mtg-live-banner__left">
                     <span className={`mtg-rec-dot ${recording.paused ? 'is-paused' : 'is-speaking'}`} />
-                    <strong>{recording.paused ? '录音已暂停' : '正在录制中'}</strong>
+                    <strong>{recording.paused ? tr('录音已暂停') : tr('正在录制中')}</strong>
                     <RecordingClock
                       startedAt={recording.startedAt}
                       paused={recording.paused}
@@ -1477,7 +1479,7 @@ export function LivePage({
                       className="mtg-btn"
                       onClick={() => void handleOpenMeeting(recording.meetingId)}
                     >
-                      回到录制
+                      {tr('回到录制')}
                     </button>
                     <button
                       type="button"
@@ -1486,7 +1488,7 @@ export function LivePage({
                       onClick={() => void handleTogglePauseRecording()}
                     >
                       {recording.paused ? <RiPlayFill size={13} /> : <RiPauseFill size={13} />}
-                      <span>{recording.paused ? '继续' : '暂停'}</span>
+                      <span>{recording.paused ? tr('继续') : tr('暂停')}</span>
                     </button>
                     <button
                       type="button"
@@ -1495,38 +1497,38 @@ export function LivePage({
                       onClick={() => void handleStopRecording()}
                     >
                       <RiCheckLine size={13} />
-                      <span>{stopping ? '正在完成…' : '完成'}</span>
+                      <span>{stopping ? tr('正在完成…') : tr('完成')}</span>
                     </button>
                   </div>
                 </div>
               )}
 
-              <ErrorBoundary label="会议列表" resetKey={`${projectFilter}:${searchQuery}`}>
+              <ErrorBoundary label={tr('会议列表')} resetKey={`${projectFilter}:${searchQuery}`}>
 
               {/* Early ASR Key Reminder Banner */}
               {!asrKeyStatus.ready && !recording && (
                 <ApiKeyBanner
                   layout="inline"
-                  title="尚未配置语音转写 API Key"
-                  description={`当前通道为 ${asrKeyStatus.providerLabel}，配置后录音结束即可自动转写`}
-                  actionLabel="配置转写"
+                  title={tr('尚未配置语音转写 API Key')}
+                  description={tr('当前通道为 {0}，配置后录音结束即可自动转写', asrKeyStatus.providerLabel)}
+                  actionLabel={tr('配置转写')}
                   onAction={() => onOpenSettings('asr')}
                 />
               )}
 
               {/* Tactile Quick-Start Capture Dock (StudioHub-Aligned Surface) */}
               {!recording && (
-                <section className="mtg-dock-wrap" aria-label="快速开始会议记录">
+                <section className="mtg-dock-wrap" aria-label={tr('快速开始会议记录')}>
                   <div className="mtg-dock">
                     <div className="mtg-dock__top">
                       <div className="mtg-dock__controls">
                         <SegmentedTabs<'online' | 'offline'>
-                          label="录制模式"
+                          label={tr('录制模式')}
                           value={launchMode}
                           onChange={setLaunchMode}
                           items={[
-                            { value: 'online', label: '线上双路', icon: <RiComputerLine size={13} /> },
-                            { value: 'offline', label: '线下静默', icon: <RiMicFill size={13} /> },
+                            { value: 'online', label: tr('线上双路'), icon: <RiComputerLine size={13} /> },
+                            { value: 'offline', label: tr('线下静默'), icon: <RiMicFill size={13} /> },
                           ]}
                         />
 
@@ -1535,7 +1537,7 @@ export function LivePage({
                           open: launchProjSelectOpen,
                           onOpenChange: setLaunchProjSelectOpen,
                           onChange: (v) => setLaunchProjectId(v),
-                          placeholder: '归属项目（可选）',
+                          placeholder: tr('归属项目（可选）'),
                         })}
                       </div>
 
@@ -1545,15 +1547,15 @@ export function LivePage({
                         onClick={() => void handleStartRecording()}
                       >
                         <span className="mtg-dock__rec-pip" aria-hidden="true" />
-                        <span>开始记录</span>
+                        <span>{tr('开始记录')}</span>
                       </button>
                     </div>
 
                     <p className="mtg-dock__hint">
                       {launchMode === 'online'
-                        ? '采集系统音与麦克风实时转写，结束后自动提炼纪要与项目 Memory。'
-                        : '仅录制麦克风、场中 0 网络请求，结束按静音谷底长切片精准转写。'}
-                      {recordShortcut ? ` 放映时按 ${recordShortcut} 可随时静默开录。` : ' 拖入音频文件也可直接转写。'}
+                        ? tr('采集系统音与麦克风实时转写，结束后自动提炼纪要与项目 Memory。')
+                        : tr('仅录制麦克风、场中 0 网络请求，结束按静音谷底长切片精准转写。')}
+                      {recordShortcut ? (' ' + tr('放映时按 {0} 可随时静默开录。', recordShortcut)) : (' ' + tr('拖入音频文件也可直接转写。'))}
                     </p>
                   </div>
                 </section>
@@ -1564,20 +1566,20 @@ export function LivePage({
                 <div className="overview-toolbar mtg-filter-row">
                   <Select
                     className="mtg-project-filter"
-                    aria-label="按项目筛选会议"
+                    aria-label={tr('按项目筛选会议')}
                     prefix={<RiFolder3Line size={13} />}
                     showSearch={{ optionFilterProp: 'label' }}
                     value={projectFilter}
                     onChange={setProjectFilter}
                     options={[
-                      { value: 'all', label: `全部项目 · ${meetings.length} 场会议` },
+                      { value: 'all', label: tr('全部项目 · {0} 场会议', meetings.length) },
                       ...buildProjectSelectOptions(projectFilter),
                       ...(hasUnassignedMeetings || projectFilter === 'unassigned'
-                        ? [{ value: 'unassigned', label: '未归属' }]
+                        ? [{ value: 'unassigned', label: tr('未归属') }]
                         : []),
                     ]}
                   />
-                  <OverviewSearch label="搜索会议" value={searchQuery} onChange={setSearchQuery} />
+                  <OverviewSearch label={tr('搜索会议')} value={searchQuery} onChange={setSearchQuery} />
                 </div>
               )}
 
@@ -1587,18 +1589,18 @@ export function LivePage({
                   <div className="mtg-empty-index__ico" aria-hidden="true">
                     <RiVoiceprintLine size={24} />
                   </div>
-                  <strong>{meetings.length === 0 ? '还没有会议记录' : '没有匹配的会议记录'}</strong>
+                  <strong>{meetings.length === 0 ? tr('还没有会议记录') : tr('没有匹配的会议记录')}</strong>
                   <span>
                     {meetings.length === 0
-                      ? '点击上方「开始记录」，或直接把手机/录音笔音频拖到这里'
-                      : '尝试切换项目筛选或清空搜索关键词'}
+                      ? tr('点击上方「开始记录」，或直接把手机/录音笔音频拖到这里')
+                      : tr('尝试切换项目筛选或清空搜索关键词')}
                   </span>
                 </div>
               ) : (
                 <div className="mtg-groups">
                   {groupedMeetings.map((group) => (
                     <section key={group.label} className="mtg-group">
-                      <h2 className="mtg-group__label">{group.label}</h2>
+                      <h2 className="mtg-group__label">{tr(group.label)}</h2>
                       <div className="mtg-index-list">
                         {group.items.map((item) => {
                           const proj = item.projectId ? wikiMap.get(item.projectId) : null;
@@ -1643,7 +1645,7 @@ export function LivePage({
                                       <span className="mtg-index-row__proj">
                                         <ProjectIcon icon={proj.icon} size={11.5} />
                                         {proj.name}
-                                        {proj.archived ? '（已归档）' : ''}
+                                        {proj.archived ? tr('（已归档）') : ''}
                                       </span>
                                     </>
                                   )}
@@ -1659,18 +1661,18 @@ export function LivePage({
                               <div className="mtg-index-row__right">
                                 {isRec ? (
                                   <span className="mtg-status-chip mtg-status-chip--rec">
-                                    <i /> 录制中
+                                    <i /> {tr('录制中')}
                                   </span>
                                 ) : isBusy ? (
                                   <span className="mtg-status-chip mtg-status-chip--busy">
                                     <RiLoader4Line size={11} className="spin" />
-                                    {item.status === 'transcribing' ? '转写中' : '提炼中'}
+                                    {item.status === 'transcribing' ? tr('转写中') : tr('提炼中')}
                                   </span>
                                 ) : item.status === 'failed' ? (
-                                  <span className="mtg-status-chip mtg-status-chip--err">待重试</span>
+                                  <span className="mtg-status-chip mtg-status-chip--err">{tr('待重试')}</span>
                                 ) : item.pendingMemoryCount > 0 ? (
                                   <span className="mtg-status-chip mtg-status-chip--pending">
-                                    <i /> {item.pendingMemoryCount} 条待入库
+                                    <i /> {tr('{0} 条待入库', item.pendingMemoryCount)}
                                   </span>
                                 ) : null}
 
@@ -1704,19 +1706,19 @@ export function LivePage({
               onClick={handleBackToOverview}
             >
               <RiArrowLeftLine size={14} />
-              <span>会议助手</span>
+              <span>{tr('会议助手')}</span>
             </button>
 
             {isViewingActiveRecording && (
               <span className={`mtg-topbar__live-tag ${recording?.paused ? 'is-paused' : ''}`}>
                 <i className={`mtg-rec-dot ${recording?.paused ? 'is-paused' : 'is-speaking'}`} />
                 {recording?.phase === 'starting'
-                  ? '正在接入音频…'
+                  ? tr('正在接入音频…')
                   : recording?.paused
-                    ? `${recording.mode === 'online' ? '线上双路' : '线下静默'} · 已暂停`
+                    ? tr('{0} · 已暂停', recording.mode === 'online' ? tr('线上双路') : tr('线下静默'))
                     : recording?.mode === 'online'
-                      ? '线上双路 · 实时转写'
-                      : '线下静默 · 本地录盘'}
+                      ? tr('线上双路 · 实时转写')
+                      : tr('线下静默 · 本地录盘')}
               </span>
             )}
 
@@ -1728,7 +1730,7 @@ export function LivePage({
                 open: detailProjSelectOpen,
                 onOpenChange: setDetailProjSelectOpen,
                 onChange: (v) => void handleAssignProject(v),
-                placeholder: '归属项目…',
+                placeholder: tr('归属项目…'),
                 disabled: isBusyDetail,
                 compact: true,
               })}
@@ -1736,7 +1738,7 @@ export function LivePage({
               {!isViewingActiveRecording && !isBusyDetail && (
                 <button type="button" className="mtg-btn mtg-btn--ghost" onClick={() => void handleCopyMarkdown()}>
                   <RiFileCopyLine size={13} />
-                  <span>复制纪要</span>
+                  <span>{tr('复制纪要')}</span>
                 </button>
               )}
 
@@ -1745,7 +1747,7 @@ export function LivePage({
                 placement="bottomRight"
                 menu={{ items: detailOverflowItems }}
               >
-                <button type="button" className="mtg-icon-btn" aria-label="更多操作">
+                <button type="button" className="mtg-icon-btn" aria-label={tr('更多操作')}>
                   <RiMoreFill size={16} />
                 </button>
               </Dropdown>
@@ -1794,14 +1796,14 @@ export function LivePage({
                   }
                 }}
               >
-                <ErrorBoundary label="实时转写面板" resetKey={activeMeeting.id}>
+                <ErrorBoundary label={tr('实时转写面板')} resetKey={activeMeeting.id}>
                   <div className="mtg-zen-col">
                   <div className="mtg-zen-title-row">
                     {editingTitle ? (
                       <Input
                         size="small"
                         autoFocus
-                        aria-label="编辑会议标题"
+                        aria-label={tr('编辑会议标题')}
                         className="mtg-title-input"
                         value={titleDraft}
                         onChange={(e) => setTitleDraft(e.target.value)}
@@ -1823,7 +1825,7 @@ export function LivePage({
                       <button
                         type="button"
                         className="mtg-title-btn"
-                        title="点击重命名会议"
+                        title={tr('点击重命名会议')}
                         onClick={() => {
                           setTitleDraft(activeMeeting.title);
                           setEditingTitle(true);
@@ -1835,17 +1837,17 @@ export function LivePage({
                     )}
                     <div className="mtg-zen-submeta">
                       <span>{formatDateFull(activeMeeting.startedAt)}</span>
-                      {recording.slideIndex && <span>· 联动演示 P{recording.slideIndex}</span>}
-                      {recording.pendingClips > 0 && <span>· 转写队列 {recording.pendingClips}</span>}
+                      {recording.slideIndex && <span>{tr('· 联动演示 P{0}', recording.slideIndex)}</span>}
+                      {recording.pendingClips > 0 && <span>{tr('· 转写队列 {0}', recording.pendingClips)}</span>}
                     </div>
                   </div>
 
                   {!asrKeyStatus.ready && (
                     <ApiKeyBanner
                       layout="inline"
-                      title={`尚未配置 ${asrKeyStatus.providerLabel} API Key`}
-                      description="音频将保存在本地。结束后补配需在会议详情中手动重转写"
-                      actionLabel="配置转写"
+                      title={tr('尚未配置 {0} API Key', asrKeyStatus.providerLabel)}
+                      description={tr('音频将保存在本地。结束后补配需在会议详情中手动重转写')}
+                      actionLabel={tr('配置转写')}
                       onAction={() => onOpenSettings('asr')}
                     />
                   )}
@@ -1876,11 +1878,11 @@ export function LivePage({
                         <span className="mtg-zen-listening__pulse" aria-hidden="true">
                           {recording.paused ? <RiPauseFill size={22} /> : <RiVoiceprintLine size={22} />}
                         </span>
-                        <p>{recording.paused ? '线上双路录制已暂停' : '正在静静聆听会议对话…'}</p>
+                        <p>{recording.paused ? tr('线上双路录制已暂停') : tr('正在静静聆听会议对话…')}</p>
                         <span>
                           {recording.paused
-                            ? '当前暂停收音与实时转写，点击下方「继续」恢复录制，或点击「完成」/「丢弃」'
-                            : '系统音自动标为「对方」，麦克风标为「我方」，结束自动提炼纪要与项目 Memory'}
+                            ? tr('当前暂停收音与实时转写，点击下方「继续」恢复录制，或点击「完成」/「丢弃」')
+                            : tr('系统音自动标为「对方」，麦克风标为「我方」，结束自动提炼纪要与项目 Memory')}
                         </span>
                       </div>
                     ) : (
@@ -1893,7 +1895,7 @@ export function LivePage({
                         footer={
                           <div className="mtg-stream-live-foot">
                             <span className={`mtg-rec-dot ${recording.paused ? 'is-paused' : ''}`} />
-                            <span>{recording.paused ? '已暂停录制，点击下方「继续」恢复收音' : '正在聆听…'}</span>
+                            <span>{recording.paused ? tr('已暂停录制，点击下方「继续」恢复收音') : tr('正在聆听…')}</span>
                           </div>
                         }
                       />
@@ -1916,13 +1918,13 @@ export function LivePage({
                       />
                       <p>
                         {recording.paused
-                          ? '线下录制已暂停 · 当前不采集音频，已录内容已安全落盘'
-                          : '线下静默录制中 · 场中 0 网络请求，音频实时写盘防丢失'}
+                          ? tr('线下录制已暂停 · 当前不采集音频，已录内容已安全落盘')
+                          : tr('线下静默录制中 · 场中 0 网络请求，音频实时写盘防丢失')}
                       </p>
                       <span>
                         {recording.paused
-                          ? '点击下方「继续」恢复录制，点击「完成」开始切片转写，或点击「丢弃」放弃本次录音'
-                          : '随时在下方输入一句重点标记，结束自动按静音谷底长切片转写并提炼项目 Memory'}
+                          ? tr('点击下方「继续」恢复录制，点击「完成」开始切片转写，或点击「丢弃」放弃本次录音')
+                          : tr('随时在下方输入一句重点标记，结束自动按静音谷底长切片转写并提炼项目 Memory')}
                       </span>
                     </div>
                   )}
@@ -1946,7 +1948,7 @@ export function LivePage({
                   onClick={() => scrollLiveToBottom('smooth')}
                 >
                   <RiArrowDownLine size={13} />
-                  <span>回到最新转写</span>
+                  <span>{tr('回到最新转写')}</span>
                 </button>
               )}
 
@@ -1966,7 +1968,7 @@ export function LivePage({
                     <RiStarFill size={13} className="mtg-zen-dock__star" aria-hidden="true" />
                     <input
                       type="text"
-                      placeholder="听到关键数据或追问？输入简短备注回车立即打星标…"
+                      placeholder={tr('听到关键数据或追问？输入简短备注回车立即打星标…')}
                       value={bookmarkInput}
                       onChange={(e) => setBookmarkInput(e.target.value)}
                       onKeyDown={(e) => {
@@ -1980,7 +1982,7 @@ export function LivePage({
                   </div>
 
                   <div className="mtg-zen-dock__actions">
-                    <Tooltip title={recording.paused ? '继续录音' : '暂停录音（暂停期间不采集音频）'}>
+                    <Tooltip title={recording.paused ? tr('继续录音') : tr('暂停录音（暂停期间不采集音频）')}>
                       <button
                         type="button"
                         className={`mtg-btn mtg-zen-dock__ctrl ${recording.paused ? 'is-resume' : ''}`}
@@ -1988,15 +1990,15 @@ export function LivePage({
                         onClick={() => void handleTogglePauseRecording()}
                       >
                         {recording.paused ? <RiPlayFill size={13} /> : <RiPauseFill size={13} />}
-                        <span>{recording.paused ? '继续' : '暂停'}</span>
+                        <span>{recording.paused ? tr('继续') : tr('暂停')}</span>
                       </button>
                     </Tooltip>
 
                     <Popconfirm
-                      title="丢弃本次录音？"
-                      description="本次录音将移入系统废纸篓，不会进行转写。"
-                      okText="确认丢弃"
-                      cancelText="取消"
+                      title={tr('丢弃本次录音？')}
+                      description={tr('本次录音将移入系统废纸篓，不会进行转写。')}
+                      okText={tr('确认丢弃')}
+                      cancelText={tr('取消')}
                       disabled={discarding || stopping}
                       okButtonProps={{ danger: true, loading: discarding, disabled: stopping }}
                       placement="topRight"
@@ -2006,14 +2008,14 @@ export function LivePage({
                         type="button"
                         className="mtg-btn mtg-btn--ghost mtg-zen-dock__discard"
                         disabled={discarding || stopping}
-                        title="放弃本次录音且不保存"
+                        title={tr('放弃本次录音且不保存')}
                       >
                         <RiDeleteBinLine size={13} />
-                        <span>丢弃</span>
+                        <span>{tr('丢弃')}</span>
                       </button>
                     </Popconfirm>
 
-                    <Tooltip title={recording.mode === 'offline' ? '结束录制并开始自动转写' : '结束录制并提炼会议纪要'}>
+                    <Tooltip title={recording.mode === 'offline' ? tr('结束录制并开始自动转写') : tr('结束录制并提炼会议纪要')}>
                       <button
                         type="button"
                         className="mtg-btn mtg-btn--danger mtg-zen-dock__stop"
@@ -2021,7 +2023,7 @@ export function LivePage({
                         onClick={() => void handleStopRecording()}
                       >
                         <RiCheckLine size={14} />
-                        <span>{stopping ? '正在完成…' : '完成'}</span>
+                        <span>{stopping ? tr('正在完成…') : tr('完成')}</span>
                       </button>
                     </Tooltip>
                   </div>
@@ -2035,10 +2037,10 @@ export function LivePage({
                 <RiLoader4Line size={24} className="spin mtg-progress-icon" />
                 <h2>
                   {activeProgress?.label ||
-                    (activeMeeting.status === 'transcribing' ? '正在切片转写录音…' : '正在提炼会议纪要与项目 Memory…')}
+                    (activeMeeting.status === 'transcribing' ? tr('正在切片转写录音…') : tr('正在提炼会议纪要与项目 Memory…'))}
                 </h2>
                 <div className="mtg-progress-steps">
-                  <span className={activeProgress?.stage === 'encoding' ? 'is-active' : 'is-done'}>1. 音频归档</span>
+                  <span className={activeProgress?.stage === 'encoding' ? 'is-active' : 'is-done'}>{tr('1. 音频归档')}</span>
                   <span
                     className={
                       activeProgress?.stage === 'transcribing'
@@ -2048,19 +2050,19 @@ export function LivePage({
                           : ''
                     }
                   >
-                    2. 语音转写
+                    {tr('2. 语音转写')}
                     {activeProgress?.stage === 'transcribing' && activeProgress.total > 0
                       ? ` (${activeProgress.done}/${activeProgress.total})`
                       : ''}
                   </span>
-                  <span className={activeProgress?.stage === 'processing' ? 'is-active' : ''}>3. 提炼纪要与 Memory</span>
+                  <span className={activeProgress?.stage === 'processing' ? 'is-active' : ''}>{tr('3. 提炼纪要与 Memory')}</span>
                 </div>
                 {activeProgress && activeProgress.total > 0 && activeProgress.stage === 'transcribing' && (
                   <div className="mtg-progress-bar">
                     <div style={{ width: `${Math.round((activeProgress.done / activeProgress.total) * 100)}%` }} />
                   </div>
                 )}
-                <p>原始录音已安全保存到本机，你可以返回列表或切去其他页面继续工作。</p>
+                <p>{tr('原始录音已安全保存到本机，你可以返回列表或切去其他页面继续工作。')}</p>
               </div>
             </div>
           ) : (
@@ -2068,7 +2070,7 @@ export function LivePage({
             <div className="mtg-detail-split">
               {/* Left Column: Editorial Document + Transcript */}
               <div ref={docColRef} className="mtg-doc-col">
-                <ErrorBoundary label="会议纪要与转写" resetKey={`${activeMeeting.id}:${detailTab}`}>
+                <ErrorBoundary label={tr('会议纪要与转写')} resetKey={`${activeMeeting.id}:${detailTab}`}>
                 <div className="mtg-doc-inner">
                   {/* Editorial Title + Quiet Meta */}
                   <div className="mtg-doc-head">
@@ -2076,7 +2078,7 @@ export function LivePage({
                       <Input
                         size="small"
                         autoFocus
-                        aria-label="编辑会议标题"
+                        aria-label={tr('编辑会议标题')}
                         className="mtg-title-input"
                         value={titleDraft}
                         onChange={(e) => setTitleDraft(e.target.value)}
@@ -2098,7 +2100,7 @@ export function LivePage({
                       <button
                         type="button"
                         className="mtg-title-btn"
-                        title="点击重命名会议"
+                        title={tr('点击重命名会议')}
                         onClick={() => {
                           setTitleDraft(activeMeeting.title);
                           setEditingTitle(true);
@@ -2122,8 +2124,8 @@ export function LivePage({
                       {activeMeeting.deckName && (
                         <>
                           <i className="mtg-sep">·</i>
-                          <span className="mtg-doc-meta__deck" title={`关联演示文稿：${activeMeeting.deckName}`}>
-                            关联：{activeMeeting.deckName.replace(/\.(pptx?|pdf|html)$/i, '')}
+                          <span className="mtg-doc-meta__deck" title={tr('关联演示文稿：{0}', activeMeeting.deckName)}>
+                            {tr('关联：{0}', activeMeeting.deckName.replace(/\.(pptx?|pdf|html)$/i, ''))}
                           </span>
                         </>
                       )}
@@ -2144,7 +2146,7 @@ export function LivePage({
                               className="mtg-btn mtg-btn--primary"
                               onClick={() => void handleRunRetranscribe(activeMeeting.id, { onlyFailed: true })}
                             >
-                              补转失败时段（{activeMeeting.failedRanges.length} 段）
+                              {tr('补转失败时段（{0} 段）', activeMeeting.failedRanges.length)}
                             </button>
                           )}
                         {(activeMeeting.hasAudio || activeMeeting.recoveredPcm) && (
@@ -2153,7 +2155,7 @@ export function LivePage({
                             className="mtg-btn mtg-btn--ghost"
                             onClick={() => void handleRunRetranscribe(activeMeeting.id)}
                           >
-                            {activeMeeting.failedRanges?.length ? '全部重转写' : '重新转写'}
+                            {activeMeeting.failedRanges?.length ? tr('全部重转写') : tr('重新转写')}
                           </button>
                         )}
                         {activeMeeting.segments.length > 0 && (
@@ -2164,7 +2166,7 @@ export function LivePage({
                             }
                             onClick={() => void handleRunReprocess(activeMeeting.id)}
                           >
-                            {activeMeeting.failedRanges?.length ? '仅用已有片段提炼' : '重新提炼'}
+                            {activeMeeting.failedRanges?.length ? tr('仅用已有片段提炼') : tr('重新提炼')}
                           </button>
                         )}
                       </div>
@@ -2174,9 +2176,9 @@ export function LivePage({
                   {!hasKey && (
                     <ApiKeyBanner
                       layout="inline"
-                      title="尚未配置大模型 API Key"
-                      description="配置后可在右上角菜单选择「重新提炼」生成纪要与项目 Memory"
-                      actionLabel="去配置"
+                      title={tr('尚未配置大模型 API Key')}
+                      description={tr('配置后可在右上角菜单选择「重新提炼」生成纪要与项目 Memory')}
+                      actionLabel={tr('去配置')}
                       onAction={() => onOpenSettings('ai')}
                     />
                   )}
@@ -2199,7 +2201,7 @@ export function LivePage({
                       className={`mtg-doc-tab ${detailTab === 'summary' ? 'is-active' : ''}`}
                       onClick={() => setDetailTab('summary')}
                     >
-                      会议纪要
+                      {tr('会议纪要')}
                     </button>
                     <button
                       type="button"
@@ -2208,7 +2210,7 @@ export function LivePage({
                       className={`mtg-doc-tab ${detailTab === 'transcript' ? 'is-active' : ''}`}
                       onClick={() => setDetailTab('transcript')}
                     >
-                      完整转写 <em className="mtg-num">{activeMeeting.segments.length}</em>
+                      {tr('完整转写')} <em className="mtg-num">{activeMeeting.segments.length}</em>
                     </button>
                   </div>
 
@@ -2221,7 +2223,7 @@ export function LivePage({
 
                         {activeMeeting.summary.keyPoints.length > 0 && (
                           <section className="mtg-editorial__sec">
-                            <h3>核心讨论脉络</h3>
+                            <h3>{tr('核心讨论脉络')}</h3>
                             <ul>
                               {activeMeeting.summary.keyPoints.map((kp, i) => (
                                 <li key={i}>{kp}</li>
@@ -2235,7 +2237,7 @@ export function LivePage({
                           <div className="mtg-editorial__grid">
                             {activeMeeting.summary.decisions.length > 0 && (
                               <section className="mtg-editorial__sec">
-                                <h3>拍板与共识</h3>
+                                <h3>{tr('拍板与共识')}</h3>
                                 <ul>
                                   {activeMeeting.summary.decisions.map((d, i) => (
                                     <li key={i}>{d}</li>
@@ -2246,7 +2248,7 @@ export function LivePage({
 
                             {activeMeeting.summary.actionItems.length > 0 && (
                               <section className="mtg-editorial__sec">
-                                <h3>待办跟进</h3>
+                                <h3>{tr('待办跟进')}</h3>
                                 <ul className="mtg-todos">
                                   {activeMeeting.summary.actionItems.map((a, i) => (
                                     <li key={i}>
@@ -2262,7 +2264,7 @@ export function LivePage({
                       </article>
                     ) : (
                       <div className="mtg-empty-note">
-                        <p>本场会议尚未生成结构化纪要。</p>
+                        <p>{tr('本场会议尚未生成结构化纪要。')}</p>
                         {activeMeeting.segments.length > 0 && hasKey && (
                           <button
                             type="button"
@@ -2270,7 +2272,7 @@ export function LivePage({
                             onClick={() => void handleRunReprocess(activeMeeting.id)}
                           >
                             <RiSparkling2Line size={13} />
-                            <span>立即提炼纪要与 Memory</span>
+                            <span>{tr('立即提炼纪要与 Memory')}</span>
                           </button>
                         )}
                       </div>
@@ -2280,7 +2282,7 @@ export function LivePage({
                     <div className="mtg-transcript-pane">
                       <div className="mtg-transcript-tools">
                         <OverviewSearch
-                          label="在完整转写中搜索发言"
+                          label={tr('在完整转写中搜索发言')}
                           value={transcriptQuery}
                           onChange={setTranscriptQuery}
                           shortcut={false}
@@ -2291,12 +2293,12 @@ export function LivePage({
                           onClick={() => setStarredOnly((v) => !v)}
                         >
                           {starredOnly ? <RiStarFill size={13} /> : <RiStarLine size={13} />}
-                          <span>仅看重点</span>
+                          <span>{tr('仅看重点')}</span>
                         </button>
                       </div>
 
                       {filteredTranscript.length === 0 ? (
-                        <div className="mtg-empty-note">没有符合条件的转写片段。</div>
+                        <div className="mtg-empty-note">{tr('没有符合条件的转写片段。')}</div>
                       ) : (
                         <VirtualizedTranscriptList
                           meetingId={activeMeeting.id}
@@ -2313,12 +2315,12 @@ export function LivePage({
               </div>
 
               {/* Right Column: Calm Memory Triage Column */}
-              <aside className="mtg-mem-col" aria-label="项目知识库 Memory 沉淀">
-                <ErrorBoundary label="项目 Memory 审核" resetKey={`${activeMeeting.id}:${candFilter}`}>
+              <aside className="mtg-mem-col" aria-label={tr('项目知识库 Memory 沉淀')}>
+                <ErrorBoundary label={tr('项目 Memory 审核')} resetKey={`${activeMeeting.id}:${candFilter}`}>
                 <div className="mtg-mem-col__head">
                   <div className="mtg-mem-col__title">
                     <RiSparkling2Line size={14} className="mtg-mem-col__spark" />
-                    <h2>沉淀到项目知识库</h2>
+                    <h2>{tr('沉淀到项目知识库')}</h2>
                   </div>
 
                   {candidateCounts.total > 0 && (
@@ -2329,7 +2331,7 @@ export function LivePage({
                           className={candFilter === 'pending' ? 'is-active' : ''}
                           onClick={() => setCandFilter('pending')}
                         >
-                          待确认 {candidateCounts.pending}
+                          {tr('待确认 {0}', candidateCounts.pending)}
                         </button>
                       )}
                       {candidateCounts.committed > 0 && (
@@ -2338,7 +2340,7 @@ export function LivePage({
                           className={candFilter === 'committed' ? 'is-active' : ''}
                           onClick={() => setCandFilter('committed')}
                         >
-                          已入库 {candidateCounts.committed}
+                          {tr('已入库 {0}', candidateCounts.committed)}
                         </button>
                       )}
                       {candidateCounts.dismissed > 0 && (
@@ -2347,7 +2349,7 @@ export function LivePage({
                           className={candFilter === 'dismissed' ? 'is-active' : ''}
                           onClick={() => setCandFilter('dismissed')}
                         >
-                          已忽略 {candidateCounts.dismissed}
+                          {tr('已忽略 {0}', candidateCounts.dismissed)}
                         </button>
                       )}
                       {nonEmptyCandBuckets >= 2 && (
@@ -2356,7 +2358,7 @@ export function LivePage({
                             className={candFilter === 'all' ? 'is-active' : ''}
                             onClick={() => setCandFilter('all')}
                           >
-                            全部
+                            {tr('全部')}
                           </button>
                         )}
                     </div>
@@ -2367,17 +2369,17 @@ export function LivePage({
                   {visibleCandidates.length === 0 ? (
                     <div className="mtg-mem-empty">
                       {candidateCounts.total === 0 ? (
-                        <p>本次会议未提炼出需要跨会话沉淀的长期项目 Memory。</p>
+                        <p>{tr('本次会议未提炼出需要跨会话沉淀的长期项目 Memory。')}</p>
                       ) : candFilter === 'pending' ? (
                         <>
                           <span className="mtg-mem-empty__ok">
                             <RiCheckLine size={16} />
                           </span>
-                          <strong>本场 Memory 已全部处理完毕</strong>
-                          <p>已入库的内容会在 PPT 创作坊与项目 Chat 中自动引用。</p>
+                          <strong>{tr('本场 Memory 已全部处理完毕')}</strong>
+                          <p>{tr('已入库的内容会在 PPT 创作坊与项目 Chat 中自动引用。')}</p>
                         </>
                       ) : (
-                        <p>当前筛选下没有条目。</p>
+                        <p>{tr('当前筛选下没有条目。')}</p>
                       )}
                     </div>
                   ) : (
@@ -2410,13 +2412,13 @@ export function LivePage({
                   <div className="mtg-mem-col__foot">
                     {!validMeetingProjectId && (
                       <div className="mtg-mem-col__pick-row">
-                        <span>入库目标</span>
+                        <span>{tr('入库目标')}</span>
                         <Select
                           size="small"
                           style={{ flex: 1, minWidth: 0 }}
                           open={commitProjSelectOpen}
                           onOpenChange={setCommitProjSelectOpen}
-                          placeholder="选择目标项目"
+                          placeholder={tr('选择目标项目')}
                           value={commitProjectId && wikiMap.has(commitProjectId) ? commitProjectId : undefined}
                           onChange={(v) => setCommitProjectId(v)}
                           options={buildProjectSelectOptions(commitProjectId)}
@@ -2425,7 +2427,7 @@ export function LivePage({
                               {menu}
                               <div className="mtg-select-footer">
                                 <button type="button" onClick={openCreateProjectModal}>
-                                  <RiAddLine size={13} /> 新建项目
+                                  <RiAddLine size={13} /> {tr('新建项目')}
                                 </button>
                               </div>
                             </>
@@ -2447,7 +2449,7 @@ export function LivePage({
                           saveDetailPatch({ uncheckedCandidateIds: allSelected ? allPending : [] });
                         }}
                       >
-                        {selectedStats.total === candidateCounts.pending ? '取消全选' : '全选'}
+                        {selectedStats.total === candidateCounts.pending ? tr('取消全选') : tr('全选')}
                       </button>
 
                       <Button
@@ -2458,8 +2460,8 @@ export function LivePage({
                         onClick={() => void handleCommitMemories()}
                       >
                         {effectiveTargetWiki
-                          ? `入库到「${effectiveTargetWiki.name}」 (${selectedStats.total})`
-                          : `确认入库 (${selectedStats.total})`}
+                          ? tr('入库到「{0}」 ({1})', effectiveTargetWiki.name, selectedStats.total)
+                          : tr('确认入库 ({0})', selectedStats.total)}
                       </Button>
                     </div>
                   </div>
@@ -2475,16 +2477,16 @@ export function LivePage({
       <Modal
         rootClassName="mtg-portal-scope"
         open={createProjOpen}
-        title="新建项目空间"
-        okText="创建并关联"
-        cancelText="取消"
+        title={tr('新建项目空间')}
+        okText={tr('创建并关联')}
+        cancelText={tr('取消')}
         confirmLoading={creatingProj}
         onOk={() => void handleCreateProject()}
         onCancel={() => !creatingProj && setCreateProjOpen(false)}
       >
         <Input
           autoFocus
-          placeholder="例如：星湾书社春季阅读计划"
+          placeholder={tr('例如：星湾书社春季阅读计划')}
           value={newProjName}
           onChange={(e) => setNewProjName(e.target.value)}
           onPressEnter={(e) => {
@@ -2498,15 +2500,15 @@ export function LivePage({
         <div className="mtg-drop-overlay">
           <div className="mtg-drop-overlay__box">
             <RiUpload2Line size={26} />
-            <strong>{dragCount > 1 ? `松开导入 ${dragCount} 个录音文件` : '松开导入会议录音'}</strong>
-            <span>支持 .m4a / .mp3 / .wav / .aac / .mp4 / .flac，导入后自动切片转写并提炼项目 Memory</span>
+            <strong>{dragCount > 1 ? tr('松开导入 {0} 个录音文件', dragCount) : tr('松开导入会议录音')}</strong>
+            <span>{tr('支持 .m4a / .mp3 / .wav / .aac / .mp4 / .flac，导入后自动切片转写并提炼项目 Memory')}</span>
           </div>
         </div>
       )}
 
       <Modal
         open={asrConfirmMode !== null}
-        title={<ApiKeyDialogTitle title={importingAudio ? '请先配置语音转写 API Key' : '尚未配置语音转写 API Key'} />}
+        title={<ApiKeyDialogTitle title={importingAudio ? tr('请先配置语音转写 API Key') : tr('尚未配置语音转写 API Key')} />}
         styles={{ header: { marginBottom: 4 } }}
         destroyOnHidden
         onCancel={() => setAsrConfirmMode(null)}
@@ -2514,7 +2516,7 @@ export function LivePage({
         width={importingAudio ? 440 : 450}
         footer={[
           <Button key="cancel" onClick={() => setAsrConfirmMode(null)}>
-            取消
+            {tr('取消')}
           </Button>,
           !importingAudio && <Button
             key="proceed"
@@ -2524,7 +2526,7 @@ export function LivePage({
               if (mode === 'online' || mode === 'offline') void startRecordingNow(mode);
             }}
           >
-            仍然开始录音
+            {tr('仍然开始录音')}
           </Button>,
           <Button
             key="settings"
@@ -2534,18 +2536,18 @@ export function LivePage({
               onOpenSettings('asr');
             }}
           >
-            去配置语音转写
+            {tr('去配置语音转写')}
           </Button>,
         ]}
       >
         <ApiKeyDialogBody
-          description={`当前语音转写服务（${asrKeyStatus.providerLabel}）尚未配置 API Key。`}
+          description={tr('当前语音转写服务（{0}）尚未配置 API Key。', asrKeyStatus.providerLabel)}
           hint={
             importingAudio
-              ? `请先在「语音转写」中完成配置，再重新${asrConfirmMode === 'drop' ? '拖入' : '选择'}音频文件。`
+              ? tr('请先在「语音转写」中完成配置，再重新{0}音频文件。', asrConfirmMode === 'drop' ? tr('拖入') : tr('选择'))
               : asrConfirmMode === 'online'
-                ? '现在开始录音会在本地保存音频，但无法实时转写。配置后可在会议详情中重新转写。'
-                : '可以先在本地录音。若录音结束时仍未配置，请补配后在会议详情中点击「重新转写」或「全部重转写」。'
+                ? tr('现在开始录音会在本地保存音频，但无法实时转写。配置后可在会议详情中重新转写。')
+                : tr('可以先在本地录音。若录音结束时仍未配置，请补配后在会议详情中点击「重新转写」或「全部重转写」。')
           }
         />
       </Modal>
@@ -2597,6 +2599,7 @@ const RecordingMeter = memo(function RecordingMeter({
   pausedTotalMs?: number;
   speaking: boolean;
 }) {
+  useUiLocale();
   const [level, setLevel] = useState(0);
 
   useEffect(() => {
@@ -2610,7 +2613,7 @@ const RecordingMeter = memo(function RecordingMeter({
 
   return (
     <div className="mtg-zen-dock__meter">
-      <div className={`mtg-wave ${paused ? 'is-paused' : ''}`} aria-label={paused ? '录音已暂停' : '实时收音电平'}>
+      <div className={`mtg-wave ${paused ? 'is-paused' : ''}`} aria-label={paused ? tr('录音已暂停') : tr('实时收音电平')}>
         {WAVE_WEIGHTS.map((w, idx) => {
           const boost = paused
             ? 0.22
@@ -2648,6 +2651,7 @@ const MeetingAudioPlayer = memo(
       fallbackDurationSec: number;
     }
   >(function MeetingAudioPlayer({ audioUrl, fallbackDurationSec }, ref) {
+    useUiLocale();
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const pendingSeekSecRef = useRef<number | null>(null);
     const [playing, setPlaying] = useState(false);
@@ -2775,7 +2779,7 @@ const MeetingAudioPlayer = memo(
           type="button"
           className="mtg-player__play"
           onClick={toggleAudioPlay}
-          aria-label={playing ? '暂停' : '播放'}
+          aria-label={playing ? tr('暂停') : tr('播放')}
         >
           {playing ? <RiPauseFill size={14} /> : <RiPlayFill size={14} />}
         </button>
@@ -2783,7 +2787,7 @@ const MeetingAudioPlayer = memo(
         <input
           type="range"
           className="mtg-player__scrub"
-          aria-label="音频播放进度"
+          aria-label={tr('音频播放进度')}
           min={0}
           max={safeMaxSec}
           step={0.2}
@@ -2797,7 +2801,7 @@ const MeetingAudioPlayer = memo(
           type="button"
           className="mtg-player__speed mtg-num"
           onClick={cycleSpeed}
-          title="切换播放倍速"
+          title={tr('切换播放倍速')}
         >
           {SPEED_STEPS[speedIdx]}x
         </button>
@@ -2821,6 +2825,7 @@ const TranscriptRow = memo(function TranscriptRow({
   onMeasure?: (id: string, height: number) => void;
   layoutEpoch?: number;
 }) {
+  useUiLocale();
   const rowRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -2836,7 +2841,7 @@ const TranscriptRow = memo(function TranscriptRow({
         type="button"
         className="mtg-tx-ts mtg-num"
         disabled={!hasAudio}
-        title={hasAudio ? '点击从此处回放原声' : undefined}
+        title={hasAudio ? tr('点击从此处回放原声') : undefined}
         onClick={() => onSeek(seg.startMs)}
       >
         {hasAudio && <RiPlayFill size={10} />}
@@ -2845,7 +2850,7 @@ const TranscriptRow = memo(function TranscriptRow({
       <div className="mtg-tx-body">
         <div className="mtg-tx-head">
           <span className={`mtg-stream-speaker is-${seg.speaker}`}>
-            {seg.speaker === 'other' ? '对方' : seg.speaker === 'self' ? '我方' : '现场'}
+            {seg.speaker === 'other' ? tr('对方') : seg.speaker === 'self' ? tr('我方') : tr('现场')}
           </span>
           {seg.slideIndex && <span className="mtg-stream-slide">P{seg.slideIndex}</span>}
           {seg.starred && <RiStarFill size={11} className="mtg-tx-star" />}
@@ -2865,6 +2870,7 @@ const LiveStreamRow = memo(function LiveStreamRow({
   onMeasure?: (id: string, height: number) => void;
   layoutEpoch?: number;
 }) {
+  useUiLocale();
   const rowRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -2878,13 +2884,13 @@ const LiveStreamRow = memo(function LiveStreamRow({
     <div ref={rowRef} className={`mtg-stream-row ${seg.starred ? 'is-starred' : ''}`}>
       <div className="mtg-stream-row__gutter">
         <span className={`mtg-stream-speaker is-${seg.speaker}`}>
-          {seg.speaker === 'other' ? '对方' : seg.speaker === 'self' ? '我方' : '现场'}
+          {seg.speaker === 'other' ? tr('对方') : seg.speaker === 'self' ? tr('我方') : tr('现场')}
         </span>
         <span className="mtg-stream-ts mtg-num">{formatTs(seg.startMs)}</span>
       </div>
       <div className="mtg-stream-row__body">
         <p>{seg.text}</p>
-        {seg.slideIndex && <span className="mtg-stream-slide">联动 P{seg.slideIndex}</span>}
+        {seg.slideIndex && <span className="mtg-stream-slide">{tr('联动 P{0}', seg.slideIndex)}</span>}
       </div>
     </div>
   );
@@ -3127,6 +3133,7 @@ const MemoryCandidateCard = memo(function MemoryCandidateCard({
   onSeek(ms: number): void;
   onOpenWiki(wikiId?: string): void;
 }) {
+  useUiLocale();
   const isPending = candidate.status === 'pending';
   const isCommitted = candidate.status === 'committed';
   const isDismissed = candidate.status === 'dismissed';
@@ -3233,7 +3240,7 @@ const MemoryCandidateCard = memo(function MemoryCandidateCard({
               type="button"
               className="mtg-ts-pill mtg-num"
               disabled={!hasAudio}
-              title={hasAudio ? '点击跳转原声复听' : '原话时间点'}
+              title={hasAudio ? tr('点击跳转原声复听') : tr('原话时间点')}
               onClick={() => onSeek(candidate.quoteStartMs!)}
             >
               {hasAudio && <RiPlayFill size={9} />}
@@ -3248,7 +3255,7 @@ const MemoryCandidateCard = memo(function MemoryCandidateCard({
               onClick={() => onOpenWiki(candidate.committedWikiId)}
             >
               <RiCheckboxCircleFill size={12} />
-              <span>已入库{committedWikiName ? ` · ${committedWikiName}` : ''}</span>
+              <span>{tr('已入库')}{committedWikiName ? ` · ${committedWikiName}` : ''}</span>
             </button>
           ) : isDismissed ? (
             <button
@@ -3256,19 +3263,19 @@ const MemoryCandidateCard = memo(function MemoryCandidateCard({
               className="mtg-link-btn"
               onClick={() => safeUpdate({ status: 'pending' })}
             >
-              恢复
+              {tr('恢复')}
             </button>
           ) : (
             <span className="mtg-mem-card__hover-ops">
               <button type="button" className="mtg-link-btn" onClick={() => onToggleEdit(candidate.id)}>
-                {editing ? '取消' : '编辑'}
+                {editing ? tr('取消') : tr('编辑')}
               </button>
               <button
                 type="button"
                 className="mtg-link-btn mtg-link-btn--muted"
                 onClick={() => safeUpdate({ status: 'dismissed' })}
               >
-                忽略
+                {tr('忽略')}
               </button>
             </span>
           )}
@@ -3279,8 +3286,8 @@ const MemoryCandidateCard = memo(function MemoryCandidateCard({
         <div className="mtg-conflict-box">
           <RiErrorWarningLine size={13} />
           <div>
-            <strong>口径冲突</strong>：{candidate.conflictWarning.reason}
-            <div className="mtg-conflict-box__old">现有口径：{candidate.conflictWarning.existingClaim}</div>
+            <strong>{tr('口径冲突')}</strong>{tr('：{0}', candidate.conflictWarning.reason)}
+            <div className="mtg-conflict-box__old">{tr('现有口径：{0}', candidate.conflictWarning.existingClaim)}</div>
           </div>
         </div>
       )}
@@ -3289,33 +3296,33 @@ const MemoryCandidateCard = memo(function MemoryCandidateCard({
         <div className="mtg-mem-editor">
           {candidate.kind === 'fact' ? (
             <>
-              <Input size="small" value={titleDraft} onChange={(e) => setTitleDraft(e.target.value)} placeholder="要点标题" />
+              <Input size="small" value={titleDraft} onChange={(e) => setTitleDraft(e.target.value)} placeholder={tr('要点标题')} />
               <Input.TextArea
                 rows={3}
                 value={contentDraft}
                 onChange={(e) => setContentDraft(e.target.value)}
-                placeholder="精炼事实内容"
+                placeholder={tr('精炼事实内容')}
               />
             </>
           ) : (
             <>
-              <Input size="small" value={questionDraft} onChange={(e) => setQuestionDraft(e.target.value)} placeholder="对方提问或质疑" />
-              <Input size="small" value={leadDraft} onChange={(e) => setLeadDraft(e.target.value)} placeholder="推荐开口定调首句" />
+              <Input size="small" value={questionDraft} onChange={(e) => setQuestionDraft(e.target.value)} placeholder={tr('对方提问或质疑')} />
+              <Input size="small" value={leadDraft} onChange={(e) => setLeadDraft(e.target.value)} placeholder={tr('推荐开口定调首句')} />
               <Input.TextArea
                 rows={3}
                 value={itemsDraft}
                 onChange={(e) => setItemsDraft(e.target.value)}
-                placeholder="核心支撑论据（每行一条）"
+                placeholder={tr('核心支撑论据（每行一条）')}
               />
-              <Input size="small" value={noteDraft} onChange={(e) => setNoteDraft(e.target.value)} placeholder="待补材料 / 兜底提醒" />
+              <Input size="small" value={noteDraft} onChange={(e) => setNoteDraft(e.target.value)} placeholder={tr('待补材料 / 兜底提醒')} />
             </>
           )}
           <div className="mtg-mem-editor__actions">
             <Button size="small" onClick={() => onToggleEdit(candidate.id)}>
-              取消
+              {tr('取消')}
             </Button>
             <Button size="small" type="primary" onClick={() => void saveEdit()}>
-              保存修改
+              {tr('保存修改')}
             </Button>
           </div>
         </div>
@@ -3327,7 +3334,7 @@ const MemoryCandidateCard = memo(function MemoryCandidateCard({
       ) : (
         <div className="mtg-mem-card__body">
           <h4>{candidate.question}</h4>
-          {candidate.lead && <p className="mtg-q-lead">推荐口径：{candidate.lead}</p>}
+          {candidate.lead && <p className="mtg-q-lead">{tr('推荐口径：{0}', candidate.lead)}</p>}
           {candidate.items && candidate.items.length > 0 && (
             <ul className="mtg-q-items">
               {candidate.items.map((it, i) => (
@@ -3335,7 +3342,7 @@ const MemoryCandidateCard = memo(function MemoryCandidateCard({
               ))}
             </ul>
           )}
-          {candidate.note && <p className="mtg-q-note">提示：{candidate.note}</p>}
+          {candidate.note && <p className="mtg-q-note">{tr('提示：{0}', candidate.note)}</p>}
         </div>
       )}
 

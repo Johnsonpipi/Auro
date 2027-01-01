@@ -1,3 +1,4 @@
+import { tr } from '../../../electron/i18n';
 import { App } from 'antd';
 import { useLayoutEffect, useRef } from 'react';
 import type { StudioHubAttachment } from '../../../electron/types';
@@ -13,7 +14,7 @@ function imageAttachment(file: File): Promise<StudioHubAttachment | null> {
       resolve({
         id: `drop-${crypto.randomUUID()}`,
         kind: 'image',
-        name: file.name || '拖入图片.png',
+        name: file.name || tr('拖入图片.png'),
         sizeBytes: file.size,
         dataUrl: reader.result,
       });
@@ -58,7 +59,7 @@ export function useStudioFileDrop({ scope, disabled, importPptx, openChat, addAt
       if (images.length) {
         const read = await Promise.all(images.map(imageAttachment));
         if (generation.current !== start) return;
-        if (read.includes(null)) message.warning('部分图片读取失败，已跳过');
+        if (read.includes(null)) message.warning(tr('部分图片读取失败，已跳过'));
         for (const image of read) if (image) added.push(image);
       }
       if (!added.length) return;

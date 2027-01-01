@@ -1,3 +1,5 @@
+import { tr } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiArrowDownSLine,
   RiArrowRightUpLine,
@@ -22,14 +24,14 @@ import { api } from '../../api';
 import { formatRelativeTime } from '../studio/StudioHub';
 
 const SLUG_SHORT_LABEL: Record<WikiPageSlug, string> = {
-  'stance-and-redlines': '01 立场红线',
-  'facts-and-metrics': '02 核心数据',
-  'product-and-tech': '03 产品架构',
-  'objections-and-comp': '04 竞品异议',
+  get 'stance-and-redlines'() { return tr('01 立场红线'); },
+  get 'facts-and-metrics'() { return tr('02 核心数据'); },
+  get 'product-and-tech'() { return tr('03 产品架构'); },
+  get 'objections-and-comp'() { return tr('04 竞品异议'); },
 };
 
 function cleanError(err: unknown): string {
-  return String(err instanceof Error ? err.message : err ?? '操作失败').replace(
+  return String(err instanceof Error ? err.message : err ?? tr('操作失败')).replace(
     /^Error invoking remote method '[^']+': (\w*Error: )?/,
     '',
   );
@@ -43,16 +45,16 @@ function formatDuration(ms: number): string {
 }
 
 function modeLabel(mode: MeetingListItem['mode']): string {
-  if (mode === 'online') return '线上双路';
-  if (mode === 'offline') return '线下静默';
-  return '导入音频';
+  if (mode === 'online') return tr('线上双路');
+  if (mode === 'offline') return tr('线下静默');
+  return tr('导入音频');
 }
 
 function statusLabel(status: MeetingListItem['status']): string | null {
-  if (status === 'recording') return '录音中';
-  if (status === 'transcribing') return '转写中';
-  if (status === 'processing') return '提炼记忆中';
-  if (status === 'failed') return '处理失败';
+  if (status === 'recording') return tr('录音中');
+  if (status === 'transcribing') return tr('转写中');
+  if (status === 'processing') return tr('提炼记忆中');
+  if (status === 'failed') return tr('处理失败');
   return null;
 }
 
@@ -81,6 +83,7 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
   onOpenMeeting,
   onGoLive,
 }: ProjectMeetingsPaneProps) {
+  useUiLocale();
   const { message } = AntApp.useApp();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [highlightedMeetingId, setHighlightedMeetingId] = useState<string | null>(null);
@@ -309,7 +312,7 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
         .filter((c) => c.status === 'pending' && checkedMap[c.id] !== false)
         .map((c) => c.id);
       if (candidateIds.length === 0) {
-        message.warning('请先勾选至少一条待入库记忆');
+        message.warning(tr('请先勾选至少一条待入库记忆'));
         return;
       }
       const targetProjectId = projectIdRef.current;
@@ -343,17 +346,17 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
           });
         }
         const parts: string[] = [];
-        if (res.factCount > 0) parts.push(`${res.factCount} 条事实脉络`);
-        if (res.qaCreated + res.qaMerged > 0) parts.push(`${res.qaCreated + res.qaMerged} 条答辩真题`);
-        if (res.conflictCount > 0) parts.push(`发现 ${res.conflictCount} 处口径冲突`);
+        if (res.factCount > 0) parts.push(tr('{0} 条事实脉络', res.factCount));
+        if (res.qaCreated + res.qaMerged > 0) parts.push(tr('{0} 条答辩真题', res.qaCreated + res.qaMerged));
+        if (res.conflictCount > 0) parts.push(tr('发现 {0} 处口径冲突', res.conflictCount));
         const totalSkipped = (res.skippedFactCount ?? 0) + (res.skippedQaCount ?? 0);
         if (totalSkipped > 0) {
-          const prefix = parts.length > 0 ? `已部分入库（${parts.join('、')}），` : '';
-          message.warning(`${prefix}有 ${totalSkipped} 条记忆未写入知识库，已保留为待确认状态`);
+          const prefix = parts.length > 0 ? tr('已部分入库（{0}），', parts.join(tr('、'))) : '';
+          message.warning(tr('{0}有 {1} 条记忆未写入知识库，已保留为待确认状态', prefix, totalSkipped));
         } else if (parts.length > 0) {
-          message.success(`已确认入库：${parts.join('、')}`);
+          message.success(tr('已确认入库：{0}', parts.join(tr('、'))));
         } else {
-          message.warning('未产生知识库更新，所选记忆已保留为待确认状态');
+          message.warning(tr('未产生知识库更新，所选记忆已保留为待确认状态'));
         }
       } catch (err) {
         if (
@@ -396,15 +399,15 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
           <div className="wk-mem-cand__meta">
             <span className="wk-mem-cand__tag">
               {c.kind === 'question'
-                ? `真题 · ${c.badge || '高频追问'}`
+                ? tr('真题 · {0}', c.badge || tr('高频追问'))
                 : c.targetSlug
                   ? SLUG_SHORT_LABEL[c.targetSlug]
-                  : '知识事实'}
+                  : tr('知识事实')}
             </span>
             {c.conflictWarning && (
               <span className="wk-mem-cand__warn">
                 <RiErrorWarningLine size={11.5} />
-                可能与已有口径冲突
+                {tr('可能与已有口径冲突')}
               </span>
             )}
           </div>
@@ -426,8 +429,8 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
     <div className="wk-mtg-pane">
       <div className="wk-mtg-toolbar">
         <div className="wk-mtg-toolbar__copy">
-          <strong>本项目关联会议与 Memory 沉淀</strong>
-          <span>录音自动绑定当前项目，会后提炼的事实与高频追问可在此直接确认入库。</span>
+          <strong>{tr('本项目关联会议与 Memory 沉淀')}</strong>
+          <span>{tr('录音自动绑定当前项目，会后提炼的事实与高频追问可在此直接确认入库。')}</span>
         </div>
         <div className="wk-mtg-toolbar__acts">
           <button
@@ -437,7 +440,7 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
             onClick={() => onStartRecording('online')}
           >
             <RiComputerLine size={13.5} />
-            <span>线上双路录音</span>
+            <span>{tr('线上双路录音')}</span>
           </button>
           <button
             type="button"
@@ -446,7 +449,7 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
             onClick={() => onStartRecording('offline')}
           >
             <RiMicLine size={13.5} />
-            <span>线下静默录音</span>
+            <span>{tr('线下静默录音')}</span>
           </button>
           <button
             type="button"
@@ -454,7 +457,7 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
             onClick={onImportAudio}
           >
             <RiUpload2Line size={13.5} />
-            <span>导入录音</span>
+            <span>{tr('导入录音')}</span>
           </button>
         </div>
       </div>
@@ -464,7 +467,7 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
           <span className="wk-empty-box__ico" aria-hidden="true">
             <RiVoiceprintLine size={18} />
           </span>
-          <div>本项目还没有关联的会议记录。可直接发起绑定本项目的录音，或在「会议助手」中将已有会议归入本项目。</div>
+          <div>{tr('本项目还没有关联的会议记录。可直接发起绑定本项目的录音，或在「会议助手」中将已有会议归入本项目。')}</div>
           <div className="wk-empty-box__acts">
             <button
               type="button"
@@ -473,10 +476,10 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
               onClick={() => onStartRecording('online')}
             >
               <RiComputerLine size={13.5} />
-              <span>开始线上录音</span>
+              <span>{tr('开始线上录音')}</span>
             </button>
             <button type="button" className="wk-btn wk-btn--sm" onClick={onGoLive}>
-              <span>打开会议助手</span>
+              <span>{tr('打开会议助手')}</span>
             </button>
           </div>
         </div>
@@ -513,12 +516,12 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
                       )}
                       {m.pendingMemoryCount > 0 && (
                         <span className="wk-mtg-pill wk-mtg-pill--warn">
-                          {m.pendingMemoryCount} 条待入库
+                          {tr('{0} 条待入库', m.pendingMemoryCount)}
                         </span>
                       )}
                       {m.committedMemoryCount > 0 && m.pendingMemoryCount === 0 && (
                         <span className="wk-mtg-pill wk-mtg-pill--ok">
-                          已入库 {m.committedMemoryCount}
+                          {tr('已入库 {0}', m.committedMemoryCount)}
                         </span>
                       )}
                     </div>
@@ -529,7 +532,7 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
                       {m.deckName && (
                         <>
                           <span>·</span>
-                          <span>关联文稿《{m.deckName}》</span>
+                          <span>{tr('关联文稿《{0}》', m.deckName)}</span>
                         </>
                       )}
                       <span>·</span>
@@ -542,7 +545,7 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
                       className={`wk-ghost-btn ${m.pendingMemoryCount > 0 ? 'wk-ghost-btn--primary' : ''}`}
                       onClick={() => void toggleExpand(m.id)}
                     >
-                      <span>{expanded ? '收起摘要' : m.pendingMemoryCount > 0 ? '审核入库' : '展开摘要'}</span>
+                      <span>{expanded ? tr('收起摘要') : m.pendingMemoryCount > 0 ? tr('审核入库') : tr('展开摘要')}</span>
                       <RiArrowDownSLine
                         size={13.5}
                         style={{
@@ -556,7 +559,7 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
                       className="wk-ghost-btn"
                       onClick={() => onOpenMeeting(m.id)}
                     >
-                      <span>会议详情</span>
+                      <span>{tr('会议详情')}</span>
                       <RiArrowRightUpLine size={13} />
                     </button>
                   </div>
@@ -567,7 +570,7 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
                     {loadingId === m.id && !session ? (
                       <div className="wk-mtg-card__loading">
                         <RiLoader4Line size={14} className="spin" />
-                        <span>正在加载会议纪要与候选记忆…</span>
+                        <span>{tr('正在加载会议纪要与候选记忆…')}</span>
                       </div>
                     ) : session ? (
                       <>
@@ -585,7 +588,7 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
                         {pendingList.length > 0 ? (
                           <div className="wk-mem-box">
                             <div className="wk-mem-box__head">
-                              <span>待确认入库记忆（{pendingList.length}）</span>
+                              <span>{tr('待确认入库记忆（{0}）', pendingList.length)}</span>
                               <button
                                 type="button"
                                 className="wk-btn wk-btn--primary wk-btn--sm"
@@ -599,8 +602,8 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
                                 )}
                                 <span>
                                   {committingId === m.id
-                                    ? '入库中…'
-                                    : `确认入库（${selectedCount}）`}
+                                    ? tr('入库中…')
+                                    : tr('确认入库（{0}）', selectedCount)}
                                 </span>
                               </button>
                             </div>
@@ -611,12 +614,12 @@ export const ProjectMeetingsPane = memo(function ProjectMeetingsPane({
                         ) : (
                           <div className="wk-mtg-card__done-note">
                             <RiCheckLine size={13} />
-                            <span>该场会议暂无待审核的候选记忆。</span>
+                            <span>{tr('该场会议暂无待审核的候选记忆。')}</span>
                           </div>
                         )}
                       </>
                     ) : (
-                      <div className="wk-mtg-card__done-note">未能读取会议详情，请点击右上角在「会议助手」中打开。</div>
+                      <div className="wk-mtg-card__done-note">{tr('未能读取会议详情，请点击右上角在「会议助手」中打开。')}</div>
                     )}
                   </div>
                 )}

@@ -1,3 +1,5 @@
+import { tr, uiLocale } from './i18n';
+import { systemVoices } from './system-voices';
 import { execFile } from 'child_process';
 import { createHash, randomBytes } from 'crypto';
 import { app, net } from 'electron';
@@ -7,7 +9,7 @@ import * as path from 'path';
 import { promisify } from 'util';
 import { GEMINI_API_BASE } from './gemini-cache';
 import { isLocalEndpoint } from './llm-json';
-import { normalizeScriptText } from './pace';
+import { normalizeScriptText, readableEnglishScript, splitSpeechSentences } from './pace';
 import { ttsKeyInfo, ttsSettings } from './settings';
 import type {
   TtsProvider,
@@ -30,7 +32,7 @@ const GEMINI_VOICES_MAX_PAGES = 5;
 const GEMINI_INTERACTIONS_API_REVISION = '2026-05-20';
 const GEMINI_TTS_DEFAULT_MODEL = 'gemini-3.8-flash-tts';
 const GEMINI_TTS_BASELINE_STYLE = 'calm, clear, natural';
-const TTS_TIMEOUT_ERROR_MESSAGE = '语音合成请求超时，请检查网络或切换引擎';
+const ttsTimeoutMessage = () => tr('语音合成请求超时，请检查网络或切换引擎');
 const MAX_TTS_DOWNLOAD_BYTES = 32 * 1024 * 1024; // 32 MB download cap for remote audio URLs
 const QWEN_MAX_SEGMENT_CHARS = 450;
 const OPENAI_MAX_SEGMENT_CHARS = 3800; // OpenAI /audio/speech hard cap is 4096 chars
@@ -70,7 +72,7 @@ async function readAudioBufferWithLimit(
   signal?: AbortSignal,
 ): Promise<Buffer> {
   const makeAbortError = () =>
-    signal?.reason instanceof Error ? signal.reason : new Error(TTS_TIMEOUT_ERROR_MESSAGE);
+    signal?.reason instanceof Error ? signal.reason : new Error(ttsTimeoutMessage());
   if (signal?.aborted) {
     void res.body?.cancel().catch(() => {});
     throw makeAbortError();
@@ -80,7 +82,7 @@ async function readAudioBufferWithLimit(
     const expected = Number(clHeader);
     if (Number.isFinite(expected) && expected > maxBytes) {
       void res.body?.cancel().catch(() => {});
-      throw new Error(`下载语音文件体积过大（超过 ${Math.round(maxBytes / 1048576)} MB 上限）`);
+      throw new Error(tr('下载语音文件体积过大（超过 {0} MB 上限）', Math.round(maxBytes / 1048576)));
     }
   }
   if (res.body && typeof res.body.getReader === 'function') {
@@ -101,7 +103,7 @@ async function readAudioBufferWithLimit(
         total += value.byteLength;
         if (total > maxBytes) {
           await reader.cancel().catch(() => {});
-          throw new Error(`下载语音文件体积过大（超过 ${Math.round(maxBytes / 1048576)} MB 上限）`);
+          throw new Error(tr('下载语音文件体积过大（超过 {0} MB 上限）', Math.round(maxBytes / 1048576)));
         }
         chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
       }
@@ -114,57 +116,45 @@ async function readAudioBufferWithLimit(
   const arrayBuf = await res.arrayBuffer();
   if (signal?.aborted) throw makeAbortError();
   if (arrayBuf.byteLength > maxBytes) {
-    throw new Error(`下载语音文件体积过大（超过 ${Math.round(maxBytes / 1048576)} MB 上限）`);
+    throw new Error(tr('下载语音文件体积过大（超过 {0} MB 上限）', Math.round(maxBytes / 1048576)));
   }
   return Buffer.from(arrayBuf);
 }
 
 export const TTS_VOICES_BY_PROVIDER: Record<TtsProvider, TtsVoiceOption[]> = {
   gemini: [
-    { id: 'Kore', label: 'Kore（干练女声）', hint: '冷静专业 · 推荐汇报' },
-    { id: 'Orus', label: 'Orus（沉稳男声）', hint: '稳重大气 · 适合方案宣讲' },
-    { id: 'Leda', label: 'Leda（温润女声）', hint: '自然柔和 · 娓娓道来' },
-    { id: 'Puck', label: 'Puck（轻快男声）', hint: '对话感强 · 轻松自然' },
-    { id: 'Zephyr', label: 'Zephyr（明亮女声）', hint: '清晰流畅 · 节奏明快' },
-    { id: 'Charon', label: 'Charon（低沉男声）', hint: '克制有力 · 高管汇报' },
-    { id: 'Aoede', label: 'Aoede（舒展女声）', hint: '亲和舒缓 · 案例讲述' },
+    { id: 'Kore', get label() { return tr('Kore（干练女声）'); }, get hint() { return tr('冷静专业 · 推荐汇报'); } },
+    { id: 'Orus', get label() { return tr('Orus（沉稳男声）'); }, get hint() { return tr('稳重大气 · 适合方案宣讲'); } },
+    { id: 'Leda', get label() { return tr('Leda（温润女声）'); }, get hint() { return tr('自然柔和 · 娓娓道来'); } },
+    { id: 'Puck', get label() { return tr('Puck（轻快男声）'); }, get hint() { return tr('对话感强 · 轻松自然'); } },
+    { id: 'Zephyr', get label() { return tr('Zephyr（明亮女声）'); }, get hint() { return tr('清晰流畅 · 节奏明快'); } },
+    { id: 'Charon', get label() { return tr('Charon（低沉男声）'); }, get hint() { return tr('克制有力 · 高管汇报'); } },
+    { id: 'Aoede', get label() { return tr('Aoede（舒展女声）'); }, get hint() { return tr('亲和舒缓 · 案例讲述'); } },
   ],
   qwen: [
-    { id: 'Cherry', label: 'Cherry · 芊悦', hint: '清晰自然女声 · 推荐' },
-    { id: 'Ethan', label: 'Ethan · 晨煦', hint: '沉稳阳光男声 · 汇报推荐' },
-    { id: 'Serena', label: 'Serena · 苏瑶', hint: '温和知性女声' },
-    { id: 'Chelsie', label: 'Chelsie · 千雪', hint: '轻快灵动女声' },
-    { id: 'Dylan', label: 'Dylan · 北京男声', hint: '接地气对话感' },
-    { id: 'Jada', label: 'Jada · 上海女声', hint: '温婉清晰' },
-    { id: 'Sunny', label: 'Sunny · 四川女声', hint: '亲切自然' },
+    { id: 'Cherry', get label() { return tr('Cherry · 芊悦'); }, get hint() { return tr('清晰自然女声 · 推荐'); } },
+    { id: 'Ethan', get label() { return tr('Ethan · 晨煦'); }, get hint() { return tr('沉稳阳光男声 · 汇报推荐'); } },
+    { id: 'Serena', get label() { return tr('Serena · 苏瑶'); }, get hint() { return tr('温和知性女声'); } },
+    { id: 'Chelsie', get label() { return tr('Chelsie · 千雪'); }, get hint() { return tr('轻快灵动女声'); } },
+    { id: 'Dylan', get label() { return tr('Dylan · 北京男声'); }, get hint() { return tr('接地气对话感'); } },
+    { id: 'Jada', get label() { return tr('Jada · 上海女声'); }, get hint() { return tr('温婉清晰'); } },
+    { id: 'Sunny', get label() { return tr('Sunny · 四川女声'); }, get hint() { return tr('亲切自然'); } },
   ],
   openai: [
-    { id: 'coral', label: 'coral（温暖自然）', hint: '推荐 · 接近真人交流' },
-    { id: 'sage', label: 'sage（冷静知性）', hint: '沉稳克制 · 方案演示' },
-    { id: 'alloy', label: 'alloy（中性平衡）', hint: '清晰百搭' },
-    { id: 'onyx', label: 'onyx（沉稳男声）', hint: '低沉有力 · 高管汇报' },
-    { id: 'nova', label: 'nova（明亮女声）', hint: '清亮干练' },
-    { id: 'shimmer', label: 'shimmer（柔和女声）', hint: '舒缓亲和' },
+    { id: 'coral', get label() { return tr('coral（温暖自然）'); }, get hint() { return tr('推荐 · 接近真人交流'); } },
+    { id: 'sage', get label() { return tr('sage（冷静知性）'); }, get hint() { return tr('沉稳克制 · 方案演示'); } },
+    { id: 'alloy', get label() { return tr('alloy（中性平衡）'); }, get hint() { return tr('清晰百搭'); } },
+    { id: 'onyx', get label() { return tr('onyx（沉稳男声）'); }, get hint() { return tr('低沉有力 · 高管汇报'); } },
+    { id: 'nova', get label() { return tr('nova（明亮女声）'); }, get hint() { return tr('清亮干练'); } },
+    { id: 'shimmer', get label() { return tr('shimmer（柔和女声）'); }, get hint() { return tr('舒缓亲和'); } },
   ],
-  system: [
-    { id: '', label: '系统默认中文', hint: '离线零延迟（Tingting）' },
-    { id: 'Tingting', label: 'Tingting（普通话女声）', hint: 'macOS 内置中文' },
-    { id: 'Meijia', label: 'Meijia（台湾女声）', hint: 'macOS 内置中文' },
-    { id: 'Sinji', label: 'Sinji（粤语女声）', hint: 'macOS 内置粤语' },
-  ],
+  get system() { return systemVoices(false); },
 };
-
-export const WINDOWS_SYSTEM_TTS_VOICES: TtsVoiceOption[] = [
-  { id: '', label: '系统默认中文', hint: 'Windows 内置离线语音（SAPI）' },
-  { id: 'Microsoft Huihui Desktop', label: 'Huihui（普通话女声）', hint: 'Windows 内置中文' },
-  { id: 'Microsoft Yaoyao Desktop', label: 'Yaoyao（温和女声）', hint: 'Windows 内置中文' },
-  { id: 'Microsoft Kangkang Desktop', label: 'Kangkang（普通话男声）', hint: 'Windows 内置中文' },
-];
 
 export function listTtsVoices(provider?: TtsProvider, platform: NodeJS.Platform = process.platform): TtsVoiceOption[] {
   const p = provider ?? ttsSettings().provider;
   if (p === 'system' && platform === 'win32') {
-    return WINDOWS_SYSTEM_TTS_VOICES;
+    return systemVoices(true);
   }
   return TTS_VOICES_BY_PROVIDER[p] ?? TTS_VOICES_BY_PROVIDER.gemini;
 }
@@ -185,22 +175,22 @@ interface GeminiVoiceApiItem {
 
 interface GeminiVoicesCacheEntry {
   expiresAt: number;
-  voices: TtsVoiceOption[];
+  voices: GeminiVoiceApiItem[];
 }
 
 const geminiVoicesCategoryCache = new Map<string, GeminiVoicesCacheEntry>();
-const geminiVoicesCategoryInflight = new Map<string, Promise<TtsVoiceOption[]>>();
+const geminiVoicesCategoryInflight = new Map<string, Promise<GeminiVoiceApiItem[]>>();
 
 export function clearGeminiVoicesCache(): void {
   geminiVoicesCategoryCache.clear();
   geminiVoicesCategoryInflight.clear();
 }
 
-function formatGeminiGenderZh(gender?: string): string {
+function formatGeminiGender(gender?: string): string {
   const g = (gender || '').trim().toLowerCase();
-  if (g === 'male') return '男声';
-  if (g === 'female') return '女声';
-  if (g === 'neutral') return '中性';
+  if (g === 'male') return tr('男声');
+  if (g === 'female') return tr('女声');
+  if (g === 'neutral') return tr('中性');
   return '';
 }
 
@@ -217,35 +207,35 @@ function compactVoiceHint(parts: Array<string | undefined>, fallback: string): s
   return joined.length > 34 ? `${joined.slice(0, 33).trimEnd()}…` : joined;
 }
 
-function mapGeminiVoiceItem(item: GeminiVoiceApiItem, kind: 'custom' | 'zh'): TtsVoiceOption | null {
+function mapGeminiVoiceItem(item: GeminiVoiceApiItem, kind: 'custom' | 'zh' | 'en'): TtsVoiceOption | null {
   const id = (item.id || '').trim();
   if (!id) return null;
   const displayName = (item.display_name || id).trim();
-  const genderZh = formatGeminiGenderZh(item.gender);
-  if (kind === 'custom') {
-    const tag = genderZh ? `自定义${genderZh}` : '自定义音色';
-    return {
-      id,
-      label: `${displayName}（${tag}）`,
-      hint: compactVoiceHint([item.language_code, item.accent, item.persona || item.description], 'AI Studio 自定义音色'),
-    };
-  }
-  const tag = genderZh ? `原生中文${genderZh}` : '原生中文';
+  const gender = formatGeminiGender(item.gender);
+  const custom = kind === 'custom';
+  const tag = custom
+    ? (gender ? tr('自定义{0}', gender) : tr('自定义音色'))
+    : kind === 'en'
+      ? (gender ? tr('原生英文{0}', gender) : tr('原生英文'))
+      : (gender ? tr('原生中文{0}', gender) : tr('原生中文'));
+  const fallback = custom
+    ? tr('AI Studio 自定义音色')
+    : kind === 'en' ? tr('官方英文音色库') : tr('官方中文音色库');
   return {
     id,
-    label: `${displayName}（${tag}）`,
-    hint: compactVoiceHint([item.accent || item.language_code, item.persona || item.description], '官方中文音色库'),
+    label: tr('{0}（{1}）', displayName, tag),
+    hint: compactVoiceHint([custom ? item.language_code : undefined, item.accent || item.language_code, item.persona || item.description], fallback),
   };
 }
 
 async function fetchGeminiVoicesCategory(params: {
   apiKey: string;
   keyHash: string;
-  kind: 'custom' | 'zh';
+  kind: 'custom' | 'zh' | 'en';
   baseQuery: string;
   fetchImpl: typeof fetch;
   timeoutMs: number;
-}): Promise<TtsVoiceOption[]> {
+}): Promise<GeminiVoiceApiItem[]> {
   const cacheKey = `${params.keyHash}:${params.kind}`;
   const now = Date.now();
   const cached = geminiVoicesCategoryCache.get(cacheKey);
@@ -255,7 +245,7 @@ async function fetchGeminiVoicesCategory(params: {
   const inflight = geminiVoicesCategoryInflight.get(cacheKey);
   if (inflight) return inflight;
 
-  const task = (async (): Promise<TtsVoiceOption[]> => {
+  const task = (async (): Promise<GeminiVoiceApiItem[]> => {
     const items: GeminiVoiceApiItem[] = [];
     const seenTokens = new Set<string>();
     let pageToken = '';
@@ -289,20 +279,11 @@ async function fetchGeminiVoicesCategory(params: {
       pageToken = nextToken;
     }
 
-    const seen = new Set<string>();
-    const mappedList: TtsVoiceOption[] = [];
-    for (const item of items) {
-      const mapped = mapGeminiVoiceItem(item, params.kind);
-      if (!mapped || seen.has(mapped.id)) continue;
-      seen.add(mapped.id);
-      mappedList.push(mapped);
-    }
-
     geminiVoicesCategoryCache.set(cacheKey, {
       expiresAt: Date.now() + GEMINI_VOICES_CACHE_TTL_MS,
-      voices: mappedList,
+      voices: items,
     });
-    return mappedList;
+    return items;
   })();
 
   geminiVoicesCategoryInflight.set(cacheKey, task);
@@ -325,7 +306,8 @@ export async function fetchGeminiVoices(
   const fetchImpl = options?.fetchImpl ?? getFetcher();
   const timeoutMs = options?.timeoutMs ?? GEMINI_VOICES_FETCH_TIMEOUT_MS;
 
-  const [customRes, zhRes] = await Promise.allSettled([
+  const language = uiLocale() === 'en' ? 'en' : 'zh';
+  const [customRes, prebuiltRes] = await Promise.allSettled([
     fetchGeminiVoicesCategory({
       apiKey: key,
       keyHash,
@@ -337,9 +319,10 @@ export async function fetchGeminiVoices(
     fetchGeminiVoicesCategory({
       apiKey: key,
       keyHash,
-      kind: 'zh',
-      baseQuery:
-        'type=prebuilt&language_code=cmn-CN&language_code=zh-CN&language_code=zh-Hans&language_code=zh-TW&language_code=zh&page_size=50',
+      kind: language,
+      baseQuery: language === 'en'
+        ? 'type=prebuilt&language_code=en-US&language_code=en-GB&language_code=en&page_size=50'
+        : 'type=prebuilt&language_code=cmn-CN&language_code=zh-CN&language_code=zh-Hans&language_code=zh-TW&language_code=zh&page_size=50',
       fetchImpl,
       timeoutMs,
     }),
@@ -347,10 +330,13 @@ export async function fetchGeminiVoices(
 
   const seen = new Set<string>();
   const result: TtsVoiceOption[] = [];
-  for (const res of [customRes, zhRes]) {
+  // Cache service data, not the localized labels. Custom voices are shared
+  // across languages and must reflect a live switch without another request.
+  for (const [res, kind] of [[customRes, 'custom'], [prebuiltRes, language]] as const) {
     if (res.status !== 'fulfilled') continue;
-    for (const v of res.value) {
-      if (seen.has(v.id)) continue;
+    for (const item of res.value) {
+      const v = mapGeminiVoiceItem(item, kind);
+      if (!v || seen.has(v.id)) continue;
       seen.add(v.id);
       result.push(v);
     }
@@ -428,6 +414,7 @@ export function activeVoiceForSettings(cfg: TtsSettings): string {
 export function prepareScriptForTts(raw: string): string {
   const normalized = normalizeScriptText(raw || '');
   if (!normalized) return '';
+  if (!/[\p{Script=Han}。，！？；：]/u.test(normalized)) return readableEnglishScript(normalized);
 
   const URL_RE = /https?:\/\/[^\s，。！？；：、）】》」"'`]+/g;
   const saved: string[] = [];
@@ -468,6 +455,7 @@ export function prepareScriptForTts(raw: string): string {
 export function splitTextForTts(text: string, maxChars = QWEN_MAX_SEGMENT_CHARS): string[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
+  if (!Number.isInteger(maxChars) || maxChars < 1) throw new RangeError('Invalid speech segment length');
   if (trimmed.length <= maxChars) return [trimmed];
 
   const segments: string[] = [];
@@ -487,25 +475,27 @@ export function splitTextForTts(text: string, maxChars = QWEN_MAX_SEGMENT_CHARS)
       current = current ? `${current}\n${para}` : para;
       continue;
     }
-    // Split long paragraph by sentence punctuation
-    const sentences = para.split(/(?<=[。！？!?；;])/).map((s) => s.trim()).filter(Boolean);
-    for (const sent of sentences) {
-      if (sent.length <= maxChars) {
-        if (current && current.length + sent.length > maxChars) pushCurrent();
-        current = current ? `${current}${sent}` : sent;
-      } else {
-        // Hard fallback split on commas or fixed chunks
-        pushCurrent();
-        let rest = sent;
-        while (rest.length > maxChars) {
-          let cut = rest.lastIndexOf('，', maxChars);
-          if (cut < Math.floor(maxChars * 0.4)) cut = maxChars;
-          else cut += 1;
-          segments.push(rest.slice(0, cut).trim());
-          rest = rest.slice(cut).trim();
-        }
-        if (rest) current = rest;
+    // Keep the space between consecutive English sentences and leave decimal
+    // points, URLs and in-word punctuation intact.
+    pushCurrent();
+    for (const sentence of splitSpeechSentences(para)) {
+      const next = (current + sentence).trim();
+      if (next.length <= maxChars) {
+        current = next;
+        continue;
       }
+      pushCurrent();
+      let rest = sentence.trim();
+      while (rest.length > maxChars) {
+        const window = rest.slice(0, maxChars);
+        const comma = Math.max(window.lastIndexOf('，'), window.lastIndexOf(', '));
+        const space = rest.lastIndexOf(' ', maxChars);
+        const min = Math.floor(maxChars * 0.4);
+        const cut = comma >= min ? comma + 1 : space > 0 ? space : maxChars;
+        segments.push(rest.slice(0, cut).trim());
+        rest = rest.slice(cut).trim();
+      }
+      current = rest;
     }
     pushCurrent();
   }
@@ -574,11 +564,11 @@ export function concatWavBuffers(wavs: Buffer[]): Buffer {
   if (wavs.length === 1) return wavs[0];
   const parsed = wavs.map(extractWavPcmChunk);
   if (parsed.some((p) => !p)) {
-    throw new Error('分段语音不是标准 16-bit PCM WAV 格式，无法安全拼接完整音频');
+    throw new Error(tr('分段语音不是标准 16-bit PCM WAV 格式，无法安全拼接完整音频'));
   }
   const first = parsed[0]!;
   if (parsed.some((p) => p!.sampleRate !== first.sampleRate || p!.channels !== first.channels)) {
-    throw new Error('分段语音采样率或声道数不一致，无法拼接完整音频');
+    throw new Error(tr('分段语音采样率或声道数不一致，无法拼接完整音频'));
   }
   // Insert a gentle 240ms silence pause between segments so stitched paragraphs breathe naturally
   const silenceBytes = Math.round(first.sampleRate * 0.24) * first.channels * 2;
@@ -594,7 +584,7 @@ export function concatWavBuffers(wavs: Buffer[]): Buffer {
 export function concatAudioSegments(
   segments: Array<{ buffer: Buffer; mimeType: string }>,
 ): { buffer: Buffer; mimeType: string } {
-  if (segments.length === 0) throw new Error('未生成有效语音片段');
+  if (segments.length === 0) throw new Error(tr('未生成有效语音片段'));
   if (segments.length === 1) return segments[0];
   const allMp3 = segments.every((s) => /audio\/(?:mpeg|mp3)/i.test(s.mimeType));
   if (allMp3) {
@@ -765,7 +755,7 @@ async function withFetchTimeout<T>(
   const timeoutPromise = new Promise<never>((_resolve, reject) => {
     rejectTimeout = reject;
   });
-  const makeTimeoutError = () => new Error(TTS_TIMEOUT_ERROR_MESSAGE);
+  const makeTimeoutError = () => new Error(ttsTimeoutMessage());
   const timer = setTimeout(() => {
     timedOut = true;
     const err = makeTimeoutError();
@@ -945,7 +935,7 @@ async function synthesizeViaGeminiInteractions(params: {
       async (res, signal) => {
         if (!res.ok) {
           const detail = await parseErrorMessage(res, signal);
-          const err = new Error(`Gemini TTS 请求失败：${detail}`) as Error & { httpStatus?: number; rawDetail?: string };
+          const err = new Error(tr('Gemini TTS 请求失败：{0}', detail)) as Error & { httpStatus?: number; rawDetail?: string };
           err.httpStatus = res.status;
           err.rawDetail = detail;
           throw err;
@@ -970,12 +960,12 @@ async function synthesizeViaGeminiInteractions(params: {
   }
 
   if (json.error?.message) {
-    throw new Error(`Gemini TTS 请求失败：${json.error.message}`);
+    throw new Error(tr('Gemini TTS 请求失败：{0}', json.error.message));
   }
   const steps = Array.isArray(json.steps) ? json.steps : [];
   const stepError = steps.find((s) => s.error?.message)?.error?.message;
   if (stepError) {
-    throw new Error(`Gemini TTS 请求失败：${stepError}`);
+    throw new Error(tr('Gemini TTS 请求失败：{0}', stepError));
   }
 
   let audioBlock: GeminiInteractionsAudioBlock | undefined;
@@ -995,7 +985,7 @@ async function synthesizeViaGeminiInteractions(params: {
     }
   }
   if (!audioBlock?.data) {
-    throw new Error(`Gemini TTS 未返回音频数据，请确认所选模型支持语音合成（如 ${GEMINI_TTS_DEFAULT_MODEL}）`);
+    throw new Error(tr('Gemini TTS 未返回音频数据，请确认所选模型支持语音合成（如 {0}）', GEMINI_TTS_DEFAULT_MODEL));
   }
 
   const rawMime = audioBlock.mime_type ?? audioBlock.mimeType ?? 'audio/wav';
@@ -1014,7 +1004,7 @@ async function synthesizeViaGeminiGenerateContent(params: {
 }): Promise<{ buffer: Buffer; mimeType: string }> {
   if (isGeminiCustomVoiceId(params.voiceId)) {
     throw new Error(
-      `旧版模型 ${params.modelId} 不支持自定义音色（${params.voiceId}），请切换到 ${GEMINI_TTS_DEFAULT_MODEL} 或改选预置音色`,
+      tr('旧版模型 {0} 不支持自定义音色（{1}），请切换到 {2} 或改选预置音色', params.modelId, params.voiceId, GEMINI_TTS_DEFAULT_MODEL),
     );
   }
   const url = `${GEMINI_API_BASE}/v1beta/models/${encodeURIComponent(params.modelId)}:generateContent`;
@@ -1049,7 +1039,7 @@ async function synthesizeViaGeminiGenerateContent(params: {
     },
     async (res, signal) => {
       if (!res.ok) {
-        throw new Error(`Gemini TTS 请求失败：${await parseErrorMessage(res, signal)}`);
+        throw new Error(tr('Gemini TTS 请求失败：{0}', await parseErrorMessage(res, signal)));
       }
       return (await res.json()) as {
         candidates?: Array<{
@@ -1069,7 +1059,7 @@ async function synthesizeViaGeminiGenerateContent(params: {
   const inline = audioPart?.inlineData ?? audioPart?.inline_data;
   const rawB64 = inline?.data;
   if (!rawB64) {
-    throw new Error(`Gemini TTS 未返回音频数据，请确认所选模型支持语音合成（如 ${GEMINI_TTS_DEFAULT_MODEL}）`);
+    throw new Error(tr('Gemini TTS 未返回音频数据，请确认所选模型支持语音合成（如 {0}）', GEMINI_TTS_DEFAULT_MODEL));
   }
 
   const rawMime =
@@ -1088,7 +1078,7 @@ async function synthesizeViaGemini(params: {
   timeoutMs?: number;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
   if (!params.apiKey) {
-    throw new Error('还没有配置 Gemini API Key，请先到「设置 → 语音试听」或「模型服务」填写');
+    throw new Error(tr('还没有配置 Gemini API Key，请先到「设置 → 语音试听」或「模型服务」填写'));
   }
   const modelId = params.model.replace(/^models\//, '').trim() || GEMINI_TTS_DEFAULT_MODEL;
   const voiceId = params.voice.trim() || 'Kore';
@@ -1129,6 +1119,16 @@ function normalizeQwenTtsEndpoint(baseUrl: string): string {
   }
 }
 
+// The language of a script can differ from the interface language. Leave
+// mixed or ambiguous text to the provider, including other Latin languages.
+function qwenSpeechLanguage(text: string): 'Chinese' | 'English' | 'Auto' {
+  if (/[\u3040-\u30ff\uac00-\ud7af]/.test(text)) return 'Auto';
+  if (/\p{Script=Han}/u.test(text)) return /[A-Za-z]/.test(text) ? 'Auto' : 'Chinese';
+  return /\b(?:the|this|that|for|and|our|we|your|you|hello|welcome|today|thank|is|are|will|with|from)\b/i.test(text)
+    ? 'English'
+    : 'Auto';
+}
+
 async function synthesizeQwenSegment(params: {
   text: string;
   baseUrl: string;
@@ -1153,13 +1153,13 @@ async function synthesizeQwenSegment(params: {
         input: {
           text: params.text,
           voice: params.voice || 'Cherry',
-          language_type: 'Chinese',
+          language_type: qwenSpeechLanguage(params.text),
         },
       }),
     },
     async (res, signal) => {
       if (!res.ok) {
-        throw new Error(`阿里云百炼 TTS 请求失败：${await parseErrorMessage(res, signal)}`);
+        throw new Error(tr('阿里云百炼 TTS 请求失败：{0}', await parseErrorMessage(res, signal)));
       }
       return (await res.json()) as {
         code?: string;
@@ -1175,7 +1175,7 @@ async function synthesizeQwenSegment(params: {
     params.timeoutMs,
   );
   if (json.code && json.message) {
-    throw new Error(`阿里云百炼 TTS 错误（${json.code}）：${json.message}`);
+    throw new Error(tr('阿里云百炼 TTS 错误（{0}）：{1}', json.code, json.message));
   }
   const audio = json.output?.audio;
   if (audio?.data) {
@@ -1185,7 +1185,7 @@ async function synthesizeQwenSegment(params: {
   }
   if (audio?.url) {
     if (!/^https?:\/\//i.test(audio.url.trim())) {
-      throw new Error('百炼返回的音频地址协议不受支持（仅允许 http/https）');
+      throw new Error(tr('百炼返回的音频地址协议不受支持（仅允许 http/https）'));
     }
     return await withFetchTimeout(
       params.fetchImpl,
@@ -1194,7 +1194,7 @@ async function synthesizeQwenSegment(params: {
       async (audioRes, signal) => {
         if (!audioRes.ok) {
           void audioRes.body?.cancel().catch(() => {});
-          throw new Error(`下载百炼语音文件失败：${audioRes.status}`);
+          throw new Error(tr('下载百炼语音文件失败：{0}', audioRes.status));
         }
         const buffer = await readAudioBufferWithLimit(audioRes, MAX_TTS_DOWNLOAD_BYTES, signal);
         const mimeType = sniffAudioMimeType(buffer, audioRes.headers.get('content-type') || '', 'audio/wav');
@@ -1203,7 +1203,7 @@ async function synthesizeQwenSegment(params: {
       params.timeoutMs,
     );
   }
-  throw new Error('阿里云百炼 TTS 未返回音频链接或数据，请检查模型名与音色配置');
+  throw new Error(tr('阿里云百炼 TTS 未返回音频链接或数据，请检查模型名与音色配置'));
 }
 
 async function synthesizeViaQwen(params: {
@@ -1216,7 +1216,7 @@ async function synthesizeViaQwen(params: {
   timeoutMs?: number;
 }): Promise<{ buffer: Buffer; mimeType: string }> {
   if (!params.apiKey && !isLocalEndpoint(params.baseUrl)) {
-    throw new Error('还没有配置阿里云百炼 API Key，请先到「设置 → 语音试听」填写（或留空自动复用已保存的百炼 Key）');
+    throw new Error(tr('还没有配置阿里云百炼 API Key，请先到「设置 → 语音试听」填写（或留空自动复用已保存的百炼 Key）'));
   }
   const segments = splitTextForTts(params.text, QWEN_MAX_SEGMENT_CHARS);
   const results: Array<{ buffer: Buffer; mimeType: string }> = [];
@@ -1256,15 +1256,15 @@ async function synthesizeOpenAiSegment(params: {
     },
     async (res, signal) => {
       if (!res.ok) {
-        throw new Error(`TTS 接口请求失败：${await parseErrorMessage(res, signal)}`);
+        throw new Error(tr('TTS 接口请求失败：{0}', await parseErrorMessage(res, signal)));
       }
       const ct = (res.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
       if (ct.includes('json') || ct.includes('text/')) {
-        throw new Error(`TTS 接口返回非音频内容：${await parseErrorMessage(res, signal)}`);
+        throw new Error(tr('TTS 接口返回非音频内容：{0}', await parseErrorMessage(res, signal)));
       }
       const buffer = await readAudioBufferWithLimit(res, MAX_TTS_DOWNLOAD_BYTES, signal);
       if (buffer.length < 64) {
-        throw new Error('TTS 接口返回的音频为空');
+        throw new Error(tr('TTS 接口返回的音频为空'));
       }
       return { buffer, mimeType: sniffAudioMimeType(buffer, ct, 'audio/mpeg') };
     },
@@ -1283,7 +1283,7 @@ async function synthesizeViaOpenAi(params: {
 }): Promise<{ buffer: Buffer; mimeType: string }> {
   const base = (params.baseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
   if (!params.apiKey && !isLocalEndpoint(base)) {
-    throw new Error('还没有配置 OpenAI 兼容 TTS API Key，请先到「设置 → 语音试听」填写');
+    throw new Error(tr('还没有配置 OpenAI 兼容 TTS API Key，请先到「设置 → 语音试听」填写'));
   }
   const url = base.endsWith('/audio/speech') ? base : `${base}/audio/speech`;
   const headers: Record<string, string> = {
@@ -1315,10 +1315,10 @@ export function validateWindowsSapiVoice(voice: string): string {
   const trimmed = voice.trim();
   if (!trimmed) return '';
   if (/^-/.test(trimmed)) {
-    throw new Error('无效的系统音色名称（不能以 "-" 开头）');
+    throw new Error(tr('无效的系统音色名称（不能以 "-" 开头）'));
   }
   if (trimmed.length > 120 || !/^[\p{L}\p{N} ._-]+$/u.test(trimmed)) {
-    throw new Error('无效的系统音色名称（仅允许字母、数字、中文、空格与 . _ -）');
+    throw new Error(tr('无效的系统音色名称（仅允许字母、数字、中文、空格与 . _ -）'));
   }
   return trimmed;
 }
@@ -1334,7 +1334,7 @@ export const WINDOWS_SAPI_ENV_KEYS = {
 
 export function escapePowerShellSingleQuoted(value: string): string {
   if (/[\r\n\0]/.test(value)) {
-    throw new Error('无效的路径参数（包含换行或空字符）');
+    throw new Error(tr('无效的路径参数（包含换行或空字符）'));
   }
   return `'${value.replace(POWERSHELL_SINGLE_QUOTE_RE, '$&$&')}'`;
 }
@@ -1350,7 +1350,7 @@ export function buildWindowsSapiEnvInvocation(params: {
   voice?: string;
 }): { script: string; env: Record<string, string> } {
   if (/[\r\n\0]/.test(params.textFilePath) || /[\r\n\0]/.test(params.outputWavPath)) {
-    throw new Error('无效的路径参数（包含换行或空字符）');
+    throw new Error(tr('无效的路径参数（包含换行或空字符）'));
   }
   const safeVoice = validateWindowsSapiVoice(params.voice ?? '');
   const lines = [
@@ -1452,12 +1452,12 @@ export async function synthesizeViaWindowsSapi(
     );
     const buffer = await readFile(wavPath);
     if (buffer.length < 44) {
-      throw new Error('Windows 系统语音生成结果为空');
+      throw new Error(tr('Windows 系统语音生成结果为空'));
     }
     return { buffer, mimeType: 'audio/wav' };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`Windows 系统语音合成失败：${msg}`);
+    throw new Error(tr('Windows 系统语音合成失败：{0}', msg));
   } finally {
     await unlink(txtPath).catch(() => {});
     await unlink(wavPath).catch(() => {});
@@ -1472,7 +1472,7 @@ async function synthesizeViaSystemSay(params: {
     return synthesizeViaWindowsSapi(params);
   }
   if (process.platform !== 'darwin') {
-    throw new Error('离线系统语音目前仅支持 macOS 和 Windows，请切换到云端 TTS API');
+    throw new Error(tr('离线系统语音目前仅支持 macOS 和 Windows，请切换到云端 TTS API'));
   }
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const txtPath = path.join(tmpdir(), `auro-tts-${stamp}.txt`);
@@ -1483,7 +1483,7 @@ async function synthesizeViaSystemSay(params: {
     const safeVoice = params.voice.trim();
     if (safeVoice) {
       if (/^-/.test(safeVoice)) {
-        throw new Error('无效的系统音色名称（不能以 "-" 开头）');
+        throw new Error(tr('无效的系统音色名称（不能以 "-" 开头）'));
       }
       args.push('-v', safeVoice);
     }
@@ -1491,12 +1491,12 @@ async function synthesizeViaSystemSay(params: {
     await execFileAsync('/usr/bin/say', args, { timeout: 30_000 });
     const buffer = await readFile(wavPath);
     if (buffer.length < 44) {
-      throw new Error('macOS 系统语音生成结果为空');
+      throw new Error(tr('macOS 系统语音生成结果为空'));
     }
     return { buffer, mimeType: 'audio/wav' };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`macOS 系统语音合成失败：${msg}`);
+    throw new Error(tr('macOS 系统语音合成失败：{0}', msg));
   } finally {
     await unlink(txtPath).catch(() => {});
     await unlink(wavPath).catch(() => {});
@@ -1509,7 +1509,7 @@ export async function synthesizeScriptSpeech(
 ): Promise<TtsSynthesizeResult> {
   const cleanedText = prepareScriptForTts(req.text || '');
   if (!cleanedText) {
-    throw new Error('当前页没有可朗读的口播内容');
+    throw new Error(tr('当前页没有可朗读的口播内容'));
   }
 
   const saved = ttsSettings();
@@ -1537,7 +1537,7 @@ export async function synthesizeScriptSpeech(
             ? 'win-sapi'
             : 'macos-say';
 
-  const cacheVersion = provider === 'gemini' ? 'v3' : 'v2';
+  const cacheVersion = provider === 'gemini' || provider === 'qwen' ? 'v3' : 'v2';
   const hashKey = createHash('sha256')
     .update(`${cacheVersion}|${provider}|${endpointId}|${voice}|${cleanedText}`)
     .digest('hex')
@@ -1638,7 +1638,7 @@ export async function testTtsChannel(override?: {
   try {
     const res = await synthesizeScriptSpeech(
       {
-        text: '你好，这是口播稿试听语音测试，当前通道连接正常。',
+        text: tr('你好，这是口播稿试听语音测试，当前通道连接正常。'),
         provider: override?.provider,
         model: override?.model,
         baseUrl: override?.baseUrl,
@@ -1651,15 +1651,15 @@ export async function testTtsChannel(override?: {
       res.provider === 'gemini'
         ? 'Gemini TTS'
         : res.provider === 'qwen'
-          ? '阿里云百炼 Qwen-TTS'
+          ? tr('阿里云百炼 Qwen-TTS')
           : res.provider === 'openai'
-            ? 'OpenAI 兼容 TTS'
+            ? tr('OpenAI 兼容 TTS')
             : process.platform === 'win32'
-              ? 'Windows 系统语音'
-              : 'macOS 系统语音';
+              ? tr('Windows 系统语音')
+              : tr('macOS 系统语音');
     return {
       ok: true,
-      detail: `${providerLabel}（${res.voice || '默认音色'}）试听合成成功`,
+      detail: tr('{0}（{1}）试听合成成功', providerLabel, res.voice || tr('默认音色')),
       audioDataUrl: res.audioDataUrl,
     };
   } catch (err) {

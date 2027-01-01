@@ -1,3 +1,4 @@
+import { tr } from '../../../electron/i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgyEffortLevel,
@@ -18,15 +19,15 @@ export interface LlmEffortOption {
 }
 
 export const LLM_EFFORT_OPTIONS: readonly LlmEffortOption[] = [
-  { value: '', label: '默认（跟随模型）', shortLabel: '默认' },
-  { value: 'low', label: 'Low（轻量）', shortLabel: 'Low' },
-  { value: 'medium', label: 'Medium（均衡）', shortLabel: 'Medium' },
-  { value: 'high', label: 'High（深度）', shortLabel: 'High' },
+  { value: '', get label() { return tr('默认（跟随模型）'); }, get shortLabel() { return tr('默认'); } },
+  { value: 'low', get label() { return tr('Low（轻量）'); }, shortLabel: 'Low' },
+  { value: 'medium', get label() { return tr('Medium（均衡）'); }, shortLabel: 'Medium' },
+  { value: 'high', get label() { return tr('High（深度）'); }, shortLabel: 'High' },
 ] as const;
 
 export function llmEffortShortLabel(effort?: LlmThinkingEffort | null): string {
   const hit = LLM_EFFORT_OPTIONS.find((o) => o.value === (effort ?? ''));
-  return hit ? hit.shortLabel : '默认';
+  return hit ? hit.shortLabel : tr('默认');
 }
 
 export interface AgyEffortOption {
@@ -36,17 +37,17 @@ export interface AgyEffortOption {
 }
 
 export const AGY_EFFORT_OPTIONS: readonly AgyEffortOption[] = [
-  { value: '', label: '默认（跟随模型）', shortLabel: '默认' },
-  { value: 'low', label: 'Low（轻量）', shortLabel: 'Low' },
-  { value: 'medium', label: 'Medium（均衡）', shortLabel: 'Medium' },
-  { value: 'high', label: 'High（深度）', shortLabel: 'High' },
-  { value: 'xhigh', label: 'Extra（极深）', shortLabel: 'Extra' },
-  { value: 'max', label: 'Max（最大）', shortLabel: 'Max' },
+  { value: '', get label() { return tr('默认（跟随模型）'); }, get shortLabel() { return tr('默认'); } },
+  { value: 'low', get label() { return tr('Low（轻量）'); }, shortLabel: 'Low' },
+  { value: 'medium', get label() { return tr('Medium（均衡）'); }, shortLabel: 'Medium' },
+  { value: 'high', get label() { return tr('High（深度）'); }, shortLabel: 'High' },
+  { value: 'xhigh', get label() { return tr('Extra（极深）'); }, shortLabel: 'Extra' },
+  { value: 'max', get label() { return tr('Max（最大）'); }, shortLabel: 'Max' },
 ] as const;
 
 export function agyEffortShortLabel(effort?: AgyEffortLevel | null): string {
   const hit = AGY_EFFORT_OPTIONS.find((o) => o.value === (effort ?? ''));
-  return hit ? hit.shortLabel : '默认';
+  return hit ? hit.shortLabel : tr('默认');
 }
 
 export interface CodexEffortOption {
@@ -56,20 +57,20 @@ export interface CodexEffortOption {
 }
 
 export const CODEX_EFFORT_OPTIONS: readonly CodexEffortOption[] = [
-  { value: '', label: '默认（跟随模型）', shortLabel: '默认' },
-  { value: 'none', label: 'None（关闭）', shortLabel: 'None' },
-  { value: 'minimal', label: 'Minimal（极简）', shortLabel: 'Minimal' },
-  { value: 'low', label: 'Low（轻量）', shortLabel: 'Low' },
-  { value: 'medium', label: 'Medium（均衡）', shortLabel: 'Medium' },
-  { value: 'high', label: 'High（深度）', shortLabel: 'High' },
-  { value: 'xhigh', label: 'Extra（极深）', shortLabel: 'Extra' },
-  { value: 'max', label: 'Max（最大）', shortLabel: 'Max' },
-  { value: 'ultra', label: 'Ultra（极致）', shortLabel: 'Ultra' },
+  { value: '', get label() { return tr('默认（跟随模型）'); }, get shortLabel() { return tr('默认'); } },
+  { value: 'none', get label() { return tr('None（关闭）'); }, shortLabel: 'None' },
+  { value: 'minimal', get label() { return tr('Minimal（极简）'); }, shortLabel: 'Minimal' },
+  { value: 'low', get label() { return tr('Low（轻量）'); }, shortLabel: 'Low' },
+  { value: 'medium', get label() { return tr('Medium（均衡）'); }, shortLabel: 'Medium' },
+  { value: 'high', get label() { return tr('High（深度）'); }, shortLabel: 'High' },
+  { value: 'xhigh', get label() { return tr('Extra（极深）'); }, shortLabel: 'Extra' },
+  { value: 'max', get label() { return tr('Max（最大）'); }, shortLabel: 'Max' },
+  { value: 'ultra', get label() { return tr('Ultra（极致）'); }, shortLabel: 'Ultra' },
 ] as const;
 
 export function codexEffortShortLabel(effort?: CodexEffortLevel | null): string {
   const hit = CODEX_EFFORT_OPTIONS.find((o) => o.value === (effort ?? ''));
-  return hit ? hit.shortLabel : '默认';
+  return hit ? hit.shortLabel : tr('默认');
 }
 
 export interface ResolvedCodexEffortMeta {
@@ -107,8 +108,8 @@ export function resolveCodexEffortOptions(
   const defShort = matched?.defaultEffort ? codexEffortShortLabel(matched.defaultEffort as CodexEffortLevel) : '';
   const defaultOption: CodexEffortOption = {
     value: '',
-    label: defShort && defShort !== '默认' ? `默认（${defShort}）` : '默认（跟随模型）',
-    shortLabel: defShort && defShort !== '默认' ? `默认 · ${defShort}` : '默认',
+    label: defShort && defShort !== tr('默认') ? tr('默认（{0}）', defShort) : tr('默认（跟随模型）'),
+    shortLabel: defShort && defShort !== tr('默认') ? tr('默认 · {0}', defShort) : tr('默认'),
   };
 
   const levelOptions: CodexEffortOption[] = allowedLevels
@@ -166,8 +167,8 @@ export function resolveAgyEffortOptions(
   const defShort = matched?.defaultEffort ? agyEffortShortLabel(matched.defaultEffort as AgyEffortLevel) : '';
   const defaultOption: AgyEffortOption = {
     value: '',
-    label: defShort && defShort !== '默认' ? `默认（${defShort}）` : '默认（跟随模型）',
-    shortLabel: defShort && defShort !== '默认' ? `默认 · ${defShort}` : '默认',
+    label: defShort && defShort !== tr('默认') ? tr('默认（{0}）', defShort) : tr('默认（跟随模型）'),
+    shortLabel: defShort && defShort !== tr('默认') ? tr('默认 · {0}', defShort) : tr('默认'),
   };
 
   const levelOptions: AgyEffortOption[] = allowedLevels

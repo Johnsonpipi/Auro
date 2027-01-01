@@ -4,6 +4,7 @@
  * inside custom visual template `.zip` archives.
  */
 
+import { tr } from '../i18n';
 import JSZip from 'jszip';
 import { readBoundedZipEntryBuffer } from '../pptx-text';
 import type {
@@ -38,21 +39,21 @@ function sanitizeExportName(name: string): string {
     .replace(/^-+|-+$/g, '')
     .trim()
     .slice(0, 64);
-  return cleaned || '自定义体裁包';
+  return cleaned || tr('自定义体裁包');
 }
 
 function validateZipEntryPath(rawName: string): string {
   if (rawName.includes('\0')) {
-    throw new Error(`体裁包包含非法路径：${rawName}`);
+    throw new Error(tr('体裁包包含非法路径：{0}', rawName));
   }
   const normalized = rawName.replace(/\\/g, '/').replace(/\/+$/, '');
   if (!normalized) return '';
   if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
-    throw new Error(`体裁包包含不安全的绝对路径：${rawName}`);
+    throw new Error(tr('体裁包包含不安全的绝对路径：{0}', rawName));
   }
   const segments = normalized.split('/');
   if (segments.some((seg) => seg === '..' || seg === '.')) {
-    throw new Error(`体裁包包含不安全的路径穿越条目：${rawName}`);
+    throw new Error(tr('体裁包包含不安全的路径穿越条目：{0}', rawName));
   }
   return normalized;
 }
@@ -67,22 +68,22 @@ function isIgnoredZipEntry(normalized: string): boolean {
 
 function allocateUniquePlaybookDisplayName(baseName: string, existingNames: Set<string>): string {
   if (!existingNames.has(baseName)) return baseName;
-  const first = `${baseName}（导入）`;
+  const first = tr('{0}（导入）', baseName);
   if (!existingNames.has(first)) return first;
   let n = 2;
-  while (existingNames.has(`${baseName}（导入 ${n}）`)) n += 1;
-  return `${baseName}（导入 ${n}）`;
+  while (existingNames.has(tr('{0}（导入 {1}）', baseName, n))) n += 1;
+  return tr('{0}（导入 {1}）', baseName, n);
 }
 
 export function serializeCustomPlaybookFiles(
   playbookId: DeckPlaybookId,
 ): { manifestJson: string; playbookMd: string; name: string } {
   if (isBuiltinPlaybookId(playbookId)) {
-    throw new Error('暂仅支持导出自定义体裁包');
+    throw new Error(tr('暂仅支持导出自定义体裁包'));
   }
   const loaded = listDeckPlaybooks().find((pb) => pb.id === playbookId && pb.source === 'custom');
   if (!loaded) {
-    throw new Error('未找到指定的自定义体裁包');
+    throw new Error(tr('未找到指定的自定义体裁包'));
   }
   const exported: ExportedPlaybookManifest = {
     id: loaded.id,
@@ -143,7 +144,7 @@ export function validateSerializedPlaybookManifest(manifestJson: string): {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid');
     parsed = raw as Record<string, unknown>;
   } catch {
-    throw new Error('体裁包 manifest.json 格式无效');
+    throw new Error(tr('体裁包 manifest.json 格式无效'));
   }
 
   if (
@@ -153,13 +154,13 @@ export function validateSerializedPlaybookManifest(manifestJson: string): {
       parsed.formatVersion < 1 ||
       parsed.formatVersion > PLAYBOOK_ARCHIVE_FORMAT_VERSION)
   ) {
-    throw new Error(`不支持的体裁包版本（v${String(parsed.formatVersion)}），请更新应用后重试`);
+    throw new Error(tr('不支持的体裁包版本（v{0}），请更新应用后重试', String(parsed.formatVersion)));
   }
 
   const incomingName = String(parsed.name || '').trim().slice(0, 48);
   const summary = String(parsed.summary || '').trim().slice(0, 240);
   if (!incomingName || !summary) {
-    throw new Error('体裁包 manifest.json 缺少有效的 name 或 summary');
+    throw new Error(tr('体裁包 manifest.json 缺少有效的 name 或 summary'));
   }
   return { parsed, incomingName, summary };
 }
@@ -176,7 +177,7 @@ export function preparePlaybookImport(
   params: SerializedPlaybookImport,
 ): SaveCustomPlaybookInput | Extract<PlaybookImportResult, { status: 'conflict' }> {
   if (!customPlaybooksRoot()) {
-    throw new Error('自定义体裁包目录尚未初始化');
+    throw new Error(tr('自定义体裁包目录尚未初始化'));
   }
 
   const { parsed, incomingName, summary } = validateSerializedPlaybookManifest(params.manifestJson);
@@ -288,7 +289,7 @@ export async function importCustomPlaybookFromZipBuffer(
   try {
     zip = await JSZip.loadAsync(zipBuffer);
   } catch {
-    throw new Error('无法解析 ZIP 文件，请确认选择的是有效的 Auro 体裁包');
+    throw new Error(tr('无法解析 ZIP 文件，请确认选择的是有效的 Auro 体裁包'));
   }
 
   const entries: Array<{ path: string; entry: JSZip.JSZipObject }> = [];
@@ -301,10 +302,10 @@ export async function importCustomPlaybookFromZipBuffer(
   }
 
   if (entries.length === 0) {
-    throw new Error('体裁包为空');
+    throw new Error(tr('体裁包为空'));
   }
   if (entries.length > MAX_PLAYBOOK_ZIP_ENTRIES) {
-    throw new Error(`体裁包文件数量超出限制（上限 ${MAX_PLAYBOOK_ZIP_ENTRIES} 个）`);
+    throw new Error(tr('体裁包文件数量超出限制（上限 {0} 个）', MAX_PLAYBOOK_ZIP_ENTRIES));
   }
 
   let prefix = '';
@@ -321,13 +322,13 @@ export async function importCustomPlaybookFromZipBuffer(
   const manifestEntry = entries.find((e) => e.path === `${prefix}manifest.json`);
   const mdEntry = entries.find((e) => e.path === `${prefix}playbook.md`);
   if (!manifestEntry || !mdEntry) {
-    throw new Error('体裁包缺少必需的 manifest.json 或 playbook.md');
+    throw new Error(tr('体裁包缺少必需的 manifest.json 或 playbook.md'));
   }
 
   for (const e of entries) {
     const rel = prefix && e.path.startsWith(prefix) ? e.path.slice(prefix.length) : e.path;
     if (rel !== 'manifest.json' && rel !== 'playbook.md') {
-      throw new Error(`体裁包包含不允许的文件条目：${rel}`);
+      throw new Error(tr('体裁包包含不允许的文件条目：{0}', rel));
     }
   }
 
@@ -335,12 +336,12 @@ export async function importCustomPlaybookFromZipBuffer(
   const manifestBuf = await readBoundedZipEntryBuffer(manifestEntry.entry, {
     maxEntryBytes: MAX_PLAYBOOK_FILE_BYTES,
     budget,
-    label: '体裁包 manifest.json',
+    label: tr('体裁包 manifest.json'),
   });
   const mdBuf = await readBoundedZipEntryBuffer(mdEntry.entry, {
     maxEntryBytes: MAX_PLAYBOOK_FILE_BYTES,
     budget,
-    label: '体裁包 playbook.md',
+    label: tr('体裁包 playbook.md'),
   });
 
   return installPlaybookFromSerializedFiles({

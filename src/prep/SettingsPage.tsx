@@ -33,7 +33,7 @@ import { App, AutoComplete, Button, Checkbox, Dropdown, Input, InputNumber, Moda
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { normalizeScriptText, splitScriptBeats } from '../../electron/pace';
 import {
-  DEFAULT_BANNED_WORDS,
+  defaultBannedWords,
   resolveActiveCustomStyle,
   resolveEffectiveSpokenAliases,
   SPEAKING_TRAIT_META,
@@ -103,6 +103,8 @@ import type {
   WikiCompilerModelSelection,
 } from '../../electron/types';
 import { api } from '../api';
+import { systemVoices } from '../../electron/system-voices';
+import { countNoun, tr, languagePreference, uiLocale } from '../../electron/i18n';
 import { FRAME_MS, meterLevel, openMic, SAMPLE_RATE, toPcm16 } from '../shared/mic';
 import { formatShortcutLabel, isWindowsChrome } from '../shared/platform';
 import { CardView } from '../shared/CardView';
@@ -140,10 +142,10 @@ function validateHttpUrl(raw: string): string | null {
   if (!v) return null;
   try {
     const u = new URL(v);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '接口地址需以 http:// 或 https:// 开头';
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return tr('接口地址需以 http:// 或 https:// 开头');
     return null;
   } catch {
-    return '请输入合法的接口地址（例如 https://api.openai.com/v1）';
+    return tr('请输入合法的接口地址（例如 https://api.openai.com/v1）');
   }
 }
 
@@ -181,28 +183,28 @@ function handleRadioGroupKeyDown<T>(
 }
 
 const RECOMMENDED: Record<string, string> = {
-  'gemini-pro-latest': '推荐 · 质量最好',
-  'gemini-flash-latest': '更快 · 更便宜',
+  get 'gemini-pro-latest'() { return tr('推荐 · 质量最好'); },
+  get 'gemini-flash-latest'() { return tr('更快 · 更便宜'); },
 };
 
 const FONT_SIZES = [
-  { label: '小', value: 13 },
-  { label: '标准', value: 15 },
-  { label: '大', value: 18 },
-  { label: '特大', value: 21 },
+  { get label() { return tr('小'); }, value: 13 },
+  { get label() { return tr('标准'); }, value: 15 },
+  { get label() { return tr('大'); }, value: 18 },
+  { get label() { return tr('特大'); }, value: 21 },
 ];
 
 const WIDTHS = [
-  { label: '窄', value: 560 },
-  { label: '标准', value: 680 },
-  { label: '宽', value: 820 },
+  { get label() { return tr('窄'); }, value: 560 },
+  { get label() { return tr('标准'); }, value: 680 },
+  { get label() { return tr('宽'); }, value: 820 },
 ];
 
 const DOCKS: { label: string; value: HudDock }[] = [
-  { label: '顶部', value: 'top' },
-  { label: '底部', value: 'bottom' },
-  { label: '左侧', value: 'left' },
-  { label: '右侧', value: 'right' },
+  { get label() { return tr('顶部'); }, value: 'top' },
+  { get label() { return tr('底部'); }, value: 'bottom' },
+  { get label() { return tr('左侧'); }, value: 'left' },
+  { get label() { return tr('右侧'); }, value: 'right' },
 ];
 
 interface ShortcutEntry {
@@ -223,19 +225,19 @@ const GLOBAL_SHORTCUT_ORDER: readonly ShortcutActionId[] = [
 ];
 
 const STAGE_CONSOLE_SHORTCUTS: ShortcutEntry[] = [
-  { keys: ['←', '→', 'Space'], title: '翻页（上一页 / 下一页）', detail: '全屏放映画面与双屏演讲工作台通用' },
-  { keys: ['B', '.'], title: '黑屏暂停 / 恢复画面', detail: '临时隐藏观众屏画面，再按恢复' },
-  { keys: ['1', '2'], title: '切换指导卡 / 口播稿', detail: '同步更新单双屏提词模式并记住偏好' },
-  { keys: ['+', '-'], title: '放大 / 缩小演讲工作台字号', detail: '在 16px–30px 范围内调整并自动保存' },
-  { keys: ['Esc'], title: '结束放映', detail: '若演讲工作台「显示」弹层已打开，先关闭弹层' },
+  { keys: ['←', '→', 'Space'], get title() { return tr('翻页（上一页 / 下一页）'); }, get detail() { return tr('全屏放映画面与双屏演讲工作台通用'); } },
+  { keys: ['B', '.'], get title() { return tr('黑屏暂停 / 恢复画面'); }, get detail() { return tr('临时隐藏观众屏画面，再按恢复'); } },
+  { keys: ['1', '2'], get title() { return tr('切换指导卡 / 口播稿'); }, get detail() { return tr('同步更新单双屏提词模式并记住偏好'); } },
+  { keys: ['+', '-'], get title() { return tr('放大 / 缩小演讲工作台字号'); }, get detail() { return tr('在 16px–30px 范围内调整并自动保存'); } },
+  { keys: ['Esc'], get title() { return tr('结束放映'); }, get detail() { return tr('若演讲工作台「显示」弹层已打开，先关闭弹层'); } },
 ];
 
 const WORKBENCH_SHORTCUTS: ShortcutEntry[] = [
-  { keys: ['⌘K'], title: '打开全局搜索' },
-  { keys: ['⌘,'], title: '打开 / 关闭系统设置' },
-  { keys: ['↑', '↓'], title: '文稿工作台切换页面（或 ← / →）' },
-  { keys: ['⌘↩'], title: '从当前页放映', detail: '文稿工作台与 PPT 创作坊均可使用（编辑讲稿时为保存）' },
-  { keys: ['⇧⌘↩'], title: '从第 1 页开始放映', detail: '文稿工作台与 PPT 创作坊均可使用' },
+  { keys: ['⌘K'], get title() { return tr('打开全局搜索'); } },
+  { keys: ['⌘,'], get title() { return tr('打开 / 关闭系统设置'); } },
+  { keys: ['↑', '↓'], get title() { return tr('文稿工作台切换页面（或 ← / →）'); } },
+  { keys: ['⌘↩'], get title() { return tr('从当前页放映'); }, get detail() { return tr('文稿工作台与 PPT 创作坊均可使用（编辑讲稿时为保存）'); } },
+  { keys: ['⇧⌘↩'], get title() { return tr('从第 1 页开始放映'); }, get detail() { return tr('文稿工作台与 PPT 创作坊均可使用'); } },
 ];
 
 const PREVIEW_PACE_HUD: PaceHud = {
@@ -251,13 +253,13 @@ const PREVIEW_PACE_HUD: PaceHud = {
 // Shown in the preview until a slide with cards is open.
 const SAMPLE: SlideCards = {
   guidance: {
-    headline: '这一页的核心观点，一句话讲清',
-    flow: ['先讲背景', '再讲方案', '最后讲结果'],
-    keyFacts: ['关键数字 30%', '产品名称'],
-    transition: '引出下一页的一句话。',
+    get headline() { return tr('这一页的核心观点，一句话讲清'); },
+    get flow() { return [tr('先讲背景'), tr('再讲方案'), tr('最后讲结果')]; },
+    get keyFacts(): [string, string] { return [tr('关键数字 30%'), tr('产品名称')]; },
+    get transition() { return tr('引出下一页的一句话。'); },
   },
   verbatim: {
-    script: '先看核心结论，/ 咱们这套方案把交付周期**直接缩短了一半**。\n数据上很直观，上线三个月以来，故障率从 5% 降到了 **0.8%**。\n接下来，我们看看具体是怎么落地的。',
+    get script() { return tr('先看核心结论，/ 咱们这套方案把交付周期**直接缩短了一半**。\n数据上很直观，上线三个月以来，故障率从 5% 降到了 **0.8%**。\n接下来，我们看看具体是怎么落地的。'); },
   },
 };
 
@@ -276,23 +278,23 @@ export type SettingsTab =
   | 'data';
 
 export const SETTINGS_HEADS: Record<SettingsTab, [string, string]> = {
-  appearance: ['外观', '应用界面的明暗模式、色板与对比度，改动立刻生效。'],
-  hud: ['提词与放映', '统一管理通用提词偏好、单屏顶部浮窗与双屏演讲工作台。'],
-  pace: ['讲稿与时间', '口播稿怎么写、放映时怎么计时。每份演示讲多久，在演示文稿右上角设。'],
-  keys: ['快捷键', '全局提词与录音快捷键在任何应用里都能用，不会打断 PowerPoint 翻页。'],
-  ai: ['模型服务', '配置生成提词卡、会议纪要与项目知识库（LLM Wiki）的大语言模型和 API Key。'],
-  agent: ['创作坊引擎', '选择 PPT 创作坊的 Agent 执行引擎（内置 / 本机 CLI），CLI 引擎也可用于项目知识库问答与编译。'],
-  image: ['AI 配图', '配置 PPT 创作坊的 AI 插画生图通道与专用密钥。'],
-  playbooks: ['叙事体裁', '管理 PPT 创作的叙事骨架与结构规范，在新建页或对话中键入 / 即可调用。'],
-  asr: ['语音转写', '会议助手使用的语音转文字服务、语言与热词。'],
-  tts: ['语音试听 (TTS)', '配置口播稿朗读试听的语音合成 API、音色与默认倍速。'],
-  voice: ['录音与麦克风', '设置会议助手默认录制模式，选择并测试麦克风与语音转写链路。'],
-  data: [
-    '数据管理',
+  get appearance(): [string, string] { return [tr('外观'), tr('应用界面的明暗模式、色板与对比度，改动立刻生效。')]; },
+  get hud(): [string, string] { return [tr('提词与放映'), tr('统一管理通用提词偏好、单屏顶部浮窗与双屏演讲工作台。')]; },
+  get pace(): [string, string] { return [tr('讲稿与时间'), tr('口播稿怎么写、放映时怎么计时。每份演示讲多久，在演示文稿右上角设。')]; },
+  get keys(): [string, string] { return [tr('快捷键'), tr('全局提词与录音快捷键在任何应用里都能用，不会打断 PowerPoint 翻页。')]; },
+  get ai(): [string, string] { return [tr('模型服务'), tr('配置生成提词卡、会议纪要与项目知识库（LLM Wiki）的大语言模型和 API Key。')]; },
+  get agent(): [string, string] { return [tr('创作坊引擎'), tr('选择 PPT 创作坊的 Agent 执行引擎（内置 / 本机 CLI），CLI 引擎也可用于项目知识库问答与编译。')]; },
+  get image(): [string, string] { return [tr('AI 配图'), tr('配置 PPT 创作坊的 AI 插画生图通道与专用密钥。')]; },
+  get playbooks(): [string, string] { return [tr('叙事体裁'), tr('管理 PPT 创作的叙事骨架与结构规范，在新建页或对话中键入 / 即可调用。')]; },
+  get asr(): [string, string] { return [tr('语音转写'), tr('会议助手使用的语音转文字服务、语言与热词。')]; },
+  get tts(): [string, string] { return [tr('语音试听 (TTS)'), tr('配置口播稿朗读试听的语音合成 API、音色与默认倍速。')]; },
+  get voice(): [string, string] { return [tr('录音与麦克风'), tr('设置会议助手默认录制模式，选择并测试麦克风与语音转写链路。')]; },
+  get data(): [string, string] { return [
+    tr('数据管理'),
     isWindowsChrome()
-      ? '查看本地磁盘占用、一键清理缓存或将旧业务数据安全移至回收站。'
-      : '查看本地磁盘占用、一键清理缓存或将旧业务数据安全移至废纸篓。',
-  ],
+      ? tr('查看本地磁盘占用、一键清理缓存或将旧业务数据安全移至回收站。')
+      : tr('查看本地磁盘占用、一键清理缓存或将旧业务数据安全移至废纸篓。'),
+  ]; },
 };
 
 interface NavGroupSpec {
@@ -303,32 +305,32 @@ interface NavGroupSpec {
 const NAV_GROUPS: NavGroupSpec[] = [
   {
     items: [
-      { id: 'appearance', label: '外观', icon: <RiPaletteLine size={15} /> },
-      { id: 'hud', label: '提词与放映', icon: <RiSlideshowLine size={15} /> },
-      { id: 'pace', label: '讲稿与时间', icon: <RiTimerLine size={15} /> },
-      { id: 'keys', label: '快捷键', icon: <RiKeyboardLine size={15} /> },
+      { id: 'appearance', get label() { return tr('外观'); }, icon: <RiPaletteLine size={15} /> },
+      { id: 'hud', get label() { return tr('提词与放映'); }, icon: <RiSlideshowLine size={15} /> },
+      { id: 'pace', get label() { return tr('讲稿与时间'); }, icon: <RiTimerLine size={15} /> },
+      { id: 'keys', get label() { return tr('快捷键'); }, icon: <RiKeyboardLine size={15} /> },
     ],
   },
   {
-    heading: '模型与创作',
+    get heading() { return tr('模型与创作'); },
     items: [
-      { id: 'ai', label: '模型服务', icon: <RiSparkling2Line size={15} /> },
-      { id: 'agent', label: '创作坊引擎', icon: <RiRobot2Line size={15} /> },
-      { id: 'image', label: 'AI 配图', icon: <RiImageAiLine size={15} /> },
-      { id: 'playbooks', label: '叙事体裁', icon: <RiBookOpenLine size={15} /> },
+      { id: 'ai', get label() { return tr('模型服务'); }, icon: <RiSparkling2Line size={15} /> },
+      { id: 'agent', get label() { return tr('创作坊引擎'); }, icon: <RiRobot2Line size={15} /> },
+      { id: 'image', get label() { return tr('AI 配图'); }, icon: <RiImageAiLine size={15} /> },
+      { id: 'playbooks', get label() { return tr('叙事体裁'); }, icon: <RiBookOpenLine size={15} /> },
     ],
   },
   {
-    heading: '会议与语音',
+    get heading() { return tr('会议与语音'); },
     items: [
-      { id: 'asr', label: '语音转写', icon: <RiVoiceprintLine size={15} /> },
-      { id: 'tts', label: '语音试听', icon: <RiVolumeUpLine size={15} /> },
-      { id: 'voice', label: '录音与麦克风', icon: <RiMicLine size={15} /> },
+      { id: 'asr', get label() { return tr('语音转写'); }, icon: <RiVoiceprintLine size={15} /> },
+      { id: 'tts', get label() { return tr('语音试听'); }, icon: <RiVolumeUpLine size={15} /> },
+      { id: 'voice', get label() { return tr('录音与麦克风'); }, icon: <RiMicLine size={15} /> },
     ],
   },
   {
-    heading: '系统与存储',
-    items: [{ id: 'data', label: '数据管理', icon: <RiHardDrive2Line size={15} /> }],
+    get heading() { return tr('系统与存储'); },
+    items: [{ id: 'data', get label() { return tr('数据管理'); }, icon: <RiHardDrive2Line size={15} /> }],
   },
 ];
 
@@ -343,80 +345,81 @@ interface SearchEntry {
 
 const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   // appearance
-  { id: 'app-appearance', tab: 'appearance', group: '应用界面外观', label: '显示模式', hint: '跟随系统、浅色或低眩光纯黑深色画布', keywords: 'system auto dark light 跟随系统 自动 暗色 深色 浅色 夜间 外观' },
-  { id: 'app-palette', tab: 'appearance', group: '应用界面外观', label: '界面色板', hint: '默认、绯纸、林雾、深蓝、琥珀、鸢尾', keywords: '主题 配色 theme palette color 外观' },
-  { id: 'app-contrast', tab: 'appearance', group: '应用界面外观', label: '界面对比度', hint: '微调文字与边框清晰度，默认 100%', keywords: 'contrast 清晰度 外观' },
+  { id: 'app-language', tab: 'appearance', get group() { return tr('应用界面外观'); }, get label() { return tr('界面语言'); }, hint: '简体中文 / English', keywords: 'language locale English 中文 英文 语言' },
+  { id: 'app-appearance', tab: 'appearance', get group() { return tr('应用界面外观'); }, get label() { return tr('显示模式'); }, get hint() { return tr('跟随系统、浅色或低眩光纯黑深色画布'); }, keywords: 'system auto dark light 跟随系统 自动 暗色 深色 浅色 夜间 外观' },
+  { id: 'app-palette', tab: 'appearance', get group() { return tr('应用界面外观'); }, get label() { return tr('界面色板'); }, get hint() { return tr('默认、绯纸、林雾、深蓝、琥珀、鸢尾'); }, keywords: '主题 配色 theme palette color 外观' },
+  { id: 'app-contrast', tab: 'appearance', get group() { return tr('应用界面外观'); }, get label() { return tr('界面对比度'); }, get hint() { return tr('微调文字与边框清晰度，默认 100%'); }, keywords: 'contrast 清晰度 外观' },
   // hud (提词与放映)
-  { id: 'prompter-autoShowOnPresent', tab: 'hud', group: '通用提词偏好', label: '放映时自动开启提词', hint: '开始放映自动呈现顶部浮窗或演讲工作台，结束自动收起', keywords: '自动 开启 提词 放映 prompter autoShow' },
-  { id: 'prompter-mode', tab: 'hud', group: '通用提词偏好', label: '默认内容模式', hint: '指导卡或口播稿，顶部浮窗与演讲工作台共享', keywords: '指导卡 口播稿 逐字稿 模式 mode guidance verbatim' },
-  { id: 'prompter-scriptLayout', tab: 'hud', group: '通用提词偏好', label: '口播稿排版', hint: '分句排版拆成短句或整段排版连续展示', keywords: '分句排版 整段排版 阶梯气口 beats paragraph 气口' },
-  { id: 'hud-style', tab: 'hud', group: '单屏顶部浮窗', label: '样式', hint: '深色、浅色、高对比或字幕条风格', keywords: '顶部浮窗 浮窗 隐身 hud glass light contrast caption' },
-  { id: 'hud-fontSize', tab: 'hud', group: '单屏顶部浮窗', label: '文字大小', hint: '离屏幕远就调大', keywords: '字号 font size 顶部浮窗' },
-  { id: 'hud-width', tab: 'hud', group: '单屏顶部浮窗', label: '宽度', hint: '越宽一行字越多，视线移动也越大', keywords: 'width 窄 宽 顶部浮窗' },
-  { id: 'hud-opacity', tab: 'hud', group: '单屏顶部浮窗', label: '背景深浅', hint: '淡一些能透出后面的内容', keywords: '透明度 opacity 顶部浮窗' },
-  { id: 'hud-dock', tab: 'hud', group: '单屏顶部浮窗', label: '停在哪条边', hint: '顶部、底部、左侧、右侧', keywords: 'dock 吸附 位置 顶部浮窗' },
-  { id: 'hud-screen', tab: 'hud', group: '单屏顶部浮窗', label: '在哪块屏幕', hint: '笔记本屏幕或外接屏', keywords: 'display 屏幕 投影 顶部浮窗' },
-  { id: 'console-theme', tab: 'hud', group: '双屏演讲工作台', label: '工作台主题', hint: '双屏扩展放映时演讲者屏幕的深色或浅色主题', keywords: '演讲工作台 演讲台 双屏 样式 风格 console theme dark light 深色 浅色' },
-  { id: 'console-fontSize', tab: 'hud', group: '双屏演讲工作台', label: '正文字号', hint: '调整演讲工作台正文阅读字号（16–30px）', keywords: '演讲工作台 演讲台 双屏 字号 字体 大小 console font size' },
+  { id: 'prompter-autoShowOnPresent', tab: 'hud', get group() { return tr('通用提词偏好'); }, get label() { return tr('放映时自动开启提词'); }, get hint() { return tr('开始放映自动呈现顶部浮窗或演讲工作台，结束自动收起'); }, keywords: '自动 开启 提词 放映 prompter autoShow' },
+  { id: 'prompter-mode', tab: 'hud', get group() { return tr('通用提词偏好'); }, get label() { return tr('默认内容模式'); }, get hint() { return tr('指导卡或口播稿，顶部浮窗与演讲工作台共享'); }, keywords: '指导卡 口播稿 逐字稿 模式 mode guidance verbatim' },
+  { id: 'prompter-scriptLayout', tab: 'hud', get group() { return tr('通用提词偏好'); }, get label() { return tr('口播稿排版'); }, get hint() { return tr('分句排版拆成短句或整段排版连续展示'); }, keywords: '分句排版 整段排版 阶梯气口 beats paragraph 气口' },
+  { id: 'hud-style', tab: 'hud', get group() { return tr('单屏顶部浮窗'); }, get label() { return tr('样式'); }, get hint() { return tr('深色、浅色、高对比或字幕条风格'); }, keywords: '顶部浮窗 浮窗 隐身 hud glass light contrast caption' },
+  { id: 'hud-fontSize', tab: 'hud', get group() { return tr('单屏顶部浮窗'); }, get label() { return tr('文字大小'); }, get hint() { return tr('离屏幕远就调大'); }, keywords: '字号 font size 顶部浮窗' },
+  { id: 'hud-width', tab: 'hud', get group() { return tr('单屏顶部浮窗'); }, get label() { return tr('宽度'); }, get hint() { return tr('越宽一行字越多，视线移动也越大'); }, keywords: 'width 窄 宽 顶部浮窗' },
+  { id: 'hud-opacity', tab: 'hud', get group() { return tr('单屏顶部浮窗'); }, get label() { return tr('背景深浅'); }, get hint() { return tr('淡一些能透出后面的内容'); }, keywords: '透明度 opacity 顶部浮窗' },
+  { id: 'hud-dock', tab: 'hud', get group() { return tr('单屏顶部浮窗'); }, get label() { return tr('停在哪条边'); }, get hint() { return tr('顶部、底部、左侧、右侧'); }, keywords: 'dock 吸附 位置 顶部浮窗' },
+  { id: 'hud-screen', tab: 'hud', get group() { return tr('单屏顶部浮窗'); }, get label() { return tr('在哪块屏幕'); }, get hint() { return tr('笔记本屏幕或外接屏'); }, keywords: 'display 屏幕 投影 顶部浮窗' },
+  { id: 'console-theme', tab: 'hud', get group() { return tr('双屏演讲工作台'); }, get label() { return tr('工作台主题'); }, get hint() { return tr('双屏扩展放映时演讲者屏幕的深色或浅色主题'); }, keywords: '演讲工作台 演讲台 双屏 样式 风格 console theme dark light 深色 浅色' },
+  { id: 'console-fontSize', tab: 'hud', get group() { return tr('双屏演讲工作台'); }, get label() { return tr('正文字号'); }, get hint() { return tr('调整演讲工作台正文阅读字号（16–30px）'); }, keywords: '演讲工作台 演讲台 双屏 字号 字体 大小 console font size' },
   // pace
-  { id: 'pace-tone', tab: 'pace', group: '口播稿', label: '说话风格', hint: '带看演示、自然交流、高管汇报、路演宣讲、极简半脱稿及自定义风格', keywords: 'tone 语气 口吻 带看 演示 自定义 风格' },
-  { id: 'pace-traits', tab: 'pace', group: '口播稿', label: '表达技巧组合', hint: '预判顾虑、极端场景补刀、打比方、先痛点后解法等可自由勾选', keywords: '技巧 语感 顾虑 补刀 类比' },
-  { id: 'pace-bannedWords', tab: 'pace', group: '口播稿', label: '禁用词与称呼', hint: '自定义听众称呼与禁止出现的公文套话', keywords: '禁用词 避雷 称呼 赋能 抓手 闭环' },
-  { id: 'pace-spokenAliases', tab: 'pace', group: '口播稿', label: '术语口头叫法', hint: '指定英文代码、缩写或长专有名词的口播读法，避免每页反复改词', keywords: '术语 口头 叫法 读法 别名 英文 缓冲 alias' },
-  { id: 'pace-referenceSample', tab: 'pace', group: '口播稿', label: '参考话术范例', hint: '粘贴或导入 .html/.md/.txt 话术稿，AI 只学语感不抄内容', keywords: '参考 范例 导入 话术 语感' },
-  { id: 'pace-speakerNotes', tab: 'pace', group: '口播稿', label: '我的说话习惯', hint: '口头禅、称呼、偏好，或录 8 秒说话样本', keywords: '习惯 样本 录音' },
-  { id: 'pace-speechRate', tab: 'pace', group: '口播稿', label: '语速', hint: '200 / 240 / 280 字每分钟', keywords: '字数 速度 rate' },
-  { id: 'pace-autoStart', tab: 'pace', group: '计时', label: '进入放映自动开始', hint: '关掉的话需手动开始计时', keywords: '自动计时' },
-  { id: 'pace-showClock', tab: 'pace', group: '计时', label: '一直显示剩余时间', hint: '在顶部浮窗与演讲工作台同步显示；关闭后仅在偏慢、偏快和最后 2 分钟出现', keywords: '倒计时 时钟 clock 顶部浮窗 演讲工作台' },
-  { id: 'pace-aheadHints', tab: 'pace', group: '计时', label: '快了也提示', hint: '比计划快时提示这页可以多讲一点', keywords: '配速 提前' },
-  { id: 'pace-milestones', tab: 'pace', group: '计时', label: '时间节点提醒', hint: '剩 10/5/3/2/1 分钟时提词视图提醒还剩几页', keywords: '里程碑 提醒' },
+  { id: 'pace-tone', tab: 'pace', get group() { return tr('口播稿'); }, get label() { return tr('说话风格'); }, get hint() { return tr('带看演示、自然交流、高管汇报、路演宣讲、极简半脱稿及自定义风格'); }, keywords: 'tone 语气 口吻 带看 演示 自定义 风格' },
+  { id: 'pace-traits', tab: 'pace', get group() { return tr('口播稿'); }, get label() { return tr('表达技巧组合'); }, get hint() { return tr('预判顾虑、极端场景补刀、打比方、先痛点后解法等可自由勾选'); }, keywords: '技巧 语感 顾虑 补刀 类比' },
+  { id: 'pace-bannedWords', tab: 'pace', get group() { return tr('口播稿'); }, get label() { return tr('禁用词与称呼'); }, get hint() { return tr('自定义听众称呼与禁止出现的公文套话'); }, keywords: '禁用词 避雷 称呼 赋能 抓手 闭环' },
+  { id: 'pace-spokenAliases', tab: 'pace', get group() { return tr('口播稿'); }, get label() { return tr('术语口头叫法'); }, get hint() { return tr('指定英文代码、缩写或长专有名词的口播读法，避免每页反复改词'); }, keywords: '术语 口头 叫法 读法 别名 英文 缓冲 alias' },
+  { id: 'pace-referenceSample', tab: 'pace', get group() { return tr('口播稿'); }, get label() { return tr('参考话术范例'); }, get hint() { return tr('粘贴或导入 .html/.md/.txt 话术稿，AI 只学语感不抄内容'); }, keywords: '参考 范例 导入 话术 语感' },
+  { id: 'pace-speakerNotes', tab: 'pace', get group() { return tr('口播稿'); }, get label() { return tr('我的说话习惯'); }, get hint() { return tr('口头禅、称呼、偏好，或录 8 秒说话样本'); }, keywords: '习惯 样本 录音' },
+  { id: 'pace-speechRate', tab: 'pace', get group() { return tr('口播稿'); }, get label() { return tr('语速'); }, get hint() { return tr('200 / 240 / 280 字每分钟'); }, keywords: '字数 速度 rate' },
+  { id: 'pace-autoStart', tab: 'pace', get group() { return tr('计时'); }, get label() { return tr('进入放映自动开始'); }, get hint() { return tr('关掉的话需手动开始计时'); }, keywords: '自动计时' },
+  { id: 'pace-showClock', tab: 'pace', get group() { return tr('计时'); }, get label() { return tr('一直显示剩余时间'); }, get hint() { return tr('在顶部浮窗与演讲工作台同步显示；关闭后仅在偏慢、偏快和最后 2 分钟出现'); }, keywords: '倒计时 时钟 clock 顶部浮窗 演讲工作台' },
+  { id: 'pace-aheadHints', tab: 'pace', get group() { return tr('计时'); }, get label() { return tr('快了也提示'); }, get hint() { return tr('比计划快时提示这页可以多讲一点'); }, keywords: '配速 提前' },
+  { id: 'pace-milestones', tab: 'pace', get group() { return tr('计时'); }, get label() { return tr('时间节点提醒'); }, get hint() { return tr('剩 10/5/3/2/1 分钟时提词视图提醒还剩几页'); }, keywords: '里程碑 提醒' },
   // ai
-  { id: 'ai-provider', tab: 'ai', group: '服务与认证', label: '服务商', hint: 'Gemini 或 OpenAI 兼容（阿里云百炼 / DeepSeek / 硅基流动 / Ollama）', keywords: 'llm api key openai gemini deepseek qwen ollama 视觉 多模态 vision' },
-  { id: 'ai-key', tab: 'ai', group: '服务与认证', label: 'API Key', hint: isWindowsChrome() ? '使用系统凭据加密保存' : '使用 macOS 系统钥匙串加密保存', keywords: '密钥 token key 钥匙串 凭据' },
-  { id: 'ai-cardModel', tab: 'ai', group: '模型', label: '默认模型', hint: 'PPT 创作、提词卡与会议纪要默认模型及连接测试', keywords: 'model pro flash vl 写提词卡 会议纪要' },
-  { id: 'ai-vision', tab: 'ai', group: '高级选项', label: '发送页面画面', hint: '多模态模型看图写提词卡，纯文本模型可关闭', keywords: '视觉 图片 多模态 vision 截图' },
-  { id: 'ai-concurrency', tab: 'ai', group: '高级选项', label: '生成并发数', hint: '同时生成页数，遇到 429 限流时调小', keywords: '并发 429 同时生成几页' },
-  { id: 'ai-wiki-compiler', tab: 'ai', group: '项目知识库（LLM Wiki）编译', label: 'Wiki 编译模型', hint: '自定义资料投喂、笔记与真题入库使用的 API 或本机 CLI 模型', keywords: 'wiki 知识库 编译 投喂 memory cli codex claude antigravity agy 模型' },
-  { id: 'ai-asset-auto-tag', tab: 'ai', group: 'PPT 资源库', label: '资源库入库自动 AI 识别标签与描述', hint: '导入图片或 SVG 时在后台静默识别分类、标签与用途摘要，不覆盖手写字段', keywords: '资源库 素材 asset auto tag ai 识别 标签 描述 自动 打标' },
+  { id: 'ai-provider', tab: 'ai', get group() { return tr('服务与认证'); }, get label() { return tr('服务商'); }, get hint() { return tr('Gemini 或 OpenAI 兼容（阿里云百炼 / DeepSeek / 硅基流动 / Ollama）'); }, keywords: 'llm api key openai gemini deepseek qwen ollama 视觉 多模态 vision' },
+  { id: 'ai-key', tab: 'ai', get group() { return tr('服务与认证'); }, label: 'API Key', get hint() { return isWindowsChrome() ? tr('使用系统凭据加密保存') : tr('使用 macOS 系统钥匙串加密保存'); }, keywords: '密钥 token key 钥匙串 凭据' },
+  { id: 'ai-cardModel', tab: 'ai', get group() { return tr('模型'); }, get label() { return tr('默认模型'); }, get hint() { return tr('PPT 创作、提词卡与会议纪要默认模型及连接测试'); }, keywords: 'model pro flash vl 写提词卡 会议纪要' },
+  { id: 'ai-vision', tab: 'ai', get group() { return tr('高级选项'); }, get label() { return tr('发送页面画面'); }, get hint() { return tr('多模态模型看图写提词卡，纯文本模型可关闭'); }, keywords: '视觉 图片 多模态 vision 截图' },
+  { id: 'ai-concurrency', tab: 'ai', get group() { return tr('高级选项'); }, get label() { return tr('生成并发数'); }, get hint() { return tr('同时生成页数，遇到 429 限流时调小'); }, keywords: '并发 429 同时生成几页' },
+  { id: 'ai-wiki-compiler', tab: 'ai', get group() { return tr('项目知识库（LLM Wiki）编译'); }, get label() { return tr('Wiki 编译模型'); }, get hint() { return tr('自定义资料投喂、笔记与真题入库使用的 API 或本机 CLI 模型'); }, keywords: 'wiki 知识库 编译 投喂 memory cli codex claude antigravity agy 模型' },
+  { id: 'ai-asset-auto-tag', tab: 'ai', get group() { return tr('PPT 资源库'); }, get label() { return tr('资源库入库自动 AI 识别标签与描述'); }, get hint() { return tr('导入图片或 SVG 时在后台静默识别分类、标签与用途摘要，不覆盖手写字段'); }, keywords: '资源库 素材 asset auto tag ai 识别 标签 描述 自动 打标' },
   // agent
-  { id: 'agent-engine', tab: 'agent', group: 'Agent 执行引擎', label: '执行方式', hint: '内置 Agent、本机 Codex CLI、Claude Code CLI 或 Antigravity CLI', keywords: 'codex claude antigravity agy acp cli studio ppt 创作坊' },
-  { id: 'agent-cli-path', tab: 'agent', group: 'Agent 执行引擎', label: 'CLI 路径与模型', hint: '手动指定 Codex / Claude Code / Antigravity (agy) 可执行文件路径或模型名', keywords: 'codex claude antigravity agy path bin 路径 模型 思考深度' },
-  { id: 'agent-script-model', tab: 'agent', group: '讲稿助手模型', label: '讲稿模型', hint: '为讲稿撰写与润色单独指定模型，与 PPT 页面模型分开记忆、切换标签页自动切回', keywords: '讲稿模型 scriptModel 讲稿助手 分开 独立模型 记忆 口播稿 逐字稿 codex claude antigravity agy' },
+  { id: 'agent-engine', tab: 'agent', get group() { return tr('Agent 执行引擎'); }, get label() { return tr('执行方式'); }, get hint() { return tr('内置 Agent、本机 Codex CLI、Claude Code CLI 或 Antigravity CLI'); }, keywords: 'codex claude antigravity agy acp cli studio ppt 创作坊' },
+  { id: 'agent-cli-path', tab: 'agent', get group() { return tr('Agent 执行引擎'); }, get label() { return tr('CLI 路径与模型'); }, get hint() { return tr('手动指定 Codex / Claude Code / Antigravity (agy) 可执行文件路径或模型名'); }, keywords: 'codex claude antigravity agy path bin 路径 模型 思考深度' },
+  { id: 'agent-script-model', tab: 'agent', get group() { return tr('讲稿助手模型'); }, get label() { return tr('讲稿模型'); }, get hint() { return tr('为讲稿撰写与润色单独指定模型，与 PPT 页面模型分开记忆、切换标签页自动切回'); }, keywords: '讲稿模型 scriptModel 讲稿助手 分开 独立模型 记忆 口播稿 逐字稿 codex claude antigravity agy' },
   // image
-  { id: 'image-provider', tab: 'image', group: 'AI 配图生成', label: '生图通道', hint: '本机 Codex、Gemini 生图、百炼万相 / OpenAI 兼容或仅本地上传', keywords: '配图 画图 万相 qwen-image wanx gpt-image baseurl 接口 模型 key 密钥 创作坊' },
-  { id: 'image-endpoint', tab: 'image', group: 'AI 配图生成', label: '生图接口与模型', hint: '配置万相 / 通义图像 / OpenAI 生图接口地址与模型名', keywords: '万相 qwen-image wanx baseurl 模型' },
-  { id: 'image-key', tab: 'image', group: 'AI 配图生成', label: '专用配图 API Key', hint: '留空自动复用同服务商已保存的 Key', keywords: '配图 key 密钥' },
+  { id: 'image-provider', tab: 'image', get group() { return tr('AI 配图生成'); }, get label() { return tr('生图通道'); }, get hint() { return tr('本机 Codex、Gemini 生图、百炼万相 / OpenAI 兼容或仅本地上传'); }, keywords: '配图 画图 万相 qwen-image wanx gpt-image baseurl 接口 模型 key 密钥 创作坊' },
+  { id: 'image-endpoint', tab: 'image', get group() { return tr('AI 配图生成'); }, get label() { return tr('生图接口与模型'); }, get hint() { return tr('配置万相 / 通义图像 / OpenAI 生图接口地址与模型名'); }, keywords: '万相 qwen-image wanx baseurl 模型' },
+  { id: 'image-key', tab: 'image', get group() { return tr('AI 配图生成'); }, get label() { return tr('专用配图 API Key'); }, get hint() { return tr('留空自动复用同服务商已保存的 Key'); }, keywords: '配图 key 密钥' },
   // playbooks
   {
     id: 'playbooks-dual-extract',
     tab: 'playbooks',
-    group: '样稿联动',
-    label: '导入样稿时同步提取配套体裁',
-    hint: '导入 PDF、HTML 或 PPTX 样稿时，同步归纳章节推进骨架与标题规范并与新模板自动配对',
+    get group() { return tr('样稿联动'); },
+    get label() { return tr('导入样稿时同步提取配套体裁'); },
+    get hint() { return tr('导入 PDF、HTML 或 PPTX 样稿时，同步归纳章节推进骨架与标题规范并与新模板自动配对'); },
     keywords: '体裁 playbook 双提 样稿 规范 解决方案 产品介绍 操作手册 商业计划书 汇报 研报 演讲 技术方案 模板',
   },
   {
     id: 'playbooks-library',
     tab: 'playbooks',
-    group: '体裁列表',
-    label: '叙事体裁规范库',
-    hint: '查看内置与自定义体裁规范，支持 .zip 导入导出及从样稿提取新体裁',
+    get group() { return tr('体裁列表'); },
+    get label() { return tr('叙事体裁规范库'); },
+    get hint() { return tr('查看内置与自定义体裁规范，支持 .zip 导入导出及从样稿提取新体裁'); },
     keywords: '体裁 playbook 双提 样稿 规范 解决方案 产品介绍 操作手册 商业计划书 汇报 研报 演讲 技术方案 导入 导出',
   },
   // asr
-  { id: 'asr-provider', tab: 'asr', group: '语音转写', label: '转写服务', hint: 'Gemini、阿里云百炼 Qwen3-ASR 或 OpenAI 兼容接口', keywords: 'asr stt whisper groq sensevoice 识别' },
-  { id: 'asr-language', tab: 'asr', group: '语音转写', label: '语言', hint: '中文、英文或自动识别', keywords: '语种 zh en' },
-  { id: 'asr-hotwords', tab: 'asr', group: '语音转写', label: '热词', hint: '容易认错的产品名、人名、缩写，一行一个', keywords: '专有名词 词表' },
+  { id: 'asr-provider', tab: 'asr', get group() { return tr('语音转写'); }, get label() { return tr('转写服务'); }, get hint() { return tr('Gemini、阿里云百炼 Qwen3-ASR 或 OpenAI 兼容接口'); }, keywords: 'asr stt whisper groq sensevoice 识别' },
+  { id: 'asr-language', tab: 'asr', get group() { return tr('语音转写'); }, get label() { return tr('语言'); }, get hint() { return tr('中文、英文或自动识别'); }, keywords: '语种 zh en' },
+  { id: 'asr-hotwords', tab: 'asr', get group() { return tr('语音转写'); }, get label() { return tr('热词'); }, get hint() { return tr('容易认错的产品名、人名、缩写，一行一个'); }, keywords: '专有名词 词表' },
   // tts
-  { id: 'tts-provider', tab: 'tts', group: '语音试听 (TTS)', label: '语音合成服务', hint: isWindowsChrome() ? 'Gemini TTS、阿里云百炼 Qwen-TTS、OpenAI 兼容 /audio/speech 或 Windows 离线系统语音' : 'Gemini TTS、阿里云百炼 Qwen-TTS、OpenAI 兼容 /audio/speech 或 macOS 离线系统语音', keywords: 'tts 朗读 试听 语音合成 播报 audio speech cosyvoice qwen gemini say sapi' },
-  { id: 'tts-voice', tab: 'tts', group: '语音试听 (TTS)', label: '默认音色与模型', hint: '选择朗读音色、合成模型与默认试听倍速', keywords: 'tts 音色 声音 voice 倍速 speed' },
-  { id: 'tts-key', tab: 'tts', group: '语音试听 (TTS)', label: '专用 TTS API Key', hint: '留空自动复用同服务商已保存的 Key', keywords: 'tts key 密钥 api' },
+  { id: 'tts-provider', tab: 'tts', get group() { return tr('语音试听 (TTS)'); }, get label() { return tr('语音合成服务'); }, get hint() { return isWindowsChrome() ? tr('Gemini TTS、阿里云百炼 Qwen-TTS、OpenAI 兼容 /audio/speech 或 Windows 离线系统语音') : tr('Gemini TTS、阿里云百炼 Qwen-TTS、OpenAI 兼容 /audio/speech 或 macOS 离线系统语音'); }, keywords: 'tts 朗读 试听 语音合成 播报 audio speech cosyvoice qwen gemini say sapi' },
+  { id: 'tts-voice', tab: 'tts', get group() { return tr('语音试听 (TTS)'); }, get label() { return tr('默认音色与模型'); }, get hint() { return tr('选择朗读音色、合成模型与默认试听倍速'); }, keywords: 'tts 音色 声音 voice 倍速 speed' },
+  { id: 'tts-key', tab: 'tts', get group() { return tr('语音试听 (TTS)'); }, get label() { return tr('专用 TTS API Key'); }, get hint() { return tr('留空自动复用同服务商已保存的 Key'); }, keywords: 'tts key 密钥 api' },
   // voice
-  { id: 'voice-source', tab: 'voice', group: '会议录音', label: '默认录制模式', hint: '线上会议双路实时记录，或线下会议仅麦克风录后处理', keywords: '腾讯会议 飞书 zoom 系统录音 线上 线下 会议助手' },
-  { id: 'voice-mic', tab: 'voice', group: '麦克风', label: '麦克风与测试转写', hint: '选择会议录音麦克风并录音测试转写链路', keywords: 'mic 设备 测试' },
+  { id: 'voice-source', tab: 'voice', get group() { return tr('会议录音'); }, get label() { return tr('默认录制模式'); }, get hint() { return tr('线上会议双路实时记录，或线下会议仅麦克风录后处理'); }, keywords: '腾讯会议 飞书 zoom 系统录音 线上 线下 会议助手' },
+  { id: 'voice-mic', tab: 'voice', get group() { return tr('麦克风'); }, get label() { return tr('麦克风与测试转写'); }, get hint() { return tr('选择会议录音麦克风并录音测试转写链路'); }, keywords: 'mic 设备 测试' },
   // data
-  { id: 'data-cache', tab: 'data', group: '数据管理', label: '清理缓存与临时文件', hint: '一键清理语音试听缓存、浏览器与导出缓存、演练计时记录', keywords: '数据 存储 缓存 清理 释放空间 tts cache export 磁盘 瘦身' },
-  { id: 'data-records', tab: 'data', group: '数据管理', label: '业务数据瘦身与清理', hint: isWindowsChrome() ? '仅删会议原录音保留纪要，或将旧会议、导入文稿、创作坊项目移至回收站' : '仅删会议原录音保留纪要，或将旧会议、导入文稿、创作坊项目移至废纸篓', keywords: '数据 清理 录音 瘦身 废纸篓 回收站 会议 创作坊 知识库 模板 空间' },
+  { id: 'data-cache', tab: 'data', get group() { return tr('数据管理'); }, get label() { return tr('清理缓存与临时文件'); }, get hint() { return tr('一键清理语音试听缓存、浏览器与导出缓存、演练计时记录'); }, keywords: '数据 存储 缓存 清理 释放空间 tts cache export 磁盘 瘦身' },
+  { id: 'data-records', tab: 'data', get group() { return tr('数据管理'); }, get label() { return tr('业务数据瘦身与清理'); }, get hint() { return isWindowsChrome() ? tr('仅删会议原录音保留纪要，或将旧会议、导入文稿、创作坊项目移至回收站') : tr('仅删会议原录音保留纪要，或将旧会议、导入文稿、创作坊项目移至废纸篓'); }, keywords: '数据 清理 录音 瘦身 废纸篓 回收站 会议 创作坊 知识库 模板 空间' },
 ];
 
 export interface SettingsModalProps {
@@ -608,40 +611,40 @@ export function SettingsModal({
       return hay.includes(trimmedQuery);
     });
     const globalShortcutHits: SearchEntry[] = SHORTCUT_META.filter((m) => {
-      const bound = formatShortcutLabel(formatAcceleratorMac(settings.shortcuts[m.id])) || '未绑定';
+      const bound = formatShortcutLabel(formatAcceleratorMac(settings.shortcuts[m.id])) || tr('未绑定');
       const raw = settings.shortcuts[m.id] ?? '';
-      return `${bound} ${raw} ${m.title} ${m.detail ?? ''} 快捷键 全局 提词 录音`.toLowerCase().includes(trimmedQuery);
+      return tr('{0} {1} {2} {3} 快捷键 全局 提词 录音', bound, raw, m.title, m.detail ?? '').toLowerCase().includes(trimmedQuery);
     }).map((m) => ({
       id: `key-${m.id}`,
       tab: 'keys',
-      group: '全局提词与录音',
-      label: `${formatShortcutLabel(formatAcceleratorMac(settings.shortcuts[m.id])) || '未绑定'} · ${m.title}`,
-      hint: m.detail ?? '可点击自定义全局快捷键',
+      group: tr('全局提词与录音'),
+      label: `${formatShortcutLabel(formatAcceleratorMac(settings.shortcuts[m.id])) || tr('未绑定')} · ${m.title}`,
+      hint: m.detail ?? tr('可点击自定义全局快捷键'),
     }));
     const stageShortcutHits: SearchEntry[] = STAGE_CONSOLE_SHORTCUTS.filter((s) =>
-      `${s.keys.map((k) => formatShortcutLabel(k)).join(' ')} ${s.keys.join(' ')} ${s.title} ${s.detail ?? ''} 放映 演讲工作台 黑屏 翻页 快捷键`
+      tr('{0} {1} {2} {3} 放映 演讲工作台 黑屏 翻页 快捷键', s.keys.map((k) => formatShortcutLabel(k)).join(' '), s.keys.join(' '), s.title, s.detail ?? '')
         .toLowerCase()
         .includes(trimmedQuery),
     ).map((s) => ({
       id: `key-stage-${s.keys.join('-')}`,
       tab: 'keys',
-      group: '放映与演讲工作台快捷键',
+      group: tr('放映与演讲工作台快捷键'),
       label: `${s.keys.map((k) => formatShortcutLabel(k)).join(' / ')} · ${s.title}`,
-      hint: s.detail ?? '放映态快捷键',
+      hint: s.detail ?? tr('放映态快捷键'),
     }));
     const workbenchShortcutHits: SearchEntry[] = WORKBENCH_SHORTCUTS.filter((s) =>
-      `${s.keys.map((k) => formatShortcutLabel(k)).join(' ')} ${s.keys.join(' ')} ${s.title} ${s.detail ?? ''} 备战台 快捷键`
+      tr('{0} {1} {2} {3} 备战台 快捷键', s.keys.map((k) => formatShortcutLabel(k)).join(' '), s.keys.join(' '), s.title, s.detail ?? '')
         .toLowerCase()
         .includes(trimmedQuery),
     ).map((s) => ({
       id: `key-wb-${s.keys.join('-')}`,
       tab: 'keys',
-      group: '备战台快捷键',
+      group: tr('备战台快捷键'),
       label: `${s.keys.map((k) => formatShortcutLabel(k)).join(' / ')} · ${s.title}`,
-      hint: s.detail ?? '备战台快捷键',
+      hint: s.detail ?? tr('备战台快捷键'),
     }));
     return [...hits, ...globalShortcutHits, ...stageShortcutHits, ...workbenchShortcutHits];
-  }, [
+  }, [uiLocale(),
     trimmedQuery,
     settings.shortcuts,
     settings.llm.provider,
@@ -669,16 +672,17 @@ export function SettingsModal({
 
   const handleResetDefaults = useCallback(() => {
     modal.confirm({
-      title: '恢复本机默认设置？',
-      content: '将把应用外观、提词与放映（通用偏好、顶部浮窗与演讲工作台）、讲稿配速和全局快捷键等偏好恢复为默认值。已保存的 API Key 与模型接口地址会保留。',
-      okText: '恢复默认',
-      cancelText: '取消',
+      title: tr('恢复本机默认设置？'),
+      content: tr('将把应用外观、提词与放映（通用偏好、顶部浮窗与演讲工作台）、讲稿配速和全局快捷键等偏好恢复为默认值。已保存的 API Key 与模型接口地址会保留。'),
+      okText: tr('恢复默认'),
+      cancelText: tr('取消'),
       onOk: async () => {
         try {
           studioTheme.setAppearance('system');
           studioTheme.setThemeId('default');
           studioTheme.setContrast(100);
           await enqueueSettingsUpdate({
+            uiLanguage: 'system',
             tone: 'natural',
             scriptStyle: {
               ...settings.scriptStyle,
@@ -712,7 +716,7 @@ export function SettingsModal({
               speechRate: 240,
             },
             coach: {
-              language: 'zh',
+              language: settings.defaultTranscriptionLanguage ?? 'zh',
               deviceId: '',
               stallSeconds: 6,
               showTranscript: true,
@@ -732,13 +736,13 @@ export function SettingsModal({
             },
             shortcuts: { ...SHORTCUT_DEFAULTS },
           });
-          message.success('已恢复本机默认设置');
+          message.success(tr('已恢复本机默认设置'));
         } catch (err) {
-          message.error(`恢复默认设置失败：${cleanError(err)}`);
+          message.error(tr('恢复默认设置失败：{0}', cleanError(err)));
         }
       },
     });
-  }, [modal, message, studioTheme, settings.scriptStyle]);
+  }, [modal, message, studioTheme, settings.scriptStyle, settings.defaultTranscriptionLanguage]);
 
   if (!open) return null;
 
@@ -758,21 +762,21 @@ export function SettingsModal({
         className="settings-modal studio-theme-scope"
         role="dialog"
         aria-modal="true"
-        aria-label="系统设置"
+        aria-label={tr('系统设置')}
         data-appearance={studioTheme.appearance}
         data-theme-id={studioTheme.themeId}
         style={studioTheme.contrastStyle}
       >
         {/* Left Navigation Rail */}
-        <aside className="settings-rail" aria-label="设置分类">
+        <aside className="settings-rail" aria-label={tr('设置分类')}>
           <div className="settings-search">
             <RiSearchLine size={15} className="settings-search__icon" aria-hidden="true" />
             <input
               ref={searchRef}
               type="text"
               className="settings-search__input"
-              placeholder="搜索"
-              aria-label="搜索设置项"
+              placeholder={tr('搜索')}
+              aria-label={tr('搜索设置项')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -787,7 +791,7 @@ export function SettingsModal({
               <button
                 type="button"
                 className="settings-search__clear"
-                aria-label="清除搜索"
+                aria-label={tr('清除搜索')}
                 onClick={() => {
                   setQuery('');
                   searchRef.current?.focus();
@@ -821,12 +825,12 @@ export function SettingsModal({
                           <span className="settings-nav__label">{item.label}</span>
                           {isSearching && hitCount > 0 && <span className="settings-nav__badge">{hitCount}</span>}
                           {!isSearching && item.id === 'ai' && !hasKey && (
-                            <span className="settings-nav__dot" aria-label="尚未配置 API Key" />
+                            <span className="settings-nav__dot" aria-label={tr('尚未配置 API Key')} />
                           )}
                           {!isSearching &&
                             item.id === 'keys' &&
                             SHORTCUT_ACTION_IDS.some((id) => settings.shortcutStatus?.[id] === 'conflict') && (
-                              <span className="settings-nav__dot" aria-label="有快捷键被系统占用" />
+                              <span className="settings-nav__dot" aria-label={tr('有快捷键被系统占用')} />
                             )}
                         </button>
                       </li>
@@ -841,11 +845,11 @@ export function SettingsModal({
             title={
               settings.keychainEncrypted === false
                 ? isWindowsChrome()
-                  ? '当前系统凭据加密不可用，API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘（重启后需重新输入）'
-                  : '当前系统钥匙串加密不可用，API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘（重启后需重新输入）'
+                  ? tr('当前系统凭据加密不可用，API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘（重启后需重新输入）')
+                  : tr('当前系统钥匙串加密不可用，API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘（重启后需重新输入）')
                 : isWindowsChrome()
-                  ? 'API Key 均通过 Windows 系统凭据加密存储在本地，演示文稿与音频仅发送给你自行配置的服务商'
-                  : 'API Key 均通过 macOS 系统钥匙串加密存储在本地，演示文稿与音频仅发送给你自行配置的服务商'
+                  ? tr('API Key 均通过 Windows 系统凭据加密存储在本地，演示文稿与音频仅发送给你自行配置的服务商')
+                  : tr('API Key 均通过 macOS 系统钥匙串加密存储在本地，演示文稿与音频仅发送给你自行配置的服务商')
             }
             placement="right"
           >
@@ -853,10 +857,10 @@ export function SettingsModal({
               <RiShieldCheckLine size={15} />
               <span>
                 {settings.keychainEncrypted === false
-                  ? '仅本次运行有效'
+                  ? tr('仅本次运行有效')
                   : isWindowsChrome()
-                    ? '本机安全加密'
-                    : '本机钥匙串加密'}
+                    ? tr('本机安全加密')
+                    : tr('本机钥匙串加密')}
               </span>
             </div>
           </Tooltip>
@@ -872,26 +876,26 @@ export function SettingsModal({
                   className="settings-breadcrumb__root is-link"
                   onClick={() => setQuery('')}
                 >
-                  设置
+                  {tr('设置')}
                 </button>
               ) : (
-                <span className="settings-breadcrumb__root">设置</span>
+                <span className="settings-breadcrumb__root">{tr('设置')}</span>
               )}
               <span className="settings-breadcrumb__sep" aria-hidden="true">
                 /
               </span>
               <span className="settings-breadcrumb__current">
-                {isSearching ? `搜索 “${query.trim()}”` : SETTINGS_HEADS[safeTab][0]}
+                {isSearching ? tr('搜索 “{0}”', query.trim()) : SETTINGS_HEADS[safeTab][0]}
               </span>
-              {isSearching && <span className="settings-breadcrumb__count">{searchHits.length} 项</span>}
+              {isSearching && <span className="settings-breadcrumb__count">{tr('{0} 项', searchHits.length)}</span>}
             </div>
 
             <div className="settings-pane__actions">
               <button type="button" className="settings-reset-btn" onClick={handleResetDefaults}>
                 <RiRestartLine size={14} />
-                <span>恢复默认设置</span>
+                <span>{tr('恢复默认设置')}</span>
               </button>
-              <button type="button" className="settings-close-btn" aria-label="关闭设置" onClick={onClose}>
+              <button type="button" className="settings-close-btn" aria-label={tr('关闭设置')} onClick={onClose}>
                 <RiCloseLine size={17} />
               </button>
             </div>
@@ -902,7 +906,7 @@ export function SettingsModal({
               <SearchResults query={query.trim()} hits={searchHits} onSelect={jumpToSetting} />
             ) : (
               <>
-                {safeTab === 'appearance' && <AppearanceSettings flashId={flashRowId} />}
+                {safeTab === 'appearance' && <AppearanceSettings flashId={flashRowId} language={settings.uiLanguage} />}
                 {safeTab === 'hud' && (
                   <PrompterSettingsTab
                     prompter={settings.prompter}
@@ -958,15 +962,15 @@ function SearchResults({ query, hits, onSelect }: { query: string; hits: SearchE
     return (
       <div className="settings-search-empty">
         <RiSearchLine size={24} />
-        <strong>没有找到与 “{query}” 相关的设置</strong>
-        <p>试试搜索「外观」「模型」「Key」「浮窗」「语速」「转写」或「快捷键」。</p>
+        <strong>{tr('没有找到与 “{0}” 相关的设置', query)}</strong>
+        <p>{tr('试试搜索「外观」「模型」「Key」「浮窗」「语速」「转写」或「快捷键」。')}</p>
       </div>
     );
   }
 
   return (
     <div className="settings-canvas">
-      <Group title="匹配项">
+      <Group title={tr('匹配项')}>
         {hits.map((hit) => (
           <button key={hit.id} type="button" className="settings-search-hit" onClick={() => onSelect(hit)}>
             <span className="settings-search-hit__text">
@@ -986,8 +990,9 @@ function SearchResults({ query, hits, onSelect }: { query: string; hits: SearchE
 
 // ── App UI Appearance ───────────────────────────────────────────────────────
 
-function AppearanceSettings({ flashId }: { flashId: string | null }) {
+function AppearanceSettings({ flashId, language }: { flashId: string | null; language: SettingsView['uiLanguage'] }) {
   const studioTheme = useStudioTheme();
+  const { message } = App.useApp();
   const activeThemeIdx = Math.max(
     0,
     STUDIO_THEMES.findIndex((t) => t.id === studioTheme.themeId),
@@ -995,15 +1000,30 @@ function AppearanceSettings({ flashId }: { flashId: string | null }) {
 
   return (
     <div className="settings-canvas">
-      <Group title="应用界面外观">
+      <Group title={tr('应用界面外观')}>
+        <Row id="app-language" flashId={flashId} label={tr('界面语言')} hint={tr('更改界面语言，不影响语音转写。')}>
+          <Segmented
+            aria-label={tr('界面语言')}
+            options={[
+              { label: tr('跟随系统'), value: 'system' },
+              { label: '简体中文', value: 'zh-CN' },
+              { label: 'English', value: 'en' },
+            ]}
+            value={language ?? 'system'}
+            onChange={(value) => {
+              void enqueueSettingsUpdate({ uiLanguage: languagePreference(value) })
+                .catch((err) => message.error(cleanError(err)));
+            }}
+          />
+        </Row>
         <Row
           id="app-appearance"
           flashId={flashId}
-          label="显示模式"
+          label={tr('显示模式')}
           hint={
             studioTheme.appearancePref === 'system'
-              ? `当前随系统自动切换（${studioTheme.appearance === 'dark' ? '深色' : '浅色'}）`
-              : '支持跟随系统自动切换，或固定浅色 / 低眩光纯黑深色'
+              ? tr('当前随系统自动切换（{0}）', studioTheme.appearance === 'dark' ? tr('深色') : tr('浅色'))
+              : tr('支持跟随系统自动切换，或固定浅色 / 低眩光纯黑深色')
           }
         >
           <Segmented
@@ -1012,7 +1032,7 @@ function AppearanceSettings({ flashId }: { flashId: string | null }) {
                 label: (
                   <span className="settings-seg-opt">
                     <RiComputerLine size={14} />
-                    跟随系统
+                    {tr('跟随系统')}
                   </span>
                 ),
                 value: 'system',
@@ -1021,7 +1041,7 @@ function AppearanceSettings({ flashId }: { flashId: string | null }) {
                 label: (
                   <span className="settings-seg-opt">
                     <RiSunLine size={14} />
-                    浅色
+                    {tr('浅色')}
                   </span>
                 ),
                 value: 'light',
@@ -1030,7 +1050,7 @@ function AppearanceSettings({ flashId }: { flashId: string | null }) {
                 label: (
                   <span className="settings-seg-opt">
                     <RiMoonClearLine size={14} />
-                    深色
+                    {tr('深色')}
                   </span>
                 ),
                 value: 'dark',
@@ -1040,11 +1060,11 @@ function AppearanceSettings({ flashId }: { flashId: string | null }) {
             onChange={(v) => studioTheme.setAppearance(v as StudioAppearancePreference)}
           />
         </Row>
-        <Field id="app-palette" flashId={flashId} label="界面色板" hint="调整整个应用的画布质感与行动强调色，不影响生成的幻灯片风格">
+        <Field id="app-palette" flashId={flashId} label={tr('界面色板')} hint={tr('调整整个应用的画布质感与行动强调色，不影响生成的幻灯片风格')}>
           <div
             className="style-picker style-picker--3col"
             role="radiogroup"
-            aria-label="界面色板"
+            aria-label={tr('界面色板')}
             onKeyDown={(e) => handleRadioGroupKeyDown(e, STUDIO_THEMES, activeThemeIdx, (item) => studioTheme.setThemeId(item.id))}
           >
             {STUDIO_THEMES.map((item, idx) => {
@@ -1090,7 +1110,7 @@ function AppearanceSettings({ flashId }: { flashId: string | null }) {
             })}
           </div>
         </Field>
-        <Row id="app-contrast" flashId={flashId} label="界面对比度" hint="微调文字与边框的清晰度，默认 100%">
+        <Row id="app-contrast" flashId={flashId} label={tr('界面对比度')} hint={tr('微调文字与边框的清晰度，默认 100%')}>
           <div className="studio-contrast-ctrl">
             <Slider
               min={70}
@@ -1104,7 +1124,7 @@ function AppearanceSettings({ flashId }: { flashId: string | null }) {
             <span className="settings-value studio-contrast-val">{studioTheme.contrast}%</span>
             {studioTheme.contrast !== 100 && (
               <Button size="small" onClick={() => studioTheme.setContrast(100)}>
-                恢复默认
+                {tr('恢复默认')}
               </Button>
             )}
           </div>
@@ -1119,8 +1139,8 @@ function AppearanceSettings({ flashId }: { flashId: string | null }) {
 export type PreviewSurface = 'hud' | 'console';
 
 const CONSOLE_THEMES: { value: ConsoleTheme; label: string; hint: string }[] = [
-  { value: 'dark', label: '深色', hint: '低眩光暗底，暗场演讲更护眼' },
-  { value: 'light', label: '浅色', hint: '白底黑字，明亮会议室阅读更清晰' },
+  { value: 'dark', get label() { return tr('深色'); }, get hint() { return tr('低眩光暗底，暗场演讲更护眼'); } },
+  { value: 'light', get label() { return tr('浅色'); }, get hint() { return tr('白底黑字，明亮会议室阅读更清晰'); } },
 ];
 
 function PrompterSettingsTab({
@@ -1147,6 +1167,10 @@ function PrompterSettingsTab({
   flashId: string | null;
 }) {
   const { message } = App.useApp();
+  const locale = uiLocale();
+  const fontSizeOptions = useMemo(() => FONT_SIZES.map((o) => ({ ...o })), [locale]);
+  const widthOptions = useMemo(() => WIDTHS.map((o) => ({ ...o })), [locale]);
+  const dockOptions = useMemo(() => DOCKS.map((o) => ({ ...o })), [locale]);
   const effectivePrompter: PrompterSettings = {
     autoShowOnPresent: prompter?.autoShowOnPresent ?? true,
     mode: prompter?.mode ?? fallbackMode ?? 'verbatim',
@@ -1199,26 +1223,26 @@ function PrompterSettingsTab({
 
   return (
     <div className="settings-canvas">
-      <section className="prompter-surface" aria-label="提词视图配置">
+      <section className="prompter-surface" aria-label={tr('提词视图配置')}>
         <div className="prompter-preview-bar">
           <Segmented
             className="prompter-surface-tabs"
-            aria-label="选择要配置的提词视图"
+            aria-label={tr('选择要配置的提词视图')}
             options={[
-              { label: '单屏顶部浮窗', value: 'hud' },
-              { label: '双屏演讲工作台', value: 'console' },
+              { label: tr('单屏顶部浮窗'), value: 'hud' },
+              { label: tr('双屏演讲工作台'), value: 'console' },
             ]}
             value={activeSurface}
             onChange={(v) => setActiveSurface(v as PreviewSurface)}
           />
           <div className="prompter-preview-mode">
-            <span className="prompter-preview-mode__label">预览</span>
+            <span className="prompter-preview-mode__label">{tr('预览')}</span>
             <Segmented
               size="small"
-              aria-label="切换预览内容模式"
+              aria-label={tr('切换预览内容模式')}
               options={[
-                { label: '指导卡', value: 'guidance' },
-                { label: '口播稿', value: 'verbatim' },
+                { label: tr('指导卡'), value: 'guidance' },
+                { label: tr('口播稿'), value: 'verbatim' },
               ]}
               value={previewMode}
               onChange={(v) => setPreviewMode(v as CardMode)}
@@ -1250,15 +1274,15 @@ function PrompterSettingsTab({
         <div
           className="settings-group__body prompter-surface__panel"
           role="tabpanel"
-          aria-label={activeSurface === 'hud' ? '单屏顶部浮窗设置' : '双屏演讲工作台设置'}
+          aria-label={activeSurface === 'hud' ? tr('单屏顶部浮窗设置') : tr('双屏演讲工作台设置')}
         >
           {activeSurface === 'hud' ? (
             <>
-              <Field id="hud-style" flashId={flashId} label="样式" hint="按放映环境和自己的习惯挑一种">
+              <Field id="hud-style" flashId={flashId} label={tr('样式')} hint={tr('按放映环境和自己的习惯挑一种')}>
                 <div
                   className="style-picker"
                   role="radiogroup"
-                  aria-label="顶部浮窗样式"
+                  aria-label={tr('顶部浮窗样式')}
                   onKeyDown={(e) => handleRadioGroupKeyDown(e, HUD_STYLES, activeHudStyleIdx, (s) => setHud({ style: s.value }))}
                 >
                   {HUD_STYLES.map((s, idx) => (
@@ -1286,13 +1310,13 @@ function PrompterSettingsTab({
                   ))}
                 </div>
               </Field>
-              <Row id="hud-fontSize" flashId={flashId} label="文字大小" hint="离屏幕远就调大">
-                <Segmented options={FONT_SIZES} value={nearest(FONT_SIZES, hud.fontSize)} onChange={(fontSize) => setHud({ fontSize })} />
+              <Row id="hud-fontSize" flashId={flashId} label={tr('文字大小')} hint={tr('离屏幕远就调大')}>
+                <Segmented options={fontSizeOptions} value={nearest(FONT_SIZES, hud.fontSize)} onChange={(fontSize) => setHud({ fontSize })} />
               </Row>
-              <Row id="hud-width" flashId={flashId} label="宽度" hint="越宽一行字越多，视线移动也越大">
-                <Segmented options={WIDTHS} value={nearest(WIDTHS, hud.width)} onChange={(width) => setHud({ width })} />
+              <Row id="hud-width" flashId={flashId} label={tr('宽度')} hint={tr('越宽一行字越多，视线移动也越大')}>
+                <Segmented options={widthOptions} value={nearest(WIDTHS, hud.width)} onChange={(width) => setHud({ width })} />
               </Row>
-              <Row id="hud-opacity" flashId={flashId} label="背景深浅" hint="淡一些能透出后面的内容">
+              <Row id="hud-opacity" flashId={flashId} label={tr('背景深浅')} hint={tr('淡一些能透出后面的内容')}>
                 <div className="studio-contrast-ctrl">
                   <Slider
                     min={60}
@@ -1310,32 +1334,32 @@ function PrompterSettingsTab({
               <Row
                 id="hud-dock"
                 flashId={flashId}
-                label="停在哪条边"
+                label={tr('停在哪条边')}
                 hint={
                   dragKey
-                    ? `都在那条边的中间，按 ${dragKey} 解锁后也能直接拖`
-                    : '都在那条边的中间，解锁拖动后也能直接拖'
+                    ? tr('都在那条边的中间，按 {0} 解锁后也能直接拖', dragKey)
+                    : tr('都在那条边的中间，解锁拖动后也能直接拖')
                 }
               >
-                <Segmented options={DOCKS} value={hud.dock} onChange={(dock) => setHud({ dock })} />
+                <Segmented options={dockOptions} value={hud.dock} onChange={(dock) => setHud({ dock })} />
               </Row>
               <Row
                 id="hud-screen"
                 flashId={flashId}
-                label="在哪块屏幕"
-                hint={dragKey ? `按 ${dragKey} 解锁后可直接将顶部浮窗拖到其他屏幕顶部` : '解锁拖动后可直接拖到其他屏幕顶部'}
+                label={tr('在哪块屏幕')}
+                hint={dragKey ? tr('按 {0} 解锁后可直接将顶部浮窗拖到其他屏幕顶部', dragKey) : tr('解锁拖动后可直接拖到其他屏幕顶部')}
                 below={
                   !screen.internal && (
                     <p className="settings-warning">
-                      已开启防录屏保护，但部分应用整屏共享仍可能拍到浮窗（共享屏幕时请只共享放映窗口），且看得到这块屏幕的人也能直接看到。别把它放在投影或观众面前的屏幕上；拔掉这块屏后，浮窗会自动回到笔记本屏幕。
+                      {tr('已开启防录屏保护，但部分应用整屏共享仍可能拍到浮窗（共享屏幕时请只共享放映窗口），且看得到这块屏幕的人也能直接看到。别把它放在投影或观众面前的屏幕上；拔掉这块屏后，浮窗会自动回到笔记本屏幕。')}
                     </p>
                   )
                 }
               >
-                <span className="settings-value">{screen.internal ? '笔记本屏幕' : `「${screen.name}」`}</span>
+                <span className="settings-value">{screen.internal ? tr('笔记本屏幕') : tr('「{0}」', screen.name)}</span>
                 {!screen.internal && (
                   <Button size="small" onClick={() => setHud({ dock: 'top', displayId: null })}>
-                    回到笔记本屏幕
+                    {tr('回到笔记本屏幕')}
                   </Button>
                 )}
               </Row>
@@ -1345,13 +1369,13 @@ function PrompterSettingsTab({
               <Field
                 id="console-theme"
                 flashId={flashId}
-                label="工作台主题"
-                hint="双屏扩展放映时演讲者屏幕的配色，独立于单屏顶部浮窗"
+                label={tr('工作台主题')}
+                hint={tr('双屏扩展放映时演讲者屏幕的配色，独立于单屏顶部浮窗')}
               >
                 <div
                   className="style-picker style-picker--2col"
                   role="radiogroup"
-                  aria-label="双屏演讲工作台主题"
+                  aria-label={tr('双屏演讲工作台主题')}
                   onKeyDown={(e) =>
                     handleRadioGroupKeyDown(e, CONSOLE_THEMES, activeConsoleThemeIdx, (t) => setConsole({ theme: t.value }))
                   }
@@ -1392,15 +1416,15 @@ function PrompterSettingsTab({
               <Row
                 id="console-fontSize"
                 flashId={flashId}
-                label="正文字号"
-                hint="控制演讲工作台指导卡与口播稿阅读字号（放映中也可按 + / - 调节）"
+                label={tr('正文字号')}
+                hint={tr('控制演讲工作台指导卡与口播稿阅读字号（放映中也可按 + / - 调节）')}
               >
                 <div className="console-font-ctrl">
                   <button
                     type="button"
                     className="console-font-step"
                     disabled={consoleFontSize <= 16}
-                    aria-label="减小工作台字号"
+                    aria-label={tr('减小工作台字号')}
                     onClick={() => stepConsoleFont(-1)}
                   >
                     A-
@@ -1419,7 +1443,7 @@ function PrompterSettingsTab({
                     type="button"
                     className="console-font-step"
                     disabled={consoleFontSize >= 30}
-                    aria-label="增大工作台字号"
+                    aria-label={tr('增大工作台字号')}
                     onClick={() => stepConsoleFont(1)}
                   >
                     A+
@@ -1432,12 +1456,12 @@ function PrompterSettingsTab({
         </div>
       </section>
 
-      <Group title="通用提词偏好">
+      <Group title={tr('通用提词偏好')}>
         <Row
           id="prompter-autoShowOnPresent"
           flashId={flashId}
-          label="放映时自动开启提词"
-          hint="单屏显示顶部浮窗，双屏扩展显示演讲工作台；结束放映后自动收起"
+          label={tr('放映时自动开启提词')}
+          hint={tr('单屏显示顶部浮窗，双屏扩展显示演讲工作台；结束放映后自动收起')}
         >
           <Switch
             checked={effectivePrompter.autoShowOnPresent}
@@ -1447,13 +1471,13 @@ function PrompterSettingsTab({
         <Row
           id="prompter-mode"
           flashId={flashId}
-          label="默认内容模式"
-          hint="单屏顶部浮窗与双屏演讲工作台共享此模式；放映中切换也会自动记住"
+          label={tr('默认内容模式')}
+          hint={tr('单屏顶部浮窗与双屏演讲工作台共享此模式；放映中切换也会自动记住')}
         >
           <Segmented
             options={[
-              { label: '指导卡', value: 'guidance' },
-              { label: '口播稿', value: 'verbatim' },
+              { label: tr('指导卡'), value: 'guidance' },
+              { label: tr('口播稿'), value: 'verbatim' },
             ]}
             value={effectivePrompter.mode}
             onChange={(nextMode) => {
@@ -1466,13 +1490,13 @@ function PrompterSettingsTab({
         <Row
           id="prompter-scriptLayout"
           flashId={flashId}
-          label="口播稿排版"
-          hint="分句排版按气口拆成 01 / 02 短句，整段排版为连续段落；单双屏同步生效"
+          label={tr('口播稿排版')}
+          hint={tr('分句排版按气口拆成 01 / 02 短句，整段排版为连续段落；单双屏同步生效')}
         >
           <Segmented
             options={[
-              { label: '分句排版', value: 'beats' },
-              { label: '整段排版', value: 'paragraph' },
+              { label: tr('分句排版'), value: 'beats' },
+              { label: tr('整段排版'), value: 'paragraph' },
             ]}
             value={effectivePrompter.scriptLayout}
             onChange={(scriptLayout) => {
@@ -1538,7 +1562,7 @@ function HudPreview({
           look={hud}
           page={{ slide: 3, total: 12 }}
           mode={mode}
-          modeLabel={mode === 'guidance' ? '指导卡' : '口播稿'}
+          modeLabel={mode === 'guidance' ? tr('指导卡') : tr('口播稿')}
           stealth
           pace={{ hud: PREVIEW_PACE_HUD, showClock }}
           shortcuts={shortcuts}
@@ -1583,7 +1607,7 @@ function ConsoleMiniPreview({
 
   return (
     <div className="hud-mock-frame hud-mock-frame--console">
-      <div className="pr-mini" data-theme={theme} aria-label="双屏演讲工作台预览">
+      <div className="pr-mini" data-theme={theme} aria-label={tr('双屏演讲工作台预览')}>
         <div className="pr-mini__topbar">
           <div className="pr-mini__left">
             <span className="pr-mini__dots" aria-hidden="true">
@@ -1605,14 +1629,14 @@ function ConsoleMiniPreview({
             )}
           </div>
 
-          <div className="pr-mini__seg" role="tablist" aria-label="工作台预览模式">
+          <div className="pr-mini__seg" role="tablist" aria-label={tr('工作台预览模式')}>
             <button
               type="button"
               role="tab"
               aria-selected={mode === 'guidance'}
               onClick={() => onModeChange('guidance')}
             >
-              指导卡
+              {tr('指导卡')}
             </button>
             <button
               type="button"
@@ -1620,14 +1644,14 @@ function ConsoleMiniPreview({
               aria-selected={mode === 'verbatim'}
               onClick={() => onModeChange('verbatim')}
             >
-              口播稿
+              {tr('口播稿')}
             </button>
           </div>
 
           <div className="pr-mini__right" aria-hidden="true">
-            <span>黑屏</span>
-            <span>显示 ▾</span>
-            <span>结束</span>
+            <span>{tr('黑屏')}</span>
+            <span>{tr('显示 ▾')}</span>
+            <span>{tr('结束')}</span>
           </div>
         </div>
 
@@ -1635,7 +1659,7 @@ function ConsoleMiniPreview({
           <div className="pr-mini__rail" aria-hidden="true">
             <div className="pr-mini__slide-group">
               <div className="pr-mini__slide-meta">
-                <span>大屏正在放映 · P3</span>
+                <span>{tr('大屏正在放映 · P3')}</span>
                 <span>01:12 / 01:30</span>
               </div>
               <div className="pr-mini__slide-card">
@@ -1651,7 +1675,7 @@ function ConsoleMiniPreview({
 
             <div className="pr-mini__slide-group is-next">
               <div className="pr-mini__slide-meta">
-                <span>下一页 · P4</span>
+                <span>{tr('下一页 · P4')}</span>
                 <span>01:15</span>
               </div>
               <div className="pr-mini__slide-card">
@@ -1666,7 +1690,7 @@ function ConsoleMiniPreview({
           </div>
 
           <div className="pr-mini__stage">
-            <div className="pr-mini__kicker">03 · 核心方案与数据验证</div>
+            <div className="pr-mini__kicker">{tr('03 · 核心方案与数据验证')}</div>
             {mode === 'guidance' ? (
               <div className="pr-mini__guidance">
                 <div className="pr-mini__headline" style={{ fontSize: scaledHeadPx }}>
@@ -1755,13 +1779,13 @@ type LlmPatch = Partial<LlmSettings> & { apiKey?: string | null };
 
 const LLM_PRESETS: { label: string; brand: ModelBrand; baseUrl: string; model: string; assistModel: string; vision: boolean; hint: string }[] = [
   {
-    label: '阿里云百炼',
+    get label() { return tr('阿里云百炼'); },
     brand: 'qwen',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     model: 'qwen-vl-max',
     assistModel: 'qwen-plus',
     vision: true,
-    hint: '国内直连；qwen-vl-max 能看懂页面图表，只用纯文字模型可改填 qwen-plus 并关掉「发送页面画面」',
+    get hint() { return tr('国内直连；qwen-vl-max 能看懂页面图表，只用纯文字模型可改填 qwen-plus 并关掉「发送页面画面」'); },
   },
   {
     label: 'DeepSeek',
@@ -1770,16 +1794,16 @@ const LLM_PRESETS: { label: string; brand: ModelBrand; baseUrl: string; model: s
     model: 'deepseek-chat',
     assistModel: 'deepseek-chat',
     vision: false,
-    hint: '国内直连；纯文本模型，依据 PPT 提取的文字、表格和备注写稿与答辩',
+    get hint() { return tr('国内直连；纯文本模型，依据 PPT 提取的文字、表格和备注写稿与答辩'); },
   },
   {
-    label: '硅基流动',
+    get label() { return tr('硅基流动'); },
     brand: 'qwen',
     baseUrl: 'https://api.siliconflow.cn/v1',
     model: 'Qwen/Qwen2.5-VL-72B-Instruct',
     assistModel: 'Qwen/Qwen2.5-32B-Instruct',
     vision: true,
-    hint: '国内直连；支持通义千问视觉与文本模型、DeepSeek 等',
+    get hint() { return tr('国内直连；支持通义千问视觉与文本模型、DeepSeek 等'); },
   },
   {
     label: 'OpenAI',
@@ -1788,16 +1812,16 @@ const LLM_PRESETS: { label: string; brand: ModelBrand; baseUrl: string; model: s
     model: 'gpt-4o',
     assistModel: 'gpt-4o-mini',
     vision: true,
-    hint: 'gpt-4o 看画面写提词卡，gpt-4o-mini 负责低延迟现场答辩',
+    get hint() { return tr('gpt-4o 看画面写提词卡，gpt-4o-mini 负责低延迟现场答辩'); },
   },
   {
-    label: '本机 Ollama',
+    get label() { return tr('本机 Ollama'); },
     brand: 'ollama',
     baseUrl: 'http://127.0.0.1:11434/v1',
     model: 'qwen2.5:14b',
     assistModel: 'qwen2.5:7b',
     vision: false,
-    hint: '本机离线运行，免填 Key，文稿不出电脑；装了 qwen2.5vl 等视觉模型可打开「发送页面画面」',
+    get hint() { return tr('本机离线运行，免填 Key，文稿不出电脑；装了 qwen2.5vl 等视觉模型可打开「发送页面画面」'); },
   },
 ];
 
@@ -1808,7 +1832,7 @@ function activeProviderLabel(settings: SettingsView): string {
   try {
     return new URL(settings.llm.baseUrl).host;
   } catch {
-    return '所选模型服务';
+    return tr('所选模型服务');
   }
 }
 
@@ -1884,7 +1908,7 @@ function AiLlmSettings({
         isActive: true,
       },
     ];
-  }, [settings]);
+  }, [uiLocale(), settings]);
 
   const activeProfileId = settings.activeLlmProfileId ?? profiles.find((p) => p.isActive)?.id ?? profiles[0].id;
   const [selectedId, setSelectedId] = useState<string>(activeProfileId);
@@ -2088,7 +2112,7 @@ function AiLlmSettings({
       });
       setSelectedId(newId);
       setPing(null);
-      message.success(`已添加 API 配置「${preset.name}」`);
+      message.success(tr('已添加 API 配置「{0}」', preset.name));
     } catch {
       /* already toasted */
     }
@@ -2101,7 +2125,7 @@ function AiLlmSettings({
       await enqueueSettingsUpdate({ deleteLlmProfileId: target.id });
       const fallback = profiles.find((p) => p.id !== target.id);
       if (fallback) setSelectedId(fallback.id);
-      message.info(`已删除 API 配置「${target.name}」`);
+      message.info(tr('已删除 API 配置「{0}」', target.name));
     } catch (err) {
       message.error(cleanError(err));
     }
@@ -2142,10 +2166,10 @@ function AiLlmSettings({
       }
       stage = 'save';
       await upsertProfile({ id: profileId, apiKey: key, activate: false });
-      message.success(`${currentProfile.name} API Key 已保存`);
+      message.success(tr('{0} API Key 已保存', currentProfile.name));
     } catch (err) {
       if (seq !== saveKeySeqRef.current) return;
-      message.error(stage === 'save' ? `保存失败：${cleanError(err)}` : `这个 Key 验证失败：${cleanError(err)}`);
+      message.error(stage === 'save' ? tr('保存失败：{0}', cleanError(err)) : tr('这个 Key 验证失败：{0}', cleanError(err)));
       throw err;
     }
   };
@@ -2163,7 +2187,7 @@ function AiLlmSettings({
         (liveProfileRef.current.id === profileId ? liveProfileRef.current.model : model).trim() || model;
       const ms = await api.pingModel(targetModel, { profileId });
       if (seq !== pingSeqRef.current) return;
-      setPing({ target: `${profileId}:${targetModel}`, ok: true, text: `可用 · ${(ms / 1000).toFixed(1)}s` });
+      setPing({ target: `${profileId}:${targetModel}`, ok: true, text: tr('可用 · {0}s', (ms / 1000).toFixed(1)) });
     } catch (err) {
       if (seq !== pingSeqRef.current) return;
       setPing({ target: `${profileId}:${targetModel}`, ok: false, text: cleanError(err) });
@@ -2186,7 +2210,7 @@ function AiLlmSettings({
 
   const geminiOptions = useMemo(
     () => modelOptions(profileModels, selected.model, RECOMMENDED),
-    [profileModels, selected.model],
+    [uiLocale(), profileModels, selected.model],
   );
 
   const addMenuItems = [
@@ -2196,7 +2220,7 @@ function AiLlmSettings({
       label: 'Google Gemini',
       onClick: () =>
         void handleAddProfile({
-          name: profiles.some((p) => p.name === 'Google Gemini') ? 'Google Gemini (备用)' : 'Google Gemini',
+          name: profiles.some((p) => p.name === 'Google Gemini') ? tr('Google Gemini (备用)') : 'Google Gemini',
           provider: 'gemini',
           model: 'gemini-pro-latest',
         }),
@@ -2220,10 +2244,10 @@ function AiLlmSettings({
     {
       key: 'custom',
       icon: <RiCpuLine size={14} />,
-      label: '自定义 OpenAI 兼容',
+      label: tr('自定义 OpenAI 兼容'),
       onClick: () =>
         void handleAddProfile({
-          name: '自定义 API',
+          name: tr('自定义 API'),
           provider: 'openai',
           baseUrl: 'https://api.openai.com/v1',
           model: 'gpt-4o',
@@ -2233,15 +2257,15 @@ function AiLlmSettings({
   ];
 
   const advancedSummary = isOpenAi
-    ? `${selected.vision ? '识图开启' : '纯文本'} · 并发 ${settings.concurrency} 页`
-    : `并发 ${settings.concurrency} 页`;
+    ? tr('{0} · 并发 {1} 页', selected.vision ? tr('识图开启') : tr('纯文本'), settings.concurrency)
+    : tr('并发 {0} 页', settings.concurrency);
 
   const keySummaryText = (p: LlmProfileView): string => {
-    if (p.keySource === 'settings') return `已保存 Key · …${p.keyHint}`;
-    if (p.keySource === 'shared') return `复用共享 Key · …${p.keyHint}`;
-    if (p.keySource === 'env') return `环境变量 · …${p.keyHint}`;
-    if (p.keySource === 'local') return '本机免填 Key';
-    return '未配置 API Key';
+    if (p.keySource === 'settings') return tr('已保存 Key · …{0}', p.keyHint);
+    if (p.keySource === 'shared') return tr('复用共享 Key · …{0}', p.keyHint);
+    if (p.keySource === 'env') return tr('环境变量 · …{0}', p.keyHint);
+    if (p.keySource === 'local') return tr('本机免填 Key');
+    return tr('未配置 API Key');
   };
 
   return (
@@ -2249,11 +2273,11 @@ function AiLlmSettings({
       {/* 1. Multi-API Profile Roster */}
       <section className="settings-group" id="ai-provider" data-setting-id="ai-provider">
         <div className="agent-section-head">
-          <h2>API 配置</h2>
+          <h2>{tr('API 配置')}</h2>
           <Dropdown trigger={['click']} placement="bottomRight" menu={{ items: addMenuItems }}>
             <button type="button" className="agent-add-model-btn">
               <RiAddLine size={13} />
-              <span>添加 API</span>
+              <span>{tr('添加 API')}</span>
             </button>
           </Dropdown>
         </div>
@@ -2290,9 +2314,9 @@ function AiLlmSettings({
                   <div className="agent-provider-row__title">
                     <span className="agent-provider-row__name">{p.name}</span>
                     <span className="agent-provider-row__ver">
-                      {p.provider === 'gemini' ? 'Gemini' : 'OpenAI 兼容'}
+                      {p.provider === 'gemini' ? 'Gemini' : tr('OpenAI 兼容')}
                     </span>
-                    {isActive && <span className="agent-provider-row__badge">默认</span>}
+                    {isActive && <span className="agent-provider-row__badge">{tr('默认')}</span>}
                   </div>
                   <div className="agent-provider-row__status">
                     <span className={`agent-status-dot agent-status-dot--${ready ? 'ok' : 'warn'}`} />
@@ -2307,7 +2331,7 @@ function AiLlmSettings({
                   onClick={(e) => e.stopPropagation()}
                   onKeyDown={(e) => e.stopPropagation()}
                 >
-                  <Tooltip title={isActive ? '当前默认 API，开启其他配置即可切换' : `设为默认 API（${p.name}）`}>
+                  <Tooltip title={isActive ? tr('当前默认 API，开启其他配置即可切换') : tr('设为默认 API（{0}）', p.name)}>
                     <Switch
                       checked={isActive}
                       onChange={(checked) => {
@@ -2331,53 +2355,53 @@ function AiLlmSettings({
             </span>
             <h3>{selected.name}</h3>
             {selected.id === activeProfileId && (
-              <span className="agent-detail-head__active-pill">当前默认</span>
+              <span className="agent-detail-head__active-pill">{tr('当前默认')}</span>
             )}
           </div>
           <div className="agent-detail-head__right" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             {selected.id !== activeProfileId && (
               <Button size="small" type="primary" onClick={() => activateProfile(selected.id)}>
-                设为默认
+                {tr('设为默认')}
               </Button>
             )}
             {profiles.length > 1 && (
               <Popconfirm
-                title={`删除「${selected.name}」？`}
+                title={tr('删除「{0}」？', selected.name)}
                 description={
                   isWindowsChrome()
-                    ? '将同时移除此配置保存在本机加密存储中的专用 Key。'
-                    : '将同时移除此配置保存在钥匙串中的专用 Key。'
+                    ? tr('将同时移除此配置保存在本机加密存储中的专用 Key。')
+                    : tr('将同时移除此配置保存在钥匙串中的专用 Key。')
                 }
-                okText="删除"
-                cancelText="取消"
+                okText={tr('删除')}
+                cancelText={tr('取消')}
                 okButtonProps={{ danger: true }}
                 onConfirm={() => void handleDeleteProfile(selected)}
               >
                 <Button size="small" danger icon={<RiDeleteBinLine size={13} />}>
-                  删除
+                  {tr('删除')}
                 </Button>
               </Popconfirm>
             )}
           </div>
         </div>
 
-        <Group title="服务与认证">
-          <Row label="配置名称" hint="便于在设置和模型选择器中区分多个 API 通道">
+        <Group title={tr('服务与认证')}>
+          <Row label={tr('配置名称')} hint={tr('便于在设置和模型选择器中区分多个 API 通道')}>
             <div className="settings-input">
               <DraftInput
                 key={`name-${selected.id}`}
                 value={selected.name}
-                placeholder="如：Google Gemini / 阿里云百炼 / DeepSeek"
+                placeholder={tr('如：Google Gemini / 阿里云百炼 / DeepSeek')}
                 onSave={(name) => void patchSelected({ name: name.trim() || selected.name }).catch(() => {})}
               />
             </div>
           </Row>
 
           <Row
-            label="接口类型"
+            label={tr('接口类型')}
             below={
               isOpenAi ? (
-                <div className="settings-preset-strip" role="group" aria-label="快捷填入常见服务商">
+                <div className="settings-preset-strip" role="group" aria-label={tr('快捷填入常见服务商')}>
                   {LLM_PRESETS.map((p) => {
                     const isHit = activePreset === p;
                     return (
@@ -2416,7 +2440,7 @@ function AiLlmSettings({
                   ),
                   value: 'gemini',
                 },
-                { label: 'OpenAI 兼容', value: 'openai' },
+                { label: tr('OpenAI 兼容'), value: 'openai' },
               ]}
               value={selected.provider}
               onChange={(provider) => {
@@ -2435,7 +2459,7 @@ function AiLlmSettings({
           </Row>
 
           {isOpenAi && (
-            <Row label="接口地址">
+            <Row label={tr('接口地址')}>
               <div className="settings-input">
                 <DraftInput
                   key={`url-${selected.id}`}
@@ -2458,37 +2482,37 @@ function AiLlmSettings({
             keyHint={selected.keyHint}
             canClear={selected.hasOwnKey}
             statusLabels={{
-              settings: `已保存 · …${selected.keyHint}`,
-              shared: `复用共享 Key · …${selected.keyHint}`,
-              env: `环境变量 · …${selected.keyHint}`,
-              local: '本机免填',
-              none: '未配置',
+              settings: tr('已保存 · …{0}', selected.keyHint),
+              shared: tr('复用共享 Key · …{0}', selected.keyHint),
+              env: tr('环境变量 · …{0}', selected.keyHint),
+              local: tr('本机免填'),
+              none: tr('未配置'),
             }}
             placeholder={
               isReady
-                ? '粘贴新 Key 替换'
+                ? tr('粘贴新 Key 替换')
                 : isOpenAi
-                  ? '粘贴 API Key（sk-…），Ollama 免填'
-                  : '粘贴 Gemini API Key（AIza…）'
+                  ? tr('粘贴 API Key（sk-…），Ollama 免填')
+                  : tr('粘贴 Gemini API Key（AIza…）')
             }
-            saveLabel="验证保存"
+            saveLabel={tr('验证保存')}
             onSave={saveKey}
             onClear={async () => {
               await patchSelected({ apiKey: null });
-              message.info('已清除此配置保存的 Key');
+              message.info(tr('已清除此配置保存的 Key'));
             }}
           />
         </Group>
 
-        <Group title="模型与思考">
+        <Group title={tr('模型与思考')}>
           <Row
             id="ai-cardModel"
             flashId={flashId}
-            label="默认模型"
-            hint="PPT 创作、提词卡与会议纪要默认使用"
+            label={tr('默认模型')}
+            hint={tr('PPT 创作、提词卡与会议纪要默认使用')}
             below={
               <>
-                {modelsError && <p className="hint hint--error">读取模型列表失败：{modelsError}</p>}
+                {modelsError && <p className="hint hint--error">{tr('读取模型列表失败：{0}', modelsError)}</p>}
                 {ping && ping.target === `${selected.id}:${selected.model}` && (
                   <p className={`hint ${ping.ok ? 'hint--ok' : 'hint--error'}`}>{ping.text}</p>
                 )}
@@ -2506,7 +2530,7 @@ function AiLlmSettings({
                     void patchSelected(buildModelSwitchPatch(model))
                       .then(() => {
                         if (model.trim() && model.trim() !== selected.model) {
-                          message.warning(`已切换到 ${model.trim()}（注意：切换模型会使已有对话的 Prompt 缓存失效）`);
+                          message.warning(tr('已切换到 {0}（注意：切换模型会使已有对话的 Prompt 缓存失效）', model.trim()));
                         }
                       })
                       .catch(() => {})
@@ -2518,7 +2542,7 @@ function AiLlmSettings({
                   loading={pinging === selected.id}
                   disabled={!isReady}
                 >
-                  测试
+                  {tr('测试')}
                 </Button>
               </>
             ) : (
@@ -2534,7 +2558,7 @@ function AiLlmSettings({
                     try {
                       await patchSelected(buildModelSwitchPatch(model));
                       setPing(null);
-                      message.warning(`已切换到 ${model}（注意：切换模型会使已有对话的 Prompt 缓存失效）`);
+                      message.warning(tr('已切换到 {0}（注意：切换模型会使已有对话的 Prompt 缓存失效）', model));
                     } catch (err) {
                       message.error(cleanError(err));
                     }
@@ -2548,18 +2572,18 @@ function AiLlmSettings({
                   loading={pinging === selected.id}
                   disabled={!isReady}
                 >
-                  测试
+                  {tr('测试')}
                 </Button>
               </>
             )}
           </Row>
 
           <Row
-            label="思考强度"
-            hint="控制推理模型的思考深度（Gemini 自动映射 thinkingLevel / thinkingBudget；OpenAI 兼容自动映射 reasoning_effort / thinking_budget，不支持时自动降级），也可直接在对话栏切换"
+            label={tr('思考强度')}
+            hint={tr('控制推理模型的思考深度（Gemini 自动映射 thinkingLevel / thinkingBudget；OpenAI 兼容自动映射 reasoning_effort / thinking_budget，不支持时自动降级），也可直接在对话栏切换')}
           >
             {effortExplicitlyUnsupported ? (
-              <span className="agent-mono-value">该模型不支持手动调节</span>
+              <span className="agent-mono-value">{tr('该模型不支持手动调节')}</span>
             ) : (
               <Select
                 className="settings-select--compact"
@@ -2583,7 +2607,7 @@ function AiLlmSettings({
           >
             <span className="settings-disclosure__title">
               <RiArrowRightSLine size={15} className="settings-disclosure__arrow" aria-hidden="true" />
-              <span>高级选项</span>
+              <span>{tr('高级选项')}</span>
             </span>
             {!advancedOpen && <span className="settings-disclosure__summary">{advancedSummary}</span>}
           </button>
@@ -2594,8 +2618,8 @@ function AiLlmSettings({
                 <Row
                   id="ai-vision"
                   flashId={flashId}
-                  label="发送页面画面"
-                  hint="多模态模型识图写卡；纯文本模型请关闭"
+                  label={tr('发送页面画面')}
+                  hint={tr('多模态模型识图写卡；纯文本模型请关闭')}
                 >
                   <Switch
                     checked={selected.vision}
@@ -2604,14 +2628,14 @@ function AiLlmSettings({
                 </Row>
               )}
 
-              <Row id="ai-concurrency" flashId={flashId} label="生成并发数" hint="同时生成页数，遇到限流时调小">
+              <Row id="ai-concurrency" flashId={flashId} label={tr('生成并发数')} hint={tr('同时生成页数，遇到限流时调小')}>
                 <InputNumber
                   min={1}
                   max={8}
                   value={settings.concurrency}
                   onChange={updateConcurrency}
-                  suffix="页"
-                  style={{ width: 96 }}
+                  suffix={countNoun('页', settings.concurrency)}
+                  style={{ width: 118 }}
                 />
               </Row>
             </div>
@@ -2622,11 +2646,11 @@ function AiLlmSettings({
           <RiShieldCheckLine size={14} />{' '}
           {settings.keychainEncrypted === false
             ? isWindowsChrome()
-              ? '当前系统凭据加密不可用：API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘。'
-              : '当前系统钥匙串加密不可用：API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘。'
+              ? tr('当前系统凭据加密不可用：API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘。')
+              : tr('当前系统钥匙串加密不可用：API Key 仅在本次运行期间保存在内存中，不会明文写入磁盘。')
             : isWindowsChrome()
-              ? '每个 API 配置的 Key 均独立经 Windows 系统凭据加密保存，请求仅发送给对应服务商。'
-              : '每个 API 配置的 Key 均独立经 macOS 系统钥匙串加密保存，请求仅发送给对应服务商。'}
+              ? tr('每个 API 配置的 Key 均独立经 Windows 系统凭据加密保存，请求仅发送给对应服务商。')
+              : tr('每个 API 配置的 Key 均独立经 macOS 系统钥匙串加密保存，请求仅发送给对应服务商。')}
         </p>
       </div>
 
@@ -2640,12 +2664,12 @@ function AiLlmSettings({
       />
 
       {/* 4. Asset Library Auto-Tagging Switch */}
-      <Group title="PPT 资源库">
+      <Group title={tr('PPT 资源库')}>
         <Row
           id="ai-asset-auto-tag"
           flashId={flashId}
-          label="资源库入库自动 AI 识别标签与描述"
-          hint="导入图片或 SVG 时在后台静默识别分类、标签与用途摘要，不会覆盖你手动编辑过的字段"
+          label={tr('资源库入库自动 AI 识别标签与描述')}
+          hint={tr('导入图片或 SVG 时在后台静默识别分类、标签与用途摘要，不会覆盖你手动编辑过的字段')}
         >
           <Switch
             checked={settings.assetAutoTag !== false}
@@ -2729,24 +2753,24 @@ function WikiCompilerModelSection({
       return {
         ok: Boolean(agent?.agyDetected),
         text: agent?.agyDetected
-          ? '已检测到本机 Antigravity CLI，知识库编译将在无工具只读沙盒中执行。'
-          : '未检测到本机 Antigravity CLI，请前往「创作坊引擎」检查路径或安装。',
+          ? tr('已检测到本机 Antigravity CLI，知识库编译将在无工具只读沙盒中执行。')
+          : tr('未检测到本机 Antigravity CLI，请前往「创作坊引擎」检查路径或安装。'),
       };
     }
     if (custom.engine === 'claude-cli') {
       return {
         ok: Boolean(agent?.claudeDetected),
         text: agent?.claudeDetected
-          ? '已检测到本机 Claude Code CLI，知识库编译将在无工具只读沙盒中执行。'
-          : '未检测到本机 Claude Code CLI，请前往「创作坊引擎」检查路径或安装。',
+          ? tr('已检测到本机 Claude Code CLI，知识库编译将在无工具只读沙盒中执行。')
+          : tr('未检测到本机 Claude Code CLI，请前往「创作坊引擎」检查路径或安装。'),
       };
     }
     if (custom.engine === 'codex-cli') {
       return {
         ok: Boolean(agent?.codexDetected),
         text: agent?.codexDetected
-          ? '已检测到本机 Codex CLI，知识库编译将使用只读沙盒与结构化 Schema 输出。'
-          : '未检测到本机 Codex CLI，请前往「创作坊引擎」检查路径或安装。',
+          ? tr('已检测到本机 Codex CLI，知识库编译将使用只读沙盒与结构化 Schema 输出。')
+          : tr('未检测到本机 Codex CLI，请前往「创作坊引擎」检查路径或安装。'),
       };
     }
     const targetProfile =
@@ -2756,22 +2780,22 @@ function WikiCompilerModelSection({
     return {
       ok: keyReady,
       text: keyReady
-        ? `使用「${targetProfile.name}」的 API 通道编译项目知识库（不影响上方默认模型服务）。`
-        : `所选 API 配置「${targetProfile.name}」尚未填写 API Key，请先在上方补充或切换至其他模型。`,
+        ? tr('使用「{0}」的 API 通道编译项目知识库（不影响上方默认模型服务）。', targetProfile.name)
+        : tr('所选 API 配置「{0}」尚未填写 API Key，请先在上方补充或切换至其他模型。', targetProfile.name),
     };
-  }, [custom, agent, settings.llmProfiles, activeProfile]);
+  }, [uiLocale(), custom, agent, settings.llmProfiles, activeProfile]);
 
   return (
     <div className="agent-detail">
-      <Group title="项目知识库（LLM Wiki）编译">
+      <Group title={tr('项目知识库（LLM Wiki）编译')}>
         <Row
           id="ai-wiki-compiler"
           flashId={flashId}
-          label="编译模型来源"
+          label={tr('编译模型来源')}
           hint={
             isCustom
-              ? '用于资料投喂编译、口述笔记入库、会议事实合并与真题去重；支持自由切换任意 API 配置或本机 CLI 模型。'
-              : `当前跟随默认模型服务（${activeProfile.name} · ${activeProfile.model || '未指定'}），用于资料投喂、笔记与会议事实编译。`
+              ? tr('用于资料投喂编译、口述笔记入库、会议事实合并与真题去重；支持自由切换任意 API 配置或本机 CLI 模型。')
+              : tr('当前跟随默认模型服务（{0} · {1}），用于资料投喂、笔记与会议事实编译。', activeProfile.name, activeProfile.model || tr('未指定'))
           }
         >
           <Segmented
@@ -2785,21 +2809,21 @@ function WikiCompilerModelSection({
               }
             }}
             options={[
-              { label: '跟随默认服务', value: 'default' },
-              { label: '自定义（API / CLI）', value: 'custom' },
+              { label: tr('跟随默认服务'), value: 'default' },
+              { label: tr('自定义（API / CLI）'), value: 'custom' },
             ]}
           />
         </Row>
 
         {isCustom && controlledValue && (
           <Row
-            label="指定编译模型"
+            label={tr('指定编译模型')}
             hint={cliReadyHint?.text}
             below={
               cliReadyHint && !cliReadyHint.ok && custom?.engine !== 'builtin' ? (
                 <div style={{ marginTop: 6 }}>
                   <Button size="small" onClick={() => onTab('agent')}>
-                    前往配置 CLI 引擎 <RiArrowRightSLine size={14} />
+                    {tr('前往配置 CLI 引擎')} <RiArrowRightSLine size={14} />
                   </Button>
                 </div>
               ) : undefined
@@ -3080,16 +3104,16 @@ function StudioAgentTab({
   const providers: ProviderMeta[] = [
     {
       id: 'builtin',
-      name: '内置 Agent',
+      name: tr('内置 Agent'),
       icon: <RiCpuLine size={16} />,
       dotTone: hasKey ? 'ok' : 'warn',
       statusSummary: hasKey
-        ? `已就绪 · ${(settings.llmProfiles?.length ?? 1) > 1 ? `${settings.llmProfiles!.length} 个 API 配置 · ` : ''}${activeProviderLabel(settings)}${activeBuiltinModel ? ` · ${activeBuiltinModel}` : ''}`
-        : '未配置 API Key · 请先在「模型服务」填写',
+        ? tr('已就绪 · {0}{1}{2}', (settings.llmProfiles?.length ?? 1) > 1 ? (tr('{0} 个 API 配置 ·', settings.llmProfiles!.length) + ' ') : '', activeProviderLabel(settings), activeBuiltinModel ? ` · ${activeBuiltinModel}` : '')
+        : tr('未配置 API Key · 请先在「模型服务」填写'),
       statusDetail: hasKey
-        ? `复用「模型服务」中的 API 配置（当前默认：${activeProviderLabel(settings)}），支持原生 Tool-Calling、思考强度与 Prompt 缓存。`
-        : '尚未配置可用 API Key，前往「模型服务」添加或填写 API 配置后即可使用内置 Agent。',
-      protocolBadge: 'API 运行时',
+        ? tr('复用「模型服务」中的 API 配置（当前默认：{0}），支持原生 Tool-Calling、思考强度与 Prompt 缓存。', activeProviderLabel(settings))
+        : tr('尚未配置可用 API Key，前往「模型服务」添加或填写 API 配置后即可使用内置 Agent。'),
+      protocolBadge: tr('API 运行时'),
     },
     {
       id: 'codex-cli',
@@ -3104,17 +3128,17 @@ function StudioAgentTab({
               ? 'ok'
               : 'err',
       statusSummary: checks['codex-cli']?.checking
-        ? '正在检查连接…'
+        ? tr('正在检查连接…')
         : checks['codex-cli']?.detail
           ? checks['codex-cli']!.detail!
           : agent.codexDetected
-            ? `已检测到 · ${agent.codexPath}`
-            : '未检测 · 本机未在 PATH 中找到 codex',
+            ? tr('已检测到 · {0}', agent.codexPath)
+            : tr('未检测 · 本机未在 PATH 中找到 codex'),
       statusDetail:
         checks['codex-cli']?.detail ??
         (agent.codexDetected
-          ? `已检测到可执行文件 ${agent.codexPath}，直接复用本机 codex login 登录态。`
-          : '未在默认路径找到 codex，请先安装 Codex CLI 或在下方指定绝对路径。'),
+          ? tr('已检测到可执行文件 {0}，直接复用本机 codex login 登录态。', agent.codexPath)
+          : tr('未在默认路径找到 codex，请先安装 Codex CLI 或在下方指定绝对路径。')),
       version: checks['codex-cli']?.version ?? null,
       protocolBadge: 'Codex CLI',
     },
@@ -3131,17 +3155,17 @@ function StudioAgentTab({
               ? 'ok'
               : 'err',
       statusSummary: checks['claude-cli']?.checking
-        ? '正在检查连接…'
+        ? tr('正在检查连接…')
         : checks['claude-cli']?.detail
           ? checks['claude-cli']!.detail!
           : agent.claudeDetected
-            ? `已检测到 · ${agent.claudePath}`
-            : '未检测 · 本机未在 PATH 中找到 claude',
+            ? tr('已检测到 · {0}', agent.claudePath)
+            : tr('未检测 · 本机未在 PATH 中找到 claude'),
       statusDetail:
         checks['claude-cli']?.detail ??
         (agent.claudeDetected
-          ? `已检测到可执行文件 ${agent.claudePath}，直接复用本机 claude auth login 登录态。`
-          : '未在默认路径找到 claude，请先安装 Claude Code CLI 或在下方指定绝对路径。'),
+          ? tr('已检测到可执行文件 {0}，直接复用本机 claude auth login 登录态。', agent.claudePath)
+          : tr('未在默认路径找到 claude，请先安装 Claude Code CLI 或在下方指定绝对路径。')),
       version: checks['claude-cli']?.version ?? null,
       protocolBadge: 'Claude Code CLI',
     },
@@ -3158,17 +3182,17 @@ function StudioAgentTab({
               ? 'ok'
               : 'err',
       statusSummary: checks['antigravity-cli']?.checking
-        ? '正在检查连接…'
+        ? tr('正在检查连接…')
         : checks['antigravity-cli']?.detail
           ? checks['antigravity-cli']!.detail!
           : agent.agyDetected
-            ? `已检测到 · ${agent.agyPath}`
-            : '未检测 · 本机未在 PATH 中找到 agy',
+            ? tr('已检测到 · {0}', agent.agyPath)
+            : tr('未检测 · 本机未在 PATH 中找到 agy'),
       statusDetail:
         checks['antigravity-cli']?.detail ??
         (agent.agyDetected
-          ? `已检测到可执行文件 ${agent.agyPath}，通过官方 ACP 协议（agy acp --process-per-session --sandbox）安全接入。`
-          : '未在默认路径找到 agy，请先安装 Antigravity CLI 并执行 agy login / agy acp --login，或在下方指定路径。'),
+          ? tr('已检测到可执行文件 {0}，通过官方 ACP 协议（agy acp --process-per-session --sandbox）安全接入。', agent.agyPath)
+          : tr('未在默认路径找到 agy，请先安装 Antigravity CLI 并执行 agy login / agy acp --login，或在下方指定路径。')),
       version: checks['antigravity-cli']?.version ?? null,
       protocolBadge: 'ACP v1',
     },
@@ -3257,7 +3281,7 @@ function StudioAgentTab({
       selectedEngine === 'antigravity-cli'
         ? resolveAgyEffortOptions(liveModelOptions, agent.agyModel ?? '')
         : null,
-    [agent.agyModel, liveModelOptions, selectedEngine],
+    [uiLocale(), agent.agyModel, liveModelOptions, selectedEngine],
   );
 
   const codexEffortMeta = useMemo(
@@ -3265,7 +3289,7 @@ function StudioAgentTab({
       selectedEngine === 'codex-cli'
         ? resolveCodexEffortOptions(liveModelOptions, agent.codexModel ?? '')
         : null,
-    [agent.codexModel, liveModelOptions, selectedEngine],
+    [uiLocale(), agent.codexModel, liveModelOptions, selectedEngine],
   );
 
   const setDefaultModelForSelected = (modelId: string) => {
@@ -3309,21 +3333,21 @@ function StudioAgentTab({
     saveFavorites([...savedFavorites, trimmed]);
     setNewModelInput('');
     setAddingModel(false);
-    message.success(`已添加并启用模型 ${trimmed}`);
+    message.success(tr('已添加并启用模型 {0}', trimmed));
   };
 
   const lastCheckLabel = checkingAll
-    ? '正在检查…'
+    ? tr('正在检查…')
     : lastCheckAllAt
-      ? `已检查 · ${new Date(lastCheckAllAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`
-      : '检查全部';
+      ? tr('已检查 · {0}', new Date(lastCheckAllAt).toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' }))
+      : tr('检查全部');
 
   return (
     <div className="settings-canvas agent-settings">
       {/* 1. Master Roster Card — Provider List */}
       <section className="settings-group" id="agent-engine" data-setting-id="agent-engine">
         <div className="agent-section-head">
-          <h2>执行引擎</h2>
+          <h2>{tr('执行引擎')}</h2>
           <button
             type="button"
             className="agent-refresh-btn"
@@ -3362,7 +3386,7 @@ function StudioAgentTab({
                   <div className="agent-provider-row__title">
                     <span className="agent-provider-row__name">{p.name}</span>
                     {p.version && <span className="agent-provider-row__ver">{p.version}</span>}
-                    {isActive && <span className="agent-provider-row__badge">默认</span>}
+                    {isActive && <span className="agent-provider-row__badge">{tr('默认')}</span>}
                   </div>
                   <div className="agent-provider-row__status">
                     <span className={`agent-status-dot agent-status-dot--${p.dotTone}`} />
@@ -3375,7 +3399,7 @@ function StudioAgentTab({
                   onClick={(e) => e.stopPropagation()}
                   onKeyDown={(e) => e.stopPropagation()}
                 >
-                  <Tooltip title={isActive ? '当前默认引擎，开启其他引擎即可切换' : `切换为 ${p.name}`}>
+                  <Tooltip title={isActive ? tr('当前默认引擎，开启其他引擎即可切换') : tr('切换为 {0}', p.name)}>
                     <Switch
                       checked={isActive}
                       onChange={(checked) => {
@@ -3404,7 +3428,7 @@ function StudioAgentTab({
             </span>
             <h3>{currentProvider.name}</h3>
             {agent.engine === selectedEngine && (
-              <span className="agent-detail-head__active-pill">当前默认</span>
+              <span className="agent-detail-head__active-pill">{tr('当前默认')}</span>
             )}
           </div>
           <div className="agent-detail-head__right">
@@ -3417,7 +3441,7 @@ function StudioAgentTab({
         {/* Status Summary Block */}
         <div className="agent-detail-status">
           <div className="agent-detail-status__info">
-            <div className="agent-detail-status__label">状态</div>
+            <div className="agent-detail-status__label">{tr('状态')}</div>
             <p className={`agent-detail-status__text agent-detail-status__text--${currentProvider.dotTone}`}>
               <span className={`agent-status-dot agent-status-dot--${currentProvider.dotTone}`} />
               <span>{currentProvider.statusDetail}</span>
@@ -3431,16 +3455,16 @@ function StudioAgentTab({
                 loading={Boolean(currentCheck?.checking)}
                 onClick={() => void runCheckFor(selectedEngine)}
               >
-                检查连接
+                {tr('检查连接')}
               </Button>
             ) : (
               <Button size="small" onClick={() => onTab('ai')}>
-                前往模型服务
+                {tr('前往模型服务')}
               </Button>
             )}
             {agent.engine !== selectedEngine && (
               <Button size="small" type="primary" onClick={() => activateEngine(selectedEngine)}>
-                设为默认
+                {tr('设为默认')}
               </Button>
             )}
           </div>
@@ -3448,27 +3472,27 @@ function StudioAgentTab({
 
         {/* Runtime / Configuration Section */}
         <section className="settings-group">
-          <h2>运行环境</h2>
+          <h2>{tr('运行环境')}</h2>
           <div className="settings-group__body">
             {selectedEngine === 'builtin' && (
               <>
                 <Row
-                  label="当前模型服务"
+                  label={tr('当前模型服务')}
                   hint={
                     hasKey
-                      ? `已连接 ${activeProviderLabel(settings)}，请求经由内置 Tool-Calling Agent 调度`
-                      : '尚未配置可用 API Key，请前往「模型服务」填写后使用'
+                      ? tr('已连接 {0}，请求经由内置 Tool-Calling Agent 调度', activeProviderLabel(settings))
+                      : tr('尚未配置可用 API Key，请前往「模型服务」填写后使用')
                   }
                 >
                   <Button size="small" onClick={() => onTab('ai')}>
-                    模型服务设置 <RiArrowRightSLine size={14} />
+                    {tr('模型服务设置')} <RiArrowRightSLine size={14} />
                   </Button>
                 </Row>
                 <Row
-                  label="当前默认模型"
-                  hint="内置 Agent 复用「模型服务」中配置的默认模型，也可在下方的常用模型列表中一键切换"
+                  label={tr('当前默认模型')}
+                  hint={tr('内置 Agent 复用「模型服务」中配置的默认模型，也可在下方的常用模型列表中一键切换')}
                 >
-                  <span className="agent-mono-value">{activeBuiltinModel || '未指定'}</span>
+                  <span className="agent-mono-value">{activeBuiltinModel || tr('未指定')}</span>
                 </Row>
               </>
             )}
@@ -3478,29 +3502,29 @@ function StudioAgentTab({
                 <Row
                   id="agent-cli-path"
                   flashId={flashId}
-                  label="可执行文件路径"
+                  label={tr('可执行文件路径')}
                   hint={
                     agent.codexDetected
-                      ? `自定义 codex 路径，留空自动选择（已检测：${agent.codexPath}）`
-                      : '自定义 codex 绝对路径，留空自动从本机 PATH 查找'
+                      ? tr('自定义 codex 路径，留空自动选择（已检测：{0}）', agent.codexPath)
+                      : tr('自定义 codex 绝对路径，留空自动从本机 PATH 查找')
                   }
                 >
                   <div className="settings-input">
                     <DraftInput
                       value={agent.cliBin}
-                      placeholder="自动"
+                      placeholder={tr('自动')}
                       onSave={(cliBin) => setAgent({ cliBin })}
                     />
                   </div>
                 </Row>
                 <Row
-                  label="默认模型"
-                  hint="留空使用本机 Codex 默认模型；也可在下方模型列表中点击「设为默认」"
+                  label={tr('默认模型')}
+                  hint={tr('留空使用本机 Codex 默认模型；也可在下方模型列表中点击「设为默认」')}
                 >
                   <div className="settings-input">
                     <DraftInput
                       value={agent.codexModel ?? ''}
-                      placeholder="自动（跟随 Codex 默认）"
+                      placeholder={tr('自动（跟随 Codex 默认）')}
                       onSave={(codexModel) => {
                         const nextMeta = resolveCodexEffortOptions(liveModelOptions, codexModel);
                         const curEffort = agent.codexEffort ?? '';
@@ -3512,11 +3536,11 @@ function StudioAgentTab({
                   </div>
                 </Row>
                 <Row
-                  label="思考强度"
-                  hint="同步当前 Codex 模型支持的推理深度（通过 -c model_reasoning_effort 传入），也可直接在对话栏切换"
+                  label={tr('思考强度')}
+                  hint={tr('同步当前 Codex 模型支持的推理深度（通过 -c model_reasoning_effort 传入），也可直接在对话栏切换')}
                 >
                   {codexEffortMeta?.supported === false ? (
-                    <span className="agent-mono-value">自动（模型内置调度）</span>
+                    <span className="agent-mono-value">{tr('自动（模型内置调度）')}</span>
                   ) : (
                     <Select
                       className="settings-select--compact"
@@ -3538,29 +3562,29 @@ function StudioAgentTab({
                 <Row
                   id="agent-cli-path"
                   flashId={flashId}
-                  label="可执行文件路径"
+                  label={tr('可执行文件路径')}
                   hint={
                     agent.claudeDetected
-                      ? `自定义 claude 路径，留空自动选择（已检测：${agent.claudePath}）`
-                      : '自定义 claude 绝对路径，留空自动从本机 PATH 查找'
+                      ? tr('自定义 claude 路径，留空自动选择（已检测：{0}）', agent.claudePath)
+                      : tr('自定义 claude 绝对路径，留空自动从本机 PATH 查找')
                   }
                 >
                   <div className="settings-input">
                     <DraftInput
                       value={agent.claudeBin ?? ''}
-                      placeholder="自动"
+                      placeholder={tr('自动')}
                       onSave={(claudeBin) => setAgent({ claudeBin })}
                     />
                   </div>
                 </Row>
                 <Row
-                  label="默认模型"
-                  hint="留空使用本机 Claude Code 默认模型；也可填写别名或完整模型名（如 sonnet、opus）"
+                  label={tr('默认模型')}
+                  hint={tr('留空使用本机 Claude Code 默认模型；也可填写别名或完整模型名（如 sonnet、opus）')}
                 >
                   <div className="settings-input">
                     <DraftInput
                       value={agent.claudeModel ?? ''}
-                      placeholder="自动（跟随 Claude 默认）"
+                      placeholder={tr('自动（跟随 Claude 默认）')}
                       onSave={(claudeModel) => setAgent({ claudeModel })}
                     />
                   </div>
@@ -3573,43 +3597,43 @@ function StudioAgentTab({
                 <Row
                   id="agent-cli-path"
                   flashId={flashId}
-                  label="agy 路径"
+                  label={tr('agy 路径')}
                   hint={
                     agent.agyDetected
-                      ? `已检测到 ${agent.agyPath}。留空自动选择，Windows 也可填写安装目录。`
-                      : '填写 agy 可执行文件的完整路径，Windows 也可填写安装目录。留空自动查找。'
+                      ? tr('已检测到 {0}。留空自动选择，Windows 也可填写安装目录。', agent.agyPath)
+                      : tr('填写 agy 可执行文件的完整路径，Windows 也可填写安装目录。留空自动查找。')
                   }
                 >
                   <div className="settings-input">
                     <DraftInput
                       value={agent.agyBin ?? ''}
-                      placeholder="自动"
+                      placeholder={tr('自动')}
                       onSave={(agyBin) => setAgent({ agyBin })}
                     />
                   </div>
                 </Row>
                 <Row
-                  label="默认模型"
-                  hint="留空使用本机 agy 默认模型；也可在下方实时模型列表中点击「设为默认」"
+                  label={tr('默认模型')}
+                  hint={tr('留空使用本机 agy 默认模型；也可在下方实时模型列表中点击「设为默认」')}
                 >
                   <div className="settings-input">
                     <DraftInput
                       value={agent.agyModel ?? ''}
-                      placeholder="自动（跟随 Antigravity 默认）"
+                      placeholder={tr('自动（跟随 Antigravity 默认）')}
                       onSave={(agyModel) => setAgent({ agyModel })}
                     />
                   </div>
                 </Row>
                 <Row
-                  label="思考深度"
+                  label={tr('思考深度')}
                   hint={
                     agyEffortMeta?.supported === false
-                      ? '当前选中的模型自动调度思考深度，不开放手动档位'
-                      : '已按当前模型实时同步可用思考档位，也可直接在对话栏切换'
+                      ? tr('当前选中的模型自动调度思考深度，不开放手动档位')
+                      : tr('已按当前模型实时同步可用思考档位，也可直接在对话栏切换')
                   }
                 >
                   {agyEffortMeta?.supported === false ? (
-                    <span className="agent-mono-value">自动（模型内置调度）</span>
+                    <span className="agent-mono-value">{tr('自动（模型内置调度）')}</span>
                   ) : (
                     <Select
                       className="settings-select--compact"
@@ -3624,10 +3648,10 @@ function StudioAgentTab({
                   )}
                 </Row>
                 <Row
-                  label="安全边界"
-                  hint="启用 --sandbox、--process-per-session、--include-default-customizations=false 并锁定 default 审批模式；批量生页自动串行限流（受本机 agy 全局 permissions 规则影响）"
+                  label={tr('安全边界')}
+                  hint={tr('启用 --sandbox、--process-per-session、--include-default-customizations=false 并锁定 default 审批模式；批量生页自动串行限流（受本机 agy 全局 permissions 规则影响）')}
                 >
-                  <span className="agent-mono-value">ACP v1 · 沙箱串行</span>
+                  <span className="agent-mono-value">{tr('ACP v1 · 沙箱串行')}</span>
                 </Row>
               </>
             )}
@@ -3638,7 +3662,7 @@ function StudioAgentTab({
         <section className="settings-group">
           <div className="agent-models-header">
             <div className="agent-models-header__top">
-              <h2>模型</h2>
+              <h2>{tr('模型')}</h2>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 {selectedEngine !== 'claude-cli' && (
                   <button
@@ -3646,10 +3670,10 @@ function StudioAgentTab({
                     className="agent-refresh-btn"
                     onClick={() => void refreshSelectedModels()}
                     disabled={isLoadingSelectedModels}
-                    title="从本机 CLI / 接口重新拉取最新可用模型"
+                    title={tr('从本机 CLI / 接口重新拉取最新可用模型')}
                   >
                     <RiRefreshLine size={13} className={isLoadingSelectedModels ? 'is-spinning' : undefined} />
-                    <span>{isLoadingSelectedModels ? '读取中…' : '刷新列表'}</span>
+                    <span>{isLoadingSelectedModels ? tr('读取中…') : tr('刷新列表')}</span>
                   </button>
                 )}
                 <button
@@ -3658,17 +3682,17 @@ function StudioAgentTab({
                   onClick={() => setAddingModel((v) => !v)}
                 >
                   <RiAddLine size={13} />
-                  <span>添加模型</span>
+                  <span>{tr('添加模型')}</span>
                 </button>
               </div>
             </div>
             <p className="agent-models-header__desc">
-              以下全部模型默认可直接在首页与对话栏的模型选择器中切换；也可在此添加自定义模型或指定默认模型。
+              {tr('以下全部模型默认可直接在首页与对话栏的模型选择器中切换；也可在此添加自定义模型或指定默认模型。')}
             </p>
             <div className="agent-models-toolbar">
               <span className="agent-models-toolbar__count">
-                {hasLiveModels ? '本机实时同步 · ' : isLoadingSelectedModels ? '正在读取实时模型 · ' : '默认列表 · '}
-                共 {displayedModels.length} 个模型
+                {hasLiveModels ? (tr('本机实时同步 ·') + ' ') : isLoadingSelectedModels ? (tr('正在读取实时模型 ·') + ' ') : (tr('默认列表 ·') + ' ')}
+                {tr('共 {0} 个模型', displayedModels.length)}
               </span>
             </div>
           </div>
@@ -3678,7 +3702,7 @@ function StudioAgentTab({
               <Input
                 size="small"
                 autoFocus
-                placeholder="输入自定义模型 ID，回车添加"
+                placeholder={tr('输入自定义模型 ID，回车添加')}
                 value={newModelInput}
                 onChange={(e) => setNewModelInput(e.target.value)}
                 onPressEnter={(e) => {
@@ -3687,7 +3711,7 @@ function StudioAgentTab({
                 }}
               />
               <Button size="small" type="primary" disabled={!newModelInput.trim()} onClick={handleAddCustomModel}>
-                添加
+                {tr('添加')}
               </Button>
               <Button
                 size="small"
@@ -3696,7 +3720,7 @@ function StudioAgentTab({
                   setNewModelInput('');
                 }}
               >
-                取消
+                {tr('取消')}
               </Button>
             </div>
           )}
@@ -3721,14 +3745,14 @@ function StudioAgentTab({
 
                   <div className="agent-model-row__right">
                     {isDefault ? (
-                      <span className="agent-model-row__default-pill">默认</span>
+                      <span className="agent-model-row__default-pill">{tr('默认')}</span>
                     ) : (
                       <button
                         type="button"
                         className="agent-model-row__set-default"
                         onClick={() => setDefaultModelForSelected(m.id)}
                       >
-                        设为默认
+                        {tr('设为默认')}
                       </button>
                     )}
 
@@ -3736,8 +3760,8 @@ function StudioAgentTab({
                       <button
                         type="button"
                         className="agent-model-row__remove"
-                        aria-label={`移除 ${m.id}`}
-                        title="移除自定义模型"
+                        aria-label={tr('移除 {0}', m.id)}
+                        title={tr('移除自定义模型')}
                         onClick={() => {
                           saveFavorites(savedFavorites.filter((id) => id !== m.id));
                           if (isDefault && selectedEngine !== 'builtin') {
@@ -3798,7 +3822,7 @@ function StudioScriptModelSection({
     [agent, settings.llm, settings.model, settings.llmProfiles, settings.activeLlmProfileId, hasKey],
   );
 
-  const deckSummary = useMemo(() => formatDeckModelSummary(channelCtx), [channelCtx]);
+  const deckSummary = useMemo(() => formatDeckModelSummary(channelCtx), [uiLocale(), channelCtx]);
 
   const saveScriptModel = async (next: StudioScriptModelSelection | null) => {
     try {
@@ -3823,24 +3847,24 @@ function StudioScriptModelSection({
       return {
         ok: Boolean(agent?.agyDetected),
         text: agent?.agyDetected
-          ? '已检测到本机 Antigravity CLI，讲稿助手与口播稿生成将使用该模型执行（不影响 PPT 页面模型）。'
-          : '未检测到本机 Antigravity CLI，请在上方检查 agy 路径或安装 Antigravity CLI。',
+          ? tr('已检测到本机 Antigravity CLI，讲稿助手与口播稿生成将使用该模型执行（不影响 PPT 页面模型）。')
+          : tr('未检测到本机 Antigravity CLI，请在上方检查 agy 路径或安装 Antigravity CLI。'),
       };
     }
     if (custom.engine === 'claude-cli') {
       return {
         ok: Boolean(agent?.claudeDetected),
         text: agent?.claudeDetected
-          ? '已检测到本机 Claude Code CLI，讲稿助手与口播稿生成将使用该模型执行（不影响 PPT 页面模型）。'
-          : '未检测到本机 Claude Code CLI，请在上方检查 claude 路径或安装 Claude Code CLI。',
+          ? tr('已检测到本机 Claude Code CLI，讲稿助手与口播稿生成将使用该模型执行（不影响 PPT 页面模型）。')
+          : tr('未检测到本机 Claude Code CLI，请在上方检查 claude 路径或安装 Claude Code CLI。'),
       };
     }
     if (custom.engine === 'codex-cli') {
       return {
         ok: Boolean(agent?.codexDetected),
         text: agent?.codexDetected
-          ? '已检测到本机 Codex CLI，讲稿助手与口播稿生成将使用该模型执行（不影响 PPT 页面模型）。'
-          : '未检测到本机 Codex CLI，请在上方检查 codex 路径或安装 Codex CLI。',
+          ? tr('已检测到本机 Codex CLI，讲稿助手与口播稿生成将使用该模型执行（不影响 PPT 页面模型）。')
+          : tr('未检测到本机 Codex CLI，请在上方检查 codex 路径或安装 Codex CLI。'),
       };
     }
     const targetProfile =
@@ -3853,22 +3877,22 @@ function StudioScriptModelSection({
     return {
       ok: keyReady,
       text: keyReady
-        ? `使用「${profileName}」API 通道执行讲稿撰写与润色（不影响 PPT 页面模型与全局默认服务）。`
-        : `所选 API 配置「${profileName}」尚未填写 API Key，请前往「模型服务」补充或切换其他模型。`,
+        ? tr('使用「{0}」API 通道执行讲稿撰写与润色（不影响 PPT 页面模型与全局默认服务）。', profileName)
+        : tr('所选 API 配置「{0}」尚未填写 API Key，请前往「模型服务」补充或切换其他模型。', profileName),
     };
-  }, [custom, agent, settings, activeProfile, hasKey]);
+  }, [uiLocale(), custom, agent, settings, activeProfile, hasKey]);
 
   return (
     <div className="agent-detail">
-      <Group title="讲稿助手模型">
+      <Group title={tr('讲稿助手模型')}>
         <Row
           id="agent-script-model"
           flashId={flashId}
-          label="讲稿模型来源"
+          label={tr('讲稿模型来源')}
           hint={
             isCustom
-              ? '用于 Studio「讲稿」标签页、口播稿批量/单页生成与文稿工作台「讲稿助手」，与 PPT 页面模型分开记忆。'
-              : `当前跟随 PPT 页面模型（${deckSummary}）；在「讲稿」标签页切换模型时会自动转为独立记忆。`
+              ? tr('用于 Studio「讲稿」标签页、口播稿批量/单页生成与文稿工作台「讲稿助手」，与 PPT 页面模型分开记忆。')
+              : tr('当前跟随 PPT 页面模型（{0}）；在「讲稿」标签页切换模型时会自动转为独立记忆。', deckSummary)
           }
         >
           <Segmented
@@ -3882,21 +3906,21 @@ function StudioScriptModelSection({
               }
             }}
             options={[
-              { label: '跟随 PPT 页面模型', value: 'default' },
-              { label: '单独指定模型', value: 'custom' },
+              { label: tr('跟随 PPT 页面模型'), value: 'default' },
+              { label: tr('单独指定模型'), value: 'custom' },
             ]}
           />
         </Row>
 
         {isCustom && controlledValue && (
           <Row
-            label="指定讲稿模型"
+            label={tr('指定讲稿模型')}
             hint={readyHint?.text}
             below={
               readyHint && !readyHint.ok && custom?.engine === 'builtin' ? (
                 <div style={{ marginTop: 6 }}>
                   <Button size="small" onClick={() => onTab('ai')}>
-                    前往配置模型服务 <RiArrowRightSLine size={14} />
+                    {tr('前往配置模型服务')} <RiArrowRightSLine size={14} />
                   </Button>
                 </div>
               ) : undefined
@@ -3910,7 +3934,7 @@ function StudioScriptModelSection({
               activeLlmProfileId={settings.activeLlmProfileId}
               hasKey={hasKey}
               controlledValue={controlledValue}
-              scopeLabel="讲稿模型"
+              scopeLabel={tr('讲稿模型')}
               onControlledChange={(next) => {
                 void saveScriptModel({
                   engine: next.engine,
@@ -3936,28 +3960,28 @@ function StudioScriptModelSection({
 
 const IMAGE_GEN_PRESETS: { label: string; baseUrl: string; model: string; hint: string }[] = [
   {
-    label: '阿里云百炼 · 万相',
+    get label() { return tr('阿里云百炼 · 万相'); },
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     model: 'wanx2.1-t2i-turbo',
-    hint: '国内直连；异步万相生图并自动居中裁切适配画布槽位',
+    get hint() { return tr('国内直连；异步万相生图并自动居中裁切适配画布槽位'); },
   },
   {
-    label: '阿里云百炼 · 通义图像',
+    get label() { return tr('阿里云百炼 · 通义图像'); },
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     model: 'qwen-image',
-    hint: '国内直连；通义多模态生图接口',
+    get hint() { return tr('国内直连；通义多模态生图接口'); },
   },
   {
     label: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-image-1',
-    hint: '标准 OpenAI /images/generations 接口',
+    get hint() { return tr('标准 OpenAI /images/generations 接口'); },
   },
   {
-    label: '硅基流动',
+    get label() { return tr('硅基流动'); },
     baseUrl: 'https://api.siliconflow.cn/v1',
     model: 'Kwai-Kolors/Kolors',
-    hint: '国内直连；兼容 /images/generations 的生图模型',
+    get hint() { return tr('国内直连；兼容 /images/generations 的生图模型'); },
   },
 ];
 
@@ -3994,14 +4018,14 @@ function ImageGenTab({ settings, flashId }: { settings: SettingsView; flashId: s
         }
         stage = 'save';
         await enqueueSettingsUpdate({ imageGen: { apiKey: overrideKey } });
-        message.success('配图服务 API Key 已保存');
+        message.success(tr('配图服务 API Key 已保存'));
       }
     } catch (err) {
       if (seq !== checkSeqRef.current) return;
       const errMsg = cleanError(err);
       setCheckResult({ ok: false, text: errMsg });
       if (overrideKey) {
-        message.error(stage === 'save' ? `保存失败：${errMsg}` : `检测未通过：${errMsg}`);
+        message.error(stage === 'save' ? tr('保存失败：{0}', errMsg) : tr('检测未通过：{0}', errMsg));
         throw err;
       }
     } finally {
@@ -4013,20 +4037,20 @@ function ImageGenTab({ settings, flashId }: { settings: SettingsView; flashId: s
 
   return (
     <div className="settings-canvas">
-      <Group title="AI 配图生成（PPT 创作坊）">
+      <Group title={tr('AI 配图生成（PPT 创作坊）')}>
         <Row
           id="image-provider"
           flashId={flashId}
-          label="生图通道"
-          hint="用于填充 PPT 创作坊里的插画槽位；真实产品截图槽位始终保留给你手动上传"
+          label={tr('生图通道')}
+          hint={tr('用于填充 PPT 创作坊里的插画槽位；真实产品截图槽位始终保留给你手动上传')}
           below={checkResult && <p className={`hint ${checkResult.ok ? 'hint--ok' : 'hint--error'}`}>{checkResult.text}</p>}
         >
           <Segmented
             options={[
-              { label: img.codexDetected ? '本机 Codex' : 'Codex CLI', value: 'codex' },
-              { label: 'Gemini 生图', value: 'gemini' },
-              { label: '百炼 / OpenAI', value: 'openai' },
-              { label: '仅本地上传', value: 'off' },
+              { label: img.codexDetected ? tr('本机 Codex') : 'Codex CLI', value: 'codex' },
+              { label: tr('Gemini 生图'), value: 'gemini' },
+              { label: tr('百炼 / OpenAI'), value: 'openai' },
+              { label: tr('仅本地上传'), value: 'off' },
             ]}
             value={img.provider}
             onChange={(provider) => {
@@ -4038,7 +4062,7 @@ function ImageGenTab({ settings, flashId }: { settings: SettingsView; flashId: s
           />
           {img.provider !== 'off' && (
             <Button icon={<RiFlashlightLine size={14} />} onClick={() => void runCheck()} loading={testing}>
-              检查通道
+              {tr('检查通道')}
             </Button>
           )}
         </Row>
@@ -4047,11 +4071,11 @@ function ImageGenTab({ settings, flashId }: { settings: SettingsView; flashId: s
           <Row
             id="image-endpoint"
             flashId={flashId}
-            label="Codex CLI 路径"
+            label={tr('Codex CLI 路径')}
             hint={
               img.codexDetected
-                ? `已自动检测到：${img.codexPath}（自动附带当前 PPT 风格参考图并居中裁切）`
-                : '未在默认路径找到 codex，可手动填写可执行文件绝对路径，或切换为百炼 / Gemini 生图'
+                ? tr('已自动检测到：{0}（自动附带当前 PPT 风格参考图并居中裁切）', img.codexPath)
+                : tr('未在默认路径找到 codex，可手动填写可执行文件绝对路径，或切换为百炼 / Gemini 生图')
             }
           >
             <div className="settings-input">
@@ -4059,7 +4083,7 @@ function ImageGenTab({ settings, flashId }: { settings: SettingsView; flashId: s
                 value={img.codexBin}
                 placeholder={
                   img.codexPath ||
-                  (isWindowsChrome() ? 'C:\\Users\\<用户>\\AppData\\Roaming\\npm\\codex.cmd' : '/opt/homebrew/bin/codex')
+                  (isWindowsChrome() ? tr('C:\\Users\\<用户>\\AppData\\Roaming\\npm\\codex.cmd') : '/opt/homebrew/bin/codex')
                 }
                 onSave={(codexBin) => void setImg({ codexBin }).catch(() => {})}
               />
@@ -4071,11 +4095,11 @@ function ImageGenTab({ settings, flashId }: { settings: SettingsView; flashId: s
           <Row
             id="image-endpoint"
             flashId={flashId}
-            label="Gemini 生图模型"
+            label={tr('Gemini 生图模型')}
             hint={
               settings.geminiKeySource !== 'none'
-                ? '自动复用「模型服务」中已配置的 Gemini API Key'
-                : '请先在「模型服务」或下方填入可用的 Gemini API Key'
+                ? tr('自动复用「模型服务」中已配置的 Gemini API Key')
+                : tr('请先在「模型服务」或下方填入可用的 Gemini API Key')
             }
           >
             <div className="settings-input">
@@ -4090,7 +4114,7 @@ function ImageGenTab({ settings, flashId }: { settings: SettingsView; flashId: s
 
         {img.provider === 'openai' && (
           <>
-            <Row label="快速填写" hint={preset?.hint ?? '支持阿里云百炼万相 / 通义图像或兼容 OpenAI /images/generations 的接口'}>
+            <Row label={tr('快速填写')} hint={preset?.hint ?? tr('支持阿里云百炼万相 / 通义图像或兼容 OpenAI /images/generations 的接口')}>
               <div className="row row--wrap">
                 {IMAGE_GEN_PRESETS.map((p) => (
                   <Button
@@ -4105,7 +4129,7 @@ function ImageGenTab({ settings, flashId }: { settings: SettingsView; flashId: s
                 ))}
               </div>
             </Row>
-            <Row id="image-endpoint" flashId={flashId} label="接口地址">
+            <Row id="image-endpoint" flashId={flashId} label={tr('接口地址')}>
               <div className="settings-input">
                 <DraftInput
                   value={img.openaiBaseUrl}
@@ -4115,7 +4139,7 @@ function ImageGenTab({ settings, flashId }: { settings: SettingsView; flashId: s
                 />
               </div>
             </Row>
-            <Row label="生图模型">
+            <Row label={tr('生图模型')}>
               <div className="settings-input">
                 <DraftInput
                   value={img.openaiModel}
@@ -4132,23 +4156,23 @@ function ImageGenTab({ settings, flashId }: { settings: SettingsView; flashId: s
             id="image-key"
             flashId={flashId}
             resetKey={`img-${img.provider}-${img.openaiBaseUrl}`}
-            label="专用配图 API Key（可选）"
-            hint="留空时会自动复用同服务商已保存的生成或转写 Key"
+            label={tr('专用配图 API Key（可选）')}
+            hint={tr('留空时会自动复用同服务商已保存的生成或转写 Key')}
             source={img.keySource}
             keyHint={img.keyHint}
             canClear={img.hasOwnKey}
             statusLabels={{
-              settings: `正在使用专用配图 Key（…${img.keyHint}）`,
-              shared: `正在自动复用已保存的服务商 Key（…${img.keyHint}）`,
-              env: `正在使用环境变量里的 Key（…${img.keyHint}）`,
-              none: '还没有可用的配图 Key',
+              settings: tr('正在使用专用配图 Key（…{0}）', img.keyHint),
+              shared: tr('正在自动复用已保存的服务商 Key（…{0}）', img.keyHint),
+              env: tr('正在使用环境变量里的 Key（…{0}）', img.keyHint),
+              none: tr('还没有可用的配图 Key'),
             }}
-            placeholder="粘贴配图服务 API Key（留空则自动复用同源 Key）"
-            saveLabel="检测并保存"
+            placeholder={tr('粘贴配图服务 API Key（留空则自动复用同源 Key）')}
+            saveLabel={tr('检测并保存')}
             onSave={(key) => runCheck(key)}
             onClear={async () => {
               await setImg({ apiKey: null });
-              message.info('已清除专用配图 Key');
+              message.info(tr('已清除专用配图 Key'));
             }}
           />
         )}
@@ -4178,73 +4202,63 @@ const DEFAULT_TTS_VIEW: TtsSettingsView = {
 
 const TTS_VOICE_PRESETS: Record<TtsProvider, Array<{ value: string; label: string }>> = {
   gemini: [
-    { value: 'Kore', label: 'Kore — 冷静干练女声（推荐）' },
-    { value: 'Orus', label: 'Orus — 沉稳专业男声' },
-    { value: 'Leda', label: 'Leda — 温润自然女声' },
-    { value: 'Puck', label: 'Puck — 轻快对话男声' },
-    { value: 'Zephyr', label: 'Zephyr — 明亮流畅女声' },
-    { value: 'Charon', label: 'Charon — 低沉克制男声' },
-    { value: 'Aoede', label: 'Aoede — 柔和舒展女声' },
+    { value: 'Kore', get label() { return tr('Kore — 冷静干练女声（推荐）'); } },
+    { value: 'Orus', get label() { return tr('Orus — 沉稳专业男声'); } },
+    { value: 'Leda', get label() { return tr('Leda — 温润自然女声'); } },
+    { value: 'Puck', get label() { return tr('Puck — 轻快对话男声'); } },
+    { value: 'Zephyr', get label() { return tr('Zephyr — 明亮流畅女声'); } },
+    { value: 'Charon', get label() { return tr('Charon — 低沉克制男声'); } },
+    { value: 'Aoede', get label() { return tr('Aoede — 柔和舒展女声'); } },
   ],
   qwen: [
-    { value: 'Cherry', label: 'Cherry · 芊悦（清晰自然女声，推荐）' },
-    { value: 'Ethan', label: 'Ethan · 晨煦（沉稳阳光男声）' },
-    { value: 'Serena', label: 'Serena · 苏瑶（温和知性女声）' },
-    { value: 'Chelsie', label: 'Chelsie · 千雪（轻快灵动女声）' },
-    { value: 'Dylan', label: 'Dylan · 北京男声' },
-    { value: 'Jada', label: 'Jada · 上海女声' },
-    { value: 'Sunny', label: 'Sunny · 四川女声' },
+    { value: 'Cherry', get label() { return tr('Cherry · 芊悦（清晰自然女声，推荐）'); } },
+    { value: 'Ethan', get label() { return tr('Ethan · 晨煦（沉稳阳光男声）'); } },
+    { value: 'Serena', get label() { return tr('Serena · 苏瑶（温和知性女声）'); } },
+    { value: 'Chelsie', get label() { return tr('Chelsie · 千雪（轻快灵动女声）'); } },
+    { value: 'Dylan', get label() { return tr('Dylan · 北京男声'); } },
+    { value: 'Jada', get label() { return tr('Jada · 上海女声'); } },
+    { value: 'Sunny', get label() { return tr('Sunny · 四川女声'); } },
   ],
   openai: [
-    { value: 'coral', label: 'coral — 温暖自然（推荐）' },
-    { value: 'sage', label: 'sage — 冷静知性' },
-    { value: 'alloy', label: 'alloy — 中性平衡' },
-    { value: 'onyx', label: 'onyx — 沉稳男声' },
-    { value: 'nova', label: 'nova — 明亮干练' },
-    { value: 'shimmer', label: 'shimmer — 柔和舒缓' },
+    { value: 'coral', get label() { return tr('coral — 温暖自然（推荐）'); } },
+    { value: 'sage', get label() { return tr('sage — 冷静知性'); } },
+    { value: 'alloy', get label() { return tr('alloy — 中性平衡'); } },
+    { value: 'onyx', get label() { return tr('onyx — 沉稳男声'); } },
+    { value: 'nova', get label() { return tr('nova — 明亮干练'); } },
+    { value: 'shimmer', get label() { return tr('shimmer — 柔和舒缓'); } },
   ],
-  system: isWindowsChrome()
-    ? [
-        { value: '', label: '系统默认中文（Microsoft Huihui / Yaoyao）' },
-        { value: 'Microsoft Huihui Desktop', label: 'Microsoft Huihui — 普通话女声' },
-        { value: 'Microsoft Kangkang', label: 'Microsoft Kangkang — 普通话男声' },
-        { value: 'Microsoft Yaoyao', label: 'Microsoft Yaoyao — 普通话女声' },
-      ]
-    : [
-        { value: '', label: '系统默认中文（Tingting）' },
-        { value: 'Tingting', label: 'Tingting — 普通话女声' },
-        { value: 'Meijia', label: 'Meijia — 台湾女声' },
-        { value: 'Sinji', label: 'Sinji — 粤语女声' },
-      ],
+  get system() {
+    return systemVoices(api.platform === 'win32').map(({ id, label }) => ({ value: id, label }));
+  },
 };
 
 const TTS_OPENAI_PRESETS: Array<{ label: string; baseUrl: string; model: string; voice: string; hint: string }> = [
   {
-    label: 'OpenAI 官方',
+    get label() { return tr('OpenAI 官方'); },
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini-tts',
     voice: 'coral',
-    hint: '标准 OpenAI /audio/speech 接口，自然度高',
+    get hint() { return tr('标准 OpenAI /audio/speech 接口，自然度高'); },
   },
   {
-    label: '硅基流动 · CosyVoice2',
+    get label() { return tr('硅基流动 · CosyVoice2'); },
     baseUrl: 'https://api.siliconflow.cn/v1',
     model: 'FunAudioLLM/CosyVoice2-0.5B',
     voice: 'FunAudioLLM/CosyVoice2-0.5B:alex',
-    hint: '国内直连；支持 CosyVoice2 与 MOSS-TTS 等模型',
+    get hint() { return tr('国内直连；支持 CosyVoice2 与 MOSS-TTS 等模型'); },
   },
   {
-    label: '本机兼容网关',
+    get label() { return tr('本机兼容网关'); },
     baseUrl: 'http://127.0.0.1:8880/v1',
     model: 'kokoro',
     voice: 'zf_xiaoxiao',
-    hint: '本地 Kokoro / Fish Speech / OpenAI-Edge-TTS 兼容端点（免 Key）',
+    get hint() { return tr('本地 Kokoro / Fish Speech / OpenAI-Edge-TTS 兼容端点（免 Key）'); },
   },
 ];
 
 const TTS_QWEN_REGIONS: Array<{ label: string; baseUrl: string }> = [
-  { label: '国内（北京）', baseUrl: 'https://dashscope.aliyuncs.com' },
-  { label: '国际（新加坡）', baseUrl: 'https://dashscope-intl.aliyuncs.com' },
+  { get label() { return tr('国内（北京）'); }, baseUrl: 'https://dashscope.aliyuncs.com' },
+  { get label() { return tr('国际（新加坡）'); }, baseUrl: 'https://dashscope-intl.aliyuncs.com' },
 ];
 
 const TTS_SPEED_OPTIONS = [
@@ -4256,22 +4270,22 @@ const TTS_SPEED_OPTIONS = [
 ];
 
 const TTS_GEMINI_MODEL_PRESETS: Array<{ value: string; label: string }> = [
-  { value: 'gemini-3.8-flash-tts', label: 'gemini-3.8-flash-tts — 推荐 · 音质与稳定性最佳' },
-  { value: 'gemini-3.8-flash-lite-tts', label: 'gemini-3.8-flash-lite-tts — 更快 · 低延迟高性价比' },
+  { value: 'gemini-3.8-flash-tts', get label() { return tr('gemini-3.8-flash-tts — 推荐 · 音质与稳定性最佳'); } },
+  { value: 'gemini-3.8-flash-lite-tts', get label() { return tr('gemini-3.8-flash-lite-tts — 更快 · 低延迟高性价比'); } },
 ];
 
 const TTS_QWEN_MODEL_PRESETS: Array<{ value: string; label: string }> = [
-  { value: 'qwen3-tts-flash', label: 'qwen3-tts-flash — 推荐 · 快速自然' },
-  { value: 'qwen3-tts-instruct-flash', label: 'qwen3-tts-instruct-flash — 支持语气控制' },
-  { value: 'qwen-tts', label: 'qwen-tts — 标准版' },
+  { value: 'qwen3-tts-flash', get label() { return tr('qwen3-tts-flash — 推荐 · 快速自然'); } },
+  { value: 'qwen3-tts-instruct-flash', get label() { return tr('qwen3-tts-instruct-flash — 支持语气控制'); } },
+  { value: 'qwen-tts', get label() { return tr('qwen-tts — 标准版'); } },
 ];
 
 const TTS_OPENAI_MODEL_PRESETS: Array<{ value: string; label: string }> = [
-  { value: 'gpt-4o-mini-tts', label: 'gpt-4o-mini-tts — OpenAI 推荐' },
-  { value: 'tts-1', label: 'tts-1 — OpenAI 低延迟' },
-  { value: 'tts-1-hd', label: 'tts-1-hd — OpenAI 高保真' },
-  { value: 'FunAudioLLM/CosyVoice2-0.5B', label: 'FunAudioLLM/CosyVoice2-0.5B — 硅基流动' },
-  { value: 'kokoro', label: 'kokoro — 本地兼容网关' },
+  { value: 'gpt-4o-mini-tts', get label() { return tr('gpt-4o-mini-tts — OpenAI 推荐'); } },
+  { value: 'tts-1', get label() { return tr('tts-1 — OpenAI 低延迟'); } },
+  { value: 'tts-1-hd', get label() { return tr('tts-1-hd — OpenAI 高保真'); } },
+  { value: 'FunAudioLLM/CosyVoice2-0.5B', get label() { return tr('FunAudioLLM/CosyVoice2-0.5B — 硅基流动'); } },
+  { value: 'kokoro', get label() { return tr('kokoro — 本地兼容网关'); } },
 ];
 
 function DraftAutoComplete({
@@ -4395,7 +4409,7 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
     return () => {
       cancelled = true;
     };
-  }, [tts.provider, tts.geminiModel, hasGeminiKey, settings.geminiKeyHint, tts.keyHint]);
+  }, [uiLocale(), tts.provider, tts.geminiModel, hasGeminiKey, settings.geminiKeyHint, tts.keyHint]);
   const geminiVoiceOptions = useMemo(() => {
     const legacy = isLegacyGeminiTtsModel(tts.geminiModel);
     const map = new Map<string, { value: string; label: string }>();
@@ -4405,16 +4419,16 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
       }
     }
     for (const p of TTS_VOICE_PRESETS.gemini) {
-      if (!map.has(p.value)) map.set(p.value, p);
+      if (!map.has(p.value)) map.set(p.value, { ...p });
     }
     if (tts.geminiVoice && !map.has(tts.geminiVoice) && (!legacy || !isLegacyIncompatibleGeminiVoice(tts.geminiVoice))) {
       map.set(tts.geminiVoice, { value: tts.geminiVoice, label: tts.geminiVoice });
     }
     return [...map.values()];
-  }, [liveGeminiVoices, tts.geminiModel, tts.geminiVoice]);
+  }, [uiLocale(), liveGeminiVoices, tts.geminiModel, tts.geminiVoice]);
   const geminiTtsModelOptions = useMemo(() => {
     const map = new Map<string, { value: string; label: string }>();
-    for (const p of TTS_GEMINI_MODEL_PRESETS) map.set(p.value, p);
+    for (const p of TTS_GEMINI_MODEL_PRESETS) map.set(p.value, { ...p });
     for (const m of liveGeminiModels ?? []) {
       const id = m.id.replace(/^models\//, '').trim();
       if (!/tts/i.test(id)) continue;
@@ -4426,7 +4440,12 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
       map.set(tts.geminiModel, { value: tts.geminiModel, label: tts.geminiModel });
     }
     return [...map.values()];
-  }, [liveGeminiModels, tts.geminiModel]);
+  }, [uiLocale(), liveGeminiModels, tts.geminiModel]);
+  const locale = uiLocale();
+  const qwenModelOptions = useMemo(() => TTS_QWEN_MODEL_PRESETS.map((o) => ({ ...o })), [locale]);
+  const qwenVoiceOptions = useMemo(() => TTS_VOICE_PRESETS.qwen.map((o) => ({ ...o })), [locale]);
+  const openAiModelOptions = useMemo(() => TTS_OPENAI_MODEL_PRESETS.map((o) => ({ ...o })), [locale]);
+  const openAiVoiceOptions = useMemo(() => TTS_VOICE_PRESETS.openai.map((o) => ({ ...o })), [locale]);
   const [testing, setTesting] = useState(false);
   const [checkResult, setCheckResult] = useState<{ ok: boolean; text: string } | null>(null);
   const checkSeqRef = useRef(0);
@@ -4475,14 +4494,14 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
         if (!res.ok) throw new Error(res.detail);
         stage = 'save';
         await enqueueSettingsUpdate({ tts: { apiKey: overrideKey } });
-        message.success('语音试听 API Key 已保存');
+        message.success(tr('语音试听 API Key 已保存'));
       }
     } catch (err) {
       if (seq !== checkSeqRef.current) return;
       const errMsg = cleanError(err);
       setCheckResult({ ok: false, text: errMsg });
       if (overrideKey) {
-        message.error(stage === 'save' ? `保存失败：${errMsg}` : `试听检测未通过：${errMsg}`);
+        message.error(stage === 'save' ? tr('保存失败：{0}', errMsg) : tr('试听检测未通过：{0}', errMsg));
         throw err;
       }
     } finally {
@@ -4494,20 +4513,20 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
 
   return (
     <div className="settings-canvas">
-      <Group title="口播稿语音试听 (TTS)">
+      <Group title={tr('口播稿语音试听 (TTS)')}>
         <Row
           id="tts-provider"
           flashId={flashId}
-          label="语音合成服务"
-          hint="在「讲稿」页点击单页「试听」时调用，帮你用耳朵检验稿子是否顺嘴；同一页内容未改动会自动本地缓存秒播"
+          label={tr('语音合成服务')}
+          hint={tr('在「讲稿」页点击单页「试听」时调用，帮你用耳朵检验稿子是否顺嘴；同一页内容未改动会自动本地缓存秒播')}
           below={checkResult && <p className={`hint ${checkResult.ok ? 'hint--ok' : 'hint--error'}`}>{checkResult.text}</p>}
         >
           <Segmented
             options={[
               { label: 'Gemini TTS', value: 'gemini' },
-              { label: '阿里云百炼', value: 'qwen' },
-              { label: 'OpenAI 兼容', value: 'openai' },
-              { label: '系统语音', value: 'system' },
+              { label: tr('阿里云百炼'), value: 'qwen' },
+              { label: tr('OpenAI 兼容'), value: 'openai' },
+              { label: tr('系统语音'), value: 'system' },
             ]}
             value={tts.provider}
             onChange={(provider) => {
@@ -4518,7 +4537,7 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
             }}
           />
           <Button icon={<RiVolumeUpLine size={14} />} onClick={() => void runCheck()} loading={testing}>
-            测试并试听
+            {tr('测试并试听')}
           </Button>
         </Row>
 
@@ -4527,11 +4546,11 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
             <Row
               id="tts-voice"
               flashId={flashId}
-              label="Gemini TTS 模型"
+              label={tr('Gemini TTS 模型')}
               hint={
                 settings.geminiKeySource !== 'none'
-                  ? '自动复用「模型服务」中已配置的 Gemini API Key；可下拉切换或手动输入任意 TTS 模型名'
-                  : '请先在「模型服务」或下方填入可用的 Gemini API Key；可下拉切换或手填模型名'
+                  ? tr('自动复用「模型服务」中已配置的 Gemini API Key；可下拉切换或手动输入任意 TTS 模型名')
+                  : tr('请先在「模型服务」或下方填入可用的 Gemini API Key；可下拉切换或手填模型名')
               }
             >
               <div className="settings-input">
@@ -4541,7 +4560,7 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
                   placeholder="gemini-3.8-flash-tts / gemini-3.8-flash-lite-tts"
                   onSave={(geminiModel) => {
                     if (isLegacyGeminiTtsModel(geminiModel) && isLegacyIncompatibleGeminiVoice(tts.geminiVoice)) {
-                      message.info('旧版模型不支持该新版/自定义音色，已自动切回预置音色 Kore');
+                      message.info(tr('旧版模型不支持该新版/自定义音色，已自动切回预置音色 Kore'));
                       void setTts({ geminiModel, geminiVoice: 'Kore' }).catch(() => {});
                       return;
                     }
@@ -4551,8 +4570,8 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
               </div>
             </Row>
             <Row
-              label="默认音色"
-              hint="优先推荐原生中文音色或 AI Studio 自定义 voice_... ID，跨页音色更稳；播放条里也可随时切换"
+              label={tr('默认音色')}
+              hint={tr('优先推荐原生中文音色或 AI Studio 自定义 voice_... ID，跨页音色更稳；播放条里也可随时切换')}
             >
               <div className="settings-input">
                 <DraftAutoComplete
@@ -4568,7 +4587,7 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
 
         {tts.provider === 'qwen' && (
           <>
-            <Row label="服务地域" hint="使用阿里云百炼 Qwen-TTS（中文汇报自然度高、国内直连稳定）">
+            <Row label={tr('服务地域')} hint={tr('使用阿里云百炼 Qwen-TTS（中文汇报自然度高、国内直连稳定）')}>
               <div className="row row--wrap">
                 {TTS_QWEN_REGIONS.map((r) => (
                   <Button
@@ -4583,7 +4602,7 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
                 ))}
               </div>
             </Row>
-            <Row label="接口地址">
+            <Row label={tr('接口地址')}>
               <div className="settings-input">
                 <DraftInput
                   value={tts.qwenBaseUrl}
@@ -4593,21 +4612,21 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
                 />
               </div>
             </Row>
-            <Row id="tts-voice" flashId={flashId} label="百炼 TTS 模型" hint="可下拉切换预置模型或手动输入自定义模型名">
+            <Row id="tts-voice" flashId={flashId} label={tr('百炼 TTS 模型')} hint={tr('可下拉切换预置模型或手动输入自定义模型名')}>
               <div className="settings-input">
                 <DraftAutoComplete
                   value={tts.qwenModel}
-                  options={TTS_QWEN_MODEL_PRESETS}
+                  options={qwenModelOptions}
                   placeholder="qwen3-tts-flash"
                   onSave={(qwenModel) => void setTts({ qwenModel }).catch(() => {})}
                 />
               </div>
             </Row>
-            <Row label="默认音色" hint="可选择预置音色或手填自定义音色名">
+            <Row label={tr('默认音色')} hint={tr('可选择预置音色或手填自定义音色名')}>
               <div className="settings-input">
                 <DraftAutoComplete
                   value={tts.qwenVoice}
-                  options={TTS_VOICE_PRESETS.qwen}
+                  options={qwenVoiceOptions}
                   placeholder="Cherry"
                   onSave={(qwenVoice) => void setTts({ qwenVoice }).catch(() => {})}
                 />
@@ -4618,7 +4637,7 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
 
         {tts.provider === 'openai' && (
           <>
-            <Row label="快速填写" hint={openAiPreset?.hint ?? '支持所有兼容 OpenAI /audio/speech 的云端或本地 TTS 网关'}>
+            <Row label={tr('快速填写')} hint={openAiPreset?.hint ?? tr('支持所有兼容 OpenAI /audio/speech 的云端或本地 TTS 网关')}>
               <div className="row row--wrap">
                 {TTS_OPENAI_PRESETS.map((p) => (
                   <Button
@@ -4637,7 +4656,7 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
                 ))}
               </div>
             </Row>
-            <Row label="接口地址">
+            <Row label={tr('接口地址')}>
               <div className="settings-input">
                 <DraftInput
                   value={tts.openaiBaseUrl}
@@ -4647,21 +4666,21 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
                 />
               </div>
             </Row>
-            <Row id="tts-voice" flashId={flashId} label="TTS 模型" hint="可下拉切换或手动输入兼容接口支持的模型名">
+            <Row id="tts-voice" flashId={flashId} label={tr('TTS 模型')} hint={tr('可下拉切换或手动输入兼容接口支持的模型名')}>
               <div className="settings-input">
                 <DraftAutoComplete
                   value={tts.openaiModel}
-                  options={TTS_OPENAI_MODEL_PRESETS}
+                  options={openAiModelOptions}
                   placeholder="gpt-4o-mini-tts / tts-1"
                   onSave={(openaiModel) => void setTts({ openaiModel }).catch(() => {})}
                 />
               </div>
             </Row>
-            <Row label="默认音色" hint="可选择常用音色，或手填对应服务商的自定义 voice ID">
+            <Row label={tr('默认音色')} hint={tr('可选择常用音色，或手填对应服务商的自定义 voice ID')}>
               <div className="settings-input">
                 <DraftAutoComplete
                   value={tts.openaiVoice}
-                  options={TTS_VOICE_PRESETS.openai}
+                  options={openAiVoiceOptions}
                   placeholder="coral"
                   onSave={(openaiVoice) => void setTts({ openaiVoice }).catch(() => {})}
                 />
@@ -4674,11 +4693,11 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
           <Row
             id="tts-voice"
             flashId={flashId}
-            label={isWindowsChrome() ? 'Windows 离线音色' : 'macOS 离线音色'}
+            label={isWindowsChrome() ? tr('Windows 离线音色') : tr('macOS 离线音色')}
             hint={
               isWindowsChrome()
-                ? '调用本机 Windows 系统语音，无需网络与 API Key；自然度弱于云端 TTS，适合离线快速查错'
-                : '调用本机 macOS 系统语音，无需网络与 API Key；自然度弱于云端 TTS，适合离线快速查错'
+                ? tr('调用本机 Windows 系统语音，无需网络与 API Key；自然度弱于云端 TTS，适合离线快速查错')
+                : tr('调用本机 macOS 系统语音，无需网络与 API Key；自然度弱于云端 TTS，适合离线快速查错')
             }
           >
             <div className="settings-input">
@@ -4697,29 +4716,29 @@ function TtsSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
             id="tts-key"
             flashId={flashId}
             resetKey={`tts-${tts.provider}-${tts.provider === 'qwen' ? tts.qwenBaseUrl : tts.openaiBaseUrl}`}
-            label="专用 TTS API Key（可选）"
-            hint="留空时会自动复用同服务商已保存的模型或转写 Key"
+            label={tr('专用 TTS API Key（可选）')}
+            hint={tr('留空时会自动复用同服务商已保存的模型或转写 Key')}
             source={tts.keySource}
             keyHint={tts.keyHint}
             canClear={tts.hasOwnKey}
             statusLabels={{
-              settings: `正在使用专用 TTS Key（…${tts.keyHint}）`,
-              shared: `正在自动复用已保存的服务商 Key（…${tts.keyHint}）`,
-              env: `正在使用环境变量里的 Key（…${tts.keyHint}）`,
-              local: '本地端点，无需 API Key',
-              none: '还没有可用的 TTS Key',
+              settings: tr('正在使用专用 TTS Key（…{0}）', tts.keyHint),
+              shared: tr('正在自动复用已保存的服务商 Key（…{0}）', tts.keyHint),
+              env: tr('正在使用环境变量里的 Key（…{0}）', tts.keyHint),
+              local: tr('本地端点，无需 API Key'),
+              none: tr('还没有可用的 TTS Key'),
             }}
-            placeholder="粘贴 TTS API Key（留空则自动复用同源 Key）"
-            saveLabel="试听并保存"
+            placeholder={tr('粘贴 TTS API Key（留空则自动复用同源 Key）')}
+            saveLabel={tr('试听并保存')}
             onSave={(key) => runCheck(key)}
             onClear={async () => {
               await setTts({ apiKey: null });
-              message.info('已清除专用 TTS Key');
+              message.info(tr('已清除专用 TTS Key'));
             }}
           />
         )}
 
-        <Row label="默认试听倍速" hint="播放条里也可实时切换倍速，不重新消耗额度">
+        <Row label={tr('默认试听倍速')} hint={tr('播放条里也可实时切换倍速，不重新消耗额度')}>
           <Segmented
             options={TTS_SPEED_OPTIONS}
             value={TTS_SPEED_OPTIONS.some((o) => o.value === tts.speed) ? tts.speed : 1.0}
@@ -4739,9 +4758,10 @@ function AsrSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
   const hasGeminiKey = settings.geminiKeySource !== 'none';
   const { models: geminiModels } = useGeminiModelList(hasGeminiKey && c.provider === 'gemini', settings.geminiKeyHint);
   const geminiAsrOptions = useMemo(
-    () => modelOptions(geminiModels ?? [], c.geminiModel, { 'gemini-flash-lite-latest': '推荐 · 最快', 'gemini-flash-latest': '更准一点' }),
-    [geminiModels, c.geminiModel],
+    () => modelOptions(geminiModels ?? [], c.geminiModel, { 'gemini-flash-lite-latest': tr('推荐 · 最快'), 'gemini-flash-latest': tr('更准一点') }),
+    [uiLocale(), geminiModels, c.geminiModel],
   );
+  const languageOptions = useMemo(() => LANGUAGES.map((o) => ({ ...o })), [uiLocale()]);
   const setCoach = useCallback(
     async (patch: CoachPatch) => {
       try {
@@ -4756,13 +4776,13 @@ function AsrSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
 
   return (
     <div className="settings-canvas">
-      <Group title="语音转写">
-        <Row id="asr-provider" flashId={flashId} label="转写服务" hint="会议录音与转写使用它把声音转成文字">
+      <Group title={tr('语音转写')}>
+        <Row id="asr-provider" flashId={flashId} label={tr('转写服务')} hint={tr('会议录音与转写使用它把声音转成文字')}>
           <Segmented
             options={[
               { label: 'Gemini', value: 'gemini' },
-              { label: '阿里云百炼', value: 'qwen' },
-              { label: 'OpenAI 兼容', value: 'openai' },
+              { label: tr('阿里云百炼'), value: 'qwen' },
+              { label: tr('OpenAI 兼容'), value: 'openai' },
             ]}
             value={c.provider}
             onChange={(provider) => void setCoach({ provider: provider as CoachSettings['provider'] }).catch(() => {})}
@@ -4770,11 +4790,11 @@ function AsrSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
         </Row>
         {c.provider === 'gemini' ? (
           <Row
-            label="转写模型"
+            label={tr('转写模型')}
             hint={
               hasGeminiKey
-                ? '用 Gemini API Key。Flash-Lite 一句话约 2 秒出字'
-                : '还没有填 Gemini Key，可改选「阿里云百炼」或「OpenAI 兼容」，或前往「模型服务」填写 Gemini Key'
+                ? tr('用 Gemini API Key。Flash-Lite 一句话约 2 秒出字')
+                : tr('还没有填 Gemini Key，可改选「阿里云百炼」或「OpenAI 兼容」，或前往「模型服务」填写 Gemini Key')
             }
           >
             <Select
@@ -4793,19 +4813,19 @@ function AsrSettingsTab({ settings, flashId }: { settings: SettingsView; flashId
         ) : (
           <OpenAiFields c={c} set={setCoach} />
         )}
-        <Row id="asr-language" flashId={flashId} label="语言" hint="固定成你讲的语言，识别更准">
+        <Row id="asr-language" flashId={flashId} label={tr('语言')} hint={tr('固定成你讲的语言，识别更准')}>
           <Segmented
-            options={LANGUAGES}
+            options={languageOptions}
             value={LANGUAGES.some((l) => l.value === c.language) ? c.language : 'zh'}
             onChange={(language) => void setCoach({ language: String(language) }).catch(() => {})}
           />
         </Row>
-        <Field id="asr-hotwords" flashId={flashId} label="热词" hint="容易认错的产品名、人名、缩写，一行一个。当前页的标题和关键词会自动带上">
+        <Field id="asr-hotwords" flashId={flashId} label={tr('热词')} hint={tr('容易认错的产品名、人名、缩写，一行一个。当前页的标题和关键词会自动带上')}>
           <DraftInput
             textarea
             trim={false}
             value={c.hotwords}
-            placeholder={'例如：\n校园书展\nLMS 系统\n星湾书社'}
+            placeholder={tr('例如：\n校园书展\nLMS 系统\n星湾书社')}
             onSave={(hotwords) => void setCoach({ hotwords }).catch(() => {})}
           />
         </Field>
@@ -4989,7 +5009,7 @@ function VoiceSampleRecorder({ deviceId, currentNotes, onAppend }: { deviceId: s
     } catch (err) {
       if (!cancelledRef.current) {
         setPhase('idle');
-        message.error(`打不开麦克风：${err instanceof Error ? err.message : String(err)}`);
+        message.error(tr('打不开麦克风：{0}', err instanceof Error ? err.message : String(err)));
       }
       return;
     }
@@ -5009,7 +5029,7 @@ function VoiceSampleRecorder({ deviceId, currentNotes, onAppend }: { deviceId: s
     if (cancelledRef.current) return;
     if (lost) {
       setPhase('idle');
-      message.error('麦克风连接已中断，请检查设备或系统权限后重试');
+      message.error(tr('麦克风连接已中断，请检查设备或系统权限后重试'));
       return;
     }
     if (frames.length === 0) {
@@ -5022,10 +5042,10 @@ function VoiceSampleRecorder({ deviceId, currentNotes, onAppend }: { deviceId: s
       const { text } = await api.testTranscribe({ pcm: pcm.buffer as ArrayBuffer, sampleRate: SAMPLE_RATE, startedAt: Date.now(), endedAt: Date.now() });
       if (cancelledRef.current) return;
       if (!text.trim()) {
-        message.warning('没听到说话，请靠近麦克风再试一次');
+        message.warning(tr('没听到说话，请靠近麦克风再试一次'));
       } else {
         append.current(text.trim());
-        message.success('已提取你的口语样本并写入说话习惯');
+        message.success(tr('已提取你的口语样本并写入说话习惯'));
       }
     } catch (err) {
       if (!cancelledRef.current) message.error(cleanError(err));
@@ -5037,14 +5057,14 @@ function VoiceSampleRecorder({ deviceId, currentNotes, onAppend }: { deviceId: s
   return (
     <div className="row row--wrap">
       <Button size="small" icon={<RiMicLine size={14} />} onClick={() => void recordSample()} loading={phase === 'sending'} disabled={phase === 'recording'}>
-        {phase === 'recording' ? `随便聊几句平时怎么讲 PPT…（${left}s）` : phase === 'sending' ? '正在提取口吻…' : '录 8 秒说话样本'}
+        {phase === 'recording' ? tr('随便聊几句平时怎么讲 PPT…（{0}s）', left) : phase === 'sending' ? tr('正在提取口吻…') : tr('录 8 秒说话样本')}
       </Button>
       {phase === 'recording' && (
         <Button size="small" onClick={stopEarly}>
-          停止并提取
+          {tr('停止并提取')}
         </Button>
       )}
-      {currentNotes && <span className="hint">改完后可在演示文稿的「设时长 → 重写口播稿」里刷新整份稿子</span>}
+      {currentNotes && <span className="hint">{tr('改完后可在演示文稿的「设时长 → 重写口播稿」里刷新整份稿子')}</span>}
     </div>
   );
 }
@@ -5052,23 +5072,23 @@ function VoiceSampleRecorder({ deviceId, currentNotes, onAppend }: { deviceId: s
 // ── Voice: microphone, live Q&A HUD ─────────────────────────────────────────
 
 const PRESETS: { label: string; baseUrl: string; model: string; hint: string }[] = [
-  { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini-transcribe', hint: '也可以用 whisper-1、gpt-4o-transcribe' },
-  { label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo', hint: 'Whisper，速度很快' },
-  { label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: 'FunAudioLLM/SenseVoiceSmall', hint: '国内直连，中文识别好' },
-  { label: '本机服务', baseUrl: 'http://127.0.0.1:8000/v1', model: 'Systran/faster-whisper-small', hint: '例如本机跑的 speaches / faster-whisper-server，不用 Key，音频不出电脑' },
+  { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini-transcribe', get hint() { return tr('也可以用 whisper-1、gpt-4o-transcribe'); } },
+  { label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo', get hint() { return tr('Whisper，速度很快'); } },
+  { get label() { return tr('硅基流动'); }, baseUrl: 'https://api.siliconflow.cn/v1', model: 'FunAudioLLM/SenseVoiceSmall', get hint() { return tr('国内直连，中文识别好'); } },
+  { get label() { return tr('本机服务'); }, baseUrl: 'http://127.0.0.1:8000/v1', model: 'Systran/faster-whisper-small', get hint() { return tr('例如本机跑的 speaches / faster-whisper-server，不用 Key，音频不出电脑'); } },
 ];
 
 const QWEN_REGIONS: { label: string; baseUrl: string }[] = [
-  { label: '北京', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
-  { label: '新加坡', baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1' },
+  { get label() { return tr('北京'); }, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+  { get label() { return tr('新加坡'); }, baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1' },
 ];
 
 type CoachPatch = Partial<CoachSettings> & { openaiApiKey?: string | null; qwenApiKey?: string | null };
 
 const LANGUAGES = [
-  { label: '中文', value: 'zh' },
-  { label: '英文', value: 'en' },
-  { label: '自动识别', value: 'auto' },
+  { get label() { return tr('中文'); }, value: 'zh' },
+  { get label() { return tr('英文'); }, value: 'en' },
+  { get label() { return tr('自动识别'); }, value: 'auto' },
 ];
 
 const TEST_SECONDS = 4;
@@ -5108,17 +5128,17 @@ function VoiceSettings({ settings, flashId }: { settings: SettingsView; flashId:
 
   return (
     <div className="settings-canvas">
-      <Group title="会议助手录音">
+      <Group title={tr('会议助手录音')}>
         <Row
           id="voice-source"
           flashId={flashId}
-          label="默认录制模式"
-          hint="按快捷键或从放映小窗一键开始录音时使用的模式。线上模式同时录系统声音（对方）与麦克风（我方）并实时转写；线下模式仅录麦克风、结束后统一转写。"
+          label={tr('默认录制模式')}
+          hint={tr('按快捷键或从放映小窗一键开始录音时使用的模式。线上模式同时录系统声音（对方）与麦克风（我方）并实时转写；线下模式仅录麦克风、结束后统一转写。')}
         >
           <Segmented
             options={[
-              { label: '线上会议（实时）', value: 'online' },
-              { label: '线下会议（录后处理）', value: 'offline' },
+              { label: tr('线上会议（实时）'), value: 'online' },
+              { label: tr('线下会议（录后处理）'), value: 'offline' },
             ]}
             value={c.meetingDefaultMode ?? 'online'}
             onChange={(meetingDefaultMode) => set({ meetingDefaultMode: meetingDefaultMode as 'online' | 'offline' })}
@@ -5126,13 +5146,13 @@ function VoiceSettings({ settings, flashId }: { settings: SettingsView; flashId:
         </Row>
       </Group>
 
-      <Group title="麦克风">
-        <Row id="voice-mic" flashId={flashId} label="麦克风" hint="会议录音使用的麦克风，选离你最近的那个">
+      <Group title={tr('麦克风')}>
+        <Row id="voice-mic" flashId={flashId} label={tr('麦克风')} hint={tr('会议录音使用的麦克风，选离你最近的那个')}>
           <Select
             className="settings-select settings-select--compact"
             value={c.deviceId}
             onChange={(deviceId: string) => set({ deviceId })}
-            options={[{ value: '', label: '系统默认' }, ...devices.map((d, i) => ({ value: d.deviceId, label: d.label || `麦克风 ${i + 1}` }))]}
+            options={[{ value: '', label: tr('系统默认') }, ...devices.map((d, i) => ({ value: d.deviceId, label: d.label || tr('麦克风 {0}', i + 1) }))]}
             popupMatchSelectWidth={false}
           />
         </Row>
@@ -5140,7 +5160,7 @@ function VoiceSettings({ settings, flashId }: { settings: SettingsView; flashId:
       </Group>
 
       <p className="settings-footnote">
-        <RiShieldCheckLine size={14} /> 录音文件与会议记录只存在本机。语音会发给「语音转写」里选的服务，纪要与项目 Memory 由 {activeProviderLabel(settings)} 提炼，经你手动确认后写入项目知识库。
+        <RiShieldCheckLine size={14} /> {tr('录音文件与会议记录只存在本机。语音会发给「语音转写」里选的服务，纪要与项目 Memory 由 {0} 提炼，经你手动确认后写入项目知识库。', activeProviderLabel(settings))}
       </p>
     </div>
   );
@@ -5151,14 +5171,14 @@ function QwenFields({ c, set }: { c: CoachSettingsView; set: (patch: CoachPatch)
   const region = QWEN_REGIONS.find((r) => r.baseUrl === c.qwenBaseUrl);
   return (
     <>
-      <Row label="地域" hint="选 Key 所在的地域，北京和新加坡的 Key 不通用">
+      <Row label={tr('地域')} hint={tr('选 Key 所在的地域，北京和新加坡的 Key 不通用')}>
         <Segmented
-          options={[...QWEN_REGIONS.map((r) => ({ label: r.label, value: r.baseUrl })), ...(region ? [] : [{ label: '自定义', value: c.qwenBaseUrl }])]}
+          options={[...QWEN_REGIONS.map((r) => ({ label: r.label, value: r.baseUrl })), ...(region ? [] : [{ label: tr('自定义'), value: c.qwenBaseUrl }])]}
           value={c.qwenBaseUrl}
           onChange={(qwenBaseUrl) => void set({ qwenBaseUrl: String(qwenBaseUrl) }).catch(() => {})}
         />
       </Row>
-      <Row label="接口地址" hint="用业务空间专属域名时改这里">
+      <Row label={tr('接口地址')} hint={tr('用业务空间专属域名时改这里')}>
         <div className="settings-input">
           <DraftInput
             value={c.qwenBaseUrl}
@@ -5168,7 +5188,7 @@ function QwenFields({ c, set }: { c: CoachSettingsView; set: (patch: CoachPatch)
           />
         </div>
       </Row>
-      <Row label="模型">
+      <Row label={tr('模型')}>
         <div className="settings-input">
           <DraftInput value={c.qwenModel} placeholder="qwen3-asr-flash" onSave={(qwenModel) => void set({ qwenModel }).catch(() => {})} />
         </div>
@@ -5176,25 +5196,25 @@ function QwenFields({ c, set }: { c: CoachSettingsView; set: (patch: CoachPatch)
       <ApiKeyField
         resetKey={`asr-qwen-${c.qwenBaseUrl}`}
         label="API Key"
-        hint="也可以直接复用「模型服务」中的百炼 Key，或使用 DASHSCOPE_API_KEY 环境变量"
+        hint={tr('也可以直接复用「模型服务」中的百炼 Key，或使用 DASHSCOPE_API_KEY 环境变量')}
         source={c.qwenKeySource ?? (c.qwenKeySet ? 'settings' : 'none')}
         keyHint={c.qwenKeyHint}
         canClear={Boolean(c.qwenHasOwnKey)}
         statusLabels={{
-          settings: `正在使用已单独保存的转写 Key（…${c.qwenKeyHint}）`,
-          shared: `正在复用「模型服务」中已保存的百炼 Key（…${c.qwenKeyHint}）`,
-          env: `正在使用环境变量 DASHSCOPE_API_KEY（…${c.qwenKeyHint}）`,
-          none: '未配置 Key（可粘贴百炼 Key，或复用模型服务 / DASHSCOPE_API_KEY）',
+          settings: tr('正在使用已单独保存的转写 Key（…{0}）', c.qwenKeyHint),
+          shared: tr('正在复用「模型服务」中已保存的百炼 Key（…{0}）', c.qwenKeyHint),
+          env: tr('正在使用环境变量 DASHSCOPE_API_KEY（…{0}）', c.qwenKeyHint),
+          none: tr('未配置 Key（可粘贴百炼 Key，或复用模型服务 / DASHSCOPE_API_KEY）'),
         }}
-        placeholder={c.qwenKeySet ? '粘贴新的 Key 可单独覆盖' : '粘贴百炼的 API Key（sk-…）'}
-        saveLabel="保存"
+        placeholder={c.qwenKeySet ? tr('粘贴新的 Key 可单独覆盖') : tr('粘贴百炼的 API Key（sk-…）')}
+        saveLabel={tr('保存')}
         onSave={async (qwenApiKey) => {
           await set({ qwenApiKey });
-          message.success('转写服务的 Key 已保存');
+          message.success(tr('转写服务的 Key 已保存'));
         }}
         onClear={async () => {
           await set({ qwenApiKey: null });
-          message.info('已清除单独保存的转写 Key');
+          message.info(tr('已清除单独保存的转写 Key'));
         }}
       />
     </>
@@ -5273,10 +5293,10 @@ function ApiKeyField({
   const confirmClear = () => {
     if (clearing) return;
     modal.confirm({
-      title: '清除已保存的 API Key？',
-      content: '清除后需重新填写密钥才能继续使用对应服务。',
-      okText: '确认清除',
-      cancelText: '取消',
+      title: tr('清除已保存的 API Key？'),
+      content: tr('清除后需重新填写密钥才能继续使用对应服务。'),
+      okText: tr('确认清除'),
+      cancelText: tr('取消'),
       okButtonProps: { danger: true },
       centered: true,
       className: 'settings-portal-scope',
@@ -5286,7 +5306,7 @@ function ApiKeyField({
 
   const statusText =
     statusLabels[source] ??
-    (source === 'none' ? '尚未配置 API Key' : `已配置 API Key${keyHint ? `（…${keyHint}）` : ''}`);
+    (source === 'none' ? tr('尚未配置 API Key') : tr('已配置 API Key{0}', keyHint ? tr('（…{0}）', keyHint) : ''));
 
   const clearButton = canClear ? (
     <Button
@@ -5296,7 +5316,7 @@ function ApiKeyField({
       onClick={confirmClear}
       style={{ paddingInline: 4 }}
     >
-      清除
+      {tr('清除')}
     </Button>
   ) : null;
 
@@ -5356,7 +5376,7 @@ function OpenAiFields({ c, set }: { c: CoachSettingsView; set: (patch: CoachPatc
   const preset = PRESETS.find((p) => p.baseUrl === c.openaiBaseUrl);
   return (
     <>
-      <Row label="快速填写" hint={preset?.hint ?? '填好接口地址和模型；格式和 OpenAI 的 /audio/transcriptions 一样'}>
+      <Row label={tr('快速填写')} hint={preset?.hint ?? tr('填好接口地址和模型；格式和 OpenAI 的 /audio/transcriptions 一样')}>
         <div className="row row--wrap">
           {PRESETS.map((p) => (
             <Button
@@ -5371,7 +5391,7 @@ function OpenAiFields({ c, set }: { c: CoachSettingsView; set: (patch: CoachPatc
           ))}
         </div>
       </Row>
-      <Row label="接口地址">
+      <Row label={tr('接口地址')}>
         <div className="settings-input">
           <DraftInput
             value={c.openaiBaseUrl}
@@ -5381,7 +5401,7 @@ function OpenAiFields({ c, set }: { c: CoachSettingsView; set: (patch: CoachPatc
           />
         </div>
       </Row>
-      <Row label="模型">
+      <Row label={tr('模型')}>
         <div className="settings-input">
           <DraftInput value={c.openaiModel} placeholder="whisper-1" onSave={(openaiModel) => void set({ openaiModel }).catch(() => {})} />
         </div>
@@ -5389,25 +5409,25 @@ function OpenAiFields({ c, set }: { c: CoachSettingsView; set: (patch: CoachPatc
       <ApiKeyField
         resetKey={`asr-openai-${c.openaiBaseUrl}`}
         label="API Key"
-        hint="同地址服务会自动复用「模型服务」中的 Key；本机服务可以不填"
+        hint={tr('同地址服务会自动复用「模型服务」中的 Key；本机服务可以不填')}
         source={c.openaiKeySource ?? (c.openaiKeySet ? 'settings' : 'none')}
         keyHint={c.openaiKeyHint}
         canClear={Boolean(c.openaiHasOwnKey)}
         statusLabels={{
-          settings: `正在使用已单独保存的转写 Key（…${c.openaiKeyHint}）`,
-          shared: `正在复用「模型服务」中同地址的 Key（…${c.openaiKeyHint}）`,
-          env: `正在使用环境变量中的 Key（…${c.openaiKeyHint}）`,
-          none: '未单独保存 Key（本机服务可留空）',
+          settings: tr('正在使用已单独保存的转写 Key（…{0}）', c.openaiKeyHint),
+          shared: tr('正在复用「模型服务」中同地址的 Key（…{0}）', c.openaiKeyHint),
+          env: tr('正在使用环境变量中的 Key（…{0}）', c.openaiKeyHint),
+          none: tr('未单独保存 Key（本机服务可留空）'),
         }}
-        placeholder={c.openaiKeySet ? '粘贴新的 Key 可单独覆盖' : '粘贴这个服务的 API Key'}
-        saveLabel="保存"
+        placeholder={c.openaiKeySet ? tr('粘贴新的 Key 可单独覆盖') : tr('粘贴这个服务的 API Key')}
+        saveLabel={tr('保存')}
         onSave={async (openaiApiKey) => {
           await set({ openaiApiKey });
-          message.success('转写服务的 Key 已保存');
+          message.success(tr('转写服务的 Key 已保存'));
         }}
         onClear={async () => {
           await set({ openaiApiKey: null });
-          message.info('已清除单独保存的转写 Key');
+          message.info(tr('已清除单独保存的转写 Key'));
         }}
       />
     </>
@@ -5590,7 +5610,7 @@ function MicTest({ deviceId, onDone }: { deviceId: string; onDone: () => void })
     } catch (err) {
       if (!cancelledRef.current) {
         setPhase('idle');
-        setResult({ ok: false, text: `打不开麦克风：${err instanceof Error ? err.message : String(err)}` });
+        setResult({ ok: false, text: tr('打不开麦克风：{0}', err instanceof Error ? err.message : String(err)) });
       }
       return;
     }
@@ -5611,7 +5631,7 @@ function MicTest({ deviceId, onDone }: { deviceId: string; onDone: () => void })
     setLevel(0);
     if (lost) {
       setPhase('idle');
-      setResult({ ok: false, text: '麦克风连接已中断，请检查设备或系统权限后重试' });
+      setResult({ ok: false, text: tr('麦克风连接已中断，请检查设备或系统权限后重试') });
       return;
     }
     onDoneRef.current();
@@ -5624,7 +5644,7 @@ function MicTest({ deviceId, onDone }: { deviceId: string; onDone: () => void })
       const pcm = toPcm16(frames);
       const { text, ms } = await api.testTranscribe({ pcm: pcm.buffer as ArrayBuffer, sampleRate: SAMPLE_RATE, startedAt: Date.now(), endedAt: Date.now() });
       if (cancelledRef.current) return;
-      setResult({ ok: true, text: text ? `「${text}」 · ${(ms / 1000).toFixed(1)} 秒` : `没听到说话（${(ms / 1000).toFixed(1)} 秒）。靠近麦克风再试一次` });
+      setResult({ ok: true, text: text ? tr('「{0}」 · {1} 秒', text, (ms / 1000).toFixed(1)) : tr('没听到说话（{0} 秒）。靠近麦克风再试一次', (ms / 1000).toFixed(1)) });
     } catch (err) {
       if (!cancelledRef.current) setResult({ ok: false, text: cleanError(err) });
     } finally {
@@ -5634,19 +5654,19 @@ function MicTest({ deviceId, onDone }: { deviceId: string; onDone: () => void })
 
   return (
     <Row
-      label="测试转写"
-      hint="说一句话，用「语音转写」里的设置走一遍"
+      label={tr('测试转写')}
+      hint={tr('说一句话，用「语音转写」里的设置走一遍')}
       below={result && <p className={`hint ${result.ok ? 'hint--ok' : 'hint--error'}`}>{result.text}</p>}
     >
       <span className="mic-test__meter" aria-hidden="true">
         <i style={{ width: `${Math.round(level * 100)}%` }} />
       </span>
       <Button icon={<RiMicLine size={14} />} onClick={() => void run()} loading={phase === 'sending'} disabled={phase === 'recording'}>
-        {phase === 'recording' ? `说一句话…（${left}）` : phase === 'sending' ? '正在转写' : '开始'}
+        {phase === 'recording' ? tr('说一句话…（{0}）', left) : phase === 'sending' ? tr('正在转写') : tr('开始')}
       </Button>
       {phase === 'recording' && (
         <Button size="small" onClick={stopEarly}>
-          停止
+          {tr('停止')}
         </Button>
       )}
     </Row>
@@ -5655,11 +5675,11 @@ function MicTest({ deviceId, onDone }: { deviceId: string; onDone: () => void })
 
 // ── Script & Pacing Tab ─────────────────────────────────────────────────────
 
-const MILESTONE_OPTIONS = [10, 5, 3, 2, 1].map((m) => ({ label: `剩 ${m} 分钟`, value: m }));
+const milestoneOptions = () => [10, 5, 3, 2, 1].map((m) => ({ label: tr('剩 {0} 分钟', m), value: m }));
 const SPEECH_RATE_OPTIONS = [
-  { label: '偏慢 · 200 字/分', value: 200 },
-  { label: '适中 · 240 字/分', value: 240 },
-  { label: '偏快 · 280 字/分', value: 280 },
+  { get label() { return tr('偏慢 · 200 字/分'); }, value: 200 },
+  { get label() { return tr('适中 · 240 字/分'); }, value: 240 },
+  { get label() { return tr('偏快 · 280 字/分'); }, value: 280 },
 ];
 
 const BUILTIN_TONES: SpeakingTone[] = ['demo', 'natural', 'executive', 'keynote', 'concise'];
@@ -5713,6 +5733,7 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
 
   const savePatch = (patch: SettingsPatch) =>
     void enqueueSettingsUpdate(patch).catch((err) => message.error(cleanError(err)));
+  const speechRateOptions = useMemo(() => SPEECH_RATE_OPTIONS.map((o) => ({ ...o })), [uiLocale()]);
   const set = (patch: Partial<PaceSettings>) => savePatch({ pace: patch });
   const setStyle = (patch: Partial<ScriptStyleSettings>) =>
     savePatch({ scriptStyle: { ...scriptStyle, ...patch } });
@@ -5729,17 +5750,17 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
       ? scriptStyle.bannedWords
       : activeCustom?.bannedWords !== undefined
         ? activeCustom.bannedWords
-        : DEFAULT_BANNED_WORDS;
+        : defaultBannedWords();
 
   const effectiveAliases: SpokenTermAlias[] = resolveEffectiveSpokenAliases(scriptStyle, activeCustom);
 
   const activeStyleHint = activeCustom
-    ? activeCustom.description || activeCustom.instruction.slice(0, 80) || '自定义说话风格'
+    ? activeCustom.description || activeCustom.instruction.slice(0, 80) || tr('自定义说话风格')
     : TONE_HINTS[tone];
 
   const promptPreview = useMemo(
     () => speakerStylePrompt(tone, settings.speakerNotes ?? '', scriptStyle),
-    [tone, settings.speakerNotes, scriptStyle],
+    [uiLocale(), tone, settings.speakerNotes, scriptStyle],
   );
 
   const selectBuiltinTone = (nextTone: SpeakingTone) => {
@@ -5833,11 +5854,11 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
     const name = styleDraft.name.trim();
     const instruction = styleDraft.instruction.trim();
     if (!name) {
-      message.warning('请填写风格名称');
+      message.warning(tr('请填写风格名称'));
       return;
     }
     if (!instruction && !styleDraft.referenceSample.trim()) {
-      message.warning('请至少填写核心语感要求或参考话术范例');
+      message.warning(tr('请至少填写核心语感要求或参考话术范例'));
       return;
     }
     const id = editingStyleId || `custom-${Date.now().toString(36)}`;
@@ -5859,7 +5880,7 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
       traits: [...styleDraft.traits],
     });
     setStyleModalOpen(false);
-    message.success(editingStyleId ? `已更新自定义风格「${name}」` : `已保存并启用「${name}」`);
+    message.success(editingStyleId ? tr('已更新自定义风格「{0}」', name) : tr('已保存并启用「{0}」', name));
   };
 
   const deleteCustomStyle = (id: string) => {
@@ -5878,21 +5899,21 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
     try {
       const text = await extractTextFromSpeechFile(file);
       if (!text) {
-        message.warning('未在文件中提取到有效文本内容');
+        message.warning(tr('未在文件中提取到有效文本内容'));
         return;
       }
       onLoaded(text);
-      message.success(`已导入「${file.name}」的口语片段（${text.length} 字）`);
+      message.success(tr('已导入「{0}」的口语片段（{1} 字）', file.name, text.length));
     } catch (err) {
-      message.error(`读取文件失败：${cleanError(err)}`);
+      message.error(tr('读取文件失败：{0}', cleanError(err)));
     }
   };
 
   return (
     <div className="settings-canvas">
-      <Group title="说话风格与语感配置">
-        <Field id="pace-tone" flashId={flashId} label="说话风格预设" hint={activeStyleHint}>
-          <div className="style-preset-grid" role="radiogroup" aria-label="说话风格预设">
+      <Group title={tr('说话风格与语感配置')}>
+        <Field id="pace-tone" flashId={flashId} label={tr('说话风格预设')} hint={activeStyleHint}>
+          <div className="style-preset-grid" role="radiogroup" aria-label={tr('说话风格预设')}>
             {BUILTIN_TONES.map((t) => {
               const active = !activeCustom && tone === t;
               return (
@@ -5906,7 +5927,7 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
                 >
                   {active && <RiCheckLine size={13} />}
                   <span>{TONE_LABELS[t]}</span>
-                  {t === 'demo' && <em className="style-preset-chip__badge">推荐</em>}
+                  {t === 'demo' && <em className="style-preset-chip__badge">{tr('推荐')}</em>}
                 </button>
               );
             })}
@@ -5930,22 +5951,22 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
                   <button
                     type="button"
                     className="style-preset-chip__act"
-                    title="编辑此自定义风格"
+                    title={tr('编辑此自定义风格')}
                     onClick={() => openEditStyleModal(cs)}
                   >
-                    编辑
+                    {tr('编辑')}
                   </button>
                   <Popconfirm
-                    title={`删除自定义风格「${cs.name}」？`}
-                    okText="删除"
-                    cancelText="取消"
+                    title={tr('删除自定义风格「{0}」？', cs.name)}
+                    okText={tr('删除')}
+                    cancelText={tr('取消')}
                     onConfirm={() => deleteCustomStyle(cs.id)}
                   >
                     <button
                       type="button"
                       className="style-preset-chip__del"
-                      title="删除此自定义风格"
-                      aria-label={`删除 ${cs.name}`}
+                      title={tr('删除此自定义风格')}
+                      aria-label={tr('删除 {0}', cs.name)}
                     >
                       <RiCloseLine size={12} />
                     </button>
@@ -5959,7 +5980,7 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
               onClick={openCreateStyleModal}
             >
               <RiAddLine size={13} />
-              <span>新建自定义风格</span>
+              <span>{tr('新建自定义风格')}</span>
             </button>
           </div>
         </Field>
@@ -5967,8 +5988,8 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
         <Field
           id="pace-traits"
           flashId={flashId}
-          label="表达技巧组合"
-          hint="自由开关想要的现场表达手法；切换风格预设时会自动套用推荐组合，你也可以随时微调"
+          label={tr('表达技巧组合')}
+          hint={tr('自由开关想要的现场表达手法；切换风格预设时会自动套用推荐组合，你也可以随时微调')}
         >
           <div className="style-traits-grid">
             {SPEAKING_TRAIT_META.map((trait) => {
@@ -5998,14 +6019,14 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
         <Row
           id="pace-greeting"
           flashId={flashId}
-          label="默认听众称呼"
-          hint="如“大家好”、“各位主任/领导”、“各位老师”；留空默认用「大家好」并按听众自动贴合"
+          label={tr('默认听众称呼')}
+          hint={tr('如“大家好”、“各位主任/领导”、“各位老师”；留空默认用「大家好」并按听众自动贴合')}
         >
           <div style={{ width: 220 }}>
             <DraftInput
               value={scriptStyle.audienceGreeting ?? ''}
               maxLength={40}
-              placeholder="默认「大家好」"
+              placeholder={tr('默认「大家好」')}
               onSave={(audienceGreeting) => setStyle({ audienceGreeting })}
             />
           </div>
@@ -6014,8 +6035,8 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
         <Field
           id="pace-bannedWords"
           flashId={flashId}
-          label="禁用词 / 避雷词"
-          hint="口播稿中严禁出现的公文套话或你不喜欢的词汇，支持用逗号或空格一次添加多个"
+          label={tr('禁用词 / 避雷词')}
+          hint={tr('口播稿中严禁出现的公文套话或你不喜欢的词汇，支持用逗号或空格一次添加多个')}
         >
           <div className="style-banned-box">
             <div className="style-banned-tags">
@@ -6025,7 +6046,7 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
                   <button
                     type="button"
                     className="style-banned-chip__rm"
-                    aria-label={`移除禁用词「${word}」`}
+                    aria-label={tr('移除禁用词「{0}」', word)}
                     onClick={() => removeBannedWord(word)}
                   >
                     <RiCloseLine size={11} />
@@ -6033,7 +6054,7 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
                 </span>
               ))}
               {effectiveBanned.length === 0 && (
-                <span className="style-banned-empty">当前未设置禁用词，可在下方添加</span>
+                <span className="style-banned-empty">{tr('当前未设置禁用词，可在下方添加')}</span>
               )}
             </div>
             <div className="style-banned-foot">
@@ -6042,8 +6063,8 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
                   type="text"
                   className="style-banned-input__field"
                   value={bannedInput}
-                  placeholder="输入避雷词，回车或逗号添加…"
-                  aria-label="新增禁用词"
+                  placeholder={tr('输入避雷词，回车或逗号添加…')}
+                  aria-label={tr('新增禁用词')}
                   onChange={(e) => setBannedInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
@@ -6059,30 +6080,30 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
                   disabled={!bannedInput.trim()}
                   onClick={addBannedWord}
                 >
-                  添加
+                  {tr('添加')}
                 </button>
               </div>
               <div className="style-banned-foot__meta">
                 {effectiveBanned.length > 0 && (
                   <>
-                    <span className="style-banned-count">{effectiveBanned.length} 个</span>
+                    <span className="style-banned-count">{tr('{0} 个', effectiveBanned.length)}</span>
                     <button
                       type="button"
                       className="style-banned-reset-btn"
                       onClick={() => setStyle({ bannedWords: [] })}
                     >
-                      清空
+                      {tr('清空')}
                     </button>
                   </>
                 )}
-                {(effectiveBanned.length !== DEFAULT_BANNED_WORDS.length ||
-                  effectiveBanned.some((w, i) => w !== DEFAULT_BANNED_WORDS[i])) && (
+                {(effectiveBanned.length !== defaultBannedWords().length ||
+                  effectiveBanned.some((w, i) => w !== defaultBannedWords()[i])) && (
                   <button
                     type="button"
                     className="style-banned-reset-btn"
-                    onClick={() => setStyle({ bannedWords: [...DEFAULT_BANNED_WORDS] })}
+                    onClick={() => setStyle({ bannedWords: [...defaultBannedWords()] })}
                   >
-                    恢复默认
+                    {tr('恢复默认')}
                   </button>
                 )}
               </div>
@@ -6093,8 +6114,8 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
         <Field
           id="pace-spokenAliases"
           flashId={flashId}
-          label="术语口头叫法 / 读法"
-          hint="指定英文代码、缩写或长专有名词上台怎么念（如 emp_id → emp_id 这类表信息），全篇自动遵循，免得逐页手改"
+          label={tr('术语口头叫法 / 读法')}
+          hint={tr('指定英文代码、缩写或长专有名词上台怎么念（如 emp_id → emp_id 这类表信息），全篇自动遵循，免得逐页手改')}
         >
           <div className="style-banned-box">
             <div className="style-banned-tags">
@@ -6106,7 +6127,7 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
                   <button
                     type="button"
                     className="style-banned-chip__rm"
-                    aria-label={`移除术语叫法「${item.term}」`}
+                    aria-label={tr('移除术语叫法「{0}」', item.term)}
                     onClick={() => removeSpokenAlias(item.term)}
                   >
                     <RiCloseLine size={11} />
@@ -6114,7 +6135,7 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
                 </span>
               ))}
               {effectiveAliases.length === 0 && (
-                <span className="style-banned-empty">暂未添加；例如可设置「emp_id → emp_id 这类表信息」或「多源目录检索引擎 → 目录引擎」</span>
+                <span className="style-banned-empty">{tr('暂未添加；例如可设置「emp_id → emp_id 这类表信息」或「多源目录检索引擎 → 目录引擎」')}</span>
               )}
             </div>
             <div className="style-alias-foot">
@@ -6123,8 +6144,8 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
                 className="style-banned-input__field style-alias-input"
                 value={aliasTermInput}
                 maxLength={48}
-                placeholder="原词（如 emp_id）"
-                aria-label="原术语或代码"
+                placeholder={tr('原词（如 emp_id）')}
+                aria-label={tr('原术语或代码')}
                 onChange={(e) => setAliasTermInput(e.target.value)}
               />
               <span className="style-alias-foot__arrow" aria-hidden="true">→</span>
@@ -6133,8 +6154,8 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
                 className="style-banned-input__field style-alias-input style-alias-input--wide"
                 value={aliasSpokenInput}
                 maxLength={80}
-                placeholder="口头怎么念（如 emp_id 这类表信息）"
-                aria-label="口头叫法"
+                placeholder={tr('口头怎么念（如 emp_id 这类表信息）')}
+                aria-label={tr('口头叫法')}
                 onChange={(e) => setAliasSpokenInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
@@ -6150,7 +6171,7 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
                 disabled={!aliasTermInput.trim() || !aliasSpokenInput.trim()}
                 onClick={addSpokenAlias}
               >
-                添加
+                {tr('添加')}
               </button>
             </div>
           </div>
@@ -6159,8 +6180,8 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
         <Field
           id="pace-referenceSample"
           flashId={flashId}
-          label="参考话术范例（模仿语感）"
-          hint="粘贴或导入一段你满意的真实演示/演讲话术（支持 .html / .md / .txt），AI 只学习语气、节奏和推进方式，绝不照抄其中的案例内容"
+          label={tr('参考话术范例（模仿语感）')}
+          hint={tr('粘贴或导入一段你满意的真实演示/演讲话术（支持 .html / .md / .txt），AI 只学习语气、节奏和推进方式，绝不照抄其中的案例内容')}
         >
           <DraftInput
             textarea
@@ -6168,7 +6189,7 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
             maxLength={3000}
             showCount
             value={scriptStyle.referenceSample ?? ''}
-            placeholder={'粘贴 1～3 段你喜欢的真实口播/演示话术，或点击下方按钮直接从本地 .html / .md / .txt 话术稿导入…'}
+            placeholder={tr('粘贴 1～3 段你喜欢的真实口播/演示话术，或点击下方按钮直接从本地 .html / .md / .txt 话术稿导入…')}
             onSave={(referenceSample) => setStyle({ referenceSample })}
           />
           <div className="style-sample-actions">
@@ -6188,11 +6209,11 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
               icon={<RiUpload2Line size={13} />}
               onClick={() => fileInputRef.current?.click()}
             >
-              从本地话术稿导入 (.html / .md / .txt)
+              {tr('从本地话术稿导入 (.html / .md / .txt)')}
             </Button>
             {scriptStyle.referenceSample?.trim() && (
               <Button size="small" type="text" onClick={() => setStyle({ referenceSample: '' })}>
-                清空范例
+                {tr('清空范例')}
               </Button>
             )}
           </div>
@@ -6201,8 +6222,8 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
         <Field
           id="pace-speakerNotes"
           flashId={flashId}
-          label="我的说话习惯与原声采样"
-          hint="补充个人口头禅、句式偏好，或录一段 8 秒平时讲方案的原话，AI 会贴合你的口吻写"
+          label={tr('我的说话习惯与原声采样')}
+          hint={tr('补充个人口头禅、句式偏好，或录一段 8 秒平时讲方案的原话，AI 会贴合你的口吻写')}
         >
           <DraftInput
             textarea
@@ -6210,7 +6231,7 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
             maxLength={3000}
             showCount
             value={settings.speakerNotes ?? ''}
-            placeholder={'例如：\n- 喜欢用“咱们先看一个真实场景”切入\n- 少用反问句，多用平实的大白话\n- 提到关键数据前先说原来的耗时做对比'}
+            placeholder={tr('例如：\n- 喜欢用“咱们先看一个真实场景”切入\n- 少用反问句，多用平实的大白话\n- 提到关键数据前先说原来的耗时做对比')}
             onSave={(speakerNotes) => savePatch({ speakerNotes })}
           />
           <VoiceSampleRecorder
@@ -6218,8 +6239,8 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
             currentNotes={settings.speakerNotes ?? ''}
             onAppend={(sample) => {
               const next = settings.speakerNotes?.trim()
-                ? `${settings.speakerNotes.trim()}\n\n【我的口语样本】${sample}`
-                : `【我的口语样本】${sample}`;
+                ? tr('{0}\n\n【我的口语样本】{1}', settings.speakerNotes.trim(), sample)
+                : tr('【我的口语样本】{0}', sample);
               savePatch({ speakerNotes: next });
             }}
           />
@@ -6227,17 +6248,17 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
 
         <div className="style-prompt-preview-wrap">
           <details className="style-prompt-preview">
-            <summary>查看当前生效的风格提示词（实时预览）</summary>
+            <summary>{tr('查看当前生效的风格提示词（实时预览）')}</summary>
             <pre>{promptPreview}</pre>
           </details>
         </div>
       </Group>
 
-      <Group title="口播语速">
-        <Row id="pace-speechRate" flashId={flashId} label="语速" hint="口播稿按它定字数，改了可在「讲稿」页重新生成">
+      <Group title={tr('口播语速')}>
+        <Row id="pace-speechRate" flashId={flashId} label={tr('语速')} hint={tr('口播稿按它定字数，改了可在「讲稿」页重新生成')}>
           <Select
             className="settings-select settings-select--compact"
-            options={SPEECH_RATE_OPTIONS}
+            options={speechRateOptions}
             value={pace.speechRate}
             onChange={(speechRate) => set({ speechRate })}
           />
@@ -6249,52 +6270,52 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
         open={styleModalOpen}
         onCancel={() => setStyleModalOpen(false)}
         onOk={saveCustomStyleModal}
-        title={editingStyleId ? '编辑自定义说话风格' : '新建自定义说话风格'}
-        okText="保存并启用"
-        cancelText="取消"
+        title={editingStyleId ? tr('编辑自定义说话风格') : tr('新建自定义说话风格')}
+        okText={tr('保存并启用')}
+        cancelText={tr('取消')}
         width={600}
         destroyOnHidden
       >
         <div className="style-modal-form">
           <label className="style-modal-field">
-            <span>风格名称 *</span>
+            <span>{tr('风格名称 *')}</span>
             <Input
               value={styleDraft.name}
               maxLength={32}
-              placeholder="例如：客户深度带看风 / 技术评审风 / 投资人路演"
+              placeholder={tr('例如：客户深度带看风 / 技术评审风 / 投资人路演')}
               onChange={(e) => setStyleDraft({ ...styleDraft, name: e.target.value })}
             />
           </label>
           <label className="style-modal-field">
-            <span>一句话简介（可选）</span>
+            <span>{tr('一句话简介（可选）')}</span>
             <Input
               value={styleDraft.description}
               maxLength={100}
-              placeholder="例如：站在业务一线视角讲操作动线和避坑细节"
+              placeholder={tr('例如：站在业务一线视角讲操作动线和避坑细节')}
               onChange={(e) => setStyleDraft({ ...styleDraft, description: e.target.value })}
             />
           </label>
           <label className="style-modal-field">
-            <span>核心语感与写法要求</span>
+            <span>{tr('核心语感与写法要求')}</span>
             <Input.TextArea
               rows={4}
               maxLength={2000}
               value={styleDraft.instruction}
-              placeholder={'写清希望 AI 怎么说话，例如：\n- 按用户真实工作流串联，不念 PPT 条目\n- 关键页面先替客户说出顾虑，再用底层机制打消\n- 少用抽象大词，多用生活化类比和具体动词'}
+              placeholder={tr('写清希望 AI 怎么说话，例如：\n- 按用户真实工作流串联，不念 PPT 条目\n- 关键页面先替客户说出顾虑，再用底层机制打消\n- 少用抽象大词，多用生活化类比和具体动词')}
               onChange={(e) => setStyleDraft({ ...styleDraft, instruction: e.target.value })}
             />
           </label>
           <label className="style-modal-field">
-            <span>默认听众称呼（可选）</span>
+            <span>{tr('默认听众称呼（可选）')}</span>
             <Input
               value={styleDraft.audienceGreeting}
               maxLength={40}
-              placeholder="例如：各位主任、各位领导"
+              placeholder={tr('例如：各位主任、各位领导')}
               onChange={(e) => setStyleDraft({ ...styleDraft, audienceGreeting: e.target.value })}
             />
           </label>
           <div className="style-modal-field">
-            <span>搭配的表达技巧（可选）</span>
+            <span>{tr('搭配的表达技巧（可选）')}</span>
             <div className="style-traits-grid">
               {SPEAKING_TRAIT_META.map((trait) => {
                 const on = styleDraft.traits.includes(trait.id);
@@ -6327,7 +6348,7 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
           </div>
           <div className="style-modal-field">
             <div className="style-modal-field__head">
-              <span>专属参考话术范例（可选，只学语感不抄内容）</span>
+              <span>{tr('专属参考话术范例（可选，只学语感不抄内容）')}</span>
               <input
                 ref={modalFileInputRef}
                 type="file"
@@ -6347,29 +6368,29 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
                 icon={<RiUpload2Line size={12} />}
                 onClick={() => modalFileInputRef.current?.click()}
               >
-                导入文件
+                {tr('导入文件')}
               </Button>
             </div>
             <Input.TextArea
               rows={4}
               maxLength={3000}
               value={styleDraft.referenceSample}
-              placeholder="粘贴或导入一段参考话术原文…"
+              placeholder={tr('粘贴或导入一段参考话术原文…')}
               onChange={(e) => setStyleDraft({ ...styleDraft, referenceSample: e.target.value })}
             />
           </div>
         </div>
       </Modal>
 
-      <Group title="计时">
+      <Group title={tr('计时')}>
         <Row
           id="pace-autoStart"
           flashId={flashId}
-          label="进入放映自动开始"
+          label={tr('进入放映自动开始')}
           hint={
             formatShortcutHint(settings.shortcuts, 'pace.toggle')
-              ? `关掉的话按 ${formatShortcutLabel(formatShortcutHint(settings.shortcuts, 'pace.toggle'))} 开始，编辑模式下排练也用它`
-              : '关掉的话需要手动开始计时，编辑模式下排练也用它'
+              ? tr('关掉的话按 {0} 开始，编辑模式下排练也用它', formatShortcutLabel(formatShortcutHint(settings.shortcuts, 'pace.toggle')))
+              : tr('关掉的话需要手动开始计时，编辑模式下排练也用它')
           }
         >
           <Switch checked={pace.autoStart} onChange={(autoStart) => set({ autoStart })} />
@@ -6377,21 +6398,21 @@ function PaceSettingsForm({ settings, flashId }: { settings: SettingsView; flash
         <Row
           id="pace-showClock"
           flashId={flashId}
-          label="一直显示剩余时间"
-          hint="在顶部浮窗与演讲工作台顶栏持续显示；关闭后仅在偏慢、偏快和最后 2 分钟时出现"
+          label={tr('一直显示剩余时间')}
+          hint={tr('在顶部浮窗与演讲工作台顶栏持续显示；关闭后仅在偏慢、偏快和最后 2 分钟时出现')}
         >
           <Switch checked={pace.showClock} onChange={(showClock) => set({ showClock })} />
         </Row>
-        <Row id="pace-aheadHints" flashId={flashId} label="快了也提示" hint="比计划快时提示这页可以多讲一点">
+        <Row id="pace-aheadHints" flashId={flashId} label={tr('快了也提示')} hint={tr('比计划快时提示这页可以多讲一点')}>
           <Switch checked={pace.aheadHints} onChange={(aheadHints) => set({ aheadHints })} />
         </Row>
-        <Field id="pace-milestones" flashId={flashId} label="时间节点提醒" hint="剩下这么多时间时，提词视图提示还剩几页">
-          <Checkbox.Group options={MILESTONE_OPTIONS} value={pace.milestones} onChange={(milestones) => set({ milestones: milestones as number[] })} />
+        <Field id="pace-milestones" flashId={flashId} label={tr('时间节点提醒')} hint={tr('剩下这么多时间时，提词视图提示还剩几页')}>
+          <Checkbox.Group options={milestoneOptions()} value={pace.milestones} onChange={(milestones) => set({ milestones: milestones as number[] })} />
         </Field>
       </Group>
 
       <p className="settings-footnote">
-        <RiShieldCheckLine size={14} /> 计时只用演示页码和本机时钟，每页用时存在这份演示文稿的资料夹里。
+        <RiShieldCheckLine size={14} /> {tr('计时只用演示页码和本机时钟，每页用时存在这份演示文稿的资料夹里。')}
       </p>
     </div>
   );
@@ -6482,7 +6503,7 @@ function Shortcuts({
         setModPreview('');
         setRowError({
           id: recordingId,
-          text: `已被「${SHORTCUT_META_MAP[conflictId].title}」使用，请先修改该项或换一个组合键`,
+          text: tr('已被「{0}」使用，请先修改该项或换一个组合键', SHORTCUT_META_MAP[conflictId].title),
         });
         return;
       }
@@ -6530,7 +6551,7 @@ function Shortcuts({
       if (conflictId) {
         setRowError({
           id,
-          text: `默认键 ${formatShortcutLabel(formatAcceleratorMac(def))} 当前被「${SHORTCUT_META_MAP[conflictId].title}」占用，请先修改该项`,
+          text: tr('默认键 {0} 当前被「{1}」占用，请先修改该项', formatShortcutLabel(formatAcceleratorMac(def)), SHORTCUT_META_MAP[conflictId].title),
         });
         return;
       }
@@ -6551,7 +6572,7 @@ function Shortcuts({
     stopRecording();
     try {
       await enqueueSettingsUpdate({ shortcuts: { ...SHORTCUT_DEFAULTS } });
-      message.success('已恢复全部默认全局快捷键');
+      message.success(tr('已恢复全部默认全局快捷键'));
     } catch (err) {
       message.error(cleanError(err));
     }
@@ -6563,13 +6584,13 @@ function Shortcuts({
     <div className="settings-canvas">
       <div className="settings-shortcuts-bar">
         <p className="settings-shortcuts-bar__lead">
-          点击任意键帽开始录键；支持组合键（搭配 {isWin ? 'Ctrl / Alt' : '⌘ / ⌥ / ⌃'}）或独立功能键 F1–F12，按{' '}
-          <kbd className="settings-kbd-mini">{isWin ? 'Backspace' : '⌫'}</kbd> 可禁用该项。
-          {customizedCount > 0 && <span className="settings-shortcuts-bar__count"> · 已自定义 {customizedCount} 项</span>}
+          {tr('点击任意键帽开始录键；支持组合键（搭配 {0}）或独立功能键 F1–F12，按', isWin ? 'Ctrl / Alt' : '⌘ / ⌥ / ⌃')}{' '}
+          <kbd className="settings-kbd-mini">{isWin ? 'Backspace' : '⌫'}</kbd> {tr('可禁用该项。')}
+          {customizedCount > 0 && <span className="settings-shortcuts-bar__count"> {tr('· 已自定义 {0} 项', customizedCount)}</span>}
         </p>
         {anyCustom && (
           <Button size="small" icon={<RiRestartLine size={13} />} onClick={() => void handleResetAll()}>
-            恢复默认快捷键
+            {tr('恢复默认快捷键')}
           </Button>
         )}
       </div>
@@ -6578,12 +6599,12 @@ function Shortcuts({
         <div className="settings-warning settings-shortcuts-banner" role="alert">
           <RiErrorWarningLine size={15} />
           <span>
-            有 {conflictCount} 项全局快捷键注册失败（可能被 {isWin ? 'Windows' : 'macOS'} 系统或其他应用占用），请点击对应键帽更换组合键。
+            {tr('有 {0} 项全局快捷键注册失败（可能被 {1} 系统或其他应用占用），请点击对应键帽更换组合键。', conflictCount, isWin ? 'Windows' : 'macOS')}
           </span>
         </div>
       )}
 
-      <Group title="全局提词与录音">
+      <Group title={tr('全局提词与录音')}>
         {GLOBAL_SHORTCUT_ORDER.map((actionId) => {
           const meta = SHORTCUT_META_MAP[actionId];
           const rowId = `key-${meta.id}`;
@@ -6611,7 +6632,7 @@ function Shortcuts({
                 ) : status === 'conflict' ? (
                   <span className="settings-shortcut-row__msg is-conflict" role="alert">
                     <RiErrorWarningLine size={13} />
-                    已被系统或其他应用占用，当前未生效
+                    {tr('已被系统或其他应用占用，当前未生效')}
                   </span>
                 ) : null}
               </div>
@@ -6619,16 +6640,16 @@ function Shortcuts({
               <div className="settings-shortcut-row__controls">
                 {isRecording && (
                   <span className="settings-shortcut-row__rec-hint">
-                    Esc 取消 · {isWin ? 'Backspace' : '⌫'} 禁用
+                    {tr('Esc 取消 · {0} 禁用', isWin ? 'Backspace' : '⌫')}
                   </span>
                 )}
 
                 {!isRecording && customized && (
-                  <Tooltip title={`恢复默认（${formatShortcutLabel(formatAcceleratorMac(meta.defaultAccelerator))}）`}>
+                  <Tooltip title={tr('恢复默认（{0}）', formatShortcutLabel(formatAcceleratorMac(meta.defaultAccelerator)))}>
                     <button
                       type="button"
                       className="settings-shortcut-row__action"
-                      aria-label={`恢复「${meta.title}」默认快捷键`}
+                      aria-label={tr('恢复「{0}」默认快捷键', meta.title)}
                       onClick={() => handleResetOne(meta.id)}
                     >
                       <RiRestartLine size={13} />
@@ -6637,11 +6658,11 @@ function Shortcuts({
                 )}
 
                 {!isRecording && acc !== null && (
-                  <Tooltip title="取消绑定（禁用）">
+                  <Tooltip title={tr('取消绑定（禁用）')}>
                     <button
                       type="button"
                       className="settings-shortcut-row__action settings-shortcut-row__action--clear"
-                      aria-label={`禁用「${meta.title}」快捷键`}
+                      aria-label={tr('禁用「{0}」快捷键', meta.title)}
                       onClick={() => handleClearOne(meta.id)}
                     >
                       <RiCloseLine size={14} />
@@ -6653,7 +6674,7 @@ function Shortcuts({
                   ref={isRecording ? activeBtnRef : undefined}
                   type="button"
                   className={`settings-kbd-recorder ${isRecording ? 'is-recording' : ''} ${!display ? 'is-unbound' : ''} ${status === 'conflict' && !isRecording ? 'is-conflict' : ''}`}
-                  aria-label={isRecording ? `正在录制「${meta.title}」快捷键` : `修改「${meta.title}」快捷键，当前为 ${display || '未绑定'}`}
+                  aria-label={isRecording ? tr('正在录制「{0}」快捷键', meta.title) : tr('修改「{0}」快捷键，当前为 {1}', meta.title, display || tr('未绑定'))}
                   onClick={() => {
                     setRowError(null);
                     if (isRecording) {
@@ -6665,11 +6686,11 @@ function Shortcuts({
                   }}
                 >
                   {isRecording ? (
-                    <span className="settings-kbd-recorder__prompt">{modPreview ? `${modPreview}…` : '按下快捷键…'}</span>
+                    <span className="settings-kbd-recorder__prompt">{modPreview ? `${modPreview}…` : tr('按下快捷键…')}</span>
                   ) : display ? (
                     <kbd className="settings-kbd-cap">{display}</kbd>
                   ) : (
-                    <span className="settings-kbd-unbound">未绑定</span>
+                    <span className="settings-kbd-unbound">{tr('未绑定')}</span>
                   )}
                 </button>
               </div>
@@ -6678,7 +6699,7 @@ function Shortcuts({
         })}
       </Group>
 
-      <Group title="放映与演讲工作台快捷键">
+      <Group title={tr('放映与演讲工作台快捷键')}>
         {STAGE_CONSOLE_SHORTCUTS.map((entry) => {
           const id = `key-stage-${entry.keys.join('-')}`;
           return (
@@ -6699,7 +6720,7 @@ function Shortcuts({
         })}
       </Group>
 
-      <Group title="备战台快捷键">
+      <Group title={tr('备战台快捷键')}>
         {WORKBENCH_SHORTCUTS.map((entry) => {
           const id = `key-wb-${entry.keys.join('-')}`;
           return (
@@ -6843,7 +6864,7 @@ function DataManagementTab({
       const res = await api.getStorageOverview();
       setOverview(res);
     } catch (err) {
-      message.error(`读取存储统计失败：${cleanError(err)}`);
+      message.error(tr('读取存储统计失败：{0}', cleanError(err)));
     } finally {
       setLoading(false);
     }
@@ -6851,7 +6872,7 @@ function DataManagementTab({
 
   useEffect(() => {
     void loadOverview();
-  }, [loadOverview]);
+  }, [loadOverview, uiLocale()]);
 
   const executeClear = useCallback(
     async (category: StorageCleanupCategory | 'allCaches') => {
@@ -6885,18 +6906,18 @@ function DataManagementTab({
       }
       const isSlimAudio = item.id === 'meetingAudio';
       const isAssetLibrary = item.id === 'assetLibrary';
-      const osTrash = isWindowsChrome() ? 'Windows 回收站' : 'macOS 废纸篓';
-      const shortTrash = isWindowsChrome() ? '回收站' : '废纸篓';
+      const osTrash = isWindowsChrome() ? tr('Windows 回收站') : tr('macOS 废纸篓');
+      const shortTrash = isWindowsChrome() ? tr('回收站') : tr('废纸篓');
       modal.confirm({
-        title: isSlimAudio ? '仅清理会议原录音文件？' : `清理「${item.label}」？`,
+        title: isSlimAudio ? tr('仅清理会议原录音文件？') : tr('清理「{0}」？', item.label),
         content: isSlimAudio
-          ? `将把 ${item.itemCount} 段已完成会议的原录音文件（共 ${formatStorageBytes(item.bytes)}）移至${osTrash}。所有转写文字、会议纪要与已沉淀到项目空间的记忆都会 100% 保留。`
+          ? tr('将把 {0} 段已完成会议的原录音文件（共 {1}）移至{2}。所有转写文字、会议纪要与已沉淀到项目空间的记忆都会 100% 保留。', item.itemCount, formatStorageBytes(item.bytes), osTrash)
           : isAssetLibrary
-            ? `将把资源库中的 ${item.itemCount} ${item.itemUnit.replace(/^[^\u4e00-\u9fff]*/, '')}（共 ${formatStorageBytes(item.bytes)}）移至${osTrash}，误删可从${shortTrash}恢复。已生成的历史 PPT 画面通过独立快照保留，不受影响。`
-            : `将把 ${item.itemCount} ${item.itemUnit.replace(/^[^\u4e00-\u9fff]*/, '')}（共 ${formatStorageBytes(item.bytes)}）移至${osTrash}，误删可从${shortTrash}恢复。你的 API Key 与系统设置不受影响。`,
-        okText: isSlimAudio ? `移至${shortTrash}并保留纪要` : `移至${shortTrash}`,
+            ? tr('将把资源库中的 {0} {1}（共 {2}）移至{3}，误删可从{4}恢复。已生成的历史 PPT 画面通过独立快照保留，不受影响。', item.itemCount, item.itemUnit, formatStorageBytes(item.bytes), osTrash, shortTrash)
+            : tr('将把 {0} {1}（共 {2}）移至{3}，误删可从{4}恢复。你的 API Key 与系统设置不受影响。', item.itemCount, item.itemUnit, formatStorageBytes(item.bytes), osTrash, shortTrash),
+        okText: isSlimAudio ? tr('移至{0}并保留纪要', shortTrash) : tr('移至{0}', shortTrash),
         okButtonProps: { danger: !isSlimAudio },
-        cancelText: '取消',
+        cancelText: tr('取消'),
         onOk: () => executeClear(item.id),
       });
     },
@@ -6919,15 +6940,15 @@ function DataManagementTab({
     const decksNetBytes = Math.max(0, (byId.get('decks') ?? 0) - rehearsalsBytes);
     const otherBytes = (byId.get('wikis') ?? 0) + (byId.get('customStyles') ?? 0) + meetingOtherBytes;
     const raw = [
-      { key: 'studio', label: 'PPT 创作坊', bytes: studioBytes, color: '#3b82f6' },
-      { key: 'assetLibrary', label: '资源库', bytes: assetLibraryBytes, color: '#06b6d4' },
-      { key: 'meetingAudio', label: '会议原录音', bytes: meetingAudioBytes, color: '#f59e0b' },
-      { key: 'decks', label: '导入文稿', bytes: decksNetBytes, color: '#8b5cf6' },
-      { key: 'cache', label: '可清理缓存', bytes: cacheTotal, color: '#10b981' },
-      { key: 'other', label: '知识库 / 纪要 / 模板', bytes: otherBytes, color: '#64748b' },
+      { key: 'studio', label: tr('PPT 创作坊'), bytes: studioBytes, color: '#3b82f6' },
+      { key: 'assetLibrary', label: tr('资源库'), bytes: assetLibraryBytes, color: '#06b6d4' },
+      { key: 'meetingAudio', label: tr('会议原录音'), bytes: meetingAudioBytes, color: '#f59e0b' },
+      { key: 'decks', label: tr('导入文稿'), bytes: decksNetBytes, color: '#8b5cf6' },
+      { key: 'cache', label: tr('可清理缓存'), bytes: cacheTotal, color: '#10b981' },
+      { key: 'other', label: tr('知识库 / 纪要 / 模板'), bytes: otherBytes, color: '#64748b' },
     ];
     return raw.filter((s) => s.bytes > 0).map((s) => ({ ...s, pct: (s.bytes / overview.totalBytes) * 100 }));
-  }, [overview]);
+  }, [uiLocale(), overview]);
 
   const anyBusy = clearingKey !== null;
 
@@ -6936,13 +6957,13 @@ function DataManagementTab({
       <div className="data-mgmt-summary">
         <div className="data-mgmt-summary__top">
           <div className="data-mgmt-summary__metric">
-            <span className="data-mgmt-summary__label">本地已占用存储空间</span>
+            <span className="data-mgmt-summary__label">{tr('本地已占用存储空间')}</span>
             <strong className="data-mgmt-summary__total">
-              {loading && !overview ? '统计中…' : formatStorageBytes(overview?.totalBytes ?? 0)}
+              {loading && !overview ? tr('统计中…') : formatStorageBytes(overview?.totalBytes ?? 0)}
             </strong>
             {overview && (
               <span className="data-mgmt-summary__sub">
-                可安全清理缓存 {formatStorageBytes(overview.cacheBytes)} · 业务数据 {formatStorageBytes(overview.dataBytes)}
+                {tr('可安全清理缓存 {0} · 业务数据 {1}', formatStorageBytes(overview.cacheBytes), formatStorageBytes(overview.dataBytes))}
               </span>
             )}
           </div>
@@ -6954,22 +6975,22 @@ function DataManagementTab({
               disabled={anyBusy}
               onClick={() => void loadOverview()}
             >
-              刷新
+              {tr('刷新')}
             </Button>
             <Button
               size="small"
               icon={<RiFolderOpenLine size={13} />}
               onClick={() => void api.openAppDataDir().catch((err) => message.error(cleanError(err)))}
             >
-              打开数据目录
+              {tr('打开数据目录')}
             </Button>
           </div>
         </div>
 
-        <div className="data-mgmt-bar" aria-label="存储占比分布">
+        <div className="data-mgmt-bar" aria-label={tr('存储占比分布')}>
           {barSegments.length > 0 ? (
             barSegments.map((seg) => (
-              <Tooltip key={seg.key} title={`${seg.label}：${formatStorageBytes(seg.bytes)}`}>
+              <Tooltip key={seg.key} title={tr('{0}：{1}', seg.label, formatStorageBytes(seg.bytes))}>
                 <span
                   className="data-mgmt-bar__seg"
                   style={{ width: `${Math.max(seg.pct, 2)}%`, background: seg.color }}
@@ -6994,12 +7015,12 @@ function DataManagementTab({
         )}
       </div>
 
-      <Group title="缓存与临时文件">
+      <Group title={tr('缓存与临时文件')}>
         <Row
           id="data-cache"
           flashId={flashId}
-          label="一键清理全部缓存"
-          hint="清空语音试听缓存、应用渲染/导出缓存与演练计时记录；不会影响任何项目、讲稿、知识库或 API Key"
+          label={tr('一键清理全部缓存')}
+          hint={tr('清空语音试听缓存、应用渲染/导出缓存与演练计时记录；不会影响任何项目、讲稿、知识库或 API Key')}
         >
           <Button
             type="primary"
@@ -7009,7 +7030,7 @@ function DataManagementTab({
             disabled={anyBusy || !overview || overview.cacheBytes <= 0}
             onClick={() => void executeClear('allCaches')}
           >
-            {overview && overview.cacheBytes > 0 ? `清理全部缓存（${formatStorageBytes(overview.cacheBytes)}）` : '暂无可清理缓存'}
+            {overview && overview.cacheBytes > 0 ? tr('清理全部缓存（{0}）', formatStorageBytes(overview.cacheBytes)) : tr('暂无可清理缓存')}
           </Button>
         </Row>
 
@@ -7032,7 +7053,7 @@ function DataManagementTab({
                   disabled={anyBusy || empty}
                   onClick={() => confirmAndClear(item)}
                 >
-                  清理
+                  {tr('清理')}
                 </Button>
               </div>
             </Row>
@@ -7040,19 +7061,19 @@ function DataManagementTab({
         })}
       </Group>
 
-      <Group title="业务数据瘦身与清理">
+      <Group title={tr('业务数据瘦身与清理')}>
         <Row
           id="data-records"
           flashId={flashId}
-          label="安全保护说明"
+          label={tr('安全保护说明')}
           hint={
             isWindowsChrome()
-              ? '下方清理操作均会将文件移至 Windows 回收站（误删可随时恢复），且永不清除 API Key 与本机设置。'
-              : '下方清理操作均会将文件移至 macOS 废纸篓（误删可随时恢复），且永不清除 API Key 与本机设置。'
+              ? tr('下方清理操作均会将文件移至 Windows 回收站（误删可随时恢复），且永不清除 API Key 与本机设置。')
+              : tr('下方清理操作均会将文件移至 macOS 废纸篓（误删可随时恢复），且永不清除 API Key 与本机设置。')
           }
         >
           <Tag color="green" bordered={false}>
-            {isWindowsChrome() ? '移至回收站 · 可恢复' : '移至废纸篓 · 可恢复'}
+            {isWindowsChrome() ? tr('移至回收站 · 可恢复') : tr('移至废纸篓 · 可恢复')}
           </Tag>
         </Row>
 
@@ -7067,12 +7088,12 @@ function DataManagementTab({
                   <span>{item.label}</span>
                   {item.id === 'meetingAudio' && (
                     <Tag color="blue" bordered={false}>
-                      保留纪要
+                      {tr('保留纪要')}
                     </Tag>
                   )}
                 </span>
               }
-              hint={item.blockedReason ? `${item.description}（${item.blockedReason}）` : item.description}
+              hint={item.blockedReason ? tr('{0}（{1}）', item.description, item.blockedReason) : item.description}
             >
               <div className="data-mgmt-row-ctrl">
                 <span className="data-mgmt-size">
@@ -7087,7 +7108,7 @@ function DataManagementTab({
                     icon={<RiFolderOpenLine size={13} />}
                     onClick={() => void api.assetOpenInFinder().catch((err) => message.error(cleanError(err)))}
                   >
-                    打开目录
+                    {tr('打开目录')}
                   </Button>
                 )}
                 <Button
@@ -7097,7 +7118,7 @@ function DataManagementTab({
                   disabled={anyBusy || empty || blocked}
                   onClick={() => confirmAndClear(item)}
                 >
-                  {item.id === 'meetingAudio' ? '仅删录音' : isWindowsChrome() ? '移至回收站' : '移至废纸篓'}
+                  {item.id === 'meetingAudio' ? tr('仅删录音') : isWindowsChrome() ? tr('移至回收站') : tr('移至废纸篓')}
                 </Button>
               </div>
             </Row>

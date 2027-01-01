@@ -1,3 +1,4 @@
+import { rendererRequire } from './test-support/renderer-locale';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -46,7 +47,7 @@ async function transpileAndLoad<T>(relPath: string, stubRequire: (id: string) =>
   const exportsObj: Record<string, unknown> = {};
   const modObj = { exports: exportsObj };
   const fn = new Function('exports', 'require', 'module', compiled);
-  fn(exportsObj, stubRequire, modObj);
+  fn(exportsObj, rendererRequire(stubRequire), modObj);
   return modObj.exports as T;
 }
 
@@ -258,7 +259,7 @@ test('P2-29: main.tsx includes activeWiki.id in ErrorBoundary resetKey and DeckW
 
   assert.match(
     mainSrc,
-    /<ErrorBoundary label="当前工作区" resetKey=\{`\$\{page\}:\$\{activeStudioId \?\? ''\}:\$\{deck\?\.id \?\? ''\}:\$\{wikiState\.activeWiki\?\.id \?\? ''\}`\}>/,
+    /<ErrorBoundary label=\{tr\('当前工作区'\)\} resetKey=\{`\$\{page\}:\$\{activeStudioId \?\? ''\}:\$\{deck\?\.id \?\? ''\}:\$\{wikiState\.activeWiki\?\.id \?\? ''\}`\}>/,
   );
 
   // DeckWorkbenchPage wraps stage and right workbench sub-panels separately
@@ -268,10 +269,10 @@ test('P2-29: main.tsx includes activeWiki.id in ErrorBoundary resetKey and DeckW
 
   // LivePage isolates overview list, live recording scroll body (keeping mtg-zen-dock-outer outside), and detail left/right columns
   assert.match(liveSrc, /import \{ ErrorBoundary \} from '\.\.\/shared\/ErrorBoundary';/);
-  assert.match(liveSrc, /<ErrorBoundary label="会议列表" resetKey=\{`\$\{projectFilter\}:\$\{searchQuery\}`\}>/);
-  assert.match(liveSrc, /<ErrorBoundary label="实时转写面板" resetKey=\{activeMeeting\.id\}>[\s\S]*?<\/ErrorBoundary>[\s\S]*?<div className="mtg-zen-dock-outer">/);
-  assert.match(liveSrc, /<ErrorBoundary label="会议纪要与转写" resetKey=\{`\$\{activeMeeting\.id\}:\$\{detailTab\}`\}>/);
-  assert.match(liveSrc, /<ErrorBoundary label="项目 Memory 审核" resetKey=\{`\$\{activeMeeting\.id\}:\$\{candFilter\}`\}>/);
+  assert.match(liveSrc, /<ErrorBoundary label=\{tr\('会议列表'\)\} resetKey=\{`\$\{projectFilter\}:\$\{searchQuery\}`\}>/);
+  assert.match(liveSrc, /<ErrorBoundary label=\{tr\('实时转写面板'\)\} resetKey=\{activeMeeting\.id\}>[\s\S]*?<\/ErrorBoundary>[\s\S]*?<div className="mtg-zen-dock-outer">/);
+  assert.match(liveSrc, /<ErrorBoundary label=\{tr\('会议纪要与转写'\)\} resetKey=\{`\$\{activeMeeting\.id\}:\$\{detailTab\}`\}>/);
+  assert.match(liveSrc, /<ErrorBoundary label=\{tr\('项目 Memory 审核'\)\} resetKey=\{`\$\{activeMeeting\.id\}:\$\{candFilter\}`\}>/);
 });
 
 // ── P2-30: DeckWorkbenchPage streaming/shortcuts/flush/locks & LivePage drag-drop ─
@@ -345,7 +346,7 @@ test('P2-30: DeckWorkbenchPage fixes smooth scroll, onWheel unstick, early activ
   assert.match(dropSrc, /window\.addEventListener\('dragend', clearDragActive, true\);/);
   assert.match(dropSrc, /window\.addEventListener\('drop', clearDragActive, true\);/);
   assert.match(dropSrc, /window\.addEventListener\('blur', clearDragActive\);/);
-  assert.match(liveSrc, /useFileDrop\(\{\s*target: 'audio',\s*disabled: Boolean\(recording\),\s*disabledHint: '当前正在录音，请先结束或丢弃本次录音后再导入音频文件'/);
+  assert.match(liveSrc, /useFileDrop\(\{\s*target: 'audio',\s*disabled: Boolean\(recording\),\s*disabledHint: tr\('当前正在录音，请先结束或丢弃本次录音后再导入音频文件'\)/);
   assert.match(liveSrc, /\{\.\.\.dropProps\}/);
   assert.match(liveSrc, /\{!recording && dragActive && \(/);
 });

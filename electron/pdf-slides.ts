@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { execFile } from 'child_process';
 import { existsSync } from 'fs';
 import { readFile, stat } from 'fs/promises';
@@ -277,7 +278,7 @@ export async function readPdfSlidesWithPdfJs(
 ): Promise<SlideSource[]> {
   const resolvedPdfPath = path.resolve(pdfPath);
   const info = await stat(resolvedPdfPath).catch(() => null);
-  if (!info || !info.isFile()) throw new Error('找不到这份 PDF 文件，可能已被移动或删除');
+  if (!info || !info.isFile()) throw new Error(tr('找不到这份 PDF 文件，可能已被移动或删除'));
 
   const maxPages = opts?.maxPages ?? MAX_PDF_PAGES;
   const runtime = await loadPdfJsRuntime();
@@ -300,17 +301,17 @@ export async function readPdfSlidesWithPdfJs(
       doc = await loadingTask.promise;
     } catch (err) {
       if (isPasswordError(err, runtime.pdfjs)) {
-        throw new Error('这份 PDF 设了密码保护，请先解除密码后再导入');
+        throw new Error(tr('这份 PDF 设了密码保护，请先解除密码后再导入'));
       }
-      throw new Error('无法打开这份 PDF 文件，请检查文件是否损坏');
+      throw new Error(tr('无法打开这份 PDF 文件，请检查文件是否损坏'));
     }
 
     const count = Number(doc.numPages);
     if (!Number.isFinite(count) || count < 1) {
-      throw new Error('这份 PDF 没有任何页面');
+      throw new Error(tr('这份 PDF 没有任何页面'));
     }
     if (count > maxPages) {
-      throw new Error(`这份 PDF 共 ${count} 页，超过上限（${maxPages} 页），请拆分后再导入`);
+      throw new Error(tr('这份 PDF 共 {0} 页，超过上限（{1} 页），请拆分后再导入', count, maxPages));
     }
 
     const slides: SlideSource[] = [];
@@ -351,7 +352,7 @@ export async function readPdfTextWithPdfJs(
 ): Promise<string> {
   const resolvedPdfPath = path.resolve(pdfPath);
   const info = await stat(resolvedPdfPath).catch(() => null);
-  if (!info || !info.isFile()) throw new Error('找不到这份 PDF 文件，可能已被移动或删除');
+  if (!info || !info.isFile()) throw new Error(tr('找不到这份 PDF 文件，可能已被移动或删除'));
 
   const maxChars = opts?.maxChars ?? 600_000;
   const runtime = await loadPdfJsRuntime();
@@ -374,9 +375,9 @@ export async function readPdfTextWithPdfJs(
       doc = await loadingTask.promise;
     } catch (err) {
       if (isPasswordError(err, runtime.pdfjs)) {
-        throw new Error('这份 PDF 设了密码保护，请先解除密码后再导入');
+        throw new Error(tr('这份 PDF 设了密码保护，请先解除密码后再导入'));
       }
-      throw new Error('无法打开这份 PDF 文件，请检查文件是否损坏', { cause: err });
+      throw new Error(tr('无法打开这份 PDF 文件，请检查文件是否损坏'), { cause: err });
     }
 
     const pages: string[] = [];
@@ -506,7 +507,7 @@ interface JxaPdfResult {
 export async function readPdfSlides(pdfPath: string): Promise<SlideSource[]> {
   const resolvedPdfPath = path.resolve(pdfPath);
   const info = await stat(resolvedPdfPath).catch(() => null);
-  if (!info || !info.isFile()) throw new Error('找不到这份 PDF 文件，可能已被移动或删除');
+  if (!info || !info.isFile()) throw new Error(tr('找不到这份 PDF 文件，可能已被移动或删除'));
 
   const key = `${resolvedPdfPath}:${info.mtimeMs}`;
   const hit = cache.get(key);
@@ -522,7 +523,7 @@ export async function readPdfSlides(pdfPath: string): Promise<SlideSource[]> {
         (err, stdout, stderr) => {
           if (err) {
             cache.delete(key);
-            reject(new Error(`读取 PDF 失败：${stderr.trim() || err.message}`));
+            reject(new Error(tr('读取 PDF 失败：{0}', stderr.trim() || err.message)));
             return;
           }
           let parsed: JxaPdfResult;
@@ -530,29 +531,29 @@ export async function readPdfSlides(pdfPath: string): Promise<SlideSource[]> {
             parsed = JSON.parse(stdout.trim()) as JxaPdfResult;
           } catch {
             cache.delete(key);
-            reject(new Error('读取 PDF 失败：返回格式异常'));
+            reject(new Error(tr('读取 PDF 失败：返回格式异常')));
             return;
           }
           if (parsed.error === 'locked') {
             cache.delete(key);
-            reject(new Error('这份 PDF 设了密码保护，请先解除密码后再导入'));
+            reject(new Error(tr('这份 PDF 设了密码保护，请先解除密码后再导入')));
             return;
           }
           if (parsed.error === 'empty') {
             cache.delete(key);
-            reject(new Error('这份 PDF 没有任何页面'));
+            reject(new Error(tr('这份 PDF 没有任何页面')));
             return;
           }
           if (parsed.error === 'too_many_pages') {
             cache.delete(key);
             const count = parsed.pageCount ?? MAX_PDF_PAGES + 1;
             const cap = parsed.maxPages ?? MAX_PDF_PAGES;
-            reject(new Error(`这份 PDF 共 ${count} 页，超过上限（${cap} 页），请拆分后再导入`));
+            reject(new Error(tr('这份 PDF 共 {0} 页，超过上限（{1} 页），请拆分后再导入', count, cap)));
             return;
           }
           if (parsed.error || !parsed.pages?.length) {
             cache.delete(key);
-            reject(new Error('无法打开这份 PDF 文件，请检查文件是否损坏'));
+            reject(new Error(tr('无法打开这份 PDF 文件，请检查文件是否损坏')));
             return;
           }
           const slides: SlideSource[] = parsed.pages.map((p, i) => {

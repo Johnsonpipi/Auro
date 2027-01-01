@@ -1,3 +1,4 @@
+import { tr, uiLocale } from './i18n';
 import { randomBytes } from 'crypto';
 import { app, shell } from 'electron';
 import { existsSync, statSync } from 'fs';
@@ -94,7 +95,7 @@ export function formatDefaultMeetingTitle(mode: MeetingMode, startedAt: number, 
   const dd = String(d.getDate()).padStart(2, '0');
   const hh = String(d.getHours()).padStart(2, '0');
   const min = String(d.getMinutes()).padStart(2, '0');
-  const modeLabel = mode === 'online' ? '线上会议' : mode === 'offline' ? '线下会议' : '导入录音';
+  const modeLabel = mode === 'online' ? tr('线上会议') : mode === 'offline' ? tr('线下会议') : tr('导入录音');
   const cleanDeck = deckName?.replace(/\.(pptx?|pdf|html)$/i, '').trim();
   return cleanDeck ? `${cleanDeck} · ${mm}-${dd} ${hh}:${min}` : `${modeLabel} ${mm}-${dd} ${hh}:${min}`;
 }
@@ -303,16 +304,16 @@ export async function recoverInterruptedMeetings(options?: {
 
       if (session.segments.length > 0 && !hasRaw && session.status === 'processing') {
         session.status = 'failed';
-        session.error = '上次 AI 提炼意外中断，可点击「重新提炼」继续生成纪要与 Memory';
+        session.error = tr('上次 AI 提炼意外中断，可点击「重新提炼」继续生成纪要与 Memory');
       } else if (hasRaw || session.hasAudio) {
         session.status = 'failed';
-        session.error = '上次处理未完成，原始录音已安全保留，可点击「重试处理」恢复转写与提炼';
+        session.error = tr('上次处理未完成，原始录音已安全保留，可点击「重试处理」恢复转写与提炼');
       } else if (session.segments.length > 0) {
         session.status = 'ready';
         session.error = null;
       } else {
         session.status = 'failed';
-        session.error = '上次录音意外中断且未采集到有效音频';
+        session.error = tr('上次录音意外中断且未采集到有效音频');
       }
 
       if (isSkipped(session.id)) continue;
@@ -370,59 +371,59 @@ export function formatMeetingTimestamp(ms: number): string {
 
 export function renderMeetingMarkdown(session: MeetingSession): string {
   const lines: string[] = [];
-  const dateStr = new Date(session.startedAt).toLocaleString('zh-CN', { hour12: false });
-  const modeLabel = session.mode === 'online' ? '线上会议' : session.mode === 'offline' ? '线下会议' : '导入录音';
+  const dateStr = new Date(session.startedAt).toLocaleString(uiLocale(), { hour12: false });
+  const modeLabel = session.mode === 'online' ? tr('线上会议') : session.mode === 'offline' ? tr('线下会议') : tr('导入录音');
   lines.push(`# ${session.title}`);
   lines.push('');
-  lines.push(`- **时间**：${dateStr}`);
-  lines.push(`- **类型**：${modeLabel}`);
-  lines.push(`- **时长**：${formatMeetingTimestamp(session.durationMs)}`);
-  if (session.deckName) lines.push(`- **关联演示文稿**：${session.deckName}`);
+  lines.push(tr('- **时间**：{0}', dateStr));
+  lines.push(tr('- **类型**：{0}', modeLabel));
+  lines.push(tr('- **时长**：{0}', formatMeetingTimestamp(session.durationMs)));
+  if (session.deckName) lines.push(tr('- **关联演示文稿**：{0}', session.deckName));
   lines.push('');
 
   if (session.summary) {
-    lines.push('## 会议纪要');
+    lines.push(tr('## 会议纪要'));
     lines.push('');
     if (session.summary.headline) {
       lines.push(`> ${session.summary.headline}`);
       lines.push('');
     }
     if (session.summary.keyPoints.length > 0) {
-      lines.push('### 核心讨论脉络');
+      lines.push(tr('### 核心讨论脉络'));
       for (const kp of session.summary.keyPoints) lines.push(`- ${kp}`);
       lines.push('');
     }
     if (session.summary.decisions.length > 0) {
-      lines.push('### 现场拍板与共识');
+      lines.push(tr('### 现场拍板与共识'));
       for (const d of session.summary.decisions) lines.push(`- ${d}`);
       lines.push('');
     }
     if (session.summary.actionItems.length > 0) {
-      lines.push('### 待办跟进');
+      lines.push(tr('### 待办跟进'));
       for (const item of session.summary.actionItems) {
-        lines.push(`- [ ] ${item.owner ? `**${item.owner}**：` : ''}${item.text}`);
+        lines.push(`- [ ] ${item.owner ? `**${item.owner}**${tr('：')}` : ''}${item.text}`);
       }
       lines.push('');
     }
   }
 
   if (session.bookmarks.length > 0) {
-    lines.push('## 场中重点标记');
+    lines.push(tr('## 场中重点标记'));
     lines.push('');
     for (const bm of session.bookmarks) {
       const slideTag = bm.slideIndex ? ` [P${bm.slideIndex}]` : '';
-      lines.push(`- \`${formatMeetingTimestamp(bm.atMs)}\`${slideTag} ${bm.note || '重点时刻'}`);
+      lines.push(`- \`${formatMeetingTimestamp(bm.atMs)}\`${slideTag} ${bm.note || tr('重点时刻')}`);
     }
     lines.push('');
   }
 
-  lines.push('## 完整转写');
+  lines.push(tr('## 完整转写'));
   lines.push('');
   if (session.segments.length === 0) {
-    lines.push('（无转写文本）');
+    lines.push(tr('（无转写文本）'));
   } else {
     for (const seg of session.segments) {
-      const sp = seg.speaker === 'self' ? '[我方]' : seg.speaker === 'other' ? '[对方]' : '[现场]';
+      const sp = seg.speaker === 'self' ? tr('[我方]') : seg.speaker === 'other' ? tr('[对方]') : tr('[现场]');
       const slideTag = seg.slideIndex ? ` [P${seg.slideIndex}]` : '';
       const star = seg.starred ? ' ⭐' : '';
       lines.push(`- \`${formatMeetingTimestamp(seg.startMs)}\` **${sp}**${slideTag}${star} ${seg.text}`);

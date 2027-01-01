@@ -1,3 +1,4 @@
+import { tr } from '../../../electron/i18n';
 import { autoUpdate, flip, offset, shift, size, useFloating } from '@floating-ui/react-dom';
 import { RiArrowDownSLine, RiCheckLine } from '@remixicon/react';
 import {
@@ -170,7 +171,7 @@ export function AssetSelect<V extends string = string>({
   value,
   options,
   onChange,
-  placeholder = '请选择',
+  placeholder = tr('请选择'),
   disabled = false,
   size: triggerSize = 'md',
   variant = 'field',
@@ -479,7 +480,7 @@ export function AssetSelect<V extends string = string>({
       }}
     >
       {options.length === 0 ? (
-        <div className="ast-select-empty">暂无可选项</div>
+        <div className="ast-select-empty">{tr('暂无可选项')}</div>
       ) : (
         options.map((opt, idx) => {
           const prev = idx > 0 ? options[idx - 1] : null;

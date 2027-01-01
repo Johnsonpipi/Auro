@@ -1,3 +1,4 @@
+import { rendererRequire } from './test-support/renderer-locale';
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -760,7 +761,7 @@ test('P2-2 & P2-3: src/shared/mic.ts upsamples 8kHz cleanly without zeroed sampl
   }).outputText;
   const exportsObj: Record<string, unknown> = {};
   const fn = new Function('exports', 'require', 'module', compiled);
-  fn(exportsObj, require, { exports: exportsObj });
+  fn(exportsObj, rendererRequire(require), { exports: exportsObj });
 
   const resamplePcm = exportsObj.resamplePcm as (input: Float32Array, ratio: number) => Float32Array;
   const Segmenter = exportsObj.Segmenter as new (
@@ -1041,7 +1042,7 @@ test('P1-23 & P2-10: MiniController unlocks recording switch on rec.error, surfa
     return require(id);
   };
   const fn = new Function('exports', 'require', 'module', compiled);
-  fn(exportsObj, stubRequire, { exports: exportsObj });
+  fn(exportsObj, rendererRequire(stubRequire), { exports: exportsObj });
 
   const deriveMiniRecordingView = exportsObj.deriveMiniRecordingView as (
     rec: MeetingState['recording'] | null | undefined,

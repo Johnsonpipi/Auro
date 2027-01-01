@@ -664,7 +664,19 @@ async function run() {
   win.setSize(1080, 695);
   const js = code => win.webContents.executeJavaScript(code);
   await checkLocalFileDrop(win, js);
-  await checkEngineSettings(win, js);
+  // A background test window can own the active element without matching
+  // :focus. Keep keyboard tests isolated from the desktop's foreground app.
+  let attachedDebugger = false;
+  if (!await js('document.hasFocus()')) {
+    const dev = win.webContents.debugger;
+    if (!dev.isAttached()) {
+      dev.attach('1.3');
+      attachedDebugger = true;
+    }
+    await dev.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+  }
+  try {
+    await checkEngineSettings(win, js);
   await checkProjectUploads(win, js);
   // Keep the real meeting list intact for the recording and filtering checks.
   const state = await js('window.api.getMeetingState()');
@@ -692,8 +704,13 @@ async function run() {
   }
   await checkOutlineSorting(win, js);
   await js('(' + checkFloatingControls.toString() + ')()');
-  await checkCanvasFloats(win, js);
-  console.log('Prep controls passed (file drops, search, navigation, drag and keyboard sorting, dialogs, filters, contrast, layout, floating controls and rolling metrics)');
+    await checkCanvasFloats(win, js);
+    console.log('Prep controls passed (file drops, search, navigation, drag and keyboard sorting, dialogs, filters, contrast, layout, floating controls and rolling metrics)');
+  } finally {
+    if (attachedDebugger && !win.isDestroyed() && win.webContents.debugger.isAttached()) {
+      win.webContents.debugger.detach();
+    }
+  }
 }
 
 module.exports = { run };

@@ -1,3 +1,5 @@
+import { tr } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import { autoUpdate, flip, offset, size, useFloating } from '@floating-ui/react-dom';
 import { RiImageLine } from '@remixicon/react';
 import { memo, useCallback, useLayoutEffect } from 'react';
@@ -29,6 +31,7 @@ export const AssetMentionMenu = memo(function AssetMentionMenu({
   onHover,
   onSelect,
 }: AssetMentionMenuProps) {
+  useUiLocale();
   const { refs, floatingStyles, isPositioned } = useFloating({
     placement: placement === 'top' ? 'top-start' : 'bottom-start',
     transform: false,
@@ -76,7 +79,7 @@ export const AssetMentionMenu = memo(function AssetMentionMenu({
       className="ast-mention-menu"
       style={{ ...floatingStyles, visibility: isPositioned ? 'visible' : 'hidden' }}
       role="listbox"
-      aria-label="提及资源库素材"
+      aria-label={tr('提及资源库素材')}
     >
       {items.map((asset, idx) => {
         const active = idx === activeIndex;
@@ -107,7 +110,7 @@ export const AssetMentionMenu = memo(function AssetMentionMenu({
             <span className="ast-mention-item__main">
               <span className="ast-mention-item__name">{asset.name}</span>
               <span className="ast-mention-item__kind">{kindLabel}</span>
-              {asset.isBrandDefault && <span className="ast-mention-item__kind">默认</span>}
+              {asset.isBrandDefault && <span className="ast-mention-item__kind">{tr('默认')}</span>}
             </span>
             <span className="ast-mention-item__meta">{disambig}</span>
           </button>

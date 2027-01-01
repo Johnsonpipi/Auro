@@ -7,6 +7,7 @@
  * so the Agent can synthesize reusable custom Playbooks without touching main-process code.
  */
 
+import { tr } from '../i18n';
 import { randomUUID } from 'crypto';
 import { existsSync } from 'fs';
 import { mkdir, readFile, rm, writeFile } from 'fs/promises';
@@ -180,7 +181,7 @@ function splitBriefTextIntoPages(fileName: string, rawText: string): PlaybookSam
         .split('\n')
         .map((l) => l.trim())
         .filter(Boolean);
-      const title = (headerInlineTitle || lines[0] || `第 ${i + 1} 页`).replace(/^#+\s*/, '').slice(0, 48);
+      const title = (headerInlineTitle || lines[0] || tr('第 {0} 页', i + 1)).replace(/^#+\s*/, '').slice(0, 48);
       const body = headerInlineTitle ? lines.join('\n') : lines.slice(1).join('\n') || lines[0] || '';
       pages.push({
         page: pages.length + 1,
@@ -201,7 +202,7 @@ function splitBriefTextIntoPages(fileName: string, rawText: string): PlaybookSam
     return sections.slice(0, 40).map((sec, idx) => {
       const { bodyChunk, notesText } = extractBodyAndNotesFromChunk(sec);
       const lines = bodyChunk.split('\n').map((l) => l.trim()).filter(Boolean);
-      const title = (lines[0] || `第 ${idx + 1} 节`).replace(/^#+\s*/, '').slice(0, 48);
+      const title = (lines[0] || tr('第 {0} 节', idx + 1)).replace(/^#+\s*/, '').slice(0, 48);
       return {
         page: idx + 1,
         title,
@@ -219,7 +220,7 @@ function splitBriefTextIntoPages(fileName: string, rawText: string): PlaybookSam
     const lines = p.split('\n').map((l) => l.trim()).filter(Boolean);
     return {
       page: idx + 1,
-      title: (lines[0] || `片段 ${idx + 1}`).slice(0, 42),
+      title: (lines[0] || tr('片段 {0}', idx + 1)).slice(0, 42),
       bodyText: lines.slice(1).join('\n') || lines[0] || '',
       sourceName: fileName,
     };
@@ -338,7 +339,7 @@ function collectSampleSlidesFromProject(
   }
 
   throw new Error(
-    '当前工作区没有可供提取体裁的样稿数据源：请先导入 PDF / HTML / PPTX 样稿文档，或在已有幻灯片项目中提取。',
+    tr('当前工作区没有可供提取体裁的样稿数据源：请先导入 PDF / HTML / PPTX 样稿文档，或在已有幻灯片项目中提取。'),
   );
 }
 
@@ -590,18 +591,18 @@ export async function stageCustomDeckPlaybook(
 ): Promise<StagedDirectory & { id: string }> {
   const cRoot = customPlaybooksRoot();
   if (!cRoot) {
-    throw new Error('自定义体裁包目录尚未初始化');
+    throw new Error(tr('自定义体裁包目录尚未初始化'));
   }
 
   const name = String(input.name || '').trim().slice(0, 48);
   const summary = String(input.summary || '').trim().slice(0, 240);
-  if (!name) throw new Error('体裁包名称（name）不能为空');
-  if (!summary) throw new Error('体裁包一句话简介（summary）不能为空');
+  if (!name) throw new Error(tr('体裁包名称（name）不能为空'));
+  if (!summary) throw new Error(tr('体裁包一句话简介（summary）不能为空'));
 
   let targetId = String(input.id || '').trim().toLowerCase();
   if (targetId) {
     if (isBuiltinPlaybookId(targetId)) {
-      throw new Error(`不可覆盖内置体裁包 ID "${targetId}"，请使用独立的自定义英文标识`);
+      throw new Error(tr('不可覆盖内置体裁包 ID "{0}"，请使用独立的自定义英文标识', targetId));
     }
     if (!isSafePlaybookId(targetId)) {
       targetId = slugifyPlaybookId(targetId);
@@ -615,7 +616,7 @@ export async function stageCustomDeckPlaybook(
 
   const playbookMd = sanitizePlaybookMarkdown(input.playbookMd);
   if (playbookMd.length < 40) {
-    throw new Error('体裁规范正文（playbookMd）过短，请完整编写章节骨架、标题规范与单页原型指南（至少 40 字）');
+    throw new Error(tr('体裁规范正文（playbookMd）过短，请完整编写章节骨架、标题规范与单页原型指南（至少 40 字）'));
   }
 
   const existingDir = path.join(cRoot, targetId);
@@ -641,9 +642,9 @@ export async function stageCustomDeckPlaybook(
   const defaultDeliveryMode = normalizeDeliveryMode(input.defaultDeliveryMode, 'live-talk');
   const defaultChromeMode = normalizeSlideChromeMode(input.defaultChromeMode) ?? 'standard';
   const defaultProjectTitleFallback =
-    (input.defaultProjectTitleFallback || '').trim().slice(0, 32) || `${name}演示文稿`;
+    (input.defaultProjectTitleFallback || '').trim().slice(0, 32) || tr('{0}演示文稿', name);
   const defaultChapterFallback =
-    (input.defaultChapterFallback || '').trim().slice(0, 16) || '核心章节';
+    (input.defaultChapterFallback || '').trim().slice(0, 16) || tr('核心章节');
 
   const recommendedArchetypes: SlideArchetype[] = Array.isArray(input.recommendedArchetypes)
     ? [
@@ -718,7 +719,7 @@ export function readInstalledPlaybook(targetId: string): LoadedDeckPlaybook {
   invalidatePlaybookCache();
   const loaded = getDeckPlaybook(targetId);
   if (loaded.id !== targetId) {
-    throw new Error(`保存自定义体裁包 ${targetId} 后校验读取失败`);
+    throw new Error(tr('保存自定义体裁包 {0} 后校验读取失败', targetId));
   }
   return loaded;
 }
@@ -747,10 +748,10 @@ export async function renameCustomDeckPlaybook(
   newName: string,
 ): Promise<LoadedDeckPlaybook> {
   const trimmedName = String(newName || '').trim().slice(0, 48);
-  if (!trimmedName) throw new Error('体裁包名称不能为空');
+  if (!trimmedName) throw new Error(tr('体裁包名称不能为空'));
   const existing = listDeckPlaybooks().find((pb) => pb.id === playbookId && pb.source === 'custom');
   if (!existing) {
-    throw new Error('未找到可重命名的自定义体裁包（内置体裁不可重命名）');
+    throw new Error(tr('未找到可重命名的自定义体裁包（内置体裁不可重命名）'));
   }
   return saveCustomDeckPlaybook({
     id: existing.id,

@@ -1,3 +1,4 @@
+import { matchesMessage, tr } from './i18n';
 import * as crypto from 'crypto';
 import { mkdir, unlink, writeFile } from 'fs/promises';
 import * as os from 'os';
@@ -108,7 +109,7 @@ export async function testClaudeAgentChannel(opts?: {
   const override = opts?.claudeBin?.trim() || (cfg.engine === 'claude-cli' ? opts?.cliBin?.trim() : '') || '';
   const bin = resolveStudioClaudeBin(override);
   if (!bin) {
-    throw new Error('未找到本机 claude 可执行文件，请先安装 Claude Code CLI 或手动填写路径');
+    throw new Error(tr('未找到本机 claude 可执行文件，请先安装 Claude Code CLI 或手动填写路径'));
   }
 
   const env = buildClaudeEnv(bin);
@@ -127,7 +128,7 @@ export async function testClaudeAgentChannel(opts?: {
 
     if (parsed && (parsed.loggedIn === false || parsed.authMethod === 'none')) {
       if (!process.env.ANTHROPIC_API_KEY?.trim()) {
-        throw new Error('Claude Code CLI 尚未登录授权，请在终端运行 claude auth login');
+        throw new Error(tr('Claude Code CLI 尚未登录授权，请在终端运行 claude auth login'));
       }
       loginLine = 'ANTHROPIC_API_KEY';
     } else if (parsed) {
@@ -139,13 +140,13 @@ export async function testClaudeAgentChannel(opts?: {
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
-    if (detail.includes('尚未登录授权')) {
+    if (matchesMessage(detail, 'Claude Code CLI 尚未登录授权，请在终端运行 claude auth login')) {
       throw err;
     }
     if (/unknown command|unknown option|unrecognized option/i.test(detail)) {
-      loginLine = process.env.ANTHROPIC_API_KEY?.trim() ? 'ANTHROPIC_API_KEY' : 'CLI 已就绪';
+      loginLine = process.env.ANTHROPIC_API_KEY?.trim() ? 'ANTHROPIC_API_KEY' : tr('CLI 已就绪');
     } else if (!process.env.ANTHROPIC_API_KEY?.trim()) {
-      throw new Error(`Claude Code CLI 尚未登录授权，请在终端运行 claude auth login（${detail}）`);
+      throw new Error(tr('Claude Code CLI 尚未登录授权，请在终端运行 claude auth login（{0}）', detail));
     } else {
       loginLine = 'ANTHROPIC_API_KEY';
     }
@@ -153,7 +154,7 @@ export async function testClaudeAgentChannel(opts?: {
 
   return {
     ok: true,
-    detail: `已就绪：${bin}（${version} · ${loginLine}${modelSuffix ? ` · 模型 ${modelSuffix}` : ''}）`,
+    detail: tr('已就绪：{0}（{1} · {2}{3}）', bin, version, loginLine, modelSuffix ? (' ' + tr('· 模型 {0}', modelSuffix)) : ''),
   };
 }
 
@@ -276,7 +277,7 @@ export function prepareClaudeJsonSchemaArg(
   }
 
   throw new Error(
-    `Windows cmd.exe 命令行长度超出 ${WINDOWS_CMD_EXE_MAX_CHARS} 字符上限（当前 ${strippedMeasure.cmdLen} 字符），无法通过批处理壳传递 --json-schema；请安装本机 Node.js（供 .cmd shim 直启 node.exe）或改用原生 claude.exe`,
+    tr('Windows cmd.exe 命令行长度超出 {0} 字符上限（当前 {1} 字符），无法通过批处理壳传递 --json-schema；请安装本机 Node.js（供 .cmd shim 直启 node.exe）或改用原生 claude.exe', WINDOWS_CMD_EXE_MAX_CHARS, strippedMeasure.cmdLen),
   );
 }
 
@@ -298,7 +299,7 @@ export async function generateJsonViaClaudeCli<T>(
 
   const bin = resolveStudioClaudeBin(options?.claudeBin);
   if (!bin) {
-    throw new Error('未检测到本机 claude CLI，请确认已安装 Claude Code 或在「设置 → 模型与服务」填写路径');
+    throw new Error(tr('未检测到本机 claude CLI，请确认已安装 Claude Code 或在「设置 → 模型与服务」填写路径'));
   }
 
   const cfg = studioAgentSettings();
@@ -375,7 +376,7 @@ export async function generateJsonViaClaudeCli<T>(
 
           const timer = setTimeout(() => {
             terminateChildProcess(child);
-            finishErr(new Error(`Claude Code CLI 响应超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`));
+            finishErr(new Error(tr('Claude Code CLI 响应超时（超过 {0} 秒）', Math.round(timeoutMs / 1000))));
           }, timeoutMs);
 
           const onAbort = () => {
@@ -393,7 +394,7 @@ export async function generateJsonViaClaudeCli<T>(
             if (stdoutBuf.length > CLAUDE_MAX_STDOUT_BYTES) {
               stdoutBuf = '';
               terminateChildProcess(child);
-              finishErr(new Error('Claude Code CLI 输出超过安全上限'));
+              finishErr(new Error(tr('Claude Code CLI 输出超过安全上限')));
             }
           });
 
@@ -437,11 +438,11 @@ export async function generateJsonViaClaudeCli<T>(
 
   const trimmedOut = stdout.trim();
   if (!trimmedOut) {
-    const detail = stderr || `进程退出码 ${code ?? 'null'}`;
+    const detail = stderr || tr('进程退出码 {0}', code ?? 'null');
     if (/not logged in|unauthorized|authentication|oauth|login/i.test(detail)) {
-      throw new Error(`Claude Code CLI 未授权或登录失效，请在终端执行 claude auth login（${detail}）`);
+      throw new Error(tr('Claude Code CLI 未授权或登录失效，请在终端执行 claude auth login（{0}）', detail));
     }
-    throw new Error(`Claude Code CLI 未返回有效结果：${detail.slice(0, 300)}`);
+    throw new Error(tr('Claude Code CLI 未返回有效结果：{0}', detail.slice(0, 300)));
   }
 
   let envelope: Record<string, unknown> | null = null;
@@ -476,11 +477,11 @@ export async function generateJsonViaClaudeCli<T>(
       envelope.type === 'error' ||
       String(envelope.subtype || '').startsWith('error')
     ) {
-      const detail = extractErrorDetail(envelope) || stderr || `进程退出码 ${code ?? 'null'}`;
+      const detail = extractErrorDetail(envelope) || stderr || tr('进程退出码 {0}', code ?? 'null');
       if (/not logged in|unauthorized|authentication|oauth|login/i.test(detail)) {
-        throw new Error(`Claude Code CLI 未授权或登录失效，请在终端执行 claude auth login（${detail}）`);
+        throw new Error(tr('Claude Code CLI 未授权或登录失效，请在终端执行 claude auth login（{0}）', detail));
       }
-      throw new Error(`Claude Code CLI 执行失败：${detail.slice(0, 300)}`);
+      throw new Error(tr('Claude Code CLI 执行失败：{0}', detail.slice(0, 300)));
     }
     if (envelope.structured_output !== undefined && envelope.structured_output !== null) {
       return typeof envelope.structured_output === 'string'
@@ -491,7 +492,7 @@ export async function generateJsonViaClaudeCli<T>(
       return parseModelJson<T>(envelope.result);
     }
     if (envelope.type === 'result') {
-      throw new Error('Claude Code CLI 返回了空的结构化结果，请重试');
+      throw new Error(tr('Claude Code CLI 返回了空的结构化结果，请重试'));
     }
     if (code === 0) {
       return envelope as T;
@@ -500,7 +501,7 @@ export async function generateJsonViaClaudeCli<T>(
 
   if (code !== 0) {
     const detail = stderr || trimmedOut;
-    throw new Error(`Claude Code CLI 执行失败：${detail.slice(0, 300)}`);
+    throw new Error(tr('Claude Code CLI 执行失败：{0}', detail.slice(0, 300)));
   }
 
   return parseModelJson<T>(trimmedOut);
@@ -546,7 +547,7 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
 
   const bin = resolveStudioClaudeBin(params.claudeBin);
   if (!bin) {
-    throw new Error('未检测到本机 claude 可执行文件，请在「设置 → 模型与服务」填写路径或安装 Claude Code CLI');
+    throw new Error(tr('未检测到本机 claude 可执行文件，请在「设置 → 模型与服务」填写路径或安装 Claude Code CLI'));
   }
 
   const cfg = studioAgentSettings();
@@ -666,7 +667,7 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
 
         const idleWatchdog = new IdleActivityWatchdog(idleTimeoutMs, () => {
           terminateChildProcess(child);
-          finishErr(new Error(`Claude Code CLI 长时间无响应超时（超过 ${Math.round(idleTimeoutMs / 1000)} 秒）`));
+          finishErr(new Error(tr('Claude Code CLI 长时间无响应超时（超过 {0} 秒）', Math.round(idleTimeoutMs / 1000))));
         });
         const touchActivity = () => {
           if (!settled) idleWatchdog.touch();
@@ -675,7 +676,7 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
 
         const wallTimer = setTimeout(() => {
           terminateChildProcess(child);
-          finishErr(new Error(`Claude Code CLI 超过最大运行时长上限（${Math.round(wallTimeoutMs / 60_000)} 分钟）`));
+          finishErr(new Error(tr('Claude Code CLI 超过最大运行时长上限（{0} 分钟）', Math.round(wallTimeoutMs / 60_000))));
         }, wallTimeoutMs);
 
         const onAbort = () => {
@@ -710,7 +711,7 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
                 if (!srv || typeof srv !== 'object') continue;
                 const rec = srv as Record<string, unknown>;
                 if (rec.name === 'studio' && (rec.status === 'failed' || rec.status === 'error')) {
-                  const msg = typeof rec.error === 'string' && rec.error ? rec.error : 'studio MCP 连接失败';
+                  const msg = typeof rec.error === 'string' && rec.error ? rec.error : tr('studio MCP 连接失败');
                   lastErrorMsg = msg;
                 }
               }
@@ -840,7 +841,7 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
           const ok = stdoutLines.push(String(chunk), handleEventLine, () => !settled);
           if (!ok) {
             terminateChildProcess(child);
-            finishErr(new Error('Claude Code CLI 输出单行超过安全上限'));
+            finishErr(new Error(tr('Claude Code CLI 输出单行超过安全上限')));
           }
         });
 
@@ -870,7 +871,7 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
           }
 
           if (code !== 0 || resultIsError) {
-            const detail = lastErrorMsg || stderrBuf.trim() || `Claude Code CLI 退出码 ${code ?? 'null'}`;
+            const detail = lastErrorMsg || stderrBuf.trim() || tr('Claude Code CLI 退出码 {0}', code ?? 'null');
             if (!emittedAnyEvent && code !== 0) {
               const rejectedFlag = detectRejectedClaudeHardeningFlag(bin, `${stderrBuf}\n${lastErrorMsg}`);
               if (rejectedFlag) {
@@ -880,10 +881,10 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
               }
             }
             if (/not logged in|unauthorized|authentication|oauth|login/i.test(detail)) {
-              reject(new Error(`Claude Code CLI 未授权或登录失效，请在终端执行 claude auth login（${detail}）`));
+              reject(new Error(tr('Claude Code CLI 未授权或登录失效，请在终端执行 claude auth login（{0}）', detail)));
               return;
             }
-            const err = new Error(`Claude Code CLI 执行失败：${detail.slice(0, 400)}`) as Error & { isResumeError?: boolean };
+            const err = new Error(tr('Claude Code CLI 执行失败：{0}', detail.slice(0, 400))) as Error & { isResumeError?: boolean };
             if (
               resumeId &&
               /session.*not found|conversation.*not found|no conversation found|cannot resume|invalid session/i.test(detail)
@@ -917,7 +918,7 @@ export async function runClaudeExecTurn(params: ClaudeExecTurnParams): Promise<C
       break;
     }
 
-    throw new Error('Claude Code CLI 启动参数不兼容，请升级 Claude Code CLI');
+    throw new Error(tr('Claude Code CLI 启动参数不兼容，请升级 Claude Code CLI'));
   } finally {
     await unlink(mcpConfigPath).catch(() => {});
     if (sysPromptFile) await unlink(sysPromptFile).catch(() => {});

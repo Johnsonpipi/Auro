@@ -1,5 +1,7 @@
 // Step 1 ("大纲") main stage: document-first reading view ("一览全文 · 点击编辑") with
 // single-line global properties strip, full scannable editorial slides, and click-to-edit inline editor.
+import { tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import { DragDropProvider, DragOverlay } from '@dnd-kit/react';
 import { isSortable, useSortable } from '@dnd-kit/react/sortable';
 import {
@@ -142,7 +144,7 @@ function SortableOutlineList({
             <>
               <RiDraggable size={16} aria-hidden="true" />
               <span className="studio-slide-num">P{String(idx + 1).padStart(2, '0')}</span>
-              <strong>{slides[idx].title || '未填写标题'}</strong>
+              <strong>{slides[idx].title || tr('未填写标题')}</strong>
             </>
           );
         }}
@@ -176,8 +178,8 @@ function SortableSlide({
         className="studio-ol-grip"
         type="button"
         disabled={disabled}
-        aria-label={`移动第 ${index + 1} 页`}
-        title="拖动排序，也可按空格拿起，用方向键移动，再按空格放下"
+        aria-label={tr('移动第 {0} 页', index + 1)}
+        title={tr('拖动排序，也可按空格拿起，用方向键移动，再按空格放下')}
         onClick={(event) => event.stopPropagation()}
       >
         <RiDraggable size={16} aria-hidden="true" />
@@ -232,6 +234,7 @@ export const OutlineEditor = memo(function OutlineEditor({
   onGoSlides(): void;
   onJumpSlide(slideId: string): void;
 }) {
+  useUiLocale();
   const { message } = AntApp.useApp();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [logoPickerOpen, setLogoPickerOpen] = useState(false);
@@ -256,7 +259,7 @@ export const OutlineEditor = memo(function OutlineEditor({
           await api.studioApplyAssetAsLogo(asset.id, projectId);
         }
       } catch (err) {
-        const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
+        const raw = err instanceof Error ? err.message : String(err ?? tr('操作失败'));
         message.error(raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
       } finally {
         setApplyingLibraryLogo(false);
@@ -350,9 +353,9 @@ export const OutlineEditor = memo(function OutlineEditor({
     () => [
       {
         value: 'auto',
-        label: '随内容自适应',
-        shortLabel: '自适应',
-        desc: '按本页真实要点自由编排组件',
+        label: tr('随内容自适应'),
+        shortLabel: tr('自适应'),
+        desc: tr('按本页真实要点自由编排组件'),
       },
       ...layouts.map((l) => {
         const desc = layoutSummary(l);
@@ -364,7 +367,7 @@ export const OutlineEditor = memo(function OutlineEditor({
         };
       }),
     ],
-    [layouts],
+    [uiLocale(), layouts],
   );
 
   if (!outline || outline.slides.length === 0) {
@@ -372,12 +375,12 @@ export const OutlineEditor = memo(function OutlineEditor({
       <div className="studio-stage-scroll">
         <div className="studio-stage-page">
           <div className="studio-empty-state">
-            <h3>尚未生成演示大纲</h3>
+            <h3>{tr('尚未生成演示大纲')}</h3>
             <p>
-              在右侧「AI 助手」输入你的汇报主题、听众与时长（或先导入业务文档），AI 会自动梳理出每页结论与版式结构。你也可以直接手动新建空白大纲。
+              {tr('在右侧「AI 助手」输入你的汇报主题、听众与时长（或先导入业务文档），AI 会自动梳理出每页结论与版式结构。你也可以直接手动新建空白大纲。')}
             </p>
             <Button icon={<RiAddLine size={15} />} disabled={disabled} onClick={onCreateBlank}>
-              手动创建空白大纲
+              {tr('手动创建空白大纲')}
             </Button>
           </div>
         </div>
@@ -416,11 +419,11 @@ export const OutlineEditor = memo(function OutlineEditor({
   const addSlideAfter = (idx: number) => {
     const newSlide: StudioOutlineSlide = {
       id: nextOutlineSlideId(),
-      chapter: outline.slides[idx]?.chapter || '核心方案',
-      title: '输入这页的直接判断标题',
+      chapter: outline.slides[idx]?.chapter || tr('核心方案'),
+      title: tr('输入这页的直接判断标题'),
       layoutId: 'auto',
-      conclusion: '写讲完这页的收口实话或过门句（不复述标题）',
-      pointsMarkdown: '- 现有做法：写清谁在做什么动作或当前数字\n- 调整结果：写清改完之后带来的具体变化',
+      conclusion: tr('写讲完这页的收口实话或过门句（不复述标题）'),
+      pointsMarkdown: tr('- 现有做法：写清谁在做什么动作或当前数字\n- 调整结果：写清改完之后带来的具体变化'),
       visualBrief: '',
       speakerIntent: '',
       budgetSec: 60,
@@ -465,7 +468,7 @@ export const OutlineEditor = memo(function OutlineEditor({
         <header className="studio-outline-header">
           <div className="studio-outline-header__copy">
             <h2 className="studio-outline-header__title">
-              {outline.projectName?.trim() || '结构化演示大纲'}
+              {outline.projectName?.trim() || tr('结构化演示大纲')}
             </h2>
             {positioningText && (
               <p className="studio-outline-header__subtitle">{positioningText}</p>
@@ -473,7 +476,7 @@ export const OutlineEditor = memo(function OutlineEditor({
           </div>
 
           <div className="studio-outline-header__actions">
-            <Tooltip title="导出大纲 Markdown">
+            <Tooltip title={tr('导出大纲 Markdown')}>
               <button
                 type="button"
                 className="studio-ol-ghost-btn"
@@ -481,14 +484,14 @@ export const OutlineEditor = memo(function OutlineEditor({
                 onClick={onExportOutline}
               >
                 <RiDownload2Line size={13.5} aria-hidden="true" />
-                <span>导出</span>
+                <span>{tr('导出')}</span>
               </button>
             </Tooltip>
 
             {hasSlides ? (
               pendingCount > 0 && onGeneratePendingSlides ? (
                 <>
-                  <Tooltip title={`按当前大纲重新生成全部 ${outline.slides.length} 页幻灯片`}>
+                  <Tooltip title={tr('按当前大纲重新生成全部 {0} 页幻灯片', outline.slides.length)}>
                     <button
                       type="button"
                       className="studio-ol-ghost-btn"
@@ -496,7 +499,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                       onClick={onGenerateDeck}
                     >
                       <RiRefreshLine size={13.5} aria-hidden="true" />
-                      <span>整套重做</span>
+                      <span>{tr('整套重做')}</span>
                     </button>
                   </Tooltip>
                   <button
@@ -504,7 +507,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                     className="studio-ol-tonal-btn"
                     onClick={onGoSlides}
                   >
-                    <span>查看画布</span>
+                    <span>{tr('查看画布')}</span>
                     <RiArrowRightLine size={13.5} aria-hidden="true" />
                   </button>
                   <Button
@@ -515,12 +518,12 @@ export const OutlineEditor = memo(function OutlineEditor({
                     disabled={disabled}
                     onClick={onGeneratePendingSlides}
                   >
-                    仅生成这 {pendingCount} 页
+                    {tr('仅生成这 {0} 页', pendingCount)}
                   </Button>
                 </>
               ) : (
                 <>
-                  <Tooltip title={`按当前大纲重新生成全部 ${outline.slides.length} 页幻灯片`}>
+                  <Tooltip title={tr('按当前大纲重新生成全部 {0} 页幻灯片', outline.slides.length)}>
                     <button
                       type="button"
                       className="studio-ol-ghost-btn"
@@ -528,7 +531,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                       onClick={onGenerateDeck}
                     >
                       <RiRefreshLine size={13.5} aria-hidden="true" />
-                      <span>重新生成</span>
+                      <span>{tr('重新生成')}</span>
                     </button>
                   </Tooltip>
                   <button
@@ -536,7 +539,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                     className="studio-ol-tonal-btn"
                     onClick={onGoSlides}
                   >
-                    <span>查看画布</span>
+                    <span>{tr('查看画布')}</span>
                     <RiArrowRightLine size={13.5} aria-hidden="true" />
                   </button>
                 </>
@@ -550,7 +553,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                 disabled={disabled || outline.slides.length === 0}
                 onClick={onGenerateDeck}
               >
-                生成幻灯片（{outline.slides.length} 页）
+                {tr('生成幻灯片（{0} 页）', outline.slides.length)}
               </Button>
             )}
           </div>
@@ -576,7 +579,7 @@ export const OutlineEditor = memo(function OutlineEditor({
             <span className="studio-ol-meta-dot" aria-hidden="true">·</span>
 
             <span className="studio-ol-meta-item">
-              讲演 {talkMin}m{qaMin > 0 ? ` · 答辩 ${qaMin}m` : ''}
+              {tr('讲演 {0}m', talkMin)}{qaMin > 0 ? (' ' + tr('· 答辩 {0}m', qaMin)) : ''}
             </span>
 
             {(brandLabel || outline.logoAsset || outline.logoAssetDark) && (
@@ -586,18 +589,18 @@ export const OutlineEditor = memo(function OutlineEditor({
                   className="studio-ol-meta-item"
                   title={
                     outline.logoAsset && outline.logoAssetDark
-                      ? '已设置浅/深双态品牌页眉 Logo'
+                      ? tr('已设置浅/深双态品牌页眉 Logo')
                       : outline.logoAsset || outline.logoAssetDark
-                        ? '已设置品牌页眉 Logo'
+                        ? tr('已设置品牌页眉 Logo')
                         : undefined
                   }
                 >
                   {brandLabel && <span>{brandLabel}</span>}
                   {(outline.logoAsset || outline.logoAssetDark) && (
-                    <span className="studio-ol-meta-logo" aria-label="已设置品牌 Logo">
+                    <span className="studio-ol-meta-logo" aria-label={tr('已设置品牌 Logo')}>
                       <RiImage2Line size={12} aria-hidden="true" />
                       {!brandLabel && (
-                        <span>{outline.logoAsset && outline.logoAssetDark ? '浅/深 Logo' : '已设 Logo'}</span>
+                        <span>{outline.logoAsset && outline.logoAssetDark ? tr('浅/深 Logo') : tr('已设 Logo')}</span>
                       )}
                     </span>
                   )}
@@ -609,14 +612,14 @@ export const OutlineEditor = memo(function OutlineEditor({
               <>
                 <span className="studio-ol-meta-dot" aria-hidden="true">·</span>
                 <span className="studio-ol-meta-item">
-                  边界约束 {outline.boundaries.length} 条
+                  {tr('边界约束 {0} 条', outline.boundaries.length)}
                 </span>
               </>
             )}
           </span>
 
           <span className="studio-ol-meta-toggle">
-            <span>{settingsOpen ? '收起' : '设置'}</span>
+            <span>{settingsOpen ? tr('收起') : tr('设置')}</span>
             <RiArrowDownSLine
               size={14}
               className={`studio-outline-chevron ${settingsOpen ? 'is-open' : ''}`}
@@ -629,9 +632,9 @@ export const OutlineEditor = memo(function OutlineEditor({
           <div className="studio-outline-stack">
             {/* Flat Collapsible Global Settings */}
             {settingsOpen && (
-              <section className="studio-outline-settings" aria-label="全局设置">
+              <section className="studio-outline-settings" aria-label={tr('全局设置')}>
                 <div className="studio-field">
-                  <label>视觉风格</label>
+                  <label>{tr('视觉风格')}</label>
                   <div className="studio-style-pills">
                     {catalogs.map((c) => {
                       const swatches = (
@@ -651,7 +654,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                             ))}
                           </span>
                           <strong>{c.name}</strong>
-                          <span>{c.layouts.length} 种版式</span>
+                          <span>{tr('{0} 种版式', c.layouts.length)}</span>
                         </button>
                       );
                     })}
@@ -660,20 +663,20 @@ export const OutlineEditor = memo(function OutlineEditor({
 
                 <div className="studio-field-grid">
                   <div className="studio-field">
-                    <label>方案名称</label>
+                    <label>{tr('方案名称')}</label>
                     <Input
                       size="small"
                       value={outline.projectName}
-                      placeholder="输入汇报总标题"
+                      placeholder={tr('输入汇报总标题')}
                       onChange={(e) => onChange({ ...outline, projectName: e.target.value })}
                     />
                   </div>
                   <div className="studio-field">
                     <label>
-                      品牌署名
+                      {tr('品牌署名')}
                       {(outline.logoAsset || outline.logoAssetDark) && (
                         <span className="studio-ol-label-note">
-                          {' '}· {outline.logoAsset && outline.logoAssetDark ? '已设浅/深双态 Logo' : '已设 Logo'}
+                          {' '}· {outline.logoAsset && outline.logoAssetDark ? tr('已设浅/深双态 Logo') : tr('已设 Logo')}
                         </span>
                       )}
                     </label>
@@ -681,7 +684,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                       <Input
                         size="small"
                         value={outline.brandName}
-                        placeholder="页眉角标署名"
+                        placeholder={tr('页眉角标署名')}
                         onChange={(e) => onChange({ ...outline, brandName: e.target.value })}
                       />
                       <div className="studio-logo-dual-acts">
@@ -692,7 +695,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                           disabled={disabled || applyingLibraryLogo}
                           onClick={() => setLogoPickerOpen(true)}
                         >
-                          从资源库选 Logo
+                          {tr('从资源库选 Logo')}
                         </Button>
                         <Button
                           size="small"
@@ -703,13 +706,13 @@ export const OutlineEditor = memo(function OutlineEditor({
                               void onChooseLogo();
                             } else {
                               void api.studioChooseLogo().catch((err) => {
-                                const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
+                                const raw = err instanceof Error ? err.message : String(err ?? tr('操作失败'));
                                 message.error(raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
                               });
                             }
                           }}
                         >
-                          上传本地文件
+                          {tr('上传本地文件')}
                         </Button>
                       </div>
                     </div>
@@ -718,24 +721,24 @@ export const OutlineEditor = memo(function OutlineEditor({
 
                 <div className="studio-field-grid">
                   <div className="studio-field">
-                    <label>讲演时长</label>
+                    <label>{tr('讲演时长')}</label>
                     <InputNumber
                       size="small"
                       min={1}
                       max={120}
-                      suffix="分钟"
+                      suffix={tr('分钟')}
                       className="studio-full-width"
                       value={talkMin}
                       onChange={(v) => v && onChange({ ...outline, talkSec: v * 60 })}
                     />
                   </div>
                   <div className="studio-field">
-                    <label>答辩时长</label>
+                    <label>{tr('答辩时长')}</label>
                     <InputNumber
                       size="small"
                       min={0}
                       max={90}
-                      suffix="分钟"
+                      suffix={tr('分钟')}
                       className="studio-full-width"
                       value={qaMin}
                       onChange={(v) => v !== null && onChange({ ...outline, qaSec: v * 60 })}
@@ -744,21 +747,21 @@ export const OutlineEditor = memo(function OutlineEditor({
                 </div>
 
                 <div className="studio-field">
-                  <label>核心定位</label>
+                  <label>{tr('核心定位')}</label>
                   <Input
                     size="small"
                     value={outline.positioning}
-                    placeholder="一句话概括整份方案的核心主张或定位"
+                    placeholder={tr('一句话概括整份方案的核心主张或定位')}
                     onChange={(e) => onChange({ ...outline, positioning: e.target.value })}
                   />
                 </div>
 
                 <div className="studio-field">
-                  <label>边界约束</label>
+                  <label>{tr('边界约束')}</label>
                   <Input.TextArea
                     rows={2}
                     value={boundariesDraft}
-                    placeholder="每行一条安全或责任红线，将自动带入现场答辩助手"
+                    placeholder={tr('每行一条安全或责任红线，将自动带入现场答辩助手')}
                     onChange={(e) => {
                       const raw = e.target.value;
                       setBoundariesDraft(raw);
@@ -786,14 +789,14 @@ export const OutlineEditor = memo(function OutlineEditor({
             )}
 
             {/* Narrative Slides Section */}
-            <section className="studio-outline-list-section" aria-label="大纲页面列表">
+            <section className="studio-outline-list-section" aria-label={tr('大纲页面列表')}>
               <div className="studio-outline-list-head">
                 <div className="studio-outline-list-head__left">
                   <span className="studio-outline-list-head__label">
-                    大纲 · {outline.slides.length} 页
+                    {tr('大纲 · {0} 页', outline.slides.length)}
                   </span>
                   {pendingCount > 0 && (
-                    <span className="studio-ol-pending-badge">含 {pendingCount} 页待生成</span>
+                    <span className="studio-ol-pending-badge">{tr('含 {0} 页待生成', pendingCount)}</span>
                   )}
                 </div>
                 <button
@@ -803,7 +806,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                   onClick={() => addSlideAfter(outline.slides.length - 1)}
                 >
                   <RiAddLine size={13.5} aria-hidden="true" />
-                  <span>新增一页</span>
+                  <span>{tr('新增一页')}</span>
                 </button>
               </div>
 
@@ -836,10 +839,10 @@ export const OutlineEditor = memo(function OutlineEditor({
 
                           <div className="studio-ol-doc__title-wrap">
                             <h3 className="studio-ol-doc__title">
-                              {titleText || '未填写标题'}
+                              {titleText || tr('未填写标题')}
                             </h3>
                             {isPending && (
-                              <span className="studio-slide-item__pending-tag">待生成</span>
+                              <span className="studio-slide-item__pending-tag">{tr('待生成')}</span>
                             )}
                           </div>
 
@@ -863,14 +866,14 @@ export const OutlineEditor = memo(function OutlineEditor({
                               className="studio-ol-edit-btn"
                               disabled={disabled}
                               aria-expanded={false}
-                              aria-label={`编辑 ${slideCode}${titleText ? ` ${titleText}` : ''}`}
+                              aria-label={tr('编辑 {0}{1}', slideCode, titleText ? ` ${titleText}` : '')}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 enterEdit(s.id, isPending);
                               }}
                             >
                               <RiEditLine size={12.5} aria-hidden="true" />
-                              <span>编辑</span>
+                              <span>{tr('编辑')}</span>
                             </button>
                           </div>
                         </div>
@@ -892,13 +895,13 @@ export const OutlineEditor = memo(function OutlineEditor({
 
                           {notesText && (
                             <div className="studio-ol-doc__notes">
-                              <span className="studio-ol-doc__notes-label">口播</span>
+                              <span className="studio-ol-doc__notes-label">{tr('口播')}</span>
                               <p className="studio-ol-doc__notes-text">{notesText}</p>
                             </div>
                           )}
 
                           {!hasReadingBody && (
-                            <p className="studio-ol-doc__empty">点击补充本页要点…</p>
+                            <p className="studio-ol-doc__empty">{tr('点击补充本页要点…')}</p>
                           )}
                         </div>
                       </SortableSlide>
@@ -926,10 +929,10 @@ export const OutlineEditor = memo(function OutlineEditor({
                         <div className="studio-slide-item__main">
                           <div className="studio-slide-item__title-line">
                             <span className="studio-slide-item__title" title={titleText}>
-                              {titleText || '未填写标题'}
+                              {titleText || tr('未填写标题')}
                             </span>
                             {isPending && (
-                              <span className="studio-slide-item__pending-tag">待生成</span>
+                              <span className="studio-slide-item__pending-tag">{tr('待生成')}</span>
                             )}
                           </div>
                         </div>
@@ -952,14 +955,14 @@ export const OutlineEditor = memo(function OutlineEditor({
                             type="button"
                             className="studio-ol-edit-btn is-done"
                             aria-expanded={true}
-                            aria-label={`完成编辑 ${slideCode}`}
+                            aria-label={tr('完成编辑 {0}', slideCode)}
                             onClick={(e) => {
                               e.stopPropagation();
                               exitEdit();
                             }}
                           >
                             <RiCheckLine size={13} aria-hidden="true" />
-                            <span>完成</span>
+                            <span>{tr('完成')}</span>
                           </button>
                         </div>
                       </div>
@@ -967,11 +970,11 @@ export const OutlineEditor = memo(function OutlineEditor({
                       <div className="studio-slide-item__body">
                         {/* Row 1: Full-width Slide Title */}
                         <div className="studio-field studio-ol-title-field">
-                          <label>页标题</label>
+                          <label>{tr('页标题')}</label>
                           <Input
                             className="studio-ol-title-input"
                             value={s.title}
-                            placeholder="输入本页结论式标题"
+                            placeholder={tr('输入本页结论式标题')}
                             onChange={(e) => updateSlide(idx, { title: e.target.value })}
                           />
                         </div>
@@ -979,17 +982,17 @@ export const OutlineEditor = memo(function OutlineEditor({
                         {/* Row 2: Compact 1-Line Property Strip (Chapter · Layout · Duration) */}
                         <div className="studio-ol-props-row">
                           <div className="studio-field studio-ol-prop studio-ol-prop--chapter">
-                            <label>章节</label>
+                            <label>{tr('章节')}</label>
                             <Input
                               size="small"
                               value={s.chapter}
-                              placeholder="所属章节"
+                              placeholder={tr('所属章节')}
                               onChange={(e) => updateSlide(idx, { chapter: e.target.value })}
                             />
                           </div>
 
                           <div className="studio-field studio-ol-prop studio-ol-prop--layout">
-                            <label>版式</label>
+                            <label>{tr('版式')}</label>
                             <Select
                               size="small"
                               className="studio-ol-layout-select"
@@ -998,7 +1001,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                               optionLabelProp="shortLabel"
                               labelRender={(props) => {
                                 const rawVal = typeof props.value === 'string' ? props.value : selectValue;
-                                if (rawVal === 'auto' || rawVal === 'custom') return '自适应';
+                                if (rawVal === 'auto' || rawVal === 'custom') return tr('自适应');
                                 return layoutName(rawVal, resolvedCatalog, catalogs);
                               }}
                               options={layoutSelectOptions}
@@ -1022,13 +1025,13 @@ export const OutlineEditor = memo(function OutlineEditor({
                           </div>
 
                           <div className="studio-field studio-ol-prop studio-ol-prop--sec">
-                            <label>时长</label>
+                            <label>{tr('时长')}</label>
                             <InputNumber
                               size="small"
                               min={10}
                               max={600}
                               step={5}
-                              suffix="秒"
+                              suffix={tr('秒')}
                               className="studio-full-width"
                               value={s.budgetSec}
                               onChange={(v) => v && updateSlide(idx, { budgetSec: v })}
@@ -1038,32 +1041,32 @@ export const OutlineEditor = memo(function OutlineEditor({
 
                         {/* Concise Content Fields */}
                         <div className="studio-field">
-                          <label>核心结论</label>
+                          <label>{tr('核心结论')}</label>
                           <Input
                             size="small"
                             value={normalizeSingleLineText(s.conclusion)}
-                            placeholder="一句话概括本页核心结论（建议 40 字以内）"
+                            placeholder={tr('一句话概括本页核心结论（建议 40 字以内）')}
                             onChange={(e) => updateSlide(idx, { conclusion: e.target.value })}
                           />
                         </div>
 
                         <div className="studio-field">
-                          <label>页面要点</label>
+                          <label>{tr('页面要点')}</label>
                           <Input.TextArea
                             autoSize={{ minRows: 3, maxRows: 8 }}
                             value={normalizeEscapedNewlines(s.pointsMarkdown)}
-                            placeholder="每行一条结构化要点，按版式容量精炼"
+                            placeholder={tr('每行一条结构化要点，按版式容量精炼')}
                             onChange={(e) => updateSlide(idx, { pointsMarkdown: e.target.value })}
                           />
                         </div>
 
                         <div className="studio-field">
-                          <label>口播备注</label>
+                          <label>{tr('口播备注')}</label>
                           <Input.TextArea
                             className="studio-ol-notes-input"
                             autoSize={{ minRows: 2, maxRows: 5 }}
                             value={normalizeEscapedNewlines(s.speakerIntent)}
-                            placeholder="画面放不下的论据与过渡细节，仅作口播参考"
+                            placeholder={tr('画面放不下的论据与过渡细节，仅作口播参考')}
                             onChange={(e) => updateSlide(idx, { speakerIntent: e.target.value })}
                           />
                         </div>
@@ -1077,7 +1080,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                               onClick={() => moveSlide(idx, idx - 1)}
                             >
                               <RiArrowUpLine size={13} aria-hidden="true" />
-                              <span>上移</span>
+                              <span>{tr('上移')}</span>
                             </button>
                             <button
                               type="button"
@@ -1086,7 +1089,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                               onClick={() => moveSlide(idx, idx + 1)}
                             >
                               <RiArrowDownLine size={13} aria-hidden="true" />
-                              <span>下移</span>
+                              <span>{tr('下移')}</span>
                             </button>
                             <button
                               type="button"
@@ -1095,16 +1098,16 @@ export const OutlineEditor = memo(function OutlineEditor({
                               onClick={() => addSlideAfter(idx)}
                             >
                               <RiAddLine size={13} aria-hidden="true" />
-                              <span>下方插一页</span>
+                              <span>{tr('下方插一页')}</span>
                             </button>
                           </div>
 
                           <div className="studio-slide-item__tools-right">
                             <Popconfirm
-                              title={`删除第 ${idx + 1} 页「${titleText || '未命名页面'}」？`}
-                              description="该页大纲要点、结论与讲演意图将被移除，且无法撤销。"
-                              okText="删除"
-                              cancelText="取消"
+                              title={tr('删除第 {0} 页「{1}」？', idx + 1, titleText || tr('未命名页面'))}
+                              description={tr('该页大纲要点、结论与讲演意图将被移除，且无法撤销。')}
+                              okText={tr('删除')}
+                              cancelText={tr('取消')}
                               okButtonProps={{ danger: true }}
                               disabled={disabled || outline.slides.length <= 1}
                               onConfirm={() => removeSlide(idx)}
@@ -1115,7 +1118,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                                 disabled={disabled || outline.slides.length <= 1}
                               >
                                 <RiDeleteBinLine size={13} aria-hidden="true" />
-                                <span>删除</span>
+                                <span>{tr('删除')}</span>
                               </button>
                             </Popconfirm>
 
@@ -1125,7 +1128,7 @@ export const OutlineEditor = memo(function OutlineEditor({
                               onClick={exitEdit}
                             >
                               <RiCheckLine size={13} aria-hidden="true" />
-                              <span>完成</span>
+                              <span>{tr('完成')}</span>
                             </button>
                           </div>
                         </div>
@@ -1142,8 +1145,8 @@ export const OutlineEditor = memo(function OutlineEditor({
       <AssetPickerModal
         open={logoPickerOpen}
         mode="single"
-        title="从资源库选择品牌 Logo"
-        subtitle="支持浅底标准版与深底反白版自动配对，单色 SVG 将自动生成深底反白版本"
+        title={tr('从资源库选择品牌 Logo')}
+        subtitle={tr('支持浅底标准版与深底反白版自动配对，单色 SVG 将自动生成深底反白版本')}
         wikis={wikis}
         activeWikiId={activeWikiId}
         defaultKind="logo"

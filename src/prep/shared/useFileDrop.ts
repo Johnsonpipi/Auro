@@ -1,3 +1,4 @@
+import { tr } from '../../../electron/i18n';
 import { App } from 'antd';
 import { useCallback, useEffect, useRef, useState, type DragEvent, type MutableRefObject } from 'react';
 import { useDropzone, type DropEvent, type DropzoneRootProps } from 'react-dropzone';
@@ -54,58 +55,58 @@ async function nativeFiles(event: DropEvent | FileSystemFileHandle[]) {
 
 function rejection(file: File, target: DropTarget): string | undefined {
   const path = filePaths.get(file);
-  if (path === null) return '请从文件夹中选择具体文件';
+  if (path === null) return tr('请从文件夹中选择具体文件');
   const name = file.name;
-  if (target !== 'audio' && target !== 'template' && isLegacyPptPath(name)) return '请将旧版 .ppt 另存为 .pptx';
+  if (target !== 'audio' && target !== 'template' && isLegacyPptPath(name)) return tr('请将旧版 .ppt 另存为 .pptx');
   const ext = /\.([^.]+)$/.exec(name)?.[1].toLowerCase() ?? '';
   const memoryImage = !path && file.type.startsWith('image/');
   if (target === 'chat' && (memoryImage || chatImages.has(ext))) {
-    if (file.size > MAX_WIKI_CHAT_IMAGE_BYTES) return '项目对话的图片需在 4 MB 以内';
-    if (!file.size) return '图片为空';
+    if (file.size > MAX_WIKI_CHAT_IMAGE_BYTES) return tr('项目对话的图片需在 4 MB 以内');
+    if (!file.size) return tr('图片为空');
     if (memoryImage) return;
   }
   if (target === 'studio' && memoryImage) {
-    if (file.size > 10 * 1024 * 1024) return '请将拖入的图片压缩到 10 MB 以内';
-    if (!file.size) return '图片为空';
+    if (file.size > 10 * 1024 * 1024) return tr('请将拖入的图片压缩到 10 MB 以内');
+    if (!file.size) return tr('图片为空');
     return;
   }
   if (target === 'asset') {
     const isSvg = ext === 'svg' || file.type === 'image/svg+xml';
     const isZip = ext === 'zip';
     if (!assetExtensions.has(ext) && !(memoryImage && file.type.startsWith('image/'))) {
-      return '请拖入 PNG、JPG、WebP、GIF、AVIF、SVG 素材或 ZIP 素材包';
+      return tr('请拖入 PNG、JPG、WebP、GIF、AVIF、SVG 素材或 ZIP 素材包');
     }
-    if (!file.size) return '素材文件为空';
-    if (isSvg && file.size > MAX_ASSET_DROP_SVG_BYTES) return 'SVG 文件需在 2 MB 以内';
-    if (isZip && file.size > MAX_ASSET_DROP_ZIP_BYTES) return '素材包 ZIP 文件需在 200 MB 以内';
-    if (!isSvg && !isZip && file.size > MAX_ASSET_DROP_RASTER_BYTES) return '图片文件需在 20 MB 以内';
+    if (!file.size) return tr('素材文件为空');
+    if (isSvg && file.size > MAX_ASSET_DROP_SVG_BYTES) return tr('SVG 文件需在 2 MB 以内');
+    if (isZip && file.size > MAX_ASSET_DROP_ZIP_BYTES) return tr('素材包 ZIP 文件需在 200 MB 以内');
+    if (!isSvg && !isZip && file.size > MAX_ASSET_DROP_RASTER_BYTES) return tr('图片文件需在 20 MB 以内');
     if (memoryImage) return;
   }
   switch (target) {
     case 'studio':
-      if (!HUB_ALL_EXTENSIONS.includes(ext)) return '请添加支持的文档、图片或视频';
+      if (!HUB_ALL_EXTENSIONS.includes(ext)) return tr('请添加支持的文档、图片或视频');
       break;
     case 'chat':
-      if (!chatTypes.has(ext)) return '请添加支持的文档或图片';
+      if (!chatTypes.has(ext)) return tr('请添加支持的文档或图片');
       break;
     case 'documents':
-      if (!BRIEF_EXTENSIONS.includes(ext)) return '请添加支持的项目文档';
+      if (!BRIEF_EXTENSIONS.includes(ext)) return tr('请添加支持的项目文档');
       break;
     case 'deck':
-      if (!isSupportedDeckPath(name)) return '请拖入 PPTX 或 PDF 演示文稿';
+      if (!isSupportedDeckPath(name)) return tr('请拖入 PPTX 或 PDF 演示文稿');
       break;
     case 'template':
-      if (ext !== 'zip' && !TEMPLATE_SOURCE_EXTENSIONS.includes(ext)) return '请拖入 ZIP 模板包或 PDF、HTML 设计文档';
+      if (ext !== 'zip' && !TEMPLATE_SOURCE_EXTENSIONS.includes(ext)) return tr('请拖入 ZIP 模板包或 PDF、HTML 设计文档');
       break;
     case 'audio':
-      if (!SUPPORTED_IMPORT_AUDIO_EXTS.has('.' + ext)) return '请拖入支持的会议录音';
-      if (file.size > MAX_IMPORT_AUDIO_BYTES) return '录音超过 500 MB，请压缩或分段导入';
+      if (!SUPPORTED_IMPORT_AUDIO_EXTS.has('.' + ext)) return tr('请拖入支持的会议录音');
+      if (file.size > MAX_IMPORT_AUDIO_BYTES) return tr('录音超过 500 MB，请压缩或分段导入');
       break;
     case 'asset':
-      if (!assetExtensions.has(ext)) return '请拖入 PNG、JPG、WebP、GIF、AVIF、SVG 素材或 ZIP 素材包';
+      if (!assetExtensions.has(ext)) return tr('请拖入 PNG、JPG、WebP、GIF、AVIF、SVG 素材或 ZIP 素材包');
       break;
   }
-  if (!path) return '无法读取本地路径，请先保存文件或使用文件选择器';
+  if (!path) return tr('无法读取本地路径，请先保存文件或使用文件选择器');
 }
 
 // Leave clicks, keyboard shortcuts, clipboard handling and non-file drags
@@ -128,9 +129,9 @@ export function useFileDrop({ target, disabled, disabledHint, rootRef, onFiles }
     onDrop(accepted, rejected) {
       const total = accepted.length + rejected.length;
       if (rejected.length) {
-        const label = rejected.length === 1 ? `「${rejected[0].file.name}」` : `${rejected.length} 个文件`;
+        const label = rejected.length === 1 ? tr('「{0}」', rejected[0].file.name) : tr('{0} 个文件', rejected.length);
         const reasons = new Set(rejected.map(item => item.errors[0].message));
-        message.warning(`已跳过${label}。${[...reasons].join('。')}`);
+        message.warning(tr('已跳过{0}。{1}', label, [...reasons].join(tr('。'))));
       }
       if (!accepted.length) return;
       const paths = new Set<string>();
@@ -141,10 +142,10 @@ export function useFileDrop({ target, disabled, disabledHint, rootRef, onFiles }
         else images.push(file);
       }
       void Promise.resolve(onFiles({ paths: [...paths], images, total })).catch(() => {
-        message.error('文件处理失败，请重试');
+        message.error(tr('文件处理失败，请重试'));
       });
     },
-    onError: () => message.error('无法读取拖入的文件，请使用文件选择器'),
+    onError: () => message.error(tr('无法读取拖入的文件，请使用文件选择器')),
   });
 
   const { clearFiles, acceptedFiles, fileRejections } = zone;

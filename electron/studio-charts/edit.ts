@@ -1,3 +1,4 @@
+import { tr } from '../i18n';
 import { partId, resolveBusiness, type BusinessData } from './business';
 import { linkedEditRequest, pointCommand } from '../studio-ref-target';
 import { updateCaptions } from './captions';
@@ -48,8 +49,8 @@ export function planChartEdit(slide: StudioSlide, args: Record<string, unknown>,
   const [dataset] = spec.datasets;
   const block = spec.blocks.find(b => b.id === args.blockId);
   const ops = args.operations;
-  if (!block || !Array.isArray(ops) || !ops.length || ops.length > 12) throw new Error('请选择一个组件和有效操作。');
-  const invalid = () => new Error('操作或字段不匹配。请重新读取组件，只修改选中对象。');
+  if (!block || !Array.isArray(ops) || !ops.length || ops.length > 12) throw new Error(tr('请选择一个组件和有效操作。'));
+  const invalid = () => new Error(tr('操作或字段不匹配。请重新读取组件，只修改选中对象。'));
   const touched = new Set<string>();
   for (const op of ops) {
     if (!op || typeof op !== 'object' || Array.isArray(op)) throw invalid();
@@ -88,7 +89,7 @@ export function planChartEdit(slide: StudioSlide, args: Record<string, unknown>,
         continue;
       }
       const cell = row.cells[column.id];
-      if (cell.kind === 'aggregate') throw new Error('瀑布图小计和总计由期初及变动项计算，请修改来源数值。');
+      if (cell.kind === 'aggregate') throw new Error(tr('瀑布图小计和总计由期初及变动项计算，请修改来源数值。'));
       const value = storedValue(op.value, column.unit ?? '');
       if (cell.kind === 'missing') row.cells[column.id] = { kind: 'number', value, original: '—', edited: true };
       else if (cell.kind === 'number' && cell.value !== value) {
@@ -104,7 +105,7 @@ export function planChartEdit(slide: StudioSlide, args: Record<string, unknown>,
     : [data.captionValues.from, data.captionValues.to];
   const affectsLinked = change.shellHtml !== shellHtml || JSON.stringify(linked(before)) !== JSON.stringify(linked(after));
   if (affectsLinked && (args.syncLinked !== true || !linkedEditRequest(prompt).sync)) {
-    throw new Error('该数值还影响关联指标或文案。请明确要求“同步更新本页关联指标”后再修改。');
+    throw new Error(tr('该数值还影响关联指标或文案。请明确要求“同步更新本页关联指标”后再修改。'));
   }
   return change;
 }
@@ -142,7 +143,7 @@ export async function reflowEdits(project: StudioProject, edits: { idx: number; 
     try {
       page.shellHtml = validateComposition({ ...slide, sectionHtml: e.nextHtml }).shellHtml;
     } catch {
-      throw new Error('组件内容受保护，请通过「指哪改哪」或 edit_chart 修改。');
+      throw new Error(tr('组件内容受保护，请通过「指哪改哪」或 edit_chart 修改。'));
     }
     return page;
   });
@@ -167,10 +168,10 @@ export function pointEditArgs(slide: StudioSlide, ref: StudioRefTarget, prompt: 
   if (command.label) {
     const label = command.label.replace(/第([一二三四])季度/, (_, q: string) => 'Q' + ('一二三四'.indexOf(q) + 1));
     if (row?.label.toUpperCase() !== label.toUpperCase() && row?.label !== command.label) {
-      throw new Error('指令中的季度与选中项不一致，请重新选择。');
+      throw new Error(tr('指令中的季度与选中项不一致，请重新选择。'));
     }
   }
-  if (command.unit && command.unit !== column.unit) throw new Error('单位与图表不一致，请核对后再修改。');
+  if (command.unit && command.unit !== column.unit) throw new Error(tr('单位与图表不一致，请核对后再修改。'));
   const operation = command.op === 'setLabel' ? { op: command.op, text: command.text } :
     command.op === 'setHighlight' ? { op: command.op, rowId: row?.id } :
       { op: command.op, rowId: row?.id, columnId: column.id, datasetId: dataset.id, value: command.value };

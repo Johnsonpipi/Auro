@@ -338,6 +338,29 @@ body {
   gap: 2px;
 }
 
+html:lang(en) .mini-head--dense .mini-expand span,
+html:lang(en) .mini-card--exposed .mini-head__actions .mini-expand span {
+  display: none;
+}
+
+/* Move the actions together when the status needs more room for long
+   slide numbers or the recording visibility warning. */
+html:lang(en) .mini-head {
+  flex-wrap: wrap;
+}
+
+html:lang(en) .mini-head__left {
+  flex: 1 0 max-content;
+}
+
+html:lang(en) .mini-head__actions {
+  margin-right: 0;
+}
+
+html:lang(en) .mini-head--dense .mini-head-btn:not(.mini-head-btn--icon) {
+  padding-inline: 3px;
+}
+
 .mini-expand:hover {
   background: var(--mini-btn-hover-bg);
   color: var(--mini-btn-hover-ink);

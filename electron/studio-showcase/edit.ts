@@ -3,6 +3,7 @@
  * for Studio Showcase visual primitives.
  */
 
+import { tr } from '../i18n';
 import { parseAssetUri } from '../asset-materialize';
 import { findClosestAssetIds } from '../asset-search';
 import { isAssetVisibleForWiki } from '../asset-store';
@@ -39,7 +40,7 @@ export interface ShowcaseEditChange {
 }
 
 export function showcaseStaleError(): ShowcaseError {
-  return new ShowcaseError('STALE', '页面展示组件已更新或版本过期，请先重新调用 read_slide 获取最新 revision 与 key。');
+  return new ShowcaseError('STALE', tr('页面展示组件已更新或版本过期，请先重新调用 read_slide 获取最新 revision 与 key。'));
 }
 
 export function showcaseMutationKey(project: StudioProject, slide: StudioSlide): string {
@@ -62,7 +63,7 @@ export function showcaseMutationKey(project: StudioProject, slide: StudioSlide):
 export function extractShowcaseShellHtml(sectionHtml: string): string {
   const { root } = parseShowcaseSection(sectionHtml);
   if (!root.sourceCodeLocation) {
-    throw new ShowcaseError('SHELL', '无法定位展示原语根节点源码范围。');
+    throw new ShowcaseError('SHELL', tr('无法定位展示原语根节点源码范围。'));
   }
   return (
     sectionHtml.slice(0, root.sourceCodeLocation.startOffset) +
@@ -178,12 +179,12 @@ export async function materializeShowcaseSpecAssets(
     if (!/^asset:\/\//i.test(rawAsset.trim())) return null;
     const assetId = parseAssetUri(rawAsset);
     if (!assetId) {
-      throw new ShowcaseError('SPEC', `无效的资源库引用格式 "${rawAsset}"（期望 asset://ast_...）。`);
+      throw new ShowcaseError('SPEC', tr('无效的资源库引用格式 "{0}"（期望 asset://ast_...）。', rawAsset));
     }
     if (visibleById && !visibleById.has(assetId)) {
       const suggestions = visibleRecords ? findClosestAssetIds(assetId, visibleRecords, 3) : [];
-      const hint = suggestions.length > 0 ? `相近可用资产：${suggestions.join('、')}` : '请先调用 search_asset_library 核对可用 assetId';
-      throw new ShowcaseError('SPEC', `资源库素材 "${assetId}" 不存在或超出当前项目可见范围（${hint}）。`);
+      const hint = suggestions.length > 0 ? tr('相近可用资产：{0}', suggestions.join('、')) : tr('请先调用 search_asset_library 核对可用 assetId');
+      throw new ShowcaseError('SPEC', tr('资源库素材 "{0}" 不存在或超出当前项目可见范围（{1}）。', assetId, hint));
     }
     let pending = cache.get(assetId);
     if (!pending) {
@@ -192,7 +193,7 @@ export async function materializeShowcaseSpecAssets(
     }
     const mat = await pending;
     if (!mat) {
-      throw new ShowcaseError('SPEC', `资源库素材 "${assetId}" 物化失败或原文件缺失。`);
+      throw new ShowcaseError('SPEC', tr('资源库素材 "{0}" 物化失败或原文件缺失。', assetId));
     }
     materializedAssetIds.push(assetId);
     return mat;
@@ -233,7 +234,7 @@ function parseNormalizedBoxInput(raw: unknown): NormalizedBox | undefined {
   if (!isValidNormalizedBox(raw)) {
     throw new ShowcaseError(
       'SPEC',
-      'box 须为归一化坐标 [nx, ny, nw, nh]（每个分量位于 0..1 且宽高大于 0），或传 null 退化为无框模式。',
+      tr('box 须为归一化坐标 [nx, ny, nw, nh]（每个分量位于 0..1 且宽高大于 0），或传 null 退化为无框模式。'),
     );
   }
   const nx = Number(Math.max(0, Math.min(0.99, raw[0])).toFixed(4));
@@ -245,7 +246,7 @@ function parseNormalizedBoxInput(raw: unknown): NormalizedBox | undefined {
   if (safeW <= 0.002 || safeH <= 0.002) {
     throw new ShowcaseError(
       'SPEC',
-      'box 须为归一化坐标 [nx, ny, nw, nh]（每个分量位于 0..1 且宽高大于 0），或传 null 退化为无框模式。',
+      tr('box 须为归一化坐标 [nx, ny, nw, nh]（每个分量位于 0..1 且宽高大于 0），或传 null 退化为无框模式。'),
     );
   }
   return [nx, ny, safeW, safeH];
@@ -256,12 +257,12 @@ function normalizeAnchor(raw: unknown): CalloutBadgeAnchor | undefined {
   if (raw === 'top-left' || raw === 'top-right' || raw === 'bottom-left' || raw === 'bottom-right') {
     return raw;
   }
-  throw new ShowcaseError('SPEC', `无效的角标方位 "${String(raw)}"（可选：top-left / top-right / bottom-left / bottom-right）。`);
+  throw new ShowcaseError('SPEC', tr('无效的角标方位 "{0}"（可选：top-left / top-right / bottom-left / bottom-right）。', String(raw)));
 }
 
 function normalizeChrome(raw: unknown): WindowChromeKind {
   if (raw === 'macos' || raw === 'windows' || raw === 'browser' || raw === 'clean') return raw;
-  throw new ShowcaseError('SPEC', `无效的窗口外壳类型 "${String(raw)}"（可选：macos / windows / browser / clean）。`);
+  throw new ShowcaseError('SPEC', tr('无效的窗口外壳类型 "{0}"（可选：macos / windows / browser / clean）。', String(raw)));
 }
 
 /**
@@ -301,7 +302,7 @@ export function planShowcaseEdit(
   const block = spec.blocks.find((b) => b.id === args.blockId);
   const rawOps = args.operations;
   if (!block || !Array.isArray(rawOps) || rawOps.length === 0 || rawOps.length > 16) {
-    throw new ShowcaseError('SPEC', '请指定有效的 blockId 与至少 1 项操作（单次最多 16 项）。');
+    throw new ShowcaseError('SPEC', tr('请指定有效的 blockId 与至少 1 项操作（单次最多 16 项）。'));
   }
 
   // Enforce Point-and-Edit part confinement when user clicked a specific sub-part (e.g. marker-2, step-2, cell-1)
@@ -309,17 +310,17 @@ export function planShowcaseEdit(
 
   for (const rawOp of rawOps) {
     if (!rawOp || typeof rawOp !== 'object' || Array.isArray(rawOp)) {
-      throw new ShowcaseError('SPEC', '无效的 operations 条目。');
+      throw new ShowcaseError('SPEC', tr('无效的 operations 条目。'));
     }
     const opObj = rawOp as Record<string, unknown>;
     const op = String(opObj.op || '');
 
     if (op === 'setChrome') {
       if (block.kind !== 'window-frame' && block.kind !== 'ui-callout') {
-        throw new ShowcaseError('SPEC', `setChrome 仅适用于 window-frame 或 ui-callout 组件（当前为 ${block.kind}）。`);
+        throw new ShowcaseError('SPEC', tr('setChrome 仅适用于 window-frame 或 ui-callout 组件（当前为 {0}）。', block.kind));
       }
       if (scopedPart && scopedPart !== 'window-chrome') {
-        throw new ShowcaseError('SCOPE', `当前点选的是 ${scopedPart}，不可跨子项修改窗口外壳。`);
+        throw new ShowcaseError('SCOPE', tr('当前点选的是 {0}，不可跨子项修改窗口外壳。', scopedPart));
       }
       block.chrome = normalizeChrome(opObj.chrome);
       if (typeof opObj.windowTitle === 'string') block.windowTitle = opObj.windowTitle.trim() || undefined;
@@ -331,10 +332,10 @@ export function planShowcaseEdit(
 
     if (op === 'setAsset') {
       if (block.kind !== 'window-frame' && block.kind !== 'ui-callout') {
-        throw new ShowcaseError('SPEC', `setAsset 仅适用于 window-frame 或 ui-callout 组件。`);
+        throw new ShowcaseError('SPEC', tr('setAsset 仅适用于 window-frame 或 ui-callout 组件。'));
       }
       const nextAsset = String(opObj.asset || '').trim();
-      if (!nextAsset) throw new ShowcaseError('SPEC', 'setAsset 需要非空 asset 路径。');
+      if (!nextAsset) throw new ShowcaseError('SPEC', tr('setAsset 需要非空 asset 路径。'));
       const resolved = resolveProjectMediaMeta(project, nextAsset, opts?.libraryRecords);
       if (resolved.asset !== block.asset && (project?.outline?.playbookId === 'user-manual' ||
           (block.kind === 'ui-callout' && block.autoFocus))) {
@@ -381,20 +382,20 @@ export function planShowcaseEdit(
         Object.assign(block, upgraded);
       }
       if (block.kind !== 'ui-callout') {
-        throw new ShowcaseError('SPEC', `${op} 仅适用于 ui-callout 或 window-frame 组件。`);
+        throw new ShowcaseError('SPEC', tr('{0} 仅适用于 ui-callout 或 window-frame 组件。', op));
       }
       const num = Number(opObj.num);
       if (!Number.isInteger(num) || num < 1 || num > 12) {
-        throw new ShowcaseError('SPEC', 'marker 序号 num 须为 1..12 的正整数。');
+        throw new ShowcaseError('SPEC', tr('marker 序号 num 须为 1..12 的正整数。'));
       }
       if (scopedPart && scopedPart.startsWith('marker-') && scopedPart !== `marker-${num}`) {
-        throw new ShowcaseError('SCOPE', `当前点选的是 ${scopedPart}，仅允许修改或移除序号 #${scopedPart.slice(7)}。`);
+        throw new ShowcaseError('SCOPE', tr('当前点选的是 {0}，仅允许修改或移除序号 #{1}。', scopedPart, scopedPart.slice(7)));
       }
       const existingIdx = block.markers.findIndex((m) => m.num === num);
 
       if (op === 'removeMarker') {
         if (existingIdx < 0) {
-          throw new ShowcaseError('SPEC', `未找到序号标注 #${num}。`);
+          throw new ShowcaseError('SPEC', tr('未找到序号标注 #{0}。', num));
         }
         block.markers.splice(existingIdx, 1);
         continue;
@@ -402,7 +403,7 @@ export function planShowcaseEdit(
 
       if (op === 'moveMarker') {
         if (existingIdx < 0) {
-          throw new ShowcaseError('SPEC', `未找到序号标注 #${num}，如需新增请使用 upsertMarker。`);
+          throw new ShowcaseError('SPEC', tr('未找到序号标注 #{0}，如需新增请使用 upsertMarker。', num));
         }
         const target = block.markers[existingIdx];
         if ('box' in opObj) {
@@ -418,7 +419,7 @@ export function planShowcaseEdit(
 
       // upsertMarker
       const label = String(opObj.label || (existingIdx >= 0 ? block.markers[existingIdx].label : '')).trim();
-      if (!label) throw new ShowcaseError('SPEC', `upsertMarker #${num} 需要提供非空 label。`);
+      if (!label) throw new ShowcaseError('SPEC', tr('upsertMarker #{0} 需要提供非空 label。', num));
       const box =
         'box' in opObj
           ? opObj.box === null
@@ -448,20 +449,20 @@ export function planShowcaseEdit(
 
     if (op === 'upsertStep' || op === 'removeStep') {
       if (block.kind !== 'step-rail') {
-        throw new ShowcaseError('SPEC', `${op} 仅适用于 step-rail 组件。`);
+        throw new ShowcaseError('SPEC', tr('{0} 仅适用于 step-rail 组件。', op));
       }
       const num = Number(opObj.num);
       if (!Number.isInteger(num) || num < 1 || num > 12) {
-        throw new ShowcaseError('SPEC', '步骤编号 num 须为 1..12 的正整数。');
+        throw new ShowcaseError('SPEC', tr('步骤编号 num 须为 1..12 的正整数。'));
       }
       if (scopedPart && scopedPart.startsWith('step-') && scopedPart !== `step-${num}`) {
-        throw new ShowcaseError('SCOPE', `当前点选的是 ${scopedPart}，仅允许修改步骤 ${scopedPart.slice(5)}。`);
+        throw new ShowcaseError('SCOPE', tr('当前点选的是 {0}，仅允许修改步骤 {1}。', scopedPart, scopedPart.slice(5)));
       }
       const existingIdx = block.steps.findIndex((s) => s.num === num);
 
       if (op === 'removeStep') {
-        if (existingIdx < 0) throw new ShowcaseError('SPEC', `未找到步骤 ${num}。`);
-        if (block.steps.length <= 1) throw new ShowcaseError('SPEC', 'step-rail 至少需保留 1 条步骤。');
+        if (existingIdx < 0) throw new ShowcaseError('SPEC', tr('未找到步骤 {0}。', num));
+        if (block.steps.length <= 1) throw new ShowcaseError('SPEC', tr('step-rail 至少需保留 1 条步骤。'));
         block.steps.splice(existingIdx, 1);
         for (const other of spec.blocks) {
           if (other.kind === 'ui-callout' && other.autoFocus) {
@@ -473,7 +474,7 @@ export function planShowcaseEdit(
 
       const prev = existingIdx >= 0 ? block.steps[existingIdx] : undefined;
       const action = String(opObj.action ?? prev?.action ?? '').trim();
-      if (!action) throw new ShowcaseError('SPEC', `步骤 ${num} 需要非空 action 描述。`);
+      if (!action) throw new ShowcaseError('SPEC', tr('步骤 {0} 需要非空 action 描述。', num));
       const menuPath = Array.isArray(opObj.menuPath)
         ? opObj.menuPath.map((x) => String(x || '').trim()).filter(Boolean)
         : prev?.menuPath;
@@ -531,10 +532,10 @@ export function planShowcaseEdit(
 
     if (op === 'setNotice') {
       if (block.kind !== 'step-rail') {
-        throw new ShowcaseError('SPEC', 'setNotice 仅适用于 step-rail 组件。');
+        throw new ShowcaseError('SPEC', tr('setNotice 仅适用于 step-rail 组件。'));
       }
       if (scopedPart && scopedPart !== 'notice') {
-        throw new ShowcaseError('SCOPE', `当前点选的是 ${scopedPart}，不可修改底部提示条。`);
+        throw new ShowcaseError('SCOPE', tr('当前点选的是 {0}，不可修改底部提示条。', scopedPart));
       }
       const text = typeof opObj.text === 'string' ? opObj.text.trim() : '';
       if (opObj.tone === null || !text) {
@@ -548,14 +549,14 @@ export function planShowcaseEdit(
 
     if (op === 'updateCell') {
       if (block.kind !== 'bento-showcase') {
-        throw new ShowcaseError('SPEC', 'updateCell 仅适用于 bento-showcase 组件。');
+        throw new ShowcaseError('SPEC', tr('updateCell 仅适用于 bento-showcase 组件。'));
       }
       const cellIndex = Number(opObj.cellIndex);
       if (!Number.isInteger(cellIndex) || cellIndex < 1 || cellIndex > block.cells.length) {
-        throw new ShowcaseError('SPEC', `cellIndex 须在 1..${block.cells.length} 之间。`);
+        throw new ShowcaseError('SPEC', tr('cellIndex 须在 1..{0} 之间。', block.cells.length));
       }
       if (scopedPart && scopedPart.startsWith('cell-') && scopedPart !== `cell-${cellIndex}`) {
-        throw new ShowcaseError('SCOPE', `当前点选的是 ${scopedPart}，仅允许修改第 ${scopedPart.slice(5)} 格。`);
+        throw new ShowcaseError('SCOPE', tr('当前点选的是 {0}，仅允许修改第 {1} 格。', scopedPart, scopedPart.slice(5)));
       }
       const cell = block.cells[cellIndex - 1];
       if (typeof opObj.title === 'string' && opObj.title.trim()) cell.title = opObj.title.trim();
@@ -588,7 +589,7 @@ export function planShowcaseEdit(
       continue;
     }
 
-    throw new ShowcaseError('SPEC', `未知的展示原语编辑操作 "${op}"。`);
+    throw new ShowcaseError('SPEC', tr('未知的展示原语编辑操作 "{0}"。', op));
   }
 
   for (const b of spec.blocks) {
@@ -603,8 +604,8 @@ export function planShowcaseEdit(
     ) {
       const msg =
         b.id === block.id
-          ? `超长纵向截图组件 ${b.id} 至少需要保留 1 个有效标注框以自动裁切局部视口；如需移除全部标注，请更换局部截图或通过 setAsset 开启 allowTallAsset。`
-          : `本次步骤修改会导致联动超长截图组件 ${b.id} 缺少有效标注框以定位局部裁切视口；请先为剩余步骤保留标注框、更换局部截图，或在 ${b.id} 上通过 setAsset 开启 allowTallAsset。`;
+          ? tr('超长纵向截图组件 {0} 至少需要保留 1 个有效标注框以自动裁切局部视口；如需移除全部标注，请更换局部截图或通过 setAsset 开启 allowTallAsset。', b.id)
+          : tr('本次步骤修改会导致联动超长截图组件 {0} 缺少有效标注框以定位局部裁切视口；请先为剩余步骤保留标注框、更换局部截图，或在 {1} 上通过 setAsset 开启 allowTallAsset。', b.id, b.id);
       throw new ShowcaseError('SPEC', msg);
     }
   }
@@ -695,7 +696,7 @@ export function pointShowcaseEditArgs(
     block.kind === 'ui-callout' &&
     ref.partId &&
     /^marker-(\d+)$/.test(ref.partId) &&
-    deleteMarkerRe.test(text)
+    (deleteMarkerRe.test(text) || /^(?:please )?(?:delete|remove) (?:this |the )?(?:marker|callout|annotation)[.!]?$/i.test(text))
   ) {
     const num = Number(ref.partId.slice(7));
     if (block.markers.some((m) => m.num === num)) {
@@ -718,6 +719,9 @@ export function pointShowcaseEditArgs(
     } else if (/^(?:请|帮我)?(?:去掉|隐藏|取消|移除)\s*(?:窗口)?(?:外壳|顶栏|标题栏)|^(?:换成|改成)(?:纯净|无顶栏|clean)(?:窗口|外壳|模式)?[吧。！!]?$/i.test(text)) {
       targetChrome = 'clean';
     }
+    const frame = text.match(/^(?:please )?(?:use|switch to|change to) (?:a |the )?(browser|macos|windows|clean) (?:frame|window|style)[.!]?$/i);
+    if (frame) targetChrome = frame[1].toLowerCase() as WindowChromeKind;
+    if (/^(?:please )?(?:hide|remove) (?:the )?(?:title bar|window frame)[.!]?$/i.test(text)) targetChrome = 'clean';
     if (targetChrome) {
       return { ...base, operations: [{ op: 'setChrome', chrome: targetChrome }] };
     }

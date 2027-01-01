@@ -1,3 +1,5 @@
+import { tr } from '../../electron/i18n';
+import { useUiLocale } from '../shared/useUiLocale';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
 import { memo, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
@@ -183,6 +185,7 @@ export const SlideImage = memo(function SlideImage({
   label?: string;
   fluid?: boolean;
 }) {
+  useUiLocale();
   const canvas = useRef<HTMLCanvasElement>(null);
   const [ratio, setRatio] = useState(9 / 16);
   const [ready, setReady] = useState(false);
@@ -301,8 +304,8 @@ export const SlideImage = memo(function SlideImage({
   }, [doc, page, renderWidth]);
 
   const placeholderText = failed
-    ? label || '预览加载失败'
-    : (label ?? (page === null ? '隐藏页' : ''));
+    ? label || tr('预览加载失败')
+    : (label ?? (page === null ? tr('隐藏页') : ''));
 
   return (
     <div className="slide-image" style={fluid ? { width: '100%', aspectRatio: `${1 / ratio}` } : { width, height: Math.round(width * ratio) }}>

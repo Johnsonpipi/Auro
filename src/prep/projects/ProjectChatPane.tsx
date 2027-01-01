@@ -1,3 +1,7 @@
+import { formatShortcutLabel } from '../../shared/platform';
+import { isFollowUp } from '../../../electron/wiki-locale';
+import { tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiArrowDownLine,
   RiArrowDownSLine,
@@ -142,14 +146,14 @@ function writeChatSidebarPreference(open: boolean): void {
 }
 
 const CITE_KIND_LABEL: Record<WikiChatCitation['kind'], string> = {
-  page: '脉络',
-  raw: '资料',
-  qa: '真题',
-  conflict: '冲突',
+  get page() { return tr('脉络'); },
+  get raw() { return tr('资料'); },
+  get qa() { return tr('真题'); },
+  get conflict() { return tr('冲突'); },
 };
 
 function cleanError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
+  const raw = err instanceof Error ? err.message : String(err ?? tr('操作失败'));
   return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
@@ -170,9 +174,9 @@ function buildThreadPptPrompt(projectName: string, messages: WikiChatMessage[]):
     .slice(-12)
     .map((m) => {
       const body = m.role === 'assistant' ? stripWikiCitationTokens(m.text) : m.text.trim();
-      return `${m.role === 'user' ? '【提问】' : '【结论】'}\n${body}`;
+      return `${m.role === 'user' ? tr('【提问】') : tr('【结论】')}\n${body}`;
     });
-  return `结合项目「${projectName}」的知识库资料与以下完整讨论脉络，梳理并生成一份演示 PPT：\n\n${turns.join('\n\n---\n\n')}`;
+  return tr('结合项目「{0}」的知识库资料与以下完整讨论脉络，梳理并生成一份演示 PPT：\n\n{1}', projectName, turns.join('\n\n---\n\n'));
 }
 
 const ProjectCitationTray = memo(function ProjectCitationTray({
@@ -184,6 +188,7 @@ const ProjectCitationTray = memo(function ProjectCitationTray({
   onNavigateCitation: (citation: WikiChatCitation) => void;
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
 }) {
+  useUiLocale();
   const trayRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -206,7 +211,7 @@ const ProjectCitationTray = memo(function ProjectCitationTray({
   }, [scrollContainerRef]);
 
   return (
-    <div ref={trayRef} className="wk-chat-cites-tray" role="region" aria-label="本条回答参考来源">
+    <div ref={trayRef} className="wk-chat-cites-tray" role="region" aria-label={tr('本条回答参考来源')}>
       <div className="wk-chat-cites-list">
         {citations.map((c, cIdx) => {
           const cleanSnippet = c.snippet?.replace(/\s+/g, ' ').trim();
@@ -215,7 +220,7 @@ const ProjectCitationTray = memo(function ProjectCitationTray({
               key={`${c.kind}-${c.slug ?? c.sourceId ?? c.qaId ?? c.conflictId ?? cIdx}`}
               type="button"
               className={`wk-chat-cite-row ${c.kind === 'conflict' ? 'is-conflict' : ''}`}
-              title={cleanSnippet ? `${c.label}\n${cleanSnippet}` : `点击查看：${c.label}`}
+              title={cleanSnippet ? `${c.label}\n${cleanSnippet}` : tr('点击查看：{0}', c.label)}
               onClick={() => onNavigateCitation(c)}
             >
               <span className={`wk-chat-cite-row__kind wk-chat-cite-row__kind--${c.kind}`}>
@@ -307,6 +312,7 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
   onCreateThreadPpt,
   onImportAttachment,
 }: ProjectChatMessageRowProps) {
+  useUiLocale();
   const timeLabel = useMemo(
     () =>
       shouldShowTimeDivider(prevCreatedAt, msg.createdAt)
@@ -331,7 +337,7 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
   return (
     <div data-msg-id={msg.id} className="studio-msg-group">
       {timeLabel && (
-        <div className="studio-time-divider" aria-label={`时间 ${timeLabel}`}>
+        <div className="studio-time-divider" aria-label={tr('时间 {0}', timeLabel)}>
           <span>{timeLabel}</span>
         </div>
       )}
@@ -362,8 +368,8 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
                         <Tooltip
                           title={
                             alreadyImported
-                              ? '已导入项目原始资料库'
-                              : '一键导入本项目原始资料库并编译'
+                              ? tr('已导入项目原始资料库')
+                              : tr('一键导入本项目原始资料库并编译')
                           }
                         >
                           <button
@@ -382,7 +388,7 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
                             ) : (
                               <RiFolderAddLine size={11} />
                             )}
-                            <span>{alreadyImported ? '已入库' : '入库'}</span>
+                            <span>{alreadyImported ? tr('已入库') : tr('入库')}</span>
                           </button>
                         </Tooltip>
                       )}
@@ -402,7 +408,7 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
                 onClick={() => onCopyMessage(msg.id, msg.text)}
               >
                 {isCopied ? <RiCheckLine size={12} /> : <RiFileCopyLine size={12} />}
-                <span>{isCopied ? '已复制' : '复制'}</span>
+                <span>{isCopied ? tr('已复制') : tr('复制')}</span>
               </button>
               <button
                 type="button"
@@ -410,7 +416,7 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
                 onClick={() => onEditUserMessage(msg)}
               >
                 <RiEditLine size={12} />
-                <span>修改</span>
+                <span>{tr('修改')}</span>
               </button>
             </div>
           )}
@@ -449,7 +455,7 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
                       onClick={() => onToggleCites(msg.id)}
                     >
                       <RiBookOpenLine size={13} aria-hidden="true" />
-                      <span>{cites.length} 处来源</span>
+                      <span>{tr('{0} 处来源', cites.length)}</span>
                       <RiArrowDownSLine
                         size={12.5}
                         className="wk-chat-act__chev"
@@ -469,7 +475,7 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
                         ) : (
                           <RiFileCopyLine size={13} aria-hidden="true" />
                         )}
-                        <span>{isCopied ? '已复制' : '复制'}</span>
+                        <span>{isCopied ? tr('已复制') : tr('复制')}</span>
                       </button>
                       <button
                         type="button"
@@ -477,7 +483,7 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
                         onClick={handleRegen}
                       >
                         <RiRefreshLine size={13} aria-hidden="true" />
-                        <span>重生成</span>
+                        <span>{tr('重生成')}</span>
                       </button>
                     </>
                   )}
@@ -499,13 +505,13 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
                             ) : (
                               <RiBookmarkLine size={13} />
                             ),
-                            label: msg.savedToQa ? '已存为答辩真题（重新提炼）' : '存为答辩真题',
+                            label: msg.savedToQa ? tr('已存为答辩真题（重新提炼）') : tr('存为答辩真题'),
                             onClick: () => onSaveToQa(msg),
                           },
                           {
                             key: 'wiki',
                             icon: <RiQuillPenLine size={13} />,
-                            label: '写入知识脉络',
+                            label: tr('写入知识脉络'),
                             onClick: () => onSaveToWiki(msg),
                           },
                         ],
@@ -522,12 +528,12 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
                         {isExtractingQa ? (
                           <>
                             <RiLoader4Line size={13} className="studio-spin" aria-hidden="true" />
-                            <span>提炼中…</span>
+                            <span>{tr('提炼中…')}</span>
                           </>
                         ) : msg.savedToQa ? (
                           <>
                             <RiCheckLine size={13} aria-hidden="true" />
-                            <span>已沉淀</span>
+                            <span>{tr('已沉淀')}</span>
                             <RiArrowDownSLine
                               size={12.5}
                               className="wk-chat-act__chev"
@@ -537,7 +543,7 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
                         ) : (
                           <>
                             <RiBookmarkLine size={13} aria-hidden="true" />
-                            <span>沉淀</span>
+                            <span>{tr('沉淀')}</span>
                             <RiArrowDownSLine
                               size={12.5}
                               className="wk-chat-act__chev"
@@ -558,13 +564,13 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
                             {
                               key: 'single',
                               icon: <RiSparkling2Line size={13} />,
-                              label: '仅用本条回答建 PPT',
+                              label: tr('仅用本条回答建 PPT'),
                               onClick: () => onCreateSinglePpt(msg.text),
                             },
                             {
                               key: 'thread',
                               icon: <RiFileTextLine size={13} />,
-                              label: '汇总整段对话建 PPT',
+                              label: tr('汇总整段对话建 PPT'),
                               onClick: onCreateThreadPpt,
                             },
                           ],
@@ -578,7 +584,7 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
                           aria-expanded={pptMenuOpen}
                         >
                           <RiSparkling2Line size={13} aria-hidden="true" />
-                          <span>建 PPT</span>
+                          <span>{tr('建 PPT')}</span>
                           <RiArrowDownSLine
                             size={12.5}
                             className="wk-chat-act__chev"
@@ -587,14 +593,14 @@ const ProjectChatMessageRow = memo(function ProjectChatMessageRow({
                         </button>
                       </Dropdown>
                     ) : (
-                      <Tooltip title="基于本条回答内容生成 PPT">
+                      <Tooltip title={tr('基于本条回答内容生成 PPT')}>
                         <button
                           type="button"
                           className="studio-msg-action-btn wk-chat-act wk-chat-act--accent"
                           onClick={() => onCreateSinglePpt(msg.text)}
                         >
                           <RiSparkling2Line size={13} aria-hidden="true" />
-                          <span>建 PPT</span>
+                          <span>{tr('建 PPT')}</span>
                         </button>
                       </Tooltip>
                     )}
@@ -1487,9 +1493,9 @@ export function ProjectChatPane({
     () =>
       project.qaItems.filter(
         (q) =>
-          (q.badge && q.badge.includes('待补')) ||
-          (q.note && q.note.includes('待补')) ||
-          q.question.includes('待补'),
+          (q.badge && isFollowUp(q.badge)) ||
+          (q.note && isFollowUp(q.note)) ||
+          isFollowUp(q.question),
       ).length,
     [project.qaItems],
   );
@@ -1498,50 +1504,50 @@ export function ProjectChatPane({
     const list: Array<{ label: string; hint: string; prompt: string; tone?: 'warn' }> = [];
     if (project.conflicts.length > 0) {
       list.push({
-        label: `核查 ${project.conflicts.length} 处未裁决口径冲突`,
-        hint: '评估对客户汇报的影响并给出稳妥裁决建议',
-        prompt: `本项目目前有 ${project.conflicts.length} 处未裁决的口径冲突，请逐一分析它们对客户汇报与答辩的影响，并给出稳妥的裁决建议。`,
+        label: tr('核查 {0} 处未裁决口径冲突', project.conflicts.length),
+        hint: tr('评估对客户汇报的影响并给出稳妥裁决建议'),
+        prompt: tr('本项目目前有 {0} 处未裁决的口径冲突，请逐一分析它们对客户汇报与答辩的影响，并给出稳妥的裁决建议。', project.conflicts.length),
         tone: 'warn',
       });
     }
     if (pendingGapQaCount > 0) {
       list.push({
-        label: `补齐 ${pendingGapQaCount} 条会议遗留待补问题`,
-        hint: '结合项目资料输出标准答辩口径与风险提醒',
-        prompt: `结合本项目已有资料，逐条梳理并补齐当前 ${pendingGapQaCount} 个待补问题的标准答辩口径与风险提醒。`,
+        label: tr('补齐 {0} 条会议遗留待补问题', pendingGapQaCount),
+        hint: tr('结合项目资料输出标准答辩口径与风险提醒'),
+        prompt: tr('结合本项目已有资料，逐条梳理并补齐当前 {0} 个待补问题的标准答辩口径与风险提醒。', pendingGapQaCount),
         tone: 'warn',
       });
     }
     if (activePagesCount > 0 || project.rawSources.length > 0) {
       list.push({
-        label: '提炼高管 3 个核心卖点',
-        hint: '附带各自的数据与事实出处，适合开场定调',
-        prompt: `提炼「${project.name}」给高管听的 3 个核心卖点，并标明各自的数据或事实出处。`,
+        label: tr('提炼高管 3 个核心卖点'),
+        hint: tr('附带各自的数据与事实出处，适合开场定调'),
+        prompt: tr('提炼「{0}」给高管听的 3 个核心卖点，并标明各自的数据或事实出处。', project.name),
       });
       list.push({
-        label: '模拟客户刁钻异议攻防',
-        hint: '扮演政企 CTO 拷问薄弱点并给标准防守话术',
-        prompt: '扮演审慎的政企客户 CTO，针对本项目最容易被质疑的 3 个薄弱点发起拷问，并给出我的标准防守话术。',
+        label: tr('模拟客户刁钻异议攻防'),
+        hint: tr('扮演政企 CTO 拷问薄弱点并给标准防守话术'),
+        prompt: tr('扮演审慎的政企客户 CTO，针对本项目最容易被质疑的 3 个薄弱点发起拷问，并给出我的标准防守话术。'),
       });
       list.push({
-        label: '梳理 15 分钟汇报大纲',
-        hint: '输出逐页核心论点，支持一键转建 PPT',
-        prompt: `基于「${project.name}」的全部资料，帮我梳理一份 15 分钟售前方案汇报的逐页核心大纲。`,
+        label: tr('梳理 15 分钟汇报大纲'),
+        hint: tr('输出逐页核心论点，支持一键转建 PPT'),
+        prompt: tr('基于「{0}」的全部资料，帮我梳理一份 15 分钟售前方案汇报的逐页核心大纲。', project.name),
       });
     } else {
       list.push({
-        label: '规划项目售前资料清单',
-        hint: '梳理需要沉淀的核心材料与商务红线口径',
-        prompt: `帮我规划「${project.name}」需要准备哪些核心售前资料与红线口径？`,
+        label: tr('规划项目售前资料清单'),
+        hint: tr('梳理需要沉淀的核心材料与商务红线口径'),
+        prompt: tr('帮我规划「{0}」需要准备哪些核心售前资料与红线口径？', project.name),
       });
       list.push({
-        label: '梳理标准政企汇报结构',
-        hint: '搭建方案汇报主线与评委高频追问清单',
-        prompt: '梳理一份标准政企方案汇报的核心结构与评委高频追问清单。',
+        label: tr('梳理标准政企汇报结构'),
+        hint: tr('搭建方案汇报主线与评委高频追问清单'),
+        prompt: tr('梳理一份标准政企方案汇报的核心结构与评委高频追问清单。'),
       });
     }
     return list.slice(0, 4);
-  }, [
+  }, [uiLocale(),
     activePagesCount,
     pendingGapQaCount,
     project.conflicts.length,
@@ -1556,65 +1562,65 @@ export function ProjectChatPane({
         id: 'drill',
         command: '/drill',
         aliases: ['/拷问', '/演练', '/模拟'],
-        description: '模拟客户/评委刁钻拷问并给防守口径',
-        template: '请扮演客户技术评委，针对「…」发起 3 轮连环追问，并给出每轮的开口定调与支撑要点。',
+        description: tr('模拟客户/评委刁钻拷问并给防守口径'),
+        template: tr('请扮演客户技术评委，针对「…」发起 3 轮连环追问，并给出每轮的开口定调与支撑要点。'),
         expandArgs: (args, name) =>
           args
-            ? `请扮演客户技术评委，针对「${args}」发起 3 轮连环拷问，并结合「${name}」项目资料给出每轮的防守话术。`
-            : `请扮演客户技术评委，针对「${name}」最容易被挑战的 3 个问题发起拷问，并给出防守话术与出处。`,
+            ? tr('请扮演客户技术评委，针对「{0}」发起 3 轮连环拷问，并结合「{1}」项目资料给出每轮的防守话术。', args, name)
+            : tr('请扮演客户技术评委，针对「{0}」最容易被挑战的 3 个问题发起拷问，并给出防守话术与出处。', name),
       },
       {
         id: 'redline',
         command: '/redline',
         aliases: ['/红线', '/核查', '/冲突'],
-        description: '核查立场红线、口径一致性与潜在冲突',
-        template: '请对照本项目「立场与底线红线」核查当前资料与口径是否存在冲突或越界承诺。',
+        description: tr('核查立场红线、口径一致性与潜在冲突'),
+        template: tr('请对照本项目「立场与底线红线」核查当前资料与口径是否存在冲突或越界承诺。'),
         expandArgs: (args) =>
           args
-            ? `请对照本项目立场底线与已有资料，严格核查以下表述是否踩红线或存在数据口径冲突：\n${args}`
-            : '请全面核查本项目当前资料、答辩真题与未裁决冲突，列出所有可能踩红线或口径不一致的风险点。',
+            ? tr('请对照本项目立场底线与已有资料，严格核查以下表述是否踩红线或存在数据口径冲突：\n{0}', args)
+            : tr('请全面核查本项目当前资料、答辩真题与未裁决冲突，列出所有可能踩红线或口径不一致的风险点。'),
       },
       {
         id: 'compare',
         command: '/compare',
         aliases: ['/竞品', '/对比'],
-        description: '输出竞品差异化对比表与攻防话术',
-        template: '请结合项目资料，整理我们与「…」在架构、交付与安全上的差异化对比表及防守口径。',
+        description: tr('输出竞品差异化对比表与攻防话术'),
+        template: tr('请结合项目资料，整理我们与「…」在架构、交付与安全上的差异化对比表及防守口径。'),
         expandArgs: (args, name) =>
           args
-            ? `请结合「${name}」项目资料，输出我们与「${args}」的差异化对比表及客户质疑时的防守话术。`
-            : `请结合「${name}」项目资料，输出核心竞品差异化对比表与常见异议防守框架。`,
+            ? tr('请结合「{0}」项目资料，输出我们与「{1}」的差异化对比表及客户质疑时的防守话术。', name, args)
+            : tr('请结合「{0}」项目资料，输出核心竞品差异化对比表与常见异议防守框架。', name),
       },
       {
         id: 'outline',
         command: '/outline',
         aliases: ['/大纲', '/汇报'],
-        description: '梳理结构化售前汇报大纲（可一键转建 PPT）',
-        template: '请基于本项目资料，为「…」受众梳理一份 15 分钟汇报的逐页结构大纲。',
+        description: tr('梳理结构化售前汇报大纲（可一键转建 PPT）'),
+        template: tr('请基于本项目资料，为「…」受众梳理一份 15 分钟汇报的逐页结构大纲。'),
         expandArgs: (args, name) =>
           args
-            ? `请基于「${name}」项目资料，围绕「${args}」梳理一份结构化汇报大纲（含每页核心论点与数据依据）。`
-            : `请基于「${name}」项目资料，梳理一份 15 分钟售前汇报的逐页结构大纲（含每页论点与数据依据）。`,
+            ? tr('请基于「{0}」项目资料，围绕「{1}」梳理一份结构化汇报大纲（含每页核心论点与数据依据）。', name, args)
+            : tr('请基于「{0}」项目资料，梳理一份 15 分钟售前汇报的逐页结构大纲（含每页论点与数据依据）。', name),
       },
       {
         id: 'qa',
         command: '/qa',
         aliases: ['/真题', '/口播', '/话术'],
-        description: '提炼 30 秒开口定调与答辩真题话术',
-        template: '针对客户问题「…」，请按“开口定调首句 + 2~3 条支撑要点 + 红线提醒”整理 30 秒口播话术。',
+        description: tr('提炼 30 秒开口定调与答辩真题话术'),
+        template: tr('针对客户问题「…」，请按“开口定调首句 + 2~3 条支撑要点 + 红线提醒”整理 30 秒口播话术。'),
         expandArgs: (args) =>
           args
-            ? `针对客户提问「${args}」，请基于本项目资料按“开口定调首句 + 2~3 条支撑要点 + 风险/翻页提醒”整理可直接上台的 30 秒口播话术。`
-            : '请结合本项目核心资料，提炼 3 个最高频的客户答辩问题及对应的 30 秒开口定调与支撑要点。',
+            ? tr('针对客户提问「{0}」，请基于本项目资料按“开口定调首句 + 2~3 条支撑要点 + 风险/翻页提醒”整理可直接上台的 30 秒口播话术。', args)
+            : tr('请结合本项目核心资料，提炼 3 个最高频的客户答辩问题及对应的 30 秒开口定调与支撑要点。'),
       },
       {
         id: 'new',
         command: '/new',
         aliases: ['/新对话', '/新会话', '/clear'],
-        description: '开启全新项目对话会话（保留历史记录）',
+        description: tr('开启全新项目对话会话（保留历史记录）'),
       },
     ],
-    [],
+    [uiLocale()],
   );
 
   const matchedSlashItems = useMemo(
@@ -1657,7 +1663,7 @@ export function ProjectChatPane({
       next.push(item);
     }
     if (overflow) {
-      message.warning({ key: 'wiki-chat-image-limit', content: `每轮最多添加 ${MAX_WIKI_CHAT_IMAGES} 张图片，已跳过多余图片` });
+      message.warning({ key: 'wiki-chat-image-limit', content: tr('每轮最多添加 {0} 张图片，已跳过多余图片', MAX_WIKI_CHAT_IMAGES) });
     }
     if (incoming.length) setAttachments(next);
   }, [chatDraftKey, message, setAttachments]);
@@ -1672,7 +1678,7 @@ export function ProjectChatPane({
     if (!files.length) return;
     const targetProjectId = projectIdRef.current;
     const valid = files.filter(file => file.size > 0 && file.size <= MAX_WIKI_CHAT_IMAGE_BYTES);
-    if (valid.length !== files.length) message.warning('已跳过空图片或超过 4 MB 的图片');
+    if (valid.length !== files.length) message.warning(tr('已跳过空图片或超过 4 MB 的图片'));
     const prev = getSession(chatDraftKey, EMPTY_WIKI_CHAT_DRAFT).attachments;
     const slots = Math.max(0, MAX_WIKI_CHAT_IMAGES - prev.filter(item => item.kind === 'image').length);
     const results = await Promise.all(valid.slice(0, slots).map(file =>
@@ -1684,7 +1690,7 @@ export function ProjectChatPane({
           resolve({
             id: `paste-${crypto.randomUUID()}`,
             kind: 'image',
-            name: file.name || `粘贴截图.${ext}`,
+            name: file.name || tr('粘贴截图.{0}', ext),
             sizeBytes: file.size,
             dataUrl: reader.result,
           });
@@ -1693,7 +1699,7 @@ export function ProjectChatPane({
       }),
     ));
     if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
-    if (results.includes(null)) message.warning('部分图片读取失败，已跳过');
+    if (results.includes(null)) message.warning(tr('部分图片读取失败，已跳过'));
     appendAttachments(results.filter((item): item is WikiChatAttachment => item !== null), valid.length > slots);
   }, [appendAttachments, chatDraftKey, message]);
 
@@ -1960,7 +1966,7 @@ export function ProjectChatPane({
       if ((!rawText && outgoingAttachments.length === 0) || running || stopPhase === 'landed') return;
 
       if (outgoingAttachments.filter(item => item.kind === 'image').length > MAX_WIKI_CHAT_IMAGES) {
-        message.warning(`每轮最多发送 ${MAX_WIKI_CHAT_IMAGES} 张图片，请移除多余图片后重试`);
+        message.warning(tr('每轮最多发送 {0} 张图片，请移除多余图片后重试', MAX_WIKI_CHAT_IMAGES));
         return;
       }
 
@@ -1990,7 +1996,7 @@ export function ProjectChatPane({
       }
 
       if (!hasSelectedEngineCreds) {
-        message.warning('当前所选模型未配置 API Key，请先配置或切换其他已就绪的模型');
+        message.warning(tr('当前所选模型未配置 API Key，请先配置或切换其他已就绪的模型'));
         onOpenSettings();
         return;
       }
@@ -2009,7 +2015,7 @@ export function ProjectChatPane({
       setSlashDismissed(false);
       setTruncatingFromId(truncateId ?? null);
 
-      const effectivePrompt = finalPrompt || '请结合附件内容进行分析，并对照本项目资料给出结论。';
+      const effectivePrompt = finalPrompt || tr('请结合附件内容进行分析，并对照本项目资料给出结论。');
 
       setOptimisticUserMsg({
         id: `opt-user-${seq}`,
@@ -2128,7 +2134,7 @@ export function ProjectChatPane({
           }, 1800);
         })
         .catch(() => {
-          message.error('复制失败，请手动选中复制');
+          message.error(tr('复制失败，请手动选中复制'));
         });
     },
     [message],
@@ -2177,7 +2183,7 @@ export function ProjectChatPane({
         onOpenExtractQa(sourceProjectId, msg, extracted);
       } catch (err) {
         if (!mountedRef.current || projectIdRef.current !== sourceProjectId) return;
-        message.warning(`智能提炼失败，已切换为手动编辑：${cleanError(err)}`);
+        message.warning(tr('智能提炼失败，已切换为手动编辑：{0}', cleanError(err)));
         onOpenExtractQa(sourceProjectId, msg, null);
       } finally {
         if (mountedRef.current && projectIdRef.current === sourceProjectId) {
@@ -2193,8 +2199,8 @@ export function ProjectChatPane({
       const list = persistedMessagesRef.current;
       const idx = list.findIndex((m) => m.id === msg.id);
       const prevUser = idx > 0 && list[idx - 1]?.role === 'user' ? list[idx - 1] : null;
-      const rawTitle = prevUser ? prevUser.text.trim().slice(0, 26) : `${project.name} 对话结论`;
-      onOpenSaveToWiki(`对话沉淀 · ${rawTitle}`, stripWikiCitationTokens(msg.text));
+      const rawTitle = prevUser ? prevUser.text.trim().slice(0, 26) : tr('{0} 对话结论', project.name);
+      onOpenSaveToWiki(tr('对话沉淀 · {0}', rawTitle), stripWikiCitationTokens(msg.text));
     },
     [onOpenSaveToWiki, project.name],
   );
@@ -2208,7 +2214,7 @@ export function ProjectChatPane({
         await api.wikiIngestPaths(sourceProjectId, [att.path]);
         if (mountedRef.current && projectIdRef.current === sourceProjectId) {
           setImportedAttPaths((prev) => ({ ...prev, [att.path!]: true }));
-          message.success(`已将「${att.name}」导入本项目原始资料库`);
+          message.success(tr('已将「{0}」导入本项目原始资料库', att.name));
         }
       } catch (err) {
         if (mountedRef.current && projectIdRef.current === sourceProjectId) {
@@ -2234,7 +2240,7 @@ export function ProjectChatPane({
   const handleCreateSinglePpt = useCallback(
     (rawText: string) => {
       onCreatePptWithIdea(
-        `结合项目「${project.name}」的资料与以下讨论要点生成一份 PPT：\n\n${stripWikiCitationTokens(rawText)}`,
+        tr('结合项目「{0}」的资料与以下讨论要点生成一份 PPT：\n\n{1}', project.name, stripWikiCitationTokens(rawText)),
       );
     },
     [onCreatePptWithIdea, project.name],
@@ -2371,14 +2377,14 @@ export function ProjectChatPane({
     for (let i = steps.length - 1; i >= 0; i -= 1) {
       const s = steps[i];
       if (s.kind === 'tool' && s.status === 'running') return s.label;
-      if (s.kind === 'thinking' && !s.done) return '正在深度思考…';
+      if (s.kind === 'thinking' && !s.done) return tr('正在深度思考…');
     }
-    return liveTurn?.message.text ? '正在组织回答…' : '正在查阅项目资料…';
-  }, [liveTurn, running]);
+    return liveTurn?.message.text ? tr('正在组织回答…') : tr('正在查阅项目资料…');
+  }, [uiLocale(), liveTurn, running]);
 
   const activeSessionTitle =
     sessions.find((s) => s.id === activeSessionId)?.title ||
-    (persistedMessages.length === 0 ? '新对话' : '当前对话');
+    (persistedMessages.length === 0 ? tr('新对话') : tr('当前对话'));
 
   return (
     <section
@@ -2390,7 +2396,7 @@ export function ProjectChatPane({
       ]
         .filter(Boolean)
         .join(' ')}
-      aria-label="项目上下文 AI 对话"
+      aria-label={tr('项目上下文 AI 对话')}
       {...dropProps}
     >
       {/* Collapsible Left Chat History Rail (Inline Push on Wide Screens / Overlay Drawer on Narrow or Knowledge Open) */}
@@ -2427,7 +2433,7 @@ export function ProjectChatPane({
                           key: s.id,
                           label: (
                             <span className="wk-copilot-sess-opt">
-                              <span className="wk-copilot-sess-opt__title">{s.title || '新对话'}</span>
+                              <span className="wk-copilot-sess-opt__title">{s.title || tr('新对话')}</span>
                               {s.id === activeSessionId && <RiCheckLine size={13} />}
                             </span>
                           ),
@@ -2437,7 +2443,7 @@ export function ProjectChatPane({
                         {
                           key: '__manage__',
                           icon: <RiSideBarLine size={13.5} />,
-                          label: '管理历史会话（重命名 / 删除）…',
+                          label: tr('管理历史会话（重命名 / 删除）…'),
                           onClick: () => handleToggleRail(),
                         },
                       ],
@@ -2447,7 +2453,7 @@ export function ProjectChatPane({
                       ref={railToggleBtnRef}
                       type="button"
                       className="wk-chat-head-btn wk-copilot-sess-btn"
-                      aria-label={`切换历史会话（当前：${activeSessionTitle}）`}
+                      aria-label={tr('切换历史会话（当前：{0}）', activeSessionTitle)}
                     >
                       <RiSparkling2Line size={13} className="wk-copilot-sess-btn__ico" aria-hidden="true" />
                       <span className="wk-copilot-sess-btn__title">{activeSessionTitle}</span>
@@ -2462,10 +2468,10 @@ export function ProjectChatPane({
                     placement="bottomLeft"
                     title={
                       isOverlayOpen
-                        ? '收起历史会话抽屉 (Esc)'
+                        ? tr('收起历史会话抽屉 (Esc)')
                         : canUseInlineRail
-                          ? `展开历史会话栏（当前：${activeSessionTitle}）`
-                          : `打开历史会话抽屉（当前：${activeSessionTitle}）`
+                          ? tr('展开历史会话栏（当前：{0}）', activeSessionTitle)
+                          : tr('打开历史会话抽屉（当前：{0}）', activeSessionTitle)
                     }
                   >
                     <button
@@ -2476,11 +2482,11 @@ export function ProjectChatPane({
                       }`}
                       aria-expanded={isRailOpen}
                       aria-controls={railDomId}
-                      aria-label={isRailOpen ? '收起历史会话' : '展开历史会话'}
+                      aria-label={isRailOpen ? tr('收起历史会话') : tr('展开历史会话')}
                       onClick={handleToggleRail}
                     >
                       <RiSideBarLine size={13.5} aria-hidden="true" />
-                      <span>历史会话</span>
+                      <span>{tr('历史会话')}</span>
                       {sessions.length > 1 && (
                         <span className="wk-chat-head-btn__count">{sessions.length}</span>
                       )}
@@ -2494,27 +2500,27 @@ export function ProjectChatPane({
                   placement="bottomRight"
                   title={
                     persistedMessages.length === 0
-                      ? '当前已是全新空白会话'
-                      : '新建对话会话（保留历史记录，避免不同议题串味）'
+                      ? tr('当前已是全新空白会话')
+                      : tr('新建对话会话（保留历史记录，避免不同议题串味）')
                   }
                 >
                   <button
                     type="button"
                     className="wk-chat-head-btn"
-                    aria-label="新建对话"
+                    aria-label={tr('新建对话')}
                     disabled={running || persistedMessages.length === 0}
                     onClick={() => void handleNewSession()}
                   >
                     <RiChatNewLine size={14} aria-hidden="true" />
-                    <span className="wk-chat-head-btn__label">新对话</span>
+                    <span className="wk-chat-head-btn__label">{tr('新对话')}</span>
                   </button>
                 </Tooltip>
                 {copilotMode && onCollapseCopilot && (
-                  <Tooltip placement="bottomRight" title="收起 AI 副驾 (⌘J)">
+                  <Tooltip placement="bottomRight" title={tr('收起 AI 副驾 ({0})', formatShortcutLabel('⌘J'))}>
                     <button
                       type="button"
                       className="wk-icon-btn wk-drawer-close-btn"
-                      aria-label="收起 AI 副驾"
+                      aria-label={tr('收起 AI 副驾')}
                       onClick={onCollapseCopilot}
                     >
                       <RiCloseLine size={15} />
@@ -2561,9 +2567,9 @@ export function ProjectChatPane({
           {!hasSelectedEngineCreds && (
             <ApiKeyBanner
               layout="compact"
-              title="当前模型未配置 API Key"
-              description="配置后或在左下角切换已就绪引擎即可对话"
-              actionLabel="去配置"
+              title={tr('当前模型未配置 API Key')}
+              description={tr('配置后或在左下角切换已就绪引擎即可对话')}
+              actionLabel={tr('去配置')}
               onAction={onOpenSettings}
             />
           )}
@@ -2573,12 +2579,11 @@ export function ProjectChatPane({
               <span className="studio-chat-welcome__icon" aria-hidden="true">
                 {sessions.length > 1 ? <RiChatNewLine size={16} /> : <RiSparkling2Line size={16} />}
               </span>
-              <strong>{sessions.length > 1 ? '已开启新对话' : '随时追问项目资料'}</strong>
+              <strong>{sessions.length > 1 ? tr('已开启新对话') : tr('随时追问项目资料')}</strong>
               <p>
-                已挂载「{project.name}」· {activePagesCount}/4 脉络、{project.rawSources.length} 资料、
-                {project.qaItems.length} 真题
-                {project.conflicts.length > 0 ? `、${project.conflicts.length} 冲突` : ''}
-                。输入 / 呼出指令，或拖入 / ⌘V 粘贴文档与截图。
+                {tr('已挂载「{0}」· {1}/4 脉络、{2} 资料、{3} 真题', project.name, activePagesCount, project.rawSources.length, project.qaItems.length)}
+                {project.conflicts.length > 0 ? tr('、{0} 冲突', project.conflicts.length) : ''}
+                {tr('。输入 / 呼出指令，或拖入 / {0} 粘贴文档与截图。', formatShortcutLabel('⌘V'))}
               </p>
               <div className="studio-chat-welcome__chips">
                 {starters.map((s) => (
@@ -2663,13 +2668,13 @@ export function ProjectChatPane({
                 </span>
                 <span className="studio-scroll-pill__cta">
                   <RiArrowDownLine size={12} />
-                  回到底部
+                  {tr('回到底部')}
                 </span>
               </>
             ) : (
               <span className="studio-scroll-pill__cta">
                 <RiArrowDownLine size={13} />
-                回到底部
+                {tr('回到底部')}
               </span>
             )}
           </button>
@@ -2684,7 +2689,7 @@ export function ProjectChatPane({
               <div className="studio-composer-banner" data-tone="warning" role="status">
                 <span className="studio-composer-banner__label">
                   <RiLoader4Line size={12} className="studio-spin" />
-                  <span>正在中止当前生成，保留已输出内容…</span>
+                  <span>{tr('正在中止当前生成，保留已输出内容…')}</span>
                 </span>
               </div>
             )}
@@ -2693,7 +2698,7 @@ export function ProjectChatPane({
               <div className="studio-composer-banner" data-tone="warning" role="status">
                 <span className="studio-composer-banner__label">
                   <RiErrorWarningLine size={12} />
-                  <span>停止响应较慢，可再次点击「重试停止」…</span>
+                  <span>{tr('停止响应较慢，可再次点击「重试停止」…')}</span>
                 </span>
               </div>
             )}
@@ -2702,7 +2707,7 @@ export function ProjectChatPane({
               <div className="studio-composer-banner" data-tone="attention">
                 <span className="studio-composer-banner__label">
                   <RiEditLine size={12} />
-                  <span>正在修改历史消息 · 发送后将从此处重新生成</span>
+                  <span>{tr('正在修改历史消息 · 发送后将从此处重新生成')}</span>
                 </span>
                 <button
                   type="button"
@@ -2711,7 +2716,7 @@ export function ProjectChatPane({
                     setEditingMessageId(null);
                     clearChatDraft();
                   }}
-                  aria-label="取消修改历史消息"
+                  aria-label={tr('取消修改历史消息')}
                 >
                   <RiCloseLine size={13} />
                 </button>
@@ -2726,7 +2731,7 @@ export function ProjectChatPane({
             dragCount ? 'is-dragging' : ''
           }`}
         >
-          <FileDropHint count={dragCount} label="松开添加到对话" />
+          <FileDropHint count={dragCount} label={tr('松开添加到对话')} />
           {slashMenuOpen && (
             <SlashCommandMenu
               items={matchedSlashItems}
@@ -2749,11 +2754,11 @@ export function ProjectChatPane({
               value={input}
               attachments={editorAttachments}
               disabled={running}
-              ariaLabel="项目上下文对话输入框"
+              ariaLabel={tr('项目上下文对话输入框')}
               placeholder={
                 running
-                  ? '正在思考与检索项目资料（按 Esc 可随时停止）…'
-                  : `基于「${project.name}」提问，输入 / 呼出指令，或粘贴/拖入文件截图…`
+                  ? tr('正在思考与检索项目资料（按 Esc 可随时停止）…')
+                  : tr('基于「{0}」提问，输入 / 呼出指令，或粘贴/拖入文件截图…', project.name)
               }
               onChange={handleEditorChange}
               onRemoveAttachments={removeAttachments}
@@ -2764,12 +2769,12 @@ export function ProjectChatPane({
 
           <div className="studio-composer-card__foot">
             <div className="studio-composer-card__tools">
-              <Tooltip title="添加临时参考图片或文档（支持拖入或 ⌘V 粘贴截图，不污染项目资料库）">
+              <Tooltip title={tr('添加临时参考图片或文档（支持拖入或 {0} 粘贴截图，不污染项目资料库）', formatShortcutLabel('⌘V'))}>
                 <button
                   type="button"
                   className="studio-composer-tool studio-composer-tool--icon"
                   disabled={running}
-                  aria-label="添加图片或文件"
+                  aria-label={tr('添加图片或文件')}
                   onClick={() => void handlePickFiles()}
                 >
                   <RiAttachment2 size={15} />
@@ -2802,8 +2807,8 @@ export function ProjectChatPane({
                   <Tooltip
                     title={
                       strictGrounding
-                        ? '当前口径：仅限项目资料（绝不外推，资料未提及直接说明；点击切至「资料+通识」）'
-                        : '当前口径：资料优先 + 通识补充（允许结合行业通识补充建议；点击切至「仅限资料」）'
+                        ? tr('当前口径：仅限项目资料（绝不外推，资料未提及直接说明；点击切至「资料+通识」）')
+                        : tr('当前口径：资料优先 + 通识补充（允许结合行业通识补充建议；点击切至「仅限资料」）')
                     }
                   >
                     <button
@@ -2813,15 +2818,15 @@ export function ProjectChatPane({
                       onClick={() => setStrictGrounding((v) => !v)}
                     >
                       <RiShieldCheckLine size={11.5} aria-hidden="true" />
-                      <span>{strictGrounding ? '仅限资料' : '资料+通识'}</span>
+                      <span>{strictGrounding ? tr('仅限资料') : tr('资料+通识')}</span>
                     </button>
                   </Tooltip>
 
                   <Tooltip
                     title={
                       webSearch && !strictGrounding
-                        ? '已开启联网搜索（CLI 原生联网 / 支持的 API 原生联网；点击关闭）'
-                        : '开启后允许 CLI 或支持的 API 联网核查最新行业动态与竞品信息（自动切至「资料+通识」）'
+                        ? tr('已开启联网搜索（CLI 原生联网 / 支持的 API 原生联网；点击关闭）')
+                        : tr('开启后允许 CLI 或支持的 API 联网核查最新行业动态与竞品信息（自动切至「资料+通识」）')
                     }
                   >
                     <button
@@ -2831,7 +2836,7 @@ export function ProjectChatPane({
                       onClick={toggleWebSearch}
                     >
                       <RiGlobalLine size={12} aria-hidden="true" />
-                      <span>联网</span>
+                      <span>{tr('联网')}</span>
                     </button>
                   </Tooltip>
                 </>
@@ -2843,18 +2848,18 @@ export function ProjectChatPane({
                 type="button"
                 className={`studio-stop-pill ${stopPhase === 'pending' ? 'is-pending' : ''}`}
                 disabled={stopPhase === 'pending'}
-                title={stopPhase === 'timedOut' ? '点击重试停止生成' : '按 Esc 停止生成'}
+                title={stopPhase === 'timedOut' ? tr('点击重试停止生成') : tr('按 Esc 停止生成')}
                 onClick={() => void handleRequestStop()}
               >
                 {stopPhase === 'pending' ? (
                   <>
                     <RiLoader4Line size={11} className="studio-spin" />
-                    <span>停止中…</span>
+                    <span>{tr('停止中…')}</span>
                   </>
                 ) : (
                   <>
                     <RiStopFill size={10} />
-                    <span>{stopPhase === 'timedOut' ? '重试停止' : '停止'}</span>
+                    <span>{stopPhase === 'timedOut' ? tr('重试停止') : tr('停止')}</span>
                     <kbd className="studio-kbd studio-stop-pill__kbd">Esc</kbd>
                   </>
                 )}
@@ -2864,10 +2869,10 @@ export function ProjectChatPane({
                 type="button"
                 className="studio-send-btn is-landed"
                 disabled
-                aria-label="已停止"
+                aria-label={tr('已停止')}
               >
                 <RiCheckLine size={12} />
-                <span>已停止</span>
+                <span>{tr('已停止')}</span>
               </button>
             ) : (
               <button
@@ -2875,8 +2880,8 @@ export function ProjectChatPane({
                 className={`studio-send-btn ${hasContent ? 'is-ready' : ''}`}
                 disabled={!hasContent}
                 onClick={() => void handleSend()}
-                aria-label="发送"
-                title={hasContent ? '发送（Enter 发送，Shift+Enter 换行）' : undefined}
+                aria-label={tr('发送')}
+                title={hasContent ? tr('发送（Enter 发送，Shift+Enter 换行）') : undefined}
               >
                 <RiArrowUpLine size={15} />
               </button>

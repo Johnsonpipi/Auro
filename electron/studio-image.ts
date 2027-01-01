@@ -1,3 +1,4 @@
+import { tr, uiLocale } from './i18n';
 import { execFile, spawn } from 'child_process';
 import { randomBytes } from 'crypto';
 import { lookup as dnsLookup } from 'dns/promises';
@@ -86,21 +87,21 @@ export function validateImageGenBaseUrl(rawUrl: string): URL {
   try {
     parsed = new URL((rawUrl || '').trim());
   } catch {
-    throw new Error('配图服务 Base URL 格式无效');
+    throw new Error(tr('配图服务 Base URL 格式无效'));
   }
   if (parsed.username || parsed.password) {
-    throw new Error('拒绝包含内嵌凭据的配图服务 Base URL');
+    throw new Error(tr('拒绝包含内嵌凭据的配图服务 Base URL'));
   }
   const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (!host) {
-    throw new Error('配图服务 Base URL 缺少主机名');
+    throw new Error(tr('配图服务 Base URL 缺少主机名'));
   }
   const loopback = isLoopbackHost(host);
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
-    throw new Error(`配图服务 Base URL 必须使用 HTTPS（本机地址除外，当前为 ${parsed.protocol}）`);
+    throw new Error(tr('配图服务 Base URL 必须使用 HTTPS（本机地址除外，当前为 {0}）', parsed.protocol));
   }
   if (!loopback && (host.endsWith('.local') || host.endsWith('.internal') || isBlockedIpHost(host))) {
-    throw new Error(`拒绝访问本机或内网配图服务地址（${host}）`);
+    throw new Error(tr('拒绝访问本机或内网配图服务地址（{0}）', host));
   }
   return parsed;
 }
@@ -112,7 +113,7 @@ export async function assertHostnameResolvesPublic(
   const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (isIP(host)) {
     if (isBlockedIpHost(host)) {
-      throw new Error(`拒绝下载指向本机或内网地址的图片链接（${host}）`);
+      throw new Error(tr('拒绝下载指向本机或内网地址的图片链接（{0}）', host));
     }
     return;
   }
@@ -120,15 +121,15 @@ export async function assertHostnameResolvesPublic(
   try {
     records = await lookupImpl(host);
   } catch {
-    throw new Error(`无法解析图片主机地址（${host}）`);
+    throw new Error(tr('无法解析图片主机地址（{0}）', host));
   }
   if (!Array.isArray(records) || records.length === 0) {
-    throw new Error(`无法解析图片主机地址（${host}）`);
+    throw new Error(tr('无法解析图片主机地址（{0}）', host));
   }
   for (const rec of records) {
     const addr = String(rec?.address || '').replace(/^\[|\]$/g, '').toLowerCase();
     if (!addr || isBlockedIpHost(addr)) {
-      throw new Error(`拒绝下载解析到本机或内网地址的图片链接（${host} -> ${addr || 'unknown'}）`);
+      throw new Error(tr('拒绝下载解析到本机或内网地址的图片链接（{0} -> {1}）', host, addr || 'unknown'));
     }
   }
 }
@@ -138,13 +139,13 @@ export function validateSafeRemoteImageUrl(rawUrl: string): URL {
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error('生成图片返回了无效的 URL');
+    throw new Error(tr('生成图片返回了无效的 URL'));
   }
   if (parsed.protocol !== 'https:') {
-    throw new Error(`拒绝下载非 HTTPS 图片链接（${parsed.protocol}）`);
+    throw new Error(tr('拒绝下载非 HTTPS 图片链接（{0}）', parsed.protocol));
   }
   if (parsed.username || parsed.password) {
-    throw new Error('拒绝下载包含内嵌凭据的图片链接');
+    throw new Error(tr('拒绝下载包含内嵌凭据的图片链接'));
   }
   const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (
@@ -155,7 +156,7 @@ export function validateSafeRemoteImageUrl(rawUrl: string): URL {
     host.endsWith('.internal') ||
     isBlockedIpHost(host)
   ) {
-    throw new Error(`拒绝下载指向本机或内网地址的图片链接（${host || 'unknown'}）`);
+    throw new Error(tr('拒绝下载指向本机或内网地址的图片链接（{0}）', host || 'unknown'));
   }
   return parsed;
 }
@@ -163,15 +164,15 @@ export function validateSafeRemoteImageUrl(rawUrl: string): URL {
 export function decodeBoundedBase64Image(b64: string, maxBytes = MAX_REMOTE_IMAGE_BYTES): Buffer {
   const clean = String(b64 ?? '').replace(/\s+/g, '');
   if (!clean) {
-    throw new Error('配图接口返回的图片数据为空');
+    throw new Error(tr('配图接口返回的图片数据为空'));
   }
   const estimatedBytes = Math.ceil((clean.length * 3) / 4);
   if (estimatedBytes > maxBytes + 3) {
-    throw new Error(`生成图片体积超过 ${Math.round(maxBytes / 1048576)} MB 上限`);
+    throw new Error(tr('生成图片体积超过 {0} MB 上限', Math.round(maxBytes / 1048576)));
   }
   const buf = Buffer.from(clean, 'base64');
   if (buf.length > maxBytes) {
-    throw new Error(`生成图片体积超过 ${Math.round(maxBytes / 1048576)} MB 上限`);
+    throw new Error(tr('生成图片体积超过 {0} MB 上限', Math.round(maxBytes / 1048576)));
   }
   return buf;
 }
@@ -199,10 +200,10 @@ export async function fetchBoundedImageBuffer(
       await res.body?.cancel?.().catch(() => {});
       const loc = res.headers.get('location');
       if (!loc) {
-        throw new Error(`下载生成图片重定向缺少 Location（${res.status}）`);
+        throw new Error(tr('下载生成图片重定向缺少 Location（{0}）', res.status));
       }
       if (redirects === MAX_IMAGE_REDIRECTS) {
-        throw new Error('下载生成图片重定向次数过多');
+        throw new Error(tr('下载生成图片重定向次数过多'));
       }
       currentUrl = new URL(loc, safeUrl).toString();
       continue;
@@ -211,7 +212,7 @@ export async function fetchBoundedImageBuffer(
   }
 
   if (!res || !res.ok) {
-    throw new Error(`下载生成图片失败（${res?.status ?? 'unknown'}）`);
+    throw new Error(tr('下载生成图片失败（{0}）', res?.status ?? 'unknown'));
   }
 
   const contentLengthHeader = res.headers.get('content-length');
@@ -219,14 +220,14 @@ export async function fetchBoundedImageBuffer(
     const declared = Number(contentLengthHeader);
     if (Number.isFinite(declared) && declared > maxBytes) {
       await res.body?.cancel?.().catch(() => {});
-      throw new Error(`生成图片体积超过 ${Math.round(maxBytes / 1048576)} MB 上限`);
+      throw new Error(tr('生成图片体积超过 {0} MB 上限', Math.round(maxBytes / 1048576)));
     }
   }
 
   if (!res.body || typeof res.body.getReader !== 'function') {
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length > maxBytes) {
-      throw new Error(`生成图片体积超过 ${Math.round(maxBytes / 1048576)} MB 上限`);
+      throw new Error(tr('生成图片体积超过 {0} MB 上限', Math.round(maxBytes / 1048576)));
     }
     return buf;
   }
@@ -242,7 +243,7 @@ export async function fetchBoundedImageBuffer(
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel().catch(() => {});
-        throw new Error(`生成图片体积超过 ${Math.round(maxBytes / 1048576)} MB 上限`);
+        throw new Error(tr('生成图片体积超过 {0} MB 上限', Math.round(maxBytes / 1048576)));
       }
       chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
     }
@@ -376,7 +377,7 @@ function combineTimeoutSignal(signal: AbortSignal | undefined, timeoutMs: number
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   if (!signal) return new Promise((r) => setTimeout(r, ms));
-  if (signal.aborted) return Promise.reject(new Error('已停止生图'));
+  if (signal.aborted) return Promise.reject(new Error(tr('已停止生图')));
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       signal.removeEventListener('abort', onAbort);
@@ -384,7 +385,7 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
     }, ms);
     const onAbort = () => {
       clearTimeout(timer);
-      reject(new Error('已停止生图'));
+      reject(new Error(tr('已停止生图')));
     };
     signal.addEventListener('abort', onAbort, { once: true });
   });
@@ -402,7 +403,7 @@ export async function fetchWithTransientRetry(
   let lastErr: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    if (opts?.signal?.aborted) throw new Error('已停止生图');
+    if (opts?.signal?.aborted) throw new Error(tr('已停止生图'));
     try {
       const res = await requestFn();
       const isTransient = res.status === 429 || (res.status >= 500 && res.status <= 599);
@@ -429,7 +430,7 @@ export async function fetchWithTransientRetry(
     }
   }
   if (lastRes) return lastRes;
-  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? '生图请求失败'));
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? tr('生图请求失败')));
 }
 
 async function centerCropAndSaveWithNativeImage(
@@ -539,10 +540,10 @@ export async function copyLocalImageToAsset(
 ): Promise<void> {
   const info = await stat(srcFilePath);
   if (!info.isFile()) {
-    throw new Error('所选图片不是有效文件');
+    throw new Error(tr('所选图片不是有效文件'));
   }
   if (info.size > MAX_REMOTE_IMAGE_BYTES) {
-    throw new Error(`图片文件超过 ${Math.round(MAX_REMOTE_IMAGE_BYTES / 1048576)} MB 上限`);
+    throw new Error(tr('图片文件超过 {0} MB 上限', Math.round(MAX_REMOTE_IMAGE_BYTES / 1048576)));
   }
   await mkdir(path.dirname(outPath), { recursive: true });
   const ext = path.extname(srcFilePath).toLowerCase();
@@ -585,7 +586,7 @@ export async function copyLocalImageToAsset(
       await execCmd('/usr/bin/sips', ['-Z', '1920', '-s', 'format', 'jpeg', '-s', 'formatOptions', '88', srcFilePath, '--out', tmpOut]);
     } else if (ni) {
       let img = ni.createFromPath(srcFilePath);
-      if (img.isEmpty()) throw new Error('无法解码所选图片格式');
+      if (img.isEmpty()) throw new Error(tr('无法解码所选图片格式'));
       const sz = img.getSize();
       const maxDim = Math.max(sz.width, sz.height);
       if (maxDim > 1920) {
@@ -597,7 +598,7 @@ export async function copyLocalImageToAsset(
       }
       await writeFile(tmpOut, img.toJPEG(88));
     } else {
-      throw new Error('当前平台缺少图片转码工具，请转换为 PNG / JPG / WebP 后再上传');
+      throw new Error(tr('当前平台缺少图片转码工具，请转换为 PNG / JPG / WebP 后再上传'));
     }
     await rename(tmpOut, outPath);
   } catch (err) {
@@ -761,7 +762,7 @@ export async function generateSlotImage(params: GenerateSlotImageParams): Promis
     ? { ...baseCfg, ...params.imageGenOverride }
     : baseCfg;
   if (cfg.provider === 'off') {
-    throw new Error('当前已在设置中关闭 AI 生图通道，请上传本地图片或前往「设置 → 模型与服务」开启配图通道');
+    throw new Error(tr('当前已在设置中关闭 AI 生图通道，请上传本地图片或前往「设置 → 模型与服务」开启配图通道'));
   }
   const validRefs = resolveValidReferenceBitmaps(params.referenceAssetPaths, MAX_REFERENCE_STYLE_IMAGES);
   const cleanPrompt =
@@ -886,18 +887,18 @@ async function generateViaCodexCli(
   signal?: AbortSignal,
 ): Promise<void> {
   if (signal?.aborted) {
-    throw new Error('已停止生图');
+    throw new Error(tr('已停止生图'));
   }
   const cfg = imageGenSettings();
   const bin = detectCodexCli(cfg.codexBin);
   if (!bin) {
-    throw new Error('未检测到本机 codex CLI，请确认已安装 codex 或在「设置 → 模型与服务」切换为 Gemini / 百炼 API 生图');
+    throw new Error(tr('未检测到本机 codex CLI，请确认已安装 codex 或在「设置 → 模型与服务」切换为 Gemini / 百炼 API 生图'));
   }
 
   const workDir = await mkdtemp(path.join(os.tmpdir(), 'auro-codex-img-'));
   try {
     if (signal?.aborted) {
-      throw new Error('已停止生图');
+      throw new Error(tr('已停止生图'));
     }
     const startedAt = Date.now();
     const args = buildCodexSlotImageArgs(prompt, styleId, cropRatio, referenceAssetPaths);
@@ -905,7 +906,7 @@ async function generateViaCodexCli(
     const { stdout, stderr, code } = await new Promise<{ stdout: string; stderr: string; code: number | null }>(
       (resolve, reject) => {
         if (signal?.aborted) {
-          reject(new Error('已停止生图'));
+          reject(new Error(tr('已停止生图')));
           return;
         }
         const child = spawn(bin, args, {
@@ -931,7 +932,7 @@ async function generateViaCodexCli(
           settled = true;
           cleanup();
           terminateChildProcess(child);
-          reject(new Error('Codex CLI 生图超时（超过 240 秒）'));
+          reject(new Error(tr('Codex CLI 生图超时（超过 240 秒）')));
         }, 240_000);
 
         const onAbort = () => {
@@ -939,7 +940,7 @@ async function generateViaCodexCli(
           settled = true;
           cleanup();
           terminateChildProcess(child);
-          reject(new Error('已停止生图'));
+          reject(new Error(tr('已停止生图')));
         };
         signal?.addEventListener('abort', onAbort, { once: true });
         if (signal?.aborted) {
@@ -1014,7 +1015,8 @@ async function generateViaCodexCli(
 
     if (candidates.length === 0) {
       const tail = (stderr || stdout).trim().slice(-400);
-      throw new Error(`Codex CLI 未返回生成图片（退出码 ${code}）${tail ? `：${tail}` : ''}`);
+      const suffix = tail ? (uiLocale() === 'en' ? `: ${tail}` : `：${tail}`) : '';
+      throw new Error(tr('Codex CLI 未返回生成图片（退出码 {0}）{1}', code, suffix));
     }
 
     await centerCropAndSave(candidates[candidates.length - 1], outPath, cropRatio);
@@ -1038,7 +1040,7 @@ async function generateViaGemini(
   const cfg = { ...imageGenSettings(), ...override };
   const key = override?.apiKey?.trim() || imageGenApiKey(cfg);
   if (!key) {
-    throw new Error('尚未配置 Gemini API Key，请前往「设置 → 模型与服务」填写');
+    throw new Error(tr('尚未配置 Gemini API Key，请前往「设置 → 模型与服务」填写'));
   }
   const model = cfg.geminiModel.trim() || 'gemini-2.5-flash-image';
   const fullPrompt = `${prompt}${aspectHintForRatio(cropRatio)}`;
@@ -1063,7 +1065,7 @@ async function generateViaGemini(
         }),
       { signal },
     );
-    if (!res.ok) throw new Error(`Gemini Imagen 请求失败（${res.status}）：${(await res.text()).slice(0, 200)}`);
+    if (!res.ok) throw new Error(tr('Gemini Imagen 请求失败（{0}）：{1}', res.status, (await res.text()).slice(0, 200)));
     const json = (await res.json()) as { predictions?: { bytesBase64Encoded?: string }[] };
     const b64 = json.predictions?.[0]?.bytesBase64Encoded;
     if (b64) imgBytes = decodeBoundedBase64Image(b64);
@@ -1093,7 +1095,7 @@ async function generateViaGemini(
       res = await callOnce([{ text: fullPrompt }]);
     }
     if (!res.ok) {
-      throw new Error(`Gemini 生图请求失败（${res.status}）：${(await res.text()).slice(0, 220)}`);
+      throw new Error(tr('Gemini 生图请求失败（{0}）：{1}', res.status, (await res.text()).slice(0, 220)));
     }
     const json = (await res.json()) as {
       candidates?: { content?: { parts?: { inlineData?: { data?: string } }[] } }[];
@@ -1103,7 +1105,7 @@ async function generateViaGemini(
   }
 
   if (!imgBytes) {
-    throw new Error(`Gemini 模型（${model}）未返回图片数据，请确认所选模型支持图像生成（如 gemini-2.5-flash-image）`);
+    throw new Error(tr('Gemini 模型（{0}）未返回图片数据，请确认所选模型支持图像生成（如 gemini-2.5-flash-image）', model));
   }
 
   const tmpPng = path.join(os.tmpdir(), `studio-gemini-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.png`);
@@ -1133,7 +1135,7 @@ async function generateViaOpenAiOrDashScope(
     fetchImpl ?? ((input, init) => net.fetch(input, init as Parameters<typeof net.fetch>[1]));
 
   if (!key) {
-    throw new Error('尚未配置配图服务 API Key，请前往「设置 → 模型与服务」填写');
+    throw new Error(tr('尚未配置配图服务 API Key，请前往「设置 → 模型与服务」填写'));
   }
 
   const tmpImg = path.join(os.tmpdir(), `studio-img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.png`);
@@ -1172,7 +1174,7 @@ async function generateViaOpenAiOrDashScope(
           retry = await requestOpenAi('1024x1024');
         }
         if (!retry.ok) {
-          throw new Error(`配图接口返回错误（${retry.status}）：${(await retry.text()).slice(0, 220)}`);
+          throw new Error(tr('配图接口返回错误（{0}）：{1}', retry.status, (await retry.text()).slice(0, 220)));
         }
         await saveOpenAiImageResponse(retry, tmpImg, signal);
       } else {
@@ -1198,7 +1200,7 @@ async function saveOpenAiImageResponse(res: Response, tmpImg: string, signal?: A
     await writeFile(tmpImg, buf);
     return;
   }
-  throw new Error('配图接口未返回有效的图片数据');
+  throw new Error(tr('配图接口未返回有效的图片数据'));
 }
 
 async function generateDashScopeImageUrl(
@@ -1224,12 +1226,12 @@ async function generateDashScopeImageUrl(
       }),
       signal: combineTimeoutSignal(signal, 120_000),
     });
-    if (!res.ok) throw new Error(`百炼配图请求失败（${res.status}）：${(await res.text()).slice(0, 220)}`);
+    if (!res.ok) throw new Error(tr('百炼配图请求失败（{0}）：{1}', res.status, (await res.text()).slice(0, 220)));
     const json = (await res.json()) as {
       output?: { choices?: { message?: { content?: { image?: string }[] } }[] };
     };
     const imgUrl = json.output?.choices?.[0]?.message?.content?.find((c) => c.image)?.image;
-    if (!imgUrl) throw new Error('百炼 qwen-image 未返回图片 URL');
+    if (!imgUrl) throw new Error(tr('百炼 qwen-image 未返回图片 URL'));
     return imgUrl;
   }
 
@@ -1249,15 +1251,15 @@ async function generateDashScopeImageUrl(
     signal: combineTimeoutSignal(signal, 60_000),
   });
   if (!submit.ok) {
-    throw new Error(`百炼万相提交任务失败（${submit.status}）：${(await submit.text()).slice(0, 220)}`);
+    throw new Error(tr('百炼万相提交任务失败（{0}）：{1}', submit.status, (await submit.text()).slice(0, 220)));
   }
   const subJson = (await submit.json()) as { output?: { task_id?: string } };
   const taskId = subJson.output?.task_id;
-  if (!taskId) throw new Error('百炼万相未返回 task_id');
+  if (!taskId) throw new Error(tr('百炼万相未返回 task_id'));
 
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
-    if (signal?.aborted) throw new Error('已停止生图');
+    if (signal?.aborted) throw new Error(tr('已停止生图'));
     await sleepAbortable(2200, signal);
     const poll = await net.fetch(`${origin}/api/v1/tasks/${encodeURIComponent(taskId)}`, {
       headers: { Authorization: `Bearer ${key}` },
@@ -1265,7 +1267,7 @@ async function generateDashScopeImageUrl(
     });
     if (!poll.ok) {
       if (poll.status >= 400 && poll.status < 500 && poll.status !== 429) {
-        throw new Error(`百炼任务查询失败（${poll.status}）：${(await poll.text()).slice(0, 200)}`);
+        throw new Error(tr('百炼任务查询失败（{0}）：{1}', poll.status, (await poll.text()).slice(0, 200)));
       }
       continue;
     }
@@ -1275,14 +1277,14 @@ async function generateDashScopeImageUrl(
     const st = pj.output?.task_status;
     if (st === 'SUCCEEDED') {
       const url = pj.output?.results?.[0]?.url;
-      if (!url) throw new Error('百炼任务成功但未返回结果 URL');
+      if (!url) throw new Error(tr('百炼任务成功但未返回结果 URL'));
       return url;
     }
     if (st === 'FAILED' || st === 'CANCELED') {
-      throw new Error(`百炼生图失败：${pj.output?.message || st}`);
+      throw new Error(tr('百炼生图失败：{0}', pj.output?.message || st));
     }
   }
-  throw new Error('百炼万相生图等待超时');
+  throw new Error(tr('百炼万相生图等待超时'));
 }
 
 // ── Connectivity Check for Settings UI ─────────────────────────────────────────
@@ -1298,19 +1300,19 @@ export async function testImageGenChannel(override?: {
   const base = imageGenSettings();
   const provider = override?.provider ?? base.provider;
   if (provider === 'off') {
-    return { ok: true, detail: 'AI 配图已关闭（仅使用本地上传图片）' };
+    return { ok: true, detail: tr('AI 配图已关闭（仅使用本地上传图片）') };
   }
   if (provider === 'codex') {
     const bin = detectCodexCli(override?.codexBin ?? base.codexBin);
     if (!bin) {
-      throw new Error('未找到本机 codex 可执行文件，请检查 PATH 或手动填写路径');
+      throw new Error(tr('未找到本机 codex 可执行文件，请检查 PATH 或手动填写路径'));
     }
     const ver = (await execCmd(bin, ['--version'], 8000, buildCliEnv(bin))).trim();
-    return { ok: true, detail: `已就绪：${bin}（${ver || 'codex'}）` };
+    return { ok: true, detail: tr('已就绪：{0}（{1}）', bin, ver || 'codex') };
   }
   if (provider === 'gemini') {
     const key = override?.apiKey?.trim() || imageGenApiKey({ ...base, provider: 'gemini' });
-    if (!key) throw new Error('尚未配置 Gemini API Key');
+    if (!key) throw new Error(tr('尚未配置 Gemini API Key'));
     const model = (override?.geminiModel ?? base.geminiModel).trim() || 'gemini-2.5-flash-image';
     const res = await net.fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}`,
@@ -1319,8 +1321,8 @@ export async function testImageGenChannel(override?: {
         signal: AbortSignal.timeout(20_000),
       },
     );
-    if (!res.ok) throw new Error(`模型检查未通过（${res.status}）：请确认模型名 ${model} 与 API Key 有效`);
-    return { ok: true, detail: `Gemini 生图模型 ${model} 连接正常` };
+    if (!res.ok) throw new Error(tr('模型检查未通过（{0}）：请确认模型名 {1} 与 API Key 有效', res.status, model));
+    return { ok: true, detail: tr('Gemini 生图模型 {0} 连接正常', model) };
   }
   const rawBaseUrl = (override?.openaiBaseUrl ?? base.openaiBaseUrl).trim();
   const parsedBaseUrl = validateImageGenBaseUrl(rawBaseUrl);
@@ -1339,14 +1341,14 @@ export async function testImageGenChannel(override?: {
     (base.provider === 'openai' && sameSavedOrigin
       ? imageGenApiKey({ ...base, provider: 'openai', openaiBaseUrl: baseUrl })
       : '');
-  if (!key) throw new Error('尚未配置配图服务 API Key');
+  if (!key) throw new Error(tr('尚未配置配图服务 API Key'));
   const res = await net.fetch(`${baseUrl}/models`, {
     headers: { Authorization: `Bearer ${key}` },
     signal: AbortSignal.timeout(20_000),
   });
   await res.body?.cancel?.().catch(() => {});
   if (res.status === 401 || res.status === 403) {
-    throw new Error(`API Key 鉴权失败（${res.status}）`);
+    throw new Error(tr('API Key 鉴权失败（{0}）', res.status));
   }
-  return { ok: true, detail: `配图服务已连通（${model}）` };
+  return { ok: true, detail: tr('配图服务已连通（{0}）', model) };
 }

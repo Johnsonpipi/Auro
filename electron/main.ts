@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { app, BrowserWindow, clipboard, Display, dialog, globalShortcut, ipcMain, Menu, Notification, protocol, screen, session, shell } from 'electron';
+import { uiLocale, subscribeUiLocale, tr } from './i18n';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
@@ -560,7 +561,7 @@ studio.setAssetLibraryService(assets);
 wiki.onWikiDeleted((wikiId, wikiName) => assets.handleWikiDeleted(wikiId, wikiName));
 
 const EDGE_GAP = 4;
-const DOCK_NAMES: Record<HudDock, string> = { top: '顶部', bottom: '底部', left: '左侧', right: '右侧' };
+const DOCK_NAMES: Record<HudDock, string> = { get top() { return tr('顶部'); }, get bottom() { return tr('底部'); }, get left() { return tr('左侧'); }, get right() { return tr('右侧'); } };
 
 // The screen it was put on while that is connected; otherwise back to the laptop's top centre,
 // right under the camera, which keeps the gaze close to the lens.
@@ -630,7 +631,7 @@ function landHud(display: Display, dock: HudDock) {
 }
 
 function screenName(display: Display) {
-  return display.id === findInternalDisplay().id ? '笔记本屏幕' : display.label || '外接屏';
+  return display.id === findInternalDisplay().id ? tr('笔记本屏幕') : display.label || tr('外接屏');
 }
 
 function hudScreen(): HudScreen {
@@ -1599,7 +1600,7 @@ function setCardsHidden(hidden: boolean) {
 
 function collapseToMini() {
   if (mirrorFused) {
-    prep.pushNotice('warning', '检测到屏幕镜像，为防投屏泄露已暂停浮窗与小窗');
+    prep.pushNotice('warning', tr('检测到屏幕镜像，为防投屏泄露已暂停浮窗与小窗'));
     pushLiveState();
     return;
   }
@@ -1723,12 +1724,12 @@ function onDisplaysChanged() {
           showPrepWindow();
         }
         if (!prevMirrorFused && mirrorFused) {
-          prep.pushNotice('warning', '检测到屏幕镜像，已自动隐藏提词窗口与放映小窗以防投屏泄露');
+          prep.pushNotice('warning', tr('检测到屏幕镜像，已自动隐藏提词窗口与放映小窗以防投屏泄露'));
           try {
             if (typeof Notification?.isSupported === 'function' && Notification.isSupported()) {
               new Notification({
-                title: 'Auro 已启用镜像防泄露保护',
-                body: '检测到屏幕镜像，已自动隐藏提词窗口与放映小窗',
+                title: tr('Auro 已启用镜像防泄露保护'),
+                body: tr('检测到屏幕镜像，已自动隐藏提词窗口与放映小窗'),
                 silent: true,
               }).show();
             }
@@ -1890,7 +1891,7 @@ function onHudDrag(phase: 'start' | 'move' | 'end') {
     }
     win.setPosition(nextX, nextY);
     const { display, dock } = dragLanding();
-    const target = `${screenName(display)}${DOCK_NAMES[dock]}`;
+    const target = uiLocale() === 'en' ? `${screenName(display)} · ${DOCK_NAMES[dock]}` : `${screenName(display)}${DOCK_NAMES[dock]}`;
     if (target !== dragTarget) {
       dragTarget = target;
       pushHudStatus();
@@ -2024,6 +2025,7 @@ function handleIpc<Args extends unknown[], R>(
 }
 
 function registerIpc() {
+  handleIpc('any-app', 'ui:locale', () => uiLocale());
   ipcMain.on('hud:resize', (event, height: number) => {
     if (!isCardsHudEvent(event)) return;
     if (typeof height !== 'number' || !Number.isFinite(height)) return;
@@ -2063,10 +2065,10 @@ function registerIpc() {
   handleIpc('prep', 'prep:open-deck', (_event, id: string) => prep.openDeck(id));
   handleIpc('prep', 'prep:choose-file', async () => {
     const options: Electron.OpenDialogOptions = {
-      title: '选择演示文稿',
-      buttonLabel: '选择',
+      title: tr('选择演示文稿'),
+      buttonLabel: tr('选择'),
       properties: ['openFile'],
-      filters: [{ name: '演示文稿 (.pptx, .pdf)', extensions: ['pptx', 'pdf'] }],
+      filters: [{ name: tr('演示文稿 (.pptx, .pdf)'), extensions: ['pptx', 'pdf'] }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     return result.canceled ? null : result.filePaths[0];
@@ -2175,10 +2177,10 @@ function registerIpc() {
   );
   handleIpc('prep', 'prep:choose-brief-files', async () => {
     const options: Electron.OpenDialogOptions = {
-      title: '导入项目背景资料',
-      buttonLabel: '导入',
+      title: tr('导入项目背景资料'),
+      buttonLabel: tr('导入'),
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: '项目文档与资料', extensions: BRIEF_EXTENSIONS }],
+      filters: [{ name: tr('项目文档与资料'), extensions: BRIEF_EXTENSIONS }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     return result.canceled ? [] : prep.readBriefFiles(result.filePaths);
@@ -2248,10 +2250,10 @@ function registerIpc() {
   handleIpc('prep', 'meeting:choose-import', async (_event, opts?: { projectId?: string | null }) => {
     const exts = [...SUPPORTED_IMPORT_AUDIO_EXTS].map((e) => e.replace(/^\./, ''));
     const options: Electron.OpenDialogOptions = {
-      title: '导入会议录音文件',
-      buttonLabel: '导入并转写',
+      title: tr('导入会议录音文件'),
+      buttonLabel: tr('导入并转写'),
       properties: ['openFile'],
-      filters: [{ name: '音频文件', extensions: exts }],
+      filters: [{ name: tr('音频文件'), extensions: exts }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     if (result.canceled || !result.filePaths[0]) return null;
@@ -2295,14 +2297,14 @@ function registerIpc() {
       clip.sampleRate < 8000 ||
       clip.sampleRate > 192000
     ) {
-      throw new Error('录音测试片段格式无效');
+      throw new Error(tr('录音测试片段格式无效'));
     }
     const pcmBuf: ArrayBuffer =
       rawPcm instanceof ArrayBuffer
         ? rawPcm
         : (rawPcm.buffer.slice(rawPcm.byteOffset, rawPcm.byteOffset + rawPcm.byteLength) as ArrayBuffer);
     if (pcmBuf.byteLength === 0 || pcmBuf.byteLength > 20 * 1024 * 1024) {
-      throw new Error('录音测试片段长度异常');
+      throw new Error(tr('录音测试片段长度异常'));
     }
     const started = Date.now();
     const text = await transcribe(encodeWav(pcmBuf, clip.sampleRate), { terms: [], previous: '' });
@@ -2609,26 +2611,26 @@ function registerIpc() {
     const options: Electron.OpenDialogOptions = {
       title:
         kind === 'image'
-          ? '添加参考图片或品牌标识'
+          ? tr('添加参考图片或品牌标识')
           : kind === 'video'
-            ? '添加演示视频（支持 MP4 / WebM / MOV / M4V）'
+            ? tr('添加演示视频（支持 MP4 / WebM / MOV / M4V）')
             : kind === 'doc'
-              ? '添加汇报参考文档'
-              : '添加参考文档、图片或演示视频',
-      buttonLabel: '添加',
+              ? tr('添加汇报参考文档')
+              : tr('添加参考文档、图片或演示视频'),
+      buttonLabel: tr('添加'),
       properties: ['openFile', 'multiSelections'],
       filters:
         kind === 'image'
-          ? [{ name: '图片与标识 (.png, .jpg, .webp, .gif, .svg, .avif)', extensions: HUB_IMAGE_EXTENSIONS }]
+          ? [{ name: tr('图片与标识 (.png, .jpg, .webp, .gif, .svg, .avif)'), extensions: HUB_IMAGE_EXTENSIONS }]
           : kind === 'video'
-            ? [{ name: '演示视频 (.mp4, .webm, .mov, .m4v)', extensions: HUB_VIDEO_EXTENSIONS }]
+            ? [{ name: tr('演示视频 (.mp4, .webm, .mov, .m4v)'), extensions: HUB_VIDEO_EXTENSIONS }]
             : kind === 'doc'
-              ? [{ name: '方案文档与资料 (.pdf, .docx, .md, .html, .csv, .json, .txt)', extensions: HUB_DOC_EXTENSIONS }]
+              ? [{ name: tr('方案文档与资料 (.pdf, .docx, .md, .html, .csv, .json, .txt)'), extensions: HUB_DOC_EXTENSIONS }]
               : [
-                  { name: '全部支持的文件（文档 / 图片 / 视频）', extensions: HUB_ALL_EXTENSIONS },
-                  { name: '参考文档 (.pdf, .docx, .md, .html, .csv, .json, .txt)', extensions: HUB_DOC_EXTENSIONS },
-                  { name: '图片与标识 (.png, .jpg, .webp, .gif, .svg, .avif)', extensions: HUB_IMAGE_EXTENSIONS },
-                  { name: '演示视频 (.mp4, .webm, .mov, .m4v)', extensions: HUB_VIDEO_EXTENSIONS },
+                  { name: tr('全部支持的文件（文档 / 图片 / 视频）'), extensions: HUB_ALL_EXTENSIONS },
+                  { name: tr('参考文档 (.pdf, .docx, .md, .html, .csv, .json, .txt)'), extensions: HUB_DOC_EXTENSIONS },
+                  { name: tr('图片与标识 (.png, .jpg, .webp, .gif, .svg, .avif)'), extensions: HUB_IMAGE_EXTENSIONS },
+                  { name: tr('演示视频 (.mp4, .webm, .mov, .m4v)'), extensions: HUB_VIDEO_EXTENSIONS },
                 ],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
@@ -2646,10 +2648,10 @@ function registerIpc() {
     ) => {
       studio.validatePlaybookSelection(opts?.playbookId);
       const options: Electron.OpenDialogOptions = {
-        title: '选择要翻新的 PPTX 演示文稿',
-        buttonLabel: '导入翻新',
+        title: tr('选择要翻新的 PPTX 演示文稿'),
+        buttonLabel: tr('导入翻新'),
         properties: ['openFile'],
-        filters: [{ name: 'PowerPoint 演示文稿 (.pptx)', extensions: ['pptx'] }],
+        filters: [{ name: tr('PowerPoint 演示文稿 (.pptx)'), extensions: ['pptx'] }],
       };
       const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
       if (result.canceled || !result.filePaths[0]) return null;
@@ -2676,7 +2678,7 @@ function registerIpc() {
     }
     const htmlPath = project ? studioDeckHtmlPath(project.id) : '';
     if (!project || project.slides.length === 0 || !existsSync(htmlPath)) {
-      prep.pushNotice('warning', '该方案尚未生成可放映的幻灯片');
+      prep.pushNotice('warning', tr('该方案尚未生成可放映的幻灯片'));
       return;
     }
     const seq = ++deckLookupSeq;
@@ -2699,13 +2701,13 @@ function registerIpc() {
   handleIpc('prep', 'studio:export-project-pdf', async (_event, id: string) => {
     const project = studio.project?.id === id ? studio.project : await loadStudioProject(id);
     if (!project || project.slides.length === 0) {
-      prep.pushNotice('warning', '该方案尚未生成幻灯片');
+      prep.pushNotice('warning', tr('该方案尚未生成幻灯片'));
       return;
     }
     const options: Electron.SaveDialogOptions = {
-      title: '导出 1920×1080 PDF',
-      defaultPath: `${sanitizeDialogFilename(project.title, '演示方案')}.pdf`,
-      filters: [{ name: 'PDF 演示文稿 (.pdf)', extensions: ['pdf'] }],
+      title: tr('导出 1920×1080 PDF'),
+      defaultPath: `${sanitizeDialogFilename(project.title, tr('演示方案'))}.pdf`,
+      filters: [{ name: tr('PDF 演示文稿 (.pdf)'), extensions: ['pdf'] }],
     };
     const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
     if (!result.canceled && result.filePath) {
@@ -2715,13 +2717,13 @@ function registerIpc() {
   handleIpc('prep', 'studio:export-project-pptx', async (_event, id: string) => {
     const project = studio.project?.id === id ? studio.project : await loadStudioProject(id);
     if (!project || project.slides.length === 0) {
-      prep.pushNotice('warning', '该方案尚未生成幻灯片');
+      prep.pushNotice('warning', tr('该方案尚未生成幻灯片'));
       return;
     }
     const options: Electron.SaveDialogOptions = {
-      title: '导出可编辑 PPTX',
-      defaultPath: `${sanitizeDialogFilename(project.title, '演示方案')}.pptx`,
-      filters: [{ name: 'PowerPoint 演示文稿 (.pptx)', extensions: ['pptx'] }],
+      title: tr('导出可编辑 PPTX'),
+      defaultPath: `${sanitizeDialogFilename(project.title, tr('演示方案'))}.pptx`,
+      filters: [{ name: tr('PowerPoint 演示文稿 (.pptx)'), extensions: ['pptx'] }],
     };
     const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
     if (!result.canceled && result.filePath) {
@@ -2731,13 +2733,13 @@ function registerIpc() {
   handleIpc('prep', 'studio:export-project-html', async (_event, id: string) => {
     const project = studio.project?.id === id ? studio.project : await loadStudioProject(id);
     if (!project || project.slides.length === 0) {
-      prep.pushNotice('warning', '该方案尚未生成幻灯片');
+      prep.pushNotice('warning', tr('该方案尚未生成幻灯片'));
       return;
     }
     const options: Electron.SaveDialogOptions = {
-      title: '导出独立演示 HTML',
-      defaultPath: `${sanitizeDialogFilename(project.title, '演示方案')}.html`,
-      filters: [{ name: 'HTML 独立演示文稿 (.html)', extensions: ['html'] }],
+      title: tr('导出独立演示 HTML'),
+      defaultPath: `${sanitizeDialogFilename(project.title, tr('演示方案'))}.html`,
+      filters: [{ name: tr('HTML 独立演示文稿 (.html)'), extensions: ['html'] }],
     };
     const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
     if (!result.canceled && result.filePath) {
@@ -2779,10 +2781,10 @@ function registerIpc() {
     'studio:choose-template-sources',
     async (_event, opts?: { prompt?: string; autoRunAgent?: boolean; extractPlaybook?: boolean }) => {
       const options: Electron.OpenDialogOptions = {
-        title: '选择带有设计或体裁结构的 PDF、HTML 或 PPTX 样稿',
-        buttonLabel: opts?.extractPlaybook ? '导入并双提模板与体裁' : '导入并提取模板',
+        title: tr('选择带有设计或体裁结构的 PDF、HTML 或 PPTX 样稿'),
+        buttonLabel: opts?.extractPlaybook ? tr('导入并双提模板与体裁') : tr('导入并提取模板'),
         properties: ['openFile', 'multiSelections'],
-        filters: [{ name: '设计源与样稿 (.pdf, .html, .dc.html, .pptx)', extensions: TEMPLATE_SOURCE_EXTENSIONS }],
+        filters: [{ name: tr('设计源与样稿 (.pdf, .html, .dc.html, .pptx)'), extensions: TEMPLATE_SOURCE_EXTENSIONS }],
       };
       const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
       if (result.canceled || result.filePaths.length === 0) return null;
@@ -2802,10 +2804,10 @@ function registerIpc() {
   );
   handleIpc('prep', 'studio:choose-design-sources', async () => {
     const options: Electron.OpenDialogOptions = {
-      title: '追加设计或体裁参考样稿（PDF / HTML / PPTX）',
-      buttonLabel: '导入',
+      title: tr('追加设计或体裁参考样稿（PDF / HTML / PPTX）'),
+      buttonLabel: tr('导入'),
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: '设计源与样稿 (.pdf, .html, .dc.html, .pptx)', extensions: TEMPLATE_SOURCE_EXTENSIONS }],
+      filters: [{ name: tr('设计源与样稿 (.pdf, .html, .dc.html, .pptx)'), extensions: TEMPLATE_SOURCE_EXTENSIONS }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     if (!result.canceled && result.filePaths.length > 0) {
@@ -2829,13 +2831,13 @@ function registerIpc() {
   handleIpc('prep', 'studio:export-custom-style', async (_event, styleId: PptStyleId) => {
     const detail = studio.getStyleDetail(styleId);
     if (!detail || detail.source !== 'custom') {
-      throw new Error('暂仅支持导出自定义模板');
+      throw new Error(tr('暂仅支持导出自定义模板'));
     }
-    const safeName = sanitizeDialogFilename(detail.name, '自定义模板');
+    const safeName = sanitizeDialogFilename(detail.name, tr('自定义模板'));
     const options: Electron.SaveDialogOptions = {
-      title: `导出模板「${detail.name}」`,
+      title: tr('导出模板「{0}」', detail.name),
       defaultPath: `${safeName}.zip`,
-      filters: [{ name: 'Auro 模板包 (.zip)', extensions: ['zip'] }],
+      filters: [{ name: tr('Auro 模板包 (.zip)'), extensions: ['zip'] }],
     };
     const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
     if (result.canceled || !result.filePath) return null;
@@ -2844,10 +2846,10 @@ function registerIpc() {
   });
   handleIpc('prep', 'studio:choose-import-custom-style', async () => {
     const options: Electron.OpenDialogOptions = {
-      title: '导入 Auro 模板包 (.zip)',
-      buttonLabel: '导入',
+      title: tr('导入 Auro 模板包 (.zip)'),
+      buttonLabel: tr('导入'),
       properties: ['openFile'],
-      filters: [{ name: 'Auro 模板包 (.zip)', extensions: ['zip'] }],
+      filters: [{ name: tr('Auro 模板包 (.zip)'), extensions: ['zip'] }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     if (result.canceled || result.filePaths.length === 0) return null;
@@ -2869,13 +2871,13 @@ function registerIpc() {
   handleIpc('prep', 'studio:export-custom-playbook', async (_event, playbookId: string) => {
     const target = studio.listPlaybooks().find((p) => p.id === playbookId && p.source === 'custom');
     if (!target) {
-      throw new Error('暂仅支持导出自定义体裁包');
+      throw new Error(tr('暂仅支持导出自定义体裁包'));
     }
-    const safeName = sanitizeDialogFilename(target.name, '自定义体裁包');
+    const safeName = sanitizeDialogFilename(target.name, tr('自定义体裁包'));
     const options: Electron.SaveDialogOptions = {
-      title: `导出叙事体裁包「${target.name}」`,
+      title: tr('导出叙事体裁包「{0}」', target.name),
       defaultPath: `${safeName}.playbook.zip`,
-      filters: [{ name: 'Auro 体裁包 (.zip)', extensions: ['zip'] }],
+      filters: [{ name: tr('Auro 体裁包 (.zip)'), extensions: ['zip'] }],
     };
     const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
     if (result.canceled || !result.filePath) return null;
@@ -2884,10 +2886,10 @@ function registerIpc() {
   });
   handleIpc('prep', 'studio:choose-import-custom-playbook', async () => {
     const options: Electron.OpenDialogOptions = {
-      title: '导入 Auro 叙事体裁包 (.zip)',
-      buttonLabel: '导入',
+      title: tr('导入 Auro 叙事体裁包 (.zip)'),
+      buttonLabel: tr('导入'),
       properties: ['openFile'],
-      filters: [{ name: 'Auro 体裁包 (.zip)', extensions: ['zip'] }],
+      filters: [{ name: tr('Auro 体裁包 (.zip)'), extensions: ['zip'] }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     if (result.canceled || result.filePaths.length === 0) return null;
@@ -2904,14 +2906,14 @@ function registerIpc() {
   );
   handleIpc('prep', 'studio:choose-brief-files', async () => {
     const options: Electron.OpenDialogOptions = {
-      title: '添加参考文档、图片或演示视频',
-      buttonLabel: '导入',
+      title: tr('添加参考文档、图片或演示视频'),
+      buttonLabel: tr('导入'),
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: '全部支持的文件（文档 / 图片 / 视频）', extensions: HUB_ALL_EXTENSIONS },
-        { name: '方案文档与资料 (.pdf, .docx, .md, .html, .csv, .json, .txt)', extensions: HUB_DOC_EXTENSIONS },
-        { name: '图片与标识 (.png, .jpg, .webp, .gif, .svg, .avif)', extensions: HUB_IMAGE_EXTENSIONS },
-        { name: '演示视频 (.mp4, .webm, .mov, .m4v)', extensions: HUB_VIDEO_EXTENSIONS },
+        { name: tr('全部支持的文件（文档 / 图片 / 视频）'), extensions: HUB_ALL_EXTENSIONS },
+        { name: tr('方案文档与资料 (.pdf, .docx, .md, .html, .csv, .json, .txt)'), extensions: HUB_DOC_EXTENSIONS },
+        { name: tr('图片与标识 (.png, .jpg, .webp, .gif, .svg, .avif)'), extensions: HUB_IMAGE_EXTENSIONS },
+        { name: tr('演示视频 (.mp4, .webm, .mov, .m4v)'), extensions: HUB_VIDEO_EXTENSIONS },
       ],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
@@ -2923,10 +2925,10 @@ function registerIpc() {
   handleIpc('prep', 'studio:remove-brief-file', (_event, index: number) => studio.removeBriefFile(index));
   handleIpc('prep', 'studio:choose-uploaded-images', async () => {
     const options: Electron.OpenDialogOptions = {
-      title: '添加参考图片或品牌 Logo（支持 SVG / PNG / JPG / WEBP / GIF）',
-      buttonLabel: '添加',
+      title: tr('添加参考图片或品牌 Logo（支持 SVG / PNG / JPG / WEBP / GIF）'),
+      buttonLabel: tr('添加'),
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: '图片与 Logo (.svg, .png, .jpg, .webp, .gif, .avif)', extensions: HUB_IMAGE_EXTENSIONS }],
+      filters: [{ name: tr('图片与 Logo (.svg, .png, .jpg, .webp, .gif, .avif)'), extensions: HUB_IMAGE_EXTENSIONS }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     if (result.canceled || result.filePaths.length === 0) return [];
@@ -2941,10 +2943,10 @@ function registerIpc() {
   handleIpc('prep', 'studio:remove-uploaded-image', (_event, imageId: string) => studio.removeUploadedImage(imageId));
   handleIpc('prep', 'studio:choose-uploaded-videos', async () => {
     const options: Electron.OpenDialogOptions = {
-      title: '添加演示视频（支持 MP4 / WebM / MOV / M4V）',
-      buttonLabel: '添加',
+      title: tr('添加演示视频（支持 MP4 / WebM / MOV / M4V）'),
+      buttonLabel: tr('添加'),
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: '演示视频 (.mp4, .webm, .mov, .m4v)', extensions: HUB_VIDEO_EXTENSIONS }],
+      filters: [{ name: tr('演示视频 (.mp4, .webm, .mov, .m4v)'), extensions: HUB_VIDEO_EXTENSIONS }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     if (result.canceled || result.filePaths.length === 0) return [];
@@ -2981,11 +2983,11 @@ function registerIpc() {
     studio.saveOutline(outline, expectedProjectId),
   );
   handleIpc('prep', 'studio:export-outline', async () => {
-    const title = sanitizeDialogFilename(studio.project?.title, '演示方案');
+    const title = sanitizeDialogFilename(studio.project?.title, tr('演示方案'));
     const options: Electron.SaveDialogOptions = {
-      title: '导出方案大纲 (.md)',
-      defaultPath: `${title}-大纲.md`,
-      filters: [{ name: 'Markdown 文档 (.md)', extensions: ['md'] }],
+      title: tr('导出方案大纲 (.md)'),
+      defaultPath: tr('{0}-大纲.md', title),
+      filters: [{ name: tr('Markdown 文档 (.md)'), extensions: ['md'] }],
     };
     const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
     if (!result.canceled && result.filePath) {
@@ -3072,10 +3074,10 @@ function registerIpc() {
   );
   handleIpc('prep', 'studio:choose-logo', async () => {
     const options: Electron.OpenDialogOptions = {
-      title: '选择品牌 Logo 图片（支持 SVG / PNG / WEBP / JPG）',
-      buttonLabel: '选用',
+      title: tr('选择品牌 Logo 图片（支持 SVG / PNG / WEBP / JPG）'),
+      buttonLabel: tr('选用'),
       properties: ['openFile'],
-      filters: [{ name: '图片与 Logo (.svg, .png, .webp, .jpg, .gif, .avif)', extensions: HUB_IMAGE_EXTENSIONS }],
+      filters: [{ name: tr('图片与 Logo (.svg, .png, .webp, .jpg, .gif, .avif)'), extensions: HUB_IMAGE_EXTENSIONS }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     if (!result.canceled && result.filePaths[0]) {
@@ -3149,10 +3151,10 @@ function registerIpc() {
   );
   handleIpc('prep', 'studio:choose-slot-image', async (_event, slotId: string) => {
     const options: Electron.OpenDialogOptions = {
-      title: '选择配图、矢量图或产品截图',
-      buttonLabel: '置入画布',
+      title: tr('选择配图、矢量图或产品截图'),
+      buttonLabel: tr('置入画布'),
       properties: ['openFile'],
-      filters: [{ name: '图片与矢量图 (.png, .jpg, .webp, .svg, .gif, .avif)', extensions: HUB_IMAGE_EXTENSIONS }],
+      filters: [{ name: tr('图片与矢量图 (.png, .jpg, .webp, .svg, .gif, .avif)'), extensions: HUB_IMAGE_EXTENSIONS }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     if (!result.canceled && result.filePaths[0]) {
@@ -3164,10 +3166,10 @@ function registerIpc() {
   );
   handleIpc('prep', 'studio:choose-slot-video', async (_event, slotId: string) => {
     const options: Electron.OpenDialogOptions = {
-      title: '选择演示视频（支持 H.264 MP4 / WebM / MOV）',
-      buttonLabel: '置入画布',
+      title: tr('选择演示视频（支持 H.264 MP4 / WebM / MOV）'),
+      buttonLabel: tr('置入画布'),
       properties: ['openFile'],
-      filters: [{ name: '视频 (.mp4, .webm, .mov, .m4v)', extensions: ['mp4', 'webm', 'mov', 'm4v'] }],
+      filters: [{ name: tr('视频 (.mp4, .webm, .mov, .m4v)'), extensions: ['mp4', 'webm', 'mov', 'm4v'] }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     if (!result.canceled && result.filePaths[0]) {
@@ -3216,11 +3218,11 @@ function registerIpc() {
   );
   handleIpc('prep', 'studio:run-check', () => studio.runLayoutCheck());
   handleIpc('prep', 'studio:export-pdf', async () => {
-    const title = sanitizeDialogFilename(studio.project?.title, '演示方案');
+    const title = sanitizeDialogFilename(studio.project?.title, tr('演示方案'));
     const options: Electron.SaveDialogOptions = {
-      title: '导出 1920×1080 PDF',
+      title: tr('导出 1920×1080 PDF'),
       defaultPath: `${title}.pdf`,
-      filters: [{ name: 'PDF 演示文稿 (.pdf)', extensions: ['pdf'] }],
+      filters: [{ name: tr('PDF 演示文稿 (.pdf)'), extensions: ['pdf'] }],
     };
     const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
     if (!result.canceled && result.filePath) {
@@ -3228,11 +3230,11 @@ function registerIpc() {
     }
   });
   handleIpc('prep', 'studio:export-pptx', async () => {
-    const title = sanitizeDialogFilename(studio.project?.title, '演示方案');
+    const title = sanitizeDialogFilename(studio.project?.title, tr('演示方案'));
     const options: Electron.SaveDialogOptions = {
-      title: '导出可编辑 PPTX',
+      title: tr('导出可编辑 PPTX'),
       defaultPath: `${title}.pptx`,
-      filters: [{ name: 'PowerPoint 演示文稿 (.pptx)', extensions: ['pptx'] }],
+      filters: [{ name: tr('PowerPoint 演示文稿 (.pptx)'), extensions: ['pptx'] }],
     };
     const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
     if (!result.canceled && result.filePath) {
@@ -3240,11 +3242,11 @@ function registerIpc() {
     }
   });
   handleIpc('prep', 'studio:export-html', async () => {
-    const title = sanitizeDialogFilename(studio.project?.title, '演示方案');
+    const title = sanitizeDialogFilename(studio.project?.title, tr('演示方案'));
     const options: Electron.SaveDialogOptions = {
-      title: '导出独立演示 HTML',
+      title: tr('导出独立演示 HTML'),
       defaultPath: `${title}.html`,
-      filters: [{ name: 'HTML 独立演示文稿 (.html)', extensions: ['html'] }],
+      filters: [{ name: tr('HTML 独立演示文稿 (.html)'), extensions: ['html'] }],
     };
     const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
     if (!result.canceled && result.filePath) {
@@ -3257,7 +3259,7 @@ function registerIpc() {
   handleIpc('prep', 'studio:sync-to-prep', async (_event, keepEditedCards?: boolean, expectedProjectId?: string) => {
     const proj = studio.project;
     if (expectedProjectId !== undefined && (!proj || proj.id !== expectedProjectId)) {
-      throw new Error('当前方案已切换，已取消同步');
+      throw new Error(tr('当前方案已切换，已取消同步'));
     }
     if (proj) {
       if (proj.linkedDeckId) clearDeckDeleted(proj.linkedDeckId);
@@ -3280,7 +3282,7 @@ function registerIpc() {
     const project = studio.project;
     const htmlPath = project ? studioDeckHtmlPath(project.id) : '';
     if (!project || project.slides.length === 0 || !existsSync(htmlPath)) {
-      prep.pushNotice('warning', '该方案尚未生成可放映的幻灯片');
+      prep.pushNotice('warning', tr('该方案尚未生成可放映的幻灯片'));
       return;
     }
     const seq = ++deckLookupSeq;
@@ -3326,10 +3328,10 @@ function registerIpc() {
   );
   handleIpc('prep', 'wiki:choose-files', async (_event, id: string) => {
     const options: Electron.OpenDialogOptions = {
-      title: '导入项目知识库资料',
-      buttonLabel: '导入并编译',
+      title: tr('导入项目知识库资料'),
+      buttonLabel: tr('导入并编译'),
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: '项目文档与资料', extensions: BRIEF_EXTENSIONS }],
+      filters: [{ name: tr('项目文档与资料'), extensions: BRIEF_EXTENSIONS }],
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     if (result.canceled || result.filePaths.length === 0) return wiki.state().activeWiki;
@@ -3430,13 +3432,13 @@ function registerIpc() {
     const imgExts = [...WIKI_CHAT_IMAGE_EXTENSIONS];
     const filters =
       safeKind === 'image'
-        ? [{ name: '参考图片', extensions: imgExts }]
+        ? [{ name: tr('参考图片'), extensions: imgExts }]
         : safeKind === 'doc'
-          ? [{ name: '参考文档', extensions: BRIEF_EXTENSIONS }]
-          : [{ name: '文档与图片', extensions: [...BRIEF_EXTENSIONS, ...imgExts] }];
+          ? [{ name: tr('参考文档'), extensions: BRIEF_EXTENSIONS }]
+          : [{ name: tr('文档与图片'), extensions: [...BRIEF_EXTENSIONS, ...imgExts] }];
     const options: Electron.OpenDialogOptions = {
-      title: safeKind === 'image' ? '添加临时参考图片' : '添加临时参考附件（仅本轮生效）',
-      buttonLabel: '附加到对话',
+      title: safeKind === 'image' ? tr('添加临时参考图片') : tr('添加临时参考附件（仅本轮生效）'),
+      buttonLabel: tr('附加到对话'),
       properties: ['openFile', 'multiSelections'],
       filters,
     };
@@ -3468,12 +3470,12 @@ function registerIpc() {
       opts?: { scope?: AssetScope; wikiId?: string | null; defaultKind?: AssetKind; tags?: string[] },
     ) => {
       const options: Electron.OpenDialogOptions = {
-        title: '上传 PPT 资源库素材（支持 PNG / JPG / WebP / GIF / AVIF / SVG）',
-        buttonLabel: '导入资源库',
+        title: tr('上传 PPT 资源库素材（支持 PNG / JPG / WebP / GIF / AVIF / SVG）'),
+        buttonLabel: tr('导入资源库'),
         properties: ['openFile', 'multiSelections'],
         filters: [
           {
-            name: '图片与矢量素材 (.png, .jpg, .webp, .gif, .avif, .svg)',
+            name: tr('图片与矢量素材 (.png, .jpg, .webp, .gif, .avif, .svg)'),
             extensions: ASSET_PICK_EXTENSIONS,
           },
         ],
@@ -3551,10 +3553,10 @@ function registerIpc() {
       opts?: { scope?: AssetScope; wikiId?: string | null; kind?: AssetKind; tags?: string[] },
     ) => {
       const options: Electron.OpenDialogOptions = {
-        title: '导入素材包 / 图标包 (.zip)',
-        buttonLabel: '导入资源库',
+        title: tr('导入素材包 / 图标包 (.zip)'),
+        buttonLabel: tr('导入资源库'),
         properties: ['openFile'],
-        filters: [{ name: '素材压缩包 (.zip)', extensions: ['zip'] }],
+        filters: [{ name: tr('素材压缩包 (.zip)'), extensions: ['zip'] }],
       };
       const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
       if (result.canceled || result.filePaths.length === 0) return null;
@@ -3577,9 +3579,9 @@ function registerIpc() {
         ? sanitizeDialogFilename(assets.getRecord(cleanIds[0])?.name, 'auro-assets-pack')
         : 'auro-assets-pack';
     const options: Electron.SaveDialogOptions = {
-      title: '导出 PPT 资源库素材包 (.zip)',
+      title: tr('导出 PPT 资源库素材包 (.zip)'),
       defaultPath: `${defaultTitle}.zip`,
-      filters: [{ name: 'Auro 素材包 (.zip)', extensions: ['zip'] }],
+      filters: [{ name: tr('Auro 素材包 (.zip)'), extensions: ['zip'] }],
     };
     const result = prepWindow ? await dialog.showSaveDialog(prepWindow, options) : await dialog.showSaveDialog(options);
     if (result.canceled || !result.filePath) return null;
@@ -3630,19 +3632,19 @@ function installApplicationMenu(): void {
   if (typeof Menu?.buildFromTemplate !== 'function' || typeof Menu?.setApplicationMenu !== 'function') return;
   const template: Electron.MenuItemConstructorOptions[] = [
     {
-      label: '文件',
+      label: tr('文件'),
       submenu: [
         {
-          label: `退出 ${appName}`,
+          label: tr('退出 {0}', appName),
           accelerator: 'CmdOrCtrl+Q',
           click: () => app.quit(),
         },
-        { role: 'quit', label: '关闭应用', accelerator: 'Alt+F4' },
+        { role: 'quit', label: tr('关闭应用'), accelerator: 'Alt+F4' },
       ],
     },
     { role: 'editMenu' },
     {
-      label: '视图',
+      label: tr('视图'),
       submenu: [
         ...(!app.isPackaged ? ([{ role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, { type: 'separator' }] as Electron.MenuItemConstructorOptions[]) : []),
         { role: 'resetZoom' },
@@ -3659,7 +3661,6 @@ function installApplicationMenu(): void {
 
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock || quitting) return;
-  installApplicationMenu();
   // Block renderer-initiated browser downloads on defaultSession (all legitimate exports use dialog.showSaveDialog).
   session.defaultSession.on('will-download', (event) => {
     event.preventDefault();
@@ -3705,6 +3706,20 @@ app.whenReady().then(async () => {
   installMeetingMediaProtocolHandler();
   await loadSettings();
   if (quitting) return;
+  installApplicationMenu();
+  subscribeUiLocale(() => {
+    invalidateStyleCache();
+    installApplicationMenu();
+    presenterWin.refreshTitle();
+    stage.refreshTitle();
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && isKnownAppWebContents(win.webContents)) {
+        sendTo(win, 'ui:locale-changed', uiLocale());
+      }
+    }
+    pushHudStatus();
+    pushLiveState();
+  });
   mode = prompterSettings().mode;
   miniCustomPos = loadSavedMiniCustomPos();
   registerIpc();

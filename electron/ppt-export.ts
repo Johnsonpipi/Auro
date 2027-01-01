@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { execFile } from 'child_process';
 import { randomBytes } from 'crypto';
 import { existsSync, realpathSync } from 'fs';
@@ -615,24 +616,24 @@ end tell`,
 // on Windows we open directly via PowerPoint COM automation and bring the window to front.
 export async function openInPowerPoint(file: string): Promise<PresentationInfo> {
   if (typeof file !== 'string' || !path.isAbsolute(file) || !/\.pptx?$/i.test(file)) {
-    throw new Error('只能用 Microsoft PowerPoint 打开本地 .pptx 或 .ppt 文件');
+    throw new Error(tr('只能用 Microsoft PowerPoint 打开本地 .pptx 或 .ppt 文件'));
   }
   const st = await stat(file).catch(() => null);
   if (!st || !st.isFile()) {
-    throw new Error('找不到要打开的 PowerPoint 文件');
+    throw new Error(tr('找不到要打开的 PowerPoint 文件'));
   }
   if (!(await hasPowerPoint())) {
-    throw new Error('未检测到 Microsoft PowerPoint；你可以将演示文稿导出为 PDF 后直接在本应用内打开和全屏放映');
+    throw new Error(tr('未检测到 Microsoft PowerPoint；你可以将演示文稿导出为 PDF 后直接在本应用内打开和全屏放映'));
   }
   if (process.platform === 'win32') {
     const out = await runPowerShell(buildWinOpenPresentationInvocation(file), 60_000).catch((err) => {
-      throw new Error(`PowerPoint 没能打开这个文件：${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(tr('PowerPoint 没能打开这个文件：{0}', err instanceof Error ? err.message : String(err)));
     });
     const parsed = parsePresentationsOutput(out)[0];
     if (parsed) return parsed;
     const found = (await listPresentations().catch(() => [])).find((p) => samePath(p.path, file));
     if (found) return found;
-    throw new Error('PowerPoint 没能打开这个文件，请在 PowerPoint 里手动打开后再试');
+    throw new Error(tr('PowerPoint 没能打开这个文件，请在 PowerPoint 里手动打开后再试'));
   }
   // `--` terminates option parsing so file paths beginning with `-` can never inject flags into `open(1)`.
   await run('open', ['-a', 'Microsoft PowerPoint', '--', file], 15_000);
@@ -640,7 +641,7 @@ export async function openInPowerPoint(file: string): Promise<PresentationInfo> 
   for (;;) {
     const found = (await listPresentations().catch(() => [])).find((p) => samePath(p.path, file));
     if (found) return found;
-    if (Date.now() > deadline) throw new Error('PowerPoint 没能打开这个文件，请在 PowerPoint 里手动打开后再试');
+    if (Date.now() > deadline) throw new Error(tr('PowerPoint 没能打开这个文件，请在 PowerPoint 里手动打开后再试'));
     await new Promise((r) => setTimeout(r, 1000));
   }
 }
@@ -656,10 +657,10 @@ export async function startSlideShow(file: string, slide = 1, presenter = false)
   const pptFilePath = info.path || file;
   if (process.platform === 'win32') {
     const out = await runPowerShell(buildWinStartSlideShowInvocation(pptFilePath, slide, presenter), 60_000).catch((err) => {
-      throw new Error(`PowerPoint 没能开始放映：${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(tr('PowerPoint 没能开始放映：{0}', err instanceof Error ? err.message : String(err)));
     });
-    if (out === 'noshow') throw new Error('PowerPoint 没有开始放映，再试一次');
-    if (out !== 'ok') throw new Error('在 PowerPoint 里找不到这份演示文稿，可能已经被关掉了');
+    if (out === 'noshow') throw new Error(tr('PowerPoint 没有开始放映，再试一次'));
+    if (out !== 'ok') throw new Error(tr('在 PowerPoint 里找不到这份演示文稿，可能已经被关掉了'));
     return;
   }
   const out = await runAppleScript(
@@ -737,10 +738,10 @@ end run`,
     [pptFilePath, String(Math.max(1, Math.round(slide))), presenter ? '1' : '0'],
     60_000,
   ).catch((err) => {
-    throw new Error(`PowerPoint 没能开始放映：${err.message.replace(/^\d+:\d+: execution error: /, '')}`);
+    throw new Error(tr('PowerPoint 没能开始放映：{0}', err.message.replace(/^\d+:\d+: execution error: /, '')));
   });
-  if (out === 'noshow') throw new Error('PowerPoint 没有开始放映，再试一次');
-  if (out !== 'ok') throw new Error('在 PowerPoint 里找不到这份演示文稿，可能已经被关掉了');
+  if (out === 'noshow') throw new Error(tr('PowerPoint 没有开始放映，再试一次'));
+  if (out !== 'ok') throw new Error(tr('在 PowerPoint 里找不到这份演示文稿，可能已经被关掉了'));
 }
 
 export async function findPresentation(file: string): Promise<PresentationInfo | null> {
@@ -768,7 +769,7 @@ export async function exportPresentationPdf(
       process.platform === 'win32'
         ? await runPowerShell(buildWinExportPdfInvocation(source, staged), 620_000, signal).catch((err) => {
             if (isAbortError(err, signal)) throw makeAbortError(signal);
-            throw new Error(`PowerPoint 导出画面失败：${err instanceof Error ? err.message : String(err)}`);
+            throw new Error(tr('PowerPoint 导出画面失败：{0}', err instanceof Error ? err.message : String(err)));
           })
         : await runAppleScript(
             `on run argv
@@ -789,11 +790,11 @@ end run`,
             signal,
           ).catch((err) => {
             if (isAbortError(err, signal)) throw makeAbortError(signal);
-            if (/-1712/.test(err.message)) throw new Error('PowerPoint 导出画面超过 10 分钟还没完成，可能卡住了。请检查 PowerPoint 有没有弹出对话框，然后再试');
-            throw new Error(`PowerPoint 导出画面失败：${err.message.replace(/^\d+:\d+: execution error: /, '')}`);
+            if (/-1712/.test(err.message)) throw new Error(tr('PowerPoint 导出画面超过 10 分钟还没完成，可能卡住了。请检查 PowerPoint 有没有弹出对话框，然后再试'));
+            throw new Error(tr('PowerPoint 导出画面失败：{0}', err.message.replace(/^\d+:\d+: execution error: /, '')));
           });
     if (signal?.aborted) throw makeAbortError(signal);
-    if (out !== 'ok') throw new Error('导出画面时在 PowerPoint 里找不到这份演示文稿，可能已经被关掉了');
+    if (out !== 'ok') throw new Error(tr('导出画面时在 PowerPoint 里找不到这份演示文稿，可能已经被关掉了'));
     await waitForFinishedFile(staged, signal);
     if (signal?.aborted) throw makeAbortError(signal);
     await mkdir(path.dirname(targetPath), { recursive: true });
@@ -836,7 +837,7 @@ export async function waitForFinishedFile(file: string, signal?: AbortSignal) {
     } else {
       stableCount = 0;
     }
-    if (Date.now() > deadline) throw new Error('PowerPoint 说导出完了，但没有找到导出的画面文件，请再试一次');
+    if (Date.now() > deadline) throw new Error(tr('PowerPoint 说导出完了，但没有找到导出的画面文件，请再试一次'));
     lastSize = size;
     await sleepAbortable(700, signal);
   }

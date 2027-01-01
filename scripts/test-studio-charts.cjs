@@ -16,12 +16,16 @@ function bounds(shape) {
   return { center: x + w / 2, y, h };
 }
 
-async function inspectPackage(file) {
+async function inspectPackage(file, english = false) {
   const zip = await JSZip.loadAsync(fs.readFileSync(file));
   const xml = await zip.file('ppt/slides/slide1.xml').async('string');
   const groups = xml.match(/<p:grpSp>[\s\S]*?<\/p:grpSp>/g) || [];
-  const chart = groups.find(g => g.includes('季度收入 · 柱状图'));
-  const insight = groups.find(g => g.includes('name="结论卡"'));
+  const chart = groups.find(g => g.includes(english ? 'Revenue · Column chart' : '季度收入 · 柱状图'));
+  const insight = groups.find(g => g.includes(english ? 'name="Insight"' : 'name="结论卡"'));
+  if (english) {
+    assert.doesNotMatch(xml, /<a:t>[^<]*[一-龥]/);
+    assert.match(xml, /Q1 to Q4/);
+  }
   assert.ok(chart && insight, 'Expected two named component groups');
   assert.doesNotMatch(chart + insight, /<p:pic>|<a:blip\b/);
   assert.match(insight, /<a:t>\+50%<\/a:t>/);
@@ -42,9 +46,22 @@ async function inspectPackage(file) {
   return chart;
 }
 
-async function check(styleId) {
+async function check(styleId, english = false) {
   const page = fixture(styleId);
-  const id = 'test-' + styleId;
+  const stem = styleId + (english ? '-en' : '');
+  if (english) {
+    Object.assign(page, {
+      title: 'Revenue rose 50% in a year', chapter: 'Revenue', projectName: 'Year in review', brandName: 'Auro',
+      conclusion: 'Revenue rose from USD 120 in Q1 to USD 180 in Q4.',
+    });
+    page.spec.locale = 'en';
+    delete page.spec.captions;
+    page.spec.blocks[0].headline = 'Annual change';
+    page.spec.blocks[1].title = 'Revenue';
+    page.spec.datasets[0].columns[0].label = 'Quarter';
+    Object.assign(page.spec.datasets[0].columns[1], { label: 'Revenue', unit: 'USD' });
+  }
+  const id = 'test-' + stem;
   const [result] = await renderChartPages(id, [page]);
   const { sectionHtml, composition } = result;
   const stamp = new Date().toISOString();
@@ -61,7 +78,8 @@ async function check(styleId) {
   await writeDeckHtmlFromProject(project);
   const { report } = await inspectStudioDeck(id);
   assert.ok(report.ok, JSON.stringify(report));
-  const file = path.join(output, styleId + '.pptx');
+  if (english) assert.deepEqual(report.warnings.filter(item => /contrast/i.test(item.why)), [], stem);
+  const file = path.join(output, stem + '.pptx');
   const exported = await exportStudioDeckPptx(id, file);
   console.log(styleId, exported.counts, exported.chartChecks, report.warnings.map(w => [w.why, w.text]));
   assert.deepEqual(exported.chartChecks.map(c => c.blockId), ['growth', 'income']);
@@ -71,11 +89,15 @@ async function check(styleId) {
     if (check.blockId === 'income') assert.ok(check.path >= 4);
     assert.ok(check.shape + check.path > 0 && check.text > 0);
   }
-  const chart = await inspectPackage(file);
-  const htmlFile = path.join(output, styleId + '.html');
-  const pdfFile = path.join(output, styleId + '.pdf');
+  const chart = await inspectPackage(file, english);
+  const htmlFile = path.join(output, stem + '.html');
+  const pdfFile = path.join(output, stem + '.pdf');
   await exportStudioDeckHtml(project, htmlFile);
   const html = fs.readFileSync(htmlFile, 'utf8');
+  if (english) {
+    assert.match(html, /<html lang="en"/);
+    assert.match(html, /data-auro-language="en"/);
+  }
   assert.equal((html.match(/data-chart-row="/g) || []).length, 4);
   assert.match(html, />\+50%</);
   await exportStudioDeckPdf(id, pdfFile);
@@ -84,13 +106,17 @@ async function check(styleId) {
   try {
     assert.equal(pdf.numPages, 1);
     const text = (await (await pdf.getPage(1)).getTextContent()).items.map(i => i.str).join('');
+    if (english) {
+      assert.match(text, /Revenue/);
+      assert.doesNotMatch(text, /[一-龥]/);
+    }
     for (const value of ['+50%', '120', '150', '165', '180']) assert.ok(text.includes(value), 'PDF missing ' + value);
   } finally {
     await pdf.destroy();
   }
   const preview = await captureStudioSlideScreenshot(id, 0);
-  fs.writeFileSync(path.join(output, styleId + '.jpg'), Buffer.from(preview.base64Jpeg, 'base64'));
-  if (styleId === 'cobalt-white') {
+  fs.writeFileSync(path.join(output, stem + '.jpg'), Buffer.from(preview.base64Jpeg, 'base64'));
+  if (styleId === 'cobalt-white' && !english) {
     // An unsupported transform on an ancestor skips the entire normal block traversal.
     // Neither component should be reported as successfully exported in that case.
     const raster = sectionHtml.replace('data-chart-root="split-4-8" style="',
@@ -108,5 +134,7 @@ run(async () => {
   const cobalt = await check('cobalt-white');
   const ink = await check('obsidian-editorial');
   assert.notEqual(ink, cobalt);
+  require('../build/i18n').setUiLocale('en');
+  for (const id of require('../build/ppt-styles').BUILTIN_STYLE_IDS) await check(id, true);
   console.log('Chart PPTX checks passed');
 });

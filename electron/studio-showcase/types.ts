@@ -6,6 +6,7 @@
  * remains safe for browser renderer compilation (`src/tsconfig.json`).
  */
 
+import type { Message, UiLocale } from '../i18n';
 import type { SlideChromeMode } from '../types';
 
 export type StudioThemeOverrides = Record<string, string>;
@@ -151,14 +152,15 @@ export type ShowcaseBlock =
 
 export type ShowcaseBlockKind = ShowcaseBlock['kind'];
 
-export const SHOWCASE_BLOCK_NAMES: Record<ShowcaseBlockKind, string> = {
+export const SHOWCASE_BLOCK_NAMES = {
   'window-frame': '应用窗口框',
   'ui-callout': '界面序号标注框',
   'step-rail': '操作步骤轨',
   'bento-showcase': 'Bento 特性矩阵',
-};
+} as const satisfies Record<ShowcaseBlockKind, Message>;
 
 export interface ShowcaseSpec {
+  locale?: UiLocale;
   version: typeof SHOWCASE_RENDERER_VERSION;
   layout: ShowcaseLayout;
   blocks: ShowcaseBlock[];

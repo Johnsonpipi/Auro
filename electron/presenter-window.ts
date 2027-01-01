@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { randomUUID } from 'crypto';
 import { app, BrowserWindow, type Display } from 'electron';
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
@@ -142,7 +143,7 @@ export class PresenterConsoleWindow {
       height: bounds.height,
       minWidth: bounds.minWidth,
       minHeight: bounds.minHeight,
-      title: '演讲工作台 · Auro',
+      title: tr('演讲工作台 · Auro'),
       ...(icon ? { icon } : {}),
       ...(isMac
         ? {
@@ -267,6 +268,12 @@ export class PresenterConsoleWindow {
   sendState(state: PresenterState): void {
     if (this.win && !this.win.isDestroyed() && !this.win.webContents.isDestroyed()) {
       this.win.webContents.send('presenter-state', state);
+    }
+  }
+
+  refreshTitle(): void {
+    if (this.win && !this.win.isDestroyed()) {
+      this.win.setTitle(tr('演讲工作台 · Auro'));
     }
   }
 

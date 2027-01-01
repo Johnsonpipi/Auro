@@ -1,3 +1,5 @@
+import { formatShortcutLabel } from '../../shared/platform';
+import { tr, uiLocale } from '../../../electron/i18n';
 import {
   RiAddLine,
   RiArrowDownSLine,
@@ -94,31 +96,31 @@ const EMPTY_HUB_DRAFT: StudioHubDraft = { prompt: '', attachments: [] };
 
 const HUB_DECK_STARTERS: Array<{ label: string; template: string }> = [
   {
-    label: '售前方案汇报',
-    template: '面向客户业务负责人准备一份《…》售前汇报，约 15 分钟。',
+    get label() { return tr('售前方案汇报'); },
+    get template() { return tr('面向客户业务负责人准备一份《…》售前汇报，约 15 分钟。'); },
   },
   {
-    label: '立项与预算评审',
-    template: '面向评审专家梳理一份《…》立项汇报，突出量化收益与落地里程碑。',
+    get label() { return tr('立项与预算评审'); },
+    get template() { return tr('面向评审专家梳理一份《…》立项汇报，突出量化收益与落地里程碑。'); },
   },
   {
-    label: '按文档提炼大纲',
-    template: '根据我上传的文档，提炼一份约 12 页的汇报大纲。',
+    get label() { return tr('按文档提炼大纲'); },
+    get template() { return tr('根据我上传的文档，提炼一份约 12 页的汇报大纲。'); },
   },
 ];
 
 const HUB_TEMPLATE_STARTERS: Array<{ label: string; template: string }> = [
   {
-    label: '从参考 PDF 提取',
-    template: '按我上传的 PDF 视觉风格与栅格体系，提取一套 10~12 页通用汇报模板。',
+    get label() { return tr('从参考 PDF 提取'); },
+    get template() { return tr('按我上传的 PDF 视觉风格与栅格体系，提取一套 10~12 页通用汇报模板。'); },
   },
   {
-    label: '从 HTML / 截图复刻',
-    template: '提取这份参考页面的色彩、字体与版式规范，生成可复用的模板套件。',
+    get label() { return tr('从 HTML / 截图复刻'); },
+    get template() { return tr('提取这份参考页面的色彩、字体与版式规范，生成可复用的模板套件。'); },
   },
   {
-    label: '按品牌色从零设计',
-    template: '设计一套极简黑白瑞士网格风格的科技汇报模板，强调留白与数据层级。',
+    get label() { return tr('按品牌色从零设计'); },
+    get template() { return tr('设计一套极简黑白瑞士网格风格的科技汇报模板，强调留白与数据层级。'); },
   },
 ];
 
@@ -132,7 +134,7 @@ const FALLBACK_STYLES: Array<{
 }> = [
   {
     id: 'cobalt-white',
-    name: '钴蓝极白 · 科技白皮书',
+    get name() { return tr('钴蓝极白 · 科技白皮书'); },
     accentColor: '#1B1AB4',
     pageBg: '#FFFFFF',
     palette: ['#1B1AB4', '#040A68', '#5262FF'],
@@ -140,7 +142,7 @@ const FALLBACK_STYLES: Array<{
   },
   {
     id: 'obsidian-editorial',
-    name: '曜石黑 · 瑞士编辑极简',
+    get name() { return tr('曜石黑 · 瑞士编辑极简'); },
     accentColor: '#0A0A0A',
     pageBg: '#FFFFFF',
     palette: ['#0A0A0A', '#262626', '#595959'],
@@ -148,7 +150,7 @@ const FALLBACK_STYLES: Array<{
   },
   {
     id: 'teal-paper',
-    name: '青黛纸白 · 智研编辑',
+    get name() { return tr('青黛纸白 · 智研编辑'); },
     accentColor: '#20808D',
     pageBg: '#FBFBF8',
     palette: ['#20808D', '#13343B', '#38B2AC'],
@@ -156,7 +158,7 @@ const FALLBACK_STYLES: Array<{
   },
   {
     id: 'ink-grid',
-    name: '墨黑极简 · 瑞士网格',
+    get name() { return tr('墨黑极简 · 瑞士网格'); },
     accentColor: '#141517',
     pageBg: '#FFFFFF',
     palette: ['#141517', '#1E1F21', '#8A8D91'],
@@ -164,7 +166,7 @@ const FALLBACK_STYLES: Array<{
   },
   {
     id: 'violet-pioneer',
-    name: '电光紫 · 黑白先锋咨询',
+    get name() { return tr('电光紫 · 黑白先锋咨询'); },
     accentColor: '#A100FF',
     pageBg: '#FFFFFF',
     palette: ['#A100FF', '#7500C0', '#000000'],
@@ -172,7 +174,7 @@ const FALLBACK_STYLES: Array<{
   },
   {
     id: 'vitality-green',
-    name: '锐黑生机绿 · 科技趋势报告',
+    get name() { return tr('锐黑生机绿 · 科技趋势报告'); },
     accentColor: '#76BC21',
     pageBg: '#FFFFFF',
     palette: ['#76BC21', '#0D0E10', '#2896C8'],
@@ -180,7 +182,7 @@ const FALLBACK_STYLES: Array<{
   },
   {
     id: 'soft-glow-editorial',
-    name: '柔光编辑 · 年度趋势洞察',
+    get name() { return tr('柔光编辑 · 年度趋势洞察'); },
     accentColor: '#19A1B1',
     pageBg: '#F6F3EE',
     palette: ['#19A1B1', '#282A27', '#B084E6'],
@@ -188,7 +190,7 @@ const FALLBACK_STYLES: Array<{
   },
   {
     id: 'cobalt-risograph',
-    name: '电光蓝 · 暖米纸编辑网格',
+    get name() { return tr('电光蓝 · 暖米纸编辑网格'); },
     accentColor: '#0E3BFA',
     pageBg: '#EFEAE2',
     palette: ['#0E3BFA', '#141210', '#FF7326'],
@@ -199,18 +201,18 @@ const FALLBACK_STYLES: Array<{
 const DEFAULT_STYLE_SWATCHES = ['#1B1AB4', '#040A68', '#EAEBF9'];
 
 function cleanRpcError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
+  const raw = err instanceof Error ? err.message : String(err ?? tr('操作失败'));
   return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
 export function formatRelativeTime(iso: string): string {
   const ts = new Date(iso).getTime();
-  if (!Number.isFinite(ts)) return '刚刚';
+  if (!Number.isFinite(ts)) return tr('刚刚');
   const diffMs = Date.now() - ts;
   const minutes = Math.round(diffMs / 60000);
-  if (minutes < 1) return '刚刚';
-  if (minutes < 60) return `${minutes} 分钟前`;
-  if (minutes < 24 * 60) return `${Math.round(minutes / 60)} 小时前`;
+  if (minutes < 1) return tr('刚刚');
+  if (minutes < 60) return tr('{0} 分钟前', minutes);
+  if (minutes < 24 * 60) return tr('{0} 小时前', Math.round(minutes / 60));
 
   const now = new Date();
   const target = new Date(ts);
@@ -220,12 +222,12 @@ export function formatRelativeTime(iso: string): string {
     target.getMonth() === yesterday.getMonth() &&
     target.getDate() === yesterday.getDate()
   ) {
-    return '昨天';
+    return tr('昨天');
   }
   if (target.getFullYear() === now.getFullYear()) {
-    return `${target.getMonth() + 1} 月 ${target.getDate()} 日`;
+    return tr('{0} 月 {1} 日', target.getMonth() + 1, target.getDate());
   }
-  return `${target.getFullYear()} 年 ${target.getMonth() + 1} 月 ${target.getDate()} 日`;
+  return tr('{0} 年 {1} 月 {2} 日', target.getFullYear(), target.getMonth() + 1, target.getDate());
 }
 
 export interface StudioHubProps {
@@ -372,7 +374,7 @@ export function StudioHub({
         isCustom: 'source' in c && c.source === 'custom',
       };
     });
-  }, [catalogs]);
+  }, [uiLocale(), catalogs]);
 
   const currentStyle = useMemo(
     () => styleOptions.find((s) => s.id === preferredStyle) ?? styleOptions[0],
@@ -584,7 +586,7 @@ export function StudioHub({
   const readImageFileToAttachments = useCallback(
     (file: File) => {
       if (file.size > MAX_PASTED_IMAGE_BYTES) {
-        message.warning(`图片「${file.name || '粘贴图片'}」超过 10MB 限制，请压缩后再添加`);
+        message.warning(tr('图片「{0}」超过 10MB 限制，请压缩后再添加', file.name || tr('粘贴图片')));
         return;
       }
       const reader = new FileReader();
@@ -593,7 +595,7 @@ export function StudioHub({
         const att: StudioHubAttachment = {
           id: `paste-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
           kind: 'image',
-          name: file.name || '粘贴图片.png',
+          name: file.name || tr('粘贴图片.png'),
           sizeBytes: file.size || undefined,
           dataUrl: reader.result,
         };
@@ -601,7 +603,7 @@ export function StudioHub({
       };
       reader.onerror = () => {
         if (!mountedRef.current) return;
-        message.error(`读取图片「${file.name || '粘贴图片'}」失败`);
+        message.error(tr('读取图片「{0}」失败', file.name || tr('粘贴图片')));
       };
       reader.readAsDataURL(file);
     },
@@ -840,7 +842,7 @@ export function StudioHub({
           <span className="studio-hub__crumb-badge" aria-hidden="true">
             <TopbarPageIcon kind="studio" size={16} />
           </span>
-          <span className="studio-hub__crumb-root">PPT 创作坊</span>
+          <span className="studio-hub__crumb-root">{tr('PPT 创作坊')}</span>
         </div>
 
         <div className="studio-hub__top-actions no-drag">
@@ -849,11 +851,11 @@ export function StudioHub({
               type="button"
               className="studio-hub__running-pill"
               onClick={onResumeRunning}
-              title={`正在生成「${runningTitle || '当前方案'}」 · 返回画布查看进度`}
+              title={tr('正在生成「{0}」 · 返回画布查看进度', runningTitle || tr('当前方案'))}
             >
               <RiLoader4Line size={12} className="spin" aria-hidden="true" />
               <span className="studio-hub__running-pill__label">
-                正在生成「{runningTitle || '当前方案'}」
+                {tr('正在生成「{0}」', runningTitle || tr('当前方案'))}
               </span>
             </button>
           )}
@@ -872,18 +874,22 @@ export function StudioHub({
           <section className="studio-hub__hero studio-hub__hero--solo">
             <div className="studio-hub-mode-row">
               <SegmentedTabs<StudioHubMode>
-                label="创作模式"
+                label={tr('创作模式')}
                 value={effectiveTemplateMode ? 'template' : 'deck'}
                 disabled={submitting}
                 items={[
-                  { value: 'deck', label: '制作 PPT' },
-                  { value: 'template', label: '制作模板' },
+                  { value: 'deck', label: tr('制作 PPT') },
+                  { value: 'template', label: tr('制作模板') },
                 ]}
                 onChange={(next, source) => switchHubMode(next, { focusEditor: source === 'click' })}
               />
             </div>
 
-            <h1>{effectiveTemplateMode ? '提取或设计一套新模板' : '今天想做什么演示？'}</h1>
+            <h1>
+              {effectiveTemplateMode
+                ? tr('提取或设计一套新模板')
+                : `${tr('今天想做什么演示')}${uiLocale() === 'en' ? '?' : '？'}`}
+            </h1>
 
             {/* ── Unified Tactile Composer Card ─────────────────────────── */}
             <div className="studio-hub-composer-wrap">
@@ -894,9 +900,9 @@ export function StudioHub({
               >
                 <FileDropHint
                   count={dragCount}
-                  label="松开添加参考资料"
+                  label={tr('松开添加参考资料')}
                   detail={!effectiveTemplateMode && !attachments.length && !running && dragCount === 1
-                    ? '单独拖入 PPTX 可直接导入翻新' : '支持文档、图片和视频'}
+                    ? tr('单独拖入 PPTX 可直接导入翻新') : tr('支持文档、图片和视频')}
                 />
                 {slash.menu}
                 {mention.menu}
@@ -914,7 +920,7 @@ export function StudioHub({
                     prefixToken={effectiveTemplateMode ? null : slash.prefixToken}
                     onRemovePrefixToken={slash.onRemovePrefixToken}
                     disabled={submitting}
-                    ariaLabel={effectiveTemplateMode ? '输入模板风格要求或参考说明' : '输入汇报主题与要求'}
+                    ariaLabel={effectiveTemplateMode ? tr('输入模板风格要求或参考说明') : tr('输入汇报主题与要求')}
                     onChange={(val, meta) => {
                       mention.onChange(val, meta);
                       if (slash.onChange(val, meta)) return;
@@ -943,10 +949,10 @@ export function StudioHub({
                     }}
                     placeholder={
                       effectiveTemplateMode
-                        ? '拖入参考 PDF / HTML / 设计稿，或描述想要的色彩、字体与版式风格…'
+                        ? tr('拖入参考 PDF / HTML / 设计稿，或描述想要的色彩、字体与版式风格…')
                         : slash.prefixToken
-                          ? '描述主题、听众与时长，可键入 @ 提及素材或拖入参考资料…'
-                          : '输入 / 选择体裁、@ 提及素材，或直接描述汇报主题、听众与时长…'
+                          ? tr('描述主题、听众与时长，可键入 @ 提及素材或拖入参考资料…')
+                          : tr('输入 / 选择体裁、@ 提及素材，或直接描述汇报主题、听众与时长…')
                     }
                   />
                 </div>
@@ -956,27 +962,27 @@ export function StudioHub({
                     <Tooltip
                       title={
                         effectiveTemplateMode
-                          ? '添加设计参考文件（PDF / HTML / 图片 / MD / DOCX）'
-                          : '添加文件（文档 / 图片 / 视频 / 旧 PPTX，支持拖入或 ⌘V 粘贴图片）'
+                          ? tr('添加设计参考文件（PDF / HTML / 图片 / MD / DOCX）')
+                          : tr('添加文件（文档 / 图片 / 视频 / 旧 PPTX，支持拖入或 {0} 粘贴图片）', formatShortcutLabel('⌘V'))
                       }
                     >
                       <button
                         type="button"
                         className="studio-hub-icon-btn"
                         disabled={submitting}
-                        aria-label="添加文件"
+                        aria-label={tr('添加文件')}
                         onClick={() => void handlePickFiles('any')}
                       >
                         <RiAttachment2 size={15} />
                       </button>
                     </Tooltip>
 
-                    <Tooltip title="从资源库选择素材（也可在输入框键入 @ 快捷提及）">
+                    <Tooltip title={tr('从资源库选择素材（也可在输入框键入 @ 快捷提及）')}>
                       <button
                         type="button"
                         className={`studio-hub-icon-btn ${attachedAssetIds.length > 0 ? 'is-has-assets' : ''}`}
                         disabled={submitting}
-                        aria-label="从资源库选择素材"
+                        aria-label={tr('从资源库选择素材')}
                         onClick={() => {
                           setProjectMenuOpen(false);
                           setStyleMenuOpen(false);
@@ -994,12 +1000,12 @@ export function StudioHub({
                           className="studio-hub-tpl-link"
                           disabled={submitting}
                           onClick={onOpenTemplates}
-                          title="打开模板库查看或管理已有模板"
+                          title={tr('打开模板库查看或管理已有模板')}
                         >
-                          完成后自动入库模板库
+                          {tr('完成后自动入库模板库')}
                         </button>
                       ) : (
-                        <span className="studio-hub-tpl-hint">完成后自动入库模板库</span>
+                        <span className="studio-hub-tpl-hint">{tr('完成后自动入库模板库')}</span>
                       )
                     ) : (
                       <>
@@ -1019,8 +1025,8 @@ export function StudioHub({
                               aria-expanded={projectMenuOpen}
                               title={
                                 selectedWiki
-                                  ? `已关联项目「${selectedWiki.name}」（${selectedWiki.rawCount} 份资料 · ${selectedWiki.qaCount} 条真题）`
-                                  : '选择所属项目空间（自动读取项目资料、口径与真题）'
+                                  ? tr('已关联项目「{0}」（{1} 份资料 · {2} 条真题）', selectedWiki.name, selectedWiki.rawCount, selectedWiki.qaCount)
+                                  : tr('选择所属项目空间（自动读取项目资料、口径与真题）')
                               }
                               onClick={() => {
                                 setStyleMenuOpen(false);
@@ -1044,7 +1050,7 @@ export function StudioHub({
                                 )}
                               </span>
                               <span className="studio-hub-proj-pill__label">
-                                {selectedWiki ? selectedWiki.name : '选择项目'}
+                                {selectedWiki ? selectedWiki.name : tr('选择项目')}
                               </span>
                             </button>
 
@@ -1053,8 +1059,8 @@ export function StudioHub({
                                 type="button"
                                 className="studio-hub-proj-pill__clear"
                                 disabled={submitting}
-                                aria-label={`取消关联项目 ${selectedWiki.name}`}
-                                title="取消关联项目"
+                                aria-label={tr('取消关联项目 {0}', selectedWiki.name)}
+                                title={tr('取消关联项目')}
                                 onClick={() => {
                                   setSelectedWikiId(null);
                                   setProjectMenuOpen(false);
@@ -1069,7 +1075,7 @@ export function StudioHub({
                           </div>
 
                           {projectMenuOpen && (
-                            <div className="studio-hub-proj-menu" role="dialog" aria-label="选择项目空间">
+                            <div className="studio-hub-proj-menu" role="dialog" aria-label={tr('选择项目空间')}>
                               <div className="studio-hub-proj-search">
                                 <RiSearchLine size={14} className="studio-hub-proj-search__ico" aria-hidden="true" />
                                 <input
@@ -1124,8 +1130,8 @@ export function StudioHub({
                                       }
                                     }
                                   }}
-                                  placeholder="搜索项目"
-                                  aria-label="搜索项目"
+                                  placeholder={tr('搜索项目')}
+                                  aria-label={tr('搜索项目')}
                                   aria-controls="studio-hub-proj-listbox"
                                   aria-activedescendant={
                                     projectActiveIdx >= 0 && filteredWikis[projectActiveIdx]
@@ -1137,7 +1143,7 @@ export function StudioHub({
                                   <button
                                     type="button"
                                     className="studio-hub-proj-search__clear"
-                                    aria-label="清空搜索"
+                                    aria-label={tr('清空搜索')}
                                     onClick={() => {
                                       setProjectQuery('');
                                       projectSearchRef.current?.focus();
@@ -1153,11 +1159,11 @@ export function StudioHub({
                                 id="studio-hub-proj-listbox"
                                 className="studio-hub-proj-list"
                                 role="listbox"
-                                aria-label="项目列表"
+                                aria-label={tr('项目列表')}
                               >
                                 {filteredWikis.length === 0 ? (
                                   <div className="studio-hub-proj-empty">
-                                    {activeWikis.length === 0 ? '暂无项目空间，点下方新建一个' : '未找到匹配的项目'}
+                                    {activeWikis.length === 0 ? tr('暂无项目空间，点下方新建一个') : tr('未找到匹配的项目')}
                                   </div>
                                 ) : (
                                   filteredWikis.map((w, idx) => {
@@ -1165,7 +1171,7 @@ export function StudioHub({
                                     const isKbActive = idx === projectActiveIdx;
                                     const meta =
                                       w.rawCount > 0 || w.qaCount > 0
-                                        ? `${w.rawCount} 资料${w.qaCount > 0 ? ` · ${w.qaCount} 题` : ''}`
+                                        ? tr('{0} 资料{1}', w.rawCount, w.qaCount > 0 ? (' ' + tr('· {0} 题', w.qaCount)) : '')
                                         : '';
                                     return (
                                       <button
@@ -1207,7 +1213,7 @@ export function StudioHub({
                                       className="studio-hub-proj-create-input"
                                       value={newProjectName}
                                       disabled={savingNewProject}
-                                      placeholder="输入新项目名，Enter 创建…"
+                                      placeholder={tr('输入新项目名，Enter 创建…')}
                                       maxLength={40}
                                       onChange={(e) => setNewProjectName(e.target.value)}
                                       onKeyDown={(e) => {
@@ -1223,7 +1229,7 @@ export function StudioHub({
                                       disabled={!newProjectName.trim() || savingNewProject}
                                       onClick={() => void handleQuickCreateProject()}
                                     >
-                                      {savingNewProject ? <RiLoader4Line size={12} className="spin" /> : '创建'}
+                                      {savingNewProject ? <RiLoader4Line size={12} className="spin" /> : tr('创建')}
                                     </button>
                                   </div>
                                 ) : (
@@ -1239,7 +1245,7 @@ export function StudioHub({
                                     <span className="studio-hub-proj-item__ico" aria-hidden="true">
                                       <RiAddLine size={15} />
                                     </span>
-                                    <span className="studio-hub-proj-item__name">新建项目</span>
+                                    <span className="studio-hub-proj-item__name">{tr('新建项目')}</span>
                                   </button>
                                 )}
                               </div>
@@ -1255,14 +1261,12 @@ export function StudioHub({
                             : '';
                           const isDarkOnlyLogo = Boolean(!brandDefaults.light && brandDefaults.dark);
                           const logoNames = [
-                            brandDefaults.light ? `浅底：${brandDefaults.light.name}` : '',
-                            brandDefaults.dark ? `深底：${brandDefaults.dark.name}` : '',
+                            brandDefaults.light ? tr('浅底：{0}', brandDefaults.light.name) : '',
+                            brandDefaults.dark ? tr('深底：{0}', brandDefaults.dark.name) : '',
                           ]
                             .filter(Boolean)
                             .join(' · ');
-                          const pillTooltip = `${brandDefaultsEnabled ? '已启用' : '已关闭'}自动带入默认品牌 Logo（${logoNames}）。点击${
-                            brandDefaultsEnabled ? '关闭' : '重新开启'
-                          }本次自动带入`;
+                          const pillTooltip = tr('{0}自动带入默认品牌 Logo（{1}）。点击{2}本次自动带入', brandDefaultsEnabled ? tr('已启用') : tr('已关闭'), logoNames, brandDefaultsEnabled ? tr('关闭') : tr('重新开启'));
                           return (
                             <Tooltip title={pillTooltip}>
                               <button
@@ -1286,7 +1290,7 @@ export function StudioHub({
                                 ) : (
                                   <RiStarLine size={12} className="studio-hub-brand-pill__ico" aria-hidden="true" />
                                 )}
-                                <span className="studio-hub-brand-pill__label">默认 Logo</span>
+                                <span className="studio-hub-brand-pill__label">{tr('默认 Logo')}</span>
                               </button>
                             </Tooltip>
                           );
@@ -1301,7 +1305,7 @@ export function StudioHub({
                             disabled={submitting}
                             aria-haspopup="listbox"
                             aria-expanded={styleMenuOpen}
-                            title={`视觉风格：${currentStyle?.name ?? '钴蓝极白 · 科技白皮书'}`}
+                            title={tr('视觉风格：{0}', currentStyle?.name ?? tr('钴蓝极白 · 科技白皮书'))}
                             onClick={() => {
                               setProjectMenuOpen(false);
                               setStyleMenuOpen((v) => !v);
@@ -1323,7 +1327,7 @@ export function StudioHub({
                               ))}
                             </span>
                             <span className="studio-hub-style-btn__label">
-                              {currentStyle?.name ?? '钴蓝极白 · 科技白皮书'}
+                              {currentStyle?.name ?? tr('钴蓝极白 · 科技白皮书')}
                             </span>
                             <RiArrowDownSLine size={13} className="studio-hub-caret" aria-hidden="true" />
                           </button>
@@ -1334,7 +1338,7 @@ export function StudioHub({
                               tabIndex={-1}
                               className="studio-hub-style-menu"
                               role="listbox"
-                              aria-label="视觉风格"
+                              aria-label={tr('视觉风格')}
                               aria-activedescendant={
                                 styleActiveIdx >= 0 && styleOptions[styleActiveIdx]
                                   ? `studio-hub-style-opt-${styleActiveIdx}`
@@ -1406,12 +1410,12 @@ export function StudioHub({
                                       {opt.name}
                                       {opt.isCustom && (
                                         <em style={{ fontStyle: 'normal', fontSize: 10.5, opacity: 0.65, marginLeft: 6 }}>
-                                          自定义
+                                          {tr('自定义')}
                                         </em>
                                       )}
                                     </span>
                                     {opt.layoutCount > 0 && (
-                                      <span className="studio-hub-style-item__meta">{opt.layoutCount} 版式</span>
+                                      <span className="studio-hub-style-item__meta">{tr('{0} 版式', opt.layoutCount)}</span>
                                     )}
                                     {selected && <RiCheckLine size={13} className="studio-hub-style-item__check" />}
                                   </button>
@@ -1429,7 +1433,7 @@ export function StudioHub({
                                     }}
                                   >
                                     <RiPaletteLine size={13} style={{ opacity: 0.72 }} />
-                                    <span className="studio-hub-style-item__label">管理模板库 / 导入新模板…</span>
+                                    <span className="studio-hub-style-item__label">{tr('管理模板库 / 导入新模板…')}</span>
                                   </button>
                                 </>
                               )}
@@ -1442,8 +1446,8 @@ export function StudioHub({
                     <Tooltip
                       title={
                         webSearch
-                          ? '已开启联网搜索（允许 CLI 或支持的 API 联网核查最新数据与行业资料；点击关闭）'
-                          : '开启后允许 CLI 或支持的 API 使用自带联网搜索补充最新公开事实'
+                          ? tr('已开启联网搜索（允许 CLI 或支持的 API 联网核查最新数据与行业资料；点击关闭）')
+                          : tr('开启后允许 CLI 或支持的 API 使用自带联网搜索补充最新公开事实')
                       }
                     >
                       <button
@@ -1454,7 +1458,7 @@ export function StudioHub({
                         onClick={() => setWebSearch((v) => !v)}
                       >
                         <RiGlobalLine size={13.5} aria-hidden="true" />
-                        <span>联网</span>
+                        <span>{tr('联网')}</span>
                       </button>
                     </Tooltip>
                   </div>
@@ -1480,8 +1484,8 @@ export function StudioHub({
                       className="studio-hub-send"
                       disabled={!canSend}
                       onClick={() => void handleSubmit()}
-                      aria-label="发送指令"
-                      title={canSend ? '开始生成（Enter 发送，Shift+Enter 换行）' : '请输入主题或拖入资料'}
+                      aria-label={tr('发送指令')}
+                      title={canSend ? tr('开始生成（Enter 发送，Shift+Enter 换行）') : tr('请输入主题或拖入资料')}
                     >
                       {submitting ? (
                         <RiLoader4Line size={15} className="spin" />
@@ -1497,7 +1501,7 @@ export function StudioHub({
             {/* ── Whisper-Light Quick Starters Below Composer ────────────── */}
             <div
               className={`studio-hub-starters ${!isEmptyComposer ? 'is-dimmed' : ''}`}
-              aria-label="快速起稿场景"
+              aria-label={tr('快速起稿场景')}
             >
               {activeStarters.map((s) => (
                 <button
@@ -1518,8 +1522,8 @@ export function StudioHub({
       <AssetPickerModal
         open={assetPickerOpen}
         mode="multi"
-        title="从资源库选择素材"
-        subtitle="选中的素材将以 @ 芯片添加到本次对话指令中"
+        title={tr('从资源库选择素材')}
+        subtitle={tr('选中的素材将以 @ 芯片添加到本次对话指令中')}
         wikis={wikis}
         activeWikiId={selectedWikiId}
         initialSelectedIds={attachedAssetIds}

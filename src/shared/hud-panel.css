@@ -169,6 +169,9 @@
   gap: 0;
   align-items: baseline;
 }
+.hud-panel .card__facts-tag {
+  margin-inline-end: 7px;
+}
 .hud-panel .card__facts span {
   padding: 0;
   border-radius: 0;

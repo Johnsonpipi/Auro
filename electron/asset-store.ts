@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { execFile } from 'child_process';
 import { createHash, randomBytes } from 'crypto';
 import { app, nativeImage, shell } from 'electron';
@@ -124,7 +125,7 @@ export const ASSET_RECORD_AI_META_SCHEMA_VERSION = 1 as const;
 
 export function assetBlobRelPath(sha256: string, ext: AssetExt): string {
   if (!isSafeSha256(sha256) || !ALLOWED_ASSET_EXTS.has(ext)) {
-    throw new Error('无效的资源哈希或格式');
+    throw new Error(tr('无效的资源哈希或格式'));
   }
   return `blobs/${sha256.slice(0, 2)}/${sha256}.${ext}`;
 }
@@ -135,7 +136,7 @@ export function assetBlobAbsPath(sha256: string, ext: AssetExt): string {
 
 export function assetThumbRelPath(sha256: string, thumbExt: 'png' | 'jpg'): string {
   if (!isSafeSha256(sha256)) {
-    throw new Error('无效的资源哈希');
+    throw new Error(tr('无效的资源哈希'));
   }
   return `thumbs/${sha256.slice(0, 2)}/${sha256}.${thumbExt}`;
 }
@@ -146,14 +147,14 @@ export function assetThumbAbsPath(sha256: string, thumbExt: 'png' | 'jpg'): stri
 
 export function assetAiCacheAbsPath(sha256: string): string {
   if (!isSafeSha256(sha256)) {
-    throw new Error('无效的资源哈希');
+    throw new Error(tr('无效的资源哈希'));
   }
   return path.join(assetAiCacheDir(), sha256.slice(0, 2), `${sha256}.json`);
 }
 
 export function assetRecordAiMetaAbsPath(assetId: string): string {
   if (!isSafeAssetId(assetId)) {
-    throw new Error('无效的资源 ID');
+    throw new Error(tr('无效的资源 ID'));
   }
   return path.join(assetRecordAiMetaDir(), `${assetId}.json`);
 }
@@ -207,7 +208,7 @@ export async function defaultTrashAssetFile(target: string): Promise<void> {
 
 // ── Normalization & DTO conversion ────────────────────────────────────────────
 
-export function normalizeAssetName(raw: string, fallback = '未命名素材'): string {
+export function normalizeAssetName(raw: string, fallback = tr('未命名素材')): string {
   const cleaned = String(raw ?? '')
     .replace(/[\x00-\x1f\x7f]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -219,7 +220,7 @@ export function normalizeAssetName(raw: string, fallback = '未命名素材'): s
 export function deriveAssetDisplayName(fileName: string): string {
   const base = path.basename(String(fileName ?? '').trim());
   const stem = base.replace(/\.(?:png|jpe?g|webp|gif|avif|svg)$/i, '').trim();
-  return normalizeAssetName(stem || base, '未命名素材');
+  return normalizeAssetName(stem || base, tr('未命名素材'));
 }
 
 export function normalizeAssetTags(rawTags?: unknown): string[] {
@@ -360,6 +361,7 @@ export function toAssetSummary(record: LibraryAssetRecord): AssetSummary {
     ...(aiTags && aiTags.length > 0 ? { aiTags } : {}),
     description: record.description,
     ...(aiDescription ? { aiDescription } : {}),
+    ...(record.aiMeta?.summaryEn ? { aiDescriptionEn: record.aiMeta.summaryEn } : {}),
     ...(record.aiStatus ? { aiStatus: record.aiStatus } : {}),
     ...(aiSource ? { aiSource } : {}),
     ...(lockedFields && lockedFields.length > 0 ? { lockedFields } : {}),
@@ -553,11 +555,11 @@ export function readRasterDimensions(buf: Buffer, ext: Exclude<AssetExt, 'svg'>)
 
 export function assertSafePixelDimensions(width: number, height: number): void {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-    throw new Error('图片尺寸无效');
+    throw new Error(tr('图片尺寸无效'));
   }
   if (width > MAX_ASSET_DIMENSION || height > MAX_ASSET_DIMENSION || width * height > MAX_ASSET_PIXELS) {
     throw new Error(
-      `图片分辨率过大（${width}×${height}），超过单边 ${MAX_ASSET_DIMENSION}px / 64MP 安全上限`,
+      tr('图片分辨率过大（{0}×{1}），超过单边 {2}px / 64MP 安全上限', width, height, MAX_ASSET_DIMENSION),
     );
   }
 }
@@ -1084,7 +1086,7 @@ export function analyzeAndNormalizeSvg(rawSvg: string): AnalyzedSvgResult {
       'tagName' in n && getXmlLocalName(n.tagName.toLowerCase()) === 'svg',
   );
   if (!svgEl) {
-    throw new Error('SVG 缺少有效的 <svg> 根节点');
+    throw new Error(tr('SVG 缺少有效的 <svg> 根节点'));
   }
 
   // 1. Validate / auto-complete viewBox and dimensions
@@ -1096,12 +1098,12 @@ export function analyzeAndNormalizeSvg(rawSvg: string): AnalyzedSvgResult {
     (rawWidth !== null && rawWidth <= 0) ||
     (rawHeight !== null && rawHeight <= 0)
   ) {
-    throw new Error('SVG 尺寸无效（宽或高为 0）');
+    throw new Error(tr('SVG 尺寸无效（宽或高为 0）'));
   }
 
   let vb = parseViewBox(rawViewBox);
   if (rawViewBox !== undefined && (!vb || vb.width <= 0 || vb.height <= 0)) {
-    throw new Error('SVG viewBox 尺寸无效');
+    throw new Error(tr('SVG viewBox 尺寸无效'));
   }
   if (!vb) {
     if (rawWidth !== null && rawHeight !== null && rawWidth > 0 && rawHeight > 0) {
@@ -1218,7 +1220,7 @@ export function analyzeAndNormalizeSvg(rawSvg: string): AnalyzedSvgResult {
   walk(svgEl, { inDefs: false });
 
   if (drawableCount === 0) {
-    throw new Error('SVG 未包含有效的可见图形节点');
+    throw new Error(tr('SVG 未包含有效的可见图形节点'));
   }
 
   const hasComplexFeatures =
@@ -1591,7 +1593,7 @@ function sanitizeLoadedRecord(raw: unknown): LibraryAssetRecord | null {
   const now = new Date().toISOString();
   return {
     id: r.id,
-    name: normalizeAssetName(typeof r.name === 'string' ? r.name : '', '未命名素材'),
+    name: normalizeAssetName(typeof r.name === 'string' ? r.name : '', tr('未命名素材')),
     originalFileName:
       typeof r.originalFileName === 'string' && r.originalFileName.trim()
         ? r.originalFileName.trim().slice(0, 180)
@@ -1706,12 +1708,12 @@ async function rebuildManifestFromBlobs(): Promise<AssetLibraryManifest> {
           const analyzed = analyzeAndNormalizeSvg(bytes.toString('utf8'));
           items.push({
             id,
-            name: `恢复素材 ${sha256.slice(0, 6)}`,
+            name: tr('恢复素材 {0}', sha256.slice(0, 6)),
             originalFileName: `${sha256.slice(0, 12)}.svg`,
             kind: 'icon',
             scope: 'global',
             wikiId: null,
-            tags: ['已恢复'],
+            tags: [tr('已恢复')],
             description: '',
             iconColorMode: analyzed.svgMeta.isMonochrome ? 'monochrome' : 'multicolor',
             sha256,
@@ -1738,12 +1740,12 @@ async function rebuildManifestFromBlobs(): Promise<AssetLibraryManifest> {
           const thumbRelPath = existsSync(path.join(assetsRootDir(), candidateThumb)) ? candidateThumb : undefined;
           items.push({
             id,
-            name: `恢复素材 ${sha256.slice(0, 6)}`,
+            name: tr('恢复素材 {0}', sha256.slice(0, 6)),
             originalFileName: `${sha256.slice(0, 12)}.${ext}`,
             kind: dims && Math.max(dims.width, dims.height) <= 256 ? 'icon' : 'photo',
             scope: 'global',
             wikiId: null,
-            tags: ['已恢复'],
+            tags: [tr('已恢复')],
             description: '',
             sha256,
             ext,
@@ -2104,7 +2106,7 @@ export async function writeAssetAiCacheVisionSummary(
   summary: StudioMediaVisionSummary,
 ): Promise<void> {
   if (!isSafeSha256(sha256)) {
-    throw new Error('无效的资源哈希');
+    throw new Error(tr('无效的资源哈希'));
   }
   const cachePath = assetAiCacheAbsPath(sha256);
   await serializeAiCacheWrite(cachePath, async () => {
@@ -2127,11 +2129,11 @@ export async function writeAssetAiCacheSemanticMeta(
   meta: AssetAiSemanticMeta,
 ): Promise<void> {
   if (!isSafeSha256(sha256)) {
-    throw new Error('无效的资源哈希');
+    throw new Error(tr('无效的资源哈希'));
   }
   const sanitized = sanitizeAssetAiSemanticMeta(meta);
   if (!sanitized || sanitized.source === 'filename-text') {
-    throw new Error('无效的 AI 语义标注数据');
+    throw new Error(tr('无效的 AI 语义标注数据'));
   }
   const cachePath = assetAiCacheAbsPath(sha256);
   await serializeAiCacheWrite(cachePath, async () => {
@@ -2181,11 +2183,11 @@ export async function writeAssetRecordAiMeta(
   meta: AssetAiSemanticMeta,
 ): Promise<void> {
   if (!isSafeAssetId(assetId) || !isSafeSha256(sha256)) {
-    throw new Error('无效的资源 ID 或哈希');
+    throw new Error(tr('无效的资源 ID 或哈希'));
   }
   const sanitized = sanitizeAssetAiSemanticMeta(meta);
   if (!sanitized) {
-    throw new Error('无效的 AI 语义标注数据');
+    throw new Error(tr('无效的 AI 语义标注数据'));
   }
   const metaPath = assetRecordAiMetaAbsPath(assetId);
   await serializeAiCacheWrite(metaPath, async () => {

@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { net } from 'electron';
 import { readFile } from 'fs/promises';
 import {
@@ -31,7 +32,7 @@ export class GeminiError extends LlmError {}
 
 function apiKey(): string {
   const key = currentSettings().apiKey;
-  if (!key) throw new GeminiError('还没有配置 Gemini API Key，请先到「设置」里填写', 0);
+  if (!key) throw new GeminiError(tr('还没有配置 Gemini API Key，请先到「设置」里填写'), 0);
   return key;
 }
 
@@ -121,7 +122,7 @@ export async function uploadFile(
   const signal = options?.signal;
   if (signal?.aborted) throw makeAbortError(signal);
   const key = (options?.apiKey !== undefined ? options.apiKey : apiKey()).trim();
-  if (!key) throw new GeminiError('还没有配置 Gemini API Key，请先到「设置」里填写', 0);
+  if (!key) throw new GeminiError(tr('还没有配置 Gemini API Key，请先到「设置」里填写'), 0);
   const baseUrl = (options?.baseUrl ?? API).replace(/\/+$/, '');
   const doFetch: typeof fetch =
     options?.fetchImpl ?? ((net?.fetch ? net.fetch.bind(net) : globalThis.fetch) as typeof fetch);
@@ -130,7 +131,7 @@ export async function uploadFile(
   if (signal?.aborted) throw makeAbortError(signal);
 
   const startTimeoutMs = options?.startTimeoutMs ?? DEFAULT_FETCH_HEADERS_TIMEOUT_MS;
-  const startTimeout = createLinkedTimeoutSignal(startTimeoutMs, signal, '初始化 Gemini 文件上传超时，请稍后重试');
+  const startTimeout = createLinkedTimeoutSignal(startTimeoutMs, signal, tr('初始化 Gemini 文件上传超时，请稍后重试'));
   let start: Response;
   try {
     start = await check(
@@ -152,17 +153,17 @@ export async function uploadFile(
   } catch (err) {
     if (signal?.aborted) throw makeAbortError(signal);
     if (startTimeout.timedOut()) {
-      throw new GeminiError('初始化 Gemini 文件上传超时，请稍后重试', 0);
+      throw new GeminiError(tr('初始化 Gemini 文件上传超时，请稍后重试'), 0);
     }
     throw err;
   } finally {
     startTimeout.cleanup();
   }
   const uploadUrl = start.headers.get('x-goog-upload-url');
-  if (!uploadUrl) throw new GeminiError('上传失败：没有拿到上传地址', 0);
+  if (!uploadUrl) throw new GeminiError(tr('上传失败：没有拿到上传地址'), 0);
 
   const uploadTimeoutMs = options?.uploadTimeoutMs ?? DEFAULT_UPLOAD_TRANSFER_TIMEOUT_MS;
-  const uploadTimeout = createLinkedTimeoutSignal(uploadTimeoutMs, signal, '上传文件到 Gemini 超时，请稍后重试');
+  const uploadTimeout = createLinkedTimeoutSignal(uploadTimeoutMs, signal, tr('上传文件到 Gemini 超时，请稍后重试'));
   let file: { name?: string; state?: string; uri: string };
   try {
     const uploaded = await check(
@@ -181,7 +182,7 @@ export async function uploadFile(
   } catch (err) {
     if (signal?.aborted) throw makeAbortError(signal);
     if (uploadTimeout.timedOut()) {
-      throw new GeminiError('上传文件到 Gemini 超时，请稍后重试', 0);
+      throw new GeminiError(tr('上传文件到 Gemini 超时，请稍后重试'), 0);
     }
     throw err;
   } finally {
@@ -195,12 +196,12 @@ export async function uploadFile(
     if (signal?.aborted) throw makeAbortError(signal);
     const remainingBeforeSleep = pollDeadline - Date.now();
     if (remainingBeforeSleep <= 0) {
-      throw new GeminiError('Gemini 处理上传文件超时，请稍后重试', 0);
+      throw new GeminiError(tr('Gemini 处理上传文件超时，请稍后重试'), 0);
     }
     await sleepAbortable(Math.min(pollIntervalMs, remainingBeforeSleep), signal);
     const remainingForPoll = pollDeadline - Date.now();
     if (remainingForPoll <= 0) {
-      throw new GeminiError('Gemini 处理上传文件超时，请稍后重试', 0);
+      throw new GeminiError(tr('Gemini 处理上传文件超时，请稍后重试'), 0);
     }
     const pollTimeoutSignal = AbortSignal.timeout(remainingForPoll);
     const pollSignal = signal ? AbortSignal.any([signal, pollTimeoutSignal]) : pollTimeoutSignal;
@@ -216,12 +217,12 @@ export async function uploadFile(
     } catch (err) {
       if (signal?.aborted) throw makeAbortError(signal);
       if (pollTimeoutSignal.aborted || (err instanceof Error && err.name === 'TimeoutError')) {
-        throw new GeminiError('Gemini 处理上传文件超时，请稍后重试', 0);
+        throw new GeminiError(tr('Gemini 处理上传文件超时，请稍后重试'), 0);
       }
       throw err;
     }
   }
-  if (file.state === 'FAILED') throw new GeminiError('Gemini 处理上传的文件失败', 0);
+  if (file.state === 'FAILED') throw new GeminiError(tr('Gemini 处理上传的文件失败'), 0);
   return file.uri;
 }
 
@@ -439,7 +440,7 @@ export function isThinkingConfigError(message: string): boolean {
 
 export async function generateJson<T>(model: string, systemPrompt: string, parts: Part[], responseSchema: object, options: GenerateOptions = {}): Promise<T> {
   const key = options.apiKey !== undefined ? options.apiKey.trim() : apiKey();
-  if (!key) throw new GeminiError('还没有配置 Gemini API Key，请先到「设置」里填写', 0);
+  if (!key) throw new GeminiError(tr('还没有配置 Gemini API Key，请先到「设置」里填写'), 0);
   const baseUrl = (options.baseUrl ?? API).replace(/\/+$/, '');
   const doFetch: typeof fetch =
     options.fetchImpl ?? ((net?.fetch ? net.fetch.bind(net) : globalThis.fetch) as typeof fetch);
@@ -709,7 +710,7 @@ function throwNonSseGeminiError(sample: string): never {
   } catch (err) {
     if (err instanceof GeminiError) throw err;
   }
-  throw new GeminiError(`Gemini 流式接口返回了非 SSE 响应：${sample.slice(0, 180)}`, 502);
+  throw new GeminiError(tr('Gemini 流式接口返回了非 SSE 响应：{0}', sample.slice(0, 180)), 502);
 }
 
 async function fetchGeminiStreamOrJson(
@@ -753,13 +754,13 @@ function replyText(json: GeminiReply) {
 
 function parsed<T>(text: string, last: GeminiReply): T {
   if (!text) {
-    const reason = last.candidates?.[0]?.finishReason ?? last.promptFeedback?.blockReason ?? '未知原因';
-    throw new GeminiError(`Gemini 没有返回内容（${reason}）`, 0);
+    const reason = last.candidates?.[0]?.finishReason ?? last.promptFeedback?.blockReason ?? tr('未知原因');
+    throw new GeminiError(tr('Gemini 没有返回内容（{0}）', reason), 0);
   }
   try {
     return parseModelJson<T>(text);
   } catch {
-    throw Object.assign(new GeminiError(`Gemini 返回了无效的 JSON：${text.slice(0, 140)}`, 502), {
+    throw Object.assign(new GeminiError(tr('Gemini 返回了无效的 JSON：{0}', text.slice(0, 140)), 502), {
       partialText: text,
     });
   }
@@ -870,7 +871,7 @@ async function streamOnceToolOrJson<T>(
   const ingestReply = (reply: GeminiReply) => {
     if (reply.error) {
       throw new GeminiError(
-        reply.error.message ?? 'Gemini 中途出错',
+        reply.error.message ?? tr('Gemini 中途出错'),
         classifySseErrorStatus(reply.error.code, reply.error.status, reply.error.message),
       );
     }
@@ -906,14 +907,14 @@ async function streamOnceToolOrJson<T>(
     try {
       parsedBody = JSON.parse(rawJson);
     } catch {
-      throw new GeminiError(`Gemini 返回了无效 JSON 响应：${rawJson.slice(0, 180)}`, 502);
+      throw new GeminiError(tr('Gemini 返回了无效 JSON 响应：{0}', rawJson.slice(0, 180)), 502);
     }
     const items = Array.isArray(parsedBody) ? parsedBody : [parsedBody];
     for (const item of items) {
       if (item && typeof item === 'object') ingestReply(item as GeminiReply);
     }
   } else {
-    if (!res.body) throw new GeminiError('Gemini 没有返回内容（空响应）', 0);
+    if (!res.body) throw new GeminiError(tr('Gemini 没有返回内容（空响应）'), 0);
     const reader = res.body.getReader();
     const sse = new SseReader();
     const idleMs = options.streamIdleTimeoutMs ?? SSE_CHUNK_IDLE_TIMEOUT_MS;
@@ -972,7 +973,7 @@ async function streamOnce<T>(
   const ingestReply = (reply: GeminiReply) => {
     if (reply.error) {
       throw new GeminiError(
-        reply.error.message ?? 'Gemini 中途出错',
+        reply.error.message ?? tr('Gemini 中途出错'),
         classifySseErrorStatus(reply.error.code, reply.error.status, reply.error.message),
       );
     }
@@ -1003,14 +1004,14 @@ async function streamOnce<T>(
     try {
       parsedBody = JSON.parse(rawJson);
     } catch {
-      throw new GeminiError(`Gemini 返回了无效 JSON 响应：${rawJson.slice(0, 180)}`, 502);
+      throw new GeminiError(tr('Gemini 返回了无效 JSON 响应：{0}', rawJson.slice(0, 180)), 502);
     }
     const items = Array.isArray(parsedBody) ? parsedBody : [parsedBody];
     for (const item of items) {
       if (item && typeof item === 'object') ingestReply(item as GeminiReply);
     }
   } else {
-    if (!res.body) throw new GeminiError('Gemini 没有返回内容（空响应）', 0);
+    if (!res.body) throw new GeminiError(tr('Gemini 没有返回内容（空响应）'), 0);
     const reader = res.body.getReader();
     const sse = new SseReader();
     const idleMs = options.streamIdleTimeoutMs ?? SSE_CHUNK_IDLE_TIMEOUT_MS;
@@ -1042,7 +1043,7 @@ async function streamOnce<T>(
     cachedInputTokens: usage ? (usage.cachedContentTokenCount ?? 0) : null,
     thoughtTokens: usage ? (usage.thoughtsTokenCount ?? 0) : null,
     outputTokens: usage?.candidatesTokenCount ?? null,
-    thinking: thinkingConfig ? Object.entries(thinkingConfig).flat().join(' ') : '模型默认',
+    thinking: thinkingConfig ? Object.entries(thinkingConfig).flat().join(' ') : tr('模型默认'),
   });
   return parsed<T>(text, last);
 }
@@ -1073,7 +1074,7 @@ interface GeminiReply {
 // Models this key can call generateContent on. Doubles as the key check in the settings page.
 export async function listModels(key = apiKey()): Promise<ModelOption[]> {
   const effectiveKey = key.trim();
-  if (!effectiveKey) throw new GeminiError('还没有配置 Gemini API Key，请先到「设置」里填写', 0);
+  if (!effectiveKey) throw new GeminiError(tr('还没有配置 Gemini API Key，请先到「设置」里填写'), 0);
   const models: ModelOption[] = [];
   let pageToken = '';
   let pages = 0;
@@ -1113,7 +1114,7 @@ export async function listModels(key = apiKey()): Promise<ModelOption[]> {
 // One tiny request, to tell the user whether this model answers and how fast.
 export async function pingModel(model: string, key = apiKey()): Promise<number> {
   const effectiveKey = key.trim();
-  if (!effectiveKey) throw new GeminiError('还没有配置 Gemini API Key，请先到「设置」里填写', 0);
+  if (!effectiveKey) throw new GeminiError(tr('还没有配置 Gemini API Key，请先到「设置」里填写'), 0);
   const started = Date.now();
   await check(
     await net.fetch(`${API}/v1beta/models/${normalizeGeminiModelSegment(model)}:generateContent`, {

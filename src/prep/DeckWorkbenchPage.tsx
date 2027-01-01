@@ -1,3 +1,5 @@
+import { tr, uiLocale } from '../../electron/i18n';
+import { useUiLocale } from '../shared/useUiLocale';
 import {
   RiArrowDownLine,
   RiArrowDownSLine,
@@ -191,7 +193,7 @@ function readSavedWorkbenchWidth(): number {
 }
 
 function cleanRpcError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '操作失败');
+  const raw = err instanceof Error ? err.message : String(err ?? tr('操作失败'));
   return raw.replace(/^Error invoking remote method '[^']+': (\w*Error: )?/, '');
 }
 
@@ -260,6 +262,7 @@ const LazyPdfSlideThumb = memo(function LazyPdfSlideThumb({
   variant: 'row' | 'modal';
   active: boolean;
 }) {
+  useUiLocale();
   const hostRef = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState(variant === 'modal');
 
@@ -283,10 +286,10 @@ const LazyPdfSlideThumb = memo(function LazyPdfSlideThumb({
       ) : (
         <div className="studio-sb-thumb__fallback" aria-hidden="true">
           <span className="studio-sb-thumb__fallback-ch">
-            {hidden ? '隐藏页' : `P${String(slideIndex + 1).padStart(2, '0')}`}
+            {hidden ? tr('隐藏页') : `P${String(slideIndex + 1).padStart(2, '0')}`}
           </span>
           <strong className="studio-sb-thumb__fallback-title">
-            {title || `第 ${slideIndex + 1} 页`}
+            {title || tr('第 {0} 页', slideIndex + 1)}
           </strong>
         </div>
       )}
@@ -482,6 +485,7 @@ export const DeckWorkbenchPage = memo(
     },
     ref,
   ) {
+    useUiLocale();
     const { message } = AntApp.useApp();
     const studioTheme = useStudioTheme();
     const isPdf = isPdfPath(deck.sourcePath);
@@ -489,7 +493,7 @@ export const DeckWorkbenchPage = memo(
     const displayTitle = deckTitle(deck.name);
     const hasTiming = Boolean(deck.timing && deck.timing.talkSec > 0);
     const liveSlideNum = isPdf ? (showing ? pptSlide : null) : pptSlide;
-    const liveBadgeLabel = showing ? '正在放映' : 'PPT 当前页';
+    const liveBadgeLabel = showing ? tr('正在放映') : tr('PPT 当前页');
 
     const deckSlidesRef = useRef(deck.slides);
     deckSlidesRef.current = deck.slides;
@@ -901,7 +905,7 @@ export const DeckWorkbenchPage = memo(
         id: ds.id || `ds-idx-${ds.index}`,
         layoutId: ds.light ? 'chapter' : 'external',
         chapter: '',
-        title: ds.title || `第 ${ds.index} 页`,
+        title: ds.title || tr('第 {0} 页', ds.index),
         conclusion: '',
         skip: Boolean(ds.hidden),
         status: ds.status,
@@ -912,7 +916,7 @@ export const DeckWorkbenchPage = memo(
         cardsStale: false,
         budgetSec: deck.timing?.slides[ds.index]?.budgetSec ?? 60,
       }));
-    }, [deck.slides, deck.timing]);
+    }, [uiLocale(), deck.slides, deck.timing]);
 
     const slideExtras = useMemo<StoryboardSlideExtra[]>(() => {
       return deck.slides.map((ds) => ({
@@ -949,30 +953,30 @@ export const DeckWorkbenchPage = memo(
       if (prepRunning && prepProgress) {
         const label =
           prepProgress.stage === 'reading'
-            ? '正在读取演示文稿页面…'
+            ? tr('正在读取演示文稿页面…')
             : prepProgress.stage === 'exporting'
-              ? '正在导出幻灯片画面…'
+              ? tr('正在导出幻灯片画面…')
               : prepProgress.stage === 'uploading'
-                ? '正在上传页面画面…'
+                ? tr('正在上传页面画面…')
                 : prepProgress.total > 0
-                  ? `正在逐页生成口播稿（${prepProgress.done} / ${prepProgress.total}）…`
-                  : '正在生成口播稿…';
+                  ? tr('正在逐页生成口播稿（{0} / {1}）…', prepProgress.done, prepProgress.total)
+                  : tr('正在生成口播稿…');
         return { stage: 'scripts', label, done: prepProgress.done, total: prepProgress.total };
       }
       if (chatRunning && scriptState?.progress) {
         return {
           stage: 'scripts',
-          label: scriptState.progress.text || '讲稿助手正在处理…',
+          label: scriptState.progress.text || tr('讲稿助手正在处理…'),
           done: scriptState.progress.done ?? 0,
           total: scriptState.progress.total ?? 0,
         };
       }
       return null;
-    }, [prepRunning, prepProgress, chatRunning, scriptState?.progress]);
+    }, [uiLocale(), prepRunning, prepProgress, chatRunning, scriptState?.progress]);
 
     const activeShortStatus = useMemo(
       () => deriveActiveRunHeadline(visibleActiveTurn, storyboardProgress),
-      [visibleActiveTurn, storyboardProgress],
+      [uiLocale(), visibleActiveTurn, storyboardProgress],
     );
 
     // ── Guard Helpers ──
@@ -1025,7 +1029,7 @@ export const DeckWorkbenchPage = memo(
         if (!target) return false;
         try {
           await api.updateCards(target.index, cards, deck.id);
-          if (!opts?.silent) message.success(`P${target.index} 讲稿已保存`);
+          if (!opts?.silent) message.success(tr('P{0} 讲稿已保存', target.index));
           return true;
         } catch (err) {
           message.error(cleanRpcError(err));
@@ -1182,7 +1186,7 @@ export const DeckWorkbenchPage = memo(
         setRefTarget({
           slideIndex: zeroIdx,
           slideId: ds.id || `ds-idx-${ds.index}`,
-          label: `P${pad} 讲稿 · ${ds.title || `第 ${zeroIdx + 1} 页`}`,
+          label: tr('P{0} 讲稿 · {1}', pad, ds.title || tr('第 {0} 页', zeroIdx + 1)),
           snippet,
         });
         setWorkbenchCollapsed(false);
@@ -1420,7 +1424,7 @@ export const DeckWorkbenchPage = memo(
             }, 1800);
           })
           .catch(() => {
-            message.error('复制失败，请手动选中复制');
+            message.error(tr('复制失败，请手动选中复制'));
           });
       },
       [message],
@@ -1521,7 +1525,7 @@ export const DeckWorkbenchPage = memo(
         items.push(
           <div key="drift" className="desk__notice desk__notice--accent" role="status">
             <RiInformationLine size={14} className="desk__notice-ico" />
-            <span className="desk__notice-text">原演示文稿改过了：{driftText(drift)}。</span>
+            <span className="desk__notice-text">{tr('原演示文稿改过了：{0}。', driftText(drift))}</span>
             <button
               type="button"
               className="desk__notice-btn desk__notice-btn--primary"
@@ -1530,7 +1534,7 @@ export const DeckWorkbenchPage = memo(
                 void flushDirtyScripts().finally(() => setSyncOpen(true));
               }}
             >
-              同步改动
+              {tr('同步改动')}
             </button>
           </div>,
         );
@@ -1539,14 +1543,14 @@ export const DeckWorkbenchPage = memo(
           <div key="count" className="desk__notice" role="status">
             <RiInformationLine size={14} className="desk__notice-ico" />
             <span className="desk__notice-text">
-              PowerPoint 里现在是 {open.slideCount} 页，工作台里是 {deck.slides.length} 页。在 PowerPoint 里保存（{formatShortcutLabel('⌘S')}）后即可同步。
+              {tr('PowerPoint 里现在是 {0} 页，工作台里是 {1} 页。在 PowerPoint 里保存（{2}）后即可同步。', open.slideCount, deck.slides.length, formatShortcutLabel('⌘S'))}
             </span>
           </div>,
         );
       }
       if (items.length === 0) return null;
       return <div className="desk__notices">{items}</div>;
-    }, [
+    }, [uiLocale(),
       scriptHasKey,
       studioAgent,
       llmProfiles,
@@ -1573,16 +1577,16 @@ export const DeckWorkbenchPage = memo(
         {
           key: 'brief',
           icon: <RiBookOpenLine size={14} />,
-          label: '背景资料',
-          extra: deckHasBrief ? briefSummaryText(deck.brief) : '未填',
+          label: tr('背景资料'),
+          extra: deckHasBrief ? briefSummaryText(deck.brief) : tr('未填'),
         },
         ...(deck.timing && deck.slides.some((s) => s.cards)
           ? [
               {
                 key: 'trims',
                 icon: <RiCompass3Line size={14} />,
-                label: 'AI 取舍建议',
-                extra: deck.slides.some((s) => s.trim) ? '重新生成' : '未生成',
+                label: tr('AI 取舍建议'),
+                extra: deck.slides.some((s) => s.trim) ? tr('重新生成') : tr('未生成'),
                 disabled: effectiveRunning,
               },
             ]
@@ -1590,8 +1594,8 @@ export const DeckWorkbenchPage = memo(
         {
           key: 'sync',
           icon: <RiLoopLeftLine size={14} />,
-          label: '同步外部修改',
-          extra: drift ? '有改动' : '已是最新',
+          label: tr('同步外部修改'),
+          extra: drift ? tr('有改动') : tr('已是最新'),
           disabled: effectiveRunning || !drift,
         },
         ...(!isPdf
@@ -1600,14 +1604,14 @@ export const DeckWorkbenchPage = memo(
               {
                 key: 'open-ppt',
                 icon: <RiExternalLinkLine size={14} />,
-                label: '在 PowerPoint 中打开',
+                label: tr('在 PowerPoint 中打开'),
               },
               ...(onRedesignPptx
                 ? [
                     {
                       key: 'redesign',
                       icon: <RiSparkling2Line size={14} />,
-                      label: '导入创作坊翻新排版',
+                      label: tr('导入创作坊翻新排版'),
                       disabled: effectiveRunning,
                     },
                   ]
@@ -1618,19 +1622,19 @@ export const DeckWorkbenchPage = memo(
         {
           key: 'regenerate',
           icon: <RiSparkling2Line size={14} />,
-          label: '重新生成全部',
+          label: tr('重新生成全部'),
           disabled: effectiveRunning,
         },
         { type: 'divider' as const },
         {
           key: 'delete',
           icon: <RiDeleteBinLine size={14} />,
-          label: '删除这份文稿…',
+          label: tr('删除这份文稿…'),
           danger: true,
           disabled: effectiveRunning,
         },
       ],
-      [
+      [uiLocale(),
         deckHasBrief,
         deck.brief,
         deck.timing,
@@ -1709,12 +1713,12 @@ export const DeckWorkbenchPage = memo(
               className={`deck-wb-source-pill ${showing ? 'is-showing' : open ? 'is-open' : ''}`}
               title={
                 showing
-                  ? '正在放映'
+                  ? tr('正在放映')
                   : open
-                    ? 'PowerPoint 已打开此演示文稿'
+                    ? tr('PowerPoint 已打开此演示文稿')
                     : isPdf
-                      ? '导入的 PDF 演示文稿'
-                      : '导入的 PowerPoint 演示文稿'
+                      ? tr('导入的 PDF 演示文稿')
+                      : tr('导入的 PowerPoint 演示文稿')
               }
             >
               {(showing || open) && <i className="deck-wb-source-pill__dot" aria-hidden="true" />}
@@ -1735,7 +1739,7 @@ export const DeckWorkbenchPage = memo(
                         <span className="auro-menu-row">
                           <span className="auro-menu-row__label">{w.name}</span>
                           <span className="auro-menu-row__meta">
-                            {w.rawCount} 资料 · {w.qaCount} 题
+                            {tr('{0} 资料 · {1} 题', w.rawCount, w.qaCount)}
                           </span>
                           {deck.wikiId === w.id && (
                             <RiCheckLine size={13} className="auro-menu-row__check" aria-hidden="true" />
@@ -1749,7 +1753,7 @@ export const DeckWorkbenchPage = memo(
                           { type: 'divider' as const },
                           {
                             key: '__none__',
-                            label: '移至未归类文稿',
+                            label: tr('移至未归类文稿'),
                             onClick: () => void handleAssignWiki(null),
                           },
                         ]
@@ -1760,21 +1764,21 @@ export const DeckWorkbenchPage = memo(
                 <button
                   type="button"
                   className="studio-pill-btn studio-no-drag"
-                  title="设置当前文稿所属项目空间（自动读取项目资料与答辩真题）"
+                  title={tr('设置当前文稿所属项目空间（自动读取项目资料与答辩真题）')}
                 >
                   {boundWiki ? (
                     <ProjectIcon icon={boundWiki.icon} size={13} />
                   ) : (
                     <RiBookMarkedLine size={13} />
                   )}
-                  <span className="deck-wb-wiki-label">{boundWiki?.name ?? '归属项目'}</span>
+                  <span className="deck-wb-wiki-label">{boundWiki?.name ?? tr('归属项目')}</span>
                   <RiArrowDownSLine size={12} />
                 </button>
               </Dropdown>
             )}
 
             {deck.studio?.studioId && onOpenInStudio && (
-              <Tooltip title="回到 PPT 创作坊修改幻灯片版面或文字">
+              <Tooltip title={tr('回到 PPT 创作坊修改幻灯片版面或文字')}>
                 <button
                   type="button"
                   className="studio-pill-btn studio-no-drag"
@@ -1783,13 +1787,13 @@ export const DeckWorkbenchPage = memo(
                   }}
                 >
                   <RiSparkling2Line size={13} />
-                  <span className="studio-compact-hide">改幻灯片</span>
+                  <span className="studio-compact-hide">{tr('改幻灯片')}</span>
                 </button>
               </Tooltip>
             )}
           </div>
 
-          <nav className="studio-steps overview-segments studio-no-drag" aria-label="外部文稿工作视图">
+          <nav className="studio-steps overview-segments studio-no-drag" aria-label={tr('外部文稿工作视图')}>
             <button
               type="button"
               className={`studio-step-btn ${viewTab === 'script' ? 'on' : ''}`}
@@ -1797,10 +1801,10 @@ export const DeckWorkbenchPage = memo(
               onClick={() => handleSwitchViewTab('script')}
             >
               <RiFileTextLine size={13} />
-              <span className="studio-step-label">讲稿</span>
+              <span className="studio-step-label">{tr('讲稿')}</span>
               {scriptReadyCount > 0 && <span className="studio-step-count">{scriptReadyCount}</span>}
               {effectiveRunning && viewTab !== 'script' && (
-                <span className="studio-step-live-dot" title="讲稿任务运行中" aria-label="运行中" />
+                <span className="studio-step-live-dot" title={tr('讲稿任务运行中')} aria-label={tr('运行中')} />
               )}
             </button>
             <button
@@ -1810,14 +1814,14 @@ export const DeckWorkbenchPage = memo(
               onClick={() => handleSwitchViewTab('browse')}
             >
               <RiSlideshowLine size={13} />
-              <span className="studio-step-label">浏览</span>
+              <span className="studio-step-label">{tr('浏览')}</span>
               <span className="studio-step-count">{deck.slides.length}</span>
             </button>
           </nav>
 
           <div className="studio-topbar__actions studio-no-drag">
             <Space.Compact size="small">
-              <Tooltip title={`从第 1 页开始放映 · ${formatShortcutLabel('⇧⌘↩')}`}>
+              <Tooltip title={tr('从第 1 页开始放映 · {0}', formatShortcutLabel('⇧⌘↩'))}>
                 <Button
                   type="primary"
                   icon={<RiPlayFill size={14} />}
@@ -1826,7 +1830,7 @@ export const DeckWorkbenchPage = memo(
                     void flushDirtyScripts().finally(() => onStartShow(deck.sourcePath, 1, 'stage'));
                   }}
                 >
-                  放映
+                  {tr('放映')}
                 </Button>
               </Tooltip>
               <Dropdown
@@ -1835,10 +1839,10 @@ export const DeckWorkbenchPage = memo(
                 placement="bottomRight"
                 menu={{
                   items: [
-                    { key: 'start', label: '从第 1 页放映', extra: formatShortcutLabel('⇧⌘↩') },
+                    { key: 'start', label: tr('从第 1 页放映'), extra: formatShortcutLabel('⇧⌘↩') },
                     {
                       key: 'current',
-                      label: `从当前页（P${selected.index}）放映`,
+                      label: tr('从当前页（P{0}）放映', selected.index),
                       extra: formatShortcutLabel('⌘↩'),
                     },
                     ...(!isPdf
@@ -1846,7 +1850,7 @@ export const DeckWorkbenchPage = memo(
                           { type: 'divider' as const },
                           {
                             key: 'powerpoint',
-                            label: '在 PowerPoint 中放映（保留原动画/视频）',
+                            label: tr('在 PowerPoint 中放映（保留原动画/视频）'),
                           },
                         ]
                       : []),
@@ -1862,7 +1866,7 @@ export const DeckWorkbenchPage = memo(
                   },
                 }}
               >
-                <Button type="primary" icon={<RiArrowDownSLine size={14} />} aria-label="放映选项" />
+                <Button type="primary" icon={<RiArrowDownSLine size={14} />} aria-label={tr('放映选项')} />
               </Dropdown>
             </Space.Compact>
 
@@ -1882,8 +1886,8 @@ export const DeckWorkbenchPage = memo(
               <button
                 type="button"
                 className="icon-button studio-more-btn"
-                aria-label="更多操作"
-                title={drift ? '更多操作（检测到外部演示文稿有改动）' : '背景资料、取舍建议、同步与文稿管理'}
+                aria-label={tr('更多操作')}
+                title={drift ? tr('更多操作（检测到外部演示文稿有改动）') : tr('背景资料、取舍建议、同步与文稿管理')}
               >
                 <RiMoreFill size={17} />
                 {drift && <i className="studio-more-btn__dot" />}
@@ -1891,14 +1895,14 @@ export const DeckWorkbenchPage = memo(
             </Dropdown>
 
             <Tooltip
-              title={workbenchCollapsed ? '展开右侧讲稿工作台' : '收起右侧讲稿工作台'}
+              title={workbenchCollapsed ? tr('展开右侧讲稿工作台') : tr('收起右侧讲稿工作台')}
               placement="bottomRight"
             >
               <button
                 type="button"
                 className={`icon-button studio-wb-toggle-btn ${!workbenchCollapsed ? 'is-active' : ''}`}
                 onClick={() => setWorkbenchCollapsed((v) => !v)}
-                aria-label={workbenchCollapsed ? '展开右侧讲稿工作台' : '收起右侧讲稿工作台'}
+                aria-label={workbenchCollapsed ? tr('展开右侧讲稿工作台') : tr('收起右侧讲稿工作台')}
                 aria-pressed={!workbenchCollapsed}
               >
                 <SidebarIcon size={16} side="right" />
@@ -1918,9 +1922,9 @@ export const DeckWorkbenchPage = memo(
           ref={bodyRef}
           className={`studio-body ${resizingWorkbench ? 'is-resizing-wb' : ''}`}
         >
-          <main className="studio-stage" aria-label={viewTab === 'script' ? '讲稿分镜台' : '只读幻灯片浏览'}>
+          <main className="studio-stage" aria-label={viewTab === 'script' ? tr('讲稿分镜台') : tr('只读幻灯片浏览')}>
             <ErrorBoundary
-              label={viewTab === 'script' ? '讲稿分镜台' : '幻灯片浏览'}
+              label={viewTab === 'script' ? tr('讲稿分镜台') : tr('幻灯片浏览')}
               resetKey={`${deck.id}:${viewTab}`}
             >
               {viewTab === 'script' ? (
@@ -1998,11 +2002,11 @@ export const DeckWorkbenchPage = memo(
               className={`studio-wb-resizer ${resizingWorkbench ? 'is-dragging' : ''}`}
               role="separator"
               aria-orientation="vertical"
-              aria-label="拖拽调整右侧讲稿工作台宽度（双击恢复默认）"
+              aria-label={tr('拖拽调整右侧讲稿工作台宽度（双击恢复默认）')}
               aria-valuemin={WORKBENCH_MIN_WIDTH}
               aria-valuemax={WORKBENCH_MAX_WIDTH}
               aria-valuenow={workbenchWidth}
-              title="拖拽调整宽度（双击恢复默认）"
+              title={tr('拖拽调整宽度（双击恢复默认）')}
               onPointerDown={handleWorkbenchResizePointerDown}
               onPointerMove={handleWorkbenchResizePointerMove}
               onPointerUp={finishWorkbenchResize}
@@ -2022,12 +2026,12 @@ export const DeckWorkbenchPage = memo(
             ]
               .filter(Boolean)
               .join(' ')}
-            aria-label="讲稿工作台"
+            aria-label={tr('讲稿工作台')}
             aria-hidden={workbenchCollapsed || undefined}
             {...dropProps}
           >
             <div className="studio-workbench__head">
-              <div className="studio-subtabs" role="tablist" aria-label="右侧讲稿面板">
+              <div className="studio-subtabs" role="tablist" aria-label={tr('右侧讲稿面板')}>
                 <button
                   type="button"
                   role="tab"
@@ -2035,17 +2039,17 @@ export const DeckWorkbenchPage = memo(
                   className={rightTab === 'chat' ? 'is-on' : ''}
                   onClick={() => setRightTab('chat')}
                 >
-                  讲稿助手
+                  {tr('讲稿助手')}
                 </button>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={rightTab === 'script-history'}
                   className={rightTab === 'script-history' ? 'is-on' : ''}
-                  title="查看并恢复当前选中页的讲稿修订记录"
+                  title={tr('查看并恢复当前选中页的讲稿修订记录')}
                   onClick={() => setRightTab('script-history')}
                 >
-                  <span>讲稿历史</span>
+                  <span>{tr('讲稿历史')}</span>
                   {currentScriptRevisions.length > 0 && (
                     <span className="studio-subtab-badge studio-subtab-badge--neutral">
                       {currentScriptRevisions.length}
@@ -2060,18 +2064,18 @@ export const DeckWorkbenchPage = memo(
                     placement="bottomRight"
                     title={
                       deckHasBrief
-                        ? `背景资料（${briefSummaryText(deck.brief)}）`
-                        : '补充汇报背景、立场边界与参考文档'
+                        ? tr('背景资料（{0}）', briefSummaryText(deck.brief))
+                        : tr('补充汇报背景、立场边界与参考文档')
                     }
                   >
                     <button
                       type="button"
                       className="studio-chat-bar__btn studio-wb-head-btn"
-                      aria-label="背景资料"
+                      aria-label={tr('背景资料')}
                       onClick={() => setBriefOpen(true)}
                     >
                       <RiFileTextLine size={14} aria-hidden="true" />
-                      <span className="studio-wb-head-btn__label">资料</span>
+                      <span className="studio-wb-head-btn__label">{tr('资料')}</span>
                       {briefFilesCount > 0 ? (
                         <span className="studio-chat-bar__count">{briefFilesCount}</span>
                       ) : deckHasBrief ? (
@@ -2095,13 +2099,13 @@ export const DeckWorkbenchPage = memo(
                           style={studioTheme.contrastStyle}
                         >
                           <div className="studio-session-pop__head">
-                            <span>讲稿历史会话</span>
-                            <span>{sessions.length} 个</span>
+                            <span>{tr('讲稿历史会话')}</span>
+                            <span>{tr('{0} 个', sessions.length)}</span>
                           </div>
                           <div
                             className="studio-session-pop__list"
                             role="listbox"
-                            aria-label="切换讲稿对话会话"
+                            aria-label={tr('切换讲稿对话会话')}
                           >
                             {sessions.map((sess) => {
                               const isCurrent = sess.id === activeSessionId;
@@ -2127,7 +2131,7 @@ export const DeckWorkbenchPage = memo(
                                       {sess.title}
                                     </span>
                                     <span className="studio-session-pop__meta">
-                                      {sess.messageCount} 条{tokenLabel ? ` · ${tokenLabel}` : ''}
+                                      {tr('{0} 条', sess.messageCount)}{tokenLabel ? ` · ${tokenLabel}` : ''}
                                     </span>
                                   </button>
                                   {isCurrent && (
@@ -2140,10 +2144,10 @@ export const DeckWorkbenchPage = memo(
                                   {sessions.length > 1 &&
                                     (sess.messageCount > 0 ? (
                                       <Popconfirm
-                                        title={`删除会话「${sess.title}」？`}
-                                        description="当前各页讲稿内容与修订历史会保留，仅删除该对话记录。"
-                                        okText="删除"
-                                        cancelText="取消"
+                                        title={tr('删除会话「{0}」？', sess.title)}
+                                        description={tr('当前各页讲稿内容与修订历史会保留，仅删除该对话记录。')}
+                                        okText={tr('删除')}
+                                        cancelText={tr('取消')}
                                         okButtonProps={{ danger: true }}
                                         onConfirm={() => void handleDeleteSession(sess.id)}
                                       >
@@ -2151,8 +2155,8 @@ export const DeckWorkbenchPage = memo(
                                           type="button"
                                           className="studio-session-pop__del"
                                           disabled={effectiveRunning}
-                                          aria-label={`删除会话「${sess.title}」`}
-                                          title="删除此会话记录"
+                                          aria-label={tr('删除会话「{0}」', sess.title)}
+                                          title={tr('删除此会话记录')}
                                           onClick={(e) => e.stopPropagation()}
                                         >
                                           <RiCloseLine size={12} />
@@ -2163,8 +2167,8 @@ export const DeckWorkbenchPage = memo(
                                         type="button"
                                         className="studio-session-pop__del"
                                         disabled={effectiveRunning}
-                                        aria-label={`删除会话「${sess.title}」`}
-                                        title="删除此会话记录"
+                                        aria-label={tr('删除会话「{0}」', sess.title)}
+                                        title={tr('删除此会话记录')}
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           void handleDeleteSession(sess.id);
@@ -2187,24 +2191,24 @@ export const DeckWorkbenchPage = memo(
                               onClick={() => void handleNewSession()}
                             >
                               <RiChatNewLine size={13} />
-                              <span>新建讲稿对话</span>
+                              <span>{tr('新建讲稿对话')}</span>
                             </button>
                           </div>
                         </div>
                       }
                     >
                       <Tooltip
-                        title={`切换讲稿历史会话（共 ${sessions.length} 个）`}
+                        title={tr('切换讲稿历史会话（共 {0} 个）', sessions.length)}
                         placement="bottomRight"
                       >
                         <button
                           type="button"
                           className="studio-chat-bar__btn studio-wb-head-btn"
                           disabled={effectiveRunning}
-                          aria-label="切换讲稿历史会话"
+                          aria-label={tr('切换讲稿历史会话')}
                         >
                           <RiHistoryLine size={14} aria-hidden="true" />
-                          <span className="studio-wb-head-btn__label">历史</span>
+                          <span className="studio-wb-head-btn__label">{tr('历史')}</span>
                           <span className="studio-chat-bar__count">{sessions.length}</span>
                         </button>
                       </Tooltip>
@@ -2215,8 +2219,8 @@ export const DeckWorkbenchPage = memo(
                     placement="bottomRight"
                     title={
                       messages.length === 0 && !visibleActiveTurn
-                        ? '当前已是全新空白会话'
-                        : '新建讲稿对话会话（清空上下文降低 Token 消耗，已生成的讲稿完整保留）'
+                        ? tr('当前已是全新空白会话')
+                        : tr('新建讲稿对话会话（清空上下文降低 Token 消耗，已生成的讲稿完整保留）')
                     }
                   >
                     <button
@@ -2224,10 +2228,10 @@ export const DeckWorkbenchPage = memo(
                       className="studio-chat-bar__btn studio-wb-head-btn"
                       disabled={effectiveRunning || (messages.length === 0 && !visibleActiveTurn)}
                       onClick={() => void handleNewSession()}
-                      aria-label="新建讲稿对话会话"
+                      aria-label={tr('新建讲稿对话会话')}
                     >
                       <RiChatNewLine size={14} aria-hidden="true" />
-                      <span className="studio-wb-head-btn__label">新对话</span>
+                      <span className="studio-wb-head-btn__label">{tr('新对话')}</span>
                     </button>
                   </Tooltip>
                 </div>
@@ -2235,7 +2239,7 @@ export const DeckWorkbenchPage = memo(
             </div>
 
             <ErrorBoundary
-              label={rightTab === 'chat' ? '讲稿助手' : '讲稿历史'}
+              label={rightTab === 'chat' ? tr('讲稿助手') : tr('讲稿历史')}
               resetKey={`${deck.id}:${rightTab}:${activeSessionId ?? ''}:${currentSlideId ?? ''}`}
             >
               {!scriptHasKey && (() => {
@@ -2305,50 +2309,50 @@ export const DeckWorkbenchPage = memo(
                           )}
                         </span>
                         <strong>
-                          {sessions.length > 1 ? '新的讲稿对话' : '和 AI 一起打磨讲稿'}
+                          {sessions.length > 1 ? tr('新的讲稿对话') : tr('和 AI 一起打磨讲稿')}
                         </strong>
                         <p>
                           {scriptReadyCount === 0
-                            ? '结合每页画面、备注与背景资料，按目标时长起草或逐页打磨口播稿。'
-                            : '结合每页画面、备注与资料，逐页或全篇润色口播稿。'}
+                            ? tr('结合每页画面、备注与背景资料，按目标时长起草或逐页打磨口播稿。')
+                            : tr('结合每页画面、备注与资料，逐页或全篇润色口播稿。')}
                         </p>
                         <div className="studio-chat-welcome__chips">
                           {(scriptReadyCount === 0
                             ? [
                                 {
-                                  label: '全篇生成连贯口播稿',
-                                  text: '请结合每页画面、演讲者备注与背景资料，生成一套上下连贯的全篇口播稿与提词卡。',
+                                  label: tr('全篇生成连贯口播稿'),
+                                  text: tr('请结合每页画面、演讲者备注与背景资料，生成一套上下连贯的全篇口播稿与提词卡。'),
                                   scope: 'all-slides' as StudioEditScope,
                                 },
                                 {
                                   label: hasTiming
-                                    ? `按 ${Math.round((deck.timing?.talkSec ?? 900) / 60)} 分钟节奏出稿`
-                                    : '按 15 分钟节奏规划讲稿',
-                                  text: `请按 ${Math.round((deck.timing?.talkSec ?? 900) / 60)} 分钟总时长，为全篇生成节奏紧凑的口播稿，封面和目录页简洁带过。`,
+                                    ? tr('按 {0} 分钟节奏出稿', Math.round((deck.timing?.talkSec ?? 900) / 60))
+                                    : tr('按 15 分钟节奏规划讲稿'),
+                                  text: tr('请按 {0} 分钟总时长，为全篇生成节奏紧凑的口播稿，封面和目录页简洁带过。', Math.round((deck.timing?.talkSec ?? 900) / 60)),
                                   scope: 'all-slides' as StudioEditScope,
                                 },
                                 {
-                                  label: '高管汇报风格出稿',
-                                  text: '请用高管汇报口吻（结论先行、突出业务价值与关键数据），为全篇生成口播稿。',
+                                  label: tr('高管汇报风格出稿'),
+                                  text: tr('请用高管汇报口吻（结论先行、突出业务价值与关键数据），为全篇生成口播稿。'),
                                   scope: 'all-slides' as StudioEditScope,
                                 },
                               ]
                             : [
                                 {
-                                  label: '打磨当前页口播稿',
-                                  text: '请查看当前页画面与备注，结合上下页衔接，把这一页的口播稿改得更自然、有重点。',
+                                  label: tr('打磨当前页口播稿'),
+                                  text: tr('请查看当前页画面与备注，结合上下页衔接，把这一页的口播稿改得更自然、有重点。'),
                                 },
                                 {
-                                  label: '精简当前页并提炼金句',
-                                  text: '请精简当前页口播稿字数，保留核心数据与 1 句好记的总结金句。',
+                                  label: tr('精简当前页并提炼金句'),
+                                  text: tr('请精简当前页口播稿字数，保留核心数据与 1 句好记的总结金句。'),
                                 },
                                 {
-                                  label: '顺畅当前页翻页过渡语',
-                                  text: '请优化当前页到下一页的翻页过渡语，承上启下、避免生硬报幕。',
+                                  label: tr('顺畅当前页翻页过渡语'),
+                                  text: tr('请优化当前页到下一页的翻页过渡语，承上启下、避免生硬报幕。'),
                                 },
                                 {
-                                  label: '统一全篇口吻与节奏',
-                                  text: '请通读全篇口播稿，统一口吻并消除重复车轱辘话，让节奏更紧凑。',
+                                  label: tr('统一全篇口吻与节奏'),
+                                  text: tr('请通读全篇口播稿，统一口吻并消除重复车轱辘话，让节奏更紧凑。'),
                                   scope: 'all-slides' as StudioEditScope,
                                 },
                               ]
@@ -2433,13 +2437,13 @@ export const DeckWorkbenchPage = memo(
                           </span>
                           <span className="studio-scroll-pill__cta">
                             <RiArrowDownLine size={12} />
-                            回到底部
+                            {tr('回到底部')}
                           </span>
                         </>
                       ) : (
                         <span className="studio-scroll-pill__cta">
                           <RiArrowDownLine size={13} />
-                          回到底部
+                          {tr('回到底部')}
                         </span>
                       )}
                     </button>
@@ -2529,15 +2533,15 @@ type BrowseVisibilityListener = (inView: boolean) => void;
 type ObserveBrowseVisibility = (el: Element, cb: BrowseVisibilityListener) => () => void;
 
 const BROWSE_PRIORITY_OPTIONS: { label: string; value: SlidePriority }[] = [
-  { label: '必讲', value: 'must' },
-  { label: '常规', value: 'normal' },
-  { label: '可略过', value: 'optional' },
+  { get label() { return tr('必讲'); }, value: 'must' },
+  { get label() { return tr('常规'); }, value: 'normal' },
+  { get label() { return tr('可略过'); }, value: 'optional' },
 ];
 
 const BROWSE_PRIORITY_LABELS: Record<SlidePriority, string> = {
-  must: '必讲',
-  normal: '常规',
-  optional: '可略过',
+  get must() { return tr('必讲'); },
+  get normal() { return tr('常规'); },
+  get optional() { return tr('可略过'); },
 };
 
 function padSlideNum(num: number): string {
@@ -2559,7 +2563,12 @@ const BrowseTrimPill = memo(function BrowseTrimPill({
   disabled: boolean;
   studioTheme: StudioThemeHandle;
 }) {
+  const locale = useUiLocale();
   const { message } = AntApp.useApp();
+  const priorityOptions = useMemo(
+    () => BROWSE_PRIORITY_OPTIONS.map((o) => ({ ...o })),
+    [locale],
+  );
   const [open, setOpen] = useState(false);
   const [brief, setBrief] = useState(trim.brief);
   const briefRef = useRef(trim.brief);
@@ -2603,7 +2612,7 @@ const BrowseTrimPill = memo(function BrowseTrimPill({
           <Segmented
             size="small"
             disabled={disabled}
-            options={BROWSE_PRIORITY_OPTIONS}
+            options={priorityOptions}
             value={trim.priority}
             onChange={(priority) => {
               const nextBrief = briefRef.current.trim() || trim.brief;
@@ -2620,10 +2629,10 @@ const BrowseTrimPill = memo(function BrowseTrimPill({
           <Input
             size="small"
             disabled={disabled}
-            prefix={<span className="deck-browse-trim-pop__lbl">一句带过</span>}
+            prefix={<span className="deck-browse-trim-pop__lbl">{tr('一句带过')}</span>}
             value={brief}
             maxLength={60}
-            placeholder="时间紧张时一句话带过"
+            placeholder={tr('时间紧张时一句话带过')}
             onChange={(e) => setBrief(e.target.value)}
             onBlur={saveBrief}
             onPressEnter={(e) => {
@@ -2631,7 +2640,7 @@ const BrowseTrimPill = memo(function BrowseTrimPill({
               saveBrief();
               setOpen(false);
             }}
-            aria-label="一句话带过版"
+            aria-label={tr('一句话带过版')}
           />
         </div>
       }
@@ -2639,7 +2648,7 @@ const BrowseTrimPill = memo(function BrowseTrimPill({
       <button
         type="button"
         className={`deck-browse__pill deck-browse__pill--trim is-${trim.priority}`}
-        title={trim.brief ? `取舍：${BROWSE_PRIORITY_LABELS[trim.priority]} · 一句带过：${trim.brief}` : '设置本页取舍优先级'}
+        title={trim.brief ? tr('取舍：{0} · 一句带过：{1}', BROWSE_PRIORITY_LABELS[trim.priority], trim.brief) : tr('设置本页取舍优先级')}
         onClick={(e) => e.stopPropagation()}
       >
         {BROWSE_PRIORITY_LABELS[trim.priority]}
@@ -2667,6 +2676,7 @@ const DeckBrowseRailItem = memo(function DeckBrowseRailItem({
   observeVisibility: ObserveBrowseVisibility;
   onSelect(slideIndex: number): void;
 }) {
+  useUiLocale();
   const ref = useRef<HTMLButtonElement>(null);
   const [inView, setInView] = useState(false);
 
@@ -2688,8 +2698,8 @@ const DeckBrowseRailItem = memo(function DeckBrowseRailItem({
       type="button"
       className={`deck-browse__thumb ${active ? 'is-active' : ''} ${slide.hidden ? 'is-hidden' : ''}`}
       aria-current={active ? 'true' : undefined}
-      aria-label={`第 ${slide.index} 页：${slide.title || '无标题'}`}
-      title={slide.title || `第 ${slide.index} 页`}
+      aria-label={tr('第 {0} 页：{1}', slide.index, slide.title || tr('无标题'))}
+      title={slide.title || tr('第 {0} 页', slide.index)}
       onClick={() => onSelect(slide.index)}
     >
       <span className="deck-browse__thumb-num">
@@ -2703,7 +2713,7 @@ const DeckBrowseRailItem = memo(function DeckBrowseRailItem({
             page={page}
             width={112}
             fluid
-            label={slide.hidden ? '隐藏页' : ''}
+            label={slide.hidden ? tr('隐藏页') : ''}
           />
         ) : (
           <div className="slide-image deck-browse__thumb-placeholder" />
@@ -2728,6 +2738,7 @@ const DeckBrowseRail = memo(function DeckBrowseRail({
   liveLabel: string;
   onSelect(slideIndex: number): void;
 }) {
+  useUiLocale();
   const railRef = useRef<HTMLElement>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
   const listenersRef = useRef<Map<Element, BrowseVisibilityListener>>(new Map());
@@ -2769,7 +2780,7 @@ const DeckBrowseRail = memo(function DeckBrowseRail({
   }, []);
 
   return (
-    <nav ref={railRef} className="deck-browse__rail" aria-label="页面缩略图">
+    <nav ref={railRef} className="deck-browse__rail" aria-label={tr('页面缩略图')}>
       {deck.slides.map((slide) => (
         <DeckBrowseRailItem
           key={slide.id ?? slide.index}
@@ -2806,6 +2817,7 @@ const DeckBrowseSlideCard = memo(function DeckBrowseSlideCard({
   registerSlideEl(slideIndex: number, el: HTMLElement | null): void;
   onClickSlide(slideIndex: number): void;
 }) {
+  useUiLocale();
   const cardRef = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState(false);
 
@@ -2828,7 +2840,7 @@ const DeckBrowseSlideCard = memo(function DeckBrowseSlideCard({
       role="button"
       tabIndex={0}
       aria-current={active ? 'true' : undefined}
-      aria-label={`第 ${slide.index} 页：${slide.title || '无标题'}`}
+      aria-label={tr('第 {0} 页：{1}', slide.index, slide.title || tr('无标题'))}
       onClick={() => onClickSlide(slide.index)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -2843,7 +2855,7 @@ const DeckBrowseSlideCard = memo(function DeckBrowseSlideCard({
           page={page}
           width={slideWidth}
           fluid
-          label={slide.hidden ? '隐藏页不会导出画面' : ''}
+          label={slide.hidden ? tr('隐藏页不会导出画面') : ''}
         />
       ) : (
         <div
@@ -2882,6 +2894,7 @@ const DeckBrowseView = memo(function DeckBrowseView({
   onOpenScriptForSlide(index: number): void;
   onBringSlideToChat(zeroIdx: number): void;
 }) {
+  useUiLocale();
   const scrollRef = useRef<HTMLDivElement>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
   const listenersRef = useRef<Map<Element, BrowseVisibilityListener>>(new Map());
@@ -2908,7 +2921,7 @@ const DeckBrowseView = memo(function DeckBrowseView({
 
   const indexes = useMemo(() => deck.slides.map((s) => s.index), [deck.slides]);
   const at = Math.max(0, indexes.indexOf(selected.index));
-  const liveLabel = showing ? '放映中' : 'PPT 当前页';
+  const liveLabel = showing ? tr('放映中') : tr('PPT 当前页');
   const hasTiming = Boolean(deck.timing);
   const learned = Boolean(deck.timing?.learned);
   const selectedPlan = deck.timing?.slides[selected.index];
@@ -3242,7 +3255,7 @@ const DeckBrowseView = memo(function DeckBrowseView({
         </div>
 
         {/* Unobtrusive Top-Right Floating Pill (matches Studio canvas top-right action pill) */}
-        <div className="deck-browse__top-actions" role="toolbar" aria-label="当前页快捷操作">
+        <div className="deck-browse__top-actions" role="toolbar" aria-label={tr('当前页快捷操作')}>
           {selectedIsLive && (
             <span className="deck-browse__top-live">
               <i aria-hidden="true" />
@@ -3286,7 +3299,7 @@ const DeckBrowseView = memo(function DeckBrowseView({
                 >
                   <div className="deck-browse__notes-pop-head">
                     <RiStickyNoteLine size={13} />
-                    <span>P{padSlideNum(selected.index)} · PPT 备注</span>
+                    <span>{tr('P{0} · PPT 备注', padSlideNum(selected.index))}</span>
                   </div>
                   <p>{selectedNotes}</p>
                 </div>
@@ -3296,47 +3309,47 @@ const DeckBrowseView = memo(function DeckBrowseView({
                 type="button"
                 className={`deck-browse__top-btn ${notesOpen ? 'is-active' : ''}`}
                 aria-expanded={notesOpen}
-                title="查看当前页 PPT 演讲者备注"
+                title={tr('查看当前页 PPT 演讲者备注')}
               >
                 <RiStickyNoteLine size={13} />
-                <span>备注</span>
+                <span>{tr('备注')}</span>
               </button>
             </Popover>
           )}
 
           {hasTopMetaControls && <span className="deck-browse__top-sep" aria-hidden="true" />}
 
-          <Tooltip title="切到讲稿分镜台编辑当前页口播稿" placement="bottom">
+          <Tooltip title={tr('切到讲稿分镜台编辑当前页口播稿')} placement="bottom">
             <button
               type="button"
               className="deck-browse__top-btn"
               onClick={() => onOpenScriptForSlide(selected.index)}
             >
               <RiFileTextLine size={13} />
-              <span>看讲稿</span>
+              <span>{tr('看讲稿')}</span>
             </button>
           </Tooltip>
 
-          <Tooltip title="引用当前页到右侧讲稿助手" placement="bottom">
+          <Tooltip title={tr('引用当前页到右侧讲稿助手')} placement="bottom">
             <button
               type="button"
               className="deck-browse__top-btn"
               onClick={() => onBringSlideToChat(at)}
             >
               <RiChatNewLine size={13} />
-              <span>@对话</span>
+              <span>{tr('@对话')}</span>
             </button>
           </Tooltip>
         </div>
 
         {/* Bottom-Center Floating Pill Dock (exact 1-to-1 Studio deck-stage.js overlay) */}
         {deck.slides.length > 0 && (
-          <div className="deck-browse__hud" role="toolbar" aria-label="页面导航">
+          <div className="deck-browse__hud" role="toolbar" aria-label={tr('页面导航')}>
             <button
               type="button"
               className="deck-browse__hud-btn"
-              aria-label="上一页"
-              title="上一页 (←)"
+              aria-label={tr('上一页')}
+              title={tr('上一页 (←)')}
               disabled={at <= 0}
               onClick={() => handleStep(-1)}
             >
@@ -3356,7 +3369,7 @@ const DeckBrowseView = memo(function DeckBrowseView({
                   data-theme-id={studioTheme.themeId}
                   style={studioTheme.contrastStyle}
                   role="listbox"
-                  aria-label="快速跳转到页面"
+                  aria-label={tr('快速跳转到页面')}
                 >
                   {deck.slides.map((s) => {
                     const isCurrent = s.index === selected.index;
@@ -3374,7 +3387,7 @@ const DeckBrowseView = memo(function DeckBrowseView({
                         }}
                       >
                         <span className="deck-browse__jump-no">{s.index}</span>
-                        <span className="deck-browse__jump-title">{s.title || '（无标题）'}</span>
+                        <span className="deck-browse__jump-title">{s.title || tr('（无标题）')}</span>
                         {isLive && <span className="deck-browse__jump-live" title={liveLabel} />}
                         {isCurrent && <RiCheckLine size={13} className="deck-browse__jump-check" />}
                       </button>
@@ -3386,7 +3399,7 @@ const DeckBrowseView = memo(function DeckBrowseView({
               <button
                 type="button"
                 className="deck-browse__hud-count"
-                title="点击快速跳转页面"
+                title={tr('点击快速跳转页面')}
               >
                 <span className="deck-browse__hud-cur">{at + 1}</span>
                 <span className="deck-browse__hud-sep">/</span>
@@ -3397,8 +3410,8 @@ const DeckBrowseView = memo(function DeckBrowseView({
             <button
               type="button"
               className="deck-browse__hud-btn"
-              aria-label="下一页"
-              title="下一页 (→)"
+              aria-label={tr('下一页')}
+              title={tr('下一页 (→)')}
               disabled={at >= deck.slides.length - 1}
               onClick={() => handleStep(1)}
             >
@@ -3410,11 +3423,11 @@ const DeckBrowseView = memo(function DeckBrowseView({
             <button
               type="button"
               className="deck-browse__hud-reset"
-              aria-label="回到首页"
-              title="回到第 1 页 (R)"
+              aria-label={tr('回到首页')}
+              title={tr('回到第 1 页 (R)')}
               onClick={jumpToFirstSlide}
             >
-              <span>首页</span>
+              <span>{tr('首页')}</span>
               <kbd className="deck-browse__hud-kbd">R</kbd>
             </button>
           </div>

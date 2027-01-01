@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { execFile, spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'child_process';
 import { app } from 'electron';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'fs';
@@ -1088,7 +1089,7 @@ export function execCliSimple(
         const detail = (stderr || stdout).trim();
         reject(
           new Error(
-            detail || `命令执行超时（超过 ${Math.max(1, Math.round(effectiveTimeoutMs / 1000))} 秒）`,
+            detail || tr('命令执行超时（超过 {0} 秒）', Math.max(1, Math.round(effectiveTimeoutMs / 1000))),
           ),
         );
       });

@@ -10,6 +10,8 @@
 //
 // Scale: 1 CSS px = 6350 EMU (12192000 EMU = 13.333 in / 1920 px) and 1px font = 0.5pt (exact).
 
+import { tr, translateFor } from './i18n';
+import { readableEnglishScript } from './pace';
 import * as crypto from 'crypto';
 import { nativeImage } from 'electron';
 import * as fs from 'fs';
@@ -17,8 +19,8 @@ import { rename, rm, writeFile } from 'fs/promises';
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import * as path from 'path';
 import * as zlib from 'zlib';
-import { getXmlLocalName, MAX_SVG_CONTENT_BYTES, sanitizeSvgContent } from './ppt-styles';
-import { getPlaybookGuidanceLabels, resolveEffectivePlaybookProfile } from './studio-playbooks/policies';
+import { deckTextLanguage, getXmlLocalName, MAX_SVG_CONTENT_BYTES, sanitizeSvgContent } from './ppt-styles';
+import { getPlaybookNoteTags, resolveEffectivePlaybookProfile } from './studio-playbooks/policies';
 import type {
   DeckDeliveryMode,
   DeckPlaybookId,
@@ -390,6 +392,7 @@ export interface SpeakerNotesFormatOptions {
 function cleanReadableScriptText(rawScript: string): string {
   const trimmed = (rawScript || '').trim();
   if (!trimmed) return '';
+  if (!/[\p{Script=Han}。，！？；：]/u.test(trimmed)) return readableEnglishScript(trimmed);
   const URL_OR_PATH_RE =
     /https?:\/\/[^\s，。！？；：、）】》」"'`]+|(?<=^|[\s（([【《「"'])\/[^\s，。！？；：、）】》」"'`]+\/[^\s，。！？；：、）】》」"'`]*/g;
   const saved: string[] = [];
@@ -405,6 +408,8 @@ function cleanReadableScriptText(rawScript: string): string {
     .replace(/[ \t]+\/[ \t]+(?=[\u4e00-\u9fff])/g, '，')
     .replace(/(?<=[\u4e00-\u9fff])[ \t]+\/[ \t]+/g, '，')
     .replace(/([，。！？；：])，/g, '$1')
+    .replace(/([.,!?:;])[ \t]+\/[ \t]+(?=[a-z])/gi, '$1 ')
+    .replace(/(?<=[a-z])[ \t]+\/[ \t]+(?=[A-Za-z])/g, ', ')
     .replace(/\n{3,}/g, '\n\n')
     .replace(/\uE000(\d+)\uE001/g, (_m, i) => saved[Number(i)] ?? '')
     .trim();
@@ -418,7 +423,6 @@ export function formatCardsAsSpeakerNotes(
   cards?: SlideCards | null,
   opts?: SpeakerNotesFormatOptions,
 ): string {
-  const labels = getPlaybookGuidanceLabels(opts?.playbookId, opts?.deliveryMode);
   const profile = resolveEffectivePlaybookProfile(opts?.playbookId, opts?.deliveryMode);
   const isHandout = profile.deliveryMode === 'handout';
   const isManual = profile.playbookKey === 'user-manual' || profile.deliveryMode === 'training';
@@ -426,21 +430,35 @@ export function formatCardsAsSpeakerNotes(
   const readable = cards ? cleanReadableScriptText(cards.verbatim?.script || '') : '';
   const speakerIntent = (opts?.speakerIntent || '').trim();
   const conclusion = (opts?.conclusion || '').trim();
+  const notesLang = deckTextLanguage(
+    [
+      readable,
+      cards?.guidance?.headline,
+      ...(cards?.guidance?.keyFacts ?? []),
+      ...(cards?.guidance?.flow ?? []),
+      cards?.guidance?.transition,
+      conclusion,
+      speakerIntent,
+    ]
+      .filter(Boolean)
+      .join(' '),
+  );
+  const labels = getPlaybookNoteTags(opts?.playbookId, opts?.deliveryMode, notesLang);
 
   if (!cards) {
     if (!isHandout && !isManual) return '';
     const fallbackLines: string[] = [];
-    if (conclusion) fallbackLines.push(`【${labels.headlineNoteTag}】${conclusion}`);
-    if (speakerIntent) fallbackLines.push(`【补充说明】${speakerIntent}`);
+    if (conclusion) fallbackLines.push(translateFor(notesLang, '【{0}】{1}', labels.headlineNoteTag, conclusion));
+    if (speakerIntent) fallbackLines.push(translateFor(notesLang, '【补充说明】{0}', speakerIntent));
     return fallbackLines.join('\n');
   }
 
   const parts: string[] = [];
   if (isHandout) {
     if (cards.guidance?.headline?.trim()) {
-      parts.push(`【${labels.headlineNoteTag}】${cards.guidance.headline.trim()}`);
+      parts.push(translateFor(notesLang, '【{0}】{1}', labels.headlineNoteTag, cards.guidance.headline.trim()));
     } else if (conclusion) {
-      parts.push(`【${labels.headlineNoteTag}】${conclusion}`);
+      parts.push(translateFor(notesLang, '【{0}】{1}', labels.headlineNoteTag, conclusion));
     }
     if (readable) {
       parts.push(readable);
@@ -448,19 +466,19 @@ export function formatCardsAsSpeakerNotes(
     const detailLines: string[] = [];
     if (cards.guidance?.flow?.length) {
       detailLines.push(
-        `【${labels.flowNoteTag}】\n${cards.guidance.flow.map((f, idx) => `${idx + 1}. ${f}`).join('\n')}`,
+        `${translateFor(notesLang, '【{0}】', labels.flowNoteTag)}\n${cards.guidance.flow.map((f, idx) => `${idx + 1}. ${f}`).join('\n')}`,
       );
     }
     if (cards.guidance?.keyFacts?.length) {
       detailLines.push(
-        `【${labels.keyFactsNoteTag}】\n${cards.guidance.keyFacts.map((k) => `• ${k}`).join('\n')}`,
+        `${translateFor(notesLang, '【{0}】', labels.keyFactsNoteTag)}\n${cards.guidance.keyFacts.map((k) => `• ${k}`).join('\n')}`,
       );
     }
     if (!readable && speakerIntent) {
-      detailLines.push(`【补充说明】${speakerIntent}`);
+      detailLines.push(translateFor(notesLang, '【补充说明】{0}', speakerIntent));
     }
     if (cards.guidance?.transition?.trim()) {
-      detailLines.push(`【${labels.transitionNoteTag}】${cards.guidance.transition.trim()}`);
+      detailLines.push(translateFor(notesLang, '【{0}】{1}', labels.transitionNoteTag, cards.guidance.transition.trim()));
     }
     if (detailLines.length > 0) {
       parts.push(detailLines.join('\n\n'));
@@ -471,19 +489,19 @@ export function formatCardsAsSpeakerNotes(
   if (readable) parts.push(readable);
   const metaLines: string[] = [];
   if (cards.guidance?.headline?.trim()) {
-    metaLines.push(`【${labels.headlineNoteTag}】${cards.guidance.headline.trim()}`);
+    metaLines.push(translateFor(notesLang, '【{0}】{1}', labels.headlineNoteTag, cards.guidance.headline.trim()));
   }
   if (cards.guidance?.flow?.length) {
-    metaLines.push(`【${labels.flowNoteTag}】${cards.guidance.flow.join(' → ')}`);
+    metaLines.push(translateFor(notesLang, '【{0}】{1}', labels.flowNoteTag, cards.guidance.flow.join(' → ')));
   }
   if (cards.guidance?.keyFacts?.length) {
-    metaLines.push(`【${labels.keyFactsNoteTag}】${cards.guidance.keyFacts.join(' ｜ ')}`);
+    metaLines.push(translateFor(notesLang, '【{0}】{1}', labels.keyFactsNoteTag, cards.guidance.keyFacts.join(notesLang === 'en' ? ' · ' : ' ｜ ')));
   }
   if (cards.guidance?.transition?.trim()) {
-    metaLines.push(`【${labels.transitionNoteTag}】${cards.guidance.transition.trim()}`);
+    metaLines.push(translateFor(notesLang, '【{0}】{1}', labels.transitionNoteTag, cards.guidance.transition.trim()));
   }
   if (!readable && isManual && speakerIntent) {
-    metaLines.push(`【带教备忘】${speakerIntent}`);
+    metaLines.push(translateFor(notesLang, '【带教备忘】{0}', speakerIntent));
   }
   if (metaLines.length > 0) {
     parts.push(metaLines.join('\n'));
@@ -1491,7 +1509,7 @@ export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
 
   add(
     'docProps/core.xml',
-    `${XML}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${esc(deck.title || '')}</dc:title><dc:creator>${esc(deck.author || 'Auro PPT 创作坊')}</dc:creator></cp:coreProperties>`,
+    `${XML}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${esc(deck.title || '')}</dc:title><dc:creator>${esc(deck.author || tr('Auro PPT 创作坊'))}</dc:creator></cp:coreProperties>`,
   );
   add(
     'docProps/app.xml',
@@ -1649,7 +1667,7 @@ export function assembleDeckForPptx(
       if (it.t === 'patch') {
         const shot = shots.get(it.id);
         if (!shot) {
-          warnings.push({ slide: si + 1, label: s.label || '', why: '局部图像未能导出', text: it.name || '' });
+          warnings.push({ slide: si + 1, label: s.label || '', why: tr('局部图像未能导出'), text: it.name || '' });
           return;
         }
         counts.patch += 1;
@@ -1819,8 +1837,8 @@ export function assembleDeckForPptx(
   return {
     deck: {
       slides,
-      title: opts.title || 'Auro 演示文稿',
-      author: opts.author || 'Auro PPT 创作坊',
+      title: opts.title || tr('Auro 演示文稿'),
+      author: opts.author || tr('Auro PPT 创作坊'),
       font: opts.font || 'Noto Sans SC',
       weightFaces: WEIGHT_FACES,
     },
@@ -1902,7 +1920,7 @@ export async function writeDeckPptxFile(
   outPptxPath: string,
   opts: AssembleDeckOptions = {},
 ): Promise<PptxExportResult> {
-  if (opts.signal?.aborted) throw new Error('操作已取消');
+  if (opts.signal?.aborted) throw new Error(tr('操作已取消'));
 
   // If an async transcoder is provided (e.g. Chromium canvas inside exportStudioDeckPptx),
   // pre-scan the whole deck for the maximum rendered box of each non-native image (by resolvedFile / URL)
@@ -1912,7 +1930,7 @@ export async function writeDeckPptxFile(
     const cache = new Map<string, Buffer | null>();
     const targets = collectMaxTranscodeTargets(data, opts.resolveUrlToFile);
     for (const target of targets) {
-      if (opts.signal?.aborted) throw new Error('操作已取消');
+      if (opts.signal?.aborted) throw new Error(tr('操作已取消'));
       cache.set(
         target.key,
         await opts.transcodeImageToPngAsync({
@@ -1934,11 +1952,11 @@ export async function writeDeckPptxFile(
     };
   }
 
-  if (opts.signal?.aborted) throw new Error('操作已取消');
+  if (opts.signal?.aborted) throw new Error(tr('操作已取消'));
   const assembled = assembleDeckForPptx(data, shots, effectiveOpts);
-  if (opts.signal?.aborted) throw new Error('操作已取消');
+  if (opts.signal?.aborted) throw new Error(tr('操作已取消'));
   const buf = buildPptxBuffer(assembled.deck);
-  if (opts.signal?.aborted) throw new Error('操作已取消');
+  if (opts.signal?.aborted) throw new Error(tr('操作已取消'));
 
   // Stage beside the target for atomic replacement without lengthening its basename.
   const tmp = path.join(path.dirname(outPptxPath), `.auro-${crypto.randomBytes(8).toString('hex')}.tmp`);
@@ -1946,16 +1964,16 @@ export async function writeDeckPptxFile(
   try {
     await writeFile(tmp, buf, { flag: 'wx' });
     written = true;
-    if (opts.signal?.aborted) throw new Error('操作已取消');
+    if (opts.signal?.aborted) throw new Error(tr('操作已取消'));
     await rename(tmp, outPptxPath);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (written || code !== 'EEXIST') await rm(tmp, { force: true }).catch(() => {});
     if (code === 'ENAMETOOLONG') {
-      throw new Error('PPTX 保存路径过长，请缩短文件名或选择上一级文件夹', { cause: err });
+      throw new Error(tr('PPTX 保存路径过长，请缩短文件名或选择上一级文件夹'), { cause: err });
     }
     if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
-      throw new Error('无法保存 PPTX，请关闭正在使用该文件的程序，或另存到有写入权限的文件夹', { cause: err });
+      throw new Error(tr('无法保存 PPTX，请关闭正在使用该文件的程序，或另存到有写入权限的文件夹'), { cause: err });
     }
     throw err;
   }

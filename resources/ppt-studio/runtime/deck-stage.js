@@ -467,7 +467,7 @@
     .thumb[data-drop="after"]::before { bottom: -8px; opacity: 1; }
     .thumb[data-skip] .frame { opacity: 0.35; }
     .thumb[data-skip] .frame::after {
-      content: '已跳过';
+      content: var(--deck-skipped-label, '已跳过');
       position: absolute;
       inset: 0;
       display: flex;
@@ -945,6 +945,10 @@
       window.addEventListener('resize', this._onResize);
       window.addEventListener('mousemove', this._onMouseMove, { passive: true });
       window.addEventListener('message', this._onMessage);
+      // The language can arrive before fonts and images finish loading.
+      if (!this.hasAttribute('data-standalone-present') && window.parent && window.parent !== window) {
+        try { window.parent.postMessage({ type: '__studio_controls_ready' }, '*'); } catch (e) {}
+      }
       window.addEventListener('click', this._onDocClick, true);
       document.addEventListener('fullscreenchange', this._onFullscreenChange);
       document.addEventListener('webkitfullscreenchange', this._onFullscreenChange);
@@ -1373,15 +1377,15 @@
       overlay.setAttribute('aria-label', 'Deck controls');
       overlay.setAttribute('data-omelette-chrome', '');
       overlay.innerHTML = `
-        <button class="btn prev" type="button" aria-label="上一页" title="上一页 (←)">
+        <button class="btn prev" type="button">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3L5 8l5 5"/></svg>
         </button>
         <span class="count" aria-live="polite"><span class="current">1</span><span class="sep">/</span><span class="total">1</span></span>
-        <button class="btn next" type="button" aria-label="下一页" title="下一页 (→)">
+        <button class="btn next" type="button">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg>
         </button>
         <span class="divider"></span>
-        <button class="btn reset" type="button" aria-label="回到首页" title="回到第 1 页 (R)">首页<span class="kbd">R</span></button>
+        <button class="btn reset" type="button"><span class="label"></span><span class="kbd">R</span></button>
       `;
 
       overlay.querySelector('.prev').addEventListener('click', () => this._advance(-1, 'click'));
@@ -1477,12 +1481,12 @@
       menu.className = 'ctxmenu export-hidden';
       menu.setAttribute('data-omelette-chrome', '');
       menu.innerHTML = `
-        <button type="button" data-act="skip">跳过此页</button>
-        <button type="button" data-act="up">上移一页</button>
-        <button type="button" data-act="down">下移一页</button>
-        <button type="button" data-act="duplicate">复制此页</button>
+        <button type="button" data-act="skip"></button>
+        <button type="button" data-act="up"></button>
+        <button type="button" data-act="down"></button>
+        <button type="button" data-act="duplicate"></button>
         <hr>
-        <button type="button" data-act="delete">删除此页</button>
+        <button type="button" data-act="delete"></button>
       `;
       menu.addEventListener('click', (e) => {
         const act = e.target && e.target.getAttribute && e.target.getAttribute('data-act');
@@ -1527,12 +1531,12 @@
       confirm.innerHTML = `
         <div class="confirm" role="dialog" aria-modal="true">
           <div class="body">
-            <div class="title">删除此页幻灯片？</div>
-            <div class="msg">删除后将从当前文稿中移除。</div>
+            <div class="title"></div>
+            <div class="msg"></div>
           </div>
           <div class="footer">
-            <button type="button" class="cancel">取消</button>
-            <button type="button" class="danger">删除</button>
+            <button type="button" class="cancel"></button>
+            <button type="button" class="danger"></button>
           </div>
         </div>
       `;
@@ -1569,6 +1573,7 @@
       this._confirm = confirm;
       this._countEl = overlay.querySelector('.current');
       this._totalEl = overlay.querySelector('.total');
+      this._setUiLanguage(this.getAttribute('data-auro-language'));
 
       // Restore persisted rail width.
       let rw = 148;
@@ -2070,26 +2075,61 @@
       this._syncPresentButton();
     }
 
+    // This file also runs offline, without the React host or a network connection.
+    // Only translate the shadow controls. Slide content belongs to the author.
+    _setUiLanguage(language) {
+      const en = language === 'en';
+      this._english = en;
+      for (const control of [this._overlay, this._menu, this._confirm, this._rail]) {
+        control.setAttribute('lang', en ? 'en' : 'zh-CN');
+      }
+      this._canvas.style.setProperty('--deck-video-label', en ? '"Video"' : '"视频"');
+      this._rail.style.setProperty('--deck-skipped-label', en ? '"Skipped"' : '"已跳过"');
+      this._overlay.setAttribute('aria-label', en ? 'Slide controls' : '幻灯片控制');
+      for (const [selector, label, key] of [
+        ['.prev', en ? 'Previous slide' : '上一页', '←'],
+        ['.next', en ? 'Next slide' : '下一页', '→'],
+        ['.reset', en ? 'First slide' : '回到首页', 'R'],
+      ]) {
+        const button = this._overlay.querySelector(selector);
+        button.setAttribute('aria-label', label);
+        button.title = label + ' (' + key + ')';
+      }
+      this._overlay.querySelector('.reset .label').textContent = en ? 'First' : '首页';
+      for (const [action, label] of [
+        ['skip', en ? 'Skip slide' : '跳过此页'],
+        ['up', en ? 'Move up' : '上移一页'],
+        ['down', en ? 'Move down' : '下移一页'],
+        ['duplicate', en ? 'Duplicate' : '复制此页'],
+        ['delete', en ? 'Delete slide' : '删除此页'],
+      ]) {
+        this._menu.querySelector('[data-act="' + action + '"]').textContent = label;
+      }
+      this._confirm.querySelector('.cancel').textContent = en ? 'Cancel' : '取消';
+      this._confirm.querySelector('.danger').textContent = en ? 'Delete' : '删除';
+      this._syncPresentButton();
+    }
+
     _syncPresentButton() {
       const btn = this._presentBtn;
       if (!btn) return;
       const active = Boolean(this._presenting);
       if (active) {
         btn.setAttribute('data-active', '');
-        btn.setAttribute('aria-label', '退出放映');
-        btn.setAttribute('title', '退出放映 (Esc)');
+        btn.setAttribute('aria-label', this._english ? 'Exit presentation' : '退出放映');
+        btn.setAttribute('title', this._english ? 'Exit (Esc)' : '退出放映 (Esc)');
         btn.setAttribute('aria-pressed', 'true');
         btn.innerHTML =
           '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5V6H2.5M10 2.5V6h3.5M6 13.5V10H2.5M10 13.5V10h3.5"/></svg>' +
-          '退出<span class="kbd">Esc</span>';
+          (this._english ? 'Exit' : '退出') + '<span class="kbd">Esc</span>';
       } else {
         btn.removeAttribute('data-active');
-        btn.setAttribute('aria-label', '全屏放映');
-        btn.setAttribute('title', '全屏放映 (F)');
+        btn.setAttribute('aria-label', this._english ? 'Present in full screen' : '全屏放映');
+        btn.setAttribute('title', this._english ? 'Present (F)' : '全屏放映 (F)');
         btn.setAttribute('aria-pressed', 'false');
         btn.innerHTML =
           '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 3.5a.8.8 0 0 1 1.22-.68l6.8 4.2a.8.8 0 0 1 0 1.36l-6.8 4.2A.8.8 0 0 1 5 11.9V3.5z"/></svg>' +
-          '放映<span class="kbd">F</span>';
+          (this._english ? 'Present' : '放映') + '<span class="kbd">F</span>';
       }
     }
 
@@ -2207,6 +2247,9 @@
         this._scaleThumbs();
         clearTimeout(this._railAnimTimer);
         this._railAnimTimer = setTimeout(() => this.removeAttribute('data-rail-anim'), 220);
+      }
+      if (!this.hasAttribute('data-standalone-present') && d && d.type === '__studio_ui_language' && (d.language === 'en' || d.language === 'zh-CN')) {
+        if (this._english !== (d.language === 'en')) this._setUiLanguage(d.language);
       }
       if (d && d.type === '__omelette_rail_enabled') this._enableRail();
       if (d && d.type === '__studio_go_slide' && typeof d.index === 'number') {
@@ -3054,11 +3097,15 @@
         el.style.display = bulk ? 'none' : '';
       });
       const skip = slide && slide.hasAttribute('data-deck-skip');
-      this._menu.querySelector('[data-act="skip"]').textContent = skip ? '恢复放映此页' : '跳过此页';
+      this._menu.querySelector('[data-act="skip"]').textContent = this._english
+        ? (skip ? 'Show slide' : 'Skip slide')
+        : (skip ? '恢复放映此页' : '跳过此页');
       this._menu.querySelector('[data-act="up"]').disabled = i <= 0;
       this._menu.querySelector('[data-act="down"]').disabled = i >= this._slides.length - 1;
       const del = this._menu.querySelector('[data-act="delete"]');
-      del.textContent = bulk ? '删除选中的 ' + sel.length + ' 页' : '删除此页';
+      del.textContent = this._english
+        ? (bulk ? 'Delete ' + sel.length + ' slides' : 'Delete slide')
+        : (bulk ? '删除选中的 ' + sel.length + ' 页' : '删除此页');
       del.disabled = bulk ? sel.length >= this._slides.length : this._slides.length <= 1;
       this._menuAnchor = { x, y };
       this._menu.setAttribute('data-open', '');
@@ -3094,12 +3141,24 @@
       // number the user right-clicked (a raw index would disagree with the
       // rail whenever a skipped slide precedes the target).
       const lbl = list.length === 1 ? this._slideLabel(list[0]) : '';
-      this._confirm.querySelector('.title').textContent = list.length === 1
-        ? (lbl ? '删除第 ' + lbl + ' 页？' : '删除该跳过页面？')
-        : '删除选中的 ' + list.length + ' 页？';
-      this._confirm.querySelector('.msg').textContent = list.length === 1
-        ? '该页幻灯片将从当前文稿中移除。'
-        : '选中的这些页面将从当前文稿中移除。';
+      const single = list.length === 1;
+      const title = this._confirm.querySelector('.title');
+      const message = this._confirm.querySelector('.msg');
+      if (this._english) {
+        title.textContent = single
+          ? (lbl ? 'Delete slide ' + lbl + '?' : 'Delete this skipped slide?')
+          : 'Delete ' + list.length + ' slides?';
+        message.textContent = single
+          ? 'This slide will be removed from the deck.'
+          : 'These slides will be removed from the deck.';
+      } else {
+        title.textContent = single
+          ? (lbl ? '删除第 ' + lbl + ' 页？' : '删除该跳过页面？')
+          : '删除选中的 ' + list.length + ' 页？';
+        message.textContent = single
+          ? '该页幻灯片将从当前文稿中移除。'
+          : '选中的这些页面将从当前文稿中移除。';
+      }
       this._confirm.setAttribute('data-open', '');
       const btn = this._confirm.querySelector('.danger');
       if (btn && btn.focus) btn.focus();
@@ -3197,7 +3256,7 @@
     /** Transient in-stage notice for a refused mid-stream rail op. */
     _showStreamNotice() {
       this._showNotice(
-        'AI 正在更新页面，请稍候再操作。'
+        this._english ? 'AI is updating your slides. Try again shortly.' : 'AI 正在更新页面，请稍候再操作。'
       );
     }
 

@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import * as crypto from 'crypto';
 import { BrowserWindow, session } from 'electron';
 import { readFile, rename, rm, stat, writeFile } from 'fs/promises';
@@ -382,7 +383,7 @@ async function runWithWindowDeadline<T>(
   if (signal?.aborted) {
     onTeardown?.();
     destroyHiddenWindow(win);
-    throw new Error('操作已取消');
+    throw new Error(tr('操作已取消'));
   }
 
   const deadlineCtrl = new AbortController();
@@ -400,10 +401,10 @@ async function runWithWindowDeadline<T>(
     if (signal) {
       onAbort = () => {
         if (overallTimer !== undefined) clearTimeout(overallTimer);
-        if (!deadlineCtrl.signal.aborted) deadlineCtrl.abort(new Error('操作已取消'));
+        if (!deadlineCtrl.signal.aborted) deadlineCtrl.abort(new Error(tr('操作已取消')));
         onTeardown?.();
         destroyHiddenWindow(win);
-        reject(new Error('操作已取消'));
+        reject(new Error(tr('操作已取消')));
       };
       signal.addEventListener('abort', onAbort, { once: true });
     }
@@ -430,7 +431,7 @@ export async function withInspectorWindow<T>(
   opts?: HiddenWindowOptions,
 ): Promise<T> {
   if (opts?.signal?.aborted) {
-    throw new Error('操作已取消');
+    throw new Error(tr('操作已取消'));
   }
   ensureInspectorSession();
   const win = new BrowserWindow({
@@ -456,7 +457,7 @@ export async function withInspectorWindow<T>(
   return runWithWindowDeadline(
     win,
     opts?.timeoutMs ?? DEFAULT_DECK_WINDOW_TIMEOUT_MS,
-    '离屏页面渲染超时，已终止任务',
+    tr('离屏页面渲染超时，已终止任务'),
     opts?.signal,
     async (signal) => {
       attachHiddenWindowGuards(win);
@@ -476,7 +477,7 @@ async function withHiddenDeckWindow<T>(
       const fontsWaitCapMs = fontsKnownOffline ? 150 : 2500;
       const url = `studio://project/${encodeURIComponent(studioId)}/deck/index.html?mode=preview&inspect=${Date.now()}`;
       await loadUrlWithTimeout(win, url, LOAD_URL_TIMEOUT_MS);
-      if (effectiveSignal.aborted) throw new Error('操作已取消');
+      if (effectiveSignal.aborted) throw new Error(tr('操作已取消'));
 
       // Wait for <deck-stage>, fonts (capped so offline environments never stall), and images (capped at 5s).
       const fontsTimedOut = (await win.webContents.executeJavaScript(
@@ -611,17 +612,17 @@ export async function exportStudioDeckPdf(
   return withHiddenDeckWindow(
     studioId,
     async (win, effectiveSignal) => {
-      if (effectiveSignal.aborted) throw new Error('操作已取消');
+      if (effectiveSignal.aborted) throw new Error(tr('操作已取消'));
       const pdfBytes = await win.webContents.printToPDF({
         printBackground: true,
         preferCSSPageSize: true,
         displayHeaderFooter: false,
       });
-      if (effectiveSignal.aborted) throw new Error('操作已取消');
+      if (effectiveSignal.aborted) throw new Error(tr('操作已取消'));
       const tmp = `${outPdfPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
       try {
         await writeFile(tmp, pdfBytes);
-        if (effectiveSignal.aborted) throw new Error('操作已取消');
+        if (effectiveSignal.aborted) throw new Error(tr('操作已取消'));
         await rename(tmp, outPdfPath);
       } catch (err) {
         await rm(tmp, { force: true }).catch(() => {});
@@ -687,7 +688,7 @@ export async function exportStudioDeckPptx(
   return withHiddenDeckWindow(
     studioId,
     async (win, effectiveSignal) => {
-      if (effectiveSignal.aborted) throw new Error('操作已取消');
+      if (effectiveSignal.aborted) throw new Error(tr('操作已取消'));
       const dbg = win.webContents.debugger;
       dbg.attach('1.3');
       await dbg.sendCommand('Emulation.setDeviceMetricsOverride', {
@@ -819,16 +820,16 @@ export async function exportStudioDeckPptx(
 
       try {
         for (const p of data.patches) {
-          if (effectiveSignal.aborted) throw new Error('操作已取消');
+          if (effectiveSignal.aborted) throw new Error(tr('操作已取消'));
           if (!(p.w > 0 && p.h > 0)) continue;
           let onWhite: Buffer | null = null;
           try {
             let frame = await measureGeneratedPatch(dbg, rootId, p).catch(() => p);
             let png: Buffer | null;
             for (;;) {
-              if (effectiveSignal.aborted) throw new Error('操作已取消');
+              if (effectiveSignal.aborted) throw new Error(tr('操作已取消'));
               const onBlack = await shoot(frame, '#000');
-              if (effectiveSignal.aborted) throw new Error('操作已取消');
+              if (effectiveSignal.aborted) throw new Error(tr('操作已取消'));
               onWhite = await shoot(frame, '#fff');
               png = matte(onBlack, onWhite, frame !== p);
               if (png || frame === p) break;
@@ -860,7 +861,7 @@ export async function exportStudioDeckPptx(
             data.warnings.push({
               slide: ownerIdx >= 0 ? ownerIdx + 1 : 0,
               label: ownerIdx >= 0 ? (data.slides[ownerIdx].label ?? '') : '',
-              why: 'Patch 透明抠图失败，已降级处理',
+              why: tr('Patch 透明抠图失败，已降级处理'),
               text: `patch#${p.id}: ${msg}`,
             });
             if (!p.generated && onWhite && onWhite.length > 0) {
@@ -888,7 +889,7 @@ export async function exportStudioDeckPptx(
       }
     }
 
-    if (effectiveSignal.aborted) throw new Error('操作已取消');
+    if (effectiveSignal.aborted) throw new Error(tr('操作已取消'));
 
     // Transcode unsupported OOXML image formats (.webp, .svg, .avif, or non-PNG/JPG data URIs)
     // to PNG inside the active Chromium window so PPTX packages never embed application/octet-stream.
@@ -965,7 +966,7 @@ export async function captureStudioSlideScreenshots(
       const results: SlideScreenshotResult[] = [];
       for (let i = 0; i < slideIndices.length; i += 1) {
         if (opts?.signal?.aborted) {
-          throw new Error('操作已取消');
+          throw new Error(tr('操作已取消'));
         }
         const slideIndex = Math.max(0, Math.floor(slideIndices[i]));
         const settleMs = i === 0 ? 180 : 90;
@@ -1024,7 +1025,7 @@ export async function captureHtmlDesignSourceScreenshot(
   opts?: HiddenWindowOptions,
 ): Promise<SlideScreenshotResult> {
   if (opts?.signal?.aborted) {
-    throw new Error('操作已取消');
+    throw new Error(tr('操作已取消'));
   }
   const win = new BrowserWindow({
     width: 1920,
@@ -1044,7 +1045,7 @@ export async function captureHtmlDesignSourceScreenshot(
   return runWithWindowDeadline(
     win,
     opts?.timeoutMs ?? DEFAULT_DESIGN_PREVIEW_TIMEOUT_MS,
-    '设计稿截图超时，已终止任务',
+    tr('设计稿截图超时，已终止任务'),
     opts?.signal,
     async () => {
       preview = openDesignPreview(studioId, source);
@@ -1156,7 +1157,7 @@ export async function captureDeckContactSheetJpeg(
     const tileH = 270;
 
     for (let i = 0; i < count; i++) {
-      if (effectiveSignal.aborted) throw new Error('操作已取消');
+      if (effectiveSignal.aborted) throw new Error(tr('操作已取消'));
       await win.webContents.executeJavaScript(
         `(async () => {
           const stage = document.querySelector('deck-stage');

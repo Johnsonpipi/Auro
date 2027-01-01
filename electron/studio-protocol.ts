@@ -1,3 +1,5 @@
+import { tr } from './i18n';
+import { englishTemplateHtml } from './template-preview';
 import { app, protocol, session } from 'electron';
 import { randomUUID } from 'crypto';
 import type { StudioDesignSource } from './types';
@@ -13,6 +15,7 @@ import {
   buildStudioCoverHtml,
   buildStudioSectionCoverHtml,
   COVER_FIT_SCRIPT_CSP_HASH,
+  isBuiltinStyleId,
   isValidStyleId,
   resolveStyleDir,
   runtimeDir,
@@ -213,7 +216,7 @@ const previewOrigins = new Map<string, Map<string, PreviewFile>>();
 
 export function openDesignPreview(projectId: string, source: StudioDesignSource) {
   if (!/^design-sources\/[\w.-]+\.html$/i.test(source.relPath) || !isSafeStudioId(projectId)) {
-    throw new Error('设计预览路径无效');
+    throw new Error(tr('设计预览路径无效'));
   }
   const host = randomUUID();
   const files = new Map<string, PreviewFile>();
@@ -221,7 +224,7 @@ export function openDesignPreview(projectId: string, source: StudioDesignSource)
   const dir = studioProjectDir(projectId);
   const resolvedEntry = safeResolveInside(dir, source.relPath.split('/'));
   if (!resolvedEntry) {
-    throw new Error('设计预览路径无效');
+    throw new Error(tr('设计预览路径无效'));
   }
   files.set(entry, { path: resolvedEntry, type: 'mainFrame' });
   for (const name of ['deck-stage.js', 'image-slot.js']) {
@@ -610,12 +613,18 @@ export async function handleStudioRequest(
       } else if (isValidStyleId(segs[0]) && segs.length >= 2) {
         const resolved = resolveStyleDir(segs[0]);
         if (resolved) {
-          if (segs.length === 2 && segs[1] === 'cover.html') {
+          const english = resolved.source === 'builtin' && isBuiltinStyleId(segs[0]) &&
+            url.searchParams.get('lang') === 'en' ? segs[0] : undefined;
+          if (segs.length === 2 && (segs[1] === 'cover.html' || (english && segs[1] === 'layouts.html'))) {
             const layoutsPath = path.join(resolved.dir, 'layouts.html');
             if (!existsSync(layoutsPath)) {
               return new Response('Not Found', { status: 404 });
             }
-            const layoutsHtml = await readFile(layoutsPath, 'utf8');
+            const source = await readFile(layoutsPath, 'utf8');
+            const layoutsHtml = english ? englishTemplateHtml(english, source) : source;
+            if (segs[1] === 'layouts.html') {
+              return new Response(layoutsHtml, { headers: studioResponseHeaders('.html') });
+            }
             const html = buildStudioCoverHtml(layoutsHtml).replace(
               '<script src="./image-slot.js"></script>',
               '<script src="../runtime/image-slot.js"></script>',

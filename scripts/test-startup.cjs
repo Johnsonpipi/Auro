@@ -13,16 +13,25 @@ if (!process.versions.electron) {
     const plist = path.join(app, 'Contents', 'Info.plist');
     const id = execFileSync('plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist], { encoding: 'utf8' });
     assert.equal(id.trim(), 'local.prompter.app.dev');
+    for (const locale of ['en', 'en_GB']) {
+      const file = path.join(app, 'Contents', 'Resources', locale + '.lproj', 'InfoPlist.strings');
+      const permissions = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', file], { encoding: 'utf8' }));
+      for (const key of ['Microphone', 'AudioCapture', 'ScreenCapture', 'AppleEvents']) {
+        const text = permissions['NS' + key + 'UsageDescription'];
+        assert.match(text, /Auro/);
+        assert.doesNotMatch(text, /[一-龥]/);
+      }
+    }
     binary = path.join(app, 'Contents', 'MacOS', 'Electron');
   }
-  for (const scenario of ['empty', 'existing', 'controls', 'documents']) {
+  for (const scenario of ['empty', 'existing', 'controls', 'documents', 'language']) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auro-startup-'));
     try {
       const result = spawnSync(
         binary,
         ['--use-mock-keychain', `--user-data-dir=${root}`, __filename, root, scenario],
         {
-          stdio: 'inherit', timeout: 45000,
+          stdio: 'inherit', timeout: scenario === 'language' ? 60000 : 45000,
         },
       );
       if (result.error) throw result.error;
@@ -43,6 +52,9 @@ if (!process.versions.electron) {
     globalShortcut.register = () => true;
     require('../build/ppt-export').listPresentations = async () => [];
     require('../build/ppt-bridge').PowerPointBridge.prototype.start = () => {};
+    if (scenario === 'language') return require('./test-language.cjs').run();
+    // Other scenarios assert the original Chinese UI on any host OS.
+    app.getPreferredSystemLanguages = () => ['zh-CN'];
     if (scenario === 'documents') return require('./test-document-io.cjs').run(root);
     if (scenario === 'controls') return require('./test-prep-controls.cjs').run();
     const settings = require('../build/settings');

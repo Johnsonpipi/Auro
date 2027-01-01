@@ -1,3 +1,5 @@
+import { tr } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiAddLine,
   RiCheckDoubleLine,
@@ -16,11 +18,11 @@ import './templates.css';
 
 function inferLayoutRoleLabel(layoutId?: string): string {
   const id = (layoutId || '').toLowerCase();
-  if (id.includes('cover') || id === 'title') return '封面';
-  if (id.includes('toc') || id.includes('agenda') || id.includes('contents')) return '目录';
-  if (id.includes('chapter') || id.includes('divider') || id.includes('section')) return '章节';
-  if (id.includes('closing') || id.includes('ending') || id.includes('thanks')) return '封底';
-  return '内容';
+  if (id.includes('cover') || id === 'title') return tr('封面');
+  if (id.includes('toc') || id.includes('agenda') || id.includes('contents')) return tr('目录');
+  if (id.includes('chapter') || id.includes('divider') || id.includes('section')) return tr('章节');
+  if (id.includes('closing') || id.includes('ending') || id.includes('thanks')) return tr('封底');
+  return tr('内容');
 }
 
 interface TemplateSpecViewProps {
@@ -42,6 +44,7 @@ export const TemplateSpecView = memo(function TemplateSpecView({
   onJumpSlide,
   onPublish,
 }: TemplateSpecViewProps) {
+  useUiLocale();
   const { message } = AntApp.useApp();
   const [copiedHex, setCopiedHex] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
@@ -67,7 +70,7 @@ export const TemplateSpecView = memo(function TemplateSpecView({
       void copyTextToClipboard(hex)
         .then(() => {
           setCopiedHex(hex);
-          message.success(`已复制色值 ${hex}`);
+          message.success(tr('已复制色值 {0}', hex));
           if (copyTimerRef.current !== null) {
             window.clearTimeout(copyTimerRef.current);
           }
@@ -77,7 +80,7 @@ export const TemplateSpecView = memo(function TemplateSpecView({
           }, 1400);
         })
         .catch(() => {
-          message.error('复制失败，请检查剪贴板权限');
+          message.error(tr('复制失败，请检查剪贴板权限'));
         });
     },
     [message],
@@ -90,16 +93,16 @@ export const TemplateSpecView = memo(function TemplateSpecView({
           <div className="tpl-spec-card__head">
             <div className="tpl-spec-card__title">
               <RiPaletteLine size={16} />
-              <h3>{draft?.name || '模板设计系统'}</h3>
+              <h3>{draft?.name || tr('模板设计系统')}</h3>
               {draft?.publishedAt ? (
                 <Tag color={draft.dirtySincePublish ? 'orange' : 'green'} bordered={false}>
                   {draft.dirtySincePublish
-                    ? `已发布 v${draft.publishedVersion ?? 1} · 有未发布改动`
-                    : `已发布 v${draft.publishedVersion ?? 1}`}
+                    ? tr('已发布 v{0} · 有未发布改动', draft.publishedVersion ?? 1)
+                    : tr('已发布 v{0}', draft.publishedVersion ?? 1)}
                 </Tag>
               ) : (
                 <Tag color="blue" bordered={false}>
-                  制作中草稿
+                  {tr('制作中草稿')}
                 </Tag>
               )}
             </div>
@@ -111,16 +114,21 @@ export const TemplateSpecView = memo(function TemplateSpecView({
                 disabled={running}
                 onClick={onPublish}
               >
-                {draft?.publishedAt ? '更新到模板库' : '发布到模板库'}
+                {draft?.publishedAt ? tr('更新到模板库') : tr('发布到模板库')}
               </Button>
             )}
           </div>
 
           {draft?.vibe && (
             <div className="tpl-spec-card__sub">
-              <strong>气质定位：</strong>
+              <strong>{tr('气质定位：')}</strong>
               {draft.vibe}
-              {draft.suitableFor ? ` ｜ 适合：${draft.suitableFor}` : ''}
+              {draft.suitableFor && (
+                <>
+                  {' '}<strong>{tr('｜ 适合：')}</strong>
+                  {draft.suitableFor}
+                </>
+              )}
             </div>
           )}
 
@@ -131,7 +139,7 @@ export const TemplateSpecView = memo(function TemplateSpecView({
                   key={`${hex}-${idx}`}
                   type="button"
                   className="tpl-palette-pill"
-                  title="点击复制色值"
+                  title={tr('点击复制色值')}
                   onClick={() => handleCopyHex(hex)}
                 >
                   <span className="tpl-palette-pill__box" style={{ background: hex }} />
@@ -146,7 +154,7 @@ export const TemplateSpecView = memo(function TemplateSpecView({
 
           {draft?.dnaSummary && (
             <div className="tpl-dna-callout">
-              <strong>视觉基因（DNA）：</strong>
+              <strong>{tr('视觉基因（DNA）：')}</strong>
               {draft.dnaSummary}
             </div>
           )}
@@ -157,7 +165,7 @@ export const TemplateSpecView = memo(function TemplateSpecView({
           <div className="tpl-spec-card__head">
             <div className="tpl-spec-card__title">
               <RiFileTextLine size={15} />
-              <h3>设计源文档（PDF / HTML）</h3>
+              <h3>{tr('设计源文档（PDF / HTML）')}</h3>
             </div>
             <Button
               size="small"
@@ -165,12 +173,12 @@ export const TemplateSpecView = memo(function TemplateSpecView({
               disabled={running}
               onClick={onAddDesignSources}
             >
-              追加参考文档
+              {tr('追加参考文档')}
             </Button>
           </div>
           {designSources.length === 0 ? (
             <div className="tpl-spec-card__sub">
-              当前未挂载外部 PDF / HTML 设计源文档（你可以点右上角追加，或直接在右侧对话描述你想改造的设计风格）。
+              {tr('当前未挂载外部 PDF / HTML 设计源文档（你可以点右上角追加，或直接在右侧对话描述你想改造的设计风格）。')}
             </div>
           ) : (
             <div className="tpl-source-list">
@@ -185,8 +193,8 @@ export const TemplateSpecView = memo(function TemplateSpecView({
                     </strong>
                   </div>
                   <span className="tpl-spec-card__sub" style={{ flexShrink: 0 }}>
-                    共 {src.pageCount} 页
-                    {src.extractedAssets?.length ? ` · 提取 ${src.extractedAssets.length} 个素材` : ''}
+                    {tr('共 {0} 页', src.pageCount)}
+                    {src.extractedAssets?.length ? (' ' + tr('· 提取 {0} 个素材', src.extractedAssets.length)) : ''}
                   </span>
                 </div>
               ))}
@@ -200,7 +208,7 @@ export const TemplateSpecView = memo(function TemplateSpecView({
             <div className="tpl-spec-card__head">
               <div className="tpl-spec-card__title">
                 <RiLayoutGridLine size={15} />
-                <h3>已生成模板版式（{slides.length} 个 · 点击跳转画布）</h3>
+                <h3>{tr('已生成模板版式（{0} 个 · 点击跳转画布）', slides.length)}</h3>
               </div>
             </div>
             <div className="tpl-layout-list-grid">
@@ -234,7 +242,7 @@ export const TemplateSpecView = memo(function TemplateSpecView({
         <div className="tpl-spec-card">
           <div className="tpl-spec-card__head">
             <div className="tpl-spec-card__title">
-              <h3>完整设计系统规范（style.md）</h3>
+              <h3>{tr('完整设计系统规范（style.md）')}</h3>
             </div>
           </div>
           <div className="tpl-spec-md">
@@ -242,7 +250,7 @@ export const TemplateSpecView = memo(function TemplateSpecView({
               <ChatText text={draft.styleMd} onJumpSlide={onJumpSlide} />
             ) : (
               <span className="tpl-spec-card__sub">
-                Agent 正在分析设计源文档并提炼完整设计规范（色板、字号、页框、组件与禁忌），稍后将显示在此处…
+                {tr('Agent 正在分析设计源文档并提炼完整设计规范（色板、字号、页框、组件与禁忌），稍后将显示在此处…')}
               </span>
             )}
           </div>

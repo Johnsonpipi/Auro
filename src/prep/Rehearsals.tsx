@@ -1,8 +1,10 @@
+import { tr, uiLocale } from '../../electron/i18n';
+import { useUiLocale } from '../shared/useUiLocale';
 import { RiDeleteBinLine, RiHistoryLine } from '@remixicon/react';
 import { App, Button, Modal, Popconfirm, Tooltip } from 'antd';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { deckTitle } from '../../electron/deck-match';
-import { clock, spoken } from '../../electron/pace';
+import { clock, displaySpeechUnits, spoken } from '../../electron/pace';
 import { habits, measuredRate, reviewOf, type Review, type ReviewRow } from '../../electron/rehearsal';
 import { formatShortcutHint } from '../../electron/shortcuts';
 import type { Deck, RehearsalRecord, ShortcutBindings } from '../../electron/types';
@@ -18,10 +20,10 @@ import { dayLabel, type ScriptOps, staleScripts } from './Timing';
 const ON_TIME_SEC = 15;
 
 function verdict(run: RehearsalRecord, review: Review, slideCount: number): { text: string; tone: 'over' | 'ok' | 'part' } {
-  if (!review.complete) return { text: review.reached ? `没讲完，讲到 P${review.reached}（共 ${slideCount} 页）` : '没讲完', tone: 'part' };
-  if (review.overSec > ON_TIME_SEC) return { text: `超了 ${spoken(review.overSec)}`, tone: 'over' };
-  if (review.overSec < -ON_TIME_SEC) return { text: `提前 ${spoken(-review.overSec)}讲完`, tone: 'ok' };
-  return { text: '正好按时讲完', tone: 'ok' };
+  if (!review.complete) return { text: review.reached ? tr('没讲完，讲到 P{0}（共 {1} 页）', review.reached, slideCount) : tr('没讲完'), tone: 'part' };
+  if (review.overSec > ON_TIME_SEC) return { text: tr('超了 {0}', spoken(review.overSec)), tone: 'over' };
+  if (review.overSec < -ON_TIME_SEC) return { text: tr('提前 {0}讲完', spoken(-review.overSec)), tone: 'ok' };
+  return { text: tr('正好按时讲完'), tone: 'ok' };
 }
 
 export function RehearsalButton({ deck, scripts, shortcuts, onSelect }: { deck: Deck; scripts: ScriptOps; shortcuts?: ShortcutBindings; onSelect(index: number): void }) {
@@ -84,7 +86,7 @@ export function RehearsalButton({ deck, scripts, shortcuts, onSelect }: { deck: 
           duration: 10,
           content: (
             <span>
-              这次讲了 {clock(run.talkElapsedSec)}（计划 {clock(run.talkSec)}），{verdict(run, reviewOf(run), deck.slides.length).text}
+              {tr('这次讲了 {0}（计划 {1}），{2}', clock(run.talkElapsedSec), clock(run.talkSec), verdict(run, reviewOf(run), deck.slides.length).text)}
               <Button
                 type="link"
                 size="small"
@@ -93,7 +95,7 @@ export function RehearsalButton({ deck, scripts, shortcuts, onSelect }: { deck: 
                   setOpen(true);
                 }}
               >
-                看每页用时
+                {tr('看每页用时')}
               </Button>
             </span>
           ),
@@ -113,17 +115,17 @@ export function RehearsalButton({ deck, scripts, shortcuts, onSelect }: { deck: 
 
   return (
     <>
-      <Tooltip title={last ? `排练复盘 · 最近一次 ${dayLabel(last.startedAt)}，讲了 ${clock(last.talkElapsedSec)}` : '排练复盘：每次计时讲完后，看每页实际用了多久'}>
-        <button type="button" className={`topbar-chip ${runs.length ? 'is-on' : ''}`} onClick={() => setOpen(true)} aria-label="排练复盘">
+      <Tooltip title={last ? tr('排练复盘 · 最近一次 {0}，讲了 {1}', dayLabel(last.startedAt), clock(last.talkElapsedSec)) : tr('排练复盘：每次计时讲完后，看每页实际用了多久')}>
+        <button type="button" className={`topbar-chip ${runs.length ? 'is-on' : ''}`} onClick={() => setOpen(true)} aria-label={tr('排练复盘')}>
           <RiHistoryLine size={16} />
-          <span className="topbar-chip__label">排练{runs.length ? ` ${runs.length}` : ''}</span>
+          <span className="topbar-chip__label">{tr('排练')}{runs.length ? ` ${runs.length}` : ''}</span>
         </button>
       </Tooltip>
 
-      <Modal open={open} title={`「${deckTitle(deck.name)}」排练复盘`} onCancel={() => setOpen(false)} width={820} footer={null} destroyOnHidden>
+      <Modal open={open} title={tr('「{0}」排练复盘', deckTitle(deck.name))} onCancel={() => setOpen(false)} width={820} footer={null} destroyOnHidden>
         {run ? (
           <div className="rehearsal">
-            <ul className="rehearsal__runs" aria-label="排练记录">
+            <ul className="rehearsal__runs" aria-label={tr('排练记录')}>
               {runs.map((r) => (
                 <RunItem
                   key={r.id}
@@ -157,8 +159,8 @@ export function RehearsalButton({ deck, scripts, shortcuts, onSelect }: { deck: 
         ) : (
           <p className="rehearsal__empty">
             {deck.timing
-              ? `还没有排练记录。进入放映就开始计时${kToggle ? `（在编辑模式下排练按 ${kToggle}）` : ''}，讲满 30 秒的每一次都会记下来；讲完回到这里，看每页实际用了多久、哪页超了。`
-              : '这份演示文稿还没有设时长。先点「设时长」，之后每次放映都会计时并记下每页用了多久。'}
+              ? tr('还没有排练记录。进入放映就开始计时{0}，讲满 30 秒的每一次都会记下来；讲完回到这里，看每页实际用了多久、哪页超了。', kToggle ? tr('（在编辑模式下排练按 {0}）', kToggle) : '')
+              : tr('这份演示文稿还没有设时长。先点「设时长」，之后每次放映都会计时并记下每页用了多久。')}
           </p>
         )}
       </Modal>
@@ -167,6 +169,7 @@ export function RehearsalButton({ deck, scripts, shortcuts, onSelect }: { deck: 
 }
 
 const RunItem = memo(function RunItem({ run, slideCount, active, onPick, onDelete }: { run: RehearsalRecord; slideCount: number; active: boolean; onPick(): void; onDelete(): void }) {
+  useUiLocale();
   const review = useMemo(() => reviewOf(run), [run]);
   const v = verdict(run, review, slideCount);
   // The bar is the talk against its length; past the length it is full and red.
@@ -183,8 +186,8 @@ const RunItem = memo(function RunItem({ run, slideCount, active, onPick, onDelet
           <b style={{ width: `${share * 100}%` }} />
         </i>
       </button>
-      <Popconfirm title="删除这次排练记录？" description="会移到废纸篓。" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={onDelete}>
-        <button type="button" className="icon-button icon-button--small rehearsal__run-delete" aria-label={`删除 ${dayLabel(run.startedAt)} 的排练记录`}>
+      <Popconfirm title={tr('删除这次排练记录？')} description={tr('会移到废纸篓。')} okText={tr('删除')} cancelText={tr('取消')} okButtonProps={{ danger: true }} onConfirm={onDelete}>
+        <button type="button" className="icon-button icon-button--small rehearsal__run-delete" aria-label={tr('删除 {0} 的排练记录', dayLabel(run.startedAt))}>
           <RiDeleteBinLine size={14} />
         </button>
       </Popconfirm>
@@ -197,14 +200,14 @@ function RunDetail({ deck, run, runs, scripts, onSelect }: { deck: Deck; run: Re
   const review = useMemo(() => reviewOf(run), [run]);
   const often = useMemo(() => habits(runs), [runs]);
   const rate = useMemo(() => measuredRate(run, deck.slides), [run, deck.slides]);
-  const slideTitles = useMemo(() => new Map(deck.slides.map((s) => [s.index, s.title || '（无标题）'])), [deck.slides]);
+  const slideTitles = useMemo(() => new Map(deck.slides.map((s) => [s.index, s.title || tr('（无标题）')])), [uiLocale(), deck.slides]);
   const v = verdict(run, review, deck.slides.length);
   const timing = deck.timing;
   const applied = timing?.learned?.at === run.startedAt;
   const stale = useMemo(() => (timing ? staleScripts(deck, scripts.rate).length : 0), [timing, deck, scripts.rate]);
   const scale = Math.max(1, ...review.rows.map((r) => Math.max(r.plannedSec, r.actualSec)));
-  const counts = [review.over ? `${review.over} 页超时` : '', review.under ? `${review.under} 页讲得快` : '', review.skipped ? `${review.skipped} 页翻过没讲` : ''].filter(Boolean);
-  const title = (index: number) => slideTitles.get(index) ?? '（无标题）';
+  const counts = [review.over ? tr('{0} 页超时', review.over) : '', review.under ? tr('{0} 页讲得快', review.under) : '', review.skipped ? tr('{0} 页翻过没讲', review.skipped) : ''].filter(Boolean);
+  const title = (index: number) => slideTitles.get(index) ?? tr('（无标题）');
 
   return (
     <section className="rehearsal__detail">
@@ -212,18 +215,18 @@ function RunDetail({ deck, run, runs, scripts, onSelect }: { deck: Deck; run: Re
         <div className="rehearsal__total">
           <strong className={`is-${v.tone}`}><FlowMetricText text={v.text} /></strong>
           <span>
-            讲了 <FlowClock seconds={run.talkElapsedSec} />，计划 <FlowClock seconds={run.talkSec} />
-            {run.qaElapsedSec > 0 && <> · 答辩 <FlowClock seconds={run.qaElapsedSec} /></>}
-            {counts.length > 0 && ` · ${counts.join('，')}`}
+            {tr('讲了')} <FlowClock seconds={run.talkElapsedSec} />{tr('，计划')} <FlowClock seconds={run.talkSec} />
+            {run.qaElapsedSec > 0 && <> {tr('· 答辩')} <FlowClock seconds={run.qaElapsedSec} /></>}
+            {counts.length > 0 && ` · ${counts.join(tr('，'))}`}
           </span>
         </div>
         {timing &&
           (applied ? (
-            <Button onClick={() => void api.applyRehearsal(null).catch((err) => message.error(err instanceof Error ? err.message : String(err)))}>改回按内容量分配</Button>
+            <Button onClick={() => void api.applyRehearsal(null).catch((err) => message.error(err instanceof Error ? err.message : String(err)))}>{tr('改回按内容量分配')}</Button>
           ) : (
-            <Tooltip title={review.complete ? '超时的页多给时间，讲得快的页少给，总时长不变；手调过的页不动' : '这次没讲到最后一页，后面的页没有用时可以参考'}>
+            <Tooltip title={review.complete ? tr('超时的页多给时间，讲得快的页少给，总时长不变；手调过的页不动') : tr('这次没讲到最后一页，后面的页没有用时可以参考')}>
               <Button type="primary" disabled={!review.complete} onClick={() => void api.applyRehearsal(run.id).catch((err) => message.error(err instanceof Error ? err.message : String(err)))}>
-                按这次的节奏分配每页时间
+                {tr('按这次的节奏分配每页时间')}
               </Button>
             </Tooltip>
           ))}
@@ -232,45 +235,45 @@ function RunDetail({ deck, run, runs, scripts, onSelect }: { deck: Deck; run: Re
       <div className="rehearsal__notes">
         {applied && (
           <p>
-            现在每页的时间就是按这次排练分的。
+            {tr('现在每页的时间就是按这次排练分的。')}
             {stale > 0 && (
               <>
-                有 {stale} 页口播稿和新的时间对不上
+                {uiLocale() === 'en' && ' '}{tr('有 {0} 页口播稿和新的时间对不上', stale)}
                 <Button type="link" size="small" disabled={scripts.busy} onClick={() => scripts.rewrite()}>
-                  重写这 {stale} 页
+                  {tr('重写这 {0} 页', stale)}
                 </Button>
               </>
             )}
           </p>
         )}
         {review.complete && review.overSec > ON_TIME_SEC && (
-          <p className="is-warn">重新分配只调整各页之间的比例，总时长不变。整体超出的 {spoken(review.overSec)}，要靠少讲内容、放慢语速设置后重写口播稿，或者把时长调长。</p>
+          <p className="is-warn">{tr('重新分配只调整各页之间的比例，总时长不变。整体超出的 {0}，要靠少讲内容、放慢语速设置后重写口播稿，或者把时长调长。', spoken(review.overSec))}</p>
         )}
         {rate && rate.nearest !== scripts.rate && (
           <p>
-            照这次的节奏，你每分钟讲完约 {rate.charsPerMin} 字的口播稿，而口播稿是按 {scripts.rate} 字/分钟写的。
-            <Tooltip title="改完后，和时长对不上的口播稿会标出来，可以一起重写">
+            {tr('照这次的节奏，你每分钟讲完约 {0} 字的口播稿，而口播稿是按 {1} 字/分钟写的。', displaySpeechUnits(rate.charsPerMin), displaySpeechUnits(scripts.rate))}
+            <Tooltip title={tr('改完后，和时长对不上的口播稿会标出来，可以一起重写')}>
               <Button type="link" size="small" onClick={() => void api.updateSettings({ pace: { speechRate: rate.nearest } }).catch((err) => message.error(err instanceof Error ? err.message : String(err)))}>
-                把语速改成 {rate.nearest}
+                {tr('把语速改成 {0}', displaySpeechUnits(rate.nearest))}
               </Button>
             </Tooltip>
           </p>
         )}
         {often.length > 0 && (
           <p>
-            常超时的页：
+            {tr('常超时的页：')}
             {often
               .slice(0, 3)
-              .map((h) => `P${h.index}（最近 ${h.of} 次里 ${h.times} 次，平均超 ${spoken(h.avgOverSec)}）`)
-              .join('、')}
+              .map((h) => tr('P{0}（最近 {1} 次里 {2} 次，平均超 {3}）', h.index, h.of, h.times, spoken(h.avgOverSec)))
+              .join(tr('、'))}
           </p>
         )}
       </div>
 
-      <ol className="rehearsal__rows" aria-label="每页用时">
+      <ol className="rehearsal__rows" aria-label={tr('每页用时')}>
         {review.rows.map((row) => (
           <li key={row.index}>
-            <button type="button" className={`rehearsal__row is-${row.tone}`} onClick={() => onSelect(row.index)} title="去这一页">
+            <button type="button" className={`rehearsal__row is-${row.tone}`} onClick={() => onSelect(row.index)} title={tr('去这一页')}>
               <b>P{row.index}</b>
               <span className="rehearsal__row-title">{title(row.index)}</span>
               <i className="rehearsal__bar">
@@ -287,15 +290,15 @@ function RunDetail({ deck, run, runs, scripts, onSelect }: { deck: Deck; run: Re
         ))}
       </ol>
       <p className="hint rehearsal__legend">
-        <i className="rehearsal__bar-plan" /> 竖线是这一页计划的时间，横条是实际用时。点一行去那一页。
+        <i className="rehearsal__bar-plan" /> {tr('竖线是这一页计划的时间，横条是实际用时。点一行去那一页。')}
       </p>
     </section>
   );
 }
 
 function diffLabel(row: ReviewRow): string {
-  if (row.tone === 'unreached') return '没讲到';
-  if (row.tone === 'skipped') return '翻过';
+  if (row.tone === 'unreached') return tr('没讲到');
+  if (row.tone === 'skipped') return tr('翻过');
   if (row.plannedSec <= 0 || Math.abs(row.diffSec) < 5) return '';
   return `${row.diffSec > 0 ? '+' : '−'}${clock(row.diffSec)}`;
 }

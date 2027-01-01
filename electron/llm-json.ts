@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 // Pure helpers for talking structured JSON with OpenAI-compatible chat models (no Electron imports).
 
 export class LlmError extends Error {
@@ -212,7 +213,7 @@ function stripLeadingThinkingOnly(raw: string): string {
 // surrounding prose with braces, trailing commas, and unescaped newlines inside strings.
 export function parseModelJson<T>(raw: string): T {
   const rawTrimmed = raw.trim();
-  if (!rawTrimmed) throw new Error('模型没有返回有效内容');
+  if (!rawTrimmed) throw new Error(tr('模型没有返回有效内容'));
   // Try direct JSON.parse before stripThinking so valid JSON containing literal `<think>` in string values
   // is never truncated or corrupted.
   try {
@@ -233,7 +234,7 @@ export function parseModelJson<T>(raw: string): T {
     }
   }
   const trimmed = stripLeadingThinkingOnly(raw).trim();
-  if (!trimmed) throw new Error('模型没有返回有效内容');
+  if (!trimmed) throw new Error(tr('模型没有返回有效内容'));
   const unfenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
   let primaryParseErr: unknown;
   try {
@@ -292,7 +293,7 @@ export function parseModelJson<T>(raw: string): T {
   }
 
   const err = Object.assign(
-    new Error(`模型返回的内容不是合法 JSON：${unfenced.slice(0, 120)}`),
+    new Error(tr('模型返回的内容不是合法 JSON：{0}', unfenced.slice(0, 120))),
     { partialText: unfenced, cause: primaryParseErr },
   );
   throw err;
@@ -486,7 +487,7 @@ export function createLinkedTimeoutSignal(
   const timeoutCtrl = new AbortController();
   const makeErr = () =>
     Object.assign(
-      new LlmError(timeoutMessage ?? `模型请求超过 ${Math.max(1, Math.round(effectiveMs / 1000))} 秒无响应，已自动断开`, 504),
+      new LlmError(timeoutMessage ?? tr('模型请求超过 {0} 秒无响应，已自动断开', Math.max(1, Math.round(effectiveMs / 1000))), 504),
       { isIdleTimeout: true },
     );
   const timer = setTimeout(() => {
@@ -553,7 +554,7 @@ export function createStreamChunkReader(
       }
       failStream(
         Object.assign(
-          new LlmError(`模型流式连接超过 ${Math.round(effectiveIdleMs / 1000)} 秒无响应，已自动断开`, 504),
+          new LlmError(tr('模型流式连接超过 {0} 秒无响应，已自动断开', Math.round(effectiveIdleMs / 1000)), 504),
           { isIdleTimeout: true },
         ),
       );
@@ -637,7 +638,7 @@ export async function readChunkWithIdleTimeout(
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
           const err = Object.assign(
-            new LlmError(`模型流式连接超过 ${Math.round(idleMs / 1000)} 秒无响应，已自动断开`, 504),
+            new LlmError(tr('模型流式连接超过 {0} 秒无响应，已自动断开', Math.round(idleMs / 1000)), 504),
             { isIdleTimeout: true },
           );
           // Reject before cancelling the reader so reader.cancel()'s synchronous `{ done: true }`

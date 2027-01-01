@@ -1,3 +1,5 @@
+import { setUiLocale } from './i18n';
+import { rendererRequire } from './test-support/renderer-locale';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import * as os from 'node:os';
@@ -32,7 +34,7 @@ async function transpileAndLoad<T>(
   const exportsObj: Record<string, unknown> = {};
   const modObj = { exports: exportsObj };
   const fn = new Function('exports', 'require', 'module', compiled);
-  fn(exportsObj, stubRequire, modObj);
+  fn(exportsObj, rendererRequire(stubRequire), modObj);
   return modObj.exports as T;
 }
 
@@ -651,6 +653,21 @@ test('PPT commands use the live catalog, preserve the prompt and leave existing 
     makePb('slash-1', 'A/B 测试', 'custom', '含斜杠名称包'),
   ];
 
+  setUiLocale('en');
+  try {
+    const localized = playbookCommands(catalog, true);
+    assert.equal(new Set(localized.map(c => c.command)).size, localized.length);
+    const review = localized.find(c => c.id === 'playbook:work-review');
+    assert.equal(review?.command, '/review');
+    assert.doesNotMatch(review!.description, /[一-龥]/);
+    for (const prefix of ['/review', '/工作汇报', '/QBR']) {
+      assert.deepEqual(readPlaybookCommand(prefix + ' Finance', localized), { playbookId: 'work-review', text: 'Finance' });
+    }
+    assert.equal(readPlaybookCommand('/auto Welcome', localized)?.playbookId, null);
+    assert.equal(readPlaybookCommand('/体裁-case-3 Welcome', localized)?.playbookId, 'case-3');
+  } finally {
+    setUiLocale('zh-CN');
+  }
   const commands = playbookCommands(catalog, true);
   assert.equal(new Set(commands.map(c => c.command)).size, commands.length);
   const byId = new Map(commands.map(c => [c.id, c]));

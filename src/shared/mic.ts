@@ -1,3 +1,4 @@
+import { tr } from '../../electron/i18n';
 // Microphone capture at 16 kHz mono, in ~128 ms frames, and a pause detector that cuts the stream
 // into speech clips. Used by the hidden recorder window and the settings page's test.
 
@@ -33,11 +34,11 @@ export async function openMic(
   const [track] = stream.getAudioTracks();
   if (!track) {
     stream.getTracks().forEach((t) => t.stop());
-    throw new Error('找不到可用的麦克风音轨');
+    throw new Error(tr('找不到可用的麦克风音轨'));
   }
   if (track.readyState === 'ended') {
     stream.getTracks().forEach((t) => t.stop());
-    throw new Error('麦克风采集已中断');
+    throw new Error(tr('麦克风采集已中断'));
   }
   if (onLost) {
     track.addEventListener('ended', onLost, { once: true });
@@ -49,7 +50,7 @@ export async function openMic(
 // Captures desktop/system audio loopback (via Electron's setDisplayMediaRequestHandler with audio: 'loopback')
 // so online meeting participants (Tencent Meeting, Feishu, Zoom) can be heard even when wearing headphones.
 // macOS hands back a dead track when System Audio Recording is denied. onLost fires if the capture dies later.
-export const SYSTEM_AUDIO_DENIED = '没有系统录音权限，听不到线上对方的声音：到「系统设置 → 隐私与安全性 → 录屏与系统录音」里允许「Auro」，然后重启';
+export const systemAudioDenied = () => tr('没有系统录音权限，听不到线上对方的声音：到「系统设置 → 隐私与安全性 → 录屏与系统录音」里允许「Auro」，然后重启');
 
 export async function openSystemAudio(onFrame: (samples: Float32Array, rms: number) => void, onLost: () => void): Promise<Mic> {
   const stream = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: true });
@@ -58,10 +59,10 @@ export async function openSystemAudio(onFrame: (samples: Float32Array, rms: numb
     stream.removeTrack(track);
   }
   const [track] = stream.getAudioTracks();
-  if (!track) throw new Error('电脑声音没接入，听不到线上会议');
+  if (!track) throw new Error(tr('电脑声音没接入，听不到线上会议'));
   if (track.readyState === 'ended') {
     track.stop();
-    throw new Error(SYSTEM_AUDIO_DENIED);
+    throw new Error(systemAudioDenied());
   }
   track.addEventListener('ended', onLost, { once: true });
   return pipeStream(stream, onFrame, () => track.removeEventListener('ended', onLost));

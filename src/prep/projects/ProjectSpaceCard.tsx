@@ -1,3 +1,5 @@
+import { tr } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiArchiveLine,
   RiChat3Line,
@@ -60,6 +62,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
   onArchive,
   onDelete,
 }: ProjectSpaceCardProps) {
+  useUiLocale();
   const [menuOpen, setMenuOpen] = useState(false);
   const cardRef = useRef<HTMLElement>(null);
   const inView = useInView(cardRef);
@@ -72,26 +75,26 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
   const customDesc = project.description?.trim() || '';
 
   const metaParts: string[] = [];
-  if (proposals.length > 0) metaParts.push(`${proposals.length} 份 PPT`);
-  if (project.rawCount > 0) metaParts.push(`${project.rawCount} 份资料`);
-  if (project.qaCount > 0) metaParts.push(`${project.qaCount} 真题`);
-  if (metaParts.length === 0) metaParts.push('空空间');
+  if (proposals.length > 0) metaParts.push(tr('{0} 份 PPT', proposals.length));
+  if (project.rawCount > 0) metaParts.push(tr('{0} 份资料', project.rawCount));
+  if (project.qaCount > 0) metaParts.push(tr('{0} 真题', project.qaCount));
+  if (metaParts.length === 0) metaParts.push(tr('空空间'));
   metaParts.push(formatRelativeTime(project.updatedAt));
 
   const rowActions = (
     <div className="wk-space-card__row-acts">
-      <Tooltip title={`打开「${project.name}」项目对话`}>
+      <Tooltip title={tr('打开「{0}」项目对话', project.name)}>
         <button
           type="button"
           className="wk-space-card__chat-btn"
-          aria-label={`打开「${project.name}」项目对话`}
+          aria-label={tr('打开「{0}」项目对话', project.name)}
           onClick={(e) => {
             e.stopPropagation();
             onOpenChat(project.id);
           }}
         >
           <RiChat3Line size={13.5} />
-          <span>对话</span>
+          <span>{tr('对话')}</span>
         </button>
       </Tooltip>
 
@@ -105,7 +108,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
             {
               key: 'new-ppt',
               icon: <RiSparkling2Line size={14} />,
-              label: '基于项目新建 PPT',
+              label: tr('基于项目新建 PPT'),
               onClick: ({ domEvent }) => {
                 domEvent.stopPropagation();
                 setMenuOpen(false);
@@ -115,7 +118,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
             {
               key: 'pin',
               icon: <RiPushpin2Line size={14} />,
-              label: project.pinned ? '取消置顶' : '置顶项目',
+              label: project.pinned ? tr('取消置顶') : tr('置顶项目'),
               onClick: ({ domEvent }) => {
                 domEvent.stopPropagation();
                 setMenuOpen(false);
@@ -125,7 +128,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
             {
               key: 'edit',
               icon: <RiEditLine size={14} />,
-              label: '编辑名称与简介…',
+              label: tr('编辑名称与简介…'),
               onClick: ({ domEvent }) => {
                 domEvent.stopPropagation();
                 setMenuOpen(false);
@@ -138,7 +141,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
                   {
                     key: 'copy-path',
                     icon: <RiFileCopyLine size={14} />,
-                    label: '复制知识库目录地址',
+                    label: tr('复制知识库目录地址'),
                     onClick: ({ domEvent }: { domEvent: { stopPropagation(): void } }) => {
                       domEvent.stopPropagation();
                       setMenuOpen(false);
@@ -152,7 +155,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
                   {
                     key: 'copy-agent-guide',
                     icon: <RiRobot2Line size={14} />,
-                    label: '复制给外部 Agent 的读取指引',
+                    label: tr('复制给外部 Agent 的读取指引'),
                     onClick: ({ domEvent }: { domEvent: { stopPropagation(): void } }) => {
                       domEvent.stopPropagation();
                       setMenuOpen(false);
@@ -164,7 +167,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
             {
               key: 'archive',
               icon: <RiArchiveLine size={14} />,
-              label: '归档项目',
+              label: tr('归档项目'),
               onClick: ({ domEvent }) => {
                 domEvent.stopPropagation();
                 setMenuOpen(false);
@@ -176,7 +179,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
               key: 'delete',
               danger: true,
               icon: <RiDeleteBinLine size={14} />,
-              label: '删除项目…',
+              label: tr('删除项目…'),
               onClick: ({ domEvent }) => {
                 domEvent.stopPropagation();
                 setMenuOpen(false);
@@ -189,7 +192,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
         <button
           type="button"
           className="overview-more"
-          aria-label={`「${project.name}」更多操作`}
+          aria-label={tr('「{0}」更多操作', project.name)}
           onClick={(e) => e.stopPropagation()}
         >
           <RiMoreFill size={15} />
@@ -199,13 +202,13 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
   );
 
   const readinessBadge = (
-    <Tooltip title={`四维知识脉络已编译 ${compiledDims}/4（立场红线 · 核心数据 · 产品架构 · 竞品异议）`}>
+    <Tooltip title={tr('四维知识脉络已编译 {0}/4（立场红线 · 核心数据 · 产品架构 · 竞品异议）', compiledDims)}>
       <span
         className={`wk-space-card__readiness ${hasCompiled ? 'is-ready' : ''}`}
         tabIndex={0}
-        aria-label={`知识脉络已编译 ${compiledDims} / 4 维度`}
+        aria-label={tr('知识脉络已编译 {0} / 4 维度', compiledDims)}
       >
-        {hasCompiled ? `脉络 ${compiledDims}/4` : '未编译'}
+        {hasCompiled ? tr('脉络 {0}/4', compiledDims) : tr('未编译')}
       </span>
     </Tooltip>
   );
@@ -243,7 +246,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
       <button
         type="button"
         className="wk-card-overlay"
-        aria-label={`进入项目空间「${project.name}」`}
+        aria-label={tr('进入项目空间「{0}」', project.name)}
         onClick={() => onOpen(project.id)}
       />
 
@@ -277,26 +280,26 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
         {(project.pinned || hasConflict || hasPendingMem) && (
           <div className="wk-space-card__badges">
             {project.pinned && (
-              <span className="wk-space-card__badge-pin" title="已置顶" aria-label="已置顶">
+              <span className="wk-space-card__badge-pin" title={tr('已置顶')} aria-label={tr('已置顶')}>
                 <RiPushpin2Line size={11} />
               </span>
             )}
             {hasConflict && (
               <span
                 className="wk-space-card__badge-warn"
-                title={`${project.conflictCount} 处口径冲突待确认`}
+                title={tr('{0} 处口径冲突待确认', project.conflictCount)}
               >
                 <RiErrorWarningLine size={11} />
-                <span>{project.conflictCount} 冲突</span>
+                <span>{tr('{0} 冲突', project.conflictCount)}</span>
               </span>
             )}
             {hasPendingMem && (
               <span
                 className="wk-space-card__badge-mem"
-                title={`${pendingMemoryCount} 条会议提炼记忆待确认入库`}
+                title={tr('{0} 条会议提炼记忆待确认入库', pendingMemoryCount)}
               >
                 <RiVoiceprintLine size={11} />
-                <span>{pendingMemoryCount} 待入库</span>
+                <span>{tr('{0} 待入库', pendingMemoryCount)}</span>
               </span>
             )}
           </div>
@@ -304,7 +307,7 @@ export const ProjectSpaceCard = memo(function ProjectSpaceCard({
 
         {isDragOver && (
           <div className="wk-space-card__drop-overlay">
-            <span>松手归入「{project.name}」</span>
+            <span>{tr('松手归入「{0}」', project.name)}</span>
           </div>
         )}
       </div>

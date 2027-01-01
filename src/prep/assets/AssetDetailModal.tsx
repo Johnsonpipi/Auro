@@ -1,3 +1,5 @@
+import { tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiArrowRightUpLine,
   RiAtLine,
@@ -59,10 +61,10 @@ import {
 } from './assetUrl';
 
 const AI_SOURCE_LABELS: Record<AssetAiSource, string> = {
-  vision: '视觉识别',
-  'svg-text': '矢量语义',
-  'filename-text': '名称语义',
-  heuristic: '规则推断',
+  get vision() { return tr('视觉识别'); },
+  get 'svg-text'() { return tr('矢量语义'); },
+  get 'filename-text'() { return tr('名称语义'); },
+  get heuristic() { return tr('规则推断'); },
 };
 
 const PREVIEW_BGS = ['checker', 'light', 'dark'] as const satisfies readonly AssetPreviewBg[];
@@ -89,14 +91,14 @@ function getOverlayStackZIndex(el: Element): number {
 }
 
 const SVG_TINT_PRESETS: ReadonlyArray<{ id: string; label: string; color: string | null }> = [
-  { id: 'orig', label: '原色', color: null },
-  { id: 'ink', label: '曜黑 #18181B', color: '#18181b' },
-  { id: 'white', label: '纯白 #FFFFFF', color: '#ffffff' },
-  { id: 'cobalt', label: '钴蓝 #1B4ED8', color: '#1b4ed8' },
-  { id: 'emerald', label: '翠绿 #007A55', color: '#007a55' },
-  { id: 'crimson', label: '绯红 #C10007', color: '#c10007' },
-  { id: 'amber', label: '琥珀 #B45309', color: '#b45309' },
-  { id: 'violet', label: '紫罗兰 #7C3AED', color: '#7c3aed' },
+  { id: 'orig', get label() { return tr('原色'); }, color: null },
+  { id: 'ink', get label() { return tr('曜黑 #18181B'); }, color: '#18181b' },
+  { id: 'white', get label() { return tr('纯白 #FFFFFF'); }, color: '#ffffff' },
+  { id: 'cobalt', get label() { return tr('钴蓝 #1B4ED8'); }, color: '#1b4ed8' },
+  { id: 'emerald', get label() { return tr('翠绿 #007A55'); }, color: '#007a55' },
+  { id: 'crimson', get label() { return tr('绯红 #C10007'); }, color: '#c10007' },
+  { id: 'amber', get label() { return tr('琥珀 #B45309'); }, color: '#b45309' },
+  { id: 'violet', get label() { return tr('紫罗兰 #7C3AED'); }, color: '#7c3aed' },
 ];
 
 export interface AssetDetailModalProps {
@@ -120,6 +122,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
   onMentionInChat,
   onOpenStudioProject,
 }: AssetDetailModalProps) {
+  useUiLocale();
   const { message, modal } = AntApp.useApp();
   const studioTheme = useStudioTheme();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -166,7 +169,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
 
   const kindOptions = useMemo<AssetSelectOption<AssetKind>[]>(
     () => ASSET_KIND_ORDER.map((k) => ({ value: k, label: ASSET_KIND_META[k].label })),
-    [],
+    [uiLocale()],
   );
 
   const logoVariantOptions = useMemo<AssetSelectOption<LogoVariant>[]>(
@@ -175,7 +178,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
         value: v,
         label: LOGO_VARIANT_LABELS[v].label,
       })),
-    [],
+    [uiLocale()],
   );
 
   const iconColorModeOptions = useMemo<AssetSelectOption<IconColorMode>[]>(
@@ -184,19 +187,19 @@ export const AssetDetailModal = memo(function AssetDetailModal({
         value: m,
         label: ICON_COLOR_MODE_LABELS[m].label,
       })),
-    [],
+    [uiLocale()],
   );
 
   const scopeOptions = useMemo<AssetSelectOption<AssetScope>[]>(
     () => [
-      { value: 'global', label: '全局通用' },
+      { value: 'global', label: tr('全局通用') },
       {
         value: 'project',
-        label: activeWikis.length === 0 ? '项目专属（暂无项目）' : '项目专属',
+        label: activeWikis.length === 0 ? tr('项目专属（暂无项目）') : tr('项目专属'),
         disabled: activeWikis.length === 0,
       },
     ],
-    [activeWikis.length],
+    [uiLocale(), activeWikis.length],
   );
 
   const wikiOptions = useMemo<AssetSelectOption<string>[]>(
@@ -354,11 +357,11 @@ export const AssetDetailModal = memo(function AssetDetailModal({
     if (!asset || saving) return;
     const cleanName = name.trim();
     if (!cleanName) {
-      message.warning('素材名称不能为空');
+      message.warning(tr('素材名称不能为空'));
       return;
     }
     if (scope === 'project' && !wikiId) {
-      message.warning('请选择归属的项目空间，或切换为全局通用');
+      message.warning(tr('请选择归属的项目空间，或切换为全局通用'));
       return;
     }
     const mergedTags = [...tags];
@@ -386,7 +389,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
       });
       if (updated) {
         onUpdated?.(updated);
-        message.success('已保存素材信息');
+        message.success(tr('已保存素材信息'));
       }
     } catch (err) {
       message.error(cleanAssetRpcError(err));
@@ -403,7 +406,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
         // Persist kind/variant/scope first if the user changed them before toggling default
         if (isDirty) {
           if (scope === 'project' && !wikiId) {
-            message.warning('请先选择项目空间');
+            message.warning(tr('请先选择项目空间'));
             return;
           }
           await api.assetUpdateMeta(asset.id, {
@@ -419,8 +422,8 @@ export const AssetDetailModal = memo(function AssetDetailModal({
         const updated = await api.assetSetBrandDefault(asset.id, enabled);
         if (updated) {
           onUpdated?.(updated);
-          const slotName = isLogoDarkSlot(updated.logoVariant) ? '深底默认 Logo' : '浅底默认 Logo';
-          message.success(enabled ? `已设为${updated.scope === 'project' ? '当前项目' : '全局'}${slotName}` : '已取消默认品牌 Logo');
+          const slotName = isLogoDarkSlot(updated.logoVariant) ? tr('深底默认 Logo') : tr('浅底默认 Logo');
+          message.success(enabled ? tr('已设为{0}{1}', updated.scope === 'project' ? tr('当前项目') : tr('全局'), slotName) : tr('已取消默认品牌 Logo'));
         }
       } catch (err) {
         message.error(cleanAssetRpcError(err));
@@ -433,23 +436,23 @@ export const AssetDetailModal = memo(function AssetDetailModal({
 
   const handleDelete = useCallback(() => {
     if (!asset) return;
-    const osTrash = isWindowsChrome() ? 'Windows 回收站' : 'macOS 废纸篓';
-    const shortTrash = isWindowsChrome() ? '回收站' : '废纸篓';
+    const osTrash = isWindowsChrome() ? tr('Windows 回收站') : tr('macOS 废纸篓');
+    const shortTrash = isWindowsChrome() ? tr('回收站') : tr('废纸篓');
     const brandNote = asset.isBrandDefault
-      ? '该素材当前为默认品牌 Logo，删除后将同时取消默认绑定。'
+      ? tr('该素材当前为默认品牌 Logo，删除后将同时取消默认绑定。')
       : '';
     modal.confirm({
       ...(zIndex !== undefined ? { zIndex: zIndex + 20 } : {}),
-      title: `将「${asset.name}」移至${shortTrash}？`,
-      content: `${brandNote}${brandNote ? ' ' : ''}仅从资源库移除，已生成的历史 PPT 画面通过快照保留不受影响（原文件将移至${osTrash}，误删可恢复）。`,
-      okText: `移至${shortTrash}`,
+      title: tr('将「{0}」移至{1}？', asset.name, shortTrash),
+      content: tr('{0}{1}仅从资源库移除，已生成的历史 PPT 画面通过快照保留不受影响（原文件将移至{2}，误删可恢复）。', brandNote, brandNote ? ' ' : '', osTrash),
+      okText: tr('移至{0}', shortTrash),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: tr('取消'),
       onOk: async () => {
         try {
           const res = await api.assetDelete([asset.id]);
           if (res.deleted.length > 0) {
-            message.success(`已移至${shortTrash}`);
+            message.success(tr('已移至{0}', shortTrash));
             onDeleted?.(asset.id);
             onClose();
           }
@@ -471,16 +474,16 @@ export const AssetDetailModal = memo(function AssetDetailModal({
       e.target.value = '';
       if (!file || !asset || replacing) return;
       if (file.size <= 0) {
-        message.warning('所选文件内容为空');
+        message.warning(tr('所选文件内容为空'));
         return;
       }
       const isSvg = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name);
       if (isSvg && file.size > MAX_ASSET_SVG_BYTES) {
-        message.warning('SVG 文件需在 2 MB 以内');
+        message.warning(tr('SVG 文件需在 2 MB 以内'));
         return;
       }
       if (!isSvg && file.size > MAX_ASSET_RASTER_BYTES) {
-        message.warning('图片文件需在 20 MB 以内');
+        message.warning(tr('图片文件需在 20 MB 以内'));
         return;
       }
 
@@ -505,7 +508,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
         if (updated) {
           setImgError(false);
           onUpdated?.(updated);
-          message.success('已更新文件，已有 PPT 可在资料面板一键同步');
+          message.success(tr('已更新文件，已有 PPT 可在资料面板一键同步'));
         }
       } catch (err) {
         message.error(cleanAssetRpcError(err));
@@ -525,9 +528,9 @@ export const AssetDetailModal = memo(function AssetDetailModal({
       if (updated) {
         onUpdated?.(updated);
         if (updated.aiStatus === 'failed') {
-          message.warning('AI 识别未完成，请检查模型服务配置');
+          message.warning(tr('AI 识别未完成，请检查模型服务配置'));
         } else {
-          message.success('已完成 AI 语义识别');
+          message.success(tr('已完成 AI 语义识别'));
         }
       }
     } catch (err) {
@@ -555,11 +558,11 @@ export const AssetDetailModal = memo(function AssetDetailModal({
         ? 'ast-stage-bg--dark'
         : 'ast-stage-bg--checker';
 
-  const dims = formatAssetDimensions(asset.width, asset.height) || '矢量';
+  const dims = formatAssetDimensions(asset.width, asset.height) || tr('矢量');
   const scopeDesc =
     scope === 'project'
-      ? `${wikiNameMap.get(wikiId) ?? '当前项目'}默认槽`
-      : '全局默认槽';
+      ? tr('{0}默认槽', wikiNameMap.get(wikiId) ?? tr('当前项目'))
+      : tr('全局默认槽');
 
   const content = (
     <div
@@ -579,7 +582,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
         style={studioTheme.contrastStyle}
         role="dialog"
         aria-modal="true"
-        aria-label={`素材详情 · ${asset.name}`}
+        aria-label={tr('素材详情 · {0}', asset.name)}
         tabIndex={-1}
       >
         <header className="ast-modal__head">
@@ -589,7 +592,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
             {asset.isBrandDefault && (
               <span className="ast-badge ast-badge--brand">
                 <RiStarFill size={10} aria-hidden="true" />
-                {isLogoDarkSlot(asset.logoVariant) ? '默认深底 Logo' : '默认浅底 Logo'}
+                {isLogoDarkSlot(asset.logoVariant) ? tr('默认深底 Logo') : tr('默认浅底 Logo')}
               </span>
             )}
           </div>
@@ -604,13 +607,13 @@ export const AssetDetailModal = memo(function AssetDetailModal({
                 }}
               >
                 <RiAtLine size={13} aria-hidden="true" />
-                <span>带入对话</span>
+                <span>{tr('带入对话')}</span>
               </button>
             )}
             <button
               type="button"
               className="ast-modal__close"
-              aria-label="关闭素材详情"
+              aria-label={tr('关闭素材详情')}
               onClick={onClose}
             >
               <RiCloseLine size={17} />
@@ -620,16 +623,16 @@ export const AssetDetailModal = memo(function AssetDetailModal({
 
         <div className="ast-detail-body">
           {/* Left: 3-State Background & Monochrome SVG Tint Preview Stage */}
-          <section className="ast-detail-preview" aria-label="素材预览">
+          <section className="ast-detail-preview" aria-label={tr('素材预览')}>
             <div className="ast-detail-preview-bar">
-              <div className="ast-bg-seg" role="group" aria-label="预览底色切换">
+              <div className="ast-bg-seg" role="group" aria-label={tr('预览底色切换')}>
                 <button
                   type="button"
                   aria-pressed={previewBg === 'checker'}
                   onClick={() => setPreviewBg('checker')}
                 >
                   <RiGridLine size={12} aria-hidden="true" />
-                  <span>棋盘格</span>
+                  <span>{tr('棋盘格')}</span>
                 </button>
                 <button
                   type="button"
@@ -637,7 +640,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
                   onClick={() => setPreviewBg('light')}
                 >
                   <RiSunLine size={12} aria-hidden="true" />
-                  <span>亮面</span>
+                  <span>{tr('亮面')}</span>
                 </button>
                 <button
                   type="button"
@@ -645,14 +648,14 @@ export const AssetDetailModal = memo(function AssetDetailModal({
                   onClick={() => setPreviewBg('dark')}
                 >
                   <RiMoonLine size={12} aria-hidden="true" />
-                  <span>暗面</span>
+                  <span>{tr('暗面')}</span>
                 </button>
               </div>
 
               {canPreviewTint && (
-                <div className="ast-tint-bar" role="group" aria-label="单色 SVG 主题色预览">
+                <div className="ast-tint-bar" role="group" aria-label={tr('单色 SVG 主题色预览')}>
                   <span className="ast-tint-bar__label">
-                    {inlineSvgLoading ? '加载矢量…' : '着色预览'}
+                    {inlineSvgLoading ? tr('加载矢量…') : tr('着色预览')}
                   </span>
                   {SVG_TINT_PRESETS.map((preset) => {
                     const active = selectedTint === preset.color;
@@ -661,7 +664,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
                         <button
                           type="button"
                           className={`ast-tint-swatch ${active ? 'is-active' : ''}`}
-                          aria-label={`预览着色：${preset.label}`}
+                          aria-label={tr('预览着色：{0}', preset.label)}
                           aria-pressed={active}
                           style={{
                             background:
@@ -692,7 +695,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
               ) : (
                 <span className="ast-card__fallback">
                   <RiImageLine size={28} />
-                  <span>无法加载预览</span>
+                  <span>{tr('无法加载预览')}</span>
                 </span>
               )}
             </div>
@@ -700,35 +703,35 @@ export const AssetDetailModal = memo(function AssetDetailModal({
             {asset.svgMeta?.hasText && (
               <div className="ast-detail-notice" role="note">
                 <RiErrorWarningLine size={15} style={{ flex: 'none', marginTop: 1 }} aria-hidden="true" />
-                <span>该 SVG 包含未转曲文字，跨设备渲染时可能出现字体偏移；建议在设计软件中转为轮廓后再导入。</span>
+                <span>{tr('该 SVG 包含未转曲文字，跨设备渲染时可能出现字体偏移；建议在设计软件中转为轮廓后再导入。')}</span>
               </div>
             )}
 
             <div className="ast-spec-grid">
               <div className="ast-spec-cell">
-                <span>尺寸</span>
+                <span>{tr('尺寸')}</span>
                 <strong>{dims}</strong>
               </div>
               <div className="ast-spec-cell">
-                <span>格式 / 体积</span>
+                <span>{tr('格式 / 体积')}</span>
                 <strong>
                   {asset.ext.toUpperCase()} · {formatAssetBytes(asset.sizeBytes)}
                 </strong>
               </div>
               <div className="ast-spec-cell">
-                <span>更新 / 复用</span>
+                <span>{tr('更新 / 复用')}</span>
                 <strong>
-                  {formatAssetRelativeTime(asset.updatedAt)} · {asset.usageCount} 次
+                  {tr('{0} · {1} 次', formatAssetRelativeTime(asset.updatedAt), asset.usageCount)}
                 </strong>
               </div>
             </div>
           </section>
 
           {/* Right: Inline Metadata Editor & Referenced PPTs */}
-          <section className="ast-detail-inspector" aria-label="素材元信息与引用">
+          <section className="ast-detail-inspector" aria-label={tr('素材元信息与引用')}>
             <div className="ast-field">
               <label className="ast-field__label" htmlFor="ast-detail-name">
-                <span>素材名称</span>
+                <span>{tr('素材名称')}</span>
                 <span className="ast-field__hint">{name.trim().length}/80</span>
               </label>
               <input
@@ -750,12 +753,12 @@ export const AssetDetailModal = memo(function AssetDetailModal({
             <div className="ast-field-row">
               <div className="ast-field">
                 <label className="ast-field__label" htmlFor="ast-detail-kind">
-                  分类
+                  {tr('分类')}
                 </label>
                 <AssetSelect<AssetKind>
                   id="ast-detail-kind"
                   size="md"
-                  ariaLabel="分类"
+                  ariaLabel={tr('分类')}
                   value={kind}
                   options={kindOptions}
                   onChange={setKind}
@@ -765,12 +768,12 @@ export const AssetDetailModal = memo(function AssetDetailModal({
               {kind === 'logo' ? (
                 <div className="ast-field">
                   <label className="ast-field__label" htmlFor="ast-detail-logo-var">
-                    Logo 变体
+                    {tr('Logo 变体')}
                   </label>
                   <AssetSelect<LogoVariant>
                     id="ast-detail-logo-var"
                     size="md"
-                    ariaLabel="Logo 变体"
+                    ariaLabel={tr('Logo 变体')}
                     value={logoVariant}
                     options={logoVariantOptions}
                     onChange={setLogoVariant}
@@ -781,13 +784,13 @@ export const AssetDetailModal = memo(function AssetDetailModal({
                   <label className="ast-field__label" htmlFor="ast-detail-icon-mode">
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                       <RiContrast2Line size={13} aria-hidden="true" />
-                      着色模式
+                      {tr('着色模式')}
                     </span>
                   </label>
                   <AssetSelect<IconColorMode>
                     id="ast-detail-icon-mode"
                     size="md"
-                    ariaLabel="着色模式"
+                    ariaLabel={tr('着色模式')}
                     value={iconColorMode}
                     options={iconColorModeOptions}
                     onChange={setIconColorMode}
@@ -795,13 +798,13 @@ export const AssetDetailModal = memo(function AssetDetailModal({
                 </div>
               ) : (
                 <div className="ast-field">
-                  <span className="ast-field__label">推荐底色</span>
+                  <span className="ast-field__label">{tr('推荐底色')}</span>
                   <div className="ast-input" style={{ display: 'flex', alignItems: 'center', color: 'var(--ast-muted)' }}>
                     {asset.recommendedBg === 'dark'
-                      ? '深色背景优先'
+                      ? tr('深色背景优先')
                       : asset.recommendedBg === 'light'
-                        ? '浅色背景优先'
-                        : '通用背景'}
+                        ? tr('浅色背景优先')
+                        : tr('通用背景')}
                   </div>
                 </div>
               )}
@@ -810,9 +813,9 @@ export const AssetDetailModal = memo(function AssetDetailModal({
             {kind === 'logo' && (
               <div className="ast-switch-row">
                 <div className="ast-switch-row__copy">
-                  <strong>设为默认品牌 Logo</strong>
+                  <strong>{tr('设为默认品牌 Logo')}</strong>
                   <span>
-                    绑定至「{scopeDesc} · {LOGO_VARIANT_LABELS[logoVariant].slotHint}」，新建 PPT 自动带入
+                    {tr('绑定至「{0} · {1}」，新建 PPT 自动带入', scopeDesc, LOGO_VARIANT_LABELS[logoVariant].slotHint)}
                   </span>
                 </div>
                 <Switch
@@ -827,12 +830,12 @@ export const AssetDetailModal = memo(function AssetDetailModal({
             <div className="ast-field-row">
               <div className="ast-field">
                 <label className="ast-field__label" htmlFor="ast-detail-scope">
-                  可见范围
+                  {tr('可见范围')}
                 </label>
                 <AssetSelect<AssetScope>
                   id="ast-detail-scope"
                   size="md"
-                  ariaLabel="可见范围"
+                  ariaLabel={tr('可见范围')}
                   value={scope}
                   options={scopeOptions}
                   onChange={(next) => {
@@ -847,12 +850,12 @@ export const AssetDetailModal = memo(function AssetDetailModal({
               {scope === 'project' && (
                 <div className="ast-field">
                   <label className="ast-field__label" htmlFor="ast-detail-wiki">
-                    归属项目空间
+                    {tr('归属项目空间')}
                   </label>
                   <AssetSelect
                     id="ast-detail-wiki"
                     size="md"
-                    ariaLabel="归属项目空间"
+                    ariaLabel={tr('归属项目空间')}
                     value={wikiId}
                     options={wikiOptions}
                     onChange={setWikiId}
@@ -863,7 +866,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
 
             <div className="ast-field">
               <label className="ast-field__label" htmlFor="ast-detail-desc">
-                <span>用途备注</span>
+                <span>{tr('用途备注')}</span>
                 <span className="ast-field__hint">{description.length}/500</span>
               </label>
               <textarea
@@ -871,15 +874,15 @@ export const AssetDetailModal = memo(function AssetDetailModal({
                 className="ast-textarea"
                 value={description}
                 maxLength={500}
-                placeholder="填写适用页面或业务含义（如：产品主工作台全貌截图，用于架构页与价值页）…"
+                placeholder={tr('填写适用页面或业务含义（如：产品主工作台全貌截图，用于架构页与价值页）…')}
                 onChange={(e) => setDescription(e.target.value)}
               />
             </div>
 
             <div className="ast-field">
               <label className="ast-field__label" htmlFor="ast-detail-tags">
-                <span>标签</span>
-                <span className="ast-field__hint">回车或逗号添加，最多 20 个</span>
+                <span>{tr('标签')}</span>
+                <span className="ast-field__hint">{tr('回车或逗号添加，最多 20 个')}</span>
               </label>
               <div className="ast-tags-editor">
                 {tags.map((tag) => (
@@ -887,7 +890,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
                     <span>#{tag}</span>
                     <button
                       type="button"
-                      aria-label={`移除标签 ${tag}`}
+                      aria-label={tr('移除标签 {0}', tag)}
                       onClick={() => setTags((prev) => prev.filter((t) => t !== tag))}
                     >
                       <RiCloseLine size={11} />
@@ -898,7 +901,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
                   id="ast-detail-tags"
                   type="text"
                   value={tagDraft}
-                  placeholder={tags.length ? '添加标签…' : '例如：封面、安全、客户 Logo…'}
+                  placeholder={tags.length ? tr('添加标签…') : tr('例如：封面、安全、客户 Logo…')}
                   onChange={(e) => setTagDraft(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -919,12 +922,13 @@ export const AssetDetailModal = memo(function AssetDetailModal({
             {/* AI Semantic Recognition Panel (secondary info + re-analyze action) */}
             {(() => {
               const isAiPending = analyzing || asset.aiStatus === 'pending';
+              const aiDescription = (uiLocale() === 'en' && asset.aiDescriptionEn) || asset.aiDescription;
               const hasAiResult = Boolean(
-                asset.aiDescription ||
+                aiDescription ||
                   (asset.aiTags && asset.aiTags.length > 0) ||
                   asset.aiStatus === 'done',
               );
-              const trimmedAiDesc = (asset.aiDescription || '').trim();
+              const trimmedAiDesc = (aiDescription || '').trim();
               const showDiffAiDesc = Boolean(trimmedAiDesc && trimmedAiDesc !== description.trim());
               const existingTagKeys = new Set(tags.map((t) => t.toLowerCase()));
               const diffAiTags = (asset.aiTags ?? []).filter(
@@ -938,14 +942,14 @@ export const AssetDetailModal = memo(function AssetDetailModal({
                   <div className="ast-ai-panel__head">
                     <div className="ast-ai-panel__title">
                       <RiSparkling2Line size={13} aria-hidden="true" />
-                      <span>AI 语义识别</span>
+                      <span>{tr('AI 语义识别')}</span>
                       {sourceLabel && !isAiPending && (
                         <span className="ast-ai-panel__source">{sourceLabel}</span>
                       )}
                       {isAiPending && (
                         <span className="ast-ai-panel__status">
                           <RiLoader4Line size={11} className="spin" aria-hidden="true" />
-                          <span>识别中</span>
+                          <span>{tr('识别中')}</span>
                         </span>
                       )}
                     </div>
@@ -960,32 +964,32 @@ export const AssetDetailModal = memo(function AssetDetailModal({
                       ) : (
                         <RiRefreshLine size={12} aria-hidden="true" />
                       )}
-                      <span>{hasAiResult ? '重新识别' : 'AI 识别'}</span>
+                      <span>{hasAiResult ? tr('重新识别') : tr('AI 识别')}</span>
                     </button>
                   </div>
 
                   {showDiffAiDesc && (
                     <div className="ast-ai-panel__row">
-                      <p className="ast-ai-panel__desc">AI 参考：{trimmedAiDesc}</p>
+                      <p className="ast-ai-panel__desc">{tr('AI 参考：{0}', trimmedAiDesc)}</p>
                       <button
                         type="button"
                         className="ast-ai-panel__apply"
                         onClick={() => setDescription(trimmedAiDesc.slice(0, 500))}
                       >
-                        填入备注
+                        {tr('填入备注')}
                       </button>
                     </div>
                   )}
 
                   {diffAiTags.length > 0 && (
-                    <div className="ast-ai-panel__tags" role="group" aria-label="AI 建议标签">
-                      <span className="ast-ai-panel__tags-k">建议标签</span>
+                    <div className="ast-ai-panel__tags" role="group" aria-label={tr('AI 建议标签')}>
+                      <span className="ast-ai-panel__tags-k">{tr('建议标签')}</span>
                       {diffAiTags.slice(0, 8).map((tag) => (
                         <button
                           key={tag}
                           type="button"
                           className="ast-ai-panel__tag-pill"
-                          title={`添加标签「${tag}」`}
+                          title={tr('添加标签「{0}」', tag)}
                           onClick={() => commitTagDraft(tag)}
                         >
                           +#{tag}
@@ -995,13 +999,13 @@ export const AssetDetailModal = memo(function AssetDetailModal({
                   )}
 
                   {asset.aiStatus === 'failed' && !isAiPending && (
-                    <p className="ast-ai-panel__note">上次识别未完成，可检查模型配置后重试。</p>
+                    <p className="ast-ai-panel__note">{tr('上次识别未完成，可检查模型配置后重试。')}</p>
                   )}
 
                   {(hasLockedUserFields || showDiffAiDesc || diffAiTags.length > 0) && (
                     <p className="ast-ai-panel__lock">
                       <RiLockLine size={11} aria-hidden="true" />
-                      <span>手写字段已锁定，AI 不会覆盖</span>
+                      <span>{tr('手写字段已锁定，AI 不会覆盖')}</span>
                     </p>
                   )}
                 </div>
@@ -1011,31 +1015,31 @@ export const AssetDetailModal = memo(function AssetDetailModal({
             {/* Referenced Studio PPTs */}
             <div className="ast-usages-sec">
               <div className="ast-field__label">
-                <span>被引用 PPT</span>
+                <span>{tr('被引用 PPT')}</span>
                 <span className="ast-field__hint ast-card__num">
-                  {usagesLoading ? '扫描中…' : `${usages.length} 份`}
+                  {usagesLoading ? tr('扫描中…') : tr('{0} 份', usages.length)}
                 </span>
               </div>
 
               {usagesLoading ? (
                 <div className="ast-field__hint" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   <RiLoader4Line size={13} className="spin" aria-hidden="true" />
-                  <span>正在查找引用此素材的演示文稿…</span>
+                  <span>{tr('正在查找引用此素材的演示文稿…')}</span>
                 </div>
               ) : usagesError ? (
-                <span className="ast-field__hint">引用查询失败：{usagesError}</span>
+                <span className="ast-field__hint">{tr('引用查询失败：{0}', usagesError)}</span>
               ) : usages.length === 0 ? (
                 <span className="ast-field__hint">
-                  暂未被 PPT 引用；可在 PPT 创作坊输入 <code>@</code> 或配图中心直接选用。
+                  {tr('暂未被 PPT 引用；可在 PPT 创作坊输入')} <code>@</code> {tr('或配图中心直接选用。')}
                 </span>
               ) : (
                 <div className="ast-usages-list">
                   {usages.map((u) => {
                     const roles: string[] = [];
-                    if (u.asLogo) roles.push('品牌 Logo');
-                    if (u.asLogoDark) roles.push('深底 Logo');
+                    if (u.asLogo) roles.push(tr('品牌 Logo'));
+                    if (u.asLogoDark) roles.push(tr('深底 Logo'));
                     if (u.slideNumbers.length > 0) {
-                      roles.push(`第 ${u.slideNumbers.slice(0, 6).join('、')}${u.slideNumbers.length > 6 ? '…' : ''} 页`);
+                      roles.push(tr('第 {0}{1} 页', u.slideNumbers.slice(0, 6).join(tr('、')), u.slideNumbers.length > 6 ? '…' : ''));
                     }
                     const projName = u.wikiId ? wikiNameMap.get(u.wikiId) : undefined;
                     return (
@@ -1060,7 +1064,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
                             {u.studioTitle}
                           </strong>
                           <span>
-                            {[projName, roles.join(' · ') || '已挂载资料', formatAssetRelativeTime(u.updatedAt)]
+                            {[projName, roles.join(' · ') || tr('已挂载资料'), formatAssetRelativeTime(u.updatedAt)]
                               .filter(Boolean)
                               .join(' · ')}
                           </span>
@@ -1088,7 +1092,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
               type="button"
               className="ast-modal-btn"
               disabled={replacing || saving}
-              title="原地替换素材文件并保留 ID 与手写元数据，已有 PPT 可一键同步"
+              title={tr('原地替换素材文件并保留 ID 与手写元数据，已有 PPT 可一键同步')}
               onClick={() => replaceInputRef.current?.click()}
             >
               {replacing ? (
@@ -1096,20 +1100,20 @@ export const AssetDetailModal = memo(function AssetDetailModal({
               ) : (
                 <RiUpload2Line size={14} aria-hidden="true" />
               )}
-              <span>替换文件</span>
+              <span>{tr('替换文件')}</span>
             </button>
             <button type="button" className="ast-modal-btn" onClick={handleOpenInFinder}>
               <RiFolderOpenLine size={14} aria-hidden="true" />
-              <span>{isWindowsChrome() ? '在资源管理器中显示' : '在访达中显示'}</span>
+              <span>{isWindowsChrome() ? tr('在资源管理器中显示') : tr('在访达中显示')}</span>
             </button>
             <button type="button" className="ast-modal-btn ast-modal-btn--danger" onClick={handleDelete}>
               <RiDeleteBinLine size={14} aria-hidden="true" />
-              <span>移至{isWindowsChrome() ? '回收站' : '废纸篓'}</span>
+              <span>{tr('移至{0}', isWindowsChrome() ? tr('回收站') : tr('废纸篓'))}</span>
             </button>
           </div>
           <div className="ast-modal__foot-group">
             <button type="button" className="ast-modal-btn" onClick={onClose}>
-              关闭
+              {tr('关闭')}
             </button>
             <button
               type="button"
@@ -1122,7 +1126,7 @@ export const AssetDetailModal = memo(function AssetDetailModal({
               ) : (
                 <RiCheckLine size={14} aria-hidden="true" />
               )}
-              <span>保存更改</span>
+              <span>{tr('保存更改')}</span>
             </button>
           </div>
         </footer>

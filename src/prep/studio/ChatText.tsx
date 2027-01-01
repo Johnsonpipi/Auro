@@ -1,3 +1,5 @@
+import { useUiLocale } from '../../shared/useUiLocale';
+import { tr } from '../../../electron/i18n';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../../api';
 import './chat-markdown.css';
@@ -74,7 +76,7 @@ const TEMPLATE_SLIDE_REF_RE =
   /(?<![A-Za-z0-9])[LP]0?([1-9]\d?)(?![A-Za-z0-9])|第\s*([1-9]\d?)\s*(?:页|个?版式)/g;
 const WIKI_CITATION_RE = /\[(脉络|资料|真题|冲突)[:：]\s*([^\]\n]+?)\]/g;
 const WIKI_CITATION_STRIP_RE = /`?[\[【]\s*(?:脉络|资料|真题|冲突)\s*[:：]\s*[^\]】\n`]+?[\]】]`?/g;
-const WIKI_SOURCE_CHIP_RE = /[ \t]*[\[【]\s*来源\s*[:：]\s*([^\]】\n]+?)[\]】]/g;
+const WIKI_SOURCE_CHIP_RE = /[ \t]*[\[【]\s*(?:来源|source)\s*[:：]\s*([^\]】\n]+?)[\]】]/gi;
 
 const WIKI_CITATION_FAST_RE = /(?:脉络|资料|真题|冲突)\s*[:：]/;
 
@@ -236,17 +238,17 @@ const WIKI_CITATION_KIND_MAP: Record<string, ChatCitationKind> = {
 };
 
 const WIKI_CITATION_PREFIX: Record<ChatCitationKind, string> = {
-  page: '脉络',
-  raw: '资料',
-  qa: '真题',
-  conflict: '冲突',
+  get page() { return tr('脉络'); },
+  get raw() { return tr('资料'); },
+  get qa() { return tr('真题'); },
+  get conflict() { return tr('冲突'); },
 };
 
 const WIKI_PAGE_FALLBACK_TITLES: Record<string, string> = {
-  'stance-and-redlines': '立场与底线红线',
-  'facts-and-metrics': '核心数据与事实',
-  'product-and-tech': '产品与技术架构',
-  'objections-and-comp': '竞品与异议拆解',
+  get 'stance-and-redlines'() { return tr('立场与底线红线'); },
+  get 'facts-and-metrics'() { return tr('核心数据与事实'); },
+  get 'product-and-tech'() { return tr('产品与技术架构'); },
+  get 'objections-and-comp'() { return tr('竞品与异议拆解'); },
 };
 
 interface InlineRenderContext {
@@ -510,9 +512,9 @@ function renderTextWithAdviceTags(
       <span
         key={`${keyPrefix}-adv-${seq}`}
         className="studio-md__advice-tag"
-        title="通用行业建议，非当前项目资料实证"
+        title={tr('通用行业建议，非当前项目资料实证')}
       >
-        通用建议
+        {tr('通用建议')}
       </span>,
     );
     lastIndex = matchIdx + match[0].length;
@@ -553,7 +555,7 @@ function renderTextWithSourceChips(
           key={`${keyPrefix}-src-${seq}`}
           type="button"
           className="studio-md__source-chip"
-          title={`点击预览来源原文：${item}`}
+          title={tr('点击预览来源原文：{0}', item)}
           onClick={(e) => {
             e.stopPropagation();
             ctx.onClickSourceChip?.(item);
@@ -601,8 +603,8 @@ function renderTextWithCitations(
       rawId;
     const shortLabel = displayLabel.length > 18 ? `${displayLabel.slice(0, 17)}…` : displayLabel;
     const title = resolved?.snippet
-      ? `${WIKI_CITATION_PREFIX[kind]}：${displayLabel}\n${resolved.snippet}`
-      : `跳转到${WIKI_CITATION_PREFIX[kind]}：${displayLabel}`;
+      ? `${tr('{0}：{1}', WIKI_CITATION_PREFIX[kind], displayLabel)}\n${resolved.snippet}`
+      : tr('跳转到{0}：{1}', WIKI_CITATION_PREFIX[kind], displayLabel);
     seq += 1;
     if (ctx.citationStyle === 'numeric') {
       const num =
@@ -614,7 +616,7 @@ function renderTextWithCitations(
           key={`${keyPrefix}-cit-${seq}`}
           type="button"
           className={`studio-md__cite-num studio-md__cite-num--${kind}`}
-          title={`${title}\n（点击在右侧知识库定位原文）`}
+          title={tr('{0}\n（点击在右侧知识库定位原文）', title)}
           aria-label={`${WIKI_CITATION_PREFIX[kind]} ${displayLabel}`}
           onClick={(e) => {
             e.stopPropagation();
@@ -682,7 +684,7 @@ function renderTextWithSlideRefs(
         key={`${keyPrefix}-sr-${seq}`}
         type="button"
         className="studio-md__slide-pill"
-        title={ctx.isTemplateProject ? `跳转到画布 L${padNum}` : `跳转到画布第 ${slideNumber} 页`}
+        title={ctx.isTemplateProject ? tr('跳转到画布 L{0}', padNum) : tr('跳转到画布第 {0} 页', slideNumber)}
         onClick={(e) => {
           e.stopPropagation();
           ctx.onJumpSlide?.(slideIdx);
@@ -925,7 +927,7 @@ function renderListBlock(
                 disabled
                 readOnly
                 tabIndex={-1}
-                aria-label={item.checked ? '已完成项' : '未完成项'}
+                aria-label={item.checked ? tr('已完成项') : tr('未完成项')}
                 className="studio-md__task-check"
               />
             )}
@@ -1197,10 +1199,11 @@ const MarkdownChunk = memo(function MarkdownChunk({
   ctx: InlineRenderContext;
   keyPrefix: string;
 }) {
+  const locale = useUiLocale();
   const blocks = useMemo(() => parseBlocks(text), [text]);
   const rendered = useMemo(
     () => (blocks.length > 0 ? renderBlocks(blocks, ctx, keyPrefix) : null),
-    [blocks, ctx, keyPrefix],
+    [locale, blocks, ctx, keyPrefix],
   );
   return <>{rendered}</>;
 });

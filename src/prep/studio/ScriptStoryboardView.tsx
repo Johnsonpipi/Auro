@@ -1,6 +1,9 @@
 // Dedicated full-stage Tab 3 ("讲稿"): storyboard script view pairing every slide's real 16:9
 // PPT thumbnail on the left with its cohesive verbatim script, guidance card, timing controls,
 // and inter-slide transition bridges on the right.
+import { tr, uiLocale } from '../../../electron/i18n';
+import { formatShortcutLabel } from '../../shared/platform';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiArrowDownSLine,
   RiArrowLeftSLine,
@@ -25,7 +28,7 @@ import {
 import { App as AntApp, Button, Input, InputNumber, Modal, Popover, Tooltip } from 'antd';
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FocusEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
-import { clock, normalizeScriptText, scriptLength } from '../../../electron/pace';
+import { clock, displaySpeechUnits, normalizeScriptText, scriptCounts, scriptSize, scriptLength } from '../../../electron/pace';
 import { getPlaybookGuidanceLabels } from '../../../electron/studio-playbooks/policies';
 import { copyTextToClipboard } from '../../shared/clipboard';
 import { FlowClock, FlowNumber } from '../shared/FlowNumber';
@@ -79,21 +82,21 @@ const QUICK_REWRITE_ACTIONS: Array<{
 }> = [
   {
     action: 'align',
-    label: '对齐画布',
-    deckLabel: '重读画面',
-    desc: '对照最新画面校准',
-    deckDesc: '结合本页画面与备注重写',
+    get label() { return tr('对齐画布'); },
+    get deckLabel() { return tr('重读画面'); },
+    get desc() { return tr('对照最新画面校准'); },
+    get deckDesc() { return tr('结合本页画面与备注重写'); },
   },
-  { action: 'shorten', label: '精简 25%', desc: '压短本页口播字数' },
-  { action: 'expand', label: '充实论据', desc: '补足因果与场景细节' },
-  { action: 'punchy', label: '结论先行', desc: '高管干练汇报节奏' },
-  { action: 'transition', label: '打磨过渡', desc: '优化下页翻页衔接' },
+  { action: 'shorten', get label() { return tr('精简 25%'); }, get desc() { return tr('压短本页口播字数'); } },
+  { action: 'expand', get label() { return tr('充实论据'); }, get desc() { return tr('补足因果与场景细节'); } },
+  { action: 'punchy', get label() { return tr('结论先行'); }, get desc() { return tr('高管干练汇报节奏'); } },
+  { action: 'transition', get label() { return tr('打磨过渡'); }, get desc() { return tr('优化下页翻页衔接'); } },
 ];
 
 const TRIM_PRIORITY_OPTIONS: Array<{ value: SlidePriority; label: string }> = [
-  { value: 'must', label: '必讲' },
-  { value: 'normal', label: '常规' },
-  { value: 'optional', label: '可略过' },
+  { value: 'must', get label() { return tr('必讲'); } },
+  { value: 'normal', get label() { return tr('常规'); } },
+  { value: 'optional', get label() { return tr('可略过'); } },
 ];
 
 const TrimInlineControl = memo(function TrimInlineControl({
@@ -105,6 +108,7 @@ const TrimInlineControl = memo(function TrimInlineControl({
   disabled: boolean;
   onChange(next: SlideTrim): void;
 }) {
+  useUiLocale();
   const [brief, setBrief] = useState(trim.brief);
   const briefRef = useRef(trim.brief);
   briefRef.current = brief;
@@ -126,7 +130,7 @@ const TrimInlineControl = memo(function TrimInlineControl({
 
   return (
     <div className="studio-sb-trim" onClick={(e) => e.stopPropagation()}>
-      <div className="studio-sb-trim__seg" role="radiogroup" aria-label="时间紧张时的取舍优先级">
+      <div className="studio-sb-trim__seg" role="radiogroup" aria-label={tr('时间紧张时的取舍优先级')}>
         {TRIM_PRIORITY_OPTIONS.map((opt) => {
           const isOn = trim.priority === opt.value;
           return (
@@ -149,14 +153,14 @@ const TrimInlineControl = memo(function TrimInlineControl({
         })}
       </div>
       <label className="studio-sb-trim__brief">
-        <span className="studio-sb-trim__brief-label">一句带过</span>
+        <span className="studio-sb-trim__brief-label">{tr('一句带过')}</span>
         <input
           type="text"
           value={brief}
           maxLength={60}
           disabled={disabled}
-          placeholder="时间紧张时只说这一句…"
-          aria-label="一句话带过版"
+          placeholder={tr('时间紧张时只说这一句…')}
+          aria-label={tr('一句话带过版')}
           onChange={(e) => setBrief(e.target.value)}
           onBlur={commitBrief}
           onKeyDown={(e) => {
@@ -178,21 +182,21 @@ const TrimInlineControl = memo(function TrimInlineControl({
 });
 
 const TONE_SHORT_TAGS: Record<SpeakingTone, string> = {
-  demo: '售前带看',
-  natural: '自然口语',
-  executive: '结论先行',
-  keynote: '有感染力',
-  concise: '精简留白',
+  get demo() { return tr('售前带看'); },
+  get natural() { return tr('自然口语'); },
+  get executive() { return tr('结论先行'); },
+  get keynote() { return tr('有感染力'); },
+  get concise() { return tr('精简留白'); },
 };
 
 function roleLabelForSlide(slide: StudioSlide, visiblePos: number, visibleCount: number): string {
   const lid = (slide.layoutId || '').trim().toLowerCase();
-  if (lid === 'cover' || visiblePos === 0) return '开场白';
-  if (lid === 'closing' || visiblePos === visibleCount - 1) return '结束语';
-  if (lid === 'toc' || /^\s*(目\s*录|contents|agenda|议程|大纲|提纲)/i.test(slide.title)) return '目录页';
-  if (lid === 'chapter') return '章节过渡';
-  if (/案例|实践|标杆|客户故事|case\s*stud/i.test(`${slide.title} ${slide.conclusion}`)) return '案例页';
-  return '正文页';
+  if (lid === 'cover' || visiblePos === 0) return tr('开场白');
+  if (lid === 'closing' || visiblePos === visibleCount - 1) return tr('结束语');
+  if (lid === 'toc' || /^\s*(目\s*录|contents|agenda|议程|大纲|提纲)/i.test(slide.title)) return tr('目录页');
+  if (lid === 'chapter') return tr('章节过渡');
+  if (/案例|实践|标杆|客户故事|case\s*stud/i.test(`${slide.title} ${slide.conclusion}`)) return tr('案例页');
+  return tr('正文页');
 }
 
 function slideThumbUrl(projectId: string, slideIndex: number, deckVersion: number): string {
@@ -359,6 +363,7 @@ const SlideThumbFrame = memo(function SlideThumbFrame({
   chapter: string;
   keepMounted?: boolean;
 }) {
+  useUiLocale();
   const hostRef = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -389,13 +394,13 @@ const SlideThumbFrame = memo(function SlideThumbFrame({
       {(!loaded || !mounted) && (
         <div className="studio-sb-thumb__fallback" aria-hidden="true">
           <span className="studio-sb-thumb__fallback-ch">{chapter || `P${String(slideIndex + 1).padStart(2, '0')}`}</span>
-          <strong className="studio-sb-thumb__fallback-title">{title || `第 ${slideIndex + 1} 页`}</strong>
+          <strong className="studio-sb-thumb__fallback-title">{title || tr('第 {0} 页', slideIndex + 1)}</strong>
         </div>
       )}
       {mounted && (
         <iframe
           src={src}
-          title={`第 ${slideIndex + 1} 页缩略图：${title}`}
+          title={tr('第 {0} 页缩略图：{1}', slideIndex + 1, title)}
           className={`studio-sb-thumb__iframe ${loaded ? 'is-loaded' : ''}`}
           sandbox="allow-scripts allow-same-origin"
           loading="lazy"
@@ -499,7 +504,7 @@ export const ScriptStoryboardView = memo(
       filterSessionPrefix,
       driftBanner,
       liveSlideIndex = null,
-      liveBadgeLabel = '正在放映',
+      liveBadgeLabel = tr('正在放映'),
       slideExtras,
       renderSlideThumb,
       loadRevisionDetail,
@@ -523,6 +528,7 @@ export const ScriptStoryboardView = memo(
     },
     ref,
   ) {
+    useUiLocale();
   const { message, modal } = AntApp.useApp();
   const isExternalDeck = sourceKind === 'deck';
   const guidanceLabels = useMemo(
@@ -578,11 +584,11 @@ export const ScriptStoryboardView = memo(
         return {
           id: s.id,
           index: idx,
-          title: s.title || `第 ${idx + 1} 页`,
+          title: s.title || tr('第 {0} 页', idx + 1),
           script: s.skip ? '' : script,
         };
       }),
-    [editingKind, editingSlideId, optimisticCards, scriptDraft, slides],
+    [uiLocale(), editingKind, editingSlideId, optimisticCards, scriptDraft, slides],
   );
 
   const jumpToSlideRow = useCallback(
@@ -732,7 +738,7 @@ export const ScriptStoryboardView = memo(
 
   const totals = useMemo(() => {
     let estSec = 0;
-    let totalChars = 0;
+    const scripts: string[] = [];
     let ready = 0;
     let staleCount = 0;
     let editedCount = 0;
@@ -748,7 +754,7 @@ export const ScriptStoryboardView = memo(
       if (script) {
         ready += 1;
         const len = scriptLength(script);
-        totalChars += len;
+        scripts.push(script);
         estSec += Math.round((len / safeRate) * 60);
       }
       if (s.cardsStale) staleCount += 1;
@@ -756,14 +762,14 @@ export const ScriptStoryboardView = memo(
     }
     return {
       estSec,
-      totalChars,
+      size: scriptSize(scriptCounts(scripts.join('\n'))),
       ready,
       visibleCount,
       missingCount: Math.max(0, visibleCount - ready),
       staleCount,
       editedCount,
     };
-  }, [slides, safeRate, optimisticCards, editingSlideId, editingKind, scriptDraft]);
+  }, [uiLocale(), slides, safeRate, optimisticCards, editingSlideId, editingKind, scriptDraft]);
 
   const filteredEntries = useMemo(() => {
     return slides
@@ -1094,7 +1100,7 @@ export const ScriptStoryboardView = memo(
           nextStart = start - 2;
           nextEnd = end - 2;
         } else {
-          const core = selected || '重读词';
+          const core = selected || tr('重读词');
           nextValue = `${before}**${core}**${after}`;
           nextStart = start + 2;
           nextEnd = start + 2 + core.length;
@@ -1182,11 +1188,11 @@ export const ScriptStoryboardView = memo(
     if (running) return;
     if (totals.editedCount > 0) {
       modal.confirm({
-        title: '重新生成全部口播稿？',
-        content: `当前有 ${totals.editedCount} 页已手改，全部重新生成会覆盖这些修改（旧稿仍保留在单页历史版本中）。`,
-        okText: '全部重新生成',
+        title: tr('重新生成全部口播稿？'),
+        content: tr('当前有 {0} 页已手改，全部重新生成会覆盖这些修改（旧稿仍保留在单页历史版本中）。', totals.editedCount),
+        okText: tr('全部重新生成'),
         okButtonProps: { danger: true },
-        cancelText: '取消',
+        cancelText: tr('取消'),
         centered: true,
         onOk: () => void runDeckGenerate({ mode: 'all', preserveEdited: false }),
       });
@@ -1227,7 +1233,7 @@ export const ScriptStoryboardView = memo(
   const handleCopyAllMarkdown = useCallback(async () => {
     const flushed = await flushEditingDraft();
     const latestSlides = slidesRef.current;
-    const lines: string[] = [`# ${projectTitle || '演示口播稿'}`, ''];
+    const lines: string[] = [`# ${projectTitle || tr('演示口播稿')}`, ''];
     latestSlides.forEach((s, idx) => {
       if (s.skip) return;
       const cards =
@@ -1235,20 +1241,20 @@ export const ScriptStoryboardView = memo(
           ? flushed.cards
           : optimisticCardsRef.current[s.id]?.cards ?? s.cards;
       const script = cards?.verbatim.script?.trim();
-      const budgetSuffix = hasTiming ? `（${s.budgetSec || 60}s）` : '';
-      lines.push(`## P${String(idx + 1).padStart(2, '0')} ${s.title || `第 ${idx + 1} 页`}${budgetSuffix}`);
+      const budgetSuffix = hasTiming ? tr('（{0}s）', s.budgetSec || 60) : '';
+      lines.push(`## P${String(idx + 1).padStart(2, '0')} ${s.title || tr('第 {0} 页', idx + 1)}${budgetSuffix}`);
       if (cards?.guidance.headline) {
-        lines.push(`> 核心观点：${cards.guidance.headline}`);
+        lines.push(tr('> 核心观点：{0}', cards.guidance.headline));
       }
       lines.push('');
-      lines.push(script || '（尚未生成口播稿）');
+      lines.push(script || tr('（尚未生成口播稿）'));
       lines.push('');
     });
     try {
       await copyTextToClipboard(lines.join('\n'));
-      message.success('已复制全篇口播稿（Markdown 格式）');
+      message.success(tr('已复制全篇口播稿（Markdown 格式）'));
     } catch {
-      message.error('复制失败，请检查剪贴板权限');
+      message.error(tr('复制失败，请检查剪贴板权限'));
     }
   }, [flushEditingDraft, projectTitle, hasTiming, message]);
 
@@ -1285,7 +1291,7 @@ export const ScriptStoryboardView = memo(
       data-theme-id={studioTheme?.themeId}
       style={studioTheme?.contrastStyle}
     >
-      <div className="studio-script-ai-list" role="menu" aria-label="切换说话风格">
+      <div className="studio-script-ai-list" role="menu" aria-label={tr('切换说话风格')}>
         {builtinToneList.map((t) => {
           const isOn = !activeCustomStyle && speakingTone === t;
           return (
@@ -1346,7 +1352,7 @@ export const ScriptStoryboardView = memo(
                 </span>
                 <span>{cs.name}</span>
               </span>
-              <small>自定义</small>
+              <small>{tr('自定义')}</small>
             </button>
           );
         })}
@@ -1364,7 +1370,7 @@ export const ScriptStoryboardView = memo(
             <span className="studio-script-style-item__check" aria-hidden="true">
               <RiSettings3Line size={13} />
             </span>
-            <span>管理与自定义风格…</span>
+            <span>{tr('管理与自定义风格…')}</span>
           </span>
         </button>
       </div>
@@ -1381,8 +1387,8 @@ export const ScriptStoryboardView = memo(
       style={studioTheme?.contrastStyle}
     >
       <div className="studio-script-pop__head">
-        <strong>目标主讲时长</strong>
-        <span>按 {safeRate} 字/分</span>
+        <strong>{tr('目标主讲时长')}</strong>
+        <span>{tr('按 {0} 字/分', displaySpeechUnits(safeRate))}</span>
       </div>
       <div className="studio-sb-target-pop__row">
         <InputNumber
@@ -1402,7 +1408,7 @@ export const ScriptStoryboardView = memo(
             setTargetPopOpen(false);
             void onRebalanceScripts(talkMinDraft * 60, false);
           }}
-          suffix="分钟"
+          suffix={tr('分钟')}
           style={{ width: 96 }}
         />
         <Button
@@ -1415,11 +1421,11 @@ export const ScriptStoryboardView = memo(
             void onRebalanceScripts(talkMinDraft * 60, false);
           }}
         >
-          应用配速
+          {tr('应用配速')}
         </Button>
       </div>
       <p className="studio-sb-target-pop__hint">
-        按新总时长自动重算每页预算，之后可一键重顺超长段落。
+        {tr('按新总时长自动重算每页预算，之后可一键重顺超长段落。')}
       </p>
     </div>
   );
@@ -1431,7 +1437,7 @@ export const ScriptStoryboardView = memo(
         <header className="studio-sb-header">
           <div className="studio-sb-toolbar">
             <div className="studio-sb-toolbar__left">
-              <div className="studio-sb-segmented" role="tablist" aria-label="讲稿展示模式">
+              <div className="studio-sb-segmented" role="tablist" aria-label={tr('讲稿展示模式')}>
                 <button
                   type="button"
                   role="tab"
@@ -1439,7 +1445,7 @@ export const ScriptStoryboardView = memo(
                   className={viewMode === 'script' ? 'is-on' : ''}
                   onClick={() => setViewMode('script')}
                 >
-                  口播稿
+                  {tr('口播稿')}
                 </button>
                 <button
                   type="button"
@@ -1448,7 +1454,7 @@ export const ScriptStoryboardView = memo(
                   className={viewMode === 'guidance' ? 'is-on' : ''}
                   onClick={() => setViewMode('guidance')}
                 >
-                  指导卡
+                  {tr('指导卡')}
                 </button>
               </div>
 
@@ -1469,18 +1475,18 @@ export const ScriptStoryboardView = memo(
                         type="button"
                         className="studio-sb-ghost-btn studio-sb-target-trigger"
                         disabled={running}
-                        title={hasTiming ? '点击调整目标主讲总时长' : '当前为不计时模式，点击可设定目标主讲总时长'}
+                        title={hasTiming ? tr('点击调整目标主讲总时长') : tr('当前为不计时模式，点击可设定目标主讲总时长')}
                       >
-                        <span>{hasTiming ? `目标 ${talkMinDraft} 分钟` : '不计时'}</span>
+                        <span>{hasTiming ? tr('目标 {0} 分钟', talkMinDraft) : tr('不计时')}</span>
                         <RiArrowDownSLine size={12} />
                       </button>
                     </Popover>
                   </>
                 )}
-                {totals.totalChars > 0 && (
+                {totals.size.count > 0 && (
                   <>
                     <span className="studio-sb-sep">·</span>
-                    <span className="studio-sb-chars"><FlowNumber value={totals.totalChars} grouped /> 字</span>
+                    <span className="studio-sb-chars"><FlowNumber value={totals.size.count} grouped /> {totals.size.unit}</span>
                   </>
                 )}
               </div>
@@ -1495,7 +1501,7 @@ export const ScriptStoryboardView = memo(
                 arrow={false}
                 content={stylePickerContent}
               >
-                <Tooltip title="切换口播说话风格（切换后点右侧「重新生成」生效）">
+                <Tooltip title={tr('切换口播说话风格（切换后点右侧「重新生成」生效）')}>
                   <button
                     type="button"
                     className={`studio-sb-ghost-btn ${stylePopOpen ? 'is-active' : ''}`}
@@ -1508,20 +1514,20 @@ export const ScriptStoryboardView = memo(
               </Popover>
 
               {totals.ready > 0 && (
-                <Tooltip title="复制全篇口播稿（Markdown）">
+                <Tooltip title={tr('复制全篇口播稿（Markdown）')}>
                   <button
                     type="button"
                     className="studio-sb-ghost-btn"
                     onClick={() => void handleCopyAllMarkdown()}
                   >
                     <RiFileCopyLine size={13} />
-                    <span>复制</span>
+                    <span>{tr('复制')}</span>
                   </button>
                 </Tooltip>
               )}
 
               {totals.ready > 0 && (
-                <Tooltip title="按最新画布与当前风格全篇重新生成口播稿（旧稿保留在单页历史版本中）">
+                <Tooltip title={tr('按最新画布与当前风格全篇重新生成口播稿（旧稿保留在单页历史版本中）')}>
                   <Button
                     type="primary"
                     size="small"
@@ -1531,7 +1537,7 @@ export const ScriptStoryboardView = memo(
                     disabled={running && !isGeneratingScripts}
                     onClick={handleRegenerateAllScripts}
                   >
-                    重新生成
+                    {tr('重新生成')}
                   </Button>
                 </Tooltip>
               )}
@@ -1542,13 +1548,13 @@ export const ScriptStoryboardView = memo(
           {totals.ready > 0 &&
             (totals.missingCount > 0 || totals.staleCount > 0 || totals.editedCount > 0) && (
             <div className="studio-sb-subbar">
-              <div className="studio-sb-filters" role="group" aria-label="筛选页面">
+              <div className="studio-sb-filters" role="group" aria-label={tr('筛选页面')}>
                 <button
                   type="button"
                   className={`studio-sb-filter ${filter === 'all' ? 'is-on' : ''}`}
                   onClick={() => setFilter('all')}
                 >
-                  <span>全部</span>
+                  <span>{tr('全部')}</span>
                   <span className="studio-sb-filter__num">{slides.length}</span>
                 </button>
                 {totals.missingCount > 0 && (
@@ -1557,7 +1563,7 @@ export const ScriptStoryboardView = memo(
                     className={`studio-sb-filter ${filter === 'missing' ? 'is-on' : ''}`}
                     onClick={() => setFilter('missing')}
                   >
-                    <span>待生成</span>
+                    <span>{tr('待生成')}</span>
                     <span className="studio-sb-filter__num">{totals.missingCount}</span>
                   </button>
                 )}
@@ -1568,7 +1574,7 @@ export const ScriptStoryboardView = memo(
                     onClick={() => setFilter((cur) => (cur === 'stale' ? 'all' : 'stale'))}
                   >
                     <i className="studio-sb-dot-warn" aria-hidden="true" />
-                    <span>画布已改</span>
+                    <span>{tr('画布已改')}</span>
                     <span className="studio-sb-filter__num">{totals.staleCount}</span>
                   </button>
                 )}
@@ -1578,7 +1584,7 @@ export const ScriptStoryboardView = memo(
                     className={`studio-sb-filter ${filter === 'edited' ? 'is-on' : ''}`}
                     onClick={() => setFilter('edited')}
                   >
-                    <span>已手改</span>
+                    <span>{tr('已手改')}</span>
                     <span className="studio-sb-filter__num">{totals.editedCount}</span>
                   </button>
                 )}
@@ -1586,7 +1592,7 @@ export const ScriptStoryboardView = memo(
 
               {narrativeArc && (
                 <div className="studio-sb-arc" title={narrativeArc}>
-                  <span className="studio-sb-arc__tag">主线</span>
+                  <span className="studio-sb-arc__tag">{tr('主线')}</span>
                   <span className="studio-sb-arc__text">{narrativeArc}</span>
                 </div>
               )}
@@ -1598,7 +1604,7 @@ export const ScriptStoryboardView = memo(
             <div className="studio-sb-progress" role="status">
               <span className="studio-sb-progress__dot" aria-hidden="true" />
               <span className="studio-sb-progress__label">
-                {progress?.label || '正在通读全篇并生成连贯口播稿…'}
+                {progress?.label || tr('正在通读全篇并生成连贯口播稿…')}
               </span>
               {progressPct !== null && (
                 <span className="studio-sb-progress__pct"><FlowNumber value={progressPct} />%</span>
@@ -1619,10 +1625,10 @@ export const ScriptStoryboardView = memo(
                   <span className="studio-sb-empty-banner__icon" aria-hidden="true">
                     <RiLoader4Line size={15} className="spin" />
                   </span>
-                  <strong>幻灯片仍在生成中（当前已出 {totals.visibleCount} 页）</strong>
+                  <strong>{tr('幻灯片仍在生成中（当前已出 {0} 页）', totals.visibleCount)}</strong>
                 </div>
                 <p>
-                  待全部页面生成并定稿后，可在此一键通读全篇生成上下咬合的连贯口播稿。
+                  {tr('待全部页面生成并定稿后，可在此一键通读全篇生成上下咬合的连贯口播稿。')}
                 </p>
               </div>
             </div>
@@ -1635,14 +1641,14 @@ export const ScriptStoryboardView = memo(
                   </span>
                   <strong>
                     {isExternalDeck
-                      ? `已导入演示文稿（共 ${totals.visibleCount} 页），口播稿尚未生成`
-                      : `画布已定稿（共 ${totals.visibleCount} 页），口播稿尚未生成`}
+                      ? tr('已导入演示文稿（共 {0} 页），口播稿尚未生成', totals.visibleCount)
+                      : tr('画布已定稿（共 {0} 页），口播稿尚未生成', totals.visibleCount)}
                   </strong>
                 </div>
                 <p>
                   {isExternalDeck
-                    ? '可先补充背景资料或切换说话风格，核对下方各页画面无误后一键生成上下咬合的全篇口播稿，也可直接点任意一栏手动填写。'
-                    : '生页阶段已自动跳过口播稿，避免边改画面边失效。核对下方各页缩略图无误后，一键通读全篇生成上下咬合的连贯口播稿，也可直接点任意一栏手动填写。'}
+                    ? tr('可先补充背景资料或切换说话风格，核对下方各页画面无误后一键生成上下咬合的全篇口播稿，也可直接点任意一栏手动填写。')
+                    : tr('生页阶段已自动跳过口播稿，避免边改画面边失效。核对下方各页缩略图无误后，一键通读全篇生成上下咬合的连贯口播稿，也可直接点任意一栏手动填写。')}
                 </p>
               </div>
               <Button
@@ -1653,7 +1659,7 @@ export const ScriptStoryboardView = memo(
                 disabled={running && !isGeneratingScripts}
                 onClick={() => void runDeckGenerate({ mode: 'all', preserveEdited: true })}
               >
-                一键生成全篇连贯口播稿
+                {tr('一键生成全篇连贯口播稿')}
               </Button>
             </div>
           )
@@ -1662,7 +1668,7 @@ export const ScriptStoryboardView = memo(
         {/* ── Partial Missing Notice (e.g. after incremental new slides) ── */}
         {totals.ready > 0 && totals.missingCount > 0 && !isGeneratingScripts && !anyRowGenerating && (
           <div className="studio-sb-missing-bar" role="status">
-            <span>还有 <strong>{totals.missingCount}</strong> 页尚未生成口播稿，可参照相邻已定稿自动衔接补齐。</span>
+            <span>{tr('还有 {0} 页尚未生成口播稿，可参照相邻已定稿自动衔接补齐。', totals.missingCount)}</span>
             <button
               type="button"
               className="studio-sb-pill-cta"
@@ -1670,7 +1676,7 @@ export const ScriptStoryboardView = memo(
               onClick={() => void runDeckGenerate({ mode: 'missing', preserveEdited: true })}
             >
               <RiSparkling2Line size={13} aria-hidden="true" />
-              <span>一键补齐缺失页</span>
+              <span>{tr('一键补齐缺失页')}</span>
             </button>
           </div>
         )}
@@ -1679,9 +1685,9 @@ export const ScriptStoryboardView = memo(
         <div className="studio-sb-list">
           {filteredEntries.length === 0 ? (
             <div className="studio-sb-filter-empty">
-              <p>当前筛选条件下没有匹配页面。</p>
+              <p>{tr('当前筛选条件下没有匹配页面。')}</p>
               <Button size="small" onClick={() => setFilter('all')}>
-                查看全部 {slides.length} 页
+                {tr('查看全部 {0} 页', slides.length)}
               </Button>
             </div>
           ) : (
@@ -1700,13 +1706,15 @@ export const ScriptStoryboardView = memo(
               const rawScript = normalizeScriptText(effCards?.verbatim.script ?? '');
               const hasScript = Boolean(rawScript);
               const displayScript = isEditingScript ? scriptDraft : rawScript;
-              const chars = displayScript.trim() ? scriptLength(displayScript) : 0;
+              const counts = scriptCounts(displayScript);
+              const size = scriptSize(counts);
+              const chars = counts.scriptChars;
               const estSec = chars > 0 ? Math.round((chars / safeRate) * 60) : 0;
               const budgetSec = Math.max(10, Math.round(slide.budgetSec || 60));
               const isOverBudget =
                 hasTiming && chars > 0 && estSec - budgetSec > Math.max(6, budgetSec * 0.12);
               const visPos = visiblePosByIndex.get(idx) ?? 0;
-              const role = slide.skip ? '已跳过' : roleLabelForSlide(slide, visPos, visibleIndices.length);
+              const role = slide.skip ? tr('已跳过') : roleLabelForSlide(slide, visPos, visibleIndices.length);
               const isSavingThis = savingSlideId === slide.id;
               const isSavedFlash = savedFlashSlideId === slide.id && !isSavingThis;
 
@@ -1722,7 +1730,7 @@ export const ScriptStoryboardView = memo(
                       type="text"
                       value={customAiPrompt}
                       disabled={running}
-                      placeholder="输入本页改稿要求，回车执行…"
+                      placeholder={tr('输入本页改稿要求，回车执行…')}
                       onChange={(e) => setCustomAiPrompt(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.nativeEvent.isComposing && customAiPrompt.trim()) {
@@ -1736,7 +1744,7 @@ export const ScriptStoryboardView = memo(
                       type="button"
                       className="studio-script-ai-input__go"
                       disabled={running || !customAiPrompt.trim()}
-                      aria-label="发送改稿指令"
+                      aria-label={tr('发送改稿指令')}
                       onClick={() => void runSlideRewrite(idx, 'custom', customAiPrompt.trim())}
                     >
                       <RiArrowUpLine size={13} />
@@ -1768,8 +1776,8 @@ export const ScriptStoryboardView = memo(
                           className="studio-script-ai-item"
                           onClick={() => void handleBringSlideToChat(idx)}
                         >
-                          <span>@带入讲稿对话细改</span>
-                          <small>转至右侧讲稿助手多轮打磨</small>
+                          <span>{tr('@带入讲稿对话细改')}</span>
+                          <small>{tr('转至右侧讲稿助手多轮打磨')}</small>
                         </button>
                       </div>
                     </>
@@ -1786,8 +1794,8 @@ export const ScriptStoryboardView = memo(
                   style={studioTheme?.contrastStyle}
                 >
                   <div className="studio-script-pop__head">
-                    <strong>P{String(idx + 1).padStart(2, '0')} 讲稿修改历史</strong>
-                    <span>{slideScriptRevs.length > 0 ? `共 ${slideScriptRevs.length} 版` : '暂无记录'}</span>
+                    <strong>{tr('P{0} 讲稿修改历史', String(idx + 1).padStart(2, '0'))}</strong>
+                    <span>{slideScriptRevs.length > 0 ? tr('共 {0} 版', slideScriptRevs.length) : tr('暂无记录')}</span>
                   </div>
                   <ScriptRevisionList
                     slideId={slide.id}
@@ -1799,8 +1807,8 @@ export const ScriptStoryboardView = memo(
                     loadRevisionDetail={loadRevisionDetail}
                     scopeFooter={
                       isExternalDeck
-                        ? '仅恢复本页讲稿与提词卡，不影响原 PPT/PDF 页面'
-                        : '仅恢复本页讲稿与提词卡，不影响 PPT 页面排版'
+                        ? tr('仅恢复本页讲稿与提词卡，不影响原 PPT/PDF 页面')
+                        : tr('仅恢复本页讲稿与提词卡，不影响 PPT 页面排版')
                     }
                     onRestore={async (revId) => {
                       const ok = await onRestoreScriptRevision(slide.id, revId);
@@ -1892,10 +1900,10 @@ export const ScriptStoryboardView = memo(
                 const g = effCards?.guidance;
                 if (isRowGenerating && !g) {
                   return (
-                    <div className="studio-sb-row-generating" aria-label="正在生成本页提词卡">
+                    <div className="studio-sb-row-generating" aria-label={tr('正在生成本页提词卡')}>
                       <span className="studio-sb-row-generating__label">
                         <RiLoader4Line size={13} className="studio-spin" />
-                        <span>正在结合本页画面生成指导卡…</span>
+                        <span>{tr('正在结合本页画面生成指导卡…')}</span>
                       </span>
                       <i style={{ width: '82%' }} />
                       <i style={{ width: '64%' }} />
@@ -1907,7 +1915,7 @@ export const ScriptStoryboardView = memo(
                   return (
                     <div className="studio-sb-row-empty">
                       <p className={rowError ? 'is-error' : ''}>
-                        {rowError ? `生成失败：${rowError}` : '本页指导卡尚未生成。'}
+                        {rowError ? tr('生成失败：{0}', rowError) : tr('本页指导卡尚未生成。')}
                       </p>
                       <div className="studio-sb-row-empty__btns">
                         <button
@@ -1915,7 +1923,7 @@ export const ScriptStoryboardView = memo(
                           className="studio-sb-empty-btn"
                           onClick={() => startEditGuidance(slide, idx, 'headline')}
                         >
-                          手动填写指导卡
+                          {tr('手动填写指导卡')}
                         </button>
                         {rowError && (
                           <button
@@ -1927,7 +1935,7 @@ export const ScriptStoryboardView = memo(
                             }
                           >
                             <RiRefreshLine size={12.5} aria-hidden="true" />
-                            <span>重试</span>
+                            <span>{tr('重试')}</span>
                           </button>
                         )}
                       </div>
@@ -1942,13 +1950,13 @@ export const ScriptStoryboardView = memo(
                       e.stopPropagation();
                       if (!running) startEditGuidance(slide, idx, 'headline');
                     }}
-                    title="点击直接编辑本页指导卡"
+                    title={tr('点击直接编辑本页指导卡')}
                   >
                     <div
                       className="studio-sb-guidance__headline"
                       role="button"
                       tabIndex={running ? -1 : 0}
-                      aria-label={`编辑本页${guidanceLabels.headlineLabel}`}
+                      aria-label={tr('编辑本页{0}', guidanceLabels.headlineLabel)}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (!running) startEditGuidance(slide, idx, 'headline');
@@ -1970,7 +1978,7 @@ export const ScriptStoryboardView = memo(
                         className="studio-sb-guidance__box"
                         role="button"
                         tabIndex={running ? -1 : 0}
-                        aria-label={`编辑本页${guidanceLabels.flowLabel}`}
+                        aria-label={tr('编辑本页{0}', guidanceLabels.flowLabel)}
                         onClick={(e) => {
                           e.stopPropagation();
                           if (!running) startEditGuidance(slide, idx, 'flow');
@@ -1992,14 +2000,14 @@ export const ScriptStoryboardView = memo(
                             ))}
                           </ol>
                         ) : (
-                          <span className="studio-sb-muted">（未填写）</span>
+                          <span className="studio-sb-muted">{tr('（未填写）')}</span>
                         )}
                       </div>
                       <div
                         className="studio-sb-guidance__box"
                         role="button"
                         tabIndex={running ? -1 : 0}
-                        aria-label={`编辑本页${guidanceLabels.keyFactsLabel}`}
+                        aria-label={tr('编辑本页{0}', guidanceLabels.keyFactsLabel)}
                         onClick={(e) => {
                           e.stopPropagation();
                           if (!running) startEditGuidance(slide, idx, 'keyFacts');
@@ -2032,7 +2040,7 @@ export const ScriptStoryboardView = memo(
                         className="studio-sb-guidance__box"
                         role="button"
                         tabIndex={running ? -1 : 0}
-                        aria-label={`编辑本页${guidanceLabels.transitionLabel}`}
+                        aria-label={tr('编辑本页{0}', guidanceLabels.transitionLabel)}
                         onClick={(e) => {
                           e.stopPropagation();
                           if (!running) startEditGuidance(slide, idx, 'transition');
@@ -2072,7 +2080,7 @@ export const ScriptStoryboardView = memo(
                           rows={1}
                           spellCheck={false}
                           value={scriptDraft}
-                          placeholder="输入本页口播逐字稿（按气口换行，⌘B 加重读，Alt+/ 插停顿，Tab 切下一页）…"
+                          placeholder={tr('输入本页口播逐字稿（按气口换行，{0} 加重读，Alt+/ 插停顿，Tab 切下一页）…', formatShortcutLabel('⌘B'))}
                           onChange={(e) => setScriptDraft(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.nativeEvent.isComposing) return;
@@ -2101,10 +2109,10 @@ export const ScriptStoryboardView = memo(
 
                 if (isRowGenerating && !hasScript) {
                   return (
-                    <div className="studio-sb-row-generating" aria-label="正在生成本页口播稿">
+                    <div className="studio-sb-row-generating" aria-label={tr('正在生成本页口播稿')}>
                       <span className="studio-sb-row-generating__label">
                         <RiLoader4Line size={13} className="studio-spin" />
-                        <span>正在结合本页画面与备注生成口播稿…</span>
+                        <span>{tr('正在结合本页画面与备注生成口播稿…')}</span>
                       </span>
                       <i style={{ width: '88%' }} />
                       <i style={{ width: '72%' }} />
@@ -2119,8 +2127,8 @@ export const ScriptStoryboardView = memo(
                     <div className="studio-sb-row-empty" onClick={(e) => e.stopPropagation()}>
                       <p className={rowError ? 'is-error' : ''}>
                         {rowError
-                          ? `生成失败：${rowError}`
-                          : '本页口播稿尚未生成，可点顶部一键生成全篇，或单独处理本页。'}
+                          ? tr('生成失败：{0}', rowError)
+                          : tr('本页口播稿尚未生成，可点顶部一键生成全篇，或单独处理本页。')}
                       </p>
                       <div className="studio-sb-row-empty__btns">
                         <button
@@ -2129,7 +2137,7 @@ export const ScriptStoryboardView = memo(
                           disabled={running}
                           onClick={() => startEditScript(slide, idx)}
                         >
-                          手动填写本页口播
+                          {tr('手动填写本页口播')}
                         </button>
                         <button
                           type="button"
@@ -2144,7 +2152,7 @@ export const ScriptStoryboardView = memo(
                           ) : (
                             <RiSparkling2Line size={12.5} aria-hidden="true" />
                           )}
-                          <span>{rowError ? '重试生成' : '仅生成此页'}</span>
+                          <span>{rowError ? tr('重试生成') : tr('仅生成此页')}</span>
                         </button>
                       </div>
                     </div>
@@ -2157,7 +2165,7 @@ export const ScriptStoryboardView = memo(
                       className={`studio-sb-script-read ${isRowGenerating ? 'is-regenerating' : ''}`}
                       role="button"
                       tabIndex={running || isRowGenerating ? -1 : 0}
-                      aria-label="编辑本页口播逐字稿"
+                      aria-label={tr('编辑本页口播逐字稿')}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (running || isRowGenerating) return;
@@ -2174,19 +2182,19 @@ export const ScriptStoryboardView = memo(
                           startEditScript(slide, idx);
                         }
                       }}
-                      title={isRowGenerating ? '正在重新生成本页讲稿…' : '点击任意位置直接编辑'}
+                      title={isRowGenerating ? tr('正在重新生成本页讲稿…') : tr('点击任意位置直接编辑')}
                     >
                       {renderRichScript(rawScript)}
                     </div>
                     {isRowGenerating && (
                       <div className="studio-sb-row-state-hint">
                         <RiLoader4Line size={12} className="studio-spin" />
-                        <span>正在重新生成，完成后自动替换…</span>
+                        <span>{tr('正在重新生成，完成后自动替换…')}</span>
                       </div>
                     )}
                     {!isRowGenerating && rowError && (
                       <div className="studio-sb-row-state-hint is-error" onClick={(e) => e.stopPropagation()}>
-                        <span>重新生成失败：{rowError}</span>
+                        <span>{tr('重新生成失败：{0}', rowError)}</span>
                         <button
                           type="button"
                           className="studio-sb-stale-inline__act"
@@ -2195,7 +2203,7 @@ export const ScriptStoryboardView = memo(
                             void (onRetrySlide ? onRetrySlide(idx) : runSlideRewrite(idx, 'align'))
                           }
                         >
-                          重试
+                          {tr('重试')}
                         </button>
                       </div>
                     )}
@@ -2240,7 +2248,7 @@ export const ScriptStoryboardView = memo(
                         className="studio-sb-thumb"
                         role="button"
                         tabIndex={0}
-                        title="点击放大核对本页 PPT 画面"
+                        title={tr('点击放大核对本页 PPT 画面')}
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectSlide(idx);
@@ -2269,7 +2277,7 @@ export const ScriptStoryboardView = memo(
                         <div className="studio-sb-thumb__hover">
                           <span>
                             <RiEyeLine size={12} />
-                            放大核对
+                            {tr('放大核对')}
                           </span>
                         </div>
                       </div>
@@ -2288,7 +2296,7 @@ export const ScriptStoryboardView = memo(
                           )}
                         </div>
                         <div className="studio-sb-thumb__title" title={slide.title}>
-                          {slide.title || `第 ${idx + 1} 页`}
+                          {slide.title || tr('第 {0} 页', idx + 1)}
                         </div>
                       </div>
                     </div>
@@ -2298,28 +2306,28 @@ export const ScriptStoryboardView = memo(
                       <div className="studio-sb-meta-bar" onClick={(e) => e.stopPropagation()}>
                         <div className="studio-sb-meta-bar__left">
                           {slide.skip ? (
-                            <span className="studio-sb-muted-tag">已跳过放映</span>
+                            <span className="studio-sb-muted-tag">{tr('已跳过放映')}</span>
                           ) : (
                             <>
                               {hasScript || isEditingScript ? (
                                 <>
                                   <span className="studio-sb-len">
-                                    {isEditingScript ? <FlowNumber value={chars} /> : chars} 字
+                                    {isEditingScript ? <FlowNumber value={size.count} /> : size.count} {size.unit}
                                   </span>
                                   <span className="studio-sb-sep">·</span>
                                   <span className={`studio-sb-len ${isOverBudget ? 'is-over' : ''}`}>
-                                    约 {isEditingScript ? <FlowClock seconds={estSec} /> : clock(estSec)}
+                                    {tr('约')} {isEditingScript ? <FlowClock seconds={estSec} /> : clock(estSec)}
                                   </span>
                                   {hasTiming && <span className="studio-sb-sep">/</span>}
                                 </>
                               ) : isRowGenerating ? (
                                 <span className="studio-sb-row-gen-tag">
                                   <RiLoader4Line size={11} className="studio-spin" />
-                                  <span>正在生成…</span>
+                                  <span>{tr('正在生成…')}</span>
                                 </span>
                               ) : (
                                 <span className="studio-sb-muted-tag">
-                                  待生成{hasTiming ? ' ·' : ''}
+                                  {tr('待生成')}{hasTiming ? ' ·' : ''}
                                 </span>
                               )}
 
@@ -2330,7 +2338,7 @@ export const ScriptStoryboardView = memo(
                                       type="button"
                                       disabled={running || budgetSec <= 10}
                                       onClick={() => stepBudget(idx, budgetSec, -5)}
-                                      aria-label="减少 5 秒预算"
+                                      aria-label={tr('减少 5 秒预算')}
                                     >
                                       −
                                     </button>
@@ -2339,12 +2347,12 @@ export const ScriptStoryboardView = memo(
                                       type="button"
                                       disabled={running || budgetSec >= 600}
                                       onClick={() => stepBudget(idx, budgetSec, 5)}
-                                      aria-label="增加 5 秒预算"
+                                      aria-label={tr('增加 5 秒预算')}
                                     >
                                       +
                                     </button>
                                     {extra?.budgetLocked && onUnlockBudget && (
-                                      <Tooltip title="取消手调锁定，交回自动分配">
+                                      <Tooltip title={tr('取消手调锁定，交回自动分配')}>
                                         <button
                                           type="button"
                                           className="studio-sb-budget-inline__unlock"
@@ -2354,7 +2362,7 @@ export const ScriptStoryboardView = memo(
                                             void onUnlockBudget(idx);
                                           }}
                                         >
-                                          自动
+                                          {tr('自动')}
                                         </button>
                                       </Tooltip>
                                     )}
@@ -2363,7 +2371,7 @@ export const ScriptStoryboardView = memo(
                                       className="studio-sb-budget-inline__done"
                                       onClick={() => setEditingBudgetSlideId(null)}
                                     >
-                                      好
+                                      {tr('好')}
                                     </button>
                                   </span>
                                 ) : (
@@ -2374,22 +2382,22 @@ export const ScriptStoryboardView = memo(
                                       disabled={running}
                                       title={
                                         extra?.budgetLocked
-                                          ? '此页时长为手调锁定，点击调整预算'
-                                          : '点击调整本页讲演时长预算'
+                                          ? tr('此页时长为手调锁定，点击调整预算')
+                                          : tr('点击调整本页讲演时长预算')
                                       }
                                       onClick={() => setEditingBudgetSlideId(slide.id)}
                                     >
-                                      预算 {budgetSec}s
+                                      {tr('预算 {0}s', budgetSec)}
                                     </button>
                                     {extra?.budgetLocked && onUnlockBudget && (
-                                      <Tooltip title="此页时长已手调锁定，点击交回自动分配">
+                                      <Tooltip title={tr('此页时长已手调锁定，点击交回自动分配')}>
                                         <button
                                           type="button"
                                           className="studio-sb-lock-chip"
                                           disabled={running}
                                           onClick={() => void onUnlockBudget(idx)}
                                         >
-                                          手调
+                                          {tr('手调')}
                                         </button>
                                       </Tooltip>
                                     )}
@@ -2401,48 +2409,48 @@ export const ScriptStoryboardView = memo(
                                   className={`studio-sb-trim-pill is-${extra.trim.priority}`}
                                   title={
                                     extra.trim.priority === 'must'
-                                      ? '必讲页：时间紧张时优先保留'
-                                      : '可略过页：时间紧张时可一句带过'
+                                      ? tr('必讲页：时间紧张时优先保留')
+                                      : tr('可略过页：时间紧张时可一句带过')
                                   }
                                 >
-                                  {extra.trim.priority === 'must' ? '必讲' : '可略过'}
+                                  {extra.trim.priority === 'must' ? tr('必讲') : tr('可略过')}
                                 </span>
                               )}
 
                               {!isEditingThis && slide.cardsStale && hasScript ? (
                                 <span className="studio-sb-stale-inline">
                                   <i className="studio-sb-dot-warn" aria-hidden="true" />
-                                  <span>画布已改</span>
+                                  <span>{tr('画布已改')}</span>
                                   <button
                                     type="button"
                                     className="studio-sb-stale-inline__act"
                                     disabled={running}
                                     onClick={() => void runSlideRewrite(idx, 'align')}
                                   >
-                                    对齐
+                                    {tr('对齐')}
                                   </button>
-                                  <Tooltip title="忽略不同步提示">
+                                  <Tooltip title={tr('忽略不同步提示')}>
                                     <button
                                       type="button"
                                       className="studio-sb-stale-inline__close"
                                       disabled={running}
                                       onClick={() => void onDismissStale(idx)}
-                                      aria-label="忽略提示"
+                                      aria-label={tr('忽略提示')}
                                     >
                                       <RiCloseLine size={12} />
                                     </button>
                                   </Tooltip>
                                 </span>
                               ) : !isEditingThis && (slide.cardsEdited || Boolean(optimisticCards[slide.id])) && hasScript ? (
-                                <span className="studio-sb-muted-tag">· 已手改</span>
+                                <span className="studio-sb-muted-tag">{tr('· 已手改')}</span>
                               ) : null}
 
                               {isSavingThis ? (
-                                <span className="studio-sb-save-whisper is-saving">保存中…</span>
+                                <span className="studio-sb-save-whisper is-saving">{tr('保存中…')}</span>
                               ) : isSavedFlash ? (
                                 <span className="studio-sb-save-whisper is-saved">
                                   <RiCheckLine size={11} />
-                                  已保存
+                                  {tr('已保存')}
                                 </span>
                               ) : null}
                             </>
@@ -2455,33 +2463,33 @@ export const ScriptStoryboardView = memo(
                               className="studio-sb-edit-tools"
                               onMouseDown={(e) => e.preventDefault()}
                             >
-                              <Tooltip title="选中词设为提词器重读高亮（⌘B）">
+                              <Tooltip title={tr('选中词设为提词器重读高亮（{0}）', formatShortcutLabel('⌘B'))}>
                                 <button
                                   type="button"
                                   className="studio-sb-fmt-btn"
                                   onClick={() => insertScriptMarkup('stress')}
                                 >
-                                  **重读**
+                                  {tr('**重读**')}
                                 </button>
                               </Tooltip>
-                              <Tooltip title="光标处插入句中气口停顿（Alt+/）">
+                              <Tooltip title={tr('光标处插入句中气口停顿（Alt+/）')}>
                                 <button
                                   type="button"
                                   className="studio-sb-fmt-btn"
                                   onClick={() => insertScriptMarkup('pause')}
                                 >
-                                  / 停顿
+                                  {tr('/ 停顿')}
                                 </button>
                               </Tooltip>
                               <span className="studio-sb-edit-bar__sep" aria-hidden="true" />
-                              <Tooltip title="完成保存（⌘↩ 或失焦，Esc 放弃）">
+                              <Tooltip title={tr('完成保存（{0} 或失焦，Esc 放弃）', formatShortcutLabel('⌘↩'))}>
                                 <button
                                   type="button"
                                   className="studio-sb-fmt-btn studio-sb-fmt-btn--done"
                                   onClick={() => void commitEdit(slide, idx)}
                                 >
                                   <RiCheckLine size={12} />
-                                  完成
+                                  {tr('完成')}
                                 </button>
                               </Tooltip>
                             </div>
@@ -2490,14 +2498,14 @@ export const ScriptStoryboardView = memo(
                               className="studio-sb-edit-tools"
                               onMouseDown={(e) => e.preventDefault()}
                             >
-                              <span className="studio-sb-edit-hint">Esc 放弃</span>
+                              <span className="studio-sb-edit-hint">{tr('Esc 放弃')}</span>
                               <button
                                 type="button"
                                 className="studio-sb-fmt-btn studio-sb-fmt-btn--done"
                                 onClick={() => void commitEdit(slide, idx)}
                               >
                                 <RiCheckLine size={12} />
-                                完成
+                                {tr('完成')}
                               </button>
                             </div>
                           ) : (
@@ -2506,12 +2514,12 @@ export const ScriptStoryboardView = memo(
                                 <Tooltip
                                   title={
                                     tts.activeSlideId === slide.id && tts.status === 'playing'
-                                      ? '停止本页语音试听'
+                                      ? tr('停止本页语音试听')
                                       : tts.activeSlideId === slide.id && tts.status === 'loading'
-                                        ? '正在合成语音，点击取消'
+                                        ? tr('正在合成语音，点击取消')
                                         : tts.activeSlideId === slide.id && tts.status === 'paused'
-                                          ? '继续播放本页语音试听'
-                                          : '朗读本页口播稿，听通顺程度'
+                                          ? tr('继续播放本页语音试听')
+                                          : tr('朗读本页口播稿，听通顺程度')
                                   }
                                 >
                                   <button
@@ -2519,8 +2527,8 @@ export const ScriptStoryboardView = memo(
                                     className={`studio-sb-ghost-btn ${tts.activeSlideId === slide.id ? 'is-active' : ''}`}
                                     aria-label={
                                       tts.activeSlideId === slide.id && tts.status === 'playing'
-                                        ? '停止本页试听'
-                                        : '试听本页口播稿'
+                                        ? tr('停止本页试听')
+                                        : tr('试听本页口播稿')
                                     }
                                     onClick={(e) => {
                                       e.stopPropagation();
@@ -2530,22 +2538,22 @@ export const ScriptStoryboardView = memo(
                                     {tts.activeSlideId === slide.id && tts.status === 'loading' ? (
                                       <>
                                         <RiLoader4Line size={13} className="spin" />
-                                        <span>合成中</span>
+                                        <span>{tr('合成中')}</span>
                                       </>
                                     ) : tts.activeSlideId === slide.id && tts.status === 'playing' ? (
                                       <>
                                         <RiStopCircleLine size={13} />
-                                        <span>停止</span>
+                                        <span>{tr('停止')}</span>
                                       </>
                                     ) : tts.activeSlideId === slide.id && tts.status === 'paused' ? (
                                       <>
                                         <RiPlayLine size={13} />
-                                        <span>继续</span>
+                                        <span>{tr('继续')}</span>
                                       </>
                                     ) : (
                                       <>
                                         <RiVolumeUpLine size={13} />
-                                        <span>试听</span>
+                                        <span>{tr('试听')}</span>
                                       </>
                                     )}
                                   </button>
@@ -2568,23 +2576,23 @@ export const ScriptStoryboardView = memo(
                                   type="button"
                                   className={`studio-sb-ghost-btn ${openAiSlideId === slide.id ? 'is-active' : ''}`}
                                   disabled={running}
-                                  title="AI 快捷改写本页讲稿"
+                                  title={tr('AI 快捷改写本页讲稿')}
                                 >
                                   <RiSparkling2Line size={13} />
-                                  <span>改稿</span>
+                                  <span>{tr('改稿')}</span>
                                 </button>
                               </Popover>
 
                               {onBringSlideToChat && (
-                                <Tooltip title="将本页带入右侧「讲稿助手」对话细改">
+                                <Tooltip title={tr('将本页带入右侧「讲稿助手」对话细改')}>
                                   <button
                                     type="button"
                                     className="studio-sb-ghost-btn"
-                                    aria-label="将本页带入讲稿对话"
+                                    aria-label={tr('将本页带入讲稿对话')}
                                     onClick={() => void handleBringSlideToChat(idx)}
                                   >
                                     <RiChatNewLine size={13} />
-                                    <span>@对话</span>
+                                    <span>{tr('@对话')}</span>
                                   </button>
                                 </Tooltip>
                               )}
@@ -2605,8 +2613,8 @@ export const ScriptStoryboardView = memo(
                                   className={`studio-sb-ghost-btn ${openHistorySlideId === slide.id ? 'is-active' : ''}`}
                                   title={
                                     slideScriptRevs.length > 0
-                                      ? `查看本页讲稿的 ${slideScriptRevs.length} 条历史修订记录`
-                                      : '查看本页讲稿修改历史'
+                                      ? tr('查看本页讲稿的 {0} 条历史修订记录', slideScriptRevs.length)
+                                      : tr('查看本页讲稿修改历史')
                                   }
                                 >
                                   <RiHistoryLine size={13} />
@@ -2617,11 +2625,11 @@ export const ScriptStoryboardView = memo(
                               </Popover>
 
                               {onEditSlideInCanvas && (
-                                <Tooltip title="去「页面」画布编辑此页">
+                                <Tooltip title={tr('去「页面」画布编辑此页')}>
                                   <button
                                     type="button"
                                     className="studio-sb-ghost-btn studio-sb-ghost-btn--icon"
-                                    aria-label="去页面画布编辑此页"
+                                    aria-label={tr('去页面画布编辑此页')}
                                     onClick={() => onEditSlideInCanvas(idx)}
                                   >
                                     <RiSlideshowLine size={13} />
@@ -2654,7 +2662,7 @@ export const ScriptStoryboardView = memo(
                           >
                             <RiArrowRightSLine size={13} className="studio-sb-notes__chev" />
                             <RiStickyNoteLine size={12} className="studio-sb-notes__ico" />
-                            <span className="studio-sb-notes__label">PPT 备注</span>
+                            <span className="studio-sb-notes__label">{tr('PPT 备注')}</span>
                             {!notesExpanded && (
                               <span className="studio-sb-notes__preview">
                                 {notesText.replace(/\s+/g, ' ')}
@@ -2699,14 +2707,14 @@ export const ScriptStoryboardView = memo(
               style={studioTheme?.contrastStyle}
             >
               <span className="studio-sb-modal-num">P{String(previewIdx + 1).padStart(2, '0')}</span>
-              <span className="studio-sb-modal-title">{previewSlide.title || `第 ${previewIdx + 1} 页`}</span>
+              <span className="studio-sb-modal-title">{previewSlide.title || tr('第 {0} 页', previewIdx + 1)}</span>
               {slides.length > 1 && (
-                <span className="studio-sb-modal-nav" role="group" aria-label="切换预览页面">
+                <span className="studio-sb-modal-nav" role="group" aria-label={tr('切换预览页面')}>
                   <button
                     type="button"
                     className="studio-sb-modal-nav__btn"
-                    aria-label="上一页"
-                    title="上一页（←）"
+                    aria-label={tr('上一页')}
+                    title={tr('上一页（←）')}
                     disabled={previewIdx <= 0}
                     onClick={() => {
                       const next = Math.max(0, previewIdx - 1);
@@ -2722,8 +2730,8 @@ export const ScriptStoryboardView = memo(
                   <button
                     type="button"
                     className="studio-sb-modal-nav__btn"
-                    aria-label="下一页"
-                    title="下一页（→）"
+                    aria-label={tr('下一页')}
+                    title={tr('下一页（→）')}
                     disabled={previewIdx >= slides.length - 1}
                     onClick={() => {
                       const next = Math.min(slides.length - 1, previewIdx + 1);
@@ -2745,7 +2753,7 @@ export const ScriptStoryboardView = memo(
                     onEditSlideInCanvas(target);
                   }}
                 >
-                  去「页面」编辑此页
+                  {tr('去「页面」编辑此页')}
                 </Button>
               )}
             </div>
