@@ -4,7 +4,7 @@ Canonical Website (EN): https://johnsonpipi.github.io/Auro/
 Canonical Website (ZH): https://johnsonpipi.github.io/Auro/zh/
 GitHub Repository: https://github.com/Johnsonpipi/Auro
 Releases: https://github.com/Johnsonpipi/Auro/releases
-Source version: 0.3.1
+Source version: 0.3.2
 Platforms: macOS 13+ (Apple Silicon recommended), Windows 10/11 (64-bit)
 Stack: Electron, React, TypeScript, Vite, ECharts
 License: MIT (original code); CC BY-NC 4.0 applies to certain writing-analysis materials (see THIRD_PARTY_NOTICES.md)
@@ -45,14 +45,14 @@ Environment variables supported: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `DASHSCOPE_
 ## 4. Slide Authoring, Playbooks, Templates, Assets & Export Specs
 
 ### Eight Built-In Deck Playbooks
-1. Solution Pitch (`/解决方案`)
-2. Product Showcase (`/产品介绍`)
-3. User Manual & Training (`/操作手册`)
-4. Business Plan & Pitch (`/商业计划书`)
-5. Work Review & Ops Retro (`/工作汇报`)
-6. Industry Research (`/行业研究`, defaults to `handout` mode)
-7. Keynote Speech (`/主题演讲`)
-8. Technical Review (`/技术方案`)
+1. Solution Pitch (`/solution`, alias `/解决方案`)
+2. Product Showcase (`/product`, alias `/产品介绍`)
+3. User Manual & Training (`/manual`, alias `/操作手册`)
+4. Business Plan & Pitch (`/bp`, alias `/商业计划书`)
+5. Work Review & Ops Retro (`/review`, alias `/工作汇报`)
+6. Industry Research (`/research`, alias `/行业研究`, defaults to `handout` mode)
+7. Keynote Speech (`/keynote`, alias `/主题演讲`)
+8. Technical Review (`/tech`, alias `/技术方案`)
 
 Delivery modes: `live-talk`, `training`, `handout`. Custom playbooks can be extracted from sample documents and shared as `.zip` archives.
 
@@ -109,10 +109,7 @@ npm run package:mac # build macOS .app and .dmg in release/
 npm run package:win # build Windows x64 NSIS Setup.exe in release/
 ```
 
-macOS ad-hoc signed DMG first launch note:
-```bash
-xattr -cr /Applications/Auro.app
-```
+Local macOS builds use ad-hoc signing and are not notarized by Apple; local Windows installers are unsigned and may trigger a Windows Defender SmartScreen warning on first run. Only run builds whose origin you can verify. Stop if macOS reports damage or malware and follow Apple's guidance (https://support.apple.com/en-us/102445).
 
 ---
 

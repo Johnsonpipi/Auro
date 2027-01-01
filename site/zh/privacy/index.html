@@ -101,7 +101,7 @@
           <summary>用 AI 做 PPT，会发送哪些资料？</summary>
           <div class="decision">
             <p>制作幻灯片、写讲稿或使用知识库时，模型或 CLI 可能收到指令、历史对话、附件、图片、视频抽帧和相关项目资料。</p>
-            <p>使用 Gemini 备稿时，<a href="https://ai.google.dev/gemini-api/docs/files">Gemini Files API</a> 可能收到完整 PDF 和文件名，包括由 PPT 转成的 PDF。Google 会在 48 小时后自动删除上传的文件。Auro 对部分请求另设 30 分钟的默认上下文缓存，其他数据的保留期限由服务商决定。</p>
+            <p>使用 Gemini 备稿时，<a href="https://ai.google.dev/gemini-api/docs/files" target="_blank" rel="noopener noreferrer">Gemini Files API</a> 可能收到完整 PDF 和文件名，包括由 PPT 转成的 PDF。Google 会在 48 小时后自动删除上传的文件。Auro 对部分请求另设 30 分钟的默认上下文缓存，其他数据的保留期限由服务商决定。</p>
             <p>配图服务会收到提示词和参考图，语音试听服务会收到朗读文本。</p>
           </div>
         </details>
@@ -152,7 +152,7 @@
         <details>
           <summary>API 密钥和文稿都会加密吗？</summary>
           <div class="decision">
-            <p>新密钥由 Electron <a href="https://www.electronjs.org/docs/latest/api/safe-storage">safeStorage</a> 加密后写入 <code>settings.json</code>。系统加密不可用时，新密钥仅在本次运行期间保留在内存中。这项保护不覆盖文稿、录音和其他设置。</p>
+            <p>新密钥由 Electron <a href="https://www.electronjs.org/docs/latest/api/safe-storage" target="_blank" rel="noopener noreferrer">safeStorage</a> 加密后写入 <code>settings.json</code>。系统加密不可用时，新密钥仅在本次运行期间保留在内存中。这项保护不覆盖文稿、录音和其他设置。</p>
             <p>请单独管理环境变量和 CLI 凭据。源码版可能暂存 <code>build/launch-env.json</code>，请勿分享构建目录、配置文件或原始日志。密钥泄露后，请立即在服务商处撤销或更换。</p>
           </div>
         </details>

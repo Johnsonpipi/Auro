@@ -7,7 +7,7 @@ const hero = document.querySelector('.hero');
 const frame = hero.querySelector('.hero-frame');
 const intro = hero.querySelector('.hero-copy');
 const machine = hero.querySelector('.machine');
-const globe = machine.querySelector('.orb');
+let globe = machine.querySelector('.orb');
 const viewer = document.getElementById('viewer');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const paint = mechanics(machine.querySelector('.mechanics'));
@@ -58,6 +58,11 @@ machine.addEventListener('pointermove', event => {
 });
 machine.addEventListener('pointerleave', () => { mouseX = mouseY = hover = 0; });
 
+function bindGlobeEvents(canvas) {
+  canvas.addEventListener('webglcontextlost', event => {event.preventDefault(); reflection = null;});
+  canvas.addEventListener('webglcontextrestored', setupMirror);
+}
+
 async function setupMirror() {
   try {
     const sky = new Image();
@@ -66,12 +71,13 @@ async function setupMirror() {
     reflection = createMirror(globe,sky);
     if (!reflection) glassFallback(globe);
   } catch {
-    glassFallback(replaceCanvas(globe));
+    globe = replaceCanvas(globe);
+    bindGlobeEvents(globe);
+    glassFallback(globe);
   }
   syncAnimation();
 }
-globe.addEventListener('webglcontextlost', event => {event.preventDefault(); reflection = null;});
-globe.addEventListener('webglcontextrestored',setupMirror);
+bindGlobeEvents(globe);
 setupMirror();
 setupProjection(hero, machine, () => reflection?.(elapsed,x,y,focus), syncAnimation);
 

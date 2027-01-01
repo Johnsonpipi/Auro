@@ -101,7 +101,7 @@
           <summary>What does the AI receive?</summary>
           <div class="decision">
             <p>Slides, scripts and wiki tasks may send your model or CLI prompts, chat history, attachments, images, video frames and relevant project files.</p>
-            <p>Gemini may receive the entire PDF and its filename, including PDFs made from slides. Google deletes <a href="https://ai.google.dev/gemini-api/docs/files">Gemini Files API</a> uploads after 48 hours. Auro separately requests a 30-minute context cache for some tasks. Other provider retention policies vary.</p>
+            <p>Gemini may receive the entire PDF and its filename, including PDFs made from slides. Google deletes <a href="https://ai.google.dev/gemini-api/docs/files" target="_blank" rel="noopener noreferrer">Gemini Files API</a> uploads after 48 hours. Auro separately requests a 30-minute context cache for some tasks. Other provider retention policies vary.</p>
             <p>Image services receive prompts and references. Voice previews send the script to your speech service.</p>
           </div>
         </details>
@@ -152,7 +152,7 @@
         <details>
           <summary>Are my API keys and files encrypted?</summary>
           <div class="decision">
-            <p>Electron <a href="https://www.electronjs.org/docs/latest/api/safe-storage">safeStorage</a> encrypts new keys in <code>settings.json</code>. If encryption is unavailable, new keys stay in memory for that session. Documents, recordings and other settings lack this protection.</p>
+            <p>Electron <a href="https://www.electronjs.org/docs/latest/api/safe-storage" target="_blank" rel="noopener noreferrer">safeStorage</a> encrypts new keys in <code>settings.json</code>. If encryption is unavailable, new keys stay in memory for that session. Documents, recordings and other settings lack this protection.</p>
             <p>Manage CLI credentials and environment variables separately. Source builds may briefly write <code>build/launch-env.json</code>. Keep builds, settings and raw logs private. Revoke or rotate exposed keys immediately.</p>
           </div>
         </details>

@@ -6,11 +6,9 @@
   <title>Page not found · Auro</title>
   <meta name="robots" content="noindex, follow">
   <script>
-    if (location.pathname.startsWith('/Auro/')) {
-      const base = document.createElement('base');
-      base.href = '/Auro/';
-      document.head.append(base);
-    }
+    const base = document.createElement('base');
+    base.href = /^\/auro(?:\/|$)/i.test(location.pathname) ? '/Auro/' : '/';
+    document.head.append(base);
     try { if (localStorage.getItem('auro-site-theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch {}
   </script>
   <link rel="icon" type="image/png" href="./assets/icon/auro-tab.png" sizes="64x64">
