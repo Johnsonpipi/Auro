@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.2](https://github.com/Johnsonpipi/Auro/releases/tag/v0.3.2) · 2027-01-01
+
+### Added
+
+- **Full English UI & live language switching** (`electron/i18n.ts`, `electron/locales/`, `src/shared/useUiLocale.ts`): choose **System**, **English**, or **简体中文** in **Settings → Appearance → Language**. Defaults to English on English operating systems and Simplified Chinese otherwise, updating every window (Prep, Prompter HUD, Mini Controller, Presenter Console, Full-screen Stage, and embedded deck controls) immediately without losing edits, scroll positions, or active recordings.
+- **English authoring, charts, showcase, playbooks & template previews**: localized all 8 built-in design systems (including English `style.en.md` guides and `preview-en.jpg` covers), all 8 built-in Deck Playbooks with English `/` slash commands (`/solution`, `/product`, `/manual`, `/bp`, `/review`, `/research`, `/keynote`, `/tech`, `/auto`), English Point-and-Edit chart commands and currency/unit formatting, English word-count pacing (`pace.ts`), bilingual Wiki placeholders and `[Source: ...]` citations, and localized macOS/Windows system TTS voices.
+- **Platform installer & permission localization**: added macOS `en.lproj` / `en_GB.lproj` `InfoPlist.strings` with deterministic `CFBundleDevelopmentRegion` fallback and bilingual Simplified Chinese / English metadata in the Windows `.exe` and NSIS Setup installer.
+
+### Changed
+
+- Preserved deck content language across chart generation, showcase compilation, and PPTX speaker-notes export independently of the active UI language.
+- Updated English documentation, `site/` guides, `404.html` base-path handling, `llms.txt` / `llms-full.txt`, and removed unreferenced static site icon assets.
+
+### Fixed
+
+- Fixed English Q&A badge truncation (raising the cap from 10 to 28 characters) and canonicalized built-in badge filters across live language switches so objection Q&As stay intact and mixed-locale filters never empty or duplicate.
+- Fixed English Studio Agent `explicitRebuild()` recognition, multi-slide `Only edit slide 2 and slide 3` / negated `Don't just edit this slide` / `to N%` scope parsing, and natural English `linkedEditRequest()` sync authorization.
+- Fixed Ant Design `Segmented`/`Select`/`AutoComplete` option arrays, `CardView`, `ErrorBoundary`, `InlineAttachmentEditor`, and memoized hooks that previously retained stale labels after a live language switch, plus main-process window-title and HUD/Live snapshot refresh.
+- Fixed unescaped `\npm` in the Windows Codex path placeholder, lazy FFmpeg missing-binary error localization, English template `<title>` sample-residue detection, English currency prefix formatting on chart growth annotations and donut totals, and cross-language Windows Start Menu uninstall shortcut cleanup on upgrade.
+
 ## [0.3.1](https://github.com/Johnsonpipi/Auro/releases/tag/v0.3.1) · 2026-12-31
 
 ### Added
