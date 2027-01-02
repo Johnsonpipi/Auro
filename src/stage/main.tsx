@@ -9,7 +9,14 @@ import {
   stepStageSlide,
   visibleSlideNumbers,
 } from '../../electron/slide-pages';
-import type { StageState } from '../../electron/types';
+import {
+  STAGE_HTML_ASPECT_RATIO,
+  computeContainedRect,
+  normalizedToClientPoint,
+  sanitizeStagePointerPayload,
+  type Rect2D,
+} from '../../electron/stage-pointer';
+import type { StagePointerPayload, StageState } from '../../electron/types';
 import { api, initUiLocale } from '../api';
 import { loadPdfJs, openPdf } from '../shared/pdf-document';
 import { readGuestMessage } from '../prep/studio/protocol';
@@ -70,7 +77,18 @@ function Stage() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const blackoutRef = useRef<HTMLDivElement>(null);
+  const pointerNodeRef = useRef<HTMLDivElement>(null);
   const prevBlackoutRef = useRef(false);
+  const isBlackoutRef = useRef(false);
+  const isHtmlModeRef = useRef(false);
+  const pdfPaintedRef = useRef(false);
+  const contentRectRef = useRef<Rect2D>({
+    left: 0,
+    top: 0,
+    width: window.innerWidth,
+    height: window.innerHeight,
+  });
+  const lastPointerRef = useRef<StagePointerPayload | null>(null);
   const cacheRef = useRef<Map<string, Promise<CachedFrame | null>>>(new Map());
   const renderTasksRef = useRef<Set<RenderTask>>(new Set());
   const cursorTimer = useRef<number | undefined>(undefined);
@@ -82,10 +100,73 @@ function Stage() {
 
   currentSlideRef.current = state?.slide ?? 1;
   totalSlidesRef.current = state?.total ?? doc?.numPages ?? 1;
+  isBlackoutRef.current = blackout;
 
   const isHtmlMode = state?.kind === 'html' && Boolean(state.htmlUrl);
+  isHtmlModeRef.current = isHtmlMode;
   const htmlOrigin = resolveStageOrigin(state?.htmlUrl);
   htmlOriginRef.current = htmlOrigin;
+
+  const measureContentRect = useCallback((): Rect2D => {
+    if (isHtmlModeRef.current) {
+      const iframeEl = iframeRef.current;
+      const iframeRect = iframeEl?.getBoundingClientRect();
+      const box: Rect2D =
+        iframeRect && iframeRect.width > 0 && iframeRect.height > 0
+          ? { left: iframeRect.left, top: iframeRect.top, width: iframeRect.width, height: iframeRect.height }
+          : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+      const rect = computeContainedRect(box, STAGE_HTML_ASPECT_RATIO);
+      contentRectRef.current = rect;
+      return rect;
+    }
+
+    const canvasEl = canvasRef.current;
+    if (canvasEl && pdfPaintedRef.current) {
+      const r = canvasEl.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        const rect: Rect2D = { left: r.left, top: r.top, width: r.width, height: r.height };
+        contentRectRef.current = rect;
+        return rect;
+      }
+    }
+
+    const empty: Rect2D = { left: 0, top: 0, width: 0, height: 0 };
+    contentRectRef.current = empty;
+    return empty;
+  }, []);
+
+  const applyStagePointerDom = useCallback(
+    (payload: StagePointerPayload | null) => {
+      const el = pointerNodeRef.current;
+      if (!el) return;
+      if (!payload || !payload.visible || isBlackoutRef.current) {
+        el.classList.remove('is-visible', 'is-pressed');
+        return;
+      }
+      let rect = contentRectRef.current;
+      if (rect.width <= 0 || rect.height <= 0) {
+        rect = measureContentRect();
+      }
+      if (rect.width <= 0 || rect.height <= 0) {
+        el.classList.remove('is-visible', 'is-pressed');
+        return;
+      }
+      const { x, y } = normalizedToClientPoint(payload.nx, payload.ny, rect);
+      el.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
+      el.classList.toggle('stage-pointer--cursor', payload.style === 'cursor');
+      el.classList.toggle('stage-pointer--laser', payload.style !== 'cursor');
+      el.classList.toggle('is-pressed', Boolean(payload.pressed));
+      el.classList.add('is-visible');
+    },
+    [measureContentRect],
+  );
+
+  const syncPointerGeometry = useCallback(() => {
+    measureContentRect();
+    if (lastPointerRef.current?.visible) {
+      applyStagePointerDom(lastPointerRef.current);
+    }
+  }, [applyStagePointerDom, measureContentRect]);
 
   const syncDeckLocale = useDeckLocale(iframeRef, htmlOrigin);
   const clearFrameCache = useCallback(() => {
@@ -177,6 +258,7 @@ function Stage() {
 
   // Reload PDF document whenever sourcePath or pdfVersion changes (PDF mode only).
   useEffect(() => {
+    pdfPaintedRef.current = false;
     setDoc(null);
     clearFrameCache();
     if (!state || state.kind === 'html') {
@@ -215,10 +297,27 @@ function Stage() {
     };
   }, [state?.sourcePath, state?.pdfVersion, state?.kind, clearFrameCache]);
 
+  // Subscribe to 60fps presenter live pointer stream directly into DOM (zero React re-renders).
+  useEffect(() => {
+    if (typeof api.onStagePointer !== 'function') return;
+    return api.onStagePointer((rawPayload) => {
+      const payload = sanitizeStagePointerPayload(rawPayload);
+      if (!payload) return;
+      lastPointerRef.current = payload;
+      applyStagePointerDom(payload);
+    });
+  }, [applyStagePointerDom]);
+
+  // Keep slide content rect synchronized across mode switches, slide renders, and live window resize.
+  useEffect(() => {
+    syncPointerGeometry();
+  }, [isHtmlMode, viewportSize, state?.slide, state?.kind, doc, syncPointerGeometry]);
+
   // Watch window size & HiDPI changes (debounced to avoid thrashing PDF renders during live resize).
   useEffect(() => {
     let resizeTimer: number | undefined;
     const onResize = () => {
+      syncPointerGeometry();
       window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         const next = {
@@ -240,7 +339,7 @@ function Stage() {
       window.clearTimeout(resizeTimer);
       window.removeEventListener('resize', onResize);
     };
-  }, [clearFrameCache]);
+  }, [clearFrameCache, syncPointerGeometry]);
 
   const renderFrame = useCallback(
     (pdfDoc: PDFDocumentProxy, pageNum: number, w: number, h: number, dpr: number): Promise<CachedFrame | null> => {
@@ -325,6 +424,8 @@ function Stage() {
       }
       const ctx = target.getContext('2d', { alpha: false });
       ctx?.drawImage(frame.canvas, 0, 0);
+      pdfPaintedRef.current = true;
+      syncPointerGeometry();
 
       for (const neighbor of [pageNum + 1, pageNum - 1, pageNum + 2]) {
         if (neighbor >= 1 && neighbor <= doc.numPages) {
@@ -336,7 +437,7 @@ function Stage() {
     return () => {
       cancelled = true;
     };
-  }, [doc, state?.slide, state?.total, state?.hiddenSlides, state?.kind, viewportSize, renderFrame]);
+  }, [doc, state?.slide, state?.total, state?.hiddenSlides, state?.kind, viewportSize, renderFrame, syncPointerGeometry]);
 
   const goTo = useCallback(
     (targetSlide: number) => {
@@ -469,12 +570,17 @@ function Stage() {
   useEffect(() => {
     const wasBlackout = prevBlackoutRef.current;
     prevBlackoutRef.current = blackout;
+    isBlackoutRef.current = blackout;
     if (blackout) {
+      if (lastPointerRef.current) {
+        lastPointerRef.current = { ...lastPointerRef.current, visible: false, pressed: false };
+      }
+      applyStagePointerDom(null);
       blackoutRef.current?.focus();
     } else if (wasBlackout && isHtmlMode) {
       iframeRef.current?.focus();
     }
-  }, [blackout, isHtmlMode]);
+  }, [blackout, isHtmlMode, applyStagePointerDom]);
 
   const scheduleHideCursor = useCallback(() => {
     window.clearTimeout(cursorTimer.current);
@@ -543,6 +649,36 @@ function Stage() {
       ) : (
         <canvas ref={canvasRef} className="stage__canvas" style={{ opacity: doc ? 1 : 0 }} />
       )}
+
+      {/* Live audience pointer overlay — GPU translate3d, strictly non-interactive */}
+      <div className="stage-pointer-layer" aria-hidden="true">
+        <div ref={pointerNodeRef} className="stage-pointer stage-pointer--laser">
+          <div className="stage-pointer__laser">
+            <span className="stage-pointer__laser-ring" />
+            <span className="stage-pointer__laser-core" />
+          </div>
+          <div className="stage-pointer__cursor-wrap">
+            <span className="stage-pointer__cursor-ring" />
+            <svg
+              className="stage-pointer__cursor"
+              width="26"
+              height="26"
+              viewBox="0 0 26 26"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <path
+                d="M2 2L2 21.6L7.3 16.5L11.1 24L14.3 22.4L10.5 14.9L17.8 14.9L2 2Z"
+                fill="#FFFFFF"
+                stroke="#0B0B0D"
+                strokeWidth="2.1"
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              />
+            </svg>
+          </div>
+        </div>
+      </div>
 
       {/* Transparent bottom-edge sensor so moving to the bottom edge reveals .stage__bar over the cross-origin iframe. */}
       {isHtmlMode && !blackout && (

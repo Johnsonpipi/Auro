@@ -41,7 +41,6 @@ export const BUILTIN_STYLE_IDS: BuiltinPptStyleId[] = [
   'soft-glow-editorial',
   'cobalt-risograph',
 ];
-export const PPT_STYLE_IDS: PptStyleId[] = [...BUILTIN_STYLE_IDS];
 
 // Maps retired built-in IDs and promoted custom template IDs to current built-ins so existing projects resolve seamlessly.
 export const LEGACY_BUILTIN_STYLE_ALIASES: Record<string, BuiltinPptStyleId> = {

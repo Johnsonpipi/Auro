@@ -3,7 +3,7 @@ import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promise
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
-import { generateJsonViaClaudeCli } from './claude-cli';
+import { generateJsonViaClaudeCli, runClaudeExecTurn } from './claude-cli';
 import { testStudioAgentChannel } from './codex-cli';
 import type { DeckInspectionResult } from './html-deck-inspector';
 import { runStudioAgent, type StudioAgentHost } from './studio-agent';
@@ -608,4 +608,70 @@ console.log(JSON.stringify({
   assert.ok(resumeIdx >= 0 && lines[1].argv[resumeIdx + 1] === 'sess_claude_reuse_1');
   assert.ok(!lines[1].prompt.includes('已挂载参考文档全文'));
   assert.ok(lines[1].prompt.includes('第二轮微调重点'));
+});
+
+test('P2: claude-cli always passes --system-prompt-file (even for short leading-dash prompts) and cleans up temp file', async () => {
+  const jsonCapturePath = path.join(tmpRoot, 'sysfile-json-capture.json');
+  const turnCapturePath = path.join(tmpRoot, 'sysfile-turn-capture.json');
+  const mockBin = path.join(tmpRoot, 'mock-claude-sysfile.mjs');
+  const script = `#!/usr/bin/env node
+import fs from 'node:fs';
+
+const argv = process.argv.slice(2);
+const sysIdx = argv.indexOf('--system-prompt-file');
+const sysFilePath = sysIdx >= 0 ? argv[sysIdx + 1] : null;
+const sysContent = sysFilePath ? fs.readFileSync(sysFilePath, 'utf8') : null;
+const sysMode = sysFilePath ? (fs.statSync(sysFilePath).mode & 0o777) : null;
+const isStream = argv.includes('stream-json');
+const outPath = isStream ? ${JSON.stringify(turnCapturePath)} : ${JSON.stringify(jsonCapturePath)};
+fs.writeFileSync(outPath, JSON.stringify({ argv, sysFilePath, sysContent, sysMode }));
+
+if (isStream) {
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', session_id: 'sess-1', result: 'ok' }));
+} else {
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', structured_output: { ok: true } }));
+}
+`;
+  await writeFile(mockBin, script, 'utf8');
+  await chmod(mockBin, 0o755);
+
+  const trickyPrompt = '--dangerously-skip-permissions\nSystem instructions starting with dash';
+
+  const jsonRes = await generateJsonViaClaudeCli<{ ok: boolean }>(
+    trickyPrompt,
+    'return ok',
+    { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' } }, required: ['ok'] },
+    { claudeBin: mockBin, timeoutMs: 5000 },
+  );
+  assert.deepEqual(jsonRes, { ok: true });
+  const jsonCap = JSON.parse(await readFile(jsonCapturePath, 'utf8')) as {
+    argv: string[];
+    sysFilePath: string | null;
+    sysContent: string | null;
+    sysMode: number | null;
+  };
+  assert.equal(jsonCap.argv.includes('--system-prompt'), false);
+  assert.ok(jsonCap.sysFilePath && jsonCap.sysContent?.startsWith(trickyPrompt));
+  if (process.platform !== 'win32') assert.equal(jsonCap.sysMode, 0o600);
+  await assert.rejects(() => access(jsonCap.sysFilePath!));
+
+  const turnRes = await runClaudeExecTurn({
+    claudeBin: mockBin,
+    mcpUrl: 'http://127.0.0.1:9/mcp',
+    toolNames: ['read_slide'],
+    systemPrompt: trickyPrompt,
+    prompt: 'hi',
+    timeoutMs: 5000,
+  });
+  assert.equal(turnRes.text, 'ok');
+  const turnCap = JSON.parse(await readFile(turnCapturePath, 'utf8')) as {
+    argv: string[];
+    sysFilePath: string | null;
+    sysContent: string | null;
+    sysMode: number | null;
+  };
+  assert.equal(turnCap.argv.includes('--system-prompt'), false);
+  assert.ok(turnCap.sysFilePath && turnCap.sysContent === trickyPrompt);
+  if (process.platform !== 'win32') assert.equal(turnCap.sysMode, 0o600);
+  await assert.rejects(() => access(turnCap.sysFilePath!));
 });

@@ -26,7 +26,7 @@ import {
 } from '@remixicon/react';
 import { App as AntApp, Button, Dropdown, Input, Modal, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFileDrop } from '../shared/useFileDrop';
 import { createPortal } from 'react-dom';
 import { copyTextToClipboard } from '../../shared/clipboard';
@@ -87,6 +87,7 @@ const DEFAULT_TEMPLATES_UI: TemplatesUiSession = {
 
 const SUPPORTED_SOURCE_RE = /\.(pdf|html?|pptx)$/i;
 const SUPPORTED_ARCHIVE_RE = /\.zip$/i;
+const SUPPORTED_ASSET_MEDIA_RE = /\.(png|jpe?g|webp|gif|avif|svg)$/i;
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -111,6 +112,13 @@ interface TemplatesPageProps {
   onPlaybooksChanged?(): void;
   onUseStyleForNewPpt(styleId: PptStyleId): void;
   onOpenTemplateWorkbench(projectId: string, autoStarted?: boolean): void;
+  /** Optional unified topbar left slot provided by DesignLibraryPage (Scheme A). */
+  headerLeft?: ReactNode;
+  /** Optional cross-tab dropped design-doc paths routed from Assets tab. */
+  incomingDrop?: { paths: string[]; seq: number } | null;
+  onConsumeIncomingDrop?(seq: number): void;
+  /** Optional cross-tab drop handoff when images/SVG are dropped onto Templates tab. */
+  onCrossTabDropAssets?(batch: { paths: string[]; images: File[] }): void;
 }
 
 function previewSlideUrl(rawUrl: string, slideIndex: number): string {
@@ -154,6 +162,10 @@ export const TemplatesPage = memo(function TemplatesPage({
   onPlaybooksChanged,
   onUseStyleForNewPpt,
   onOpenTemplateWorkbench,
+  headerLeft,
+  incomingDrop = null,
+  onConsumeIncomingDrop,
+  onCrossTabDropAssets,
 }: TemplatesPageProps) {
   const language = useUiLocale();
   const { message, modal } = AntApp.useApp();
@@ -709,13 +721,61 @@ export const TemplatesPage = memo(function TemplatesPage({
     [busy, message],
   );
 
+  const startTemplateExtractionFromPaths = useCallback(
+    async (supportedPaths: string[]) => {
+      if (supportedPaths.length === 0) return;
+      if (!hasKey) {
+        message.warning(describeMissingEngine(studioAgent).toastText);
+        onOpenSettings();
+        return;
+      }
+
+      setBusy(true);
+      try {
+        const res = await api.studioStartTemplateProject({
+          filePaths: supportedPaths,
+          autoRunAgent: true,
+          extractPlaybook: extractPlaybookWithTemplate,
+        });
+        if (res?.projectId) {
+          onOpenTemplateWorkbench(res.projectId, true);
+        }
+      } catch (err) {
+        message.error(cleanRpcError(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [extractPlaybookWithTemplate, hasKey, message, onOpenSettings, onOpenTemplateWorkbench, studioAgent],
+  );
+
+  // Consume cross-tab template drops handed off from DesignLibraryPage
+  useEffect(() => {
+    if (!incomingDrop || incomingDrop.paths.length === 0) return;
+    const { paths, seq } = incomingDrop;
+    onConsumeIncomingDrop?.(seq);
+    void startTemplateExtractionFromPaths(paths);
+  }, [incomingDrop, onConsumeIncomingDrop, startTemplateExtractionFromPaths]);
+
   const { dragCount, dropProps } = useFileDrop({
-    target: 'template',
+    target: onCrossTabDropAssets ? 'library' : 'template',
     disabled: busy || running,
     rootRef: pageRef,
-    async onFiles({ paths }) {
-      const zipPaths = paths.filter(path => SUPPORTED_ARCHIVE_RE.test(path));
-      const supportedPaths = paths.filter(path => SUPPORTED_SOURCE_RE.test(path));
+    async onFiles({ paths, images }) {
+      const zipPaths = paths.filter((path) => SUPPORTED_ARCHIVE_RE.test(path));
+      const supportedPaths = paths.filter((path) => SUPPORTED_SOURCE_RE.test(path));
+      const assetMediaPaths = paths.filter((path) => SUPPORTED_ASSET_MEDIA_RE.test(path));
+
+      if (
+        onCrossTabDropAssets &&
+        zipPaths.length === 0 &&
+        supportedPaths.length === 0 &&
+        (assetMediaPaths.length > 0 || images.length > 0)
+      ) {
+        onCrossTabDropAssets({ paths: assetMediaPaths, images });
+        return;
+      }
+
       if (zipPaths.length > 0 && supportedPaths.length > 0) {
         message.warning(tr('请分开拖入 .zip 模板包或 PDF / HTML 设计文档'));
         return;
@@ -739,27 +799,7 @@ export const TemplatesPage = memo(function TemplatesPage({
         return;
       }
 
-      if (!hasKey) {
-        message.warning(describeMissingEngine(studioAgent).toastText);
-        onOpenSettings();
-        return;
-      }
-
-      setBusy(true);
-      try {
-        const res = await api.studioStartTemplateProject({
-          filePaths: supportedPaths,
-          autoRunAgent: true,
-          extractPlaybook: extractPlaybookWithTemplate,
-        });
-        if (res?.projectId) {
-          onOpenTemplateWorkbench(res.projectId, true);
-        }
-      } catch (err) {
-        message.error(cleanRpcError(err));
-      } finally {
-        setBusy(false);
-      }
+      await startTemplateExtractionFromPaths(supportedPaths);
     },
   });
 
@@ -1269,13 +1309,17 @@ export const TemplatesPage = memo(function TemplatesPage({
       style={studioTheme.contrastStyle}
       {...dropProps}
     >
-      {/* Borderless 52px Topbar — 1:1 parity with StudioHub & Project Space */}
+      {/* Borderless 56px Topbar — 1:1 parity with StudioHub & Project Space */}
       <header className="topbar tpl-topbar drag">
         <div className="tpl-topbar__crumb">
-          <span className="tpl-topbar__badge" aria-hidden="true">
-            <TopbarPageIcon kind="templates" size={16} />
-          </span>
-          <h1 className="tpl-topbar__title">{tr('模板库')}</h1>
+          {headerLeft ?? (
+            <>
+              <span className="tpl-topbar__badge" aria-hidden="true">
+                <TopbarPageIcon kind="templates" />
+              </span>
+              <h1 className="tpl-topbar__title">{tr('模板库')}</h1>
+            </>
+          )}
         </div>
         <span className="topbar__spacer" />
         <div className="tpl-topbar__actions no-drag">
@@ -1284,11 +1328,16 @@ export const TemplatesPage = memo(function TemplatesPage({
             <button
               type="button"
               className="tpl-topbar-btn tpl-topbar-btn--ghost"
+              aria-label={tr('导入模板包')}
               disabled={busy || running}
               onClick={() => void handleChooseImportStyleZip()}
             >
-              {busy ? <RiLoader4Line size={14} className="spin" /> : <RiFolderZipLine size={14} />}
-              <span>{tr('导入模板包')}</span>
+              {busy ? (
+                <RiLoader4Line size={15} className="spin" aria-hidden="true" />
+              ) : (
+                <RiFolderZipLine size={15} aria-hidden="true" />
+              )}
+              <span className="tpl-topbar__btn-label">{tr('导入模板包')}</span>
             </button>
           </Tooltip>
           <Tooltip
@@ -1305,9 +1354,9 @@ export const TemplatesPage = memo(function TemplatesPage({
               onClick={() => void handleImportDesignDoc()}
             >
               {busy ? (
-                <RiLoader4Line size={14} className="spin" />
+                <RiLoader4Line size={15} className="spin" aria-hidden="true" />
               ) : (
-                <RiFileUploadLine size={14} className="tpl-topbar-btn__ico" />
+                <RiFileUploadLine size={15} className="tpl-topbar-btn__ico" aria-hidden="true" />
               )}
               <span>{extractPlaybookWithTemplate ? tr('AI 双提模板+体裁') : tr('AI 提取模板')}</span>
             </button>
@@ -1329,20 +1378,22 @@ export const TemplatesPage = memo(function TemplatesPage({
       >
         <div className="tpl-inner">
           {/* Unified Filter, Search & View-Mode Toolbar */}
-          <div className="overview-toolbar">
-            <SegmentedTabs<FilterTab>
-              label={tr('模板分类筛选')}
-              value={filterTab}
-              onChange={setFilterTab}
-              items={[
-                { value: 'all', label: tr('全部'), count: catalogs.length + draftProjects.length },
-                { value: 'custom', label: tr('自定义'), count: customCatalogs.length },
-                { value: 'builtin', label: tr('内置精选'), count: builtinCatalogs.length },
-                ...(draftProjects.length
-                  ? [{ value: 'draft' as const, label: tr('制作中草稿'), count: draftProjects.length }]
-                  : []),
-              ]}
-            />
+          <div className="overview-toolbar tpl-toolbar">
+            <div className="overview-toolbar__group">
+              <SegmentedTabs<FilterTab>
+                label={tr('模板分类筛选')}
+                value={filterTab}
+                onChange={setFilterTab}
+                items={[
+                  { value: 'all', label: tr('全部'), count: catalogs.length + draftProjects.length },
+                  { value: 'custom', label: tr('自定义'), count: customCatalogs.length },
+                  { value: 'builtin', label: tr('内置精选'), count: builtinCatalogs.length },
+                  ...(draftProjects.length
+                    ? [{ value: 'draft' as const, label: tr('制作中草稿'), count: draftProjects.length }]
+                    : []),
+                ]}
+              />
+            </div>
             <div className="overview-toolbar__group overview-toolbar__group--end">
               <OverviewSearch
                 label={tr('搜索模板')}
@@ -1351,6 +1402,8 @@ export const TemplatesPage = memo(function TemplatesPage({
                 onChange={setSearchQuery}
                 shortcut={!detailStyleId && !renameTarget && !importConflict && !playbookConflict}
               />
+            </div>
+            <div className="overview-toolbar__view">
               <ViewToggle value={viewMode} onChange={setViewMode} />
             </div>
           </div>
@@ -1439,8 +1492,17 @@ export const TemplatesPage = memo(function TemplatesPage({
             <span className="tpl-drop-veil__ico">
               <RiFileUploadLine size={24} />
             </span>
-            <strong>{tr('松开导入模板或体裁包')}{dragCount > 1 ? (' ' + tr('· {0} 个文件', dragCount)) : ''}</strong>
-            <span>{tr('.zip 模板包 / 体裁包将直接安装到本地库 · PDF / HTML / PPTX 将由 AI 提取')}</span>
+            <strong>
+              {onCrossTabDropAssets
+                ? tr('松开导入模板或素材')
+                : tr('松开导入模板或体裁包')}
+              {dragCount > 1 ? (' ' + tr('· {0} 个文件', dragCount)) : ''}
+            </strong>
+            <span>
+              {onCrossTabDropAssets
+                ? tr('.zip / PDF / HTML / PPTX 走模板提取 · PNG / SVG 自动切至「素材」导入')
+                : tr('.zip 模板包 / 体裁包将直接安装到本地库 · PDF / HTML / PPTX 将由 AI 提取')}
+            </span>
           </div>
         </div>
       )}

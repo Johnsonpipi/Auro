@@ -5,7 +5,9 @@ import {
   RiAddLine,
   RiArrowRightSLine,
   RiArrowRightUpLine,
+  RiBarChartBoxLine,
   RiErrorWarningLine,
+  RiExchangeLine,
   RiFileTextLine,
   RiImage2Line,
   RiImageAddLine,
@@ -23,14 +25,20 @@ import { rankAssetsForWiki } from '../assets/useAssetLibrary';
 import { useFileDrop } from '../shared/useFileDrop';
 import { FileDropHint } from '../shared/FileDropHint';
 import type {
+  FactImpactReport,
   MeetingListItem,
   WikiDetail,
+  WikiFactLedger,
   WikiPageSlug,
 } from '../../../electron/types';
 import { formatRelativeTime } from '../studio/StudioHub';
 
+const t = (zh: string, en: string) => (uiLocale() === 'en' ? en : zh);
+const STANCE_SOFT_LIMIT = 4500;
+
 export type EditorialSheetTarget =
   | { section: 'wiki'; slug: WikiPageSlug }
+  | { section: 'ledger' }
   | { section: 'triage' }
   | { section: 'qa'; qaId?: string }
   | { section: 'raw'; sourceId?: string }
@@ -78,9 +86,12 @@ function formatCompactChars(count: number): string {
 export interface ProjectMemoryRailProps {
   project: WikiDetail;
   meetings: MeetingListItem[];
+  factLedger?: WikiFactLedger | null;
+  impactReport?: FactImpactReport | null;
   isBusyHere: boolean;
   recordingActive: boolean;
   onOpenSheet(target: EditorialSheetTarget): void;
+  onOpenImpact?(): void;
   onChooseFiles(): void;
   onOpenNoteModal(): void;
   onStartMeeting(mode: 'online' | 'offline'): void;
@@ -91,9 +102,12 @@ export interface ProjectMemoryRailProps {
 export const ProjectMemoryRail = memo(function ProjectMemoryRail({
   project,
   meetings,
+  factLedger = null,
+  impactReport = null,
   isBusyHere,
   recordingActive,
   onOpenSheet,
+  onOpenImpact,
   onChooseFiles,
   onOpenNoteModal,
   onStartMeeting,
@@ -181,6 +195,19 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
   );
 
   const triageTotal = project.conflicts.length + pendingMemoryCount;
+  const impactTargetCount = impactReport?.impactedTargets.length ?? 0;
+  const impactHitCount = impactReport?.summary.totalHits ?? 0;
+
+  const ledgerStats = useMemo(() => {
+    const entries = factLedger?.entries ?? [];
+    let stale = 0;
+    let conflicted = 0;
+    for (const e of entries) {
+      if (e.status === 'stale') stale += 1;
+      else if (e.status === 'conflicted') conflicted += 1;
+    }
+    return { total: entries.length, stale, conflicted };
+  }, [factLedger]);
 
   // Unified chronological feed of raw sources + project-linked meetings (compact index)
   const unifiedFeed = useMemo(() => {
@@ -190,6 +217,7 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
       id: string;
       name: string;
       meta: string;
+      version?: number;
       hasPending?: boolean;
       ts: number;
     }> = [];
@@ -213,13 +241,15 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
     }
 
     for (const src of project.rawSources) {
-      const ts = new Date(src.addedAt).getTime() || 0;
+      const effectiveDate = src.updatedAt || src.addedAt;
+      const ts = new Date(effectiveDate).getTime() || 0;
       items.push({
         key: `r:${src.id}`,
         kind: 'raw',
         id: src.id,
         name: src.name,
-        meta: tr('{0} 字 · {1}', src.chars.toLocaleString(), formatRelativeTime(src.addedAt)),
+        version: src.version,
+        meta: tr('{0} 字 · {1}', src.chars.toLocaleString(), formatRelativeTime(effectiveDate)),
         ts,
       });
     }
@@ -292,38 +322,68 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
       </div>
 
       <div className="wk-ed-rail__scroll">
-        {/* Conditional Triage Index Card */}
-        {triageTotal > 0 && (
+        {/* Conditional Triage & Impact Index Cards */}
+        {(triageTotal > 0 || impactTargetCount > 0) && (
           <div className="wk-ed-rail__sec">
             <div className="wk-ed-rail__sec-head">
               <span>{tr('待确认')}</span>
-              <span className="wk-ed-rail__warn-count">{triageTotal}</span>
+              <span className="wk-ed-rail__warn-count">{triageTotal + impactHitCount}</span>
             </div>
-            <button
-              type="button"
-              className="wk-ed-rail__triage-card"
-              onClick={() => onOpenSheet({ section: 'triage' })}
-            >
-              <div className="wk-ed-rail__triage-top">
-                <span className="wk-ed-rail__triage-lead">
-                  <RiErrorWarningLine size={13.5} aria-hidden="true" />
-                  <span>
-                    {[
-                      project.conflicts.length > 0 ? tr('{0} 冲突', project.conflicts.length) : '',
-                      pendingMemoryCount > 0 ? tr('{0} 会议记忆', pendingMemoryCount) : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
+            <div className="wk-ed-rail__list">
+              {triageTotal > 0 && (
+                <button
+                  type="button"
+                  className="wk-ed-rail__triage-card"
+                  onClick={() => onOpenSheet({ section: 'triage' })}
+                >
+                  <div className="wk-ed-rail__triage-top">
+                    <span className="wk-ed-rail__triage-lead">
+                      <RiErrorWarningLine size={13.5} aria-hidden="true" />
+                      <span>
+                        {[
+                          project.conflicts.length > 0 ? tr('{0} 冲突', project.conflicts.length) : '',
+                          pendingMemoryCount > 0 ? tr('{0} 会议记忆', pendingMemoryCount) : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                    </span>
+                    <RiArrowRightSLine size={14} className="wk-ed-rail__chev" aria-hidden="true" />
+                  </div>
+                  <span className="wk-ed-rail__triage-sub">{tr('展开宽屏对照裁决与一键入库')}</span>
+                </button>
+              )}
+              {impactTargetCount > 0 && onOpenImpact && (
+                <button
+                  type="button"
+                  className="wk-ed-rail__triage-card wk-ed-rail__impact-card"
+                  onClick={onOpenImpact}
+                >
+                  <div className="wk-ed-rail__triage-top">
+                    <span className="wk-ed-rail__triage-lead">
+                      <RiExchangeLine size={13.5} aria-hidden="true" />
+                      <span>
+                        {t(
+                          `口径更新影响 ${impactTargetCount} 份文稿`,
+                          `${impactTargetCount} deck${impactTargetCount === 1 ? '' : 's'} impacted`,
+                        )}
+                      </span>
+                    </span>
+                    <RiArrowRightSLine size={14} className="wk-ed-rail__chev" aria-hidden="true" />
+                  </div>
+                  <span className="wk-ed-rail__triage-sub">
+                    {t(
+                      `共 ${impactHitCount} 处页面/讲稿建议同步更新`,
+                      `${impactHitCount} slide/script reference${impactHitCount === 1 ? '' : 's'} to review`,
+                    )}
                   </span>
-                </span>
-                <RiArrowRightSLine size={14} className="wk-ed-rail__chev" aria-hidden="true" />
-              </div>
-              <span className="wk-ed-rail__triage-sub">{tr('展开宽屏对照裁决与一键入库')}</span>
-            </button>
+                </button>
+              )}
+            </div>
           </div>
         )}
 
-        {/* 1. Four-Dimension Wiki Index */}
+        {/* 1. Four-Dimension Wiki Index + Metrics Ledger Entry */}
         <div className="wk-ed-rail__sec">
           <div className="wk-ed-rail__sec-head">
             <span>{tr('知识脉络')}</span>
@@ -334,25 +394,59 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
               const meta = EDITORIAL_PAGE_META[p.slug];
               const empty = isWikiPagePlaceholder(p.markdown);
               const chars = empty ? 0 : p.markdown.trim().length;
+              const isOverStanceLimit =
+                p.slug === 'stance-and-redlines' &&
+                (Boolean(project.stanceOverLimit) || chars > STANCE_SOFT_LIMIT);
               return (
                 <button
                   key={p.slug}
                   type="button"
                   className="wk-ed-rail__wiki-row"
-                  title={tr('点击宽屏精读「{0}」', meta.title)}
+                  title={
+                    isOverStanceLimit
+                      ? t(
+                          `点击宽屏精读「${meta.title}」（已超建议 4,500 字，保存不会截断）`,
+                          `Inspect "${meta.title}" (over recommended 4,500 chars; never truncated)`,
+                        )
+                      : tr('点击宽屏精读「{0}」', meta.title)
+                  }
                   onClick={() => onOpenSheet({ section: 'wiki', slug: p.slug })}
                 >
                   <span className="wk-ed-rail__wiki-num">{meta.num}</span>
                   <span className="wk-ed-rail__wiki-name">{meta.title}</span>
-                  <span className="wk-ed-rail__wiki-meta">{formatCompactChars(chars)}</span>
                   <span
-                    className={`wk-ed-rail__dot ${empty ? '' : 'is-filled'}`}
+                    className={`wk-ed-rail__wiki-meta ${isOverStanceLimit ? 'is-over-limit' : ''}`}
+                  >
+                    {formatCompactChars(chars)}
+                  </span>
+                  <span
+                    className={`wk-ed-rail__dot ${
+                      isOverStanceLimit ? 'is-warn' : empty ? '' : 'is-filled'
+                    }`}
                     aria-hidden="true"
                   />
                 </button>
               );
             })}
           </div>
+          <button
+            type="button"
+            className="wk-ed-rail__ledger-row"
+            onClick={() => onOpenSheet({ section: 'ledger' })}
+          >
+            <RiBarChartBoxLine size={13.5} className="wk-ed-rail__ledger-ico" aria-hidden="true" />
+            <span className="wk-ed-rail__ledger-name">{t('指标账本', 'Metrics Ledger')}</span>
+            {ledgerStats.conflicted + ledgerStats.stale > 0 ? (
+              <span className="wk-ed-rail__ledger-warn">
+                {ledgerStats.conflicted > 0
+                  ? t(`${ledgerStats.conflicted} 冲突`, `${ledgerStats.conflicted} conflict`)
+                  : t(`${ledgerStats.stale} 过期`, `${ledgerStats.stale} stale`)}
+              </span>
+            ) : (
+              <span className="wk-ed-rail__wiki-meta">{ledgerStats.total}</span>
+            )}
+            <RiArrowRightSLine size={13} className="wk-ed-rail__chev" aria-hidden="true" />
+          </button>
         </div>
 
         {/* 2. Q&A Defense Bank Index */}
@@ -430,7 +524,12 @@ export const ProjectMemoryRail = memo(function ProjectMemoryRail({
                     )}
                   </span>
                   <div className="wk-ed-rail__src-copy">
-                    <strong>{item.name}</strong>
+                    <div className="wk-ed-rail__src-title-row">
+                      <strong>{item.name}</strong>
+                      {item.kind === 'raw' && (item.version ?? 1) > 1 && (
+                        <span className="wk-raw-ver-pill wk-raw-ver-pill--xs">v{item.version}</span>
+                      )}
+                    </div>
                     <span>{item.meta}</span>
                   </div>
                   {item.hasPending && (

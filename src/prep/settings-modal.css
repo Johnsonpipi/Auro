@@ -1,43 +1,8 @@
 /* ==========================================================================
    Aside 系统设置弹窗 — 像素级设计规范实现（T3 Code Preferences Modal）
+   注：.settings-modal-backdrop 基础全屏定位与遮罩样式已前置到 prep.css，
+       避免首次懒加载 SettingsPage 时的 Suspense fallback 落入 .app 文档流导致布局偏移。
    ========================================================================== */
-
-.settings-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: clamp(16px, 2.8vw, 36px);
-  box-sizing: border-box;
-  container-type: inline-size;
-  container-name: settings-backdrop;
-  -webkit-app-region: no-drag;
-  background: rgb(246 246 249 / 56%);
-  -webkit-backdrop-filter: blur(10px) saturate(1.1);
-  backdrop-filter: blur(10px) saturate(1.1);
-  animation: settings-backdrop-in 170ms var(--ease-spring) both;
-}
-
-.settings-modal-backdrop[data-appearance="dark"] {
-  background: rgb(0 0 0 / 64%);
-  -webkit-backdrop-filter: blur(12px) saturate(1.06);
-  backdrop-filter: blur(12px) saturate(1.06);
-}
-
-.app--win:not(.app--fullscreen) .settings-modal-backdrop {
-  padding-top: max(clamp(16px, 2.8vw, 36px), 48px);
-}
-
-@keyframes settings-backdrop-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
 
 @keyframes settings-dialog-in {
   from {
@@ -287,11 +252,15 @@
 
 .settings-nav__heading {
   padding: 0 10px 6px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
   color: var(--sm-muted);
-  letter-spacing: 0.01em;
+  letter-spacing: 0;
+}
+
+.settings-modal[data-appearance="dark"] .settings-nav__heading {
+  font-weight: 500;
 }
 
 .settings-nav__list {
@@ -306,18 +275,18 @@
 .settings-nav__item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   width: 100%;
-  height: 32px;
+  height: 34px;
   padding: 0 9px;
   border: 0;
   border-radius: 8px;
   background: transparent;
   color: var(--sm-ink-sub);
   font-family: var(--font-sans);
-  font-size: 13px;
-  font-weight: 450;
-  line-height: 19px;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
   letter-spacing: -0.005em;
   text-align: left;
   cursor: pointer;
@@ -346,7 +315,7 @@
 .settings-nav__item.is-active {
   background: color-mix(in srgb, var(--sm-ink) 7.5%, transparent);
   color: var(--sel-fg);
-  font-weight: 500;
+  font-weight: 400;
   box-shadow: none;
 }
 
@@ -357,6 +326,7 @@
 
 .settings-modal[data-appearance="dark"] .settings-nav__item.is-active {
   background: rgb(255 255 255 / 10%);
+  font-weight: 500;
 }
 
 .settings-modal[data-appearance="dark"] .settings-nav__item.is-active:hover {
@@ -650,7 +620,7 @@
 
 .settings-modal .settings-row__text h3 {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 20px;
   color: var(--sm-ink);
@@ -658,9 +628,9 @@
 
 .settings-modal .settings-row__text p {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
-  line-height: 18px;
+  line-height: 19px;
   color: var(--sm-muted);
 }
 
@@ -1369,15 +1339,15 @@
 }
 
 .settings-search-hit__title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 20px;
   color: var(--sm-ink);
 }
 
 .settings-search-hit__desc {
-  font-size: 12px;
-  line-height: 18px;
+  font-size: 13px;
+  line-height: 19px;
   color: var(--sm-muted);
 }
 
@@ -2496,7 +2466,7 @@
   color: var(--sm-ink);
   box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
   font-size: 12px;
-  font-weight: 450;
+  font-weight: 400;
   line-height: 1;
   transition: border-color 120ms ease, background 120ms ease;
 }

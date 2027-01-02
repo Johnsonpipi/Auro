@@ -10,7 +10,16 @@ import { findInternalDisplay, isAnyDisplayMirrored } from './displays';
 import { loadPage } from './pages';
 import { readPdfSlides } from './pdf-slides';
 import { resolveVisibleStageSlide, stepStageSlide } from './slide-pages';
-import type { CardMode, Deck, PptState, StageState } from './types';
+import { sanitizeStagePointerPayload } from './stage-pointer';
+import type { CardMode, Deck, PptState, StagePointerPayload, StageState } from './types';
+
+const CLEAR_POINTER_PAYLOAD: Readonly<StagePointerPayload> = Object.freeze({
+  visible: false,
+  nx: 0,
+  ny: 0,
+  pressed: false,
+  style: 'laser',
+});
 
 export function cachedDeckPdfPath(deck: Deck | null): string | null {
   if (!deck?.id || !isSafeDeckId(deck.id)) return null;
@@ -436,6 +445,9 @@ export class StagePlayer extends EventEmitter {
   setBlackout(next: boolean) {
     if (!this.active || !this.current) return;
     const flag = Boolean(next);
+    if (flag) {
+      this.clearPointer();
+    }
     if (Boolean(this.current.blackout) === flag) return;
     this.current = { ...this.current, blackout: flag };
     this.pushToRenderer();
@@ -447,20 +459,62 @@ export class StagePlayer extends EventEmitter {
     this.setBlackout(!this.current.blackout);
   }
 
-  async relocateDisplay(): Promise<void> {
+  sendPointer(payload: StagePointerPayload): void {
     const win = this.win;
-    if (!this.active || !win || win.isDestroyed()) return;
-    const nextTarget = await this.pickTargetDisplay();
-    if (this.win !== win || win.isDestroyed()) return;
-    const displayChanged = this.targetDisplayId !== nextTarget.id;
-    this.targetDisplayId = nextTarget.id;
+    if (
+      !this.active ||
+      !win ||
+      win.isDestroyed() ||
+      win.webContents?.isDestroyed?.() ||
+      typeof win.webContents?.send !== 'function'
+    ) {
+      return;
+    }
+    const clean = sanitizeStagePointerPayload(payload);
+    if (!clean) return;
+    if (this.current?.blackout) {
+      win.webContents.send('stage:pointer', {
+        ...clean,
+        visible: false,
+        pressed: false,
+      });
+      return;
+    }
+    win.webContents.send('stage:pointer', clean);
+  }
+
+  clearPointer(): void {
+    const win = this.win;
+    if (
+      !win ||
+      win.isDestroyed() ||
+      win.webContents?.isDestroyed?.() ||
+      typeof win.webContents?.send !== 'function'
+    ) {
+      return;
+    }
+    win.webContents.send('stage:pointer', { ...CLEAR_POINTER_PAYLOAD });
+  }
+
+  moveToDisplay(display: Electron.Display, opts?: { emitShown?: boolean }): void {
+    const win = this.win;
+    if (!win || win.isDestroyed()) return;
+    const displayChanged = this.targetDisplayId !== display.id;
+    this.targetDisplayId = display.id;
+    if (displayChanged) {
+      this.clearPointer();
+    }
+    if (!this.winReady) {
+      win.setBounds(display.bounds);
+      return;
+    }
     if (process.platform === 'darwin') {
       if (displayChanged && typeof win.isSimpleFullScreen === 'function' && win.isSimpleFullScreen()) {
         win.setSimpleFullScreen(false);
-        win.setBounds(nextTarget.bounds);
+        win.setBounds(display.bounds);
         win.setSimpleFullScreen(true);
       } else {
-        win.setBounds(nextTarget.bounds);
+        win.setBounds(display.bounds);
       }
       if (typeof win.setAlwaysOnTop === 'function') {
         win.setAlwaysOnTop(true, 'pop-up-menu');
@@ -472,12 +526,22 @@ export class StagePlayer extends EventEmitter {
       win.isFullScreen()
     ) {
       win.setFullScreen(false);
-      win.setBounds(nextTarget.bounds);
+      win.setBounds(display.bounds);
       win.setFullScreen(true);
     } else {
-      win.setBounds(nextTarget.bounds);
+      win.setBounds(display.bounds);
     }
-    this.emit('shown');
+    if (opts?.emitShown !== false) {
+      this.emit('shown');
+    }
+  }
+
+  async relocateDisplay(): Promise<void> {
+    const win = this.win;
+    if (!this.active || !win || win.isDestroyed()) return;
+    const nextTarget = await this.pickTargetDisplay();
+    if (this.win !== win || win.isDestroyed()) return;
+    this.moveToDisplay(nextTarget);
   }
 
   async readPdf(): Promise<Uint8Array | null> {
@@ -503,6 +567,7 @@ export class StagePlayer extends EventEmitter {
       this.current = null;
       return;
     }
+    this.clearPointer();
     try {
       if (process.platform === 'darwin') {
         if (typeof win.setAlwaysOnTop === 'function') {
@@ -591,16 +656,16 @@ export class StagePlayer extends EventEmitter {
 
   private async pickTargetDisplay() {
     const all = screen.getAllDisplays();
+    const preferred = this.opts.getPreferredDisplay?.();
+    if (preferred) {
+      const latest = all.find((d) => d.id === preferred.id);
+      if (latest) return latest;
+    }
     if (all.length > 1) {
       const mirrored = this.opts.getMirrorFused
         ? this.opts.getMirrorFused()
         : await isAnyDisplayMirrored().catch(() => false);
       if (!mirrored) {
-        const preferred = this.opts.getPreferredDisplay?.();
-        if (preferred) {
-          const latest = screen.getAllDisplays().find((d) => d.id === preferred.id);
-          if (latest) return latest;
-        }
         const latestAll = screen.getAllDisplays();
         const latestInternal = findInternalDisplay();
         if (latestAll.length > 1) {

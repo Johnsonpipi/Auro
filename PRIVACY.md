@@ -21,7 +21,7 @@ Auro stores projects locally. The features you use and the providers you select 
 | In-person meeting or imported recording | Microphone recording or imported audio | Local storage, then the configured transcriber after recording stops or the file is imported |
 | Minutes and memory suggestions | Transcript and relevant project context | Selected model or CLI. Approval controls what enters the knowledge base. Processing can occur before approval |
 | Image generation, narration and export | Image instructions, references, scripts or a deck with media and notes | Configured image and speech services. Exported files go to your selected location. Review their contents before sharing |
-| Optional asset library AI tagging | Downsampled asset image or sanitized SVG markup and intrinsic format metadata (no project names or private notes) | Configured model service when enabled in **Settings → Model Services** |
+| Optional Design Assets AI auto-tagging | Downsampled asset image or sanitized SVG markup and intrinsic format metadata (no project names or private notes) | Configured model service when enabled in **Settings → Model Services → PPT Asset Library** |
 
 Google documents automatic deletion of Files API uploads after 48 hours. For some requests Auro also asks Gemini to cache reusable context, requesting a 30-minute lifetime by default. Cache lifetime is separate from any other provider retention. Custom endpoints, models and CLIs follow their own policies on logging, retention and training.
 

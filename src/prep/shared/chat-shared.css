@@ -276,7 +276,7 @@
   border-radius: 9px;
   background: transparent;
   color: var(--text-secondary);
-  font: 450 12px/1.45 var(--font-sans);
+  font: 400 13px/1.45 var(--font-sans);
   justify-content: flex-start;
   align-items: center;
   text-align: left;
@@ -1055,9 +1055,9 @@
 }
 
 .studio-mp__item-name {
-  font-size: 13px;
-  font-weight: 450;
-  line-height: 18px;
+  font-size: 13.5px;
+  font-weight: 400;
+  line-height: 19px;
   color: var(--foreground, #18181b);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1164,8 +1164,8 @@
   background: transparent;
   color: var(--foreground, #18181b);
   font-family: var(--font-sans);
-  font-size: 13px;
-  font-weight: 450;
+  font-size: 13.5px;
+  font-weight: 400;
   text-align: left;
   cursor: pointer;
   transition: background 110ms ease;
@@ -2531,6 +2531,44 @@
 .studio-theme-scope .studio-composer-web-btn.is-active:hover {
   background: var(--sel-bg-hover, var(--sel-bg));
   color: var(--sel-fg);
+}
+
+/* Narrow right workbench composer bar: collapse web-search label to icon-only so model picker stays readable */
+@container workbench (max-width: 400px) {
+  .studio-composer-card__foot {
+    gap: 5px;
+    padding: 4px 6px 7px;
+  }
+
+  .studio-composer-card__tools {
+    gap: 3px;
+  }
+
+  .studio-theme-scope .studio-composer-tool--icon {
+    width: 26px;
+    height: 26px;
+  }
+
+  .studio-theme-scope .studio-composer-tool--model {
+    min-width: 64px;
+    padding: 0 5px;
+  }
+
+  .studio-theme-scope .studio-composer-web-btn {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+    gap: 0;
+  }
+
+  .studio-theme-scope .studio-composer-web-btn > span {
+    display: none;
+  }
+
+  .studio-theme-scope .studio-composer-context {
+    padding: 0 6px;
+    margin-left: 0;
+  }
 }
 
 .studio-theme-scope .studio-send-btn {

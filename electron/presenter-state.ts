@@ -2,8 +2,7 @@ import { tr } from './i18n';
 import { stepStageSlide, visibleSlideNumbers } from './slide-pages';
 import type { Deck, PaceState, PresenterSlideSummary, StageState } from './types';
 
-// Pure display assignment, visibility state machine, and timeline math for the
-// Dual-Screen Presenter Console ("双屏演讲工作台").
+// Pure bounds and timeline math for the Dual-Screen Presenter Console ("双屏演讲工作台").
 // Zero Electron runtime imports so `node --test` exercises every edge case directly.
 
 export interface PresenterRect {
@@ -15,6 +14,40 @@ export interface PresenterRect {
 
 export const PRESENTER_DEFAULT_MAX = { width: 1020, height: 640 };
 export const PRESENTER_MIN_SIZE = { width: 720, height: 460 };
+export const PRESENTER_SPLIT_RATIO_DEFAULT = 58;
+export const PRESENTER_SPLIT_RATIO_MIN = 34;
+export const PRESENTER_SPLIT_RATIO_MAX = 72;
+
+/**
+ * Clamps a Presenter Console split ratio (canvas width %) to the finite integer range `34..72`.
+ */
+export function clampPresenterSplitRatio(
+  raw: unknown,
+  fallback = PRESENTER_SPLIT_RATIO_DEFAULT,
+): number {
+  const safeFallback =
+    typeof fallback === 'number' && Number.isFinite(fallback)
+      ? Math.max(PRESENTER_SPLIT_RATIO_MIN, Math.min(PRESENTER_SPLIT_RATIO_MAX, Math.round(fallback)))
+      : PRESENTER_SPLIT_RATIO_DEFAULT;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return safeFallback;
+  return Math.max(PRESENTER_SPLIT_RATIO_MIN, Math.min(PRESENTER_SPLIT_RATIO_MAX, Math.round(raw)));
+}
+
+/**
+ * Computes exact integer borderless fill bounds covering 100% of `workArea` in 0ms
+ * without triggering a slow macOS Space fullscreen animation.
+ */
+export function resolvePresenterFilledBounds(
+  workArea: PresenterRect,
+): PresenterRect & { minWidth: number; minHeight: number } {
+  const x = Math.round(Number.isFinite(workArea.x) ? workArea.x : 0);
+  const y = Math.round(Number.isFinite(workArea.y) ? workArea.y : 0);
+  const width = Math.max(320, Math.floor(Number.isFinite(workArea.width) ? workArea.width : 1280));
+  const height = Math.max(240, Math.floor(Number.isFinite(workArea.height) ? workArea.height : 720));
+  const minWidth = Math.min(width, Math.min(720, Math.max(480, width)));
+  const minHeight = Math.min(height, Math.min(480, Math.max(360, height)));
+  return { x, y, width, height, minWidth, minHeight };
+}
 
 /**
  * Computes comfortable, non-fullscreen Presenter Console bounds inside `workArea`.
@@ -77,107 +110,6 @@ export function resolvePresenterBounds(
     minWidth,
     minHeight,
   };
-}
-
-export interface PresenterDisplayInfo {
-  id: number;
-  internal: boolean;
-  bounds: PresenterRect;
-  workArea: PresenterRect;
-}
-
-export interface PresenterControllerState {
-  /** User explicitly chose compact floating HUD over Presenter Console during this show. */
-  preferHud: boolean;
-  /** User swapped Stage (audience) and Console (speaker) displays. */
-  swapped: boolean;
-}
-
-export interface PresenterDisplayAssignment {
-  hasDualExtended: boolean;
-  stageDisplay: PresenterDisplayInfo | null;
-  consoleDisplay: PresenterDisplayInfo | null;
-}
-
-export interface PresenterVisibilityInput {
-  stageActive: boolean;
-  hasDualExtended: boolean;
-  mirrorFused: boolean;
-  optimisticHide: boolean;
-  preferHud: boolean;
-}
-
-export interface PresenterVisibilityResult {
-  consoleVisible: boolean;
-  /** Suppress single-screen floating HUD & mini controller while full Presenter Console is shown. */
-  suppressFloatingOverlays: boolean;
-}
-
-export function createPresenterControllerState(): PresenterControllerState {
-  return {
-    preferHud: false,
-    swapped: false,
-  };
-}
-
-/**
- * Picks Stage (audience) and Console (speaker) displays deterministically:
- * - Single display or mirrored displays -> no Console (`consoleDisplay: null`), Stage uses internal/first display.
- * - Dual+ extended displays:
- *   - default (`swapped = false`): Stage -> first external display, Console -> internal display.
- *   - swapped (`swapped = true`): Stage -> internal display, Console -> first external display.
- */
-export function resolvePresenterDisplays(
-  displays: readonly PresenterDisplayInfo[],
-  mirrorFused: boolean,
-  swapped: boolean,
-): PresenterDisplayAssignment {
-  if (displays.length === 0) {
-    return { hasDualExtended: false, stageDisplay: null, consoleDisplay: null };
-  }
-  const internal = displays.find((d) => d.internal) ?? displays[0];
-  if (displays.length < 2 || mirrorFused) {
-    return { hasDualExtended: false, stageDisplay: internal, consoleDisplay: null };
-  }
-  const external = displays.find((d) => d.id !== internal.id) ?? null;
-  if (!external) {
-    return { hasDualExtended: false, stageDisplay: internal, consoleDisplay: null };
-  }
-  return swapped
-    ? { hasDualExtended: true, stageDisplay: internal, consoleDisplay: external }
-    : { hasDualExtended: true, stageDisplay: external, consoleDisplay: internal };
-}
-
-export function computePresenterVisibility(input: PresenterVisibilityInput): PresenterVisibilityResult {
-  const consoleVisible =
-    input.stageActive &&
-    input.hasDualExtended &&
-    !input.mirrorFused &&
-    !input.optimisticHide &&
-    !input.preferHud;
-  return {
-    consoleVisible,
-    suppressFloatingOverlays: consoleVisible,
-  };
-}
-
-export function applyPresenterStageClosed(state: PresenterControllerState): PresenterControllerState {
-  // Reset per-show HUD override and display swap when leaving presentation so the next
-  // dual-screen show starts cleanly with audience on external screen and Console on laptop.
-  if (!state.preferHud && !state.swapped) return state;
-  return { preferHud: false, swapped: false };
-}
-
-export function applyPresenterPreferHud(
-  state: PresenterControllerState,
-  preferHud: boolean,
-): PresenterControllerState {
-  const next = Boolean(preferHud);
-  return state.preferHud === next ? state : { ...state, preferHud: next };
-}
-
-export function applyPresenterSwap(state: PresenterControllerState): PresenterControllerState {
-  return { ...state, swapped: !state.swapped };
 }
 
 /**

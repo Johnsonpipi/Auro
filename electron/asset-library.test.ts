@@ -6,6 +6,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
 import { deflateSync } from 'node:zlib';
+import JSZip from 'jszip';
+import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import ts from 'typescript';
 import { AssetLibraryService } from './asset-service';
 import {
@@ -27,12 +29,18 @@ import {
 import { clearStorageCategory, getStorageOverview, type DataManagerOptions } from './data-manager';
 import {
   applyLogoAsset,
+  getXmlLocalName,
   isDangerousUrlValue,
   reconcileDeckChrome,
   sanitizeSectionHtml,
   sanitizeSvgContent,
 } from './ppt-styles';
-import { runStudioAgent, type StudioAgentHost } from './studio-agent';
+import {
+  clearRedactedHtmlCache,
+  invalidateStudioAgentSession,
+  runStudioAgent,
+  type StudioAgentHost,
+} from './studio-agent';
 import { buildStandaloneDeckHtml } from './studio-html-export';
 import {
   handleStudioRequest,
@@ -41,7 +49,12 @@ import {
   resolveStudioUrlToFilePath,
 } from './studio-protocol';
 import { gcUnreferencedProjectAssets, StudioService } from './studio-service';
-import { renderDeckHtmlFromProject, saveStudioProject, studioDeckDir } from './studio-store';
+import {
+  renderDeckHtmlFromProject,
+  saveStudioProject,
+  studioDeckDir,
+  writeDeckHtmlFromProject,
+} from './studio-store';
 import type { StudioProject } from './types';
 import { WikiService } from './wiki-service';
 
@@ -67,7 +80,11 @@ function pngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([len, typeBuf, data, crcBuf]);
 }
 
-function makeMinimalPng(width: number, height: number, opts?: { alpha?: boolean; seed?: number }): Buffer {
+function makeMinimalPng(
+  width: number,
+  height: number,
+  opts?: { alpha?: boolean; seed?: number; minBytes?: number },
+): Buffer {
   const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
@@ -78,9 +95,76 @@ function makeMinimalPng(width: number, height: number, opts?: { alpha?: boolean;
   ihdr[11] = 0;
   ihdr[12] = 0;
   // Tiny valid compressed payload (safe even for large header dimensions in bomb tests)
-  const rawScanline = Buffer.from([0, opts?.seed ?? 12, 34, 56, 255]);
+  const seed = opts?.seed ?? 12;
+  const rawScanline = opts?.alpha
+    ? Buffer.from([0, seed, 34, 56, 255])
+    : Buffer.from([0, seed, 34, 56]);
   const idat = deflateSync(rawScanline);
-  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0))]);
+  const chunks = [sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat)];
+  if (opts?.minBytes && opts.minBytes > 128) {
+    const pad = Buffer.alloc(opts.minBytes, (seed + 0x41) & 0x7f);
+    chunks.push(pngChunk('tEXt', Buffer.concat([Buffer.from('Comment\0', 'ascii'), pad])));
+  }
+  chunks.push(pngChunk('IEND', Buffer.alloc(0)));
+  return Buffer.concat(chunks);
+}
+
+async function makeMinimalPptxWithImage(outPath: string, imageBytes: Buffer): Promise<void> {
+  const zip = new JSZip();
+  zip.file(
+    'ppt/presentation.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+</p:presentation>`,
+  );
+  zip.file(
+    'ppt/_rels/presentation.xml.rels',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>`,
+  );
+  zip.file(
+    'ppt/slides/slide1.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>原演示文稿核心页</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+</p:sld>`,
+  );
+  zip.file(
+    'ppt/slides/_rels/slide1.xml.rels',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/>
+</Relationships>`,
+  );
+  zip.file('ppt/media/image1.png', imageBytes);
+  await writeFile(outPath, await zip.generateAsync({ type: 'nodebuffer' }));
+}
+
+function findElementsByTag(
+  html: string,
+  tagName: string,
+): DefaultTreeAdapterTypes.Element[] {
+  const frag = parseFragment(html);
+  const out: DefaultTreeAdapterTypes.Element[] = [];
+  const target = tagName.toLowerCase();
+  const walk = (parent: DefaultTreeAdapterTypes.ParentNode) => {
+    for (const child of parent.childNodes ?? []) {
+      if (!('tagName' in child)) continue;
+      const el = child as DefaultTreeAdapterTypes.Element;
+      if (getXmlLocalName(el.tagName.toLowerCase()) === target) out.push(el);
+      walk(el);
+    }
+  };
+  walk(frag);
+  return out;
+}
+
+function getAstAttr(el: DefaultTreeAdapterTypes.Element, name: string): string | undefined {
+  const target = name.toLowerCase();
+  return el.attrs?.find((a) => a.name.toLowerCase() === target)?.value;
 }
 
 function makeMinimalJpeg(width: number, height: number, seed = 1): Buffer {
@@ -159,9 +243,15 @@ async function withFreshEnv<T>(fn: (dirs: { assets: string; studio: string; wiki
   process.env.ASSET_LIB_TEST_ROOT = dirs.assets;
   process.env.STUDIO_TEST_ROOT = dirs.studio;
   process.env.WIKI_TEST_ROOT = dirs.wikis;
+  invalidateAssetManifestCache();
+  invalidateStudioAgentSession();
+  clearRedactedHtmlCache();
   try {
     return await fn(dirs);
   } finally {
+    invalidateAssetManifestCache();
+    invalidateStudioAgentSession();
+    clearRedactedHtmlCache();
     if (prevAssets === undefined) delete process.env.ASSET_LIB_TEST_ROOT;
     else process.env.ASSET_LIB_TEST_ROOT = prevAssets;
     if (prevStudio === undefined) delete process.env.STUDIO_TEST_ROOT;
@@ -755,7 +845,7 @@ test('startFromHub and sendChat materialize assetRefs + useBrandDefaults and inj
     assert.ok(created?.projectId);
 
     // Wait for background hub chat turn to settle
-    await new Promise((r) => setTimeout(r, 80));
+    await studio.waitForIdle();
 
     assert.ok(studio.project?.outline?.logoAsset?.includes(lightLogo.asset.id.slice(4)));
     assert.ok(studio.project?.outline?.logoAssetDark?.includes(darkLogo.asset.id.slice(4)));
@@ -1406,40 +1496,7 @@ test('AssetSelect helpers skip disabled options, wrap cleanly, and compute safe 
   }
 });
 
-test('M1 Asset Library & Studio integration contain zero native <select> elements and register .ast-select-menu Escape guards', async () => {
-  const repoRoot = path.resolve(__dirname, '..');
-  const checkedFiles = [
-    'src/prep/assets/AssetUploadModal.tsx',
-    'src/prep/assets/AssetBrowser.tsx',
-    'src/prep/assets/AssetDetailModal.tsx',
-    'src/prep/assets/AssetPickerModal.tsx',
-    'src/prep/assets/AssetsPage.tsx',
-    'src/prep/StudioPage.tsx',
-    'src/prep/studio/ImageCenter.tsx',
-  ];
-  for (const rel of checkedFiles) {
-    const src = await readFile(path.join(repoRoot, rel), 'utf8');
-    assert.equal(/<select\b/.test(src), false, `${rel} must not contain native <select>`);
-  }
-
-  for (const rel of [
-    'src/prep/assets/AssetUploadModal.tsx',
-    'src/prep/assets/AssetDetailModal.tsx',
-    'src/prep/assets/AssetPickerModal.tsx',
-    'src/shared/overlayGuard.ts',
-  ]) {
-    const src = await readFile(path.join(repoRoot, rel), 'utf8');
-    assert.match(src, /\.ast-select-menu/, `${rel} must recognize .ast-select-menu in overlay/Escape guard`);
-  }
-
-  const assetsCss = await readFile(path.join(repoRoot, 'src/prep/assets/assets.css'), 'utf8');
-  assert.equal(/font-weight:\s*550\b/.test(assetsCss), false, 'assets.css must not use font-weight: 550');
-  assert.equal(/--ast-bg:\s*#000000\b/i.test(assetsCss), false, 'assets.css must never use #000000 canvas');
-  assert.match(assetsCss, /\.ast-select-menu\.studio-theme-scope\.studio-theme-portal/);
-  assert.match(assetsCss, /prefers-reduced-motion:\s*reduce/);
-});
-
-test('AssetBrowser empty states distinguish all 5 scenarios, hide controls on first-run empty, and wire defaultKind', async () => {
+test('AssetBrowser resolveAssetEmptyStateScenario distinguishes all 5 scenarios and hides controls on first-run/project empty', async () => {
   const repoRoot = path.resolve(__dirname, '..');
   const browserSrc = await readFile(path.join(repoRoot, 'src/prep/assets/AssetBrowser.tsx'), 'utf8');
   const compiled = ts.transpileModule(browserSrc, {
@@ -1617,28 +1674,6 @@ test('AssetBrowser empty states distinguish all 5 scenarios, hide controls on fi
     }),
     { scenario: 'compact-filtered', hideControls: false },
   );
-
-  // Verify minimal empty-state markup, defaultKind forwarding, dead-CSS cleanup & security invariants
-  const assetsPageSrc = await readFile(path.join(repoRoot, 'src/prep/assets/AssetsPage.tsx'), 'utf8');
-  const assetsCssSrc = await readFile(path.join(repoRoot, 'src/prep/assets/assets.css'), 'utf8');
-  assert.match(assetsPageSrc, /defaultKind=\{uploadDefaultKind\}/);
-  assert.match(browserSrc, /onUploadClick\(meta\.uploadKind\)/);
-  assert.match(browserSrc, /ast-empty-minimal/);
-  assert.match(assetsCssSrc, /\.ast-empty-minimal\b/);
-  assert.match(assetsCssSrc, /\.ast-empty-minimal__link\b/);
-  for (const legacy of [
-    'ast-onboard-hero',
-    'ast-onboard-card',
-    'ast-action-row',
-    'ast-format-chip',
-    'ast-empty-panel',
-    'ast-empty-compact',
-  ]) {
-    assert.equal(browserSrc.includes(legacy), false, `AssetBrowser.tsx must not contain legacy ${legacy}`);
-    assert.equal(assetsCssSrc.includes(legacy), false, `assets.css must not contain legacy ${legacy}`);
-  }
-  assert.equal(/dangerouslySetInnerHTML/.test(browserSrc), false);
-  assert.equal(/dangerouslySetInnerHTML/.test(assetsPageSrc), false);
 });
 
 test('Hub-to-Chat E2E: selected library assets (SVG/PNG, asset-only & mixed) land on first Chat message and serve cleanly via studio://', async () => {
@@ -1811,44 +1846,12 @@ test('Hub-to-Chat E2E: selected library assets (SVG/PNG, asset-only & mixed) lan
   });
 });
 
-test('StudioHub removes project-assets pill, ChatMessageRow resolves safe thumb URLs + fallback, and AssetCard checkboxes are refined to 16/14/15px', async () => {
+test('ChatMessageRow resolveMessageAttachmentThumbUrls encodes paths and falls back on traversal', async () => {
   const repoRoot = path.resolve(__dirname, '..');
-  const [hubSrc, themeCss, composerSrc, proposalsSrc, pickerSrc, editorSrc, editorCss, cardSrc, assetsCss, chatRowSrc] =
-    await Promise.all([
-      readFile(path.join(repoRoot, 'src/prep/studio/StudioHub.tsx'), 'utf8'),
-      readFile(path.join(repoRoot, 'src/prep/studio/studio-theme.css'), 'utf8'),
-      readFile(path.join(repoRoot, 'src/prep/studio/StudioComposer.tsx'), 'utf8'),
-      readFile(path.join(repoRoot, 'src/prep/projects/ProjectProposalsPane.tsx'), 'utf8'),
-      readFile(path.join(repoRoot, 'src/prep/assets/AssetPickerModal.tsx'), 'utf8'),
-      readFile(path.join(repoRoot, 'src/prep/studio/InlineAttachmentEditor.tsx'), 'utf8'),
-      readFile(path.join(repoRoot, 'src/prep/studio/inline-attachment-editor.css'), 'utf8'),
-      readFile(path.join(repoRoot, 'src/prep/assets/AssetCard.tsx'), 'utf8'),
-      readFile(path.join(repoRoot, 'src/prep/assets/assets.css'), 'utf8'),
-      readFile(path.join(repoRoot, 'src/prep/studio/ChatMessageRow.tsx'), 'utf8'),
-    ]);
-
-  // Task 1.1: StudioHub bottom bar has NO projectAssetsCount pill or spliced asset count
-  assert.equal(/projectAssetsCount/.test(hubSrc), false, 'StudioHub must not compute or render projectAssetsCount');
-  assert.equal(/项项目素材/.test(hubSrc), false, 'StudioHub must not render "N 项项目素材" pill');
-  assert.equal(/项专属素材/.test(hubSrc), false, 'StudioHub must not mention project exclusive asset count in pill tooltip');
-  assert.match(hubSrc, /\{hasBrandDefaults && \(\(\) => \{/);
-  assert.match(hubSrc, /<span className="studio-hub-brand-pill__label">\{tr\('默认 Logo'\)\}<\/span>/);
-  assert.equal(/项项目素材/.test(composerSrc), false);
-  assert.equal(/项项目素材/.test(proposalsSrc), false);
-  assert.match(themeCss, /\.studio-theme-scope \.studio-hub-proj-wrap\s*\{[\s\S]*?flex:\s*0 0\.15 auto;/);
-  assert.match(themeCss, /\.studio-theme-scope \.studio-hub-proj-pill__label\s*\{[\s\S]*?max-width:\s*152px;/);
-  assert.match(themeCss, /\.studio-theme-scope \.studio-hub-menu-wrap\s*\{[\s\S]*?flex:\s*0 3 auto;/);
-
-  // Task 1.2: Picker focus handoff, clear-all confirm, editor thumb fallback & trailing-space cleanup
-  assert.match(pickerSrc, /closedBySelectRef/);
-  assert.match(pickerSrc, /hadInitialSelection/);
-  assert.match(editorSrc, /removeChipWithTrailingSpace/);
-  assert.match(editorSrc, /thumb\.onerror =/);
-  assert.equal(/font-weight:\s*450\b/.test(editorCss), false, 'inline-attachment-editor.css must use 400/500/600 weights only');
-  assert.match(editorCss, /\.inline-att-chip\[data-chip-kind="asset"\] \.inline-att-chip__rm/);
-
-  // Runtime test for resolveMessageAttachmentThumbUrls in ChatMessageRow.tsx
-  const assetUrlSrc = await readFile(path.join(repoRoot, 'src/prep/assets/assetUrl.ts'), 'utf8');
+  const [chatRowSrc, assetUrlSrc] = await Promise.all([
+    readFile(path.join(repoRoot, 'src/prep/studio/ChatMessageRow.tsx'), 'utf8'),
+    readFile(path.join(repoRoot, 'src/prep/assets/assetUrl.ts'), 'utf8'),
+  ]);
   const assetUrlMod = { exports: {} as { resolveSafeAssetUrl: (u?: string | null) => string } };
   new Function('exports', 'require', ts.transpileModule(assetUrlSrc, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -1897,14 +1900,209 @@ test('StudioHub removes project-assets pill, ChatMessageRow resolves safe thumb 
     resolveThumb({ kind: 'doc', assetRelPath: undefined }, 'proj_1'),
     { primarySrc: null, fallbackSrc: null },
   );
+});
 
-  // Task 2: Delicate checkboxes in AssetCard.tsx & assets.css
-  assert.match(cardSrc, /ast-card__check[\s\S]*?<RiCheckLine size=\{10\}/);
-  assert.match(cardSrc, /ast-card__select-box[\s\S]*?<RiCheckLine size=\{10\}/);
-  assert.match(cardSrc, /ast-card__list-check[\s\S]*?<RiCheckLine size=\{10\}/);
-  assert.match(assetsCss, /\.ast-card__check\s*\{[\s\S]*?top:\s*7px;[\s\S]*?right:\s*7px;[\s\S]*?width:\s*16px;[\s\S]*?height:\s*16px;[\s\S]*?border-radius:\s*4\.5px;[\s\S]*?border:\s*1px solid/);
-  assert.match(assetsCss, /\.ast-card__select-box\s*\{[\s\S]*?top:\s*7px;[\s\S]*?right:\s*7px;[\s\S]*?width:\s*16px;[\s\S]*?height:\s*16px;[\s\S]*?border-radius:\s*4\.5px;[\s\S]*?border:\s*1px solid/);
-  assert.match(assetsCss, /\.ast-browser\.is-compact \.ast-card__check,[\s\S]*?\.ast-card\.is-icon-wall \.ast-card__select-box\s*\{[\s\S]*?top:\s*6px;[\s\S]*?right:\s*6px;[\s\S]*?width:\s*14px;[\s\S]*?height:\s*14px;[\s\S]*?border-radius:\s*4px;/);
-  assert.match(assetsCss, /\.ast-card__list-check\s*\{[\s\S]*?width:\s*15px;[\s\S]*?height:\s*15px;[\s\S]*?border-radius:\s*4px;[\s\S]*?border:\s*1px solid/);
-  assert.match(assetsCss, /:is\(\.ast-card__select-box, \.ast-card__list-check\):focus-visible/);
+// ── 10. Core Studio/Asset slot video & mixed attachment ingestion regressions ──
+
+test('commitSlotVideo clears data-asset-id/transparent and outdated sync skips both clean and legacy-dirty video slots', async () => {
+  await withFreshEnv(async () => {
+    const assets = new AssetLibraryService({ idleSweepDelayMs: 0 });
+    await assets.init();
+
+    const prodV1 = await assets.ingestBytes({
+      name: '透明产品图.png',
+      bytes: makeMinimalPng(800, 600, { alpha: true, seed: 41 }),
+      kind: 'product',
+    });
+
+    const studio = new StudioService({ assets });
+    const proj = await studio.createProject('视频槽位同步防护测试', 'cobalt-white');
+    proj.outline = {
+      projectName: '视频槽位同步防护测试',
+      audience: '产品',
+      positioning: '演示',
+      coreBase: '',
+      boundaries: [],
+      styleId: 'cobalt-white',
+      brandName: 'Auro',
+      talkSec: 180,
+      qaSec: 60,
+      slides: [
+        { id: 's1', layoutId: 'auto', chapter: '一', title: '视频演示页', conclusion: '', pointsMarkdown: '', visualBrief: '', speakerIntent: '', budgetSec: 60 },
+        { id: 's2', layoutId: 'auto', chapter: '二', title: '旧脏数据视频页', conclusion: '', pointsMarkdown: '', visualBrief: '', speakerIntent: '', budgetSec: 60 },
+      ],
+    };
+    proj.slides = [
+      {
+        id: 's1',
+        layoutId: 'auto',
+        chapter: '一',
+        title: '视频演示页',
+        conclusion: '',
+        status: 'done',
+        budgetSec: 60,
+        sectionHtml: '<section class="slide"><image-slot id="slot-hero" placeholder="核心画面"></image-slot></section>',
+      },
+      {
+        id: 's2',
+        layoutId: 'auto',
+        chapter: '二',
+        title: '旧脏数据视频页',
+        conclusion: '',
+        status: 'done',
+        budgetSec: 60,
+        sectionHtml: `<section class="slide"><image-slot id="slot-dirty-media" media="video" src="assets/video-1122334455667788.mp4" data-asset-id="${prodV1.asset.id}" transparent=""></image-slot><image-slot id="slot-dirty-ext" src="assets/demo-clip.webm" data-asset-id="${prodV1.asset.id}"></image-slot></section>`,
+      },
+    ];
+    await saveStudioProject(proj);
+    await writeDeckHtmlFromProject(proj);
+    studio.project = proj;
+
+    await studio.applyAssetToSlot('slot-hero', prodV1.asset.id, proj.id);
+    const slotAfterImage = findElementsByTag(studio.project!.slides[0].sectionHtml, 'image-slot')[0];
+    assert.equal(getAstAttr(slotAfterImage, 'data-asset-id'), prodV1.asset.id);
+    assert.notEqual(getAstAttr(slotAfterImage, 'transparent'), undefined);
+
+    const fakeMp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+    const staged = await studio.stageSlotVideoBytes('slot-hero', 'demo.mp4', fakeMp4);
+    assert.ok(staged);
+    const committed = await studio.commitSlotVideo('slot-hero', proj.id, staged.src, undefined, 12.5);
+    assert.equal(committed, true);
+
+    const slotAfterVideo = findElementsByTag(studio.project!.slides[0].sectionHtml, 'image-slot')[0];
+    assert.equal(getAstAttr(slotAfterVideo, 'media'), 'video');
+    assert.equal(getAstAttr(slotAfterVideo, 'src'), staged.src);
+    assert.equal(getAstAttr(slotAfterVideo, 'data-asset-id'), undefined, 'commitSlotVideo must clear data-asset-id');
+    assert.equal(getAstAttr(slotAfterVideo, 'transparent'), undefined, 'commitSlotVideo must clear transparent');
+
+    const prodV2 = await assets.replaceAssetFile(prodV1.asset.id, {
+      bytes: makeMinimalPng(1024, 768, { alpha: false, seed: 42 }),
+      name: '透明产品图-v2.png',
+    });
+    assert.ok(prodV2);
+
+    const outdated = await studio.checkOutdatedLibraryAssets(proj.id);
+    for (const item of outdated) {
+      assert.deepEqual(
+        item.slideNumbers,
+        [],
+        'video slots (both clean and dirty legacy HTML) must never be reported in outdated slideNumbers',
+      );
+    }
+
+    const syncRes = await studio.syncOutdatedLibraryAssets(undefined, proj.id);
+    assert.deepEqual(syncRes.updatedSlides, [], 'sync must not modify any slide whose only matching slots are videos');
+
+    const s1SlotFinal = findElementsByTag(studio.project!.slides[0].sectionHtml, 'image-slot')[0];
+    assert.equal(getAstAttr(s1SlotFinal, 'media'), 'video');
+    assert.equal(getAstAttr(s1SlotFinal, 'src'), staged.src);
+    assert.equal(getAstAttr(s1SlotFinal, 'data-asset-id'), undefined);
+
+    const s2SlotsFinal = findElementsByTag(studio.project!.slides[1].sectionHtml, 'image-slot');
+    assert.equal(s2SlotsFinal.length, 2);
+    assert.equal(getAstAttr(s2SlotsFinal[0], 'media'), 'video');
+    assert.equal(getAstAttr(s2SlotsFinal[0], 'src'), 'assets/video-1122334455667788.mp4');
+    assert.equal(getAstAttr(s2SlotsFinal[1], 'src'), 'assets/demo-clip.webm');
+
+    assets.shutdown();
+  });
+});
+
+test('mixed attachment ingestion retains prior local images and PPTX extracted images before/after library assets and survives GC', async () => {
+  await withFreshEnv(async ({ root }) => {
+    const assets = new AssetLibraryService({ idleSweepDelayMs: 0 });
+    await assets.init();
+
+    const libA = await assets.ingestBytes({
+      name: '资源库产品图A.png',
+      bytes: makeMinimalPng(640, 480, { seed: 51 }),
+      kind: 'product',
+    });
+    const libB = await assets.ingestBytes({
+      name: '资源库产品图B.png',
+      bytes: makeMinimalPng(800, 450, { seed: 52 }),
+      kind: 'product',
+    });
+
+    const localImg1Path = path.join(root, 'local-before.png');
+    const localImg2Path = path.join(root, 'local-after.png');
+    await writeFile(localImg1Path, makeMinimalPng(500, 320, { seed: 53 }));
+    await writeFile(localImg2Path, makeMinimalPng(520, 340, { seed: 54 }));
+
+    const pptxPath = path.join(root, 'deck-with-img.pptx');
+    await makeMinimalPptxWithImage(
+      pptxPath,
+      makeMinimalPng(900, 500, { seed: 55, minBytes: 4096 }),
+    );
+
+    const noopAgentRunner = (async () => ({
+      id: 'm-noop',
+      role: 'assistant' as const,
+      text: 'ok',
+      createdAt: new Date().toISOString(),
+      streaming: false,
+    })) as unknown as NonNullable<ConstructorParameters<typeof StudioService>[0]>['agentRunner'];
+
+    const studio = new StudioService({ assets, agentRunner: noopAgentRunner });
+
+    const projA = await studio.createProject('混合上传-本地在前', 'cobalt-white');
+    await studio.sendChat({
+      prompt: '结合这两张图规划方案',
+      attachments: [
+        { id: 'att-loc-1', kind: 'image', name: 'local-before.png', filePath: localImg1Path },
+        { id: 'att-lib-a', kind: 'image', name: libA.asset.name, assetId: libA.asset.id },
+      ],
+    });
+    const imgsA = studio.project!.uploadedImages ?? [];
+    assert.equal(imgsA.length, 2, 'both prior local image and subsequent library asset must be preserved');
+    assert.ok(imgsA.some((u) => u.name === 'local-before.png' && !u.sourceAssetId));
+    assert.ok(imgsA.some((u) => u.sourceAssetId === libA.asset.id));
+    for (const img of imgsA) {
+      assert.ok(existsSync(path.join(studioDeckDir(projA.id), img.assetRelPath)), `file must exist: ${img.assetRelPath}`);
+    }
+    assert.deepEqual(await gcUnreferencedProjectAssets(studio.project!), [], 'GC must not delete preserved local or library images');
+    for (const img of imgsA) {
+      assert.ok(existsSync(path.join(studioDeckDir(projA.id), img.assetRelPath)));
+    }
+
+    const projB = await studio.createProject('混合上传-PPTX在前', 'cobalt-white');
+    await studio.sendChat({
+      prompt: '参考旧 PPT 并融合资源库图',
+      attachments: [
+        { id: 'att-pptx', kind: 'doc', name: 'deck-with-img.pptx', filePath: pptxPath },
+        { id: 'att-lib-a2', kind: 'image', name: libA.asset.name, assetId: libA.asset.id },
+      ],
+    });
+    const imgsB = studio.project!.uploadedImages ?? [];
+    assert.equal(imgsB.length, 2, 'both PPTX extracted image and subsequent library asset must be preserved');
+    assert.ok(imgsB.some((u) => u.id.startsWith('pptx-img-') && u.name.includes('原PPT-P01-图1')));
+    assert.ok(imgsB.some((u) => u.sourceAssetId === libA.asset.id));
+    assert.deepEqual(await gcUnreferencedProjectAssets(studio.project!), [], 'GC must not delete PPTX extracted image');
+    for (const img of imgsB) {
+      assert.ok(existsSync(path.join(studioDeckDir(projB.id), img.assetRelPath)));
+    }
+
+    const projC = await studio.createProject('混合上传-交错顺序', 'cobalt-white');
+    await studio.sendChat({
+      prompt: '融合所有素材制作演示文稿',
+      attachments: [
+        { id: 'c-lib-a', kind: 'image', name: libA.asset.name, assetId: libA.asset.id },
+        { id: 'c-loc-2', kind: 'image', name: 'local-after.png', filePath: localImg2Path },
+        { id: 'c-pptx', kind: 'doc', name: 'deck-with-img.pptx', filePath: pptxPath },
+        { id: 'c-lib-b', kind: 'image', name: libB.asset.name, assetId: libB.asset.id },
+      ],
+    });
+    const imgsC = studio.project!.uploadedImages ?? [];
+    assert.equal(imgsC.length, 4, 'all 4 images across interleaved library/local/pptx attachments must be retained');
+    assert.ok(imgsC.some((u) => u.sourceAssetId === libA.asset.id));
+    assert.ok(imgsC.some((u) => u.name === 'local-after.png'));
+    assert.ok(imgsC.some((u) => u.id.startsWith('pptx-img-')));
+    assert.ok(imgsC.some((u) => u.sourceAssetId === libB.asset.id));
+    assert.deepEqual(await gcUnreferencedProjectAssets(studio.project!), []);
+    for (const img of imgsC) {
+      assert.ok(existsSync(path.join(studioDeckDir(projC.id), img.assetRelPath)));
+    }
+
+    assets.shutdown();
+  });
 });

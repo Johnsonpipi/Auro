@@ -1,49 +1,87 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
+import { isAllowedStudioAcpTool } from './agy-cli';
 import { runPool } from './card-generator';
+import { buildClaudeTurnToolArgs } from './claude-cli';
+import { isReadOnlyStudioTool } from './codex-cli';
 import { translateFor } from './i18n';
-import type { AgentMessage, AgentTurnOptions, AgentTurnResult } from './llm-agent';
-import { extractLayoutSection } from './ppt-styles';
+import type { AgentMessage, AgentToolResultItem, AgentTurnOptions, AgentTurnResult } from './llm-agent';
+import { extractLayoutSection, resolveDeckThemeTokens } from './ppt-styles';
+import { currentSettings, llmSettings, studioAgentSettings, updateSettings } from './settings';
 import {
   applySurgicalSectionEdits,
+  buildCliSystemPrompt,
   buildCompactEditDiff,
+  buildExternalDeckScriptSystemPrompt,
+  buildTurnModeDirective,
+  clearRedactedHtmlCache,
   compactAgentMessagesIfNeeded,
+  estimateAgentMessagesChars,
+  estimateToolImageWireChars,
+  extractCleanSectionOnly,
+  findUnresolvedRedactedTokens,
+  getActiveStudioAgentTools,
+  invalidateStudioAgentSession,
   normalizeAskOption,
+  pruneExcessSessionImages,
   redactBulkySlideHtml,
+  replaceHexColorsSinglePass,
   resolveChatMutationScope,
   restoreRedactedSlideHtml,
   runStudioAgent,
+  SCRIPT_ONLY_TOOL_NAMES,
   type StudioAgentHost,
+  type StudioAgentRunParams,
 } from './studio-agent';
-import { preserveSourceMediaSlots } from './studio-ai';
+import { detectScriptQualityIssues, preserveSourceMediaSlots } from './studio-ai';
+import {
+  auditGuidanceCard,
+  auditScriptText,
+  auditSlideCopy,
+  extractSlideCopyText,
+  isHiddenOpeningTag,
+} from './studio-copy-rules';
 import { StudioService } from './studio-service';
-import { slideOutlineSpecHash, StudioSlideJobs } from './studio-slide-jobs';
+import { slideOutlineSpecHash, StudioSlideJobs, syncInPlaceGeneratingSlides } from './studio-slide-jobs';
 import {
   loadStudioProject,
+  renderDeckHtmlFromProject,
   saveStudioProject,
+  SLIDE_ID_ATTR,
   studioProjectDir,
   writeDeckHtmlFromProject,
 } from './studio-store';
 import type { DeckInspectionResult } from './html-deck-inspector';
 import type {
   DeckCheckReport,
+  SlideCards,
   StudioChatMessage,
+  StudioOutline,
   StudioProject,
   StudioSlide,
 } from './types';
 
 let tmpRoot = '';
+let prevSettingsRoot: string | undefined;
 
 before(async () => {
   tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'studio-agent-test-'));
+  prevSettingsRoot = process.env.SETTINGS_TEST_ROOT;
   process.env.STUDIO_TEST_ROOT = tmpRoot;
+  process.env.SETTINGS_TEST_ROOT = path.join(tmpRoot, 'settings');
+  await mkdir(process.env.SETTINGS_TEST_ROOT, { recursive: true });
 });
 
 after(async () => {
+  await updateSettings({ scriptStyle: {} }).catch(() => {});
   delete process.env.STUDIO_TEST_ROOT;
+  if (prevSettingsRoot === undefined) delete process.env.SETTINGS_TEST_ROOT;
+  else process.env.SETTINGS_TEST_ROOT = prevSettingsRoot;
+  invalidateStudioAgentSession();
+  clearRedactedHtmlCache();
   if (tmpRoot) await rm(tmpRoot, { recursive: true, force: true });
 });
 
@@ -2800,5 +2838,1867 @@ test('resolveChatMutationScope handles English multi-slide only targets, negated
   assert.equal(pctNotRange.mode, 'scoped');
   if (pctNotRange.mode === 'scoped') {
     assert.deepEqual([...pctNotRange.allowedSlideNumbers].sort((a, b) => a - b), [2, 3]);
+  }
+});
+
+// ── Audit Regressions: Compaction, Session Switch, Batch/Theme, Guardrails, Redaction & SlideJobs ──
+
+function makeAuditCards(tag: string): SlideCards {
+  return {
+    guidance: { headline: tag, flow: [tag], keyFacts: [], transition: '' },
+    verbatim: { script: `${tag} 的口播内容` },
+  };
+}
+
+function makeAuditDeckProject(id: string): StudioProject {
+  const slides: StudioSlide[] = [1, 2, 3].map((n) => ({
+    id: `slide-${n}`,
+    layoutId: 'cards-5',
+    chapter: `第${n}章`,
+    title: `页面标题 ${n}`,
+    conclusion: `结论 ${n}`,
+    status: 'done',
+    sectionHtml: `<section ${SLIDE_ID_ATTR}="slide-${n}" data-layout="cards-5"><h1>页面标题 ${n}</h1><p>原始文案 ${n}</p></section>`,
+    cards: makeAuditCards(`第${n}页初始`),
+    budgetSec: 60,
+  }));
+  const outline: StudioOutline = {
+    projectName: '审计回归测试方案',
+    audience: '技术委员会',
+    positioning: '定位说明',
+    coreBase: '核心底座',
+    boundaries: [],
+    styleId: 'azure-white',
+    brandName: 'Auro',
+    talkSec: 600,
+    qaSec: 300,
+    slides: slides.map((s) => ({
+      id: s.id,
+      chapter: s.chapter,
+      title: s.title,
+      layoutId: s.layoutId,
+      conclusion: s.conclusion,
+      pointsMarkdown: `- 要点 ${s.title}`,
+      visualBrief: '',
+      speakerIntent: '',
+      budgetSec: s.budgetSec,
+    })),
+  };
+  return {
+    id,
+    title: outline.projectName,
+    phase: 'ready',
+    createdAt: '2026-12-01T08:00:00.000Z',
+    updatedAt: '2026-12-01T08:00:00.000Z',
+    deckVersion: 1,
+    brief: { background: '背景说明', notes: '', files: [] },
+    outline,
+    slides,
+    messages: [],
+    revisions: {},
+  };
+}
+
+function makeGuardrailSlide(
+  id: string,
+  idx: number,
+  title: string,
+  bodyHtml: string,
+  script?: string,
+  guidance?: Partial<SlideCards['guidance']>,
+): StudioSlide {
+  const pad = String(idx + 1).padStart(2, '0');
+  const cards: SlideCards | undefined =
+    script === undefined && guidance === undefined
+      ? undefined
+      : {
+          guidance: {
+            headline: guidance?.headline ?? title,
+            flow: guidance?.flow ?? ['看现状', '讲做法'],
+            keyFacts: guidance?.keyFacts ?? ['上线 30 天零事故'],
+            transition: guidance?.transition ?? '',
+          },
+          verbatim: { script: script ?? '' },
+        };
+  return {
+    id,
+    layoutId: idx === 0 ? 'cover' : 'auto',
+    chapter: '核心方案',
+    title,
+    conclusion: `${title}结论`,
+    budgetSec: 60,
+    status: 'done',
+    sectionHtml: bodyHtml ? `<section data-label="${pad} ${title}"><h2>${title}</h2>${bodyHtml}</section>` : '',
+    ...(cards ? { cards } : {}),
+  };
+}
+
+function makeGuardrailProject(id: string, slides: StudioSlide[]): StudioProject {
+  return {
+    id,
+    kind: 'deck',
+    title: '护栏回归测试方案',
+    phase: 'ready',
+    createdAt: '2026-12-25T00:00:00.000Z',
+    updatedAt: '2026-12-25T00:00:00.000Z',
+    deckVersion: 1,
+    brief: { background: '架构评审', notes: '', files: [] },
+    outline: {
+      projectName: '护栏回归测试方案',
+      audience: '技术委员会',
+      positioning: '外挂零侵入接入现有财务系统',
+      coreBase: '规则校验与人工审批',
+      boundaries: ['只读接入原库'],
+      styleId: 'cobalt-white',
+      brandName: '产品组',
+      talkSec: 600,
+      qaSec: 300,
+      slides: slides.map((s) => ({
+        id: s.id,
+        layoutId: s.layoutId,
+        chapter: s.chapter,
+        title: s.title,
+        pointsMarkdown: '- 核对数据口径',
+        visualBrief: '',
+        speakerIntent: '',
+        conclusion: s.conclusion,
+        budgetSec: s.budgetSec,
+        skip: s.skip,
+      })),
+    },
+    slides,
+    messages: [],
+    revisions: {},
+  };
+}
+
+function makeAuditHost(
+  project: StudioProject,
+  overrides?: Partial<StudioAgentHost> & {
+    onInspect?: (onlyVisibleSlides?: number[]) => void;
+    onFocus?: (slideIndex: number) => void;
+    onSlotImages?: () => void;
+    onDeckScripts?: (opts: { mode: 'all' | 'missing'; slideNumbers?: number[] }) => void;
+    onSync?: (mode: string, slideIndex?: number) => void;
+  },
+): StudioAgentHost {
+  return {
+    project,
+    async saveProject() {
+      await saveStudioProject(project);
+    },
+    async writeDeckAndSyncCanvas(mode, slideIndex) {
+      overrides?.onSync?.(mode, slideIndex);
+      if (project.outline && project.slides.length > 0 && project.slides.some((s) => s.sectionHtml.trim())) {
+        await writeDeckHtmlFromProject(project);
+      }
+    },
+    pushRevision(slide, reason) {
+      const list = project.revisions[slide.id] ?? [];
+      list.push({
+        revId: `rev-${list.length + 1}`,
+        createdAt: new Date().toISOString(),
+        reason,
+        layoutId: slide.layoutId,
+        sectionHtml: slide.sectionHtml,
+      });
+      project.revisions[slide.id] = list;
+    },
+    focusSlide(slideIndex) {
+      overrides?.onFocus?.(slideIndex);
+    },
+    setProgress() {},
+    async emitStateChanged() {},
+    async inspectDeck(opts): Promise<DeckInspectionResult> {
+      overrides?.onInspect?.(opts?.onlyVisibleSlides);
+      return {
+        report: {
+          checkedAt: new Date().toISOString(),
+          total: project.slides.filter((s) => !s.skip).length,
+          ok: true,
+          problems: [],
+          residue: [],
+          warnings: [],
+        },
+        slotSizes: {},
+      };
+    },
+    async captureSlideScreenshot() {
+      return {
+        slideLabel: '01',
+        mimeType: 'image/jpeg',
+        base64Jpeg: Buffer.from('jpg').toString('base64'),
+        width: 1280,
+        height: 720,
+      };
+    },
+    async generateSlotImages() {
+      overrides?.onSlotImages?.();
+      return { generated: 1, skippedUser: 0 };
+    },
+    async generateSingleSlideFromSpec(input) {
+      return {
+        sectionHtml: `<section data-label="${input.slideSpec.title}"><h1>${input.slideSpec.title}</h1><p>生成正文</p></section>`,
+        cards: makeAuditCards(`单页生成 ${input.slideIndex + 1}`),
+      };
+    },
+    async generateDeckScripts(opts) {
+      overrides?.onDeckScripts?.({ mode: opts?.mode ?? 'all', slideNumbers: opts?.slideNumbers });
+      const count = opts?.slideNumbers?.length ?? project.slides.length;
+      return { generated: count, skippedEdited: 0 };
+    },
+    ...overrides,
+  };
+}
+
+function findToolResult(messages: AgentMessage[], callId: string): AgentToolResultItem | undefined {
+  for (const m of messages) {
+    if (m.role !== 'tool') continue;
+    const hit = m.results.find((r) => r.callId === callId);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+test('P1-9: compactAgentMessagesIfNeeded folds read_template_spec draft.styleMd and draft.shellHtml without mutating original draft', () => {
+  const originalDraft = {
+    name: '企业定制模板',
+    styleMd: 'S'.repeat(6000),
+    shellHtml: `<section>${'X'.repeat(6000)}</section>`,
+    accentColor: '#1A56C2',
+    pageBg: '#FFFFFF',
+  };
+  const messages: AgentMessage[] = [
+    { role: 'user', text: '读取模板规范' },
+    { role: 'assistant', text: '', toolCalls: [{ id: 'c1', name: 'read_template_spec', args: {} }] },
+    {
+      role: 'tool',
+      results: [{ callId: 'c1', name: 'read_template_spec', output: { ok: true, draft: originalDraft, layouts: [] } }],
+    },
+    { role: 'assistant', text: '已读取', toolCalls: [] },
+    { role: 'user', text: '继续 1' },
+    { role: 'assistant', text: '好的 1', toolCalls: [] },
+    { role: 'user', text: '继续 2' },
+    { role: 'assistant', text: '好的 2', toolCalls: [] },
+    { role: 'user', text: '继续 3' },
+    { role: 'assistant', text: '好的 3', toolCalls: [] },
+  ];
+
+  const { messages: compacted, compactedCount } = compactAgentMessagesIfNeeded(messages, {
+    triggerChars: 1000,
+    keepRecentMessages: 4,
+  });
+  assert.equal(compactedCount, 1);
+
+  const toolMsg = compacted[2];
+  assert.equal(toolMsg.role, 'tool');
+  const foldedDraft = toolMsg.results[0].output.draft as { styleMd: string; shellHtml: string; name: string };
+  assert.match(foldedDraft.styleMd, /历史已折叠：模板 styleMd 6000 字符/);
+  assert.match(foldedDraft.shellHtml, /历史已折叠：模板 shellHtml/);
+  assert.equal(foldedDraft.name, '企业定制模板');
+  assert.equal(originalDraft.styleMd.length, 6000);
+  assert.ok(originalDraft.shellHtml.startsWith('<section>'));
+});
+
+test('P1-10: builtin session re-injects step directive on activeStep switch and invalidates resume on OpenAI baseUrl change', async () => {
+  const prevCfg = llmSettings();
+  const project = makeAuditDeckProject('p10_session_step_baseurl');
+  await writeDeckHtmlFromProject(project);
+  const host = makeAuditHost(project);
+
+  try {
+    await updateSettings({
+      llm: {
+        provider: 'openai',
+        baseUrl: 'https://gateway-one.example.test/v1',
+        model: 'shared-model-x',
+      },
+    });
+    invalidateStudioAgentSession(project.id);
+
+    const seenTurnMessages: AgentMessage[][] = [];
+    const runner = async (_sys: string, msgs: AgentMessage[]): Promise<AgentTurnResult> => {
+      seenTurnMessages.push(JSON.parse(JSON.stringify(msgs)) as AgentMessage[]);
+      return { text: '好的，已完成', thinking: '', toolCalls: [] };
+    };
+
+    await runStudioAgent({
+      host,
+      mode: 'chat',
+      activeStep: 'slides',
+      activeSlideIndex: 0,
+      userPrompt: '看看第 1 页',
+      signal: new AbortController().signal,
+      onTurnUpdate: () => {},
+      turnRunner: runner,
+    });
+    assert.equal(seenTurnMessages[0].length, 1);
+
+    await runStudioAgent({
+      host,
+      mode: 'chat',
+      activeStep: 'script',
+      activeSlideIndex: 0,
+      userPrompt: '顺一下第 1 页口播稿',
+      signal: new AbortController().signal,
+      onTurnUpdate: () => {},
+      turnRunner: runner,
+    });
+    assert.equal(seenTurnMessages[1].length, 3, 'same gateway should resume session');
+    const turn2User = seenTurnMessages[1][2];
+    assert.equal(turn2User.role, 'user');
+    assert.match(turn2User.text, /口播讲稿与提词卡精修/, 'switching to script step must re-inject script directive');
+
+    await runStudioAgent({
+      host,
+      mode: 'chat',
+      activeStep: 'slides',
+      activeSlideIndex: 0,
+      userPrompt: '改一下第 1 页标题',
+      signal: new AbortController().signal,
+      onTurnUpdate: () => {},
+      turnRunner: runner,
+    });
+    assert.equal(seenTurnMessages[2].length, 5, 'same gateway still resumes session');
+    const turn3User = seenTurnMessages[2][4];
+    assert.equal(turn3User.role, 'user');
+    assert.match(turn3User.text, /画布交互式 Agent 精修/, 'switching back to slides must re-inject canvas directive');
+
+    await updateSettings({
+      llm: {
+        provider: 'openai',
+        baseUrl: 'https://gateway-two.example.test/v1',
+        model: 'shared-model-x',
+      },
+    });
+    await runStudioAgent({
+      host,
+      mode: 'chat',
+      activeStep: 'slides',
+      activeSlideIndex: 0,
+      userPrompt: '继续第 1 页',
+      signal: new AbortController().signal,
+      onTurnUpdate: () => {},
+      turnRunner: runner,
+    });
+    assert.equal(seenTurnMessages[3].length, 1, 'changing OpenAI baseUrl must start a fresh session instead of resuming');
+  } finally {
+    await updateSettings({
+      llm: {
+        provider: prevCfg.provider,
+        baseUrl: prevCfg.baseUrl,
+        model: prevCfg.model,
+      },
+    });
+  }
+});
+
+test('P1-11: generate_slides_batch removes missed micro-batch slides from attemptedIndices so budget-cutoff fallback slides appear in remainingSlideNumbers', async () => {
+  const project = makeAuditDeckProject('p11_micro_batch_attempted');
+  project.slides = [];
+  project.phase = 'outline';
+  project.outline!.slides = [1, 2, 3].map((n) => ({
+    id: `s-p11-${n}`,
+    chapter: '核心章节',
+    title: `内容页 ${n}`,
+    layoutId: 'cards-5',
+    conclusion: `结论 ${n}`,
+    pointsMarkdown: `- 要点 ${n}`,
+    visualBrief: '',
+    speakerIntent: '',
+    budgetSec: 60,
+  }));
+  await saveStudioProject(project);
+
+  let toolResultOutput: Record<string, unknown> | null = null;
+  let singleFallbacks = 0;
+
+  const host = makeAuditHost(project, {
+    generateSlidesBatchFromSpecs: async ({ items }) => {
+      await new Promise((r) => setTimeout(r, 25));
+      const first = items[0];
+      const map = new Map<number, { sectionHtml: string; cards?: SlideCards }>();
+      map.set(first.slideIndex, {
+        sectionHtml: `<section data-layout="cards-5"><h1>${first.slideSpec.title}</h1></section>`,
+        cards: makeAuditCards(`微批 ${first.slideIndex + 1}`),
+      });
+      return map;
+    },
+    generateSingleSlideFromSpec: async ({ slideIndex, slideSpec }) => {
+      singleFallbacks += 1;
+      return {
+        sectionHtml: `<section data-layout="${slideSpec.layoutId}"><h1>${slideSpec.title}</h1></section>`,
+        cards: makeAuditCards(`回退 ${slideIndex + 1}`),
+      };
+    },
+  });
+
+  const prevConcurrency = currentSettings().concurrency;
+  const prevEngine = studioAgentSettings().engine;
+  await updateSettings({ concurrency: 1, studioAgent: { engine: 'builtin' } });
+  try {
+    let round = 0;
+    await runStudioAgent({
+      host,
+      mode: 'build-deck',
+      userPrompt: '按大纲生成幻灯片',
+      disableSessionReuse: true,
+      mcpBatchBudgetMs: 10,
+      signal: new AbortController().signal,
+      onTurnUpdate: () => {},
+      turnRunner: async (_sys, msgs): Promise<AgentTurnResult> => {
+        round += 1;
+        if (round === 1) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [{ id: 'p11-gen', name: 'generate_slides_batch', args: {} }],
+          };
+        }
+        const toolMsg = msgs.find((m) => m.role === 'tool');
+        if (toolMsg && toolMsg.role === 'tool') {
+          toolResultOutput = toolMsg.results[0].output;
+        }
+        return { text: '本批次已分段完成', thinking: '', toolCalls: [] };
+      },
+    });
+  } finally {
+    await updateSettings({ concurrency: prevConcurrency, studioAgent: { engine: prevEngine } });
+  }
+
+  assert.ok(toolResultOutput, 'expected generate_slides_batch tool output');
+  assert.equal(singleFallbacks, 0, 'budget cutoff should skip single-slide fallback');
+  assert.equal((toolResultOutput as { partial?: boolean }).partial, true);
+  assert.deepEqual((toolResultOutput as { remainingSlideNumbers?: number[] }).remainingSlideNumbers, [2, 3]);
+});
+
+test('P1-12: template update_theme_tokens handles 2-element palette, persists themeOverrides, resets cleanly, and marks dirtySincePublish', async () => {
+  const project: StudioProject = {
+    id: 'p12_template_theme',
+    kind: 'template',
+    title: '自定义模板',
+    phase: 'ready',
+    createdAt: '2026-12-01T08:00:00.000Z',
+    updatedAt: '2026-12-01T08:00:00.000Z',
+    deckVersion: 1,
+    brief: { background: '', notes: '', files: [] },
+    templateDraft: {
+      styleId: 'custom-p12',
+      name: '自定义模板',
+      vibe: '极简',
+      suitableFor: '通用',
+      accentColor: '#1A56C2',
+      pageBg: '#FFFFFF',
+      palette: ['#1A56C2', '#FFFFFF'],
+      dnaSummary: '测试 DNA',
+      styleMd: '# Style',
+      shellHtml: '',
+      sampleTextTokens: [],
+      keepTextTokens: [],
+      publishedAt: '2026-12-01T09:00:00.000Z',
+      publishedVersion: 1,
+      dirtySincePublish: false,
+    },
+    slides: [
+      {
+        id: 'tpl-1',
+        layoutId: 'cover',
+        chapter: '模板版式',
+        title: '封面',
+        conclusion: '封面版式',
+        status: 'done',
+        sectionHtml: '<section data-layout="cover" style="background:#FFFFFF;color:#1A56C2"><h1>标题</h1></section>',
+        budgetSec: 60,
+        templateMeta: { id: 'cover', name: '封面', usage: '封面版式', capacity: '短', images: '无' },
+      },
+    ],
+    messages: [],
+    revisions: {},
+  };
+  await writeDeckHtmlFromProject(project);
+
+  const beforeRender = renderDeckHtmlFromProject(project);
+  const azureDefaults = resolveDeckThemeTokens('azure-white');
+  assert.ok(
+    beforeRender.fullHtml.includes(`--accent-deep:${azureDefaults['--accent-deep']}`),
+    '2-element palette[1] (#FFFFFF) must not overwrite --accent-deep',
+  );
+
+  const host = makeAuditHost(project);
+  let step = 0;
+  await runStudioAgent({
+    host,
+    mode: 'chat',
+    userPrompt: '修改整套模板配色和圆角与字体',
+    editScope: 'all-slides',
+    disableSessionReuse: true,
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    turnRunner: async (): Promise<AgentTurnResult> => {
+      step += 1;
+      if (step === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              id: 'p12-tok-1',
+              name: 'update_theme_tokens',
+              args: {
+                tokens: {
+                  '--bg': '#FAF8F5',
+                  '--accent': '#C8102E',
+                  '--radius-card': '16px',
+                  '--font-heading': 'Georgia, serif',
+                },
+              },
+            },
+          ],
+        };
+      }
+      return { text: '主题已更新', thinking: '', toolCalls: [] };
+    },
+  });
+
+  assert.equal(project.templateDraft!.themeOverrides?.['--radius-card'], '16px');
+  assert.equal(project.templateDraft!.themeOverrides?.['--font-heading'], 'Georgia, serif');
+  assert.equal(project.templateDraft!.accentColor, '#C8102E');
+  assert.equal(project.templateDraft!.pageBg, '#FAF8F5');
+  assert.deepEqual(project.templateDraft!.palette, ['#C8102E', '#FAF8F5']);
+  assert.equal(project.templateDraft!.dirtySincePublish, true, 'update_theme_tokens must mark dirtySincePublish');
+
+  const renderedAfterUpdate = renderDeckHtmlFromProject(project);
+  assert.ok(renderedAfterUpdate.fullHtml.includes('--radius-card:16px'));
+  assert.ok(renderedAfterUpdate.fullHtml.includes('--font-heading:Georgia, serif'));
+  assert.ok(renderedAfterUpdate.fullHtml.includes('--bg:#FAF8F5'));
+
+  project.templateDraft!.dirtySincePublish = false;
+  step = 0;
+  await runStudioAgent({
+    host,
+    mode: 'chat',
+    userPrompt: '重置整套模板主题配色',
+    editScope: 'all-slides',
+    disableSessionReuse: true,
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    turnRunner: async (): Promise<AgentTurnResult> => {
+      step += 1;
+      if (step === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{ id: 'p12-reset', name: 'update_theme_tokens', args: { reset: true } }],
+        };
+      }
+      return { text: '已重置', thinking: '', toolCalls: [] };
+    },
+  });
+
+  assert.equal(project.templateDraft!.themeOverrides, undefined);
+  assert.equal(project.templateDraft!.accentColor, azureDefaults['--accent']);
+  assert.equal(project.templateDraft!.pageBg, azureDefaults['--bg']);
+  assert.deepEqual(project.templateDraft!.palette, [azureDefaults['--accent'], azureDefaults['--bg']]);
+  assert.equal(project.templateDraft!.dirtySincePublish, true);
+
+  project.templateDraft!.dirtySincePublish = false;
+  step = 0;
+  await runStudioAgent({
+    host,
+    mode: 'chat',
+    userPrompt: '修改标题文字',
+    activeSlideIndex: 0,
+    disableSessionReuse: true,
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    turnRunner: async (): Promise<AgentTurnResult> => {
+      step += 1;
+      if (step === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              id: 'p12-es',
+              name: 'edit_slide',
+              args: { slideNumber: 1, edits: [{ oldString: '<h1>标题</h1>', newString: '<h1>新标题</h1>' }] },
+            },
+          ],
+        };
+      }
+      return { text: '已改标题', thinking: '', toolCalls: [] };
+    },
+  });
+  assert.equal(project.templateDraft!.dirtySincePublish, true, 'edit_slide on published template must mark dirtySincePublish');
+});
+
+test('P2-1 & P2-22a: save_template_layout restores redacted payloads, rejects unresolved placeholders, caches >64 per project, and handles nested <svg>', async () => {
+  clearRedactedHtmlCache();
+
+  const tokensA: string[] = [];
+  const rawsA: string[] = [];
+  for (let i = 0; i < 80; i++) {
+    const rawUri = `data:image/png;base64,${String(i).padStart(4, '0')}${'A'.repeat(600)}`;
+    const { html, redactedCount } = redactBulkySlideHtml(`<section><img src="${rawUri}"></section>`, 'proj-alpha');
+    assert.equal(redactedCount, 1);
+    const tok = findUnresolvedRedactedTokens(html)[0];
+    assert.ok(tok);
+    tokensA.push(tok);
+    rawsA.push(rawUri);
+  }
+  assert.equal(restoreRedactedSlideHtml(tokensA[0], 'proj-alpha'), rawsA[0]);
+  assert.equal(restoreRedactedSlideHtml(tokensA[0], 'proj-beta'), tokensA[0]);
+
+  const innerSvg = `<svg viewBox="0 0 10 10"><path d="M0 0 ${'L1 1 '.repeat(600)}"/></svg>`;
+  const nestedSvg = `<svg viewBox="0 0 100 100"><g>${innerSvg}<svg width="4" height="4" /><rect width="10" height="10"/></g></svg>`;
+  const slideWithNested = `<section><h1>图表</h1>${nestedSvg}<p>尾部文案</p></section>`;
+  const redactedNested = redactBulkySlideHtml(slideWithNested, 'p2_22_svg');
+  assert.equal(redactedNested.redactedCount, 1);
+  assert.ok(!redactedNested.html.includes('</svg>'), 'nested closing </svg> must not leak outside redaction token');
+  assert.ok(redactedNested.html.includes('<p>尾部文案</p>'));
+  assert.equal(restoreRedactedSlideHtml(redactedNested.html, 'p2_22_svg'), slideWithNested);
+
+  const bigSvg = `<svg viewBox="0 0 100 100">${'<rect width="10" height="10"/>'.repeat(140)}</svg>`;
+  assert.ok(bigSvg.length > 3000);
+  const project: StudioProject = {
+    id: 'p21_tpl_redact',
+    kind: 'template',
+    title: '模板防占位符',
+    phase: 'ready',
+    createdAt: '2026-12-01T08:00:00.000Z',
+    updatedAt: '2026-12-01T08:00:00.000Z',
+    deckVersion: 1,
+    brief: { background: '', notes: '', files: [] },
+    templateDraft: {
+      name: '模板防占位符',
+      vibe: '科技',
+      suitableFor: '通用',
+      accentColor: '#1A56C2',
+      pageBg: '#FFFFFF',
+      palette: ['#1A56C2', '#FFFFFF'],
+      dnaSummary: '',
+      styleMd: '# Style',
+      shellHtml: '',
+      sampleTextTokens: [],
+      keepTextTokens: [],
+    },
+    slides: [
+      {
+        id: 'tpl-1',
+        layoutId: 'hero',
+        chapter: '模板版式',
+        title: '封面',
+        conclusion: '封面',
+        status: 'done',
+        sectionHtml: `<section data-layout="hero"><h1>旧标题</h1>${bigSvg}</section>`,
+        budgetSec: 60,
+        templateMeta: { id: 'hero', name: '封面', usage: '封面', capacity: '短', images: '无' },
+      },
+    ],
+    messages: [],
+    revisions: {},
+  };
+  await writeDeckHtmlFromProject(project);
+  const host = makeAuditHost(project);
+
+  let round = 0;
+  let capturedRedactedHtml = '';
+  let unresolvedRejectOutput: Record<string, unknown> | null = null;
+  await runStudioAgent({
+    host,
+    mode: 'chat',
+    userPrompt: '更新封面标题',
+    activeSlideIndex: 0,
+    disableSessionReuse: true,
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    turnRunner: async (_sys, msgs): Promise<AgentTurnResult> => {
+      round += 1;
+      if (round === 1) {
+        return { text: '', thinking: '', toolCalls: [{ id: 'r1', name: 'read_slide', args: { slideNumber: 1 } }] };
+      }
+      if (round === 2) {
+        const toolMsg = msgs.at(-1)!;
+        assert.equal(toolMsg.role, 'tool');
+        capturedRedactedHtml = String(toolMsg.results[0].output.sectionHtml);
+        assert.ok(capturedRedactedHtml.includes('__STUDIO_REDACTED_SVG_'));
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              id: 'r2-good',
+              name: 'save_template_layout',
+              args: {
+                slideNumber: 1,
+                layoutId: 'hero',
+                layoutName: '封面',
+                sectionHtml: capturedRedactedHtml.replace('旧标题', '新标题'),
+              },
+            },
+            {
+              id: 'r2-bad',
+              name: 'save_template_layout',
+              args: {
+                slideNumber: 1,
+                layoutId: 'hero',
+                layoutName: '封面',
+                sectionHtml: '<section data-layout="hero"><img src="__STUDIO_REDACTED_DATA_URI_deadbeef__"></section>',
+              },
+            },
+          ],
+        };
+      }
+      const toolMsg = msgs.at(-1)!;
+      assert.equal(toolMsg.role, 'tool');
+      unresolvedRejectOutput = toolMsg.results.find((r) => r.callId === 'r2-bad')?.output ?? null;
+      return { text: '完成', thinking: '', toolCalls: [] };
+    },
+  });
+
+  assert.ok(project.slides[0].sectionHtml.includes('新标题'));
+  assert.ok(project.slides[0].sectionHtml.includes('<svg'), 'save_template_layout must restore redacted SVG');
+  assert.equal(findUnresolvedRedactedTokens(project.slides[0].sectionHtml).length, 0);
+  assert.equal((unresolvedRejectOutput as { ok?: boolean } | null)?.ok, false, 'unresolved placeholder must be rejected before writing');
+
+  const editRes = applySurgicalSectionEdits(
+    '<section><p>hello</p></section>',
+    [{ oldString: '<p>hello</p>', newString: '<img src="__STUDIO_REDACTED_DATA_URI_12345678__">' }],
+    project.id,
+  );
+  assert.equal(editRes.ok, false);
+});
+
+test('P1-12: audit_deck_copy is exposed in script-only runs across all engines, defaults to script, and breaks read-only deadlock', async () => {
+  await updateSettings({ studioAgent: { engine: 'builtin' }, scriptStyle: { bannedWords: ['超级生态'] } });
+
+  assert.equal(SCRIPT_ONLY_TOOL_NAMES.has('audit_deck_copy'), true);
+  assert.equal(isReadOnlyStudioTool('audit_deck_copy'), true);
+
+  const project = makeGuardrailProject('p1-12-script-audit', [
+    makeGuardrailSlide(
+      's1',
+      0,
+      '方案总览',
+      '<p>画布里故意放翻案腔：这不是旧工具，而是新平台。</p>',
+      '核心在于：我们通过超级生态实现全面提速。',
+    ),
+    makeGuardrailSlide(
+      's2',
+      1,
+      '落地排期',
+      '<p>排期清晰。</p>',
+      '第一周完成只读接口联调，第二周开放人工审批拦截。',
+    ),
+  ]);
+
+  const studioScriptTools = getActiveStudioAgentTools(project, 'script', false);
+  const externalScriptTools = getActiveStudioAgentTools(project, 'script', true);
+  const studioAuditTool = studioScriptTools.find((t) => t.name === 'audit_deck_copy');
+  const externalAuditTool = externalScriptTools.find((t) => t.name === 'audit_deck_copy');
+  assert.ok(studioAuditTool, 'Studio script tab must expose audit_deck_copy');
+  assert.ok(externalAuditTool, 'External deck scriptOnlyMode must expose audit_deck_copy');
+  assert.deepEqual(
+    externalAuditTool.parameters.properties?.target?.enum,
+    ['script'],
+    'External deck scriptOnlyMode must restrict audit_deck_copy target enum to ["script"]',
+  );
+
+  const extToolNames = externalScriptTools.map((t) => t.name);
+  const claudeArgs = buildClaudeTurnToolArgs('claude', extToolNames, false);
+  assert.ok(claudeArgs.allowedTools.includes('mcp__studio__audit_deck_copy'));
+  assert.equal(
+    isAllowedStudioAcpTool({ name: 'mcp_studio_audit_deck_copy', kind: 'read' }, new Set(extToolNames)),
+    true,
+  );
+
+  const extSysPrompt = buildExternalDeckScriptSystemPrompt();
+  assert.match(extSysPrompt, /audit_deck_copy/);
+  assert.equal(extSysPrompt.includes('write_outline'), false);
+  assert.equal(extSysPrompt.includes('edit_slide`'), false);
+
+  const host = makeAuditHost(project);
+  const scriptTabDirective = buildTurnModeDirective({
+    host,
+    mode: 'chat',
+    activeStep: 'script',
+    chatChannel: 'script',
+    userPrompt: '检查全篇讲稿',
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+  });
+  const extDirective = buildTurnModeDirective({
+    host,
+    mode: 'chat',
+    scriptOnlyMode: true,
+    chatChannel: 'script',
+    userPrompt: '检查全篇讲稿',
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+  });
+  assert.match(scriptTabDirective, /audit_deck_copy/);
+  assert.match(extDirective, /audit_deck_copy/);
+  assert.match(
+    buildCliSystemPrompt(
+      {
+        host,
+        mode: 'chat',
+        chatChannel: 'script',
+        scriptOnlyMode: true,
+        userPrompt: '检查全篇讲稿',
+        signal: new AbortController().signal,
+        onTurnUpdate: () => {},
+      },
+      'Codex CLI',
+    ),
+    /audit_deck_copy/,
+  );
+
+  {
+    let auditOut: Record<string, unknown> | undefined;
+    let editOut: Record<string, unknown> | undefined;
+    let turn = 0;
+    await runStudioAgent({
+      host,
+      mode: 'chat',
+      chatChannel: 'script',
+      activeStep: 'script',
+      userPrompt: '检查全篇讲稿有没有 AI 味和禁用词',
+      activeSlideIndex: 0,
+      signal: new AbortController().signal,
+      onTurnUpdate: () => {},
+      disableSessionReuse: true,
+      turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [
+              { id: 'script-ro-edit', name: 'edit_slide_scripts', args: { updates: [{ slideNumber: 1, script: '擅自修改' }] } },
+              { id: 'script-ro-audit', name: 'audit_deck_copy', args: {} },
+            ],
+          };
+        }
+        editOut = findToolResult(messages, 'script-ro-edit')?.output;
+        auditOut = findToolResult(messages, 'script-ro-audit')?.output;
+        return { text: '已列出讲稿问题清单。', thinking: '', toolCalls: [] };
+      },
+    });
+
+    assert.equal(editOut?.ok, false, 'edit_slide_scripts must be blocked in read-only inspection turn');
+    assert.match(String(editOut?.error ?? ''), /只读检查保护/);
+
+    assert.equal(auditOut?.ok, true, 'audit_deck_copy must succeed in Studio script channel (no deadlock)');
+    assert.equal(auditOut?.target, 'script', 'Studio script channel must default audit_deck_copy target to script');
+    const hits = (auditOut?.hits ?? []) as Array<{ where: string; rule: string; excerpt: string }>;
+    assert.ok(hits.some((h) => h.where === 'P01(script)' && h.rule === '禁用词' && h.excerpt.includes('超级生态')));
+    assert.ok(hits.every((h) => !h.where.includes('(slide)')), 'default script-channel audit must not audit slide canvas');
+  }
+
+  {
+    const extProject = makeGuardrailProject('p1-12-external-script', [
+      makeGuardrailSlide('e1', 0, '外稿一', '', '说白了，这是超级生态方案。'),
+      makeGuardrailSlide('e2', 1, '外稿二', '', '第二周完成联调上线。'),
+    ]);
+    const extHost = makeAuditHost(extProject);
+    let forcedSlideOut: Record<string, unknown> | undefined;
+    let forcedBothOut: Record<string, unknown> | undefined;
+    let turn = 0;
+    await runStudioAgent({
+      host: extHost,
+      mode: 'chat',
+      chatChannel: 'script',
+      scriptOnlyMode: true,
+      userPrompt: '检查全篇讲稿有没有禁用词',
+      activeSlideIndex: 0,
+      signal: new AbortController().signal,
+      onTurnUpdate: () => {},
+      disableSessionReuse: true,
+      turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [
+              { id: 'ext-slide-target', name: 'audit_deck_copy', args: { target: 'slide' } },
+              { id: 'ext-both-target', name: 'audit_deck_copy', args: { target: 'both' } },
+            ],
+          };
+        }
+        forcedSlideOut = findToolResult(messages, 'ext-slide-target')?.output;
+        forcedBothOut = findToolResult(messages, 'ext-both-target')?.output;
+        return { text: '已检查外部文稿讲稿。', thinking: '', toolCalls: [] };
+      },
+    });
+
+    assert.equal(forcedSlideOut?.ok, true);
+    assert.equal(forcedSlideOut?.target, 'script');
+    assert.equal('missingCanvasSlides' in (forcedSlideOut ?? {}), false);
+    assert.deepEqual(forcedSlideOut?.auditedSlides, [1, 2]);
+    assert.equal(forcedBothOut?.ok, true);
+    assert.equal(forcedBothOut?.target, 'script');
+    assert.equal('missingCanvasSlides' in (forcedBothOut ?? {}), false);
+  }
+  await updateSettings({ scriptStyle: {} });
+});
+
+test('P1-13: isHiddenOpeningTag and extractSlideCopyText respect attribute quote boundaries and never swallow visible copy', () => {
+  assert.equal(isHiddenOpeningTag(' data-label="No hidden fees"'), false);
+  assert.equal(isHiddenOpeningTag(' class="card hidden flex"'), false);
+  assert.equal(isHiddenOpeningTag(' title="avoid style=display:none bugs"'), false);
+  assert.equal(isHiddenOpeningTag(' aria-label=\'hidden style="visibility:hidden"\''), false);
+  assert.equal(isHiddenOpeningTag(' data-hidden="true" data-style="display:none"'), false);
+  assert.equal(isHiddenOpeningTag(' style="--note: \'a; display: none\'; color: #333"'), false);
+  assert.equal(isHiddenOpeningTag(' style="/* display: none */ opacity: 0.5"'), false);
+  assert.equal(isHiddenOpeningTag(' hidden="false"'), false);
+
+  assert.equal(isHiddenOpeningTag(' hidden'), true);
+  assert.equal(isHiddenOpeningTag(' HIDDEN'), true);
+  assert.equal(isHiddenOpeningTag(' hidden=""'), true);
+  assert.equal(isHiddenOpeningTag(' hidden="hidden"'), true);
+  assert.equal(isHiddenOpeningTag(' hidden="true"'), true);
+  assert.equal(isHiddenOpeningTag(' hidden="until-found"'), true);
+  assert.equal(isHiddenOpeningTag(' data-x="a\'b" hidden'), true);
+  assert.equal(isHiddenOpeningTag(' data-x=\'a"b\' style="display: none"'), true);
+  assert.equal(isHiddenOpeningTag(' style="color:#333; display: none !important"'), true);
+  assert.equal(isHiddenOpeningTag(" style='visibility:hidden'"), true);
+  assert.equal(isHiddenOpeningTag(' style="opacity: 0"'), true);
+  assert.equal(isHiddenOpeningTag(' style="opacity: 0.0 !important"'), true);
+  assert.equal(isHiddenOpeningTag(' style=display:none'), true);
+  assert.equal(isHiddenOpeningTag(' style=display:none/'), true);
+  assert.equal(isHiddenOpeningTag(' style="display&#58;none"'), true);
+
+  assert.equal(
+    extractSlideCopyText('<section data-label="No hidden fees"><h1>这不是升级，而是重构</h1></section>'),
+    '这不是升级，而是重构',
+  );
+  assert.equal(
+    extractSlideCopyText('<div class="card hidden flex">这不是升级，而是重构</div>'),
+    '这不是升级，而是重构',
+  );
+  assert.equal(
+    extractSlideCopyText('<div title="avoid style=display:none bugs">这不是升级，而是重构</div>'),
+    '这不是升级，而是重构',
+  );
+
+  const mixedHtml = `
+    <section data-label="No hidden fees">
+      <h1>核心在于：这不是升级，而是重构</h1>
+      <div class="card hidden flex"><p>真实可见卡片正文</p></div>
+      <div hidden><div><p>隐藏禁用词内容</p></div></div>
+      <div style="display: none"><p>隐藏样式内容</p></div>
+      <div style="opacity: 0"><span>零透明隐藏内容</span></div>
+      <p style="opacity: 0.85">半透明页脚仍可见</p>
+    </section>
+  `;
+  const extracted = extractSlideCopyText(mixedHtml);
+  assert.deepEqual(extracted.split('\n'), [
+    '核心在于：这不是升级，而是重构',
+    '真实可见卡片正文',
+    '半透明页脚仍可见',
+  ]);
+  const audit = auditSlideCopy([{ slideNumber: 1, sectionHtml: mixedHtml }]);
+  assert.ok(audit.issues.some((i) => i.ruleId === 'prompt_colon'));
+  assert.ok(audit.issues.some((i) => i.ruleId === 'reversal'));
+});
+
+test('P1-14: executeStudioTool blocks ALL write tools in read-only mode (patch_outline, manage_slides insert, generate_slot_images, generate_deck_scripts)', async () => {
+  const project = makeGuardrailProject('p1-14-readonly-all', [
+    makeGuardrailSlide('s1', 0, '第一页', '<p>核心在于：全面赋能</p>', '第一页讲稿'),
+    makeGuardrailSlide('s2', 1, '第二页', '<p>交付周期 4 周</p>', '第二页讲稿'),
+  ]);
+  let slotImageCalls = 0;
+  let deckScriptCalls = 0;
+  const host = makeAuditHost(project, {
+    onSlotImages: () => { slotImageCalls += 1; },
+    onDeckScripts: () => { deckScriptCalls += 1; },
+  });
+
+  const outputs: Record<string, Record<string, unknown>> = {};
+  let turn = 0;
+  await runStudioAgent({
+    host,
+    mode: 'chat',
+    userPrompt: '只检查全篇文案有没有问题，先别改',
+    activeSlideIndex: 0,
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    disableSessionReuse: true,
+    turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            { id: 'ro-todos', name: 'update_todos', args: { todos: [{ id: 't1', label: '体检文案', status: 'in_progress' }] } },
+            { id: 'ro-audit', name: 'audit_deck_copy', args: { target: 'both' } },
+            {
+              id: 'ro-patch-insert',
+              name: 'patch_outline',
+              args: {
+                meta: { projectName: '被篡改方案名' },
+                ops: [{ op: 'insert', slideNumber: 3, slide: { title: '偷插页', chapter: '偷插' } }],
+              },
+            },
+            { id: 'ro-manage-insert', name: 'manage_slides', args: { action: 'insert', slideNumber: 3, title: '偷插幻灯片' } },
+            { id: 'ro-slot-img', name: 'generate_slot_images', args: {} },
+            { id: 'ro-gen-scripts', name: 'generate_deck_scripts', args: { mode: 'all' } },
+          ],
+        };
+      }
+      for (const id of ['ro-todos', 'ro-audit', 'ro-patch-insert', 'ro-manage-insert', 'ro-slot-img', 'ro-gen-scripts']) {
+        const res = findToolResult(messages, id);
+        if (res) outputs[id] = res.output;
+      }
+      return { text: '仅汇报检查结果。', thinking: '', toolCalls: [] };
+    },
+  });
+
+  assert.equal(outputs['ro-todos']?.ok, true, 'update_todos must stay allowed in read-only mode');
+  assert.equal(outputs['ro-audit']?.ok, true, 'audit_deck_copy must stay allowed in read-only mode');
+  for (const blockedId of ['ro-patch-insert', 'ro-manage-insert', 'ro-slot-img', 'ro-gen-scripts']) {
+    assert.equal(outputs[blockedId]?.ok, false, `${blockedId} must be blocked in read-only mode`);
+    assert.match(String(outputs[blockedId]?.error ?? ''), /只读检查保护/);
+  }
+  assert.equal(slotImageCalls, 0);
+  assert.equal(deckScriptCalls, 0);
+  assert.equal(project.outline?.projectName, '护栏回归测试方案');
+  assert.equal(project.outline?.slides.length, 2);
+  assert.equal(project.slides.length, 2);
+});
+
+test('P1-14: generate_deck_scripts enforces single-active, scoped, global, and missing-script scope rules', async () => {
+  const project = makeGuardrailProject('p1-14-scripts-scope', [
+    makeGuardrailSlide('s1', 0, '第一页', '<p>一</p>', '已有讲稿一'),
+    makeGuardrailSlide('s2', 1, '第二页', '<p>二</p>', '已有讲稿二'),
+    makeGuardrailSlide('s3', 2, '第三页', '<p>三</p>', '已有讲稿三'),
+  ]);
+  const scriptInvocations: Array<{ mode: 'all' | 'missing'; slideNumbers?: number[] }> = [];
+  const host = makeAuditHost(project, {
+    onDeckScripts: (call) => scriptInvocations.push(call),
+  });
+
+  {
+    let outAll: Record<string, unknown> | undefined;
+    let outMulti: Record<string, unknown> | undefined;
+    let outSingle: Record<string, unknown> | undefined;
+    let turn = 0;
+    await runStudioAgent({
+      host,
+      mode: 'chat',
+      chatChannel: 'script',
+      userPrompt: '帮我重写一下讲稿，换个更轻松的口吻',
+      activeSlideIndex: 0,
+      signal: new AbortController().signal,
+      onTurnUpdate: () => {},
+      disableSessionReuse: true,
+      turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [
+              { id: 'gs-all', name: 'generate_deck_scripts', args: { mode: 'all' } },
+              { id: 'gs-12', name: 'generate_deck_scripts', args: { mode: 'all', slideNumbers: [1, 2] } },
+              { id: 'gs-1', name: 'generate_deck_scripts', args: { mode: 'all', slideNumbers: [1] } },
+            ],
+          };
+        }
+        outAll = findToolResult(messages, 'gs-all')?.output;
+        outMulti = findToolResult(messages, 'gs-12')?.output;
+        outSingle = findToolResult(messages, 'gs-1')?.output;
+        return { text: '已处理。', thinking: '', toolCalls: [] };
+      },
+    });
+
+    assert.equal(outAll?.ok, false);
+    assert.match(String(outAll?.error ?? ''), /防扩散保护/);
+    assert.equal(outMulti?.ok, false);
+    assert.match(String(outMulti?.error ?? ''), /P02/);
+    assert.equal(outSingle?.ok, true);
+    assert.deepEqual(scriptInvocations, [{ mode: 'all', slideNumbers: [1] }]);
+  }
+
+  scriptInvocations.length = 0;
+  {
+    let outOutside: Record<string, unknown> | undefined;
+    let outInside: Record<string, unknown> | undefined;
+    let turn = 0;
+    await runStudioAgent({
+      host,
+      mode: 'chat',
+      chatChannel: 'script',
+      userPrompt: '把第 2、3 页讲稿重新生成一下',
+      activeSlideIndex: 0,
+      signal: new AbortController().signal,
+      onTurnUpdate: () => {},
+      disableSessionReuse: true,
+      turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [
+              { id: 'sc-out', name: 'generate_deck_scripts', args: { mode: 'all', slideNumbers: [1, 2, 3] } },
+              { id: 'sc-in', name: 'generate_deck_scripts', args: { mode: 'all', slideNumbers: [2, 3] } },
+            ],
+          };
+        }
+        outOutside = findToolResult(messages, 'sc-out')?.output;
+        outInside = findToolResult(messages, 'sc-in')?.output;
+        return { text: '完成。', thinking: '', toolCalls: [] };
+      },
+    });
+    assert.equal(outOutside?.ok, false);
+    assert.match(String(outOutside?.error ?? ''), /P01/);
+    assert.equal(outInside?.ok, true);
+    assert.deepEqual(scriptInvocations, [{ mode: 'all', slideNumbers: [2, 3] }]);
+  }
+
+  scriptInvocations.length = 0;
+  {
+    let outGlobal: Record<string, unknown> | undefined;
+    let turn = 0;
+    await runStudioAgent({
+      host,
+      mode: 'chat',
+      chatChannel: 'script',
+      userPrompt: '帮我重顺全篇讲稿',
+      activeSlideIndex: 0,
+      signal: new AbortController().signal,
+      onTurnUpdate: () => {},
+      disableSessionReuse: true,
+      turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [{ id: 'gl-all', name: 'generate_deck_scripts', args: { mode: 'all' } }],
+          };
+        }
+        outGlobal = findToolResult(messages, 'gl-all')?.output;
+        return { text: '完成全篇。', thinking: '', toolCalls: [] };
+      },
+    });
+    assert.equal(outGlobal?.ok, true);
+    assert.equal(scriptInvocations.length, 1);
+  }
+
+  {
+    const partialProj = makeGuardrailProject('p1-14-missing-scripts', [
+      makeGuardrailSlide('m1', 0, '页一', '<p>一</p>'),
+      makeGuardrailSlide('m2', 1, '页二', '<p>二</p>'),
+      makeGuardrailSlide('m3', 2, '页三', '<p>三</p>'),
+    ]);
+    const partialCalls: Array<{ mode: 'all' | 'missing'; slideNumbers?: number[] }> = [];
+    const partialHost = makeAuditHost(partialProj, { onDeckScripts: (c) => partialCalls.push(c) });
+
+    let anchoredOut: Record<string, unknown> | undefined;
+    let t1 = 0;
+    await runStudioAgent({
+      host: partialHost,
+      mode: 'chat',
+      chatChannel: 'script',
+      userPrompt: '把第 1 页补齐口播稿',
+      activeSlideIndex: 0,
+      signal: new AbortController().signal,
+      onTurnUpdate: () => {},
+      disableSessionReuse: true,
+      turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+        t1 += 1;
+        if (t1 === 1) {
+          return { text: '', thinking: '', toolCalls: [{ id: 'ms-anchored', name: 'generate_deck_scripts', args: { mode: 'missing' } }] };
+        }
+        anchoredOut = findToolResult(messages, 'ms-anchored')?.output;
+        return { text: '已拦截。', thinking: '', toolCalls: [] };
+      },
+    });
+    assert.equal(anchoredOut?.ok, false, 'single-page anchored prompt must not sweep all missing slides');
+    assert.equal(partialCalls.length, 0);
+
+    let fillOut: Record<string, unknown> | undefined;
+    let t2 = 0;
+    await runStudioAgent({
+      host: partialHost,
+      mode: 'chat',
+      chatChannel: 'script',
+      userPrompt: '帮我补齐缺失的口播稿',
+      activeSlideIndex: 0,
+      signal: new AbortController().signal,
+      onTurnUpdate: () => {},
+      disableSessionReuse: true,
+      turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+        t2 += 1;
+        if (t2 === 1) {
+          return { text: '', thinking: '', toolCalls: [{ id: 'ms-fill', name: 'generate_deck_scripts', args: { mode: 'missing' } }] };
+        }
+        fillOut = findToolResult(messages, 'ms-fill')?.output;
+        return { text: '已补齐。', thinking: '', toolCalls: [] };
+      },
+    });
+    assert.equal(fillOut?.ok, true, 'explicit missing-fill prompt without single-page anchor should allow mode=missing');
+    assert.equal(partialCalls.length, 1);
+  }
+});
+
+test('P1-15: incremental build maps outline specs to actual project.slides indices for batch output, check_deck_layout, delivery, focus, mutation guard, and StudioSlideJobs', async () => {
+  const initialSlides = [
+    makeGuardrailSlide('s1', 0, '封面', '<p>封面</p>'),
+    makeGuardrailSlide('s3', 1, '已有三', '<p>三</p>'),
+    makeGuardrailSlide('s4', 2, '已有四', '<p>四</p>'),
+    makeGuardrailSlide('s5', 3, '已有五', '<p>五</p>'),
+  ];
+  const project = makeGuardrailProject('p1-15-skew-chat', initialSlides);
+  project.outline!.slides = [
+    { id: 's1', layoutId: 'cover', chapter: '一', title: '封面', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 45 },
+    { id: 's2-hist-pending', layoutId: 'auto', chapter: '二', title: '历史未生成页', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 60 },
+    { id: 's3', layoutId: 'auto', chapter: '三', title: '已有三', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 60 },
+    { id: 's4', layoutId: 'auto', chapter: '四', title: '已有四', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 60 },
+    { id: 's5', layoutId: 'auto', chapter: '五', title: '已有五', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 60 },
+    { id: 's6-new', layoutId: 'auto', chapter: '六', title: '本次新增六', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 60 },
+    { id: 's7-new', layoutId: 'auto', chapter: '七', title: '本次新增七', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 60 },
+  ];
+
+  const inspectedSlices: Array<number[] | undefined> = [];
+  const focusedIndices: number[] = [];
+  const host = makeAuditHost(project, {
+    onInspect: (onlyVisibleSlides) => inspectedSlices.push(onlyVisibleSlides),
+    onFocus: (idx) => focusedIndices.push(idx),
+  });
+
+  let batchOut: Record<string, unknown> | undefined;
+  let checkOut: Record<string, unknown> | undefined;
+  let turn = 0;
+  const finalMsg = await runStudioAgent({
+    host,
+    mode: 'chat',
+    userPrompt: '继续生成新增的第 6、7 页',
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    disableSessionReuse: true,
+    turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+      turn += 1;
+      if (turn === 1) {
+        return { text: '', thinking: '', toolCalls: [{ id: 'inc-gen', name: 'generate_slides_batch', args: { slideNumbers: [6, 7] } }] };
+      }
+      if (turn === 2) {
+        batchOut = findToolResult(messages, 'inc-gen')?.output;
+        return { text: '', thinking: '', toolCalls: [{ id: 'inc-check', name: 'check_deck_layout', args: {} }] };
+      }
+      checkOut = findToolResult(messages, 'inc-check')?.output;
+      return { text: '新增两页已生成并通过质检。', thinking: '', toolCalls: [] };
+    },
+  });
+
+  assert.deepEqual(project.slides.map((s) => s.id), ['s1', 's3', 's4', 's5', 's6-new', 's7-new']);
+  assert.deepEqual(batchOut?.generatedSlideNumbers, [5, 6]);
+  assert.match(String(batchOut?.nextStepHint ?? ''), /\[5,6\]/);
+  assert.deepEqual(inspectedSlices, [[5, 6]]);
+  assert.deepEqual(checkOut?.scopedSlideNumbers, [5, 6]);
+  assert.equal(finalMsg.kind, 'deck-ready');
+  assert.deepEqual(finalMsg.delivery, {
+    scope: 'incremental',
+    slideIds: ['s6-new', 's7-new'],
+    slideNumbers: [5, 6],
+    totalSlides: 6,
+  });
+  assert.equal(focusedIndices.at(-1), 4);
+
+  const buildProj = makeGuardrailProject('p1-15-skew-build', [
+    makeGuardrailSlide('a1', 0, '封面', '<p>封面</p>'),
+    makeGuardrailSlide('a4', 1, '已有尾页', '<p>尾页原稿</p>'),
+  ]);
+  buildProj.outline!.slides = [
+    { id: 'a1', layoutId: 'cover', chapter: '一', title: '封面', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 45 },
+    { id: 'a2-pending', layoutId: 'auto', chapter: '二', title: '历史待定页', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 60 },
+    { id: 'a3-new', layoutId: 'auto', chapter: '三', title: '本次新增页', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 60 },
+    { id: 'a4', layoutId: 'closing', chapter: '四', title: '已有尾页', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 45 },
+  ];
+  const buildInspected: Array<number[] | undefined> = [];
+  const buildHost = makeAuditHost(buildProj, { onInspect: (vis) => buildInspected.push(vis) });
+
+  let badEditOut: Record<string, unknown> | undefined;
+  let goodEditOut: Record<string, unknown> | undefined;
+  let bt = 0;
+  await runStudioAgent({
+    host: buildHost,
+    mode: 'build-deck',
+    incrementalSlideNumbers: [3],
+    userPrompt: '仅生成并质检本次新增页',
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    disableSessionReuse: true,
+    turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+      bt += 1;
+      if (bt === 1) {
+        return { text: '', thinking: '', toolCalls: [{ id: 'b-gen', name: 'generate_slides_batch', args: { slideNumbers: [3] } }] };
+      }
+      if (bt === 2) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            { id: 'b-edit-old', name: 'edit_slide', args: { slideNumber: 3, edits: [{ oldString: '尾页原稿', newString: '篡改尾页' }] } },
+            { id: 'b-edit-new', name: 'edit_slide', args: { slideNumber: 2, edits: [{ oldString: '生成正文', newString: '精修新增正文' }] } },
+            { id: 'b-check', name: 'check_deck_layout', args: {} },
+          ],
+        };
+      }
+      badEditOut = findToolResult(messages, 'b-edit-old')?.output;
+      goodEditOut = findToolResult(messages, 'b-edit-new')?.output;
+      return { text: '增量构建完成。', thinking: '', toolCalls: [] };
+    },
+  });
+
+  assert.deepEqual(buildProj.slides.map((s) => s.id), ['a1', 'a3-new', 'a4']);
+  assert.equal(badEditOut?.ok, false);
+  assert.match(String(badEditOut?.error ?? ''), /增量构建保护/);
+  assert.equal(goodEditOut?.ok, true);
+  assert.deepEqual(buildInspected, [[2]]);
+
+  const jobProj = makeGuardrailProject('p1-15-job-incomplete', [
+    makeGuardrailSlide('j1', 0, '封面', '<p>封面</p>'),
+    makeGuardrailSlide('j3', 1, '正文', '<p>正文</p>'),
+  ]);
+  jobProj.outline!.slides = [
+    { id: 'j1', layoutId: 'cover', chapter: '一', title: '封面', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 45 },
+    { id: 'j2-pending', layoutId: 'auto', chapter: '二', title: '历史挂起', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 60 },
+    { id: 'j3', layoutId: 'auto', chapter: '三', title: '正文', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 60 },
+    { id: 'j4-new', layoutId: 'auto', chapter: '四', title: '新增页', pointsMarkdown: '', visualBrief: '', speakerIntent: '', conclusion: '', budgetSec: 60 },
+  ];
+  const jobHost = makeAuditHost(jobProj);
+  await syncInPlaceGeneratingSlides(jobProj, ['j4-new'], jobHost);
+  jobProj.slides[2].status = 'error';
+  jobProj.slides[2].error = '生成超时';
+  const jobs = new StudioSlideJobs(
+    {
+      host: jobHost,
+      mode: 'chat',
+      userPrompt: '生成新增页',
+      signal: new AbortController().signal,
+      onTurnUpdate: () => {},
+    },
+    async () => ({ callId: 'noop', name: 'generate_slides_batch', output: { ok: true } }),
+  );
+  jobs.job = {
+    id: 'job-skew',
+    userPrompt: '生成新增页',
+    outlineHash: 'h',
+    targetIds: ['j4-new'],
+    pendingIds: ['j4-new'],
+    phase: 'checking',
+    mode: 'chat',
+    incremental: true,
+  };
+  assert.deepEqual(jobs.incompletePages(), ['P3 生成超时']);
+});
+
+test('P2-15: auditScriptText, auditGuidanceCard, edit_slide_scripts, and detectScriptQualityIssues enforce effective bannedWords, and write_slide skips passive guardrail on style-only rewrites', async () => {
+  const scriptRes = auditScriptText('这一页我们用超级生态抓手直接打通财务对账。', 1, ['超级生态', '抓手']);
+  assert.equal(scriptRes.needsFix, true);
+  assert.equal(scriptRes.issues.filter((i) => i.ruleId === 'banned_word').length, 2);
+
+  const guidanceRes = auditGuidanceCard(
+    {
+      headline: '财务自动化对账',
+      flow: ['看老流程', '看新做法'],
+      keyFacts: ['接入超级底座后零漏检'],
+      transition: '看下一张排期表',
+    },
+    2,
+    ['超级底座'],
+  );
+  assert.equal(guidanceRes.needsFix, true);
+  assert.ok(guidanceRes.issues.some((i) => i.ruleId === 'banned_word' && i.suggestion.includes('超级底座')));
+
+  await updateSettings({ scriptStyle: { bannedWords: ['定制禁词X', '定制禁词Y'] } });
+  try {
+    const qSlide = makeGuardrailSlide('q1', 0, '业务指标', '<p>日均处理 5 万单</p>');
+    const qCardsScriptBanned: SlideCards = {
+      guidance: { headline: '日均处理 5 万单', flow: ['看规模'], keyFacts: [], transition: '' },
+      verbatim: { script: '这套流程用定制禁词X帮团队把日均处理量拉到五万单。' },
+    };
+    const qCardsGuidanceBanned: SlideCards = {
+      guidance: { headline: '定制禁词Y落地效果', flow: ['看规模'], keyFacts: [], transition: '' },
+      verbatim: { script: '团队上线两周后，每天稳定处理五万单财务核对。' },
+    };
+    const flaggedScript = detectScriptQualityIssues([qSlide], new Map([[0, qCardsScriptBanned]]), [0]);
+    assert.equal(flaggedScript.length, 1);
+    assert.ok(flaggedScript[0].reasons.some((r) => r.includes('定制禁词X')));
+    const flaggedGuidance = detectScriptQualityIssues([qSlide], new Map([[0, qCardsGuidanceBanned]]), [0]);
+    assert.equal(flaggedGuidance.length, 1);
+    assert.ok(flaggedGuidance[0].reasons.some((r) => r.includes('定制禁词Y')));
+    assert.deepEqual(detectScriptQualityIssues([qSlide], new Map([[0, qCardsScriptBanned]]), [0], []), []);
+
+    {
+      const scriptProj = makeGuardrailProject('p2-15-edit-scripts-banned', [
+        makeGuardrailSlide('es1', 0, '对账流程', '<p>对账</p>', '第一周接通只读接口。'),
+      ]);
+      const scriptHost = makeAuditHost(scriptProj);
+      let firstEditOut: Record<string, unknown> | undefined;
+      let secondEditOut: Record<string, unknown> | undefined;
+      let turn = 0;
+      await runStudioAgent({
+        host: scriptHost,
+        mode: 'chat',
+        chatChannel: 'script',
+        userPrompt: '改一下第 1 页口播稿',
+        activeSlideIndex: 0,
+        signal: new AbortController().signal,
+        onTurnUpdate: () => {},
+        disableSessionReuse: true,
+        turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+          turn += 1;
+          if (turn === 1) {
+            return {
+              text: '',
+              thinking: '',
+              toolCalls: [{
+                id: 'es-hit',
+                name: 'edit_slide_scripts',
+                args: { updates: [{ slideNumber: 1, script: '第一周用定制禁词X接通只读接口，第二周上线人工审批。' }], reason: '扩写口播' },
+              }],
+            };
+          }
+          if (turn === 2) {
+            firstEditOut = findToolResult(messages, 'es-hit')?.output;
+            return {
+              text: '',
+              thinking: '',
+              toolCalls: [{
+                id: 'es-fix',
+                name: 'edit_slide_scripts',
+                args: { updates: [{ slideNumber: 1, script: '第一周用定制禁词Y接通只读接口，第二周上线人工审批。' }], reason: '二次修改' },
+              }],
+            };
+          }
+          secondEditOut = findToolResult(messages, 'es-fix')?.output;
+          return { text: '已修改。', thinking: '', toolCalls: [] };
+        },
+      });
+      assert.equal(firstEditOut?.ok, true);
+      assert.ok(firstEditOut?.copyAudit);
+      const hits = (firstEditOut?.copyAudit as { hits: Array<{ rule: string; excerpt: string }> }).hits;
+      assert.ok(hits.some((h) => h.rule.includes('禁用词') && h.excerpt.includes('定制禁词X')));
+      assert.equal(secondEditOut?.ok, true);
+      assert.equal('copyAudit' in (secondEditOut ?? {}), false);
+    }
+
+    {
+      const gProj = makeGuardrailProject('p2-15-edit-guidance-banned', [
+        makeGuardrailSlide('eg1', 0, '对账流程', '<p>对账</p>', '第一周接通只读接口。'),
+      ]);
+      const gHost = makeAuditHost(gProj);
+      let gOut: Record<string, unknown> | undefined;
+      let turn = 0;
+      await runStudioAgent({
+        host: gHost,
+        mode: 'chat',
+        chatChannel: 'script',
+        userPrompt: '修改第 1 页提词指导卡',
+        activeSlideIndex: 0,
+        signal: new AbortController().signal,
+        onTurnUpdate: () => {},
+        disableSessionReuse: true,
+        turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+          turn += 1;
+          if (turn === 1) {
+            return {
+              text: '',
+              thinking: '',
+              toolCalls: [{
+                id: 'eg-hit',
+                name: 'edit_slide_scripts',
+                args: { updates: [{ slideNumber: 1, headline: '定制禁词Y核心亮点' }], reason: '调整提词卡标题' },
+              }],
+            };
+          }
+          gOut = findToolResult(messages, 'eg-hit')?.output;
+          return { text: '已修改。', thinking: '', toolCalls: [] };
+        },
+      });
+      assert.equal(gOut?.ok, true);
+      assert.ok(gOut?.copyAudit);
+      const gHits = (gOut?.copyAudit as { hits: Array<{ rule: string; excerpt: string }> }).hits;
+      assert.ok(gHits.some((h) => h.rule.includes('禁用词') && h.excerpt.includes('定制禁词Y')));
+    }
+
+    {
+      const writeProj = makeGuardrailProject('p2-15-write-slide-consistency', [
+        makeGuardrailSlide('ws1', 0, '旧页', '<p class="old">核心在于：定制禁词X加速交付。</p>'),
+      ]);
+      const writeHost = makeAuditHost(writeProj);
+
+      let layoutOnlyOut: Record<string, unknown> | undefined;
+      let t1 = 0;
+      await runStudioAgent({
+        host: writeHost,
+        mode: 'chat',
+        userPrompt: '给第 1 页换一个双栏版式，文字保持不变',
+        activeSlideIndex: 0,
+        signal: new AbortController().signal,
+        onTurnUpdate: () => {},
+        disableSessionReuse: true,
+        turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+          t1 += 1;
+          if (t1 === 1) {
+            return {
+              text: '',
+              thinking: '',
+              toolCalls: [{
+                id: 'ws-layout-only',
+                name: 'write_slide',
+                args: {
+                  slideNumber: 1,
+                  sectionHtml:
+                    '<section data-label="01 旧页"><div style="display:grid;gap:24px"><h2 style="color:#1d4ed8">旧页</h2><p style="font-size:24px">核心在于：定制禁词X加速交付。</p></div></section>',
+                  reason: '仅更换网格版式',
+                },
+              }],
+            };
+          }
+          layoutOnlyOut = findToolResult(messages, 'ws-layout-only')?.output;
+          return { text: '已调整版式。', thinking: '', toolCalls: [] };
+        },
+      });
+      assert.equal(layoutOnlyOut?.ok, true);
+      assert.equal('copyAudit' in (layoutOnlyOut ?? {}), false);
+
+      let copyChangedOut: Record<string, unknown> | undefined;
+      let t2 = 0;
+      await runStudioAgent({
+        host: writeHost,
+        mode: 'chat',
+        userPrompt: '重写第 1 页文案',
+        activeSlideIndex: 0,
+        signal: new AbortController().signal,
+        onTurnUpdate: () => {},
+        disableSessionReuse: true,
+        turnRunner: async (_sys, messages): Promise<AgentTurnResult> => {
+          t2 += 1;
+          if (t2 === 1) {
+            return {
+              text: '',
+              thinking: '',
+              toolCalls: [{
+                id: 'ws-copy-change',
+                name: 'write_slide',
+                args: {
+                  slideNumber: 1,
+                  sectionHtml:
+                    '<section data-label="01 旧页"><h2>旧页</h2><p>我们采用定制禁词Y来重塑全流程交付。</p></section>',
+                  reason: '重写页面文案',
+                },
+              }],
+            };
+          }
+          copyChangedOut = findToolResult(messages, 'ws-copy-change')?.output;
+          return { text: '已重写。', thinking: '', toolCalls: [] };
+        },
+      });
+      assert.equal(copyChangedOut?.ok, true);
+      assert.ok(copyChangedOut?.copyAudit);
+    }
+  } finally {
+    await updateSettings({ scriptStyle: {} });
+  }
+});
+
+test('P1-11: patch_outline syncs project.slides by id (update/move/delete) with reload canvas sync and guards by outline id', async () => {
+  const project = makeGuardrailProject('p1_11_patch_sync', [
+    { id: 's1', layoutId: 'cover', chapter: '一', title: '封面', conclusion: '开篇', status: 'done', budgetSec: 45, sectionHtml: '<section data-layout="cover"><h1>封面</h1></section>' },
+    { id: 's2', layoutId: 'auto', chapter: '二', title: '现状分析', conclusion: '痛点', status: 'done', budgetSec: 60, sectionHtml: '<section data-layout="auto"><h1>现状分析</h1></section>' },
+    { id: 's3', layoutId: 'closing', chapter: '三', title: '总结', conclusion: '收尾', status: 'done', budgetSec: 30, sectionHtml: '<section data-layout="closing"><h1>总结</h1></section>' },
+  ]);
+
+  const syncCalls: Array<{ mode: string; slideIndex?: number }> = [];
+  const host = makeAuditHost(project, { onSync: (mode, slideIndex) => syncCalls.push({ mode, slideIndex }) });
+  let turn = 0;
+  await runStudioAgent({
+    host,
+    mode: 'chat',
+    userPrompt: '整体调整整套方案大纲：隐藏第2页并改预算为90秒、章节改为核心洞察，把第3页移到第2页，并删除原第2页',
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    disableSessionReuse: true,
+    turnRunner: async () => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{
+            id: 'po-sync',
+            name: 'patch_outline',
+            args: {
+              ops: [
+                { op: 'update', slideNumber: 2, slide: { skip: true, budgetSec: 90, chapter: '核心洞察' } },
+                { op: 'move', slideNumber: 3, toSlideNumber: 2 },
+              ],
+            },
+          }],
+        };
+      }
+      return { text: '已同步大纲与页面。', thinking: '', toolCalls: [] };
+    },
+  });
+
+  assert.deepEqual(project.slides.map((s) => s.id), ['s1', 's3', 's2']);
+  assert.equal(project.slides[2].skip, true);
+  assert.equal(project.slides[2].budgetSec, 90);
+  assert.equal(project.slides[2].chapter, '核心洞察');
+  assert.ok(syncCalls.some((c) => c.mode === 'reload'));
+
+  let turnDel = 0;
+  syncCalls.length = 0;
+  await runStudioAgent({
+    host,
+    mode: 'chat',
+    userPrompt: '删除整套大纲第3页',
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    disableSessionReuse: true,
+    turnRunner: async () => {
+      turnDel += 1;
+      if (turnDel === 1) {
+        return { text: '', thinking: '', toolCalls: [{ id: 'po-del', name: 'patch_outline', args: { ops: [{ op: 'delete', slideNumber: 3 }] } }] };
+      }
+      return { text: '已删除第3页。', thinking: '', toolCalls: [] };
+    },
+  });
+  assert.deepEqual(project.slides.map((s) => s.id), ['s1', 's3']);
+  assert.ok(syncCalls.some((c) => c.mode === 'reload'));
+
+  const gapProject = makeGuardrailProject('p1_11_guard_gap', [
+    { id: 'g1', layoutId: 'cover', chapter: '一', title: '封面', conclusion: '', status: 'done', budgetSec: 45, sectionHtml: '<section><h1>封面</h1></section>' },
+    { id: 'g3', layoutId: 'auto', chapter: '三', title: '第三页', conclusion: '', status: 'done', budgetSec: 60, sectionHtml: '<section><h1>第三页</h1></section>' },
+  ]);
+  gapProject.outline!.slides.splice(1, 0, {
+    id: 'g2-pending',
+    layoutId: 'auto',
+    chapter: '二',
+    title: '未生成占位',
+    conclusion: '',
+    pointsMarkdown: '',
+    visualBrief: '',
+    speakerIntent: '',
+    budgetSec: 60,
+  });
+  const gapHost = makeAuditHost(gapProject);
+  let gapOut: Record<string, unknown> | undefined;
+  let gt = 0;
+  await runStudioAgent({
+    host: gapHost,
+    mode: 'chat',
+    activeSlideIndex: 0,
+    userPrompt: '改一下当前页标题',
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    disableSessionReuse: true,
+    turnRunner: async (_sys, msgs) => {
+      gt += 1;
+      if (gt === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{ id: 'po-gap', name: 'patch_outline', args: { ops: [{ op: 'update', slideNumber: 3, slide: { title: '越界改P3' } }] } }],
+        };
+      }
+      const last = msgs[msgs.length - 1];
+      if (last?.role === 'tool' && last.results?.[0]) gapOut = last.results[0].output as Record<string, unknown>;
+      return { text: '完成', thinking: '', toolCalls: [] };
+    },
+  });
+  assert.equal(gapOut?.ok, false, 'mutation guard must block updating generated g3 at outline slideNumber 3');
+});
+
+test('P1-12: syncInPlaceGeneratingSlides skips historical pending outline slides and generate_slides_batch commits by slide.id', async () => {
+  const project = makeGuardrailProject('p1_12_pending_skip', [
+    { id: 'h1', layoutId: 'cover', chapter: '一', title: '封面', conclusion: '', status: 'done', budgetSec: 45, sectionHtml: '<section><h1>封面</h1></section>' },
+    { id: 'h2', layoutId: 'auto', chapter: '二', title: '核心方案', conclusion: '', status: 'done', budgetSec: 60, sectionHtml: '<section><h1>核心方案</h1></section>' },
+  ]);
+  project.outline!.slides.push(
+    { id: 'h3-hist-pending', layoutId: 'auto', chapter: '三', title: '历史未确认页', conclusion: '', pointsMarkdown: '', visualBrief: '', speakerIntent: '', budgetSec: 60 },
+    { id: 'h4-new-target', layoutId: 'auto', chapter: '四', title: '本次新增页', conclusion: '', pointsMarkdown: '', visualBrief: '', speakerIntent: '', budgetSec: 60 },
+  );
+
+  const syncCalls: Array<{ mode: string; slideIndex?: number }> = [];
+  const host = makeAuditHost(project, { onSync: (mode, slideIndex) => syncCalls.push({ mode, slideIndex }) });
+  const synced = await syncInPlaceGeneratingSlides(project, ['h4-new-target'], host);
+  assert.equal(synced.changed, true);
+  assert.equal(synced.firstTargetIndex, 2);
+  assert.deepEqual(project.slides.map((s) => s.id), ['h1', 'h2', 'h4-new-target']);
+  assert.equal(project.slides[2].status, 'generating');
+
+  project.slides = project.slides.slice(0, 2);
+  syncCalls.length = 0;
+  let turn = 0;
+  await runStudioAgent({
+    host,
+    mode: 'chat',
+    userPrompt: '在最后直接新增并生成第4页「本次新增页」',
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    disableSessionReuse: true,
+    turnRunner: async () => {
+      turn += 1;
+      if (turn === 1) {
+        return { text: '', thinking: '', toolCalls: [{ id: 'gb-4', name: 'generate_slides_batch', args: { slideNumbers: [4] } }] };
+      }
+      return { text: '已生成第4页。', thinking: '', toolCalls: [] };
+    },
+  });
+
+  assert.deepEqual(project.slides.map((s) => s.id), ['h1', 'h2', 'h4-new-target']);
+  assert.equal(project.slides[2].status, 'done');
+  assert.ok(project.slides[2].sectionHtml.includes('本次新增页'));
+  const singleCommit = syncCalls.find((c) => c.mode === 'single');
+  assert.equal(singleCommit?.slideIndex, 2);
+});
+
+test('P1-27 & P2: StudioSlideJobs allows subset rebuild after checking, retries micro-batch 503, and re-inserts only failing slideId on save error', async () => {
+  const project = makeAuditDeckProject('slide_job_subset_p1');
+  let batchAttempts = 0;
+  const progressLabels: string[] = [];
+
+  const host = makeAuditHost(project, {
+    setProgress: (p) => { if (p?.label) progressLabels.push(p.label); },
+    generateSlidesBatchFromSpecs: async (input) => {
+      batchAttempts += 1;
+      if (batchAttempts === 1) throw new Error('HTTP 503 Service Unavailable');
+      const map = new Map<number, { sectionHtml: string }>();
+      for (const item of input.items) {
+        map.set(item.slideIndex, { sectionHtml: `<section data-rebuilt="1">P${item.slideIndex + 1}</section>` });
+      }
+      return map;
+    },
+  });
+
+  const runParams: StudioAgentRunParams = {
+    host,
+    mode: 'chat',
+    userPrompt: '重做第 2 页',
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+  };
+
+  const generatedBatches: number[][] = [];
+  const jobs = new StudioSlideJobs(runParams, async (call, p) => {
+    const nums = (call.args.slideNumbers as number[]) ?? [];
+    generatedBatches.push(nums);
+    if (p.host.generateSlidesBatchFromSpecs && project.outline) {
+      const items = nums.map((n) => ({ slideIndex: n - 1, slideSpec: project.outline!.slides[n - 1] }));
+      const map = await p.host.generateSlidesBatchFromSpecs({ outline: project.outline, items, brief: project.brief });
+      for (const [idx, val] of map.entries()) {
+        project.slides[idx].sectionHtml = val.sectionHtml;
+        project.slides[idx].status = 'done';
+        await p.host.writeDeckAndSyncCanvas('single', idx);
+      }
+    }
+    return { callId: call.id, name: call.name, output: { ok: true } };
+  });
+
+  project.slides.forEach((s) => { s.status = 'generating'; s.sectionHtml = ''; });
+  const firstReceipt = await jobs.accept({ id: 'c1', name: 'generate_slides_batch', args: {} });
+  assert.equal((firstReceipt.output as { status?: string }).status, 'accepted');
+  jobs.notifyPlannerIdle();
+  await jobs.join();
+  assert.equal(jobs.job?.phase, 'checking');
+  assert.equal(batchAttempts, 2, 'generateSlidesBatchFromSpecs should retry once on 503');
+  assert.ok(progressLabels.some((l) => l.includes('重试') && l.includes('P01')));
+
+  const bounced = await jobs.accept({ id: 'c2', name: 'generate_slides_batch', args: {} });
+  assert.equal((bounced.output as { status?: string }).status, 'checking');
+
+  const subsetReceipt = await jobs.accept({ id: 'c3', name: 'generate_slides_batch', args: { slideNumbers: [2] } });
+  assert.equal((subsetReceipt.output as { status?: string }).status, 'accepted');
+  jobs.notifyPlannerIdle();
+  await jobs.join();
+  assert.deepEqual(generatedBatches[generatedBatches.length - 1], [2]);
+
+  // Save failure on s1 re-inserts only s1 without overwriting concurrent s2 completion
+  const failProj = makeAuditDeckProject('slide_job_save_fail');
+  failProj.outline!.slides = failProj.outline!.slides.slice(0, 2);
+  failProj.slides = failProj.slides.slice(0, 2).map((s) => ({ ...s, status: 'generating' as const }));
+  let releaseS1Fail!: () => void;
+  const s1Gate = new Promise<void>((resolve) => { releaseS1Fail = resolve; });
+  const failHost = makeAuditHost(failProj, {
+    writeDeckAndSyncCanvas: async (_mode, index) => {
+      if (index === 0) {
+        await s1Gate;
+        throw new Error('disk full on s1');
+      }
+    },
+  });
+  const failJobs = new StudioSlideJobs(
+    { host: failHost, mode: 'chat', userPrompt: '生成', signal: new AbortController().signal, onTurnUpdate: () => {} },
+    async (_call, params) => {
+      failProj.slides[0].status = 'done';
+      failProj.slides[1].status = 'done';
+      const p0 = params.host.writeDeckAndSyncCanvas('single', 0).catch(() => {});
+      await params.host.writeDeckAndSyncCanvas('single', 1);
+      releaseS1Fail();
+      await p0;
+      return { callId: 'c', name: 'generate_slides_batch', output: { ok: true } };
+    },
+  );
+  await failJobs.accept({ id: 'call-1', name: 'generate_slides_batch', args: { slideNumbers: [1, 2] } });
+  failJobs.notifyPlannerIdle();
+  await failJobs.join();
+  assert.deepEqual(failProj.slideJob?.pendingIds, ['slide-1']);
+  assert.equal(failProj.slides[0].status, 'error');
+  assert.equal(failProj.slides[1].status, 'done');
+});
+
+test('P2: studio-agent nested <section>, simultaneous hex swap, and extraImages accounting/pruning', () => {
+  const nested = '```html\n<section data-label="outer"><section class="inner">A</section><p>After</p></section>\n```';
+  const extracted = extractCleanSectionOnly(nested, '<section>fallback</section>');
+  assert.ok(extracted.includes('<section class="inner">A</section>'));
+  assert.ok(extracted.includes('<p>After</p>'));
+
+  const swapped = replaceHexColorsSinglePass(
+    '<section style="background:#111111;color:#222222"><span>#111111</span></section>',
+    [
+      { from: '#111111', to: '#222222' },
+      { from: '#222222', to: '#111111' },
+    ],
+  );
+  assert.equal(swapped.count, 3);
+  assert.equal(swapped.html, '<section style="background:#222222;color:#111111"><span>#222222</span></section>');
+
+  const bigChunk = 'A'.repeat(2 * 1024 * 1024);
+  const msgs: AgentMessage[] = [
+    {
+      role: 'tool',
+      results: [{ callId: 'c1', name: 'inspect_design_source', output: { ok: true }, extraImages: [{ mimeType: 'image/jpeg', data: bigChunk }] }],
+    },
+    {
+      role: 'tool',
+      results: [{ callId: 'c2', name: 'view_slide_screenshot', output: { ok: true }, extraImages: [{ mimeType: 'image/jpeg', data: bigChunk }] }],
+    },
+    {
+      role: 'tool',
+      results: [{ callId: 'c3', name: 'view_slide_screenshot', output: { ok: true }, extraImages: [{ mimeType: 'image/jpeg', data: bigChunk }] }],
+    },
+  ];
+  assert.equal(estimateToolImageWireChars(msgs), 3 * bigChunk.length);
+  assert.ok(estimateAgentMessagesChars(msgs) >= 3 * 4000);
+
+  const pruned = pruneExcessSessionImages(msgs);
+  const firstTool = pruned[0];
+  assert.equal(firstTool.role, 'tool');
+  if (firstTool.role === 'tool') {
+    assert.equal(firstTool.results[0].extraImages, undefined, 'oldest extraImages should be pruned');
+  }
+  const lastTool = pruned[2];
+  assert.equal(lastTool.role, 'tool');
+  if (lastTool.role === 'tool') {
+    assert.equal(lastTool.results[0].extraImages?.length, 1, 'most recent 2 tool results stay intact');
   }
 });

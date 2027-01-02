@@ -19,7 +19,7 @@
   <meta property="og:title" content="用 Claude Code、Codex 与 Antigravity CLI 生成原生可编辑 PPTX">
   <meta property="og:description" content="无需额外 AI PPT 会员：复用本机编程 CLI，通过八套叙事体裁与点选修改导出可编辑 PowerPoint 文件。">
   <meta property="og:url" content="https://johnsonpipi.github.io/Auro/zh/guides/cli-to-pptx/">
-  <meta property="og:image" content="https://johnsonpipi.github.io/Auro/assets/screenshots/studio.png">
+  <meta property="og:image" content="https://johnsonpipi.github.io/Auro/assets/screenshots/zh/studio.png">
   <meta name="twitter:card" content="summary_large_image">
 
   <link rel="icon" type="image/png" href="../../../assets/icon/auro-tab.png" sizes="64x64">
@@ -108,8 +108,8 @@
         <figure class="media-frame">
           <img
             class="media-frame-img"
-            src="../../../assets/screenshots/engines.png"
-            data-zoom-src="../../../assets/screenshots/engines.png"
+            src="../../../assets/screenshots/zh/engines.png"
+            data-zoom-src="../../../assets/screenshots/zh/engines.png"
             width="1220"
             height="762"
             alt="Auro 设置中的创作坊引擎界面：自动检测本机 Codex CLI、Claude Code CLI 与 Antigravity CLI 并测试连接"
@@ -122,7 +122,7 @@
           <ol>
             <li><strong>确保本机 CLI 已完成登录</strong>：在终端确认 <code class="inline-code">claude</code>、<code class="inline-code">codex</code> 或 <code class="inline-code">agy</code> 可正常运行。</li>
             <li><strong>在 Auro 中启用对应引擎</strong>：打开「设置 → 创作坊引擎」，点击「检查全部」自动探测可执行文件路径，点击开关设为默认执行引擎，并可按需单独指定<strong>讲稿通道模型</strong>，实现制图与口播稿模型分离记忆。</li>
-            <li><strong>拖入资料开始生成</strong>：回到 PPT 创作坊，支持拖入 PDF（单文件上限 50 MB）、DOCX、Markdown、CSV、JSON、HTML、图片、短录屏（MP4 / MOV / WebM）或旧 <code class="inline-code">.pptx</code>，也可以用 <kbd class="kbd">⌘V</kbd> / <kbd class="kbd">Ctrl+V</kbd> 粘贴截图或用 <code class="inline-code">@</code> 提及资源库素材。</li>
+            <li><strong>拖入资料开始生成</strong>：回到 PPT 创作坊，支持拖入 PDF（单文件上限 50 MB）、DOCX、XLSX、Markdown、CSV、JSON、HTML、图片、短录屏（MP4 / MOV / WebM）或旧 <code class="inline-code">.pptx</code>，也可以用 <kbd class="kbd">⌘V</kbd> / <kbd class="kbd">Ctrl+V</kbd> 粘贴截图或用 <code class="inline-code">@</code> 提及<strong>设计资产（素材）</strong>。</li>
           </ol>
         </article>
 
@@ -159,9 +159,20 @@
           <ul>
             <li><strong>可编辑 ECharts 图表</strong>：在支持点选的柱状图等图表上点击单个数据柱（例如 Q4），输入指令「把 Q4 改为 192 万元，并同步本页关联指标」，Agent 会同步修正图表与关联卡片，导出 PPTX 后标签和图形均可继续编辑。</li>
             <li><strong>可编辑展示原语</strong>：内置 <code class="inline-code">window-frame</code>、带 <code class="inline-code">autoFocus</code> 编号标框与细节放大面板的 <code class="inline-code">ui-callout</code>、<code class="inline-code">step-rail</code> 与 <code class="inline-code">bento-showcase</code>，导出为 PowerPoint 原生分组与 <code class="inline-code">&lt;a:srcRect&gt;</code> 裁切原图。</li>
-            <li><strong>双轨矢量 SVG 图标与品牌 Logo</strong>：内置 293 枚离线图标及资源库中的净化 SVG，导出时以 <code class="inline-code">asvg:svgBlip</code> 矢量叠加 3 倍 PNG 回退双轨写入，在高分屏和大投影仪上放大不发虚。</li>
-            <li><strong>完整大纲控制与单页回滚</strong>：确认大纲前可拖拽或用键盘（聚焦手柄按空格拿起、方向键移动、空格放下）调整页序，生成后可对任意单页恢复历史版本。</li>
+            <li><strong>统一设计资产与双轨矢量 SVG</strong>：模板与视觉素材现已整合在侧边栏<strong>设计资产</strong>中心（支持跨标签智能拖拽路由）。内置 293 枚离线图标及净化后的品牌 Logo 与矢量素材，导出时以 <code class="inline-code">asvg:svgBlip</code> 矢量叠加 3 倍 PNG 回退双轨写入，在高分屏和大投影仪上放大不发虚。</li>
+            <li><strong>大纲控制、事实核查与单页回滚</strong>：确认大纲前可拖拽或用键盘（聚焦手柄按空格拿起、方向键移动、空格放下）调整页序；支持对照项目知识库运行带出处溯源的文稿事实核查，并可对任意单页恢复历史版本。</li>
           </ul>
+          <figure class="media-frame" style="margin-top: var(--sp-300);">
+            <img
+              class="media-frame-img"
+              src="../../../assets/screenshots/zh/asset-library.png"
+              data-zoom-src="../../../assets/screenshots/zh/asset-library.png"
+              width="1220"
+              height="762"
+              alt="Auro 设计资产 · 素材页：统一管理深浅底默认品牌 Logo、产品界面、封面插画与单色矢量图标"
+            >
+            <figcaption class="media-caption">设计资产（模板 | 素材）：集中管理品牌 Logo、产品配图与 293 枚离线图标，支持零 LLM 替换槽位</figcaption>
+          </figure>
         </article>
 
         <article class="article-section">

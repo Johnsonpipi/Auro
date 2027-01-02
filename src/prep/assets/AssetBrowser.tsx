@@ -1075,8 +1075,10 @@ export const AssetBrowser = memo(function AssetBrowser({
               onChange={setSearchQuery}
               shortcut={searchShortcut && !internalDetailAsset && !batchTagModalOpen && !batchMoveModalOpen}
             />
+          </div>
 
-            {!compact && (
+          {!compact && (
+            <div className="overview-toolbar__view">
               <Tooltip title={tr('缩略图底色：当前为{0}（点击切换为{1}）', bgMeta.label, bgMeta.nextLabel)}>
                 <button
                   type="button"
@@ -1093,10 +1095,10 @@ export const AssetBrowser = memo(function AssetBrowser({
                   )}
                 </button>
               </Tooltip>
-            )}
 
-            {!compact && <ViewToggle value={viewMode} onChange={setViewMode} />}
-          </div>
+              <ViewToggle value={viewMode} onChange={setViewMode} />
+            </div>
+          )}
         </div>
 
         {/* High-frequency tag filter strip */}

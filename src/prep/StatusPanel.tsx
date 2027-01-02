@@ -1,23 +1,41 @@
-import { tr } from '../../electron/i18n';
-import { RiCheckboxCircleFill, RiErrorWarningFill, RiSettings3Line } from '@remixicon/react';
-import { Button, Switch } from 'antd';
+import { tr, uiLocale } from '../../electron/i18n';
+import {
+  RiCheckboxCircleFill,
+  RiComputerLine,
+  RiErrorWarningFill,
+  RiErrorWarningLine,
+  RiSettings3Line,
+  RiShieldCheckLine,
+} from '@remixicon/react';
+import { App as AntApp, Button, Switch } from 'antd';
+import { useEffect, useRef, useState } from 'react';
 import { deckTitle } from '../../electron/deck-match';
 import { formatShortcutHint } from '../../electron/shortcuts';
 import type { Deck, LiveState, PrepProgress, PresentationInfo, SettingsView, ShortcutBindings } from '../../electron/types';
+import { api } from '../api';
 import { formatShortcutLabel } from '../shared/platform';
+import { useUiLocale } from '../shared/useUiLocale';
+import { confirmMirrorOverrideModal, findDisplayById } from './shared/DisplayLayoutPicker';
 import type { StatusSummary } from './Sidebar';
 
 const SECONDS_PER_SLIDE = 20;
+const t = (zh: string, en: string) => (uiLocale() === 'en' ? en : zh);
 
 export type EffectiveStatusCode = NonNullable<LiveState['statusCode']>;
 
 export function resolveStatusCode(live: LiveState): EffectiveStatusCode {
   if (live.statusCode) return live.statusCode;
   if (live.hud.mirrorFused) return 'mirror-fused';
+  if (live.prompterSafety?.overrideActive || live.prompterSafety?.warnOnly) return 'mirror-override';
   if (!live.hud.stealth) return 'no-stealth';
   if (live.presenterOpen) return 'console-live';
   if (live.prompterActive || (!live.hud.userHidden && !live.hud.hidden)) return 'hud-live';
+  if (live.displayTopology === 'partial-mirrored' && !live.prompterSafety?.fused) return 'partial-mirrored-safe';
   return 'ready';
+}
+
+function resolveDisplayName(live: LiveState, displayId: number | null | undefined): string | null {
+  return findDisplayById(live.topology?.displays, displayId)?.name ?? null;
 }
 
 // Calm, truthful prompter & display-topology status driven by main-process resolved state.
@@ -29,27 +47,92 @@ export function hudStatus(
   const code = resolveStatusCode(live);
   const kToggle = formatShortcutLabel(formatShortcutHint(shortcuts, 'hud.toggle'));
   const isDual = live.displayTopology === 'dual-extended';
+  const isMulti = isDual || live.displayTopology === 'multi-extended';
+  const isPartialMirroredSafe =
+    live.displayTopology === 'partial-mirrored' && !live.hud.mirrorFused && !live.prompterSafety?.fused;
+  const safePrompterName =
+    resolveDisplayName(live, live.resolvedPrompterDisplayId ?? live.prompterSafety?.targetDisplayId) ??
+    live.hud.screen.name;
 
   if (code === 'mirror-fused') {
+    const suggestedName = resolveDisplayName(live, live.prompterSafety?.suggestedSafeDisplayId);
+    const detail = suggestedName
+      ? t(
+          `当前提词屏处于镜像状态已拦截；可一键移至独立安全屏「${suggestedName}」`,
+          `Prompter paused on mirrored display. Move to safe screen "${suggestedName}" in one click.`,
+        )
+      : live.prompterSafety?.reason === 'strict-policy-blocked'
+        ? t(
+            '严格全熔断策略生效：检测到镜像屏幕，已自动暂停提词',
+            'Strict All policy active: mirroring detected, prompter paused.',
+          )
+        : live.prompterSafety?.reason === 'probe-unknown-blocked'
+          ? t(
+              '无法确认屏幕镜像状态，为防止观众投影看到提词已暂停显示',
+              'Mirroring status could not be verified; prompter paused for privacy.',
+            )
+          : tr('检测到屏幕镜像，为防止观众投影看到提词已自动暂停显示');
     return {
       tone: 'warn',
-      code,
+      code: 'mirror-fused',
       title: tr('镜像保护已暂停'),
-      detail: tr('检测到屏幕镜像，为防止观众投影看到提词已自动暂停显示'),
+      detail,
+    };
+  }
+  if (code === 'mirror-override') {
+    const isSessionOverride = live.prompterSafety?.overrideActive !== false;
+    return {
+      tone: 'warn',
+      title: isSessionOverride
+        ? t('镜像屏临时放行中', 'Mirror override active')
+        : t('镜像屏警示提醒', 'Mirroring warning'),
+      suffix: t('注意投影隐私', 'Check projector'),
+      detail: isSessionOverride
+        ? t(
+            '镜像屏临时放行中 · 注意投影隐私（仅当前会话有效，插拔显示器后自动撤销）',
+            'Mirror override active · Check projector privacy (session only; auto-revokes on display change).',
+          )
+        : t(
+            '当前为「仅警告不隐藏」策略，提词屏处于镜像状态，请注意观众投影隐私',
+            'Warn Only policy is active on a mirrored display — check projector privacy.',
+          ),
     };
   }
   if (code === 'no-stealth') {
     return {
       tone: 'error',
-      code,
+      code: 'no-stealth',
       title: tr('未开启防录屏'),
       detail: tr('系统防录屏保护未生效，录屏和共享屏幕可能会拍到提词'),
     };
   }
-  if (code === 'console-live') {
+  if (code === 'partial-mirrored-safe') {
     return {
       tone: 'ok',
-      code,
+      code: 'ready',
+      title: tr('部分镜像 · 已安全隔离'),
+      detail: t(
+        `镜像组放映 · 提词已安全锁定在「${safePrompterName}」`,
+        `Mirrored stage · Prompter safely locked on "${safePrompterName}"`,
+      ),
+    };
+  }
+  if (code === 'console-live') {
+    if (isPartialMirroredSafe) {
+      return {
+        tone: 'ok',
+        code: 'console-live',
+        title: tr('演讲工作台运行中'),
+        suffix: t('镜像组安全隔离', 'Safe isolated'),
+        detail: t(
+          `镜像组放映 · 提词已安全锁定在「${safePrompterName}」`,
+          `Mirrored stage · Prompter safely locked on "${safePrompterName}"`,
+        ),
+      };
+    }
+    return {
+      tone: 'ok',
+      code: 'console-live',
       title: tr('演讲工作台运行中'),
       detail: kToggle
         ? tr('双屏演讲工作台正在运行；按 {0} 可随时隐藏或恢复', kToggle)
@@ -57,33 +140,70 @@ export function hudStatus(
     };
   }
   if (code === 'hud-live') {
+    if (isPartialMirroredSafe) {
+      return {
+        tone: 'ok',
+        code: 'hud-live',
+        title: tr('顶部浮窗开启中'),
+        detail: t(
+          `镜像组放映 · 提词已安全锁定在「${safePrompterName}」`,
+          `Mirrored stage · Prompter safely locked on "${safePrompterName}"`,
+        ),
+      };
+    }
     if (!live.hud.screen.internal) {
       return {
         tone: 'warn',
-        code,
+        code: 'hud-live',
         title: tr('顶部浮窗开启中'),
         detail: tr('位于「{0}」，看得到这块屏的人能看到；共享屏幕时请只共享放映窗口', live.hud.screen.name),
       };
     }
     return {
       tone: 'ok',
-      code,
+      code: 'hud-live',
       title: tr('顶部浮窗开启中'),
       detail: kToggle
         ? tr('已开启防录屏保护；按 {0} 可随时隐藏，共享屏幕时请只共享放映窗口', kToggle)
         : tr('已开启防录屏保护；共享屏幕时请只共享放映窗口'),
     };
   }
+  if (isPartialMirroredSafe) {
+    return {
+      tone: 'ok',
+      code: 'ready',
+      title: tr('部分镜像 · 已安全隔离'),
+      detail: t(
+        `镜像组放映 · 提词已安全锁定在「${safePrompterName}」`,
+        `Mirrored stage · Prompter safely locked on "${safePrompterName}"`,
+      ),
+    };
+  }
+  if (live.effectivePrompterMode === 'none') {
+    return {
+      tone: 'ok',
+      code: 'ready',
+      title: tr('不开启提词'),
+      detail: t(
+        '当前显示器组合已设为不显示提词，可在「放映 ▾」或设置中随时调整',
+        'Prompter is turned off for this display setup. Change it anytime in Present or Settings.',
+      ),
+    };
+  }
   return {
     tone: 'ok',
     code: 'ready',
     title: tr('提词就绪'),
-    suffix: isDual ? tr('双屏工作台') : undefined,
+    suffix: isMulti
+      ? live.displayTopology === 'multi-extended'
+        ? t('多屏工作台', 'Multi-display')
+        : tr('双屏工作台')
+      : undefined,
     detail: !autoShowOnPresent
       ? kToggle
         ? tr('已关闭放映时自动开启提词；需要时可在此手动开启或按 {0}，已开启防录屏保护', kToggle)
         : tr('已关闭放映时自动开启提词；需要时可在此手动开启，已开启防录屏保护')
-      : isDual
+      : isMulti
         ? tr('已连接扩展屏，放映时自动开启演讲工作台；已开启防录屏保护')
         : tr('放映时自动开启顶部浮窗；已开启防录屏保护，共享屏幕时请只共享放映窗口'),
   };
@@ -123,8 +243,15 @@ interface Props {
   onJumpTo(index: number): void;
 }
 
+function cleanRpcError(err: unknown): string {
+  return String(err instanceof Error ? err.message : err ?? tr('操作失败')).replace(
+    /^Error invoking remote method '[^']+': (\w*Error: )?/,
+    '',
+  );
+}
+
 // Opened from the sidebar status pill: single manual HUD switch, topology/stealth facts,
-// settings shortcut, and concise deck readiness (no duplicate Present buttons).
+// actionable mirror recovery/override controls, settings shortcut, and concise deck readiness.
 export function StatusPanel({
   live,
   settings,
@@ -137,36 +264,157 @@ export function StatusPanel({
   onStop,
   onJumpTo,
 }: Props) {
+  useUiLocale();
+  const { message, modal } = AntApp.useApp();
+  const [busyAction, setBusyAction] = useState(false);
+  const [switchingExtend, setSwitchingExtend] = useState(false);
+  const [restoringMirror, setRestoringMirror] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const { hud } = live;
   const autoShowOn = settings.prompter?.autoShowOnPresent !== false;
+  const code = resolveStatusCode(live);
   const h = hudStatus(live, settings.shortcuts, autoShowOn);
   const kToggle = formatShortcutLabel(formatShortcutHint(settings.shortcuts, 'hud.toggle'));
   const prompterActive = live.prompterActive ?? (!hud.userHidden && !hud.mirrorFused);
   const isConsoleTarget =
     live.activePrompterSurface === 'console' ||
-    Boolean(live.stageActive && live.displayTopology === 'dual-extended' && live.sessionDualSurface !== 'hud');
+    Boolean(
+      live.stageActive &&
+        live.effectivePrompterMode === 'console' &&
+        live.sessionDualSurface !== 'hud',
+    );
   const docks = { top: tr('顶部'), bottom: tr('底部'), left: tr('左侧'), right: tr('右侧') };
   const failed = deck?.slides.filter((s) => s.status === 'error' && !s.cards) ?? [];
   const missing = deck?.slides.filter((s) => !s.cards && s.status !== 'error') ?? [];
   const ready = deck?.slides.filter((s) => s.cards).length ?? 0;
   const edited = deck?.slides.filter((s) => s.edited).length ?? 0;
 
+  const safety = live.prompterSafety;
+  const displays = live.topology?.displays ?? [];
+  const safePrompterName =
+    resolveDisplayName(live, live.resolvedPrompterDisplayId ?? safety?.targetDisplayId) ??
+    hud.screen.name;
+  const suggestedSafeEntry = findDisplayById(displays, safety?.suggestedSafeDisplayId);
+  const overrideTargetId =
+    safety?.targetDisplayId ??
+    live.resolvedPrompterDisplayId ??
+    displays.find((d) => d.isMirrored)?.id ??
+    displays[0]?.id ??
+    null;
+  const overrideTargetEntry = findDisplayById(displays, overrideTargetId);
+
   const topologyLabel =
-    live.displayTopology === 'dual-extended'
-      ? tr('双屏扩展 · 放映开启演讲工作台')
-      : live.displayTopology === 'mirrored' || hud.mirrorFused
-        ? tr('屏幕镜像 · 已熔断保护')
-        : live.displayTopology === 'probing'
-          ? tr('正在检测屏幕拓扑…')
-          : tr('单屏 · {0}（{1}）', hud.screen.name, docks[settings.hud.dock]);
+    live.displayTopology === 'partial-mirrored' && !hud.mirrorFused
+      ? t(
+          `镜像组放映 · 提词锁定在「${safePrompterName}」`,
+          `Mirrored stage · Prompter on "${safePrompterName}"`,
+        )
+      : live.displayTopology === 'multi-extended'
+        ? t(
+            `多屏扩展（${displays.length || 3} 屏）· 独立放映与提词`,
+            `Multi-extended (${displays.length || 3} displays) · Decoupled Stage & Prompter`,
+          )
+        : live.displayTopology === 'dual-extended'
+          ? tr('双屏扩展 · 放映开启演讲工作台')
+          : code === 'mirror-override'
+            ? t('镜像屏临时放行中 · 注意投影隐私', 'Mirror override active · Check projector')
+            : live.displayTopology === 'mirrored' || hud.mirrorFused
+              ? tr('屏幕镜像 · 已熔断保护')
+              : live.displayTopology === 'probing'
+                ? tr('正在检测屏幕拓扑…')
+                : tr('单屏 · {0}（{1}）', hud.screen.name, docks[settings.hud.dock]);
 
   const stealthLabel = !hud.stealth
     ? tr('未开启（录屏与共享屏幕可见）')
-    : hud.mirrorFused
-      ? tr('镜像保护已触发')
-      : !hud.screen.internal
-        ? tr('已开启（位于外接屏，请勿面向观众）')
-        : tr('已开启（共享时请只共享放映窗口）');
+    : code === 'mirror-override'
+      ? t('临时放行中（镜像屏观众可能可见）', 'Override active (mirrored display visible)')
+      : hud.mirrorFused
+        ? tr('镜像保护已触发')
+        : live.displayTopology === 'partial-mirrored'
+          ? t('已开启（独立安全屏隔离）', 'Enabled (isolated safe display)')
+          : !hud.screen.internal
+            ? tr('已开启（位于外接屏，请勿面向观众）')
+            : tr('已开启（共享时请只共享放映窗口）');
+
+  const isPresenting = Boolean(live.stageActive || live.ppt.kind === 'show');
+  const busy = busyAction || switchingExtend || restoringMirror;
+
+  const handleMoveToSafe = async () => {
+    if (!suggestedSafeEntry || busy) return;
+    setBusyAction(true);
+    try {
+      await api.setDisplayConfig({ prompterDisplayId: suggestedSafeEntry.display.id });
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    } finally {
+      if (mountedRef.current) setBusyAction(false);
+    }
+  };
+
+  const handleConfirmOverride = () => {
+    if (overrideTargetId == null || busy) return;
+    confirmMirrorOverrideModal(modal, overrideTargetEntry?.name ?? null, async () => {
+      if (mountedRef.current) setBusyAction(true);
+      try {
+        await api.setMirrorOverride(overrideTargetId);
+      } catch (err) {
+        message.error(cleanRpcError(err));
+      } finally {
+        if (mountedRef.current) setBusyAction(false);
+      }
+    });
+  };
+
+  const handleRestoreProtection = async () => {
+    if (busy) return;
+    setBusyAction(true);
+    try {
+      await api.setMirrorOverride(null);
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    } finally {
+      if (mountedRef.current) setBusyAction(false);
+    }
+  };
+
+  const handleEnterTempExtend = async () => {
+    if (busy) return;
+    setSwitchingExtend(true);
+    try {
+      await api.enterTempExtendMode();
+    } catch (err) {
+      if (mountedRef.current) {
+        message.error(tr('切换扩展模式失败：{0}', cleanRpcError(err)));
+      }
+    } finally {
+      if (mountedRef.current) setSwitchingExtend(false);
+    }
+  };
+
+  const handleRestoreTempMirror = async () => {
+    if (busy) return;
+    setRestoringMirror(true);
+    try {
+      await api.restoreTempMirrorMode();
+    } catch (err) {
+      if (mountedRef.current) {
+        message.error(tr('恢复屏幕镜像失败：{0}', cleanRpcError(err)));
+      }
+    } finally {
+      if (mountedRef.current) setRestoringMirror(false);
+    }
+  };
+
+  const isMirrorFused = code === 'mirror-fused' || Boolean(hud.mirrorFused || safety?.fused);
+  const canAutoExtend = Boolean(isMirrorFused && live.canAutoExtendMirror && !live.tempUnmirrorActive);
 
   return (
     <div className="status-panel">
@@ -179,6 +427,105 @@ export function StatusPanel({
       </div>
       <p className="status-panel__text">{h.detail}</p>
 
+      {/* Calm temporary-extended status + 1-click restore mirroring */}
+      {live.tempUnmirrorActive && (
+        <div className="status-panel__recovery status-panel__recovery--calm" role="status">
+          <div className="status-panel__recovery-pill">
+            <RiComputerLine size={14} aria-hidden="true" />
+            <span>
+              {isPresenting
+                ? tr('已临时切扩展 · 结束放映自动还原镜像')
+                : t(
+                    '已临时切扩展 · 可随时手动恢复镜像',
+                    'Temporarily extended · restore mirroring anytime',
+                  )}
+            </span>
+          </div>
+          <div className="status-panel__recovery-actions">
+            <Button
+              size="small"
+              loading={restoringMirror}
+              disabled={busyAction || switchingExtend}
+              onClick={() => void handleRestoreTempMirror()}
+            >
+              {tr('立即恢复镜像')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Actionable mirror-fused recovery & Approved Decision #2 escape hatch */}
+      {isMirrorFused && (canAutoExtend || suggestedSafeEntry || overrideTargetId != null) && (
+        <div className="status-panel__recovery">
+          <div className="status-panel__recovery-actions">
+            {canAutoExtend && (
+              <Button
+                size="small"
+                type="primary"
+                loading={switchingExtend}
+                disabled={busyAction || restoringMirror}
+                onClick={() => void handleEnterTempExtend()}
+              >
+                {switchingExtend
+                  ? tr('正在临时切换为扩展模式…')
+                  : tr('临时切扩展并开启提词')}
+              </Button>
+            )}
+            {suggestedSafeEntry && (
+              <Button
+                size="small"
+                type="primary"
+                loading={busyAction}
+                disabled={switchingExtend || restoringMirror}
+                icon={<RiShieldCheckLine size={13} />}
+                onClick={() => void handleMoveToSafe()}
+              >
+                {t(
+                  `移至安全屏「${suggestedSafeEntry.name}」`,
+                  `Move to safe screen "${suggestedSafeEntry.name}"`,
+                )}
+              </Button>
+            )}
+            {overrideTargetId != null && (
+              <Button
+                size="small"
+                disabled={busyAction || switchingExtend || restoringMirror}
+                onClick={handleConfirmOverride}
+              >
+                {t('我已确认安全，临时显示', 'Confirm safe, show temporarily')}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Active session override amber banner + 1-click restore protection */}
+      {code === 'mirror-override' && (
+        <div className="status-panel__recovery">
+          <div className="status-panel__recovery-pill">
+            <RiErrorWarningLine size={14} aria-hidden="true" />
+            <span>
+              {safety?.overrideActive !== false
+                ? t('镜像屏临时放行中 · 注意投影隐私', 'Mirror override active · Check projector')
+                : t('镜像屏警示提醒 · 仅警告策略', 'Mirroring warning · Warn Only policy')}
+            </span>
+          </div>
+          {safety?.overrideActive !== false && (
+            <div className="status-panel__recovery-actions">
+              <Button
+                size="small"
+                loading={busyAction}
+                disabled={switchingExtend || restoringMirror}
+                icon={<RiShieldCheckLine size={13} />}
+                onClick={() => void handleRestoreProtection()}
+              >
+                {t('恢复保护', 'Restore protection')}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="status-panel__manual-row">
         <div className="status-panel__manual-label">
           <span>{isConsoleTarget ? tr('显示演讲工作台') : tr('在桌面显示顶部浮窗')}</span>
@@ -187,7 +534,7 @@ export function StatusPanel({
         <Switch
           size="small"
           checked={prompterActive}
-          disabled={hud.mirrorFused}
+          disabled={hud.mirrorFused || switchingExtend || restoringMirror}
           onChange={onToggleHud}
           aria-label={isConsoleTarget ? tr('显示或隐藏演讲工作台') : tr('在桌面显示或隐藏顶部浮窗')}
         />

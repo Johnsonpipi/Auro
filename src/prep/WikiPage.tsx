@@ -5,8 +5,10 @@ import {
   RiAddLine,
   RiArchiveLine,
   RiArrowDownSLine,
+  RiArrowGoBackLine,
   RiArrowLeftLine,
   RiArrowRightLine,
+  RiCheckboxMultipleLine,
   RiCheckLine,
   RiCloseLine,
   RiDeleteBinLine,
@@ -28,6 +30,7 @@ import {
   RiPushpin2Line,
   RiRobot2Line,
   RiSearchLine,
+  RiSettings3Line,
   RiSideBarLine,
   RiSlideshow2Line,
   RiSparkling2Line,
@@ -53,6 +56,10 @@ import { useFileDrop } from './shared/useFileDrop';
 import { countProposalsByProject, mergeProjectProposals, type ProjectProposal } from '../../electron/project-proposals';
 import type {
   DeckSummary,
+  FactImpactHit,
+  FactImpactReport,
+  FactImpactTarget,
+  FactSurface,
   LlmProfileView,
   LlmSettingsView,
   MeetingListItem,
@@ -64,12 +71,16 @@ import type {
   WikiChatCitation,
   WikiChatMessage,
   WikiClusterSuggestion,
+  WikiCompilerModelSelection,
   WikiDetail,
   WikiExtractQaResult,
+  WikiFactLedger,
   WikiPageSlug,
   WikiPathTarget,
   WikiQaItem,
   WikiQaSimilarityMatch,
+  WikiRawSource,
+  WikiSourceCitationCount,
   WikiState,
   WikiSearchHit,
   WikiSummary,
@@ -85,10 +96,12 @@ import { ProjectEditorialSheet } from './projects/ProjectEditorialSheet';
 import { DEFAULT_PROJECT_ICON, PROJECT_ICON_OPTIONS, ProjectIcon, type ProjectIconId } from './projects/ProjectIcon';
 import { ProjectMemoryRail, type EditorialSheetTarget } from './projects/ProjectMemoryRail';
 import {
+  folderOf,
   ProposalCard,
   ProposalThumb,
 } from './projects/ProjectProposalsPane';
 import { ProjectSpaceCard } from './projects/ProjectSpaceCard';
+import { formatRelativeTime } from './studio/StudioHub';
 import {
   clearWikiPersistence,
   getSession,
@@ -191,6 +204,7 @@ interface Props {
   llmProfiles?: LlmProfileView[];
   activeLlmProfileId?: string;
   studioAgent?: StudioAgentSettingsView;
+  wikiCompilerModel?: WikiCompilerModelSelection | null;
   studioProjects: StudioProjectSummary[];
   studioCatalogs: StyleCatalog[];
   studioRunning: boolean;
@@ -206,11 +220,17 @@ interface Props {
   onOpenStudio(): void;
   onOpenStudioForProject?(projectId: string, initialPrompt?: string): void;
   onOpenStudioProject(studioId: string, fromProjectId: string | null): void;
+  onOpenStudioProjectAtSlide?(
+    studioId: string,
+    fromProjectId: string | null,
+    opts?: { slideIndex?: number; surface?: FactSurface; editPrompt?: string },
+  ): void;
   onOpenAssetLibrary?(wikiId?: string | null, assetId?: string): void;
   onStartedStudioFromProject(projectId: string, studioId: string): void;
   onDropFile(filePath: string, targetProjectId?: string | null): void;
   onRedesignPptx(sourcePath: string): void;
   onOpenDeck(deckId: string): void;
+  onOpenDeckAtSlide?(deckId: string, opts?: { slideIndex?: number; editPrompt?: string }): void;
   onStartDeckShow(sourcePath: string): void;
   onImportDeckInProject(projectId: string | null): void;
   onDeleteDeck(deck: DeckSummary): void;
@@ -221,6 +241,94 @@ interface Props {
 
 const RAW_PREVIEW_LIMIT = 40_000;
 const EMPTY_PROJECT_PROPOSALS: ProjectProposal[] = [];
+const UNDO_TOAST_DURATION_MS = 8_000;
+
+interface ProposalMoveSnapshot {
+  key: string;
+  title: string;
+  studioId?: string;
+  deckId?: string;
+  prevStudioWikiId: string | null;
+  prevDeckWikiId: string | null;
+}
+
+interface MoveUndoState {
+  id: number;
+  summary: string;
+  tone: 'success' | 'warning';
+  snapshots: ProposalMoveSnapshot[];
+  createdProjectIds: string[];
+  restoreTab?: OverviewTab;
+}
+
+const t = (zh: string, en: string) => (uiLocale() === 'en' ? en : zh);
+
+function isLocalOpenAiUrl(url?: string): boolean {
+  if (!url) return false;
+  return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(url.trim());
+}
+
+function formatShortDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return '';
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}/${dd} ${hh}:${min}`;
+}
+
+function proposalSourceLabel(sourceKind: ProjectProposal['sourceKind']): string {
+  return sourceKind === 'studio' ? tr('创作坊') : sourceKind === 'pdf' ? 'PDF' : 'PPTX';
+}
+
+function buildDuplicateSuffixMap(proposals: ReadonlyArray<ProjectProposal>): Map<string, string> {
+  const groups = new Map<string, ProjectProposal[]>();
+  for (const p of proposals) {
+    const norm = p.title.trim().toLowerCase();
+    const list = groups.get(norm);
+    if (list) list.push(p);
+    else groups.set(norm, [p]);
+  }
+  const suffixes = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const hasMixedSources = new Set(group.map((p) => p.sourceKind)).size > 1;
+    const relCounts = new Map<string, number>();
+    for (const p of group) {
+      const rel = formatRelativeTime(p.updatedAt);
+      relCounts.set(rel, (relCounts.get(rel) ?? 0) + 1);
+    }
+    for (const p of group) {
+      const rel = formatRelativeTime(p.updatedAt);
+      const timeCollides = (relCounts.get(rel) ?? 0) > 1;
+      const timeLabel = timeCollides ? formatShortDateTime(p.updatedAt) || rel : rel;
+      const folderHint = !hasMixedSources && timeCollides && p.deck?.sourcePath ? folderOf(p.deck.sourcePath) : '';
+      const parts: string[] = [];
+      if (hasMixedSources) parts.push(proposalSourceLabel(p.sourceKind));
+      if (timeLabel) parts.push(timeLabel);
+      if (folderHint) parts.push(folderHint);
+      if (parts.length > 0) suffixes.set(p.key, parts.join(' · '));
+    }
+  }
+  return suffixes;
+}
+
+function suggestCommonProjectName(proposals: ReadonlyArray<ProjectProposal>): string {
+  const titles = proposals.map((p) => p.title.trim()).filter(Boolean);
+  if (titles.length === 0) return '';
+  if (titles.length === 1) return titles[0].slice(0, 24);
+  let prefix = titles[0];
+  for (let i = 1; i < titles.length && prefix.length > 0; i++) {
+    const cur = titles[i];
+    let k = 0;
+    const maxLen = Math.min(prefix.length, cur.length);
+    while (k < maxLen && prefix[k] === cur[k]) k++;
+    prefix = prefix.slice(0, k);
+  }
+  const cleaned = prefix.replace(/[\s\-_·—–:：/\\(（【\[]+$/u, '').trim();
+  return cleaned.length >= 4 ? cleaned.slice(0, 32) : '';
+}
 
 function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value);
@@ -251,6 +359,7 @@ export function WikiPage({
   llmProfiles,
   activeLlmProfileId,
   studioAgent,
+  wikiCompilerModel = null,
   studioProjects,
   studioCatalogs,
   studioRunning,
@@ -266,11 +375,13 @@ export function WikiPage({
   onOpenStudio,
   onOpenStudioForProject,
   onOpenStudioProject,
+  onOpenStudioProjectAtSlide,
   onOpenAssetLibrary,
   onStartedStudioFromProject,
   onDropFile,
   onRedesignPptx,
   onOpenDeck,
+  onOpenDeckAtSlide,
   onStartDeckShow,
   onImportDeckInProject,
   onDeleteDeck,
@@ -278,6 +389,7 @@ export function WikiPage({
   onCollapseMini,
   onEditDirtyChange,
 }: Props) {
+  useUiLocale();
   const { message, modal } = AntApp.useApp();
   const { wikis, activeWiki, busy } = wikiState;
 
@@ -343,14 +455,38 @@ export function WikiPage({
   const debouncedPropQuery = useDebouncedValue(propQuery, 150);
   const [projFilterOpen, setProjFilterOpen] = useState(false);
 
-  // AI Smart Grouping & Same-Screen Inbox Shelf Drag-to-Project State
+  // AI Smart Grouping, Manual Inbox Batch Categorization, Undo Toast & Same-Screen Shelf Drag State
   const [clusterLoading, setClusterLoading] = useState(false);
   const [clusterApplying, setClusterApplying] = useState(false);
   const [clusterSuggestions, setClusterSuggestions] = useState<WikiClusterSuggestion[] | null>(null);
+  const [checkedClusterIds, setCheckedClusterIds] = useState<Set<string>>(() => new Set());
+  const [clusterNameOverrides, setClusterNameOverrides] = useState<Record<string, string>>({});
+  const [editingClusterId, setEditingClusterId] = useState<string | null>(null);
   const [promotingKey, setPromotingKey] = useState<string | null>(null);
   const [inboxShelfExpanded, setInboxShelfExpanded] = useState(false);
   const [draggingProposalKey, setDraggingProposalKey] = useState<string | null>(null);
   const [dragOverProjectId, setDragOverProjectId] = useState<string | null>(null);
+
+  const [selectedProposalKeys, setSelectedProposalKeys] = useState<Set<string>>(() => new Set());
+  const [inboxBatchMode, setInboxBatchMode] = useState(false);
+  const [inboxBatchBusy, setInboxBatchBusy] = useState<'assign' | 'merge' | null>(null);
+  const inboxBatchBusyRef = useRef(false);
+  const [batchAssignMenuOpen, setBatchAssignMenuOpen] = useState(false);
+
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [mergeName, setMergeName] = useState('');
+  const [mergeDesc, setMergeDesc] = useState('');
+  const [mergeIcon, setMergeIcon] = useState<ProjectIconId>(DEFAULT_PROJECT_ICON);
+  const [mergeSubmitting, setMergeSubmitting] = useState(false);
+  const mergeSubmittingRef = useRef(false);
+
+  const [undoToast, setUndoToast] = useState<MoveUndoState | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const undoingRef = useRef(false);
+  const undoSeqRef = useRef(0);
+  const undoTimerRef = useRef<number | null>(null);
+  const undoRemainingRef = useRef<number>(UNDO_TOAST_DURATION_MS);
+  const undoStartedAtRef = useRef<number>(0);
 
   // Project-linked meetings subscription (shares MeetingSession data with 会议助手)
   const [meetingState, setMeetingState] = useState<MeetingState | null>(null);
@@ -508,8 +644,35 @@ export function WikiPage({
   const savingNoteRef = useRef(false);
 
   const [rawPreview, setRawPreview] = useState<{ wikiId: string; sourceId: string; name: string; content: string } | null>(null);
+  const [rawPreviewLocator, setRawPreviewLocator] = useState<string | null>(null);
   const [rawPreviewExpanded, setRawPreviewExpanded] = useState(false);
   const [loadingRawId, setLoadingRawId] = useState<string | null>(null);
+  const rawPreviewPreRef = useRef<HTMLPreElement>(null);
+
+  // ── Delete-with-Purge Raw Source Modal State ──
+  const [checkingDeleteRawId, setCheckingDeleteRawId] = useState<string | null>(null);
+  const [deleteRawModal, setDeleteRawModal] = useState<{
+    wikiId: string;
+    source: WikiRawSource;
+    counts: WikiSourceCitationCount;
+  } | null>(null);
+  const [deletingRawMode, setDeletingRawMode] = useState<'keep' | 'purge' | null>(null);
+  const deleteCheckSeqRef = useRef(0);
+  const deletingRawRef = useRef(false);
+
+  // ── Structured Fact Ledger & Change-Impact Alert State ──
+  const [factLedger, setFactLedger] = useState<WikiFactLedger | null>(null);
+  const [factLedgerLoading, setFactLedgerLoading] = useState(false);
+  const ledgerReqSeqRef = useRef(0);
+
+  const [fetchedImpact, setFetchedImpact] = useState<{ wikiId: string; report: FactImpactReport | null } | null>(null);
+  const [impactExpanded, setImpactExpanded] = useState(false);
+  const [dismissingImpact, setDismissingImpact] = useState(false);
+  const [refreshingImpact, setRefreshingImpact] = useState(false);
+  const impactReqSeqRef = useRef(0);
+  const dismissingImpactRef = useRef(false);
+  const refreshingImpactRef = useRef(false);
+
   const mountedRef = useRef(true);
   const rawReqSeqRef = useRef(0);
   const openReqSeqRef = useRef(0);
@@ -527,10 +690,19 @@ export function WikiPage({
       openReqSeqRef.current += 1;
       sessionOpenSeqRef.current += 1;
       startChatReqSeqRef.current += 1;
+      deleteCheckSeqRef.current += 1;
+      ledgerReqSeqRef.current += 1;
+      impactReqSeqRef.current += 1;
       savingEditRef.current = false;
+      deletingRawRef.current = false;
+      dismissingImpactRef.current = false;
+      refreshingImpactRef.current = false;
       overwriteConfirmOpenRef.current = false;
       if (copyPathTimerRef.current !== null) {
         window.clearTimeout(copyPathTimerRef.current);
+      }
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
       }
     };
   }, []);
@@ -741,43 +913,257 @@ export function WikiPage({
     });
   }, [allProposals, propSourceFilter, propProjectFilter, debouncedPropQuery, projectById]);
 
+  const hasClusterAiConfig = useMemo(() => {
+    if (apiKeySource !== 'none' || studioHasKey) return true;
+    if (wikiCompilerModel) {
+      if (wikiCompilerModel.engine === 'codex-cli' && studioAgent?.codexDetected) return true;
+      if (wikiCompilerModel.engine === 'claude-cli' && studioAgent?.claudeDetected) return true;
+      if (wikiCompilerModel.engine === 'antigravity-cli' && studioAgent?.agyDetected) return true;
+      if (wikiCompilerModel.engine === 'builtin' && wikiCompilerModel.profileId) {
+        const prof = llmProfiles?.find((p) => p.id === wikiCompilerModel.profileId);
+        if (
+          prof &&
+          (prof.keySource !== 'none' ||
+            (prof.provider === 'openai' && isLocalOpenAiUrl(prof.baseUrl)))
+        ) {
+          return true;
+        }
+      }
+    }
+    if (llmSettings?.provider === 'openai' && isLocalOpenAiUrl(llmSettings.baseUrl)) return true;
+    if (
+      llmProfiles?.some(
+        (p) =>
+          p.keySource !== 'none' ||
+          (p.provider === 'openai' && isLocalOpenAiUrl(p.baseUrl)),
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }, [apiKeySource, studioHasKey, wikiCompilerModel, studioAgent, llmSettings, llmProfiles]);
+
+  const inboxDuplicateSuffixes = useMemo(
+    () => buildDuplicateSuffixMap(uncategorizedProposals),
+    [uiLocale(), uncategorizedProposals],
+  );
+
+  const allDuplicateSuffixes = useMemo(
+    () => buildDuplicateSuffixMap(allProposals),
+    [uiLocale(), allProposals],
+  );
+
   // Clear stale cluster suggestions if inbox empties
   useEffect(() => {
     if (uncategorizedProposals.length === 0 && clusterSuggestions) {
       setClusterSuggestions(null);
+      setCheckedClusterIds(new Set());
+      setClusterNameOverrides({});
+      setEditingClusterId(null);
     }
   }, [uncategorizedProposals.length, clusterSuggestions]);
+
+  // Auto-clear inbox multi-selection when switching tabs or opening a project detail
+  useEffect(() => {
+    if (overviewTab !== 'inbox' || activeWiki) {
+      setSelectedProposalKeys((prev) => (prev.size === 0 ? prev : new Set()));
+      setInboxBatchMode(false);
+      setBatchAssignMenuOpen(false);
+      setMergeModalOpen(false);
+    }
+  }, [overviewTab, activeWiki]);
+
+  // Prune disappeared uncategorized proposals from selection automatically
+  useEffect(() => {
+    const validKeys = new Set(uncategorizedProposals.map((p) => p.key));
+    setSelectedProposalKeys((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (validKeys.has(k)) next.add(k);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+    if (uncategorizedProposals.length === 0) {
+      setInboxBatchMode(false);
+      setBatchAssignMenuOpen(false);
+    }
+  }, [uncategorizedProposals]);
+
+  const isInboxSelecting = overviewTab === 'inbox' && !activeWiki && (inboxBatchMode || selectedProposalKeys.size > 0);
+
+  // Escape exits inbox batch selection when no modal/popup is open above it
+  useEffect(() => {
+    if (!isInboxSelecting || mergeModalOpen || metaModalOpen || batchAssignMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      if (hasBlockingOverlayOpen()) return;
+      e.preventDefault();
+      setSelectedProposalKeys(new Set());
+      setInboxBatchMode(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isInboxSelecting, mergeModalOpen, metaModalOpen, batchAssignMenuOpen]);
+
+  const clearUndoTimer = useCallback(() => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleUndoDismiss = useCallback(
+    (toastId: number, delayMs: number) => {
+      clearUndoTimer();
+      undoRemainingRef.current = delayMs;
+      undoStartedAtRef.current = Date.now();
+      undoTimerRef.current = window.setTimeout(() => {
+        undoTimerRef.current = null;
+        if (!mountedRef.current) return;
+        setUndoToast((cur) => (cur && cur.id === toastId ? null : cur));
+      }, delayMs);
+    },
+    [clearUndoTimer],
+  );
+
+  const dismissUndoToast = useCallback(() => {
+    clearUndoTimer();
+    setUndoToast(null);
+  }, [clearUndoTimer]);
+
+  const showMoveUndoToast = useCallback(
+    (payload: Omit<MoveUndoState, 'id'>) => {
+      const id = ++undoSeqRef.current;
+      setUndoToast({ id, ...payload });
+      scheduleUndoDismiss(id, UNDO_TOAST_DURATION_MS);
+    },
+    [scheduleUndoDismiss],
+  );
+
+  const handlePauseUndoTimer = useCallback(() => {
+    if (!undoToast || undoingRef.current) return;
+    if (undoTimerRef.current !== null) {
+      const elapsed = Date.now() - undoStartedAtRef.current;
+      undoRemainingRef.current = Math.max(2000, undoRemainingRef.current - elapsed);
+      clearUndoTimer();
+    }
+  }, [clearUndoTimer, undoToast]);
+
+  const handleResumeUndoTimer = useCallback(() => {
+    if (!undoToast || undoingRef.current) return;
+    scheduleUndoDismiss(undoToast.id, undoRemainingRef.current);
+  }, [scheduleUndoDismiss, undoToast]);
+
+  const assignSingleProposal = useCallback(
+    async (
+      prop: ProjectProposal,
+      targetProjectId: string | null,
+    ): Promise<{ ok: boolean; snapshot: ProposalMoveSnapshot }> => {
+      const snapshot: ProposalMoveSnapshot = {
+        key: prop.key,
+        title: prop.title,
+        studioId: prop.studio?.id,
+        deckId: prop.deck?.id,
+        prevStudioWikiId: prop.studio?.wikiId ?? null,
+        prevDeckWikiId: prop.deck?.wikiId ?? null,
+      };
+      let ok = false;
+      if (prop.studio) {
+        ok = await api.studioAssignProjectWiki(prop.studio.id, targetProjectId);
+        if (ok && prop.deck && prop.deck.id !== prop.studio.linkedDeckId) {
+          await api.assignDeckWiki(prop.deck.id, targetProjectId).catch(() => false);
+        }
+      } else if (prop.deck) {
+        ok = await api.assignDeckWiki(prop.deck.id, targetProjectId);
+      }
+      return { ok, snapshot };
+    },
+    [],
+  );
+
+  const handleUndoMove = useCallback(async () => {
+    if (!undoToast || undoingRef.current) return;
+    const activeUndo = undoToast;
+    undoingRef.current = true;
+    setUndoing(true);
+    clearUndoTimer();
+    try {
+      let restoredCount = 0;
+      for (const snap of activeUndo.snapshots) {
+        let restored = false;
+        if (snap.studioId) {
+          const ok = await api.studioAssignProjectWiki(snap.studioId, snap.prevStudioWikiId).catch(() => false);
+          if (ok) restored = true;
+        }
+        if (snap.deckId) {
+          const ok = await api.assignDeckWiki(snap.deckId, snap.prevDeckWikiId).catch(() => false);
+          if (ok) restored = true;
+        }
+        if (restored) restoredCount += 1;
+      }
+      for (const createdId of activeUndo.createdProjectIds) {
+        await api.wikiDelete(createdId).catch(() => false);
+        clearWikiPersistence(createdId);
+      }
+      onRefreshLists();
+      if (activeUndo.restoreTab) {
+        setOverviewTab(activeUndo.restoreTab);
+      }
+      if (mountedRef.current) {
+        setUndoToast((cur) => (cur && cur.id === activeUndo.id ? null : cur));
+        message.success(
+          uiLocale() === 'en'
+            ? `Undid move and restored ${restoredCount} deck${restoredCount === 1 ? '' : 's'}.`
+            : `已撤销操作，恢复 ${restoredCount} 份文稿`,
+        );
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        message.error(cleanWikiError(err));
+      }
+    } finally {
+      undoingRef.current = false;
+      if (mountedRef.current) {
+        setUndoing(false);
+      }
+    }
+  }, [clearUndoTimer, message, onRefreshLists, setOverviewTab, undoToast]);
 
   const handleAssignProposalToProject = useCallback(
     async (proposal: ProjectProposal, targetProjectId: string) => {
       if (proposal.projectId === targetProjectId) return;
       try {
-        let ok = false;
-        if (proposal.studio) {
-          ok = await api.studioAssignProjectWiki(proposal.studio.id, targetProjectId);
-        } else if (proposal.deck) {
-          ok = await api.assignDeckWiki(proposal.deck.id, targetProjectId);
-        } else {
-          return;
-        }
+        const { ok, snapshot } = await assignSingleProposal(proposal, targetProjectId);
         onRefreshLists();
         if (!ok) {
           message.warning(tr('「{0}」正在生成中或已不存在，暂无法更改项目归属', proposal.title));
           return;
         }
         const targetName = projectById.get(targetProjectId)?.name;
-        message.success(targetName ? tr('已将「{0}」归入项目「{1}」', proposal.title, targetName) : tr('已更新项目归属'));
+        const summary = targetName
+          ? tr('已将「{0}」归入项目「{1}」', proposal.title, targetName)
+          : tr('已更新项目归属');
+        showMoveUndoToast({
+          summary,
+          tone: 'success',
+          snapshots: [snapshot],
+          createdProjectIds: [],
+        });
       } catch (err) {
         message.error(cleanWikiError(err));
       }
     },
-    [message, onRefreshLists, projectById],
+    [assignSingleProposal, message, onRefreshLists, projectById, showMoveUndoToast],
   );
 
   const handlePromoteProposalToProject = useCallback(
     async (proposal: ProjectProposal) => {
       if (promotingKey) return;
       setPromotingKey(proposal.key);
+      const prevTab = overviewTab;
       try {
         const projectName = proposal.title.trim().slice(0, 22) || tr('新项目空间');
         const created = await api.wikiCreate({
@@ -785,18 +1171,25 @@ export function WikiPage({
           description: tr('由文稿「{0}」升格创建的项目空间。', proposal.title),
           open: false,
         });
-        let ok = false;
-        if (proposal.studio) {
-          ok = await api.studioAssignProjectWiki(proposal.studio.id, created.id);
-        } else if (proposal.deck) {
-          ok = await api.assignDeckWiki(proposal.deck.id, created.id);
-        }
+        const { ok, snapshot } = await assignSingleProposal(proposal, created.id);
         onRefreshLists();
         setOverviewTab('spaces');
         if (ok) {
-          message.success(tr('已创建项目空间「{0}」并归入文稿', created.name));
+          showMoveUndoToast({
+            summary: tr('已创建项目空间「{0}」并归入文稿', created.name),
+            tone: 'success',
+            snapshots: [snapshot],
+            createdProjectIds: [created.id],
+            restoreTab: prevTab,
+          });
         } else {
-          message.warning(tr('已创建项目空间「{0}」，但「{1}」正在生成中，暂未能归入', created.name, proposal.title));
+          showMoveUndoToast({
+            summary: tr('已创建项目空间「{0}」，但「{1}」正在生成中，暂未能归入', created.name, proposal.title),
+            tone: 'warning',
+            snapshots: [],
+            createdProjectIds: [created.id],
+            restoreTab: prevTab,
+          });
         }
       } catch (err) {
         message.error(cleanWikiError(err));
@@ -804,11 +1197,195 @@ export function WikiPage({
         setPromotingKey(null);
       }
     },
-    [message, onRefreshLists, promotingKey],
+    [assignSingleProposal, message, onRefreshLists, overviewTab, promotingKey, setOverviewTab, showMoveUndoToast],
   );
+
+  const selectedInboxProposals = useMemo(
+    () => uncategorizedProposals.filter((p) => selectedProposalKeys.has(p.key)),
+    [uncategorizedProposals, selectedProposalKeys],
+  );
+
+  const allFilteredInboxSelected = useMemo(
+    () =>
+      filteredUncategorized.length > 0 &&
+      filteredUncategorized.every((p) => selectedProposalKeys.has(p.key)),
+    [filteredUncategorized, selectedProposalKeys],
+  );
+
+  const handleToggleSelectProposal = useCallback((proposal: ProjectProposal) => {
+    setSelectedProposalKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(proposal.key)) next.delete(proposal.key);
+      else next.add(proposal.key);
+      return next;
+    });
+  }, []);
+
+  const handleToggleSelectAllInbox = useCallback(() => {
+    if (filteredUncategorized.length === 0) return;
+    setSelectedProposalKeys((prev) => {
+      const next = new Set(prev);
+      if (allFilteredInboxSelected) {
+        for (const p of filteredUncategorized) next.delete(p.key);
+      } else {
+        for (const p of filteredUncategorized) next.add(p.key);
+      }
+      return next;
+    });
+  }, [allFilteredInboxSelected, filteredUncategorized]);
+
+  const handleClearInboxSelection = useCallback(() => {
+    setSelectedProposalKeys(new Set());
+  }, []);
+
+  const handleExitInboxBatch = useCallback(() => {
+    setSelectedProposalKeys(new Set());
+    setInboxBatchMode(false);
+    setBatchAssignMenuOpen(false);
+  }, []);
+
+  const handleBatchAssignToProject = useCallback(
+    async (targetProjectId: string) => {
+      if (inboxBatchBusyRef.current || selectedInboxProposals.length === 0) return;
+      const targets = [...selectedInboxProposals];
+      const targetName = projectById.get(targetProjectId)?.name ?? tr('项目空间');
+      inboxBatchBusyRef.current = true;
+      setInboxBatchBusy('assign');
+      setBatchAssignMenuOpen(false);
+      const movedSnapshots: ProposalMoveSnapshot[] = [];
+      let skippedCount = 0;
+      try {
+        for (const prop of targets) {
+          const { ok, snapshot } = await assignSingleProposal(prop, targetProjectId);
+          if (ok) movedSnapshots.push(snapshot);
+          else skippedCount += 1;
+        }
+        onRefreshLists();
+        setSelectedProposalKeys(new Set());
+        setInboxBatchMode(false);
+        if (movedSnapshots.length === 0) {
+          message.warning(
+            uiLocale() === 'en'
+              ? `${skippedCount} deck${skippedCount === 1 ? '' : 's'} could not be moved while generating.`
+              : `${skippedCount} 份文稿正在生成中，暂未能归入项目`,
+          );
+        } else {
+          const summary =
+            skippedCount > 0
+              ? uiLocale() === 'en'
+                ? `Moved ${movedSnapshots.length} deck${movedSnapshots.length === 1 ? '' : 's'} to “${targetName}” (${skippedCount} skipped)`
+                : `已将 ${movedSnapshots.length} 份文稿归入「${targetName}」（${skippedCount} 份生成中已跳过）`
+              : uiLocale() === 'en'
+                ? `Moved ${movedSnapshots.length} deck${movedSnapshots.length === 1 ? '' : 's'} to “${targetName}”`
+                : `已将 ${movedSnapshots.length} 份文稿归入「${targetName}」`;
+          showMoveUndoToast({
+            summary,
+            tone: skippedCount > 0 ? 'warning' : 'success',
+            snapshots: movedSnapshots,
+            createdProjectIds: [],
+          });
+        }
+      } catch (err) {
+        message.error(cleanWikiError(err));
+      } finally {
+        inboxBatchBusyRef.current = false;
+        if (mountedRef.current) setInboxBatchBusy(null);
+      }
+    },
+    [assignSingleProposal, message, onRefreshLists, projectById, selectedInboxProposals, showMoveUndoToast],
+  );
+
+  const openMergeModal = useCallback(() => {
+    if (selectedInboxProposals.length === 0 || inboxBatchBusyRef.current) return;
+    setMergeName(suggestCommonProjectName(selectedInboxProposals));
+    setMergeDesc('');
+    setMergeIcon(DEFAULT_PROJECT_ICON);
+    setMergeModalOpen(true);
+  }, [selectedInboxProposals]);
+
+  const handleConfirmMergeCreate = useCallback(async () => {
+    if (mergeSubmittingRef.current || inboxBatchBusyRef.current) return;
+    const name = mergeName.trim();
+    if (!name) {
+      message.warning(tr('请输入项目名称'));
+      return;
+    }
+    const targets = [...selectedInboxProposals];
+    if (targets.length === 0) {
+      setMergeModalOpen(false);
+      return;
+    }
+    mergeSubmittingRef.current = true;
+    inboxBatchBusyRef.current = true;
+    setMergeSubmitting(true);
+    setInboxBatchBusy('merge');
+    try {
+      const created = await api.wikiCreate({
+        name,
+        description: mergeDesc.trim(),
+        icon: mergeIcon,
+        open: false,
+      });
+      const movedSnapshots: ProposalMoveSnapshot[] = [];
+      let skippedCount = 0;
+      for (const prop of targets) {
+        const { ok, snapshot } = await assignSingleProposal(prop, created.id);
+        if (ok) movedSnapshots.push(snapshot);
+        else skippedCount += 1;
+      }
+      onRefreshLists();
+      if (mountedRef.current) {
+        setMergeModalOpen(false);
+        setSelectedProposalKeys(new Set());
+        setInboxBatchMode(false);
+        const summary =
+          skippedCount > 0
+            ? uiLocale() === 'en'
+              ? `Created “${created.name}” and moved ${movedSnapshots.length} deck${movedSnapshots.length === 1 ? '' : 's'} (${skippedCount} skipped)`
+              : `已新建项目「${created.name}」并归入 ${movedSnapshots.length} 份文稿（${skippedCount} 份生成中已跳过）`
+            : uiLocale() === 'en'
+              ? `Created “${created.name}” and moved ${movedSnapshots.length} deck${movedSnapshots.length === 1 ? '' : 's'}`
+              : `已新建项目「${created.name}」并归入 ${movedSnapshots.length} 份文稿`;
+        showMoveUndoToast({
+          summary,
+          tone: skippedCount > 0 ? 'warning' : 'success',
+          snapshots: movedSnapshots,
+          createdProjectIds: [created.id],
+        });
+      }
+    } catch (err) {
+      if (mountedRef.current) message.error(cleanWikiError(err));
+    } finally {
+      mergeSubmittingRef.current = false;
+      inboxBatchBusyRef.current = false;
+      if (mountedRef.current) {
+        setMergeSubmitting(false);
+        setInboxBatchBusy(null);
+      }
+    }
+  }, [
+    assignSingleProposal,
+    mergeDesc,
+    mergeIcon,
+    mergeName,
+    message,
+    onRefreshLists,
+    selectedInboxProposals,
+    showMoveUndoToast,
+  ]);
 
   const handleRequestClusters = useCallback(async () => {
     if (clusterLoading || uncategorizedProposals.length === 0) return;
+    if (!hasClusterAiConfig) {
+      message.warning(
+        t(
+          '请先在设置中配置模型 API Key 或 CLI 通道，再使用 AI 智能分组',
+          'Configure an API key or CLI engine in Settings before using AI smart grouping.',
+        ),
+      );
+      onOpenSettings();
+      return;
+    }
     setClusterLoading(true);
     try {
       const payload = uncategorizedProposals.map((p) => ({
@@ -818,18 +1395,25 @@ export function WikiPage({
         slideCount: p.slideCount,
       }));
       const suggestions = await api.wikiSuggestClusters(payload);
+      if (!mountedRef.current) return;
       if (suggestions.length === 0) {
         message.info(tr('当前未归类文稿主题较分散，建议直接点击单张卡片手动归入或转为新项目'));
         setClusterSuggestions(null);
+        setCheckedClusterIds(new Set());
+        setClusterNameOverrides({});
+        setEditingClusterId(null);
       } else {
         setClusterSuggestions(suggestions);
+        setCheckedClusterIds(new Set(suggestions.map((c) => c.id)));
+        setClusterNameOverrides({});
+        setEditingClusterId(null);
       }
     } catch (err) {
-      message.error(cleanWikiError(err));
+      if (mountedRef.current) message.error(cleanWikiError(err));
     } finally {
-      setClusterLoading(false);
+      if (mountedRef.current) setClusterLoading(false);
     }
-  }, [clusterLoading, message, uncategorizedProposals]);
+  }, [clusterLoading, hasClusterAiConfig, message, onOpenSettings, uncategorizedProposals]);
 
   const visibleClusterSuggestions = useMemo(() => {
     if (!clusterSuggestions || clusterSuggestions.length === 0) return [];
@@ -844,71 +1428,162 @@ export function WikiPage({
       .filter((cl) => cl.proposalKeys.length > 0);
   }, [clusterSuggestions, proposalByKey]);
 
+  const selectedClusterSuggestions = useMemo(
+    () => visibleClusterSuggestions.filter((cl) => checkedClusterIds.has(cl.id)),
+    [visibleClusterSuggestions, checkedClusterIds],
+  );
+
+  const selectedClusterDocCount = useMemo(
+    () => selectedClusterSuggestions.reduce((s, c) => s + c.proposalKeys.length, 0),
+    [selectedClusterSuggestions],
+  );
+
+  const handleToggleCluster = useCallback((clusterId: string) => {
+    setCheckedClusterIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(clusterId)) next.delete(clusterId);
+      else next.add(clusterId);
+      return next;
+    });
+  }, []);
+
+  const handleToggleAllClusters = useCallback(() => {
+    setCheckedClusterIds((prev) => {
+      const allSelected =
+        visibleClusterSuggestions.length > 0 &&
+        visibleClusterSuggestions.every((cl) => prev.has(cl.id));
+      if (allSelected) return new Set();
+      return new Set(visibleClusterSuggestions.map((cl) => cl.id));
+    });
+  }, [visibleClusterSuggestions]);
+
+  const handleDismissClusters = useCallback(() => {
+    setClusterSuggestions(null);
+    setCheckedClusterIds(new Set());
+    setClusterNameOverrides({});
+    setEditingClusterId(null);
+  }, []);
+
   const handleApplyClusters = useCallback(async () => {
-    if (visibleClusterSuggestions.length === 0 || clusterApplying) return;
+    if (selectedClusterSuggestions.length === 0 || clusterApplying) return;
     setClusterApplying(true);
+    const prevTab = overviewTab;
     let createdCount = 0;
     let assignedCount = 0;
     let skippedCount = 0;
+    const movedSnapshots: ProposalMoveSnapshot[] = [];
+    const createdProjectIds: string[] = [];
+    const appliedClusterIds = new Set<string>();
+    const appliedProposalKeys = new Set<string>();
     try {
-      for (const cl of visibleClusterSuggestions) {
+      for (const cl of selectedClusterSuggestions) {
         const validProps = cl.proposalKeys
           .map((key) => proposalByKey.get(key))
           .filter((prop): prop is ProjectProposal => Boolean(prop && prop.projectId === null));
         if (validProps.length === 0) continue;
 
+        appliedClusterIds.add(cl.id);
         let targetId = cl.targetProjectId;
         if (cl.action === 'create' || !targetId) {
+          const finalName = (clusterNameOverrides[cl.id] ?? cl.projectName).trim() || cl.projectName;
           const created = await api.wikiCreate({
-            name: cl.projectName,
+            name: finalName,
             description: cl.description,
             open: false,
           });
           targetId = created.id;
+          createdProjectIds.push(created.id);
           createdCount += 1;
         }
         for (const prop of validProps) {
           if (!targetId) continue;
-          let ok = false;
-          if (prop.studio) {
-            ok = await api.studioAssignProjectWiki(prop.studio.id, targetId);
-          } else if (prop.deck) {
-            ok = await api.assignDeckWiki(prop.deck.id, targetId);
+          const { ok, snapshot } = await assignSingleProposal(prop, targetId);
+          if (ok) {
+            assignedCount += 1;
+            movedSnapshots.push(snapshot);
+            appliedProposalKeys.add(prop.key);
           } else {
-            continue;
+            skippedCount += 1;
           }
-          if (ok) assignedCount += 1;
-          else skippedCount += 1;
         }
       }
       onRefreshLists();
-      setClusterSuggestions(null);
-      setOverviewTab('spaces');
+      if (!mountedRef.current) return;
+      setEditingClusterId(null);
+      setSelectedProposalKeys((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set(prev);
+        for (const k of appliedProposalKeys) next.delete(k);
+        return next;
+      });
+
+      const remainingClusters = visibleClusterSuggestions.filter((cl) => !appliedClusterIds.has(cl.id));
+      if (remainingClusters.length === 0) {
+        setClusterSuggestions(null);
+        setCheckedClusterIds(new Set());
+        setClusterNameOverrides({});
+      } else {
+        setClusterSuggestions(remainingClusters);
+        setCheckedClusterIds(new Set(remainingClusters.map((c) => c.id)));
+      }
+
+      const willEmptyInbox = uncategorizedProposals.length - assignedCount <= 0;
+      const switchedToSpaces = remainingClusters.length === 0 && (prevTab === 'spaces' || willEmptyInbox);
+      if (switchedToSpaces && prevTab !== 'spaces') {
+        setOverviewTab('spaces');
+      }
+
+      let summary: string;
+      let tone: 'success' | 'warning' = 'success';
       if (skippedCount > 0 && assignedCount === 0) {
-        message.warning(
+        tone = 'warning';
+        summary =
           createdCount > 0
             ? tr('已新建 {0} 个项目空间，但 {1} 份文稿正在生成中，未能归档', createdCount, skippedCount)
-            : tr('{0} 份文稿正在生成中，未能完成归档', skippedCount),
-        );
+            : tr('{0} 份文稿正在生成中，未能完成归档', skippedCount);
       } else if (skippedCount > 0) {
-        message.warning(
+        tone = 'warning';
+        summary =
           createdCount > 0
             ? tr('智能整理部分完成：新建 {0} 个项目空间、归档 {1} 份文稿，另有 {2} 份正在生成中已跳过', createdCount, assignedCount, skippedCount)
-            : tr('智能整理部分完成：归档 {0} 份文稿，另有 {1} 份正在生成中已跳过', assignedCount, skippedCount),
-        );
+            : tr('智能整理部分完成：归档 {0} 份文稿，另有 {1} 份正在生成中已跳过', assignedCount, skippedCount);
       } else {
-        message.success(
+        summary =
           createdCount > 0
             ? tr('已完成智能整理：新建 {0} 个项目空间并归档 {1} 份文稿', createdCount, assignedCount)
-            : tr('已完成智能整理：归档 {0} 份文稿', assignedCount),
-        );
+            : tr('已完成智能整理：归档 {0} 份文稿', assignedCount);
+      }
+
+      if (movedSnapshots.length > 0 || createdProjectIds.length > 0) {
+        showMoveUndoToast({
+          summary,
+          tone,
+          snapshots: movedSnapshots,
+          createdProjectIds,
+          restoreTab: switchedToSpaces ? prevTab : undefined,
+        });
+      } else {
+        message.warning(summary);
       }
     } catch (err) {
-      message.error(cleanWikiError(err));
+      if (mountedRef.current) message.error(cleanWikiError(err));
     } finally {
-      setClusterApplying(false);
+      if (mountedRef.current) setClusterApplying(false);
     }
-  }, [clusterApplying, visibleClusterSuggestions, message, onRefreshLists, proposalByKey]);
+  }, [
+    assignSingleProposal,
+    clusterApplying,
+    clusterNameOverrides,
+    message,
+    onRefreshLists,
+    overviewTab,
+    proposalByKey,
+    selectedClusterSuggestions,
+    setOverviewTab,
+    showMoveUndoToast,
+    uncategorizedProposals.length,
+    visibleClusterSuggestions,
+  ]);
 
   const { dragCount: overviewDragging, dropProps: overviewDropProps } = useFileDrop({
     target: 'deck',
@@ -932,7 +1607,15 @@ export function WikiPage({
       setRawPreview(null);
       setRawPreviewExpanded(false);
       setLoadingRawId(null);
+      setRawPreviewLocator(null);
       setPendingChatPrompt(null);
+      deleteCheckSeqRef.current += 1;
+      setCheckingDeleteRawId(null);
+      setDeleteRawModal(null);
+      setDeletingRawMode(null);
+      setFactLedger(null);
+      setFetchedImpact(null);
+      setImpactExpanded(false);
     }
     if (nextId && nextId !== prevActiveIdRef.current) {
       const explicitStage =
@@ -1158,8 +1841,242 @@ export function WikiPage({
     });
   };
 
+  // Fetch Structured Fact Ledger whenever the active wiki opens or updates
+  const loadFactLedger = useCallback((wikiId: string) => {
+    if (typeof api.wikiGetFactLedger !== 'function') return;
+    const seq = ++ledgerReqSeqRef.current;
+    setFactLedgerLoading(true);
+    void api
+      .wikiGetFactLedger(wikiId)
+      .then((ledger) => {
+        if (!mountedRef.current || seq !== ledgerReqSeqRef.current || activeWikiIdRef.current !== wikiId) return;
+        setFactLedger(ledger);
+      })
+      .catch(() => {
+        if (mountedRef.current && seq === ledgerReqSeqRef.current && activeWikiIdRef.current === wikiId) {
+          setFactLedger((prev) => (prev?.wikiId === wikiId ? prev : null));
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current && seq === ledgerReqSeqRef.current) {
+          setFactLedgerLoading(false);
+        }
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!activeWiki?.id) {
+      ledgerReqSeqRef.current += 1;
+      setFactLedger(null);
+      setFactLedgerLoading(false);
+      return;
+    }
+    loadFactLedger(activeWiki.id);
+  }, [activeWiki?.id, activeWiki?.updatedAt, loadFactLedger]);
+
+  // Subscribe to wikiState.impactReports and hydrate via api.wikiGetImpactReport when absent
+  const stateImpactReport = activeWiki ? wikiState.impactReports?.[activeWiki.id] ?? null : null;
+
+  useEffect(() => {
+    setFetchedImpact(null);
+  }, [wikiState]);
+
+  useEffect(() => {
+    const wikiId = activeWiki?.id;
+    if (!wikiId || stateImpactReport || typeof api.wikiGetImpactReport !== 'function') return;
+    const seq = ++impactReqSeqRef.current;
+    void api
+      .wikiGetImpactReport(wikiId)
+      .then((report) => {
+        if (!mountedRef.current || seq !== impactReqSeqRef.current || activeWikiIdRef.current !== wikiId) return;
+        if (report && report.impactedTargets.length > 0) {
+          setFetchedImpact({ wikiId, report });
+        }
+      })
+      .catch(() => {});
+  }, [activeWiki?.id, stateImpactReport]);
+
+  const activeImpactReport = useMemo<FactImpactReport | null>(() => {
+    if (!activeWiki) return null;
+    if (stateImpactReport) return stateImpactReport;
+    if (fetchedImpact && fetchedImpact.wikiId === activeWiki.id) return fetchedImpact.report;
+    return null;
+  }, [activeWiki, stateImpactReport, fetchedImpact]);
+
+  const handleDismissImpact = useCallback(async () => {
+    const wikiId = activeWikiIdRef.current;
+    if (!wikiId || dismissingImpactRef.current) return;
+    dismissingImpactRef.current = true;
+    setDismissingImpact(true);
+    try {
+      await api.wikiDismissImpactReport(wikiId);
+      if (!mountedRef.current || activeWikiIdRef.current !== wikiId) return;
+      setFetchedImpact(null);
+      setImpactExpanded(false);
+      message.success(t('已标记口径变更影响为已处理', 'Impact alert dismissed.'));
+    } catch (err) {
+      if (mountedRef.current) message.error(cleanWikiError(err));
+    } finally {
+      dismissingImpactRef.current = false;
+      if (mountedRef.current) setDismissingImpact(false);
+    }
+  }, [message]);
+
+  const handleRefreshImpact = useCallback(async () => {
+    const wikiId = activeWikiIdRef.current;
+    if (!wikiId || refreshingImpactRef.current) return;
+    refreshingImpactRef.current = true;
+    setRefreshingImpact(true);
+    try {
+      const refreshed = await api.wikiRefreshImpactReport(wikiId);
+      if (!mountedRef.current || activeWikiIdRef.current !== wikiId) return;
+      setFetchedImpact({ wikiId, report: refreshed });
+      if (!refreshed || refreshed.impactedTargets.length === 0) {
+        setImpactExpanded(false);
+        message.info(t('当前关联文稿均未发现过时口径引用', 'No impacted slides or scripts found.'));
+      }
+    } catch (err) {
+      if (mountedRef.current) message.error(cleanWikiError(err));
+    } finally {
+      refreshingImpactRef.current = false;
+      if (mountedRef.current) setRefreshingImpact(false);
+    }
+  }, [message]);
+
+  const handleOpenImpactFromRail = useCallback(() => {
+    setSheetTarget(null);
+    setStageMode('home');
+    setImpactExpanded(true);
+  }, []);
+
+  const handleFixImpactHit = useCallback(
+    (target: FactImpactTarget, hit: FactImpactHit) => {
+      const wikiId = activeWikiIdRef.current;
+      const prompt = hit.suggestedEditPrompt?.trim() || '';
+      if (prompt) {
+        void copyTextToClipboard(prompt).catch(() => {});
+      }
+      setSheetTarget(null);
+      if (target.targetKind === 'studio') {
+        if (onOpenStudioProjectAtSlide) {
+          onOpenStudioProjectAtSlide(target.targetId, wikiId, {
+            slideIndex: hit.slideIndex,
+            surface: hit.surface,
+            editPrompt: prompt || undefined,
+          });
+        } else {
+          onOpenStudioProject(target.targetId, wikiId);
+        }
+      } else {
+        if (onOpenDeckAtSlide) {
+          onOpenDeckAtSlide(target.targetId, {
+            slideIndex: hit.slideIndex,
+            editPrompt: prompt || undefined,
+          });
+        } else {
+          onOpenDeck(target.targetId);
+        }
+      }
+      if (prompt) {
+        message.info(
+          t(
+            `已定位至「${target.targetTitle}」P${hit.slideIndex}，修改指令已填入输入框并复制到剪贴板`,
+            `Opened "${target.targetTitle}" P${hit.slideIndex}; edit prompt prefilled and copied to clipboard.`,
+          ),
+        );
+      }
+    },
+    [message, onOpenDeck, onOpenDeckAtSlide, onOpenStudioProject, onOpenStudioProjectAtSlide],
+  );
+
+  const handleRequestDeleteRaw = useCallback(
+    async (src: WikiRawSource) => {
+      const wikiId = activeWikiIdRef.current;
+      if (!wikiId || deletingRawRef.current) return;
+      const seq = ++deleteCheckSeqRef.current;
+      setCheckingDeleteRawId(src.id);
+      try {
+        const counts = await api.wikiCountSourceCitations(wikiId, src.id);
+        if (!mountedRef.current || seq !== deleteCheckSeqRef.current || activeWikiIdRef.current !== wikiId) return;
+        setDeleteRawModal({ wikiId, source: src, counts });
+      } catch (err) {
+        if (mountedRef.current && seq === deleteCheckSeqRef.current) {
+          message.error(cleanWikiError(err));
+        }
+      } finally {
+        if (mountedRef.current && seq === deleteCheckSeqRef.current) {
+          setCheckingDeleteRawId((cur) => (cur === src.id ? null : cur));
+        }
+      }
+    },
+    [message],
+  );
+
+  const handleConfirmDeleteRaw = useCallback(
+    async (purgeFacts: boolean) => {
+      if (!deleteRawModal || deletingRawRef.current) return;
+      const { wikiId, source, counts } = deleteRawModal;
+      deletingRawRef.current = true;
+      setDeletingRawMode(purgeFacts ? 'purge' : 'keep');
+      try {
+        const result = await api.wikiDeleteRawSourceDetailed(wikiId, source.id, { purgeFacts });
+        if (!mountedRef.current) return;
+        setDeleteRawModal(null);
+        setRawPreview((cur) => {
+          if (cur && cur.wikiId === wikiId && cur.sourceId === source.id) {
+            setRawPreviewLocator(null);
+            setRawPreviewExpanded(false);
+            return null;
+          }
+          return cur;
+        });
+        if (purgeFacts) {
+          if (result.removedFactLines > 0) {
+            message.success(
+              t(
+                `已删除原件并清理 ${result.removedFactLines} 条关联事实（历史快照已自动备份）`,
+                `Deleted source and purged ${result.removedFactLines} linked fact(s) (history snapshots auto-backed up).`,
+              ),
+            );
+          } else if (result.updatedCitationLines > 0 || result.removedConflicts > 0) {
+            message.success(
+              t(
+                '已删除原件并清理关联引用标注与冲突（历史快照已自动备份）',
+                'Deleted source and cleaned up linked citations/conflicts (history snapshots auto-backed up).',
+              ),
+            );
+          } else {
+            message.success(
+              t(`已移除原始资料「${source.name}」`, `Removed source "${source.name}".`),
+            );
+          }
+        } else if (counts.totalCitations > 0 || counts.conflictCount > 0) {
+          message.success(
+            t(
+              `已删除原件「${source.name}」，知识脉络中的相关内容已保留`,
+              `Deleted source "${source.name}"; compiled knowledge pages were kept.`,
+            ),
+          );
+        } else {
+          message.success(
+            t(`已移除原始资料「${source.name}」`, `Removed source "${source.name}".`),
+          );
+        }
+        if (activeWikiIdRef.current === wikiId) {
+          loadFactLedger(wikiId);
+        }
+      } catch (err) {
+        if (mountedRef.current) message.error(cleanWikiError(err));
+      } finally {
+        deletingRawRef.current = false;
+        if (mountedRef.current) setDeletingRawMode(null);
+      }
+    },
+    [deleteRawModal, loadFactLedger, message],
+  );
+
   const openRawPreview = useCallback(
-    async (srcId: string) => {
+    async (srcId: string, locator?: string) => {
       if (!activeWiki) return;
       const targetWikiId = activeWiki.id;
       const seq = ++rawReqSeqRef.current;
@@ -1168,7 +2085,15 @@ export function WikiPage({
         const res = await api.wikiReadRaw(targetWikiId, srcId);
         if (seq !== rawReqSeqRef.current) return;
         if (res) {
-          setRawPreviewExpanded(false);
+          const cleanLoc = locator?.trim() || null;
+          setRawPreviewLocator(cleanLoc);
+          // Auto-expand when a locator points past the default preview truncation boundary
+          let shouldExpand = false;
+          if (cleanLoc && res.content.length > RAW_PREVIEW_LIMIT) {
+            const locIdx = res.content.toLowerCase().indexOf(cleanLoc.toLowerCase());
+            if (locIdx >= RAW_PREVIEW_LIMIT - 200) shouldExpand = true;
+          }
+          setRawPreviewExpanded(shouldExpand);
           setRawPreview({ wikiId: targetWikiId, sourceId: srcId, ...res });
         }
       } catch (err) {
@@ -1180,8 +2105,21 @@ export function WikiPage({
     [activeWiki, message],
   );
 
+  useEffect(() => {
+    if (!rawPreview || !rawPreviewLocator) return;
+    const raf = requestAnimationFrame(() => {
+      const container = rawPreviewPreRef.current;
+      if (!container) return;
+      const mark = container.querySelector('mark[data-locator-hit="1"]');
+      if (mark instanceof HTMLElement) {
+        mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [rawPreview, rawPreviewLocator, rawPreviewExpanded]);
+
   const handleClickSourceChip = useCallback(
-    (sourceLabel: string) => {
+    (sourceLabel: string, locator?: string) => {
       if (!activeWiki) return;
       const norm = (s: string) =>
         s
@@ -1197,7 +2135,7 @@ export function WikiPage({
           (src) => needle.length >= 3 && (norm(src.name).includes(needle) || needle.includes(norm(src.name))),
         );
       if (matched) {
-        void openRawPreview(matched.id);
+        void openRawPreview(matched.id, locator);
       } else {
         message.info(tr('来源文档：{0}（当前原始资料库中未找到对应留档）', sourceLabel));
       }
@@ -1564,7 +2502,7 @@ export function WikiPage({
       } else if (citation.kind === 'raw') {
         setRawQuery('');
         handleSelectSheetTarget({ section: 'raw', sourceId: citation.sourceId });
-        if (citation.sourceId) void openRawPreview(citation.sourceId);
+        if (citation.sourceId) void openRawPreview(citation.sourceId, citation.locator);
       } else if (citation.kind === 'qa') {
         setQaBadgeFilter('all');
         setQaQuery('');
@@ -1796,20 +2734,211 @@ export function WikiPage({
     [activeWiki],
   );
 
-  const clusterCoveredCount = useMemo(
-    () => visibleClusterSuggestions.reduce((s, c) => s + c.proposalKeys.length, 0),
-    [visibleClusterSuggestions],
-  );
+  const renderClusterPanel = (inline: boolean) => {
+    if (visibleClusterSuggestions.length === 0) return null;
+    const totalGroups = visibleClusterSuggestions.length;
+    const selectedGroups = selectedClusterSuggestions.length;
+    const allChecked = totalGroups > 0 && selectedGroups === totalGroups;
+    const applyLabel = clusterApplying
+      ? inline
+        ? tr('归档中…')
+        : tr('正在归档…')
+      : selectedGroups === 0
+        ? t('请先勾选分组', 'Select groups')
+        : allChecked
+          ? uiLocale() === 'en'
+            ? `Apply all (${selectedClusterDocCount})`
+            : `采纳全部 (${selectedClusterDocCount} 份)`
+          : uiLocale() === 'en'
+            ? `Apply ${selectedGroups} selected (${selectedClusterDocCount})`
+            : `采纳已选 ${selectedGroups} 组 (${selectedClusterDocCount} 份)`;
+
+    return (
+      <div className={`wk-cluster-panel ${inline ? 'wk-cluster-panel--inline' : ''}`}>
+        <div className="wk-cluster-panel__head">
+          <div className="wk-cluster-panel__title">
+            <span className="wk-cluster-badge">{tr('AI 整理方案')}</span>
+            <strong>
+              {uiLocale() === 'en'
+                ? `${selectedGroups}/${totalGroups} group${totalGroups === 1 ? '' : 's'} selected (${selectedClusterDocCount} deck${selectedClusterDocCount === 1 ? '' : 's'})`
+                : `已选 ${selectedGroups}/${totalGroups} 组（共 ${selectedClusterDocCount} 份文稿）`}
+            </strong>
+            {totalGroups > 1 && (
+              <button
+                type="button"
+                className="wk-cluster-panel__toggle-all"
+                disabled={clusterApplying}
+                onClick={handleToggleAllClusters}
+              >
+                {allChecked ? t('取消全选', 'Deselect all') : t('全选', 'Select all')}
+              </button>
+            )}
+          </div>
+          <div className="wk-cluster-panel__actions">
+            <button
+              type="button"
+              className={`wk-btn ${inline ? 'wk-btn--sm' : ''}`}
+              disabled={clusterApplying}
+              onClick={handleDismissClusters}
+            >
+              {tr('先不整理')}
+            </button>
+            <button
+              type="button"
+              className={`wk-btn wk-btn--primary ${inline ? 'wk-btn--sm' : ''}`}
+              disabled={clusterApplying || selectedGroups === 0}
+              onClick={() => void handleApplyClusters()}
+            >
+              {clusterApplying ? (
+                <RiLoader4Line size={inline ? 12.5 : 13} className="spin" />
+              ) : (
+                <RiCheckLine size={inline ? 13 : 14} />
+              )}
+              <span>{applyLabel}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="wk-cluster-grid">
+          {visibleClusterSuggestions.map((cl) => {
+            const isChecked = checkedClusterIds.has(cl.id);
+            const displayName = clusterNameOverrides[cl.id] ?? cl.projectName;
+            const isEditingName = editingClusterId === cl.id && cl.action === 'create';
+            return (
+              <div
+                key={cl.id}
+                className={`wk-cluster-card ${isChecked ? 'is-checked' : 'is-unchecked'}`}
+              >
+                <div className="wk-cluster-card__head">
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={isChecked}
+                    aria-label={
+                      isChecked
+                        ? t(`取消勾选分组「${displayName}」`, `Uncheck group "${displayName}"`)
+                        : t(`勾选分组「${displayName}」`, `Check group "${displayName}"`)
+                    }
+                    className={`wk-cluster-card__check ${isChecked ? 'is-checked' : ''}`}
+                    disabled={clusterApplying}
+                    onClick={() => handleToggleCluster(cl.id)}
+                  >
+                    <RiCheckLine size={10} aria-hidden="true" />
+                  </button>
+
+                  {isEditingName ? (
+                    <input
+                      type="text"
+                      className="wk-cluster-card__name-input"
+                      value={displayName}
+                      maxLength={60}
+                      autoFocus
+                      aria-label={t('编辑新建项目名称', 'Edit suggested project name')}
+                      onChange={(e) =>
+                        setClusterNameOverrides((prev) => ({ ...prev, [cl.id]: e.target.value }))
+                      }
+                      onBlur={() => setEditingClusterId(null)}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if (e.key === 'Enter' || e.key === 'Escape') {
+                          e.preventDefault();
+                          setEditingClusterId(null);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      className="wk-cluster-card__title-btn"
+                      title={displayName}
+                      disabled={clusterApplying}
+                      onClick={() => handleToggleCluster(cl.id)}
+                    >
+                      <strong>{displayName}</strong>
+                    </button>
+                  )}
+
+                  {cl.action === 'create' && !isEditingName && (
+                    <Tooltip title={t('修改建议项目名称', 'Rename suggested project')}>
+                      <button
+                        type="button"
+                        className="wk-cluster-card__rename-btn"
+                        aria-label={t('修改建议项目名称', 'Rename suggested project')}
+                        disabled={clusterApplying}
+                        onClick={() => setEditingClusterId(cl.id)}
+                      >
+                        <RiEditLine size={12} />
+                      </button>
+                    </Tooltip>
+                  )}
+
+                  <span
+                    className={`wk-cluster-tag ${
+                      cl.action === 'assign' ? 'wk-cluster-tag--assign' : 'wk-cluster-tag--create'
+                    }`}
+                  >
+                    {cl.action === 'assign' ? tr('归入已有') : tr('新建项目')}
+                  </span>
+                </div>
+
+                {cl.reason && <p className="wk-cluster-card__reason">{cl.reason}</p>}
+
+                <ul className="wk-cluster-card__list" aria-label={t('包含文稿', 'Included decks')}>
+                  {cl.proposalKeys.map((k) => {
+                    const p = proposalByKey.get(k);
+                    if (!p) {
+                      return (
+                        <li key={k} className="wk-cluster-card__item">
+                          <span className="wk-cluster-card__item-title">{k}</span>
+                        </li>
+                      );
+                    }
+                    const dupHint = inboxDuplicateSuffixes.get(p.key);
+                    const metaPieces = [
+                      proposalSourceLabel(p.sourceKind),
+                      ...(p.slideCount > 0 ? [tr('{0} 页', p.slideCount)] : []),
+                      dupHint || formatRelativeTime(p.updatedAt),
+                    ];
+                    return (
+                      <li key={k} className="wk-cluster-card__item">
+                        <span className="wk-cluster-card__item-title" title={p.title}>
+                          {p.title}
+                        </span>
+                        <span className="wk-cluster-card__item-meta">{metaPieces.join(' · ')}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const showInboxBatchBar =
+    overviewTab === 'inbox' &&
+    !activeWiki &&
+    uncategorizedProposals.length > 0 &&
+    (selectedProposalKeys.size > 0 || inboxBatchMode);
+
+  const aiNoKeyTooltip = !hasClusterAiConfig
+    ? t(
+        '需先配置模型 API Key 或 CLI 通道，方可使用 AI 智能分组',
+        'Configure an API key or CLI engine in Settings to use AI smart grouping',
+      )
+    : undefined;
 
   return (
     <div className="wk-shell">
       {!activeWiki ? (
         /* ── Level 1: Project Spaces Center + Uncategorized Inbox + All Decks ── */
         <>
-          <header className={`wk-topbar wk-topbar--workspace${sheetTarget ? '' : ' drag'}`}>
+          <header className={`wk-topbar wk-topbar--workspace wk-topbar--overview${sheetTarget ? '' : ' drag'}`}>
             <div className="wk-topbar__crumb">
               <span className="wk-topbar__badge" aria-hidden="true">
-                <TopbarPageIcon kind="projects" size={16} />
+                <TopbarPageIcon kind="projects" />
               </span>
               <h1 className="wk-topbar__title">{tr('项目空间')}</h1>
             </div>
@@ -1820,15 +2949,16 @@ export function WikiPage({
                 <button
                   type="button"
                   className="wk-btn wk-btn--ghost wk-topbar-ghost-btn"
+                  aria-label={tr('导入文稿')}
                   disabled={prepRunning}
                   onClick={() => onImportDeckInProject(null)}
                 >
-                  <RiUploadCloud2Line size={14} />
-                  <span>{tr('导入文稿')}</span>
+                  <RiUploadCloud2Line size={15} aria-hidden="true" />
+                  <span className="wk-topbar__btn-label">{tr('导入文稿')}</span>
                 </button>
               </Tooltip>
               <button type="button" className="wk-btn wk-topbar-create-btn" onClick={openCreateModal}>
-                <RiAddLine size={14} className="wk-topbar-create-btn__ico" aria-hidden="true" />
+                <RiAddLine size={15} className="wk-topbar-create-btn__ico" aria-hidden="true" />
                 <span>{tr('新建项目空间')}</span>
               </button>
               <TopbarMiniButton
@@ -1916,7 +3046,18 @@ export function WikiPage({
               ) : (
                 <>
                   {/* Level 1 Sub-Navigation Bar */}
-                  <div className="overview-toolbar">
+                  <div
+                    className={`overview-toolbar wk-overview-toolbar${
+                      (overviewTab === 'spaces' &&
+                        (activeProjects.some((w) => w.pinned) || archivedProjects.length > 0)) ||
+                      (overviewTab === 'all' &&
+                        (activeSourceKinds.length > 1 ||
+                          activeProjects.length >= 1 ||
+                          uncategorizedProposals.length > 0))
+                        ? ' is-dense'
+                        : ''
+                    }`}
+                  >
                     <div className="overview-toolbar__group">
                       <SegmentedTabs<OverviewTab>
                         label={tr('项目空间视图切换')}
@@ -2152,6 +3293,8 @@ export function WikiPage({
                         value={propQuery}
                         onChange={setPropQuery}
                       />
+                    </div>
+                    <div className="overview-toolbar__view">
                       <ViewToggle value={overviewViewMode} onChange={setOverviewViewMode} />
                     </div>
                   </div>
@@ -2271,22 +3414,39 @@ export function WikiPage({
                               </button>
 
                               <div className="wk-inbox-shelf__acts">
-                                <button
-                                  type="button"
-                                  className="wk-inbox-ai-pill"
-                                  disabled={clusterLoading || clusterApplying}
-                                  onClick={() => {
-                                    setInboxShelfExpanded(true);
-                                    void handleRequestClusters();
-                                  }}
-                                >
-                                  {clusterLoading ? (
-                                    <RiLoader4Line size={13} className="spin" />
-                                  ) : (
-                                    <RiSparkling2Line size={13} className="wk-inbox-ai-pill__ico" />
-                                  )}
-                                  <span>{clusterLoading ? tr('分析中…') : tr('AI 智能分组')}</span>
-                                </button>
+                                {!hasClusterAiConfig && (
+                                  <span className="wk-ai-config-hint wk-ai-config-hint--compact">
+                                    <RiSettings3Line size={12} aria-hidden="true" />
+                                    <span>{t('未配置模型', 'No model')}</span>
+                                    <button
+                                      type="button"
+                                      className="wk-ai-config-hint__btn"
+                                      onClick={onOpenSettings}
+                                    >
+                                      {t('去配置', 'Configure')}
+                                    </button>
+                                  </span>
+                                )}
+                                <Tooltip title={aiNoKeyTooltip}>
+                                  <span className="wk-tooltip-wrap">
+                                    <button
+                                      type="button"
+                                      className="wk-inbox-ai-pill"
+                                      disabled={!hasClusterAiConfig || clusterLoading || clusterApplying}
+                                      onClick={() => {
+                                        setInboxShelfExpanded(true);
+                                        void handleRequestClusters();
+                                      }}
+                                    >
+                                      {clusterLoading ? (
+                                        <RiLoader4Line size={13} className="spin" />
+                                      ) : (
+                                        <RiSparkling2Line size={13} className="wk-inbox-ai-pill__ico" />
+                                      )}
+                                      <span>{clusterLoading ? tr('分析中…') : tr('AI 智能分组')}</span>
+                                    </button>
+                                  </span>
+                                </Tooltip>
                                 <button
                                   type="button"
                                   className="wk-ghost-btn"
@@ -2300,69 +3460,12 @@ export function WikiPage({
 
                             {inboxShelfExpanded && (
                               <div className="wk-inbox-shelf__body">
-                                {visibleClusterSuggestions.length > 0 && (
-                                  <div className="wk-cluster-panel wk-cluster-panel--inline">
-                                    <div className="wk-cluster-panel__head">
-                                      <div className="wk-cluster-panel__title">
-                                        <span className="wk-cluster-badge">{tr('AI 整理方案')}</span>
-                                        <strong>
-                                          {tr('已识别 {0} 组主题（覆盖 {1} 份文稿）', visibleClusterSuggestions.length, clusterCoveredCount)}
-                                        </strong>
-                                      </div>
-                                      <div className="wk-cluster-panel__actions">
-                                        <button
-                                          type="button"
-                                          className="wk-btn wk-btn--sm"
-                                          disabled={clusterApplying}
-                                          onClick={() => setClusterSuggestions(null)}
-                                        >
-                                          {tr('先不整理')}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="wk-btn wk-btn--primary wk-btn--sm"
-                                          disabled={clusterApplying}
-                                          onClick={() => void handleApplyClusters()}
-                                        >
-                                          {clusterApplying ? (
-                                            <RiLoader4Line size={12.5} className="spin" />
-                                          ) : (
-                                            <RiCheckLine size={13} />
-                                          )}
-                                          <span>{clusterApplying ? tr('归档中…') : tr('一键采纳')}</span>
-                                        </button>
-                                      </div>
-                                    </div>
-                                    <div className="wk-cluster-grid">
-                                      {visibleClusterSuggestions.map((cl) => (
-                                        <div key={cl.id} className="wk-cluster-card">
-                                          <div className="wk-cluster-card__head">
-                                            <strong>{cl.projectName}</strong>
-                                            <span
-                                              className={`wk-cluster-tag ${
-                                                cl.action === 'assign'
-                                                  ? 'wk-cluster-tag--assign'
-                                                  : 'wk-cluster-tag--create'
-                                              }`}
-                                            >
-                                              {cl.action === 'assign' ? tr('归入已有') : tr('新建项目')}
-                                            </span>
-                                          </div>
-                                          <p className="wk-cluster-card__reason">{cl.reason}</p>
-                                          <ul className="wk-cluster-card__list">
-                                            {cl.proposalKeys.map((k) => {
-                                              const p = proposalByKey.get(k);
-                                              return <li key={k}>{p ? tr('{0}（{1} 页）', p.title, p.slideCount) : k}</li>;
-                                            })}
-                                          </ul>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
+                                {renderClusterPanel(true)}
 
                                 <div className="wk-inbox-mini-row">
-                                  {shelfProposals.slice(0, 6).map((prop) => (
+                                  {shelfProposals.slice(0, 6).map((prop) => {
+                                    const dupSuffix = inboxDuplicateSuffixes.get(prop.key);
+                                    return (
                                     <div
                                       key={prop.key}
                                       draggable
@@ -2383,17 +3486,24 @@ export function WikiPage({
                                         <ProposalThumb proposal={prop} inView compact />
                                       </div>
                                       <div className="wk-inbox-mini__copy">
-                                        <button
-                                          type="button"
-                                          className="wk-inbox-mini__title"
-                                          title={prop.title}
-                                          onClick={() => {
-                                            if (prop.studio) onOpenStudioProject(prop.studio.id, null);
-                                            else if (prop.deck) onOpenDeck(prop.deck.id);
-                                          }}
-                                        >
-                                          {prop.title}
-                                        </button>
+                                        <div className="wk-inbox-mini__title-row">
+                                          <button
+                                            type="button"
+                                            className="wk-inbox-mini__title"
+                                            title={dupSuffix ? `${prop.title} · ${dupSuffix}` : prop.title}
+                                            onClick={() => {
+                                              if (prop.studio) onOpenStudioProject(prop.studio.id, null);
+                                              else if (prop.deck) onOpenDeck(prop.deck.id);
+                                            }}
+                                          >
+                                            {prop.title}
+                                          </button>
+                                          {dupSuffix && (
+                                            <span className="wk-inbox-mini__dup" title={dupSuffix}>
+                                              {dupSuffix}
+                                            </span>
+                                          )}
+                                        </div>
                                         <div className="wk-inbox-mini__meta">
                                           {prop.sourceKind === 'studio'
                                             ? tr('创作坊')
@@ -2423,7 +3533,8 @@ export function WikiPage({
                                         </Dropdown>
                                       )}
                                     </div>
-                                  ))}
+                                    );
+                                  })}
                                 </div>
 
                                 {shelfProposals.length > 6 && (
@@ -2477,7 +3588,7 @@ export function WikiPage({
                     </section>
                   )}
 
-                  {/* ── Tab 2: Uncategorized Inbox + AI Smart Grouping ── */}
+                  {/* ── Tab 2: Uncategorized Inbox + Manual Batch Categorization + AI Smart Grouping ── */}
                   {overviewTab === 'inbox' && (
                     <section
                       id="wk-tabpanel-inbox"
@@ -2487,82 +3598,77 @@ export function WikiPage({
                     >
                       <div className="wk-inbox-bar">
                         <span className="wk-inbox-bar__hint">
-                          {tr('首页随手新建或导入的文稿暂存于此，可单份归入项目、转为新项目，或由 AI 按主题自动分组')}
+                          {isInboxSelecting
+                            ? t(
+                                '点击卡片或勾选框批量选择文稿，在底部操作栏一键归入已有项目或合并新建项目',
+                                'Click cards or checkboxes to select decks, then move or merge them from the bar below',
+                              )
+                            : tr('首页随手新建或导入的文稿暂存于此，可单份归入项目、转为新项目，或由 AI 按主题自动分组')}
                         </span>
-                        <button
-                          type="button"
-                          className="wk-inbox-ai-pill wk-inbox-bar__ai"
-                          disabled={clusterLoading || clusterApplying || uncategorizedProposals.length === 0}
-                          onClick={() => void handleRequestClusters()}
-                        >
-                          {clusterLoading ? (
-                            <RiLoader4Line size={13} className="spin" />
-                          ) : (
-                            <RiSparkling2Line size={13} className="wk-inbox-ai-pill__ico" />
+                        <div className="wk-inbox-bar__acts">
+                          {uncategorizedProposals.length > 0 && (
+                            <button
+                              type="button"
+                              className={`wk-inbox-batch-toggle ${isInboxSelecting ? 'is-active' : ''}`}
+                              aria-pressed={isInboxSelecting}
+                              disabled={Boolean(inboxBatchBusy)}
+                              onClick={() => {
+                                if (isInboxSelecting) {
+                                  handleExitInboxBatch();
+                                } else {
+                                  setInboxBatchMode(true);
+                                }
+                              }}
+                            >
+                              <RiCheckboxMultipleLine size={13} aria-hidden="true" />
+                              <span>
+                                {isInboxSelecting
+                                  ? t('退出批量整理', 'Done')
+                                  : t('批量整理', 'Batch organize')}
+                              </span>
+                            </button>
                           )}
-                          <span>{clusterLoading ? tr('正在分析主题…') : tr('AI 智能分组')}</span>
-                        </button>
-                      </div>
 
-                      {visibleClusterSuggestions.length > 0 && (
-                        <div className="wk-cluster-panel">
-                          <div className="wk-cluster-panel__head">
-                            <div className="wk-cluster-panel__title">
-                              <span className="wk-cluster-badge">{tr('AI 整理方案')}</span>
-                              <strong>
-                                {tr('已识别 {0} 组高相关主题（覆盖 {1} 份文稿）', visibleClusterSuggestions.length, clusterCoveredCount)}
-                              </strong>
-                            </div>
-                            <div className="wk-cluster-panel__actions">
+                          {!hasClusterAiConfig && uncategorizedProposals.length > 0 && (
+                            <span className="wk-ai-config-hint" role="note">
+                              <RiSettings3Line size={12} aria-hidden="true" />
+                              <span>{t('未配置模型服务', 'No model configured')}</span>
                               <button
                                 type="button"
-                                className="wk-btn"
-                                disabled={clusterApplying}
-                                onClick={() => setClusterSuggestions(null)}
+                                className="wk-ai-config-hint__btn"
+                                onClick={onOpenSettings}
                               >
-                                {tr('先不整理')}
+                                {t('去配置', 'Configure')}
                               </button>
+                            </span>
+                          )}
+
+                          <Tooltip title={aiNoKeyTooltip}>
+                            <span className="wk-tooltip-wrap">
                               <button
                                 type="button"
-                                className="wk-btn wk-btn--primary"
-                                disabled={clusterApplying}
-                                onClick={() => void handleApplyClusters()}
+                                className="wk-inbox-ai-pill wk-inbox-bar__ai"
+                                disabled={
+                                  !hasClusterAiConfig ||
+                                  clusterLoading ||
+                                  clusterApplying ||
+                                  uncategorizedProposals.length === 0
+                                }
+                                onClick={() => void handleRequestClusters()}
                               >
-                                {clusterApplying ? (
+                                {clusterLoading ? (
                                   <RiLoader4Line size={13} className="spin" />
                                 ) : (
-                                  <RiCheckLine size={14} />
+                                  <RiSparkling2Line size={13} className="wk-inbox-ai-pill__ico" />
                                 )}
-                                <span>{clusterApplying ? tr('正在归档…') : tr('一键采纳全部建议')}</span>
+                                <span>{clusterLoading ? tr('正在分析主题…') : tr('AI 智能分组')}</span>
                               </button>
-                            </div>
-                          </div>
-
-                          <div className="wk-cluster-grid">
-                            {visibleClusterSuggestions.map((cl) => (
-                              <div key={cl.id} className="wk-cluster-card">
-                                <div className="wk-cluster-card__head">
-                                  <strong>{cl.projectName}</strong>
-                                  <span
-                                    className={`wk-cluster-tag ${
-                                      cl.action === 'assign' ? 'wk-cluster-tag--assign' : 'wk-cluster-tag--create'
-                                    }`}
-                                  >
-                                    {cl.action === 'assign' ? tr('归入已有') : tr('新建项目')}
-                                  </span>
-                                </div>
-                                <p className="wk-cluster-card__reason">{cl.reason}</p>
-                                <ul className="wk-cluster-card__list">
-                                  {cl.proposalKeys.map((k) => {
-                                    const p = proposalByKey.get(k);
-                                    return <li key={k}>{p ? tr('{0}（{1} 页）', p.title, p.slideCount) : k}</li>;
-                                  })}
-                                </ul>
-                              </div>
-                            ))}
-                          </div>
+                            </span>
+                          </Tooltip>
                         </div>
-                      )}
+                      </div>
+
+                      {renderClusterPanel(false)}
 
                       {uncategorizedProposals.length === 0 ? (
                         <div className="wk-empty-box">
@@ -2581,9 +3687,15 @@ export function WikiPage({
                           </button>
                         </div>
                       ) : (
-                        <div className={`wk-prop-grid wk-prop-grid--overview ${overviewViewMode === 'list' ? 'is-list' : ''}`}>
+                        <div
+                          className={`wk-prop-grid wk-prop-grid--overview ${overviewViewMode === 'list' ? 'is-list' : ''} ${
+                            showInboxBatchBar ? 'has-batchbar' : ''
+                          }`}
+                        >
                           {filteredUncategorized.map((prop) => {
-                            const inboxActions = (
+                            const isSelected = selectedProposalKeys.has(prop.key);
+                            const dupSuffix = inboxDuplicateSuffixes.get(prop.key) ?? null;
+                            const inboxActions = !isInboxSelecting ? (
                               <div className="wk-inbox-item__bar">
                                 {activeProjects.length > 0 ? (
                                   <Dropdown
@@ -2618,9 +3730,12 @@ export function WikiPage({
                                   <span>{tr('转为新项目')}</span>
                                 </button>
                               </div>
-                            );
+                            ) : null;
                             return (
-                              <div key={prop.key} className={`wk-inbox-item ${overviewViewMode === 'list' ? 'is-list' : ''}`}>
+                              <div
+                                key={prop.key}
+                                className={`wk-inbox-item ${overviewViewMode === 'list' ? 'is-list' : ''}`}
+                              >
                                 <ProposalCard
                                   proposal={prop}
                                   projects={wikis}
@@ -2630,6 +3745,11 @@ export function WikiPage({
                                   busy={anyBusy}
                                   studioHasKey={studioHasKey}
                                   currentProjectId={null}
+                                  selectable
+                                  selecting={isInboxSelecting}
+                                  selected={isSelected}
+                                  onToggleSelect={handleToggleSelectProposal}
+                                  duplicateMetaSuffix={dupSuffix}
                                   onOpenStudio={(sid) => onOpenStudioProject(sid, null)}
                                   onOpenDeck={onOpenDeck}
                                   onStartDeckShow={onStartDeckShow}
@@ -2641,6 +3761,151 @@ export function WikiPage({
                               </div>
                             );
                           })}
+                        </div>
+                      )}
+
+                      {showInboxBatchBar && (
+                        <div
+                          className="wk-batchbar"
+                          role="region"
+                          aria-label={t('批量整理操作栏', 'Batch organize bar')}
+                        >
+                          <div className="wk-batchbar__left">
+                            <span className="wk-batchbar__count">
+                              {uiLocale() === 'en' ? (
+                                <>
+                                  <strong>{selectedProposalKeys.size}</strong> selected
+                                </>
+                              ) : (
+                                <>
+                                  已选 <strong>{selectedProposalKeys.size}</strong> 份
+                                </>
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              className="wk-batchbar__link"
+                              disabled={filteredUncategorized.length === 0 || inboxBatchBusy !== null}
+                              onClick={handleToggleSelectAllInbox}
+                            >
+                              {allFilteredInboxSelected
+                                ? t('取消全选', 'Deselect all')
+                                : t('全选当前', 'Select all')}
+                            </button>
+                            {selectedProposalKeys.size > 0 && (
+                              <button
+                                type="button"
+                                className="wk-batchbar__link"
+                                disabled={inboxBatchBusy !== null}
+                                onClick={handleClearInboxSelection}
+                              >
+                                {t('清空选择', 'Clear')}
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="wk-batchbar__acts">
+                            <Tooltip
+                              title={
+                                activeProjects.length === 0
+                                  ? t(
+                                      '暂无已有项目空间，可点击右侧「合并新建项目」',
+                                      'No existing projects yet — use “Merge into new project”',
+                                    )
+                                  : undefined
+                              }
+                            >
+                              <span className="wk-tooltip-wrap">
+                                <Dropdown
+                                  trigger={['click']}
+                                  placement="topLeft"
+                                  open={batchAssignMenuOpen}
+                                  onOpenChange={(open) => {
+                                    if (
+                                      open &&
+                                      (selectedProposalKeys.size === 0 ||
+                                        activeProjects.length === 0 ||
+                                        inboxBatchBusy !== null)
+                                    ) {
+                                      return;
+                                    }
+                                    setBatchAssignMenuOpen(open);
+                                  }}
+                                  popupRender={() => (
+                                    <div
+                                      className="wk-proj-filter-menu wk-batch-assign-menu wiki-portal-scope"
+                                      role="listbox"
+                                      aria-label={t('选择归入的目标项目', 'Choose destination project')}
+                                    >
+                                      {activeProjects.map((w) => {
+                                        const count = proposalsByProject.get(w.id)?.length ?? 0;
+                                        return (
+                                          <button
+                                            key={w.id}
+                                            type="button"
+                                            role="option"
+                                            aria-selected={false}
+                                            className="wk-proj-filter-item"
+                                            onClick={() => void handleBatchAssignToProject(w.id)}
+                                          >
+                                            <span className="wk-proj-filter-item__ico" aria-hidden="true">
+                                              <ProjectIcon icon={w.icon} size={14} />
+                                            </span>
+                                            <span className="wk-proj-filter-item__name">{w.name}</span>
+                                            <span className="wk-proj-filter-item__meta">{count}</span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    className="wk-batchbar__btn"
+                                    aria-haspopup="listbox"
+                                    aria-expanded={batchAssignMenuOpen}
+                                    disabled={
+                                      selectedProposalKeys.size === 0 ||
+                                      activeProjects.length === 0 ||
+                                      inboxBatchBusy !== null
+                                    }
+                                  >
+                                    {inboxBatchBusy === 'assign' ? (
+                                      <RiLoader4Line size={13} className="spin" aria-hidden="true" />
+                                    ) : (
+                                      <RiFolderTransferLine size={13} aria-hidden="true" />
+                                    )}
+                                    <span>{tr('归入项目')}</span>
+                                    <RiArrowDownSLine size={13} aria-hidden="true" />
+                                  </button>
+                                </Dropdown>
+                              </span>
+                            </Tooltip>
+
+                            <button
+                              type="button"
+                              className="wk-batchbar__btn wk-batchbar__btn--primary"
+                              disabled={selectedProposalKeys.size === 0 || inboxBatchBusy !== null}
+                              onClick={openMergeModal}
+                            >
+                              {inboxBatchBusy === 'merge' ? (
+                                <RiLoader4Line size={13} className="spin" aria-hidden="true" />
+                              ) : (
+                                <RiFolderAddLine size={13} aria-hidden="true" />
+                              )}
+                              <span>{t('合并新建项目', 'Merge into new project')}</span>
+                            </button>
+
+                            <span className="wk-batchbar__sep" aria-hidden="true" />
+                            <button
+                              type="button"
+                              className="wk-batchbar__exit"
+                              disabled={inboxBatchBusy !== null}
+                              onClick={handleExitInboxBatch}
+                            >
+                              {t('退出', 'Done')}
+                            </button>
+                          </div>
                         </div>
                       )}
                     </section>
@@ -2707,6 +3972,7 @@ export function WikiPage({
                               busy={anyBusy}
                               studioHasKey={studioHasKey}
                               currentProjectId={prop.projectId}
+                              duplicateMetaSuffix={allDuplicateSuffixes.get(prop.key) ?? null}
                               onOpenStudio={(sid) => onOpenStudioProject(sid, prop.projectId)}
                               onOpenDeck={onOpenDeck}
                               onOpenProject={(pid) => void openProjectDetail(pid)}
@@ -2729,120 +3995,135 @@ export function WikiPage({
       ) : (
         /* ── Level 2: Editorial Space (Centered Home / Focused Chat + Right Quiet Memory Rail + Editorial Sheet) ── */
         <>
-          <header className={`wk-topbar wk-topbar--workspace${sheetTarget ? '' : ' drag'}`}>
-            {stageMode === 'chat' ? (
-              <button
-                type="button"
-                className="wk-crumb-btn no-drag"
-                onClick={() => setStageMode('home')}
-              >
-                <RiArrowLeftLine size={13} />
-                <span>{tr('返回项目主页')}</span>
-              </button>
-            ) : (
-              <button type="button" className="wk-crumb-btn no-drag" onClick={() => void backToOverview()}>
-                <RiArrowLeftLine size={13} />
-                <span>{tr('项目空间')}</span>
-              </button>
-            )}
-            <span className="wk-crumb-sep" aria-hidden="true">
-              /
-            </span>
-            <Dropdown
-              trigger={['click']}
-              menu={{
-                items: [
-                  ...activeProjects.map((w) => ({
-                    key: w.id,
-                    label: (
-                      <span className="wk-style-opt">
-                        <ProjectIcon icon={w.icon} size={14} className="wk-proj-icon" />
-                        <span>{w.name}</span>
-                      </span>
-                    ),
-                    onClick: () => void openProjectDetail(w.id),
-                  })),
-                  { type: 'divider' as const },
-                  {
-                    key: '__new__',
-                    icon: <RiAddLine size={14} />,
-                    label: tr('新建项目空间…'),
-                    onClick: openCreateModal,
-                  },
-                ],
-              }}
-            >
-              <button type="button" className="wk-wiki-switch no-drag" aria-label={tr('切换项目空间')}>
-                <ProjectIcon icon={activeWiki.icon} size={14} className="wk-proj-icon" />
-                <span className="wk-wiki-switch__name">{activeWiki.name}</span>
-                <RiArrowDownSLine size={14} />
-              </button>
-            </Dropdown>
-
-            {stageMode === 'chat' && (
-              <>
-                <span className="wk-crumb-sep" aria-hidden="true">
-                  /
-                </span>
-                <span className="wk-ed-crumb-cur no-drag">{tr('对话研判')}</span>
-              </>
-            )}
-
-            {isBusyHere && busy ? (
-              <span
-                className="wk-space-status wk-space-status--busy no-drag"
-                role="status"
-                title={busy.label}
-              >
-                <RiLoader4Line size={11} className="spin" />
-                <span>
-                  {busy.total && busy.total > 1
-                    ? tr('编译中 {0}/{1}', busy.current ?? 1, busy.total)
-                    : busy.kind === 'ingest'
-                      ? tr('编译资料中')
-                      : busy.kind === 'note'
-                        ? tr('编译笔记中')
-                        : tr('处理中')}
-                </span>
+          <header className={`wk-topbar wk-topbar--workspace wk-topbar--detail${sheetTarget ? '' : ' drag'}`}>
+            <div className="wk-topbar__crumb wk-topbar__crumb--detail">
+              {stageMode === 'chat' ? (
+                <Tooltip title={tr('返回项目主页')}>
+                  <button
+                    type="button"
+                    className="wk-crumb-btn no-drag"
+                    aria-label={tr('返回项目主页')}
+                    onClick={() => setStageMode('home')}
+                  >
+                    <RiArrowLeftLine size={15} aria-hidden="true" />
+                    <span className="wk-topbar__btn-label">{tr('返回项目主页')}</span>
+                  </button>
+                </Tooltip>
+              ) : (
+                <Tooltip title={tr('项目空间')}>
+                  <button
+                    type="button"
+                    className="wk-crumb-btn no-drag"
+                    aria-label={tr('项目空间')}
+                    onClick={() => void backToOverview()}
+                  >
+                    <RiArrowLeftLine size={15} aria-hidden="true" />
+                    <span className="wk-topbar__btn-label">{tr('项目空间')}</span>
+                  </button>
+                </Tooltip>
+              )}
+              <span className="wk-crumb-sep" aria-hidden="true">
+                /
               </span>
-            ) : activeWiki.conflicts.length > 0 ? (
-              <button
-                type="button"
-                className="wk-space-status wk-space-status--warn no-drag"
-                onClick={() => handleSelectSheetTarget({ section: 'triage' })}
+              <Dropdown
+                trigger={['click']}
+                menu={{
+                  items: [
+                    ...activeProjects.map((w) => ({
+                      key: w.id,
+                      label: (
+                        <span className="wk-style-opt">
+                          <ProjectIcon icon={w.icon} size={14} className="wk-proj-icon" />
+                          <span>{w.name}</span>
+                        </span>
+                      ),
+                      onClick: () => void openProjectDetail(w.id),
+                    })),
+                    { type: 'divider' as const },
+                    {
+                      key: '__new__',
+                      icon: <RiAddLine size={14} />,
+                      label: tr('新建项目空间…'),
+                      onClick: openCreateModal,
+                    },
+                  ],
+                }}
               >
-                <RiErrorWarningLine size={11} />
-                <span>{tr('{0} 处冲突', activeWiki.conflicts.length)}</span>
-              </button>
-            ) : activeProjectPendingMemories > 0 ? (
-              <button
-                type="button"
-                className="wk-space-status wk-space-status--warn no-drag"
-                onClick={() => handleSelectSheetTarget({ section: 'triage' })}
-              >
-                <RiVoiceprintLine size={11} />
-                <span>{tr('{0} 条待入库', activeProjectPendingMemories)}</span>
-              </button>
-            ) : activePagesCount > 0 ? (
-              <span className="wk-space-status wk-space-status--ok no-drag">
-                <i aria-hidden="true" />
-                <span>{tr('已编译')}</span>
-              </span>
-            ) : (
-              <span className="wk-space-status wk-space-status--idle no-drag">{tr('待投喂资料')}</span>
-            )}
+                <button type="button" className="wk-wiki-switch no-drag" aria-label={tr('切换项目空间')}>
+                  <ProjectIcon icon={activeWiki.icon} size={16} className="wk-proj-icon" />
+                  <span className="wk-wiki-switch__name">{activeWiki.name}</span>
+                  <RiArrowDownSLine size={15} className="wk-wiki-switch__chev" aria-hidden="true" />
+                </button>
+              </Dropdown>
+
+              {stageMode === 'chat' && (
+                <>
+                  <span className="wk-crumb-sep wk-ed-crumb-sep" aria-hidden="true">
+                    /
+                  </span>
+                  <span className="wk-ed-crumb-cur no-drag">{tr('对话研判')}</span>
+                </>
+              )}
+
+              {isBusyHere && busy ? (
+                <span
+                  className="wk-space-status wk-space-status--busy no-drag"
+                  role="status"
+                  title={busy.label}
+                >
+                  <RiLoader4Line size={12} className="spin" />
+                  <span>
+                    {busy.total && busy.total > 1
+                      ? tr('编译中 {0}/{1}', busy.current ?? 1, busy.total)
+                      : busy.kind === 'ingest'
+                        ? tr('编译资料中')
+                        : busy.kind === 'note'
+                          ? tr('编译笔记中')
+                          : tr('处理中')}
+                  </span>
+                </span>
+              ) : activeWiki.conflicts.length > 0 ? (
+                <button
+                  type="button"
+                  className="wk-space-status wk-space-status--warn no-drag"
+                  onClick={() => handleSelectSheetTarget({ section: 'triage' })}
+                >
+                  <RiErrorWarningLine size={12} />
+                  <span>{tr('{0} 处冲突', activeWiki.conflicts.length)}</span>
+                </button>
+              ) : activeProjectPendingMemories > 0 ? (
+                <button
+                  type="button"
+                  className="wk-space-status wk-space-status--warn no-drag"
+                  onClick={() => handleSelectSheetTarget({ section: 'triage' })}
+                >
+                  <RiVoiceprintLine size={12} />
+                  <span>{tr('{0} 条待入库', activeProjectPendingMemories)}</span>
+                </button>
+              ) : activePagesCount > 0 ? (
+                <span className="wk-space-status wk-space-status--ok no-drag">
+                  <i aria-hidden="true" />
+                  <span>{tr('已编译')}</span>
+                </span>
+              ) : (
+                <span className="wk-space-status wk-space-status--idle no-drag">{tr('待投喂资料')}</span>
+              )}
+            </div>
 
             <span className="wk-spacer" />
 
             <div className="wk-topbar__actions no-drag">
-              <button
-                type="button"
-                className="wk-btn wk-btn--ghost wk-topbar-ghost-btn"
-                onClick={() => jumpToStudioNewPpt(activeWiki.id)}
-              >
-                <RiSlideshow2Line size={14} />
-                <span>{tr('制作 PPT')}</span>
-              </button>
+              <Tooltip title={tr('制作 PPT')}>
+                <button
+                  type="button"
+                  className="wk-btn wk-btn--ghost wk-topbar-ghost-btn"
+                  aria-label={tr('制作 PPT')}
+                  onClick={() => jumpToStudioNewPpt(activeWiki.id)}
+                >
+                  <RiSlideshow2Line size={15} aria-hidden="true" />
+                  <span className="wk-topbar__btn-label">{tr('制作 PPT')}</span>
+                </button>
+              </Tooltip>
 
               <Dropdown
                 trigger={['click']}
@@ -2872,10 +4153,16 @@ export function WikiPage({
                   ],
                 }}
               >
-                <button type="button" className="wk-btn wk-btn--ghost wk-topbar-ghost-btn">
-                  <RiVoiceprintLine size={14} />
-                  <span>{tr('录新会议')}</span>
-                </button>
+                <Tooltip title={tr('录新会议')}>
+                  <button
+                    type="button"
+                    className="wk-btn wk-btn--ghost wk-topbar-ghost-btn"
+                    aria-label={tr('录新会议')}
+                  >
+                    <RiVoiceprintLine size={15} aria-hidden="true" />
+                    <span className="wk-topbar__btn-label">{tr('录新会议')}</span>
+                  </button>
+                </Tooltip>
               </Dropdown>
 
               <Tooltip
@@ -2889,11 +4176,12 @@ export function WikiPage({
                 <button
                   type="button"
                   className={`wk-btn wk-btn--ghost wk-kb-toggle-btn ${memoryRailOpen ? 'is-active' : ''}`}
+                  aria-label={tr('项目记忆')}
                   aria-expanded={memoryRailOpen}
                   onClick={toggleMemoryRail}
                 >
-                  <RiSideBarLine size={14} />
-                  <span>{tr('项目记忆')}</span>
+                  <RiSideBarLine size={15} aria-hidden="true" />
+                  <span className="wk-topbar__btn-label">{tr('项目记忆')}</span>
                   {(activeWiki.conflicts.length > 0 || activeProjectPendingMemories > 0) && (
                     <span className="wk-kb-toggle-btn__dot" aria-hidden="true" />
                   )}
@@ -3020,6 +4308,14 @@ export function WikiPage({
                     prepRunning={prepRunning}
                     anyBusy={anyBusy}
                     activeChatTurn={activeChatTurn}
+                    impactReport={activeImpactReport}
+                    impactExpanded={impactExpanded}
+                    dismissingImpact={dismissingImpact}
+                    refreshingImpact={refreshingImpact}
+                    onImpactExpandedChange={setImpactExpanded}
+                    onDismissImpact={() => void handleDismissImpact()}
+                    onRefreshImpact={() => void handleRefreshImpact()}
+                    onFixImpactHit={handleFixImpactHit}
                     onEditMeta={() => openEditMetaModal(activeWiki)}
                     onOpenSettings={onOpenSettings}
                     onStartChatWithPrompt={(prompt) => handleStartChatFromHome(prompt)}
@@ -3072,9 +4368,12 @@ export function WikiPage({
                 <ProjectMemoryRail
                   project={activeWiki}
                   meetings={activeProjectMeetings}
+                  factLedger={factLedger}
+                  impactReport={activeImpactReport}
                   isBusyHere={isBusyHere}
                   recordingActive={Boolean(meetingState?.recording)}
                   onOpenSheet={handleSelectSheetTarget}
+                  onOpenImpact={handleOpenImpactFromRail}
                   onChooseFiles={() => void runWikiAction(() => api.wikiChooseFiles(activeWiki.id))}
                   onOpenNoteModal={() => setNoteModalOpen(true)}
                   onStartMeeting={(mode) => void handleStartProjectMeeting(mode)}
@@ -3127,13 +4426,18 @@ export function WikiPage({
               rawQuery={rawQuery}
               filteredRawSources={filteredRawSources}
               loadingRawId={loadingRawId}
+              checkingDeleteRawId={checkingDeleteRawId}
               onRawQueryChange={setRawQuery}
-              onOpenRawPreview={(sid) => void openRawPreview(sid)}
-              onDeleteRaw={(sid) => void runWikiAction(() => api.wikiDeleteRaw(activeWiki.id, sid))}
+              onOpenRawPreview={(sid, loc) => void openRawPreview(sid, loc)}
+              onRequestDeleteRaw={(src) => void handleRequestDeleteRaw(src)}
               onChooseFiles={() => void runWikiAction(() => api.wikiChooseFiles(activeWiki.id))}
               onOpenNoteModal={() => setNoteModalOpen(true)}
               onDropFiles={handleDropFilesOnDetail}
               onClickSourceChip={handleClickSourceChip}
+              factLedger={factLedger}
+              factLedgerLoading={factLedgerLoading}
+              onRefreshFactLedger={() => loadFactLedger(activeWiki.id)}
+              onAfterRestoreSnapshot={() => loadFactLedger(activeWiki.id)}
               highlightedConflictId={highlightedConflictId}
               onResolveConflict={(cfId, choice) =>
                 void runWikiAction(() => api.wikiResolveConflict(activeWiki.id, cfId, choice))
@@ -3384,13 +4688,21 @@ export function WikiPage({
       <Modal
         rootClassName="wiki-portal-scope"
         open={Boolean(rawPreview)}
-        title={rawPreview?.name ?? tr('原文预览')}
+        title={
+          <div className="wk-raw-preview-head">
+            <span>{rawPreview?.name ?? tr('原文预览')}</span>
+            {rawPreviewLocator && (
+              <span className="wk-raw-preview-loc">{rawPreviewLocator}</span>
+            )}
+          </div>
+        }
         onCancel={() => {
           rawReqSeqRef.current += 1;
           setRawPreview(null);
+          setRawPreviewLocator(null);
           setRawPreviewExpanded(false);
         }}
-        width={640}
+        width={680}
         footer={[
           rawPreview ? (
             <Button
@@ -3424,6 +4736,7 @@ export function WikiPage({
             onClick={() => {
               rawReqSeqRef.current += 1;
               setRawPreview(null);
+              setRawPreviewLocator(null);
               setRawPreviewExpanded(false);
             }}
           >
@@ -3431,14 +4744,318 @@ export function WikiPage({
           </Button>,
         ]}
       >
-        <pre className="wk-raw-preview-pre">
-          {!rawPreview?.content
-            ? tr('（空）')
-            : rawPreviewExpanded || rawPreview.content.length <= RAW_PREVIEW_LIMIT
-              ? rawPreview.content
-              : tr('{0}\n\n……（已截断，共 {1} 字，点击下方「展开全部」查看完整原文）', rawPreview.content.slice(0, RAW_PREVIEW_LIMIT), rawPreview.content.length.toLocaleString())}
+        <pre ref={rawPreviewPreRef} className="wk-raw-preview-pre">
+          {(() => {
+            if (!rawPreview?.content) return tr('（空）');
+            const shown =
+              rawPreviewExpanded || rawPreview.content.length <= RAW_PREVIEW_LIMIT
+                ? rawPreview.content
+                : tr('{0}\n\n……（已截断，共 {1} 字，点击下方「展开全部」查看完整原文）', rawPreview.content.slice(0, RAW_PREVIEW_LIMIT), rawPreview.content.length.toLocaleString());
+            if (!rawPreviewLocator) return shown;
+            const candidates = [`[${rawPreviewLocator}]`, rawPreviewLocator];
+            let matchIdx = -1;
+            let matchLen = 0;
+            const lowerShown = shown.toLowerCase();
+            for (const cand of candidates) {
+              const idx = lowerShown.indexOf(cand.toLowerCase());
+              if (idx >= 0) {
+                matchIdx = idx;
+                matchLen = cand.length;
+                break;
+              }
+            }
+            if (matchIdx < 0) return shown;
+            return (
+              <>
+                {shown.slice(0, matchIdx)}
+                <mark data-locator-hit="1" className="wk-raw-preview-mark">
+                  {shown.slice(matchIdx, matchIdx + matchLen)}
+                </mark>
+                {shown.slice(matchIdx + matchLen)}
+              </>
+            );
+          })()}
         </pre>
       </Modal>
+
+      {/* Delete Raw Source with Optional Linked-Fact Purge Confirmation Modal */}
+      <Modal
+        rootClassName="wiki-portal-scope"
+        open={Boolean(deleteRawModal)}
+        title={
+          deleteRawModal
+            ? t(`移除原始资料「${deleteRawModal.source.name}」`, `Remove Source "${deleteRawModal.source.name}"`)
+            : t('移除原始资料', 'Remove Source')
+        }
+        onCancel={() => !deletingRawMode && setDeleteRawModal(null)}
+        closable={!deletingRawMode}
+        maskClosable={!deletingRawMode}
+        keyboard={!deletingRawMode}
+        width={520}
+        footer={
+          deleteRawModal
+            ? (() => {
+                const { counts } = deleteRawModal;
+                const hasLinks = counts.totalCitations > 0 || counts.conflictCount > 0;
+                if (!hasLinks) {
+                  return [
+                    <Button key="cancel" disabled={Boolean(deletingRawMode)} onClick={() => setDeleteRawModal(null)}>
+                      {tr('取消')}
+                    </Button>,
+                    <Button
+                      key="delete"
+                      type="primary"
+                      danger
+                      loading={deletingRawMode === 'keep'}
+                      onClick={() => void handleConfirmDeleteRaw(false)}
+                    >
+                      {t('移除原件', 'Remove source')}
+                    </Button>,
+                  ];
+                }
+                const purgeBtnLabel =
+                  counts.removableLines > 0
+                    ? t(
+                        `删原件并清理 ${counts.removableLines} 处关联事实`,
+                        `Delete & purge ${counts.removableLines} fact${counts.removableLines === 1 ? '' : 's'}`,
+                      )
+                    : counts.conflictCount > 0
+                      ? t('删原件并清理关联引用与冲突', 'Delete & clean citations/conflicts')
+                      : t('删原件并移除引用标注', 'Delete & strip citation tags');
+                return [
+                  <Button key="cancel" disabled={Boolean(deletingRawMode)} onClick={() => setDeleteRawModal(null)}>
+                    {tr('取消')}
+                  </Button>,
+                  <Button
+                    key="keep"
+                    loading={deletingRawMode === 'keep'}
+                    disabled={deletingRawMode === 'purge'}
+                    onClick={() => void handleConfirmDeleteRaw(false)}
+                  >
+                    {t('仅删原件（保留知识）', 'Delete file only (keep knowledge)')}
+                  </Button>,
+                  <Button
+                    key="purge"
+                    type="primary"
+                    danger
+                    loading={deletingRawMode === 'purge'}
+                    disabled={deletingRawMode === 'keep'}
+                    onClick={() => void handleConfirmDeleteRaw(true)}
+                  >
+                    {purgeBtnLabel}
+                  </Button>,
+                ];
+              })()
+            : null
+        }
+      >
+        {deleteRawModal && (() => {
+          const { counts } = deleteRawModal;
+          const hasLinks = counts.totalCitations > 0 || counts.conflictCount > 0;
+          if (!hasLinks) {
+            return (
+              <p className="wk-purge-plain">
+                {t(
+                  '该资料当前未被知识脉络或待裁决冲突引用，移除后将删除项目本地留档原件。',
+                  'This source is not currently cited by any knowledge page or pending conflict. Removing it deletes the archived local copy.',
+                )}
+              </p>
+            );
+          }
+          return (
+            <div className="wk-purge-body">
+              <div className="wk-purge-summary">
+                <RiErrorWarningLine size={15} className="wk-purge-summary__ico" aria-hidden="true" />
+                <div className="wk-purge-summary__copy">
+                  <p>
+                    {counts.totalCitations > 0
+                      ? counts.removableLines > 0
+                        ? t(
+                            `该资料被知识脉络引用了 ${counts.totalCitations} 处（其中 ${counts.removableLines} 处仅由该资料支撑）。`,
+                            `This source is cited ${counts.totalCitations} time(s) in knowledge pages (${counts.removableLines} solely supported by this source).`,
+                          )
+                        : t(
+                            `该资料被知识脉络引用了 ${counts.totalCitations} 处（均同时有其他资料共同支撑）。`,
+                            `This source is cited ${counts.totalCitations} time(s) in knowledge pages (all shared with other sources).`,
+                          )
+                      : t('该资料暂未被知识脉络正文引用。', 'This source is not cited in knowledge page text.')}
+                  </p>
+                  {counts.conflictCount > 0 && (
+                    <p className="wk-purge-summary__sub">
+                      {t(
+                        `另有 ${counts.conflictCount} 处待裁决口径冲突涉及该资料。`,
+                        `${counts.conflictCount} pending conflict(s) also reference this source.`,
+                      )}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {counts.byPage.length > 0 && (
+                <div className="wk-purge-pages">
+                  {counts.byPage.map((pg) => (
+                    <span key={pg.slug} className="wk-purge-page-chip">
+                      <span>{pg.title}</span>
+                      <strong>{pg.count}</strong>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <p className="wk-purge-note">
+                {t(
+                  '选择清理关联事实时，系统会在修改前自动为受影响页面留存历史快照，随时可在「历史版本」中一键恢复。',
+                  'Purging linked facts automatically snapshots every affected page beforehand so you can restore anytime from Version History.',
+                )}
+              </p>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      {/* Merge Selected Inbox Proposals into New Project Modal */}
+      <Modal
+        rootClassName="wiki-portal-scope"
+        open={mergeModalOpen}
+        title={t('合并新建项目空间', 'Merge into New Project')}
+        onCancel={() => !mergeSubmitting && setMergeModalOpen(false)}
+        closable={!mergeSubmitting}
+        maskClosable={!mergeSubmitting}
+        keyboard={!mergeSubmitting}
+        width={480}
+        footer={[
+          <Button key="cancel" onClick={() => setMergeModalOpen(false)} disabled={mergeSubmitting}>
+            {tr('取消')}
+          </Button>,
+          <Button
+            key="ok"
+            type="primary"
+            loading={mergeSubmitting}
+            disabled={!mergeName.trim() || selectedInboxProposals.length === 0}
+            onClick={() => void handleConfirmMergeCreate()}
+          >
+            {uiLocale() === 'en'
+              ? `Create & Move (${selectedInboxProposals.length})`
+              : `创建并归入 (${selectedInboxProposals.length})`}
+          </Button>,
+        ]}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 6 }}>
+          <div className="wk-merge-preview">
+            <div className="wk-merge-preview__head">
+              {uiLocale() === 'en'
+                ? `${selectedInboxProposals.length} deck${selectedInboxProposals.length === 1 ? '' : 's'} will be moved into this project:`
+                : `将把以下 ${selectedInboxProposals.length} 份文稿一并归入新建项目：`}
+            </div>
+            <ul className="wk-merge-preview__list">
+              {selectedInboxProposals.map((p) => {
+                const dup = inboxDuplicateSuffixes.get(p.key);
+                return (
+                  <li key={p.key}>
+                    <span className="wk-merge-preview__title" title={p.title}>
+                      {p.title}
+                    </span>
+                    <span className="wk-merge-preview__meta">
+                      {proposalSourceLabel(p.sourceKind)}
+                      {p.slideCount > 0 ? ` · ${tr('{0} 页', p.slideCount)}` : ''}
+                      {dup ? ` · ${dup}` : ''}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+
+          <label className="field">
+            <span className="field__label">{tr('项目名称')}</span>
+            <Input
+              value={mergeName}
+              maxLength={60}
+              onChange={(e) => setMergeName(e.target.value)}
+              onPressEnter={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                void handleConfirmMergeCreate();
+              }}
+              placeholder={
+                selectedInboxProposals[0]?.title
+                  ? selectedInboxProposals[0].title.slice(0, 32)
+                  : tr('例如：校园阅读计划、社区花园改造、产品发布会')
+              }
+              autoFocus
+            />
+          </label>
+          <label className="field">
+            <span className="field__label">{tr('项目简介 / 客户背景（可选）')}</span>
+            <Input.TextArea
+              value={mergeDesc}
+              onChange={(e) => setMergeDesc(e.target.value)}
+              placeholder={tr('说明这个项目的客户对象、核心目标或交付范围…')}
+              autoSize={{ minRows: 2, maxRows: 3 }}
+            />
+          </label>
+          <div className="field">
+            <span className="field__label">{tr('项目图标')}</span>
+            <div className="wk-icon-grid" role="radiogroup" aria-label={tr('选择项目图标')}>
+              {PROJECT_ICON_OPTIONS.map(({ id, label, Icon }) => (
+                <Tooltip key={id} title={label}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={mergeIcon === id}
+                    aria-label={label}
+                    className={`wk-icon-choice ${mergeIcon === id ? 'is-selected' : ''}`}
+                    onClick={() => setMergeIcon(id)}
+                  >
+                    <Icon size={16} />
+                  </button>
+                </Tooltip>
+              ))}
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 8-Second Floating Undo Toast for Manual Batch & AI Cluster Categorization */}
+      {undoToast && (
+        <div
+          key={undoToast.id}
+          className={`wk-undo-toast ${undoToast.tone === 'warning' ? 'is-warning' : ''} ${
+            showInboxBatchBar ? 'has-batchbar' : ''
+          }`}
+          role="status"
+          aria-live="polite"
+          onMouseEnter={handlePauseUndoTimer}
+          onMouseLeave={handleResumeUndoTimer}
+        >
+          <span className="wk-undo-toast__ico" aria-hidden="true">
+            {undoToast.tone === 'warning' ? <RiErrorWarningLine size={15} /> : <RiCheckLine size={15} />}
+          </span>
+          <span className="wk-undo-toast__text">{undoToast.summary}</span>
+          <button
+            type="button"
+            className="wk-undo-toast__btn"
+            disabled={undoing}
+            onClick={() => void handleUndoMove()}
+          >
+            {undoing ? (
+              <RiLoader4Line size={12.5} className="spin" aria-hidden="true" />
+            ) : (
+              <RiArrowGoBackLine size={12.5} aria-hidden="true" />
+            )}
+            <span>{undoing ? t('撤销中…', 'Undoing…') : t('撤销', 'Undo')}</span>
+          </button>
+          <button
+            type="button"
+            className="wk-undo-toast__close"
+            aria-label={t('关闭提示', 'Dismiss')}
+            disabled={undoing}
+            onClick={dismissUndoToast}
+          >
+            <RiCloseLine size={14} aria-hidden="true" />
+          </button>
+          {!undoing && <span className="wk-undo-toast__bar" aria-hidden="true" />}
+        </div>
+      )}
     </div>
   );
 }

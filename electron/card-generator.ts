@@ -11,13 +11,10 @@ import { cleanGeneratedScript, scriptLength } from './pace';
 import { renderPdfPageJpeg } from './pdf-image';
 import { roleText, SCRIPT_STYLE, speakerStylePrompt } from './script-style';
 import {
-  activeCardModel,
-  activeLlmProvider,
   currentSettings,
   llmSettings,
   ResolvedStudioAgentChannel,
   resolveLlmProfileAuth,
-  resolveStudioAgentForChannel,
 } from './settings';
 import { pdfPageFor } from './slide-pages';
 import {
@@ -193,24 +190,6 @@ export function buildExternalScriptLlmConfig(params: {
     isScriptOverride: false,
     ...(deps ? { deps } : {}),
   };
-}
-
-export function resolveExternalScriptLlmConfig(deps?: CardLlmDeps): CardLlmConfig {
-  const resolved = resolveStudioAgentForChannel('script', true);
-  const profileAuth =
-    resolved.engine === 'builtin' && resolved.isScriptOverride && resolved.builtinProfileId
-      ? resolveLlmProfileAuth(resolved.builtinProfileId)
-      : null;
-  return buildExternalScriptLlmConfig({
-    resolved,
-    profileAuth,
-    activeProvider: activeLlmProvider(),
-    activeModel: activeCardModel(),
-    globalLlm: llmSettings(),
-    globalGeminiApiKey: currentSettings().apiKey,
-    defaultUseCloudPdfUpload: usesCloudPdfUpload(),
-    deps,
-  });
 }
 
 const CLI_RETRYABLE_RE =
@@ -509,13 +488,31 @@ export async function generateTrims(
   return trims;
 }
 
+const WIKI_CONFLICT_SAFETY_NOTE =
+  '【口径冲突安全提醒】上述「待裁决口径冲突」中的争议数字/承诺尚未由团队最终裁决。撰稿时切勿将未决数字直接说成已确认定论；若本页触及冲突话题，请在提词卡 keyFacts 或口播措辞中温和提醒演讲者核对最新口径，避免替团队单方面拍板。';
+
+function mergeWikiDynamicBlock(recalledBlock?: string, conflictBlock?: string): string {
+  const recalled = recalledBlock?.trim() || '';
+  const conflict = conflictBlock?.trim() || '';
+  if (!conflict) return recalled;
+  const parts: string[] = [];
+  if (!recalled.includes(conflict)) {
+    parts.push(conflict);
+  }
+  if (recalled) {
+    parts.push(recalled);
+  }
+  parts.push(WIKI_CONFLICT_SAFETY_NOTE);
+  return parts.join('\n\n');
+}
+
 export function buildCardPromptParts(
   deck: Deck,
   slide: DeckSlide,
   instruction: string,
   target: ScriptTarget | null,
   visualKind: 'pdf' | 'image' | 'none',
-  wikiContext?: { stanceBlock: string; recalledBlock: string },
+  wikiContext?: { stanceBlock: string; recalledBlock: string; conflictBlock?: string },
 ): { staticPrefix: string; dynamicSuffix: string } {
   const outline = deck.slides
     .map((s) => `P${s.index}${s.hidden ? '（隐藏页）' : ''}：${s.title}｜${s.text.replace(/\s+/g, ' ').slice(0, 120)}`)
@@ -549,7 +546,8 @@ ${outline}${coachDirective ? `\n\n${coachDirective}` : ''}${wikiContext?.stanceB
 
 ${styleBlock}`;
 
-  const dynamicSuffix = `${wikiContext?.recalledBlock ? `${wikiContext.recalledBlock}\n\n` : ''}## 本次要生成的页面
+  const dynamicWikiBlock = mergeWikiDynamicBlock(wikiContext?.recalledBlock, wikiContext?.conflictBlock);
+  const dynamicSuffix = `${dynamicWikiBlock ? `${dynamicWikiBlock}\n\n` : ''}## 本次要生成的页面
 第 ${slide.index} 页（共 ${deck.slides.length} 页），${location}。${time}
 ${roleText(deck.slides, slide)}
 
@@ -613,7 +611,7 @@ export async function generateSlideCards(
   instruction = '',
   target: ScriptTarget | null = null,
   pdfPath?: string,
-  wikiContext?: { stanceBlock: string; recalledBlock: string },
+  wikiContext?: { stanceBlock: string; recalledBlock: string; conflictBlock?: string },
   signal?: AbortSignal,
   llmConfig?: CardLlmConfig,
 ): Promise<SlideCards> {
@@ -667,7 +665,7 @@ export async function generateScript(
   model: string,
   target: ScriptTarget,
   pdfPath?: string,
-  wikiContext?: { stanceBlock: string; recalledBlock: string },
+  wikiContext?: { stanceBlock: string; recalledBlock: string; conflictBlock?: string },
   signal?: AbortSignal,
   llmConfig?: CardLlmConfig,
 ): Promise<SlideCards['verbatim']> {
@@ -949,7 +947,7 @@ export function buildDeckCohesivePromptParts(params: {
   knownScriptsBySlideNumber?: Map<number, string>;
   prevWindowAnchors?: Array<{ slideNumber: number; title: string; script: string }>;
   hasCloudPdf?: boolean;
-  wikiContext?: { stanceBlock: string; recalledBlock: string };
+  wikiContext?: { stanceBlock: string; recalledBlock: string; conflictBlock?: string };
 }): { staticPrefix: string; dynamicSuffix: string } {
   const { deck, targetSlides, part, getTarget } = params;
   const { tone, speakerNotes, scriptStyle } = currentSettings();
@@ -1007,8 +1005,12 @@ ${styleBlock}${params.wikiContext?.stanceBlock ? `\n\n${params.wikiContext.stanc
   const prevWindowNums = new Set((params.prevWindowAnchors ?? []).map((a) => a.slideNumber));
   const dynamicBlocks: string[] = [];
 
-  if (params.wikiContext?.recalledBlock?.trim()) {
-    dynamicBlocks.push(params.wikiContext.recalledBlock.trim());
+  const dynamicWikiBlock = mergeWikiDynamicBlock(
+    params.wikiContext?.recalledBlock,
+    params.wikiContext?.conflictBlock,
+  );
+  if (dynamicWikiBlock) {
+    dynamicBlocks.push(dynamicWikiBlock);
   }
   if (params.narrativeArc?.trim()) {
     dynamicBlocks.push(`## 已确立的全篇叙事主线（请严格延续此脉络）\n${params.narrativeArc.trim()}`);
@@ -1090,7 +1092,7 @@ export async function generateDeckCardsCohesive(params: {
   getTarget: (slide: DeckSlide) => ScriptTarget | null;
   instruction?: string;
   pdfPath?: string;
-  wikiContext?: { stanceBlock: string; recalledBlock: string };
+  wikiContext?: { stanceBlock: string; recalledBlock: string; conflictBlock?: string };
   maxSingleShot?: number;
   windowSize?: number;
   llmConfig?: CardLlmConfig;

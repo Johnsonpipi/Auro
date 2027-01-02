@@ -125,7 +125,8 @@
   left: 0;
   right: 0;
   z-index: 12;
-  height: var(--app-topbar-height, 52px);
+  box-sizing: border-box;
+  height: var(--app-topbar-height, 56px);
   padding: 0 calc(20px + var(--win-controls-inset, 0px)) 0 20px;
   display: flex;
   align-items: center;
@@ -133,6 +134,8 @@
   border-bottom: none;
   box-shadow: none;
   background: transparent;
+  container-type: inline-size;
+  container-name: tpl-topbar;
   transition: padding-left var(--sidebar-dur, 280ms) var(--sidebar-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
@@ -173,13 +176,14 @@
 .tpl-topbar__crumb {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
+  flex: 0 1 auto;
   min-width: 0;
 }
 
 .tpl-topbar__badge {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -193,19 +197,20 @@
 .tpl-topbar__actions {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex: none;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .tpl-topbar-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 7px;
-  font: 500 12px/1 var(--font-sans);
+  gap: 6px;
+  height: var(--app-topbar-btn-height, 32px);
+  padding: 0 12px;
+  border-radius: 8px;
+  font: 500 13.5px/1 var(--font-sans);
   white-space: nowrap;
   flex: none;
   cursor: pointer;
@@ -229,7 +234,7 @@
 }
 
 .tpl-topbar-btn--create {
-  padding: 0 11px;
+  padding: 0 13px;
   border: 1px solid var(--tpl-card-border);
   background: var(--tpl-card-solid);
   color: var(--tpl-ink);
@@ -247,15 +252,86 @@
 }
 
 .tpl-page .topbar-mini-btn {
-  width: 28px;
-  height: 28px;
+  width: var(--app-topbar-btn-height, 32px);
+  height: var(--app-topbar-btn-height, 32px);
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--tpl-muted);
   box-shadow: none;
   transition: background 120ms ease, color 120ms ease;
+}
+
+/* Keep right-side search + view toggle on a crisp horizontal line at desktop widths */
+.tpl-toolbar .overview-toolbar__group--end {
+  flex-wrap: nowrap;
+}
+
+.tpl-toolbar .overview-search {
+  width: var(--overview-search-width, 244px);
+}
+
+/* Progressive Narrow Topbar Collapse — Zero Overlap Across macOS & Windows, ZH & EN */
+@container tpl-topbar (max-width: 620px) {
+  .tpl-topbar .ak-chip {
+    padding: 0 9px;
+    gap: 5px;
+    font-size: 12.5px;
+  }
+
+  .tpl-topbar .ak-chip__chev {
+    display: none;
+  }
+}
+
+@container tpl-topbar (max-width: 600px) {
+  .tpl-topbar:has(.ak-chip) .tpl-topbar-btn--ghost {
+    width: var(--app-topbar-btn-height, 32px);
+    padding: 0;
+  }
+
+  .tpl-topbar:has(.ak-chip) .tpl-topbar-btn--ghost .tpl-topbar__btn-label {
+    display: none;
+  }
+
+  .tpl-topbar__actions {
+    gap: 6px;
+  }
+
+  .tpl-topbar .ak-chip {
+    max-width: 128px;
+  }
+}
+
+@container tpl-topbar (max-width: 470px) {
+  .tpl-topbar-btn--ghost {
+    width: var(--app-topbar-btn-height, 32px);
+    padding: 0;
+  }
+
+  .tpl-topbar-btn--ghost .tpl-topbar__btn-label {
+    display: none;
+  }
+
+  .tpl-topbar-btn--create {
+    padding: 0 10px;
+    font-size: 13px;
+  }
+}
+
+@container overview-toolbar (max-width: 720px) {
+  .tpl-toolbar .overview-search {
+    flex: 1 1 180px;
+    width: auto;
+    max-width: none;
+  }
+}
+
+@container overview-toolbar (max-width: 480px) {
+  .tpl-toolbar .overview-toolbar__group--end {
+    flex-wrap: wrap;
+  }
 }
 
 .tpl-page .topbar-mini-btn:hover {
@@ -306,14 +382,14 @@
 
 .tpl-section__title-wrap h2 {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--tpl-ink-sub);
   letter-spacing: -0.01em;
 }
 
 .tpl-section__count {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
@@ -650,8 +726,8 @@
 
 .tpl-card__vibe {
   margin: 0;
-  font-size: 12px;
-  line-height: 17px;
+  font-size: 12.5px;
+  line-height: 18px;
   color: var(--tpl-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -663,8 +739,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 12px;
-  line-height: 17px;
+  font-size: 12.5px;
+  line-height: 18px;
   font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
   color: var(--tpl-muted);

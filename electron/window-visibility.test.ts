@@ -17,10 +17,16 @@ import {
   applySwapDisplays,
   applyToggleClickThrough,
   applyTogglePrompter,
+  clampOverlayDisplayId,
   createRuntimeControlState,
+  DEFAULT_PRESENTATION_DISPLAY_CONFIG,
+  deriveDecoupledDisplayContext,
   deriveDisplayContext,
+  type DecoupledDisplayInput,
   type DerivedContext,
   type DisplayDescriptor,
+  resolveAutoDisplayConfig,
+  resolveDecoupledWindowVisibility,
   resolveSafeOverlayDisplay,
   resolveWindowVisibility,
 } from './window-visibility';
@@ -608,6 +614,9 @@ test('settings.ts migrates legacy hud.scriptLayout/hud.style, clamps console.fon
     assert.deepEqual(settings.consoleSettings(), {
       theme: 'light', // inferred from hud.style === 'light'
       fontSize: 20,
+      fillScreen: true,
+      splitRatio: 58,
+      slideStripOpen: false,
     });
     assert.equal(settings.hudAppearance().scriptLayout, 'paragraph');
     assert.equal('qaDock' in settings.hudAppearance(), false);
@@ -647,6 +656,9 @@ test('settings.ts migrates legacy hud.scriptLayout/hud.style, clamps console.fon
     assert.deepEqual(settings.consoleSettings(), {
       theme: 'dark',
       fontSize: 30,
+      fillScreen: true,
+      splitRatio: 58,
+      slideStripOpen: false,
     });
     assert.equal(settings.hudAppearance().scriptLayout, 'beats');
 
@@ -1138,6 +1150,31 @@ test('main.ts integration: presenter:update-prefs whitelist, Mini blackout/swap 
         ...actual,
         findInternalDisplay: () => dInternal,
         probeDisplayMirroring: async () => mirrorProbeResult,
+        probeDisplayTopology: async (list?: readonly Electron.Display[]) => {
+          const all = (list ?? (displays as unknown as Electron.Display[])) as Electron.Display[];
+          if (mirrorProbeResult === 'unknown') {
+            return actual.buildFailClosedTopologySnapshot(all, { primaryDisplayId: all[0]?.id ?? null });
+          }
+          const mirrored = mirrorProbeResult === 'mirrored';
+          const items = all.map((d, idx) => ({
+            id: d.id,
+            label: d.label || 'Display',
+            bounds: d.bounds,
+            workArea: d.workArea,
+            scaleFactor: d.scaleFactor ?? 1,
+            internal: Boolean(d.internal),
+            primary: idx === 0,
+            isMirrored: mirrored,
+            mirrorCount: mirrored ? 2 : 1,
+          }));
+          return {
+            probeStatus: 'ok' as const,
+            displays: items,
+            mirroredDisplayIds: mirrored ? items.map((d) => d.id) : [],
+            safeDisplayIds: mirrored ? [] : items.map((d) => d.id),
+            fingerprint: actual.buildTopologyFingerprint(items),
+          };
+        },
       };
     }
     if (request === './ppt-bridge') {
@@ -1322,7 +1359,13 @@ test('main.ts integration: presenter:update-prefs whitelist, Mini blackout/swap 
       studioAgent: { cliBin: '/evil/bin' },
     });
     const presState = ipcHandlers.get('presenter:get-state')!(makeEvent(presenterWinMock)) as PresenterState;
-    assert.deepEqual(presState.console, { theme: 'dark', fontSize: 26 });
+    assert.deepEqual(presState.console, {
+      theme: 'dark',
+      fontSize: 26,
+      fillScreen: true,
+      splitRatio: 58,
+      slideStripOpen: false,
+    });
     assert.equal(presState.prompter?.scriptLayout, 'paragraph');
     assert.equal(presState.prompter?.autoShowOnPresent, true, 'disallowed prompter.autoShowOnPresent must be dropped');
     assert.equal(presState.prompter?.mode, 'guidance', 'disallowed prompter.mode must be dropped');
@@ -1409,6 +1452,9 @@ test('main.ts integration: presenter:update-prefs whitelist, Mini blackout/swap 
     assert.equal(hudWin.visible, false);
     assert.equal(miniWin.visible, false);
     assert.equal(prepWin.visible, true);
+
+    // Reset persisted display profile (HUD preference + swapped display) back to default auto before Regression (#22)
+    await ipcHandlers.get('display:set-config')!(makeEvent(prepWin), { reset: true });
 
     // Regression (#22): flipping stage.active on identical PptState (PowerPoint <-> Stage on same deck/slide)
     // must NOT return early from syncEffectivePpt(); it must transition player, sessionDualSurface, and visibility.
@@ -1764,6 +1810,32 @@ test('main.ts + real StagePlayer regressions: startup mirror probing (P1 #2), sc
         ...actual,
         findInternalDisplay: () => dInternal,
         probeDisplayMirroring,
+        probeDisplayTopology: async (list?: readonly Electron.Display[]) => {
+          const probe = await probeDisplayMirroring();
+          const all = (list ?? (displays as unknown as Electron.Display[])) as Electron.Display[];
+          if (probe === 'unknown') {
+            return actual.buildFailClosedTopologySnapshot(all, { primaryDisplayId: all[0]?.id ?? null });
+          }
+          const mirrored = probe === 'mirrored';
+          const items = all.map((d, idx) => ({
+            id: d.id,
+            label: d.label || 'Display',
+            bounds: d.bounds,
+            workArea: d.workArea,
+            scaleFactor: d.scaleFactor ?? 1,
+            internal: Boolean(d.internal),
+            primary: idx === 0,
+            isMirrored: mirrored,
+            mirrorCount: mirrored ? 2 : 1,
+          }));
+          return {
+            probeStatus: 'ok' as const,
+            displays: items,
+            mirroredDisplayIds: mirrored ? items.map((d) => d.id) : [],
+            safeDisplayIds: mirrored ? [] : items.map((d) => d.id),
+            fingerprint: actual.buildTopologyFingerprint(items),
+          };
+        },
       };
     }
     if (request === './ppt-bridge') {
@@ -1991,4 +2063,779 @@ test('Presenter Console reuses paceNeedsLook when showClock is false (Codex P2 #
   assert.match(hudSrc, /export function paceNeedsLook\(/);
   assert.match(presenterSrc, /import\s*\{\s*paceNeedsLook\s*\}\s*from\s*'\.\.\/shared\/HudPanel'/);
   assert.match(presenterSrc, /const shouldShowClock = Boolean\(pace && \(showClock \|\| paceNeedsLook\(pace\)\)\)/);
+});
+
+// ── 6. 2-Axis Decoupled Multi-Display & Per-Display Mirror Safety Engine ─────
+
+const MAC_MIRRORED_A: DisplayDescriptor = {
+  id: 101,
+  internal: true,
+  primary: true,
+  isMirrored: true,
+  mirrorCount: 2,
+  label: 'Built-in Retina Display (Mirrored)',
+};
+const SAFE_EXT_C: DisplayDescriptor = {
+  id: 103,
+  internal: false,
+  primary: false,
+  isMirrored: false,
+  mirrorCount: 1,
+  label: 'Dell U2723QE',
+};
+const SAFE_INTERNAL_A: DisplayDescriptor = {
+  id: 201,
+  internal: true,
+  primary: true,
+  isMirrored: false,
+  mirrorCount: 1,
+  label: 'Built-in Retina Display',
+};
+const MIRRORED_EXT_B: DisplayDescriptor = {
+  id: 202,
+  internal: false,
+  primary: false,
+  isMirrored: true,
+  mirrorCount: 2,
+  label: 'HDMI Projector (Mirrored)',
+};
+const SAFE_EXT_B: DisplayDescriptor = {
+  id: 204,
+  internal: false,
+  primary: false,
+  isMirrored: false,
+  mirrorCount: 1,
+  label: 'LG 4K',
+};
+const CLAMSHELL_PRIMARY: DisplayDescriptor = {
+  id: 301,
+  internal: false,
+  primary: true,
+  isMirrored: false,
+  mirrorCount: 1,
+  label: 'Studio Display',
+};
+const CLAMSHELL_SECONDARY: DisplayDescriptor = {
+  id: 302,
+  internal: false,
+  primary: false,
+  isMirrored: false,
+  mirrorCount: 1,
+  label: 'Projector HDMI',
+};
+
+function makeDecoupledInput(overrides: Partial<DecoupledDisplayInput> = {}): DecoupledDisplayInput {
+  return {
+    displays: [MAC_MIRRORED_A, SAFE_EXT_C],
+    probeStatus: 'ok',
+    mirrorFuseEnabled: true,
+    policy: 'smart-isolate',
+    config: { ...DEFAULT_PRESENTATION_DISPLAY_CONFIG },
+    mirrorOverrideDisplayId: null,
+    optimisticHideActive: false,
+    player: 'stage',
+    ...overrides,
+  };
+}
+
+function makeLiveStageState(): ReturnType<typeof createRuntimeControlState> {
+  return applyPresentationTransition(createRuntimeControlState(), {
+    wasPresenting: false,
+    prevPlayer: 'none',
+    nextPptKind: 'none',
+    nextStageActive: true,
+    prepVisible: true,
+    mirrorFused: false,
+    autoShowOnPresent: true,
+  }).state;
+}
+
+function makeLivePptState(): ReturnType<typeof createRuntimeControlState> {
+  return applyPresentationTransition(createRuntimeControlState(), {
+    wasPresenting: false,
+    prevPlayer: 'none',
+    nextPptKind: 'show',
+    nextStageActive: false,
+    prepVisible: true,
+    mirrorFused: false,
+    autoShowOnPresent: true,
+  }).state;
+}
+
+test('resolveAutoDisplayConfig handles partial mirror, multi-extended, clamshell, single, full mirror, and unknown probe', () => {
+  // Case 1a: 3-screen partial mirror (A+B mirrored internal, C safe external)
+  assert.deepEqual(resolveAutoDisplayConfig([MAC_MIRRORED_A, SAFE_EXT_C], 'ok', 'stage'), {
+    stageDisplayId: MAC_MIRRORED_A.id,
+    prompterDisplayId: SAFE_EXT_C.id,
+    defaultPrompterMode: 'console',
+  });
+  assert.deepEqual(resolveAutoDisplayConfig([MAC_MIRRORED_A, SAFE_EXT_C], 'ok', 'powerpoint'), {
+    stageDisplayId: MAC_MIRRORED_A.id,
+    prompterDisplayId: SAFE_EXT_C.id,
+    defaultPrompterMode: 'hud',
+  });
+
+  // Case 1b: 3-screen partial mirror (B+C mirrored external, A safe internal) -> prefers internal for prompter
+  assert.deepEqual(resolveAutoDisplayConfig([MIRRORED_EXT_B, SAFE_EXT_C, SAFE_INTERNAL_A], 'ok', 'stage'), {
+    stageDisplayId: MIRRORED_EXT_B.id,
+    prompterDisplayId: SAFE_INTERNAL_A.id,
+    defaultPrompterMode: 'console',
+  });
+
+  // Case 2a: Dual extended (internal + external)
+  assert.deepEqual(resolveAutoDisplayConfig([SAFE_INTERNAL_A, SAFE_EXT_B], 'ok', 'stage'), {
+    stageDisplayId: SAFE_EXT_B.id,
+    prompterDisplayId: SAFE_INTERNAL_A.id,
+    defaultPrompterMode: 'console',
+  });
+
+  // Case 2b: Clamshell 2-screen extended (0 internal) -> distinct primary speaker & secondary stage
+  assert.deepEqual(resolveAutoDisplayConfig([CLAMSHELL_PRIMARY, CLAMSHELL_SECONDARY], 'ok', 'stage'), {
+    stageDisplayId: CLAMSHELL_SECONDARY.id,
+    prompterDisplayId: CLAMSHELL_PRIMARY.id,
+    defaultPrompterMode: 'console',
+  });
+
+  // Case 2c: Clamshell with no primary flags -> still picks two distinct displays
+  const extNoPrimaryA: DisplayDescriptor = { id: 401, internal: false, isMirrored: false };
+  const extNoPrimaryB: DisplayDescriptor = { id: 402, internal: false, isMirrored: false };
+  const clamshellNoPrimary = resolveAutoDisplayConfig([extNoPrimaryA, extNoPrimaryB], 'ok', 'stage');
+  assert.equal(clamshellNoPrimary.prompterDisplayId, 401);
+  assert.equal(clamshellNoPrimary.stageDisplayId, 402);
+  assert.notEqual(clamshellNoPrimary.stageDisplayId, clamshellNoPrimary.prompterDisplayId);
+
+  // Case 3: Single unmirrored -> same screen, always 'hud' (never opaque console)
+  assert.deepEqual(resolveAutoDisplayConfig([SAFE_INTERNAL_A], 'ok', 'stage'), {
+    stageDisplayId: SAFE_INTERNAL_A.id,
+    prompterDisplayId: SAFE_INTERNAL_A.id,
+    defaultPrompterMode: 'hud',
+  });
+
+  // Case 4a: Full mirror (1 logical mirrored display, 0 safe) -> prompter null (fail-closed)
+  assert.deepEqual(resolveAutoDisplayConfig([MAC_MIRRORED_A], 'ok', 'stage'), {
+    stageDisplayId: MAC_MIRRORED_A.id,
+    prompterDisplayId: null,
+    defaultPrompterMode: 'hud',
+  });
+
+  // Case 4b: Unknown probe -> prompter null (fail-closed)
+  assert.deepEqual(resolveAutoDisplayConfig([SAFE_INTERNAL_A, SAFE_EXT_B], 'unknown', 'stage'), {
+    stageDisplayId: SAFE_INTERNAL_A.id,
+    prompterDisplayId: null,
+    defaultPrompterMode: 'hud',
+  });
+
+  // Case 4c: Empty displays
+  assert.deepEqual(resolveAutoDisplayConfig([], 'ok', 'none'), {
+    stageDisplayId: null,
+    prompterDisplayId: null,
+    defaultPrompterMode: 'hud',
+  });
+});
+
+test('3-screen partial mirror (A+B mirrored, C safe): Stage on A, Console on C, mirrorFused=false, pointerSyncEligible=true', () => {
+  const ctx = deriveDecoupledDisplayContext(makeDecoupledInput());
+  assert.equal(ctx.topology, 'partial-mirrored');
+  assert.deepEqual(ctx.mirroredDisplayIds, [MAC_MIRRORED_A.id]);
+  assert.deepEqual(ctx.safeDisplayIds, [SAFE_EXT_C.id]);
+  assert.equal(ctx.stageDisplayId, MAC_MIRRORED_A.id);
+  assert.equal(ctx.prompterDisplayId, SAFE_EXT_C.id);
+  assert.equal(ctx.effectivePrompterMode, 'console');
+  assert.equal(ctx.mirrorFused, false);
+  assert.deepEqual(ctx.allowedOverlayDisplayIds, [SAFE_EXT_C.id]);
+  assert.deepEqual(ctx.safety, {
+    allowed: true,
+    fused: false,
+    warnOnly: false,
+    reason: 'partial-mirrored-safe',
+    targetDisplayId: SAFE_EXT_C.id,
+    suggestedSafeDisplayId: null,
+    overrideActive: false,
+  });
+
+  const liveState = makeLiveStageState();
+  const vis = resolveDecoupledWindowVisibility(ctx, liveState, {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(vis.showPresenterConsole, true);
+  assert.equal(vis.showFloatingHud, false);
+  assert.equal(vis.showMiniController, false);
+  assert.equal(vis.showPrepWindow, false);
+  assert.equal(vis.prompterActive, true);
+  assert.equal(vis.activePrompterSurface, 'console');
+  assert.equal(vis.safeOverlayDisplayId, SAFE_EXT_C.id);
+  assert.deepEqual(vis.allowedOverlayDisplayIds, [SAFE_EXT_C.id]);
+  assert.equal(vis.stageDisplayId, MAC_MIRRORED_A.id);
+  assert.equal(vis.prompterDisplayId, SAFE_EXT_C.id);
+  assert.equal(vis.effectivePrompterMode, 'console');
+  assert.equal(vis.pointerSyncEligible, true);
+  assert.equal(vis.statusCode, 'console-live');
+
+  // Idle standby on 3-screen partial mirror reports 'partial-mirrored-safe' and fences overlays to C
+  const idleCtx = deriveDecoupledDisplayContext(makeDecoupledInput({ player: 'none' }));
+  const idleVis = resolveDecoupledWindowVisibility(idleCtx, createRuntimeControlState(), {
+    presentationActive: false,
+    player: 'none',
+    stealth: true,
+  });
+  assert.equal(idleVis.statusCode, 'partial-mirrored-safe');
+  assert.equal(idleVis.safeOverlayDisplayId, SAFE_EXT_C.id);
+  assert.equal(idleVis.pointerSyncEligible, false);
+  assert.equal(idleVis.showPrepWindow, true);
+});
+
+test('3-screen partial mirror with prompterMode=none runs pure Stage with zero prompter windows', () => {
+  const ctx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      config: { stageDisplayId: 'auto', prompterMode: 'none', prompterDisplayId: 'auto' },
+    }),
+  );
+  assert.equal(ctx.topology, 'partial-mirrored');
+  assert.equal(ctx.effectivePrompterMode, 'none');
+  assert.equal(ctx.mirrorFused, false);
+  assert.equal(ctx.safety.allowed, true);
+  assert.equal(ctx.safety.fused, false);
+  assert.equal(ctx.safety.reason, 'prompter-disabled');
+  assert.deepEqual(ctx.allowedOverlayDisplayIds, [SAFE_EXT_C.id]);
+
+  const vis = resolveDecoupledWindowVisibility(ctx, makeLiveStageState(), {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(vis.showPresenterConsole, false);
+  assert.equal(vis.showFloatingHud, false);
+  assert.equal(vis.prompterActive, false);
+  assert.equal(vis.activePrompterSurface, 'none');
+  assert.equal(vis.pointerSyncEligible, false);
+  assert.equal(vis.safeOverlayDisplayId, SAFE_EXT_C.id);
+  assert.equal(vis.showMiniController, true, 'Mini Controller remains available on safe unmirrored display C');
+
+  // Full mirror with prompterMode=none: zero prompter windows AND never leaks Mini onto mirrored projector
+  const fullMirrorNoneCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [MAC_MIRRORED_A],
+      config: { stageDisplayId: 'auto', prompterMode: 'none', prompterDisplayId: 'auto' },
+    }),
+  );
+  assert.equal(fullMirrorNoneCtx.safety.reason, 'prompter-disabled');
+  assert.deepEqual(fullMirrorNoneCtx.allowedOverlayDisplayIds, []);
+  const fullMirrorNoneVis = resolveDecoupledWindowVisibility(fullMirrorNoneCtx, makeLiveStageState(), {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(fullMirrorNoneVis.showPresenterConsole, false);
+  assert.equal(fullMirrorNoneVis.showFloatingHud, false);
+  assert.equal(fullMirrorNoneVis.showMiniController, false);
+  assert.equal(fullMirrorNoneVis.prompterActive, false);
+});
+
+test('3-screen partial mirror with prompterMode=hud locks Floating HUD and Mini onto safe C', () => {
+  const ctx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      config: { stageDisplayId: 'auto', prompterMode: 'hud', prompterDisplayId: 'auto' },
+    }),
+  );
+  assert.equal(ctx.effectivePrompterMode, 'hud');
+  assert.equal(ctx.mirrorFused, false);
+  assert.equal(ctx.safety.reason, 'partial-mirrored-safe');
+  assert.deepEqual(ctx.allowedOverlayDisplayIds, [SAFE_EXT_C.id]);
+
+  const vis = resolveDecoupledWindowVisibility(ctx, makeLiveStageState(), {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(vis.showPresenterConsole, false);
+  assert.equal(vis.showFloatingHud, true);
+  assert.equal(vis.showMiniController, true);
+  assert.equal(vis.prompterActive, true);
+  assert.equal(vis.activePrompterSurface, 'hud');
+  assert.equal(vis.safeOverlayDisplayId, SAFE_EXT_C.id);
+  assert.deepEqual(vis.allowedOverlayDisplayIds, [SAFE_EXT_C.id]);
+  assert.equal(vis.pointerSyncEligible, false);
+  assert.equal(vis.statusCode, 'hud-live');
+});
+
+test('3-screen partial mirror with PowerPoint (no Stage) locks HUD onto safe C even if config says console', () => {
+  const ctx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      player: 'powerpoint',
+      config: { stageDisplayId: 'auto', prompterMode: 'console', prompterDisplayId: 'auto' },
+    }),
+  );
+  assert.equal(ctx.topology, 'partial-mirrored');
+  assert.equal(ctx.prompterDisplayId, SAFE_EXT_C.id);
+  assert.equal(ctx.effectivePrompterMode, 'hud');
+  assert.equal(ctx.mirrorFused, false);
+  assert.equal(ctx.safety.reason, 'partial-mirrored-safe');
+
+  const vis = resolveDecoupledWindowVisibility(ctx, makeLivePptState(), {
+    presentationActive: true,
+    player: 'powerpoint',
+    stealth: true,
+  });
+  assert.equal(vis.showPresenterConsole, false);
+  assert.equal(vis.showFloatingHud, true);
+  assert.equal(vis.showMiniController, true);
+  assert.equal(vis.safeOverlayDisplayId, SAFE_EXT_C.id);
+  assert.deepEqual(vis.allowedOverlayDisplayIds, [SAFE_EXT_C.id]);
+  assert.equal(vis.pointerSyncEligible, false);
+  assert.equal(vis.statusCode, 'hud-live');
+});
+
+test('3-screen partial mirror where user explicitly picks mirrored A for prompter blocks with suggestedSafeDisplayId=C', () => {
+  const ctx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      config: { stageDisplayId: 'auto', prompterMode: 'hud', prompterDisplayId: MAC_MIRRORED_A.id },
+    }),
+  );
+  assert.equal(ctx.topology, 'partial-mirrored');
+  assert.equal(ctx.prompterDisplayId, MAC_MIRRORED_A.id);
+  assert.equal(ctx.mirrorFused, true);
+  assert.deepEqual(ctx.safety, {
+    allowed: false,
+    fused: true,
+    warnOnly: false,
+    reason: 'mirrored-display-blocked',
+    targetDisplayId: MAC_MIRRORED_A.id,
+    suggestedSafeDisplayId: SAFE_EXT_C.id,
+    overrideActive: false,
+  });
+  assert.deepEqual(ctx.allowedOverlayDisplayIds, [SAFE_EXT_C.id]);
+
+  const vis = resolveDecoupledWindowVisibility(ctx, makeLiveStageState(), {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(vis.showPresenterConsole, false);
+  assert.equal(vis.showFloatingHud, false);
+  assert.equal(vis.showMiniController, false);
+  assert.equal(vis.showPrepWindow, false);
+  assert.equal(vis.statusCode, 'mirror-fused');
+  assert.equal(vis.pointerSyncEligible, false);
+  assert.equal(vis.safety.suggestedSafeDisplayId, SAFE_EXT_C.id);
+
+  // Explicit session override for mirrored A allows HUD with warnOnly=true and statusCode='mirror-override'
+  const overrideCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      config: { stageDisplayId: 'auto', prompterMode: 'console', prompterDisplayId: MAC_MIRRORED_A.id },
+      mirrorOverrideDisplayId: MAC_MIRRORED_A.id,
+    }),
+  );
+  assert.equal(overrideCtx.mirrorFused, false);
+  assert.equal(overrideCtx.effectivePrompterMode, 'hud', 'same-screen console over Stage A downgrades to hud');
+  assert.deepEqual(overrideCtx.safety, {
+    allowed: true,
+    fused: false,
+    warnOnly: true,
+    reason: 'override-active',
+    targetDisplayId: MAC_MIRRORED_A.id,
+    suggestedSafeDisplayId: SAFE_EXT_C.id,
+    overrideActive: true,
+  });
+  const overrideVis = resolveDecoupledWindowVisibility(overrideCtx, makeLiveStageState(), {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(overrideVis.showPresenterConsole, false);
+  assert.equal(overrideVis.showFloatingHud, true);
+  assert.equal(overrideVis.statusCode, 'mirror-override');
+  assert.equal(overrideVis.pointerSyncEligible, false);
+});
+
+test('3-screen partial mirror unplug C transitions cleanly: live Console -> probing (0ms hide, no Prep flash) -> mirrored (full fuse)', () => {
+  const liveState = makeLiveStageState();
+  const savedConfig = {
+    stageDisplayId: MAC_MIRRORED_A.id,
+    prompterMode: 'console' as const,
+    prompterDisplayId: SAFE_EXT_C.id,
+  };
+
+  // Step 1: Active on partial mirror -> Console live on C
+  const beforeUnplugCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({ displays: [MAC_MIRRORED_A, SAFE_EXT_C], config: savedConfig }),
+  );
+  const beforeVis = resolveDecoupledWindowVisibility(beforeUnplugCtx, liveState, {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(beforeVis.showPresenterConsole, true);
+  assert.equal(beforeVis.pointerSyncEligible, true);
+
+  // Step 2: C unplugged -> optimisticHideActive triggers 0ms probing hide without flashing Prep
+  const probingCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [MAC_MIRRORED_A],
+      config: savedConfig,
+      optimisticHideActive: true,
+    }),
+  );
+  assert.equal(probingCtx.topology, 'probing');
+  assert.deepEqual(probingCtx.allowedOverlayDisplayIds, []);
+  const probingVis = resolveDecoupledWindowVisibility(probingCtx, liveState, {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(probingVis.showPresenterConsole, false);
+  assert.equal(probingVis.showFloatingHud, false);
+  assert.equal(probingVis.showMiniController, false);
+  assert.equal(probingVis.showPrepWindow, false, 'probing must never flash collapsed Prep onto projector');
+  assert.equal(probingVis.pointerSyncEligible, false);
+  assert.deepEqual(probingVis.allowedOverlayDisplayIds, []);
+
+  // Step 3: Probe finishes with only mirrored A remaining -> full mirror fuse
+  const fusedCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [MAC_MIRRORED_A],
+      config: savedConfig,
+      optimisticHideActive: false,
+    }),
+  );
+  assert.equal(fusedCtx.topology, 'mirrored');
+  assert.equal(fusedCtx.prompterDisplayId, null);
+  assert.equal(fusedCtx.mirrorFused, true);
+  assert.equal(fusedCtx.safety.reason, 'all-mirrored-blocked');
+  assert.deepEqual(fusedCtx.allowedOverlayDisplayIds, []);
+
+  const fusedVis = resolveDecoupledWindowVisibility(fusedCtx, liveState, {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(fusedVis.showPresenterConsole, false);
+  assert.equal(fusedVis.showFloatingHud, false);
+  assert.equal(fusedVis.showMiniController, false);
+  assert.equal(fusedVis.showPrepWindow, false, 'must never pop Prep onto mirrored projector while presenting');
+  assert.equal(fusedVis.statusCode, 'mirror-fused');
+  assert.equal(fusedVis.pointerSyncEligible, false);
+
+  // Step 4: Presentation exits while still mirrored -> anti-lockout restores Prep
+  const idleAfterExit = resolveDecoupledWindowVisibility(
+    deriveDecoupledDisplayContext(
+      makeDecoupledInput({ displays: [MAC_MIRRORED_A], config: savedConfig, player: 'none' }),
+    ),
+    liveState,
+    { presentationActive: false, player: 'none', stealth: true },
+  );
+  assert.equal(idleAfterExit.showPrepWindow, true);
+  assert.equal(idleAfterExit.statusCode, 'mirror-fused');
+});
+
+test('2-screen full mirror, session override, strict-all policy, warn-only policy, probe unknown, and master fuse toggle', () => {
+  const liveState = makeLiveStageState();
+
+  // 2-screen full mirror (default smart-isolate) -> all-mirrored-blocked
+  const fullMirrorCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({ displays: [MAC_MIRRORED_A] }),
+  );
+  assert.equal(fullMirrorCtx.topology, 'mirrored');
+  assert.equal(fullMirrorCtx.mirrorFused, true);
+  assert.equal(fullMirrorCtx.safety.reason, 'all-mirrored-blocked');
+  assert.equal(fullMirrorCtx.safety.suggestedSafeDisplayId, null);
+  assert.deepEqual(fullMirrorCtx.allowedOverlayDisplayIds, []);
+  const fullMirrorVis = resolveDecoupledWindowVisibility(fullMirrorCtx, liveState, {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(fullMirrorVis.showFloatingHud, false);
+  assert.equal(fullMirrorVis.statusCode, 'mirror-fused');
+
+  // 2-screen full mirror with explicit session override on display A -> override-active (warnOnly=true)
+  const fullOverrideCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [MAC_MIRRORED_A],
+      mirrorOverrideDisplayId: MAC_MIRRORED_A.id,
+    }),
+  );
+  assert.equal(fullOverrideCtx.mirrorFused, false);
+  assert.equal(fullOverrideCtx.prompterDisplayId, MAC_MIRRORED_A.id);
+  assert.equal(fullOverrideCtx.effectivePrompterMode, 'hud');
+  assert.deepEqual(fullOverrideCtx.safety, {
+    allowed: true,
+    fused: false,
+    warnOnly: true,
+    reason: 'override-active',
+    targetDisplayId: MAC_MIRRORED_A.id,
+    suggestedSafeDisplayId: null,
+    overrideActive: true,
+  });
+  assert.deepEqual(fullOverrideCtx.allowedOverlayDisplayIds, [MAC_MIRRORED_A.id]);
+  const fullOverrideVis = resolveDecoupledWindowVisibility(fullOverrideCtx, liveState, {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(fullOverrideVis.showFloatingHud, true);
+  assert.equal(fullOverrideVis.showPresenterConsole, false);
+  assert.equal(fullOverrideVis.statusCode, 'mirror-override');
+
+  // Stale override display ID (e.g. disconnected monitor) must NOT bypass fuse
+  const staleOverrideCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [MAC_MIRRORED_A],
+      mirrorOverrideDisplayId: 9999,
+    }),
+  );
+  assert.equal(staleOverrideCtx.mirrorFused, true);
+  assert.equal(staleOverrideCtx.safety.reason, 'all-mirrored-blocked');
+
+  // strict-all blocks EVEN on 3-screen partial mirror where safe C exists
+  const strictCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [MAC_MIRRORED_A, SAFE_EXT_C],
+      policy: 'strict-all',
+    }),
+  );
+  assert.equal(strictCtx.mirrorFused, true);
+  assert.equal(strictCtx.safety.allowed, false);
+  assert.equal(strictCtx.safety.reason, 'strict-policy-blocked');
+  assert.deepEqual(strictCtx.allowedOverlayDisplayIds, []);
+  const strictVis = resolveDecoupledWindowVisibility(strictCtx, liveState, {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(strictVis.showPresenterConsole, false);
+  assert.equal(strictVis.showFloatingHud, false);
+  assert.equal(strictVis.statusCode, 'mirror-fused');
+
+  // strict-all allows explicit override targeting C
+  const strictOverrideCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [MAC_MIRRORED_A, SAFE_EXT_C],
+      policy: 'strict-all',
+      mirrorOverrideDisplayId: SAFE_EXT_C.id,
+    }),
+  );
+  assert.equal(strictOverrideCtx.mirrorFused, false);
+  assert.equal(strictOverrideCtx.safety.reason, 'override-active');
+  assert.equal(strictOverrideCtx.safety.warnOnly, true);
+  assert.equal(strictOverrideCtx.safety.overrideActive, true);
+  assert.deepEqual(strictOverrideCtx.allowedOverlayDisplayIds, [SAFE_EXT_C.id]);
+
+  // warn-only allows mirrored display with warnOnly=true & overrideActive=false, and safe display with reason='safe'
+  const warnMirroredCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [MAC_MIRRORED_A],
+      policy: 'warn-only',
+    }),
+  );
+  assert.equal(warnMirroredCtx.mirrorFused, false);
+  assert.equal(warnMirroredCtx.safety.allowed, true);
+  assert.equal(warnMirroredCtx.safety.warnOnly, true);
+  assert.equal(warnMirroredCtx.safety.reason, 'override-active');
+  assert.equal(warnMirroredCtx.safety.overrideActive, false);
+  const warnMirroredVis = resolveDecoupledWindowVisibility(warnMirroredCtx, liveState, {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(warnMirroredVis.showFloatingHud, true);
+  assert.equal(warnMirroredVis.statusCode, 'mirror-override');
+
+  const warnSafeCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [MAC_MIRRORED_A, SAFE_EXT_C],
+      policy: 'warn-only',
+    }),
+  );
+  assert.equal(warnSafeCtx.safety.reason, 'safe');
+  assert.equal(warnSafeCtx.safety.warnOnly, false);
+
+  // probeStatus='unknown' fails closed under smart-isolate (even if override ID is set!)
+  const unknownCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [SAFE_INTERNAL_A, SAFE_EXT_B],
+      probeStatus: 'unknown',
+      mirrorOverrideDisplayId: SAFE_INTERNAL_A.id,
+    }),
+  );
+  assert.equal(unknownCtx.topology, 'mirrored');
+  assert.equal(unknownCtx.mirrorFused, true);
+  assert.equal(unknownCtx.safety.reason, 'probe-unknown-blocked');
+  assert.deepEqual(unknownCtx.allowedOverlayDisplayIds, []);
+
+  // Legacy master switch mirrorFuseEnabled=false bypasses mirror safety
+  const fuseDisabledCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [MAC_MIRRORED_A],
+      mirrorFuseEnabled: false,
+    }),
+  );
+  assert.equal(fuseDisabledCtx.mirrorFused, false);
+  assert.equal(fuseDisabledCtx.safety.allowed, true);
+  assert.equal(fuseDisabledCtx.safety.reason, 'safe');
+  assert.equal(fuseDisabledCtx.prompterDisplayId, MAC_MIRRORED_A.id);
+});
+
+test('single screen and same-screen explicit assignment auto-downgrade console to hud', () => {
+  const liveState = makeLiveStageState();
+
+  // Single screen with prompterMode='console' -> downgrades to 'hud'
+  const singleCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [SAFE_INTERNAL_A],
+      config: { stageDisplayId: 'auto', prompterMode: 'console', prompterDisplayId: 'auto' },
+    }),
+  );
+  assert.equal(singleCtx.topology, 'single');
+  assert.equal(singleCtx.stageDisplayId, SAFE_INTERNAL_A.id);
+  assert.equal(singleCtx.prompterDisplayId, SAFE_INTERNAL_A.id);
+  assert.equal(singleCtx.effectivePrompterMode, 'hud');
+  const singleVis = resolveDecoupledWindowVisibility(singleCtx, liveState, {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(singleVis.showPresenterConsole, false);
+  assert.equal(singleVis.showFloatingHud, true);
+  assert.equal(singleVis.pointerSyncEligible, false);
+  assert.equal(singleVis.safeOverlayDisplayId, null);
+  assert.equal(singleVis.statusCode, 'hud-live');
+
+  // Dual extended where user explicitly puts both Stage and Prompter on B -> downgrades console to hud
+  const sameScreenCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [SAFE_INTERNAL_A, SAFE_EXT_B],
+      config: { stageDisplayId: SAFE_EXT_B.id, prompterMode: 'console', prompterDisplayId: SAFE_EXT_B.id },
+    }),
+  );
+  assert.equal(sameScreenCtx.topology, 'dual-extended');
+  assert.equal(sameScreenCtx.stageDisplayId, SAFE_EXT_B.id);
+  assert.equal(sameScreenCtx.prompterDisplayId, SAFE_EXT_B.id);
+  assert.equal(sameScreenCtx.effectivePrompterMode, 'hud');
+  const sameScreenVis = resolveDecoupledWindowVisibility(sameScreenCtx, liveState, {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(sameScreenVis.showPresenterConsole, false);
+  assert.equal(sameScreenVis.showFloatingHud, true);
+  assert.equal(sameScreenVis.pointerSyncEligible, false);
+});
+
+test('Clamshell 2-screen extended (0 internal) assigns distinct Stage & Console with pointerSyncEligible=true', () => {
+  const ctx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: [CLAMSHELL_PRIMARY, CLAMSHELL_SECONDARY],
+    }),
+  );
+  assert.equal(ctx.topology, 'dual-extended');
+  assert.equal(ctx.prompterDisplayId, CLAMSHELL_PRIMARY.id);
+  assert.equal(ctx.stageDisplayId, CLAMSHELL_SECONDARY.id);
+  assert.notEqual(ctx.stageDisplayId, ctx.prompterDisplayId);
+  assert.equal(ctx.effectivePrompterMode, 'console');
+  assert.equal(ctx.mirrorFused, false);
+  assert.deepEqual(ctx.allowedOverlayDisplayIds, [CLAMSHELL_PRIMARY.id]);
+
+  const vis = resolveDecoupledWindowVisibility(ctx, makeLiveStageState(), {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(vis.showPresenterConsole, true);
+  assert.equal(vis.showFloatingHud, false);
+  assert.equal(vis.showMiniController, false);
+  assert.equal(vis.pointerSyncEligible, true);
+  assert.equal(vis.statusCode, 'console-live');
+});
+
+test('3-screen full extended supports multi-extended topology, arbitrary Stage/Prompter assignment, and collision-free auto fallback', () => {
+  const threeScreens = [SAFE_INTERNAL_A, SAFE_EXT_B, SAFE_EXT_C];
+  const liveState = makeLiveStageState();
+
+  // Arbitrary user assignment: Stage on C, Prompter on B
+  const customCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: threeScreens,
+      config: { stageDisplayId: SAFE_EXT_C.id, prompterMode: 'console', prompterDisplayId: SAFE_EXT_B.id },
+    }),
+  );
+  assert.equal(customCtx.topology, 'multi-extended');
+  assert.equal(customCtx.stageDisplayId, SAFE_EXT_C.id);
+  assert.equal(customCtx.prompterDisplayId, SAFE_EXT_B.id);
+  assert.equal(customCtx.effectivePrompterMode, 'console');
+  assert.deepEqual(customCtx.allowedOverlayDisplayIds, [SAFE_INTERNAL_A.id, SAFE_EXT_B.id]);
+
+  const customVis = resolveDecoupledWindowVisibility(customCtx, liveState, {
+    presentationActive: true,
+    player: 'stage',
+    stealth: true,
+  });
+  assert.equal(customVis.showPresenterConsole, true);
+  assert.equal(customVis.safeOverlayDisplayId, SAFE_EXT_B.id);
+  assert.equal(customVis.pointerSyncEligible, true);
+
+  // User picks internal A for Stage while leaving prompterDisplayId='auto' -> auto picks non-Stage safe display B
+  const autoPrompterCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: threeScreens,
+      config: { stageDisplayId: SAFE_INTERNAL_A.id, prompterMode: 'console', prompterDisplayId: 'auto' },
+    }),
+  );
+  assert.equal(autoPrompterCtx.stageDisplayId, SAFE_INTERNAL_A.id);
+  assert.equal(autoPrompterCtx.prompterDisplayId, SAFE_EXT_B.id);
+  assert.equal(autoPrompterCtx.effectivePrompterMode, 'console');
+
+  // User picks auto-stage display B for Prompter while leaving stageDisplayId='auto' -> auto shifts Stage off B
+  const autoStageCtx = deriveDecoupledDisplayContext(
+    makeDecoupledInput({
+      displays: threeScreens,
+      config: { stageDisplayId: 'auto', prompterMode: 'console', prompterDisplayId: SAFE_EXT_B.id },
+    }),
+  );
+  assert.equal(autoStageCtx.prompterDisplayId, SAFE_EXT_B.id);
+  assert.notEqual(autoStageCtx.stageDisplayId, SAFE_EXT_B.id);
+  assert.equal(autoStageCtx.effectivePrompterMode, 'console');
+});
+
+test('clampOverlayDisplayId enforces hard fence against mirrored, audience Stage, stale, and empty-allowlist moves', () => {
+  // Dragging within allowed display succeeds without clamping
+  assert.deepEqual(clampOverlayDisplayId(SAFE_EXT_C.id, [SAFE_EXT_C.id], SAFE_EXT_C.id), {
+    displayId: SAFE_EXT_C.id,
+    clamped: false,
+  });
+
+  // Dragging onto mirrored display A bounces back to safe display C
+  assert.deepEqual(clampOverlayDisplayId(MAC_MIRRORED_A.id, [SAFE_EXT_C.id], SAFE_EXT_C.id), {
+    displayId: SAFE_EXT_C.id,
+    clamped: true,
+  });
+
+  // Multiple safe displays respect explicit safe fallbackId
+  assert.deepEqual(clampOverlayDisplayId(MAC_MIRRORED_A.id, [SAFE_INTERNAL_A.id, SAFE_EXT_C.id], SAFE_EXT_C.id), {
+    displayId: SAFE_EXT_C.id,
+    clamped: true,
+  });
+
+  // Unsafe fallbackId (mirrored display) is never returned — falls back to allowedDisplayIds[0]
+  assert.deepEqual(clampOverlayDisplayId(MAC_MIRRORED_A.id, [SAFE_EXT_C.id], MAC_MIRRORED_A.id), {
+    displayId: SAFE_EXT_C.id,
+    clamped: true,
+  });
+
+  // Null / NaN / stale disconnected display ID clamps safely
+  assert.deepEqual(clampOverlayDisplayId(null, [SAFE_EXT_C.id], SAFE_EXT_C.id), {
+    displayId: SAFE_EXT_C.id,
+    clamped: true,
+  });
+  assert.deepEqual(clampOverlayDisplayId(Number.NaN, [SAFE_EXT_C.id], null), {
+    displayId: SAFE_EXT_C.id,
+    clamped: true,
+  });
+
+  // Empty allowed list (full mirror / probing / strict-all) fails closed to null
+  assert.deepEqual(clampOverlayDisplayId(MAC_MIRRORED_A.id, [], MAC_MIRRORED_A.id), {
+    displayId: null,
+    clamped: true,
+  });
 });

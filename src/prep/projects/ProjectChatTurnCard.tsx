@@ -117,12 +117,15 @@ function formatEffortTag(effort?: string): string {
   return effort || '';
 }
 
+const t = (zh: string, en: string) => (uiLocale() === 'en' ? en : zh);
+
 function hitToCitation(hit: WikiRetrievalHit): WikiChatCitation {
   if (hit.kind === 'page') {
     return {
       kind: 'page',
       label: hit.label,
       slug: PAGE_SLUG_SET.has(hit.id) ? (hit.id as WikiPageSlug) : undefined,
+      ...(hit.locator ? { locator: hit.locator } : {}),
       snippet: hit.snippet,
     };
   }
@@ -131,6 +134,7 @@ function hitToCitation(hit: WikiRetrievalHit): WikiChatCitation {
       kind: 'raw',
       label: hit.label,
       sourceId: hit.id,
+      ...(hit.locator ? { locator: hit.locator } : {}),
       snippet: hit.snippet,
     };
   }
@@ -139,6 +143,7 @@ function hitToCitation(hit: WikiRetrievalHit): WikiChatCitation {
       kind: 'qa',
       label: hit.label,
       qaId: hit.id,
+      ...(hit.locator ? { locator: hit.locator } : {}),
       snippet: hit.snippet,
     };
   }
@@ -146,6 +151,7 @@ function hitToCitation(hit: WikiRetrievalHit): WikiChatCitation {
     kind: 'conflict',
     label: hit.label,
     conflictId: hit.id,
+    ...(hit.locator ? { locator: hit.locator } : {}),
     snippet: hit.snippet,
   };
 }
@@ -236,11 +242,16 @@ function resolveToolCitation(
   }
 
   // read_raw_source
+  const byHit = allHits.find((h) => h.kind === 'raw' && (h.label === target || h.id === target));
   const byRaw = rawSources?.find((r) => r.name === target || r.id === target);
   if (byRaw) {
-    return { kind: 'raw', sourceId: byRaw.id, label: byRaw.name };
+    return {
+      kind: 'raw',
+      sourceId: byRaw.id,
+      label: byRaw.name,
+      ...(byHit?.locator ? { locator: byHit.locator } : {}),
+    };
   }
-  const byHit = allHits.find((h) => h.kind === 'raw' && (h.label === target || h.id === target));
   if (byHit) return hitToCitation(byHit);
   return null;
 }
@@ -279,19 +290,27 @@ const TraceRetrievalRow = memo(function TraceRetrievalRow({
 
       {hits.length > 0 && (
         <div className="wk-rt-chips">
-          {visibleHits.map((hit, idx) => (
-            <button
-              key={`${hit.kind}-${hit.id}-${idx}`}
-              type="button"
-              className={`wk-rt-chip wk-rt-chip--${hit.kind}`}
-              title={hit.snippet ? `${hit.label}\n${hit.snippet}` : tr('点击查看：{0}', hit.label)}
-              onClick={() => onNavigateCitation(hitToCitation(hit))}
-            >
-              <span className="wk-rt-chip__tag">{hitKindBadge(hit.kind)}</span>
-              <span className="wk-rt-chip__name">{hit.label}</span>
-              <RiArrowRightUpLine size={10} className="wk-rt-chip__arrow" aria-hidden="true" />
-            </button>
-          ))}
+          {visibleHits.map((hit, idx) => {
+            const labelWithLoc = hit.locator ? `${hit.label} · ${hit.locator}` : hit.label;
+            return (
+              <button
+                key={`${hit.kind}-${hit.id}-${hit.locator ?? ''}-${idx}`}
+                type="button"
+                className={`wk-rt-chip wk-rt-chip--${hit.kind}`}
+                title={hit.snippet ? `${labelWithLoc}\n${hit.snippet}` : tr('点击查看：{0}', labelWithLoc)}
+                onClick={() => onNavigateCitation(hitToCitation(hit))}
+              >
+                <span className="wk-rt-chip__tag">{hitKindBadge(hit.kind)}</span>
+                <span className="wk-rt-chip__name">{hit.label}</span>
+                {hit.locator && (
+                  <span className="wk-rt-chip__locator" title={hit.locator}>
+                    {hit.locator}
+                  </span>
+                )}
+                <RiArrowRightUpLine size={10} className="wk-rt-chip__arrow" aria-hidden="true" />
+              </button>
+            );
+          })}
           {hasOverflow && (
             <button
               type="button"
@@ -744,6 +763,22 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
   const modelPart = modelBase && effortTag ? `${modelBase} · ${effortTag}` : modelBase;
   const usageTooltip = [modelPart, usageText].filter(Boolean).join(' · ');
 
+  const locatedCitations = useMemo<WikiChatCitation[]>(() => {
+    const raw = message.citations;
+    if (!raw || raw.length === 0) return [];
+    const seen = new Set<string>();
+    const out: WikiChatCitation[] = [];
+    for (const c of raw) {
+      const loc = c.locator?.trim();
+      if (!loc) continue;
+      const key = `${c.kind}:${c.sourceId ?? c.slug ?? c.qaId ?? c.conflictId ?? c.label}:${loc}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(c);
+    }
+    return out;
+  }, [message.citations]);
+
   // Keep citations in a ref so `handleInlineCitation` keeps a stable identity across streaming snapshots
   // and never invalidates `ChatText`'s `inlineCtx` / `React.memo(MarkdownChunk)`.
   const citationsRef = useRef(message.citations);
@@ -1022,6 +1057,34 @@ export const ProjectChatTurnCard = memo(function ProjectChatTurnCard({
             citationStyle="numeric"
             onClickCitation={handleInlineCitation}
           />
+        </div>
+      )}
+
+      {/* Compact provenance pills for citations carrying exact page / sheet locators */}
+      {!live && !isError && locatedCitations.length > 0 && (
+        <div
+          className="wk-chat-provenance"
+          role="group"
+          aria-label={t('定位出处', 'Cited locations')}
+        >
+          {locatedCitations.map((c, idx) => {
+            const loc = c.locator!.trim();
+            const fullLabel = `${c.label} · ${loc}`;
+            return (
+              <button
+                key={`${c.kind}-${c.sourceId ?? c.slug ?? c.qaId ?? c.conflictId ?? c.label}-${loc}-${idx}`}
+                type="button"
+                className={`wk-cite-loc-pill wk-cite-loc-pill--${c.kind}`}
+                title={c.snippet ? `${fullLabel}\n${c.snippet}` : fullLabel}
+                onClick={() => onNavigateCitation(c)}
+              >
+                <RiFileTextLine size={11} className="wk-cite-loc-pill__ico" aria-hidden="true" />
+                <span className="wk-cite-loc-pill__label">{c.label}</span>
+                <span className="wk-cite-loc-pill__sep" aria-hidden="true">·</span>
+                <span className="wk-cite-loc-pill__loc">{loc}</span>
+              </button>
+            );
+          })}
         </div>
       )}
 

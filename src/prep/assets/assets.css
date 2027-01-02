@@ -159,7 +159,7 @@
   transform: scale(0.97);
 }
 
-/* ── Level-1 Page Shell & 52px Borderless Topbar (1:1 with TemplatesPage) ── */
+/* ── Level-1 Page Shell & 56px Borderless Topbar (1:1 with TemplatesPage) ── */
 
 .ast-page {
   position: relative;
@@ -178,7 +178,8 @@
   left: 0;
   right: 0;
   z-index: 12;
-  height: var(--app-topbar-height, 52px);
+  box-sizing: border-box;
+  height: var(--app-topbar-height, 56px);
   padding: 0 calc(20px + var(--win-controls-inset, 0px)) 0 20px;
   display: flex;
   align-items: center;
@@ -186,6 +187,8 @@
   border-bottom: none;
   box-shadow: none;
   background: transparent;
+  container-type: inline-size;
+  container-name: ast-topbar;
   transition: padding-left var(--sidebar-dur, 280ms) var(--sidebar-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
@@ -226,13 +229,14 @@
 .ast-topbar__crumb {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
+  flex: 0 1 auto;
   min-width: 0;
 }
 
 .ast-topbar__badge {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -244,32 +248,44 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 22px;
-  padding: 0 8px;
+  height: 24px;
+  padding: 0 9px;
   border-radius: 999px;
   background: var(--ast-track-bg);
   color: var(--ast-ink-sub);
-  font-size: var(--type-micro);
-  line-height: var(--type-micro-lh);
+  font-size: var(--type-xs);
+  line-height: var(--type-xs-lh);
   font-weight: 500;
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ast-topbar__busy > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ast-topbar__actions {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex: none;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .ast-topbar-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: var(--app-topbar-btn-height, 28px);
-  padding: 0 10px;
-  border-radius: 7px;
-  font: 500 var(--type-xs)/1 var(--font-sans);
+  gap: 6px;
+  height: var(--app-topbar-btn-height, 32px);
+  padding: 0 12px;
+  border-radius: 8px;
+  font: 500 13.5px/1 var(--font-sans);
   white-space: nowrap;
   flex: none;
   cursor: pointer;
@@ -293,7 +309,7 @@
 }
 
 .ast-topbar-btn--icon {
-  width: var(--app-topbar-btn-height, 28px);
+  width: var(--app-topbar-btn-height, 32px);
   padding: 0;
   border: 1px solid transparent;
   background: transparent;
@@ -311,7 +327,7 @@
 }
 
 .ast-topbar-btn--create {
-  padding: 0 11px;
+  padding: 0 13px;
   border: 1px solid var(--ast-card-border);
   background: var(--ast-card-solid);
   color: var(--ast-ink);
@@ -329,15 +345,51 @@
 }
 
 .ast-page .topbar-mini-btn {
-  width: var(--app-topbar-btn-height, 28px);
-  height: var(--app-topbar-btn-height, 28px);
+  width: var(--app-topbar-btn-height, 32px);
+  height: var(--app-topbar-btn-height, 32px);
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ast-muted);
   box-shadow: none;
   transition: background 120ms ease, color 120ms ease;
+}
+
+/* Progressive Narrow Topbar Collapse — Zero Overlap Across macOS & Windows, ZH & EN */
+@container ast-topbar (max-width: 580px) {
+  .ast-topbar:has(.ast-topbar__busy) .ast-topbar-btn--ghost {
+    width: var(--app-topbar-btn-height, 32px);
+    padding: 0;
+  }
+
+  .ast-topbar:has(.ast-topbar__busy) .ast-topbar-btn--ghost .ast-topbar__btn-label {
+    display: none;
+  }
+}
+
+@container ast-topbar (max-width: 480px) {
+  .ast-topbar__actions {
+    gap: 6px;
+  }
+
+  .ast-topbar-btn--ghost {
+    width: var(--app-topbar-btn-height, 32px);
+    padding: 0;
+  }
+
+  .ast-topbar-btn--ghost .ast-topbar__btn-label {
+    display: none;
+  }
+
+  .ast-topbar__busy {
+    max-width: 100px;
+  }
+
+  .ast-topbar-btn--create {
+    padding: 0 10px;
+    font-size: 13px;
+  }
 }
 
 .ast-page .topbar-mini-btn:hover {
@@ -455,10 +507,13 @@
   gap: 10px;
 }
 
-/* Proposal A: Strict Single-Row Desktop Toolbar (1:1 parity with TemplatesPage & WikiPage) */
+/* Adaptive Multi-Filter Toolbar Hierarchy:
+   Wide (>1020px): calm single row with kind tabs left & scope/search/view right.
+   Medium/Narrow (<=1020px): intentional 2-tier split (Row 1 = kind taxonomy + right-pinned
+   backdrop/view utilities, Row 2 = scope + fluid search). */
 .ast-browser:not(.is-compact) .overview-toolbar {
-  flex-wrap: nowrap;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 8px;
 }
 
 .ast-browser:not(.is-compact) .overview-toolbar__group {
@@ -471,9 +526,9 @@
 }
 
 .ast-browser:not(.is-compact) .overview-search {
-  flex: 0 1 var(--overview-search-width, 212px);
-  width: var(--overview-search-width, 212px);
-  min-width: 176px;
+  flex: 0 1 var(--overview-search-width, 244px);
+  width: var(--overview-search-width, 244px);
+  min-width: 168px;
 }
 
 .ast-browser.is-compact .overview-search {
@@ -482,28 +537,71 @@
   min-width: 120px;
 }
 
-@media (max-width: 820px) {
-  .ast-browser:not(.is-compact) .overview-toolbar {
+@container overview-toolbar (max-width: 1020px) {
+  .ast-browser:not(.is-compact) .overview-toolbar > .overview-toolbar__group:not(.overview-toolbar__group--end) {
+    order: 1;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .ast-browser:not(.is-compact) .overview-toolbar > .overview-toolbar__view {
+    order: 2;
+    margin-left: auto;
+    align-self: flex-start;
+  }
+
+  .ast-browser:not(.is-compact) .overview-toolbar > .overview-toolbar__group--end {
+    order: 3;
+    flex: 1 1 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+
+  .ast-browser:not(.is-compact) .ast-select-trigger.ast-scope-select {
+    flex: 0 1 auto;
+    max-width: 196px;
+  }
+
+  .ast-browser:not(.is-compact) .overview-search {
+    flex: 1 1 200px;
+    width: auto;
+    max-width: 360px;
+    min-width: 160px;
+  }
+}
+
+@container overview-toolbar (max-width: 560px) {
+  .ast-browser:not(.is-compact) .overview-toolbar__group--end {
     flex-wrap: wrap;
+  }
+
+  .ast-browser:not(.is-compact) .ast-select-trigger.ast-scope-select {
+    max-width: 100%;
+  }
+
+  .ast-browser:not(.is-compact) .overview-search {
+    flex: 1 1 160px;
+    max-width: none;
   }
 }
 
 .ast-select-trigger.ast-scope-select {
   width: auto;
   min-width: 0;
-  max-width: 160px;
-  flex: 0 1 auto;
+  max-width: 196px;
+  flex: 0 0 auto;
 }
 
-/* Single 30x30px Backdrop Cycle Button (replaces 3-segment pill in gallery toolbar) */
+/* Single 34x34px Backdrop Cycle Button (aligned with 34px Wave 1 toolbar controls) */
 .ast-bg-cycle-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--app-card-btn-height, 30px);
-  height: var(--app-card-btn-height, 30px);
+  width: var(--app-card-btn-height, 34px);
+  height: var(--app-card-btn-height, 34px);
   padding: 0;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 1px solid var(--ast-card-border);
   background: var(--ast-select-toolbar-bg);
   color: var(--ast-ink-sub);
@@ -533,10 +631,10 @@
   display: inline-flex;
   align-items: center;
   box-sizing: border-box;
-  height: var(--app-card-btn-height, 30px);
+  height: var(--app-card-btn-height, 34px);
   padding: 3px;
   gap: 2px;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 1px solid color-mix(in srgb, var(--contrast-border) 68%, transparent);
   background: var(--muted);
 }
@@ -547,12 +645,12 @@
   justify-content: center;
   gap: 4px;
   height: 100%;
-  padding: 0 7px;
+  padding: 0 9px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--contrast-muted-foreground);
-  font: 500 var(--type-micro)/1 var(--font-sans);
+  font: 500 12.5px/1 var(--font-sans);
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
 }
@@ -574,20 +672,20 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 7px;
 }
 
 .ast-tag-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 9px;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
   border: 1px solid var(--ast-card-border);
   background: transparent;
   color: var(--ast-ink-sub);
-  font: 400 var(--type-xs)/1 var(--font-sans);
+  font: 400 12.5px/1 var(--font-sans);
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
@@ -615,7 +713,7 @@
 .ast-tag-pill__cnt {
   font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
-  font-size: var(--type-micro);
+  font-size: 11.5px;
   color: var(--ast-muted);
 }
 
@@ -629,12 +727,12 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  padding: 8px 12px;
+  padding: 9px 13px;
   border-radius: 10px;
   border: 1px solid var(--ast-divider);
   background: var(--ast-card-bg);
-  font-size: var(--type-xs);
-  line-height: var(--type-xs-lh);
+  font-size: var(--type-sm);
+  line-height: var(--type-sm-lh);
   color: var(--ast-ink-sub);
 }
 
@@ -650,13 +748,13 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
-  padding: 0 8px 0 4px;
-  border-radius: 6px;
+  height: 28px;
+  padding: 0 10px 0 5px;
+  border-radius: 7px;
   border: 1px solid var(--ast-card-border);
   background: var(--ast-card-solid);
   color: var(--ast-ink);
-  font: 500 var(--type-micro)/1 var(--font-sans);
+  font: 500 12.5px/1 var(--font-sans);
   cursor: pointer;
   transition: border-color 120ms ease, background 120ms ease;
 }
@@ -1286,7 +1384,7 @@
   text-align: left;
   cursor: pointer;
   color: var(--ast-ink);
-  font: 500 var(--type-sm)/var(--type-sm-lh) var(--font-sans);
+  font: 500 var(--type-md)/var(--type-md-lh) var(--font-sans);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1305,8 +1403,8 @@
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  font-size: var(--type-xs);
-  line-height: var(--type-xs-lh);
+  font-size: 12.5px;
+  line-height: 18px;
   font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
   color: var(--ast-muted);
@@ -1641,8 +1739,8 @@
 }
 
 .ast-batchbar__count {
-  font-size: var(--type-xs);
-  line-height: var(--type-xs-lh);
+  font-size: var(--type-sm);
+  line-height: var(--type-sm-lh);
   font-weight: 500;
   color: var(--ast-ink);
   white-space: nowrap;
@@ -1655,13 +1753,13 @@
 }
 
 .ast-batchbar__link {
-  height: 24px;
-  padding: 0 7px;
+  height: 28px;
+  padding: 0 8px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--ast-ink-sub);
-  font: 500 var(--type-xs)/1 var(--font-sans);
+  font: 500 12.5px/1 var(--font-sans);
   cursor: pointer;
   white-space: nowrap;
   transition: background 120ms ease, color 120ms ease;
@@ -1681,21 +1779,21 @@
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 6px;
 }
 
 .ast-batchbar__btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 7px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
   border: 1px solid var(--ast-card-border);
   background: var(--ast-card-solid);
   color: var(--ast-ink);
-  font: 500 var(--type-xs)/1 var(--font-sans);
+  font: 500 13px/1 var(--font-sans);
   white-space: nowrap;
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
@@ -1731,13 +1829,13 @@
 }
 
 .ast-batchbar__exit {
-  height: 28px;
-  padding: 0 8px;
+  height: 32px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ast-muted);
-  font: 500 var(--type-xs)/1 var(--font-sans);
+  font: 500 13px/1 var(--font-sans);
   cursor: pointer;
   white-space: nowrap;
   transition: background 120ms ease, color 120ms ease;
@@ -2291,10 +2389,18 @@ body:has(.app--win:not(.app--fullscreen)) .ast-modal {
 }
 
 .ast-select-trigger--sm {
-  height: var(--app-card-btn-height, 30px);
+  height: var(--app-card-btn-height, 34px);
+  padding: 0 10px 0 11px;
+  border-radius: 9px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.ast-browser.is-compact .ast-select-trigger--sm {
+  height: 32px;
   padding: 0 8px 0 10px;
-  font-size: var(--type-xs);
-  line-height: var(--type-xs-lh);
+  border-radius: 8px;
+  font-size: 12.5px;
 }
 
 .ast-select-trigger--toolbar {
@@ -3075,10 +3181,10 @@ body:has(.app--win:not(.app--fullscreen)) .ast-modal {
   flex-direction: column;
 }
 
-/* Wide picker modal (~844px inner): keep compact AssetBrowser toolbar on one aligned row without affecting narrow 340px ImageCenter drawer */
+/* Wide picker modal (~844px inner): keep compact AssetBrowser toolbar on one aligned row when wide, wrap cleanly when tight */
 .ast-modal--picker .ast-picker-body .ast-browser.is-compact .overview-toolbar {
-  flex-wrap: nowrap;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
 }
 
 .ast-modal--picker .ast-picker-body .ast-browser.is-compact .overview-toolbar__group {
@@ -3092,19 +3198,29 @@ body:has(.app--win:not(.app--fullscreen)) .ast-modal {
 
 .ast-modal--picker .ast-picker-body .ast-browser.is-compact .ast-select-trigger.ast-scope-select {
   width: auto;
-  max-width: 160px;
+  max-width: 168px;
   flex: 0 1 auto;
 }
 
 .ast-modal--picker .ast-picker-body .ast-browser.is-compact .overview-search {
-  flex: 0 1 176px;
-  width: 176px;
+  flex: 0 1 196px;
+  width: 196px;
   min-width: 152px;
 }
 
-@media (max-width: 720px) {
-  .ast-modal--picker .ast-picker-body .ast-browser.is-compact .overview-toolbar {
-    flex-wrap: wrap;
+@container overview-toolbar (max-width: 780px) {
+  .ast-modal--picker .ast-picker-body .ast-browser.is-compact .overview-toolbar__group {
+    flex: 1 1 100%;
+  }
+
+  .ast-modal--picker .ast-picker-body .ast-browser.is-compact .overview-toolbar__group--end {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+
+  .ast-modal--picker .ast-picker-body .ast-browser.is-compact .overview-search {
+    flex: 1 1 160px;
+    width: auto;
   }
 }
 

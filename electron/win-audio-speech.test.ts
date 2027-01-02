@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import Module from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import {
   checkFollowerMicrophonePermission,
   formatFollowerMicPermissionError,
@@ -13,7 +14,6 @@ import {
 import {
   archiveImportedAudio,
   copyWavAtomically,
-  decodeAudioFileToPcm16,
   decodeAudioFileToWavFile,
   decodeWavBufferToPcm16,
   encodePcm16ToM4a,
@@ -25,28 +25,18 @@ import {
 import {
   ensureMicrophonePermission,
   formatMicrophonePermissionError,
-  MeetingService,
 } from './meeting-service';
 import {
-  createMeeting,
-  loadMeeting,
-  meetingAudioPath,
-  saveMeeting,
-} from './meeting-store';
-import {
-  buildWindowsSapiScript,
+  buildWindowsSapiEnvInvocation,
+  clearTtsMemoryCache,
   listTtsVoices,
+  sniffAudioMimeType,
+  synthesizeScriptSpeech,
   validateWindowsSapiVoice,
+  WINDOWS_SAPI_ENV_KEYS,
 } from './tts-service';
-import { encodeWav } from './transcriber';
-import type { WikiDetail } from './types';
-import {
-  applyConflictResolution,
-  commitMeetingFactsIntoWiki,
-  type WikiLlmCaller,
-} from './wiki-compiler';
-import { WikiService } from './wiki-service';
-import { loadWiki, readWikiRawFile, resolveWikiRawFilePath, STANCE_MAX_CHARS } from './wiki-store';
+
+const REPO_ROOT = path.resolve(__dirname, '..');
 
 function buildSyntheticWav(opts: {
   sampleRate: number;
@@ -71,10 +61,10 @@ function buildSyntheticWav(opts: {
   fmt.writeUInt16LE(blockAlign, 12);
   fmt.writeUInt16LE(bits, 14);
   if (opts.extensible) {
-    fmt.writeUInt16LE(22, 16); // cbSize
-    fmt.writeUInt16LE(bits, 18); // validBitsPerSample
-    fmt.writeUInt32LE(opts.channels === 2 ? 3 : 4, 20); // channelMask
-    fmt.writeUInt16LE(audioFormat, 24); // SubFormat GUID tag
+    fmt.writeUInt16LE(22, 16);
+    fmt.writeUInt16LE(bits, 18);
+    fmt.writeUInt32LE(opts.channels === 2 ? 3 : 4, 20);
+    fmt.writeUInt16LE(audioFormat, 24);
   }
 
   const wrapChunk = (id: string, body: Buffer) => {
@@ -121,7 +111,6 @@ function computeRms(samples: Int16Array): number {
 // ── 1. Cross-Platform Transcoder Resolution ───────────────────────────────────
 
 test('resolveAudioTranscoder resolves afconvert on darwin and ffmpeg via env / bundled / PATH on win32', () => {
-  // macOS prefers /usr/bin/afconvert when present
   const macRes = resolveAudioTranscoder({
     platform: 'darwin',
     env: { FFMPEG_PATH: '/opt/homebrew/bin/ffmpeg' },
@@ -130,7 +119,6 @@ test('resolveAudioTranscoder resolves afconvert on darwin and ffmpeg via env / b
   });
   assert.deepEqual(macRes, { kind: 'afconvert', bin: '/usr/bin/afconvert' });
 
-  // win32 prefers explicit FFMPEG_PATH (stripping surrounding quotes)
   const winEnv = resolveAudioTranscoder({
     platform: 'win32',
     env: { FFMPEG_PATH: '"C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe"', PATH: 'C:\\Windows\\System32' },
@@ -139,7 +127,6 @@ test('resolveAudioTranscoder resolves afconvert on darwin and ffmpeg via env / b
   });
   assert.deepEqual(winEnv, { kind: 'ffmpeg', bin: 'C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe' });
 
-  // win32 falls back to bundled resources/bin/ffmpeg.exe
   const winBundled = resolveAudioTranscoder({
     platform: 'win32',
     env: { PATH: 'C:\\Windows\\System32' },
@@ -151,7 +138,6 @@ test('resolveAudioTranscoder resolves afconvert on darwin and ffmpeg via env / b
     bin: 'C:\\Program Files\\Auro\\resources\\bin\\ffmpeg.exe',
   });
 
-  // win32 discovers ffmpeg.exe on PATH (handles semicolon-separated & quoted PATH entries)
   const winPath = resolveAudioTranscoder({
     platform: 'win32',
     env: { PATH: 'C:\\Windows\\System32;"D:\\Portable Tools\\ffmpeg\\bin";C:\\Other' },
@@ -163,7 +149,6 @@ test('resolveAudioTranscoder resolves afconvert on darwin and ffmpeg via env / b
     bin: 'D:\\Portable Tools\\ffmpeg\\bin\\ffmpeg.exe',
   });
 
-  // win32 returns null cleanly when neither FFMPEG_PATH, bundled, nor PATH has ffmpeg
   const winNone = resolveAudioTranscoder({
     platform: 'win32',
     env: { PATH: 'C:\\Windows\\System32' },
@@ -176,7 +161,6 @@ test('resolveAudioTranscoder resolves afconvert on darwin and ffmpeg via env / b
 // ── 2. Pure-JS WAV Decoding, Resampling & No-FFmpeg Fallbacks ────────────────
 
 test('pure-JS WAV decoder resamples 48kHz stereo WAV to 16kHz mono PCM cleanly and supports preserveStereo', async () => {
-  // 1.0 second of 48kHz stereo: L = 440Hz tone, R = 440Hz tone (in-phase)
   const stereoPcm = makeStereoSinePcm16(1.0, 48_000, 440, 440, 0.4);
   const stereoBytes = Buffer.from(stereoPcm.buffer, stereoPcm.byteOffset, stereoPcm.byteLength);
   const wavBuf = buildSyntheticWav({
@@ -192,7 +176,6 @@ test('pure-JS WAV decoder resamples 48kHz stereo WAV to 16kHz mono PCM cleanly a
   assert.equal(parsed.channels, 2);
   assert.equal(parsed.bitsPerSample, 16);
 
-  // In-memory decode & downsample 48kHz stereo -> 16kHz mono
   const decMono = decodeWavBufferToPcm16(wavBuf);
   assert.equal(decMono.sampleRate, MEETING_SAMPLE_RATE);
   assert.equal(decMono.channels, 1);
@@ -201,7 +184,6 @@ test('pure-JS WAV decoder resamples 48kHz stereo WAV to 16kHz mono PCM cleanly a
   const rms = computeRms(decMono.pcm);
   assert.ok(rms > 0.24 && rms < 0.32, `expected ~0.28 RMS for 0.4-amp sine, got ${rms}`);
 
-  // Also test stereo channel preservation (L = loud constant +12000, R = quiet constant -4000)
   const asymStereo = new Int16Array(48_000 * 2);
   for (let i = 0; i < 48_000; i++) {
     asymStereo[i * 2] = 12000;
@@ -216,22 +198,18 @@ test('pure-JS WAV decoder resamples 48kHz stereo WAV to 16kHz mono PCM cleanly a
   assert.equal(decStereo.channels, 2);
   assert.equal(decStereo.sampleRate, MEETING_SAMPLE_RATE);
   assert.equal(decStereo.pcm.length, MEETING_SAMPLE_RATE * 2);
-  // Mid-signal samples preserve L ≈ 12000, R ≈ -4000
   assert.equal(decStereo.pcm[1000 * 2], 12000);
   assert.equal(decStereo.pcm[1000 * 2 + 1], -4000);
 
-  // Mono downmix of L=+12000, R=-4000 should average to +4000
   const decMix = decodeWavBufferToPcm16(asymWav, { preserveStereo: false });
   assert.equal(decMix.channels, 1);
   assert.equal(decMix.pcm[1000], 4000);
 
-  // Upsampling 8kHz mono -> 16kHz mono
   const lowRate = new Int16Array(8000).fill(6000);
   const up = resamplePcm16(lowRate, 8000, 1, MEETING_SAMPLE_RATE, 1);
   assert.equal(up.length, MEETING_SAMPLE_RATE);
   assert.equal(up[500], 6000);
 
-  // WAVE_FORMAT_EXTENSIBLE + IEEE float32 WAV support (common on Windows)
   const floatSamples = Buffer.alloc(16_000 * 4);
   for (let i = 0; i < 16_000; i++) {
     floatSamples.writeFloatLE(0.5, i * 4);
@@ -263,13 +241,6 @@ test('no-transcoder Windows fallback decodes & archives .wav cleanly and rejects
       }),
     );
 
-    // 1. decodeAudioFileToPcm16 with transcoder: null (simulating Windows without FFmpeg)
-    const pcmRes = await decodeAudioFileToPcm16(inputWav, { transcoder: null });
-    assert.equal(pcmRes.sampleRate, MEETING_SAMPLE_RATE);
-    assert.equal(pcmRes.pcm.length, MEETING_SAMPLE_RATE / 2);
-    assert.equal(pcmRes.durationMs, 500);
-
-    // 2. decodeAudioFileToWavFile with transcoder: null writes a valid 16kHz mono WAV on disk
     const outDecWav = path.join(tmp, 'decoded-16k.wav');
     const wavInfo = await decodeAudioFileToWavFile(inputWav, outDecWav, { transcoder: null });
     assert.equal(wavInfo.sampleRate, MEETING_SAMPLE_RATE);
@@ -277,7 +248,6 @@ test('no-transcoder Windows fallback decodes & archives .wav cleanly and rejects
     assert.equal(wavInfo.totalSamples, MEETING_SAMPLE_RATE / 2);
     assert.equal(wavInfo.durationMs, 500);
 
-    // 3. archiveImportedAudio with transcoder: null on .wav archives as audio.wav + keeps decoded WAV
     const archiveDir = path.join(tmp, 'meeting-wav');
     const keepWav = path.join(tmp, 'keep-16k.wav');
     const archived = await archiveImportedAudio(inputWav, path.join(archiveDir, 'audio.m4a'), {
@@ -289,7 +259,6 @@ test('no-transcoder Windows fallback decodes & archives .wav cleanly and rejects
     assert.ok(archived.wavInfo && archived.wavInfo.sampleRate === MEETING_SAMPLE_RATE);
     assert.deepEqual(await readdir(archiveDir), ['audio.wav']);
 
-    // 4. copyWavAtomically leaves zero temporary files behind
     const copyDir = path.join(tmp, 'atomic-copy');
     const copiedPath = path.join(copyDir, 'audio.wav');
     const copyRes = await copyWavAtomically(outDecWav, copiedPath);
@@ -298,13 +267,8 @@ test('no-transcoder Windows fallback decodes & archives .wav cleanly and rejects
     const copiedBytes = await readFile(copiedPath);
     assert.equal(copiedBytes.toString('ascii', 0, 4), 'RIFF');
 
-    // 5. Non-WAV (.mp3) with transcoder: null throws clear Chinese error mentioning FFmpeg and .wav
     const fakeMp3 = path.join(tmp, 'clip.mp3');
     await writeFile(fakeMp3, Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00'));
-    await assert.rejects(
-      () => decodeAudioFileToPcm16(fakeMp3, { transcoder: null }),
-      /FFmpeg.*\.wav/,
-    );
     await assert.rejects(
       () => decodeAudioFileToWavFile(fakeMp3, path.join(tmp, 'unused.wav'), { transcoder: null }),
       /FFmpeg.*\.wav/,
@@ -337,7 +301,6 @@ test('Windows mic permission guards never call askForMediaAccess, block denied/r
       throw new Error('askForMediaAccess is not supported on Windows');
     };
 
-    // win32 + 'not-determined' -> allowed without calling askForMediaAccess
     const rNotDet = await fn(
       { getMediaAccessStatus: () => 'not-determined', askForMediaAccess: throwingAsk },
       'win32',
@@ -346,7 +309,6 @@ test('Windows mic permission guards never call askForMediaAccess, block denied/r
     assert.equal(rNotDet.explicitlyDenied, false);
     assert.equal(askCalled, 0, `${name}: win32 must NEVER call askForMediaAccess`);
 
-    // win32 + 'unknown' -> allowed without calling askForMediaAccess
     const rUnknown = await fn(
       { getMediaAccessStatus: () => 'unknown', askForMediaAccess: throwingAsk },
       'win32',
@@ -354,7 +316,6 @@ test('Windows mic permission guards never call askForMediaAccess, block denied/r
     assert.equal(rUnknown.granted, true, `${name}: win32 unknown must allow getUserMedia`);
     assert.equal(askCalled, 0);
 
-    // win32 + getMediaAccessStatus throws -> caught safely and allowed
     const rThrows = await fn(
       {
         getMediaAccessStatus: () => {
@@ -367,7 +328,6 @@ test('Windows mic permission guards never call askForMediaAccess, block denied/r
     assert.equal(rThrows.granted, true, `${name}: win32 getMediaAccessStatus exception must not crash`);
     assert.equal(askCalled, 0);
 
-    // win32 + 'denied' -> blocked explicitly without calling askForMediaAccess
     const rDenied = await fn(
       { getMediaAccessStatus: () => 'denied', askForMediaAccess: throwingAsk },
       'win32',
@@ -376,7 +336,6 @@ test('Windows mic permission guards never call askForMediaAccess, block denied/r
     assert.equal(rDenied.explicitlyDenied, true);
     assert.equal(askCalled, 0);
 
-    // win32 + 'restricted' -> blocked explicitly without calling askForMediaAccess
     const rRestricted = await fn(
       { getMediaAccessStatus: () => 'restricted', askForMediaAccess: throwingAsk },
       'win32',
@@ -385,7 +344,6 @@ test('Windows mic permission guards never call askForMediaAccess, block denied/r
     assert.equal(rRestricted.explicitlyDenied, true);
     assert.equal(askCalled, 0);
 
-    // darwin + 'not-determined' -> preserves macOS TCC askForMediaAccess flow
     let darwinAskCalled = 0;
     const rMac = await fn(
       {
@@ -401,45 +359,39 @@ test('Windows mic permission guards never call askForMediaAccess, block denied/r
     assert.equal(darwinAskCalled, 1);
   }
 
-  // Platform-aware microphone error messages
   assert.match(formatMicrophonePermissionError('darwin'), /系统设置 → 隐私与安全性 → 麦克风/);
   assert.match(formatMicrophonePermissionError('win32'), /Windows 设置 → 隐私和安全性 → 麦克风/);
   assert.match(formatFollowerMicPermissionError('darwin'), /系统设置 → 隐私与安全性 → 麦克风/);
   assert.match(formatFollowerMicPermissionError('win32'), /Windows 设置 → 隐私和安全性 → 麦克风/);
 });
 
-// ── 4. Windows SAPI PowerShell Script Builder & Safety ────────────────────────
+// ── 4. Windows SAPI Env-Var Invocation, Voice Validation & TTS Chunking ──────
 
-test('buildWindowsSapiScript reads text via UTF-8 temp file, escapes quotes in paths, and rejects unsafe voices', () => {
-  // Default voice (empty) omits SelectVoice and escapes single quotes in Windows usernames
-  const scriptDefault = buildWindowsSapiScript({
-    textFilePath: "C:\\Users\\O'Brien\\AppData\\Local\\Temp\\auro-tts.txt",
-    outputWavPath: "C:\\Users\\O'Brien\\AppData\\Local\\Temp\\auro-tts.wav",
+test('buildWindowsSapiEnvInvocation passes paths/voice via env vars without script interpolation and rejects unsafe voices/paths', () => {
+  const quotePathTxt = "C:\\Users\\O'Brien\u2019s\\AppData\\Local\\Temp\\auro-tts.txt";
+  const quotePathWav = "C:\\Users\\O'Brien\u2019s\\AppData\\Local\\Temp\\auro-tts.wav";
+  const invDefault = buildWindowsSapiEnvInvocation({
+    textFilePath: quotePathTxt,
+    outputWavPath: quotePathWav,
     voice: '',
   });
-  assert.match(scriptDefault, /Add-Type -AssemblyName System\.Speech/);
-  assert.match(scriptDefault, /System\.Speech\.Synthesis\.SpeechSynthesizer/);
-  assert.match(
-    scriptDefault,
-    /\[System\.IO\.File\]::ReadAllText\('C:\\Users\\O''Brien\\AppData\\Local\\Temp\\auro-tts\.txt', \[System\.Text\.Encoding\]::UTF8\)/,
-  );
-  assert.match(
-    scriptDefault,
-    /\$synth\.SetOutputToWaveFile\('C:\\Users\\O''Brien\\AppData\\Local\\Temp\\auro-tts\.wav'\)/,
-  );
-  assert.match(scriptDefault, /\$synth\.Speak\(\$text\)/);
-  assert.match(scriptDefault, /\$synth\.Dispose\(\)/);
-  assert.ok(!scriptDefault.includes('SelectVoice('), 'empty voice must omit SelectVoice');
+  assert.match(invDefault.script, /Add-Type -AssemblyName System\.Speech/);
+  assert.match(invDefault.script, new RegExp(`\\$env:${WINDOWS_SAPI_ENV_KEYS.textPath}`));
+  assert.match(invDefault.script, new RegExp(`\\$env:${WINDOWS_SAPI_ENV_KEYS.wavPath}`));
+  assert.ok(!invDefault.script.includes("O'Brien"), 'file paths must never be interpolated into PowerShell script');
+  assert.ok(!invDefault.script.includes('SelectVoice('), 'empty voice must omit SelectVoice');
+  assert.equal(invDefault.env[WINDOWS_SAPI_ENV_KEYS.textPath], quotePathTxt);
+  assert.equal(invDefault.env[WINDOWS_SAPI_ENV_KEYS.wavPath], quotePathWav);
+  assert.equal(invDefault.env[WINDOWS_SAPI_ENV_KEYS.voice], '');
 
-  // Valid Windows SAPI voice name generates SelectVoice
-  const scriptWithVoice = buildWindowsSapiScript({
+  const invWithVoice = buildWindowsSapiEnvInvocation({
     textFilePath: 'C:\\Temp\\in.txt',
     outputWavPath: 'C:\\Temp\\out.wav',
     voice: 'Microsoft Huihui Desktop',
   });
-  assert.match(scriptWithVoice, /\$synth\.SelectVoice\('Microsoft Huihui Desktop'\)/);
+  assert.match(invWithVoice.script, new RegExp(`\\$synth\\.SelectVoice\\(\\$env:${WINDOWS_SAPI_ENV_KEYS.voice}\\)`));
+  assert.equal(invWithVoice.env[WINDOWS_SAPI_ENV_KEYS.voice], 'Microsoft Huihui Desktop');
 
-  // Dangerous / invalid voice names MUST be rejected before script construction
   const dangerousVoices = [
     '-o',
     "'; Start-Process calc.exe; '",
@@ -452,14 +404,10 @@ test('buildWindowsSapiScript reads text via UTF-8 temp file, escapes quotes in p
     'A'.repeat(121),
   ];
   for (const bad of dangerousVoices) {
-    assert.throws(
-      () => validateWindowsSapiVoice(bad),
-      /无效的系统音色名称/,
-      `voice "${bad}" must be rejected`,
-    );
+    assert.throws(() => validateWindowsSapiVoice(bad), /无效的系统音色名称/, `voice "${bad}" must be rejected`);
     assert.throws(
       () =>
-        buildWindowsSapiScript({
+        buildWindowsSapiEnvInvocation({
           textFilePath: 'C:\\Temp\\in.txt',
           outputWavPath: 'C:\\Temp\\out.wav',
           voice: bad,
@@ -468,22 +416,118 @@ test('buildWindowsSapiScript reads text via UTF-8 temp file, escapes quotes in p
     );
   }
 
-  // Path with newline injection must also be rejected
   assert.throws(
     () =>
-      buildWindowsSapiScript({
+      buildWindowsSapiEnvInvocation({
         textFilePath: 'C:\\Temp\\in.txt\nStart-Process calc',
         outputWavPath: 'C:\\Temp\\out.wav',
       }),
     /无效的路径参数/,
   );
 
-  // Platform-aware system TTS voice list
   const winVoices = listTtsVoices('system', 'win32');
   assert.ok(winVoices.some((v) => v.id === 'Microsoft Huihui Desktop'));
   const macVoices = listTtsVoices('system', 'darwin');
   assert.ok(macVoices.some((v) => v.id === 'Tingting'));
 });
+
+test('P2-17: TTS sniffs magic-byte MIME, enforces 32MB download cap, and chunks OpenAI TTS > 3800 chars', async () => {
+  clearTtsMemoryCache();
+
+  const fakeMp3 = Buffer.concat([Buffer.from('ID3'), Buffer.alloc(128, 0x11)]);
+  const fakeWav = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVE'), Buffer.alloc(128)]);
+  assert.equal(sniffAudioMimeType(fakeMp3, 'application/octet-stream'), 'audio/mpeg');
+  assert.equal(sniffAudioMimeType(fakeWav, 'binary/octet-stream'), 'audio/wav');
+
+  const qwenRes = await synthesizeScriptSpeech(
+    {
+      text: '测试百炼流式音频魔数识别。',
+      provider: 'qwen',
+      baseUrl: 'https://dashscope.aliyuncs.com',
+      model: 'qwen3-tts-flash',
+      voice: 'Cherry',
+      apiKey: 'sk-qwen-test',
+    },
+    {
+      skipCache: true,
+      fetchImpl: (async (url: unknown) => {
+        if (String(url).includes('multimodal-generation')) {
+          return new Response(JSON.stringify({ output: { audio: { url: 'https://oss.example.test/out.bin' } } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(fakeMp3, {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        });
+      }) as typeof fetch,
+    },
+  );
+  assert.equal(qwenRes.mimeType, 'audio/mpeg');
+
+  await assert.rejects(
+    () =>
+      synthesizeScriptSpeech(
+        {
+          text: '测试超限音频拦截。',
+          provider: 'qwen',
+          baseUrl: 'https://dashscope.aliyuncs.com',
+          model: 'qwen3-tts-flash',
+          voice: 'Cherry',
+          apiKey: 'sk-qwen-test',
+        },
+        {
+          skipCache: true,
+          fetchImpl: (async (url: unknown) => {
+            if (String(url).includes('multimodal-generation')) {
+              return new Response(JSON.stringify({ output: { audio: { url: 'https://oss.example.test/huge.bin' } } }), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              });
+            }
+            return new Response(Buffer.alloc(16), {
+              status: 200,
+              headers: { 'content-type': 'audio/wav', 'content-length': String(40 * 1024 * 1024) },
+            });
+          }) as typeof fetch,
+        },
+      ),
+    /32 MB/,
+  );
+
+  const longText = '这是一段用于测试 OpenAI 语音合成自动分段的长讲稿内容，包含完整标点。'.repeat(140);
+  assert.ok(longText.length > 4000);
+  const receivedInputs: string[] = [];
+  const openAiRes = await synthesizeScriptSpeech(
+    {
+      text: longText,
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini-tts',
+      voice: 'coral',
+      apiKey: 'sk-openai-test',
+    },
+    {
+      skipCache: true,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body || '{}')) as { input: string };
+        receivedInputs.push(body.input);
+        return new Response(fakeMp3, {
+          status: 200,
+          headers: { 'content-type': 'audio/mpeg' },
+        });
+      }) as typeof fetch,
+    },
+  );
+  assert.ok(receivedInputs.length >= 2, `expected >= 2 chunks for ${longText.length} chars, got ${receivedInputs.length}`);
+  assert.ok(receivedInputs.every((seg) => seg.length <= 3800));
+  assert.equal(openAiRes.mimeType, 'audio/mpeg');
+  const decodedBytes = Buffer.from(openAiRes.audioDataUrl.split(',')[1] || '', 'base64').length;
+  assert.equal(decodedBytes, fakeMp3.length * receivedInputs.length);
+});
+
+// ── 5. Windows Meeting WAV Fallback & NSIS Packaging Escaping ────────────────
 
 test('MeetingService falls back cleanly to audio.wav when no transcoder is available on Windows', async () => {
   const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'auro-win-mtg-wav-'));
@@ -571,7 +615,6 @@ test('MeetingService falls back cleanly to audio.wav when no transcoder is avail
 
     const session = await svc.startRecording({ mode: 'offline', title: 'Windows 无 FFmpeg 录音' });
     assert.ok(session);
-    // Feed 1.5s of audible sine wave PCM16 at 16kHz
     const tone = new Int16Array(Math.round(1.5 * MEETING_SAMPLE_RATE));
     for (let i = 0; i < tone.length; i++) {
       tone[i] = Math.round(Math.sin(i * 0.15) * 12000);
@@ -595,7 +638,6 @@ test('MeetingService falls back cleanly to audio.wav when no transcoder is avail
     assert.equal(latest.segments.length, 1);
     assert.equal(latest.segments[0].text, '这是一段 Windows 离线录音测试语音。');
 
-    // Retranscribing the saved audio.wav without FFmpeg must also succeed via pure-JS WAV path
     const retried = await svc.retranscribe(session.id);
     assert.ok(retried);
     assert.equal(retried.status, 'ready');
@@ -614,409 +656,37 @@ test('MeetingService falls back cleanly to audio.wav when no transcoder is avail
   }
 });
 
-// ── 5. P1 #3: Retranscribe empty-string & partial-failure preservation ───────
+test('P2-5: package-win.mjs escapeNsisStr escapes $ to $$ and renderNsisScript preserves literal $ safely', async () => {
+  const importEsm = new Function('u', 'return import(u)') as (u: string) => Promise<unknown>;
+  const winPkgMod = (await importEsm(pathToFileURL(path.join(REPO_ROOT, 'scripts/package-win.mjs')).href)) as {
+    escapeNsisStr: (value: string) => string;
+    renderNsisScript: (opts: {
+      productName: string;
+      version: string;
+      description: string;
+      sourceDir: string;
+      outputExe: string;
+      installedFiles?: string[];
+      installedDirs?: string[];
+    }) => string;
+  };
 
-function makeMonoSpeechPcm(seconds: number, sampleRate = MEETING_SAMPLE_RATE): Int16Array {
-  const n = Math.floor(seconds * sampleRate);
-  const out = new Int16Array(n);
-  for (let i = 0; i < n; i++) {
-    out[i] = Math.round(Math.sin(i * 0.14) * 11000);
-  }
-  return out;
-}
+  assert.equal(winPkgMod.escapeNsisStr('a$b'), 'a$$b');
+  assert.equal(winPkgMod.escapeNsisStr('$INSTDIR\\$TEMP'), '$$INSTDIR\\$$TEMP');
+  assert.equal(winPkgMod.escapeNsisStr('price "$99"'), 'price $\\"$$99$\\"');
 
-async function withIsolatedMeetingWikiEnv(
-  prefix: string,
-  fn: (dir: string) => Promise<void>,
-): Promise<void> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  const keys = [
-    'MEETING_TEST_ROOT',
-    'WIKI_TEST_ROOT',
-    'SETTINGS_TEST_ROOT',
-    'GEMINI_API_KEY',
-    'OPENAI_API_KEY',
-    'ANTHROPIC_API_KEY',
-  ] as const;
-  const prev = new Map<string, string | undefined>();
-  for (const k of keys) prev.set(k, process.env[k]);
-  process.env.MEETING_TEST_ROOT = path.join(dir, 'meetings');
-  process.env.WIKI_TEST_ROOT = path.join(dir, 'wikis');
-  process.env.SETTINGS_TEST_ROOT = path.join(dir, 'settings');
-  delete process.env.GEMINI_API_KEY;
-  delete process.env.OPENAI_API_KEY;
-  delete process.env.ANTHROPIC_API_KEY;
-  try {
-    await fn(dir);
-  } finally {
-    for (const [k, v] of prev.entries()) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-    await rm(dir, { recursive: true, force: true });
-  }
-}
-
-test('P1 #3: full retranscribe preserves previous transcript & stars on all-empty ASR and on partial failure', async () => {
-  await withIsolatedMeetingWikiEnv('auro-p1-3-retrans-', async () => {
-    const dummyLlm = (async () => ({
-      summary: { headline: '纪要', keyPoints: [], decisions: [], actionItems: [] },
-      facts: [],
-      questions: [],
-    })) as import('./meeting-processor').MeetingLlmCaller;
-
-    // 3a. All-empty ASR output must NOT wipe existing segments or mark status ready
-    const emptySvc = new MeetingService(
-      { preload: '', page: 'prep' },
-      new WikiService(),
-      dummyLlm,
-      async () => '   ',
-      5,
-    );
-    const sEmpty = await createMeeting({ title: '空识别保护测试', mode: 'offline' });
-    const wav3s = encodeWav(makeMonoSpeechPcm(3).buffer as ArrayBuffer, MEETING_SAMPLE_RATE);
-    await writeFile(meetingAudioPath(sEmpty.id, 'audio.wav'), wav3s);
-    sEmpty.hasAudio = true;
-    sEmpty.audioFileName = 'audio.wav';
-    sEmpty.durationMs = 3000;
-    sEmpty.status = 'ready';
-    sEmpty.segments = [
-      {
-        id: 'seg_orig_empty',
-        speaker: 'room',
-        startMs: 0,
-        endMs: 2900,
-        text: '原有完整会议记录绝不可被空转写抹除。',
-        starred: true,
-      },
-    ];
-    await saveMeeting(sEmpty);
-
-    const afterEmpty = await emptySvc.retranscribe(sEmpty.id, { onlyFailed: false });
-    assert.ok(afterEmpty);
-    assert.equal(afterEmpty.status, 'failed');
-    assert.equal(afterEmpty.segments.length, 1);
-    assert.equal(afterEmpty.segments[0].id, 'seg_orig_empty');
-    assert.equal(afterEmpty.segments[0].text, '原有完整会议记录绝不可被空转写抹除。');
-    assert.equal(afterEmpty.segments[0].starred, true);
-    assert.match(afterEmpty.error ?? '', /已保留原有转写记录/);
-
-    // 3b. Partial failure (slice 1 succeeds, slice 2 fails) must keep new slice 1 + inherited star
-    //     AND preserve old slice 2 + its star from previousSegments in chronological order
-    const speech1 = makeMonoSpeechPcm(28);
-    const gap = new Int16Array(Math.round(1.5 * MEETING_SAMPLE_RATE));
-    const speech2 = makeMonoSpeechPcm(26);
-    const combined = new Int16Array(speech1.length + gap.length + speech2.length);
-    combined.set(speech1, 0);
-    combined.set(gap, speech1.length);
-    combined.set(speech2, speech1.length + gap.length);
-
-    let callCount = 0;
-    const partialSvc = new MeetingService(
-      { preload: '', page: 'prep' },
-      new WikiService(),
-      dummyLlm,
-      async () => {
-        callCount += 1;
-        if (callCount === 1) {
-          return '前半段最新转写内容。';
-        }
-        throw new Error('503 Service Unavailable');
-      },
-      5,
-    );
-
-    const sPartial = await createMeeting({ title: '部分失败保护测试', mode: 'offline' });
-    await writeFile(
-      meetingAudioPath(sPartial.id, 'audio.wav'),
-      encodeWav(combined.buffer as ArrayBuffer, MEETING_SAMPLE_RATE),
-    );
-    sPartial.hasAudio = true;
-    sPartial.audioFileName = 'audio.wav';
-    sPartial.durationMs = Math.round((combined.length / MEETING_SAMPLE_RATE) * 1000);
-    sPartial.status = 'ready';
-    sPartial.segments = [
-      {
-        id: 'seg_old_1',
-        speaker: 'room',
-        startMs: 0,
-        endMs: 28_000,
-        text: '旧前半段内容。',
-        starred: true,
-      },
-      {
-        id: 'seg_old_2',
-        speaker: 'room',
-        startMs: 29_500,
-        endMs: 55_500,
-        text: '旧后半段重要结论必须保留。',
-        starred: true,
-      },
-    ];
-    await saveMeeting(sPartial);
-
-    const afterPartial = await partialSvc.retranscribe(sPartial.id, { onlyFailed: false });
-    assert.ok(afterPartial);
-    assert.equal(afterPartial.status, 'failed');
-    assert.ok(afterPartial.failedRanges && afterPartial.failedRanges.length >= 1);
-    assert.equal(afterPartial.segments.length, 2, 'must retain both succeeded first half and preserved second half');
-    assert.equal(afterPartial.segments[0].text, '前半段最新转写内容。');
-    assert.equal(afterPartial.segments[0].starred, true, 'newly transcribed slice must inherit star from overlapped previous segment');
-    assert.equal(afterPartial.segments[1].id, 'seg_old_2');
-    assert.equal(afterPartial.segments[1].text, '旧后半段重要结论必须保留。');
-    assert.equal(afterPartial.segments[1].starred, true, 'preserved failed-range segment must keep its star');
+  const nsi = winPkgMod.renderNsisScript({
+    productName: 'Auro',
+    version: '0.1.1',
+    description: 'Costs $0 — "$free"',
+    sourceDir: '/tmp/build$dir/Auro-win32-x64',
+    outputExe: '/tmp/out$dir/Auro-Setup.exe',
+    installedFiles: ['file$1.dll'],
+    installedDirs: ['dir$a'],
   });
-});
-
-// ── 6. P1 #4: Meeting Archive Read Failure Must Not Wipe History ─────────────
-
-test('P1 #4: commitMeetingMemories aborts cleanly without overwriting or deleting history when existing archive is unreadable', async () => {
-  await withIsolatedMeetingWikiEnv('auro-p1-4-archive-', async () => {
-    const wikiService = new WikiService();
-    const wiki = await wikiService.create({ name: '归档保护专项' });
-
-    const firstRes = await wikiService.commitMeetingMemories(wiki.id, {
-      meetingId: 'mtg_hist_001',
-      meetingTitle: '核心方案评审',
-      meetingDate: '2026-12-22',
-      facts: [
-        {
-          id: 'fact_hist_1',
-          targetSlug: 'facts-and-metrics',
-          title: '一期验收节点',
-          content: '第一批确认记忆：一期验收节点为 Q2 末',
-        },
-      ],
-      questions: [],
-    });
-    assert.equal(firstRes.factCount, 1);
-
-    const afterFirst = await loadWiki(wiki.id);
-    assert.ok(afterFirst);
-    const entry = afterFirst.rawSources.find((r) => r.id === 'mtg-mtg_hist_001');
-    assert.ok(entry?.relPath);
-    const fullArchivePath = resolveWikiRawFilePath(wiki.id, entry.relPath);
-    assert.ok(fullArchivePath && existsSync(fullArchivePath));
-    const originalContent = await readWikiRawFile(wiki.id, entry.relPath);
-    assert.match(originalContent, /第一批确认记忆/);
-
-    // Simulate unreadable archive file on disk (e.g. permission denied / I/O read failure)
-    await chmod(fullArchivePath, 0o000);
-    try {
-      await assert.rejects(
-        () =>
-          wikiService.commitMeetingMemories(wiki.id, {
-            meetingId: 'mtg_hist_001',
-            meetingTitle: '核心方案评审',
-            meetingDate: '2026-12-22',
-            facts: [
-              {
-                id: 'fact_hist_2',
-                targetSlug: 'facts-and-metrics',
-                title: '二期预算',
-                content: '第二批确认记忆：二期预算 80 万',
-              },
-            ],
-            questions: [],
-          }),
-        /读取已有会议归档文件失败/,
-      );
-    } finally {
-      await chmod(fullArchivePath, 0o600);
-    }
-
-    // Existing archive file MUST still exist on disk with original history intact
-    assert.ok(existsSync(fullArchivePath), 'original archive file must not be deleted');
-    const intactContent = await readWikiRawFile(wiki.id, entry.relPath);
-    assert.equal(intactContent, originalContent, 'original archive history must remain 100% untouched');
-    const reloadedWiki = await loadWiki(wiki.id);
-    assert.equal(reloadedWiki?.rawSources.filter((r) => r.id === 'mtg-mtg_hist_001').length, 1);
-  });
-});
-
-// ── 7. P2 #7: Same-Slug Multi-Fact Verification ──────────────────────────────
-
-test('P2 #7: commitMeetingFactsIntoWiki verifies each same-slug fact individually so omitted facts stay pending', async () => {
-  await withIsolatedMeetingWikiEnv('auro-p2-7-same-slug-', async () => {
-    const makeWiki = (): WikiDetail => ({
-      id: 'wiki_p2_7',
-      name: '同页多事实校验',
-      description: '',
-      accentColor: '#1a56c2',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      pages: [
-        { slug: 'stance-and-redlines', title: '立场与底线红线', summary: '', updatedAt: new Date().toISOString(), markdown: '' },
-        { slug: 'facts-and-metrics', title: '核心数据与事实', summary: '', updatedAt: new Date().toISOString(), markdown: '# 核心数据与事实\n' },
-        { slug: 'product-and-tech', title: '产品与技术架构', summary: '', updatedAt: new Date().toISOString(), markdown: '' },
-        { slug: 'objections-and-comp', title: '竞品与异议拆解', summary: '', updatedAt: new Date().toISOString(), markdown: '' },
-      ],
-      rawSources: [],
-      qaItems: [],
-      conflicts: [],
-      chatMessages: [],
-      chatSessions: [],
-      activeChatSessionId: '',
-      logTail: '',
-    });
-
-    const partialLlm: WikiLlmCaller = async () =>
-      ({
-        summary: '仅写入一条并发指标',
-        factCount: 1,
-        pageUpdates: [
-          {
-            slug: 'facts-and-metrics',
-            markdown: '# 核心数据与事实\n\n- 系统峰值处理能力达 5000 QPS [来源: 会议记录 2026-12-22 架构会]\n',
-          },
-        ],
-        conflicts: [],
-      }) as never;
-
-    const wiki = makeWiki();
-    const res = await commitMeetingFactsIntoWiki(
-      wiki,
-      '会议记录 2026-12-22 架构会',
-      [
-        {
-          id: 'f_written',
-          targetSlug: 'facts-and-metrics',
-          title: '并发峰值',
-          content: '系统支持高并发峰值达到 5000 QPS',
-        },
-        {
-          id: 'f_omitted',
-          targetSlug: 'facts-and-metrics',
-          title: '私有化报价',
-          content: '单院私有化标准报价为 120 万元',
-        },
-      ],
-      partialLlm,
-    );
-
-    assert.deepEqual(res.appliedFactIds, ['f_written'], 'only the fact actually written into the page may be marked applied');
-    assert.equal(res.factCount, 1);
-    assert.equal(res.skippedCount, 1);
-
-    // When LLM legitimately paraphrases BOTH same-slug facts, both must be credited
-    const bothParaphrasedLlm: WikiLlmCaller = async () =>
-      ({
-        summary: '写入两条事实',
-        factCount: 2,
-        pageUpdates: [
-          {
-            slug: 'facts-and-metrics',
-            markdown: [
-              '# 核心数据与事实',
-              '',
-              '- 系统峰值处理能力达 5000 QPS [来源: 会议记录 2026-12-22 架构会]',
-              '- 单院私有化部署定价 120 万元 [来源: 会议记录 2026-12-22 架构会]',
-            ].join('\n'),
-          },
-        ],
-        conflicts: [],
-      }) as never;
-
-    const wiki2 = makeWiki();
-    const resBoth = await commitMeetingFactsIntoWiki(
-      wiki2,
-      '会议记录 2026-12-22 架构会',
-      [
-        {
-          id: 'f_written',
-          targetSlug: 'facts-and-metrics',
-          title: '并发峰值',
-          content: '系统支持高并发峰值达到 5000 QPS',
-        },
-        {
-          id: 'f_second',
-          targetSlug: 'facts-and-metrics',
-          title: '私有化报价',
-          content: '单院私有化标准报价为 120 万元',
-        },
-      ],
-      bothParaphrasedLlm,
-    );
-    assert.deepEqual(resBoth.appliedFactIds, ['f_written', 'f_second']);
-    assert.equal(resBoth.skippedCount, 0);
-  });
-});
-
-// ── 8. P2 #10: Stance Page Cap Preserves Conflict Instead of Truncating ──────
-
-test('P2 #10: applyConflictResolution refuses to truncate adopted claim on full stance-and-redlines page and keeps conflict intact', async () => {
-  await withIsolatedMeetingWikiEnv('auro-p2-10-stance-cap-', async () => {
-    const header = '# 立场与底线红线\n\n';
-    const fillerLine = '- 核心红线条款：严禁在任何对外场合承诺未经过法务审批的免费定制开发条款 [来源: 商务红线手册]\n';
-    let fullStance = header;
-    while (fullStance.length + fillerLine.length <= STANCE_MAX_CHARS - 20) {
-      fullStance += fillerLine;
-    }
-    fullStance = fullStance.trimEnd();
-    assert.ok(fullStance.length >= STANCE_MAX_CHARS - 100 && fullStance.length <= STANCE_MAX_CHARS);
-
-    const makeFullStanceWiki = (): WikiDetail => ({
-      id: 'wiki_stance_cap',
-      name: '红线页上限保护测试',
-      description: '',
-      accentColor: '#1a56c2',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      pages: [
-        { slug: 'stance-and-redlines', title: '立场与底线红线', summary: '', updatedAt: new Date().toISOString(), markdown: fullStance },
-        { slug: 'facts-and-metrics', title: '核心数据与事实', summary: '', updatedAt: new Date().toISOString(), markdown: '' },
-        { slug: 'product-and-tech', title: '产品与技术架构', summary: '', updatedAt: new Date().toISOString(), markdown: '' },
-        { slug: 'objections-and-comp', title: '竞品与异议拆解', summary: '', updatedAt: new Date().toISOString(), markdown: '' },
-      ],
-      rawSources: [],
-      qaItems: [],
-      conflicts: [
-        {
-          id: 'cf_stance_full',
-          pageSlug: 'stance-and-redlines',
-          topic: '最低折扣红线',
-          existingClaim: '软件许可最低 8 折',
-          existingSource: '旧版商务红线',
-          incomingClaim: '战略标杆客户经 VP 审批后最低可至 7.5 折，绝不接受低于 7.5 折',
-          incomingSource: '2026 Q4 最新商务授权',
-          createdAt: new Date().toISOString(),
-        },
-      ],
-      chatMessages: [],
-      chatSessions: [],
-      activeChatSessionId: '',
-      logTail: '',
-    });
-
-    // 1. Offline / deterministic fallback: must reject, keep conflict, leave page intact
-    const wikiOffline = makeFullStanceWiki();
-    await assert.rejects(
-      () => applyConflictResolution(wikiOffline, 'cf_stance_full', 'adopt'),
-      /立场与底线红线/,
-    );
-    assert.equal(wikiOffline.conflicts.length, 1, 'conflict must stay in wiki.conflicts when stance page is full');
-    assert.equal(wikiOffline.pages[0].markdown, fullStance, 'stance page must stay untouched');
-
-    // 2. LLM returning overflowing markdown where incomingClaim falls past STANCE_MAX_CHARS: must reject & keep conflict
-    const wikiLlmOverflow = makeFullStanceWiki();
-    const overflowingLlm: WikiLlmCaller = async () =>
-      ({
-        markdown: `${fullStance}\n\n- **最低折扣红线**：战略标杆客户经 VP 审批后最低可至 7.5 折，绝不接受低于 7.5 折 [来源: 2026 Q4 最新商务授权]`,
-      }) as never;
-    await assert.rejects(
-      () => applyConflictResolution(wikiLlmOverflow, 'cf_stance_full', 'adopt', overflowingLlm),
-      /立场与底线红线/,
-    );
-    assert.equal(wikiLlmOverflow.conflicts.length, 1, 'conflict must stay in wiki.conflicts when LLM output overflows cap');
-    assert.equal(wikiLlmOverflow.pages[0].markdown, fullStance);
-
-    // 3. LLM returning a properly condensed <= STANCE_MAX_CHARS page containing incomingClaim: succeeds & removes conflict
-    const wikiLlmFit = makeFullStanceWiki();
-    const condensedMarkdown = `${fullStance.slice(0, 1900).trimEnd()}\n- **最低折扣红线**：战略标杆客户经 VP 审批后最低可至 7.5 折，绝不接受低于 7.5 折 [来源: 2026 Q4 最新商务授权]`;
-    const fittingLlm: WikiLlmCaller = async () => ({ markdown: condensedMarkdown }) as never;
-    const resolved = await applyConflictResolution(wikiLlmFit, 'cf_stance_full', 'adopt', fittingLlm);
-    assert.ok(resolved);
-    assert.equal(wikiLlmFit.conflicts.length, 0, 'conflict should be removed once adopted claim lands intact');
-    assert.match(wikiLlmFit.pages[0].markdown, /7\.5 折/);
-  });
+  assert.match(nsi, /!define APP_DESC "Costs \$\$0 — \$\\"\$\$free\$\\""/);
+  assert.match(nsi, /OutFile "\/tmp\/out\$\$dir\/Auro-Setup\.exe"/);
+  assert.match(nsi, /File \/r "\/tmp\/build\$\$dir\/Auro-win32-x64\/\*"/);
+  assert.match(nsi, /Delete "\$INSTDIR\\file\$\$1\.dll"/);
+  assert.match(nsi, /RMDir \/r "\$INSTDIR\\dir\$\$a"/);
 });

@@ -94,60 +94,6 @@ export function isSvgTranscodeRequest(req: {
   return false;
 }
 
-export function computeTranscodeTargetSize(params: {
-  naturalWidth?: number;
-  naturalHeight?: number;
-  widthPx?: number;
-  heightPx?: number;
-  isSvg: boolean;
-}): { width: number; height: number } {
-  const maxW = TRANSCODE_MAX_WIDTH;
-  const maxH = TRANSCODE_MAX_HEIGHT;
-  const rawNatW =
-    typeof params.naturalWidth === 'number' && Number.isFinite(params.naturalWidth) && params.naturalWidth > 0
-      ? params.naturalWidth
-      : 0;
-  const rawNatH =
-    typeof params.naturalHeight === 'number' && Number.isFinite(params.naturalHeight) && params.naturalHeight > 0
-      ? params.naturalHeight
-      : 0;
-  const reqW =
-    typeof params.widthPx === 'number' && Number.isFinite(params.widthPx) && params.widthPx > 0
-      ? params.widthPx
-      : 0;
-  const reqH =
-    typeof params.heightPx === 'number' && Number.isFinite(params.heightPx) && params.heightPx > 0
-      ? params.heightPx
-      : 0;
-
-  if (params.isSvg) {
-    const baseW = rawNatW || reqW || 128;
-    const baseH = rawNatH || reqH || baseW;
-    const targetW = reqW > 0 ? Math.max(baseW, Math.round(reqW * TRANSCODE_SVG_SCALE)) : 0;
-    const targetH = reqH > 0 ? Math.max(baseH, Math.round(reqH * TRANSCODE_SVG_SCALE)) : 0;
-    const desiredScale =
-      targetW > 0 || targetH > 0
-        ? Math.max(1, targetW > 0 ? targetW / baseW : 1, targetH > 0 ? targetH / baseH : 1)
-        : Math.max(1, Math.round(128 * TRANSCODE_SVG_SCALE) / baseW);
-    const maxScale = Math.min(maxW / baseW, maxH / baseH);
-    const scale = Math.min(desiredScale, maxScale);
-    return {
-      width: Math.max(1, Math.min(maxW, Math.round(baseW * scale))),
-      height: Math.max(1, Math.min(maxH, Math.round(baseH * scale))),
-    };
-  }
-
-  const wHint = Math.max(1, Math.min(maxW, Math.round((reqW || 960) * 2)));
-  const hHint = Math.max(1, Math.min(maxH, Math.round((reqH || 540) * 2)));
-  const natW = rawNatW || wHint;
-  const natH = rawNatH || hHint;
-  const scale = Math.min(1, maxW / Math.max(1, natW), maxH / Math.max(1, natH));
-  return {
-    width: Math.max(1, Math.round(natW * scale)),
-    height: Math.max(1, Math.round(natH * scale)),
-  };
-}
-
 export function buildTranscodeImageScript(req: {
   url: string;
   filePath?: string;

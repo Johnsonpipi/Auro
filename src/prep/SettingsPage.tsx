@@ -111,6 +111,7 @@ import { CardView } from '../shared/CardView';
 import { HUD_STYLES, HudPanel } from '../shared/HudPanel';
 import { ModelLogo, type ModelBrand } from '../shared/ModelLogo';
 import { PlaybooksSettingsSection } from './settings/PlaybooksSettingsSection';
+import { DisplayLayoutPicker } from './shared/DisplayLayoutPicker';
 import {
   deriveDefaultDeckModelSelection,
   formatDeckModelSummary,
@@ -361,6 +362,38 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   { id: 'hud-screen', tab: 'hud', get group() { return tr('单屏顶部浮窗'); }, get label() { return tr('在哪块屏幕'); }, get hint() { return tr('笔记本屏幕或外接屏'); }, keywords: 'display 屏幕 投影 顶部浮窗' },
   { id: 'console-theme', tab: 'hud', get group() { return tr('双屏演讲工作台'); }, get label() { return tr('工作台主题'); }, get hint() { return tr('双屏扩展放映时演讲者屏幕的深色或浅色主题'); }, keywords: '演讲工作台 演讲台 双屏 样式 风格 console theme dark light 深色 浅色' },
   { id: 'console-fontSize', tab: 'hud', get group() { return tr('双屏演讲工作台'); }, get label() { return tr('正文字号'); }, get hint() { return tr('调整演讲工作台正文阅读字号（16–30px）'); }, keywords: '演讲工作台 演讲台 双屏 字号 字体 大小 console font size' },
+  {
+    id: 'display-layout',
+    tab: 'hud',
+    get group() { return tr('放映与提词屏设置'); },
+    get label() { return uiLocale() === 'en' ? 'Multi-display layout & identify' : '多屏角色分配与识别屏幕'; },
+    get hint() { return uiLocale() === 'en' ? 'Visual display map, independent Stage/Prompter screen selection, and screen identification' : '可视化物理屏幕排列图、独立指定放映屏与提词屏、一键识别屏幕'; },
+    keywords: '镜像 扩展屏 多屏 放映屏 提词屏 识别屏幕 显示器 mirror display stage prompter identify layout',
+  },
+  {
+    id: 'display-pointer',
+    tab: 'hud',
+    get group() { return tr('放映与提词屏设置'); },
+    get label() { return tr('同步激光笔'); },
+    get hint() { return uiLocale() === 'en' ? 'Sync laser dot or classic cursor from Presenter Console preview to the audience Stage' : '双屏演讲工作台预览区同步激光红点或经典光标到观众大屏'; },
+    keywords: '激光笔 指针 激光红点 光标 同步 pointer laser cursor hover press',
+  },
+  {
+    id: 'display-policy',
+    tab: 'hud',
+    get group() { return tr('放映与提词屏设置'); },
+    get label() { return tr('镜像防泄露策略'); },
+    get hint() { return uiLocale() === 'en' ? 'Smart Isolate (default), Strict All, or Warn Only mirror protection policy' : '智能隔离（默认）、严格全熔断或仅警告不隐藏，按需保护投影隐私'; },
+    keywords: '镜像 扩展屏 多屏 智能隔离 严格全熔断 仅警告 防泄露 保护 临时切扩展 自动扩展 auto extend mirror display policy isolate strict warn',
+  },
+  {
+    id: 'display-auto-extend',
+    tab: 'hud',
+    get group() { return tr('放映与提词屏设置'); },
+    get label() { return tr('双屏镜像放映时自动临时切扩展'); },
+    get hint() { return tr('全镜像放映时自动切换为扩展模式（大屏放 PPT、笔记本看工作台），结束放映自动还原镜像'); },
+    keywords: '临时切扩展 自动扩展 自动临时切扩展 扩展模式 镜像 还原 auto extend temp unmirror mirror display policy',
+  },
   // pace
   { id: 'pace-tone', tab: 'pace', get group() { return tr('口播稿'); }, get label() { return tr('说话风格'); }, get hint() { return tr('带看演示、自然交流、高管汇报、路演宣讲、极简半脱稿及自定义风格'); }, keywords: 'tone 语气 口吻 带看 演示 自定义 风格' },
   { id: 'pace-traits', tab: 'pace', get group() { return tr('口播稿'); }, get label() { return tr('表达技巧组合'); }, get hint() { return tr('预判顾虑、极端场景补刀、打比方、先痛点后解法等可自由勾选'); }, keywords: '技巧 语感 顾虑 补刀 类比' },
@@ -708,6 +741,12 @@ export function SettingsModal({
               displayId: null,
               scriptLayout: 'beats',
             },
+            displayPolicy: 'smart-isolate',
+            autoExtendOnFullMirror: true,
+            pointer: {
+              mode: 'hover',
+              style: 'laser',
+            },
             pace: {
               autoStart: true,
               milestones: [5, 2, 1],
@@ -736,6 +775,7 @@ export function SettingsModal({
             },
             shortcuts: { ...SHORTCUT_DEFAULTS },
           });
+          await api.setDisplayConfig({ reset: true }).catch(() => {});
           message.success(tr('已恢复本机默认设置'));
         } catch (err) {
           message.error(tr('恢复默认设置失败：{0}', cleanError(err)));
@@ -1455,6 +1495,8 @@ function PrompterSettingsTab({
           )}
         </div>
       </section>
+
+      <DisplayLayoutPicker showPointerControls showPolicyControls flashId={flashId} />
 
       <Group title={tr('通用提词偏好')}>
         <Row

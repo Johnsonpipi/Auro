@@ -2,15 +2,22 @@ import { tr, uiLocale } from './i18n';
 import { execFile } from 'child_process';
 import { createHash } from 'crypto';
 import { readFile, stat } from 'fs/promises';
+import type JSZip from 'jszip';
 import { parse as parseHtml, type DefaultTreeAdapterTypes } from 'parse5';
 import * as path from 'path';
 import { BRIEF_EXTENSIONS } from './file-formats';
-import { readPdfTextWithPdfJs } from './pdf-slides';
-import { openBoundedZip, readBoundedZipEntryString, readSlides, ZipLimitError } from './pptx-text';
+import { formatPdfPageBlock, formatPdfPages, readPdfTextWithPdfJs } from './pdf-slides';
+import {
+  openBoundedZip,
+  readBoundedZipEntryString,
+  readSlides,
+  type ZipDecompressBudget,
+  ZipLimitError,
+} from './pptx-text';
 import { indexPassages, mergeIndexes, PassageIndex, splitPassages, topPassages } from './recall';
 import { BriefFile, DeckBrief } from './types';
 
-export { BRIEF_EXTENSIONS, readPdfTextWithPdfJs };
+export { BRIEF_EXTENSIONS, formatPdfPageBlock, formatPdfPages, readPdfTextWithPdfJs };
 
 const MAX_FILE_CHARS = 500_000;
 const MAX_TOTAL_CHARS = 32_000;
@@ -19,7 +26,16 @@ const RECALLED_PASSAGES = 8;
 export const MAX_DOCX_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_DOCX_ENTRIES = 500;
 export const MAX_DOCX_XML_ENTRY_BYTES = 15 * 1024 * 1024;
+export const MAX_XLSX_FILE_BYTES = MAX_DOCX_FILE_BYTES;
+export const MAX_XLSX_ENTRIES = MAX_DOCX_ENTRIES;
+export const MAX_XLSX_XML_ENTRY_BYTES = MAX_DOCX_XML_ENTRY_BYTES;
+export const MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES = MAX_DOCX_XML_ENTRY_BYTES * 2;
 export const MAX_PLAIN_BRIEF_BYTES = 50 * 1024 * 1024;
+
+const MAX_DOCX_STYLES_XML_BYTES = 4 * 1024 * 1024;
+const MAX_TABLE_COLS = 256;
+const MAX_TABLE_GRID_SPAN = 64;
+const MAX_PDF_TEXT_CHARS = 600_000;
 
 function exec(cmd: string, args: string[], timeoutMs = 15_000): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -92,6 +108,8 @@ export async function readBriefFile(
   } else if (ext === 'pptx') {
     const slides = await readSlides(resolvedPath);
     raw = slides.map((s) => `[P${s.index}] ${s.title}\n${s.text}${s.notes ? ('\n' + tr('备注：{0}', s.notes)) : ''}`).join('\n\n');
+  } else if (ext === 'xlsx') {
+    raw = await readXlsxText(resolvedPath, name);
   } else {
     raw = await readFile(resolvedPath, 'utf8');
   }
@@ -406,15 +424,511 @@ export function extractRtfText(rtf: string): string {
 
 async function readPdfText(filePath: string): Promise<string> {
   const script = `function run(argv) {
+    ObjC.import('Foundation');
     ObjC.import('Quartz');
     var url = $.NSURL.fileURLWithPath(argv[0]);
     var doc = $.PDFDocument.alloc.initWithURL(url);
     if (!doc || doc.isNil()) throw new Error(${JSON.stringify(tr('无法打开这份 PDF 文件，请检查文件是否损坏'))});
     if (doc.isLocked) throw new Error(${JSON.stringify(tr('这份 PDF 设了密码保护，请先解除密码后再导入'))});
-    var s = doc.string;
-    return s && !s.isNil() ? s.js : '';
+    var count = Number(doc.pageCount);
+    if (!count || count < 1) return '';
+    var pages = [];
+    var total = 0;
+    var maxChars = ${MAX_PDF_TEXT_CHARS};
+    var runLoop = $.NSRunLoop.currentRunLoop;
+    for (var i = 0; i < count; i++) {
+      var page = doc.pageAtIndex(i);
+      if (page && !page.isNil()) {
+        var s = page.string;
+        var raw = s && !s.isNil() ? s.js.replace(/\\r\\n?/g, '\\n').trim() : '';
+        s = null;
+        if (raw) {
+          var block = '[P' + (i + 1) + ']\\n' + raw;
+          pages.push(block);
+          total += block.length + 2;
+          if (total >= maxChars) break;
+        }
+      }
+      page = null;
+      if ((i + 1) % 32 === 0) {
+        runLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0));
+      }
+    }
+    return pages.join('\\n\\n').slice(0, maxChars);
   }`;
   return exec('osascript', ['-l', 'JavaScript', '-e', script, '--', path.resolve(filePath)], 20_000);
+}
+
+// ── Lightweight linear XML helpers (DOCX & XLSX, zero extra deps) ────────────
+
+interface XmlElementSpan {
+  tagName: string;
+  localName: string;
+  attrs: string;
+  inner: string;
+  selfClosing: boolean;
+  start: number;
+  end: number;
+}
+
+function isXmlTagStart(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 95 || // _
+    code === 58 // :
+  );
+}
+
+function isXmlTagNameChar(code: number): boolean {
+  return (
+    isXmlTagStart(code) ||
+    (code >= 48 && code <= 57) || // 0-9
+    code === 45 || // -
+    code === 46 // .
+  );
+}
+
+function isXmlTagBoundary(ch: string | undefined): boolean {
+  return ch === undefined || ch === '>' || ch === '/' || ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+}
+
+function xmlLocalName(tagName: string): string {
+  const colon = tagName.indexOf(':');
+  return colon >= 0 ? tagName.slice(colon + 1) : tagName;
+}
+
+function findTagClose(xml: string, start: number): number {
+  let quote = '';
+  for (let i = start; i < xml.length; i++) {
+    const ch = xml[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function readBalancedElement(
+  xml: string,
+  tagName: string,
+  openClose: number,
+): { inner: string; end: number; selfClosing: boolean } {
+  if (xml[openClose - 1] === '/') {
+    return { inner: '', end: openClose + 1, selfClosing: true };
+  }
+  let depth = 1;
+  let pos = openClose + 1;
+  const len = xml.length;
+  const tagLen = tagName.length;
+  while (pos < len) {
+    const lt = xml.indexOf('<', pos);
+    if (lt < 0) break;
+    if (xml.startsWith('<!--', lt)) {
+      const commentEnd = xml.indexOf('-->', lt + 4);
+      if (commentEnd < 0) return { inner: xml.slice(openClose + 1), end: len, selfClosing: false };
+      pos = commentEnd + 3;
+      continue;
+    }
+    if (xml.startsWith('<![CDATA[', lt)) {
+      const cdEnd = xml.indexOf(']]>', lt + 9);
+      if (cdEnd < 0) return { inner: xml.slice(openClose + 1), end: len, selfClosing: false };
+      pos = cdEnd + 3;
+      continue;
+    }
+    const nextCh = xml[lt + 1];
+    if (nextCh === '/') {
+      if (xml.startsWith(tagName, lt + 2) && isXmlTagBoundary(xml[lt + 2 + tagLen])) {
+        const gt = xml.indexOf('>', lt + 2 + tagLen);
+        if (gt < 0) return { inner: xml.slice(openClose + 1, lt), end: len, selfClosing: false };
+        depth -= 1;
+        if (depth === 0) {
+          return { inner: xml.slice(openClose + 1, lt), end: gt + 1, selfClosing: false };
+        }
+        pos = gt + 1;
+        continue;
+      }
+      const gt = xml.indexOf('>', lt + 2);
+      if (gt < 0) break;
+      pos = gt + 1;
+      continue;
+    }
+    if (nextCh === '?' || nextCh === '!') {
+      const gt = xml.indexOf('>', lt + 2);
+      if (gt < 0) break;
+      pos = gt + 1;
+      continue;
+    }
+    if (lt + 1 >= len || !isXmlTagStart(xml.charCodeAt(lt + 1))) {
+      pos = lt + 1;
+      continue;
+    }
+    if (xml.startsWith(tagName, lt + 1) && isXmlTagBoundary(xml[lt + 1 + tagLen])) {
+      const gt = findTagClose(xml, lt + 1 + tagLen);
+      if (gt < 0) break;
+      if (xml[gt - 1] !== '/') depth += 1;
+      pos = gt + 1;
+      continue;
+    }
+    const gt = findTagClose(xml, lt + 1);
+    if (gt < 0) break;
+    pos = gt + 1;
+  }
+  return { inner: xml.slice(openClose + 1), end: len, selfClosing: false };
+}
+
+function iterTopLevelElements(
+  xml: string,
+  targetLocalNames: ReadonlySet<string>,
+  opts?: { requiredPrefix?: string },
+): XmlElementSpan[] {
+  const out: XmlElementSpan[] = [];
+  const len = xml.length;
+  let pos = 0;
+  while (pos < len) {
+    const lt = xml.indexOf('<', pos);
+    if (lt < 0) break;
+    if (xml.startsWith('<!--', lt)) {
+      const commentEnd = xml.indexOf('-->', lt + 4);
+      if (commentEnd < 0) break;
+      pos = commentEnd + 3;
+      continue;
+    }
+    if (xml.startsWith('<![CDATA[', lt)) {
+      const cdEnd = xml.indexOf(']]>', lt + 9);
+      if (cdEnd < 0) break;
+      pos = cdEnd + 3;
+      continue;
+    }
+    const nextCh = xml[lt + 1];
+    if (nextCh === '/' || nextCh === '?' || nextCh === '!') {
+      const gt = xml.indexOf('>', lt + 2);
+      if (gt < 0) break;
+      pos = gt + 1;
+      continue;
+    }
+    if (lt + 1 >= len || !isXmlTagStart(xml.charCodeAt(lt + 1))) {
+      pos = lt + 1;
+      continue;
+    }
+    let nameEnd = lt + 2;
+    while (nameEnd < len && isXmlTagNameChar(xml.charCodeAt(nameEnd))) {
+      nameEnd += 1;
+    }
+    const gt = findTagClose(xml, nameEnd);
+    if (gt < 0) break;
+    const tagName = xml.slice(lt + 1, nameEnd);
+    const localName = xmlLocalName(tagName);
+    const prefixOk = !opts?.requiredPrefix || tagName.startsWith(opts.requiredPrefix);
+    if (prefixOk && targetLocalNames.has(localName)) {
+      const selfClosing = xml[gt - 1] === '/';
+      const attrs = xml.slice(nameEnd, selfClosing ? gt - 1 : gt);
+      const { inner, end } = readBalancedElement(xml, tagName, gt);
+      out.push({ tagName, localName, attrs, inner, selfClosing, start: lt, end });
+      pos = end;
+      continue;
+    }
+    pos = gt + 1;
+  }
+  return out;
+}
+
+function getXmlAttr(attrs: string, name: string): string | undefined {
+  if (!attrs) return undefined;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|\\s)${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
+  const m = re.exec(attrs);
+  if (!m) return undefined;
+  return decodeXml(m[1] ?? m[2] ?? '');
+}
+
+function getXmlAttrByLocalName(attrs: string, localName: string): string | undefined {
+  if (!attrs) return undefined;
+  const escaped = localName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|\\s)(?:[A-Za-z0-9_.-]+:)?${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
+  const m = re.exec(attrs);
+  if (!m) return undefined;
+  return decodeXml(m[1] ?? m[2] ?? '');
+}
+
+function extractXmlTextContent(raw: string): string {
+  if (!raw) return '';
+  if (!raw.includes('<![CDATA[')) return decodeXml(raw);
+  let out = '';
+  let pos = 0;
+  while (pos < raw.length) {
+    const cdStart = raw.indexOf('<![CDATA[', pos);
+    if (cdStart < 0) {
+      out += decodeXml(raw.slice(pos));
+      break;
+    }
+    if (cdStart > pos) out += decodeXml(raw.slice(pos, cdStart));
+    const cdEnd = raw.indexOf(']]>', cdStart + 9);
+    if (cdEnd < 0) {
+      out += raw.slice(cdStart + 9);
+      break;
+    }
+    out += raw.slice(cdStart + 9, cdEnd);
+    pos = cdEnd + 3;
+  }
+  return out;
+}
+
+function sanitizeMarkdownTableCell(raw: string): string {
+  return raw
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\t+/g, ' ')
+    .replace(/\|/g, '\\|')
+    .trim();
+}
+
+function renderMarkdownTable(rows: string[][]): string {
+  if (rows.length === 0) return '';
+  let colCount = 0;
+  for (const row of rows) {
+    if (row.length > colCount) colCount = row.length;
+  }
+  colCount = Math.min(colCount, MAX_TABLE_COLS);
+  if (colCount === 0) return '';
+
+  const formatRow = (row: string[]): string => {
+    const cells: string[] = [];
+    for (let i = 0; i < colCount; i++) {
+      cells.push(row[i] ?? '');
+    }
+    return `| ${cells.join(' | ')} |`;
+  };
+
+  const lines: string[] = [
+    formatRow(rows[0]),
+    `| ${Array.from({ length: colCount }, () => '---').join(' | ')} |`,
+  ];
+  for (let i = 1; i < rows.length; i++) {
+    lines.push(formatRow(rows[i]));
+  }
+  return lines.join('\n');
+}
+
+function resolveZipPartPath(baseDir: string, rawTarget: string): string | null {
+  const normalizedTarget = rawTarget.replace(/\\/g, '/').trim();
+  if (!normalizedTarget || normalizedTarget.includes('\0')) return null;
+  const joined = normalizedTarget.startsWith('/')
+    ? path.posix.normalize(normalizedTarget.slice(1))
+    : path.posix.normalize(path.posix.join(baseDir, normalizedTarget));
+  if (!joined || joined === '.' || joined.startsWith('../') || joined === '..') return null;
+  return joined.replace(/^\/+/, '');
+}
+
+function resolveZipEntryName(zip: JSZip, wantedPath: string): string | null {
+  const direct = zip.file(wantedPath);
+  if (direct && !direct.dir) return wantedPath;
+  const lower = wantedPath.toLowerCase();
+  for (const entryName of Object.keys(zip.files)) {
+    if (!zip.files[entryName].dir && entryName.toLowerCase() === lower) {
+      return entryName;
+    }
+  }
+  return null;
+}
+
+// ── DOCX structured parser (headings + Markdown tables in document order) ────
+
+const CHINESE_NUMERAL_TO_LEVEL: Record<string, number> = {
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+};
+
+function parseHeadingLevelFromStyleName(styleName: string): number | null {
+  const s = styleName.trim();
+  if (!s) return null;
+  const enMatch = /^(?:heading|h)\s*[-_ ]?\s*([1-6])$/i.exec(s);
+  if (enMatch) return Number(enMatch[1]);
+  const zhNumMatch = /^标题\s*[-_ ]?\s*([1-6])$/.exec(s);
+  if (zhNumMatch) return Number(zhNumMatch[1]);
+  const zhOrdMatch = /^([一二三四五六])级标题$/.exec(s);
+  if (zhOrdMatch) return CHINESE_NUMERAL_TO_LEVEL[zhOrdMatch[1]] ?? null;
+  if (/^(?:title|toc\s*heading|主标题|文档标题)$/i.test(s)) return 1;
+  if (/^(?:subtitle|副标题)$/i.test(s)) return 2;
+  return null;
+}
+
+function parseDocxStylesHeadingMap(stylesXml: string): Map<string, number> {
+  const map = new Map<string, number>();
+  if (!stylesXml) return map;
+  const styles = iterTopLevelElements(stylesXml, new Set(['style']), { requiredPrefix: 'w:' });
+  for (const style of styles) {
+    const type = getXmlAttr(style.attrs, 'w:type') ?? getXmlAttrByLocalName(style.attrs, 'type');
+    if (type && type !== 'paragraph') continue;
+    const styleId = getXmlAttr(style.attrs, 'w:styleId') ?? getXmlAttrByLocalName(style.attrs, 'styleId');
+    if (!styleId) continue;
+
+    let level = parseHeadingLevelFromStyleName(styleId);
+    if (!level) {
+      const nameTag = iterTopLevelElements(style.inner, new Set(['name']), { requiredPrefix: 'w:' })[0];
+      const displayName = nameTag ? getXmlAttrByLocalName(nameTag.attrs, 'val') : undefined;
+      if (displayName) level = parseHeadingLevelFromStyleName(displayName);
+    }
+    if (!level) {
+      const pPr = iterTopLevelElements(style.inner, new Set(['pPr']), { requiredPrefix: 'w:' })[0];
+      if (pPr) {
+        const outlineLvl = iterTopLevelElements(pPr.inner, new Set(['outlineLvl']), { requiredPrefix: 'w:' })[0];
+        const valStr = outlineLvl ? getXmlAttrByLocalName(outlineLvl.attrs, 'val') : undefined;
+        const val = valStr !== undefined ? Number.parseInt(valStr, 10) : NaN;
+        if (Number.isInteger(val) && val >= 0 && val <= 5) {
+          level = val + 1;
+        }
+      }
+    }
+    if (level) {
+      map.set(styleId, level);
+      map.set(styleId.toLowerCase(), level);
+    }
+  }
+  return map;
+}
+
+function detectDocxParagraphHeadingLevel(pInner: string, stylesHeadingMap?: ReadonlyMap<string, number>): number | null {
+  const leading = iterTopLevelElements(pInner, new Set(['pPr', 'p']), { requiredPrefix: 'w:' });
+  const pPr = leading[0]?.localName === 'pPr' ? leading[0] : undefined;
+  if (!pPr) return null;
+
+  const pStyle = iterTopLevelElements(pPr.inner, new Set(['pStyle']), { requiredPrefix: 'w:' })[0];
+  if (pStyle) {
+    const styleVal = getXmlAttrByLocalName(pStyle.attrs, 'val');
+    if (styleVal) {
+      const direct = parseHeadingLevelFromStyleName(styleVal);
+      if (direct) return direct;
+      const mapped = stylesHeadingMap?.get(styleVal) ?? stylesHeadingMap?.get(styleVal.toLowerCase());
+      if (mapped) return mapped;
+    }
+  }
+
+  const outlineLvl = iterTopLevelElements(pPr.inner, new Set(['outlineLvl']), { requiredPrefix: 'w:' })[0];
+  if (outlineLvl) {
+    const valStr = getXmlAttrByLocalName(outlineLvl.attrs, 'val');
+    const val = valStr !== undefined ? Number.parseInt(valStr, 10) : NaN;
+    if (Number.isInteger(val) && val >= 0 && val <= 5) {
+      return val + 1;
+    }
+  }
+  return null;
+}
+
+function extractDocxParagraphText(pInner: string, inlineBreaks: boolean): string {
+  const tokens = iterTopLevelElements(pInner, new Set(['t', 'br', 'cr', 'tab', 'Fallback']));
+  const parts: string[] = [];
+  for (const tok of tokens) {
+    if (tok.localName === 'Fallback') continue;
+    if (tok.tagName === 'w:t') {
+      parts.push(extractXmlTextContent(tok.inner));
+    } else if (tok.tagName === 'w:br' || tok.tagName === 'w:cr') {
+      parts.push(inlineBreaks ? ' ' : '\n');
+    } else if (tok.tagName === 'w:tab') {
+      parts.push(' ');
+    }
+  }
+  return parts.join('').trim();
+}
+
+function parseDocxTableMarkdown(tblInner: string): string {
+  const trElements = iterTopLevelElements(tblInner, new Set(['tr']), { requiredPrefix: 'w:' });
+  const rows: string[][] = [];
+  for (const trEl of trElements) {
+    const rowCells: string[] = [];
+
+    const trPr = iterTopLevelElements(trEl.inner, new Set(['trPr', 'tc']), { requiredPrefix: 'w:' })[0];
+    if (trPr?.localName === 'trPr') {
+      const gridBefore = iterTopLevelElements(trPr.inner, new Set(['gridBefore']), { requiredPrefix: 'w:' })[0];
+      const beforeCount = gridBefore ? Number.parseInt(getXmlAttrByLocalName(gridBefore.attrs, 'val') ?? '', 10) : 0;
+      if (Number.isInteger(beforeCount) && beforeCount > 0) {
+        const capped = Math.min(beforeCount, MAX_TABLE_GRID_SPAN);
+        for (let i = 0; i < capped && rowCells.length < MAX_TABLE_COLS; i++) {
+          rowCells.push('');
+        }
+      }
+    }
+
+    const tcElements = iterTopLevelElements(trEl.inner, new Set(['tc']), { requiredPrefix: 'w:' });
+    for (const tcEl of tcElements) {
+      if (rowCells.length >= MAX_TABLE_COLS) break;
+      let gridSpan = 1;
+      const tcLeading = iterTopLevelElements(tcEl.inner, new Set(['tcPr', 'p', 'tbl']), { requiredPrefix: 'w:' })[0];
+      if (tcLeading?.localName === 'tcPr') {
+        const spanEl = iterTopLevelElements(tcLeading.inner, new Set(['gridSpan']), { requiredPrefix: 'w:' })[0];
+        const spanVal = spanEl ? Number.parseInt(getXmlAttrByLocalName(spanEl.attrs, 'val') ?? '', 10) : 1;
+        if (Number.isInteger(spanVal) && spanVal > 1) {
+          gridSpan = Math.min(spanVal, MAX_TABLE_GRID_SPAN);
+        }
+      }
+
+      const cellParagraphs = iterTopLevelElements(tcEl.inner, new Set(['p']), { requiredPrefix: 'w:' });
+      const cellTexts = (
+        cellParagraphs.length > 0
+          ? cellParagraphs.map((p) => extractDocxParagraphText(p.inner, true))
+          : [extractDocxParagraphText(tcEl.inner, true)]
+      ).filter(Boolean);
+      const cellValue = sanitizeMarkdownTableCell(cellTexts.join(' '));
+      rowCells.push(cellValue);
+      for (let s = 1; s < gridSpan && rowCells.length < MAX_TABLE_COLS; s++) {
+        rowCells.push('');
+      }
+    }
+
+    if (rowCells.some((c) => c.length > 0)) {
+      rows.push(rowCells);
+    }
+  }
+  return renderMarkdownTable(rows);
+}
+
+export function extractDocxXmlText(documentXml: string, stylesXml = ''): string {
+  if (!documentXml) return '';
+  const stylesHeadingMap = parseDocxStylesHeadingMap(stylesXml);
+  const bodyEl = iterTopLevelElements(documentXml, new Set(['body']), { requiredPrefix: 'w:' })[0];
+  const scopeXml = bodyEl ? bodyEl.inner : documentXml;
+  const topBlocks = iterTopLevelElements(scopeXml, new Set(['p', 'tbl']), { requiredPrefix: 'w:' });
+
+  const out: Array<{ kind: 'heading' | 'paragraph' | 'table'; text: string }> = [];
+  for (const block of topBlocks) {
+    if (block.localName === 'tbl') {
+      const tableMd = parseDocxTableMarkdown(block.inner);
+      if (tableMd) out.push({ kind: 'table', text: tableMd });
+    } else {
+      const headingLevel = detectDocxParagraphHeadingLevel(block.inner, stylesHeadingMap);
+      const text = extractDocxParagraphText(block.inner, headingLevel !== null);
+      if (!text) continue;
+      if (headingLevel) {
+        const singleLine = text.replace(/[\r\n]+/g, ' ').trim();
+        const headingText = /^#{1,6}\s+/.test(singleLine) ? singleLine : `${'#'.repeat(headingLevel)} ${singleLine}`;
+        out.push({ kind: 'heading', text: headingText });
+      } else {
+        out.push({ kind: 'paragraph', text });
+      }
+    }
+  }
+
+  let result = '';
+  for (let i = 0; i < out.length; i++) {
+    const item = out[i];
+    if (i === 0) {
+      result = item.text;
+      continue;
+    }
+    const prev = out[i - 1];
+    const sep = item.kind === 'table' || prev.kind === 'table' || item.kind === 'heading' || prev.kind === 'heading'
+      ? '\n\n'
+      : '\n';
+    result += sep + item.text;
+  }
+  return result;
 }
 
 async function readDocxText(filePath: string): Promise<string> {
@@ -423,23 +937,284 @@ async function readDocxText(filePath: string): Promise<string> {
     maxEntries: MAX_DOCX_ENTRIES,
     label: 'DOCX',
   });
-  const budget = { totalBytes: 0, maxTotalBytes: MAX_DOCX_XML_ENTRY_BYTES };
-  const xml = await readBoundedZipEntryString(zip, 'word/document.xml', {
+  const budget: ZipDecompressBudget = {
+    totalBytes: 0,
+    maxTotalBytes: MAX_DOCX_XML_ENTRY_BYTES + MAX_DOCX_STYLES_XML_BYTES,
+  };
+  const docEntry = resolveZipEntryName(zip, 'word/document.xml') ?? 'word/document.xml';
+  const xml = await readBoundedZipEntryString(zip, docEntry, {
     maxEntryBytes: MAX_DOCX_XML_ENTRY_BYTES,
     budget,
     label: 'DOCX',
   });
   if (!xml) throw new Error('empty docx');
-  const paragraphs = xml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
-  return paragraphs
-    .map((p) =>
-      [...p.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)]
-        .map((m) => decodeXml(m[1]))
-        .join('')
-        .trim(),
-    )
-    .filter(Boolean)
-    .join('\n');
+  const stylesEntry = resolveZipEntryName(zip, 'word/styles.xml');
+  let stylesXml = '';
+  if (stylesEntry) {
+    try {
+      stylesXml = await readBoundedZipEntryString(zip, stylesEntry, {
+        maxEntryBytes: MAX_DOCX_STYLES_XML_BYTES,
+        budget,
+        label: 'DOCX',
+      });
+    } catch (err) {
+      if (err instanceof ZipLimitError) throw err;
+    }
+  }
+  return extractDocxXmlText(xml, stylesXml);
+}
+
+// ── Native bounded XLSX parser (zero extra npm dependencies) ─────────────────
+
+function excelColToIndex(colLetters: string): number {
+  if (!colLetters || colLetters.length > 4) return -1;
+  let idx = 0;
+  const upper = colLetters.toUpperCase();
+  for (let i = 0; i < upper.length; i++) {
+    const code = upper.charCodeAt(i) - 64;
+    if (code < 1 || code > 26) return -1;
+    idx = idx * 26 + code;
+  }
+  return idx - 1;
+}
+
+function extractSpreadsheetRichText(innerXml: string): string {
+  const spans = iterTopLevelElements(innerXml, new Set(['t', 'rPh']));
+  const parts: string[] = [];
+  for (const span of spans) {
+    if (span.localName === 'rPh') continue;
+    parts.push(extractXmlTextContent(span.inner));
+  }
+  return parts.join('');
+}
+
+function parseXlsxSharedStrings(sharedStringsXml: string): string[] {
+  if (!sharedStringsXml) return [];
+  const items = iterTopLevelElements(sharedStringsXml, new Set(['si']));
+  return items.map((si) => (si.selfClosing ? '' : extractSpreadsheetRichText(si.inner)));
+}
+
+function parseXlsxWorkbookRels(relsXml: string): Map<string, { target: string; type: string }> {
+  const rels = new Map<string, { target: string; type: string }>();
+  if (!relsXml) return rels;
+  const relElements = iterTopLevelElements(relsXml, new Set(['Relationship']));
+  for (const rel of relElements) {
+    const id = getXmlAttr(rel.attrs, 'Id');
+    const target = getXmlAttr(rel.attrs, 'Target');
+    const targetMode = getXmlAttr(rel.attrs, 'TargetMode');
+    if (!id || !target || targetMode?.toLowerCase() === 'external') continue;
+    const resolved = resolveZipPartPath('xl', target);
+    if (!resolved) continue;
+    rels.set(id, { target: resolved, type: getXmlAttr(rel.attrs, 'Type') ?? '' });
+  }
+  return rels;
+}
+
+function parseXlsxSheetToMarkdown(sheetName: string, sheetXml: string, sharedStrings: readonly string[]): string {
+  if (!sheetXml) return '';
+  const sheetDataEl = iterTopLevelElements(sheetXml, new Set(['sheetData']))[0];
+  const dataXml = sheetDataEl ? sheetDataEl.inner : sheetXml;
+  const rowElements = iterTopLevelElements(dataXml, new Set(['row']));
+
+  const parsedRows: Map<number, string>[] = [];
+  let minCol = Number.POSITIVE_INFINITY;
+  let maxCol = -1;
+
+  for (const rowEl of rowElements) {
+    if (rowEl.selfClosing || !rowEl.inner) continue;
+    const cellElements = iterTopLevelElements(rowEl.inner, new Set(['c']));
+    const rowMap = new Map<number, string>();
+    let lastCol = -1;
+
+    for (const cellEl of cellElements) {
+      const ref = getXmlAttr(cellEl.attrs, 'r');
+      let colIdx = -1;
+      if (ref) {
+        const colMatch = /^([A-Za-z]+)/.exec(ref);
+        if (colMatch) colIdx = excelColToIndex(colMatch[1]);
+      }
+      if (colIdx < 0) colIdx = lastCol + 1;
+      lastCol = colIdx;
+
+      if (cellEl.selfClosing || !cellEl.inner) continue;
+      const cellType = getXmlAttr(cellEl.attrs, 't');
+      let rawValue = '';
+
+      if (cellType === 's') {
+        const vEl = iterTopLevelElements(cellEl.inner, new Set(['v']))[0];
+        const idx = vEl ? Number.parseInt(extractXmlTextContent(vEl.inner).trim(), 10) : NaN;
+        if (Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length) {
+          rawValue = sharedStrings[idx];
+        }
+      } else if (cellType === 'inlineStr') {
+        const isEl = iterTopLevelElements(cellEl.inner, new Set(['is']))[0];
+        if (isEl) {
+          rawValue = extractSpreadsheetRichText(isEl.inner);
+        } else {
+          const vEl = iterTopLevelElements(cellEl.inner, new Set(['v']))[0];
+          if (vEl) rawValue = extractXmlTextContent(vEl.inner);
+        }
+      } else if (cellType === 'b') {
+        const vEl = iterTopLevelElements(cellEl.inner, new Set(['v']))[0];
+        if (vEl) {
+          const rawBool = extractXmlTextContent(vEl.inner).trim().toLowerCase();
+          rawValue = rawBool === '1' || rawBool === 'true'
+            ? 'TRUE'
+            : rawBool === '0' || rawBool === 'false'
+              ? 'FALSE'
+              : rawBool;
+        }
+      } else {
+        // Covers numeric (`n` or omitted), formula string (`str`), error (`e`), ISO date (`d`)
+        const vEl = iterTopLevelElements(cellEl.inner, new Set(['v']))[0];
+        if (vEl) rawValue = extractXmlTextContent(vEl.inner);
+      }
+
+      const cleanCell = sanitizeMarkdownTableCell(rawValue);
+      if (cleanCell) {
+        rowMap.set(colIdx, cleanCell);
+        if (colIdx < minCol) minCol = colIdx;
+        if (colIdx > maxCol) maxCol = colIdx;
+      }
+    }
+
+    if (rowMap.size > 0) {
+      parsedRows.push(rowMap);
+    }
+  }
+
+  if (parsedRows.length === 0 || !Number.isFinite(minCol) || maxCol < minCol) {
+    return '';
+  }
+
+  const effectiveMaxCol = Math.min(maxCol, minCol + MAX_TABLE_COLS - 1);
+  const denseRows: string[][] = [];
+  for (const rowMap of parsedRows) {
+    const denseRow: string[] = [];
+    let hasValue = false;
+    for (let c = minCol; c <= effectiveMaxCol; c++) {
+      const val = rowMap.get(c) ?? '';
+      if (val) hasValue = true;
+      denseRow.push(val);
+    }
+    if (hasValue) denseRows.push(denseRow);
+  }
+  if (denseRows.length === 0) return '';
+
+  const safeSheetName = sheetName.replace(/[\r\n]+/g, ' ').trim() || 'Sheet';
+  return `## [Sheet: ${safeSheetName}]\n${renderMarkdownTable(denseRows)}`;
+}
+
+async function readXlsxText(filePath: string, displayName: string): Promise<string> {
+  const corruptError = (cause?: unknown) =>
+    new Error(
+      tr('无法解析「{0}」（XLSX 文件可能已损坏或受密码保护）', displayName),
+      cause !== undefined ? { cause } : undefined,
+    );
+
+  let zip: JSZip;
+  try {
+    zip = await openBoundedZip(filePath, {
+      maxFileBytes: MAX_XLSX_FILE_BYTES,
+      maxEntries: MAX_XLSX_ENTRIES,
+      label: 'XLSX',
+    });
+  } catch (err) {
+    if (err instanceof ZipLimitError) throw err;
+    throw corruptError(err);
+  }
+
+  if (resolveZipEntryName(zip, 'EncryptedPackage') || resolveZipEntryName(zip, 'EncryptionInfo')) {
+    throw corruptError();
+  }
+
+  const budget: ZipDecompressBudget = {
+    totalBytes: 0,
+    maxTotalBytes: MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES,
+  };
+  const readXmlPart = async (wantedPath: string): Promise<string> => {
+    const actualName = resolveZipEntryName(zip, wantedPath);
+    if (!actualName) return '';
+    return readBoundedZipEntryString(zip, actualName, {
+      maxEntryBytes: MAX_XLSX_XML_ENTRY_BYTES,
+      budget,
+      label: 'XLSX',
+    });
+  };
+
+  let workbookXml = '';
+  try {
+    workbookXml = await readXmlPart('xl/workbook.xml');
+  } catch (err) {
+    if (err instanceof ZipLimitError) throw err;
+    throw corruptError(err);
+  }
+  if (!workbookXml.trim()) {
+    throw corruptError();
+  }
+
+  let relsXml = '';
+  try {
+    relsXml = await readXmlPart('xl/_rels/workbook.xml.rels');
+  } catch (err) {
+    if (err instanceof ZipLimitError) throw err;
+    throw corruptError(err);
+  }
+  const rels = parseXlsxWorkbookRels(relsXml);
+
+  let sharedStringsPath = 'xl/sharedStrings.xml';
+  for (const rel of rels.values()) {
+    if (rel.type.toLowerCase().endsWith('/sharedstrings')) {
+      sharedStringsPath = rel.target;
+      break;
+    }
+  }
+  let sharedStringsXml = '';
+  try {
+    sharedStringsXml = await readXmlPart(sharedStringsPath);
+  } catch (err) {
+    if (err instanceof ZipLimitError) throw err;
+    throw corruptError(err);
+  }
+  const sharedStrings = parseXlsxSharedStrings(sharedStringsXml);
+
+  const sheetElements = iterTopLevelElements(workbookXml, new Set(['sheet']));
+  const renderedSheets: string[] = [];
+  let totalChars = 0;
+
+  for (let i = 0; i < sheetElements.length; i++) {
+    const sheetEl = sheetElements[i];
+    const sheetName = getXmlAttr(sheetEl.attrs, 'name') || `Sheet${i + 1}`;
+    const relId = getXmlAttr(sheetEl.attrs, 'r:id') ?? getXmlAttrByLocalName(sheetEl.attrs, 'id');
+    const rel = relId ? rels.get(relId) : undefined;
+    if (relsXml.trim() && relId && !rel) {
+      continue;
+    }
+    if (rel?.type && /\/(chartsheet|dialogsheet|macrosheet)$/i.test(rel.type)) {
+      continue;
+    }
+    const targetPath = rel?.target ?? `xl/worksheets/sheet${i + 1}.xml`;
+
+    let sheetXml = '';
+    try {
+      sheetXml = await readXmlPart(targetPath);
+    } catch (err) {
+      if (err instanceof ZipLimitError) throw err;
+      throw corruptError(err);
+    }
+    const section = parseXlsxSheetToMarkdown(sheetName, sheetXml, sharedStrings);
+    if (section) {
+      renderedSheets.push(section);
+      totalChars += section.length + 2;
+      if (totalChars >= MAX_FILE_CHARS + 16_384) break;
+    }
+  }
+
+  if (renderedSheets.length === 0) {
+    throw new Error(tr('「{0}」没有读出有效的表格内容（所有工作表均为空）', displayName));
+  }
+
+  return renderedSheets.join('\n\n');
 }
 
 export function decodeXml(s: string): string {

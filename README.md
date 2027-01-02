@@ -82,7 +82,7 @@ A tool-calling agent that turns rough material into a finished 16:9 deck.
 
 - **Any engine, any model — with separate slide and script models**: use the built-in agent (Gemini or any OpenAI-compatible API) or your local **Codex CLI**, **Claude Code CLI** or **Antigravity CLI** (`agy acp`). Star favorite models to switch quickly from the chat bar, and keep an independent model for the **Script** channel (including external deck script generation and rewrites) so switching between **Slides** and **Script** automatically switches models without toggling back and forth.
 - **Eight built-in playbooks & delivery modes**: tailor deck structure, pacing and copy rules with *Solution Pitch* (`/solution`), *Product Showcase* (`/product`), *User Manual & Training* (`/manual`), *Business Plan & Pitch* (`/bp`), *Work Review & Ops Retro* (`/review`), *Industry Research* (`/research`, defaults to `handout`), *Keynote Speech* (`/keynote`) and *Technical Review* (`/tech`) (Chinese aliases such as `/解决方案` also work). Type `/` in Studio Hub, the composer or PPTX import to pin or switch a playbook (`/auto` / `/自动` restores auto-detection). Manage playbooks, import/export `.zip` packages, extract custom playbooks from sample files or toggle dual template + playbook extraction in **Settings → Deck Playbooks**. Delivery adapts across `live-talk`, `training` and self-contained `handout` modes.
-- **Add references & library assets**. Drop in or pick PDFs, DOCX, Markdown, CSV, JSON, HTML, images and videos (MP4 / MOV / WebM), paste screenshots with `⌘V` / `Ctrl+V`, or pick and `@`-mention reusable logos, icons and visuals from the **Asset library** (distinguishing mandatory assets from style references). Uploaded screenshots and short screen recordings support keyframe inspection so UI walkthroughs align with real visible controls. Drop in a single `.pptx` to redesign an existing deck using its images and speaker notes as references.
+- **Add references & Design Assets**. Drop in or pick PDFs, DOCX, XLSX, Markdown, CSV, JSON, HTML, images and videos (MP4 / MOV / WebM), paste screenshots with `⌘V` / `Ctrl+V`, or pick and `@`-mention reusable logos, icons and visuals from **Design Assets** (distinguishing mandatory assets from style references). Uploaded screenshots and short screen recordings support keyframe inspection so UI walkthroughs align with real visible controls. Drop in a single `.pptx` to redesign an existing deck using its images and speaker notes as references.
 - **Keep files with the same name**. Import two copies of `Report.pdf` from different folders and the second appears as `Report (2).pdf`. Reimporting from the same path updates that reference. When you start a new deck, Studio keeps your draft and skips generation if every attachment fails to import.
 - **Edit and reorder the outline**. Click to edit text or drag a slide by its handle. To use the keyboard, focus the handle, press Space to pick up the slide, move it with the arrow keys and press Space to drop it. Once you confirm the outline, you can give more instructions or insert slides as the deck takes shape.
 - **Editable showcase & screenshot auto-focus**: structured showcase blocks (`window-frame`, `ui-callout` with `autoFocus` numbered callouts and magnified detail panels, `step-rail` and `bento-showcase`) stay editable via Point-and-Edit and export as native PowerPoint groups with `<a:srcRect>` cropped images.
@@ -94,21 +94,25 @@ A tool-calling agent that turns rough material into a finished 16:9 deck.
 
 <img src="assets/screenshots/engines.png" width="760" alt="Choose between the built-in agent and installed CLIs in Studio settings">
 
-### Template library
+### Design Assets (Templates & Assets)
+
+Templates and visual assets live together under **Design Assets** in the sidebar with instant topbar switching (`Templates | Assets`) and smart cross-tab drag-and-drop: dropping images or SVGs routes straight to **Assets**, while dropping PDF, HTML or PPTX design files routes to **Templates** for layout extraction.
+
+#### Templates
 
 - **Eight built-in design systems**: *Cobalt White · Tech Whitepaper*, *Obsidian · Swiss Editorial*, *Teal Paper · Research Editorial*, *Ink Grid · Swiss Minimal*, *Violet Pioneer · Editorial*, *Vitality Green · Tech Report*, *Soft Glow · Annual Insights* and *Cobalt Risograph · Warm Grid*. For each page, Auro picks the layout that fits the content.
-- **Extract a template from PDF or HTML**. Choose **Create template** and drop in a design file, including HTML exported by Claude Design. AI extracts the palette, type scale, header and footer rules, a `style.md` and a full set of 1920×1080 layouts.
+- **Extract a template from PDF or HTML**. Choose **Extract template** (or drop a file into Design Assets), including HTML exported by Claude Design. AI extracts the palette, type scale, header and footer rules, a `style.md` and a full set of 1920×1080 layouts.
 - **Inspect and refine**: browse one page at a time, see every page at once, or read the design spec. Tweak a template by chatting with the AI, or duplicate one as a starting point.
 - **Share as `.zip`**: export a custom style template archive (or export/import custom playbooks from **Settings → Deck Playbooks**) and import it on another computer. Imports are checked for unsafe paths, and their HTML is cleaned before use.
 
 <table>
 <tr>
-<td width="50%"><img src="assets/screenshots/template-library.png" alt="Browse eight built-in templates"></td>
+<td width="50%"><img src="assets/screenshots/template-library.png" alt="Design Assets — Templates tab with eight built-in design systems"></td>
 <td width="50%"><img src="assets/screenshots/template-detail.png" alt="Template detail view: page-by-page preview of every layout"></td>
 </tr>
 </table>
 
-### Asset library
+#### Assets
 
 A local, reusable visual library for logos, icons, product screenshots, photos and illustrations shared across every PPT session.
 
@@ -117,12 +121,14 @@ A local, reusable visual library for logos, icons, product screenshots, photos a
 - **Seamless Studio reuse**: pick or `@`-mention assets in Studio Hub, chat or Point-and-Edit, drag library assets onto slide image slots, swap managed icons or images with zero LLM calls, or let the Studio agent search and materialize matching assets on its own.
 - **Optional AI tagging & archive management**: background AI tagging generates descriptions and search tags (with locked manual fields, cross-project cache isolation and a toggle in **Settings → Model Services**). Batch-manage assets, share collections as `.zip` packs, or replace an asset file in place and sync updates across decks with one-click undo.
 
+<img src="assets/screenshots/asset-library.png" width="760" alt="Design Assets — Assets tab showing dark and light default brand logos, product UI, cover artwork and monochrome icons">
+
 ### Projects & knowledge base
 
-- **Global search**. Click the search button in the sidebar or press `⌘K` / `Ctrl+K` in the main window to find projects, decks, assets, meetings, wiki content, settings and commands.
-- **Multi-session project AI chat**: each project puts a wide AI chat front and center, paired with a collapsible session history rail and an on-demand knowledge drawer. Answers retrieve across project files and wiki pages with clickable inline citations, and useful takeaways can be promoted straight to the Q&A bank.
-- **Structured project wiki**: four dedicated pages—**positions & red lines**, **key data & facts**, **product & architecture**, and **competitors & objections**—plus a **Q&A bank**.
-- **Auto-filing & conflict alerts**: import `md`, `docx`, `pdf`, `pptx`, `csv`, `html` and more. AI files the content into the right pages and flags anything that contradicts existing facts. Both the studio and project chat look things up in milliseconds.
+- **Global search**. Click the search button in the sidebar or press `⌘K` / `Ctrl+K` in the main window to find projects, decks, Design Assets (`Templates` / `Assets`), meetings, wiki content, settings and commands.
+- **Multi-session project AI chat**: each project puts a wide AI chat front and center, paired with a collapsible session history rail and an on-demand knowledge drawer. Answers retrieve across project files and wiki pages with clickable inline source locators, and useful takeaways can be promoted straight to the Q&A bank.
+- **Structured project wiki & history**: four dedicated pages—**positions & red lines**, **key data & facts**, **product & architecture**, and **competitors & objections**—plus a **Q&A bank**, page history snapshots with restore, source version tracking and clean purge.
+- **Auto-filing, fact ledger & deck fact-checking**: import `md`, `docx` (with tables and headings), `xlsx`, `pdf` (with page markers), `pptx`, `csv`, `html` and more, or batch-categorize inbox files with AI cluster previews. A structured fact ledger tracks key claims, flags change impacts when sources update, and powers provenance-backed fact-checking and reference backflow right inside PPT Studio and the Script Workbench.
 
 ### Script workbench & live pacing
 
@@ -135,12 +141,12 @@ A local, reusable visual library for logos, icons, product screenshots, photos a
 - **Full-script teleprompter**: displays the entire page's oral script at once (either in stepped breath beats or continuous paragraphs) so you can scan the whole slide without voice-follow jumping.
 - **Rehearsal review**: every rehearsal longer than 30 seconds records planned vs. actual time per page. One click rebalances the time budget based on your real pace.
 
-### Stage & stealth
+### Stage, presenter view & stealth
 
-- **Native full-screen stage**. Auro can present PDFs, Studio HTML decks with embedded video and external PPTX files already prepared in the prep desk. Preparing an external PPTX for the first time requires desktop PowerPoint to render the slides. You can also present in **Microsoft PowerPoint** and Auro will follow along via AppleScript on macOS or PowerPoint COM on Windows.
-- **Capture protection**: the prompter and mini controller enable OS-level capture protection on both macOS and Windows. On newer macOS (`ScreenCaptureKit`) and some sharing tools, full-screen capture can still include protected windows, so in online meetings share **only the presentation window** (not the entire screen). On an external display, the audience sees only the clean slides.
-- **Mirroring kill switch**: if Auro detects screen mirroring (`system_profiler` on macOS, Win32 `QueryDisplayConfig` on Windows), the prompter hides itself.
-- **Mini controller**. Switch between cue cards and the full script or toggle the prompter. Tell participants and obtain consent before starting a recording.
+- **Native full-screen stage & PowerPoint sync**. Auro can present PDFs, Studio HTML decks with embedded video and external PPTX files already prepared in the prep desk. Preparing an external PPTX for the first time requires desktop PowerPoint to render the slides. You can also present in **Microsoft PowerPoint** and Auro will follow along via AppleScript on macOS or PowerPoint COM on Windows.
+- **Full-screen Presenter view & live pointer**. On dual extended displays, Auro opens a dedicated **Presenter view** on your screen while the audience sees only clean slides: switch between Balance, Focus and Script split ratios, jump slides via the slide strip drawer, control meeting recording inline, and project a 60fps synced laser dot or classic cursor from your preview directly onto the audience Stage.
+- **Decoupled multi-display safety & auto temporary extend**. Pick which display runs the Stage and which shows your notes with one-click screen identification overlays. Auro checks mirroring per display (`system_profiler` on macOS, Win32 `QueryDisplayConfig` on Windows) so private notes automatically hide on mirrored screens; when all displays are mirrored, Auro can optionally switch temporarily to extended mode for presenting and restore mirroring automatically when you finish (with a crash-recovery journal).
+- **Capture protection & mini controller**: the floating prompter and mini controller enable OS-level capture protection on both macOS and Windows. On newer macOS (`ScreenCaptureKit`) and some sharing tools, full-screen capture can still include protected windows, so in online meetings share **only the presentation window** (not the entire screen). Tell participants and obtain consent before starting a recording.
 
 ### Meeting assistant & memory
 
@@ -251,9 +257,10 @@ Local macOS builds use ad-hoc signing and are not notarized by Apple; local Wind
 <summary>Project layout</summary>
 
 ```text
-electron/      Main process: windows, stealth, stage, prep, meetings, LLM & CLI bridges, studio, assets, wiki
+electron/      Main process: windows, stealth, multi-display, stage, prep, meetings, LLM & CLI bridges, studio, assets, wiki
 src/
-├── prep/      Main window: projects, prep desk, card editor, PPT Studio, template library & asset library
+├── prep/      Main window: projects, prep desk, card editor, PPT Studio & Design Assets (templates & assets)
+├── presenter/ Dual-screen Presenter view console
 ├── hud/       Hidden prompter overlay
 ├── mini/      Mini controller
 ├── stage/     Full-screen stage renderer

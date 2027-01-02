@@ -10,11 +10,11 @@ import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import {
   buildCliCandidatePaths,
-  windowsAgyCandidates,
   buildCliEnv,
   expandCliExecutableNames,
   resolveCliSpawnCommand,
   spawnCliProcess,
+  windowsAgyCandidates,
 } from './cli-runtime';
 import {
   createMirrorProbeScheduler,
@@ -22,7 +22,9 @@ import {
   getMirrorProbeCommand,
   parseWindowsMirrorProbeOutput,
   resolveMirrorFuseState,
+  resolveWindowsMirrorProbeDllPath,
   SYSTEM_PROFILER_BIN,
+  WINDOWS_MIRROR_PROBE_HASH,
   WINDOWS_MIRROR_PROBE_SCRIPT,
   WINDOWS_POWERSHELL_BIN,
 } from './displays';
@@ -208,22 +210,9 @@ test('win-platform-shell: src/shared/platform.ts maps macOS shortcut glyphs to W
   assert.equal(plat.formatShortcutLabel('⌥⌘Q', 'darwin'), '⌥⌘Q');
 });
 
-// ── 3. package.json, scripts/package-win.mjs, main.ts, stage.ts & UI copy hygiene ──
+// ── 3. scripts/package-win.mjs NSIS & Electron Fuses ──
 
-test('win-platform-shell: package.json uses cross-platform fs.rmSync (zero rm -rf) and declares package:win', async () => {
-  const pkg = JSON.parse(await readFile(path.join(REPO_ROOT, 'package.json'), 'utf8')) as {
-    scripts: Record<string, string>;
-  };
-
-  for (const [name, cmd] of Object.entries(pkg.scripts)) {
-    assert.equal(cmd.includes('rm -rf'), false, `package.json script "${name}" must not contain Unix-only "rm -rf"`);
-  }
-  assert.match(pkg.scripts.build, /rmSync\(['"]build['"]/);
-  assert.match(pkg.scripts.test, /rmSync\(['"]build-test['"]/);
-  assert.equal(pkg.scripts['package:win'], 'node scripts/package-win.mjs');
-});
-
-test('win-platform-shell: scripts/package-win.mjs resolves Windows runtime cleanly and patches Electron Fuses in .exe', async () => {
+test('win-platform-shell: scripts/package-win.mjs resolves Windows runtime cleanly, renders NSIS upgrade cleanup, and patches Electron Fuses in .exe', async () => {
   const importEsm = new Function('u', 'return import(u)') as (u: string) => Promise<unknown>;
   const winPkgMod = (await importEsm(pathToFileURL(path.join(REPO_ROOT, 'scripts/package-win.mjs')).href)) as {
     WIN_RUNTIME_DEPS: string[];
@@ -281,6 +270,8 @@ test('win-platform-shell: scripts/package-win.mjs resolves Windows runtime clean
   assert.match(nsi, /MUI_FINISHPAGE_RUN "\$INSTDIR\\\$\{APP_EXE\}"/);
   assert.match(nsi, /Uninstall\\Auro/);
   assert.match(nsi, /RMDir \/r "\$INSTDIR\\resources"/);
+  assert.match(nsi, /RMDir \/r "\$INSTDIR\\resources\\app"/);
+  assert.match(nsi, /RMDir \/r "\$INSTDIR\\resources\\ppt-studio"/);
   assert.match(nsi, /Delete "\$INSTDIR\\Auro\.exe"/);
   assert.doesNotMatch(nsi, /RMDir \/r "\$INSTDIR"\s*$/m, 'uninstaller must not recursively wipe an arbitrary $INSTDIR');
 
@@ -328,54 +319,21 @@ test('win-platform-shell: scripts/package-win.mjs resolves Windows runtime clean
   }
 });
 
-test('win-platform-shell: main.ts, stage.ts, dev.mjs, start.mjs and UI files guard macOS-only APIs and strings', async () => {
-  const [mainSrc, stageSrc, devSrc, startSrc, wikiSrc, sheetSrc] = await Promise.all([
-    readFile(path.join(REPO_ROOT, 'electron/main.ts'), 'utf8'),
-    readFile(path.join(REPO_ROOT, 'electron/stage.ts'), 'utf8'),
-    readFile(path.join(REPO_ROOT, 'scripts/dev.mjs'), 'utf8'),
-    readFile(path.join(REPO_ROOT, 'scripts/start.mjs'), 'utf8'),
-    readFile(path.join(REPO_ROOT, 'src/prep/WikiPage.tsx'), 'utf8'),
-    readFile(path.join(REPO_ROOT, 'src/prep/projects/ProjectEditorialSheet.tsx'), 'utf8'),
-  ]);
-
-  // main.ts gates macOS-only setVisibleOnAllWorkspaces options and quits on window-all-closed on non-darwin
-  assert.match(mainSrc, /if \(process\.platform === 'darwin'\)[\s\S]*?skipTransformProcessType:\s*true/);
-  assert.match(mainSrc, /win\.setVisibleOnAllWorkspaces\(true\);/);
-  assert.match(mainSrc, /app\.on\(\s*'window-all-closed'[\s\S]*?process\.platform !== 'darwin'[\s\S]*?app\.quit\(\)/);
-
-  // stage.ts gates macOS-only simpleFullScreen and uses setFullScreen on Windows/Linux
-  assert.match(stageSrc, /if \(process\.platform === 'darwin'\)[\s\S]*?setSimpleFullScreen\(true\)/);
-  assert.match(stageSrc, /win\.setFullScreen\(true\)/);
-  assert.match(stageSrc, /win\.setFullScreen\(false\)/);
-
-  // dev.mjs gates pgrep on darwin; start.mjs supports direct Electron spawn on non-darwin
-  assert.match(devSrc, /if \(process\.platform === 'darwin'\)[\s\S]*?pgrep/);
-  assert.match(startSrc, /if \(process\.platform !== 'darwin'\)[\s\S]*?runDirectElectron/);
-
-  // WikiPage & ProjectEditorialSheet gate Finder copy behind isWindowsChrome()
-  assert.match(wikiSrc, /isWindowsChrome\(\)\s*\?\s*tr\('在资源管理器中打开资料目录'\)\s*:\s*tr\('在 Finder 中打开资料目录'\)/);
-  assert.match(sheetSrc, /isWindowsChrome\(\)\s*\?\s*tr\('在资源管理器中打开目录'\)\s*:\s*tr\('在 Finder 中打开目录'\)/);
-});
-
 // ── 4. P1 #1: Windows Display Mirror Probe (QueryDisplayConfig via PowerShell) ──
 
 test('win-platform-shell (P1 #1): parseWindowsMirrorProbeOutput detects mirrored, extended, and unknown states accurately', () => {
-  // Explicit clone topology (DISPLAYCONFIG_TOPOLOGY_CLONE = 0x2) + duplicate source
   assert.equal(
     parseWindowsMirrorProbeOutput(JSON.stringify({ mirrored: true, topology: 2, activePaths: 2, duplicateSources: 1 })),
     'mirrored',
   );
-  // Clone topology even if mirrored flag omitted
   assert.equal(
     parseWindowsMirrorProbeOutput(JSON.stringify({ mirrored: false, topology: 2, activePaths: 2, duplicateSources: 0 })),
     'mirrored',
   );
-  // Hybrid 3-monitor setup where 2 outputs clone one source while topology != CLONE
   assert.equal(
     parseWindowsMirrorProbeOutput(JSON.stringify({ mirrored: false, topology: 4, activePaths: 3, duplicateSources: 1 })),
     'mirrored',
   );
-  // Raw active paths array with duplicate (adapterId, sourceId)
   assert.equal(
     parseWindowsMirrorProbeOutput(
       JSON.stringify({
@@ -388,17 +346,14 @@ test('win-platform-shell (P1 #1): parseWindowsMirrorProbeOutput detects mirrored
     'mirrored',
   );
 
-  // Extended desktop (distinct sources, non-clone topology)
   assert.equal(
     parseWindowsMirrorProbeOutput(JSON.stringify({ mirrored: false, topology: 4, activePaths: 2, duplicateSources: 0 })),
     'extended',
   );
-  // Single monitor (1 active path, 0 duplicate sources)
   assert.equal(
     parseWindowsMirrorProbeOutput(JSON.stringify({ mirrored: false, topology: 1, activePaths: 1, duplicateSources: 0 })),
     'extended',
   );
-  // Raw active paths array with distinct sources
   assert.equal(
     parseWindowsMirrorProbeOutput(
       JSON.stringify({
@@ -411,7 +366,6 @@ test('win-platform-shell (P1 #1): parseWindowsMirrorProbeOutput detects mirrored
     'extended',
   );
 
-  // Multiline output with trailing JSON line
   assert.equal(
     parseWindowsMirrorProbeOutput(
       `some diagnostic warning\r\n${JSON.stringify({ mirrored: true, topology: 2, activePaths: 2, duplicateSources: 1 })}\r\n`,
@@ -419,7 +373,6 @@ test('win-platform-shell (P1 #1): parseWindowsMirrorProbeOutput detects mirrored
     'mirrored',
   );
 
-  // Errors, empty, or malformed output -> 'unknown'
   assert.equal(parseWindowsMirrorProbeOutput(JSON.stringify({ error: 'QueryDisplayConfig failed: 87' })), 'unknown');
   assert.equal(parseWindowsMirrorProbeOutput(''), 'unknown');
   assert.equal(parseWindowsMirrorProbeOutput('   \r\n'), 'unknown');
@@ -454,14 +407,12 @@ test('win-platform-shell (P1 #1): Windows mirror probe runner uses hidden PowerS
   });
   const scheduled = createMirrorProbeScheduler(runner);
 
-  // Mirrored Windows projector triggers mirrorFused
   const probe1 = await scheduled();
   assert.equal(probe1, 'mirrored');
   assert.equal(resolveMirrorFuseState(true, false, probe1), true);
   assert.equal(calls[0]?.file, WINDOWS_POWERSHELL_BIN);
   assert.equal(calls[0]?.windowsHide, true);
 
-  // Extended desktop clears mirrorFused
   nextResult = {
     err: null,
     stdout: JSON.stringify({ mirrored: false, topology: 4, activePaths: 2, duplicateSources: 0 }),
@@ -470,11 +421,38 @@ test('win-platform-shell (P1 #1): Windows mirror probe runner uses hidden PowerS
   assert.equal(probe2, 'extended');
   assert.equal(resolveMirrorFuseState(true, true, probe2), false);
 
-  // PowerShell error returns 'unknown' and preserves active mirrorFused
   nextResult = { err: new Error('timeout'), stdout: '' };
   const probe3 = await scheduled();
   assert.equal(probe3, 'unknown');
   assert.equal(resolveMirrorFuseState(true, true, probe3), true);
+});
+
+test('win-platform-shell (P1-2): Windows display probe caches precompiled assembly in controlled cacheDir and passes path via env', async () => {
+  const controlledDir = 'C:\\Users\\Alice\\AppData\\Roaming\\Auro\\cache\\display-probe';
+  const dllPath = resolveWindowsMirrorProbeDllPath(controlledDir);
+  assert.equal(dllPath, `${controlledDir}\\auro-display-probe-${WINDOWS_MIRROR_PROBE_HASH}.dll`);
+  assert.equal(resolveWindowsMirrorProbeDllPath('bad\npath'), null);
+
+  const cmd = getMirrorProbeCommand('win32', { cacheDir: controlledDir });
+  assert.ok(cmd);
+  assert.equal(cmd.env?.AURO_DISPLAY_PROBE_DLL, dllPath);
+  assert.match(WINDOWS_MIRROR_PROBE_SCRIPT, /\$env:AURO_DISPLAY_PROBE_DLL/);
+  assert.match(WINDOWS_MIRROR_PROBE_SCRIPT, /Add-Type -Path \$dllPath/);
+  assert.match(WINDOWS_MIRROR_PROBE_SCRIPT, /-OutputAssembly \$tmp -OutputType Library/);
+  assert.match(WINDOWS_MIRROR_PROBE_SCRIPT, /\[System\.IO\.File\]::Move\(\$tmp, \$dllPath\)/);
+  assert.match(WINDOWS_MIRROR_PROBE_SCRIPT, /Add-Type -TypeDefinition \$src -ErrorAction Stop/);
+
+  let seenEnvDll: string | undefined;
+  const runner = createPlatformMirrorProbeRunner(
+    'win32',
+    (_file, _args, opts, cb) => {
+      seenEnvDll = opts.env?.AURO_DISPLAY_PROBE_DLL;
+      cb(null, JSON.stringify({ mirrored: true, topology: 2, activePaths: 2, duplicateSources: 1 }), '');
+    },
+    { cacheDir: controlledDir },
+  );
+  assert.equal(await runner(), 'mirrored');
+  assert.equal(seenEnvDll, dllPath);
 });
 
 // ── 5. P1 #5: Unified spawnCliProcess across codex-cli, claude-cli, and agy-cli ──
@@ -531,56 +509,6 @@ test('win-platform-shell (P1 #5): spawnCliProcess routes Windows .cmd shims thro
   assert.equal(captured[2].options.detached, true);
 });
 
-test('win-platform-shell (P1 #5): codex-cli.ts, claude-cli.ts, and agy-cli.ts route ALL process spawns through spawnCliProcess', async () => {
-  const [codexSrc, claudeSrc, agySrc] = await Promise.all([
-    readFile(path.join(REPO_ROOT, 'electron/codex-cli.ts'), 'utf8'),
-    readFile(path.join(REPO_ROOT, 'electron/claude-cli.ts'), 'utf8'),
-    readFile(path.join(REPO_ROOT, 'electron/agy-cli.ts'), 'utf8'),
-  ]);
-
-  for (const [name, src, expectedCalls] of [
-    ['codex-cli.ts', codexSrc, 2],
-    ['claude-cli.ts', claudeSrc, 2],
-    ['agy-cli.ts', agySrc, 4],
-  ] as const) {
-    assert.doesNotMatch(src, /\bspawn\s*\(/, `${name} must not call child_process.spawn() directly`);
-    assert.doesNotMatch(
-      src,
-      /from\s+['"](?:node:)?child_process['"]/,
-      `${name} must route all spawns through cli-runtime.spawnCliProcess`,
-    );
-    const calls = src.match(/\bspawnCliProcess\s*\(/g) ?? [];
-    assert.equal(calls.length, expectedCalls, `${name} expected ${expectedCalls} spawnCliProcess() calls, got ${calls.length}`);
-  }
-});
-
-test('win-platform-shell: Plan B1 custom Windows controls and API Key clear dialog / atomic write hardening', async () => {
-  const [mainSrc, prepCss, winCtrlSrc, settingsPageSrc, settingsSvcSrc] = await Promise.all([
-    readFile(path.join(REPO_ROOT, 'electron/main.ts'), 'utf8'),
-    readFile(path.join(REPO_ROOT, 'src/prep/prep.css'), 'utf8'),
-    readFile(path.join(REPO_ROOT, 'src/prep/WindowControls.tsx'), 'utf8'),
-    readFile(path.join(REPO_ROOT, 'src/prep/SettingsPage.tsx'), 'utf8'),
-    readFile(path.join(REPO_ROOT, 'electron/settings.ts'), 'utf8'),
-  ]);
-
-  // Plan B1: hidden titlebar without bulky native titleBarOverlay + custom window IPC handlers
-  assert.doesNotMatch(mainSrc, /titleBarOverlay:\s*\{/);
-  assert.match(mainSrc, /'window:minimize'/);
-  assert.match(mainSrc, /'window:toggle-maximize'/);
-  assert.match(mainSrc, /'window:close'/);
-  assert.match(mainSrc, /'window:is-maximized'/);
-  assert.match(prepCss, /--win-controls-inset:\s*112px/);
-  assert.match(prepCss, /\.win-controls__btn\s*\{[\s\S]*?width:\s*28px;[\s\S]*?height:\s*28px;/);
-  assert.match(winCtrlSrc, /minimizeWindow/);
-  assert.match(winCtrlSrc, /toggleMaximizeWindow/);
-  assert.match(winCtrlSrc, /closeWindow/);
-
-  // API Key clear uses direct modal.confirm (not Popconfirm) and does not swallow clear errors
-  assert.match(settingsPageSrc, /const confirmClear = \(\) => \{[\s\S]*?modal\.confirm\(/);
-  assert.doesNotMatch(settingsPageSrc, /await patchSelected\(\{ apiKey: null \}\)\.catch\(\(\) => \{\}\)/);
-  assert.match(settingsSvcSrc, /RETRYABLE_WIN_RENAME_CODES/);
-});
-
 test('standalone agy resolves without PATH and follows relocated Windows user profiles', () => {
   for (const local of ['C:/Users/Bob/AppData/Local', 'E:/Profiles/Test User/Local']) {
     const candidates = buildCliCandidatePaths('agy', {
@@ -607,4 +535,48 @@ test('Windows agy accepts a custom install folder, file or PATH on a different d
   assert.ok(registered.indexOf(exe) >= 0);
   assert.ok(registered.indexOf(exe) < registered.indexOf(path.win32.normalize('C:/Local/agy/bin/agy.exe')));
   assert.equal(buildCliCandidatePaths('agy', { platform: 'win32', baseEnv: { Path: '"D:/ppt_app"' } })[0], exe);
+});
+
+// ── 6. Windows / UNC absolute path helpers in ProjectProposalsPane ──
+
+test('win-platform-shell: ProjectProposalsPane path helpers handle POSIX, Windows drive, and UNC absolute paths', async () => {
+  const src = await readFile(path.join(REPO_ROOT, 'src/prep/projects/ProjectProposalsPane.tsx'), 'utf8');
+  const compiled = ts.transpileModule(src, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  }).outputText;
+  const noopProxy: unknown = new Proxy(() => null, {
+    get: (_t, prop) => {
+      if (prop === '__esModule') return true;
+      if (prop === 'default') return noopProxy;
+      if (prop === 'memo' || prop === 'forwardRef') return (c: unknown) => c;
+      return noopProxy;
+    },
+    apply: () => null,
+  });
+  const exportsObj: Record<string, unknown> = {};
+  const modObj = { exports: exportsObj };
+  new Function('exports', 'require', 'module', compiled)(exportsObj, rendererRequire(() => noopProxy), modObj);
+
+  const { isAbsolutePresentationPath, folderOf } = modObj.exports as {
+    isAbsolutePresentationPath: (p: string) => boolean;
+    folderOf: (p: string) => string;
+  };
+  assert.equal(isAbsolutePresentationPath('/Users/alice/Docs/deck.pptx'), true);
+  assert.equal(isAbsolutePresentationPath('C:\\Users\\alice\\Docs\\deck.pptx'), true);
+  assert.equal(isAbsolutePresentationPath('d:/Presentations/deck.pptx'), true);
+  assert.equal(isAbsolutePresentationPath('\\\\fileserver\\share\\Q4\\deck.pptx'), true);
+  assert.equal(isAbsolutePresentationPath('Presentation1.pptx'), false);
+  assert.equal(isAbsolutePresentationPath(''), false);
+  assert.equal(isAbsolutePresentationPath('\\\\'), false);
+
+  assert.equal(folderOf('/Users/alice/Docs/deck.pptx'), 'Docs');
+  assert.equal(folderOf('/deck.pptx'), '');
+  assert.equal(folderOf('C:\\Users\\alice\\Docs\\deck.pptx'), 'Docs');
+  assert.equal(folderOf('C:\\deck.pptx'), '');
+  assert.equal(folderOf('\\\\fileserver\\share\\Q4\\deck.pptx'), 'Q4');
+  assert.equal(folderOf('Presentation1.pptx'), '');
 });

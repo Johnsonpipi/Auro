@@ -10,7 +10,7 @@ import { deckTextLanguage, extractSlidePlainText, parseDeckSections, parseSrcset
 import { readPdfSlides } from './pdf-slides';
 import { readPptxForStudio } from './pptx-text';
 import { safeResolveInside } from './studio-protocol';
-import { StudioDesignSource, StudioDesignSourcePageSummary, StudioHubAttachment, StudioSlide } from './types';
+import { StudioDesignSource, StudioDesignSourcePageSummary, StudioSlide } from './types';
 
 export const MAX_ASSET_BYTES = 8 * 1024 * 1024;
 export const MAX_IMPORT_ASSETS = 64;
@@ -67,14 +67,6 @@ export function parseTemplateSlashCommand(prompt: string): {
     command: `/${m[1].toLowerCase()}`,
     body: (m[2] || '').trim(),
   };
-}
-
-// Detects when a user explicitly invokes the `/template` (or `/tpl`, `/模板`) slash command.
-export function isTemplateCreationIntent(
-  prompt: string,
-  _attachments: Pick<StudioHubAttachment, 'kind' | 'name' | 'filePath'>[] = [],
-): boolean {
-  return parseTemplateSlashCommand(prompt).isTemplate;
 }
 
 export function isDesignSourceExtension(filePathOrName: string): boolean {

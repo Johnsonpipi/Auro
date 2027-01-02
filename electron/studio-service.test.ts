@@ -1,11 +1,31 @@
+import { rendererRequire } from './test-support/renderer-locale';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import Module from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
+import * as vm from 'node:vm';
 import { parseFragment, serialize } from 'parse5';
+import ts from 'typescript';
 import { buildDeckCohesivePromptParts, generateDeckCardsCohesive, runPool } from './card-generator';
+import { DeckScriptService } from './deck-script-service';
+import {
+  deckDir,
+  deckIdFor,
+  emptyDeckScriptWorkspace,
+  listDecks,
+  loadDeck,
+  loadDeckScriptWorkspace,
+  pushDeckScriptRevision,
+  saveDeck,
+  saveDeckScriptWorkspace,
+} from './deck-store';
+import { ensureDeckSlideIds } from './deck-sync';
+import type { AgentTurnResult } from './llm-agent';
+import { makeTiming, scriptStale } from './pace';
 import {
   extractLayoutSection,
   extractSlideVisualOutline,
@@ -13,8 +33,10 @@ import {
   listStyleCatalogs,
   replaceInTextNodes,
   sanitizeSectionHtml,
+  saveCustomStylePackage,
+  setCustomStylesRoot,
 } from './ppt-styles';
-import { loadDeck } from './deck-store';
+import { PrepService } from './prep-service';
 import { readPptxForStudio } from './pptx-text';
 import { activeSpeakingStyleName, speakerStylePrompt } from './script-style';
 import {
@@ -23,6 +45,7 @@ import {
   chunkMicroBatchRun,
   coerceJsonArg,
   getActiveStudioAgentTools,
+  invalidateStudioAgentSession,
   normalizeEscapedMarkdownNewlines,
   runStudioAgent,
   type StudioAgentHost,
@@ -44,34 +67,51 @@ import {
 import { editableFrame } from './studio-fixed-layout';
 import { writeDeckPptxFile } from './studio-pptx-export';
 import {
+  buildStudioTiming,
   carryStudioTiming,
   gcUnreferencedProjectAssets,
   prepSlideFinder,
+  type PrepToStudioPatch,
   pruneResolvedSlotWarnings,
   StudioService,
 } from './studio-service';
 import { StudioSlideJobs } from './studio-slide-jobs';
 import {
   loadStudioProject,
+  MAX_DECK_SIDECAR_BYTES,
+  pruneOrphanedProjectRevisions,
+  saveStudioProject,
   SLIDE_ID_ATTR,
   slideTextHash,
+  stampSlideCardsAligned,
   studioAssetsDir,
+  studioDeckDir,
+  studioDeckHtmlPath,
   studioProjectDir,
   writeDeckHtmlFromProject,
+  writeDeckSidecar,
 } from './studio-store';
-import type { Deck, DeckCheckReport, DeckSlide, SlideCards, StudioOutlineSlide, StudioProject, StudioSlide, StudioUploadedImage } from './types';
+import type { Deck, DeckCheckReport, DeckSlide, SlideCards, StudioOutline, StudioOutlineSlide, StudioProject, StudioSlide, StudioUploadedImage } from './types';
 
 let tmpRoot = '';
+let prevSettingsRoot: string | undefined;
 
 before(async () => {
   tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'studio-service-test-'));
+  prevSettingsRoot = process.env.SETTINGS_TEST_ROOT;
   process.env.STUDIO_TEST_ROOT = path.join(tmpRoot, 'studio');
   process.env.DECK_TEST_ROOT = path.join(tmpRoot, 'decks');
+  process.env.SETTINGS_TEST_ROOT = path.join(tmpRoot, 'settings');
+  await mkdir(process.env.SETTINGS_TEST_ROOT, { recursive: true });
 });
 
 after(async () => {
+  setCustomStylesRoot(null);
+  invalidateStudioAgentSession();
   delete process.env.STUDIO_TEST_ROOT;
   delete process.env.DECK_TEST_ROOT;
+  if (prevSettingsRoot === undefined) delete process.env.SETTINGS_TEST_ROOT;
+  else process.env.SETTINGS_TEST_ROOT = prevSettingsRoot;
   if (tmpRoot) await rm(tmpRoot, { recursive: true, force: true });
 });
 
@@ -3030,4 +3070,1463 @@ test('Log-audit #69: pruneResolvedSlotWarnings clears filled slot warnings and g
   );
   assert.equal(existsSync(path.join(assetsDir, tplScaffoldName)), false);
   assert.equal(existsSync(path.join(assetsDir, 'slot-cover-gen.jpg')), true, 'referenced generated asset must stay');
+});
+
+// ── Audit & Release Regressions: Undo/Rail/Delete, Quit/Video/Sidecar, Prep/Sync Contracts ──
+
+const studioServiceRepoRoot = path.resolve(__dirname, '..');
+
+async function loadTranspiledStudioFrontendModule<T>(relPath: string): Promise<T> {
+  const fullPath = path.join(studioServiceRepoRoot, relPath);
+  const src = await readFile(fullPath, 'utf8');
+  const transpiled = ts.transpileModule(src, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+    fileName: fullPath,
+  }).outputText;
+  const mod = { exports: {} as T };
+  const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', transpiled);
+  fn(mod.exports, rendererRequire(require), mod, fullPath, path.dirname(fullPath));
+  return mod.exports;
+}
+
+function makeServiceAuditProject(id: string, styleId: StudioOutline['styleId'] = 'azure-white'): StudioProject {
+  const slides: StudioSlide[] = [1, 2, 3].map((n) => ({
+    id: `slide-${n}`,
+    layoutId: 'cards-5',
+    chapter: `第${n}章`,
+    title: `页面标题 ${n}`,
+    conclusion: `结论 ${n}`,
+    status: 'done',
+    sectionHtml: `<section ${SLIDE_ID_ATTR}="slide-${n}" data-layout="cards-5"><h1>页面标题 ${n}</h1><p>原始文案 ${n}</p></section>`,
+    cards: cardsFor(`第${n}页初始`),
+    budgetSec: 60,
+  }));
+  return {
+    id,
+    title: '审计回归测试方案',
+    phase: 'ready',
+    createdAt: '2026-12-01T08:00:00.000Z',
+    updatedAt: '2026-12-01T08:00:00.000Z',
+    deckVersion: 1,
+    brief: { background: '背景说明', notes: '', files: [] },
+    outline: {
+      projectName: '审计回归测试方案',
+      audience: '技术委员会',
+      positioning: '定位说明',
+      coreBase: '核心底座',
+      boundaries: [],
+      styleId,
+      brandName: 'Auro',
+      talkSec: 600,
+      qaSec: 300,
+      slides: slides.map((s) => ({
+        id: s.id,
+        chapter: s.chapter,
+        title: s.title,
+        layoutId: s.layoutId,
+        conclusion: s.conclusion,
+        pointsMarkdown: `- 要点 ${s.title}`,
+        visualBrief: '',
+        speakerIntent: '',
+        budgetSec: s.budgetSec,
+      })),
+    },
+    slides,
+    messages: [],
+    revisions: {},
+  };
+}
+
+function makeServiceAuditHost(project: StudioProject): StudioAgentHost {
+  const defaultReport: DeckCheckReport = {
+    checkedAt: new Date().toISOString(),
+    total: project.slides.length,
+    ok: true,
+    problems: [],
+    residue: [],
+    warnings: [],
+  };
+  return {
+    project,
+    saveProject: async () => { await saveStudioProject(project); },
+    writeDeckAndSyncCanvas: async () => { await writeDeckHtmlFromProject(project); },
+    pushRevision: () => {},
+    focusSlide: () => {},
+    setProgress: () => {},
+    emitStateChanged: async () => {},
+    generateSingleSlideFromSpec: async ({ slideIndex, slideSpec }) => ({
+      sectionHtml: `<section data-layout="${slideSpec.layoutId}"><h1>${slideSpec.title}</h1><p>single-${slideIndex + 1}</p></section>`,
+      cards: cardsFor(`单页生成 ${slideIndex + 1}`),
+    }),
+    inspectDeck: async () => ({ report: defaultReport, slotSizes: {} }),
+    captureSlideScreenshot: async () => ({
+      mimeType: 'image/jpeg',
+      base64Jpeg: 'AAAA',
+      width: 1920,
+      height: 1080,
+      slideLabel: 'P01',
+    }),
+    generateSlotImages: async () => ({ generated: 0, skippedUser: 0 }),
+  };
+}
+
+async function withIsolatedServiceRoots<T>(
+  prefix: string,
+  fn: (dirs: { root: string; decks: string; studio: string }) => Promise<T>,
+): Promise<T> {
+  const prevDeck = process.env.DECK_TEST_ROOT;
+  const prevStudio = process.env.STUDIO_TEST_ROOT;
+  const root = await mkdtemp(path.join(tmpRoot, prefix));
+  const decks = path.join(root, 'decks');
+  const studio = path.join(root, 'studio');
+  await Promise.all([mkdir(decks, { recursive: true }), mkdir(studio, { recursive: true })]);
+  process.env.DECK_TEST_ROOT = decks;
+  process.env.STUDIO_TEST_ROOT = studio;
+  try {
+    return await fn({ root, decks, studio });
+  } finally {
+    if (prevDeck === undefined) delete process.env.DECK_TEST_ROOT;
+    else process.env.DECK_TEST_ROOT = prevDeck;
+    if (prevStudio === undefined) delete process.env.STUDIO_TEST_ROOT;
+    else process.env.STUDIO_TEST_ROOT = prevStudio;
+  }
+}
+
+function makeReleaseCards(
+  script: string,
+  headline = '核心定调',
+  timingStamp?: { forSec?: number; forChars?: number },
+): SlideCards {
+  return {
+    guidance: {
+      headline,
+      flow: ['先给结论', '再讲依据'],
+      keyFacts: ['核心指标 99.9%'],
+      transition: '接着看下一页',
+    },
+    verbatim: {
+      script,
+      ...(timingStamp?.forSec !== undefined ? { forSec: timingStamp.forSec } : {}),
+      ...(timingStamp?.forChars !== undefined ? { forChars: timingStamp.forChars } : {}),
+    },
+  };
+}
+
+function makeReleaseDeck(id: string, slides: DeckSlide[], opts?: Partial<Deck>): Deck {
+  ensureDeckSlideIds(slides);
+  return {
+    id,
+    name: '季度汇报.pptx',
+    sourcePath: path.join(process.env.DECK_TEST_ROOT || tmpRoot, `${id}.pptx`),
+    model: 'test-model',
+    updatedAt: '2026-12-16T00:00:00.000Z',
+    slides,
+    timing: makeTiming(slides, 300, 60),
+    ...opts,
+  };
+}
+
+function makeReleaseStudioSlide(
+  id: string,
+  title: string,
+  budgetSec: number,
+  opts?: Partial<StudioSlide>,
+): StudioSlide {
+  return {
+    id,
+    chapter: '核心章节',
+    title,
+    conclusion: `${title}结论`,
+    layoutId: 'auto',
+    budgetSec,
+    sectionHtml: `<section data-studio-slide-id="${id}"><h1>${title}</h1><p>${title}正文要点说明内容。</p></section>`,
+    cards: makeReleaseCards(`${title}默认口播讲稿内容。`, title, { forSec: budgetSec, forChars: 340 }),
+    status: 'done',
+    ...opts,
+  };
+}
+
+async function createSavedReleaseProject(
+  id: string,
+  slides: StudioSlide[],
+  opts?: Partial<StudioProject>,
+): Promise<StudioProject> {
+  const project: StudioProject = {
+    id,
+    kind: 'deck',
+    title: '智慧医院升级方案',
+    createdAt: '2026-12-16T00:00:00.000Z',
+    updatedAt: '2026-12-16T00:00:00.000Z',
+    phase: 'ready',
+    deckVersion: 1,
+    brief: { background: '面向院领导汇报', notes: '强调零停机与合规审计', files: [] },
+    outline: {
+      projectName: '智慧医院升级方案',
+      audience: '院领导',
+      positioning: '私有化可控 AI 底座',
+      coreBase: '医院临床数据与安全审计底座',
+      styleId: 'tech-blue',
+      brandName: 'Auro',
+      talkSec: 600,
+      qaSec: 180,
+      boundaries: ['不现场承诺定制价格'],
+      slides: slides.map((s) => ({
+        id: s.id,
+        chapter: s.chapter,
+        title: s.title,
+        layoutId: s.layoutId,
+        conclusion: s.conclusion,
+        pointsMarkdown: '- 核心要点',
+        visualBrief: '清晰图表',
+        speakerIntent: '讲清价值',
+        budgetSec: s.budgetSec,
+      })),
+    },
+    slides,
+    revisions: {},
+    messages: [],
+    ...opts,
+  };
+  await saveStudioProject(project);
+  return project;
+}
+
+test('P0-1: undoAgentTurn detects post-turn manual script/budget/outline edits via stateRevision and preserves untouched slides', async () => {
+  const project = makeServiceAuditProject('p01_undo_state_rev');
+  await writeDeckHtmlFromProject(project);
+
+  const svc = new StudioService({
+    agentRunner: (params) =>
+      runStudioAgent({
+        ...params,
+        disableSessionReuse: true,
+        turnRunner: async (_systemPrompt, messages): Promise<AgentTurnResult> => {
+          const alreadyEdited = messages.some(
+            (m) => m.role === 'tool' && m.results.some((r) => r.name === 'edit_slide'),
+          );
+          if (!alreadyEdited) {
+            return {
+              text: '我先更新第 1 页文案。',
+              thinking: '',
+              toolCalls: [{
+                id: 'p01-edit-1',
+                name: 'edit_slide',
+                args: { slideNumber: 1, edits: [{ oldString: '原始文案 1', newString: 'Agent 修改文案 1' }] },
+              }],
+            };
+          }
+          return { text: '已更新第 1 页。', thinking: '', toolCalls: [] };
+        },
+      }),
+  });
+  svc.project = project;
+
+  await svc.sendChat({ prompt: '修改第 1 页文案', activeSlideIndex: 0 });
+  const assistantMsg = project.messages.at(-1)!;
+  assert.ok(project.slides[0].sectionHtml.includes('Agent 修改文案 1'));
+
+  const viewImmediately = (await svc.state()).project!;
+  assert.deepEqual(viewImmediately.undoableTurns?.[assistantMsg.id], { changedSlides: 1 });
+
+  const deckVersionBeforeManual = project.deckVersion;
+  await svc.updateSlideCards(1, cardsFor('第2页手改讲稿'));
+  await svc.updateSlideBudget(1, 120);
+  const nextOutline = JSON.parse(JSON.stringify(project.outline!)) as StudioOutline;
+  nextOutline.slides[1].conclusion = '手改大纲结论 2';
+  await svc.saveOutline(nextOutline);
+
+  assert.equal(project.deckVersion, deckVersionBeforeManual);
+  const viewAfterManual = (await svc.state()).project!;
+  assert.equal(viewAfterManual.undoableTurns?.[assistantMsg.id]?.diverged, true);
+
+  const undone = await svc.undoAgentTurn(assistantMsg.id);
+  assert.equal(undone, true);
+  assert.ok(project.slides[0].sectionHtml.includes('原始文案 1'));
+  assert.equal(project.slides[1].cards?.verbatim.script, '第2页手改讲稿 的口播稿');
+  assert.equal(project.slides[1].budgetSec, 120);
+  assert.equal(project.outline?.slides[1].conclusion, '手改大纲结论 2');
+});
+
+test('P0-2: applyRailMutation preserves pending ungenerated outline slides and outline writes match by slide.id', async () => {
+  const project = makeServiceAuditProject('p02_outline_id_match');
+  const pendingA = {
+    id: 'pending-a', chapter: '待生章 A', title: '待生页 A', layoutId: 'auto',
+    conclusion: '待生结论 A', pointsMarkdown: '- 待生要点 A', visualBrief: '', speakerIntent: '', budgetSec: 90,
+  };
+  const pendingB = {
+    id: 'pending-b', chapter: '待生章 B', title: '待生页 B', layoutId: 'auto',
+    conclusion: '待生结论 B', pointsMarkdown: '- 待生要点 B', visualBrief: '', speakerIntent: '', budgetSec: 75,
+  };
+  project.outline!.slides = [
+    project.outline!.slides[0],
+    pendingA,
+    project.outline!.slides[1],
+    project.outline!.slides[2],
+    pendingB,
+  ];
+  await writeDeckHtmlFromProject(project);
+
+  const svc = new StudioService();
+  svc.project = project;
+
+  await svc.updateSlideBudget(1, 150);
+  assert.equal(project.outline!.slides.find((s) => s.id === 'pending-a')?.budgetSec, 90);
+  assert.equal(project.outline!.slides.find((s) => s.id === 'slide-2')?.budgetSec, 150);
+
+  await svc.applyPrepWriteback(project.id, { budgetsBySlideId: { 'slide-3': 180 } });
+  assert.equal(project.outline!.slides.find((s) => s.id === 'slide-2')?.budgetSec, 150);
+  assert.equal(project.outline!.slides.find((s) => s.id === 'slide-3')?.budgetSec, 180);
+  assert.equal(project.outline!.slides.find((s) => s.id === 'pending-a')?.budgetSec, 90);
+
+  await svc.rebalanceTalkTiming(360, false);
+  assert.equal(project.outline!.slides.find((s) => s.id === 'pending-a')?.budgetSec, 90);
+  assert.equal(project.outline!.slides.find((s) => s.id === 'pending-b')?.budgetSec, 75);
+  assert.equal(project.outline!.slides.find((s) => s.id === 'slide-2')?.budgetSec, project.slides[1].budgetSec);
+
+  const nextSections = project.slides.map((s, idx) =>
+    idx === 1 ? s.sectionHtml.replace('<section ', '<section data-deck-skip ') : s.sectionHtml,
+  );
+  await svc.applyRailMutation(nextSections, { op: 'skip', index: 1 });
+  assert.deepEqual(project.outline!.slides.map((s) => s.id), ['slide-1', 'pending-a', 'slide-2', 'slide-3', 'pending-b']);
+  assert.equal(project.outline!.slides.find((s) => s.id === 'slide-2')?.skip, true);
+  assert.equal(project.outline!.slides.find((s) => s.id === 'pending-a')?.skip, undefined);
+
+  const host = makeServiceAuditHost(project);
+  let step = 0;
+  await runStudioAgent({
+    host,
+    mode: 'chat',
+    userPrompt: '修改整套第 2 页并调整讲稿时长',
+    editScope: 'all-slides',
+    disableSessionReuse: true,
+    signal: new AbortController().signal,
+    onTurnUpdate: () => {},
+    turnRunner: async (): Promise<AgentTurnResult> => {
+      step += 1;
+      if (step === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              id: 'p02-ws', name: 'write_slide',
+              args: { slideNumber: 2, title: '改写后标题 2', conclusion: '改写后结论 2', sectionHtml: '<section data-layout="cards-5"><h1>改写后标题 2</h1></section>' },
+            },
+            { id: 'p02-skip', name: 'manage_slides', args: { action: 'toggle_skip', slideNumber: 2 } },
+            { id: 'p02-scripts', name: 'edit_slide_scripts', args: { updates: [{ slideNumber: 2, budgetSec: 110, script: '更新后的第2页口播稿' }] } },
+            { id: 'p02-dup', name: 'manage_slides', args: { action: 'duplicate', slideNumber: 2, title: '复制的第2页' } },
+          ],
+        };
+      }
+      return { text: '全部更新完成', thinking: '', toolCalls: [] };
+    },
+  });
+
+  const pendingAfter = project.outline!.slides.find((s) => s.id === 'pending-a')!;
+  assert.equal(pendingAfter.title, '待生页 A');
+  assert.equal(pendingAfter.budgetSec, 90);
+  assert.equal(pendingAfter.skip, undefined);
+  const slide2Outline = project.outline!.slides.find((s) => s.id === 'slide-2')!;
+  assert.equal(slide2Outline.title, '改写后标题 2');
+  assert.equal(slide2Outline.conclusion, '改写后结论 2');
+  assert.equal(slide2Outline.budgetSec, 110);
+  assert.equal(slide2Outline.skip, false);
+  const slide2Idx = project.outline!.slides.findIndex((s) => s.id === 'slide-2');
+  assert.equal(project.outline!.slides[slide2Idx + 1].title, '复制的第2页');
+  assert.ok(project.outline!.slides.some((s) => s.id === 'pending-b'));
+});
+
+test('P0-3: deleteProject serializes with asset/session ops, blocks zombie dir resurrection, and invalidates stale openProject', async () => {
+  const svc = new StudioService();
+  const projA = await svc.createProject('项目 A');
+  const projB = await svc.createProject('项目 B');
+  assert.equal(svc.project?.id, projB.id);
+
+  const openPromise = svc.openProject(projA.id);
+  const projC = await svc.createProject('项目 C');
+  await openPromise;
+  assert.equal(svc.project?.id, projC.id);
+
+  await svc.openProject(projA.id);
+  assert.equal(svc.project?.id, projA.id);
+
+  const imgPath = path.join(tmpRoot, 'sample-p03.png');
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
+  await writeFile(imgPath, pngBytes);
+
+  await Promise.all([
+    svc.attachUploadedImages([{ filePath: imgPath, name: 'sample.png' }]),
+    svc.deleteProject(projA.id),
+    svc.createChatSession('迟到会话'),
+  ]);
+
+  assert.equal(existsSync(studioProjectDir(projA.id)), false);
+  assert.notEqual(svc.project?.id, projA.id);
+
+  await saveStudioProject(projA);
+  assert.equal(existsSync(studioProjectDir(projA.id)), false);
+  assert.equal(await loadStudioProject(projA.id), null);
+});
+
+test('P1-13 & P2-2: cross-project exportPdf failure rethrows without polluting open chat; failed rewriteSlideCards & no-op pushRevision preserve revisions/redoStacks', async () => {
+  const projA = makeServiceAuditProject('p13_export_proj_a');
+  const projB = makeServiceAuditProject('p13_export_proj_b');
+  await writeDeckHtmlFromProject(projA);
+  await writeDeckHtmlFromProject(projB);
+
+  const svc = new StudioService({
+    pdfExporter: async () => { throw new Error('模拟 PDF 渲染失败'); },
+  });
+  svc.project = projB;
+
+  const msgCountBefore = projB.messages.length;
+  await assert.rejects(() => svc.exportPdf(path.join(tmpRoot, 'out-p13.pdf'), projA.id), /模拟 PDF 渲染失败/);
+  assert.equal(projB.messages.length, msgCountBefore);
+  assert.equal(svc.isRunning, false);
+
+  const revProj = makeServiceAuditProject('p22_revision_safety');
+  revProj.slides[0].sectionHtml = extractLayoutSection('azure-white', 'cards-5', { label: '01 初始页', slotPrefix: 'p01' });
+  await writeDeckHtmlFromProject(revProj);
+
+  const svcRev = new StudioService({
+    cardsRewriter: async () => { throw new Error('LLM 暂时不可用'); },
+  });
+  svcRev.project = revProj;
+  assert.equal(await svcRev.rewriteSlideCards(0, 'shorten'), false);
+  assert.equal(revProj.scriptRevisions?.['slide-1']?.length ?? 0, 0);
+
+  const origHtml = revProj.slides[0].sectionHtml;
+  await svcRev.updateSectionHtml(0, origHtml.replace('01 初始页', '01 改动页'), '手动改字');
+  assert.equal(await svcRev.undoSlide(0), true);
+  assert.equal((await svcRev.state()).project!.redoCounts?.['slide-1'], 1);
+
+  const revs = revProj.revisions['slide-1'] ?? [];
+  revs.push({
+    revId: 'r-same-top',
+    createdAt: new Date().toISOString(),
+    reason: '同内容快照',
+    layoutId: revProj.slides[0].layoutId,
+    sectionHtml: revProj.slides[0].sectionHtml,
+  });
+  revProj.revisions['slide-1'] = revs;
+  await svcRev.updateSectionHtml(0, revProj.slides[0].sectionHtml, '无变更保存');
+  assert.equal((await svcRev.state()).project!.redoCounts?.['slide-1'], 1);
+});
+
+test('P1-11 & P1-19 & P1-28: StudioService awaits non-slideJob quit teardown, rolls back applyTweaks on non-abort error, repairs poisoned video files, defers mid-run poster save, and prunes orphaned revisions', async () => {
+  let runSettled = false;
+  let releaseAgent!: () => void;
+  const agentStarted = new Promise<void>((resolve) => { releaseAgent = resolve; });
+  const svcQuit = new StudioService({
+    agentRunner: async (params) => {
+      releaseAgent();
+      await new Promise<void>((resolve) => {
+        params.signal.addEventListener('abort', () => setTimeout(resolve, 30), { once: true });
+      });
+      runSettled = true;
+      throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    },
+  });
+  const quitProj = makeServiceAuditProject('quit_non_slidejob_01');
+  await saveStudioProject(quitProj);
+  svcQuit.project = quitProj;
+
+  const chatPromise = svcQuit.sendChat({ prompt: '润色整份大纲' });
+  await agentStarted;
+  assert.equal(svcQuit.isRunning, true);
+  await svcQuit.suspendSlideJobOnQuit(2_000);
+  assert.equal(runSettled, true);
+  assert.equal(svcQuit.isRunning, false);
+  await chatPromise;
+
+  const svcRollback = new StudioService({
+    scaffoldEnsurer: async () => { throw new Error('模拟磁盘写入失败'); },
+  });
+  const rbProj = makeServiceAuditProject('apply_tweaks_rollback_01', 'azure-white');
+  await writeDeckHtmlFromProject(rbProj);
+  svcRollback.project = rbProj;
+
+  await svcRollback.applyTweaks({ styleId: 'ocean-vermilion', brandName: '新品牌名', projectName: '新方案名' });
+  assert.equal(rbProj.title, '审计回归测试方案');
+  assert.equal(rbProj.outline?.styleId, 'azure-white');
+  assert.equal(rbProj.outline?.brandName, 'Auro');
+  assert.equal(rbProj.outline?.projectName, '审计回归测试方案');
+
+  const vidProj = makeServiceAuditProject('video_atomic_repair_01');
+  vidProj.slides[0].sectionHtml = '<section data-layout="cover"><h1>视频</h1><image-slot id="hero" placeholder="主视觉"></image-slot></section>';
+  await writeDeckHtmlFromProject(vidProj);
+  const svcVid = new StudioService();
+  svcVid.project = vidProj;
+
+  const validVideoBytes = Buffer.from('00000018ftypmp42valid-video-payload-bytes', 'utf8');
+  const digest = createHash('sha256').update(validVideoBytes).digest('hex').slice(0, 16);
+  const poisonedPath = path.join(studioAssetsDir(vidProj.id), `video-${digest}.mp4`);
+  await mkdir(path.dirname(poisonedPath), { recursive: true });
+  await writeFile(poisonedPath, Buffer.alloc(0));
+
+  const staged = await svcVid.stageSlotVideoBytes('hero', 'demo.mp4', validVideoBytes);
+  assert.ok(staged);
+  assert.equal(staged.copiedFresh, true);
+  assert.equal((await stat(poisonedPath)).size, validVideoBytes.length);
+  assert.deepEqual(await readFile(poisonedPath), validVideoBytes);
+
+  let resumePosterRun!: () => void;
+  let markPosterRunStarted!: () => void;
+  const posterRunStarted = new Promise<void>((resolve) => { markPosterRunStarted = resolve; });
+  const svcPoster = new StudioService({
+    agentRunner: async () => {
+      markPosterRunStarted();
+      await new Promise<void>((r) => { resumePosterRun = r; });
+      return { id: 'msg-poster-1', role: 'assistant', createdAt: new Date().toISOString(), text: '完成' };
+    },
+  });
+  const p = makeServiceAuditProject('poster_defer_01');
+  p.uploadedVideos = [
+    { id: 'vid-1', name: 'demo.mp4', assetRelPath: 'assets/video-0000000000000000.mp4', sizeBytes: 100, sha256: '0'.repeat(64) },
+  ];
+  await saveStudioProject(p);
+  svcPoster.project = p;
+
+  const turnP = svcPoster.sendChat({ prompt: '分析结构' });
+  await posterRunStarted;
+  const revDuringRun = p.stateRevision;
+  const ok = await svcPoster.saveUploadedVideoPoster(
+    'vid-1',
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    12.4,
+    p.id,
+  );
+  assert.equal(ok, true);
+  assert.equal(p.uploadedVideos[0].posterRelPath, undefined);
+  assert.equal(p.stateRevision, revDuringRun);
+
+  resumePosterRun();
+  await turnP;
+  for (let i = 0; i < 40 && !p.uploadedVideos[0].posterRelPath; i++) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.ok(p.uploadedVideos[0].posterRelPath);
+  assert.equal(p.uploadedVideos[0].durationSec, 12.4);
+
+  const gcProj = makeServiceAuditProject('revision_gc_01');
+  gcProj.revisions = {
+    'slide-1': [{ revId: 'r1', createdAt: new Date().toISOString(), reason: 'edit', layoutId: 'cover', sectionHtml: '<section>1</section>' }],
+    deleted_slide_x: [{ revId: 'r2', createdAt: new Date().toISOString(), reason: 'old', layoutId: 'auto', sectionHtml: '<section>dead</section>' }],
+  };
+  gcProj.scriptRevisions = {
+    'slide-2': [{ revId: 'sr1', createdAt: new Date().toISOString(), reason: 'edit', cards: cardsFor('live') }],
+    deleted_slide_y: [{ revId: 'sr2', createdAt: new Date().toISOString(), reason: 'old', cards: cardsFor('dead') }],
+  };
+  assert.equal(pruneOrphanedProjectRevisions(gcProj), 2);
+  await saveStudioProject(gcProj);
+  const reloaded = await loadStudioProject(gcProj.id);
+  assert.ok(reloaded?.revisions['slide-1']);
+  assert.equal(reloaded?.revisions.deleted_slide_x, undefined);
+  assert.ok(reloaded?.scriptRevisions?.['slide-2']);
+  assert.equal(reloaded?.scriptRevisions?.deleted_slide_y, undefined);
+});
+
+test('P1-19 & P1-21: readGuestMessage validates variants strictly, studio-guest pick-slot emits media=video/image, and verifyAndCommitStagedVideo discards on commit failure', async () => {
+  const proto = await loadTranspiledStudioFrontendModule<{
+    readGuestMessage: (data: unknown) => Record<string, unknown> | null;
+  }>('src/prep/studio/protocol.ts');
+
+  assert.deepEqual(proto.readGuestMessage({ __studio: true, type: 'present-exit' }), { type: 'present-exit' });
+  assert.deepEqual(proto.readGuestMessage({ __studio: true, type: 'present-blackout' }), { type: 'present-blackout' });
+  assert.deepEqual(
+    proto.readGuestMessage({ __studio: true, type: 'pick-slot', slotId: 'vid-1', media: 'video', slideIndex: 1 }),
+    { type: 'pick-slot', slotId: 'vid-1', media: 'video', slideIndex: 1 },
+  );
+
+  assert.equal(proto.readGuestMessage({ __studio: true, type: 'pick-slot', slotId: '' }), null);
+  assert.equal(proto.readGuestMessage({ __studio: true, type: 'pick-slot', slotId: 'a', media: 'audio' }), null);
+  assert.equal(proto.readGuestMessage({ __studio: true, type: 'ready', index: '0', total: 3 }), null);
+  assert.equal(proto.readGuestMessage({ __studio: true, type: 'slidechange', index: -1, total: 3 }), null);
+  assert.equal(proto.readGuestMessage({ __studio: true, type: 'section-edited', slideIndex: 0, sectionHtml: 123 }), null);
+  assert.equal(proto.readGuestMessage({ __studio: true, type: 'deck-mutated', sections: ['ok', 42] }), null);
+  assert.equal(proto.readGuestMessage({ __studio: true, type: 'write-sidecar', file: '', content: '{}' }), null);
+  assert.equal(proto.readGuestMessage({ __studio: true, type: 'undo-slide', slideIndex: 1.5 }), null);
+
+  const guestSrc = await readFile(path.join(studioServiceRepoRoot, 'resources/ppt-studio/runtime/studio-guest.js'), 'utf8');
+  const posted: Array<Record<string, unknown>> = [];
+  const docListeners = new Map<string, Array<(e: unknown) => void>>();
+  const winListeners = new Map<string, Array<(e: unknown) => void>>();
+
+  const mockSection = { tagName: 'SECTION', querySelectorAll: () => [] };
+  const makeSlotEl = (id: string, attrs: Record<string, string>, isVideo?: boolean) => ({
+    id,
+    tagName: 'IMAGE-SLOT',
+    closest: (sel: string) => (sel === 'section' ? mockSection : null),
+    getAttribute: (k: string) => attrs[k] ?? null,
+    ...(isVideo !== undefined ? { isVideoSlot: () => isVideo } : {}),
+  });
+
+  const sandbox: Record<string, unknown> = {
+    console,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame: () => {},
+    URLSearchParams,
+    location: { search: '' },
+    getComputedStyle: () => ({}),
+    NodeFilter: { SHOW_TEXT: 4 },
+    customElements: { get: () => undefined, whenDefined: () => new Promise(() => {}) },
+    MutationObserver: class { observe() {} disconnect() {} },
+    document: {
+      readyState: 'complete',
+      documentElement: { style: {}, setAttribute() {}, removeAttribute() {}, getAttribute: () => null },
+      head: { appendChild() {} },
+      body: { style: {}, appendChild() {}, querySelectorAll: () => [] },
+      createElement: () => ({ id: '', textContent: '', style: {}, setAttribute() {}, removeAttribute() {}, appendChild() {} }),
+      getElementById: () => null,
+      querySelector: () => ({
+        index: 0, children: [mockSection], querySelectorAll: () => [mockSection],
+        addEventListener() {}, setAttribute() {}, removeAttribute() {},
+      }),
+      querySelectorAll: () => [mockSection],
+      addEventListener: (ev: string, fn: (e: unknown) => void) => {
+        const list = docListeners.get(ev) ?? [];
+        list.push(fn);
+        docListeners.set(ev, list);
+      },
+    },
+    window: null as unknown,
+  };
+  sandbox.window = {
+    parent: { postMessage: (msg: Record<string, unknown>) => posted.push(msg) },
+    postMessage: () => {},
+    addEventListener: (ev: string, fn: (e: unknown) => void) => {
+      const list = winListeners.get(ev) ?? [];
+      list.push(fn);
+      winListeners.set(ev, list);
+    },
+    omelette: {},
+  };
+  vm.runInNewContext(guestSrc, sandbox);
+
+  const pickHandlers = docListeners.get('image-slot:pick') ?? [];
+  assert.ok(pickHandlers.length > 0);
+
+  posted.length = 0;
+  pickHandlers[0]({
+    target: makeSlotEl('slot-vid', { media: 'video', src: 'assets/demo.mp4', placeholder: '演示视频' }, true),
+    detail: { id: 'slot-vid' },
+  });
+  const vidPick = posted.find((m) => m.type === 'pick-slot');
+  assert.ok(vidPick);
+  assert.equal(vidPick.slotId, 'slot-vid');
+  assert.equal(vidPick.media, 'video');
+
+  posted.length = 0;
+  pickHandlers[0]({
+    target: makeSlotEl('slot-img', { src: 'assets/hero.png', placeholder: '主图' }, false),
+    detail: { id: 'slot-img' },
+  });
+  const imgPick = posted.find((m) => m.type === 'pick-slot');
+  assert.ok(imgPick);
+  assert.equal(imgPick.slotId, 'slot-img');
+  assert.equal(imgPick.media, 'image');
+
+  const posterMod = await loadTranspiledStudioFrontendModule<{
+    verifyAndCommitStagedVideo: (
+      staged: { projectId: string; slotId: string; src: string; copiedFresh: boolean },
+      hooks: {
+        commit: (...args: unknown[]) => Promise<boolean>;
+        discard: (projectId: string, relSrc: string, copiedFresh: boolean) => Promise<void>;
+        onError: (msg: string) => void;
+        extract?: () => Promise<{ ok: true; posterDataUrl: string; durationSec: number; width: number; height: number }>;
+      },
+    ) => Promise<boolean>;
+  }>('src/prep/studio/videoPoster.ts');
+
+  const discarded: Array<[string, string, boolean]> = [];
+  const okFalse = await posterMod.verifyAndCommitStagedVideo(
+    { projectId: 'p1', slotId: 'slot-1', src: 'assets/video-0123456789abcdef.mp4', copiedFresh: true },
+    {
+      extract: async () => ({ ok: true, posterDataUrl: 'data:image/jpeg;base64,AA==', durationSec: 10, width: 1280, height: 720 }),
+      commit: async () => false,
+      discard: async (pid, rel, fresh) => { discarded.push([pid, rel, fresh]); },
+      onError: () => {},
+    },
+  );
+  assert.equal(okFalse, false);
+  assert.deepEqual(discarded, [['p1', 'assets/video-0123456789abcdef.mp4', true]]);
+
+  discarded.length = 0;
+  await assert.rejects(
+    () =>
+      posterMod.verifyAndCommitStagedVideo(
+        { projectId: 'p2', slotId: 'slot-2', src: 'assets/video-fedcba9876543210.mp4', copiedFresh: true },
+        {
+          extract: async () => ({ ok: true, posterDataUrl: 'data:image/jpeg;base64,AA==', durationSec: 5, width: 1280, height: 720 }),
+          commit: async () => { throw new Error('commit ipc failed'); },
+          discard: async (pid, rel, fresh) => { discarded.push([pid, rel, fresh]); },
+          onError: () => {},
+        },
+      ),
+    /commit ipc failed/,
+  );
+  assert.deepEqual(discarded, [['p2', 'assets/video-fedcba9876543210.mp4', true]]);
+});
+
+test('P1-13 & P1-15 & P1-25: exportPdf syncs stale deck HTML, writeSidecar/image-slot reloadFromDisk preserve dirty writes, and updateSlotPrompt enforces expectedProjectId', async () => {
+  // P1-13: stale deck/index.html resynced before exportPdf
+  const staleProj = makeServiceAuditProject('p1_13_stale_html');
+  staleProj.slides = [
+    {
+      id: 's1', layoutId: 'cover', chapter: '一', title: '最新标题-2026', conclusion: '同步校验',
+      status: 'done', budgetSec: 60, sectionHtml: '<section data-layout="cover"><h1>最新标题-2026</h1></section>',
+    },
+  ];
+  await saveStudioProject(staleProj);
+  await writeDeckHtmlFromProject(staleProj);
+  await writeFile(
+    studioDeckHtmlPath(staleProj.id),
+    '<!DOCTYPE html><html><body><deck-stage><section><h1>旧缓存标题</h1></section></deck-stage></body></html>',
+    'utf8',
+  );
+
+  let exportedHtmlSeen = '';
+  const svcPdf = new StudioService({
+    pdfExporter: async (studioId, outPath) => {
+      exportedHtmlSeen = await readFile(studioDeckHtmlPath(studioId), 'utf8');
+      await writeFile(outPath, Buffer.from('%PDF-1.4\n'));
+    },
+  });
+  await svcPdf.openProject(staleProj.id);
+  await svcPdf.exportPdf(path.join(tmpRoot, 'p1-13-export.pdf'));
+  assert.ok(exportedHtmlSeen.includes('最新标题-2026'));
+  assert.ok(!exportedHtmlSeen.includes('旧缓存标题'));
+
+  // P1-15: writeSidecar validation & active-run write without emitChanged + image-slot reloadFromDisk
+  const sidecarProj = makeServiceAuditProject('p1_15_sidecar');
+  sidecarProj.slides = [
+    { id: 's1', layoutId: 'auto', chapter: '一', title: '图位', conclusion: '', status: 'done', budgetSec: 60, sectionHtml: '<section><image-slot id="slot-1"></image-slot></section>' },
+  ];
+  await saveStudioProject(sidecarProj);
+  await writeDeckHtmlFromProject(sidecarProj);
+
+  await assert.rejects(() => writeDeckSidecar(sidecarProj.id, '.image-slots.state.json', '{not-json'), /valid JSON/);
+  await assert.rejects(() => writeDeckSidecar(sidecarProj.id, '.image-slots.state.json', '[1,2,3]'), /root must be an object/);
+  const oversized = `{"k":"${'a'.repeat(MAX_DECK_SIDECAR_BYTES + 16)}"}`;
+  await assert.rejects(() => writeDeckSidecar(sidecarProj.id, '.image-slots.state.json', oversized), /50 MB/);
+
+  const svcSide = new StudioService();
+  await svcSide.openProject(sidecarProj.id);
+  let emittedDuringRun = 0;
+  svcSide.on('state-changed', () => { emittedDuringRun += 1; });
+  (svcSide as unknown as { running: boolean }).running = true;
+  const payload = JSON.stringify({ 'slot-1': { u: 'data:image/webp;base64,AAAA', s: 1.2, x: 0, y: 0 } });
+  await svcSide.writeSidecar('.image-slots.state.json', payload, sidecarProj.id);
+  (svcSide as unknown as { running: boolean }).running = false;
+  assert.equal(await readFile(path.join(studioDeckDir(sidecarProj.id), '.image-slots.state.json'), 'utf8'), payload);
+  assert.equal(emittedDuringRun, 0);
+
+  const imageSlotSrc = await readFile(path.join(studioServiceRepoRoot, 'resources/ppt-studio/runtime/image-slot.js'), 'utf8');
+  let fetchPayload: Record<string, unknown> = { 'slot-1': 'data:image/webp;base64,OLD', 'slot-2': 'data:image/webp;base64,DISK2' };
+  let resolveWrite!: () => void;
+  interface SlotStoreHarness {
+    load: () => Promise<void>;
+    setSlot: (id: string, val: unknown) => void;
+    getSlot: (id: string) => unknown;
+    reloadFromDisk: () => Promise<void>;
+  }
+  const instrumented = imageSlotSrc.replace(
+    "document.addEventListener('image-slot:reload-sidecar', () => { void reloadFromDisk(); });",
+    `document.addEventListener('image-slot:reload-sidecar', () => { void reloadFromDisk(); });
+     globalThis.__testSlotStore = { setSlot, getSlot, reloadFromDisk, load };`,
+  );
+  const ctx = vm.createContext({
+    console, setTimeout, clearTimeout, Promise, Set, Map, URL,
+    HTMLElement: class {},
+    customElements: { get: () => undefined, define: () => {} },
+    window: {
+      omelette: { writeFile: () => new Promise<void>((res) => { resolveWrite = res; }) },
+      addEventListener: () => {},
+    },
+    document: { getElementById: () => null, addEventListener: () => {} },
+    fetch: async () => ({ ok: true, json: async () => fetchPayload }),
+  });
+  vm.runInContext(instrumented, ctx);
+  const exposedHelper = (ctx as unknown as { __testSlotStore?: SlotStoreHarness }).__testSlotStore!;
+  await exposedHelper.load();
+  exposedHelper.setSlot('slot-1', { u: 'data:image/webp;base64,INFLIGHT', s: 1.5, x: 0.2, y: -0.1 });
+  fetchPayload = { 'slot-1': 'data:image/webp;base64,STALE_ON_DISK', 'slot-3': 'data:image/webp;base64,NEW_FROM_DISK' };
+  await exposedHelper.reloadFromDisk();
+  assert.deepEqual(JSON.parse(JSON.stringify(exposedHelper.getSlot('slot-1'))), {
+    u: 'data:image/webp;base64,INFLIGHT', s: 1.5, x: 0.2, y: -0.1,
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(exposedHelper.getSlot('slot-3'))), {
+    u: 'data:image/webp;base64,NEW_FROM_DISK', s: 1, x: 0, y: 0,
+  });
+  resolveWrite();
+
+  // P1-25: updateSlotPrompt enforces expectedProjectId
+  const slotProj = makeServiceAuditProject('p1_25_slot_a');
+  slotProj.slides = [
+    {
+      id: 's1', layoutId: 'auto', chapter: '一', title: '配图', conclusion: '',
+      status: 'done', budgetSec: 60,
+      sectionHtml: '<section data-layout="auto"><image-slot id="slot-a" data-prompt="原始提示词"></image-slot></section>',
+    },
+  ];
+  await saveStudioProject(slotProj);
+  await writeDeckHtmlFromProject(slotProj);
+  const svcSlot = new StudioService();
+  await svcSlot.openProject(slotProj.id);
+  await svcSlot.updateSlotPrompt('slot-a', '串项目脏提示词', 'other-project-id');
+  assert.ok((await svcSlot.state()).project?.slides[0].sectionHtml.includes('原始提示词'));
+  assert.ok(!(await svcSlot.state()).project?.slides[0].sectionHtml.includes('串项目脏提示词'));
+  await svcSlot.updateSlotPrompt('slot-a', '正确新提示词', slotProj.id);
+  assert.ok((await svcSlot.state()).project?.slides[0].sectionHtml.includes('正确新提示词'));
+});
+
+test('P2-19 & P2-21 & P2: atomic style swap, asset/poster GC, upload cap/SVG sanitize, applyTweaks revision/stale, init stale settle, and concurrent non-current writes', async () => {
+  const customRoot = path.join(tmpRoot, 'custom-styles-p219');
+  setCustomStylesRoot(customRoot);
+  try {
+    const styleId = 'custom-atomic-swap';
+    saveCustomStylePackage({
+      styleId, name: '原子包测试', vibe: '现代', suitableFor: '汇报',
+      accentColor: '#1A56C2', pageBg: '#FFFFFF', palette: ['#1A56C2', '#FFFFFF'],
+      dnaSummary: 'v1', styleMd: '# v1',
+      shellHtml: '<!DOCTYPE html><html><head><title>v1</title></head><body><deck-stage></deck-stage></body></html>',
+      layouts: [{ meta: { id: 'cover', name: '封面', usage: '', capacity: '', images: '无' }, sectionHtml: '<section><h1>v1</h1></section>' }],
+    });
+    const styleDirPath = path.join(customRoot, styleId);
+    assert.equal(existsSync(path.join(styleDirPath, 'shell.html')), true);
+    saveCustomStylePackage({
+      styleId, name: '原子包测试 v2', vibe: '现代', suitableFor: '汇报',
+      accentColor: '#1A56C2', pageBg: '#FFFFFF', palette: ['#1A56C2', '#FFFFFF'],
+      dnaSummary: 'v2', styleMd: '# v2', shellHtml: '',
+      layouts: [{ meta: { id: 'cover', name: '封面', usage: '', capacity: '', images: '无' }, sectionHtml: '<section><h1>v2</h1></section>' }],
+    });
+    assert.equal(existsSync(path.join(styleDirPath, 'shell.html')), false);
+  } finally {
+    setCustomStylesRoot(null);
+  }
+
+  // Asset GC
+  const gcProj = makeServiceAuditProject('p2_19_gc');
+  gcProj.slides = [{ id: 's1', layoutId: 'auto', chapter: '一', title: '资源', conclusion: '', status: 'done', budgetSec: 60, sectionHtml: '<section data-layout="auto"><img src="assets/keep-slide.png"></section>' }];
+  gcProj.outline!.logoAsset = 'assets/keep-logo.svg';
+  gcProj.uploadedImages = [{ id: 'u1', name: 'u1.png', assetRelPath: 'assets/keep-upload.png' }];
+  gcProj.revisions = { s1: [{ revId: 'r1', createdAt: new Date().toISOString(), reason: 'old', layoutId: 'auto', sectionHtml: '<section><img src="assets/keep-rev.png"></section>' }] };
+  const gcAssetsDir = studioAssetsDir(gcProj.id);
+  await mkdir(gcAssetsDir, { recursive: true });
+  for (const name of ['keep-slide.png', 'keep-logo.svg', 'keep-upload.png', 'keep-rev.png', 'orphan-old.png']) {
+    await writeFile(path.join(gcAssetsDir, name), Buffer.from('img'));
+  }
+  const removed = await gcUnreferencedProjectAssets(gcProj);
+  assert.deepEqual(removed, ['assets/orphan-old.png']);
+  assert.equal(existsSync(path.join(gcAssetsDir, 'orphan-old.png')), false);
+  assert.equal(existsSync(path.join(gcAssetsDir, 'keep-slide.png')), true);
+  assert.equal(existsSync(path.join(gcAssetsDir, 'keep-logo.svg')), true);
+  assert.equal(existsSync(path.join(gcAssetsDir, 'keep-upload.png')), true);
+  assert.equal(existsSync(path.join(gcAssetsDir, 'keep-rev.png')), true);
+
+  // P2-21: applyTweaks records pushRevision and marks aligned cards stale on brand/project rename
+  const tweakProj = makeServiceAuditProject('p2_21_tweaks');
+  tweakProj.outline!.brandName = '旧品牌名';
+  tweakProj.outline!.projectName = '旧项目名称';
+  tweakProj.slides = [{
+    id: 's1', layoutId: 'auto', chapter: '一', title: '旧品牌名方案', conclusion: '', status: 'done', budgetSec: 60,
+    sectionHtml: '<section data-layout="auto"><h1>旧品牌名 · 旧项目名称</h1></section>',
+    cards: {
+      guidance: { headline: '开场', flow: ['介绍旧品牌名'], keyFacts: [], transition: '' },
+      verbatim: { script: '欢迎了解旧品牌名。', forSec: 30, forChars: 9 },
+    },
+  }];
+  stampSlideCardsAligned(tweakProj.slides[0]);
+  await saveStudioProject(tweakProj);
+  await writeDeckHtmlFromProject(tweakProj);
+
+  const svcTweak = new StudioService();
+  await svcTweak.openProject(tweakProj.id);
+  await svcTweak.applyTweaks({ brandName: '全新品牌', projectName: '全新方案名称' });
+  const updatedProj = (await svcTweak.state()).project!;
+  assert.ok(updatedProj.slides[0].sectionHtml.includes('全新品牌'));
+  assert.ok((updatedProj.revisions.s1?.length ?? 0) >= 1);
+  assert.equal(updatedProj.slides[0].cardsStale, true);
+
+  // Poster GC, 20MB cap, SVG sanitization, init stale settle & concurrent non-current rename/wiki
+  await withIsolatedServiceRoots('p2-poster-init-', async () => {
+    const svc = new StudioService();
+    const project = await svc.createProject('Poster GC 测试', 'azure-white');
+    const assetsDir = studioAssetsDir(project.id);
+    await mkdir(assetsDir, { recursive: true });
+    const videoRel = 'assets/video-0123456789abcdef.mp4';
+    const posterRel = 'assets/video-0123456789abcdef-poster.jpg';
+    const videoPath = path.join(studioDeckDir(project.id), videoRel);
+    const posterPath = path.join(studioDeckDir(project.id), posterRel);
+    await writeFile(videoPath, Buffer.from('fake-mp4'));
+    await writeFile(posterPath, Buffer.from('fake-jpg'));
+
+    project.uploadedVideos = [{ id: 'vid-1', name: 'demo.mp4', assetRelPath: videoRel, posterRelPath: posterRel, sizeBytes: 8 }];
+    await saveStudioProject(project);
+    await svc.removeUploadedVideo('vid-1');
+    assert.equal(existsSync(videoPath), false);
+    assert.equal(existsSync(posterPath), false);
+
+    const hugeDataUrl = `data:image/png;base64,${'A'.repeat(28 * 1024 * 1024)}`;
+    assert.equal((await svc.attachUploadedImages([{ name: 'huge.png', dataUrl: hugeDataUrl }])).length, 0);
+
+    const dirtySvgDataUrl = `data:image/svg+xml;base64,${Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>x()</script><rect width="10" height="10"/></svg>',
+      'utf8',
+    ).toString('base64')}`;
+    const cleanUploaded = await svc.attachUploadedImages([{ name: 'clean-logo.svg', dataUrl: dirtySvgDataUrl }]);
+    assert.equal(cleanUploaded.length, 1);
+    const storedSvg = await readFile(path.join(studioDeckDir(project.id), cleanUploaded[0].assetRelPath), 'utf8');
+    assert.doesNotMatch(storedSvg, /<script|onload/i);
+
+    project.phase = 'generating';
+    project.slides = [{
+      id: 's1', layoutId: 'cover', chapter: '封面', title: '封面', conclusion: '',
+      status: 'generating', sectionHtml: '<section data-studio-generating="true"></section>', budgetSec: 30,
+    }];
+    await saveStudioProject(project);
+    const freshSvc = new StudioService();
+    await freshSvc.init();
+    assert.equal(freshSvc.project?.phase, 'ready');
+    assert.equal(freshSvc.project?.slides[0].status, 'error');
+    assert.ok(freshSvc.project?.slides[0].error);
+
+    const p1 = await svc.createProject('并发项目A', 'azure-white');
+    const p2 = await svc.createProject('并发项目B', 'azure-white');
+    assert.equal(svc.project?.id, p2.id);
+    await Promise.all([svc.renameProject(p1.id, '并发项目A-重命名'), svc.assignProjectWiki(p1.id, 'wiki-123')]);
+    const reloaded = await loadStudioProject(p1.id);
+    assert.equal(reloaded?.title, '并发项目A-重命名');
+    assert.equal(reloaded?.wikiId, 'wiki-123');
+  });
+});
+
+test('#01: manual verbatim script edit strips forSec/forChars while guidance-only edit preserves stale rewrite contract', async () => {
+  await withIsolatedServiceRoots('rel-01-', async () => {
+    const rewrittenByGenerateScript: number[] = [];
+    const rewrittenByCohesive: number[] = [];
+    const modAny = Module as unknown as { _load: (request: string, parent: unknown, isMain: boolean) => unknown };
+    const origLoad = modAny._load;
+    const prepPath = require.resolve('./prep-service');
+    const prevPrep = require.cache[prepPath];
+    delete require.cache[prepPath];
+
+    modAny._load = function (request: string, parent: unknown, isMain: boolean) {
+      if (request === './card-generator') {
+        const actual = origLoad.call(this, request, parent, isMain) as typeof import('./card-generator');
+        return {
+          ...actual,
+          generateScript: async (_deck: Deck, slide: DeckSlide) => {
+            rewrittenByGenerateScript.push(slide.index);
+            return { script: `按新时长重写的 P${slide.index} 口播`, forSec: 35, forChars: 130 };
+          },
+          generateDeckCardsCohesive: async (params: {
+            targetSlides: DeckSlide[];
+            onBatchComplete?: (cards: Map<number, SlideCards>) => Promise<void>;
+          }) => {
+            const out = new Map<number, SlideCards>();
+            for (const s of params.targetSlides) {
+              rewrittenByCohesive.push(s.index);
+              out.set(s.index, {
+                guidance: s.cards!.guidance,
+                verbatim: { script: `连贯重写的 P${s.index} 口播`, forSec: 35, forChars: 130 },
+              });
+            }
+            await params.onBatchComplete?.(out);
+            return { missingSlides: [] };
+          },
+        };
+      }
+      if (request === './llm') {
+        const actual = origLoad.call(this, request, parent, isMain) as typeof import('./llm');
+        return { ...actual, usesCloudPdfUpload: () => false };
+      }
+      return origLoad.call(this, request, parent, isMain);
+    };
+
+    try {
+      const { PrepService: MockedPrepService } = require('./prep-service') as typeof import('./prep-service');
+      const deck = makeReleaseDeck('deck-issue-01', [
+        {
+          index: 1, hidden: false, title: '第一页：核心架构', text: '正文一'.repeat(40), notes: '', status: 'done',
+          cards: makeReleaseCards('AI 生成的第一页原始逐字稿。', 'AI 原始定调一', { forSec: 90, forChars: 340 }),
+        },
+        {
+          index: 2, hidden: false, title: '第二页：落地方案', text: '正文二'.repeat(40), notes: '', status: 'done',
+          cards: makeReleaseCards('AI 生成的第二页原始逐字稿。', 'AI 原始定调二', { forSec: 90, forChars: 340 }),
+        },
+      ]);
+      await saveDeck(deck);
+
+      const prep = new MockedPrepService();
+      await prep.openDeck(deck.id);
+
+      await prep.updateCards(1, {
+        guidance: deck.slides[0].cards!.guidance,
+        verbatim: { script: '用户亲手改写的定制开场逐字稿，绝不能被时长调整覆盖。', forSec: 90, forChars: 340 },
+      });
+      await prep.updateCards(2, {
+        guidance: { ...deck.slides[1].cards!.guidance, headline: '用户手改后的第二页指导定调' },
+        verbatim: { script: 'AI 生成的第二页原始逐字稿。' },
+      });
+
+      const s1 = prep.deck!.slides[0];
+      const s2 = prep.deck!.slides[1];
+      assert.equal(s1.edited, true);
+      assert.equal(s1.cards!.verbatim.forSec, undefined);
+      assert.equal(s1.cards!.verbatim.forChars, undefined);
+      assert.equal(s2.edited, true);
+      assert.equal(s2.cards!.verbatim.forSec, 90);
+      assert.equal(s2.cards!.verbatim.forChars, 340);
+
+      await prep.setTiming(80, 0);
+      assert.equal(scriptStale(prep.deck!.slides[0], prep.deck!.timing!.slides[1], 240), false);
+      assert.equal(scriptStale(prep.deck!.slides[1], prep.deck!.timing!.slides[2], 240), true);
+
+      await prep.rewriteScripts();
+      assert.deepEqual([...rewrittenByGenerateScript, ...rewrittenByCohesive], [2]);
+      assert.equal(prep.deck!.slides[0].cards!.verbatim.script, '用户亲手改写的定制开场逐字稿，绝不能被时长调整覆盖。');
+      assert.equal(prep.deck!.slides[1].cards!.guidance.headline, '用户手改后的第二页指导定调');
+      assert.match(prep.deck!.slides[1].cards!.verbatim.script, /重写的 P2 口播/);
+    } finally {
+      modAny._load = origLoad;
+      if (prevPrep) require.cache[prepPath] = prevPrep;
+      else delete require.cache[prepPath];
+    }
+
+    const project = await createSavedReleaseProject('proj-issue-01', [
+      makeReleaseStudioSlide('st-1', '开篇页', 90),
+      makeReleaseStudioSlide('st-2', '架构页', 90),
+    ]);
+    const studio = new StudioService({
+      pdfExporter: async (_id, outPath) => { await writeFile(outPath, '%PDF-1.4 studio-01'); },
+    });
+    studio.project = project;
+
+    await studio.updateSlideCards(0, {
+      guidance: project.slides[0].cards!.guidance,
+      verbatim: { script: '创作坊手改的开篇逐字稿', forSec: 90, forChars: 340 },
+    });
+    await studio.updateSlideCards(1, {
+      guidance: { ...project.slides[1].cards!.guidance, headline: '创作坊手改指导标题' },
+      verbatim: { script: project.slides[1].cards!.verbatim.script },
+    });
+
+    assert.equal(studio.project.slides[0].cards!.verbatim.forSec, undefined);
+    assert.equal(studio.project.slides[0].cards!.verbatim.forChars, undefined);
+    assert.equal(studio.project.slides[1].cards!.verbatim.forSec, 90);
+    assert.equal(studio.project.slides[1].cards!.verbatim.forChars, 340);
+
+    const deckId = await studio.syncToPrep(true);
+    const synced = await loadDeck(deckId!);
+    assert.ok(synced);
+    assert.equal(scriptStale(synced.slides[0], { budgetSec: 30, locked: false }, 240), false);
+    assert.equal(scriptStale(synced.slides[1], { budgetSec: 30, locked: false }, 240), true);
+  });
+});
+
+test('#05: PrepService.prepare() leaves previous deck.json untouched on PDF failure/abort and cleans up fresh empty folder', async () => {
+  await withIsolatedServiceRoots('rel-05-', async ({ root }) => {
+    let mode: 'throw' | 'abort' = 'throw';
+    let onExportStart: (() => void) | null = null;
+    let releaseExport: (() => void) | null = null;
+
+    const modAny = Module as unknown as { _load: (request: string, parent: unknown, isMain: boolean) => unknown };
+    const origLoad = modAny._load;
+    const prepPath = require.resolve('./prep-service');
+    const prevPrep = require.cache[prepPath];
+    delete require.cache[prepPath];
+
+    modAny._load = function (request: string, parent: unknown, isMain: boolean) {
+      if (request === './ppt-export') {
+        return {
+          exportPresentationPdf: async (_src: string, dest: string) => {
+            await writeFile(dest, Buffer.from('%PDF-1.4 PARTIAL-TMP'));
+            if (mode === 'throw') throw new Error('PowerPoint export crashed');
+            onExportStart?.();
+            await new Promise<void>((resolve) => { releaseExport = resolve; });
+          },
+          findPresentation: async (p: string) => ({ path: p, name: path.basename(p), saved: true }),
+          listPresentations: async () => [],
+          openInPowerPoint: async (p: string) => ({ path: p, name: path.basename(p), saved: true }),
+        };
+      }
+      if (request === './pptx-text') {
+        return { readSlides: async () => [{ index: 1, title: '新版本标题', text: '新版本正文', notes: '', hidden: false }] };
+      }
+      if (request === './llm') {
+        const actual = origLoad.call(this, request, parent, isMain) as typeof import('./llm');
+        return { ...actual, usesCloudPdfUpload: () => false };
+      }
+      return origLoad.call(this, request, parent, isMain);
+    };
+
+    try {
+      const { PrepService: MockedPrepService } = require('./prep-service') as typeof import('./prep-service');
+      const existingPptx = path.join(root, 'existing.pptx');
+      await writeFile(existingPptx, 'fake-pptx');
+      const existingId = deckIdFor(existingPptx);
+      const originalDeck: Deck = {
+        id: existingId, name: 'existing.pptx', sourcePath: existingPptx, model: 'test-model',
+        updatedAt: '2026-12-16T00:00:00.000Z', pdfExportedAt: 111111,
+        slides: [{ id: 'ds-orig-1', index: 1, title: '旧版稳定标题', text: '旧版稳定正文', notes: '', hidden: false, status: 'done', cards: makeReleaseCards('旧版可用口播稿') }],
+      };
+      await saveDeck(originalDeck);
+      const revBefore = originalDeck.stateRevision;
+      const pdfPath = path.join(deckDir(existingId), 'slides.pdf');
+      await writeFile(pdfPath, '%PDF-1.4 ORIGINAL-VALID');
+
+      const prep = new MockedPrepService();
+      await prep.openDeck(existingId);
+
+      mode = 'throw';
+      await prep.prepare(existingPptx, 600, 120);
+      assert.equal(prep.state().notice?.kind, 'error');
+      assert.match(prep.state().notice?.text ?? '', /PowerPoint export crashed/);
+      assert.equal(prep.deck?.slides[0].title, '旧版稳定标题');
+      assert.equal(prep.deck?.slides[0].status, 'done');
+      const diskAfterThrow = await loadDeck(existingId);
+      assert.equal(diskAfterThrow?.slides[0].title, '旧版稳定标题');
+      assert.equal(diskAfterThrow?.slides[0].status, 'done');
+      assert.equal(diskAfterThrow?.stateRevision, revBefore);
+      assert.equal(await readFile(pdfPath, 'utf8'), '%PDF-1.4 ORIGINAL-VALID');
+      assert.equal((await readdir(deckDir(existingId))).some((f) => f.endsWith('.tmp')), false);
+
+      mode = 'abort';
+      const abortStarted = new Promise<void>((r) => { onExportStart = r; });
+      const abortPromise = prep.prepare(existingPptx, 600, 120);
+      await abortStarted;
+      prep.stop();
+      releaseExport!();
+      await abortPromise;
+      const diskAfterAbort = await loadDeck(existingId);
+      assert.equal(diskAfterAbort?.slides[0].title, '旧版稳定标题');
+      assert.equal(diskAfterAbort?.stateRevision, revBefore);
+      assert.equal(await readFile(pdfPath, 'utf8'), '%PDF-1.4 ORIGINAL-VALID');
+
+      const freshPptx = path.join(root, 'brand-new.pptx');
+      await writeFile(freshPptx, 'fake-new-pptx');
+      const freshId = deckIdFor(freshPptx);
+      assert.equal(existsSync(deckDir(freshId)), false);
+
+      const prepFresh = new MockedPrepService();
+      mode = 'throw';
+      await prepFresh.prepare(freshPptx, 600, 120);
+      assert.equal(prepFresh.deck, null);
+      assert.equal(await loadDeck(freshId), null);
+      assert.equal(existsSync(deckDir(freshId)), false);
+
+      mode = 'abort';
+      const freshAbortStarted = new Promise<void>((r) => { onExportStart = r; });
+      const freshAbortPromise = prepFresh.prepare(freshPptx, 600, 120);
+      await freshAbortStarted;
+      prepFresh.stop();
+      releaseExport!();
+      await freshAbortPromise;
+      assert.equal(prepFresh.deck, null);
+      assert.equal(await loadDeck(freshId), null);
+      assert.equal(existsSync(deckDir(freshId)), false);
+    } finally {
+      modAny._load = origLoad;
+      if (prevPrep) require.cache[prepPath] = prevPrep;
+      else delete require.cache[prepPath];
+    }
+  });
+});
+
+test('#06: DeckScriptService.undoTurn never wipes later manual timing/budget/lock edits and writes back Studio budgets', async () => {
+  await withIsolatedServiceRoots('rel-06-', async () => {
+    const writebacks: Array<{ studioId: string; patch: PrepToStudioPatch }> = [];
+    const deck = makeReleaseDeck(
+      'deck-issue-06',
+      [
+        { index: 1, sid: 101, hidden: false, title: '第一页', text: '核心架构说明'.repeat(20), notes: '', status: 'done', cards: makeReleaseCards('第一页原始讲稿。', '原定调一') },
+        { index: 2, sid: 102, hidden: false, title: '第二页', text: '落地路径说明'.repeat(20), notes: '', status: 'done', cards: makeReleaseCards('第二页原始讲稿。', '原定调二') },
+      ],
+      {
+        studio: {
+          studioId: 'studio-linked-06',
+          htmlPath: path.join(tmpRoot, 'studio-linked-06', 'index.html'),
+          syncedAt: '2026-12-16T00:00:00.000Z',
+          slideIds: ['st-s1', 'st-s2'],
+        },
+      },
+    );
+    await saveDeck(deck);
+
+    const prep = new PrepService();
+    prep.setStudioWriteback(async (studioId, patch) => { writebacks.push({ studioId, patch }); });
+    await prep.openDeck(deck.id);
+
+    let turnScenario: 'script-only' | 'script-and-budget' | 'budget-only' = 'script-only';
+    let targetBudgetSec = 95;
+    let step = 0;
+    const svc = new DeckScriptService(prep, {
+      agentRunner: (params) =>
+        runStudioAgent({
+          ...params,
+          disableSessionReuse: true,
+          turnRunner: async () => {
+            step += 1;
+            if (step === 1) {
+              if (turnScenario === 'script-only') {
+                return {
+                  thinking: '', text: '',
+                  toolCalls: [{ id: 'tc-script-only', name: 'edit_slide_scripts', args: { reason: '仅优化第一页讲稿', updates: [{ slideNumber: 1, script: 'AI 改写后的第一页纯讲稿。' }] } }],
+                };
+              }
+              if (turnScenario === 'script-and-budget') {
+                return {
+                  thinking: '', text: '',
+                  toolCalls: [{ id: 'tc-both', name: 'edit_slide_scripts', args: { reason: '同时调整第一页讲稿和预算', updates: [{ slideNumber: 1, script: 'AI 带配速改写的第一页。', budgetSec: targetBudgetSec }] } }],
+                };
+              }
+              return {
+                thinking: '', text: '',
+                toolCalls: [{ id: 'tc-budget-only', name: 'edit_slide_scripts', args: { reason: '仅调整第一页时长', updates: [{ slideNumber: 1, budgetSec: 110 }] } }],
+              };
+            }
+            return { thinking: '', text: '本轮调整已完成。', toolCalls: [] };
+          },
+        }),
+    });
+
+    turnScenario = 'script-only';
+    step = 0;
+    await svc.sendChat({ prompt: '润色第一页讲稿', activeSlideIndex: 0 });
+    const msgIdA = (await svc.getState()).messages.at(-1)!.id;
+    assert.equal(prep.deck!.slides[0].cards!.verbatim.script, 'AI 改写后的第一页纯讲稿。');
+
+    await prep.setBudget(2, 180);
+    assert.equal((await svc.getState()).undoableTurns?.[msgIdA]?.diverged, true);
+    assert.equal(await svc.undoTurn(msgIdA), true);
+    assert.equal(prep.deck!.slides[0].cards!.verbatim.script, '第一页原始讲稿。');
+    assert.equal(prep.deck!.timing!.slides[2].budgetSec, 180);
+    assert.equal(prep.deck!.timing!.slides[2].locked, true);
+
+    turnScenario = 'script-and-budget';
+    step = 0;
+    await svc.sendChat({ prompt: '调整第一页讲稿和配速', activeSlideIndex: 0 });
+    const msgIdB = (await svc.getState()).messages.at(-1)!.id;
+    assert.equal(prep.deck!.timing!.slides[1].budgetSec, 95);
+
+    await prep.setTiming(600, 120);
+    assert.equal((await svc.getState()).undoableTurns?.[msgIdB]?.diverged, true);
+    assert.equal(await svc.undoTurn(msgIdB), true);
+    assert.equal(prep.deck!.slides[0].cards!.verbatim.script, '第一页原始讲稿。');
+    assert.equal(prep.deck!.timing!.talkSec, 600);
+    assert.equal(prep.deck!.timing!.qaSec, 120);
+
+    const preBudgetSlide1 = prep.deck!.timing!.slides[1].budgetSec;
+    const preBudgetSlide2 = prep.deck!.timing!.slides[2].budgetSec;
+    turnScenario = 'script-and-budget';
+    targetBudgetSec = 135;
+    step = 0;
+    await svc.sendChat({ prompt: '把第一页调到 135 秒并重写', activeSlideIndex: 0 });
+    const msgIdC = (await svc.getState()).messages.at(-1)!.id;
+    assert.equal((await svc.getState()).undoableTurns?.[msgIdC]?.diverged, undefined);
+
+    writebacks.length = 0;
+    assert.equal(await svc.undoTurn(msgIdC), true);
+    assert.equal(prep.deck!.timing!.slides[1].budgetSec, preBudgetSlide1);
+    assert.equal(prep.deck!.timing!.slides[2].budgetSec, preBudgetSlide2);
+    const wb = writebacks.find((w) => w.studioId === 'studio-linked-06');
+    assert.ok(wb);
+    assert.equal(wb!.patch.talkSec, 600);
+    assert.equal(wb!.patch.qaSec, 120);
+    assert.deepEqual(wb!.patch.budgetsBySlideId, { 'st-s1': preBudgetSlide1, 'st-s2': preBudgetSlide2 });
+
+    turnScenario = 'budget-only';
+    step = 0;
+    await svc.sendChat({ prompt: '只把第一页调到 110 秒', activeSlideIndex: 0 });
+    const msgIdD = (await svc.getState()).messages.at(-1)!.id;
+    await prep.updateCards(1, makeReleaseCards('预算调整后用户手写的新讲稿', '新定调'));
+    assert.equal(await svc.undoTurn(msgIdD), true);
+    assert.equal(prep.deck!.slides[0].cards!.verbatim.script, '预算调整后用户手写的新讲稿');
+  });
+});
+
+test('#07 & #08: syncToPrep persists stable DeckSlide.id across reorder, and buildPreviewDeck matches syncToPrep timing', async () => {
+  await withIsolatedServiceRoots('rel-07-08-', async () => {
+    const project = await createSavedReleaseProject('proj-issue-07', [
+      makeReleaseStudioSlide('st-a', '第一页：背景', 60),
+      makeReleaseStudioSlide('st-b', '第二页：架构', 90),
+      makeReleaseStudioSlide('st-c', '第三页：成效', 75),
+    ]);
+    const studio = new StudioService({
+      pdfExporter: async (_id, outPath) => { await writeFile(outPath, '%PDF-1.4 sync-07'); },
+    });
+    studio.project = project;
+
+    const deckId = await studio.syncToPrep(true);
+    assert.ok(deckId);
+    const rawDiskFirst = JSON.parse(await readFile(path.join(deckDir(deckId!), 'deck.json'), 'utf8')) as Deck;
+    const [idA, idB, idC] = rawDiskFirst.slides.map((s) => s.id);
+    assert.ok(idA?.startsWith('ds-') && idB?.startsWith('ds-') && idC?.startsWith('ds-'));
+    assert.equal(new Set([idA, idB, idC]).size, 3);
+
+    const ws = emptyDeckScriptWorkspace();
+    assert.ok(pushDeckScriptRevision(ws, idA!, { revId: 'rev-a1', reason: 'A 页历史修订', source: 'manual', cards: makeReleaseCards('A 页历史版本讲稿') }));
+    assert.ok(pushDeckScriptRevision(ws, idC!, { revId: 'rev-c1', reason: 'C 页历史修订', source: 'agent', cards: makeReleaseCards('C 页历史版本讲稿') }));
+    await saveDeckScriptWorkspace(deckId!, ws, { requireDeckDir: true });
+
+    const newSlideD = makeReleaseStudioSlide('st-d', '新增页：安全边界', 50);
+    studio.project.slides = [studio.project.slides[2], newSlideD, studio.project.slides[0], studio.project.slides[1]];
+    await saveStudioProject(studio.project);
+
+    const deckId2 = await studio.syncToPrep(true);
+    assert.equal(deckId2, deckId);
+    const rawDiskSecond = JSON.parse(await readFile(path.join(deckDir(deckId!), 'deck.json'), 'utf8')) as Deck;
+    assert.equal(rawDiskSecond.slides[0].id, idC);
+    assert.equal(rawDiskSecond.slides[2].id, idA);
+    assert.equal(rawDiskSecond.slides[3].id, idB);
+    const idD = rawDiskSecond.slides[1].id;
+    assert.ok(idD?.startsWith('ds-') && new Set([idA, idB, idC, idD]).size === 4);
+
+    const prep = new PrepService();
+    await prep.openDeck(deckId!);
+    const deckScript = new DeckScriptService(prep);
+    const scriptState = await deckScript.getState();
+    assert.equal(scriptState.scriptRevisions[idA!]?.[0]?.revId, 'rev-a1');
+    assert.equal(scriptState.scriptRevisions[idC!]?.[0]?.revId, 'rev-c1');
+    const reloadedWs = await loadDeckScriptWorkspace(deckId!);
+    assert.equal(reloadedWs.scriptRevisions[idA!]?.length, 1);
+    assert.equal(reloadedWs.scriptRevisions[idC!]?.length, 1);
+
+    // #08: buildPreviewDeck timing parity
+    const p8 = await createSavedReleaseProject('proj-issue-08', [
+      makeReleaseStudioSlide('s1', '封面页', 35),
+      makeReleaseStudioSlide('s2', '核心方案', 140),
+      makeReleaseStudioSlide('s3', '隐藏备份页', 90, { skip: true }),
+      makeReleaseStudioSlide('s4', '实施计划', 85),
+    ]);
+    studio.project = p8;
+    const preview = studio.buildPreviewDeck(p8);
+    assert.equal(preview!.timing!.talkSec, 600);
+    assert.equal(preview!.timing!.qaSec, 180);
+    assert.equal(preview!.timing!.slides[1]?.budgetSec, 35);
+    assert.equal(preview!.timing!.slides[2]?.budgetSec, 140);
+    assert.equal(preview!.timing!.slides[3], undefined);
+    assert.equal(preview!.timing!.slides[4]?.budgetSec, 85);
+
+    const d8 = await studio.syncToPrep(true);
+    const synced8 = await loadDeck(d8!);
+    assert.deepEqual(preview!.timing, synced8!.timing);
+
+    const noOutlineProject: StudioProject = { ...p8, id: 'proj-issue-08-no-outline', outline: undefined, linkedDeckId: undefined };
+    const previewNoOutline = studio.buildPreviewDeck(noOutlineProject);
+    assert.equal(previewNoOutline!.timing!.talkSec, 35 + 140 + 85);
+    const zeroBudgetSlides = p8.slides.map((s) => ({ ...s, budgetSec: 0 }));
+    assert.equal(buildStudioTiming({ outline: undefined, slides: zeroBudgetSlides }, previewNoOutline!.slides).talkSec, 900);
+  });
+});
+
+test('#10: PrepService.prepare() on Studio-linked deck regenerates in-place without duplicating deck or breaking Studio alignment', async () => {
+  await withIsolatedServiceRoots('rel-10-', async () => {
+    const project = await createSavedReleaseProject(
+      'proj-issue-10',
+      [
+        makeReleaseStudioSlide('st-10-1', '开篇定调', 45, { cards: makeReleaseCards('用户手改的第一页旧稿', '手改定调'), cardsEdited: true }),
+        makeReleaseStudioSlide('st-10-2', '隐藏备份页', 60, { skip: true }),
+        makeReleaseStudioSlide('st-10-3', '价值收益', 90),
+      ],
+      { wikiId: 'wiki-hospital-10' },
+    );
+    const studio = new StudioService({
+      pdfExporter: async (_id, outPath) => { await writeFile(outPath, '%PDF-1.4 studio-10-valid'); },
+    });
+    studio.project = project;
+    const deckId = await studio.syncToPrep(true);
+    const syncedBefore = await loadDeck(deckId!);
+    const originalSlideIds = syncedBefore!.slides.map((s) => s.id);
+    assert.equal((await listDecks()).length, 1);
+
+    const generatedSlideIndices: number[] = [];
+    const writebacks: Array<{ studioId: string; patch: PrepToStudioPatch }> = [];
+    const modAny = Module as unknown as { _load: (request: string, parent: unknown, isMain: boolean) => unknown };
+    const origLoad = modAny._load;
+    const prepPath = require.resolve('./prep-service');
+    const prevPrep = require.cache[prepPath];
+    delete require.cache[prepPath];
+
+    modAny._load = function (request: string, parent: unknown, isMain: boolean) {
+      if (request === './card-generator') {
+        const actual = origLoad.call(this, request, parent, isMain) as typeof import('./card-generator');
+        return {
+          ...actual,
+          generateDeckCardsCohesive: async (params: {
+            targetSlides: DeckSlide[];
+            onBatchComplete?: (cards: Map<number, SlideCards>) => Promise<void>;
+          }) => {
+            const out = new Map<number, SlideCards>();
+            for (const s of params.targetSlides) {
+              generatedSlideIndices.push(s.index);
+              out.set(s.index, makeReleaseCards(`全量重生后的第 ${s.index} 页口播`, `重生标题 ${s.index}`));
+            }
+            await params.onBatchComplete?.(out);
+            return { missingSlides: [] };
+          },
+          generateTrims: async () => new Map(),
+        };
+      }
+      if (request === './pdf-slides') {
+        return { readPdfSlides: async () => { throw new Error('BUG: prepare() must NOT re-parse slides.pdf on a Studio-linked deck!'); } };
+      }
+      if (request === './llm') {
+        const actual = origLoad.call(this, request, parent, isMain) as typeof import('./llm');
+        return { ...actual, usesCloudPdfUpload: () => false };
+      }
+      return origLoad.call(this, request, parent, isMain);
+    };
+
+    try {
+      const { PrepService: MockedPrepService } = require('./prep-service') as typeof import('./prep-service');
+      const prep = new MockedPrepService();
+      prep.setStudioWriteback(async (studioId, patch) => { writebacks.push({ studioId, patch }); });
+
+      await prep.prepare(syncedBefore!.sourcePath, 480, 120);
+
+      const allDecks = await listDecks();
+      assert.equal(allDecks.length, 1);
+      assert.equal(allDecks[0].id, deckId);
+      assert.equal(allDecks[0].name, '智慧医院升级方案.pdf');
+
+      const after = await loadDeck(deckId!);
+      assert.equal(after!.studio?.studioId, project.id);
+      assert.deepEqual(after!.studio?.slideIds, ['st-10-1', 'st-10-2', 'st-10-3']);
+      assert.equal(after!.wikiId, 'wiki-hospital-10');
+      assert.match(after!.brief?.background ?? '', /面向院领导汇报/);
+      assert.equal(after!.slides.length, 3);
+      assert.equal(after!.slides[1].hidden, true);
+      assert.deepEqual(after!.slides.map((s) => s.id), originalSlideIds);
+      assert.equal(after!.timing?.talkSec, 480);
+      assert.equal(after!.timing?.qaSec, 120);
+      assert.deepEqual(generatedSlideIndices.sort(), [1, 3]);
+      assert.equal(after!.slides[0].cards?.verbatim.script, '全量重生后的第 1 页口播');
+      assert.equal(after!.slides[0].edited, false);
+      assert.equal(after!.slides[2].cards?.verbatim.script, '全量重生后的第 3 页口播');
+      assert.ok(writebacks.some((w) => w.studioId === project.id && w.patch.talkSec === 480 && w.patch.qaSec === 120));
+      assert.ok(
+        writebacks.some(
+          (w) =>
+            w.studioId === project.id &&
+            w.patch.cardsBySlideId?.['st-10-1']?.cards.verbatim.script === '全量重生后的第 1 页口播' &&
+            w.patch.cardsBySlideId?.['st-10-3']?.cards.verbatim.script === '全量重生后的第 3 页口播',
+        ),
+      );
+    } finally {
+      modAny._load = origLoad;
+      if (prevPrep) require.cache[prepPath] = prevPrep;
+      else delete require.cache[prepPath];
+    }
+  });
 });

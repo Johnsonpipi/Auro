@@ -48,7 +48,7 @@ body,
   position: fixed;
   inset: 0;
   background: #000;
-  z-index: 10;
+  z-index: 18;
 }
 
 .stage__status {
@@ -57,13 +57,150 @@ body,
   letter-spacing: 0.02em;
 }
 
+.stage-pointer-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 15;
+  overflow: hidden;
+}
+
+.stage-pointer {
+  position: fixed;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, opacity;
+  transition: opacity 140ms ease;
+}
+
+.stage-pointer.is-visible {
+  opacity: 1;
+}
+
+.stage-pointer__laser,
+.stage-pointer__cursor-wrap {
+  display: none;
+  pointer-events: none;
+}
+
+.stage-pointer--laser .stage-pointer__laser {
+  display: block;
+}
+
+.stage-pointer--cursor .stage-pointer__cursor-wrap {
+  display: block;
+}
+
+.stage-pointer__laser {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  margin-top: -6px;
+  transform: scale(1);
+  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stage-pointer.is-pressed .stage-pointer__laser {
+  transform: scale(1.38);
+}
+
+.stage-pointer__laser-core {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 46% 44%,
+    #ffffff 0%,
+    #ffe0e3 28%,
+    #ff2d3a 64%,
+    #d91427 100%
+  );
+  box-shadow:
+    0 0 0 1px rgba(136, 8, 20, 0.38),
+    0 0 6px 1px rgba(255, 45, 58, 0.92),
+    0 0 16px 4px rgba(255, 45, 58, 0.54),
+    0 0 28px 8px rgba(255, 45, 58, 0.22);
+}
+
+.stage-pointer.is-pressed .stage-pointer__laser-core {
+  box-shadow:
+    0 0 0 1.2px rgba(255, 255, 255, 0.65),
+    0 0 8px 2px rgba(255, 45, 58, 0.98),
+    0 0 22px 6px rgba(255, 45, 58, 0.68),
+    0 0 36px 10px rgba(255, 45, 58, 0.28);
+}
+
+.stage-pointer__laser-ring {
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 45, 58, 0.55);
+  background: radial-gradient(circle, rgba(255, 45, 58, 0.22) 0%, rgba(255, 45, 58, 0) 72%);
+  opacity: 0;
+  transform: scale(0.76);
+  transition: opacity 130ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stage-pointer.is-pressed .stage-pointer__laser-ring {
+  opacity: 1;
+  transform: scale(1.12);
+  border-color: rgba(255, 96, 106, 0.92);
+  box-shadow: 0 0 14px rgba(255, 45, 58, 0.65);
+}
+
+.stage-pointer__cursor-wrap {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+.stage-pointer__cursor {
+  position: absolute;
+  left: -2px;
+  top: -2px;
+  display: block;
+  overflow: visible;
+  transform-origin: 2px 2px;
+  transform: scale(1);
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.48)) drop-shadow(0 0 1px rgba(0, 0, 0, 0.35));
+  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stage-pointer.is-pressed .stage-pointer__cursor {
+  transform: scale(1.14);
+}
+
+.stage-pointer__cursor-ring {
+  position: absolute;
+  left: -9px;
+  top: -9px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 45, 58, 0.85);
+  box-shadow: 0 0 10px rgba(255, 45, 58, 0.45);
+  opacity: 0;
+  transform: scale(0.55);
+  transition: opacity 120ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stage-pointer.is-pressed .stage-pointer__cursor-ring {
+  opacity: 0.9;
+  transform: scale(1.05);
+}
+
 .stage__hotzone {
   position: fixed;
   left: 0;
   right: 0;
   bottom: 0;
   height: 36px;
-  z-index: 15;
+  z-index: 16;
   background: transparent;
 }
 
@@ -135,4 +272,14 @@ body,
   height: 14px;
   background: rgba(255, 255, 255, 0.16);
   margin: 0 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage-pointer,
+  .stage-pointer__laser,
+  .stage-pointer__laser-ring,
+  .stage-pointer__cursor,
+  .stage-pointer__cursor-ring {
+    transition: none;
+  }
 }

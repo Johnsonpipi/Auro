@@ -271,7 +271,7 @@
   color: var(--gs-muted);
   font-family: var(--font-sans);
   font-size: var(--type-xs);
-  font-weight: 450;
+  font-weight: 400;
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
@@ -343,11 +343,15 @@
 .global-search [cmdk-group-heading] {
   padding: 6px 10px 4px;
   color: var(--gs-muted);
-  font-size: var(--type-xs);
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 400;
   line-height: 18px;
-  letter-spacing: 0.005em;
+  letter-spacing: 0;
   user-select: none;
+}
+
+.global-search[data-appearance="dark"] [cmdk-group-heading] {
+  font-weight: 500;
 }
 
 .global-search .gs-group-head {
@@ -359,7 +363,7 @@
 .global-search .gs-group-count {
   font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: 12px;
   opacity: 0.78;
 }
 
@@ -374,13 +378,13 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 35px;
+  min-height: 36px;
   padding: 6px 10px;
   border-radius: 8px;
   color: var(--gs-ink-sub);
-  font-size: var(--type-sm);
-  font-weight: 450;
-  line-height: 19px;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
   letter-spacing: -0.005em;
   cursor: pointer;
   user-select: none;
@@ -390,7 +394,7 @@
 .global-search [cmdk-item].gs-more {
   justify-content: center;
   color: var(--gs-muted);
-  font-size: var(--type-xs);
+  font-size: 13px;
 }
 
 .global-search [cmdk-item].is-rich {
@@ -503,9 +507,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--gs-muted);
-  font-size: var(--type-xs);
+  font-size: 13px;
   font-weight: 400;
-  line-height: 17px;
+  line-height: 18px;
 }
 
 .global-search .gs-mark {
@@ -541,7 +545,7 @@
   color: var(--gs-muted);
   font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
-  font-size: var(--type-xs);
+  font-size: 12.5px;
   font-weight: 400;
   line-height: 18px;
 }
@@ -718,7 +722,7 @@
 .global-search .gs-empty-title {
   margin: 0;
   color: var(--gs-ink);
-  font-size: var(--type-sm);
+  font-size: 14px;
   font-weight: 500;
   line-height: 20px;
 }
@@ -727,8 +731,8 @@
   margin: 0;
   max-width: 340px;
   color: var(--gs-muted);
-  font-size: var(--type-xs);
-  line-height: 18px;
+  font-size: 13px;
+  line-height: 19px;
 }
 
 .global-search .gs-empty-btn {

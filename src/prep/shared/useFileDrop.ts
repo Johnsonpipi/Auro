@@ -9,7 +9,7 @@ import {
 } from '../../../electron/file-formats';
 import { api } from '../../api';
 
-type DropTarget = 'studio' | 'chat' | 'documents' | 'deck' | 'template' | 'audio' | 'asset';
+type DropTarget = 'studio' | 'chat' | 'documents' | 'deck' | 'template' | 'audio' | 'asset' | 'library';
 
 export interface DroppedFiles {
   paths: string[];
@@ -57,7 +57,7 @@ function rejection(file: File, target: DropTarget): string | undefined {
   const path = filePaths.get(file);
   if (path === null) return tr('请从文件夹中选择具体文件');
   const name = file.name;
-  if (target !== 'audio' && target !== 'template' && isLegacyPptPath(name)) return tr('请将旧版 .ppt 另存为 .pptx');
+  if (target !== 'audio' && target !== 'template' && target !== 'library' && isLegacyPptPath(name)) return tr('请将旧版 .ppt 另存为 .pptx');
   const ext = /\.([^.]+)$/.exec(name)?.[1].toLowerCase() ?? '';
   const memoryImage = !path && file.type.startsWith('image/');
   if (target === 'chat' && (memoryImage || chatImages.has(ext))) {
@@ -82,6 +82,22 @@ function rejection(file: File, target: DropTarget): string | undefined {
     if (!isSvg && !isZip && file.size > MAX_ASSET_DROP_RASTER_BYTES) return tr('图片文件需在 20 MB 以内');
     if (memoryImage) return;
   }
+  if (target === 'library') {
+    const isTemplateDoc = TEMPLATE_SOURCE_EXTENSIONS.includes(ext);
+    const isAssetFile = assetExtensions.has(ext) || (memoryImage && file.type.startsWith('image/'));
+    if (!isTemplateDoc && !isAssetFile) {
+      return tr('请拖入模板文档（PDF / HTML / PPTX / ZIP）或图片 / SVG 素材');
+    }
+    if (isAssetFile && !isTemplateDoc) {
+      const isSvg = ext === 'svg' || file.type === 'image/svg+xml';
+      const isZip = ext === 'zip';
+      if (!file.size) return tr('素材文件为空');
+      if (isSvg && file.size > MAX_ASSET_DROP_SVG_BYTES) return tr('SVG 文件需在 2 MB 以内');
+      if (isZip && file.size > MAX_ASSET_DROP_ZIP_BYTES) return tr('素材包 ZIP 文件需在 200 MB 以内');
+      if (!isSvg && !isZip && file.size > MAX_ASSET_DROP_RASTER_BYTES) return tr('图片文件需在 20 MB 以内');
+      if (memoryImage) return;
+    }
+  }
   switch (target) {
     case 'studio':
       if (!HUB_ALL_EXTENSIONS.includes(ext)) return tr('请添加支持的文档、图片或视频');
@@ -104,6 +120,8 @@ function rejection(file: File, target: DropTarget): string | undefined {
       break;
     case 'asset':
       if (!assetExtensions.has(ext)) return tr('请拖入 PNG、JPG、WebP、GIF、AVIF、SVG 素材或 ZIP 素材包');
+      break;
+    case 'library':
       break;
   }
   if (!path) return tr('无法读取本地路径，请先保存文件或使用文件选择器');

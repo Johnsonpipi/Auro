@@ -10,16 +10,22 @@ import { listBuiltinIconSummaries } from './builtin-icons';
 import { BRIEF_EXTENSIONS } from './brief-reader';
 import { listStudioAgentModels, reapActiveCliProcesses, testStudioAgentChannel } from './codex-cli';
 import { isPdfPath, samePresentation, showsDeck } from './deck-match';
-import { clearDeckDeleted, deckIdFor, findDeckFor, isSafeDeckId, listDecks } from './deck-store';
+import { clearDeckDeleted, deckIdFor, findDeckFor, isSafeDeckId, listDecks, loadDeck } from './deck-store';
 import {
+  buildFailClosedTopologySnapshot,
+  buildTopologyFingerprint,
   classifyDisplayChange,
   DisplayChangeKind,
-  DisplayMirrorProbe,
+  DisplayTopologySnapshot,
   findInternalDisplay,
-  hasOverlappingDisplayBounds,
-  probeDisplayMirroring,
-  resolveMirrorFuseState,
+  probeDisplayTopology,
 } from './displays';
+import { DisplayIdentifier } from './display-identify';
+import {
+  createDisplayMirrorSwitcher,
+  type TempRestoreResult,
+  type TempUnmirrorSession,
+} from './display-mirror-switch';
 import { sanitizeDialogFilename, TEMPLATE_SOURCE_EXTENSIONS, WIKI_CHAT_IMAGE_EXTENSIONS } from './file-formats';
 import { landingDock } from './hud-move';
 import { listModels, pingModel } from './llm';
@@ -35,20 +41,29 @@ import { PrepService } from './prep-service';
 import { listRehearsals, removeRehearsal } from './rehearsal-store';
 import {
   assetAutoTagEnabled,
+  autoExtendOnFullMirrorSettings,
+  clampConsoleSplitRatio,
   coachSettings,
   consoleSettings,
+  DEFAULT_PRESENTATION_DISPLAY_CONFIG,
+  displayPolicySettings,
   flushSettingsWrites,
+  getDisplayProfile,
   hasStoredConsolePrefs,
   hudAppearance,
   loadSettings,
   paceSettings,
   prompterSettings,
+  resetDisplayProfile,
+  saveDisplayProfile,
   setShortcutStatus,
   shortcutBindings,
+  stagePointerSettings,
   updateSettings,
 } from './settings';
 import { createDefaultShortcutStatus, SHORTCUT_ACTION_IDS, toPlatformAccelerator } from './shortcuts';
 import { canPresentInStage, StagePlayer } from './stage';
+import { sanitizeStagePointerPayload } from './stage-pointer';
 import { testImageGenChannel } from './studio-image';
 import { invalidateStyleCache, setCustomStylesRoot } from './ppt-styles';
 import { setCustomPlaybooksRoot } from './studio-playbooks';
@@ -60,7 +75,7 @@ import {
   HUB_VIDEO_EXTENSIONS,
   StudioService,
 } from './studio-service';
-import { loadStudioProject, studioDeckHtmlPath } from './studio-store';
+import { listStudioProjects, loadStudioProject, studioDeckHtmlPath } from './studio-store';
 import { Follower, type FollowTarget } from './follower';
 import { encodeWav, transcribe } from './transcriber';
 import { listTtsVoicesAsync, synthesizeScriptSpeech, testTtsChannel } from './tts-service';
@@ -90,13 +105,14 @@ import {
   applySwapDisplays,
   applyToggleClickThrough,
   applyTogglePrompter,
+  clampOverlayDisplayId,
   createRuntimeControlState,
-  deriveDisplayContext,
-  type DerivedContext,
+  deriveDecoupledDisplayContext,
+  type DecoupledDisplayContext,
+  type DecoupledVisibilityResult,
+  type DisplayDescriptor,
   type PresentationPlayer,
-  type ResolvedVisibility,
-  resolveSafeOverlayDisplay,
-  resolveWindowVisibility,
+  resolveDecoupledWindowVisibility,
 } from './window-visibility';
 import { prepWindowBounds, rememberPrepWindow } from './window-state';
 import { WikiService } from './wiki-service';
@@ -116,6 +132,7 @@ import {
   DeckPrepareOptions,
   DeckScriptInterjectParams,
   DeckScriptSendChatParams,
+  DisplayTopologyInfo,
   HudDock,
   HudScreen,
   HudStatus,
@@ -125,17 +142,23 @@ import {
   LlmCheckOptions,
   LogoVariant,
   MemoryCandidate,
+  MirrorProtectionPolicy,
   PcmChunkPayload,
   PptState,
   PptStyleId,
   PrepState,
+  PresentationDisplayConfig,
+  PresenterRecordingState,
   PresenterState,
+  PrompterMode,
   SettingsPatch,
   ShortcutActionId,
   ShortcutStatusMap,
   SlideCards,
   SlideTrim,
+  StagePointerPrefs,
   StudioAgentEngine,
+  StudioBackflowBriefOptions,
   StudioChatChannel,
   StudioInterjectParams,
   StudioOutline,
@@ -149,6 +172,9 @@ import {
   WikiChatModelSelection,
   WikiChatScope,
   WikiChatSendParams,
+  WikiDeleteSourceOptions,
+  WikiFactChange,
+  WikiIngestOptions,
   WikiPageSlug,
   WikiPathTarget,
   WikiQaDraft,
@@ -379,7 +405,71 @@ const mirrorFuseEnabled = !process.argv.includes('--no-mirror-fuse');
 let runtimeState = createRuntimeControlState();
 let presentationActive = false;
 let presentationPlayer: PresentationPlayer = 'none';
-let mirrorFused = false;
+let currentTopology: DisplayTopologySnapshot = {
+  probeStatus: mirrorFuseEnabled ? 'unknown' : 'ok',
+  displays: [],
+  mirroredDisplayIds: [],
+  safeDisplayIds: [],
+  fingerprint: buildTopologyFingerprint([]),
+};
+let lastKnownMirrorFused = false;
+let mirrorOverrideDisplayId: number | null = null;
+let sessionDisplayConfigOverride: Partial<PresentationDisplayConfig> | null = null;
+const displayMirrorSwitcher = createDisplayMirrorSwitcher();
+let tempUnmirrorSession: TempUnmirrorSession | null = null;
+let tempUnmirrorRouting: Partial<Pick<PresentationDisplayConfig, 'stageDisplayId' | 'prompterDisplayId'>> | null = null;
+let tempUnmirrorRestoreOnPresentationEnd = false;
+let tempUnmirrorSwitching = false;
+let tempUnmirrorInFlight: Promise<unknown> | null = null;
+let enterTempExtendInFlight: Promise<TempExtendActionResult> | null = null;
+let lastPointerSyncEligible = false;
+let lastFenceNoticeAt = 0;
+const displayIdentifier = new DisplayIdentifier();
+
+export interface TempExtendActionResult {
+  ok: boolean;
+  switched: boolean;
+  reason?: string;
+  error?: string;
+}
+
+const DEFAULT_TEMP_UNMIRROR_SETTLE_TIMEOUT_MS = 2200;
+const DEFAULT_TEMP_UNMIRROR_SETTLE_POLL_MS = 150;
+const DEFAULT_TEMP_RESTORE_SETTLE_TIMEOUT_MS = 1200;
+const TEMP_UNMIRROR_QUIT_RESTORE_TIMEOUT_MS = 2500;
+
+function readBoundedIntEnv(name: string, fallback: number, min = 0, max = 30_000): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(parsed)));
+}
+
+export function isFullMirrorEligibleForAutoExtend(
+  topology: DisplayTopologySnapshot,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'darwin' && platform !== 'win32') return false;
+  if (topology.probeStatus !== 'ok') return false;
+  if (topology.safeDisplayIds.length !== 0) return false;
+  if (topology.mirroredDisplayIds.length === 0) return false;
+  const totalPhysical = topology.displays.reduce(
+    (sum, d) => sum + Math.max(1, Number.isFinite(d.mirrorCount) ? d.mirrorCount : 1),
+    0,
+  );
+  return totalPhysical >= 2;
+}
+
+function canAutoExtendMirrorNow(): boolean {
+  return (
+    mirrorFuseEnabled &&
+    !tempUnmirrorSession &&
+    !tempUnmirrorSwitching &&
+    displayPolicySettings() !== 'strict-all' &&
+    isFullMirrorEligibleForAutoExtend(currentTopology)
+  );
+}
 let mode: CardMode = 'verbatim'; // initialized from settings.prompter.mode on startup
 let bridgePpt: PptState = { kind: 'none' };
 let pdfSlide = 1;
@@ -435,8 +525,107 @@ function syncAssetVisionConfig(): void {
 const prep = new PrepService();
 const deckScript = new DeckScriptService(prep);
 const studio = new StudioService({ assets });
-function currentVisibility(): { ctx: DerivedContext; resolved: ResolvedVisibility } {
-  const displays = screen.getAllDisplays().map((d) => ({ id: d.id, internal: d.internal }));
+interface CurrentVisibilityState {
+  displayCtx: DecoupledDisplayContext;
+  resolved: DecoupledVisibilityResult;
+  presentationActive: boolean;
+  player: PresentationPlayer;
+  config: PresentationDisplayConfig;
+  policy: MirrorProtectionPolicy;
+}
+
+function buildUnmirroredTopologySnapshot(displays: readonly Display[]): DisplayTopologySnapshot {
+  const primaryId =
+    typeof screen?.getPrimaryDisplay === 'function'
+      ? (screen.getPrimaryDisplay()?.id ?? displays[0]?.id ?? null)
+      : (displays[0]?.id ?? null);
+  const items = displays.map((d) => {
+    const internal = Boolean(d.internal);
+    const bounds = d.bounds ?? { x: 0, y: 0, width: 0, height: 0 };
+    const workArea = d.workArea ?? bounds;
+    return {
+      id: d.id,
+      label:
+        (typeof d.label === 'string' && d.label.trim()) ||
+        (internal ? 'Built-in Display' : 'External Display'),
+      bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+      workArea: { x: workArea.x, y: workArea.y, width: workArea.width, height: workArea.height },
+      scaleFactor:
+        typeof d.scaleFactor === 'number' && Number.isFinite(d.scaleFactor) && d.scaleFactor > 0
+          ? d.scaleFactor
+          : 1,
+      internal,
+      primary: primaryId !== null && d.id === primaryId,
+      isMirrored: false,
+      mirrorCount: 1,
+    };
+  });
+  return {
+    probeStatus: 'ok',
+    displays: items,
+    mirroredDisplayIds: [],
+    safeDisplayIds: items.map((d) => d.id),
+    fingerprint: buildTopologyFingerprint(items),
+  };
+}
+
+function activeDisplayConfig(): PresentationDisplayConfig {
+  const savedProfile = getDisplayProfile(currentTopology.fingerprint);
+  const base: PresentationDisplayConfig = savedProfile
+    ? {
+        stageDisplayId: savedProfile.stageDisplayId,
+        prompterMode: savedProfile.prompterMode,
+        prompterDisplayId: savedProfile.prompterDisplayId,
+      }
+    : { ...DEFAULT_PRESENTATION_DISPLAY_CONFIG };
+  const routed: PresentationDisplayConfig =
+    tempUnmirrorSession && tempUnmirrorRouting
+      ? {
+          stageDisplayId: tempUnmirrorRouting.stageDisplayId ?? base.stageDisplayId,
+          prompterMode: base.prompterMode,
+          prompterDisplayId: tempUnmirrorRouting.prompterDisplayId ?? base.prompterDisplayId,
+        }
+      : base;
+  if (!sessionDisplayConfigOverride) return routed;
+  const stageOverride =
+    sessionDisplayConfigOverride.stageDisplayId !== undefined &&
+    !(tempUnmirrorSession && sessionDisplayConfigOverride.stageDisplayId === 'auto')
+      ? sessionDisplayConfigOverride.stageDisplayId
+      : routed.stageDisplayId;
+  const prompterOverride =
+    sessionDisplayConfigOverride.prompterDisplayId !== undefined &&
+    !(tempUnmirrorSession && sessionDisplayConfigOverride.prompterDisplayId === 'auto')
+      ? sessionDisplayConfigOverride.prompterDisplayId
+      : routed.prompterDisplayId;
+  return {
+    stageDisplayId: stageOverride,
+    prompterMode: sessionDisplayConfigOverride.prompterMode ?? routed.prompterMode,
+    prompterDisplayId: prompterOverride,
+  };
+}
+
+function buildDisplayDescriptors(osDisplays: readonly Display[]): DisplayDescriptor[] {
+  const primaryId =
+    typeof screen?.getPrimaryDisplay === 'function'
+      ? (screen.getPrimaryDisplay()?.id ?? osDisplays[0]?.id ?? null)
+      : (osDisplays[0]?.id ?? null);
+  const topoById = new Map(currentTopology.displays.map((d) => [d.id, d]));
+  return osDisplays.map((d) => {
+    const item = topoById.get(d.id);
+    return {
+      id: d.id,
+      internal: Boolean(d.internal),
+      primary: primaryId !== null && d.id === primaryId,
+      isMirrored: item ? item.isMirrored : mirrorFuseEnabled,
+      mirrorCount: item ? item.mirrorCount : (mirrorFuseEnabled ? 2 : 1),
+      label: d.label || item?.label || '',
+    };
+  });
+}
+
+function currentVisibility(): CurrentVisibilityState {
+  const osDisplays = screen.getAllDisplays();
+  const displays = buildDisplayDescriptors(osDisplays);
   const effectiveActive =
     stage.active || (presentationActive && presentationPlayer === 'powerpoint');
   const effectivePlayer: PresentationPlayer = stage.active
@@ -444,22 +633,79 @@ function currentVisibility(): { ctx: DerivedContext; resolved: ResolvedVisibilit
     : effectiveActive
       ? 'powerpoint'
       : 'none';
-  const display = deriveDisplayContext({
+  const config = activeDisplayConfig();
+  const policy = displayPolicySettings();
+  const displayCtx = deriveDecoupledDisplayContext({
     displays,
-    mirrorFused,
+    probeStatus: mirrorFuseEnabled ? currentTopology.probeStatus : 'ok',
+    mirrorFuseEnabled,
+    policy,
+    config,
+    mirrorOverrideDisplayId,
     optimisticHideActive,
-    swapped: runtimeState.swapped,
     player: effectivePlayer,
   });
-  const ctx: DerivedContext = {
-    presentation: {
-      active: effectiveActive,
-      player: effectivePlayer,
-    },
-    display,
+  const resolved = resolveDecoupledWindowVisibility(displayCtx, runtimeState, {
+    presentationActive: effectiveActive,
+    player: effectivePlayer,
     stealth,
+  });
+  return {
+    displayCtx,
+    resolved,
+    presentationActive: effectiveActive,
+    player: effectivePlayer,
+    config,
+    policy,
   };
-  return { ctx, resolved: resolveWindowVisibility(ctx, runtimeState) };
+}
+
+function clearStagePointer(): void {
+  if (typeof stage.clearPointer === 'function') {
+    stage.clearPointer();
+  }
+}
+
+function syncPointerSyncEligibility(eligible: boolean): void {
+  if (lastPointerSyncEligible && !eligible) {
+    clearStagePointer();
+  }
+  lastPointerSyncEligible = eligible;
+}
+
+function notifyDisplayFenceBlocked(): void {
+  const now = Date.now();
+  if (now - lastFenceNoticeAt < 2500) return;
+  lastFenceNoticeAt = now;
+  prep.pushNotice('warning', tr('为防投屏泄露，提词窗口已锁定在安全屏幕'));
+}
+
+function parsePresentationDisplayConfigPatch(raw: unknown): Partial<PresentationDisplayConfig> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const patch: Partial<PresentationDisplayConfig> = {};
+  if (rec.stageDisplayId === 'auto' || (typeof rec.stageDisplayId === 'number' && Number.isSafeInteger(rec.stageDisplayId))) {
+    patch.stageDisplayId = rec.stageDisplayId;
+  }
+  if (
+    rec.prompterDisplayId === 'auto' ||
+    (typeof rec.prompterDisplayId === 'number' && Number.isSafeInteger(rec.prompterDisplayId))
+  ) {
+    patch.prompterDisplayId = rec.prompterDisplayId;
+  }
+  if (rec.prompterMode === 'console' || rec.prompterMode === 'hud' || rec.prompterMode === 'none') {
+    patch.prompterMode = rec.prompterMode;
+  }
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
+function applyInlineDisplayConfigOption(raw?: unknown): void {
+  const patch = parsePresentationDisplayConfigPatch(raw);
+  if (!patch) return;
+  sessionDisplayConfigOverride = {
+    ...(sessionDisplayConfigOverride ?? {}),
+    ...patch,
+  };
 }
 
 const preload = path.join(__dirname, 'preload.js');
@@ -468,21 +714,12 @@ const stage = new StagePlayer({
   getReferenceWindow: () => prepWindow,
   getPreferredDisplay: () => {
     const displays = screen.getAllDisplays();
-    const effectivePlayer: PresentationPlayer = stage.active
-      ? 'stage'
-      : presentationPlayer;
-    const display = deriveDisplayContext({
-      displays: displays.map((d) => ({ id: d.id, internal: d.internal })),
-      mirrorFused,
-      optimisticHideActive: false,
-      swapped: runtimeState.swapped,
-      player: effectivePlayer,
-    });
-    const targetId = display.stageDisplayId;
+    const vis = currentVisibility();
+    const targetId = vis.resolved.stageDisplayId;
     if (targetId === null) return null;
     return displays.find((d) => d.id === targetId) ?? null;
   },
-  getMirrorFused: () => mirrorFused,
+  getMirrorFused: () => currentVisibility().resolved.safety.fused,
   shouldYieldFocus: () => currentVisibility().resolved.showPresenterConsole,
   onModeShortcut: (nextMode) => setMode(nextMode),
 });
@@ -490,7 +727,25 @@ const presenterWin = new PresenterConsoleWindow({
   preload,
   getIconPath: resolveWindowsWindowIconPath,
   getInitialState: () => presenterState(),
+  onClearPointer: () => clearStagePointer(),
+  onMovedToDisplay: () => {
+    if (quitting) return;
+    const vis = currentVisibility();
+    const fallbackId = vis.resolved.safeOverlayDisplayId ?? vis.resolved.prompterDisplayId;
+    const allDisplays = screen.getAllDisplays();
+    const fallbackDisplay =
+      (fallbackId !== null ? allDisplays.find((d) => d.id === fallbackId) : null) ??
+      findInternalDisplay();
+    const enforced = presenterWin.enforceAllowedDisplays(
+      vis.resolved.allowedOverlayDisplayIds,
+      fallbackDisplay,
+    );
+    if (enforced) {
+      notifyDisplayFenceBlocked();
+    }
+  },
   onUserClosed: () => {
+    clearStagePointer();
     if (!quitting && stage.active) {
       runtimeState = applyClosePresenterConsole(runtimeState);
       placeHuds();
@@ -559,22 +814,108 @@ prep.setStudioWriteback((studioId, patch) => studio.applyPrepWriteback(studioId,
 studio.setWikiService(wiki);
 studio.setAssetLibraryService(assets);
 wiki.onWikiDeleted((wikiId, wikiName) => assets.handleWikiDeleted(wikiId, wikiName));
+wiki.setImpactTargetsProvider(async (wikiId) => {
+  const studioProjects: StudioProject[] = [];
+  const includedStudioIds = new Set<string>();
+  if (studio.project && studio.project.wikiId === wikiId) {
+    studioProjects.push(studio.project);
+    includedStudioIds.add(studio.project.id);
+  }
+  const studioSummaries = await listStudioProjects().catch(() => []);
+  for (const s of studioSummaries) {
+    if (s.wikiId !== wikiId || includedStudioIds.has(s.id)) continue;
+    const loaded = await loadStudioProject(s.id).catch(() => null);
+    if (loaded && loaded.wikiId === wikiId) {
+      studioProjects.push(loaded);
+      includedStudioIds.add(loaded.id);
+    }
+  }
+
+  const decks: Deck[] = [];
+  const includedDeckIds = new Set<string>();
+  if (prep.deck && prep.deck.wikiId === wikiId) {
+    if (!prep.deck.studio?.studioId || !includedStudioIds.has(prep.deck.studio.studioId)) {
+      decks.push(prep.deck);
+      includedDeckIds.add(prep.deck.id);
+    }
+  }
+  const deckSummaries = await listDecks().catch(() => []);
+  for (const d of deckSummaries) {
+    if (d.wikiId !== wikiId || includedDeckIds.has(d.id)) continue;
+    if (d.studioId && includedStudioIds.has(d.studioId)) continue;
+    const loaded = await loadDeck(d.id).catch(() => null);
+    if (loaded && loaded.wikiId === wikiId) {
+      if (loaded.studio?.studioId && includedStudioIds.has(loaded.studio.studioId)) continue;
+      decks.push(loaded);
+      includedDeckIds.add(loaded.id);
+    }
+  }
+  return { studioProjects, decks };
+});
 
 const EDGE_GAP = 4;
 const DOCK_NAMES: Record<HudDock, string> = { get top() { return tr('顶部'); }, get bottom() { return tr('底部'); }, get left() { return tr('左侧'); }, get right() { return tr('右侧'); } };
 
+function resolveSafeDisplayForOverlay(
+  candidate: Display | null | undefined,
+  vis = currentVisibility(),
+): { display: Display; clamped: boolean } {
+  const displays = screen.getAllDisplays();
+  const internal = findInternalDisplay();
+  const { resolved, config, player } = vis;
+  const allowedIds = resolved.allowedOverlayDisplayIds;
+
+  if (allowedIds.length === 0) {
+    return { display: candidate ?? internal, clamped: true };
+  }
+
+  // During PowerPoint shows with automatic prompter routing, prefer the resolved internal safe screen
+  // when candidate is an external monitor so overlays never land on PowerPoint's projector.
+  if (
+    player === 'powerpoint' &&
+    config.prompterDisplayId === 'auto' &&
+    resolved.safeOverlayDisplayId !== null &&
+    (!candidate || !candidate.internal)
+  ) {
+    const safePowerPointDisplay = displays.find((d) => d.id === resolved.safeOverlayDisplayId);
+    if (safePowerPointDisplay) {
+      return {
+        display: safePowerPointDisplay,
+        clamped: Boolean(candidate && candidate.id !== safePowerPointDisplay.id),
+      };
+    }
+  }
+
+  const fallbackId = resolved.safeOverlayDisplayId ?? resolved.prompterDisplayId ?? internal.id;
+  const clampedResult = clampOverlayDisplayId(candidate?.id ?? null, allowedIds, fallbackId);
+  const resolvedDisplay =
+    (clampedResult.displayId !== null ? displays.find((d) => d.id === clampedResult.displayId) : null) ??
+    internal;
+  return {
+    display: resolvedDisplay,
+    clamped: clampedResult.clamped,
+  };
+}
+
 // The screen it was put on while that is connected; otherwise back to the laptop's top centre,
 // right under the camera, which keeps the gaze close to the lens.
-// During dual-extended shows, `safeOverlayDisplayId` overrides any saved display that maps onto `stageDisplayId`.
+// During multi-display or partial-mirrored shows, the hard fence (`allowedOverlayDisplayIds`) clamps
+// any display that maps onto `stageDisplayId` or a mirrored display back onto a safe display.
 function hudPlacement(): { display: Display; dock: HudDock } {
   const { displayId, dock } = hudAppearance();
   const displays = screen.getAllDisplays();
   const internal = findInternalDisplay();
-  const saved = displayId === null ? internal : displays.find((d) => d.id === displayId);
-  const { ctx, resolved } = currentVisibility();
+  const vis = currentVisibility();
+  const explicitPrompterDisplay =
+    vis.config.prompterDisplayId !== 'auto' && vis.resolved.prompterDisplayId !== null
+      ? displays.find((d) => d.id === vis.resolved.prompterDisplayId)
+      : undefined;
+  const saved =
+    explicitPrompterDisplay ??
+    (displayId === null ? internal : displays.find((d) => d.id === displayId));
   const baseDisplay = saved ?? internal;
   const baseDock: HudDock = saved ? dock : 'top';
-  const safeDisplay = resolveSafeOverlayDisplay(baseDisplay, displays, internal, ctx, resolved);
+  const { display: safeDisplay } = resolveSafeDisplayForOverlay(baseDisplay, vis);
   return { display: safeDisplay, dock: baseDock };
 }
 
@@ -605,19 +946,33 @@ function placeHuds(animate = false) {
   }
 }
 
-function dragLanding(): { display: Display; dock: HudDock } {
-  const displays = screen.getAllDisplays();
-  const internal = findInternalDisplay();
+function dragLanding(): { display: Display; dock: HudDock; clamped: boolean } {
   const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const { ctx, resolved } = currentVisibility();
-  const display = resolveSafeOverlayDisplay(cursorDisplay, displays, internal, ctx, resolved);
+  const { display, clamped } = resolveSafeDisplayForOverlay(cursorDisplay);
   const elsewhere = display.id !== drag?.screenId;
-  return { display, dock: landingDock(cardsHud!.getBounds(), display.workArea, elsewhere) };
+  return {
+    display,
+    dock: landingDock(cardsHud!.getBounds(), display.workArea, elsewhere),
+    clamped,
+  };
 }
 
 function landHud(display: Display, dock: HudDock) {
   const displayId = display.id === findInternalDisplay().id ? null : display.id;
-  void updateSettings({ hud: { dock, displayId } })
+  const currentCfg = activeDisplayConfig();
+  const vis = currentVisibility();
+  const shouldSyncExplicitPrompter =
+    !tempUnmirrorSession &&
+    !tempUnmirrorSwitching &&
+    currentCfg.prompterDisplayId !== 'auto' &&
+    currentCfg.prompterDisplayId !== display.id &&
+    vis.resolved.allowedOverlayDisplayIds.includes(display.id);
+  const saveProfileTask = shouldSyncExplicitPrompter
+    ? saveDisplayProfile(currentTopology.fingerprint, { prompterDisplayId: display.id }).catch((err) => {
+        console.warn('[hud] failed to update explicit prompter display profile:', err);
+      })
+    : Promise.resolve();
+  void Promise.all([updateSettings({ hud: { dock, displayId } }), saveProfileTask])
     .then(() => {
       prep.settingsChanged();
       placeHuds(true);
@@ -834,9 +1189,7 @@ function scheduleSaveMiniCustomPos(pos: MiniPoint | null): void {
 }
 
 function miniWorkAreaInfo(): { workArea: Electron.Rectangle; redirected: boolean } {
-  const displays = screen.getAllDisplays();
-  const internal = findInternalDisplay();
-  const { ctx, resolved } = currentVisibility();
+  const vis = currentVisibility();
   const candidate = miniCustomPos
     ? screen.getDisplayMatching({
         x: miniCustomPos.x,
@@ -845,7 +1198,7 @@ function miniWorkAreaInfo(): { workArea: Electron.Rectangle; redirected: boolean
         height: miniHeight,
       })
     : hudPlacement().display;
-  const safeDisplay = resolveSafeOverlayDisplay(candidate, displays, internal, ctx, resolved);
+  const { display: safeDisplay } = resolveSafeDisplayForOverlay(candidate, vis);
   return {
     workArea: safeDisplay.workArea,
     redirected: Boolean(miniCustomPos && candidate && safeDisplay.id !== candidate.id),
@@ -1153,15 +1506,57 @@ function showPrepWindow() {
   });
 }
 
-// Unified visibility application driven strictly by `resolveWindowVisibility()`
+function resolveSafePresenterTargetDisplay(vis = currentVisibility()): Display | null {
+  if (quitting || tempUnmirrorSwitching || optimisticHideActive) return null;
+  const { resolved } = vis;
+  if (
+    resolved.safety.fused ||
+    resolved.prompterDisplayId === null ||
+    resolved.allowedOverlayDisplayIds.length === 0
+  ) {
+    return null;
+  }
+  const allDisplays = screen.getAllDisplays();
+  const clamped = clampOverlayDisplayId(
+    resolved.prompterDisplayId,
+    resolved.allowedOverlayDisplayIds,
+    resolved.safeOverlayDisplayId,
+  );
+  if (clamped.displayId === null) return null;
+  return allDisplays.find((d) => d.id === clamped.displayId) ?? null;
+}
+
+function syncPresenterFillScreenLive(fill: boolean): void {
+  const vis = currentVisibility();
+  const targetDisplay = resolveSafePresenterTargetDisplay(vis);
+  if (targetDisplay && (presenterWin.visible || vis.resolved.showPresenterConsole)) {
+    presenterWin.setFillScreen(fill, targetDisplay);
+    presenterWin.enforceAllowedDisplays(vis.resolved.allowedOverlayDisplayIds, targetDisplay);
+  }
+}
+
+// Unified visibility application driven strictly by `resolveDecoupledWindowVisibility()`
 // for Prompt HUD (`cardsHud`), Mini Controller (`miniWindow`), and Dual-Screen Presenter Console (`presenterWin`).
 function applyVisibility(forceOrderFront = false) {
-  const { ctx, resolved } = currentVisibility();
+  const vis = currentVisibility();
+  const { resolved } = vis;
+  syncPointerSyncEligibility(resolved.pointerSyncEligible);
+  const suppressMiniForNoPrompter =
+    stage.active && resolved.effectivePrompterMode === 'none' && runtimeState.prepCollapsed === 'auto';
+  const showMiniController = resolved.showMiniController && !suppressMiniForNoPrompter;
 
-  if (resolved.showPresenterConsole && ctx.display.speakerDisplayId !== null && !quitting) {
-    const targetDisplay = screen.getAllDisplays().find((d) => d.id === ctx.display.speakerDisplayId);
+  if (resolved.showPresenterConsole && resolved.prompterDisplayId !== null && !quitting) {
+    const allDisplays = screen.getAllDisplays();
+    const clamped = clampOverlayDisplayId(
+      resolved.prompterDisplayId,
+      resolved.allowedOverlayDisplayIds,
+      resolved.safeOverlayDisplayId,
+    );
+    const targetDisplay =
+      clamped.displayId !== null ? allDisplays.find((d) => d.id === clamped.displayId) : undefined;
     if (targetDisplay) {
-      presenterWin.showOnDisplay(targetDisplay, stealth, forceOrderFront);
+      presenterWin.showOnDisplay(targetDisplay, stealth, forceOrderFront, consoleSettings().fillScreen);
+      presenterWin.enforceAllowedDisplays(resolved.allowedOverlayDisplayIds, targetDisplay);
     } else {
       presenterWin.hide();
     }
@@ -1195,7 +1590,7 @@ function applyVisibility(forceOrderFront = false) {
     }
   }
   if (
-    resolved.showMiniController &&
+    showMiniController &&
     (!miniWindow || miniWindow.isDestroyed()) &&
     !quitting &&
     !miniRecreateTimer &&
@@ -1204,7 +1599,7 @@ function applyVisibility(forceOrderFront = false) {
     createMiniWindow();
   }
   if (miniWindow && !miniWindow.isDestroyed()) {
-    if (resolved.showMiniController) {
+    if (showMiniController) {
       if (forceOrderFront || !miniWindow.isVisible()) {
         if (!miniDrag) placeMiniWindow();
         miniWindow.showInactive();
@@ -1266,22 +1661,52 @@ function syncEffectivePpt() {
   if (samePptState(ppt, next) && !stageActiveChanged && !bridgeKindChanged) return;
   ppt = next;
   const prepVisible = Boolean(prepWindow && !prepWindow.isDestroyed() && prepWindow.isVisible());
+  const visBefore = currentVisibility();
+  const mirrorFusedNow = visBefore.resolved.safety.fused;
+  const noPrompterSelected = visBefore.config.prompterMode === 'none';
+  const wasPresenting = presentationActive;
+  const prevPlayer = presentationPlayer;
   const transition = applyPresentationTransition(runtimeState, {
-    wasPresenting: presentationActive,
-    prevPlayer: presentationPlayer,
+    wasPresenting,
+    prevPlayer,
     nextPptKind: stage.active ? 'show' : bridgePpt.kind,
     nextStageActive: stage.active,
-    prepVisible,
-    mirrorFused,
-    autoShowOnPresent: prompterSettings().autoShowOnPresent,
+    prepVisible: noPrompterSelected ? false : prepVisible,
+    mirrorFused: mirrorFusedNow,
+    autoShowOnPresent: noPrompterSelected ? false : prompterSettings().autoShowOnPresent,
   });
   runtimeState = transition.state;
   presentationActive = transition.presentationActive;
   presentationPlayer = transition.player;
 
+  if (!wasPresenting && presentationActive && (tempUnmirrorSession || tempUnmirrorSwitching)) {
+    tempUnmirrorRestoreOnPresentationEnd = true;
+  }
+
+  if (!presentationActive) {
+    sessionDisplayConfigOverride = null;
+    clearStagePointer();
+  }
+
+  if (
+    wasPresenting &&
+    !presentationActive &&
+    prevPlayer === 'powerpoint' &&
+    !stage.active &&
+    !quitting &&
+    tempUnmirrorRestoreOnPresentationEnd &&
+    (tempUnmirrorSession || tempUnmirrorSwitching)
+  ) {
+    void restoreTempMirrorMode({ reason: 'ppt-close' }).catch((err) => {
+      console.warn('[display] ppt-close restoreTempMirrorMode failed:', err);
+    });
+  }
+
   let prepAction = transition.prepAction;
-  if (mirrorFused && !presentationActive) {
-    const recovery = applyMirrorFusedRecovery(runtimeState, presentationActive, mirrorFused);
+  const mirrorFusedAfter = currentVisibility().resolved.safety.fused;
+  lastKnownMirrorFused = mirrorFusedAfter;
+  if (mirrorFusedAfter && !presentationActive) {
+    const recovery = applyMirrorFusedRecovery(runtimeState, presentationActive, mirrorFusedAfter);
     runtimeState = recovery.state;
     if (recovery.restorePrep) {
       prepAction = 'restore';
@@ -1359,14 +1784,23 @@ async function runStageWithLiveDeck(
   nextDeck: Deck | null,
   isStudioPreview: boolean,
   startFn: () => Promise<void>,
+  inlineDisplayConfig?: Partial<PresentationDisplayConfig>,
 ): Promise<boolean> {
   const prevLiveDeck = liveDeck;
   const prevLiveDeckIsStudioPreview = liveDeckIsStudioPreview;
   const prevBridgeLookupPath = bridgeDeckLookupPath;
-  const rollback = () => {
+  const prevDisplayConfigOverride = sessionDisplayConfigOverride;
+  let enteredTempExtendHere = false;
+  const rollback = async () => {
+    sessionDisplayConfigOverride = prevDisplayConfigOverride;
     if (seq === deckLookupSeq) {
       setLiveDeck(prevLiveDeck, prevLiveDeckIsStudioPreview, prevBridgeLookupPath);
       syncLiveDeckWithBridge();
+    }
+    if (enteredTempExtendHere && !stage.active && tempUnmirrorSession) {
+      await restoreTempMirrorMode({ silent: true, reason: 'stage-close' }).catch((err) => {
+        console.warn('[display] rollback restoreTempMirrorMode failed:', err);
+      });
     }
     syncEffectivePpt();
     syncMeetingContext();
@@ -1378,13 +1812,15 @@ async function runStageWithLiveDeck(
     setLiveDeck(nextDeck, isStudioPreview);
   }
   try {
+    applyInlineDisplayConfigOption(inlineDisplayConfig);
+    enteredTempExtendHere = await maybeAutoExtendBeforeStageStart();
     await startFn();
   } catch (err) {
-    rollback();
+    await rollback();
     throw err;
   }
   if (!stage.active) {
-    rollback();
+    await rollback();
     return false;
   }
   syncEffectivePpt();
@@ -1419,12 +1855,13 @@ function hudStatus(): HudStatus {
   const current = ppt.kind === 'show' || ppt.kind === 'edit' ? ppt : null;
   const deck = currentDeck();
   const slide = current && showsDeck(ppt, deck) ? deck?.slides.find((s) => s.index === current.slide) : undefined;
+  const vis = currentVisibility();
   return {
     stealth,
     screen: hudScreen(),
     dragTarget: drag ? dragTarget : null,
     clickThrough: runtimeState.hudClickThrough,
-    mirrorFused,
+    mirrorFused: vis.resolved.safety.fused,
     appearance: hudAppearance(),
     prompter: prompterSettings(),
     ppt,
@@ -1462,16 +1899,45 @@ function presenterState(): PresenterState {
   const slides = buildPresenterSlides(stageSt, deck, paceSt.phase === 'off' ? null : paceSt);
   const nextIndex = resolveNextVisibleSlide(stageSt);
   const nextSummary = nextIndex !== null ? slides.find((s) => s.index === nextIndex) ?? null : null;
+  const vis = currentVisibility();
+  const consolePrefs = consoleSettings();
+  const meetingSt = meeting.state();
+  const rec = meetingSt.recording;
+  const defaultRecMode = coachSettings().meetingDefaultMode === 'offline' ? 'offline' : 'online';
+  let recordingElapsedSec = 0;
+  if (rec && typeof rec.startedAt === 'number' && Number.isFinite(rec.startedAt)) {
+    const effectiveNow = rec.paused && typeof rec.pausedAt === 'number' ? rec.pausedAt : Date.now();
+    const pausedMs =
+      typeof rec.pausedTotalMs === 'number' && Number.isFinite(rec.pausedTotalMs) ? rec.pausedTotalMs : 0;
+    recordingElapsedSec = Math.max(0, Math.floor((effectiveNow - rec.startedAt - pausedMs) / 1000));
+  }
+  const recording: PresenterRecordingState = rec
+    ? {
+        active: true,
+        startedAt: typeof rec.startedAt === 'number' && Number.isFinite(rec.startedAt) ? rec.startedAt : null,
+        elapsedSec: recordingElapsedSec,
+        mode: rec.mode === 'offline' ? 'offline' : 'online',
+        busy: rec.phase === 'starting',
+      }
+    : {
+        active: false,
+        startedAt: null,
+        elapsedSec: 0,
+        mode: defaultRecMode,
+        busy: false,
+      };
   return {
     active: stage.active,
     stage: stageSt,
     blackout: Boolean(stageSt?.blackout),
     swapped: runtimeState.swapped,
     stealth,
-    mirrorFused,
+    mirrorFused: vis.resolved.safety.fused,
+    windowFilled: presenterWin.visible ? presenterWin.isFillScreen : consolePrefs.fillScreen,
+    recording,
     appearance: hudAppearance(),
     prompter: prompterSettings(),
-    console: consoleSettings(),
+    console: consolePrefs,
     hasStoredConsolePrefs: hasStoredConsolePrefs(),
     mode,
     deckName: deck?.name ?? stageSt?.name ?? null,
@@ -1485,6 +1951,19 @@ function presenterState(): PresenterState {
     pace: paceSt.phase === 'off' ? null : paceSt,
     paceSettings: paceSettings(),
     shortcuts: shortcutBindings(),
+    topology: currentTopology,
+    displayConfig: vis.config,
+    resolvedStageDisplayId: vis.resolved.stageDisplayId,
+    resolvedPrompterDisplayId: vis.resolved.prompterDisplayId,
+    effectivePrompterMode: vis.resolved.effectivePrompterMode,
+    prompterSafety: vis.resolved.safety,
+    pointer: stagePointerSettings(),
+    pointerSyncEligible: vis.resolved.pointerSyncEligible,
+    displayTopology: vis.displayCtx.topology,
+    statusCode: vis.resolved.statusCode,
+    autoExtendOnFullMirror: autoExtendOnFullMirrorSettings(),
+    tempUnmirrorActive: Boolean(tempUnmirrorSession),
+    canAutoExtendMirror: canAutoExtendMirrorNow(),
   };
 }
 
@@ -1512,26 +1991,70 @@ function pushLiveState() {
   sendTo(miniWindow, 'live-state', state);
 }
 
+function buildDisplayTopologyInfo(): DisplayTopologyInfo {
+  const vis = currentVisibility();
+  return {
+    topology: currentTopology,
+    config: vis.config,
+    resolvedStageDisplayId: vis.resolved.stageDisplayId,
+    resolvedPrompterDisplayId: vis.resolved.prompterDisplayId,
+    effectivePrompterMode: vis.resolved.effectivePrompterMode,
+    prompterSafety: vis.resolved.safety,
+    pointer: stagePointerSettings(),
+    policy: vis.policy,
+    pointerSyncEligible: vis.resolved.pointerSyncEligible,
+    displayTopology: vis.displayCtx.topology,
+    statusCode: vis.resolved.statusCode,
+    mirrorOverrideDisplayId,
+    autoExtendOnFullMirror: autoExtendOnFullMirrorSettings(),
+    tempUnmirrorActive: Boolean(tempUnmirrorSession),
+    canAutoExtendMirror: canAutoExtendMirrorNow(),
+  };
+}
+
 function liveState(): LiveState {
-  const { ctx, resolved } = currentVisibility();
-  const effectiveUserHidden = ctx.presentation.active
+  const vis = currentVisibility();
+  const { displayCtx, resolved, config } = vis;
+  syncPointerSyncEligibility(resolved.pointerSyncEligible);
+  const effectiveUserHidden = vis.presentationActive
     ? !(runtimeState.sessionPrompterVisible ?? false)
     : !runtimeState.idleHudOpen;
   const miniTheme = hudAppearance().style === 'light' ? 'light' : 'dark';
+  const mirrorFusedNow = resolved.safety.fused;
+  const suppressMiniForNoPrompter =
+    stage.active && resolved.effectivePrompterMode === 'none' && runtimeState.prepCollapsed === 'auto';
+  const presenterAvailable = Boolean(
+    stage.active &&
+      !mirrorFusedNow &&
+      resolved.stageDisplayId !== null &&
+      resolved.prompterDisplayId !== null &&
+      resolved.stageDisplayId !== resolved.prompterDisplayId &&
+      resolved.allowedOverlayDisplayIds.length > 0,
+  );
   return {
     ppt,
     mode,
-    mini: resolved.showMiniController,
+    mini: resolved.showMiniController && !suppressMiniForNoPrompter,
     stageActive: stage.active,
     stageBlackout: Boolean(stage.stageState()?.blackout),
-    presenterAvailable:
-      stage.active && ctx.display.topology === 'dual-extended' && !ctx.display.mirrorFused,
+    presenterAvailable,
     presenterOpen: resolved.showPresenterConsole,
     prompterActive: resolved.prompterActive,
     activePrompterSurface: resolved.activePrompterSurface,
     sessionDualSurface: runtimeState.sessionDualSurface,
-    displayTopology: ctx.display.topology,
+    displayTopology: displayCtx.topology,
     statusCode: resolved.statusCode,
+    topology: currentTopology,
+    displayConfig: config,
+    resolvedStageDisplayId: resolved.stageDisplayId,
+    resolvedPrompterDisplayId: resolved.prompterDisplayId,
+    effectivePrompterMode: resolved.effectivePrompterMode,
+    prompterSafety: resolved.safety,
+    pointer: stagePointerSettings(),
+    pointerSyncEligible: resolved.pointerSyncEligible,
+    autoExtendOnFullMirror: autoExtendOnFullMirrorSettings(),
+    tempUnmirrorActive: Boolean(tempUnmirrorSession),
+    canAutoExtendMirror: canAutoExtendMirrorNow(),
     miniTheme,
     hudClickThrough: runtimeState.hudClickThrough,
     hasStoredConsolePrefs: hasStoredConsolePrefs(),
@@ -1540,39 +2063,143 @@ function liveState(): LiveState {
       hidden: !resolved.prompterActive,
       userHidden: effectiveUserHidden,
       recording: meeting.isRecording,
-      mirrorFused,
+      mirrorFused: mirrorFusedNow,
       screen: hudScreen(),
     },
   };
 }
 
-function setPresenterPreferHud(preferHud: boolean) {
-  runtimeState = applySetDualSurface(runtimeState, preferHud ? 'hud' : 'console');
-  if (preferHud) {
+async function applyDisplayConfigLive(prevStageDisplayId: number | null): Promise<void> {
+  const vis = currentVisibility();
+  lastKnownMirrorFused = vis.resolved.safety.fused;
+  if (stage.active && vis.resolved.stageDisplayId !== null && vis.resolved.stageDisplayId !== prevStageDisplayId) {
+    const nextStageDisplay = screen.getAllDisplays().find((d) => d.id === vis.resolved.stageDisplayId) ?? null;
+    if (nextStageDisplay && typeof stage.moveToDisplay === 'function') {
+      stage.moveToDisplay(nextStageDisplay);
+    } else if (typeof stage.relocateDisplay === 'function') {
+      await stage.relocateDisplay();
+    }
+  }
+  if (vis.resolved.effectivePrompterMode === 'none') {
+    clearStagePointer();
+    if (stage.active && runtimeState.prepCollapsed === 'auto') {
+      runtimeState = applyExpandFromMini(runtimeState);
+    }
+  }
+  if (vis.resolved.showFloatingHud) {
     resetHudCrashBreaker();
+  }
+  if (!vis.resolved.pointerSyncEligible) {
+    clearStagePointer();
   }
   placeHuds();
   if (!miniDrag) placeMiniWindow();
   applyVisibility(true);
+  prep.settingsChanged();
+  pushHudStatus();
+  pushLiveState();
+}
+
+async function setPresenterPreferHud(preferHud: boolean) {
+  if (tempUnmirrorSwitching) return;
+  const nextMode: PrompterMode = preferHud ? 'hud' : 'console';
+  runtimeState = applySetDualSurface(runtimeState, nextMode);
+  if (sessionDisplayConfigOverride || tempUnmirrorSession) {
+    sessionDisplayConfigOverride = { ...(sessionDisplayConfigOverride ?? {}), prompterMode: nextMode };
+  }
+  if (!tempUnmirrorSession && currentTopology.fingerprint) {
+    await saveDisplayProfile(currentTopology.fingerprint, { prompterMode: nextMode }).catch((err) => {
+      console.warn('[display] failed to persist prompterMode:', err);
+    });
+  }
+  if (preferHud) {
+    resetHudCrashBreaker();
+    clearStagePointer();
+  }
+  lastKnownMirrorFused = currentVisibility().resolved.safety.fused;
+  placeHuds();
+  if (!miniDrag) placeMiniWindow();
+  applyVisibility(true);
+  prep.settingsChanged();
   pushHudStatus();
   pushLiveState();
 }
 
 async function swapPresenterDisplays() {
-  const { ctx } = currentVisibility();
-  if (!stage.active || ctx.display.topology !== 'dual-extended') return;
+  if (tempUnmirrorSwitching) return;
+  const vis = currentVisibility();
+  const curStageId = vis.resolved.stageDisplayId;
+  const curPrompterId = vis.resolved.prompterDisplayId;
+  if (!stage.active || curStageId === null || curPrompterId === null || curStageId === curPrompterId) {
+    return;
+  }
+  const osDisplays = screen.getAllDisplays();
+  const simulated = deriveDecoupledDisplayContext({
+    displays: buildDisplayDescriptors(osDisplays),
+    probeStatus: mirrorFuseEnabled ? currentTopology.probeStatus : 'ok',
+    mirrorFuseEnabled,
+    policy: vis.policy,
+    config: {
+      ...vis.config,
+      stageDisplayId: curPrompterId,
+      prompterDisplayId: curStageId,
+    },
+    mirrorOverrideDisplayId,
+    optimisticHideActive: false,
+    player: 'stage',
+  });
+  if (simulated.safety.fused) {
+    prep.pushNotice('warning', tr('目标屏幕处于镜像状态，为防投屏泄露已阻止互换主副屏'));
+    pushLiveState();
+    return;
+  }
+  if (tempUnmirrorSession) {
+    tempUnmirrorRouting = {
+      stageDisplayId: curPrompterId,
+      prompterDisplayId: curStageId,
+    };
+  }
+  if (sessionDisplayConfigOverride) {
+    sessionDisplayConfigOverride = {
+      ...sessionDisplayConfigOverride,
+      stageDisplayId: curPrompterId,
+      prompterDisplayId: curStageId,
+    };
+  }
+  if (!tempUnmirrorSession && currentTopology.fingerprint) {
+    await saveDisplayProfile(currentTopology.fingerprint, {
+      stageDisplayId: curPrompterId,
+      prompterDisplayId: curStageId,
+    }).catch((err) => {
+      console.warn('[display] failed to persist swapped display profile:', err);
+    });
+  }
   runtimeState = applySwapDisplays(runtimeState);
+  clearStagePointer();
   await stage.relocateDisplay();
+  lastKnownMirrorFused = currentVisibility().resolved.safety.fused;
   placeHuds();
   if (!miniDrag) placeMiniWindow();
   applyVisibility(true);
+  prep.settingsChanged();
   pushHudStatus();
   pushLiveState();
 }
 
 function togglePrompter() {
-  const { ctx } = currentVisibility();
-  runtimeState = applyTogglePrompter(runtimeState, ctx.presentation.active);
+  const vis = currentVisibility();
+  if (vis.presentationActive && vis.resolved.effectivePrompterMode === 'none') {
+    sessionDisplayConfigOverride = {
+      ...(sessionDisplayConfigOverride ?? {}),
+      prompterMode: 'console',
+    };
+    runtimeState = applySetPrompterVisible(runtimeState, true, true);
+    if (stage.active) {
+      runtimeState = applySetDualSurface(runtimeState, 'console');
+    }
+  } else {
+    runtimeState = applyTogglePrompter(runtimeState, vis.presentationActive);
+  }
   const { resolved } = currentVisibility();
   if (resolved.showFloatingHud) {
     resetHudCrashBreaker();
@@ -1585,8 +2212,14 @@ function togglePrompter() {
 }
 
 function setCardsHidden(hidden: boolean) {
-  const { ctx } = currentVisibility();
-  runtimeState = applySetPrompterVisible(runtimeState, !hidden, ctx.presentation.active);
+  const vis = currentVisibility();
+  if (!hidden && vis.presentationActive && vis.resolved.effectivePrompterMode === 'none') {
+    sessionDisplayConfigOverride = {
+      ...(sessionDisplayConfigOverride ?? {}),
+      prompterMode: 'console',
+    };
+  }
+  runtimeState = applySetPrompterVisible(runtimeState, !hidden, vis.presentationActive);
   const { resolved } = currentVisibility();
   if (resolved.showFloatingHud) {
     resetHudCrashBreaker();
@@ -1599,13 +2232,14 @@ function setCardsHidden(hidden: boolean) {
 }
 
 function collapseToMini() {
-  if (mirrorFused) {
+  const vis = currentVisibility();
+  if (vis.resolved.safety.fused || vis.resolved.allowedOverlayDisplayIds.length === 0) {
     prep.pushNotice('warning', tr('检测到屏幕镜像，为防投屏泄露已暂停浮窗与小窗'));
     pushLiveState();
     return;
   }
   resetMiniCrashBreaker();
-  runtimeState = applyCollapseToMini(runtimeState, currentVisibility().ctx.presentation.active);
+  runtimeState = applyCollapseToMini(runtimeState, vis.presentationActive);
   hidePrepWindowSafely();
   if (!miniWindow || miniWindow.isDestroyed()) createMiniWindow();
   applyVisibility(true);
@@ -1662,13 +2296,595 @@ function handleDisplayMetricsChanged(_event: Electron.Event, _display: Display, 
   onDisplaysChanged();
 }
 
+async function probeTopologySnapshot(displaysNow: readonly Display[]): Promise<DisplayTopologySnapshot> {
+  if (!mirrorFuseEnabled) {
+    return buildUnmirroredTopologySnapshot(displaysNow);
+  }
+  const primaryDisplayId =
+    typeof screen?.getPrimaryDisplay === 'function' ? (screen.getPrimaryDisplay()?.id ?? null) : null;
+  return probeDisplayTopology(displaysNow).catch(() =>
+    buildFailClosedTopologySnapshot(displaysNow, { primaryDisplayId }),
+  );
+}
+
+async function refreshTopologyNow(): Promise<void> {
+  if (quitting || tempUnmirrorSwitching) return;
+  const seq = ++displayCheckSeq;
+  const prevFingerprint = currentTopology.fingerprint;
+  const displaysNow = screen.getAllDisplays();
+  const nextTopology = await probeTopologySnapshot(displaysNow);
+  if (quitting || seq !== displayCheckSeq) return;
+  currentTopology = nextTopology;
+  if (prevFingerprint !== nextTopology.fingerprint) {
+    mirrorOverrideDisplayId = null;
+  }
+  const vis = currentVisibility();
+  lastKnownMirrorFused = vis.resolved.safety.fused;
+  placeHuds();
+  if (!miniDrag) placeMiniWindow();
+  applyVisibility();
+  pushHudStatus();
+  pushLiveState();
+}
+
+function preHideForTempMirrorSwitch(): void {
+  clearTimeout(displayCheckTimer);
+  displayCheckTimer = undefined;
+  ++displayCheckSeq;
+  displayIdentifier.dismiss();
+  optimisticHideActive = true;
+  tempUnmirrorSwitching = true;
+  mirrorOverrideDisplayId = null;
+  lastPointerSyncEligible = false;
+  clearStagePointer();
+  drag = null;
+  dragTarget = null;
+  miniDrag = null;
+  applyVisibility();
+  presenterWin.hide();
+  if (cardsHud && !cardsHud.isDestroyed() && cardsHud.isVisible()) cardsHud.hide();
+  if (miniWindow && !miniWindow.isDestroyed() && miniWindow.isVisible()) miniWindow.hide();
+}
+
+function waitForSettleStep(delayMs: number, watchEvents: readonly string[]): Promise<void> {
+  if (delayMs <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (typeof screen?.removeListener === 'function') {
+        for (const ev of watchEvents) screen.removeListener(ev as 'display-added', onScreenEvent);
+      }
+      resolve();
+    };
+    const onScreenEvent = () => finish();
+    const timer = setTimeout(finish, delayMs);
+    if (typeof screen?.on === 'function') {
+      for (const ev of watchEvents) screen.on(ev as 'display-added', onScreenEvent);
+    }
+  });
+}
+
+function resolveTempExtendedRouting(
+  settled: DisplayTopologySnapshot,
+  session: TempUnmirrorSession,
+): { stageDisplayId: number; prompterDisplayId: number } {
+  const safeSet = new Set(settled.safeDisplayIds);
+  const safeDisplays = settled.displays.filter((d) => safeSet.has(d.id));
+  const preferredSpeaker =
+    typeof session.preferredSpeakerDisplayId === 'number' && safeSet.has(session.preferredSpeakerDisplayId)
+      ? session.preferredSpeakerDisplayId
+      : null;
+  const speakerDisplay =
+    (preferredSpeaker !== null ? safeDisplays.find((d) => d.id === preferredSpeaker) : undefined) ??
+    safeDisplays.find((d) => d.internal) ??
+    safeDisplays.find((d) => d.primary) ??
+    safeDisplays[0];
+  const preferredStage =
+    typeof session.preferredStageDisplayId === 'number' &&
+    safeSet.has(session.preferredStageDisplayId) &&
+    session.preferredStageDisplayId !== speakerDisplay.id
+      ? session.preferredStageDisplayId
+      : null;
+  const stageDisplay =
+    (preferredStage !== null ? safeDisplays.find((d) => d.id === preferredStage) : undefined) ??
+    safeDisplays.find((d) => !d.internal && d.id !== speakerDisplay.id) ??
+    safeDisplays.find((d) => d.id !== speakerDisplay.id) ??
+    safeDisplays[0];
+  return {
+    stageDisplayId: stageDisplay.id,
+    prompterDisplayId: speakerDisplay.id,
+  };
+}
+
+function serializeTempMirrorOp<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = tempUnmirrorInFlight ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  const tail = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  tempUnmirrorInFlight = tail;
+  void tail.finally(() => {
+    if (tempUnmirrorInFlight === tail) {
+      tempUnmirrorInFlight = null;
+    }
+  });
+  return next;
+}
+
+async function enterTempExtendMode(
+  opts?: { reason?: 'auto' | 'manual' },
+): Promise<TempExtendActionResult> {
+  const reason = opts?.reason ?? 'manual';
+  const wasPresentingAtStart = presentationActive;
+  if (tempUnmirrorSession && !tempUnmirrorSwitching && !tempUnmirrorInFlight) {
+    return { ok: true, switched: false };
+  }
+  if (enterTempExtendInFlight) {
+    return enterTempExtendInFlight;
+  }
+  if (process.platform !== 'darwin' && process.platform !== 'win32') {
+    if (reason === 'manual') {
+      prep.pushNotice('warning', tr('无法自动切换扩展模式，请在系统显示设置中关闭镜像后重试'));
+    }
+    return { ok: false, switched: false, reason: 'unsupported-platform' };
+  }
+
+  // Synchronous 0ms pre-hide at tick 0 when already confirmed eligible so overlays disappear
+  // before yielding even a single microtask.
+  const preHidSynchronously =
+    !tempUnmirrorInFlight && !tempUnmirrorSwitching && isFullMirrorEligibleForAutoExtend(currentTopology);
+  if (preHidSynchronously) {
+    preHideForTempMirrorSwitch();
+  }
+
+  const runPromise = serializeTempMirrorOp(async (): Promise<TempExtendActionResult> => {
+    try {
+      if (quitting) {
+        if (preHidSynchronously) {
+          tempUnmirrorSwitching = false;
+        }
+        if (!tempUnmirrorSession) tempUnmirrorRestoreOnPresentationEnd = false;
+        return { ok: false, switched: false, reason: 'quitting' };
+      }
+      // 1. Already active -> idempotent no-op.
+      if (tempUnmirrorSession) {
+        tempUnmirrorSwitching = false;
+        optimisticHideActive = false;
+        return { ok: true, switched: false };
+      }
+
+      // 2. Refresh stale/unknown topology and verify strict full-mirror eligibility.
+      if (currentTopology.probeStatus !== 'ok' || currentTopology.displays.length === 0) {
+        const refreshed = await probeTopologySnapshot(screen.getAllDisplays());
+        if (quitting) {
+          tempUnmirrorSwitching = false;
+          tempUnmirrorRestoreOnPresentationEnd = false;
+          return { ok: false, switched: false, reason: 'quitting' };
+        }
+        currentTopology = refreshed;
+      }
+      if (!isFullMirrorEligibleForAutoExtend(currentTopology)) {
+        if (preHidSynchronously) {
+          tempUnmirrorSwitching = false;
+          optimisticHideActive = false;
+          lastKnownMirrorFused = currentVisibility().resolved.safety.fused;
+          applyVisibility();
+          pushHudStatus();
+          pushLiveState();
+        }
+        tempUnmirrorRestoreOnPresentationEnd = false;
+        return { ok: false, switched: false, reason: 'not-mirrored' };
+      }
+
+      // 3. Step A — 0ms Pre-Hide (FAIL-CLOSED!) BEFORE touching OS displays.
+      preHideForTempMirrorSwitch();
+      tempUnmirrorRestoreOnPresentationEnd =
+        reason === 'auto' || wasPresentingAtStart || presentationActive;
+
+      // 4. Step B — OS Un-Mirror (writes crash-recovery journal on success).
+      let unmirrorRes: Awaited<ReturnType<typeof displayMirrorSwitcher.unmirrorTemporarily>>;
+      try {
+        unmirrorRes = await displayMirrorSwitcher.unmirrorTemporarily();
+      } catch (err) {
+        unmirrorRes = {
+          ok: false,
+          reason: 'apply-failed',
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+
+      if (!unmirrorRes.ok || !unmirrorRes.session) {
+        tempUnmirrorRestoreOnPresentationEnd = false;
+        if (!quitting) {
+          const seq = ++displayCheckSeq;
+          const refreshed = await probeTopologySnapshot(screen.getAllDisplays());
+          tempUnmirrorSwitching = false;
+          if (!quitting && seq === displayCheckSeq) {
+            currentTopology = refreshed;
+            optimisticHideActive = false;
+            lastKnownMirrorFused = currentVisibility().resolved.safety.fused;
+            placeHuds();
+            if (!miniDrag) placeMiniWindow();
+            applyVisibility();
+            pushHudStatus();
+            pushLiveState();
+          }
+          prep.pushNotice(
+            'warning',
+            reason === 'auto'
+              ? tr('当前设备不支持自动切换扩展模式，已仅放映幻灯片并隐藏提词')
+              : tr('无法自动切换扩展模式，请在系统显示设置中关闭镜像后重试'),
+          );
+        } else {
+          tempUnmirrorSwitching = false;
+        }
+        return {
+          ok: false,
+          switched: false,
+          reason: unmirrorRes.reason ?? 'apply-failed',
+          ...(unmirrorRes.error ? { error: unmirrorRes.error } : {}),
+        };
+      }
+
+      const session = unmirrorRes.session;
+      if (quitting) {
+        await displayMirrorSwitcher.restoreMirrored(session).catch(() => {});
+        tempUnmirrorRestoreOnPresentationEnd = false;
+        tempUnmirrorSwitching = false;
+        return { ok: false, switched: false, reason: 'quitting' };
+      }
+
+      // 5. Step C — Settle & Verify Extended Topology (`probeStatus === 'ok' && safeDisplayIds.length >= 2`).
+      const settleTimeoutMs = readBoundedIntEnv(
+        'AURO_TEMP_UNMIRROR_SETTLE_TIMEOUT_MS',
+        DEFAULT_TEMP_UNMIRROR_SETTLE_TIMEOUT_MS,
+        0,
+        15_000,
+      );
+      const pollStepMs = readBoundedIntEnv(
+        'AURO_TEMP_UNMIRROR_SETTLE_POLL_MS',
+        DEFAULT_TEMP_UNMIRROR_SETTLE_POLL_MS,
+        1,
+        2_000,
+      );
+      const deadline = Date.now() + settleTimeoutMs;
+      let settled: DisplayTopologySnapshot | null = null;
+      const maxAttempts = Math.max(2, Math.ceil(settleTimeoutMs / Math.max(1, pollStepMs)) + 2);
+
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        if (quitting) break;
+        const candidate = await probeTopologySnapshot(screen.getAllDisplays());
+        if (quitting) break;
+        if (candidate.probeStatus === 'ok' && candidate.safeDisplayIds.length >= 2) {
+          settled = candidate;
+          break;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await waitForSettleStep(Math.min(pollStepMs, remaining), ['display-added', 'display-metrics-changed']);
+      }
+
+      if (quitting) {
+        await displayMirrorSwitcher.restoreMirrored(session).catch(() => {});
+        tempUnmirrorRestoreOnPresentationEnd = false;
+        tempUnmirrorSwitching = false;
+        return { ok: false, switched: false, reason: 'quitting' };
+      }
+
+      if (settled) {
+        const routing = resolveTempExtendedRouting(settled, session);
+        tempUnmirrorSession = session;
+        tempUnmirrorRouting = routing;
+        tempUnmirrorRestoreOnPresentationEnd =
+          reason === 'auto' || wasPresentingAtStart || presentationActive;
+        currentTopology = settled;
+        mirrorOverrideDisplayId = null;
+        tempUnmirrorSwitching = false;
+        optimisticHideActive = false;
+
+        if (reason === 'manual') {
+          if (presentationActive) {
+            if (activeDisplayConfig().prompterMode === 'none') {
+              sessionDisplayConfigOverride = {
+                ...(sessionDisplayConfigOverride ?? {}),
+                prompterMode: stage.active ? 'console' : 'hud',
+              };
+            }
+            runtimeState = applySetPrompterVisible(runtimeState, true, true);
+          } else if (!wasPresentingAtStart) {
+            // Manual extend while idle: explicitly enable idle HUD so the prompter opens immediately on the safe screen.
+            runtimeState = applySetPrompterVisible(runtimeState, true, false);
+          }
+        }
+
+        if (stage.active) {
+          const targetStageDisplay =
+            screen.getAllDisplays().find((d) => d.id === routing.stageDisplayId) ?? null;
+          if (targetStageDisplay && typeof stage.moveToDisplay === 'function') {
+            stage.moveToDisplay(targetStageDisplay, { emitShown: false });
+          } else if (typeof stage.relocateDisplay === 'function') {
+            await stage.relocateDisplay().catch((err) => {
+              console.warn('[display] stage.relocateDisplay after temp-extend failed:', err);
+            });
+          }
+        }
+
+        const vis = currentVisibility();
+        lastKnownMirrorFused = vis.resolved.safety.fused;
+        if (vis.resolved.showFloatingHud) {
+          resetHudCrashBreaker();
+        }
+        placeHuds();
+        if (!miniDrag) placeMiniWindow();
+        applyVisibility(true);
+        pushHudStatus();
+        pushLiveState();
+        prep.pushNotice(
+          'info',
+          tempUnmirrorRestoreOnPresentationEnd
+            ? tr('已自动临时切换为扩展模式，结束放映将自动还原镜像')
+            : tr('已临时切换为扩展模式并开启提词，可随时手动恢复镜像'),
+        );
+        return { ok: true, switched: true };
+      }
+
+      // Settle/verify timed out -> immediate rollback + fail-closed prompter!
+      await displayMirrorSwitcher.restoreMirrored(session).catch((err) => {
+        console.warn('[display] rollback after settle-timeout failed:', err);
+      });
+      tempUnmirrorSession = null;
+      tempUnmirrorRouting = null;
+      tempUnmirrorRestoreOnPresentationEnd = false;
+      const seq = ++displayCheckSeq;
+      const displaysAfter = screen.getAllDisplays();
+      const probedAfter = await probeTopologySnapshot(displaysAfter);
+      tempUnmirrorSwitching = false;
+      if (!quitting && seq === displayCheckSeq) {
+        const primaryDisplayId =
+          typeof screen?.getPrimaryDisplay === 'function' ? (screen.getPrimaryDisplay()?.id ?? null) : null;
+        // Keep prompter fail-closed if post-rollback topology is unverified or not clearly extended.
+        currentTopology =
+          probedAfter.probeStatus === 'ok' && probedAfter.mirroredDisplayIds.length > 0
+            ? probedAfter
+            : buildFailClosedTopologySnapshot(displaysAfter, { primaryDisplayId });
+        optimisticHideActive = false;
+        lastKnownMirrorFused = currentVisibility().resolved.safety.fused;
+        placeHuds();
+        if (!miniDrag) placeMiniWindow();
+        applyVisibility();
+        pushHudStatus();
+        pushLiveState();
+      }
+      prep.pushNotice(
+        'warning',
+        reason === 'manual'
+          ? tr('无法自动切换扩展模式，请在系统显示设置中关闭镜像后重试')
+          : tr('当前设备不支持自动切换扩展模式，已仅放映幻灯片并隐藏提词'),
+      );
+      return { ok: false, switched: false, reason: 'settle-timeout' };
+    } finally {
+      if (enterTempExtendInFlight === runPromise) {
+        enterTempExtendInFlight = null;
+      }
+    }
+  });
+
+  enterTempExtendInFlight = runPromise;
+  return runPromise;
+}
+
+async function restoreTempMirrorMode(opts?: {
+  silent?: boolean;
+  reason?: 'stage-close' | 'ppt-close' | 'manual' | 'quit';
+}): Promise<TempRestoreResult> {
+  const silent = Boolean(opts?.silent);
+  const reason = opts?.reason ?? 'manual';
+
+  // Ensure any subsequent enterTempExtendMode chains behind this restore instead of coalescing.
+  enterTempExtendInFlight = null;
+
+  // CRITICAL 0ms Pre-Hide BEFORE Restore synchronously if a session is currently active.
+  const preHidForRestore = Boolean(tempUnmirrorSession);
+  if (preHidForRestore) {
+    preHideForTempMirrorSwitch();
+  }
+
+  return serializeTempMirrorOp(async (): Promise<TempRestoreResult> => {
+    if (!tempUnmirrorSession) {
+      if (preHidForRestore && tempUnmirrorSwitching && !quitting) {
+        tempUnmirrorSwitching = false;
+        optimisticHideActive = false;
+        applyVisibility();
+      }
+      return { ok: true, restored: false, reason: 'no-session' };
+    }
+
+    const session = tempUnmirrorSession;
+    const prevRouting = tempUnmirrorRouting;
+    const prevRestoreOnEnd = tempUnmirrorRestoreOnPresentationEnd;
+    tempUnmirrorSession = null;
+    tempUnmirrorRouting = null;
+    tempUnmirrorRestoreOnPresentationEnd = false;
+
+    // Guarantee 0ms Pre-Hide BEFORE OS merges screens back into Mirror Mode.
+    preHideForTempMirrorSwitch();
+
+    let res: TempRestoreResult;
+    try {
+      res = await displayMirrorSwitcher.restoreMirrored(session);
+    } catch (err) {
+      res = {
+        ok: false,
+        restored: false,
+        reason: 'apply-failed',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    if (quitting || reason === 'quit') {
+      tempUnmirrorSwitching = false;
+      return res;
+    }
+
+    // When live restore fails, preserve the session & routing so LiveState / PresenterState keep
+    // reporting `tempUnmirrorActive: true` and the user can retry restoring mirroring.
+    if (!res.ok) {
+      tempUnmirrorSession = session;
+      tempUnmirrorRouting = prevRouting;
+      tempUnmirrorRestoreOnPresentationEnd = prevRestoreOnEnd;
+    }
+
+    // Wait briefly for OS topology to settle back into mirror (or single display) while
+    // `optimisticHideActive` keeps private overlays hidden so zero frames can leak.
+    const settleTimeoutMs = res.restored
+      ? readBoundedIntEnv(
+          'AURO_TEMP_UNMIRROR_RESTORE_SETTLE_TIMEOUT_MS',
+          DEFAULT_TEMP_RESTORE_SETTLE_TIMEOUT_MS,
+          0,
+          10_000,
+        )
+      : 0;
+    const pollStepMs = readBoundedIntEnv(
+      'AURO_TEMP_UNMIRROR_SETTLE_POLL_MS',
+      DEFAULT_TEMP_UNMIRROR_SETTLE_POLL_MS,
+      1,
+      2_000,
+    );
+    const deadline = Date.now() + settleTimeoutMs;
+    const maxAttempts = Math.max(1, Math.ceil(settleTimeoutMs / Math.max(1, pollStepMs)) + 2);
+    let nextTopology = await probeTopologySnapshot(screen.getAllDisplays());
+
+    if (res.restored && settleTimeoutMs > 0) {
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        if (quitting) break;
+        if (
+          nextTopology.probeStatus === 'ok' &&
+          (nextTopology.mirroredDisplayIds.length > 0 || nextTopology.displays.length <= 1)
+        ) {
+          break;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await waitForSettleStep(Math.min(pollStepMs, remaining), ['display-removed', 'display-metrics-changed']);
+        if (quitting) break;
+        nextTopology = await probeTopologySnapshot(screen.getAllDisplays());
+      }
+    }
+
+    if (quitting) {
+      tempUnmirrorSwitching = false;
+      return res;
+    }
+
+    const seq = ++displayCheckSeq;
+    currentTopology = nextTopology;
+    mirrorOverrideDisplayId = null;
+
+    if (stage.active && typeof stage.relocateDisplay === 'function') {
+      await stage.relocateDisplay().catch((err) => {
+        console.warn('[display] stage.relocateDisplay after temp-restore failed:', err);
+      });
+      if (quitting || seq !== displayCheckSeq) {
+        tempUnmirrorSwitching = false;
+        return res;
+      }
+    }
+
+    tempUnmirrorSwitching = false;
+    optimisticHideActive = false;
+    const vis = currentVisibility();
+    lastKnownMirrorFused = vis.resolved.safety.fused;
+    const recovery = applyMirrorFusedRecovery(
+      runtimeState,
+      vis.presentationActive,
+      lastKnownMirrorFused,
+    );
+    runtimeState = recovery.state;
+    placeHuds();
+    if (!miniDrag) placeMiniWindow();
+    applyVisibility();
+    if (recovery.restorePrep) {
+      showPrepWindow();
+    }
+    pushHudStatus();
+    pushLiveState();
+
+    if (!silent) {
+      if (res.restored) {
+        prep.pushNotice(
+          'info',
+          reason === 'manual' ? tr('已恢复屏幕镜像') : tr('已自动恢复屏幕镜像'),
+        );
+      } else if (res.ok && res.reason === 'external-unplugged' && reason === 'manual') {
+        prep.pushNotice('info', tr('外接显示器已断开，无需恢复镜像'));
+      } else if (!res.ok) {
+        prep.pushNotice('warning', tr('恢复屏幕镜像失败，请在系统显示设置中手动开启镜像'));
+      }
+    }
+
+    return res;
+  });
+}
+
+async function maybeAutoExtendBeforeStageStart(): Promise<boolean> {
+  if (quitting || !mirrorFuseEnabled || tempUnmirrorSession) return false;
+  if (!autoExtendOnFullMirrorSettings()) return false;
+  if (displayPolicySettings() !== 'smart-isolate') return false;
+  if (activeDisplayConfig().prompterMode === 'none') return false;
+
+  if (currentTopology.probeStatus !== 'ok' || currentTopology.displays.length === 0) {
+    const refreshed = await probeTopologySnapshot(screen.getAllDisplays()).catch(() => currentTopology);
+    if (quitting) return false;
+    currentTopology = refreshed;
+  }
+
+  if (!isFullMirrorEligibleForAutoExtend(currentTopology)) return false;
+
+  try {
+    const res = await enterTempExtendMode({ reason: 'auto' });
+    return res.ok && res.switched;
+  } catch (err) {
+    console.warn('[display] maybeAutoExtendBeforeStageStart failed:', err);
+    return false;
+  }
+}
+
 function onDisplaysChanged() {
   if (quitting) return;
   const change = pendingDisplayChange;
   pendingDisplayChange = { kind: 'display-added' };
+  displayIdentifier.dismiss();
+  if (tempUnmirrorSwitching) {
+    mirrorOverrideDisplayId = null;
+    optimisticHideActive = true;
+    lastPointerSyncEligible = false;
+    clearStagePointer();
+    drag = null;
+    dragTarget = null;
+    miniDrag = null;
+    presenterWin.hide();
+    if (cardsHud && !cardsHud.isDestroyed() && cardsHud.isVisible()) cardsHud.hide();
+    if (miniWindow && !miniWindow.isDestroyed() && miniWindow.isVisible()) miniWindow.hide();
+    return;
+  }
   const action = classifyDisplayChange(change.kind, change.changedMetrics);
+  const currentlyFused = currentVisibility().resolved.safety.fused;
+  const topologyRiskChange =
+    change.kind === 'display-added' ||
+    change.kind === 'display-removed' ||
+    (change.kind === 'display-metrics-changed' && action.optimisticHide);
+  if (topologyRiskChange) {
+    // Session-scoped mirror overrides MUST be revoked automatically on any display topology change.
+    mirrorOverrideDisplayId = null;
+  }
   const shouldOptimisticHide =
-    mirrorFuseEnabled && !mirrorFused && (action.optimisticHide || change.kind === 'startup');
+    mirrorFuseEnabled &&
+    (!currentlyFused || !lastKnownMirrorFused) &&
+    (action.optimisticHide || change.kind === 'startup');
   const effectiveDebounceMs = shouldOptimisticHide || optimisticHideActive ? 0 : action.debounceMs;
 
   clearTimeout(displayCheckTimer);
@@ -1679,6 +2895,8 @@ function onDisplaysChanged() {
   // display count — macOS mirroring and Windows Duplicate merge screens into 1 logical display.
   if (shouldOptimisticHide) {
     optimisticHideActive = true;
+    lastPointerSyncEligible = false;
+    clearStagePointer();
     drag = null;
     dragTarget = null;
     miniDrag = null;
@@ -1694,15 +2912,16 @@ function onDisplaysChanged() {
         placeHuds();
         if (!miniDrag) placeMiniWindow();
         const displaysNow = screen.getAllDisplays();
-        const suspectMirrored = hasOverlappingDisplayBounds(displaysNow);
-        const probe = mirrorFuseEnabled
-          ? await probeDisplayMirroring().catch((): DisplayMirrorProbe => 'unknown')
-          : 'extended';
+        const prevFingerprint = currentTopology.fingerprint;
+        const prevMirrorFused = lastKnownMirrorFused;
+        const nextTopology = await probeTopologySnapshot(displaysNow);
         if (quitting || seq !== displayCheckSeq) return;
-        const prevMirrorFused = mirrorFused;
-        mirrorFused = resolveMirrorFuseState(mirrorFuseEnabled, mirrorFused, probe, suspectMirrored);
+        currentTopology = nextTopology;
+        if (prevFingerprint !== nextTopology.fingerprint) {
+          mirrorOverrideDisplayId = null;
+        }
         // Relocate active Stage first while optimisticHideActive still guards overlays from flashing
-        // via stage's `shown` event, preserving the user's swapped display choice.
+        // via stage's `shown` event, preserving the user's configured display assignment.
         if (stage.active && typeof stage.relocateDisplay === 'function') {
           await stage.relocateDisplay().catch((err) => {
             console.warn('[display] stage.relocateDisplay failed:', err);
@@ -1710,20 +2929,25 @@ function onDisplaysChanged() {
           if (quitting || seq !== displayCheckSeq) return;
         }
         optimisticHideActive = false;
+        const vis = currentVisibility();
+        const nextMirrorFused = vis.resolved.safety.fused;
+        lastKnownMirrorFused = nextMirrorFused;
         const recovery = applyMirrorFusedRecovery(
           runtimeState,
-          currentVisibility().ctx.presentation.active,
-          mirrorFused,
+          vis.presentationActive,
+          nextMirrorFused,
         );
         runtimeState = recovery.state;
         placeHuds();
         if (!miniDrag) placeMiniWindow();
-        console.log(`[display] ${Date.now()} probe=${probe} mirrorFused=${mirrorFused} bounds=${JSON.stringify(hudBounds())}`);
+        console.log(
+          `[display] ${Date.now()} probeStatus=${nextTopology.probeStatus} topology=${vis.displayCtx.topology} mirrorFused=${nextMirrorFused} safe=[${nextTopology.safeDisplayIds.join(',')}] mirrored=[${nextTopology.mirroredDisplayIds.join(',')}] bounds=${JSON.stringify(hudBounds())}`,
+        );
         applyVisibility();
         if (recovery.restorePrep) {
           showPrepWindow();
         }
-        if (!prevMirrorFused && mirrorFused) {
+        if (!prevMirrorFused && nextMirrorFused) {
           prep.pushNotice('warning', tr('检测到屏幕镜像，已自动隐藏提词窗口与放映小窗以防投屏泄露'));
           try {
             if (typeof Notification?.isSupported === 'function' && Notification.isSupported()) {
@@ -1876,12 +3100,10 @@ function onHudDrag(phase: 'start' | 'move' | 'end') {
   if (phase === 'move') {
     let nextX = Math.round(drag.window.x + x - drag.pointer.x);
     let nextY = Math.round(drag.window.y + y - drag.pointer.y);
-    const { ctx, resolved } = currentVisibility();
-    if (resolved.safeOverlayDisplayId !== null) {
-      const displays = screen.getAllDisplays();
-      const internal = findInternalDisplay();
+    const vis = currentVisibility();
+    if (vis.resolved.safeOverlayDisplayId !== null || vis.displayCtx.mirroredDisplayIds.length > 0) {
       const cursorDisplay = screen.getDisplayNearestPoint({ x, y });
-      const safeDisplay = resolveSafeOverlayDisplay(cursorDisplay, displays, internal, ctx, resolved);
+      const { display: safeDisplay } = resolveSafeDisplayForOverlay(cursorDisplay, vis);
       const area = safeDisplay.workArea;
       const winBounds = win.getBounds();
       const maxX = Math.max(area.x, area.x + area.width - winBounds.width);
@@ -1898,9 +3120,12 @@ function onHudDrag(phase: 'start' | 'move' | 'end') {
     }
     return;
   }
-  const { display, dock } = dragLanding();
+  const { display, dock, clamped } = dragLanding();
   drag = null;
   dragTarget = null;
+  if (clamped) {
+    notifyDisplayFenceBlocked();
+  }
   landHud(display, dock);
 }
 
@@ -1913,11 +3138,8 @@ function onMiniDrag(phase: 'start' | 'move' | 'end') {
     return;
   }
   if (!miniDrag) return;
-  const displays = screen.getAllDisplays();
-  const internal = findInternalDisplay();
-  const { ctx, resolved } = currentVisibility();
   const cursorDisplay = screen.getDisplayNearestPoint(cursor);
-  const safeDisplay = resolveSafeOverlayDisplay(cursorDisplay, displays, internal, ctx, resolved);
+  const { display: safeDisplay, clamped } = resolveSafeDisplayForOverlay(cursorDisplay);
   const bounds = dragMiniBounds(miniDrag, cursor, miniHeight, safeDisplay.workArea);
   miniCustomPos = { x: bounds.x, y: bounds.y };
   miniWindow.setBounds(bounds);
@@ -1925,6 +3147,9 @@ function onMiniDrag(phase: 'start' | 'move' | 'end') {
     miniDrag = null;
     clearMiniPosSaveTimer();
     persistMiniCustomPosNow(miniCustomPos);
+    if (clamped) {
+      notifyDisplayFenceBlocked();
+    }
   } else {
     scheduleSaveMiniCustomPos(miniCustomPos);
   }
@@ -2043,11 +3268,8 @@ function registerIpc() {
     miniHeight = next;
     if (miniDrag) {
       const cursor = screen.getCursorScreenPoint();
-      const displays = screen.getAllDisplays();
-      const internal = findInternalDisplay();
-      const { ctx, resolved } = currentVisibility();
       const cursorDisplay = screen.getDisplayNearestPoint(cursor);
-      const safeDisplay = resolveSafeOverlayDisplay(cursorDisplay, displays, internal, ctx, resolved);
+      const { display: safeDisplay } = resolveSafeDisplayForOverlay(cursorDisplay);
       const bounds = dragMiniBounds(miniDrag, cursor, miniHeight, safeDisplay.workArea);
       miniCustomPos = { x: bounds.x, y: bounds.y };
       miniWindow!.setBounds(bounds);
@@ -2087,7 +3309,12 @@ function registerIpc() {
   handleIpc(
     'prep',
     'prep:start-slideshow',
-    async (_event, sourcePath: string, slide?: number, options?: { player?: 'stage' | 'powerpoint' }) => {
+    async (
+      _event,
+      sourcePath: string,
+      slide?: number,
+      options?: { player?: 'stage' | 'powerpoint'; displayConfig?: Partial<PresentationDisplayConfig> },
+    ) => {
       const preferPowerPoint = options?.player === 'powerpoint';
       if (!preferPowerPoint) {
         const deck =
@@ -2096,14 +3323,29 @@ function registerIpc() {
             : await findDeckFor(path.basename(sourcePath), sourcePath);
         if (canPresentInStage(sourcePath, deck)) {
           const seq = ++deckLookupSeq;
-          await runStageWithLiveDeck(seq, deck ?? null, false, () => stage.start(sourcePath, deck, slide ?? 1));
+          await runStageWithLiveDeck(
+            seq,
+            deck ?? null,
+            false,
+            () => stage.start(sourcePath, deck, slide ?? 1),
+            options?.displayConfig,
+          );
           return;
         }
       }
       stage.close();
-      const useDualExtended = !mirrorFused && !optimisticHideActive && screen.getAllDisplays().length > 1;
-      await startSlideShow(sourcePath, slide, useDualExtended);
-      await prep.refreshPresentations();
+      const prevOverride = sessionDisplayConfigOverride;
+      applyInlineDisplayConfigOption(options?.displayConfig);
+      try {
+        const vis = currentVisibility();
+        const useDualExtended =
+          !vis.resolved.safety.fused && !optimisticHideActive && screen.getAllDisplays().length > 1;
+        await startSlideShow(sourcePath, slide, useDualExtended);
+        await prep.refreshPresentations();
+      } catch (err) {
+        sessionDisplayConfigOverride = prevOverride;
+        throw err;
+      }
     },
   );
   handleIpc('prep', 'prep:delete-deck', async (_event, id: string) => {
@@ -2164,6 +3406,9 @@ function registerIpc() {
   );
   handleIpc('prep', 'prep:generate-deck-scripts', (_event, opts?: StudioGenerateScriptsOptions) =>
     deckScript.generateDeckScripts(opts),
+  );
+  handleIpc('prep', 'prep:run-fact-check', (_event, deckId?: string) =>
+    prep.runFactCheck(typeof deckId === 'string' ? deckId : undefined),
   );
   handleIpc('prep', 'rehearsal:list', (_event, deckId: string) => (isSafeDeckId(deckId) ? listRehearsals(deckId) : []));
   handleIpc('prep', 'rehearsal:delete', (_event, deckId: string, id: string) => isSafeDeckId(deckId) && removeRehearsal(deckId, id));
@@ -2236,10 +3481,10 @@ function registerIpc() {
   handleIpc('prep-or-mini', 'meeting:get-state', () => meeting.state());
   handleIpc('prep', 'meeting:get', (_event, id: string) => meeting.peekMeeting(id));
   handleIpc('prep', 'meeting:open', (_event, id: string | null) => meeting.openMeeting(id));
-  handleIpc('prep-or-mini', 'meeting:start', (_event, opts: { mode: 'online' | 'offline'; projectId?: string | null; title?: string }) =>
+  handleIpc('prep-mini-presenter', 'meeting:start', (_event, opts: { mode: 'online' | 'offline'; projectId?: string | null; title?: string }) =>
     meeting.startRecording(opts),
   );
-  handleIpc('prep-or-mini', 'meeting:stop', () => meeting.stopRecording());
+  handleIpc('prep-mini-presenter', 'meeting:stop', () => meeting.stopRecording());
   handleIpc('prep-or-mini', 'meeting:pause', () => meeting.pauseRecording());
   handleIpc('prep-or-mini', 'meeting:resume', () => meeting.resumeRecording());
   handleIpc('prep-or-mini', 'meeting:discard', () => meeting.discardRecording());
@@ -2317,6 +3562,8 @@ function registerIpc() {
 
   handleIpc('prep', 'settings:update', async (_event, patch: SettingsPatch) => {
     const prevMode = mode;
+    const prevPolicy = displayPolicySettings();
+    const prevStageDisplayId = currentVisibility().resolved.stageDisplayId;
     await updateSettings(patch);
     if (patch.shortcuts) {
       shortcutsSuspended = false;
@@ -2326,6 +3573,13 @@ function registerIpc() {
     if (patch.prompter?.mode !== undefined && nextPrompter.mode !== prevMode) {
       mode = nextPrompter.mode;
       hudHeight = Math.min(hudHeight, hudMaxHeight());
+    }
+    if (patch.displayPolicy !== undefined && displayPolicySettings() !== prevPolicy) {
+      // Policy changes automatically revoke any session-only mirror override.
+      mirrorOverrideDisplayId = null;
+    }
+    if (patch.pointer !== undefined && stagePointerSettings().mode === 'off') {
+      clearStagePointer();
     }
     prep.settingsChanged();
     if (
@@ -2339,10 +3593,32 @@ function registerIpc() {
     ) {
       syncAssetVisionConfig();
     }
-    if (patch.coach || patch.pace || patch.llm || patch.shortcuts || patch.console || patch.prompter) {
+    if (patch.displayPolicy !== undefined || patch.displayProfiles !== undefined) {
+      await applyDisplayConfigLive(prevStageDisplayId);
+      return;
+    }
+    if (
+      patch.coach ||
+      patch.pace ||
+      patch.llm ||
+      patch.shortcuts ||
+      patch.console ||
+      patch.prompter ||
+      patch.pointer ||
+      patch.autoExtendOnFullMirror !== undefined
+    ) {
       pushHudStatus();
     }
-    if (patch.hud || patch.prompter || patch.console) {
+    if (
+      patch.hud ||
+      patch.prompter ||
+      patch.console ||
+      patch.pointer ||
+      patch.autoExtendOnFullMirror !== undefined
+    ) {
+      if (patch.console && typeof patch.console.fillScreen === 'boolean') {
+        syncPresenterFillScreenLive(consoleSettings().fillScreen);
+      }
       placeHuds();
       if (!miniDrag) placeMiniWindow();
       pushHudStatus();
@@ -2575,10 +3851,21 @@ function registerIpc() {
   handleIpc('presenter', 'presenter:get-state', () => presenterState());
   handleIpc('prep-mini-presenter', 'presenter:set-prefer-hud', (_event, prefer: boolean) => setPresenterPreferHud(Boolean(prefer)));
   handleIpc('mini-or-presenter', 'presenter:swap-displays', () => swapPresenterDisplays());
+  handleIpc('prep-mini-presenter', 'presenter:set-fill-screen', async (_event, rawFill?: unknown): Promise<boolean> => {
+    const nextFill = typeof rawFill === 'boolean' ? rawFill : !consoleSettings().fillScreen;
+    await updateSettings({ console: { fillScreen: nextFill } });
+    const resolvedFill = consoleSettings().fillScreen;
+    syncPresenterFillScreenLive(resolvedFill);
+    prep.settingsChanged();
+    pushHudStatus();
+    pushLiveState();
+    return resolvedFill;
+  });
   handleIpc('presenter', 'presenter:update-prefs', async (_event, rawPatch: unknown) => {
     if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) return;
     const obj = rawPatch as Record<string, unknown>;
     const safePatch: SettingsPatch = {};
+    let fillScreenChanged: boolean | undefined;
     if (obj.console && typeof obj.console === 'object' && !Array.isArray(obj.console)) {
       const c = obj.console as Record<string, unknown>;
       const safeConsole: Partial<ConsoleSettings> = {};
@@ -2587,6 +3874,16 @@ function registerIpc() {
       }
       if (typeof c.fontSize === 'number' && Number.isFinite(c.fontSize)) {
         safeConsole.fontSize = Math.max(16, Math.min(30, Math.round(c.fontSize)));
+      }
+      if (typeof c.fillScreen === 'boolean') {
+        safeConsole.fillScreen = c.fillScreen;
+        fillScreenChanged = c.fillScreen;
+      }
+      if (typeof c.splitRatio === 'number' && Number.isFinite(c.splitRatio)) {
+        safeConsole.splitRatio = clampConsoleSplitRatio(c.splitRatio);
+      }
+      if (typeof c.slideStripOpen === 'boolean') {
+        safeConsole.slideStripOpen = c.slideStripOpen;
       }
       if (Object.keys(safeConsole).length > 0) {
         safePatch.console = safeConsole;
@@ -2598,11 +3895,185 @@ function registerIpc() {
         safePatch.prompter = { scriptLayout: p.scriptLayout };
       }
     }
-    if (!safePatch.console && !safePatch.prompter) return;
+    if (obj.pointer && typeof obj.pointer === 'object' && !Array.isArray(obj.pointer)) {
+      const ptr = obj.pointer as Record<string, unknown>;
+      const safePointer: Partial<StagePointerPrefs> = {};
+      if (ptr.mode === 'hover' || ptr.mode === 'press' || ptr.mode === 'off') {
+        safePointer.mode = ptr.mode;
+      }
+      if (ptr.style === 'laser' || ptr.style === 'cursor') {
+        safePointer.style = ptr.style;
+      }
+      if (Object.keys(safePointer).length > 0) {
+        safePatch.pointer = safePointer;
+      }
+    }
+    if (!safePatch.console && !safePatch.prompter && !safePatch.pointer) return;
     await updateSettings(safePatch);
+    if (typeof fillScreenChanged === 'boolean') {
+      syncPresenterFillScreenLive(consoleSettings().fillScreen);
+    }
+    if (safePatch.pointer && stagePointerSettings().mode === 'off') {
+      clearStagePointer();
+    }
     prep.settingsChanged();
     pushHudStatus();
     pushLiveState();
+  });
+
+  // 60fps fire-and-forget live pointer sync from Presenter Console -> Stage Player.
+  ipcMain.on('presenter:pointer', (event, rawPayload: unknown) => {
+    if (!isPresenterSender(event)) return;
+    if (!stage.active || !lastPointerSyncEligible || stagePointerSettings().mode === 'off') {
+      clearStagePointer();
+      return;
+    }
+    const sanitized = sanitizeStagePointerPayload(rawPayload);
+    if (!sanitized) return;
+    if (typeof stage.sendPointer === 'function') {
+      stage.sendPointer(sanitized);
+    }
+  });
+
+  // Decoupled Multi-Display Topology, Per-Display Mirror Safety & Stage Pointer IPC.
+  handleIpc('prep-mini-presenter', 'display:get-topology', async (_event, rawOpts?: unknown) => {
+    const refresh =
+      Boolean(rawOpts && typeof rawOpts === 'object' && !Array.isArray(rawOpts) && (rawOpts as { refresh?: unknown }).refresh === true);
+    if (refresh) {
+      await refreshTopologyNow();
+    }
+    return buildDisplayTopologyInfo();
+  });
+  handleIpc('prep-mini-presenter', 'display:set-config', async (_event, rawPatch?: unknown) => {
+    if (tempUnmirrorSwitching) {
+      return buildDisplayTopologyInfo();
+    }
+    if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
+      return buildDisplayTopologyInfo();
+    }
+    const rec = rawPatch as Record<string, unknown>;
+    const reset = rec.reset === true;
+    const patch = parsePresentationDisplayConfigPatch(rec);
+    const prevStageDisplayId = currentVisibility().resolved.stageDisplayId;
+    const prevMode = activeDisplayConfig().prompterMode;
+    sessionDisplayConfigOverride = null;
+    if (reset) {
+      if (tempUnmirrorSession) {
+        tempUnmirrorRouting = null;
+      } else {
+        await resetDisplayProfile(currentTopology.fingerprint);
+      }
+      if (stage.active) {
+        runtimeState = applySetDualSurface(runtimeState, 'console');
+      } else if (presentationActive && prevMode === 'none') {
+        runtimeState = applySetPrompterVisible(runtimeState, true, true);
+      }
+    } else if (patch) {
+      if (tempUnmirrorSession) {
+        const nextRouting = { ...(tempUnmirrorRouting ?? {}) };
+        if (patch.stageDisplayId !== undefined) nextRouting.stageDisplayId = patch.stageDisplayId;
+        if (patch.prompterDisplayId !== undefined) nextRouting.prompterDisplayId = patch.prompterDisplayId;
+        tempUnmirrorRouting = nextRouting;
+        if (patch.prompterMode !== undefined) {
+          sessionDisplayConfigOverride = { prompterMode: patch.prompterMode };
+        }
+      } else {
+        await saveDisplayProfile(currentTopology.fingerprint, patch);
+      }
+      if (patch.prompterMode === 'console' || patch.prompterMode === 'hud') {
+        if (stage.active) {
+          runtimeState = applySetDualSurface(runtimeState, patch.prompterMode);
+        } else if (presentationActive) {
+          runtimeState = applySetPrompterVisible(runtimeState, true, true);
+        }
+      } else if (patch.prompterMode === 'none' && presentationActive) {
+        runtimeState = applySetPrompterVisible(runtimeState, false, true);
+      }
+    }
+    await applyDisplayConfigLive(prevStageDisplayId);
+    return buildDisplayTopologyInfo();
+  });
+  handleIpc('prep-mini-presenter', 'display:identify', () => {
+    const vis = currentVisibility();
+    displayIdentifier.identify(currentTopology, {
+      stageDisplayId: vis.resolved.stageDisplayId,
+      prompterDisplayId: vis.resolved.prompterDisplayId,
+    });
+  });
+  handleIpc('prep-mini-presenter', 'display:set-mirror-override', (_event, rawArg?: unknown) => {
+    if (tempUnmirrorSwitching) {
+      return buildDisplayTopologyInfo();
+    }
+    const rawId =
+      rawArg !== null && typeof rawArg === 'object' && !Array.isArray(rawArg)
+        ? (rawArg as { displayId?: unknown }).displayId
+        : rawArg;
+    const prevOverride = mirrorOverrideDisplayId;
+    if (rawId === null || rawId === undefined) {
+      mirrorOverrideDisplayId = null;
+      clearStagePointer();
+      if (prevOverride !== null) {
+        prep.pushNotice('info', tr('已撤销镜像屏临时放行，恢复安全隔离保护'));
+      }
+    } else if (
+      typeof rawId === 'number' &&
+      Number.isSafeInteger(rawId) &&
+      screen.getAllDisplays().some((d) => d.id === rawId)
+    ) {
+      mirrorOverrideDisplayId = rawId;
+      prep.pushNotice('warning', tr('已临时允许在镜像屏显示提词（仅本次会话生效，屏幕变化将自动撤销）'));
+    } else {
+      mirrorOverrideDisplayId = null;
+      clearStagePointer();
+    }
+    const vis = currentVisibility();
+    lastKnownMirrorFused = vis.resolved.safety.fused;
+    placeHuds();
+    if (!miniDrag) placeMiniWindow();
+    applyVisibility(true);
+    pushHudStatus();
+    pushLiveState();
+    return buildDisplayTopologyInfo();
+  });
+  handleIpc('prep-mini-presenter', 'display:set-pointer-prefs', async (_event, rawPatch?: unknown) => {
+    if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
+      return stagePointerSettings();
+    }
+    const ptr = rawPatch as Record<string, unknown>;
+    const safePointer: Partial<StagePointerPrefs> = {};
+    if (ptr.mode === 'hover' || ptr.mode === 'press' || ptr.mode === 'off') {
+      safePointer.mode = ptr.mode;
+    }
+    if (ptr.style === 'laser' || ptr.style === 'cursor') {
+      safePointer.style = ptr.style;
+    }
+    if (Object.keys(safePointer).length > 0) {
+      await updateSettings({ pointer: safePointer });
+      if (stagePointerSettings().mode === 'off') {
+        clearStagePointer();
+      }
+      prep.settingsChanged();
+      pushHudStatus();
+      pushLiveState();
+    }
+    return stagePointerSettings();
+  });
+  handleIpc('prep-mini-presenter', 'display:enter-temp-extend', async () => {
+    const res = await enterTempExtendMode({ reason: 'manual' });
+    return {
+      ...res,
+      info: buildDisplayTopologyInfo(),
+    };
+  });
+  handleIpc('prep-mini-presenter', 'display:restore-temp-mirror', async () => {
+    const res = await restoreTempMirrorMode({ reason: 'manual' });
+    return {
+      ok: res.ok,
+      restored: res.restored,
+      ...(res.reason !== undefined ? { reason: res.reason } : {}),
+      ...(res.error !== undefined ? { error: res.error } : {}),
+      info: buildDisplayTopologyInfo(),
+    };
   });
 
   // PPT 创作坊 (HTML Deck Studio) IPC.
@@ -2668,36 +4139,51 @@ function registerIpc() {
     ) => studio.importPptxForRedesign(pptxPath, opts),
   );
   handleIpc('prep', 'studio:rename-project', (_event, id: string, title: string) => studio.renameProject(id, title));
-  handleIpc('prep', 'studio:start-project-show', async (_event, id: string, fromSlide?: number) => {
-    let project: StudioProject | null = null;
-    if (studio.project?.id !== id && !studio.isRunning) {
-      await studio.openProject(id);
-      project = studio.project?.id === id ? studio.project : null;
-    } else {
-      project = studio.project?.id === id ? studio.project : await loadStudioProject(id);
-    }
-    const htmlPath = project ? studioDeckHtmlPath(project.id) : '';
-    if (!project || project.slides.length === 0 || !existsSync(htmlPath)) {
-      prep.pushNotice('warning', tr('该方案尚未生成可放映的幻灯片'));
-      return;
-    }
-    const seq = ++deckLookupSeq;
-    const preview = studio.buildPreviewDeck(project);
-    const hiddenSlides = project.slides
-      .map((s, idx) => (s.skip ? idx + 1 : 0))
-      .filter((n) => n > 0);
-    await runStageWithLiveDeck(seq, preview ?? null, Boolean(preview), async () => {
-      await stage.startStudioHtml({
-        studioId: project.id,
-        htmlPath,
-        name: project.title,
-        total: project.slides.length,
-        deckId: preview?.id,
-        fromSlide: fromSlide ?? 1,
-        ...(hiddenSlides.length ? { hiddenSlides } : {}),
-      });
-    });
-  });
+  handleIpc(
+    'prep',
+    'studio:start-project-show',
+    async (
+      _event,
+      id: string,
+      fromSlide?: number,
+      options?: { displayConfig?: Partial<PresentationDisplayConfig> },
+    ) => {
+      let project: StudioProject | null = null;
+      if (studio.project?.id !== id && !studio.isRunning) {
+        await studio.openProject(id);
+        project = studio.project?.id === id ? studio.project : null;
+      } else {
+        project = studio.project?.id === id ? studio.project : await loadStudioProject(id);
+      }
+      const htmlPath = project ? studioDeckHtmlPath(project.id) : '';
+      if (!project || project.slides.length === 0 || !existsSync(htmlPath)) {
+        prep.pushNotice('warning', tr('该方案尚未生成可放映的幻灯片'));
+        return;
+      }
+      const seq = ++deckLookupSeq;
+      const preview = studio.buildPreviewDeck(project);
+      const hiddenSlides = project.slides
+        .map((s, idx) => (s.skip ? idx + 1 : 0))
+        .filter((n) => n > 0);
+      await runStageWithLiveDeck(
+        seq,
+        preview ?? null,
+        Boolean(preview),
+        async () => {
+          await stage.startStudioHtml({
+            studioId: project.id,
+            htmlPath,
+            name: project.title,
+            total: project.slides.length,
+            deckId: preview?.id,
+            fromSlide: fromSlide ?? 1,
+            ...(hiddenSlides.length ? { hiddenSlides } : {}),
+          });
+        },
+        options?.displayConfig,
+      );
+    },
+  );
   handleIpc('prep', 'studio:export-project-pdf', async (_event, id: string) => {
     const project = studio.project?.id === id ? studio.project : await loadStudioProject(id);
     if (!project || project.slides.length === 0) {
@@ -3217,6 +4703,35 @@ function registerIpc() {
     studio.writeSidecar(fileName, content, expectedProjectId),
   );
   handleIpc('prep', 'studio:run-check', () => studio.runLayoutCheck());
+  handleIpc('prep', 'studio:run-fact-check', (_event, projectId?: string) =>
+    studio.runFactCheck(typeof projectId === 'string' ? projectId : undefined),
+  );
+  handleIpc(
+    'prep',
+    'studio:list-backflow-brief-files',
+    (_event, projectId?: string, targetWikiId?: string) =>
+      studio.listBackflowBriefFiles(
+        typeof projectId === 'string' ? projectId : undefined,
+        typeof targetWikiId === 'string' ? targetWikiId : undefined,
+      ),
+  );
+  handleIpc(
+    'prep',
+    'studio:backflow-brief-to-wiki',
+    (_event, projectId?: string, opts?: StudioBackflowBriefOptions) => {
+      const safeOpts: StudioBackflowBriefOptions | undefined =
+        opts && typeof opts === 'object' && !Array.isArray(opts)
+          ? {
+              ...(Array.isArray(opts.fileNames)
+                ? { fileNames: opts.fileNames.filter((n): n is string => typeof n === 'string') }
+                : {}),
+              ...(typeof opts.targetWikiId === 'string' ? { targetWikiId: opts.targetWikiId } : {}),
+              ...(typeof opts.force === 'boolean' ? { force: opts.force } : {}),
+            }
+          : undefined;
+      return studio.backflowBriefFilesToWiki(typeof projectId === 'string' ? projectId : undefined, safeOpts);
+    },
+  );
   handleIpc('prep', 'studio:export-pdf', async () => {
     const title = sanitizeDialogFilename(studio.project?.title, tr('演示方案'));
     const options: Electron.SaveDialogOptions = {
@@ -3278,30 +4793,44 @@ function registerIpc() {
     }
     return ok;
   });
-  handleIpc('prep', 'studio:start-preview-show', async (_event, fromSlide?: number) => {
-    const project = studio.project;
-    const htmlPath = project ? studioDeckHtmlPath(project.id) : '';
-    if (!project || project.slides.length === 0 || !existsSync(htmlPath)) {
-      prep.pushNotice('warning', tr('该方案尚未生成可放映的幻灯片'));
-      return;
-    }
-    const seq = ++deckLookupSeq;
-    const preview = studio.buildPreviewDeck(project);
-    const hiddenSlides = project.slides
-      .map((s, idx) => (s.skip ? idx + 1 : 0))
-      .filter((n) => n > 0);
-    await runStageWithLiveDeck(seq, preview ?? null, Boolean(preview), async () => {
-      await stage.startStudioHtml({
-        studioId: project.id,
-        htmlPath,
-        name: project.title,
-        total: project.slides.length,
-        deckId: preview?.id,
-        fromSlide: fromSlide ?? 1,
-        ...(hiddenSlides.length ? { hiddenSlides } : {}),
-      });
-    });
-  });
+  handleIpc(
+    'prep',
+    'studio:start-preview-show',
+    async (
+      _event,
+      fromSlide?: number,
+      options?: { displayConfig?: Partial<PresentationDisplayConfig> },
+    ) => {
+      const project = studio.project;
+      const htmlPath = project ? studioDeckHtmlPath(project.id) : '';
+      if (!project || project.slides.length === 0 || !existsSync(htmlPath)) {
+        prep.pushNotice('warning', tr('该方案尚未生成可放映的幻灯片'));
+        return;
+      }
+      const seq = ++deckLookupSeq;
+      const preview = studio.buildPreviewDeck(project);
+      const hiddenSlides = project.slides
+        .map((s, idx) => (s.skip ? idx + 1 : 0))
+        .filter((n) => n > 0);
+      await runStageWithLiveDeck(
+        seq,
+        preview ?? null,
+        Boolean(preview),
+        async () => {
+          await stage.startStudioHtml({
+            studioId: project.id,
+            htmlPath,
+            name: project.title,
+            total: project.slides.length,
+            deckId: preview?.id,
+            fromSlide: fromSlide ?? 1,
+            ...(hiddenSlides.length ? { hiddenSlides } : {}),
+          });
+        },
+        options?.displayConfig,
+      );
+    },
+  );
 
   // Project Knowledge Base (LLM Wiki)
   handleIpc('prep', 'wiki:get-state', () => wiki.state());
@@ -3326,6 +4855,19 @@ function registerIpc() {
   handleIpc('prep', 'wiki:update-page', (_event, id: string, slug: WikiPageSlug, markdown: string) =>
     wiki.updatePage(id, slug, markdown),
   );
+  handleIpc('prep', 'wiki:list-snapshots', (_event, id: string, slug: WikiPageSlug) =>
+    typeof id === 'string' && typeof slug === 'string' ? wiki.listPageSnapshots(id, slug) : [],
+  );
+  handleIpc('prep', 'wiki:read-snapshot', (_event, id: string, slug: WikiPageSlug, snapshotId: string) =>
+    typeof id === 'string' && typeof slug === 'string' && typeof snapshotId === 'string'
+      ? wiki.readPageSnapshot(id, slug, snapshotId)
+      : null,
+  );
+  handleIpc('prep', 'wiki:restore-snapshot', (_event, id: string, slug: WikiPageSlug, snapshotId: string) =>
+    typeof id === 'string' && typeof slug === 'string' && typeof snapshotId === 'string'
+      ? wiki.restorePageSnapshot(id, slug, snapshotId)
+      : null,
+  );
   handleIpc('prep', 'wiki:choose-files', async (_event, id: string) => {
     const options: Electron.OpenDialogOptions = {
       title: tr('导入项目知识库资料'),
@@ -3337,12 +4879,83 @@ function registerIpc() {
     if (result.canceled || result.filePaths.length === 0) return wiki.state().activeWiki;
     return wiki.ingestFiles(id, result.filePaths);
   });
-  handleIpc('prep', 'wiki:ingest-paths', (_event, id: string, filePaths: string[]) => wiki.ingestFiles(id, filePaths));
+  handleIpc('prep', 'wiki:ingest-paths', (_event, id: string, filePaths: string[], opts?: WikiIngestOptions) => {
+    if (typeof id !== 'string' || !Array.isArray(filePaths)) return null;
+    const safePaths = filePaths.filter((p): p is string => typeof p === 'string');
+    const safeOpts: WikiIngestOptions | undefined =
+      opts && typeof opts === 'object' && !Array.isArray(opts)
+        ? {
+            ...(opts.mode === 'auto' || opts.mode === 'update' || opts.mode === 'duplicate'
+              ? { mode: opts.mode }
+              : {}),
+            ...(typeof opts.force === 'boolean' ? { force: opts.force } : {}),
+          }
+        : undefined;
+    return wiki.ingestFiles(id, safePaths, safeOpts);
+  });
   handleIpc('prep', 'wiki:ingest-note', (_event, id: string, title: string, text: string) =>
     wiki.ingestNote(id, title, text),
   );
   handleIpc('prep', 'wiki:read-raw', (_event, id: string, sourceId: string) => wiki.readRawSource(id, sourceId));
-  handleIpc('prep', 'wiki:delete-raw', (_event, id: string, sourceId: string) => wiki.deleteRawSource(id, sourceId));
+  handleIpc('prep', 'wiki:count-source-citations', (_event, id: string, sourceId: string) =>
+    typeof id === 'string' && typeof sourceId === 'string'
+      ? wiki.countSourceCitations(id, sourceId)
+      : {
+          sourceId: typeof sourceId === 'string' ? sourceId : '',
+          sourceName: '',
+          totalCitations: 0,
+          removableLines: 0,
+          sharedLines: 0,
+          conflictCount: 0,
+          byPage: [],
+        },
+  );
+  handleIpc(
+    'prep',
+    'wiki:delete-raw',
+    (_event, id: string, sourceId: string, opts?: WikiDeleteSourceOptions) => {
+      if (typeof id !== 'string' || typeof sourceId !== 'string') return null;
+      const safeOpts: WikiDeleteSourceOptions | undefined =
+        opts && typeof opts === 'object' && !Array.isArray(opts)
+          ? { ...(typeof opts.purgeFacts === 'boolean' ? { purgeFacts: opts.purgeFacts } : {}) }
+          : undefined;
+      return wiki.deleteRawSource(id, sourceId, safeOpts);
+    },
+  );
+  handleIpc(
+    'prep',
+    'wiki:delete-raw-detailed',
+    (_event, id: string, sourceId: string, opts?: WikiDeleteSourceOptions) => {
+      if (typeof id !== 'string' || typeof sourceId !== 'string') {
+        return {
+          wiki: null,
+          removedFactLines: 0,
+          updatedCitationLines: 0,
+          removedConflicts: 0,
+          affectedSlugs: [],
+        };
+      }
+      const safeOpts: WikiDeleteSourceOptions | undefined =
+        opts && typeof opts === 'object' && !Array.isArray(opts)
+          ? { ...(typeof opts.purgeFacts === 'boolean' ? { purgeFacts: opts.purgeFacts } : {}) }
+          : undefined;
+      return wiki.deleteRawSourceDetailed(id, sourceId, safeOpts);
+    },
+  );
+  handleIpc('prep', 'wiki:get-fact-ledger', (_event, id: string) =>
+    typeof id === 'string' ? wiki.getFactLedger(id) : null,
+  );
+  handleIpc('prep', 'wiki:get-impact-report', (_event, id: string) =>
+    typeof id === 'string' ? wiki.getImpactReport(id) : null,
+  );
+  handleIpc('prep', 'wiki:dismiss-impact-report', (_event, id: string) =>
+    typeof id === 'string' ? wiki.dismissImpactReport(id) : false,
+  );
+  handleIpc('prep', 'wiki:refresh-impact-report', (_event, id: string, changes?: WikiFactChange[]) => {
+    if (typeof id !== 'string') return null;
+    const safeChanges = Array.isArray(changes) ? changes : undefined;
+    return wiki.refreshImpactReport(id, safeChanges);
+  });
   handleIpc(
     'prep',
     'wiki:capture-qa',
@@ -3785,7 +5398,15 @@ app.whenReady().then(async () => {
   });
   stage.on('shown', raiseHuds);
   stage.on('closed', ({ path: closedPath, slide }: { path: string; slide: number }) => {
+    sessionDisplayConfigOverride = null;
+    lastPointerSyncEligible = false;
+    clearStagePointer();
     presenterWin.close();
+    if (!quitting && (tempUnmirrorSession || tempUnmirrorSwitching)) {
+      void restoreTempMirrorMode({ reason: 'stage-close' }).catch((err) => {
+        console.warn('[display] stage-close restoreTempMirrorMode failed:', err);
+      });
+    }
     if (prep.deck && samePresentation(prep.deck.sourcePath, closedPath)) {
       pdfSlide = slide;
     }
@@ -3857,8 +5478,24 @@ app.whenReady().then(async () => {
   screen.on('display-removed', handleDisplayRemoved);
   screen.on('display-metrics-changed', handleDisplayMetricsChanged);
   screenListenersAttached = true;
-  pendingDisplayChange = { kind: 'startup' };
-  onDisplaysChanged();
+  tempUnmirrorSwitching = true;
+  void serializeTempMirrorOp(async () => {
+    try {
+      const recovered = await displayMirrorSwitcher.recoverStaleSessionOnStartup();
+      if (quitting) return;
+      if (recovered?.restored) {
+        prep.pushNotice('info', tr('已恢复上次异常中断前临时解除的屏幕镜像'));
+      }
+    } catch (err) {
+      console.warn('[display] recoverStaleSessionOnStartup failed:', err);
+    } finally {
+      tempUnmirrorSwitching = false;
+      if (!quitting) {
+        pendingDisplayChange = { kind: 'startup' };
+        onDisplaysChanged();
+      }
+    }
+  });
 
   bridge.on('state', (state: PptState) => {
     // Timestamped so page-turn latency can be measured from the terminal.
@@ -3920,9 +5557,17 @@ app.on('before-quit', (event) => {
     clearMiniPosSaveTimer();
     persistMiniCustomPosNow(miniCustomPos);
     clearPrepRecreateTimer();
+    displayIdentifier.dismiss();
     if (displayCheckTimer) clearTimeout(displayCheckTimer);
     displayCheckTimer = undefined;
-    optimisticHideActive = false;
+    const needsMirrorRestoreOnQuit = Boolean(
+      tempUnmirrorSession || tempUnmirrorSwitching || tempUnmirrorInFlight,
+    );
+    if (needsMirrorRestoreOnQuit) {
+      preHideForTempMirrorSwitch();
+    } else {
+      optimisticHideActive = false;
+    }
     if (typeof app.isReady === 'function' && app.isReady()) {
       try {
         globalShortcut.unregisterAll();
@@ -3942,7 +5587,19 @@ app.on('before-quit', (event) => {
     follower.sync(null);
     prep.stop();
     assets.shutdown();
+    const restoreMirrorOnQuit: Promise<unknown> = needsMirrorRestoreOnQuit
+      ? Promise.race([
+          restoreTempMirrorMode({ silent: true, reason: 'quit' }).catch((err) => {
+            console.warn('[display] before-quit restoreTempMirrorMode failed:', err);
+          }),
+          new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, TEMP_UNMIRROR_QUIT_RESTORE_TIMEOUT_MS);
+            t.unref?.();
+          }),
+        ])
+      : Promise.resolve();
     teardown = Promise.allSettled([
+      restoreMirrorOnQuit,
       meeting.stopRecording({ skipFinalize: true }),
       pacer.close(),
       deckScript.shutdown(),
@@ -3978,6 +5635,7 @@ app.on('will-quit', () => {
   clearMiniRecreateTimer();
   clearMiniPosSaveTimer();
   clearPrepRecreateTimer();
+  displayIdentifier.dismiss();
   if (displayCheckTimer) clearTimeout(displayCheckTimer);
   displayCheckTimer = undefined;
   optimisticHideActive = false;

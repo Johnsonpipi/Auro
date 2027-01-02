@@ -11,14 +11,15 @@ interface SegmentedTabsProps<T extends string> {
   onChange: (value: T, source: 'click' | 'keyboard') => void;
   disabled?: boolean;
   idPrefix?: string;
+  className?: string;
 }
 
 export function SegmentedTabs<T extends string>({
-  label, items, value, onChange, disabled, idPrefix,
+  label, items, value, onChange, disabled, idPrefix, className,
 }: SegmentedTabsProps<T>) {
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   return (
-    <div className="overview-segments" role="tablist" aria-label={label}>
+    <div className={className ? `overview-segments ${className}` : 'overview-segments'} role="tablist" aria-label={label}>
       {items.map((item, index) => (
         <button
           key={item.value}
@@ -30,7 +31,10 @@ export function SegmentedTabs<T extends string>({
           aria-selected={value === item.value}
           tabIndex={value === item.value ? 0 : -1}
           disabled={disabled}
-          onClick={() => onChange(item.value, 'click')}
+          onClick={() => {
+            tabs.current[index]?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+            onChange(item.value, 'click');
+          }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             let next: number;
@@ -43,6 +47,7 @@ export function SegmentedTabs<T extends string>({
             }
             e.preventDefault();
             tabs.current[next]?.focus();
+            tabs.current[next]?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
             onChange(items[next].value, 'keyboard');
           }}
         >
@@ -57,17 +62,29 @@ export function SegmentedTabs<T extends string>({
 
 type ViewMode = 'grid' | 'list';
 
-export function ViewToggle({ value, onChange }: { value: ViewMode; onChange: (mode: ViewMode) => void }) {
+export function ViewToggle({
+  value,
+  onChange,
+  className,
+}: {
+  value: ViewMode;
+  onChange: (mode: ViewMode) => void;
+  className?: string;
+}) {
   return (
-    <div className="overview-segments overview-view" role="group" aria-label={tr('视图切换')}>
+    <div
+      className={className ? `overview-segments overview-view ${className}` : 'overview-segments overview-view'}
+      role="group"
+      aria-label={tr('视图切换')}
+    >
       <Tooltip title={tr('卡片视图')}>
         <button type="button" aria-label={tr('卡片视图')} aria-pressed={value === 'grid'} onClick={() => onChange('grid')}>
-          <RiLayoutGridLine size={14} />
+          <RiLayoutGridLine size={15} />
         </button>
       </Tooltip>
       <Tooltip title={tr('列表视图')}>
         <button type="button" aria-label={tr('列表视图')} aria-pressed={value === 'list'} onClick={() => onChange('list')}>
-          <RiListUnordered size={14} />
+          <RiListUnordered size={15} />
         </button>
       </Tooltip>
     </div>
@@ -80,9 +97,17 @@ interface OverviewSearchProps {
   value: string;
   onChange: (query: string) => void;
   shortcut?: boolean;
+  className?: string;
 }
 
-export function OverviewSearch({ label, placeholder, value, onChange, shortcut = true }: OverviewSearchProps) {
+export function OverviewSearch({
+  label,
+  placeholder,
+  value,
+  onChange,
+  shortcut = true,
+  className,
+}: OverviewSearchProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!shortcut) return;
@@ -100,8 +125,8 @@ export function OverviewSearch({ label, placeholder, value, onChange, shortcut =
   }, [shortcut]);
 
   return (
-    <div className="overview-search">
-      <RiSearchLine size={13} aria-hidden="true" />
+    <div className={className ? `overview-search ${className}` : 'overview-search'}>
+      <RiSearchLine size={15} aria-hidden="true" />
       <input
         ref={inputRef}
         type="text"
@@ -124,7 +149,7 @@ export function OverviewSearch({ label, placeholder, value, onChange, shortcut =
             inputRef.current?.focus();
           }}
         >
-          <RiCloseLine size={13} />
+          <RiCloseLine size={14} />
         </button>
       ) : shortcut && <kbd aria-hidden="true">/</kbd>}
     </div>

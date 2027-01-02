@@ -1,17 +1,22 @@
-import { tr } from '../../../electron/i18n';
+import { tr, uiLocale } from '../../../electron/i18n';
 import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiAddLine,
   RiArrowDownSLine,
+  RiArrowRightUpLine,
   RiArrowUpLine,
   RiArrowUpSLine,
   RiChat3Line,
+  RiCloseLine,
   RiEditLine,
   RiErrorWarningLine,
+  RiExchangeLine,
+  RiFilePpt2Line,
   RiGlobalLine,
   RiLoader4Line,
   RiMicLine,
   RiQuestionAnswerLine,
+  RiRefreshLine,
   RiSlideshow2Line,
   RiStopFill,
   RiUploadCloud2Line,
@@ -22,6 +27,10 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ProjectProposal } from '../../../electron/project-proposals';
 import type {
   DeckSummary,
+  FactImpactHit,
+  FactImpactReport,
+  FactImpactTarget,
+  FactSurface,
   LlmProfileView,
   LlmSettingsView,
   MeetingListItem,
@@ -45,6 +54,35 @@ import { ProposalCard } from './ProjectProposalsPane';
 
 const INITIAL_VISIBLE_PROPOSALS = 4;
 const DEFAULT_WIKI_CHAT_SCOPE: Required<WikiChatScope> = { wiki: true, raw: true, qa: true };
+
+const t = (zh: string, en: string) => (uiLocale() === 'en' ? en : zh);
+
+function formatImpactSurface(surface: FactSurface): string {
+  if (surface === 'chart') return t('图表', 'Chart');
+  if (surface === 'script') return t('讲稿', 'Script');
+  return t('幻灯片', 'Slide');
+}
+
+function summarizeImpactSample(report: FactImpactReport): string {
+  const updated = report.changes.find((c) => c.oldValue && c.newValue);
+  if (updated) {
+    const oldPart = updated.oldUnit && !updated.oldValue!.includes(updated.oldUnit)
+      ? `${updated.oldValue}${updated.oldUnit}`
+      : updated.oldValue!;
+    const newPart = updated.newUnit && !updated.newValue!.includes(updated.newUnit)
+      ? `${updated.newValue}${updated.newUnit}`
+      : updated.newValue!;
+    return `${updated.label} ${oldPart} → ${newPart}`;
+  }
+  const firstHit = report.impactedTargets[0]?.hits[0];
+  if (firstHit && firstHit.oldValue && firstHit.newValue) {
+    return `${firstHit.factLabel} ${firstHit.oldValue} → ${firstHit.newValue}`;
+  }
+  if (report.changes[0]?.label) {
+    return report.changes[0].label;
+  }
+  return '';
+}
 
 interface HomeGroundingPref {
   scope: Required<WikiChatScope>;
@@ -78,6 +116,14 @@ export interface ProjectEditorialHomeProps {
   prepRunning: boolean;
   anyBusy: boolean;
   activeChatTurn?: WikiActiveChatTurn | null;
+  impactReport?: FactImpactReport | null;
+  impactExpanded?: boolean;
+  dismissingImpact?: boolean;
+  refreshingImpact?: boolean;
+  onImpactExpandedChange?(expanded: boolean): void;
+  onDismissImpact?(): void;
+  onRefreshImpact?(): void;
+  onFixImpactHit?(target: FactImpactTarget, hit: FactImpactHit): void;
   onEditMeta(): void;
   onOpenSettings(): void;
   onStartChatWithPrompt(prompt: string): Promise<boolean> | boolean;
@@ -110,6 +156,14 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
   prepRunning,
   anyBusy,
   activeChatTurn = null,
+  impactReport = null,
+  impactExpanded = false,
+  dismissingImpact = false,
+  refreshingImpact = false,
+  onImpactExpandedChange,
+  onDismissImpact,
+  onRefreshImpact,
+  onFixImpactHit,
   onEditMeta,
   onOpenSettings,
   onStartChatWithPrompt,
@@ -403,6 +457,11 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
   );
 
   const canSendChat = chatDraft.trim().length > 0 && !startingChat && !chatRunning;
+  const hasImpactAlert = Boolean(impactReport && impactReport.impactedTargets.length > 0);
+  const impactSample = useMemo(
+    () => (impactReport && impactReport.impactedTargets.length > 0 ? summarizeImpactSample(impactReport) : ''),
+    [impactReport],
+  );
 
   return (
     <div className="wk-ed-home">
@@ -411,7 +470,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
         <header className="wk-ed-hero">
           <div className="wk-ed-hero__title-row">
             <span className="wk-ed-hero__icon" aria-hidden="true">
-              <ProjectIcon icon={project.icon} size={16} />
+              <ProjectIcon icon={project.icon} size={18} />
             </span>
             <h1 className="wk-ed-hero__title">{project.name}</h1>
             <button
@@ -421,7 +480,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
               aria-label={tr('编辑项目名称与简介')}
               onClick={onEditMeta}
             >
-              <RiEditLine size={13} />
+              <RiEditLine size={14} />
             </button>
           </div>
           {project.description?.trim() ? (
@@ -436,6 +495,143 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
             </button>
           )}
         </header>
+
+        {/* Knowledge Change-Impact Alert Banner */}
+        {hasImpactAlert && impactReport && (
+          <section
+            className={`wk-impact-card ${impactExpanded ? 'is-expanded' : ''}`}
+            aria-label={t('知识口径变更影响提醒', 'Knowledge change impact alert')}
+          >
+            <div className="wk-impact-card__head">
+              <button
+                type="button"
+                className="wk-impact-card__toggle"
+                aria-expanded={impactExpanded}
+                onClick={() => onImpactExpandedChange?.(!impactExpanded)}
+              >
+                <span className="wk-impact-card__ico" aria-hidden="true">
+                  <RiExchangeLine size={14} />
+                </span>
+                <span className="wk-impact-card__summary">
+                  {impactSample
+                    ? t(
+                        `知识口径已更新（如：${impactSample}），影响到 ${impactReport.impactedTargets.length} 份文稿共 ${impactReport.summary.totalHits} 处页面/讲稿`,
+                        `Knowledge updated (e.g. ${impactSample}), affecting ${impactReport.summary.totalHits} spot${impactReport.summary.totalHits === 1 ? '' : 's'} across ${impactReport.impactedTargets.length} deck${impactReport.impactedTargets.length === 1 ? '' : 's'}`,
+                      )
+                    : t(
+                        `知识口径已更新，影响到 ${impactReport.impactedTargets.length} 份文稿共 ${impactReport.summary.totalHits} 处页面/讲稿`,
+                        `Knowledge updated, affecting ${impactReport.summary.totalHits} spot${impactReport.summary.totalHits === 1 ? '' : 's'} across ${impactReport.impactedTargets.length} deck${impactReport.impactedTargets.length === 1 ? '' : 's'}`,
+                      )}
+                </span>
+                <span className="wk-impact-card__chev" aria-hidden="true">
+                  {impactExpanded ? <RiArrowUpSLine size={15} /> : <RiArrowDownSLine size={15} />}
+                </span>
+              </button>
+
+              <div className="wk-impact-card__head-acts">
+                {onRefreshImpact && (
+                  <Tooltip title={t('重新检测影响范围', 'Re-scan impacted decks')}>
+                    <button
+                      type="button"
+                      className="wk-impact-card__icon-btn"
+                      aria-label={t('重新检测影响范围', 'Re-scan impacted decks')}
+                      disabled={refreshingImpact || dismissingImpact}
+                      onClick={onRefreshImpact}
+                    >
+                      <RiRefreshLine size={13} className={refreshingImpact ? 'spin' : undefined} />
+                    </button>
+                  </Tooltip>
+                )}
+                <button
+                  type="button"
+                  className="wk-impact-card__btn"
+                  onClick={() => onImpactExpandedChange?.(!impactExpanded)}
+                >
+                  {impactExpanded ? t('收起', 'Hide') : t('查看明细', 'Details')}
+                </button>
+                {onDismissImpact && (
+                  <button
+                    type="button"
+                    className="wk-impact-card__dismiss"
+                    disabled={dismissingImpact}
+                    onClick={onDismissImpact}
+                  >
+                    <RiCloseLine size={12.5} aria-hidden="true" />
+                    <span>{t('已处理 / 忽略', 'Dismiss')}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {impactExpanded && (
+              <div className="wk-impact-card__body">
+                {impactReport.impactedTargets.map((target) => (
+                  <div key={`${target.targetKind}:${target.targetId}`} className="wk-impact-target">
+                    <div className="wk-impact-target__head">
+                      <span className="wk-impact-target__ico" aria-hidden="true">
+                        {target.targetKind === 'studio' ? (
+                          <RiSlideshow2Line size={13.5} />
+                        ) : (
+                          <RiFilePpt2Line size={13.5} />
+                        )}
+                      </span>
+                      <strong className="wk-impact-target__title" title={target.targetTitle}>
+                        {target.targetTitle}
+                      </strong>
+                      <span className="wk-impact-target__kind">
+                        {target.targetKind === 'studio'
+                          ? t('PPT 创作坊', 'Studio')
+                          : t('本地文稿', 'Deck')}
+                      </span>
+                      <span className="wk-impact-target__cnt">
+                        {t(`${target.hits.length} 处`, `${target.hits.length} hit${target.hits.length === 1 ? '' : 's'}`)}
+                      </span>
+                    </div>
+
+                    <div className="wk-impact-hits">
+                      {target.hits.map((hit, idx) => (
+                        <div
+                          key={`${target.targetId}:${hit.changeId}:${hit.slideIndex}:${hit.surface}:${idx}`}
+                          className="wk-impact-hit"
+                        >
+                          <div className="wk-impact-hit__main">
+                            <div className="wk-impact-hit__meta">
+                              <span className="wk-impact-slide-pill">P{hit.slideIndex}</span>
+                              <span className="wk-impact-surface-pill">
+                                {formatImpactSurface(hit.surface)}
+                              </span>
+                              <span className="wk-impact-fact">{hit.factLabel}</span>
+                              {(hit.oldValue || hit.newValue) && (
+                                <span className="wk-impact-delta">
+                                  {hit.oldValue || '—'} → {hit.newValue || '—'}
+                                </span>
+                              )}
+                            </div>
+                            {hit.matchedExcerpt && (
+                              <p className="wk-impact-hit__excerpt" title={hit.matchedExcerpt}>
+                                {hit.matchedExcerpt}
+                              </p>
+                            )}
+                          </div>
+                          {onFixImpactHit && (
+                            <button
+                              type="button"
+                              className="wk-impact-fix-btn"
+                              onClick={() => onFixImpactHit(target, hit)}
+                            >
+                              <span>{t('去修改', 'Fix')}</span>
+                              <RiArrowRightUpLine size={12} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Centered Single-Purpose Project Inquiry Composer */}
         <section className="wk-ed-omni" aria-label={tr('项目研判对话输入框')}>
@@ -637,7 +833,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                 disabled={prepRunning}
                 onClick={onImportDeck}
               >
-                <RiUploadCloud2Line size={13} />
+                <RiUploadCloud2Line size={14} />
                 <span>{tr('导入 .pptx / .pdf')}</span>
               </button>
               <button
@@ -645,7 +841,7 @@ export const ProjectEditorialHome = memo(function ProjectEditorialHome({
                 className="wk-btn wk-btn--sm wk-ed-new-ppt-btn"
                 onClick={() => onCreatePpt()}
               >
-                <RiAddLine size={13.5} />
+                <RiAddLine size={14} />
                 <span>{tr('新建 PPT')}</span>
               </button>
             </div>

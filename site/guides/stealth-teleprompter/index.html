@@ -107,7 +107,7 @@
       <div class="container article-stack">
         <article class="article-section">
           <h2>1. Screen sharing safety checklist</h2>
-          <p>Both the teleprompter overlay and mini controller enable OS level capture protection on macOS and Windows. Auro also monitors display configuration via macOS <code class="inline-code">system_profiler</code> and Windows Win32 <code class="inline-code">QueryDisplayConfig</code>, hiding the prompter automatically if screen mirroring turns on.</p>
+          <p>Both the teleprompter overlay and mini controller enable OS level capture protection on macOS and Windows. Auro probes mirroring per display via macOS <code class="inline-code">system_profiler</code> and Windows Win32 <code class="inline-code">QueryDisplayConfig</code>, hiding private notes automatically on mirrored displays. When all screens are mirrored, Auro can optionally switch temporarily to extended mode for your talk and restore mirroring automatically when you exit (backed by a crash-recovery journal).</p>
           <div class="callout-box">
             <p class="callout-title">Important note on macOS ScreenCaptureKit and video call clients</p>
             <p class="text-base" style="color: var(--text-secondary);">
@@ -133,15 +133,15 @@
         </article>
 
         <article class="article-section">
-          <h2>3. Native full screen stage &amp; PowerPoint sync</h2>
+          <h2>3. Native full screen stage, Presenter view &amp; PowerPoint sync</h2>
           <div class="card-grid-2">
             <div class="card">
-              <h3 class="card-title">Native full screen stage</h3>
-              <p class="card-desc">Present PDFs, Studio HTML decks with embedded video, and prepared external PPTX files natively. Preparing an external PPTX for the first time uses desktop PowerPoint to render pages; without PowerPoint, export your slides to PDF and import that PDF.</p>
+              <h3 class="card-title">Native stage &amp; Presenter view</h3>
+              <p class="card-desc">Present PDFs, Studio HTML decks with embedded video, and prepared external PPTX files natively. On dual extended displays, Auro opens a full-screen <strong>Presenter view</strong> (Balance/Focus/Script split ratios, slide strip drawer, recording controls) with a 60fps synced live laser/cursor pointer onto the audience Stage, plus one-click display identification.</p>
             </div>
             <div class="card">
               <h3 class="card-title">Microsoft PowerPoint slide sync</h3>
-              <p class="card-desc">Keep presenting directly in Microsoft PowerPoint while Auro tracks slide turns automatically via AppleScript on macOS or PowerPoint COM on Windows.</p>
+              <p class="card-desc">Keep presenting directly in Microsoft PowerPoint while Auro tracks slide turns automatically via AppleScript on macOS or PowerPoint COM on Windows. Without desktop PowerPoint, export your slides to PDF and import that PDF.</p>
             </div>
           </div>
         </article>

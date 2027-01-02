@@ -1406,10 +1406,10 @@ export function LivePage({
            LEVEL 1 · Single-Column Overview & Quick Capture (No Double Sidebar)
            ═══════════════════════════════════════════════════════════════════ */
         <>
-          <header className="mtg-topbar drag">
+          <header className="mtg-topbar mtg-topbar--overview drag">
             <div className="mtg-topbar__crumb">
               <span className="mtg-topbar__badge" aria-hidden="true">
-                <TopbarPageIcon kind="live" size={16} />
+                <TopbarPageIcon kind="live" />
               </span>
               <h1 className="mtg-topbar__title">{tr('会议助手')}</h1>
             </div>
@@ -1432,10 +1432,11 @@ export function LivePage({
                 <button
                   type="button"
                   className="mtg-btn mtg-btn--ghost mtg-topbar-ghost-btn"
+                  aria-label={tr('导入音频')}
                   onClick={() => void handleImportChoose()}
                 >
-                  <RiUpload2Line size={14} />
-                  <span>{tr('导入音频')}</span>
+                  <RiUpload2Line size={16} aria-hidden="true" />
+                  <span className="mtg-topbar__btn-label">{tr('导入音频')}</span>
                 </button>
               </Tooltip>
               <Tooltip title={tr('录音与转写设置')}>
@@ -1445,7 +1446,7 @@ export function LivePage({
                   onClick={() => onOpenSettings('voice')}
                   aria-label={tr('录音与转写设置')}
                 >
-                  <RiSettings3Line size={15} />
+                  <RiSettings3Line size={16} aria-hidden="true" />
                 </button>
               </Tooltip>
               <TopbarMiniButton
@@ -1699,28 +1700,35 @@ export function LivePage({
            LEVEL 2 · Full-Width Detail / Zen Recording / Progress
            ═══════════════════════════════════════════════════════════════════ */
         <>
-          <header className="mtg-topbar drag">
-            <button
-              type="button"
-              className="mtg-back-btn no-drag"
-              onClick={handleBackToOverview}
-            >
-              <RiArrowLeftLine size={14} />
-              <span>{tr('会议助手')}</span>
-            </button>
+          <header className="mtg-topbar mtg-topbar--detail drag">
+            <div className="mtg-topbar__crumb mtg-topbar__crumb--detail">
+              <Tooltip title={tr('会议助手')}>
+                <button
+                  type="button"
+                  className="mtg-back-btn no-drag"
+                  aria-label={tr('会议助手')}
+                  onClick={handleBackToOverview}
+                >
+                  <RiArrowLeftLine size={15} aria-hidden="true" />
+                  <span className="mtg-topbar__btn-label">{tr('会议助手')}</span>
+                </button>
+              </Tooltip>
 
-            {isViewingActiveRecording && (
-              <span className={`mtg-topbar__live-tag ${recording?.paused ? 'is-paused' : ''}`}>
-                <i className={`mtg-rec-dot ${recording?.paused ? 'is-paused' : 'is-speaking'}`} />
-                {recording?.phase === 'starting'
-                  ? tr('正在接入音频…')
-                  : recording?.paused
-                    ? tr('{0} · 已暂停', recording.mode === 'online' ? tr('线上双路') : tr('线下静默'))
-                    : recording?.mode === 'online'
-                      ? tr('线上双路 · 实时转写')
-                      : tr('线下静默 · 本地录盘')}
-              </span>
-            )}
+              {isViewingActiveRecording && (
+                <span className={`mtg-topbar__live-tag ${recording?.paused ? 'is-paused' : ''}`}>
+                  <i className={`mtg-rec-dot ${recording?.paused ? 'is-paused' : 'is-speaking'}`} />
+                  <span>
+                    {recording?.phase === 'starting'
+                      ? tr('正在接入音频…')
+                      : recording?.paused
+                        ? tr('{0} · 已暂停', recording.mode === 'online' ? tr('线上双路') : tr('线下静默'))
+                        : recording?.mode === 'online'
+                          ? tr('线上双路 · 实时转写')
+                          : tr('线下静默 · 本地录盘')}
+                  </span>
+                </span>
+              )}
+            </div>
 
             <span className="mtg-spacer" />
 
@@ -1736,10 +1744,17 @@ export function LivePage({
               })}
 
               {!isViewingActiveRecording && !isBusyDetail && (
-                <button type="button" className="mtg-btn mtg-btn--ghost" onClick={() => void handleCopyMarkdown()}>
-                  <RiFileCopyLine size={13} />
-                  <span>{tr('复制纪要')}</span>
-                </button>
+                <Tooltip title={tr('复制纪要')}>
+                  <button
+                    type="button"
+                    className="mtg-btn mtg-btn--ghost mtg-topbar-ghost-btn"
+                    aria-label={tr('复制纪要')}
+                    onClick={() => void handleCopyMarkdown()}
+                  >
+                    <RiFileCopyLine size={15} aria-hidden="true" />
+                    <span className="mtg-topbar__btn-label">{tr('复制纪要')}</span>
+                  </button>
+                </Tooltip>
               )}
 
               <Dropdown
@@ -1748,7 +1763,7 @@ export function LivePage({
                 menu={{ items: detailOverflowItems }}
               >
                 <button type="button" className="mtg-icon-btn" aria-label={tr('更多操作')}>
-                  <RiMoreFill size={16} />
+                  <RiMoreFill size={17} aria-hidden="true" />
                 </button>
               </Dropdown>
 

@@ -346,6 +346,28 @@ export async function readPdfSlidesWithPdfJs(
   }
 }
 
+export function formatPdfPageBlock(pageNumber: number, rawText: string): string {
+  const cleaned = rawText.replace(/\r\n?/g, '\n').trim();
+  if (!cleaned) return '';
+  return `[P${pageNumber}]\n${cleaned}`;
+}
+
+export function formatPdfPages(
+  pages: ReadonlyArray<{ pageNumber: number; text: string }>,
+  maxChars = 600_000,
+): string {
+  const blocks: string[] = [];
+  let total = 0;
+  for (const page of pages) {
+    const marked = formatPdfPageBlock(page.pageNumber, page.text);
+    if (!marked) continue;
+    blocks.push(marked);
+    total += marked.length + 2;
+    if (total >= maxChars) break;
+  }
+  return blocks.join('\n\n').slice(0, maxChars);
+}
+
 export async function readPdfTextWithPdfJs(
   pdfPath: string,
   opts?: { maxChars?: number },
@@ -386,10 +408,10 @@ export async function readPdfTextWithPdfJs(
       const page = await doc.getPage(i);
       try {
         const tc = await page.getTextContent();
-        const raw = textContentToRawString(tc.items).trim();
-        if (raw) {
-          pages.push(raw);
-          total += raw.length;
+        const marked = formatPdfPageBlock(i, textContentToRawString(tc.items));
+        if (marked) {
+          pages.push(marked);
+          total += marked.length + 2;
           if (total >= maxChars) break;
         }
       } finally {

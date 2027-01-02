@@ -106,7 +106,7 @@
   background: var(--sel-bg-hover);
 }
 
-/* ── Unified 52px Borderless Topbar & Whisper-Quiet Ghost Controls ──────── */
+/* ── Unified 56px Borderless Topbar & Whisper-Quiet Ghost Controls ──────── */
 .studio-theme-scope :is(.studio-hub__crumb-root, .wk-topbar__title, .tpl-topbar__title, .mtg-topbar__title, .ast-topbar__title) {
   min-width: 0;
   margin: 0;
@@ -114,47 +114,55 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--contrast-foreground);
-  font: var(--fw-medium) var(--type-md)/var(--type-md-lh) var(--font-sans);
-  letter-spacing: -0.01em;
+  font: var(--fw-semibold) 16px/22px var(--font-sans);
+  letter-spacing: -0.015em;
 }
 
 .workspace-theme-scope > .topbar {
-  height: var(--app-topbar-height, 52px);
+  height: var(--app-topbar-height, 56px);
   background: var(--ws-bg);
   border-bottom: none;
 }
 
 .workspace-theme-scope > .topbar .ant-btn {
-  height: var(--app-topbar-btn-height, 28px);
-  padding-block: 0;
-  font-size: 12.5px;
-  border-radius: 7px;
+  height: var(--app-topbar-btn-height, 32px);
+  padding: 0 11px;
+  font-size: 13.5px;
+  font-weight: 500;
+  border-radius: 8px;
+}
+
+.workspace-theme-scope > .topbar .ant-btn.ant-btn-icon-only {
+  width: var(--app-topbar-btn-height, 32px);
+  padding: 0;
 }
 
 .workspace-theme-scope > .topbar .icon-button {
-  width: var(--app-topbar-btn-height, 28px);
-  height: var(--app-topbar-btn-height, 28px);
+  width: var(--app-topbar-btn-height, 32px);
+  height: var(--app-topbar-btn-height, 32px);
+  border-radius: 8px;
 }
 
 .workspace-theme-scope > .topbar h1 {
   color: var(--ws-ink);
-  font-size: 14px;
+  font-size: 16px;
+  line-height: 22px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 
 .workspace-theme-scope > .topbar .topbar__meta {
   color: var(--ws-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .workspace-theme-scope .topbar-mini-btn,
 .studio-theme-scope .studio-topbar .topbar-mini-btn {
-  width: 28px;
-  height: 28px;
+  width: var(--app-topbar-btn-height, 32px);
+  height: var(--app-topbar-btn-height, 32px);
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ws-muted, var(--contrast-muted-foreground, #71717b));
   box-shadow: none;
@@ -181,14 +189,14 @@
 
 /* Quiet borderless topbar chips — reserve primary blue exclusively for 放映 CTA */
 .workspace-theme-scope .topbar-chip {
-  height: 28px;
-  padding: 0 9px;
-  gap: 5px;
+  height: var(--app-topbar-btn-height, 32px);
+  padding: 0 11px;
+  gap: 6px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ws-muted);
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 500;
   box-shadow: none;
   transition: background 120ms ease, color 120ms ease;
@@ -213,7 +221,7 @@
   color: var(--ws-muted);
   font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .workspace-theme-scope .topbar-chip.has-stale,
@@ -1159,9 +1167,9 @@
   gap: 7px;
   padding: 6px 8px;
   border-radius: 6px;
-  font-size: 12.5px;
-  line-height: 18px;
-  font-weight: 450;
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 400;
   transition: background 110ms ease, color 110ms ease;
 }
 

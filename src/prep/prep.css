@@ -89,7 +89,9 @@
   letter-spacing: 0;
   color: var(--text-primary);
   color-scheme: light;
-  -webkit-font-smoothing: antialiased;
+  /* Restore native macOS optical stem darkening on light surfaces so SF Pro / PingFang SC
+     renders with calm, substantial regular strokes; dark mode re-enables antialiased below. */
+  -webkit-font-smoothing: auto;
 }
 
 html,
@@ -5244,6 +5246,7 @@ kbd {
 /* ── Dark-mode overrides for prep workbench, editor & popovers ── */
 :root[data-appearance="dark"] {
   color-scheme: dark;
+  -webkit-font-smoothing: antialiased;
   --accent-muted: rgba(59, 130, 246, 0.18);
 }
 
@@ -5272,5 +5275,51 @@ kbd {
 
 :root[data-appearance="dark"] .tag--ok {
   color: #6ee7b7;
+}
+
+/* Base overlay styles for the lazy-loaded SettingsModal Suspense fallback &
+   SettingsErrorBoundary so first-click loading never renders in-flow inside `.app` flex. */
+.settings-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(16px, 2.8vw, 36px);
+  box-sizing: border-box;
+  container-type: inline-size;
+  container-name: settings-backdrop;
+  -webkit-app-region: no-drag;
+  background: rgb(246 246 249 / 56%);
+  -webkit-backdrop-filter: blur(10px) saturate(1.1);
+  backdrop-filter: blur(10px) saturate(1.1);
+  animation: settings-backdrop-in 170ms var(--ease-spring) both;
+}
+
+.settings-modal-backdrop[data-appearance="dark"],
+:root[data-appearance="dark"] .settings-modal-backdrop {
+  background: rgb(0 0 0 / 64%);
+  -webkit-backdrop-filter: blur(12px) saturate(1.06);
+  backdrop-filter: blur(12px) saturate(1.06);
+}
+
+.app--win:not(.app--fullscreen) .settings-modal-backdrop {
+  padding-top: max(clamp(16px, 2.8vw, 36px), 48px);
+}
+
+@keyframes settings-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-modal-backdrop {
+    animation: none;
+  }
 }
 

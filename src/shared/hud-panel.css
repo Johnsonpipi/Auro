@@ -35,6 +35,7 @@
 }
 
 .hud-panel--light {
+  -webkit-font-smoothing: auto;
   --hud-bg: 250 249 246;
   --hud-line: rgba(24, 24, 27, 0.1);
   --hud-text: #18181b;

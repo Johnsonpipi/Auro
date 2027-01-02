@@ -32,10 +32,6 @@ import type {
 export const EMU = 6350; // 12192000 EMU (13.333in) / 1920 px
 export const PATCH_SCALE = 2; // rasterised pieces are captured at 2x (3840 px across a full slide)
 
-export function pxToPt(px: number): number {
-  return Math.max(6, Math.round(px * 0.5 * 10) / 10);
-}
-
 // How PowerPoint (Mac 16) places a line under "exactly" line spacing L, measured by round-tripping
 // calibration slides through PowerPoint -> PDF (font size S 24-210px, L/S 0.8-2.2):
 //   normal  baseline = 0.75 * L below the top of the line slot, whatever the font and its size

@@ -35,6 +35,7 @@ export const PERSIST_KEYS = {
   wikiOverviewPrefs: 'wiki.overviewPrefs',
   wikiChatGrounding: 'wiki.chatGrounding',
   wikiKnowledgeTab: 'wiki.knowledgeTab',
+  designLibraryTab: 'designLibrary.tab',
   templatesFilterTab: 'templates.filterTab',
   templatesViewMode: 'templates.viewMode',
   assetsFilterKind: 'assets.filterKind',

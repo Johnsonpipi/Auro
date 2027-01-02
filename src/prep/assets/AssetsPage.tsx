@@ -12,7 +12,7 @@ import {
 } from '@remixicon/react';
 import { App as AntApp, Dropdown, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AssetKind, AssetSummary, WikiSummary } from '../../../electron/types';
 import { api } from '../../api';
 import { hasBlockingOverlayOpen } from '../../shared/overlayGuard';
@@ -48,7 +48,16 @@ export interface AssetsPageProps {
   onConsumeFocusRequest?(seq: number): void;
   onCollapseMini?(): void;
   onOpenStudioProject?(studioId: string, wikiId?: string | null): void;
+  /** Optional unified topbar left slot provided by DesignLibraryPage (Scheme A). */
+  headerLeft?: ReactNode;
+  /** Optional cross-tab dropped images/SVG routed from Templates tab. */
+  incomingDrop?: { paths: string[]; images: File[]; seq: number } | null;
+  onConsumeIncomingDrop?(seq: number): void;
+  /** Optional cross-tab drop handoff when PDF/HTML/PPTX design docs are dropped onto Assets tab. */
+  onCrossTabDropTemplates?(paths: string[]): void;
 }
+
+const TEMPLATE_DOC_RE = /\.(pdf|html?|pptx)$/i;
 
 export const AssetsPage = memo(function AssetsPage({
   wikis,
@@ -58,6 +67,10 @@ export const AssetsPage = memo(function AssetsPage({
   onConsumeFocusRequest,
   onCollapseMini,
   onOpenStudioProject,
+  headerLeft,
+  incomingDrop = null,
+  onConsumeIncomingDrop,
+  onCrossTabDropTemplates,
 }: AssetsPageProps) {
   useUiLocale();
   const { message } = AntApp.useApp();
@@ -150,13 +163,38 @@ export const AssetsPage = memo(function AssetsPage({
     [message],
   );
 
-  // Full-page drag & drop using unified useFileDrop(target: 'asset'), routing `.zip` to archive importer
+  // Consume cross-tab asset drops handed off from DesignLibraryPage
+  useEffect(() => {
+    if (!incomingDrop) return;
+    const { paths, images, seq } = incomingDrop;
+    onConsumeIncomingDrop?.(seq);
+    const staged = buildStagedUploadItems(paths, images);
+    if (staged.length === 0) return;
+    setStagedUploadItems(staged);
+    setUploadDefaultKind('auto');
+    setUploadModalOpen(true);
+  }, [incomingDrop, onConsumeIncomingDrop]);
+
+  // Full-page drag & drop using unified useFileDrop, routing `.zip` to archive importer
+  // and design docs (PDF/HTML/PPTX) to Templates when inside DesignLibraryPage.
   const { dragCount, dropProps } = useFileDrop({
-    target: 'asset',
+    target: onCrossTabDropTemplates ? 'library' : 'asset',
     disabled: uploadModalOpen,
     onFiles: async ({ paths, images }) => {
+      const templatePaths = paths.filter((p) => TEMPLATE_DOC_RE.test(p));
       const zipPaths = paths.filter((p) => /\.zip$/i.test(p));
-      const mediaPaths = paths.filter((p) => !/\.zip$/i.test(p));
+      const mediaPaths = paths.filter((p) => !/\.zip$/i.test(p) && !TEMPLATE_DOC_RE.test(p));
+
+      if (
+        onCrossTabDropTemplates &&
+        templatePaths.length > 0 &&
+        zipPaths.length === 0 &&
+        mediaPaths.length === 0 &&
+        images.length === 0
+      ) {
+        onCrossTabDropTemplates(templatePaths);
+        return;
+      }
 
       if (zipPaths.length > 0) {
         const importOpts = activeDefaultWikiId
@@ -347,16 +385,20 @@ export const AssetsPage = memo(function AssetsPage({
       style={studioTheme.contrastStyle}
       {...dropProps}
     >
-      {/* 52px Borderless Topbar — 1:1 parity with TemplatesPage */}
+      {/* 56px Borderless Topbar — 1:1 parity with TemplatesPage */}
       <header className="topbar ast-topbar drag">
         <div className="ast-topbar__crumb">
-          <span className="ast-topbar__badge" aria-hidden="true">
-            <TopbarPageIcon kind="assets" size={16} />
-          </span>
-          <h1 className="ast-topbar__title">{tr('资源库')}</h1>
+          {headerLeft ?? (
+            <>
+              <span className="ast-topbar__badge" aria-hidden="true">
+                <TopbarPageIcon kind="assets" />
+              </span>
+              <h1 className="ast-topbar__title">{tr('资源库')}</h1>
+            </>
+          )}
           {busy && (busy.importing > 0 || busy.analyzing > 0) && (
             <span className="ast-topbar__busy" role="status">
-              <RiLoader4Line size={12} className="spin" aria-hidden="true" />
+              <RiLoader4Line size={13} className="spin" aria-hidden="true" />
               <span>{busy.importing > 0 ? tr('正在导入 {0} 项', busy.importing) : tr('分析中')}</span>
             </span>
           )}
@@ -378,7 +420,7 @@ export const AssetsPage = memo(function AssetsPage({
                 {zipBusy ? (
                   <RiLoader4Line size={15} className="spin" aria-hidden="true" />
                 ) : (
-                  <RiMoreFill size={16} aria-hidden="true" />
+                  <RiMoreFill size={17} aria-hidden="true" />
                 )}
               </button>
             </Tooltip>
@@ -387,10 +429,11 @@ export const AssetsPage = memo(function AssetsPage({
             <button
               type="button"
               className="ast-topbar-btn ast-topbar-btn--ghost"
+              aria-label={tr('打开目录')}
               onClick={handleOpenLibraryFolder}
             >
-              <RiFolderOpenLine size={14} aria-hidden="true" />
-              <span>{tr('打开目录')}</span>
+              <RiFolderOpenLine size={15} aria-hidden="true" />
+              <span className="ast-topbar__btn-label">{tr('打开目录')}</span>
             </button>
           </Tooltip>
           <Tooltip
@@ -401,7 +444,7 @@ export const AssetsPage = memo(function AssetsPage({
               className="ast-topbar-btn ast-topbar-btn--create"
               onClick={() => handleOpenUpload()}
             >
-              <RiAddLine size={14} className="ast-topbar-btn__ico" aria-hidden="true" />
+              <RiAddLine size={15} className="ast-topbar-btn__ico" aria-hidden="true" />
               <span>{tr('上传素材')}</span>
             </button>
           </Tooltip>
@@ -447,9 +490,19 @@ export const AssetsPage = memo(function AssetsPage({
               <RiUploadCloud2Line size={24} />
             </span>
             <strong>
-              {dragCount > 1 ? tr('松开添加 {0} 个素材到资源库', dragCount) : tr('松开添加素材到资源库')}
+              {onCrossTabDropTemplates
+                ? dragCount > 1
+                  ? tr('松开添加 {0} 个设计资产', dragCount)
+                  : tr('松开添加到设计资产')
+                : dragCount > 1
+                  ? tr('松开添加 {0} 个素材到资源库', dragCount)
+                  : tr('松开添加素材到资源库')}
             </strong>
-            <span>{tr('支持 PNG、JPG、WebP、GIF、AVIF、SVG 与 .zip 素材包')}</span>
+            <span>
+              {onCrossTabDropTemplates
+                ? tr('PNG / SVG / .zip 导入素材 · PDF / HTML / PPTX 自动切至「模板」提取')
+                : tr('支持 PNG、JPG、WebP、GIF、AVIF、SVG 与 .zip 素材包')}
+            </span>
           </div>
         </div>
       )}

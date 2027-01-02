@@ -29,6 +29,7 @@ import {
   ConsoleSettings,
   ConsoleTheme,
   CustomSpeakingStyle,
+  DisplayTopologyProfile,
   HudAppearance,
   HudDock,
   HudStyle,
@@ -42,9 +43,13 @@ import {
   LlmSettings,
   LlmSettingsView,
   LlmThinkingEffort,
+  MirrorProtectionPolicy,
   ModelSettings,
   PaceSettings,
+  PresentationDisplayConfig,
+  PrompterMode,
   PrompterSettings,
+  ResolvedConsoleSettings,
   ScriptLayout,
   ScriptStyleSettings,
   SettingsPatch,
@@ -55,6 +60,9 @@ import {
   SpeakingTone,
   SpeakingTrait,
   SpokenTermAlias,
+  StagePointerMode,
+  StagePointerPrefs,
+  StagePointerStyle,
   StudioAgentEngine,
   StudioAgentSettings,
   StudioAgentSettingsView,
@@ -124,6 +132,10 @@ interface StoredSettings {
   prompter?: Partial<PrompterSettings>;
   console?: Partial<ConsoleSettings>;
   hud?: Partial<HudAppearance>;
+  displayPolicy?: MirrorProtectionPolicy;
+  autoExtendOnFullMirror?: boolean;
+  displayProfiles?: Record<string, DisplayTopologyProfile>;
+  pointer?: Partial<StagePointerPrefs>;
   pace?: Partial<PaceSettings>;
   shortcuts?: ShortcutPatch;
   assetAutoTag?: boolean;
@@ -200,12 +212,151 @@ export const PROMPTER_DEFAULTS: PrompterSettings = {
   scriptLayout: 'beats',
 };
 
-export const CONSOLE_DEFAULTS: ConsoleSettings = {
+export const DEFAULT_CONSOLE_FILL_SCREEN = true;
+export const DEFAULT_CONSOLE_SPLIT_RATIO = 58;
+export const MIN_CONSOLE_SPLIT_RATIO = 34;
+export const MAX_CONSOLE_SPLIT_RATIO = 72;
+export const DEFAULT_CONSOLE_SLIDE_STRIP_OPEN = false;
+
+export function clampConsoleSplitRatio(
+  raw: unknown,
+  fallback = DEFAULT_CONSOLE_SPLIT_RATIO,
+): number {
+  const safeFallback =
+    typeof fallback === 'number' && Number.isFinite(fallback)
+      ? Math.max(MIN_CONSOLE_SPLIT_RATIO, Math.min(MAX_CONSOLE_SPLIT_RATIO, Math.round(fallback)))
+      : DEFAULT_CONSOLE_SPLIT_RATIO;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return safeFallback;
+  return Math.max(MIN_CONSOLE_SPLIT_RATIO, Math.min(MAX_CONSOLE_SPLIT_RATIO, Math.round(raw)));
+}
+
+export const CONSOLE_DEFAULTS: ResolvedConsoleSettings = {
   theme: 'dark',
   fontSize: 20,
+  fillScreen: DEFAULT_CONSOLE_FILL_SCREEN,
+  splitRatio: DEFAULT_CONSOLE_SPLIT_RATIO,
+  slideStripOpen: DEFAULT_CONSOLE_SLIDE_STRIP_OPEN,
 };
 
 export const HUD_DEFAULTS: HudAppearance = { style: 'glass', fontSize: 15, width: 680, opacity: 0.9, dock: 'top', displayId: null, scriptLayout: 'beats' };
+
+export const DEFAULT_DISPLAY_POLICY: MirrorProtectionPolicy = 'smart-isolate';
+export const DEFAULT_AUTO_EXTEND_ON_FULL_MIRROR = true;
+export const DEFAULT_PRESENTATION_DISPLAY_CONFIG: PresentationDisplayConfig = {
+  stageDisplayId: 'auto',
+  prompterMode: 'console',
+  prompterDisplayId: 'auto',
+};
+export const DEFAULT_STAGE_POINTER_PREFS: StagePointerPrefs = {
+  mode: 'hover',
+  style: 'laser',
+};
+export const MAX_DISPLAY_PROFILES = 16;
+export const DISPLAY_FINGERPRINT_RE = /^[a-f0-9]{8,64}$/;
+
+const MIRROR_PROTECTION_POLICIES: readonly MirrorProtectionPolicy[] = [
+  'smart-isolate',
+  'strict-all',
+  'warn-only',
+];
+const PROMPTER_MODES: readonly PrompterMode[] = ['console', 'hud', 'none'];
+const STAGE_POINTER_MODES: readonly StagePointerMode[] = ['hover', 'press', 'off'];
+const STAGE_POINTER_STYLES: readonly StagePointerStyle[] = ['laser', 'cursor'];
+
+function isValidDisplayTargetId(raw: unknown): raw is number | 'auto' {
+  return raw === 'auto' || (typeof raw === 'number' && Number.isSafeInteger(raw));
+}
+
+function isValidPrompterMode(raw: unknown): raw is PrompterMode {
+  return typeof raw === 'string' && PROMPTER_MODES.includes(raw as PrompterMode);
+}
+
+export function normalizeMirrorPolicy(raw: unknown): MirrorProtectionPolicy {
+  return typeof raw === 'string' && MIRROR_PROTECTION_POLICIES.includes(raw as MirrorProtectionPolicy)
+    ? (raw as MirrorProtectionPolicy)
+    : DEFAULT_DISPLAY_POLICY;
+}
+
+export function normalizeAutoExtendOnFullMirror(raw: unknown): boolean {
+  return typeof raw === 'boolean' ? raw : DEFAULT_AUTO_EXTEND_ON_FULL_MIRROR;
+}
+
+export function normalizePresentationDisplayConfig(raw: unknown): PresentationDisplayConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_PRESENTATION_DISPLAY_CONFIG };
+  }
+  const rec = raw as Record<string, unknown>;
+  return {
+    stageDisplayId: isValidDisplayTargetId(rec.stageDisplayId)
+      ? rec.stageDisplayId
+      : DEFAULT_PRESENTATION_DISPLAY_CONFIG.stageDisplayId,
+    prompterMode: isValidPrompterMode(rec.prompterMode)
+      ? rec.prompterMode
+      : DEFAULT_PRESENTATION_DISPLAY_CONFIG.prompterMode,
+    prompterDisplayId: isValidDisplayTargetId(rec.prompterDisplayId)
+      ? rec.prompterDisplayId
+      : DEFAULT_PRESENTATION_DISPLAY_CONFIG.prompterDisplayId,
+  };
+}
+
+export function normalizeDisplayProfiles(raw: unknown): Record<string, DisplayTopologyProfile> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const valid: Array<{ profile: DisplayTopologyProfile; order: number }> = [];
+  let order = 0;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!DISPLAY_FINGERPRINT_RE.test(key)) continue;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const rec = value as Record<string, unknown>;
+    if (rec.fingerprint !== undefined && rec.fingerprint !== key) continue;
+    if (!isValidDisplayTargetId(rec.stageDisplayId)) continue;
+    if (!isValidDisplayTargetId(rec.prompterDisplayId)) continue;
+    if (!isValidPrompterMode(rec.prompterMode)) continue;
+    let updatedAt = 0;
+    if (rec.updatedAt !== undefined) {
+      if (typeof rec.updatedAt !== 'number' || !Number.isFinite(rec.updatedAt) || rec.updatedAt < 0) {
+        continue;
+      }
+      updatedAt = Math.floor(rec.updatedAt);
+    }
+    valid.push({
+      profile: {
+        fingerprint: key,
+        stageDisplayId: rec.stageDisplayId,
+        prompterMode: rec.prompterMode,
+        prompterDisplayId: rec.prompterDisplayId,
+        updatedAt,
+      },
+      order: order++,
+    });
+  }
+  valid.sort((a, b) => {
+    if (b.profile.updatedAt !== a.profile.updatedAt) {
+      return b.profile.updatedAt - a.profile.updatedAt;
+    }
+    return b.order - a.order;
+  });
+  const out: Record<string, DisplayTopologyProfile> = {};
+  for (const item of valid.slice(0, MAX_DISPLAY_PROFILES)) {
+    out[item.profile.fingerprint] = item.profile;
+  }
+  return out;
+}
+
+export function normalizeStagePointerPrefs(raw: unknown): StagePointerPrefs {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_STAGE_POINTER_PREFS };
+  }
+  const rec = raw as Record<string, unknown>;
+  const mode: StagePointerMode =
+    typeof rec.mode === 'string' && STAGE_POINTER_MODES.includes(rec.mode as StagePointerMode)
+      ? (rec.mode as StagePointerMode)
+      : DEFAULT_STAGE_POINTER_PREFS.mode;
+  const style: StagePointerStyle =
+    typeof rec.style === 'string' && STAGE_POINTER_STYLES.includes(rec.style as StagePointerStyle)
+      ? (rec.style as StagePointerStyle)
+      : DEFAULT_STAGE_POINTER_PREFS.style;
+  return { mode, style };
+}
 
 // Flash-Lite without thinking transcribes a 5-second clip in about 2 seconds; Flash writes the hints.
 export const COACH_DEFAULTS: CoachSettings = {
@@ -559,6 +710,51 @@ export async function loadSettings() {
         err,
       );
       stored = {};
+    }
+  }
+
+  if (stored.displayPolicy !== undefined) {
+    stored.displayPolicy = normalizeMirrorPolicy(stored.displayPolicy);
+  }
+  if (stored.autoExtendOnFullMirror !== undefined) {
+    stored.autoExtendOnFullMirror = normalizeAutoExtendOnFullMirror(stored.autoExtendOnFullMirror);
+  }
+  if (stored.displayProfiles !== undefined) {
+    const normalizedProfiles = normalizeDisplayProfiles(stored.displayProfiles);
+    if (Object.keys(normalizedProfiles).length > 0) {
+      stored.displayProfiles = normalizedProfiles;
+    } else {
+      delete stored.displayProfiles;
+    }
+  }
+  if (stored.pointer !== undefined) {
+    stored.pointer = normalizeStagePointerPrefs(stored.pointer);
+  }
+  if (stored.console !== undefined) {
+    if (!stored.console || typeof stored.console !== 'object' || Array.isArray(stored.console)) {
+      delete stored.console;
+    } else {
+      const normalizedConsole: Partial<ConsoleSettings> = {};
+      if (stored.console.theme === 'dark' || stored.console.theme === 'light') {
+        normalizedConsole.theme = stored.console.theme;
+      }
+      if (typeof stored.console.fontSize === 'number' && Number.isFinite(stored.console.fontSize)) {
+        normalizedConsole.fontSize = Math.max(16, Math.min(30, Math.round(stored.console.fontSize)));
+      }
+      if (typeof stored.console.fillScreen === 'boolean') {
+        normalizedConsole.fillScreen = stored.console.fillScreen;
+      }
+      if (typeof stored.console.splitRatio === 'number' && Number.isFinite(stored.console.splitRatio)) {
+        normalizedConsole.splitRatio = clampConsoleSplitRatio(stored.console.splitRatio);
+      }
+      if (typeof stored.console.slideStripOpen === 'boolean') {
+        normalizedConsole.slideStripOpen = stored.console.slideStripOpen;
+      }
+      if (Object.keys(normalizedConsole).length > 0) {
+        stored.console = normalizedConsole;
+      } else {
+        delete stored.console;
+      }
     }
   }
 
@@ -1778,6 +1974,10 @@ export function settingsView(): SettingsView {
     console: consoleSettings(),
     hasStoredConsolePrefs: hasStoredConsolePrefs(),
     hud: hudAppearance(),
+    displayPolicy: displayPolicySettings(),
+    autoExtendOnFullMirror: autoExtendOnFullMirrorSettings(),
+    displayProfiles: displayProfilesSettings(),
+    pointer: stagePointerSettings(),
     coach: coachSettingsView(),
     pace: paceSettings(),
     shortcuts: shortcutBindings(),
@@ -1935,7 +2135,7 @@ export function hasStoredConsolePrefs(src: StoredSettings = stored): boolean {
   );
 }
 
-export function consoleSettings(src: StoredSettings = stored): ConsoleSettings {
+export function consoleSettings(src: StoredSettings = stored): ResolvedConsoleSettings {
   const raw = src.console;
   const hudStyle =
     src.hud?.style && HUD_STYLES.includes(src.hud.style) ? src.hud.style : HUD_DEFAULTS.style;
@@ -1950,7 +2150,12 @@ export function consoleSettings(src: StoredSettings = stored): ConsoleSettings {
     typeof rawFontSize === 'number' && Number.isFinite(rawFontSize)
       ? Math.max(16, Math.min(30, Math.round(rawFontSize)))
       : CONSOLE_DEFAULTS.fontSize;
-  return { theme, fontSize };
+  const fillScreen =
+    typeof raw?.fillScreen === 'boolean' ? raw.fillScreen : DEFAULT_CONSOLE_FILL_SCREEN;
+  const splitRatio = clampConsoleSplitRatio(raw?.splitRatio, DEFAULT_CONSOLE_SPLIT_RATIO);
+  const slideStripOpen =
+    typeof raw?.slideStripOpen === 'boolean' ? raw.slideStripOpen : DEFAULT_CONSOLE_SLIDE_STRIP_OPEN;
+  return { theme, fontSize, fillScreen, splitRatio, slideStripOpen };
 }
 
 export function hudAppearance(src: StoredSettings = stored): HudAppearance {
@@ -1965,6 +2170,112 @@ export function hudAppearance(src: StoredSettings = stored): HudAppearance {
     displayId: Number.isFinite(h.displayId) ? h.displayId : null,
     scriptLayout: prompterSettings(src).scriptLayout,
   };
+}
+
+export function displayPolicySettings(src: StoredSettings = stored): MirrorProtectionPolicy {
+  return normalizeMirrorPolicy(src.displayPolicy);
+}
+
+export function autoExtendOnFullMirrorSettings(src: StoredSettings = stored): boolean {
+  return normalizeAutoExtendOnFullMirror(src.autoExtendOnFullMirror);
+}
+
+export function stagePointerSettings(src: StoredSettings = stored): StagePointerPrefs {
+  return normalizeStagePointerPrefs(src.pointer);
+}
+
+export function displayProfilesSettings(
+  src: StoredSettings = stored,
+): Record<string, DisplayTopologyProfile> {
+  return normalizeDisplayProfiles(src.displayProfiles);
+}
+
+export function getDisplayProfile(
+  fingerprint: string,
+  src: StoredSettings = stored,
+): DisplayTopologyProfile | null {
+  if (typeof fingerprint !== 'string' || !DISPLAY_FINGERPRINT_RE.test(fingerprint)) {
+    return null;
+  }
+  const profiles = normalizeDisplayProfiles(src.displayProfiles);
+  if (!Object.prototype.hasOwnProperty.call(profiles, fingerprint)) {
+    return null;
+  }
+  return { ...profiles[fingerprint] };
+}
+
+export function saveDisplayProfile(
+  fingerprint: string,
+  config: Partial<PresentationDisplayConfig>,
+): Promise<DisplayTopologyProfile> {
+  if (typeof fingerprint !== 'string' || !DISPLAY_FINGERPRINT_RE.test(fingerprint)) {
+    return Promise.reject(new Error(`Invalid display topology fingerprint: ${String(fingerprint)}`));
+  }
+  const run = settingsWriteQueue.then(async () => {
+    const draft: StoredSettings = structuredClone(stored);
+    const profiles = normalizeDisplayProfiles(draft.displayProfiles);
+    const existing = Object.prototype.hasOwnProperty.call(profiles, fingerprint)
+      ? profiles[fingerprint]
+      : DEFAULT_PRESENTATION_DISPLAY_CONFIG;
+    const rawPatch = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+    const stageDisplayId = isValidDisplayTargetId(rawPatch.stageDisplayId)
+      ? rawPatch.stageDisplayId
+      : existing.stageDisplayId;
+    const prompterDisplayId = isValidDisplayTargetId(rawPatch.prompterDisplayId)
+      ? rawPatch.prompterDisplayId
+      : existing.prompterDisplayId;
+    const prompterMode = isValidPrompterMode(rawPatch.prompterMode)
+      ? rawPatch.prompterMode
+      : existing.prompterMode;
+
+    let maxUpdatedAt = 0;
+    for (const p of Object.values(profiles)) {
+      if (p.updatedAt > maxUpdatedAt) maxUpdatedAt = p.updatedAt;
+    }
+    const updatedAt = Math.max(Date.now(), maxUpdatedAt + 1);
+    const saved: DisplayTopologyProfile = {
+      fingerprint,
+      stageDisplayId,
+      prompterMode,
+      prompterDisplayId,
+      updatedAt,
+    };
+    draft.displayProfiles = normalizeDisplayProfiles({
+      ...profiles,
+      [fingerprint]: saved,
+    });
+    await writeSettingsAtomic(draft);
+    stored = draft;
+    return { ...saved };
+  });
+  settingsWriteQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+export function resetDisplayProfile(fingerprint: string): Promise<void> {
+  if (typeof fingerprint !== 'string' || !DISPLAY_FINGERPRINT_RE.test(fingerprint)) {
+    return Promise.resolve();
+  }
+  const run = settingsWriteQueue.then(async () => {
+    const draft: StoredSettings = structuredClone(stored);
+    const profiles = normalizeDisplayProfiles(draft.displayProfiles);
+    if (!Object.prototype.hasOwnProperty.call(profiles, fingerprint)) {
+      return;
+    }
+    delete profiles[fingerprint];
+    if (Object.keys(profiles).length > 0) {
+      draft.displayProfiles = profiles;
+    } else {
+      delete draft.displayProfiles;
+    }
+    await writeSettingsAtomic(draft);
+    stored = draft;
+  });
+  settingsWriteQueue = run.catch(() => {});
+  return run;
 }
 
 let settingsWriteQueue: Promise<void> = Promise.resolve();
@@ -2395,13 +2706,22 @@ async function applySettingsUpdate(patch: SettingsPatch) {
     }
     draft.prompter = nextPrompter;
   }
-  if (patch.console && typeof patch.console === 'object') {
+  if (patch.console && typeof patch.console === 'object' && !Array.isArray(patch.console)) {
     const nextConsole: Partial<ConsoleSettings> = { ...draft.console };
     if (patch.console.theme === 'dark' || patch.console.theme === 'light') {
       nextConsole.theme = patch.console.theme;
     }
     if (typeof patch.console.fontSize === 'number' && Number.isFinite(patch.console.fontSize)) {
       nextConsole.fontSize = Math.max(16, Math.min(30, Math.round(patch.console.fontSize)));
+    }
+    if (typeof patch.console.fillScreen === 'boolean') {
+      nextConsole.fillScreen = patch.console.fillScreen;
+    }
+    if (typeof patch.console.splitRatio === 'number' && Number.isFinite(patch.console.splitRatio)) {
+      nextConsole.splitRatio = clampConsoleSplitRatio(patch.console.splitRatio);
+    }
+    if (typeof patch.console.slideStripOpen === 'boolean') {
+      nextConsole.slideStripOpen = patch.console.slideStripOpen;
     }
     draft.console = nextConsole;
   }
@@ -2422,6 +2742,44 @@ async function applySettingsUpdate(patch: SettingsPatch) {
     delete mergedHud.qaDock;
     delete mergedHud.scriptLayout;
     draft.hud = mergedHud;
+  }
+  if (
+    typeof patch.displayPolicy === 'string' &&
+    MIRROR_PROTECTION_POLICIES.includes(patch.displayPolicy as MirrorProtectionPolicy)
+  ) {
+    draft.displayPolicy = patch.displayPolicy as MirrorProtectionPolicy;
+  }
+  if (typeof patch.autoExtendOnFullMirror === 'boolean') {
+    draft.autoExtendOnFullMirror = patch.autoExtendOnFullMirror;
+  }
+  if (
+    patch.displayProfiles !== undefined &&
+    patch.displayProfiles !== null &&
+    typeof patch.displayProfiles === 'object' &&
+    !Array.isArray(patch.displayProfiles)
+  ) {
+    const normalizedProfiles = normalizeDisplayProfiles(patch.displayProfiles);
+    if (Object.keys(normalizedProfiles).length > 0) {
+      draft.displayProfiles = normalizedProfiles;
+    } else {
+      delete draft.displayProfiles;
+    }
+  }
+  if (patch.pointer && typeof patch.pointer === 'object' && !Array.isArray(patch.pointer)) {
+    const nextPointer = stagePointerSettings(draft);
+    if (
+      typeof patch.pointer.mode === 'string' &&
+      STAGE_POINTER_MODES.includes(patch.pointer.mode as StagePointerMode)
+    ) {
+      nextPointer.mode = patch.pointer.mode as StagePointerMode;
+    }
+    if (
+      typeof patch.pointer.style === 'string' &&
+      STAGE_POINTER_STYLES.includes(patch.pointer.style as StagePointerStyle)
+    ) {
+      nextPointer.style = patch.pointer.style as StagePointerStyle;
+    }
+    draft.pointer = nextPointer;
   }
   if (patch.pace) draft.pace = { ...draft.pace, ...patch.pace };
   if (typeof patch.assetAutoTag === 'boolean') {

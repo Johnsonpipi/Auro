@@ -20,6 +20,7 @@ import {
   RiLoopLeftLine,
   RiMoreFill,
   RiPlayFill,
+  RiShieldCheckLine,
   RiSlideshowLine,
   RiSparkling2Line,
   RiStickyNoteLine,
@@ -27,6 +28,7 @@ import {
 import {
   App as AntApp,
   Button,
+  Drawer,
   Dropdown,
   Input,
   Popconfirm,
@@ -58,6 +60,8 @@ import { pdfPageFor } from '../../electron/slide-pages';
 import type {
   Deck,
   DeckDrift,
+  DeckFactCheckItem,
+  DeckFactCheckReport,
   DeckScriptWorkspaceView,
   DeckSlide,
   LlmProfileView,
@@ -88,6 +92,7 @@ import type {
   WikiSummary,
 } from '../../electron/types';
 import { ApiKeyBanner, describeMissingEngine } from './shared/ApiKeyNotice';
+import { DisplayLayoutPicker } from './shared/DisplayLayoutPicker';
 import { isChannelModelReady } from './studio/channelModel';
 import { api } from '../api';
 import { copyTextToClipboard } from '../shared/clipboard';
@@ -113,6 +118,12 @@ import {
 import { deriveActiveRunHeadline } from './studio/agentTimeline';
 import { ClarifyHotkeyContext } from './studio/AgentTurnView';
 import { ChatMessageRow } from './studio/ChatMessageRow';
+import {
+  buildFactCheckFixPrompt,
+  countAttentionFactIssues,
+  countUrgentFactIssues,
+  FactCheckPanel,
+} from './studio/FactCheckPanel';
 import { ScriptHistoryPanel } from './studio/ScriptHistoryPanel';
 import {
   ScriptStoryboardView,
@@ -136,6 +147,7 @@ const WORKBENCH_MAX_WIDTH = 560;
 const WORKBENCH_MIN_STAGE_WIDTH = 440;
 const EMPTY_MESSAGES: StudioChatMessage[] = [];
 const EMPTY_SCRIPT_REVISIONS: SlideScriptRevisionMeta[] = [];
+const t = (zh: string, en: string) => (uiLocale() === 'en' ? en : zh);
 
 type DeckViewTab = 'script' | 'browse';
 type DeckRightTab = 'chat' | 'script-history';
@@ -648,6 +660,22 @@ export const DeckWorkbenchPage = memo(
     const [briefOpen, setBriefOpen] = useState(false);
     const [syncOpen, setSyncOpen] = useState(false);
     const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
+    const [presentPopOpen, setPresentPopOpen] = useState(false);
+    const [factCheckOpen, setFactCheckOpen] = useState(false);
+
+    useEffect(() => {
+      if (effectiveRunning) setPresentPopOpen(false);
+    }, [effectiveRunning]);
+    const [factCheckReport, setFactCheckReport] = useState<DeckFactCheckReport | null>(null);
+    const [factCheckLoading, setFactCheckLoading] = useState(false);
+    const [factCheckCacheKey, setFactCheckCacheKey] = useState<string | null>(null);
+    const factCheckAttemptedKeyRef = useRef<string | null>(null);
+    const factCheckSeqRef = useRef(0);
+    const urgentFactIssues = countUrgentFactIssues(factCheckReport);
+    const attentionFactIssues = countAttentionFactIssues(factCheckReport);
+    const factCheckClean = Boolean(
+      factCheckReport && factCheckReport.summary.total > 0 && attentionFactIssues === 0,
+    );
     const mountedRef = useRef(true);
     useEffect(() => {
       mountedRef.current = true;
@@ -1572,8 +1600,143 @@ export const DeckWorkbenchPage = memo(
     const briefFilesCount = deck.brief?.files.length ?? 0;
     const deckHasBrief = hasBrief(deck.brief);
 
+    // ── Knowledge Base Fact-Check for Imported PPTX / PDF Decks ──
+    const factCheckVersionKey = deck.wikiId
+      ? `${deck.id}:${deck.wikiId}:${deck.slides.length}:${deck.stateRevision ?? 0}:${boundWiki?.updatedAt ?? ''}`
+      : null;
+
+    useEffect(() => {
+      factCheckSeqRef.current += 1;
+      factCheckAttemptedKeyRef.current = null;
+      setFactCheckReport(null);
+      setFactCheckCacheKey(null);
+      setFactCheckLoading(false);
+    }, [deck.id, deck.wikiId]);
+
+    const runDeckFactCheck = useCallback(
+      async (opts?: { flush?: boolean }) => {
+        if (!deck.wikiId) return;
+        const targetDeckId = deck.id;
+        const seq = ++factCheckSeqRef.current;
+        factCheckAttemptedKeyRef.current = factCheckVersionKey;
+        setFactCheckLoading(true);
+        try {
+          if (opts?.flush) {
+            await flushDirtyScripts();
+            if (!mountedRef.current || factCheckSeqRef.current !== seq) return;
+          }
+          const report = await api.prepRunFactCheck(targetDeckId);
+          if (!mountedRef.current || factCheckSeqRef.current !== seq) return;
+          setFactCheckReport(report);
+          setFactCheckCacheKey(factCheckVersionKey);
+        } catch (err) {
+          if (mountedRef.current && factCheckSeqRef.current === seq) {
+            message.error(cleanRpcError(err));
+          }
+        } finally {
+          if (mountedRef.current && factCheckSeqRef.current === seq) {
+            setFactCheckLoading(false);
+          }
+        }
+      },
+      [deck.id, deck.wikiId, flushDirtyScripts, factCheckVersionKey, message],
+    );
+
+    useEffect(() => {
+      if (!factCheckOpen || !deck.wikiId || !factCheckVersionKey) return;
+      if (factCheckCacheKey === factCheckVersionKey && factCheckReport) return;
+      if (factCheckAttemptedKeyRef.current === factCheckVersionKey) return;
+      if (factCheckLoading) return;
+      void runDeckFactCheck({ flush: true });
+    }, [
+      factCheckOpen,
+      deck.wikiId,
+      factCheckVersionKey,
+      factCheckCacheKey,
+      factCheckReport,
+      factCheckLoading,
+      runDeckFactCheck,
+    ]);
+
+    const handleResolveFactConflict = useCallback(
+      async (wikiId: string, conflictId: string, choice: 'keep' | 'adopt') => {
+        await api.wikiResolveConflict(wikiId, conflictId, choice);
+        if (!mountedRef.current) return;
+        onRefreshLists();
+        message.success(
+          choice === 'adopt'
+            ? t('已采纳新口径，正在重新核验…', 'Adopted incoming value; re-running fact check…')
+            : t('已保留原口径，正在重新核验…', 'Kept existing value; re-running fact check…'),
+        );
+        factCheckAttemptedKeyRef.current = null;
+        setFactCheckCacheKey(null);
+        await runDeckFactCheck({ flush: true });
+      },
+      [onRefreshLists, message, runDeckFactCheck],
+    );
+
+    const handleJumpFactSlide = useCallback(
+      (slideIndexOneBased: number) => {
+        const matched =
+          deckSlidesRef.current.find((s) => s.index === slideIndexOneBased) ??
+          deckSlidesRef.current[Math.max(0, Math.min(deckSlidesRef.current.length - 1, slideIndexOneBased - 1))];
+        if (matched) {
+          onSelectSlide(matched.index);
+        }
+        setFactCheckOpen(false);
+      },
+      [onSelectSlide],
+    );
+
+    const handleAskFixFactSlide = useCallback(
+      (item: DeckFactCheckItem) => {
+        if (item.claim.surface !== 'script') return;
+        const zeroIdx = deckSlidesRef.current.findIndex((s) => s.index === item.claim.slideIndex);
+        const resolvedIdx =
+          zeroIdx >= 0
+            ? zeroIdx
+            : Math.max(0, Math.min(deckSlidesRef.current.length - 1, item.claim.slideIndex - 1));
+        const targetSlide = deckSlidesRef.current[resolvedIdx];
+        if (!targetSlide) return;
+
+        const prompt = buildFactCheckFixPrompt(item);
+        setFactCheckOpen(false);
+        setViewTab('script');
+        onSelectSlide(targetSlide.index);
+        activeSlideIdxRef.current = resolvedIdx;
+        setWorkbenchCollapsed(false);
+        setRightTab('chat');
+
+        if (effectiveRunning) {
+          composerHandleRef.current?.fill(prompt, false);
+          composerHandleRef.current?.focus();
+          message.info(
+            t(
+              '当前助手忙碌中，已将修正指令填入输入框',
+              'Assistant is busy; fix instruction has been prefilled.',
+            ),
+          );
+          return;
+        }
+        void handleSendChat(prompt, { editScope: 'active-slide' });
+      },
+      [effectiveRunning, onSelectSlide, setWorkbenchCollapsed, handleSendChat, message],
+    );
+
     const overflowMenuItems = useMemo<MenuProps['items']>(
       () => [
+        {
+          key: 'fact-check',
+          icon: <RiShieldCheckLine size={14} />,
+          label: t('口径核验', 'Fact Check'),
+          extra: !deck.wikiId
+            ? t('未绑定项目', 'Unlinked')
+            : urgentFactIssues > 0
+              ? t(`${urgentFactIssues} 处待关注`, `${urgentFactIssues} issues`)
+              : factCheckClean
+                ? t('已核验', 'Verified')
+                : undefined,
+        },
         {
           key: 'brief',
           icon: <RiBookOpenLine size={14} />,
@@ -1635,6 +1798,9 @@ export const DeckWorkbenchPage = memo(
         },
       ],
       [uiLocale(),
+        deck.wikiId,
+        urgentFactIssues,
+        factCheckClean,
         deckHasBrief,
         deck.brief,
         deck.timing,
@@ -1648,6 +1814,9 @@ export const DeckWorkbenchPage = memo(
 
     const handleOverflowMenuClick: MenuProps['onClick'] = ({ key }) => {
       switch (key) {
+        case 'fact-check':
+          setFactCheckOpen(true);
+          break;
         case 'brief':
           setBriefOpen(true);
           break;
@@ -1705,7 +1874,7 @@ export const DeckWorkbenchPage = memo(
       >
         {/* ── Unified Studio Topbar: Title + Source Pill + Project · 2-Tab Switcher · Show + Timing + Rehearsal + More + Rail ── */}
         <header className="topbar drag studio-topbar deck-wb-topbar">
-          <div className="studio-topbar__crumb studio-no-drag">
+          <div className="studio-topbar__crumb studio-editor-crumb studio-no-drag">
             <strong className="studio-topbar__title" title={deck.sourcePath}>
               {displayTitle}
             </strong>
@@ -1763,16 +1932,17 @@ export const DeckWorkbenchPage = memo(
               >
                 <button
                   type="button"
-                  className="studio-pill-btn studio-no-drag"
+                  className="studio-pill-btn studio-project-picker studio-no-drag"
+                  aria-label={boundWiki ? tr('归属项目：{0}，点击更改', boundWiki.name) : tr('设置归属项目')}
                   title={tr('设置当前文稿所属项目空间（自动读取项目资料与答辩真题）')}
                 >
                   {boundWiki ? (
-                    <ProjectIcon icon={boundWiki.icon} size={13} />
+                    <ProjectIcon icon={boundWiki.icon} size={14} />
                   ) : (
-                    <RiBookMarkedLine size={13} />
+                    <RiBookMarkedLine size={14} />
                   )}
                   <span className="deck-wb-wiki-label">{boundWiki?.name ?? tr('归属项目')}</span>
-                  <RiArrowDownSLine size={12} />
+                  <RiArrowDownSLine size={13} />
                 </button>
               </Dropdown>
             )}
@@ -1781,12 +1951,13 @@ export const DeckWorkbenchPage = memo(
               <Tooltip title={tr('回到 PPT 创作坊修改幻灯片版面或文字')}>
                 <button
                   type="button"
-                  className="studio-pill-btn studio-no-drag"
+                  className="studio-pill-btn studio-pill-btn--collapsible studio-no-drag"
+                  aria-label={tr('改幻灯片')}
                   onClick={() => {
                     void flushDirtyScripts().finally(() => onOpenInStudio(deck.studio!.studioId));
                   }}
                 >
-                  <RiSparkling2Line size={13} />
+                  <RiSparkling2Line size={14} />
                   <span className="studio-compact-hide">{tr('改幻灯片')}</span>
                 </button>
               </Tooltip>
@@ -1800,7 +1971,7 @@ export const DeckWorkbenchPage = memo(
               aria-current={viewTab === 'script' ? 'page' : undefined}
               onClick={() => handleSwitchViewTab('script')}
             >
-              <RiFileTextLine size={13} />
+              <RiFileTextLine size={14} className="studio-step-icon" aria-hidden="true" />
               <span className="studio-step-label">{tr('讲稿')}</span>
               {scriptReadyCount > 0 && <span className="studio-step-count">{scriptReadyCount}</span>}
               {effectiveRunning && viewTab !== 'script' && (
@@ -1813,7 +1984,7 @@ export const DeckWorkbenchPage = memo(
               aria-current={viewTab === 'browse' ? 'page' : undefined}
               onClick={() => handleSwitchViewTab('browse')}
             >
-              <RiSlideshowLine size={13} />
+              <RiSlideshowLine size={14} className="studio-step-icon" aria-hidden="true" />
               <span className="studio-step-label">{tr('浏览')}</span>
               <span className="studio-step-count">{deck.slides.length}</span>
             </button>
@@ -1824,50 +1995,110 @@ export const DeckWorkbenchPage = memo(
               <Tooltip title={tr('从第 1 页开始放映 · {0}', formatShortcutLabel('⇧⌘↩'))}>
                 <Button
                   type="primary"
-                  icon={<RiPlayFill size={14} />}
+                  className="studio-present-btn"
+                  icon={<RiPlayFill size={15} />}
+                  aria-label={tr('放映')}
                   disabled={effectiveRunning}
                   onClick={() => {
                     void flushDirtyScripts().finally(() => onStartShow(deck.sourcePath, 1, 'stage'));
                   }}
                 >
-                  {tr('放映')}
+                  <span className="studio-present-label">{tr('放映')}</span>
                 </Button>
               </Tooltip>
-              <Dropdown
-                trigger={['click']}
-                disabled={effectiveRunning}
+              <Popover
+                trigger="click"
                 placement="bottomRight"
-                menu={{
-                  items: [
-                    { key: 'start', label: tr('从第 1 页放映'), extra: formatShortcutLabel('⇧⌘↩') },
-                    {
-                      key: 'current',
-                      label: tr('从当前页（P{0}）放映', selected.index),
-                      extra: formatShortcutLabel('⌘↩'),
-                    },
-                    ...(!isPdf
-                      ? [
-                          { type: 'divider' as const },
-                          {
-                            key: 'powerpoint',
-                            label: tr('在 PowerPoint 中放映（保留原动画/视频）'),
-                          },
-                        ]
-                      : []),
-                  ],
-                  onClick: ({ key }) => {
-                    void flushDirtyScripts().finally(() => {
-                      if (key === 'powerpoint') {
-                        onStartShow(deck.sourcePath, selected.index, 'powerpoint');
-                      } else {
-                        onStartShow(deck.sourcePath, key === 'current' ? selected.index : 1, 'stage');
-                      }
-                    });
-                  },
+                arrow={false}
+                destroyOnHidden
+                open={presentPopOpen && !effectiveRunning}
+                onOpenChange={(nextOpen) => {
+                  if (!effectiveRunning) setPresentPopOpen(nextOpen);
                 }}
+                content={
+                  <div className="dlp-present-pop">
+                    <div className="dlp-present-menu">
+                      <button
+                        type="button"
+                        className="dlp-present-item"
+                        disabled={effectiveRunning}
+                        onClick={() => {
+                          setPresentPopOpen(false);
+                          void flushDirtyScripts().finally(() => onStartShow(deck.sourcePath, 1, 'stage'));
+                        }}
+                      >
+                        <span className="dlp-present-item__left">
+                          <RiPlayFill size={13} />
+                          <span>{tr('从第 1 页放映')}</span>
+                        </span>
+                        <span className="dlp-present-item__extra">{formatShortcutLabel('⇧⌘↩')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="dlp-present-item"
+                        disabled={effectiveRunning}
+                        onClick={() => {
+                          setPresentPopOpen(false);
+                          void flushDirtyScripts().finally(() =>
+                            onStartShow(deck.sourcePath, selected.index, 'stage'),
+                          );
+                        }}
+                      >
+                        <span className="dlp-present-item__left">
+                          <RiSlideshowLine size={13} />
+                          <span>{tr('从当前页（P{0}）放映', selected.index)}</span>
+                        </span>
+                        <span className="dlp-present-item__extra">{formatShortcutLabel('⌘↩')}</span>
+                      </button>
+                      {!isPdf && (
+                        <button
+                          type="button"
+                          className="dlp-present-item"
+                          disabled={effectiveRunning}
+                          onClick={() => {
+                            setPresentPopOpen(false);
+                            void flushDirtyScripts().finally(() =>
+                              onStartShow(deck.sourcePath, selected.index, 'powerpoint'),
+                            );
+                          }}
+                        >
+                          <span className="dlp-present-item__left">
+                            <RiExternalLinkLine size={13} />
+                            <span>{tr('在 PowerPoint 中放映（保留原动画/视频）')}</span>
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="dlp-present-divider" />
+
+                    <DisplayLayoutPicker compact />
+
+                    <div className="dlp-present-cta">
+                      <Button
+                        type="primary"
+                        size="small"
+                        block
+                        icon={<RiPlayFill size={13} />}
+                        disabled={effectiveRunning}
+                        onClick={() => {
+                          setPresentPopOpen(false);
+                          void flushDirtyScripts().finally(() => onStartShow(deck.sourcePath, 1, 'stage'));
+                        }}
+                      >
+                        {t('立即按此配置放映', 'Present with this setup')}
+                      </Button>
+                    </div>
+                  </div>
+                }
               >
-                <Button type="primary" icon={<RiArrowDownSLine size={14} />} aria-label={tr('放映选项')} />
-              </Dropdown>
+                <Button
+                  type="primary"
+                  icon={<RiArrowDownSLine size={15} />}
+                  aria-label={tr('放映选项')}
+                  disabled={effectiveRunning}
+                />
+              </Popover>
             </Space.Compact>
 
             <TimingButton deck={deck} scripts={scripts} shortcuts={shortcuts} />
@@ -1877,6 +2108,37 @@ export const DeckWorkbenchPage = memo(
               shortcuts={shortcuts}
               onSelect={onSelectSlide}
             />
+
+            <Tooltip
+              title={
+                !deck.wikiId
+                  ? t(
+                      '绑定项目知识库后，可一键核验 PPT 与讲稿中的数字口径与红线风险',
+                      'Link a project knowledge base to fact-check numbers and redlines',
+                    )
+                  : urgentFactIssues > 0
+                    ? t(
+                        `口径核验：${urgentFactIssues} 处口径冲突、数值不符或红线风险`,
+                        `Fact Check: ${urgentFactIssues} conflict, mismatch, or redline issue(s)`,
+                      )
+                    : factCheckClean
+                      ? t('口径核验已通过，点击查看溯源详情', 'Fact check verified — click to view sources')
+                      : t('对照项目知识库核验 PPT 与讲稿中的数字口径和底线红线', 'Fact-check slides and scripts against the knowledge base')
+              }
+            >
+              <button
+                type="button"
+                className={`studio-pill-btn studio-pill-btn--collapsible${urgentFactIssues > 0 ? ' studio-pill-btn--warn studio-pill-btn--has-count' : factCheckClean ? ' studio-pill-btn--ok' : ''}`}
+                onClick={() => setFactCheckOpen(true)}
+                aria-label={t('口径核验', 'Fact Check')}
+              >
+                <RiShieldCheckLine size={15} />
+                <span className="studio-compact-hide">{t('口径核验', 'Fact Check')}</span>
+                {urgentFactIssues > 0 && (
+                  <span className="studio-pill-count">{urgentFactIssues}</span>
+                )}
+              </button>
+            </Tooltip>
 
             <Dropdown
               trigger={['click']}
@@ -1889,7 +2151,7 @@ export const DeckWorkbenchPage = memo(
                 aria-label={tr('更多操作')}
                 title={drift ? tr('更多操作（检测到外部演示文稿有改动）') : tr('背景资料、取舍建议、同步与文稿管理')}
               >
-                <RiMoreFill size={17} />
+                <RiMoreFill size={18} />
                 {drift && <i className="studio-more-btn__dot" />}
               </button>
             </Dropdown>
@@ -1905,7 +2167,7 @@ export const DeckWorkbenchPage = memo(
                 aria-label={workbenchCollapsed ? tr('展开右侧讲稿工作台') : tr('收起右侧讲稿工作台')}
                 aria-pressed={!workbenchCollapsed}
               >
-                <SidebarIcon size={16} side="right" />
+                <SidebarIcon size={17} side="right" />
               </button>
             </Tooltip>
 
@@ -2039,7 +2301,7 @@ export const DeckWorkbenchPage = memo(
                   className={rightTab === 'chat' ? 'is-on' : ''}
                   onClick={() => setRightTab('chat')}
                 >
-                  {tr('讲稿助手')}
+                  <span>{tr('讲稿助手')}</span>
                 </button>
                 <button
                   type="button"
@@ -2505,7 +2767,7 @@ export const DeckWorkbenchPage = memo(
           </aside>
         </div>
 
-        {/* ── Dialogs (Brief & External Sync) ── */}
+        {/* ── Dialogs (Brief, External Sync & Knowledge Base Fact-Check Drawer) ── */}
         <BriefDialog deck={deck} wikis={wikis} open={briefOpen} onClose={() => setBriefOpen(false)} />
         <SyncDialog
           deck={deck}
@@ -2518,6 +2780,72 @@ export const DeckWorkbenchPage = memo(
             }
           }}
         />
+        <Drawer
+          open={factCheckOpen}
+          onClose={() => setFactCheckOpen(false)}
+          width={520}
+          title={
+            <span
+              className="studio-img-drawer-title studio-theme-scope studio-theme-portal"
+              data-appearance={studioTheme.appearance}
+              data-theme-id={studioTheme.themeId}
+              style={studioTheme.contrastStyle}
+            >
+              <span>{t('口径核验与数字溯源', 'Fact Check & Provenance')}</span>
+              {boundWiki && (
+                <span className="studio-img-drawer-title__meta">{boundWiki.name}</span>
+              )}
+            </span>
+          }
+        >
+          <div
+            className="studio-theme-scope studio-theme-portal"
+            data-appearance={studioTheme.appearance}
+            data-theme-id={studioTheme.themeId}
+            style={studioTheme.contrastStyle}
+          >
+            <FactCheckPanel
+              report={factCheckReport}
+              loading={factCheckLoading}
+              wikiLinked={Boolean(deck.wikiId)}
+              wikiName={boundWiki?.name}
+              disabled={effectiveRunning}
+              studioTheme={studioTheme}
+              unlinkedAction={
+                activeWikis.length > 0 ? (
+                  <Dropdown
+                    trigger={['click']}
+                    disabled={effectiveRunning}
+                    menu={{
+                      items: activeWikis.map((w) => ({
+                        key: w.id,
+                        icon: <ProjectIcon icon={w.icon} size={13} />,
+                        label: (
+                          <span className="auro-menu-row">
+                            <span className="auro-menu-row__label">{w.name}</span>
+                            <span className="auro-menu-row__meta">
+                              {tr('{0} 资料 · {1} 题', w.rawCount, w.qaCount)}
+                            </span>
+                          </span>
+                        ),
+                        onClick: () => void handleAssignWiki(w.id),
+                      })),
+                    }}
+                  >
+                    <Button size="small" type="primary" icon={<RiBookMarkedLine size={13} />}>
+                      {t('绑定项目知识库', 'Link Project Knowledge Base')}
+                    </Button>
+                  </Dropdown>
+                ) : undefined
+              }
+              onRunCheck={() => void runDeckFactCheck({ flush: true })}
+              onJumpSlide={handleJumpFactSlide}
+              onResolveConflict={handleResolveFactConflict}
+              onAskFixSlide={handleAskFixFactSlide}
+              canAskFixItem={(item) => item.claim.surface === 'script'}
+            />
+          </div>
+        </Drawer>
       </div>
     );
   }),

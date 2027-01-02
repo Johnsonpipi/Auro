@@ -8,6 +8,7 @@ export const BRIEF_EXTENSIONS = [
   'doc',
   'pdf',
   'pptx',
+  'xlsx',
   'csv',
   'tsv',
   'json',

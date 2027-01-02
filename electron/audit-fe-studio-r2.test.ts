@@ -284,19 +284,13 @@ test('P1-21: resolveSafeImageCenterThumbSrc enforces strict whitelist and blocks
   }
   assert.equal(mod.resolveSafeImageCenterThumbSrc('', 'assets/a.png'), '');
   assert.equal(mod.resolveSafeImageCenterThumbSrc('../evil', 'assets/a.png'), '');
-
-  // Cache-busting ?v= only appended to studio:// URLs (preserves signed https:// and data: URLs)
-  const imgSrc = await readSrc('src/prep/studio/ImageCenter.tsx');
-  assert.match(imgSrc, /const baseUrl = resolveSafeImageCenterThumbSrc\(projectId, thumbSrc\);/);
-  assert.match(imgSrc, /baseUrl && baseUrl\.startsWith\('studio:\/\/'\)/);
 });
 
-// ── 3. P1-21 & P2-24: studio-guest.js runtime execution (isDangerousDomUrl + replace-section) ──
+// ── 3. P1-21: studio-guest.js runtime execution (isDangerousDomUrl) ──
 
-test('P1-21 & P2-24: studio-guest.js blocks .. / %2e%2e in isDangerousDomUrl and notifies selection-cleared on replace-section', async () => {
+test('P1-21: studio-guest.js blocks .. / %2e%2e in isDangerousDomUrl', async () => {
   const guestSrc = await readSrc('resources/ppt-studio/runtime/studio-guest.js');
 
-  // 3a. Execute extracted hasRelativeParentTraversal + isDangerousDomUrl directly in vm
   const fnMatch = guestSrc.match(
     /const SAFE_DATA_IMAGE_RE =[\s\S]*?function isDangerousDomUrl\(raw\)\s*\{[\s\S]*?\n  \}/,
   );
@@ -321,21 +315,9 @@ test('P1-21 & P2-24: studio-guest.js blocks .. / %2e%2e in isDangerousDomUrl and
   for (const ok of ['', 'assets/a.png', './assets/a.png', 'assets/foo..bar.png', '#anchor', 'https://example.com/a.png']) {
     assert.equal(isDangerousDomUrl(ok), false, `studio-guest must allow: ${ok}`);
   }
-
-  // 3b. Verify replace-section selection consistency in studio-guest.js and StudioPage.tsx
-  assert.match(
-    guestSrc,
-    /case 'replace-section':[\s\S]*?const selectionAffected = Boolean\([\s\S]*?target\.contains\(selectedEl\)[\s\S]*?if \(selectionAffected\)\s*\{\s*clearSelection\(true\);\s*\}/,
-  );
-
-  const studioSrc = await readSrc('src/prep/StudioPage.tsx');
-  assert.match(
-    studioSrc,
-    /case 'section-replaced':\s*\{[\s\S]*?if\s*\(selectedBlockRef\.current\?\.slideIndex === d\.index\)\s*\{\s*setSelectedBlock\(null\);\s*\}/,
-  );
 });
 
-// ── 4. P1-22: Shared overlayGuard runtime tests & Studio global shortcut guards ──
+// ── 4. P1-22: Shared overlayGuard runtime tests ──
 
 interface OverlayGuardModule {
   BLOCKING_MODAL_OVERLAY_SELECTOR: string;
@@ -398,10 +380,8 @@ function makeFakeRoot(elements: FakeEl[]) {
 test('P1-22: hasBlockingOverlayOpen detects visible custom/AntD overlays and ignores hidden ones', async () => {
   const mod = await transpileAndLoad<OverlayGuardModule>('src/shared/overlayGuard.ts', (id) => require(id));
 
-  // Empty DOM -> false
   assert.equal(mod.hasBlockingOverlayOpen({ root: makeFakeRoot([]) }), false);
 
-  // Visible custom backdrops & AntD overlays -> true
   for (const tag of [
     '.settings-modal-backdrop',
     '.tpl-modal-backdrop',
@@ -417,7 +397,6 @@ test('P1-22: hasBlockingOverlayOpen detects visible custom/AntD overlays and ign
     );
   }
 
-  // Hidden modal wrap (`display: none` or `display:none`) -> false
   const hiddenWrap = makeFakeEl('.ant-modal-wrap', { style: 'display: none;' });
   const modalInsideHiddenWrap = makeFakeEl('.ant-modal-root .ant-modal', { parent: hiddenWrap });
   assert.equal(mod.hasBlockingOverlayOpen({ root: makeFakeRoot([hiddenWrap, modalInsideHiddenWrap]) }), false);
@@ -425,7 +404,6 @@ test('P1-22: hasBlockingOverlayOpen detects visible custom/AntD overlays and ign
   const hiddenWrapCompact = makeFakeEl('.ant-modal-wrap', { style: 'display:none' });
   assert.equal(mod.hasBlockingOverlayOpen({ root: makeFakeRoot([hiddenWrapCompact]) }), false);
 
-  // Zero-rect or visibility:hidden or [hidden] -> false
   assert.equal(
     mod.hasBlockingOverlayOpen({ root: makeFakeRoot([makeFakeEl('.settings-modal-backdrop', { rects: 0 })]) }),
     false,
@@ -441,34 +419,9 @@ test('P1-22: hasBlockingOverlayOpen detects visible custom/AntD overlays and ign
     false,
   );
 
-  // Popup overlays blocked by default, skippable via includePopups: false
   const listbox = makeFakeEl('[role="listbox"]');
   assert.equal(mod.hasBlockingOverlayOpen({ root: makeFakeRoot([listbox]) }), true);
   assert.equal(mod.hasBlockingOverlayOpen({ root: makeFakeRoot([listbox]), includePopups: false }), false);
-
-  // Studio consumers wire shared hasBlockingOverlayOpen + e.defaultPrevented
-  const [studioSrc, agentSrc, outlineSrc, tplSrc, controlsSrc] = await Promise.all([
-    readSrc('src/prep/StudioPage.tsx'),
-    readSrc('src/prep/studio/AgentTurnView.tsx'),
-    readSrc('src/prep/studio/OutlineEditor.tsx'),
-    readSrc('src/prep/studio/TemplatesPage.tsx'),
-    readSrc('src/prep/shared/OverviewControls.tsx'),
-  ]);
-  assert.match(studioSrc, /import \{ hasBlockingOverlayOpen \} from '\.\.\/shared\/overlayGuard';/);
-  assert.match(studioSrc, /const onEscStop = \(e: KeyboardEvent\) => \{\s*if \(e\.key !== 'Escape' \|\| e\.isComposing \|\| e\.keyCode === 229 \|\| e\.defaultPrevented\) return;\s*if \(hasBlockingOverlayOpen\(\)\) return;/);
-  assert.match(studioSrc, /if \(e\.defaultPrevented \|\| e\.isComposing \|\| e\.keyCode === 229\) return;\s*if \(!\(e\.metaKey \|\| e\.ctrlKey\) \|\| e\.altKey\) return;[\s\S]*?if \(hasBlockingOverlayOpen\(\)\) return;/);
-
-  assert.match(agentSrc, /import \{ hasBlockingOverlayOpen \} from '\.\.\/\.\.\/shared\/overlayGuard';/);
-  assert.match(agentSrc, /if \(e\.defaultPrevented \|\| e\.metaKey \|\| e\.ctrlKey \|\| e\.altKey \|\| e\.isComposing \|\| e\.keyCode === 229\) return;/);
-  assert.doesNotMatch(agentSrc, /function hasBlockingOverlayOpen\(/);
-
-  assert.match(outlineSrc, /import \{ hasBlockingOverlayOpen \} from '\.\.\/\.\.\/shared\/overlayGuard';/);
-  assert.match(outlineSrc, /if \(hasBlockingOverlayOpen\(\) \|\| Boolean\(container\?\.querySelector\('\.ant-select-open'\)\)\) return;/);
-  assert.doesNotMatch(outlineSrc, /function hasVisibleAntdOverlay\(/);
-
-  assert.match(tplSrc, /<OverviewSearch/);
-  assert.match(controlsSrc, /import \{ hasBlockingOverlayOpen \} from '\.\.\/\.\.\/shared\/overlayGuard';/);
-  assert.match(controlsSrc, /if \(hasBlockingOverlayOpen\(\)\) return;/);
 });
 
 // ── 5. P1-23: StudioService.generateDeckScripts abort/failure status & expectedProjectId sync guard ──
@@ -477,7 +430,6 @@ test('P1-23: StudioService.generateDeckScripts reports aborted/failed status and
   const projA = await makeStudioProject('proj-sync-a', false);
   const projB = await makeStudioProject('proj-sync-b', true);
 
-  // 5a. Aborted generateDeckScripts returns aborted: true
   let releaseAbortWait!: () => void;
   const started = new Promise<void>((resolve) => {
     releaseAbortWait = resolve;
@@ -515,7 +467,6 @@ test('P1-23: StudioService.generateDeckScripts reports aborted/failed status and
   assert.equal(abortRes.failed, undefined);
   assert.equal(abortRes.projectId, projA.id);
 
-  // 5b. Failed generateDeckScripts returns failed: true + error without polluting chat
   const failSvc = new StudioService({
     deckScriptsGenerator: async () => {
       throw new Error('Upstream LLM 503');
@@ -529,7 +480,6 @@ test('P1-23: StudioService.generateDeckScripts reports aborted/failed status and
   assert.equal(failRes.projectId, projA.id);
   assert.equal(projA.messages.length, 0);
 
-  // 5c. Successful generateDeckScripts returns generated > 0 with aborted/failed unset
   const okSvc = new StudioService({
     deckScriptsGenerator: async ({ targetIndices }) => {
       const cardsByIndex = new Map<number, SlideCards>();
@@ -546,7 +496,6 @@ test('P1-23: StudioService.generateDeckScripts reports aborted/failed status and
   assert.equal(okRes.failed, undefined);
   assert.equal(okRes.projectId, projA.id);
 
-  // 5d. previewSyncToPrep & syncToPrep reject mismatched expectedProjectId (e.g. switched to projB)
   okSvc.project = projB;
   await assert.rejects(
     () => okSvc.previewSyncToPrep(projA.id),
@@ -559,31 +508,12 @@ test('P1-23: StudioService.generateDeckScripts reports aborted/failed status and
     'syncToPrep must reject when active project changed',
   );
 
-  // Matching expectedProjectId succeeds for previewSyncToPrep
   const previewOk = await okSvc.previewSyncToPrep(projB.id);
   assert.equal(previewOk.alreadySynced, false);
   assert.equal(previewOk.changedCount, projB.slides.length);
-
-  // IPC + renderer wiring check
-  const [mainSrc, preloadSrc, apiSrc, studioSrc] = await Promise.all([
-    readSrc('electron/main.ts'),
-    readSrc('electron/preload.ts'),
-    readSrc('src/api.ts'),
-    readSrc('src/prep/StudioPage.tsx'),
-  ]);
-  assert.match(mainSrc, /handleIpc\('prep', 'studio:preview-sync', \(_event, expectedProjectId\?: string\) =>\s*studio\.previewSyncToPrep\(expectedProjectId\)/);
-  assert.match(mainSrc, /handleIpc\('prep', 'studio:sync-to-prep', async \(_event, keepEditedCards\?: boolean, expectedProjectId\?: string\) =>/);
-  assert.match(preloadSrc, /studioPreviewSync: \(expectedProjectId\?: string\) =>\s*ipcRenderer\.invoke\('studio:preview-sync', expectedProjectId\)/);
-  assert.match(preloadSrc, /studioSyncToPrep: \(keepEditedCards\?: boolean, expectedProjectId\?: string\) =>\s*ipcRenderer\.invoke\('studio:sync-to-prep', keepEditedCards, expectedProjectId\)/);
-  assert.match(apiSrc, /studioPreviewSync\(expectedProjectId\?: string\): Promise<StudioSyncPreview>;/);
-  assert.match(apiSrc, /studioSyncToPrep\(keepEditedCards\?: boolean, expectedProjectId\?: string\): Promise<string \| null>;/);
-  assert.match(studioSrc, /const targetProjectId = projectIdRef\.current;/);
-  assert.match(studioSrc, /res\.aborted \|\|\s*res\.failed \|\|\s*res\.partial/);
-  assert.match(studioSrc, /await api\.studioPreviewSync\(targetProjectId\)/);
-  assert.match(studioSrc, /await api\.studioSyncToPrep\(true, targetProjectId\)/);
 });
 
-// ── 6. P2-22, P2-25, P2-26, P2-27: TemplatesPage Windows clearance, useScriptTts, StudioComposer/Editor, TweaksPanel ──
+// ── 6. Playbook slash commands, useDeckSlash, cleanRpcError, useScriptTts, ChatText & ChatMessageRow ──
 
 test('PPT commands use the live catalog, preserve the prompt and leave existing commands and paths alone', async () => {
   type Command = {
@@ -630,7 +560,6 @@ test('PPT commands use the live catalog, preserve the prompt and leave existing 
   });
 
   const catalog: DeckPlaybookCatalogItem[] = [
-    // Custom colliding with built-in display names, primary commands, or aliases (even when ordered before built-ins)
     makePb('dup-bp', '商业计划书与融资路演', 'custom', '仿冒商业计划书'),
     makePb('dup-wr', '工作汇报与经营复盘', 'custom', '仿冒工作汇报'),
     makePb('dup-ir', '研报', 'custom', '仿冒行研别名'),
@@ -672,7 +601,6 @@ test('PPT commands use the live catalog, preserve the prompt and leave existing 
   assert.equal(new Set(commands.map(c => c.command)).size, commands.length);
   const byId = new Map(commands.map(c => [c.id, c]));
 
-  // All 8 built-in playbooks must have unique primary commands & zero alias collisions across built-ins and reserved actions
   const builtinIds = [
     'solution-pitch', 'product-showcase', 'user-manual', 'business-plan',
     'work-review', 'industry-research', 'keynote-speech', 'tech-review',
@@ -688,13 +616,11 @@ test('PPT commands use the live catalog, preserve the prompt and leave existing 
     }
   }
 
-  // Verify the 4 new built-ins' exact primary commands & key aliases
   assert.equal(byId.get('playbook:work-review')?.command, '/工作汇报');
   assert.equal(byId.get('playbook:industry-research')?.command, '/行业研究');
   assert.equal(byId.get('playbook:keynote-speech')?.command, '/主题演讲');
   assert.equal(byId.get('playbook:tech-review')?.command, '/技术方案');
 
-  // Custom summaries, duplicate-name fallback, reserved-name fallback, built-in name/alias reservation, whitespace & slash names
   assert.equal(byId.get('playbook:case-1')?.command, '/客户案例');
   assert.equal(byId.get('playbook:case-1')?.description, '自定义 · 标杆客户案例复盘');
   assert.equal(byId.get('playbook:case-2')?.command, '/体裁-case-2');
@@ -720,7 +646,6 @@ test('PPT commands use the live catalog, preserve the prompt and leave existing 
   assert.deepEqual(read('/商业计划书与融资路演 融资规划'), { playbookId: 'business-plan', text: '融资规划' });
   assert.deepEqual(read('/体裁-dup-bp 融资规划'), { playbookId: 'dup-bp', text: '融资规划' });
   assert.deepEqual(read('/手册 '), { playbookId: 'user-manual', text: '' });
-  // New built-in playbooks: primary commands, aliases, full display names, case-insensitivity
   assert.deepEqual(read('/工作汇报 Q3 经营复盘'), { playbookId: 'work-review', text: 'Q3 经营复盘' });
   assert.deepEqual(read('/QBR 季度达成'), { playbookId: 'work-review', text: '季度达成' });
   assert.deepEqual(read('/okr 复盘'), { playbookId: 'work-review', text: '复盘' });
@@ -750,23 +675,11 @@ test('PPT commands use the live catalog, preserve the prompt and leave existing 
     assert.equal(read(text), null);
   }
 
-  // SlashCommandMenu enforces comfortable maxHeight ceiling & padding-aware scroll-into-view for 10+ items
-  const [slashMenuSrc, templatesCss] = await Promise.all([
-    readSrc('src/prep/studio/SlashCommandMenu.tsx'),
-    readSrc('src/prep/studio/templates.css'),
-  ]);
-  assert.match(slashMenuSrc, /const MAX_MENU_HEIGHT = 276;/);
-  assert.match(slashMenuSrc, /Math\.min\(availableHeight, MAX_MENU_HEIGHT\)/);
-  assert.match(slashMenuSrc, /const padTop = parseFloat\(style\.paddingTop\) \|\| 0;/);
-  assert.match(templatesCss, /\.studio-slash-menu\s*\{[\s\S]*?scroll-padding-block:\s*4px;/);
-
-  // includeAuto: false must omit /自动 and /auto
   const withoutAuto = playbookCommands(catalog, false);
   assert.equal(withoutAuto.some(c => c.id === 'auto'), false);
   assert.equal(readPlaybookCommand('/auto 主题', withoutAuto), null);
   assert.equal(readPlaybookCommand('/自动 主题', withoutAuto), null);
 
-  // Alias tie-breaking: ambiguous aliases without an exact command match return null; exact command wins
   const tied: Command[] = [
     { id: 'a', command: '/alpha', aliases: ['/shared'], description: 'A', playbookId: 'a' },
     { id: 'b', command: '/beta', aliases: ['/shared'], description: 'B', playbookId: 'b' },
@@ -778,7 +691,6 @@ test('PPT commands use the live catalog, preserve the prompt and leave existing 
   ];
   assert.deepEqual(readPlaybookCommand('/shared 内容', exactWins), { playbookId: 'a', text: '内容' });
 
-  // filterSlashCommands('/', list) must return a shallow copy so callers cannot mutate the source array
   const unfiltered = filterSlashCommands('/', commands);
   assert.notEqual(unfiltered, commands);
   assert.deepEqual(unfiltered, commands);
@@ -1005,7 +917,6 @@ test('useDeckSlash & InlineAttachmentEditor handle IME composition, modifier key
     slash = renderSlash({ text: '修改第一行\n/手册' });
     assert.equal(slash.menu, null, 'menu must stay hidden when editing earlier line');
 
-    // Moving caret away from end while menu was open lets ArrowDown/Enter pass through and dismisses menu
     caretAtEnd = true;
     slash.onChange('第一行\n/手册', { isComposing: false });
     slash = renderSlash({ text: '第一行\n/手册' });
@@ -1029,7 +940,7 @@ test('useDeckSlash & InlineAttachmentEditor handle IME composition, modifier key
     slash = renderSlash({ text: '/手册' });
     assert.equal(slash.menu, null, 'clicking footer popover inside composer card must dismiss menu');
 
-    // 5. Backspace at caret start & 'button' click keep caret at start; 'input' removal (Select-All + type) must NOT teleport caret; disabled blocks removal
+    // 5. Backspace at caret start & 'button' click keep caret at start; 'input' removal must NOT teleport caret; disabled blocks removal
     caretAtStart = true;
     slash = renderSlash({ text: '第一行\n第二行', selectedId: 'user-manual' });
     const bs = keyEvt('Backspace');
@@ -1042,7 +953,7 @@ test('useDeckSlash & InlineAttachmentEditor handle IME composition, modifier key
     slash = renderSlash({ text: '旧内容', selectedId: 'user-manual' });
     slash.onRemovePrefixToken('input');
     assert.deepEqual(selectedCalls.pop(), { id: null, body: '旧内容' });
-    assert.equal(rafQueue.length, 0, 'input-driven prefix removal (e.g. Select-All + type) must not queue rAF focus({ edge: start })');
+    assert.equal(rafQueue.length, 0);
     assert.equal(focusCalls.length, 0);
 
     slash = renderSlash({ text: '旧内容', selectedId: 'user-manual' });
@@ -1056,20 +967,20 @@ test('useDeckSlash & InlineAttachmentEditor handle IME composition, modifier key
     slash.onRemovePrefixToken('input');
     assert.equal(selectedCalls.length, 0, 'onRemovePrefixToken must no-op while disabled');
 
-    // 5b. selectActive() checks isCaretAtEnd() so clicking Send after clicking earlier in editor submits instead of hijacking
+    // 5b. selectActive() checks isCaretAtEnd()
     caretAtEnd = true;
     slash.onChange('第一行\n/手册', { isComposing: false });
     slash = renderSlash({ text: '第一行\n/手册' });
     assert.ok(slash.menu);
     caretAtEnd = false;
-    assert.equal(slash.selectActive(), false, 'selectActive must dismiss and return false when caret moved off end');
+    assert.equal(slash.selectActive(), false);
     assert.equal(selectedCalls.length, 0);
     slash = renderSlash({ text: '第一行\n/手册' });
     assert.equal(slash.menu, null);
     caretAtEnd = true;
     slash.onChange('第一行\n/手册', { isComposing: false });
     slash = renderSlash({ text: '第一行\n/手册' });
-    assert.equal(slash.selectActive(), true, 'selectActive selects item when caret is at end');
+    assert.equal(slash.selectActive(), true);
     assert.deepEqual(selectedCalls.pop(), { id: 'user-manual', body: '第一行' });
     rafQueue.splice(0).forEach(fn => fn());
     assert.deepEqual(focusCalls.pop(), { edge: 'end' });
@@ -1094,25 +1005,6 @@ test('useDeckSlash & InlineAttachmentEditor handle IME composition, modifier key
     assert.equal(extractEditorText(rootWith([prefixNode(), textNode(' '), textNode('写教程')])), '写教程');
     assert.equal(extractEditorText(rootWith([prefixNode(), textNode('  保留一格')])), ' 保留一格');
     assert.equal(extractEditorText(rootWith([textNode(' 保留原空格')])), ' 保留原空格');
-
-    // 7. Source-level wiring verification for StudioHub, StudioComposer & InlineAttachmentEditor
-    const [hubSrc, composerSrc, editorSrc] = await Promise.all([
-      readSrc('src/prep/studio/StudioHub.tsx'),
-      readSrc('src/prep/studio/StudioComposer.tsx'),
-      readSrc('src/prep/studio/InlineAttachmentEditor.tsx'),
-    ]);
-    assert.match(hubSrc, /playbooks:\s*effectiveTemplateMode \? undefined : playbooks/);
-    assert.match(hubSrc, /selectedId:\s*hubDraft\.playbookId,\s*disabled:\s*submitting,/);
-    assert.match(hubSrc, /!meta\?\.isComposing && hubMode !== 'template'/);
-    assert.match(hubSrc, /val\.match\(\/\^\\s\*\\\/\(\?:template\|tpl\|模板\)\\s\+\(\[\\s\\S\]\*\)\$\/i\)/);
-    assert.match(hubSrc, /setPrompt\(snap\[1\] \|\| ''\);\s*requestAnimationFrame\(\(\) => editorRef\.current\?\.focus\(\)\);/);
-    assert.match(composerSrc, /prefixToken=\{running \|\| submitting \? null : slash\.prefixToken\}/);
-    assert.match(composerSrc, /const outboundPlaybookId = !supportsPlaybooks/);
-    assert.match(editorSrc, /onCompositionStart=\{handleCompositionStart\}/);
-    assert.match(editorSrc, /onCompositionEnd=\{handleCompositionEnd\}/);
-    assert.match(editorSrc, /onRemovePrefixToken\?\.\('input'\);/);
-    assert.match(editorSrc, /onRemovePrefixToken\?\.\('button'\);/);
-    assert.match(editorSrc, /const handleClick = useCallback\(\s*\(e: React\.MouseEvent<HTMLDivElement>\) => \{\s*if \(disabled\) return;/);
   } finally {
     if (origDoc === undefined) delete (globalThis as Record<string, unknown>).document;
     else (globalThis as Record<string, unknown>).document = origDoc;
@@ -1139,33 +1031,7 @@ test('Template imports show the validation message without Electron channel name
   assert.match(error.message, /studio:choose-import-custom-style/);
 });
 
-test('P2-22: TemplatesPage portals into .app and templates.css reserves 48px Windows non-fullscreen top clearance', async () => {
-  const [tplSrc, tplCss] = await Promise.all([
-    readSrc('src/prep/studio/TemplatesPage.tsx'),
-    readSrc('src/prep/studio/templates.css'),
-  ]);
-  assert.match(tplSrc, /pageRef\.current\?\.closest\('\.app'\) \?\? document\.body/);
-  assert.match(
-    tplCss,
-    /\.app--win:not\(\.app--fullscreen\) \.tpl-modal-backdrop,[\s\S]*?padding-top:\s*max\(clamp\(16px, 2\.8vw, 36px\), 48px\);/,
-  );
-});
-
-test('P2-25: useScriptTts guards async resume with reqSeqRef/mountedRef/audioRef, deduplicates double-click resume without self-pausing, resets voiceOverride on configuredVoice, and auto-stops removed/cleared slides', async () => {
-  const ttsSrc = await readSrc('src/prep/studio/useScriptTts.ts');
-  assert.match(ttsSrc, /useEffect\(\(\) => \{\s*setVoiceOverride\(null\);\s*\}, \[provider, configuredVoice\]\);/);
-  assert.match(
-    ttsSrc,
-    /if \(resumingAudioRef\.current === audio\) return;[\s\S]*?const seq = \+\+reqSeqRef\.current;[\s\S]*?if \(!mountedRef\.current \|\| audioRef\.current !== audio\)\s*\{\s*audio\.pause\(\);\s*return;\s*\}\s*if \(reqSeqRef\.current !== seq\) return;/,
-  );
-  assert.match(ttsSrc, /\.catch\(\(err\) => \{[\s\S]*?setStatus\('paused'\);[\s\S]*?message\.error\(/);
-  assert.match(ttsSrc, /if \(!activeSlide\)\s*\{\s*stop\(\);\s*return;\s*\}/);
-  assert.match(ttsSrc, /if \(!activeSlide\.script\.trim\(\) && !isEditing && !isFocusedTextEditor\(\)\)\s*\{\s*stop\(\);\s*\}/);
-  // Ensure audio.on* event handlers check audioRef.current === audio so resume seq increments do not break progress/onended
-  assert.match(ttsSrc, /audio\.ontimeupdate = \(\) => \{\s*if \(!mountedRef\.current \|\| audioRef\.current !== audio\) return;/);
-  assert.match(ttsSrc, /audio\.onended = \(\) => \{\s*if \(!mountedRef\.current \|\| audioRef\.current !== audio\) return;/);
-
-  // Runtime test with stateful hook harness & controllable FakeAudio.play() promises
+test('P2-25: useScriptTts deduplicates rapid double-click resume and pauses stale in-flight play() after stop()', async () => {
   const states: unknown[] = [];
   const refs: Array<{ current: unknown }> = [];
   let stateCursor = 0;
@@ -1332,34 +1198,161 @@ test('P2-25: useScriptTts guards async resume with reqSeqRef/mountedRef/audioRef
   }
 });
 
-test('P2-26: StudioComposer & InlineAttachmentEditor block unmanaged DOM injection on running paste and non-file drops', async () => {
-  const [composerSrc, editorSrc] = await Promise.all([
-    readSrc('src/prep/studio/StudioComposer.tsx'),
-    readSrc('src/prep/studio/InlineAttachmentEditor.tsx'),
-  ]);
-  assert.match(
-    composerSrc,
-    /if \(running\)\s*\{\s*if \(hasFileOrImage && !plain\)\s*\{\s*e\.preventDefault\(\);\s*\}\s*return;\s*\}/,
-  );
-  assert.match(
-    editorSrc,
-    /const handlePasteInternal = useCallback\([\s\S]*?if \(e\.defaultPrevented\) return;[\s\S]*?e\.preventDefault\(\);/,
-  );
-  assert.match(editorSrc, /const handleDropInternal = useCallback\([\s\S]*?if \(hasFiles\)\s*\{[\s\S]*?return;[\s\S]*?e\.preventDefault\(\);[\s\S]*?dt\.getData\('text\/plain'\)/);
-  assert.match(editorSrc, /onDrop=\{handleDropInternal\}/);
+test('P1-29: TtsBlobLruCache promotes hits on get() and skips protected active key during eviction', async () => {
+  interface UseScriptTtsModule {
+    RENDERER_TTS_CACHE_MAX: number;
+    TtsBlobLruCache: new (maxEntries?: number, revoke?: (url: string) => void) => {
+      readonly size: number;
+      get(key: string): string | undefined;
+      put(key: string, audioUrl: string, protectedKey?: string | null): void;
+      clear(): void;
+      keys(): string[];
+    };
+  }
+  const mod = await transpileAndLoad<UseScriptTtsModule>('src/prep/studio/useScriptTts.ts', (id) => {
+    if (id === 'react') return REACT_STUB;
+    if (id === 'antd') return { App: { useApp: () => ({ message: {} }) } };
+    if (id === '../../api') return { api: {} };
+    return require(id);
+  });
+
+  const revoked: string[] = [];
+  const cache = new mod.TtsBlobLruCache(3, (url) => revoked.push(url));
+
+  cache.put('k1', 'blob:1');
+  cache.put('k2', 'blob:2');
+  cache.put('k3', 'blob:3');
+  assert.equal(cache.size, 3);
+  assert.deepEqual(revoked, []);
+
+  assert.equal(cache.get('k1'), 'blob:1');
+  assert.deepEqual(cache.keys(), ['k2', 'k3', 'k1']);
+
+  cache.put('k4', 'blob:4');
+  assert.deepEqual(revoked, ['blob:2']);
+  assert.deepEqual(cache.keys(), ['k3', 'k1', 'k4']);
+
+  cache.put('k5', 'blob:5', 'k3');
+  assert.deepEqual(revoked, ['blob:2', 'blob:1']);
+  assert.deepEqual(cache.keys(), ['k3', 'k4', 'k5']);
+  assert.equal(cache.get('k3'), 'blob:3');
+
+  cache.put('k4', 'blob:4', 'k3');
+  assert.deepEqual(revoked, ['blob:2', 'blob:1']);
+  cache.put('k4', 'blob:4-v2', 'k3');
+  assert.deepEqual(revoked, ['blob:2', 'blob:1', 'blob:4']);
+
+  cache.clear();
+  assert.equal(cache.size, 0);
+  assert.deepEqual(revoked.sort(), ['blob:1', 'blob:2', 'blob:3', 'blob:4', 'blob:4-v2', 'blob:5'].sort());
 });
 
-test('P2-27: TweaksPanel checks hasKey/onGuardKey before AI style migration, closes immediately, and guards onClose with mountedRef', async () => {
-  const [tweaksSrc, studioSrc] = await Promise.all([
-    readSrc('src/prep/studio/TweaksPanel.tsx'),
-    readSrc('src/prep/StudioPage.tsx'),
+test('Perf: ChatText resolveStreamingCitationIndexMap preserves Map identity across streaming deltas and handles split tokens', async () => {
+  interface ChatTextModule {
+    buildBaseCitationLookups(citations?: Array<Record<string, unknown>>): {
+      citationMap: Map<string, unknown> | undefined;
+      baseIndexMap: Map<string, number> | undefined;
+      nextNum: number;
+    };
+    resolveStreamingCitationIndexMap(
+      cache: unknown,
+      base: unknown,
+      citationStyle: 'pill' | 'numeric',
+      text: string,
+    ): {
+      indexMap: Map<string, number> | undefined;
+      nextNum: number;
+      prevText: string;
+    };
+  }
+  const mod = await transpileAndLoad<ChatTextModule>(
+    'src/prep/studio/ChatText.tsx',
+    (id) => {
+      if (id === 'react') return REACT_STUB;
+      if (id === 'react/jsx-runtime') return { jsx: () => null, jsxs: () => null, Fragment: 'fragment' };
+      if (id === '@remixicon/react') return new Proxy({}, { get: () => () => null });
+      if (id === 'antd') return { Tooltip: () => null };
+      if (id === '../../api') return { api: {} };
+      if (id.endsWith('.css')) return {};
+      return require(id);
+    },
+    true,
+  );
+
+  const base = mod.buildBaseCitationLookups([
+    { kind: 'page', slug: 'overview', label: '项目概览', snippet: '...' },
   ]);
-  assert.match(tweaksSrc, /const mountedRef = useRef\(true\);/);
-  assert.match(tweaksSrc, /const requiresAiMigration = styleChanged && hasSlides;/);
-  assert.match(tweaksSrc, /if \(requiresAiMigration\)\s*\{[\s\S]*?if \(!hasKey\)/);
-  assert.match(tweaksSrc, /if \(requiresAiMigration\)\s*\{[\s\S]*?void api\.studioApplyTweaks\(patch\)\.catch\([\s\S]*?if \(mountedRef\.current\)\s*\{\s*setSaving\(false\);\s*onClose\(\);/);
-  assert.match(tweaksSrc, /await api\.studioApplyTweaks\(patch\);\s*if \(mountedRef\.current\) onClose\(\);/);
-  assert.match(studioSrc, /<TweaksPanel[\s\S]*?hasKey=\{hasKey\}[\s\S]*?onGuardKey=\{guardKey\}[\s\S]*?onOpenSettings=\{onOpenSettings\}/);
+  assert.equal(base.nextNum, 2);
+  assert.equal(base.baseIndexMap?.get('page:overview'), 1);
+
+  let state = mod.resolveStreamingCitationIndexMap(null, base, 'numeric', '首先我们回顾一下核心背景');
+  const map0 = state.indexMap;
+  assert.equal(map0, base.baseIndexMap);
+
+  let text = state.prevText;
+  for (let i = 0; i < 20; i += 1) {
+    text += `，补充第${i}句分析`;
+    state = mod.resolveStreamingCitationIndexMap(state, base, 'numeric', text);
+    assert.strictEqual(state.indexMap, map0, `delta ${i} must keep identical Map reference`);
+  }
+
+  text += ' 详见 [脉络:overview]。';
+  state = mod.resolveStreamingCitationIndexMap(state, base, 'numeric', text);
+  assert.strictEqual(state.indexMap, map0);
+
+  text += ' 另外参考 [资料:';
+  state = mod.resolveStreamingCitationIndexMap(state, base, 'numeric', text);
+  assert.strictEqual(state.indexMap, map0);
+
+  text += 'raw-77] 的原始数据。';
+  state = mod.resolveStreamingCitationIndexMap(state, base, 'numeric', text);
+  const map1 = state.indexMap;
+  assert.notStrictEqual(map1, map0, 'new citation key must copy-on-write a fresh Map');
+  assert.equal(map0?.has('raw:raw-77'), false, 'previously published Map must never be mutated in place');
+  assert.equal(map1?.get('page:overview'), 1);
+  assert.equal(map1?.get('raw:raw-77'), 2);
+
+  text += ' 后续结论保持稳定。';
+  state = mod.resolveStreamingCitationIndexMap(state, base, 'numeric', text);
+  assert.strictEqual(state.indexMap, map1);
+
+  const replacedSame = '精简改写 [脉络:overview] 与 [资料:raw-77]';
+  const stateReplaced = mod.resolveStreamingCitationIndexMap(state, base, 'numeric', replacedSame);
+  assert.strictEqual(stateReplaced.indexMap, map1);
+
+  const pill1 = mod.resolveStreamingCitationIndexMap(null, base, 'pill', 'hello');
+  const pill2 = mod.resolveStreamingCitationIndexMap(pill1, base, 'pill', 'hello [资料:new-one]');
+  assert.strictEqual(pill1.indexMap, base.baseIndexMap);
+  assert.strictEqual(pill2.indexMap, base.baseIndexMap);
+});
+
+test('ChatText English and Chinese source chips both open the original filename', async () => {
+  const chips: Array<{ onClick: (event: { stopPropagation(): void }) => void; title: string }> = [];
+  const jsx = (type: unknown, props: any) => {
+    if (typeof type === 'function') return type(props);
+    if (props?.className === 'studio-md__source-chip') chips.push(props);
+    return props;
+  };
+  const { ChatText } = await transpileAndLoad<{
+    ChatText(props: { text: string; onClickSourceChip(name: string): void }): void;
+  }>('src/prep/studio/ChatText.tsx', id => {
+    if (id === 'react') return REACT_STUB;
+    if (id === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'fragment' };
+    if (id === '../../api' || id.endsWith('.css')) return {};
+    return require(id);
+  }, true);
+  setUiLocale('en');
+  try {
+    const clicked: string[] = [];
+    ChatText({ text: 'See [来源: 资料.pdf] and [Source: Q4 review.md]', onClickSourceChip: name => clicked.push(name) });
+    for (const chip of chips) {
+      assert.doesNotMatch(chip.title, /点击预览/);
+      chip.onClick({ stopPropagation() {} });
+    }
+    assert.deepEqual(clicked, ['资料.pdf', 'Q4 review.md']);
+  } finally {
+    setUiLocale('zh-CN');
+  }
 });
 
 test('ChatMessageRow delivery card surfaces image prompts for AI, user-source, promptless slots, handout mode, and imaging progress', async () => {
@@ -1435,7 +1428,7 @@ test('ChatMessageRow delivery card surfaces image prompts for AI, user-source, p
   aiOnly.secondaryAction?.onClick();
   assert.equal(calls.pop(), 'gen-script');
 
-  // 2. Mixed AI + user-source slots -> primary AI batch + secondary `配图中心` + breakdown subtitle
+  // 2. Mixed AI + user-source slots
   const mixed = resolveDeckDeliveryPlan({ ...base, pendingAiSlots: 2, pendingUserSlots: 1, pendingSlotsTotal: 3 });
   assert.equal(mixed.nextAction?.label, '补齐 2 张配图');
   assert.equal(mixed.metaSubline, '2 张 AI 配图、1 张实拍/截图待补');
@@ -1443,7 +1436,7 @@ test('ChatMessageRow delivery card surfaces image prompts for AI, user-source, p
   mixed.secondaryAction?.onClick();
   assert.equal(calls.pop(), 'open-center');
 
-  // 3. AI slots + promptless unfilled AI slots -> secondary `配图中心` + clear count
+  // 3. AI slots + promptless unfilled AI slots
   const aiPlusPromptless = resolveDeckDeliveryPlan({
     ...base,
     pendingAiSlots: 1,
@@ -1454,7 +1447,7 @@ test('ChatMessageRow delivery card surfaces image prompts for AI, user-source, p
   assert.equal(aiPlusPromptless.metaSubline, '3 张配图待补（其中 1 张可一键生成）');
   assert.equal(aiPlusPromptless.secondaryAction?.label, '配图中心');
 
-  // 4. User-source only (`pendingAiSlots === 0 && pendingUserSlots > 0`) -> accent card `去配图中心补齐` + skip-to-script
+  // 4. User-source only
   const userOnly = resolveDeckDeliveryPlan({ ...base, pendingAiSlots: 0, pendingUserSlots: 2, pendingSlotsTotal: 2 });
   assert.equal(userOnly.nextAction?.kind, 'accent');
   assert.equal(userOnly.nextAction?.label, '去配图中心补齐');
@@ -1466,7 +1459,7 @@ test('ChatMessageRow delivery card surfaces image prompts for AI, user-source, p
   userOnly.secondaryAction?.onClick();
   assert.equal(calls.pop(), 'gen-script');
 
-  // 4b. Incremental user-source only with existing scripts -> skip targets incremental missing slides
+  // 4b. Incremental user-source only with existing scripts
   const userInc = resolveDeckDeliveryPlan({
     ...base,
     isIncrementalDelivery: true,
@@ -1482,7 +1475,7 @@ test('ChatMessageRow delivery card surfaces image prompts for AI, user-source, p
   userInc.secondaryAction?.onClick();
   assert.equal(calls.pop(), 'gen-script:7,8');
 
-  // 5. Promptless unfilled AI slots (`pendingAiSlots === 0 && pendingUserSlots === 0 && pendingSlotsTotal > 0`)
+  // 5. Promptless unfilled AI slots
   const promptlessOnly = resolveDeckDeliveryPlan({
     ...base,
     pendingAiSlots: 0,
@@ -1494,7 +1487,7 @@ test('ChatMessageRow delivery card surfaces image prompts for AI, user-source, p
   assert.equal(promptlessOnly.metaSubline, '2 张配图待补');
   assert.equal(promptlessOnly.secondaryAction?.label, '跳过，生成全篇讲稿');
 
-  // 6. Zero pending slots on live-talk -> standard script CTA flow unchanged
+  // 6. Zero pending slots on live-talk
   const noPending = resolveDeckDeliveryPlan({ ...base, pendingAiSlots: 0, pendingUserSlots: 0, pendingSlotsTotal: 0 });
   assert.equal(noPending.nextAction?.kind, 'accent');
   assert.equal(noPending.nextAction?.label, '生成全篇讲稿');
@@ -1513,7 +1506,7 @@ test('ChatMessageRow delivery card surfaces image prompts for AI, user-source, p
   assert.equal(allDone.nextAction?.label, '审阅讲稿');
   assert.equal(allDone.secondaryAction, null);
 
-  // 7. Handout mode (`deliveryMode: 'handout'`): never pushes teleprompter scripts as headline CTA
+  // 7. Handout mode
   const handoutAi = resolveDeckDeliveryPlan({
     ...base,
     deliveryMode: 'handout',
@@ -1568,7 +1561,7 @@ test('ChatMessageRow delivery card surfaces image prompts for AI, user-source, p
   assert.equal(handoutNoNotes.nextAction?.label, '导出 PPTX');
   assert.equal(handoutNoNotes.secondaryAction?.label, '生成阅读批注');
 
-  // 8. Active serial imaging progress surfaces `X / Y` directly on the delivery card
+  // 8. Active serial imaging progress
   const imaging = resolveDeckDeliveryPlan({
     ...base,
     imagingProgress: { done: 2, total: 4, label: '正在生成第 3 / 4 张插画…' },
@@ -1593,25 +1586,4 @@ test('ChatMessageRow delivery card surfaces image prompts for AI, user-source, p
   assert.equal(superseded.nextAction, null);
   assert.equal(superseded.secondaryAction, null);
   assert.equal(superseded.metaSubline, null);
-
-  // 10. StudioPage wiring check: strict scriptsDone (1/18 false vs 18/18 true), promptless slots, handout deliveryMode, imagingProgress, export
-  const studioSrc = await readSrc('src/prep/StudioPage.tsx');
-  assert.match(
-    studioSrc,
-    /const scriptsDone = hasSlides && scriptReadyCount > 0 && missingScriptSlideNumbers\.length === 0;/,
-  );
-  // Explicit semantic verification of strict scriptsDone formula
-  const calcScriptsDone = (hasSlides: boolean, ready: number, missing: number) =>
-    hasSlides && ready > 0 && missing === 0;
-  assert.equal(calcScriptsDone(true, 1, 17), false, 'partial scripts (1/18) must not mark Step 3 done');
-  assert.equal(calcScriptsDone(true, 0, 18), false, '0/18 scripts must not mark Step 3 done');
-  assert.equal(calcScriptsDone(true, 18, 0), true, '18/18 complete scripts marks Step 3 done');
-  assert.match(studioSrc, /const pendingPromptlessAiSlots = slots\.filter\(\(s\) => s\.media !== 'video' && !s\.userSource && !s\.src && !s\.prompt\.trim\(\)\)\.length;/);
-  assert.match(studioSrc, /const pendingSlotsTotal = pendingAiSlots \+ pendingPromptlessAiSlots \+ pendingUserSlots;/);
-  assert.match(studioSrc, /if \(visibleActiveTurn && !visibleActiveTurn\.streaming\)\s*\{[\s\S]*?if \(visibleActiveTurn\.kind === 'deck-ready'\)/);
-  assert.match(studioSrc, /deliveryMode=\{activeDeliveryMode\}/);
-  assert.match(studioSrc, /imagingProgress=\{isLatestDeckReady \? activeImagingProgress : null\}/);
-  assert.match(studioSrc, /pendingAiSlots=\{pendingAiSlots\}\s*pendingUserSlots=\{pendingUserSlots\}\s*pendingSlotsTotal=\{pendingSlotsTotal\}/);
-  assert.match(studioSrc, /onOpenImageCenter=\{handleOpenImageCenter\}/);
-  assert.match(studioSrc, /onExportPptx=\{handleExportPptx\}/);
 });

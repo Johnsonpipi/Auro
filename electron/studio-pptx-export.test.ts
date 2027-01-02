@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
+import * as zlib from 'node:zlib';
 import JSZip from 'jszip';
 import { readSlides } from './pptx-text';
 import { sanitizeDialogFilename } from './file-formats';
@@ -15,7 +16,6 @@ import {
   faceFor,
   formatCardsAsSpeakerNotes,
   matte,
-  pxToPt,
   WEIGHT_FACES,
   writeDeckPptxFile,
 } from './studio-pptx-export';
@@ -31,12 +31,6 @@ test('deck_export.js is a syntactically valid async browser function expression'
   assert.doesNotThrow(() => new Function(`return (${src});`));
   assert.match(src, /file\|studio/);
   assert.match(src, /data-slide-id/);
-});
-
-test('pxToPt maps 1920px design canvas to exact 16:9 PowerPoint points (1px = 0.5pt)', () => {
-  assert.equal(pxToPt(48), 24);
-  assert.equal(pxToPt(24), 12);
-  assert.equal(pxToPt(10), 6); // floor clamp
 });
 
 test('faceFor maps Noto Sans SC & Microsoft YaHei CSS weights to PowerPoint faces', () => {
@@ -409,4 +403,170 @@ test('a Windows file lock leaves the original PPTX intact and suggests saving el
   await assert.rejects(writeDeckPptxFile(data, new Map(), file), /关闭正在使用该文件的程序.*另存/);
   assert.equal(await readFile(file, 'utf8'), 'original');
   assert.deepEqual(await readdir(dir), [path.basename(file)]);
+});
+
+test('P1-18: studio-pptx-export strips lone UTF-16 surrogates, clamps spcPts, transcodes or safely omits .webp/.svg, and honors AbortSignal', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'pptx-p1-checks-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const webpPath = path.join(dir, 'sample.webp');
+  const svgPath = path.join(dir, 'icon.svg');
+  await writeFile(webpPath, Buffer.from('RIFF....WEBP'));
+  await writeFile(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>');
+
+  const transcodedPng = encodePng(2, 2, Buffer.from([10, 20, 30, 255, 10, 20, 30, 255, 10, 20, 30, 255, 10, 20, 30, 255]));
+  const loneHigh = '\uD83D';
+  const loneLow = '\uDE00';
+  const validEmoji = '😀';
+
+  const data: DeckExportData = {
+    patches: [],
+    notes: {},
+    warnings: [],
+    slides: [
+      {
+        slideId: 's1',
+        label: `01 ${loneHigh}封面${validEmoji}${loneLow}`,
+        bg: 'FFFFFF',
+        items: [
+          {
+            t: 'text',
+            x: 100,
+            y: 100,
+            w: 600,
+            h: 120,
+            paras: [
+              {
+                L: -50,
+                before: Number.NaN,
+                runs: [{ text: `标题${loneHigh}测试${validEmoji}${loneLow}`, font: 'Arial', size: 32, color: '111111' }],
+              },
+              {
+                L: 999_999,
+                before: 500_000,
+                runs: [{ text: '第二段', font: 'Arial', size: 24, color: '222222' }],
+              },
+            ],
+          },
+          {
+            t: 'pic',
+            x: 100,
+            y: 300,
+            w: 200,
+            h: 200,
+            url: 'studio://project/p/deck/assets/sample.webp',
+          },
+          {
+            t: 'pic',
+            x: 350,
+            y: 300,
+            w: 200,
+            h: 200,
+            url: 'studio://project/p/deck/assets/icon.svg',
+          },
+          {
+            t: 'pic',
+            x: 600,
+            y: 300,
+            w: 200,
+            h: 200,
+            url: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+          },
+        ],
+      },
+    ],
+  };
+
+  const assembled = assembleDeckForPptx(data, new Map(), {
+    title: `测试${loneHigh}标题${validEmoji}`,
+    resolveUrlToFile: (u) => (u.endsWith('.webp') ? webpPath : u.endsWith('.svg') ? svgPath : null),
+    transcodeImageToPng: (req) => (req.ext === 'webp' ? transcodedPng : null),
+  });
+  assert.ok(assembled.warnings.some((w) => w.why.includes('.svg')), 'untranscoded .svg should produce warning');
+  const pptxBuf = buildPptxBuffer(assembled.deck);
+  const zip = await JSZip.loadAsync(pptxBuf);
+  const contentTypes = await zip.file('[Content_Types].xml')!.async('string');
+  const slideXml = await zip.file('ppt/slides/slide1.xml')!.async('string');
+  const coreXml = await zip.file('docProps/core.xml')!.async('string');
+
+  assert.doesNotMatch(contentTypes, /application\/octet-stream/);
+  assert.match(contentTypes, /Extension="png" ContentType="image\/png"/);
+  assert.doesNotMatch(contentTypes, /Extension="webp"|Extension="svg"/);
+
+  assert.equal(/[\uD800-\uDFFF]/.test(slideXml.replaceAll(validEmoji, '')), false);
+  assert.equal(/[\uD800-\uDFFF]/.test(coreXml.replaceAll(validEmoji, '')), false);
+  assert.ok(slideXml.includes(`标题测试${validEmoji}`));
+  assert.ok(coreXml.includes(`测试标题${validEmoji}`));
+
+  assert.doesNotMatch(slideXml, /spcPts val="(?:NaN|-)/);
+  assert.match(slideXml, /<a:lnSpc><a:spcPts val="0"\/><\/a:lnSpc><a:spcBef><a:spcPts val="0"\/><\/a:spcBef>/);
+  assert.match(slideXml, /<a:lnSpc><a:spcPts val="158400"\/><\/a:lnSpc><a:spcBef><a:spcPts val="158400"\/><\/a:spcBef>/);
+
+  const outPptx = path.join(dir, 'aborted.pptx');
+  await writeFile(outPptx, 'ORIGINAL');
+  const ctrl = new AbortController();
+  ctrl.abort();
+  await assert.rejects(
+    () => writeDeckPptxFile(data, new Map(), outPptx, { signal: ctrl.signal }),
+    /操作已取消/,
+  );
+  assert.equal(await readFile(outPptx, 'utf8'), 'ORIGINAL');
+});
+
+test('P1-16: deck_export.js fileKind supports webp/avif/bmp/svg and decodePng validates bounds with nativeImage fallback', async () => {
+  const deckExportSrc = await readFile(path.resolve(__dirname, '../resources/ppt-studio/runtime/deck_export.js'), 'utf8');
+  const fkMatch = deckExportSrc.match(/const fileKind = (url => \{[^\n]+\});/);
+  assert.ok(fkMatch, 'expected fileKind definition in deck_export.js');
+  const fileKind = new Function(`return ${fkMatch[1]}`)() as (url: string) => string | null;
+
+  assert.equal(fileKind('data:image/webp;base64,AAAA'), 'webp');
+  assert.equal(fileKind('data:image/avif;base64,AAAA'), 'avif');
+  assert.equal(fileKind('data:image/bmp;base64,AAAA'), 'bmp');
+  assert.equal(fileKind('data:image/svg+xml;base64,AAAA'), 'svg');
+  assert.equal(fileKind('studio://project/p1/deck/assets/img.webp?v=1'), 'webp');
+  assert.equal(fileKind('file:///tmp/photo.avif'), 'avif');
+  assert.equal(fileKind('studio://project/p1/deck/assets/logo.svg'), 'svg');
+  assert.equal(fileKind('https://example.com/a.webp'), null);
+
+  const validPng = encodePng(2, 1, Buffer.from([10, 20, 30, 255, 40, 50, 60, 128]));
+  const decoded = decodePng(validPng);
+  assert.equal(decoded.w, 2);
+  assert.equal(decoded.h, 1);
+  assert.equal(decoded.bpp, 4);
+  assert.equal(decoded.px[0], 10);
+
+  assert.throws(() => decodePng(Buffer.from('not a png')), /invalid PNG signature/);
+  const badChunk = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    Buffer.from([0xff, 0xff, 0xff, 0xff]),
+    Buffer.from('IHDR'),
+    Buffer.alloc(24),
+  ]);
+  assert.throws(() => decodePng(badChunk), /truncated PNG chunk body/);
+
+  const makeChunk = (tag: string, body: Buffer) => {
+    const b = Buffer.alloc(12 + body.length);
+    b.writeUInt32BE(body.length, 0);
+    b.write(tag, 4, 'latin1');
+    body.copy(b, 8);
+    return b;
+  };
+  const indexedIhdr = Buffer.alloc(13);
+  indexedIhdr.writeUInt32BE(1, 0);
+  indexedIhdr.writeUInt32BE(1, 4);
+  indexedIhdr[8] = 8;
+  indexedIhdr[9] = 3;
+  const indexedPng = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    makeChunk('IHDR', indexedIhdr),
+    makeChunk('IDAT', zlib.deflateSync(Buffer.from([0, 0]))),
+    makeChunk('IEND', Buffer.alloc(0)),
+  ]);
+  const fallbackRes = decodePng(indexedPng, () => ({
+    w: 1,
+    h: 1,
+    bpp: 4,
+    px: Buffer.from([1, 2, 3, 255]),
+  }));
+  assert.equal(fallbackRes.w, 1);
+  assert.equal(fallbackRes.px[0], 1);
 });

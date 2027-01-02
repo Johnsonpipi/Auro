@@ -68,23 +68,26 @@
   box-shadow: 0 0 0 2.5px var(--ak-warn-halo);
 }
 
-/* ── Topbar Chip (28px unified height) ────────────────────────────────────── */
+/* ── Topbar Chip (32px unified height, shrinks cleanly on tight topbars) ──── */
 .ak-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: var(--app-topbar-btn-height, 28px);
-  padding: 0 7px 0 9px;
-  border-radius: 7px;
+  height: var(--app-topbar-btn-height, 32px);
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 11px;
+  border-radius: 8px;
   border: 1px solid var(--ak-chip-border);
   background: var(--ak-chip-bg);
   color: var(--ak-ink);
   font-family: var(--font-sans);
-  font-size: var(--type-xs, 12px);
+  font-size: var(--type-sm, 13px);
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
-  flex: none;
+  flex: 0 1 auto;
+  overflow: hidden;
   cursor: pointer;
   transition:
     background 130ms ease,
@@ -110,6 +113,10 @@
 }
 
 .ak-chip__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   letter-spacing: -0.005em;
 }
 
@@ -122,6 +129,16 @@
 .ak-chip:hover .ak-chip__chev {
   color: var(--ak-ink);
   transform: translateX(1.5px);
+}
+
+.ak-chip--compact {
+  padding: 0 9px;
+  gap: 5px;
+  font-size: 12.5px;
+}
+
+.ak-chip--compact .ak-chip__chev {
+  display: none;
 }
 
 /* ── Unified Inline / Compact Banner ──────────────────────────────────────── */

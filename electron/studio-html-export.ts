@@ -713,17 +713,6 @@ function rewriteAstAssets(
   }
 }
 
-export function rewriteHtmlAssets(
-  html: string,
-  assetMap: Map<string, InlinedAssetEntry>,
-  usedAssets: Set<string>,
-): string {
-  if (assetMap.size === 0) return html;
-  const doc = parseHtml(html);
-  rewriteAstAssets(doc, assetMap, usedAssets);
-  return serializeHtml(doc);
-}
-
 type RuntimeScriptRole = 'deck-stage' | 'image-slot' | 'studio-guest';
 
 function matchRuntimeScriptSrc(el: DefaultTreeAdapterTypes.Element): RuntimeScriptRole | null {

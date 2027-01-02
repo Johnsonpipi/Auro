@@ -18,16 +18,15 @@ import {
   RiFolderAddLine,
   RiFolderOpenLine,
   RiFolderTransferLine,
-  RiImage2Line,
   RiLayoutGridLine,
   RiLoader4Line,
   RiMoreFill,
-  RiPaletteLine,
   RiPictureInPicture2Line,
   RiPlayFill,
   RiPushpin2Line,
   RiSearchLine,
   RiSettings3Line,
+  RiShapesLine,
   RiSparkling2Line,
   RiVoiceprintLine,
 } from '@remixicon/react';
@@ -89,6 +88,7 @@ interface Props {
   themeId?: StudioThemeId;
   contrastStyle?: CSSProperties;
   page: Page;
+  designLibraryTab?: 'templates' | 'assets';
   inStudioWorkbench?: boolean;
   settingsOpen?: boolean;
   projects: SideProjectNode[];
@@ -174,6 +174,7 @@ export const Sidebar = memo(function Sidebar({
   themeId = 'default',
   contrastStyle,
   page,
+  designLibraryTab = 'templates',
   inStudioWorkbench = false,
   settingsOpen = false,
   projects,
@@ -731,22 +732,12 @@ export const Sidebar = memo(function Sidebar({
 
         <button
           type="button"
-          className={`sb-nav-row ${page === 'templates' ? 'is-active' : ''}`}
-          aria-current={page === 'templates' ? 'page' : undefined}
-          onClick={() => onNavigate('templates')}
+          className={`sb-nav-row ${page === 'templates' || page === 'assets' ? 'is-active' : ''}`}
+          aria-current={page === 'templates' || page === 'assets' ? 'page' : undefined}
+          onClick={() => onNavigate(designLibraryTab)}
         >
-          <RiPaletteLine size={15.5} className="sb-nav-icon" />
-          <span className="sidebar__label">{tr('模板库')}</span>
-        </button>
-
-        <button
-          type="button"
-          className={`sb-nav-row ${page === 'assets' ? 'is-active' : ''}`}
-          aria-current={page === 'assets' ? 'page' : undefined}
-          onClick={() => onNavigate('assets')}
-        >
-          <RiImage2Line size={15.5} className="sb-nav-icon" />
-          <span className="sidebar__label">{tr('资源库')}</span>
+          <RiShapesLine size={15.5} className="sb-nav-icon" />
+          <span className="sidebar__label">{tr('设计资产')}</span>
         </button>
 
         <button

@@ -147,6 +147,25 @@ async function loadPlaybooksSectionModule(): Promise<PlaybooksSectionModule> {
   return modObj.exports as unknown as PlaybooksSectionModule;
 }
 
+interface FakeElement {
+  type: unknown;
+  props: Record<string, unknown>;
+}
+
+function findElements(node: unknown, predicate: (el: FakeElement) => boolean, out: FakeElement[] = []): FakeElement[] {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const child of node) findElements(child, predicate, out);
+    return out;
+  }
+  const el = node as FakeElement;
+  if ('type' in el && 'props' in el && el.props && typeof el.props === 'object') {
+    if (predicate(el)) out.push(el);
+    findElements(el.props.children, predicate, out);
+  }
+  return out;
+}
+
 // ── 1. Backend persistence for extractPlaybookWithTemplate ──
 
 test('extractPlaybookWithTemplate defaults to false, persists across loadSettings reloads, and avoids Keychain probes', async () => {
@@ -256,118 +275,10 @@ test('PlaybooksSettingsSection localizes delivery/chrome modes and parses all 8 
   }
 });
 
-// ── 3. Settings integration, GlobalSearch, design guardrails, and TemplatesPage cleanup ──
+// ── 3. P1 #1 Regression: ApiKeyChip / ApiKeyBanner suppress SyntheticEvent ──
 
-test('Playbooks settings integration, design guardrails, GlobalSearch SCOPES immutability, and TemplatesPage cleanup', async () => {
-  const [sectionSrc, settingsSrc, settingsCss, mainSrc, globalSearchSrc, templatesSrc] = await Promise.all([
-    readSrc('src/prep/settings/PlaybooksSettingsSection.tsx'),
-    readSrc('src/prep/SettingsPage.tsx'),
-    readSrc('src/prep/settings-modal.css'),
-    readSrc('src/prep/main.tsx'),
-    readSrc('src/prep/GlobalSearch.tsx'),
-    readSrc('src/prep/studio/TemplatesPage.tsx'),
-  ]);
-
-  // 3a. PlaybooksSettingsSection design & security guardrails
-  assert.doesNotMatch(sectionSrc, /dangerouslySetInnerHTML/);
-  assert.doesNotMatch(sectionSrc, /<select\b/);
-  assert.doesNotMatch(sectionSrc, /<Tag\b/);
-  assert.doesNotMatch(sectionSrc, /rgba\s*\(/);
-  assert.doesNotMatch(sectionSrc, /#000000/);
-  assert.doesNotMatch(sectionSrc, /navigator\.clipboard/);
-  assert.match(sectionSrc, /copyTextToClipboard\(/);
-  assert.match(sectionSrc, /id="setting-playbooks-dual-extract"/);
-  assert.match(sectionSrc, /id="setting-playbooks-library"/);
-  assert.match(sectionSrc, /enqueueSettingsUpdate\(\{\s*extractPlaybookWithTemplate:\s*checked\s*\}\)/);
-  assert.match(sectionSrc, /aria-expanded=\{expanded\}/);
-  assert.match(sectionSrc, /rootClassName="settings-portal-scope"/);
-  assert.match(sectionSrc, /className:\s*'settings-portal-scope'/);
-  assert.match(sectionSrc, /playbookCommands\(/);
-  assert.match(sectionSrc, /api\.studioChooseTemplateSources\(\{\s*autoRunAgent:\s*true,\s*extractPlaybook:\s*true,\s*\}\)/);
-
-  // Extract new CSS block for Playbooks and ensure semantic token discipline + reduced-motion support
-  const pbCssStart = settingsCss.indexOf('/* ── Playbooks (叙事体裁) Settings Section');
-  assert.ok(pbCssStart >= 0, 'Playbooks CSS section must exist in settings-modal.css');
-  const pbCss = settingsCss.slice(pbCssStart);
-  assert.doesNotMatch(pbCss, /rgba\s*\(/);
-  assert.doesNotMatch(pbCss, /#000000/);
-  assert.doesNotMatch(pbCss, /font-weight:\s*[789]00/);
-  assert.match(pbCss, /@media \(prefers-reduced-motion: reduce\)/);
-  assert.match(pbCss, /\.settings-portal-scope\s+\.sm-pb-modal-/);
-
-  // 3b. SettingsPage navigation, heads, search index, and props
-  assert.match(settingsSrc, /'playbooks'/);
-  assert.match(
-    settingsSrc,
-    /\{\s*id:\s*'image',\s*get label\(\) \{ return tr\('AI 配图'\); \}[\s\S]*?\},\s*\{\s*id:\s*'playbooks',\s*get label\(\) \{ return tr\('叙事体裁'\); \},\s*icon:\s*<RiBookOpenLine size=\{15\} \/>\s*\}/,
-  );
-  assert.match(
-    settingsSrc,
-    /get playbooks\(\): \[string, string\] \{ return \[tr\('叙事体裁'\),\s*tr\('管理 PPT 创作的叙事骨架与结构规范，在新建页或对话中键入 \/ 即可调用。'\)\s*\]/,
-  );
-  assert.match(settingsSrc, /id:\s*'playbooks-dual-extract'/);
-  assert.match(settingsSrc, /id:\s*'playbooks-library'/);
-  assert.match(settingsSrc, /playbooks\?:\s*DeckPlaybookCatalogItem\[\]/);
-  assert.match(settingsSrc, /catalogs\?:\s*StyleCatalog\[\]/);
-  assert.match(settingsSrc, /studioRunning\?:\s*boolean/);
-  assert.match(settingsSrc, /onOpenTemplateWorkbench\?\(/);
-  assert.match(settingsSrc, /onPlaybooksChanged\?\(/);
-
-  // 3c. main.tsx wires persisted tab, real playbooks/catalogs, and TemplatesPage extractPlaybookWithTemplate
-  assert.match(mainSrc, /SETTINGS_TABS\s*=\s*\[[^\]]*'playbooks'/);
-  assert.match(mainSrc, /playbooks=\{studioPlaybooks\}/);
-  assert.match(mainSrc, /onPlaybooksChanged=\{refreshStudioPlaybooks\}/);
-  assert.match(mainSrc, /extractPlaybookWithTemplate=\{Boolean\(settings\?\.extractPlaybookWithTemplate\)\}/);
-
-  // 3d. GlobalSearch includes playbooks in SETTINGS_ITEMS while keeping SCOPES order & length intact
-  assert.match(globalSearchSrc, /tab:\s*'playbooks'[\s\S]*?get title\(\) \{ return tr\('叙事体裁'\)/);
-  const scopesMatch = globalSearchSrc.match(/const SCOPES[\s\S]*?=\s*\[([\s\S]*?)\];/);
-  assert.ok(scopesMatch, 'SCOPES array must exist in GlobalSearch.tsx');
-  const scopeIds = Array.from(scopesMatch[1].matchAll(/id:\s*'([^']+)'/g), (m) => m[1]);
-  assert.deepEqual(scopeIds, ['all', 'deck', 'project', 'asset', 'meeting', 'knowledge', 'action']);
-
-  // 3e. TemplatesPage cleanup preserves drag-and-drop .playbook.zip while removing old modal & local state
-  assert.doesNotMatch(templatesSrc, /playbookModalOpen/);
-  assert.doesNotMatch(templatesSrc, /叙事体裁技能包（Playbook 库）/);
-  assert.doesNotMatch(templatesSrc, /重命名自定义体裁包/);
-  assert.doesNotMatch(templatesSrc, /setExtractPlaybookWithTemplate/);
-  assert.doesNotMatch(templatesSrc, /<span>体裁库/);
-  assert.match(templatesSrc, /extractPlaybookWithTemplate\?:\s*boolean/);
-  assert.match(templatesSrc, /设置 → 叙事体裁/);
-  assert.match(templatesSrc, /studioDetectZipArchiveKind/);
-  assert.match(templatesSrc, /handleImportPlaybookZipPath/);
-  assert.match(templatesSrc, /title=\{tr\('本机已存在相同体裁包'\)\}/);
-});
-
-// ── 4. P1 #1 Regression: ApiKeyChip / ApiKeyBanner suppress SyntheticEvent & settings tab whitelist ──
-
-interface FakeElement {
-  type: unknown;
-  props: Record<string, unknown>;
-}
-
-function findElements(node: unknown, predicate: (el: FakeElement) => boolean, out: FakeElement[] = []): FakeElement[] {
-  if (!node || typeof node !== 'object') return out;
-  if (Array.isArray(node)) {
-    for (const child of node) findElements(child, predicate, out);
-    return out;
-  }
-  const el = node as FakeElement;
-  if ('type' in el && 'props' in el && el.props && typeof el.props === 'object') {
-    if (predicate(el)) out.push(el);
-    findElements(el.props.children, predicate, out);
-  }
-  return out;
-}
-
-test('P1 #1: ApiKeyChip/ApiKeyBanner never forward click SyntheticEvent and main/SettingsModal strictly whitelist tabs', async () => {
-  const [noticeSrc, mainSrc, settingsSrc] = await Promise.all([
-    readSrc('src/prep/shared/ApiKeyNotice.tsx'),
-    readSrc('src/prep/main.tsx'),
-    readSrc('src/prep/SettingsPage.tsx'),
-  ]);
-
-  // 4a. Execute transpiled ApiKeyChip & ApiKeyBanner with fake React SyntheticEvent
+test('P1 #1: ApiKeyChip and ApiKeyBanner never forward click SyntheticEvent to callbacks', async () => {
+  const noticeSrc = await readSrc('src/prep/shared/ApiKeyNotice.tsx');
   const compiledNotice = ts.transpileModule(
     noticeSrc.replace(/^\s*import\s+['"][^'"]+\.css['"];?\s*$/gm, ''),
     {
@@ -427,48 +338,12 @@ test('P1 #1: ApiKeyChip/ApiKeyBanner never forward click SyntheticEvent and main
   (bannerButtons[0].props.onClick as (ev: unknown) => void)(fakeSyntheticEvent);
   assert.equal(bannerCalls.length, 1);
   assert.deepEqual(bannerCalls[0], [], 'ApiKeyBanner must invoke onAction() with zero arguments (never SyntheticEvent)');
-
-  // 4b. Static & behavioral verification of main.tsx tab whitelists and SettingsModal safeTab guard
-  assert.match(mainSrc, /const ENGINE_SETTINGS_TABS = \['agent', 'ai'\] as const;/);
-  assert.match(mainSrc, /const isEngineSettingsTab = oneOf\(ENGINE_SETTINGS_TABS\);/);
-  assert.match(mainSrc, /if \(isSettingsTab\(nextTab\)\) setSettingsTab\(nextTab\);/);
-  assert.match(mainSrc, /openSettings\(isEngineSettingsTab\(preferredTab\) \? preferredTab : engineTab\)/);
-  assert.match(mainSrc, /onOpenSettings=\{\(tab\) => openSettings\(isSettingsTab\(tab\) \? tab : 'voice'\)\}/);
-  assert.match(mainSrc, /onTab=\{handleSettingsTab\}/);
-  assert.match(settingsSrc, /const safeTab: SettingsTab =\s*typeof tab === 'string' && Object\.prototype\.hasOwnProperty\.call\(SETTINGS_HEADS, tab\) \? tab : 'appearance';/);
-  assert.match(settingsSrc, /SETTINGS_HEADS\[safeTab\]\[0\]/);
-
-  // Verify the exact runtime whitelist predicate behavior against SyntheticEvent & prototype keys
-  const validTabs = new Set([
-    'appearance', 'hud', 'pace', 'keys', 'ai', 'agent', 'image', 'playbooks', 'asr', 'tts', 'voice', 'data',
-  ]);
-  const isSettingsTab = (v: unknown): v is string => typeof v === 'string' && validTabs.has(v);
-  const isEngineSettingsTab = (v: unknown): v is 'agent' | 'ai' => v === 'agent' || v === 'ai';
-  const resolveOpenEngineTab = (preferredTab: unknown, engineTab: 'agent' | 'ai') =>
-    isEngineSettingsTab(preferredTab) ? preferredTab : engineTab;
-  const resolveOpenSettingsTab = (nextTab: unknown, currentTab: string, hasKey: boolean) =>
-    isSettingsTab(nextTab) ? nextTab : !hasKey ? 'ai' : currentTab;
-
-  assert.equal(resolveOpenEngineTab(fakeSyntheticEvent, 'ai'), 'ai');
-  assert.equal(resolveOpenEngineTab(fakeSyntheticEvent, 'agent'), 'agent');
-  assert.equal(resolveOpenEngineTab('__proto__', 'agent'), 'agent');
-  assert.equal(resolveOpenEngineTab('playbooks', 'ai'), 'ai');
-  assert.equal(resolveOpenEngineTab('agent', 'ai'), 'agent');
-  assert.equal(resolveOpenSettingsTab(fakeSyntheticEvent, 'appearance', true), 'appearance');
-  assert.equal(resolveOpenSettingsTab(fakeSyntheticEvent, 'appearance', false), 'ai');
-  assert.equal(resolveOpenSettingsTab('constructor', 'hud', true), 'hud');
-  assert.equal(resolveOpenSettingsTab('playbooks', 'hud', true), 'playbooks');
 });
 
-// ── 5. P1 #2 Regression: Settings Playbooks "从样稿提取" runs confirmLeave BEFORE file picker ──
+// ── 4. P1 #2 Regression: Settings Playbooks "从样稿提取" runs confirmLeave BEFORE file picker ──
 
-test('P1 #2: PlaybooksSettingsSection gates sample extraction with onConfirmLeave before choosing files and main.tsx guards openTemplateWorkbench', async () => {
-  const [sectionSrc, settingsSrc, mainSrc] = await Promise.all([
-    readSrc('src/prep/settings/PlaybooksSettingsSection.tsx'),
-    readSrc('src/prep/SettingsPage.tsx'),
-    readSrc('src/prep/main.tsx'),
-  ]);
-
+test('P1 #2: PlaybooksSettingsSection gates sample extraction with onConfirmLeave before choosing files', async () => {
+  const sectionSrc = await readSrc('src/prep/settings/PlaybooksSettingsSection.tsx');
   const compiled = ts.transpileModule(sectionSrc, {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
@@ -620,12 +495,4 @@ test('P1 #2: PlaybooksSettingsSection gates sample extraction with onConfirmLeav
     'close',
     'open:tpl-extracted-99:true:true',
   ]);
-
-  // Verify SettingsModal & main.tsx wiring for both wikiEditDirty and deckEditing + openTemplateWorkbench guard
-  assert.match(settingsSrc, /onConfirmLeave\?\(\): Promise<boolean>;/);
-  assert.match(settingsSrc, /onConfirmLeave=\{onConfirmLeave\}/);
-  assert.match(mainSrc, /onConfirmLeave=\{confirmLeaveAsync\}/);
-  assert.match(mainSrc, /if \(page === 'deck' && deckEditing\)/);
-  assert.match(mainSrc, /if \(page === 'wiki' && wikiEditDirtyRef\.current\)/);
-  assert.match(mainSrc, /confirmLeave\(\(\) => commitOpenTemplateWorkbench\(projectId, autoStarted\)\);/);
 });

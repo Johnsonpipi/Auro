@@ -1866,10 +1866,6 @@ export async function saveAssetManifestUnlocked(manifest: AssetLibraryManifest):
   await refreshManifestCacheFromDisk(mainPath, nextInMemory);
 }
 
-export async function saveAssetManifest(manifest: AssetLibraryManifest): Promise<void> {
-  await serializeAssetStoreWrite(() => saveAssetManifestUnlocked(manifest));
-}
-
 async function hydrateManifestSemanticCache(manifest: AssetLibraryManifest): Promise<void> {
   // 1. Prefer isolated per-record ai-meta (<assetId>.json) for non-shareable results
   const fallbackShas = new Set<string>();

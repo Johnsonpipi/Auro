@@ -836,11 +836,11 @@ export function StudioHub({
       style={studioTheme.contrastStyle}
       {...dropProps}
     >
-      {/* ── Borderless 52px Topbar: Brand Left · Conditional Status Right ─── */}
+      {/* ── Borderless 56px Topbar: Brand Left · Conditional Status Right ─── */}
       <header className="topbar studio-hub__topbar drag">
         <div className="studio-hub__crumb">
           <span className="studio-hub__crumb-badge" aria-hidden="true">
-            <TopbarPageIcon kind="studio" size={16} />
+            <TopbarPageIcon kind="studio" />
           </span>
           <span className="studio-hub__crumb-root">{tr('PPT 创作坊')}</span>
         </div>
@@ -853,7 +853,7 @@ export function StudioHub({
               onClick={onResumeRunning}
               title={tr('正在生成「{0}」 · 返回画布查看进度', runningTitle || tr('当前方案'))}
             >
-              <RiLoader4Line size={12} className="spin" aria-hidden="true" />
+              <RiLoader4Line size={14} className="spin" aria-hidden="true" />
               <span className="studio-hub__running-pill__label">
                 {tr('正在生成「{0}」', runningTitle || tr('当前方案'))}
               </span>

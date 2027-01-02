@@ -1,5 +1,5 @@
 import { matchesMessage, tr, uiLocale } from './i18n';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { shell } from 'electron';
 import { EventEmitter } from 'events';
 import { mkdir, writeFile } from 'fs/promises';
@@ -7,11 +7,15 @@ import * as path from 'path';
 import { readBriefFile } from './brief-reader';
 import { MAX_WIKI_CHAT_IMAGES, MAX_WIKI_CHAT_PICK_FILES } from './file-formats';
 import { cleanSnippet, searchScore, searchTerms } from './quick-search';
+import { indexPassages, splitPassagesWithLocators, topPassagesScored } from './recall';
 import type {
   CommitMeetingMemoriesInput,
+  FactImpactReport,
+  RawDocumentInput,
   StudioRunStatus,
   WikiActiveChatTurn,
   WikiAgentAccessInfo,
+  WikiAgentRawReadResult,
   WikiChatAttachment,
   WikiChatCliSession,
   WikiChatMessage,
@@ -21,9 +25,16 @@ import type {
   WikiChatTurnPayload,
   WikiClusterProposalInput,
   WikiClusterSuggestion,
+  WikiConflictItem,
+  WikiDeleteSourceDetailedResult,
+  WikiDeleteSourceOptions,
   WikiDetail,
   WikiExtractQaResult,
+  WikiFactChange,
+  WikiFactLedger,
+  WikiIngestOptions,
   WikiPageSlug,
+  WikiPageSnapshot,
   WikiPathTarget,
   WikiQaDraft,
   WikiQaItem,
@@ -31,20 +42,30 @@ import type {
   WikiRawSource,
   WikiResolvedPath,
   WikiSearchHit,
+  WikiSourceCitationCount,
   WikiState,
   WikiSummary,
   WikiTaskStatus,
 } from './types';
+import {
+  analyzeFactChangeImpact,
+  detectStaleFacts,
+  diffFactLedgers,
+  extractWikiFactLedger,
+  type DeckLike,
+  type FactImpactInput,
+  type StudioProjectLike,
+} from './wiki-fact-ledger';
 import { formatMeetingTimestamp } from './meeting-store';
 import {
   extractQaDraftFromAnswer,
   inspectWikiChatAttachments,
   runWikiChatTurn,
+  wrapUntrustedDocument,
   type WikiChatTurnRunner,
   type WikiCliTurnRunner,
 } from './wiki-chat-agent';
 import {
-  answerProjectChat,
   applyConflictResolution,
   captureQaDraftsIntoWiki,
   commitMeetingFactsIntoWiki,
@@ -59,20 +80,27 @@ import {
   buildWikiRecallBundle,
   compareWikiSummaries,
   computeWikiPagesFingerprint,
+  countSourceCitationsInWiki,
   createEmptyChatSession,
   createWiki,
+  DEFAULT_WIKI_HISTORY_RETENTION,
   deriveChatSessionTitle,
   detectSimilarQaItems,
+  hydrateWikiRecallRawIndex,
   isPlaceholderPage,
   isSafeWikiId,
+  listWikiPageSnapshots,
   listWikis,
   listWikisForIndex,
   loadWiki,
   loadWikiChatStore,
   loadWikiForIndex,
   newItemId,
+  normalizeSourceCitationBase,
   normalizeWikiChatModelSelection,
+  purgeSourceCitationsFromMarkdown,
   readWikiLogTail,
+  readWikiPageSnapshot,
   readWikiRawFile,
   recallFromWikiBundle,
   removeWiki,
@@ -81,6 +109,9 @@ import {
   resolveWikiTargetPath,
   saveWikiChatStore,
   saveWikiDetail,
+  saveWikiPageHistorySnapshot,
+  searchWikiUnified,
+  STANCE_SOFT_LIMIT_CHARS,
   summarizeWiki,
   summarizeWikiChatSession,
   wikiDir,
@@ -142,6 +173,10 @@ interface ActiveChatTurnRecord {
   latestMessage: WikiChatMessage | null;
 }
 
+export type WikiImpactTargetsProvider = (
+  wikiId: string,
+) => Promise<{ studioProjects?: StudioProjectLike[]; decks?: DeckLike[] }>;
+
 export class WikiService extends EventEmitter {
   private wikis: WikiSummary[] = [];
   private activeWiki: WikiDetail | null = null;
@@ -155,6 +190,9 @@ export class WikiService extends EventEmitter {
   private pendingOpenId: string | null = null;
   private deletedIds = new Set<string>();
   private wikiDeletedListeners = new Set<(wikiId: string, wikiName: string) => Promise<unknown> | unknown>();
+  private impactTargetsProvider: WikiImpactTargetsProvider | null = null;
+  private impactReports = new Map<string, FactImpactReport>();
+  private recentFactChanges = new Map<string, WikiFactChange[]>();
 
   constructor(
     private readonly llmCaller?: WikiLlmCaller,
@@ -163,6 +201,10 @@ export class WikiService extends EventEmitter {
     private readonly cliTurnRunner?: WikiCliTurnRunner,
   ) {
     super();
+  }
+
+  setImpactTargetsProvider(provider: WikiImpactTargetsProvider | null): void {
+    this.impactTargetsProvider = provider;
   }
 
   onWikiDeleted(listener: (wikiId: string, wikiName: string) => Promise<unknown> | unknown): () => void {
@@ -211,11 +253,17 @@ export class WikiService extends EventEmitter {
         message: turn.latestMessage ? cloneWikiChatMessageSnapshot(turn.latestMessage) : null,
       };
     }
+    const impactReports: Record<string, FactImpactReport> = {};
+    for (const [wikiId, report] of this.impactReports.entries()) {
+      if (this.deletedIds.has(wikiId)) continue;
+      impactReports[wikiId] = report;
+    }
     return {
       wikis: this.wikis,
       activeWiki: this.activeWiki,
       busy,
       activeChatTurns,
+      ...(Object.keys(impactReports).length > 0 ? { impactReports } : {}),
     };
   }
 
@@ -232,6 +280,8 @@ export class WikiService extends EventEmitter {
   async reloadAfterStorageCleanup(): Promise<void> {
     if (this.isBusy) return;
     this.bundles.clear();
+    this.impactReports.clear();
+    this.recentFactChanges.clear();
     this.wikis = (await listWikis()).filter((w) => !this.deletedIds.has(w.id));
     if (this.activeWiki) {
       const stillThere = await loadWiki(this.activeWiki.id);
@@ -331,6 +381,8 @@ export class WikiService extends EventEmitter {
     this.abortChat(id, true);
     const prevBundle = this.bundles.get(id);
     this.bundles.delete(id);
+    this.impactReports.delete(id);
+    this.recentFactChanges.delete(id);
     if (this.activeWiki?.id === id || this.pendingOpenId === id) {
       this.openSeq += 1;
       if (this.pendingOpenId === id) this.pendingOpenId = null;
@@ -375,21 +427,94 @@ export class WikiService extends EventEmitter {
       if (!wiki || this.deletedIds.has(id)) return null;
       const page = wiki.pages.find((p) => p.slug === slug);
       if (!page) return null;
+      const beforeWiki = cloneWikiForLedgerDiff(wiki);
+      if (!isPlaceholderPage(page.markdown) && page.markdown.trim() !== markdown.trim()) {
+        await saveWikiPageHistorySnapshot(id, slug, page.markdown, DEFAULT_WIKI_HISTORY_RETENTION, 'manual').catch(
+          () => {},
+        );
+      }
       page.markdown = markdown;
       const saved = await this.commitWithLog(wiki, tr('手动修订页面《{0}》', page.title));
       if (this.deletedIds.has(id)) return null;
-      this.notify('success', tr('已保存《{0}》', page.title));
+      await this.trackFactChangesAndImpact(id, beforeWiki, saved).catch((err) => {
+        console.warn('[wiki] change-impact tracking after updatePage failed:', err);
+      });
+      if (slug === 'stance-and-redlines' && saved.stanceOverLimit) {
+        const chars = markdown.trim().length;
+        this.notify(
+          'warning',
+          tr(
+            '已保存《{0}》（当前 {1} 字，建议精简至 {2} 字以内以保持答辩缓存高效，已完整保留未截断）',
+            page.title,
+            chars,
+            STANCE_SOFT_LIMIT_CHARS,
+          ),
+        );
+      } else {
+        this.notify('success', tr('已保存《{0}》', page.title));
+      }
       return saved;
     });
   }
 
-  async ingestFiles(id: string, filePaths: string[]): Promise<WikiDetail | null> {
+  async listPageSnapshots(id: string, slug: WikiPageSlug): Promise<WikiPageSnapshot[]> {
+    if (!isSafeWikiId(id) || this.deletedIds.has(id)) return [];
+    return listWikiPageSnapshots(id, slug);
+  }
+
+  async readPageSnapshot(
+    id: string,
+    slug: WikiPageSlug,
+    snapshotId: string,
+  ): Promise<{ snapshot: WikiPageSnapshot; markdown: string } | null> {
+    if (!isSafeWikiId(id) || this.deletedIds.has(id)) return null;
+    return readWikiPageSnapshot(id, slug, snapshotId);
+  }
+
+  async restorePageSnapshot(id: string, slug: WikiPageSlug, snapshotId: string): Promise<WikiDetail | null> {
+    return this.enqueue(id, async () => {
+      if (this.deletedIds.has(id)) return null;
+      const snap = await readWikiPageSnapshot(id, slug, snapshotId);
+      if (!snap || this.deletedIds.has(id)) return null;
+      const wiki = await loadWiki(id);
+      if (!wiki || this.deletedIds.has(id)) return null;
+      const page = wiki.pages.find((p) => p.slug === slug);
+      if (!page) return null;
+      const beforeWiki = cloneWikiForLedgerDiff(wiki);
+      if (!isPlaceholderPage(page.markdown) && page.markdown.trim() !== snap.markdown.trim()) {
+        await saveWikiPageHistorySnapshot(
+          id,
+          slug,
+          page.markdown,
+          DEFAULT_WIKI_HISTORY_RETENTION,
+          'before-restore',
+        ).catch(() => {});
+      }
+      page.markdown = snap.markdown;
+      const stamp = snap.snapshot.createdAt.slice(0, 16).replace('T', ' ');
+      const logEntry = tr('恢复页面《{0}》至历史快照（{1}）', page.title, stamp);
+      const saved = await this.commitWithLog(wiki, logEntry);
+      if (this.deletedIds.has(id)) return null;
+      await this.trackFactChangesAndImpact(id, beforeWiki, saved).catch((err) => {
+        console.warn('[wiki] change-impact tracking after restorePageSnapshot failed:', err);
+      });
+      this.notify('success', tr('已将《{0}》恢复至历史版本（{1}）', page.title, stamp));
+      return saved;
+    });
+  }
+
+  async ingestFiles(id: string, filePaths: string[], opts?: WikiIngestOptions): Promise<WikiDetail | null> {
     if (filePaths.length === 0) return this.activeWiki;
+    const mode = opts?.mode ?? 'auto';
+    const force = Boolean(opts?.force);
+
     return this.enqueue(id, async () => {
       let latestWiki = await loadWiki(id);
       if (!latestWiki) return null;
 
       let compiledCount = 0;
+      let updatedCount = 0;
+      let skippedCount = 0;
       let totalConflicts = 0;
 
       const taskCtrl = new AbortController();
@@ -415,6 +540,43 @@ export class WikiService extends EventEmitter {
           let writtenRawPath: string | null = null;
           try {
             const parsed = await readBriefFile(fp);
+            const contentHash = sha256Hex(parsed.text.trim());
+            const sourcePathHash = sha256Hex(path.resolve(fp).toLowerCase());
+
+            // Match existing doc source by normalized path hash first, then case-insensitive file name.
+            const normalizedName = parsed.name.trim().toLowerCase();
+            const existingIdx = wiki.rawSources.findIndex(
+              (r) =>
+                r.kind === 'doc' &&
+                ((r.sourcePathHash && r.sourcePathHash === sourcePathHash) ||
+                  r.name.trim().toLowerCase() === normalizedName),
+            );
+            const existingSource = existingIdx >= 0 ? wiki.rawSources[existingIdx] : undefined;
+
+            let prevRawText: string | undefined;
+            if (existingSource && mode !== 'duplicate') {
+              let prevHash = existingSource.contentHash;
+              if (!prevHash && existingSource.relPath) {
+                prevRawText = await readWikiRawFile(id, existingSource.relPath).catch(() => '');
+                if (prevRawText) prevHash = sha256Hex(prevRawText.trim());
+              }
+              if (mode === 'auto' && !force && prevHash && prevHash === contentHash) {
+                skippedCount += 1;
+                this.notify('info', tr('《{0}》内容未变化，已跳过重复编译', parsed.name));
+                continue;
+              }
+            }
+
+            const isInPlaceUpdate = Boolean(existingSource && mode !== 'duplicate');
+            const beforeWiki = cloneWikiForLedgerDiff(wiki);
+            let previousContext: string | undefined;
+            if (isInPlaceUpdate && existingSource) {
+              if (prevRawText === undefined && existingSource.relPath) {
+                prevRawText = await readWikiRawFile(id, existingSource.relPath).catch(() => '');
+              }
+              previousContext = buildVersionDiffContext(existingSource, prevRawText ?? '', parsed.text);
+            }
+
             this.setBusy({
               wikiId: id,
               kind: 'ingest',
@@ -426,26 +588,78 @@ export class WikiService extends EventEmitter {
             });
             const result = await compileSourceIntoWiki(wiki, parsed.name, parsed.text, this.llmCaller, {
               signal: taskCtrl.signal,
+              ...(previousContext ? { previousContext } : {}),
             });
             writtenRawPath = await writeWikiRawFile(id, 'docs', parsed.name, parsed.text);
             const now = new Date().toISOString();
-            const rawEntry: WikiRawSource = {
-              id: newItemId('raw'),
-              kind: 'doc',
-              name: parsed.name,
-              relPath: writtenRawPath,
-              chars: parsed.chars,
-              summary: result.summary,
-              addedAt: now,
-              compiledAt: now,
-              factCount: result.factCount,
-            };
-            wiki.rawSources.unshift(rawEntry);
-            latestWiki = await this.commitWithLog(
-              wiki,
-              tr('导入文档《{0}》（{1} 字）：{2}{3}', parsed.name, parsed.chars, result.summary, result.newConflicts.length ? tr('，检出 {0} 处口径冲突', result.newConflicts.length) : ''),
-            );
-            compiledCount += 1;
+
+            if (isInPlaceUpdate && existingSource) {
+              const prevRelPath = existingSource.relPath;
+              const prevChars = existingSource.chars;
+              const nextVersion = (existingSource.version ?? 1) + 1;
+              const updatedEntry: WikiRawSource = {
+                ...existingSource,
+                name: parsed.name,
+                relPath: writtenRawPath,
+                chars: parsed.chars,
+                summary: result.summary,
+                compiledAt: now,
+                updatedAt: now,
+                factCount: result.factCount,
+                contentHash,
+                sourcePathHash,
+                version: nextVersion,
+              };
+              wiki.rawSources.splice(existingIdx, 1);
+              wiki.rawSources.unshift(updatedEntry);
+              const conflictPart = result.newConflicts.length
+                ? tr('，检出 {0} 处口径冲突', result.newConflicts.length)
+                : '';
+              const logMsg = tr(
+                '更新文档《{0}》至 v{1}（{2} → {3} 字）：{4}{5}',
+                parsed.name,
+                nextVersion,
+                prevChars,
+                parsed.chars,
+                result.summary,
+                conflictPart,
+              );
+              latestWiki = await this.commitWithLog(wiki, logMsg);
+              if (prevRelPath && prevRelPath !== writtenRawPath) {
+                await removeWikiRawFile(id, prevRelPath);
+              }
+              updatedCount += 1;
+              compiledCount += 1;
+            } else {
+              const rawEntry: WikiRawSource = {
+                id: newItemId('raw'),
+                kind: 'doc',
+                name: parsed.name,
+                relPath: writtenRawPath,
+                chars: parsed.chars,
+                summary: result.summary,
+                addedAt: now,
+                compiledAt: now,
+                updatedAt: now,
+                factCount: result.factCount,
+                contentHash,
+                sourcePathHash,
+                version: 1,
+              };
+              wiki.rawSources.unshift(rawEntry);
+              latestWiki = await this.commitWithLog(
+                wiki,
+                tr('导入文档《{0}》（{1} 字）：{2}{3}', parsed.name, parsed.chars, result.summary, result.newConflicts.length ? tr('，检出 {0} 处口径冲突', result.newConflicts.length) : ''),
+              );
+              compiledCount += 1;
+            }
+
+            if (latestWiki) {
+              await this.trackFactChangesAndImpact(id, beforeWiki, latestWiki).catch((err) => {
+                console.warn('[wiki] change-impact tracking after ingestFiles failed:', err);
+              });
+            }
+
             totalConflicts += result.newConflicts.length;
             if (result.warnings?.length) {
               this.notify('warning', result.warnings[0]);
@@ -469,9 +683,260 @@ export class WikiService extends EventEmitter {
 
       if (compiledCount > 0) {
         const conflictHint = totalConflicts > 0 ? tr('，发现 {0} 处口径冲突待确认', totalConflicts) : '';
-        this.notify('success', tr('已完成 {0} 份资料编译入库{1}', compiledCount, conflictHint));
+        if (updatedCount > 0 && updatedCount === compiledCount && skippedCount === 0) {
+          this.notify('success', tr('已完成 {0} 份资料版本更新入库{1}', updatedCount, conflictHint));
+        } else {
+          this.notify('success', tr('已完成 {0} 份资料编译入库{1}', compiledCount, conflictHint));
+        }
       }
       return latestWiki;
+    });
+  }
+
+  /**
+   * Ingest already-parsed brief text items (e.g. from StudioProject.brief.files backflow)
+   * without re-reading external disk paths. Deduplicates by `contentHash`, `sourcePathHash`,
+   * or case-insensitive document name.
+   */
+  async ingestBriefTexts(
+    id: string,
+    items: Array<{ name: string; text: string; sourcePathHash?: string }>,
+    opts?: WikiIngestOptions,
+  ): Promise<{
+    wiki: WikiDetail | null;
+    ingestedNames: string[];
+    updatedNames: string[];
+    skippedNames: string[];
+    conflictCount: number;
+    warnings: string[];
+  }> {
+    const validItems = items
+      .map((it) => ({
+        name: String(it?.name || '').trim(),
+        text: String(it?.text || '').trim(),
+        ...(it?.sourcePathHash ? { sourcePathHash: it.sourcePathHash } : {}),
+      }))
+      .filter((it) => Boolean(it.name && it.text));
+
+    if (validItems.length === 0 || !isSafeWikiId(id) || this.deletedIds.has(id)) {
+      return {
+        wiki: this.activeWiki?.id === id ? this.activeWiki : null,
+        ingestedNames: [],
+        updatedNames: [],
+        skippedNames: [],
+        conflictCount: 0,
+        warnings: [],
+      };
+    }
+
+    const mode = opts?.mode ?? 'auto';
+    const force = Boolean(opts?.force);
+
+    return this.enqueue(id, async () => {
+      let latestWiki = await loadWiki(id);
+      if (!latestWiki) {
+        return {
+          wiki: null,
+          ingestedNames: [],
+          updatedNames: [],
+          skippedNames: [],
+          conflictCount: 0,
+          warnings: [],
+        };
+      }
+
+      const ingestedNames: string[] = [];
+      const updatedNames: string[] = [];
+      const skippedNames: string[] = [];
+      const warnings: string[] = [];
+      let conflictCount = 0;
+
+      const taskCtrl = new AbortController();
+      this.taskControllers.set(id, taskCtrl);
+      try {
+        for (let i = 0; i < validItems.length; i++) {
+          if (taskCtrl.signal.aborted || this.deletedIds.has(id)) break;
+          const item = validItems[i];
+          const wiki = await loadWiki(id);
+          if (!wiki) break;
+          latestWiki = wiki;
+
+          const contentHash = sha256Hex(item.text);
+          const normalizedName = item.name.toLowerCase();
+
+          // 1. Check exact content hash across all existing doc sources (catches renamed duplicates too).
+          if (mode === 'auto' && !force) {
+            let exactHashMatch = wiki.rawSources.some(
+              (r) => r.kind === 'doc' && r.contentHash && r.contentHash === contentHash,
+            );
+            if (!exactHashMatch) {
+              const nameMatch = wiki.rawSources.find(
+                (r) =>
+                  r.kind === 'doc' &&
+                  ((item.sourcePathHash && r.sourcePathHash === item.sourcePathHash) ||
+                    r.name.trim().toLowerCase() === normalizedName),
+              );
+              if (nameMatch && !nameMatch.contentHash && nameMatch.relPath) {
+                const prevText = await readWikiRawFile(id, nameMatch.relPath).catch(() => '');
+                if (prevText && sha256Hex(prevText.trim()) === contentHash) {
+                  exactHashMatch = true;
+                }
+              }
+            }
+            if (exactHashMatch) {
+              skippedNames.push(item.name);
+              continue;
+            }
+          }
+
+          const existingIdx = wiki.rawSources.findIndex(
+            (r) =>
+              r.kind === 'doc' &&
+              ((item.sourcePathHash && r.sourcePathHash === item.sourcePathHash) ||
+                r.name.trim().toLowerCase() === normalizedName),
+          );
+          const existingSource = existingIdx >= 0 ? wiki.rawSources[existingIdx] : undefined;
+          const isInPlaceUpdate = Boolean(existingSource && mode !== 'duplicate');
+          const beforeWiki = cloneWikiForLedgerDiff(wiki);
+
+          let previousContext: string | undefined;
+          if (isInPlaceUpdate && existingSource) {
+            const prevRawText = existingSource.relPath
+              ? await readWikiRawFile(id, existingSource.relPath).catch(() => '')
+              : '';
+            previousContext = buildVersionDiffContext(existingSource, prevRawText, item.text);
+          }
+
+          this.setBusy({
+            wikiId: id,
+            kind: 'ingest',
+            label: tr('正在回流资料（{0}/{1}）：{2}', i + 1, validItems.length, item.name),
+            startedAt: Date.now(),
+            current: i + 1,
+            total: validItems.length,
+            itemName: item.name,
+          });
+
+          let writtenRawPath: string | null = null;
+          try {
+            const result = await compileSourceIntoWiki(wiki, item.name, item.text, this.llmCaller, {
+              signal: taskCtrl.signal,
+              ...(previousContext ? { previousContext } : {}),
+            });
+            writtenRawPath = await writeWikiRawFile(id, 'docs', item.name, item.text);
+            const now = new Date().toISOString();
+
+            if (isInPlaceUpdate && existingSource) {
+              const prevRelPath = existingSource.relPath;
+              const prevChars = existingSource.chars;
+              const nextVersion = (existingSource.version ?? 1) + 1;
+              const updatedEntry: WikiRawSource = {
+                ...existingSource,
+                name: item.name,
+                relPath: writtenRawPath,
+                chars: item.text.length,
+                summary: result.summary,
+                compiledAt: now,
+                updatedAt: now,
+                factCount: result.factCount,
+                contentHash,
+                ...(item.sourcePathHash ? { sourcePathHash: item.sourcePathHash } : {}),
+                version: nextVersion,
+              };
+              wiki.rawSources.splice(existingIdx, 1);
+              wiki.rawSources.unshift(updatedEntry);
+              const conflictPart = result.newConflicts.length
+                ? tr('，检出 {0} 处口径冲突', result.newConflicts.length)
+                : '';
+              latestWiki = await this.commitWithLog(
+                wiki,
+                tr(
+                  '更新文档《{0}》至 v{1}（{2} → {3} 字）：{4}{5}',
+                  item.name,
+                  nextVersion,
+                  prevChars,
+                  item.text.length,
+                  result.summary,
+                  conflictPart,
+                ),
+              );
+              if (prevRelPath && prevRelPath !== writtenRawPath) {
+                await removeWikiRawFile(id, prevRelPath);
+              }
+              updatedNames.push(item.name);
+              ingestedNames.push(item.name);
+            } else {
+              const rawEntry: WikiRawSource = {
+                id: newItemId('raw'),
+                kind: 'doc',
+                name: item.name,
+                relPath: writtenRawPath,
+                chars: item.text.length,
+                summary: result.summary,
+                addedAt: now,
+                compiledAt: now,
+                updatedAt: now,
+                factCount: result.factCount,
+                contentHash,
+                ...(item.sourcePathHash ? { sourcePathHash: item.sourcePathHash } : {}),
+                version: 1,
+              };
+              wiki.rawSources.unshift(rawEntry);
+              latestWiki = await this.commitWithLog(
+                wiki,
+                tr(
+                  '从方案回流资料《{0}》（{1} 字）：{2}{3}',
+                  item.name,
+                  item.text.length,
+                  result.summary,
+                  result.newConflicts.length ? tr('，检出 {0} 处口径冲突', result.newConflicts.length) : '',
+                ),
+              );
+              ingestedNames.push(item.name);
+            }
+
+            if (latestWiki) {
+              await this.trackFactChangesAndImpact(id, beforeWiki, latestWiki).catch((err) => {
+                console.warn('[wiki] change-impact tracking after ingestBriefTexts failed:', err);
+              });
+            }
+
+            conflictCount += result.newConflicts.length;
+            if (result.warnings?.length) {
+              warnings.push(...result.warnings);
+            }
+          } catch (err) {
+            if (writtenRawPath) {
+              await removeWikiRawFile(id, writtenRawPath);
+            }
+            if (taskCtrl.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+              break;
+            }
+            const errMsg = tr('编译《{0}》失败：{1}', item.name, errorMessage(err));
+            warnings.push(errMsg);
+            this.notify('error', errMsg);
+          }
+        }
+      } finally {
+        if (this.taskControllers.get(id) === taskCtrl) {
+          this.taskControllers.delete(id);
+        }
+        this.clearBusy(id);
+      }
+
+      if (ingestedNames.length > 0) {
+        const conflictHint = conflictCount > 0 ? tr('，发现 {0} 处口径冲突待确认', conflictCount) : '';
+        this.notify('success', tr('已完成 {0} 份参考资料回流至项目知识库{1}', ingestedNames.length, conflictHint));
+      }
+
+      return {
+        wiki: latestWiki,
+        ingestedNames,
+        updatedNames,
+        skippedNames,
+        conflictCount,
+        warnings,
+      };
     });
   }
 
@@ -494,6 +959,7 @@ export class WikiService extends EventEmitter {
       });
       const taskCtrl = new AbortController();
       this.taskControllers.set(id, taskCtrl);
+      const beforeWiki = cloneWikiForLedgerDiff(wiki);
       let writtenRawPath: string | null = null;
       try {
         const result = await compileSourceIntoWiki(wiki, noteTitle, cleanText, this.llmCaller, {
@@ -516,6 +982,9 @@ export class WikiService extends EventEmitter {
           wiki,
           tr('录入笔记《{0}》：{1}{2}', noteTitle, result.summary, result.newConflicts.length ? tr('，检出 {0} 处冲突', result.newConflicts.length) : ''),
         );
+        await this.trackFactChangesAndImpact(id, beforeWiki, saved).catch((err) => {
+          console.warn('[wiki] change-impact tracking after ingestNote failed:', err);
+        });
         if (result.warnings?.length) {
           this.notify('warning', result.warnings[0]);
         }
@@ -540,19 +1009,125 @@ export class WikiService extends EventEmitter {
     });
   }
 
-  async deleteRawSource(id: string, sourceId: string): Promise<WikiDetail | null> {
+  async countSourceCitations(id: string, sourceId: string): Promise<WikiSourceCitationCount> {
+    if (!isSafeWikiId(id) || this.deletedIds.has(id)) {
+      return {
+        sourceId,
+        sourceName: '',
+        totalCitations: 0,
+        removableLines: 0,
+        sharedLines: 0,
+        conflictCount: 0,
+        byPage: [],
+      };
+    }
+    const wiki = await loadWikiForIndex(id);
+    if (!wiki) {
+      return {
+        sourceId,
+        sourceName: '',
+        totalCitations: 0,
+        removableLines: 0,
+        sharedLines: 0,
+        conflictCount: 0,
+        byPage: [],
+      };
+    }
+    return countSourceCitationsInWiki(wiki, sourceId);
+  }
+
+  async deleteRawSourceDetailed(
+    id: string,
+    sourceId: string,
+    opts?: WikiDeleteSourceOptions,
+  ): Promise<WikiDeleteSourceDetailedResult> {
     return this.enqueue(id, async () => {
       const wiki = await loadWiki(id);
-      if (!wiki) return null;
+      if (!wiki) {
+        return {
+          wiki: null,
+          removedFactLines: 0,
+          updatedCitationLines: 0,
+          removedConflicts: 0,
+          affectedSlugs: [],
+        };
+      }
       const target = wiki.rawSources.find((r) => r.id === sourceId);
-      if (!target) return wiki;
+      if (!target) {
+        return {
+          wiki,
+          removedFactLines: 0,
+          updatedCitationLines: 0,
+          removedConflicts: 0,
+          affectedSlugs: [],
+        };
+      }
+
       wiki.rawSources = wiki.rawSources.filter((r) => r.id !== sourceId);
-      const saved = await this.commitWithLog(wiki, tr('移除原始资料记录《{0}》', target.name));
+      let removedFactLines = 0;
+      let updatedCitationLines = 0;
+      let removedConflicts = 0;
+      const affectedSlugs: WikiPageSlug[] = [];
+
+      if (opts?.purgeFacts) {
+        const targetBase = normalizeSourceCitationBase(target.name);
+        for (const page of wiki.pages) {
+          const purged = purgeSourceCitationsFromMarkdown(page.markdown, target.name, page.title);
+          if (purged.removedLines > 0 || purged.updatedLines > 0) {
+            await saveWikiPageHistorySnapshot(
+              id,
+              page.slug,
+              page.markdown,
+              DEFAULT_WIKI_HISTORY_RETENTION,
+              `purge:${target.name.slice(0, 36)}`,
+            ).catch(() => {});
+            page.markdown = purged.markdown;
+            removedFactLines += purged.removedLines;
+            updatedCitationLines += purged.updatedLines;
+            affectedSlugs.push(page.slug);
+          }
+        }
+        if (targetBase) {
+          const beforeConflicts = wiki.conflicts.length;
+          wiki.conflicts = wiki.conflicts.filter(
+            (c) => normalizeSourceCitationBase(c.incomingSource) !== targetBase,
+          );
+          removedConflicts = beforeConflicts - wiki.conflicts.length;
+        }
+      }
+
+      const logEntry =
+        opts?.purgeFacts && (removedFactLines > 0 || updatedCitationLines > 0 || removedConflicts > 0)
+          ? tr(
+              '移除原始资料《{0}》并连带清理：删除 {1} 条独占事实、精简 {2} 条多源引用、关闭 {3} 处关联冲突',
+              target.name,
+              removedFactLines,
+              updatedCitationLines,
+              removedConflicts,
+            )
+          : tr('移除原始资料记录《{0}》', target.name);
+
+      const saved = await this.commitWithLog(wiki, logEntry);
       if (target.relPath) {
         await removeWikiRawFile(id, target.relPath);
       }
-      return saved;
+      return {
+        wiki: saved,
+        removedFactLines,
+        updatedCitationLines,
+        removedConflicts,
+        affectedSlugs,
+      };
     });
+  }
+
+  async deleteRawSource(
+    id: string,
+    sourceId: string,
+    opts?: WikiDeleteSourceOptions,
+  ): Promise<WikiDetail | null> {
+    const res = await this.deleteRawSourceDetailed(id, sourceId, opts);
+    return res.wiki;
   }
 
   async readRawSource(id: string, sourceId: string): Promise<{ name: string; content: string } | null> {
@@ -729,6 +1304,7 @@ export class WikiService extends EventEmitter {
 
       const taskCtrl = new AbortController();
       this.taskControllers.set(id, taskCtrl);
+      const beforeWiki = cloneWikiForLedgerDiff(wiki);
       let writtenRawPath: string | null = null;
       let replacedRawPath: string | null = null;
       try {
@@ -865,6 +1441,11 @@ export class WikiService extends EventEmitter {
           if (replacedRawPath && replacedRawPath !== writtenRawPath) {
             await removeWikiRawFile(id, replacedRawPath);
           }
+          if (factCount > 0) {
+            await this.trackFactChangesAndImpact(id, beforeWiki, saved).catch((err) => {
+              console.warn('[wiki] change-impact tracking after commitMeetingMemories failed:', err);
+            });
+          }
         }
         if (skippedFactCount === 0 && skippedQaCount === 0 && totalApplied > 0) {
           this.notify('success', tr('已存入「{0}」知识库（{1}）', saved.name, logParts.join(tr('，'))));
@@ -983,6 +1564,7 @@ export class WikiService extends EventEmitter {
       });
       const taskCtrl = new AbortController();
       this.taskControllers.set(id, taskCtrl);
+      const beforeWiki = choice === 'adopt' ? cloneWikiForLedgerDiff(wiki) : null;
       try {
         const resolved = await applyConflictResolution(wiki, conflictId, choice, this.llmCaller, {
           signal: taskCtrl.signal,
@@ -994,6 +1576,11 @@ export class WikiService extends EventEmitter {
             ? tr('口径冲突「{0}」已采纳新值（{1}）', resolved.topic, resolved.incomingSource)
             : tr('口径冲突「{0}」保留原口径（{1}）', resolved.topic, resolved.existingSource),
         );
+        if (choice === 'adopt' && beforeWiki) {
+          await this.trackFactChangesAndImpact(id, beforeWiki, saved, resolved).catch((err) => {
+            console.warn('[wiki] change-impact tracking after resolveConflict failed:', err);
+          });
+        }
         this.notify(
           'success',
           choice === 'adopt' ? tr('已按新文档更新「{0}」', resolved.topic) : tr('已保留「{0}」原口径', resolved.topic),
@@ -1309,77 +1896,33 @@ export class WikiService extends EventEmitter {
         this.emitChatTurn({ wikiId: id, sessionId: targetSessionId, message: snap });
       };
 
-      let assistantMsg: WikiChatMessage;
       let nextCliSession: WikiChatCliSession | undefined = existingCliSession;
       let cliSessionChanged = false;
 
-      if (this.llmCaller && !this.chatTurnRunner) {
-        // Legacy test seam: preserve `answerProjectChat` behavior when only a mock `WikiLlmCaller` is injected.
-        const rawExcerpts: Array<{ sourceId: string; name: string; content: string }> = [];
-        if (scope.raw !== false && wiki.rawSources.length > 0) {
-          const keywords = effectivePrompt
-            .toLowerCase()
-            .split(/[\s,，。？！?!、:：;；/\\()（）《》]+/)
-            .filter((t) => t.length >= 2);
-          const ranked = [...wiki.rawSources].sort((a, b) => {
-            const hayA = `${a.name} ${a.summary}`.toLowerCase();
-            const hayB = `${b.name} ${b.summary}`.toLowerCase();
-            const scoreA = keywords.reduce((s, kw) => s + (hayA.includes(kw) ? 1 : 0), 0);
-            const scoreB = keywords.reduce((s, kw) => s + (hayB.includes(kw) ? 1 : 0), 0);
-            if (scoreA !== scoreB) return scoreB - scoreA;
-            return b.addedAt.localeCompare(a.addedAt);
-          });
-          for (const src of ranked.slice(0, 3)) {
-            const text = await readWikiRawFile(id, src.relPath).catch(() => '');
-            if (text && text.trim()) {
-              rawExcerpts.push({ sourceId: src.id, name: src.name, content: text.trim().slice(0, 2800) });
-            }
-          }
-        }
-        const result = await answerProjectChat(
-          wiki,
-          rawExcerpts,
-          historyForModel,
-          effectivePrompt,
-          scope,
-          this.llmCaller,
-          { signal: turn.ctrl.signal },
-        );
-        assistantMsg = {
-          id: newItemId('msg'),
-          role: 'assistant',
-          text: result.answer,
-          createdAt: new Date().toISOString(),
-          ...(result.citations.length > 0 ? { citations: result.citations } : {}),
-          ...(result.suggestedQa ? { suggestedQa: result.suggestedQa } : {}),
-          runStatus: 'done',
-        };
-      } else {
-        const effectiveAttachments =
-          attachments.length > 0 ? attachments : skipAppendUserMsg ? lastUserAttachments : [];
-        const bundle = (await this.ensureBundle(id, wiki)) ?? buildWikiRecallBundle(wiki);
-        assistantMsg = await runWikiChatTurn({
-          wiki,
-          bundle,
-          sessionId: targetSessionId,
-          history: historyForModel,
-          userPrompt: effectivePrompt,
-          scope,
-          strictGrounding,
-          ...(webSearch ? { webSearch: true } : {}),
-          modelSelection: effectiveModelSelection,
-          attachments: effectiveAttachments,
-          cliSession: existingCliSession,
-          onCliSessionChange: (next) => {
-            nextCliSession = next;
-            cliSessionChanged = true;
-          },
-          signal: turn.ctrl.signal,
-          onUpdate: pushLiveTurn,
-          turnRunner: this.chatTurnRunner,
-          cliTurnRunner: this.cliTurnRunner,
-        });
-      }
+      const effectiveAttachments =
+        attachments.length > 0 ? attachments : skipAppendUserMsg ? lastUserAttachments : [];
+      const bundle = (await this.ensureBundle(id, wiki)) ?? buildWikiRecallBundle(wiki);
+      const assistantMsg: WikiChatMessage = await runWikiChatTurn({
+        wiki,
+        bundle,
+        sessionId: targetSessionId,
+        history: historyForModel,
+        userPrompt: effectivePrompt,
+        scope,
+        strictGrounding,
+        ...(webSearch ? { webSearch: true } : {}),
+        modelSelection: effectiveModelSelection,
+        attachments: effectiveAttachments,
+        cliSession: existingCliSession,
+        onCliSessionChange: (next) => {
+          nextCliSession = next;
+          cliSessionChanged = true;
+        },
+        signal: turn.ctrl.signal,
+        onUpdate: pushLiveTurn,
+        turnRunner: this.chatTurnRunner,
+        cliTurnRunner: this.cliTurnRunner,
+      });
 
       // If a newer turn, clearChat, session switch/delete, or wiki delete superseded this turn,
       // exit silently without clobbering disk state or clearing the newer turn's live UI.
@@ -1645,27 +2188,209 @@ export class WikiService extends EventEmitter {
     return suggestProposalClusters(proposals, this.wikis, this.llmCaller);
   }
 
-  // ── Fast Read / Consumption APIs for Coach, PrepService, StudioAgent ──
+  // ── Fact-Check Corpus Loader, Structured Fact Ledger & Change-Impact Tracking ──
 
-  /** Zero-latency synchronous lookup for live Q&A Coach (uses pre-warmed memory index). */
-  getCoachContextSync(
-    wikiId: string | undefined,
-    query: string,
-  ): { stanceBlock: string; recalledBlock: string } {
-    if (!wikiId || !isSafeWikiId(wikiId)) return { stanceBlock: '', recalledBlock: '' };
-    const bundle = this.bundles.get(wikiId);
-    if (!bundle) {
-      // Trigger async warm in the background for next turn without blocking this turn.
-      void this.ensureBundle(wikiId);
-      return { stanceBlock: '', recalledBlock: '' };
+  /**
+   * Load the compiled wiki and full raw document texts (safely bounded per file)
+   * for deterministic Fact-Check in StudioService and PrepService.
+   */
+  async loadForFactCheck(
+    id: string,
+    opts?: { maxCharsPerDoc?: number },
+  ): Promise<{ wiki: WikiDetail; rawDocuments: RawDocumentInput[] } | null> {
+    if (!isSafeWikiId(id) || this.deletedIds.has(id)) return null;
+    const wiki = await loadWikiForIndex(id);
+    if (!wiki) return null;
+    const maxCharsPerDoc = Math.max(10_000, Math.floor(opts?.maxCharsPerDoc ?? 500_000));
+    const rawDocuments: RawDocumentInput[] = [];
+    const CONCURRENCY = 6;
+    for (let i = 0; i < wiki.rawSources.length; i += CONCURRENCY) {
+      const batch = wiki.rawSources.slice(i, i + CONCURRENCY);
+      const loaded = await Promise.all(
+        batch.map(async (src) => {
+          if (!src.relPath) return null;
+          const raw = await readWikiRawFile(id, src.relPath).catch(() => '');
+          const trimmed = raw.trim();
+          if (!trimmed) return null;
+          return {
+            sourceId: src.id,
+            name: src.name,
+            text: trimmed.length > maxCharsPerDoc ? trimmed.slice(0, maxCharsPerDoc) : trimmed,
+          } satisfies RawDocumentInput;
+        }),
+      );
+      for (const doc of loaded) {
+        if (doc) rawDocuments.push(doc);
+      }
     }
-    const { stanceBlock, recalledBlock } = recallFromWikiBundle(bundle, query, {
-      maxQa: 3,
-      maxPages: 4,
-      maxChars: 5500,
-    });
-    return { stanceBlock, recalledBlock };
+    return { wiki, rawDocuments };
   }
+
+  /** Lightweight descriptor list of existing doc sources (with lazily resolved contentHash) for Studio brief backflow dedup. */
+  async getRawSourceDescriptors(
+    id: string,
+  ): Promise<Array<{ id: string; name: string; contentHash?: string; sourcePathHash?: string }>> {
+    if (!isSafeWikiId(id) || this.deletedIds.has(id)) return [];
+    const wiki = await loadWikiForIndex(id);
+    if (!wiki) return [];
+    const docs = wiki.rawSources.filter((r) => r.kind === 'doc');
+    const out: Array<{ id: string; name: string; contentHash?: string; sourcePathHash?: string }> = [];
+    for (const r of docs) {
+      let hash = r.contentHash;
+      if (!hash && r.relPath) {
+        const raw = await readWikiRawFile(id, r.relPath).catch(() => '');
+        if (raw.trim()) hash = sha256Hex(raw.trim());
+      }
+      out.push({
+        id: r.id,
+        name: r.name,
+        ...(hash ? { contentHash: hash } : {}),
+        ...(r.sourcePathHash ? { sourcePathHash: r.sourcePathHash } : {}),
+      });
+    }
+    return out;
+  }
+
+  /** Extract structured fact ledger from compiled wiki pages with stale-entry marking. */
+  async getFactLedger(id: string, opts?: { maxAgeDays?: number; now?: Date }): Promise<WikiFactLedger | null> {
+    if (!isSafeWikiId(id) || this.deletedIds.has(id)) return null;
+    const wiki = await loadWikiForIndex(id);
+    if (!wiki) return null;
+    const now = opts?.now ?? new Date();
+    const maxAgeDays = opts?.maxAgeDays ?? 180;
+    const ledger = extractWikiFactLedger(wiki, { now, maxAgeDays });
+    const staleIds = new Set(detectStaleFacts(ledger.entries, now, maxAgeDays).map((e) => e.id));
+    return {
+      ...ledger,
+      entries: ledger.entries.map((entry) =>
+        entry.status === 'active' && staleIds.has(entry.id)
+          ? { ...entry, status: 'stale' as const }
+          : entry,
+      ),
+    };
+  }
+
+  /** Analyze how a list of wiki fact changes impacts linked StudioProjects and/or Prep Decks. */
+  async analyzeChangeImpact(
+    id: string,
+    changes: WikiFactChange[],
+    targets?: FactImpactInput,
+  ): Promise<FactImpactReport> {
+    let resolvedTargets: FactImpactInput;
+    if (targets !== undefined) {
+      resolvedTargets = targets;
+    } else if (this.impactTargetsProvider && isSafeWikiId(id) && !this.deletedIds.has(id)) {
+      resolvedTargets = await this.impactTargetsProvider(id);
+    } else {
+      resolvedTargets = { studioProjects: [], decks: [] };
+    }
+    return analyzeFactChangeImpact(changes, resolvedTargets);
+  }
+
+  /** Return the latest in-memory un-dismissed impact report for a wiki. */
+  getImpactReport(id: string): FactImpactReport | null {
+    if (!isSafeWikiId(id) || this.deletedIds.has(id)) return null;
+    return this.impactReports.get(id) ?? null;
+  }
+
+  /** Dismiss the active impact report banner for a wiki. */
+  dismissImpactReport(id: string): boolean {
+    if (!isSafeWikiId(id)) return false;
+    const existed = this.impactReports.delete(id);
+    this.recentFactChanges.delete(id);
+    if (existed) this.changed();
+    return existed;
+  }
+
+  /** Re-run impact analysis using explicit `changes` or the latest tracked changes for this wiki. */
+  async refreshImpactReport(id: string, changes?: WikiFactChange[]): Promise<FactImpactReport | null> {
+    if (!isSafeWikiId(id) || this.deletedIds.has(id)) return null;
+    const effectiveChanges =
+      Array.isArray(changes) && changes.length > 0
+        ? changes
+        : this.recentFactChanges.get(id) ?? this.impactReports.get(id)?.changes ?? [];
+    if (effectiveChanges.length === 0) {
+      if (this.impactReports.delete(id)) this.changed();
+      return null;
+    }
+    const report = await this.analyzeChangeImpact(id, effectiveChanges);
+    this.recentFactChanges.set(id, effectiveChanges);
+    if (report.summary.totalHits > 0) {
+      this.impactReports.set(id, report);
+    } else {
+      this.impactReports.delete(id);
+    }
+    this.changed();
+    return report;
+  }
+
+  private async trackFactChangesAndImpact(
+    id: string,
+    beforeWiki: WikiDetail,
+    afterWiki: WikiDetail,
+    adoptedConflict?: WikiConflictItem,
+  ): Promise<FactImpactReport | null> {
+    const beforeLedger = extractWikiFactLedger(beforeWiki);
+    const afterLedger = extractWikiFactLedger(afterWiki);
+    const diffed = diffFactLedgers(beforeLedger.entries, afterLedger.entries);
+    const actionable = diffed.filter(
+      (c) => (c.kind === 'updated' || c.kind === 'removed') && Boolean(c.oldValue?.trim()),
+    );
+
+    // If an adopted conflict was resolved via deterministic append (or the LLM rephrased the fact label),
+    // synthesize an explicit updated WikiFactChange directly from the conflict so downstream slides are always caught.
+    if (adoptedConflict && adoptedConflict.existingClaim.trim() && adoptedConflict.incomingClaim.trim()) {
+      const alreadyCovered = actionable.some(
+        (c) =>
+          c.kind === 'updated' &&
+          (c.pageSlug === adoptedConflict.pageSlug ||
+            c.label.includes(adoptedConflict.topic) ||
+            adoptedConflict.topic.includes(c.label)),
+      );
+      if (!alreadyCovered) {
+        const synId = `chg-${createHash('sha1')
+          .update(`conflict::${adoptedConflict.id}::${adoptedConflict.existingClaim}::${adoptedConflict.incomingClaim}`)
+          .digest('hex')
+          .slice(0, 10)}`;
+        actionable.push({
+          id: synId,
+          kind: 'updated',
+          entryId: `conflict:${adoptedConflict.id}`,
+          key: adoptedConflict.topic.toLowerCase().replace(/\s+/g, '_'),
+          label: adoptedConflict.topic,
+          pageSlug: adoptedConflict.pageSlug,
+          oldValue: adoptedConflict.existingClaim.trim(),
+          newValue: adoptedConflict.incomingClaim.trim(),
+          sourceName: adoptedConflict.incomingSource,
+        });
+      }
+    }
+
+    if (actionable.length === 0) return null;
+
+    const mergedChanges = mergeTrackedFactChanges(this.recentFactChanges.get(id), actionable);
+    this.recentFactChanges.set(id, mergedChanges);
+
+    if (!this.impactTargetsProvider) return null;
+    const report = await this.analyzeChangeImpact(id, mergedChanges);
+    if (report.summary.totalHits > 0) {
+      this.impactReports.set(id, report);
+      this.emit('impact-detected', { wikiId: id, report });
+      this.notify(
+        'warning',
+        tr(
+          '知识口径变更已影响 {0} 份文稿共 {1} 处内容，建议核对更新',
+          report.summary.impactedTargetCount,
+          report.summary.totalHits,
+        ),
+      );
+      this.changed();
+      return report;
+    }
+    return null;
+  }
+
+  // ── Fast Read / Consumption APIs for PrepService, StudioAgent ──
 
   async ensureBundle(wikiId: string | undefined, freshDetail?: WikiDetail): Promise<WikiRecallBundle | null> {
     if (!wikiId || !isSafeWikiId(wikiId) || this.deletedIds.has(wikiId)) return null;
@@ -1684,50 +2409,35 @@ export class WikiService extends EventEmitter {
     return bundle;
   }
 
-  /** Context block for slide card generation (static stance + slide-specific recalled facts). */
+  /** Context block for slide card generation (static stance + slide-specific recalled facts, conflicts, and raw fallback). */
   async getCardContext(
     wikiId: string | undefined,
     query: string,
-  ): Promise<{ stanceBlock: string; recalledBlock: string }> {
-    const bundle = await this.ensureBundle(wikiId);
+  ): Promise<{ stanceBlock: string; recalledBlock: string; conflictBlock?: string }> {
+    if (!wikiId || !isSafeWikiId(wikiId) || this.deletedIds.has(wikiId)) {
+      return { stanceBlock: '', recalledBlock: '' };
+    }
+    const detail = await loadWikiForIndex(wikiId);
+    if (!detail) return { stanceBlock: '', recalledBlock: '' };
+    const bundle = await this.ensureBundle(wikiId, detail);
     if (!bundle) return { stanceBlock: '', recalledBlock: '' };
-    const { stanceBlock, recalledBlock } = recallFromWikiBundle(bundle, query, {
+    if (detail.rawSources.length > 0) {
+      await hydrateWikiRecallRawIndex(bundle, detail).catch(() => {});
+    }
+    const { stanceBlock, recalledBlock, conflictBlock } = recallFromWikiBundle(bundle, query, {
       maxQa: 2,
       maxPages: 4,
-      maxChars: 4200,
+      maxRaw: 3,
+      maxConflicts: 3,
+      maxChars: 4800,
+      includeRawFallback: true,
+      includeConflicts: true,
     });
-    return { stanceBlock, recalledBlock };
-  }
-
-  /** Rich context for pre-generating Q&A playbook items grounded in real captured Q&A + objections. */
-  async getPlaybookContext(wikiId: string | undefined): Promise<string> {
-    if (!wikiId || !isSafeWikiId(wikiId)) return '';
-    const detail = await loadWiki(wikiId);
-    if (!detail) return '';
-    const parts: string[] = [];
-    const stance = detail.pages.find((p) => p.slug === 'stance-and-redlines');
-    if (stance && !isPlaceholderPage(stance.markdown)) {
-      parts.push(`### 项目知识库《${detail.name}》· 定位与红线\n${stance.markdown}`);
-    }
-    const facts = detail.pages.find((p) => p.slug === 'facts-and-metrics');
-    if (facts && !isPlaceholderPage(facts.markdown)) {
-      parts.push(`### 核心数据与事实\n${facts.markdown.slice(0, 3500)}`);
-    }
-    const obj = detail.pages.find((p) => p.slug === 'objections-and-comp');
-    if (obj && !isPlaceholderPage(obj.markdown)) {
-      parts.push(`### 竞品与异议拆解\n${obj.markdown.slice(0, 3000)}`);
-    }
-    if (detail.qaItems.length > 0) {
-      const qaSummary = detail.qaItems
-        .slice(0, 12)
-        .map(
-          (q) =>
-            `- [${q.badge}] ${q.question}（${q.hits > 0 ? tr('实战 {0} 次', q.hits) : tr('待实战')}）｜开口：${q.lead}｜要点：${q.items.join(tr('；'))}${q.note ? `｜提醒：${q.note}` : ''}`,
-        )
-        .join('\n');
-      parts.push(`### 历次现场答辩沉淀真题（请优先吸收并结合当前 PPT 页码映射）\n${qaSummary}`);
-    }
-    return parts.join('\n\n').slice(0, 14_000);
+    return {
+      stanceBlock,
+      recalledBlock,
+      ...(conflictBlock ? { conflictBlock } : {}),
+    };
   }
 
   /** Synchronous static prefix block for PPT Studio Agent (index + stance + pending meeting gaps). */
@@ -1739,12 +2449,6 @@ export class WikiService extends EventEmitter {
       return '';
     }
     return bundle.studioPrefix;
-  }
-
-  /** Static prefix block injected into PPT Studio Agent (index.md + stance-and-redlines.md + pending meeting gaps). */
-  async getStudioPrefix(wikiId: string | undefined): Promise<string> {
-    const bundle = await this.ensureBundle(wikiId);
-    return bundle?.studioPrefix ?? '';
   }
 
   /** Tool handler for StudioAgent `read_wiki_page(slug)`. */
@@ -1801,16 +2505,178 @@ export class WikiService extends EventEmitter {
     });
   }
 
-  /** Tool handler for StudioAgent `search_wiki(query)`. */
-  async searchForAgent(wikiId: string | undefined, query: string): Promise<string> {
-    const bundle = await this.ensureBundle(wikiId);
+  /** Unified tool handler for StudioAgent / DeckScriptAgent `search_wiki(query | queries)`. */
+  async searchForAgent(
+    wikiId: string | undefined,
+    queryOrQueries: string | string[],
+    opts?: { includeRaw?: boolean; includeConflicts?: boolean; maxChars?: number },
+  ): Promise<string> {
+    if (!wikiId || !isSafeWikiId(wikiId) || this.deletedIds.has(wikiId)) {
+      return tr('当前项目尚未关联知识库。');
+    }
+    const detail = await loadWikiForIndex(wikiId);
+    if (!detail) return tr('当前项目尚未关联知识库。');
+    const bundle = await this.ensureBundle(wikiId, detail);
     if (!bundle) return tr('当前项目尚未关联知识库。');
-    const { recalledBlock } = recallFromWikiBundle(bundle, query, {
-      maxQa: 4,
-      maxPages: 6,
-      maxChars: 8000,
-    });
-    return recalledBlock || tr('在知识库中未检索到与「{0}」直接相关的条目。', query);
+
+    const includeRaw = opts?.includeRaw !== false;
+    const includeConflicts = opts?.includeConflicts !== false;
+    const maxChars = Math.max(800, opts?.maxChars ?? 10_000);
+
+    if (includeRaw && detail.rawSources.length > 0) {
+      await hydrateWikiRecallRawIndex(bundle, detail).catch(() => {});
+    }
+
+    const retrieved = searchWikiUnified(
+      bundle,
+      detail,
+      queryOrQueries,
+      { wiki: true, raw: includeRaw, qa: true },
+      {
+        maxPages: 6,
+        maxRaw: includeRaw ? 4 : 0,
+        maxQa: 4,
+        maxConflicts: includeConflicts ? 4 : 0,
+      },
+    );
+
+    const sections: string[] = [];
+
+    if (includeConflicts && retrieved.conflictExcerpts.length > 0) {
+      const conflictLines = retrieved.conflictExcerpts.map(
+        (c) =>
+          `- **${c.topic}**（页面：${c.pageSlug}）｜原口径（${c.existingSource}）：${c.existingClaim} ⇄ 新口径（${c.incomingSource}）：${c.incomingClaim}`,
+      );
+      sections.push(
+        `## ⚠️ 待裁决口径冲突（切勿当作已确认定论，引用前请核对或明确提示差异）\n${conflictLines.join('\n')}`,
+      );
+    }
+
+    if (retrieved.pageExcerpts.length > 0) {
+      const pageBlocks = retrieved.pageExcerpts.map(
+        (p) =>
+          `### [来源: ${p.title}${p.locator ? ` | ${p.locator}` : ''}]（slug: ${p.slug}）\n${p.content}`,
+      );
+      sections.push(`## 知识脉络命中\n${pageBlocks.join('\n\n')}`);
+    }
+
+    if (includeRaw && retrieved.rawExcerpts.length > 0) {
+      const rawBlocks = retrieved.rawExcerpts.map(
+        (r) =>
+          `### [来源: ${r.name}${r.locator ? ` | ${r.locator}` : ''}]（sourceId: ${r.sourceId}）\n${wrapUntrustedDocument(
+            {
+              sourceId: r.sourceId,
+              name: r.name,
+              kind: 'raw_source',
+              ...(r.locator ? { locator: r.locator } : {}),
+            },
+            r.content,
+          )}`,
+      );
+      sections.push(`## 原始资料命中（如需更多上下文可调用 read_raw_source）\n${rawBlocks.join('\n\n')}`);
+    }
+
+    if (retrieved.qaExcerpts.length > 0) {
+      const qaBlocks = retrieved.qaExcerpts.map((item) => {
+        const parts = [
+          `### 真题命中 [${item.badge}] ${item.question}（${item.hits > 0 ? `历史实战 ${item.hits} 次` : tr('待实战')}）`,
+          item.lead ? tr('开口定调：{0}', item.lead) : '',
+          item.items.length > 0 ? `核心论据：${item.items.join(tr('；'))}` : '',
+          item.note ? `底线/配合提醒：${item.note}` : '',
+        ].filter(Boolean);
+        return parts.join('\n');
+      });
+      sections.push(`## 历史答辩真题参考\n${qaBlocks.join('\n\n')}`);
+    }
+
+    if (sections.length === 0) {
+      const label = Array.isArray(queryOrQueries) ? queryOrQueries.join(' / ') : queryOrQueries;
+      return tr('在知识库中未检索到与「{0}」直接相关的条目。', label);
+    }
+
+    const combined = sections.join('\n\n');
+    return combined.length > maxChars ? `${combined.slice(0, maxChars)}\n…` : combined;
+  }
+
+  /** Tool handler for StudioAgent / DeckScriptAgent `read_raw_source(sourceId, { query?, offset?, maxChars? })`. */
+  async readRawSourceForAgent(
+    wikiId: string | undefined,
+    sourceId: string,
+    opts?: { query?: string; offset?: number; maxChars?: number },
+  ): Promise<WikiAgentRawReadResult> {
+    if (!wikiId || !isSafeWikiId(wikiId) || this.deletedIds.has(wikiId)) {
+      return { ok: false, content: '', error: tr('当前项目尚未关联知识库。') };
+    }
+    const cleanSourceId = typeof sourceId === 'string' ? sourceId.trim() : '';
+    if (!cleanSourceId) {
+      return { ok: false, content: '', error: tr('未找到原始资料 {0}', cleanSourceId) };
+    }
+    const detail = await loadWikiForIndex(wikiId);
+    if (!detail) {
+      return { ok: false, content: '', error: tr('找不到关联的项目知识库。') };
+    }
+    const src = detail.rawSources.find((r) => r.id === cleanSourceId);
+    if (!src) {
+      return { ok: false, content: '', error: tr('未找到原始资料 {0}', cleanSourceId) };
+    }
+
+    const rawText = (await readWikiRawFile(wikiId, src.relPath).catch(() => '')).trim();
+    const maxChars = Math.max(512, Math.floor(opts?.maxChars ?? 4_800));
+    const query = typeof opts?.query === 'string' ? opts.query.trim() : '';
+    const rawOffset = Number(opts?.offset);
+    const requestedOffset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+
+    let fullText = '';
+    let topLocator: string | undefined;
+    if (!rawText) {
+      fullText = tr('（原始资料内容为空或无法读取）');
+    } else if (query && rawText.length > maxChars) {
+      const located = splitPassagesWithLocators(rawText, { size: 600, sourceLabel: src.name });
+      const idx = indexPassages(
+        located.map((c) => ({
+          source: src.id,
+          text: c.text,
+          ...(c.locator ? { locator: c.locator } : {}),
+          ...(c.heading ? { heading: c.heading } : {}),
+        })),
+      );
+      const matched = topPassagesScored(idx, query, 6);
+      if (matched.length > 0) {
+        topLocator = matched[0].passage.locator;
+        fullText = matched.map((m) => m.passage.text).join('\n\n…\n\n');
+      } else {
+        fullText = rawText;
+      }
+    } else {
+      fullText = rawText;
+    }
+
+    const attrs: Record<string, string> = {
+      sourceId: src.id,
+      name: src.name,
+      kind: 'raw_source',
+      ...(topLocator ? { locator: topLocator } : {}),
+    };
+    const wrapperOverhead = wrapUntrustedDocument(attrs, '').length;
+    const sliceMaxChars = Math.max(256, maxChars - wrapperOverhead);
+    const offset = Math.min(fullText.length, requestedOffset);
+    const rawSlice = sliceAtNewlineBoundary(fullText, offset, sliceMaxChars);
+    const totalChars = fullText.length;
+    const hasMore = offset + rawSlice.length < totalChars;
+    const nextOffset = hasMore ? offset + rawSlice.length : null;
+    const content = wrapUntrustedDocument(attrs, rawSlice);
+
+    return {
+      ok: true,
+      sourceId: src.id,
+      name: src.name,
+      content,
+      totalChars,
+      offset,
+      hasMore,
+      nextOffset,
+      ...(topLocator ? { locator: topLocator } : {}),
+    };
   }
 
   // ── Internal Queue & Broadcast ─────────────────────────────
@@ -1898,4 +2764,94 @@ export class WikiService extends EventEmitter {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+function sha256Hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function cloneWikiForLedgerDiff(wiki: WikiDetail): WikiDetail {
+  return {
+    ...wiki,
+    pages: wiki.pages.map((p) => ({ ...p })),
+    rawSources: wiki.rawSources.map((r) => ({ ...r })),
+    conflicts: wiki.conflicts.map((c) => ({ ...c })),
+    qaItems: wiki.qaItems.map((q) => ({ ...q })),
+  };
+}
+
+function mergeTrackedFactChanges(
+  existing: WikiFactChange[] | undefined,
+  incoming: WikiFactChange[],
+): WikiFactChange[] {
+  if (!existing || existing.length === 0) return [...incoming];
+  const byEntry = new Map<string, WikiFactChange>();
+  for (const chg of existing) {
+    byEntry.set(chg.entryId, chg);
+  }
+  for (const chg of incoming) {
+    const prev = byEntry.get(chg.entryId);
+    if (prev && prev.oldValue && chg.kind === 'updated') {
+      // Preserve earliest oldValue while advancing newValue so chained edits still catch original slides.
+      byEntry.set(chg.entryId, {
+        ...chg,
+        oldValue: prev.oldValue,
+        ...(prev.oldUnit ? { oldUnit: prev.oldUnit } : {}),
+        ...(prev.oldNormalizedNumber !== undefined ? { oldNormalizedNumber: prev.oldNormalizedNumber } : {}),
+      });
+    } else {
+      byEntry.set(chg.entryId, chg);
+    }
+  }
+  return [...byEntry.values()];
+}
+
+function sliceAtNewlineBoundary(text: string, offset: number, maxChars: number): string {
+  const safeOffset = Math.max(0, Math.min(text.length, Math.floor(offset) || 0));
+  if (safeOffset >= text.length) return '';
+  const end = safeOffset + maxChars;
+  if (end >= text.length) return text.slice(safeOffset);
+  const raw = text.slice(safeOffset, end);
+  const lastNl = raw.lastIndexOf('\n');
+  if (lastNl >= Math.floor(maxChars * 0.5)) {
+    return raw.slice(0, lastNl + 1);
+  }
+  return raw;
+}
+
+function buildVersionDiffContext(prev: WikiRawSource, prevText: string, nextText: string): string {
+  const prevVersion = prev.version ?? 1;
+  const nextVersion = prevVersion + 1;
+  const parts: string[] = [
+    `- 原资料：《${prev.name}》v${prevVersion}（${prev.chars} 字）→ 新版本 v${nextVersion}（${nextText.length} 字）`,
+  ];
+  if (prev.summary) {
+    parts.push(`- 上版编译摘要：${prev.summary}`);
+  }
+  if (prevText.trim()) {
+    const prevLines = new Set(
+      prevText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length >= 6),
+    );
+    const nextLines = new Set(
+      nextText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length >= 6),
+    );
+    const removed = [...prevLines].filter((l) => !nextLines.has(l)).slice(0, 10);
+    const added = [...nextLines].filter((l) => !prevLines.has(l)).slice(0, 10);
+    if (removed.length > 0) {
+      parts.push(`- 旧版有而新版已变动/删除的关键行：\n${removed.map((l) => `  - ${l.slice(0, 140)}`).join('\n')}`);
+    }
+    if (added.length > 0) {
+      parts.push(`- 新版新增/改写的关键行：\n${added.map((l) => `  + ${l.slice(0, 140)}`).join('\n')}`);
+    }
+    if (removed.length === 0 && added.length === 0) {
+      parts.push(`- 旧版摘录：\n${prevText.trim().slice(0, 1200)}`);
+    }
+  }
+  return parts.join('\n').slice(0, 2600);
 }

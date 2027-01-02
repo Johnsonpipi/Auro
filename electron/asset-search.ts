@@ -18,7 +18,6 @@ import type {
 export const DEFAULT_ASSET_SEARCH_LIMIT = 8;
 export const MAX_ASSET_SEARCH_LIMIT = 14;
 export const MAX_SEARCH_HIT_CHARS = 200;
-export const MAX_SEARCH_RESPONSE_CHARS = 2799;
 
 const WEIGHT_NAME = 3.0;
 const WEIGHT_USER_TAGS = 2.8;

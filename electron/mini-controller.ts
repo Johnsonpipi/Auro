@@ -1,7 +1,4 @@
-import type { PptState } from './types';
-
-// Pure state machine and bounds math for the Presentation Mini Controller Window ("放映小窗")
-// and independent Prompt (`cards`) / Q&A (`qa`) floating HUD switches.
+// Pure bounds math for the Presentation Mini Controller Window ("放映小窗").
 // No Electron runtime imports here, so `node --test build/*.test.js` runs directly.
 
 export const MINI_WIDTH = 280;
@@ -20,109 +17,6 @@ export interface MiniRect {
 export interface MiniPoint {
   x: number;
   y: number;
-}
-
-export interface MiniControllerState {
-  cardsHidden: boolean; // Prompt HUD user toggle: true = closed, false = open
-  miniOpen: boolean; // Whether collapsed into the mini controller window
-  miniAutoCollapsed: boolean; // Whether the current miniOpen state should auto-restore on leaving 'show'
-}
-
-export interface VisibilityContext {
-  mirrorFused: boolean;
-}
-
-export interface ComputedVisibility {
-  cardsVisible: boolean;
-  miniVisible: boolean;
-}
-
-export type PptTransitionAction = 'none' | 'collapse' | 'restore';
-
-export function createMiniControllerState(): MiniControllerState {
-  return {
-    cardsHidden: true,
-    miniOpen: false,
-    miniAutoCollapsed: false,
-  };
-}
-
-export function computeHudVisibility(
-  state: MiniControllerState,
-  ctx: VisibilityContext,
-): ComputedVisibility {
-  return {
-    cardsVisible: !state.cardsHidden && !ctx.mirrorFused,
-    miniVisible: state.miniOpen && !ctx.mirrorFused,
-  };
-}
-
-// `live:set-hud-hidden`: updates `cardsHidden`.
-export function applySetCardsHidden(
-  state: MiniControllerState,
-  hidden: boolean,
-): MiniControllerState {
-  return { ...state, cardsHidden: Boolean(hidden) };
-}
-
-// `Alt+Command+H` panic-hide / toggle:
-// If the prompt HUD is visible, close it; otherwise open it.
-export function applyPanicToggleHuds(state: MiniControllerState): MiniControllerState {
-  return { ...state, cardsHidden: !state.cardsHidden };
-}
-
-// Effective `ppt.kind` transitions in `syncEffectivePpt()`:
-// - `!== 'show'` -> `'show'`: auto-collapse when `!miniOpen && prepVisible && !mirrorFused`
-// - `'show'` -> `!== 'show'`: auto-restore when `miniOpen && miniAutoCollapsed`
-export function applyPptKindTransition(
-  state: MiniControllerState,
-  prevKind: PptState['kind'],
-  nextKind: PptState['kind'],
-  prepVisible: boolean,
-  mirrorFused = false,
-): { state: MiniControllerState; action: PptTransitionAction } {
-  if (prevKind !== 'show' && nextKind === 'show') {
-    if (!state.miniOpen && prepVisible && !mirrorFused) {
-      return {
-        state: { ...state, miniOpen: true, miniAutoCollapsed: true },
-        action: 'collapse',
-      };
-    }
-    return { state, action: 'none' };
-  }
-  if (prevKind === 'show' && nextKind !== 'show') {
-    if (state.miniOpen && state.miniAutoCollapsed) {
-      return {
-        state: { ...state, miniOpen: false, miniAutoCollapsed: false },
-        action: 'restore',
-      };
-    }
-    return { state, action: 'none' };
-  }
-  return { state, action: 'none' };
-}
-
-// Manual `collapseToMini()` (`live:collapse-mini`):
-// `miniAutoCollapsed = (pptKind === 'show')` so collapsing manually mid-show still auto-restores when the show ends,
-// whereas collapsing manually outside a show stays collapsed until expanded manually.
-export function applyManualCollapse(
-  state: MiniControllerState,
-  pptKind: PptState['kind'],
-): MiniControllerState {
-  return {
-    ...state,
-    miniOpen: true,
-    miniAutoCollapsed: pptKind === 'show',
-  };
-}
-
-// Manual `expandFromMini()` (`live:expand-mini`), `Alt+Command+P`, and `app.on('activate')`.
-export function applyManualExpand(state: MiniControllerState): MiniControllerState {
-  return {
-    ...state,
-    miniOpen: false,
-    miniAutoCollapsed: false,
-  };
 }
 
 // Clamps dynamic mini-window height between 120 and 320.

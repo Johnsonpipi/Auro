@@ -14,6 +14,7 @@ import { useUiLocale } from '../shared/useUiLocale';
 import type {
   AssetSummary,
   DeckSummary,
+  FactSurface,
   LiveState,
   MeetingState,
   PresentationInfo,
@@ -45,6 +46,7 @@ import {
   clearDeckPersistence,
   clearPersistenceForStorageCategory,
   clearStudioProjectPersistence,
+  getSession,
   oneOf,
   PERSIST_KEYS,
   readLru,
@@ -63,9 +65,10 @@ import { type LengthAsk, LengthDialog, type ScriptOps } from './Timing';
 import './app-theme.css';
 import './shared/overview.css';
 
+import type { DesignLibraryTab } from './DesignLibraryPage';
+
 const StudioPage = lazy(() => import('./StudioPage').then((m) => ({ default: m.StudioPage })));
-const TemplatesPage = lazy(() => import('./studio/TemplatesPage').then((m) => ({ default: m.TemplatesPage })));
-const AssetsPage = lazy(() => import('./assets/AssetsPage').then((m) => ({ default: m.AssetsPage })));
+const DesignLibraryPage = lazy(() => import('./DesignLibraryPage').then((m) => ({ default: m.DesignLibraryPage })));
 const LivePage = lazy(() => import('./LivePage').then((m) => ({ default: m.LivePage })));
 const WikiPage = lazy(() => import('./WikiPage').then((m) => ({ default: m.WikiPage })));
 const DeckWorkbenchPage = lazy(() => import('./DeckWorkbenchPage').then((m) => ({ default: m.DeckWorkbenchPage })));
@@ -319,6 +322,16 @@ function Prep() {
     hud: { stealth: true, hidden: true, userHidden: true, mirrorFused: false, screen: { internal: true, name: tr('笔记本屏幕') } },
   });
   const [page, setPage] = useState<Page>('studio');
+  const [designLibraryTab, setDesignLibraryTab] = usePersistedState<DesignLibraryTab>(
+    PERSIST_KEYS.designLibraryTab,
+    'templates',
+    { validate: (v): v is DesignLibraryTab => v === 'templates' || v === 'assets' },
+  );
+  useEffect(() => {
+    if (page === 'templates' || page === 'assets') {
+      setDesignLibraryTab(page);
+    }
+  }, [page, setDesignLibraryTab]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [knowledgeTarget, setKnowledgeTarget] = useState<WikiSearchHit | null>(null);
   const [meetingOpenSeq, setMeetingOpenSeq] = useState(0);
@@ -831,20 +844,44 @@ function Prep() {
     (visible: boolean) => {
       setLive((l) => {
         const nextActive = visible && !l.hud.mirrorFused;
+        const canConsole = Boolean(
+          l.stageActive &&
+            l.sessionDualSurface !== 'hud' &&
+            l.effectivePrompterMode !== 'hud' &&
+            l.effectivePrompterMode !== 'none' &&
+            (l.resolvedStageDisplayId != null && l.resolvedPrompterDisplayId != null
+              ? l.resolvedStageDisplayId !== l.resolvedPrompterDisplayId
+              : l.displayTopology === 'dual-extended' ||
+                l.displayTopology === 'multi-extended' ||
+                l.displayTopology === 'partial-mirrored'),
+        );
         const nextSurface: LiveState['activePrompterSurface'] = !nextActive
           ? 'none'
-          : l.stageActive && l.displayTopology === 'dual-extended' && l.sessionDualSurface !== 'hud'
+          : canConsole
             ? 'console'
             : 'hud';
+        const isMirrorOverride = Boolean(
+          l.prompterSafety?.warnOnly ||
+            l.prompterSafety?.overrideActive ||
+            l.statusCode === 'mirror-override',
+        );
+        const isPartialSafe = Boolean(
+          l.prompterSafety?.reason === 'partial-mirrored-safe' ||
+            (l.displayTopology === 'partial-mirrored' && !l.hud.mirrorFused),
+        );
         const nextStatusCode: LiveState['statusCode'] = l.hud.mirrorFused
           ? 'mirror-fused'
-          : !l.hud.stealth
-            ? 'no-stealth'
-            : nextSurface === 'console'
-              ? 'console-live'
-              : nextSurface === 'hud'
-                ? 'hud-live'
-                : 'ready';
+          : isMirrorOverride
+            ? 'mirror-override'
+            : !l.hud.stealth
+              ? 'no-stealth'
+              : nextSurface === 'console'
+                ? 'console-live'
+                : nextSurface === 'hud'
+                  ? 'hud-live'
+                  : isPartialSafe
+                    ? 'partial-mirrored-safe'
+                    : 'ready';
         return {
           ...l,
           prompterActive: nextActive,
@@ -1365,12 +1402,24 @@ function Prep() {
   );
 
   const openDeck = useCallback(
-    (id: string) =>
+    (id: string, opts?: { slideIndex?: number; editPrompt?: string }) =>
       confirmLeave(async () => {
         const seq = ++navReqSeqRef.current;
+        if (opts?.slideIndex && opts.slideIndex >= 1) {
+          writeLru(PERSIST_KEYS.deskLastSlideByDeck, id, opts.slideIndex);
+        }
+        if (opts?.editPrompt?.trim()) {
+          setSession(`${SESSION_KEYS.deckComposerDraftPrefix}:${id}:script`, {
+            text: opts.editPrompt.trim(),
+            attachments: [],
+          });
+        }
         try {
           await api.openDeck(id);
           if (seq !== navReqSeqRef.current) return;
+          if (opts?.slideIndex && opts.slideIndex >= 1 && deckIdRef.current === id) {
+            setSelectedAndPersist(opts.slideIndex);
+          }
           setPage('deck');
         } catch (err) {
           if (seq === navReqSeqRef.current) {
@@ -1378,7 +1427,7 @@ function Prep() {
           }
         }
       }),
-    [confirmLeave, message],
+    [confirmLeave, message, setSelectedAndPersist],
   );
 
   const openFilePath = useCallback(
@@ -1489,9 +1538,30 @@ function Prep() {
   );
 
   const openStudioProposal = useCallback(
-    (studioId: string, fromProjectId: string | null) =>
+    (
+      studioId: string,
+      fromProjectId: string | null,
+      opts?: { slideIndex?: number; surface?: FactSurface; editPrompt?: string },
+    ) =>
       confirmLeave(async () => {
         const seq = ++navReqSeqRef.current;
+        if (opts?.slideIndex && opts.slideIndex >= 1) {
+          const step = opts.surface === 'script' ? 'script' : 'slides';
+          writeLru(PERSIST_KEYS.studioProjectState, studioId, {
+            activeSlideIndex: opts.slideIndex - 1,
+            step,
+          });
+        }
+        if (opts?.editPrompt?.trim()) {
+          const channel = opts.surface === 'script' ? 'script' : 'deck';
+          setSession(`${SESSION_KEYS.studioComposerDraftPrefix}:${studioId}:${channel}`, {
+            text: opts.editPrompt.trim(),
+            attachments: [],
+          });
+          const uiKey = `${SESSION_KEYS.studioProjectUiPrefix}:${studioId}`;
+          const prevUi = getSession<Record<string, unknown> | null>(uiKey, null);
+          setSession(uiKey, { ...(prevUi ?? {}), rightTab: 'chat' });
+        }
         try {
           await api.studioOpenProject(studioId);
           if (seq !== navReqSeqRef.current) return;
@@ -1711,7 +1781,7 @@ function Prep() {
   let body;
   let head: { title: string; meta?: string; tip?: string } = { title: '' };
   let pageScope: 'studio' | 'workspace' | 'live' | 'wiki' = 'wiki';
-  if (page === 'templates') {
+  if (page === 'templates' || page === 'assets') {
     pageScope = 'studio';
     body = (
       <div
@@ -1720,7 +1790,12 @@ function Prep() {
         data-theme-id={studioTheme.themeId}
         style={{ height: '100%', ...studioTheme.contrastStyle }}
       >
-        <TemplatesPage
+        <DesignLibraryPage
+          activeTab={page}
+          onTabChange={(nextTab) => {
+            setDesignLibraryTab(nextTab);
+            setPage(nextTab);
+          }}
           catalogs={studioCatalogs}
           projects={studioProjects}
           hasKey={studioHasKey}
@@ -1741,25 +1816,9 @@ function Prep() {
             setPage('studio');
           }}
           onOpenTemplateWorkbench={openTemplateWorkbench}
-        />
-      </div>
-    );
-  } else if (page === 'assets') {
-    pageScope = 'studio';
-    body = (
-      <div
-        className="studio-theme-scope"
-        data-appearance={studioTheme.appearance}
-        data-theme-id={studioTheme.themeId}
-        style={{ height: '100%', ...studioTheme.contrastStyle }}
-      >
-        <AssetsPage
           wikis={wikiState.wikis}
-          inShow={ppt.kind === 'show'}
-          sidebarCollapsed={collapsed}
           focusRequest={assetFocusRequest}
           onConsumeFocusRequest={consumeAssetFocusRequest}
-          onCollapseMini={collapseToMini}
           onOpenStudioProject={(studioId, wikiId) => void openStudioProposal(studioId, wikiId ?? null)}
         />
       </div>
@@ -1898,6 +1957,7 @@ function Prep() {
         llmProfiles={settings.llmProfiles}
         activeLlmProfileId={settings.activeLlmProfileId}
         studioAgent={settings.studioAgent}
+        wikiCompilerModel={settings.wikiCompilerModel}
         studioProjects={nonTemplateStudioProjects}
         studioCatalogs={studioCatalogs}
         studioRunning={studioRunning}
@@ -1912,6 +1972,9 @@ function Prep() {
         onOpenStudio={() => navigate('studio')}
         onOpenStudioForProject={createPptInProject}
         onOpenStudioProject={(studioId, fromProjectId) => void openStudioProposal(studioId, fromProjectId)}
+        onOpenStudioProjectAtSlide={(studioId, fromProjectId, opts) =>
+          void openStudioProposal(studioId, fromProjectId, opts)
+        }
         onOpenAssetLibrary={openAssetLibrary}
         onStartedStudioFromProject={(projectId, studioId) => {
           setActiveStudioId(studioId);
@@ -1924,6 +1987,7 @@ function Prep() {
         onDropFile={(filePath, targetProjectId) => void openFilePath(filePath, targetProjectId)}
         onRedesignPptx={(sourcePath) => void redesignPptx(sourcePath)}
         onOpenDeck={openDeck}
+        onOpenDeckAtSlide={openDeck}
         onStartDeckShow={(sourcePath) => startShow(sourcePath, 1)}
         onImportDeckInProject={(projectId) => void chooseFile(projectId)}
         onDeleteDeck={deleteDeck}
@@ -2004,6 +2068,7 @@ function Prep() {
         themeId={studioTheme.themeId}
         contrastStyle={studioTheme.contrastStyle}
         page={page}
+        designLibraryTab={designLibraryTab}
         inStudioWorkbench={studioOpenInWorkbench}
         settingsOpen={settingsOpen}
         projects={sideProjectNodes}
@@ -2074,7 +2139,12 @@ function Prep() {
         <SettingsErrorBoundary resetKey={settingsTab} onClose={() => setSettingsOpen(false)}>
           <Suspense
             fallback={
-              <div className="settings-modal-backdrop" aria-busy="true" aria-label={tr('正在加载设置')}>
+              <div
+                className="settings-modal-backdrop"
+                data-appearance={studioTheme.appearance}
+                aria-busy="true"
+                aria-label={tr('正在加载设置')}
+              >
                 <RiLoader4Line size={20} className="spin" style={{ color: 'var(--text-tertiary)' }} />
               </div>
             }
@@ -2110,7 +2180,13 @@ function Prep() {
               }}
               hudScreen={live.hud.screen}
               defaultPrompterSurface={
-                live.presenterOpen || live.displayTopology === 'dual-extended' ? 'console' : 'hud'
+                live.presenterOpen ||
+                live.effectivePrompterMode === 'console' ||
+                live.displayTopology === 'dual-extended' ||
+                live.displayTopology === 'multi-extended' ||
+                (live.displayTopology === 'partial-mirrored' && !live.hud.mirrorFused)
+                  ? 'console'
+                  : 'hud'
               }
               sample={slide?.cards ?? null}
               mode={live.mode}

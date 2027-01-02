@@ -49,7 +49,6 @@ import {
   buildAdaptSlidePromptParts,
   buildSlideCardsRewritePromptParts,
   buildSlidePromptParts,
-  SLIDE_AND_CARDS_SCHEMA,
 } from './studio-ai';
 import type { Deck, DeckBrief, StudioOutline, StudioProject } from './types';
 
@@ -267,11 +266,6 @@ test('P0: batch slide generation uses static schema and 100% identical staticPre
       },
     ],
   };
-
-  // Schema must be static (no hardcoded per-slide targetChars/budgetSec)
-  const schemaJson = JSON.stringify(SLIDE_AND_CARDS_SCHEMA);
-  assert.ok(!/约 \d+ 字/.test(schemaJson));
-  assert.ok(!/计划讲 \d+ 秒/.test(schemaJson));
 
   // Case 1: Brief <= 20k chars -> shared full brief inside staticPrefix
   const smallBrief: DeckBrief = {

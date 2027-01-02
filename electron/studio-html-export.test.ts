@@ -5,16 +5,46 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
 import * as vm from 'node:vm';
-import { parse as parseHtml } from 'parse5';
-import { runtimeDir } from './ppt-styles';
+import JSZip from 'jszip';
+import { parse as parseHtml, type DefaultTreeAdapterTypes } from 'parse5';
 import {
+  isDangerousInlineCssStyle,
+  sanitizeStyleSheetCss,
+  SVG_CSS_SANITIZE_OPTIONS,
+} from './css-sanitize';
+import {
+  assembleDeckHtml,
+  dedupeSlideImageSlotIds,
+  extractSlotsFromSections,
+  getStylePreset,
+  normalizeTemplateImageSlotIds,
+  parseSrcsetCandidates,
+  readCustomStyleManifest,
+  reconcileDeckChrome,
+  resolveDeckThemeTokens,
+  runtimeDir,
+  sanitizeHtmlCommentText,
+  sanitizeSectionHtml,
+  sanitizeSvgContent,
+  saveCustomStylePackage,
+  setCustomStylesRoot,
+  styleDir,
+  setTagAttr,
+  updateSlotInSectionHtml,
+} from './ppt-styles';
+import {
+  assertValidStandaloneScripts,
   buildStandaloneDeckHtml,
   escapeInlineScriptContent,
   exportStudioDeckHtml,
   serializeJsonForHtmlScript,
 } from './studio-html-export';
+import { copyLocalImageToAsset } from './studio-image';
+import { encodePng } from './studio-pptx-export';
 import { StudioService } from './studio-service';
 import { renderDeckHtmlFromProject, saveStudioProject, studioAssetsDir, studioDeckDir } from './studio-store';
+import { exportCustomStyleToZipBuffer, importCustomStyleFromZipBuffer } from './style-archive';
+import { importHtmlResources } from './template-source';
 import type { StudioProject } from './types';
 
 let tmpRoot = '';
@@ -975,4 +1005,561 @@ test('deck-stage.js standalone present button, F/Esc shortcuts, and fullscreench
   stage.disconnectedCallback();
   assert.equal((docListeners.get('fullscreenchange') || []).includes(stage._onFullscreenChange), false);
   assert.equal((docListeners.get('webkitfullscreenchange') || []).includes(stage._onFullscreenChange), false);
+});
+
+// ── Security, CSS Sanitization, Srcset, Theme & Offline Standalone Regressions ─
+
+function walkHtmlElements(
+  node: DefaultTreeAdapterTypes.Node,
+  fn: (el: DefaultTreeAdapterTypes.Element, ancestors: string[]) => void,
+  ancestors: string[] = [],
+): void {
+  if ('tagName' in node && typeof node.tagName === 'string') {
+    const el = node as DefaultTreeAdapterTypes.Element;
+    fn(el, ancestors);
+    const nextAnc = [...ancestors, el.tagName.toLowerCase()];
+    for (const child of el.childNodes ?? []) {
+      walkHtmlElements(child, fn, nextAnc);
+    }
+    if ('content' in el && el.content) {
+      walkHtmlElements(el.content as DefaultTreeAdapterTypes.DocumentFragment, fn, nextAnc);
+    }
+    return;
+  }
+  if ('childNodes' in node && Array.isArray(node.childNodes)) {
+    for (const child of node.childNodes) {
+      walkHtmlElements(child, fn, ancestors);
+    }
+  }
+}
+
+function getElAttrCaseInsensitive(el: DefaultTreeAdapterTypes.Element, name: string): string | undefined {
+  return el.attrs?.find((a) => a.name.toLowerCase() === name.toLowerCase())?.value;
+}
+
+test('P1-7: css-sanitize blocks comment-split and hex-escaped @import/url/expression/behavior across HTML <style>, SVG, and style-archive', async () => {
+  const adversarialCss = [
+    '@im/**/port url("https://evil.example/a.css");',
+    '\\40 import "https://evil.example/hex.css";',
+    '.a { background: u/**/rl(https://evil.example/beacon.png); }',
+    '.b { background: \\75 rl("https://evil.example/hex-url.png"); }',
+    '.c { width: ex/**/pression(alert(1)); }',
+    '.d { width: ex\\70 ression(alert(2)); }',
+    '.e { be/**/havior: url(evil.htc); -moz-bin\\64 ing: url("https://evil.example/xbl.xml"); }',
+    '.f { background: url("data:image/svg+xml;base64,PHN2Zy8+"); }',
+    '.g { background-image: image-set("https://evil.example/set.png" 1x); }',
+    '.safe-local { background: url(assets/ok.png); color: #1A56C2; }',
+    '.safe-data { background: url("data:image/png;base64,iVBORw0KGgo="); }',
+    '.safe-hash { fill: url(#grad1); }',
+  ].join('\n');
+
+  const cleanCss = sanitizeStyleSheetCss(adversarialCss);
+  assert.doesNotMatch(cleanCss, /@import|evil\.example|expression\s*\(|behavior\s*:|-moz-binding|data:image\/svg\+xml/i);
+  assert.match(cleanCss, /url\(assets\/ok\.png\)/);
+  assert.match(cleanCss, /data:image\/png;base64,/);
+  assert.match(cleanCss, /url\(#grad1\)/);
+  assert.equal(sanitizeStyleSheetCss(cleanCss), cleanCss);
+
+  assert.equal(isDangerousInlineCssStyle('background: u/**/rl(https://evil.example/a.png)'), true);
+  assert.equal(isDangerousInlineCssStyle('background: \\75 rl(https://evil.example/a.png)'), true);
+  assert.equal(isDangerousInlineCssStyle('background: url(data:image/svg+xml,<svg/>)'), true);
+  assert.equal(isDangerousInlineCssStyle('be\\68 avior: url(x.htc)'), true);
+  assert.equal(isDangerousInlineCssStyle('color: #1A56C2; background: url(assets/bg.png)'), false);
+  assert.equal(isDangerousInlineCssStyle('fill: url(#g1)', SVG_CSS_SANITIZE_OPTIONS), false);
+  assert.equal(isDangerousInlineCssStyle('fill: u/**/rl(assets/x.png)', SVG_CSS_SANITIZE_OPTIONS), true);
+
+  const dirtySection =
+    '<section data-layout="auto">' +
+    '<style>@im/**/port "https://evil.example/leak.css"; .x { background: \\75 rl(https://evil.example/px.png); } .ok { color: #123456; }</style>' +
+    '<div style="background: \\75 rl(https://evil.example/inline.png)">drop-style</div>' +
+    '<div style="color:#123456">keep-style</div>' +
+    '</section>';
+  const cleanSection = sanitizeSectionHtml(dirtySection);
+  assert.doesNotMatch(cleanSection, /evil\.example|@import/i);
+  assert.match(cleanSection, /color:\s*#123456/);
+  assert.ok(cleanSection.includes('keep-style'));
+
+  const dirtySvg =
+    '<svg viewBox="0 0 100 40">' +
+    '<style>.a{fill:url(#g1)} .b{background:u/**/rl(https://evil.example/svg.png)} @im/**/port "https://evil.example/a.css";</style>' +
+    '<rect style="fill:\\75 rl(https://evil.example/rect.png)" width="10" height="10"/>' +
+    '</svg>';
+  const cleanSvg = sanitizeSvgContent(dirtySvg);
+  assert.doesNotMatch(cleanSvg, /evil\.example|@import/i);
+  assert.match(cleanSvg, /fill:url\(#g1\)/);
+
+  const customRoot = path.join(tmpRoot, 'custom-styles-css-test');
+  setCustomStylesRoot(customRoot);
+  try {
+    const zip = new JSZip();
+    zip.file(
+      'manifest.json',
+      JSON.stringify({
+        id: 'custom-css-san-test',
+        name: 'CSS 清洗测试模板',
+        vibe: 'clean',
+        suitableFor: 'test',
+        accentColor: '#1A56C2',
+        pageBg: '#FFFFFF',
+        palette: ['#1A56C2', '#FFFFFF'],
+        dnaSummary: 'test',
+        formatVersion: 1,
+      }),
+    );
+    zip.file(
+      'layouts.html',
+      '<!-- @layout id="cover" name="封面" usage="封面" capacity="少字" images="无" -->\n<section data-layout="cover"><h1>标题</h1></section>',
+    );
+    zip.file(
+      'assets/theme.css',
+      '/* evil */ @im/**/port url("https://evil.example/zip.css"); .ok { color: #0F172A; background: \\75 rl(https://evil.example/bg.png); }',
+    );
+    const zipBuf = await zip.generateAsync({ type: 'nodebuffer' });
+    const imported = await importCustomStyleFromZipBuffer(zipBuf, { conflictStrategy: 'overwrite' });
+    assert.equal(imported.status, 'imported');
+    const savedCss = await readFile(path.join(customRoot, imported.catalog.id, 'assets', 'theme.css'), 'utf8');
+    assert.doesNotMatch(savedCss, /evil\.example|@import/i);
+    assert.match(savedCss, /color:\s*#0F172A/);
+  } finally {
+    setCustomStylesRoot(null);
+  }
+});
+
+test('P1-17: studio-html-export enforces inline byte budget, honors AbortSignal, and rewrites only HTML/CSS attributes without corrupting text nodes', async () => {
+  const projectId = 'html_export_p1_budget';
+  const assetsDir = studioAssetsDir(projectId);
+  await mkdir(assetsDir, { recursive: true });
+  await writeFile(path.join(assetsDir, 'a.png'), Buffer.alloc(1024, 0x42));
+  await writeFile(path.join(assetsDir, 'big.mp4'), Buffer.alloc(2048, 0x55));
+
+  const project = makeProject(projectId, [
+    {
+      id: 's1',
+      layoutId: 'cover',
+      chapter: '封面',
+      title: '演示',
+      conclusion: '结论',
+      status: 'done',
+      budgetSec: 60,
+      sectionHtml:
+        '<section data-layout="cover">' +
+        '<img src="assets/a.png" data-prompt="示例 src=&quot;assets/a.png&quot; url(assets/a.png)">' +
+        '<p class="literal">请填写 src="assets/a.png" 和 url(assets/a.png)</p>' +
+        '<image-slot id="v1" media="video" src="assets/big.mp4"></image-slot>' +
+        '</section>',
+    },
+  ]);
+
+  await assert.rejects(
+    () => buildStandaloneDeckHtml(project, { maxInlineBytes: 1500 }),
+    /导出体积超限/,
+  );
+
+  const abortCtrl = new AbortController();
+  abortCtrl.abort();
+  const outHtml = path.join(tmpRoot, 'aborted-export.html');
+  await assert.rejects(
+    () => exportStudioDeckHtml(project, outHtml, { signal: abortCtrl.signal }),
+    /操作已取消/,
+  );
+  assert.equal(existsSync(outHtml), false);
+
+  const built = await buildStandaloneDeckHtml(project, { maxInlineBytes: 100_000 });
+  assert.ok(built.html.includes('请填写 src="assets/a.png" 和 url(assets/a.png)'), 'visible text node must not be corrupted');
+  assert.ok(built.html.includes('data-prompt="示例 src=&quot;assets/a.png&quot; url(assets/a.png)"'), 'non-URL attribute must not be corrupted');
+  assert.ok(built.html.includes('src="data:image/png;base64,'), 'img src attribute must be inlined');
+});
+
+test('P0-1: eliminates attribute angle-bracket XSS breakout & DOM corruption while preserving normal A -> B and > 99.9% attrs', async () => {
+  const xssSection = `<section title="a > <script>alert(1)</script>" data-label="SLA > 99.9% (A -> B)" data-layout="auto">
+    <div title="stage A -> B">核心指标 > 99.9%</div>
+    <image-slot id="hero" placeholder="A > <img src=x onerror=alert(1)>" data-prompt="增长 > 200% (A -> B)"></image-slot>
+    <image-slot placeholder="无 ID 槽位 > 100%"></image-slot>
+  </section>`;
+
+  const sanitized = sanitizeSectionHtml(xssSection);
+  assert.ok(!sanitized.includes('<script>'), 'sanitized raw HTML must escape literal <script> inside attr');
+  assert.ok(sanitized.includes('&gt;'), 'literal > inside attribute must be entity-escaped');
+  assert.ok(sanitized.includes('&lt;'), 'literal < inside attribute must be entity-escaped');
+
+  const withSlideId = setTagAttr(sanitized, 'section', 'data-slide-id', 's-xss');
+  const normSlot = normalizeTemplateImageSlotIds(withSlideId, 'auto');
+  const deduped = dedupeSlideImageSlotIds(normSlot, 0, new Set(['hero']));
+  const reconciled = reconcileDeckChrome([deduped], 'cobalt-white', {
+    brandName: 'Auro',
+    projectName: '安全验证',
+    slideTitles: ['SLA > 99.9%'],
+  })[0];
+  const slotsBeforeUpdate = extractSlotsFromSections([reconciled]);
+  assert.equal(slotsBeforeUpdate.length, 2);
+  const firstSlotId = slotsBeforeUpdate[0].slotId;
+  assert.notEqual(firstSlotId, 'hero', 'dedupeSlideImageSlotIds must rename colliding slot id even when placeholder contains >');
+  assert.ok(slotsBeforeUpdate[1].slotId.length > 0, 'normalizeTemplateImageSlotIds must assign missing slot id even when placeholder contains >');
+  const updatedSlot = updateSlotInSectionHtml(reconciled, firstSlotId, {
+    src: 'assets/safe.png',
+    prompt: 'B -> C > 99.9%',
+  });
+
+  const extracted = extractSlotsFromSections([updatedSlot]);
+  assert.equal(extracted.length, 2);
+  assert.equal(extracted[0].slotId, firstSlotId);
+  assert.equal(extracted[0].src, 'assets/safe.png');
+  assert.equal(extracted[0].prompt, 'B -> C > 99.9%');
+  assert.equal(extracted[0].placeholder, 'A > <img src=x onerror=alert(1)>');
+
+  const project = makeProject('p0_xss_poc', [
+    {
+      id: 's-xss',
+      layoutId: 'auto',
+      chapter: '安全',
+      title: 'SLA > 99.9%',
+      conclusion: '零 XSS 逃逸',
+      status: 'done',
+      budgetSec: 60,
+      sectionHtml: xssSection,
+    },
+  ]);
+
+  const rendered = renderDeckHtmlFromProject(project);
+  const renderedDoc = parseHtml(rendered.fullHtml);
+  let stageScripts = 0;
+  let onerrorAttrs = 0;
+  let sectionTitle = '';
+  let sectionLabel = '';
+  walkHtmlElements(renderedDoc, (el, anc) => {
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'script' && anc.includes('deck-stage')) stageScripts += 1;
+    if (tag === 'section') {
+      sectionTitle = getElAttrCaseInsensitive(el, 'title') ?? '';
+      sectionLabel = getElAttrCaseInsensitive(el, 'data-label') ?? '';
+    }
+    for (const a of el.attrs ?? []) {
+      if (/^on/i.test(a.name)) onerrorAttrs += 1;
+    }
+  });
+  assert.equal(stageScripts, 0, 'rendered deck-stage must have zero script elements');
+  assert.equal(onerrorAttrs, 0, 'rendered deck must have zero event handler attributes');
+  assert.equal(sectionTitle, 'a > <script>alert(1)</script>');
+  assert.ok(sectionLabel.includes('SLA > 99.9%'));
+
+  const standalone = await buildStandaloneDeckHtml(project);
+  assert.doesNotThrow(() => assertValidStandaloneScripts(standalone.html));
+  const standaloneDoc = parseHtml(standalone.html);
+  const scripts: DefaultTreeAdapterTypes.Element[] = [];
+  walkHtmlElements(standaloneDoc, (el, anc) => {
+    if (el.tagName.toLowerCase() === 'script') {
+      assert.ok(!anc.includes('deck-stage'), 'no script may exist inside <deck-stage>');
+      scripts.push(el);
+    }
+  });
+  assert.equal(scripts.length, 3, 'standalone export must have exactly the 3 allowlisted scripts');
+
+  assert.throws(
+    () => assertValidStandaloneScripts('<html><body><deck-stage><section><script>alert(1)</script></section></deck-stage></body></html>'),
+    /未授权的 <script>/,
+  );
+  assert.throws(
+    () => assertValidStandaloneScripts('<html><body><script>alert(1)</script></body></html>'),
+    /未授权的 <script>/,
+  );
+  assert.throws(
+    () => assertValidStandaloneScripts('<html><body><script src="evil.js"></script></body></html>'),
+    /未授权的 <script>/,
+  );
+  assert.throws(
+    () => assertValidStandaloneScripts('<html><body><deck-stage><section><img onclick="alert(1)"></section></deck-stage></body></html>'),
+    /未授权的事件处理器/,
+  );
+});
+
+test('P1-10: parses, sanitizes, extracts, and inlines srcset / imagesrcset candidates cleanly', async () => {
+  const parsed = parseSrcsetCandidates(
+    'assets/hero-1x.png 1x, data:image/png;base64,iVBORw0KGgo= 2x, studio://project/other/deck/assets/s.png 3x',
+  );
+  assert.equal(parsed.length, 3);
+  assert.equal(parsed[1].url, 'data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(parsed[1].descriptor, '2x');
+
+  const sanitized = sanitizeSectionHtml(
+    `<section data-layout="auto">
+      <img srcset="assets/a.png 1x, studio://project/other/deck/assets/leak.png 2x, javascript:alert(1) 3x, assets/b.png 2x">
+      <link imagesrcset="/etc/passwd 1x, assets/c.png 2x">
+      <img srcset="javascript:alert(1) 1x, file:///etc/passwd 2x">
+    </section>`,
+  );
+  const doc = parseHtml(sanitized);
+  const srcsetVals: Array<string | undefined> = [];
+  walkHtmlElements(doc, (el) => {
+    if (el.tagName.toLowerCase() === 'img') srcsetVals.push(getElAttrCaseInsensitive(el, 'srcset'));
+  });
+  assert.equal(srcsetVals[0], 'assets/a.png 1x, assets/b.png 2x');
+  assert.equal(srcsetVals[1], undefined, 'all-dangerous srcset must be removed');
+
+  const projId = 'p1_10_srcset_export';
+  const assetsDir = studioAssetsDir(projId);
+  await mkdir(assetsDir, { recursive: true });
+  const png1 = encodePng(1, 1, Buffer.from([255, 0, 0, 255]));
+  const png2 = encodePng(1, 1, Buffer.from([0, 255, 0, 255]));
+  await writeFile(path.join(assetsDir, 'hero-1x.png'), png1);
+  await writeFile(path.join(assetsDir, 'hero-2x.png'), png2);
+
+  const proj = makeProject(projId, [
+    {
+      id: 's1',
+      layoutId: 'auto',
+      chapter: '展示',
+      title: '响应式配图',
+      conclusion: '高分屏内联',
+      status: 'done',
+      budgetSec: 60,
+      sectionHtml: `<section data-layout="auto"><img src="assets/hero-1x.png" srcset="assets/hero-1x.png 1x, assets/hero-2x.png 2x"></section>`,
+    },
+  ]);
+  const built = await buildStandaloneDeckHtml(proj);
+  assert.ok(built.html.includes(`data:image/png;base64,${png1.toString('base64')} 1x`));
+  assert.ok(built.html.includes(`data:image/png;base64,${png2.toString('base64')} 2x`));
+
+  const tplSrcDir = path.join(tmpRoot, 'tpl-srcset-in');
+  const tplDestDir = path.join(tmpRoot, 'tpl-srcset-out');
+  await mkdir(tplSrcDir, { recursive: true });
+  await mkdir(tplDestDir, { recursive: true });
+  await writeFile(path.join(tplSrcDir, 'pic1.png'), png1);
+  await writeFile(path.join(tplSrcDir, 'pic2.png'), png2);
+  const imported = await importHtmlResources(
+    '<section><img srcset="pic1.png 1x, pic2.png 2x"></section>',
+    tplSrcDir,
+    tplDestDir,
+  );
+  assert.equal(imported.assets.length, 2);
+  assert.match(imported.agentReadable, /srcset="assets\/src-pic1-[a-f0-9]+\.png 1x, assets\/src-pic2-[a-f0-9]+\.png 2x"/);
+});
+
+test('P1-14 & P2-23: persists & sanitizes themeOverrides in CustomStyleManifest/ZIP, fixes dark 2-color tokens, and strips offline Google Fonts', async () => {
+  const customRoot = path.join(tmpRoot, 'custom-styles-p1-14');
+  setCustomStylesRoot(customRoot);
+  try {
+    const saved = saveCustomStylePackage({
+      styleId: 'custom-dark-theme',
+      name: '暗夜蓝金',
+      vibe: '深邃高对比',
+      suitableFor: '发布会',
+      accentColor: '#3b82f6',
+      pageBg: '#0b1020',
+      palette: ['#3b82f6', '#0b1020'],
+      themeOverrides: {
+        '--accent': '#3b82f6',
+        '--radius-card': '14px',
+        '--bad-inject': 'url(javascript:alert(1))',
+        'not-a-var': '#fff',
+      },
+      dnaSummary: '深海暗底',
+      styleMd: '# 暗夜蓝金',
+      shellHtml: '',
+      layouts: [
+        {
+          meta: { id: 'cover', name: '封面', usage: '开篇', capacity: '短标题', images: '无' },
+          sectionHtml: '<section data-layout="cover"><h1>标题</h1></section>',
+        },
+      ],
+    });
+
+    const manifest = readCustomStyleManifest(saved.id);
+    assert.ok(manifest?.themeOverrides);
+    assert.equal(manifest?.themeOverrides?.['--accent'], '#3b82f6');
+    assert.equal(manifest?.themeOverrides?.['--radius-card'], '14px');
+    assert.equal(manifest?.themeOverrides?.['--bad-inject'], undefined);
+    assert.equal(manifest?.themeOverrides?.['not-a-var'], undefined);
+
+    const preset = getStylePreset(saved.id);
+    assert.equal(preset.themeOverrides?.['--radius-card'], '14px');
+
+    const exported = await exportCustomStyleToZipBuffer(saved.id);
+    const imported = await importCustomStyleFromZipBuffer(exported.buffer, { conflictStrategy: 'copy' });
+    assert.equal(imported.status, 'imported');
+    const reManifest = readCustomStyleManifest(imported.catalog.id);
+    assert.equal(reManifest?.themeOverrides?.['--radius-card'], '14px');
+    assert.equal(reManifest?.themeOverrides?.['--accent'], '#3b82f6');
+
+    const tokens = resolveDeckThemeTokens(saved.id, { '--accent': '#ff9900' });
+    assert.equal(tokens['--bg'], '#0b1020');
+    assert.notEqual(tokens['--accent-deep'].toLowerCase(), '#0b1020', '2-color palette must not copy pageBg into --accent-deep');
+    assert.equal(tokens['--ink'], '#F8FAFC', 'dark pageBg must default to high-contrast light ink');
+    assert.equal(tokens['--radius-card'], '14px', 'must inherit preset themeOverrides');
+    assert.equal(tokens['--accent'], '#ff9900', 'project themeOverrides must take precedence over preset');
+
+    // P2-23: buildStandaloneDeckHtml strips external Google Fonts <link> tags for offline standalone output
+    const offlineProj = makeProject('p2_23_offline', [
+      {
+        id: 's1',
+        layoutId: 'cover',
+        chapter: '一',
+        title: '离线演示',
+        conclusion: '无外链字体',
+        status: 'done',
+        budgetSec: 60,
+        sectionHtml: '<section data-layout="cover"><h1>离线演示</h1></section>',
+      },
+    ]);
+    const offlineOut = await buildStandaloneDeckHtml(offlineProj);
+    assert.doesNotMatch(offlineOut.html, /fonts\.googleapis\.com|fonts\.gstatic\.com/i);
+  } finally {
+    setCustomStylesRoot(null);
+  }
+});
+
+test('P1-5: manifest CSS colors and HTML comment fields are sanitized across save, read, import, theme tokens, and deck chrome', async () => {
+  const customRoot = path.join(tmpRoot, 'custom-styles-p1-5');
+  setCustomStylesRoot(customRoot);
+  try {
+    assert.equal(sanitizeHtmlCommentText('foo --!><script>x</script> ---->> bar'), 'foo —!<scriptx</script — bar');
+    assert.ok(!sanitizeHtmlCommentText('--!>').includes('--'));
+    assert.ok(!sanitizeHtmlCommentText('--!>').includes('>'));
+
+    const deckHtml = assembleDeckHtml(
+      'azure-white',
+      {
+        title: '测试汇报',
+        brandName: 'Acme --!><script>alert(1)</script>',
+        projectName: 'Proj ---->> <img onerror=1>',
+      },
+      ['<section data-layout="cover"><h1>OK</h1></section>'],
+    );
+    assert.ok(!deckHtml.includes('<script>alert(1)</script>'));
+    assert.ok(!deckHtml.includes('--!>'));
+    assert.ok(!deckHtml.includes('---->>'));
+
+    const maliciousColor = '#112233;}</style><script>alert(1)</script>';
+    const cat = saveCustomStylePackage({
+      styleId: 'custom-css-inject',
+      name: '安全样式测试',
+      vibe: '测试',
+      suitableFor: '测试',
+      accentColor: maliciousColor,
+      pageBg: 'url(javascript:alert(1))',
+      palette: [maliciousColor, '#224466', 'red;}</style><svg onload=1>'],
+      styleMd: '# Style',
+      shellHtml: '',
+      sampleTextTokens: ['tok --!><script>bad()</script>'],
+      keepTextTokens: ['keep ---->> <img src=x onerror=1>'],
+      layouts: [
+        {
+          meta: { id: 'chapter', name: '章节 --!><script>', usage: '章节', capacity: '10字', images: '无' },
+          sectionHtml: '<section data-layout="chapter"><div data-studio-role="chapter-bar"></div></section>',
+        },
+      ],
+    });
+
+    assert.equal(cat.accentColor, '#1A56C2');
+    assert.equal(cat.pageBg, '#FFFFFF');
+    assert.deepEqual(cat.palette, ['#224466']);
+
+    const mfPath = path.join(styleDir('custom-css-inject'), 'manifest.json');
+    const rawMf = JSON.parse(await readFile(mfPath, 'utf8')) as Record<string, unknown>;
+    rawMf.accentColor = '#000;}</style><script>pwn()</script>';
+    rawMf.pageBg = 'expression(alert(1))';
+    rawMf.palette = ['#111111', 'red}</style><script>x</script>', 'blue;background:url(http://evil)'];
+    await writeFile(mfPath, JSON.stringify(rawMf, null, 2), 'utf8');
+
+    const mf = readCustomStyleManifest('custom-css-inject');
+    assert.ok(mf);
+    assert.equal(mf!.accentColor, '#1A56C2');
+    assert.equal(mf!.pageBg, '#FFFFFF');
+    assert.deepEqual(mf!.palette, ['#111111']);
+
+    const tokens = resolveDeckThemeTokens('custom-css-inject');
+    for (const val of Object.values(tokens)) {
+      assert.ok(!val.includes('</style>'), `token leaked </style>: ${val}`);
+      assert.ok(!val.includes('<script>'), `token leaked <script>: ${val}`);
+    }
+
+    const reconciled = reconcileDeckChrome(
+      ['<section data-layout="chapter"><div data-studio-role="chapter-bar"></div></section>'],
+      'custom-css-inject',
+      {},
+    );
+    assert.ok(!reconciled[0].includes('<script>'));
+    assert.ok(reconciled[0].includes('background:#1A56C2'));
+
+    const zip = new JSZip();
+    zip.file(
+      'manifest.json',
+      JSON.stringify({
+        id: 'custom-zip-inject',
+        name: '导入注入测试',
+        accentColor: '#123;}</style><script>evil()</script>',
+        pageBg: 'url(https://evil.example/bg.png)',
+        palette: ['#223344', 'red}</style><script>x</script>'],
+      }),
+    );
+    zip.file(
+      'layouts.html',
+      '<!-- @layout cover | 封面 | 封面 | 容量：10字 | 图片：无 -->\n<section><h1>Hi</h1></section>',
+    );
+    zip.file(
+      'assets/logo.svg',
+      '<!DOCTYPE svg [<!ENTITY xxe "bad">]><svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(2)</script><foreignObject><body onload=alert(3)></body></foreignObject><rect width="10" height="10" fill="#1A56C2"/></svg>',
+    );
+    const zipBuf = await zip.generateAsync({ type: 'nodebuffer' });
+    const imported = await importCustomStyleFromZipBuffer(zipBuf, { conflictStrategy: 'overwrite' });
+    assert.equal(imported.status, 'imported');
+    if (imported.status === 'imported') {
+      assert.equal(imported.catalog.accentColor, '#1A56C2');
+      assert.equal(imported.catalog.pageBg, '#FFFFFF');
+      assert.deepEqual(imported.catalog.palette, ['#223344']);
+    }
+    const importedSvg = await readFile(path.join(styleDir('custom-zip-inject'), 'assets', 'logo.svg'), 'utf8');
+    assert.doesNotMatch(importedSvg, /<script|onload|<foreignObject|<!DOCTYPE/i);
+    assert.match(importedSvg, /xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+    assert.match(importedSvg, /<rect\b/);
+  } finally {
+    setCustomStylesRoot(null);
+  }
+});
+
+test('P1-6: sanitizeSectionHtml defeats mXSS, dangerous elements, data:image/svg+xml, and unclosed <style>; sanitizeSvgContent preserves safe vector styles', async () => {
+  const mxss =
+    '<section><math><mtext><table><mglyph><style><!--</style><img title="--><img src=1 onerror=alert(1)>"></section>';
+  const cleanedMxss = sanitizeSectionHtml(mxss);
+  assert.doesNotMatch(cleanedMxss, /<math|onerror|alert\(/i);
+  assert.equal(sanitizeSectionHtml(cleanedMxss), cleanedMxss);
+
+  const multi =
+    '<section>' +
+    '<noscript><img src=x onerror=alert(1)></noscript>' +
+    '<noembed><script>alert(2)</script></noembed>' +
+    '<noframes><script>alert(3)</script></noframes>' +
+    '<xmp><script>alert(4)</script></xmp>' +
+    '<svg><use href="https://evil.example/a.svg#x"></use><circle cx="5" cy="5" r="4"/></svg>' +
+    '<img src="data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+">' +
+    '<img src="data:image/png;base64,iVBORw0KGgo=">' +
+    '<div style="background:url(data:image/svg+xml,<svg onload=1>)">box</div>' +
+    '</section>';
+  const cleanedMulti = sanitizeSectionHtml(multi);
+  assert.doesNotMatch(cleanedMulti, /<noscript|<noembed|<noframes|<xmp|<use|data:image\/svg\+xml|onerror|<script/i);
+  assert.match(cleanedMulti, /data:image\/png;base64,iVBORw0KGgo=/);
+  assert.match(cleanedMulti, /<circle\b/);
+
+  const unclosedStyle = '<section><style>.a{color:red}</section>';
+  const cleanedStyle = sanitizeSectionHtml(unclosedStyle);
+  assert.match(cleanedStyle, /<\/style>/i);
+
+  const dirtySvg =
+    '<?xml version="1.0"?><!DOCTYPE svg><svg viewBox="0 0 100 40" onclick="evil()">' +
+    '<style>.cls-1{fill:url(#g1);} @import url(https://evil/a.css); .x{background:url(https://evil/t.png);}</style>' +
+    '<defs><linearGradient id="g1"><stop offset="0%" stop-color="#1A56C2"/></linearGradient></defs>' +
+    '<script>alert(1)</script><use href="#g1"/><animate attributeName="x" to="10"/>' +
+    '<rect class="cls-1" width="80" height="30"/></svg>';
+  const cleanSvg = sanitizeSvgContent(dirtySvg);
+  assert.doesNotMatch(cleanSvg, /<script|onclick|<use|<animate|@import|https:\/\/evil|<!DOCTYPE|<\?xml/i);
+  assert.match(cleanSvg, /xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.match(cleanSvg, /fill:url\(#g1\)/);
+  assert.match(cleanSvg, /<rect\b/);
+
+  const srcSvg = path.join(tmpRoot, 'dirty-upload.svg');
+  const outSvg = path.join(tmpRoot, 'out-upload.svg');
+  await writeFile(srcSvg, dirtySvg, 'utf8');
+  await copyLocalImageToAsset(srcSvg, outSvg);
+  const copiedSvg = await readFile(outSvg, 'utf8');
+  assert.doesNotMatch(copiedSvg, /<script|onclick|<use|<animate/i);
+  assert.match(copiedSvg, /xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
 });

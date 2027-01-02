@@ -22,10 +22,10 @@ License: MIT (original code); CC BY-NC 4.0 applies to certain writing-analysis m
 ## 2. Connected Five-Stage Workflow
 
 1. **Meeting Assistant**: Record online meetings (system audio `[Them]` + mic `[Me]` with echo cancellation and live transcription), in-person meetings (chunked mic recording transcribed on stop), or import `.m4a / .mp3 / .wav / .aac / .mp4 / .flac`. During live presenting, each slide turn logs a `[P#]` anchor and passes deck terminology to the transcriber.
-2. **Project Memory & Wiki**: AI extracts decisions, action items, and candidate facts with contradiction alerts. Users confirm each fact before it enters a structured four-page wiki (**Positions & Red Lines**, **Key Data & Facts**, **Product & Architecture**, **Competitors & Objections**) plus a **Q&A Bank**. Supports importing `md`, `docx`, `pdf`, `pptx`, `csv`, and `html`.
-3. **PPT Studio**: Tool-calling slide agent builds 1920×1080 slides page by page using project memory, attached files (PDF up to 50 MB, DOCX, Markdown, CSV, JSON, HTML, screenshots, MP4/MOV/WebM keyframes, or an old `.pptx`), design systems, and deck playbooks.
+2. **Project Memory & Wiki**: AI extracts decisions, action items, and candidate facts with contradiction alerts. Users confirm each fact before it enters a structured four-page wiki (**Positions & Red Lines**, **Key Data & Facts**, **Product & Architecture**, **Competitors & Objections**) plus a **Q&A Bank**, with page history snapshots, source versioning/purge, batch inbox categorization, a structured fact ledger, change-impact alerts, and provenance-backed deck fact-checking with reference backflow. Supports importing `md`, `docx` (tables & headings), `xlsx`, `pdf` (page markers), `pptx`, `csv`, and `html`.
+3. **PPT Studio & Design Assets**: Tool-calling slide agent builds 1920×1080 slides page by page using project memory, attached files (PDF up to 50 MB, DOCX, XLSX, Markdown, CSV, JSON, HTML, screenshots, MP4/MOV/WebM keyframes, or an old `.pptx`), design systems, visual assets, and deck playbooks. Templates and visual assets are unified under **Design Assets** (`Templates | Assets`) with cross-tab drag-and-drop routing.
 4. **Script Workbench & Prep Desk**: Accepts both Studio decks and externally imported `.pptx` / `.pdf` files. Allocates per-slide seconds based on talk and Q&A length (240 chars/min default), drafts cue cards (one-line framing, 3 talking points, critical numbers/names, transition line) and full oral scripts, supports incremental sync when the external source changes, and rebalances pacing from rehearsals > 30 seconds.
-5. **Stage & Stealth Teleprompter**: Native full-screen stage (PDF, Studio HTML with embedded video, prepared PPTX) or synchronized presentation in Microsoft PowerPoint (AppleScript on macOS, PowerPoint COM on Windows). Prompter overlay and mini controller enable OS-level capture protection and an automatic screen-mirroring kill switch (`system_profiler` on macOS, Win32 `QueryDisplayConfig` on Windows).
+5. **Stage, Presenter View & Stealth Teleprompter**: Native full-screen stage (PDF, Studio HTML with embedded video, prepared PPTX) or synchronized presentation in Microsoft PowerPoint (AppleScript on macOS, PowerPoint COM on Windows). Dual extended displays open a redesigned full-screen **Presenter view** (Balance/Focus/Script split ratios, slide strip drawer, recording controls, and a 60fps synced laser/cursor pointer to the audience Stage). Decoupled multi-display controls probe mirroring per display (`system_profiler` on macOS, Win32 `QueryDisplayConfig` on Windows) with screen identification overlays and optional automatic temporary extend-and-restore on full mirroring (with a crash-recovery journal). Prompter overlay and mini controller enable OS-level capture protection.
 
 ---
 
@@ -68,7 +68,8 @@ Delivery modes: `live-talk`, `training`, `handout`. Custom playbooks can be extr
 
 Custom templates can be extracted from PDF (up to 80 MB / 300 pages on Windows) or HTML (including HTML exported by Claude Design) and shared via `.zip` with path safety checks and HTML sanitization.
 
-### Asset Library & Icons
+### Design Assets (Templates & Visual Library)
+- Unified **Design Assets** sidebar destination with instant topbar `Templates | Assets` switching and cross-tab drag-and-drop routing (images/SVGs route to Assets; PDF/HTML/PPTX design docs route to Templates).
 - Global and project scopes with content-hash deduplication and copy-on-use isolation.
 - Light- and dark-background default brand logos wired into new decks automatically.
 - **293 built-in offline monochrome SVG icons** (RemixIcon subset) with instant offline search and automatic slide-theme recoloring.

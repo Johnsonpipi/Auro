@@ -39,10 +39,12 @@ import {
   RiSlideshowLine,
   RiSparkling2Line,
   RiUpload2Line,
+  RiUploadCloud2Line,
 } from '@remixicon/react';
 import {
   App as AntApp,
   Button,
+  Checkbox,
   Drawer,
   Dropdown,
   Input,
@@ -66,6 +68,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { ApiKeyBanner, describeMissingEngine } from './shared/ApiKeyNotice';
+import { DisplayLayoutPicker } from './shared/DisplayLayoutPicker';
 import { isChannelModelReady } from './studio/channelModel';
 import { cleanRpcError } from './shared/cleanRpcError';
 import { useStudioFileDrop } from './studio/useStudioFileDrop';
@@ -90,7 +93,10 @@ import type {
   StudioChatMessage,
   StudioEditScope,
   StudioGenerateScriptsOptions,
+  DeckFactCheckItem,
+  DeckFactCheckReport,
   DeckPlaybookId,
+  StudioBackflowBriefCandidate,
   StudioHubAttachment,
   StudioMessageAttachment,
   StudioScriptRewriteAction,
@@ -141,7 +147,12 @@ import {
 import { deriveActiveRunHeadline } from './studio/agentTimeline';
 import { ClarifyHotkeyContext } from './studio/AgentTurnView';
 import { ChatMessageRow } from './studio/ChatMessageRow';
-import { CheckPopover } from './studio/CheckPopover';
+import { CheckPopover, type CheckPopoverTab } from './studio/CheckPopover';
+import {
+  buildFactCheckFixPrompt,
+  countAttentionFactIssues,
+  countUrgentFactIssues,
+} from './studio/FactCheckPanel';
 import { ElapsedClock } from './studio/ElapsedClock';
 import {
   ImageCenterDrawerBody,
@@ -186,6 +197,7 @@ import './studio/studio-theme.css';
 import './shared/chat-shared.css';
 
 const STUDIO_CANVAS_ORIGIN = 'studio://project';
+const t = (zh: string, en: string) => (uiLocale() === 'en' ? en : zh);
 const EMPTY_SLIDES: StudioSlide[] = [];
 const EMPTY_MESSAGES: StudioChatMessage[] = [];
 const EMPTY_REVISIONS: SlideRevisionMeta[] = [];
@@ -629,6 +641,11 @@ function StudioWorkspace({
   const studioBodyRef = useRef<HTMLDivElement>(null);
   const resizeDragRef = useRef<{ startX: number; startWidth: number; pointerId: number } | null>(null);
   const [purePreview, setPurePreview] = useState(false);
+  const [presentPopOpen, setPresentPopOpen] = useState(false);
+
+  useEffect(() => {
+    if (running) setPresentPopOpen(false);
+  }, [running]);
 
   // Re-clamp dragged workbench width whenever the Studio body resizes so the main stage always keeps breathing room
   useEffect(() => {
@@ -930,8 +947,30 @@ function StudioWorkspace({
   }, [setWebSearch]);
   const [layoutPickerOpen, setLayoutPickerOpen] = useState(false);
   const [checkOpen, setCheckOpen] = useState(false);
+  const [checkTab, setCheckTab] = useState<CheckPopoverTab>('layout');
   const [checkingLayout, setCheckingLayout] = useState(false);
   const checkingLayoutRef = useRef(false);
+  const [factCheckReport, setFactCheckReport] = useState<DeckFactCheckReport | null>(null);
+  const [factCheckLoading, setFactCheckLoading] = useState(false);
+  const [factCheckCacheKey, setFactCheckCacheKey] = useState<string | null>(null);
+  const factCheckAttemptedKeyRef = useRef<string | null>(null);
+  const factCheckSeqRef = useRef(0);
+  const urgentFactIssues = countUrgentFactIssues(factCheckReport);
+  const attentionFactIssues = countAttentionFactIssues(factCheckReport);
+  const factCheckClean = Boolean(
+    factCheckReport && factCheckReport.summary.total > 0 && attentionFactIssues === 0,
+  );
+  const [backflowCandidates, setBackflowCandidates] = useState<StudioBackflowBriefCandidate[]>([]);
+  const [backflowLoading, setBackflowLoading] = useState(false);
+  const [backflowModalOpen, setBackflowModalOpen] = useState(false);
+  const [backflowSelectedNames, setBackflowSelectedNames] = useState<string[]>([]);
+  const [backflowSubmitting, setBackflowSubmitting] = useState(false);
+  const backflowListSeqRef = useRef(0);
+  const backflowSubmittingRef = useRef(false);
+  const unarchivedBackflowCount = useMemo(
+    () => backflowCandidates.filter((c) => !c.alreadyInWiki).length,
+    [backflowCandidates],
+  );
   const [imagesOpen, setImagesOpen] = useState(false);
   const [slotPickerTarget, setSlotPickerTarget] = useState<{
     slotId: string;
@@ -3075,7 +3114,14 @@ function StudioWorkspace({
       .catch((err) => message.error(cleanRpcError(err)));
   }, [guardKey, message]);
 
-  const handleOpenCheckModal = useCallback(() => setCheckOpen(true), []);
+  const handleOpenCheckModal = useCallback(() => {
+    setCheckTab('layout');
+    setCheckOpen(true);
+  }, []);
+  const handleOpenFactCheckModal = useCallback(() => {
+    setCheckTab('fact');
+    setCheckOpen(true);
+  }, []);
   const handleOpenImagesDrawer = useCallback(() => setImagesOpen(true), []);
 
   const handleRestoreScriptRevision = useCallback(
@@ -3114,6 +3160,19 @@ function StudioWorkspace({
     try {
       await flushDirtyScripts();
       await api.studioExportPptx();
+    } catch (err) {
+      message.error(cleanRpcError(err));
+    } finally {
+      exportingRef.current = false;
+    }
+  }, [flushDirtyScripts, message]);
+
+  const handleExportPdf = useCallback(async () => {
+    if (exportingRef.current) return;
+    exportingRef.current = true;
+    try {
+      await flushDirtyScripts();
+      await api.studioExportPdf();
     } catch (err) {
       message.error(cleanRpcError(err));
     } finally {
@@ -3246,6 +3305,23 @@ function StudioWorkspace({
           ]
         : []),
       ...(hasSlides || hasOutline ? [{ type: 'divider' as const }] : []),
+      ...(hasSlides && !isTemplateProject && project?.wikiId
+        ? [
+            {
+              key: 'fact-check',
+              icon: <RiShieldCheckLine size={14} />,
+              label:
+                urgentFactIssues > 0
+                  ? t(
+                      `导出前口径核验（${urgentFactIssues} 处待关注）`,
+                      `Pre-export fact check (${urgentFactIssues} issues)`,
+                    )
+                  : factCheckClean
+                    ? t('导出前口径核验（已核验）', 'Pre-export fact check (Verified)')
+                    : t('导出前口径核验', 'Pre-export fact check'),
+            },
+          ]
+        : []),
       ...(hasSlides
         ? [
             {
@@ -3286,7 +3362,19 @@ function StudioWorkspace({
           ]
         : []),
     ],
-    [uiLocale(), hasSlides, pendingSlotsTotal, totalCheckIssues, hasOutlineObj, hasOutline, hasProjectObj],
+    [
+      uiLocale(),
+      hasSlides,
+      isTemplateProject,
+      project?.wikiId,
+      urgentFactIssues,
+      factCheckClean,
+      pendingSlotsTotal,
+      totalCheckIssues,
+      hasOutlineObj,
+      hasOutline,
+      hasProjectObj,
+    ],
   );
 
   const handleOverflowMenuClick: MenuProps['onClick'] = async ({ key }) => {
@@ -3295,6 +3383,11 @@ function StudioWorkspace({
         setImagesOpen(true);
         break;
       case 'check':
+        setCheckTab('layout');
+        setCheckOpen(true);
+        break;
+      case 'fact-check':
+        setCheckTab('fact');
         setCheckOpen(true);
         break;
       case 'tweaks':
@@ -3304,16 +3397,7 @@ function StudioWorkspace({
         await handleExportPptx();
         break;
       case 'export-pdf':
-        if (exportingRef.current) break;
-        exportingRef.current = true;
-        try {
-          await flushDirtyScripts();
-          await api.studioExportPdf();
-        } catch (err) {
-          message.error(cleanRpcError(err));
-        } finally {
-          exportingRef.current = false;
-        }
+        await handleExportPdf();
         break;
       case 'export-html':
         if (exportingRef.current) break;
@@ -3546,11 +3630,256 @@ function StudioWorkspace({
     [uploadedImages],
   );
 
-  // Close materials popover and inline save form when switching Studio projects
+  // Close materials popover, inline save form, fact-check & backflow state when switching Studio projects
   useEffect(() => {
     setBriefPopOpen(false);
     setSaveImgDraft(null);
+    setBackflowModalOpen(false);
+    setBackflowSelectedNames([]);
   }, [project?.id]);
+
+  // ── Knowledge Base Fact-Check (cached by slide revision + wiki updatedAt) ──
+  const factCheckVersionKey =
+    project && project.wikiId && !isTemplateProject
+      ? `${project.id}:${project.wikiId}:${project.slides.length}:${project.deckVersion}:${project.stateRevision ?? 0}:${assignedWiki?.updatedAt ?? ''}`
+      : null;
+
+  useEffect(() => {
+    factCheckSeqRef.current += 1;
+    factCheckAttemptedKeyRef.current = null;
+    setFactCheckReport(null);
+    setFactCheckCacheKey(null);
+    setFactCheckLoading(false);
+  }, [project?.id, project?.wikiId]);
+
+  const runStudioFactCheck = useCallback(
+    async (opts?: { flush?: boolean }) => {
+      const targetProjectId = projectIdRef.current;
+      if (!targetProjectId || !project?.wikiId || isTemplateProject) return;
+      const seq = ++factCheckSeqRef.current;
+      factCheckAttemptedKeyRef.current = factCheckVersionKey;
+      setFactCheckLoading(true);
+      try {
+        if (opts?.flush) {
+          await flushDirtyScripts();
+          if (
+            !mountedRef.current ||
+            projectIdRef.current !== targetProjectId ||
+            factCheckSeqRef.current !== seq
+          ) {
+            return;
+          }
+        }
+        const report = await api.studioRunFactCheck(targetProjectId);
+        if (
+          !mountedRef.current ||
+          projectIdRef.current !== targetProjectId ||
+          factCheckSeqRef.current !== seq
+        ) {
+          return;
+        }
+        setFactCheckReport(report);
+        setFactCheckCacheKey(factCheckVersionKey);
+      } catch (err) {
+        if (mountedRef.current && factCheckSeqRef.current === seq) {
+          message.error(cleanRpcError(err));
+        }
+      } finally {
+        if (mountedRef.current && factCheckSeqRef.current === seq) {
+          setFactCheckLoading(false);
+        }
+      }
+    },
+    [project?.wikiId, isTemplateProject, flushDirtyScripts, factCheckVersionKey, message],
+  );
+
+  useEffect(() => {
+    if (!checkOpen || !project?.id || !project.wikiId || isTemplateProject) return;
+    if (!factCheckVersionKey) return;
+    if (factCheckCacheKey === factCheckVersionKey && factCheckReport) return;
+    if (factCheckAttemptedKeyRef.current === factCheckVersionKey) return;
+    if (factCheckLoading) return;
+    void runStudioFactCheck();
+  }, [
+    checkOpen,
+    checkTab,
+    project?.id,
+    project?.wikiId,
+    isTemplateProject,
+    factCheckVersionKey,
+    factCheckCacheKey,
+    factCheckReport,
+    factCheckLoading,
+    runStudioFactCheck,
+  ]);
+
+  const handleResolveFactConflict = useCallback(
+    async (wikiId: string, conflictId: string, choice: 'keep' | 'adopt') => {
+      await api.wikiResolveConflict(wikiId, conflictId, choice);
+      if (!mountedRef.current) return;
+      message.success(
+        choice === 'adopt'
+          ? t('已采纳新口径，正在重新核验…', 'Adopted incoming value; re-running fact check…')
+          : t('已保留原口径，正在重新核验…', 'Kept existing value; re-running fact check…'),
+      );
+      factCheckAttemptedKeyRef.current = null;
+      setFactCheckCacheKey(null);
+      await runStudioFactCheck();
+    },
+    [message, runStudioFactCheck],
+  );
+
+  const handleAskFixFactSlide = useCallback(
+    (item: DeckFactCheckItem) => {
+      if (!project) return;
+      const slideIdx = Math.max(0, Math.min(project.slides.length - 1, item.claim.slideIndex - 1));
+      const targetStep: StudioStep = item.claim.surface === 'script' ? 'script' : 'slides';
+      const targetChannel: StudioChatChannel = targetStep === 'script' ? 'script' : 'deck';
+      const prompt = buildFactCheckFixPrompt(item);
+
+      setCheckOpen(false);
+      setWorkbenchCollapsed(false);
+      setRightTab('chat');
+      stepRef.current = targetStep;
+      chatChannelRef.current = targetChannel;
+      setStep(targetStep);
+      jumpToSlide(slideIdx, targetStep === 'slides');
+
+      if (running) {
+        composerHandleRef.current?.fill(prompt, false);
+        composerHandleRef.current?.focus();
+        message.info(
+          t(
+            '当前助手忙碌中，已将修正指令填入输入框',
+            'Assistant is busy; fix instruction has been prefilled.',
+          ),
+        );
+        return;
+      }
+
+      void handleSendChat(prompt, undefined, {
+        editScope: 'active-slide',
+        overrideSlideIndex: slideIdx,
+      });
+    },
+    [project, running, setWorkbenchCollapsed, jumpToSlide, handleSendChat, message],
+  );
+
+  // ── One-Click Reference Files Backflow to Project Knowledge Base ──
+  const briefFilesSig = useMemo(
+    () => briefFiles.map((f) => `${f.name}:${f.chars}`).join('|'),
+    [briefFiles],
+  );
+
+  const refreshBackflowCandidates = useCallback(
+    async (opts?: { selectDefault?: boolean }) => {
+      const targetProjectId = projectIdRef.current;
+      if (!targetProjectId || !project?.wikiId || isTemplateProject || briefFilesCount === 0) {
+        backflowListSeqRef.current += 1;
+        setBackflowCandidates([]);
+        setBackflowLoading(false);
+        return;
+      }
+      const seq = ++backflowListSeqRef.current;
+      setBackflowLoading(true);
+      try {
+        const list = await api.studioListBackflowBriefFiles(targetProjectId);
+        if (
+          !mountedRef.current ||
+          projectIdRef.current !== targetProjectId ||
+          backflowListSeqRef.current !== seq
+        ) {
+          return;
+        }
+        const safeList = Array.isArray(list) ? list : [];
+        setBackflowCandidates(safeList);
+        if (opts?.selectDefault) {
+          const unarchived = safeList.filter((c) => !c.alreadyInWiki).map((c) => c.name);
+          setBackflowSelectedNames(unarchived);
+        }
+      } catch {
+        if (mountedRef.current && backflowListSeqRef.current === seq) {
+          setBackflowCandidates([]);
+        }
+      } finally {
+        if (mountedRef.current && backflowListSeqRef.current === seq) {
+          setBackflowLoading(false);
+        }
+      }
+    },
+    [project?.wikiId, isTemplateProject, briefFilesCount],
+  );
+
+  useEffect(() => {
+    void refreshBackflowCandidates();
+  }, [project?.id, project?.wikiId, briefFilesSig, assignedWiki?.updatedAt, refreshBackflowCandidates]);
+
+  const handleOpenBackflowModal = useCallback(() => {
+    if (!project?.wikiId || briefFilesCount === 0) return;
+    setBriefPopOpen(false);
+    setBackflowModalOpen(true);
+    const initialSelected = backflowCandidates.filter((c) => !c.alreadyInWiki).map((c) => c.name);
+    setBackflowSelectedNames(initialSelected);
+    void refreshBackflowCandidates({ selectDefault: true });
+  }, [project?.wikiId, briefFilesCount, backflowCandidates, refreshBackflowCandidates]);
+
+  const handleConfirmBackflow = useCallback(async () => {
+    const targetProjectId = projectIdRef.current;
+    if (!targetProjectId || !project?.wikiId || backflowSubmittingRef.current) return;
+    if (backflowSelectedNames.length === 0) return;
+    backflowSubmittingRef.current = true;
+    setBackflowSubmitting(true);
+    try {
+      const res = await api.studioBackflowBriefToWiki(targetProjectId, {
+        fileNames: backflowSelectedNames,
+      });
+      if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
+      const ingestedCount = res.ingestedNames.length;
+      const skippedCount = res.skippedNames.length;
+      const wikiLabel = res.wikiName || assignedWiki?.name || t('项目知识库', 'Knowledge Base');
+
+      if (ingestedCount > 0) {
+        const parts = [
+          t(`已沉淀 ${ingestedCount} 份资料到「${wikiLabel}」`, `Saved ${ingestedCount} file(s) to "${wikiLabel}"`),
+        ];
+        if (skippedCount > 0) {
+          parts.push(t(`跳过 ${skippedCount} 份无变化文件`, `${skippedCount} unchanged skipped`));
+        }
+        if (res.conflictCount > 0) {
+          parts.push(t(`发现 ${res.conflictCount} 处口径冲突待裁决`, `${res.conflictCount} conflict(s) detected`));
+          message.warning(parts.join(' · '));
+        } else {
+          message.success(parts.join(' · '));
+        }
+      } else if (skippedCount > 0) {
+        message.info(
+          t(
+            `选中的 ${skippedCount} 份资料与知识库内容一致，无需重复沉淀`,
+            `${skippedCount} selected file(s) are already up to date in the knowledge base.`,
+          ),
+        );
+      }
+      if (res.warnings.length > 0) {
+        message.warning(res.warnings[0]);
+      }
+
+      factCheckAttemptedKeyRef.current = null;
+      setFactCheckCacheKey(null);
+      setBackflowModalOpen(false);
+      await refreshBackflowCandidates();
+    } catch (err) {
+      if (mountedRef.current) message.error(cleanRpcError(err));
+    } finally {
+      backflowSubmittingRef.current = false;
+      if (mountedRef.current) setBackflowSubmitting(false);
+    }
+  }, [
+    project?.wikiId,
+    backflowSelectedNames,
+    assignedWiki?.name,
+    message,
+    refreshBackflowCandidates,
+  ]);
 
   // Close inline save form if target image was removed or already promoted to library
   useEffect(() => {
@@ -3641,6 +3970,7 @@ function StudioWorkspace({
         return true;
       }
       if (cmdId === 'check') {
+        setCheckTab('layout');
         setCheckOpen(true);
         void api.studioRunCheck().catch((err) => message.error(cleanRpcError(err)));
         return true;
@@ -3712,6 +4042,37 @@ function StudioWorkspace({
                 <RiRefreshLine size={12} aria-hidden="true" />
               )}
               <span>{tr('同步最新')}</span>
+            </button>
+          </div>
+        )}
+        {!isTemplateProject && assignedWiki && briefFilesCount > 0 && (
+          <div
+            className={`studio-backflow-banner${unarchivedBackflowCount > 0 ? ' is-pending' : ' is-synced'}`}
+            role="status"
+          >
+            <div className="studio-backflow-banner__copy">
+              <RiBookMarkedLine size={13} aria-hidden="true" />
+              <span className="studio-backflow-banner__text">
+                {unarchivedBackflowCount > 0
+                  ? t(
+                      `${unarchivedBackflowCount} 份资料可沉淀至「${assignedWiki.name}」`,
+                      `${unarchivedBackflowCount} ref(s) ready to archive to "${assignedWiki.name}"`,
+                    )
+                  : t(
+                      `参考资料已沉淀至「${assignedWiki.name}」`,
+                      `Reference files archived to "${assignedWiki.name}"`,
+                    )}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="studio-backflow-banner__btn"
+              disabled={running || backflowSubmitting}
+              onClick={handleOpenBackflowModal}
+            >
+              {unarchivedBackflowCount > 0
+                ? t(`沉淀到知识库 (${unarchivedBackflowCount})`, `Save (${unarchivedBackflowCount})`)
+                : t('管理', 'Manage')}
             </button>
           </div>
         )}
@@ -4030,6 +4391,11 @@ function StudioWorkspace({
       bgDraft,
       flushBgDraft,
       message,
+      isTemplateProject,
+      briefFilesCount,
+      unarchivedBackflowCount,
+      backflowSubmitting,
+      handleOpenBackflowModal,
     ],
   );
 
@@ -4065,7 +4431,7 @@ function StudioWorkspace({
                   : tr('返回创作坊首页')
             }
           >
-            <RiArrowLeftLine size={14} />
+            <RiArrowLeftLine size={15} />
             <span>{isTemplateProject ? tr('模板库') : tr('返回')}</span>
           </button>
           <span className="studio-topbar__sep" aria-hidden="true">
@@ -4131,9 +4497,9 @@ function StudioWorkspace({
                 aria-label={assignedWiki ? tr('归属项目：{0}，点击更改', assignedWiki.name) : tr('设置归属项目')}
                 title={assignedWiki ? tr('归属项目：{0}', assignedWiki.name) : tr('设置当前方案所属项目（自动读取该项目资料与真题）')}
               >
-                {assignedWiki ? <ProjectIcon icon={assignedWiki.icon} size={13} /> : <RiBookMarkedLine size={13} />}
+                {assignedWiki ? <ProjectIcon icon={assignedWiki.icon} size={14} /> : <RiBookMarkedLine size={14} />}
                 <span>{assignedWiki?.name ?? tr('归属项目')}</span>
-                <RiArrowDownSLine size={12} />
+                <RiArrowDownSLine size={13} />
               </button>
             </Dropdown>
           )}
@@ -4161,7 +4527,7 @@ function StudioWorkspace({
                 aria-current={isActive ? 'step' : undefined}
                 onClick={() => selectStep(s.key)}
               >
-                <StepIcon size={13.5} className="studio-step-icon" aria-hidden="true" />
+                <StepIcon size={14} className="studio-step-icon" aria-hidden="true" />
                 <span className="studio-step-label">{s.label}</span>
                 {s.count > 0 ? (
                   <span className="studio-step-count">{s.count}</span>
@@ -4181,15 +4547,44 @@ function StudioWorkspace({
         </nav>
 
         <div className="studio-topbar__actions studio-no-drag">
+          {hasSlides && !isTemplateProject && project?.wikiId && (
+            <Tooltip
+              title={
+                urgentFactIssues > 0
+                  ? t(
+                      `口径核验：${urgentFactIssues} 处口径冲突、数值不符或红线风险`,
+                      `Fact Check: ${urgentFactIssues} conflict, mismatch, or redline issue(s)`,
+                    )
+                  : factCheckClean
+                    ? t('口径核验已通过，点击查看溯源详情', 'Fact check verified — click to inspect provenance')
+                    : t('对照项目知识库核验全篇数字口径与底线红线', 'Verify deck metrics and redlines against the project knowledge base')
+              }
+            >
+              <button
+                type="button"
+                className={`studio-pill-btn studio-pill-btn--collapsible${urgentFactIssues > 0 ? ' studio-pill-btn--warn studio-pill-btn--has-count' : factCheckClean ? ' studio-pill-btn--ok' : ''}`}
+                disabled={running}
+                onClick={handleOpenFactCheckModal}
+                aria-label={t('口径核验', 'Fact Check')}
+              >
+                <RiShieldCheckLine size={15} />
+                <span className="studio-compact-hide">{t('口径核验', 'Fact Check')}</span>
+                {urgentFactIssues > 0 && (
+                  <span className="studio-pill-count">{urgentFactIssues}</span>
+                )}
+              </button>
+            </Tooltip>
+          )}
+
           {hasSlides && project?.checkReport && totalCheckIssues > 0 && (
             <Tooltip title={tr('全篇版面检查：{0} 处待处理', totalCheckIssues)}>
               <button
                 type="button"
-                className="studio-pill-btn studio-pill-btn--warn"
-                onClick={() => setCheckOpen(true)}
+                className="studio-pill-btn studio-pill-btn--warn studio-pill-btn--has-count"
+                onClick={handleOpenCheckModal}
                 aria-label={tr('全篇版面检查：{0} 处待处理', totalCheckIssues)}
               >
-                <RiErrorWarningLine size={14} />
+                <RiErrorWarningLine size={15} />
                 <span className="studio-compact-hide">{tr('待收口')}</span>
                 <span className="studio-pill-count">{totalCheckIssues}</span>
               </button>
@@ -4199,14 +4594,23 @@ function StudioWorkspace({
           {isTemplateProject ? (
             <>
               {onOpenTemplates && (
-                <Button size="small" disabled={running} onClick={onOpenTemplates}>
-                  {tr('查看模板库')}
-                </Button>
+                <Tooltip title={tr('查看模板库')}>
+                  <Button
+                    size="small"
+                    className="studio-secondary-action"
+                    icon={<RiLayoutMasonryLine size={15} />}
+                    aria-label={tr('查看模板库')}
+                    disabled={running}
+                    onClick={onOpenTemplates}
+                  >
+                    <span className="studio-action-label">{tr('查看模板库')}</span>
+                  </Button>
+                </Tooltip>
               )}
               <Button
                 size="small"
                 type="primary"
-                icon={<RiCheckDoubleLine size={14} />}
+                icon={<RiCheckDoubleLine size={15} />}
                 loading={publishingTemplate}
                 disabled={running || !hasSlides}
                 onClick={() => void handlePublishTemplate()}
@@ -4219,44 +4623,106 @@ function StudioWorkspace({
               <Space.Compact size="small">
                 <Tooltip title={tr('从第 1 页开始放映 · {0}', formatShortcutLabel('⇧⌘↩'))}>
                   <Button
-                    icon={<RiPlayFill size={14} />}
+                    className="studio-present-btn"
+                    icon={<RiPlayFill size={15} />}
                     aria-label={tr('放映')}
                     disabled={running}
                     onClick={() => handleStartPreviewShow(1)}
                   >
-                    <span className="studio-action-label">{tr('放映')}</span>
+                    <span className="studio-present-label">{tr('放映')}</span>
                   </Button>
                 </Tooltip>
-                <Dropdown
-                  trigger={['click']}
-                  disabled={running}
+                <Popover
+                  trigger="click"
                   placement="bottomRight"
-                  menu={{
-                    items: [
-                      { key: 'start', label: tr('从第 1 页放映'), extra: formatShortcutLabel('⇧⌘↩') },
-                      {
-                        key: 'current',
-                        label: tr('从当前页（P{0}）放映', activeSlideIndex + 1),
-                        extra: formatShortcutLabel('⌘↩'),
-                      },
-                      { type: 'divider' },
-                      {
-                        key: 'pure',
-                        label: purePreview ? tr('退出画布内纯享预览') : tr('画布内纯享预览（收起缩略图）'),
-                      },
-                    ],
-                    onClick: ({ key }) => {
-                      if (key === 'pure') {
-                        setStep('slides');
-                        setPurePreview((v) => !v);
-                        return;
-                      }
-                      handleStartPreviewShow(key === 'current' ? activeSlideIndex + 1 : 1);
-                    },
+                  arrow={false}
+                  destroyOnHidden
+                  open={presentPopOpen && !running}
+                  onOpenChange={(nextOpen) => {
+                    if (!running) setPresentPopOpen(nextOpen);
                   }}
+                  content={
+                    <div className="dlp-present-pop">
+                      <div className="dlp-present-menu">
+                        <button
+                          type="button"
+                          className="dlp-present-item"
+                          disabled={running}
+                          onClick={() => {
+                            setPresentPopOpen(false);
+                            void handleStartPreviewShow(1);
+                          }}
+                        >
+                          <span className="dlp-present-item__left">
+                            <RiPlayFill size={13} />
+                            <span>{tr('从第 1 页放映')}</span>
+                          </span>
+                          <span className="dlp-present-item__extra">{formatShortcutLabel('⇧⌘↩')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="dlp-present-item"
+                          disabled={running}
+                          onClick={() => {
+                            setPresentPopOpen(false);
+                            void handleStartPreviewShow(activeSlideIndex + 1);
+                          }}
+                        >
+                          <span className="dlp-present-item__left">
+                            <RiSlideshowLine size={13} />
+                            <span>{tr('从当前页（P{0}）放映', activeSlideIndex + 1)}</span>
+                          </span>
+                          <span className="dlp-present-item__extra">{formatShortcutLabel('⌘↩')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="dlp-present-item"
+                          disabled={running}
+                          onClick={() => {
+                            setPresentPopOpen(false);
+                            setStep('slides');
+                            setPurePreview((v) => !v);
+                          }}
+                        >
+                          <span className="dlp-present-item__left">
+                            <RiCropLine size={13} />
+                            <span>
+                              {purePreview
+                                ? tr('退出画布内纯享预览')
+                                : tr('画布内纯享预览（收起缩略图）')}
+                            </span>
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="dlp-present-divider" />
+
+                      <DisplayLayoutPicker compact />
+
+                      <div className="dlp-present-cta">
+                        <Button
+                          type="primary"
+                          size="small"
+                          block
+                          icon={<RiPlayFill size={13} />}
+                          disabled={running}
+                          onClick={() => {
+                            setPresentPopOpen(false);
+                            void handleStartPreviewShow(1);
+                          }}
+                        >
+                          {t('立即按此配置放映', 'Present with this setup')}
+                        </Button>
+                      </div>
+                    </div>
+                  }
                 >
-                  <Button icon={<RiArrowDownSLine size={14} />} aria-label={tr('放映选项')} />
-                </Dropdown>
+                  <Button
+                    icon={<RiArrowDownSLine size={15} />}
+                    aria-label={tr('放映选项')}
+                    disabled={running}
+                  />
+                </Popover>
               </Space.Compact>
 
               {pendingOutlineCount > 0 && step !== 'outline' && (
@@ -4264,11 +4730,13 @@ function StudioWorkspace({
                   <Button
                     size="small"
                     type="primary"
-                    icon={<RiSparkling2Line size={14} />}
+                    className="studio-secondary-action"
+                    icon={<RiSparkling2Line size={15} />}
+                    aria-label={tr('仅生成这 {0} 页', pendingOutlineCount)}
                     disabled={running}
                     onClick={() => void handleGeneratePendingSlides()}
                   >
-                    {tr('仅生成这 {0} 页', pendingOutlineCount)}
+                    <span className="studio-action-label">{tr('仅生成这 {0} 页', pendingOutlineCount)}</span>
                   </Button>
                 </Tooltip>
               )}
@@ -4282,8 +4750,9 @@ function StudioWorkspace({
               >
                 <Button
                   size="small"
+                  className="studio-secondary-action"
                   type={pendingOutlineCount > 0 || step === 'outline' ? 'default' : 'primary'}
-                  icon={<RiCheckDoubleLine size={14} />}
+                  icon={<RiCheckDoubleLine size={15} />}
                   aria-label={tr('同步到项目')}
                   disabled={running}
                   onClick={handleClickSyncToPrep}
@@ -4301,7 +4770,7 @@ function StudioWorkspace({
               <Button
                 size="small"
                 type="primary"
-                icon={<RiSparkling2Line size={14} />}
+                icon={<RiSparkling2Line size={15} />}
                 disabled={running}
                 onClick={handleGenerateDeck}
               >
@@ -4324,7 +4793,7 @@ function StudioWorkspace({
                 aria-label={tr('更多操作')}
                 title={tr('配图中心、版面检查、导出与方案管理')}
               >
-                <RiMoreFill size={17} />
+                <RiMoreFill size={18} />
                 {pendingSlotsTotal > 0 && <i className="studio-more-btn__dot" />}
               </button>
             </Dropdown>
@@ -4341,7 +4810,7 @@ function StudioWorkspace({
               aria-label={workbenchCollapsed ? tr('展开右侧工作台') : tr('收起右侧工作台')}
               aria-pressed={!workbenchCollapsed}
             >
-              <SidebarIcon size={16} side="right" />
+              <SidebarIcon size={17} side="right" />
             </button>
           </Tooltip>
 
@@ -5323,7 +5792,7 @@ function StudioWorkspace({
                   className={effectiveRightTab === 'chat' ? 'is-on' : ''}
                   onClick={() => selectRightTab('chat')}
                 >
-                  {chatChannel === 'script' ? tr('讲稿助手') : tr('AI 助手')}
+                  <span>{chatChannel === 'script' ? tr('讲稿助手') : tr('AI 助手')}</span>
                 </button>
                 {step === 'slides' && (
                   <button
@@ -5370,6 +5839,33 @@ function StudioWorkspace({
 
             {effectiveRightTab === 'chat' && (
               <div className="studio-workbench__head-actions">
+                {!isTemplateProject && assignedWiki && unarchivedBackflowCount > 0 && (
+                  <Tooltip
+                    placement="bottomRight"
+                    title={t(
+                      `将 ${unarchivedBackflowCount} 份参考文件沉淀到「${assignedWiki.name}」项目知识库`,
+                      `Save ${unarchivedBackflowCount} reference file(s) to "${assignedWiki.name}" Knowledge Base`,
+                    )}
+                  >
+                    <button
+                      type="button"
+                      className="studio-chat-bar__btn studio-wb-head-btn studio-backflow-chip"
+                      disabled={running || backflowSubmitting}
+                      onClick={handleOpenBackflowModal}
+                      aria-label={t(
+                        `沉淀到知识库 (${unarchivedBackflowCount})`,
+                        `Save ${unarchivedBackflowCount} refs to Knowledge Base`,
+                      )}
+                    >
+                      <RiUploadCloud2Line size={13} aria-hidden="true" />
+                      <span className="studio-wb-head-btn__label">
+                        {t('沉淀到知识库', 'Save to KB')}
+                      </span>
+                      <span className="studio-backflow-chip__count">{unarchivedBackflowCount}</span>
+                    </button>
+                  </Tooltip>
+                )}
+
                 <Popover
                   trigger="click"
                   placement="bottomRight"
@@ -6011,12 +6507,12 @@ function StudioWorkspace({
         )}
       </Modal>
 
-      {/* ── 1920×1080 Layout Check Modal ───────────────────────── */}
+      {/* ── 1920×1080 Layout & Knowledge Base Fact-Check Modal ──── */}
       <Modal
         open={checkOpen && Boolean(project)}
         onCancel={() => setCheckOpen(false)}
         footer={null}
-        width={500}
+        width={640}
       >
         {project && (
           <div
@@ -6028,6 +6524,13 @@ function StudioWorkspace({
             <CheckPopover
               project={project}
               busy={running || checkingLayout}
+              activeTab={checkTab}
+              onTabChange={setCheckTab}
+              wikiLinked={Boolean(project.wikiId)}
+              wikiName={assignedWiki?.name}
+              factReport={factCheckReport}
+              factLoading={factCheckLoading}
+              studioTheme={studioTheme}
               onRunCheck={() => {
                 if (running || checkingLayoutRef.current) return;
                 checkingLayoutRef.current = true;
@@ -6054,7 +6557,211 @@ function StudioWorkspace({
                   .studioShortenOverflow(idx, issue.text, [issue])
                   .catch((err) => message.error(cleanRpcError(err)));
               }}
+              onRunFactCheck={() => void runStudioFactCheck({ flush: true })}
+              onJumpFactSlide={(slideIndex) => {
+                const idx = Math.max(0, Math.min(project.slides.length - 1, slideIndex - 1));
+                jumpToSlide(idx, true);
+                setCheckOpen(false);
+              }}
+              onResolveConflict={handleResolveFactConflict}
+              onAskFixFactSlide={handleAskFixFactSlide}
+              onExportPptx={
+                hasSlides && !isTemplateProject
+                  ? () => {
+                      setCheckOpen(false);
+                      void handleExportPptx();
+                    }
+                  : undefined
+              }
+              onExportPdf={
+                hasSlides && !isTemplateProject
+                  ? () => {
+                      setCheckOpen(false);
+                      void handleExportPdf();
+                    }
+                  : undefined
+              }
             />
+          </div>
+        )}
+      </Modal>
+
+      {/* ── One-Click Reference Files Backflow to Knowledge Base Modal ── */}
+      <Modal
+        open={backflowModalOpen && Boolean(project?.wikiId)}
+        onCancel={() => {
+          if (!backflowSubmitting) setBackflowModalOpen(false);
+        }}
+        footer={null}
+        width={500}
+        destroyOnHidden
+      >
+        {project && assignedWiki && (
+          <div
+            className="studio-backflow-modal studio-theme-scope studio-theme-portal"
+            data-appearance={studioTheme.appearance}
+            data-theme-id={studioTheme.themeId}
+            style={studioTheme.contrastStyle}
+          >
+            <div className="studio-backflow-modal__head">
+              <div className="studio-backflow-modal__title-row">
+                <strong>{t('沉淀参考资料到项目知识库', 'Save Reference Files to Knowledge Base')}</strong>
+                <span className="studio-backflow-modal__wiki">
+                  <ProjectIcon icon={assignedWiki.icon} size={13} />
+                  <span>{assignedWiki.name}</span>
+                </span>
+              </div>
+              <p className="studio-backflow-modal__sub">
+                {t(
+                  '选中的参考文档将编译入项目知识库，支持后续口径核验、答辩检索与跨文稿复用。',
+                  'Selected reference documents will be compiled into the project knowledge base for fact-checking and cross-deck reuse.',
+                )}
+              </p>
+            </div>
+
+            {backflowLoading && backflowCandidates.length === 0 ? (
+              <div className="studio-backflow-modal__empty">
+                <RiLoader4Line size={16} className="studio-spin" aria-hidden="true" />
+                <span>{t('正在比对知识库已有文档…', 'Checking existing knowledge base sources…')}</span>
+              </div>
+            ) : backflowCandidates.length === 0 ? (
+              <div className="studio-backflow-modal__empty">
+                <span>{t('当前方案暂无可沉淀的参考文档。', 'No reference files available to save.')}</span>
+              </div>
+            ) : (
+              <>
+                <div className="studio-backflow-modal__bar">
+                  <span className="studio-backflow-modal__count">
+                    {t(
+                      `已选 ${backflowSelectedNames.length} / ${backflowCandidates.length} 份`,
+                      `${backflowSelectedNames.length} of ${backflowCandidates.length} selected`,
+                    )}
+                  </span>
+                  <div className="studio-backflow-modal__bar-acts">
+                    {unarchivedBackflowCount > 0 && (
+                      <button
+                        type="button"
+                        className="studio-backflow-modal__link"
+                        disabled={backflowSubmitting}
+                        onClick={() =>
+                          setBackflowSelectedNames(
+                            backflowCandidates.filter((c) => !c.alreadyInWiki).map((c) => c.name),
+                          )
+                        }
+                      >
+                        {t('仅选新增', 'New only')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="studio-backflow-modal__link"
+                      disabled={backflowSubmitting}
+                      onClick={() =>
+                        setBackflowSelectedNames(
+                          backflowSelectedNames.length === backflowCandidates.length
+                            ? []
+                            : backflowCandidates.map((c) => c.name),
+                        )
+                      }
+                    >
+                      {backflowSelectedNames.length === backflowCandidates.length
+                        ? t('全不选', 'Clear')
+                        : t('全选', 'Select all')}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="studio-backflow-list">
+                  {backflowCandidates.map((cand, idx) => {
+                    const checked = backflowSelectedNames.includes(cand.name);
+                    const toggle = () => {
+                      if (backflowSubmitting) return;
+                      setBackflowSelectedNames((prev) =>
+                        prev.includes(cand.name)
+                          ? prev.filter((n) => n !== cand.name)
+                          : [...prev, cand.name],
+                      );
+                    };
+                    return (
+                      <div
+                        key={`${cand.name}-${cand.contentHash}-${idx}`}
+                        role="checkbox"
+                        aria-checked={checked}
+                        tabIndex={0}
+                        className={`studio-backflow-item${checked ? ' is-checked' : ''}`}
+                        onClick={toggle}
+                        onKeyDown={(e) => {
+                          if (e.key === ' ' || e.key === 'Enter') {
+                            e.preventDefault();
+                            toggle();
+                          }
+                        }}
+                      >
+                        <Checkbox
+                          checked={checked}
+                          disabled={backflowSubmitting}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={toggle}
+                        />
+                        <RiFileTextLine size={14} className="studio-backflow-item__ico" aria-hidden="true" />
+                        <div className="studio-backflow-item__main">
+                          <span className="studio-backflow-item__name" title={cand.name}>
+                            {cand.name}
+                          </span>
+                          {cand.alreadyInWiki &&
+                            cand.matchedSourceName &&
+                            cand.matchedSourceName !== cand.name && (
+                              <span className="studio-backflow-item__sub">
+                                {t(`对应知识库：${cand.matchedSourceName}`, `Matches: ${cand.matchedSourceName}`)}
+                              </span>
+                            )}
+                        </div>
+                        <span
+                          className={`studio-backflow-badge ${
+                            !cand.alreadyInWiki
+                              ? 'is-new'
+                              : checked
+                                ? 'is-update'
+                                : 'is-synced'
+                          }`}
+                        >
+                          {!cand.alreadyInWiki
+                            ? t('新增', 'New')
+                            : checked
+                              ? t('更新版本', 'Update')
+                              : t('已在知识库', 'In KB')}
+                        </span>
+                        <span className="studio-backflow-item__chars">
+                          {formatBriefChars(cand.chars)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            <div className="studio-backflow-modal__foot">
+              <Button
+                size="small"
+                disabled={backflowSubmitting}
+                onClick={() => setBackflowModalOpen(false)}
+              >
+                {tr('取消')}
+              </Button>
+              <Button
+                size="small"
+                type="primary"
+                loading={backflowSubmitting}
+                disabled={backflowSubmitting || backflowSelectedNames.length === 0}
+                onClick={() => void handleConfirmBackflow()}
+              >
+                {t(
+                  `沉淀到知识库 (${backflowSelectedNames.length})`,
+                  `Save ${backflowSelectedNames.length} to KB`,
+                )}
+              </Button>
+            </div>
           </div>
         )}
       </Modal>

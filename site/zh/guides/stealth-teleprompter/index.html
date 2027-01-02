@@ -19,7 +19,7 @@
   <meta property="og:title" content="macOS 与 Windows 防录屏演讲提词与按时长排练指南">
   <meta property="og:description" content="共享屏幕防泄露操作清单、屏幕镜像自动隐藏、PowerPoint 联动翻页与按目标时长配速排练。">
   <meta property="og:url" content="https://johnsonpipi.github.io/Auro/zh/guides/stealth-teleprompter/">
-  <meta property="og:image" content="https://johnsonpipi.github.io/Auro/assets/screenshots/studio.png">
+  <meta property="og:image" content="https://johnsonpipi.github.io/Auro/assets/screenshots/zh/studio.png">
   <meta name="twitter:card" content="summary_large_image">
 
   <link rel="icon" type="image/png" href="../../../assets/icon/auro-tab.png" sizes="64x64">
@@ -107,7 +107,7 @@
       <div class="container article-stack">
         <article class="article-section">
           <h2>一、线上会议共享屏幕防泄露操作清单</h2>
-          <p>Auro 的提词浮窗与放映小窗在 macOS 和 Windows 上均默认开启系统级防录屏保护，同时内置<strong>屏幕镜像熔断</strong>：一旦通过 macOS <code class="inline-code">system_profiler</code> 或 Windows Win32 <code class="inline-code">QueryDisplayConfig</code> 检测到屏幕镜像，提词浮窗会自动隐藏。</p>
+          <p>Auro 的提词浮窗与放映小窗在 macOS 和 Windows 上均默认开启系统级防录屏保护，同时支持<strong>多屏解耦与按屏镜像熔断</strong>：通过 macOS <code class="inline-code">system_profiler</code> 与 Windows Win32 <code class="inline-code">QueryDisplayConfig</code> 独立探测每块屏幕的镜像状态并自动隐藏镜像屏上的私密提词；当全部屏幕都处于镜像状态时，还可按需自动临时切为扩展模式开讲，放映结束后自动恢复原镜像配置（含崩溃恢复日志）。</p>
           <div class="callout-box">
             <p class="callout-title">重要安全边界（ScreenCaptureKit 与部分会议软件）</p>
             <p class="text-base" style="color: var(--text-secondary);">
@@ -133,15 +133,15 @@
         </article>
 
         <article class="article-section">
-          <h2>三、两种放映模式与 PowerPoint 自动联动</h2>
+          <h2>三、双屏演讲工作台、原生放映与 PowerPoint 自动联动</h2>
           <div class="card-grid-2">
             <div class="card">
-              <h3 class="card-title">Auro 原生全屏放映</h3>
-              <p class="card-desc">直接全屏播放 PDF、含内嵌视频的创作坊 HTML 文稿以及已在备战台准备好的外部 PPTX（首次为外部 PPTX 渲染画面需桌面版 PowerPoint，没有 PowerPoint 时可先存为 PDF 再导入）。</p>
+              <h3 class="card-title">原生放映与双屏演讲工作台</h3>
+              <p class="card-desc">直接全屏播放 PDF、含内嵌视频的创作坊 HTML 文稿及已备稿的外部 PPTX。接外接扩展屏时，本机展开全屏<strong>演讲工作台</strong>（平衡 / 精讲 / 提词分栏、底部跳页带抽屉、内置录音控制），支持 60fps 实时激光笔 / 光标同步到观众大屏与一键屏幕编号识别。</p>
             </div>
             <div class="card">
               <h3 class="card-title">Microsoft PowerPoint 翻页联动</h3>
-              <p class="card-desc">继续用你熟悉的 PowerPoint 放映复杂动画，Auro 通过 macOS AppleScript 或 Windows PowerPoint COM 实时监听当前页码，提词浮窗与计时配速自动跟随翻页。</p>
+              <p class="card-desc">继续用你熟悉的 PowerPoint 放映复杂动画，Auro 通过 macOS AppleScript 或 Windows PowerPoint COM 实时监听当前页码，提词浮窗与计时配速自动跟随翻页（没有桌面版 PowerPoint 时可先导出 PDF 再导入）。</p>
             </div>
           </div>
         </article>

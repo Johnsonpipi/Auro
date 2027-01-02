@@ -12,9 +12,9 @@
   color-scheme: light;
 
   /* ── Shared Topbar & Button Density Ladder ───────────────────────────── */
-  --app-topbar-height: 52px;
-  --app-topbar-btn-height: 28px;
-  --app-card-btn-height: 30px;
+  --app-topbar-height: 56px;
+  --app-topbar-btn-height: 32px;
+  --app-card-btn-height: 34px;
 
   /* ── Typography & Motion ─────────────────────────────────────────────── */
   --font-sans:

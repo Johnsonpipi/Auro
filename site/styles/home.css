@@ -254,17 +254,17 @@ button.demo { cursor: zoom-in; }
 .typing {
   position: absolute;
   display: flex;
-  top: 42.3%;
-  left: 35.9%;
-  width: 43%;
-  height: 6.5%;
+  top: 47.6%;
+  left: 36.6%;
+  width: 45.5%;
+  height: 5.4%;
   align-items: center;
   font: 400 1.16cqw/1.25 var(--body);
   text-align: left;
   background: #fff;
 }
 .typing span { white-space: nowrap; overflow: hidden; width: max-content; }
-.engine-highlight { position: absolute; inset: 18.3% 16.8% 45.5% 30.1%; border-radius: 1cqw; box-shadow: inset 0 0 0 .22cqw #3657d2; opacity: 0; }
+.engine-highlight { position: absolute; inset: 18.7% 15.0% 46.4% 30.3%; border-radius: 1cqw; box-shadow: inset 0 0 0 .22cqw #3657d2; opacity: 0; }
 .rehearsal,.speaking { background: #28446d; color: white; }
 .timing,.cue { position: absolute; text-align: left; font-size: 2.7cqw; border-radius: 2.3cqw; background: #212126; padding: 4cqw; box-shadow: 0 2cqw 4cqw #11111126; }
 .rehearsal { background: #e7e9f2; }

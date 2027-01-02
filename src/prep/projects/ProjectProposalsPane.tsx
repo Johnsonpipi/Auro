@@ -1,4 +1,5 @@
 import { tr, uiLocale } from '../../../electron/i18n';
+import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiArrowDownSLine,
   RiArrowUpLine,
@@ -689,6 +690,11 @@ export function ProposalCard({
   busy,
   studioHasKey,
   currentProjectId,
+  selectable = false,
+  selecting = false,
+  selected = false,
+  onToggleSelect,
+  duplicateMetaSuffix,
   draggableForProject,
   onDragProposalStart,
   onDragProposalEnd,
@@ -708,6 +714,11 @@ export function ProposalCard({
   busy: boolean;
   studioHasKey: boolean;
   currentProjectId: string | null;
+  selectable?: boolean;
+  selecting?: boolean;
+  selected?: boolean;
+  onToggleSelect?(proposal: ProjectProposal): void;
+  duplicateMetaSuffix?: string | null;
   draggableForProject?: boolean;
   onDragProposalStart?(proposal: ProjectProposal): void;
   onDragProposalEnd?(): void;
@@ -719,6 +730,8 @@ export function ProposalCard({
   onStartedStudio(studioId: string): void;
   onRefresh(): void;
 }) {
+  useUiLocale();
+  const t = (zh: string, en: string) => (uiLocale() === 'en' ? en : zh);
   const { message, modal } = AntApp.useApp();
   const cardRef = useRef<HTMLElement>(null);
   const inView = useInView(cardRef);
@@ -733,8 +746,14 @@ export function ProposalCard({
   const studioReady = Boolean(studio && studio.phase === 'ready' && studio.slideCount > 0);
   const canPlay = studioReady || Boolean(deck);
   const canRedesignExternal = !studio && Boolean(deck && deck.sourcePath.toLowerCase().endsWith('.pptx'));
+  const showSelectCheckbox = Boolean(selectable && onToggleSelect);
+  const isSelecting = showSelectCheckbox && Boolean(selecting);
 
   const handlePrimaryClick = () => {
+    if (isSelecting) {
+      onToggleSelect?.(proposal);
+      return;
+    }
     if (studio) onOpenStudio(studio.id);
     else if (deck) onOpenDeck(deck.id);
   };
@@ -996,15 +1015,28 @@ export function ProposalCard({
     </Dropdown>
   );
 
+  const selectLabel = selected
+    ? t(`取消选中文稿「${proposal.title}」`, `Deselect "${proposal.title}"`)
+    : t(`选中文稿「${proposal.title}」`, `Select "${proposal.title}"`);
+  const listReadyLabel =
+    viewMode === 'list' && proposal.readyCount > 0 && proposal.slideCount > 0
+      ? proposal.readyCount >= proposal.slideCount
+        ? t('提词已就绪', 'Script ready')
+        : uiLocale() === 'en'
+          ? `Script ${proposal.readyCount}/${proposal.slideCount}`
+          : `提词 ${proposal.readyCount}/${proposal.slideCount}`
+      : null;
+
   return (
     <>
       <article
         ref={cardRef}
         role="button"
         tabIndex={0}
-        aria-label={tr('打开「{0}」', proposal.title)}
+        aria-label={isSelecting ? selectLabel : tr('打开「{0}」', proposal.title)}
+        aria-pressed={isSelecting ? Boolean(selected) : undefined}
         draggable={canDragCard}
-        className={`wk-prop-card ${viewMode === 'list' ? 'is-list' : ''} ${menuOpen ? 'is-menu-open' : ''} ${draggingCard ? 'is-dragging' : ''}`}
+        className={`wk-prop-card ${viewMode === 'list' ? 'is-list' : ''} ${showSelectCheckbox ? 'is-selectable' : ''} ${isSelecting ? 'is-selecting' : ''} ${selected ? 'is-selected' : ''} ${menuOpen ? 'is-menu-open' : ''} ${draggingCard ? 'is-dragging' : ''}`}
         onClick={handlePrimaryClick}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return;
@@ -1025,10 +1057,39 @@ export function ProposalCard({
           onDragProposalEnd?.();
         }}
       >
+        {viewMode === 'list' && showSelectCheckbox && (
+          <button
+            type="button"
+            className={`wk-prop-card__list-check ${selected ? 'is-checked' : ''}`}
+            aria-label={selectLabel}
+            aria-pressed={Boolean(selected)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelect?.(proposal);
+            }}
+          >
+            <RiCheckLine size={10} aria-hidden="true" />
+          </button>
+        )}
+
         <div className="wk-prop-card__thumb">
           <div className="wk-prop-card__sheet">
             <ProposalThumb proposal={proposal} inView={inView} compact={viewMode === 'list'} />
           </div>
+          {viewMode !== 'list' && showSelectCheckbox && (
+            <button
+              type="button"
+              className={`wk-prop-card__select-box ${selected ? 'is-checked' : ''}`}
+              aria-label={selectLabel}
+              aria-pressed={Boolean(selected)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSelect?.(proposal);
+              }}
+            >
+              <RiCheckLine size={10} aria-hidden="true" />
+            </button>
+          )}
           <div className="wk-prop-card__overlay">
             {canPlay ? (
               <Tooltip title={tr('放映')}>
@@ -1082,31 +1143,48 @@ export function ProposalCard({
 
         <div className="wk-prop-card__body">
           <div className="wk-prop-card__row">
-            <h3 className="wk-prop-card__title" title={proposal.title}>
-              <button
-                type="button"
-                className="wk-prop-card__title-btn"
-                style={{
-                  all: 'unset',
-                  cursor: 'pointer',
-                  display: 'block',
-                  width: '100%',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handlePrimaryClick();
-                }}
+            <div className="wk-prop-card__title-group">
+              <h3
+                className="wk-prop-card__title"
+                title={duplicateMetaSuffix ? `${proposal.title} · ${duplicateMetaSuffix}` : proposal.title}
               >
-                {proposal.title}
-              </button>
-            </h3>
+                <button
+                  type="button"
+                  className="wk-prop-card__title-btn"
+                  style={{
+                    all: 'unset',
+                    cursor: 'pointer',
+                    display: 'block',
+                    width: '100%',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlePrimaryClick();
+                  }}
+                >
+                  {proposal.title}
+                </button>
+              </h3>
+              {duplicateMetaSuffix && (
+                <span className="wk-prop-card__dup-suffix" title={duplicateMetaSuffix}>
+                  {duplicateMetaSuffix}
+                </span>
+              )}
+            </div>
             {viewMode !== 'list' && moreDropdown}
           </div>
           <div className="wk-prop-card__meta">
             <span className={`wk-prop-tag wk-prop-tag--${proposal.sourceKind}`}>{stageTag}</span>
+            {listReadyLabel && (
+              <span
+                className={`wk-prop-ready-pill ${proposal.readyCount >= proposal.slideCount ? 'is-ready' : ''}`}
+              >
+                {listReadyLabel}
+              </span>
+            )}
             {projectBadge && (
               <button
                 type="button"

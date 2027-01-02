@@ -1,11 +1,18 @@
 import { EMPTY_WIKI_PAGE, isWikiPagePlaceholder, isFollowUp } from './wiki-locale';
-import { matchesMessage, tr, uiLocale } from './i18n';
+import { tr, uiLocale } from './i18n';
 import { createHash, randomBytes } from 'crypto';
 import { app, shell } from 'electron';
 import { existsSync, lstatSync, realpathSync } from 'fs';
 import { mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'fs/promises';
 import * as path from 'path';
-import { indexPassages, Passage, PassageIndex, splitPassages, topPassages, topPassagesScored } from './recall';
+import {
+  indexPassages,
+  Passage,
+  PassageIndex,
+  splitPassagesWithLocators,
+  topPassages,
+  topPassagesMultiQuery,
+} from './recall';
 import type {
   WikiAgentAccessInfo,
   WikiChatCliSession,
@@ -19,14 +26,20 @@ import type {
   WikiMeta,
   WikiPageContent,
   WikiPageSlug,
+  WikiPageSnapshot,
   WikiPathTarget,
   WikiQaItem,
   WikiQaSimilarityMatch,
   WikiRawSource,
   WikiResolvedPath,
   WikiRetrievalHit,
+  WikiSourceCitationCount,
   WikiSummary,
 } from './types';
+
+export const STANCE_SOFT_LIMIT_CHARS = 4500;
+export const DEFAULT_WIKI_HISTORY_RETENTION = 15;
+export const MAX_RAW_INDEX_CHARS_PER_SOURCE = 500_000;
 
 export const WIKI_PAGE_SPECS: ReadonlyArray<{
   slug: WikiPageSlug;
@@ -37,8 +50,10 @@ export const WIKI_PAGE_SPECS: ReadonlyArray<{
   {
     slug: 'stance-and-redlines',
     get title() { return tr('立场与底线红线'); },
-    get subtitle() { return tr('核心定位主张、差异化价值与绝不可现场松口的商务/合规红线（常驻答辩缓存，≤ 2500 字）'); },
-    maxChars: 2500,
+    get subtitle() {
+      return tr('核心定位主张、差异化价值与绝不可现场松口的商务/合规红线（常驻答辩缓存，建议 ≤ 4500 字，超出不截断）');
+    },
+    maxChars: STANCE_SOFT_LIMIT_CHARS,
   },
   {
     slug: 'facts-and-metrics',
@@ -58,8 +73,6 @@ export const WIKI_PAGE_SPECS: ReadonlyArray<{
 ];
 
 export const WIKI_ACCENT_COLORS = ['#1D4ED8', '#059669', '#D97706', '#7C3AED', '#DC2626', '#0284C7'] as const;
-
-export const STANCE_MAX_CHARS = 2500;
 
 export function isSafeWikiId(id: unknown): id is string {
   return typeof id === 'string' && /^[a-z0-9_-]{6,32}$/i.test(id);
@@ -117,6 +130,14 @@ export function wikiChatPath(id: string): string {
 
 export function wikiChatSessionsPath(id: string): string {
   return path.join(wikiDir(id), 'chat-sessions.json');
+}
+
+export function wikiRawIndexPath(id: string): string {
+  return path.join(wikiDir(id), 'raw', '.index-v1.json');
+}
+
+export function wikiHistoryDir(id: string): string {
+  return path.join(wikiDir(id), 'pages', '.history');
 }
 
 const MAX_CHAT_MESSAGES = 80;
@@ -386,23 +407,6 @@ export async function saveWikiChatStore(id: string, data: WikiChatStoreData): Pr
   return serializeWikiWrite(id, () => saveWikiChatStoreUnlocked(id, data));
 }
 
-export async function saveWikiChat(id: string, messages: WikiChatMessage[]): Promise<WikiChatMessage[]> {
-  if (!isSafeWikiId(id)) throw new Error(`Invalid wiki id: ${id}`);
-  return serializeWikiWrite(id, async () => {
-    const store = await loadWikiChatStoreInternal(id, { unlocked: true });
-    const active = store.sessions.find((s) => s.id === store.activeSessionId) ?? store.sessions[0];
-    const trimmed = messages.slice(-MAX_CHAT_MESSAGES);
-    active.messages = trimmed;
-    active.messageCount = trimmed.length;
-    active.updatedAt = new Date().toISOString();
-    if (matchesMessage(active.title, '新对话') && trimmed.length > 0) {
-      active.title = deriveChatSessionTitle(trimmed);
-    }
-    await saveWikiChatStoreUnlocked(id, store);
-    return trimmed;
-  });
-}
-
 async function writeAtomic(target: string, content: string): Promise<void> {
   await mkdir(path.dirname(target), { recursive: true });
   const tmp = `${target}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`;
@@ -429,7 +433,7 @@ Auro maintains this folder. You can open and edit the Markdown in any text edito
 
 ## Editing rules
 1. Keep a \`[Source: file name]\` citation with every figure, customer example and technical commitment.
-2. Keep \`pages/stance-and-redlines.md\` within 2,500 characters. Live Q&A uses it for positioning and firm limits.
+2. Aim to keep \`pages/stance-and-redlines.md\` concise (recommended <= 4,500 characters; never silently truncated). Live Q&A uses it for positioning and firm limits.
 3. Flag conflicting facts for review before replacing existing values.
 4. Merge similar questions, preserve alternative wording, keep the best opening and count each occurrence.
 `;
@@ -446,7 +450,7 @@ Auro maintains this folder. You can open and edit the Markdown in any text edito
 
 ## 四条编译铁律
 1. **强制来源标注**：写入 \`pages/*.md\` 的硬数据、客户案例与技术承诺必须保留 \`[来源: 文件名]\`，严禁编造。
-2. **常驻红线页精简（≤ 2500 字）**：\`pages/stance-and-redlines.md\` 直接常驻现场答辩 KV 缓存，只保留最高优定位、主张与不可松口底线。
+2. **常驻红线页精简（建议 ≤ 4500 字，永不静默截断）**：\`pages/stance-and-redlines.md\` 直接常驻现场答辩 KV 缓存，只保留最高优定位、主张与不可松口底线。
 3. **冲突显式挂起**：新旧资料关键数字矛盾时绝不静默覆盖，登记至冲突列表由用户裁决。
 4. **真题语义合并**：新答辩问题与已有真题同义时，并入相似问法变体并融合最佳开口定调，累计实战频次。
 `;
@@ -512,10 +516,17 @@ export function renderWikiIndexMarkdown(meta: WikiMeta, pages: WikiPageContent[]
   return (tr('# {0} · 知识库目录索引\n\n{1}最后更新：{2} ｜ 原始资料：{3} 份 ｜ 答辩真题：{4} 条 ｜ 待裁决冲突：{5} 处\n\n## 结构化页面\n{6}\n\n## 高频答辩真题（Top {7}）\n{8}', meta.name, meta.description ? `> ${meta.description}\n\n` : '', meta.updatedAt, meta.rawSources.length, meta.qaItems.length, meta.conflicts.length, pageRows.join('\n'), topQa.length, topQa.length > 0 ? topQa.join('\n') : tr('（暂无沉淀真题）')) + '\n');
 }
 
+export function isStanceOverLimit(pages: ReadonlyArray<Pick<WikiPageContent, 'slug' | 'markdown'>>): boolean {
+  const stancePage = pages.find((p) => p.slug === 'stance-and-redlines');
+  if (!stancePage || isPlaceholderPage(stancePage.markdown)) return false;
+  return stancePage.markdown.trim().length > STANCE_SOFT_LIMIT_CHARS;
+}
+
 export function summarizeWiki(detail: WikiDetail): WikiSummary {
   const activePages = detail.pages.filter((p) => !isPlaceholderPage(p.markdown)).length;
   const stancePage = detail.pages.find((p) => p.slug === 'stance-and-redlines');
   const stanceChars = stancePage && !isPlaceholderPage(stancePage.markdown) ? stancePage.markdown.trim().length : 0;
+  const stanceOverLimit = stanceChars > STANCE_SOFT_LIMIT_CHARS;
   return {
     id: detail.id,
     name: detail.name,
@@ -529,6 +540,7 @@ export function summarizeWiki(detail: WikiDetail): WikiSummary {
     qaCount: detail.qaItems.length,
     conflictCount: detail.conflicts.length,
     stanceChars,
+    ...(stanceOverLimit ? { stanceOverLimit: true } : {}),
     updatedAt: detail.updatedAt,
   };
 }
@@ -642,6 +654,8 @@ export async function loadWikiForIndex(id: string): Promise<WikiDetail | null> {
     }),
   );
 
+  const stanceOverLimit = isStanceOverLimit(pages);
+
   return {
     ...meta,
     conflicts: meta.conflicts ?? [],
@@ -649,6 +663,7 @@ export async function loadWikiForIndex(id: string): Promise<WikiDetail | null> {
     qaItems: meta.qaItems ?? [],
     pages,
     logTail: '',
+    ...(stanceOverLimit ? { stanceOverLimit: true } : {}),
     chatMessages: [],
     chatSessions: [],
   };
@@ -683,37 +698,207 @@ export async function loadWiki(id: string): Promise<WikiDetail | null> {
   };
 }
 
+const historyWriteQueues = new Map<string, Promise<unknown>>();
+let lastSnapshotTs = 0;
+
+function serializeHistoryWrite<T>(id: string, fn: () => Promise<T>): Promise<T> {
+  const prev = historyWriteQueues.get(id) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.catch(() => {});
+  historyWriteQueues.set(id, tail);
+  void tail.finally(() => {
+    if (historyWriteQueues.get(id) === tail) historyWriteQueues.delete(id);
+  });
+  return next;
+}
+
+interface SnapshotMetaStore {
+  version: 1;
+  snapshots: Record<string, WikiPageSnapshot>;
+}
+
+function buildSnapshotPreview(markdown: string): string {
+  const lines = markdown
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#') && !l.startsWith('---'));
+  const flat = lines.join(' ').replace(/\*\*|__|`/g, '').replace(/\s+/g, ' ').trim();
+  if (!flat) return summarizePageMarkdown(markdown);
+  return flat.length > 120 ? `${flat.slice(0, 120)}…` : flat;
+}
+
+function isSafeSnapshotId(slug: WikiPageSlug, snapshotId: unknown): snapshotId is string {
+  if (typeof snapshotId !== 'string' || !snapshotId.trim()) return false;
+  const re = new RegExp(`^${slug}-\\d{10,16}-[a-f0-9]{4,12}$`);
+  return re.test(snapshotId);
+}
+
+function parseSnapshotTimestamp(slug: WikiPageSlug, snapshotId: string): number {
+  const re = new RegExp(`^${slug}-(\\d{10,16})-[a-f0-9]{4,12}$`);
+  const m = re.exec(snapshotId);
+  if (!m) return 0;
+  const parsed = Number(m[1]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+async function loadSnapshotMetaStore(historyDir: string): Promise<SnapshotMetaStore> {
+  try {
+    const raw = JSON.parse(await readFile(path.join(historyDir, 'meta.json'), 'utf8')) as unknown;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const obj = raw as Partial<SnapshotMetaStore>;
+      if (obj.snapshots && typeof obj.snapshots === 'object' && !Array.isArray(obj.snapshots)) {
+        return { version: 1, snapshots: { ...obj.snapshots } };
+      }
+    }
+  } catch {
+    // Missing or corrupt meta.json degrades cleanly to filename/content inspection.
+  }
+  return { version: 1, snapshots: {} };
+}
+
 export async function saveWikiPageHistorySnapshot(
   id: string,
   slug: WikiPageSlug,
   previousMarkdown: string,
-  maxSnapshots = 5,
+  maxSnapshots = DEFAULT_WIKI_HISTORY_RETENTION,
+  reason?: string,
 ): Promise<string | null> {
   if (!isSafeWikiId(id) || !isValidWikiPageSlug(slug) || isPlaceholderPage(previousMarkdown)) {
     return null;
   }
   const dir = wikiDir(id);
   if (!existsSync(dir)) return null;
-  const historyDir = path.join(dir, 'pages', '.history');
-  await mkdir(historyDir, { recursive: true });
-  const fileName = `${slug}-${Date.now()}-${randomBytes(3).toString('hex')}.md`;
-  const target = path.join(historyDir, fileName);
-  await writeAtomic(target, previousMarkdown);
 
-  // Enforce bounded retention per slug (keep newest `maxSnapshots`).
-  const keep = Math.max(1, Math.floor(maxSnapshots));
+  return serializeHistoryWrite(id, async () => {
+    if (!existsSync(dir)) return null;
+    const historyDir = wikiHistoryDir(id);
+    await mkdir(historyDir, { recursive: true });
+    const ts = Math.max(Date.now(), lastSnapshotTs + 1);
+    lastSnapshotTs = ts;
+    const snapshotId = `${slug}-${ts}-${randomBytes(3).toString('hex')}`;
+    const fileName = `${snapshotId}.md`;
+    const target = path.join(historyDir, fileName);
+    await writeAtomic(target, previousMarkdown);
+
+    const metaStore = await loadSnapshotMetaStore(historyDir);
+    const cleanReason = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 80) : undefined;
+    metaStore.snapshots[snapshotId] = {
+      id: snapshotId,
+      slug,
+      createdAt: new Date(ts).toISOString(),
+      chars: previousMarkdown.length,
+      ...(cleanReason ? { reason: cleanReason } : {}),
+      preview: buildSnapshotPreview(previousMarkdown),
+    };
+
+    // Enforce bounded retention per slug (keep newest `maxSnapshots`).
+    const keep = Math.max(1, Math.floor(maxSnapshots));
+    try {
+      const entries = (await readdir(historyDir))
+        .filter((name) => name.startsWith(`${slug}-`) && name.endsWith('.md'))
+        .sort()
+        .reverse();
+      for (const stale of entries.slice(keep)) {
+        const staleId = stale.slice(0, -3);
+        delete metaStore.snapshots[staleId];
+        await rm(path.join(historyDir, stale), { force: true }).catch(() => {});
+      }
+      // Prune orphaned metadata keys whose files no longer exist on disk.
+      const existingIds = new Set(
+        (await readdir(historyDir))
+          .filter((name) => name.endsWith('.md'))
+          .map((name) => name.slice(0, -3)),
+      );
+      for (const key of Object.keys(metaStore.snapshots)) {
+        if (!existingIds.has(key)) delete metaStore.snapshots[key];
+      }
+      await writeAtomic(path.join(historyDir, 'meta.json'), JSON.stringify(metaStore, null, 2));
+    } catch {
+      /* ignore retention cleanup errors */
+    }
+    return target;
+  });
+}
+
+export async function listWikiPageSnapshots(id: string, slug: WikiPageSlug): Promise<WikiPageSnapshot[]> {
+  if (!isSafeWikiId(id) || !isValidWikiPageSlug(slug)) return [];
+  const historyDir = wikiHistoryDir(id);
+  if (!existsSync(historyDir)) return [];
+
+  let entries: string[];
   try {
-    const entries = (await readdir(historyDir))
+    entries = (await readdir(historyDir))
       .filter((name) => name.startsWith(`${slug}-`) && name.endsWith('.md'))
       .sort()
       .reverse();
-    for (const stale of entries.slice(keep)) {
-      await rm(path.join(historyDir, stale), { force: true }).catch(() => {});
-    }
   } catch {
-    /* ignore retention cleanup errors */
+    return [];
   }
-  return target;
+
+  const metaStore = await loadSnapshotMetaStore(historyDir);
+  const out: WikiPageSnapshot[] = [];
+
+  for (const name of entries) {
+    const snapshotId = name.slice(0, -3);
+    if (!isSafeSnapshotId(slug, snapshotId)) continue;
+    const cached = metaStore.snapshots[snapshotId];
+    if (cached && cached.slug === slug && typeof cached.createdAt === 'string') {
+      out.push(cached);
+      continue;
+    }
+    // Graceful backfill for legacy snapshots written before meta.json existed.
+    try {
+      const md = await readFile(path.join(historyDir, name), 'utf8');
+      const ts = parseSnapshotTimestamp(slug, snapshotId);
+      out.push({
+        id: snapshotId,
+        slug,
+        createdAt: ts > 0 ? new Date(ts).toISOString() : new Date().toISOString(),
+        chars: md.length,
+        preview: buildSnapshotPreview(md),
+      });
+    } catch {
+      // Skip unreadable snapshot file.
+    }
+  }
+
+  return out;
+}
+
+export async function readWikiPageSnapshot(
+  id: string,
+  slug: WikiPageSlug,
+  snapshotId: string,
+): Promise<{ snapshot: WikiPageSnapshot; markdown: string } | null> {
+  if (!isSafeWikiId(id) || !isValidWikiPageSlug(slug) || !isSafeSnapshotId(slug, snapshotId)) {
+    return null;
+  }
+  const historyDir = wikiHistoryDir(id);
+  const filePath = path.resolve(historyDir, `${snapshotId}.md`);
+  const resolvedBase = path.resolve(historyDir);
+  if (!filePath.startsWith(resolvedBase + path.sep)) return null;
+  try {
+    const realBase = await realpath(resolvedBase);
+    const realTarget = await realpath(filePath);
+    if (!realTarget.startsWith(realBase + path.sep)) return null;
+    const markdown = await readFile(realTarget, 'utf8');
+    const metaStore = await loadSnapshotMetaStore(historyDir);
+    const cached = metaStore.snapshots[snapshotId];
+    const ts = parseSnapshotTimestamp(slug, snapshotId);
+    const snapshot: WikiPageSnapshot =
+      cached && cached.slug === slug
+        ? cached
+        : {
+            id: snapshotId,
+            slug,
+            createdAt: ts > 0 ? new Date(ts).toISOString() : new Date().toISOString(),
+            chars: markdown.length,
+            preview: buildSnapshotPreview(markdown),
+          };
+    return { snapshot, markdown };
+  } catch {
+    return null;
+  }
 }
 
 export async function saveWikiDetail(detail: WikiDetail): Promise<WikiDetail> {
@@ -723,12 +908,10 @@ export async function saveWikiDetail(detail: WikiDetail): Promise<WikiDetail> {
     const now = new Date().toISOString();
     detail.updatedAt = now;
 
-    // Enforce hard length cap on stance-and-redlines so Coach KV cache stays fast and compact.
+    // NEVER silently truncate stance-and-redlines: preserve full user/compiled redlines intact
+    // and expose a non-destructive `stanceOverLimit` soft-warning flag when length > STANCE_SOFT_LIMIT_CHARS.
     const pages = detail.pages.map((p) => {
-      let md = p.markdown;
-      if (p.slug === 'stance-and-redlines' && md.length > STANCE_MAX_CHARS) {
-        md = tr('{0}\n\n…（已按常驻缓存上限精简）', md.slice(0, STANCE_MAX_CHARS - 24).trimEnd());
-      }
+      const md = p.markdown;
       return {
         ...p,
         markdown: md,
@@ -766,11 +949,13 @@ export async function saveWikiDetail(detail: WikiDetail): Promise<WikiDetail> {
     const chatSessions = [...chatStore.sessions]
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .map(summarizeWikiChatSession);
+    const stanceOverLimit = isStanceOverLimit(pages);
 
     return {
       ...meta,
       pages,
       logTail,
+      ...(stanceOverLimit ? { stanceOverLimit: true } : {}),
       chatMessages: activeSession?.messages ?? [],
       chatSessions,
       activeChatSessionId: activeSession?.id,
@@ -1020,11 +1205,6 @@ export async function listWikisForIndex(): Promise<WikiDetail[]> {
     .sort((a, b) => compareWikiSummaries(summarizeWiki(a), summarizeWiki(b)));
 }
 
-export async function loadWikiSummary(id: string): Promise<WikiSummary | null> {
-  const detail = await loadWikiForIndex(id);
-  return detail ? summarizeWiki(detail) : null;
-}
-
 export async function listWikis(): Promise<WikiSummary[]> {
   const loaded = await listWikisForIndex();
   return loaded.map(summarizeWiki).sort(compareWikiSummaries);
@@ -1041,7 +1221,328 @@ export async function removeWiki(id: string): Promise<void> {
   });
 }
 
-// ── Fast In-Memory BM25 Indexing & Recall (< 2ms for Live Coach) ──
+// ── Source Citation Normalization, Counting & Clean Fact Purge ──
+
+const CITATION_TAG_RE = /\[(?:来源|Source)[:：]\s*([^\]]+?)\s*\]/gi;
+const CITATION_LOCATOR_SUFFIX_RE =
+  /(?:\s*[·•,，:：]?\s*(?:P\d+(?:\s*[-–~]\s*P?\d+)?|第\s*\d+(?:\s*[-–~]\s*\d+)?\s*页|Sheet\s*[:：]\s*.+))$/i;
+const STANDALONE_CITATION_LOCATOR_RE =
+  /^(?:P\d+(?:\s*[-–~]\s*P?\d+)?|第\s*\d+(?:\s*[-–~]\s*\d+)?\s*页|Sheet\s*[:：]\s*.+)$/i;
+
+/**
+ * Splits a `[来源: ...]` / `[Source: ...]` tag body into individual source-with-locator entries.
+ * Unescapes Markdown table pipes (`\|` -> `|`) and keeps pipe- or slash-delimited locators
+ * (e.g. `白皮书.pdf | P18`, `报价表.xlsx | Sheet: 报价与交付`, `sop.pdf \| P12`) attached to
+ * their preceding source instead of splitting them into fake secondary sources.
+ */
+function splitCitationBodyParts(body: string): string[] {
+  const unescaped = body.replace(/\\\|/g, '|');
+  const normalized = unescaped.replace(
+    /\s*[|/]\s*(?=(?:P\d+(?:\s*[-–~]\s*P?\d+)?|第\s*\d+(?:\s*[-–~]\s*\d+)?\s*页|Sheet\s*[:：]\s*[^,，、;；|]+)(?=$|\s*[,，、;；|]))/gi,
+    ' · ',
+  );
+  const coarseParts = normalized
+    .split(/[,，、;；|]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const rawParts: string[] = [];
+  for (const seg of coarseParts) {
+    // Preserve slashes inside `Sheet: Q1/Q2 报价`, while still supporting `/` as a multi-source separator
+    const subParts = /Sheet\s*[:：]/i.test(seg) ? seg.split(/\s+\/\s+/) : seg.split('/');
+    for (const sub of subParts) {
+      const trimmed = sub.trim();
+      if (trimmed) rawParts.push(trimmed);
+    }
+  }
+
+  const merged: string[] = [];
+  for (const part of rawParts) {
+    if (STANDALONE_CITATION_LOCATOR_RE.test(part)) {
+      if (merged.length > 0) {
+        merged[merged.length - 1] = `${merged[merged.length - 1]} · ${part}`;
+      }
+      continue;
+    }
+    merged.push(part);
+  }
+  return merged;
+}
+
+/**
+ * Normalizes a citation label down to its base source name (lowercase),
+ * stripping quotes/brackets and trailing locator suffixes like `P12`, `· P12-14`,
+ * `第12页`, or `· Sheet: 报价表`, so locator-enriched citations remain compatible
+ * with citation-retention checks and source-purge matching.
+ */
+export function normalizeSourceCitationBase(raw: string): string {
+  let s = raw
+    .replace(/\\\|/g, '|')
+    .trim()
+    .replace(/^[\s《「『"'“‘]+/, '')
+    .replace(/[\s》」』"'”’]+$/, '')
+    .trim();
+  // Iteratively strip trailing locator suffixes (e.g. `foo.pdf · P12` or `bar.xlsx | Sheet: 报价`)
+  for (let i = 0; i < 3; i++) {
+    const stripped = s.replace(CITATION_LOCATOR_SUFFIX_RE, '').trim();
+    if (stripped === s || !stripped) break;
+    s = stripped.replace(/[\s·•\-|—\\]+$/, '').trim();
+  }
+  return s
+    .replace(/^[\s《「『"'“‘]+/, '')
+    .replace(/[\s》」』"'”’]+$/, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function extractSourceCitationsFromMarkdown(markdown: string): Set<string> {
+  const out = new Set<string>();
+  const re = new RegExp(CITATION_TAG_RE.source, 'gi');
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(markdown)) !== null) {
+    const body = match[1];
+    if (!body) continue;
+    for (const part of splitCitationBodyParts(body)) {
+      const label = normalizeSourceCitationBase(part);
+      if (label) out.add(label);
+    }
+  }
+  return out;
+}
+
+interface ParsedCitationTag {
+  fullMatch: string;
+  prefix: string;
+  parts: Array<{ raw: string; base: string }>;
+}
+
+function parseLineCitationTags(line: string): ParsedCitationTag[] {
+  const tags: ParsedCitationTag[] = [];
+  const re = /\[(来源|Source)([:：])\s*([^\]]+?)\s*\]/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line)) !== null) {
+    const rawParts = splitCitationBodyParts(m[3]);
+    const parts = rawParts
+      .map((raw) => ({ raw, base: normalizeSourceCitationBase(raw) }))
+      .filter((p) => Boolean(p.base));
+    if (parts.length > 0) {
+      tags.push({ fullMatch: m[0], prefix: `${m[1]}${m[2]} `, parts });
+    }
+  }
+  return tags;
+}
+
+const MD_TABLE_SEP_LINE_RE = /^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?$/;
+
+function isMdTableSepLine(line: string): boolean {
+  const t = line.trim();
+  return t.includes('|') && MD_TABLE_SEP_LINE_RE.test(t);
+}
+
+export function countSourceCitationsInWiki(detail: WikiDetail, sourceId: string): WikiSourceCitationCount {
+  const src = detail.rawSources.find((r) => r.id === sourceId);
+  if (!src) {
+    return {
+      sourceId,
+      sourceName: '',
+      totalCitations: 0,
+      removableLines: 0,
+      sharedLines: 0,
+      conflictCount: 0,
+      byPage: [],
+    };
+  }
+  const targetBase = normalizeSourceCitationBase(src.name);
+  let totalCitations = 0;
+  let removableLines = 0;
+  let sharedLines = 0;
+  const byPage: Array<{ slug: WikiPageSlug; title: string; count: number }> = [];
+
+  for (const page of detail.pages) {
+    if (isPlaceholderPage(page.markdown)) continue;
+    let pageCount = 0;
+    const lines = page.markdown.split('\n');
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('# ') || isMdTableSepLine(trimmed)) continue;
+      const tags = parseLineCitationTags(line);
+      if (tags.length === 0) continue;
+      const allParts = tags.flatMap((t) => t.parts);
+      const matchedCount = allParts.filter((p) => p.base === targetBase).length;
+      if (matchedCount === 0) continue;
+      const hasOtherSource = allParts.some((p) => p.base !== targetBase);
+      pageCount += 1;
+      totalCitations += 1;
+      if (hasOtherSource) sharedLines += 1;
+      else removableLines += 1;
+    }
+    if (pageCount > 0) {
+      byPage.push({ slug: page.slug, title: page.title, count: pageCount });
+    }
+  }
+
+  const conflictCount = detail.conflicts.filter(
+    (c) => normalizeSourceCitationBase(c.incomingSource) === targetBase,
+  ).length;
+
+  return {
+    sourceId: src.id,
+    sourceName: src.name,
+    totalCitations,
+    removableLines,
+    sharedLines,
+    conflictCount,
+    byPage,
+  };
+}
+
+/**
+ * Deterministically removes bullets/rows/paragraphs whose ONLY citation is `sourceName`,
+ * while preserving multi-source facts and stripping only `sourceName` from their citation tags.
+ */
+export function purgeSourceCitationsFromMarkdown(
+  markdown: string,
+  sourceName: string,
+  pageTitle?: string,
+): { markdown: string; removedLines: number; updatedLines: number } {
+  if (isPlaceholderPage(markdown)) {
+    return { markdown, removedLines: 0, updatedLines: 0 };
+  }
+  const targetBase = normalizeSourceCitationBase(sourceName);
+  if (!targetBase) {
+    return { markdown, removedLines: 0, updatedLines: 0 };
+  }
+
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  const kept: string[] = [];
+  let removedLines = 0;
+  let updatedLines = 0;
+
+  let skipIndentLevel: number | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    // If a parent bullet was removed, also skip its directly nested child lines unless they cite another source
+    if (skipIndentLevel !== null) {
+      if (!trimmed) {
+        skipIndentLevel = null;
+      } else {
+        const leadingSpaces = line.length - line.trimStart().length;
+        const childTags = parseLineCitationTags(line);
+        const childHasOtherSource = childTags
+          .flatMap((t) => t.parts)
+          .some((p) => p.base !== targetBase);
+        if (leadingSpaces > skipIndentLevel && !childHasOtherSource) {
+          removedLines += 1;
+          continue;
+        }
+        skipIndentLevel = null;
+      }
+    }
+
+    if (!trimmed || trimmed.startsWith('# ') || isMdTableSepLine(trimmed)) {
+      kept.push(line);
+      continue;
+    }
+
+    const tags = parseLineCitationTags(line);
+    if (tags.length === 0) {
+      kept.push(line);
+      continue;
+    }
+
+    const allParts = tags.flatMap((t) => t.parts);
+    const matchesTarget = allParts.some((p) => p.base === targetBase);
+    if (!matchesTarget) {
+      kept.push(line);
+      continue;
+    }
+
+    const hasOtherSource = allParts.some((p) => p.base !== targetBase);
+    if (!hasOtherSource) {
+      // Solely sourced from the deleted document -> remove line cleanly
+      removedLines += 1;
+      const listMatch = /^(\s*)(?:[-*•]|\d+\.)\s+/.exec(line);
+      if (listMatch) {
+        skipIndentLevel = listMatch[1].length;
+      }
+      continue;
+    }
+
+    // Multi-source fact -> keep the line and strip only the deleted source from citation tags
+    const rewritten = line
+      .replace(/\[(来源|Source)([:：])\s*([^\]]+?)\s*\]/gi, (_full, kw: string, colon: string, body: string) => {
+        const parts = splitCitationBodyParts(body);
+        const remaining = parts.filter((p) => normalizeSourceCitationBase(p) !== targetBase);
+        if (remaining.length === 0) return '';
+        return `[${kw}${colon} ${remaining.join('、')}]`;
+      })
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/[ \t]+([。，、；：！？.,;:!?|])/g, '$1')
+      .trimEnd();
+    kept.push(rewritten);
+    updatedLines += 1;
+  }
+
+  if (removedLines === 0 && updatedLines === 0) {
+    return { markdown, removedLines: 0, updatedLines: 0 };
+  }
+
+  // Prune orphan empty Markdown tables (header + separator row with zero data rows left after purge)
+  const tablesPruned: string[] = [];
+  for (let i = 0; i < kept.length; i++) {
+    const line = kept[i];
+    const nextLine = i + 1 < kept.length ? kept[i + 1] : '';
+    if (removedLines > 0 && line.includes('|') && isMdTableSepLine(nextLine)) {
+      const afterSep = i + 2 < kept.length ? kept[i + 2].trim() : '';
+      const hasDataRow = Boolean(afterSep && afterSep.includes('|') && !isMdTableSepLine(afterSep));
+      if (!hasDataRow) {
+        i += 1; // skip both header row and separator row
+        continue;
+      }
+    }
+    tablesPruned.push(line);
+  }
+
+  // Prune orphan `## <sourceName>` headings that became empty after line/table removal (e.g. offline fallback blocks)
+  const pruned: string[] = [];
+  for (let i = 0; i < tablesPruned.length; i++) {
+    const line = tablesPruned[i];
+    const h2 = /^##\s+(.+?)\s*$/.exec(line.trim());
+    if (h2 && normalizeSourceCitationBase(h2[1]) === targetBase) {
+      let nextNonEmpty = i + 1;
+      while (nextNonEmpty < tablesPruned.length && !tablesPruned[nextNonEmpty].trim()) nextNonEmpty += 1;
+      const nextLine = nextNonEmpty < tablesPruned.length ? tablesPruned[nextNonEmpty].trim() : '';
+      if (!nextLine || nextLine.startsWith('#')) {
+        continue;
+      }
+    }
+    pruned.push(line);
+  }
+
+  let nextMarkdown = pruned.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const nonHeadingContent = nextMarkdown
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+
+  if (nonHeadingContent.length === 0) {
+    const headingLine =
+      nextMarkdown
+        .split('\n')
+        .map((l) => l.trim())
+        .find((l) => l.startsWith('# ')) || `# ${pageTitle || ''}`.trim();
+    nextMarkdown = `${headingLine}\n\n${tr(EMPTY_WIKI_PAGE)}\n`;
+  } else {
+    nextMarkdown = `${nextMarkdown}\n`;
+  }
+
+  return { markdown: nextMarkdown, removedLines, updatedLines };
+}
+
+// ── Fast In-Memory BM25 Indexing & Persistent Raw Index (< 2ms for Live Coach) ──
 
 export interface WikiRecallBundle {
   wikiId: string;
@@ -1066,18 +1567,27 @@ export interface WikiRecallBundle {
 
 export interface WikiChatRetrievalResult {
   hits: WikiRetrievalHit[];
-  pageExcerpts: Array<{ slug: WikiPageSlug; title: string; content: string }>;
-  rawExcerpts: Array<{ sourceId: string; name: string; content: string }>;
+  pageExcerpts: Array<{ slug: WikiPageSlug; title: string; content: string; locator?: string }>;
+  rawExcerpts: Array<{ sourceId: string; name: string; content: string; locator?: string }>;
   qaExcerpts: WikiQaItem[];
   conflictExcerpts: WikiConflictItem[];
 }
 
 export function buildStudioPrefixFromDetail(detail: WikiDetail, indexMarkdown: string, stanceText: string): string {
   const blocks: string[] = [
-    `## 已关联项目知识库目录（可通过 read_wiki_page / search_wiki 按需精读详情）\n${indexMarkdown}`,
+    `## 已关联项目知识库目录（可通过 read_wiki_page / search_wiki / read_raw_source 按需精读详情）\n${indexMarkdown}`,
   ];
   if (stanceText) {
     blocks.push(`## 项目知识库 · 定位与红线（写作全程遵守）\n${stanceText}`);
+  }
+  if (detail.conflicts.length > 0) {
+    const conflictLines = detail.conflicts.slice(0, 12).map(
+      (c) =>
+        `- **${c.topic}**（页面：${c.pageSlug}）｜原口径（${c.existingSource}）：${c.existingClaim} ⇄ 新口径（${c.incomingSource}）：${c.incomingClaim}`,
+    );
+    blocks.push(
+      `## ⚠️ 待裁决口径冲突（共 ${detail.conflicts.length} 处；切勿将未裁决冲突数字当作既定定论，相关页面务必提示差异或等待确认）\n${conflictLines.join('\n')}`,
+    );
   }
   const gapItems = detail.qaItems.filter((q) => isFollowUp(q.badge) || /异议|objection/i.test(q.badge)).slice(0, 6);
   if (gapItems.length > 0) {
@@ -1086,13 +1596,30 @@ export function buildStudioPrefixFromDetail(detail: WikiDetail, indexMarkdown: s
       `## 历次会议沉淀的待补问题与高频质疑（规划新 PPT 大纲时建议优先覆盖回应）\n${lines.join('\n')}`,
     );
   }
+  if (detail.rawSources.length > 0) {
+    const maxCatalog = 30;
+    const rawLines = detail.rawSources.slice(0, maxCatalog).map((r) => {
+      const verTag = r.version && r.version > 1 ? ` v${r.version}` : '';
+      return `- ${r.name}${verTag}（sourceId: ${r.id}，${r.chars} 字）${r.summary ? `：${r.summary}` : ''}`;
+    });
+    const extraNote =
+      detail.rawSources.length > maxCatalog
+        ? `\n（其余 ${detail.rawSources.length - maxCatalog} 份资料同样已全量纳入 search_wiki 检索，可搜索定位对应 sourceId 后调用 read_raw_source 精读原文）`
+        : '';
+    blocks.push(
+      `## 原始资料目录（共 ${detail.rawSources.length} 份，均可全文检索并调用 read_raw_source 查阅原文）\n${rawLines.join('\n')}${extraNote}`,
+    );
+  }
   return blocks.join('\n\n');
+}
+
+function rawSourceIndexKey(r: WikiRawSource): string {
+  return `${r.id}|${r.relPath}|${r.chars}|${r.compiledAt ?? ''}|${r.updatedAt ?? ''}|${r.version ?? 1}|${r.contentHash ?? ''}|${r.summary ?? ''}`;
 }
 
 export function computeRawSourcesFingerprint(rawSources: ReadonlyArray<WikiRawSource>): string {
   return rawSources
-    .slice(0, MAX_HYDRATED_RAW_SOURCES)
-    .map((r) => `${r.id}:${r.relPath}:${r.addedAt}:${r.compiledAt ?? ''}:${r.chars}`)
+    .map((r) => `${r.id}:${r.relPath}:${r.addedAt}:${r.compiledAt ?? ''}:${r.updatedAt ?? ''}:${r.chars}:${r.version ?? 1}:${r.contentHash ?? ''}`)
     .join('|');
 }
 
@@ -1132,8 +1659,13 @@ export function buildWikiRecallBundle(detail: WikiDetail, prevBundle?: WikiRecal
     pageBySlug.set(page.slug, page);
     pageSlugByTitle.set(page.title, page.slug);
     if (page.slug === 'stance-and-redlines' || isPlaceholderPage(page.markdown)) continue;
-    for (const chunk of splitPassages(page.markdown, 520)) {
-      pagePassages.push({ source: page.title, text: chunk });
+    for (const chunk of splitPassagesWithLocators(page.markdown, { size: 520 })) {
+      pagePassages.push({
+        source: page.title,
+        text: chunk.text,
+        ...(chunk.locator ? { locator: chunk.locator } : {}),
+        ...(chunk.heading ? { heading: chunk.heading } : {}),
+      });
     }
   }
 
@@ -1200,10 +1732,52 @@ export function buildWikiRecallBundle(detail: WikiDetail, prevBundle?: WikiRecal
   };
 }
 
-const MAX_HYDRATED_RAW_SOURCES = 24;
-const MAX_RAW_CHARS_PER_SOURCE = 24_000;
+interface PersistedRawIndexSource {
+  key: string;
+  sourceId: string;
+  name: string;
+  passages: Array<{ text: string; locator?: string; heading?: string }>;
+}
 
-/** Lazily index raw source passage chunks in memory for BM25 project chat retrieval. */
+interface PersistedRawIndexFile {
+  version: 1;
+  updatedAt: string;
+  sources: Record<string, PersistedRawIndexSource>;
+}
+
+async function loadPersistedRawIndex(id: string): Promise<Record<string, PersistedRawIndexSource>> {
+  if (!isSafeWikiId(id)) return {};
+  try {
+    const raw = JSON.parse(await readFile(wikiRawIndexPath(id), 'utf8')) as unknown;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const parsed = raw as Partial<PersistedRawIndexFile>;
+    if (parsed.version !== 1 || !parsed.sources || typeof parsed.sources !== 'object' || Array.isArray(parsed.sources)) {
+      return {};
+    }
+    return parsed.sources;
+  } catch {
+    return {};
+  }
+}
+
+const rawIndexWriteQueues = new Map<string, Promise<unknown>>();
+
+function serializeRawIndexWrite<T>(id: string, fn: () => Promise<T>): Promise<T> {
+  const prev = rawIndexWriteQueues.get(id) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.catch(() => {});
+  rawIndexWriteQueues.set(id, tail);
+  void tail.finally(() => {
+    if (rawIndexWriteQueues.get(id) === tail) rawIndexWriteQueues.delete(id);
+  });
+  return next;
+}
+
+/**
+ * Full-coverage persistent chunk index across ALL `wiki.rawSources` (no 24-file or 24k-char cap).
+ * Persisted atomically under `<wikiDir>/raw/.index-v1.json` keyed by source metadata so unchanged
+ * files are never re-read or re-chunked, while every passage retains exact `[P12]` / `[Sheet: ...]` / heading locators.
+ */
 export async function hydrateWikiRecallRawIndex(
   bundle: WikiRecallBundle,
   detail: WikiDetail,
@@ -1212,23 +1786,91 @@ export async function hydrateWikiRecallRawIndex(
   if (bundle.rawIndex && bundle.rawHydratedFingerprint === fingerprint) {
     return bundle;
   }
+
+  const indexPath = isSafeWikiId(detail.id) ? wikiRawIndexPath(detail.id) : '';
+  const hadDiskCache = Boolean(indexPath && existsSync(indexPath));
+  const diskSources = hadDiskCache ? await loadPersistedRawIndex(detail.id) : {};
+
+  const nextSources: Record<string, PersistedRawIndexSource> = {};
+  const dirtySources: WikiRawSource[] = [];
+
+  for (const src of detail.rawSources) {
+    const key = rawSourceIndexKey(src);
+    const cached = diskSources[src.id];
+    if (cached && cached.key === key && Array.isArray(cached.passages)) {
+      nextSources[src.id] = cached;
+    } else {
+      dirtySources.push(src);
+    }
+  }
+
+  // Read & chunk only missing/modified raw files with bounded concurrency (8).
+  const CONCURRENCY = 8;
+  for (let i = 0; i < dirtySources.length; i += CONCURRENCY) {
+    const batch = dirtySources.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      batch.map(async (src) => {
+        const content = await readWikiRawFile(detail.id, src.relPath).catch(() => '');
+        const clean = content.trim().slice(0, MAX_RAW_INDEX_CHARS_PER_SOURCE);
+        const passages: Array<{ text: string; locator?: string; heading?: string }> = [];
+        if (clean) {
+          const chunks = splitPassagesWithLocators(clean, { size: 560, sourceLabel: src.name });
+          chunks.forEach((chunk, idx) => {
+            const text =
+              idx === 0 && src.summary?.trim()
+                ? `${chunk.text}\n（摘要：${src.summary.trim()}）`
+                : chunk.text;
+            passages.push({
+              text,
+              ...(chunk.locator ? { locator: chunk.locator } : {}),
+              ...(chunk.heading ? { heading: chunk.heading } : {}),
+            });
+          });
+        } else if (src.summary?.trim()) {
+          passages.push({ text: `[${src.name}]\n${src.summary.trim()}` });
+        }
+        nextSources[src.id] = {
+          key: rawSourceIndexKey(src),
+          sourceId: src.id,
+          name: src.name,
+          passages,
+        };
+      }),
+    );
+  }
+
+  const pruned = Object.keys(diskSources).some((id) => !(id in nextSources));
+  const shouldPersist =
+    Boolean(indexPath) &&
+    existsSync(path.join(wikiDir(detail.id), 'wiki.json')) &&
+    (dirtySources.length > 0 || pruned || (!hadDiskCache && detail.rawSources.length > 0));
+
+  if (shouldPersist) {
+    const payload: PersistedRawIndexFile = {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      sources: nextSources,
+    };
+    await serializeRawIndexWrite(detail.id, async () => {
+      if (!existsSync(path.join(wikiDir(detail.id), 'wiki.json'))) return;
+      await writeAtomic(indexPath, JSON.stringify(payload));
+    }).catch(() => {});
+  }
+
   const rawPassages: Passage[] = [];
-  const targets = detail.rawSources.slice(0, MAX_HYDRATED_RAW_SOURCES);
-  await Promise.all(
-    targets.map(async (src) => {
-      const content = await readWikiRawFile(detail.id, src.relPath).catch(() => '');
-      const clean = content.trim().slice(0, MAX_RAW_CHARS_PER_SOURCE);
-      if (clean) {
-        const chunks = splitPassages(clean, 560);
-        chunks.forEach((chunk, idx) => {
-          const text = idx === 0 ? `【${src.name}】${src.summary ? ` ${src.summary}\n` : '\n'}${chunk}` : chunk;
-          rawPassages.push({ source: src.id, text });
-        });
-      } else if (src.summary?.trim()) {
-        rawPassages.push({ source: src.id, text: `【${src.name}】${src.summary.trim()}` });
-      }
-    }),
-  );
+  for (const src of detail.rawSources) {
+    const entry = nextSources[src.id];
+    if (!entry) continue;
+    for (const p of entry.passages) {
+      rawPassages.push({
+        source: src.id,
+        text: p.text,
+        ...(p.locator ? { locator: p.locator } : {}),
+        ...(p.heading ? { heading: p.heading } : {}),
+      });
+    }
+  }
+
   bundle.rawIndex = indexPassages(rawPassages);
   bundle.rawHydratedAt = detail.updatedAt;
   bundle.rawHydratedFingerprint = fingerprint;
@@ -1241,13 +1883,32 @@ function compactSnippet(text: string, maxLen = 110): string {
   return flat.length > maxLen ? `${flat.slice(0, maxLen)}…` : flat;
 }
 
-/** Deterministic sub-5ms BM25 retrieval across wiki pages, raw document chunks, Q&A bank, and unresolved conflicts. */
-export function searchWikiForChat(
+function normalizeQueryList(queries: string | string[]): string[] {
+  const list = Array.isArray(queries) ? queries : [queries];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of list) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.replace(/\s+/g, ' ').trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+/**
+ * Unified multi-query RRF BM25 retrieval across compiled wiki pages, full raw index,
+ * Q&A bank, and unresolved conflicts, carrying `locator` provenance on every hit.
+ */
+export function searchWikiUnified(
   bundle: WikiRecallBundle,
   detail: WikiDetail,
-  query: string,
+  queries: string | string[],
   scope: WikiChatScope = {},
-  opts: { maxPages?: number; maxRaw?: number; maxQa?: number; maxConflicts?: number } = {},
+  opts: { maxPages?: number; maxRaw?: number; maxQa?: number; maxConflicts?: number; rrfK?: number } = {},
 ): WikiChatRetrievalResult {
   const useWiki = scope.wiki !== false;
   const useRaw = scope.raw !== false;
@@ -1256,11 +1917,13 @@ export function searchWikiForChat(
   const maxRaw = opts.maxRaw ?? 4;
   const maxQa = opts.maxQa ?? 4;
   const maxConflicts = opts.maxConflicts ?? 3;
-  const q = query.trim();
+  const rrfOpts = opts.rrfK ? { rrfK: opts.rrfK } : undefined;
+  const queryList = normalizeQueryList(queries);
+  const combinedQuery = queryList.join(' ');
 
   const hits: WikiRetrievalHit[] = [];
-  const pageExcerpts: Array<{ slug: WikiPageSlug; title: string; content: string }> = [];
-  const rawExcerpts: Array<{ sourceId: string; name: string; content: string }> = [];
+  const pageExcerpts: Array<{ slug: WikiPageSlug; title: string; content: string; locator?: string }> = [];
+  const rawExcerpts: Array<{ sourceId: string; name: string; content: string; locator?: string }> = [];
   const qaExcerpts: WikiQaItem[] = [];
   const conflictExcerpts: WikiConflictItem[] = [];
   let stanceHit: WikiRetrievalHit | null = null;
@@ -1277,16 +1940,28 @@ export function searchWikiForChat(
         snippet: compactSnippet(stancePage.summary || stancePage.markdown),
       };
     }
-    const matchedPages = q ? topPassagesScored(bundle.pageIndex, q, maxPages * 2) : [];
-    const groupedBySlug = new Map<WikiPageSlug, { title: string; snippets: string[]; topScore: number }>();
+    const matchedPages = queryList.length > 0
+      ? topPassagesMultiQuery(bundle.pageIndex, queryList, maxPages * 2, rrfOpts)
+      : [];
+    const groupedBySlug = new Map<
+      WikiPageSlug,
+      { title: string; snippets: string[]; topScore: number; locator?: string }
+    >();
     for (const m of matchedPages) {
       const slug = bundle.pageSlugByTitle.get(m.passage.source);
       if (!slug) continue;
       let entry = groupedBySlug.get(slug);
       if (!entry) {
         if (groupedBySlug.size >= maxPages) continue;
-        entry = { title: m.passage.source, snippets: [], topScore: m.score };
+        entry = {
+          title: m.passage.source,
+          snippets: [],
+          topScore: m.score,
+          ...(m.passage.locator ? { locator: m.passage.locator } : {}),
+        };
         groupedBySlug.set(slug, entry);
+      } else if (!entry.locator && m.passage.locator) {
+        entry.locator = m.passage.locator;
       }
       if (entry.snippets.length < 2) {
         entry.snippets.push(m.passage.text);
@@ -1295,11 +1970,17 @@ export function searchWikiForChat(
     for (const [slug, entry] of groupedBySlug) {
       seenSlugs.add(slug);
       const joined = entry.snippets.join('\n\n');
-      pageExcerpts.push({ slug, title: entry.title, content: joined.slice(0, 2400) });
+      pageExcerpts.push({
+        slug,
+        title: entry.title,
+        content: joined.slice(0, 2400),
+        ...(entry.locator ? { locator: entry.locator } : {}),
+      });
       hits.push({
         kind: 'page',
         id: slug,
         label: entry.title,
+        ...(entry.locator ? { locator: entry.locator } : {}),
         snippet: compactSnippet(entry.snippets[0] ?? ''),
         score: entry.topScore,
       });
@@ -1324,16 +2005,28 @@ export function searchWikiForChat(
   }
 
   if (useRaw && detail.rawSources.length > 0 && bundle.rawIndex) {
-    const matchedRaw = q ? topPassagesScored(bundle.rawIndex, q, maxRaw * 2) : [];
-    const groupedRaw = new Map<string, { name: string; chunks: string[]; topScore: number }>();
+    const matchedRaw = queryList.length > 0
+      ? topPassagesMultiQuery(bundle.rawIndex, queryList, maxRaw * 2, rrfOpts)
+      : [];
+    const groupedRaw = new Map<
+      string,
+      { name: string; chunks: string[]; topScore: number; locator?: string }
+    >();
     for (const m of matchedRaw) {
       const src = bundle.rawById.get(m.passage.source);
       if (!src) continue;
       let entry = groupedRaw.get(src.id);
       if (!entry) {
         if (groupedRaw.size >= maxRaw) continue;
-        entry = { name: src.name, chunks: [], topScore: m.score };
+        entry = {
+          name: src.name,
+          chunks: [],
+          topScore: m.score,
+          ...(m.passage.locator ? { locator: m.passage.locator } : {}),
+        };
         groupedRaw.set(src.id, entry);
+      } else if (!entry.locator && m.passage.locator) {
+        entry.locator = m.passage.locator;
       }
       if (entry.chunks.length < 2) {
         entry.chunks.push(m.passage.text);
@@ -1341,11 +2034,17 @@ export function searchWikiForChat(
     }
     for (const [sourceId, entry] of groupedRaw) {
       const joined = entry.chunks.join('\n\n…\n\n');
-      rawExcerpts.push({ sourceId, name: entry.name, content: joined.slice(0, 2200) });
+      rawExcerpts.push({
+        sourceId,
+        name: entry.name,
+        content: joined.slice(0, 2200),
+        ...(entry.locator ? { locator: entry.locator } : {}),
+      });
       hits.push({
         kind: 'raw',
         id: sourceId,
         label: entry.name,
+        ...(entry.locator ? { locator: entry.locator } : {}),
         snippet: compactSnippet(entry.chunks[0] ?? ''),
         score: entry.topScore,
       });
@@ -1353,7 +2052,9 @@ export function searchWikiForChat(
   }
 
   if (useQa && detail.qaItems.length > 0) {
-    const matchedQa = q ? topPassagesScored(bundle.qaIndex, q, maxQa) : [];
+    const matchedQa = queryList.length > 0
+      ? topPassagesMultiQuery(bundle.qaIndex, queryList, maxQa, rrfOpts)
+      : [];
     const seenQa = new Set<string>();
     for (const m of matchedQa) {
       const item = bundle.qaById.get(m.passage.source);
@@ -1369,7 +2070,10 @@ export function searchWikiForChat(
       });
     }
     // Always surface top high-frequency / gap QAs if BM25 found none and query asks broadly about QA/gaps.
-    if (qaExcerpts.length === 0 && /真题|问题|质疑|异议|待补|追问|答辩|演练|question|objection|Q&A|follow[- ]?up|rehears/i.test(q)) {
+    if (
+      qaExcerpts.length === 0 &&
+      /真题|问题|质疑|异议|待补|追问|答辩|演练|question|objection|Q&A|follow[- ]?up|rehears/i.test(combinedQuery)
+    ) {
       for (const item of detail.qaItems.slice(0, Math.min(3, maxQa))) {
         qaExcerpts.push(item);
         hits.push({
@@ -1382,8 +2086,10 @@ export function searchWikiForChat(
     }
   }
 
-  if (useWiki && detail.conflicts.length > 0) {
-    const matchedConflicts = q ? topPassagesScored(bundle.conflictIndex, q, maxConflicts) : [];
+  if (useWiki && detail.conflicts.length > 0 && maxConflicts > 0) {
+    const matchedConflicts = queryList.length > 0
+      ? topPassagesMultiQuery(bundle.conflictIndex, queryList, maxConflicts, rrfOpts)
+      : [];
     const seenConflict = new Set<string>();
     for (const m of matchedConflicts) {
       const item = bundle.conflictById.get(m.passage.source);
@@ -1399,7 +2105,10 @@ export function searchWikiForChat(
       });
     }
     // If there are unresolved conflicts and none matched directly, still expose up to 2 most recent when asked about conflicts/redlines or when small count.
-    if (conflictExcerpts.length === 0 && (detail.conflicts.length <= 3 || /冲突|口径|矛盾|红线|核查|风险|conflict|claim|risk|limit/i.test(q))) {
+    if (
+      conflictExcerpts.length === 0 &&
+      (detail.conflicts.length <= 3 || /冲突|口径|矛盾|红线|核查|风险|conflict|claim|risk|limit/i.test(combinedQuery))
+    ) {
       for (const item of detail.conflicts.slice(0, Math.min(2, maxConflicts))) {
         conflictExcerpts.push(item);
         hits.push({
@@ -1437,11 +2146,29 @@ export function searchWikiForChat(
 export function recallFromWikiBundle(
   bundle: WikiRecallBundle,
   query: string,
-  opts: { maxQa?: number; maxPages?: number; maxChars?: number } = {},
-): { stanceBlock: string; recalledBlock: string; matchedQa: WikiQaItem[] } {
+  opts: {
+    maxQa?: number;
+    maxPages?: number;
+    maxRaw?: number;
+    maxConflicts?: number;
+    maxChars?: number;
+    includeRawFallback?: boolean;
+    includeConflicts?: boolean;
+  } = {},
+): {
+  stanceBlock: string;
+  recalledBlock: string;
+  conflictBlock: string;
+  matchedQa: WikiQaItem[];
+  matchedConflicts: WikiConflictItem[];
+} {
   const maxQa = opts.maxQa ?? 3;
   const maxPages = opts.maxPages ?? 4;
+  const maxRaw = opts.maxRaw ?? 3;
+  const maxConflicts = opts.maxConflicts ?? 3;
   const maxChars = opts.maxChars ?? 6000;
+  const includeRawFallback = opts.includeRawFallback !== false;
+  const includeConflicts = opts.includeConflicts !== false;
 
   const stanceBlock = bundle.stanceText
     ? `## 项目知识库 · 定位与红线（高优先级遵守）\n${bundle.stanceText}`
@@ -1449,7 +2176,7 @@ export function recallFromWikiBundle(
 
   const q = query.trim();
   if (!q) {
-    return { stanceBlock, recalledBlock: '', matchedQa: [] };
+    return { stanceBlock, recalledBlock: '', conflictBlock: '', matchedQa: [], matchedConflicts: [] };
   }
 
   const matchedQaPassages = topPassages(bundle.qaIndex, q, maxQa);
@@ -1458,7 +2185,33 @@ export function recallFromWikiBundle(
     .filter((item): item is WikiQaItem => Boolean(item));
   const matchedPagePassages = topPassages(bundle.pageIndex, q, maxPages);
 
+  const matchedConflicts: WikiConflictItem[] = [];
+  if (includeConflicts && bundle.conflictById.size > 0 && maxConflicts > 0) {
+    const matchedConflictPassages = topPassages(bundle.conflictIndex, q, maxConflicts);
+    const seenCf = new Set<string>();
+    for (const p of matchedConflictPassages) {
+      const cf = bundle.conflictById.get(p.source);
+      if (cf && !seenCf.has(cf.id)) {
+        seenCf.add(cf.id);
+        matchedConflicts.push(cf);
+      }
+    }
+  }
+
+  const conflictBlock =
+    matchedConflicts.length > 0
+      ? `## ⚠️ 项目知识库 · 待裁决口径冲突（切勿当作已确认定论，引用前须核对或明确提示差异）\n${matchedConflicts
+          .map(
+            (c) =>
+              `- **${c.topic}**（页面：${c.pageSlug}）｜原口径（${c.existingSource}）：${c.existingClaim} ⇄ 新口径（${c.incomingSource}）：${c.incomingClaim}`,
+          )
+          .join('\n')}`
+      : '';
+
   const sections: string[] = [];
+  if (conflictBlock) {
+    sections.push(conflictBlock);
+  }
   if (matchedQa.length > 0) {
     const qaLines = matchedQa.map((item) => {
       const parts = [
@@ -1472,13 +2225,26 @@ export function recallFromWikiBundle(
     sections.push(`## 项目知识库 · 历史答辩真题参考\n${qaLines.join('\n\n')}`);
   }
   if (matchedPagePassages.length > 0) {
-    const pageLines = matchedPagePassages.map((p) => `### 《${p.source}》\n${p.text}`);
+    const pageLines = matchedPagePassages.map(
+      (p) => `### 《${p.source}》${p.locator ? ` [${p.locator}]` : ''}\n${p.text}`,
+    );
     sections.push(`## 项目知识库 · 相关事实与口径\n${pageLines.join('\n\n')}`);
+  }
+  if (includeRawFallback && bundle.rawIndex && matchedPagePassages.length < 2 && maxRaw > 0) {
+    const matchedRawPassages = topPassages(bundle.rawIndex, q, maxRaw);
+    if (matchedRawPassages.length > 0) {
+      const rawLines = matchedRawPassages.map((p) => {
+        const src = bundle.rawById.get(p.source);
+        const label = src?.name || p.source;
+        return `### [来源: ${label}${p.locator ? ` | ${p.locator}` : ''}]\n${p.text}`;
+      });
+      sections.push(`## 项目知识库 · 原始资料佐证\n${rawLines.join('\n\n')}`);
+    }
   }
 
   const combined = sections.join('\n\n');
   const recalledBlock = combined.length > maxChars ? `${combined.slice(0, maxChars)}\n…` : combined;
-  return { stanceBlock, recalledBlock, matchedQa };
+  return { stanceBlock, recalledBlock, conflictBlock, matchedQa, matchedConflicts };
 }
 
 // Fast Chinese bigram Jaccard + token overlap to spot near-duplicate Q&A before archiving.

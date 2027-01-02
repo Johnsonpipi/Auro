@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Unified Design Assets hub** (`src/prep/DesignLibraryPage.tsx`): merged **Templates** and **Assets** into a single sidebar workspace (`设计资产 / Design Assets`) with instant topbar tab switching (`Templates | Assets`), smart cross-tab drag-and-drop routing (images/SVGs route to Assets; PDF/HTML/PPTX design docs route to Templates), and updated `⌘K` / `Ctrl+K` quick actions.
+- **Redesigned full-screen Presenter view & 60fps synced live pointer** (`src/presenter/`, `electron/stage-pointer.ts`): full-screen dual-display console with Balance / Focus / Script layout presets, slide strip drawer, inline meeting recording controls, and 60fps live laser/cursor pointer synchronization onto the audience Stage.
+- **Decoupled multi-display safety & automatic temporary extend** (`electron/window-visibility.ts`, `electron/displays.ts`, `electron/display-mirror-switch.ts`, `src/prep/shared/DisplayLayoutPicker.tsx`): independent Stage and notes display selection, screen identification overlays, per-display mirror safety detection, and fail-closed temporary mirror-to-extend switching with automatic restore and a crash-recovery journal.
+- **Deep Knowledge Base engine & deck fact-checking** (`electron/wiki-fact-check.ts`, `electron/wiki-fact-ledger.ts`, `src/prep/studio/FactCheckPanel.tsx`, `electron/brief-reader.ts`): native `.xlsx` parsing, structured `.docx` table/heading extraction and PDF page markers; structured fact ledger, change-impact alerts, wiki page history snapshots, source versioning/purge, batch inbox categorization with AI cluster preview, and provenance-backed deck fact-checking with reference backflow in Studio and Deck Workbench.
+
+### Changed
+
+- Adopted a macOS optical typography scale across the workspace, scaled up shared, overview and workbench topbars with calibrated anti-squeeze reflow thresholds, and pinned the overview toolbar view-mode switcher to Row 1 right when wrapped across Projects, Templates and Assets.
+- Updated repository and website documentation with dedicated English and Chinese screenshots (`assets/screenshots/` and `assets/screenshots/zh/`, mirrored to `site/assets/screenshots/`), including the new Design Assets gallery view.
+
+### Fixed
+
+- Eagerly styled the settings modal backdrop to prevent first-open homepage layout shift.
+
 ## [0.3.2](https://github.com/Johnsonpipi/Auro/releases/tag/v0.3.2) · 2027-01-01
 
 ### Added

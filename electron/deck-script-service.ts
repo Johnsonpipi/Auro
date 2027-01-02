@@ -677,8 +677,12 @@ export class DeckScriptService extends EventEmitter {
       },
       readWikiPage: async (slug) =>
         wiki ? wiki.readPageForAgent(deck.wikiId, slug) : tr('当前文稿尚未关联项目知识库。'),
-      searchWiki: async (query) =>
-        wiki ? wiki.searchForAgent(deck.wikiId, query) : tr('当前文稿尚未关联项目知识库。'),
+      searchWiki: async (queryOrQueries) =>
+        wiki ? wiki.searchForAgent(deck.wikiId, queryOrQueries) : tr('当前文稿尚未关联项目知识库。'),
+      readRawSource: async (sourceId, opts) =>
+        wiki
+          ? wiki.readRawSourceForAgent(deck.wikiId, sourceId, opts)
+          : { ok: false, content: '', error: tr('当前文稿尚未关联项目知识库。') },
     };
   }
 

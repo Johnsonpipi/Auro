@@ -45,6 +45,7 @@ import {
   Deck,
   DeckBrief,
   DeckDrift,
+  DeckFactCheckReport,
   DeckPrepareOptions,
   DeckSlide,
   PrepProgress,
@@ -59,6 +60,7 @@ import {
 } from './types';
 import type { PrepToStudioPatch } from './studio-service';
 import type { WikiService } from './wiki-service';
+import { runDeckFactCheck } from './wiki-fact-check';
 
 const UPLOAD_TTL_MS = 40 * 3600_000; // Gemini deletes uploaded files after 48h
 
@@ -319,25 +321,6 @@ export class PrepService extends EventEmitter {
       }
     }
     this.changed();
-  }
-
-  async reloadDeckIfIdle(id: string): Promise<boolean> {
-    if (!isSafeDeckId(id)) return false;
-    if (this.running) {
-      this.pendingReloadDeckId = id;
-      return false;
-    }
-    const seq = ++this.openSeq;
-    const deck = await loadDeck(id);
-    if (!deck || seq !== this.openSeq || this.running) return false;
-    this.pendingReloadDeckId = null;
-    this.deck = deck;
-    this.drift = null;
-    this.changed();
-    await this.checkDrift(true);
-    if (seq !== this.openSeq) return false;
-    this.changed();
-    return true;
   }
 
   async openDeck(id: string) {
@@ -1430,6 +1413,28 @@ export class PrepService extends EventEmitter {
     }
     this.changed();
     return true;
+  }
+
+  /**
+   * Run deterministic Fact-Check across all slides and speaker scripts/cards of an imported PPTX/PDF Deck
+   * against its linked project knowledge base (compiled pages + Q&A + raw documents + redlines + conflicts).
+   */
+  async runFactCheck(deckId?: string): Promise<DeckFactCheckReport | null> {
+    const targetId = (deckId || this.deck?.id || '').trim();
+    if (!targetId || !isSafeDeckId(targetId) || isDeckDeleted(targetId)) {
+      return null;
+    }
+    const target = this.deck?.id === targetId ? this.deck : await loadDeck(targetId);
+    if (!target || !target.wikiId || !this.wiki) {
+      return null;
+    }
+    const loaded = await this.wiki.loadForFactCheck(target.wikiId);
+    if (!loaded) return null;
+    return runDeckFactCheck({
+      deck: target,
+      wiki: loaded.wiki,
+      rawDocuments: loaded.rawDocuments,
+    });
   }
 
   // Saves the project background, extra notes, and imported reference documents for card generation.

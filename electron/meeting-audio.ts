@@ -2,7 +2,7 @@ import { tr } from './i18n';
 import { execFile } from 'child_process';
 import { randomBytes } from 'crypto';
 import { existsSync } from 'fs';
-import { copyFile, type FileHandle, mkdir, open, readFile, rename, rm, stat } from 'fs/promises';
+import { copyFile, type FileHandle, mkdir, open, rename, rm, stat } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { promisify } from 'util';
@@ -115,13 +115,6 @@ function makeAbortError(signal?: AbortSignal): Error {
   return Object.assign(new Error('Aborted'), { name: 'AbortError' });
 }
 
-export interface AudioSlice {
-  index: number;
-  startMs: number;
-  endMs: number;
-  pcm: Buffer;
-}
-
 export interface AudioSliceRange {
   index: number;
   startMs: number;
@@ -166,18 +159,6 @@ function softClipMixSample(a: number, b: number): number {
   }
   const clamped = Math.max(-1, Math.min(1, mixed));
   return clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
-}
-
-/**
- * Mix two 16-bit signed mono PCM tracks with gentle soft-clipping so neither voice distorts.
- */
-export function mixPcm16Tracks(a: Int16Array, b: Int16Array): Int16Array {
-  const len = Math.max(a.length, b.length);
-  const out = new Int16Array(len);
-  for (let i = 0; i < len; i++) {
-    out[i] = softClipMixSample(i < a.length ? a[i] : 0, i < b.length ? b[i] : 0);
-  }
-  return out;
 }
 
 /**
@@ -386,39 +367,6 @@ export function computeSilenceValleyRanges(
   }
 
   return ranges;
-}
-
-/**
- * Split a 16-bit mono PCM buffer into 20~45s transcription chunks cut cleanly at silence valleys,
- * automatically skipping long stretches of pure silence while preserving exact millisecond offsets.
- */
-export function slicePcmAtSilenceValleys(
-  pcm: Int16Array,
-  sampleRate = MEETING_SAMPLE_RATE,
-  opts: SliceOptions = {},
-): AudioSlice[] {
-  if (pcm.length === 0) return [];
-  const frameMs = opts.frameMs ?? 128;
-  const samplesPerFrame = Math.max(1, Math.round((sampleRate * frameMs) / 1000));
-  const totalFrames = Math.ceil(pcm.length / samplesPerFrame);
-  const rms = new Float32Array(totalFrames);
-  for (let f = 0; f < totalFrames; f++) {
-    const s = f * samplesPerFrame;
-    const e = Math.min(pcm.length, s + samplesPerFrame);
-    rms[f] = frameRms(pcm, s, e);
-  }
-  const ranges = computeSilenceValleyRanges(rms, pcm.length, sampleRate, opts);
-  return ranges.map((r) => {
-    const byteOffset = pcm.byteOffset + r.startSample * 2;
-    const byteLength = (r.endSample - r.startSample) * 2;
-    const pcmBuf = Buffer.from(pcm.buffer, byteOffset, byteLength);
-    return {
-      index: r.index,
-      startMs: r.startMs,
-      endMs: r.endMs,
-      pcm: Buffer.from(pcmBuf), // detached copy safe for async workers
-    };
-  });
 }
 
 /**
@@ -1415,19 +1363,6 @@ async function writePcm16WavFile(tmpWav: string, pcm: Int16Array, sampleRate: nu
   }
 }
 
-export async function readPcm16File(filePath: string): Promise<Int16Array> {
-  const buf = await readFile(filePath);
-  const evenBytes = buf.byteLength - (buf.byteLength % 2);
-  if (evenBytes <= 0) return new Int16Array(0);
-  if (buf.byteOffset % 2 === 0) {
-    return new Int16Array(buf.buffer, buf.byteOffset, evenBytes / 2);
-  }
-  // Copy into aligned ArrayBuffer only when byteOffset is odd
-  const aligned = new Uint8Array(evenBytes);
-  aligned.set(buf.subarray(0, evenBytes));
-  return new Int16Array(aligned.buffer);
-}
-
 /**
  * Encode a 16kHz mono PCM16 Int16Array OR an existing WAV file on disk into a compact AAC `.m4a`
  * file using macOS `afconvert` or cross-platform `ffmpeg`. Writes to a sibling temporary file first
@@ -1485,12 +1420,6 @@ export async function encodePcm16ToM4a(
       await rm(inputWav, { force: true }).catch(() => {});
     }
   }
-}
-
-export interface DecodedPcmAudio {
-  pcm: Int16Array;
-  sampleRate: number;
-  durationMs: number;
 }
 
 /**
@@ -1559,69 +1488,6 @@ export async function decodeAudioFileToWavFile(
 }
 
 /**
- * Decode any supported audio/video file (`.m4a`, `.mp3`, `.wav`, `.aac`, `.mp4`, `.flac`, etc.)
- * into 16kHz 16-bit mono PCM using `/usr/bin/afconvert`, `ffmpeg`, or pure-JS WAV decoding.
- */
-export async function decodeAudioFileToPcm16(
-  inputPath: string,
-  opts?: AfconvertOptions,
-): Promise<DecodedPcmAudio> {
-  if (opts?.signal?.aborted) {
-    throw makeAbortError(opts.signal);
-  }
-  const resolvedInput = path.resolve(inputPath);
-  const transcoder = opts?.transcoder !== undefined ? opts.transcoder : resolveAudioTranscoder();
-
-  if (!transcoder) {
-    if (await isWavFilePathOrHeader(resolvedInput)) {
-      const wavBuf = await readFile(resolvedInput);
-      if (opts?.signal?.aborted) throw makeAbortError(opts.signal);
-      const decoded = decodeWavBufferToPcm16(wavBuf, { targetSampleRate: MEETING_SAMPLE_RATE, preserveStereo: false });
-      return {
-        pcm: decoded.pcm,
-        sampleRate: decoded.sampleRate,
-        durationMs: decoded.durationMs,
-      };
-    }
-    throw new Error(missingFfmpegError());
-  }
-
-  const tmpWav = path.resolve(os.tmpdir(), `aside-dec-${process.pid}-${randomBytes(4).toString('hex')}.wav`);
-  try {
-    if (transcoder.kind === 'afconvert') {
-      await runAfconvert(['-f', 'WAVE', '-d', `LEI16@${MEETING_SAMPLE_RATE}`, '-c', '1', resolvedInput, tmpWav], opts);
-    } else {
-      await runFfmpeg(
-        transcoder.bin,
-        ['-y', '-hide_banner', '-loglevel', 'error', '-i', resolvedInput, '-vn', '-ar', String(MEETING_SAMPLE_RATE), '-ac', '1', '-c:a', 'pcm_s16le', '-f', 'wav', tmpWav],
-        opts,
-      );
-    }
-    const wavBuf = await readFile(tmpWav);
-    const { data, sampleRate } = parseWavPcmData(wavBuf);
-    const safeRate = sampleRate > 0 ? sampleRate : MEETING_SAMPLE_RATE;
-    const evenBytes = data.byteLength - (data.byteLength % 2);
-    let pcm: Int16Array;
-    if (evenBytes <= 0) {
-      pcm = new Int16Array(0);
-    } else if (data.byteOffset % 2 === 0) {
-      pcm = new Int16Array(data.buffer, data.byteOffset, evenBytes / 2);
-    } else {
-      const aligned = new Uint8Array(evenBytes);
-      aligned.set(data.subarray(0, evenBytes));
-      pcm = new Int16Array(aligned.buffer);
-    }
-    return {
-      pcm,
-      sampleRate: safeRate,
-      durationMs: Math.round((pcm.length / safeRate) * 1000),
-    };
-  } finally {
-    await rm(tmpWav, { force: true }).catch(() => {});
-  }
-}
-
-/**
  * Archive an imported external audio file into `audio.m4a` (or `audio.wav` on Windows when FFmpeg
  * is unavailable and the input is `.wav`) atomically.
  * Copies directly if already `.m4a` (when a transcoder is available to decode it), otherwise transcodes
@@ -1633,7 +1499,7 @@ export async function archiveImportedAudio(
   inputPath: string,
   outM4aPath: string,
   opts?: AfconvertOptions & { keepDecodedWavPath?: string },
-): Promise<{ decoded?: DecodedPcmAudio; wavInfo?: WavFileInfo; archivedPath?: string; archivedFileName?: string }> {
+): Promise<{ wavInfo?: WavFileInfo; archivedPath?: string; archivedFileName?: string }> {
   if (opts?.signal?.aborted) {
     throw makeAbortError(opts.signal);
   }

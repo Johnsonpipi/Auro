@@ -225,9 +225,9 @@ test('Studio Hub keeps failed PDF drafts and separates same-named references by 
       assert.ok(await start([first, blank, second]));
       await svc.waitForIdle();
       assert.deepEqual(calls, [['汇报.pdf', '汇报 (2).pdf']]);
-      assert.deepEqual(svc.project?.brief.files.map(f => f.text.trim()), ['First half', 'Second half']);
+      assert.deepEqual(svc.project?.brief.files.map(f => f.text.trim()), ['[P1]\nFirst half', '[P1]\nSecond half']);
       await svc.attachBriefFiles([await pdf('b', 'Updated')]);
-      assert.deepEqual(svc.project?.brief.files.map(f => f.text.trim()), ['First half', 'Updated']);
+      assert.deepEqual(svc.project?.brief.files.map(f => f.text.trim()), ['[P1]\nFirst half', '[P1]\nUpdated']);
     } finally {
       if (previous === undefined) delete process.env.STUDIO_TEST_ROOT;
       else process.env.STUDIO_TEST_ROOT = previous;

@@ -15,8 +15,10 @@ interface StatePersistModule {
   DEFAULT_LRU_MAX: number;
   SESSION_DEFAULT_MAX_ENTRIES: number;
   SESSION_MAX_IMAGE_BYTES: number;
+  STUDIO_HUB_NO_PROJECT_SCOPE: string;
   PERSIST_KEYS: Record<string, string>;
   SESSION_KEYS: Record<string, string>;
+  studioHubDraftKey(wikiId: string | null | undefined): string;
   setStorageForTests(storage: StorageLike | null): void;
   resetSessionCacheForTests(): void;
   getSessionImageBytesForTests(): number;
@@ -44,9 +46,11 @@ interface StatePersistModule {
   oneOf<const T extends readonly string[]>(allowed: T): (v: unknown) => v is T[number];
   clearStudioProjectPersistence(projectId: string): void;
   clearWikiPersistence(wikiId: string): void;
+  clearAllWikisPersistence(): void;
   clearDeckPersistence(deckId: string): void;
   clearMeetingPersistence(meetingId: string): void;
   clearCustomStylePersistence(styleId: string): void;
+  clearPersistenceForStorageCategory(category: string): void;
 }
 
 async function loadStatePersist(): Promise<StatePersistModule> {
@@ -406,6 +410,173 @@ test('Domain deletion cleanup helpers wipe per-entity Tier 1 + Tier 2 keys and h
       sheetPreviewIds: {},
     });
     assert.deepEqual(tplUi.sheetPreviewIds, { 'cobalt-white': true });
+  } finally {
+    mod.setStorageForTests(null);
+    mod.resetSessionCacheForTests();
+  }
+});
+
+test('P2 #6: StudioHub drafts are isolated per project in statePersist and cleaned up across storage clears', async () => {
+  const mod = await loadStatePersist();
+  const mem = new MemoryStorage();
+  mod.setStorageForTests(mem);
+  mod.resetSessionCacheForTests();
+
+  try {
+    const empty = { prompt: '', attachments: [] as Array<{ id: string; name: string }> };
+    const keyA = mod.studioHubDraftKey('proj-A');
+    const keyB = mod.studioHubDraftKey('proj-B');
+    const keyNone = mod.studioHubDraftKey(null);
+
+    assert.equal(keyA, 'studioHub.draft:proj-A');
+    assert.equal(keyB, 'studioHub.draft:proj-B');
+    assert.equal(keyNone, `studioHub.draft:${mod.STUDIO_HUB_NO_PROJECT_SCOPE}`);
+    assert.notEqual(keyA, keyB);
+    assert.notEqual(keyA, keyNone);
+
+    // Project A writes prompt + attachment
+    mod.setSession(keyA, {
+      prompt: '项目 A 机密售前方案',
+      attachments: [{ id: 'att-a', name: 'A-secret.pdf' }],
+    });
+
+    // Project B and unscoped StudioHub must NOT inherit Project A's draft or attachments
+    assert.deepEqual(mod.getSession(keyB, empty), empty);
+    assert.deepEqual(mod.getSession(keyNone, empty), empty);
+
+    // Jumping from Project B with an initial prompt only writes to Project B
+    mod.setSession(keyB, { prompt: '项目 B 汇报大纲', attachments: [] });
+    assert.equal(mod.getSession(keyA, empty).prompt, '项目 A 机密售前方案');
+    assert.equal(mod.getSession(keyA, empty).attachments.length, 1);
+    assert.equal(mod.getSession(keyB, empty).prompt, '项目 B 汇报大纲');
+    assert.equal(mod.getSession(keyB, empty).attachments.length, 0);
+
+    // Unscoped draft remains independent
+    mod.setSession(keyNone, { prompt: '通用演讲草稿', attachments: [] });
+
+    // Deleting Project A clears only Project A's StudioHub draft
+    mod.clearWikiPersistence('proj-A');
+    assert.equal(mod.hasSession(keyA), false);
+    assert.equal(mod.hasSession(keyB), true);
+    assert.equal(mod.hasSession(keyNone), true);
+
+    // Clearing all wikis clears remaining project-scoped drafts while keeping unscoped draft
+    mod.clearAllWikisPersistence();
+    assert.equal(mod.hasSession(keyB), false);
+    assert.equal(mod.hasSession(keyNone), true);
+
+    // Clearing 'studio' storage category wipes all scoped + unscoped StudioHub drafts
+    mod.setSession(keyA, { prompt: 'again', attachments: [] });
+    mod.setSession(mod.SESSION_KEYS.studioHubDraft, { prompt: 'legacy', attachments: [] });
+    mod.clearPersistenceForStorageCategory('studio');
+    assert.equal(mod.hasSession(keyA), false);
+    assert.equal(mod.hasSession(keyNone), false);
+    assert.equal(mod.hasSession(mod.SESSION_KEYS.studioHubDraft), false);
+  } finally {
+    mod.resetSessionCacheForTests();
+    mod.setStorageForTests(null);
+  }
+});
+
+test('P1-30: clearPersistenceForStorageCategory wipes category Tier 1 + Tier 2 state without touching sibling domains', async () => {
+  const mod = await loadStatePersist();
+  const store = new MemoryStorage();
+  mod.setStorageForTests(store);
+  mod.resetSessionCacheForTests();
+
+  try {
+    const pastedImg = `data:image/png;base64,${'A'.repeat(4096)}`;
+
+    // Seed all domains
+    mod.writeLru(mod.PERSIST_KEYS.deskLastSlideByDeck, 'deck-a', 3);
+    mod.writeLru(mod.PERSIST_KEYS.deckWorkbenchState, 'deck-a', { viewTab: 'browse', rightTab: 'chat' });
+    mod.setSession(`${mod.SESSION_KEYS.deckComposerDraftPrefix}:deck-a:script`, {
+      text: 'draft',
+      attachments: [{ id: 'p1', kind: 'image', dataUrl: pastedImg }],
+    });
+    mod.setSession(`${mod.SESSION_KEYS.deckWorkbenchUiPrefix}:deck-a`, { rightTab: 'chat' });
+    mod.setSession(`${mod.SESSION_KEYS.studioComposerDraftPrefix}:deck:deck-a`, { text: 'legacy-deck-draft' });
+
+    mod.writeLru(mod.PERSIST_KEYS.studioProjectState, 'proj-1', { activeSlideIndex: 2, step: 'deck' });
+    mod.setSession(`${mod.SESSION_KEYS.studioComposerDraftPrefix}:proj-1:deck`, { text: 'studio draft' });
+    mod.setSession(`${mod.SESSION_KEYS.studioProjectUiPrefix}:proj-1`, { rightTab: 'inspector' });
+    mod.setSession(mod.SESSION_KEYS.studioHubDraft, { prompt: 'new deck' });
+    mod.setSession(mod.SESSION_KEYS.studioHubMode, 'template');
+
+    mod.writeLru(mod.PERSIST_KEYS.wikiChatGrounding, 'wiki-1', { strictGrounding: true });
+    mod.writeLru(mod.PERSIST_KEYS.wikiKnowledgeTab, 'wiki-1', 'qa');
+    mod.writeLocal(mod.PERSIST_KEYS.studioHubWikiId, 'wiki-1');
+    mod.writeLocal(mod.PERSIST_KEYS.liveLaunchProjectId, 'wiki-1');
+    mod.setSession(`${mod.SESSION_KEYS.wikiChatDraftPrefix}:wiki-1`, { input: 'question' });
+    mod.setSession(`${mod.SESSION_KEYS.wikiDrawerFiltersPrefix}:wiki-1`, { pageFilter: 'all' });
+    mod.setSession(`${mod.SESSION_KEYS.wikiPptComposerDraftPrefix}:wiki-1`, { prompt: 'slides' });
+    mod.setSession(mod.SESSION_KEYS.wikiOverviewFilters, { query: 'foo' });
+
+    mod.setSession(`${mod.SESSION_KEYS.liveDetailPrefix}:m-1`, { detailTab: 'transcript' });
+    mod.setSession(mod.SESSION_KEYS.liveNav, { inDetail: true, meetingId: 'm-1' });
+    mod.setSession(mod.SESSION_KEYS.liveOverview, { projectFilter: 'wiki-1' });
+
+    mod.writeLocal(mod.PERSIST_KEYS.studioPreferredStyle, 'custom-style-xyz');
+    mod.setSession(mod.SESSION_KEYS.templatesUi, {
+      searchQuery: 'foo',
+      sheetPreviewIds: { 'custom-style-xyz': true, 'cobalt-white': true, 'obsidian-editorial': true },
+      scrollTop: 50,
+      detailTab: 'stage',
+    });
+
+    assert.ok(mod.getSessionImageBytesForTests() > 0);
+
+    // 1. Clear decks only
+    mod.clearPersistenceForStorageCategory('decks');
+    assert.equal(mod.readLru(mod.PERSIST_KEYS.deskLastSlideByDeck, 'deck-a'), undefined);
+    assert.equal(mod.readLru(mod.PERSIST_KEYS.deckWorkbenchState, 'deck-a'), undefined);
+    assert.equal(mod.hasSession(`${mod.SESSION_KEYS.deckComposerDraftPrefix}:deck-a:script`), false);
+    assert.equal(mod.hasSession(`${mod.SESSION_KEYS.deckWorkbenchUiPrefix}:deck-a`), false);
+    assert.equal(mod.hasSession(`${mod.SESSION_KEYS.studioComposerDraftPrefix}:deck:deck-a`), false);
+    assert.equal(mod.getSessionImageBytesForTests(), 0);
+    assert.deepEqual(mod.readLru(mod.PERSIST_KEYS.studioProjectState, 'proj-1'), { activeSlideIndex: 2, step: 'deck' });
+    assert.equal(mod.readLocal(mod.PERSIST_KEYS.studioHubWikiId, null, mod.isNullableString), 'wiki-1');
+
+    // 2. Clear studio only
+    mod.clearPersistenceForStorageCategory('studio');
+    assert.equal(mod.readLru(mod.PERSIST_KEYS.studioProjectState, 'proj-1'), undefined);
+    assert.equal(mod.hasSession(`${mod.SESSION_KEYS.studioComposerDraftPrefix}:proj-1:deck`), false);
+    assert.equal(mod.hasSession(`${mod.SESSION_KEYS.studioProjectUiPrefix}:proj-1`), false);
+    assert.equal(mod.hasSession(mod.SESSION_KEYS.studioHubDraft), false);
+    assert.equal(mod.hasSession(mod.SESSION_KEYS.studioHubMode), false);
+    assert.equal(mod.hasSession(`${mod.SESSION_KEYS.wikiChatDraftPrefix}:wiki-1`), true);
+
+    // 3. Clear wikis only
+    mod.clearPersistenceForStorageCategory('wikis');
+    assert.equal(mod.readLru(mod.PERSIST_KEYS.wikiChatGrounding, 'wiki-1'), undefined);
+    assert.equal(mod.readLru(mod.PERSIST_KEYS.wikiKnowledgeTab, 'wiki-1'), undefined);
+    assert.equal(mod.readLocal(mod.PERSIST_KEYS.studioHubWikiId, 'stale', mod.isNullableString), null);
+    assert.equal(mod.readLocal(mod.PERSIST_KEYS.liveLaunchProjectId, 'stale', mod.isNullableString), null);
+    assert.equal(mod.hasSession(`${mod.SESSION_KEYS.wikiChatDraftPrefix}:wiki-1`), false);
+    assert.equal(mod.hasSession(`${mod.SESSION_KEYS.wikiDrawerFiltersPrefix}:wiki-1`), false);
+    assert.equal(mod.hasSession(`${mod.SESSION_KEYS.wikiPptComposerDraftPrefix}:wiki-1`), false);
+    assert.equal(mod.hasSession(mod.SESSION_KEYS.wikiOverviewFilters), false);
+
+    // 4. Clear meetings only
+    mod.clearPersistenceForStorageCategory('meetings');
+    assert.equal(mod.hasSession(`${mod.SESSION_KEYS.liveDetailPrefix}:m-1`), false);
+    assert.deepEqual(mod.getSession(mod.SESSION_KEYS.liveNav, null), { inDetail: false, meetingId: null });
+    assert.equal(mod.hasSession(mod.SESSION_KEYS.liveOverview), false);
+
+    // 5. Clear customStyles resets custom preferred style & prunes custom preview IDs while preserving built-ins
+    mod.clearPersistenceForStorageCategory('customStyles');
+    assert.equal(mod.readLocal(mod.PERSIST_KEYS.studioPreferredStyle, ''), 'cobalt-white');
+    const tplUi = mod.getSession<{ sheetPreviewIds: Record<string, boolean> }>(mod.SESSION_KEYS.templatesUi, {
+      sheetPreviewIds: {},
+    });
+    assert.deepEqual(tplUi.sheetPreviewIds, { 'cobalt-white': true, 'obsidian-editorial': true });
+
+    mod.writeLocal(mod.PERSIST_KEYS.studioPreferredStyle, 'obsidian-editorial');
+    mod.clearPersistenceForStorageCategory('customStyles');
+    assert.equal(mod.readLocal(mod.PERSIST_KEYS.studioPreferredStyle, ''), 'obsidian-editorial');
+
+    mod.clearPersistenceForStorageCategory('allCaches');
+    assert.equal(mod.readLocal(mod.PERSIST_KEYS.studioPreferredStyle, ''), 'obsidian-editorial');
   } finally {
     mod.setStorageForTests(null);
     mod.resetSessionCacheForTests();

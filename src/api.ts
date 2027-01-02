@@ -20,6 +20,7 @@ import type {
   CardMode,
   DeckBrief,
   DeckCheckReport,
+  DeckFactCheckReport,
   DeckFocusSlidePayload,
   DeckPrepareOptions,
   DeckScriptInterjectParams,
@@ -27,6 +28,8 @@ import type {
   DeckScriptTurnPayload,
   DeckScriptWorkspaceView,
   DeckSummary,
+  DisplayTopologyInfo,
+  FactImpactReport,
   HudStatus,
   IconColorMode,
   ImageGenProvider,
@@ -41,6 +44,7 @@ import type {
   PcmChunkPayload,
   PptStyleId,
   PrepState,
+  PresentationDisplayConfig,
   PresenterPrefsPatch,
   PresenterState,
   RehearsalRecord,
@@ -49,9 +53,14 @@ import type {
   SlideScriptRevision,
   StudioActiveStep,
   SlideTrim,
+  StagePointerPayload,
+  StagePointerPrefs,
   StageState,
   StudioAgentEngine,
   StudioAgentTurnPayload,
+  StudioBackflowBriefCandidate,
+  StudioBackflowBriefOptions,
+  StudioBriefBackflowResult,
   StudioChatChannel,
   StudioFocusSlidePayload,
   StudioHubAttachment,
@@ -89,13 +98,21 @@ import type {
   WikiChatTurnPayload,
   WikiClusterProposalInput,
   WikiClusterSuggestion,
+  WikiDeleteSourceDetailedResult,
+  WikiDeleteSourceOptions,
   WikiDetail,
   WikiExtractQaResult,
+  WikiFactChange,
+  WikiFactLedger,
+  WikiIngestOptions,
   WikiPageSlug,
+  WikiPageSnapshot,
+  WikiPageSnapshotDetail,
   WikiPathTarget,
   WikiQaDraft,
   WikiQaSimilarityMatch,
   WikiResolvedPath,
+  WikiSourceCitationCount,
   WikiState,
   WikiSearchHit,
 } from '../electron/types';
@@ -125,7 +142,11 @@ interface Api {
   prepare(sourcePath: string, talkSec: number, qaSec: number, wikiId?: string, options?: DeckPrepareOptions): Promise<void>; // the length first: it sets each script's length
   openInPowerPoint(sourcePath: string): Promise<void>;
   // Opens it in PowerPoint if need be and starts the slide show at `slide` (default 1), or moves a running show there.
-  startSlideShow(sourcePath: string, slide?: number, options?: { player?: 'stage' | 'powerpoint' }): Promise<void>;
+  startSlideShow(
+    sourcePath: string,
+    slide?: number,
+    options?: { player?: 'stage' | 'powerpoint'; displayConfig?: Partial<PresentationDisplayConfig> },
+  ): Promise<void>;
   syncDeck(pictures: boolean): Promise<void>; // bring the cards up to the saved file; `pictures`: also redo slides where only an image changed
   regenerateSlide(index: number, instruction: string): Promise<void>;
   stop(): Promise<void>;
@@ -165,6 +186,7 @@ interface Api {
     customInstruction?: string,
   ): Promise<boolean>;
   prepGenerateDeckScripts(opts?: StudioGenerateScriptsOptions): Promise<StudioGenerateScriptsResult>;
+  prepRunFactCheck(deckId?: string): Promise<DeckFactCheckReport | null>;
 
   onPaceState(callback: (state: PaceState) => void): () => void;
   getPaceState(): Promise<PaceState>;
@@ -286,6 +308,7 @@ interface Api {
 
   getStageState(): Promise<StageState | null>;
   onStageState(callback: (state: StageState) => void): () => void;
+  onStagePointer(callback: (payload: StagePointerPayload) => void): () => void;
   readStagePdf(): Promise<Uint8Array | null>;
   stageGoTo(slide: number): void;
   stageStep(delta: number): void;
@@ -298,6 +321,30 @@ interface Api {
   presenterSetPreferHud(preferHud: boolean): Promise<void>;
   presenterSwapDisplays(): Promise<void>;
   presenterUpdatePrefs(patch: PresenterPrefsPatch): Promise<void>;
+  presenterSetFillScreen(fill: boolean): Promise<boolean>;
+  sendPresenterPointer(payload: StagePointerPayload): void;
+
+  getDisplayTopology(opts?: { refresh?: boolean }): Promise<DisplayTopologyInfo>;
+  setDisplayConfig(
+    patch: Partial<PresentationDisplayConfig> & { reset?: boolean },
+  ): Promise<DisplayTopologyInfo>;
+  identifyDisplays(): Promise<void>;
+  setMirrorOverride(displayId: number | null): Promise<DisplayTopologyInfo>;
+  setStagePointerPrefs(patch: Partial<StagePointerPrefs>): Promise<StagePointerPrefs>;
+  enterTempExtendMode(): Promise<{
+    ok: boolean;
+    switched: boolean;
+    reason?: string;
+    error?: string;
+    info: DisplayTopologyInfo;
+  }>;
+  restoreTempMirrorMode(): Promise<{
+    ok: boolean;
+    restored: boolean;
+    reason?: string;
+    error?: string;
+    info: DisplayTopologyInfo;
+  }>;
 
   onStudioState(callback: (state: StudioState) => void): () => void;
   onStudioProgress(callback: (payload: StudioProgressState) => void): () => void;
@@ -316,7 +363,11 @@ interface Api {
     pptxPath: string,
     opts?: StudioImportPptxOptions,
   ): Promise<{ projectId: string } | null>;
-  studioStartProjectShow(id: string, fromSlide?: number): Promise<void>;
+  studioStartProjectShow(
+    id: string,
+    fromSlide?: number,
+    options?: { displayConfig?: Partial<PresentationDisplayConfig> },
+  ): Promise<void>;
   studioRenameProject(id: string, title: string): Promise<void>;
   studioExportProjectPdf(id: string): Promise<void>;
   studioExportProjectPptx(id: string): Promise<void>;
@@ -506,6 +557,12 @@ interface Api {
   studioUpdateSlotPrompt(slotId: string, prompt: string, expectedProjectId?: string): Promise<void>;
   studioWriteSidecar(fileName: string, content: string, expectedProjectId?: string): Promise<void>;
   studioRunCheck(): Promise<DeckCheckReport | undefined>;
+  studioRunFactCheck(projectId?: string): Promise<DeckFactCheckReport | null>;
+  studioListBackflowBriefFiles(projectId?: string, targetWikiId?: string): Promise<StudioBackflowBriefCandidate[]>;
+  studioBackflowBriefToWiki(
+    projectId?: string,
+    opts?: StudioBackflowBriefOptions,
+  ): Promise<StudioBriefBackflowResult>;
   studioExportPdf(): Promise<void>;
   studioExportPptx(): Promise<void>;
   studioExportHtml(): Promise<void>;
@@ -513,7 +570,10 @@ interface Api {
   studioSyncToPrep(keepEditedCards?: boolean, expectedProjectId?: string): Promise<string | null>;
   studioSetWiki(wikiId: string | null): Promise<void>;
   studioAssignProjectWiki(studioId: string, wikiId: string | null): Promise<boolean>;
-  studioStartPreviewShow(fromSlide?: number): Promise<void>;
+  studioStartPreviewShow(
+    fromSlide?: number,
+    options?: { displayConfig?: Partial<PresentationDisplayConfig> },
+  ): Promise<void>;
 
   // Project Knowledge Base (LLM Wiki)
   onWikiState(callback: (state: WikiState) => void): () => void;
@@ -528,11 +588,27 @@ interface Api {
   ): Promise<WikiDetail | null>;
   wikiDelete(id: string): Promise<boolean>;
   wikiUpdatePage(id: string, slug: WikiPageSlug, markdown: string): Promise<WikiDetail | null>;
+  wikiListSnapshots(id: string, slug: WikiPageSlug): Promise<WikiPageSnapshot[]>;
+  wikiReadSnapshot(id: string, slug: WikiPageSlug, snapshotId: string): Promise<WikiPageSnapshotDetail | null>;
+  wikiRestoreSnapshot(id: string, slug: WikiPageSlug, snapshotId: string): Promise<WikiDetail | null>;
   wikiChooseFiles(id: string): Promise<WikiDetail | null>;
-  wikiIngestPaths(id: string, filePaths: string[]): Promise<WikiDetail | null>;
+  wikiIngestPaths(id: string, filePaths: string[], opts?: WikiIngestOptions): Promise<WikiDetail | null>;
+  wikiIngestFiles(id: string, filePaths: string[], opts?: WikiIngestOptions): Promise<WikiDetail | null>;
   wikiIngestNote(id: string, title: string, text: string): Promise<WikiDetail | null>;
   wikiReadRaw(id: string, sourceId: string): Promise<{ name: string; content: string } | null>;
-  wikiDeleteRaw(id: string, sourceId: string): Promise<WikiDetail | null>;
+  wikiCountSourceCitations(id: string, sourceId: string): Promise<WikiSourceCitationCount>;
+  wikiDeleteRaw(id: string, sourceId: string, opts?: WikiDeleteSourceOptions): Promise<WikiDetail | null>;
+  wikiDeleteRawSource(id: string, sourceId: string, opts?: WikiDeleteSourceOptions): Promise<WikiDetail | null>;
+  wikiDeleteRawSourceDetailed(
+    id: string,
+    sourceId: string,
+    opts?: WikiDeleteSourceOptions,
+  ): Promise<WikiDeleteSourceDetailedResult>;
+  wikiGetFactLedger(id: string): Promise<WikiFactLedger | null>;
+  wikiGetImpactReport(id: string): Promise<FactImpactReport | null>;
+  wikiDismissImpactReport(id: string): Promise<boolean>;
+  wikiRefreshImpactReport(id: string, changes?: WikiFactChange[]): Promise<FactImpactReport | null>;
+  wikiAnalyzeImpact(id: string, changes?: WikiFactChange[]): Promise<FactImpactReport | null>;
   wikiCaptureQa(
     id: string,
     drafts: WikiQaDraft[],

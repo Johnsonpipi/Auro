@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { after, before, test } from 'node:test';
 import type { AgentMessage, AgentTurnResult } from './llm-agent';
 import {
-  buildInitialUserContext,
+  buildInitialUserContextParts,
   invalidateStudioAgentSession,
   runStudioAgent,
 } from './studio-agent';
@@ -419,8 +419,8 @@ test('Service: activeTurnChannel emission, cross-channel interject rejection, st
   invalidateStudioAgentSession(project.id);
 
   // 1. Script @refTarget prompt framing omits canvas DOM wording
-  const scriptRefCtx = buildInitialUserContext({
-    host: { project } as unknown as Parameters<typeof buildInitialUserContext>[0]['host'],
+  const scriptRefParts = buildInitialUserContextParts({
+    host: { project } as unknown as Parameters<typeof buildInitialUserContextParts>[0]['host'],
     mode: 'chat',
     activeStep: 'script',
     chatChannel: 'script',
@@ -435,6 +435,7 @@ test('Service: activeTurnChannel emission, cross-channel interject rejection, st
     signal: new AbortController().signal,
     onTurnUpdate: () => {},
   });
+  const scriptRefCtx = `${scriptRefParts.staticPrefix}\n\n${scriptRefParts.dynamicSuffix}`;
   assert.ok(scriptRefCtx.includes('用户从讲稿页带入的 @指定页引用目标'));
   assert.ok(!scriptRefCtx.includes('用户在画布上框选的'));
 

@@ -35,7 +35,6 @@ import {
   type ResolveSlideAssetsResult,
 } from './asset-materialize';
 import {
-  formatDynamicAssetLibrarySummary,
   searchAssetLibrary,
 } from './asset-search';
 import {
@@ -51,6 +50,7 @@ import {
 } from './asset-store';
 import { getBuiltinIconById, isBuiltinIconId } from './builtin-icons';
 import type { WikiService } from './wiki-service';
+import { runDeckFactCheck } from './wiki-fact-check';
 import { constants as fsConstants, createReadStream, existsSync } from 'fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
 import * as path from 'path';
@@ -221,6 +221,7 @@ import {
   Deck,
   DeckBrief,
   DeckCheckReport,
+  DeckFactCheckReport,
   DeckPlaybookCatalogItem,
   DeckPlaybookId,
   DeckSlide,
@@ -243,6 +244,9 @@ import {
   StudioAgentTodo,
   StudioAgentTurnPayload,
   StudioAssetRef,
+  StudioBackflowBriefCandidate,
+  StudioBackflowBriefOptions,
+  StudioBriefBackflowResult,
   StudioChatChannel,
   StudioChatMessage,
   StudioChatSession,
@@ -1309,6 +1313,7 @@ export class StudioService extends EventEmitter {
           resolveSlideAssets: (html, mode) => this.resolveAndMaterializeSlideHtml(project, html, mode),
           ...(wikiCtx?.stanceBlock ? { wikiStanceBlock: wikiCtx.stanceBlock } : {}),
           ...(wikiCtx?.recalledBlock ? { wikiRecalledBlock: wikiCtx.recalledBlock } : {}),
+          ...(wikiCtx?.conflictBlock ? { wikiConflictBlock: wikiCtx.conflictBlock } : {}),
           ...(mediaVisionBlock ? { mediaVisionBlock } : {}),
         });
       },
@@ -1331,6 +1336,7 @@ export class StudioService extends EventEmitter {
                 resolveSlideAssets: (html, mode) => this.resolveAndMaterializeSlideHtml(project, html, mode),
                 ...(wikiCtx?.stanceBlock ? { wikiStanceBlock: wikiCtx.stanceBlock } : {}),
                 ...(wikiCtx?.recalledBlock ? { wikiRecalledBlock: wikiCtx.recalledBlock } : {}),
+                ...(wikiCtx?.conflictBlock ? { wikiConflictBlock: wikiCtx.conflictBlock } : {}),
                 ...(mediaVisionBlock ? { mediaVisionBlock } : {}),
               });
             },
@@ -1350,6 +1356,7 @@ export class StudioService extends EventEmitter {
                         return {
                           ...chunk,
                           ...(wikiCtx?.recalledBlock ? { wikiRecalledBlock: wikiCtx.recalledBlock } : {}),
+                          ...(wikiCtx?.conflictBlock ? { wikiConflictBlock: wikiCtx.conflictBlock } : {}),
                         };
                       }),
                     )
@@ -1393,8 +1400,12 @@ export class StudioService extends EventEmitter {
       },
       readWikiPage: async (slug) =>
         this.wiki ? this.wiki.readPageForAgent(project.wikiId, slug) : tr('当前项目尚未关联知识库。'),
-      searchWiki: async (query) =>
-        this.wiki ? this.wiki.searchForAgent(project.wikiId, query) : tr('当前项目尚未关联知识库。'),
+      searchWiki: async (queryOrQueries) =>
+        this.wiki ? this.wiki.searchForAgent(project.wikiId, queryOrQueries) : tr('当前项目尚未关联知识库。'),
+      readRawSource: async (sourceId, opts) =>
+        this.wiki
+          ? this.wiki.readRawSourceForAgent(project.wikiId, sourceId, opts)
+          : { ok: false, content: '', error: tr('当前项目尚未关联知识库。') },
       inspectDesignSource: async (sourceId, pageNumber, includeScreenshot = true) => {
         const sources = project.designSources ?? [];
         const src =
@@ -5193,6 +5204,7 @@ export class StudioService extends EventEmitter {
         wikiContext,
         wikiStanceBlock: wikiRes?.stanceBlock,
         wikiRecalledBlock: wikiRes?.recalledBlock,
+        wikiConflictBlock: wikiRes?.conflictBlock,
         cacheKey: `aside-cards:${project.id}`,
         signal,
       });
@@ -5589,6 +5601,7 @@ export class StudioService extends EventEmitter {
       batchBudgetMs: opts.batchBudgetMs,
       wikiStanceBlock: wikiRes?.stanceBlock,
       wikiRecalledBlock: wikiRes?.recalledBlock,
+      wikiConflictBlock: wikiRes?.conflictBlock,
       cacheKey: `aside-deck-scripts:${project.id}`,
       onWindowComplete: async ({ cardsByIndex: winCards, isPolish }) => {
         await persistWindow(winCards, Boolean(isPolish));
@@ -5867,6 +5880,7 @@ export class StudioService extends EventEmitter {
           wikiContext,
           wikiStanceBlock: wikiRes?.stanceBlock,
           wikiRecalledBlock: wikiRes?.recalledBlock,
+          wikiConflictBlock: wikiRes?.conflictBlock,
           cacheKey: cardsCacheKey,
           signal,
         });
@@ -6973,13 +6987,6 @@ export class StudioService extends EventEmitter {
         }
       },
     });
-  }
-
-  async getVisibleDynamicAssetSummary(project?: StudioProject | null): Promise<string> {
-    const target = project ?? this.project;
-    const activeWikiId = target?.wikiId ?? null;
-    const visibleRecords = await this.resolveVisibleLibraryRecords(target);
-    return formatDynamicAssetLibrarySummary(visibleRecords, activeWikiId);
   }
 
   private async loadInlineSvgForLibraryRecord(
@@ -8832,6 +8839,125 @@ export class StudioService extends EventEmitter {
       );
       return report;
     });
+  }
+
+  /**
+   * Run deterministic Fact-Check across all slides, charts, and speaker scripts of a Studio project
+   * against its linked project knowledge base (compiled pages + Q&A + raw documents + redlines + conflicts).
+   */
+  async runFactCheck(projectId?: string): Promise<DeckFactCheckReport | null> {
+    const targetId = (projectId || this.project?.id || '').trim();
+    if (!targetId || !isSafeStudioId(targetId) || this.deletedProjectIds.has(targetId)) {
+      return null;
+    }
+    const target =
+      this.project?.id === targetId ? this.project : await loadStudioProject(targetId);
+    if (!target || !target.wikiId || !this.wiki) {
+      return null;
+    }
+    const loaded = await this.wiki.loadForFactCheck(target.wikiId);
+    if (!loaded) return null;
+    return runDeckFactCheck({
+      studioProject: target,
+      wiki: loaded.wiki,
+      rawDocuments: loaded.rawDocuments,
+    });
+  }
+
+  /**
+   * List reference files attached to a Studio project (`project.brief.files`) with deduplication
+   * status against the linked (or target) project knowledge base.
+   */
+  async listBackflowBriefFiles(
+    projectId?: string,
+    targetWikiId?: string,
+  ): Promise<StudioBackflowBriefCandidate[]> {
+    const targetId = (projectId || this.project?.id || '').trim();
+    if (!targetId || !isSafeStudioId(targetId) || this.deletedProjectIds.has(targetId)) {
+      return [];
+    }
+    const target =
+      this.project?.id === targetId ? this.project : await loadStudioProject(targetId);
+    if (!target || !target.brief?.files?.length) return [];
+
+    const wikiId = (targetWikiId || target.wikiId || '').trim();
+    const existing =
+      wikiId && this.wiki ? await this.wiki.getRawSourceDescriptors(wikiId) : [];
+    const byHash = new Map(
+      existing.filter((r) => Boolean(r.contentHash)).map((r) => [r.contentHash!, r] as const),
+    );
+    const byName = new Map(
+      existing.map((r) => [r.name.trim().toLowerCase(), r] as const),
+    );
+
+    return target.brief.files.map((f) => {
+      const contentHash = createHash('sha256').update(f.text.trim(), 'utf8').digest('hex');
+      const matched = byHash.get(contentHash) ?? byName.get(f.name.trim().toLowerCase());
+      return {
+        name: f.name,
+        chars: f.chars,
+        contentHash,
+        alreadyInWiki: Boolean(matched),
+        ...(matched ? { matchedSourceId: matched.id, matchedSourceName: matched.name } : {}),
+      };
+    });
+  }
+
+  /**
+   * Backflow reference text files attached to a Studio project (`project.brief.files`) into
+   * the linked (or specified) project knowledge base using already-parsed `BriefFile.text`.
+   */
+  async backflowBriefFilesToWiki(
+    projectId?: string,
+    opts?: StudioBackflowBriefOptions,
+  ): Promise<StudioBriefBackflowResult> {
+    const targetId = (projectId || this.project?.id || '').trim();
+    if (!targetId || !isSafeStudioId(targetId) || this.deletedProjectIds.has(targetId)) {
+      throw new Error(tr('找不到指定的演示方案'));
+    }
+    const target =
+      this.project?.id === targetId ? this.project : await loadStudioProject(targetId);
+    if (!target) {
+      throw new Error(tr('找不到指定的演示方案'));
+    }
+    const wikiId = (opts?.targetWikiId || target.wikiId || '').trim();
+    if (!wikiId || !this.wiki) {
+      throw new Error(tr('当前方案尚未关联项目知识库，无法回流参考资料'));
+    }
+
+    const wantedNames =
+      Array.isArray(opts?.fileNames) && opts.fileNames.length > 0
+        ? new Set(opts.fileNames.map((n) => String(n || '').trim().toLowerCase()).filter(Boolean))
+        : null;
+    const selected = (target.brief?.files ?? []).filter(
+      (f) => f.text?.trim() && (!wantedNames || wantedNames.has(f.name.trim().toLowerCase())),
+    );
+    if (selected.length === 0) {
+      return {
+        wikiId,
+        wikiName: '',
+        ingestedNames: [],
+        skippedNames: [],
+        conflictCount: 0,
+        warnings: [],
+        wiki: null,
+      };
+    }
+
+    const res = await this.wiki.ingestBriefTexts(
+      wikiId,
+      selected.map((f) => ({ name: f.name, text: f.text })),
+      { mode: 'auto', force: Boolean(opts?.force) },
+    );
+    return {
+      wikiId,
+      wikiName: res.wiki?.name ?? '',
+      ingestedNames: res.ingestedNames,
+      skippedNames: res.skippedNames,
+      conflictCount: res.conflictCount,
+      warnings: res.warnings,
+      wiki: res.wiki,
+    };
   }
 
   private async resolveExportTarget(projectId?: string): Promise<StudioProject> {

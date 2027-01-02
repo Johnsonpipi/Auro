@@ -197,6 +197,7 @@ import {
   StudioUploadedVideo,
   StyleCatalog,
   TemplateSlideLayoutMeta,
+  WikiAgentRawReadResult,
 } from './types';
 
 const MAX_AGENT_ITERATIONS = 18;
@@ -354,7 +355,11 @@ export interface StudioAgentHost {
   } | null>;
   getWikiPrefixSync?(): string;
   readWikiPage?(slug: string): Promise<string>;
-  searchWiki?(query: string): Promise<string>;
+  searchWiki?(queryOrQueries: string | string[]): Promise<string>;
+  readRawSource?(
+    sourceId: string,
+    opts?: { query?: string; offset?: number; maxChars?: number },
+  ): Promise<WikiAgentRawReadResult>;
   /** Optional external-deck slide context (raw extracted slide text, speaker notes, trim tier, visual page availability). */
   readSlideContext?(slideIndex: number): {
     text?: string;
@@ -519,7 +524,7 @@ export interface StudioAgentRunParams {
   mcpBatchBudgetMs?: number;
   /**
    * Optional per-call character cap for inline MCP text-returning tools (`read_wiki_page`,
-   * `search_wiki`, `read_brief`). Set to `3_400` on `antigravity-cli` so inline tool outputs stay
+   * `read_raw_source`, `search_wiki`, `read_brief`). Set to `3_400` on `antigravity-cli` so inline tool outputs stay
    * below AGY's ~10 KB UTF-8 spill threshold (`Output exceeds limits`).
    */
   mcpToolMaxChars?: number;
@@ -1868,16 +1873,48 @@ const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
   {
     name: 'search_wiki',
     description:
-      '在当前方案关联的项目知识库（含编译专题页与历次答辩真题库）中按关键词检索最相关的事实、数字口径和应答话术。',
+      '在当前方案关联的项目知识库（编译专题页、全量原始资料库、历次答辩真题库与待裁决口径冲突）中通过多路 RRF 融合检索最相关的事实、数字口径、原文出处和应答话术。强烈推荐传入 `queries`（2～4 条同义词/拆解检索词，例如 ["上线时间", "交付周期", "实施周期"]）以显著提升召回覆盖，也可只传单个 `query`。',
     parameters: {
       type: 'object',
       properties: {
         query: {
           type: 'string',
-          description: '检索主题词（空格分隔，如「私有化 部署 数据安全」）',
+          description: '单个检索主题词（空格分隔，如「私有化 部署 数据安全」）；与 queries 二选一或同时传入',
+        },
+        queries: {
+          type: 'array',
+          description: '推荐：2～4 条同义词或拆解后的检索子查询（如 ["上线时间", "交付周期", "实施周期"]），系统自动通过 RRF 融合知识页、全量原始资料、真题与口径冲突的召回结果',
+          items: { type: 'string' },
         },
       },
-      required: ['query'],
+      required: [],
+    },
+  },
+  {
+    name: 'read_raw_source',
+    description:
+      '精读当前方案关联项目知识库中的某份原始资料（文档、表格、口述笔记或会议实录）。适用于需要核对精确数据表、原话或完整章节时；长文档可传 `query` 做段内精准定位，或按 `offset` / `maxChars` 分页续读。',
+    parameters: {
+      type: 'object',
+      properties: {
+        sourceId: {
+          type: 'string',
+          description: '知识库原始资料目录或 search_wiki 命中结果中的精确 sourceId（例如 raw-xxxx 或 mtg-xxxx）',
+        },
+        query: {
+          type: 'string',
+          description: '可选：在该原始文档内重点定位检索的关键词或问题',
+        },
+        offset: {
+          type: 'integer',
+          description: '可选：分页读取时的起始字符偏移（默认 0，超长时按返回的 nextOffset 续读）',
+        },
+        maxChars: {
+          type: 'integer',
+          description: '可选：单次最大返回字符数（默认 4800，超长自动分页）',
+        },
+      },
+      required: ['sourceId'],
     },
   },
   {
@@ -1993,7 +2030,7 @@ const STUDIO_AGENT_TOOLS: AgentToolSpec[] = [
               pointsMarkdown: {
                 type: 'string',
                 description:
-                  '结构化要点或步骤（忠实保留真实条数/架构层数/表格/步骤，禁顿号连串和空心口号；操作手册采用编号步骤写清「点哪里/填什么 → 预期反馈」，控件名加【...】，菜单层级用 ▸）。数据图保留带单位表头和原始数据的 Markdown 表格。瀑布图用项目、类型和数值三列，类型为 start、delta、subtotal 或 total，变动项保留正负号。环形图用类别与数值两列。分层架构每行写“层名：模块、模块”，治理柱写“治理：项目、项目”，关系写“连线：模块→模块”。泳道图使用 ID、角色、阶段、节点、下一步五列表，下一步写目标 ID，可写“B[通过]；A[退回]”。时间轴用时间、阶段、说明、状态表，缺失日期不补造。战略象限每行写“横轴：投入（低→高）”“纵轴：收益（低→高）”及“左上：分区名：事项、事项”等四区。只有已有数值时才用数字轴范围和名称、X、Y 三列表。',
+                  '结构化要点或步骤（忠实保留真实条数/架构层数/表格/步骤，禁顿号连串和空心口号；操作手册采用编号步骤写清「点哪里/填什么 → 预期反馈」，控件名加【...】，菜单层级用 ▸；凡引用项目知识库/原始资料的关键数字与承诺，鼓励句末附简短溯源标记如 [来源: 文件名 P页码] 或 [来源: 文件名 Sheet: 表名] 便于后续 Fact-Check 核验）。数据图保留带单位表头和原始数据的 Markdown 表格。瀑布图用项目、类型和数值三列，类型为 start、delta、subtotal 或 total，变动项保留正负号。环形图用类别与数值两列。分层架构每行写“层名：模块、模块”，治理柱写“治理：项目、项目”，关系写“连线：模块→模块”。泳道图使用 ID、角色、阶段、节点、下一步五列表，下一步写目标 ID，可写“B[通过]；A[退回]”。时间轴用时间、阶段、说明、状态表，缺失日期不补造。战略象限每行写“横轴：投入（低→高）”“纵轴：收益（低→高）”及“左上：分区名：事项、事项”等四区。只有已有数值时才用数字轴范围和名称、X、Y 三列表。',
               },
               visualBrief: { type: 'string', description: '推荐版面组织形式（如“应用窗口截图+右侧三步操作轨”“Bento三格特性拼图”“四层架构图”）或配图画面主体。数据页写明图表类型，跨柱增长箭头写明指标列和起止类别。' },
               screenshot: MANUAL_SCREENSHOT_SCHEMA,
@@ -2992,6 +3029,7 @@ export const SCRIPT_ONLY_TOOL_NAMES = new Set<string>([
   'update_todos',
   'read_brief',
   'read_wiki_page',
+  'read_raw_source',
   'search_wiki',
   'read_slide_scripts',
   'edit_slide_scripts',
@@ -3163,7 +3201,8 @@ export function buildExternalDeckScriptSystemPrompt(): string {
 2. **先核实页面事实与备注，再下笔修改**：
    - 修改前先用 \`read_slide_scripts\` 读取目标页及相邻上下页的现有讲稿、PPT 备注、抽取文本与时长预算，确保前后过渡衔接自然、不重复车轱辘话。
    - 若某页抽取文本稀疏、包含图表/数据/架构图/流程图或是扫描版 PDF，请主动调用 \`view_slide_screenshot\` 直接查看该页真实渲染画面后再写稿，严禁凭标题臆造图中数字或细节。
-   - 如挂载了背景材料或项目知识库，可按需调用 \`read_brief\` / \`search_wiki\` / \`read_wiki_page\` 核对口径边界与核心事实。
+   - 如挂载了背景材料或项目知识库，可按需调用 \`read_brief\` / \`search_wiki\`（支持传 \`queries\` 多词 RRF 检索）/ \`read_wiki_page\` / \`read_raw_source\` 核对口径边界与原始资料原文。
+   - **严守待裁决口径冲突警示**：若项目知识库上下文列出「待裁决口径冲突」，**严禁将争议中的数字或承诺当成已确认定论写进讲稿**，必须先向用户提示新旧口径差异或提醒演讲者现场核对。
 3. **精准修改 vs 全篇连贯生成**：
    - 修改 1～6 页讲稿、润色措辞、调整过渡语、增减单页时长或标记必讲/可略过：使用 \`edit_slide_scripts\`（局部改词优先用 \`edits\`，整段重写用 \`script\`，并写明简短 \`reason\` 自动记入「讲稿历史」）。
    - 首次整套出稿、一键补齐缺失页或按新目标时长重顺 ≥6 页全篇连贯口播：使用 \`generate_deck_scripts\`。
@@ -3261,7 +3300,10 @@ function agentInstructions(_params?: StudioAgentRunParams): string {
      - 矢量图标（自定义 \`ast_*\` 或离线内置 \`builtin:ri-*\`）：使用占位短标签 **\`<span data-studio-icon="<assetId>" style="display:inline-flex;width:28px;height:28px;color:var(--accent);"></span>\`**（亦支持 \`data-studio-icon="builtin:ri-..."\`）；在 \`edit_slide\` 中更换页面已有受管图标时，**只需将 \`data-studio-icon\` 属性改为新 \`<assetId>\`**（勿改动 \`data-studio-icon-applied\` 或其他未涉及图标），或直接替换为上述 \`<span data-studio-icon="<newId>" ...></span>\`，系统会自动展开新几何并完整保留原样式与同页其他旧图标。
    - **优先复用用户已上传图片**：若工作区上下文包含已存入 \`deck/assets/\` 的用户图片，规划大纲时在对应页 \`visualBrief\` 中注明引用 \`assets/...\`，生成或编辑页面时直接在 \`<image-slot src="assets/..." data-source="user">\` 或 \`<img src="assets/..." data-slot-user="1">\`（Logo 用 \`logoAsset\`）中引用该路径。
 4. **台面克制，口播后置解耦**：PPT 台面只放清晰判断与结构骨架，避免堆砌长段口语解释；口播逐字稿与提词卡已从生页阶段解耦，默认等全部页面定稿后在「讲稿」页签或通过 \`generate_deck_scripts\` 一次性连贯生成全篇。
-5. **严禁杜撰事实**：不编造客户名、案例或具体百分比数字；资料未给数字时用定性对比或标注“【待补充口径】”。
+5. **严禁杜撰事实、敬畏口径冲突并留存溯源**：
+   - 不编造客户名、案例或具体百分比数字；资料未给数字时用定性对比或标注“【待补充口径】”。
+   - 若项目知识库列出「待裁决口径冲突」，**切勿将尚未裁决的争议数字当作既定定论写入大纲、图表或口播稿**；必须先在回复中明确提醒新旧口径差异并向用户确认后再定稿。
+   - 撰写大纲要点（\`pointsMarkdown\`）或图表数据源（\`dataset.source\`）时，凡引用项目知识库或原始资料中的关键数据与承诺，鼓励附上简短溯源标记（如 \`[来源: 文件名 P页码]\` 或 \`[来源: 文件名 Sheet: 表名]\`），方便下游 \`/check\` 与事实核查（Fact-Check）快速回溯验证。
 6. **文案体检与润色严分边界**：
    - 当用户**仅要求检查/体检/审计文案**（如「检查全篇文案」「看看有没有 AI 味」「排查禁用词」，未要求修改）时，**只调用 \`audit_deck_copy\` 汇报问题清单与改法建议，严禁擅自调用 \`edit_slide\` / \`batch_edit_slides\` 改动任何页面**，待用户确认后再修改。
    - 当用户**明确要求优化/润色/重写页面文字描述或去除 AI 味**（如「优化当前文字描述」「把这页去 AI 味改顺」）时，先调用 \`audit_deck_copy\` 精准定位问题与禁用词，再在允许的修改作用域内结合 \`read_slide\` + \`edit_slide\` 按最小改动和信息守恒原则修顺，必要时复调 \`audit_deck_copy\` 验证。
@@ -3690,7 +3732,7 @@ ${filesSummary}`);
   const wikiPrefix = params.host.getWikiPrefixSync?.()?.trim();
   if (wikiPrefix) {
     staticSections.push(
-      `${wikiPrefix}\n\n（如需更多指标、产品架构、竞品口径或历次答辩真题，请调用 \`read_wiki_page\` 或 \`search_wiki\` 按需查阅。）`,
+      `${wikiPrefix}\n\n（使用指引：如需更多指标、产品架构、竞品口径、原始资料原文或历次答辩真题，请调用 \`search_wiki\`（推荐传 2～4 条 \`queries\` 做 RRF 融合检索）、\`read_wiki_page\` 或 \`read_raw_source\` 按需查阅。若上方列出「待裁决口径冲突」，切勿将争议数字当作既定定论，须先提醒差异并向用户核对；引用知识库/原始文档事实编写大纲 \`pointsMarkdown\` 或图表数据时，建议标注简短 \`[来源: 文件名 P页码]\` 便于后续 Fact-Check 校验。）`,
     );
   }
 
@@ -3932,11 +3974,6 @@ export function formatRefTargetContextBlock(
       : []),
   ];
   return refLines.join('\n');
-}
-
-export function buildInitialUserContext(params: StudioAgentRunParams): string {
-  const { staticPrefix, dynamicSuffix } = buildInitialUserContextParts(params);
-  return [staticPrefix, dynamicSuffix].filter(Boolean).join('\n\n');
 }
 
 // ── Tool Execution Engine ──────────────────────────────────────────────────────
@@ -6481,32 +6518,129 @@ async function executeStudioTool(
       }
 
       case 'search_wiki': {
-        const query = String(args.query || '').trim();
+        const rawQueries = coerceJsonArg<unknown[]>(args.queries, 'array');
+        const parsedQueries: string[] = [];
+        const seenQueryKeys = new Set<string>();
+        const pushQuery = (val: unknown) => {
+          if (typeof val !== 'string') return;
+          const q = val.trim();
+          if (!q) return;
+          const key = q.toLowerCase();
+          if (seenQueryKeys.has(key)) return;
+          seenQueryKeys.add(key);
+          parsedQueries.push(q);
+        };
+        if (rawQueries) {
+          for (const item of rawQueries) pushQuery(item);
+        }
+        pushQuery(args.query);
+
+        const queryArg: string | string[] | null =
+          parsedQueries.length > 1 ? parsedQueries : parsedQueries.length === 1 ? parsedQueries[0] : null;
+        const displayQuery = parsedQueries.join(' / ');
         const rawContent =
-          host.searchWiki && query
-            ? await host.searchWiki(query)
+          host.searchWiki && queryArg
+            ? await host.searchWiki(queryArg)
             : tr('当前方案尚未关联项目知识库或缺少检索词。');
         let content = rawContent;
         let truncated = false;
         if (params.mcpToolMaxChars && params.mcpToolMaxChars > 0) {
           const cap = Math.min(2_600, params.mcpToolMaxChars);
           if (rawContent.length > cap) {
-            const trimNote = '\n…（检索结果较长已截断，请缩小关键词再次 search_wiki 或用 read_wiki_page 分页查阅）';
+            const trimNote = '\n…（检索结果较长已截断，请缩小关键词再次 search_wiki 或用 read_wiki_page / read_raw_source 分页查阅）';
             const bodyLimit = Math.max(200, cap - trimNote.length);
             const sliced = sliceAtNewlineBoundary(rawContent, 0, bodyLimit).trimEnd();
             content = `${sliced}${trimNote}`;
             truncated = true;
           }
         }
-        recorder.updateTool(stepId, { status: 'done', detail: tr('检索「{0}」完成', query.slice(0, 18)) }, true);
+        recorder.updateTool(stepId, { status: 'done', detail: tr('检索「{0}」完成', displayQuery.slice(0, 18)) }, true);
         return {
           callId: call.id,
           name: call.name,
           output: {
             ok: true,
-            query,
+            query: displayQuery,
+            ...(parsedQueries.length > 1 ? { queries: parsedQueries } : {}),
             content,
             ...(truncated ? { truncated: true, totalChars: rawContent.length } : {}),
+          },
+        };
+      }
+
+      case 'read_raw_source': {
+        const sourceId = String(args.sourceId || '').trim();
+        const query = typeof args.query === 'string' && args.query.trim() ? args.query.trim() : undefined;
+        const rawOffset = Number(args.offset);
+        const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+        const cap = params.mcpToolMaxChars ? Math.min(3_200, params.mcpToolMaxChars) : 16_000;
+        const defaultMax = params.mcpToolMaxChars ? Math.min(2_800, params.mcpToolMaxChars) : 4_800;
+        const rawMax = Number(args.maxChars);
+        const requestedMax = Number.isFinite(rawMax) && rawMax > 0 ? Math.floor(rawMax) : defaultMax;
+        const effectiveMax = Math.max(512, Math.min(cap, requestedMax));
+
+        if (!sourceId || !host.readRawSource) {
+          const errMsg = tr('当前方案尚未关联项目知识库或缺少 sourceId。');
+          recorder.updateTool(stepId, { status: 'error', detail: errMsg }, true);
+          return {
+            callId: call.id,
+            name: call.name,
+            output: { ok: false, sourceId, error: errMsg },
+          };
+        }
+
+        const res = await host.readRawSource(sourceId, {
+          ...(query ? { query } : {}),
+          ...(offset > 0 ? { offset } : {}),
+          maxChars: effectiveMax,
+        });
+        if (!res.ok) {
+          const errMsg = res.error || tr('未找到原始资料或读取失败');
+          recorder.updateTool(stepId, { status: 'error', detail: errMsg }, true);
+          return {
+            callId: call.id,
+            name: call.name,
+            output: { ok: false, sourceId, error: errMsg },
+          };
+        }
+
+        let content = res.content ?? '';
+        let hasMore = Boolean(res.hasMore);
+        let nextOffset = res.nextOffset ?? null;
+        if (params.mcpToolMaxChars && params.mcpToolMaxChars > 0 && content.length > cap) {
+          const trimNote = '\n…（原始资料较长已截断，请传 query 精准定位或按 nextOffset 分页续读）';
+          const bodyLimit = Math.max(256, cap - trimNote.length);
+          content = `${sliceAtNewlineBoundary(content, 0, bodyLimit).trimEnd()}${trimNote}`;
+          hasMore = true;
+          if (nextOffset === null) {
+            nextOffset = offset + bodyLimit;
+          }
+        }
+
+        const docLabel = res.name || sourceId;
+        const totalChars = res.totalChars ?? content.length;
+        const detail =
+          hasMore || offset > 0
+            ? tr('读取原始资料《{0}》（{1}/{2} 字）', docLabel, content.length, totalChars)
+            : tr('读取原始资料《{0}》（{1} 字）', docLabel, content.length);
+        recorder.updateTool(stepId, { status: 'done', detail }, true);
+        return {
+          callId: call.id,
+          name: call.name,
+          output: {
+            ok: true,
+            sourceId: res.sourceId || sourceId,
+            name: docLabel,
+            content,
+            offset: res.offset ?? offset,
+            returnedChars: content.length,
+            totalChars,
+            hasMore,
+            nextOffset,
+            ...(res.locator ? { locator: res.locator } : {}),
+            ...(hasMore
+              ? { note: '原始资料较长已分页返回，如需后续内容请传 nextOffset 作为 offset 续读，或传 query 精准定位。' }
+              : {}),
           },
         };
       }
@@ -11382,8 +11516,16 @@ function describeToolStart(
       return { title: tr('保存自定义体裁包{0}…', args.name ? tr('《{0}》', String(args.name).slice(0, 18)) : '') };
     case 'read_wiki_page':
       return { title: tr('查阅项目知识库（{0}）', String(args.slug || 'index')) };
-    case 'search_wiki':
-      return { title: tr('检索项目知识库「{0}」', String(args.query || '').slice(0, 18)) };
+    case 'read_raw_source':
+      return { title: tr('精读原始资料（{0}）', String(args.sourceId || '').slice(0, 20)) };
+    case 'search_wiki': {
+      const qArr = coerceJsonArg<unknown[]>(args.queries, 'array');
+      const label =
+        qArr && qArr.length > 0
+          ? qArr.map((x) => String(x || '').trim()).filter(Boolean).join(' / ')
+          : String(args.query || '').trim();
+      return { title: tr('检索项目知识库「{0}」', label.slice(0, 18)) };
+    }
     case 'read_brief': {
       const act = String(args.action || 'overview');
       if (act === 'search') return { title: tr('检索参考资料「{0}」', String(args.query || '').slice(0, 18)) };
@@ -12325,7 +12467,7 @@ export function compactAgentMessagesIfNeeded(
       }
 
       if (
-        (r.name === 'read_wiki_page' || r.name === 'search_wiki') &&
+        (r.name === 'read_wiki_page' || r.name === 'read_raw_source' || r.name === 'search_wiki') &&
         typeof nextOutput.content === 'string' &&
         nextOutput.content.length > 2000
       ) {
@@ -12980,7 +13122,7 @@ export function buildCliSystemPrompt(
   const mediaToolSegment = hasUploadedMedia ? '`inspect_uploaded_media`、' : '';
   const toolList = isTemplate
     ? `\`update_todos\`、\`list_design_sources\`、\`inspect_design_source\`、${mediaToolSegment}\`extract_deck_playbook\`、\`save_deck_playbook\`、\`read_template_spec\`、\`save_template_spec\`、\`save_template_layout\`、\`generate_template_layouts_batch\`、\`publish_template\`、\`inspect_deck_styles\`、\`update_theme_tokens\`、\`batch_edit_slides\`、\`read_slide\`、\`edit_slide\`、\`write_slide\`、\`manage_slides\`、\`check_deck_layout\`、\`view_slide_screenshot\`、\`generate_slot_images\`、\`ask_user\``
-    : (params.host.project.slides.some(s => s.composition) ? '`edit_chart`、' : '') + (params.host.project.slides.some(s => s.showcase) ? '`edit_showcase_block`、' : '') + `\`update_todos\`、\`read_brief\`、\`search_asset_library\`、\`inspect_library_assets\`、${mediaToolSegment}\`extract_deck_playbook\`、\`save_deck_playbook\`、\`read_style_spec\`、\`get_layout_template\`、\`get_deck_status\`、\`write_outline\`、\`patch_outline\`、\`generate_slides_batch\`、\`inspect_deck_styles\`、\`update_theme_tokens\`、\`batch_edit_slides\`、\`read_slide\`、\`edit_slide\`、\`write_slide\`、\`manage_slides\`、\`check_deck_layout\`、\`audit_deck_copy\`、\`view_slide_screenshot\`、\`generate_slot_images\`、\`generate_deck_scripts\`、\`ask_user\``;
+    : (params.host.project.slides.some(s => s.composition) ? '`edit_chart`、' : '') + (params.host.project.slides.some(s => s.showcase) ? '`edit_showcase_block`、' : '') + `\`update_todos\`、\`read_brief\`、\`read_wiki_page\`、\`read_raw_source\`、\`search_wiki\`、\`search_asset_library\`、\`inspect_library_assets\`、${mediaToolSegment}\`extract_deck_playbook\`、\`save_deck_playbook\`、\`read_style_spec\`、\`get_layout_template\`、\`get_deck_status\`、\`write_outline\`、\`patch_outline\`、\`generate_slides_batch\`、\`inspect_deck_styles\`、\`update_theme_tokens\`、\`batch_edit_slides\`、\`read_slide\`、\`edit_slide\`、\`write_slide\`、\`manage_slides\`、\`check_deck_layout\`、\`audit_deck_copy\`、\`view_slide_screenshot\`、\`generate_slot_images\`、\`generate_deck_scripts\`、\`ask_user\``;
   const isAgy = isAgyCli || /antigravity/i.test(cliLabel);
   const agyOutlineCompactRule = !isAgy
     ? ''

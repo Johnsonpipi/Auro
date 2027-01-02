@@ -308,9 +308,6 @@ export const SLIDE_HTML_SCHEMA = obj(
   ['sectionHtml'],
 );
 
-// Backward-compatible alias for tests/importers checking static slide schema properties.
-export const SLIDE_AND_CARDS_SCHEMA = SLIDE_HTML_SCHEMA;
-
 // Align with main Studio Agent (`inlineFullBrief <= 36_000`) so medium/large briefs (20k–36k chars)
 // stay inside the shared cached `staticPrefix` instead of busting cache with N × 6k per-slide chunks!
 export const SHARED_BRIEF_INLINE_MAX_CHARS = 36_000;
@@ -459,6 +456,24 @@ function formatAssignedSlideAssetsBlock(
   ].join('\n');
 }
 
+const STUDIO_WIKI_CONFLICT_SAFETY_NOTE =
+  '【口径冲突安全提醒】上述「待裁决口径冲突」中的争议数字或承诺尚未由团队最终裁决。生成画布与口播稿时严禁将争议数字当作既定定论输出；请避免单方面拍板未决数字，并在口播/提词卡关键事实中提醒演讲者核对最新口径。';
+
+function mergeStudioWikiDynamicBlock(recalledBlock?: string, conflictBlock?: string): string {
+  const recalled = recalledBlock?.trim() || '';
+  const conflict = conflictBlock?.trim() || '';
+  if (!conflict) return recalled;
+  const parts: string[] = [];
+  if (!recalled.includes(conflict)) {
+    parts.push(conflict);
+  }
+  if (recalled) {
+    parts.push(recalled);
+  }
+  parts.push(STUDIO_WIKI_CONFLICT_SAFETY_NOTE);
+  return parts.join('\n\n');
+}
+
 export function buildSlidePromptParts(params: {
   outline: StudioOutline;
   slideIndex: number;
@@ -468,6 +483,7 @@ export function buildSlidePromptParts(params: {
   chartFallbackNote?: string;
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
+  wikiConflictBlock?: string;
   mediaVisionBlock?: string;
   visibleLibraryRecords?: LibraryAssetRecord[];
   activeWikiId?: string | null;
@@ -599,7 +615,7 @@ ${structuralOrRefHtml}
       }`;
 
   const wikiStance = params.wikiStanceBlock?.trim() || '';
-  const wikiRecalled = params.wikiRecalledBlock?.trim() || '';
+  const wikiRecalled = mergeStudioWikiDynamicBlock(params.wikiRecalledBlock, params.wikiConflictBlock);
   const mediaVision = params.mediaVisionBlock?.trim() || '';
   const boundOutlineAssetsBlock = formatBoundOutlineAssetsForPrefix(
     params.outline,
@@ -943,6 +959,7 @@ export async function generateStudioSlide(params: {
   extraInstruction?: string;
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
+  wikiConflictBlock?: string;
   mediaVisionBlock?: string;
   cacheKey?: string;
   onUsage?: (usage: StudioTokenUsage) => void;
@@ -992,7 +1009,12 @@ export async function generateStudioSlide(params: {
       signal?.throwIfAborted();
       return invokeSlideJson<Record<string, unknown>>(activeRoute.kind === 'column' ? columnSystem(chartLocale) : businessSystem(chartLocale), {
         staticPrefix: activeRoute.kind === 'column' ? 'ECharts · 左侧结论卡，右侧单系列柱状图。百分比按比例存储。' : '商业数据页 · 单位已统一，缺失值以破折号表示。',
-        dynamicSuffix: [suffix, params.extraInstruction, params.wikiStanceBlock].filter(Boolean).join('\n'),
+        dynamicSuffix: [
+          suffix,
+          params.extraInstruction,
+          params.wikiStanceBlock,
+          mergeStudioWikiDynamicBlock(undefined, params.wikiConflictBlock),
+        ].filter(Boolean).join('\n'),
       }, schema, { ...opts, cacheKey: `aside-${activeRoute.kind}:v1:${projectId}:${outline.styleId}`, temperature: 0.2 });
     };
     const page = activeRoute.kind === 'column'
@@ -1076,7 +1098,9 @@ export async function generateStudioSlide(params: {
       `第 ${params.slideIndex + 1}/${outline.slides.length} 页 · ${layout}（本页体裁标题上限 ≤ ${playbook.copyPolicy.titleMaxChars} 字）。`,
       JSON.stringify(slideSpec),
       ...(params.wikiStanceBlock?.trim() ? [params.wikiStanceBlock.trim()] : []),
-      ...(params.wikiRecalledBlock?.trim() ? [params.wikiRecalledBlock.trim()] : []),
+      ...(mergeStudioWikiDynamicBlock(params.wikiRecalledBlock, params.wikiConflictBlock)
+        ? [mergeStudioWikiDynamicBlock(params.wikiRecalledBlock, params.wikiConflictBlock)]
+        : []),
       formatBriefContext(params.brief, 6000, slideSpec.title + ' ' + slideSpec.conclusion),
       ...(styleVisualGuide ? [styleVisualGuide] : []),
       '模板字段（含标签/字号/原字数与示例）。逐项改写，文案严格接近原字数（超大装饰缩写位仅填 2～4 个字母/短标识），无依据的联系方式等可留空。',
@@ -1184,6 +1208,7 @@ function buildMicroBatchPayload(params: {
   extraInstruction?: string;
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
+  wikiConflictBlock?: string;
   mediaVisionBlock?: string;
   visibleLibraryRecords?: LibraryAssetRecord[];
   activeWikiId?: string | null;
@@ -1200,6 +1225,7 @@ function buildMicroBatchPayload(params: {
       chartFallbackNote: it.chartFallbackNote,
       wikiStanceBlock: params.wikiStanceBlock,
       wikiRecalledBlock: params.wikiRecalledBlock,
+      wikiConflictBlock: params.wikiConflictBlock,
       mediaVisionBlock: params.mediaVisionBlock,
       visibleLibraryRecords: params.visibleLibraryRecords,
       activeWikiId: params.activeWikiId,
@@ -1276,6 +1302,7 @@ export interface SlidesMicroBatchChunkInput {
   items: { slideIndex: number; slideSpec: StudioOutlineSlide; chartFallbackNote?: string }[];
   getExtraInstruction?: () => string | undefined;
   wikiRecalledBlock?: string;
+  wikiConflictBlock?: string;
 }
 
 /**
@@ -1346,6 +1373,7 @@ export async function runStudioSlidesMicroBatchSession(params: {
         ...(extraInstruction ? { extraInstruction } : {}),
         wikiStanceBlock: params.wikiStanceBlock,
         wikiRecalledBlock: chunk.wikiRecalledBlock,
+        wikiConflictBlock: chunk.wikiConflictBlock,
         mediaVisionBlock: params.mediaVisionBlock,
         cacheKey: params.cacheKey,
         onUsage: params.onUsage,
@@ -1410,6 +1438,7 @@ export async function runStudioSlidesMicroBatchSession(params: {
               extraInstruction,
               wikiStanceBlock: params.wikiStanceBlock,
               wikiRecalledBlock: chunk.wikiRecalledBlock,
+              wikiConflictBlock: chunk.wikiConflictBlock,
               mediaVisionBlock: params.mediaVisionBlock,
               visibleLibraryRecords: params.visibleLibraryRecords,
               activeWikiId: params.activeWikiId,
@@ -1514,6 +1543,7 @@ export async function generateStudioSlidesMicroBatch(params: {
   extraInstruction?: string;
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
+  wikiConflictBlock?: string;
   mediaVisionBlock?: string;
   cacheKey?: string;
   onUsage?: (usage: StudioTokenUsage) => void;
@@ -1537,6 +1567,7 @@ export async function generateStudioSlidesMicroBatch(params: {
       extraInstruction: params.extraInstruction,
       wikiStanceBlock: params.wikiStanceBlock,
       wikiRecalledBlock: params.wikiRecalledBlock,
+      wikiConflictBlock: params.wikiConflictBlock,
       mediaVisionBlock: params.mediaVisionBlock,
       cacheKey: params.cacheKey,
       onUsage: params.onUsage,
@@ -1554,6 +1585,7 @@ export async function generateStudioSlidesMicroBatch(params: {
     extraInstruction: params.extraInstruction,
     wikiStanceBlock: params.wikiStanceBlock,
     wikiRecalledBlock: params.wikiRecalledBlock,
+    wikiConflictBlock: params.wikiConflictBlock,
     mediaVisionBlock: params.mediaVisionBlock,
     visibleLibraryRecords: params.visibleLibraryRecords,
     activeWikiId: params.activeWikiId,
@@ -1999,6 +2031,7 @@ export function buildSlideCardsRewritePromptParts(params: {
   wikiContext?: string;
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
+  wikiConflictBlock?: string;
   tone?: string;
   speakerNotes?: string;
   scriptStyle?: import('./types').ScriptStyleSettings;
@@ -2032,9 +2065,10 @@ export function buildSlideCardsRewritePromptParts(params: {
     .join('\n');
 
   const stanceBlock = params.wikiStanceBlock?.trim() || '';
-  const dynamicWikiBlock = params.wikiStanceBlock
+  const baseDynamicWiki = params.wikiStanceBlock
     ? params.wikiRecalledBlock?.trim() || ''
     : params.wikiContext?.trim() || '';
+  const dynamicWikiBlock = mergeStudioWikiDynamicBlock(baseDynamicWiki, params.wikiConflictBlock);
 
   const coachDirective = buildPlaybookScriptCoachDirective(params.outline.playbookId, params.outline.deliveryMode);
 
@@ -2102,6 +2136,7 @@ export async function rewriteStudioSlideCards(params: {
   wikiContext?: string;
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
+  wikiConflictBlock?: string;
   cacheKey?: string;
   onUsage?: (usage: StudioTokenUsage) => void;
   signal?: AbortSignal;
@@ -2329,6 +2364,7 @@ export interface DeckScriptsPromptBatchInput {
   customInstruction?: string;
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
+  wikiConflictBlock?: string;
   tone?: string;
   speakerNotes?: string;
   scriptStyle?: import('./types').ScriptStyleSettings;
@@ -2436,7 +2472,7 @@ export function buildDeckScriptsPromptParts(params: DeckScriptsPromptBatchInput)
       : '';
 
   const stanceBlock = params.wikiStanceBlock?.trim() || '';
-  const recalledBlock = params.wikiRecalledBlock?.trim() || '';
+  const recalledBlock = mergeStudioWikiDynamicBlock(params.wikiRecalledBlock, params.wikiConflictBlock);
   const coachDirective = buildPlaybookScriptCoachDirective(params.outline.playbookId, params.outline.deliveryMode);
 
   // Static deck-level prefix: 100% byte-identical across single-shot / continuation / fallback calls!
@@ -2672,6 +2708,7 @@ export async function planStudioDeckScriptDirector(params: {
   customInstruction?: string;
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
+  wikiConflictBlock?: string;
   cacheKey?: string;
   onUsage?: (usage: StudioTokenUsage) => void;
   signal?: AbortSignal;
@@ -2687,10 +2724,11 @@ export async function planStudioDeckScriptDirector(params: {
     customInstruction: params.customInstruction,
     wikiStanceBlock: params.wikiStanceBlock,
     wikiRecalledBlock: params.wikiRecalledBlock,
+    wikiConflictBlock: params.wikiConflictBlock,
   });
   const pageLabels = params.targetIndices.map((idx) => `P${String(idx + 1).padStart(2, '0')}`).join('、');
   const dynamicSuffix = [
-    params.wikiRecalledBlock?.trim() || '',
+    mergeStudioWikiDynamicBlock(params.wikiRecalledBlock, params.wikiConflictBlock),
     params.customInstruction?.trim() ? `## 演讲者本次额外要求\n${params.customInstruction.trim()}` : '',
     `## 本轮编导规划任务（待规划页面：${pageLabels}，共 ${params.targetIndices.length} 页）
 请对照上方「全篇最终画布全文」与全部背景资料，输出整场分镜计划（\`narrativeArc\`、\`acts\`、逐页 \`slides\`）：
@@ -3074,6 +3112,7 @@ export async function generateStudioDeckScripts(params: {
   narrativeArc?: string;
   wikiStanceBlock?: string;
   wikiRecalledBlock?: string;
+  wikiConflictBlock?: string;
   cacheKey?: string;
   maxSingleShot?: number;
   windowSize?: number;
@@ -3215,6 +3254,7 @@ export async function generateStudioDeckScripts(params: {
         customInstruction: params.customInstruction,
         wikiStanceBlock: params.wikiStanceBlock,
         wikiRecalledBlock: params.wikiRecalledBlock,
+        wikiConflictBlock: params.wikiConflictBlock,
         cacheKey,
         onUsage: params.onUsage,
         signal: params.signal,
@@ -3482,6 +3522,7 @@ export async function generateStudioDeckScripts(params: {
         brief: params.brief,
         wikiStanceBlock: params.wikiStanceBlock,
         wikiRecalledBlock: params.wikiRecalledBlock,
+        wikiConflictBlock: params.wikiConflictBlock,
         cacheKey,
         onUsage: params.onUsage,
         signal: params.signal,
@@ -3566,6 +3607,7 @@ export async function generateStudioDeckScripts(params: {
                 customInstruction: params.customInstruction,
                 wikiStanceBlock: params.wikiStanceBlock,
                 wikiRecalledBlock: params.wikiRecalledBlock,
+                wikiConflictBlock: params.wikiConflictBlock,
               });
               const userText = [staticPrefix, dynamicSuffix].filter(Boolean).join('\n\n');
               promptText = `${withOutputLanguage(DECK_SCRIPTS_SYSTEM_PROMPT).trim()}\n\n---\n\n${userText.trim()}`;
@@ -3738,6 +3780,7 @@ export async function generateStudioDeckScripts(params: {
       customInstruction: params.customInstruction,
       wikiStanceBlock: params.wikiStanceBlock,
       wikiRecalledBlock: params.wikiRecalledBlock,
+      wikiConflictBlock: params.wikiConflictBlock,
     });
 
     const stream = makeStreamHandler(chunk);

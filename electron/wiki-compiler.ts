@@ -21,10 +21,6 @@ import type {
   AgyEffortLevel,
   CodexEffortLevel,
   LlmThinkingEffort,
-  WikiChatCitation,
-  WikiChatMessage,
-  WikiChatScope,
-  WikiChatSuggestedQa,
   WikiClusterProposalInput,
   WikiClusterSuggestion,
   WikiCompilerModelSelection,
@@ -36,12 +32,15 @@ import type {
   WikiSummary,
 } from './types';
 import {
+  DEFAULT_WIKI_HISTORY_RETENTION,
   detectSimilarQaItems,
+  extractSourceCitationsFromMarkdown,
   isPlaceholderPage,
   isSafeWikiId,
   newItemId,
+  normalizeSourceCitationBase,
   saveWikiPageHistorySnapshot,
-  STANCE_MAX_CHARS,
+  STANCE_SOFT_LIMIT_CHARS,
   WIKI_PAGE_SPECS,
 } from './wiki-store';
 
@@ -317,13 +316,65 @@ function asStrList(value: unknown): string[] {
 }
 
 const INGEST_SYSTEM_PROMPT = `你是 Auro 项目知识库（LLM Wiki）的架构级知识编译器。
-你的任务是阅读一份新投喂的原始项目资料（或口述笔记），把其中真正有价值的事实、立场红线、关键指标、产品架构和竞品口径，增量合并到现有的 4 张结构化 Markdown 页面中。
+你的任务是阅读一份新投喂的原始项目资料（或口述笔记，或长文档分段提炼后的事实摘要），把其中真正有价值的事实、立场红线、关键指标、产品架构和竞品口径，增量合并到现有的 4 张结构化 Markdown 页面中。
 
 严格遵守以下四条编译铁律（简体中文）：
-1. **忠实原文、强制溯源**：严禁编造原文没有的数字、客户名或承诺。写入页面的每条核心事实、指标或红线末尾必须标注简短来源，格式统一为 \`[来源: <资料名>]\`。
-2. **常驻红线页精简（≤ 2500 字）**：\`stance-and-redlines\` 会在现场答辩时常驻缓存，必须高度浓缩——只写项目定位、核心差异化价值主张、绝不能现场口头松口的商务/安全/合规底线。
+1. **忠实原文、强制溯源**：严禁编造原文没有的数字、客户名或承诺。写入页面的每条核心事实、指标或红线末尾必须标注简短来源，格式统一为 \`[来源: <资料名>]\`；若原文片段带有定位标记（如 \`[P12]\` 或 \`[Sheet: 报价表]\`），请保留定位信息，例如 \`[来源: <资料名> P12]\` 或 \`[来源: <资料名> · Sheet: 报价表]\`。
+2. **常驻红线页精简（建议 ≤ 4500 字，永不静默截断）**：\`stance-and-redlines\` 会在现场答辩时常驻缓存，建议保持高度浓缩——只写项目定位、核心差异化价值主张、绝不能现场口头松口的商务/安全/合规底线。
 3. **只输出需要改动的页面**：如果某页无需改动，不要放进 \`pageUpdates\`。输出页面时请给出该页融合新旧内容后的完整最新 Markdown（保留旧页面中仍然正确的事实，不要丢失原有来源标注）。
 4. **口径冲突显式挂起**：如果新资料中的关键数字、上线周期、准确率、定价模式或合规承诺与现有页面明显矛盾，**不要静默覆盖旧值**，保留旧页面该处原表述，并把矛盾项写入 \`conflicts\` 数组，等待用户裁决。`;
+
+const MAP_EXTRACT_SYSTEM_PROMPT = `你是 Auro 项目知识库编译流水线的「分段事实提炼器（Map 阶段）」。
+请仔细阅读下方长文档的这一分段，完整提取其中值得进入项目知识库的硬核事实、数字指标、客户案例、立场/合规/商务红线、产品与技术架构、交付周期、竞品对比或常见异议。
+
+严格遵守以下要求（简体中文）：
+1. **忠实原文、绝不编造**：完整保留准确数值、单位、前提口径与日期；忽略客套话、目录页和纯修饰语。
+2. **精准归类与定位**：
+   - \`targetSlug\` 从 \`stance-and-redlines\` / \`facts-and-metrics\` / \`product-and-tech\` / \`objections-and-comp\` 中择一；
+   - \`locator\` 提取该条事实所在的精确页码/工作表/章节定位（如 \`P12\`、\`Sheet: 报价表\` 或章节名；若无则留空字符串）。
+3. **高覆盖率**：宁可把有价值的硬核数据与约束逐条提取，也不要遗漏中段关键指标或表格数字；若本分段确实没有任何事实信息，\`items\` 返回空数组。`;
+
+const MAP_EXTRACT_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    chunkSummary: { type: 'STRING', description: '本分段核心内容一句话概括，不超过 48 字' },
+    items: {
+      type: 'ARRAY',
+      description: '从本分段提取的结构化候选事实/指标/红线/架构/竞品要点列表',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          targetSlug: {
+            type: 'STRING',
+            enum: ['stance-and-redlines', 'facts-and-metrics', 'product-and-tech', 'objections-and-comp'],
+          },
+          locator: { type: 'STRING', description: '精确页码、工作表或章节定位（如 P12、Sheet: 报价）；无则空字符串' },
+          claim: { type: 'STRING', description: '提炼后的清晰事实/指标/红线陈述（含精确数字与单位）' },
+          quote: { type: 'STRING', description: '原文关键依据短句，不超过 80 字' },
+        },
+        required: ['targetSlug', 'locator', 'claim', 'quote'],
+      },
+    },
+  },
+  required: ['chunkSummary', 'items'],
+};
+
+interface MapExtractItem {
+  targetSlug: WikiPageSlug;
+  locator: string;
+  claim: string;
+  quote: string;
+}
+
+interface MapExtractLlmOutput {
+  chunkSummary?: string;
+  items?: Array<{
+    targetSlug?: string;
+    locator?: string;
+    claim?: string;
+    quote?: string;
+  }>;
+}
 
 const INGEST_SCHEMA = {
   type: 'OBJECT',
@@ -449,10 +500,9 @@ function currentPagesSnapshot(wiki: WikiDetail): string {
     .join('\n\n---\n\n');
 }
 
-function clampStance(slug: WikiPageSlug, markdown: string): string {
-  const trimmed = markdown.trim();
-  if (slug !== 'stance-and-redlines' || trimmed.length <= STANCE_MAX_CHARS) return trimmed;
-  return tr('{0}\n\n…（已按常驻缓存上限精简）', trimmed.slice(0, STANCE_MAX_CHARS - 24).trimEnd());
+function clampStance(_slug: WikiPageSlug, markdown: string): string {
+  // Never silently truncate stance-and-redlines; preserve full redlines intact and surface a soft warning instead.
+  return markdown.trim();
 }
 
 export interface IngestCompileResult {
@@ -462,11 +512,174 @@ export interface IngestCompileResult {
   newConflicts: WikiConflictItem[];
   truncated?: boolean;
   warnings?: string[];
+  mapChunks?: number;
+  stanceOverLimit?: boolean;
 }
 
-const MAX_INGEST_SOURCE_CHARS = 28_000;
+export const SINGLE_PASS_COMPILE_MAX_CHARS = 18_000;
+const MAP_CHUNK_TARGET_CHARS = 15_000;
+const MAX_MAP_CHUNKS = 20;
+const MAP_CONCURRENCY = 3;
 const SHRINKAGE_MIN_EXISTING_CHARS = 120;
 const SHRINKAGE_MIN_RETENTION_RATIO = 0.6;
+
+export interface MapCompileChunk {
+  index: number;
+  text: string;
+  locator?: string;
+}
+
+export interface SplitMapCompileResult {
+  chunks: MapCompileChunk[];
+  totalChunks: number;
+  omittedChars: number;
+  truncated: boolean;
+}
+
+const MAP_PAGE_MARKER_RE = /^\[P(\d+)\](?:\s|$)/i;
+const MAP_SHEET_HEADER_RE = /^(?:#{1,6}\s+)?\[Sheet:\s*([^\]]+)\]\s*$/i;
+const MAP_MD_HEADING_RE = /^(#{1,3})\s+(.+?)\s*$/;
+
+/**
+ * Splits a long document along `[P\d+]` page markers, `## [Sheet: ...]` headers,
+ * Markdown headings, and paragraph boundaries into ~15k-char chunks for Map-Reduce compilation.
+ */
+export function splitDocumentForMapCompile(
+  text: string,
+  targetChars = MAP_CHUNK_TARGET_CHARS,
+  maxChunks = MAX_MAP_CHUNKS,
+): SplitMapCompileResult {
+  const normalized = text.replace(/\r\n?/g, '\n').trim();
+  if (!normalized) {
+    return { chunks: [], totalChunks: 0, omittedChars: 0, truncated: false };
+  }
+
+  const lines = normalized.split('\n');
+  const rawChunks: Array<{ text: string; locator?: string }> = [];
+  let activePage: string | undefined;
+  let activeSheet: string | undefined;
+  let activeHeading: string | undefined;
+
+  let bufLines: string[] = [];
+  let bufLen = 0;
+  let bufStartLocator: string | undefined;
+
+  const currentLocator = () => activeSheet ?? activePage ?? activeHeading;
+
+  const flush = () => {
+    const joined = bufLines.join('\n').trim();
+    if (joined) {
+      const prefix =
+        bufStartLocator &&
+        !joined.startsWith(`[${bufStartLocator}]`) &&
+        !joined.startsWith(`[承接定位:`) &&
+        !MAP_PAGE_MARKER_RE.test(joined) &&
+        !MAP_SHEET_HEADER_RE.test(joined)
+          ? `[承接定位: ${bufStartLocator}]\n`
+          : '';
+      rawChunks.push({ text: `${prefix}${joined}`, ...(bufStartLocator ? { locator: bufStartLocator } : {}) });
+    }
+    bufLines = [];
+    bufLen = 0;
+    bufStartLocator = undefined;
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const sheetMatch = MAP_SHEET_HEADER_RE.exec(trimmed);
+    const pageMatch = !sheetMatch ? MAP_PAGE_MARKER_RE.exec(trimmed) : null;
+    const headingMatch = !sheetMatch && !pageMatch ? MAP_MD_HEADING_RE.exec(trimmed) : null;
+
+    const isStructuralBoundary = Boolean(sheetMatch || pageMatch || headingMatch);
+    // Prefer splitting right before a page/sheet/heading boundary once the current chunk is >= 70% full
+    if (isStructuralBoundary && bufLen >= Math.floor(targetChars * 0.7)) {
+      flush();
+    }
+
+    if (sheetMatch && sheetMatch[1]?.trim()) {
+      activeSheet = `Sheet: ${sheetMatch[1].trim()}`;
+      activePage = undefined;
+      activeHeading = sheetMatch[1].trim();
+    } else if (pageMatch && pageMatch[1]) {
+      activePage = `P${pageMatch[1]}`;
+      activeSheet = undefined;
+    } else if (headingMatch && headingMatch[2]?.trim()) {
+      activeHeading = headingMatch[2].trim();
+    }
+
+    // Handle single giant lines without newlines cleanly
+    if (line.length > targetChars) {
+      if (bufLen > 0) flush();
+      for (let at = 0; at < line.length; at += targetChars) {
+        const slice = line.slice(at, at + targetChars);
+        bufStartLocator = currentLocator();
+        bufLines = [slice];
+        bufLen = slice.length;
+        flush();
+      }
+      continue;
+    }
+
+    if (bufLen > 0 && bufLen + line.length + 1 > targetChars) {
+      flush();
+    }
+    if (bufLines.length === 0) {
+      bufStartLocator = currentLocator();
+    }
+    bufLines.push(line);
+    bufLen += line.length + 1;
+  }
+  flush();
+
+  const totalChunks = rawChunks.length;
+  if (totalChunks <= maxChunks) {
+    return {
+      chunks: rawChunks.map((c, idx) => ({ index: idx + 1, text: c.text, ...(c.locator ? { locator: c.locator } : {}) })),
+      totalChunks,
+      omittedChars: 0,
+      truncated: false,
+    };
+  }
+
+  // If exceeding maxChunks (~300k chars), keep head + middle (first maxChunks - 2) plus last 2 tail chunks
+  const headCount = Math.max(1, maxChunks - 2);
+  const tailCount = Math.max(1, maxChunks - headCount);
+  const head = rawChunks.slice(0, headCount);
+  const skipped = rawChunks.slice(headCount, totalChunks - tailCount);
+  const tail = rawChunks.slice(totalChunks - tailCount);
+  const omittedChars = skipped.reduce((sum, c) => sum + c.text.length, 0);
+  const selected = [...head, ...tail];
+  return {
+    chunks: selected.map((c, idx) => ({ index: idx + 1, text: c.text, ...(c.locator ? { locator: c.locator } : {}) })),
+    totalChunks,
+    omittedChars,
+    truncated: true,
+  };
+}
+
+async function runBoundedConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, idx: number) => Promise<R>,
+  signal?: AbortSignal,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const concurrency = Math.max(1, Math.min(limit, items.length));
+
+  async function next(): Promise<void> {
+    while (cursor < items.length) {
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+      }
+      const idx = cursor++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => next()));
+  return results;
+}
 
 function assertSafeWikiPageOverwrite(
   existingPage: { title: string; slug: WikiPageSlug; markdown: string },
@@ -485,51 +698,27 @@ function assertSafeWikiPageOverwrite(
       tr('编译结果疑似误删已有内容（页面「{0}」从 {1} 字骤降至 {2} 字），已拒绝覆盖以保护现有知识库', existingPage.title, prevTrim.length, nextTrim.length),
     );
   }
-  const nearStanceCap =
-    existingPage.slug === 'stance-and-redlines' && prevTrim.length >= STANCE_MAX_CHARS - 200;
-  if (!nearStanceCap) {
-    const ignored = new Set<string>();
-    if (opts?.ignoredCitations) {
-      for (const c of opts.ignoredCitations) {
-        const norm = normalizeSourceCitationToken(c);
-        if (norm) ignored.add(norm);
-      }
-    }
-    const prevCitations = extractSourceCitations(prevTrim);
-    if (prevCitations.size > 0) {
-      const nextCitations = extractSourceCitations(rawMarkdown);
-      const lostCitations = [...prevCitations].filter((c) => !ignored.has(c) && !nextCitations.has(c));
-      if (lostCitations.length > 0) {
-        throw new Error(
-          tr('编译结果遗漏了页面「{0}」已有来源标注（{1}），已拒绝覆盖以保护现有知识库', existingPage.title, lostCitations.slice(0, 3).join('、')),
-        );
-      }
+  const ignored = new Set<string>();
+  if (opts?.ignoredCitations) {
+    for (const c of opts.ignoredCitations) {
+      const norm = normalizeSourceCitationBase(c);
+      if (norm) ignored.add(norm);
     }
   }
-}
-
-function normalizeSourceCitationToken(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^[\s《「『"'“‘]+/, '')
-    .replace(/[\s》」』"'”’]+$/, '')
-    .trim()
-    .toLowerCase();
+  const prevCitations = extractSourceCitations(prevTrim);
+  if (prevCitations.size > 0) {
+    const nextCitations = extractSourceCitations(rawMarkdown);
+    const lostCitations = [...prevCitations].filter((c) => !ignored.has(c) && !nextCitations.has(c));
+    if (lostCitations.length > 0) {
+      throw new Error(
+        tr('编译结果遗漏了页面「{0}」已有来源标注（{1}），已拒绝覆盖以保护现有知识库', existingPage.title, lostCitations.slice(0, 3).join('、')),
+      );
+    }
+  }
 }
 
 export function extractSourceCitations(markdown: string): Set<string> {
-  const out = new Set<string>();
-  const re = /\[(?:来源|Source)[:：]\s*([^\]]+?)\s*\]/gi;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(markdown)) !== null) {
-    const body = match[1];
-    if (!body) continue;
-    for (const part of body.split(/[,，、;；/|]+/)) {
-      const label = normalizeSourceCitationToken(part);
-      if (label) out.add(label);
-    }
-  }
-  return out;
+  return extractSourceCitationsFromMarkdown(markdown);
 }
 
 export async function compileSourceIntoWiki(
@@ -537,7 +726,11 @@ export async function compileSourceIntoWiki(
   sourceName: string,
   rawText: string,
   callLlm?: WikiLlmCaller,
-  options?: { signal?: AbortSignal },
+  options?: {
+    signal?: AbortSignal;
+    previousContext?: string;
+    onProgress?: (stage: 'map' | 'reduce', done: number, total: number) => void;
+  },
 ): Promise<IngestCompileResult> {
   const trimmedText = rawText.trim();
   if (!trimmedText) {
@@ -550,7 +743,13 @@ export async function compileSourceIntoWiki(
     const page = wiki.pages.find((p) => p.slug === 'facts-and-metrics');
     if (page) {
       if (isSafeWikiId(wiki.id) && !isPlaceholderPage(page.markdown)) {
-        await saveWikiPageHistorySnapshot(wiki.id, page.slug, page.markdown).catch(() => {});
+        await saveWikiPageHistorySnapshot(
+          wiki.id,
+          page.slug,
+          page.markdown,
+          DEFAULT_WIKI_HISTORY_RETENTION,
+          `compile:${sourceName.slice(0, 40)}`,
+        ).catch(() => {});
       }
       const base = isPlaceholderPage(page.markdown) ? `# ${page.title}\n` : page.markdown.trimEnd();
       const excerpt = trimmedText.slice(0, 1200);
@@ -565,26 +764,129 @@ export async function compileSourceIntoWiki(
   }
 
   const llm = callLlm ?? defaultLlmCaller;
-  // Cap very large documents cleanly while preserving head + tail (summaries often live at both ends).
-  const truncated = trimmedText.length > MAX_INGEST_SOURCE_CHARS;
   const warnings: string[] = [];
-  if (truncated) {
-    const omitted = Math.max(0, trimmedText.length - 27_000);
-    warnings.push(
-      tr('《{0}》共 {1} 字，超过单次编译上限（{2} 字），已保留首尾核心内容并省略中间约 {3} 字', sourceName, trimmedText.length, MAX_INGEST_SOURCE_CHARS, omitted),
+  let truncated = false;
+  let mapChunksCount: number | undefined;
+  let docSectionForReduce: string;
+
+  const previousContextBlock = options?.previousContext?.trim()
+    ? `\n\n## 同名资料版本更新参考（该文档为已入库资料的新版本，请优先核对变更数字并更新或登记口径冲突）\n${options.previousContext.trim()}`
+    : '';
+
+  if (trimmedText.length <= SINGLE_PASS_COMPILE_MAX_CHARS) {
+    // Fast single-pass path for short/medium documents (<= 18,000 chars)
+    docSectionForReduce = `## 本次新投喂资料：《${sourceName}》（${trimmedText.length} 字）\n${trimmedText}`;
+  } else {
+    // Two-Stage Map-Reduce compilation for long documents (> 18,000 chars) so middle-of-document facts survive
+    const split = splitDocumentForMapCompile(trimmedText, MAP_CHUNK_TARGET_CHARS, MAX_MAP_CHUNKS);
+    mapChunksCount = split.chunks.length;
+    if (split.truncated) {
+      truncated = true;
+      warnings.push(
+        tr(
+          '《{0}》共 {1} 字，超过 Map-Reduce 最大分段上限（{2} 段 / 约 30 万字），已完整覆盖前后核心分段并省略中后段约 {3} 字',
+          sourceName,
+          trimmedText.length,
+          MAX_MAP_CHUNKS,
+          split.omittedChars,
+        ),
+      );
+    }
+
+    let completedMap = 0;
+    const mapSystemPrompt = withOutputLanguage(MAP_EXTRACT_SYSTEM_PROMPT, { wiki: true });
+    const mapResults = await runBoundedConcurrency(
+      split.chunks,
+      MAP_CONCURRENCY,
+      async (chunk) => {
+        const chunkPrompt = `## 项目名称：${wiki.name}
+## 文档名称：《${sourceName}》（第 ${chunk.index}/${split.chunks.length} 段，全文共 ${trimmedText.length} 字）${chunk.locator ? `\n## 分段起始定位：${chunk.locator}` : ''}
+
+${chunk.text}`;
+        const mapOut = await llm<MapExtractLlmOutput>(
+          mapSystemPrompt,
+          [{ text: chunkPrompt }],
+          MAP_EXTRACT_SCHEMA,
+          { signal: options?.signal },
+        );
+        completedMap += 1;
+        options?.onProgress?.('map', completedMap, split.chunks.length);
+        const safeMap = mapOut && typeof mapOut === 'object' && !Array.isArray(mapOut) ? mapOut : {};
+        const chunkSummary = asTrimmedStr(safeMap.chunkSummary);
+        const rawItems = Array.isArray(safeMap.items) ? safeMap.items : [];
+        const items: MapExtractItem[] = [];
+        for (const item of rawItems) {
+          if (!item || typeof item !== 'object') continue;
+          const claim = asTrimmedStr(item.claim);
+          if (!claim) continue;
+          const rawSlug = asTrimmedStr(item.targetSlug) as WikiPageSlug;
+          const targetSlug: WikiPageSlug = VALID_SLUGS.has(rawSlug) ? rawSlug : 'facts-and-metrics';
+          const locator = asTrimmedStr(item.locator) || chunk.locator || '';
+          const quote = asTrimmedStr(item.quote);
+          items.push({ targetSlug, locator, claim, quote });
+        }
+        return { index: chunk.index, locator: chunk.locator, chunkSummary, items };
+      },
+      options?.signal,
     );
+
+    const groupedBySlug = new Map<WikiPageSlug, MapExtractItem[]>();
+    const chunkSummaries: string[] = [];
+    let totalExtractedItems = 0;
+
+    for (const mr of mapResults) {
+      if (mr.chunkSummary) {
+        chunkSummaries.push(`- 第 ${mr.index} 段${mr.locator ? `（${mr.locator}）` : ''}：${mr.chunkSummary}`);
+      }
+      for (const item of mr.items) {
+        totalExtractedItems += 1;
+        const list = groupedBySlug.get(item.targetSlug) ?? [];
+        list.push(item);
+        groupedBySlug.set(item.targetSlug, list);
+      }
+    }
+
+    const slugLabels: Record<WikiPageSlug, string> = {
+      'stance-and-redlines': 'stance-and-redlines（立场与底线红线）',
+      'facts-and-metrics': 'facts-and-metrics（核心数据与事实）',
+      'product-and-tech': 'product-and-tech（产品与技术架构）',
+      'objections-and-comp': 'objections-and-comp（竞品与异议拆解）',
+    };
+
+    const digestParts: string[] = [];
+    if (chunkSummaries.length > 0) {
+      digestParts.push(`### 分段概览（共 ${split.chunks.length} 段）\n${chunkSummaries.join('\n')}`);
+    }
+    if (totalExtractedItems > 0) {
+      for (const spec of WIKI_PAGE_SPECS) {
+        const items = groupedBySlug.get(spec.slug);
+        if (!items || items.length === 0) continue;
+        const lines = items.map((it) => {
+          const locSuffix = it.locator ? ` [${it.locator}]` : '';
+          const quoteSuffix = it.quote ? `（原文：${it.quote}）` : '';
+          return `- ${it.claim}${locSuffix}${quoteSuffix}`;
+        });
+        digestParts.push(`### 候选提炼 · ${slugLabels[spec.slug]}\n${lines.join('\n')}`);
+      }
+    } else if (chunkSummaries.length === 0) {
+      // Graceful fallback if caller used a simplified test stub that ignored MAP_EXTRACT_SCHEMA:
+      // pass compact head + middle + tail slices so Reduce still has representative text.
+      const midStart = Math.max(0, Math.floor(trimmedText.length / 2) - 2500);
+      digestParts.push(
+        `${trimmedText.slice(0, 6000)}\n\n…\n\n${trimmedText.slice(midStart, midStart + 5000)}\n\n…\n\n${trimmedText.slice(-5000)}`,
+      );
+    }
+
+    docSectionForReduce = `## 本次新投喂长文档 Map-Reduce 提炼摘要：《${sourceName}》（原文共 ${trimmedText.length} 字，已完成 ${split.chunks.length} 段全量扫描，提炼 ${totalExtractedItems} 条候选事实）\n\n${digestParts.join('\n\n')}`;
+    options?.onProgress?.('reduce', 0, 1);
   }
-  const docBody = truncated
-    ? tr('{0}\n\n…（中间过长内容已省略）…\n\n{1}', trimmedText.slice(0, 20_000), trimmedText.slice(-7_000))
-    : trimmedText;
 
   const userPrompt = `## 当前项目知识库：${wiki.name}
 ${wiki.description ? `简介：${wiki.description}\n` : ''}
 ## 现有结构化页面
-${currentPagesSnapshot(wiki)}
+${currentPagesSnapshot(wiki)}${previousContextBlock}
 
-## 本次新投喂资料：《${sourceName}》（${trimmedText.length} 字）
-${docBody}`;
+${docSectionForReduce}`;
 
   const out = await llm<IngestLlmOutput>(
     withOutputLanguage(INGEST_SYSTEM_PROMPT, { wiki: true }),
@@ -592,6 +894,9 @@ ${docBody}`;
     INGEST_SCHEMA,
     { signal: options?.signal },
   );
+  if (mapChunksCount) {
+    options?.onProgress?.('reduce', 1, 1);
+  }
   const safeOut = out && typeof out === 'object' && !Array.isArray(out) ? out : {};
 
   // Stage all validated updates & conflicts first so a malformed or destructive LLM payload cannot leave partial mutations.
@@ -606,12 +911,24 @@ ${docBody}`;
   }
 
   // Shrinkage & citation-loss guard: reject destructive LLM overwrites before mutating any wiki page.
-  // Citation preservation is checked against the unclamped LLM output (`rawMarkdown`) so that
-  // `clampStance` tail truncation never triggers false-positive "missing citation" errors.
   for (const upd of stagedPages) {
     const existingPage = wiki.pages.find((p) => p.slug === upd.slug);
     if (!existingPage) continue;
     assertSafeWikiPageOverwrite(existingPage, upd.rawMarkdown, upd.markdown);
+  }
+
+  let stanceOverLimit = false;
+  for (const upd of stagedPages) {
+    if (upd.slug === 'stance-and-redlines' && upd.markdown.length > STANCE_SOFT_LIMIT_CHARS) {
+      stanceOverLimit = true;
+      warnings.push(
+        tr(
+          '「立场与底线红线」当前已达 {0} 字（建议精简至 {1} 字以内以保持答辩缓存高效），已完整保留全部内容未做截断',
+          upd.markdown.length,
+          STANCE_SOFT_LIMIT_CHARS,
+        ),
+      );
+    }
   }
 
   const now = new Date().toISOString();
@@ -645,7 +962,13 @@ ${docBody}`;
     const page = wiki.pages.find((p) => p.slug === upd.slug);
     if (!page) continue;
     if (isSafeWikiId(wiki.id) && !isPlaceholderPage(page.markdown) && page.markdown.trim() !== upd.markdown.trim()) {
-      await saveWikiPageHistorySnapshot(wiki.id, page.slug, page.markdown).catch(() => {});
+      await saveWikiPageHistorySnapshot(
+        wiki.id,
+        page.slug,
+        page.markdown,
+        DEFAULT_WIKI_HISTORY_RETENTION,
+        `compile:${sourceName.slice(0, 40)}`,
+      ).catch(() => {});
     }
     page.markdown = upd.markdown;
     updatedSlugs.push(upd.slug);
@@ -662,11 +985,13 @@ ${docBody}`;
       ? tr('已将《{0}》编译进 {1} 张知识页', sourceName, updatedSlugs.length)
       : tr('已审阅《{0}》，无新增事实需更新', sourceName));
   return {
-    summary: truncated ? tr('{0}（原文超 {1} 字，已截取首尾编译）', baseSummary, MAX_INGEST_SOURCE_CHARS) : baseSummary,
+    summary: baseSummary,
     factCount: Number.isFinite(rawFactCount) && rawFactCount > 0 ? Math.round(rawFactCount) : updatedSlugs.length,
     updatedSlugs,
     newConflicts: stagedConflicts,
     ...(truncated ? { truncated: true } : {}),
+    ...(mapChunksCount ? { mapChunks: mapChunksCount } : {}),
+    ...(stanceOverLimit ? { stanceOverLimit: true } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
@@ -740,14 +1065,16 @@ export async function commitMeetingFactsIntoWiki(
       const prefix = appendedSectionHeader.has(page.slug) ? '\n' : `\n\n## ${sourceName}\n`;
       const candidateMarkdown = `${base}${prefix}${bullet}\n`;
 
-      if (page.slug === 'stance-and-redlines' && candidateMarkdown.trim().length > STANCE_MAX_CHARS) {
-        continue;
-      }
-
       if (!snapshotted.has(page.slug)) {
         snapshotted.add(page.slug);
         if (isSafeWikiId(wiki.id) && !isPlaceholderPage(page.markdown)) {
-          await saveWikiPageHistorySnapshot(wiki.id, page.slug, page.markdown).catch(() => {});
+          await saveWikiPageHistorySnapshot(
+            wiki.id,
+            page.slug,
+            page.markdown,
+            DEFAULT_WIKI_HISTORY_RETENTION,
+            `meeting:${sourceName.slice(0, 40)}`,
+          ).catch(() => {});
         }
       }
       page.markdown = candidateMarkdown;
@@ -1327,25 +1654,6 @@ export async function captureQaDraftsIntoWiki(
   };
 }
 
-const stanceOverflowMessage = () => tr('「立场与底线红线」页面已接近 {0} 字常驻上限，直接采纳新口径会被截断；已保留该冲突与原页面内容，请先精简「立场与底线红线」后再采纳', STANCE_MAX_CHARS);
-
-function adoptedClaimSurvivedStanceClamp(
-  conflict: Pick<WikiConflictItem, 'topic' | 'incomingClaim'>,
-  rawMarkdown: string,
-  clampedMarkdown: string,
-): boolean {
-  const rawTrim = rawMarkdown.trim();
-  const clampedTrim = clampedMarkdown.trim();
-  if (rawTrim.length <= STANCE_MAX_CHARS) return true;
-  const claimNorm = normalizeEvidenceText(conflict.incomingClaim);
-  const clampedNorm = normalizeEvidenceText(clampedTrim);
-  if (claimNorm && clampedNorm.includes(claimNorm)) {
-    return true;
-  }
-  // If clampStance truncated the tail and the incoming claim is not verifiably present in the retained portion, reject.
-  return false;
-}
-
 export async function applyConflictResolution(
   wiki: WikiDetail,
   conflictId: string,
@@ -1391,17 +1699,17 @@ export async function applyConflictResolution(
       if (typeof out?.markdown === 'string' && out.markdown.trim()) {
         const rawMarkdown = out.markdown.trim();
         const clampedMarkdown = clampStance(page.slug, rawMarkdown);
-        if (
-          page.slug === 'stance-and-redlines' &&
-          !adoptedClaimSurvivedStanceClamp(conflict, rawMarkdown, clampedMarkdown)
-        ) {
-          throw new Error(stanceOverflowMessage());
-        }
         assertSafeWikiPageOverwrite(page, rawMarkdown, clampedMarkdown, {
           ignoredCitations: conflict.existingSource ? [conflict.existingSource] : undefined,
         });
         if (isSafeWikiId(wiki.id) && !isPlaceholderPage(page.markdown)) {
-          await saveWikiPageHistorySnapshot(wiki.id, page.slug, page.markdown).catch(() => {});
+          await saveWikiPageHistorySnapshot(
+            wiki.id,
+            page.slug,
+            page.markdown,
+            DEFAULT_WIKI_HISTORY_RETENTION,
+            `conflict:${conflict.topic.slice(0, 40)}`,
+          ).catch(() => {});
         }
         page.markdown = clampedMarkdown;
         removeConflict();
@@ -1411,9 +1719,6 @@ export async function applyConflictResolution(
       if (options?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
         throw err;
       }
-      if (err instanceof Error && err.message === stanceOverflowMessage()) {
-        throw err;
-      }
       console.warn('[wiki] LLM conflict apply failed, using deterministic append:', err);
     }
   }
@@ -1421,241 +1726,18 @@ export async function applyConflictResolution(
   // Deterministic fallback when offline or when LLM output was rejected
   const base = isPlaceholderPage(page.markdown) ? `# ${page.title}\n` : page.markdown.trimEnd();
   const candidateMarkdown = (tr('{0}\n\n- **{1}（最新确认口径）**：{2} [来源: {3}]', base, conflict.topic, conflict.incomingClaim, conflict.incomingSource) + '\n');
-  if (page.slug === 'stance-and-redlines' && candidateMarkdown.trim().length > STANCE_MAX_CHARS) {
-    throw new Error(stanceOverflowMessage());
-  }
   if (isSafeWikiId(wiki.id) && !isPlaceholderPage(page.markdown)) {
-    await saveWikiPageHistorySnapshot(wiki.id, page.slug, page.markdown).catch(() => {});
+    await saveWikiPageHistorySnapshot(
+      wiki.id,
+      page.slug,
+      page.markdown,
+      DEFAULT_WIKI_HISTORY_RETENTION,
+      `conflict:${conflict.topic.slice(0, 40)}`,
+    ).catch(() => {});
   }
   page.markdown = clampStance(page.slug, candidateMarkdown);
   removeConflict();
   return conflict;
-}
-
-// ── Project Context Chat ──────────────────────────────────────────────────────
-
-const PROJECT_CHAT_SYSTEM_PROMPT = `你是 Auro 项目空间里的专属「项目 AI 助手」。
-你会收到当前项目空间的全部已挂载上下文（包括：结构化知识脉络、原始资料摘录、答辩真题库，以及最近的对话记录）。
-
-请严格遵守以下规则（简体中文）：
-1. **严格基于项目上下文作答**：优先引用项目中的真实数字、架构细节、立场红线与历史真题；如果上下文里没有相关信息，请明确说明「当前项目资料中未提及……」，切勿编造客户名、指标或承诺。
-2. **结构清晰、可直接用于汇报或口播**：善用简短小标题、要点列表与加粗关键词，让售前/方案负责人一眼可用。
-3. **精准标注来源 citations**：仅引用本次实际参考到的页面或资料：
-   - 知识脉络页：kind="page"，slug 必须从 stance-and-redlines / facts-and-metrics / product-and-tech / objections-and-comp 中选取，label 填中文页名；
-   - 原始资料：kind="raw"，sourceId 必须严格使用上下文里给出的 sourceId，label 填资料文件名；
-   - 答辩真题：kind="qa"，label 填「答辩真题库」。
-4. **顺带提炼可沉淀的答辩口径 suggestedQa**：当回答涉及客户高频追问、异议防守、技术边界或核心卖点口径时，顺手提炼一条简洁的 \`suggestedQa\`（badge ≤ 8 字、question ≤ 36 字、lead ≤ 45 字、items 2～3 条每条 ≤ 36 字），方便用户一键存入答辩真题库；如果只是普通闲聊或无需沉淀，question 留空字符串即可。`;
-
-const PROJECT_CHAT_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    answer: { type: 'STRING', description: 'Markdown 格式的完整回答内容' },
-    citations: {
-      type: 'ARRAY',
-      description: '本次回答实际引用到的项目来源列表（最多 4 条）',
-      items: {
-        type: 'OBJECT',
-        properties: {
-          kind: { type: 'STRING', enum: ['page', 'raw', 'qa'] },
-          slug: { type: 'STRING', description: 'kind=page 时必填：stance-and-redlines / facts-and-metrics / product-and-tech / objections-and-comp；其他留空' },
-          sourceId: { type: 'STRING', description: 'kind=raw 时必填上下文里的精确 sourceId；其他留空' },
-          label: { type: 'STRING', description: '简短展示标签' },
-        },
-        required: ['kind', 'slug', 'sourceId', 'label'],
-      },
-    },
-    suggestedQa: {
-      type: 'OBJECT',
-      description: '可选：提炼为可一键存入答辩真题库的结构化口径；不需要时 question 留空字符串',
-      properties: {
-        badge: { type: 'STRING' },
-        question: { type: 'STRING' },
-        lead: { type: 'STRING' },
-        items: { type: 'ARRAY', items: { type: 'STRING' } },
-        note: { type: 'STRING' },
-      },
-      required: ['badge', 'question', 'lead', 'items', 'note'],
-    },
-  },
-  required: ['answer', 'citations', 'suggestedQa'],
-};
-
-interface ProjectChatLlmOutput {
-  answer?: string;
-  citations?: Array<{
-    kind?: string;
-    slug?: string;
-    sourceId?: string;
-    label?: string;
-  }>;
-  suggestedQa?: {
-    badge?: string;
-    question?: string;
-    lead?: string;
-    items?: string[];
-    note?: string;
-  };
-}
-
-export interface ProjectChatResult {
-  answer: string;
-  citations: WikiChatCitation[];
-  suggestedQa?: WikiChatSuggestedQa;
-}
-
-export async function answerProjectChat(
-  wiki: WikiDetail,
-  rawExcerpts: Array<{ sourceId: string; name: string; content: string }>,
-  history: WikiChatMessage[],
-  userPrompt: string,
-  scope: WikiChatScope = {},
-  callLlm?: WikiLlmCaller,
-  options?: { signal?: AbortSignal },
-): Promise<ProjectChatResult> {
-  const canCallLlm = canRunWikiCompilerLlm(callLlm);
-  if (!canCallLlm) {
-    throw new Error(tr('请先在「设置 → 模型服务」中配置可用的 API Key 后再使用项目 AI 对话'));
-  }
-
-  const useWiki = scope.wiki !== false;
-  const useRaw = scope.raw !== false;
-  const useQa = scope.qa !== false;
-
-  const sections: string[] = [
-    `## 当前项目空间\n- 名称：${wiki.name}\n- 简介：${wiki.description || '（暂未填写简介）'}`,
-  ];
-
-  if (useWiki) {
-    const filledPages = wiki.pages.filter((p) => !isPlaceholderPage(p.markdown));
-    if (filledPages.length > 0) {
-      const pageBlocks = filledPages.map(
-        (p) => `### [page:${p.slug}] ${p.title}\n${p.markdown.slice(0, 3800)}`,
-      );
-      sections.push(`## 已挂载：知识脉络（${filledPages.length}/4）\n${pageBlocks.join('\n\n')}`);
-    } else {
-      sections.push('## 已挂载：知识脉络\n（尚未编译内容）');
-    }
-  }
-
-  if (useRaw) {
-    if (rawExcerpts.length > 0) {
-      const rawBlocks = rawExcerpts.map(
-        (r) => `### [raw:${r.sourceId}] ${r.name}\n${r.content.slice(0, 2600)}`,
-      );
-      sections.push(`## 已挂载：原始资料摘录（共 ${wiki.rawSources.length} 份，以下为高相关片段）\n${rawBlocks.join('\n\n')}`);
-    } else if (wiki.rawSources.length > 0) {
-      const rawIndex = wiki.rawSources
-        .slice(0, 12)
-        .map((r) => `- [raw:${r.id}] ${r.name}：${r.summary}`)
-        .join('\n');
-      sections.push(`## 已挂载：原始资料索引（${wiki.rawSources.length} 份）\n${rawIndex}`);
-    } else {
-      sections.push('## 已挂载：原始资料\n（暂未上传原始资料）');
-    }
-  }
-
-  if (useQa) {
-    if (wiki.qaItems.length > 0) {
-      const qaLines = wiki.qaItems
-        .slice(0, 15)
-        .map(
-          (q) =>
-            `- [${q.badge}] ${q.question}｜开口：${q.lead}｜要点：${q.items.join('；')}${q.note ? `｜提醒：${q.note}` : ''}`,
-        )
-        .join('\n');
-      sections.push(`## 已挂载：答辩真题库（${wiki.qaItems.length} 条）\n${qaLines}`);
-    } else {
-      sections.push('## 已挂载：答辩真题库\n（暂无真题）');
-    }
-  }
-
-  const recentHistory = history.slice(-8);
-  if (recentHistory.length > 0) {
-    const turns = recentHistory
-      .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${m.text.slice(0, 900)}`)
-      .join('\n\n');
-    sections.push(`## 最近对话记录\n${turns}`);
-  }
-
-  sections.push(`## 用户当前提问\n${userPrompt.trim()}`);
-
-  const llm = callLlm ?? defaultLlmCaller;
-  const out = await llm<ProjectChatLlmOutput>(
-    withOutputLanguage(PROJECT_CHAT_SYSTEM_PROMPT),
-    [{ text: sections.join('\n\n---\n\n') }],
-    PROJECT_CHAT_SCHEMA,
-    { signal: options?.signal },
-  );
-  const safeOut = out && typeof out === 'object' && !Array.isArray(out) ? out : {};
-
-  const answer = asTrimmedStr(safeOut.answer) || tr('当前未能生成有效回复，请换一种问法重试。');
-
-  // Verify and deduplicate citations against actual project assets
-  const pageTitleBySlug = new Map(wiki.pages.map((p) => [p.slug, p.title]));
-  const rawNameById = new Map(wiki.rawSources.map((r) => [r.id, r.name]));
-  const seen = new Set<string>();
-  const citations: WikiChatCitation[] = [];
-
-  const rawCitations = Array.isArray(safeOut.citations) ? safeOut.citations : [];
-  for (const rawCite of rawCitations) {
-    if (citations.length >= 4) break;
-    if (!rawCite || typeof rawCite !== 'object') continue;
-    const kind = asTrimmedStr(rawCite.kind);
-    const label = asTrimmedStr(rawCite.label);
-    if (kind === 'page' && useWiki) {
-      const slug = asTrimmedStr(rawCite.slug) as WikiPageSlug;
-      if (!VALID_SLUGS.has(slug)) continue;
-      const key = `page:${slug}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      citations.push({
-        kind: 'page',
-        slug,
-        label: label || pageTitleBySlug.get(slug) || slug,
-      });
-    } else if (kind === 'raw' && useRaw) {
-      const sourceId = asTrimmedStr(rawCite.sourceId);
-      const realName = rawNameById.get(sourceId);
-      if (!realName) continue;
-      const key = `raw:${sourceId}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      citations.push({
-        kind: 'raw',
-        sourceId,
-        label: realName,
-      });
-    } else if (kind === 'qa' && useQa && wiki.qaItems.length > 0) {
-      const key = 'qa:bank';
-      if (seen.has(key)) continue;
-      seen.add(key);
-      citations.push({
-        kind: 'qa',
-        label: label || tr('答辩真题库'),
-      });
-    }
-  }
-
-  let suggestedQa: WikiChatSuggestedQa | undefined;
-  const sq =
-    safeOut.suggestedQa && typeof safeOut.suggestedQa === 'object' && !Array.isArray(safeOut.suggestedQa)
-      ? safeOut.suggestedQa
-      : null;
-  const sqQuestion = asTrimmedStr(sq?.question);
-  const sqLead = asTrimmedStr(sq?.lead);
-  if (sq && sqQuestion && sqLead) {
-    const items = asStrList(sq.items).slice(0, 4);
-    const sqNote = asTrimmedStr(sq.note);
-    suggestedQa = {
-      badge: asTrimmedStr(sq.badge) || tr('项目口径'),
-      question: sqQuestion,
-      lead: sqLead,
-      items: items.length > 0 ? items : [sqLead],
-      ...(sqNote ? { note: sqNote } : {}),
-    };
-  }
-
-  return { answer, citations, ...(suggestedQa ? { suggestedQa } : {}) };
 }
 
 // ── AI Smart Grouping for Uncategorized Proposals ─────────────────────────────

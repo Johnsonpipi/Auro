@@ -1385,39 +1385,6 @@ export function buildWindowsSapiEnvInvocation(params: {
   };
 }
 
-/**
- * Build a safe PowerShell script for offline Windows SAPI synthesis.
- * Reads spoken text exclusively from a UTF-8 temp file so user text can never inject PowerShell code,
- * escapes single quotes (including Unicode curly single quotes) in paths, and strictly validates optional voice names.
- */
-export function buildWindowsSapiScript(params: {
-  textFilePath: string;
-  outputWavPath: string;
-  voice?: string;
-}): string {
-  const safeVoice = validateWindowsSapiVoice(params.voice ?? '');
-  const quotedTxt = escapePowerShellSingleQuoted(params.textFilePath);
-  const quotedWav = escapePowerShellSingleQuoted(params.outputWavPath);
-  const lines = [
-    "$ErrorActionPreference = 'Stop'",
-    'Add-Type -AssemblyName System.Speech',
-    '$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer',
-    'try {',
-    `  $text = [System.IO.File]::ReadAllText(${quotedTxt}, [System.Text.Encoding]::UTF8)`,
-  ];
-  if (safeVoice) {
-    lines.push(`  $synth.SelectVoice(${escapePowerShellSingleQuoted(safeVoice)})`);
-  }
-  lines.push(
-    `  $synth.SetOutputToWaveFile(${quotedWav})`,
-    '  $synth.Speak($text)',
-    '} finally {',
-    '  $synth.Dispose()',
-    '}',
-  );
-  return lines.join('\n');
-}
-
 export async function synthesizeViaWindowsSapi(
   params: {
     text: string;

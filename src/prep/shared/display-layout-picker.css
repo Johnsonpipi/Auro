@@ -1,0 +1,989 @@
+/* ==========================================================================
+   DisplayLayoutPicker — Visual Screen Map, Decoupled Stage/Prompter Controls,
+   Live Pointer Config & Mirror Safety Recovery
+   Paper & Obsidian / Calm Surface aesthetic across Light, Dark & 5 Palettes.
+   ========================================================================== */
+
+.dlp-root {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--contrast-foreground, var(--foreground));
+  font-family: var(--font-sans);
+}
+
+.dlp-root--compact {
+  gap: 10px;
+}
+
+.dlp-root.is-flash {
+  border-radius: 8px;
+  animation: dlp-flash 1.4s ease-out;
+}
+
+/* ── Header Bar ──────────────────────────────────────────────────────────── */
+.dlp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dlp-head__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--contrast-foreground, var(--foreground));
+}
+
+.dlp-head__count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--contrast-muted-foreground, var(--muted-foreground));
+  font-variant-numeric: tabular-nums;
+}
+
+.dlp-head__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.dlp-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--contrast-muted-foreground, var(--muted-foreground));
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.dlp-icon-btn:hover:not(:disabled) {
+  background: var(--studio-hover-surface, var(--muted));
+  color: var(--contrast-foreground, var(--foreground));
+}
+
+.dlp-icon-btn:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.dlp-icon-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 26%, transparent);
+}
+
+/* ── Visual Physical Monitor Map ─────────────────────────────────────────── */
+.dlp-map-shell {
+  position: relative;
+  border-radius: 10px;
+  border: 1px solid var(--contrast-border, var(--border));
+  background: color-mix(in srgb, var(--muted) 56%, var(--background));
+  overflow: hidden;
+  transition: border-color 160ms ease;
+}
+
+:root[data-appearance="dark"] .dlp-map-shell,
+.studio-theme-scope[data-appearance="dark"] .dlp-map-shell {
+  background: color-mix(in srgb, var(--card) 68%, var(--background));
+}
+
+.dlp-map-canvas {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  user-select: none;
+}
+
+.dlp-map-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 104px;
+  font-size: 12px;
+  color: var(--contrast-muted-foreground, var(--muted-foreground));
+}
+
+/* Proportional Monitor Card */
+.dlp-monitor {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 7px 8px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1px solid var(--contrast-border, var(--border));
+  background: var(--card);
+  color: var(--contrast-card-foreground, var(--foreground));
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+:root[data-appearance="dark"] .dlp-monitor,
+.studio-theme-scope[data-appearance="dark"] .dlp-monitor {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 32%);
+}
+
+.dlp-monitor:hover:not(:disabled) {
+  border-color: var(--contrast-input, var(--input));
+  background: color-mix(in srgb, var(--card) 86%, var(--studio-hover-surface));
+}
+
+.dlp-monitor:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.dlp-monitor:focus-visible {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 22%, transparent);
+}
+
+.dlp-monitor.is-selected {
+  border-color: var(--contrast-foreground, var(--foreground));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--contrast-foreground, var(--foreground)) 16%, transparent);
+}
+
+.dlp-monitor.is-mirrored {
+  border-color: color-mix(in srgb, var(--studio-warning) 44%, var(--contrast-border));
+  background: color-mix(in srgb, var(--studio-warning) 5%, var(--card));
+}
+
+.dlp-monitor.is-mirrored.is-selected {
+  border-color: var(--studio-warning-foreground);
+}
+
+.dlp-monitor.is-stage:not(.is-mirrored):not(.is-selected) {
+  border-color: color-mix(in srgb, var(--studio-info) 42%, var(--contrast-border));
+}
+
+.dlp-monitor.is-prompter:not(.is-mirrored):not(.is-stage):not(.is-selected) {
+  border-color: color-mix(in srgb, var(--primary) 38%, var(--contrast-border));
+}
+
+.dlp-monitor__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dlp-monitor__num {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 6px;
+  border: 1px solid var(--contrast-border, var(--border));
+  background: var(--muted);
+  color: var(--contrast-foreground, var(--foreground));
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.dlp-root--compact .dlp-monitor {
+  gap: 3px;
+  padding: 6px 7px;
+}
+
+.dlp-root--compact .dlp-monitor__num {
+  min-width: 20px;
+  height: 20px;
+  font-size: 12px;
+}
+
+.dlp-monitor__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 15px;
+  color: var(--contrast-foreground, var(--foreground));
+}
+
+.dlp-root--compact .dlp-monitor__name {
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.dlp-monitor__roles {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 17px;
+}
+
+/* ── Semantic Calm Pills ─────────────────────────────────────────────────── */
+.dlp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.dlp-pill--neutral {
+  border-color: var(--contrast-border, var(--border));
+  background: var(--muted);
+  color: var(--contrast-muted-foreground, var(--muted-foreground));
+  font-weight: 500;
+}
+
+.dlp-pill--safe {
+  border-color: color-mix(in srgb, var(--studio-success) 34%, transparent);
+  background: color-mix(in srgb, var(--studio-success) 11%, transparent);
+  color: var(--studio-success-foreground);
+}
+
+.dlp-pill--warn {
+  border-color: color-mix(in srgb, var(--studio-warning) 38%, transparent);
+  background: var(--studio-warning-surface, color-mix(in srgb, var(--studio-warning) 11%, transparent));
+  color: var(--studio-warning-foreground);
+}
+
+.dlp-pill--stage {
+  border-color: color-mix(in srgb, var(--studio-info) 34%, transparent);
+  background: color-mix(in srgb, var(--studio-info) 11%, transparent);
+  color: var(--studio-info-foreground);
+}
+
+.dlp-pill--prompter {
+  border-color: color-mix(in srgb, var(--primary) 32%, transparent);
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  color: var(--primary);
+}
+
+:root[data-appearance="dark"] .dlp-pill--prompter,
+.studio-theme-scope[data-appearance="dark"] .dlp-pill--prompter {
+  border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+  color: color-mix(in srgb, var(--primary) 45%, #ffffff);
+}
+
+.dlp-pill--blocked {
+  border-color: color-mix(in srgb, var(--studio-warning) 42%, transparent);
+  background: var(--studio-warning-surface);
+  color: var(--studio-warning-foreground);
+}
+
+/* Selected Monitor Quick Action Micro-Bar */
+.dlp-map-inspect {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--contrast-border, var(--border));
+  background: var(--card);
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.dlp-map-inspect__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--contrast-muted-foreground, var(--muted-foreground));
+}
+
+.dlp-map-inspect__meta strong {
+  color: var(--contrast-foreground, var(--foreground));
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dlp-map-inspect__res {
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dlp-map-inspect__btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+/* ── 3-Row Decoupled Controls ────────────────────────────────────────────── */
+.dlp-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.dlp-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.dlp-row__label {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--contrast-muted-foreground, var(--muted-foreground));
+  white-space: nowrap;
+}
+
+.dlp-row__ctrl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dlp-row__select {
+  flex: 1;
+  min-width: 0;
+}
+
+.dlp-row__note {
+  grid-column: 2;
+  margin: -3px 0 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--contrast-muted-foreground, var(--muted-foreground));
+}
+
+.dlp-select-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dlp-select-opt__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dlp-select-opt__tag {
+  flex: none;
+  font-size: 11px;
+  color: var(--contrast-muted-foreground, var(--muted-foreground));
+}
+
+.dlp-select-opt__tag--warn {
+  color: var(--studio-warning-foreground);
+  font-weight: 500;
+}
+
+.dlp-select-opt__tag--safe {
+  color: var(--studio-success-foreground);
+  font-weight: 500;
+}
+
+/* ── Inline Mirror Safety Banner (Calm 1px Border, No Thick Left Bar) ────── */
+.dlp-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--studio-warning) 36%, var(--contrast-border));
+  background: var(--studio-warning-surface, color-mix(in srgb, var(--studio-warning) 10%, transparent));
+  color: var(--studio-warning-foreground);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.dlp-alert--calm {
+  border-color: color-mix(in srgb, var(--studio-info) 32%, var(--contrast-border));
+  background: color-mix(in srgb, var(--studio-info) 8%, var(--card));
+  color: var(--contrast-foreground, var(--foreground));
+}
+
+.dlp-alert--calm .dlp-alert__icon {
+  color: var(--studio-info-foreground);
+}
+
+.dlp-alert__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.dlp-alert__icon {
+  flex: none;
+  margin-top: 1px;
+}
+
+.dlp-alert__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+@keyframes dlp-flash {
+  0% {
+    background: color-mix(in srgb, var(--primary) 13%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+/* ── Footer Line ─────────────────────────────────────────────────────────── */
+.dlp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--contrast-border, var(--border)) 72%, transparent);
+}
+
+.dlp-foot__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--contrast-muted-foreground, var(--muted-foreground));
+}
+
+.dlp-foot__status span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Present Split Popover Shell (StudioPage & DeckWorkbenchPage) ────────── */
+.dlp-present-pop {
+  width: 364px;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dlp-present-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dlp-present-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--contrast-foreground, var(--foreground));
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 19px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.dlp-present-item:hover:not(:disabled) {
+  background: var(--studio-hover-surface, var(--muted));
+}
+
+.dlp-present-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dlp-present-item__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.dlp-present-item__left svg {
+  flex: none;
+  color: var(--contrast-muted-foreground, var(--muted-foreground));
+}
+
+.dlp-present-item__extra {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--contrast-muted-foreground, var(--muted-foreground));
+}
+
+.dlp-present-divider {
+  height: 1px;
+  background: var(--contrast-border, var(--border));
+  margin: 0 -2px;
+}
+
+.dlp-present-cta {
+  padding-top: 2px;
+}
+
+/* ── StatusPanel Per-Display Recovery & Override Additions ───────────────── */
+.status-panel__recovery {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--studio-warning) 36%, var(--contrast-border));
+  background: var(--studio-warning-surface, color-mix(in srgb, var(--studio-warning) 10%, transparent));
+}
+
+.status-panel__recovery--calm {
+  border-color: color-mix(in srgb, var(--studio-info) 32%, var(--contrast-border));
+  background: color-mix(in srgb, var(--studio-info) 8%, var(--card));
+}
+
+.status-panel__recovery-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 17px;
+  color: var(--studio-warning-foreground);
+}
+
+.status-panel__recovery--calm .status-panel__recovery-pill {
+  color: var(--contrast-foreground, var(--foreground));
+  font-weight: 500;
+}
+
+.status-panel__recovery--calm .status-panel__recovery-pill svg {
+  flex: none;
+  color: var(--studio-info-foreground);
+}
+
+.status-panel__recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Segmented controls inside compact DisplayLayoutPicker stay tidy */
+.dlp-root--compact .ant-segmented {
+  max-width: 100%;
+}
+
+.dlp-root--compact .ant-segmented .ant-segmented-item-label {
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+/* ── Full Variant (SettingsPage group) ───────────────────────────────────── */
+.dlp-full__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  padding-left: 2px;
+}
+
+.dlp-full__head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  letter-spacing: -0.005em;
+  color: var(--sm-ink);
+}
+
+.dlp-full__count {
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--sm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dlp-full__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.dlp-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sm-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.dlp-text-btn:hover:not(:disabled) {
+  background: var(--sm-hover);
+  color: var(--sm-ink);
+}
+
+.dlp-text-btn:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.dlp-text-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 26%, transparent);
+}
+
+/* Map area sits flush with the top of the card — no frame inside a frame. */
+.dlp-stage {
+  border-bottom: 1px solid var(--sm-divider);
+  background: var(--sm-rail-bg);
+}
+
+.settings-modal[data-appearance="dark"] .dlp-stage {
+  background: var(--sm-bg);
+}
+
+.dlp-screen {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--sm-control-border);
+  border-radius: 9px;
+  background: var(--sm-bg);
+  color: var(--sm-ink);
+  font-family: inherit;
+  text-align: left;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.settings-modal[data-appearance="dark"] .dlp-screen {
+  background: var(--sm-card-bg);
+}
+
+button.dlp-screen {
+  cursor: pointer;
+}
+
+button.dlp-screen:hover:not(:disabled) {
+  border-color: var(--sm-control-border-hover);
+}
+
+button.dlp-screen:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.dlp-screen.is-mirrored {
+  border-color: color-mix(in srgb, var(--studio-warning) 46%, var(--sm-control-border));
+}
+
+.dlp-screen.is-selected,
+button.dlp-screen.is-selected:hover {
+  border-color: var(--sel-icon);
+  box-shadow: 0 0 0 1px var(--sel-icon);
+}
+
+.dlp-screen:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--ring) 50%, transparent);
+  outline-offset: 2px;
+}
+
+.dlp-screen__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 20px;
+}
+
+.dlp-screen__num {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--sm-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.dlp-screen__roles {
+  display: inline-flex;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dlp-role {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.dlp-role--stage {
+  background: var(--sm-ink);
+  color: var(--sm-bg);
+}
+
+.dlp-role--prompter {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+}
+
+.settings-modal[data-appearance="dark"] .dlp-role--prompter {
+  background: color-mix(in srgb, var(--primary) 30%, transparent);
+  color: color-mix(in srgb, var(--primary) 35%, #ffffff);
+}
+
+.dlp-role--warn {
+  background: color-mix(in srgb, var(--studio-warning) 16%, transparent);
+  color: var(--studio-warning-foreground);
+}
+
+.dlp-screen__info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.dlp-screen__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 17px;
+}
+
+.dlp-screen__meta {
+  display: flex;
+  gap: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--sm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dlp-screen__mirror {
+  color: var(--studio-warning-foreground);
+}
+
+/* Single display: one true-to-ratio screen with a plain-language explanation. */
+.dlp-solo {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 18px;
+}
+
+.dlp-screen--solo {
+  position: relative;
+  flex: none;
+  height: 108px;
+  min-width: 156px;
+}
+
+.dlp-solo__text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.dlp-solo__text p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--sm-muted);
+}
+
+.dlp-solo__text .dlp-solo__lead {
+  margin-bottom: 2px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--sm-ink);
+}
+
+.dlp-stage__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  padding: 0 18px 10px;
+  box-sizing: border-box;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--sm-muted);
+}
+
+.dlp-stage__picked {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--sm-ink);
+}
+
+.dlp-stage__btns {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+}
+
+/* Alerts become a flush strip between the map and the rows. */
+.dlp-full .dlp-alert {
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 11px 18px;
+  border: 0;
+  border-bottom: 1px solid var(--sm-divider);
+  border-radius: 0;
+  line-height: 18px;
+}
+
+.dlp-full .dlp-alert--calm {
+  background: color-mix(in srgb, var(--studio-info) 8%, transparent);
+  color: var(--sm-ink);
+}
+
+.dlp-full .dlp-alert__head {
+  flex: 1 1 260px;
+}
+
+.dlp-full .dlp-alert__icon {
+  margin-top: 2px;
+}
+
+.dlp-full__select {
+  width: 280px;
+  max-width: 100%;
+}
+
+.dlp-laser-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 0 2px rgb(239 68 68 / 24%);
+}
+
+.dlp-policy .style-option {
+  gap: 4px;
+  padding: 10px 12px 11px;
+  font-family: inherit;
+}
+
+.dlp-policy .style-option:disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+
+.dlp-policy .style-option:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--ring) 50%, transparent);
+  outline-offset: 2px;
+}
+
+.dlp-policy__default {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--sm-muted);
+}
+
+.dlp-auto-extend.is-disabled .settings-row__text {
+  opacity: 0.72;
+}
+
+.dlp-auto-extend__hint {
+  margin-top: 2px !important;
+  color: var(--studio-warning-foreground) !important;
+}
+
+@container settings-pane (max-width: 560px) {
+  .settings-modal .dlp-policy.style-picker--3col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container settings-pane (max-width: 440px) {
+  .dlp-solo {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .dlp-solo__text {
+    flex: none;
+  }
+}

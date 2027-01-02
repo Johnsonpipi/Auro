@@ -4,7 +4,7 @@ import { EventEmitter } from 'events';
 import { BeatTracker } from './beat-follow';
 import { loadPage, type PageName } from './pages';
 import { coachSettings, paceSettings } from './settings';
-import { encodeWav, hotwordList, transcribe } from './transcriber';
+import { encodeWav, transcribe } from './transcriber';
 import type { AudioClip } from './types';
 
 // Moves the script's breath highlight with the speaker's voice during the talk. It has its own hidden recorder, so the
@@ -487,5 +487,3 @@ export class Follower extends EventEmitter {
     this.emit('changed');
   }
 }
-
-export const followTerms = (title: string) => [...hotwordList(), ...(title ? [title.replace(/[0-9]/g, '')] : [])];

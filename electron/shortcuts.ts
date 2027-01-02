@@ -33,13 +33,6 @@ export interface ShortcutMeta {
   defaultAccelerator: string;
 }
 
-export const SHORTCUT_GROUPS: { id: ShortcutGroupId; label: string }[] = [
-  { id: 'hud', get label() { return tr('提词控制'); } },
-  { id: 'qa', get label() { return tr('会议助手'); } },
-  { id: 'window', get label() { return tr('提词窗口'); } },
-  { id: 'pace', get label() { return tr('演讲计时'); } },
-];
-
 export const SHORTCUT_META: ShortcutMeta[] = [
   { id: 'hud.modeGuidance', group: 'hud', get title() { return tr('提词显示指导卡'); }, defaultAccelerator: 'Alt+Command+1' },
   { id: 'hud.modeVerbatim', group: 'hud', get title() { return tr('提词显示口播稿'); }, defaultAccelerator: 'Alt+Command+2' },

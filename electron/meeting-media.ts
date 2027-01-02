@@ -27,11 +27,6 @@ export const MEETING_MEDIA_SCHEME_SPEC = {
   },
 } as const;
 
-// Must be called synchronously BEFORE app.whenReady().
-export function registerMeetingMediaSchemePrivileges(): void {
-  protocol.registerSchemesAsPrivileged([MEETING_MEDIA_SCHEME_SPEC]);
-}
-
 function isTrustedMediaSourceUrl(raw: string, devOrigin: string | null): boolean {
   const trimmed = raw.trim();
   if (!trimmed || trimmed === 'about:client') return true;

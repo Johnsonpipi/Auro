@@ -1,15 +1,23 @@
+import { rendererRequire } from './test-support/renderer-locale';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import * as path from 'node:path';
 import test from 'node:test';
+import ts from 'typescript';
 import {
   eventToAccelerator,
   findShortcutConflict,
+  formatAcceleratorForPlatform,
   formatAcceleratorMac,
   formatShortcutHint,
   hasAnyCustomShortcut,
+  isShortcutCustomized,
   normalizeAccelerator,
+  normalizePlatformAccelerator,
   resolveShortcutBindings,
   SHORTCUT_ACTION_IDS,
   SHORTCUT_DEFAULTS,
+  toPlatformAccelerator,
   validateShortcutAccelerator,
 } from './shortcuts';
 
@@ -111,4 +119,116 @@ test('resolveShortcutBindings merges defaults, preserves explicit null, ignores 
   assert.equal(dedup['hud.modeGuidance'], 'F7');
   assert.equal(dedup['hud.modeVerbatim'], null);
   assert.equal(SHORTCUT_ACTION_IDS.length, 8);
+});
+
+test('P1-4: shortcuts normalize Command/Control/CommandOrControl on non-darwin, block Windows system hotkeys, and catch conflicts', () => {
+  assert.equal(normalizePlatformAccelerator('Alt+Command+H', 'win32'), 'Control+Alt+H');
+  assert.equal(normalizePlatformAccelerator('Alt+CommandOrControl+H', 'win32'), 'Control+Alt+H');
+  assert.equal(normalizePlatformAccelerator('Control+Alt+H', 'win32'), 'Control+Alt+H');
+  assert.equal(normalizePlatformAccelerator('Shift+Control+Z', 'win32'), 'Control+Shift+Z');
+  assert.equal(normalizePlatformAccelerator('Shift+Command+Z', 'win32'), 'Control+Shift+Z');
+  assert.equal(toPlatformAccelerator('Alt+Command+1', 'win32'), 'Control+Alt+1');
+  assert.equal(toPlatformAccelerator('Alt+Command+1', 'darwin'), 'Alt+Command+1');
+  assert.equal(formatAcceleratorForPlatform('Control+Shift+Z', 'win32'), 'Ctrl+Shift+Z');
+
+  const blockedWin = [
+    'Control+C',
+    'Control+V',
+    'Control+X',
+    'Control+A',
+    'Control+Z',
+    'Control+Y',
+    'Control+W',
+    'Control+Q',
+    'Shift+Control+Z',
+    'Control+Shift+Z',
+    'Alt+F4',
+    'Alt+Tab',
+    'Command+C',
+    'CommandOrControl+V',
+    'Shift+Command+Z',
+    'Control+,',
+  ];
+  for (const acc of blockedWin) {
+    assert.equal(validateShortcutAccelerator(acc, 'win32').ok, false, `win32 must reject ${acc}`);
+    assert.equal(validateShortcutAccelerator(acc, 'linux').ok, false, `linux must reject ${acc}`);
+  }
+
+  assert.equal(
+    eventToAccelerator(
+      { code: 'KeyC', key: 'c', ctrlKey: true, altKey: false, shiftKey: false, metaKey: false },
+      'win32',
+    ).kind,
+    'invalid',
+  );
+  assert.equal(
+    eventToAccelerator(
+      { code: 'F4', key: 'F4', ctrlKey: false, altKey: true, shiftKey: false, metaKey: false },
+      'win32',
+    ).kind,
+    'invalid',
+  );
+  assert.deepEqual(
+    eventToAccelerator(
+      { code: 'KeyK', key: 'k', ctrlKey: true, altKey: true, shiftKey: false, metaKey: false },
+      'win32',
+    ),
+    { kind: 'ok', accelerator: 'Control+Alt+K' },
+  );
+
+  assert.equal(findShortcutConflict(SHORTCUT_DEFAULTS, 'qa.toggle', 'Control+Alt+H', 'win32'), 'hud.toggle');
+  assert.equal(findShortcutConflict(SHORTCUT_DEFAULTS, 'hud.toggle', 'Control+Alt+H', 'win32'), null);
+  assert.equal(findShortcutConflict(SHORTCUT_DEFAULTS, 'qa.toggle', 'Alt+CommandOrControl+H', 'win32'), 'hud.toggle');
+  assert.equal(findShortcutConflict(SHORTCUT_DEFAULTS, 'qa.toggle', 'Control+Alt+H', 'darwin'), null);
+
+  const resolvedWin = resolveShortcutBindings(
+    {
+      'qa.toggle': 'Control+Alt+H',
+      'pace.toggle': 'Control+C',
+    },
+    'win32',
+  );
+  assert.equal(resolvedWin['qa.toggle'], 'Control+Alt+H');
+  assert.equal(resolvedWin['hud.toggle'], null);
+  assert.equal(resolvedWin['pace.toggle'], SHORTCUT_DEFAULTS['pace.toggle']);
+
+  assert.equal(isShortcutCustomized({ ...SHORTCUT_DEFAULTS, 'hud.toggle': 'Control+Alt+H' }, 'hud.toggle', 'win32'), false);
+  assert.equal(isShortcutCustomized({ ...SHORTCUT_DEFAULTS, 'hud.toggle': 'Control+Alt+H' }, 'hud.toggle', 'darwin'), true);
+});
+
+test('P2-21: formatShortcutLabel converts default shortcut hints to Ctrl+ labels on Windows and preserves glyphs on macOS', async () => {
+  const src = await readFile(path.resolve(__dirname, '../src/shared/platform.ts'), 'utf8');
+  const compiled = ts.transpileModule(src, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exportsObj: Record<string, unknown> = {};
+  const modObj = { exports: exportsObj };
+  new Function('exports', 'require', 'module', compiled)(
+    exportsObj,
+    rendererRequire((id: string) => {
+      if (id === '../api') return { api: { platform: 'win32' } };
+      throw new Error(`Unexpected require: ${id}`);
+    }),
+    modObj,
+  );
+  const { formatShortcutLabel } = modObj.exports as {
+    formatShortcutLabel(macLabel: string, platform?: 'darwin' | 'win32' | 'linux'): string;
+  };
+
+  for (const id of ['hud.toggle', 'hud.modeGuidance', 'hud.modeVerbatim', 'qa.toggle', 'hud.dragToggle', 'pace.toggle'] as const) {
+    const raw = formatShortcutHint(undefined, id);
+    assert.ok(raw.length > 0, `expected default hint for ${id}`);
+    assert.equal(formatShortcutLabel(raw, 'darwin'), raw);
+    const winLabel = formatShortcutLabel(raw, 'win32');
+    assert.doesNotMatch(winLabel, /[⌘⌥⇧⌃↩]/, `${id} win32 label must not leak macOS glyphs: ${winLabel}`);
+    assert.match(winLabel, /Ctrl\+/, `${id} win32 label should map CommandOrControl to Ctrl+: ${winLabel}`);
+  }
+  assert.equal(formatShortcutLabel('', 'win32'), '');
+  assert.equal(formatShortcutLabel('⌘S', 'win32'), 'Ctrl+S');
+  assert.equal(formatShortcutLabel('⌘,', 'win32'), 'Ctrl+,');
+});
+
+test('v0.1.1: global shortcuts include hud.scrollUp and hud.scrollDown defaults', () => {
+  assert.equal(SHORTCUT_DEFAULTS['hud.scrollUp'], 'Alt+Command+Up');
+  assert.equal(SHORTCUT_DEFAULTS['hud.scrollDown'], 'Alt+Command+Down');
 });

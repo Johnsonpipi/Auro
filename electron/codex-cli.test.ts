@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
-import { generateJsonViaCodexCli, startStudioMcpServer, toStrictJsonSchema } from './codex-cli';
+import { buildCodexResumeArgs, generateJsonViaCodexCli, startStudioMcpServer, toStrictJsonSchema } from './codex-cli';
 import type { DeckInspectionResult } from './html-deck-inspector';
 import { runStudioAgent, type StudioAgentHost } from './studio-agent';
 import { saveStudioProject, writeDeckHtmlFromProject } from './studio-store';
@@ -533,4 +533,40 @@ console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 4000
   assert.equal(lines[1].argv[lines[1].argv.length - 2], 'thr_codex_reuse_1');
   assert.ok(!lines[1].prompt.includes('已挂载参考文档全文'));
   assert.ok(lines[1].prompt.includes('第二轮微调重点'));
+});
+
+test('P2: codex-cli validates MCP request body as plain object (HTTP 400 -32600) and rejects unsafe threadIds', async () => {
+  const okArgs = buildCodexResumeArgs('thread_abc-123:45.6', 'mcp_servers.studio.url="http://127.0.0.1:1/mcp"');
+  assert.ok(okArgs.includes('thread_abc-123:45.6'));
+
+  for (const badId of ['', '   ', '--dangerously-bypass-approvals', '-m', 'id with space', '../escape', 'abc;rm -rf /']) {
+    assert.throws(
+      () => buildCodexResumeArgs(badId, 'mcp_servers.studio.url="http://127.0.0.1:1/mcp"'),
+      /Invalid Codex threadId/,
+      `threadId ${JSON.stringify(badId)} must be rejected`,
+    );
+  }
+
+  const srv = await startStudioMcpServer([], async (call) => ({ callId: call.id, name: call.name, output: { ok: true } }));
+  try {
+    for (const payload of ['null', '[]', '"hello"', '42', 'true']) {
+      const res = await fetch(srv.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+      });
+      assert.equal(res.status, 400, `payload ${payload} should return HTTP 400`);
+      const json = (await res.json()) as { error?: { code?: number } };
+      assert.equal(json.error?.code, -32600, `payload ${payload} should return JSON-RPC -32600`);
+    }
+
+    const pingRes = await fetch(srv.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    });
+    assert.equal(pingRes.status, 200);
+  } finally {
+    await srv.close();
+  }
 });

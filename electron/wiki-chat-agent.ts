@@ -19,11 +19,10 @@ import {
   runAgentTurn,
 } from './llm-agent';
 import { isLocalEndpoint } from './llm-json';
-import { indexPassages, splitPassages, topPassages } from './recall';
+import { indexPassages, splitPassagesWithLocators, topPassagesScored } from './recall';
 import {
   activeCardModel,
   activeLlmProvider,
-  currentSettings,
   llmSettings,
   resolveLlmProfileAuth,
   settingsView,
@@ -58,7 +57,7 @@ import {
   newItemId,
   readWikiRawFile,
   renderQaBankMarkdown,
-  searchWikiForChat,
+  searchWikiUnified,
   WIKI_PAGE_SPECS,
   type WikiRecallBundle,
 } from './wiki-store';
@@ -203,13 +202,20 @@ export function buildScopedWikiTools(scope: WikiChatScope = {}): AgentToolSpec[]
     tools.push({
       name: 'search_wiki',
       description:
-        '按关键词主动检索当前项目知识库（知识脉络、原始资料、答辩真题与口径冲突）。仅在需要核查具体事实、数字、条款或新话题时调用；追问时请结合上文核心实体构造完整检索词（避免只传“这个/第二点”等指代词）。',
+        '按关键词主动检索当前项目知识库（知识脉络、全量原始资料、答辩真题与口径冲突），内置多路 RRF 融合排序。推荐一次传入 `queries`（2～4 条同义词/拆解检索词，如 ["私有化交付周期", "单院上线周期", "实施排期"]）以显著提升召回覆盖，也可只传单个 `query`；追问时请结合上文核心实体构造完整检索词。',
       parameters: {
         type: 'object',
         properties: {
           query: {
             type: 'string',
-            description: '结合多轮对话上下文提炼出的精准检索关键词或短语（例如「DataOS 私有化部署周期」）',
+            description: '单个精准检索关键词或短语（例如「DataOS 私有化部署周期」）；与 queries 二选一或同时传入',
+          },
+          queries: {
+            type: 'array',
+            description: '推荐：2～4 条同义词或拆解后的检索子查询，系统将通过 RRF 融合跨知识页与全量原始资料的召回结果',
+            items: {
+              type: 'string',
+            },
           },
           kinds: {
             type: 'array',
@@ -220,7 +226,7 @@ export function buildScopedWikiTools(scope: WikiChatScope = {}): AgentToolSpec[]
             },
           },
         },
-        required: ['query'],
+        required: [],
       },
     });
   }
@@ -537,17 +543,20 @@ export function buildStaticPrefix(wiki: WikiDetail, bundle: WikiRecallBundle, sc
   }
 
   if (useRaw && wiki.rawSources.length > 0) {
-    const MAX_CATALOG_RAW = 24;
+    const MAX_CATALOG_RAW = 40;
     const rawList = wiki.rawSources
       .slice(0, MAX_CATALOG_RAW)
-      .map((r) => `- ${r.name}（sourceId: ${r.id}，${r.kind}，${r.chars} 字）${r.summary ? `：${r.summary}` : ''}`)
+      .map((r) => {
+        const verTag = r.version && r.version > 1 ? ` v${r.version}` : '';
+        return `- ${r.name}${verTag}（sourceId: ${r.id}，${r.kind}，${r.chars} 字）${r.summary ? `：${r.summary}` : ''}`;
+      })
       .join('\n');
     const omittedCount = Math.max(0, wiki.rawSources.length - MAX_CATALOG_RAW);
     const omittedNote =
       omittedCount > 0
-        ? `\n（注：本项目共 ${wiki.rawSources.length} 份原始资料，此处展示最新 ${MAX_CATALOG_RAW} 份，另有 ${omittedCount} 份较早资料未纳入自动检索与目录；若涉及较早资料请提醒用户。）`
+        ? `\n（注：本项目共 ${wiki.rawSources.length} 份原始资料，目录展示最新 ${MAX_CATALOG_RAW} 份；其余 ${omittedCount} 份同样已全量纳入 search_wiki 自动检索，可先用 search_wiki 搜索定位 sourceId 后调用 read_raw_source 查阅。）`
         : '';
-    parts.push(`## 原始资料目录（可调用 read_raw_source 按需查阅）\n${rawList}${omittedNote}`);
+    parts.push(`## 原始资料目录（全量已纳入 search_wiki 检索，可调用 read_raw_source 按需查阅）\n${rawList}${omittedNote}`);
   }
 
   return parts.join('\n\n');
@@ -726,8 +735,8 @@ export function parseAndValidateWikiCitations(
   precomputedLookup?: WikiCitationLookup,
 ): WikiChatCitation[] {
   const { pageBySlug, rawById, qaById, conflictById } = precomputedLookup ?? buildWikiCitationLookup(wiki);
-  const hitSnippetByKey = retrievalHits.length > 0
-    ? new Map(retrievalHits.map((h) => [`${h.kind}:${h.id}`, h.snippet]))
+  const hitByKey = retrievalHits.length > 0
+    ? new Map(retrievalHits.map((h) => [`${h.kind}:${h.id}`, h]))
     : null;
 
   const citations: WikiChatCitation[] = [];
@@ -757,30 +766,33 @@ export function parseAndValidateWikiCitations(
         const slug = id as WikiPageSlug;
         if (!VALID_SLUGS.has(slug)) continue;
         const page = pageBySlug.get(slug);
-        const hitSnippet = hitSnippetByKey?.get(`page:${slug}`);
+        const hit = hitByKey?.get(`page:${slug}`);
         pushUnique({
           kind: 'page',
           slug,
           label: page?.title || slug,
-          ...(hitSnippet ? { snippet: hitSnippet } : {}),
+          ...(hit?.locator ? { locator: hit.locator } : {}),
+          ...(hit?.snippet ? { snippet: hit.snippet } : {}),
         });
       } else if (prefix === '资料') {
         const raw = rawById.get(id);
         if (!raw) continue;
-        const snippet = hitSnippetByKey?.get(`raw:${raw.id}`) || raw.summary;
+        const hit = hitByKey?.get(`raw:${raw.id}`);
+        const snippet = hit?.snippet || raw.summary;
         pushUnique({
           kind: 'raw',
           sourceId: raw.id,
           label: raw.name,
+          ...(hit?.locator ? { locator: hit.locator } : {}),
           ...(snippet ? { snippet } : {}),
         });
       } else if (prefix === '真题') {
         if (id === 'qa-bank') {
-          const bankSnippet = hitSnippetByKey?.get('qa:qa-bank');
+          const bankHit = hitByKey?.get('qa:qa-bank');
           pushUnique({
             kind: 'qa',
             label: tr('答辩真题库'),
-            ...(bankSnippet ? { snippet: bankSnippet } : {}),
+            ...(bankHit?.snippet ? { snippet: bankHit.snippet } : {}),
           });
           continue;
         }
@@ -833,6 +845,7 @@ export function parseAndValidateWikiCitations(
           kind: 'page',
           slug: hit.id as WikiPageSlug,
           label: hit.label,
+          ...(hit.locator ? { locator: hit.locator } : {}),
           ...(hit.snippet ? { snippet: hit.snippet } : {}),
         });
       } else if (hit.kind === 'raw' && rawById.has(hit.id)) {
@@ -840,6 +853,7 @@ export function parseAndValidateWikiCitations(
           kind: 'raw',
           sourceId: hit.id,
           label: hit.label,
+          ...(hit.locator ? { locator: hit.locator } : {}),
           ...(hit.snippet ? { snippet: hit.snippet } : {}),
         });
       } else if (hit.kind === 'qa') {
@@ -1200,9 +1214,25 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
     const stepId = newItemId('step');
     const toolStartedAt = Date.now();
 
-    // ── Tool 1: Active context-aware keyword retrieval (`search_wiki`) ──
+    // ── Tool 1: Active context-aware multi-query RRF retrieval (`search_wiki`) ──
     if (call.name === 'search_wiki') {
-      const searchQuery = typeof call.args?.query === 'string' ? call.args.query.trim() : '';
+      const singleQuery = typeof call.args?.query === 'string' ? call.args.query.trim() : '';
+      const rawQueries = Array.isArray(call.args?.queries)
+        ? call.args.queries
+            .filter((x): x is string => typeof x === 'string')
+            .map((x) => x.trim())
+            .filter(Boolean)
+        : [];
+      const queryList: string[] = [];
+      const seenQ = new Set<string>();
+      for (const q of [...rawQueries, ...(singleQuery ? [singleQuery] : [])]) {
+        const key = q.toLowerCase();
+        if (!seenQ.has(key)) {
+          seenQ.add(key);
+          queryList.push(q);
+        }
+      }
+      const displayQuery = queryList.join(' / ');
       const rawKinds = Array.isArray(call.args?.kinds)
         ? call.args.kinds.filter((x): x is string => typeof x === 'string')
         : [];
@@ -1218,7 +1248,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
         id: stepId,
         kind: 'tool',
         name: 'search_wiki',
-        label: searchQuery ? tr('检索知识库：{0}', searchQuery) : tr('检索知识库'),
+        label: displayQuery ? tr('检索知识库：{0}', displayQuery) : tr('检索知识库'),
         status: 'running',
         startedAt: toolStartedAt,
       };
@@ -1226,7 +1256,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
       emitSnapshot();
 
       try {
-        if (!searchQuery) {
+        if (queryList.length === 0) {
           throw new Error(tr('请提供非空的检索关键词 query'));
         }
         if (!effScope.wiki && !effScope.raw && !effScope.qa) {
@@ -1235,7 +1265,7 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
         if (effScope.raw && wiki.rawSources.length > 0) {
           await hydrateWikiRecallRawIndex(bundle, wiki);
         }
-        const retrieved = searchWikiForChat(bundle, wiki, searchQuery, effScope);
+        const retrieved = searchWikiUnified(bundle, wiki, queryList, effScope);
         const filteredPageExcerpts = wantWikiPages ? retrieved.pageExcerpts : [];
         const filteredConflictExcerpts = wantConflicts ? retrieved.conflictExcerpts : [];
         const filteredHits = retrieved.hits.filter((h) => {
@@ -1252,13 +1282,20 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
         const pageItems = filteredPageExcerpts.map((p) => ({
           slug: p.slug,
           title: p.title,
+          ...(p.locator ? { locator: p.locator } : {}),
           content: p.content.slice(0, excerptCap),
         }));
         const rawItems = retrieved.rawExcerpts.map((r) => ({
           sourceId: r.sourceId,
           name: r.name,
+          ...(r.locator ? { locator: r.locator } : {}),
           content: wrapUntrustedDocument(
-            { sourceId: r.sourceId, name: r.name, kind: 'raw_source' },
+            {
+              sourceId: r.sourceId,
+              name: r.name,
+              kind: 'raw_source',
+              ...(r.locator ? { locator: r.locator } : {}),
+            },
             r.content.slice(0, excerptCap),
           ),
         }));
@@ -1291,7 +1328,8 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
           name: call.name,
           output: {
             ok: true,
-            query: searchQuery,
+            query: displayQuery,
+            queries: queryList,
             hitCount,
             pages: pageItems,
             rawSources: rawItems,
@@ -1379,17 +1417,37 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
         rawSourceMeta = { id: src.id, name: src.name };
         const rawText = (await readWikiRawFile(wiki.id, src.relPath).catch(() => '')).trim();
         const queryThreshold = isAgyCli ? AGY_WIKI_TOOL_MAX_CHARS : 4_000;
+        let matchedLocator: string | undefined;
         if (!rawText) {
           fullText = tr('（原始资料内容为空或无法读取）');
         } else if (argQuery && rawText.length > queryThreshold) {
-          const idx = indexPassages(splitPassages(rawText, 600).map((t) => ({ source: src.id, text: t })));
-          const matched = topPassages(idx, argQuery, 6);
-          fullText = matched.length > 0 ? matched.map((p) => p.text).join('\n\n…\n\n') : rawText;
+          const located = splitPassagesWithLocators(rawText, { size: 600, sourceLabel: src.name });
+          const idx = indexPassages(
+            located.map((c) => ({
+              source: src.id,
+              text: c.text,
+              ...(c.locator ? { locator: c.locator } : {}),
+              ...(c.heading ? { heading: c.heading } : {}),
+            })),
+          );
+          const matched = topPassagesScored(idx, argQuery, 6);
+          if (matched.length > 0) {
+            matchedLocator = matched[0].passage.locator;
+            fullText = matched.map((p) => p.passage.text).join('\n\n…\n\n');
+          } else {
+            fullText = rawText;
+          }
         } else {
           fullText = rawText;
         }
         mergeRetrievalHits([
-          { kind: 'raw', id: src.id, label: src.name, snippet: src.summary || fullText.slice(0, 100) },
+          {
+            kind: 'raw',
+            id: src.id,
+            label: src.name,
+            ...(matchedLocator ? { locator: matchedLocator } : {}),
+            snippet: src.summary || fullText.slice(0, 100),
+          },
         ]);
       }
       const offset = Math.min(fullText.length, requestedOffset);
@@ -1945,8 +2003,4 @@ export async function inspectWikiChatAttachments(filePaths: string[]): Promise<W
     }
   }
   return out;
-}
-
-export function getActiveApiKeyReady(): boolean {
-  return Boolean(currentSettings().apiKey || settingsView().apiKeySource !== 'none');
 }

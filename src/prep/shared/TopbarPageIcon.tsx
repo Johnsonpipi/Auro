@@ -1,4 +1,4 @@
-export type TopbarPageIconKind = 'studio' | 'projects' | 'templates' | 'assets' | 'live';
+export type TopbarPageIconKind = 'studio' | 'projects' | 'library' | 'templates' | 'assets' | 'live';
 
 interface TopbarPageIconProps {
   kind: TopbarPageIconKind;
@@ -11,7 +11,7 @@ interface TopbarPageIconProps {
  * (PPT 创作坊 / 项目空间 / 模板库 / 资源库 / 会议助手). Uses currentColor so it adapts
  * cleanly to light (black) and dark (white) surfaces without outer frames.
  */
-export function TopbarPageIcon({ kind, size = 16, className }: TopbarPageIconProps) {
+export function TopbarPageIcon({ kind, size = 18, className }: TopbarPageIconProps) {
   const shared = {
     width: size,
     height: size,
@@ -43,6 +43,16 @@ export function TopbarPageIcon({ kind, size = 16, className }: TopbarPageIconPro
           <rect x="13.5" y="3" width="7.5" height="7.5" rx="2.25" fill="currentColor" opacity="0.38" />
           <rect x="3" y="13.5" width="7.5" height="7.5" rx="2.25" fill="currentColor" opacity="0.72" />
           <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2.25" fill="currentColor" />
+        </svg>
+      );
+
+    case 'library':
+      return (
+        <svg {...shared}>
+          <rect x="3" y="3.5" width="11.25" height="8" rx="2.25" fill="currentColor" />
+          <circle cx="18.25" cy="7.5" r="3.25" fill="currentColor" opacity="0.42" />
+          <rect x="3" y="13.5" width="7.25" height="7" rx="2" fill="currentColor" opacity="0.42" />
+          <rect x="12.25" y="13.5" width="8.75" height="7" rx="2" fill="currentColor" opacity="0.74" />
         </svg>
       );
 

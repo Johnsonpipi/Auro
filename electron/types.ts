@@ -400,6 +400,112 @@ export type ConsoleTheme = 'dark' | 'light';
 export interface ConsoleSettings {
   theme: ConsoleTheme;
   fontSize: number; // px, clamped 16..30
+  fillScreen?: boolean; // default true — 0ms borderless fill of speaker display's workArea when presenting
+  splitRatio?: number; // default 58, finite integer clamped 34..72 — canvas width percentage
+  slideStripOpen?: boolean; // default false — bottom collapsible Slide Strip drawer
+}
+
+export type ResolvedConsoleSettings = Required<ConsoleSettings>;
+
+// ── Multi-Display Topology, Decoupled Prompter & Stage Live Pointer ──────────
+
+export type MirrorProbeStatus = 'ok' | 'unknown';
+
+export interface DisplayBoundsRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DisplayTopologyItem {
+  id: number;
+  label: string;
+  bounds: DisplayBoundsRect;
+  workArea: DisplayBoundsRect;
+  scaleFactor: number;
+  internal: boolean;
+  primary: boolean;
+  isMirrored: boolean;
+  mirrorCount: number; // 1 = unmirrored independent screen; >=2 = mirror set
+}
+
+export interface DisplayTopologySnapshot {
+  probeStatus: MirrorProbeStatus;
+  displays: DisplayTopologyItem[];
+  mirroredDisplayIds: number[];
+  safeDisplayIds: number[];
+  fingerprint: string;
+}
+
+export type PrompterMode = 'console' | 'hud' | 'none';
+
+export type MirrorProtectionPolicy = 'smart-isolate' | 'strict-all' | 'warn-only';
+
+export interface PresentationDisplayConfig {
+  stageDisplayId: number | 'auto';
+  prompterMode: PrompterMode;
+  prompterDisplayId: number | 'auto';
+}
+
+export interface DisplayTopologyProfile extends PresentationDisplayConfig {
+  fingerprint: string;
+  updatedAt: number;
+}
+
+export type PrompterSafetyReason =
+  | 'safe'
+  | 'partial-mirrored-safe'
+  | 'mirrored-display-blocked'
+  | 'all-mirrored-blocked'
+  | 'strict-policy-blocked'
+  | 'probe-unknown-blocked'
+  | 'override-active'
+  | 'prompter-disabled';
+
+export interface PrompterSafetyState {
+  allowed: boolean;
+  fused: boolean;
+  warnOnly: boolean;
+  reason: PrompterSafetyReason;
+  targetDisplayId: number | null;
+  suggestedSafeDisplayId: number | null;
+  overrideActive: boolean;
+}
+
+export type StagePointerMode = 'hover' | 'press' | 'off';
+
+export type StagePointerStyle = 'laser' | 'cursor';
+
+export interface StagePointerPrefs {
+  mode: StagePointerMode;
+  style: StagePointerStyle;
+}
+
+export interface StagePointerPayload {
+  visible: boolean;
+  nx: number;
+  ny: number;
+  pressed: boolean;
+  style: StagePointerStyle;
+}
+
+export interface DisplayTopologyInfo {
+  topology: DisplayTopologySnapshot;
+  config: PresentationDisplayConfig;
+  resolvedStageDisplayId: number | null;
+  resolvedPrompterDisplayId: number | null;
+  effectivePrompterMode: PrompterMode;
+  prompterSafety: PrompterSafetyState;
+  pointer: StagePointerPrefs;
+  policy: MirrorProtectionPolicy;
+  pointerSyncEligible?: boolean;
+  displayTopology?: LiveState['displayTopology'];
+  statusCode?: LiveState['statusCode'];
+  mirrorOverrideDisplayId?: number | null;
+  autoExtendOnFullMirror?: boolean;
+  tempUnmirrorActive?: boolean;
+  canAutoExtendMirror?: boolean;
 }
 
 // Narrow whitelisted patch accepted by `presenter:update-prefs`.
@@ -408,6 +514,7 @@ export interface PresenterPrefsPatch {
   prompter?: {
     scriptLayout?: ScriptLayout;
   };
+  pointer?: Partial<StagePointerPrefs>;
 }
 
 // What the renderer may see of the settings: never the key itself.
@@ -430,9 +537,13 @@ export interface SettingsView {
   studioAgent?: StudioAgentSettingsView;
   wikiCompilerModel?: WikiCompilerModelSelection | null;
   prompter: PrompterSettings;
-  console: ConsoleSettings;
+  console: ResolvedConsoleSettings;
   hasStoredConsolePrefs: boolean;
   hud: HudAppearance;
+  displayPolicy?: MirrorProtectionPolicy;
+  autoExtendOnFullMirror?: boolean;
+  displayProfiles?: Record<string, DisplayTopologyProfile>;
+  pointer?: StagePointerPrefs;
   coach: CoachSettingsView;
   tts?: TtsSettingsView;
   pace: PaceSettings;
@@ -462,6 +573,10 @@ export interface SettingsPatch {
   prompter?: Partial<PrompterSettings>;
   console?: Partial<ConsoleSettings>;
   hud?: Partial<HudAppearance>;
+  displayPolicy?: MirrorProtectionPolicy;
+  autoExtendOnFullMirror?: boolean;
+  displayProfiles?: Record<string, DisplayTopologyProfile>;
+  pointer?: Partial<StagePointerPrefs>;
   pace?: Partial<PaceSettings>;
   coach?: Partial<CoachSettings> & { openaiApiKey?: string | null; qwenApiKey?: string | null };
   tts?: Partial<TtsSettings> & { apiKey?: string | null };
@@ -492,8 +607,19 @@ export interface LiveState {
   prompterActive?: boolean; // true when either floating HUD or Presenter Console is actively shown
   activePrompterSurface?: 'none' | 'console' | 'hud';
   sessionDualSurface?: 'console' | 'hud' | null;
-  displayTopology?: 'single' | 'dual-extended' | 'mirrored' | 'probing';
-  statusCode?: 'mirror-fused' | 'no-stealth' | 'console-live' | 'hud-live' | 'ready';
+  displayTopology?: 'single' | 'dual-extended' | 'multi-extended' | 'partial-mirrored' | 'mirrored' | 'probing';
+  statusCode?: 'mirror-fused' | 'mirror-override' | 'no-stealth' | 'console-live' | 'hud-live' | 'partial-mirrored-safe' | 'ready';
+  topology?: DisplayTopologySnapshot;
+  displayConfig?: PresentationDisplayConfig;
+  resolvedStageDisplayId?: number | null;
+  resolvedPrompterDisplayId?: number | null;
+  effectivePrompterMode?: PrompterMode;
+  prompterSafety?: PrompterSafetyState;
+  pointer?: StagePointerPrefs;
+  pointerSyncEligible?: boolean;
+  autoExtendOnFullMirror?: boolean;
+  tempUnmirrorActive?: boolean;
+  canAutoExtendMirror?: boolean;
   miniTheme?: 'dark' | 'light';
   hudClickThrough?: boolean;
   hasStoredConsolePrefs?: boolean;
@@ -710,6 +836,14 @@ export interface PresenterSlideSummary {
   priority?: SlidePriority;
 }
 
+export interface PresenterRecordingState {
+  active: boolean;
+  startedAt: number | null;
+  elapsedSec: number;
+  mode: 'online' | 'offline';
+  busy?: boolean;
+}
+
 // Full snapshot pushed to the Dual-Screen Presenter Console window.
 export interface PresenterState {
   active: boolean;
@@ -718,9 +852,11 @@ export interface PresenterState {
   swapped: boolean;
   stealth: boolean;
   mirrorFused: boolean;
+  windowFilled?: boolean;
+  recording?: PresenterRecordingState;
   appearance: HudAppearance;
   prompter?: PrompterSettings;
-  console?: ConsoleSettings;
+  console?: ResolvedConsoleSettings;
   hasStoredConsolePrefs?: boolean;
   mode: CardMode;
   deckName: string | null;
@@ -734,6 +870,19 @@ export interface PresenterState {
   pace: PaceState | null;
   paceSettings: PaceSettings;
   shortcuts: ShortcutBindings;
+  topology?: DisplayTopologySnapshot;
+  displayConfig?: PresentationDisplayConfig;
+  resolvedStageDisplayId?: number | null;
+  resolvedPrompterDisplayId?: number | null;
+  effectivePrompterMode?: PrompterMode;
+  prompterSafety?: PrompterSafetyState;
+  pointer?: StagePointerPrefs;
+  pointerSyncEligible?: boolean;
+  displayTopology?: LiveState['displayTopology'];
+  statusCode?: LiveState['statusCode'];
+  autoExtendOnFullMirror?: boolean;
+  tempUnmirrorActive?: boolean;
+  canAutoExtendMirror?: boolean;
 }
 
 // ── PPT 创作坊 (HTML Deck Studio: /solution-ppt methodology × Claude Design canvas) ──
@@ -1770,8 +1919,61 @@ export interface WikiRawSource {
   summary: string;
   addedAt: string;
   compiledAt?: string;
+  updatedAt?: string;
   factCount?: number;
   qaCount?: number;
+  contentHash?: string;
+  sourcePathHash?: string;
+  version?: number;
+}
+
+export interface WikiPageSnapshot {
+  id: string;
+  slug: WikiPageSlug;
+  createdAt: string;
+  chars: number;
+  reason?: string;
+  preview: string;
+}
+
+export interface WikiIngestOptions {
+  /**
+   * How to handle an incoming file matching an existing source by name or sourcePathHash:
+   * - `'auto'` (default): skip identical contentHash; update existing source in-place when content changed.
+   * - `'update'`: force in-place update & version bump.
+   * - `'duplicate'`: always create a separate rawSource entry.
+   */
+  mode?: 'auto' | 'update' | 'duplicate';
+  /** Force recompilation even if contentHash matches an existing source. */
+  force?: boolean;
+}
+
+export interface WikiDeleteSourceOptions {
+  /** When true, snapshot affected pages and purge bullets/rows solely citing this source plus matching pending conflicts. */
+  purgeFacts?: boolean;
+}
+
+export interface WikiSourceCitationCount {
+  sourceId: string;
+  sourceName: string;
+  totalCitations: number;
+  removableLines: number;
+  sharedLines: number;
+  conflictCount: number;
+  byPage: Array<{ slug: WikiPageSlug; title: string; count: number }>;
+}
+
+export interface WikiAgentRawReadResult {
+  ok: boolean;
+  sourceId?: string;
+  name?: string;
+  content: string;
+  totalChars?: number;
+  offset?: number;
+  hasMore?: boolean;
+  nextOffset?: number | null;
+  locator?: string;
+  error?: string;
 }
 
 export interface WikiConflictItem {
@@ -1844,6 +2046,7 @@ export interface WikiSummary {
   qaCount: number;
   conflictCount: number;
   stanceChars: number;
+  stanceOverLimit?: boolean;
   updatedAt: string;
 }
 
@@ -1865,6 +2068,7 @@ export interface WikiChatCitation {
   sourceId?: string;
   qaId?: string;
   conflictId?: string;
+  locator?: string;
   snippet?: string;
 }
 
@@ -1877,6 +2081,7 @@ export interface WikiRetrievalHit {
   kind: 'page' | 'raw' | 'qa' | 'conflict';
   id: string;
   label: string;
+  locator?: string;
   snippet?: string;
   score?: number;
 }
@@ -2026,6 +2231,7 @@ export interface WikiClusterSuggestion {
 export interface WikiDetail extends WikiMeta {
   pages: WikiPageContent[];
   logTail: string;
+  stanceOverLimit?: boolean;
   chatMessages?: WikiChatMessage[];
   chatSessions?: WikiChatSessionSummary[];
   activeChatSessionId?: string;
@@ -2058,6 +2264,8 @@ export interface WikiState {
   busy: WikiTaskStatus | null;
   /** Active in-flight project chat turns keyed by wikiId so remounted views restore running/stop state. */
   activeChatTurns?: Record<string, WikiActiveChatTurn>;
+  /** Latest un-dismissed knowledge-change impact reports keyed by wikiId. */
+  impactReports?: Record<string, FactImpactReport>;
 }
 
 export type WikiPathTarget =
@@ -2619,4 +2827,256 @@ export interface AssetInspectResult {
   visionUnavailableReason?: string;
   guidance?: string;
   error?: string;
+}
+
+// ── Wiki Structured Fact Ledger, Change-Impact Analysis, Fact-Check & Backflow ─
+
+export type QuantityDimension =
+  | 'percent'
+  | 'percent_point'
+  | 'currency_cny'
+  | 'currency_usd'
+  | 'currency_eur'
+  | 'time_duration'
+  | 'ratio'
+  | 'throughput'
+  | 'storage'
+  | 'bandwidth'
+  | 'effort'
+  | 'count_org'
+  | 'count_people'
+  | 'count_generic'
+  | 'bare';
+
+export type QuantityComparator = 'eq' | 'lt' | 'lte' | 'gt' | 'gte' | 'approx';
+
+export interface NormalizedQuantity {
+  /** Matched surface substring in the original text. */
+  raw: string;
+  /** Numeric value in its normalized display unit (e.g., 1.5万 -> 15000, 4周 -> 4, 96.4% -> 96.4). */
+  normalizedNumber: number;
+  /** Upper bound in display unit when the expression is a range (e.g., 4-6周 -> 6). */
+  rangeHigh?: number;
+  /** Value converted into the dimension's canonical base unit for cross-unit comparison. */
+  canonicalValue: number;
+  /** Upper bound in canonical base unit for range expressions. */
+  canonicalHigh?: number;
+  /** Canonical display unit (e.g., '%', '周', '元', 'ms', '家', ''). */
+  unit: string;
+  /** Semantic dimension to avoid comparing incompatible units. */
+  dimension: QuantityDimension;
+  /** Detected inequality/equality modifier preceding or following the value. */
+  comparator: QuantityComparator;
+  startIndex: number;
+  endIndex: number;
+}
+
+export type WikiFactStatus = 'active' | 'conflicted' | 'stale';
+
+export interface WikiFactEntry {
+  id: string;
+  key: string;
+  label: string;
+  value: string;
+  unit?: string;
+  normalizedNumber?: number;
+  scope?: string;
+  asOfDate?: string;
+  pageSlug: WikiPageSlug;
+  sourceId?: string;
+  sourceName: string;
+  locator?: string;
+  quote?: string;
+  status: WikiFactStatus;
+  updatedAt: string;
+}
+
+export interface WikiFactLedger {
+  wikiId: string;
+  wikiName: string;
+  generatedAt: string;
+  entries: WikiFactEntry[];
+}
+
+export type WikiFactChangeKind = 'added' | 'updated' | 'removed';
+
+export interface WikiFactChange {
+  id: string;
+  kind: WikiFactChangeKind;
+  entryId: string;
+  key: string;
+  label: string;
+  pageSlug: WikiPageSlug;
+  scope?: string;
+  oldValue?: string;
+  newValue?: string;
+  oldUnit?: string;
+  newUnit?: string;
+  oldNormalizedNumber?: number;
+  newNormalizedNumber?: number;
+  sourceName: string;
+  locator?: string;
+  asOfDate?: string;
+}
+
+export type FactSurface = 'slide' | 'chart' | 'script';
+
+export interface FactImpactHit {
+  changeId: string;
+  factLabel: string;
+  oldValue: string;
+  newValue: string;
+  slideIndex: number; // 1-based
+  slideId?: string;
+  slideTitle: string;
+  surface: FactSurface;
+  matchedExcerpt: string;
+  suggestedEditPrompt: string;
+}
+
+export interface FactImpactTarget {
+  targetKind: 'studio' | 'deck';
+  targetId: string;
+  targetTitle: string;
+  hits: FactImpactHit[];
+}
+
+export interface FactImpactReport {
+  analyzedAt: string;
+  changes: WikiFactChange[];
+  impactedTargets: FactImpactTarget[];
+  summary: {
+    totalChanges: number;
+    impactedTargetCount: number;
+    totalHits: number;
+  };
+}
+
+export type DeckClaimSurface = 'slide' | 'chart' | 'script';
+
+export type DeckClaimCategory = 'metric' | 'commitment' | 'benchmark' | 'chart_datapoint';
+
+export interface DeckClaim {
+  id: string;
+  slideIndex: number; // 1-based
+  slideId?: string;
+  slideTitle: string;
+  surface: DeckClaimSurface;
+  category: DeckClaimCategory;
+  text: string;
+  metricValue?: string;
+  quantity?: NormalizedQuantity;
+  keywords: string[];
+  declaredSource?: string;
+}
+
+export type FactCheckStatus =
+  | 'verified'
+  | 'conflict'
+  | 'mismatch'
+  | 'redline_risk'
+  | 'unverified';
+
+export interface FactCheckEvidence {
+  kind: 'page' | 'raw' | 'qa' | 'conflict';
+  id: string;
+  label: string;
+  locator?: string;
+  sourceName?: string;
+  excerpt: string;
+  confidence: number; // 0..1
+}
+
+export interface FactCheckConflictDetail {
+  conflictId: string;
+  conflictTopic: string;
+  pageSlug: WikiPageSlug;
+  existingClaim: string;
+  existingSource: string;
+  incomingClaim: string;
+  incomingSource: string;
+}
+
+export interface FactCheckRedlineDetail {
+  clause: string;
+  reason: string;
+  pageSlug: 'stance-and-redlines';
+  sourceName?: string;
+  locator?: string;
+}
+
+export interface DeckFactCheckItem {
+  claim: DeckClaim;
+  status: FactCheckStatus;
+  reason: string;
+  expectedValue?: string;
+  evidence?: FactCheckEvidence;
+  conflict?: FactCheckConflictDetail;
+  redline?: FactCheckRedlineDetail;
+  refinedByLlm?: boolean;
+}
+
+export interface DeckFactCheckSummary {
+  total: number;
+  verified: number;
+  conflict: number;
+  mismatch: number;
+  redlineRisk: number;
+  unverified: number;
+}
+
+export interface DeckFactCheckReport {
+  checkedAt: string;
+  wikiId: string;
+  wikiName: string;
+  targetKind?: 'studio' | 'deck' | 'claims';
+  targetId?: string;
+  targetTitle?: string;
+  summary: DeckFactCheckSummary;
+  items: DeckFactCheckItem[];
+  llmError?: string;
+}
+
+export interface RawDocumentInput {
+  sourceId: string;
+  name: string;
+  text: string;
+}
+
+export interface WikiPageSnapshotDetail {
+  snapshot: WikiPageSnapshot;
+  markdown: string;
+}
+
+export interface WikiDeleteSourceDetailedResult {
+  wiki: WikiDetail | null;
+  removedFactLines: number;
+  updatedCitationLines: number;
+  removedConflicts: number;
+  affectedSlugs: WikiPageSlug[];
+}
+
+export interface StudioBackflowBriefCandidate {
+  name: string;
+  chars: number;
+  contentHash: string;
+  alreadyInWiki: boolean;
+  matchedSourceId?: string;
+  matchedSourceName?: string;
+}
+
+export interface StudioBackflowBriefOptions {
+  fileNames?: string[];
+  targetWikiId?: string;
+  force?: boolean;
+}
+
+export interface StudioBriefBackflowResult {
+  wikiId: string;
+  wikiName: string;
+  ingestedNames: string[];
+  skippedNames: string[];
+  conflictCount: number;
+  warnings: string[];
+  wiki: WikiDetail | null;
 }

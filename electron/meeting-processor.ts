@@ -224,18 +224,101 @@ export function formatTranscriptForLlm(session: MeetingSession): string {
   return lines.join('\n');
 }
 
+const MAX_WIKI_SNAPSHOT_TOTAL_CHARS = 24_000;
+const MAX_WIKI_SNAPSHOT_PAGE_CHARS = 8_000;
+
+function trimMarkdownPreservingSections(markdown: string, maxChars: number): string {
+  const trimmed = markdown.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+
+  // Split by Markdown section headings so we keep complete sections + tail additions instead of blindly chopping
+  const sections = trimmed.split(/\n(?=#{1,3}\s+)/);
+  const kept: string[] = [];
+  let used = 0;
+  const tailReserve = Math.min(1_200, Math.floor(maxChars * 0.22));
+  const headBudget = Math.max(500, maxChars - tailReserve - 60);
+
+  for (const sec of sections) {
+    if (used + sec.length + 1 <= headBudget) {
+      kept.push(sec);
+      used += sec.length + 1;
+    } else if (kept.length === 0) {
+      kept.push(sec.slice(0, headBudget).trimEnd());
+      used = headBudget;
+      break;
+    } else {
+      break;
+    }
+  }
+
+  const headBlock = kept.join('\n').trimEnd();
+  if (headBlock.length >= trimmed.length) return trimmed;
+
+  // Preserve the tail of the page as well (recently appended facts/conflicts often live near the bottom)
+  const remaining = trimmed.slice(headBlock.length).trim();
+  if (remaining.length <= tailReserve) {
+    return `${headBlock}\n${remaining}`;
+  }
+  const tailSlice = remaining.slice(-tailReserve);
+  const cleanTailIdx = tailSlice.indexOf('\n');
+  const tail = cleanTailIdx >= 0 && cleanTailIdx < 200 ? tailSlice.slice(cleanTailIdx + 1).trim() : tailSlice.trim();
+  return `${headBlock}\n\n…（中段省略，本页共 ${trimmed.length} 字）…\n\n${tail}`;
+}
+
 export function formatWikiSnapshotForLlm(wiki: WikiDetail | null): string {
   if (!wiki) return '（当前会议尚未关联具体项目知识库）';
   const parts: string[] = [`项目名称：${wiki.name}`];
   if (wiki.description) parts.push(`项目简介：${wiki.description}`);
   parts.push('');
+
+  const filledPages = wiki.pages.filter((p) => !isPlaceholderPage(p.markdown));
+  const totalFilledChars = filledPages.reduce((sum, p) => sum + p.markdown.trim().length, 0);
+
+  // When the entire wiki fits inside the 24k total budget, send every page in FULL without slicing.
+  // Otherwise, allocate generous per-page budgets (up to ~8k+ chars) with section-preserving head+tail trim.
+  const pageBudgets = new Map<WikiPageSlug, number>();
+  if (totalFilledChars <= MAX_WIKI_SNAPSHOT_TOTAL_CHARS) {
+    for (const p of filledPages) {
+      pageBudgets.set(p.slug, p.markdown.trim().length);
+    }
+  } else {
+    let remainingBudget = MAX_WIKI_SNAPSHOT_TOTAL_CHARS;
+    const stance = filledPages.find((p) => p.slug === 'stance-and-redlines');
+    if (stance) {
+      const stanceAlloc = Math.min(stance.markdown.trim().length, 5_000);
+      pageBudgets.set('stance-and-redlines', stanceAlloc);
+      remainingBudget -= stanceAlloc;
+    }
+    const others = filledPages.filter((p) => p.slug !== 'stance-and-redlines');
+    const othersTotal = others.reduce((sum, p) => sum + p.markdown.trim().length, 0) || 1;
+    const fairShare = others.length > 0 ? Math.floor(remainingBudget / others.length) : MAX_WIKI_SNAPSHOT_PAGE_CHARS;
+    for (const p of others) {
+      const natural = p.markdown.trim().length;
+      const proportional = Math.floor((natural / othersTotal) * remainingBudget);
+      const alloc = Math.min(natural, Math.max(Math.min(natural, 4_000), Math.min(MAX_WIKI_SNAPSHOT_PAGE_CHARS, Math.max(fairShare, proportional))));
+      pageBudgets.set(p.slug, alloc);
+    }
+  }
+
   for (const page of wiki.pages) {
-    const body = isPlaceholderPage(page.markdown) ? '（空页）' : page.markdown.slice(0, 2500);
+    const body = isPlaceholderPage(page.markdown)
+      ? '（空页）'
+      : trimMarkdownPreservingSections(page.markdown, pageBudgets.get(page.slug) ?? MAX_WIKI_SNAPSHOT_PAGE_CHARS);
     parts.push(`### ${page.slug}（${page.title}）\n${body}`);
   }
+
+  if (wiki.conflicts.length > 0) {
+    parts.push('\n### 当前待裁决口径冲突（供核对，避免重复登记相同冲突）');
+    for (const c of wiki.conflicts.slice(0, 10)) {
+      parts.push(
+        `- [${c.pageSlug}] ${c.topic}：原口径（${c.existingSource}）${c.existingClaim} ⇄ 新口径（${c.incomingSource}）${c.incomingClaim}`,
+      );
+    }
+  }
+
   if (wiki.qaItems.length > 0) {
     parts.push('\n### 已有项目问题库（避免完全重复提取）');
-    for (const q of wiki.qaItems.slice(0, 25)) {
+    for (const q of wiki.qaItems.slice(0, 40)) {
       parts.push(`- [${q.badge}] ${q.question}`);
     }
   }

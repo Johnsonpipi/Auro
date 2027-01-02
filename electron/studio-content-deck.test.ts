@@ -15,7 +15,7 @@ import {
   isAutoLayout,
   reconcileDeckChrome,
 } from './ppt-styles';
-import { buildInitialUserContext, runStudioAgent, StudioAgentHost } from './studio-agent';
+import { buildInitialUserContextParts, runStudioAgent, StudioAgentHost } from './studio-agent';
 import { StudioService } from './studio-service';
 import { writeDeckHtmlFromProject } from './studio-store';
 import type {
@@ -276,7 +276,7 @@ test('buildGeneratingSlideSection & buildStandardPageShell across all 8 built-in
   }
 });
 
-test('20-page outline (~9.3k chars) is inlined in full in buildInitialUserContext and preserved 1:1 with auto layouts in write_outline', async () => {
+test('20-page outline (~9.3k chars) is inlined in full in buildInitialUserContextParts and preserved 1:1 with auto layouts in write_outline', async () => {
   const project = createBaseProject('contentdeck20');
   const mdText = buildTwentyPageMarkdownOutline();
   assert.ok(mdText.length >= 4500 && mdText.length <= 36_000, `Outline length=${mdText.length}`);
@@ -296,7 +296,7 @@ test('20-page outline (~9.3k chars) is inlined in full in buildInitialUserContex
   });
 
   const { host } = createMockHost(project);
-  const initialCtx = buildInitialUserContext({
+  const initialCtxParts = buildInitialUserContextParts({
     host,
     mode: 'chat',
     userPrompt: '制作这个解决方案PPT',
@@ -304,6 +304,7 @@ test('20-page outline (~9.3k chars) is inlined in full in buildInitialUserContex
     signal: new AbortController().signal,
     onTurnUpdate: () => {},
   });
+  const initialCtx = `${initialCtxParts.staticPrefix}\n\n${initialCtxParts.dynamicSuffix}`;
 
   assert.match(initialCtx, /### 已挂载参考文档全文/);
   assert.match(initialCtx, /P01-ANCHOR/);

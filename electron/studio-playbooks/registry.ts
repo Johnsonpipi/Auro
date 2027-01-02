@@ -352,14 +352,6 @@ export function resolveCustomPlaybookDir(playbookId: string): string | null {
   return existsSync(path.join(dir, 'manifest.json')) ? dir : null;
 }
 
-export function listDeckPlaybookIds(): DeckPlaybookId[] {
-  return [...ensurePlaybookMap().keys()];
-}
-
-export function isValidPlaybookId(id: unknown): id is DeckPlaybookId {
-  return typeof id === 'string' && isSafePlaybookId(id) && ensurePlaybookMap().has(id.trim());
-}
-
 export function resolveValidPlaybookId(raw: unknown): DeckPlaybookId | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();

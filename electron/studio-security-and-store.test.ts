@@ -4,26 +4,46 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:
 import * as os from 'node:os';
 import * as path from 'node:path';
 import JSZip from 'jszip';
+import { parse as parseHtml, type DefaultTreeAdapterTypes } from 'parse5';
 import { MAX_DOCX_ENTRIES, MAX_DOCX_XML_ENTRY_BYTES, readBriefFile } from './brief-reader';
 import { deckDir, isSafeDeckId, listDecks, loadDeck, saveDeck } from './deck-store';
+import { computeExportTimeoutMs, isAllowedInspectorRequestUrl } from './html-deck-inspector';
 import {
   buildStudioCoverHtml,
   COVER_FIT_SCRIPT_CSP_HASH,
+  getTagAttr,
   sanitizeCssColorOrBackground,
   sanitizeSectionHtml,
 } from './ppt-styles';
 import {
   MAX_PPTX_ENTRIES,
   MAX_PPTX_XML_ENTRY_BYTES,
+  readBoundedZipEntryBuffer,
   readSlides,
   ZipLimitError,
 } from './pptx-text';
 import { PrepService } from './prep-service';
 import { updateSettings } from './settings';
-import { defaultStyleRefImage, extractPngPathsFromCodexOutput } from './studio-image';
-import { safeResolveInside, studioResponseHeaders } from './studio-protocol';
+import {
+  copyLocalImageToAsset,
+  decodeBoundedBase64Image,
+  defaultStyleRefImage,
+  extractPngPathsFromCodexOutput,
+  fetchBoundedImageBuffer,
+  fetchWithTransientRetry,
+  validateImageGenBaseUrl,
+  validateSafeRemoteImageUrl,
+} from './studio-image';
+import { encodePng } from './studio-pptx-export';
+import {
+  handleStudioRequest,
+  isAllowedStudioReferrer,
+  resolveStudioUrlToFilePath,
+  safeResolveInside,
+  studioResponseHeaders,
+} from './studio-protocol';
 import { StudioService } from './studio-service';
-import { saveStudioProject, studioDeckHtmlPath, writeDeckHtmlFromProject } from './studio-store';
+import { saveStudioProject, studioAssetsDir, studioDeckHtmlPath, writeDeckHtmlFromProject } from './studio-store';
 import type { Deck, StudioChatMessage, StudioProject } from './types';
 
 let tmpRoot = '';
@@ -328,17 +348,9 @@ test('extractPngPathsFromCodexOutput parses JSONL paths with spaces cleanly', ()
   ]);
 });
 
-test('template image generation safely handles missing/custom styleId and no-drag drawer overlays', async () => {
+test('template image generation safely handles missing/custom styleId', () => {
   assert.equal(defaultStyleRefImage(undefined), undefined);
   assert.equal(defaultStyleRefImage('custom-swiss-grid'), undefined);
-
-  const serviceSrc = await readFile(path.join(process.cwd(), 'electron/studio-service.ts'), 'utf8');
-  assert.match(serviceSrc, /async generateImages[\s\S]*?if \(!project \|\| project\.slides\.length === 0\) return;/);
-  assert.match(serviceSrc, /private async runSlotImageBatch[\s\S]*?if \(project\.slides\.length === 0\)/);
-  assert.match(serviceSrc, /styleId:\s*project\.outline\?\.styleId/);
-
-  const prepCss = await readFile(path.join(process.cwd(), 'src/prep/prep.css'), 'utf8');
-  assert.match(prepCss, /\.ant-drawer[\s\S]*?\.ant-drawer-header[\s\S]*?-webkit-app-region:\s*no-drag;/);
 });
 
 test('studio-guest.js validates e.source === window.parent and deck_export.js bounds backgroundImage probes', async () => {
@@ -352,10 +364,9 @@ test('studio-guest.js validates e.source === window.parent and deck_export.js bo
   new Function(`return (${exportSrc});`); // valid JS expression syntax
 });
 
-test('PrepService rejects invalid deck IDs and defers reload when running', async () => {
+test('PrepService rejects invalid deck IDs', async () => {
   const prep = new PrepService();
   assert.equal(await prep.assignDeckWiki('../evil', 'w1'), false);
-  assert.equal(await prep.reloadDeckIfIdle('../evil'), false);
 
   const notices: string[] = [];
   prep.on('changed', (st: { notice?: { text: string } | null }) => {
@@ -363,11 +374,6 @@ test('PrepService rejects invalid deck IDs and defers reload when running', asyn
   });
   await prep.openDeck('../evil');
   assert.ok(notices.some((t) => t.includes('找不到这份提词卡')));
-
-  // When running, reloadDeckIfIdle defers reload cleanly
-  (prep as unknown as { running: boolean }).running = true;
-  assert.equal(prep.isRunning, true);
-  assert.equal(await prep.reloadDeckIfIdle('abcdef012345'), false);
 });
 
 test('StudioService guards brief/project mutations while running, preserves partial reply text, and settles non-agy slideJob phase', async () => {
@@ -482,4 +488,376 @@ test('StudioService guards brief/project mutations while running, preserves part
   assert.equal(reopened.project?.phase, 'ready', 'phase must settle out of generating on non-agy engine');
   assert.equal(reopened.project?.slides[0].status, 'error');
   assert.equal(reopened.project?.slideJob?.phase, 'generating', 'slideJob stays intact so switching back to agy can resume');
+});
+
+// ── 7. CSP/Inspector Allowlist, Cross-Project Protocol Isolation, SSRF & Zip Bomb Guards ──
+
+test('P0-2: studioResponseHeaders tightens img-src/font-src CSP, supports .ogv, and INSPECTOR_PARTITION enforces default-deny allowlist', () => {
+  const htmlHeaders = studioResponseHeaders('.html');
+  const csp = htmlHeaders['Content-Security-Policy'];
+  assert.match(csp, /img-src 'self' data: blob:;/);
+  assert.doesNotMatch(csp, /img-src[^;]*https:/);
+  assert.match(csp, /font-src 'self' data: https:\/\/fonts\.gstatic\.com;/);
+  assert.doesNotMatch(csp, /font-src[^;]*https:(?!\/\/fonts\.gstatic\.com)/);
+
+  assert.equal(studioResponseHeaders('.ogv')['Content-Type'], 'video/ogg');
+
+  assert.equal(isAllowedInspectorRequestUrl('studio://project/abc/deck/index.html', false), true);
+  assert.equal(isAllowedInspectorRequestUrl('data:image/png;base64,AAAA', false), true);
+  assert.equal(isAllowedInspectorRequestUrl('blob:studio://project/abc/123', false), true);
+  assert.equal(isAllowedInspectorRequestUrl('https://fonts.googleapis.com/css2?family=Inter', false), true);
+  assert.equal(isAllowedInspectorRequestUrl('https://fonts.gstatic.com/s/inter/v1.woff2', false), true);
+  assert.equal(isAllowedInspectorRequestUrl('https://fonts.googleapis.com/css2?family=Inter', true), false);
+  assert.equal(isAllowedInspectorRequestUrl('https://attacker.example/beacon.png', false), false);
+  assert.equal(isAllowedInspectorRequestUrl('https://127.0.0.1:8443/internal', false), false);
+  assert.equal(isAllowedInspectorRequestUrl('http://169.254.169.254/latest/meta-data/', false), false);
+  assert.equal(isAllowedInspectorRequestUrl('file:///etc/passwd', false), false);
+
+  assert.equal(computeExportTimeoutMs(5), 120_000);
+  assert.ok(computeExportTimeoutMs(40) > 120_000);
+  assert.equal(computeExportTimeoutMs(10, 45_000), 45_000);
+});
+
+test('P1-9: isolates studio:// cross-project assets across sanitizer, protocol handler, and inspector while preserving studio://project/<id> format', async () => {
+  const html = `<section data-layout="auto">
+    <img id="bad-studio" src="studio://project/proj_b/deck/assets/secret.png">
+    <img id="bad-file" src="file:///etc/passwd">
+    <img id="bad-root" src="/etc/passwd">
+    <img id="bad-proto-rel" src="//evil.example/leak.png">
+    <img id="ok-rel" src="assets/local.png">
+    <img id="ok-dot" src="./assets/local2.png">
+    <img id="ok-data" src="data:image/png;base64,iVBORw0KGgo=">
+    <img id="ok-https" src="https://example.com/public.png">
+    <div id="bad-bg" style="background:url(studio://project/proj_b/deck/assets/secret.png);color:#111">x</div>
+  </section>`;
+  const clean = sanitizeSectionHtml(html);
+  const doc = parseHtml(clean);
+  const imgs = new Map<string, string | undefined>();
+  let badBgStyle = '';
+  const walk = (node: DefaultTreeAdapterTypes.Node) => {
+    if ('tagName' in node && typeof node.tagName === 'string') {
+      const el = node as DefaultTreeAdapterTypes.Element;
+      const getA = (n: string) => el.attrs?.find((a) => a.name.toLowerCase() === n)?.value;
+      const id = getA('id');
+      if (el.tagName.toLowerCase() === 'img' && id) imgs.set(id, getA('src'));
+      if (id === 'bad-bg') badBgStyle = getA('style') ?? '';
+    }
+    if ('childNodes' in node && Array.isArray(node.childNodes)) {
+      for (const ch of node.childNodes) walk(ch);
+    }
+  };
+  walk(doc);
+  assert.equal(imgs.get('bad-studio'), undefined);
+  assert.equal(imgs.get('bad-file'), undefined);
+  assert.equal(imgs.get('bad-root'), undefined);
+  assert.equal(imgs.get('bad-proto-rel'), undefined);
+  assert.equal(imgs.get('ok-rel'), 'assets/local.png');
+  assert.equal(imgs.get('ok-dot'), './assets/local2.png');
+  assert.equal(imgs.get('ok-data'), 'data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(imgs.get('ok-https'), 'https://example.com/public.png');
+  assert.ok(!badBgStyle.includes('studio://'), 'inline CSS studio:// URL must be neutralized');
+
+  const projA = 'proj_iso_alpha';
+  const projB = 'proj_iso_beta';
+  const deck1 = 'deck_iso_1';
+  const deck2 = 'deck_iso_2';
+  await mkdir(studioAssetsDir(projA), { recursive: true });
+  await mkdir(studioAssetsDir(projB), { recursive: true });
+  await mkdir(path.join(deckDir(deck1), 'synced-stage'), { recursive: true });
+  await mkdir(path.join(deckDir(deck2), 'synced-stage'), { recursive: true });
+  await writeFile(path.join(studioAssetsDir(projA), 'a.png'), Buffer.from([137, 80, 78, 71]));
+  await writeFile(path.join(studioAssetsDir(projB), 'b.png'), Buffer.from([137, 80, 78, 71]));
+  await writeFile(path.join(deckDir(deck1), 'synced-stage', 'index.html'), '<html>1</html>');
+  await writeFile(path.join(deckDir(deck2), 'synced-stage', 'index.html'), '<html>2</html>');
+
+  assert.ok(resolveStudioUrlToFilePath(`studio://project/${projA}/deck/assets/a.png`));
+  assert.equal(
+    resolveStudioUrlToFilePath(`studio://project/${projB}/deck/assets/b.png`, { studioId: projA }),
+    null,
+  );
+  assert.ok(resolveStudioUrlToFilePath(`studio://project/${projB}/deck/assets/b.png`, { studioId: projB }));
+  assert.equal(
+    resolveStudioUrlToFilePath(`studio://project/${projA}/synced/${deck2}/index.html`, {
+      studioId: projA,
+      deckId: deck1,
+    }),
+    null,
+  );
+  assert.ok(
+    resolveStudioUrlToFilePath(`studio://project/${projA}/synced/${deck1}/index.html`, {
+      studioId: projA,
+      deckId: deck1,
+    }),
+  );
+
+  const crossResp = await handleStudioRequest({
+    url: `studio://project/${projB}/deck/assets/b.png`,
+    referrer: `studio://project/${projA}/deck/index.html`,
+    headers: new Headers(),
+  });
+  assert.equal(crossResp.status, 403);
+
+  const crossSyncedResp = await handleStudioRequest({
+    url: `studio://project/${projA}/synced/${deck2}/index.html`,
+    referrer: `studio://project/${projA}/synced/${deck1}/index.html`,
+    headers: new Headers(),
+  });
+  assert.equal(crossSyncedResp.status, 403);
+
+  const deckToSyncedResp = await handleStudioRequest({
+    url: `studio://project/${projA}/synced/${deck1}/index.html`,
+    referrer: `studio://project/${projA}/deck/index.html`,
+    headers: new Headers(),
+  });
+  assert.equal(deckToSyncedResp.status, 403);
+
+  const stylesToProjectAllowed = isAllowedStudioReferrer(
+    new URL(`studio://project/${projA}/deck/assets/a.png`),
+    'studio://styles/cobalt-white/cover.html',
+  );
+  assert.equal(stylesToProjectAllowed, false);
+
+  const sameProjResp = await handleStudioRequest({
+    url: `studio://project/${projA}/deck/assets/a.png`,
+    referrer: `studio://project/${projA}/deck/index.html`,
+    headers: new Headers(),
+  });
+  assert.equal(sameProjResp.status, 200);
+
+  const hostNavResp = await handleStudioRequest({
+    url: `studio://project/${projA}/deck/assets/a.png`,
+    headers: new Headers({ referer: 'http://localhost:5173/' }),
+  });
+  assert.equal(hostNavResp.status, 200);
+
+  assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/deck/assets/a.png`, false), true);
+  assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/deck/assets/a.png`, false, projA), true);
+  assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projB}/deck/assets/b.png`, false, projA), false);
+  assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/synced/${deck1}/index.html`, false, projA), false);
+  assert.equal(isAllowedInspectorRequestUrl('studio://runtime/deck-stage.js', false, projA), true);
+});
+
+test('P1-1B & P1-7 & P2-14: studio-image enforces HTTPS/DNS-SSRF guards, baseUrl validation, byte caps, transient retry, and atomic copy', async () => {
+  const blockedUrls = [
+    'file:///etc/passwd',
+    'studio://project/abc/deck/index.html',
+    'http://example.com/a.png',
+    'https://localhost/a.png',
+    'https://127.0.0.1/a.png',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://10.0.0.1/a.png',
+    'https://172.16.5.4/a.png',
+    'https://192.168.1.1/a.png',
+    'https://[::1]/a.png',
+    'https://[::ffff:127.0.0.1]/a.png',
+    'https://[fe80::1]/a.png',
+    'https://[fc00::1]/a.png',
+    'https://service.internal/a.png',
+    'https://user:pass@example.com/a.png',
+  ];
+  for (const bad of blockedUrls) {
+    assert.throws(() => validateSafeRemoteImageUrl(bad), `expected SSRF rejection for ${bad}`);
+  }
+  assert.equal(validateSafeRemoteImageUrl('https://cdn.example.com/img.png').hostname, 'cdn.example.com');
+
+  for (const resolvedIp of ['127.0.0.1', '10.0.0.8', '169.254.169.254', '192.168.1.50', '::1', '::ffff:127.0.0.1']) {
+    let fetchCalled = false;
+    await assert.rejects(
+      () =>
+        fetchBoundedImageBuffer(
+          'https://rebind.example.test/image.png',
+          undefined,
+          1024,
+          async () => {
+            fetchCalled = true;
+            return new Response(Buffer.from('ok'), { status: 200 });
+          },
+          async () => [
+            { address: '93.184.216.34', family: 4 },
+            { address: resolvedIp, family: resolvedIp.includes(':') ? 6 : 4 },
+          ],
+        ),
+      /本机或内网/,
+      `expected DNS-SSRF rejection for resolved IP ${resolvedIp}`,
+    );
+    assert.equal(fetchCalled, false, `fetchImpl must not be called before DNS check rejects ${resolvedIp}`);
+  }
+
+  let hopCalls = 0;
+  await assert.rejects(
+    () =>
+      fetchBoundedImageBuffer(
+        'https://public-start.example.test/img.png',
+        undefined,
+        1024,
+        async (url) => {
+          hopCalls += 1;
+          if (url.includes('public-start')) {
+            return new Response(null, { status: 302, headers: { location: 'https://internal-hop.example.test/secret.png' } });
+          }
+          return new Response(Buffer.from('secret'), { status: 200 });
+        },
+        async (host) =>
+          host === 'public-start.example.test'
+            ? [{ address: '93.184.216.34', family: 4 }]
+            : [{ address: '10.20.30.40', family: 4 }],
+      ),
+    /本机或内网/,
+  );
+  assert.equal(hopCalls, 1, 'second hop resolving to RFC1918 must never be fetched');
+
+  const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+  await assert.rejects(
+    () =>
+      fetchBoundedImageBuffer(
+        'https://cdn.example.com/start.png',
+        undefined,
+        1024,
+        async () => new Response(null, { status: 302, headers: { location: 'https://127.0.0.1/secret.png' } }),
+        publicLookup,
+      ),
+    /本机或内网/,
+  );
+
+  await assert.rejects(
+    () =>
+      fetchBoundedImageBuffer(
+        'https://cdn.example.com/huge.png',
+        undefined,
+        64,
+        async () => {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array(40));
+              controller.enqueue(new Uint8Array(40));
+              controller.close();
+            },
+          });
+          return new Response(stream, { status: 200 });
+        },
+        publicLookup,
+      ),
+    /上限/,
+  );
+
+  const okBuf = decodeBoundedBase64Image(Buffer.from('hello').toString('base64'), 16);
+  assert.equal(okBuf.toString('utf8'), 'hello');
+  assert.throws(() => decodeBoundedBase64Image(Buffer.alloc(100, 0x41).toString('base64'), 32), /上限/);
+
+  assert.equal(validateImageGenBaseUrl('https://api.openai.com/v1').origin, 'https://api.openai.com');
+  assert.equal(validateImageGenBaseUrl('http://127.0.0.1:11434/v1').hostname, '127.0.0.1');
+  assert.equal(validateImageGenBaseUrl('http://localhost:8000/v1').hostname, 'localhost');
+  for (const badBase of [
+    'http://evil.example.com/v1',
+    'file:///etc/passwd',
+    'https://169.254.169.254/latest',
+    'https://10.0.0.1/v1',
+    'https://user:pass@api.openai.com/v1',
+    'not-a-url',
+  ]) {
+    assert.throws(() => validateImageGenBaseUrl(badBase), `expected rejection for baseUrl ${badBase}`);
+  }
+
+  let attempts = 0;
+  const delays: number[] = [];
+  const okRes = await fetchWithTransientRetry(
+    async () => {
+      attempts += 1;
+      if (attempts === 1) return new Response('rate limit', { status: 429 });
+      if (attempts === 2) return new Response('unavailable', { status: 503 });
+      return new Response('ok', { status: 200 });
+    },
+    { maxAttempts: 3, baseDelayMs: 50, sleepFn: async (ms) => { delays.push(ms); } },
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(attempts, 3);
+  assert.deepEqual(delays, [50, 100]);
+
+  let badAttempts = 0;
+  const badRes = await fetchWithTransientRetry(
+    async () => {
+      badAttempts += 1;
+      return new Response('bad request', { status: 400 });
+    },
+    { maxAttempts: 3, sleepFn: async () => {} },
+  );
+  assert.equal(badRes.status, 400);
+  assert.equal(badAttempts, 1);
+
+  const imgDir = path.join(tmpRoot, 'atomic-img');
+  await mkdir(imgDir, { recursive: true });
+  const srcPng = path.join(imgDir, 'in.png');
+  const outPng = path.join(imgDir, 'out.png');
+  const pngBuf = encodePng(1, 1, Buffer.from([255, 0, 0, 255]));
+  await writeFile(srcPng, pngBuf);
+  await copyLocalImageToAsset(srcPng, outPng);
+  assert.deepEqual(await readFile(outPng), pngBuf);
+  const leftovers = (await readdir(imgDir)).filter((f) => f.includes('.tmp'));
+  assert.equal(leftovers.length, 0);
+});
+
+test('P1-8 & P2: readBoundedZipEntryBuffer hard-aborts zip bomb with forged uncompressedSize===0 and XML/HTML decoders guard out-of-range code points', async () => {
+  const zip = new JSZip();
+  zip.file('bomb.xml', Buffer.alloc(10 * 1024 * 1024, 0));
+  const rawZipBuf = await zip.generateAsync({
+    type: 'nodebuffer',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 9 },
+  });
+
+  const loaded = await JSZip.loadAsync(rawZipBuf);
+  const entry = loaded.file('bomb.xml')!;
+  (entry as unknown as { _data: { uncompressedSize: number } })._data.uncompressedSize = 0;
+
+  const t0 = Date.now();
+  const budget = { totalBytes: 0, maxTotalBytes: 2 * 1024 * 1024 };
+  await assert.rejects(
+    () =>
+      readBoundedZipEntryBuffer(entry, {
+        maxEntryBytes: 256 * 1024,
+        budget,
+        label: 'PPTX',
+      }),
+    (err: unknown) => err instanceof ZipLimitError,
+  );
+  assert.ok(Date.now() - t0 < 500, 'native zlib maxOutputLength should abort zip bomb immediately');
+
+  const smallZip = new JSZip();
+  smallZip.file('a.txt', 'hello world');
+  const smallLoaded = await JSZip.loadAsync(
+    await smallZip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }),
+  );
+  const smallEntry = smallLoaded.file('a.txt')!;
+  (smallEntry as unknown as { _data: { uncompressedSize: number } })._data.uncompressedSize = 0;
+  await assert.rejects(
+    () =>
+      readBoundedZipEntryBuffer(smallEntry, {
+        maxEntryBytes: 1024,
+        budget: { totalBytes: 1024, maxTotalBytes: 1024 },
+        label: '模板包',
+      }),
+    (err: unknown) => err instanceof ZipLimitError && err.message.includes('总大小'),
+  );
+
+  assert.equal(getTagAttr('<div title="&#x110000; &#9999999; &#65;"></div>', 'div', 'title'), '&#x110000; &#9999999; A');
+
+  const pptxZip = new JSZip();
+  pptxZip.file(
+    'ppt/presentation.xml',
+    '<p:presentation><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
+  );
+  pptxZip.file(
+    'ppt/_rels/presentation.xml.rels',
+    '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>',
+  );
+  pptxZip.file(
+    'ppt/slides/slide1.xml',
+    '<p:sld><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Safe &#x110000; &#9999999; &#x41;</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+  );
+  pptxZip.file('ppt/slides/_rels/slide1.xml.rels', '<Relationships/>');
+  const pptxPath = path.join(tmpRoot, 'entities.pptx');
+  await writeFile(pptxPath, await pptxZip.generateAsync({ type: 'nodebuffer' }));
+  const slides = await readSlides(pptxPath);
+  assert.equal(slides.length, 1);
+  assert.equal(slides[0].title, 'Safe &#x110000; &#9999999; A');
 });

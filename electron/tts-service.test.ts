@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { setUiLocale } from './i18n';
 import {
   clearGeminiVoicesCache,
+  clearTtsMemoryCache,
   concatAudioSegments,
   concatWavBuffers,
   detectGeminiTtsLanguage,
@@ -604,4 +605,150 @@ test('Qwen voice previews use the script language independently of the interface
       { fetchImpl, skipCache: true },
     );
   }
+});
+
+function stallingTtsBodyResponse(
+  status: number,
+  contentType: string,
+  opts?: { onCancel?: () => void; initialBytes?: Uint8Array; signal?: AbortSignal },
+): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (opts?.initialBytes && opts.initialBytes.byteLength > 0) {
+        controller.enqueue(opts.initialBytes);
+      }
+      if (opts?.signal) {
+        const onAbort = () => {
+          try {
+            controller.error(opts.signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+          } catch {
+            // already closed/cancelled
+          }
+        };
+        if (opts.signal.aborted) onAbort();
+        else opts.signal.addEventListener('abort', onAbort, { once: true });
+      }
+    },
+    cancel() {
+      opts?.onCancel?.();
+    },
+  });
+  return new Response(stream, { status, headers: { 'Content-Type': contentType } });
+}
+
+test('P1-9: TTS timeout aborts stalled JSON/audio body reads across Gemini, Qwen OSS download, and OpenAI, freeing inflightSyntheses', async () => {
+  clearTtsMemoryCache();
+
+  // 1. OpenAI audio body stalls after 200 headers -> times out, frees inflightSyntheses, retry succeeds
+  let openAiAttempt = 0;
+  let openAiBodyCancelled = false;
+  const openAiFetch: typeof fetch = async () => {
+    openAiAttempt += 1;
+    if (openAiAttempt === 1) {
+      return stallingTtsBodyResponse(200, 'audio/mpeg', {
+        onCancel: () => {
+          openAiBodyCancelled = true;
+        },
+        initialBytes: new Uint8Array([0x49, 0x44, 0x33]),
+      });
+    }
+    return new Response(new Uint8Array(Buffer.alloc(200, 0xaa)), {
+      status: 200,
+      headers: { 'Content-Type': 'audio/mpeg' },
+    });
+  };
+  const oaReq = {
+    text: 'P1-9 OpenAI 音频流卡死释放去重槽测试',
+    provider: 'openai' as const,
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini-tts',
+    voice: 'coral',
+    apiKey: 'sk-tts-test',
+  };
+  await assert.rejects(
+    () => synthesizeScriptSpeech(oaReq, { fetchImpl: openAiFetch, timeoutMs: 50 }),
+    /超时/,
+  );
+  assert.equal(openAiBodyCancelled, true, 'stalled OpenAI audio reader must be cancelled on timeout');
+  const oaRetry = await synthesizeScriptSpeech(oaReq, { fetchImpl: openAiFetch, timeoutMs: 2000 });
+  assert.equal(oaRetry.mimeType, 'audio/mpeg');
+  assert.equal(openAiAttempt, 2, 'inflightSyntheses must be cleared so subsequent call executes cleanly');
+
+  // 2. DashScope Qwen OSS audio download stalls after 200 headers -> times out, frees inflightSyntheses, retry succeeds
+  let qwenOssAttempt = 0;
+  let qwenOssCancelled = false;
+  const goodWav = pcm16ToWav(Buffer.alloc(1600, 5), 24_000, 1);
+  const qwenFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('/multimodal-generation/generation')) {
+      return new Response(
+        JSON.stringify({ output: { audio: { url: 'https://oss.example.test/speech.wav' } } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    qwenOssAttempt += 1;
+    if (qwenOssAttempt === 1) {
+      return stallingTtsBodyResponse(200, 'audio/wav', {
+        onCancel: () => {
+          qwenOssCancelled = true;
+        },
+      });
+    }
+    return new Response(new Uint8Array(goodWav), {
+      status: 200,
+      headers: { 'Content-Type': 'audio/wav' },
+    });
+  };
+  const qwenReq = {
+    text: 'P1-9 百炼 OSS 音频下载卡死释放去重槽测试',
+    provider: 'qwen' as const,
+    baseUrl: 'https://dashscope.aliyuncs.com',
+    model: 'qwen3-tts-flash',
+    voice: 'Cherry',
+    apiKey: 'sk-qwen-tts',
+  };
+  await assert.rejects(
+    () => synthesizeScriptSpeech(qwenReq, { fetchImpl: qwenFetch, timeoutMs: 50 }),
+    /超时/,
+  );
+  assert.equal(qwenOssCancelled, true, 'stalled Qwen OSS download stream must be cancelled on timeout');
+  const qwenRetry = await synthesizeScriptSpeech(qwenReq, { fetchImpl: qwenFetch, timeoutMs: 2000 });
+  assert.equal(qwenRetry.mimeType, 'audio/wav');
+  assert.equal(qwenOssAttempt, 2);
+
+  // 3. Gemini TTS JSON response body stalls after 200 headers -> times out, frees inflightSyntheses, retry succeeds
+  let geminiAttempt = 0;
+  const rawPcm = Buffer.alloc(1200, 9);
+  const geminiFetch: typeof fetch = async (_url, init) => {
+    geminiAttempt += 1;
+    if (geminiAttempt === 1) {
+      return stallingTtsBodyResponse(200, 'application/json', { signal: init?.signal ?? undefined });
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [{ inlineData: { mimeType: 'audio/L16;codec=pcm;rate=24000', data: rawPcm.toString('base64') } }],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+  const geminiReq = {
+    text: 'P1-9 Gemini JSON 响应体卡死测试',
+    provider: 'gemini' as const,
+    model: 'gemini-2.5-flash-preview-tts',
+    voice: 'Kore',
+    apiKey: 'AIza-tts-test',
+  };
+  await assert.rejects(
+    () => synthesizeScriptSpeech(geminiReq, { fetchImpl: geminiFetch, timeoutMs: 50 }),
+    /超时/,
+  );
+  const geminiRetry = await synthesizeScriptSpeech(geminiReq, { fetchImpl: geminiFetch, timeoutMs: 2000 });
+  assert.equal(geminiRetry.mimeType, 'audio/wav');
+  assert.equal(geminiAttempt, 2);
 });

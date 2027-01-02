@@ -1,9 +1,11 @@
 import { displayQaBadge } from '../../../electron/wiki-locale';
-import { tr } from '../../../electron/i18n';
+import { tr, uiLocale } from '../../../electron/i18n';
 import { useUiLocale } from '../../shared/useUiLocale';
 import {
   RiAddLine,
+  RiArrowGoBackLine,
   RiArrowRightUpLine,
+  RiBarChartBoxLine,
   RiChat3Line,
   RiChatQuoteLine,
   RiCheckLine,
@@ -15,26 +17,35 @@ import {
   RiFileCopyLine,
   RiFileTextLine,
   RiFolderOpenLine,
+  RiHistoryLine,
   RiLoader4Line,
+  RiRefreshLine,
   RiRobot2Line,
   RiSearchLine,
   RiStickyNoteAddLine,
+  RiTimeLine,
   RiUploadCloud2Line,
 } from '@remixicon/react';
-import { Dropdown, Input, Popconfirm, Tooltip } from 'antd';
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { App as AntApp, Button, Dropdown, Input, Modal, Popconfirm, Tooltip } from 'antd';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFileDrop } from '../shared/useFileDrop';
 import { createPortal } from 'react-dom';
 import type {
   AssetKind,
   MeetingListItem,
   WikiDetail,
+  WikiFactEntry,
+  WikiFactLedger,
   WikiPageSlug,
+  WikiPageSnapshot,
+  WikiPageSnapshotDetail,
   WikiPathTarget,
   WikiQaItem,
+  WikiRawSource,
   WikiSummary,
   WikiTaskStatus,
 } from '../../../electron/types';
+import { api } from '../../api';
 import { ErrorBoundary } from '../../shared/ErrorBoundary';
 import { isOverlayElementVisible } from '../../shared/overlayGuard';
 import { AssetBrowser } from '../assets/AssetBrowser';
@@ -45,6 +56,7 @@ import {
   type StagedUploadItem,
 } from '../assets/AssetUploadModal';
 import { ChatText } from '../studio/ChatText';
+import { formatRelativeTime } from '../studio/StudioHub';
 import { isWindowsChrome } from '../../shared/platform';
 import { ProjectMeetingsPane } from './ProjectMeetingsPane';
 import {
@@ -52,6 +64,55 @@ import {
   isWikiPagePlaceholder,
   type EditorialSheetTarget,
 } from './ProjectMemoryRail';
+
+const t = (zh: string, en: string) => (uiLocale() === 'en' ? en : zh);
+const STANCE_SOFT_LIMIT = 4500;
+
+function formatTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return '';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+}
+
+function describeSnapshotReason(reason?: string): { badge: string; detail?: string; tone: 'neutral' | 'primary' | 'warn' } {
+  const raw = (reason ?? '').trim();
+  if (!raw) return { badge: t('历史快照', 'Snapshot'), tone: 'neutral' };
+  if (raw === 'manual') return { badge: t('手动保存', 'Manual save'), tone: 'neutral' };
+  if (raw === 'before-restore') return { badge: t('恢复前备份', 'Pre-restore backup'), tone: 'neutral' };
+  if (raw.startsWith('compile:')) {
+    return { badge: t('AI 编译', 'AI compile'), detail: raw.slice('compile:'.length).trim() || undefined, tone: 'primary' };
+  }
+  if (raw.startsWith('meeting:')) {
+    return { badge: t('会议入库', 'Meeting commit'), detail: raw.slice('meeting:'.length).trim() || undefined, tone: 'primary' };
+  }
+  if (raw.startsWith('conflict:')) {
+    return { badge: t('冲突裁决', 'Conflict resolution'), detail: raw.slice('conflict:'.length).trim() || undefined, tone: 'warn' };
+  }
+  if (raw.startsWith('purge:')) {
+    return { badge: t('清理资料', 'Source purge'), detail: raw.slice('purge:'.length).trim() || undefined, tone: 'warn' };
+  }
+  return { badge: raw.slice(0, 24), tone: 'neutral' };
+}
+
+function formatFactValue(entry: WikiFactEntry): string {
+  const val = entry.value.trim();
+  const unit = entry.unit?.trim();
+  if (!unit) return val;
+  if (val.toLowerCase().endsWith(unit.toLowerCase()) || val.includes(unit)) return val;
+  return `${val} ${unit}`;
+}
+
+function cleanSheetError(err: unknown): string {
+  return String(err instanceof Error ? err.message : err ?? tr('操作失败')).replace(
+    /^Error invoking remote method '[^']+': (\w*Error: )?/,
+    '',
+  );
+}
 
 /** Overlays stacked ABOVE ProjectEditorialSheet (excludes `.wk-ed-sheet-backdrop` itself). */
 const SHEET_BLOCKING_OVERLAY_SELECTOR = [
@@ -107,13 +168,19 @@ export interface ProjectEditorialSheetProps {
   rawQuery: string;
   filteredRawSources: WikiDetail['rawSources'];
   loadingRawId: string | null;
+  checkingDeleteRawId?: string | null;
   onRawQueryChange(q: string): void;
-  onOpenRawPreview(sourceId: string): void;
-  onDeleteRaw(sourceId: string): void;
+  onOpenRawPreview(sourceId: string, locator?: string): void;
+  onRequestDeleteRaw(src: WikiRawSource): void;
   onChooseFiles(): void;
   onOpenNoteModal(): void;
   onDropFiles(paths: string[]): Promise<void>;
-  onClickSourceChip(label: string): void;
+  onClickSourceChip(label: string, locator?: string): void;
+  // Structured Fact Ledger state & actions
+  factLedger?: WikiFactLedger | null;
+  factLedgerLoading?: boolean;
+  onRefreshFactLedger?(): void;
+  onAfterRestoreSnapshot?(): void;
   // Conflicts & Meetings & Navigation
   highlightedConflictId: string | null;
   onResolveConflict(conflictId: string, choice: 'keep' | 'adopt'): void;
@@ -163,13 +230,18 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
   rawQuery,
   filteredRawSources,
   loadingRawId,
+  checkingDeleteRawId = null,
   onRawQueryChange,
   onOpenRawPreview,
-  onDeleteRaw,
+  onRequestDeleteRaw,
   onChooseFiles,
   onOpenNoteModal,
   onDropFiles,
   onClickSourceChip,
+  factLedger = null,
+  factLedgerLoading = false,
+  onRefreshFactLedger,
+  onAfterRestoreSnapshot,
   highlightedConflictId,
   onResolveConflict,
   onStartRecording,
@@ -187,12 +259,181 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
   quickIngestSlot,
 }: ProjectEditorialSheetProps) {
   useUiLocale();
+  const { message } = AntApp.useApp();
   const [highlightedRawId, setHighlightedRawId] = useState<string | null>(null);
   const rawHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rawQueryRef = useRef(rawQuery);
   rawQueryRef.current = rawQuery;
   const filteredRawSourcesRef = useRef(filteredRawSources);
   filteredRawSourcesRef.current = filteredRawSources;
+
+  // ── Page History Snapshots Modal State ──
+  const [historyOpenSlug, setHistoryOpenSlug] = useState<WikiPageSlug | null>(null);
+  const [snapshots, setSnapshots] = useState<WikiPageSnapshot[]>([]);
+  const [snapshotsLoading, setSnapshotsLoading] = useState(false);
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState<string | null>(null);
+  const [snapshotDetail, setSnapshotDetail] = useState<WikiPageSnapshotDetail | null>(null);
+  const [snapshotDetailLoading, setSnapshotDetailLoading] = useState(false);
+  const [snapshotViewMode, setSnapshotViewMode] = useState<'preview' | 'compare'>('preview');
+  const [restoringSnapshot, setRestoringSnapshot] = useState(false);
+  const mountedRef = useRef(true);
+  const projectIdRef = useRef(project.id);
+  projectIdRef.current = project.id;
+  const listSnapSeqRef = useRef(0);
+  const readSnapSeqRef = useRef(0);
+  const restoringRef = useRef(false);
+
+  // ── Metrics / Fact Ledger Local Filter State ──
+  const [ledgerQuery, setLedgerQuery] = useState('');
+  const [ledgerFilter, setLedgerFilter] = useState<'all' | 'conflicted' | 'stale'>('all');
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      listSnapSeqRef.current += 1;
+      readSnapSeqRef.current += 1;
+      restoringRef.current = false;
+    };
+  }, []);
+
+  // Reset history modal & ledger filters when switching projects
+  useEffect(() => {
+    listSnapSeqRef.current += 1;
+    readSnapSeqRef.current += 1;
+    setHistoryOpenSlug(null);
+    setSnapshots([]);
+    setSelectedSnapshotId(null);
+    setSnapshotDetail(null);
+    setLedgerQuery('');
+    setLedgerFilter('all');
+  }, [project.id]);
+
+  // Close history modal if sheet closes or navigates away from that wiki page
+  useEffect(() => {
+    if (!target || target.section !== 'wiki' || (historyOpenSlug && target.slug !== historyOpenSlug)) {
+      setHistoryOpenSlug(null);
+    }
+  }, [target, historyOpenSlug]);
+
+  const loadSnapshotContent = useCallback(
+    async (wikiId: string, slug: WikiPageSlug, snapshotId: string) => {
+      const seq = ++readSnapSeqRef.current;
+      setSelectedSnapshotId(snapshotId);
+      setSnapshotDetailLoading(true);
+      try {
+        const detail = await api.wikiReadSnapshot(wikiId, slug, snapshotId);
+        if (!mountedRef.current || seq !== readSnapSeqRef.current || projectIdRef.current !== wikiId) return;
+        setSnapshotDetail(detail);
+      } catch (err) {
+        if (mountedRef.current && seq === readSnapSeqRef.current) {
+          setSnapshotDetail(null);
+          message.error(cleanSheetError(err));
+        }
+      } finally {
+        if (mountedRef.current && seq === readSnapSeqRef.current) {
+          setSnapshotDetailLoading(false);
+        }
+      }
+    },
+    [message],
+  );
+
+  const openPageHistory = useCallback(
+    (slug: WikiPageSlug) => {
+      const wikiId = projectIdRef.current;
+      const seq = ++listSnapSeqRef.current;
+      readSnapSeqRef.current += 1;
+      setHistoryOpenSlug(slug);
+      setSnapshotViewMode('preview');
+      setSnapshots([]);
+      setSelectedSnapshotId(null);
+      setSnapshotDetail(null);
+      setSnapshotsLoading(true);
+      void api
+        .wikiListSnapshots(wikiId, slug)
+        .then((list) => {
+          if (!mountedRef.current || seq !== listSnapSeqRef.current || projectIdRef.current !== wikiId) return;
+          setSnapshots(list);
+          if (list.length > 0) {
+            void loadSnapshotContent(wikiId, slug, list[0].id);
+          }
+        })
+        .catch((err) => {
+          if (mountedRef.current && seq === listSnapSeqRef.current) {
+            message.error(cleanSheetError(err));
+          }
+        })
+        .finally(() => {
+          if (mountedRef.current && seq === listSnapSeqRef.current) {
+            setSnapshotsLoading(false);
+          }
+        });
+    },
+    [loadSnapshotContent, message],
+  );
+
+  const handleRestoreSnapshot = useCallback(async () => {
+    if (!historyOpenSlug || !selectedSnapshotId || restoringRef.current) return;
+    const wikiId = projectIdRef.current;
+    const slug = historyOpenSlug;
+    const snapId = selectedSnapshotId;
+    restoringRef.current = true;
+    setRestoringSnapshot(true);
+    try {
+      const restored = await api.wikiRestoreSnapshot(wikiId, slug, snapId);
+      if (!mountedRef.current || projectIdRef.current !== wikiId) return;
+      if (!restored) {
+        message.warning(t('该历史快照已不存在或无法恢复', 'This snapshot is no longer available.'));
+        return;
+      }
+      const title = EDITORIAL_PAGE_META[slug].title;
+      message.success(
+        t(
+          `已恢复「${title}」至所选历史版本（被替换版本已自动备份，随时可撤回）`,
+          `Restored "${title}" to the selected version (the replaced version was automatically backed up and can always be reverted).`,
+        ),
+      );
+      setHistoryOpenSlug(null);
+      onAfterRestoreSnapshot?.();
+    } catch (err) {
+      if (mountedRef.current && projectIdRef.current === wikiId) {
+        message.error(cleanSheetError(err));
+      }
+    } finally {
+      restoringRef.current = false;
+      if (mountedRef.current) setRestoringSnapshot(false);
+    }
+  }, [historyOpenSlug, message, onAfterRestoreSnapshot, selectedSnapshotId]);
+
+  const ledgerEntries = factLedger?.entries ?? [];
+  const ledgerCounts = useMemo(() => {
+    let conflicted = 0;
+    let stale = 0;
+    for (const entry of ledgerEntries) {
+      if (entry.status === 'conflicted') conflicted += 1;
+      else if (entry.status === 'stale') stale += 1;
+    }
+    return { total: ledgerEntries.length, conflicted, stale };
+  }, [ledgerEntries]);
+
+  const filteredLedgerEntries = useMemo(() => {
+    const q = ledgerQuery.trim().toLowerCase();
+    return ledgerEntries.filter((entry) => {
+      if (ledgerFilter === 'conflicted' && entry.status !== 'conflicted') return false;
+      if (ledgerFilter === 'stale' && entry.status !== 'stale') return false;
+      if (!q) return true;
+      return (
+        entry.label.toLowerCase().includes(q) ||
+        entry.value.toLowerCase().includes(q) ||
+        (entry.unit ?? '').toLowerCase().includes(q) ||
+        (entry.scope ?? '').toLowerCase().includes(q) ||
+        entry.sourceName.toLowerCase().includes(q) ||
+        (entry.locator ?? '').toLowerCase().includes(q) ||
+        (entry.quote ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [ledgerEntries, ledgerFilter, ledgerQuery]);
 
   useEffect(() => {
     if (rawHighlightTimerRef.current) {
@@ -320,15 +561,23 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
   const crumbTitle =
     target.section === 'wiki' && activePage
       ? `${EDITORIAL_PAGE_META[activePage.slug].num} ${EDITORIAL_PAGE_META[activePage.slug].title}`
-      : target.section === 'triage'
-        ? tr('待确认动态')
-        : target.section === 'qa'
-          ? tr('答辩真题库')
-          : target.section === 'raw'
-            ? tr('原始资料')
-            : target.section === 'assets'
-              ? tr('项目素材')
-              : tr('关联会议');
+      : target.section === 'ledger'
+        ? t('指标账本', 'Metrics Ledger')
+        : target.section === 'triage'
+          ? tr('待确认动态')
+          : target.section === 'qa'
+            ? tr('答辩真题库')
+            : target.section === 'raw'
+              ? tr('原始资料')
+              : target.section === 'assets'
+                ? tr('项目素材')
+                : tr('关联会议');
+
+  const historyPage = historyOpenSlug
+    ? project.pages.find((p) => p.slug === historyOpenSlug) ?? null
+    : null;
+  const historyPageMeta = historyOpenSlug ? EDITORIAL_PAGE_META[historyOpenSlug] : null;
+  const ledgerAlertCount = ledgerCounts.conflicted + ledgerCounts.stale;
 
   const sheetContent = (
     <div
@@ -366,6 +615,23 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
 
           <div className="wk-ed-sheet__nav-group">
             <div className="wk-ed-sheet__nav-label">{tr('项目资产')}</div>
+            <button
+              type="button"
+              className={`wk-ed-sheet__nav-item ${target.section === 'ledger' ? 'is-active' : ''}`}
+              onClick={() => onSelectTarget({ section: 'ledger' })}
+            >
+              <span className="wk-ed-sheet__nav-text">{t('指标账本', 'Metrics Ledger')}</span>
+              {ledgerAlertCount > 0 ? (
+                <span
+                  className="wk-ed-rail__warn-count"
+                  title={t(`${ledgerAlertCount} 项指标需关注`, `${ledgerAlertCount} metric(s) need attention`)}
+                >
+                  {ledgerAlertCount}
+                </span>
+              ) : (
+                <span className="wk-ed-sheet__nav-cnt">{ledgerCounts.total}</span>
+              )}
+            </button>
             <button
               type="button"
               className={`wk-ed-sheet__nav-item ${target.section === 'triage' ? 'is-active' : ''}`}
@@ -552,6 +818,15 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                 const empty = isWikiPagePlaceholder(activePage.markdown);
                 const hasExternalUpdate =
                   editing && editBaseMarkdown !== null && activePage.markdown !== editBaseMarkdown;
+                const isStancePage = activePage.slug === 'stance-and-redlines';
+                const liveStanceChars = isStancePage
+                  ? editing
+                    ? editDraft.trim().length
+                    : stanceChars
+                  : 0;
+                const isStanceOverLimit =
+                  isStancePage &&
+                  (liveStanceChars > STANCE_SOFT_LIMIT || (!editing && Boolean(project.stanceOverLimit)));
 
                 return (
                   <div className="wk-ed-doc">
@@ -559,8 +834,10 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                       <div>
                         <div className="wk-ed-doc__eyebrow">
                           <span>{tr('脉络 {0}', info.num)}</span>
-                          {activePage.slug === 'stance-and-redlines' && (
-                            <span>{tr('· 常驻缓存 {0} / 2,500 字', stanceChars.toLocaleString())}</span>
+                          {isStancePage && (
+                            <span className={`wk-stance-count ${isStanceOverLimit ? 'is-over-limit' : ''}`}>
+                              · {liveStanceChars.toLocaleString()} / 4,500 {t('字', 'chars')}
+                            </span>
                           )}
                         </div>
                         <h2 className="wk-ed-doc__title">{info.title}</h2>
@@ -589,6 +866,14 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                           </>
                         ) : (
                           <>
+                            <button
+                              type="button"
+                              className="wk-ghost-btn"
+                              onClick={() => openPageHistory(activePage.slug)}
+                            >
+                              <RiHistoryLine size={13} />
+                              <span>{t('历史版本', 'History')}</span>
+                            </button>
                             <button
                               type="button"
                               className="wk-ghost-btn"
@@ -631,6 +916,18 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                         )}
                       </div>
                     </div>
+
+                    {isStanceOverLimit && (
+                      <div className="wk-stance-soft-notice" role="status">
+                        <RiErrorWarningLine size={14} className="wk-stance-soft-notice__ico" aria-hidden="true" />
+                        <span>
+                          {t(
+                            '立场与红线已超过建议长度（4,500 字），保存时不会截断，但精简表达能让 PPT 与讲稿更聚焦核心底线。',
+                            'Stance & Redlines exceeds the recommended 4,500-character length. Saving will not truncate it, though keeping it concise helps slides and scripts stay focused on core boundaries.',
+                          )}
+                        </span>
+                      </div>
+                    )}
 
                     {editing ? (
                       <div className="wk-editor-wrap">
@@ -680,6 +977,220 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                   </div>
                 );
               })()}
+
+              {/* ── Section 1.5: Structured Metrics / Fact Ledger ── */}
+              {target.section === 'ledger' && (
+                <div className="wk-ed-ledger">
+                  <div className="wk-ledger-head">
+                    <div>
+                      <h2>{t('指标账本', 'Metrics Ledger')}</h2>
+                      <p>
+                        {t(
+                          '从知识脉络自动提炼的结构化数字、交付周期与时间口径，点击来源可直达原件定位页。',
+                          'Structured metrics, delivery commitments, and dated facts extracted from project pages. Click any source pill to inspect provenance.',
+                        )}
+                      </p>
+                    </div>
+                    {onRefreshFactLedger && (
+                      <button
+                        type="button"
+                        className="wk-ghost-btn"
+                        disabled={factLedgerLoading}
+                        onClick={onRefreshFactLedger}
+                      >
+                        <RiRefreshLine size={13} className={factLedgerLoading ? 'spin' : undefined} />
+                        <span>{t('刷新', 'Refresh')}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="wk-ledger-toolbar">
+                    <div className="wk-drawer-search">
+                      <RiSearchLine size={13} className="wk-drawer-search__icon" aria-hidden="true" />
+                      <input
+                        type="text"
+                        className="wk-drawer-search__input"
+                        aria-label={t('搜索指标或来源', 'Search metrics or sources')}
+                        value={ledgerQuery}
+                        onChange={(e) => setLedgerQuery(e.target.value)}
+                        placeholder={t('筛选指标名称、数值、范围或来源…', 'Filter by metric, value, scope, or source…')}
+                      />
+                      {ledgerQuery && (
+                        <button
+                          type="button"
+                          className="wk-drawer-search__clear"
+                          aria-label={tr('清除搜索')}
+                          onClick={() => setLedgerQuery('')}
+                        >
+                          <RiCloseLine size={13} />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="wk-ledger-filters" role="group" aria-label={t('按状态筛选指标', 'Filter metrics by status')}>
+                      <button
+                        type="button"
+                        aria-pressed={ledgerFilter === 'all'}
+                        className={`wk-subtab ${ledgerFilter === 'all' ? 'is-active' : ''}`}
+                        onClick={() => setLedgerFilter('all')}
+                      >
+                        {t('全部', 'All')} {ledgerCounts.total}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={ledgerFilter === 'conflicted'}
+                        className={`wk-subtab ${ledgerFilter === 'conflicted' ? 'is-active' : ''}`}
+                        onClick={() => setLedgerFilter('conflicted')}
+                      >
+                        {t('冲突', 'Conflicted')} {ledgerCounts.conflicted}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={ledgerFilter === 'stale'}
+                        className={`wk-subtab ${ledgerFilter === 'stale' ? 'is-active' : ''}`}
+                        onClick={() => setLedgerFilter('stale')}
+                      >
+                        {t('可能过期', 'Stale')} {ledgerCounts.stale}
+                      </button>
+                    </div>
+                  </div>
+
+                  {factLedgerLoading && ledgerEntries.length === 0 ? (
+                    <div className="wk-empty-box wk-empty-box--inset">
+                      <RiLoader4Line size={18} className="spin" />
+                      <div>{t('正在解析项目指标账本…', 'Loading structured metrics ledger…')}</div>
+                    </div>
+                  ) : ledgerEntries.length === 0 ? (
+                    <div className="wk-empty-box wk-empty-box--inset">
+                      <RiBarChartBoxLine size={18} />
+                      <div>
+                        {t(
+                          '尚未抽取到结构化指标。投喂包含核心数据、报价表、SLA 或交付周期的资料并编译后，账本会自动生成。',
+                          'No structured metrics extracted yet. Ingest documents with metrics, pricing, SLAs, or delivery timelines to populate the ledger.',
+                        )}
+                      </div>
+                    </div>
+                  ) : filteredLedgerEntries.length === 0 ? (
+                    <div className="wk-empty-box wk-empty-box--inset">
+                      <RiSearchLine size={18} />
+                      <div>{t('当前筛选条件下没有匹配的指标记录。', 'No matching metrics for the current filter.')}</div>
+                      <button
+                        type="button"
+                        className="wk-btn wk-btn--sm"
+                        onClick={() => {
+                          setLedgerQuery('');
+                          setLedgerFilter('all');
+                        }}
+                      >
+                        {tr('重置筛选')}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="wk-ledger-list">
+                      {filteredLedgerEntries.map((entry) => {
+                        const pageMeta = EDITORIAL_PAGE_META[entry.pageSlug];
+                        const sourceLabel = entry.sourceName?.trim() || pageMeta.short;
+                        const provLabel = entry.locator
+                          ? `${sourceLabel} · ${entry.locator}`
+                          : sourceLabel;
+                        const handleOpenProvenance = () => {
+                          if (entry.sourceId) {
+                            onOpenRawPreview(entry.sourceId, entry.locator);
+                            return;
+                          }
+                          if (entry.sourceName?.trim()) {
+                            const matched = project.rawSources.find((s) => s.name === entry.sourceName);
+                            if (matched) {
+                              onOpenRawPreview(matched.id, entry.locator);
+                              return;
+                            }
+                            onClickSourceChip(entry.sourceName, entry.locator);
+                            return;
+                          }
+                          onSelectTarget({ section: 'wiki', slug: entry.pageSlug });
+                        };
+
+                        return (
+                          <article
+                            key={entry.id}
+                            className={`wk-ledger-row ${
+                              entry.status === 'conflicted'
+                                ? 'is-conflicted'
+                                : entry.status === 'stale'
+                                  ? 'is-stale'
+                                  : ''
+                            }`}
+                          >
+                            <div className="wk-ledger-row__top">
+                              <div className="wk-ledger-row__title-wrap">
+                                <strong className="wk-ledger-row__label">{entry.label}</strong>
+                                {entry.scope && (
+                                  <span className="wk-ledger-row__scope">{entry.scope}</span>
+                                )}
+                              </div>
+                              <span className="wk-ledger-val">{formatFactValue(entry)}</span>
+                            </div>
+
+                            {entry.quote && entry.quote.trim() && (
+                              <p className="wk-ledger-row__quote" title={entry.quote}>
+                                {entry.quote}
+                              </p>
+                            )}
+
+                            <div className="wk-ledger-row__foot">
+                              <div className="wk-ledger-row__tags">
+                                {entry.status === 'conflicted' && (
+                                  <button
+                                    type="button"
+                                    className="wk-ledger-badge wk-ledger-badge--conflict"
+                                    onClick={() => onSelectTarget({ section: 'triage' })}
+                                  >
+                                    <RiErrorWarningLine size={11} aria-hidden="true" />
+                                    <span>{t('口径冲突', 'Conflict')}</span>
+                                  </button>
+                                )}
+                                {entry.status === 'stale' && (
+                                  <span className="wk-ledger-badge wk-ledger-badge--stale">
+                                    <RiTimeLine size={11} aria-hidden="true" />
+                                    <span>{t('过期提醒', 'Stale')}</span>
+                                  </span>
+                                )}
+                                {entry.asOfDate && (
+                                  <span className="wk-ledger-date" title={t('数据口径时间', 'Data as-of date')}>
+                                    <RiTimeLine size={11} aria-hidden="true" />
+                                    <span>{entry.asOfDate}</span>
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="wk-ledger-row__links">
+                                <button
+                                  type="button"
+                                  className="wk-ledger-page-link"
+                                  title={tr('点击宽屏精读「{0}」', pageMeta.title)}
+                                  onClick={() => onSelectTarget({ section: 'wiki', slug: entry.pageSlug })}
+                                >
+                                  {pageMeta.num} {pageMeta.short}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="wk-ledger-prov"
+                                  title={t(`点击查看出处：${provLabel}`, `Inspect source: ${provLabel}`)}
+                                  onClick={handleOpenProvenance}
+                                >
+                                  <RiFileTextLine size={11} aria-hidden="true" />
+                                  <span className="wk-ledger-prov__text">{provLabel}</span>
+                                  <RiArrowRightUpLine size={11} aria-hidden="true" />
+                                </button>
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* ── Section 2: Triage (Conflicts + Pending Meeting Memories) ── */}
               {target.section === 'triage' && (
@@ -1049,7 +1560,19 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                           </span>
                           <div className="wk-raw-row__copy">
                             <div className="wk-raw-row__line1">
-                              <strong title={src.name}>{src.name}</strong>
+                              <div className="wk-raw-row__title-wrap">
+                                <strong title={src.name}>{src.name}</strong>
+                                {(src.version ?? 1) > 1 && (
+                                  <Tooltip
+                                    title={t(
+                                      `第 ${src.version} 版 · 更新于 ${formatTimestamp(src.updatedAt || src.addedAt)}`,
+                                      `Version ${src.version} · Updated ${formatTimestamp(src.updatedAt || src.addedAt)}`,
+                                    )}
+                                  >
+                                    <span className="wk-raw-ver-pill">v{src.version}</span>
+                                  </Tooltip>
+                                )}
+                              </div>
                               <div className="wk-raw-row__ops">
                                 <Tooltip title={tr('复制该资料本地 Markdown 地址')}>
                                   <button
@@ -1083,28 +1606,35 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
                                   )}
                                   <span>{tr('预览')}</span>
                                 </button>
-                                <Popconfirm
-                                  title={tr('移除这条原始资料记录？')}
-                                  description={tr('已编译进知识脉络的内容会保留。')}
-                                  okText={tr('移除')}
-                                  cancelText={tr('取消')}
-                                  onConfirm={() => onDeleteRaw(src.id)}
-                                >
+                                <Tooltip title={tr('移除记录')}>
                                   <button
                                     type="button"
                                     className="wk-ghost-btn wk-raw-row__op wk-raw-row__op--danger"
                                     aria-label={tr('移除记录')}
-                                    onClick={(e) => e.stopPropagation()}
+                                    disabled={checkingDeleteRawId === src.id}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onRequestDeleteRaw(src);
+                                    }}
                                   >
-                                    <RiDeleteBinLine size={12} />
+                                    {checkingDeleteRawId === src.id ? (
+                                      <RiLoader4Line size={12} className="spin" />
+                                    ) : (
+                                      <RiDeleteBinLine size={12} />
+                                    )}
                                   </button>
-                                </Popconfirm>
+                                </Tooltip>
                               </div>
                             </div>
                             <div className="wk-raw-row__line2">
                               {src.summary && <span className="wk-raw-row__summary">{src.summary}</span>}
                               <span className="wk-raw-row__meta">
-                                {tr('{0} 字 · {1}', src.chars.toLocaleString(), formatShortDate(src.addedAt))}
+                                {(src.version ?? 1) > 1 && src.updatedAt
+                                  ? t(
+                                      `${src.chars.toLocaleString()} 字 · 更新于 ${formatShortDate(src.updatedAt)}`,
+                                      `${src.chars.toLocaleString()} chars · Updated ${formatShortDate(src.updatedAt)}`,
+                                    )
+                                  : tr('{0} 字 · {1}', src.chars.toLocaleString(), formatShortDate(src.addedAt))}
                               </span>
                             </div>
                           </div>
@@ -1204,7 +1734,181 @@ export const ProjectEditorialSheet = memo(function ProjectEditorialSheet({
     </div>
   );
 
+  const historyModal = (
+    <Modal
+      rootClassName="wiki-portal-scope"
+      open={Boolean(historyOpenSlug)}
+      title={
+        historyPageMeta
+          ? t(`历史版本 · ${historyPageMeta.num} ${historyPageMeta.title}`, `Version History · ${historyPageMeta.num} ${historyPageMeta.title}`)
+          : t('历史版本', 'Version History')
+      }
+      onCancel={() => !restoringSnapshot && setHistoryOpenSlug(null)}
+      closable={!restoringSnapshot}
+      maskClosable={!restoringSnapshot}
+      keyboard={!restoringSnapshot}
+      width={880}
+      footer={
+        snapshots.length > 0 && selectedSnapshotId
+          ? [
+              <span key="hint" className="wk-hist-footer-hint">
+                {t('恢复前会自动备份当前版本，随时可再次撤回', 'Current content is auto-backed up before restoring.')}
+              </span>,
+              <Button key="close" onClick={() => setHistoryOpenSlug(null)} disabled={restoringSnapshot}>
+                {tr('关闭')}
+              </Button>,
+              <Button
+                key="restore"
+                type="primary"
+                icon={<RiArrowGoBackLine size={13.5} />}
+                loading={restoringSnapshot}
+                disabled={!snapshotDetail || snapshotDetailLoading}
+                onClick={() => void handleRestoreSnapshot()}
+              >
+                {t('恢复此版本', 'Restore this version')}
+              </Button>,
+            ]
+          : [
+              <Button key="close" onClick={() => setHistoryOpenSlug(null)}>
+                {tr('关闭')}
+              </Button>,
+            ]
+      }
+    >
+      {snapshotsLoading ? (
+        <div className="wk-hist-empty">
+          <RiLoader4Line size={18} className="spin" />
+          <span>{t('正在加载历史快照…', 'Loading version snapshots…')}</span>
+        </div>
+      ) : snapshots.length === 0 ? (
+        <div className="wk-hist-empty">
+          <RiHistoryLine size={20} />
+          <div>
+            {t(
+              '该板块暂无历史快照。每次手动保存、AI 编译、冲突裁决或清理资料前，系统都会自动留存一份历史版本。',
+              'No snapshots yet. A snapshot is automatically saved before every manual edit, AI compile, conflict resolution, or source purge.',
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="wk-hist-modal">
+          <div className="wk-hist-list" role="listbox" aria-label={t('历史快照列表', 'Snapshot versions')}>
+            {snapshots.map((snap) => {
+              const isSel = selectedSnapshotId === snap.id;
+              const reasonInfo = describeSnapshotReason(snap.reason);
+              return (
+                <button
+                  key={snap.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSel}
+                  className={`wk-hist-item ${isSel ? 'is-active' : ''}`}
+                  onClick={() => {
+                    if (historyOpenSlug && snap.id !== selectedSnapshotId) {
+                      void loadSnapshotContent(project.id, historyOpenSlug, snap.id);
+                    }
+                  }}
+                >
+                  <div className="wk-hist-item__top">
+                    <span className={`wk-hist-reason wk-hist-reason--${reasonInfo.tone}`}>
+                      {reasonInfo.badge}
+                    </span>
+                    <span className="wk-hist-item__chars">
+                      {snap.chars.toLocaleString()} {t('字', 'chars')}
+                    </span>
+                  </div>
+                  <div className="wk-hist-item__time" title={formatTimestamp(snap.createdAt)}>
+                    {formatRelativeTime(snap.createdAt)} · {formatTimestamp(snap.createdAt).slice(5)}
+                  </div>
+                  {reasonInfo.detail && (
+                    <div className="wk-hist-item__detail" title={reasonInfo.detail}>
+                      {reasonInfo.detail}
+                    </div>
+                  )}
+                  {snap.preview && (
+                    <p className="wk-hist-item__preview">{snap.preview}</p>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="wk-hist-preview">
+            {snapshotDetailLoading ? (
+              <div className="wk-hist-empty">
+                <RiLoader4Line size={16} className="spin" />
+                <span>{t('正在读取快照内容…', 'Loading snapshot content…')}</span>
+              </div>
+            ) : snapshotDetail ? (
+              <>
+                <div className="wk-hist-preview__bar">
+                  <div className="wk-hist-preview__meta">
+                    <strong>{formatTimestamp(snapshotDetail.snapshot.createdAt)}</strong>
+                    <span>
+                      {snapshotDetail.snapshot.chars.toLocaleString()} {t('字', 'chars')}
+                    </span>
+                    {describeSnapshotReason(snapshotDetail.snapshot.reason).detail && (
+                      <span className="wk-hist-preview__src" title={describeSnapshotReason(snapshotDetail.snapshot.reason).detail}>
+                        · {describeSnapshotReason(snapshotDetail.snapshot.reason).detail}
+                      </span>
+                    )}
+                  </div>
+                  <div className="wk-hist-preview__modes" role="group" aria-label={t('预览模式', 'Preview mode')}>
+                    <button
+                      type="button"
+                      className={`wk-subtab ${snapshotViewMode === 'preview' ? 'is-active' : ''}`}
+                      onClick={() => setSnapshotViewMode('preview')}
+                    >
+                      {t('完整预览', 'Preview')}
+                    </button>
+                    <button
+                      type="button"
+                      className={`wk-subtab ${snapshotViewMode === 'compare' ? 'is-active' : ''}`}
+                      onClick={() => setSnapshotViewMode('compare')}
+                    >
+                      {t('与当前对比', 'Side-by-side')}
+                    </button>
+                  </div>
+                </div>
+
+                {snapshotViewMode === 'preview' ? (
+                  <div className="wk-hist-preview__body">
+                    <ChatText text={snapshotDetail.markdown} onClickSourceChip={onClickSourceChip} />
+                  </div>
+                ) : (
+                  <div className="wk-hist-compare">
+                    <div className="wk-hist-compare__col">
+                      <div className="wk-hist-compare__col-head">
+                        {t('历史快照', 'Snapshot')} ({snapshotDetail.snapshot.chars.toLocaleString()} {t('字', 'chars')})
+                      </div>
+                      <pre className="wk-hist-compare__pre">{snapshotDetail.markdown}</pre>
+                    </div>
+                    <div className="wk-hist-compare__col">
+                      <div className="wk-hist-compare__col-head">
+                        {t('当前版本', 'Current')} ({(historyPage?.markdown.length ?? 0).toLocaleString()} {t('字', 'chars')})
+                      </div>
+                      <pre className="wk-hist-compare__pre">{historyPage?.markdown ?? ''}</pre>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="wk-hist-empty">
+                <span>{t('点击左侧任意历史快照查看完整内容', 'Select a snapshot on the left to inspect its contents')}</span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+
   const portalContainer =
     typeof document !== 'undefined' ? (document.querySelector('.app') ?? document.body) : null;
-  return portalContainer ? createPortal(sheetContent, portalContainer) : sheetContent;
+  return (
+    <>
+      {portalContainer ? createPortal(sheetContent, portalContainer) : sheetContent}
+      {historyModal}
+    </>
+  );
 });

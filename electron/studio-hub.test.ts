@@ -9,8 +9,8 @@ import type { AgentMessage, AgentTurnOptions, AgentTurnResult } from './llm-agen
 import {
   assembleDeckHtml,
   buildStudioCoverHtml,
+  BUILTIN_STYLE_IDS,
   extractLayoutSection,
-  PPT_STYLE_IDS,
   readStyleDetail,
   reconcileDeckChrome,
   sanitizeSvgContent,
@@ -499,7 +499,7 @@ test('StudioService.startFromHub attaches docs + local/base64 images + logo, exp
 });
 
 test('buildStudioCoverHtml renders faithful single-slide cover across all 3 style libraries and skips hidden first slides', async () => {
-  for (const styleId of PPT_STYLE_IDS) {
+  for (const styleId of BUILTIN_STYLE_IDS) {
     const coverSec = extractLayoutSection(styleId, 'cover', { stripSlotSrc: false, slotPrefix: 'p01' });
     const secondSec = extractLayoutSection(styleId, 'toc', { stripSlotSrc: true, slotPrefix: 'p02' });
     const reconciled = reconcileDeckChrome(

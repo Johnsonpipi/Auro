@@ -1138,10 +1138,6 @@ export function execCliSimple(
   });
 }
 
-export function getActiveCliPidCountForTest(): number {
-  return activeCliPids.size;
-}
-
 /**
  * Cursor-based line buffer for NDJSON CLI stdout streams.
  * Extracts all complete `\n`-delimited lines in a single linear pass per incoming pipe chunk

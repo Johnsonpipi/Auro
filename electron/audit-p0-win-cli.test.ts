@@ -854,17 +854,19 @@ test('P2-11: codex-cli cleans up temp image and schema files when an exception o
     const afterImgs = (await readdir(os.tmpdir())).filter((f) => f.startsWith('aside-codex-img-') && !beforeImgs.has(f));
     assert.deepEqual(afterImgs, [], 'all temp images written before buildCodexResumeArgs failure must be unlinked');
 
-    // 5b. generateJsonViaCodexCli cleans up schemaPath if spawn fails (non-executable file -> EACCES after schema write)
-    const nonExecBin = path.join(tmpDir, 'non-exec-codex');
-    await writeFile(nonExecBin, '#!/usr/bin/env node\n', 'utf8');
-    await chmod(nonExecBin, 0o600);
+    // 5b. generateJsonViaCodexCli cleans up schemaPath if spawn/execution fails after schema write.
+    // Use an executable file with an invalid shebang (so resolveStudioCodexBin accepts it instead of falling back to system PATH codex,
+    // and spawn immediately fails ENOENT after schemaPath is written).
+    const brokenExecBin = path.join(tmpDir, 'broken-exec-codex');
+    await writeFile(brokenExecBin, '#!/nonexistent-codex-interpreter-for-test\n', 'utf8');
+    await chmod(brokenExecBin, 0o755);
     await assert.rejects(
       () =>
         generateJsonViaCodexCli(
           'sys',
           'user',
           { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' } }, required: ['ok'] },
-          { cliBin: nonExecBin, timeoutMs: 3000 },
+          { cliBin: brokenExecBin, timeoutMs: 3000 },
         ),
     );
     const afterSchemas = (await readdir(os.tmpdir())).filter(
@@ -881,14 +883,22 @@ test('P2-11: agy-cli openAgyAcpSession.close() (persistSession & ephemeral) and 
   clearAgyModelCache();
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'aside-agy-close-wait-'));
   try {
-    // 5c. persistSession: true — child ignores stdin EOF and takes 220ms after SIGTERM to exit.
-    // `close()` MUST wait until the child has actually exited before resolving (preventing session/resume race).
+    // Run 5c (persist slow exit), 5d (ephemeral stubborn SIGKILL), and 5e (probeAcp exit wait) in parallel:
+    // each uses isolated mock binaries, scratch dirs, and pid files.
     const persistPidFile = path.join(tmpDir, 'persist.pid');
     const persistExitFlag = path.join(tmpDir, 'persist.exited');
     const persistMockBin = path.join(tmpDir, 'mock-agy-persist-slow-exit.mjs');
-    await writeFile(
-      persistMockBin,
-      `#!/usr/bin/env node
+    const stubbornCwdFile = path.join(tmpDir, 'stubborn.cwd');
+    const stubbornPidFile = path.join(tmpDir, 'stubborn.pid');
+    const stubbornMockBin = path.join(tmpDir, 'mock-agy-stubborn.mjs');
+    const probePidFile = path.join(tmpDir, 'probe.pid');
+    const probeCwdFile = path.join(tmpDir, 'probe.cwd');
+    const probeMockBin = path.join(tmpDir, 'mock-agy-probe.mjs');
+
+    await Promise.all([
+      writeFile(
+        persistMockBin,
+        `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
 
@@ -900,7 +910,7 @@ process.on('SIGTERM', () => {
     fs.writeFileSync(${JSON.stringify(persistExitFlag)}, 'EXITED');
     clearInterval(keepAlive);
     process.exit(0);
-  }, 180);
+  }, 80);
 });
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -914,45 +924,11 @@ rl.on('line', (line) => {
   }
 });
 `,
-      'utf8',
-    );
-    await chmod(persistMockBin, 0o755);
-
-    const persistSession = await openAgyAcpSession({
-      agyBin: persistMockBin,
-      mcpUrl: 'http://127.0.0.1:9/mcp',
-      toolNames: ['read_slide'],
-      systemPrompt: 'sys',
-      persistSession: true,
-      workspaceKey: `test-persist-${Date.now()}`,
-      timeoutMs: 3000,
-    });
-    const persistPid = Number((await readFile(persistPidFile, 'utf8')).trim());
-    assert.ok(persistPid > 0);
-
-    await persistSession.close();
-    assert.equal(
-      await readFile(persistExitFlag, 'utf8'),
-      'EXITED',
-      'persistSession close() must wait for child exit before resolving',
-    );
-    let persistAlive = false;
-    try {
-      process.kill(persistPid, 0);
-      persistAlive = true;
-    } catch {
-      persistAlive = false;
-    }
-    assert.equal(persistAlive, false, 'persistSession child must no longer be alive after close() resolves');
-
-    // 5d. persistSession: false (cleanupScratchDir) — child ignores BOTH stdin EOF and SIGTERM (needs SIGKILL at 150+600ms).
-    // `close()` must coordinate termination timer + exit wait (<1500ms) and delete the ephemeral scratch dir.
-    const stubbornCwdFile = path.join(tmpDir, 'stubborn.cwd');
-    const stubbornPidFile = path.join(tmpDir, 'stubborn.pid');
-    const stubbornMockBin = path.join(tmpDir, 'mock-agy-stubborn.mjs');
-    await writeFile(
-      stubbornMockBin,
-      `#!/usr/bin/env node
+        { mode: 0o755 },
+      ),
+      writeFile(
+        stubbornMockBin,
+        `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
 
@@ -972,45 +948,11 @@ rl.on('line', (line) => {
   }
 });
 `,
-      'utf8',
-    );
-    await chmod(stubbornMockBin, 0o755);
-
-    const ephemSession = await openAgyAcpSession({
-      agyBin: stubbornMockBin,
-      mcpUrl: 'http://127.0.0.1:9/mcp',
-      toolNames: ['read_slide'],
-      systemPrompt: 'sys',
-      persistSession: false,
-      timeoutMs: 3000,
-    });
-    const stubbornPid = Number((await readFile(stubbornPidFile, 'utf8')).trim());
-    const stubbornCwd = (await readFile(stubbornCwdFile, 'utf8')).trim();
-    assert.ok(stubbornCwd.includes('aside-agy-acp-ephemeral-'));
-
-    await ephemSession.close();
-    let stubbornAlive = false;
-    try {
-      process.kill(stubbornPid, 0);
-      stubbornAlive = true;
-    } catch {
-      stubbornAlive = false;
-    }
-    assert.equal(stubbornAlive, false, 'ephemeral stubborn child must be dead before close() returns');
-    const remainingTmp = await readdir(os.tmpdir());
-    assert.equal(
-      remainingTmp.includes(path.basename(stubbornCwd)),
-      false,
-      'ephemeral scratch dir must be cleanly deleted after child exits',
-    );
-
-    // 5e. listAgyModels (probeAcp) waits for child exit before deleting probeDir
-    const probePidFile = path.join(tmpDir, 'probe.pid');
-    const probeCwdFile = path.join(tmpDir, 'probe.cwd');
-    const probeMockBin = path.join(tmpDir, 'mock-agy-probe.mjs');
-    await writeFile(
-      probeMockBin,
-      `#!/usr/bin/env node
+        { mode: 0o755 },
+      ),
+      writeFile(
+        probeMockBin,
+        `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
 
@@ -1022,7 +964,7 @@ process.on('SIGTERM', () => {
   setTimeout(() => {
     clearInterval(keep);
     process.exit(0);
-  }, 150);
+  }, 80);
 });
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -1049,30 +991,93 @@ rl.on('line', (line) => {
   }
 });
 `,
-      'utf8',
-    );
-    await chmod(probeMockBin, 0o755);
+        { mode: 0o755 },
+      ),
+    ]);
 
-    const models = await listAgyModels({ agyBin: probeMockBin, timeoutMs: 4000, forceRefresh: true });
-    assert.equal(models.length, 1);
-    assert.equal(models[0].id, 'gemini-3-pro');
+    const runPersistCheck = async () => {
+      const persistSession = await openAgyAcpSession({
+        agyBin: persistMockBin,
+        mcpUrl: 'http://127.0.0.1:9/mcp',
+        toolNames: ['read_slide'],
+        systemPrompt: 'sys',
+        persistSession: true,
+        workspaceKey: `test-persist-${Date.now()}`,
+        timeoutMs: 3000,
+      });
+      const persistPid = Number((await readFile(persistPidFile, 'utf8')).trim());
+      assert.ok(persistPid > 0);
 
-    const probePid = Number((await readFile(probePidFile, 'utf8')).trim());
-    const probeCwd = (await readFile(probeCwdFile, 'utf8')).trim();
-    let probeAlive = false;
-    try {
-      process.kill(probePid, 0);
-      probeAlive = true;
-    } catch {
-      probeAlive = false;
-    }
-    assert.equal(probeAlive, false, 'probeAcp child must have exited before listAgyModels returns');
-    const afterProbeTmp = await readdir(os.tmpdir());
-    assert.equal(
-      afterProbeTmp.includes(path.basename(probeCwd)),
-      false,
-      'probeDir must be cleaned up after probe child exits',
-    );
+      await persistSession.close();
+      assert.equal(
+        await readFile(persistExitFlag, 'utf8'),
+        'EXITED',
+        'persistSession close() must wait for child exit before resolving',
+      );
+      let persistAlive = false;
+      try {
+        process.kill(persistPid, 0);
+        persistAlive = true;
+      } catch {
+        persistAlive = false;
+      }
+      assert.equal(persistAlive, false, 'persistSession child must no longer be alive after close() resolves');
+    };
+
+    const runStubbornCheck = async () => {
+      const ephemSession = await openAgyAcpSession({
+        agyBin: stubbornMockBin,
+        mcpUrl: 'http://127.0.0.1:9/mcp',
+        toolNames: ['read_slide'],
+        systemPrompt: 'sys',
+        persistSession: false,
+        timeoutMs: 3000,
+      });
+      const stubbornPid = Number((await readFile(stubbornPidFile, 'utf8')).trim());
+      const stubbornCwd = (await readFile(stubbornCwdFile, 'utf8')).trim();
+      assert.ok(stubbornCwd.includes('aside-agy-acp-ephemeral-'));
+
+      await ephemSession.close();
+      let stubbornAlive = false;
+      try {
+        process.kill(stubbornPid, 0);
+        stubbornAlive = true;
+      } catch {
+        stubbornAlive = false;
+      }
+      assert.equal(stubbornAlive, false, 'ephemeral stubborn child must be dead before close() returns');
+      const remainingTmp = await readdir(os.tmpdir());
+      assert.equal(
+        remainingTmp.includes(path.basename(stubbornCwd)),
+        false,
+        'ephemeral scratch dir must be cleanly deleted after child exits',
+      );
+    };
+
+    const runProbeCheck = async () => {
+      const models = await listAgyModels({ agyBin: probeMockBin, timeoutMs: 4000, forceRefresh: true });
+      assert.equal(models.length, 1);
+      assert.equal(models[0].id, 'gemini-3-pro');
+
+      const probePid = Number((await readFile(probePidFile, 'utf8')).trim());
+      const probeCwd = (await readFile(probeCwdFile, 'utf8')).trim();
+      let probeAlive = false;
+      try {
+        process.kill(probePid, 0);
+        probeAlive = true;
+      } catch {
+        probeAlive = false;
+      }
+      assert.equal(probeAlive, false, 'probeAcp child must have exited before listAgyModels returns');
+      const afterProbeTmp = await readdir(os.tmpdir());
+      assert.equal(
+        afterProbeTmp.includes(path.basename(probeCwd)),
+        false,
+        'probeDir must be cleaned up after probe child exits',
+      );
+    };
+
+    await Promise.all([runPersistCheck(), runStubbornCheck(), runProbeCheck()]);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }

@@ -1,120 +1,22 @@
 import * as assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import {
-  applyPresenterPreferHud,
-  applyPresenterStageClosed,
-  applyPresenterSwap,
   buildPresenterSlides,
+  clampPresenterSplitRatio,
   computePlanNeedlePercent,
-  computePresenterVisibility,
-  createPresenterControllerState,
   PRESENTER_DEFAULT_MAX,
   resolveNextVisibleSlide,
   resolvePresenterBounds,
-  resolvePresenterDisplays,
-  type PresenterDisplayInfo,
+  resolvePresenterFilledBounds,
 } from './presenter-state';
 import type { Deck, PaceState, StageState } from './types';
 
-const INTERNAL_DISPLAY: PresenterDisplayInfo = {
-  id: 1,
-  internal: true,
-  bounds: { x: 0, y: 0, width: 1512, height: 982 },
-  workArea: { x: 0, y: 38, width: 1512, height: 944 },
-};
-
-const EXTERNAL_DISPLAY: PresenterDisplayInfo = {
-  id: 2,
-  internal: false,
-  bounds: { x: 1512, y: 0, width: 2560, height: 1440 },
-  workArea: { x: 1512, y: 0, width: 2560, height: 1440 },
-};
-
-test('resolvePresenterDisplays handles single-screen, dual-extended, swapped, and mirror-fused topologies', () => {
-  // Single screen: no Presenter Console
-  const single = resolvePresenterDisplays([INTERNAL_DISPLAY], false, false);
-  assert.equal(single.hasDualExtended, false);
-  assert.equal(single.stageDisplay?.id, 1);
-  assert.equal(single.consoleDisplay, null);
-
-  // Dual extended (default): audience Stage on external, Console on internal laptop
-  const dual = resolvePresenterDisplays([INTERNAL_DISPLAY, EXTERNAL_DISPLAY], false, false);
-  assert.equal(dual.hasDualExtended, true);
-  assert.equal(dual.stageDisplay?.id, 2);
-  assert.equal(dual.consoleDisplay?.id, 1);
-
-  // Swapped: audience Stage on internal, Console on external
-  const swapped = resolvePresenterDisplays([INTERNAL_DISPLAY, EXTERNAL_DISPLAY], false, true);
-  assert.equal(swapped.hasDualExtended, true);
-  assert.equal(swapped.stageDisplay?.id, 1);
-  assert.equal(swapped.consoleDisplay?.id, 2);
-
-  // Mirror fused: Console MUST NOT open even if 2 displays exist
-  const mirrored = resolvePresenterDisplays([INTERNAL_DISPLAY, EXTERNAL_DISPLAY], true, false);
-  assert.equal(mirrored.hasDualExtended, false);
-  assert.equal(mirrored.consoleDisplay, null);
-});
-
-test('computePresenterVisibility suppresses floating overlays when Console is active and respects mirror fuse, optimistic hide, and preferHud', () => {
-  const active = computePresenterVisibility({
-    stageActive: true,
-    hasDualExtended: true,
-    mirrorFused: false,
-    optimisticHide: false,
-    preferHud: false,
-  });
-  assert.deepEqual(active, { consoleVisible: true, suppressFloatingOverlays: true });
-
-  // User switched to floating HUD -> Console hides and overlays return
-  const hudMode = computePresenterVisibility({
-    stageActive: true,
-    hasDualExtended: true,
-    mirrorFused: false,
-    optimisticHide: false,
-    preferHud: true,
-  });
-  assert.deepEqual(hudMode, { consoleVisible: false, suppressFloatingOverlays: false });
-
-  // Mirror fuse or optimistic hide -> Console immediately hidden
-  for (const flags of [
-    { mirrorFused: true, optimisticHide: false },
-    { mirrorFused: false, optimisticHide: true },
-  ]) {
-    const safe = computePresenterVisibility({
-      stageActive: true,
-      hasDualExtended: true,
-      preferHud: false,
-      ...flags,
-    });
-    assert.deepEqual(safe, { consoleVisible: false, suppressFloatingOverlays: false });
-  }
-
-  // Unplugged to single display -> Console hides, single-screen overlays take over
-  const unplugged = computePresenterVisibility({
-    stageActive: true,
-    hasDualExtended: false,
-    mirrorFused: false,
-    optimisticHide: false,
-    preferHud: false,
-  });
-  assert.deepEqual(unplugged, { consoleVisible: false, suppressFloatingOverlays: false });
-});
-
-test('presenter controller transitions toggle swap/preferHud and cleanly reset on stage close', () => {
-  let ctrl = createPresenterControllerState();
-  assert.deepEqual(ctrl, { preferHud: false, swapped: false });
-
-  ctrl = applyPresenterPreferHud(ctrl, true);
-  assert.equal(ctrl.preferHud, true);
-
-  ctrl = applyPresenterSwap(ctrl);
-  assert.equal(ctrl.swapped, true);
-
-  ctrl = applyPresenterStageClosed(ctrl);
-  assert.deepEqual(ctrl, { preferHud: false, swapped: false });
-});
+const INTERNAL_WORK_AREA = { x: 0, y: 38, width: 1512, height: 944 };
+const EXTERNAL_WORK_AREA = { x: 1512, y: 0, width: 2560, height: 1440 };
 
 test('buildPresenterSlides skips hidden slides, merges timing/pace, and computes proportional plan needle', () => {
   const stage: StageState = {
@@ -201,11 +103,11 @@ test('buildPresenterSlides skips hidden slides, merges timing/pace, and computes
 
 test('resolvePresenterBounds uses compact ~1020x640 defaults, clamps on small screens, and preserves user-resized bounds', () => {
   // Large external display: capped at compact default max (never full-workArea)
-  const onLarge = resolvePresenterBounds(EXTERNAL_DISPLAY.workArea);
+  const onLarge = resolvePresenterBounds(EXTERNAL_WORK_AREA);
   assert.equal(onLarge.width, PRESENTER_DEFAULT_MAX.width);
   assert.equal(onLarge.height, PRESENTER_DEFAULT_MAX.height);
-  assert.ok(onLarge.x > EXTERNAL_DISPLAY.workArea.x);
-  assert.ok(onLarge.y > EXTERNAL_DISPLAY.workArea.y);
+  assert.ok(onLarge.x > EXTERNAL_WORK_AREA.x);
+  assert.ok(onLarge.y > EXTERNAL_WORK_AREA.y);
 
   // Small 1280x680 laptop workArea: scales down cleanly within workArea
   const onSmall = resolvePresenterBounds({ x: 0, y: 0, width: 1280, height: 680 });
@@ -216,32 +118,173 @@ test('resolvePresenterBounds uses compact ~1020x640 defaults, clamps on small sc
 
   // Saved user bounds on same display: preserved
   const saved = { x: 120, y: 80, width: 860, height: 540 };
-  const restored = resolvePresenterBounds(INTERNAL_DISPLAY.workArea, saved, true);
+  const restored = resolvePresenterBounds(INTERNAL_WORK_AREA, saved, true);
   assert.equal(restored.x, 120);
   assert.equal(restored.y, 80);
   assert.equal(restored.width, 860);
   assert.equal(restored.height, 540);
 
   // Swapped onto another display (preservePosition=false): keeps user width/height centered on new display
-  const swappedBounds = resolvePresenterBounds(EXTERNAL_DISPLAY.workArea, saved, false);
+  const swappedBounds = resolvePresenterBounds(EXTERNAL_WORK_AREA, saved, false);
   assert.equal(swappedBounds.width, 860);
   assert.equal(swappedBounds.height, 540);
-  assert.equal(swappedBounds.x, Math.round(EXTERNAL_DISPLAY.workArea.x + (EXTERNAL_DISPLAY.workArea.width - 860) / 2));
+  assert.equal(swappedBounds.x, Math.round(EXTERNAL_WORK_AREA.x + (EXTERNAL_WORK_AREA.width - 860) / 2));
+});
+
+test('resolvePresenterFilledBounds covers exact integer workArea with safe minWidth/minHeight, and clampPresenterSplitRatio clamps 34..72', () => {
+  const macFilled = resolvePresenterFilledBounds(INTERNAL_WORK_AREA);
+  assert.deepEqual(macFilled, {
+    x: 0,
+    y: 38,
+    width: 1512,
+    height: 944,
+    minWidth: 720,
+    minHeight: 480,
+  });
+
+  const extFilled = resolvePresenterFilledBounds(EXTERNAL_WORK_AREA);
+  assert.deepEqual(extFilled, {
+    x: 1512,
+    y: 0,
+    width: 2560,
+    height: 1440,
+    minWidth: 720,
+    minHeight: 480,
+  });
+
+  // Fractional coordinates and small screens stay integer and never set min > size
+  const smallFilled = resolvePresenterFilledBounds({ x: 10.4, y: 24.6, width: 640.9, height: 420.7 });
+  assert.deepEqual(smallFilled, {
+    x: 10,
+    y: 25,
+    width: 640,
+    height: 420,
+    minWidth: 640,
+    minHeight: 420,
+  });
+
+  const tinyFilled = resolvePresenterFilledBounds({ x: 0, y: 0, width: 360, height: 280 });
+  assert.ok(tinyFilled.minWidth <= tinyFilled.width && tinyFilled.minHeight <= tinyFilled.height);
+
+  // Split ratio clamping & validation
+  assert.equal(clampPresenterSplitRatio(58), 58);
+  assert.equal(clampPresenterSplitRatio(70), 70);
+  assert.equal(clampPresenterSplitRatio(38), 38);
+  assert.equal(clampPresenterSplitRatio(20), 34);
+  assert.equal(clampPresenterSplitRatio(95), 72);
+  assert.equal(clampPresenterSplitRatio(57.6), 58);
+  assert.equal(clampPresenterSplitRatio(Number.NaN), 58);
+  assert.equal(clampPresenterSplitRatio(Number.POSITIVE_INFINITY, 60), 60);
+  assert.equal(clampPresenterSplitRatio('70'), 58);
+  assert.equal(clampPresenterSplitRatio(undefined, 99), 72);
+});
+
+test('settings.ts persists ConsoleSettings fillScreen/splitRatio/slideStripOpen defaults & clamps cleanly with backward compatibility', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'auro-console-settings-'));
+  const prevRoot = process.env.SETTINGS_TEST_ROOT;
+  process.env.SETTINGS_TEST_ROOT = dir;
+  try {
+    const settings = await import('./settings');
+    assert.equal(settings.DEFAULT_CONSOLE_FILL_SCREEN, true);
+    assert.equal(settings.DEFAULT_CONSOLE_SPLIT_RATIO, 58);
+    assert.equal(settings.MIN_CONSOLE_SPLIT_RATIO, 34);
+    assert.equal(settings.MAX_CONSOLE_SPLIT_RATIO, 72);
+    assert.equal(settings.clampConsoleSplitRatio(10), 34);
+    assert.equal(settings.clampConsoleSplitRatio(90), 72);
+    assert.equal(settings.clampConsoleSplitRatio(Number.NaN), 58);
+
+    // Legacy settings.json with only theme/fontSize loads with Scheme A+C defaults
+    await writeFile(
+      path.join(dir, 'settings.json'),
+      JSON.stringify({ console: { theme: 'light', fontSize: 22 } }),
+      'utf8',
+    );
+    await settings.loadSettings();
+    assert.deepEqual(settings.consoleSettings(), {
+      theme: 'light',
+      fontSize: 22,
+      fillScreen: true,
+      splitRatio: 58,
+      slideStripOpen: false,
+    });
+    assert.deepEqual(settings.settingsView().console, {
+      theme: 'light',
+      fontSize: 22,
+      fillScreen: true,
+      splitRatio: 58,
+      slideStripOpen: false,
+    });
+
+    // Update & clamp new layout preferences, persist to disk, and reload
+    await settings.updateSettings({
+      console: { fillScreen: false, splitRatio: 99, slideStripOpen: true },
+    });
+    assert.deepEqual(settings.consoleSettings(), {
+      theme: 'light',
+      fontSize: 22,
+      fillScreen: false,
+      splitRatio: 72,
+      slideStripOpen: true,
+    });
+
+    await settings.updateSettings({
+      console: { splitRatio: 12 },
+    });
+    assert.equal(settings.consoleSettings().splitRatio, 34);
+
+    const onDisk = JSON.parse(await readFile(path.join(dir, 'settings.json'), 'utf8')) as {
+      console?: Record<string, unknown>;
+    };
+    assert.deepEqual(onDisk.console, {
+      theme: 'light',
+      fontSize: 22,
+      fillScreen: false,
+      splitRatio: 34,
+      slideStripOpen: true,
+    });
+
+    // Corrupt splitRatio/fillScreen on disk falls back safely on loadSettings()
+    await writeFile(
+      path.join(dir, 'settings.json'),
+      JSON.stringify({
+        console: { theme: 'dark', fontSize: 24, fillScreen: 'invalid', splitRatio: 500, slideStripOpen: 1 },
+      }),
+      'utf8',
+    );
+    await settings.loadSettings();
+    assert.deepEqual(settings.consoleSettings(), {
+      theme: 'dark',
+      fontSize: 24,
+      fillScreen: true,
+      splitRatio: 72,
+      slideStripOpen: false,
+    });
+  } finally {
+    if (prevRoot === undefined) delete process.env.SETTINGS_TEST_ROOT;
+    else process.env.SETTINGS_TEST_ROOT = prevRoot;
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('source wiring connects presenter window, mirror fuse, IPC allowlists, and Vite entry', () => {
   const root = path.resolve(__dirname, '..');
   const mainSrc = readFileSync(path.join(root, 'electron/main.ts'), 'utf8');
   const preloadSrc = readFileSync(path.join(root, 'electron/preload.ts'), 'utf8');
+  const apiSrc = readFileSync(path.join(root, 'src/api.ts'), 'utf8');
   const viteSrc = readFileSync(path.join(root, 'vite.config.mts'), 'utf8');
   const presenterSrc = readFileSync(path.join(root, 'src/presenter/main.tsx'), 'utf8');
 
   assert.match(viteSrc, /presenter:\s*resolve\(import\.meta\.dirname,\s*'src\/presenter\.html'\)/);
   assert.match(preloadSrc, /getPresenterState:\s*invoke\('presenter:get-state'\)/);
+  assert.match(preloadSrc, /presenterSetFillScreen:\s*invoke\('presenter:set-fill-screen'\)/);
   assert.match(preloadSrc, /stageSetBlackout:/);
+  assert.match(apiSrc, /presenterSetFillScreen\(fill:\s*boolean\):\s*Promise<boolean>/);
   assert.match(mainSrc, /presenterWin\.hide\(\)/);
   assert.match(mainSrc, /presenterWin\.close\(\)/);
   assert.match(mainSrc, /handleIpc\('mini-or-presenter', 'presenter:swap-displays'/);
+  assert.match(mainSrc, /handleIpc\('prep-mini-presenter', 'presenter:set-fill-screen'/);
+  assert.match(mainSrc, /handleIpc\('prep-mini-presenter', 'meeting:start'/);
+  assert.match(mainSrc, /handleIpc\('prep-mini-presenter', 'meeting:stop'/);
   assert.match(mainSrc, /handleIpc\('stage-or-presenter', 'stage:read-pdf'/);
   // Calm static reading: verify Presenter renderer strips **stress** rather than injecting focus/highlight dimming
   assert.ok(presenterSrc.includes("text.replace(/\\*\\*([^*\\n]+)\\*\\*/g, '$1')"));
