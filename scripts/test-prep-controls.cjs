@@ -384,7 +384,7 @@ async function checkControls() {
   const top = rect('.wk-space-card__stage').top;
   check($('#wk-tab-inbox').textContent.includes('未归类文稿'), 'Inbox naming');
   await toggleViews();
-  await overview('模板库', '模板分类筛选');
+  await overview('设计资产', '模板分类筛选');
   await find('.tpl-card__thumb');
   await checkDropTarget('.tpl-card__thumb', '.tpl-drop-veil', 'test.zip', 'blur');
   contrast('.tpl-card .overview-more', 3);

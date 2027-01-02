@@ -1,7 +1,7 @@
 {
   "name": "stealth-prompter-copilot",
   "productName": "Auro",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "description": "Auro — 汇报与答辩隐身搭档",
   "main": "build/main.js",

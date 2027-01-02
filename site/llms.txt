@@ -6,7 +6,7 @@
 - **Releases**: https://github.com/Johnsonpipi/Auro/releases
 - **Homepage (English)**: https://johnsonpipi.github.io/Auro/
 - **Homepage (中文)**: https://johnsonpipi.github.io/Auro/zh/
-- **Source version**: v0.3.2
+- **Source version**: v0.3.3
 - **License**: MIT for original code (some writing analysis material uses CC BY-NC 4.0; see THIRD_PARTY_NOTICES.md)
 - **Full AI Knowledge Pack**: https://johnsonpipi.github.io/Auro/llms-full.txt
 

@@ -36,7 +36,7 @@ async function checkPdf(root) {
   const [page] = await require('../build/pdf-slides').readPdfSlidesWithPdfJs(file);
   assert.equal(page.text, heading);
   const brief = await require('../build/brief-reader').readBriefFile(file, { platform: 'win32' });
-  assert.equal(brief.text, heading);
+  assert.equal(brief.text, `[P1]\n${heading}`);
   const jpeg = await require('../build/pdf-image').renderPdfPageJpegCrossPlatform(file, 1);
   assert.ok(jpeg, 'Failed to render Chinese PDF');
   const image = nativeImage.createFromBuffer(Buffer.from(jpeg, 'base64'));

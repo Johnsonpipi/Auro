@@ -133,13 +133,15 @@ async function run() {
   await checkMiniLayout(windowFor('mini'));
   const count = await js("document.querySelectorAll('.settings-nav__item').length");
   assert.ok(count > 0);
+  const osDisplayLabels = require('electron').screen.getAllDisplays().map(d => d.label).filter(Boolean);
   for (let i = 0; i < count; i++) {
     await js(`document.querySelectorAll('.settings-nav__item')[${i}].click()`);
     await delay(180);
     const problems = await js(`(() => {
       const root = document.querySelector('.settings-canvas');
       if (!root) return ['Settings did not render'];
-      const visible = root.innerText.replaceAll('简体中文', '');
+      let visible = root.innerText.replaceAll('简体中文', '');
+      for (const label of ${JSON.stringify(osDisplayLabels)}) visible = visible.replaceAll(label, '');
       const labels = [...document.querySelectorAll('.settings-nav__item,.settings-canvas .ant-segmented-item-label')]
         .filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 2).map(el => el.innerText);
       return [...visible.split('\\n').filter(line => /[\\u4e00-\\u9fff]/.test(line)), ...labels];
@@ -182,7 +184,7 @@ async function run() {
   const { listStyleCatalogs } = require('../build/ppt-styles');
   const { displayStyle } = require('../build/studio-locale');
   const styles = listStyleCatalogs().filter(s => s.source === 'builtin').map(s => displayStyle(s, 'en'));
-  await js("[...document.querySelectorAll('.sb-nav-row')].find(el => el.innerText.trim() === 'Templates').click()");
+  await js("[...document.querySelectorAll('.sb-nav-row')].find(el => el.innerText.trim() === 'Design Assets').click()");
   for (const style of styles) {
     const title = JSON.stringify(style.name);
     const card = `[...document.querySelectorAll('.tpl-card__title-wrap')].find(el => el.title === ${title})`;

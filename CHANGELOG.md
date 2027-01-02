@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.3.3](https://github.com/Johnsonpipi/Auro/releases/tag/v0.3.3) · 2027-01-02
 
 ### Added
 

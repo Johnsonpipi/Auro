@@ -922,7 +922,7 @@ body,
   font-size: 12.5px;
   line-height: 18px;
   font-variant-numeric: tabular-nums;
-  color: var(--contrast-muted-foreground, #71717b);
+  color: var(--overview-muted);
 }
 
 .sidebar.sidebar--glass .sb-show-more-btn {

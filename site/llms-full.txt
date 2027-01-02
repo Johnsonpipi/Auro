@@ -4,7 +4,7 @@ Canonical Website (EN): https://johnsonpipi.github.io/Auro/
 Canonical Website (ZH): https://johnsonpipi.github.io/Auro/zh/
 GitHub Repository: https://github.com/Johnsonpipi/Auro
 Releases: https://github.com/Johnsonpipi/Auro/releases
-Source version: 0.3.2
+Source version: 0.3.3
 Platforms: macOS 13+ (Apple Silicon recommended), Windows 10/11 (64-bit)
 Stack: Electron, React, TypeScript, Vite, ECharts
 License: MIT (original code); CC BY-NC 4.0 applies to certain writing-analysis materials (see THIRD_PARTY_NOTICES.md)
