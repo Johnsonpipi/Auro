@@ -1216,3 +1216,73 @@ test('Verifier E2E regressions: compliant privacy slide, non-quant claim vs quan
   assert.equal(quantConflictItem?.conflict?.conflictId, 'cf-delivery-cycle');
 });
 
+test('P0-6: async runDeckFactCheck matches sync parity via worker thread, propagates locale, and scales on large dense raw documents', async () => {
+  const wiki = makeSampleWiki();
+  // Build a dense 6,000-line raw prose document with buried table rows & page locators
+  const prosePages: string[] = [];
+  for (let p = 1; p <= 60; p++) {
+    prosePages.push(`[P${p}]`);
+    for (let l = 0; l < 100; l++) {
+      prosePages.push(`第${p}页第${l}行常规临床实施背景描述与业务流程说明，记录院内信息科协同沟通事项。`);
+    }
+    if (p === 37) {
+      prosePages.push('多中心肺结节影像检出灵敏度达到 97.5%，误报率控制稳定。');
+    }
+  }
+  const rawDocuments: RawDocumentInput[] = [
+    ...makeSampleRawDocs(),
+    { sourceId: 'raw-dense-pdf', name: '大型临床长报告.pdf', text: prosePages.join('\n') },
+  ];
+
+  const deck: Deck = {
+    id: 'deck-worker-scale',
+    name: '长文档核查性能测试.pptx',
+    sourcePath: '/tmp/scale.pptx',
+    model: 'gemini',
+    updatedAt: '2026-01-10T00:00:00Z',
+    slides: [
+      {
+        index: 1,
+        hidden: false,
+        title: '核心实测指标',
+        text: '专病质控准确率 96.4%\n峰值并发能力 1.5万 TPS\n多中心肺结节影像检出灵敏度 97.5%\n单院最快 2 周交付上线',
+        notes: '',
+        status: 'done',
+      },
+    ],
+  };
+
+  const t0 = performance.now();
+  const syncReport = runDeckFactCheckSync({ deck, wiki, rawDocuments });
+  const syncMs = performance.now() - t0;
+  assert.ok(syncMs < 250, `Expected optimized sync fact-check on 6000+ raw lines < 250ms, got ${syncMs.toFixed(1)}ms`);
+
+  const asyncReport = await runDeckFactCheck({ deck, wiki, rawDocuments });
+  assert.deepEqual(asyncReport.summary, syncReport.summary);
+  assert.deepEqual(
+    asyncReport.items.map((i) => ({ id: i.claim.id, status: i.status, locator: i.evidence?.locator })),
+    syncReport.items.map((i) => ({ id: i.claim.id, status: i.status, locator: i.evidence?.locator })),
+  );
+
+  // Verify buried prose metric kept exact [P37] locator after prose paragraph grouping
+  const lungItem = asyncReport.items.find((i) => i.claim.text.includes('97.5%'));
+  assert.equal(lungItem?.status, 'verified');
+  assert.equal(lungItem?.evidence?.locator, 'P37');
+
+  // Verify atomic table row kept [Sheet: 性能压测] locator
+  const tpsItem = asyncReport.items.find((i) => i.claim.text.includes('1.5万 TPS'));
+  assert.equal(tpsItem?.status, 'verified');
+  assert.equal(tpsItem?.evidence?.locator, 'Sheet: 性能压测');
+
+  // Verify English UI locale propagates cleanly into worker thread
+  setUiLocale('en');
+  try {
+    const enReport = await runDeckFactCheck({ deck, wiki, rawDocuments });
+    const enAcc = enReport.items.find((i) => i.claim.text.includes('96.4%'));
+    assert.match(enAcc?.reason ?? '', /Verified against knowledge base/);
+  } finally {
+    setUiLocale('zh-CN');
+  }
+});
+
+

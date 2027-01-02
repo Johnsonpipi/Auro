@@ -32,7 +32,7 @@ import type {
 } from '../../../electron/types';
 import { api } from '../../api';
 import { hasBlockingOverlayOpen } from '../../shared/overlayGuard';
-import { AssetPickerModal } from '../assets';
+import { LazyAssetPickerModal as AssetPickerModal } from './LazyAssetPickerModal';
 import { layoutName, layoutSummary } from './layoutNames';
 
 function parseBoundaries(raw: string): string[] {

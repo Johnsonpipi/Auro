@@ -52,6 +52,13 @@ export interface StageOptions {
   getMirrorFused?: () => boolean;
   shouldYieldFocus?: () => boolean;
   onModeShortcut?: (mode: CardMode) => void;
+  /**
+   * When true (set by `electron/main.ts`), StagePlayer skips registering its own
+   * `screen.on('display-*')` listeners so the host's topology-settled `moveToDisplay` /
+   * `relocateDisplay` owns display relocation without racing `targetDisplayId` or
+   * macOS `simpleFullScreen` transitions.
+   */
+  manageDisplayChangesExternally?: boolean;
 }
 
 // Built-in fullscreen presentation stage for PDF decks and Studio HTML decks.
@@ -67,6 +74,10 @@ export class StagePlayer extends EventEmitter {
   private openSeq = 0;
   private closeSeq = 0;
   private focusConfirmTimer: NodeJS.Timeout | null = null;
+  private readonly windowStates = new WeakMap<
+    BrowserWindow,
+    { closedHandled: boolean; cleanupScreenListeners?: () => void }
+  >();
 
   constructor(private readonly opts: StageOptions) {
     super();
@@ -296,6 +307,10 @@ export class StagePlayer extends EventEmitter {
         autoplayPolicy: 'no-user-gesture-required',
       },
     });
+    const winState: { closedHandled: boolean; cleanupScreenListeners?: () => void } = {
+      closedHandled: false,
+    };
+    this.windowStates.set(win, winState);
     this.win = win;
     this.winReady = false;
     this.targetDisplayId = target.id;
@@ -303,51 +318,41 @@ export class StagePlayer extends EventEmitter {
     void loadPage(win, 'stage').catch((err) => {
       if (!win.isDestroyed()) console.warn('[stage] loadPage failed:', err);
     });
-    const syncDisplayBounds = () => {
-      if (this.win !== win || win.isDestroyed()) return;
-      void this.pickTargetDisplay()
-        .then((nextTarget) => {
-          if (this.win !== win || win.isDestroyed()) return;
-          const displayChanged = this.targetDisplayId !== nextTarget.id;
-          this.targetDisplayId = nextTarget.id;
-          if (
-            process.platform !== 'darwin' &&
-            displayChanged &&
-            typeof win.isFullScreen === 'function' &&
-            typeof win.setFullScreen === 'function' &&
-            win.isFullScreen()
-          ) {
-            win.setFullScreen(false);
-            win.setBounds(nextTarget.bounds);
-            win.setFullScreen(true);
-          } else {
-            win.setBounds(nextTarget.bounds);
-          }
-          if (
-            process.platform === 'darwin' &&
-            typeof win.setAlwaysOnTop === 'function' &&
-            typeof win.isFocused === 'function' &&
-            !win.isFocused() &&
-            screen.getAllDisplays().length <= 1
-          ) {
-            win.setAlwaysOnTop(false);
-          }
-        })
-        .catch(() => {});
-    };
-    const hasScreenEvents = typeof screen.on === 'function' && typeof screen.removeListener === 'function';
+
+    const hasScreenEvents =
+      !this.opts.manageDisplayChangesExternally &&
+      typeof screen.on === 'function' &&
+      typeof screen.removeListener === 'function';
     if (hasScreenEvents) {
+      const syncDisplayBounds = () => {
+        if (this.win !== win || win.isDestroyed()) return;
+        void this.pickTargetDisplay()
+          .then((nextTarget) => {
+            if (this.win !== win || win.isDestroyed()) return;
+            this.moveToDisplay(nextTarget, { emitShown: false });
+          })
+          .catch(() => {});
+      };
       screen.on('display-added', syncDisplayBounds);
       screen.on('display-removed', syncDisplayBounds);
       screen.on('display-metrics-changed', syncDisplayBounds);
+      winState.cleanupScreenListeners = () => {
+        screen.removeListener('display-added', syncDisplayBounds);
+        screen.removeListener('display-removed', syncDisplayBounds);
+        screen.removeListener('display-metrics-changed', syncDisplayBounds);
+        winState.cleanupScreenListeners = undefined;
+      };
     }
 
-    win.webContents.on('did-finish-load', () => this.pushToRenderer());
+    win.webContents.on('did-finish-load', () => {
+      if (this.win === win && !win.isDestroyed()) this.pushToRenderer();
+    });
     win.webContents.on('render-process-gone', (_event, details) => {
       console.warn('[stage] render-process-gone:', details?.reason ?? 'unknown');
       if (this.win === win) {
         this.close();
-      } else if (!win.isDestroyed()) {
+      }
+      if (!win.isDestroyed()) {
         win.destroy();
       }
     });
@@ -383,13 +388,14 @@ export class StagePlayer extends EventEmitter {
       this.emit('shown');
     });
     win.on('focus', () => {
-      if (win.isDestroyed()) return;
+      if (this.win !== win || win.isDestroyed()) return;
       if (process.platform === 'darwin' && typeof win.setAlwaysOnTop === 'function') {
         win.setAlwaysOnTop(true, 'pop-up-menu');
       }
       this.emit('shown');
     });
     win.on('blur', () => {
+      if (this.win !== win) return;
       this.clearFocusConfirmTimer();
       if (win.isDestroyed()) return;
       // On a single display, release the above-menu-bar level when switching away (Cmd+Tab)
@@ -403,19 +409,16 @@ export class StagePlayer extends EventEmitter {
       }
     });
     win.on('closed', () => {
+      winState.cleanupScreenListeners?.();
+      if (winState.closedHandled) return;
+      winState.closedHandled = true;
+      if (this.win !== win) return;
       this.clearFocusConfirmTimer();
-      if (hasScreenEvents) {
-        screen.removeListener('display-added', syncDisplayBounds);
-        screen.removeListener('display-removed', syncDisplayBounds);
-        screen.removeListener('display-metrics-changed', syncDisplayBounds);
-      }
       const last = this.current;
-      if (this.win === win) {
-        this.win = null;
-        this.winReady = false;
-        this.targetDisplayId = null;
-        this.current = null;
-      }
+      this.win = null;
+      this.winReady = false;
+      this.targetDisplayId = null;
+      this.current = null;
       if (last) this.emit('closed', { path: last.sourcePath, slide: last.slide });
       this.emitState();
     });
@@ -517,7 +520,15 @@ export class StagePlayer extends EventEmitter {
         win.setBounds(display.bounds);
       }
       if (typeof win.setAlwaysOnTop === 'function') {
-        win.setAlwaysOnTop(true, 'pop-up-menu');
+        const shouldReleaseLevel =
+          typeof win.isFocused === 'function' &&
+          !win.isFocused() &&
+          screen.getAllDisplays().length <= 1;
+        if (shouldReleaseLevel) {
+          win.setAlwaysOnTop(false);
+        } else {
+          win.setAlwaysOnTop(true, 'pop-up-menu');
+        }
       }
     } else if (
       displayChanged &&
@@ -563,11 +574,27 @@ export class StagePlayer extends EventEmitter {
     this.openSeq++;
     this.pendingOpens.clear();
     const win = this.win;
+    const last = this.current;
     if (!win || win.isDestroyed()) {
+      this.win = null;
+      this.winReady = false;
+      this.targetDisplayId = null;
       this.current = null;
       return;
     }
     this.clearPointer();
+    const winState = this.windowStates.get(win);
+    winState?.cleanupScreenListeners?.();
+    const shouldEmitClose = !winState || !winState.closedHandled;
+    if (winState) {
+      winState.closedHandled = true;
+    }
+    // Synchronously clear active state before win.close() so rapid restart creates a fresh
+    // BrowserWindow and old async 'closed' events never tear down a newly started show.
+    this.win = null;
+    this.winReady = false;
+    this.targetDisplayId = null;
+    this.current = null;
     try {
       if (process.platform === 'darwin') {
         if (typeof win.setAlwaysOnTop === 'function') {
@@ -582,7 +609,14 @@ export class StagePlayer extends EventEmitter {
     } catch {
       // Ignore fullscreen teardown race if OS is already closing the window.
     }
-    win.close();
+    try {
+      win.close();
+    } finally {
+      if (shouldEmitClose) {
+        if (last) this.emit('closed', { path: last.sourcePath, slide: last.slide });
+        this.emitState();
+      }
+    }
   }
 
   refocusIfActive(): void {
@@ -624,7 +658,15 @@ export class StagePlayer extends EventEmitter {
       // Elevating to 'pop-up-menu' covers the menu bar while staying strictly below
       // the invisible HUD NSPanels ('screen-saver').
       if (typeof win.setAlwaysOnTop === 'function') {
-        win.setAlwaysOnTop(true, 'pop-up-menu');
+        const shouldReleaseLevel =
+          typeof win.isFocused === 'function' &&
+          !win.isFocused() &&
+          screen.getAllDisplays().length <= 1;
+        if (shouldReleaseLevel) {
+          win.setAlwaysOnTop(false);
+        } else {
+          win.setAlwaysOnTop(true, 'pop-up-menu');
+        }
       }
     } else if (typeof win.isFullScreen === 'function' && typeof win.setFullScreen === 'function') {
       if (!win.isFullScreen()) {

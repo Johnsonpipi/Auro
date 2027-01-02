@@ -532,7 +532,7 @@ function subscribeSharedInView(
   };
 }
 
-export function useInView(ref: React.RefObject<Element>, rootMargin = '600px 0px'): boolean {
+export function useInView(ref: React.RefObject<Element>, rootMargin = '160px 0px'): boolean {
   const [inView, setInView] = useState(false);
   useEffect(() => {
     const el = ref.current;

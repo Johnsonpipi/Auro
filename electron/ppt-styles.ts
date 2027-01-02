@@ -8,7 +8,7 @@ import { englishTemplateHtml, englishTemplateTokens } from './template-preview';
 import { sampleText } from './locales/samples-en';
 import { styles as builtinEnglishStyles } from './locales/studio-en';
 import { createHash, randomBytes } from 'crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import { parse as parseHtml, parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
 import * as path from 'path';
 import { isBuiltinIconId } from './builtin-icons';
@@ -341,14 +341,34 @@ export function runtimeDir(): string {
   return path.join(pptStudioRoot(), 'runtime');
 }
 
+const customManifestCache = new Map<
+  string,
+  { mtimeMs: number; size: number; manifest: CustomStyleManifest | null }
+>();
+
 export function readCustomStyleManifest(styleId: string): CustomStyleManifest | null {
   const cRoot = customStylesRoot();
   if (!cRoot || !isSafeStyleId(styleId) || isBuiltinStyleId(styleId) || styleId in LEGACY_BUILTIN_STYLE_ALIASES) {
     return null;
   }
-  const mfPath = path.join(cRoot, styleId, 'manifest.json');
-  const htmlPath = path.join(cRoot, styleId, 'layouts.html');
-  if (!existsSync(mfPath) || !existsSync(htmlPath)) return null;
+  const styleDirPath = path.join(cRoot, styleId);
+  const mfPath = path.join(styleDirPath, 'manifest.json');
+  const htmlPath = path.join(styleDirPath, 'layouts.html');
+  let mfStat;
+  try {
+    mfStat = statSync(mfPath);
+  } catch {
+    customManifestCache.delete(styleDirPath);
+    return null;
+  }
+  if (!mfStat.isFile() || !existsSync(htmlPath)) {
+    customManifestCache.delete(styleDirPath);
+    return null;
+  }
+  const cached = customManifestCache.get(styleDirPath);
+  if (cached && cached.mtimeMs === mfStat.mtimeMs && cached.size === mfStat.size) {
+    return cached.manifest ? { ...cached.manifest } : null;
+  }
   try {
     const raw = JSON.parse(readFileSync(mfPath, 'utf8')) as Partial<CustomStyleManifest>;
     const accentColor = sanitizeCssColorOrBackground(
@@ -365,7 +385,7 @@ export function readCustomStyleManifest(styleId: string): CustomStyleManifest | 
           .filter(Boolean)
       : [];
     const themeOverrides = sanitizeThemeOverridesRecord(raw.themeOverrides);
-    return {
+    const parsed: CustomStyleManifest = {
       id: styleId,
       name: String(raw.name || styleId).trim() || styleId,
       vibe: String(raw.vibe || tr('自定义设计系统')).trim(),
@@ -386,7 +406,18 @@ export function readCustomStyleManifest(styleId: string): CustomStyleManifest | 
         : {}),
       ...(typeof raw.version === 'number' ? { version: raw.version } : {}),
     };
+    customManifestCache.set(styleDirPath, {
+      mtimeMs: mfStat.mtimeMs,
+      size: mfStat.size,
+      manifest: parsed,
+    });
+    return { ...parsed };
   } catch {
+    customManifestCache.set(styleDirPath, {
+      mtimeMs: mfStat.mtimeMs,
+      size: mfStat.size,
+      manifest: null,
+    });
     return null;
   }
 }
@@ -472,9 +503,15 @@ export function invalidateStyleCache(styleId?: PptStyleId): void {
     layoutCache.delete(normalizeStyleId(styleId));
     styleDocsCache.delete(styleId);
     styleDocsCache.delete(normalizeStyleId(styleId));
+    const cRoot = customStylesRoot();
+    if (cRoot) {
+      customManifestCache.delete(path.join(cRoot, styleId));
+      customManifestCache.delete(path.join(cRoot, normalizeStyleId(styleId)));
+    }
   } else {
     layoutCache.clear();
     styleDocsCache.clear();
+    customManifestCache.clear();
   }
   styleCatalogsCache = null;
   cachedCorpus = null;
@@ -950,12 +987,15 @@ export function renameCustomStylePackage(styleId: PptStyleId, nextName: string):
   if (!mf || !cRoot) return null;
   const trimmed = nextName.trim();
   if (!trimmed) return null;
-  mf.name = trimmed;
-  mf.updatedAt = new Date().toISOString();
+  const updated: CustomStyleManifest = {
+    ...mf,
+    name: trimmed,
+    updatedAt: new Date().toISOString(),
+  };
   const target = path.join(cRoot, styleId, 'manifest.json');
   const tmp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
-    writeFileSync(tmp, JSON.stringify(mf, null, 2), 'utf8');
+    writeFileSync(tmp, JSON.stringify(updated, null, 2), 'utf8');
     renameSync(tmp, target);
   } catch (err) {
     try {
@@ -1073,13 +1113,10 @@ export function buildStandardPageShell(
   // Every built-in and custom style renders directly from its `shell.html` when available;
   // fallback synthesizes a clean themed shell from its preset manifest.
   const resolved = resolveStyleDir(canonical);
-  const rawShellPath = resolved ? path.join(resolved.dir, 'shell.html') : '';
   const shellHtml =
-    !isBuiltinStyleId(canonical)
+    !isBuiltinStyleId(canonical) || resolved
       ? getStyleDocs(canonical).shellHtml
-      : rawShellPath && existsSync(rawShellPath)
-        ? readFileSync(rawShellPath, 'utf8')
-        : '';
+      : '';
   const preset = getStylePreset(canonical);
   if (shellHtml && shellHtml.trim() && /<section\b/i.test(shellHtml)) {
     // Fill only original slots. A title containing "$&" or "{{BRAND}}" is literal text.
@@ -4157,12 +4194,14 @@ function sanitizeAstContainer(
           const localAttr = getXmlLocalName(nameLower);
           const fullNameLower = (attr.prefix ? `${attr.prefix}:${attr.name}` : attr.name).toLowerCase();
 
-          // Strip all inline event handlers (on*) and iframe srcdoc
+          // Strip all inline event handlers (on*), iframe srcdoc, and referrerpolicy overrides
           if (
             /^on[a-z]/i.test(nameLower) ||
             /^on[a-z]/i.test(localAttr) ||
             nameLower === 'srcdoc' ||
             localAttr === 'srcdoc' ||
+            nameLower === 'referrerpolicy' ||
+            localAttr === 'referrerpolicy' ||
             fullNameLower.startsWith('ev:')
           ) {
             mutated = true;
@@ -4425,6 +4464,8 @@ function sanitizeSvgContainer(
             /^on[a-z]/i.test(localAttr) ||
             nameLower === 'srcdoc' ||
             localAttr === 'srcdoc' ||
+            nameLower === 'referrerpolicy' ||
+            localAttr === 'referrerpolicy' ||
             fullNameLower.startsWith('ev:') ||
             fullNameLower === 'xml:base'
           ) {

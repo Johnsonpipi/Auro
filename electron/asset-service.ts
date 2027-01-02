@@ -63,7 +63,7 @@ import {
   type AssetVisionLlmRunner,
   type AssetVisionRuntimeConfig,
 } from './asset-vision';
-import { listStudioProjects, loadStudioProject } from './studio-store';
+import { loadAllStudioProjects } from './studio-store';
 import type {
   AssetAiSemanticMeta,
   AssetBatchUpdatePatch,
@@ -263,6 +263,10 @@ export class AssetLibraryService extends EventEmitter {
   private visionLlmRunner?: AssetVisionLlmRunner;
   private visionQueue: AssetVisionQueue;
   private idleSweepTimer: ReturnType<typeof setTimeout> | null = null;
+  private visionManifestDirty = false;
+  private visionManifestFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private visionManifestFlushPromise: Promise<void> | null = null;
+  private readonly visionManifestFlushMs = 250;
   private readonly trashItemFn: (filePath: string) => Promise<void>;
   private readonly listStudioProjectsFn?: () => Promise<StudioProject[]>;
   private readonly listValidWikiIdsFn?: () => Promise<Set<string> | null>;
@@ -298,6 +302,9 @@ export class AssetLibraryService extends EventEmitter {
         if (this.analyzingCount !== pendingCount) {
           this.analyzingCount = pendingCount;
           this.emitChanged();
+        }
+        if (pendingCount === 0 && this.visionManifestDirty) {
+          void this.flushVisionManifestSave().catch(() => {});
         }
       },
       onStatusChange: async (assetIds, status, opts) => {
@@ -344,7 +351,7 @@ export class AssetLibraryService extends EventEmitter {
             }
           }
           if (changed) {
-            await saveAssetManifestUnlocked(this.manifest);
+            this.scheduleVisionManifestFlush();
           }
           return changed;
         });
@@ -395,7 +402,7 @@ export class AssetLibraryService extends EventEmitter {
             changed = true;
           }
           if (changed) {
-            await saveAssetManifestUnlocked(this.manifest);
+            this.scheduleVisionManifestFlush();
           }
           return changed;
         });
@@ -444,12 +451,60 @@ export class AssetLibraryService extends EventEmitter {
     }
   }
 
+  private async persistManifestUnlocked(): Promise<void> {
+    this.visionManifestDirty = false;
+    if (this.visionManifestFlushTimer) {
+      clearTimeout(this.visionManifestFlushTimer);
+      this.visionManifestFlushTimer = null;
+    }
+    await saveAssetManifestUnlocked(this.manifest);
+  }
+
+  private scheduleVisionManifestFlush(): void {
+    this.visionManifestDirty = true;
+    if (this.visionManifestFlushTimer || this.isShutdown) return;
+    this.visionManifestFlushTimer = setTimeout(() => {
+      this.visionManifestFlushTimer = null;
+      void this.flushVisionManifestSave().catch((err) => {
+        console.warn('[assets:vision] debounced manifest flush failed:', err);
+      });
+    }, this.visionManifestFlushMs);
+    this.visionManifestFlushTimer.unref?.();
+  }
+
+  async flushVisionManifestSave(opts?: { forceDuringShutdown?: boolean }): Promise<void> {
+    if (this.visionManifestFlushTimer) {
+      clearTimeout(this.visionManifestFlushTimer);
+      this.visionManifestFlushTimer = null;
+    }
+    if (!this.visionManifestDirty) {
+      if (this.visionManifestFlushPromise) {
+        await this.visionManifestFlushPromise;
+      }
+      return;
+    }
+    const task = serializeAssetStoreWrite(async () => {
+      if (!this.visionManifestDirty) return;
+      if (this.isShutdown && !opts?.forceDuringShutdown) return;
+      await this.persistManifestUnlocked();
+    });
+    this.visionManifestFlushPromise = task;
+    try {
+      await task;
+    } finally {
+      if (this.visionManifestFlushPromise === task) {
+        this.visionManifestFlushPromise = null;
+      }
+    }
+  }
+
   isBusy(): boolean {
     return this.importingCount > 0 || this.analyzingCount > 0 || this.visionQueue.isBusy();
   }
 
-  waitForVisionIdle(): Promise<void> {
-    return this.visionQueue.waitForIdle();
+  async waitForVisionIdle(): Promise<void> {
+    await this.visionQueue.waitForIdle();
+    await this.flushVisionManifestSave();
   }
 
   async init(): Promise<AssetLibraryState> {
@@ -476,7 +531,7 @@ export class AssetLibraryService extends EventEmitter {
             }
           }
           if (migrated) {
-            await serializeAssetStoreWrite(() => saveAssetManifestUnlocked(this.manifest));
+            await serializeAssetStoreWrite(() => this.persistManifestUnlocked());
           }
         }
       } catch (err) {
@@ -492,6 +547,7 @@ export class AssetLibraryService extends EventEmitter {
 
   async reloadFromDisk(): Promise<AssetLibraryState> {
     if (this.isBusy()) return this.getAssetsState();
+    await this.flushVisionManifestSave();
     this.manifest = await loadAssetManifest();
     this.loaded = true;
     const snapshot = this.getAssetsState();
@@ -499,12 +555,21 @@ export class AssetLibraryService extends EventEmitter {
     return snapshot;
   }
 
-  shutdown(): void {
+  async shutdown(): Promise<void> {
     this.isShutdown = true;
     this.visionQueue.stop();
     if (this.idleSweepTimer) {
       clearTimeout(this.idleSweepTimer);
       this.idleSweepTimer = null;
+    }
+    if (this.visionManifestFlushTimer) {
+      clearTimeout(this.visionManifestFlushTimer);
+      this.visionManifestFlushTimer = null;
+    }
+    if (this.visionManifestDirty || this.visionManifestFlushPromise) {
+      await this.flushVisionManifestSave({ forceDuringShutdown: true }).catch((err) => {
+        console.warn('[assets] shutdown manifest flush failed:', err);
+      });
     }
   }
 
@@ -580,7 +645,7 @@ export class AssetLibraryService extends EventEmitter {
         count += 1;
       }
       if (count > 0) {
-        await saveAssetManifestUnlocked(this.manifest);
+        await this.persistManifestUnlocked();
       }
       return count;
     });
@@ -704,6 +769,7 @@ export class AssetLibraryService extends EventEmitter {
     rawBytes: Buffer,
     rawName: string,
     opts: AssetIngestOptions,
+    internalOpts?: { deferManifestSave?: boolean },
   ): Promise<{ record: LibraryAssetRecord; duplicated: boolean }> {
     const { scope, wikiId } = normalizeScopeAndWiki(opts.scope, opts.wikiId);
     const originalFileName = path.basename(String(rawName || 'asset').trim()).slice(0, 180) || 'asset';
@@ -862,7 +928,9 @@ export class AssetLibraryService extends EventEmitter {
       }
 
       this.manifest.items.unshift(record);
-      await saveAssetManifestUnlocked(this.manifest);
+      if (!internalOpts?.deferManifestSave) {
+        await this.persistManifestUnlocked();
+      }
       return { record, duplicated: false };
     });
   }
@@ -893,6 +961,7 @@ export class AssetLibraryService extends EventEmitter {
     const added: AssetSummary[] = [];
     const duplicates: AssetSummary[] = [];
     const skipped: AssetImportSkippedItem[] = [];
+    let anyAdded = false;
 
     this.importingCount += cleanPaths.length;
     this.emitChanged();
@@ -920,15 +989,23 @@ export class AssetLibraryService extends EventEmitter {
             continue;
           }
           const rawBytes = await readFile(fp);
-          const res = await this.ingestSingleBufferInternal(rawBytes, name, opts ?? {});
+          const res = await this.ingestSingleBufferInternal(rawBytes, name, opts ?? {}, {
+            deferManifestSave: true,
+          });
           const summary = toAssetSummary(res.record);
           if (res.duplicated) duplicates.push(summary);
-          else added.push(summary);
+          else {
+            added.push(summary);
+            anyAdded = true;
+          }
         } catch (err) {
           skipped.push({ name, reason: errorMessage(err) });
         }
       }
     } finally {
+      if (anyAdded) {
+        await serializeAssetStoreWrite(() => this.persistManifestUnlocked());
+      }
       this.importingCount = Math.max(0, this.importingCount - cleanPaths.length);
       this.emitChanged();
     }
@@ -1038,7 +1115,7 @@ export class AssetLibraryService extends EventEmitter {
       }
 
       rec.updatedAt = new Date().toISOString();
-      await saveAssetManifestUnlocked(this.manifest);
+      await this.persistManifestUnlocked();
       return rec;
     });
 
@@ -1116,7 +1193,7 @@ export class AssetLibraryService extends EventEmitter {
       }
 
       if (updated.length > 0) {
-        await saveAssetManifestUnlocked(this.manifest);
+        await this.persistManifestUnlocked();
       }
       return updated;
     });
@@ -1276,7 +1353,7 @@ export class AssetLibraryService extends EventEmitter {
       }
 
       this.manifest.items[idx].updatedAt = new Date().toISOString();
-      await saveAssetManifestUnlocked(this.manifest);
+      await this.persistManifestUnlocked();
 
       // Garbage-collect zero-referenced old blob, thumbs, and ai-cache
       if (shaChanged && !this.manifest.items.some((item) => item.sha256 === oldSha)) {
@@ -1325,6 +1402,7 @@ export class AssetLibraryService extends EventEmitter {
     const task = this.visionQueue.enqueue(validIds, { force: Boolean(opts?.force), origin: 'manual' });
     if (!opts?.background) {
       await task;
+      await this.flushVisionManifestSave();
     }
     return validIds
       .map((id) => this.getSummary(id))
@@ -1355,28 +1433,38 @@ export class AssetLibraryService extends EventEmitter {
     this.importingCount += 1;
     this.emitChanged();
     let result: AssetZipImportResult;
+    let anyAdded = false;
     try {
       result = await importAssetsFromZip(
         zipPath,
         {
           ingestBuffer: async (input) => {
-            const res = await this.ingestSingleBufferInternal(input.bytes, input.fileName, {
-              scope: input.scope,
-              wikiId: input.wikiId,
-              kind: input.kind,
-              tags: input.tags,
-              description: input.description,
-              displayName: input.displayName,
-              logoVariant: input.logoVariant,
-              iconColorMode: input.iconColorMode,
-              isBrandDefault: input.isBrandDefault,
-            });
+            const res = await this.ingestSingleBufferInternal(
+              input.bytes,
+              input.fileName,
+              {
+                scope: input.scope,
+                wikiId: input.wikiId,
+                kind: input.kind,
+                tags: input.tags,
+                description: input.description,
+                displayName: input.displayName,
+                logoVariant: input.logoVariant,
+                iconColorMode: input.iconColorMode,
+                isBrandDefault: input.isBrandDefault,
+              },
+              { deferManifestSave: true },
+            );
+            if (!res.duplicated) anyAdded = true;
             return { asset: toAssetSummary(res.record), duplicated: res.duplicated };
           },
         },
         opts,
       );
     } finally {
+      if (anyAdded) {
+        await serializeAssetStoreWrite(() => this.persistManifestUnlocked());
+      }
       this.importingCount = Math.max(0, this.importingCount - 1);
       this.emitChanged();
     }
@@ -1409,7 +1497,7 @@ export class AssetLibraryService extends EventEmitter {
       }
 
       rec.updatedAt = new Date().toISOString();
-      await saveAssetManifestUnlocked(this.manifest);
+      await this.persistManifestUnlocked();
       return rec;
     });
 
@@ -1435,7 +1523,7 @@ export class AssetLibraryService extends EventEmitter {
         mutated = true;
       }
       if (mutated) {
-        await saveAssetManifestUnlocked(this.manifest);
+        await this.persistManifestUnlocked();
       }
     });
     if (mutated) {
@@ -1451,9 +1539,7 @@ export class AssetLibraryService extends EventEmitter {
     if (this.listStudioProjectsFn) {
       projects = await this.listStudioProjectsFn();
     } else {
-      const summaries = await listStudioProjects().catch(() => []);
-      const loaded = await Promise.all(summaries.map((s) => loadStudioProject(s.id).catch(() => null)));
-      projects = loaded.filter((p): p is StudioProject => Boolean(p));
+      projects = await loadAllStudioProjects().catch(() => []);
     }
 
     const shortId = id.slice(4);
@@ -1567,7 +1653,7 @@ export class AssetLibraryService extends EventEmitter {
       }
 
       this.manifest.items = keptRecords;
-      await saveAssetManifestUnlocked(this.manifest);
+      await this.persistManifestUnlocked();
 
       const remainingShas = new Set(keptRecords.map((r) => r.sha256));
       const checkedShas = new Set<string>();
@@ -1678,7 +1764,7 @@ export class AssetLibraryService extends EventEmitter {
       }
 
       if (count > 0) {
-        await saveAssetManifestUnlocked(this.manifest);
+        await this.persistManifestUnlocked();
       }
       return count;
     });

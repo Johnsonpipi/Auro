@@ -1492,7 +1492,7 @@ test('P2-8, P2-9 & P2-11: PPTX <a:t> attributes, NFC/NFD deckId fallback, rehear
 
 test('P2-5: .github/workflows/release.yml blocks release when pushed v* tag does not match package.json version', async () => {
   const workflowPath = path.join(REPO_ROOT, '.github/workflows/release.yml');
-  const yaml = await readFile(workflowPath, 'utf8');
+  const yaml = (await readFile(workflowPath, 'utf8')).replace(/\r\n/g, '\n');
   const pkg = JSON.parse(await readFile(path.join(REPO_ROOT, 'package.json'), 'utf8')) as { version: string };
 
   const stepMatch = yaml.match(
@@ -1504,7 +1504,14 @@ test('P2-5: .github/workflows/release.yml blocks release when pushed v* tag does
     .map((line) => line.replace(/^ {10}/, ''))
     .join('\n');
 
-  const okOut = execFileSync('bash', ['-c', bashScript], {
+  const bashBin =
+    process.platform === 'win32'
+      ? ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files\\Git\\usr\\bin\\bash.exe'].find((p) =>
+          existsSync(p),
+        ) ?? 'bash'
+      : 'bash';
+
+  const okOut = execFileSync(bashBin, ['-c', bashScript], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
@@ -1520,7 +1527,7 @@ test('P2-5: .github/workflows/release.yml blocks release when pushed v* tag does
 
   assert.throws(
     () =>
-      execFileSync('bash', ['-c', bashScript], {
+      execFileSync(bashBin, ['-c', bashScript], {
         cwd: REPO_ROOT,
         env: {
           ...process.env,

@@ -182,6 +182,17 @@ function MiniController() {
   const cardRef = useRef<HTMLDivElement>(null);
   const lastDefaultModeRef = useRef<'online' | 'offline' | null>(null);
   const isRecordingRef = useRef(false);
+  const lastReportedHeightRef = useRef<number>(-1);
+  const dragMoveRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (dragMoveRafRef.current !== null) {
+        window.cancelAnimationFrame(dragMoveRafRef.current);
+        dragMoveRafRef.current = null;
+      }
+    };
+  }, []);
 
   const reportError = (err: unknown) => {
     const msg = String(err instanceof Error ? err.message : err ?? tr('操作失败')).replace(
@@ -281,16 +292,29 @@ function MiniController() {
   useEffect(() => {
     const el = cardRef.current;
     if (!el) return;
+    let resizeRaf: number | null = null;
     const report = () => {
+      resizeRaf = null;
       const rect = el.getBoundingClientRect();
       if (rect.height > 0) {
-        api.resizeMini?.(Math.ceil(rect.height + 8));
+        const nextHeight = Math.ceil(rect.height + 8);
+        if (nextHeight !== lastReportedHeightRef.current) {
+          lastReportedHeightRef.current = nextHeight;
+          api.resizeMini?.(nextHeight);
+        }
       }
     };
+    const scheduleReport = () => {
+      if (resizeRaf !== null) return;
+      resizeRaf = window.requestAnimationFrame(report);
+    };
     report();
-    const observer = new ResizeObserver(report);
+    const observer = new ResizeObserver(scheduleReport);
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      if (resizeRaf !== null) window.cancelAnimationFrame(resizeRaf);
+      observer.disconnect();
+    };
   }, []);
 
   const { ppt, hud } = live;
@@ -387,18 +411,29 @@ function MiniController() {
           api.dragMini('start');
         }}
         onPointerMove={(e) => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          if (dragMoveRafRef.current !== null) return;
+          dragMoveRafRef.current = window.requestAnimationFrame(() => {
+            dragMoveRafRef.current = null;
             api.dragMini('move');
-          }
+          });
         }}
         onPointerUp={(e) => {
           if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
           e.currentTarget.releasePointerCapture(e.pointerId);
+          if (dragMoveRafRef.current !== null) {
+            window.cancelAnimationFrame(dragMoveRafRef.current);
+            dragMoveRafRef.current = null;
+          }
           api.dragMini('end');
         }}
         onPointerCancel={(e) => {
           if (e.currentTarget.hasPointerCapture(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId);
+            if (dragMoveRafRef.current !== null) {
+              window.cancelAnimationFrame(dragMoveRafRef.current);
+              dragMoveRafRef.current = null;
+            }
             api.dragMini('end');
           }
         }}
@@ -656,7 +691,9 @@ function MiniRoot() {
 
 const miniRootEl = typeof document !== 'undefined' ? document.getElementById('root') : null;
 if (miniRootEl) {
-  void initUiLocale().then(() => {
-    createRoot(miniRootEl).render(<MiniRoot />);
-  });
+  void initUiLocale()
+    .catch(() => {})
+    .then(() => {
+      createRoot(miniRootEl).render(<MiniRoot />);
+    });
 }

@@ -26,8 +26,8 @@ import {
   RiVolumeUpLine,
 } from '@remixicon/react';
 import { App as AntApp, Button, Input, InputNumber, Modal, Popover, Tooltip } from 'antd';
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { FocusEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { FocusEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, MutableRefObject, ReactNode } from 'react';
 import { clock, displaySpeechUnits, normalizeScriptText, scriptCounts, scriptSize, scriptLength } from '../../../electron/pace';
 import { getPlaybookGuidanceLabels } from '../../../electron/studio-playbooks/policies';
 import { copyTextToClipboard } from '../../shared/clipboard';
@@ -315,7 +315,7 @@ function resolveClickCaretOffset(e: ReactMouseEvent<HTMLDivElement>, fallbackLen
 }
 
 // Shared bidirectional IntersectionObserver for 16:9 PPT thumbnail iframes so off-screen slides recycle cleanly.
-const STORYBOARD_THUMB_MARGIN = '600px 0px';
+const STORYBOARD_THUMB_MARGIN = '160px 0px';
 let sharedStoryboardThumbObserver: IntersectionObserver | null = null;
 const storyboardThumbListeners = new Map<Element, (inView: boolean) => void>();
 
@@ -419,6 +419,1300 @@ export interface StoryboardSlideExtra {
   generating?: boolean;
   error?: string;
 }
+
+interface ActiveStoryboardDraft {
+  slideId: string | null;
+  kind: 'script' | 'guidance';
+  script: string;
+  guidance: SlideCards['guidance'] | null;
+}
+
+const EMPTY_SCRIPT_REVISIONS: SlideScriptRevisionMeta[] = [];
+
+interface LiveScriptDraftSnapshot {
+  slideId: string | null;
+  script: string;
+}
+
+interface LiveScriptDraftStore {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): LiveScriptDraftSnapshot;
+  set(next: LiveScriptDraftSnapshot): void;
+}
+
+const EMPTY_LIVE_DRAFT: LiveScriptDraftSnapshot = { slideId: null, script: '' };
+
+function createLiveScriptDraftStore(): LiveScriptDraftStore {
+  let snapshot: LiveScriptDraftSnapshot = EMPTY_LIVE_DRAFT;
+  const listeners = new Set<() => void>();
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot() {
+      return snapshot;
+    },
+    set(next) {
+      if (snapshot.slideId === next.slideId && snapshot.script === next.script) return;
+      snapshot = next.slideId === null ? EMPTY_LIVE_DRAFT : next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+// Isolated live readout subscribed to the active editing row's script draft so typing updates
+// the header duration & word count immediately without re-rendering StoryboardSlideRow siblings.
+const StoryboardPaceSummary = memo(function StoryboardPaceSummary({
+  slides,
+  optimisticCards,
+  safeRate,
+  baseEstSec,
+  baseSize,
+  liveDraftStore,
+  targetControl,
+}: {
+  slides: StudioSlide[];
+  optimisticCards: Record<string, { cards: SlideCards; prevRef: SlideCards | undefined }>;
+  safeRate: number;
+  baseEstSec: number;
+  baseSize: ReturnType<typeof scriptSize>;
+  liveDraftStore: LiveScriptDraftStore;
+  targetControl: ReactNode;
+}) {
+  const locale = useUiLocale();
+  const liveDraft = useSyncExternalStore(liveDraftStore.subscribe, liveDraftStore.getSnapshot);
+
+  const { estSec, size } = useMemo(() => {
+    if (!liveDraft.slideId) {
+      return { estSec: baseEstSec, size: baseSize };
+    }
+    let sec = 0;
+    const scripts: string[] = [];
+    for (const s of slides) {
+      if (s.skip) continue;
+      const effCards = optimisticCards[s.id]?.cards ?? s.cards;
+      const raw = s.id === liveDraft.slideId ? liveDraft.script : (effCards?.verbatim.script ?? '');
+      const trimmed = raw.trim();
+      if (trimmed) {
+        scripts.push(trimmed);
+        sec += Math.round((scriptLength(trimmed) / safeRate) * 60);
+      }
+    }
+    return {
+      estSec: sec,
+      size: scriptSize(scriptCounts(scripts.join('\n'))),
+    };
+  }, [locale, liveDraft, slides, optimisticCards, safeRate, baseEstSec, baseSize]);
+
+  return (
+    <div className="studio-sb-pace-summary">
+      <strong><FlowClock seconds={estSec} /></strong>
+      {targetControl}
+      {size.count > 0 && (
+        <>
+          <span className="studio-sb-sep">·</span>
+          <span className="studio-sb-chars"><FlowNumber value={size.count} grouped /> {size.unit}</span>
+        </>
+      )}
+    </div>
+  );
+});
+
+interface StoryboardSlideRowProps {
+  projectId: string;
+  deckVersion: number;
+  slide: StudioSlide;
+  idx: number;
+  extra?: StoryboardSlideExtra;
+  effCards?: SlideCards;
+  hasOptimisticCard: boolean;
+  isSelected: boolean;
+  isLiveRow: boolean;
+  liveBadgeLabel: string;
+  role: string;
+  safeRate: number;
+  hasTiming: boolean;
+  isExternalDeck: boolean;
+  running: boolean;
+  viewMode: StoryboardViewMode;
+  studioTheme?: StudioThemeState;
+  guidanceLabels: ReturnType<typeof getPlaybookGuidanceLabels>;
+  isEditingThis: boolean;
+  editingKind: 'script' | 'guidance';
+  editSessionGen: number;
+  guidanceFocusField: GuidanceFieldKey;
+  activeDraftRef: MutableRefObject<ActiveStoryboardDraft>;
+  pendingCaretRef: MutableRefObject<{ slideId: string; start: number; end: number } | null>;
+  isSavingThis: boolean;
+  isSavedFlash: boolean;
+  isEditingBudget: boolean;
+  isAiPopOpen: boolean;
+  isHistoryPopOpen: boolean;
+  notesExpanded: boolean;
+  ttsStatus: ReturnType<typeof useScriptTts>['status'] | null;
+  slideScriptRevs: SlideScriptRevisionMeta[];
+  renderSlideThumb?: (
+    slideIndex: number,
+    opts: { variant: 'row' | 'modal'; active: boolean },
+  ) => ReactNode;
+  loadRevisionDetail?: ScriptRevisionDetailLoader;
+  onRegisterRowEl(slideId: string, el: HTMLDivElement | null): void;
+  onRowClick(idx: number, slideId: string): void;
+  onOpenPreview(idx: number): void;
+  onStartEditScript(slide: StudioSlide, idx: number, opts?: { caretOffset?: number }): void;
+  onStartEditGuidance(slide: StudioSlide, idx: number, focusField?: GuidanceFieldKey): void;
+  onLiveScriptDraftChange(slideId: string, script: string): void;
+  onCommitEdit(slide: StudioSlide, idx: number): Promise<SlideCards | null>;
+  onCancelEdit(): void;
+  onEditorBlur(e: FocusEvent<HTMLDivElement>, slide: StudioSlide, idx: number): void;
+  onJumpEditRelative(slide: StudioSlide, idx: number, dir: 1 | -1): void;
+  onStepBudget(idx: number, currentSec: number, delta: number): void;
+  onUnlockBudget?(idx: number): Promise<void> | void;
+  onSetEditingBudgetSlideId(slideId: string | null): void;
+  onDismissStale(idx: number): Promise<void>;
+  onToggleTtsSlide(idx: number): void;
+  onToggleAiPop(slideId: string, open: boolean): void;
+  onToggleHistoryPop(slideId: string, open: boolean): void;
+  onRunSlideRewrite(idx: number, action: StudioScriptRewriteAction, instruction?: string): Promise<void>;
+  onBringSlideToChat?: (idx: number) => Promise<void>;
+  onRestoreRevision(slideId: string, revId: string): Promise<boolean>;
+  onEditSlideInCanvas?(idx: number): void;
+  onToggleNotes(slideId: string): void;
+  onChangeTrim?(idx: number, trim: SlideTrim): Promise<void> | void;
+  onRetrySlide?(idx: number): Promise<void> | void;
+}
+
+const StoryboardSlideRow = memo(function StoryboardSlideRow({
+  projectId,
+  deckVersion,
+  slide,
+  idx,
+  extra,
+  effCards,
+  hasOptimisticCard,
+  isSelected,
+  isLiveRow,
+  liveBadgeLabel,
+  role,
+  safeRate,
+  hasTiming,
+  isExternalDeck,
+  running,
+  viewMode,
+  studioTheme,
+  guidanceLabels,
+  isEditingThis,
+  editingKind,
+  editSessionGen,
+  guidanceFocusField,
+  activeDraftRef,
+  pendingCaretRef,
+  isSavingThis,
+  isSavedFlash,
+  isEditingBudget,
+  isAiPopOpen,
+  isHistoryPopOpen,
+  notesExpanded,
+  ttsStatus,
+  slideScriptRevs,
+  renderSlideThumb,
+  loadRevisionDetail,
+  onRegisterRowEl,
+  onRowClick,
+  onOpenPreview,
+  onStartEditScript,
+  onStartEditGuidance,
+  onLiveScriptDraftChange,
+  onCommitEdit,
+  onCancelEdit,
+  onEditorBlur,
+  onJumpEditRelative,
+  onStepBudget,
+  onUnlockBudget,
+  onSetEditingBudgetSlideId,
+  onDismissStale,
+  onToggleTtsSlide,
+  onToggleAiPop,
+  onToggleHistoryPop,
+  onRunSlideRewrite,
+  onBringSlideToChat,
+  onRestoreRevision,
+  onEditSlideInCanvas,
+  onToggleNotes,
+  onChangeTrim,
+  onRetrySlide,
+}: StoryboardSlideRowProps) {
+  useUiLocale();
+  const isRowGenerating = Boolean(extra?.generating || slide.status === 'generating');
+  const rowError = extra?.error ?? (slide.status === 'error' ? slide.error : undefined);
+  const notesText = extra?.notes?.trim() ?? '';
+  const isEditingScript = isEditingThis && editingKind === 'script';
+  const isEditingGuidance = isEditingThis && editingKind === 'guidance';
+  const rawScript = normalizeScriptText(effCards?.verbatim.script ?? '');
+  const hasScript = Boolean(rawScript);
+
+  // Local editing drafts stay isolated inside this memoized row so typing never re-renders sibling rows or Popovers.
+  const [scriptDraftState, setScriptDraftState] = useState<{ gen: number; value: string }>({
+    gen: -1,
+    value: '',
+  });
+  const [guidanceDraftState, setGuidanceDraftState] = useState<{
+    gen: number;
+    value: SlideCards['guidance'] | null;
+  }>({ gen: -1, value: null });
+  const [customAiPrompt, setCustomAiPrompt] = useState('');
+  const scriptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!isAiPopOpen) setCustomAiPrompt('');
+  }, [isAiPopOpen]);
+
+  const scriptDraft = isEditingScript
+    ? scriptDraftState.gen === editSessionGen
+      ? scriptDraftState.value
+      : activeDraftRef.current.slideId === slide.id
+        ? activeDraftRef.current.script
+        : rawScript
+    : '';
+
+  const guidanceDraft = isEditingGuidance
+    ? guidanceDraftState.gen === editSessionGen
+      ? guidanceDraftState.value
+      : activeDraftRef.current.slideId === slide.id
+        ? activeDraftRef.current.guidance
+        : null
+    : null;
+
+  const updateLocalScriptDraft = useCallback(
+    (nextValue: string) => {
+      setScriptDraftState({ gen: editSessionGen, value: nextValue });
+      if (activeDraftRef.current.slideId === slide.id) {
+        activeDraftRef.current.script = nextValue;
+        onLiveScriptDraftChange(slide.id, nextValue);
+      }
+    },
+    [activeDraftRef, editSessionGen, onLiveScriptDraftChange, slide.id],
+  );
+
+  const updateLocalGuidanceDraft = useCallback(
+    (nextValue: SlideCards['guidance']) => {
+      setGuidanceDraftState({ gen: editSessionGen, value: nextValue });
+      if (activeDraftRef.current.slideId === slide.id) {
+        activeDraftRef.current.guidance = nextValue;
+      }
+    },
+    [activeDraftRef, editSessionGen, slide.id],
+  );
+
+  useLayoutEffect(() => {
+    if (!isEditingScript) return;
+    const el = scriptTextareaRef.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    const pending = pendingCaretRef.current;
+    if (pending && pending.slideId === slide.id) {
+      el.setSelectionRange(pending.start, pending.end);
+      pendingCaretRef.current = null;
+    } else {
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    }
+  }, [isEditingScript, editSessionGen, slide.id, pendingCaretRef]);
+
+  const insertScriptMarkup = useCallback(
+    (kind: 'stress' | 'pause') => {
+      const el = scriptTextareaRef.current;
+      const cur =
+        activeDraftRef.current.slideId === slide.id ? activeDraftRef.current.script : scriptDraft;
+      const start = el?.selectionStart ?? cur.length;
+      const end = el?.selectionEnd ?? cur.length;
+      const before = cur.slice(0, start);
+      const selected = cur.slice(start, end);
+      const after = cur.slice(end);
+      let nextValue: string;
+      let nextStart: number;
+      let nextEnd: number;
+      if (kind === 'stress') {
+        if (selected.startsWith('**') && selected.endsWith('**') && selected.length > 4) {
+          const unwrapped = selected.slice(2, -2);
+          nextValue = `${before}${unwrapped}${after}`;
+          nextStart = start;
+          nextEnd = start + unwrapped.length;
+        } else if (before.endsWith('**') && after.startsWith('**') && selected.length > 0) {
+          nextValue = `${before.slice(0, -2)}${selected}${after.slice(2)}`;
+          nextStart = start - 2;
+          nextEnd = end - 2;
+        } else {
+          const core = selected || tr('重读词');
+          nextValue = `${before}**${core}**${after}`;
+          nextStart = start + 2;
+          nextEnd = start + 2 + core.length;
+        }
+      } else {
+        const prefix = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+        const suffix = after.length > 0 && !/^\s/.test(after) ? ' ' : '';
+        const token = `${prefix}/${suffix}`;
+        nextValue = `${before}${token}${after}`;
+        nextStart = start + token.length;
+        nextEnd = nextStart;
+      }
+      updateLocalScriptDraft(nextValue);
+      requestAnimationFrame(() => {
+        const target = scriptTextareaRef.current;
+        if (!target) return;
+        target.focus({ preventScroll: true });
+        target.setSelectionRange(nextStart, nextEnd);
+      });
+    },
+    [activeDraftRef, scriptDraft, slide.id, updateLocalScriptDraft],
+  );
+
+  const displayScript = isEditingScript ? scriptDraft : rawScript;
+  const counts = scriptCounts(displayScript);
+  const size = scriptSize(counts);
+  const chars = counts.scriptChars;
+  const estSec = chars > 0 ? Math.round((chars / safeRate) * 60) : 0;
+  const budgetSec = Math.max(10, Math.round(slide.budgetSec || 60));
+  const isOverBudget =
+    hasTiming && chars > 0 && estSec - budgetSec > Math.max(6, budgetSec * 0.12);
+  const hasOpenRowPop = isAiPopOpen || isHistoryPopOpen;
+
+  const aiPopoverContent = isAiPopOpen ? (
+    <div
+      className="studio-script-pop studio-script-pop--ai studio-theme-scope studio-theme-portal"
+      data-appearance={studioTheme?.appearance}
+      data-theme-id={studioTheme?.themeId}
+      style={studioTheme?.contrastStyle}
+    >
+      <div className="studio-script-ai-input">
+        <input
+          type="text"
+          value={customAiPrompt}
+          disabled={running}
+          placeholder={tr('输入本页改稿要求，回车执行…')}
+          onChange={(e) => setCustomAiPrompt(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && customAiPrompt.trim()) {
+              e.preventDefault();
+              void onRunSlideRewrite(idx, 'custom', customAiPrompt.trim());
+            }
+          }}
+          autoFocus
+        />
+        <button
+          type="button"
+          className="studio-script-ai-input__go"
+          disabled={running || !customAiPrompt.trim()}
+          aria-label={tr('发送改稿指令')}
+          onClick={() => void onRunSlideRewrite(idx, 'custom', customAiPrompt.trim())}
+        >
+          <RiArrowUpLine size={13} />
+        </button>
+      </div>
+      <div className="studio-script-pop__divider" />
+      <div className="studio-script-ai-list" role="menu">
+        {QUICK_REWRITE_ACTIONS.map((item) => (
+          <button
+            key={item.action}
+            type="button"
+            role="menuitem"
+            className="studio-script-ai-item"
+            disabled={running}
+            onClick={() => void onRunSlideRewrite(idx, item.action)}
+          >
+            <span>{isExternalDeck && item.deckLabel ? item.deckLabel : item.label}</span>
+            <small>{isExternalDeck && item.deckDesc ? item.deckDesc : item.desc}</small>
+          </button>
+        ))}
+      </div>
+      {onBringSlideToChat && (
+        <>
+          <div className="studio-script-pop__divider" />
+          <div className="studio-script-ai-list" role="menu">
+            <button
+              type="button"
+              role="menuitem"
+              className="studio-script-ai-item"
+              onClick={() => void onBringSlideToChat(idx)}
+            >
+              <span>{tr('@带入讲稿对话细改')}</span>
+              <small>{tr('转至右侧讲稿助手多轮打磨')}</small>
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  ) : null;
+
+  const historyPopoverContent = isHistoryPopOpen ? (
+    <div
+      className="studio-script-pop studio-script-history-pop studio-theme-scope studio-theme-portal"
+      data-appearance={studioTheme?.appearance}
+      data-theme-id={studioTheme?.themeId}
+      style={studioTheme?.contrastStyle}
+    >
+      <div className="studio-script-pop__head">
+        <strong>{tr('P{0} 讲稿修改历史', String(idx + 1).padStart(2, '0'))}</strong>
+        <span>{slideScriptRevs.length > 0 ? tr('共 {0} 版', slideScriptRevs.length) : tr('暂无记录')}</span>
+      </div>
+      <ScriptRevisionList
+        slideId={slide.id}
+        revisions={slideScriptRevs}
+        currentScript={rawScript}
+        speechRate={safeRate}
+        running={running}
+        compact
+        loadRevisionDetail={loadRevisionDetail}
+        scopeFooter={
+          isExternalDeck
+            ? tr('仅恢复本页讲稿与提词卡，不影响原 PPT/PDF 页面')
+            : tr('仅恢复本页讲稿与提词卡，不影响 PPT 页面排版')
+        }
+        onRestore={(revId) => onRestoreRevision(slide.id, revId)}
+      />
+    </div>
+  ) : null;
+
+  const renderGuidanceBlock = () => {
+    if (isEditingGuidance && guidanceDraft) {
+      const onGuidanceKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+        if (e.nativeEvent.isComposing) return;
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+          e.preventDefault();
+          void onCommitEdit(slide, idx);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          onCancelEdit();
+        }
+      };
+      return (
+        <div
+          className="studio-sb-edit-guidance"
+          onClick={(e) => e.stopPropagation()}
+          onBlur={(e) => onEditorBlur(e, slide, idx)}
+          onKeyDown={onGuidanceKeyDown}
+        >
+          <label className="studio-sb-field">
+            <span>{guidanceLabels.headlineLabel}</span>
+            <Input
+              size="small"
+              autoFocus={guidanceFocusField === 'headline'}
+              value={guidanceDraft.headline}
+              onChange={(e) =>
+                updateLocalGuidanceDraft({ ...guidanceDraft, headline: e.target.value })
+              }
+              placeholder={guidanceLabels.headlinePlaceholder}
+            />
+          </label>
+          <label className="studio-sb-field">
+            <span>{guidanceLabels.flowEditLabel}</span>
+            <Input.TextArea
+              autoSize={{ minRows: 2, maxRows: 8 }}
+              autoFocus={guidanceFocusField === 'flow'}
+              value={guidanceDraft.flow.join('\n')}
+              onChange={(e) =>
+                updateLocalGuidanceDraft({
+                  ...guidanceDraft,
+                  flow: e.target.value.split('\n'),
+                })
+              }
+            />
+          </label>
+          <label className="studio-sb-field">
+            <span>{guidanceLabels.keyFactsEditLabel}</span>
+            <Input.TextArea
+              autoSize={{ minRows: 2, maxRows: 6 }}
+              autoFocus={guidanceFocusField === 'keyFacts'}
+              value={guidanceDraft.keyFacts.join('\n')}
+              onChange={(e) =>
+                updateLocalGuidanceDraft({
+                  ...guidanceDraft,
+                  keyFacts: e.target.value.split('\n'),
+                })
+              }
+            />
+          </label>
+          <label className="studio-sb-field">
+            <span>{guidanceLabels.transitionLabel}</span>
+            <Input
+              size="small"
+              autoFocus={guidanceFocusField === 'transition'}
+              value={guidanceDraft.transition}
+              onChange={(e) =>
+                updateLocalGuidanceDraft({ ...guidanceDraft, transition: e.target.value })
+              }
+              placeholder={guidanceLabels.transitionPlaceholder}
+            />
+          </label>
+        </div>
+      );
+    }
+
+    const g = effCards?.guidance;
+    if (isRowGenerating && !g) {
+      return (
+        <div className="studio-sb-row-generating" aria-label={tr('正在生成本页提词卡')}>
+          <span className="studio-sb-row-generating__label">
+            <RiLoader4Line size={13} className="studio-spin" />
+            <span>{tr('正在结合本页画面生成指导卡…')}</span>
+          </span>
+          <i style={{ width: '82%' }} />
+          <i style={{ width: '64%' }} />
+          <i style={{ width: '74%' }} />
+        </div>
+      );
+    }
+    if (!g) {
+      return (
+        <div className="studio-sb-row-empty">
+          <p className={rowError ? 'is-error' : ''}>
+            {rowError ? tr('生成失败：{0}', rowError) : tr('本页指导卡尚未生成。')}
+          </p>
+          <div className="studio-sb-row-empty__btns">
+            <button
+              type="button"
+              className="studio-sb-empty-btn"
+              onClick={() => onStartEditGuidance(slide, idx, 'headline')}
+            >
+              {tr('手动填写指导卡')}
+            </button>
+            {rowError && (
+              <button
+                type="button"
+                className="studio-sb-empty-btn studio-sb-empty-btn--ai"
+                disabled={running}
+                onClick={() =>
+                  void (onRetrySlide ? onRetrySlide(idx) : onRunSlideRewrite(idx, 'align'))
+                }
+              >
+                <RiRefreshLine size={12.5} aria-hidden="true" />
+                <span>{tr('重试')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className="studio-sb-guidance"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (!running) onStartEditGuidance(slide, idx, 'headline');
+        }}
+        title={tr('点击直接编辑本页指导卡')}
+      >
+        <div
+          className="studio-sb-guidance__headline"
+          role="button"
+          tabIndex={running ? -1 : 0}
+          aria-label={tr('编辑本页{0}', guidanceLabels.headlineLabel)}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!running) onStartEditGuidance(slide, idx, 'headline');
+          }}
+          onKeyDown={(e) => {
+            if (running || e.nativeEvent.isComposing) return;
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              onStartEditGuidance(slide, idx, 'headline');
+            }
+          }}
+        >
+          <span className="studio-sb-guidance__label">{guidanceLabels.headlineLabel}</span>
+          <strong>{g.headline || slide.conclusion || slide.title}</strong>
+        </div>
+        <div className="studio-sb-guidance__grid">
+          <div
+            className="studio-sb-guidance__box"
+            role="button"
+            tabIndex={running ? -1 : 0}
+            aria-label={tr('编辑本页{0}', guidanceLabels.flowLabel)}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!running) onStartEditGuidance(slide, idx, 'flow');
+            }}
+            onKeyDown={(e) => {
+              if (running || e.nativeEvent.isComposing) return;
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                onStartEditGuidance(slide, idx, 'flow');
+              }
+            }}
+          >
+            <span className="studio-sb-guidance__label">{guidanceLabels.flowLabel}</span>
+            {g.flow.length > 0 ? (
+              <ol>
+                {g.flow.map((f, i) => (
+                  <li key={i}>{f}</li>
+                ))}
+              </ol>
+            ) : (
+              <span className="studio-sb-muted">{tr('（未填写）')}</span>
+            )}
+          </div>
+          <div
+            className="studio-sb-guidance__box"
+            role="button"
+            tabIndex={running ? -1 : 0}
+            aria-label={tr('编辑本页{0}', guidanceLabels.keyFactsLabel)}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!running) onStartEditGuidance(slide, idx, 'keyFacts');
+            }}
+            onKeyDown={(e) => {
+              if (running || e.nativeEvent.isComposing) return;
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                onStartEditGuidance(slide, idx, 'keyFacts');
+              }
+            }}
+          >
+            <span className="studio-sb-guidance__label">{guidanceLabels.keyFactsLabel}</span>
+            {g.keyFacts.length > 0 ? (
+              <div className="studio-sb-facts">
+                {g.keyFacts.map((k, i) => (
+                  <span key={i} className="studio-sb-fact-chip">
+                    {k}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <span className="studio-sb-muted">{guidanceLabels.keyFactsEmpty}</span>
+            )}
+          </div>
+        </div>
+        {g.transition && (
+          <div
+            className="studio-sb-guidance__box"
+            role="button"
+            tabIndex={running ? -1 : 0}
+            aria-label={tr('编辑本页{0}', guidanceLabels.transitionLabel)}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!running) onStartEditGuidance(slide, idx, 'transition');
+            }}
+            onKeyDown={(e) => {
+              if (running || e.nativeEvent.isComposing) return;
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                onStartEditGuidance(slide, idx, 'transition');
+              }
+            }}
+          >
+            <span className="studio-sb-guidance__label">{guidanceLabels.transitionLabel}</span>
+            <span>{g.transition}</span>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderScriptBlock = () => {
+    if (isEditingScript) {
+      return (
+        <div
+          className="studio-sb-edit-inline"
+          onClick={(e) => e.stopPropagation()}
+          onBlur={(e) => onEditorBlur(e, slide, idx)}
+        >
+          <div
+            className="studio-sb-autogrow"
+            data-replicated-value={`${scriptDraft}\u200b`}
+          >
+            <textarea
+              ref={scriptTextareaRef}
+              className="studio-sb-textarea"
+              rows={1}
+              spellCheck={false}
+              value={scriptDraft}
+              placeholder={tr('输入本页口播逐字稿（按气口换行，{0} 加重读，Alt+/ 插停顿，Tab 切下一页）…', formatShortcutLabel('⌘B'))}
+              onChange={(e) => updateLocalScriptDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+                  e.preventDefault();
+                  insertScriptMarkup('stress');
+                } else if ((e.altKey || e.metaKey || e.ctrlKey) && e.key === '/') {
+                  e.preventDefault();
+                  insertScriptMarkup('pause');
+                } else if (e.key === 'Tab') {
+                  e.preventDefault();
+                  onJumpEditRelative(slide, idx, e.shiftKey ? -1 : 1);
+                } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  void onCommitEdit(slide, idx);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  onCancelEdit();
+                }
+              }}
+            />
+          </div>
+        </div>
+      );
+    }
+
+    if (isRowGenerating && !hasScript) {
+      return (
+        <div className="studio-sb-row-generating" aria-label={tr('正在生成本页口播稿')}>
+          <span className="studio-sb-row-generating__label">
+            <RiLoader4Line size={13} className="studio-spin" />
+            <span>{tr('正在结合本页画面与备注生成口播稿…')}</span>
+          </span>
+          <i style={{ width: '88%' }} />
+          <i style={{ width: '72%' }} />
+          <i style={{ width: '79%' }} />
+          <i style={{ width: '56%' }} />
+        </div>
+      );
+    }
+
+    if (!hasScript) {
+      return (
+        <div className="studio-sb-row-empty" onClick={(e) => e.stopPropagation()}>
+          <p className={rowError ? 'is-error' : ''}>
+            {rowError
+              ? tr('生成失败：{0}', rowError)
+              : tr('本页口播稿尚未生成，可点顶部一键生成全篇，或单独处理本页。')}
+          </p>
+          <div className="studio-sb-row-empty__btns">
+            <button
+              type="button"
+              className="studio-sb-empty-btn"
+              disabled={running}
+              onClick={() => onStartEditScript(slide, idx)}
+            >
+              {tr('手动填写本页口播')}
+            </button>
+            <button
+              type="button"
+              className="studio-sb-empty-btn studio-sb-empty-btn--ai"
+              disabled={running}
+              onClick={() =>
+                void (rowError && onRetrySlide ? onRetrySlide(idx) : onRunSlideRewrite(idx, 'align'))
+              }
+            >
+              {rowError ? (
+                <RiRefreshLine size={12.5} aria-hidden="true" />
+              ) : (
+                <RiSparkling2Line size={12.5} aria-hidden="true" />
+              )}
+              <span>{rowError ? tr('重试生成') : tr('仅生成此页')}</span>
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <>
+        <div
+          className={`studio-sb-script-read ${isRowGenerating ? 'is-regenerating' : ''}`}
+          role="button"
+          tabIndex={running || isRowGenerating ? -1 : 0}
+          aria-label={tr('编辑本页口播逐字稿')}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (running || isRowGenerating) return;
+            // Preserve text selection if user dragged to copy a phrase
+            if (window.getSelection()?.toString()) return;
+            const caretOffset = resolveClickCaretOffset(e, rawScript.length);
+            onStartEditScript(slide, idx, { caretOffset });
+          }}
+          onKeyDown={(e) => {
+            if (running || isRowGenerating || e.nativeEvent.isComposing) return;
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              onStartEditScript(slide, idx);
+            }
+          }}
+          title={isRowGenerating ? tr('正在重新生成本页讲稿…') : tr('点击任意位置直接编辑')}
+        >
+          {renderRichScript(rawScript)}
+        </div>
+        {isRowGenerating && (
+          <div className="studio-sb-row-state-hint">
+            <RiLoader4Line size={12} className="studio-spin" />
+            <span>{tr('正在重新生成，完成后自动替换…')}</span>
+          </div>
+        )}
+        {!isRowGenerating && rowError && (
+          <div className="studio-sb-row-state-hint is-error" onClick={(e) => e.stopPropagation()}>
+            <span>{tr('重新生成失败：{0}', rowError)}</span>
+            <button
+              type="button"
+              className="studio-sb-stale-inline__act"
+              disabled={running}
+              onClick={() =>
+                void (onRetrySlide ? onRetrySlide(idx) : onRunSlideRewrite(idx, 'align'))
+              }
+            >
+              {tr('重试')}
+            </button>
+          </div>
+        )}
+      </>
+    );
+  };
+
+  return (
+    <div
+      className="studio-sb-item-wrap"
+      ref={(el) => onRegisterRowEl(slide.id, el)}
+    >
+      <article
+        className={[
+          'studio-sb-row',
+          isSelected ? 'is-selected' : '',
+          isEditingThis ? 'is-editing' : '',
+          hasOpenRowPop ? 'has-open-pop' : '',
+          ttsStatus !== null ? 'is-tts-active' : '',
+          slide.skip ? 'is-skipped' : '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        onClick={() => onRowClick(idx, slide.id)}
+      >
+        {/* Left Column: Clean 16:9 PPT Thumbnail (Zero Overlay Pills) + Minimal Caption */}
+        <div className="studio-sb-thumb-col">
+          <div
+            className="studio-sb-thumb"
+            role="button"
+            tabIndex={0}
+            title={tr('点击放大核对本页 PPT 画面')}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenPreview(idx);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onOpenPreview(idx);
+              }
+            }}
+          >
+            {renderSlideThumb ? (
+              renderSlideThumb(idx, { variant: 'row', active: isSelected })
+            ) : (
+              <SlideThumbFrame
+                projectId={projectId}
+                slideIndex={idx}
+                deckVersion={deckVersion}
+                title={slide.title}
+                chapter={slide.chapter}
+                keepMounted={isSelected}
+              />
+            )}
+            <div className="studio-sb-thumb__hover">
+              <span>
+                <RiEyeLine size={12} />
+                {tr('放大核对')}
+              </span>
+            </div>
+          </div>
+
+          <div className="studio-sb-thumb__caption">
+            <div className="studio-sb-thumb__id-row">
+              <span className="studio-sb-thumb__num-text">
+                P{String(idx + 1).padStart(2, '0')}
+              </span>
+              <span className="studio-sb-sep">·</span>
+              <span className="studio-sb-thumb__role-text">{role}</span>
+              {isLiveRow && (
+                <span className="studio-sb-live-badge" title={liveBadgeLabel}>
+                  {liveBadgeLabel}
+                </span>
+              )}
+            </div>
+            <div className="studio-sb-thumb__title" title={slide.title}>
+              {slide.title || tr('第 {0} 页', idx + 1)}
+            </div>
+          </div>
+        </div>
+
+        {/* Right Column: Whisper Meta Line + Progressive Ghost Actions + Direct Script Prose */}
+        <div className="studio-sb-body-col">
+          <div className="studio-sb-meta-bar" onClick={(e) => e.stopPropagation()}>
+            <div className="studio-sb-meta-bar__left">
+              {slide.skip ? (
+                <span className="studio-sb-muted-tag">{tr('已跳过放映')}</span>
+              ) : (
+                <>
+                  {hasScript || isEditingScript ? (
+                    <>
+                      <span className="studio-sb-len">
+                        {isEditingScript ? <FlowNumber value={size.count} /> : size.count} {size.unit}
+                      </span>
+                      <span className="studio-sb-sep">·</span>
+                      <span className={`studio-sb-len ${isOverBudget ? 'is-over' : ''}`}>
+                        {tr('约')} {isEditingScript ? <FlowClock seconds={estSec} /> : clock(estSec)}
+                      </span>
+                      {hasTiming && <span className="studio-sb-sep">/</span>}
+                    </>
+                  ) : isRowGenerating ? (
+                    <span className="studio-sb-row-gen-tag">
+                      <RiLoader4Line size={11} className="studio-spin" />
+                      <span>{tr('正在生成…')}</span>
+                    </span>
+                  ) : (
+                    <span className="studio-sb-muted-tag">
+                      {tr('待生成')}{hasTiming ? ' ·' : ''}
+                    </span>
+                  )}
+
+                  {hasTiming &&
+                    (isEditingBudget ? (
+                      <span className="studio-sb-budget-inline">
+                        <button
+                          type="button"
+                          disabled={running || budgetSec <= 10}
+                          onClick={() => onStepBudget(idx, budgetSec, -5)}
+                          aria-label={tr('减少 5 秒预算')}
+                        >
+                          −
+                        </button>
+                        <span className={isOverBudget ? 'is-over' : ''}>{budgetSec}s</span>
+                        <button
+                          type="button"
+                          disabled={running || budgetSec >= 600}
+                          onClick={() => onStepBudget(idx, budgetSec, 5)}
+                          aria-label={tr('增加 5 秒预算')}
+                        >
+                          +
+                        </button>
+                        {extra?.budgetLocked && onUnlockBudget && (
+                          <Tooltip title={tr('取消手调锁定，交回自动分配')}>
+                            <button
+                              type="button"
+                              className="studio-sb-budget-inline__unlock"
+                              disabled={running}
+                              onClick={() => {
+                                onSetEditingBudgetSlideId(null);
+                                void onUnlockBudget(idx);
+                              }}
+                            >
+                              {tr('自动')}
+                            </button>
+                          </Tooltip>
+                        )}
+                        <button
+                          type="button"
+                          className="studio-sb-budget-inline__done"
+                          onClick={() => onSetEditingBudgetSlideId(null)}
+                        >
+                          {tr('好')}
+                        </button>
+                      </span>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className={`studio-sb-budget-trigger ${isOverBudget ? 'is-over' : ''} ${extra?.budgetLocked ? 'is-locked' : ''}`}
+                          disabled={running}
+                          title={
+                            extra?.budgetLocked
+                              ? tr('此页时长为手调锁定，点击调整预算')
+                              : tr('点击调整本页讲演时长预算')
+                          }
+                          onClick={() => onSetEditingBudgetSlideId(slide.id)}
+                        >
+                          {tr('预算 {0}s', budgetSec)}
+                        </button>
+                        {extra?.budgetLocked && onUnlockBudget && (
+                          <Tooltip title={tr('此页时长已手调锁定，点击交回自动分配')}>
+                            <button
+                              type="button"
+                              className="studio-sb-lock-chip"
+                              disabled={running}
+                              onClick={() => void onUnlockBudget(idx)}
+                            >
+                              {tr('手调')}
+                            </button>
+                          </Tooltip>
+                        )}
+                      </>
+                    ))}
+
+                  {extra?.trim && extra.trim.priority !== 'normal' && (
+                    <span
+                      className={`studio-sb-trim-pill is-${extra.trim.priority}`}
+                      title={
+                        extra.trim.priority === 'must'
+                          ? tr('必讲页：时间紧张时优先保留')
+                          : tr('可略过页：时间紧张时可一句带过')
+                      }
+                    >
+                      {extra.trim.priority === 'must' ? tr('必讲') : tr('可略过')}
+                    </span>
+                  )}
+
+                  {!isEditingThis && slide.cardsStale && hasScript ? (
+                    <span className="studio-sb-stale-inline">
+                      <i className="studio-sb-dot-warn" aria-hidden="true" />
+                      <span>{tr('画布已改')}</span>
+                      <button
+                        type="button"
+                        className="studio-sb-stale-inline__act"
+                        disabled={running}
+                        onClick={() => void onRunSlideRewrite(idx, 'align')}
+                      >
+                        {tr('对齐')}
+                      </button>
+                      <Tooltip title={tr('忽略不同步提示')}>
+                        <button
+                          type="button"
+                          className="studio-sb-stale-inline__close"
+                          disabled={running}
+                          onClick={() => void onDismissStale(idx)}
+                          aria-label={tr('忽略提示')}
+                        >
+                          <RiCloseLine size={12} />
+                        </button>
+                      </Tooltip>
+                    </span>
+                  ) : !isEditingThis && (slide.cardsEdited || hasOptimisticCard) && hasScript ? (
+                    <span className="studio-sb-muted-tag">{tr('· 已手改')}</span>
+                  ) : null}
+
+                  {isSavingThis ? (
+                    <span className="studio-sb-save-whisper is-saving">{tr('保存中…')}</span>
+                  ) : isSavedFlash ? (
+                    <span className="studio-sb-save-whisper is-saved">
+                      <RiCheckLine size={11} />
+                      {tr('已保存')}
+                    </span>
+                  ) : null}
+                </>
+              )}
+            </div>
+
+            {!slide.skip && (
+              isEditingScript ? (
+                <div
+                  className="studio-sb-edit-tools"
+                  onMouseDown={(e) => e.preventDefault()}
+                >
+                  <Tooltip title={tr('选中词设为提词器重读高亮（{0}）', formatShortcutLabel('⌘B'))}>
+                    <button
+                      type="button"
+                      className="studio-sb-fmt-btn"
+                      onClick={() => insertScriptMarkup('stress')}
+                    >
+                      {tr('**重读**')}
+                    </button>
+                  </Tooltip>
+                  <Tooltip title={tr('光标处插入句中气口停顿（Alt+/）')}>
+                    <button
+                      type="button"
+                      className="studio-sb-fmt-btn"
+                      onClick={() => insertScriptMarkup('pause')}
+                    >
+                      {tr('/ 停顿')}
+                    </button>
+                  </Tooltip>
+                  <span className="studio-sb-edit-bar__sep" aria-hidden="true" />
+                  <Tooltip title={tr('完成保存（{0} 或失焦，Esc 放弃）', formatShortcutLabel('⌘↩'))}>
+                    <button
+                      type="button"
+                      className="studio-sb-fmt-btn studio-sb-fmt-btn--done"
+                      onClick={() => void onCommitEdit(slide, idx)}
+                    >
+                      <RiCheckLine size={12} />
+                      {tr('完成')}
+                    </button>
+                  </Tooltip>
+                </div>
+              ) : isEditingGuidance ? (
+                <div
+                  className="studio-sb-edit-tools"
+                  onMouseDown={(e) => e.preventDefault()}
+                >
+                  <span className="studio-sb-edit-hint">{tr('Esc 放弃')}</span>
+                  <button
+                    type="button"
+                    className="studio-sb-fmt-btn studio-sb-fmt-btn--done"
+                    onClick={() => void onCommitEdit(slide, idx)}
+                  >
+                    <RiCheckLine size={12} />
+                    {tr('完成')}
+                  </button>
+                </div>
+              ) : (
+                <div className="studio-sb-row-actions">
+                  {hasScript && (
+                    <Tooltip
+                      title={
+                        ttsStatus === 'playing'
+                          ? tr('停止本页语音试听')
+                          : ttsStatus === 'loading'
+                            ? tr('正在合成语音，点击取消')
+                            : ttsStatus === 'paused'
+                              ? tr('继续播放本页语音试听')
+                              : tr('朗读本页口播稿，听通顺程度')
+                      }
+                    >
+                      <button
+                        type="button"
+                        className={`studio-sb-ghost-btn ${ttsStatus !== null ? 'is-active' : ''}`}
+                        aria-label={
+                          ttsStatus === 'playing'
+                            ? tr('停止本页试听')
+                            : tr('试听本页口播稿')
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleTtsSlide(idx);
+                        }}
+                      >
+                        {ttsStatus === 'loading' ? (
+                          <>
+                            <RiLoader4Line size={13} className="spin" />
+                            <span>{tr('合成中')}</span>
+                          </>
+                        ) : ttsStatus === 'playing' ? (
+                          <>
+                            <RiStopCircleLine size={13} />
+                            <span>{tr('停止')}</span>
+                          </>
+                        ) : ttsStatus === 'paused' ? (
+                          <>
+                            <RiPlayLine size={13} />
+                            <span>{tr('继续')}</span>
+                          </>
+                        ) : (
+                          <>
+                            <RiVolumeUpLine size={13} />
+                            <span>{tr('试听')}</span>
+                          </>
+                        )}
+                      </button>
+                    </Tooltip>
+                  )}
+
+                  <Popover
+                    open={isAiPopOpen}
+                    onOpenChange={(open) => onToggleAiPop(slide.id, open)}
+                    trigger="click"
+                    placement="bottomRight"
+                    arrow={false}
+                    content={aiPopoverContent}
+                  >
+                    <button
+                      type="button"
+                      className={`studio-sb-ghost-btn ${isAiPopOpen ? 'is-active' : ''}`}
+                      disabled={running}
+                      title={tr('AI 快捷改写本页讲稿')}
+                    >
+                      <RiSparkling2Line size={13} />
+                      <span>{tr('改稿')}</span>
+                    </button>
+                  </Popover>
+
+                  {onBringSlideToChat && (
+                    <Tooltip title={tr('将本页带入右侧「讲稿助手」对话细改')}>
+                      <button
+                        type="button"
+                        className="studio-sb-ghost-btn"
+                        aria-label={tr('将本页带入讲稿对话')}
+                        onClick={() => void onBringSlideToChat(idx)}
+                      >
+                        <RiChatNewLine size={13} />
+                        <span>{tr('@对话')}</span>
+                      </button>
+                    </Tooltip>
+                  )}
+
+                  <Popover
+                    open={isHistoryPopOpen}
+                    onOpenChange={(open) => onToggleHistoryPop(slide.id, open)}
+                    trigger="click"
+                    placement="bottomRight"
+                    arrow={false}
+                    content={historyPopoverContent}
+                  >
+                    <button
+                      type="button"
+                      className={`studio-sb-ghost-btn ${isHistoryPopOpen ? 'is-active' : ''}`}
+                      title={
+                        slideScriptRevs.length > 0
+                          ? tr('查看本页讲稿的 {0} 条历史修订记录', slideScriptRevs.length)
+                          : tr('查看本页讲稿修改历史')
+                      }
+                    >
+                      <RiHistoryLine size={13} />
+                      {slideScriptRevs.length > 0 && (
+                        <span className="studio-sb-ghost-btn__num">{slideScriptRevs.length}</span>
+                      )}
+                    </button>
+                  </Popover>
+
+                  {onEditSlideInCanvas && (
+                    <Tooltip title={tr('去「页面」画布编辑此页')}>
+                      <button
+                        type="button"
+                        className="studio-sb-ghost-btn studio-sb-ghost-btn--icon"
+                        aria-label={tr('去页面画布编辑此页')}
+                        onClick={() => onEditSlideInCanvas(idx)}
+                      >
+                        <RiSlideshowLine size={13} />
+                      </button>
+                    </Tooltip>
+                  )}
+                </div>
+              )
+            )}
+          </div>
+
+          {viewMode === 'guidance' ? renderGuidanceBlock() : renderScriptBlock()}
+
+          {/* Optional collapsible quiet PPT Speaker Notes */}
+          {notesText && (
+            <div
+              className={`studio-sb-notes ${notesExpanded ? 'is-open' : ''}`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                className="studio-sb-notes__head"
+                aria-expanded={notesExpanded}
+                onClick={() => onToggleNotes(slide.id)}
+              >
+                <RiArrowRightSLine size={13} className="studio-sb-notes__chev" />
+                <RiStickyNoteLine size={12} className="studio-sb-notes__ico" />
+                <span className="studio-sb-notes__label">{tr('PPT 备注')}</span>
+                {!notesExpanded && (
+                  <span className="studio-sb-notes__preview">
+                    {notesText.replace(/\s+/g, ' ')}
+                  </span>
+                )}
+              </button>
+              {notesExpanded && <div className="studio-sb-notes__body">{notesText}</div>}
+            </div>
+          )}
+
+          {/* Optional compact inline Trim priority & one-liner control */}
+          {extra?.trim && !slide.skip && onChangeTrim && (
+            <TrimInlineControl
+              trim={extra.trim}
+              disabled={running}
+              onChange={(nextTrim) => void onChangeTrim(idx, nextTrim)}
+            />
+          )}
+        </div>
+      </article>
+    </div>
+  );
+});
 
 export interface ScriptStoryboardViewProps {
   projectId: string;
@@ -550,12 +1844,11 @@ export const ScriptStoryboardView = memo(
   const [targetPopOpen, setTargetPopOpen] = useState(false);
   const [stylePopOpen, setStylePopOpen] = useState(false);
 
-  // Per-row inline editing state (one row at a time keeps editing crisp & deterministic)
+  // Per-row inline editing coordination (local drafts live inside memoized StoryboardSlideRow)
   const [editingSlideId, setEditingSlideId] = useState<string | null>(null);
   const [editingKind, setEditingKind] = useState<'script' | 'guidance'>('script');
+  const [editSessionGen, setEditSessionGen] = useState(0);
   const [guidanceFocusField, setGuidanceFocusField] = useState<GuidanceFieldKey>('headline');
-  const [scriptDraft, setScriptDraft] = useState('');
-  const [guidanceDraft, setGuidanceDraft] = useState<SlideCards['guidance'] | null>(null);
   const [savingSlideId, setSavingSlideId] = useState<string | null>(null);
   const [savedFlashSlideId, setSavedFlashSlideId] = useState<string | null>(null);
   const [optimisticCards, setOptimisticCards] = useState<
@@ -566,21 +1859,34 @@ export const ScriptStoryboardView = memo(
   // Per-row AI & history popover state
   const [openAiSlideId, setOpenAiSlideId] = useState<string | null>(null);
   const [openHistorySlideId, setOpenHistorySlideId] = useState<string | null>(null);
-  const [customAiPrompt, setCustomAiPrompt] = useState('');
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const prevActiveIndexRef = useRef<number>(activeIndex);
   const savedFlashTimerRef = useRef<number | null>(null);
   const optimisticClearTimersRef = useRef<Map<string, number>>(new Map());
   const pendingCaretRef = useRef<{ slideId: string; start: number; end: number } | null>(null);
+  const activeDraftRef = useRef<ActiveStoryboardDraft>({
+    slideId: null,
+    kind: 'script',
+    script: '',
+    guidance: null,
+  });
+  const liveDraftStoreRef = useRef<LiveScriptDraftStore | null>(null);
+  if (!liveDraftStoreRef.current) {
+    liveDraftStoreRef.current = createLiveScriptDraftStore();
+  }
+  const liveDraftStore = liveDraftStoreRef.current;
+  const handleLiveScriptDraftChange = useCallback(
+    (slideId: string, script: string) => {
+      liveDraftStore.set({ slideId, script });
+    },
+    [liveDraftStore],
+  );
 
   const playableTtsSlides = useMemo(
     () =>
       slides.map((s, idx) => {
         const effCards = optimisticCards[s.id]?.cards ?? s.cards;
-        const script =
-          editingSlideId === s.id && editingKind === 'script'
-            ? scriptDraft
-            : effCards?.verbatim.script || '';
+        const script = effCards?.verbatim.script || '';
         return {
           id: s.id,
           index: idx,
@@ -588,7 +1894,7 @@ export const ScriptStoryboardView = memo(
           script: s.skip ? '' : script,
         };
       }),
-    [uiLocale(), editingKind, editingSlideId, optimisticCards, scriptDraft, slides],
+    [uiLocale(), optimisticCards, slides],
   );
 
   const jumpToSlideRow = useCallback(
@@ -610,6 +1916,8 @@ export const ScriptStoryboardView = memo(
     onFocusSlide: jumpToSlideRow,
     onOpenTtsSettings,
   });
+  const ttsRef = useRef(tts);
+  ttsRef.current = tts;
 
   // Enlarged slide preview modal & collapsible per-slide PPT notes
   const [previewIdx, setPreviewIdx] = useState<number | null>(null);
@@ -641,6 +1949,7 @@ export const ScriptStoryboardView = memo(
       window.clearTimeout(timer);
     }
     optimisticClearTimersRef.current.clear();
+    liveDraftStore.set(EMPTY_LIVE_DRAFT);
     setEditingSlideId(null);
     setEditingBudgetSlideId(null);
     setOpenAiSlideId(null);
@@ -747,10 +2056,7 @@ export const ScriptStoryboardView = memo(
       if (s.skip) continue;
       visibleCount += 1;
       const effCards = optimisticCards[s.id]?.cards ?? s.cards;
-      const script =
-        editingSlideId === s.id && editingKind === 'script'
-          ? scriptDraft.trim()
-          : effCards?.verbatim.script?.trim() ?? '';
+      const script = effCards?.verbatim.script?.trim() ?? '';
       if (script) {
         ready += 1;
         const len = scriptLength(script);
@@ -769,7 +2075,7 @@ export const ScriptStoryboardView = memo(
       staleCount,
       editedCount,
     };
-  }, [uiLocale(), slides, safeRate, optimisticCards, editingSlideId, editingKind, scriptDraft]);
+  }, [uiLocale(), slides, safeRate, optimisticCards]);
 
   const filteredEntries = useMemo(() => {
     return slides
@@ -789,10 +2095,6 @@ export const ScriptStoryboardView = memo(
   editingSlideIdRef.current = editingSlideId;
   const editingKindRef = useRef<'script' | 'guidance'>(editingKind);
   editingKindRef.current = editingKind;
-  const scriptDraftRef = useRef<string>(scriptDraft);
-  scriptDraftRef.current = scriptDraft;
-  const guidanceDraftRef = useRef<SlideCards['guidance'] | null>(guidanceDraft);
-  guidanceDraftRef.current = guidanceDraft;
   const slidesRef = useRef(slides);
   slidesRef.current = slides;
   const filteredEntriesRef = useRef(filteredEntries);
@@ -810,15 +2112,16 @@ export const ScriptStoryboardView = memo(
 
   const isDraftDirtyFromRefs = useCallback(
     (slide: StudioSlide): boolean => {
+      const active = activeDraftRef.current;
+      if (active.slideId !== slide.id) return false;
       const currentCards = effectiveCardsFor(slide);
-      const kind = editingKindRef.current;
-      if (kind === 'script') {
+      if (active.kind === 'script') {
         return (
-          normalizeScriptText(scriptDraftRef.current) !==
+          normalizeScriptText(active.script) !==
           normalizeScriptText(currentCards?.verbatim.script ?? '')
         );
       }
-      const gDraft = guidanceDraftRef.current;
+      const gDraft = active.guidance;
       if (!gDraft) return false;
       return (
         JSON.stringify({
@@ -841,10 +2144,10 @@ export const ScriptStoryboardView = memo(
   const cancelEdit = useCallback(() => {
     skipBlurSaveRef.current = true;
     editingSlideIdRef.current = null;
-    guidanceDraftRef.current = null;
+    activeDraftRef.current = { slideId: null, kind: 'script', script: '', guidance: null };
+    liveDraftStore.set(EMPTY_LIVE_DRAFT);
     setEditingSlideId(null);
-    setGuidanceDraft(null);
-  }, []);
+  }, [liveDraftStore]);
 
   const flashSavedIndicator = useCallback((slideId: string) => {
     setSavedFlashSlideId(slideId);
@@ -863,9 +2166,9 @@ export const ScriptStoryboardView = memo(
       if (!isDraftDirtyFromRefs(slide)) {
         if (!opts?.keepOpen && editingSlideIdRef.current === slide.id) {
           editingSlideIdRef.current = null;
-          guidanceDraftRef.current = null;
+          activeDraftRef.current = { slideId: null, kind: 'script', script: '', guidance: null };
+          liveDraftStore.set(EMPTY_LIVE_DRAFT);
           setEditingSlideId(null);
-          setGuidanceDraft(null);
         }
         return null;
       }
@@ -878,14 +2181,14 @@ export const ScriptStoryboardView = memo(
         },
         verbatim: { script: '' },
       };
-      const kind = editingKindRef.current;
-      const gDraft = guidanceDraftRef.current;
+      const active = activeDraftRef.current;
+      const gDraft = active.guidance;
       const nextCards: SlideCards =
-        kind === 'script'
+        active.kind === 'script'
           ? {
               ...baseCards,
               verbatim: {
-                script: normalizeScriptText(scriptDraftRef.current),
+                script: normalizeScriptText(active.script),
               },
             }
           : {
@@ -908,9 +2211,9 @@ export const ScriptStoryboardView = memo(
       setOptimisticCards(nextOptimistic);
       if (!opts?.keepOpen && editingSlideIdRef.current === slide.id) {
         editingSlideIdRef.current = null;
-        guidanceDraftRef.current = null;
+        activeDraftRef.current = { slideId: null, kind: 'script', script: '', guidance: null };
+        liveDraftStore.set(EMPTY_LIVE_DRAFT);
         setEditingSlideId(null);
-        setGuidanceDraft(null);
       }
 
       setSavingSlideId(slide.id);
@@ -985,11 +2288,17 @@ export const ScriptStoryboardView = memo(
       pendingCaretRef.current = { slideId: slide.id, start: caret, end: caret };
       editingSlideIdRef.current = slide.id;
       editingKindRef.current = 'script';
-      scriptDraftRef.current = normalized;
+      activeDraftRef.current = {
+        slideId: slide.id,
+        kind: 'script',
+        script: normalized,
+        guidance: null,
+      };
+      liveDraftStore.set({ slideId: slide.id, script: normalized });
       onSelectSlide(idx);
+      setEditSessionGen((g) => g + 1);
       setEditingSlideId(slide.id);
       setEditingKind('script');
-      setScriptDraft(normalized);
     },
     [commitEdit, effectiveCardsFor, onSelectSlide],
   );
@@ -1012,12 +2321,18 @@ export const ScriptStoryboardView = memo(
       };
       editingSlideIdRef.current = slide.id;
       editingKindRef.current = 'guidance';
-      guidanceDraftRef.current = nextGuidanceDraft;
+      activeDraftRef.current = {
+        slideId: slide.id,
+        kind: 'guidance',
+        script: '',
+        guidance: nextGuidanceDraft,
+      };
+      liveDraftStore.set(EMPTY_LIVE_DRAFT);
       onSelectSlide(idx);
       setGuidanceFocusField(focusField);
+      setEditSessionGen((g) => g + 1);
       setEditingSlideId(slide.id);
       setEditingKind('guidance');
-      setGuidanceDraft(nextGuidanceDraft);
     },
     [commitEdit, effectiveCardsFor, onSelectSlide],
   );
@@ -1051,78 +2366,10 @@ export const ScriptStoryboardView = memo(
     [commitEdit, effectiveCardsFor, startEditScript],
   );
 
-  const scriptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-
-  // Place caret at the exact clicked character with preventScroll so focusing never jerks the viewport;
-  // clear skipBlurSaveRef only after the transition focus has settled.
+  // Clear skipBlurSaveRef after child StoryboardSlideRow's focus/caret layout effect settles.
   useLayoutEffect(() => {
-    if (!editingSlideId) {
-      skipBlurSaveRef.current = false;
-      return;
-    }
-    if (editingKind === 'script') {
-      const el = scriptTextareaRef.current;
-      if (el) {
-        el.focus({ preventScroll: true });
-        const pending = pendingCaretRef.current;
-        if (pending && pending.slideId === editingSlideId) {
-          el.setSelectionRange(pending.start, pending.end);
-          pendingCaretRef.current = null;
-        } else {
-          const len = el.value.length;
-          el.setSelectionRange(len, len);
-        }
-      }
-    }
     skipBlurSaveRef.current = false;
-  }, [editingSlideId, editingKind]);
-
-  const insertScriptMarkup = useCallback(
-    (kind: 'stress' | 'pause') => {
-      const el = scriptTextareaRef.current;
-      const cur = scriptDraftRef.current;
-      const start = el?.selectionStart ?? cur.length;
-      const end = el?.selectionEnd ?? cur.length;
-      const before = cur.slice(0, start);
-      const selected = cur.slice(start, end);
-      const after = cur.slice(end);
-      let nextValue: string;
-      let nextStart: number;
-      let nextEnd: number;
-      if (kind === 'stress') {
-        if (selected.startsWith('**') && selected.endsWith('**') && selected.length > 4) {
-          const unwrapped = selected.slice(2, -2);
-          nextValue = `${before}${unwrapped}${after}`;
-          nextStart = start;
-          nextEnd = start + unwrapped.length;
-        } else if (before.endsWith('**') && after.startsWith('**') && selected.length > 0) {
-          nextValue = `${before.slice(0, -2)}${selected}${after.slice(2)}`;
-          nextStart = start - 2;
-          nextEnd = end - 2;
-        } else {
-          const core = selected || tr('重读词');
-          nextValue = `${before}**${core}**${after}`;
-          nextStart = start + 2;
-          nextEnd = start + 2 + core.length;
-        }
-      } else {
-        const prefix = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
-        const suffix = after.length > 0 && !/^\s/.test(after) ? ' ' : '';
-        const token = `${prefix}/${suffix}`;
-        nextValue = `${before}${token}${after}`;
-        nextStart = start + token.length;
-        nextEnd = nextStart;
-      }
-      setScriptDraft(nextValue);
-      requestAnimationFrame(() => {
-        const target = scriptTextareaRef.current;
-        if (!target) return;
-        target.focus({ preventScroll: true });
-        target.setSelectionRange(nextStart, nextEnd);
-      });
-    },
-    [],
-  );
+  }, [editingSlideId, editingKind, editSessionGen]);
 
   const flushEditingDraft = useCallback(async (): Promise<{ slideId: string; cards: SlideCards } | null> => {
     if (inFlightCommitRef.current) {
@@ -1135,8 +2382,10 @@ export const ScriptStoryboardView = memo(
     const currentSlides = slidesRef.current;
     const idx = currentSlides.findIndex((s) => s.id === activeId);
     if (idx < 0) {
+      editingSlideIdRef.current = null;
+      activeDraftRef.current = { slideId: null, kind: 'script', script: '', guidance: null };
+      liveDraftStore.set(EMPTY_LIVE_DRAFT);
       setEditingSlideId(null);
-      setGuidanceDraft(null);
       return null;
     }
     const saved = await commitEdit(currentSlides[idx], idx);
@@ -1205,7 +2454,6 @@ export const ScriptStoryboardView = memo(
     async (idx: number, action: StudioScriptRewriteAction, instruction?: string) => {
       if (running) return;
       setOpenAiSlideId(null);
-      setCustomAiPrompt('');
       await flushEditingDraft();
       await onRewriteSlideCards(idx, action, instruction);
     },
@@ -1216,7 +2464,6 @@ export const ScriptStoryboardView = memo(
     async (idx: number) => {
       setOpenAiSlideId(null);
       setOpenHistorySlideId(null);
-      setCustomAiPrompt('');
       const flushed = await flushEditingDraft();
       const targetSlide = slidesRef.current[idx];
       const freshCards =
@@ -1228,6 +2475,65 @@ export const ScriptStoryboardView = memo(
       onBringSlideToChat?.(idx, freshCards?.verbatim.script);
     },
     [flushEditingDraft, onBringSlideToChat],
+  );
+
+  const registerRowEl = useCallback((slideId: string, el: HTMLDivElement | null) => {
+    if (el) rowRefs.current.set(slideId, el);
+    else rowRefs.current.delete(slideId);
+  }, []);
+
+  const handleRowClick = useCallback(
+    (idx: number, slideId: string) => {
+      onSelectSlide(idx);
+      setEditingBudgetSlideId((cur) => (cur && cur !== slideId ? null : cur));
+    },
+    [onSelectSlide],
+  );
+
+  const handleOpenPreview = useCallback(
+    (idx: number) => {
+      onSelectSlide(idx);
+      setPreviewIdx(idx);
+    },
+    [onSelectSlide],
+  );
+
+  const handleToggleTtsSlide = useCallback((idx: number) => {
+    ttsRef.current.toggleSlide(idx);
+  }, []);
+
+  const handleToggleAiPop = useCallback((slideId: string, open: boolean) => {
+    setOpenAiSlideId(open ? slideId : null);
+    if (open) setOpenHistorySlideId(null);
+  }, []);
+
+  const handleToggleHistoryPop = useCallback((slideId: string, open: boolean) => {
+    setOpenHistorySlideId(open ? slideId : null);
+    if (open) setOpenAiSlideId(null);
+  }, []);
+
+  const handleToggleNotes = useCallback((slideId: string) => {
+    setExpandedNotesIds((prev) => ({
+      ...prev,
+      [slideId]: !prev[slideId],
+    }));
+  }, []);
+
+  const handleRestoreRowRevision = useCallback(
+    async (slideId: string, revId: string) => {
+      const ok = await onRestoreScriptRevision(slideId, revId);
+      if (ok) {
+        setOpenHistorySlideId(null);
+        if (editingSlideIdRef.current === slideId) {
+          editingSlideIdRef.current = null;
+          activeDraftRef.current = { slideId: null, kind: 'script', script: '', guidance: null };
+          liveDraftStore.set(EMPTY_LIVE_DRAFT);
+          setEditingSlideId(null);
+        }
+      }
+      return ok;
+    },
+    [onRestoreScriptRevision],
   );
 
   const handleCopyAllMarkdown = useCallback(async () => {
@@ -1458,38 +2764,39 @@ export const ScriptStoryboardView = memo(
                 </button>
               </div>
 
-              <div className="studio-sb-pace-summary">
-                <strong><FlowClock seconds={totals.estSec} /></strong>
-                {!hideTargetDuration && !isExternalDeck && (
-                  <>
-                    <span className="studio-sb-sep">/</span>
-                    <Popover
-                      open={targetPopOpen}
-                      onOpenChange={setTargetPopOpen}
-                      trigger="click"
-                      placement="bottomLeft"
-                      arrow={false}
-                      content={targetDurationContent}
-                    >
-                      <button
-                        type="button"
-                        className="studio-sb-ghost-btn studio-sb-target-trigger"
-                        disabled={running}
-                        title={hasTiming ? tr('点击调整目标主讲总时长') : tr('当前为不计时模式，点击可设定目标主讲总时长')}
+              <StoryboardPaceSummary
+                slides={slides}
+                optimisticCards={optimisticCards}
+                safeRate={safeRate}
+                baseEstSec={totals.estSec}
+                baseSize={totals.size}
+                liveDraftStore={liveDraftStore}
+                targetControl={
+                  !hideTargetDuration && !isExternalDeck ? (
+                    <>
+                      <span className="studio-sb-sep">/</span>
+                      <Popover
+                        open={targetPopOpen}
+                        onOpenChange={setTargetPopOpen}
+                        trigger="click"
+                        placement="bottomLeft"
+                        arrow={false}
+                        content={targetDurationContent}
                       >
-                        <span>{hasTiming ? tr('目标 {0} 分钟', talkMinDraft) : tr('不计时')}</span>
-                        <RiArrowDownSLine size={12} />
-                      </button>
-                    </Popover>
-                  </>
-                )}
-                {totals.size.count > 0 && (
-                  <>
-                    <span className="studio-sb-sep">·</span>
-                    <span className="studio-sb-chars"><FlowNumber value={totals.size.count} grouped /> {totals.size.unit}</span>
-                  </>
-                )}
-              </div>
+                        <button
+                          type="button"
+                          className="studio-sb-ghost-btn studio-sb-target-trigger"
+                          disabled={running}
+                          title={hasTiming ? tr('点击调整目标主讲总时长') : tr('当前为不计时模式，点击可设定目标主讲总时长')}
+                        >
+                          <span>{hasTiming ? tr('目标 {0} 分钟', talkMinDraft) : tr('不计时')}</span>
+                          <RiArrowDownSLine size={12} />
+                        </button>
+                      </Popover>
+                    </>
+                  ) : null
+                }
+              />
             </div>
 
             <div className="studio-sb-toolbar__right">
@@ -1692,998 +2999,72 @@ export const ScriptStoryboardView = memo(
             </div>
           ) : (
             filteredEntries.map(({ slide, idx }) => {
-              const extra = slideExtras?.[idx];
-              const isRowGenerating = Boolean(extra?.generating || slide.status === 'generating');
-              const rowError = extra?.error ?? (slide.status === 'error' ? slide.error : undefined);
-              const isLiveRow = liveSlideIndex !== null && liveSlideIndex === idx;
-              const notesText = extra?.notes?.trim() ?? '';
-              const notesExpanded = Boolean(expandedNotesIds[slide.id]);
-              const isSelected = idx === activeIndex;
-              const isEditingThis = editingSlideId === slide.id;
-              const isEditingScript = isEditingThis && editingKind === 'script';
-              const isEditingGuidance = isEditingThis && editingKind === 'guidance';
-              const effCards = optimisticCards[slide.id]?.cards ?? slide.cards;
-              const rawScript = normalizeScriptText(effCards?.verbatim.script ?? '');
-              const hasScript = Boolean(rawScript);
-              const displayScript = isEditingScript ? scriptDraft : rawScript;
-              const counts = scriptCounts(displayScript);
-              const size = scriptSize(counts);
-              const chars = counts.scriptChars;
-              const estSec = chars > 0 ? Math.round((chars / safeRate) * 60) : 0;
-              const budgetSec = Math.max(10, Math.round(slide.budgetSec || 60));
-              const isOverBudget =
-                hasTiming && chars > 0 && estSec - budgetSec > Math.max(6, budgetSec * 0.12);
               const visPos = visiblePosByIndex.get(idx) ?? 0;
               const role = slide.skip ? tr('已跳过') : roleLabelForSlide(slide, visPos, visibleIndices.length);
+              const optimistic = optimisticCards[slide.id];
               const isSavingThis = savingSlideId === slide.id;
-              const isSavedFlash = savedFlashSlideId === slide.id && !isSavingThis;
-
-              const aiPopoverContent = (
-                <div
-                  className="studio-script-pop studio-script-pop--ai studio-theme-scope studio-theme-portal"
-                  data-appearance={studioTheme?.appearance}
-                  data-theme-id={studioTheme?.themeId}
-                  style={studioTheme?.contrastStyle}
-                >
-                  <div className="studio-script-ai-input">
-                    <input
-                      type="text"
-                      value={customAiPrompt}
-                      disabled={running}
-                      placeholder={tr('输入本页改稿要求，回车执行…')}
-                      onChange={(e) => setCustomAiPrompt(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.nativeEvent.isComposing && customAiPrompt.trim()) {
-                          e.preventDefault();
-                          void runSlideRewrite(idx, 'custom', customAiPrompt.trim());
-                        }
-                      }}
-                      autoFocus
-                    />
-                    <button
-                      type="button"
-                      className="studio-script-ai-input__go"
-                      disabled={running || !customAiPrompt.trim()}
-                      aria-label={tr('发送改稿指令')}
-                      onClick={() => void runSlideRewrite(idx, 'custom', customAiPrompt.trim())}
-                    >
-                      <RiArrowUpLine size={13} />
-                    </button>
-                  </div>
-                  <div className="studio-script-pop__divider" />
-                  <div className="studio-script-ai-list" role="menu">
-                    {QUICK_REWRITE_ACTIONS.map((item) => (
-                      <button
-                        key={item.action}
-                        type="button"
-                        role="menuitem"
-                        className="studio-script-ai-item"
-                        disabled={running}
-                        onClick={() => void runSlideRewrite(idx, item.action)}
-                      >
-                        <span>{isExternalDeck && item.deckLabel ? item.deckLabel : item.label}</span>
-                        <small>{isExternalDeck && item.deckDesc ? item.deckDesc : item.desc}</small>
-                      </button>
-                    ))}
-                  </div>
-                  {onBringSlideToChat && (
-                    <>
-                      <div className="studio-script-pop__divider" />
-                      <div className="studio-script-ai-list" role="menu">
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="studio-script-ai-item"
-                          onClick={() => void handleBringSlideToChat(idx)}
-                        >
-                          <span>{tr('@带入讲稿对话细改')}</span>
-                          <small>{tr('转至右侧讲稿助手多轮打磨')}</small>
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              );
-
-              const slideScriptRevs = scriptRevisions?.[slide.id] ?? [];
-              const historyPopoverContent = (
-                <div
-                  className="studio-script-pop studio-script-history-pop studio-theme-scope studio-theme-portal"
-                  data-appearance={studioTheme?.appearance}
-                  data-theme-id={studioTheme?.themeId}
-                  style={studioTheme?.contrastStyle}
-                >
-                  <div className="studio-script-pop__head">
-                    <strong>{tr('P{0} 讲稿修改历史', String(idx + 1).padStart(2, '0'))}</strong>
-                    <span>{slideScriptRevs.length > 0 ? tr('共 {0} 版', slideScriptRevs.length) : tr('暂无记录')}</span>
-                  </div>
-                  <ScriptRevisionList
-                    slideId={slide.id}
-                    revisions={slideScriptRevs}
-                    currentScript={rawScript}
-                    speechRate={safeRate}
-                    running={running}
-                    compact
-                    loadRevisionDetail={loadRevisionDetail}
-                    scopeFooter={
-                      isExternalDeck
-                        ? tr('仅恢复本页讲稿与提词卡，不影响原 PPT/PDF 页面')
-                        : tr('仅恢复本页讲稿与提词卡，不影响 PPT 页面排版')
-                    }
-                    onRestore={async (revId) => {
-                      const ok = await onRestoreScriptRevision(slide.id, revId);
-                      if (ok) {
-                        setOpenHistorySlideId(null);
-                        if (editingSlideId === slide.id) setEditingSlideId(null);
-                      }
-                      return ok;
-                    }}
-                  />
-                </div>
-              );
-
-              const renderGuidanceBlock = () => {
-                if (isEditingGuidance && guidanceDraft) {
-                  const onGuidanceKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-                    if (e.nativeEvent.isComposing) return;
-                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                      e.preventDefault();
-                      void commitEdit(slide, idx);
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      cancelEdit();
-                    }
-                  };
-                  return (
-                    <div
-                      className="studio-sb-edit-guidance"
-                      onClick={(e) => e.stopPropagation()}
-                      onBlur={(e) => handleEditorBlur(e, slide, idx)}
-                      onKeyDown={onGuidanceKeyDown}
-                    >
-                      <label className="studio-sb-field">
-                        <span>{guidanceLabels.headlineLabel}</span>
-                        <Input
-                          size="small"
-                          autoFocus={guidanceFocusField === 'headline'}
-                          value={guidanceDraft.headline}
-                          onChange={(e) =>
-                            setGuidanceDraft({ ...guidanceDraft, headline: e.target.value })
-                          }
-                          placeholder={guidanceLabels.headlinePlaceholder}
-                        />
-                      </label>
-                      <label className="studio-sb-field">
-                        <span>{guidanceLabels.flowEditLabel}</span>
-                        <Input.TextArea
-                          autoSize={{ minRows: 2, maxRows: 8 }}
-                          autoFocus={guidanceFocusField === 'flow'}
-                          value={guidanceDraft.flow.join('\n')}
-                          onChange={(e) =>
-                            setGuidanceDraft({
-                              ...guidanceDraft,
-                              flow: e.target.value.split('\n'),
-                            })
-                          }
-                        />
-                      </label>
-                      <label className="studio-sb-field">
-                        <span>{guidanceLabels.keyFactsEditLabel}</span>
-                        <Input.TextArea
-                          autoSize={{ minRows: 2, maxRows: 6 }}
-                          autoFocus={guidanceFocusField === 'keyFacts'}
-                          value={guidanceDraft.keyFacts.join('\n')}
-                          onChange={(e) =>
-                            setGuidanceDraft({
-                              ...guidanceDraft,
-                              keyFacts: e.target.value.split('\n'),
-                            })
-                          }
-                        />
-                      </label>
-                      <label className="studio-sb-field">
-                        <span>{guidanceLabels.transitionLabel}</span>
-                        <Input
-                          size="small"
-                          autoFocus={guidanceFocusField === 'transition'}
-                          value={guidanceDraft.transition}
-                          onChange={(e) =>
-                            setGuidanceDraft({ ...guidanceDraft, transition: e.target.value })
-                          }
-                          placeholder={guidanceLabels.transitionPlaceholder}
-                        />
-                      </label>
-                    </div>
-                  );
-                }
-
-                const g = effCards?.guidance;
-                if (isRowGenerating && !g) {
-                  return (
-                    <div className="studio-sb-row-generating" aria-label={tr('正在生成本页提词卡')}>
-                      <span className="studio-sb-row-generating__label">
-                        <RiLoader4Line size={13} className="studio-spin" />
-                        <span>{tr('正在结合本页画面生成指导卡…')}</span>
-                      </span>
-                      <i style={{ width: '82%' }} />
-                      <i style={{ width: '64%' }} />
-                      <i style={{ width: '74%' }} />
-                    </div>
-                  );
-                }
-                if (!g) {
-                  return (
-                    <div className="studio-sb-row-empty">
-                      <p className={rowError ? 'is-error' : ''}>
-                        {rowError ? tr('生成失败：{0}', rowError) : tr('本页指导卡尚未生成。')}
-                      </p>
-                      <div className="studio-sb-row-empty__btns">
-                        <button
-                          type="button"
-                          className="studio-sb-empty-btn"
-                          onClick={() => startEditGuidance(slide, idx, 'headline')}
-                        >
-                          {tr('手动填写指导卡')}
-                        </button>
-                        {rowError && (
-                          <button
-                            type="button"
-                            className="studio-sb-empty-btn studio-sb-empty-btn--ai"
-                            disabled={running}
-                            onClick={() =>
-                              void (onRetrySlide ? onRetrySlide(idx) : runSlideRewrite(idx, 'align'))
-                            }
-                          >
-                            <RiRefreshLine size={12.5} aria-hidden="true" />
-                            <span>{tr('重试')}</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                }
-
-                return (
-                  <div
-                    className="studio-sb-guidance"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (!running) startEditGuidance(slide, idx, 'headline');
-                    }}
-                    title={tr('点击直接编辑本页指导卡')}
-                  >
-                    <div
-                      className="studio-sb-guidance__headline"
-                      role="button"
-                      tabIndex={running ? -1 : 0}
-                      aria-label={tr('编辑本页{0}', guidanceLabels.headlineLabel)}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!running) startEditGuidance(slide, idx, 'headline');
-                      }}
-                      onKeyDown={(e) => {
-                        if (running || e.nativeEvent.isComposing) return;
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          startEditGuidance(slide, idx, 'headline');
-                        }
-                      }}
-                    >
-                      <span className="studio-sb-guidance__label">{guidanceLabels.headlineLabel}</span>
-                      <strong>{g.headline || slide.conclusion || slide.title}</strong>
-                    </div>
-                    <div className="studio-sb-guidance__grid">
-                      <div
-                        className="studio-sb-guidance__box"
-                        role="button"
-                        tabIndex={running ? -1 : 0}
-                        aria-label={tr('编辑本页{0}', guidanceLabels.flowLabel)}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (!running) startEditGuidance(slide, idx, 'flow');
-                        }}
-                        onKeyDown={(e) => {
-                          if (running || e.nativeEvent.isComposing) return;
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            startEditGuidance(slide, idx, 'flow');
-                          }
-                        }}
-                      >
-                        <span className="studio-sb-guidance__label">{guidanceLabels.flowLabel}</span>
-                        {g.flow.length > 0 ? (
-                          <ol>
-                            {g.flow.map((f, i) => (
-                              <li key={i}>{f}</li>
-                            ))}
-                          </ol>
-                        ) : (
-                          <span className="studio-sb-muted">{tr('（未填写）')}</span>
-                        )}
-                      </div>
-                      <div
-                        className="studio-sb-guidance__box"
-                        role="button"
-                        tabIndex={running ? -1 : 0}
-                        aria-label={tr('编辑本页{0}', guidanceLabels.keyFactsLabel)}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (!running) startEditGuidance(slide, idx, 'keyFacts');
-                        }}
-                        onKeyDown={(e) => {
-                          if (running || e.nativeEvent.isComposing) return;
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            startEditGuidance(slide, idx, 'keyFacts');
-                          }
-                        }}
-                      >
-                        <span className="studio-sb-guidance__label">{guidanceLabels.keyFactsLabel}</span>
-                        {g.keyFacts.length > 0 ? (
-                          <div className="studio-sb-facts">
-                            {g.keyFacts.map((k, i) => (
-                              <span key={i} className="studio-sb-fact-chip">
-                                {k}
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <span className="studio-sb-muted">{guidanceLabels.keyFactsEmpty}</span>
-                        )}
-                      </div>
-                    </div>
-                    {g.transition && (
-                      <div
-                        className="studio-sb-guidance__box"
-                        role="button"
-                        tabIndex={running ? -1 : 0}
-                        aria-label={tr('编辑本页{0}', guidanceLabels.transitionLabel)}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (!running) startEditGuidance(slide, idx, 'transition');
-                        }}
-                        onKeyDown={(e) => {
-                          if (running || e.nativeEvent.isComposing) return;
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            startEditGuidance(slide, idx, 'transition');
-                          }
-                        }}
-                      >
-                        <span className="studio-sb-guidance__label">{guidanceLabels.transitionLabel}</span>
-                        <span>{g.transition}</span>
-                      </div>
-                    )}
-                  </div>
-                );
-              };
-
-              const renderScriptBlock = () => {
-                if (isEditingScript) {
-                  return (
-                    <div
-                      className="studio-sb-edit-inline"
-                      onClick={(e) => e.stopPropagation()}
-                      onBlur={(e) => handleEditorBlur(e, slide, idx)}
-                    >
-                      <div
-                        className="studio-sb-autogrow"
-                        data-replicated-value={`${scriptDraft}\u200b`}
-                      >
-                        <textarea
-                          ref={scriptTextareaRef}
-                          className="studio-sb-textarea"
-                          rows={1}
-                          spellCheck={false}
-                          value={scriptDraft}
-                          placeholder={tr('输入本页口播逐字稿（按气口换行，{0} 加重读，Alt+/ 插停顿，Tab 切下一页）…', formatShortcutLabel('⌘B'))}
-                          onChange={(e) => setScriptDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.nativeEvent.isComposing) return;
-                            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
-                              e.preventDefault();
-                              insertScriptMarkup('stress');
-                            } else if ((e.altKey || e.metaKey || e.ctrlKey) && e.key === '/') {
-                              e.preventDefault();
-                              insertScriptMarkup('pause');
-                            } else if (e.key === 'Tab') {
-                              e.preventDefault();
-                              jumpEditRelative(slide, idx, e.shiftKey ? -1 : 1);
-                            } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                              e.preventDefault();
-                              void commitEdit(slide, idx);
-                            } else if (e.key === 'Escape') {
-                              e.preventDefault();
-                              cancelEdit();
-                            }
-                          }}
-                        />
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (isRowGenerating && !hasScript) {
-                  return (
-                    <div className="studio-sb-row-generating" aria-label={tr('正在生成本页口播稿')}>
-                      <span className="studio-sb-row-generating__label">
-                        <RiLoader4Line size={13} className="studio-spin" />
-                        <span>{tr('正在结合本页画面与备注生成口播稿…')}</span>
-                      </span>
-                      <i style={{ width: '88%' }} />
-                      <i style={{ width: '72%' }} />
-                      <i style={{ width: '79%' }} />
-                      <i style={{ width: '56%' }} />
-                    </div>
-                  );
-                }
-
-                if (!hasScript) {
-                  return (
-                    <div className="studio-sb-row-empty" onClick={(e) => e.stopPropagation()}>
-                      <p className={rowError ? 'is-error' : ''}>
-                        {rowError
-                          ? tr('生成失败：{0}', rowError)
-                          : tr('本页口播稿尚未生成，可点顶部一键生成全篇，或单独处理本页。')}
-                      </p>
-                      <div className="studio-sb-row-empty__btns">
-                        <button
-                          type="button"
-                          className="studio-sb-empty-btn"
-                          disabled={running}
-                          onClick={() => startEditScript(slide, idx)}
-                        >
-                          {tr('手动填写本页口播')}
-                        </button>
-                        <button
-                          type="button"
-                          className="studio-sb-empty-btn studio-sb-empty-btn--ai"
-                          disabled={running}
-                          onClick={() =>
-                            void (rowError && onRetrySlide ? onRetrySlide(idx) : runSlideRewrite(idx, 'align'))
-                          }
-                        >
-                          {rowError ? (
-                            <RiRefreshLine size={12.5} aria-hidden="true" />
-                          ) : (
-                            <RiSparkling2Line size={12.5} aria-hidden="true" />
-                          )}
-                          <span>{rowError ? tr('重试生成') : tr('仅生成此页')}</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                }
-
-                return (
-                  <>
-                    <div
-                      className={`studio-sb-script-read ${isRowGenerating ? 'is-regenerating' : ''}`}
-                      role="button"
-                      tabIndex={running || isRowGenerating ? -1 : 0}
-                      aria-label={tr('编辑本页口播逐字稿')}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (running || isRowGenerating) return;
-                        // Preserve text selection if user dragged to copy a phrase
-                        if (window.getSelection()?.toString()) return;
-                        const caretOffset = resolveClickCaretOffset(e, rawScript.length);
-                        startEditScript(slide, idx, { caretOffset });
-                      }}
-                      onKeyDown={(e) => {
-                        if (running || isRowGenerating || e.nativeEvent.isComposing) return;
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          startEditScript(slide, idx);
-                        }
-                      }}
-                      title={isRowGenerating ? tr('正在重新生成本页讲稿…') : tr('点击任意位置直接编辑')}
-                    >
-                      {renderRichScript(rawScript)}
-                    </div>
-                    {isRowGenerating && (
-                      <div className="studio-sb-row-state-hint">
-                        <RiLoader4Line size={12} className="studio-spin" />
-                        <span>{tr('正在重新生成，完成后自动替换…')}</span>
-                      </div>
-                    )}
-                    {!isRowGenerating && rowError && (
-                      <div className="studio-sb-row-state-hint is-error" onClick={(e) => e.stopPropagation()}>
-                        <span>{tr('重新生成失败：{0}', rowError)}</span>
-                        <button
-                          type="button"
-                          className="studio-sb-stale-inline__act"
-                          disabled={running}
-                          onClick={() =>
-                            void (onRetrySlide ? onRetrySlide(idx) : runSlideRewrite(idx, 'align'))
-                          }
-                        >
-                          {tr('重试')}
-                        </button>
-                      </div>
-                    )}
-                  </>
-                );
-              };
-
-              const hasOpenRowPop =
-                openAiSlideId === slide.id || openHistorySlideId === slide.id;
-              const isEditingBudget = editingBudgetSlideId === slide.id;
-
               return (
-                <div
+                <StoryboardSlideRow
                   key={slide.id}
-                  className="studio-sb-item-wrap"
-                  ref={(el) => {
-                    if (el) rowRefs.current.set(slide.id, el);
-                    else rowRefs.current.delete(slide.id);
-                  }}
-                >
-                  <article
-                    className={[
-                      'studio-sb-row',
-                      isSelected ? 'is-selected' : '',
-                      isEditingThis ? 'is-editing' : '',
-                      hasOpenRowPop ? 'has-open-pop' : '',
-                      tts.activeSlideId === slide.id ? 'is-tts-active' : '',
-                      slide.skip ? 'is-skipped' : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' ')}
-                    onClick={() => {
-                      onSelectSlide(idx);
-                      if (editingBudgetSlideId && editingBudgetSlideId !== slide.id) {
-                        setEditingBudgetSlideId(null);
-                      }
-                    }}
-                  >
-                    {/* Left Column: Clean 16:9 PPT Thumbnail (Zero Overlay Pills) + Minimal Caption */}
-                    <div className="studio-sb-thumb-col">
-                      <div
-                        className="studio-sb-thumb"
-                        role="button"
-                        tabIndex={0}
-                        title={tr('点击放大核对本页 PPT 画面')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectSlide(idx);
-                          setPreviewIdx(idx);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            onSelectSlide(idx);
-                            setPreviewIdx(idx);
-                          }
-                        }}
-                      >
-                        {renderSlideThumb ? (
-                          renderSlideThumb(idx, { variant: 'row', active: isSelected })
-                        ) : (
-                          <SlideThumbFrame
-                            projectId={projectId}
-                            slideIndex={idx}
-                            deckVersion={deckVersion}
-                            title={slide.title}
-                            chapter={slide.chapter}
-                            keepMounted={isSelected}
-                          />
-                        )}
-                        <div className="studio-sb-thumb__hover">
-                          <span>
-                            <RiEyeLine size={12} />
-                            {tr('放大核对')}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="studio-sb-thumb__caption">
-                        <div className="studio-sb-thumb__id-row">
-                          <span className="studio-sb-thumb__num-text">
-                            P{String(idx + 1).padStart(2, '0')}
-                          </span>
-                          <span className="studio-sb-sep">·</span>
-                          <span className="studio-sb-thumb__role-text">{role}</span>
-                          {isLiveRow && (
-                            <span className="studio-sb-live-badge" title={liveBadgeLabel}>
-                              {liveBadgeLabel}
-                            </span>
-                          )}
-                        </div>
-                        <div className="studio-sb-thumb__title" title={slide.title}>
-                          {slide.title || tr('第 {0} 页', idx + 1)}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Right Column: Whisper Meta Line + Progressive Ghost Actions + Direct Script Prose */}
-                    <div className="studio-sb-body-col">
-                      <div className="studio-sb-meta-bar" onClick={(e) => e.stopPropagation()}>
-                        <div className="studio-sb-meta-bar__left">
-                          {slide.skip ? (
-                            <span className="studio-sb-muted-tag">{tr('已跳过放映')}</span>
-                          ) : (
-                            <>
-                              {hasScript || isEditingScript ? (
-                                <>
-                                  <span className="studio-sb-len">
-                                    {isEditingScript ? <FlowNumber value={size.count} /> : size.count} {size.unit}
-                                  </span>
-                                  <span className="studio-sb-sep">·</span>
-                                  <span className={`studio-sb-len ${isOverBudget ? 'is-over' : ''}`}>
-                                    {tr('约')} {isEditingScript ? <FlowClock seconds={estSec} /> : clock(estSec)}
-                                  </span>
-                                  {hasTiming && <span className="studio-sb-sep">/</span>}
-                                </>
-                              ) : isRowGenerating ? (
-                                <span className="studio-sb-row-gen-tag">
-                                  <RiLoader4Line size={11} className="studio-spin" />
-                                  <span>{tr('正在生成…')}</span>
-                                </span>
-                              ) : (
-                                <span className="studio-sb-muted-tag">
-                                  {tr('待生成')}{hasTiming ? ' ·' : ''}
-                                </span>
-                              )}
-
-                              {hasTiming &&
-                                (isEditingBudget ? (
-                                  <span className="studio-sb-budget-inline">
-                                    <button
-                                      type="button"
-                                      disabled={running || budgetSec <= 10}
-                                      onClick={() => stepBudget(idx, budgetSec, -5)}
-                                      aria-label={tr('减少 5 秒预算')}
-                                    >
-                                      −
-                                    </button>
-                                    <span className={isOverBudget ? 'is-over' : ''}>{budgetSec}s</span>
-                                    <button
-                                      type="button"
-                                      disabled={running || budgetSec >= 600}
-                                      onClick={() => stepBudget(idx, budgetSec, 5)}
-                                      aria-label={tr('增加 5 秒预算')}
-                                    >
-                                      +
-                                    </button>
-                                    {extra?.budgetLocked && onUnlockBudget && (
-                                      <Tooltip title={tr('取消手调锁定，交回自动分配')}>
-                                        <button
-                                          type="button"
-                                          className="studio-sb-budget-inline__unlock"
-                                          disabled={running}
-                                          onClick={() => {
-                                            setEditingBudgetSlideId(null);
-                                            void onUnlockBudget(idx);
-                                          }}
-                                        >
-                                          {tr('自动')}
-                                        </button>
-                                      </Tooltip>
-                                    )}
-                                    <button
-                                      type="button"
-                                      className="studio-sb-budget-inline__done"
-                                      onClick={() => setEditingBudgetSlideId(null)}
-                                    >
-                                      {tr('好')}
-                                    </button>
-                                  </span>
-                                ) : (
-                                  <>
-                                    <button
-                                      type="button"
-                                      className={`studio-sb-budget-trigger ${isOverBudget ? 'is-over' : ''} ${extra?.budgetLocked ? 'is-locked' : ''}`}
-                                      disabled={running}
-                                      title={
-                                        extra?.budgetLocked
-                                          ? tr('此页时长为手调锁定，点击调整预算')
-                                          : tr('点击调整本页讲演时长预算')
-                                      }
-                                      onClick={() => setEditingBudgetSlideId(slide.id)}
-                                    >
-                                      {tr('预算 {0}s', budgetSec)}
-                                    </button>
-                                    {extra?.budgetLocked && onUnlockBudget && (
-                                      <Tooltip title={tr('此页时长已手调锁定，点击交回自动分配')}>
-                                        <button
-                                          type="button"
-                                          className="studio-sb-lock-chip"
-                                          disabled={running}
-                                          onClick={() => void onUnlockBudget(idx)}
-                                        >
-                                          {tr('手调')}
-                                        </button>
-                                      </Tooltip>
-                                    )}
-                                  </>
-                                ))}
-
-                              {extra?.trim && extra.trim.priority !== 'normal' && (
-                                <span
-                                  className={`studio-sb-trim-pill is-${extra.trim.priority}`}
-                                  title={
-                                    extra.trim.priority === 'must'
-                                      ? tr('必讲页：时间紧张时优先保留')
-                                      : tr('可略过页：时间紧张时可一句带过')
-                                  }
-                                >
-                                  {extra.trim.priority === 'must' ? tr('必讲') : tr('可略过')}
-                                </span>
-                              )}
-
-                              {!isEditingThis && slide.cardsStale && hasScript ? (
-                                <span className="studio-sb-stale-inline">
-                                  <i className="studio-sb-dot-warn" aria-hidden="true" />
-                                  <span>{tr('画布已改')}</span>
-                                  <button
-                                    type="button"
-                                    className="studio-sb-stale-inline__act"
-                                    disabled={running}
-                                    onClick={() => void runSlideRewrite(idx, 'align')}
-                                  >
-                                    {tr('对齐')}
-                                  </button>
-                                  <Tooltip title={tr('忽略不同步提示')}>
-                                    <button
-                                      type="button"
-                                      className="studio-sb-stale-inline__close"
-                                      disabled={running}
-                                      onClick={() => void onDismissStale(idx)}
-                                      aria-label={tr('忽略提示')}
-                                    >
-                                      <RiCloseLine size={12} />
-                                    </button>
-                                  </Tooltip>
-                                </span>
-                              ) : !isEditingThis && (slide.cardsEdited || Boolean(optimisticCards[slide.id])) && hasScript ? (
-                                <span className="studio-sb-muted-tag">{tr('· 已手改')}</span>
-                              ) : null}
-
-                              {isSavingThis ? (
-                                <span className="studio-sb-save-whisper is-saving">{tr('保存中…')}</span>
-                              ) : isSavedFlash ? (
-                                <span className="studio-sb-save-whisper is-saved">
-                                  <RiCheckLine size={11} />
-                                  {tr('已保存')}
-                                </span>
-                              ) : null}
-                            </>
-                          )}
-                        </div>
-
-                        {!slide.skip && (
-                          isEditingScript ? (
-                            <div
-                              className="studio-sb-edit-tools"
-                              onMouseDown={(e) => e.preventDefault()}
-                            >
-                              <Tooltip title={tr('选中词设为提词器重读高亮（{0}）', formatShortcutLabel('⌘B'))}>
-                                <button
-                                  type="button"
-                                  className="studio-sb-fmt-btn"
-                                  onClick={() => insertScriptMarkup('stress')}
-                                >
-                                  {tr('**重读**')}
-                                </button>
-                              </Tooltip>
-                              <Tooltip title={tr('光标处插入句中气口停顿（Alt+/）')}>
-                                <button
-                                  type="button"
-                                  className="studio-sb-fmt-btn"
-                                  onClick={() => insertScriptMarkup('pause')}
-                                >
-                                  {tr('/ 停顿')}
-                                </button>
-                              </Tooltip>
-                              <span className="studio-sb-edit-bar__sep" aria-hidden="true" />
-                              <Tooltip title={tr('完成保存（{0} 或失焦，Esc 放弃）', formatShortcutLabel('⌘↩'))}>
-                                <button
-                                  type="button"
-                                  className="studio-sb-fmt-btn studio-sb-fmt-btn--done"
-                                  onClick={() => void commitEdit(slide, idx)}
-                                >
-                                  <RiCheckLine size={12} />
-                                  {tr('完成')}
-                                </button>
-                              </Tooltip>
-                            </div>
-                          ) : isEditingGuidance ? (
-                            <div
-                              className="studio-sb-edit-tools"
-                              onMouseDown={(e) => e.preventDefault()}
-                            >
-                              <span className="studio-sb-edit-hint">{tr('Esc 放弃')}</span>
-                              <button
-                                type="button"
-                                className="studio-sb-fmt-btn studio-sb-fmt-btn--done"
-                                onClick={() => void commitEdit(slide, idx)}
-                              >
-                                <RiCheckLine size={12} />
-                                {tr('完成')}
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="studio-sb-row-actions">
-                              {hasScript && (
-                                <Tooltip
-                                  title={
-                                    tts.activeSlideId === slide.id && tts.status === 'playing'
-                                      ? tr('停止本页语音试听')
-                                      : tts.activeSlideId === slide.id && tts.status === 'loading'
-                                        ? tr('正在合成语音，点击取消')
-                                        : tts.activeSlideId === slide.id && tts.status === 'paused'
-                                          ? tr('继续播放本页语音试听')
-                                          : tr('朗读本页口播稿，听通顺程度')
-                                  }
-                                >
-                                  <button
-                                    type="button"
-                                    className={`studio-sb-ghost-btn ${tts.activeSlideId === slide.id ? 'is-active' : ''}`}
-                                    aria-label={
-                                      tts.activeSlideId === slide.id && tts.status === 'playing'
-                                        ? tr('停止本页试听')
-                                        : tr('试听本页口播稿')
-                                    }
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      tts.toggleSlide(idx);
-                                    }}
-                                  >
-                                    {tts.activeSlideId === slide.id && tts.status === 'loading' ? (
-                                      <>
-                                        <RiLoader4Line size={13} className="spin" />
-                                        <span>{tr('合成中')}</span>
-                                      </>
-                                    ) : tts.activeSlideId === slide.id && tts.status === 'playing' ? (
-                                      <>
-                                        <RiStopCircleLine size={13} />
-                                        <span>{tr('停止')}</span>
-                                      </>
-                                    ) : tts.activeSlideId === slide.id && tts.status === 'paused' ? (
-                                      <>
-                                        <RiPlayLine size={13} />
-                                        <span>{tr('继续')}</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <RiVolumeUpLine size={13} />
-                                        <span>{tr('试听')}</span>
-                                      </>
-                                    )}
-                                  </button>
-                                </Tooltip>
-                              )}
-
-                              <Popover
-                                open={openAiSlideId === slide.id}
-                                onOpenChange={(open) => {
-                                  setOpenAiSlideId(open ? slide.id : null);
-                                  if (open) setOpenHistorySlideId(null);
-                                  if (!open) setCustomAiPrompt('');
-                                }}
-                                trigger="click"
-                                placement="bottomRight"
-                                arrow={false}
-                                content={aiPopoverContent}
-                              >
-                                <button
-                                  type="button"
-                                  className={`studio-sb-ghost-btn ${openAiSlideId === slide.id ? 'is-active' : ''}`}
-                                  disabled={running}
-                                  title={tr('AI 快捷改写本页讲稿')}
-                                >
-                                  <RiSparkling2Line size={13} />
-                                  <span>{tr('改稿')}</span>
-                                </button>
-                              </Popover>
-
-                              {onBringSlideToChat && (
-                                <Tooltip title={tr('将本页带入右侧「讲稿助手」对话细改')}>
-                                  <button
-                                    type="button"
-                                    className="studio-sb-ghost-btn"
-                                    aria-label={tr('将本页带入讲稿对话')}
-                                    onClick={() => void handleBringSlideToChat(idx)}
-                                  >
-                                    <RiChatNewLine size={13} />
-                                    <span>{tr('@对话')}</span>
-                                  </button>
-                                </Tooltip>
-                              )}
-
-                              <Popover
-                                open={openHistorySlideId === slide.id}
-                                onOpenChange={(open) => {
-                                  setOpenHistorySlideId(open ? slide.id : null);
-                                  if (open) setOpenAiSlideId(null);
-                                }}
-                                trigger="click"
-                                placement="bottomRight"
-                                arrow={false}
-                                content={historyPopoverContent}
-                              >
-                                <button
-                                  type="button"
-                                  className={`studio-sb-ghost-btn ${openHistorySlideId === slide.id ? 'is-active' : ''}`}
-                                  title={
-                                    slideScriptRevs.length > 0
-                                      ? tr('查看本页讲稿的 {0} 条历史修订记录', slideScriptRevs.length)
-                                      : tr('查看本页讲稿修改历史')
-                                  }
-                                >
-                                  <RiHistoryLine size={13} />
-                                  {slideScriptRevs.length > 0 && (
-                                    <span className="studio-sb-ghost-btn__num">{slideScriptRevs.length}</span>
-                                  )}
-                                </button>
-                              </Popover>
-
-                              {onEditSlideInCanvas && (
-                                <Tooltip title={tr('去「页面」画布编辑此页')}>
-                                  <button
-                                    type="button"
-                                    className="studio-sb-ghost-btn studio-sb-ghost-btn--icon"
-                                    aria-label={tr('去页面画布编辑此页')}
-                                    onClick={() => onEditSlideInCanvas(idx)}
-                                  >
-                                    <RiSlideshowLine size={13} />
-                                  </button>
-                                </Tooltip>
-                              )}
-                            </div>
-                          )
-                        )}
-                      </div>
-
-                      {viewMode === 'guidance' ? renderGuidanceBlock() : renderScriptBlock()}
-
-                      {/* Optional collapsible quiet PPT Speaker Notes */}
-                      {notesText && (
-                        <div
-                          className={`studio-sb-notes ${notesExpanded ? 'is-open' : ''}`}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <button
-                            type="button"
-                            className="studio-sb-notes__head"
-                            aria-expanded={notesExpanded}
-                            onClick={() =>
-                              setExpandedNotesIds((prev) => ({
-                                ...prev,
-                                [slide.id]: !prev[slide.id],
-                              }))
-                            }
-                          >
-                            <RiArrowRightSLine size={13} className="studio-sb-notes__chev" />
-                            <RiStickyNoteLine size={12} className="studio-sb-notes__ico" />
-                            <span className="studio-sb-notes__label">{tr('PPT 备注')}</span>
-                            {!notesExpanded && (
-                              <span className="studio-sb-notes__preview">
-                                {notesText.replace(/\s+/g, ' ')}
-                              </span>
-                            )}
-                          </button>
-                          {notesExpanded && <div className="studio-sb-notes__body">{notesText}</div>}
-                        </div>
-                      )}
-
-                      {/* Optional compact inline Trim priority & one-liner control */}
-                      {extra?.trim && !slide.skip && onChangeTrim && (
-                        <TrimInlineControl
-                          trim={extra.trim}
-                          disabled={running}
-                          onChange={(nextTrim) => void onChangeTrim(idx, nextTrim)}
-                        />
-                      )}
-                    </div>
-                  </article>
-                </div>
+                  projectId={projectId}
+                  deckVersion={deckVersion}
+                  slide={slide}
+                  idx={idx}
+                  extra={slideExtras?.[idx]}
+                  effCards={optimistic?.cards ?? slide.cards}
+                  hasOptimisticCard={Boolean(optimistic)}
+                  isSelected={idx === activeIndex}
+                  isLiveRow={liveSlideIndex !== null && liveSlideIndex === idx}
+                  liveBadgeLabel={liveBadgeLabel}
+                  role={role}
+                  safeRate={safeRate}
+                  hasTiming={hasTiming}
+                  isExternalDeck={isExternalDeck}
+                  running={running}
+                  viewMode={viewMode}
+                  studioTheme={studioTheme}
+                  guidanceLabels={guidanceLabels}
+                  isEditingThis={editingSlideId === slide.id}
+                  editingKind={editingKind}
+                  editSessionGen={editSessionGen}
+                  guidanceFocusField={guidanceFocusField}
+                  activeDraftRef={activeDraftRef}
+                  pendingCaretRef={pendingCaretRef}
+                  isSavingThis={isSavingThis}
+                  isSavedFlash={savedFlashSlideId === slide.id && !isSavingThis}
+                  isEditingBudget={editingBudgetSlideId === slide.id}
+                  isAiPopOpen={openAiSlideId === slide.id}
+                  isHistoryPopOpen={openHistorySlideId === slide.id}
+                  notesExpanded={Boolean(expandedNotesIds[slide.id])}
+                  ttsStatus={tts.activeSlideId === slide.id ? tts.status : null}
+                  slideScriptRevs={scriptRevisions?.[slide.id] ?? EMPTY_SCRIPT_REVISIONS}
+                  renderSlideThumb={renderSlideThumb}
+                  loadRevisionDetail={loadRevisionDetail}
+                  onRegisterRowEl={registerRowEl}
+                  onRowClick={handleRowClick}
+                  onOpenPreview={handleOpenPreview}
+                  onStartEditScript={startEditScript}
+                  onStartEditGuidance={startEditGuidance}
+                  onLiveScriptDraftChange={handleLiveScriptDraftChange}
+                  onCommitEdit={commitEdit}
+                  onCancelEdit={cancelEdit}
+                  onEditorBlur={handleEditorBlur}
+                  onJumpEditRelative={jumpEditRelative}
+                  onStepBudget={stepBudget}
+                  onUnlockBudget={onUnlockBudget}
+                  onSetEditingBudgetSlideId={setEditingBudgetSlideId}
+                  onDismissStale={onDismissStale}
+                  onToggleTtsSlide={handleToggleTtsSlide}
+                  onToggleAiPop={handleToggleAiPop}
+                  onToggleHistoryPop={handleToggleHistoryPop}
+                  onRunSlideRewrite={runSlideRewrite}
+                  onBringSlideToChat={onBringSlideToChat ? handleBringSlideToChat : undefined}
+                  onRestoreRevision={handleRestoreRowRevision}
+                  onEditSlideInCanvas={onEditSlideInCanvas}
+                  onToggleNotes={handleToggleNotes}
+                  onChangeTrim={onChangeTrim}
+                  onRetrySlide={onRetrySlide}
+                />
               );
             })
           )}

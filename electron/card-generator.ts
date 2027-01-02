@@ -1,7 +1,13 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { tr } from './i18n';
 import { withOutputLanguage } from './output-language';
 import { createHash } from 'crypto';
-import { generateJsonViaAgyCli } from './agy-cli';
+import {
+  AgyJsonSession,
+  AgyJsonSessionOptions,
+  generateJsonViaAgyCli,
+  withAgyJsonSession,
+} from './agy-cli';
 import { formatBriefContext } from './brief-reader';
 import { generateJsonViaClaudeCli } from './claude-cli';
 import { generateJsonViaCodexCli } from './codex-cli';
@@ -50,6 +56,7 @@ export interface CardLlmDeps {
   generateJsonViaCodexCli?: typeof generateJsonViaCodexCli;
   generateJsonViaClaudeCli?: typeof generateJsonViaClaudeCli;
   generateJsonViaAgyCli?: typeof generateJsonViaAgyCli;
+  withAgyJsonSession?: typeof withAgyJsonSession;
 }
 
 export interface CardLlmConfig {
@@ -217,6 +224,178 @@ function flattenTextParts(parts: Part[]): string {
     .filter(Boolean)
     .join('\n\n');
 }
+
+function resolveAgySessionRunner(cfg?: CardLlmConfig): typeof withAgyJsonSession | null {
+  if (!cfg || cfg.engine !== 'antigravity-cli') return null;
+  if (cfg.deps?.withAgyJsonSession) return cfg.deps.withAgyJsonSession;
+  // Preserve compatibility with unit tests that only inject a `generateJsonViaAgyCli` mock.
+  if (cfg.deps?.generateJsonViaAgyCli) return null;
+  return withAgyJsonSession;
+}
+
+function hashSessionPrefix(systemPrompt: string, staticPrefix: string): string {
+  return createHash('sha256')
+    .update(systemPrompt, 'utf8')
+    .update('\0')
+    .update(staticPrefix, 'utf8')
+    .digest('hex');
+}
+
+/**
+ * Lazy turn-by-turn handle over ONE persistent `withAgyJsonSession` process so multi-slide
+ * `runPool` loops and `generateDeckCardsCohesive` windows share a single warm `agy` process
+ * & KV cache without cold spawns or 1.2s cooldown sleeps (while `agy-cli.ts` releases global
+ * `agyJsonQueue` between turns).
+ */
+class ManagedAgyJsonSession {
+  private sessionPromise: Promise<AgyJsonSession> | null = null;
+  private liveSession: AgyJsonSession | null = null;
+  private releaseSession: (() => void) | null = null;
+  private outerPromise: Promise<void> | null = null;
+  private closed = false;
+  private turnCount = 0;
+
+  constructor(
+    private readonly sessionRunner: typeof withAgyJsonSession,
+    public readonly key: string,
+    private readonly schema: Record<string, unknown>,
+    private readonly options: AgyJsonSessionOptions,
+  ) {}
+
+  get isFirstTurn(): boolean {
+    return this.turnCount === 0;
+  }
+
+  get isAlive(): boolean {
+    return !this.closed && (!this.liveSession || this.liveSession.alive);
+  }
+
+  private ensureSession(): Promise<AgyJsonSession> {
+    if (this.closed) {
+      return Promise.reject(new Error('Antigravity JSON session is closed'));
+    }
+    if (this.sessionPromise) return this.sessionPromise;
+
+    let resolveSession!: (s: AgyJsonSession) => void;
+    let rejectSession!: (err: unknown) => void;
+    let yielded = false;
+    this.sessionPromise = new Promise<AgyJsonSession>((res, rej) => {
+      resolveSession = res;
+      rejectSession = rej;
+    });
+    this.sessionPromise.catch(() => {});
+
+    const hold = new Promise<void>((res) => {
+      this.releaseSession = res;
+    });
+
+    this.outerPromise = this.sessionRunner(this.schema, this.options, async (session) => {
+      yielded = true;
+      this.liveSession = session;
+      resolveSession(session);
+      await hold;
+    })
+      .then(() => {
+        if (!yielded) {
+          rejectSession(new Error('Antigravity JSON session closed before yielding a session'));
+        }
+      })
+      .catch((err) => {
+        rejectSession(err);
+      });
+
+    return this.sessionPromise;
+  }
+
+  async sendTurn<R>(
+    prompt: string,
+    opts?: { signal?: AbortSignal; onText?: (accumulatedText: string) => void },
+  ): Promise<R> {
+    const session = await this.ensureSession();
+    if (!session.alive) {
+      throw new Error('Antigravity JSON session is no longer alive');
+    }
+    const res = await session.sendTurn<R>(prompt, opts);
+    this.turnCount += 1;
+    return res;
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    const rel = this.releaseSession;
+    this.releaseSession = null;
+    if (rel) rel();
+    if (this.outerPromise) {
+      await this.outerPromise.catch(() => {});
+      this.outerPromise = null;
+    }
+    this.liveSession = null;
+    this.sessionPromise = null;
+  }
+}
+
+class CardAgyPoolScope {
+  private active: ManagedAgyJsonSession | null = null;
+  private readonly poolAbort = new AbortController();
+  private readonly externalSignal?: AbortSignal;
+  private readonly onExternalAbort?: () => void;
+
+  constructor(poolSignal?: AbortSignal) {
+    this.externalSignal = poolSignal;
+    if (poolSignal) {
+      if (poolSignal.aborted) {
+        this.poolAbort.abort(poolSignal.reason);
+      } else {
+        this.onExternalAbort = () => {
+          if (!this.poolAbort.signal.aborted) {
+            this.poolAbort.abort(poolSignal.reason);
+          }
+        };
+        poolSignal.addEventListener('abort', this.onExternalAbort, { once: true });
+      }
+    }
+  }
+
+  get signal(): AbortSignal {
+    return this.poolAbort.signal;
+  }
+
+  async acquire(
+    sessionRunner: typeof withAgyJsonSession,
+    key: string,
+    schema: Record<string, unknown>,
+    options: AgyJsonSessionOptions,
+  ): Promise<ManagedAgyJsonSession> {
+    if (this.active && (this.active.key !== key || !this.active.isAlive)) {
+      await this.reset();
+    }
+    if (!this.active) {
+      this.active = new ManagedAgyJsonSession(sessionRunner, key, schema, {
+        ...options,
+        signal: this.poolAbort.signal,
+      });
+    }
+    return this.active;
+  }
+
+  async reset(): Promise<void> {
+    const cur = this.active;
+    this.active = null;
+    if (cur) {
+      await cur.close().catch(() => {});
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.externalSignal && this.onExternalAbort) {
+      this.externalSignal.removeEventListener('abort', this.onExternalAbort);
+    }
+    await this.reset();
+  }
+}
+
+const cardAgyPoolStorage = new AsyncLocalStorage<CardAgyPoolScope>();
 
 async function callCardJson<T>(
   model: string,
@@ -623,9 +802,11 @@ export async function generateSlideCards(
     deck.playbookId || deck.deliveryMode ? `:${deck.playbookId || 'solution-pitch'}:${deck.deliveryMode || 'auto'}` : '';
   const cacheKey = `aside-cards:${deck.id}${pbCacheTag}`;
   const maxBold = target && target.chars < 100 ? 2 : 3;
+  const localizedSystemPrompt = withOutputLanguage(SYSTEM_PROMPT);
+  const localizedScriptPrompt = withOutputLanguage(SCRIPT_PROMPT);
   const invokeCards = async () =>
     normalizeSlideCardsResponse(
-      await callCardJson<unknown>(model, withOutputLanguage(SYSTEM_PROMPT), parts, STATIC_CARDS_SCHEMA, {
+      await callCardJson<unknown>(model, localizedSystemPrompt, parts, STATIC_CARDS_SCHEMA, {
         cacheKey,
         signal,
         llmConfig,
@@ -633,17 +814,67 @@ export async function generateSlideCards(
       }),
       maxBold,
     );
+
+  const agySessionRunner = resolveAgySessionRunner(llmConfig);
+  const poolScope = cardAgyPoolStorage.getStore();
+  const needsFitCheck = Boolean(target && deck.deliveryMode !== 'handout');
+
+  if (agySessionRunner && poolScope) {
+    const prefixHash = hashSessionPrefix(localizedSystemPrompt, staticPrefix);
+    const sessionKey = `cards:${deck.id}:${llmConfig?.agyModel ?? ''}:${llmConfig?.agyEffort ?? ''}:${pbCacheTag}:${prefixHash}`;
+    const sessionOpts: AgyJsonSessionOptions = {
+      model: llmConfig?.agyModel,
+      effort: llmConfig?.agyEffort,
+      signal: poolScope.signal,
+    };
+    const managed = await poolScope.acquire(agySessionRunner, sessionKey, STATIC_CARDS_SCHEMA, sessionOpts);
+    const turnPrompt = managed.isFirstTurn
+      ? `${localizedSystemPrompt.trim()}\n\n---\n\n${staticPrefix}\n\n${dynamicSuffix}`
+      : `请延续同一演示文稿的全局大纲、语气风格与 JSON Schema，仅针对以下新页面生成提词指导卡与口播逐字稿：\n\n${dynamicSuffix}`;
+    let cards: SlideCards;
+    try {
+      const raw = await managed.sendTurn<unknown>(turnPrompt, { signal });
+      cards = normalizeSlideCardsResponse(raw, maxBold);
+    } catch (err) {
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        if (!managed.isAlive) await poolScope.reset();
+        throw err;
+      }
+      await poolScope.reset();
+      cards = await withCliRetry(invokeCards, signal);
+    }
+
+    if (needsFitCheck && target) {
+      // Run `fitLength` as an isolated single-turn `STATIC_SCRIPT_SCHEMA` call (outside the multi-slide
+      // `STATIC_CARDS_SCHEMA` session) so length-fitting instructions never contaminate Slide k+1's guidance.
+      const fitted = await fitLength(
+        cards.verbatim.script,
+        target,
+        model,
+        localizedScriptPrompt,
+        guidanceText(cards, deck),
+        slide.title,
+        signal,
+        llmConfig,
+      );
+      cards.verbatim.script = cleanGeneratedScript(fitted, maxBold);
+      cards.verbatim.forSec = target.sec;
+      cards.verbatim.forChars = target.chars;
+    }
+    return cards;
+  }
+
   const cards =
     llmConfig && llmConfig.engine !== 'builtin'
       ? await withCliRetry(invokeCards, signal)
       : await withRetry(invokeCards, signal);
-  if (target && deck.deliveryMode !== 'handout') {
+  if (needsFitCheck && target) {
     cards.verbatim.script = cleanGeneratedScript(
       await fitLength(
         cards.verbatim.script,
         target,
         model,
-        withOutputLanguage(SCRIPT_PROMPT),
+        localizedScriptPrompt,
         guidanceText(cards, deck),
         slide.title,
         signal,
@@ -671,18 +902,20 @@ export async function generateScript(
 ): Promise<SlideCards['verbatim']> {
   const visual = await resolveSlideVisual(deck, slide, pdfPath, llmConfig);
   const { staticPrefix, dynamicSuffix } = buildCardPromptParts(deck, slide, '', target, visual.kind, wikiContext);
+  const guidanceBlock = guidanceText(cards, deck);
   const parts: Part[] = [
     { text: staticPrefix },
     ...(visual.part ? [visual.part] : []),
-    { text: `${dynamicSuffix}\n\n${guidanceText(cards, deck)}` },
+    { text: `${dynamicSuffix}\n\n${guidanceBlock}` },
   ];
   const pbCacheTag =
     deck.playbookId || deck.deliveryMode ? `:${deck.playbookId || 'solution-pitch'}:${deck.deliveryMode || 'auto'}` : '';
   const cacheKey = `aside-script:${deck.id}${pbCacheTag}`;
   const maxBold = target.chars < 100 ? 2 : 3;
+  const localizedScriptPrompt = withOutputLanguage(SCRIPT_PROMPT);
   const invokeScript = async () =>
     normalizeScriptResponse(
-      await callCardJson<unknown>(model, withOutputLanguage(SCRIPT_PROMPT), parts, STATIC_SCRIPT_SCHEMA, {
+      await callCardJson<unknown>(model, localizedScriptPrompt, parts, STATIC_SCRIPT_SCHEMA, {
         cacheKey,
         signal,
         llmConfig,
@@ -690,14 +923,86 @@ export async function generateScript(
       }),
       maxBold,
     );
+
+  const agySessionRunner = resolveAgySessionRunner(llmConfig);
+  const poolScope = cardAgyPoolStorage.getStore();
+  const needsFitCheck = deck.deliveryMode !== 'handout';
+
+  if (agySessionRunner && (poolScope || needsFitCheck)) {
+    const prefixHash = hashSessionPrefix(localizedScriptPrompt, staticPrefix);
+    const sessionKey = `script:${deck.id}:${llmConfig?.agyModel ?? ''}:${llmConfig?.agyEffort ?? ''}:${pbCacheTag}:${prefixHash}`;
+    const sessionOpts: AgyJsonSessionOptions = {
+      model: llmConfig?.agyModel,
+      effort: llmConfig?.agyEffort,
+      signal: poolScope ? poolScope.signal : signal,
+    };
+    const localSession = poolScope
+      ? null
+      : new ManagedAgyJsonSession(agySessionRunner, sessionKey, STATIC_SCRIPT_SCHEMA, sessionOpts);
+    let managed: ManagedAgyJsonSession | null = null;
+
+    try {
+      managed = poolScope
+        ? await poolScope.acquire(agySessionRunner, sessionKey, STATIC_SCRIPT_SCHEMA, sessionOpts)
+        : localSession!;
+      const turnPrompt = managed.isFirstTurn
+        ? `${localizedScriptPrompt.trim()}\n\n---\n\n${staticPrefix}\n\n${dynamicSuffix}\n\n${guidanceBlock}`
+        : `请延续同一演示文稿的全局大纲、语气风格与 JSON Schema，仅按以下讲解指导重写本页口播逐字稿：\n\n${dynamicSuffix}\n\n${guidanceBlock}`;
+      let script: string;
+      try {
+        const raw = await managed.sendTurn<unknown>(turnPrompt, { signal });
+        script = normalizeScriptResponse(raw, maxBold);
+      } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          if (poolScope && managed && !managed.isAlive) await poolScope.reset();
+          throw err;
+        }
+        if (poolScope) await poolScope.reset();
+        else await localSession?.close();
+        managed = null;
+        script = await withCliRetry(invokeScript, signal);
+      }
+
+      // Inside a multi-slide pool, run `fitLength` as an isolated single-turn call so length-fitting
+      // instructions never pollute subsequent slides; for standalone single-slide rewrites (`!poolScope`),
+      // `localSession` has no Slide k+1 and already uses `STATIC_SCRIPT_SCHEMA`.
+      const fittedScript = !needsFitCheck
+        ? script
+        : await fitLength(
+            script,
+            target,
+            model,
+            localizedScriptPrompt,
+            guidanceBlock,
+            slide.title,
+            signal,
+            llmConfig,
+            !poolScope && managed && managed.isAlive
+              ? {
+                  session: managed,
+                  onSessionError: () => localSession?.close() ?? Promise.resolve(),
+                }
+              : undefined,
+          );
+      return {
+        script: cleanGeneratedScript(fittedScript, maxBold),
+        forSec: target.sec,
+        forChars: target.chars,
+      };
+    } finally {
+      if (localSession) {
+        await localSession.close().catch(() => {});
+      }
+    }
+  }
+
   const script =
     llmConfig && llmConfig.engine !== 'builtin'
       ? await withCliRetry(invokeScript, signal)
       : await withRetry(invokeScript, signal);
-  const fittedScript =
-    deck.deliveryMode === 'handout'
-      ? script
-      : await fitLength(script, target, model, withOutputLanguage(SCRIPT_PROMPT), guidanceText(cards, deck), slide.title, signal, llmConfig);
+  const fittedScript = !needsFitCheck
+    ? script
+    : await fitLength(script, target, model, localizedScriptPrompt, guidanceBlock, slide.title, signal, llmConfig);
   return {
     script: cleanGeneratedScript(fittedScript, maxBold),
     forSec: target.sec,
@@ -716,6 +1021,10 @@ async function fitLength(
   slideTitle: string,
   signal?: AbortSignal,
   llmConfig?: CardLlmConfig,
+  agySessionCtx?: {
+    session: ManagedAgyJsonSession;
+    onSessionError: () => Promise<void>;
+  },
 ): Promise<string> {
   const got = scriptLength(script);
   if (Math.abs(got - target.chars) <= target.chars * LENGTH_SLACK) return script;
@@ -729,18 +1038,30 @@ async function fitLength(
     `## 上一版口播稿\n${script}\n\n上一版约 ${got} 字，${got > target.chars ? '太长' : '太短'}了，这一页只有 ${spokenTime(target.sec)}。请改写成约 ${target.chars} 字，保留核心观点和关键数字，不要编造新事实。`,
   ].join('\n\n');
   try {
-    const invokeFit = async () =>
-      normalizeScriptResponse(
-        await callCardJson<unknown>(model, system, [{ text: compactPrompt }], STATIC_SCRIPT_SCHEMA, {
-          signal,
-          llmConfig,
-          retryMode: 'none',
-        }),
-      );
-    const again =
-      llmConfig && llmConfig.engine !== 'builtin'
-        ? await withCliRetry(invokeFit, signal)
-        : await withRetry(invokeFit, signal);
+    let again = '';
+    if (agySessionCtx && agySessionCtx.session.isAlive) {
+      try {
+        const raw = await agySessionCtx.session.sendTurn<unknown>(compactPrompt, { signal });
+        again = normalizeScriptResponse(raw);
+      } catch (sessionErr) {
+        if (signal?.aborted || (sessionErr instanceof Error && sessionErr.name === 'AbortError')) throw sessionErr;
+        await agySessionCtx.onSessionError().catch(() => {});
+      }
+    }
+    if (!again) {
+      const invokeFit = async () =>
+        normalizeScriptResponse(
+          await callCardJson<unknown>(model, system, [{ text: compactPrompt }], STATIC_SCRIPT_SCHEMA, {
+            signal,
+            llmConfig,
+            retryMode: 'none',
+          }),
+        );
+      again =
+        llmConfig && llmConfig.engine !== 'builtin'
+          ? await withCliRetry(invokeFit, signal)
+          : await withRetry(invokeFit, signal);
+    }
     const againLen = scriptLength(again);
     if (againLen === 0) return script;
     // Keep whichever came closer.
@@ -792,27 +1113,46 @@ export async function runPool<T>(
   concurrency: number,
   worker: (item: T) => Promise<void>,
   stopped = () => false,
-  opts?: { continueOnError?: boolean },
+  opts?: { continueOnError?: boolean; signal?: AbortSignal },
 ) {
   const queue = [...items];
   const errors: unknown[] = [];
   const safeConcurrency = Math.max(1, Math.floor(Number.isFinite(concurrency) ? concurrency : 1));
   const continueOnError = Boolean(opts?.continueOnError);
-  const runners = Array.from({ length: Math.min(safeConcurrency, queue.length) }, async () => {
-    for (
-      let item = queue.shift();
-      item !== undefined && !stopped() && (continueOnError || errors.length === 0);
-      item = queue.shift()
-    ) {
-      try {
-        await worker(item);
-      } catch (err) {
-        errors.push(err);
+
+  const runWorkers = async () => {
+    const runners = Array.from({ length: Math.min(safeConcurrency, queue.length) }, async () => {
+      for (
+        let item = queue.shift();
+        item !== undefined && !stopped() && (continueOnError || errors.length === 0);
+        item = queue.shift()
+      ) {
+        try {
+          await worker(item);
+        } catch (err) {
+          errors.push(err);
+        }
       }
-    }
-  });
-  await Promise.all(runners);
-  if (errors.length > 0 && !continueOnError) throw errors[0];
+    });
+    await Promise.all(runners);
+    if (errors.length > 0 && !continueOnError) throw errors[0];
+  };
+
+  // For serial multi-slide pools (e.g. `antigravity-cli` with `effectiveConcurrency = 1`),
+  // provide a scoped session holder that lazily reuses ONE `withAgyJsonSession` across slides
+  // with a pool-scoped `AbortSignal`, and closes cleanly before `runPool` returns.
+  if (safeConcurrency === 1 && items.length > 1 && !cardAgyPoolStorage.getStore()) {
+    const scope = new CardAgyPoolScope(opts?.signal);
+    return cardAgyPoolStorage.run(scope, async () => {
+      try {
+        await runWorkers();
+      } finally {
+        await scope.close();
+      }
+    });
+  }
+
+  return runWorkers();
 }
 
 // ── Whole-Deck Single-Shot Cohesive Cards & Script Generation (Imported PPT/PDF) ──
@@ -1168,173 +1508,225 @@ export async function generateDeckCardsCohesive(params: {
         },
       ));
 
+  const agySessionRunner = !params.jsonGenerator ? resolveAgySessionRunner(params.llmConfig) : null;
+  let cohesiveSession: ManagedAgyJsonSession | null = agySessionRunner
+    ? new ManagedAgyJsonSession(
+        agySessionRunner,
+        `cohesive:${part}:${deck.id}`,
+        schema as Record<string, unknown>,
+        {
+          model: params.llmConfig?.agyModel,
+          effort: params.llmConfig?.agyEffort,
+          signal: params.signal,
+        },
+      )
+    : null;
+
   let narrativeArc = '';
   let completedCount = 0;
   let passIndex = 0;
 
-  while (queue.length > 0) {
-    params.signal?.throwIfAborted();
-    const chunk = queue.shift()!;
-    passIndex += 1;
+  try {
+    while (queue.length > 0) {
+      params.signal?.throwIfAborted();
+      const chunk = queue.shift()!;
+      passIndex += 1;
 
-    const prevWindowAnchors: Array<{ slideNumber: number; title: string; script: string }> = [];
-    if (passIndex > 1) {
-      const firstPos = visibleSlides.findIndex((s) => s.index === chunk[0].index);
-      if (firstPos > 0) {
-        for (const prev of visibleSlides.slice(Math.max(0, firstPos - 4), firstPos)) {
-          const script = knownScriptsBySlideNumber.get(prev.index);
-          if (script) {
-            prevWindowAnchors.push({ slideNumber: prev.index, title: prev.title || `第 ${prev.index} 页`, script });
+      const prevWindowAnchors: Array<{ slideNumber: number; title: string; script: string }> = [];
+      if (passIndex > 1) {
+        const firstPos = visibleSlides.findIndex((s) => s.index === chunk[0].index);
+        if (firstPos > 0) {
+          for (const prev of visibleSlides.slice(Math.max(0, firstPos - 4), firstPos)) {
+            const script = knownScriptsBySlideNumber.get(prev.index);
+            if (script) {
+              prevWindowAnchors.push({ slideNumber: prev.index, title: prev.title || `第 ${prev.index} 页`, script });
+            }
           }
         }
       }
-    }
 
-    const { staticPrefix, dynamicSuffix } = buildDeckCohesivePromptParts({
-      deck,
-      targetSlides: chunk,
-      part,
-      getTarget,
-      instruction: params.instruction,
-      narrativeArc: narrativeArc || undefined,
-      knownScriptsBySlideNumber,
-      prevWindowAnchors: prevWindowAnchors.length > 0 ? prevWindowAnchors : undefined,
-      hasCloudPdf,
-      wikiContext: params.wikiContext,
-    });
-    const parts: Part[] = [
-      { text: staticPrefix },
-      ...(cloudPdfPart ? [cloudPdfPart] : []),
-      { text: dynamicSuffix },
-    ];
-
-    let streamedRawText = '';
-    let lastScannedLen = 0;
-    let lastReportedPartial = 0;
-    const chunkNumSet = new Set(chunk.map((s) => s.index));
-
-    const handleStreamText = (fullText: string) => {
-      streamedRawText = fullText;
-      if (fullText.length - lastScannedLen < 80) return;
-      lastScannedLen = fullText.length;
-      const partial = extractCompletedArrayObjects<CohesiveDeckSlideEntry>(fullText, 'slides');
-      let validCount = 0;
-      for (const item of partial.items) {
-        if (typeof item?.script === 'string' && item.script.trim()) validCount += 1;
-      }
-      if (validCount > lastReportedPartial) {
-        lastReportedPartial = validCount;
-        params.onProgress?.(Math.min(totalTargets - 1, completedCount + validCount), totalTargets);
-      }
-    };
-
-    let rawList: CohesiveDeckSlideEntry[] = [];
-    let wasTruncated = false;
-
-    try {
-      const res = await invokeJson({
-        model,
-        systemPrompt,
-        parts,
-        schema,
-        cacheKey,
-        onText: handleStreamText,
-        signal: params.signal,
+      const { staticPrefix, dynamicSuffix } = buildDeckCohesivePromptParts({
+        deck,
+        targetSlides: chunk,
+        part,
+        getTarget,
+        instruction: params.instruction,
+        narrativeArc: narrativeArc || undefined,
+        knownScriptsBySlideNumber,
+        prevWindowAnchors: prevWindowAnchors.length > 0 ? prevWindowAnchors : undefined,
+        hasCloudPdf,
+        wikiContext: params.wikiContext,
       });
-      if (!narrativeArc && typeof res?.narrativeArc === 'string' && res.narrativeArc.trim()) {
-        narrativeArc = res.narrativeArc.trim();
-      }
-      rawList = Array.isArray(res?.slides) ? res.slides : [];
-    } catch (err) {
-      if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
-      if (!isLikelyTruncatedJsonError(err)) throw err;
-      const errPartial =
-        typeof (err as { partialText?: unknown })?.partialText === 'string'
-          ? (err as { partialText: string }).partialText
-          : '';
-      const candidateText = streamedRawText.length >= errPartial.length ? streamedRawText : errPartial;
-      const salvaged = extractCompletedArrayObjects<CohesiveDeckSlideEntry>(candidateText, 'slides');
-      if (!narrativeArc && salvaged.narrativeArc) narrativeArc = salvaged.narrativeArc;
-      if (salvaged.items.length > 0) {
-        rawList = salvaged.items;
-        wasTruncated = true;
-      } else if (chunk.length > 6) {
-        const mid = Math.ceil(chunk.length / 2);
-        queue.unshift(chunk.slice(0, mid), chunk.slice(mid));
-        continue;
-      } else {
-        throw err;
-      }
-    }
+      const parts: Part[] = [
+        { text: staticPrefix },
+        ...(cloudPdfPart ? [cloudPdfPart] : []),
+        { text: dynamicSuffix },
+      ];
 
-    const bySlideNum = new Map<number, CohesiveDeckSlideEntry>();
-    rawList.forEach((entry, i) => {
-      if (!entry || typeof entry !== 'object') return;
-      const explicitNum = typeof entry.slideNumber === 'number' ? Math.round(entry.slideNumber) : NaN;
-      const resolvedNum =
-        Number.isInteger(explicitNum) && chunkNumSet.has(explicitNum)
-          ? explicitNum
-          : rawList.length === chunk.length
-            ? chunk[i].index
-            : NaN;
-      if (Number.isInteger(resolvedNum) && !bySlideNum.has(resolvedNum)) {
-        bySlideNum.set(resolvedNum, entry);
-      }
-    });
+      let streamedRawText = '';
+      let lastScannedLen = 0;
+      let lastReportedPartial = 0;
+      const chunkNumSet = new Set(chunk.map((s) => s.index));
 
-    const batchCards = new Map<number, SlideCards>();
-    const missingInChunk: DeckSlide[] = [];
-    for (const slide of chunk) {
-      const entry = bySlideNum.get(slide.index);
-      const target = getTarget(slide);
-      const maxBold = target && target.chars < 100 ? 2 : 3;
-      const script = cleanGeneratedScript(asTrimmedString(entry?.script), maxBold);
-      if (!entry || !script) {
-        missingInChunk.push(slide);
-        continue;
-      }
-      const guidance: SlideCards['guidance'] =
-        part === 'script' && slide.cards?.guidance
-          ? slide.cards.guidance
-          : {
-              headline: (asTrimmedString(entry.guidance?.headline) || slide.title || `第 ${slide.index} 页`).slice(0, 40),
-              flow: asTrimmedStringArray(entry.guidance?.flow).slice(0, 4),
-              keyFacts: asTrimmedStringArray(entry.guidance?.keyFacts).slice(0, 5),
-              transition: asTrimmedString(entry.guidance?.transition).slice(0, 50),
-            };
-      const cards: SlideCards = {
-        guidance,
-        verbatim: {
-          script,
-          ...(target ? { forSec: target.sec, forChars: target.chars } : {}),
-        },
-      };
-      cardsBySlideNumber.set(slide.index, cards);
-      batchCards.set(slide.index, cards);
-      knownScriptsBySlideNumber.set(slide.index, script);
-      completedCount += 1;
-    }
-
-    if (batchCards.size > 0) {
-      await params.onBatchComplete?.(batchCards);
-      params.onProgress?.(completedCount, totalTargets);
-    }
-
-    if (missingInChunk.length > 0 && (missingInChunk.length > 3 || (wasTruncated && missingInChunk.length >= 2))) {
-      const retryKey = missingInChunk.map((s) => s.index).join(',');
-      if (!retriedMissingKeys.has(retryKey)) {
-        retriedMissingKeys.add(retryKey);
-        if (batchCards.size === 0 && missingInChunk.length > 6) {
-          const mid = Math.ceil(missingInChunk.length / 2);
-          queue.unshift(missingInChunk.slice(0, mid), missingInChunk.slice(mid));
-        } else {
-          queue.unshift(missingInChunk);
+      const handleStreamText = (fullText: string) => {
+        streamedRawText = fullText;
+        if (fullText.length - lastScannedLen < 80) return;
+        lastScannedLen = fullText.length;
+        const partial = extractCompletedArrayObjects<CohesiveDeckSlideEntry>(fullText, 'slides');
+        let validCount = 0;
+        for (const item of partial.items) {
+          if (typeof item?.script === 'string' && item.script.trim()) validCount += 1;
         }
-        continue;
-      }
-    }
+        if (validCount > lastReportedPartial) {
+          lastReportedPartial = validCount;
+          params.onProgress?.(Math.min(totalTargets - 1, completedCount + validCount), totalTargets);
+        }
+      };
 
-    missingSlides.push(...missingInChunk);
+      let rawList: CohesiveDeckSlideEntry[] = [];
+      let wasTruncated = false;
+
+      const executeChunkCall = async (): Promise<{ narrativeArc?: string; slides?: CohesiveDeckSlideEntry[] }> => {
+        if (cohesiveSession && cohesiveSession.isAlive) {
+          const turnPrompt = cohesiveSession.isFirstTurn
+            ? `${systemPrompt.trim()}\n\n---\n\n${staticPrefix}\n\n${dynamicSuffix}`
+            : `请延续同一演示文稿的全篇叙事风格、全局各页内容与 JSON Schema，不要重复前批已生成页码，仅按以下要求输出本次目标页面：\n\n${dynamicSuffix}`;
+          try {
+            return await cohesiveSession.sendTurn<{ narrativeArc?: string; slides?: CohesiveDeckSlideEntry[] }>(
+              turnPrompt,
+              { onText: handleStreamText, signal: params.signal },
+            );
+          } catch (sessionErr) {
+            if (params.signal?.aborted || (sessionErr instanceof Error && sessionErr.name === 'AbortError')) {
+              throw sessionErr;
+            }
+            if (isLikelyTruncatedJsonError(sessionErr)) {
+              if (!cohesiveSession.isAlive) {
+                await cohesiveSession.close().catch(() => {});
+                cohesiveSession = null;
+              }
+              throw sessionErr;
+            }
+            // Session disconnected or errored: tear down and fall back cleanly to cold call for this chunk.
+            await cohesiveSession.close().catch(() => {});
+            cohesiveSession = null;
+            streamedRawText = '';
+            lastScannedLen = 0;
+            lastReportedPartial = 0;
+          }
+        }
+        return invokeJson({
+          model,
+          systemPrompt,
+          parts,
+          schema,
+          cacheKey,
+          onText: handleStreamText,
+          signal: params.signal,
+        });
+      };
+
+      try {
+        const res = await executeChunkCall();
+        if (!narrativeArc && typeof res?.narrativeArc === 'string' && res.narrativeArc.trim()) {
+          narrativeArc = res.narrativeArc.trim();
+        }
+        rawList = Array.isArray(res?.slides) ? res.slides : [];
+      } catch (err) {
+        if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+        if (!isLikelyTruncatedJsonError(err)) throw err;
+        const errPartial =
+          typeof (err as { partialText?: unknown })?.partialText === 'string'
+            ? (err as { partialText: string }).partialText
+            : '';
+        const candidateText = streamedRawText.length >= errPartial.length ? streamedRawText : errPartial;
+        const salvaged = extractCompletedArrayObjects<CohesiveDeckSlideEntry>(candidateText, 'slides');
+        if (!narrativeArc && salvaged.narrativeArc) narrativeArc = salvaged.narrativeArc;
+        if (salvaged.items.length > 0) {
+          rawList = salvaged.items;
+          wasTruncated = true;
+        } else if (chunk.length > 6) {
+          const mid = Math.ceil(chunk.length / 2);
+          queue.unshift(chunk.slice(0, mid), chunk.slice(mid));
+          continue;
+        } else {
+          throw err;
+        }
+      }
+
+      const bySlideNum = new Map<number, CohesiveDeckSlideEntry>();
+      rawList.forEach((entry, i) => {
+        if (!entry || typeof entry !== 'object') return;
+        const explicitNum = typeof entry.slideNumber === 'number' ? Math.round(entry.slideNumber) : NaN;
+        const resolvedNum =
+          Number.isInteger(explicitNum) && chunkNumSet.has(explicitNum)
+            ? explicitNum
+            : rawList.length === chunk.length
+              ? chunk[i].index
+              : NaN;
+        if (Number.isInteger(resolvedNum) && !bySlideNum.has(resolvedNum)) {
+          bySlideNum.set(resolvedNum, entry);
+        }
+      });
+
+      const batchCards = new Map<number, SlideCards>();
+      const missingInChunk: DeckSlide[] = [];
+      for (const slide of chunk) {
+        const entry = bySlideNum.get(slide.index);
+        const target = getTarget(slide);
+        const maxBold = target && target.chars < 100 ? 2 : 3;
+        const script = cleanGeneratedScript(asTrimmedString(entry?.script), maxBold);
+        if (!entry || !script) {
+          missingInChunk.push(slide);
+          continue;
+        }
+        const guidance: SlideCards['guidance'] =
+          part === 'script' && slide.cards?.guidance
+            ? slide.cards.guidance
+            : {
+                headline: (asTrimmedString(entry.guidance?.headline) || slide.title || `第 ${slide.index} 页`).slice(0, 40),
+                flow: asTrimmedStringArray(entry.guidance?.flow).slice(0, 4),
+                keyFacts: asTrimmedStringArray(entry.guidance?.keyFacts).slice(0, 5),
+                transition: asTrimmedString(entry.guidance?.transition).slice(0, 50),
+              };
+        const cards: SlideCards = {
+          guidance,
+          verbatim: {
+            script,
+            ...(target ? { forSec: target.sec, forChars: target.chars } : {}),
+          },
+        };
+        cardsBySlideNumber.set(slide.index, cards);
+        batchCards.set(slide.index, cards);
+        knownScriptsBySlideNumber.set(slide.index, script);
+        completedCount += 1;
+      }
+
+      if (batchCards.size > 0) {
+        await params.onBatchComplete?.(batchCards);
+        params.onProgress?.(completedCount, totalTargets);
+      }
+
+      if (missingInChunk.length > 0 && (missingInChunk.length > 3 || (wasTruncated && missingInChunk.length >= 2))) {
+        const retryKey = missingInChunk.map((s) => s.index).join(',');
+        if (!retriedMissingKeys.has(retryKey)) {
+          retriedMissingKeys.add(retryKey);
+          if (batchCards.size === 0 && missingInChunk.length > 6) {
+            const mid = Math.ceil(missingInChunk.length / 2);
+            queue.unshift(missingInChunk.slice(0, mid), missingInChunk.slice(mid));
+          } else {
+            queue.unshift(missingInChunk);
+          }
+          continue;
+        }
+      }
+
+      missingSlides.push(...missingInChunk);
+    }
+  } finally {
+    if (cohesiveSession) {
+      await cohesiveSession.close().catch(() => {});
+    }
   }
 
   return { narrativeArc, cardsBySlideNumber, missingSlides };

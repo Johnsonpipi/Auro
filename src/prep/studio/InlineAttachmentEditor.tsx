@@ -13,7 +13,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import type { StudioHubAttachment } from '../../../electron/types';
-import { ASSET_KIND_META, resolveSafeAssetUrl } from '../assets';
+import { ASSET_KIND_META, resolveSafeAssetUrl } from '../assets/assetUrl';
 import { classifyAttachmentChipKind } from './studioTheme';
 import './inline-attachment-editor.css';
 

@@ -99,6 +99,7 @@ import {
   folderOf,
   ProposalCard,
   ProposalThumb,
+  useInView,
 } from './projects/ProjectProposalsPane';
 import { ProjectSpaceCard } from './projects/ProjectSpaceCard';
 import { formatRelativeTime } from './studio/StudioHub';
@@ -262,6 +263,53 @@ interface MoveUndoState {
 }
 
 const t = (zh: string, en: string) => (uiLocale() === 'en' ? en : zh);
+
+function sameWikiMeetingState(a: MeetingState | null, b: MeetingState | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (Boolean(a.recording) !== Boolean(b.recording)) return false;
+  const am = a.meetings ?? [];
+  const bm = b.meetings ?? [];
+  if (am.length !== bm.length) return false;
+  for (let i = 0; i < am.length; i += 1) {
+    const x = am[i];
+    const y = bm[i];
+    if (
+      x.id !== y.id ||
+      x.title !== y.title ||
+      x.mode !== y.mode ||
+      x.status !== y.status ||
+      x.projectId !== y.projectId ||
+      x.deckName !== y.deckName ||
+      x.startedAt !== y.startedAt ||
+      x.durationMs !== y.durationMs ||
+      x.hasAudio !== y.hasAudio ||
+      x.segmentCount !== y.segmentCount ||
+      x.pendingMemoryCount !== y.pendingMemoryCount ||
+      x.committedMemoryCount !== y.committedMemoryCount ||
+      x.error !== y.error ||
+      x.updatedAt !== y.updatedAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const LazyInboxMiniThumb = memo(function LazyInboxMiniThumb({
+  proposal,
+}: {
+  proposal: ProjectProposal;
+}) {
+  useUiLocale();
+  const hostRef = useRef<HTMLDivElement>(null);
+  const inView = useInView(hostRef, '160px 0px');
+  return (
+    <div ref={hostRef} className="wk-inbox-mini__thumb">
+      <ProposalThumb proposal={proposal} inView={inView} compact />
+    </div>
+  );
+});
 
 function isLocalOpenAiUrl(url?: string): boolean {
   if (!url) return false;
@@ -489,22 +537,26 @@ export function WikiPage({
   const undoStartedAtRef = useRef<number>(0);
 
   // Project-linked meetings subscription (shares MeetingSession data with 会议助手)
+  // Ignore high-frequency speaking/live-recording ticks; only update when fields used by WikiPage change.
   const [meetingState, setMeetingState] = useState<MeetingState | null>(null);
   useEffect(() => {
     let cancelled = false;
     let gotPush = false;
+    const applyMeeting = (next: MeetingState | null) => {
+      setMeetingState((prev) => (sameWikiMeetingState(prev, next) ? prev : next));
+    };
     const off =
       typeof api.onMeetingState === 'function'
         ? api.onMeetingState((next) => {
             gotPush = true;
-            if (!cancelled) setMeetingState(next);
+            if (!cancelled) applyMeeting(next);
           })
         : () => {};
     if (typeof api.getMeetingState === 'function') {
       api
         .getMeetingState()
         .then((initial) => {
-          if (!cancelled && !gotPush) setMeetingState(initial);
+          if (!cancelled && !gotPush) applyMeeting(initial);
         })
         .catch(() => {
           /* meeting service optional in isolated render tests */
@@ -2369,6 +2421,51 @@ export function WikiPage({
     [runWikiAction],
   );
 
+  const handleCopyProjectPath = useCallback(
+    (proj: WikiSummary) => {
+      void handleCopyWikiPath(proj.id, { kind: 'dir' });
+    },
+    [handleCopyWikiPath],
+  );
+
+  const handleCopyProjectAgentGuide = useCallback(
+    (proj: WikiSummary) => {
+      void handleCopyAgentGuide(proj.id);
+    },
+    [handleCopyAgentGuide],
+  );
+
+  const draggingProposalKeyRef = useRef<string | null>(draggingProposalKey);
+  draggingProposalKeyRef.current = draggingProposalKey;
+  const proposalByKeyRef = useRef(proposalByKey);
+  proposalByKeyRef.current = proposalByKey;
+  const handleAssignProposalToProjectRef = useRef(handleAssignProposalToProject);
+  handleAssignProposalToProjectRef.current = handleAssignProposalToProject;
+  const projectDragHandlersRef = useRef<
+    Map<string, { enter: () => void; leave: () => void; drop: () => void }>
+  >(new Map());
+
+  const getProjectDragHandlers = useCallback((projectId: string) => {
+    let entry = projectDragHandlersRef.current.get(projectId);
+    if (!entry) {
+      entry = {
+        enter: () => setDragOverProjectId(projectId),
+        leave: () => setDragOverProjectId((cur) => (cur === projectId ? null : cur)),
+        drop: () => {
+          const key = draggingProposalKeyRef.current;
+          const dragged = key ? proposalByKeyRef.current.get(key) : undefined;
+          setDraggingProposalKey(null);
+          setDragOverProjectId(null);
+          if (dragged) {
+            void handleAssignProposalToProjectRef.current(dragged, projectId);
+          }
+        },
+      };
+      projectDragHandlersRef.current.set(projectId, entry);
+    }
+    return entry;
+  }, []);
+
   useEffect(
     () => () => {
       if (citeHighlightTimerRef.current) clearTimeout(citeHighlightTimerRef.current);
@@ -3332,40 +3429,32 @@ export function WikiPage({
                         </div>
                       ) : (
                         <div className={`wk-spaces-grid ${overviewViewMode === 'list' ? 'is-list' : ''}`}>
-                          {filteredProjects.map((w) => (
-                            <ProjectSpaceCard
-                              key={w.id}
-                              project={w}
-                              proposals={proposalsByProject.get(w.id) ?? EMPTY_PROJECT_PROPOSALS}
-                              pendingMemoryCount={pendingMemoriesByProject.get(w.id) ?? 0}
-                              viewMode={overviewViewMode}
-                              canAcceptDrop={Boolean(draggingProposalKey)}
-                              isDragOver={dragOverProjectId === w.id}
-                              onDragEnterProject={() => setDragOverProjectId(w.id)}
-                              onDragLeaveProject={() =>
-                                setDragOverProjectId((cur) => (cur === w.id ? null : cur))
-                              }
-                              onDropProposal={() => {
-                                const dragged = draggingProposalKey
-                                  ? proposalByKey.get(draggingProposalKey)
-                                  : undefined;
-                                setDraggingProposalKey(null);
-                                setDragOverProjectId(null);
-                                if (dragged) {
-                                  void handleAssignProposalToProject(dragged, w.id);
-                                }
-                              }}
-                              onOpen={handleOpenProjectCard}
-                              onOpenChat={handleOpenProjectChat}
-                              onNewPpt={handleNewPptInProjectCard}
-                              onTogglePin={handleTogglePinProject}
-                              onEdit={openEditMetaModal}
-                              onCopyPath={(proj) => void handleCopyWikiPath(proj.id, { kind: 'dir' })}
-                              onCopyAgentGuide={(proj) => void handleCopyAgentGuide(proj.id)}
-                              onArchive={handleArchiveProject}
-                              onDelete={confirmDeleteProject}
-                            />
-                          ))}
+                          {filteredProjects.map((w) => {
+                            const dragHandlers = getProjectDragHandlers(w.id);
+                            return (
+                              <ProjectSpaceCard
+                                key={w.id}
+                                project={w}
+                                proposals={proposalsByProject.get(w.id) ?? EMPTY_PROJECT_PROPOSALS}
+                                pendingMemoryCount={pendingMemoriesByProject.get(w.id) ?? 0}
+                                viewMode={overviewViewMode}
+                                canAcceptDrop={Boolean(draggingProposalKey)}
+                                isDragOver={dragOverProjectId === w.id}
+                                onDragEnterProject={dragHandlers.enter}
+                                onDragLeaveProject={dragHandlers.leave}
+                                onDropProposal={dragHandlers.drop}
+                                onOpen={handleOpenProjectCard}
+                                onOpenChat={handleOpenProjectChat}
+                                onNewPpt={handleNewPptInProjectCard}
+                                onTogglePin={handleTogglePinProject}
+                                onEdit={openEditMetaModal}
+                                onCopyPath={handleCopyProjectPath}
+                                onCopyAgentGuide={handleCopyProjectAgentGuide}
+                                onArchive={handleArchiveProject}
+                                onDelete={confirmDeleteProject}
+                              />
+                            );
+                          })}
 
                           {!debouncedPropQuery.trim() && (
                             <button
@@ -3482,9 +3571,7 @@ export function WikiPage({
                                         setDragOverProjectId(null);
                                       }}
                                     >
-                                      <div className="wk-inbox-mini__thumb">
-                                        <ProposalThumb proposal={prop} inView compact />
-                                      </div>
+                                      <LazyInboxMiniThumb proposal={prop} />
                                       <div className="wk-inbox-mini__copy">
                                         <div className="wk-inbox-mini__title-row">
                                           <button

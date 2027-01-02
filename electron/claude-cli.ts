@@ -113,12 +113,18 @@ export async function testClaudeAgentChannel(opts?: {
   }
 
   const env = buildClaudeEnv(bin);
-  const verRes = await execCliSimple(bin, ['--version'], 8000, env);
-  const version = verRes.stdout || 'claude';
+  const [verOutcome, authOutcome] = await Promise.allSettled([
+    execCliSimple(bin, ['--version'], 8000, env),
+    execCliSimple(bin, ['auth', 'status'], 8000, env),
+  ]);
+  if (verOutcome.status === 'rejected') {
+    throw verOutcome.reason;
+  }
+  const version = verOutcome.value.stdout || 'claude';
 
   let loginLine = '';
-  try {
-    const authRes = await execCliSimple(bin, ['auth', 'status'], 8000, env);
+  if (authOutcome.status === 'fulfilled') {
+    const authRes = authOutcome.value;
     let parsed: Record<string, unknown> | null = null;
     try {
       parsed = JSON.parse(authRes.stdout) as Record<string, unknown>;
@@ -138,7 +144,8 @@ export async function testClaudeAgentChannel(opts?: {
     } else {
       loginLine = (authRes.stdout || authRes.stderr).split(/\r?\n/)[0]?.trim() || 'Logged in';
     }
-  } catch (err) {
+  } else {
+    const err = authOutcome.reason;
     const detail = err instanceof Error ? err.message : String(err);
     if (matchesMessage(detail, 'Claude Code CLI 尚未登录授权，请在终端运行 claude auth login')) {
       throw err;

@@ -93,15 +93,19 @@ async function run() {
     await wait(`!!document.querySelector('${selector}')`);
     await js(`document.querySelector('${selector}').click()`);
   };
-  async function language(expected) {
+  async function language(expected, required = ['prep']) {
     await until(async () => {
       if (uiLocale() !== expected) return false;
       for (const name of ['prep', 'mini', 'hud']) {
         const w = windowFor(name);
-        if (!w || await w.webContents.executeJavaScript('document.documentElement?.lang') !== expected) return false;
+        if (!w) {
+          if (required.includes(name)) return false;
+          continue;
+        }
+        if (await w.webContents.executeJavaScript('document.documentElement?.lang') !== expected) return false;
       }
       return true;
-    }, expected + ' in the main process and all windows');
+    }, expected + ' in the main process and open windows');
   }
   async function choose(index, preference, locale) {
     await js(`document.querySelectorAll('${row} .ant-segmented-item')[${index}].click()`);
@@ -112,6 +116,8 @@ async function run() {
   }
 
   await wait("!!document.querySelector('.studio-hub-input')");
+  assert.equal(windowFor('mini'), undefined, 'mini window must be created lazily');
+  assert.equal(windowFor('hud'), undefined, 'hud window must be created lazily');
   await language('en');
   const initial = await settings();
   assert.equal(initial.uiLanguage, 'system');
@@ -130,7 +136,14 @@ async function run() {
   await choose(2, 'en', 'en');
   await wait(`document.querySelector('${row}').innerText.includes('Language')`);
   assert.equal((await settings()).coach.language, initial.coach.language);
+  // Lazily create HUD and Mini on demand and verify both adopt the active locale & layout cleanly.
+  await js('window.api.setHudHidden(false)');
+  await js('window.api.collapseToMini()');
+  await until(() => windowFor('hud') && windowFor('mini'), 'lazy hud and mini windows');
+  await language('en', ['prep', 'mini', 'hud']);
   await checkMiniLayout(windowFor('mini'));
+  await js('window.api.expandFromMini()');
+  await js('window.api.setHudHidden(true)');
   const count = await js("document.querySelectorAll('.settings-nav__item').length");
   assert.ok(count > 0);
   const osDisplayLabels = require('electron').screen.getAllDisplays().map(d => d.label).filter(Boolean);

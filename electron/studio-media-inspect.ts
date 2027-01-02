@@ -407,31 +407,33 @@ async function extractVideoKeyframesWithFfmpeg(
 ): Promise<SampledVisionFrame[]> {
   const tmpDir = await mkdtemp(path.join(tmpdir(), 'auro-vid-frames-'));
   try {
-    const frames: SampledVisionFrame[] = [];
-    for (let i = 0; i < timestampsSec.length; i += 1) {
-      signal?.throwIfAborted();
-      const ts = timestampsSec[i];
-      const outPath = path.join(tmpDir, `frame-${i + 1}.jpg`);
-      try {
-        await runFfmpegExtractSingleFrame(ffmpegBin, videoPath, ts, outPath, maxWidthPx, signal);
-        if (!existsSync(outPath)) continue;
-        const buf = await readFile(outPath);
-        if (buf.length === 0 || buf.length > MAX_INLINE_IMAGE_BYTES) continue;
-        const dims = readImageDimensionsFromBuffer(buf);
-        frames.push({
-          mimeType: 'image/jpeg',
-          base64: buf.toString('base64'),
-          width: dims?.width,
-          height: dims?.height,
-          timestampSec: ts,
-          label: tr('关键帧 {0} ({1}s)', i + 1, ts),
-        });
-      } catch (err) {
-        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
-        // Individual seek beyond short video duration is non-fatal
-      }
-    }
-    return frames;
+    signal?.throwIfAborted();
+    const results = await Promise.all(
+      timestampsSec.map(async (ts, i): Promise<SampledVisionFrame | null> => {
+        signal?.throwIfAborted();
+        const outPath = path.join(tmpDir, `frame-${i + 1}.jpg`);
+        try {
+          await runFfmpegExtractSingleFrame(ffmpegBin, videoPath, ts, outPath, maxWidthPx, signal);
+          if (!existsSync(outPath)) return null;
+          const buf = await readFile(outPath);
+          if (buf.length === 0 || buf.length > MAX_INLINE_IMAGE_BYTES) return null;
+          const dims = readImageDimensionsFromBuffer(buf);
+          return {
+            mimeType: 'image/jpeg',
+            base64: buf.toString('base64'),
+            width: dims?.width,
+            height: dims?.height,
+            timestampSec: ts,
+            label: tr('关键帧 {0} ({1}s)', i + 1, ts),
+          };
+        } catch (err) {
+          if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+          // Individual seek beyond short video duration is non-fatal
+          return null;
+        }
+      }),
+    );
+    return results.filter((f): f is SampledVisionFrame => f !== null);
   } finally {
     await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }

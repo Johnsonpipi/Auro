@@ -207,6 +207,8 @@ export const AssetUploadModal = memo(function AssetUploadModal({
 
   const itemsRef = useRef<StagedUploadItem[]>([]);
   itemsRef.current = items;
+  const wasOpenRef = useRef(false);
+  const prevInitialItemsRef = useRef<StagedUploadItem[]>(initialItems);
 
   const revokeUrls = useCallback((list: StagedUploadItem[]) => {
     for (const item of list) {
@@ -220,8 +222,26 @@ export const AssetUploadModal = memo(function AssetUploadModal({
     }
   }, []);
 
+  const revokeDisplacedUrls = useCallback((prevList: StagedUploadItem[], nextList: StagedUploadItem[]) => {
+    const retained = new Set<string>();
+    for (const item of nextList) {
+      if (item.previewObjectUrl) retained.add(item.previewObjectUrl);
+    }
+    for (const item of prevList) {
+      if (item.previewObjectUrl && !retained.has(item.previewObjectUrl)) {
+        try {
+          URL.revokeObjectURL(item.previewObjectUrl);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) {
+      wasOpenRef.current = false;
+      prevInitialItemsRef.current = initialItems;
       revokeUrls(itemsRef.current);
       setItems([]);
       setReport(null);
@@ -229,15 +249,39 @@ export const AssetUploadModal = memo(function AssetUploadModal({
       setDragOver(false);
       return;
     }
-    setItems(initialItems);
-    setScope(lockScope?.scope ?? defaultScope);
-    setWikiId(lockScope?.wikiId ?? defaultWikiId ?? firstActiveWikiIdRef.current);
-    setBatchKind(defaultKind);
-    setTagsText('');
-    setDragOver(false);
-    setReport(null);
-    requestAnimationFrame(() => dialogRef.current?.focus());
-  }, [open, initialItems, lockScope?.scope, lockScope?.wikiId, defaultScope, defaultWikiId, defaultKind, revokeUrls]);
+    const justOpened = !wasOpenRef.current;
+    const initialItemsChanged = initialItems !== prevInitialItemsRef.current;
+    wasOpenRef.current = true;
+    prevInitialItemsRef.current = initialItems;
+    if (justOpened) {
+      revokeDisplacedUrls(itemsRef.current, initialItems);
+      setItems(initialItems);
+      setScope(lockScope?.scope ?? defaultScope);
+      setWikiId(lockScope?.wikiId ?? defaultWikiId ?? firstActiveWikiIdRef.current);
+      setBatchKind(defaultKind);
+      setTagsText('');
+      setDragOver(false);
+      setReport(null);
+      requestAnimationFrame(() => dialogRef.current?.focus());
+    } else if (initialItemsChanged && initialItems.length > 0) {
+      const existingIds = new Set(itemsRef.current.map((it) => it.id));
+      const fresh = initialItems.filter((it) => !existingIds.has(it.id));
+      if (fresh.length > 0) {
+        setItems((prev) => [...prev, ...fresh]);
+        setReport(null);
+      }
+    }
+  }, [
+    open,
+    initialItems,
+    lockScope?.scope,
+    lockScope?.wikiId,
+    defaultScope,
+    defaultWikiId,
+    defaultKind,
+    revokeUrls,
+    revokeDisplacedUrls,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -480,12 +524,13 @@ export const AssetUploadModal = memo(function AssetUploadModal({
         onClose();
       } else {
         setReport(result);
+        revokeUrls(itemsRef.current);
         setItems([]);
       }
     } finally {
       setSubmitting(false);
     }
-  }, [submitting, items, lockScope, scope, wikiId, tagsText, batchKind, message, onImported, onClose]);
+  }, [submitting, items, lockScope, scope, wikiId, tagsText, batchKind, message, onImported, onClose, revokeUrls]);
 
   if (!open) return null;
 

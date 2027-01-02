@@ -208,7 +208,7 @@ test('P1-21: resolveSafeImageCenterThumbSrc enforces strict whitelist and blocks
       if (id === '@remixicon/react') return new Proxy({}, { get: () => () => null });
       if (id === 'antd') return { App: { useApp: () => ({ message: {} }) }, Button: () => null, Input: { TextArea: () => null }, Switch: () => null };
       if (id === '../../api') return { api: {} };
-      if (id === '../assets' || id === '../shared/OverviewControls') return {};
+      if (id === '../assets' || id.startsWith('../assets/') || id === '../shared/OverviewControls') return {};
       if (id === './videoPoster') return { formatVideoDuration: () => '', verifyAndCommitStagedVideo: async () => false };
       return require(id);
     },

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { chmod, mkdtemp, open, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, open, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import Module from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
+import type { AgyJsonSession, AgyJsonSessionOptions } from './agy-cli';
+import { writeNodeCliMock } from './test-support/cli-mock';
 import { decodeXml, MAX_PLAIN_BRIEF_BYTES, readBriefFile } from './brief-reader';
 import { normalizeScriptResponse, normalizeSlideCardsResponse } from './card-generator';
 import type { Part } from './llm';
@@ -32,7 +34,7 @@ import {
   suggestProposalClusters,
   type WikiLlmCaller,
 } from './wiki-compiler';
-import { WikiService } from './wiki-service';
+import { MAX_HYDRATED_RAW_INDEXES, WikiService } from './wiki-service';
 import {
   appendWikiLog,
   buildWikiRecallBundle,
@@ -498,15 +500,7 @@ test('Wiki compiler model setting normalizes and routes structured JSON compilat
   assert.equal(rCodex.summary, 'codex-ok');
   assert.deepEqual(codexCaptured, { model: 'gpt-5.3-codex', effort: 'medium', prompt: 'doc-body' });
 
-  let claudeCaptured = null as Record<string, unknown> | null;
-  let mcpClosedCount = 0;
-  const fakeStartMcp = (async () => ({
-    url: 'http://127.0.0.1:0/mcp',
-    close: async () => {
-      mcpClosedCount += 1;
-    },
-  })) as never;
-
+  let claudeCaptured = null as { sys: string; user: string; model?: string; schema: Record<string, unknown> } | null;
   const rClaude = await runWikiCompilerJson<{ summary: string }>(
     'sys-claude',
     [{ text: 'claude-doc' }],
@@ -514,22 +508,30 @@ test('Wiki compiler model setting normalizes and routes structured JSON compilat
     undefined,
     {
       selection: { engine: 'claude-cli', model: 'sonnet' },
-      startMcpServerFn: fakeStartMcp,
-      runClaudeTurnFn: (async (params: unknown) => {
-        claudeCaptured = params as Record<string, unknown>;
-        return { text: '```json\n{"summary":"claude-ok"}\n```' };
+      generateClaudeJsonFn: (async (
+        sys: string,
+        user: string,
+        sc: Record<string, unknown>,
+        opts?: { model?: string },
+      ) => {
+        claudeCaptured = { sys, user, model: opts?.model, schema: sc };
+        return { summary: 'claude-ok' };
       }) as never,
     },
   );
   assert.equal(rClaude.summary, 'claude-ok');
-  assert.equal(mcpClosedCount, 1);
-  assert.deepEqual(claudeCaptured?.toolNames, []);
-  assert.equal(claudeCaptured?.persistSession, false);
-  assert.equal(claudeCaptured?.webSearch, false);
+  assert.equal(claudeCaptured?.sys, 'sys-claude');
+  assert.equal(claudeCaptured?.user, 'claude-doc');
   assert.equal(claudeCaptured?.model, 'sonnet');
-  assert.match(String(claudeCaptured?.systemPrompt ?? ''), /输出格式要求/);
+  assert.deepEqual(claudeCaptured?.schema, schema);
 
-  let agyCaptured = null as Record<string, unknown> | null;
+  let agyCaptured = null as {
+    sys: string;
+    user: string;
+    model?: string;
+    effort?: string;
+    schema: Record<string, unknown>;
+  } | null;
   const rAgy = await runWikiCompilerJson<{ summary: string }>(
     'sys-agy',
     [{ text: 'agy-doc' }],
@@ -537,21 +539,23 @@ test('Wiki compiler model setting normalizes and routes structured JSON compilat
     undefined,
     {
       selection: { engine: 'antigravity-cli', model: 'gemini-4-neon', thinkingEffort: 'max' },
-      startMcpServerFn: fakeStartMcp,
-      runAgyTurnFn: (async (params: unknown) => {
-        agyCaptured = params as Record<string, unknown>;
-        return { text: '<think>reasoning</think>\n{"summary":"agy-ok"}' };
+      generateAgyJsonFn: (async (
+        sys: string,
+        user: string,
+        sc: Record<string, unknown>,
+        opts?: { model?: string; effort?: string },
+      ) => {
+        agyCaptured = { sys, user, model: opts?.model, effort: opts?.effort, schema: sc };
+        return { summary: 'agy-ok' };
       }) as never,
     },
   );
   assert.equal(rAgy.summary, 'agy-ok');
-  assert.equal(mcpClosedCount, 2);
-  assert.deepEqual(agyCaptured?.toolNames, []);
-  assert.equal(agyCaptured?.persistSession, false);
-  assert.equal(agyCaptured?.webSearch, false);
-  assert.equal(agyCaptured?.workspaceKey, 'wiki-compiler');
+  assert.equal(agyCaptured?.sys, 'sys-agy');
+  assert.equal(agyCaptured?.user, 'agy-doc');
   assert.equal(agyCaptured?.model, 'gemini-4-neon');
   assert.equal(agyCaptured?.effort, 'xhigh');
+  assert.deepEqual(agyCaptured?.schema, schema);
 });
 
 // ── Wiki Compiler Model Routing, Profile Isolation & Safety Guards ───────────
@@ -810,27 +814,23 @@ test('P1-16: all live wiki-compiler entries and extractQaDraftFromAnswer execute
 test('P1-16: CLI wikiCompilerModel executes compileSourceIntoWiki and extractQaDraftFromAnswer without default API key', async () => {
   await resetIsolatedSettings('settings-p1-16-cli');
 
-  const mockBin = path.join(tmpRoot, 'mock-agy-compiler.mjs');
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-compiler.mjs'),
     `#!/usr/bin/env node
 import readline from 'node:readline';
+const args = process.argv.slice(2);
+if (!args.includes('--json-schema') || !args.includes('--disable-slash-commands') || args.includes('acp')) {
+  process.stderr.write('expected headless stream-json args without acp, got: ' + args.join(' '));
+  process.exit(2);
+}
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
   const msg = JSON.parse(trimmed);
-  if (msg.method === 'initialize') {
-    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
-    return;
-  }
-  if (msg.method === 'session/new') {
-    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-cli-compile' } });
-    return;
-  }
-  if (msg.method === 'session/prompt') {
-    const promptText = (msg.params?.prompt ?? []).map((p) => p.text ?? '').join('\\n');
+  if (msg.event === 'user') {
+    const promptText = String(msg.message?.content ?? '');
     const json = promptText.includes('答辩真题提炼专家')
       ? { badge: 'CLI提炼', question: 'CLI 是否生效？', lead: 'CLI 通道正常提炼真题。', items: ['无默认 API Key 亦可运行'], note: '' }
       : {
@@ -839,21 +839,11 @@ rl.on('line', (line) => {
           pageUpdates: [{ slug: 'facts-and-metrics', markdown: '# 核心数据与事实\\n\\n- CLI 编译事实 [来源: cli-doc.md]' }],
           conflicts: [],
         };
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: {
-        sessionId: 'sess-cli-compile',
-        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(json) } },
-      },
-    });
-    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    send({ event: 'result', status: 'SUCCESS', structured_output: json });
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   const prevAgyBin = process.env.AGY_BIN;
   process.env.AGY_BIN = mockBin;
@@ -1461,28 +1451,30 @@ test('P1 #4: commitMeetingMemories aborts cleanly without overwriting or deletin
   const originalContent = await readWikiRawFile(wiki.id, entry.relPath);
   assert.match(originalContent, /第一批确认记忆/);
 
-  await chmod(fullArchivePath, 0o000);
-  try {
-    await assert.rejects(
-      () =>
-        wikiService.commitMeetingMemories(wiki.id, {
-          meetingId: 'mtg_hist_001',
-          meetingTitle: '核心方案评审',
-          meetingDate: '2026-12-22',
-          facts: [
-            {
-              id: 'fact_hist_2',
-              targetSlug: 'facts-and-metrics',
-              title: '二期预算',
-              content: '第二批确认记忆：二期预算 80 万',
-            },
-          ],
-          questions: [],
-        }),
-      /读取已有会议归档文件失败/,
-    );
-  } finally {
-    await chmod(fullArchivePath, 0o600);
+  if (process.platform !== 'win32') {
+    await chmod(fullArchivePath, 0o000);
+    try {
+      await assert.rejects(
+        () =>
+          wikiService.commitMeetingMemories(wiki.id, {
+            meetingId: 'mtg_hist_001',
+            meetingTitle: '核心方案评审',
+            meetingDate: '2026-12-22',
+            facts: [
+              {
+                id: 'fact_hist_2',
+                targetSlug: 'facts-and-metrics',
+                title: '二期预算',
+                content: '第二批确认记忆：二期预算 80 万',
+              },
+            ],
+            questions: [],
+          }),
+        /读取已有会议归档文件失败/,
+      );
+    } finally {
+      await chmod(fullArchivePath, 0o600);
+    }
   }
 
   assert.ok(existsSync(fullArchivePath), 'original archive file must not be deleted');
@@ -1670,7 +1662,11 @@ test('brief-reader: decodeXml bounds-checks code points and readBriefFile enforc
   });
 });
 
-test('brief-reader: osascript uses -- separator and resolved path; textutil receives resolved path', async () => {
+test('brief-reader: osascript uses -- separator and resolved path; textutil receives resolved path', async (t) => {
+  if (process.platform !== 'darwin') {
+    t.skip('macOS osascript/textutil brief-reader test');
+    return;
+  }
   const calls: Array<{ cmd: string; args: string[] }> = [];
   const modAny = Module as unknown as {
     _load: (request: string, parent: unknown, isMain: boolean) => unknown;
@@ -1795,4 +1791,161 @@ test('P2-10 & P2-17: mergeProjectProposals falls back to linked.wikiId, excludes
   assert.equal(propA.readyCount, 6);
   assert.equal(propB.deck, undefined);
   assert.equal(propB.readyCount, 0);
+});
+
+test('P0-5: Map-Reduce wiki compilation on antigravity-cli reuses ONE withAgyJsonSession across all map chunks', async () => {
+  const wiki = await createWiki({ name: 'Agy MapReduce 复用项目' });
+  const longDoc = [
+    '[P1]\n' + '临床专病建设背景说明与院内信息科协同目标。'.repeat(900),
+    '[P12]\n专病质控准确率实测 96.8%，平均延迟 140ms。' + '详细实验对照记录与数据核对说明。'.repeat(900),
+    '[P24]\n交付周期 4 周，维保三年。' + '商务交付标准描述与售后保障条款。'.repeat(900),
+  ].join('\n\n');
+  assert.ok(longDoc.length > 35_000);
+
+  let sessionOpenCount = 0;
+  const sessionPrompts: string[] = [];
+  let reduceCalls = 0;
+
+  const res = await compileSourceIntoWiki(wiki, '长白皮书.pdf', longDoc, undefined, {
+    executorDeps: {
+      selection: { engine: 'antigravity-cli', model: 'gemini-4-neon', thinkingEffort: 'high' },
+      withAgyJsonSessionFn: async <T>(
+        _schema: Record<string, unknown>,
+        opts: AgyJsonSessionOptions | undefined,
+        run: (session: AgyJsonSession) => Promise<T>,
+      ): Promise<T> => {
+        sessionOpenCount += 1;
+        assert.equal(opts?.model, 'gemini-4-neon');
+        assert.equal(opts?.effort, 'high');
+        let alive = true;
+        return run({
+          conversationId: 'conv-map-1',
+          get alive() {
+            return alive;
+          },
+          sendTurn: async <R>(prompt: string): Promise<R> => {
+            sessionPrompts.push(prompt);
+            return {
+              chunkSummary: `分段 ${sessionPrompts.length} 摘要`,
+              items: [
+                {
+                  targetSlug: 'facts-and-metrics',
+                  locator: `P${sessionPrompts.length * 10}`,
+                  claim: `分段 ${sessionPrompts.length} 核心实测数据`,
+                  quote: '原文实测依据',
+                },
+              ],
+            } as R;
+          },
+          close: async () => {
+            alive = false;
+          },
+        });
+      },
+      generateAgyJsonFn: (async () => {
+        reduceCalls += 1;
+        return {
+          summary: 'Agy MapReduce 持久化编译完成',
+          factCount: 3,
+          pageUpdates: [
+            {
+              slug: 'facts-and-metrics',
+              markdown: '# 核心数据与事实\n\n- 专病质控准确率 96.8% [来源: 长白皮书.pdf P12]',
+            },
+          ],
+          conflicts: [],
+        };
+      }) as never,
+    },
+  });
+
+  assert.equal(res.summary, 'Agy MapReduce 持久化编译完成');
+  assert.equal(sessionOpenCount, 1, 'all map chunks must share ONE persistent withAgyJsonSession');
+  assert.ok(sessionPrompts.length >= 3, `expected >= 3 map turns, got ${sessionPrompts.length}`);
+  assert.match(sessionPrompts[0], /分段事实提炼器/, 'turn 1 sends full map system prompt');
+  assert.doesNotMatch(sessionPrompts[1], /分段事实提炼器/, 'turn 2+ omits repeated map system prompt for KV-cache reuse');
+  assert.equal(reduceCalls, 1, 'reduce stage executes once via generateJsonViaAgyCli');
+});
+
+test('P1-12: WikiService enforces hydrated rawIndex LRU eviction cap (max 5), writes only dirty pages, and coalesces commitWithLog emits', async () => {
+  assert.equal(MAX_HYDRATED_RAW_INDEXES, 5);
+  const svc = new WikiService();
+
+  const wikis: WikiDetail[] = [];
+  for (let i = 0; i < 7; i++) {
+    const w = await svc.create({ name: `LRU项目_${i}` });
+    const rawText = `[P${i + 1}]\n项目 ${i} 专属关键指标 TOKEN_LRU_${i} = ${100 + i} QPS。`;
+    const relPath = await writeWikiRawFile(w.id, 'docs', `doc_${i}.md`, rawText);
+    const loaded = (await loadWiki(w.id))!;
+    loaded.rawSources = [
+      {
+        id: `raw-lru-${i}`,
+        kind: 'doc',
+        name: `doc_${i}.md`,
+        relPath,
+        chars: rawText.length,
+        summary: `原始资料 ${i}`,
+        addedAt: new Date().toISOString(),
+        compiledAt: new Date().toISOString(),
+      },
+    ];
+    wikis.push(await saveWikiDetail(loaded));
+  }
+
+  // Hydrate wikis 0..4 (fills cap=5)
+  for (let i = 0; i < 5; i++) {
+    const ctx = await svc.getCardContext(wikis[i].id, `TOKEN_LRU_${i}`);
+    assert.match(ctx.recalledBlock, new RegExp(`TOKEN_LRU_${i}`));
+  }
+  assert.equal(svc.getHydratedRawIndexIds().length, 5);
+
+  // Touch wiki 0 so it becomes MRU, making wiki 1 the oldest LRU entry
+  await svc.getCardContext(wikis[0].id, 'TOKEN_LRU_0');
+  assert.equal(svc.getHydratedRawIndexIds()[4], wikis[0].id);
+
+  // Hydrate wiki 5 and wiki 6 -> evicts wikis 1 and 2, keeping wiki 0 + 3,4,5,6
+  await svc.searchForAgent(wikis[5].id, 'TOKEN_LRU_5');
+  await svc.searchForAgent(wikis[6].id, 'TOKEN_LRU_6');
+  const hydratedAfter = svc.getHydratedRawIndexIds();
+  assert.equal(hydratedAfter.length, 5);
+  assert.ok(hydratedAfter.includes(wikis[0].id), 'recently touched wiki 0 must survive LRU eviction');
+  assert.ok(!hydratedAfter.includes(wikis[1].id), 'oldest unused wiki 1 must be evicted');
+  assert.ok(!hydratedAfter.includes(wikis[2].id), 'second oldest unused wiki 2 must be evicted');
+
+  // Evicted wiki 1 re-hydrates transparently on demand without data loss
+  const rehydrated = await svc.getCardContext(wikis[1].id, 'TOKEN_LRU_1');
+  assert.match(rehydrated.recalledBlock, /TOKEN_LRU_1/);
+  assert.equal(svc.getHydratedRawIndexIds().length, 5);
+
+  // Dirty-page-only writes + single changed emit on updatePage (commitWithLog)
+  const targetWiki = wikis[0];
+  await svc.openWiki(targetWiki.id);
+  const unchangedPath = wikiPagePath(targetWiki.id, 'product-and-tech');
+  const dirtyPath = wikiPagePath(targetWiki.id, 'facts-and-metrics');
+  const unchangedBefore = await stat(unchangedPath);
+  const dirtyBefore = await stat(dirtyPath);
+
+  let changedEvents = 0;
+  const onChanged = () => {
+    changedEvents += 1;
+  };
+  svc.on('changed', onChanged);
+  try {
+    const updated = await svc.updatePage(
+      targetWiki.id,
+      'facts-and-metrics',
+      '# 核心数据与事实\n\n- 新增脏页指标：99.1% [来源: 手动维护]',
+    );
+    assert.ok(updated);
+    assert.match(updated.logTail, /手动修订页面/);
+  } finally {
+    svc.off('changed', onChanged);
+  }
+
+  const unchangedAfter = await stat(unchangedPath);
+  const dirtyAfter = await stat(dirtyPath);
+  assert.equal(unchangedAfter.ino, unchangedBefore.ino, 'unchanged page file must not be atomically rewritten');
+  assert.equal(unchangedAfter.mtimeMs, unchangedBefore.mtimeMs, 'unchanged page mtime must remain untouched');
+  assert.notEqual(dirtyAfter.size, dirtyBefore.size, 'dirty page must be updated on disk');
+  assert.equal(changedEvents, 1, 'commitWithLog must coalesce save + log append into ONE changed emit');
 });

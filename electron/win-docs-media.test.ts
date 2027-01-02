@@ -12,6 +12,7 @@ import {
 } from './brief-reader';
 import { deckDir, deckIdFor, loadDeck } from './deck-store';
 import {
+  disposePdfRenderPool,
   type PdfImageElectronRuntime,
   renderPdfPageJpegCrossPlatform,
 } from './pdf-image';
@@ -249,10 +250,12 @@ test('pdf-image: cross-platform renderer degrades to null in headless Node and u
     // Invalid page number degrades to null
     assert.equal(await renderPdfPageJpegCrossPlatform(pdfPath, 0), null);
 
-    // Simulated Electron runtime: verifies hardened BrowserWindow options, script invocation, and cleanup
+    // Simulated Electron runtime: verifies hardened BrowserWindow options, pooled window & cached PDFDocumentProxy reuse, and cleanup
     let capturedWinOpts: Record<string, unknown> | null = null;
+    let windowCreateCount = 0;
+    let loadCount = 0;
     let loadedUrl = '';
-    let executedCode = '';
+    const executedCalls: string[] = [];
     let destroyed = false;
     let readyAwaited = false;
     const fakeJpegB64 = Buffer.from('fake-jpeg-binary-payload-longer-than-32-bytes-for-test').toString('base64');
@@ -267,15 +270,20 @@ test('pdf-image: cross-platform renderer degrades to null in headless Node and u
       BrowserWindow: class FakeBrowserWindow {
         webContents = {
           executeJavaScript: async (code: string) => {
-            executedCode = code;
+            executedCalls.push(code);
             return fakeJpegB64;
           },
         };
         constructor(options: Record<string, unknown>) {
+          windowCreateCount += 1;
           capturedWinOpts = options;
         }
-        async loadFile(file: string): Promise<void> { loadedUrl = file; }
+        async loadFile(file: string): Promise<void> {
+          loadCount += 1;
+          loadedUrl = file;
+        }
         async loadURL(url: string): Promise<void> {
+          loadCount += 1;
           loadedUrl = url;
         }
         isDestroyed(): boolean {
@@ -287,25 +295,42 @@ test('pdf-image: cross-platform renderer degrades to null in headless Node and u
       },
     };
 
-    const rendered = await renderPdfPageJpegCrossPlatform(pdfPath, 1, {
-      maxEdge: 800,
-      quality: 0.8,
-      electronRuntime: mockRuntime,
-    });
+    try {
+      const rendered1 = await renderPdfPageJpegCrossPlatform(pdfPath, 1, {
+        maxEdge: 800,
+        quality: 0.8,
+        electronRuntime: mockRuntime,
+      });
+      const rendered2 = await renderPdfPageJpegCrossPlatform(pdfPath, 2, {
+        maxEdge: 800,
+        quality: 0.8,
+        electronRuntime: mockRuntime,
+      });
 
-    assert.equal(rendered, fakeJpegB64);
-    assert.equal(readyAwaited, true);
-    assert.equal(path.basename(loadedUrl), 'pdf-render.html');
+      assert.equal(rendered1, fakeJpegB64);
+      assert.equal(rendered2, fakeJpegB64);
+      assert.equal(readyAwaited, true);
+      assert.equal(path.basename(loadedUrl), 'pdf-render.html');
+      // Pooled window + pdf-render page loaded only once across multiple pages
+      assert.equal(windowCreateCount, 1);
+      assert.equal(loadCount, 1);
+      assert.equal(destroyed, false);
+      assert.equal(executedCalls.length, 2);
+      assert.ok(executedCalls[0].startsWith('window.renderPdfPage('));
+      assert.ok(executedCalls[0].includes(',1,800,0.8,'));
+      // Second page reuses cached PDFDocumentProxy with empty base64 payload ("")
+      assert.ok(executedCalls[1].startsWith('window.renderPdfPage(...["",2,800,0.8,'));
+
+      const wp = (capturedWinOpts as { show?: boolean; webPreferences?: Record<string, unknown> } | null)?.webPreferences;
+      assert.equal((capturedWinOpts as { show?: boolean } | null)?.show, false);
+      assert.equal(wp?.offscreen, true);
+      assert.equal(wp?.contextIsolation, true);
+      assert.equal(wp?.nodeIntegration, false);
+      assert.equal(wp?.sandbox, true);
+    } finally {
+      disposePdfRenderPool();
+    }
     assert.equal(destroyed, true);
-    assert.ok(executedCode.startsWith('window.renderPdfPage('));
-    assert.ok(executedCode.includes(',1,800,0.8]'));
-
-    const wp = (capturedWinOpts as { show?: boolean; webPreferences?: Record<string, unknown> } | null)?.webPreferences;
-    assert.equal((capturedWinOpts as { show?: boolean } | null)?.show, false);
-    assert.equal(wp?.offscreen, true);
-    assert.equal(wp?.contextIsolation, true);
-    assert.equal(wp?.nodeIntegration, false);
-    assert.equal(wp?.sandbox, true);
   });
 });
 

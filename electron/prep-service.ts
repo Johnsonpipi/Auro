@@ -239,7 +239,8 @@ export class PrepService extends EventEmitter {
   }
 
   async init() {
-    await this.refreshPresentations();
+    // Renderer refreshes open PowerPoint presentations on mount and window focus;
+    // avoid blocking cold-start on osascript/powershell subprocess execution.
   }
 
   state(): PrepState {
@@ -1866,7 +1867,7 @@ export class PrepService extends EventEmitter {
 
   private notify(kind: NoticeKind, text: string) {
     this.notice = { seq: (this.notice?.seq ?? 0) + 1, kind, text };
-    this.changed();
+    this.emit('notice', this.notice);
   }
 
   private changed() {

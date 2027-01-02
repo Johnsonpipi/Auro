@@ -289,4 +289,16 @@ test('source wiring connects presenter window, mirror fuse, IPC allowlists, and 
   // Calm static reading: verify Presenter renderer strips **stress** rather than injecting focus/highlight dimming
   assert.ok(presenterSrc.includes("text.replace(/\\*\\*([^*\\n]+)\\*\\*/g, '$1')"));
   assert.doesNotMatch(presenterSrc, /allow="autoplay"/);
+
+  // GPU & Presenter 1Hz / pointer hot-path regressions
+  const deckStageSrc = readFileSync(path.join(root, 'resources/ppt-studio/runtime/deck-stage.js'), 'utf8');
+  const stageSrc = readFileSync(path.join(root, 'src/stage/main.tsx'), 'utf8');
+  assert.match(presenterSrc, /hiddenSlidesKey/);
+  assert.match(presenterSrc, /new ResizeObserver\(invalidateSlideRects\)/);
+  assert.match(presenterSrc, /style\.setProperty\('--pr-split-pct'/);
+  assert.match(stageSrc, /const MAX_FRAME_CACHE = 5;/);
+  assert.match(stageSrc, /dpr: Math\.min\(2, window\.devicePixelRatio \|\| 1\)/);
+  assert.match(deckStageSrc, /mode=present/);
+  assert.match(deckStageSrc, /content-visibility:\s*auto;/);
+  assert.match(deckStageSrc, /_dematerialize\(entry\)/);
 });

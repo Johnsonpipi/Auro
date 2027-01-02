@@ -39,7 +39,7 @@ import {
   meetingAudioUrl,
   meetingRawPcmPath,
   newMeetingItemId,
-  recoverInterruptedMeetings,
+  recoverAndListMeetings,
   removeMeeting,
   renderMeetingMarkdown,
   saveMeeting,
@@ -663,12 +663,41 @@ export class MeetingService extends EventEmitter {
       this.startingSessionId === id ||
       this.deletedIds.has(id) ||
       this.jobControllers.has(id);
-    await recoverInterruptedMeetings({ shouldSkip });
-    this.meetings = (await listMeetings()).filter((m) => !this.deletedIds.has(m.id));
+    const { meetings, newestMeeting } = await recoverAndListMeetings({ shouldSkip });
+    // Merge any concurrent startup session entries already in `this.meetings` (or actively recording)
+    // instead of overwriting them with the recovered disk snapshot.
+    const mergedById = new Map<string, MeetingListItem>();
+    for (const item of meetings) {
+      if (!this.deletedIds.has(item.id) && !isMeetingDeleted(item.id)) {
+        mergedById.set(item.id, item);
+      }
+    }
+    for (const existing of this.meetings) {
+      if (!this.deletedIds.has(existing.id) && !isMeetingDeleted(existing.id)) {
+        mergedById.set(existing.id, existing);
+      }
+    }
+    if (
+      this.recordingSession &&
+      !this.deletedIds.has(this.recordingSession.id) &&
+      !isMeetingDeleted(this.recordingSession.id)
+    ) {
+      mergedById.set(this.recordingSession.id, summarizeMeeting(this.recordingSession));
+    }
+    this.meetings = [...mergedById.values()].sort((a, b) => b.startedAt - a.startedAt);
     if (!this.activeMeeting && !this.recordingSession && this.meetings.length > 0) {
       const firstId = this.meetings[0].id;
-      const loaded = await loadMeeting(firstId);
-      if (!this.activeMeeting && !this.recordingSession && loaded && !this.deletedIds.has(loaded.id)) {
+      const loaded =
+        newestMeeting && newestMeeting.id === firstId
+          ? newestMeeting
+          : await loadMeeting(firstId);
+      if (
+        !this.activeMeeting &&
+        !this.recordingSession &&
+        loaded &&
+        !this.deletedIds.has(loaded.id) &&
+        !isMeetingDeleted(loaded.id)
+      ) {
         this.activeMeeting = loaded;
       }
     }

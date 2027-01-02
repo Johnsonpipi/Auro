@@ -550,11 +550,11 @@
   padding: 0 9px;
   border: 0;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--tpl-sheet-front) 92%, transparent);
+  background: color-mix(in srgb, var(--tpl-sheet-front) 96%, transparent);
   color: var(--tpl-ink);
   box-shadow:
     0 2px 8px -2px rgb(15 23 42 / 14%),
-    0 0 0 1px rgb(15 23 42 / 6%);
+    0 0 0 1px rgb(15 23 42 / 8%);
   font-size: 11px;
   font-weight: 500;
   display: inline-flex;
@@ -564,8 +564,6 @@
   opacity: 0;
   pointer-events: none;
   transform: translateY(-2px);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   transition: opacity 160ms ease, transform 160ms var(--ease-spring), background 140ms ease;
 }
 
@@ -616,19 +614,17 @@
   padding: 0 10px;
   border-radius: 7px;
   border: 0;
-  background: color-mix(in srgb, var(--tpl-sheet-front) 94%, transparent);
+  background: color-mix(in srgb, var(--tpl-sheet-front) 96%, transparent);
   color: var(--tpl-ink);
   box-shadow:
     0 3px 10px -3px rgb(15 23 42 / 18%),
-    0 0 0 1px rgb(15 23 42 / 6%);
+    0 0 0 1px rgb(15 23 42 / 8%);
   font-size: 12px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   cursor: pointer;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
@@ -1085,16 +1081,12 @@
   container-type: inline-size;
   container-name: tpl-modal-backdrop;
   -webkit-app-region: no-drag;
-  background: rgb(246 246 249 / 56%);
-  -webkit-backdrop-filter: blur(10px) saturate(1.1);
-  backdrop-filter: blur(10px) saturate(1.1);
+  background: rgb(244 245 249 / 82%);
   animation: tpl-backdrop-in 170ms var(--ease-spring) both;
 }
 
 .tpl-modal-backdrop[data-appearance="dark"] {
-  background: rgb(0 0 0 / 64%);
-  -webkit-backdrop-filter: blur(12px) saturate(1.06);
-  backdrop-filter: blur(12px) saturate(1.06);
+  background: rgb(9 10 14 / 76%);
 }
 
 /* Match settings-modal.css: reserve 48px top clearance on Windows non-fullscreen so .win-controls (z-index: 80) never overlaps .tpl-close-btn */

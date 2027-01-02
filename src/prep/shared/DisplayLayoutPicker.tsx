@@ -11,7 +11,6 @@ import {
   RiRestartLine,
 } from '@remixicon/react';
 import { App as AntApp, Button, Segmented, Select, Switch, Tooltip } from 'antd';
-import type { HookAPI as ModalHookAPI } from 'antd/es/modal/useModal';
 import {
   useCallback,
   useEffect,
@@ -32,7 +31,10 @@ import type {
 } from '../../../electron/types';
 import { api } from '../../api';
 import { useUiLocale } from '../../shared/useUiLocale';
+import { confirmMirrorOverrideModal, displayFriendlyName, findDisplayById } from './displaySummary';
 import './display-layout-picker.css';
+
+export { confirmMirrorOverrideModal, displayFriendlyName, findDisplayById } from './displaySummary';
 
 const t = (zh: string, en: string) => (uiLocale() === 'en' ? en : zh);
 
@@ -41,48 +43,6 @@ function cleanError(err: unknown): string {
     /^Error invoking remote method '[^']+': (\w*Error: )?/,
     '',
   );
-}
-
-export function displayFriendlyName(display: DisplayTopologyItem, indexOneBased: number): string {
-  const raw = typeof display.label === 'string' ? display.label.trim() : '';
-  if (raw) return raw;
-  return display.internal ? tr('内置屏幕') : tr('屏幕 {0}', indexOneBased);
-}
-
-export function findDisplayById(
-  displays: readonly DisplayTopologyItem[] | undefined,
-  displayId: number | null | undefined,
-): { display: DisplayTopologyItem; index: number; name: string } | null {
-  if (displayId == null || !displays?.length) return null;
-  const idx = displays.findIndex((d) => d.id === displayId);
-  if (idx < 0) return null;
-  const display = displays[idx];
-  return { display, index: idx + 1, name: displayFriendlyName(display, idx + 1) };
-}
-
-export function confirmMirrorOverrideModal(
-  modal: ModalHookAPI,
-  targetLabel: string | null,
-  onConfirm: () => Promise<void> | void,
-): void {
-  modal.confirm({
-    title: targetLabel
-      ? t(`确认在「${targetLabel}」临时显示提词？`, `Allow prompter on "${targetLabel}"?`)
-      : t('确认在镜像屏临时显示提词？', 'Allow prompter on mirrored display?'),
-    content: t(
-      '该屏幕当前处于系统镜像状态，观众投影可能会看到提词内容。此临时放行仅在当前会话有效，插拔显示器后会自动撤销。',
-      'This display is currently mirrored, so your audience on the projector may see your prompter. This override applies only to the current session and is automatically revoked when displays change.',
-    ),
-    okText: t('我已确认安全，临时显示', 'Allow for this session'),
-    okButtonProps: { danger: true },
-    cancelText: tr('取消'),
-    centered: true,
-    zIndex: 1200,
-    className: 'settings-portal-scope',
-    onOk: async () => {
-      await onConfirm();
-    },
-  });
 }
 
 // ── Proportional Physical Monitor Map Layout Engine ──────────────────────────
@@ -383,7 +343,7 @@ export function DisplayLayoutPicker({
   onChange,
   flashId = null,
 }: DisplayLayoutPickerProps) {
-  useUiLocale();
+  const locale = useUiLocale();
   const { message, modal } = AntApp.useApp();
   const [localInfo, setLocalInfo] = useState<DisplayTopologyInfo | null>(externalInfo ?? null);
   const [localIsPresenting, setLocalIsPresenting] = useState(
@@ -519,20 +479,20 @@ export function DisplayLayoutPicker({
 
   const selectedMonitor = useMemo(
     () => findDisplayById(displays, selectedDisplayId),
-    [displays, selectedDisplayId],
+    [displays, selectedDisplayId, locale],
   );
 
   const resolvedStageEntry = useMemo(
     () => findDisplayById(displays, info?.resolvedStageDisplayId),
-    [displays, info?.resolvedStageDisplayId],
+    [displays, info?.resolvedStageDisplayId, locale],
   );
   const resolvedPrompterEntry = useMemo(
     () => findDisplayById(displays, info?.resolvedPrompterDisplayId),
-    [displays, info?.resolvedPrompterDisplayId],
+    [displays, info?.resolvedPrompterDisplayId, locale],
   );
   const suggestedSafeEntry = useMemo(
     () => findDisplayById(displays, info?.prompterSafety.suggestedSafeDisplayId),
-    [displays, info?.prompterSafety.suggestedSafeDisplayId],
+    [displays, info?.prompterSafety.suggestedSafeDisplayId, locale],
   );
 
   const applyConfig = useCallback(
@@ -755,7 +715,7 @@ export function DisplayLayoutPicker({
         };
       }),
     ];
-  }, [displays, resolvedStageEntry]);
+  }, [displays, resolvedStageEntry, locale]);
 
   const prompterSelectOptions = useMemo(() => {
     const autoHint = resolvedPrompterEntry
@@ -786,7 +746,7 @@ export function DisplayLayoutPicker({
         };
       }),
     ];
-  }, [compact, displays, resolvedPrompterEntry]);
+  }, [compact, displays, resolvedPrompterEntry, locale]);
 
   const activePolicyIdx = Math.max(
     0,
@@ -836,7 +796,7 @@ export function DisplayLayoutPicker({
           'Selected prompter display is mirrored (audience visible); prompter blocked for privacy.',
         );
     }
-  }, [safety]);
+  }, [safety, locale]);
 
   const overrideTargetId =
     safety?.targetDisplayId ??

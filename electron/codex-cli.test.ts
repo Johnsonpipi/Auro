@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
 import { buildCodexResumeArgs, generateJsonViaCodexCli, startStudioMcpServer, toStrictJsonSchema } from './codex-cli';
+import { writeNodeCliMock } from './test-support/cli-mock';
 import type { DeckInspectionResult } from './html-deck-inspector';
 import { runStudioAgent, type StudioAgentHost } from './studio-agent';
 import { saveStudioProject, writeDeckHtmlFromProject } from './studio-store';
@@ -211,7 +212,7 @@ test('startStudioMcpServer handles initialize, notifications, tools/list, tools/
 });
 
 test('runStudioAgent with engine="codex-cli" drives loopback MCP tools, records steps/todos/usage, and isolates codex', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-codex-outline.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-codex-outline.mjs');
   const argsCapturePath = path.join(tmpRoot, 'captured-args.json');
   const stdinCapturePath = path.join(tmpRoot, 'captured-stdin.txt');
 
@@ -332,8 +333,7 @@ console.log(JSON.stringify({
 }));
 `;
 
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
   process.env.CODEX_BIN = mockBin;
 
   const project: StudioProject = {
@@ -394,12 +394,10 @@ console.log(JSON.stringify({
 });
 
 test('runStudioAgent with engine="codex-cli" aborts cleanly and tears down child process', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-codex-hang.mjs');
   const script = `#!/usr/bin/env node
 setTimeout(() => {}, 60000);
 `;
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(path.join(tmpRoot, 'mock-codex-hang.mjs'), script);
   process.env.CODEX_BIN = mockBin;
 
   const project: StudioProject = {
@@ -433,7 +431,7 @@ setTimeout(() => {}, 60000);
 });
 
 test('generateJsonViaCodexCli passes strict schema and parses structured JSON output', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-codex-json.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-codex-json.mjs');
   const script = `#!/usr/bin/env node
 import fs from 'node:fs';
 const argv = process.argv.slice(2);
@@ -446,8 +444,7 @@ const payload = { summary: '已压缩溢出文案', sectionHtml: '<section>ok</s
 fs.writeFileSync(argv[outIdx + 1], JSON.stringify(payload), 'utf8');
 console.log(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: JSON.stringify(payload) } }));
 `;
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
   process.env.CODEX_BIN = mockBin;
 
   const res = await generateJsonViaCodexCli<{ summary: string; sectionHtml: string }>(
@@ -469,7 +466,7 @@ console.log(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'ag
 });
 
 test('runStudioAgent with engine="codex-cli" reuses thread_id via `codex exec resume` across turns', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-codex-resume.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-codex-resume.mjs');
   const logPath = path.join(tmpRoot, 'codex-resume-log.jsonl');
 
   const script = `#!/usr/bin/env node
@@ -484,8 +481,7 @@ console.log(JSON.stringify({ type: 'thread.started', thread_id: tid }));
 console.log(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: isResume ? '已复用 Codex 线程。' : '首轮完成。' } }));
 console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 4000, cached_input_tokens: isResume ? 3500 : 0, output_tokens: 60 } }));
 `;
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
   process.env.CODEX_BIN = mockBin;
 
   const bigBrief = '大段静态背景资料文本，不应在第二轮重复发送。'.repeat(80);

@@ -424,7 +424,6 @@ html:lang(en) .studio-topbar--template .studio-topbar__title {
   opacity: 1;
   transform: translate3d(0, 0, 0);
   visibility: visible;
-  will-change: margin-right, transform, opacity;
   transition:
     margin-right var(--studio-wb-dur) var(--ease-spring),
     transform var(--studio-wb-dur) var(--ease-spring),
@@ -6338,8 +6337,7 @@ button.studio-status-line:hover,
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(15, 23, 42, 0.28);
-  backdrop-filter: blur(2px);
+  background: rgba(15, 23, 42, 0.34);
   opacity: 0;
   transition: opacity 140ms ease;
 }

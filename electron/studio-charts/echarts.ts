@@ -1,7 +1,17 @@
-import * as echarts from 'echarts';
+import type * as ECharts from 'echarts';
 import { parseFragment, serialize, type DefaultTreeAdapterTypes as Tree } from 'parse5';
 import { asNumber, type ResolvedBlock } from './business';
 import type { Composition } from './model';
+
+let echartsModule: typeof import('echarts') | null = null;
+function getEcharts(): typeof import('echarts') {
+  if (!echartsModule) {
+    // Lazy-load echarts (~3.76 MB) only when rendering a chart instead of during app startup.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    echartsModule = require('echarts') as typeof import('echarts');
+  }
+  return echartsModule;
+}
 
 export type Plot = Exclude<ResolvedBlock, { kind: 'table' | 'kpi' }>;
 export type Size = { width: number; height: number };
@@ -15,7 +25,7 @@ export function columnPlot(c: Composition) {
 }
 type Chart = Plot | ReturnType<typeof columnPlot>;
 
-function options(b: Chart, theme: Palette, outside: Set<string>): echarts.EChartsOption {
+function options(b: Chart, theme: Palette, outside: Set<string>): ECharts.EChartsOption {
   const { kind, rows, fields } = b;
   const { colors, background, ink, muted, line } = theme;
   const hasHighlight = rows.some(r => r.highlighted);
@@ -42,7 +52,7 @@ function options(b: Chart, theme: Palette, outside: Set<string>): echarts.EChart
     axisLabel: { color: ink, margin: 18, fontSize: 24, hideOverlap: true } };
   const value = { type: 'value' as const, splitNumber: 5, splitLine: { lineStyle: { color: line } },
     axisLabel: { color: muted, fontSize: 21, margin: 16, formatter: kind === 'percentStacked' ? '{value}%' : '{value}' } };
-  const series: echarts.SeriesOption[] = [];
+  const series: ECharts.SeriesOption[] = [];
   // ECharts' all-sign stacking places each change above the previous balance, including zero crossings.
   if (waterfall) series.push({ type: 'bar', stack: 'balance', stackStrategy: 'all', barMaxWidth: 136,
     silent: true, itemStyle: { color: 'transparent' }, data: rows.map(r => asNumber(r.step!.from)) });
@@ -57,7 +67,7 @@ function options(b: Chart, theme: Palette, outside: Set<string>): echarts.EChart
         itemStyle: { color, opacity: hasHighlight && !row.highlighted ? 0.46 : 1 },
         label: { position, opacity: 1, formatter: () => cell.display, fontWeight: row.highlighted ? 700 : 400 } };
     });
-    const labelLayout: echarts.LabelLayoutOptionCallback = ({ rect, labelRect, dataIndex }) => {
+    const labelLayout: ECharts.LabelLayoutOptionCallback = ({ rect, labelRect, dataIndex }) => {
       if (stacked && dataIndex !== undefined && (rect.height < labelRect.height || rect.width < labelRect.width)) {
         outside.add(rows[dataIndex].cells[index].part);
         return { x: rect.x + rect.width + 8, align: 'left', hideOverlap: true };
@@ -85,6 +95,7 @@ function options(b: Chart, theme: Palette, outside: Set<string>): echarts.EChart
 }
 
 export function renderPlot(chart: Chart, palette: Palette, size: Size) {
+  const echarts = getEcharts();
   const instance = echarts.init(null, null, { renderer: 'svg', ssr: true, ...size });
   try {
     const outside = new Set<string>();

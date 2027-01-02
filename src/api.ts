@@ -1,4 +1,4 @@
-import { setUiLocale, tr, type UiLocale } from '../electron/i18n';
+import { hasEnglishCatalog, registerEnglishCatalog, setUiLocale, tr, type UiLocale } from '../electron/i18n';
 import type {
   AssetBatchUpdatePatch,
   AssetDeleteResult,
@@ -119,10 +119,13 @@ import type {
 
 // Typed view of what electron/preload.ts exposes on window.api.
 interface Api {
+  initialUiLocale?: UiLocale;
   getUiLocale(): Promise<UiLocale>;
   onUiLocale(callback: (locale: UiLocale) => void): () => void;
+  onAppNotice?(callback: (notice: NonNullable<PrepState['notice']>) => void): () => void;
   platform?: 'darwin' | 'win32' | 'linux' | string;
   isDevProfile?: boolean;
+  getHudStatus(): Promise<HudStatus>;
   onHudStatus(callback: (status: HudStatus) => void): () => void;
   onHudScroll(callback: (deltaPx: number) => void): () => void;
   onHudBeat(callback: (delta: number) => void): () => void;
@@ -373,7 +376,7 @@ interface Api {
   studioExportProjectPptx(id: string): Promise<void>;
   studioExportProjectHtml(id: string): Promise<void>;
   studioCreateProject(title?: string, styleId?: PptStyleId): Promise<StudioProject>;
-  studioOpenProject(id: string): Promise<void>;
+  studioOpenProject(id: string): Promise<boolean>;
   studioDeleteProject(id: string): Promise<void>;
   studioGetStyleDetail(styleId: PptStyleId): Promise<StyleDetail | null>;
   studioChooseTemplateSources(opts?: {
@@ -708,23 +711,168 @@ interface Api {
 
 export const api = (window as unknown as { api: Api }).api;
 
+let inflightStudioState: Promise<StudioState> | null = null;
+let recentStudioState: { value: StudioState; at: number } | null = null;
+let studioCacheEpoch = 0;
+const STUDIO_STATE_DEDUP_MS = 250;
+
+export function invalidateStudioStateCache(): void {
+  studioCacheEpoch += 1;
+  recentStudioState = null;
+  inflightStudioState = null;
+}
+
+// Deduplicates concurrent cold-start getStudioState() calls between Prep and StudioHub/StudioWorkspace.
+export function fetchStudioStateShared(opts?: { force?: boolean }): Promise<StudioState> {
+  const now = Date.now();
+  if (!opts?.force && recentStudioState && now - recentStudioState.at < STUDIO_STATE_DEDUP_MS) {
+    return Promise.resolve(recentStudioState.value);
+  }
+  if (opts?.force) {
+    studioCacheEpoch += 1;
+    recentStudioState = null;
+    inflightStudioState = null;
+  }
+  if (!inflightStudioState) {
+    const epoch = studioCacheEpoch;
+    const req = api
+      .getStudioState()
+      .then((state) => {
+        if (epoch === studioCacheEpoch) {
+          recentStudioState = { value: state, at: Date.now() };
+        }
+        return state;
+      })
+      .finally(() => {
+        if (inflightStudioState === req) {
+          inflightStudioState = null;
+        }
+      });
+    inflightStudioState = req;
+  }
+  return inflightStudioState;
+}
+
+const localeAddonLoaders = new Set<(locale: UiLocale) => Promise<void>>();
+let localeSubscribed = false;
+let localeApplySeq = 0;
+
+export function registerLocaleAddonLoader(loader: (locale: UiLocale) => Promise<void>): () => void {
+  localeAddonLoaders.add(loader);
+  return () => localeAddonLoaders.delete(loader);
+}
+
+async function ensureLocaleAssets(locale: UiLocale): Promise<void> {
+  const tasks: Array<Promise<void>> = [];
+  if (locale === 'en' && !hasEnglishCatalog()) {
+    tasks.push(
+      import('../electron/locales/en')
+        .then((mod) => {
+          registerEnglishCatalog(mod.english);
+        })
+        .catch((err) => {
+          console.error('[i18n] failed to load English catalog:', err);
+        }),
+    );
+  }
+  for (const loader of localeAddonLoaders) {
+    tasks.push(
+      Promise.resolve()
+        .then(() => loader(locale))
+        .catch((err) => {
+          console.error('[i18n] failed to load locale addon:', err);
+        }),
+    );
+  }
+  if (tasks.length > 0) await Promise.all(tasks);
+}
+
+function applyLocaleDom(locale: UiLocale): void {
+  document.documentElement.lang = locale;
+  setUiLocale(locale);
+  switch (location.pathname.split('/').pop()) {
+    case 'mini.html': document.title = tr('放映小窗'); break;
+    case 'stage.html': document.title = tr('全屏放映'); break;
+    case 'presenter.html': document.title = tr('演讲工作台'); break;
+  }
+}
+
+async function applyLocaleAsync(locale: UiLocale): Promise<void> {
+  const seq = ++localeApplySeq;
+  await ensureLocaleAssets(locale);
+  if (seq !== localeApplySeq) return;
+  applyLocaleDom(locale);
+}
+
+function ensureLocaleListener(): void {
+  if (localeSubscribed) return;
+  localeSubscribed = true;
+  api.onUiLocale((locale) => {
+    void applyLocaleAsync(locale);
+  });
+}
+
+function reconcileUiLocaleInBackground(appliedLocale: UiLocale, appliedSeq: number): void {
+  if (typeof api?.getUiLocale !== 'function') return;
+  void api
+    .getUiLocale()
+    .then((latest) => {
+      if (localeApplySeq !== appliedSeq) return;
+      if (latest !== appliedLocale) {
+        void applyLocaleAsync(latest);
+      }
+    })
+    .catch(() => {});
+}
+
+// Fast synchronous boot path for default zh-CN when preload exposed initialUiLocale synchronously.
+// Returns true if locale is already applied and React can mount immediately without awaiting IPC/imports.
+export function initUiLocaleSync(): boolean {
+  ensureLocaleListener();
+  if (api?.initialUiLocale === 'zh-CN') {
+    const seq = ++localeApplySeq;
+    applyLocaleDom('zh-CN');
+    reconcileUiLocaleInBackground('zh-CN', seq);
+    return true;
+  }
+  return false;
+}
+
 // A window can open or reload long after the main process read settings.
 // Subscribe before the initial read so a newer preference always wins.
 export async function initUiLocale(): Promise<void> {
-  let received = false;
-  function apply(locale: UiLocale) {
-    document.documentElement.lang = locale;
-    setUiLocale(locale);
-    switch (location.pathname.split('/').pop()) {
-      case 'mini.html': document.title = tr('放映小窗'); break;
-      case 'stage.html': document.title = tr('全屏放映'); break;
-      case 'presenter.html': document.title = tr('演讲工作台'); break;
+  ensureLocaleListener();
+  const initialSync = api?.initialUiLocale;
+  if (initialSync === 'zh-CN') {
+    const seq = ++localeApplySeq;
+    applyLocaleDom('zh-CN');
+    if (typeof api?.getUiLocale === 'function') {
+      const latest = await api.getUiLocale().catch(() => 'zh-CN' as const);
+      if (localeApplySeq === seq && latest !== 'zh-CN') {
+        await applyLocaleAsync(latest);
+      }
     }
+    return;
   }
-  api.onUiLocale((locale) => {
-    received = true;
-    apply(locale);
-  });
+  if (initialSync === 'en') {
+    const seq = ++localeApplySeq;
+    const [latest] = await Promise.all([
+      typeof api?.getUiLocale === 'function'
+        ? api.getUiLocale().catch(() => 'en' as const)
+        : Promise.resolve('en' as const),
+      ensureLocaleAssets('en'),
+    ]);
+    if (localeApplySeq !== seq) return;
+    if (latest === 'en') {
+      applyLocaleDom('en');
+    } else {
+      await applyLocaleAsync(latest);
+    }
+    return;
+  }
+  const beforeSeq = localeApplySeq;
   const initial = await api.getUiLocale().catch(() => 'zh-CN' as const);
-  if (!received) apply(initial);
+  if (localeApplySeq === beforeSeq) {
+    await applyLocaleAsync(initial);
+  }
 }

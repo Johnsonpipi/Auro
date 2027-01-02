@@ -54,6 +54,79 @@ export function meetingAudioUrl(id: string, fileName = 'audio.m4a'): string {
 const meetingWriteQueues = new Map<string, Promise<unknown>>();
 const deletedMeetingIds = new Set<string>();
 
+interface MeetingStatFingerprint {
+  mtimeNs: bigint;
+  size: bigint;
+  ino: bigint;
+}
+
+interface CachedMeetingSummary {
+  stat: MeetingStatFingerprint;
+  audioFileName: string | null;
+  hasAudio: boolean;
+  summary: MeetingListItem;
+}
+
+const MEETING_SUMMARY_CACHE_MAX = 512;
+const MEETING_LIST_CONCURRENCY = 12;
+const meetingSummaryCache = new Map<string, CachedMeetingSummary>();
+
+function sameMeetingStat(a: MeetingStatFingerprint | null, b: MeetingStatFingerprint | null): boolean {
+  if (!a || !b) return false;
+  return a.mtimeNs === b.mtimeNs && a.size === b.size && a.ino === b.ino;
+}
+
+async function meetingFileStat(filePath: string): Promise<MeetingStatFingerprint | null> {
+  try {
+    const st = await stat(filePath, { bigint: true });
+    if (!st.isFile()) return null;
+    return { mtimeNs: st.mtimeNs, size: st.size, ino: st.ino };
+  } catch {
+    return null;
+  }
+}
+
+function setMeetingSummaryCache(
+  jsonPath: string,
+  fp: MeetingStatFingerprint,
+  session: MeetingSession,
+): void {
+  if (meetingSummaryCache.has(jsonPath)) meetingSummaryCache.delete(jsonPath);
+  meetingSummaryCache.set(jsonPath, {
+    stat: fp,
+    audioFileName: session.audioFileName ?? null,
+    hasAudio: session.hasAudio,
+    summary: summarizeMeeting(session),
+  });
+  while (meetingSummaryCache.size > MEETING_SUMMARY_CACHE_MAX) {
+    const oldest = meetingSummaryCache.keys().next().value;
+    if (oldest === undefined) break;
+    meetingSummaryCache.delete(oldest);
+  }
+}
+
+async function mapMeetingConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (true) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= items.length) return;
+        results[idx] = await worker(items[idx]);
+      }
+    }),
+  );
+  return results;
+}
+
 export function markMeetingDeleted(id: string): void {
   if (isSafeMeetingId(id)) deletedMeetingIds.add(id);
 }
@@ -134,6 +207,24 @@ function hasNonEmptyFileSync(filePath: string): boolean {
   }
 }
 
+async function hasNonEmptyFileAsync(filePath: string): Promise<boolean> {
+  try {
+    const st = await stat(filePath);
+    return st.isFile() && st.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function fileExistsAsync(filePath: string): Promise<boolean> {
+  try {
+    const st = await stat(filePath);
+    return st.isFile();
+  } catch {
+    return false;
+  }
+}
+
 export function hasRawPcmFilesSync(id: string): boolean {
   if (!isSafeMeetingId(id)) return false;
   return (
@@ -143,17 +234,27 @@ export function hasRawPcmFilesSync(id: string): boolean {
   );
 }
 
-function hydrateSession(raw: MeetingSession): MeetingSession {
+async function hasRawPcmFilesAsync(id: string): Promise<boolean> {
+  if (!isSafeMeetingId(id)) return false;
+  const [mic, remote, mix] = await Promise.all([
+    hasNonEmptyFileAsync(meetingRawPcmPath(id, 'mic')),
+    hasNonEmptyFileAsync(meetingRawPcmPath(id, 'remote')),
+    hasNonEmptyFileAsync(meetingRawPcmPath(id, 'mix')),
+  ]);
+  return mic || remote || mix;
+}
+
+async function hydrateSessionAsync(raw: MeetingSession): Promise<MeetingSession> {
   const audioFileName = raw.audioFileName || (raw.hasAudio ? 'audio.m4a' : null);
   let hasAudio = false;
   if (audioFileName && isSafeMeetingId(raw.id)) {
     try {
-      hasAudio = existsSync(meetingAudioPath(raw.id, audioFileName));
+      hasAudio = await fileExistsAsync(meetingAudioPath(raw.id, audioFileName));
     } catch {
       hasAudio = false;
     }
   }
-  const recoveredPcm = !hasAudio && isSafeMeetingId(raw.id) && hasRawPcmFilesSync(raw.id) ? true : undefined;
+  const recoveredPcm = !hasAudio && isSafeMeetingId(raw.id) && (await hasRawPcmFilesAsync(raw.id)) ? true : undefined;
   return {
     ...raw,
     projectId: raw.projectId ?? null,
@@ -217,13 +318,23 @@ export async function createMeeting(input: {
 
 export async function loadMeeting(id: string): Promise<MeetingSession | null> {
   if (!isSafeMeetingId(id) || deletedMeetingIds.has(id)) return null;
+  const jsonPath = meetingJsonPath(id);
   try {
-    const raw = JSON.parse(await readFile(meetingJsonPath(id), 'utf8')) as unknown;
+    const [fp, rawText] = await Promise.all([
+      meetingFileStat(jsonPath),
+      readFile(jsonPath, 'utf8'),
+    ]);
+    const raw = JSON.parse(rawText) as unknown;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const session = raw as MeetingSession;
     if (typeof session.id !== 'string') return null;
-    return hydrateSession(session);
+    const hydrated = await hydrateSessionAsync(session);
+    if (fp) {
+      setMeetingSummaryCache(jsonPath, fp, hydrated);
+    }
+    return hydrated;
   } catch {
+    meetingSummaryCache.delete(jsonPath);
     return null;
   }
 }
@@ -244,13 +355,155 @@ export async function saveMeeting(
         throw new Error(`Meeting has been deleted: ${session.id}`);
       }
     }
-    const hydrated = hydrateSession({
+    const hydrated = await hydrateSessionAsync({
       ...session,
       updatedAt: new Date().toISOString(),
     });
-    await writeAtomic(meetingJsonPath(hydrated.id), JSON.stringify(hydrated, null, 2));
+    const jsonPath = meetingJsonPath(hydrated.id);
+    await writeAtomic(jsonPath, JSON.stringify(hydrated, null, 2));
+    const fp = await meetingFileStat(jsonPath);
+    if (fp) {
+      setMeetingSummaryCache(jsonPath, fp, hydrated);
+    } else {
+      meetingSummaryCache.delete(jsonPath);
+    }
     return hydrated;
   });
+}
+
+function isInterruptedStatus(status: MeetingSession['status']): boolean {
+  return status === 'recording' || status === 'transcribing' || status === 'processing';
+}
+
+async function recoverSingleMeetingIfInterrupted(
+  session: MeetingSession,
+  isSkipped: (id: string) => boolean,
+): Promise<{ session: MeetingSession; recovered: boolean }> {
+  if (!isInterruptedStatus(session.status) || isSkipped(session.id)) {
+    return { session, recovered: false };
+  }
+  const micPath = meetingRawPcmPath(session.id, 'mic');
+  const remotePath = meetingRawPcmPath(session.id, 'remote');
+  const mixPath = meetingRawPcmPath(session.id, 'mix');
+  const [micStat, remoteStat, mixStat] = await Promise.all([
+    stat(micPath).catch(() => null),
+    stat(remotePath).catch(() => null),
+    stat(mixPath).catch(() => null),
+  ]);
+  if (isSkipped(session.id)) return { session, recovered: false };
+  const maxPcmBytes = Math.max(micStat?.size ?? 0, remoteStat?.size ?? 0, mixStat?.size ?? 0);
+  const hasRaw = maxPcmBytes > 0;
+
+  session.recoveredPcm = hasRaw || undefined;
+  if (session.status === 'recording') {
+    const pcmDurationMs = maxPcmBytes > 0 ? Math.round((maxPcmBytes / (2 * 16000)) * 1000) : 0;
+    const updatedEpoch = Date.parse(session.updatedAt);
+    const snapshotDurationMs =
+      Number.isFinite(updatedEpoch) && updatedEpoch > session.startedAt
+        ? updatedEpoch - session.startedAt
+        : 0;
+    const estimatedDurationMs = Math.max(session.durationMs, pcmDurationMs, snapshotDurationMs);
+    session.durationMs = estimatedDurationMs;
+    session.endedAt = session.endedAt ?? (session.startedAt + estimatedDurationMs);
+  }
+
+  if (session.segments.length > 0 && !hasRaw && session.status === 'processing') {
+    session.status = 'failed';
+    session.error = tr('上次 AI 提炼意外中断，可点击「重新提炼」继续生成纪要与 Memory');
+  } else if (hasRaw || session.hasAudio) {
+    session.status = 'failed';
+    session.error = tr('上次处理未完成，原始录音已安全保留，可点击「重试处理」恢复转写与提炼');
+  } else if (session.segments.length > 0) {
+    session.status = 'ready';
+    session.error = null;
+  } else {
+    session.status = 'failed';
+    session.error = tr('上次录音意外中断且未采集到有效音频');
+  }
+
+  if (isSkipped(session.id)) return { session, recovered: false };
+  const saved = await saveMeeting(session);
+  return { session: saved, recovered: true };
+}
+
+async function readCachedMeetingSummaryIfValid(
+  id: string,
+  jsonPath: string,
+  fp: MeetingStatFingerprint,
+): Promise<MeetingListItem | null> {
+  const cached = meetingSummaryCache.get(jsonPath);
+  if (!cached || !sameMeetingStat(cached.stat, fp)) return null;
+  if (cached.audioFileName) {
+    try {
+      const audioExists = await fileExistsAsync(meetingAudioPath(id, cached.audioFileName));
+      if (audioExists !== cached.hasAudio) {
+        meetingSummaryCache.delete(jsonPath);
+        return null;
+      }
+    } catch {
+      meetingSummaryCache.delete(jsonPath);
+      return null;
+    }
+  }
+  // Touch LRU position
+  meetingSummaryCache.delete(jsonPath);
+  meetingSummaryCache.set(jsonPath, cached);
+  return { ...cached.summary };
+}
+
+/**
+ * Single-pass startup recovery + listing: scans the meetings root once with bounded concurrency,
+ * recovers any interrupted sessions in-place, populates the mtime-keyed summary cache, and hands
+ * back the already-loaded newest session so startup never reads meeting #0 three times.
+ */
+export async function recoverAndListMeetings(options?: {
+  excludeIds?: Iterable<string>;
+  shouldSkip?: (id: string) => boolean;
+}): Promise<{
+  recovered: number;
+  meetings: MeetingListItem[];
+  newestMeeting: MeetingSession | null;
+}> {
+  const root = meetingsRootDir();
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  if (entries.length === 0) {
+    return { recovered: 0, meetings: [], newestMeeting: null };
+  }
+  const excluded = options?.excludeIds ? new Set(options.excludeIds) : null;
+  const isSkipped = (id: string) =>
+    Boolean(deletedMeetingIds.has(id) || excluded?.has(id) || options?.shouldSkip?.(id));
+  const candidateIds = entries
+    .filter((e) => e.isDirectory() && isSafeMeetingId(e.name) && !deletedMeetingIds.has(e.name))
+    .map((e) => e.name);
+
+  let recovered = 0;
+  const loadedSessions = new Map<string, MeetingSession>();
+
+  const rows = await mapMeetingConcurrency(candidateIds, MEETING_LIST_CONCURRENCY, async (id) => {
+    const jsonPath = meetingJsonPath(id);
+    const fp = await meetingFileStat(jsonPath);
+    if (!fp) {
+      meetingSummaryCache.delete(jsonPath);
+      return null;
+    }
+    const cachedSummary = await readCachedMeetingSummaryIfValid(id, jsonPath, fp);
+    if (cachedSummary && (!isInterruptedStatus(cachedSummary.status) || isSkipped(id))) {
+      return cachedSummary;
+    }
+    const session = await loadMeeting(id);
+    if (!session) return null;
+    const outcome = await recoverSingleMeetingIfInterrupted(session, isSkipped);
+    if (outcome.recovered) recovered += 1;
+    loadedSessions.set(outcome.session.id, outcome.session);
+    return summarizeMeeting(outcome.session);
+  });
+
+  const meetings = rows
+    .filter((item): item is MeetingListItem => item !== null)
+    .sort((a, b) => b.startedAt - a.startedAt);
+  const newestId = meetings[0]?.id;
+  const newestMeeting = newestId ? (loadedSessions.get(newestId) ?? null) : null;
+  return { recovered, meetings, newestMeeting };
 }
 
 /**
@@ -262,79 +515,32 @@ export async function recoverInterruptedMeetings(options?: {
   excludeIds?: Iterable<string>;
   shouldSkip?: (id: string) => boolean;
 }): Promise<number> {
-  const root = meetingsRootDir();
-  if (!existsSync(root)) return 0;
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
-  const excluded = options?.excludeIds ? new Set(options.excludeIds) : null;
-  const isSkipped = (id: string) =>
-    Boolean(deletedMeetingIds.has(id) || excluded?.has(id) || options?.shouldSkip?.(id));
-  let recovered = 0;
-
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !isSafeMeetingId(entry.name)) continue;
-    if (isSkipped(entry.name)) continue;
-    const session = await loadMeeting(entry.name);
-    if (!session || isSkipped(session.id)) continue;
-
-    if (session.status === 'recording' || session.status === 'transcribing' || session.status === 'processing') {
-      const micPath = meetingRawPcmPath(session.id, 'mic');
-      const remotePath = meetingRawPcmPath(session.id, 'remote');
-      const mixPath = meetingRawPcmPath(session.id, 'mix');
-      const [micStat, remoteStat, mixStat] = await Promise.all([
-        stat(micPath).catch(() => null),
-        stat(remotePath).catch(() => null),
-        stat(mixPath).catch(() => null),
-      ]);
-      if (isSkipped(session.id)) continue;
-      const maxPcmBytes = Math.max(micStat?.size ?? 0, remoteStat?.size ?? 0, mixStat?.size ?? 0);
-      const hasRaw = maxPcmBytes > 0;
-
-      session.recoveredPcm = hasRaw || undefined;
-      if (session.status === 'recording') {
-        const pcmDurationMs = maxPcmBytes > 0 ? Math.round((maxPcmBytes / (2 * 16000)) * 1000) : 0;
-        const updatedEpoch = Date.parse(session.updatedAt);
-        const snapshotDurationMs =
-          Number.isFinite(updatedEpoch) && updatedEpoch > session.startedAt
-            ? updatedEpoch - session.startedAt
-            : 0;
-        const estimatedDurationMs = Math.max(session.durationMs, pcmDurationMs, snapshotDurationMs);
-        session.durationMs = estimatedDurationMs;
-        session.endedAt = session.endedAt ?? (session.startedAt + estimatedDurationMs);
-      }
-
-      if (session.segments.length > 0 && !hasRaw && session.status === 'processing') {
-        session.status = 'failed';
-        session.error = tr('上次 AI 提炼意外中断，可点击「重新提炼」继续生成纪要与 Memory');
-      } else if (hasRaw || session.hasAudio) {
-        session.status = 'failed';
-        session.error = tr('上次处理未完成，原始录音已安全保留，可点击「重试处理」恢复转写与提炼');
-      } else if (session.segments.length > 0) {
-        session.status = 'ready';
-        session.error = null;
-      } else {
-        session.status = 'failed';
-        session.error = tr('上次录音意外中断且未采集到有效音频');
-      }
-
-      if (isSkipped(session.id)) continue;
-      await saveMeeting(session);
-      recovered += 1;
-    }
-  }
-
+  const { recovered } = await recoverAndListMeetings(options);
   return recovered;
 }
 
 export async function listMeetings(): Promise<MeetingListItem[]> {
   const root = meetingsRootDir();
-  if (!existsSync(root)) return [];
   const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
-  const items: MeetingListItem[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !isSafeMeetingId(entry.name) || deletedMeetingIds.has(entry.name)) continue;
-    const session = await loadMeeting(entry.name);
-    if (session) items.push(summarizeMeeting(session));
-  }
+  if (entries.length === 0) return [];
+  const candidateIds = entries
+    .filter((e) => e.isDirectory() && isSafeMeetingId(e.name) && !deletedMeetingIds.has(e.name))
+    .map((e) => e.name);
+
+  const rows = await mapMeetingConcurrency(candidateIds, MEETING_LIST_CONCURRENCY, async (id) => {
+    const jsonPath = meetingJsonPath(id);
+    const fp = await meetingFileStat(jsonPath);
+    if (!fp) {
+      meetingSummaryCache.delete(jsonPath);
+      return null;
+    }
+    const cached = await readCachedMeetingSummaryIfValid(id, jsonPath, fp);
+    if (cached) return cached;
+    const session = await loadMeeting(id);
+    return session ? summarizeMeeting(session) : null;
+  });
+
+  const items = rows.filter((item): item is MeetingListItem => item !== null);
   items.sort((a, b) => b.startedAt - a.startedAt);
   return items;
 }
@@ -343,6 +549,7 @@ export async function removeMeeting(id: string): Promise<boolean> {
   if (!isSafeMeetingId(id)) return false;
   const dir = meetingDir(id);
   deletedMeetingIds.add(id);
+  meetingSummaryCache.delete(meetingJsonPath(id));
   return serializeMeetingWrite(id, async () => {
     if (!existsSync(dir)) return false;
     try {

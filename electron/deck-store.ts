@@ -2,7 +2,7 @@ import { tr } from './i18n';
 import { createHash, randomBytes } from 'crypto';
 import { app, shell } from 'electron';
 import { existsSync } from 'fs';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'fs/promises';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
 import * as path from 'path';
 import { hasBriefContent } from './brief-reader';
 import { samePresentation } from './deck-match';
@@ -30,6 +30,68 @@ export interface DeckScriptWorkspaceDisk {
 const SAFE_DECK_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const deckWriteQueues = new Map<string, Promise<unknown>>();
 const deletedDeckIds = new Set<string>();
+
+interface DeckStatFingerprint {
+  mtimeNs: bigint;
+  size: bigint;
+  ino: bigint;
+}
+
+interface CachedDeckSummary {
+  stat: DeckStatFingerprint;
+  summary: DeckSummary;
+}
+
+const DECK_SUMMARY_CACHE_MAX = 256;
+const DECK_LIST_CONCURRENCY = 12;
+const deckSummaryCache = new Map<string, CachedDeckSummary>();
+
+function sameDeckStat(a: DeckStatFingerprint | null, b: DeckStatFingerprint | null): boolean {
+  if (!a || !b) return false;
+  return a.mtimeNs === b.mtimeNs && a.size === b.size && a.ino === b.ino;
+}
+
+async function deckJsonStat(filePath: string): Promise<DeckStatFingerprint | null> {
+  try {
+    const st = await stat(filePath, { bigint: true });
+    if (!st.isFile()) return null;
+    return { mtimeNs: st.mtimeNs, size: st.size, ino: st.ino };
+  } catch {
+    return null;
+  }
+}
+
+function setDeckSummaryCache(deckJsonPath: string, fp: DeckStatFingerprint, summary: DeckSummary): void {
+  if (deckSummaryCache.has(deckJsonPath)) deckSummaryCache.delete(deckJsonPath);
+  deckSummaryCache.set(deckJsonPath, { stat: fp, summary });
+  while (deckSummaryCache.size > DECK_SUMMARY_CACHE_MAX) {
+    const oldest = deckSummaryCache.keys().next().value;
+    if (oldest === undefined) break;
+    deckSummaryCache.delete(oldest);
+  }
+}
+
+async function mapDeckConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (true) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= items.length) return;
+        results[idx] = await worker(items[idx]);
+      }
+    }),
+  );
+  return results;
+}
 
 export function markDeckDeleted(id: string): void {
   if (isSafeDeckId(id)) deletedDeckIds.add(id);
@@ -108,8 +170,13 @@ export function exportStagingDir(): string {
 
 export async function loadDeck(id: string): Promise<Deck | null> {
   if (!isSafeDeckId(id) || deletedDeckIds.has(id)) return null;
+  const jsonPath = path.join(deckDir(id), 'deck.json');
   try {
-    const raw = JSON.parse(await readFile(path.join(deckDir(id), 'deck.json'), 'utf8')) as unknown;
+    const [fp, rawText] = await Promise.all([
+      deckJsonStat(jsonPath),
+      readFile(jsonPath, 'utf8'),
+    ]);
+    const raw = JSON.parse(rawText) as unknown;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const deck = raw as Partial<Deck>;
     if (typeof deck.id !== 'string' || !Array.isArray(deck.slides)) return null;
@@ -125,8 +192,13 @@ export async function loadDeck(id: string): Promise<Deck | null> {
       }
     }
     ensureDeckSlideIds(deck.slides);
-    return deck as Deck;
+    const hydrated = deck as Deck;
+    if (fp) {
+      setDeckSummaryCache(jsonPath, fp, summarize(hydrated));
+    }
+    return hydrated;
   } catch {
+    deckSummaryCache.delete(jsonPath);
     return null;
   }
 }
@@ -160,14 +232,21 @@ export async function saveDeck(
       `deck.json.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`,
     );
     const payload = JSON.stringify(deck, null, 2);
+    const jsonPath = path.join(dir, 'deck.json');
     try {
       await writeFile(tmp, payload, 'utf8');
-      await rename(tmp, path.join(dir, 'deck.json'));
+      await rename(tmp, jsonPath);
     } catch (err) {
       deck.stateRevision = prevRevision;
       deck.updatedAt = prevUpdatedAt;
       await rm(tmp, { force: true }).catch(() => {});
       throw err;
+    }
+    const fp = await deckJsonStat(jsonPath);
+    if (fp) {
+      setDeckSummaryCache(jsonPath, fp, summarize(deck));
+    } else {
+      deckSummaryCache.delete(jsonPath);
     }
   });
 }
@@ -194,6 +273,7 @@ export function summarize(deck: Deck): DeckSummary {
 export async function removeDeck(id: string): Promise<void> {
   const dir = deckDir(id);
   deletedDeckIds.add(id);
+  deckSummaryCache.delete(path.join(dir, 'deck.json'));
   try {
     await serializeDeckWrite(id, () => shell.trashItem(dir));
   } catch (err) {
@@ -202,31 +282,63 @@ export async function removeDeck(id: string): Promise<void> {
   }
 }
 
-// Every deck prepared so far, most recently touched first.
-export async function listDecks(): Promise<DeckSummary[]> {
+async function listDecksInternal(collectLoaded: boolean): Promise<{
+  summaries: DeckSummary[];
+  loadedDecks: Map<string, Deck>;
+}> {
   let ids: string[] = [];
   try {
     ids = await readdir(decksRoot());
   } catch {
-    return [];
+    return { summaries: [], loadedDecks: new Map() };
   }
-  const decks = await Promise.all(ids.filter((id) => isSafeDeckId(id) && !deletedDeckIds.has(id)).map(loadDeck));
-  return decks
-    .filter((d): d is Deck => d !== null)
-    .map(summarize)
+  const safeIds = ids.filter((id) => isSafeDeckId(id) && !deletedDeckIds.has(id));
+  const loadedDecks = new Map<string, Deck>();
+
+  const entries = await mapDeckConcurrency(safeIds, DECK_LIST_CONCURRENCY, async (id) => {
+    const jsonPath = path.join(deckDir(id), 'deck.json');
+    const fp = await deckJsonStat(jsonPath);
+    if (!fp) {
+      deckSummaryCache.delete(jsonPath);
+      return null;
+    }
+    const cached = deckSummaryCache.get(jsonPath);
+    if (cached && sameDeckStat(cached.stat, fp)) {
+      // Touch LRU position
+      deckSummaryCache.delete(jsonPath);
+      deckSummaryCache.set(jsonPath, cached);
+      return { ...cached.summary };
+    }
+    const loaded = await loadDeck(id);
+    if (!loaded) return null;
+    if (collectLoaded) {
+      loadedDecks.set(loaded.id, loaded);
+    }
+    return summarize(loaded);
+  });
+
+  const summaries = entries
+    .filter((d): d is DeckSummary => d !== null)
     .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  return { summaries, loadedDecks };
+}
+
+// Every deck prepared so far, most recently touched first.
+export async function listDecks(): Promise<DeckSummary[]> {
+  const { summaries } = await listDecksInternal(false);
+  return summaries;
 }
 
 // The deck prepared for this file. One whose file is gone from where it was is taken for this file moved or
 // put in another folder, when the name is the same; it keeps working here without being saved under the new path.
 // While its old file still exists, a same-named file elsewhere is a different presentation.
 export async function findDeckFor(name: string, file: string): Promise<Deck | null> {
-  const decks = await listDecks();
+  const { summaries: decks, loadedDecks } = await listDecksInternal(true);
   const exact = decks.find((d) => samePresentation(d.sourcePath, file));
-  if (exact) return loadDeck(exact.id);
+  if (exact) return loadedDecks.get(exact.id) ?? loadDeck(exact.id);
   if (!path.isAbsolute(file)) return null; // not saved yet
   const moved = decks.find((d) => samePresentation(d.name, name) && !existsSync(d.sourcePath));
-  const deck = moved ? await loadDeck(moved.id) : null;
+  const deck = moved ? (loadedDecks.get(moved.id) ?? (await loadDeck(moved.id))) : null;
   return deck && { ...deck, sourcePath: file };
 }
 

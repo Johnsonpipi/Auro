@@ -1,6 +1,7 @@
 import { discoverStudioTools } from './test-support/mcp-discovery';
+import { writeNodeCliMockSync } from './test-support/cli-mock';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
@@ -974,11 +975,10 @@ test('antigravity-cli template mode auto-retries once after save_template_spec +
   const tmpRoot = mkdtempSync(path.join(tmpdir(), 'aside-tpl-400-retry-'));
   const prevBin = process.env.AGY_BIN;
   const prevSettingsRoot = process.env.SETTINGS_TEST_ROOT;
-  const mockBin = path.join(tmpRoot, 'mock-agy-tpl-400.mjs');
   const logPath = path.join(tmpRoot, 'log.jsonl');
 
-  writeFileSync(
-    mockBin,
+  const mockBin = writeNodeCliMockSync(
+    path.join(tmpRoot, 'mock-agy-tpl-400.mjs'),
     `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -1121,9 +1121,7 @@ for await (const line of rl) {
   }
 }
 `,
-    'utf8',
   );
-  chmodSync(mockBin, 0o755);
 
   process.env.AGY_BIN = mockBin;
   process.env.SETTINGS_TEST_ROOT = path.join(tmpRoot, 'settings');

@@ -1251,16 +1251,22 @@ test('main.ts integration: presenter:update-prefs whitelist, Mini blackout/swap 
 
     require('./main');
     const deadline = Date.now() + 3000;
-    while (createdWindows.length < 3 && Date.now() < deadline) {
+    while (!createdWindows.some((w) => w.pageName === 'prep') && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 15));
     }
-    const hudWin = createdWindows.find((w) => w.pageName === 'hud')!;
-    const miniWin = createdWindows.find((w) => w.pageName === 'mini')!;
+    await new Promise((r) => setTimeout(r, 40));
     const prepWin = createdWindows.find((w) => w.pageName === 'prep')!;
     const bridgeInst = refs.bridge;
     const stageInst = refs.stage;
     const studioInst = refs.studio;
-    assert.ok(hudWin && miniWin && prepWin && bridgeInst && stageInst && studioInst);
+    assert.ok(prepWin && bridgeInst && stageInst && studioInst);
+    assert.equal(createdWindows.some((w) => w.pageName === 'hud' || w.pageName === 'mini'), false, 'hud/mini created lazily');
+    const uncreatedHud = new MockWindow({ show: false });
+    uncreatedHud.webContents.mainFrame.url = pathToFileURL(path.join(__dirname, 'renderer', 'hud.html')).href;
+    const uncreatedMini = new MockWindow({ show: false });
+    uncreatedMini.webContents.mainFrame.url = pathToFileURL(path.join(__dirname, 'renderer', 'mini.html')).href;
+    const getHudWin = () => createdWindows.find((w) => w.pageName === 'hud') ?? uncreatedHud;
+    const getMiniWin = () => createdWindows.find((w) => w.pageName === 'mini') ?? uncreatedMini;
     const makeEvent = (win: MockWindow) => ({
       sender: win.webContents,
       senderFrame: win.webContents.mainFrame,
@@ -1283,8 +1289,8 @@ test('main.ts integration: presenter:update-prefs whitelist, Mini blackout/swap 
     presenterWinMock.emit('ready-to-show');
     assert.equal(presenterWinMock.visible, true);
     assert.equal(prepWin.visible, false, 'entering Stage with visible Prep must auto-collapse Prep');
-    assert.equal(hudWin.visible, false);
-    assert.equal(miniWin.visible, false);
+    assert.equal(getHudWin().visible, false);
+    assert.equal(getMiniWin().visible, false);
     assert.equal((liveGet(makeEvent(prepWin)) as LiveState).mode, 'guidance', 'Stage start must NOT overwrite user mode');
     assert.equal((liveGet(makeEvent(prepWin)) as LiveState).activePrompterSurface, 'console');
 
@@ -1299,7 +1305,7 @@ test('main.ts integration: presenter:update-prefs whitelist, Mini blackout/swap 
     await setModeHandler(stageEvent, 'guidance');
     assert.equal((liveGet(makeEvent(prepWin)) as LiveState).mode, 'guidance');
     assert.throws(
-      () => setModeHandler(makeEvent(hudWin), 'verbatim'),
+      () => setModeHandler(makeEvent(getHudWin()), 'verbatim'),
       /Unauthorized IPC sender/,
       'cardsHud must remain blocked from calling live:set-mode',
     );
@@ -1334,7 +1340,9 @@ test('main.ts integration: presenter:update-prefs whitelist, Mini blackout/swap 
     registeredShortcuts.get(toggleAcc)!();
     await Promise.resolve();
     assert.equal(presenterWinMock.visible, false, 'Alt+Cmd+H must hide active Presenter Console');
-    assert.equal(hudWin.visible, false);
+    assert.equal(getHudWin().visible, false);
+    const miniWin = createdWindows.find((w) => w.pageName === 'mini')!;
+    assert.ok(miniWin, 'Mini window must be lazily created as fallback');
     assert.equal(miniWin.visible, true, 'Alt+Cmd+H hiding Console must show Mini fallback');
     assert.ok(miniWin.bounds.x >= dInternal.workArea.x && miniWin.bounds.x < dExternal.bounds.x);
     registeredShortcuts.get(toggleAcc)!();
@@ -1373,7 +1381,7 @@ test('main.ts integration: presenter:update-prefs whitelist, Mini blackout/swap 
 
     // Closing Console via X hides Console ONLY (HUD stays hidden, Mini appears on INTERNAL speakerDisplayId, NEVER on projector!)
     presenterWinMock.close();
-    assert.equal(hudWin.visible, false, 'closing Console X must NOT pop floating HUD');
+    assert.equal(getHudWin().visible, false, 'closing Console X must NOT pop floating HUD');
     assert.equal(miniWin.visible, true, 'closing Console X must show Mini fallback');
     assert.ok(
       miniWin.bounds.x >= dInternal.workArea.x && miniWin.bounds.x < dExternal.bounds.x,
@@ -1382,6 +1390,8 @@ test('main.ts integration: presenter:update-prefs whitelist, Mini blackout/swap 
 
     // Switch to floating HUD during dual-extended Stage -> BOTH HUD & Mini MUST be locked on INTERNAL (NOT saved EXTERNAL projector!)
     await ipcHandlers.get('presenter:set-prefer-hud')!(makeEvent(miniWin), true);
+    const hudWin = createdWindows.find((w) => w.pageName === 'hud')!;
+    assert.ok(hudWin, 'HUD window must be lazily created when switching to preferHud');
     assert.equal(hudWin.visible, true);
     assert.equal(miniWin.visible, true);
     assert.ok(
@@ -1896,34 +1906,36 @@ test('main.ts + real StagePlayer regressions: startup mirror probing (P1 #2), sc
     await new Promise((r) => setTimeout(r, 40));
 
     const prepWin = createdWindows.find((w) => w.pageName === 'prep')!;
-    const hudWin = createdWindows.find((w) => w.pageName === 'hud')!;
-    const miniWin = createdWindows.find((w) => w.pageName === 'mini')!;
     const bridgeInst = refs.bridge!;
     const prepInst = refs.prep!;
     const studioInst = refs.studio!;
-    assert.ok(prepWin && hudWin && miniWin && bridgeInst && prepInst && studioInst);
+    assert.ok(prepWin && bridgeInst && prepInst && studioInst);
     assert.ok(probeGate.release, 'initial startup probe must be in flight');
+    const getHudWin = () => createdWindows.find((w) => w.pageName === 'hud');
+    const getMiniWin = () => createdWindows.find((w) => w.pageName === 'mini');
 
     // ── Codex P1 #2: Startup under mirrored PowerPoint show must NOT leak HUD or Mini before probe finishes ──
     bridgeInst.emit('state', { kind: 'show', slide: 1, total: 5, name: 'Mirrored.pptx', path: '/tmp/mirrored.pptx' });
-    assert.equal(hudWin.visible, false, 'HUD must stay hidden while initial startup mirror probe is pending');
-    assert.equal(miniWin.visible, false, 'Mini must stay hidden while initial startup mirror probe is pending');
-    assert.equal(hudWin.showCalls, 0, 'HUD must never flash before initial startup mirror probe finishes');
-    assert.equal(miniWin.showCalls, 0, 'Mini must never flash before initial startup mirror probe finishes');
+    assert.equal(getHudWin()?.visible ?? false, false, 'HUD must stay hidden while initial startup mirror probe is pending');
+    assert.equal(getMiniWin()?.visible ?? false, false, 'Mini must stay hidden while initial startup mirror probe is pending');
+    assert.equal(getHudWin()?.showCalls ?? 0, 0, 'HUD must never flash before initial startup mirror probe finishes');
+    assert.equal(getMiniWin()?.showCalls ?? 0, 0, 'Mini must never flash before initial startup mirror probe finishes');
 
     // Initial startup probe resolves as mirrored -> overlays remain strictly hidden, zero flash!
     probeGate.release!('mirrored');
     probeGate.release = null;
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(hudWin.visible, false);
-    assert.equal(miniWin.visible, false);
-    assert.equal(hudWin.showCalls, 0);
-    assert.equal(miniWin.showCalls, 0);
+    assert.equal(getHudWin()?.visible ?? false, false);
+    assert.equal(getMiniWin()?.visible ?? false, false);
+    assert.equal(getHudWin()?.showCalls ?? 0, 0);
+    assert.equal(getMiniWin()?.showCalls ?? 0, 0);
 
     // Switch back to extended (no mirroring) cleanly and leave PowerPoint show
     probeMode = 'extended';
     screenEmitter.emit('display-added');
     await new Promise((r) => setTimeout(r, 20));
+    const hudWin = createdWindows.find((w) => w.pageName === 'hud')!;
+    assert.ok(hudWin, 'HUD window must be lazily created when entering active extended PowerPoint show');
     assert.equal(hudWin.visible, true, 'after confirming extended mode, HUD shows for active PowerPoint show');
     bridgeInst.emit('state', { kind: 'none' });
     assert.equal(hudWin.visible, false);
@@ -1941,7 +1953,7 @@ test('main.ts + real StagePlayer regressions: startup mirror probing (P1 #2), sc
     assert.equal(hudWin.visible, true);
 
     // User manually hides HUD mid-show
-    await ipcHandlers.get('live:set-hud-hidden')!(makeEvent(miniWin), true);
+    await ipcHandlers.get('live:set-hud-hidden')!(makeEvent(prepWin), true);
     assert.equal(hudWin.visible, false);
 
     // PowerPoint returns transient -1712 error while PDF is open in Prep -> Prep must NOT pop up!

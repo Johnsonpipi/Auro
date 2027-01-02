@@ -81,16 +81,22 @@ export async function testStudioAgentChannel(opts?: {
     throw new Error(tr('未找到本机 codex 可执行文件，请先安装 Codex CLI 或手动填写路径'));
   }
 
-  const verRes = await execCliSimple(bin, ['--version'], 8000);
-  const version = verRes.stdout || 'codex';
+  const [verOutcome, loginOutcome] = await Promise.allSettled([
+    execCliSimple(bin, ['--version'], 8000),
+    execCliSimple(bin, ['login', 'status'], 8000),
+  ]);
+  if (verOutcome.status === 'rejected') {
+    throw verOutcome.reason;
+  }
+  const version = verOutcome.value.stdout || 'codex';
 
   let loginLine = '';
-  try {
-    const loginRes = await execCliSimple(bin, ['login', 'status'], 8000);
+  if (loginOutcome.status === 'fulfilled') {
+    const loginRes = loginOutcome.value;
     loginLine = (loginRes.stdout || loginRes.stderr).split(/\r?\n/)[0]?.trim() || 'Logged in';
-  } catch (err) {
+  } else {
     if (!process.env.OPENAI_API_KEY?.trim()) {
-      const detail = err instanceof Error ? err.message : String(err);
+      const detail = loginOutcome.reason instanceof Error ? loginOutcome.reason.message : String(loginOutcome.reason);
       throw new Error(tr('Codex CLI 尚未登录授权，请在终端运行 codex login（{0}）', detail));
     }
     loginLine = 'OPENAI_API_KEY';

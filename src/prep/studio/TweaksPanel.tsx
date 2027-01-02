@@ -14,7 +14,7 @@ import type {
   WikiSummary,
 } from '../../../electron/types';
 import { api } from '../../api';
-import { AssetPickerModal } from '../assets';
+import { LazyAssetPickerModal as AssetPickerModal } from './LazyAssetPickerModal';
 
 function cleanRpcError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? tr('操作失败'));

@@ -3,7 +3,7 @@ import { execFile } from 'child_process';
 import { createHash, randomBytes } from 'crypto';
 import { app, nativeImage, shell } from 'electron';
 import { existsSync } from 'fs';
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'fs/promises';
+import { copyFile, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'fs/promises';
 import * as path from 'path';
 import { parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
 import {
@@ -1530,6 +1530,8 @@ export async function generateAssetThumbnail(
   return undefined;
 }
 
+const inFlightAssetThumbs = new Map<string, Promise<string | null>>();
+
 export async function ensureAssetThumb(record: LibraryAssetRecord): Promise<string | null> {
   const blobAbs = assetBlobAbsPath(record.sha256, record.ext);
   if (!existsSync(blobAbs)) return null;
@@ -1550,23 +1552,41 @@ export async function ensureAssetThumb(record: LibraryAssetRecord): Promise<stri
     return blobAbs;
   }
 
-  // Lazily regenerate thumbnail (e.g. after appCache cleared thumbs/)
-  try {
-    const bytes = await readFile(blobAbs);
-    const regeneratedRel = await generateAssetThumbnail(
-      bytes,
-      record.ext,
-      record.sha256,
-      { width: record.width, height: record.height },
-      Boolean(record.hasAlpha),
-    );
-    if (regeneratedRel) {
-      return path.join(assetsRootDir(), regeneratedRel);
+  // Single-flight deduplication so concurrent thumb requests for the same asset never decode/resize in parallel
+  const flightKey = `${assetsRootDir()}:${record.sha256}:${record.ext}:${record.hasAlpha ? '1' : '0'}`;
+  const existingFlight = inFlightAssetThumbs.get(flightKey);
+  if (existingFlight) return existingFlight;
+
+  const flight = (async (): Promise<string | null> => {
+    try {
+      const thumbExt: 'png' | 'jpg' = record.hasAlpha ? 'png' : 'jpg';
+      const expectedAbs = path.join(assetsRootDir(), assetThumbRelPath(record.sha256, thumbExt));
+      if (existsSync(expectedAbs)) return expectedAbs;
+      const bytes = await readFile(blobAbs);
+      const regeneratedRel = await generateAssetThumbnail(
+        bytes,
+        record.ext,
+        record.sha256,
+        { width: record.width, height: record.height },
+        Boolean(record.hasAlpha),
+      );
+      if (regeneratedRel) {
+        return path.join(assetsRootDir(), regeneratedRel);
+      }
+    } catch {
+      // fallback to original blob
     }
-  } catch {
-    // fallback to original blob
+    return blobAbs;
+  })();
+
+  inFlightAssetThumbs.set(flightKey, flight);
+  try {
+    return await flight;
+  } finally {
+    if (inFlightAssetThumbs.get(flightKey) === flight) {
+      inFlightAssetThumbs.delete(flightKey);
+    }
   }
-  return blobAbs;
 }
 
 // ── Manifest persistence, .bak rollback & blobs/ scan recovery ────────────────
@@ -1814,28 +1834,87 @@ async function refreshManifestCacheFromDisk(manifestPath: string, manifest: Asse
   return entry;
 }
 
+interface ManifestStatFingerprint {
+  mtimeNs: bigint;
+  size: bigint;
+  ino: bigint;
+}
+
+const HYDRATE_SEMANTIC_CONCURRENCY = 16;
+const lastKnownGoodManifestStat = new Map<string, ManifestStatFingerprint>();
+
+async function manifestStatFingerprint(filePath: string): Promise<ManifestStatFingerprint | null> {
+  try {
+    const st = await stat(filePath, { bigint: true });
+    if (!st.isFile()) return null;
+    return { mtimeNs: st.mtimeNs, size: st.size, ino: st.ino };
+  } catch {
+    return null;
+  }
+}
+
+function sameManifestStat(a: ManifestStatFingerprint | null | undefined, b: ManifestStatFingerprint | null | undefined): boolean {
+  if (!a || !b) return false;
+  return a.mtimeNs === b.mtimeNs && a.size === b.size && a.ino === b.ino;
+}
+
+async function runAssetBoundedConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (true) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= items.length) return;
+        await worker(items[idx]);
+      }
+    }),
+  );
+}
+
+async function backupManifestAtomic(srcPath: string, destPath: string): Promise<void> {
+  const bakTmp = `${destPath}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    try {
+      await link(srcPath, bakTmp);
+    } catch {
+      await copyFile(srcPath, bakTmp);
+    }
+    await rename(bakTmp, destPath);
+  } catch {
+    await rm(bakTmp, { force: true }).catch(() => {});
+  }
+}
+
 export async function saveAssetManifestUnlocked(manifest: AssetLibraryManifest): Promise<void> {
   const root = assetsRootDir();
   await mkdir(root, { recursive: true });
   const mainPath = assetManifestPath();
   const bakPath = assetManifestBackupPath();
 
-  // Roll existing valid manifest.json into manifest.json.bak before overwriting
-  if (existsSync(mainPath)) {
-    try {
-      const existingRaw = await readFile(mainPath, 'utf8');
-      if (parseManifestJson(existingRaw)) {
-        const bakTmp = `${bakPath}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`;
-        try {
-          await copyFile(mainPath, bakTmp);
-          await rename(bakTmp, bakPath);
-        } catch {
-          await rm(bakTmp, { force: true }).catch(() => {});
+  // Roll existing valid manifest.json into manifest.json.bak before overwriting.
+  // Fast path: if manifest.json still matches our last-known-good stat, hardlink/copy without re-reading or re-parsing.
+  try {
+    const prevFp = await manifestStatFingerprint(mainPath);
+    if (prevFp) {
+      const knownGood = lastKnownGoodManifestStat.get(mainPath);
+      if (knownGood && sameManifestStat(knownGood, prevFp)) {
+        await backupManifestAtomic(mainPath, bakPath);
+      } else {
+        const existingRaw = await readFile(mainPath, 'utf8');
+        if (parseManifestJson(existingRaw)) {
+          await backupManifestAtomic(mainPath, bakPath);
         }
       }
-    } catch {
-      // ignore unreadable previous manifest
     }
+  } catch {
+    // ignore unreadable previous manifest
   }
 
   // Persist compact records only:
@@ -1858,6 +1937,12 @@ export async function saveAssetManifestUnlocked(manifest: AssetLibraryManifest):
     items: persistedItems,
   };
   await writeAtomicFile(mainPath, JSON.stringify(nextOnDisk, null, 2));
+  const nextFp = await manifestStatFingerprint(mainPath);
+  if (nextFp) {
+    lastKnownGoodManifestStat.set(mainPath, nextFp);
+  } else {
+    lastKnownGoodManifestStat.delete(mainPath);
+  }
   const nextInMemory: AssetLibraryManifest = {
     version: 1,
     updatedAt: nextOnDisk.updatedAt,
@@ -1867,31 +1952,30 @@ export async function saveAssetManifestUnlocked(manifest: AssetLibraryManifest):
 }
 
 async function hydrateManifestSemanticCache(manifest: AssetLibraryManifest): Promise<void> {
-  // 1. Prefer isolated per-record ai-meta (<assetId>.json) for non-shareable results
+  // 1. Prefer isolated per-record ai-meta (<assetId>.json) for non-shareable results (parallelized with bounded concurrency)
+  const candidates = manifest.items.filter((item) => !item.aiMeta && isSafeSha256(item.sha256));
+  if (candidates.length === 0) return;
+
   const fallbackShas = new Set<string>();
-  for (const item of manifest.items) {
-    if (item.aiMeta) continue;
-    if (!isSafeSha256(item.sha256)) continue;
+  await runAssetBoundedConcurrency(candidates, HYDRATE_SEMANTIC_CONCURRENCY, async (item) => {
     const recordMeta = await readAssetRecordAiMeta(item.id, item.sha256).catch(() => null);
     if (recordMeta) {
       item.aiMeta = recordMeta;
       if (!item.aiDescription && recordMeta.summaryZh) {
         item.aiDescription = recordMeta.summaryZh;
       }
-      continue;
+    } else {
+      fallbackShas.add(item.sha256);
     }
-    fallbackShas.add(item.sha256);
-  }
+  });
   if (fallbackShas.size === 0) return;
 
-  // 2. Fallback to shared content-addressed v2 ai-cache (<sha2>/<sha256>.json)
+  // 2. Fallback to shared content-addressed v2 ai-cache (<sha2>/<sha256>.json) in parallel
   const loaded = new Map<string, AssetAiSemanticMeta>();
-  for (const sha of fallbackShas) {
-    const cachePath = assetAiCacheAbsPath(sha);
-    if (!existsSync(cachePath)) continue;
+  await runAssetBoundedConcurrency([...fallbackShas], HYDRATE_SEMANTIC_CONCURRENCY, async (sha) => {
     const meta = await readAssetAiCacheSemanticMeta(sha).catch(() => null);
     if (meta) loaded.set(sha, meta);
-  }
+  });
   if (loaded.size === 0) return;
 
   for (const item of manifest.items) {
@@ -1911,10 +1995,12 @@ export async function loadAssetManifest(): Promise<AssetLibraryManifest> {
   manifestCacheDiskParseCount += 1;
 
   // 1. Primary manifest.json
-  if (existsSync(mainPath)) {
+  const mainFp = await manifestStatFingerprint(mainPath);
+  if (mainFp) {
     const raw = await readFile(mainPath, 'utf8').catch(() => '');
     const parsed = parseManifestJson(raw);
     if (parsed) {
+      lastKnownGoodManifestStat.set(mainPath, mainFp);
       await hydrateManifestSemanticCache(parsed);
       await refreshManifestCacheFromDisk(mainPath, parsed);
       return parsed;

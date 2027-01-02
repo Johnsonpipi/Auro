@@ -876,9 +876,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgb(15 23 42 / 52%);
-  -webkit-backdrop-filter: blur(1px);
-  backdrop-filter: blur(1px);
+  background: rgb(15 23 42 / 60%);
   color: #ffffff;
   font-family: var(--font-num);
   font-size: 11px;
@@ -916,9 +914,7 @@
   height: 24px;
   border-radius: 7px;
   border: 1px solid var(--wk-control-border-hover);
-  background: var(--wk-float-bg);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--wk-card-solid) 96%, transparent);
   color: var(--wk-ink);
   cursor: pointer;
   box-shadow: 0 2px 8px -2px rgb(0 0 0 / 16%);
@@ -5934,7 +5930,6 @@ html:lang(en) .wk-conflict__box strong {
   opacity: 1;
   transform: translate3d(0, 0, 0);
   visibility: visible;
-  will-change: margin-left, transform, opacity;
   transition:
     margin-left var(--wk-chat-rail-dur) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
     transform var(--wk-chat-rail-dur) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
@@ -5981,7 +5976,6 @@ html:lang(en) .wk-conflict__box strong {
   opacity: 1;
   transform: translate3d(0, 0, 0);
   visibility: visible;
-  will-change: transform, opacity;
   transition:
     transform var(--wk-chat-rail-dur) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
     opacity 200ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
@@ -6454,7 +6448,6 @@ html:lang(en) .wk-conflict__box strong {
   opacity: 1;
   transform: translate3d(0, 0, 0);
   visibility: visible;
-  will-change: margin-right, transform, opacity;
   transition:
     margin-right var(--wk-drawer-dur) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
     transform var(--wk-drawer-dur) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),

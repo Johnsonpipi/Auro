@@ -29,7 +29,7 @@ interface CachedFrame {
   cssHeight: number;
 }
 
-const MAX_FRAME_CACHE = 8;
+const MAX_FRAME_CACHE = 5;
 const CURSOR_HIDE_MS = 2200;
 const BOTTOM_REVEAL_PX = 88;
 const RESIZE_DEBOUNCE_MS = 120;
@@ -71,7 +71,7 @@ function Stage() {
   const [viewportSize, setViewportSize] = useState(() => ({
     width: window.innerWidth,
     height: window.innerHeight,
-    dpr: window.devicePixelRatio || 1,
+    dpr: Math.min(2, window.devicePixelRatio || 1),
   }));
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -323,7 +323,7 @@ function Stage() {
         const next = {
           width: window.innerWidth,
           height: window.innerHeight,
-          dpr: window.devicePixelRatio || 1,
+          dpr: Math.min(2, window.devicePixelRatio || 1),
         };
         setViewportSize((prev) => {
           if (prev.width === next.width && prev.height === next.height && prev.dpr === next.dpr) {
@@ -746,6 +746,8 @@ function StageRoot() {
   );
 }
 
-void initUiLocale().then(() => {
-  createRoot(document.getElementById('root')!).render(<StageRoot />);
-});
+void initUiLocale()
+  .catch(() => {})
+  .then(() => {
+    createRoot(document.getElementById('root')!).render(<StageRoot />);
+  });

@@ -381,21 +381,25 @@ export const AssetBrowser = memo(function AssetBrowser({
 
   const effectivePickedIds = isPickControlled ? selectedIds : internalPickedIds;
   const effectivePickedSet = useMemo(() => new Set(effectivePickedIds), [effectivePickedIds]);
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
+  const onSelectedIdsChangeRef = useRef(onSelectedIdsChange);
+  onSelectedIdsChangeRef.current = onSelectedIdsChange;
   const internalPickedIdsRef = useRef(internalPickedIds);
   internalPickedIdsRef.current = internalPickedIds;
 
   const updatePickedIds = useCallback(
     (updater: (prev: string[]) => string[]) => {
       if (isPickControlled) {
-        onSelectedIdsChange(updater(selectedIds));
+        onSelectedIdsChangeRef.current?.(updater(selectedIdsRef.current ?? []));
       } else {
         const next = updater(internalPickedIdsRef.current);
         internalPickedIdsRef.current = next;
         setInternalPickedIds(next);
-        onSelectedIdsChange?.(next);
+        onSelectedIdsChangeRef.current?.(next);
       }
     },
-    [isPickControlled, onSelectedIdsChange, selectedIds],
+    [isPickControlled],
   );
 
   // Batch multi-selection management state (for `mode === 'manage'`)
@@ -407,6 +411,8 @@ export const AssetBrowser = memo(function AssetBrowser({
   const enteredBatchViaCardRef = useRef(false);
 
   const isBatchModeActive = mode === 'manage' && (batchMode !== undefined ? batchMode : internalBatchMode);
+  const isBatchModeActiveRef = useRef(isBatchModeActive);
+  isBatchModeActiveRef.current = isBatchModeActive;
   const setBatchModeActive = useCallback(
     (next: boolean) => {
       if (onBatchModeChange) onBatchModeChange(next);
@@ -415,6 +421,8 @@ export const AssetBrowser = memo(function AssetBrowser({
     [onBatchModeChange],
   );
   const isManageSelecting = mode === 'manage' && (isBatchModeActive || batchSelectedIds.length > 0);
+  const isManageSelectingRef = useRef(isManageSelecting);
+  isManageSelectingRef.current = isManageSelecting;
 
   // Clear batch selection when parent explicitly exits batch mode
   const prevExternalBatchModeRef = useRef<boolean | undefined>(batchMode);
@@ -500,7 +508,7 @@ export const AssetBrowser = memo(function AssetBrowser({
       setBatchSelectedIds((prev) => {
         const exists = prev.includes(asset.id);
         const next = exists ? prev.filter((id) => id !== asset.id) : [...prev, asset.id];
-        if (!exists && !isBatchModeActive) {
+        if (!exists && !isBatchModeActiveRef.current) {
           enteredBatchViaCardRef.current = true;
           setBatchModeActive(true);
         } else if (exists && next.length === 0 && enteredBatchViaCardRef.current) {
@@ -510,7 +518,7 @@ export const AssetBrowser = memo(function AssetBrowser({
         return next;
       });
     },
-    [isBatchModeActive, setBatchModeActive],
+    [setBatchModeActive],
   );
 
   // Escape exits batch selection mode when no modal or popup is stacked above it
@@ -563,13 +571,13 @@ export const AssetBrowser = memo(function AssetBrowser({
         );
         return;
       }
-      if (isManageSelecting) {
+      if (isManageSelectingRef.current) {
         handleToggleManageSelect(asset);
         return;
       }
       openDetail(asset);
     },
-    [mode, onPick, updatePickedIds, isManageSelecting, handleToggleManageSelect, openDetail],
+    [mode, onPick, updatePickedIds, handleToggleManageSelect, openDetail],
   );
 
   const batchSelectedAssets = useMemo(

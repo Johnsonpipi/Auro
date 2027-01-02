@@ -3,7 +3,7 @@ import { useUiLocale } from '../../shared/useUiLocale';
 import { autoUpdate, flip, offset, size, useFloating } from '@floating-ui/react-dom';
 import { RiFilePpt2Line } from '@remixicon/react';
 import { memo, useCallback, useLayoutEffect } from 'react';
-import './templates.css';
+import './slash-menu.css';
 
 export interface SlashCommandItem {
   id: string;

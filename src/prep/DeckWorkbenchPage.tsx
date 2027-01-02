@@ -225,7 +225,7 @@ function hasScrollableUpwardAncestor(target: EventTarget | null, boundary: HTMLE
 
 // ── Shared bidirectional IntersectionObserver for PDF thumbnails (recycles off-screen canvases) ──
 
-const PDF_THUMB_MARGIN = '600px 0px';
+const PDF_THUMB_MARGIN = '160px 0px';
 let sharedPdfThumbObserver: IntersectionObserver | null = null;
 const pdfThumbListeners = new Map<Element, (inView: boolean) => void>();
 
@@ -327,6 +327,31 @@ function useDeckScriptState(
       hasValue: false,
       message: null,
     };
+    let turnRafId: number | null = null;
+    let rafTurnPayload: { hasValue: boolean; message: StudioChatMessage | null } = {
+      hasValue: false,
+      message: null,
+    };
+    const cancelTurnRaf = () => {
+      if (turnRafId !== null) {
+        window.cancelAnimationFrame(turnRafId);
+        turnRafId = null;
+      }
+      rafTurnPayload = { hasValue: false, message: null };
+    };
+    const applyTurnMessage = (msg: StudioChatMessage | null) => {
+      pendingTurn = { hasValue: true, message: msg };
+      setScriptState((prev) => {
+        if (!prev) return prev;
+        pendingTurn = { hasValue: false, message: null };
+        if (prev.activeTurn === msg) return prev;
+        return {
+          ...prev,
+          activeTurn: msg,
+          running: msg ? true : prev.running,
+        };
+      });
+    };
     const seq = ++fetchSeqRef.current;
     setScriptState(null);
 
@@ -336,6 +361,7 @@ function useDeckScriptState(
             if (cancelled) return;
             if (next.deckId && next.deckId !== deckId) return;
             pushedDuringFetch = true;
+            cancelTurnRaf();
             pendingTurn = { hasValue: false, message: null };
             setScriptState(next);
           })
@@ -345,17 +371,22 @@ function useDeckScriptState(
       typeof api.onPrepScriptTurn === 'function'
         ? api.onPrepScriptTurn((payload) => {
             if (cancelled || payload.deckId !== deckId) return;
+            if (payload.message === null) {
+              cancelTurnRaf();
+              applyTurnMessage(null);
+              return;
+            }
             pendingTurn = { hasValue: true, message: payload.message };
-            setScriptState((prev) => {
-              if (!prev) return prev;
-              pendingTurn = { hasValue: false, message: null };
-              if (prev.activeTurn === payload.message) return prev;
-              return {
-                ...prev,
-                activeTurn: payload.message,
-                running: payload.message ? true : prev.running,
-              };
-            });
+            rafTurnPayload = { hasValue: true, message: payload.message };
+            if (turnRafId === null) {
+              turnRafId = window.requestAnimationFrame(() => {
+                turnRafId = null;
+                if (cancelled || !rafTurnPayload.hasValue) return;
+                const latest = rafTurnPayload.message;
+                rafTurnPayload = { hasValue: false, message: null };
+                applyTurnMessage(latest);
+              });
+            }
           })
         : () => {};
 
@@ -397,6 +428,7 @@ function useDeckScriptState(
 
     return () => {
       cancelled = true;
+      cancelTurnRaf();
       offState();
       offTurn();
       offFocus();
@@ -593,7 +625,25 @@ export const DeckWorkbenchPage = memo(
     const workbenchWidthRef = useRef(workbenchWidth);
     workbenchWidthRef.current = workbenchWidth;
     const bodyRef = useRef<HTMLDivElement>(null);
-    const resizeDragRef = useRef<{ startX: number; startWidth: number; pointerId: number } | null>(null);
+    const workbenchAsideRef = useRef<HTMLElement | null>(null);
+    const workbenchResizerRef = useRef<HTMLDivElement>(null);
+    const resizeDragRef = useRef<{
+      startX: number;
+      startWidth: number;
+      latestWidth: number;
+      bodyWidth: number | undefined;
+      pointerId: number;
+    } | null>(null);
+    const resizeRafRef = useRef<number | null>(null);
+
+    useEffect(() => {
+      return () => {
+        if (resizeRafRef.current !== null) {
+          window.cancelAnimationFrame(resizeRafRef.current);
+          resizeRafRef.current = null;
+        }
+      };
+    }, []);
 
     useEffect(() => {
       const el = bodyRef.current;
@@ -615,9 +665,12 @@ export const DeckWorkbenchPage = memo(
       if (e.button !== 0) return;
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
+      const startWidth = workbenchWidthRef.current;
       resizeDragRef.current = {
         startX: e.clientX,
-        startWidth: workbenchWidthRef.current,
+        startWidth,
+        latestWidth: startWidth,
+        bodyWidth: bodyRef.current?.clientWidth,
         pointerId: e.pointerId,
       };
       setResizingWorkbench(true);
@@ -626,20 +679,39 @@ export const DeckWorkbenchPage = memo(
     const handleWorkbenchResizePointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
       const drag = resizeDragRef.current;
       if (!drag || drag.pointerId !== e.pointerId) return;
-      const bodyWidth = bodyRef.current?.clientWidth;
-      setWorkbenchWidth(clampWorkbenchWidth(drag.startWidth + (drag.startX - e.clientX), bodyWidth));
+      const nextWidth = clampWorkbenchWidth(drag.startWidth + (drag.startX - e.clientX), drag.bodyWidth);
+      if (nextWidth === drag.latestWidth) return;
+      drag.latestWidth = nextWidth;
+      workbenchWidthRef.current = nextWidth;
+      if (resizeRafRef.current === null) {
+        resizeRafRef.current = window.requestAnimationFrame(() => {
+          resizeRafRef.current = null;
+          const active = resizeDragRef.current;
+          if (!active) return;
+          workbenchAsideRef.current?.style.setProperty('--studio-wb-w', `${active.latestWidth}px`);
+          workbenchResizerRef.current?.setAttribute('aria-valuenow', String(active.latestWidth));
+        });
+      }
     }, []);
 
     const finishWorkbenchResize = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
       const drag = resizeDragRef.current;
       if (!drag || drag.pointerId !== e.pointerId) return;
       resizeDragRef.current = null;
+      if (resizeRafRef.current !== null) {
+        window.cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
+      const finalWidth = drag.latestWidth;
+      workbenchWidthRef.current = finalWidth;
+      workbenchAsideRef.current?.style.setProperty('--studio-wb-w', `${finalWidth}px`);
+      setWorkbenchWidth(finalWidth);
       setResizingWorkbench(false);
       try {
-        localStorage.setItem(WORKBENCH_WIDTH_STORAGE_KEY, String(workbenchWidthRef.current));
+        localStorage.setItem(WORKBENCH_WIDTH_STORAGE_KEY, String(finalWidth));
       } catch {
         /* ignore storage errors */
       }
@@ -1527,6 +1599,18 @@ export const DeckWorkbenchPage = memo(
       openChat: () => setRightTab('chat'),
       addAttachments: (items) => composerHandleRef.current?.addAttachments(items),
     });
+    const { ref: dropAsideRef, ...restDropProps } = dropProps;
+    const setWorkbenchAsideEl = useCallback(
+      (el: HTMLElement | null) => {
+        workbenchAsideRef.current = el;
+        if (typeof dropAsideRef === 'function') {
+          dropAsideRef(el);
+        } else if (dropAsideRef && 'current' in dropAsideRef) {
+          (dropAsideRef as { current: HTMLElement | null }).current = el;
+        }
+      },
+      [dropAsideRef],
+    );
 
     // ── Notices Banner (External Drift / Unsaved PPT / Missing Script Channel Engine) ──
     const noticesNode = useMemo<ReactNode>(() => {
@@ -2261,6 +2345,7 @@ export const DeckWorkbenchPage = memo(
           {/* ── Drag-to-Resize Handle for Right Workbench ── */}
           {!workbenchCollapsed && (
             <div
+              ref={workbenchResizerRef}
               className={`studio-wb-resizer ${resizingWorkbench ? 'is-dragging' : ''}`}
               role="separator"
               aria-orientation="vertical"
@@ -2279,6 +2364,7 @@ export const DeckWorkbenchPage = memo(
 
           {/* ── Right Collapsible Workbench (讲稿助手 | 讲稿历史) ── */}
           <aside
+            ref={setWorkbenchAsideEl}
             style={{ '--studio-wb-w': `${workbenchWidth}px` } as CSSProperties}
             className={[
               'studio-workbench',
@@ -2290,7 +2376,7 @@ export const DeckWorkbenchPage = memo(
               .join(' ')}
             aria-label={tr('讲稿工作台')}
             aria-hidden={workbenchCollapsed || undefined}
-            {...dropProps}
+            {...restDropProps}
           >
             <div className="studio-workbench__head">
               <div className="studio-subtabs" role="tablist" aria-label={tr('右侧讲稿面板')}>

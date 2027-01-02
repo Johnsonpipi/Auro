@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import Module from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { writeNodeCliMock } from './test-support/cli-mock';
 import {
   generateDeckCardsCohesive,
   normalizeScriptResponse,
@@ -768,7 +769,9 @@ test('P2-8: loadSettings backs up corrupt JSON with 0o600 permissions while leav
     const backupPath = path.join(dir, files[0]);
     assert.equal(await readFile(backupPath, 'utf8'), corruptPayload);
     const st = await stat(backupPath);
-    assert.equal(st.mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.equal(st.mode & 0o777, 0o600);
+    }
   } finally {
     process.env.SETTINGS_TEST_ROOT = prevRoot;
   }
@@ -1070,9 +1073,7 @@ test('Profile cleanup, legacy GEMINI_MODEL migration, and shared multi-profile k
 
 test('CLI detection TTL cache invalidates cleanly on explicit clear and claudeBin update', async () => {
   const binDir = await mkdtemp(path.join(tmpRoot, 'cli-cache-'));
-  const stub = path.join(binDir, 'claude');
-  await writeFile(stub, '#!/bin/sh\necho ok\n', 'utf8');
-  await chmod(stub, 0o755);
+  const stub = await writeNodeCliMock(path.join(binDir, 'claude'), '#!/usr/bin/env node\nconsole.log("ok");\n');
   await resetSettings();
   invalidateCliDetectionCache();
 
@@ -1083,9 +1084,7 @@ test('CLI detection TTL cache invalidates cleanly on explicit clear and claudeBi
     invalidateCliDetectionCache();
     assert.notEqual(detectClaudeCli(stub), stub);
 
-    const stub2 = path.join(binDir, 'claude-alt');
-    await writeFile(stub2, '#!/bin/sh\necho ok\n', 'utf8');
-    await chmod(stub2, 0o755);
+    const stub2 = await writeNodeCliMock(path.join(binDir, 'claude-alt'), '#!/usr/bin/env node\nconsole.log("ok");\n');
     assert.equal(detectClaudeCli(stub2), stub2);
     await rm(stub2, { force: true });
     await updateSettings({ studioAgent: { claudeBin: stub2 } });

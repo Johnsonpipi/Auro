@@ -43,13 +43,10 @@ import type {
   WikiSummary,
 } from '../../../electron/types';
 import { api } from '../../api';
-import {
-  AssetPickerModal,
-  assetToHubAttachment,
-  assetToStudioRef,
-  useAssetMention,
-  useOptionalAssetLibraryContext,
-} from '../assets';
+import { useOptionalAssetLibraryContext } from '../assets/AssetLibraryContext';
+import { assetToHubAttachment, assetToStudioRef } from '../assets/assetUrl';
+import { LazyAssetPickerModal as AssetPickerModal } from './LazyAssetPickerModal';
+import { useLazyAssetMention as useAssetMention } from './useLazyAssetMention';
 import { deleteSession, SESSION_KEYS, useSessionState } from '../statePersist';
 import {
   InlineAttachmentEditor,

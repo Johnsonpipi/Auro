@@ -18,14 +18,25 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  copyRuntimeNodeModuleDir,
+  findRequiredPackagesInBuildDir,
   MAIN_RUNTIME_DEPS,
   patchElectronFuseBuffer,
   RELEASE_FUSE_OVERRIDES,
+  shouldExcludeRuntimeNodeModulesEntry,
   verifyMainRuntimeDeps,
 } from './package-mac.mjs';
 import { writeThirdPartyLicenses } from './third-party-licenses.mjs';
 
-export { MAIN_RUNTIME_DEPS, patchElectronFuseBuffer, RELEASE_FUSE_OVERRIDES, verifyMainRuntimeDeps };
+export {
+  copyRuntimeNodeModuleDir,
+  findRequiredPackagesInBuildDir,
+  MAIN_RUNTIME_DEPS,
+  patchElectronFuseBuffer,
+  RELEASE_FUSE_OVERRIDES,
+  shouldExcludeRuntimeNodeModulesEntry,
+  verifyMainRuntimeDeps,
+};
 
 // Windows main-process runtime deps include `pdfjs-dist` (resolved dynamically via `require.resolve('pdfjs-dist/package.json')`
 // in `electron/pdf-slides.ts` and `electron/pdf-image.ts` on non-macOS platforms).
@@ -586,8 +597,7 @@ async function main() {
   for (const dep of runtimeDeps) {
     const src = join(root, 'node_modules', dep);
     const dst = join(appNodeModulesDir, dep);
-    mkdirSync(resolve(dst, '..'), { recursive: true });
-    cpSync(src, dst, { recursive: true });
+    copyRuntimeNodeModuleDir(src, dst);
   }
 
   // Copy bundled PPT Studio styles & runtime scripts to resources/ppt-studio

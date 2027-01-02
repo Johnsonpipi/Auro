@@ -39,14 +39,41 @@ function Hud() {
   const [status, setStatus] = useState<HudStatus | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const lastStatusSigRef = useRef<string | null>(null);
+  const lastReportedHeightRef = useRef<number>(-1);
+  const dragMoveRafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    return api.onHudStatus((next) => {
+    return () => {
+      if (dragMoveRafRef.current !== null) {
+        window.cancelAnimationFrame(dragMoveRafRef.current);
+        dragMoveRafRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let receivedPush = false;
+    const applyStatus = (next: HudStatus) => {
       const sig = JSON.stringify(next);
       if (sig === lastStatusSigRef.current) return;
       lastStatusSigRef.current = sig;
       setStatus(next);
+    };
+    const off = api.onHudStatus((next) => {
+      receivedPush = true;
+      applyStatus(next);
     });
+    api
+      .getHudStatus?.()
+      .then((initial) => {
+        if (!cancelled && !receivedPush && initial) applyStatus(initial);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      off();
+    };
   }, []);
 
   useEffect(() => {
@@ -71,13 +98,25 @@ function Hud() {
     const inner = body?.firstElementChild;
     if (!panel || !body || !inner) return;
     const markMore = () => body.classList.toggle('has-more', body.scrollTop + body.clientHeight < body.scrollHeight - 2);
-    const observer = new ResizeObserver(() => {
-      api.resizeHud(panel.offsetHeight - body.clientHeight + inner.getBoundingClientRect().height);
+    let resizeRaf: number | null = null;
+    const flushResize = () => {
+      resizeRaf = null;
+      const nextHeight = Math.ceil(panel.offsetHeight - body.clientHeight + inner.getBoundingClientRect().height);
+      if (nextHeight > 0 && nextHeight !== lastReportedHeightRef.current) {
+        lastReportedHeightRef.current = nextHeight;
+        api.resizeHud(nextHeight);
+      }
       markMore();
-    });
+    };
+    const scheduleResize = () => {
+      if (resizeRaf !== null) return;
+      resizeRaf = window.requestAnimationFrame(flushResize);
+    };
+    const observer = new ResizeObserver(scheduleResize);
     for (const el of [panel, body, inner]) observer.observe(el);
     body.addEventListener('scroll', markMore, { passive: true });
     return () => {
+      if (resizeRaf !== null) window.cancelAnimationFrame(resizeRaf);
       observer.disconnect();
       body.removeEventListener('scroll', markMore);
     };
@@ -125,12 +164,27 @@ function Hud() {
             }
           : undefined
       }
-      onPointerMove={unlocked ? (e) => e.currentTarget.hasPointerCapture(e.pointerId) && api.dragHud('move') : undefined}
+      onPointerMove={
+        unlocked
+          ? (e) => {
+              if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+              if (dragMoveRafRef.current !== null) return;
+              dragMoveRafRef.current = window.requestAnimationFrame(() => {
+                dragMoveRafRef.current = null;
+                api.dragHud('move');
+              });
+            }
+          : undefined
+      }
       onPointerUp={
         unlocked
           ? (e) => {
               if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
               e.currentTarget.releasePointerCapture(e.pointerId);
+              if (dragMoveRafRef.current !== null) {
+                window.cancelAnimationFrame(dragMoveRafRef.current);
+                dragMoveRafRef.current = null;
+              }
               api.dragHud('end');
             }
           : undefined
@@ -140,6 +194,10 @@ function Hud() {
           ? (e) => {
               if (e.currentTarget.hasPointerCapture(e.pointerId)) {
                 e.currentTarget.releasePointerCapture(e.pointerId);
+                if (dragMoveRafRef.current !== null) {
+                  window.cancelAnimationFrame(dragMoveRafRef.current);
+                  dragMoveRafRef.current = null;
+                }
                 api.dragHud('end');
               }
             }
@@ -217,6 +275,8 @@ function HudRoot() {
   );
 }
 
-void initUiLocale().then(() => {
-  createRoot(document.getElementById('root')!).render(<HudRoot />);
-});
+void initUiLocale()
+  .catch(() => {})
+  .then(() => {
+    createRoot(document.getElementById('root')!).render(<HudRoot />);
+  });

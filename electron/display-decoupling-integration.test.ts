@@ -908,16 +908,21 @@ test('main.ts decoupled multi-display integration: profile persistence, live Sta
   try {
     require('./main');
     const deadline = Date.now() + 3000;
-    while (createdWindows.length < 3 && Date.now() < deadline) {
+    while (!createdWindows.some((w) => w.pageName === 'prep') && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 15));
     }
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 40));
 
     const prepWin = createdWindows.find((w) => w.pageName === 'prep')!;
-    const hudWin = createdWindows.find((w) => w.pageName === 'hud')!;
-    const miniWin = createdWindows.find((w) => w.pageName === 'mini')!;
     const studioInst = refs.studio!;
-    assert.ok(prepWin && hudWin && miniWin && studioInst);
+    assert.ok(prepWin && studioInst);
+    assert.equal(createdWindows.some((w) => w.pageName === 'hud' || w.pageName === 'mini'), false, 'hud/mini created lazily');
+    const uncreatedHud = new MockBrowserWindow({ show: false });
+    uncreatedHud.webContents.mainFrame.url = pathToFileURL(path.join(__dirname, 'renderer', 'hud.html')).href;
+    const uncreatedMini = new MockBrowserWindow({ show: false });
+    uncreatedMini.webContents.mainFrame.url = pathToFileURL(path.join(__dirname, 'renderer', 'mini.html')).href;
+    const getHudWin = () => createdWindows.find((w) => w.pageName === 'hud') ?? uncreatedHud;
+    const getMiniWin = () => createdWindows.find((w) => w.pageName === 'mini') ?? uncreatedMini;
 
     const getTopology = ipcHandlers.get('display:get-topology')!;
     const setDisplayConfig = ipcHandlers.get('display:set-config')!;
@@ -1010,8 +1015,8 @@ test('main.ts decoupled multi-display integration: profile persistence, live Sta
     const spoofPayload: StagePointerPayload = { visible: true, nx: 0.42, ny: 0.58, pressed: false, style: 'laser' };
     for (const fn of pointerListeners) {
       fn(makeEvent(prepWin), spoofPayload);
-      fn(makeEvent(miniWin), spoofPayload);
-      fn(makeEvent(hudWin), spoofPayload);
+      fn(makeEvent(getMiniWin()), spoofPayload);
+      fn(makeEvent(getHudWin()), spoofPayload);
       fn(makeEvent(stageWin), spoofPayload);
       fn(
         {
@@ -1034,10 +1039,10 @@ test('main.ts decoupled multi-display integration: profile persistence, live Sta
     assert.deepEqual(forwarded[0].payload, spoofPayload);
 
     // Unauthorized senders blocked on display:* invoke IPCs
-    assert.throws(() => getTopology(makeEvent(hudWin)), /Unauthorized IPC sender/);
-    assert.throws(() => setDisplayConfig(makeEvent(hudWin), { prompterMode: 'hud' }), /Unauthorized IPC sender/);
+    assert.throws(() => getTopology(makeEvent(getHudWin())), /Unauthorized IPC sender/);
+    assert.throws(() => setDisplayConfig(makeEvent(getHudWin()), { prompterMode: 'hud' }), /Unauthorized IPC sender/);
     assert.throws(() => identifyDisplays(makeEvent(stageWin)), /Unauthorized IPC sender/);
-    assert.throws(() => setMirrorOverride(makeEvent(hudWin), { displayId: 1 }), /Unauthorized IPC sender/);
+    assert.throws(() => setMirrorOverride(makeEvent(getHudWin()), { displayId: 1 }), /Unauthorized IPC sender/);
     assert.throws(() => setPointerPrefs(makeEvent(stageWin), { mode: 'off' }), /Unauthorized IPC sender/);
 
     // Turning pointer off via presenter:update-prefs persists prefs and clears Stage pointer immediately
@@ -1067,8 +1072,8 @@ test('main.ts decoupled multi-display integration: profile persistence, live Sta
     // ── C. Prompter Mode === 'none' suppresses Console, HUD & Mini, while togglePrompter recovers ──
     await setDisplayConfig(makeEvent(prepWin), { prompterMode: 'none' });
     assert.equal(presenterWinMock.visible, false);
-    assert.equal(hudWin.visible, false);
-    assert.equal(miniWin.visible, false);
+    assert.equal(getHudWin().visible, false);
+    assert.equal(getMiniWin().visible, false);
     assert.equal((liveGet(makeEvent(prepWin)) as LiveState).effectivePrompterMode, 'none');
 
     // Changing only stageDisplayId (to dC, distinct from prompterDisplayId=dB) while prompterMode === 'none' must NOT spuriously flip sessionPrompterVisible on
@@ -1076,7 +1081,7 @@ test('main.ts decoupled multi-display integration: profile persistence, live Sta
     assert.equal((liveGet(makeEvent(prepWin)) as LiveState).effectivePrompterMode, 'none');
     assert.equal((liveGet(makeEvent(prepWin)) as LiveState).hud.userHidden, true);
     assert.equal(presenterWinMock.visible, false);
-    assert.equal(hudWin.visible, false);
+    assert.equal(getHudWin().visible, false);
 
     // User can still toggle prompter back on via prompter:toggle!
     await ipcHandlers.get('prompter:toggle')!(makeEvent(prepWin));
@@ -1091,9 +1096,9 @@ test('main.ts decoupled multi-display integration: profile persistence, live Sta
     await new Promise((r) => setTimeout(r, 20));
     await setDisplayConfig(makeEvent(prepWin), { prompterMode: 'none' });
     refs.bridge!.emit('state', { kind: 'show', slide: 1, total: 3, name: 'Deck.pptx', path: '/tmp/Deck.pptx' });
-    assert.equal(hudWin.visible, false, 'PowerPoint show with prompterMode=none starts with HUD hidden');
+    assert.equal(getHudWin().visible, false, 'PowerPoint show with prompterMode=none starts with HUD hidden');
     await setDisplayConfig(makeEvent(prepWin), { reset: true });
-    assert.equal(hudWin.visible, true, 'reset: true during active PowerPoint show from none must re-enable HUD');
+    assert.equal(getHudWin().visible, true, 'reset: true during active PowerPoint show from none must re-enable HUD');
     refs.bridge!.emit('state', { kind: 'none' });
 
     // Re-open Stage for partial-mirror & fail-closed optimistic-hide tests
@@ -1164,8 +1169,8 @@ test('main.ts decoupled multi-display integration: profile persistence, live Sta
       false,
       '0ms optimistic hide MUST fire synchronously on display-removed after blocked A -> safe C transition',
     );
-    assert.equal(hudWin.visible, false);
-    assert.equal(miniWin.visible, false);
+    assert.equal(getHudWin().visible, false);
+    assert.equal(getMiniWin().visible, false);
     assert.ok(deferredProbe.release, 'deferred topology probe must be in flight');
     deferredProbe.release();
     deferredProbe.release = null;
@@ -1178,27 +1183,28 @@ test('main.ts decoupled multi-display integration: profile persistence, live Sta
 
     // Hard-fence drag clamp for HUD onto mirrored A -> clamps onto safe C!
     await setDisplayConfig(makeEvent(prepWin), { prompterMode: 'hud' });
-    assert.equal(hudWin.visible, true);
-    assert.ok(hudWin.bounds.x >= dC.workArea.x, 'HUD opens isolated on safe C');
+    assert.equal(getHudWin().visible, true);
+    assert.ok(getHudWin().bounds.x >= dC.workArea.x, 'HUD opens isolated on safe C');
     const dragToggleAcc = [...registeredShortcuts.keys()].find((k) => k.endsWith('+M'))!;
     assert.ok(dragToggleAcc, 'HUD drag toggle shortcut must be registered');
     registeredShortcuts.get(dragToggleAcc)!(); // unlock HUD drag
     await Promise.resolve();
     cursorPoint = { x: dC.bounds.x + 120, y: 100 };
-    for (const fn of ipcOnHandlers.get('hud:drag') ?? []) fn(makeEvent(hudWin), 'start');
+    for (const fn of ipcOnHandlers.get('hud:drag') ?? []) fn(makeEvent(getHudWin()), 'start');
     cursorPoint = { x: 100, y: 100 }; // inside mirrored A!
-    for (const fn of ipcOnHandlers.get('hud:drag') ?? []) fn(makeEvent(hudWin), 'move');
-    assert.ok(hudWin.bounds.x >= dC.workArea.x, `HUD dragged onto mirrored A must clamp to safe C, got x=${hudWin.bounds.x}`);
-    for (const fn of ipcOnHandlers.get('hud:drag') ?? []) fn(makeEvent(hudWin), 'end');
+    for (const fn of ipcOnHandlers.get('hud:drag') ?? []) fn(makeEvent(getHudWin()), 'move');
+    assert.ok(getHudWin().bounds.x >= dC.workArea.x, `HUD dragged onto mirrored A must clamp to safe C, got x=${getHudWin().bounds.x}`);
+    for (const fn of ipcOnHandlers.get('hud:drag') ?? []) fn(makeEvent(getHudWin()), 'end');
     registeredShortcuts.get(dragToggleAcc)!(); // re-lock HUD drag
     await Promise.resolve();
 
-    // Mini dragged onto mirrored A also clamps onto safe C
+    // Mini dragged onto mirrored A also clamps onto safe C (lazily create mini first via collapse-mini)
+    await ipcHandlers.get('live:collapse-mini')!(makeEvent(prepWin));
     cursorPoint = { x: 100, y: 100 };
-    for (const fn of ipcOnHandlers.get('mini:drag') ?? []) fn(makeEvent(miniWin), 'start');
-    for (const fn of ipcOnHandlers.get('mini:drag') ?? []) fn(makeEvent(miniWin), 'move');
-    assert.ok(miniWin.bounds.x >= dC.workArea.x, `Mini dragged onto mirrored A must clamp to safe C, got x=${miniWin.bounds.x}`);
-    for (const fn of ipcOnHandlers.get('mini:drag') ?? []) fn(makeEvent(miniWin), 'end');
+    for (const fn of ipcOnHandlers.get('mini:drag') ?? []) fn(makeEvent(getMiniWin()), 'start');
+    for (const fn of ipcOnHandlers.get('mini:drag') ?? []) fn(makeEvent(getMiniWin()), 'move');
+    assert.ok(getMiniWin().bounds.x >= dC.workArea.x, `Mini dragged onto mirrored A must clamp to safe C, got x=${getMiniWin().bounds.x}`);
+    for (const fn of ipcOnHandlers.get('mini:drag') ?? []) fn(makeEvent(getMiniWin()), 'end');
 
     // Inline displayConfig override on launch (`prompterMode: 'none'`) suppresses Console, HUD, and Mini cleanly
     for (const fn of ipcOnHandlers.get('stage:close') ?? []) fn(makeEvent(prepWin));
@@ -1210,12 +1216,12 @@ test('main.ts decoupled multi-display integration: profile persistence, live Sta
     assert.equal(noPrompterLive.stageActive, true);
     assert.equal(noPrompterLive.effectivePrompterMode, 'none');
     assert.equal(noPrompterLive.presenterOpen, false);
-    assert.equal(hudWin.visible, false);
-    assert.equal(miniWin.visible, false);
+    assert.equal(getHudWin().visible, false);
+    assert.equal(getMiniWin().visible, false);
 
     // Restore HUD mode before unplugging C so full-fuse transition is verified directly
     await setDisplayConfig(makeEvent(prepWin), { prompterMode: 'hud' });
-    assert.equal(hudWin.visible, true);
+    assert.equal(getHudWin().visible, true);
 
     // ── E. Session-scoped mirror override granted & automatically revoked on unplug/policy change ──
     // Unplug safe C -> ONLY mirrored A+B remains -> immediate fuse!
@@ -1226,9 +1232,9 @@ test('main.ts decoupled multi-display integration: profile persistence, live Sta
     const fusedInfo = (await getTopology(makeEvent(prepWin))) as DisplayTopologyInfo;
     assert.equal(fusedInfo.prompterSafety.fused, true);
     assert.equal(fusedInfo.prompterSafety.reason, 'all-mirrored-blocked');
-    assert.equal(hudWin.visible, false);
+    assert.equal(getHudWin().visible, false);
     assert.equal(activePresenterWin.visible, false);
-    assert.equal(miniWin.visible, false);
+    assert.equal(getMiniWin().visible, false);
 
     // Grant explicit session-only mirror override for display 1 -> prompter allowed with warnOnly
     const overridden = (await setMirrorOverride(makeEvent(prepWin), {
@@ -1239,7 +1245,7 @@ test('main.ts decoupled multi-display integration: profile persistence, live Sta
     assert.equal(overridden.prompterSafety.fused, false);
     assert.equal(overridden.statusCode, 'mirror-override');
     assert.equal(overridden.mirrorOverrideDisplayId, dMirroredAB.id);
-    assert.equal(hudWin.visible, true, 'Session override allows HUD on mirrored display');
+    assert.equal(getHudWin().visible, true, 'Session override allows HUD on mirrored display');
 
     // ANY display topology change MUST auto-revoke mirrorOverrideDisplayId!
     screenEmitter.emit('display-metrics-changed', {}, dMirroredAB, ['bounds']);
@@ -1248,7 +1254,7 @@ test('main.ts decoupled multi-display integration: profile persistence, live Sta
     assert.equal(afterMetrics.mirrorOverrideDisplayId, null, 'bounds change must auto-revoke mirror override');
     assert.equal(afterMetrics.prompterSafety.overrideActive, false);
     assert.equal(afterMetrics.prompterSafety.fused, true);
-    assert.equal(hudWin.visible, false);
+    assert.equal(getHudWin().visible, false);
 
     // Grant override again, then changing displayPolicy MUST auto-revoke it!
     await setMirrorOverride(makeEvent(prepWin), { displayId: dMirroredAB.id });
@@ -1580,10 +1586,10 @@ async function bootMainWithMockMirrorSwitch(opts: {
   try {
     mainExports = require('./main') as MirrorSwitchHarness['mainExports'];
     const deadline = Date.now() + 3000;
-    while (createdWindows.length < 3 && Date.now() < deadline) {
+    while (!createdWindows.some((w) => w.pageName === 'prep') && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 15));
     }
-    await new Promise((r) => setTimeout(r, 40));
+    await new Promise((r) => setTimeout(r, 50));
   } catch (err) {
     modAny._load = origLoad;
     if (prevMain) require.cache[mainPath] = prevMain;
@@ -1601,15 +1607,25 @@ async function bootMainWithMockMirrorSwitch(opts: {
   }
 
   const prepWin = createdWindows.find((w) => w.pageName === 'prep')!;
-  const hudWin = createdWindows.find((w) => w.pageName === 'hud')!;
-  const miniWin = createdWindows.find((w) => w.pageName === 'mini')!;
   const studioInst = refs.studio!;
-  assert.ok(prepWin && hudWin && miniWin && studioInst);
+  assert.ok(prepWin && studioInst);
+  const uncreatedHud = new MockBrowserWindow({ show: false });
+  uncreatedHud.webContents.mainFrame.url = pathToFileURL(path.join(__dirname, 'renderer', 'hud.html')).href;
+  const uncreatedMini = new MockBrowserWindow({ show: false });
+  uncreatedMini.webContents.mainFrame.url = pathToFileURL(path.join(__dirname, 'renderer', 'mini.html')).href;
 
   const collectNotices = () => {
     const seen = new Set<number>();
     const out: Array<{ kind: string; text: string }> = [];
     for (const msg of prepWin.sent) {
+      if (msg.channel === 'app-notice') {
+        const n = msg.payload as PrepState['notice'];
+        if (n && !seen.has(n.seq)) {
+          seen.add(n.seq);
+          out.push({ kind: n.kind, text: n.text });
+        }
+        continue;
+      }
       if (msg.channel !== 'prep-state') continue;
       const n = (msg.payload as PrepState)?.notice;
       if (n && !seen.has(n.seq)) {
@@ -1622,8 +1638,12 @@ async function bootMainWithMockMirrorSwitch(opts: {
 
   return {
     prepWin,
-    hudWin,
-    miniWin,
+    get hudWin() {
+      return createdWindows.find((w) => w.pageName === 'hud') ?? uncreatedHud;
+    },
+    get miniWin() {
+      return createdWindows.find((w) => w.pageName === 'mini') ?? uncreatedMini;
+    },
     createdWindows,
     ipcHandlers,
     ipcOnHandlers,
@@ -2881,17 +2901,17 @@ test('main.ts integration: presenter:set-fill-screen, console layout prefs, meet
   try {
     require('./main');
     const deadline = Date.now() + 3000;
-    while (createdWindows.length < 3 && Date.now() < deadline) {
+    while (!createdWindows.some((w) => w.pageName === 'prep') && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 15));
     }
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 40));
 
     const prepWin = createdWindows.find((w) => w.pageName === 'prep')!;
-    const hudWin = createdWindows.find((w) => w.pageName === 'hud')!;
-    const miniWin = createdWindows.find((w) => w.pageName === 'mini')!;
+    const hudWin = new MockBrowserWindow({ show: false });
+    hudWin.webContents.mainFrame.url = pathToFileURL(path.join(__dirname, 'renderer', 'hud.html')).href;
     const studioInst = refs.studio!;
     const meetingInst = refs.meeting!;
-    assert.ok(prepWin && hudWin && miniWin && studioInst && meetingInst);
+    assert.ok(prepWin && studioInst && meetingInst);
 
     const presenterGet = ipcHandlers.get('presenter:get-state')!;
     const presenterSetFill = ipcHandlers.get('presenter:set-fill-screen')!;

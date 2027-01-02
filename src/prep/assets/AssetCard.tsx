@@ -14,7 +14,7 @@ import {
 } from '@remixicon/react';
 import { Dropdown, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
-import { memo, useEffect, useRef, useState, type DragEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import type { AssetSummary } from '../../../electron/types';
 import { isWindowsChrome } from '../../shared/platform';
 import {
@@ -81,11 +81,14 @@ export const AssetCard = memo(function AssetCard({
   onAssetDragStart,
   onAssetDragEnd,
 }: AssetCardProps) {
-  useUiLocale();
+  const locale = useUiLocale();
   const [imgError, setImgError] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [moreMounted, setMoreMounted] = useState(false);
+  const [ctxMenuPos, setCtxMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const draggingRef = useRef(false);
+  const moreCloseTimerRef = useRef<number | null>(null);
   const onAssetDragEndRef = useRef(onAssetDragEnd);
   onAssetDragEndRef.current = onAssetDragEnd;
 
@@ -96,6 +99,10 @@ export const AssetCard = memo(function AssetCard({
 
   useEffect(() => {
     return () => {
+      if (moreCloseTimerRef.current !== null) {
+        window.clearTimeout(moreCloseTimerRef.current);
+        moreCloseTimerRef.current = null;
+      }
       if (draggingRef.current) {
         draggingRef.current = false;
         onAssetDragEndRef.current?.();
@@ -148,86 +155,151 @@ export const AssetCard = memo(function AssetCard({
             isDarkBgLogo ? ' is-dark-logo' : ''
           }`;
 
-  const menuItems: MenuProps['items'] = [
-    ...(onOpenDetail
-      ? [
-          {
-            key: 'detail',
-            icon: <RiEyeLine size={14} />,
-            label: tr('查看详情与编辑'),
-            onClick: () => onOpenDetail(asset),
-          },
-        ]
-      : []),
-    ...(onMentionInChat
-      ? [
-          {
-            key: 'mention',
-            icon: <RiAtLine size={14} />,
-            label: tr('带入当前对话 (@)'),
-            onClick: () => onMentionInChat(asset),
-          },
-        ]
-      : []),
-    ...(mode === 'manage' && asset.kind === 'logo' && onToggleBrandDefault
-      ? [
-          {
-            key: 'brand-default',
-            icon: asset.isBrandDefault ? <RiStarFill size={14} /> : <RiStarLine size={14} />,
-            label: asset.isBrandDefault ? tr('取消默认品牌 Logo') : tr('设为默认品牌 Logo'),
-            onClick: () => onToggleBrandDefault(asset),
-          },
-        ]
-      : []),
-    ...(onOpenInFinder
-      ? [
-          {
-            key: 'finder',
-            icon: <RiFolderOpenLine size={14} />,
-            label: isWindowsChrome() ? tr('在资源管理器中显示') : tr('在访达中显示'),
-            onClick: () => onOpenInFinder(asset),
-          },
-        ]
-      : []),
-    ...(mode === 'manage' && onDelete
-      ? [
-          { type: 'divider' as const },
-          {
-            key: 'delete',
-            danger: true,
-            icon: <RiDeleteBinLine size={14} />,
-            label: tr('移至废纸篓…'),
-            onClick: () => onDelete(asset),
-          },
-        ]
-      : []),
-  ];
+  const hasMenu = Boolean(
+    onOpenDetail ||
+      onMentionInChat ||
+      (mode === 'manage' && asset.kind === 'logo' && onToggleBrandDefault) ||
+      onOpenInFinder ||
+      (mode === 'manage' && onDelete),
+  );
 
-  const hasMenu = menuItems.length > 0;
+  const anyMenuActive = moreMounted || ctxMenuPos !== null;
 
-  const moreButton = hasMenu ? (
-    <Dropdown
-      trigger={['click']}
-      placement="bottomRight"
-      open={menuOpen}
-      onOpenChange={setMenuOpen}
-      menu={{ items: menuItems }}
+  // Build AntD menu items lazily only when the user actually activates a menu on this card.
+  const menuItems = useMemo<MenuProps['items']>(() => {
+    if (!anyMenuActive || !hasMenu) return [];
+    return [
+      ...(onOpenDetail
+        ? [
+            {
+              key: 'detail',
+              icon: <RiEyeLine size={14} />,
+              label: tr('查看详情与编辑'),
+              onClick: () => onOpenDetail(asset),
+            },
+          ]
+        : []),
+      ...(onMentionInChat
+        ? [
+            {
+              key: 'mention',
+              icon: <RiAtLine size={14} />,
+              label: tr('带入当前对话 (@)'),
+              onClick: () => onMentionInChat(asset),
+            },
+          ]
+        : []),
+      ...(mode === 'manage' && asset.kind === 'logo' && onToggleBrandDefault
+        ? [
+            {
+              key: 'brand-default',
+              icon: asset.isBrandDefault ? <RiStarFill size={14} /> : <RiStarLine size={14} />,
+              label: asset.isBrandDefault ? tr('取消默认品牌 Logo') : tr('设为默认品牌 Logo'),
+              onClick: () => onToggleBrandDefault(asset),
+            },
+          ]
+        : []),
+      ...(onOpenInFinder
+        ? [
+            {
+              key: 'finder',
+              icon: <RiFolderOpenLine size={14} />,
+              label: isWindowsChrome() ? tr('在资源管理器中显示') : tr('在访达中显示'),
+              onClick: () => onOpenInFinder(asset),
+            },
+          ]
+        : []),
+      ...(mode === 'manage' && onDelete
+        ? [
+            { type: 'divider' as const },
+            {
+              key: 'delete',
+              danger: true,
+              icon: <RiDeleteBinLine size={14} />,
+              label: tr('移至废纸篓…'),
+              onClick: () => onDelete(asset),
+            },
+          ]
+        : []),
+    ];
+  }, [
+    anyMenuActive,
+    hasMenu,
+    asset,
+    mode,
+    locale,
+    onOpenDetail,
+    onMentionInChat,
+    onToggleBrandDefault,
+    onOpenInFinder,
+    onDelete,
+  ]);
+
+  const handleMoreOpenChange = (nextOpen: boolean) => {
+    setMenuOpen(nextOpen);
+    if (moreCloseTimerRef.current !== null) {
+      window.clearTimeout(moreCloseTimerRef.current);
+      moreCloseTimerRef.current = null;
+    }
+    if (!nextOpen) {
+      moreCloseTimerRef.current = window.setTimeout(() => {
+        moreCloseTimerRef.current = null;
+        setMoreMounted(false);
+      }, 220);
+    }
+  };
+
+  const moreBtnEl = (
+    <button
+      type="button"
+      className="overview-more"
+      aria-label={tr('「{0}」更多操作', asset.name)}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!moreMounted) {
+          if (moreCloseTimerRef.current !== null) {
+            window.clearTimeout(moreCloseTimerRef.current);
+            moreCloseTimerRef.current = null;
+          }
+          setCtxMenuPos(null);
+          setMoreMounted(true);
+          setMenuOpen(true);
+        }
+      }}
     >
-      <button
-        type="button"
-        className="overview-more"
-        aria-label={tr('「{0}」更多操作', asset.name)}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <RiMoreFill size={15} />
-      </button>
-    </Dropdown>
-  ) : null;
+      <RiMoreFill size={15} />
+    </button>
+  );
+
+  const moreButton = hasMenu
+    ? moreMounted
+      ? (
+          <Dropdown
+            trigger={['click']}
+            placement="bottomRight"
+            open={menuOpen}
+            onOpenChange={handleMoreOpenChange}
+            menu={{ items: menuItems }}
+          >
+            {moreBtnEl}
+          </Dropdown>
+        )
+      : moreBtnEl
+    : null;
+
+  const handleCardContextMenu = hasMenu
+    ? (e: MouseEvent<HTMLElement>) => {
+        e.preventDefault();
+        setMenuOpen(false);
+        setCtxMenuPos({ x: e.clientX, y: e.clientY });
+      }
+    : undefined;
 
   const showHoverBar = !isList && !isIconWall;
   const openDetailAction = onOpenDetail ?? onPrimaryClick;
   const showManageCheckbox = mode === 'manage' && selectable && Boolean(onToggleSelect);
   const isManageSelecting = showManageCheckbox && selecting;
+  const isAnyMenuOpen = menuOpen || ctxMenuPos !== null;
 
   const cardBody = (
     <article
@@ -235,7 +307,8 @@ export const AssetCard = memo(function AssetCard({
       draggable={draggableAsset || undefined}
       onDragStart={draggableAsset ? handleDragStart : undefined}
       onDragEnd={draggableAsset ? handleDragEnd : undefined}
-      className={`ast-card ${isList ? 'is-list' : ''} ${isIconWall ? 'is-icon-wall' : ''} ${selected ? 'is-selected' : ''} ${isManageSelecting ? 'is-selecting' : ''} ${draggableAsset ? 'is-draggable' : ''} ${isDragging ? 'is-dragging' : ''} ${highlighted ? 'is-highlighted' : ''} ${menuOpen ? 'is-menu-open' : ''}`}
+      onContextMenu={handleCardContextMenu}
+      className={`ast-card ${isList ? 'is-list' : ''} ${isIconWall ? 'is-icon-wall' : ''} ${selected ? 'is-selected' : ''} ${isManageSelecting ? 'is-selecting' : ''} ${draggableAsset ? 'is-draggable' : ''} ${isDragging ? 'is-dragging' : ''} ${highlighted ? 'is-highlighted' : ''} ${isAnyMenuOpen ? 'is-menu-open' : ''}`}
     >
       {isList && showManageCheckbox && (
         <button
@@ -552,10 +625,33 @@ export const AssetCard = memo(function AssetCard({
     </article>
   );
 
-  if (!hasMenu) return cardBody;
+  if (!ctxMenuPos) return cardBody;
   return (
-    <Dropdown trigger={['contextMenu']} menu={{ items: menuItems }}>
+    <>
       {cardBody}
-    </Dropdown>
+      <Dropdown
+        open
+        trigger={['click']}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setCtxMenuPos(null);
+        }}
+        menu={{
+          items: menuItems,
+          onClick: () => setCtxMenuPos(null),
+        }}
+      >
+        <span
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            left: ctxMenuPos.x,
+            top: ctxMenuPos.y,
+            width: 1,
+            height: 1,
+            pointerEvents: 'none',
+          }}
+        />
+      </Dropdown>
+    </>
   );
 });

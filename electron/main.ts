@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { app, BrowserWindow, clipboard, Display, dialog, globalShortcut, ipcMain, Menu, Notification, protocol, screen, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, Display, dialog, globalShortcut, ipcMain, Menu, nativeTheme, Notification, protocol, screen, session, shell } from 'electron';
 import { uiLocale, subscribeUiLocale, tr } from './i18n';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import * as path from 'path';
@@ -67,7 +67,11 @@ import { sanitizeStagePointerPayload } from './stage-pointer';
 import { testImageGenChannel } from './studio-image';
 import { invalidateStyleCache, setCustomStylesRoot } from './ppt-styles';
 import { setCustomPlaybooksRoot } from './studio-playbooks';
-import { installStudioProtocolHandler, STUDIO_SCHEME } from './studio-protocol';
+import {
+  clearStudioProtocolCaches,
+  installStudioProtocolHandler,
+  STUDIO_SCHEME,
+} from './studio-protocol';
 import {
   HUB_ALL_EXTENSIONS,
   HUB_DOC_EXTENSIONS,
@@ -395,6 +399,12 @@ function sendTo(win: BrowserWindow | null, channel: string, ...args: unknown[]):
   }
 }
 
+function sendToVisible(win: BrowserWindow | null, channel: string, ...args: unknown[]): void {
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed() && win.isVisible()) {
+    win.webContents.send(channel, ...args);
+  }
+}
+
 const HUD_MIN_HEIGHT = 90;
 const HUD_MAX_HEIGHT = 380; // at the default 15px text; grows with the text size
 
@@ -508,8 +518,16 @@ function isStudioLivePreviewDeck(deck: Deck | null): boolean {
 const bridge = new PowerPointBridge();
 const wiki = new WikiService();
 let wikiInitSucceeded = false;
+let studioInitReady: Promise<void> | null = null;
+let wikiInitReady: Promise<void> | null = null;
+let meetingInitReady: Promise<void> | null = null;
+let assetsInitReady: Promise<void> | null = null;
+
 const assets = new AssetLibraryService({
-  listValidWikiIds: async () => (wikiInitSucceeded ? new Set(wiki.state().wikis.map((w) => w.id)) : null),
+  listValidWikiIds: async () => {
+    if (wikiInitReady) await wikiInitReady;
+    return wikiInitSucceeded ? new Set(wiki.state().wikis.map((w) => w.id)) : null;
+  },
   resolveWikiName: (wikiId) => {
     if (!wikiId) return undefined;
     return wiki.state().wikis.find((w) => w.id === wikiId)?.name;
@@ -722,6 +740,7 @@ const stage = new StagePlayer({
   getMirrorFused: () => currentVisibility().resolved.safety.fused,
   shouldYieldFocus: () => currentVisibility().resolved.showPresenterConsole,
   onModeShortcut: (nextMode) => setMode(nextMode),
+  manageDisplayChangesExternally: true,
 });
 const presenterWin = new PresenterConsoleWindow({
   preload,
@@ -754,6 +773,19 @@ const presenterWin = new PresenterConsoleWindow({
       pushHudStatus();
       pushLiveState();
     }
+  },
+  getRecoveryTarget: () => {
+    if (quitting || !stage.active) return null;
+    const vis = currentVisibility();
+    if (!vis.resolved.showPresenterConsole) return null;
+    const display = resolveSafePresenterTargetDisplay(vis);
+    if (!display) return null;
+    return {
+      display,
+      stealth,
+      fillScreen: consoleSettings().fillScreen,
+      allowedDisplayIds: vis.resolved.allowedOverlayDisplayIds,
+    };
   },
 });
 const pacer = new Pacer(() => ({ ppt, deck: currentDeck() }));
@@ -1076,8 +1108,16 @@ function createHud() {
   void loadPage(win, 'hud', {}).catch((err) => {
     if (!win.isDestroyed()) console.warn('[hud] loadPage failed:', err);
   });
-  win.once('ready-to-show', () => applyVisibility());
-  win.webContents.on('did-finish-load', pushHudStatus);
+  let readyToShow = false;
+  win.once('ready-to-show', () => {
+    readyToShow = true;
+    applyVisibility();
+  });
+  win.webContents.on('did-finish-load', () => {
+    if (win.isDestroyed()) return;
+    sendTo(win, 'hud-status', hudStatus());
+    if (readyToShow && !win.isVisible()) applyVisibility();
+  });
   win.webContents.on('render-process-gone', (_event, details) => {
     console.warn(`[hud] renderer process gone (${details?.reason ?? 'unknown'}); destroying for recovery`);
     if (cardsHud === win) {
@@ -1278,14 +1318,15 @@ function createMiniWindow() {
   void loadPage(win, 'mini').catch((err) => {
     if (!win.isDestroyed()) console.warn('[mini] loadPage failed:', err);
   });
-  win.once('ready-to-show', () => applyVisibility(true));
+  let readyToShow = false;
+  win.once('ready-to-show', () => {
+    readyToShow = true;
+    applyVisibility(true);
+  });
   win.webContents.on('did-finish-load', () => {
-    const prepSnapshot = prep.state();
-    lastMiniMeetingDefaultMode = prepSnapshot.settings?.coach?.meetingDefaultMode;
-    sendTo(win, 'live-state', liveState());
-    sendTo(win, 'meeting-state', meeting.state());
-    sendTo(win, 'pace-state', pacer.state());
-    sendTo(win, 'prep-state', prepSnapshot);
+    if (win.isDestroyed()) return;
+    syncMiniWindowState(win);
+    if (readyToShow && !win.isVisible()) applyVisibility(true);
   });
   win.webContents.on('render-process-gone', (_event, details) => {
     console.warn(`[mini] renderer process gone (${details?.reason ?? 'unknown'}); destroying for recovery`);
@@ -1329,9 +1370,28 @@ function createMiniWindow() {
   });
 }
 
+function syncMiniWindowState(target: BrowserWindow) {
+  if (target.isDestroyed() || target.webContents.isDestroyed()) return;
+  const prepSnapshot = prep.state();
+  lastMiniMeetingDefaultMode = prepSnapshot.settings?.coach?.meetingDefaultMode;
+  sendTo(target, 'live-state', liveState());
+  sendTo(target, 'pace-state', pacer.state());
+  sendTo(target, 'prep-state', prepSnapshot);
+  const pendingMeeting = meetingInitReady;
+  if (pendingMeeting) {
+    void pendingMeeting.then(() => {
+      if (!target.isDestroyed() && !target.webContents.isDestroyed()) {
+        sendTo(target, 'meeting-state', meeting.state());
+      }
+    });
+  } else {
+    sendTo(target, 'meeting-state', meeting.state());
+  }
+}
+
 function syncMiniPrepState(state: PrepState) {
   const target = miniWindow;
-  if (!target || target.isDestroyed() || target.webContents.isDestroyed()) {
+  if (!target || target.isDestroyed() || target.webContents.isDestroyed() || !target.isVisible()) {
     lastMiniMeetingDefaultMode = undefined;
     return;
   }
@@ -1411,7 +1471,7 @@ function showPrepWindow() {
           // Plan B1: frameless hidden titlebar with compact custom React window controls (keeps Win11 corners & Aero Snap).
           titleBarStyle: 'hidden',
         }),
-    backgroundColor: '#fafafa',
+    backgroundColor: nativeTheme?.shouldUseDarkColors ? '#000000' : '#fcfcfc',
     webPreferences: {
       preload,
       additionalArguments: app.isPackaged ? [] : ['--auro-dev-profile'],
@@ -1429,7 +1489,14 @@ function showPrepWindow() {
   win.webContents.on('did-finish-load', () => {
     if (win.isDestroyed()) return;
     sendTo(win, 'live-state', liveState());
-    sendTo(win, 'meeting-state', meeting.state());
+    const pendingMeeting = meetingInitReady;
+    if (pendingMeeting) {
+      void pendingMeeting.then(() => {
+        if (!win.isDestroyed()) sendTo(win, 'meeting-state', meeting.state());
+      });
+    } else {
+      sendTo(win, 'meeting-state', meeting.state());
+    }
     sendTo(win, 'window-fullscreen', win.isFullScreen());
     sendTo(win, 'window-maximized', win.isMaximized());
   });
@@ -1535,6 +1602,13 @@ function syncPresenterFillScreenLive(fill: boolean): void {
   }
 }
 
+function isWindowLoadingMainFrame(win: BrowserWindow): boolean {
+  if (win.isDestroyed()) return true;
+  const wc = win.webContents;
+  if (!wc || (typeof wc.isDestroyed === 'function' && wc.isDestroyed())) return true;
+  return typeof wc.isLoadingMainFrame === 'function' && wc.isLoadingMainFrame();
+}
+
 // Unified visibility application driven strictly by `resolveDecoupledWindowVisibility()`
 // for Prompt HUD (`cardsHud`), Mini Controller (`miniWindow`), and Dual-Screen Presenter Console (`presenterWin`).
 function applyVisibility(forceOrderFront = false) {
@@ -1555,8 +1629,10 @@ function applyVisibility(forceOrderFront = false) {
     const targetDisplay =
       clamped.displayId !== null ? allDisplays.find((d) => d.id === clamped.displayId) : undefined;
     if (targetDisplay) {
-      presenterWin.showOnDisplay(targetDisplay, stealth, forceOrderFront, consoleSettings().fillScreen);
-      presenterWin.enforceAllowedDisplays(resolved.allowedOverlayDisplayIds, targetDisplay);
+      if (presenterWin.visible || !presenterWin.isAutoRecreatePaused) {
+        presenterWin.showOnDisplay(targetDisplay, stealth, forceOrderFront, consoleSettings().fillScreen);
+        presenterWin.enforceAllowedDisplays(resolved.allowedOverlayDisplayIds, targetDisplay);
+      }
     } else {
       presenterWin.hide();
     }
@@ -1575,12 +1651,16 @@ function applyVisibility(forceOrderFront = false) {
   }
   if (cardsHud && !cardsHud.isDestroyed()) {
     if (resolved.showFloatingHud) {
-      if (forceOrderFront || !cardsHud.isVisible()) {
+      const wasVisible = cardsHud.isVisible();
+      if (!isWindowLoadingMainFrame(cardsHud) && (forceOrderFront || !wasVisible)) {
         if (!drag) placeHuds();
         cardsHud.showInactive();
         if (process.platform !== 'darwin') {
           cardsHud.setAlwaysOnTop(true, 'screen-saver');
           if (typeof cardsHud.moveTop === 'function') cardsHud.moveTop();
+        }
+        if (!wasVisible) {
+          sendTo(cardsHud, 'hud-status', hudStatus());
         }
       }
     } else if (cardsHud.isVisible()) {
@@ -1600,16 +1680,21 @@ function applyVisibility(forceOrderFront = false) {
   }
   if (miniWindow && !miniWindow.isDestroyed()) {
     if (showMiniController) {
-      if (forceOrderFront || !miniWindow.isVisible()) {
+      const wasVisible = miniWindow.isVisible();
+      if (!isWindowLoadingMainFrame(miniWindow) && (forceOrderFront || !wasVisible)) {
         if (!miniDrag) placeMiniWindow();
         miniWindow.showInactive();
         if (process.platform !== 'darwin') {
           miniWindow.setAlwaysOnTop(true, 'screen-saver');
           if (typeof miniWindow.moveTop === 'function') miniWindow.moveTop();
         }
+        if (!wasVisible) {
+          syncMiniWindowState(miniWindow);
+        }
       }
     } else if (miniWindow.isVisible()) {
       miniDrag = null;
+      lastMiniMeetingDefaultMode = undefined;
       miniWindow.hide();
     }
   }
@@ -1972,7 +2057,9 @@ function pushHudStatusNow() {
   hudStatusQueued = false;
   if (quitting) return;
   follower.sync(followTarget());
-  sendTo(cardsHud, 'hud-status', hudStatus());
+  if (cardsHud && !cardsHud.isDestroyed() && cardsHud.isVisible()) {
+    sendTo(cardsHud, 'hud-status', hudStatus());
+  }
   if (stage.active || presenterWin.visible) {
     presenterWin.sendState(presenterState());
   }
@@ -1988,7 +2075,7 @@ function pushHudStatus() {
 function pushLiveState() {
   const state = liveState();
   sendTo(prepWindow, 'live-state', state);
-  sendTo(miniWindow, 'live-state', state);
+  sendToVisible(miniWindow, 'live-state', state);
 }
 
 function buildDisplayTopologyInfo(): DisplayTopologyInfo {
@@ -2204,6 +2291,9 @@ function togglePrompter() {
   if (resolved.showFloatingHud) {
     resetHudCrashBreaker();
   }
+  if (resolved.showPresenterConsole) {
+    presenterWin.resetCrashBreaker();
+  }
   placeHuds();
   if (!miniDrag) placeMiniWindow();
   applyVisibility(true);
@@ -2223,6 +2313,9 @@ function setCardsHidden(hidden: boolean) {
   const { resolved } = currentVisibility();
   if (resolved.showFloatingHud) {
     resetHudCrashBreaker();
+  }
+  if (resolved.showPresenterConsole) {
+    presenterWin.resetCrashBreaker();
   }
   placeHuds();
   if (!miniDrag) placeMiniWindow();
@@ -3006,6 +3099,9 @@ function shortcutHandlers(): Record<ShortcutActionId, () => void | Promise<void>
       }
     },
     'qa.toggle': async () => {
+      const pendingMeeting = meetingInitReady;
+      if (pendingMeeting) await pendingMeeting;
+      if (quitting) return;
       await meeting.toggleRecording();
       pushLiveState();
     },
@@ -3157,6 +3253,7 @@ function onMiniDrag(phase: 'start' | 'move' | 'end') {
 
 type IpcSenderPolicy =
   | 'prep'
+  | 'hud'
   | 'prep-or-mini'
   | 'prep-or-presenter'
   | 'mini-or-presenter'
@@ -3179,7 +3276,7 @@ function isPresenterSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMain
   return presenterWin.isSender(event.sender) && isTrustedAppFrame(event.senderFrame);
 }
 
-function isCardsHudEvent(event: Electron.IpcMainEvent): boolean {
+function isCardsHudEvent(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
   return isCardsHudSender(event.sender) && isTrustedAppFrame(event.senderFrame);
 }
 
@@ -3215,27 +3312,82 @@ function assertIpcSender(event: Electron.IpcMainInvokeEvent, policy: IpcSenderPo
   const allowed =
     policy === 'prep'
       ? isPrepSender(event)
-      : policy === 'prep-or-mini'
-        ? isPrepSender(event) || isMiniSender(event)
-        : policy === 'prep-or-presenter'
-          ? isPrepSender(event) || isPresenterSender(event)
-          : policy === 'mini-or-presenter'
-            ? isMiniSender(event) || isPresenterSender(event)
-            : policy === 'prep-mini-presenter'
-              ? isPrepSender(event) || isMiniSender(event) || isPresenterSender(event)
-              : policy === 'prep-mini-presenter-stage'
-                ? isPrepSender(event) || isMiniSender(event) || isPresenterSender(event) || isStageEvent(event)
-                : policy === 'stage'
-              ? isStageEvent(event)
-              : policy === 'stage-or-presenter'
-                ? isStageEvent(event) || isPresenterSender(event)
-                : policy === 'presenter'
-                  ? isPresenterSender(event)
-                  : isKnownAppWebContents(event.sender);
+      : policy === 'hud'
+        ? isCardsHudEvent(event)
+        : policy === 'prep-or-mini'
+          ? isPrepSender(event) || isMiniSender(event)
+          : policy === 'prep-or-presenter'
+            ? isPrepSender(event) || isPresenterSender(event)
+            : policy === 'mini-or-presenter'
+              ? isMiniSender(event) || isPresenterSender(event)
+              : policy === 'prep-mini-presenter'
+                ? isPrepSender(event) || isMiniSender(event) || isPresenterSender(event)
+                : policy === 'prep-mini-presenter-stage'
+                  ? isPrepSender(event) || isMiniSender(event) || isPresenterSender(event) || isStageEvent(event)
+                  : policy === 'stage'
+                    ? isStageEvent(event)
+                    : policy === 'stage-or-presenter'
+                      ? isStageEvent(event) || isPresenterSender(event)
+                      : policy === 'presenter'
+                        ? isPresenterSender(event)
+                        : isKnownAppWebContents(event.sender);
   if (!allowed) {
     console.warn(`[security] blocked IPC ${channel} from unauthorized window`);
     throw new Error(`Unauthorized IPC sender for ${channel}`);
   }
+}
+
+const CROSS_STORE_PREP_CHANNELS = new Set<string>([
+  'prep:prepare',
+  'prep:sync',
+  'prep:regenerate-slide',
+  'prep:update-cards',
+  'prep:set-timing',
+  'prep:set-budget',
+  'prep:rewrite-scripts',
+  'prep:apply-rehearsal',
+  'prep:set-wiki',
+  'prep:assign-deck-wiki',
+  'prep:run-fact-check',
+  'prep:send-script-chat',
+  'prep:interject-script-chat',
+  'prep:undo-script-turn',
+  'prep:restore-script-revision',
+  'prep:rewrite-slide-cards',
+  'prep:generate-deck-scripts',
+]);
+
+function awaitPendingInits(promises: ReadonlyArray<Promise<void> | null>): Promise<void> | null {
+  const pending = promises.filter((p): p is Promise<void> => p !== null);
+  return pending.length > 0 ? Promise.all(pending).then(() => {}) : null;
+}
+
+function waitForStoreInit(channel: string): Promise<void> | null {
+  if (channel.startsWith('studio:')) {
+    return awaitPendingInits([studioInitReady, wikiInitReady, assetsInitReady]);
+  }
+  if (CROSS_STORE_PREP_CHANNELS.has(channel)) {
+    return awaitPendingInits([studioInitReady, wikiInitReady]);
+  }
+  if (channel.startsWith('wiki:')) {
+    return awaitPendingInits(
+      channel === 'wiki:delete' ? [wikiInitReady, studioInitReady, assetsInitReady] : [wikiInitReady],
+    );
+  }
+  if (channel.startsWith('meeting:')) {
+    return awaitPendingInits(
+      channel === 'meeting:get-state' || channel === 'meeting:get' || channel === 'meeting:open'
+        ? [meetingInitReady]
+        : [meetingInitReady, wikiInitReady],
+    );
+  }
+  if (channel.startsWith('assets:')) {
+    return awaitPendingInits([assetsInitReady, wikiInitReady]);
+  }
+  if (channel === 'data:get-storage' || channel === 'data:clear-storage') {
+    return awaitPendingInits([studioInitReady, wikiInitReady, meetingInitReady, assetsInitReady]);
+  }
+  return null;
 }
 
 function handleIpc<Args extends unknown[], R>(
@@ -3245,12 +3397,20 @@ function handleIpc<Args extends unknown[], R>(
 ): void {
   ipcMain.handle(channel, (event, ...args) => {
     assertIpcSender(event, policy, channel);
+    const wait = waitForStoreInit(channel);
+    if (wait) {
+      return wait.then(() => handler(event, ...(args as Args)));
+    }
     return handler(event, ...(args as Args));
   });
 }
 
 function registerIpc() {
   handleIpc('any-app', 'ui:locale', () => uiLocale());
+  ipcMain.on('ui:locale-sync', (event) => {
+    event.returnValue = isTrustedAppFrame(event.senderFrame) ? uiLocale() : 'zh-CN';
+  });
+  handleIpc('hud', 'hud:get-status', () => hudStatus());
   ipcMain.on('hud:resize', (event, height: number) => {
     if (!isCardsHudEvent(event)) return;
     if (typeof height !== 'number' || !Number.isFinite(height)) return;
@@ -3795,14 +3955,21 @@ function registerIpc() {
       onWikisChanged: () => wiki.reloadAfterStorageCleanup(),
       onCustomStylesChanged: async () => {
         invalidateStyleCache();
+        clearStudioProtocolCaches();
         await studio.reloadAfterStorageCleanup();
       },
       onAssetsChanged: () => assets.reloadFromDisk().then(() => undefined),
     },
   });
   handleIpc('prep', 'data:get-storage', () => getStorageOverview(dataManagerOpts()));
-  handleIpc('prep', 'data:clear-storage', (_event, category: import('./types').StorageCleanupCategory | 'allCaches') =>
-    clearStorageCategory(category, dataManagerOpts()),
+  handleIpc(
+    'prep',
+    'data:clear-storage',
+    async (_event, category: import('./types').StorageCleanupCategory | 'allCaches') => {
+      const res = await clearStorageCategory(category, dataManagerOpts());
+      clearStudioProtocolCaches();
+      return res;
+    },
   );
   handleIpc('prep', 'data:open-dir', () => openAppDataDirectory());
   handleIpc(
@@ -4244,6 +4411,7 @@ function registerIpc() {
       derivedPreviewDeckId = null;
     }
     await studio.deleteProject(id);
+    clearStudioProtocolCaches();
     const studioState = await studio.state();
     const stillExists = studioState.projects.some((p) => p.id === id);
     if (!stillExists) {
@@ -4303,7 +4471,11 @@ function registerIpc() {
   handleIpc('prep', 'studio:attach-design-sources', (_event, filePaths: string[]) =>
     studio.attachDesignSourceFiles(filePaths),
   );
-  handleIpc('prep', 'studio:publish-template', (_event, projectId?: string) => studio.publishTemplate(projectId));
+  handleIpc('prep', 'studio:publish-template', async (_event, projectId?: string) => {
+    const res = await studio.publishTemplate(projectId);
+    clearStudioProtocolCaches();
+    return res;
+  });
   handleIpc('prep', 'studio:open-template-workspace', (_event, styleId: PptStyleId) =>
     studio.openTemplateWorkspace(styleId),
   );
@@ -4313,7 +4485,11 @@ function registerIpc() {
   handleIpc('prep', 'studio:rename-custom-style', (_event, styleId: PptStyleId, name: string) =>
     studio.renameCustomStyle(styleId, name),
   );
-  handleIpc('prep', 'studio:delete-custom-style', (_event, styleId: PptStyleId) => studio.deleteCustomStyle(styleId));
+  handleIpc('prep', 'studio:delete-custom-style', async (_event, styleId: PptStyleId) => {
+    const res = await studio.deleteCustomStyle(styleId);
+    clearStudioProtocolCaches();
+    return res;
+  });
   handleIpc('prep', 'studio:export-custom-style', async (_event, styleId: PptStyleId) => {
     const detail = studio.getStyleDetail(styleId);
     if (!detail || detail.source !== 'custom') {
@@ -4339,13 +4515,18 @@ function registerIpc() {
     };
     const result = prepWindow ? await dialog.showOpenDialog(prepWindow, options) : await dialog.showOpenDialog(options);
     if (result.canceled || result.filePaths.length === 0) return null;
-    return studio.importCustomStyle(result.filePaths[0], 'ask');
+    const imported = await studio.importCustomStyle(result.filePaths[0], 'ask');
+    clearStudioProtocolCaches();
+    return imported;
   });
   handleIpc(
     'prep',
     'studio:import-custom-style',
-    (_event, filePath: string, conflictStrategy?: 'ask' | 'copy' | 'overwrite') =>
-      studio.importCustomStyle(filePath, conflictStrategy ?? 'ask'),
+    async (_event, filePath: string, conflictStrategy?: 'ask' | 'copy' | 'overwrite') => {
+      const imported = await studio.importCustomStyle(filePath, conflictStrategy ?? 'ask');
+      clearStudioProtocolCaches();
+      return imported;
+    },
   );
   handleIpc('prep', 'studio:list-playbooks', () => studio.listPlaybooks());
   handleIpc('prep', 'studio:rename-custom-playbook', (_event, playbookId: string, name: string) =>
@@ -5322,6 +5503,7 @@ app.whenReady().then(async () => {
   installApplicationMenu();
   subscribeUiLocale(() => {
     invalidateStyleCache();
+    clearStudioProtocolCaches();
     installApplicationMenu();
     presenterWin.refreshTitle();
     stage.refreshTitle();
@@ -5372,6 +5554,9 @@ app.whenReady().then(async () => {
   assets.on('notice', ({ kind, text }: { kind: 'success' | 'info' | 'warning' | 'error'; text: string }) => {
     prep.pushNotice(kind, text);
   });
+  prep.on('notice', (notice) => {
+    sendTo(prepWindow, 'app-notice', notice);
+  });
   prep.on('changed', (state) => {
     if ((prep.deck?.id ?? null) !== lastPrepDeckId) {
       lastPrepDeckId = prep.deck?.id ?? null;
@@ -5402,6 +5587,7 @@ app.whenReady().then(async () => {
     lastPointerSyncEligible = false;
     clearStagePointer();
     presenterWin.close();
+    presenterWin.resetCrashBreaker();
     if (!quitting && (tempUnmirrorSession || tempUnmirrorSwitching)) {
       void restoreTempMirrorMode({ reason: 'stage-close' }).catch((err) => {
         console.warn('[display] stage-close restoreTempMirrorMode failed:', err);
@@ -5423,11 +5609,15 @@ app.whenReady().then(async () => {
     pushHudStatus();
     pushLiveState();
   });
-  follower.on('beat', (beat: number) => sendTo(cardsHud, 'hud-beat-at', beat));
-  follower.on('changed', () => sendTo(cardsHud, 'hud-status', hudStatus()));
+  follower.on('beat', (beat: number) => sendToVisible(cardsHud, 'hud-beat-at', beat));
+  follower.on('changed', () => {
+    if (cardsHud && !cardsHud.isDestroyed() && cardsHud.isVisible()) {
+      sendTo(cardsHud, 'hud-status', hudStatus());
+    }
+  });
   meeting.on('changed', (state) => {
     sendTo(prepWindow, 'meeting-state', state);
-    sendTo(miniWindow, 'meeting-state', state);
+    sendToVisible(miniWindow, 'meeting-state', state);
     pushHudStatus();
     pushLiveState();
   });
@@ -5438,7 +5628,7 @@ app.whenReady().then(async () => {
   pacer.on('saved', (deckId: string, id: string) => sendTo(prepWindow, 'rehearsal-saved', { deckId, id }));
   pacer.on('changed', (state) => {
     sendTo(prepWindow, 'pace-state', state);
-    sendTo(miniWindow, 'pace-state', state);
+    sendToVisible(miniWindow, 'pace-state', state);
     if (pacer.paced !== wasPaced) {
       wasPaced = pacer.paced;
       hudHeight = Math.min(hudHeight, hudMaxHeight());
@@ -5446,29 +5636,70 @@ app.whenReady().then(async () => {
     }
     pushHudStatus();
   });
-  await prep.init();
-  if (quitting) return;
-  await studio.init();
-  if (quitting) return;
-  await Promise.all([
-    wiki.init().then(() => {
-      wikiInitSucceeded = true;
-    }).catch((err) => {
-      console.error('[wiki] init failed:', err);
-    }),
-    meeting.init().catch((err) => {
-      console.error('[meeting] init failed:', err);
-    }),
-  ]);
-  if (quitting) return;
-  syncAssetVisionConfig();
-  await assets.init().catch((err) => {
-    console.error('[assets] init failed:', err);
-  });
-  if (quitting) return;
 
-  createHud();
-  createMiniWindow();
+  // Start store initializations in the background immediately while opening prepWindow,
+  // avoiding a 5-stage cold-start waterfall before first paint. Any IPC handler invoked
+  // before its store finishes awaits the corresponding init readiness promise.
+  syncAssetVisionConfig();
+  void prep.init().catch((err) => {
+    console.error('[prep] init failed:', err);
+  });
+  const studioInit = studio
+    .init()
+    .then(async () => {
+      if (quitting) return;
+      const state = await studio.state();
+      if (!quitting) sendTo(prepWindow, 'studio-state', state);
+    })
+    .catch((err) => {
+      console.error('[studio] init failed:', err);
+    })
+    .finally(() => {
+      studioInitReady = null;
+    });
+  studioInitReady = studioInit;
+  const wikiInit = wiki
+    .init()
+    .then(() => {
+      wikiInitSucceeded = true;
+      if (!quitting) sendTo(prepWindow, 'wiki-state', wiki.state());
+    })
+    .catch((err) => {
+      console.error('[wiki] init failed:', err);
+    })
+    .finally(() => {
+      wikiInitReady = null;
+    });
+  wikiInitReady = wikiInit;
+  const meetingInit = meeting
+    .init()
+    .then(() => {
+      if (!quitting) {
+        const st = meeting.state();
+        sendTo(prepWindow, 'meeting-state', st);
+        sendToVisible(miniWindow, 'meeting-state', st);
+      }
+    })
+    .catch((err) => {
+      console.error('[meeting] init failed:', err);
+    })
+    .finally(() => {
+      meetingInitReady = null;
+    });
+  meetingInitReady = meetingInit;
+  const assetsInit = assets
+    .init()
+    .then(() => {
+      if (!quitting) sendTo(prepWindow, 'assets-state', assets.getAssetsState());
+    })
+    .catch((err) => {
+      console.error('[assets] init failed:', err);
+    })
+    .finally(() => {
+      assetsInitReady = null;
+    });
+  assetsInitReady = assetsInit;
+
   registerShortcuts();
   showPrepWindow();
   // Startup handles the first activation. Later Dock clicks & second-instance launches can now safely open the UI.
@@ -5586,7 +5817,6 @@ app.on('before-quit', (event) => {
     presenterWin.close();
     follower.sync(null);
     prep.stop();
-    assets.shutdown();
     const restoreMirrorOnQuit: Promise<unknown> = needsMirrorRestoreOnQuit
       ? Promise.race([
           restoreTempMirrorMode({ silent: true, reason: 'quit' }).catch((err) => {
@@ -5605,6 +5835,7 @@ app.on('before-quit', (event) => {
       deckScript.shutdown(),
       studio.suspendSlideJobOnQuit().finally(() => studio.stop()),
       wiki.shutdown(),
+      assets.shutdown(),
       flushSettingsWrites(),
     ]);
   } catch (err) {

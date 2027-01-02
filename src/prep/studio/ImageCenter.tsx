@@ -22,15 +22,11 @@ import type {
   WikiSummary,
 } from '../../../electron/types';
 import { api } from '../../api';
-import {
-  AssetBrowser,
-  AssetPickerModal,
-  AssetSelect,
-  AssetUploadModal,
-  useOptionalAssetLibraryContext,
-  type AssetSelectOption,
-  type StagedUploadItem,
-} from '../assets';
+import { AssetBrowser } from '../assets/AssetBrowser';
+import { useOptionalAssetLibraryContext } from '../assets/AssetLibraryContext';
+import { AssetPickerModal } from '../assets/AssetPickerModal';
+import { AssetSelect, type AssetSelectOption } from '../assets/AssetSelect';
+import { AssetUploadModal, type StagedUploadItem } from '../assets/AssetUploadModal';
 import { SegmentedTabs } from '../shared/OverviewControls';
 import { formatVideoDuration, verifyAndCommitStagedVideo } from './videoPoster';
 

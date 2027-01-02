@@ -19,7 +19,14 @@ import {
   runAgentTurn,
 } from './llm-agent';
 import { isLocalEndpoint } from './llm-json';
-import { indexPassages, splitPassagesWithLocators, topPassagesScored } from './recall';
+import {
+  hasPassagesForSource,
+  indexPassages,
+  sourcePassagesTotalChars,
+  splitPassagesWithLocators,
+  topPassagesScored,
+  topPassagesScoredForSource,
+} from './recall';
 import {
   activeCardModel,
   activeLlmProvider,
@@ -54,6 +61,7 @@ import {
   detectSimilarQaItems,
   hydrateWikiRecallRawIndex,
   isPlaceholderPage,
+  MAX_RAW_INDEX_CHARS_PER_SOURCE,
   newItemId,
   readWikiRawFile,
   renderQaBankMarkdown,
@@ -131,7 +139,7 @@ const MAX_ATTACHMENT_TEXT_CHARS = 8_000;
 const AGY_WIKI_TOOL_MAX_CHARS = 3_400;
 const DEFAULT_WIKI_PAGE_MAX_CHARS = 6_000;
 const DEFAULT_RAW_SOURCE_MAX_CHARS = 4_800;
-export const WIKI_STREAM_EMIT_THROTTLE_MS = 24;
+export const WIKI_STREAM_EMIT_THROTTLE_MS = 55;
 
 export function buildWikiChatScopeKey(scope: WikiChatScope = {}): string {
   return `${scope.wiki !== false ? '1' : '0'}${scope.raw !== false ? '1' : '0'}${scope.qa !== false ? '1' : '0'}`;
@@ -1415,30 +1423,57 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
           throw new Error(tr('未找到原始资料 {0}', argSourceId));
         }
         rawSourceMeta = { id: src.id, name: src.name };
-        const rawText = (await readWikiRawFile(wiki.id, src.relPath).catch(() => '')).trim();
         const queryThreshold = isAgyCli ? AGY_WIKI_TOOL_MAX_CHARS : 4_000;
         let matchedLocator: string | undefined;
-        if (!rawText) {
-          fullText = tr('（原始资料内容为空或无法读取）');
-        } else if (argQuery && rawText.length > queryThreshold) {
-          const located = splitPassagesWithLocators(rawText, { size: 600, sourceLabel: src.name });
-          const idx = indexPassages(
-            located.map((c) => ({
-              source: src.id,
-              text: c.text,
-              ...(c.locator ? { locator: c.locator } : {}),
-              ...(c.heading ? { heading: c.heading } : {}),
-            })),
-          );
-          const matched = topPassagesScored(idx, argQuery, 6);
-          if (matched.length > 0) {
-            matchedLocator = matched[0].passage.locator;
-            fullText = matched.map((p) => p.passage.text).join('\n\n…\n\n');
+        let resolvedFromBundleIndex = false;
+        let searchedBundleIndex = false;
+
+        if (
+          argQuery &&
+          (src.chars === 0 || src.chars > queryThreshold) &&
+          src.chars <= MAX_RAW_INDEX_CHARS_PER_SOURCE
+        ) {
+          if (!bundle.rawIndex && wiki.rawSources.length > 0) {
+            await hydrateWikiRecallRawIndex(bundle, wiki).catch(() => {});
+          }
+          if (bundle.rawIndex && hasPassagesForSource(bundle.rawIndex, src.id)) {
+            const indexedChars = sourcePassagesTotalChars(bundle.rawIndex, src.id);
+            if (indexedChars > queryThreshold || src.chars > queryThreshold) {
+              searchedBundleIndex = true;
+              const matched = topPassagesScoredForSource(bundle.rawIndex, src.id, argQuery, 6);
+              if (matched.length > 0) {
+                matchedLocator = matched[0].passage.locator;
+                fullText = matched.map((p) => p.passage.text).join('\n\n…\n\n');
+                resolvedFromBundleIndex = true;
+              }
+            }
+          }
+        }
+
+        if (!resolvedFromBundleIndex) {
+          const rawText = (await readWikiRawFile(wiki.id, src.relPath).catch(() => '')).trim();
+          if (!rawText) {
+            fullText = tr('（原始资料内容为空或无法读取）');
+          } else if (argQuery && rawText.length > queryThreshold && !searchedBundleIndex) {
+            const located = splitPassagesWithLocators(rawText, { size: 600, sourceLabel: src.name });
+            const idx = indexPassages(
+              located.map((c) => ({
+                source: src.id,
+                text: c.text,
+                ...(c.locator ? { locator: c.locator } : {}),
+                ...(c.heading ? { heading: c.heading } : {}),
+              })),
+            );
+            const matched = topPassagesScored(idx, argQuery, 6);
+            if (matched.length > 0) {
+              matchedLocator = matched[0].passage.locator;
+              fullText = matched.map((p) => p.passage.text).join('\n\n…\n\n');
+            } else {
+              fullText = rawText;
+            }
           } else {
             fullText = rawText;
           }
-        } else {
-          fullText = rawText;
         }
         mergeRetrievalHits([
           {
@@ -1820,6 +1855,9 @@ export async function runWikiChatTurn(params: RunWikiChatTurnParams): Promise<Wi
       }
     }
 
+    if (emitTimer !== null && !emitStopped) {
+      emitSnapshot();
+    }
     emitStopped = true;
     cancelPendingEmit();
     closeThinking(false);

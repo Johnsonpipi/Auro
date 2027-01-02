@@ -1,7 +1,8 @@
 import { discoverStudioTools } from './test-support/mcp-discovery';
+import { writeNodeCliMock } from './test-support/cli-mock';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -14,6 +15,7 @@ import {
   runAgyAcpTurn,
   withAgyJsonSession,
 } from './agy-cli';
+import { resolveCliSpawnCommand } from './cli-runtime';
 import {
   baseCodexExecArgs,
   buildCodexResumeArgs,
@@ -179,7 +181,7 @@ test('resolveAgyUpstreamRetryEffort downgrades high/default efforts on 400 only 
 // ── Headless stream-json, Persistent Multi-Turn Sessions, Pacing & Keepalive ─
 
 test('generateJsonViaAgyCli uses stream-json NDJSON stdin protocol with strict settings and cleans up temp files', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-json.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-agy-json.mjs');
   const capturePath = path.join(tmpRoot, 'agy-json-capture.json');
 
   const script = `#!/usr/bin/env node
@@ -206,8 +208,7 @@ console.log(JSON.stringify({
 }));
 `;
 
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
 
   let seenUsage: { inputTokens: number; outputTokens: number; cachedInputTokens?: number; cacheCreationTokens?: number } | undefined;
   const out = await generateJsonViaAgyCli<{ summary: string; count: number }>(
@@ -286,7 +287,7 @@ console.log(JSON.stringify({
 
 test('withAgyJsonSession keeps one persistent agy process across multi-turn structured JSON calls with streaming deltas', async () => {
   const mockDir = await mkdtemp(path.join(tmpRoot, 'mock-agy-session-'));
-  const mockBin = path.join(mockDir, 'agy');
+  const mockBinPath = path.join(mockDir, 'agy');
   const capturePath = path.join(mockDir, 'session-capture.json');
 
   const script = `#!/usr/bin/env node
@@ -351,8 +352,7 @@ rl.on('close', () => {
   fs.writeFileSync(capturePath, JSON.stringify({ pid: process.pid, turns }, null, 2));
 });
 `;
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
 
   const streamedTurn1: string[] = [];
   const usages: Array<{ inputTokens: number; outputTokens: number }> = [];
@@ -423,25 +423,28 @@ test('real local agy binary accepts stream-json headless flags & strict settings
   // Pass --server so real agy executes full flag, --input-format/--output-format,
   // and inline --settings JSON validation (~60ms) without cold-booting a 6.7s
   // headless language-server conversation on empty stdin.
-  const check = spawnSync(
-    realBin,
-    [
-      '--input-format',
-      'stream-json',
-      '--output-format',
-      'stream-json',
-      '--disable-slash-commands',
-      '--sandbox',
-      '--settings',
-      JSON.stringify({
-        agentMode: '',
-        toolPermission: 'strict',
-        permissions: { deny: ['command(*)', 'write_file(*)', 'read_file(*)', 'read_url(*)', 'mcp(*)'] },
-      }),
-      '--server',
-    ],
-    { input: '', encoding: 'utf8', timeout: 10_000 },
-  );
+  const spec = resolveCliSpawnCommand(realBin, [
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
+    '--disable-slash-commands',
+    '--sandbox',
+    '--settings',
+    JSON.stringify({
+      agentMode: '',
+      toolPermission: 'strict',
+      permissions: { deny: ['command(*)', 'write_file(*)', 'read_file(*)', 'read_url(*)', 'mcp(*)'] },
+    }),
+    '--server',
+  ]);
+  const check = spawnSync(spec.command, spec.args, {
+    input: '',
+    encoding: 'utf8',
+    timeout: 10_000,
+    windowsVerbatimArguments: spec.windowsVerbatimArguments,
+    windowsHide: spec.windowsHide,
+  });
   const out = `${check.stderr || ''}\n${check.stdout || ''}`;
   assert.doesNotMatch(
     out,
@@ -455,11 +458,10 @@ test('real local agy binary accepts stream-json headless flags & strict settings
 });
 
 test('generateJsonViaAgyCli serializes concurrent calls with pacing and studioBatchConcurrency caps antigravity-cli to 1', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-serial.mjs');
   const logPath = path.join(tmpRoot, 'agy-serial-log.ndjson');
 
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-serial.mjs'),
     `#!/usr/bin/env node
 import fs from 'node:fs';
 let stdin = '';
@@ -471,9 +473,7 @@ await new Promise((r) => setTimeout(r, 40));
 fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ phase: 'end', tag, ts: Date.now() }) + '\\n');
 console.log(JSON.stringify({ event: 'result', status: 'SUCCESS', result: { structured_output: { tag } } }));
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   // Launch 2 calls simultaneously + 1 aborted queued call:
   // - p2 must reject IMMEDIATELY on abort (without waiting for p1 to finish!)
@@ -531,9 +531,8 @@ console.log(JSON.stringify({ event: 'result', status: 'SUCCESS', result: { struc
 });
 
 test('generateJsonViaAgyCli rejects promptly on mid-flight abort or error after execution has started', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-midflight-abort.mjs');
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-midflight-abort.mjs'),
     `#!/usr/bin/env node
 let stdin = '';
 for await (const c of process.stdin) stdin += c.toString('utf8');
@@ -549,9 +548,7 @@ if (text.includes('MODE_SLEEP')) {
   console.log(JSON.stringify({ event: 'result', status: 'SUCCESS', result: { structured_output: { ok: true } } }));
 }
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   // 1. Mid-flight abort AFTER child process has already started must reject promptly (never hang forever!)
   const ac1 = new AbortController();
@@ -595,9 +592,8 @@ if (text.includes('MODE_SLEEP')) {
 });
 
 test('runAgyAcpTurn resets session/prompt inactivity timeout when activity pulses arrive', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-keepalive.mjs');
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-keepalive.mjs'),
     `#!/usr/bin/env node
 import readline from 'node:readline';
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
@@ -618,9 +614,7 @@ rl.on('line', (line) => {
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   let touch: (() => void) | null = null;
   const pulse = setInterval(() => touch?.(), 40);
@@ -645,11 +639,9 @@ rl.on('line', (line) => {
 // ── Channel Checks, Model Listing & 400 Auto-Retry ───────────────────────────
 
 test('testStudioAgentChannel({ engine: "antigravity-cli" }) checks version, acp support, and login status', async () => {
-  const mockOk = path.join(tmpRoot, 'mock-agy-check-ok.mjs');
-  const mockAuthFail = path.join(tmpRoot, 'mock-agy-check-auth-fail.mjs');
-  await Promise.all([
-    writeFile(
-      mockOk,
+  const [mockOk, mockAuthFail] = await Promise.all([
+    writeNodeCliMock(
+      path.join(tmpRoot, 'mock-agy-check-ok.mjs'),
       `#!/usr/bin/env node
 const a = process.argv.slice(2);
 if (a[0] === '--version') { console.log('agy 2.4.0'); process.exit(0); }
@@ -670,10 +662,9 @@ for await (const line of rl) {
   console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
 }
 `,
-      { mode: 0o755 },
     ),
-    writeFile(
-      mockAuthFail,
+    writeNodeCliMock(
+      path.join(tmpRoot, 'mock-agy-check-auth-fail.mjs'),
       `#!/usr/bin/env node
 const a = process.argv.slice(2);
 if (a[0] === '--version') { console.log('agy 2.4.0'); process.exit(0); }
@@ -681,7 +672,6 @@ if (a[0] === 'acp' && a[1] === '--help') { console.log('Usage: agy acp'); proces
 if (a[0] === 'models') { console.error('Authentication required. Run agy login.'); process.exit(1); }
 process.exit(1);
 `,
-      { mode: 0o755 },
     ),
   ]);
 
@@ -706,9 +696,8 @@ process.exit(1);
 });
 
 test('listAgyModels reads authoritative ACP configOptions models and merges per-model efforts', async () => {
-  const mockAcpModels = path.join(tmpRoot, 'mock-agy-list-acp.mjs');
-  await writeFile(
-    mockAcpModels,
+  const mockAcpModels = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-list-acp.mjs'),
     `#!/usr/bin/env node
 import readline from 'node:readline';
 if (process.argv[2] === 'models') {
@@ -757,9 +746,7 @@ rl.on('line', (line) => {
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockAcpModels, 0o755);
 
   const acpRes = await listAgyModels({ agyBin: mockAcpModels });
   assert.deepEqual(acpRes, [
@@ -821,11 +808,10 @@ rl.on('line', (line) => {
 });
 
 test('listAgyModels extracts per-model efforts directly from ACP models.availableModels and sends session/close', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-avail-models.mjs');
   const capturePath = path.join(tmpRoot, 'agy-avail-capture.json');
 
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-avail-models.mjs'),
     `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -881,9 +867,7 @@ rl.on('line', (line) => {
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   const models = await listAgyModels({ agyBin: mockBin });
   assert.deepEqual(models, [
@@ -917,11 +901,13 @@ test('Antigravity rejects unavailable, unauthenticated or empty models without e
   ] as const;
   await Promise.all(
     cases.map(async ([output, code, expected], idx) => {
-      const mock = path.join(tmpRoot, `model-failure-${idx}.mjs`);
-      await writeFile(mock, `#!/usr/bin/env node
+      const mock = await writeNodeCliMock(
+        path.join(tmpRoot, `model-failure-${idx}.mjs`),
+        `#!/usr/bin/env node
 if (process.argv[2] === 'models') { console.log(${JSON.stringify(output)}); process.exit(${code}); }
 console.log('agy 1.6.4');
-`, { mode: 0o755 });
+`,
+      );
       await assert.rejects(testStudioAgentChannel({ engine: 'antigravity-cli', agyBin: mock }), (err: Error) => {
         assert.match(err.message, expected);
         assert.doesNotMatch(err.message, /secret|https?:/);
@@ -932,10 +918,9 @@ console.log('agy 1.6.4');
 });
 
 test('antigravity-cli auto-retries once in fresh session on INVALID_ARGUMENT 400 before mutations, caps at 1 retry, and skips retry after mutations', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-400-retry.mjs');
   const logPath = path.join(tmpRoot, 'agy-400-retry-log.jsonl');
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-400-retry.mjs'),
     `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -1082,9 +1067,7 @@ rl.on('line', async (line) => {
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   const prevBin = process.env.AGY_BIN;
   const prevSettingsRoot = process.env.SETTINGS_TEST_ROOT;

@@ -10,13 +10,10 @@ import type {
   StudioAssetRef,
   WikiSummary,
 } from '../../../electron/types';
-import {
-  AssetPickerModal,
-  assetToStudioRef,
-  resolveSafeAssetUrl,
-  useAssetMention,
-  useOptionalAssetLibraryContext,
-} from '../assets';
+import { useOptionalAssetLibraryContext } from '../assets/AssetLibraryContext';
+import { assetToStudioRef, resolveSafeAssetUrl } from '../assets/assetUrl';
+import { LazyAssetPickerModal as AssetPickerModal } from './LazyAssetPickerModal';
+import { useLazyAssetMention as useAssetMention } from './useLazyAssetMention';
 import { CanvasFloat } from './CanvasFloat';
 import { resolveSlotDefaultKind } from './ImageCenter';
 import type { InlineAttachmentEditorHandle } from './InlineAttachmentEditor';

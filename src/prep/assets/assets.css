@@ -902,6 +902,25 @@
   background: transparent;
   box-shadow: none;
   overflow: visible;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+
+.ast-browser.is-compact .ast-card {
+  contain-intrinsic-size: auto 150px;
+}
+
+.ast-card.is-icon-wall {
+  contain-intrinsic-size: auto 168px;
+}
+
+.ast-card.is-list {
+  contain-intrinsic-size: auto 56px;
+}
+
+.ast-card.is-menu-open,
+.ast-card.is-dragging {
+  content-visibility: visible;
 }
 
 .ast-card__plinth {
@@ -1039,10 +1058,8 @@
   height: 20px;
   padding: 0 7px;
   border-radius: 6px;
-  background: rgb(24 24 27 / 74%);
+  background: rgb(24 24 27 / 88%);
   color: #ffffff;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   font-size: var(--type-micro);
   line-height: 1;
   font-weight: 500;
@@ -1109,9 +1126,7 @@
   height: 16px;
   border-radius: 4.5px;
   border: 1px solid color-mix(in srgb, var(--ast-ink) 26%, var(--ast-control-border-hover));
-  background: color-mix(in srgb, var(--ast-card-solid) 86%, transparent);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
+  background: color-mix(in srgb, var(--ast-card-solid) 94%, transparent);
   box-shadow: 0 1px 2px rgb(15 23 42 / 10%);
   color: transparent;
   display: inline-flex;
@@ -1148,9 +1163,7 @@
   padding: 0;
   border-radius: 4.5px;
   border: 1px solid color-mix(in srgb, var(--ast-ink) 26%, var(--ast-control-border-hover));
-  background: color-mix(in srgb, var(--ast-card-solid) 86%, transparent);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
+  background: color-mix(in srgb, var(--ast-card-solid) 94%, transparent);
   box-shadow: 0 1px 2px rgb(15 23 42 / 10%);
   color: transparent;
   display: inline-flex;
@@ -1324,14 +1337,12 @@
   padding: 0 10px;
   border-radius: 7px;
   border: 1px solid var(--ast-card-border);
-  background: color-mix(in srgb, var(--popover) 94%, transparent);
+  background: color-mix(in srgb, var(--popover) 97%, transparent);
   color: var(--ast-ink);
   box-shadow: 0 3px 10px -3px rgb(15 23 42 / 16%);
   font: 500 var(--type-xs)/1 var(--font-sans);
   white-space: nowrap;
   cursor: pointer;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
 }
 

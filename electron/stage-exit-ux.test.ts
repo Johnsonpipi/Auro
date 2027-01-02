@@ -424,9 +424,9 @@ test('main.ts, types.ts, prep/main.tsx, and mini controller wire stageActive, st
   // 3. prepWindow Escape handler exits active Stage outside inputs and Ant Design overlays
   assert.match(
     prepSrc,
-    /live\.stageActive\s*&&\s*e\.key\s*===\s*'Escape'\s*&&\s*!e\.defaultPrevented\s*&&\s*!document\.querySelector\([\s\S]*?\.ant-modal-wrap:not\(\[style\*="display: none"\]\)[\s\S]*?\.ant-drawer-open[\s\S]*?\.ant-popover:not\(\.ant-popover-hidden\)[\s\S]*?\.ant-dropdown:not\(\.ant-dropdown-hidden\)[\s\S]*?\)\s*\)\s*\{\s*e\.preventDefault\(\);\s*api\.closeStage\(\);\s*return;\s*\}/,
+    /live\.stageActive\s*&&\s*e\.key\s*===\s*'Escape'\s*&&\s*!e\.defaultPrevented\s*&&\s*(?:!hasBlockingOverlayOpen\(\)|!document\.querySelector\([\s\S]*?\.ant-modal-wrap:not\(\[style\*="display: none"\]\)[\s\S]*?\.ant-drawer-open[\s\S]*?\.ant-popover:not\(\.ant-popover-hidden\)[\s\S]*?\.ant-dropdown:not\(\.ant-dropdown-hidden\)[\s\S]*?\))\s*\)\s*\{\s*e\.preventDefault\(\);\s*api\.closeStage\(\);\s*return;\s*\}/,
   );
-  assert.match(prepSrc, /\[inDeck,\s*deck,\s*slide,\s*deckEditing,\s*settingsOpen,\s*live\.stageActive\]/);
+  assert.match(prepSrc, /\[inDeck,\s*deck,\s*slide,\s*deckEditing,\s*settingsOpen,\s*(?:lengthAsk,\s*)?live\.stageActive\]/);
 
   // 4. Mini controller tracks stageActive in sameMiniLive and shows a non-draggable "结束放映" button calling api.closeStage()
   assert.match(miniSrc, /function sameMiniLive[\s\S]*?Boolean\(a\.stageActive\)\s*!==\s*Boolean\(b\.stageActive\)/);

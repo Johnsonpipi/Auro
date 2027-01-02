@@ -395,6 +395,18 @@ export const TemplatesPage = memo(function TemplatesPage({
   }, [detailStyleId, detailReloadTick]);
 
   const detailMeta = detail ?? activeStyleSummary;
+  const detailModalOpen = Boolean(detailStyleId && detailMeta);
+  const [visitedStageStyleId, setVisitedStageStyleId] = useState<string | null>(null);
+  const detailStageMounted =
+    detailModalOpen && (detailTab === 'stage' || visitedStageStyleId === detailStyleId);
+
+  useEffect(() => {
+    if (!detailStyleId) {
+      setVisitedStageStyleId(null);
+    } else if (detailTab === 'stage' && visitedStageStyleId !== detailStyleId) {
+      setVisitedStageStyleId(detailStyleId);
+    }
+  }, [detailStyleId, detailTab, visitedStageStyleId]);
 
   // Fall back from 'sheet' to 'stage' if the opened style has no contact-sheet preview
   useEffect(() => {
@@ -1036,7 +1048,7 @@ export const TemplatesPage = memo(function TemplatesPage({
                 <span className="tpl-card__layer tpl-card__layer--mid" aria-hidden="true" />
               )}
               <div className="tpl-card__sheet">
-                <TemplateCardThumb style={style} showSheet={isList ? false : showSheet} />
+                <TemplateCardThumb style={style} showSheet={isList ? false : showSheet} paused={detailModalOpen} />
               </div>
             </div>
 
@@ -1190,7 +1202,7 @@ export const TemplatesPage = memo(function TemplatesPage({
         >
           <div className="tpl-card__deck">
             <div className="tpl-card__sheet">
-              <LazyDraftCover project={d} />
+              <LazyDraftCover project={d} paused={detailModalOpen} />
             </div>
           </div>
           {!isList && (
@@ -1706,8 +1718,12 @@ export const TemplatesPage = memo(function TemplatesPage({
                 </header>
 
                 <div ref={detailBodyRef} className={`tpl-pane__body ${detailTab === 'stage' ? 'is-stage' : ''}`}>
-                  {detailTab === 'stage' && (
-                    <div className="tpl-stage-view">
+                  {detailStageMounted && (
+                    <div
+                      className="tpl-stage-view"
+                      style={detailTab === 'stage' ? undefined : { display: 'none' }}
+                      aria-hidden={detailTab !== 'stage' || undefined}
+                    >
                       <div
                         className="tpl-stage-frame"
                         onClick={() => {
@@ -2103,7 +2119,7 @@ export const TemplatesPage = memo(function TemplatesPage({
   );
 });
 
-const TEMPLATE_THUMB_MARGIN = '600px 0px';
+const TEMPLATE_THUMB_MARGIN = '160px 0px';
 let sharedTemplateThumbObserver: IntersectionObserver | null = null;
 const templateThumbListeners = new Map<Element, (inView: boolean) => void>();
 
@@ -2138,9 +2154,11 @@ function observeTemplateThumb(el: Element, cb: (inView: boolean) => void): () =>
 const TemplateCardThumb = memo(function TemplateCardThumb({
   style,
   showSheet,
+  paused = false,
 }: {
   style: StyleCatalog;
   showSheet: boolean;
+  paused?: boolean;
 }) {
   useUiLocale();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -2172,7 +2190,7 @@ const TemplateCardThumb = memo(function TemplateCardThumb({
 
   return (
     <div ref={hostRef} style={{ width: '100%', height: '100%' }}>
-      {inView ? (
+      {inView && !paused ? (
         <iframe
           src={style.coverUrl || `studio://styles/${encodeURIComponent(style.id)}/cover.html`}
           title={tr('{0} 封面预览', style.name)}
@@ -2191,8 +2209,10 @@ const TemplateCardThumb = memo(function TemplateCardThumb({
 
 const LazyDraftCover = memo(function LazyDraftCover({
   project,
+  paused = false,
 }: {
   project: StudioProjectSummary;
+  paused?: boolean;
 }) {
   useUiLocale();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -2216,7 +2236,7 @@ const LazyDraftCover = memo(function LazyDraftCover({
 
   return (
     <div ref={hostRef} style={{ width: '100%', height: '100%' }}>
-      {inView ? (
+      {inView && !paused ? (
         <iframe
           src={`studio://project/${encodeURIComponent(project.id)}/deck/cover.html?v=${project.deckVersion || 1}`}
           title={project.title}

@@ -92,37 +92,177 @@ export function validateComposition(slide: Pick<StudioSlide, 'sectionHtml' | 'co
   return { ...dom, key, data, composition: c };
 }
 
+interface SlideViewValidationCacheEntry {
+  sectionHtml: string;
+  domain: 'chart' | 'showcase';
+  compositionRef?: StudioComposition;
+  showcaseRef?: StudioSlide['showcase'];
+  revision: number;
+  rendererVersion: string;
+  specKey: string;
+  bodyKey: string;
+  themeKey: string;
+  status: 'ready' | 'stale';
+  blocks: Array<{ id: string; kind: string }>;
+}
+
+const SLIDE_VIEW_CACHE_MAX = 256;
+const slideViewValidationCache = new Map<string, SlideViewValidationCacheEntry>();
+
+interface SourceChangedCacheEntry {
+  text: string | undefined;
+  changed: boolean;
+}
+
+const SOURCE_CHANGED_CACHE_MAX = 256;
+const sourceChangedCache = new Map<string, SourceChangedCacheEntry>();
+
+function lruTouch<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const value = map.get(key);
+  if (value !== undefined) {
+    map.delete(key);
+    map.set(key, value);
+  }
+  return value;
+}
+
+function lruPut<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 export function sourceChanged(slide: StudioSlide, brief: DeckBrief): boolean {
   const source = slide.composition?.spec.datasets[0].source;
   if (!source || ['大纲', '用户指令', '关联资料'].includes(source.name)) return false;
   const text = source.name === '补充资料' ? brief.notes : source.name === '背景' ? brief.background :
     brief.files.find(f => f.name === source.name)?.text;
-  return text === undefined || digest(text.split(/\r?\n/).slice(source.firstLine - 1, source.lastLine)) !== source.hash;
+  const key = `${source.name}\0${source.firstLine}\0${source.lastLine}\0${source.hash}`;
+  const hit = lruTouch(sourceChangedCache, key);
+  if (hit && hit.text === text) return hit.changed;
+  const changed = text === undefined || digest(text.split(/\r?\n/).slice(source.firstLine - 1, source.lastLine)) !== source.hash;
+  lruPut(sourceChangedCache, key, { text, changed }, SOURCE_CHANGED_CACHE_MAX);
+  return changed;
 }
 
 export function slideView(slide: StudioSlide, brief?: DeckBrief): StudioSlideView {
   const { composition, showcase, ...view } = slide;
   if (composition) {
-    try {
-      validateComposition(slide);
-      return { ...view, componentInfo: { domain: 'chart', status: 'ready', revision: composition.revision,
-        ...(brief && sourceChanged(slide, brief) && { sourceChanged: true }),
-        blocks: composition.spec.blocks.map(({ id, kind }) => ({ id, kind })) } };
-    } catch {
-      return { ...view, componentInfo: { domain: 'chart', status: 'stale', revision: 0, blocks: [] } };
+    const cacheKey = `chart:${slide.id}`;
+    const hit = lruTouch(slideViewValidationCache, cacheKey);
+    let status: 'ready' | 'stale';
+    let blocks: Array<{ id: string; kind: string }>;
+    if (
+      hit &&
+      hit.domain === 'chart' &&
+      hit.sectionHtml === slide.sectionHtml &&
+      hit.compositionRef === composition &&
+      hit.revision === composition.revision &&
+      hit.rendererVersion === composition.rendererVersion &&
+      hit.specKey === composition.specKey &&
+      hit.bodyKey === composition.bodyKey &&
+      hit.themeKey === composition.themeKey
+    ) {
+      status = hit.status;
+      blocks = hit.blocks;
+    } else {
+      try {
+        validateComposition(slide);
+        status = 'ready';
+        blocks = composition.spec.blocks.map(({ id, kind }) => ({ id, kind }));
+      } catch {
+        status = 'stale';
+        blocks = [];
+      }
+      lruPut(
+        slideViewValidationCache,
+        cacheKey,
+        {
+          sectionHtml: slide.sectionHtml,
+          domain: 'chart',
+          compositionRef: composition,
+          revision: composition.revision,
+          rendererVersion: composition.rendererVersion,
+          specKey: composition.specKey,
+          bodyKey: composition.bodyKey,
+          themeKey: composition.themeKey,
+          status,
+          blocks,
+        },
+        SLIDE_VIEW_CACHE_MAX,
+      );
     }
+    return status === 'ready'
+      ? {
+          ...view,
+          componentInfo: {
+            domain: 'chart',
+            status: 'ready',
+            revision: composition.revision,
+            ...(brief && sourceChanged(slide, brief) && { sourceChanged: true }),
+            blocks: blocks.map((b) => ({ ...b })),
+          },
+        }
+      : { ...view, componentInfo: { domain: 'chart', status: 'stale', revision: 0, blocks: [] } };
   }
   if (showcase) {
-    const check = validateShowcaseComposition(slide);
+    const cacheKey = `showcase:${slide.id}`;
+    const hit = lruTouch(slideViewValidationCache, cacheKey);
+    let status: 'ready' | 'stale';
+    let blocks: Array<{ id: string; kind: string }>;
+    if (
+      hit &&
+      hit.domain === 'showcase' &&
+      hit.sectionHtml === slide.sectionHtml &&
+      hit.showcaseRef === showcase &&
+      hit.revision === showcase.revision &&
+      hit.rendererVersion === showcase.rendererVersion &&
+      hit.specKey === showcase.specKey &&
+      hit.bodyKey === showcase.bodyKey &&
+      hit.themeKey === showcase.themeKey
+    ) {
+      status = hit.status;
+      blocks = hit.blocks;
+    } else {
+      const check = validateShowcaseComposition(slide);
+      if (check?.status === 'ready') {
+        status = 'ready';
+        blocks = showcase.spec.blocks.map(({ id, kind }) => ({ id, kind }));
+      } else {
+        status = 'stale';
+        blocks = [];
+      }
+      lruPut(
+        slideViewValidationCache,
+        cacheKey,
+        {
+          sectionHtml: slide.sectionHtml,
+          domain: 'showcase',
+          showcaseRef: showcase,
+          revision: showcase.revision,
+          rendererVersion: showcase.rendererVersion,
+          specKey: showcase.specKey,
+          bodyKey: showcase.bodyKey,
+          themeKey: showcase.themeKey,
+          status,
+          blocks,
+        },
+        SLIDE_VIEW_CACHE_MAX,
+      );
+    }
     return {
       ...view,
       componentInfo:
-        check?.status === 'ready'
+        status === 'ready'
           ? {
               domain: 'showcase',
               status: 'ready',
               revision: showcase.revision,
-              blocks: showcase.spec.blocks.map(({ id, kind }) => ({ id, kind })),
+              blocks: blocks.map((b) => ({ ...b })),
             }
           : { domain: 'showcase', status: 'stale', revision: 0, blocks: [] },
     };

@@ -4,7 +4,7 @@ import { accessSync, constants as fsConstants, existsSync, statSync } from 'fs';
 import { chmod, copyFile, mkdir, readFile, rename, unlink, writeFile } from 'fs/promises';
 import * as path from 'path';
 import {
-  buildCliCandidatePaths, expandCliExecutableNames, readEnvPathValue, readRegisteredWindowsPath, windowsAgyCandidates,
+  buildCliCandidatePaths, expandCliExecutableNames, invalidateCliEnvCaches, readEnvPathValue, readRegisteredWindowsPath, windowsAgyCandidates,
 } from './cli-runtime';
 import { isLocalEndpoint } from './llm-json';
 import { languagePreference, resolveUiLocale, setUiLocale, tr, type LanguagePreference } from './i18n';
@@ -1300,12 +1300,13 @@ function resolveExplicitCliPath(rawPath: string | undefined): string {
   return isExecutableFile(trimmed) ? trimmed : '';
 }
 
-export const CLI_DETECT_CACHE_TTL_MS = 30_000;
+export const CLI_DETECT_CACHE_TTL_MS = 5 * 60_000;
 const CLI_DETECT_CACHE_MAX_ENTRIES = 32;
 const cliDetectCache = new Map<string, { value: string; expiresAt: number }>();
 
 export function invalidateCliDetectionCache(): void {
   cliDetectCache.clear();
+  invalidateCliEnvCaches();
 }
 
 function cachedCliDetect(
@@ -2855,7 +2856,8 @@ async function applySettingsUpdate(patch: SettingsPatch) {
   pruneKeyCaches(stored);
   if (
     patch.studioAgent &&
-    (patch.studioAgent.cliBin !== undefined ||
+    (patch.studioAgent.engine !== undefined ||
+      patch.studioAgent.cliBin !== undefined ||
       patch.studioAgent.claudeBin !== undefined ||
       patch.studioAgent.agyBin !== undefined)
   ) {

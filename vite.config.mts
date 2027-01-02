@@ -40,11 +40,31 @@ const devCsp: Plugin = {
   transformIndexHtml: (html) => html.replace("default-src 'self'", "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self' ws:"),
 };
 
+// Renderer bundles dynamically import English locale catalogs on demand instead of bundling ~488 KB
+// of English strings into api.js / prep.js for default zh-CN boots. Main process still loads them synchronously.
+const VIRTUAL_EN_SYNC = '\0auro-renderer-en-sync';
+const VIRTUAL_STUDIO_EN_SYNC = '\0auro-renderer-studio-en-sync';
+const rendererLazyLocales: Plugin = {
+  name: 'renderer-lazy-locales',
+  enforce: 'pre',
+  resolveId(source) {
+    const normalized = source.replace(/\\/g, '/');
+    if (/(?:^|\/)locales\/en-sync(?:\.ts)?$/.test(normalized)) return VIRTUAL_EN_SYNC;
+    if (/(?:^|\/)locales\/studio-en-sync(?:\.ts)?$/.test(normalized)) return VIRTUAL_STUDIO_EN_SYNC;
+    return null;
+  },
+  load(id) {
+    if (id === VIRTUAL_EN_SYNC) return 'export function loadSyncEnglish() { return null; }\n';
+    if (id === VIRTUAL_STUDIO_EN_SYNC) return 'export function loadSyncStudioEnglish() { return null; }\n';
+    return null;
+  },
+};
+
 // Builds the windows (HUD, prep, and the hidden microphone recorder) into build/renderer, next to the compiled main process.
 export default defineConfig({
   root: 'src',
   base: './',
-  plugins: [react(), devCsp, pdfAssets()],
+  plugins: [rendererLazyLocales, react(), devCsp, pdfAssets()],
   build: {
     target: 'es2022',
     outDir: '../build/renderer',
@@ -71,10 +91,33 @@ export default defineConfig({
           ) {
             return 'vendor-react';
           }
-          if (id.includes('/node_modules/antd/')) return 'vendor-antd';
-          // Put antd's lower-level dependencies (@rc-component, @ant-design, @babel/runtime, clsx, etc.)
-          // in a single shared chunk so vendor-antd -> vendor-rc stays strictly acyclic.
-          return 'vendor-rc';
+          if (
+            id.includes('/node_modules/antd/') &&
+            !id.includes('/locale/en_US')
+          ) {
+            return 'vendor-antd';
+          }
+          // Only group antd's shared lower-level runtime deps into vendor-rc so vendor-antd -> vendor-rc
+          // stays strictly acyclic without pulling lazy-only packages (@dnd-kit, cmdk, @radix-ui, react-dropzone)
+          // into the eager prep entry.
+          if (
+            id.includes('/node_modules/@rc-component/') ||
+            id.includes('/node_modules/@ant-design/') ||
+            id.includes('/node_modules/rc-') ||
+            id.includes('/node_modules/@babel/runtime/') ||
+            id.includes('/node_modules/@emotion/') ||
+            id.includes('/node_modules/clsx/') ||
+            id.includes('/node_modules/classnames/') ||
+            id.includes('/node_modules/dayjs/') ||
+            id.includes('/node_modules/stylis/') ||
+            id.includes('/node_modules/scroll-into-view-if-needed/') ||
+            id.includes('/node_modules/compute-scroll-into-view/') ||
+            id.includes('/node_modules/resize-observer-polyfill/') ||
+            id.includes('/node_modules/throttle-debounce/')
+          ) {
+            return 'vendor-rc';
+          }
+          return undefined;
         },
       },
     },

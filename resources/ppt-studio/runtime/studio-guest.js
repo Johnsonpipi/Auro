@@ -120,15 +120,12 @@
     }
     deck-stage > section[data-studio-generating="1"] [data-aura-orb] {
       animation: studioSlideAuraDrift 7.5s ease-in-out infinite;
-      will-change: transform;
     }
     deck-stage > section[data-studio-generating="1"] [data-aura-orb-accent] {
       animation: studioSlideAuraDriftAlt 10s ease-in-out infinite;
-      will-change: transform;
     }
     deck-stage > section[data-studio-generating="1"] [data-aura-shimmer] {
       animation: studioSlideAuraShimmer 5.2s ease-in-out infinite;
-      will-change: transform, opacity;
     }
     [data-deck-thumb] section[data-studio-generating="1"] [data-aura-orb],
     [data-deck-thumb] section[data-studio-generating="1"] [data-aura-orb-accent],
@@ -181,95 +178,107 @@
   // Fast single-slide layout check (overflow & CJK 1-char orphan wrap) on the scaled live slide.
   function checkLiveSlide(sec) {
     if (!sec) return [];
-    const sr = sec.getBoundingClientRect();
-    if (!sr.width || !sr.height) return [];
-    const scale = sr.width / 1920 || 1;
-    const issues = [];
-    const range = document.createRange();
+    const hadStyleAttr = typeof sec.hasAttribute === 'function' ? sec.hasAttribute('style') : true;
+    const prevCv = sec.style ? sec.style.contentVisibility : '';
+    if (sec.style) sec.style.contentVisibility = 'visible';
+    try {
+      const sr = sec.getBoundingClientRect();
+      if (!sr.width || !sr.height) return [];
+      const scale = sr.width / 1920 || 1;
+      const issues = [];
+      const range = document.createRange();
 
-    sec.querySelectorAll('[data-studio-overflow]').forEach((el) => el.removeAttribute('data-studio-overflow'));
+      sec.querySelectorAll('[data-studio-overflow]').forEach((el) => el.removeAttribute('data-studio-overflow'));
 
-    const isBox = (cs) => {
-      if (cs.display === 'inline' || cs.display === 'contents') return false;
-      const clear = (c) => !c || c === 'transparent' || /rgba\([^)]*,\s*0\)$/.test(c);
-      if (!clear(cs.backgroundColor) || cs.backgroundImage !== 'none') return true;
-      return ['Top', 'Right', 'Bottom', 'Left'].some(
-        (k) => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none' && !clear(cs['border' + k + 'Color']),
-      );
-    };
+      const isBox = (cs) => {
+        if (cs.display === 'inline' || cs.display === 'contents') return false;
+        const clear = (c) => !c || c === 'transparent' || /rgba\([^)]*,\s*0\)$/.test(c);
+        if (!clear(cs.backgroundColor) || cs.backgroundImage !== 'none') return true;
+        return ['Top', 'Right', 'Bottom', 'Left'].some(
+          (k) => parseFloat(cs['border' + k + 'Width']) > 0 && cs['border' + k + 'Style'] !== 'none' && !clear(cs['border' + k + 'Color']),
+        );
+      };
 
-    const linesOf = (block) => {
-      const lines = [];
-      const w = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-      let t;
-      while ((t = w.nextNode())) {
-        const raw = t.nodeValue || '';
-        for (let k = 0; k < raw.length; k++) {
-          if (/\s/.test(raw[k])) continue;
-          range.setStart(t, k);
-          range.setEnd(t, k + 1);
-          const rc = range.getBoundingClientRect();
-          if (rc.width === 0 && rc.height === 0) continue;
-          const prev = lines[lines.length - 1];
-          if (!prev || Math.abs(rc.top - prev[0].top) > Math.max(8 * scale, rc.height * 0.45)) {
-            lines.push([{ c: raw[k], top: rc.top }]);
-          } else {
-            prev.push({ c: raw[k], top: rc.top });
-          }
-        }
-      }
-      return lines;
-    };
-
-    for (const el of sec.querySelectorAll('*')) {
-      const hasDirectText = Array.from(el.childNodes).some((n) => n.nodeType === 3 && (n.textContent || '').trim());
-      if (!hasDirectText) continue;
-      const cs = getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-      const r = el.getBoundingClientRect();
-      if (!r.width || !r.height) continue;
-
-      let why = null;
-      if (r.left < sr.left - 2 * scale || r.right > sr.right + 2 * scale || r.top < sr.top - 2 * scale || r.bottom > sr.bottom + 2 * scale) {
-        why = '文字超出幻灯片画布边界';
-      } else if ((el.scrollWidth - el.clientWidth) > 3 && cs.overflowX !== 'visible') {
-        why = `文字横向被裁切 ${Math.round(el.scrollWidth - el.clientWidth)}px`;
-      } else if ((el.scrollHeight - el.clientHeight) > 3 && cs.overflowY !== 'visible') {
-        why = `文字纵向被裁切 ${Math.round(el.scrollHeight - el.clientHeight)}px`;
-      } else {
-        let p = el.parentElement;
-        while (p && p !== sec) {
-          const pcs = getComputedStyle(p);
-          if (isBox(pcs)) {
-            const pr = p.getBoundingClientRect();
-            const overPx = Math.round(Math.max(r.bottom - pr.bottom, r.right - pr.right, pr.top - r.top, pr.left - r.left) / scale);
-            if (overPx > 4) {
-              why = `文字超出所在卡片/容器约 ${overPx}px`;
-              break;
+      const linesOf = (block) => {
+        const lines = [];
+        const w = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        let t;
+        while ((t = w.nextNode())) {
+          const raw = t.nodeValue || '';
+          for (let k = 0; k < raw.length; k++) {
+            if (/\s/.test(raw[k])) continue;
+            range.setStart(t, k);
+            range.setEnd(t, k + 1);
+            const rc = range.getBoundingClientRect();
+            if (rc.width === 0 && rc.height === 0) continue;
+            const prev = lines[lines.length - 1];
+            if (!prev || Math.abs(rc.top - prev[0].top) > Math.max(8 * scale, rc.height * 0.45)) {
+              lines.push([{ c: raw[k], top: rc.top }]);
+            } else {
+              prev.push({ c: raw[k], top: rc.top });
             }
           }
-          if (pcs.position === 'absolute' || pcs.position === 'fixed') break;
-          p = p.parentElement;
         }
-      }
+        return lines;
+      };
 
-      if (!why && parseFloat(cs.fontSize) >= 18 && !(cs.writingMode && cs.writingMode.startsWith('vertical')) && !el.querySelector('br')) {
-        const trimmed = (el.textContent || '').trim().replace(/\s+/g, '');
-        const cjk = (trimmed.match(/[\u4e00-\u9fff]/g) || []).length;
-        if (cjk >= 4 && cjk <= 10 && trimmed.length <= 16 && el.children.length === 0) {
-          const lines = linesOf(el);
-          if (lines.length >= 2 && lines[lines.length - 1].length === 1) {
-            why = `短标题折行掉出单字“${lines[lines.length - 1][0].c}”`;
+      for (const el of sec.querySelectorAll('*')) {
+        const hasDirectText = Array.from(el.childNodes).some((n) => n.nodeType === 3 && (n.textContent || '').trim());
+        if (!hasDirectText) continue;
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        const r = el.getBoundingClientRect();
+        if (!r.width || !r.height) continue;
+
+        let why = null;
+        if (r.left < sr.left - 2 * scale || r.right > sr.right + 2 * scale || r.top < sr.top - 2 * scale || r.bottom > sr.bottom + 2 * scale) {
+          why = '文字超出幻灯片画布边界';
+        } else if ((el.scrollWidth - el.clientWidth) > 3 && cs.overflowX !== 'visible') {
+          why = `文字横向被裁切 ${Math.round(el.scrollWidth - el.clientWidth)}px`;
+        } else if ((el.scrollHeight - el.clientHeight) > 3 && cs.overflowY !== 'visible') {
+          why = `文字纵向被裁切 ${Math.round(el.scrollHeight - el.clientHeight)}px`;
+        } else {
+          let p = el.parentElement;
+          while (p && p !== sec) {
+            const pcs = getComputedStyle(p);
+            if (isBox(pcs)) {
+              const pr = p.getBoundingClientRect();
+              const overPx = Math.round(Math.max(r.bottom - pr.bottom, r.right - pr.right, pr.top - r.top, pr.left - r.left) / scale);
+              if (overPx > 4) {
+                why = `文字超出所在卡片/容器约 ${overPx}px`;
+                break;
+              }
+            }
+            if (pcs.position === 'absolute' || pcs.position === 'fixed') break;
+            p = p.parentElement;
           }
         }
-      }
 
-      if (why) {
-        el.setAttribute('data-studio-overflow', '');
-        issues.push({ why, text: (el.textContent || '').trim().slice(0, 48) });
+        if (!why && parseFloat(cs.fontSize) >= 18 && !(cs.writingMode && cs.writingMode.startsWith('vertical')) && !el.querySelector('br')) {
+          const trimmed = (el.textContent || '').trim().replace(/\s+/g, '');
+          const cjk = (trimmed.match(/[\u4e00-\u9fff]/g) || []).length;
+          if (cjk >= 4 && cjk <= 10 && trimmed.length <= 16 && el.children.length === 0) {
+            const lines = linesOf(el);
+            if (lines.length >= 2 && lines[lines.length - 1].length === 1) {
+              why = `短标题折行掉出单字“${lines[lines.length - 1][0].c}”`;
+            }
+          }
+        }
+
+        if (why) {
+          el.setAttribute('data-studio-overflow', '');
+          issues.push({ why, text: (el.textContent || '').trim().slice(0, 48) });
+        }
+      }
+      return issues;
+    } finally {
+      if (sec.style) {
+        sec.style.contentVisibility = prevCv;
+        if (!hadStyleAttr && typeof sec.removeAttribute === 'function' && !sec.getAttribute('style')) {
+          sec.removeAttribute('style');
+        }
       }
     }
-    return issues;
   }
 
   let hoveredEl = null;
@@ -947,6 +956,9 @@
       } else {
         stage.removeAttribute('data-studio-light');
         stage.removeAttribute('data-studio-scroll');
+      }
+      if (nextMode === 'present' && params.get('mode') === 'present') {
+        stage.setAttribute('no-rail', '');
       }
     }
     if (nextMode !== 'edit') {

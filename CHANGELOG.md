@@ -13,10 +13,12 @@
 
 - Adopted a macOS optical typography scale across the workspace, scaled up shared, overview and workbench topbars with calibrated anti-squeeze reflow thresholds, and pinned the overview toolbar view-mode switcher to Row 1 right when wrapped across Projects, Templates and Assets.
 - Updated repository and website documentation with dedicated English and Chinese screenshots (`assets/screenshots/` and `assets/screenshots/zh/`, mirrored to `site/assets/screenshots/`), including the new Design Assets gallery view.
+- Improved startup, rendering, export, and Knowledge Base performance: parallelized boot with lazy HUD/Mini creation and lazy English locale/Studio workspace loading, reduced GPU tile memory and cached `studio://` cover frames, offloaded PPTX export and Wiki fact-checking to worker threads (`pptx-export-worker`, `wiki-fact-check-worker`), pooled PDF/inspector windows, and added inverted-index BM25 retrieval with LRU caching and headless CLI compilation.
 
 ### Fixed
 
 - Eagerly styled the settings modal backdrop to prevent first-open homepage layout shift.
+- Hardened IPC, window pool, worker lifecycle, Wiki locale/BM25/ASR, Presenter 1 Hz PDF rendering, CSS split, and packaging runtime dependency pruning (`*.map`, `*.d.ts`, `types/`).
 
 ## [0.3.2](https://github.com/Johnsonpipi/Auro/releases/tag/v0.3.2) · 2027-01-01
 

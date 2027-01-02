@@ -1,6 +1,7 @@
 import { tr } from './i18n';
 import { net } from 'electron';
 import { generateJson } from './gemini';
+import { readResponseTextWithSignal } from './llm';
 import { isLocalEndpoint } from './llm-json';
 import { coachSettings, openaiApiKey, qwenApiKey } from './settings';
 import { CoachSettings } from './types';
@@ -147,7 +148,7 @@ async function viaOpenAi(
     body: new Uint8Array(body),
     signal,
   });
-  const raw = await res.text();
+  const raw = await readResponseTextWithSignal(res, signal);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
@@ -193,7 +194,7 @@ async function viaQwen(
     body: JSON.stringify({ model: settings.qwenModel, messages, stream: false, asr_options }),
     signal,
   });
-  const raw = await res.text();
+  const raw = await readResponseTextWithSignal(res, signal);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {

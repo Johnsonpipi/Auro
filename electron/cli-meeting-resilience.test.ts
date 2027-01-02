@@ -84,6 +84,7 @@ import {
   transcribe,
   TranscribeError,
 } from './transcriber';
+import { writeNodeCliMock } from './test-support/cli-mock';
 import type { CoachSettings } from './types';
 
 let tmpRoot = '';
@@ -123,10 +124,7 @@ async function startTempServer(
 }
 
 async function writeExecutableScript(name: string, body: string): Promise<string> {
-  const filePath = path.join(tmpRoot, name);
-  await writeFile(filePath, body, 'utf8');
-  await chmod(filePath, 0o755);
-  return filePath;
+  return writeNodeCliMock(path.join(tmpRoot, name), body);
 }
 
 function makeCoachSettings(overrides: Partial<CoachSettings> = {}): CoachSettings {
@@ -1123,11 +1121,15 @@ test('P1-12: terminateChildProcess escalates SIGKILL to detached POSIX descendan
 test('P1-20: execCliSimple actively rejects on timeout and kills detached descendant holding stdout', async () => {
   const pidFile = path.join(tmpRoot, 'exec-simple-child.pid');
   const script = await writeExecutableScript(
-    'mock-exec-hang.sh',
-    `#!/bin/sh
-sleep 30 &
-echo $! > "${pidFile}"
-wait
+    'mock-exec-hang.mjs',
+    `#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 30000)'], {
+  stdio: ['ignore', 'inherit', 'inherit'],
+});
+writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+setInterval(() => {}, 30000);
 `,
   );
 
@@ -1491,6 +1493,9 @@ process.stdin.resume();
       }
     })(),
     (async () => {
+      // POSIX process-group (-pid) reaping after leader exit is POSIX-specific;
+      // Windows tree reaping (`taskkill /PID /T /F`) is verified directly in audit-p0-win-cli.test.ts.
+      if (process.platform === 'win32') return;
       const orphanSession = await openAgyAcpSession({
         agyBin: mockAcpOrphanBin,
         systemPrompt: '',

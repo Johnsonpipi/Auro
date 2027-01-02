@@ -139,7 +139,8 @@ import {
 } from './studio-ai';
 import { exportStudioDeckHtml } from './studio-html-export';
 import { copyLocalImageToAsset, generateSlotImage, resolveValidReferenceBitmaps } from './studio-image';
-import { safeResolveInside } from './studio-protocol';
+import { disposePptxExportWorker } from './studio-pptx-export';
+import { clearStudioProtocolCaches, safeResolveInside } from './studio-protocol';
 import {
   clearStudioProjectDeleted,
   deckHtmlHash,
@@ -152,6 +153,7 @@ import {
   getChannelMessages,
   getChannelSessions,
   listStudioProjects,
+  listStudioProjectsWithNewestForEditing,
   loadStudioProject,
   isSafeStudioId,
   markStudioProjectDeleted,
@@ -584,10 +586,43 @@ function inferSlideRevisionSource(reason: string): SlideRevisionSource {
   return 'manual';
 }
 
+const REVISION_SUMMARY_CACHE_MAX = 256;
+const slideRevisionSummaryCache = new Map<string, string>();
+const SCRIPT_COUNTS_CACHE_MAX = 512;
+const scriptCountsCache = new Map<string, ReturnType<typeof scriptCounts>>();
+const scriptPreviewCache = new WeakMap<SlideCards, { script: string | undefined; headline: string | undefined; preview: string }>();
+
 function buildSlideRevisionSummary(sectionHtml: string): string {
+  const cached = slideRevisionSummaryCache.get(sectionHtml);
+  if (cached !== undefined) {
+    slideRevisionSummaryCache.delete(sectionHtml);
+    slideRevisionSummaryCache.set(sectionHtml, cached);
+    return cached;
+  }
   const plain = extractSlidePlainText(sectionHtml).text.replace(/\s+/g, ' ').trim();
-  if (!plain) return '';
-  return plain.length > 80 ? `${plain.slice(0, 80)}…` : plain;
+  const result = !plain ? '' : plain.length > 80 ? `${plain.slice(0, 80)}…` : plain;
+  if (slideRevisionSummaryCache.size >= REVISION_SUMMARY_CACHE_MAX) {
+    const oldest = slideRevisionSummaryCache.keys().next().value;
+    if (oldest !== undefined) slideRevisionSummaryCache.delete(oldest);
+  }
+  slideRevisionSummaryCache.set(sectionHtml, result);
+  return result;
+}
+
+function cachedScriptCounts(script: string): ReturnType<typeof scriptCounts> {
+  const cached = scriptCountsCache.get(script);
+  if (cached !== undefined) {
+    scriptCountsCache.delete(script);
+    scriptCountsCache.set(script, cached);
+    return cached;
+  }
+  const counts = scriptCounts(script);
+  if (scriptCountsCache.size >= SCRIPT_COUNTS_CACHE_MAX) {
+    const oldest = scriptCountsCache.keys().next().value;
+    if (oldest !== undefined) scriptCountsCache.delete(oldest);
+  }
+  scriptCountsCache.set(script, counts);
+  return counts;
 }
 
 function hasNonEmptyScriptCards(cards?: SlideCards): boolean {
@@ -601,13 +636,25 @@ function hasNonEmptyScriptCards(cards?: SlideCards): boolean {
 }
 
 function buildScriptPreview(cards: SlideCards): string {
-  const raw = normalizeScriptText(cards.verbatim?.script || '')
+  const scriptVal = cards.verbatim?.script;
+  const headlineVal = cards.guidance?.headline;
+  const hit = scriptPreviewCache.get(cards);
+  if (hit && hit.script === scriptVal && hit.headline === headlineVal) {
+    return hit.preview;
+  }
+  const raw = normalizeScriptText(scriptVal || '')
     .replace(/\*\*/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (raw) return raw.length > 140 ? `${raw.slice(0, 140)}…` : raw;
-  const headline = (cards.guidance?.headline || '').trim();
-  return headline.length > 140 ? `${headline.slice(0, 140)}…` : headline;
+  let preview: string;
+  if (raw) {
+    preview = raw.length > 140 ? `${raw.slice(0, 140)}…` : raw;
+  } else {
+    const headline = (headlineVal || '').trim();
+    preview = headline.length > 140 ? `${headline.slice(0, 140)}…` : headline;
+  }
+  scriptPreviewCache.set(cards, { script: scriptVal, headline: headlineVal, preview });
+  return preview;
 }
 
 const normalRunCompletion = Symbol('normal-run-completion');
@@ -757,10 +804,14 @@ export class StudioService extends EventEmitter {
 
   async init(): Promise<void> {
     const seq = ++this.openProjectSeq;
-    await this.refreshProjects();
+    const { summaries, firstProject } = await listStudioProjectsWithNewestForEditing();
     if (seq !== this.openProjectSeq) return;
+    this.projects = summaries;
     if (!this.project && this.projects.length > 0) {
-      const loaded = await loadStudioProject(this.projects[0].id, { forEditing: true });
+      const loaded =
+        firstProject && firstProject.id === this.projects[0].id
+          ? firstProject
+          : await loadStudioProject(this.projects[0].id, { forEditing: true });
       if (seq !== this.openProjectSeq || this.project) return;
       if (loaded && !this.deletedProjectIds.has(loaded.id)) {
         // App boot never launches background jobs. Keep the checkpoint for explicit resume.
@@ -841,7 +892,7 @@ export class StudioService extends EventEmitter {
                     reason: rev.reason,
                     ...(rev.source ? { source: rev.source } : {}),
                     scriptPreview: buildScriptPreview(rev.cards),
-                    ...scriptCounts(rev.cards.verbatim?.script || ''),
+                    ...cachedScriptCounts(rev.cards.verbatim?.script || ''),
                     ...(rev.cards.guidance?.headline ? { headline: rev.cards.guidance.headline } : {}),
                   })),
                 ]),
@@ -997,7 +1048,6 @@ export class StudioService extends EventEmitter {
       ...(this.project?.id ? { studioId: this.project.id } : {}),
     };
     this.emit('progress', payload);
-    this.scheduleChanged();
   }
 
   private notify(kind: 'success' | 'info' | 'warning' | 'error', text: string) {
@@ -1053,6 +1103,7 @@ export class StudioService extends EventEmitter {
     if (this.abortController) {
       this.abortController.abort();
     }
+    disposePptxExportWorker();
   }
 
   private async exclusive<T>(
@@ -1072,15 +1123,16 @@ export class StudioService extends EventEmitter {
       if (opts?.rethrow) throw new Error(busyMsg);
       return undefined;
     }
+    this.openProjectSeq += 1;
     this.running = true;
     this.stopRequested = false;
     this.lastTurnSnapshot = null;
     this.lastSettledMessage = null;
-    const turnChannel: StudioChatChannel = resolveChatChannel(this.project, opts?.chatChannel);
+    const preTurnProject = this.project;
+    const turnChannel: StudioChatChannel = resolveChatChannel(preTurnProject, opts?.chatChannel);
     this.activeTurnChannel = opts?.agentTurn ? turnChannel : null;
     this.activeTurnSessionId = opts?.chatSessionId;
-    const preTurnProject = opts?.agentTurn ? this.project : null;
-    const preTurnSnapshot = preTurnProject ? captureTurnPreSnapshot(preTurnProject) : null;
+    const preTurnSnapshot = opts?.agentTurn && preTurnProject ? captureTurnPreSnapshot(preTurnProject) : null;
     this.activeTurnPreSnapshot = preTurnSnapshot;
     const runStartedAt = Date.now();
     const ctrl = new AbortController();
@@ -1092,7 +1144,7 @@ export class StudioService extends EventEmitter {
     const startProgress: StudioProgressState & { studioId?: string } = {
       running: true,
       progress: null,
-      ...(this.project?.id ? { studioId: this.project.id } : {}),
+      ...(preTurnProject?.id ? { studioId: preTurnProject.id } : {}),
     };
     this.emit('progress', startProgress);
     await this.emitChanged();
@@ -1107,8 +1159,8 @@ export class StudioService extends EventEmitter {
       const resolvedChannel = this.activeTurnChannel ?? turnChannel;
       if (ctrl.signal.aborted || isAbortError(err)) {
         this.notify('info', tr('已停止当前任务'));
-        if (this.project && (opts?.agentTurn || snap)) {
-          const channelMsgs = getChannelMessages(this.project, resolvedChannel);
+        if (preTurnProject && !this.deletedProjectIds.has(preTurnProject.id) && (opts?.agentTurn || snap)) {
+          const channelMsgs = getChannelMessages(preTurnProject, resolvedChannel);
           let targetMsg: StudioChatMessage;
           if (settled && channelMsgs.includes(settled)) {
             this.applyTurnRuntimeMeta(settled, snap, 'stopped', runStartedAt);
@@ -1122,14 +1174,14 @@ export class StudioService extends EventEmitter {
             });
             if (snap?.id) stoppedMsg.id = snap.id;
             this.applyTurnRuntimeMeta(stoppedMsg, snap, 'stopped', runStartedAt);
-            this.appendMessageToChannel(this.project, resolvedChannel, stoppedMsg);
+            this.appendMessageToChannel(preTurnProject, resolvedChannel, stoppedMsg);
             targetMsg = stoppedMsg;
           }
-          await saveStudioProject(this.project);
-          if (this.project === preTurnProject && preTurnSnapshot) {
-            this.recordTurnUndoCheckpoint(this.project, targetMsg.id, preTurnSnapshot, {
+          await saveStudioProject(preTurnProject);
+          if (preTurnSnapshot) {
+            this.recordTurnUndoCheckpoint(preTurnProject, targetMsg.id, preTurnSnapshot, {
               interrupted: true,
-              sessionId: this.activeTurnSessionId ?? getActiveChannelSessionId(this.project, resolvedChannel),
+              sessionId: this.activeTurnSessionId ?? getActiveChannelSessionId(preTurnProject, resolvedChannel),
             });
           }
         }
@@ -1138,8 +1190,8 @@ export class StudioService extends EventEmitter {
         console.error('[studio]', err);
         this.notify('error', msg);
         const shouldRecordChatError = opts?.recordChatError ?? true;
-        if (this.project && shouldRecordChatError) {
-          const channelMsgs = getChannelMessages(this.project, resolvedChannel);
+        if (preTurnProject && !this.deletedProjectIds.has(preTurnProject.id) && shouldRecordChatError) {
+          const channelMsgs = getChannelMessages(preTurnProject, resolvedChannel);
           let targetMsg: StudioChatMessage;
           if (settled && channelMsgs.includes(settled)) {
             settled.kind = 'error';
@@ -1152,14 +1204,14 @@ export class StudioService extends EventEmitter {
             });
             if (snap?.id) errMsgObj.id = snap.id;
             this.applyTurnRuntimeMeta(errMsgObj, snap, 'error', runStartedAt, msg);
-            this.appendMessageToChannel(this.project, resolvedChannel, errMsgObj);
+            this.appendMessageToChannel(preTurnProject, resolvedChannel, errMsgObj);
             targetMsg = errMsgObj;
           }
-          await saveStudioProject(this.project);
-          if (this.project === preTurnProject && preTurnSnapshot) {
-            this.recordTurnUndoCheckpoint(this.project, targetMsg.id, preTurnSnapshot, {
+          await saveStudioProject(preTurnProject);
+          if (preTurnSnapshot) {
+            this.recordTurnUndoCheckpoint(preTurnProject, targetMsg.id, preTurnSnapshot, {
               interrupted: true,
-              sessionId: this.activeTurnSessionId ?? getActiveChannelSessionId(this.project, resolvedChannel),
+              sessionId: this.activeTurnSessionId ?? getActiveChannelSessionId(preTurnProject, resolvedChannel),
             });
           }
         }
@@ -1178,7 +1230,7 @@ export class StudioService extends EventEmitter {
       // { project.messages/scriptMessages: [..., settledReply], activeTurn: null } in one single state push
       // with zero unmount/disappear flicker!
       const hadActiveTurn = Boolean(this.activeTurn || this.activeTurnChannel);
-      const activeTurnProjectId = this.project?.id ?? '';
+      const activeTurnProjectId = preTurnProject?.id ?? this.project?.id ?? '';
       this.activeTurn = null;
       this.activeTurnChannel = null;
       this.activeTurnSessionId = undefined;
@@ -1770,26 +1822,33 @@ export class StudioService extends EventEmitter {
     return project;
   }
 
-  async openProject(id: string): Promise<void> {
-    if (this.running || this.startingFromHub || this.deletedProjectIds.has(id)) return;
+  async openProject(id: string): Promise<boolean> {
+    if (this.running || this.startingFromHub || this.deletedProjectIds.has(id)) return false;
     const seq = ++this.openProjectSeq;
     const loaded = await loadStudioProject(id, { forEditing: true });
-    if (seq !== this.openProjectSeq || this.running || this.startingFromHub || this.deletedProjectIds.has(id)) return;
+    if (seq !== this.openProjectSeq || this.running || this.startingFromHub || this.deletedProjectIds.has(id)) {
+      return false;
+    }
     if (!loaded) {
       this.notify('error', tr('未找到该创作坊项目'));
-      return;
+      return false;
     }
     const pendingJob = loaded.slideJob?.phase === 'generating' || loaded.slideJob?.phase === 'checking';
     const resume = pendingJob && resolveStudioAgentForChannel('deck').engine === 'antigravity-cli';
     await this.prepareOpenedProject(loaded, resume);
-    if (seq !== this.openProjectSeq) return;
+    if (seq !== this.openProjectSeq || this.running || this.startingFromHub || this.deletedProjectIds.has(id)) {
+      return false;
+    }
+    await this.refreshProjects();
+    if (seq !== this.openProjectSeq || this.running || this.startingFromHub || this.deletedProjectIds.has(id)) {
+      return false;
+    }
     this.redoStacks.clear();
     this.project = loaded;
     if (resume) void this.generateDeck(true).catch(err => this.notify('error', errorMessage(err)));
     else if (pendingJob) this.notify('info', tr('此项目有未完成的 agy 任务，切回 Antigravity 后重新打开项目即可续跑。'));
-    await this.refreshProjects();
-    if (seq !== this.openProjectSeq) return;
     await this.emitChanged();
+    return true;
   }
 
   async renameProject(id: string, title: string): Promise<void> {
@@ -2561,6 +2620,7 @@ export class StudioService extends EventEmitter {
       this.notify('error', tr('删除模板失败（内置模板不可删除）'));
       return false;
     }
+    clearStudioProtocolCaches();
     if (detail?.sourceProjectId) {
       const srcId = detail.sourceProjectId;
       await this.serializeProjectAssets(srcId, async () => {
@@ -2940,6 +3000,7 @@ export class StudioService extends EventEmitter {
       clearStudioProjectDeleted(id);
       throw err;
     }
+    clearStudioProtocolCaches();
     await this.refreshProjects();
     if (this.project?.id === id) {
       this.redoStacks.clear();

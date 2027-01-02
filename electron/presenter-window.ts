@@ -52,6 +52,13 @@ function savePresenterBounds(bounds: PresenterRect): void {
   }
 }
 
+export interface PresenterRecoveryTarget {
+  display: Display;
+  stealth: boolean;
+  fillScreen: boolean;
+  allowedDisplayIds?: readonly number[];
+}
+
 export interface PresenterWindowOptions {
   preload: string;
   getIconPath?: () => string | undefined;
@@ -59,6 +66,19 @@ export interface PresenterWindowOptions {
   onUserClosed: () => void;
   onClearPointer?: () => void;
   onMovedToDisplay?: (display: Display) => void;
+  getRecoveryTarget?: () => PresenterRecoveryTarget | null;
+  crashWindowMs?: number;
+  maxAutoRecreate?: number;
+  crashBaseDelayMs?: number;
+}
+
+const DEFAULT_PRESENTER_CRASH_WINDOW_MS = 10_000;
+const DEFAULT_PRESENTER_MAX_AUTO_RECREATE = 3;
+const DEFAULT_PRESENTER_CRASH_BASE_DELAY_MS = 150;
+
+interface PresenterWindowLifecycleState {
+  suppressUserClosed: boolean;
+  closedHandled: boolean;
 }
 
 /**
@@ -74,7 +94,9 @@ export class PresenterConsoleWindow {
   private winReady = false;
   private displayId: number | null = null;
   private fillScreen = true;
-  private closingProgrammatically = false;
+  private readonly windowStates = new WeakMap<BrowserWindow, PresenterWindowLifecycleState>();
+  private readonly crashTimestamps: number[] = [];
+  private recreateTimer: NodeJS.Timeout | undefined;
   private pendingShow = false;
   private pendingFocus = false;
   private saveTimer: NodeJS.Timeout | undefined;
@@ -94,6 +116,31 @@ export class PresenterConsoleWindow {
 
   get isFillScreen(): boolean {
     return this.fillScreen;
+  }
+
+  get isAutoRecreatePaused(): boolean {
+    return Boolean(this.recreateTimer) || this.isCrashBreakerTripped();
+  }
+
+  resetCrashBreaker(): void {
+    this.crashTimestamps.length = 0;
+    this.clearRecreateTimer();
+  }
+
+  private clearRecreateTimer(): void {
+    if (this.recreateTimer) {
+      clearTimeout(this.recreateTimer);
+      this.recreateTimer = undefined;
+    }
+  }
+
+  private isCrashBreakerTripped(now = Date.now()): boolean {
+    const windowMs = this.opts.crashWindowMs ?? DEFAULT_PRESENTER_CRASH_WINDOW_MS;
+    const maxRecreate = this.opts.maxAutoRecreate ?? DEFAULT_PRESENTER_MAX_AUTO_RECREATE;
+    while (this.crashTimestamps.length > 0 && now - this.crashTimestamps[0] > windowMs) {
+      this.crashTimestamps.shift();
+    }
+    return this.crashTimestamps.length > maxRecreate;
   }
 
   getDisplayId(): number | null {
@@ -386,6 +433,12 @@ export class PresenterConsoleWindow {
       },
     });
 
+    this.clearRecreateTimer();
+    const winState: PresenterWindowLifecycleState = {
+      suppressUserClosed: false,
+      closedHandled: false,
+    };
+    this.windowStates.set(win, winState);
     this.win = win;
     this.winReady = false;
     this.displayId = display.id;
@@ -414,63 +467,111 @@ export class PresenterConsoleWindow {
     });
 
     win.on('resize', () => {
-      if (this.repositioningProgrammatically || this.fillScreen) return;
+      if (this.win !== win || this.repositioningProgrammatically || this.fillScreen) return;
       this.schedulePersistBounds(win);
     });
     win.on('move', () => {
-      if (this.repositioningProgrammatically) return;
+      if (this.win !== win || this.repositioningProgrammatically) return;
       if (!this.fillScreen) this.schedulePersistBounds(win);
       this.scheduleMoveCheck(win);
     });
     win.on('moved', () => {
-      if (this.repositioningProgrammatically) return;
+      if (this.win !== win || this.repositioningProgrammatically) return;
       this.clearMoveCheckTimer();
       this.handleMoveSettled(win);
     });
     win.on('blur', () => {
-      this.opts.onClearPointer?.();
+      if (this.win === win) this.opts.onClearPointer?.();
     });
     win.on('hide', () => {
-      this.opts.onClearPointer?.();
+      if (this.win === win) this.opts.onClearPointer?.();
     });
     win.on('minimize', () => {
-      this.opts.onClearPointer?.();
+      if (this.win === win) this.opts.onClearPointer?.();
     });
 
     win.webContents.on('render-process-gone', (_event, details) => {
+      if (winState.closedHandled) return;
+      const alreadySuppressed = winState.suppressUserClosed;
+      const wasCurrent = this.win === win;
+      // Latch per-window guards before win.destroy() so subsequent sync/async 'closed'
+      // never double-fires onUserClosed() or tears down a newer replacement window.
+      winState.suppressUserClosed = true;
+      winState.closedHandled = true;
       console.warn(`[presenter] renderer process gone (${details?.reason ?? 'unknown'})`);
-      this.clearSaveTimer();
-      this.clearMoveCheckTimer();
-      this.opts.onClearPointer?.();
-      const wasProgrammatic = this.closingProgrammatically;
-      if (this.win === win) {
-        this.win = null;
-        this.winReady = false;
-        this.displayId = null;
-      }
-      if (!win.isDestroyed()) win.destroy();
-      if (!wasProgrammatic) this.opts.onUserClosed();
-    });
-
-    win.on('close', () => {
-      this.clearSaveTimer();
-      this.clearMoveCheckTimer();
-      this.persistCurrentBounds(win);
-    });
-
-    win.on('closed', () => {
-      this.clearSaveTimer();
-      this.clearMoveCheckTimer();
-      this.opts.onClearPointer?.();
-      const wasProgrammatic = this.closingProgrammatically;
-      if (this.win === win) {
+      if (wasCurrent) {
+        this.clearSaveTimer();
+        this.clearMoveCheckTimer();
+        this.opts.onClearPointer?.();
         this.win = null;
         this.winReady = false;
         this.displayId = null;
         this.pendingShow = false;
         this.pendingFocus = false;
       }
-      if (!wasProgrammatic) {
+      if (!win.isDestroyed()) win.destroy();
+      if (alreadySuppressed || !wasCurrent) return;
+
+      const recoveryTarget = this.opts.getRecoveryTarget?.() ?? null;
+      if (!recoveryTarget) {
+        this.opts.onUserClosed();
+        return;
+      }
+      const now = Date.now();
+      const windowMs = this.opts.crashWindowMs ?? DEFAULT_PRESENTER_CRASH_WINDOW_MS;
+      const maxRecreate = this.opts.maxAutoRecreate ?? DEFAULT_PRESENTER_MAX_AUTO_RECREATE;
+      const baseDelayMs = this.opts.crashBaseDelayMs ?? DEFAULT_PRESENTER_CRASH_BASE_DELAY_MS;
+      while (this.crashTimestamps.length > 0 && now - this.crashTimestamps[0] > windowMs) {
+        this.crashTimestamps.shift();
+      }
+      this.crashTimestamps.push(now);
+      if (this.crashTimestamps.length > maxRecreate) {
+        this.clearRecreateTimer();
+        console.warn(
+          `[presenter] renderer crashed ${this.crashTimestamps.length} times within ${windowMs}ms; pausing auto-recreate`,
+        );
+        this.opts.onUserClosed();
+        return;
+      }
+      this.clearRecreateTimer();
+      const delayMs = baseDelayMs * 2 ** (this.crashTimestamps.length - 1);
+      this.recreateTimer = setTimeout(() => {
+        this.recreateTimer = undefined;
+        if (this.win && !this.win.isDestroyed()) return;
+        const latestTarget = this.opts.getRecoveryTarget?.() ?? null;
+        if (!latestTarget) return;
+        this.showOnDisplay(latestTarget.display, latestTarget.stealth, false, latestTarget.fillScreen);
+        if (latestTarget.allowedDisplayIds) {
+          this.enforceAllowedDisplays(latestTarget.allowedDisplayIds, latestTarget.display);
+        }
+      }, delayMs);
+      this.recreateTimer.unref?.();
+    });
+
+    win.on('close', () => {
+      if (this.win === win) {
+        this.clearSaveTimer();
+        this.clearMoveCheckTimer();
+      }
+      if (!winState.suppressUserClosed) {
+        this.persistCurrentBounds(win);
+      }
+    });
+
+    win.on('closed', () => {
+      if (winState.closedHandled) return;
+      winState.closedHandled = true;
+      if (this.win === win) {
+        this.clearSaveTimer();
+        this.clearMoveCheckTimer();
+        this.opts.onClearPointer?.();
+        this.win = null;
+        this.winReady = false;
+        this.displayId = null;
+        this.pendingShow = false;
+        this.pendingFocus = false;
+      }
+      if (!winState.suppressUserClosed) {
         this.opts.onUserClosed();
       }
     });
@@ -478,6 +579,7 @@ export class PresenterConsoleWindow {
 
   hide(): void {
     this.clearMoveCheckTimer();
+    this.clearRecreateTimer();
     this.pendingShow = false;
     this.pendingFocus = false;
     this.opts.onClearPointer?.();
@@ -489,27 +591,27 @@ export class PresenterConsoleWindow {
   close(): void {
     this.clearSaveTimer();
     this.clearMoveCheckTimer();
+    this.clearRecreateTimer();
     this.pendingShow = false;
     this.pendingFocus = false;
     this.opts.onClearPointer?.();
     const win = this.win;
-    if (!win || win.isDestroyed()) {
-      this.win = null;
-      this.winReady = false;
-      this.displayId = null;
-      return;
-    }
-    this.closingProgrammatically = true;
-    try {
-      win.close();
-    } finally {
-      this.closingProgrammatically = false;
-      if (this.win === win) {
-        this.win = null;
-        this.winReady = false;
-        this.displayId = null;
+    if (win && !win.isDestroyed()) {
+      this.persistCurrentBounds(win);
+      const winState = this.windowStates.get(win);
+      if (winState) {
+        winState.suppressUserClosed = true;
       }
     }
+    // Synchronously detach active window before invoking win.close(), whose 'closed' event
+    // fires asynchronously in real Electron.
+    this.win = null;
+    this.winReady = false;
+    this.displayId = null;
+    if (!win || win.isDestroyed()) {
+      return;
+    }
+    win.close();
   }
 
   setStealth(stealth: boolean): void {

@@ -10,8 +10,16 @@ export interface Passage {
 
 export interface PassageIndex {
   passages: Passage[];
-  counts: Map<string, number>[]; // per passage
+  /** Inverted posting lists: term -> interleaved [docIdx, tf, docIdx, tf, ...] in ascending docIdx order. */
+  postings: Map<string, number[]>;
   lengths: number[];
+  /** Cached average passage token length (`totalTokens / passages.length || 1`). */
+  avgDocLen: number;
+  /**
+   * Lazily materialized per-passage term frequency maps for legacy callers (e.g. `asset-search.ts`).
+   * Not allocated unless accessed.
+   */
+  counts: Map<string, number>[];
 }
 
 export interface LocatedPassageChunk {
@@ -306,28 +314,174 @@ export function splitPassagesWithLocators(
 function words(text: string): string[] {
   const found: string[] = [];
   for (const run of text.toLowerCase().match(/[\p{Script=Han}]+|[a-z0-9.%]+/gu) ?? []) {
-    if (!/\p{Script=Han}/u.test(run)) found.push(run);
-    else if (run.length === 1) found.push(run);
-    else for (let i = 0; i < run.length - 1; i++) found.push(run.slice(i, i + 2));
+    if (!/\p{Script=Han}/u.test(run)) {
+      const clean = run.replace(/^\.+|\.+$/g, '');
+      if (clean) found.push(clean);
+    } else if (run.length === 1) {
+      found.push(run);
+    } else {
+      for (let i = 0; i < run.length - 1; i++) found.push(run.slice(i, i + 2));
+    }
   }
   return found;
 }
 
+interface SourceIndexStats {
+  count: number;
+  totalLen: number;
+  totalChars: number;
+}
+
+const sourceStatsCache = new WeakMap<PassageIndex, Map<string, SourceIndexStats>>();
+const legacyPostingsCache = new WeakMap<PassageIndex, { postings: Map<string, number[]>; avgDocLen: number }>();
+
+function createPassageIndex(
+  passages: Passage[],
+  postings: Map<string, number[]>,
+  lengths: number[],
+  totalLen: number,
+): PassageIndex {
+  const avgDocLen = passages.length > 0 ? totalLen / passages.length || 1 : 1;
+  let materializedCounts: Map<string, number>[] | null = null;
+  return {
+    passages,
+    postings,
+    lengths,
+    avgDocLen,
+    get counts(): Map<string, number>[] {
+      if (!materializedCounts) {
+        materializedCounts = Array.from({ length: passages.length }, () => new Map<string, number>());
+        for (const [term, list] of postings) {
+          for (let k = 0; k < list.length; k += 2) {
+            materializedCounts[list[k]].set(term, list[k + 1]);
+          }
+        }
+      }
+      return materializedCounts;
+    },
+    set counts(val: Map<string, number>[]) {
+      materializedCounts = val;
+    },
+  };
+}
+
+function resolvePostingsAndAvg(index: PassageIndex): { postings: Map<string, number[]>; avgDocLen: number } {
+  if (index.postings instanceof Map && typeof index.avgDocLen === 'number') {
+    return { postings: index.postings, avgDocLen: index.avgDocLen };
+  }
+  const cached = legacyPostingsCache.get(index);
+  if (cached) return cached;
+  const postings = new Map<string, number[]>();
+  const { counts, lengths, passages } = index;
+  let totalLen = 0;
+  for (let i = 0; i < passages.length; i++) {
+    totalLen += lengths[i] ?? 0;
+    const count = counts?.[i];
+    if (!count) continue;
+    for (const [word, tf] of count) {
+      let list = postings.get(word);
+      if (!list) {
+        list = [];
+        postings.set(word, list);
+      }
+      list.push(i, tf);
+    }
+  }
+  const avgDocLen = passages.length > 0 ? totalLen / passages.length || 1 : 1;
+  const built = { postings, avgDocLen };
+  legacyPostingsCache.set(index, built);
+  return built;
+}
+
+function getSourceStatsMap(index: PassageIndex): Map<string, SourceIndexStats> {
+  let stats = sourceStatsCache.get(index);
+  if (stats) return stats;
+  stats = new Map<string, SourceIndexStats>();
+  const { passages, lengths } = index;
+  for (let i = 0; i < passages.length; i++) {
+    const src = passages[i].source;
+    const len = lengths[i] ?? 0;
+    const chars = passages[i].text.length;
+    const entry = stats.get(src);
+    if (entry) {
+      entry.count += 1;
+      entry.totalLen += len;
+      entry.totalChars += chars;
+    } else {
+      stats.set(src, { count: 1, totalLen: len, totalChars: chars });
+    }
+  }
+  sourceStatsCache.set(index, stats);
+  return stats;
+}
+
 export function indexPassages(passages: Passage[]): PassageIndex {
-  const counts = passages.map((p) => {
-    const count = new Map<string, number>();
-    for (const word of words(p.text)) count.set(word, (count.get(word) ?? 0) + 1);
-    return count;
-  });
-  return { passages, counts, lengths: counts.map((c) => [...c.values()].reduce((sum, n) => sum + n, 0)) };
+  const postings = new Map<string, number[]>();
+  const lengths = new Array<number>(passages.length);
+  const docCounts = new Map<string, number>();
+  let totalLen = 0;
+
+  for (let i = 0; i < passages.length; i++) {
+    docCounts.clear();
+    const tokens = words(passages[i].text);
+    const len = tokens.length;
+    lengths[i] = len;
+    totalLen += len;
+    for (let t = 0; t < len; t++) {
+      const w = tokens[t];
+      docCounts.set(w, (docCounts.get(w) ?? 0) + 1);
+    }
+    for (const [w, tf] of docCounts) {
+      let list = postings.get(w);
+      if (!list) {
+        list = [];
+        postings.set(w, list);
+      }
+      list.push(i, tf);
+    }
+  }
+
+  return createPassageIndex(passages, postings, lengths, totalLen);
 }
 
 export function mergeIndexes(indexes: PassageIndex[]): PassageIndex {
-  return {
-    passages: indexes.flatMap((i) => i.passages),
-    counts: indexes.flatMap((i) => i.counts),
-    lengths: indexes.flatMap((i) => i.lengths),
-  };
+  if (indexes.length === 0) {
+    return createPassageIndex([], new Map(), [], 0);
+  }
+  let totalDocs = 0;
+  for (let idx = 0; idx < indexes.length; idx++) {
+    totalDocs += indexes[idx].passages.length;
+  }
+  const passages = new Array<Passage>(totalDocs);
+  const lengths = new Array<number>(totalDocs);
+  const postings = new Map<string, number[]>();
+  let offset = 0;
+  let totalLen = 0;
+
+  for (let idx = 0; idx < indexes.length; idx++) {
+    const cur = indexes[idx];
+    const n = cur.passages.length;
+    for (let i = 0; i < n; i++) {
+      passages[offset + i] = cur.passages[i];
+      const len = cur.lengths[i] ?? 0;
+      lengths[offset + i] = len;
+      totalLen += len;
+    }
+    const { postings: curPostings } = resolvePostingsAndAvg(cur);
+    for (const [term, list] of curPostings) {
+      let merged = postings.get(term);
+      if (!merged) {
+        merged = [];
+        postings.set(term, merged);
+      }
+      for (let k = 0; k < list.length; k += 2) {
+        merged.push(list[k] + offset, list[k + 1]);
+      }
+    }
+    offset += n;
+  }
+
+  return createPassageIndex(passages, postings, lengths, totalLen);
 }
 
 export interface ScoredPassage {
@@ -336,26 +490,107 @@ export interface ScoredPassage {
 }
 
 function rankBm25Indices(index: PassageIndex, query: string, limit: number): Array<{ i: number; score: number }> {
-  const { passages, counts, lengths } = index;
-  if (!passages.length || limit <= 0) return [];
+  const { passages, lengths } = index;
+  const numDocs = passages.length;
+  if (!numDocs || limit <= 0) return [];
   const queryTerms = [...new Set(words(query))];
   if (!queryTerms.length) return [];
-  const average = lengths.reduce((sum, n) => sum + n, 0) / passages.length || 1;
-  const scores = new Array<number>(passages.length).fill(0);
-  for (const word of queryTerms) {
-    const having = counts.reduce((n, c) => n + (c.has(word) ? 1 : 0), 0);
-    if (!having) continue;
-    const rarity = Math.log(1 + (passages.length - having + 0.5) / (having + 0.5)) * termWeight(word);
-    counts.forEach((count, i) => {
-      const n = count.get(word);
-      if (n) scores[i] += (rarity * n * (K1 + 1)) / (n + K1 * (1 - B + (B * lengths[i]) / average));
-    });
+
+  const { postings, avgDocLen } = resolvePostingsAndAvg(index);
+  const average = avgDocLen || 1;
+  const scores = new Map<number, number>();
+
+  for (let t = 0; t < queryTerms.length; t++) {
+    const word = queryTerms[t];
+    const list = postings.get(word);
+    if (!list || list.length === 0) continue;
+    const having = list.length >> 1;
+    const rarity = Math.log(1 + (numDocs - having + 0.5) / (having + 0.5)) * termWeight(word);
+    for (let k = 0; k < list.length; k += 2) {
+      const i = list[k];
+      const n = list[k + 1];
+      const delta = (rarity * n * (K1 + 1)) / (n + K1 * (1 - B + (B * lengths[i]) / average));
+      const prev = scores.get(i);
+      scores.set(i, prev !== undefined ? prev + delta : delta);
+    }
   }
-  return scores
-    .map((score, i) => ({ score, i }))
-    .filter((s) => s.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
+
+  if (scores.size === 0) return [];
+  const ranked: Array<{ i: number; score: number }> = [];
+  for (const [i, score] of scores) {
+    if (score > 0) ranked.push({ score, i });
+  }
+  ranked.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.i - b.i));
+  return ranked.length > limit ? ranked.slice(0, limit) : ranked;
+}
+
+/** Check whether `index` contains any passages belonging to `source`. */
+export function hasPassagesForSource(index: PassageIndex, source: string): boolean {
+  const st = getSourceStatsMap(index).get(source);
+  return Boolean(st && st.count > 0);
+}
+
+/** Total character length across all passages belonging to `source` inside `index`. */
+export function sourcePassagesTotalChars(index: PassageIndex, source: string): number {
+  return getSourceStatsMap(index).get(source)?.totalChars ?? 0;
+}
+
+/**
+ * BM25 search scoped strictly to passages with `passage.source === source`, reusing `index.postings`
+ * directly without building a throwaway `PassageIndex`.
+ */
+export function topPassagesScoredForSource(
+  index: PassageIndex,
+  source: string,
+  query: string,
+  top: number,
+): ScoredPassage[] {
+  if (!index.passages.length || top <= 0) return [];
+  const stats = getSourceStatsMap(index).get(source);
+  if (!stats || stats.count === 0) return [];
+  const queryTerms = [...new Set(words(query))];
+  if (!queryTerms.length) return [];
+
+  const { passages, lengths } = index;
+  const { postings } = resolvePostingsAndAvg(index);
+  const numDocs = stats.count;
+  const average = stats.totalLen / numDocs || 1;
+  const scores = new Map<number, number>();
+  const matchedPairs: number[] = [];
+
+  for (let t = 0; t < queryTerms.length; t++) {
+    const word = queryTerms[t];
+    const list = postings.get(word);
+    if (!list || list.length === 0) continue;
+    matchedPairs.length = 0;
+    for (let k = 0; k < list.length; k += 2) {
+      const docIdx = list[k];
+      if (passages[docIdx].source === source) {
+        matchedPairs.push(docIdx, list[k + 1]);
+      }
+    }
+    const having = matchedPairs.length >> 1;
+    if (!having) continue;
+    const rarity = Math.log(1 + (numDocs - having + 0.5) / (having + 0.5)) * termWeight(word);
+    for (let k = 0; k < matchedPairs.length; k += 2) {
+      const i = matchedPairs[k];
+      const n = matchedPairs[k + 1];
+      const delta = (rarity * n * (K1 + 1)) / (n + K1 * (1 - B + (B * lengths[i]) / average));
+      const prev = scores.get(i);
+      scores.set(i, prev !== undefined ? prev + delta : delta);
+    }
+  }
+
+  if (scores.size === 0) return [];
+  const ranked: Array<{ i: number; score: number }> = [];
+  for (const [i, score] of scores) {
+    if (score > 0) ranked.push({ score, i });
+  }
+  ranked.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.i - b.i));
+  return ranked.slice(0, top).map((s) => ({
+    passage: passages[s.i],
+    score: Number(s.score.toFixed(3)),
+  }));
 }
 
 // BM25: a word counts for more when few passages have it, and less each time it repeats.

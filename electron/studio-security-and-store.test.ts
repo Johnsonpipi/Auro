@@ -36,6 +36,7 @@ import {
 } from './studio-image';
 import { encodePng } from './studio-pptx-export';
 import {
+  clearStudioProtocolCaches,
   handleStudioRequest,
   isAllowedStudioReferrer,
   resolveStudioUrlToFilePath,
@@ -369,8 +370,8 @@ test('PrepService rejects invalid deck IDs', async () => {
   assert.equal(await prep.assignDeckWiki('../evil', 'w1'), false);
 
   const notices: string[] = [];
-  prep.on('changed', (st: { notice?: { text: string } | null }) => {
-    if (st.notice?.text) notices.push(st.notice.text);
+  prep.on('notice', (n: { text?: string } | null) => {
+    if (n?.text) notices.push(n.text);
   });
   await prep.openDeck('../evil');
   assert.ok(notices.some((t) => t.includes('找不到这份提词卡')));
@@ -502,7 +503,7 @@ test('P0-2: studioResponseHeaders tightens img-src/font-src CSP, supports .ogv, 
 
   assert.equal(studioResponseHeaders('.ogv')['Content-Type'], 'video/ogg');
 
-  assert.equal(isAllowedInspectorRequestUrl('studio://project/abc/deck/index.html', false), true);
+  assert.equal(isAllowedInspectorRequestUrl('studio://project/abc/deck/index.html', false, 'abc'), true);
   assert.equal(isAllowedInspectorRequestUrl('data:image/png;base64,AAAA', false), true);
   assert.equal(isAllowedInspectorRequestUrl('blob:studio://project/abc/123', false), true);
   assert.equal(isAllowedInspectorRequestUrl('https://fonts.googleapis.com/css2?family=Inter', false), true);
@@ -630,7 +631,6 @@ test('P1-9: isolates studio:// cross-project assets across sanitizer, protocol h
   });
   assert.equal(hostNavResp.status, 200);
 
-  assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/deck/assets/a.png`, false), true);
   assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/deck/assets/a.png`, false, projA), true);
   assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projB}/deck/assets/b.png`, false, projA), false);
   assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/synced/${deck1}/index.html`, false, projA), false);
@@ -860,4 +860,112 @@ test('P1-8 & P2: readBoundedZipEntryBuffer hard-aborts zip bomb with forged unco
   const slides = await readSlides(pptxPath);
   assert.equal(slides.length, 1);
   assert.equal(slides[0].title, 'Safe &#x110000; &#9999999; A');
+});
+
+test('studio:// protocol caches cover.html & sidecar by mtime/size and emits tiered Cache-Control headers', async () => {
+  clearStudioProtocolCaches();
+  const studioId = 'st-proto-cache-01';
+  const deckPath = studioDeckHtmlPath(studioId);
+  const deckRoot = path.dirname(deckPath);
+  const assetsDir = studioAssetsDir(studioId);
+  await mkdir(assetsDir, { recursive: true });
+  await writeFile(path.join(assetsDir, 'sample.png'), encodePng(1, 1, Buffer.from([0, 128, 255, 255])));
+
+  const deckV1 =
+    '<!doctype html><html><body><deck-stage><section data-label="01 V1"><h1>Cover V1</h1><image-slot id="hero"></image-slot></section></deck-stage></body></html>';
+  await writeFile(deckPath, deckV1, 'utf8');
+  const sidecarPath = path.join(deckRoot, '.image-slots.state.json');
+  await writeFile(sidecarPath, JSON.stringify({ hero: { u: 'data:image/png;base64,AAA=' } }), 'utf8');
+
+  // 1. Project cover.html caches and invalidates on deck or sidecar edits
+  const c1 = await handleStudioRequest({
+    url: `studio://project/${studioId}/deck/cover.html?slide=0&v=1`,
+    headers: new Headers(),
+  });
+  assert.equal(c1.status, 200);
+  assert.equal(c1.headers.get('cache-control'), 'no-cache');
+  const c1Html = await c1.text();
+  assert.ok(c1Html.includes('Cover V1'));
+  assert.ok(c1Html.includes('data:image/png;base64,AAA='));
+
+  // Repeat request hits cache cleanly
+  const c1Again = await handleStudioRequest({
+    url: `studio://project/${studioId}/deck/cover.html?slide=0&v=1`,
+    headers: new Headers(),
+  });
+  assert.equal(c1Again.status, 200);
+  assert.equal(await c1Again.text(), c1Html);
+
+  // Update sidecar (different size & mtime) -> cache invalidates immediately
+  await writeFile(
+    sidecarPath,
+    JSON.stringify({ hero: { u: 'data:image/png;base64,BBBBBBBB==' } }),
+    'utf8',
+  );
+  const c2 = await handleStudioRequest({
+    url: `studio://project/${studioId}/deck/cover.html?slide=0&v=1`,
+    headers: new Headers(),
+  });
+  const c2Html = await c2.text();
+  assert.ok(c2Html.includes('data:image/png;base64,BBBBBBBB=='));
+
+  // Update deck HTML -> cache invalidates immediately
+  const deckV2 =
+    '<!doctype html><html><body><deck-stage><section data-label="01 V2"><h1>Cover V2 Updated</h1><image-slot id="hero"></image-slot></section></deck-stage></body></html>';
+  await writeFile(deckPath, deckV2, 'utf8');
+  const c3 = await handleStudioRequest({
+    url: `studio://project/${studioId}/deck/cover.html?slide=0&v=2`,
+    headers: new Headers(),
+  });
+  const c3Html = await c3.text();
+  assert.ok(c3Html.includes('Cover V2 Updated'));
+
+  // 2. Tiered Cache-Control headers + ETag validation
+  const unverifiedVersionedImg = await handleStudioRequest({
+    url: `studio://project/${studioId}/deck/assets/sample.png?v=42`,
+    headers: new Headers(),
+  });
+  assert.equal(unverifiedVersionedImg.status, 200);
+  assert.equal(unverifiedVersionedImg.headers.get('cache-control'), 'no-cache');
+  const sampleEtag = unverifiedVersionedImg.headers.get('etag');
+  assert.ok(sampleEtag && sampleEtag.startsWith('"'), 'mutable static asset must emit an ETag');
+  const sampleHash8 = sampleEtag!.replace(/"/g, '').slice(0, 8);
+
+  const verifiedVersionedImg = await handleStudioRequest({
+    url: `studio://project/${studioId}/deck/assets/sample.png?v=${sampleHash8}`,
+    headers: new Headers(),
+  });
+  assert.equal(verifiedVersionedImg.status, 200);
+  assert.equal(verifiedVersionedImg.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+  const unversionedImg = await handleStudioRequest({
+    url: `studio://project/${studioId}/deck/assets/sample.png`,
+    headers: new Headers(),
+  });
+  assert.equal(unversionedImg.status, 200);
+  assert.equal(unversionedImg.headers.get('cache-control'), 'no-cache');
+
+  const runtimeJs = await handleStudioRequest({
+    url: `studio://project/${studioId}/deck/deck-stage.js`,
+    headers: new Headers(),
+  });
+  assert.equal(runtimeJs.status, 200);
+  assert.equal(runtimeJs.headers.get('cache-control'), 'public, max-age=3600');
+  const runtimeEtag = runtimeJs.headers.get('etag');
+  assert.ok(runtimeEtag);
+  const runtimeHash8 = runtimeEtag!.replace(/"/g, '').slice(0, 8);
+
+  const versionedRuntimeJs = await handleStudioRequest({
+    url: `studio://runtime/deck-stage.js?v=${runtimeHash8}`,
+    headers: new Headers(),
+  });
+  assert.equal(versionedRuntimeJs.status, 200);
+  assert.equal(versionedRuntimeJs.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+  const mutableDeckHtml = await handleStudioRequest({
+    url: `studio://project/${studioId}/deck/index.html`,
+    headers: new Headers(),
+  });
+  assert.equal(mutableDeckHtml.status, 200);
+  assert.equal(mutableDeckHtml.headers.get('cache-control'), 'no-cache');
 });

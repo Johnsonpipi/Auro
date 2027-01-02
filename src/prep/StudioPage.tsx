@@ -1,4 +1,4 @@
-import { useDeckLocale } from '../shared/useUiLocale';
+import { useDeckLocale, useUiLocale } from '../shared/useUiLocale';
 import { displayElementRole } from '../../electron/studio-locale';
 import { tr, uiLocale } from '../../electron/i18n';
 import {
@@ -58,14 +58,17 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from 'react';
 import { ApiKeyBanner, describeMissingEngine } from './shared/ApiKeyNotice';
 import { DisplayLayoutPicker } from './shared/DisplayLayoutPicker';
@@ -112,17 +115,16 @@ import type {
   WikiSummary,
 } from '../../electron/types';
 import { api } from '../api';
+import { useOptionalAssetLibraryContext } from './assets/AssetLibraryContext';
+import { AssetSelect, type AssetSelectOption } from './assets/AssetSelect';
 import {
   ASSET_KIND_META,
   ASSET_KIND_ORDER,
-  AssetPickerModal,
-  AssetSelect,
   assetToHubAttachment,
   deriveDisplayNameFromFilename,
   inferAssetKindFromFileName,
-  useOptionalAssetLibraryContext,
-  type AssetSelectOption,
-} from './assets';
+} from './assets/assetUrl';
+import { LazyAssetPickerModal as AssetPickerModal } from './studio/LazyAssetPickerModal';
 import { copyTextToClipboard } from '../shared/clipboard';
 import { formatShortcutLabel } from '../shared/platform';
 import { ProjectIcon } from './projects/ProjectIcon';
@@ -180,7 +182,7 @@ import { ScriptHistoryPanel } from './studio/ScriptHistoryPanel';
 import { ScriptStoryboardView, type ScriptStoryboardHandle } from './studio/ScriptStoryboardView';
 import { SlideInspectorPanel } from './studio/SlideInspectorPanel';
 import { StudioComposer, type StudioComposerHandle } from './studio/StudioComposer';
-import { StudioHub } from './studio/StudioHub';
+import { StudioHubRoute, type StudioPageProps } from './studio/StudioHubRoute';
 import {
   extractVideoPosterAndMeta,
   formatVideoDuration,
@@ -189,8 +191,8 @@ import {
 import { TemplateSpecView } from './studio/TemplateSpecView';
 import { TimelineMinimap } from './studio/TimelineMinimap';
 import { TweaksPanel } from './studio/TweaksPanel';
-import { useStudioTheme, type StudioThemeState } from './studio/studioTheme';
-import { useStudioState } from './studio/useStudioState';
+import { type StudioThemeState } from './studio/studioTheme';
+import { useStudioActiveTurn } from './studio/useStudioState';
 import './studio/studio-tokens.css';
 import './studio.css';
 import './studio/studio-theme.css';
@@ -289,39 +291,8 @@ function isPersistedStudioProjectState(v: unknown): v is PersistedStudioProjectS
   );
 }
 
-interface Props {
-  hasKey: boolean;
-  wikis?: WikiSummary[];
-  wikisLoaded?: boolean;
-  llmModel?: string;
-  llmSettings?: LlmSettingsView;
-  llmProfiles?: LlmProfileView[];
-  activeLlmProfileId?: string;
-  studioAgent?: StudioAgentSettingsView;
-  speechRate: number;
-  speakingTone?: SpeakingTone;
-  scriptStyle?: ScriptStyleSettings;
-  ttsSettings?: TtsSettingsView;
-  imageGen: ImageGenSettingsView;
-  shortcuts?: ShortcutBindings;
-  inShow?: boolean;
-  sidebarCollapsed?: boolean;
-  hubTrigger?: number;
-  openInWorkbench?: boolean;
-  openWorkbenchTrigger?: number;
-  launchRequest?: { projectId: string; seq: number } | null;
-  onConsumeLaunchRequest?(seq: number): void;
-  returnProject?: WikiSummary | null;
-  onReturnToProject?(): void;
-  onOpenTemplates?(): void;
-  onOpenSearch?(): void;
-  onViewChange?(inWorkbench: boolean): void;
-  onCollapseMini?(): void;
-  onOpenSettings(): void;
-  onOpenEngineSettings(preferredTab?: 'agent' | 'ai'): void;
-  onOpenTtsSettings?(): void;
-  onSyncedToPrep(deckId: string): void;
-}
+type Props = StudioPageProps;
+export type { StudioPageProps };
 
 // Sentence frames for the empty chat: clicking one fills the composer (never sends) and selects
 // the first "…" so the user types straight over it.
@@ -359,163 +330,104 @@ function formatBriefChars(chars: number): string {
 }
 
 export function StudioPage(props: Props) {
-  const { studio, error, retry } = useStudioState();
-  if (error && !studio) {
-    return (
-      <div className="studio-loading">
-        <span>{tr('打开 PPT 创作坊失败：{0}', error)}</span>
-        <Button size="small" type="primary" onClick={retry} style={{ marginLeft: 12 }}>
-          {tr('重试')}
-        </Button>
-      </div>
-    );
-  }
-  if (!studio) return <div className="studio-loading">{tr('正在打开 PPT 创作坊…')}</div>;
-  return <StudioPageInner studio={studio} {...props} />;
+  return <StudioHubRoute {...props} />;
 }
 
-function StudioPageInner({
-  studio,
-  hubTrigger,
-  openInWorkbench,
-  openWorkbenchTrigger = 0,
-  launchRequest = null,
-  onConsumeLaunchRequest,
-  returnProject,
-  onReturnToProject,
-  onOpenTemplates,
-  onViewChange,
-  ...rest
-}: Props & { studio: StudioState }) {
-  const studioTheme = useStudioTheme();
-  const [preferredStyle, setPreferredStyle] = usePersistedState<PptStyleId>(
-    PERSIST_KEYS.studioPreferredStyle,
-    'cobalt-white',
-    { validate: isNonEmptyString },
+const LiveRunHeadline = memo(function LiveRunHeadline({
+  projectId,
+  fallbackTurn,
+  fallbackChannel,
+  progress,
+  className,
+  ellipsis = false,
+}: {
+  projectId: string | undefined;
+  fallbackTurn: StudioChatMessage | null | undefined;
+  fallbackChannel: StudioChatChannel | null | undefined;
+  progress: StudioState['progress'];
+  className: string;
+  ellipsis?: boolean;
+}) {
+  useUiLocale();
+  const { activeTurn } = useStudioActiveTurn(projectId, fallbackTurn, fallbackChannel);
+  const raw = deriveActiveRunHeadline(activeTurn, progress);
+  const text = ellipsis ? `${raw.replace(/[…。.]+$/, '')}…` : raw;
+  return (
+    <span className={className} title={ellipsis ? text : undefined}>
+      {text}
+    </span>
   );
-  const [view, setView] = useState<'hub' | 'workbench'>(() =>
-    studio.running || openInWorkbench || Boolean(launchRequest) ? 'workbench' : 'hub',
-  );
-  const [pendingLaunch, setPendingLaunch] = useState<{ projectId: string; key: string } | null>(() =>
-    launchRequest ? { projectId: launchRequest.projectId, key: `ext:${launchRequest.seq}` } : null,
-  );
-  const localLaunchSeqRef = useRef(0);
-  const consumedExternalSeqRef = useRef(0);
-  const handledLaunchKeysRef = useRef<Set<string>>(new Set());
+});
 
-  const consumePendingLaunch = useCallback((key: string) => {
-    handledLaunchKeysRef.current.add(key);
-    setPendingLaunch((cur) => (cur?.key === key ? null : cur));
-  }, []);
-
-  // Heal stale/deleted custom style once style catalogs have hydrated
-  useEffect(() => {
-    if (studio.catalogs.length === 0) return;
-    if (!studio.catalogs.some((c) => c.id === preferredStyle)) {
-      setPreferredStyle(studio.catalogs[0].id);
-    }
-  }, [studio.catalogs, preferredStyle, setPreferredStyle]);
-
-  const prevHubTrigger = useRef(hubTrigger);
-  useEffect(() => {
-    if (hubTrigger !== prevHubTrigger.current) {
-      prevHubTrigger.current = hubTrigger;
-      setPendingLaunch(null);
-      setView('hub');
-    }
-  }, [hubTrigger]);
-
-  const prevWorkbenchTrigger = useRef(openWorkbenchTrigger);
-  useEffect(() => {
-    if (openWorkbenchTrigger !== prevWorkbenchTrigger.current) {
-      prevWorkbenchTrigger.current = openWorkbenchTrigger;
-      setPendingLaunch(null);
-      setView('workbench');
-    }
-  }, [openWorkbenchTrigger]);
-
-  useEffect(() => {
-    if (!launchRequest || launchRequest.seq === consumedExternalSeqRef.current) return;
-    consumedExternalSeqRef.current = launchRequest.seq;
-    const tokenKey = `ext:${launchRequest.seq}`;
-    onConsumeLaunchRequest?.(launchRequest.seq);
-    if (!handledLaunchKeysRef.current.has(tokenKey)) {
-      setPendingLaunch({ projectId: launchRequest.projectId, key: tokenKey });
-    }
-    setView('workbench');
-  }, [launchRequest, onConsumeLaunchRequest]);
-
-  useEffect(() => {
-    onViewChange?.(view === 'workbench');
-  }, [view, onViewChange]);
-
-  const activeLaunchKey =
-    pendingLaunch && studio.project?.id === pendingLaunch.projectId ? pendingLaunch.key : null;
-
-  return view === 'hub' ? (
-    <StudioHub
-      projects={studio.projects}
-      catalogs={studio.catalogs}
-      playbooks={studio.playbooks}
-      wikis={rest.wikis}
-      wikisLoaded={rest.wikisLoaded}
-      preferredStyle={preferredStyle}
-      hasKey={rest.hasKey}
-      llmModel={rest.llmModel}
-      llmSettings={rest.llmSettings}
-      llmProfiles={rest.llmProfiles}
-      activeLlmProfileId={rest.activeLlmProfileId}
-      studioAgent={rest.studioAgent}
-      inShow={rest.inShow}
-      sidebarCollapsed={Boolean(rest.sidebarCollapsed)}
-      running={studio.running}
-      runningTitle={studio.project?.title}
-      studioTheme={studioTheme}
-      onPreferredStyleChange={setPreferredStyle}
-      onCollapseMini={rest.onCollapseMini}
-      onOpenSettings={rest.onOpenEngineSettings}
-      onOpenTemplates={onOpenTemplates}
-      onStartedFromHub={(projectId) => {
-        const key = `hub:${++localLaunchSeqRef.current}`;
-        setPendingLaunch({ projectId, key });
-        setView('workbench');
-      }}
-      onOpenProject={async (id) => {
-        setPendingLaunch(null);
-        await api.studioOpenProject(id);
-        setView('workbench');
-      }}
-      onResumeRunning={() => {
-        setPendingLaunch(null);
-        setView('workbench');
-      }}
-    />
-  ) : (
-    <StudioWorkspace
-      key={studio.project?.id ?? 'empty'}
-      studio={studio}
-      preferredStyle={preferredStyle}
-      launchTokenKey={activeLaunchKey}
-      onConsumeLaunchToken={consumePendingLaunch}
-      studioTheme={studioTheme}
-      returnProject={returnProject}
-      onPreferredStyleChange={setPreferredStyle}
-      onOpenTemplates={onOpenTemplates}
-      onBackToHub={() => {
-        setPendingLaunch(null);
-        if (studio.project?.kind === 'template' && onOpenTemplates) {
-          onOpenTemplates();
-          return;
-        }
-        if (onReturnToProject) onReturnToProject();
-        else setView('hub');
-      }}
+const LivePrepAuraStageHost = memo(function LivePrepAuraStageHost(
+  props: Omit<ComponentProps<typeof LivePrepAuraStage>, 'activeShortStatus'> & {
+    projectId: string | undefined;
+    fallbackChannel: StudioChatChannel | null | undefined;
+  },
+) {
+  useUiLocale();
+  const { projectId, fallbackChannel, activeTurn: fallbackTurn, progress, ...rest } = props;
+  const { activeTurn } = useStudioActiveTurn(projectId, fallbackTurn, fallbackChannel);
+  const activeShortStatus = deriveActiveRunHeadline(activeTurn, progress);
+  return (
+    <LivePrepAuraStage
       {...rest}
+      progress={progress}
+      activeTurn={activeTurn}
+      activeShortStatus={activeShortStatus}
     />
   );
-}
+});
 
-function StudioWorkspace({
+const StudioChatMessageItem = memo(function StudioChatMessageItem(
+  props: ComponentProps<typeof ChatMessageRow> & {
+    isLiveTurn: boolean;
+    liveChannel: StudioChatChannel | null | undefined;
+    onLiveDelta?: () => void;
+  },
+) {
+  const { isLiveTurn, liveChannel, onLiveDelta, message, projectId, ...rest } = props;
+  const { activeTurn } = useStudioActiveTurn(projectId, message, liveChannel, isLiveTurn);
+  const liveMsg = isLiveTurn && activeTurn && activeTurn.id === message.id ? activeTurn : message;
+  useEffect(() => {
+    if (isLiveTurn && liveMsg) onLiveDelta?.();
+  }, [isLiveTurn, liveMsg, onLiveDelta]);
+  return <ChatMessageRow {...rest} projectId={projectId} message={liveMsg} />;
+});
+
+const StudioComposerWithLiveStatus = memo(function StudioComposerWithLiveStatus(
+  props: ComponentProps<typeof StudioComposer> & {
+    composerRef: RefObject<StudioComposerHandle>;
+    liveProjectId: string | undefined;
+    fallbackTurn: StudioChatMessage | null | undefined;
+    fallbackChannel: StudioChatChannel | null | undefined;
+    progress: StudioState['progress'];
+    showOtherChannelStatus: boolean;
+  },
+) {
+  useUiLocale();
+  const {
+    composerRef,
+    liveProjectId,
+    fallbackTurn,
+    fallbackChannel,
+    progress,
+    showOtherChannelStatus,
+    ...rest
+  } = props;
+  const { activeTurn } = useStudioActiveTurn(
+    liveProjectId,
+    fallbackTurn,
+    fallbackChannel,
+    showOtherChannelStatus,
+  );
+  const otherChannelStatus = showOtherChannelStatus
+    ? deriveActiveRunHeadline(activeTurn, progress)
+    : undefined;
+  return <StudioComposer ref={composerRef} {...rest} otherChannelStatus={otherChannelStatus} />;
+});
+
+export function StudioWorkspace({
   studio,
   preferredStyle,
   launchTokenKey,
@@ -639,13 +551,32 @@ function StudioWorkspace({
   const workbenchWidthRef = useRef(workbenchWidth);
   workbenchWidthRef.current = workbenchWidth;
   const studioBodyRef = useRef<HTMLDivElement>(null);
-  const resizeDragRef = useRef<{ startX: number; startWidth: number; pointerId: number } | null>(null);
+  const workbenchAsideRef = useRef<HTMLElement>(null);
+  const workbenchResizerRef = useRef<HTMLDivElement>(null);
+  const resizeRafRef = useRef<number | null>(null);
+  const resizeDragRef = useRef<{
+    startX: number;
+    startWidth: number;
+    currentWidth: number;
+    bodyWidth?: number;
+    pointerId: number;
+  } | null>(null);
   const [purePreview, setPurePreview] = useState(false);
   const [presentPopOpen, setPresentPopOpen] = useState(false);
 
   useEffect(() => {
     if (running) setPresentPopOpen(false);
   }, [running]);
+
+  useEffect(
+    () => () => {
+      if (resizeRafRef.current !== null) {
+        cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
+    },
+    [],
+  );
 
   // Re-clamp dragged workbench width whenever the Studio body resizes so the main stage always keeps breathing room
   useEffect(() => {
@@ -664,6 +595,12 @@ function StudioWorkspace({
     return () => obs.disconnect();
   }, []);
 
+  const applyWorkbenchWidthDom = useCallback((width: number) => {
+    const aside = workbenchAsideRef.current ?? studioBodyRef.current?.querySelector<HTMLElement>('.studio-workbench');
+    aside?.style.setProperty('--studio-wb-w', `${width}px`);
+    workbenchResizerRef.current?.setAttribute('aria-valuenow', String(width));
+  }, []);
+
   const handleWorkbenchResizePointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -671,44 +608,71 @@ function StudioWorkspace({
     resizeDragRef.current = {
       startX: e.clientX,
       startWidth: workbenchWidthRef.current,
+      currentWidth: workbenchWidthRef.current,
+      bodyWidth: studioBodyRef.current?.clientWidth,
       pointerId: e.pointerId,
     };
     setResizingWorkbench(true);
   }, []);
 
-  const handleWorkbenchResizePointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = resizeDragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    const bodyWidth = studioBodyRef.current?.clientWidth;
-    const next = clampWorkbenchWidth(drag.startWidth + (drag.startX - e.clientX), bodyWidth);
-    setWorkbenchWidth(next);
-  }, []);
+  const handleWorkbenchResizePointerMove = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = resizeDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      const bodyWidth = drag.bodyWidth ?? studioBodyRef.current?.clientWidth;
+      const next = clampWorkbenchWidth(drag.startWidth + (drag.startX - e.clientX), bodyWidth);
+      if (next === drag.currentWidth) return;
+      drag.currentWidth = next;
+      if (resizeRafRef.current === null) {
+        resizeRafRef.current = requestAnimationFrame(() => {
+          resizeRafRef.current = null;
+          const active = resizeDragRef.current;
+          if (!active) return;
+          applyWorkbenchWidthDom(active.currentWidth);
+        });
+      }
+    },
+    [applyWorkbenchWidthDom],
+  );
 
-  const finishWorkbenchResize = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = resizeDragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    resizeDragRef.current = null;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    setResizingWorkbench(false);
-    try {
-      localStorage.setItem(WORKBENCH_WIDTH_STORAGE_KEY, String(workbenchWidthRef.current));
-    } catch {
-      /* ignore storage errors */
-    }
-  }, []);
+  const finishWorkbenchResize = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = resizeDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      resizeDragRef.current = null;
+      if (resizeRafRef.current !== null) {
+        cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      const finalWidth = drag.currentWidth;
+      workbenchWidthRef.current = finalWidth;
+      applyWorkbenchWidthDom(finalWidth);
+      setWorkbenchWidth(finalWidth);
+      setResizingWorkbench(false);
+      try {
+        localStorage.setItem(WORKBENCH_WIDTH_STORAGE_KEY, String(finalWidth));
+      } catch {
+        /* ignore storage errors */
+      }
+    },
+    [applyWorkbenchWidthDom],
+  );
 
   const handleResetWorkbenchWidth = useCallback(() => {
     const bodyWidth = studioBodyRef.current?.clientWidth;
     const next = clampWorkbenchWidth(WORKBENCH_DEFAULT_WIDTH, bodyWidth);
+    workbenchWidthRef.current = next;
+    applyWorkbenchWidthDom(next);
     setWorkbenchWidth(next);
     try {
       localStorage.setItem(WORKBENCH_WIDTH_STORAGE_KEY, String(next));
     } catch {
       /* ignore storage errors */
     }
-  }, []);
+  }, [applyWorkbenchWidthDom]);
 
   useEffect(() => {
     if (launchTokenKey !== null) {
@@ -1363,11 +1327,6 @@ function StudioWorkspace({
     [cancelAutoScrollRaf],
   );
 
-  // Unified human-friendly active status phrase (1s live clock rendered via leaf <ElapsedClock />)
-  const activeShortStatus = useMemo(
-    () => deriveActiveRunHeadline(activeTurn, progress),
-    [uiLocale(), activeTurn, progress],
-  );
   const runFallbackStartRef = useRef<number>(Date.now());
   const wasRunningTimerRef = useRef<boolean>(running);
   if (running && !wasRunningTimerRef.current) {
@@ -1468,8 +1427,8 @@ function StudioWorkspace({
     scrollChatToBottom(grew ? 'smooth' : 'auto');
   }, [channelMessages.length, effectiveRightTab, workbenchCollapsed, scrollChatToBottom]);
 
-  useEffect(() => {
-    if (!visibleActiveTurn || effectiveRightTab !== 'chat' || workbenchCollapsed) return;
+  const scheduleStreamingAutoScroll = useCallback(() => {
+    if (effectiveRightTab !== 'chat' || workbenchCollapsed) return;
     if (!stickToBottomRef.current) return;
     if (autoScrollRafRef.current !== null) cancelAnimationFrame(autoScrollRafRef.current);
     autoScrollRafRef.current = requestAnimationFrame(() => {
@@ -1492,7 +1451,12 @@ function StudioWorkspace({
         }
       });
     });
-  }, [visibleActiveTurn, effectiveRightTab, workbenchCollapsed]);
+  }, [effectiveRightTab, workbenchCollapsed]);
+
+  useEffect(() => {
+    if (!visibleActiveTurn) return;
+    scheduleStreamingAutoScroll();
+  }, [visibleActiveTurn, scheduleStreamingAutoScroll]);
 
   const postToCanvas = useCallback((cmd: CanvasCommand) => {
     iframeRef.current?.contentWindow?.postMessage(cmd, STUDIO_CANVAS_ORIGIN);
@@ -4917,12 +4881,14 @@ function StudioWorkspace({
                             {tr('{0} 页已生成 ·', slidesCount)}
                           </strong>
                         )}
-                        <span
+                        <LiveRunHeadline
+                          projectId={project?.id}
+                          fallbackTurn={activeTurn}
+                          fallbackChannel={activeTurnChannel}
+                          progress={progress}
                           className="studio-live-gen-bar__activity"
-                          title={`${activeShortStatus.replace(/[…。.]+$/, '')}…`}
-                        >
-                          {activeShortStatus.replace(/[…。.]+$/, '')}…
-                        </span>
+                          ellipsis
+                        />
                         <span className="studio-live-gen-bar__clock">
                           ·{' '}
                           <ElapsedClock
@@ -5619,10 +5585,11 @@ function StudioWorkspace({
           {/* Step 2 before <deck-stage> slides are seeded: Full-bleed Aura Bloom Progress Stage (C1) or Minimalist Empty Card */}
           {step === 'slides' && !hasSlides && (
             running ? (
-              <LivePrepAuraStage
+              <LivePrepAuraStageHost
+                projectId={project?.id}
+                fallbackChannel={activeTurnChannel}
                 running={running}
                 isTemplateProject={Boolean(isTemplateProject)}
-                activeShortStatus={activeShortStatus}
                 effectiveRunStartMs={effectiveRunStartMs}
                 activeCatalog={activeCatalog}
                 outlineDraft={outlineDraft}
@@ -5751,6 +5718,7 @@ function StudioWorkspace({
         {/* ── Drag-to-Resize Handle for Right Workbench ── */}
         {!workbenchCollapsed && (
           <div
+            ref={workbenchResizerRef}
             className={`studio-wb-resizer ${resizingWorkbench ? 'is-dragging' : ''}`}
             role="separator"
             aria-orientation="vertical"
@@ -5781,6 +5749,14 @@ function StudioWorkspace({
           aria-label={tr('创作工作台')}
           aria-hidden={workbenchCollapsed || undefined}
           {...dropProps}
+          ref={(node) => {
+            (workbenchAsideRef as { current: HTMLElement | null }).current = node;
+            const dropRef = (dropProps as { ref?: unknown }).ref;
+            if (typeof dropRef === 'function') dropRef(node);
+            else if (dropRef && typeof dropRef === 'object' && 'current' in dropRef) {
+              (dropRef as { current: HTMLElement | null }).current = node;
+            }
+          }}
         >
           <div className="studio-workbench__head">
             {step === 'slides' || (!isTemplateProject && step === 'script') ? (
@@ -6300,8 +6276,11 @@ function StudioWorkspace({
                           m.kind === 'deck-ready' && !isLatestDeckReady;
 
                         return (
-                          <ChatMessageRow
+                          <StudioChatMessageItem
                             key={m.id}
+                            isLiveTurn={Boolean(visibleActiveTurn && m.id === visibleActiveTurn.id)}
+                            liveChannel={activeTurnChannel}
+                            onLiveDelta={scheduleStreamingAutoScroll}
                             projectId={project?.id}
                             message={m}
                             prevCreatedAt={prevMsg?.createdAt}
@@ -6367,7 +6346,13 @@ function StudioWorkspace({
                     {running && !isRunningInOtherChannel ? (
                       <>
                         <RiLoader4Line size={13} className="studio-spin studio-scroll-pill__spin" />
-                        <span className="studio-scroll-pill__status">{activeShortStatus}</span>
+                        <LiveRunHeadline
+                          projectId={project?.id}
+                          fallbackTurn={activeTurn}
+                          fallbackChannel={activeTurnChannel}
+                          progress={progress}
+                          className="studio-scroll-pill__status"
+                        />
                         <span className="studio-scroll-pill__sep" aria-hidden="true">
                           ·
                         </span>
@@ -6386,9 +6371,14 @@ function StudioWorkspace({
                 )}
               </div>
 
-              <StudioComposer
+              <StudioComposerWithLiveStatus
                 key={chatChannel}
-                ref={composerHandleRef}
+                composerRef={composerHandleRef}
+                liveProjectId={project?.id}
+                fallbackTurn={activeTurn}
+                fallbackChannel={activeTurnChannel}
+                progress={progress}
+                showOtherChannelStatus={isRunningInOtherChannel}
                 projectId={project?.id ?? null}
                 activeWikiId={project?.wikiId ?? null}
                 wikis={wikis}
@@ -6397,7 +6387,6 @@ function StudioWorkspace({
                 chatChannel={chatChannel}
                 running={running}
                 runningInOtherChannel={isRunningInOtherChannel ? runningTurnChannel : null}
-                otherChannelStatus={isRunningInOtherChannel ? activeShortStatus : undefined}
                 onJumpToRunningChannel={isRunningInOtherChannel ? handleJumpToRunningChannel : undefined}
                 canInterject={Boolean(canInterject && !isRunningInOtherChannel)}
                 stopPhase={stopPhase}

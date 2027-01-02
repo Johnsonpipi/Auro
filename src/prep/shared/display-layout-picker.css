@@ -571,48 +571,7 @@
   padding-top: 2px;
 }
 
-/* ── StatusPanel Per-Display Recovery & Override Additions ───────────────── */
-.status-panel__recovery {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 9px 10px;
-  border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--studio-warning) 36%, var(--contrast-border));
-  background: var(--studio-warning-surface, color-mix(in srgb, var(--studio-warning) 10%, transparent));
-}
-
-.status-panel__recovery--calm {
-  border-color: color-mix(in srgb, var(--studio-info) 32%, var(--contrast-border));
-  background: color-mix(in srgb, var(--studio-info) 8%, var(--card));
-}
-
-.status-panel__recovery-pill {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 17px;
-  color: var(--studio-warning-foreground);
-}
-
-.status-panel__recovery--calm .status-panel__recovery-pill {
-  color: var(--contrast-foreground, var(--foreground));
-  font-weight: 500;
-}
-
-.status-panel__recovery--calm .status-panel__recovery-pill svg {
-  flex: none;
-  color: var(--studio-info-foreground);
-}
-
-.status-panel__recovery-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
+/* `.status-panel__recovery*` styles live in `src/prep/prep.css` so StatusPanel cold-start banners stay styled before DisplayLayoutPicker loads. */
 
 /* Segmented controls inside compact DisplayLayoutPicker stay tidy */
 .dlp-root--compact .ant-segmented {

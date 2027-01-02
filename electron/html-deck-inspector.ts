@@ -1,6 +1,6 @@
 import { tr } from './i18n';
 import * as crypto from 'crypto';
-import { BrowserWindow, session } from 'electron';
+import { app, BrowserWindow, session } from 'electron';
 import { readFile, rename, rm, stat, writeFile } from 'fs/promises';
 import * as path from 'path';
 import { checkSampleResidue, runtimeDir, translateCheckWhy } from './ppt-styles';
@@ -8,7 +8,7 @@ import {
   type DeckExportData,
   type DeckExportPatch,
   type PptxPatchItem,
-  matte,
+  matteAsync,
   PATCH_SCALE,
   type PatchShot,
   type PptxExportResult,
@@ -66,6 +66,8 @@ const DEFAULT_DECK_WINDOW_TIMEOUT_MS = 120_000;
 const MAX_DECK_EXPORT_TIMEOUT_MS = 600_000;
 const DEFAULT_DESIGN_PREVIEW_TIMEOUT_MS = 30_000;
 const LOAD_URL_TIMEOUT_MS = 6_000;
+const INSPECTOR_POOL_IDLE_TTL_MS = 30_000;
+const INSPECTOR_RESET_TIMEOUT_MS = 2_000;
 const GOOGLE_FONTS_OFFLINE_TTL_MS = 10 * 60_000;
 const INSPECTOR_PARTITION = 'studio-inspector';
 const INSPECTOR_MEDIA_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.ogv']);
@@ -77,6 +79,12 @@ export const TRANSCODE_SVG_SCALE = 3;
 let googleFontsOfflineUntilMs = 0;
 let inspectorSessionInitialized = false;
 const inspectorStudioByWebContentsId = new Map<number, string>();
+let pooledInspectorWindow: BrowserWindow | null = null;
+let pooledInspectorIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let inspectorQuitHookRegistered = false;
+let inspectorAppQuitting = false;
+const crashedInspectorWindows = new WeakSet<BrowserWindow>();
+const activeInspectorCrashHandlers = new WeakMap<BrowserWindow, (reason: string) => void>();
 
 export function isSvgTranscodeRequest(req: {
   url?: string;
@@ -179,7 +187,7 @@ export function isAllowedInspectorRequestUrl(
           }
         });
         if (!segs[0]) return false;
-        if (allowedStudioId && segs[0] !== allowedStudioId) return false;
+        if (!allowedStudioId || segs[0] !== allowedStudioId) return false;
         if (segs[1]?.toLowerCase() === 'synced') return false;
       }
       return true;
@@ -273,6 +281,8 @@ function ensureInspectorSession(): void {
 export interface HiddenWindowOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** Optional override for the pool `about:blank` reset timeout in milliseconds (defaults to 2000). */
+  resetTimeoutMs?: number;
 }
 
 export interface InspectDeckOptions extends HiddenWindowOptions {
@@ -318,6 +328,54 @@ async function loadUrlWithTimeout(win: BrowserWindow, url: string, timeoutMs = L
   }
 }
 
+export async function resetWindowToBlank(
+  win: BrowserWindow,
+  timeoutMs = INSPECTOR_RESET_TIMEOUT_MS,
+): Promise<void> {
+  if (win.isDestroyed()) {
+    throw new Error('Inspector window already destroyed');
+  }
+  if (crashedInspectorWindows.has(win) || (typeof win.webContents.isCrashed === 'function' && win.webContents.isCrashed())) {
+    throw new Error('Inspector renderer process crashed');
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onGone: ((_event: unknown, details?: { reason?: string }) => void) | undefined;
+  const loadPromise = win.loadURL('about:blank');
+  // Prevent unhandledRejection if timeout or crash wins the race and caller destroys the window.
+  void loadPromise.catch(() => {});
+  try {
+    await Promise.race([
+      loadPromise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Inspector window reset to about:blank timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+        onGone = (_event: unknown, details?: { reason?: string }) => {
+          reject(new Error(`Inspector renderer process gone during reset (${details?.reason || 'crashed'})`));
+        };
+        if (typeof win.webContents.on === 'function') {
+          win.webContents.on('render-process-gone', onGone);
+        }
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onGone && typeof win.webContents.removeListener === 'function') {
+      win.webContents.removeListener('render-process-gone', onGone);
+    }
+  }
+  if (win.isDestroyed()) {
+    throw new Error('Inspector window destroyed during about:blank reset');
+  }
+  if (crashedInspectorWindows.has(win) || (typeof win.webContents.isCrashed === 'function' && win.webContents.isCrashed())) {
+    throw new Error('Inspector renderer process crashed during about:blank reset');
+  }
+  const currentUrl = typeof win.webContents.getURL === 'function' ? win.webContents.getURL() : '';
+  if (currentUrl !== 'about:blank') {
+    throw new Error(`Inspector window did not reset to about:blank (url=${currentUrl || '<empty>'})`);
+  }
+}
+
 async function runWithWindowDeadline<T>(
   win: BrowserWindow,
   timeoutMs: number,
@@ -335,6 +393,7 @@ async function runWithWindowDeadline<T>(
   const deadlineCtrl = new AbortController();
   let overallTimer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
+  let onRenderGone: ((_event: unknown, details?: { reason?: string }) => void) | undefined;
 
   const deadlinePromise = new Promise<never>((_resolve, reject) => {
     overallTimer = setTimeout(() => {
@@ -343,6 +402,18 @@ async function runWithWindowDeadline<T>(
       destroyHiddenWindow(win);
       reject(new Error(timeoutLabel));
     }, timeoutMs);
+
+    onRenderGone = (_event: unknown, details?: { reason?: string }) => {
+      if (overallTimer !== undefined) clearTimeout(overallTimer);
+      const err = new Error(`Offscreen renderer process gone (${details?.reason || 'crashed'})`);
+      if (!deadlineCtrl.signal.aborted) deadlineCtrl.abort(err);
+      onTeardown?.();
+      destroyHiddenWindow(win);
+      reject(err);
+    };
+    if (typeof win.webContents.on === 'function') {
+      win.webContents.on('render-process-gone', onRenderGone);
+    }
 
     if (signal) {
       onAbort = () => {
@@ -366,20 +437,65 @@ async function runWithWindowDeadline<T>(
   } finally {
     if (overallTimer !== undefined) clearTimeout(overallTimer);
     if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+    if (onRenderGone && typeof win.webContents.removeListener === 'function') {
+      win.webContents.removeListener('render-process-gone', onRenderGone);
+    }
     onTeardown?.();
     destroyHiddenWindow(win);
   }
 }
 
-export async function withInspectorWindow<T>(
-  studioId: string,
-  fn: (win: BrowserWindow, effectiveSignal: AbortSignal) => Promise<T>,
-  opts?: HiddenWindowOptions,
-): Promise<T> {
-  if (opts?.signal?.aborted) {
-    throw new Error(tr('操作已取消'));
+function clearPooledInspectorTimer(): void {
+  if (pooledInspectorIdleTimer) {
+    clearTimeout(pooledInspectorIdleTimer);
+    pooledInspectorIdleTimer = null;
   }
-  ensureInspectorSession();
+}
+
+export function disposePooledInspectorWindow(): void {
+  clearPooledInspectorTimer();
+  const win = pooledInspectorWindow;
+  pooledInspectorWindow = null;
+  if (win) {
+    destroyHiddenWindow(win);
+  }
+}
+
+function registerInspectorQuitHook(): void {
+  if (inspectorQuitHookRegistered) return;
+  inspectorQuitHookRegistered = true;
+  if (app && typeof app.once === 'function') {
+    const onQuit = () => {
+      inspectorAppQuitting = true;
+      disposePooledInspectorWindow();
+    };
+    app.once('before-quit', onQuit);
+    app.once('will-quit', onQuit);
+  }
+}
+
+function acquireInspectorWindow(): BrowserWindow {
+  registerInspectorQuitHook();
+  if (
+    pooledInspectorWindow &&
+    !pooledInspectorWindow.isDestroyed() &&
+    !crashedInspectorWindows.has(pooledInspectorWindow) &&
+    !(typeof pooledInspectorWindow.webContents.isCrashed === 'function' && pooledInspectorWindow.webContents.isCrashed())
+  ) {
+    const win = pooledInspectorWindow;
+    pooledInspectorWindow = null;
+    clearPooledInspectorTimer();
+    return win;
+  }
+  if (pooledInspectorWindow) {
+    const stale = pooledInspectorWindow;
+    pooledInspectorWindow = null;
+    clearPooledInspectorTimer();
+    destroyHiddenWindow(stale);
+  } else {
+    pooledInspectorWindow = null;
+    clearPooledInspectorTimer();
+  }
   const win = new BrowserWindow({
     width: 1920,
     height: 1080,
@@ -393,24 +509,156 @@ export async function withInspectorWindow<T>(
       backgroundThrottling: false,
     },
   });
-
+  attachHiddenWindowGuards(win);
   const wcId = win.webContents.id;
-  inspectorStudioByWebContentsId.set(wcId, studioId);
+  if (typeof win.webContents.on === 'function') {
+    win.webContents.on('render-process-gone', (_event, details) => {
+      const reason = details?.reason || 'crashed';
+      crashedInspectorWindows.add(win);
+      if (pooledInspectorWindow === win) {
+        pooledInspectorWindow = null;
+        clearPooledInspectorTimer();
+      }
+      destroyHiddenWindow(win);
+      const handler = activeInspectorCrashHandlers.get(win);
+      if (handler) {
+        activeInspectorCrashHandlers.delete(win);
+        handler(reason);
+      }
+    });
+  }
   win.once('closed', () => {
     inspectorStudioByWebContentsId.delete(wcId);
+    if (pooledInspectorWindow === win) {
+      pooledInspectorWindow = null;
+      clearPooledInspectorTimer();
+    }
+  });
+  return win;
+}
+
+async function releaseInspectorWindowToPool(
+  win: BrowserWindow,
+  resetTimeoutMs = INSPECTOR_RESET_TIMEOUT_MS,
+): Promise<void> {
+  if (
+    inspectorAppQuitting ||
+    win.isDestroyed() ||
+    crashedInspectorWindows.has(win) ||
+    pooledInspectorWindow
+  ) {
+    destroyHiddenWindow(win);
+    return;
+  }
+  try {
+    if (win.webContents.debugger.isAttached()) {
+      win.webContents.debugger.detach();
+    }
+    await resetWindowToBlank(win, resetTimeoutMs);
+  } catch {
+    destroyHiddenWindow(win);
+    return;
+  }
+  if (
+    inspectorAppQuitting ||
+    win.isDestroyed() ||
+    crashedInspectorWindows.has(win) ||
+    pooledInspectorWindow
+  ) {
+    destroyHiddenWindow(win);
+    return;
+  }
+  pooledInspectorWindow = win;
+  clearPooledInspectorTimer();
+  pooledInspectorIdleTimer = setTimeout(() => {
+    pooledInspectorIdleTimer = null;
+    if (pooledInspectorWindow === win) {
+      pooledInspectorWindow = null;
+      destroyHiddenWindow(win);
+    }
+  }, INSPECTOR_POOL_IDLE_TTL_MS);
+  pooledInspectorIdleTimer.unref?.();
+}
+
+export async function withInspectorWindow<T>(
+  studioId: string,
+  fn: (win: BrowserWindow, effectiveSignal: AbortSignal) => Promise<T>,
+  opts?: HiddenWindowOptions,
+): Promise<T> {
+  if (opts?.signal?.aborted) {
+    throw new Error(tr('操作已取消'));
+  }
+  ensureInspectorSession();
+  const win = acquireInspectorWindow();
+  const wcId = win.webContents.id;
+  inspectorStudioByWebContentsId.set(wcId, studioId);
+
+  const timeoutMs = opts?.timeoutMs ?? DEFAULT_DECK_WINDOW_TIMEOUT_MS;
+  const timeoutLabel = tr('离屏页面渲染超时，已终止任务');
+  const signal = opts?.signal;
+
+  const deadlineCtrl = new AbortController();
+  let overallTimer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  let terminatedByDeadline = false;
+
+  const deadlinePromise = new Promise<never>((_resolve, reject) => {
+    overallTimer = setTimeout(() => {
+      terminatedByDeadline = true;
+      if (!deadlineCtrl.signal.aborted) deadlineCtrl.abort(new Error(timeoutLabel));
+      destroyHiddenWindow(win);
+      reject(new Error(timeoutLabel));
+    }, timeoutMs);
+
+    activeInspectorCrashHandlers.set(win, (reason) => {
+      terminatedByDeadline = true;
+      if (overallTimer !== undefined) clearTimeout(overallTimer);
+      const err = new Error(`Offscreen renderer process gone (${reason})`);
+      if (!deadlineCtrl.signal.aborted) deadlineCtrl.abort(err);
+      destroyHiddenWindow(win);
+      reject(err);
+    });
+
+    if (signal) {
+      onAbort = () => {
+        terminatedByDeadline = true;
+        if (overallTimer !== undefined) clearTimeout(overallTimer);
+        if (!deadlineCtrl.signal.aborted) deadlineCtrl.abort(new Error(tr('操作已取消')));
+        destroyHiddenWindow(win);
+        reject(new Error(tr('操作已取消')));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
   });
 
-  return runWithWindowDeadline(
-    win,
-    opts?.timeoutMs ?? DEFAULT_DECK_WINDOW_TIMEOUT_MS,
-    tr('离屏页面渲染超时，已终止任务'),
-    opts?.signal,
-    async (signal) => {
-      attachHiddenWindowGuards(win);
-      return fn(win, signal);
-    },
-    () => inspectorStudioByWebContentsId.delete(wcId),
-  );
+  const effectiveSignal = signal ? AbortSignal.any([signal, deadlineCtrl.signal]) : deadlineCtrl.signal;
+  const workPromise = fn(win, effectiveSignal);
+  void workPromise.catch(() => {});
+
+  let succeeded = false;
+  try {
+    const result = await Promise.race([workPromise, deadlinePromise]);
+    succeeded = true;
+    return result;
+  } finally {
+    try {
+      if (overallTimer !== undefined) clearTimeout(overallTimer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      activeInspectorCrashHandlers.delete(win);
+      if (
+        succeeded &&
+        !terminatedByDeadline &&
+        !effectiveSignal.aborted &&
+        !crashedInspectorWindows.has(win)
+      ) {
+        await releaseInspectorWindowToPool(win, opts?.resetTimeoutMs);
+      } else {
+        destroyHiddenWindow(win);
+      }
+    } finally {
+      inspectorStudioByWebContentsId.delete(wcId);
+    }
+  }
 }
 
 async function withHiddenDeckWindow<T>(
@@ -777,7 +1025,7 @@ export async function exportStudioDeckPptx(
               const onBlack = await shoot(frame, '#000');
               if (effectiveSignal.aborted) throw new Error(tr('操作已取消'));
               onWhite = await shoot(frame, '#fff');
-              png = matte(onBlack, onWhite, frame !== p);
+              png = await matteAsync(onBlack, onWhite, frame !== p, effectiveSignal);
               if (png || frame === p) break;
               frame = p;
             }

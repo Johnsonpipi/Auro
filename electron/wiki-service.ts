@@ -1,4 +1,4 @@
-import { matchesMessage, tr, uiLocale } from './i18n';
+import { matchesMessage, subscribeUiLocale, tr, uiLocale, type UiLocale } from './i18n';
 import { createHash, randomBytes } from 'crypto';
 import { shell } from 'electron';
 import { EventEmitter } from 'events';
@@ -7,7 +7,14 @@ import * as path from 'path';
 import { readBriefFile } from './brief-reader';
 import { MAX_WIKI_CHAT_IMAGES, MAX_WIKI_CHAT_PICK_FILES } from './file-formats';
 import { cleanSnippet, searchScore, searchTerms } from './quick-search';
-import { indexPassages, splitPassagesWithLocators, topPassagesScored } from './recall';
+import {
+  hasPassagesForSource,
+  indexPassages,
+  sourcePassagesTotalChars,
+  splitPassagesWithLocators,
+  topPassagesScored,
+  topPassagesScoredForSource,
+} from './recall';
 import type {
   CommitMeetingMemoriesInput,
   FactImpactReport,
@@ -75,10 +82,10 @@ import {
   type WikiQaCaptureDraft,
 } from './wiki-compiler';
 import {
-  appendWikiLog,
   buildWikiAgentAccessInfo,
   buildWikiRecallBundle,
   compareWikiSummaries,
+  computeWikiDiskStamp,
   computeWikiPagesFingerprint,
   countSourceCitationsInWiki,
   createEmptyChatSession,
@@ -95,11 +102,11 @@ import {
   loadWiki,
   loadWikiChatStore,
   loadWikiForIndex,
+  MAX_RAW_INDEX_CHARS_PER_SOURCE,
   newItemId,
   normalizeSourceCitationBase,
   normalizeWikiChatModelSelection,
   purgeSourceCitationsFromMarkdown,
-  readWikiLogTail,
   readWikiPageSnapshot,
   readWikiRawFile,
   recallFromWikiBundle,
@@ -112,8 +119,12 @@ import {
   saveWikiPageHistorySnapshot,
   searchWikiUnified,
   STANCE_SOFT_LIMIT_CHARS,
+  statFileStamp,
+  summarizePageMarkdown,
   summarizeWiki,
   summarizeWikiChatSession,
+  WIKI_PAGE_SPECS,
+  wikiChatSessionsPath,
   wikiDir,
   type WikiChatStoreData,
   type WikiRecallBundle,
@@ -177,11 +188,16 @@ export type WikiImpactTargetsProvider = (
   wikiId: string,
 ) => Promise<{ studioProjects?: StudioProjectLike[]; decks?: DeckLike[] }>;
 
+export const MAX_HYDRATED_RAW_INDEXES = 5;
+const MAX_CACHED_WIKI_DETAILS = 24;
+
 export class WikiService extends EventEmitter {
   private wikis: WikiSummary[] = [];
   private activeWiki: WikiDetail | null = null;
   private busyByWiki = new Map<string, WikiTaskStatus>();
   private bundles = new Map<string, WikiRecallBundle>();
+  private hydratedRawLru = new Set<string>();
+  private detailCache = new Map<string, { detail: WikiDetail; diskStamp: string; locale: UiLocale }>();
   private queues = new Map<string, Promise<unknown>>();
   private chatQueues = new Map<string, Promise<unknown>>();
   private chatTurns = new Map<string, ActiveChatTurnRecord>();
@@ -193,14 +209,189 @@ export class WikiService extends EventEmitter {
   private impactTargetsProvider: WikiImpactTargetsProvider | null = null;
   private impactReports = new Map<string, FactImpactReport>();
   private recentFactChanges = new Map<string, WikiFactChange[]>();
+  private unsubscribeLocale: (() => void) | null = null;
 
   constructor(
     private readonly llmCaller?: WikiLlmCaller,
     private readonly chatTurnRunner?: WikiChatTurnRunner,
     private readonly removeWikiFn: (id: string) => Promise<void> = removeWiki,
     private readonly cliTurnRunner?: WikiCliTurnRunner,
+    private readonly maxHydratedRawIndexes: number = MAX_HYDRATED_RAW_INDEXES,
   ) {
     super();
+    this.unsubscribeLocale = subscribeUiLocale(() => this.refreshLocale());
+  }
+
+  private localizeDetailPages(detail: WikiDetail): WikiDetail {
+    const specBySlug = new Map(WIKI_PAGE_SPECS.map((spec) => [spec.slug, spec]));
+    return {
+      ...detail,
+      pages: detail.pages.map((page) => {
+        const spec = specBySlug.get(page.slug);
+        return {
+          ...page,
+          title: spec ? spec.title : page.title,
+          summary: summarizePageMarkdown(page.markdown),
+        };
+      }),
+    };
+  }
+
+  private detachLocaleListener(): void {
+    if (this.unsubscribeLocale) {
+      this.unsubscribeLocale();
+      this.unsubscribeLocale = null;
+    }
+  }
+
+  refreshLocale(): void {
+    this.detailCache.clear();
+    this.bundles.clear();
+    this.hydratedRawLru.clear();
+    if (this.activeWiki) {
+      this.activeWiki = this.localizeDetailPages(this.activeWiki);
+    }
+    this.changed();
+  }
+
+  /** Ordered list (oldest -> newest) of wiki IDs currently retaining a hydrated in-memory `rawIndex`. */
+  getHydratedRawIndexIds(): string[] {
+    return [...this.hydratedRawLru];
+  }
+
+  private touchHydratedRawIndex(wikiId: string): void {
+    const bundle = this.bundles.get(wikiId);
+    if (!bundle?.rawIndex) {
+      this.hydratedRawLru.delete(wikiId);
+      return;
+    }
+    this.hydratedRawLru.delete(wikiId);
+    this.hydratedRawLru.add(wikiId);
+    const cap = Math.max(1, Math.floor(this.maxHydratedRawIndexes));
+    while (this.hydratedRawLru.size > cap) {
+      const oldestId = this.hydratedRawLru.values().next().value as string | undefined;
+      if (!oldestId || oldestId === wikiId) break;
+      this.hydratedRawLru.delete(oldestId);
+      const oldestBundle = this.bundles.get(oldestId);
+      if (oldestBundle) {
+        delete oldestBundle.rawIndex;
+        delete oldestBundle.rawHydratedAt;
+        delete oldestBundle.rawHydratedFingerprint;
+      }
+    }
+  }
+
+  private async hydrateBundleRawIndex(
+    wikiId: string,
+    bundle: WikiRecallBundle,
+    detail: WikiDetail,
+  ): Promise<void> {
+    if (detail.rawSources.length === 0) return;
+    if (bundle.rawIndex && bundle.rawHydratedFingerprint === bundle.rawSourcesFingerprint) {
+      this.touchHydratedRawIndex(wikiId);
+      return;
+    }
+    await hydrateWikiRecallRawIndex(bundle, detail);
+    this.touchHydratedRawIndex(wikiId);
+  }
+
+  private setDetailCacheEntry(
+    wikiId: string,
+    detail: WikiDetail,
+    diskStamp: string,
+    locale: UiLocale = uiLocale(),
+  ): void {
+    this.detailCache.delete(wikiId);
+    this.detailCache.set(wikiId, { detail, diskStamp, locale });
+    while (this.detailCache.size > MAX_CACHED_WIKI_DETAILS) {
+      const oldestId = this.detailCache.keys().next().value as string | undefined;
+      if (!oldestId || oldestId === wikiId) break;
+      this.detailCache.delete(oldestId);
+    }
+  }
+
+  private async updateDetailCache(
+    detail: WikiDetail,
+    knownStamp?: string | null,
+    locale: UiLocale = uiLocale(),
+  ): Promise<void> {
+    const stamp = knownStamp !== undefined ? knownStamp : await computeWikiDiskStamp(detail.id);
+    if (stamp && !this.deletedIds.has(detail.id) && uiLocale() === locale) {
+      this.setDetailCacheEntry(detail.id, detail, stamp, locale);
+    } else {
+      this.detailCache.delete(detail.id);
+    }
+  }
+
+  private async getHotDetailForIndex(wikiId: string): Promise<WikiDetail | null> {
+    if (!isSafeWikiId(wikiId) || this.deletedIds.has(wikiId)) return null;
+    const currentLocale = uiLocale();
+    const stamp = await computeWikiDiskStamp(wikiId);
+    if (!stamp || this.deletedIds.has(wikiId)) {
+      this.detailCache.delete(wikiId);
+      this.bundles.delete(wikiId);
+      this.hydratedRawLru.delete(wikiId);
+      return null;
+    }
+    const cached = this.detailCache.get(wikiId);
+    if (cached && cached.diskStamp === stamp && cached.locale === currentLocale && uiLocale() === currentLocale) {
+      this.setDetailCacheEntry(wikiId, cached.detail, stamp, currentLocale);
+      return cached.detail;
+    }
+    const loadLocale = uiLocale();
+    const loaded = await loadWikiForIndex(wikiId);
+    if (!loaded || this.deletedIds.has(wikiId)) {
+      this.detailCache.delete(wikiId);
+      return null;
+    }
+    const activeLocale = uiLocale();
+    const resolved = activeLocale === loadLocale ? loaded : this.localizeDetailPages(loaded);
+    this.setDetailCacheEntry(wikiId, resolved, stamp, activeLocale);
+    return resolved;
+  }
+
+  private async getHotDetailAndBundle(
+    wikiId: string,
+  ): Promise<{ detail: WikiDetail; bundle: WikiRecallBundle } | null> {
+    if (!isSafeWikiId(wikiId) || this.deletedIds.has(wikiId)) return null;
+    const currentLocale = uiLocale();
+    const stamp = await computeWikiDiskStamp(wikiId);
+    if (!stamp || this.deletedIds.has(wikiId)) {
+      this.detailCache.delete(wikiId);
+      this.bundles.delete(wikiId);
+      this.hydratedRawLru.delete(wikiId);
+      return null;
+    }
+    const cachedDetail = this.detailCache.get(wikiId);
+    const cachedBundle = this.bundles.get(wikiId);
+    if (
+      cachedDetail &&
+      cachedDetail.diskStamp === stamp &&
+      cachedDetail.locale === currentLocale &&
+      cachedBundle &&
+      cachedBundle.locale === currentLocale &&
+      uiLocale() === currentLocale
+    ) {
+      this.setDetailCacheEntry(wikiId, cachedDetail.detail, stamp, currentLocale);
+      return { detail: cachedDetail.detail, bundle: cachedBundle };
+    }
+    const loadLocale = uiLocale();
+    const loaded =
+      cachedDetail && cachedDetail.diskStamp === stamp && cachedDetail.locale === loadLocale
+        ? cachedDetail.detail
+        : await loadWikiForIndex(wikiId);
+    if (!loaded || this.deletedIds.has(wikiId)) {
+      this.detailCache.delete(wikiId);
+      this.bundles.delete(wikiId);
+      this.hydratedRawLru.delete(wikiId);
+      return null;
+    }
+    const activeLocale = uiLocale();
+    const detail = activeLocale === loadLocale ? loaded : this.localizeDetailPages(loaded);
+    this.setDetailCacheEntry(wikiId, detail, stamp, activeLocale);
+    const bundle = await this.ensureBundle(wikiId, detail);
+    if (!bundle) return null;
+    return { detail, bundle };
   }
 
   setImpactTargetsProvider(provider: WikiImpactTargetsProvider | null): void {
@@ -274,12 +465,23 @@ export class WikiService extends EventEmitter {
   }
 
   get isBusy(): boolean {
-    return this.busyByWiki.size > 0 || this.chatTurns.size > 0;
+    return (
+      this.busyByWiki.size > 0 ||
+      this.chatTurns.size > 0 ||
+      this.queues.size > 0 ||
+      this.chatQueues.size > 0
+    );
   }
 
   async reloadAfterStorageCleanup(): Promise<void> {
+    if (this.busyByWiki.size > 0 || this.chatTurns.size > 0) return;
+    if (this.queues.size > 0 || this.chatQueues.size > 0) {
+      await Promise.allSettled([...this.queues.values(), ...this.chatQueues.values()]);
+    }
     if (this.isBusy) return;
     this.bundles.clear();
+    this.hydratedRawLru.clear();
+    this.detailCache.clear();
     this.impactReports.clear();
     this.recentFactChanges.clear();
     this.wikis = (await listWikis()).filter((w) => !this.deletedIds.has(w.id));
@@ -304,14 +506,20 @@ export class WikiService extends EventEmitter {
     }
     this.pendingOpenId = id;
     try {
+      const loadLocale = uiLocale();
       const loaded = await loadWiki(id);
       if (seq !== this.openSeq || this.deletedIds.has(id)) return this.activeWiki;
-      this.activeWiki = loaded;
-      if (loaded) {
-        this.bundles.set(loaded.id, buildWikiRecallBundle(loaded, this.bundles.get(loaded.id)));
+      const activeLocale = uiLocale();
+      const finalLoaded = loaded && activeLocale !== loadLocale ? this.localizeDetailPages(loaded) : loaded;
+      this.activeWiki = finalLoaded;
+      if (finalLoaded) {
+        const nextBundle = buildWikiRecallBundle(finalLoaded, this.bundles.get(finalLoaded.id));
+        this.bundles.set(finalLoaded.id, nextBundle);
+        if (nextBundle.rawIndex) this.touchHydratedRawIndex(finalLoaded.id);
+        await this.updateDetailCache(finalLoaded, undefined, activeLocale);
       }
       this.changed();
-      return loaded;
+      return finalLoaded;
     } finally {
       if (seq === this.openSeq) {
         this.pendingOpenId = null;
@@ -334,6 +542,7 @@ export class WikiService extends EventEmitter {
       this.activeWiki = created;
     }
     this.bundles.set(created.id, buildWikiRecallBundle(created));
+    await this.updateDetailCache(created);
     this.wikis = (await listWikis()).filter((w) => !this.deletedIds.has(w.id));
     this.notify('success', tr('已创建项目「{0}」', created.name));
     this.changed();
@@ -381,6 +590,8 @@ export class WikiService extends EventEmitter {
     this.abortChat(id, true);
     const prevBundle = this.bundles.get(id);
     this.bundles.delete(id);
+    this.hydratedRawLru.delete(id);
+    this.detailCache.delete(id);
     this.impactReports.delete(id);
     this.recentFactChanges.delete(id);
     if (this.activeWiki?.id === id || this.pendingOpenId === id) {
@@ -392,11 +603,16 @@ export class WikiService extends EventEmitter {
         const existing = await loadWiki(id);
         if (!existing) {
           this.deletedIds.delete(id);
-          if (prevBundle) this.bundles.set(id, prevBundle);
+          if (prevBundle) {
+            this.bundles.set(id, prevBundle);
+            if (prevBundle.rawIndex) this.touchHydratedRawIndex(id);
+          }
           return false;
         }
         await this.enqueueChat(id, () => this.removeWikiFn(id));
         this.bundles.delete(id);
+        this.hydratedRawLru.delete(id);
+        this.detailCache.delete(id);
         if (this.activeWiki?.id === id) this.activeWiki = null;
         this.wikis = (await listWikis()).filter((w) => !this.deletedIds.has(w.id));
         for (const listener of [...this.wikiDeletedListeners]) {
@@ -1644,12 +1860,14 @@ export class WikiService extends EventEmitter {
    */
   private syncChatStoreToActiveWiki(id: string, store: WikiChatStoreData, fallbackWiki: WikiDetail): WikiDetail {
     if (this.activeWiki?.id === id) {
-      const base =
+      const useFallback = Boolean(
         fallbackWiki.updatedAt &&
-        this.activeWiki.updatedAt &&
-        fallbackWiki.updatedAt > this.activeWiki.updatedAt
-          ? { ...fallbackWiki }
-          : { ...this.activeWiki };
+          this.activeWiki.updatedAt &&
+          fallbackWiki.updatedAt > this.activeWiki.updatedAt,
+      );
+      const base = useFallback
+        ? { ...fallbackWiki, logTail: fallbackWiki.logTail || this.activeWiki.logTail }
+        : { ...this.activeWiki };
       const merged = this.applyChatStoreToWiki(base, store);
       this.activeWiki = merged;
       return merged;
@@ -1687,13 +1905,22 @@ export class WikiService extends EventEmitter {
     }
   }
 
-  async shutdown(): Promise<void> {
+  stop(): void {
+    this.detachLocaleListener();
     for (const wikiId of [...this.chatTurns.keys()]) {
       this.abortChat(wikiId, true);
     }
     for (const ctrl of [...this.taskControllers.values()]) {
       if (!ctrl.signal.aborted) ctrl.abort();
     }
+  }
+
+  dispose(): void {
+    this.stop();
+  }
+
+  async shutdown(): Promise<void> {
+    this.stop();
     const pending = [...this.queues.values(), ...this.chatQueues.values()];
     if (pending.length === 0) return;
     await Promise.race([
@@ -1763,8 +1990,9 @@ export class WikiService extends EventEmitter {
     const isStillCurrent = () => !turn.superseded && this.chatTurns.get(id) === turn && !this.deletedIds.has(id);
 
     try {
-      const wiki = await loadWiki(id);
-      if (!wiki) return null;
+      const hotInit = await this.getHotDetailAndBundle(id);
+      if (!hotInit) return null;
+      const { detail: wiki, bundle } = hotInit;
       if (!isStillCurrent()) return this.activeWiki;
 
       const prepared = await this.enqueueChat(id, async () => {
@@ -1857,9 +2085,11 @@ export class WikiService extends EventEmitter {
 
         if (!isStillCurrent()) return null;
         const savedBeforeTurn = await saveWikiChatStore(id, chatStore);
+        const savedBeforeStamp = await statFileStamp(wikiChatSessionsPath(id));
         if (!isStillCurrent()) return null;
         return {
           savedBeforeTurn,
+          savedBeforeStamp,
           targetSessionId: targetSession.id,
           effectiveModelSelection: normalizedModelSelection ?? targetSession.modelSelection ?? chatStore.modelSelection,
           historyForModel,
@@ -1875,6 +2105,7 @@ export class WikiService extends EventEmitter {
 
       const {
         savedBeforeTurn,
+        savedBeforeStamp,
         targetSessionId,
         effectiveModelSelection,
         historyForModel,
@@ -1886,7 +2117,7 @@ export class WikiService extends EventEmitter {
       this.syncChatStoreToActiveWiki(id, savedBeforeTurn, wiki);
       this.changed();
 
-      // `runWikiChatTurn` already frame-paces high-frequency text/thinking deltas (~24ms leading+trailing)
+      // `runWikiChatTurn` already frame-paces high-frequency text/thinking deltas (~55ms leading+trailing)
       // while flushing structural transitions (start, tool start/done, thinking done) immediately.
       // Forward directly without a secondary blunt timer that would delay or swallow structural events.
       const pushLiveTurn = (snap: WikiChatMessage) => {
@@ -1901,28 +2132,34 @@ export class WikiService extends EventEmitter {
 
       const effectiveAttachments =
         attachments.length > 0 ? attachments : skipAppendUserMsg ? lastUserAttachments : [];
-      const bundle = (await this.ensureBundle(id, wiki)) ?? buildWikiRecallBundle(wiki);
-      const assistantMsg: WikiChatMessage = await runWikiChatTurn({
-        wiki,
-        bundle,
-        sessionId: targetSessionId,
-        history: historyForModel,
-        userPrompt: effectivePrompt,
-        scope,
-        strictGrounding,
-        ...(webSearch ? { webSearch: true } : {}),
-        modelSelection: effectiveModelSelection,
-        attachments: effectiveAttachments,
-        cliSession: existingCliSession,
-        onCliSessionChange: (next) => {
-          nextCliSession = next;
-          cliSessionChanged = true;
-        },
-        signal: turn.ctrl.signal,
-        onUpdate: pushLiveTurn,
-        turnRunner: this.chatTurnRunner,
-        cliTurnRunner: this.cliTurnRunner,
-      });
+      let assistantMsg: WikiChatMessage;
+      try {
+        assistantMsg = await runWikiChatTurn({
+          wiki,
+          bundle,
+          sessionId: targetSessionId,
+          history: historyForModel,
+          userPrompt: effectivePrompt,
+          scope,
+          strictGrounding,
+          ...(webSearch ? { webSearch: true } : {}),
+          modelSelection: effectiveModelSelection,
+          attachments: effectiveAttachments,
+          cliSession: existingCliSession,
+          onCliSessionChange: (next) => {
+            nextCliSession = next;
+            cliSessionChanged = true;
+          },
+          signal: turn.ctrl.signal,
+          onUpdate: pushLiveTurn,
+          turnRunner: this.chatTurnRunner,
+          cliTurnRunner: this.cliTurnRunner,
+        });
+      } finally {
+        if (bundle.rawIndex) {
+          this.touchHydratedRawIndex(id);
+        }
+      }
 
       // If a newer turn, clearChat, session switch/delete, or wiki delete superseded this turn,
       // exit silently without clobbering disk state or clearing the newer turn's live UI.
@@ -1932,8 +2169,13 @@ export class WikiService extends EventEmitter {
 
       const savedAfter = await this.enqueueChat(id, async () => {
         if (!isStillCurrent()) return null;
-        // Re-load latest chat store; NEVER fall back to an unrelated session if targetSession was deleted.
-        const latestStore = await loadWikiChatStore(id);
+        // Skip re-parsing `chat-sessions.json` when unchanged on disk during the turn;
+        // if modified concurrently (e.g. `savedToQa` or session delete), reload authoritatively.
+        const currentStamp = await statFileStamp(wikiChatSessionsPath(id));
+        const latestStore =
+          savedBeforeStamp && currentStamp === savedBeforeStamp
+            ? savedBeforeTurn
+            : await loadWikiChatStore(id);
         if (!isStillCurrent()) return null;
         const latestSession = latestStore.sessions.find((s) => s.id === targetSessionId);
         if (!latestSession) return null;
@@ -1951,7 +2193,7 @@ export class WikiService extends EventEmitter {
         return this.activeWiki;
       }
 
-      const latestWiki = await loadWiki(id);
+      const latestWiki = (await this.getHotDetailForIndex(id)) ?? wiki;
       if (!latestWiki || !isStillCurrent()) {
         return this.activeWiki;
       }
@@ -1982,7 +2224,7 @@ export class WikiService extends EventEmitter {
     this.abortChat(id, true);
     return this.enqueueChat(id, async () => {
       if (this.deletedIds.has(id)) return null;
-      const wiki = await loadWiki(id);
+      const wiki = await this.getHotDetailForIndex(id);
       if (!wiki || this.deletedIds.has(id)) return null;
       const store = await loadWikiChatStore(id);
       if (this.deletedIds.has(id)) return null;
@@ -2012,11 +2254,11 @@ export class WikiService extends EventEmitter {
     this.abortChat(id, true);
     return this.enqueueChat(id, async () => {
       if (this.deletedIds.has(id)) return null;
-      const wiki = await loadWiki(id);
+      const wiki = await this.getHotDetailForIndex(id);
       if (!wiki || this.deletedIds.has(id)) return null;
       const store = await loadWikiChatStore(id);
       if (this.deletedIds.has(id)) return null;
-      if (!store.sessions.some((s) => s.id === sessionId)) return wiki;
+      if (!store.sessions.some((s) => s.id === sessionId)) return this.syncChatStoreToActiveWiki(id, store, wiki);
       store.activeSessionId = sessionId;
       const saved = await saveWikiChatStore(id, store);
       if (this.deletedIds.has(id)) return null;
@@ -2031,7 +2273,7 @@ export class WikiService extends EventEmitter {
     this.abortChat(id, true);
     return this.enqueueChat(id, async () => {
       if (this.deletedIds.has(id)) return null;
-      const wiki = await loadWiki(id);
+      const wiki = await this.getHotDetailForIndex(id);
       if (!wiki || this.deletedIds.has(id)) return null;
       const store = await loadWikiChatStore(id);
       if (this.deletedIds.has(id)) return null;
@@ -2070,12 +2312,12 @@ export class WikiService extends EventEmitter {
     if (!cleanTitle) return null;
     return this.enqueueChat(id, async () => {
       if (this.deletedIds.has(id)) return null;
-      const wiki = await loadWiki(id);
+      const wiki = await this.getHotDetailForIndex(id);
       if (!wiki || this.deletedIds.has(id)) return null;
       const store = await loadWikiChatStore(id);
       if (this.deletedIds.has(id)) return null;
       const target = store.sessions.find((s) => s.id === sessionId);
-      if (!target) return wiki;
+      if (!target) return this.syncChatStoreToActiveWiki(id, store, wiki);
       target.title = cleanTitle;
       target.updatedAt = new Date().toISOString();
       const saved = await saveWikiChatStore(id, store);
@@ -2092,7 +2334,7 @@ export class WikiService extends EventEmitter {
     if (!normalized) return null;
     return this.enqueueChat(id, async () => {
       if (this.deletedIds.has(id)) return null;
-      const wiki = await loadWiki(id);
+      const wiki = await this.getHotDetailForIndex(id);
       if (!wiki || this.deletedIds.has(id)) return null;
       const store = await loadWikiChatStore(id);
       if (this.deletedIds.has(id)) return null;
@@ -2109,7 +2351,7 @@ export class WikiService extends EventEmitter {
 
   async extractQaFromChat(id: string, messageId: string): Promise<WikiExtractQaResult | null> {
     if (!isSafeWikiId(id) || this.deletedIds.has(id) || typeof messageId !== 'string' || !messageId.trim()) return null;
-    const wiki = await loadWiki(id);
+    const wiki = await this.getHotDetailForIndex(id);
     if (!wiki || this.deletedIds.has(id)) return null;
     const store = await loadWikiChatStore(id);
     for (const session of store.sessions) {
@@ -2139,7 +2381,7 @@ export class WikiService extends EventEmitter {
     if (!isSafeWikiId(id) || this.deletedIds.has(id) || typeof messageId !== 'string' || !messageId.trim()) return null;
     return this.enqueueChat(id, async () => {
       if (this.deletedIds.has(id)) return null;
-      const wiki = await loadWiki(id);
+      const wiki = await this.getHotDetailForIndex(id);
       if (!wiki || this.deletedIds.has(id)) return null;
       const store = await loadWikiChatStore(id);
       if (this.deletedIds.has(id)) return null;
@@ -2165,7 +2407,7 @@ export class WikiService extends EventEmitter {
     this.abortChat(id, true);
     return this.enqueueChat(id, async () => {
       if (this.deletedIds.has(id)) return null;
-      const wiki = await loadWiki(id);
+      const wiki = await this.getHotDetailForIndex(id);
       if (!wiki || this.deletedIds.has(id)) return null;
       const store = await loadWikiChatStore(id);
       if (this.deletedIds.has(id)) return null;
@@ -2394,18 +2636,49 @@ export class WikiService extends EventEmitter {
 
   async ensureBundle(wikiId: string | undefined, freshDetail?: WikiDetail): Promise<WikiRecallBundle | null> {
     if (!wikiId || !isSafeWikiId(wikiId) || this.deletedIds.has(wikiId)) return null;
-    const detail = freshDetail ?? (await loadWikiForIndex(wikiId));
-    if (!detail || this.deletedIds.has(wikiId)) {
-      this.bundles.delete(wikiId);
-      return null;
+    const currentLocale = uiLocale();
+    if (!freshDetail) {
+      const stamp = await computeWikiDiskStamp(wikiId);
+      if (!stamp || this.deletedIds.has(wikiId)) {
+        this.detailCache.delete(wikiId);
+        this.bundles.delete(wikiId);
+        this.hydratedRawLru.delete(wikiId);
+        return null;
+      }
+      const cachedDetail = this.detailCache.get(wikiId);
+      const cachedBundle = this.bundles.get(wikiId);
+      if (
+        cachedDetail &&
+        cachedDetail.diskStamp === stamp &&
+        cachedDetail.locale === currentLocale &&
+        cachedBundle &&
+        cachedBundle.locale === currentLocale &&
+        uiLocale() === currentLocale
+      ) {
+        return cachedBundle;
+      }
+      const loadLocale = uiLocale();
+      const loaded = await loadWikiForIndex(wikiId);
+      if (!loaded || this.deletedIds.has(wikiId)) {
+        this.detailCache.delete(wikiId);
+        this.bundles.delete(wikiId);
+        this.hydratedRawLru.delete(wikiId);
+        return null;
+      }
+      const activeLocale = uiLocale();
+      const resolved = activeLocale === loadLocale ? loaded : this.localizeDetailPages(loaded);
+      this.setDetailCacheEntry(wikiId, resolved, stamp, activeLocale);
+      freshDetail = resolved;
     }
+    const detail = freshDetail;
     const cached = this.bundles.get(wikiId);
     const fingerprint = computeWikiPagesFingerprint(detail);
-    if (cached && cached.contentFingerprint === fingerprint) {
+    if (cached && cached.contentFingerprint === fingerprint && cached.locale === uiLocale()) {
       return cached;
     }
     const bundle = buildWikiRecallBundle(detail, cached);
     this.bundles.set(wikiId, bundle);
+    if (bundle.rawIndex) this.touchHydratedRawIndex(wikiId);
     return bundle;
   }
 
@@ -2417,12 +2690,11 @@ export class WikiService extends EventEmitter {
     if (!wikiId || !isSafeWikiId(wikiId) || this.deletedIds.has(wikiId)) {
       return { stanceBlock: '', recalledBlock: '' };
     }
-    const detail = await loadWikiForIndex(wikiId);
-    if (!detail) return { stanceBlock: '', recalledBlock: '' };
-    const bundle = await this.ensureBundle(wikiId, detail);
-    if (!bundle) return { stanceBlock: '', recalledBlock: '' };
+    const hot = await this.getHotDetailAndBundle(wikiId);
+    if (!hot) return { stanceBlock: '', recalledBlock: '' };
+    const { detail, bundle } = hot;
     if (detail.rawSources.length > 0) {
-      await hydrateWikiRecallRawIndex(bundle, detail).catch(() => {});
+      await this.hydrateBundleRawIndex(wikiId, bundle, detail).catch(() => {});
     }
     const { stanceBlock, recalledBlock, conflictBlock } = recallFromWikiBundle(bundle, query, {
       maxQa: 2,
@@ -2444,7 +2716,7 @@ export class WikiService extends EventEmitter {
   getStudioPrefixSync(wikiId: string | undefined): string {
     if (!wikiId || !isSafeWikiId(wikiId)) return '';
     const bundle = this.bundles.get(wikiId);
-    if (!bundle) {
+    if (!bundle || bundle.locale !== uiLocale()) {
       void this.ensureBundle(wikiId);
       return '';
     }
@@ -2454,11 +2726,11 @@ export class WikiService extends EventEmitter {
   /** Tool handler for StudioAgent `read_wiki_page(slug)`. */
   async readPageForAgent(wikiId: string | undefined, slug: string): Promise<string> {
     if (!wikiId || !isSafeWikiId(wikiId)) return tr('当前项目尚未关联知识库。');
-    const detail = await loadWiki(wikiId);
-    if (!detail) return tr('找不到关联的项目知识库。');
+    const hot = await this.getHotDetailAndBundle(wikiId);
+    if (!hot) return tr('找不到关联的项目知识库。');
+    const { detail, bundle } = hot;
     const key = slug.trim().toLowerCase();
     if (key === 'index') {
-      const bundle = this.bundles.get(wikiId) ?? buildWikiRecallBundle(detail);
       return bundle.indexMarkdown;
     }
     if (key === 'qa-bank' || key === 'qa') {
@@ -2479,7 +2751,11 @@ export class WikiService extends EventEmitter {
     const hits: { score: number; hit: WikiSearchHit; text: string }[] = [];
     for (const wiki of this.wikis) {
       if (this.deletedIds.has(wiki.id)) continue;
-      const bundle = this.bundles.get(wiki.id) ?? await this.ensureBundle(wiki.id);
+      const cachedBundle = this.bundles.get(wiki.id);
+      const bundle =
+        cachedBundle && cachedBundle.locale === uiLocale()
+          ? cachedBundle
+          : await this.ensureBundle(wiki.id);
       if (!bundle) continue;
       const add = (citation: WikiSearchHit['citation'], text: string) => {
         const score = searchScore(terms, citation.label, text);
@@ -2514,17 +2790,16 @@ export class WikiService extends EventEmitter {
     if (!wikiId || !isSafeWikiId(wikiId) || this.deletedIds.has(wikiId)) {
       return tr('当前项目尚未关联知识库。');
     }
-    const detail = await loadWikiForIndex(wikiId);
-    if (!detail) return tr('当前项目尚未关联知识库。');
-    const bundle = await this.ensureBundle(wikiId, detail);
-    if (!bundle) return tr('当前项目尚未关联知识库。');
+    const hot = await this.getHotDetailAndBundle(wikiId);
+    if (!hot) return tr('当前项目尚未关联知识库。');
+    const { detail, bundle } = hot;
 
     const includeRaw = opts?.includeRaw !== false;
     const includeConflicts = opts?.includeConflicts !== false;
     const maxChars = Math.max(800, opts?.maxChars ?? 10_000);
 
     if (includeRaw && detail.rawSources.length > 0) {
-      await hydrateWikiRecallRawIndex(bundle, detail).catch(() => {});
+      await this.hydrateBundleRawIndex(wikiId, bundle, detail).catch(() => {});
     }
 
     const retrieved = searchWikiUnified(
@@ -2611,16 +2886,16 @@ export class WikiService extends EventEmitter {
     if (!cleanSourceId) {
       return { ok: false, content: '', error: tr('未找到原始资料 {0}', cleanSourceId) };
     }
-    const detail = await loadWikiForIndex(wikiId);
-    if (!detail) {
+    const hot = await this.getHotDetailAndBundle(wikiId);
+    if (!hot) {
       return { ok: false, content: '', error: tr('找不到关联的项目知识库。') };
     }
+    const { detail, bundle } = hot;
     const src = detail.rawSources.find((r) => r.id === cleanSourceId);
     if (!src) {
       return { ok: false, content: '', error: tr('未找到原始资料 {0}', cleanSourceId) };
     }
 
-    const rawText = (await readWikiRawFile(wikiId, src.relPath).catch(() => '')).trim();
     const maxChars = Math.max(512, Math.floor(opts?.maxChars ?? 4_800));
     const query = typeof opts?.query === 'string' ? opts.query.trim() : '';
     const rawOffset = Number(opts?.offset);
@@ -2628,27 +2903,53 @@ export class WikiService extends EventEmitter {
 
     let fullText = '';
     let topLocator: string | undefined;
-    if (!rawText) {
-      fullText = tr('（原始资料内容为空或无法读取）');
-    } else if (query && rawText.length > maxChars) {
-      const located = splitPassagesWithLocators(rawText, { size: 600, sourceLabel: src.name });
-      const idx = indexPassages(
-        located.map((c) => ({
-          source: src.id,
-          text: c.text,
-          ...(c.locator ? { locator: c.locator } : {}),
-          ...(c.heading ? { heading: c.heading } : {}),
-        })),
-      );
-      const matched = topPassagesScored(idx, query, 6);
-      if (matched.length > 0) {
-        topLocator = matched[0].passage.locator;
-        fullText = matched.map((m) => m.passage.text).join('\n\n…\n\n');
+    let resolvedFromBundleIndex = false;
+    let searchedBundleIndex = false;
+
+    if (
+      query &&
+      (src.chars === 0 || src.chars > maxChars) &&
+      src.chars <= MAX_RAW_INDEX_CHARS_PER_SOURCE
+    ) {
+      await this.hydrateBundleRawIndex(wikiId, bundle, detail).catch(() => {});
+      if (bundle.rawIndex && hasPassagesForSource(bundle.rawIndex, src.id)) {
+        const indexedChars = sourcePassagesTotalChars(bundle.rawIndex, src.id);
+        if (indexedChars > maxChars || src.chars > maxChars) {
+          searchedBundleIndex = true;
+          const matched = topPassagesScoredForSource(bundle.rawIndex, src.id, query, 6);
+          if (matched.length > 0) {
+            topLocator = matched[0].passage.locator;
+            fullText = matched.map((m) => m.passage.text).join('\n\n…\n\n');
+            resolvedFromBundleIndex = true;
+          }
+        }
+      }
+    }
+
+    if (!resolvedFromBundleIndex) {
+      const rawText = (await readWikiRawFile(wikiId, src.relPath).catch(() => '')).trim();
+      if (!rawText) {
+        fullText = tr('（原始资料内容为空或无法读取）');
+      } else if (query && rawText.length > maxChars && !searchedBundleIndex) {
+        const located = splitPassagesWithLocators(rawText, { size: 600, sourceLabel: src.name });
+        const idx = indexPassages(
+          located.map((c) => ({
+            source: src.id,
+            text: c.text,
+            ...(c.locator ? { locator: c.locator } : {}),
+            ...(c.heading ? { heading: c.heading } : {}),
+          })),
+        );
+        const matched = topPassagesScored(idx, query, 6);
+        if (matched.length > 0) {
+          topLocator = matched[0].passage.locator;
+          fullText = matched.map((m) => m.passage.text).join('\n\n…\n\n');
+        } else {
+          fullText = rawText;
+        }
       } else {
         fullText = rawText;
       }
-    } else {
-      fullText = rawText;
     }
 
     const attrs: Record<string, string> = {
@@ -2684,34 +2985,35 @@ export class WikiService extends EventEmitter {
   private enqueue<T>(wikiId: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.queues.get(wikiId) ?? Promise.resolve();
     const next = prev.then(fn, fn);
-    const tail = next.catch(() => {});
-    this.queues.set(wikiId, tail);
-    void tail.finally(() => {
+    const tail = next.catch(() => {}).finally(() => {
       if (this.queues.get(wikiId) === tail) {
         this.queues.delete(wikiId);
       }
     });
+    this.queues.set(wikiId, tail);
     return next;
   }
 
   private enqueueChat<T>(wikiId: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.chatQueues.get(wikiId) ?? Promise.resolve();
     const next = prev.then(fn, fn);
-    const tail = next.catch(() => {});
-    this.chatQueues.set(wikiId, tail);
-    void tail.finally(() => {
+    const tail = next.catch(() => {}).finally(() => {
       if (this.chatQueues.get(wikiId) === tail) {
         this.chatQueues.delete(wikiId);
       }
     });
+    this.chatQueues.set(wikiId, tail);
     return next;
   }
 
-  private async commit(wiki: WikiDetail): Promise<WikiDetail> {
+  private async commit(wiki: WikiDetail, logEntry?: string): Promise<WikiDetail> {
     if (this.deletedIds.has(wiki.id)) return wiki;
-    const saved = await saveWikiDetail(wiki);
+    const saved = await saveWikiDetail(wiki, logEntry ? { logEntry } : undefined);
     if (this.deletedIds.has(saved.id)) return saved;
-    this.bundles.set(saved.id, buildWikiRecallBundle(saved, this.bundles.get(saved.id)));
+    const nextBundle = buildWikiRecallBundle(saved, this.bundles.get(saved.id));
+    this.bundles.set(saved.id, nextBundle);
+    if (nextBundle.rawIndex) this.touchHydratedRawIndex(saved.id);
+    await this.updateDetailCache(saved);
     if (this.activeWiki?.id === saved.id || this.pendingOpenId === saved.id) {
       if (this.pendingOpenId === null || this.pendingOpenId === saved.id) {
         this.openSeq += 1;
@@ -2726,20 +3028,7 @@ export class WikiService extends EventEmitter {
   }
 
   private async commitWithLog(wiki: WikiDetail, logEntry: string): Promise<WikiDetail> {
-    if (this.deletedIds.has(wiki.id)) return wiki;
-    const saved = await this.commit(wiki);
-    if (this.deletedIds.has(saved.id)) return saved;
-    await appendWikiLog(saved.id, logEntry).catch(() => {});
-    if (this.deletedIds.has(saved.id)) return saved;
-    const logTail = await readWikiLogTail(saved.id);
-    if (logTail !== saved.logTail && !this.deletedIds.has(saved.id)) {
-      saved.logTail = logTail;
-      if (this.activeWiki?.id === saved.id) {
-        this.activeWiki = { ...saved };
-        this.changed();
-      }
-    }
-    return saved;
+    return this.commit(wiki, logEntry);
   }
 
   private setBusy(status: WikiTaskStatus) {

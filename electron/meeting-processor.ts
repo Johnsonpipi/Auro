@@ -501,23 +501,35 @@ export async function processMeetingTranscript(
 
   const llm = callLlm ?? defaultLlmCaller;
 
-  // For extra-long meetings (> 24,000 chars), run chunked high-fidelity digestion first so nothing is lost
+  // For extra-long meetings (> 24,000 chars), run chunked high-fidelity digestion first so nothing is lost.
+  // Parallelize independent chunk digests with bounded concurrency (3) while preserving exact chunk order.
   let transcriptPayload = fullTranscript;
   if (fullTranscript.length > MAX_SINGLE_PASS_CHARS) {
     const chunks = splitTextIntoChunks(fullTranscript, CHUNK_TARGET_CHARS);
-    const digests: string[] = [];
-    for (let i = 0; i < chunks.length; i++) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const res = await llm<{ digest?: string }>(
-        withOutputLanguage(CHUNK_DIGEST_PROMPT),
-        [{ text: `## 第 ${i + 1}/${chunks.length} 段会议转写\n${chunks[i]}` }],
-        CHUNK_DIGEST_SCHEMA,
-        { signal },
-      );
-      if (typeof res?.digest === 'string' && res.digest.trim()) {
-        digests.push(`### 第 ${i + 1} 段提炼\n${res.digest.trim()}`);
-      }
-    }
+    const digestsByIndex = new Array<string | null>(chunks.length).fill(null);
+    const CHUNK_DIGEST_CONCURRENCY = 3;
+    const limit = Math.min(CHUNK_DIGEST_CONCURRENCY, chunks.length);
+    let cursor = 0;
+    await Promise.all(
+      Array.from({ length: limit }, async () => {
+        while (true) {
+          if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          const i = cursor;
+          cursor += 1;
+          if (i >= chunks.length) return;
+          const res = await llm<{ digest?: string }>(
+            withOutputLanguage(CHUNK_DIGEST_PROMPT),
+            [{ text: `## 第 ${i + 1}/${chunks.length} 段会议转写\n${chunks[i]}` }],
+            CHUNK_DIGEST_SCHEMA,
+            { signal },
+          );
+          if (typeof res?.digest === 'string' && res.digest.trim()) {
+            digestsByIndex[i] = `### 第 ${i + 1} 段提炼\n${res.digest.trim()}`;
+          }
+        }
+      }),
+    );
+    const digests = digestsByIndex.filter((d): d is string => d !== null);
     if (digests.length > 0) {
       transcriptPayload = digests.join('\n\n');
     }

@@ -637,10 +637,43 @@ function iterTopLevelElements(
   return out;
 }
 
+const xmlAttrRegexCache = new Map<string, RegExp>();
+const xmlAttrLocalRegexCache = new Map<string, RegExp>();
+
+const XML_TAGS_STYLE = new Set(['style']);
+const XML_TAGS_NAME = new Set(['name']);
+const XML_TAGS_PPR = new Set(['pPr']);
+const XML_TAGS_OUTLINE_LVL = new Set(['outlineLvl']);
+const XML_TAGS_PPR_OR_P = new Set(['pPr', 'p']);
+const XML_TAGS_PSTYLE = new Set(['pStyle']);
+const XML_TAGS_DOCX_PARA_TOKENS = new Set(['t', 'br', 'cr', 'tab', 'Fallback']);
+const XML_TAGS_TR = new Set(['tr']);
+const XML_TAGS_TRPR_OR_TC = new Set(['trPr', 'tc']);
+const XML_TAGS_GRID_BEFORE = new Set(['gridBefore']);
+const XML_TAGS_TC = new Set(['tc']);
+const XML_TAGS_TCPR_P_TBL = new Set(['tcPr', 'p', 'tbl']);
+const XML_TAGS_GRID_SPAN = new Set(['gridSpan']);
+const XML_TAGS_P = new Set(['p']);
+const XML_TAGS_BODY = new Set(['body']);
+const XML_TAGS_P_OR_TBL = new Set(['p', 'tbl']);
+const XML_TAGS_T_OR_RPH = new Set(['t', 'rPh']);
+const XML_TAGS_SI = new Set(['si']);
+const XML_TAGS_RELATIONSHIP = new Set(['Relationship']);
+const XML_TAGS_SHEET_DATA = new Set(['sheetData']);
+const XML_TAGS_ROW = new Set(['row']);
+const XML_TAGS_CELL = new Set(['c']);
+const XML_TAGS_VAL = new Set(['v']);
+const XML_TAGS_INLINE_STR = new Set(['is']);
+const XML_TAGS_SHEET = new Set(['sheet']);
+
 function getXmlAttr(attrs: string, name: string): string | undefined {
   if (!attrs) return undefined;
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(?:^|\\s)${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
+  let re = xmlAttrRegexCache.get(name);
+  if (!re) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    re = new RegExp(`(?:^|\\s)${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
+    xmlAttrRegexCache.set(name, re);
+  }
   const m = re.exec(attrs);
   if (!m) return undefined;
   return decodeXml(m[1] ?? m[2] ?? '');
@@ -648,8 +681,12 @@ function getXmlAttr(attrs: string, name: string): string | undefined {
 
 function getXmlAttrByLocalName(attrs: string, localName: string): string | undefined {
   if (!attrs) return undefined;
-  const escaped = localName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(?:^|\\s)(?:[A-Za-z0-9_.-]+:)?${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
+  let re = xmlAttrLocalRegexCache.get(localName);
+  if (!re) {
+    const escaped = localName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    re = new RegExp(`(?:^|\\s)(?:[A-Za-z0-9_.-]+:)?${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
+    xmlAttrLocalRegexCache.set(localName, re);
+  }
   const m = re.exec(attrs);
   if (!m) return undefined;
   return decodeXml(m[1] ?? m[2] ?? '');
@@ -763,7 +800,7 @@ function parseHeadingLevelFromStyleName(styleName: string): number | null {
 function parseDocxStylesHeadingMap(stylesXml: string): Map<string, number> {
   const map = new Map<string, number>();
   if (!stylesXml) return map;
-  const styles = iterTopLevelElements(stylesXml, new Set(['style']), { requiredPrefix: 'w:' });
+  const styles = iterTopLevelElements(stylesXml, XML_TAGS_STYLE, { requiredPrefix: 'w:' });
   for (const style of styles) {
     const type = getXmlAttr(style.attrs, 'w:type') ?? getXmlAttrByLocalName(style.attrs, 'type');
     if (type && type !== 'paragraph') continue;
@@ -772,14 +809,14 @@ function parseDocxStylesHeadingMap(stylesXml: string): Map<string, number> {
 
     let level = parseHeadingLevelFromStyleName(styleId);
     if (!level) {
-      const nameTag = iterTopLevelElements(style.inner, new Set(['name']), { requiredPrefix: 'w:' })[0];
+      const nameTag = iterTopLevelElements(style.inner, XML_TAGS_NAME, { requiredPrefix: 'w:' })[0];
       const displayName = nameTag ? getXmlAttrByLocalName(nameTag.attrs, 'val') : undefined;
       if (displayName) level = parseHeadingLevelFromStyleName(displayName);
     }
     if (!level) {
-      const pPr = iterTopLevelElements(style.inner, new Set(['pPr']), { requiredPrefix: 'w:' })[0];
+      const pPr = iterTopLevelElements(style.inner, XML_TAGS_PPR, { requiredPrefix: 'w:' })[0];
       if (pPr) {
-        const outlineLvl = iterTopLevelElements(pPr.inner, new Set(['outlineLvl']), { requiredPrefix: 'w:' })[0];
+        const outlineLvl = iterTopLevelElements(pPr.inner, XML_TAGS_OUTLINE_LVL, { requiredPrefix: 'w:' })[0];
         const valStr = outlineLvl ? getXmlAttrByLocalName(outlineLvl.attrs, 'val') : undefined;
         const val = valStr !== undefined ? Number.parseInt(valStr, 10) : NaN;
         if (Number.isInteger(val) && val >= 0 && val <= 5) {
@@ -796,11 +833,11 @@ function parseDocxStylesHeadingMap(stylesXml: string): Map<string, number> {
 }
 
 function detectDocxParagraphHeadingLevel(pInner: string, stylesHeadingMap?: ReadonlyMap<string, number>): number | null {
-  const leading = iterTopLevelElements(pInner, new Set(['pPr', 'p']), { requiredPrefix: 'w:' });
+  const leading = iterTopLevelElements(pInner, XML_TAGS_PPR_OR_P, { requiredPrefix: 'w:' });
   const pPr = leading[0]?.localName === 'pPr' ? leading[0] : undefined;
   if (!pPr) return null;
 
-  const pStyle = iterTopLevelElements(pPr.inner, new Set(['pStyle']), { requiredPrefix: 'w:' })[0];
+  const pStyle = iterTopLevelElements(pPr.inner, XML_TAGS_PSTYLE, { requiredPrefix: 'w:' })[0];
   if (pStyle) {
     const styleVal = getXmlAttrByLocalName(pStyle.attrs, 'val');
     if (styleVal) {
@@ -811,7 +848,7 @@ function detectDocxParagraphHeadingLevel(pInner: string, stylesHeadingMap?: Read
     }
   }
 
-  const outlineLvl = iterTopLevelElements(pPr.inner, new Set(['outlineLvl']), { requiredPrefix: 'w:' })[0];
+  const outlineLvl = iterTopLevelElements(pPr.inner, XML_TAGS_OUTLINE_LVL, { requiredPrefix: 'w:' })[0];
   if (outlineLvl) {
     const valStr = getXmlAttrByLocalName(outlineLvl.attrs, 'val');
     const val = valStr !== undefined ? Number.parseInt(valStr, 10) : NaN;
@@ -823,7 +860,7 @@ function detectDocxParagraphHeadingLevel(pInner: string, stylesHeadingMap?: Read
 }
 
 function extractDocxParagraphText(pInner: string, inlineBreaks: boolean): string {
-  const tokens = iterTopLevelElements(pInner, new Set(['t', 'br', 'cr', 'tab', 'Fallback']));
+  const tokens = iterTopLevelElements(pInner, XML_TAGS_DOCX_PARA_TOKENS);
   const parts: string[] = [];
   for (const tok of tokens) {
     if (tok.localName === 'Fallback') continue;
@@ -839,14 +876,14 @@ function extractDocxParagraphText(pInner: string, inlineBreaks: boolean): string
 }
 
 function parseDocxTableMarkdown(tblInner: string): string {
-  const trElements = iterTopLevelElements(tblInner, new Set(['tr']), { requiredPrefix: 'w:' });
+  const trElements = iterTopLevelElements(tblInner, XML_TAGS_TR, { requiredPrefix: 'w:' });
   const rows: string[][] = [];
   for (const trEl of trElements) {
     const rowCells: string[] = [];
 
-    const trPr = iterTopLevelElements(trEl.inner, new Set(['trPr', 'tc']), { requiredPrefix: 'w:' })[0];
+    const trPr = iterTopLevelElements(trEl.inner, XML_TAGS_TRPR_OR_TC, { requiredPrefix: 'w:' })[0];
     if (trPr?.localName === 'trPr') {
-      const gridBefore = iterTopLevelElements(trPr.inner, new Set(['gridBefore']), { requiredPrefix: 'w:' })[0];
+      const gridBefore = iterTopLevelElements(trPr.inner, XML_TAGS_GRID_BEFORE, { requiredPrefix: 'w:' })[0];
       const beforeCount = gridBefore ? Number.parseInt(getXmlAttrByLocalName(gridBefore.attrs, 'val') ?? '', 10) : 0;
       if (Number.isInteger(beforeCount) && beforeCount > 0) {
         const capped = Math.min(beforeCount, MAX_TABLE_GRID_SPAN);
@@ -856,20 +893,20 @@ function parseDocxTableMarkdown(tblInner: string): string {
       }
     }
 
-    const tcElements = iterTopLevelElements(trEl.inner, new Set(['tc']), { requiredPrefix: 'w:' });
+    const tcElements = iterTopLevelElements(trEl.inner, XML_TAGS_TC, { requiredPrefix: 'w:' });
     for (const tcEl of tcElements) {
       if (rowCells.length >= MAX_TABLE_COLS) break;
       let gridSpan = 1;
-      const tcLeading = iterTopLevelElements(tcEl.inner, new Set(['tcPr', 'p', 'tbl']), { requiredPrefix: 'w:' })[0];
+      const tcLeading = iterTopLevelElements(tcEl.inner, XML_TAGS_TCPR_P_TBL, { requiredPrefix: 'w:' })[0];
       if (tcLeading?.localName === 'tcPr') {
-        const spanEl = iterTopLevelElements(tcLeading.inner, new Set(['gridSpan']), { requiredPrefix: 'w:' })[0];
+        const spanEl = iterTopLevelElements(tcLeading.inner, XML_TAGS_GRID_SPAN, { requiredPrefix: 'w:' })[0];
         const spanVal = spanEl ? Number.parseInt(getXmlAttrByLocalName(spanEl.attrs, 'val') ?? '', 10) : 1;
         if (Number.isInteger(spanVal) && spanVal > 1) {
           gridSpan = Math.min(spanVal, MAX_TABLE_GRID_SPAN);
         }
       }
 
-      const cellParagraphs = iterTopLevelElements(tcEl.inner, new Set(['p']), { requiredPrefix: 'w:' });
+      const cellParagraphs = iterTopLevelElements(tcEl.inner, XML_TAGS_P, { requiredPrefix: 'w:' });
       const cellTexts = (
         cellParagraphs.length > 0
           ? cellParagraphs.map((p) => extractDocxParagraphText(p.inner, true))
@@ -892,9 +929,9 @@ function parseDocxTableMarkdown(tblInner: string): string {
 export function extractDocxXmlText(documentXml: string, stylesXml = ''): string {
   if (!documentXml) return '';
   const stylesHeadingMap = parseDocxStylesHeadingMap(stylesXml);
-  const bodyEl = iterTopLevelElements(documentXml, new Set(['body']), { requiredPrefix: 'w:' })[0];
+  const bodyEl = iterTopLevelElements(documentXml, XML_TAGS_BODY, { requiredPrefix: 'w:' })[0];
   const scopeXml = bodyEl ? bodyEl.inner : documentXml;
-  const topBlocks = iterTopLevelElements(scopeXml, new Set(['p', 'tbl']), { requiredPrefix: 'w:' });
+  const topBlocks = iterTopLevelElements(scopeXml, XML_TAGS_P_OR_TBL, { requiredPrefix: 'w:' });
 
   const out: Array<{ kind: 'heading' | 'paragraph' | 'table'; text: string }> = [];
   for (const block of topBlocks) {
@@ -979,7 +1016,7 @@ function excelColToIndex(colLetters: string): number {
 }
 
 function extractSpreadsheetRichText(innerXml: string): string {
-  const spans = iterTopLevelElements(innerXml, new Set(['t', 'rPh']));
+  const spans = iterTopLevelElements(innerXml, XML_TAGS_T_OR_RPH);
   const parts: string[] = [];
   for (const span of spans) {
     if (span.localName === 'rPh') continue;
@@ -990,14 +1027,14 @@ function extractSpreadsheetRichText(innerXml: string): string {
 
 function parseXlsxSharedStrings(sharedStringsXml: string): string[] {
   if (!sharedStringsXml) return [];
-  const items = iterTopLevelElements(sharedStringsXml, new Set(['si']));
+  const items = iterTopLevelElements(sharedStringsXml, XML_TAGS_SI);
   return items.map((si) => (si.selfClosing ? '' : extractSpreadsheetRichText(si.inner)));
 }
 
 function parseXlsxWorkbookRels(relsXml: string): Map<string, { target: string; type: string }> {
   const rels = new Map<string, { target: string; type: string }>();
   if (!relsXml) return rels;
-  const relElements = iterTopLevelElements(relsXml, new Set(['Relationship']));
+  const relElements = iterTopLevelElements(relsXml, XML_TAGS_RELATIONSHIP);
   for (const rel of relElements) {
     const id = getXmlAttr(rel.attrs, 'Id');
     const target = getXmlAttr(rel.attrs, 'Target');
@@ -1012,9 +1049,9 @@ function parseXlsxWorkbookRels(relsXml: string): Map<string, { target: string; t
 
 function parseXlsxSheetToMarkdown(sheetName: string, sheetXml: string, sharedStrings: readonly string[]): string {
   if (!sheetXml) return '';
-  const sheetDataEl = iterTopLevelElements(sheetXml, new Set(['sheetData']))[0];
+  const sheetDataEl = iterTopLevelElements(sheetXml, XML_TAGS_SHEET_DATA)[0];
   const dataXml = sheetDataEl ? sheetDataEl.inner : sheetXml;
-  const rowElements = iterTopLevelElements(dataXml, new Set(['row']));
+  const rowElements = iterTopLevelElements(dataXml, XML_TAGS_ROW);
 
   const parsedRows: Map<number, string>[] = [];
   let minCol = Number.POSITIVE_INFINITY;
@@ -1022,7 +1059,7 @@ function parseXlsxSheetToMarkdown(sheetName: string, sheetXml: string, sharedStr
 
   for (const rowEl of rowElements) {
     if (rowEl.selfClosing || !rowEl.inner) continue;
-    const cellElements = iterTopLevelElements(rowEl.inner, new Set(['c']));
+    const cellElements = iterTopLevelElements(rowEl.inner, XML_TAGS_CELL);
     const rowMap = new Map<number, string>();
     let lastCol = -1;
 
@@ -1041,21 +1078,21 @@ function parseXlsxSheetToMarkdown(sheetName: string, sheetXml: string, sharedStr
       let rawValue = '';
 
       if (cellType === 's') {
-        const vEl = iterTopLevelElements(cellEl.inner, new Set(['v']))[0];
+        const vEl = iterTopLevelElements(cellEl.inner, XML_TAGS_VAL)[0];
         const idx = vEl ? Number.parseInt(extractXmlTextContent(vEl.inner).trim(), 10) : NaN;
         if (Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length) {
           rawValue = sharedStrings[idx];
         }
       } else if (cellType === 'inlineStr') {
-        const isEl = iterTopLevelElements(cellEl.inner, new Set(['is']))[0];
+        const isEl = iterTopLevelElements(cellEl.inner, XML_TAGS_INLINE_STR)[0];
         if (isEl) {
           rawValue = extractSpreadsheetRichText(isEl.inner);
         } else {
-          const vEl = iterTopLevelElements(cellEl.inner, new Set(['v']))[0];
+          const vEl = iterTopLevelElements(cellEl.inner, XML_TAGS_VAL)[0];
           if (vEl) rawValue = extractXmlTextContent(vEl.inner);
         }
       } else if (cellType === 'b') {
-        const vEl = iterTopLevelElements(cellEl.inner, new Set(['v']))[0];
+        const vEl = iterTopLevelElements(cellEl.inner, XML_TAGS_VAL)[0];
         if (vEl) {
           const rawBool = extractXmlTextContent(vEl.inner).trim().toLowerCase();
           rawValue = rawBool === '1' || rawBool === 'true'
@@ -1066,7 +1103,7 @@ function parseXlsxSheetToMarkdown(sheetName: string, sheetXml: string, sharedStr
         }
       } else {
         // Covers numeric (`n` or omitted), formula string (`str`), error (`e`), ISO date (`d`)
-        const vEl = iterTopLevelElements(cellEl.inner, new Set(['v']))[0];
+        const vEl = iterTopLevelElements(cellEl.inner, XML_TAGS_VAL)[0];
         if (vEl) rawValue = extractXmlTextContent(vEl.inner);
       }
 
@@ -1178,7 +1215,7 @@ async function readXlsxText(filePath: string, displayName: string): Promise<stri
   }
   const sharedStrings = parseXlsxSharedStrings(sharedStringsXml);
 
-  const sheetElements = iterTopLevelElements(workbookXml, new Set(['sheet']));
+  const sheetElements = iterTopLevelElements(workbookXml, XML_TAGS_SHEET);
   const renderedSheets: string[] = [];
   let totalChars = 0;
 

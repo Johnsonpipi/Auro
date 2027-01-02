@@ -360,7 +360,6 @@ kbd {
   transform: translate3d(0, 0, 0);
   visibility: visible;
   contain: layout style;
-  will-change: margin-left, transform, opacity;
   transition:
     margin-left var(--sidebar-dur) var(--sidebar-ease),
     transform var(--sidebar-dur) var(--sidebar-ease),
@@ -368,6 +367,9 @@ kbd {
     visibility 0s;
   user-select: none;
   overflow: hidden;
+}
+.app--sidebar-animating .sidebar {
+  will-change: margin-left, transform, opacity;
 }
 /* Collapsed, it slides out cleanly with a gentle fade; hidden once gone, so Tab cannot reach it. */
 .sidebar--collapsed {
@@ -932,6 +934,49 @@ kbd {
 .status-panel__ghost:disabled {
   color: var(--text-disabled);
   cursor: default;
+}
+
+/* ── StatusPanel Per-Display Recovery & Override Banners ──────────────────── */
+.status-panel__recovery {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--studio-warning) 36%, var(--contrast-border));
+  background: var(--studio-warning-surface, color-mix(in srgb, var(--studio-warning) 10%, transparent));
+}
+
+.status-panel__recovery--calm {
+  border-color: color-mix(in srgb, var(--studio-info) 32%, var(--contrast-border));
+  background: color-mix(in srgb, var(--studio-info) 8%, var(--card));
+}
+
+.status-panel__recovery-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 17px;
+  color: var(--studio-warning-foreground);
+}
+
+.status-panel__recovery--calm .status-panel__recovery-pill {
+  color: var(--contrast-foreground, var(--foreground));
+  font-weight: 500;
+}
+
+.status-panel__recovery--calm .status-panel__recovery-pill svg {
+  flex: none;
+  color: var(--studio-info-foreground);
+}
+
+.status-panel__recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 /* ── Top bar: what this page is, and its tools ───────────── */
@@ -1892,19 +1937,16 @@ kbd {
 }
 
 .shimmer-text {
-  background: linear-gradient(90deg, var(--text-tertiary) 30%, var(--text-primary) 50%, var(--text-tertiary) 70%);
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: shimmer 1.6s linear infinite;
+  color: var(--text-secondary, var(--text-tertiary));
+  animation: shimmer 1.8s ease-in-out infinite;
 }
 @keyframes shimmer {
-  from {
-    background-position: 100% 0;
+  0%,
+  100% {
+    opacity: 0.52;
   }
-  to {
-    background-position: -100% 0;
+  50% {
+    opacity: 1;
   }
 }
 
@@ -5275,6 +5317,81 @@ kbd {
 
 :root[data-appearance="dark"] .tag--ok {
   color: #6ee7b7;
+}
+
+/* Shared `--sm-*` token scope for SettingsModal and portaled confirm modals
+   (e.g. displaySummary confirmMirrorOverrideModal & Prep confirm dialogs) on cold start. */
+.settings-modal,
+.settings-portal-scope {
+  --sm-bg: #ffffff;
+  --sm-rail-bg: #fafafa;
+  --sm-card-bg: #fcfcfd;
+  --sm-card-border: #e4e4e7;
+  --sm-divider: #efeff3;
+  --sm-border: #e4e4e7;
+  --sm-ink: var(--contrast-foreground, #18181b);
+  --sm-ink-sub: color-mix(in oklab, var(--sm-ink) 74%, var(--sm-bg));
+  --sm-muted: var(--contrast-muted-foreground, #71717a);
+  --sm-hover: rgb(0 0 0 / 4%);
+  --sm-pill-active-bg: #ffffff;
+  --sm-pill-active-shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 0 0 1px rgb(0 0 0 / 4.5%);
+  --sm-control-border: #dcdce2;
+  --sm-control-border-hover: #c4c4ce;
+  --sm-control-bg: #ffffff;
+  --sm-track-bg: #f2f2f5;
+  --sm-switch-off: #d4d4d8;
+  --sm-kbd-bg: #ececf0;
+  --sm-kbd-border: #dedee4;
+}
+
+.settings-modal[data-theme-id]:not([data-theme-id="default"]),
+:root[data-theme-id]:not([data-theme-id="default"]) .settings-portal-scope {
+  --sm-bg: var(--background);
+  --sm-rail-bg: var(--surface-raised);
+  --sm-card-bg: var(--card);
+  --sm-card-border: var(--contrast-border);
+  --sm-divider: color-mix(in srgb, var(--contrast-border) 55%, transparent);
+  --sm-border: var(--contrast-border);
+  --sm-control-border: var(--contrast-input);
+  --sm-control-bg: var(--card);
+  --sm-track-bg: var(--muted);
+}
+
+.settings-modal[data-appearance="dark"],
+:root[data-appearance="dark"] .settings-portal-scope {
+  --sm-bg: #0b0b0d;
+  --sm-rail-bg: #111114;
+  --sm-card-bg: #141418;
+  --sm-card-border: rgb(255 255 255 / 8.5%);
+  --sm-divider: rgb(255 255 255 / 7%);
+  --sm-border: rgb(255 255 255 / 8%);
+  --sm-ink: var(--contrast-foreground, #f4f4f5);
+  --sm-ink-sub: #d4d4d8;
+  --sm-muted: var(--contrast-muted-foreground, #9898a2);
+  --sm-hover: rgb(255 255 255 / 6%);
+  --sm-pill-active-bg: rgb(255 255 255 / 10%);
+  --sm-pill-active-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 30%);
+  --sm-control-border: rgb(255 255 255 / 13%);
+  --sm-control-border-hover: rgb(255 255 255 / 22%);
+  --sm-control-bg: rgb(255 255 255 / 4%);
+  --sm-track-bg: rgb(255 255 255 / 7%);
+  --sm-switch-off: rgb(255 255 255 / 18%);
+  --sm-kbd-bg: rgb(255 255 255 / 9%);
+  --sm-kbd-border: rgb(255 255 255 / 13%);
+}
+
+.settings-modal[data-appearance="dark"][data-theme-id]:not([data-theme-id="default"]),
+:root[data-appearance="dark"][data-theme-id]:not([data-theme-id="default"]) .settings-portal-scope {
+  --sm-bg: var(--background);
+  --sm-rail-bg: color-mix(in srgb, var(--card) 75%, var(--background));
+  --sm-card-bg: var(--card);
+  --sm-card-border: var(--contrast-border);
+  --sm-divider: color-mix(in srgb, var(--contrast-border) 55%, transparent);
+  --sm-border: var(--contrast-border);
+  --sm-ink-sub: color-mix(in oklab, var(--sm-ink) 78%, var(--sm-bg));
+  --sm-control-border: var(--contrast-input);
+  --sm-control-bg: var(--card);
+  --sm-track-bg: var(--muted);
 }
 
 /* Base overlay styles for the lazy-loaded SettingsModal Suspense fallback &

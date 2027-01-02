@@ -301,6 +301,7 @@ body,
 }
 
 .pr-rec-pill__dot {
+  position: relative;
   width: 6.5px;
   height: 6.5px;
   border-radius: 50%;
@@ -318,7 +319,15 @@ body,
 
 .pr-rec-pill.is-recording .pr-rec-pill__dot {
   opacity: 1;
-  box-shadow: 0 0 0 0 rgba(255, 77, 79, 0.55);
+}
+
+.pr-rec-pill.is-recording .pr-rec-pill__dot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: rgba(255, 77, 79, 0.55);
+  pointer-events: none;
   animation: pr-rec-pulse 1.6s ease-out infinite;
 }
 
@@ -328,13 +337,16 @@ body,
 
 @keyframes pr-rec-pulse {
   0% {
-    box-shadow: 0 0 0 0 rgba(255, 77, 79, 0.55);
+    transform: scale(1);
+    opacity: 0.85;
   }
   70% {
-    box-shadow: 0 0 0 5px rgba(255, 77, 79, 0);
+    transform: scale(2.4);
+    opacity: 0;
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(255, 77, 79, 0);
+    transform: scale(2.4);
+    opacity: 0;
   }
 }
 

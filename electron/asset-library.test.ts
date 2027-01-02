@@ -1870,7 +1870,7 @@ test('ChatMessageRow resolveMessageAttachmentThumbUrls encodes paths and falls b
   }).outputText)(chatRowMod.exports, rendererRequire((id: string) => {
     if (id === 'react') return { memo: <T>(c: T) => c, useCallback: <T>(f: T) => f, useEffect: () => {}, useMemo: <T>(f: () => T) => f(), useState: <T>(v: T) => [v, () => {}] };
     if (id === 'react/jsx-runtime') return { jsx: () => null, jsxs: () => null, Fragment: 'fragment' };
-    if (id === '../assets') return { ASSET_KIND_META: {}, resolveSafeAssetUrl: assetUrlMod.exports.resolveSafeAssetUrl };
+    if (id === '../assets' || id === '../assets/assetUrl') return { ASSET_KIND_META: {}, resolveSafeAssetUrl: assetUrlMod.exports.resolveSafeAssetUrl };
     return {};
   }));
 

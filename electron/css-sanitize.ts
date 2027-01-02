@@ -265,11 +265,16 @@ export function stripCssStringLiterals(css: string): string {
 export function isSafeCssUrlTarget(rawTarget: string, opts?: CssSanitizeOptions): boolean {
   const policy = { ...DEFAULT_HTML_CSS_OPTS, ...opts };
   let unquoted = (rawTarget || '').trim();
-  if (
-    (unquoted.startsWith('"') && unquoted.endsWith('"') && unquoted.length >= 2) ||
-    (unquoted.startsWith("'") && unquoted.endsWith("'") && unquoted.length >= 2)
-  ) {
+  const startsWithQuote = unquoted.startsWith('"') || unquoted.startsWith("'");
+  const endsWithQuote = unquoted.endsWith('"') || unquoted.endsWith("'");
+  if (startsWithQuote) {
+    const q = unquoted[0];
+    if (unquoted.length < 2 || unquoted[unquoted.length - 1] !== q) {
+      return false;
+    }
     unquoted = unquoted.slice(1, -1);
+  } else if (endsWithQuote) {
+    return false;
   }
   // Decode CSS escapes iteratively inside the URL string; fail closed if deeply nested escapes do not converge.
   let decoded = unquoted;
@@ -756,6 +761,85 @@ function stripLegacyActiveCssDeclarations(css: string): string {
   return out;
 }
 
+interface ScannedCssString {
+  value: string;
+  start: number;
+  end: number;
+}
+
+const IMAGE_SET_TYPE_FN_PREFIX_RE = /(?<![a-z0-9_-])type\s*\(\s*$/i;
+const UNCLOSED_CSS_STRING_SENTINEL = 'unsafe:unclosed-css-string';
+
+/**
+ * State-machine CSS string literal scanner matching `stripCssStringLiterals`:
+ * - Handles CSS Syntax Level 3 backslash escapes including escaped-newline line continuations
+ *   (`\\\n`, `\\\r\n`, `\\\r`, `\\\f`) inside quoted strings.
+ * - Flags unescaped newlines (`<bad-string-token>`) and EOF-terminated unclosed strings via
+ *   `hasUnclosedString` so callers can fail closed.
+ */
+function scanCssStringLiterals(css: string): {
+  strings: ScannedCssString[];
+  hasUnclosedString: boolean;
+} {
+  const strings: ScannedCssString[] = [];
+  let hasUnclosedString = false;
+  let i = 0;
+  const n = css.length;
+
+  while (i < n) {
+    const ch = css[i];
+    if (ch === '\\') {
+      if (i + 1 < n) {
+        i += css[i + 1] === '\r' && css[i + 2] === '\n' ? 3 : 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      const contentStart = i;
+      let closed = false;
+      while (i < n) {
+        const c = css[i];
+        if (c === '\\') {
+          if (i + 1 >= n) {
+            hasUnclosedString = true;
+            i += 1;
+            break;
+          }
+          i += css[i + 1] === '\r' && css[i + 2] === '\n' ? 3 : 2;
+          continue;
+        }
+        if (c === '\n' || c === '\r' || c === '\f') {
+          hasUnclosedString = true;
+          strings.push({ value: css.slice(contentStart, i), start, end: i });
+          i += 1;
+          closed = true;
+          break;
+        }
+        if (c === quote) {
+          strings.push({ value: css.slice(contentStart, i), start, end: i + 1 });
+          i += 1;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) {
+        hasUnclosedString = true;
+        strings.push({ value: css.slice(contentStart, i), start, end: i });
+      }
+      continue;
+    }
+    i += 1;
+  }
+
+  return { strings, hasUnclosedString };
+}
+
 function decodeCssEscapesToFixedPoint(input: string): string | null {
   let cur = input;
   for (let pass = 0; pass < MAX_CSS_SANITIZE_PASSES; pass++) {
@@ -809,13 +893,15 @@ function sanitizeCssOnce(rawCss: string, opts?: CssSanitizeOptions): string {
 
   // 6. Filter image-set(...) / -webkit-image-set(...) bare string URLs (Chromium supports image-set("https://..." 1x))
   css = rewriteCssFunctionCalls(css, IMAGE_SET_FN_RE, (_fn, inner, full) => {
-    const stringUrls = [...inner.matchAll(/"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'/g)];
-    for (const sm of stringUrls) {
-      const val = sm[1] ?? sm[2] ?? '';
+    const scanned = scanCssStringLiterals(inner);
+    if (scanned.hasUnclosedString) {
+      return 'none';
+    }
+    for (const sm of scanned.strings) {
       // Skip MIME type strings inside type("image/png")
-      const before = inner.slice(0, sm.index ?? 0);
-      if (/\btype\s*\(\s*$/i.test(before)) continue;
-      if (!isSafeCssUrlTarget(val, opts)) {
+      const before = inner.slice(0, sm.start);
+      if (IMAGE_SET_TYPE_FN_PREFIX_RE.test(before)) continue;
+      if (!isSafeCssUrlTarget(sm.value, opts)) {
         return 'none';
       }
     }
@@ -861,12 +947,14 @@ export function extractCssUrlTargets(normalizedCss: string): string[] {
     return full;
   });
   rewriteCssFunctionCalls(normalizedCss, IMAGE_SET_FN_RE, (_fn, inner, full) => {
-    const stringUrls = [...inner.matchAll(/"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'/g)];
-    for (const sm of stringUrls) {
-      const val = sm[1] ?? sm[2] ?? '';
-      const before = inner.slice(0, sm.index ?? 0);
-      if (/\btype\s*\(\s*$/i.test(before)) continue;
-      targets.push(val);
+    const scanned = scanCssStringLiterals(inner);
+    if (scanned.hasUnclosedString) {
+      targets.push(UNCLOSED_CSS_STRING_SENTINEL);
+    }
+    for (const sm of scanned.strings) {
+      const before = inner.slice(0, sm.start);
+      if (IMAGE_SET_TYPE_FN_PREFIX_RE.test(before)) continue;
+      targets.push(sm.value);
     }
     return full;
   });

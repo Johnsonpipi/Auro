@@ -980,6 +980,7 @@ const STRICT_JSON_MODE_SETTINGS = JSON.stringify({
 const AGY_JSON_MIN_GAP_MS = 1_200;
 let agyJsonQueue: Promise<void> = Promise.resolve();
 let lastAgyJsonFinishedAt = 0;
+let lastAgyJsonOwner: symbol | null = null;
 
 // Reusable isolated empty cwd & content-hashed schema cache for headless `agy` JSON calls
 // (eliminates per-call mkdtemp/rm churn and keeps cwd-keyed backend caches warm).
@@ -1006,19 +1007,20 @@ async function ensureAgyJsonSchemaFile(strictSchema: Record<string, unknown>): P
 
 function runSerializedAgyJson<T>(
   fn: () => Promise<T>,
-  opts?: { signal?: AbortSignal; minGapMs?: number },
+  opts?: { signal?: AbortSignal; minGapMs?: number | (() => number) },
 ): Promise<T> {
   const signal = opts?.signal;
   if (signal?.aborted) {
     return Promise.reject(makeAbortError());
   }
-  const minGapMs = opts?.minGapMs ?? AGY_JSON_MIN_GAP_MS;
   let started = false;
   let settled = false;
   let rejectWaiting: ((err: Error) => void) | null = null;
 
   const queuedRun = agyJsonQueue.then(async () => {
     if (signal?.aborted) throw makeAbortError();
+    const rawGap = typeof opts?.minGapMs === 'function' ? opts.minGapMs() : opts?.minGapMs;
+    const minGapMs = rawGap ?? AGY_JSON_MIN_GAP_MS;
     if (minGapMs > 0 && lastAgyJsonFinishedAt > 0) {
       const waitMs = minGapMs - (Date.now() - lastAgyJsonFinishedAt);
       if (waitMs > 0) {
@@ -1462,6 +1464,7 @@ async function executeJsonViaAgyCli<T>(
       ]);
     }
     if (didSpawn) {
+      lastAgyJsonOwner = null;
       lastAgyJsonFinishedAt = Date.now();
     }
   }
@@ -1495,17 +1498,15 @@ export interface AgyJsonSession {
 /**
  * Runs a multi-turn structured JSON conversation inside ONE persistent `agy --input-format stream-json
  * --output-format stream-json --json-schema <file>` process. Every `sendTurn()` shares the exact same
- * conversation context and KV cache without re-spawning or re-sending Turn 1's full input.
+ * conversation context and KV cache without re-spawning or re-sending Turn 1's full input, while
+ * acquiring the global `agyJsonQueue` ONLY per turn (never across idle inter-turn waits).
  */
 export async function withAgyJsonSession<T>(
   schema: Record<string, unknown>,
   options: AgyJsonSessionOptions | undefined,
   run: (session: AgyJsonSession) => Promise<T>,
 ): Promise<T> {
-  return runSerializedAgyJson(
-    () => executeAgyJsonSession<T>(schema, options, run),
-    { signal: options?.signal, minGapMs: options?.minGapMs },
-  );
+  return executeAgyJsonSession<T>(schema, options, run);
 }
 
 async function executeAgyJsonSession<T>(
@@ -1723,6 +1724,10 @@ async function executeAgyJsonSession<T>(
   };
   options?.signal?.addEventListener('abort', onSessionAbort, { once: true });
 
+  const sessionOwner = Symbol('agy-json-session');
+  let turnInFlight = false;
+  let ranAnyTurn = false;
+
   const session: AgyJsonSession = {
     get conversationId() {
       return conversationId;
@@ -1730,58 +1735,95 @@ async function executeAgyJsonSession<T>(
     get alive() {
       return !closed && !closeRequested && !terminated;
     },
-    sendTurn<R>(prompt: string, turnOpts?: AgyJsonSessionTurnOptions): Promise<R> {
-      const effectiveSignal = turnOpts?.signal ?? options?.signal;
+    async sendTurn<R>(prompt: string, turnOpts?: AgyJsonSessionTurnOptions): Promise<R> {
+      const effectiveSignal =
+        turnOpts?.signal && options?.signal && turnOpts.signal !== options.signal
+          ? AbortSignal.any([options.signal, turnOpts.signal])
+          : (turnOpts?.signal ?? options?.signal);
       if (effectiveSignal?.aborted || options?.signal?.aborted) {
-        return Promise.reject(makeAbortError());
+        throw makeAbortError();
       }
       if (closed || closeRequested || terminated) {
-        return Promise.reject(new Error(tr('Antigravity CLI 会话已关闭，无法继续发送下一批请求')));
+        throw new Error(tr('Antigravity CLI 会话已关闭，无法继续发送下一批请求'));
       }
-      if (activeTurn) {
-        return Promise.reject(new Error(tr('Antigravity CLI 会话上一轮尚未结束，不能并发发送')));
+      if (turnInFlight || activeTurn) {
+        throw new Error(tr('Antigravity CLI 会话上一轮尚未结束，不能并发发送'));
       }
+      turnInFlight = true;
       const turnTimeoutMs = turnOpts?.timeoutMs ?? defaultTimeoutMs;
-      return new Promise<R>((resolve, reject) => {
-        const onTurnAbort = () => {
-          terminated = true;
-          terminateChildProcess(child);
-          rejectActiveTurn(makeAbortError());
-        };
-        const timer = setTimeout(() => {
-          const partial = activeTurn?.streamedText || '';
-          terminated = true;
-          terminateChildProcess(child);
-          const timeoutErr = new Error(tr('Antigravity CLI JSON 响应超时（超过 {0} 秒）', Math.round(turnTimeoutMs / 1000)));
-          if (partial) {
-            (timeoutErr as { partialText?: string }).partialText = partial;
-          }
-          rejectActiveTurn(timeoutErr);
-        }, turnTimeoutMs);
-        if (effectiveSignal && effectiveSignal !== options?.signal) {
-          effectiveSignal.addEventListener('abort', onTurnAbort, { once: true });
-        }
-        const cleanup = () => {
-          clearTimeout(timer);
-          if (effectiveSignal && effectiveSignal !== options?.signal) {
-            effectiveSignal.removeEventListener('abort', onTurnAbort);
-          }
-        };
-        activeTurn = {
-          streamedText: '',
-          onText: turnOpts?.onText,
-          onUsage: turnOpts?.onUsage,
-          resolve: (val) => resolve(val as R),
-          reject,
-          cleanup,
-        };
-        const payload = `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n`;
-        try {
-          child.stdin?.write(payload);
-        } catch (err) {
-          rejectActiveTurn(err instanceof Error ? err : new Error(String(err)));
-        }
-      });
+      try {
+        // Acquire global `agyJsonQueue` per turn so concurrent Wiki/Studio/isolated-fitLength
+        // calls are never blocked or deadlocked between turns of a multi-slide session.
+        return await runSerializedAgyJson<R>(
+          () => {
+            if (effectiveSignal?.aborted || options?.signal?.aborted) {
+              return Promise.reject(makeAbortError());
+            }
+            if (closed || closeRequested || terminated) {
+              return Promise.reject(new Error(tr('Antigravity CLI 会话已关闭，无法继续发送下一批请求')));
+            }
+            if (activeTurn) {
+              return Promise.reject(new Error(tr('Antigravity CLI 会话上一轮尚未结束，不能并发发送')));
+            }
+            let wroteStdin = false;
+            return new Promise<R>((resolve, reject) => {
+              const onTurnAbort = () => {
+                terminated = true;
+                terminateChildProcess(child);
+                rejectActiveTurn(makeAbortError());
+              };
+              const timer = setTimeout(() => {
+                const partial = activeTurn?.streamedText || '';
+                terminated = true;
+                terminateChildProcess(child);
+                const timeoutErr = new Error(
+                  tr('Antigravity CLI JSON 响应超时（超过 {0} 秒）', Math.round(turnTimeoutMs / 1000)),
+                );
+                if (partial) {
+                  (timeoutErr as { partialText?: string }).partialText = partial;
+                }
+                rejectActiveTurn(timeoutErr);
+              }, turnTimeoutMs);
+              if (effectiveSignal && effectiveSignal !== options?.signal) {
+                effectiveSignal.addEventListener('abort', onTurnAbort, { once: true });
+              }
+              const cleanup = () => {
+                clearTimeout(timer);
+                if (effectiveSignal && effectiveSignal !== options?.signal) {
+                  effectiveSignal.removeEventListener('abort', onTurnAbort);
+                }
+              };
+              activeTurn = {
+                streamedText: '',
+                onText: turnOpts?.onText,
+                onUsage: turnOpts?.onUsage,
+                resolve: (val) => resolve(val as R),
+                reject,
+                cleanup,
+              };
+              const payload = `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n`;
+              try {
+                wroteStdin = true;
+                ranAnyTurn = true;
+                child.stdin?.write(payload);
+              } catch (err) {
+                rejectActiveTurn(err instanceof Error ? err : new Error(String(err)));
+              }
+            }).finally(() => {
+              if (wroteStdin) {
+                lastAgyJsonOwner = sessionOwner;
+                lastAgyJsonFinishedAt = Date.now();
+              }
+            });
+          },
+          {
+            signal: effectiveSignal,
+            minGapMs: () => (lastAgyJsonOwner === sessionOwner ? 0 : (options?.minGapMs ?? AGY_JSON_MIN_GAP_MS)),
+          },
+        );
+      } finally {
+        turnInFlight = false;
+      }
     },
     close: closeSession,
   };
@@ -1791,7 +1833,10 @@ async function executeAgyJsonSession<T>(
   } finally {
     options?.signal?.removeEventListener('abort', onSessionAbort);
     await closeSession();
-    lastAgyJsonFinishedAt = Date.now();
+    if (lastAgyJsonOwner === sessionOwner || ranAnyTurn) {
+      lastAgyJsonOwner = null;
+      lastAgyJsonFinishedAt = Date.now();
+    }
   }
 }
 

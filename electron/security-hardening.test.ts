@@ -1738,7 +1738,7 @@ test('P3: removeWikiRawFile blocks parent-directory and leaf symlink escapes out
   await writeFile(victimFile, 'DO NOT DELETE', 'utf8');
 
   const dirLink = path.join(wikiDir(wiki.id), 'raw', 'evil-dir-link');
-  await symlink(outsideDir, dirLink);
+  await symlink(outsideDir, dirLink, process.platform === 'win32' ? 'junction' : undefined);
   await removeWikiRawFile(wiki.id, path.join('raw', 'evil-dir-link', 'precious.md'));
   assert.equal(existsSync(victimFile), true);
 
@@ -2520,9 +2520,11 @@ test('P1-4, P1-5, P2-7: main.ts validates shell:open-external strictly, denies w
     };
     require('./main');
     const deadline = Date.now() + 3000;
-    while (createdWindows.length < 3 && Date.now() < deadline) {
+    while (createdWindows.length < 1 && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 15));
     }
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(createdWindows.length, 1, 'only prepWindow should be created eagerly at boot');
 
     assert.ok(willDownloadHandler);
     let dlPrevented = false;
@@ -2535,7 +2537,7 @@ test('P1-4, P1-5, P2-7: main.ts validates shell:open-external strictly, denies w
 
     const openExternalHandler = ipcHandlers.get('shell:open-external');
     assert.ok(openExternalHandler);
-    const prepWin = createdWindows[2];
+    const prepWin = createdWindows[0];
     assert.ok(prepWin);
     const trustedPrepUrl = pathToFileURL(path.join(__dirname, 'renderer', 'prep.html')).href;
     const trustedEvent = {
@@ -2560,11 +2562,11 @@ test('P1-4, P1-5, P2-7: main.ts validates shell:open-external strictly, denies w
       /Unauthorized IPC frame/,
     );
 
-    const hudWin0 = createdWindows[0];
-    assert.ok(hudWin0);
     const setHudHiddenHandler = ipcHandlers.get('live:set-hud-hidden');
     assert.ok(setHudHiddenHandler);
     await setHudHiddenHandler(trustedEvent, false);
+    const hudWin0 = createdWindows[1];
+    assert.ok(hudWin0, 'HUD window must be lazily created when shown');
     const beforeCrashCount = createdWindows.length;
     hudWin0.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
     assert.equal(createdWindows.length, beforeCrashCount);
@@ -2658,14 +2660,15 @@ test('P1-4, P1-5, P2-7: main.ts validates shell:open-external strictly, denies w
     assert.equal(createdWindows.length, 0);
     releaseInit();
     const initDeadline = Date.now() + 3000;
-    while (createdWindows.length < 3 && Date.now() < initDeadline) {
+    while (createdWindows.length < 1 && Date.now() < initDeadline) {
       await new Promise((r) => setTimeout(r, 15));
     }
-    assert.equal(createdWindows.length, 3);
-    createdWindows[2].hide();
-    assert.equal(createdWindows[2].isVisible(), false);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(createdWindows.length, 1);
+    createdWindows[0].hide();
+    assert.equal(createdWindows[0].isVisible(), false);
     appEmitter.emit('second-instance');
-    assert.equal(createdWindows[2].isVisible(), true);
+    assert.equal(createdWindows[0].isVisible(), true);
     appEmitter.emit('before-quit', { preventDefault: () => {} });
     await new Promise((r) => setTimeout(r, 20));
     appEmitter.emit('will-quit');
@@ -3196,19 +3199,28 @@ test('P1-1, P1-2, P1-5, P1-6, P2-1, P2-4: main.ts end-to-end IPC, mirror-fuse op
     };
 
     const deadline = Date.now() + 3000;
-    while (createdWindows.length < 3 && Date.now() < deadline) {
+    while (!createdWindows.some((w) => w.pageName === 'prep') && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 15));
     }
-    assert.equal(createdWindows.length, 3);
-    const hudWin = createdWindows.find((w) => w.pageName === 'hud')!;
-    const miniWin = createdWindows.find((w) => w.pageName === 'mini')!;
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(createdWindows.length, 1, 'only prepWindow should be created eagerly at boot');
     const prepWin = createdWindows.find((w) => w.pageName === 'prep')!;
-    assert.ok(hudWin && miniWin && prepWin);
+    assert.ok(prepWin);
 
     const makeEvent = (win: MockWindow) => ({
       sender: win.webContents,
       senderFrame: win.webContents.mainFrame,
     });
+
+    // Lazily materialize HUD and Mini via real IPC actions
+    const setHudHidden = ipcHandlers.get('live:set-hud-hidden')!;
+    const collapseMini = ipcHandlers.get('live:collapse-mini')!;
+    await setHudHidden(makeEvent(prepWin), false);
+    await collapseMini(makeEvent(prepWin));
+    await new Promise((r) => setTimeout(r, 20));
+    const hudWin = createdWindows.find((w) => w.pageName === 'hud')!;
+    const miniWin = createdWindows.find((w) => w.pageName === 'mini')!;
+    assert.ok(hudWin && miniWin && prepWin);
 
     assert.equal(
       mainMod.isTrustedAppUrl('file:///C:/App/Build/renderer/prep.html', {
@@ -3270,9 +3282,7 @@ test('P1-1, P1-2, P1-5, P1-6, P2-1, P2-4: main.ts end-to-end IPC, mirror-fuse op
     await settingsUpdate(makeEvent(prepWin), { concurrency: 5 });
     assert.equal(miniWin.sent.filter((m) => m.channel === 'prep-state').length, 0);
 
-    const setHudHidden = ipcHandlers.get('live:set-hud-hidden')!;
     await setHudHidden(makeEvent(prepWin), false);
-    const collapseMini = ipcHandlers.get('live:collapse-mini')!;
     await collapseMini(makeEvent(prepWin));
     assert.equal(hudWin.visible, true);
     assert.equal(miniWin.visible, true);

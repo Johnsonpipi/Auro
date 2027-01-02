@@ -1,13 +1,13 @@
 import { tr, uiLocale } from './i18n';
 import { english } from './locales/en';
 import { withOutputLanguage } from './output-language';
-import { runAgyAcpTurn } from './agy-cli';
-import { runClaudeExecTurn } from './claude-cli';
+import { generateJsonViaAgyCli, withAgyJsonSession, type AgyJsonSessionOptions } from './agy-cli';
+import { generateJsonViaClaudeCli } from './claude-cli';
 import { sleepAbortable } from './cli-runtime';
-import { generateJsonViaCodexCli, startStudioMcpServer } from './codex-cli';
+import { generateJsonViaCodexCli } from './codex-cli';
 import { generateJson as generateGeminiJson } from './gemini';
 import { generateJson, generateOpenAiJson, LlmError, Part } from './llm';
-import { isLocalEndpoint, parseModelJson, schemaPrompt, type SchemaNode } from './llm-json';
+import { isLocalEndpoint, type SchemaNode } from './llm-json';
 import {
   activeCardModel,
   activeLlmProvider,
@@ -109,9 +109,9 @@ export interface WikiCompilerExecutorDeps {
   generateGeminiJsonFn?: typeof generateGeminiJson;
   generateOpenAiJsonFn?: typeof generateOpenAiJson;
   generateCodexJsonFn?: typeof generateJsonViaCodexCli;
-  runClaudeTurnFn?: typeof runClaudeExecTurn;
-  runAgyTurnFn?: typeof runAgyAcpTurn;
-  startMcpServerFn?: typeof startStudioMcpServer;
+  generateClaudeJsonFn?: typeof generateJsonViaClaudeCli;
+  generateAgyJsonFn?: typeof generateJsonViaAgyCli;
+  withAgyJsonSessionFn?: typeof withAgyJsonSession;
 }
 
 export function canRunWikiCompilerLlm(
@@ -238,59 +238,25 @@ export async function runWikiCompilerJson<T>(
     });
   }
 
-  const schemaContract = schemaPrompt(responseSchema as SchemaNode);
-  const sysWithSchema = `${systemPrompt.trim()}\n\n${schemaContract}\n\n请直接输出严格符合上述结构的单个 JSON 对象，不要调用任何工具，不要输出任何额外说明文字。`;
-  const startMcp = deps?.startMcpServerFn ?? startStudioMcpServer;
-  const mcp = await startMcp([], async (call) => ({
-    callId: call.id,
-    name: call.name,
-    output: { ok: false, error: '知识库编译模式禁止调用工具，请直接输出 JSON 结果。' },
-  }));
-
-  try {
-    if (sel.engine === 'claude-cli') {
-      const runClaude = deps?.runClaudeTurnFn ?? runClaudeExecTurn;
-      const model = (sel.model || sa.claudeModel || '').trim() || undefined;
-      const res = await runClaude({
-        systemPrompt: sysWithSchema,
-        prompt: userPrompt,
-        mcpUrl: mcp.url,
-        toolNames: [],
-        model,
-        claudeBin: sa.claudeBin,
-        persistSession: false,
-        webSearch: false,
-        signal: options?.signal,
-      });
-      if (!res.text?.trim()) {
-        throw new Error(tr('Claude Code CLI 未返回有效的知识库编译结果'));
-      }
-      return parseModelJson<T>(res.text);
-    }
-
-    const runAgy = deps?.runAgyTurnFn ?? runAgyAcpTurn;
-    const model = (sel.model || sa.agyModel || '').trim() || undefined;
-    const effort = clampWikiAgyEffort(sel.thinkingEffort ?? sa.agyEffort);
-    const res = await runAgy({
-      systemPrompt: sysWithSchema,
-      prompt: userPrompt,
-      mcpUrl: mcp.url,
-      toolNames: [],
+  if (sel.engine === 'claude-cli') {
+    const genClaude = deps?.generateClaudeJsonFn ?? generateJsonViaClaudeCli;
+    const model = (sel.model || sa.claudeModel || '').trim() || undefined;
+    return await genClaude<T>(systemPrompt, userPrompt, responseSchema as Record<string, unknown>, {
       model,
-      effort,
-      agyBin: sa.agyBin,
-      workspaceKey: 'wiki-compiler',
-      persistSession: false,
-      webSearch: false,
+      claudeBin: sa.claudeBin,
       signal: options?.signal,
     });
-    if (!res.text?.trim()) {
-      throw new Error(tr('Antigravity CLI 未返回有效的知识库编译结果'));
-    }
-    return parseModelJson<T>(res.text);
-  } finally {
-    await mcp.close().catch(() => {});
   }
+
+  const genAgy = deps?.generateAgyJsonFn ?? generateJsonViaAgyCli;
+  const model = (sel.model || sa.agyModel || '').trim() || undefined;
+  const effort = clampWikiAgyEffort(sel.thinkingEffort ?? sa.agyEffort);
+  return await genAgy<T>(systemPrompt, userPrompt, responseSchema as Record<string, unknown>, {
+    model,
+    effort,
+    agyBin: sa.agyBin,
+    signal: options?.signal,
+  });
 }
 
 const defaultLlmCaller: WikiLlmCaller = async <T>(
@@ -730,6 +696,7 @@ export async function compileSourceIntoWiki(
     signal?: AbortSignal;
     previousContext?: string;
     onProgress?: (stage: 'map' | 'reduce', done: number, total: number) => void;
+    executorDeps?: WikiCompilerExecutorDeps;
   },
 ): Promise<IngestCompileResult> {
   const trimmedText = rawText.trim();
@@ -737,7 +704,11 @@ export async function compileSourceIntoWiki(
     return { summary: tr('资料为空，未产生更新'), factCount: 0, updatedSlugs: [], newConflicts: [] };
   }
 
-  const canCallLlm = canRunWikiCompilerLlm(callLlm);
+  const executorDeps = options?.executorDeps;
+  const effectiveSel =
+    executorDeps?.selection !== undefined ? executorDeps.selection : wikiCompilerModelSettings();
+
+  const canCallLlm = canRunWikiCompilerLlm(callLlm, effectiveSel);
   if (!canCallLlm) {
     // Graceful offline fallback: append cleanly to facts-and-metrics so user never loses material.
     const page = wiki.pages.find((p) => p.slug === 'facts-and-metrics');
@@ -763,7 +734,12 @@ export async function compileSourceIntoWiki(
     };
   }
 
-  const llm = callLlm ?? defaultLlmCaller;
+  const llm: WikiLlmCaller =
+    callLlm ??
+    (executorDeps
+      ? <T>(sys: string, parts: Part[], schema: object, opts?: { signal?: AbortSignal }) =>
+          runWikiCompilerJson<T>(sys, parts, schema, opts, executorDeps)
+      : defaultLlmCaller);
   const warnings: string[] = [];
   let truncated = false;
   let mapChunksCount: number | undefined;
@@ -795,40 +771,137 @@ export async function compileSourceIntoWiki(
 
     let completedMap = 0;
     const mapSystemPrompt = withOutputLanguage(MAP_EXTRACT_SYSTEM_PROMPT, { wiki: true });
-    const mapResults = await runBoundedConcurrency(
-      split.chunks,
-      MAP_CONCURRENCY,
-      async (chunk) => {
-        const chunkPrompt = `## 项目名称：${wiki.name}
+    const buildChunkPrompt = (chunk: MapCompileChunk) => `## 项目名称：${wiki.name}
 ## 文档名称：《${sourceName}》（第 ${chunk.index}/${split.chunks.length} 段，全文共 ${trimmedText.length} 字）${chunk.locator ? `\n## 分段起始定位：${chunk.locator}` : ''}
 
 ${chunk.text}`;
-        const mapOut = await llm<MapExtractLlmOutput>(
-          mapSystemPrompt,
-          [{ text: chunkPrompt }],
-          MAP_EXTRACT_SCHEMA,
-          { signal: options?.signal },
-        );
-        completedMap += 1;
-        options?.onProgress?.('map', completedMap, split.chunks.length);
-        const safeMap = mapOut && typeof mapOut === 'object' && !Array.isArray(mapOut) ? mapOut : {};
-        const chunkSummary = asTrimmedStr(safeMap.chunkSummary);
-        const rawItems = Array.isArray(safeMap.items) ? safeMap.items : [];
-        const items: MapExtractItem[] = [];
-        for (const item of rawItems) {
-          if (!item || typeof item !== 'object') continue;
-          const claim = asTrimmedStr(item.claim);
-          if (!claim) continue;
-          const rawSlug = asTrimmedStr(item.targetSlug) as WikiPageSlug;
-          const targetSlug: WikiPageSlug = VALID_SLUGS.has(rawSlug) ? rawSlug : 'facts-and-metrics';
-          const locator = asTrimmedStr(item.locator) || chunk.locator || '';
-          const quote = asTrimmedStr(item.quote);
-          items.push({ targetSlug, locator, claim, quote });
-        }
-        return { index: chunk.index, locator: chunk.locator, chunkSummary, items };
-      },
-      options?.signal,
+    const parseMapChunkOutput = (chunk: MapCompileChunk, mapOut: MapExtractLlmOutput | undefined) => {
+      completedMap += 1;
+      options?.onProgress?.('map', completedMap, split.chunks.length);
+      const safeMap = mapOut && typeof mapOut === 'object' && !Array.isArray(mapOut) ? mapOut : {};
+      const chunkSummary = asTrimmedStr(safeMap.chunkSummary);
+      const rawItems = Array.isArray(safeMap.items) ? safeMap.items : [];
+      const items: MapExtractItem[] = [];
+      for (const item of rawItems) {
+        if (!item || typeof item !== 'object') continue;
+        const claim = asTrimmedStr(item.claim);
+        if (!claim) continue;
+        const rawSlug = asTrimmedStr(item.targetSlug) as WikiPageSlug;
+        const targetSlug: WikiPageSlug = VALID_SLUGS.has(rawSlug) ? rawSlug : 'facts-and-metrics';
+        const locator = asTrimmedStr(item.locator) || chunk.locator || '';
+        const quote = asTrimmedStr(item.quote);
+        items.push({ targetSlug, locator, claim, quote });
+      }
+      return { index: chunk.index, locator: chunk.locator, chunkSummary, items };
+    };
+
+    const usePersistentAgyMap = Boolean(
+      !callLlm &&
+        effectiveSel?.engine === 'antigravity-cli' &&
+        split.chunks.length > 1 &&
+        (executorDeps?.withAgyJsonSessionFn || !executorDeps?.generateAgyJsonFn),
     );
+
+    let mapResults: Array<{ index: number; locator?: string; chunkSummary: string; items: MapExtractItem[] }>;
+
+    if (usePersistentAgyMap && effectiveSel) {
+      // Reuse ONE persistent headless `agy` JSON session across all Map chunks (serial safety,
+      // warm process & KV-cache reuse, zero dummy MCP servers, and clean cold fallback on disconnect).
+      const sa = studioAgentSettings();
+      const sessionRunner = executorDeps?.withAgyJsonSessionFn ?? withAgyJsonSession;
+      const sessionOpts: AgyJsonSessionOptions = {
+        model: (effectiveSel.model || sa.agyModel || '').trim() || undefined,
+        effort: clampWikiAgyEffort(effectiveSel.thinkingEffort ?? sa.agyEffort),
+        agyBin: sa.agyBin,
+        signal: options?.signal,
+      };
+      mapResults = new Array(split.chunks.length);
+      let cursor = 0;
+
+      while (cursor < split.chunks.length) {
+        if (options?.signal?.aborted) {
+          throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+        }
+        if (split.chunks.length - cursor === 1 && !executorDeps?.withAgyJsonSessionFn) {
+          const idx = cursor++;
+          const chunk = split.chunks[idx];
+          const mapOut = await llm<MapExtractLlmOutput>(
+            mapSystemPrompt,
+            [{ text: buildChunkPrompt(chunk) }],
+            MAP_EXTRACT_SCHEMA,
+            { signal: options?.signal },
+          );
+          mapResults[idx] = parseMapChunkOutput(chunk, mapOut);
+          break;
+        }
+
+        let failedIdx: number | null = null;
+        try {
+          await sessionRunner(MAP_EXTRACT_SCHEMA, sessionOpts, async (session) => {
+            let turnInSession = 0;
+            while (cursor < split.chunks.length) {
+              if (options?.signal?.aborted) {
+                throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+              }
+              const idx = cursor;
+              const chunk = split.chunks[idx];
+              const chunkPrompt = buildChunkPrompt(chunk);
+              const turnPrompt =
+                turnInSession === 0
+                  ? `${mapSystemPrompt.trim()}\n\n---\n\n${chunkPrompt}`
+                  : `请继续严格遵循上述分段事实提炼规则与 JSON 格式，仅从以下新分段提取事实（不要重复前一段已提取内容）：\n\n${chunkPrompt}`;
+              try {
+                const mapOut = await session.sendTurn<MapExtractLlmOutput>(turnPrompt, {
+                  signal: options?.signal,
+                });
+                mapResults[idx] = parseMapChunkOutput(chunk, mapOut);
+                cursor += 1;
+                turnInSession += 1;
+              } catch (turnErr) {
+                if (options?.signal?.aborted || (turnErr instanceof Error && turnErr.name === 'AbortError')) {
+                  throw turnErr;
+                }
+                failedIdx = idx;
+                throw turnErr;
+              }
+            }
+          });
+        } catch (err) {
+          if (options?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+            throw err;
+          }
+          // Fall back to a cold single-turn call for the chunk that failed inside the persistent session.
+          const retryIdx = failedIdx ?? cursor;
+          if (retryIdx >= split.chunks.length) throw err;
+          const chunk = split.chunks[retryIdx];
+          const mapOut = await llm<MapExtractLlmOutput>(
+            mapSystemPrompt,
+            [{ text: buildChunkPrompt(chunk) }],
+            MAP_EXTRACT_SCHEMA,
+            { signal: options?.signal },
+          );
+          mapResults[retryIdx] = parseMapChunkOutput(chunk, mapOut);
+          cursor = retryIdx + 1;
+        }
+      }
+    } else {
+      const mapConcurrency =
+        !callLlm && effectiveSel?.engine === 'antigravity-cli' ? 1 : MAP_CONCURRENCY;
+      mapResults = await runBoundedConcurrency(
+        split.chunks,
+        mapConcurrency,
+        async (chunk) => {
+          const mapOut = await llm<MapExtractLlmOutput>(
+            mapSystemPrompt,
+            [{ text: buildChunkPrompt(chunk) }],
+            MAP_EXTRACT_SCHEMA,
+            { signal: options?.signal },
+          );
+          return parseMapChunkOutput(chunk, mapOut);
+        },
+        options?.signal,
+      );
+    }
 
     const groupedBySlug = new Map<WikiPageSlug, MapExtractItem[]>();
     const chunkSummaries: string[] = [];

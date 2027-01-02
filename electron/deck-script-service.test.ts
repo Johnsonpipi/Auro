@@ -31,6 +31,7 @@ import {
   runStudioAgent,
   SCRIPT_ONLY_TOOL_NAMES,
 } from './studio-agent';
+import { buildMinimalColoredPdfBuffer } from './test-support/cli-mock';
 import type { Deck, DeckFocusSlidePayload, DeckSlide, SlideCards, StudioProject } from './types';
 
 let tmpRoot = '';
@@ -108,7 +109,14 @@ function makeMinimalStudioProject(): StudioProject {
   };
 }
 
-function makeTestPdf(outPath: string, pages: { label: string; color: [number, number, number] }[]): Promise<void> {
+async function makeTestPdf(
+  outPath: string,
+  pages: { label: string; color: [number, number, number] }[],
+): Promise<void> {
+  if (process.platform !== 'darwin') {
+    await writeFile(outPath, buildMinimalColoredPdfBuffer(pages));
+    return;
+  }
   const jxa = `
 ObjC.import("Quartz");
 ObjC.import("AppKit");
@@ -413,8 +421,14 @@ test('script-workspace.json persists atomically, deduplicates revisions, caps at
 test('PrepService.prepare with skipGenerate: true imports PDF slides + timing without invoking LLM', async () => {
   const pdfPath = path.join(tmpRoot, 'skip-gen-demo.pdf');
   await makeTestPdf(pdfPath, [
-    { label: '项目背景\n企业级数据中台演进', color: [1, 1, 1] },
-    { label: '核心收益\n查询性能提升 5 倍', color: [0.95, 0.97, 1] },
+    {
+      label: process.platform === 'darwin' ? '项目背景\n企业级数据中台演进' : 'Project Background\nEnterprise Data Platform',
+      color: [1, 1, 1],
+    },
+    {
+      label: process.platform === 'darwin' ? '核心收益\n查询性能提升 5 倍' : 'Key Impact\n5x faster query throughput',
+      color: [0.95, 0.97, 1],
+    },
   ]);
 
   const prep = new PrepService();

@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef } from 'react';
 import { tr } from '../../electron/i18n';
 import type { PresenterSlideSummary } from '../../electron/types';
+import { useUiLocale } from '../shared/useUiLocale';
 
 function formatStripMMSS(sec: number): string {
   const s = Math.max(0, Math.round(sec));
@@ -27,6 +28,7 @@ export const SlideStripDrawer = memo(function SlideStripDrawer({
   paceBehind,
   onSelectSlide,
 }: SlideStripDrawerProps) {
+  useUiLocale();
   const scrollerRef = useRef<HTMLDivElement>(null);
   const activeCardRef = useRef<HTMLButtonElement>(null);
   const hasScrolledOnceRef = useRef(false);

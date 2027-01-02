@@ -6,7 +6,7 @@ import { validateShowcaseComposition } from './studio-showcase/snapshot';
 import { createHash, randomBytes } from 'crypto';
 import { app, shell } from 'electron';
 import { existsSync } from 'fs';
-import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
+import { copyFile, link, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
 import * as path from 'path';
 import { normalizeScriptText } from './pace';
 import {
@@ -49,6 +49,145 @@ const RUNTIME_FILES = ['deck-stage.js', 'image-slot.js', 'studio-guest.js'];
 
 const studioWriteQueues = new Map<string, Promise<unknown>>();
 const deletedStudioProjectKeys = new Set<string>();
+
+interface FileStatFingerprint {
+  mtimeNs: bigint;
+  size: bigint;
+  ino: bigint;
+}
+
+interface CachedStudioSummaryEntry {
+  stat: FileStatFingerprint;
+  hasSlides: boolean;
+  summary: StudioProjectSummary;
+}
+
+interface CachedSidecarEntry {
+  stat: FileStatFingerprint;
+  slotUrls: Map<string, string>;
+}
+
+interface CachedProjectSlotsEntry {
+  deckVersion: number;
+  sectionHtmls: string[];
+  sidecarPresent: boolean;
+  sidecarStat: FileStatFingerprint | null;
+  slots: StudioSlotSummary[];
+}
+
+const STUDIO_SUMMARY_CACHE_MAX = 256;
+const STUDIO_LAST_GOOD_STAT_MAX = 256;
+const SIDECAR_DATA_CACHE_MAX = 8;
+const PROJECT_SLOTS_CACHE_MAX = 24;
+const STUDIO_LIST_CONCURRENCY = 12;
+
+const lastKnownGoodProjectStat = new Map<string, FileStatFingerprint>();
+const studioSummaryCache = new Map<string, CachedStudioSummaryEntry>();
+const sidecarDataCache = new Map<string, CachedSidecarEntry>();
+const projectSlotsCache = new Map<string, CachedProjectSlotsEntry>();
+
+function sameStatFingerprint(a: FileStatFingerprint | null | undefined, b: FileStatFingerprint | null | undefined): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.mtimeNs === b.mtimeNs && a.size === b.size && a.ino === b.ino;
+}
+
+async function statFingerprint(filePath: string): Promise<FileStatFingerprint | null> {
+  try {
+    const st = await stat(filePath, { bigint: true });
+    if (!st.isFile()) return null;
+    return { mtimeNs: st.mtimeNs, size: st.size, ino: st.ino };
+  } catch {
+    return null;
+  }
+}
+
+function lruSet<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const val = map.get(key);
+  if (val !== undefined) {
+    map.delete(key);
+    map.set(key, val);
+  }
+  return val;
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let cursor = 0;
+  const runners = Array.from({ length: limit }, async () => {
+    while (true) {
+      const idx = cursor;
+      cursor += 1;
+      if (idx >= items.length) return;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+function invalidateStudioProjectCaches(id: string): void {
+  const dir = studioProjectDir(id);
+  const projectJsonPath = path.join(dir, 'project.json');
+  const sidecarPath = path.join(dir, 'deck', '.image-slots.state.json');
+  lastKnownGoodProjectStat.delete(projectJsonPath);
+  studioSummaryCache.delete(projectJsonPath);
+  sidecarDataCache.delete(sidecarPath);
+  projectSlotsCache.delete(`${studioRootDir()}:${id}`);
+}
+
+function isValidStudioProjectJson(raw: string): boolean {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const project = parsed as Partial<StudioProject>;
+    return typeof project.id === 'string' && Array.isArray(project.slides) && Array.isArray(project.messages);
+  } catch {
+    return false;
+  }
+}
+
+async function backupFileAtomic(srcPath: string, destPath: string): Promise<void> {
+  const tmp = `${destPath}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    try {
+      await link(srcPath, tmp);
+    } catch {
+      await copyFile(srcPath, tmp);
+    }
+    await rename(tmp, destPath);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+function summarizeStudioProjectForList(p: StudioProject, hasDeckHtml: boolean): StudioProjectSummary {
+  const effectivePhase =
+    p.phase === 'generating' && !['generating', 'checking'].includes(p.slideJob?.phase ?? '')
+      ? (p.slides?.length ?? 0) > 0
+        ? 'ready'
+        : 'outline'
+      : p.phase;
+  const base = summarizeStudioProject(effectivePhase === p.phase ? p : { ...p, phase: effectivePhase });
+  return { ...base, hasDeckHtml };
+}
 
 function deletedProjectKey(id: string): string {
   return `${studioRootDir()}:${id}`;
@@ -323,9 +462,29 @@ export async function loadStudioProject(id: string, { forEditing = false } = {})
   let primaryErr: unknown = null;
   let primaryInvalidStructure = false;
   try {
-    const raw = await readFile(primaryPath, 'utf8');
+    const [fp, raw] = await Promise.all([
+      statFingerprint(primaryPath),
+      readFile(primaryPath, 'utf8'),
+    ]);
     const hydrated = parseAndHydrateStudioProject(raw, forEditing);
-    if (hydrated) return hydrated;
+    if (hydrated) {
+      if (fp) {
+        lruSet(lastKnownGoodProjectStat, primaryPath, fp, STUDIO_LAST_GOOD_STAT_MAX);
+        const hasSlides = (hydrated.slides?.length ?? 0) > 0;
+        const deckHtmlPresent = hasSlides && (await statFingerprint(studioDeckHtmlPath(id))) !== null;
+        lruSet(
+          studioSummaryCache,
+          primaryPath,
+          {
+            stat: fp,
+            hasSlides,
+            summary: summarizeStudioProjectForList(hydrated, deckHtmlPresent),
+          },
+          STUDIO_SUMMARY_CACHE_MAX,
+        );
+      }
+      return hydrated;
+    }
     primaryInvalidStructure = true;
   } catch (err) {
     primaryErr = err;
@@ -531,10 +690,19 @@ async function saveStudioProjectUnlocked(project: StudioProject): Promise<void> 
   const projectJsonPath = path.join(dir, 'project.json');
   const backupJsonPath = path.join(dir, 'project.json.bak');
   // Roll the previous valid project.json into project.json.bak before overwriting so disk corruption can auto-recover.
+  // Fast path: if project.json still matches our last-known-good stat, hardlink/copy directly without re-reading or re-parsing.
   try {
-    const prevRaw = await readFile(projectJsonPath, 'utf8');
-    if (parseAndHydrateStudioProject(prevRaw)) {
-      await writeAtomic(backupJsonPath, prevRaw);
+    const prevFp = await statFingerprint(projectJsonPath);
+    if (prevFp) {
+      const knownGood = lastKnownGoodProjectStat.get(projectJsonPath);
+      if (knownGood && sameStatFingerprint(knownGood, prevFp)) {
+        await backupFileAtomic(projectJsonPath, backupJsonPath);
+      } else {
+        const prevRaw = await readFile(projectJsonPath, 'utf8');
+        if (isValidStudioProjectJson(prevRaw)) {
+          await writeAtomic(backupJsonPath, prevRaw);
+        }
+      }
     }
   } catch {
     // No existing valid project.json to back up
@@ -544,24 +712,114 @@ async function saveStudioProjectUnlocked(project: StudioProject): Promise<void> 
   }
   // The JSON snapshot is the final commit point. All other files are derived from it.
   await writeAtomic(projectJsonPath, JSON.stringify(serializedProject, null, 2));
+  const nextFp = await statFingerprint(projectJsonPath);
+  if (nextFp) {
+    lruSet(lastKnownGoodProjectStat, projectJsonPath, nextFp, STUDIO_LAST_GOOD_STAT_MAX);
+    const hasSlides = (project.slides?.length ?? 0) > 0;
+    const hasDeckHtml = hasSlides && existsSync(studioDeckHtmlPath(project.id));
+    lruSet(
+      studioSummaryCache,
+      projectJsonPath,
+      {
+        stat: nextFp,
+        hasSlides,
+        summary: summarizeStudioProjectForList(project, hasDeckHtml),
+      },
+      STUDIO_SUMMARY_CACHE_MAX,
+    );
+  } else {
+    lastKnownGoodProjectStat.delete(projectJsonPath);
+    studioSummaryCache.delete(projectJsonPath);
+  }
 }
 
 export async function saveStudioProject(project: StudioProject): Promise<void> {
   await serializeStudioWrite(project.id, () => saveStudioProjectUnlocked(project));
 }
 
+async function listStudioProjectsInternal(loadFirstForEditing: boolean): Promise<{
+  summaries: StudioProjectSummary[];
+  firstProject: StudioProject | null;
+}> {
+  const root = studioRootDir();
+  let ids: string[] = [];
+  try {
+    ids = await readdir(root);
+  } catch {
+    return { summaries: [], firstProject: null };
+  }
+  const safeIds = ids.filter(isSafeStudioId);
+  const freshLoaded = new Map<string, StudioProject>();
+
+  const maybeSummaries = await mapWithConcurrency(safeIds, STUDIO_LIST_CONCURRENCY, async (id) => {
+    const projectJsonPath = path.join(studioProjectDir(id), 'project.json');
+    const deckHtmlPath = studioDeckHtmlPath(id);
+    const [fp, deckHtmlFp] = await Promise.all([
+      statFingerprint(projectJsonPath),
+      statFingerprint(deckHtmlPath),
+    ]);
+    const deckHtmlExists = deckHtmlFp !== null;
+    if (fp) {
+      const cached = lruGet(studioSummaryCache, projectJsonPath);
+      if (cached && sameStatFingerprint(cached.stat, fp)) {
+        const hasDeckHtml = cached.hasSlides && deckHtmlExists;
+        if (cached.summary.hasDeckHtml === hasDeckHtml) {
+          return { ...cached.summary };
+        }
+        const updated: StudioProjectSummary = { ...cached.summary, hasDeckHtml };
+        cached.summary = updated;
+        return { ...updated };
+      }
+    }
+    const loaded = await loadStudioProject(id, { forEditing: loadFirstForEditing });
+    if (!loaded) {
+      studioSummaryCache.delete(projectJsonPath);
+      return null;
+    }
+    if (loadFirstForEditing) {
+      freshLoaded.set(id, loaded);
+    }
+    const hasSlides = (loaded.slides?.length ?? 0) > 0;
+    return summarizeStudioProjectForList(loaded, hasSlides && deckHtmlExists);
+  });
+
+  const summaries = maybeSummaries
+    .filter((s): s is StudioProjectSummary => s !== null)
+    .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+
+  let firstProject: StudioProject | null = null;
+  if (loadFirstForEditing && summaries.length > 0) {
+    const newestId = summaries[0].id;
+    firstProject = freshLoaded.get(newestId) ?? (await loadStudioProject(newestId, { forEditing: true }));
+  }
+
+  return { summaries, firstProject };
+}
+
 export async function listStudioProjects(): Promise<StudioProjectSummary[]> {
+  const { summaries } = await listStudioProjectsInternal(false);
+  return summaries;
+}
+
+export async function listStudioProjectsWithNewestForEditing(): Promise<{
+  summaries: StudioProjectSummary[];
+  firstProject: StudioProject | null;
+}> {
+  return listStudioProjectsInternal(true);
+}
+
+export async function loadAllStudioProjects(): Promise<StudioProject[]> {
   let ids: string[] = [];
   try {
     ids = await readdir(studioRootDir());
   } catch {
     return [];
   }
-  const loaded = await Promise.all(ids.filter(isSafeStudioId).map(id => loadStudioProject(id)));
-  return loaded
-    .filter((p): p is StudioProject => p !== null)
-    .map(summarizeStudioProject)
-    .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  const safeIds = ids.filter(isSafeStudioId);
+  const loaded = await mapWithConcurrency(safeIds, STUDIO_LIST_CONCURRENCY, (id) =>
+    loadStudioProject(id).catch(() => null),
+  );
+  return loaded.filter((p): p is StudioProject => p !== null);
 }
 
 const scaffoldedDecks = new Set<string>();
@@ -572,6 +830,7 @@ export async function discardStudioDraft(id: string): Promise<void> {
     const dir = studioProjectDir(id);
     if (existsSync(path.join(dir, 'project.json')) || existsSync(path.join(dir, 'project.json.bak'))) return;
     await rm(dir, { recursive: true, force: true });
+    invalidateStudioProjectCaches(id);
     for (const key of scaffoldedDecks) {
       if (key.startsWith(`${id}:`)) scaffoldedDecks.delete(key);
     }
@@ -582,6 +841,7 @@ export async function removeStudioProject(id: string): Promise<void> {
   if (!isSafeStudioId(id)) return;
   await serializeStudioWrite(id, async () => {
     const dir = studioProjectDir(id);
+    invalidateStudioProjectCaches(id);
     if (!existsSync(dir)) {
       for (const key of scaffoldedDecks) {
         if (key.startsWith(`${id}:`)) scaffoldedDecks.delete(key);
@@ -947,27 +1207,88 @@ export async function writeDeckSidecar(id: string, fileName: string, content: st
     if (isStudioProjectDeleted(id)) return;
     const deck = studioDeckDir(id);
     await mkdir(deck, { recursive: true });
-    await writeAtomic(path.join(deck, base), content);
+    const targetPath = path.join(deck, base);
+    await writeAtomic(targetPath, content);
+    if (base === '.image-slots.state.json') {
+      sidecarDataCache.delete(targetPath);
+      projectSlotsCache.delete(`${studioRootDir()}:${id}`);
+    }
   });
+}
+
+async function readParsedSidecarSlotUrls(
+  sidecarPath: string,
+  fp: FileStatFingerprint,
+): Promise<Map<string, string>> {
+  const cached = lruGet(sidecarDataCache, sidecarPath);
+  if (cached && sameStatFingerprint(cached.stat, fp)) {
+    return cached.slotUrls;
+  }
+  const slotUrls = new Map<string, string>();
+  try {
+    const raw = await readFile(sidecarPath, 'utf8');
+    const state = JSON.parse(raw) as Record<string, string | { u?: string }>;
+    if (state && typeof state === 'object' && !Array.isArray(state)) {
+      for (const [slotId, entry] of Object.entries(state)) {
+        const dataUrl = typeof entry === 'string' ? entry : entry?.u;
+        if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
+          slotUrls.set(slotId, dataUrl);
+        }
+      }
+    }
+    lruSet(sidecarDataCache, sidecarPath, { stat: fp, slotUrls }, SIDECAR_DATA_CACHE_MAX);
+  } catch {
+    // ignore invalid or unreadable sidecar
+  }
+  return slotUrls;
 }
 
 export async function readSlotsWithSidecar(project: StudioProject): Promise<StudioSlotSummary[]> {
   if (!project.slides.length) return [];
-  const slots = extractSlotsFromSections(project.slides.map((s) => s.sectionHtml));
-  try {
-    const raw = await readFile(path.join(studioDeckDir(project.id), '.image-slots.state.json'), 'utf8');
-    const state = JSON.parse(raw) as Record<string, string | { u?: string }>;
-    for (const slot of slots) {
-      const entry = state[slot.slotId];
-      const dataUrl = typeof entry === 'string' ? entry : entry?.u;
-      if (!slot.src && dataUrl && dataUrl.startsWith('data:image/')) {
-        slot.src = dataUrl;
+  const deckVersion = project.deckVersion || 0;
+  const cacheKey = `${studioRootDir()}:${project.id}`;
+  const sidecarPath = path.join(studioDeckDir(project.id), '.image-slots.state.json');
+  const sidecarFp = await statFingerprint(sidecarPath);
+  const sidecarPresent = sidecarFp !== null;
+
+  const cached = lruGet(projectSlotsCache, cacheKey);
+  if (
+    cached &&
+    cached.deckVersion === deckVersion &&
+    cached.sidecarPresent === sidecarPresent &&
+    sameStatFingerprint(cached.sidecarStat, sidecarFp) &&
+    cached.sectionHtmls.length === project.slides.length &&
+    cached.sectionHtmls.every((html, i) => html === project.slides[i].sectionHtml)
+  ) {
+    return cached.slots.map((s) => ({ ...s }));
+  }
+
+  const sectionHtmls = project.slides.map((s) => s.sectionHtml);
+  const slots = extractSlotsFromSections(sectionHtmls);
+  if (sidecarFp) {
+    const slotUrls = await readParsedSidecarSlotUrls(sidecarPath, sidecarFp);
+    if (slotUrls.size > 0) {
+      for (const slot of slots) {
+        if (!slot.src) {
+          const dataUrl = slotUrls.get(slot.slotId);
+          if (dataUrl) slot.src = dataUrl;
+        }
       }
     }
-  } catch {
-    // ignore missing or empty sidecar
   }
-  return slots;
+  lruSet(
+    projectSlotsCache,
+    cacheKey,
+    {
+      deckVersion,
+      sectionHtmls,
+      sidecarPresent,
+      sidecarStat: sidecarFp,
+      slots,
+    },
+    PROJECT_SLOTS_CACHE_MAX,
+  );
+  return slots.map((s) => ({ ...s }));
 }
 
 const SYNCED_STAGE_RESERVED_PATHS = new Set([

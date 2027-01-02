@@ -40,6 +40,7 @@ import {
   testStudioAgentChannel,
 } from './codex-cli';
 import { SLIDE_HTML_SCHEMA } from './studio-ai';
+import { buildWindowsNodeShim, writeNodeCliMock } from './test-support/cli-mock';
 
 // ── Helper: Faithful cmd.exe two-pass + Win32 CRT CommandLineToArgvW simulator ──
 
@@ -439,6 +440,20 @@ test('P0-2: resolveWindowsBatchShim & spawnCliProcess launch npm and scoop .cmd 
     assert.equal(captured[0].options.windowsVerbatimArguments, false);
     assert.equal(captured[0].options.windowsHide, true);
     assert.equal(captured[0].options.detached, false);
+
+    // 2g. Test-support buildWindowsNodeShim resolves directly to node.exe + .mjs/.cjs without cmd.exe
+    const helperShim = path.join(tmpDir, 'mock-helper.cmd');
+    const helperScript = path.join(tmpDir, 'mock-helper.mjs');
+    await writeFile(helperScript, '#!/usr/bin/env node\nconsole.log("ok");\n', 'utf8');
+    await writeFile(helperShim, buildWindowsNodeShim('mock-helper.mjs', realNode), 'utf8');
+    const helperSpec = resolveCliSpawnCommand(helperShim, ['--json-schema', '{"a":1}'], {
+      platform: 'win32',
+      env: { PATH: tmpDir },
+    });
+    assert.equal(helperSpec.command, realNode);
+    assert.deepEqual(helperSpec.args, [helperScript, '--json-schema', '{"a":1}']);
+    assert.equal(helperSpec.windowsVerbatimArguments, false);
+    assert.equal(helperSpec.windowsHide, true);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
@@ -506,13 +521,10 @@ test('P0-2 & P2-12: claude-cli, codex-cli, and agy-cli execution layers reject i
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'aside-cli-validate-'));
   try {
     const markerFile = path.join(tmpDir, 'must-not-spawn.txt');
-    const mockBin = path.join(tmpDir, 'mock-bin.mjs');
-    await writeFile(
-      mockBin,
+    const mockBin = await writeNodeCliMock(
+      path.join(tmpDir, 'mock-bin.mjs'),
       `#!/usr/bin/env node\nimport fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(markerFile)}, 'SPAWNED');\n`,
-      'utf8',
     );
-    await chmod(mockBin, 0o755);
 
     // Claude CLI execution sites
     await assert.rejects(
@@ -828,9 +840,10 @@ test('P1-7: reapActiveCliProcesses invokes spawnSync taskkill /PID <pid> /T /F w
 test('P2-11: codex-cli cleans up temp image and schema files when an exception occurs before spawn', async () => {
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'aside-codex-leak-test-'));
   try {
-    const mockBin = path.join(tmpDir, 'mock-codex.mjs');
-    await writeFile(mockBin, '#!/usr/bin/env node\nprocess.exit(0);\n', 'utf8');
-    await chmod(mockBin, 0o755);
+    const mockBin = await writeNodeCliMock(
+      path.join(tmpDir, 'mock-codex.mjs'),
+      '#!/usr/bin/env node\nprocess.exit(0);\n',
+    );
 
     const beforeImgs = new Set((await readdir(os.tmpdir())).filter((f) => f.startsWith('aside-codex-img-')));
     const beforeSchemas = new Set((await readdir(os.tmpdir())).filter((f) => f.startsWith('aside-codex-schema-')));

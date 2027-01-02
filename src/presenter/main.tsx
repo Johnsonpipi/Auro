@@ -46,6 +46,7 @@ const STORAGE_THEME_KEY = 'auro.presenter.theme';
 const STORAGE_SCRIPT_LAYOUT_KEY = 'auro.presenter.scriptLayout';
 const STORAGE_MIGRATED_KEY = 'auro.presenter.migrated.v1';
 const DEFAULT_STAGE_ORIGIN = 'studio://project';
+const EMPTY_KEY_FACTS: string[] = [];
 
 const FOCUS_PRESETS = [
   { ratio: 58, labelKey: '平衡', titleKey: '平衡视图（左 58% · 右 42%）' },
@@ -146,18 +147,45 @@ function renderCalmTokens(text: string) {
   );
 }
 
+function sameNumberArray(a?: number[], b?: number[]): boolean {
+  if (a === b) return true;
+  if (!a?.length && !b?.length) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function samePresenterSlide(a: PresenterState['slide'], b: PresenterState['slide']): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.index !== b.index ||
+    a.status !== b.status ||
+    a.error !== b.error ||
+    a.title !== b.title ||
+    a.notes !== b.notes ||
+    a.trim?.priority !== b.trim?.priority
+  ) {
+    return false;
+  }
+  if (a.cards === b.cards) return true;
+  if (!a.cards || !b.cards) return false;
+  return (
+    a.cards.guidance.headline === b.cards.guidance.headline &&
+    a.cards.guidance.transition === b.cards.guidance.transition &&
+    a.cards.verbatim.script === b.cards.verbatim.script &&
+    a.cards.guidance.flow.length === b.cards.guidance.flow.length &&
+    a.cards.guidance.flow.every((v, i) => v === b.cards!.guidance.flow[i]) &&
+    a.cards.guidance.keyFacts.length === b.cards.guidance.keyFacts.length &&
+    a.cards.guidance.keyFacts.every((v, i) => v === b.cards!.guidance.keyFacts[i])
+  );
+}
+
 // Renders a single 16:9 slide preview via Studio HTML iframe (silent, paused, non-interactive)
 // or shared PDF.js document canvas.
-const SlidePreview = memo(function SlidePreview({
-  kind,
-  htmlUrl,
-  pdfDoc,
-  slideIndex,
-  total,
-  hiddenSlides,
-  title,
-  highRes = false,
-}: {
+interface SlidePreviewProps {
   kind: 'html' | 'pdf';
   htmlUrl?: string;
   pdfDoc: PDFDocumentProxy | null;
@@ -166,109 +194,433 @@ const SlidePreview = memo(function SlidePreview({
   hiddenSlides?: number[];
   title: string;
   highRes?: boolean;
-}) {
-  const iframeRef = useRef<HTMLIFrameElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const readyRef = useRef(false);
-  const slideIndexRef = useRef(slideIndex);
-  slideIndexRef.current = slideIndex;
-  const origin = useMemo(() => resolveStageOrigin(htmlUrl), [htmlUrl]);
+  onCanvasRendered?: () => void;
+}
 
-  const syncDeckLocale = useDeckLocale(iframeRef, origin);
-  const syncIframeSlide = useCallback(
-    (idx: number) => {
-      try {
-        const win = iframeRef.current?.contentWindow;
-        if (!win) return;
-        win.postMessage({ __studioCmd: 'goto', index: Math.max(0, idx - 1) }, origin);
-        win.postMessage({ __studioCmd: 'pause-all-videos', reset: false }, origin);
-      } catch {}
-    },
-    [origin],
+function quantizePreviewWidth(rawWidth: number): number {
+  if (!Number.isFinite(rawWidth) || rawWidth <= 0) return 0;
+  return Math.max(64, Math.ceil(rawWidth / 64) * 64);
+}
+
+const SlidePreview = memo(
+  function SlidePreview({
+    kind,
+    htmlUrl,
+    pdfDoc,
+    slideIndex,
+    total,
+    hiddenSlides,
+    title,
+    highRes = false,
+    onCanvasRendered,
+  }: SlidePreviewProps) {
+    const iframeRef = useRef<HTMLIFrameElement>(null);
+    const canvasRef = useRef<HTMLCanvasElement>(null);
+    const readyRef = useRef(false);
+    const slideIndexRef = useRef(slideIndex);
+    slideIndexRef.current = slideIndex;
+    const hiddenSlidesKey = hiddenSlides?.length ? hiddenSlides.join(',') : '';
+    const hiddenSlidesRef = useRef(hiddenSlides);
+    hiddenSlidesRef.current = hiddenSlides;
+    const onCanvasRenderedRef = useRef(onCanvasRendered);
+    onCanvasRenderedRef.current = onCanvasRendered;
+    const renderedPageRef = useRef<{ doc: PDFDocumentProxy | null; page: number | null }>({
+      doc: null,
+      page: null,
+    });
+    const [renderWidth, setRenderWidth] = useState(0);
+    const renderWidthRef = useRef(0);
+    renderWidthRef.current = renderWidth;
+    const origin = useMemo(() => resolveStageOrigin(htmlUrl), [htmlUrl]);
+
+    const syncDeckLocale = useDeckLocale(iframeRef, origin);
+    const syncIframeSlide = useCallback(
+      (idx: number) => {
+        try {
+          const win = iframeRef.current?.contentWindow;
+          if (!win) return;
+          win.postMessage({ __studioCmd: 'goto', index: Math.max(0, idx - 1) }, origin);
+          win.postMessage({ __studioCmd: 'pause-all-videos', reset: false }, origin);
+        } catch {}
+      },
+      [origin],
+    );
+
+    // Listen for guest ready message on this specific iframe.
+    useEffect(() => {
+      if (kind !== 'html' || !htmlUrl) return;
+      readyRef.current = false;
+      const onMsg = (e: MessageEvent) => {
+        if (e.source !== iframeRef.current?.contentWindow) return;
+        if (e.origin !== origin) return;
+        const d = readGuestMessage(e.data);
+        if (d?.type === 'ready') {
+          readyRef.current = true;
+          try {
+            iframeRef.current?.contentWindow?.postMessage({ __studioCmd: 'set-mode', mode: 'present' }, origin);
+          } catch {}
+          syncIframeSlide(slideIndexRef.current);
+        }
+      };
+      window.addEventListener('message', onMsg);
+      return () => window.removeEventListener('message', onMsg);
+    }, [kind, htmlUrl, origin, syncIframeSlide]);
+
+    useEffect(() => {
+      if (kind !== 'html' || !readyRef.current) return;
+      syncIframeSlide(slideIndex);
+    }, [kind, slideIndex, syncIframeSlide]);
+
+    // Observe quantized preview container width so split-pane resizing / fullscreen changes re-rasterize crisply.
+    useEffect(() => {
+      if (kind !== 'pdf') return;
+      const canvas = canvasRef.current;
+      const target = canvas?.parentElement ?? canvas;
+      if (!target) return;
+      const initialW = quantizePreviewWidth(target.clientWidth);
+      if (initialW > 0 && initialW !== renderWidthRef.current) {
+        setRenderWidth(initialW);
+      }
+      if (typeof ResizeObserver === 'undefined') return;
+      let timer: number | null = null;
+      const observer = new ResizeObserver((entries) => {
+        const measured = entries[0]?.contentRect?.width ?? target.clientWidth;
+        const nextW = quantizePreviewWidth(measured);
+        if (nextW <= 0 || nextW === renderWidthRef.current) return;
+        if (timer !== null) window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          timer = null;
+          setRenderWidth(nextW);
+        }, 150);
+      });
+      observer.observe(target);
+      return () => {
+        if (timer !== null) window.clearTimeout(timer);
+        observer.disconnect();
+      };
+    }, [kind]);
+
+    // Release canvas GPU backing store on unmount or when switching out of PDF mode.
+    useEffect(() => {
+      const el = canvasRef.current;
+      return () => {
+        renderedPageRef.current = { doc: null, page: null };
+        if (el) {
+          delete el.dataset.rendered;
+          el.width = 0;
+          el.height = 0;
+        }
+      };
+    }, [kind]);
+
+    // Render PDF slide onto canvas when in PDF mode.
+    useEffect(() => {
+      if (kind !== 'pdf' || !canvasRef.current) return;
+      if (!pdfDoc) {
+        renderedPageRef.current = { doc: null, page: null };
+        delete canvasRef.current.dataset.rendered;
+        canvasRef.current.width = 0;
+        canvasRef.current.height = 0;
+        return;
+      }
+      let cancelled = false;
+      let task: RenderTask | null = null;
+      let offscreen: HTMLCanvasElement | null = null;
+      const pageNum = stagePdfPageForSlide(slideIndex, total, hiddenSlidesRef.current, pdfDoc.numPages);
+
+      void pdfDoc
+        .getPage(pageNum)
+        .then(async (page) => {
+          try {
+            if (cancelled || !canvasRef.current) return;
+            const base = page.getViewport({ scale: 1 });
+            const dpr = Math.min(2, window.devicePixelRatio || 1);
+            const minW = highRes ? 960 : 320;
+            const cssW = renderWidth > 0 ? renderWidth : canvasRef.current.clientWidth;
+            const targetW = Math.max(minW, Math.round(cssW * dpr));
+            const scale = targetW / Math.max(1, base.width);
+            const vp = page.getViewport({ scale });
+            const canvas = canvasRef.current;
+            const nextW = Math.max(1, Math.round(vp.width));
+            const nextH = Math.max(1, Math.round(vp.height));
+            const samePage =
+              renderedPageRef.current.doc === pdfDoc &&
+              renderedPageRef.current.page === pageNum &&
+              canvas.width > 0 &&
+              canvas.height > 0;
+            const paintEl = samePage ? (offscreen = document.createElement('canvas')) : canvas;
+            paintEl.width = nextW;
+            paintEl.height = nextH;
+            const ctx = paintEl.getContext('2d', { alpha: false });
+            if (!ctx) return;
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, nextW, nextH);
+            task = page.render({ canvasContext: ctx, viewport: vp });
+            await task.promise;
+            if (cancelled || !canvasRef.current) return;
+            if (offscreen) {
+              const dest = canvasRef.current;
+              dest.width = nextW;
+              dest.height = nextH;
+              const destCtx = dest.getContext('2d', { alpha: false });
+              destCtx?.drawImage(offscreen, 0, 0);
+            }
+            canvasRef.current.dataset.rendered = '1';
+            renderedPageRef.current = { doc: pdfDoc, page: pageNum };
+            onCanvasRenderedRef.current?.();
+          } finally {
+            try {
+              page.cleanup();
+            } catch {}
+            if (offscreen) {
+              offscreen.width = 0;
+              offscreen.height = 0;
+              offscreen = null;
+            }
+          }
+        })
+        .catch(() => {});
+
+      return () => {
+        cancelled = true;
+        try {
+          task?.cancel();
+        } catch {}
+      };
+    }, [kind, pdfDoc, slideIndex, total, hiddenSlidesKey, highRes, renderWidth]);
+
+    if (kind === 'html' && htmlUrl) {
+      return (
+        <iframe
+          ref={iframeRef}
+          onLoad={syncDeckLocale}
+          className="pr-slide-iframe"
+          src={htmlUrl}
+          title={title}
+          tabIndex={-1}
+          sandbox="allow-scripts allow-same-origin"
+        />
+      );
+    }
+    return <canvas ref={canvasRef} className="pr-slide-canvas" />;
+  },
+  (prev, next) =>
+    prev.kind === next.kind &&
+    prev.htmlUrl === next.htmlUrl &&
+    prev.pdfDoc === next.pdfDoc &&
+    prev.slideIndex === next.slideIndex &&
+    prev.total === next.total &&
+    prev.title === next.title &&
+    prev.highRes === next.highRes &&
+    prev.onCanvasRendered === next.onCanvasRendered &&
+    sameNumberArray(prev.hiddenSlides, next.hiddenSlides),
+);
+
+const PresenterWatchOutCard = memo(function PresenterWatchOutCard({
+  keyFacts,
+  transitionCue,
+}: {
+  keyFacts: string[];
+  transitionCue: string;
+}) {
+  useUiLocale();
+  const hasWatchOutContent = keyFacts.length > 0 || Boolean(transitionCue);
+  return (
+    <div className={`pr-watchout-card ${hasWatchOutContent ? '' : 'is-empty'}`}>
+      <div className="pr-watchout-card__head">
+        <span className="pr-watchout-card__dot" aria-hidden="true" />
+        <span>{tr('本页易错数字与红线')}</span>
+      </div>
+
+      {hasWatchOutContent ? (
+        <div className="pr-watchout-card__body">
+          {keyFacts.length > 0 && (
+            <div className="pr-watchout-facts">
+              {keyFacts.map((fact, idx) => (
+                <span key={idx} className="pr-watchout-chip">
+                  {fact}
+                </span>
+              ))}
+            </div>
+          )}
+          {transitionCue && (
+            <div className="pr-watchout-transition">
+              <span className="pr-watchout-transition__label">{tr('翻页过渡语')}</span>
+              <span className="pr-watchout-transition__text">{transitionCue}</span>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="pr-watchout-card__empty">{tr('本页暂无易错数字或过渡语')}</div>
+      )}
+    </div>
+  );
+});
+
+const PresenterReadingPane = memo(function PresenterReadingPane({
+  slide,
+  isGuidance,
+  currentSlideNum,
+  curTitle,
+  slidePriority,
+  scriptLayout,
+  fontSize,
+  paceHintText,
+  paceHintUrgent,
+  onSelectScriptLayout,
+}: {
+  slide: PresenterState['slide'];
+  isGuidance: boolean;
+  currentSlideNum: number;
+  curTitle: string;
+  slidePriority: 'must' | 'normal' | 'optional' | undefined;
+  scriptLayout: ScriptLayout;
+  fontSize: number;
+  paceHintText: string | null;
+  paceHintUrgent: boolean;
+  onSelectScriptLayout: (next: ScriptLayout) => void;
+}) {
+  useUiLocale();
+  const cards = slide?.cards ?? null;
+  const keyFacts = cards?.guidance.keyFacts ?? [];
+  const transitionCue = cards?.guidance.transition?.trim() ?? '';
+  const hasWatchOutContent = keyFacts.length > 0 || Boolean(transitionCue);
+  const rawScript = cards?.verbatim.script ?? '';
+  const cleanScript = useMemo(() => normalizeScriptText(rawScript), [rawScript]);
+  const scriptBeats = useMemo(
+    () => (scriptLayout === 'paragraph' ? [] : splitScriptBeats(cleanScript)),
+    [cleanScript, scriptLayout],
   );
 
-  // Listen for guest ready message on this specific iframe.
-  useEffect(() => {
-    if (kind !== 'html' || !htmlUrl) return;
-    readyRef.current = false;
-    const onMsg = (e: MessageEvent) => {
-      if (e.source !== iframeRef.current?.contentWindow) return;
-      if (e.origin !== origin) return;
-      const d = readGuestMessage(e.data);
-      if (d?.type === 'ready') {
-        readyRef.current = true;
-        try {
-          iframeRef.current?.contentWindow?.postMessage({ __studioCmd: 'set-mode', mode: 'present' }, origin);
-        } catch {}
-        syncIframeSlide(slideIndexRef.current);
-      }
-    };
-    window.addEventListener('message', onMsg);
-    return () => window.removeEventListener('message', onMsg);
-  }, [kind, htmlUrl, origin, syncIframeSlide]);
+  return (
+    <>
+      <div className="pr-reading">
+        <div className="pr-stage-head">
+          <div className="pr-stage-head__left">
+            <span className="pr-mode-kicker">
+              {isGuidance ? tr('指导卡') : tr('口播稿')}
+            </span>
+            <span className="pr-kicker">
+              {String(currentSlideNum).padStart(2, '0')} · {curTitle}
+            </span>
+            {slidePriority === 'must' && (
+              <span className="pr-priority-badge pr-priority-badge--must">{tr('必讲')}</span>
+            )}
+            {slidePriority === 'optional' && (
+              <span className="pr-priority-badge pr-priority-badge--optional">{tr('可略过')}</span>
+            )}
+          </div>
 
-  useEffect(() => {
-    if (kind !== 'html' || !readyRef.current) return;
-    syncIframeSlide(slideIndex);
-  }, [kind, slideIndex, syncIframeSlide]);
+          {!isGuidance && (
+            <div className="pr-inline-seg" role="group" aria-label={tr('口播稿排版')}>
+              <button
+                type="button"
+                className={scriptLayout === 'beats' ? 'is-on' : ''}
+                aria-pressed={scriptLayout === 'beats'}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onSelectScriptLayout('beats');
+                }}
+              >
+                {tr('分句')}
+              </button>
+              <button
+                type="button"
+                className={scriptLayout === 'paragraph' ? 'is-on' : ''}
+                aria-pressed={scriptLayout === 'paragraph'}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onSelectScriptLayout('paragraph');
+                }}
+              >
+                {tr('整段')}
+              </button>
+            </div>
+          )}
+        </div>
 
-  // Render PDF slide onto canvas when in PDF mode.
-  useEffect(() => {
-    if (kind !== 'pdf' || !canvasRef.current) return;
-    if (!pdfDoc) {
-      delete canvasRef.current.dataset.rendered;
-      return;
-    }
-    let cancelled = false;
-    let task: RenderTask | null = null;
-    const pageNum = stagePdfPageForSlide(slideIndex, total, hiddenSlides, pdfDoc.numPages);
+        {!slide ? (
+          <div className="pr-empty">
+            <strong>{tr('当前演示文稿尚未生成提词卡')}</strong>
+            <span>{tr('可在备战台生成指导卡与口播稿，放映时将自动同步到此处。')}</span>
+          </div>
+        ) : !cards ? (
+          <div className="pr-empty">
+            <strong>
+              {slide.status === 'error'
+                ? tr('这一页提词卡生成失败')
+                : slide.status === 'generating'
+                  ? tr('这一页的提词卡还在生成…')
+                  : tr('这一页暂无提词卡')}
+            </strong>
+            {slide.error && <span>{slide.error}</span>}
+            {slide.notes?.trim() && (
+              <p className="pr-notes-fallback" style={{ fontSize }}>
+                {slide.notes.trim()}
+              </p>
+            )}
+          </div>
+        ) : isGuidance ? (
+          <div className="pr-guidance">
+            <h1 className="pr-headline" style={{ fontSize: fontSize + 5 }}>
+              {cards.guidance.headline}
+            </h1>
 
-    void pdfDoc
-      .getPage(pageNum)
-      .then(async (page) => {
-        if (cancelled || !canvasRef.current) return;
-        const base = page.getViewport({ scale: 1 });
-        const dpr = Math.min(2, window.devicePixelRatio || 1);
-        const minW = highRes ? 960 : 320;
-        const targetW = Math.max(minW, Math.round(canvasRef.current.clientWidth * dpr));
-        const scale = targetW / Math.max(1, base.width);
-        const vp = page.getViewport({ scale });
-        const canvas = canvasRef.current;
-        canvas.width = Math.max(1, Math.round(vp.width));
-        canvas.height = Math.max(1, Math.round(vp.height));
-        canvas.dataset.rendered = '1';
-        const ctx = canvas.getContext('2d', { alpha: false });
-        if (!ctx) return;
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        task = page.render({ canvasContext: ctx, viewport: vp });
-        await task.promise;
-        page.cleanup();
-      })
-      .catch(() => {});
+            {cards.guidance.flow.length > 0 && (
+              <ol className="pr-flow">
+                {cards.guidance.flow.map((step, i) => (
+                  <li key={i} style={{ fontSize: Math.max(15, fontSize - 2) }}>
+                    <span className="pr-idx">{String(i + 1).padStart(2, '0')}</span>
+                    <span>{step}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
 
-    return () => {
-      cancelled = true;
-      try {
-        task?.cancel();
-      } catch {}
-    };
-  }, [kind, pdfDoc, slideIndex, total, hiddenSlides, highRes]);
+            {/* Fallback watch-out & transition inside reading column only when ultra-narrow collapses left secondary row */}
+            {hasWatchOutContent && (
+              <div className="pr-sub pr-sub--compact-only">
+                {keyFacts.length > 0 && (
+                  <div className="pr-facts">
+                    {keyFacts.map((fact, i) => (
+                      <span key={i}>{fact}</span>
+                    ))}
+                  </div>
+                )}
+                {transitionCue && (
+                  <div className="pr-transition">
+                    <span aria-hidden="true" style={{ opacity: 0.72 }}>
+                      ↳
+                    </span>
+                    <span>{transitionCue}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : scriptLayout === 'beats' && scriptBeats.length > 1 ? (
+          <ol className="pr-beats">
+            {scriptBeats.map((beat, i) => (
+              <li key={i} style={{ fontSize }}>
+                <span className="pr-idx">{String(i + 1).padStart(2, '0')}</span>
+                <span>{renderCalmTokens(beat)}</span>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="pr-paragraph" style={{ fontSize }}>
+            {renderCalmTokens(cleanScript)}
+          </p>
+        )}
+      </div>
 
-  if (kind === 'html' && htmlUrl) {
-    return (
-      <iframe
-        ref={iframeRef}
-        onLoad={syncDeckLocale}
-        className="pr-slide-iframe"
-        src={htmlUrl}
-        title={title}
-        tabIndex={-1}
-        sandbox="allow-scripts allow-same-origin"
-      />
-    );
-  }
-  return <canvas ref={canvasRef} className="pr-slide-canvas" />;
+      {paceHintText && (
+        <div className={`pr-pace-whisper ${paceHintUrgent ? 'is-urgent' : ''}`} role="status">
+          <span>{paceHintText}</span>
+        </div>
+      )}
+    </>
+  );
 });
 
 function PresenterConsole() {
@@ -294,6 +646,7 @@ function PresenterConsole() {
   const [maximized, setMaximized] = useState(false);
 
   const workspaceRef = useRef<HTMLElement>(null);
+  const splitHandleRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLElement>(null);
   const displayMenuRef = useRef<HTMLDivElement>(null);
   const currentFrameRef = useRef<HTMLDivElement>(null);
@@ -303,6 +656,10 @@ function PresenterConsole() {
   const canvasSyncPillRef = useRef<HTMLDivElement>(null);
   const canvasSyncTextRef = useRef<HTMLSpanElement>(null);
   const canvasSyncCoordsRef = useRef<HTMLSpanElement>(null);
+  const lastServerSigRef = useRef<string | null>(null);
+  const cachedSlideRectsRef = useRef<{ frameRect: Rect2D; contentRect: Rect2D } | null>(null);
+  const slideRectsDirtyRef = useRef(true);
+  const splitDragRafRef = useRef<number | null>(null);
 
   const mountedRef = useRef(true);
   const restoringMirrorRef = useRef(false);
@@ -345,6 +702,8 @@ function PresenterConsole() {
     pointerId: number;
     startRatio: number;
     latestRatio: number;
+    wsLeft: number;
+    wsWidth: number;
   } | null>(null);
 
   const recAnchorRef = useRef<{ elapsedSec: number; receivedAt: number }>({
@@ -363,6 +722,9 @@ function PresenterConsole() {
   const isWin = api.platform === 'win32';
 
   const applyServerState = useCallback((next: PresenterState) => {
+    const nextSig = JSON.stringify(next);
+    if (nextSig === lastServerSigRef.current) return;
+    lastServerSigRef.current = nextSig;
     setState(next);
 
     const serverTheme: ConsoleTheme =
@@ -922,11 +1284,21 @@ function PresenterConsole() {
     [cancelPendingPointerRaf, emitPointerNow, hidePointerNow],
   );
 
-  const getCurrentSlideRects = useCallback((): { frameRect: DOMRect; contentRect: Rect2D } | null => {
+  const invalidateSlideRects = useCallback(() => {
+    slideRectsDirtyRef.current = true;
+  }, []);
+
+  const measureCurrentSlideRects = useCallback((): { frameRect: Rect2D; contentRect: Rect2D } | null => {
     const frameEl = currentFrameRef.current;
     if (!frameEl) return null;
-    const frameRect = frameEl.getBoundingClientRect();
-    if (frameRect.width <= 0 || frameRect.height <= 0) return null;
+    const rawFrameRect = frameEl.getBoundingClientRect();
+    if (rawFrameRect.width <= 0 || rawFrameRect.height <= 0) return null;
+    const frameRect: Rect2D = {
+      left: rawFrameRect.left,
+      top: rawFrameRect.top,
+      width: rawFrameRect.width,
+      height: rawFrameRect.height,
+    };
 
     if (stageKind === 'pdf') {
       const canvasEl = frameEl.querySelector<HTMLCanvasElement>('.pr-slide-canvas');
@@ -939,30 +1311,68 @@ function PresenterConsole() {
             width: cRect.width,
             height: cRect.height,
           };
-          if (canvasEl.dataset.rendered === '1' && canvasEl.width > 0 && canvasEl.height > 0) {
-            return {
-              frameRect,
-              contentRect: computeContainedRect(baseRect, canvasEl.width / canvasEl.height),
-            };
-          }
-          return { frameRect, contentRect: baseRect };
+          const result = {
+            frameRect,
+            contentRect:
+              canvasEl.dataset.rendered === '1' && canvasEl.width > 0 && canvasEl.height > 0
+                ? computeContainedRect(baseRect, canvasEl.width / canvasEl.height)
+                : baseRect,
+          };
+          cachedSlideRectsRef.current = result;
+          slideRectsDirtyRef.current = false;
+          return result;
         }
       }
     }
 
-    return {
+    const result = {
       frameRect,
-      contentRect: computeContainedRect(
-        {
-          left: frameRect.left,
-          top: frameRect.top,
-          width: frameRect.width,
-          height: frameRect.height,
-        },
-        STAGE_HTML_ASPECT_RATIO,
-      ),
+      contentRect: computeContainedRect(frameRect, STAGE_HTML_ASPECT_RATIO),
     };
+    cachedSlideRectsRef.current = result;
+    slideRectsDirtyRef.current = false;
+    return result;
   }, [stageKind]);
+
+  const getCurrentSlideRects = useCallback(
+    (forceMeasure = false): { frameRect: Rect2D; contentRect: Rect2D } | null => {
+      if (!forceMeasure && !slideRectsDirtyRef.current && cachedSlideRectsRef.current) {
+        return cachedSlideRectsRef.current;
+      }
+      return measureCurrentSlideRects();
+    },
+    [measureCurrentSlideRects],
+  );
+
+  // Cache hero slide frame & content rects via ResizeObserver so raw pointermove never forces layout reflow.
+  useEffect(() => {
+    const frameEl = currentFrameRef.current;
+    invalidateSlideRects();
+    if (!frameEl || typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', invalidateSlideRects);
+      return () => window.removeEventListener('resize', invalidateSlideRects);
+    }
+    const ro = new ResizeObserver(invalidateSlideRects);
+    ro.observe(frameEl);
+    window.addEventListener('resize', invalidateSlideRects);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', invalidateSlideRects);
+    };
+  }, [invalidateSlideRects]);
+
+  useEffect(() => {
+    invalidateSlideRects();
+  }, [stageKind, pdfDoc, splitRatio, slideStripOpen, inlineNotice, windowFilled, state?.stage?.slide, invalidateSlideRects]);
+
+  useEffect(() => {
+    return () => {
+      if (splitDragRafRef.current !== null) {
+        window.cancelAnimationFrame(splitDragRafRef.current);
+        splitDragRafRef.current = null;
+      }
+    };
+  }, []);
 
   // Keep pointer status badges synchronized when mode/style/eligibility/locale changes.
   const activeUiLocale = uiLocale();
@@ -1120,10 +1530,14 @@ function PresenterConsole() {
     }
   }, [selectPointerMode]);
 
-  // ── Resizable Split Handle Handlers (Pointer Capture, Zero IPC Spam) ───────
+  // ── Resizable Split Handle Handlers (CSS Var + rAF Drag, Commit on pointerup) ──
   const handleSplitPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0) return;
+      const ws = workspaceRef.current;
+      if (!ws) return;
+      const rect = ws.getBoundingClientRect();
+      if (rect.width <= 0) return;
       e.preventDefault();
       hidePointerNow({ force: true });
       try {
@@ -1133,6 +1547,8 @@ function PresenterConsole() {
         pointerId: e.pointerId,
         startRatio: splitRatioRef.current,
         latestRatio: splitRatioRef.current,
+        wsLeft: rect.left,
+        wsWidth: rect.width,
       };
       setIsDraggingSplit(true);
     },
@@ -1142,16 +1558,21 @@ function PresenterConsole() {
   const handleSplitPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     const drag = splitDragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
-    const ws = workspaceRef.current;
-    if (!ws) return;
-    const rect = ws.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const rawPct = ((e.clientX - rect.left) / rect.width) * 100;
+    if (drag.wsWidth <= 0) return;
+    const rawPct = ((e.clientX - drag.wsLeft) / drag.wsWidth) * 100;
     const clamped = clampPresenterSplitRatio(rawPct, drag.latestRatio);
     if (clamped !== drag.latestRatio) {
       drag.latestRatio = clamped;
       splitRatioRef.current = clamped;
-      setSplitRatio(clamped);
+      if (splitDragRafRef.current === null) {
+        splitDragRafRef.current = window.requestAnimationFrame(() => {
+          splitDragRafRef.current = null;
+          const active = splitDragRef.current;
+          if (!active) return;
+          workspaceRef.current?.style.setProperty('--pr-split-pct', `${active.latestRatio}%`);
+          splitHandleRef.current?.setAttribute('aria-valuenow', String(active.latestRatio));
+        });
+      }
     }
   }, []);
 
@@ -1160,6 +1581,12 @@ function PresenterConsole() {
       const drag = splitDragRef.current;
       if (!drag || drag.pointerId !== e.pointerId) return;
       splitDragRef.current = null;
+      if (splitDragRafRef.current !== null) {
+        window.cancelAnimationFrame(splitDragRafRef.current);
+        splitDragRafRef.current = null;
+      }
+      workspaceRef.current?.style.setProperty('--pr-split-pct', `${drag.latestRatio}%`);
+      invalidateSlideRects();
       setIsDraggingSplit(false);
       try {
         if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -1170,7 +1597,7 @@ function PresenterConsole() {
         persistSplitRatio(drag.latestRatio);
       }
     },
-    [persistSplitRatio],
+    [invalidateSlideRects, persistSplitRatio],
   );
 
   const handleSplitDoubleClick = useCallback(() => {
@@ -1214,7 +1641,7 @@ function PresenterConsole() {
       if (!pointerActiveRef.current || displayMenuOpenRef.current) return;
       if (e.button !== 0) return;
       e.preventDefault();
-      const rects = getCurrentSlideRects();
+      const rects = getCurrentSlideRects(true);
       if (!rects) return;
       const pt = clientPointToNormalized(e.clientX, e.clientY, rects.contentRect);
       if (!pt.inside) {
@@ -1545,22 +1972,32 @@ function PresenterConsole() {
 
   const planNeedlePct = useMemo(() => computePlanNeedlePercent(slides, pace), [slides, pace]);
 
-  const cards = state?.slide?.cards ?? null;
-  const keyFacts = cards?.guidance.keyFacts ?? [];
-  const transitionCue = cards?.guidance.transition?.trim() ?? '';
-  const hasWatchOutContent = keyFacts.length > 0 || Boolean(transitionCue);
-  const rawScript = cards?.verbatim.script ?? '';
-  const cleanScript = useMemo(() => normalizeScriptText(rawScript), [rawScript]);
-  const scriptBeats = useMemo(
-    () => (scriptLayout === 'paragraph' ? [] : splitScriptBeats(cleanScript)),
-    [cleanScript, scriptLayout],
+  const hiddenSlidesKey = state?.stage?.hiddenSlides?.length ? state.stage.hiddenSlides.join(',') : '';
+  const stableHiddenSlides = useMemo(
+    () => state?.stage?.hiddenSlides,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [hiddenSlidesKey],
   );
 
-  const curTitle = state?.slide?.title?.trim() || currentSummary?.title || tr('第 {0} 页', currentSlideNum);
+  // Stabilize slide reference across 1Hz pace/recording ticks so memoized reading & watch-out panes skip re-renders.
+  const stableSlideRef = useRef<PresenterState['slide']>(null);
+  const rawSlide = state?.slide ?? null;
+  if (!samePresenterSlide(stableSlideRef.current, rawSlide)) {
+    stableSlideRef.current = rawSlide;
+  }
+  const stableSlide = stableSlideRef.current;
+
+  const cards = stableSlide?.cards ?? null;
+  const keyFacts = cards?.guidance.keyFacts ?? EMPTY_KEY_FACTS;
+  const transitionCue = cards?.guidance.transition?.trim() ?? '';
+
+  const curTitle = stableSlide?.title?.trim() || currentSummary?.title || tr('第 {0} 页', currentSlideNum);
   const slideBudgetSec = currentSummary?.budgetSec ?? pace?.slideBudgetSec ?? 0;
   const slideSpentSec = currentSummary?.spentSec ?? pace?.slideSpentSec ?? 0;
   const slideOverBudget = slideBudgetSec > 0 && slideSpentSec > slideBudgetSec;
-  const slidePriority = state?.slide?.trim?.priority ?? currentSummary?.priority;
+  const slidePriority = stableSlide?.trim?.priority ?? currentSummary?.priority;
+  const paceHintText = pace?.hint?.text ?? null;
+  const paceHintUrgent = Boolean(pace?.hint?.urgent);
 
   const captionSlide = hoveredSlide ?? currentSummary;
   const footerCaption = captionSlide
@@ -2396,8 +2833,9 @@ function PresenterConsole() {
                   pdfDoc={pdfDoc}
                   slideIndex={currentSlideNum}
                   total={totalSlides}
-                  hiddenSlides={state.stage.hiddenSlides}
+                  hiddenSlides={stableHiddenSlides}
                   title={tr('当前大屏 P{0}', currentSlideNum)}
+                  onCanvasRendered={invalidateSlideRects}
                   highRes
                 />
               )}
@@ -2599,7 +3037,7 @@ function PresenterConsole() {
                       pdfDoc={pdfDoc}
                       slideIndex={state.nextSlideIndex}
                       total={totalSlides}
-                      hiddenSlides={state.stage.hiddenSlides}
+                      hiddenSlides={stableHiddenSlides}
                       title={tr('下一页 P{0}', state.nextSlideIndex)}
                     />
                   </div>
@@ -2626,41 +3064,13 @@ function PresenterConsole() {
               </div>
             )}
 
-            <div className={`pr-watchout-card ${hasWatchOutContent ? '' : 'is-empty'}`}>
-              <div className="pr-watchout-card__head">
-                <span className="pr-watchout-card__dot" aria-hidden="true" />
-                <span>{tr('本页易错数字与红线')}</span>
-              </div>
-
-              {hasWatchOutContent ? (
-                <div className="pr-watchout-card__body">
-                  {keyFacts.length > 0 && (
-                    <div className="pr-watchout-facts">
-                      {keyFacts.map((fact, idx) => (
-                        <span key={idx} className="pr-watchout-chip">
-                          {fact}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {transitionCue && (
-                    <div className="pr-watchout-transition">
-                      <span className="pr-watchout-transition__label">{tr('翻页过渡语')}</span>
-                      <span className="pr-watchout-transition__text">{transitionCue}</span>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="pr-watchout-card__empty">
-                  {tr('本页暂无易错数字或过渡语')}
-                </div>
-              )}
-            </div>
+            <PresenterWatchOutCard keyFacts={keyFacts} transitionCue={transitionCue} />
           </div>
         </aside>
 
         {/* Draggable Split Handle */}
         <div
+          ref={splitHandleRef}
           className={`pr-split-handle ${isDraggingSplit ? 'is-dragging' : ''}`}
           role="separator"
           aria-orientation="vertical"
@@ -2681,131 +3091,18 @@ function PresenterConsole() {
 
         {/* Right Calm Teleprompter Zone (default 42%) */}
         <section ref={stageRef} className="pr-stage" aria-label={tr('提词内容')}>
-          <div className="pr-reading">
-            <div className="pr-stage-head">
-              <div className="pr-stage-head__left">
-                <span className="pr-mode-kicker">
-                  {isGuidance ? tr('指导卡') : tr('口播稿')}
-                </span>
-                <span className="pr-kicker">
-                  {String(currentSlideNum).padStart(2, '0')} · {curTitle}
-                </span>
-                {slidePriority === 'must' && (
-                  <span className="pr-priority-badge pr-priority-badge--must">{tr('必讲')}</span>
-                )}
-                {slidePriority === 'optional' && (
-                  <span className="pr-priority-badge pr-priority-badge--optional">{tr('可略过')}</span>
-                )}
-              </div>
-
-              {!isGuidance && (
-                <div className="pr-inline-seg" role="group" aria-label={tr('口播稿排版')}>
-                  <button
-                    type="button"
-                    className={scriptLayout === 'beats' ? 'is-on' : ''}
-                    aria-pressed={scriptLayout === 'beats'}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      selectScriptLayout('beats');
-                    }}
-                  >
-                    {tr('分句')}
-                  </button>
-                  <button
-                    type="button"
-                    className={scriptLayout === 'paragraph' ? 'is-on' : ''}
-                    aria-pressed={scriptLayout === 'paragraph'}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      selectScriptLayout('paragraph');
-                    }}
-                  >
-                    {tr('整段')}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {!state?.slide ? (
-              <div className="pr-empty">
-                <strong>{tr('当前演示文稿尚未生成提词卡')}</strong>
-                <span>{tr('可在备战台生成指导卡与口播稿，放映时将自动同步到此处。')}</span>
-              </div>
-            ) : !cards ? (
-              <div className="pr-empty">
-                <strong>
-                  {state.slide.status === 'error'
-                    ? tr('这一页提词卡生成失败')
-                    : state.slide.status === 'generating'
-                      ? tr('这一页的提词卡还在生成…')
-                      : tr('这一页暂无提词卡')}
-                </strong>
-                {state.slide.error && <span>{state.slide.error}</span>}
-                {state.slide.notes?.trim() && (
-                  <p className="pr-notes-fallback" style={{ fontSize }}>
-                    {state.slide.notes.trim()}
-                  </p>
-                )}
-              </div>
-            ) : isGuidance ? (
-              <div className="pr-guidance">
-                <h1 className="pr-headline" style={{ fontSize: fontSize + 5 }}>
-                  {cards.guidance.headline}
-                </h1>
-
-                {cards.guidance.flow.length > 0 && (
-                  <ol className="pr-flow">
-                    {cards.guidance.flow.map((step, i) => (
-                      <li key={i} style={{ fontSize: Math.max(15, fontSize - 2) }}>
-                        <span className="pr-idx">{String(i + 1).padStart(2, '0')}</span>
-                        <span>{step}</span>
-                      </li>
-                    ))}
-                  </ol>
-                )}
-
-                {/* Fallback watch-out & transition inside reading column only when ultra-narrow collapses left secondary row */}
-                {hasWatchOutContent && (
-                  <div className="pr-sub pr-sub--compact-only">
-                    {keyFacts.length > 0 && (
-                      <div className="pr-facts">
-                        {keyFacts.map((fact, i) => (
-                          <span key={i}>{fact}</span>
-                        ))}
-                      </div>
-                    )}
-                    {transitionCue && (
-                      <div className="pr-transition">
-                        <span aria-hidden="true" style={{ opacity: 0.72 }}>
-                          ↳
-                        </span>
-                        <span>{transitionCue}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            ) : scriptLayout === 'beats' && scriptBeats.length > 1 ? (
-              <ol className="pr-beats">
-                {scriptBeats.map((beat, i) => (
-                  <li key={i} style={{ fontSize }}>
-                    <span className="pr-idx">{String(i + 1).padStart(2, '0')}</span>
-                    <span>{renderCalmTokens(beat)}</span>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <p className="pr-paragraph" style={{ fontSize }}>
-                {renderCalmTokens(cleanScript)}
-              </p>
-            )}
-          </div>
-
-          {pace?.hint && (
-            <div className={`pr-pace-whisper ${pace.hint.urgent ? 'is-urgent' : ''}`} role="status">
-              <span>{pace.hint.text}</span>
-            </div>
-          )}
+          <PresenterReadingPane
+            slide={stableSlide}
+            isGuidance={isGuidance}
+            currentSlideNum={currentSlideNum}
+            curTitle={curTitle}
+            slidePriority={slidePriority}
+            scriptLayout={scriptLayout}
+            fontSize={fontSize}
+            paceHintText={paceHintText}
+            paceHintUrgent={paceHintUrgent}
+            onSelectScriptLayout={selectScriptLayout}
+          />
         </section>
       </main>
 
@@ -2925,7 +3222,9 @@ function PresenterRoot() {
 
 const rootEl = typeof document !== 'undefined' ? document.getElementById('root') : null;
 if (rootEl) {
-  void initUiLocale().then(() => {
-    createRoot(rootEl).render(<PresenterRoot />);
-  });
+  void initUiLocale()
+    .catch(() => {})
+    .then(() => {
+      createRoot(rootEl).render(<PresenterRoot />);
+    });
 }

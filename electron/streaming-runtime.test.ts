@@ -173,8 +173,8 @@ test('runWikiChatTurn + WikiService cancel pending coalesce timer immediately on
   assert.match(reply.text, /增量39/);
 });
 
-test('TurnRecorder coalesces rapid deltas (~24ms), flushes structural events immediately, and returns immutable finalized snapshot', async () => {
-  assert.ok(TURN_EMIT_THROTTLE_MS >= 16 && TURN_EMIT_THROTTLE_MS <= 33);
+test('TurnRecorder coalesces rapid deltas (~55ms), flushes structural events immediately, and returns immutable finalized snapshot', async () => {
+  assert.ok(TURN_EMIT_THROTTLE_MS >= 40 && TURN_EMIT_THROTTLE_MS <= 80);
   const updates: Array<StudioChatMessage | null> = [];
   const recorder = new TurnRecorder('builtin', (u) => updates.push(u));
 

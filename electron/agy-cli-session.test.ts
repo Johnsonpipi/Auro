@@ -1,6 +1,7 @@
 import { discoverStudioTools } from './test-support/mcp-discovery';
+import { writeNodeCliMock } from './test-support/cli-mock';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -219,7 +220,7 @@ test('matchAgyConfigOption matches model and effort aliases across flat and grou
 // ── ACP Session Lifecycle, Resume, Boundary Hardening & Timeouts ─────────────
 
 test('runAgyAcpTurn supports session/resume, session/load replay suppression, and AbortSignal session/cancel', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-resume-abort.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-agy-resume-abort.mjs');
   const logPath = path.join(tmpRoot, 'agy-resume-log.json');
 
   const script = `#!/usr/bin/env node
@@ -296,8 +297,7 @@ rl.on('line', (line) => {
 });
 `;
 
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
 
   // 1. session/load suppresses historical replay chunks
   process.env.MOCK_AGY_MODE = 'load';
@@ -339,11 +339,10 @@ rl.on('line', (line) => {
 });
 
 test('runAgyAcpTurn refreshes configOptions from session/set_config_option response before matching effort (Finding 11)', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-config-refresh.mjs');
   const capturePath = path.join(tmpRoot, 'agy-config-refresh.json');
 
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-config-refresh.mjs'),
     `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -438,9 +437,7 @@ rl.on('line', (line) => {
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   await runAgyAcpTurn({
     agyBin: mockBin,
@@ -464,11 +461,10 @@ rl.on('line', (line) => {
 });
 
 test('runAgyAcpTurn throws on failed session/resume instead of silently sending delta to session/new (Finding 12)', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-stale-resume.mjs');
   const capturePath = path.join(tmpRoot, 'agy-stale-resume.json');
 
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-stale-resume.mjs'),
     `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -511,9 +507,7 @@ rl.on('line', (line) => {
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   await assert.rejects(
     () =>
@@ -533,11 +527,10 @@ rl.on('line', (line) => {
 });
 
 test('ACP boundary hardening: _meta systemPrompt, mode=default enforcement, session/close on persistSession=false, single usage report, and replay toolCall isolation', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-boundaries.mjs');
   const capturePath = path.join(tmpRoot, 'agy-boundaries-capture.json');
 
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-boundaries.mjs'),
     `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -701,9 +694,7 @@ rl.on('line', async (line) => {
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   // Case A: fresh non-persistent turn -> mode=auto forced to default, _meta.antigravity.systemPrompt.append used, session/close called, onUsage fired ONCE
   const usageCalls: unknown[] = [];
@@ -771,10 +762,9 @@ rl.on('line', async (line) => {
 });
 
 test('runAgyAcpTurn surfaces proxy/TLS hint on session/new and session/resume timeouts without cascading session/load or isResumeError', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-session-timeout.mjs');
   const capturePath = path.join(tmpRoot, 'agy-session-timeout.json');
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-session-timeout.mjs'),
     `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -805,9 +795,7 @@ rl.on('line', (line) => {
   // Intentionally never reply to session/new or session/resume to simulate TLS handshake stall
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   // 1. session/new timeout shows actionable proxy/TLS hint
   await assert.rejects(
@@ -936,7 +924,7 @@ test('Antigravity reconnects once with fresh tools, never resends after calls, d
 // ── Fail-Closed Mode, Post-Timeout Permission Cancel & Loud Stderr Probe ─────
 
 test('P1-2: openAgyAcpSession fails closed when default mode is unavailable, switching fails, or configOptions does not confirm default', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-mode.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-agy-mode.mjs');
   const script = `#!/usr/bin/env node
 import readline from 'node:readline';
 
@@ -1000,8 +988,7 @@ rl.on('line', (line) => {
   }
 });
 `;
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
 
   const prevScenario = process.env.MOCK_MODE_SCENARIO;
   try {
@@ -1039,7 +1026,7 @@ rl.on('line', (line) => {
 
 test('P1-3: timed-out runPrompt sends session/cancel, sets isAlive()=false, and cancels late permission requests', async () => {
   const capturePath = path.join(tmpRoot, 'agy-timeout-capture.json');
-  const mockBin = path.join(tmpRoot, 'mock-agy-timeout.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-agy-timeout.mjs');
   const script = `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -1097,8 +1084,7 @@ rl.on('line', (line) => {
   }
 });
 `;
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
 
   const session = await openAgyAcpSession({
     agyBin: mockBin,
@@ -1188,7 +1174,7 @@ test('P2: agy-cli permission guard blocks allow_always for call_mcp_tool, drops 
 
   // 5c. probeAcp does not deadlock when child writes >128KB to stderr
   clearAgyModelCache();
-  const mockBin = path.join(tmpRoot, 'mock-agy-loud-stderr.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-agy-loud-stderr.mjs');
   const script = `#!/usr/bin/env node
 import readline from 'node:readline';
 
@@ -1223,8 +1209,7 @@ rl.on('line', (line) => {
   }
 });
 `;
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
 
   const models = await listAgyModels({ agyBin: mockBin, timeoutMs: 4000, forceRefresh: true });
   assert.equal(models.length, 1);
@@ -1232,7 +1217,7 @@ rl.on('line', (line) => {
 });
 
 test('runStudioAgent with engine="antigravity-cli" runs ACP handshake, mounts HTTP MCP, enforces permission guard, and streams updates', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-acp.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-agy-acp.mjs');
   const capturePath = path.join(tmpRoot, 'agy-acp-capture.json');
 
   const script = `#!/usr/bin/env node
@@ -1446,8 +1431,7 @@ rl.on('line', async (line) => {
 });
 `;
 
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
   const prevBin = process.env.AGY_BIN;
   process.env.AGY_BIN = mockBin;
 

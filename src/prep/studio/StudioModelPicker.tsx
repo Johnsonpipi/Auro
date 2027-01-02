@@ -35,6 +35,7 @@ import {
   useLiveEngineModels,
   useLiveProfileModels,
 } from './useLiveEngineModels';
+import './studio-model-picker.css';
 
 export interface ControlledModelValue {
   engine: StudioAgentEngine;

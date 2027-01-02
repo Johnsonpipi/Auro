@@ -25,10 +25,10 @@ import type {
   StudioMessageAttachment,
   StudioTurnUndoMeta,
 } from '../../../electron/types';
-import { ASSET_KIND_META, resolveSafeAssetUrl } from '../assets';
+import { ASSET_KIND_META, resolveSafeAssetUrl } from '../assets/assetUrl';
 import { formatMessageTimeDivider, shouldShowTimeDivider } from './agentTimeline';
 import { AgentTurnView } from './AgentTurnView';
-import './templates.css';
+import './slash-menu.css';
 
 export type ChatStepTarget = 'outline' | 'slides' | 'script';
 

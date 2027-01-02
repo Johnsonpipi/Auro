@@ -22,7 +22,14 @@ import { displayElementRole, displayLayoutIssue, displayPlaybook, displayStyle, 
 import { listDeckPlaybookCatalogItems } from './studio-playbooks/registry';
 import { extractSourceCitations } from './wiki-compiler';
 import { defaultPageMarkdown, defaultSchemaMarkdown, isPlaceholderPage, renderQaBankMarkdown } from './wiki-store';
-import { canonicalQaBadge, displayQaBadge } from './wiki-locale';
+import {
+  canonicalQaBadge,
+  displayQaBadge,
+  EMPTY_WIKI_PAGE,
+  EMPTY_WIKI_PAGE_EN,
+  QA_BADGE_ENGLISH,
+  QA_BADGE_KEYS,
+} from './wiki-locale';
 import { englishTemplateHtml } from './template-preview';
 import { missingFfmpegError } from './meeting-audio';
 import { linkedEditRequest } from './studio-ref-target';
@@ -298,12 +305,17 @@ test('review regressions: paths, lazy errors, QA badges, English titles, speaker
   assert.doesNotMatch(missingFfmpegError(), /\p{Script=Han}/u);
   assert.match(missingFfmpegError(), /FFmpeg/i);
 
-  // 3. All built-in QA badges canonicalize & localize symmetrically
-  for (const key of ['待补方案', '高频追问', '异议防守', '高频真题', '答辩真题', 'Chat 沉淀', '项目口径', '会议追问'] as const) {
+  // 3. All built-in QA badges canonicalize & localize symmetrically, and inlined wiki-locale constants match english[] verbatim
+  assert.equal(EMPTY_WIKI_PAGE_EN, english[EMPTY_WIKI_PAGE]);
+  assert.equal(Object.keys(QA_BADGE_ENGLISH).length, QA_BADGE_KEYS.length);
+  for (const key of QA_BADGE_KEYS) {
+    assert.equal(QA_BADGE_ENGLISH[key], english[key], `wiki-locale English parity mismatch for ${key}`);
     assert.equal(canonicalQaBadge(key), key);
     assert.equal(canonicalQaBadge(english[key]), key);
     assert.equal(displayQaBadge(key), english[key]);
   }
+  const wikiLocaleSrc = readFileSync(join(__dirname, '..', 'electron', 'wiki-locale.ts'), 'utf8');
+  assert.doesNotMatch(wikiLocaleSrc, /from\s+['"]\.\/locales\/en['"]/, 'wiki-locale.ts must not statically import ./locales/en');
   assert.equal(canonicalQaBadge('数据安全'), '数据安全');
 
   // 4. checkSampleResidue catches English built-in template <title>

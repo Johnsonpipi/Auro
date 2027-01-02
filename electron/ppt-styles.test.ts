@@ -466,3 +466,56 @@ test('deck_checks.js promotes absolute/transformed text overlaps to problems wit
   assert.equal(res2.problems.some((p) => p.why === 'overlapping text blocks'), false);
   assert.equal(res2.warnings.some((p) => p.why === 'overlapping text blocks'), false);
 });
+
+test('readCustomStyleManifest caches by mtime/size, isolates mutations, and buildStandardPageShell reuses styleDocsCache', async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+  const os = await import('node:os');
+  const {
+    buildStandardPageShell,
+    invalidateStyleCache,
+    readCustomStyleManifest,
+    setCustomStylesRoot,
+  } = await import('./ppt-styles');
+
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ppt-styles-cache-test-'));
+  const styleId = 'custom-cache-check';
+  const stylePath = path.join(dir, styleId);
+  mkdirSync(stylePath, { recursive: true });
+  writeFileSync(path.join(stylePath, 'layouts.html'), '<deck-stage><section>hi</section></deck-stage>', 'utf8');
+  writeFileSync(
+    path.join(stylePath, 'manifest.json'),
+    JSON.stringify({ id: styleId, name: 'Alpha Style', vibe: 'clean', suitableFor: 'deck', accentColor: '#1B1AB4', pageBg: '#FFFFFF' }),
+    'utf8',
+  );
+
+  try {
+    setCustomStylesRoot(dir);
+    const m1 = readCustomStyleManifest(styleId);
+    assert.ok(m1);
+    assert.equal(m1.name, 'Alpha Style');
+
+    // Mutating the returned object must not corrupt the cached entry.
+    m1.name = 'Mutated Locally';
+    const m2 = readCustomStyleManifest(styleId);
+    assert.equal(m2?.name, 'Alpha Style');
+
+    // Updating manifest.json on disk invalidates the cache via mtime/size check.
+    writeFileSync(
+      path.join(stylePath, 'manifest.json'),
+      JSON.stringify({ id: styleId, name: 'Beta Style Updated', vibe: 'sharp', suitableFor: 'deck', accentColor: '#1B1AB4', pageBg: '#FFFFFF' }),
+      'utf8',
+    );
+    const m3 = readCustomStyleManifest(styleId);
+    assert.equal(m3?.name, 'Beta Style Updated');
+
+    // Built-in shell renders via styleDocsCache without throwing and preserves placeholders.
+    const shell1 = buildStandardPageShell('cobalt-white', 0, 5, { title: '缓存测试标题', chapter: '第一章' });
+    const shell2 = buildStandardPageShell('cobalt-white', 1, 5, { title: '第二页标题', chapter: '第二章' });
+    assert.ok(shell1.includes('缓存测试标题'));
+    assert.ok(shell2.includes('第二页标题'));
+  } finally {
+    setCustomStylesRoot(null);
+    invalidateStyleCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

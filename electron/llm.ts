@@ -331,7 +331,7 @@ function authHeaders(key: string): Record<string, string> {
   };
 }
 
-async function readResponseTextWithSignal(res: Response, signal: AbortSignal): Promise<string> {
+export async function readResponseTextWithSignal(res: Response, signal: AbortSignal): Promise<string> {
   const makeAbort = () =>
     signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError');
   if (signal.aborted) {

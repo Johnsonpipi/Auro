@@ -15,7 +15,7 @@ import type { Deck, LiveState, PrepProgress, PresentationInfo, SettingsView, Sho
 import { api } from '../api';
 import { formatShortcutLabel } from '../shared/platform';
 import { useUiLocale } from '../shared/useUiLocale';
-import { confirmMirrorOverrideModal, findDisplayById } from './shared/DisplayLayoutPicker';
+import { confirmMirrorOverrideModal, findDisplayById } from './shared/displaySummary';
 import type { StatusSummary } from './Sidebar';
 
 const SECONDS_PER_SLIDE = 20;

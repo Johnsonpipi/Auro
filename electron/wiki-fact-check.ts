@@ -1,4 +1,7 @@
 import { createHash } from 'crypto';
+import { existsSync } from 'fs';
+import * as path from 'path';
+import { isMainThread, Worker } from 'worker_threads';
 import { uiLocale, type UiLocale } from './i18n';
 import { indexPassages, topPassagesScored, type Passage } from './recall';
 import type {
@@ -12,6 +15,7 @@ import type {
   FactCheckEvidence,
   FactCheckRedlineDetail,
   FactCheckStatus,
+  QuantityDimension,
   RawDocumentInput,
   WikiConflictItem,
   WikiDetail,
@@ -86,7 +90,11 @@ export interface RunDeckFactCheckInput {
   rawDocuments?: RawDocumentInput[];
   llmVerifier?: DeckFactLlmVerifier;
   minContextScore?: number;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }
+
+export type FactCheckSyncInput = Omit<RunDeckFactCheckInput, 'llmVerifier' | 'signal' | 'timeoutMs'>;
 
 // ── Locale Helper ─────────────────────────────────────────────────────────────
 
@@ -436,11 +444,17 @@ interface RedlineNumericBound {
   topicContext: string;
 }
 
+interface ParsedProhibitedPhrase {
+  phrase: string;
+  lower: string;
+  terms: string[];
+}
+
 interface ParsedRedlineRule {
   clause: string;
   sourceName?: string;
   locator?: string;
-  prohibitedPhrases: string[];
+  prohibitedPhrases: ParsedProhibitedPhrase[];
   numericBounds: RedlineNumericBound[];
   forbidsPublicCloud: boolean;
   fullContext: string;
@@ -501,7 +515,7 @@ function parseRedlineRules(stanceMarkdown: string): ParsedRedlineRule[] {
     if (!plain || !REDLINE_TRIGGER_RE.test(plain)) continue;
 
     const numericBounds: RedlineNumericBound[] = [];
-    const prohibitedPhrases: string[] = [];
+    const prohibitedPhrases: ParsedProhibitedPhrase[] = [];
 
     // 1. Numeric boundary redlines (e.g. "绝不承诺低于4周交付", "不低于8折", "不超过200ms", "不承诺超过99.9%SLA")
     const headingPrefix = (plain.match(/^([^:：]{2,16})[:：]/)?.[1] ?? '').replace(/(?:红线|底线|原则|要求|规范)/g, '').trim();
@@ -552,7 +566,11 @@ function parseRedlineRules(stanceMarkdown: string): ParsedRedlineRule[] {
         if (tailIsCloudQualified && !PUBLIC_CLOUD_AFFIRM_RE.test(seg) && !SPECIFIC_PROHIBITION_TOKENS.some((t) => seg.toLowerCase().includes(t))) {
           continue;
         }
-        prohibitedPhrases.push(seg);
+        prohibitedPhrases.push({
+          phrase: seg,
+          lower: seg.toLowerCase(),
+          terms: extractTopicTerms(seg),
+        });
       }
     }
 
@@ -664,9 +682,9 @@ function evaluateRedlines(claim: DeckClaim, rules: ParsedRedlineRule[]): FactChe
     }
 
     // 3. Explicit prohibited phrase / commercial commitment check
-    for (const phrase of rule.prohibitedPhrases) {
-      const lowerClaim = claim.text.toLowerCase();
-      const lowerPhrase = phrase.toLowerCase();
+    const lowerClaim = claim.text.toLowerCase();
+    for (const entry of rule.prohibitedPhrases) {
+      const { phrase, lower: lowerPhrase, terms: phraseTerms } = entry;
 
       // Check direct substring match OR specific high-signal commercial/compliance tokens present in both phrase and claim
       let matchedToken: string | null = null;
@@ -681,14 +699,11 @@ function evaluateRedlines(claim: DeckClaim, rules: ParsedRedlineRule[]): FactChe
         }
       }
 
-      if (!matchedToken) {
+      if (!matchedToken && phraseTerms.length >= 2) {
         // Fallback: strong term overlap with the prohibited phrase (e.g. "免费定制接口" vs "免费定制医院HIS接口")
-        const phraseTerms = extractTopicTerms(phrase);
-        if (phraseTerms.length >= 2) {
-          const hits = phraseTerms.filter((t) => lowerClaim.includes(t));
-          if (hits.length >= 2 && hits.length / phraseTerms.length >= 0.6) {
-            matchedToken = hits[0];
-          }
+        const hits = phraseTerms.filter((t) => lowerClaim.includes(t));
+        if (hits.length >= 2 && hits.length / phraseTerms.length >= 0.6) {
+          matchedToken = hits[0];
         }
       }
 
@@ -712,48 +727,76 @@ function evaluateRedlines(claim: DeckClaim, rules: ParsedRedlineRule[]): FactChe
 
 // ── Unresolved Conflict Matcher ───────────────────────────────────────────────
 
-function matchUnresolvedConflict(claim: DeckClaim, conflicts: WikiConflictItem[]): FactCheckConflictDetail | null {
+interface PreparedConflict {
+  conflict: WikiConflictItem;
+  allQtys: NormalizedQuantity[];
+  fullText: string;
+  topicFacet?: string;
+}
+
+function prepareConflicts(conflicts: WikiConflictItem[]): PreparedConflict[] {
+  return conflicts.map((c) => ({
+    conflict: c,
+    allQtys: [...extractQuantities(c.existingClaim), ...extractQuantities(c.incomingClaim)],
+    fullText: `${c.topic} ${c.existingClaim} ${c.incomingClaim}`,
+    topicFacet: c.topic.match(QUANT_FACET_NOUN_RE)?.[0]?.toLowerCase(),
+  }));
+}
+
+function matchUnresolvedConflict(claim: DeckClaim, conflicts: PreparedConflict[]): FactCheckConflictDetail | null {
   if (!conflicts.length) return null;
   const claimContext = `${claim.slideTitle} ${claim.text}`;
+  const claimLower = claim.text.toLowerCase();
 
   let best: { detail: FactCheckConflictDetail; score: number } | null = null;
 
-  for (const c of conflicts) {
+  for (const prep of conflicts) {
+    const { conflict: c, allQtys: allConflictQtys, fullText: fullConflictText, topicFacet } = prep;
+
+    // Cheap quantitative pre-check before computing topic relevance
+    let hasExactQtyHit = false;
+    if (allConflictQtys.length > 0) {
+      if (claim.quantity) {
+        let compatible = false;
+        for (let k = 0; k < allConflictQtys.length; k++) {
+          const q = allConflictQtys[k];
+          if (quantitiesCompatible(claim.quantity, q)) {
+            compatible = true;
+            if (quantitiesEqual(claim.quantity, q)) {
+              hasExactQtyHit = true;
+            }
+          }
+        }
+        if (!compatible) {
+          // Completely different physical/semantic dimension (e.g. weeks vs hospital counts) -> not this conflict
+          continue;
+        }
+      } else {
+        // Non-quantitative claim (e.g. "全院内私有化部署") must NOT falsely match a numeric conflict (e.g. "单院私有化交付周期: 6周 vs 4周")
+        if (!topicFacet || !claimLower.includes(topicFacet)) {
+          continue;
+        }
+      }
+    }
+
     const topicRel = computeTopicRelevance(c.topic, claimContext);
-    const fullConflictText = `${c.topic} ${c.existingClaim} ${c.incomingClaim}`;
     const fullRel = computeTopicRelevance(fullConflictText, claimContext);
     const maxRel = Math.max(topicRel, fullRel);
 
     if (maxRel < 0.24) continue;
 
     let score = maxRel;
-    const existingQtys = extractQuantities(c.existingClaim);
-    const incomingQtys = extractQuantities(c.incomingClaim);
-    const allConflictQtys = [...existingQtys, ...incomingQtys];
-
     if (allConflictQtys.length > 0) {
-      // Quantitative conflict: require either a compatible quantity on the claim, or explicit mention of the disputed metric facet itself
       if (claim.quantity) {
-        const compatible = allConflictQtys.some((q) => quantitiesCompatible(claim.quantity!, q));
-        if (!compatible) {
-          // Completely different physical/semantic dimension (e.g. weeks vs hospital counts) -> not this conflict
-          continue;
-        }
-        const exactHit = allConflictQtys.some((q) => quantitiesEqual(claim.quantity!, q));
-        if (exactHit && maxRel >= 0.24) {
+        if (hasExactQtyHit && maxRel >= 0.24) {
           score += 0.5;
         } else if (topicRel >= 0.32) {
           score += 0.3;
         } else {
           continue;
         }
-      } else {
-        // Non-quantitative claim (e.g. "全院内私有化部署") must NOT falsely match a numeric conflict (e.g. "单院私有化交付周期: 6周 vs 4周")
-        const topicFacet = c.topic.match(QUANT_FACET_NOUN_RE)?.[0]?.toLowerCase();
-        const claimExplicitlyDiscussesFacet = Boolean(topicFacet && claim.text.toLowerCase().includes(topicFacet));
-        if (!claimExplicitlyDiscussesFacet || topicRel < 0.65) {
-          continue;
-        }
+      } else if (topicRel < 0.65) {
+        continue;
       }
     } else if (topicRel < 0.45) {
       continue;
@@ -790,7 +833,17 @@ interface EvidenceChunk {
   text: string;
   excerpt: string;
   factEntry?: WikiFactEntry;
+  /** Lazily populated caches to avoid re-running regexes when the same chunk matches multiple claims. */
+  quantities?: NormalizedQuantity[];
+  lowerText?: string;
+  compactLowerText?: string;
+  isNegative?: boolean;
 }
+
+const RAW_PROSE_CHUNK_MAX_CHARS = 420;
+const BULLET_LINE_RE = /^(?:[-*•]|\d+[.)）、])\s+/;
+const KV_LINE_RE = /^[^:：。！？!?;；]{1,28}[:：]\s*\S/;
+const HAS_DIGIT_RE = /\d/;
 
 function splitDocumentIntoEvidenceChunks(
   kind: 'page' | 'raw',
@@ -804,17 +857,46 @@ function splitDocumentIntoEvidenceChunks(
   let activeSectionHeading: string | undefined;
   let seq = 0;
 
+  // For raw documents, coalesce dense narrative prose lines into paragraph chunks while keeping
+  // markdown table rows, bullet items, key-value lines, inline-cited lines, and locator boundaries atomic.
+  let proseLines: string[] = [];
+  let proseLen = 0;
+  let proseHasDigit = false;
+  let proseLocator: string | undefined;
+  let proseHeading: string | undefined;
+
+  const flushProse = () => {
+    if (proseLines.length === 0) return;
+    const body = proseLines.join('\n');
+    chunks.push({
+      id: `${kind}:${refId}:${seq++}`,
+      kind,
+      refId,
+      label,
+      ...(proseLocator ? { locator: proseLocator } : {}),
+      text: `${proseHeading ? `${proseHeading} ` : ''}${body}`,
+      excerpt: body.slice(0, 160),
+    });
+    proseLines = [];
+    proseLen = 0;
+    proseHasDigit = false;
+    proseLocator = undefined;
+    proseHeading = undefined;
+  };
+
   let i = 0;
   while (i < lines.length) {
     const rawLine = lines[i];
     const trimmed = rawLine.trim();
     if (!trimmed || /^<!--[\s\S]*-->$/.test(trimmed)) {
+      flushProse();
       i += 1;
       continue;
     }
 
     const loc = detectLineLocator(trimmed);
     if (loc) {
+      flushProse();
       if (loc.kind === 'page' || loc.kind === 'sheet') {
         activeLocator = loc.locator;
         if (loc.strippedLine) {
@@ -837,6 +919,7 @@ function splitDocumentIntoEvidenceChunks(
 
     // Markdown table: keep header context attached to every data row (great for XLSX sheets & DOCX tables!)
     if (trimmed.includes('|') && i + 1 < lines.length && isMarkdownTableSeparator(lines[i + 1])) {
+      flushProse();
       const headers = splitMarkdownTableRow(trimmed).map((h) => h.replace(/\*\*|`/g, '').trim());
       const unitColIdx = headers.findIndex((h) => /^(?:单位|unit)$/i.test(h));
       i += 2;
@@ -885,37 +968,88 @@ function splitDocumentIntoEvidenceChunks(
 
     // Bullet or prose line
     const cite = extractLocatorAndSource(trimmed);
+    const isBullet = BULLET_LINE_RE.test(cite.cleanedText);
     const cleaned = cite.cleanedText.replace(/^[-*•]\s*/, '').replace(/\*\*/g, '').trim();
     if (cleaned) {
       const locator = cite.locator || activeLocator || (kind === 'raw' ? activeSectionHeading : undefined);
-      chunks.push({
-        id: `${kind}:${refId}:${seq++}`,
-        kind,
-        refId,
-        label,
-        ...(locator ? { locator } : {}),
-        ...(cite.sourceName ? { sourceName: cite.sourceName } : {}),
-        text: `${activeSectionHeading ? `${activeSectionHeading} ` : ''}${cleaned}`,
-        excerpt: cleaned.slice(0, 160),
-      });
+      const isAtomicLine =
+        kind === 'page' ||
+        isBullet ||
+        Boolean(cite.sourceName || cite.locator) ||
+        KV_LINE_RE.test(cleaned);
+
+      if (isAtomicLine) {
+        flushProse();
+        chunks.push({
+          id: `${kind}:${refId}:${seq++}`,
+          kind,
+          refId,
+          label,
+          ...(locator ? { locator } : {}),
+          ...(cite.sourceName ? { sourceName: cite.sourceName } : {}),
+          text: `${activeSectionHeading ? `${activeSectionHeading} ` : ''}${cleaned}`,
+          excerpt: cleaned.slice(0, 160),
+        });
+      } else {
+        const lineHasDigit = HAS_DIGIT_RE.test(cleaned);
+        if (
+          proseLines.length > 0 &&
+          (proseLocator !== locator ||
+            proseHeading !== activeSectionHeading ||
+            proseLen + cleaned.length + 1 > RAW_PROSE_CHUNK_MAX_CHARS ||
+            (proseHasDigit && lineHasDigit))
+        ) {
+          flushProse();
+        }
+        if (proseLines.length === 0) {
+          proseLocator = locator;
+          proseHeading = activeSectionHeading;
+        }
+        proseLines.push(cleaned);
+        proseLen += cleaned.length + 1;
+        if (lineHasDigit) proseHasDigit = true;
+      }
     }
     i += 1;
   }
 
+  flushProse();
   return chunks;
 }
+
+interface PreparedFactEntry {
+  entry: WikiFactEntry;
+  pageLabel: string;
+  text: string;
+  topicText: string;
+  excerpt: string;
+  quantities: NormalizedQuantity[];
+  dimensions: Set<QuantityDimension>;
+  lowerText: string;
+  compactLowerText: string;
+  isNegative: boolean;
+}
+
+const FACT_COUNT_DIMENSIONS: ReadonlyArray<QuantityDimension> = [
+  'bare',
+  'count_org',
+  'count_people',
+  'count_generic',
+];
+const FACT_COUNT_DIMENSION_SET = new Set<QuantityDimension>(FACT_COUNT_DIMENSIONS);
 
 interface IndexedEvidenceCorpus {
   chunksById: Map<string, EvidenceChunk>;
   passagesIndex: ReturnType<typeof indexPassages>;
-  factEntries: WikiFactEntry[];
+  preparedFacts: PreparedFactEntry[];
+  factsByDimension: Map<QuantityDimension, PreparedFactEntry[]>;
   pageTitleBySlug: Map<WikiPageSlug, string>;
 }
 
 function buildEvidenceCorpus(wiki: WikiDetail, rawDocuments: RawDocumentInput[] = []): IndexedEvidenceCorpus {
   const chunksById = new Map<string, EvidenceChunk>();
   const passages: Passage[] = [];
-  const factEntries: WikiFactEntry[] = [];
+  const rawFactEntries: WikiFactEntry[] = [];
   const pageTitleBySlug = new Map<WikiPageSlug, string>();
 
   const registerChunk = (chunk: EvidenceChunk) => {
@@ -931,10 +1065,47 @@ function buildEvidenceCorpus(wiki: WikiDetail, rawDocuments: RawDocumentInput[] 
     const entries = extractFactEntriesFromMarkdown(page.markdown, page.slug, wiki.rawSources, {
       updatedAt: page.updatedAt || wiki.updatedAt,
     });
-    factEntries.push(...entries);
+    rawFactEntries.push(...entries);
 
     for (const chunk of splitDocumentIntoEvidenceChunks('page', page.slug, page.title, page.markdown)) {
       registerChunk(chunk);
+    }
+  }
+
+  // Precompute normalized quantities, text views, and dimension buckets once per fact entry.
+  const preparedFacts: PreparedFactEntry[] = [];
+  const factsByDimension = new Map<QuantityDimension, PreparedFactEntry[]>();
+  for (const entry of rawFactEntries) {
+    const pageLabel = pageTitleBySlug.get(entry.pageSlug) ?? entry.pageSlug;
+    const text = `${entry.label}${entry.scope ? `（${entry.scope}）` : ''}：${entry.value}`;
+    const topicText = `${entry.label} ${entry.scope ?? ''} ${entry.value}`;
+    const excerpt = `${entry.label}：${entry.value}${entry.sourceName ? ` [来源: ${entry.sourceName}${entry.locator ? ` ${entry.locator}` : ''}]` : ''}`.slice(0, 160);
+    const quantities = extractQuantities(text);
+    const dimensions = new Set<QuantityDimension>();
+    for (let k = 0; k < quantities.length; k++) {
+      dimensions.add(quantities[k].dimension);
+    }
+    const lowerText = text.toLowerCase();
+    const prepared: PreparedFactEntry = {
+      entry,
+      pageLabel,
+      text,
+      topicText,
+      excerpt,
+      quantities,
+      dimensions,
+      lowerText,
+      compactLowerText: lowerText.replace(/\s+/g, ''),
+      isNegative: CLAIM_NEGATION_RE.test(text),
+    };
+    preparedFacts.push(prepared);
+    for (const dim of dimensions) {
+      let bucket = factsByDimension.get(dim);
+      if (!bucket) {
+        bucket = [];
+        factsByDimension.set(dim, bucket);
+      }
+      bucket.push(prepared);
     }
   }
 
@@ -966,9 +1137,68 @@ function buildEvidenceCorpus(wiki: WikiDetail, rawDocuments: RawDocumentInput[] 
   return {
     chunksById,
     passagesIndex: indexPassages(passages),
-    factEntries,
+    preparedFacts,
+    factsByDimension,
     pageTitleBySlug,
   };
+}
+
+function getChunkQuantities(chunk: EvidenceChunk): NormalizedQuantity[] {
+  if (!chunk.quantities) {
+    chunk.quantities = extractQuantities(chunk.text);
+  }
+  return chunk.quantities;
+}
+
+function getChunkTextMeta(chunk: EvidenceChunk): { lowerText: string; compactLowerText: string; isNegative: boolean } {
+  if (chunk.lowerText === undefined) {
+    chunk.lowerText = chunk.text.toLowerCase();
+    chunk.compactLowerText = chunk.lowerText.replace(/\s+/g, '');
+    chunk.isNegative = CLAIM_NEGATION_RE.test(chunk.text);
+  }
+  return {
+    lowerText: chunk.lowerText,
+    compactLowerText: chunk.compactLowerText!,
+    isNegative: chunk.isNegative!,
+  };
+}
+
+function getCompatiblePreparedFacts(
+  corpus: IndexedEvidenceCorpus,
+  claimQty: NormalizedQuantity,
+): PreparedFactEntry[] {
+  const dim = claimQty.dimension;
+  if (dim === 'bare') {
+    const seen = new Set<PreparedFactEntry>();
+    const out: PreparedFactEntry[] = [];
+    for (const d of FACT_COUNT_DIMENSIONS) {
+      const bucket = corpus.factsByDimension.get(d);
+      if (!bucket) continue;
+      for (const f of bucket) {
+        if (!seen.has(f)) {
+          seen.add(f);
+          out.push(f);
+        }
+      }
+    }
+    return out;
+  }
+  if (FACT_COUNT_DIMENSION_SET.has(dim)) {
+    const exact = corpus.factsByDimension.get(dim);
+    const bare = corpus.factsByDimension.get('bare');
+    if (!bare) return exact ?? [];
+    if (!exact) return bare;
+    const seen = new Set<PreparedFactEntry>(exact);
+    const out = [...exact];
+    for (const f of bare) {
+      if (!seen.has(f)) {
+        seen.add(f);
+        out.push(f);
+      }
+    }
+    return out;
+  }
+  return corpus.factsByDimension.get(dim) ?? [];
 }
 
 // ── Evidence Verification Against Wiki & Raw Corpus ───────────────────────────
@@ -992,6 +1222,7 @@ function verifyAgainstCorpus(
   corpus: IndexedEvidenceCorpus,
   minContextScore: number,
 ): { status: 'verified' | 'mismatch' | 'unverified'; reason: string; expectedValue?: string; evidence?: FactCheckEvidence } {
+  const claimContext = `${claim.slideTitle} ${claim.text}`;
   const claimQuery = `${claim.text} ${claim.keywords.join(' ')} ${claim.slideTitle}`.trim();
   const bm25Hits = topPassagesScored(corpus.passagesIndex, claimQuery, 14);
   const maxBm25 = bm25Hits[0]?.score || 1;
@@ -1007,27 +1238,69 @@ function verifyAgainstCorpus(
     excerpt: string;
     bm25Norm: number;
     factEntry?: WikiFactEntry;
+    precomputedRel?: number;
+    quantities?: NormalizedQuantity[];
+    chunk?: EvidenceChunk;
+    lowerText?: string;
+    compactLowerText?: string;
+    isNegative?: boolean;
   }> = [];
 
   const seenCandidateKeys = new Set<string>();
 
-  for (const entry of corpus.factEntries) {
-    const entryTopicText = `${entry.label} ${entry.scope ?? ''} ${entry.value}`;
-    const rel = computeTopicRelevance(entry.label, `${claim.slideTitle} ${claim.text}`);
-    const revRel = computeTopicRelevance(claim.text, entryTopicText);
-    if (Math.max(rel, revRel) < 0.2) continue;
+  // For quantitative claims, only scan dimension-compatible fact entries (mathematically identical,
+  // since incompatible entries are unconditionally rejected during quantity matching below).
+  const factPool = claim.quantity ? getCompatiblePreparedFacts(corpus, claim.quantity) : corpus.preparedFacts;
+
+  // For non-quantitative claims, extract explicit standard/certification/acronym identifiers upfront
+  // so generic "认证/安全" on another standard can never falsely verify a fabricated certification,
+  // and so we can skip non-matching fact entries before running computeTopicRelevance.
+  const requiredIdentifiers: Array<string[]> = [];
+  if (!claim.quantity) {
+    for (const acr of claim.text.match(/\b(?:FDA|NMPA|HIPAA|GDPR|SOC\s*2|ISO\s*\d{4,5}|CE|GMP|CMMI\s*\d?|PCI[- ]?DSS|Class\s*(?:I{1,3}|[123]))\b/gi) ?? []) {
+      const norm = acr.toLowerCase().replace(/\s+/g, '');
+      requiredIdentifiers.push([norm, acr.toLowerCase()]);
+    }
+    if (/等保三级|三级等保/.test(claim.text)) requiredIdentifiers.push(['等保三级', '三级等保']);
+    if (/等保二级|二级等保/.test(claim.text)) requiredIdentifiers.push(['等保二级', '二级等保']);
+    if (/密评/.test(claim.text)) requiredIdentifiers.push(['密评', '商用密码应用安全性评估']);
+    if (/国密/.test(claim.text)) requiredIdentifiers.push(['国密', 'sm2', 'sm3', 'sm4']);
+  }
+
+  for (let fi = 0; fi < factPool.length; fi++) {
+    const pf = factPool[fi];
+    if (claim.quantity) {
+      if (!pf.quantities.some((q) => quantitiesCompatible(claim.quantity!, q))) continue;
+    } else if (
+      requiredIdentifiers.length > 0 &&
+      !requiredIdentifiers.every((aliases) =>
+        aliases.some((a) => pf.lowerText.includes(a) || pf.compactLowerText.includes(a)),
+      )
+    ) {
+      continue;
+    }
+    const { entry } = pf;
+    const rel = computeTopicRelevance(entry.label, claimContext);
+    const revRel = computeTopicRelevance(claim.text, pf.topicText);
+    const bestRel = Math.max(rel, revRel);
+    if (bestRel < 0.2) continue;
     const key = `fact:${entry.id}`;
     seenCandidateKeys.add(key);
     candidates.push({
       kind: 'page',
       refId: entry.pageSlug,
-      label: corpus.pageTitleBySlug.get(entry.pageSlug) ?? entry.pageSlug,
+      label: pf.pageLabel,
       locator: entry.locator,
       sourceName: entry.sourceName || undefined,
-      text: `${entry.label}${entry.scope ? `（${entry.scope}）` : ''}：${entry.value}`,
-      excerpt: `${entry.label}：${entry.value}${entry.sourceName ? ` [来源: ${entry.sourceName}${entry.locator ? ` ${entry.locator}` : ''}]` : ''}`.slice(0, 160),
-      bm25Norm: Math.max(rel, revRel),
+      text: pf.text,
+      excerpt: pf.excerpt,
+      bm25Norm: bestRel,
       factEntry: entry,
+      precomputedRel: rel,
+      quantities: pf.quantities,
+      lowerText: pf.lowerText,
+      compactLowerText: pf.compactLowerText,
+      isNegative: pf.isNegative,
     });
   }
 
@@ -1046,6 +1319,7 @@ function verifyAgainstCorpus(
       text: chunk.text,
       excerpt: chunk.excerpt,
       bm25Norm: Math.min(1, hit.score / Math.max(maxBm25, 2)),
+      chunk,
     });
   }
 
@@ -1055,7 +1329,7 @@ function verifyAgainstCorpus(
     let bestMismatch: CandidateMatch | null = null;
 
     for (const cand of candidates) {
-      const candQtys = extractQuantities(cand.text);
+      const candQtys = cand.quantities ?? (cand.chunk ? getChunkQuantities(cand.chunk) : extractQuantities(cand.text));
       if (candQtys.length === 0) continue;
 
       const compatibleQtys = candQtys.filter((q) => quantitiesCompatible(claim.quantity!, q));
@@ -1063,9 +1337,12 @@ function verifyAgainstCorpus(
 
       // Measure topical alignment between the claim and this specific evidence line/entry
       const forwardRel = computeTopicRelevance(claim.text, cand.text);
-      const reverseRel = cand.factEntry
-        ? computeTopicRelevance(cand.factEntry.label, `${claim.slideTitle} ${claim.text}`)
-        : computeTopicRelevance(cand.text, `${claim.slideTitle} ${claim.text}`);
+      const reverseRel =
+        cand.precomputedRel !== undefined
+          ? cand.precomputedRel
+          : cand.factEntry
+            ? computeTopicRelevance(cand.factEntry.label, claimContext)
+            : computeTopicRelevance(cand.text, claimContext);
       const topicScore = Math.max(forwardRel, reverseRel);
       const sourceBonus = sourceMatchesDeclared(claim.declaredSource, cand.label, cand.sourceName) ? 0.12 : 0;
       const combinedContext = topicScore * 0.72 + cand.bm25Norm * 0.28 + sourceBonus;
@@ -1154,22 +1431,28 @@ function verifyAgainstCorpus(
   let bestQualMismatch: CandidateMatch | null = null;
 
   const claimIsNegative = CLAIM_NEGATION_RE.test(claim.text);
-
-  // Extract explicit standard/certification/acronym identifiers from the claim (e.g. FDA, NMPA, HIPAA, ISO 27001, 等保三级, 密评, 国密)
-  // so generic "认证/安全" on another standard (like 等保三级) can NEVER falsely verify a fabricated certification (like FDA Class III)!
-  const requiredIdentifiers: Array<string[]> = [];
-  for (const acr of claim.text.match(/\b(?:FDA|NMPA|HIPAA|GDPR|SOC\s*2|ISO\s*\d{4,5}|CE|GMP|CMMI\s*\d?|PCI[- ]?DSS|Class\s*(?:I{1,3}|[123]))\b/gi) ?? []) {
-    const norm = acr.toLowerCase().replace(/\s+/g, '');
-    requiredIdentifiers.push([norm, acr.toLowerCase()]);
-  }
-  if (/等保三级|三级等保/.test(claim.text)) requiredIdentifiers.push(['等保三级', '三级等保']);
-  if (/等保二级|二级等保/.test(claim.text)) requiredIdentifiers.push(['等保二级', '二级等保']);
-  if (/密评/.test(claim.text)) requiredIdentifiers.push(['密评', '商用密码应用安全性评估']);
-  if (/国密/.test(claim.text)) requiredIdentifiers.push(['国密', 'sm2', 'sm3', 'sm4']);
+  const claimHasPolarityCue =
+    /(?:公有云|免费|开源|源码|定制|改造|外网|出院|cloud|free|open[- ]?source)/i.test(claim.text);
 
   for (const cand of candidates) {
-    const candLower = cand.text.toLowerCase();
-    const candCompact = candLower.replace(/\s+/g, '');
+    let candLower: string;
+    let candCompact: string;
+    let candIsNegative: boolean;
+    if (cand.lowerText !== undefined) {
+      candLower = cand.lowerText;
+      candCompact = cand.compactLowerText!;
+      candIsNegative = cand.isNegative!;
+    } else if (cand.chunk) {
+      const meta = getChunkTextMeta(cand.chunk);
+      candLower = meta.lowerText;
+      candCompact = meta.compactLowerText;
+      candIsNegative = meta.isNegative;
+    } else {
+      candLower = cand.text.toLowerCase();
+      candCompact = candLower.replace(/\s+/g, '');
+      candIsNegative = CLAIM_NEGATION_RE.test(cand.text);
+    }
+
     if (
       requiredIdentifiers.length > 0 &&
       !requiredIdentifiers.every((aliases) => aliases.some((a) => candLower.includes(a) || candCompact.includes(a)))
@@ -1178,17 +1461,16 @@ function verifyAgainstCorpus(
     }
 
     const forwardRel = computeTopicRelevance(claim.text, cand.text);
-    const reverseRel = computeTopicRelevance(cand.text, `${claim.slideTitle} ${claim.text}`);
+    const reverseRel = computeTopicRelevance(cand.text, claimContext);
     // Require meaningful forward coverage of the claim itself so slideTitle alone cannot falsely verify an unrelated claim
     if (forwardRel < Math.max(0.28, minContextScore)) continue;
     const topicScore = Math.max(forwardRel, (forwardRel + reverseRel) / 2);
     const combinedContext = topicScore * 0.7 + cand.bm25Norm * 0.3;
     if (topicScore < Math.max(0.32, minContextScore + 0.08)) continue;
 
-    const candIsNegative = CLAIM_NEGATION_RE.test(cand.text);
     const polarityOpposed =
       claimIsNegative !== candIsNegative &&
-      /(?:公有云|免费|开源|源码|定制|改造|外网|出院|cloud|free|open[- ]?source)/i.test(claim.text) &&
+      claimHasPolarityCue &&
       /(?:公有云|免费|开源|源码|定制|改造|外网|出院|cloud|free|open[- ]?source)/i.test(cand.text);
 
     const confidence = Math.min(0.94, Number((0.45 + Math.min(0.45, combinedContext * 0.5)).toFixed(2)));
@@ -1280,9 +1562,7 @@ function computeSummary(items: DeckFactCheckItem[]): DeckFactCheckSummary {
 
 const VALID_STATUSES = new Set<FactCheckStatus>(['verified', 'conflict', 'mismatch', 'redline_risk', 'unverified']);
 
-export function runDeckFactCheckSync(
-  input: Omit<RunDeckFactCheckInput, 'llmVerifier'>,
-): DeckFactCheckReport {
+export function runDeckFactCheckSync(input: FactCheckSyncInput): DeckFactCheckReport {
   const { wiki, rawDocuments = [] } = input;
   const minContextScore = input.minContextScore ?? 0.22;
 
@@ -1312,11 +1592,12 @@ export function runDeckFactCheckSync(
   const stancePage = wiki.pages.find((p) => p.slug === 'stance-and-redlines');
   const stanceMarkdown = stancePage?.markdown ?? '';
   const redlineRules = parseRedlineRules(stanceMarkdown);
+  const preparedConflicts = prepareConflicts(wiki.conflicts ?? []);
   const corpus = buildEvidenceCorpus(wiki, rawDocuments);
 
   const items: DeckFactCheckItem[] = claims.map((claim) => {
     // 1. Unresolved wiki.conflicts
-    const conflict = matchUnresolvedConflict(claim, wiki.conflicts ?? []);
+    const conflict = matchUnresolvedConflict(claim, preparedConflicts);
     if (conflict) {
       return {
         claim,
@@ -1379,9 +1660,465 @@ export function runDeckFactCheckSync(
   };
 }
 
+export const DEFAULT_FACT_CHECK_TIMEOUT_MS = 30_000;
+export const FACT_CHECK_WORKER_IDLE_TTL_MS = 30_000;
+
+export interface FactCheckWorkerStats {
+  workerExecutions: number;
+  workerSpawns: number;
+  fallbackExecutions: number;
+  activeWorker: boolean;
+  queuedJobs: number;
+}
+
+interface ElectronQuitAppLike {
+  once: (event: string, listener: () => void) => unknown;
+}
+
+interface FactCheckWorkerQueuedJob {
+  syncInput: FactCheckSyncInput;
+  locale: UiLocale;
+  signal?: AbortSignal;
+  timeoutMs: number;
+  resolve: (report: DeckFactCheckReport) => void;
+  reject: (err: Error) => void;
+  onQueuedAbort?: () => void;
+}
+
+interface ActiveFactCheckJob {
+  id: number;
+  worker: Worker;
+  job: FactCheckWorkerQueuedJob;
+  timer: ReturnType<typeof setTimeout>;
+  onAbort?: () => void;
+}
+
+interface FactCheckWorkerMessage {
+  type?: string;
+  id?: number;
+  ok?: boolean;
+  kind?: 'runtime' | string;
+  report?: DeckFactCheckReport;
+  error?: string;
+}
+
+let factCheckWorker: Worker | null = null;
+let factCheckWorkerBooted = false;
+let factCheckIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let factCheckJobSeq = 0;
+let activeFactCheckJob: ActiveFactCheckJob | null = null;
+const factCheckQueue: FactCheckWorkerQueuedJob[] = [];
+let factCheckQuitting = false;
+let factCheckProcessExitHookRegistered = false;
+const registeredQuitApps = new WeakSet<object>();
+
+const factCheckWorkerStats = {
+  workerExecutions: 0,
+  workerSpawns: 0,
+  fallbackExecutions: 0,
+};
+
+let testWorkerPathOverride: string | null | undefined = undefined;
+let testIdleTtlOverrideMs: number | undefined = undefined;
+let testElectronAppOverride: ElectronQuitAppLike | null | undefined = undefined;
+
+function makeFactCheckAbortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error) return signal.reason;
+  return Object.assign(new Error('Aborted'), { name: 'AbortError' });
+}
+
+function resolveElectronQuitApp(): ElectronQuitAppLike | null {
+  if (testElectronAppOverride !== undefined) return testElectronAppOverride;
+  if (!isMainThread || !process.versions?.electron) return null;
+  try {
+    // Dynamically look up Electron's `app` ONLY on Electron's main thread so
+    // `build/wiki-fact-check-worker.js` has zero `electron` imports.
+    const electronPkg = 'electron';
+    const mod = (require as NodeJS.Require)(electronPkg) as { app?: Partial<ElectronQuitAppLike> };
+    return mod?.app && typeof mod.app.once === 'function' ? (mod.app as ElectronQuitAppLike) : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearFactCheckIdleTimer(): void {
+  if (factCheckIdleTimer) {
+    clearTimeout(factCheckIdleTimer);
+    factCheckIdleTimer = null;
+  }
+}
+
+function scheduleFactCheckWorkerIdleTerminate(): void {
+  clearFactCheckIdleTimer();
+  if (!factCheckWorker || activeFactCheckJob || factCheckQueue.length > 0) return;
+  factCheckWorker.unref();
+  const ttlMs = testIdleTtlOverrideMs ?? FACT_CHECK_WORKER_IDLE_TTL_MS;
+  factCheckIdleTimer = setTimeout(() => {
+    factCheckIdleTimer = null;
+    if (factCheckWorker && !activeFactCheckJob && factCheckQueue.length === 0) {
+      const w = factCheckWorker;
+      factCheckWorker = null;
+      factCheckWorkerBooted = false;
+      void w.terminate().catch(() => {});
+    }
+  }, ttlMs);
+  factCheckIdleTimer.unref?.();
+}
+
+function disposeFactCheckWorkerInternal(reason: string, markQuitting: boolean): void {
+  if (markQuitting) factCheckQuitting = true;
+  clearFactCheckIdleTimer();
+  const active = activeFactCheckJob;
+  activeFactCheckJob = null;
+  if (active) {
+    clearTimeout(active.timer);
+    if (active.onAbort && active.job.signal) {
+      active.job.signal.removeEventListener('abort', active.onAbort);
+    }
+    active.job.reject(Object.assign(new Error(reason), { name: 'AbortError' }));
+  }
+  while (factCheckQueue.length > 0) {
+    const queued = factCheckQueue.shift()!;
+    if (queued.onQueuedAbort && queued.signal) {
+      queued.signal.removeEventListener('abort', queued.onQueuedAbort);
+    }
+    queued.reject(Object.assign(new Error(reason), { name: 'AbortError' }));
+  }
+  const w = factCheckWorker;
+  factCheckWorker = null;
+  factCheckWorkerBooted = false;
+  if (w) {
+    void w.terminate().catch(() => {});
+  }
+}
+
+export function disposeFactCheckWorker(): void {
+  disposeFactCheckWorkerInternal('Fact-check worker disposed', false);
+  factCheckQuitting = false;
+}
+
+export function getFactCheckWorkerStats(): FactCheckWorkerStats {
+  return {
+    workerExecutions: factCheckWorkerStats.workerExecutions,
+    workerSpawns: factCheckWorkerStats.workerSpawns,
+    fallbackExecutions: factCheckWorkerStats.fallbackExecutions,
+    activeWorker: factCheckWorker !== null,
+    queuedJobs: factCheckQueue.length + (activeFactCheckJob ? 1 : 0),
+  };
+}
+
+export function resetFactCheckWorkerStats(): void {
+  factCheckWorkerStats.workerExecutions = 0;
+  factCheckWorkerStats.workerSpawns = 0;
+  factCheckWorkerStats.fallbackExecutions = 0;
+}
+
+export function configureFactCheckWorkerForTest(
+  opts: {
+    workerPath?: string | null;
+    idleTtlMs?: number;
+    electronApp?: ElectronQuitAppLike | null;
+  } | null,
+): void {
+  disposeFactCheckWorker();
+  if (!opts) {
+    testWorkerPathOverride = undefined;
+    testIdleTtlOverrideMs = undefined;
+    testElectronAppOverride = undefined;
+    return;
+  }
+  if ('workerPath' in opts) testWorkerPathOverride = opts.workerPath;
+  if ('idleTtlMs' in opts) testIdleTtlOverrideMs = opts.idleTtlMs;
+  if ('electronApp' in opts) testElectronAppOverride = opts.electronApp;
+}
+
+function registerFactCheckQuitHooks(): void {
+  if (!isMainThread) return;
+  if (!factCheckProcessExitHookRegistered) {
+    factCheckProcessExitHookRegistered = true;
+    process.once('exit', () => {
+      disposeFactCheckWorkerInternal('Process exiting', true);
+    });
+  }
+  const electronApp = resolveElectronQuitApp();
+  if (electronApp && !registeredQuitApps.has(electronApp)) {
+    registeredQuitApps.add(electronApp);
+    const onQuit = () => disposeFactCheckWorkerInternal('Application quitting', true);
+    electronApp.once('before-quit', onQuit);
+    electronApp.once('will-quit', onQuit);
+  }
+}
+
+function resolveFactCheckWorkerPath(): string | null {
+  if (testWorkerPathOverride !== undefined) {
+    return testWorkerPathOverride && existsSync(testWorkerPathOverride) ? testWorkerPathOverride : null;
+  }
+  const candidate = path.join(__dirname, 'wiki-fact-check-worker.js');
+  return existsSync(candidate) ? candidate : null;
+}
+
+function runFallbackSync(job: FactCheckWorkerQueuedJob): void {
+  if (job.signal?.aborted) {
+    job.reject(makeFactCheckAbortError(job.signal));
+    return;
+  }
+  factCheckWorkerStats.fallbackExecutions += 1;
+  try {
+    job.resolve(runDeckFactCheckSync(job.syncInput));
+  } catch (err) {
+    job.reject(err instanceof Error ? err : new Error(String(err)));
+  }
+}
+
+function spawnPooledFactCheckWorker(workerPath: string): Worker | null {
+  registerFactCheckQuitHooks();
+  let w: Worker;
+  try {
+    w = new Worker(workerPath);
+  } catch (err) {
+    console.warn('[wiki-fact-check] Failed to spawn fact-check worker; falling back to main thread:', err);
+    return null;
+  }
+
+  let thisWorkerBooted = false;
+  factCheckWorker = w;
+  factCheckWorkerBooted = false;
+  factCheckWorkerStats.workerSpawns += 1;
+
+  const handleWorkerFailure = (errOrReason: unknown, isExitEvent: boolean) => {
+    const wasBooted = thisWorkerBooted;
+    if (factCheckWorker === w) {
+      clearFactCheckIdleTimer();
+      factCheckWorker = null;
+      factCheckWorkerBooted = false;
+    }
+    const cur = activeFactCheckJob && activeFactCheckJob.worker === w ? activeFactCheckJob : null;
+    if (cur) {
+      activeFactCheckJob = null;
+      clearTimeout(cur.timer);
+      if (cur.onAbort && cur.job.signal) {
+        cur.job.signal.removeEventListener('abort', cur.onAbort);
+      }
+      void w.terminate().catch(() => {});
+      if (!wasBooted) {
+        console.warn('[wiki-fact-check] Fact-check worker bootstrap failed; falling back to main thread:', errOrReason);
+        runFallbackSync(cur.job);
+      } else {
+        const failureErr =
+          errOrReason instanceof Error ? errOrReason : new Error(String(errOrReason || 'Fact-check worker crashed'));
+        console.error('[wiki-fact-check] Fact-check worker crashed during execution:', failureErr);
+        cur.job.reject(failureErr);
+      }
+      pumpFactCheckQueue();
+      return;
+    }
+    if (!isExitEvent) {
+      console.warn('[wiki-fact-check] Idle fact-check worker error:', errOrReason);
+    }
+  };
+
+  w.on('message', (msg: FactCheckWorkerMessage) => {
+    if (msg?.type === 'ready') {
+      thisWorkerBooted = true;
+      if (factCheckWorker === w) factCheckWorkerBooted = true;
+      return;
+    }
+    const cur = activeFactCheckJob;
+    if (!cur || cur.worker !== w || msg?.id !== cur.id) return;
+    activeFactCheckJob = null;
+    clearTimeout(cur.timer);
+    if (cur.onAbort && cur.job.signal) {
+      cur.job.signal.removeEventListener('abort', cur.onAbort);
+    }
+    thisWorkerBooted = true;
+    if (factCheckWorker === w) factCheckWorkerBooted = true;
+
+    if (msg.ok && msg.report) {
+      factCheckWorkerStats.workerExecutions += 1;
+      cur.job.resolve(msg.report);
+    } else {
+      const runtimeErr = new Error(msg?.error || 'Fact-check worker failed');
+      console.error('[wiki-fact-check] Fact-check worker runtime error (not falling back to main thread):', runtimeErr);
+      cur.job.reject(runtimeErr);
+    }
+    pumpFactCheckQueue();
+  });
+
+  w.on('error', (err) => {
+    handleWorkerFailure(err, false);
+  });
+
+  w.on('exit', (code) => {
+    handleWorkerFailure(new Error(`Fact-check worker exited with code ${code}`), true);
+  });
+
+  return w;
+}
+
+function pumpFactCheckQueue(): void {
+  if (activeFactCheckJob) return;
+
+  while (factCheckQueue.length > 0) {
+    const job = factCheckQueue.shift()!;
+    if (job.onQueuedAbort && job.signal) {
+      job.signal.removeEventListener('abort', job.onQueuedAbort);
+      job.onQueuedAbort = undefined;
+    }
+    if (job.signal?.aborted) {
+      job.reject(makeFactCheckAbortError(job.signal));
+      continue;
+    }
+    if (factCheckQuitting) {
+      job.reject(makeFactCheckAbortError());
+      continue;
+    }
+
+    const workerPath = resolveFactCheckWorkerPath();
+    if (!workerPath) {
+      runFallbackSync(job);
+      continue;
+    }
+
+    const w = factCheckWorker ?? spawnPooledFactCheckWorker(workerPath);
+    if (!w) {
+      runFallbackSync(job);
+      continue;
+    }
+
+    clearFactCheckIdleTimer();
+    w.ref();
+
+    const id = ++factCheckJobSeq;
+    const onTimeout = () => {
+      if (!activeFactCheckJob || activeFactCheckJob.id !== id) return;
+      const cur = activeFactCheckJob;
+      activeFactCheckJob = null;
+      if (cur.onAbort && cur.job.signal) {
+        cur.job.signal.removeEventListener('abort', cur.onAbort);
+      }
+      if (factCheckWorker === w) {
+        clearFactCheckIdleTimer();
+        factCheckWorker = null;
+        factCheckWorkerBooted = false;
+      }
+      void w.terminate().catch(() => {});
+      const timeoutErr = new Error(`Fact-check worker timed out after ${job.timeoutMs}ms`);
+      console.error('[wiki-fact-check]', timeoutErr.message);
+      cur.job.reject(timeoutErr);
+      pumpFactCheckQueue();
+    };
+
+    const timer = setTimeout(onTimeout, job.timeoutMs);
+    timer.unref?.();
+
+    const onAbort = job.signal
+      ? () => {
+          if (!activeFactCheckJob || activeFactCheckJob.id !== id) return;
+          const cur = activeFactCheckJob;
+          activeFactCheckJob = null;
+          clearTimeout(cur.timer);
+          if (factCheckWorker === w) {
+            clearFactCheckIdleTimer();
+            factCheckWorker = null;
+            factCheckWorkerBooted = false;
+          }
+          void w.terminate().catch(() => {});
+          cur.job.reject(makeFactCheckAbortError(job.signal));
+          pumpFactCheckQueue();
+        }
+      : undefined;
+
+    if (onAbort && job.signal) {
+      job.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    activeFactCheckJob = { id, worker: w, job, timer, onAbort };
+
+    try {
+      w.postMessage({ id, input: job.syncInput, locale: job.locale });
+    } catch (err) {
+      const cur = activeFactCheckJob;
+      activeFactCheckJob = null;
+      clearTimeout(cur.timer);
+      if (cur.onAbort && cur.job.signal) {
+        cur.job.signal.removeEventListener('abort', cur.onAbort);
+      }
+      const postErr = err instanceof Error ? err : new Error(String(err));
+      console.error('[wiki-fact-check] Failed to dispatch job to fact-check worker:', postErr);
+      cur.job.reject(postErr);
+      continue;
+    }
+
+    return;
+  }
+
+  if (factCheckWorker && !activeFactCheckJob && factCheckQueue.length === 0) {
+    scheduleFactCheckWorkerIdleTerminate();
+  }
+}
+
+async function runDeckFactCheckCoreOffThread(
+  syncInput: FactCheckSyncInput,
+  opts?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<DeckFactCheckReport> {
+  const signal = opts?.signal;
+  if (signal?.aborted) {
+    throw makeFactCheckAbortError(signal);
+  }
+  if (!isMainThread) {
+    return runDeckFactCheckSync(syncInput);
+  }
+  if (factCheckQuitting) {
+    throw makeFactCheckAbortError();
+  }
+  const workerPath = resolveFactCheckWorkerPath();
+  if (!workerPath) {
+    factCheckWorkerStats.fallbackExecutions += 1;
+    return runDeckFactCheckSync(syncInput);
+  }
+
+  const rawTimeout = opts?.timeoutMs;
+  const timeoutMs =
+    typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? Math.floor(rawTimeout)
+      : DEFAULT_FACT_CHECK_TIMEOUT_MS;
+  const locale = uiLocale();
+
+  return await new Promise<DeckFactCheckReport>((resolve, reject) => {
+    const queuedJob: FactCheckWorkerQueuedJob = {
+      syncInput,
+      locale,
+      signal,
+      timeoutMs,
+      resolve,
+      reject,
+    };
+    if (signal) {
+      const onQueuedAbort = () => {
+        const idx = factCheckQueue.indexOf(queuedJob);
+        if (idx >= 0) {
+          factCheckQueue.splice(idx, 1);
+          reject(makeFactCheckAbortError(signal));
+        }
+      };
+      queuedJob.onQueuedAbort = onQueuedAbort;
+      signal.addEventListener('abort', onQueuedAbort, { once: true });
+    }
+    factCheckQueue.push(queuedJob);
+    pumpFactCheckQueue();
+  });
+}
+
 export async function runDeckFactCheck(input: RunDeckFactCheckInput): Promise<DeckFactCheckReport> {
-  const report = runDeckFactCheckSync(input);
-  if (!input.llmVerifier || report.items.length === 0) {
+  const { llmVerifier, signal, timeoutMs, ...syncInput } = input;
+  if (signal?.aborted) {
+    throw makeFactCheckAbortError(signal);
+  }
+  const report = await runDeckFactCheckCoreOffThread(syncInput, { signal, timeoutMs });
+  if (signal?.aborted) {
+    throw makeFactCheckAbortError(signal);
+  }
+  if (!llmVerifier || report.items.length === 0) {
     return report;
   }
 
@@ -1389,7 +2126,7 @@ export async function runDeckFactCheck(input: RunDeckFactCheckInput): Promise<De
   const stanceMarkdown = stancePage && !isWikiPagePlaceholder(stancePage.markdown) ? stancePage.markdown : '';
 
   try {
-    const refinements = await input.llmVerifier({
+    const refinements = await llmVerifier({
       wiki: { id: input.wiki.id, name: input.wiki.name },
       stanceMarkdown,
       items: report.items,

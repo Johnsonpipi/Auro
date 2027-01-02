@@ -1,0 +1,255 @@
+/* Shared slash-command menu, inline /template token, composer footer, and delivery-card
+   multi-action styles extracted so SlashCommandMenu and ChatMessageRow do not pull in
+   the full templates.css (55.8 KB) stylesheet. */
+
+.studio-slash-menu {
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--app-scrollbar-thumb, rgba(15, 23, 42, 0.16)) transparent;
+  z-index: 40;
+  background: var(--popover, var(--card, #ffffff));
+  border: 1px solid var(--contrast-border, rgba(15, 23, 42, 0.1));
+  border-radius: 9px;
+  padding: 4px;
+  box-shadow: var(--shadow-lg, 0 8px 24px rgba(15, 23, 42, 0.1));
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.studio-slash-item {
+  flex: none;
+  width: 100%;
+  height: 30px;
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  color: var(--contrast-foreground, #16181d);
+  transition: background 0.1s ease;
+}
+
+.studio-slash-item:hover:not(.is-active) {
+  background: var(--studio-hover-surface, rgba(15, 23, 42, 0.055));
+}
+
+.studio-slash-item.is-active {
+  background: var(--sel-bg);
+  color: var(--sel-fg);
+}
+
+.studio-slash-item.is-active .studio-slash-item__cmd {
+  color: var(--sel-icon);
+}
+
+.studio-slash-item__icon {
+  display: inline-flex;
+  flex: 0 0 16px;
+  color: var(--context-chip-doc-slides, #c65a21);
+}
+
+.studio-slash-item__cmd {
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--contrast-foreground, #16181d);
+  flex-shrink: 0;
+}
+
+.studio-slash-item__desc {
+  font-size: 12px;
+  color: var(--contrast-muted-foreground, #646b7a);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-hub-input-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+}
+
+.studio-hub-input-row .studio-hub-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.studio-slash-token {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 5px 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--primary, #1a56c2) 14%, transparent);
+  color: var(--primary, #1a56c2);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  flex-shrink: 0;
+  user-select: none;
+  cursor: pointer;
+  transition: background 0.12s ease;
+  max-width: min(240px, 90%);
+}
+
+.studio-slash-token > svg {
+  flex: none;
+}
+
+.studio-slash-token > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.studio-slash-token:hover {
+  background: color-mix(in srgb, var(--primary, #1a56c2) 22%, transparent);
+}
+
+.studio-slash-token__rm {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.65;
+}
+
+.studio-slash-token:hover .studio-slash-token__rm {
+  opacity: 1;
+}
+
+.studio-hub-style-item__meta {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--contrast-muted-foreground);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.studio-hub-engine-btn__label {
+  display: inline-block;
+  max-width: 220px;
+  line-height: 1.45;
+  padding: 2px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-hub-model-menu .studio-hub-style-item__label {
+  line-height: 1.45;
+  padding: 2px 0;
+}
+
+.studio-composer-footer {
+  gap: 6px;
+}
+
+.studio-composer-tools {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.studio-composer-tool {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.studio-composer-tool__model {
+  display: inline-block;
+  max-width: 96px;
+  line-height: 1.45;
+  padding: 2px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-composer-context {
+  flex-shrink: 0;
+}
+
+.studio-delivery-card__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.studio-delivery-card__actions .studio-delivery-cta.is-accent {
+  width: auto;
+  flex: 1 1 132px;
+  min-width: 0;
+}
+
+.studio-delivery-cta.is-secondary {
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--contrast-muted-foreground, #71717a);
+}
+
+.studio-delivery-cta.is-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--contrast-foreground, #18181b) 6%, transparent);
+  color: var(--contrast-foreground, #18181b);
+}
+
+.studio-delivery-cta.is-secondary:focus-visible {
+  outline: 2px solid var(--ring, #1a56c2);
+  outline-offset: 2px;
+}
+
+.studio-hub-model-menu {
+  width: 248px;
+  max-width: min(280px, calc(100vw - 40px));
+}
+
+.studio-hub-menu-sec {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 9px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--contrast-muted-foreground);
+}
+
+.studio-hub-menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--contrast-border);
+}
+
+.studio-hub-model-list {
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.studio-hub-model-empty {
+  padding: 4px 9px 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--contrast-muted-foreground);
+}

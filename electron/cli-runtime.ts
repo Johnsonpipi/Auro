@@ -49,8 +49,26 @@ function compareVersionDesc(a: string, b: string): number {
   return b.localeCompare(a);
 }
 
+const CLI_ENV_CACHE_TTL_MS = 5 * 60_000;
+const CLI_ENV_CACHE_MAX_ENTRIES = 64;
+
+const nvmBinDirCache = new Map<string, { dirs: string[]; expiresAt: number }>();
+const realBinDirCache = new Map<string, { dir: string; expiresAt: number }>();
+const builtCliEnvPathCache = new Map<string, { pathValue: string; noProxy: string; expiresAt: number }>();
+
+export function invalidateCliEnvCaches(): void {
+  nvmBinDirCache.clear();
+  realBinDirCache.clear();
+  builtCliEnvPathCache.clear();
+}
+
 function discoverNodeVersionManagerBinDirs(home: string): string[] {
   if (!home) return [];
+  const now = Date.now();
+  const cached = nvmBinDirCache.get(home);
+  if (cached && cached.expiresAt > now) {
+    return cached.dirs;
+  }
   const out: string[] = [];
 
   const scanVersioned = (root: string, subpath: string) => {
@@ -79,6 +97,11 @@ function discoverNodeVersionManagerBinDirs(home: string): string[] {
   scanVersioned(path.join(home, '.fnm/node-versions'), 'installation/bin');
   scanVersioned(path.join(home, '.local/share/fnm/node-versions'), 'installation/bin');
 
+  if (nvmBinDirCache.size >= CLI_ENV_CACHE_MAX_ENTRIES) {
+    const oldest = nvmBinDirCache.keys().next().value;
+    if (oldest !== undefined) nvmBinDirCache.delete(oldest);
+  }
+  nvmBinDirCache.set(home, { dirs: out, expiresAt: now + CLI_ENV_CACHE_TTL_MS });
   return out;
 }
 
@@ -303,6 +326,27 @@ export function buildCliCandidatePaths(
   return candidates;
 }
 
+function cachedRealBinDir(binPath: string, platform: NodeJS.Platform, pathApi: typeof path.posix | typeof path.win32): string {
+  if (!binPath || platform !== process.platform) return '';
+  const now = Date.now();
+  const cached = realBinDirCache.get(binPath);
+  if (cached && cached.expiresAt > now) {
+    return cached.dir;
+  }
+  let dir = '';
+  try {
+    dir = pathApi.dirname(realpathSync(binPath));
+  } catch {
+    dir = '';
+  }
+  if (realBinDirCache.size >= CLI_ENV_CACHE_MAX_ENTRIES) {
+    const oldest = realBinDirCache.keys().next().value;
+    if (oldest !== undefined) realBinDirCache.delete(oldest);
+  }
+  realBinDirCache.set(binPath, { dir, expiresAt: now + CLI_ENV_CACHE_TTL_MS });
+  return dir;
+}
+
 export function buildCliEnv(binPath: string, opts?: BuildCliEnvOptions): NodeJS.ProcessEnv {
   const platform = opts?.platform ?? process.platform;
   const pathApi = getPlatformPathApi(platform);
@@ -310,20 +354,6 @@ export function buildCliEnv(binPath: string, opts?: BuildCliEnvOptions): NodeJS.
   const env: NodeJS.ProcessEnv = { ...(opts?.baseEnv ?? process.env) };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.NODE_OPTIONS;
-
-  let realBinDir = '';
-  if (binPath && platform === process.platform) {
-    try {
-      realBinDir = pathApi.dirname(realpathSync(binPath));
-    } catch {
-      realBinDir = '';
-    }
-  }
-  const extraDirs = [
-    binPath ? pathApi.dirname(binPath) : '',
-    realBinDir,
-    ...getCliExtraDirs(platform, env, opts?.homeDir),
-  ].filter(Boolean);
 
   const existingRaw = readEnvPathValue(env);
   if (platform === 'win32') {
@@ -333,6 +363,39 @@ export function buildCliEnv(binPath: string, opts?: BuildCliEnvOptions): NodeJS.
       }
     }
   }
+
+  const home =
+    opts?.homeDir ??
+    (platform === 'win32' ? env.USERPROFILE || env.HOME || '' : env.HOME || '');
+  const cacheKey = [
+    platform,
+    binPath,
+    home,
+    existingRaw,
+    env.NO_PROXY ?? '',
+    env.no_proxy ?? '',
+    platform === 'win32' ? env.APPDATA ?? '' : '',
+    platform === 'win32' ? env.LOCALAPPDATA ?? '' : '',
+    platform === 'win32' ? env.NVM_SYMLINK ?? '' : '',
+    platform === 'win32' ? env.FNM_MULTISHELL_PATH ?? '' : '',
+  ].join('\0');
+
+  const now = Date.now();
+  const cached = builtCliEnvPathCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    env.PATH = cached.pathValue;
+    env.NO_PROXY = cached.noProxy;
+    env.no_proxy = cached.noProxy;
+    return env;
+  }
+
+  const realBinDir = cachedRealBinDir(binPath, platform, pathApi);
+  const extraDirs = [
+    binPath ? pathApi.dirname(binPath) : '',
+    realBinDir,
+    ...getCliExtraDirs(platform, env, opts?.homeDir),
+  ].filter(Boolean);
+
   const existing = existingRaw.split(delimiter).filter(Boolean);
   const merged: string[] = [];
   const seen = new Set<string>();
@@ -343,9 +406,16 @@ export function buildCliEnv(binPath: string, opts?: BuildCliEnvOptions): NodeJS.
       merged.push(dir);
     }
   }
-  env.PATH = merged.join(delimiter);
-
+  const pathValue = merged.join(delimiter);
   const noProxy = mergeNoProxy(env.NO_PROXY, env.no_proxy);
+
+  if (builtCliEnvPathCache.size >= CLI_ENV_CACHE_MAX_ENTRIES) {
+    const oldest = builtCliEnvPathCache.keys().next().value;
+    if (oldest !== undefined) builtCliEnvPathCache.delete(oldest);
+  }
+  builtCliEnvPathCache.set(cacheKey, { pathValue, noProxy, expiresAt: now + CLI_ENV_CACHE_TTL_MS });
+
+  env.PATH = pathValue;
   env.NO_PROXY = noProxy;
   env.no_proxy = noProxy;
   return env;

@@ -1,14 +1,13 @@
 // Base stylesheet first, then shared design tokens, then component modules, and unified theme overrides last.
 import { tr, subscribeUiLocale } from '../../electron/i18n';
-import { displayStyle, displayPlaybook } from '../../electron/studio-locale';
+import { displayStyle, displayPlaybook, hasStudioEnglish, registerStudioEnglish } from '../../electron/studio-locale';
 import './prep.css';
 import './studio/studio-tokens.css';
 
 import { RiLoader4Line } from '@remixicon/react';
 import { App as AntApp, Button, ConfigProvider, Tooltip } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import enUS from 'antd/locale/en_US';
-import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useUiLocale } from '../shared/useUiLocale';
 import type {
@@ -26,12 +25,18 @@ import type {
   WikiState,
 } from '../../electron/types';
 import { mergeProjectProposals } from '../../electron/project-proposals';
-import { api, initUiLocale } from '../api';
+import {
+  api,
+  fetchStudioStateShared,
+  initUiLocale,
+  initUiLocaleSync,
+  invalidateStudioStateCache,
+  registerLocaleAddonLoader,
+} from '../api';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
-import { hasBlockingOverlayOpen } from '../shared/overlayGuard';
+import { hasBlockingOverlayOpen, isOverlayElementVisible } from '../shared/overlayGuard';
 import { AssetLibraryProvider, useAssetLibraryContext } from './assets/AssetLibraryContext';
 import type { AssetsFocusRequest } from './assets/AssetsPage';
-import { GlobalSearch } from './GlobalSearch';
 import { detectAppPlatform, formatShortcutLabel, isWindowsChrome } from '../shared/platform';
 import { deckTitle, isPdfPath, showsDeck } from '../../electron/deck-match';
 import type { DeckWorkbenchHandle } from './DeckWorkbenchPage';
@@ -67,13 +72,93 @@ import './shared/overview.css';
 
 import type { DesignLibraryTab } from './DesignLibraryPage';
 
-const StudioPage = lazy(() => import('./StudioPage').then((m) => ({ default: m.StudioPage })));
+const StudioPage = lazy(() => import('./studio/StudioHubRoute').then((m) => ({ default: m.StudioHubRoute })));
+const GlobalSearch = lazy(() => import('./GlobalSearch').then((m) => ({ default: m.GlobalSearch })));
 const DesignLibraryPage = lazy(() => import('./DesignLibraryPage').then((m) => ({ default: m.DesignLibraryPage })));
 const LivePage = lazy(() => import('./LivePage').then((m) => ({ default: m.LivePage })));
 const WikiPage = lazy(() => import('./WikiPage').then((m) => ({ default: m.WikiPage })));
 const DeckWorkbenchPage = lazy(() => import('./DeckWorkbenchPage').then((m) => ({ default: m.DeckWorkbenchPage })));
 const PrepWait = lazy(() => import('./PrepWait').then((m) => ({ default: m.PrepWait })));
 const SettingsModal = lazy(() => import('./SettingsPage').then((m) => ({ default: m.SettingsModal })));
+
+let loadedAntdEnUS: typeof zhCN | null = null;
+registerLocaleAddonLoader(async (loc) => {
+  if (loc !== 'en') return;
+  const tasks: Array<Promise<void>> = [];
+  if (!hasStudioEnglish()) {
+    tasks.push(
+      import('../../electron/locales/studio-en')
+        .then((mod) => {
+          registerStudioEnglish({ styles: mod.styles, layouts: mod.layouts, playbooks: mod.playbooks });
+        })
+        .catch((err) => {
+          console.error('[i18n] failed to load studio English catalog:', err);
+        }),
+    );
+  }
+  if (!loadedAntdEnUS) {
+    tasks.push(
+      import('antd/locale/en_US')
+        .then((mod) => {
+          loadedAntdEnUS = mod.default;
+        })
+        .catch((err) => {
+          console.error('[i18n] failed to load AntD en_US locale:', err);
+        }),
+    );
+  }
+  if (tasks.length > 0) await Promise.all(tasks);
+});
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i];
+    if (!Object.prototype.hasOwnProperty.call(objB, k) || !deepEqual(objA[k], objB[k])) return false;
+  }
+  return true;
+}
+
+// Isolates AssetLibraryContext subscription inside GlobalSearch so root Prep never re-renders on asset updates.
+function GlobalSearchHost(props: Omit<ComponentProps<typeof GlobalSearch>, 'assets'>) {
+  const { assets } = useAssetLibraryContext();
+  return (
+    <Suspense fallback={null}>
+      <GlobalSearch {...props} assets={assets} />
+    </Suspense>
+  );
+}
+
+// Isolates AssetLibraryContext.refresh inside the mounted SettingsModal so root Prep stays unsubscribed.
+function SettingsModalHost(
+  props: Omit<ComponentProps<typeof SettingsModal>, 'onDataChanged'> & {
+    onDataChanged(cat: import('../../electron/types').StorageCleanupCategory | 'allCaches', refreshAssets: () => Promise<void>): void;
+  },
+) {
+  const { refresh } = useAssetLibraryContext();
+  const { onDataChanged, ...rest } = props;
+  const handleDataChanged = useCallback(
+    (cat: import('../../electron/types').StorageCleanupCategory | 'allCaches') => {
+      onDataChanged(cat, refresh);
+    },
+    [onDataChanged, refresh],
+  );
+  return <SettingsModal {...rest} onDataChanged={handleDataChanged} />;
+}
 
 function cleanPrepError(err: unknown): string {
   return String(err instanceof Error ? err.message : err ?? tr('操作失败')).replace(
@@ -335,7 +420,6 @@ function Prep() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [knowledgeTarget, setKnowledgeTarget] = useState<WikiSearchHit | null>(null);
   const [meetingOpenSeq, setMeetingOpenSeq] = useState(0);
-  const { assets: libraryAssets, refresh: refreshAssets } = useAssetLibraryContext();
   const [assetFocusRequest, setAssetFocusRequest] = useState<AssetsFocusRequest | null>(null);
   const assetFocusSeqRef = useRef(0);
   const consumeAssetFocusRequest = useCallback((seq: number) => {
@@ -488,14 +572,25 @@ function Prep() {
       setCoachListening((prev) => (prev === next ? prev : next));
     };
 
+    const applyLive = (next: LiveState) => {
+      setLive((prev) => (deepEqual(prev, next) ? prev : next));
+    };
+
     const offPrep = api.onPrepState((next) => {
       gotPrep = true;
       setLoadError(null);
       setState(next);
     });
+    const offAppNotice = api.onAppNotice?.((notice) => {
+      if (!notice || typeof notice.seq !== 'number') return;
+      if (lastNotice.current === null) lastNotice.current = 0;
+      if (notice.seq <= lastNotice.current) return;
+      lastNotice.current = notice.seq;
+      message.open({ type: notice.kind, content: notice.text, duration: notice.kind === 'error' ? 6 : 3 });
+    });
     const offLive = api.onLiveState((next) => {
       gotLive = true;
-      setLive(next);
+      applyLive(next);
     });
     const offMeeting = api.onMeetingState((next) => {
       gotMeeting = true;
@@ -504,6 +599,7 @@ function Prep() {
     const offStudioProgress = api.onStudioProgress((p) => setStudioRunning(p.running));
     const offStudioState = api.onStudioState((st) => {
       gotStudio = true;
+      invalidateStudioStateCache();
       setStudioRunning(st.running);
       setActiveStudioId(st.project?.id ?? null);
       syncStudioMeta(st.projects, st.catalogs, st.playbooks);
@@ -544,7 +640,7 @@ function Prep() {
     api
       .getLiveState()
       .then((next) => {
-        if (!cancelled && !gotLive) setLive(next);
+        if (!cancelled && !gotLive) applyLive(next);
       })
       .catch(() => {});
     void api.refreshPresentations().catch(() => {});
@@ -554,8 +650,7 @@ function Prep() {
         if (!cancelled && !gotMeeting) updateListening(next);
       })
       .catch(() => {});
-    api
-      .getStudioState()
+    fetchStudioStateShared()
       .then((st) => {
         if (cancelled || gotStudio) return;
         setStudioRunning(st.running);
@@ -579,6 +674,7 @@ function Prep() {
     return () => {
       cancelled = true;
       offPrep();
+      offAppNotice?.();
       offLive();
       offMeeting();
       offStudioProgress();
@@ -588,7 +684,7 @@ function Prep() {
       offMaximized?.();
       window.removeEventListener('focus', onFocus);
     };
-  }, [syncStudioMeta]);
+  }, [syncStudioMeta, message]);
 
   // Each notice from the main process shows once as a toast; the one present at startup is old news.
   useEffect(() => {
@@ -598,7 +694,7 @@ function Prep() {
       lastNotice.current = notice?.seq ?? 0;
       return;
     }
-    if (notice && notice.seq !== lastNotice.current) {
+    if (notice && notice.seq > lastNotice.current) {
       lastNotice.current = notice.seq;
       message.open({ type: notice.kind, content: notice.text, duration: notice.kind === 'error' ? 6 : 3 });
     }
@@ -960,6 +1056,17 @@ function Prep() {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === ',') {
+        if (lengthAsk) return;
+        if (settingsOpen) {
+          const hasNestedModal = Array.from(
+            document.querySelectorAll(
+              '.global-search[open], .tpl-modal-backdrop, .ast-modal-backdrop, .wk-ed-sheet-backdrop, .ant-modal-wrap:not([style*="display: none"]), .ant-modal-root .ant-modal, .ant-drawer-open',
+            ),
+          ).some((el) => isOverlayElementVisible(el));
+          if (hasNestedModal) return;
+        } else if (hasBlockingOverlayOpen({ includePopups: false })) {
+          return;
+        }
         e.preventDefault();
         setSettingsOpen((prev) => !prev);
         return;
@@ -969,13 +1076,7 @@ function Prep() {
       if (target?.closest('input, textarea, [contenteditable], .ant-select, .ant-popover, .ant-modal, .ant-dropdown, .ant-drawer')) return;
       // Not while editing a script inline, where ⌘↩ / Ctrl+Enter saves.
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === 'Enter' && inDeck && deck && !deckEditing) {
-        if (
-          document.querySelector(
-            '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .tpl-modal-backdrop, .settings-modal-backdrop, .wk-ed-sheet-backdrop',
-          )
-        ) {
-          return;
-        }
+        if (hasBlockingOverlayOpen()) return;
         e.preventDefault();
         const fromSlide = e.shiftKey ? 1 : (slide?.index ?? 1);
         void deckWorkbenchRef.current?.flushDirtyScripts().finally(() => {
@@ -984,19 +1085,13 @@ function Prep() {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (
-        live.stageActive &&
-        e.key === 'Escape' &&
-        !e.defaultPrevented &&
-        !document.querySelector(
-          '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ast-select-menu, .tpl-modal-backdrop, .ast-modal-backdrop, .settings-modal-backdrop, .wk-ed-sheet-backdrop',
-        )
-      ) {
+      if (live.stageActive && e.key === 'Escape' && !e.defaultPrevented && !hasBlockingOverlayOpen()) {
         e.preventDefault();
         api.closeStage();
         return;
       }
       if (!inDeck || !deck || !slide || deckEditing) return;
+      if (hasBlockingOverlayOpen()) return;
       const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
       if (step) {
         e.preventDefault();
@@ -1007,7 +1102,7 @@ function Prep() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [inDeck, deck, slide, deckEditing, settingsOpen, live.stageActive]);
+  }, [inDeck, deck, slide, deckEditing, settingsOpen, lengthAsk, live.stageActive]);
 
   const presentations = state?.presentations ?? [];
   const { sideProjectNodes, uncategorizedSideProposals, allProposals } = useMemo(
@@ -1496,8 +1591,7 @@ function Prep() {
 
   const refreshAllLists = useCallback(() => {
     fetchDecks();
-    api
-      .getStudioState()
+    fetchStudioStateShared({ force: true })
       .then((st) => {
         setStudioRunning(st.running);
         syncStudioMeta(st.projects, st.catalogs, st.playbooks);
@@ -1563,8 +1657,8 @@ function Prep() {
           setSession(uiKey, { ...(prevUi ?? {}), rightTab: 'chat' });
         }
         try {
-          await api.studioOpenProject(studioId);
-          if (seq !== navReqSeqRef.current) return;
+          const opened = await api.studioOpenProject(studioId);
+          if (seq !== navReqSeqRef.current || opened === false) return;
           setSettingsOpen(false);
           setActiveStudioId(studioId);
           setStudioLaunchRequest(null);
@@ -1738,6 +1832,100 @@ function Prep() {
 
   const handleOpenTemplates = useCallback(() => navigate('templates'), [navigate]);
 
+  const handleDesignLibraryTabChange = useCallback(
+    (nextTab: DesignLibraryTab) => {
+      setDesignLibraryTab(nextTab);
+      setPage(nextTab);
+    },
+    [setDesignLibraryTab],
+  );
+
+  const handleUseStyleForNewPpt = useCallback((styleId: import('../../electron/types').PptStyleId) => {
+    writeLocal(PERSIST_KEYS.studioPreferredStyle, styleId);
+    setStudioLaunchRequest(null);
+    setStudioReturnProjectId(null);
+    setStudioOpenInWorkbench(false);
+    setStudioHubTrigger((n) => n + 1);
+    setPage('studio');
+  }, []);
+
+  const handleOpenDesignStudioProject = useCallback(
+    (studioId: string, wikiId?: string | null) => {
+      void openStudioProposal(studioId, wikiId ?? null);
+    },
+    [openStudioProposal],
+  );
+
+  const handleStatusAdjustHud = useCallback(() => {
+    setStatusOpen(false);
+    openSettings('hud');
+  }, [openSettings]);
+
+  const handleStatusJumpTo = useCallback(
+    (index: number) => {
+      setStatusOpen(false);
+      confirmLeave(() => {
+        setPage('deck');
+        setSelectedAndPersist(index);
+      });
+    },
+    [confirmLeave, setSelectedAndPersist],
+  );
+
+  const handleCloseSearch = useCallback(() => setSearchOpen(false), []);
+  const handleCloseSettings = useCallback(() => setSettingsOpen(false), []);
+
+  const handleSettingsDataChanged = useCallback(
+    (cat: import('../../electron/types').StorageCleanupCategory | 'allCaches', refreshAssets: () => Promise<void>) => {
+      clearPersistenceForStorageCategory(cat);
+      if (cat === 'decks' || cat === 'allCaches') {
+        clearPdfCoverCache();
+      }
+      if (cat === 'decks' && page === 'deck') {
+        setDeckEditing(false);
+        setPage('wiki');
+      }
+      if (cat === 'decks' || cat === 'studio' || cat === 'wikis' || cat === 'customStyles' || cat === 'meetings') {
+        refreshAllLists();
+      }
+      if (cat === 'assetLibrary' || cat === 'wikis' || cat === 'allCaches') {
+        void refreshAssets();
+      }
+    },
+    [page, refreshAllLists],
+  );
+
+  const statusDeck = deckReady ? deck : null;
+  const statusPanelElement = useMemo(
+    () =>
+      settings ? (
+        <StatusPanel
+          live={live}
+          settings={settings}
+          deck={statusDeck}
+          progress={progress}
+          preparing={preparing}
+          stopping={stopping}
+          onToggleHud={toggleHud}
+          onAdjustHud={handleStatusAdjustHud}
+          onStop={stop}
+          onJumpTo={handleStatusJumpTo}
+        />
+      ) : null,
+    [
+      live,
+      settings,
+      statusDeck,
+      progress,
+      preparing,
+      stopping,
+      toggleHud,
+      handleStatusAdjustHud,
+      stop,
+      handleStatusJumpTo,
+    ],
+  );
+
   // The bottom of the sidebar: calm truthful prompter & topology status (spinner only while generating).
   const status = useMemo<StatusSummary>(() => {
     if (!settings) return { tone: 'ok', code: 'ready', detail: '', title: '' };
@@ -1792,10 +1980,7 @@ function Prep() {
       >
         <DesignLibraryPage
           activeTab={page}
-          onTabChange={(nextTab) => {
-            setDesignLibraryTab(nextTab);
-            setPage(nextTab);
-          }}
+          onTabChange={handleDesignLibraryTabChange}
           catalogs={studioCatalogs}
           projects={studioProjects}
           hasKey={studioHasKey}
@@ -1807,19 +1992,12 @@ function Prep() {
           onCollapseMini={collapseToMini}
           onOpenSettings={openEngineSettings}
           onPlaybooksChanged={refreshStudioPlaybooks}
-          onUseStyleForNewPpt={(styleId) => {
-            writeLocal(PERSIST_KEYS.studioPreferredStyle, styleId);
-            setStudioLaunchRequest(null);
-            setStudioReturnProjectId(null);
-            setStudioOpenInWorkbench(false);
-            setStudioHubTrigger((n) => n + 1);
-            setPage('studio');
-          }}
+          onUseStyleForNewPpt={handleUseStyleForNewPpt}
           onOpenTemplateWorkbench={openTemplateWorkbench}
           wikis={wikiState.wikis}
           focusRequest={assetFocusRequest}
           onConsumeFocusRequest={consumeAssetFocusRequest}
-          onOpenStudioProject={(studioId, wikiId) => void openStudioProposal(studioId, wikiId ?? null)}
+          onOpenStudioProject={handleOpenDesignStudioProject}
         />
       </div>
     );
@@ -2042,12 +2220,11 @@ function Prep() {
           setSearchOpen(false);
           message.error(tr('暂时无法打开全局搜索，请稍后重试'));
         }}>
-          <GlobalSearch
+          <GlobalSearchHost
             wikis={wikiState.wikis}
             proposals={allProposals}
             meetings={searchMeetings.current}
-            assets={libraryAssets}
-            onClose={() => setSearchOpen(false)}
+            onClose={handleCloseSearch}
             onNavigate={navigate}
             onSettings={openSettings}
             onImport={handleOpenFile}
@@ -2088,29 +2265,7 @@ function Prep() {
         onStatusOpenChange={setStatusOpen}
         onToggleHud={toggleHud}
         onCollapseMini={collapseToMini}
-        statusPanel={
-          <StatusPanel
-            live={live}
-            settings={settings}
-            deck={deckReady ? deck : null}
-            progress={progress}
-            preparing={preparing}
-            stopping={stopping}
-            onToggleHud={toggleHud}
-            onAdjustHud={() => {
-              setStatusOpen(false);
-              openSettings('hud');
-            }}
-            onStop={stop}
-            onJumpTo={(index) => {
-              setStatusOpen(false);
-              confirmLeave(() => {
-                setPage('deck');
-                setSelectedAndPersist(index);
-              });
-            }}
-          />
-        }
+        statusPanel={statusPanelElement}
         onNavigate={navigate}
         onOpenProject={openProjectSpace}
         onQuickCreateProject={quickCreateProject}
@@ -2136,7 +2291,7 @@ function Prep() {
         {mainInner}
       </div>
       {settingsOpen && (
-        <SettingsErrorBoundary resetKey={settingsTab} onClose={() => setSettingsOpen(false)}>
+        <SettingsErrorBoundary resetKey={settingsTab} onClose={handleCloseSettings}>
           <Suspense
             fallback={
               <div
@@ -2149,7 +2304,7 @@ function Prep() {
               </div>
             }
           >
-            <SettingsModal
+            <SettingsModalHost
               open={settingsOpen}
               settings={settings}
               tab={settingsTab}
@@ -2158,26 +2313,11 @@ function Prep() {
               catalogs={studioCatalogs}
               studioRunning={studioRunning}
               onTab={handleSettingsTab}
-              onClose={() => setSettingsOpen(false)}
+              onClose={handleCloseSettings}
               onConfirmLeave={confirmLeaveAsync}
               onOpenTemplateWorkbench={openTemplateWorkbench}
               onPlaybooksChanged={refreshStudioPlaybooks}
-              onDataChanged={(cat) => {
-                clearPersistenceForStorageCategory(cat);
-                if (cat === 'decks' || cat === 'allCaches') {
-                  clearPdfCoverCache();
-                }
-                if (cat === 'decks' && page === 'deck') {
-                  setDeckEditing(false);
-                  setPage('wiki');
-                }
-                if (cat === 'decks' || cat === 'studio' || cat === 'wikis' || cat === 'customStyles' || cat === 'meetings') {
-                  refreshAllLists();
-                }
-                if (cat === 'assetLibrary' || cat === 'wikis' || cat === 'allCaches') {
-                  void refreshAssets();
-                }
-              }}
+              onDataChanged={handleSettingsDataChanged}
               hudScreen={live.hud.screen}
               defaultPrompterSurface={
                 live.presenterOpen ||
@@ -2325,7 +2465,7 @@ function RootContent() {
   }, [studioTheme.appearance, studioTheme.themeId, studioTheme.contrastStyle]);
 
   return (
-    <ConfigProvider theme={studioTheme.antdTheme} locale={language === 'en' ? enUS : zhCN} button={{ autoInsertSpace: false }}>
+    <ConfigProvider theme={studioTheme.antdTheme} locale={language === 'en' && loadedAntdEnUS ? loadedAntdEnUS : zhCN} button={{ autoInsertSpace: false }}>
       <AntApp>
         <AssetLibraryProvider>
           <Prep />
@@ -2346,6 +2486,13 @@ function Root() {
   );
 }
 
-void initUiLocale().then(() => {
+const mountRoot = () => {
   createRoot(document.getElementById('root')!).render(<Root />);
-});
+};
+if (initUiLocaleSync()) {
+  mountRoot();
+} else {
+  void initUiLocale()
+    .catch(() => {})
+    .then(mountRoot);
+}

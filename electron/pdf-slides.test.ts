@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { driftOf, matchSlides } from './deck-sync';
 import { extractPdfPageText, readPdfSlides } from './pdf-slides';
+import { buildMinimalColoredPdfBuffer } from './test-support/cli-mock';
 
 test('extractPdfPageText skips standalone page numbers and keeps short Chinese headings', () => {
   assert.deepEqual(extractPdfPageText('01\n\n项目背景\n学校信息系统升级需求\n数据孤岛治理'), {
@@ -31,8 +32,16 @@ test('extractPdfPageText trims overly long first-line paragraphs at clause bound
   assert.equal(text, raw);
 });
 
-// Builds a real multi-page PDF on macOS using AppKit + Quartz PDFDocument so readPdfSlides and visual drift are tested end-to-end.
-function makeTestPdf(outPath: string, pages: { label: string; color: [number, number, number] }[]): Promise<void> {
+// Builds a real multi-page PDF: macOS uses AppKit + Quartz PDFDocument (for full CJK + rendering);
+// Windows/Linux uses a pure-JS PDF with colored vector rects + Helvetica text for pdfjs-dist.
+async function makeTestPdf(
+  outPath: string,
+  pages: { label: string; color: [number, number, number] }[],
+): Promise<void> {
+  if (process.platform !== 'darwin') {
+    await writeFile(outPath, buildMinimalColoredPdfBuffer(pages));
+    return;
+  }
   const jxa = `
 ObjC.import("Quartz");
 ObjC.import("AppKit");
@@ -73,22 +82,25 @@ test('readPdfSlides extracts text, media hashes, and detects visual-only drift v
   try {
     const v1 = path.join(dir, 'v1.pdf');
     const v2 = path.join(dir, 'v2.pdf');
+    const title1 = process.platform === 'darwin' ? '架构总览' : 'Architecture Overview';
+    const body1 = process.platform === 'darwin' ? '双活容灾与多云部署' : 'Active-active failover and multi-cloud';
+    const bodyCheck = process.platform === 'darwin' ? '双活容灾' : 'Active-active failover';
     await makeTestPdf(v1, [
-      { label: '架构总览\n双活容灾与多云部署', color: [1, 1, 1] },
+      { label: `${title1}\n${body1}`, color: [1, 1, 1] },
       { label: '', color: [0.15, 0.35, 0.85] }, // image/graphic-only slide
     ]);
     const before = await readPdfSlides(v1);
     assert.equal(before.length, 2);
     assert.equal(before[0].index, 1);
-    assert.equal(before[0].title, '架构总览');
-    assert.ok(before[0].text.includes('双活容灾'));
+    assert.equal(before[0].title, title1);
+    assert.ok(before[0].text.includes(bodyCheck));
     assert.ok(before[0].media && before[0].media.length === 16);
     assert.equal(before[1].title, '');
     assert.ok(before[1].media && before[1].media.length === 16);
 
     // Re-exporting with page 1 identical and page 2's graphic color changed:
     await makeTestPdf(v2, [
-      { label: '架构总览\n双活容灾与多云部署', color: [1, 1, 1] },
+      { label: `${title1}\n${body1}`, color: [1, 1, 1] },
       { label: '', color: [0.9, 0.2, 0.2] },
     ]);
     const after = await readPdfSlides(v2);

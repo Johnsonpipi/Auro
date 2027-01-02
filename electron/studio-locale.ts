@@ -1,5 +1,5 @@
 import { uiLocale, type UiLocale } from './i18n';
-import { layouts, playbooks, styles } from './locales/studio-en';
+import { loadSyncStudioEnglish, type StudioEnglishBundle } from './locales/studio-en-sync';
 import type {
   BuiltinPlaybookId,
   BuiltinPptStyleId,
@@ -9,22 +9,35 @@ import type {
   TemplateSlideLayoutMeta,
 } from './types';
 
+let studioEnglish: StudioEnglishBundle | null = loadSyncStudioEnglish();
+
+export function registerStudioEnglish(bundle: StudioEnglishBundle): void {
+  studioEnglish = bundle;
+}
+
+export function hasStudioEnglish(): boolean {
+  return studioEnglish !== null;
+}
+
 // Display copies only. Never mutate a cached catalog, a project or an imported
 // template. Only the preview URLs change. The style ID stays the same.
 export function displayStyleName(style: Pick<StyleCatalog, 'source' | 'id' | 'name'>): string {
-  return uiLocale() === 'en' && style.source === 'builtin' && Object.hasOwn(styles, style.id)
-    ? styles[style.id as BuiltinPptStyleId].name : style.name;
+  const en = studioEnglish;
+  return uiLocale() === 'en' && en && style.source === 'builtin' && Object.hasOwn(en.styles, style.id)
+    ? en.styles[style.id as BuiltinPptStyleId].name : style.name;
 }
 
 export function displayPlaybookName(item: Pick<DeckPlaybookCatalogItem, 'source' | 'id' | 'name'>): string {
-  return uiLocale() === 'en' && item.source === 'builtin' && Object.hasOwn(playbooks, item.id)
-    ? playbooks[item.id as BuiltinPlaybookId].name : item.name;
+  const en = studioEnglish;
+  return uiLocale() === 'en' && en && item.source === 'builtin' && Object.hasOwn(en.playbooks, item.id)
+    ? en.playbooks[item.id as BuiltinPlaybookId].name : item.name;
 }
 
 export function displayStyle<T extends StyleCatalog>(style: T, locale: UiLocale): T {
-  if (locale !== 'en' || style.source !== 'builtin' || !Object.hasOwn(styles, style.id)) return style;
+  const en = studioEnglish;
+  if (locale !== 'en' || !en || style.source !== 'builtin' || !Object.hasOwn(en.styles, style.id)) return style;
   const id = style.id as BuiltinPptStyleId;
-  const { name, vibe, suitableFor, dnaSummary } = styles[id];
+  const { name, vibe, suitableFor, dnaSummary } = en.styles[id];
   const base = `studio://styles/${id}/`;
   return {
     ...style, name, vibe, suitableFor, dnaSummary,
@@ -32,7 +45,7 @@ export function displayStyle<T extends StyleCatalog>(style: T, locale: UiLocale)
     layoutsUrl: base + 'layouts.html?lang=en',
     previewUrl: base + 'preview-en.jpg',
     layouts: style.layouts.map((layout) => {
-      const copy = layouts[id][layout.id];
+      const copy = en.layouts[id][layout.id];
       if (!copy) return layout;
       const [name, usage, capacity] = copy;
       const images = layout.hasUserImageSlot ? '1 screenshot' : layout.hasImageSlot ? '1 image' : 'None';
@@ -56,10 +69,11 @@ export function englishLayoutsMarkdown(name: string, entries: TemplateSlideLayou
 }
 
 export function displayStyleDetail<T extends StyleDetail | null>(detail: T, locale: UiLocale): T {
-  if (!detail) return detail;
+  const en = studioEnglish;
+  if (!detail || !en) return detail;
   const localized = displayStyle(detail, locale);
   if (localized === detail) return detail;
-  const guide = styles[detail.id as BuiltinPptStyleId];
+  const guide = en.styles[detail.id as BuiltinPptStyleId];
   return {
     ...localized,
     layoutsMd: englishLayoutsMarkdown(localized.name, localized.layouts),
@@ -73,8 +87,9 @@ export function displayStyleDetail<T extends StyleDetail | null>(detail: T, loca
 }
 
 export function displayPlaybook(item: DeckPlaybookCatalogItem, locale: UiLocale): DeckPlaybookCatalogItem {
-  if (locale !== 'en' || item.source !== 'builtin' || !Object.hasOwn(playbooks, item.id)) return item;
-  const copy = playbooks[item.id as BuiltinPlaybookId];
+  const en = studioEnglish;
+  if (locale !== 'en' || !en || item.source !== 'builtin' || !Object.hasOwn(en.playbooks, item.id)) return item;
+  const copy = en.playbooks[item.id as BuiltinPlaybookId];
   return { ...item, ...copy, defaultProjectTitleFallback: copy.name };
 }
 

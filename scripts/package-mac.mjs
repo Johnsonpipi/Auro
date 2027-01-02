@@ -4,7 +4,9 @@ import { writeThirdPartyLicenses } from './third-party-licenses.mjs';
 import { execFileSync } from 'node:child_process';
 import {
   copyFileSync,
+  cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -14,12 +16,14 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { builtinModules } from 'node:module';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { permissionStringsUpdate } from './mac-permissions.mjs';
 
 // Main-process runtime npm dependencies (renderer deps are bundled into build/renderer by Vite).
 export const MAIN_RUNTIME_DEPS = ['parse5', 'jszip', 'echarts'];
+// Dependencies referenced strictly behind non-macOS platform guards (bundled by package-win.mjs).
+export const NON_MAC_ONLY_RUNTIME_DEPS = ['pdfjs-dist'];
 
 // Official Electron Fuse V1 binary wire sentinel (32 ASCII bytes) followed by [version:uint8, count:uint8, flags:ASCII].
 export const ELECTRON_FUSE_SENTINEL = 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX';
@@ -131,10 +135,14 @@ function packageNameFromSpecifier(spec) {
 /**
  * Scans compiled main-process JS files in `buildDir` (excluding `renderer/` and `*.test.js`)
  * and returns a map of external npm package -> Set of referencing relative files.
+ * Matches `require(...)`, `require.resolve(...)`, and dynamic `import(...)` (ignoring property calls like `ObjC.import(...)`).
  */
 export function findRequiredPackagesInBuildDir(buildDir) {
   const required = new Map();
-  const requireRe = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+  const depPatterns = [
+    /(?<![.\w$])require(?:\s*\.\s*resolve)?\s*\(\s*['"]([^'"]+)['"]\s*(?:,|\))/g,
+    /(?<![.\w$])import\s*\(\s*['"]([^'"]+)['"]\s*(?:,|\))/g,
+  ];
 
   const walk = (dir, relPrefix = '') => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -145,15 +153,17 @@ export function findRequiredPackagesInBuildDir(buildDir) {
       const rel = relPrefix ? `${relPrefix}/${name}` : name;
       if (entry.isDirectory()) {
         walk(full, rel);
-      } else if (entry.isFile() && name.endsWith('.js')) {
+      } else if (entry.isFile() && (name.endsWith('.js') || name.endsWith('.mjs') || name.endsWith('.cjs'))) {
         const src = readFileSync(full, 'utf8');
-        requireRe.lastIndex = 0;
-        let match;
-        while ((match = requireRe.exec(src)) !== null) {
-          const pkgName = packageNameFromSpecifier(match[1]);
-          if (!pkgName) continue;
-          if (!required.has(pkgName)) required.set(pkgName, new Set());
-          required.get(pkgName).add(rel);
+        for (const re of depPatterns) {
+          re.lastIndex = 0;
+          let match;
+          while ((match = re.exec(src)) !== null) {
+            const pkgName = packageNameFromSpecifier(match[1]);
+            if (!pkgName) continue;
+            if (!required.has(pkgName)) required.set(pkgName, new Set());
+            required.get(pkgName).add(rel);
+          }
         }
       }
     }
@@ -163,9 +173,13 @@ export function findRequiredPackagesInBuildDir(buildDir) {
   return required;
 }
 
-export function verifyMainRuntimeDeps(buildDir, declaredDeps = MAIN_RUNTIME_DEPS) {
+export function verifyMainRuntimeDeps(
+  buildDir,
+  declaredDeps = MAIN_RUNTIME_DEPS,
+  { allowOptionalPlatformDeps = declaredDeps === MAIN_RUNTIME_DEPS ? NON_MAC_ONLY_RUNTIME_DEPS : [] } = {},
+) {
   const required = findRequiredPackagesInBuildDir(buildDir);
-  const declared = new Set(declaredDeps);
+  const declared = new Set([...declaredDeps, ...allowOptionalPlatformDeps]);
   const missing = [];
   for (const [pkgName, files] of required.entries()) {
     if (!declared.has(pkgName)) {
@@ -178,6 +192,34 @@ export function verifyMainRuntimeDeps(buildDir, declaredDeps = MAIN_RUNTIME_DEPS
     );
   }
   return [...required.keys()].sort();
+}
+
+export function shouldExcludeRuntimeNodeModulesEntry(entryName, isDirectory) {
+  if (!entryName || entryName === '.DS_Store') return true;
+  if (isDirectory) {
+    return entryName === 'types';
+  }
+  const lower = entryName.toLowerCase();
+  return (
+    lower.endsWith('.map') ||
+    lower.endsWith('.d.ts') ||
+    lower.endsWith('.d.mts') ||
+    lower.endsWith('.d.cts')
+  );
+}
+
+export function copyRuntimeNodeModuleDir(srcDir, dstDir) {
+  const rootSrc = resolve(srcDir);
+  mkdirSync(resolve(dstDir, '..'), { recursive: true });
+  cpSync(rootSrc, dstDir, {
+    recursive: true,
+    filter: (srcPath) => {
+      if (resolve(srcPath) === rootSrc) return true;
+      const name = basename(srcPath);
+      const isDir = lstatSync(srcPath).isDirectory();
+      return !shouldExcludeRuntimeNodeModulesEntry(name, isDir);
+    },
+  });
 }
 
 function run(cmd, args, opts = {}) {
@@ -381,8 +423,7 @@ function main() {
   for (const dep of runtimeDeps) {
     const src = join(root, 'node_modules', dep);
     const dst = join(appNodeModulesDir, dep);
-    mkdirSync(resolve(dst, '..'), { recursive: true });
-    run('ditto', [src, dst]);
+    copyRuntimeNodeModuleDir(src, dst);
   }
 
   // Copy bundled PPT Studio styles & runtime scripts to Contents/Resources/ppt-studio

@@ -16,9 +16,19 @@ const invoke =
 
 contextBridge.exposeInMainWorld('api', {
   platform: process.platform,
+  initialUiLocale: (() => {
+    try {
+      const value = ipcRenderer.sendSync('ui:locale-sync');
+      return value === 'en' ? 'en' : 'zh-CN';
+    } catch {
+      return 'zh-CN';
+    }
+  })(),
   getUiLocale: invoke('ui:locale'),
   onUiLocale: (callback: (locale: unknown) => void) => subscribe('ui:locale-changed', callback),
+  onAppNotice: (callback: (notice: unknown) => void) => subscribe('app-notice', callback),
   isDevProfile: process.argv.includes('--auro-dev-profile'),
+  getHudStatus: invoke('hud:get-status'),
   onHudStatus: (callback: (status: unknown) => void) => subscribe('hud-status', callback),
   onHudScroll: (callback: (deltaPx: unknown) => void) => subscribe('hud-scroll', callback),
   onHudBeat: (callback: (delta: unknown) => void) => subscribe('hud-beat', callback),

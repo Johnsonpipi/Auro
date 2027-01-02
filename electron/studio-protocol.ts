@@ -1,7 +1,7 @@
 import { tr } from './i18n';
 import { englishTemplateHtml } from './template-preview';
 import { app, protocol, session } from 'electron';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import type { StudioDesignSource } from './types';
 import { createReadStream, existsSync, realpathSync, statSync } from 'fs';
 import { readFile, stat } from 'fs/promises';
@@ -68,6 +68,172 @@ const MIME_TYPES: Record<string, string> = {
 const STREAMABLE_MEDIA_EXTS = new Set(['.mp4', '.m4v', '.webm', '.mov', '.ogv']);
 const FONT_EXTS = new Set(['.woff', '.woff2', '.ttf', '.otf']);
 const MAX_COVER_SIDECAR_BYTES = 50 * 1024 * 1024;
+const MAX_REAL_ROOT_CACHE = 128;
+const MAX_COVER_HTML_CACHE = 64;
+const MAX_COVER_SIDECAR_CACHE = 32;
+export const MAX_COVER_CACHE_TOTAL_BYTES = 32 * 1024 * 1024;
+
+interface CoverHtmlCacheEntry {
+  html: string;
+  bytes: number;
+  seq: number;
+}
+
+interface CoverSlotStateCacheEntry {
+  mtimeMs: number;
+  size: number;
+  state: Record<string, unknown> | null;
+  bytes: number;
+  seq: number;
+}
+
+const realRootCache = new Map<string, string>();
+const coverHtmlCache = new Map<string, CoverHtmlCacheEntry>();
+const coverSlotStateCache = new Map<string, CoverSlotStateCacheEntry>();
+let coverCacheTotalBytes = 0;
+let coverCacheAccessSeq = 0;
+
+function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const val = map.get(key);
+  if (val !== undefined) {
+    map.delete(key);
+    map.set(key, val);
+  }
+  return val;
+}
+
+function lruSet<K, V>(map: Map<K, V>, key: K, val: V, maxSize: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  if (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+function evictCoverCachesToBudget(maxTotalBytes = MAX_COVER_CACHE_TOTAL_BYTES): void {
+  while (coverCacheTotalBytes > maxTotalBytes) {
+    const oldestHtml = coverHtmlCache.entries().next().value as [string, CoverHtmlCacheEntry] | undefined;
+    const oldestSidecar = coverSlotStateCache.entries().next().value as
+      | [string, CoverSlotStateCacheEntry]
+      | undefined;
+    if (!oldestHtml && !oldestSidecar) {
+      coverCacheTotalBytes = 0;
+      break;
+    }
+    if (oldestHtml && (!oldestSidecar || oldestHtml[1].seq <= oldestSidecar[1].seq)) {
+      coverHtmlCache.delete(oldestHtml[0]);
+      coverCacheTotalBytes = Math.max(0, coverCacheTotalBytes - oldestHtml[1].bytes);
+    } else if (oldestSidecar) {
+      coverSlotStateCache.delete(oldestSidecar[0]);
+      coverCacheTotalBytes = Math.max(0, coverCacheTotalBytes - oldestSidecar[1].bytes);
+    }
+  }
+}
+
+function getCachedCoverHtml(key: string): string | undefined {
+  const entry = lruGet(coverHtmlCache, key);
+  if (!entry) return undefined;
+  entry.seq = ++coverCacheAccessSeq;
+  return entry.html;
+}
+
+function setCachedCoverHtml(key: string, html: string): void {
+  const bytes = Buffer.byteLength(html, 'utf8');
+  const existing = coverHtmlCache.get(key);
+  if (existing) {
+    coverHtmlCache.delete(key);
+    coverCacheTotalBytes = Math.max(0, coverCacheTotalBytes - existing.bytes);
+  }
+  if (bytes > MAX_COVER_CACHE_TOTAL_BYTES) {
+    return;
+  }
+  coverHtmlCache.set(key, { html, bytes, seq: ++coverCacheAccessSeq });
+  coverCacheTotalBytes += bytes;
+  while (coverHtmlCache.size > MAX_COVER_HTML_CACHE) {
+    const oldest = coverHtmlCache.entries().next().value as [string, CoverHtmlCacheEntry] | undefined;
+    if (!oldest) break;
+    coverHtmlCache.delete(oldest[0]);
+    coverCacheTotalBytes = Math.max(0, coverCacheTotalBytes - oldest[1].bytes);
+  }
+  evictCoverCachesToBudget();
+}
+
+function getCachedCoverSlotState(key: string): CoverSlotStateCacheEntry | undefined {
+  const entry = lruGet(coverSlotStateCache, key);
+  if (!entry) return undefined;
+  entry.seq = ++coverCacheAccessSeq;
+  return entry;
+}
+
+function setCachedCoverSlotState(
+  key: string,
+  mtimeMs: number,
+  size: number,
+  state: Record<string, unknown> | null,
+  bytes: number,
+): void {
+  const safeBytes = Math.max(0, Math.round(bytes));
+  const existing = coverSlotStateCache.get(key);
+  if (existing) {
+    coverSlotStateCache.delete(key);
+    coverCacheTotalBytes = Math.max(0, coverCacheTotalBytes - existing.bytes);
+  }
+  if (safeBytes > MAX_COVER_CACHE_TOTAL_BYTES) {
+    return;
+  }
+  coverSlotStateCache.set(key, {
+    mtimeMs,
+    size,
+    state,
+    bytes: safeBytes,
+    seq: ++coverCacheAccessSeq,
+  });
+  coverCacheTotalBytes += safeBytes;
+  while (coverSlotStateCache.size > MAX_COVER_SIDECAR_CACHE) {
+    const oldest = coverSlotStateCache.entries().next().value as
+      | [string, CoverSlotStateCacheEntry]
+      | undefined;
+    if (!oldest) break;
+    coverSlotStateCache.delete(oldest[0]);
+    coverCacheTotalBytes = Math.max(0, coverCacheTotalBytes - oldest[1].bytes);
+  }
+  evictCoverCachesToBudget();
+}
+
+function resolveRealRoot(baseDir: string): string | null {
+  const root = path.resolve(baseDir);
+  const cached = lruGet(realRootCache, root);
+  if (cached !== undefined) return cached;
+  try {
+    const realRoot = realpathSync(root);
+    lruSet(realRootCache, root, realRoot, MAX_REAL_ROOT_CACHE);
+    return realRoot;
+  } catch {
+    return null;
+  }
+}
+
+export function clearStudioProtocolCaches(): void {
+  realRootCache.clear();
+  coverHtmlCache.clear();
+  coverSlotStateCache.clear();
+  coverCacheTotalBytes = 0;
+}
+
+export function getStudioProtocolCacheStats(): {
+  htmlEntries: number;
+  sidecarEntries: number;
+  totalBytes: number;
+  maxTotalBytes: number;
+} {
+  return {
+    htmlEntries: coverHtmlCache.size,
+    sidecarEntries: coverSlotStateCache.size,
+    totalBytes: coverCacheTotalBytes,
+    maxTotalBytes: MAX_COVER_CACHE_TOTAL_BYTES,
+  };
+}
 
 export type StudioCoverCspScope =
   | { kind: 'project'; studioId: string }
@@ -81,12 +247,8 @@ export function safeResolveInside(baseDir: string, relSegments: string[]): strin
   if (!(candidate === root || candidate.startsWith(root + path.sep))) {
     return null;
   }
-  let realRoot: string;
-  try {
-    realRoot = realpathSync(root);
-  } catch {
-    return null;
-  }
+  const realRoot = resolveRealRoot(root);
+  if (!realRoot) return null;
   try {
     const realCandidate = realpathSync(candidate);
     if (realCandidate === realRoot || realCandidate.startsWith(realRoot + path.sep)) {
@@ -107,6 +269,7 @@ export function studioResponseHeaders(
   const headers: Record<string, string> = {
     'Content-Type': contentType,
     'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'same-origin',
     'Cache-Control': opts?.cacheControl ?? 'no-store, no-cache, must-revalidate',
   };
   if (lower === '.svg') {
@@ -146,17 +309,51 @@ export function studioResponseHeaders(
   return headers;
 }
 
-async function readCoverSlotState(deckRoot: string): Promise<Record<string, unknown> | null> {
+interface CoverSidecarMeta {
+  sidecarPath: string | null;
+  mtimeMs: number;
+  size: number;
+}
+
+async function statCoverSlotState(deckRoot: string): Promise<CoverSidecarMeta> {
   const sidecarPath = safeResolveInside(deckRoot, ['.image-slots.state.json']);
-  if (!sidecarPath) return null;
+  if (!sidecarPath) return { sidecarPath: null, mtimeMs: 0, size: 0 };
   try {
     const st = await stat(sidecarPath);
-    if (!st.isFile() || st.size === 0 || st.size > MAX_COVER_SIDECAR_BYTES) return null;
-    const raw = await readFile(sidecarPath, 'utf8');
+    if (!st.isFile() || st.size === 0 || st.size > MAX_COVER_SIDECAR_BYTES) {
+      return { sidecarPath: null, mtimeMs: 0, size: 0 };
+    }
+    return { sidecarPath, mtimeMs: st.mtimeMs, size: st.size };
+  } catch {
+    return { sidecarPath: null, mtimeMs: 0, size: 0 };
+  }
+}
+
+async function readCoverSlotState(
+  deckRoot: string,
+  preStated?: CoverSidecarMeta,
+): Promise<Record<string, unknown> | null> {
+  const meta = preStated ?? (await statCoverSlotState(deckRoot));
+  if (!meta.sidecarPath) return null;
+  const cached = getCachedCoverSlotState(meta.sidecarPath);
+  if (cached && cached.mtimeMs === meta.mtimeMs && cached.size === meta.size) {
+    return cached.state;
+  }
+  try {
+    const raw = await readFile(meta.sidecarPath, 'utf8');
     const parsed = JSON.parse(raw) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
+    const state =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    setCachedCoverSlotState(
+      meta.sidecarPath,
+      meta.mtimeMs,
+      meta.size,
+      state,
+      Math.max(meta.size, Buffer.byteLength(raw, 'utf8')),
+    );
+    return state;
   } catch {
     return null;
   }
@@ -175,37 +372,89 @@ function isExistingFile(filePath: string): boolean {
   }
 }
 
-function isInsideDir(baseDir: string, targetFile: string): boolean {
-  try {
-    const realBase = realpathSync(path.resolve(baseDir));
-    const realTarget = realpathSync(path.resolve(targetFile));
-    return realTarget.startsWith(realBase + path.sep);
-  } catch {
-    return false;
-  }
+function isRealTargetInsideDir(baseDir: string, realTarget: string): boolean {
+  const realBase = resolveRealRoot(baseDir);
+  if (!realBase) return false;
+  return realTarget.startsWith(realBase + path.sep);
 }
 
 // Only serve JavaScript files from the trusted bundled runtime directory, never from project, style, or asset dirs.
 // Inside the Asset Library root, strictly restrict to allowlisted image/SVG extensions (never .js/.html/.json).
 export function isAllowedStudioFile(filePath: string): boolean {
   const ext = path.extname(filePath).toLowerCase();
-  if (isInsideDir(assetsRootDir(), filePath)) {
+  let realTarget: string;
+  try {
+    realTarget = realpathSync(path.resolve(filePath));
+  } catch {
+    return false;
+  }
+  if (isRealTargetInsideDir(assetsRootDir(), realTarget)) {
     return ASSET_SERVABLE_EXTS.has(ext);
   }
   if (SCRIPT_EXTS.has(ext)) {
-    return isInsideDir(runtimeDir(), filePath);
+    return isRealTargetInsideDir(runtimeDir(), realTarget);
   }
   return true;
 }
 
 function isSyncedOnlyFallbackTarget(deckRoot: string, resolvedPath: string): boolean {
-  try {
-    const realDeckRoot = realpathSync(path.resolve(deckRoot));
-    const rel = path.relative(realDeckRoot, resolvedPath).split(path.sep).join('/');
-    return SYNCED_ONLY_DECK_FILES.has(rel);
-  } catch {
-    return true;
+  const realDeckRoot = resolveRealRoot(deckRoot);
+  if (!realDeckRoot) return true;
+  const rel = path.relative(realDeckRoot, resolvedPath).split(path.sep).join('/');
+  return SYNCED_ONLY_DECK_FILES.has(rel);
+}
+
+export function isVerifiedVersionToken(
+  versionParam: string,
+  meta: { mtimeMs?: number; size?: number; contentSha256?: string },
+): boolean {
+  const token = (versionParam || '').trim();
+  if (!token) return false;
+  if (meta.contentSha256 && /^[0-9a-f]{8,64}$/i.test(token)) {
+    if (meta.contentSha256.toLowerCase().startsWith(token.toLowerCase())) {
+      return true;
+    }
   }
+  if (typeof meta.mtimeMs === 'number' && Number.isFinite(meta.mtimeMs)) {
+    const mtimeInt = String(Math.trunc(meta.mtimeMs));
+    if (token === mtimeInt || token === String(meta.mtimeMs)) {
+      return true;
+    }
+    if (typeof meta.size === 'number' && Number.isFinite(meta.size)) {
+      if (
+        token === `${mtimeInt}-${meta.size}` ||
+        token === `${meta.size.toString(16)}-${Math.trunc(meta.mtimeMs).toString(16)}`
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function resolveStaticCacheControl(
+  ext: string,
+  url: URL,
+  opts: {
+    isRuntime: boolean;
+    isBuiltinStyle: boolean;
+    mtimeMs?: number;
+    size?: number;
+    contentSha256?: string;
+  },
+): string {
+  const lower = ext.toLowerCase();
+  if (lower === '.html' || lower === '.htm') {
+    return 'no-cache';
+  }
+  const versionParam = (url.searchParams.get('v') || '').trim();
+  if (versionParam && isVerifiedVersionToken(versionParam, opts)) {
+    return 'public, max-age=31536000, immutable';
+  }
+  if (opts.isRuntime || opts.isBuiltinStyle) {
+    return 'public, max-age=3600';
+  }
+  return 'no-cache';
 }
 
 // Only this in-memory session may serve imported markup. Each capture gets a fresh
@@ -417,31 +666,116 @@ export function resolveStudioUrlToFilePath(urlString: string, scope?: StudioUrlS
   }
 }
 
+const ALLOWED_STUDIO_CORS_ORIGINS = new Set([`${STUDIO_SCHEME}://project`, `${STUDIO_SCHEME}://styles`]);
+const MEDIA_OR_FONT_FETCH_DESTS = new Set(['video', 'audio', 'font']);
+
+function studioOriginForUrl(url: URL): string {
+  return `${url.protocol}//${url.host}`.toLowerCase();
+}
+
 export function resolveStudioMediaCorsOrigin(
   originHeader: string | null,
   devUrl = process.env.PROMPTER_DEV_URL,
   isPackaged = Boolean(app?.isPackaged),
+  opts?: { targetOrigin?: string | null; secFetchDest?: string | null },
 ): string | null {
   const origin = (originHeader || '').trim();
   if (!origin) return null;
-  // Packaged Electron renderers load from file:// and send Origin: null on anonymous CORS requests.
-  if (origin === 'null') return '*';
-  if (origin.startsWith(`${STUDIO_SCHEME}://`)) return origin;
-  const parsed = resolveTrustedDevUrl(devUrl, isPackaged);
-  if (parsed && parsed.origin === origin) {
+  const dest = (opts?.secFetchDest || '').trim().toLowerCase();
+  const parsedDev = resolveTrustedDevUrl(devUrl, isPackaged);
+  // Packaged Electron renderers load from file:// and send Origin: null on anonymous media CORS requests,
+  // and sandboxed cover iframes send Origin: null when fetching fonts. Reject non-media/font destinations
+  // (e.g. fetch/empty) and disallow non-font Origin: null when a trusted dev origin is active.
+  if (origin === 'null') {
+    if (dest && !MEDIA_OR_FONT_FETCH_DESTS.has(dest)) {
+      return null;
+    }
+    if (parsedDev && dest !== 'font') {
+      return null;
+    }
+    return '*';
+  }
+  if (origin.startsWith(`${STUDIO_SCHEME}://`)) {
+    try {
+      const parsedOrigin = new URL(origin);
+      const canonical = studioOriginForUrl(parsedOrigin);
+      if (
+        parsedOrigin.protocol !== `${STUDIO_SCHEME}:` ||
+        parsedOrigin.username !== '' ||
+        parsedOrigin.password !== '' ||
+        (parsedOrigin.pathname !== '' && parsedOrigin.pathname !== '/') ||
+        parsedOrigin.search !== '' ||
+        parsedOrigin.hash !== '' ||
+        origin.toLowerCase() !== canonical
+      ) {
+        return null;
+      }
+      if (!ALLOWED_STUDIO_CORS_ORIGINS.has(canonical)) {
+        return null;
+      }
+      const targetOrigin = (opts?.targetOrigin || '').trim().toLowerCase();
+      if (targetOrigin && canonical !== targetOrigin) {
+        return null;
+      }
+      return canonical;
+    } catch {
+      return null;
+    }
+  }
+  if (parsedDev && parsedDev.origin === origin) {
     return origin;
   }
   return null;
 }
 
-export async function serveStudioMediaFile(
-  filePath: string,
-  request: { method?: string; headers: Pick<Headers, 'get'> },
+export function isAllowedStudioAssetRequestHeaders(
+  headers: Pick<Headers, 'get'>,
   devUrl = process.env.PROMPTER_DEV_URL,
   isPackaged = Boolean(app?.isPackaged),
+): boolean {
+  const secFetchSite = (headers.get('sec-fetch-site') || '').trim().toLowerCase();
+  if (secFetchSite === 'same-origin' || secFetchSite === 'same-site') {
+    return false;
+  }
+  const secFetchDest = (headers.get('sec-fetch-dest') || '').trim().toLowerCase();
+  if (secFetchDest && secFetchDest !== 'image') {
+    return false;
+  }
+  const origin = (headers.get('origin') || '').trim();
+  if (origin) {
+    const lowerOrigin = origin.toLowerCase();
+    if (lowerOrigin.startsWith(`${STUDIO_SCHEME}://`) || lowerOrigin === 'null') {
+      return false;
+    }
+    const parsedDev = resolveTrustedDevUrl(devUrl, isPackaged);
+    if (!parsedDev || parsedDev.origin !== origin) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function serveStudioMediaFile(
+  filePath: string,
+  request: { method?: string; url?: string; headers: Pick<Headers, 'get'> },
+  devUrl = process.env.PROMPTER_DEV_URL,
+  isPackaged = Boolean(app?.isPackaged),
+  opts?: { targetOrigin?: string | null },
 ): Promise<Response> {
   const method = (request.method || 'GET').toUpperCase();
-  const corsOrigin = resolveStudioMediaCorsOrigin(request.headers.get('origin'), devUrl, isPackaged);
+  let targetOrigin = opts?.targetOrigin ?? null;
+  if (!targetOrigin && request.url) {
+    try {
+      const parsed = new URL(request.url);
+      targetOrigin = parsed.protocol === `${STUDIO_SCHEME}:` ? studioOriginForUrl(parsed) : parsed.origin;
+    } catch {
+      targetOrigin = null;
+    }
+  }
+  const corsOrigin = resolveStudioMediaCorsOrigin(request.headers.get('origin'), devUrl, isPackaged, {
+    targetOrigin,
+    secFetchDest: request.headers.get('sec-fetch-dest'),
+  });
   const corsHeaders: Record<string, string> = corsOrigin
     ? {
         'Access-Control-Allow-Origin': corsOrigin,
@@ -518,9 +852,18 @@ export async function handleStudioRequest(
       return new Response('Forbidden', { status: 403 });
     }
     const host = url.hostname.toLowerCase();
+    const requestOrigin = (request.headers.get('origin') || '').trim().toLowerCase();
+    if (host === 'assets' && !isAllowedStudioAssetRequestHeaders(request.headers)) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    if (host === 'project' && requestOrigin === `${STUDIO_SCHEME}://styles`) {
+      return new Response('Forbidden', { status: 403 });
+    }
     const segs = url.pathname.split('/').filter(Boolean);
 
     let filePath: string | null = null;
+    let isRuntimeAsset = false;
+    let isBuiltinStyleAsset = false;
 
     if (host === 'project' && segs.length >= 2) {
       const [studioId, ...rest] = segs;
@@ -532,6 +875,7 @@ export async function handleStudioRequest(
             const liveRuntime = safeResolveInside(runtimeDir(), [sub[0]]);
             if (liveRuntime && isExistingFile(liveRuntime)) {
               filePath = liveRuntime;
+              isRuntimeAsset = true;
             }
           }
           if (!filePath) {
@@ -548,17 +892,24 @@ export async function handleStudioRequest(
           }
         } else if (rest.length === 2 && rest[0] === 'deck' && rest[1] === 'cover.html') {
           const deckPath = studioDeckHtmlPath(studioId);
-          if (!existsSync(deckPath)) {
+          const deckStat = await stat(deckPath).catch(() => null);
+          if (!deckStat || !deckStat.isFile()) {
             return new Response('Not Found', { status: 404 });
           }
           const rawSlide = url.searchParams.get('slide');
           const slideIdx = rawSlide !== null && /^\d+$/.test(rawSlide) ? Number(rawSlide) : undefined;
           const deckRoot = path.join(studioProjectDir(studioId), 'deck');
-          const [deckHtml, slotState] = await Promise.all([
-            readFile(deckPath, 'utf8'),
-            readCoverSlotState(deckRoot),
-          ]);
-          const html = buildStudioCoverHtml(deckHtml, slideIdx, { slotState });
+          const sidecarMeta = await statCoverSlotState(deckRoot);
+          const cacheKey = `project:${studioId}\0${deckStat.mtimeMs}:${deckStat.size}\0${sidecarMeta.mtimeMs}:${sidecarMeta.size}\0${slideIdx ?? 'cover'}`;
+          let html = getCachedCoverHtml(cacheKey);
+          if (html === undefined) {
+            const [deckHtml, slotState] = await Promise.all([
+              readFile(deckPath, 'utf8'),
+              readCoverSlotState(deckRoot, sidecarMeta),
+            ]);
+            html = buildStudioCoverHtml(deckHtml, slideIdx, { slotState });
+            setCachedCoverHtml(cacheKey, html);
+          }
           return new Response(html, {
             status: 200,
             headers: studioResponseHeaders('.html', {
@@ -596,8 +947,9 @@ export async function handleStudioRequest(
         } else {
           if (rest.length === 2 && rest[0] === 'deck' && LIVE_RUNTIME_SCRIPTS.has(rest[1])) {
             const liveRuntime = safeResolveInside(runtimeDir(), [rest[1]]);
-            if (liveRuntime && existsSync(liveRuntime)) {
+            if (liveRuntime && isExistingFile(liveRuntime)) {
               filePath = liveRuntime;
+              isRuntimeAsset = true;
             }
           }
           if (!filePath) {
@@ -610,6 +962,7 @@ export async function handleStudioRequest(
     } else if (host === 'styles' && segs.length >= 1) {
       if (segs[0] === 'runtime' && segs.length >= 2) {
         filePath = safeResolveInside(runtimeDir(), segs.slice(1));
+        isRuntimeAsset = Boolean(filePath);
       } else if (isValidStyleId(segs[0]) && segs.length >= 2) {
         const resolved = resolveStyleDir(segs[0]);
         if (resolved) {
@@ -617,18 +970,29 @@ export async function handleStudioRequest(
             url.searchParams.get('lang') === 'en' ? segs[0] : undefined;
           if (segs.length === 2 && (segs[1] === 'cover.html' || (english && segs[1] === 'layouts.html'))) {
             const layoutsPath = path.join(resolved.dir, 'layouts.html');
-            if (!existsSync(layoutsPath)) {
+            const layoutsStat = await stat(layoutsPath).catch(() => null);
+            if (!layoutsStat || !layoutsStat.isFile()) {
               return new Response('Not Found', { status: 404 });
             }
-            const source = await readFile(layoutsPath, 'utf8');
-            const layoutsHtml = english ? englishTemplateHtml(english, source) : source;
-            if (segs[1] === 'layouts.html') {
-              return new Response(layoutsHtml, { headers: studioResponseHeaders('.html') });
+            const cacheKey = `style:${segs[0]}\0${layoutsStat.mtimeMs}:${layoutsStat.size}\0${english ? 'en' : 'zh'}\0${segs[1]}`;
+            let html = getCachedCoverHtml(cacheKey);
+            if (html === undefined) {
+              const source = await readFile(layoutsPath, 'utf8');
+              const layoutsHtml = english ? englishTemplateHtml(english, source) : source;
+              html =
+                segs[1] === 'layouts.html'
+                  ? layoutsHtml
+                  : buildStudioCoverHtml(layoutsHtml).replace(
+                      '<script src="./image-slot.js"></script>',
+                      '<script src="../runtime/image-slot.js"></script>',
+                    );
+              setCachedCoverHtml(cacheKey, html);
             }
-            const html = buildStudioCoverHtml(layoutsHtml).replace(
-              '<script src="./image-slot.js"></script>',
-              '<script src="../runtime/image-slot.js"></script>',
-            );
+            if (segs[1] === 'layouts.html') {
+              return new Response(html, {
+                headers: studioResponseHeaders('.html', { cacheControl: 'no-cache' }),
+              });
+            }
             return new Response(html, {
               status: 200,
               headers: studioResponseHeaders('.html', {
@@ -640,12 +1004,14 @@ export async function handleStudioRequest(
           }
           if (segs.length === 2 && LIVE_RUNTIME_SCRIPTS.has(segs[1])) {
             const liveRuntime = safeResolveInside(runtimeDir(), [segs[1]]);
-            if (liveRuntime && existsSync(liveRuntime)) {
+            if (liveRuntime && isExistingFile(liveRuntime)) {
               filePath = liveRuntime;
+              isRuntimeAsset = true;
             }
           }
           if (!filePath) {
             filePath = safeResolveInside(resolved.dir, segs.slice(1));
+            isBuiltinStyleAsset = Boolean(filePath) && resolved.source === 'builtin';
           }
         }
       }
@@ -663,10 +1029,8 @@ export async function handleStudioRequest(
         return new Response('Not Found', { status: 404 });
       }
       const root = assetsRootDir();
-      let realRoot: string;
-      try {
-        realRoot = realpathSync(root);
-      } catch {
+      const realRoot = resolveRealRoot(root);
+      if (!realRoot) {
         return new Response('Not Found', { status: 404 });
       }
       const relFromRealRoot = path.relative(realRoot, resolved.filePath);
@@ -675,7 +1039,7 @@ export async function handleStudioRequest(
       }
       const relParts = relFromRealRoot.split(path.sep).filter(Boolean).map(encodeURIComponent);
       const confined = safeResolveInside(root, relParts);
-      if (!confined || !existsSync(confined)) {
+      if (!confined) {
         return new Response('Not Found', { status: 404 });
       }
       const assetExt = path.extname(confined).toLowerCase();
@@ -698,9 +1062,10 @@ export async function handleStudioRequest(
       });
     } else if (host === 'runtime' && segs.length >= 1) {
       filePath = safeResolveInside(runtimeDir(), segs);
+      isRuntimeAsset = Boolean(filePath);
     }
 
-    if (!filePath || !existsSync(filePath)) {
+    if (!filePath) {
       return new Response('Not Found', { status: 404 });
     }
     if (!isAllowedStudioFile(filePath)) {
@@ -718,17 +1083,37 @@ export async function handleStudioRequest(
     }
 
     const ext = path.extname(filePath).toLowerCase();
+    const targetOrigin = studioOriginForUrl(url);
     if (STREAMABLE_MEDIA_EXTS.has(ext)) {
-      return await serveStudioMediaFile(filePath, request);
+      return await serveStudioMediaFile(filePath, request, undefined, undefined, {
+        targetOrigin,
+      });
     }
     const bytes = await readFile(filePath);
-    const headers = studioResponseHeaders(ext);
+    const contentSha256 = createHash('sha256').update(bytes).digest('hex');
+    const etag = `"${contentSha256.slice(0, 16)}"`;
+    const cacheControl = resolveStaticCacheControl(ext, url, {
+      isRuntime: isRuntimeAsset,
+      isBuiltinStyle: isBuiltinStyleAsset,
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      contentSha256,
+    });
+    const headers = studioResponseHeaders(ext, { cacheControl });
+    headers.ETag = etag;
     if (FONT_EXTS.has(ext)) {
-      const corsOrigin = resolveStudioMediaCorsOrigin(request.headers.get('origin'));
+      const corsOrigin = resolveStudioMediaCorsOrigin(request.headers.get('origin'), undefined, undefined, {
+        targetOrigin,
+        secFetchDest: request.headers.get('sec-fetch-dest'),
+      });
       if (corsOrigin) {
         headers['Access-Control-Allow-Origin'] = corsOrigin;
         headers.Vary = 'Origin';
       }
+    }
+    const ifNoneMatch = (request.headers.get('if-none-match') || '').trim();
+    if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === `W/${etag}` || ifNoneMatch === '*')) {
+      return new Response(null, { status: 304, headers });
     }
     return new Response(new Uint8Array(bytes), {
       status: 200,

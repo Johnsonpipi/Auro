@@ -1,6 +1,7 @@
 import { discoverStudioTools } from './test-support/mcp-discovery';
+import { writeNodeCliMock } from './test-support/cli-mock';
 import assert from 'node:assert/strict';
-import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -241,11 +242,10 @@ test('StudioSlideJobs.accept clamps targetIds strictly to incrementalSlideNumber
 });
 
 test('agy queues a durable slide job, survives planner exit, and resumes saved pages through QA', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-chunked-slides.mjs');
   const resultsPath = path.join(tmpRoot, 'agy-chunked-slides-results.json');
 
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-chunked-slides.mjs'),
     `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -304,9 +304,7 @@ rl.on('line', async (line) => {
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   const prevBin = process.env.AGY_BIN;
   const prevSettingsRoot = process.env.SETTINGS_TEST_ROOT;
@@ -536,7 +534,7 @@ rl.on('line', async (line) => {
 });
 
 test('generate_template_layouts_batch auto-chunks off-canvas replacement draft without losing progress or clobbering existing slides', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-chunked-tpl.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-agy-chunked-tpl.mjs');
   const resultsPath = path.join(tmpRoot, 'agy-chunked-tpl-results.json');
 
   const layouts = [
@@ -545,8 +543,8 @@ test('generate_template_layouts_batch auto-chunks off-canvas replacement draft w
     { id: 'l03', name: '双栏对比', usage: '左右对比页' },
   ];
 
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    mockBinPath,
     `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -598,9 +596,7 @@ rl.on('line', async (line) => {
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   const prevBin = process.env.AGY_BIN;
   const prevSettingsRoot = process.env.SETTINGS_TEST_ROOT;
@@ -705,9 +701,8 @@ rl.on('line', async (line) => {
 });
 
 test('StudioSlideJobs review regressions: residual QA issues do not throw, outline/style edits regenerate stale done pages, init does not auto-run agy, and saveOutline clears slideJob', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-review-regs.mjs');
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-review-regs.mjs'),
     `#!/usr/bin/env node
 import readline from 'node:readline';
 
@@ -754,9 +749,7 @@ rl.on('line', async (line) => {
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   const prevBin = process.env.AGY_BIN;
   const prevSettingsRoot = process.env.SETTINGS_TEST_ROOT;
@@ -912,10 +905,9 @@ rl.on('line', async (line) => {
 });
 
 test('antigravity-cli scoped refinement blocks unrequested full-deck batch rebuild and off-target edits on ambiguous color tweak', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-color-guard.mjs');
   const resultsPath = path.join(tmpRoot, 'agy-color-guard-results.json');
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-color-guard.mjs'),
     `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -964,9 +956,7 @@ rl.on('line', async (line) => {
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   const prevBin = process.env.AGY_BIN;
   const prevSettingsRoot = process.env.SETTINGS_TEST_ROOT;
@@ -1062,10 +1052,9 @@ rl.on('line', async (line) => {
 });
 
 test('antigravity-cli caps read_wiki_page (with pagination), search_wiki, and read_brief via mcpToolMaxChars and adds compact outline prompt rule', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-mcp-cap.mjs');
   const capturePath = path.join(tmpRoot, 'agy-mcp-cap-results.json');
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-mcp-cap.mjs'),
     `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -1117,9 +1106,7 @@ rl.on('line', async (line) => {
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   const prevBin = process.env.AGY_BIN;
   const prevSettingsRoot = process.env.SETTINGS_TEST_ROOT;

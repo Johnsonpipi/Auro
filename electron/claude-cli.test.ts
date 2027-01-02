@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
 import { generateJsonViaClaudeCli, runClaudeExecTurn } from './claude-cli';
+import { writeNodeCliMock } from './test-support/cli-mock';
 import { testStudioAgentChannel } from './codex-cli';
 import type { DeckInspectionResult } from './html-deck-inspector';
 import { runStudioAgent, type StudioAgentHost } from './studio-agent';
@@ -89,7 +90,7 @@ function createMockHost(project: StudioProject): StudioAgentHost {
 }
 
 test('runStudioAgent with engine="claude-cli" streams deltas without duplication, strips nested env, calls MCP, and sums usage', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-claude-outline.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-claude-outline.mjs');
   const argsCapturePath = path.join(tmpRoot, 'claude-captured-args.json');
   const stdinCapturePath = path.join(tmpRoot, 'claude-captured-stdin.txt');
   const envCapturePath = path.join(tmpRoot, 'claude-captured-env.json');
@@ -249,8 +250,7 @@ console.log(JSON.stringify({
 }));
 `;
 
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
   process.env.CLAUDE_BIN = mockBin;
   process.env.CLAUDECODE = '1';
   process.env.CLAUDE_CODE_ENTRYPOINT = 'cli';
@@ -334,7 +334,7 @@ console.log(JSON.stringify({
 });
 
 test('runStudioAgent with engine="claude-cli" aborts cleanly, deletes MCP config, and closes loopback server', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-claude-hang.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-claude-hang.mjs');
   const capturedMcpFile = path.join(tmpRoot, 'abort-mcp-file.txt');
   const capturedMcpUrl = path.join(tmpRoot, 'abort-mcp-url.txt');
 
@@ -348,8 +348,7 @@ fs.writeFileSync(${JSON.stringify(capturedMcpFile)}, mcpFile);
 fs.writeFileSync(${JSON.stringify(capturedMcpUrl)}, mcpCfg.mcpServers.studio.url);
 setTimeout(() => {}, 60000);
 `;
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
   process.env.CLAUDE_BIN = mockBin;
 
   const project: StudioProject = {
@@ -400,7 +399,7 @@ setTimeout(() => {}, 60000);
 });
 
 test('generateJsonViaClaudeCli passes strict schema and parses structured_output and fallback result JSON', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-claude-json.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-claude-json.mjs');
   const schemaArgCapture = path.join(tmpRoot, 'claude-json-schema.json');
 
   const script = `#!/usr/bin/env node
@@ -437,8 +436,7 @@ if (userInput.includes('USE_RESULT_STRING')) {
   }));
 }
 `;
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
   process.env.CLAUDE_BIN = mockBin;
 
   const geminiSchema = {
@@ -483,7 +481,7 @@ if (userInput.includes('USE_RESULT_STRING')) {
 });
 
 test('testStudioAgentChannel({ engine: "claude-cli" }) checks version and auth status cleanly', async () => {
-  const mockAuthOk = path.join(tmpRoot, 'mock-claude-auth-ok.mjs');
+  const mockAuthOkPath = path.join(tmpRoot, 'mock-claude-auth-ok.mjs');
   const okScript = `#!/usr/bin/env node
 const argv = process.argv.slice(2);
 if (argv[0] === '--version') {
@@ -496,8 +494,7 @@ if (argv[0] === 'auth' && argv[1] === 'status') {
 }
 process.exit(1);
 `;
-  await writeFile(mockAuthOk, okScript, 'utf8');
-  await chmod(mockAuthOk, 0o755);
+  const mockAuthOk = await writeNodeCliMock(mockAuthOkPath, okScript);
 
   const okRes = await testStudioAgentChannel({
     engine: 'claude-cli',
@@ -509,7 +506,7 @@ process.exit(1);
   assert.ok(okRes.detail.includes('claude.ai'));
   assert.ok(okRes.detail.includes('模型 sonnet'));
 
-  const mockAuthFail = path.join(tmpRoot, 'mock-claude-auth-fail.mjs');
+  const mockAuthFailPath = path.join(tmpRoot, 'mock-claude-auth-fail.mjs');
   const failScript = `#!/usr/bin/env node
 const argv = process.argv.slice(2);
 if (argv[0] === '--version') {
@@ -522,8 +519,7 @@ if (argv[0] === 'auth' && argv[1] === 'status') {
 }
 process.exit(1);
 `;
-  await writeFile(mockAuthFail, failScript, 'utf8');
-  await chmod(mockAuthFail, 0o755);
+  const mockAuthFail = await writeNodeCliMock(mockAuthFailPath, failScript);
 
   const savedKey = process.env.ANTHROPIC_API_KEY;
   delete process.env.ANTHROPIC_API_KEY;
@@ -539,7 +535,7 @@ process.exit(1);
 });
 
 test('runStudioAgent with engine="claude-cli" reuses session_id via --resume across turns and sends only delta prompt', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-claude-resume.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-claude-resume.mjs');
   const logPath = path.join(tmpRoot, 'claude-resume-log.jsonl');
 
   const script = `#!/usr/bin/env node
@@ -560,8 +556,7 @@ console.log(JSON.stringify({
   usage: { input_tokens: 200, cache_read_input_tokens: resumeIdx >= 0 ? 5000 : 0, output_tokens: 50 },
 }));
 `;
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
   process.env.CLAUDE_BIN = mockBin;
 
   const bigBrief = '大段静态背景资料文本，不应在第二轮重复发送。'.repeat(80);
@@ -613,7 +608,7 @@ console.log(JSON.stringify({
 test('P2: claude-cli always passes --system-prompt-file (even for short leading-dash prompts) and cleans up temp file', async () => {
   const jsonCapturePath = path.join(tmpRoot, 'sysfile-json-capture.json');
   const turnCapturePath = path.join(tmpRoot, 'sysfile-turn-capture.json');
-  const mockBin = path.join(tmpRoot, 'mock-claude-sysfile.mjs');
+  const mockBinPath = path.join(tmpRoot, 'mock-claude-sysfile.mjs');
   const script = `#!/usr/bin/env node
 import fs from 'node:fs';
 
@@ -632,8 +627,7 @@ if (isStream) {
   console.log(JSON.stringify({ type: 'result', subtype: 'success', structured_output: { ok: true } }));
 }
 `;
-  await writeFile(mockBin, script, 'utf8');
-  await chmod(mockBin, 0o755);
+  const mockBin = await writeNodeCliMock(mockBinPath, script);
 
   const trickyPrompt = '--dangerously-skip-permissions\nSystem instructions starting with dash';
 

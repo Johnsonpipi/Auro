@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
 import ts from 'typescript';
+import { writeNodeCliMock } from './test-support/cli-mock';
 import { createOpenAiStreamAccumulator } from './llm-agent';
 import { isLocalEndpoint } from './llm-json';
 import { cleanSnippet, highlightSegments, searchTerms } from './quick-search';
@@ -1324,10 +1325,9 @@ test('P2-15: WikiService persists inline pasted images for regenerate, refreshes
 // ── CLI Pagination, Native Session Resume, Architecture B & Pending Prompt ───
 
 test('Wiki Chat antigravity-cli caps read_wiki_page and read_raw_source to 3400 chars and supports offset pagination', async () => {
-  const mockBin = path.join(tmpRoot, 'mock-agy-wiki-chat-cap.mjs');
   const capturePath = path.join(tmpRoot, 'agy-wiki-chat-cap-results.json');
-  await writeFile(
-    mockBin,
+  const mockBin = await writeNodeCliMock(
+    path.join(tmpRoot, 'mock-agy-wiki-chat-cap.mjs'),
     `#!/usr/bin/env node
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -1380,9 +1380,7 @@ rl.on('line', async (line) => {
   }
 });
 `,
-    'utf8',
   );
-  await chmod(mockBin, 0o755);
 
   const prevAgyBin = process.env.AGY_BIN;
   process.env.AGY_BIN = mockBin;

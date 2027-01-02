@@ -1,5 +1,6 @@
-import { tr } from '../../electron/i18n';
+import { tr, uiLocale } from '../../electron/i18n';
 import { api, initUiLocale } from '../api';
+import { detectAppPlatform } from '../shared/platform';
 import {
   FOLLOW_CUTS,
   meterLevel,
@@ -122,6 +123,8 @@ function reportLevel() {
 
 let activeMic: Mic | null = null;
 let activeSys: Mic | null = null;
+let micTrackPending = false;
+let sysTrackPending = false;
 let slowTimer: ReturnType<typeof setTimeout> | null = null;
 let disposed = false;
 let readySent = false;
@@ -180,7 +183,14 @@ window.addEventListener('beforeunload', teardown);
 function formatMicError(err: unknown): string {
   const name = err instanceof DOMException ? err.name : '';
   if (name === 'NotAllowedError') {
-    return tr('没有麦克风权限：到「系统设置 → 隐私与安全性 → 麦克风」里允许，然后重启');
+    const platform = detectAppPlatform();
+    if (platform === 'win32') {
+      return tr('没有麦克风权限：请到「Windows 设置 → 隐私和安全性 → 麦克风」允许 Auro 后重试');
+    }
+    if (platform === 'darwin') {
+      return tr('没有麦克风权限：到「系统设置 → 隐私与安全性 → 麦克风」里允许，然后重启');
+    }
+    return tr('没有麦克风权限：请在系统隐私设置中允许 Auro 访问麦克风后重试');
   }
   if (name === 'NotFoundError') {
     return tr('找不到麦克风');
@@ -188,8 +198,29 @@ function formatMicError(err: unknown): string {
   return tr('打开麦克风失败：{0}', err instanceof Error ? err.message : String(err));
 }
 
+function formatNoAudioInputError(): string {
+  if (uiLocale() === 'en') {
+    return tr('未能接入系统声音或麦克风，请检查 macOS 麦克风与系统录音权限');
+  }
+  const platform = detectAppPlatform();
+  if (platform === 'win32') {
+    return '未能接入系统声音或麦克风，请检查 Windows 麦克风与系统音频权限';
+  }
+  if (platform === 'darwin') {
+    return tr('未能接入系统声音或麦克风，请检查 macOS 麦克风与系统录音权限');
+  }
+  return '未能接入系统声音或麦克风，请检查系统麦克风与音频录制权限';
+}
+
+function formatSystemAudioFatalError(): string {
+  return uiLocale() === 'en'
+    ? 'System audio capture stopped and no microphone is connected. Check your audio device or permissions.'
+    : '电脑系统音频采集已中断，且未接入麦克风，请检查音频设备连接或系统权限';
+}
+
 async function startMicTrack(): Promise<boolean> {
   let lost = false;
+  micTrackPending = true;
   try {
     const mic = await openMic(
       device,
@@ -229,11 +260,15 @@ async function startMicTrack(): Promise<boolean> {
         api.listenLevel(meterLevel(Math.max(micRms, sysRms)));
         activeMic?.close();
         activeMic = null;
+        const hasSysFallback = mode === 'online' && Boolean(activeSys);
         api.listenError(
-          mode === 'online' && activeSys
+          hasSysFallback
             ? tr('麦克风采集已中断（已继续录制系统声音），请检查麦克风连接或权限')
             : tr('麦克风采集已中断，请检查设备连接或系统权限'),
         );
+        if (!hasSysFallback && !(mode === 'online' && sysTrackPending)) {
+          teardown();
+        }
       },
     );
     if (disposed || lost) {
@@ -254,11 +289,14 @@ async function startMicTrack(): Promise<boolean> {
       }
     }
     return false;
+  } finally {
+    micTrackPending = false;
   }
 }
 
 async function startSystemTrack(): Promise<boolean> {
   let lost = false;
+  sysTrackPending = true;
   slowTimer = setTimeout(() => {
     if (!disposed) api.listenSystemAudio(systemAudioDenied());
   }, 10_000);
@@ -283,7 +321,12 @@ async function startSystemTrack(): Promise<boolean> {
         api.listenLevel(meterLevel(Math.max(micRms, sysRms)));
         activeSys?.close();
         activeSys = null;
-        api.listenSystemAudio(tr('电脑系统音频采集已中断（已继续使用麦克风录音）'));
+        if (activeMic) {
+          api.listenSystemAudio(tr('电脑系统音频采集已中断（已继续使用麦克风录音）'));
+        } else if (!micTrackPending) {
+          api.listenError(formatSystemAudioFatalError());
+          teardown();
+        }
       },
     );
     if (disposed || lost) {
@@ -300,6 +343,7 @@ async function startSystemTrack(): Promise<boolean> {
     }
     return false;
   } finally {
+    sysTrackPending = false;
     if (slowTimer !== null) {
       clearTimeout(slowTimer);
       slowTimer = null;
@@ -310,24 +354,28 @@ async function startSystemTrack(): Promise<boolean> {
 async function boot() {
   if (mode === 'follow' || mode === 'offline') {
     const ok = await startMicTrack();
-    if (ok) signalReadyOnce();
+    if (ok && activeMic) signalReadyOnce();
     else teardown();
     return;
   }
 
   // Online mode: open BOTH system audio ([对方]) and microphone ([我方]).
   // Whichever track opens first immediately signals ready so a slow getDisplayMedia prompt
-  // never blocks mic recording; only report fatal error if BOTH tracks fail.
+  // never blocks mic recording; only report fatal error if BOTH tracks fail or end during startup.
   const [sysOk, micOk] = await Promise.all([startSystemTrack(), startMicTrack()]);
-  if (sysOk || micOk) {
+  const hasSys = sysOk && activeSys !== null;
+  const hasMic = micOk && activeMic !== null;
+  if (hasSys || hasMic) {
     signalReadyOnce();
-    if (sysOk && !micOk && !disposed) {
+    if (hasSys && !hasMic && !disposed) {
       api.listenSystemAudio(tr('麦克风未接入，当前仅录制系统声音（[对方]）'));
     }
   } else if (!disposed) {
-    api.listenError(tr('未能接入系统声音或麦克风，请检查 macOS 麦克风与系统录音权限'));
+    api.listenError(formatNoAudioInputError());
     teardown();
   }
 }
 
-void initUiLocale().then(boot);
+void initUiLocale()
+  .catch(() => {})
+  .then(boot);

@@ -655,6 +655,7 @@
       border-radius: 0;
       box-shadow: none;
       overflow: visible;
+      will-change: auto;
     }
     :host([data-studio-scroll]) ::slotted(*) {
       position: relative !important;
@@ -674,6 +675,10 @@
         0 0 0 2.5px rgba(26, 26, 46, 0.08);
       transition: box-shadow 160ms ease, opacity 160ms ease;
     }
+    :host([data-studio-scroll][data-studio-long]) ::slotted(*) {
+      content-visibility: auto;
+      contain-intrinsic-size: var(--deck-design-w, 1920px) var(--deck-design-h, 1080px);
+    }
     :host([data-studio-scroll]) ::slotted(*:hover) {
       box-shadow:
         0 24px 64px rgba(26, 26, 46, 0.11),
@@ -685,6 +690,9 @@
         0 26px 68px rgba(22, 93, 255, 0.11),
         0 6px 20px rgba(26, 26, 46, 0.06),
         0 0 0 5px rgba(22, 93, 255, 0.56);
+    }
+    :host([data-studio-scroll][data-studio-long]) ::slotted([data-deck-active]) {
+      content-visibility: visible;
     }
     :host([data-studio-scroll]) ::slotted([data-deck-skip]) {
       opacity: 0.48 !important;
@@ -823,6 +831,7 @@
         width: var(--deck-design-w) !important;
         height: var(--deck-design-h) !important;
         box-sizing: border-box !important;
+        content-visibility: visible !important;
         /* Size containment: slotted content that overflows the design box
          * (an image-slot's aspect-ratio-derived width, say) must not count
          * toward Chromium's print document width — without this, an
@@ -933,9 +942,9 @@
 
     connectedCallback() {
       // Presenter-view popup loads deckUrl?_snthumb=...#N for its prev/cur/
-      // next thumbnails — the rail has no business rendering inside those
-      // (wrong scale, and it offsets the stage so the thumb shows a gutter).
-      if (/[?&]_snthumb=/.test(location.search)) this.setAttribute('no-rail', '');
+      // next thumbnails, and Stage/Presenter load deckUrl?mode=present — the
+      // rail has no business rendering or observing mutations inside those.
+      if (/[?&](?:_snthumb=|mode=present(?:&|$))/.test(location.search)) this.setAttribute('no-rail', '');
       this._render();
       this._loadNotes();
       this._syncPrintPageRule();
@@ -1063,16 +1072,20 @@
       this._liveObserver.observe(this, {
         subtree: true, childList: true, characterData: true, attributes: true,
       });
-      // Lazy thumbnail materialization — clone the slide only when its
-      // frame scrolls into (or near) the rail viewport. rootMargin gives
-      // ~4 thumbs of pre-load so fast scrolling doesn't flash blanks.
+      // Lazy thumbnail materialization & bidirectional recycling — clone slides
+      // when their frame enters the rail viewport buffer, and tear down offscreen
+      // clones once scrolled away so long decks stay within GPU tile budgets.
       this._railObserver = new IntersectionObserver((entries) => {
         entries.forEach((e) => {
-          if (e.isIntersecting && e.target.__deckThumb) {
-            this._materialize(e.target.__deckThumb);
+          const entry = e.target.__deckThumb;
+          if (!entry) return;
+          if (e.isIntersecting) {
+            this._materialize(entry);
+          } else {
+            this._dematerialize(entry);
           }
         });
-      }, { root: this._rail, rootMargin: '400px 0px' });
+      }, { root: this._rail, rootMargin: '320px 0px' });
       // Tweaks typically change CSS vars / attrs OUTSIDE <deck-stage>
       // (on <html>, <body>, a wrapper div, or a <style> tag), which
       // _liveObserver can't see. Re-snapshot author CSS (constructable
@@ -1986,6 +1999,10 @@
         const displayW = Math.min(availW, Math.max(760, maxWForHeight));
         const s = displayW / this.designWidth;
         const count = Math.max(1, this._slides.length);
+        const isLong = this._slides.length > 5;
+        if (isLong !== this.hasAttribute('data-studio-long')) {
+          this.toggleAttribute('data-studio-long', isLong);
+        }
         if (this._lastFitScroll === true && this._lastFitScale === s && this._lastFitCount === count) {
           return;
         }
@@ -2796,9 +2813,15 @@
       entry.host = host;
       entry.clone = clone;
       if (this._thumbScale) clone.style.transform = 'scale(' + this._thumbScale + ')';
-      // Once materialized the IO callback is a no-op early-return —
-      // unobserve so scroll doesn't keep firing it.
-      if (this._railObserver) this._railObserver.unobserve(entry.frame);
+    }
+
+    /** Recycle an offscreen thumbnail clone to release GPU tiles & DOM weight. */
+    _dematerialize(entry) {
+      if (!entry || !entry.host) return;
+      if (entry.i === this._index || entry.thumb === this._dragThumb) return;
+      entry.host.remove();
+      entry.host = null;
+      entry.clone = null;
     }
 
     /** Replace a cloned custom element with an inert box (see the comment

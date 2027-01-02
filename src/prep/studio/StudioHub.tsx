@@ -38,15 +38,12 @@ import type {
 } from '../../../electron/types';
 export type { StudioHubAttachment, StudioStartFromHubParams };
 import { api } from '../../api';
-import {
-  AssetPickerModal,
-  assetToHubAttachment,
-  assetToStudioRef,
-  resolveBrandDefaultsForWiki,
-  resolveSafeAssetUrl,
-  useAssetMention,
-  useOptionalAssetLibraryContext,
-} from '../assets';
+import { useOptionalAssetLibraryContext } from '../assets/AssetLibraryContext';
+import { assetToHubAttachment, assetToStudioRef, resolveSafeAssetUrl } from '../assets/assetUrl';
+import { resolveBrandDefaultsForWiki } from '../assets/useAssetLibrary';
+import { LazyAssetPickerModal as AssetPickerModal } from './LazyAssetPickerModal';
+import { useLazyAssetMention as useAssetMention } from './useLazyAssetMention';
+import './studio-hub.css';
 import { ProjectIcon } from '../projects/ProjectIcon';
 import { ApiKeyChip, describeMissingEngine } from '../shared/ApiKeyNotice';
 import { SegmentedTabs } from '../shared/OverviewControls';

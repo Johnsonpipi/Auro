@@ -13,12 +13,15 @@
 import { tr, translateFor } from './i18n';
 import { readableEnglishScript } from './pace';
 import * as crypto from 'crypto';
-import { nativeImage } from 'electron';
+import { app, nativeImage } from 'electron';
 import * as fs from 'fs';
-import { rename, rm, writeFile } from 'fs/promises';
+import { readFile, rename, rm, writeFile } from 'fs/promises';
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import * as path from 'path';
+import { promisify } from 'util';
+import { Worker } from 'worker_threads';
 import * as zlib from 'zlib';
+import type { PptxWorkerRequest, PptxWorkerResponse } from './pptx-export-worker';
 import { deckTextLanguage, getXmlLocalName, MAX_SVG_CONTENT_BYTES, sanitizeSvgContent } from './ppt-styles';
 import { getPlaybookNoteTags, resolveEffectivePlaybookProfile } from './studio-playbooks/policies';
 import type {
@@ -575,16 +578,247 @@ interface ZipEntry {
   name: string;
   data: Buffer;
   store?: boolean;
+  /** True only when `data` was newly allocated internally and is not retained by the caller. */
+  owned?: boolean;
 }
 
-function zipEntries(entries: ZipEntry[]): Buffer {
+const PPTX_DEFLATE_LEVEL = 6;
+const PPTX_TRANSCODE_CONCURRENCY = 5;
+const PPTX_MEDIA_READ_CONCURRENCY = 8;
+const PPTX_WORKER_IDLE_TTL_MS = 20_000;
+
+const deflateRawAsync = promisify(zlib.deflateRaw);
+
+async function mapPptxConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+  signal?: AbortSignal,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (true) {
+        if (signal?.aborted) throw new Error(tr('操作已取消'));
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= items.length) return;
+        results[idx] = await worker(items[idx], idx);
+      }
+    }),
+  );
+  return results;
+}
+
+interface PendingWorkerJob {
+  resolve: (buf: Buffer | null) => void;
+  reject: (err: Error & { fallbackToMain?: boolean }) => void;
+}
+
+let pptxWorker: Worker | null = null;
+let pptxWorkerIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let pptxWorkerSeq = 0;
+let pptxWorkerUnavailable = false;
+let pptxWorkerQuitHookRegistered = false;
+let pptxWorkerAppQuitting = false;
+const pptxWorkerPending = new Map<number, PendingWorkerJob>();
+
+function createPptxAbortError(): Error {
+  const err = new Error(tr('操作已取消'));
+  err.name = 'AbortError';
+  return err;
+}
+
+function registerPptxWorkerQuitHook(): void {
+  if (pptxWorkerQuitHookRegistered) return;
+  pptxWorkerQuitHookRegistered = true;
+  if (app && typeof app.once === 'function') {
+    const onQuit = () => {
+      pptxWorkerAppQuitting = true;
+      disposePptxExportWorker();
+    };
+    app.once('before-quit', onQuit);
+    app.once('will-quit', onQuit);
+  }
+}
+
+function clearPptxWorkerIdleTimer(): void {
+  if (pptxWorkerIdleTimer) {
+    clearTimeout(pptxWorkerIdleTimer);
+    pptxWorkerIdleTimer = null;
+  }
+}
+
+function schedulePptxWorkerIdleTerminate(): void {
+  clearPptxWorkerIdleTimer();
+  if (!pptxWorker || pptxWorkerPending.size > 0) return;
+  pptxWorker.unref();
+  pptxWorkerIdleTimer = setTimeout(() => {
+    pptxWorkerIdleTimer = null;
+    if (pptxWorker && pptxWorkerPending.size === 0) {
+      const w = pptxWorker;
+      pptxWorker = null;
+      void w.terminate().catch(() => {});
+    }
+  }, PPTX_WORKER_IDLE_TTL_MS);
+  pptxWorkerIdleTimer.unref?.();
+}
+
+export function disposePptxExportWorker(): void {
+  clearPptxWorkerIdleTimer();
+  const w = pptxWorker;
+  pptxWorker = null;
+  if (w) {
+    for (const job of pptxWorkerPending.values()) {
+      const err = Object.assign(new Error('PPTX worker disposed'), { fallbackToMain: true });
+      job.reject(err);
+    }
+    pptxWorkerPending.clear();
+    void w.terminate().catch(() => {});
+  }
+}
+
+function getOrCreatePptxWorker(): Worker | null {
+  registerPptxWorkerQuitHook();
+  if (pptxWorkerUnavailable || pptxWorkerAppQuitting) return null;
+  if (pptxWorker) return pptxWorker;
+  const workerScriptPath = path.join(__dirname, 'pptx-export-worker.js');
+  if (!fs.existsSync(workerScriptPath)) {
+    pptxWorkerUnavailable = true;
+    return null;
+  }
+  try {
+    const w = new Worker(workerScriptPath);
+    w.on('message', (msg: PptxWorkerResponse) => {
+      const job = pptxWorkerPending.get(msg.id);
+      if (!job) return;
+      pptxWorkerPending.delete(msg.id);
+      if (pptxWorkerPending.size === 0) schedulePptxWorkerIdleTerminate();
+      if (msg.ok) {
+        if (!msg.data) {
+          job.resolve(null);
+        } else {
+          job.resolve(Buffer.from(msg.data.buffer, msg.data.byteOffset, msg.data.byteLength));
+        }
+      } else {
+        const err = Object.assign(new Error(msg.error || 'PPTX worker error'), {
+          fallbackToMain: Boolean(msg.fallbackToMain),
+        });
+        job.reject(err);
+      }
+    });
+    const failAll = (reason: string) => {
+      if (pptxWorker === w) pptxWorker = null;
+      clearPptxWorkerIdleTimer();
+      for (const job of pptxWorkerPending.values()) {
+        job.reject(Object.assign(new Error(reason), { fallbackToMain: true }));
+      }
+      pptxWorkerPending.clear();
+    };
+    w.on('error', (err) => failAll(err instanceof Error ? err.message : String(err)));
+    w.on('exit', (code) => {
+      if (pptxWorker === w) pptxWorker = null;
+      if (pptxWorkerPending.size > 0) {
+        failAll(`PPTX worker exited unexpectedly (code ${code})`);
+      }
+    });
+    pptxWorker = w;
+    return w;
+  } catch {
+    pptxWorkerUnavailable = true;
+    return null;
+  }
+}
+
+function isTransferableOwnedBuffer(buf: Buffer): boolean {
+  return (
+    buf.byteLength > 0 &&
+    buf.buffer instanceof ArrayBuffer &&
+    buf.byteOffset === 0 &&
+    buf.byteLength === buf.buffer.byteLength
+  );
+}
+
+function runPptxWorkerRequest(
+  buildReq: (id: number) => { req: PptxWorkerRequest; transferList?: ArrayBuffer[] },
+  signal?: AbortSignal,
+): Promise<Buffer | null> | null {
+  if (signal?.aborted) {
+    disposePptxExportWorker();
+    return Promise.reject(createPptxAbortError());
+  }
+  const w = getOrCreatePptxWorker();
+  if (!w) return null;
+  clearPptxWorkerIdleTimer();
+  w.ref();
+  const id = ++pptxWorkerSeq;
+  return new Promise<Buffer | null>((resolve, reject) => {
+    let settled = false;
+    let onAbort: (() => void) | undefined;
+    const cleanupSignal = () => {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+    if (signal) {
+      onAbort = () => {
+        if (settled) return;
+        settled = true;
+        pptxWorkerPending.delete(id);
+        cleanupSignal();
+        disposePptxExportWorker();
+        reject(createPptxAbortError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    pptxWorkerPending.set(id, {
+      resolve: (buf) => {
+        if (settled) return;
+        settled = true;
+        cleanupSignal();
+        resolve(buf);
+      },
+      reject: (err) => {
+        if (settled) return;
+        settled = true;
+        cleanupSignal();
+        reject(err);
+      },
+    });
+    try {
+      const { req, transferList } = buildReq(id);
+      if (transferList && transferList.length > 0) {
+        w.postMessage(req, transferList);
+      } else {
+        w.postMessage(req);
+      }
+    } catch (err) {
+      if (settled) return;
+      settled = true;
+      pptxWorkerPending.delete(id);
+      cleanupSignal();
+      if (pptxWorkerPending.size === 0) schedulePptxWorkerIdleTerminate();
+      reject(
+        Object.assign(err instanceof Error ? err : new Error(String(err)), {
+          fallbackToMain: true,
+        }),
+      );
+    }
+  });
+}
+
+function assembleZipFromBodies(entries: readonly ZipEntry[], bodies: readonly Buffer[]): Buffer {
   const chunks: Buffer[] = [];
   const central: Buffer[] = [];
   let offset = 0;
-  for (const e of entries) {
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i];
     const name = Buffer.from(e.name, 'utf8');
     const raw = e.data;
-    const body = e.store ? raw : zlib.deflateRawSync(raw, { level: 9 });
+    const body = bodies[i];
     const method = e.store ? 0 : 8;
     const crc = crc32(raw);
 
@@ -627,6 +861,77 @@ function zipEntries(entries: ZipEntry[]): Buffer {
   end.writeUInt32LE(cd.length, 12);
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...chunks, cd, end]);
+}
+
+function zipEntries(entries: ZipEntry[]): Buffer {
+  const bodies = entries.map((e) => (e.store ? e.data : zlib.deflateRawSync(e.data, { level: PPTX_DEFLATE_LEVEL })));
+  return assembleZipFromBodies(entries, bodies);
+}
+
+async function zipEntriesMainThreadAsync(entries: ZipEntry[], signal?: AbortSignal): Promise<Buffer> {
+  if (signal?.aborted) throw createPptxAbortError();
+  const bodies = await mapPptxConcurrency(
+    entries,
+    PPTX_MEDIA_READ_CONCURRENCY,
+    async (e) => (e.store ? e.data : await deflateRawAsync(e.data, { level: PPTX_DEFLATE_LEVEL })),
+    signal,
+  );
+  return assembleZipFromBodies(entries, bodies);
+}
+
+class TransferredZipBuffersDetachedError extends Error {
+  constructor() {
+    super('PPTX worker crashed after owned zip buffers were transferred');
+    this.name = 'TransferredZipBuffersDetachedError';
+  }
+}
+
+async function zipEntriesAsync(entries: ZipEntry[], signal?: AbortSignal): Promise<Buffer> {
+  if (signal?.aborted) throw createPptxAbortError();
+  let transferredAny = false;
+  const workerPromise = runPptxWorkerRequest((id) => {
+    const bufferUseCount = new Map<ArrayBufferLike, number>();
+    for (const e of entries) {
+      bufferUseCount.set(e.data.buffer, (bufferUseCount.get(e.data.buffer) ?? 0) + 1);
+    }
+    const transferList: ArrayBuffer[] = [];
+    const workerEntries = entries.map((e) => {
+      const view = new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength);
+      if (e.owned && isTransferableOwnedBuffer(e.data) && bufferUseCount.get(e.data.buffer) === 1) {
+        transferList.push(e.data.buffer as ArrayBuffer);
+      }
+      return {
+        name: e.name,
+        data: view,
+        ...(e.store ? { store: true } : {}),
+      };
+    });
+    transferredAny = transferList.length > 0;
+    return {
+      req: {
+        id,
+        op: 'zip',
+        entries: workerEntries,
+        level: PPTX_DEFLATE_LEVEL,
+      },
+      transferList,
+    };
+  }, signal);
+  if (workerPromise) {
+    try {
+      const result = await workerPromise;
+      if (result) return result;
+    } catch (err) {
+      if (signal?.aborted) throw createPptxAbortError();
+      if (!(err && typeof err === 'object' && 'fallbackToMain' in err && (err as { fallbackToMain?: boolean }).fallbackToMain)) {
+        throw err;
+      }
+      if (transferredAny) {
+        throw new TransferredZipBuffersDetachedError();
+      }
+    }
+  }
+  return zipEntriesMainThreadAsync(entries, signal);
 }
 
 // ---------------------------------------------------------------- png alpha matte
@@ -815,6 +1120,44 @@ export function matte(onBlack: Buffer, onWhite: Buffer, requireClearEdges = fals
     out[i * 4 + 3] = a;
   }
   return any ? encodePng(B.w, B.h, out) : null;
+}
+
+/**
+ * Offloads dual-background PNG alpha matting to the PPTX export worker thread so the main
+ * event loop stays responsive during patch capture; falls back to in-process `matte()` when
+ * the worker is unavailable or an exotic PNG color type requires Electron `nativeImage`.
+ */
+export async function matteAsync(
+  onBlack: Buffer,
+  onWhite: Buffer,
+  requireClearEdges = false,
+  signal?: AbortSignal,
+): Promise<Buffer | null> {
+  if (signal?.aborted) throw createPptxAbortError();
+  const workerPromise = runPptxWorkerRequest(
+    (id) => ({
+      req: {
+        id,
+        op: 'matte',
+        onBlack: new Uint8Array(onBlack.buffer, onBlack.byteOffset, onBlack.byteLength),
+        onWhite: new Uint8Array(onWhite.buffer, onWhite.byteOffset, onWhite.byteLength),
+        requireClearEdges,
+      },
+    }),
+    signal,
+  );
+  if (workerPromise) {
+    try {
+      return await workerPromise;
+    } catch (err) {
+      if (signal?.aborted) throw createPptxAbortError();
+      if (!(err && typeof err === 'object' && 'fallbackToMain' in err && (err as { fallbackToMain?: boolean }).fallbackToMain)) {
+        throw err;
+      }
+    }
+  }
+  if (signal?.aborted) throw createPptxAbortError();
+  return matte(onBlack, onWhite, requireClearEdges);
 }
 
 // ---------------------------------------------------------------- xml pieces
@@ -1315,12 +1658,17 @@ function tryTranscodeToPngSync(input: { filePath?: string; dataUrl?: string }): 
   return null;
 }
 
-export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
+function buildPptxZipEntries(deck: PptxBuildDeck, preloadedFiles?: Map<string, Buffer>): ZipEntry[] {
   const font = deck.font || 'Noto Sans SC';
   const weightFaces = deck.weightFaces ?? WEIGHT_FACES;
   const files: ZipEntry[] = [];
-  const add = (name: string, data: string | Buffer, store = false) =>
-    files.push({ name, data: Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8'), store });
+  const add = (name: string, data: string | Buffer, store = false, owned?: boolean) =>
+    files.push({
+      name,
+      data: Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8'),
+      store,
+      owned: owned ?? !Buffer.isBuffer(data),
+    });
 
   let nextMediaIndex = 0;
   const media = new Map<string, { name: string; ext: string }>();
@@ -1328,7 +1676,10 @@ export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
   const svgSanitizeCache = new Map<string, Buffer | null>();
 
   const mediaFor = (it: PptxPicItem) => {
-    let data = it.data || (it.src ? fs.readFileSync(it.src) : Buffer.alloc(0));
+    let ownedData = !it.data;
+    let data =
+      it.data ||
+      (it.src ? (preloadedFiles?.get(it.src) ?? fs.readFileSync(it.src)) : Buffer.alloc(0));
     const key =
       it.src ||
       it.key ||
@@ -1340,6 +1691,7 @@ export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
       const transcoded = it.src ? tryTranscodeToPngSync({ filePath: it.src }) : null;
       if (transcoded) {
         data = transcoded;
+        ownedData = true;
         normExt = 'png';
       } else {
         throw new Error(`Unsupported PPTX image extension "${normExt}" without PNG transcode`);
@@ -1347,7 +1699,7 @@ export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
     }
     const m = { name: `image${++nextMediaIndex}.${normExt}`, ext: normExt };
     media.set(key, m);
-    add(`ppt/media/${m.name}`, data, true);
+    add(`ppt/media/${m.name}`, data, true, ownedData);
     return m;
   };
 
@@ -1366,7 +1718,7 @@ export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
     if (existing) return existing;
     const m: { name: string; ext: 'svg' } = { name: `image${++nextMediaIndex}.svg`, ext: 'svg' };
     svgMedia.set(contentHash, m);
-    add(`ppt/media/${m.name}`, safeSvg, false);
+    add(`ppt/media/${m.name}`, safeSvg, false, true);
     return m;
   };
 
@@ -1400,7 +1752,8 @@ export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
         let svgRid: string | undefined;
         let rawSvgCandidate: Buffer | null = it.svgData ?? null;
         if (!rawSvgCandidate && it.src && isSvgExt(it.ext || path.extname(it.src).slice(1))) {
-          rawSvgCandidate = readSafeSvgFromFile(it.src);
+          const preloaded = preloadedFiles?.get(it.src);
+          rawSvgCandidate = preloaded ? prepareSafeSvgBlipBuffer(preloaded) : readSafeSvgFromFile(it.src);
         }
         if (rawSvgCandidate) {
           const sm = svgMediaFor(rawSvgCandidate);
@@ -1553,7 +1906,57 @@ export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
 
   // [Content_Types].xml first, as Office writes it
   files.unshift(files.pop()!);
-  return zipEntries(files);
+  return files;
+}
+
+export function buildPptxBuffer(deck: PptxBuildDeck): Buffer {
+  return zipEntries(buildPptxZipEntries(deck));
+}
+
+export async function buildPptxBufferAsync(deck: PptxBuildDeck, signal?: AbortSignal): Promise<Buffer> {
+  if (signal?.aborted) throw createPptxAbortError();
+  const filePaths = new Set<string>();
+  const collectSrcs = (items: PptxDisplayItem[]) => {
+    for (const it of items) {
+      if (it.t === 'group') {
+        collectSrcs(it.items);
+      } else if (it.t === 'pic' && it.src && (!it.data || isSvgExt(it.ext || path.extname(it.src).slice(1)))) {
+        filePaths.add(it.src);
+      }
+    }
+  };
+  for (const s of deck.slides) collectSrcs(s.items);
+
+  const preloadFiles = async (): Promise<Map<string, Buffer>> => {
+    const preloadedFiles = new Map<string, Buffer>();
+    if (filePaths.size > 0) {
+      await mapPptxConcurrency(
+        [...filePaths],
+        PPTX_MEDIA_READ_CONCURRENCY,
+        async (fp) => {
+          preloadedFiles.set(fp, await readFile(fp));
+        },
+        signal,
+      );
+    }
+    return preloadedFiles;
+  };
+
+  const preloadedFiles = await preloadFiles();
+  if (signal?.aborted) throw createPptxAbortError();
+  const files = buildPptxZipEntries(deck, preloadedFiles);
+  try {
+    return await zipEntriesAsync(files, signal);
+  } catch (err) {
+    if (err instanceof TransferredZipBuffersDetachedError) {
+      if (signal?.aborted) throw createPptxAbortError();
+      const freshPreloaded = await preloadFiles();
+      if (signal?.aborted) throw createPptxAbortError();
+      const freshFiles = buildPptxZipEntries(deck, freshPreloaded);
+      return zipEntriesMainThreadAsync(freshFiles, signal);
+    }
+    throw err;
+  }
 }
 
 // ---------------------------------------------------------------- deck assembly
@@ -1925,19 +2328,22 @@ export async function writeDeckPptxFile(
   if (opts.transcodeImageToPngAsync) {
     const cache = new Map<string, Buffer | null>();
     const targets = collectMaxTranscodeTargets(data, opts.resolveUrlToFile);
-    for (const target of targets) {
-      if (opts.signal?.aborted) throw new Error(tr('操作已取消'));
-      cache.set(
-        target.key,
-        await opts.transcodeImageToPngAsync({
+    const transcodeFn = opts.transcodeImageToPngAsync;
+    await mapPptxConcurrency(
+      targets,
+      PPTX_TRANSCODE_CONCURRENCY,
+      async (target) => {
+        const png = await transcodeFn({
           url: target.url,
           ...(target.filePath ? { filePath: target.filePath } : {}),
           ext: target.ext,
           widthPx: target.widthPx,
           heightPx: target.heightPx,
-        }),
-      );
-    }
+        });
+        cache.set(target.key, png);
+      },
+      opts.signal,
+    );
     effectiveOpts = {
       ...opts,
       transcodeImageToPng: (req) => {
@@ -1951,7 +2357,7 @@ export async function writeDeckPptxFile(
   if (opts.signal?.aborted) throw new Error(tr('操作已取消'));
   const assembled = assembleDeckForPptx(data, shots, effectiveOpts);
   if (opts.signal?.aborted) throw new Error(tr('操作已取消'));
-  const buf = buildPptxBuffer(assembled.deck);
+  const buf = await buildPptxBufferAsync(assembled.deck, opts.signal);
   if (opts.signal?.aborted) throw new Error(tr('操作已取消'));
 
   // Stage beside the target for atomic replacement without lengthening its basename.

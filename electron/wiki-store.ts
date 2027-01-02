@@ -1,9 +1,9 @@
 import { EMPTY_WIKI_PAGE, isWikiPagePlaceholder, isFollowUp } from './wiki-locale';
-import { tr, uiLocale } from './i18n';
+import { tr, uiLocale, type UiLocale } from './i18n';
 import { createHash, randomBytes } from 'crypto';
 import { app, shell } from 'electron';
 import { existsSync, lstatSync, realpathSync } from 'fs';
-import { mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'fs/promises';
+import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'fs/promises';
 import * as path from 'path';
 import {
   indexPassages,
@@ -417,6 +417,38 @@ async function writeAtomic(target: string, content: string): Promise<void> {
     await rm(tmp, { force: true }).catch(() => {});
     throw err;
   }
+}
+
+async function writeAtomicIfChanged(target: string, content: string): Promise<boolean> {
+  const existing = await readFile(target, 'utf8').catch(() => null);
+  if (existing === content) return false;
+  await writeAtomic(target, content);
+  return true;
+}
+
+export async function statFileStamp(filePath: string): Promise<string | null> {
+  try {
+    const st = await stat(filePath);
+    return `${st.ino}:${st.size}:${st.mtimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Lightweight mtime/size/inode stamp across `wiki.json` and the 4 structured page files.
+ * Returns `null` when `wiki.json` does not exist.
+ */
+export async function computeWikiDiskStamp(id: string): Promise<string | null> {
+  if (!isSafeWikiId(id)) return null;
+  const dir = wikiDir(id);
+  const paths = [
+    path.join(dir, 'wiki.json'),
+    ...WIKI_PAGE_SPECS.map((spec) => wikiPagePath(id, spec.slug)),
+  ];
+  const stamps = await Promise.all(paths.map(statFileStamp));
+  if (!stamps[0]) return null;
+  return stamps.map((s) => s ?? 'missing').join('|');
 }
 
 export function defaultSchemaMarkdown(name: string): string {
@@ -901,7 +933,18 @@ export async function readWikiPageSnapshot(
   }
 }
 
-export async function saveWikiDetail(detail: WikiDetail): Promise<WikiDetail> {
+function extractLogTail(logRaw: string): string {
+  return logRaw
+    .split('\n')
+    .filter((l) => l.trim().startsWith('- '))
+    .slice(-12)
+    .join('\n');
+}
+
+export async function saveWikiDetail(
+  detail: WikiDetail,
+  options?: { logEntry?: string },
+): Promise<WikiDetail> {
   const dir = wikiDir(detail.id);
   return serializeWikiWrite(detail.id, async () => {
     await mkdir(path.join(dir, 'pages'), { recursive: true });
@@ -935,14 +978,27 @@ export async function saveWikiDetail(detail: WikiDetail): Promise<WikiDetail> {
       qaItems: detail.qaItems,
     };
 
-    for (const p of pages) {
-      await writeAtomic(wikiPagePath(detail.id, p.slug), p.markdown);
-    }
-    await writeAtomic(wikiQaMarkdownPath(detail.id), renderQaBankMarkdown(meta.name, meta.qaItems));
-    await writeAtomic(wikiIndexPath(detail.id), renderWikiIndexMarkdown(meta, pages));
-    await writeAtomic(path.join(dir, 'wiki.json'), JSON.stringify(meta, null, 2));
+    // Only write dirty markdown files (unchanged pages/qa-bank/index skip temp-file creation & rename).
+    await Promise.all([
+      ...pages.map((p) => writeAtomicIfChanged(wikiPagePath(detail.id, p.slug), p.markdown)),
+      writeAtomicIfChanged(wikiQaMarkdownPath(detail.id), renderQaBankMarkdown(meta.name, meta.qaItems)),
+      writeAtomicIfChanged(wikiIndexPath(detail.id), renderWikiIndexMarkdown(meta, pages)),
+      writeAtomic(path.join(dir, 'wiki.json'), JSON.stringify(meta, null, 2)),
+    ]);
 
-    const logTail = await readWikiLogTail(detail.id);
+    const cleanLogEntry = typeof options?.logEntry === 'string' ? options.logEntry.trim() : '';
+    let logTail: string;
+    if (cleanLogEntry) {
+      const logPath = wikiLogPath(detail.id);
+      const prevContent = await readFile(logPath, 'utf8').catch(() => (tr('# 演进日志') + '\n\n'));
+      const stamp = now.slice(0, 16).replace('T', ' ');
+      const nextContent = `${prevContent.trimEnd()}\n- ${stamp} ${cleanLogEntry}\n`;
+      await writeAtomic(logPath, nextContent);
+      logTail = extractLogTail(nextContent);
+    } else {
+      logTail = await readWikiLogTail(detail.id);
+    }
+
     const chatStore = await loadWikiChatStoreInternal(detail.id, { unlocked: true });
     const activeSession =
       chatStore.sessions.find((s) => s.id === chatStore.activeSessionId) ?? chatStore.sessions[0];
@@ -967,11 +1023,7 @@ export async function saveWikiDetail(detail: WikiDetail): Promise<WikiDetail> {
 export async function readWikiLogTail(id: string): Promise<string> {
   if (!isSafeWikiId(id)) return '';
   const logRaw = await readFile(wikiLogPath(id), 'utf8').catch(() => '');
-  return logRaw
-    .split('\n')
-    .filter((l) => l.trim().startsWith('- '))
-    .slice(-12)
-    .join('\n');
+  return extractLogTail(logRaw);
 }
 
 export async function appendWikiLog(id: string, entry: string): Promise<void> {
@@ -1546,6 +1598,7 @@ export function purgeSourceCitationsFromMarkdown(
 
 export interface WikiRecallBundle {
   wikiId: string;
+  locale: UiLocale;
   updatedAt: string;
   contentFingerprint: string;
   rawSourcesFingerprint: string;
@@ -1627,10 +1680,14 @@ export function computeWikiPagesFingerprint(
   detail: Pick<WikiDetail, 'updatedAt' | 'pages' | 'qaItems' | 'conflicts' | 'rawSources'>,
 ): string {
   const hash = createHash('sha1');
+  hash.update(uiLocale());
+  hash.update('\0');
   hash.update(detail.updatedAt || '');
   hash.update('\0');
   for (const p of detail.pages) {
     hash.update(p.slug);
+    hash.update(':');
+    hash.update(p.title);
     hash.update(':');
     hash.update(p.markdown);
     hash.update('\0');
@@ -1714,6 +1771,7 @@ export function buildWikiRecallBundle(detail: WikiDetail, prevBundle?: WikiRecal
 
   return {
     wikiId: detail.id,
+    locale: uiLocale(),
     updatedAt: detail.updatedAt,
     contentFingerprint,
     rawSourcesFingerprint,

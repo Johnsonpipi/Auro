@@ -142,7 +142,7 @@ test('isAllowedInspectorRequestUrl enforces studio:// host allowlist and blocks 
   // Allowed studio:// hosts: same-project, styles, runtime
   assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/deck/index.html`, false, projA), true);
   assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/deck/assets/logo.svg`, false, projA), true);
-  assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/deck/assets/hero.png`, false), true);
+  assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/deck/assets/hero.png`, false, projA), true);
   assert.equal(isAllowedInspectorRequestUrl('studio://styles/azure-white/assets/bg.png', false, projA), true);
   assert.equal(isAllowedInspectorRequestUrl('studio://styles/runtime/image-slot.js', false, projA), true);
   assert.equal(isAllowedInspectorRequestUrl('studio://runtime/deck-stage.js', false, projA), true);
@@ -158,7 +158,9 @@ test('isAllowedInspectorRequestUrl enforces studio:// host allowlist and blocks 
   assert.equal(isAllowedInspectorRequestUrl('studio://unknown/foo', false, projA), false);
   assert.equal(isAllowedInspectorRequestUrl('studio://project/', false, projA), false);
 
-  // Cross-project and synced-stage isolation
+  // Cross-project, unscoped (fail-closed), and synced-stage isolation
+  assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/deck/assets/hero.png`, false), false);
+  assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/deck/assets/hero.png`, false, ''), false);
   assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projB}/deck/assets/secret.png`, false, projA), false);
   assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/synced/deck1/index.html`, false, projA), false);
   assert.equal(isAllowedInspectorRequestUrl(`studio://project/${projA}/%73ynced/deck1/index.html`, false, projA), false);

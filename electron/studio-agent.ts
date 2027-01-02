@@ -201,7 +201,7 @@ import {
 } from './types';
 
 const MAX_AGENT_ITERATIONS = 18;
-export const TURN_EMIT_THROTTLE_MS = 24;
+export const TURN_EMIT_THROTTLE_MS = 55;
 
 /**
  * Unescapes double-encoded literal `\n` / `\r\n` sequences in markdown arguments (common with some
